@@ -52,8 +52,8 @@ fn affine_vjp<B:Backend>(x:F<B>,w:F<B>,gradient:F<B>)->(F<B>,F<B>,F<B>){
     (B::float_matmul(gradient,B::float_transpose(w)),dw,db)
 }
 #[derive(Clone,Debug)]
-struct Inputs<B:Backend>{spans:F<B>,slots:F<B>,documents:F<B>,relations:F<B>,weights:F<B>,geometry:F<B>,logp:F<B>,
-    addresses:I<B>,span_ids:I<B>,valid:Mask<B>,config:Config}
+struct Inputs<B:Backend>{spans:F<B>,slots:F<B>,documents:F<B>,relations:F<B>,weights:F<B>,pairs:F<B>,geometry:F<B>,logp:F<B>,
+    addresses:I<B>,span_ids:I<B>,pair_ids:I<B>,valid:Mask<B>,config:Config}
 #[derive(Debug)]
 struct RoleReplay<B:Backend>{geometry:F<B>,z:F<B>,span:F<B>}
 #[derive(Debug)]
@@ -87,6 +87,7 @@ fn replay<B:Backend>(inputs:&Inputs<B>)->Replay<B>{
     tuple=B::float_add(tuple,B::float_matmul(mask::<B>(inputs.geometry.clone(),positive_missing.clone()),w(5*c.h..5*c.h+8)));
     tuple=B::float_add(tuple,B::float_matmul(mask::<B>(reshape::<B>(inputs.logp.clone(),[n,1]),invalid.clone()),w(5*c.h+8..5*c.h+9)));
     tuple=B::float_add(tuple,layout.get::<B>(&inputs.weights,TUPLE_B));
+    tuple=B::float_add(tuple,gather::<B>(&inputs.pairs,inputs.pair_ids.clone()));
     let tuple=mask::<B>(tuple,invalid.clone());let wide=silu_forward::<B>(tuple.clone());
     let hidden=affine::<B>(wide.clone(),layout.get::<B>(&inputs.weights,HIDDEN_W),layout.get::<B>(&inputs.weights,HIDDEN_B));
     let feature=silu_forward::<B>(hidden.clone());
@@ -97,7 +98,7 @@ fn forward_tile<B:Backend>(inputs:&Inputs<B>)->F<B>{
     let score=B::float_mask_fill(affine::<B>(out.feature,layout.get::<B>(&inputs.weights,SCORE_W),layout.get::<B>(&inputs.weights,SCORE_B)),out.invalid,f32::NEG_INFINITY.into());
     reshape::<B>(score,[n])
 }
-fn backward_tile<B:Backend>(inputs:Inputs<B>,gradient:F<B>)->[F<B>;5]{
+fn backward_tile<B:Backend>(inputs:Inputs<B>,gradient:F<B>)->[F<B>;6]{
     let c=inputs.config;let n=inputs.addresses.shape()[0];let layout=Layout::new(c);let tape=replay::<B>(&inputs);
     let weight=layout.get::<B>(&inputs.weights,TUPLE_W);let tw=|range:std::ops::Range<usize>|slice2::<B>(weight.clone(),range,0..2*c.h);
     let mut dw:[Option<F<B>>;WEIGHTS]=std::array::from_fn(|_|None);
@@ -109,6 +110,7 @@ fn backward_tile<B:Backend>(inputs:Inputs<B>,gradient:F<B>)->[F<B>;5]{
     let slot=scatter::<B>(zeros::<B>(&inputs.slots,inputs.slots.shape()),address::<B>(&inputs.addresses,1),dz.clone());
     let document=scatter::<B>(zeros::<B>(&inputs.documents,inputs.documents.shape()),address::<B>(&inputs.addresses,2),dz.clone());
     let relation=scatter::<B>(zeros::<B>(&inputs.relations,inputs.relations.shape()),tape.relation,dz.clone());
+    let pairs=scatter::<B>(zeros::<B>(&inputs.pairs,inputs.pairs.shape()),inputs.pair_ids.clone(),mask::<B>(dz.clone(),tape.positive_missing.clone()));
     let mut spans=zeros::<B>(&inputs.spans,inputs.spans.shape());let mut role_weights:[Option<F<B>>;2]=std::array::from_fn(|_|None);
     for (role,state) in tape.roles.into_iter().enumerate(){
         let projection=tw(role*2*c.h..role*2*c.h+c.h);
@@ -124,18 +126,19 @@ fn backward_tile<B:Backend>(inputs:Inputs<B>,gradient:F<B>)->[F<B>;5]{
     let dlogp=B::float_matmul(B::float_transpose(mask::<B>(reshape::<B>(inputs.logp,[n,1]),B::bool_reshape(B::bool_not(inputs.valid),Shape::new([n,1])))),dz);
     dw[TUPLE_W]=Some(B::float_cat(vec![role_weights[0].take().expect("subject projection"),blank.clone(),role_weights[1].take().expect("object projection"),blank.clone(),blank,dgeometry,dlogp],0));
     let pieces=dw.into_iter().enumerate().map(|(i,value)|reshape::<B>(value.expect("scorer parameter gradient"),[layout.offset[i+1]-layout.offset[i]])).collect();
-    [spans,slot,document,relation,B::float_cat(pieces,0)]
+    [spans,slot,document,relation,B::float_cat(pieces,0),pairs]
 }
 
 fn record_rows<B:Backend>(inputs:&Inputs<B>,range:std::ops::Range<usize>)->Inputs<B>{
     let slice=||Slice::new(range.start as isize,Some(range.end as isize),1);
     Inputs{
         spans:inputs.spans.clone(),slots:inputs.slots.clone(),documents:inputs.documents.clone(),
-        relations:inputs.relations.clone(),weights:inputs.weights.clone(),
+        relations:inputs.relations.clone(),weights:inputs.weights.clone(),pairs:inputs.pairs.clone(),
         geometry:slice2::<B>(inputs.geometry.clone(),range.clone(),0..8),
         logp:B::float_slice(inputs.logp.clone(),&[slice()]),
         addresses:B::int_slice(inputs.addresses.clone(),&[slice(),Slice::new(0,Some(8),1)]),
         span_ids:B::int_slice(inputs.span_ids.clone(),&[slice(),Slice::new(0,Some(2),1)]),
+        pair_ids:B::int_slice(inputs.pair_ids.clone(),&[slice()]),
         valid:B::bool_slice(inputs.valid.clone(),&[slice()]),config:inputs.config,
     }
 }
@@ -146,10 +149,10 @@ fn forward<B:Backend>(inputs:&Inputs<B>)->F<B>{
         forward_tile::<B>(&record_rows::<B>(inputs,first..(first+MAX_REPLAY_ROWS).min(n)))).collect();
     B::float_cat(scores,0)
 }
-fn backward<B:Backend>(inputs:Inputs<B>,gradient:F<B>)->[F<B>;5]{
+fn backward<B:Backend>(inputs:Inputs<B>,gradient:F<B>)->[F<B>;6]{
     let n=inputs.addresses.shape()[0];
     if n<=MAX_REPLAY_ROWS{return backward_tile::<B>(inputs,gradient);}
-    let mut accumulated:Option<[F<B>;5]>=None;
+    let mut accumulated:Option<[F<B>;6]>=None;
     for first in (0..n).step_by(MAX_REPLAY_ROWS){
         let end=(first+MAX_REPLAY_ROWS).min(n);
         let rows=record_rows::<B>(&inputs,first..end);
@@ -167,36 +170,36 @@ fn backward<B:Backend>(inputs:Inputs<B>,gradient:F<B>)->[F<B>;5]{
 }
 #[backend_extension(Cube,Autodiff)]
 trait ScorerReplayOps:Backend{
-    fn scorer_replay(spans:FloatTensor<Self>,slots:FloatTensor<Self>,documents:FloatTensor<Self>,relations:FloatTensor<Self>,weights:FloatTensor<Self>,
-        geometry:FloatTensor<Self>,logp:FloatTensor<Self>,addresses:IntTensor<Self>,span_ids:IntTensor<Self>,valid:BoolTensor<Self>,nr:usize)->FloatTensor<Self>;
+    fn scorer_replay(spans:FloatTensor<Self>,slots:FloatTensor<Self>,documents:FloatTensor<Self>,relations:FloatTensor<Self>,weights:FloatTensor<Self>,pairs:FloatTensor<Self>,
+        geometry:FloatTensor<Self>,logp:FloatTensor<Self>,addresses:IntTensor<Self>,span_ids:IntTensor<Self>,pair_ids:IntTensor<Self>,valid:BoolTensor<Self>,nr:usize)->FloatTensor<Self>;
 }
 impl ScorerReplayOps for CubeBackend{
-    fn scorer_replay(spans:CubeTensor,slots:CubeTensor,documents:CubeTensor,relations:CubeTensor,weights:CubeTensor,
-        geometry:CubeTensor,logp:CubeTensor,addresses:IntTensor<Self>,span_ids:IntTensor<Self>,valid:BoolTensor<Self>,nr:usize)->CubeTensor{
-        let config=Config{h:spans.shape()[1],no_relation:nr};forward::<Self>(&Inputs{spans,slots,documents,relations,weights,geometry,logp,addresses,span_ids,valid,config})
+    fn scorer_replay(spans:CubeTensor,slots:CubeTensor,documents:CubeTensor,relations:CubeTensor,weights:CubeTensor,pairs:CubeTensor,
+        geometry:CubeTensor,logp:CubeTensor,addresses:IntTensor<Self>,span_ids:IntTensor<Self>,pair_ids:IntTensor<Self>,valid:BoolTensor<Self>,nr:usize)->CubeTensor{
+        let config=Config{h:spans.shape()[1],no_relation:nr};forward::<Self>(&Inputs{spans,slots,documents,relations,weights,pairs,geometry,logp,addresses,span_ids,pair_ids,valid,config})
     }
 }
 impl<B:FusionBackend+ScorerReplayOps> ScorerReplayOps for Fusion<B>{
-    fn scorer_replay(spans:FloatTensor<Self>,slots:FloatTensor<Self>,documents:FloatTensor<Self>,relations:FloatTensor<Self>,weights:FloatTensor<Self>,
-        geometry:FloatTensor<Self>,logp:FloatTensor<Self>,addresses:IntTensor<Self>,span_ids:IntTensor<Self>,valid:BoolTensor<Self>,nr:usize)->FloatTensor<Self>{
-        let config=Config{h:spans.shape()[1],no_relation:nr};forward::<Self>(&Inputs{spans,slots,documents,relations,weights,geometry,logp,addresses,span_ids,valid,config})
+    fn scorer_replay(spans:FloatTensor<Self>,slots:FloatTensor<Self>,documents:FloatTensor<Self>,relations:FloatTensor<Self>,weights:FloatTensor<Self>,pairs:FloatTensor<Self>,
+        geometry:FloatTensor<Self>,logp:FloatTensor<Self>,addresses:IntTensor<Self>,span_ids:IntTensor<Self>,pair_ids:IntTensor<Self>,valid:BoolTensor<Self>,nr:usize)->FloatTensor<Self>{
+        let config=Config{h:spans.shape()[1],no_relation:nr};forward::<Self>(&Inputs{spans,slots,documents,relations,weights,pairs,geometry,logp,addresses,span_ids,pair_ids,valid,config})
     }
 }
 impl<B:Backend+ScorerReplayOps,C:CheckpointStrategy> ScorerReplayOps for Autodiff<B,C>{
-    fn scorer_replay(spans:FloatTensor<Self>,slots:FloatTensor<Self>,documents:FloatTensor<Self>,relations:FloatTensor<Self>,weights:FloatTensor<Self>,
-        geometry:FloatTensor<Self>,logp:FloatTensor<Self>,addresses:IntTensor<Self>,span_ids:IntTensor<Self>,valid:BoolTensor<Self>,nr:usize)->FloatTensor<Self>{
+    fn scorer_replay(spans:FloatTensor<Self>,slots:FloatTensor<Self>,documents:FloatTensor<Self>,relations:FloatTensor<Self>,weights:FloatTensor<Self>,pairs:FloatTensor<Self>,
+        geometry:FloatTensor<Self>,logp:FloatTensor<Self>,addresses:IntTensor<Self>,span_ids:IntTensor<Self>,pair_ids:IntTensor<Self>,valid:BoolTensor<Self>,nr:usize)->FloatTensor<Self>{
         #[derive(Debug)]struct ReplayBackward;
-        impl<B:Backend> Backward<B,5> for ReplayBackward{
+        impl<B:Backend> Backward<B,6> for ReplayBackward{
             type State=Inputs<B>;
-            fn backward(self,ops:Ops<Self::State,5>,grads:&mut Gradients,_checkpointer:&mut Checkpointer){
+            fn backward(self,ops:Ops<Self::State,6>,grads:&mut Gradients,_checkpointer:&mut Checkpointer){
                 let values=backward::<B>(ops.state,grads.consume::<B>(&ops.node));
                 for (parent,value) in ops.parents.into_iter().zip(values){if let Some(parent)=parent{grads.register::<B>(parent.id,value);}}
             }
         }
-        let nodes=[spans.node(),slots.node(),documents.node(),relations.node(),weights.node()];
+        let nodes=[spans.node(),slots.node(),documents.node(),relations.node(),weights.node(),pairs.node()];
         let config=Config{h:spans.shape()[1],no_relation:nr};
-        let inputs=Inputs{spans:spans.into_primitive(),slots:slots.into_primitive(),documents:documents.into_primitive(),relations:relations.into_primitive(),weights:weights.into_primitive(),
-            geometry:geometry.into_primitive(),logp:logp.into_primitive(),addresses,span_ids,valid,config};
+        let inputs=Inputs{spans:spans.into_primitive(),slots:slots.into_primitive(),documents:documents.into_primitive(),relations:relations.into_primitive(),weights:weights.into_primitive(),pairs:pairs.into_primitive(),
+            geometry:geometry.into_primitive(),logp:logp.into_primitive(),addresses,span_ids,pair_ids,valid,config};
         let score=forward::<B>(&inputs);
         match ReplayBackward.prepare::<C>(nodes).compute_bound().stateful(){OpsKind::Tracked(prep)=>prep.finish(inputs,score),OpsKind::UnTracked(prep)=>prep.finish(score)}
     }
@@ -205,12 +208,12 @@ impl<B:Backend+ScorerReplayOps,C:CheckpointStrategy> ScorerReplayOps for Autodif
 /// One native-autodiff cache for the final scorer. Entry zero is EMPTY/invalid;
 /// ids restores the original record order without downloading any records.
 #[derive(Debug)]
-pub(crate) struct GpuSourceSpanCache{values:Tensor<2>,ids:Tensor<2,Int>,pub(crate) unique_count:usize}
+pub(crate) struct GpuSourceSpanCache{values:Tensor<2>,ids:Tensor<2,Int>,pub(crate) unique_count:usize,pub(super) pairs:pair_context::PairProjection}
 #[derive(Debug,Clone)]
 struct SourceSpans{values:Tensor<2>,source_weight:Tensor<2>,bias:Option<Tensor<1>>,prior:Option<(crate::span_prior::SpanPrior,crate::span_prior::SpanPriorCache)>,
-    fallback_prefix:Option<Tensor<2>>,doc_first:Tensor<1,Bool>,tokens:usize,batch:usize}
+    prefix:SourcePrefix,tokens:usize,batch:usize}
 #[derive(Debug,Clone)]
-pub(crate) struct GpuScorerReplay{source:SourceSpans,slots:Tensor<2>,documents:Tensor<2>,relations:Tensor<2>,weights:Tensor<1>,config:Config}
+pub(crate) struct GpuScorerReplay{source:SourceSpans,slots:Tensor<2>,documents:Tensor<2>,relations:Tensor<2>,weights:Tensor<1>,pair_weight:Tensor<2>,config:Config}
 /// Relation features are projected from the round's attached semantic inventory;
 /// the custom replay VJP returns their adjoints to the shared definition encoder.
 impl GpuScorerReplay{
@@ -224,18 +227,11 @@ impl GpuScorerReplay{
             model.tuple_input.weight.val().reshape([(5*h+9)*2*h]),bias(&model.tuple_input.bias,2*h),
             model.tuple_hidden.weight.val().reshape([2*h*h]),bias(&model.tuple_hidden.bias,h),
             model.scoring_output.weight.val().reshape([h]),bias(&model.scoring_output.bias,1)],0);
-        let fallback_prefix=if cache.span_prior.is_none(){
-            let mut rows=Vec::with_capacity(batch);for row in 0..batch{let mut pieces=Vec::new();let mut end=0;
-                for &(first,last) in context.document_ranges[row].iter(){pieces.push(context.h_final.clone().slice([row..row+1,first..last+1]).cumsum(1));end=last+1;}
-                if end<tokens{pieces.push(Tensor::zeros([1,tokens-end,h],&device));}rows.push(Tensor::cat(pieces,1));}
-            Some(Tensor::cat(rows,0).reshape([batch*tokens,h]))
-        }else{None};
-        let mut first=vec![false;batch*tokens];for row in 0..batch{for &(start,_) in context.document_ranges[row].iter(){first[row*tokens+start]=true;}}
         let source=SourceSpans{values:context.values.clone().reshape([batch*(tokens+1),h]),source_weight:model.span_input.weight.val().slice([0..3*h,0..h]),
-            bias:model.span_input.bias.as_ref().map(|bias|bias.val()),prior:cache.span_prior.clone(),fallback_prefix,
-            doc_first:boolean(first,[batch*tokens],&device),tokens,batch};
+            bias:model.span_input.bias.as_ref().map(|bias|bias.val()),prior:cache.span_prior.clone(),
+            prefix:cache.source_prefix(context).clone(),tokens,batch};
         let config=Config{h,no_relation};assert_eq!(weights.dims(),[Layout::new(config).len()]);
-        Self{source,slots,documents,relations,weights,config}
+        Self{source,slots,documents,relations,weights,pair_weight:model.pair_context_input.weight.val(),config}
     }
     /// Integer GPU sort/group/inverse-map. The ONLY host read is the one scalar
     /// unique count needed to allocate U rows, never candidate/score data.
@@ -243,11 +239,12 @@ impl GpuScorerReplay{
         let [n,fields]=addresses.dims();assert_eq!(fields,8);assert_eq!(valid.dims(),[n]);let device=addresses.device();
         let field=|column:usize|addresses.clone().slice([0..n,column..column+1]).reshape([n]).cast(IntDType::I64);
         let row=field(0);let global=self.source.batch*self.source.tokens;
-        let positive=valid.clone().bool_and(field(3).not_equal_elem(self.config.no_relation as i64));
+        let positive=valid.clone().bool_and(field(3).not_equal_elem(self.config.no_relation as i64)).bool_and(field(3).greater_equal_elem(0));
         let key=|role:usize|{
             let start=row.clone()*self.source.tokens as i64+field(4+role*2);
             let end=row.clone()*self.source.tokens as i64+field(5+role*2);
-            (start*global as i64+end+1).mask_fill(positive.clone().bool_not(),0)
+            let valid_span=self.source.prefix.valid_spans(row.clone(),field(4+role*2),field(5+role*2));
+            (start*global as i64+end+1).mask_fill(positive.clone().bool_and(valid_span).bool_not(),0)
         };
         let keys=Tensor::cat(vec![key(0),key(1),Tensor::<1,Int>::zeros([1],&device).cast(IntDType::I64)],0);let total=2*n+1;
         let (sorted,permutation)=keys.sort_with_indices(0);
@@ -273,16 +270,13 @@ impl GpuScorerReplay{
         let interior=if let Some((encoder,cache))=&self.source.prior{
             encoder.scorer_representations_tensor(cache,rows.clone(),starts.clone(),ends.clone())
         }else{
-            let prefix=self.source.fallback_prefix.as_ref().expect("fallback source prefix");let base=rows*self.source.tokens as i64;
-            let upper=prefix.clone().select(0,base.clone()+ends.clone());
-            let lower=prefix.clone().select(0,base+(starts.clone()-1).clamp_min(0));
-            let first=self.source.doc_first.clone().select(0,start_global).reshape([unique_count,1]);
-            (upper-lower.mask_fill(first,0.0))/(ends-starts+1).float().reshape([unique_count,1])
+            self.source.prefix.span_means(rows,starts,ends)
         };
         let mut values=Tensor::cat(vec![a,b,interior],1).matmul(self.source.source_weight.clone());
         if let Some(bias)=&self.source.bias{values=values+bias.clone().reshape([1,self.config.h]);}
         let values=values.mask_fill(unique.equal_elem(0).reshape([unique_count,1]),0.0);
-        GpuSourceSpanCache{values,ids,unique_count}
+        let pairs=pair_context::project_pairs(&self.source.prefix,&self.pair_weight,addresses,valid,&ids,unique_count,self.config.no_relation);
+        GpuSourceSpanCache{values,ids,unique_count,pairs}
     }
     pub(crate) fn evaluate(&self,spans:&GpuSourceSpanCache,range:std::ops::Range<usize>,addresses:Tensor<2,Int>,geometry:Tensor<2>,logp:Tensor<1>,valid:Tensor<1,Bool>)->Tensor<1>{
         let [n,fields]=addresses.dims();assert_eq!(fields,8);assert!(n>0);
@@ -292,14 +286,14 @@ impl GpuScorerReplay{
         let logp=if spans.values.device().is_autodiff(){logp.autodiff().set_require_grad(false)}else{logp};
         let missing=valid.clone().bool_not();let addresses=addresses.mask_fill(missing.clone().reshape([n,1]),0);
         let geometry=geometry.mask_fill(missing.clone().reshape([n,1]),0.0);let logp=logp.mask_fill(missing,0.0);
-        let span_ids=spans.ids.clone().slice([range,0..2]);let c=self.config;
+        let pair_ids=spans.pairs.ids.clone().slice([range.clone()]);let span_ids=spans.ids.clone().slice([range,0..2]);let c=self.config;
         let score=<burn::backend::Dispatch as ScorerReplayOps>::scorer_replay(spans.values.clone().into_dispatch(),self.slots.clone().into_dispatch(),
-            self.documents.clone().into_dispatch(),self.relations.clone().into_dispatch(),self.weights.clone().into_dispatch(),geometry.into_dispatch(),logp.into_dispatch(),
-            addresses.into_dispatch(),span_ids.into_dispatch(),valid.into_dispatch(),c.no_relation);
+            self.documents.clone().into_dispatch(),self.relations.clone().into_dispatch(),self.weights.clone().into_dispatch(),spans.pairs.values.clone().into_dispatch(),geometry.into_dispatch(),logp.into_dispatch(),
+            addresses.into_dispatch(),span_ids.into_dispatch(),pair_ids.into_dispatch(),valid.into_dispatch(),c.no_relation);
         Tensor::from_dispatch(score)
     }
-    /// Geometry[8]+logP[1], address[8]+role cache ids[2]; bool validity separate.
-    pub(crate) fn retained_record_elements(&self,records:usize)->(usize,usize){(records*9,records*10)}
+    /// Geometry[8]+logP[1], address[8]+role ids[2]+pair id[1]; no per-record projection.
+    pub(crate) fn retained_record_elements(&self,records:usize)->(usize,usize){(records*9,records*11)}
     pub(crate) fn parameter_elements(&self)->usize{self.weights.shape().num_elements()}
 }
 #[cfg(test)]

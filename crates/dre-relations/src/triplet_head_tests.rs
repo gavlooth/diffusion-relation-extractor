@@ -481,3 +481,62 @@ fn gpu_soft_byte_evidence_cuda_smoke() {
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
     soft_byte_evidence_gradients(&dre_core::gpu_device());
 }
+
+#[test]
+#[ignore="Controlled CUDA public evidence/local-text intervention; requires DRE_TEST_GPU=1"]
+fn gpu_public_evidence_consumes_pair_context_without_changing_old_features(){
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device().autodiff();
+    let mut head=TripletDenoiserConfig::new().with_hidden(2).with_heads(1).with_head_dim(2)
+        .with_graph_hidden(4).with_circuit_states(2).init(&device);
+    set(&mut head.tuple_input.weight,Tensor::zeros([19,4],&device));
+    set(head.tuple_input.bias.as_mut().unwrap(),Tensor::ones([4],&device));
+    set(&mut head.tuple_hidden.weight,float(vec![1.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],[4,2],&device));
+    set(head.tuple_hidden.bias.as_mut().unwrap(),Tensor::zeros([2],&device));
+    set(&mut head.scoring_output.weight,float(vec![1.0,0.0],[2,1],&device));
+    set(&mut head.evidence_output.weight,Tensor::eye(2,&device));
+    let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[6],6),&device);
+    let plan=SlotPlan::queries(&layout.host,&[vec![2]]).unwrap();
+    let source=float((0..12).map(|i|(i as f32*0.4).sin()).collect(),[1,6,2],&device).require_grad();
+    let context=SourcePointerContext::new(&plan,source.clone(),&[
+        crate::pointer::SourcePointerDocument{row:0,document:0,first_token:0,text:"abcdef",
+            token_offsets:&[(0,1),(1,2),(2,3),(3,4),(4,5),(5,6)]}
+    ],head.pointer_head.none.val()).unwrap();
+    let cache=head.prepare(source.clone(),source,&layout);
+    let round=head.round(&plan,&plan.tensors(&device),&cache,&context,&relation_vectors(3,&device),
+        &RelationDomains::all(&plan,3,2,&device),&head.initial_state(&plan,2),None).unwrap();
+    let candidate=TripletCandidate{value:TripletValue::Fact{subject:RawSpan{start:1,end:2},relation:0,
+        object:RawSpan{start:4,end:5}},tokens:[1,1,4,4],byte_offsets:[0,1,0,1],probability:None};
+    let candidates=vec![Some(candidate);2];let records=vec![(0,candidate),(1,candidate)];
+    // Intervene only on the attached local source. Existing document values,
+    // span features, evidence keys, hidden, relation features and logP stay fixed.
+    let changed_source=(cache.source_h_final.clone()+0.8).detach().require_grad();
+    let mut changed=cache.clone();changed.source_h_final=changed_source.clone();changed.source_prefix=OnceLock::new();
+    let baseline=head.score_candidates(&cache,&context,&round,&records,2);
+    let zero_changed=head.score_candidates(&changed,&context,&round.clone(),&records,2);
+    close_named("zero new projection preserves score",&values(&baseline),&values(&zero_changed),0.0);
+    let (zero_a,zero_b)=head.evidence_for_candidates(&cache,&context,&round,&candidates,2);
+    let (zero_c,zero_d)=head.evidence_for_candidates(&changed,&context,&round,&candidates,2);
+    close_named("zero projection preserves public start evidence",&values(&zero_a),&values(&zero_c),0.0);
+    close_named("zero projection preserves public end evidence",&values(&zero_b),&values(&zero_d),0.0);
+    set(&mut head.pair_context_input.weight,Tensor::zeros([6,4],&device)
+        .slice_assign([2..3,0..1],Tensor::full([1,1],0.5,&device)));
+    let pair_cache=head.native_pair_projection(&cache,&context,&records,2);
+    assert_eq!(pair_cache.unique_count,2,"two owners share one projected pair plus EMPTY");
+    let native=head.tuple_embeddings(&cache,&context,&round,&records,2,
+        pair_cache.values.select(0,pair_cache.ids));
+    let native_score=head.scoring_output.forward(native).reshape([2]);
+    let replay_score=head.score_candidates(&cache,&context,&round.clone(),&records,2);
+    close_named("public native feature versus replay",&values(&native_score),&values(&replay_score),2e-5);
+    let changed_score=head.score_candidates(&changed,&context,&round.clone(),&records,2);
+    assert!(values(&changed_score).iter().zip(values(&replay_score)).any(|(a,b)|(a-b).abs()>1e-5));
+    let (a,b)=head.evidence_for_candidates(&cache,&context,&round,&candidates,2);
+    let (c,d)=head.evidence_for_candidates(&changed,&context,&round,&candidates,2);
+    assert!(values(&a).iter().zip(values(&c)).chain(values(&b).iter().zip(values(&d))).any(|(a,b)|(a-b).abs()>1e-6),
+        "actual public evidence caller consumes the local supporting text");
+    let gradients=(c.sum()+d.sum()).backward();
+    for gradient in [changed_source.grad(&gradients).map(|g|values(&g)),head.pair_context_input.weight.val().grad(&gradients).map(|g|values(&g))]{
+        let gradient=gradient.expect("public evidence attached pair/source adjoint");
+        assert!(gradient.iter().all(|v|v.is_finite())&&gradient.iter().any(|v|v.abs()>1e-8));
+    }
+}

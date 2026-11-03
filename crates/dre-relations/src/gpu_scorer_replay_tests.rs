@@ -3,7 +3,7 @@
 use super::*;
 use burn::module::{ModuleMapper, ModuleVisitor, Param};
 use burn::optim::GradientsParams;
-use burn::nn::{Linear, LinearConfig};
+use burn::nn::Linear;
 use burn::prelude::*;
 use burn::tensor::{Bool, Int, activation::{gelu, silu}};
 use crate::pointer::{SourcePointerContext, SourcePointerDocument};
@@ -78,6 +78,7 @@ fn model(device: &Device) -> OracleModel {
     set_matrix(&mut head.span_input.weight, 0.2, device);
     set_matrix(&mut head.tuple_input.weight, 0.7, device);
     set_matrix(&mut head.tuple_hidden.weight, 0.8, device);
+    set_matrix(&mut head.pair_context_input.weight, 1.4, device);
     set_bias(&mut head.tuple_input, 0.3, device);
     set_bias(&mut head.tuple_hidden, 0.6, device);
     set_matrix(&mut head.scoring_output.weight, 1.1, device);
@@ -152,6 +153,16 @@ fn ordinary_sp2(span: &SpanPrior, source: &Tensor<3>, start: usize, end: usize) 
     span.span_to_byte.forward(span.second_norm.forward(gelu(span.second.forward(first))))
 }
 
+/// Independent direct GPU reductions, without prefix sums or grouping.
+fn ordinary_pair(source:&Tensor<3>,row:usize,first:usize,last:usize,tokens:[usize;4])->Tensor<2>{
+    let device=source.device();let hidden=source.dims()[2];let [ss,se,os,oe]=tokens;
+    let left=ss.min(os);let right=se.max(oe)+1;let gap_lo=se.min(oe)+1;let gap_hi=ss.max(os);
+    let mean=|lo:usize,hi:usize|if lo<hi{source.clone().slice([row..row+1,lo..hi]).mean_dim(1).reshape([1,hidden])}
+        else{Tensor::zeros([1,hidden],&device)};
+    let radius=dre_attention::LOCAL_ATTENTION_RADIUS;
+    Tensor::cat(vec![mean(left.saturating_sub(radius).max(first),left),mean(gap_lo,gap_hi),
+        mean(right,(right+radius).min(last+1))],1)
+}
 fn ordinary(model: &OracleModel, context: &SourcePointerContext, h2: &Tensor<3>,
     hidden: &Tensor<3>, relations: &Tensor<2>, documents: &Tensor<2>, geometry: &Tensor<2>, logp: &Tensor<1>,
     use_sp2: bool) -> Tensor<1> {
@@ -188,11 +199,15 @@ fn ordinary(model: &OracleModel, context: &SourcePointerContext, h2: &Tensor<3>,
                 Tensor::ones([1, 1], &device)], 1);
             spans.push(silu(model.head.span_input.forward(Tensor::cat(vec![first, last, interior, span_geometry], 1))));
         }
+        let local=if relation==0{Tensor::zeros([1,3*H],&device)}else{
+            ordinary_pair(&context.h_final,0,0,TOKENS-1,[address[4] as usize,address[5] as usize,address[6] as usize,address[7] as usize])
+        };
         let relation = relations.clone().slice([relation..relation + 1]);
         let slot = hidden.clone().slice([0..1, owner..owner + 1]).reshape([1, H]);
         let document = documents.clone().slice([address[2] as usize..address[2] as usize + 1]);
         let wide = silu(model.head.tuple_input.forward(Tensor::cat(vec![spans.remove(0), relation,
-            spans.remove(0), slot, document, tuple_geometry, logp.clone().slice([index..index + 1]).reshape([1, 1])], 1)));
+            spans.remove(0), slot, document, tuple_geometry, logp.clone().slice([index..index + 1]).reshape([1, 1])], 1))
+            +model.head.pair_context_input.forward(local));
         let feature = silu(model.head.tuple_hidden.forward(wide));
         scores.push(model.head.scoring_output.forward(feature).reshape([1]));
     }
@@ -230,7 +245,9 @@ fn execute(base: &OracleModel, device: &Device, use_sp2: bool, replay: bool) -> 
         let scorer = GpuScorerReplay::new(&model.head, &cache, &context, &hidden, &relations, 0);
         let spans = scorer.prepare_spans(&addresses, &valid);
         assert!(spans.unique_count < 2 * BASE_RECORDS, "repeated source spans must share their GPU representation");
-        assert_eq!(scorer.retained_record_elements(RECORDS), (RECORDS * 9, RECORDS * 10));
+        assert_eq!(scorer.retained_record_elements(RECORDS), (RECORDS * 9, RECORDS * 11));
+        assert_eq!(spans.pairs.unique_count,3,"EMPTY and two distinct token-span pairs, irrespective of owners/repetitions");
+        assert_eq!(spans.pairs.values.dims(),[3,2*H],"projected local contexts are unique-pair-sized, never record-sized");
         assert_eq!(scorer.parameter_elements(), 12 * H * H + 30 * H + 1);
         // One union-wide node crosses the internal recomputation boundary.
         // The independent oracle compares every participating parameter/source
@@ -308,7 +325,8 @@ fn gpu_scorer_replay_matches_native_autodiff() {
         assert_eq!(replay.inputs["geometry"], None);
         assert_eq!(replay.inputs["logP"], None, "exact own logP is a read-only feature, not an upstream candidate-event graph");
         if use_sp2 { assert!(replay.inputs["H2 source"].as_ref().unwrap().iter().any(|value| value.abs() > 1e-8)); }
-        for (name, parameter) in [("tuple_input", &base.head.tuple_input.weight), ("tuple_hidden", &base.head.tuple_hidden.weight)] {
+        for (name, parameter) in [("tuple_input", &base.head.tuple_input.weight), ("tuple_hidden", &base.head.tuple_hidden.weight),
+            ("pair_context_input",&base.head.pair_context_input.weight)] {
             let gradient = values(replay.gradients.get::<2>(parameter.id).unwrap());
             assert!(gradient.iter().all(|value| value.is_finite()), "{name} gradients must be finite");
             assert!(gradient.iter().any(|value| value.abs() > 1e-8), "{name} must train");
@@ -320,90 +338,30 @@ fn gpu_scorer_replay_matches_native_autodiff() {
 }
 
 #[test]
-#[ignore = "Controlled tiny CUDA capacity identity oracle; requires DRE_TEST_GPU=1"]
-fn gpu_wide_deep_scorer_preserves_function_and_gradients() {
-    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
-    let device = dre_core::gpu_device().autodiff();
-    let mut head = model(&device).head;
-    let width = 5 * H + 9;
-    let rows = 7;
-    // The superseded single-hidden-layer scorer exists only as this test oracle.
-    let mut old_input = LinearConfig::new(width, H).init(&device);
-    set_matrix(&mut old_input.weight, 0.27, &device);
-    set_bias(&mut old_input, -0.4, &device);
-    set_matrix(&mut head.evidence_output.weight, 1.6, &device);
-    set_bias(&mut head.scoring_output, 0.8, &device);
-    set_bias(&mut head.evidence_output, -0.2, &device);
-    let old_score = head.scoring_output.clone().map(&mut FreshLeaves);
-    let old_evidence = head.evidence_output.clone().map(&mut FreshLeaves);
-
-    // Perform the actual widening/deepening identity on CUDA, not on host data.
-    let weight = old_input.weight.val();
-    head.tuple_input.weight = head.tuple_input.weight.clone().map(|_| {
-        Tensor::cat(vec![weight.clone(), weight.neg()], 1).detach().require_grad()
-    });
-    let bias = old_input.bias.as_ref().unwrap().val();
-    head.tuple_input.bias = head.tuple_input.bias.map(|parameter| parameter.map(|_| {
-        Tensor::cat(vec![bias.clone(), bias.neg()], 0).detach().require_grad()
-    }));
-    let identity = Tensor::<2>::eye(H, &device);
-    head.tuple_hidden.weight = head.tuple_hidden.weight.clone().map(|_| {
-        Tensor::cat(vec![identity.clone(), identity.neg()], 0).detach().require_grad()
-    });
-    head.tuple_hidden.bias = head.tuple_hidden.bias.map(|parameter| parameter.map(|_| {
-        Tensor::zeros([H], &device).require_grad()
-    }));
-    assert_eq!(head.tuple_input.weight.val().dims(), [width, 2 * H]);
-    assert_eq!(head.tuple_hidden.weight.val().dims(), [2 * H, H]);
-
-    let old_features = matrix(rows, width, -0.6, &device);
-    let new_features = old_features.clone().detach().require_grad();
-    let expected_feature = silu(old_input.forward(old_features.clone()));
-    let actual_feature = head.tuple_features(new_features.clone());
-    let expected_score = old_score.forward(expected_feature.clone());
-    let actual_score = head.scoring_output.forward(actual_feature.clone());
-    let expected_evidence = old_evidence.forward(expected_feature.clone());
-    let actual_evidence = head.evidence_output.forward(actual_feature.clone());
-    close("identity tuple feature", &values(actual_feature.clone()), &values(expected_feature.clone()), 3e-6);
-    let scores = values(expected_score.clone());
-    assert!(scores.iter().any(|score| score.abs() > 1e-3), "identity must preserve nonzero scores");
-    assert!(scores.iter().any(|score| (score - scores[0]).abs() > 1e-3), "identity must preserve nonconstant scores");
-    close("identity score", &values(actual_score.clone()), &scores, 3e-6);
-    close("identity evidence", &values(actual_evidence.clone()), &values(expected_evidence.clone()), 3e-6);
-
-    let score_coefficients = matrix(rows, 1, 0.4, &device).detach();
-    let evidence_coefficients = matrix(rows, H, 1.2, &device).detach();
-    let objective = |feature: Tensor<2>, score: Tensor<2>, evidence: Tensor<2>| {
-        (score * score_coefficients.clone()).sum()
-            + (evidence * evidence_coefficients.clone()).sum() * 0.3
-            + (feature.clone() * feature).sum() * 0.02
-    };
-    let expected_gradients = objective(expected_feature, expected_score, expected_evidence).backward();
-    let actual_gradients = objective(actual_feature, actual_score, actual_evidence).backward();
-    close("identity feature adjoint", &values(new_features.grad(&actual_gradients).unwrap()),
-        &values(old_features.grad(&expected_gradients).unwrap()), 3e-5);
-    let widened_gradient = head.tuple_input.weight.val().grad(&actual_gradients).unwrap();
-    let pulled_back = widened_gradient.clone().slice([0..width, 0..H])
-        - widened_gradient.slice([0..width, H..2 * H]);
-    close("identity original weight adjoint", &values(pulled_back),
-        &values(old_input.weight.val().grad(&expected_gradients).unwrap()), 3e-5);
-    let widened_bias = head.tuple_input.bias.as_ref().unwrap().val().grad(&actual_gradients).unwrap();
-    close("identity original bias adjoint", &values(widened_bias.clone().slice([0..H]) - widened_bias.slice([H..2 * H])),
-        &values(old_input.bias.as_ref().unwrap().val().grad(&expected_gradients).unwrap()), 3e-5);
-    for (name, actual, expected) in [
-        ("scoring output", &head.scoring_output, &old_score),
-        ("evidence output", &head.evidence_output, &old_evidence),
-    ] {
-        close(name, &values(actual.weight.val().grad(&actual_gradients).unwrap()),
-            &values(expected.weight.val().grad(&expected_gradients).unwrap()), 3e-5);
-        close(name, &values(actual.bias.as_ref().unwrap().val().grad(&actual_gradients).unwrap()),
-            &values(expected.bias.as_ref().unwrap().val().grad(&expected_gradients).unwrap()), 3e-5);
-    }
-    for (name, layer) in [("tuple_input", &head.tuple_input), ("tuple_hidden", &head.tuple_hidden)] {
-        for gradient in [values(layer.weight.val().grad(&actual_gradients).unwrap()),
-            values(layer.bias.as_ref().unwrap().val().grad(&actual_gradients).unwrap())] {
-            assert!(gradient.iter().all(|value| value.is_finite()), "{name} gradient must be finite");
-            assert!(gradient.iter().any(|value| value.abs() > 1e-8), "{name} must participate in training");
-        }
-    }
+#[ignore = "Controlled tiny CUDA zero-init and feature intervention oracle; requires DRE_TEST_GPU=1"]
+fn gpu_pair_context_zero_init_preserves_scorer_and_learns_local_text(){
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device().autodiff();
+    let mut head=TripletDenoiserConfig::new().with_hidden(H).with_heads(1).with_head_dim(H)
+        .with_graph_hidden(4).with_circuit_states(2).init(&device);
+    set_matrix(&mut head.scoring_output.weight,0.4,&device);
+    set_matrix(&mut head.evidence_output.weight,0.6,&device);
+    assert!(head.pair_context_input.bias.is_none());
+    assert_eq!(head.pair_context_input.weight.val().dims(),[3*H,2*H]);
+    assert!(values(head.pair_context_input.weight.val()).iter().all(|v|*v==0.0));
+    let old=matrix(7,5*H+9,0.1,&device);let local=matrix(7,3*H,1.3,&device);
+    let expected=silu(head.tuple_hidden.forward(silu(head.tuple_input.forward(old.clone()))));
+    let actual=head.tuple_features(old.clone(),head.pair_context_input.forward(local.clone()));
+    close("zero-init exact feature",&values(actual.clone()),&values(expected.clone()),0.0);
+    close("zero-init exact score",&values(head.scoring_output.forward(actual.clone())),&values(head.scoring_output.forward(expected.clone())),0.0);
+    close("zero-init exact evidence",&values(head.evidence_output.forward(actual.clone())),&values(head.evidence_output.forward(expected)),0.0);
+    let grads=head.scoring_output.forward(actual).sum().backward();
+    let gradient=values(head.pair_context_input.weight.val().grad(&grads).unwrap());
+    assert!(gradient.iter().any(|v|v.abs()>1e-8),"zero initialization still learns the new projection");
+    set_matrix(&mut head.pair_context_input.weight,0.8,&device);
+    let a=head.scoring_output.forward(head.tuple_features(old.clone(),head.pair_context_input.forward(local.clone())));
+    let b=head.scoring_output.forward(head.tuple_features(old,head.pair_context_input.forward(local+0.7)));
+    assert!(values(a).iter().zip(values(b)).any(|(a,b)|(a-b).abs()>1e-6),
+        "changing only local supporting text changes scores with every old input feature held fixed");
 }
+

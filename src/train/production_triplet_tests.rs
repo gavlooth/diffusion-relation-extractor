@@ -271,6 +271,7 @@ fn shared_scorer_relative_labels_match_host_loss_and_train_reused_mlp_gpu() {
         gradients.get::<2>(model.denoiser.tuple_input.weight.id),
         gradients.get::<2>(model.denoiser.tuple_hidden.weight.id),
         gradients.get::<2>(model.denoiser.scoring_output.weight.id),
+        gradients.get::<2>(model.denoiser.pair_context_input.weight.id),
     ] {
         let values = host(gradient.expect("shared scorer parameter gradient"));
         assert!(values.iter().all(|value| value.is_finite()));
@@ -315,6 +316,8 @@ fn final_union_matching_reuses_raw_roots_values_decisions_and_gradients_gpu(){
     let mut model=tiny_model(&config,&device);
     model.denoiser.scoring_output.weight=model.denoiser.scoring_output.weight.clone()
         .map(|value|Tensor::full(value.dims(),0.2,&device).require_grad());
+    model.denoiser.pair_context_input.weight=model.denoiser.pair_context_input.weight.clone()
+        .map(|value|Tensor::full(value.dims(),0.03,&device).require_grad());
     let tokens=example.tokenized.len();
     let layout=BatchLayout::new(DocumentLayout::packed(vec![vec![tokens]],tokens),&device);
     let plan=SlotPlan::queries(&layout.host,&[vec![2]]).unwrap();
@@ -427,7 +430,8 @@ fn final_union_matching_reuses_raw_roots_values_decisions_and_gradients_gpu(){
     assert!(source_gradient.iter().all(|value|value.is_finite()&&value.abs()<3e-5));
     let gradients=GradientsParams::from_grads(gradients,&model);
     for id in [model.denoiser.tuple_input.weight.id,model.denoiser.tuple_hidden.weight.id,
-        model.denoiser.scoring_output.weight.id,model.denoiser.joint_circuit.transition_logits.id]{
+        model.denoiser.pair_context_input.weight.id,model.denoiser.scoring_output.weight.id,
+        model.denoiser.joint_circuit.transition_logits.id]{
         let values=host(gradients.get::<2>(id).expect("matching-equivalent objective VJP participates"));
         assert!(values.iter().all(|value|value.is_finite()&&value.abs()<3e-5));
     }
@@ -1004,7 +1008,11 @@ impl ModuleVisitor for CompareGradients<'_>{
 #[test]
 fn actual_production_rollout_streaming_matches_retained_full_objective_cpu(){
     let device=Device::ndarray().autodiff();device.seed(5021);
-    let (example,config)=rollout_fixture();let model=tiny_model(&config,&device);let examples=[example];
+    let (example,config)=rollout_fixture();let mut model=tiny_model(&config,&device);let examples=[example];
+    model.denoiser.scoring_output.weight=model.denoiser.scoring_output.weight.clone()
+        .map(|value|Tensor::full(value.dims(),0.2,&device).require_grad());
+    model.denoiser.pair_context_input.weight=model.denoiser.pair_context_input.weight.clone()
+        .map(|value|Tensor::full(value.dims(),0.03,&device).require_grad());
     let mut streaming=execute_rollout(&model,&config,&examples,GradientLifecycle::Streaming,&device);
     let mut retained=execute_rollout(&model,&config,&examples,GradientLifecycle::Retained,&device);
     assert!((host(streaming.total.inner())[0]-host(retained.total.inner())[0]).abs()<2e-5);
@@ -1022,6 +1030,8 @@ fn actual_production_rollout_streaming_matches_retained_full_objective_cpu(){
     model.visit(&mut CompareGradients{expected:&expected,actual:&actual});
     assert!(host(actual.get::<2>(model.denoiser.root_output.weight.id).unwrap()).iter().any(|value|value.abs()>1e-9));
     assert!(host(actual.get::<2>(model.mention_head.first.weight.id).unwrap()).iter().any(|value|value.abs()>1e-9));
+    assert!(host(actual.get::<2>(model.denoiser.pair_context_input.weight.id).expect("pair-context projection gradient"))
+        .iter().any(|value|value.abs()>1e-9));
 }
 #[test]
 fn actual_production_rollout_trains_four_source_priors_with_frozen_encoder_cpu(){
@@ -1394,6 +1404,10 @@ fn gpu_sampled_pool_real_rollout_and_extraction() {
     // tuple-input gradients on its first update even though the scalar learns.
     model.denoiser.scoring_output.weight = model.denoiser.scoring_output.weight.clone()
         .map(|value| Tensor::full(value.dims(), 0.2, &device).require_grad());
+    // A trained nonzero projection must traverse attached local means back into
+    // the round-local source leaf, not just learn its own fresh zero weight.
+    model.denoiser.pair_context_input.weight=model.denoiser.pair_context_input.weight.clone()
+        .map(|value|Tensor::full(value.dims(),0.01,&device).require_grad());
     // Bound only this explicit rollout plan. The saved production update checks
     // native outer packing; extraction below still uses the native query policy.
     let slots = 4;
@@ -1437,6 +1451,7 @@ fn gpu_sampled_pool_real_rollout_and_extraction() {
         ("scoring_output", gradients.get::<2>(model.denoiser.scoring_output.weight.id)),
         ("tuple_input", gradients.get::<2>(model.denoiser.tuple_input.weight.id)),
         ("tuple_hidden", gradients.get::<2>(model.denoiser.tuple_hidden.weight.id)),
+        ("pair_context_input", gradients.get::<2>(model.denoiser.pair_context_input.weight.id)),
         ("relation_head", gradients.get::<2>(model.denoiser.relation_head.weight.id)),
         ("relation_projection", gradients.get::<2>(model.denoiser.joint_circuit.relation_projection.weight.id)),
         ("definition_encoder", gradients.get::<2>(model.encoder.embedding.table.weight.id)),
@@ -1550,12 +1565,14 @@ fn semantic_definition_encoder_dynamic_inventory_gpu(){
 #[cfg(feature="cuda")]
 #[test]
 #[ignore="Controlled CUDA production rollout regression; requires DRE_TEST_GPU=1"]
-fn semantic_streamed_definition_adjoints_real_production_rollout_gpu(){
+fn semantic_streamed_pair_context_and_definition_adjoints_real_production_rollout_gpu(){
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
     let device=dre_core::gpu_device().autodiff();device.seed(5399);
     let (example,base_config)=rollout_fixture();let mut model=tiny_model_with_width(&base_config,&device,64);
     model.denoiser.scoring_output.weight=model.denoiser.scoring_output.weight.clone()
         .map(|value|Tensor::full(value.dims(),0.2,&device).require_grad());
+    model.denoiser.pair_context_input.weight=model.denoiser.pair_context_input.weight.clone()
+        .map(|value|Tensor::full(value.dims(),0.01,&device).require_grad());
     let (tokenizer,_)=dre_text::SentencePieceTokenizer::load(&crate::fixture_tokenizer_config()).unwrap();
     let pad=tokenizer.special_id("<pad>").unwrap();let examples=[example];
     let physical=PlannedMicrobatch{placement:vec![vec![0]],tokens:examples[0].tokenized.len(),
@@ -1594,6 +1611,16 @@ fn semantic_streamed_definition_adjoints_real_production_rollout_gpu(){
         for (&a,&b) in adjoint.iter().zip(&oracle){
             assert!(a.is_finite()&&b.is_finite());assert!((a-b).abs()<1e-3*(1.0+b.abs()));
         }
+        let source=streaming.source_adjoints.take().expect("streamed local-context source adjoints");
+        let source_oracle=retained.source_adjoints.take().expect("retained local-context source oracle");
+        for (actual,expected) in source.into_iter().zip(source_oracle){
+            let actual=host(actual);let expected=host(expected);
+            assert!(actual.iter().any(|value|value.abs()>1e-9));
+            for (&a,&b) in actual.iter().zip(&expected){
+                assert!(a.is_finite()&&b.is_finite());
+                assert!((a-b).abs()<1e-3*(1.0+b.abs()),"attached local-context source VJP: {a} != {b}");
+            }
+        }
         let actual=streaming.gradients.take().unwrap();let expected=retained.gradients.take().unwrap();
         for (name,id) in [
             ("definition encoder",model.encoder.embedding.table.weight.id),
@@ -1601,6 +1628,7 @@ fn semantic_streamed_definition_adjoints_real_production_rollout_gpu(){
             ("final scorer",model.denoiser.scoring_output.weight.id),
             ("scorer input",model.denoiser.tuple_input.weight.id),
             ("scorer hidden",model.denoiser.tuple_hidden.weight.id),
+            ("pair context input",model.denoiser.pair_context_input.weight.id),
         ]{
             let actual=host(actual.get::<2>(id).unwrap_or_else(||panic!("{name} must receive gradients")));
             let expected=host(expected.get::<2>(id).unwrap());
@@ -1618,6 +1646,7 @@ fn semantic_streamed_definition_adjoints_real_production_rollout_gpu(){
         config.train.freeze_encoder=true;
         let mut frozen=execute(&config,GradientLifecycle::Streaming);
         assert!(frozen.relation_adjoint.is_none());
+        assert!(frozen.source_adjoints.is_none(),"freeze suppresses source surrogates, not projection training");
         assert!(frozen.gradients.take().unwrap().get::<2>(model.encoder.embedding.table.weight.id).is_none(),
             "freeze suppresses the definition encoder surrogate");
     }

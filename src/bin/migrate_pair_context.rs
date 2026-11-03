@@ -1,4 +1,4 @@
-//! Widen/deepen a preserved semantic relation scorer without changing its initial function.
+//! Add a zero local supporting-text projection while preserving the existing scorer and resume state.
 use std::path::Path;
 use std::process::ExitCode;
 use std::io::Write;
@@ -16,11 +16,11 @@ fn run(args:&[String])->Result<(),String>{
         println!("{}",serde_json::json!({"options":args[5],"output":args[3],"other_options_unchanged":true}));return Ok(());
     }
     if args.len()!=4||args[0]!="--source"||args[2]!="--output"{
-        return Err("usage: BURN_DEVICE=cuda migrate_scorer_capacity --source PRESERVED_SEMANTIC_V2_BUNDLE --output NEW_WIDE_DEEP_BUNDLE\n       migrate_scorer_capacity --write-resume-options BUNDLE --output-root NEW_RUN_ROOT --options NEW_OPTIONS.json".into());
+        return Err("usage: BURN_DEVICE=cuda migrate_pair_context --source PRESERVED_WIDE_DEEP_V3_BUNDLE --output NEW_PAIR_CONTEXT_V4_BUNDLE\n       migrate_pair_context --write-resume-options BUNDLE --output-root NEW_RUN_ROOT --options NEW_OPTIONS.json".into());
     }
-    let manifest=diffusion_relation_extractor::train::scorer_capacity_conversion::migrate_scorer_capacity(Path::new(&args[1]),Path::new(&args[3])).map_err(|e|e.to_string())?;
+    let manifest=diffusion_relation_extractor::train::pair_context_conversion::migrate_pair_context(Path::new(&args[1]),Path::new(&args[3])).map_err(|e|e.to_string())?;
     println!("{}",serde_json::json!({"source":args[1],"output":args[3],"optimizer_steps":manifest.optimizer_steps,
-        "initialization":"CUDA [W,-W], [b,-b], [I;-I], zero hidden bias","source_modified":false,
+        "initialization":"CUDA zero pair-context projection; fresh ID, no Adam","source_modified":false,
         "function_preserving":true,"candidate_selection_policy_unchanged":true,"resume_bytes_unchanged":true}));Ok(())
 }
 fn main()->ExitCode{match run(&std::env::args().skip(1).collect::<Vec<_>>()){Ok(())=>ExitCode::SUCCESS,Err(e)=>{eprintln!("{e}");ExitCode::FAILURE}}}
@@ -37,7 +37,7 @@ mod tests{
 
     #[test]
     fn native_resume_option_export_changes_only_output_and_never_overwrites(){
-        let root=std::env::temp_dir().join(format!("dre-scorer-options-{}",burn::module::ParamId::new().val()));
+        let root=std::env::temp_dir().join(format!("dre-pair-context-options-{}",burn::module::ParamId::new().val()));
         std::fs::create_dir(&root).unwrap();
         let bundle=root.join("bundle");std::fs::create_dir(&bundle).unwrap();
         let options=ProductionOptions{output:"preserved-run".into(),freeze_encoder:false,

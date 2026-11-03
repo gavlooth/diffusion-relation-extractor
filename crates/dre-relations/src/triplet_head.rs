@@ -23,6 +23,9 @@ mod gpu_byte_evidence;
 #[path = "gpu_scorer_replay.rs"]
 pub(crate) mod gpu_scorer_replay;
 use gpu_scorer_replay::GpuScorerReplay;
+#[path = "pair_context.rs"]
+mod pair_context;
+use pair_context::SourcePrefix;
 
 pub const TRIPLET_ROUNDS: usize = 10;
 pub const TRIPLET_DRAWS: usize = 16;
@@ -101,6 +104,7 @@ impl TripletDenoiserConfig {
                 layer
             },
             tuple_hidden:LinearConfig::new(2*h,h).init(device),
+            pair_context_input:LinearConfig::new(3*h,2*h).with_bias(false).with_initializer(Initializer::Zeros).init(device),
             scoring_output:LinearConfig::new(h,1).with_initializer(Initializer::Zeros).init(device),
             evidence_output:LinearConfig::new(h,h).with_initializer(Initializer::Zeros).init(device),
             field_gates:Initializer::Zeros.init([CONTINUOUS_FIELDS],device),
@@ -130,6 +134,7 @@ pub struct TripletDenoiser {
     pub pointer_head:PointerHead,pub joint_circuit:JointCircuit,
     pub source_query:Param<Tensor<1>>,pub source_query_position:Linear,
     pub span_input:Linear,pub tuple_input:Linear,pub tuple_hidden:Linear,pub evidence_output:Linear,pub scoring_output:Linear,
+    pub pair_context_input:Linear,
     pub root_input:Linear,pub root_output:Linear,pub root_prior:Linear,
     pub field_gates:Param<Tensor<1>>,
     pub feedback_context_input:Linear,pub feedback_context_output:Linear,
@@ -144,6 +149,13 @@ pub struct TripletSourceCache {
     pub token_priors:Option<[Tensor<2>;4]>,
     pub span_prior:Option<(crate::span_prior::SpanPrior,crate::span_prior::SpanPriorCache)>,
     byte_source:OnceLock<Tensor<3>>,
+    source_h_final:Tensor<3>,
+    source_prefix:OnceLock<SourcePrefix>,
+}
+impl TripletSourceCache {
+    fn source_prefix(&self,context:&SourcePointerContext)->&SourcePrefix {
+        self.source_prefix.get_or_init(||SourcePrefix::new(self.source_h_final.clone(),context.document_ranges.iter().map(|ranges|ranges.as_slice())))
+    }
 }
 #[derive(Debug,Clone)]
 pub struct TripletEpisode {
@@ -325,6 +337,7 @@ impl TripletDenoiser {
             early_bank:self.sparse_global_attention_1.project_bank(early),
             final_bank:self.sparse_global_attention_2.project_bank(final_.clone()),
             document_values,document_offsets,
+            source_h_final:final_.clone(),source_prefix:OnceLock::new(),
             evidence_start_keys:project(&self.evidence_start_key,final_.clone(),self.mixed).mask_fill(missing.clone(),0.0),
             evidence_end_keys:project(&self.evidence_end_key,final_,self.mixed).mask_fill(missing,0.0),
             token_priors:None,span_prior:None,byte_source:OnceLock::new(),
@@ -403,11 +416,35 @@ impl TripletDenoiser {
         }
     }
     /// The shared H-dimensional tuple feature feeds both score and evidence heads.
-    fn tuple_features(&self,features:Tensor<2>)->Tensor<2>{
-        silu(self.tuple_hidden.forward(silu(self.tuple_input.forward(features))))
+    fn tuple_features(&self,features:Tensor<2>,pair_context:Tensor<2>)->Tensor<2>{
+        silu(self.tuple_hidden.forward(silu(self.tuple_input.forward(features)+pair_context)))
+    }
+    fn native_pair_projection(&self,cache:&TripletSourceCache,context:&SourcePointerContext,
+        records:&[(usize,TripletCandidate)],no_relation:usize)->pair_context::PairProjection {
+        let n=records.len();let queries=context.slot_documents[0].len();let device=context.values.device();
+        let mut spans=std::collections::BTreeMap::new();let mut ids=Vec::with_capacity(n*2);let mut addresses=Vec::with_capacity(n*8);
+        for &(owner,candidate) in records {
+            let row=owner/queries;let query=owner%queries;
+            let (relation,tokens)=match candidate.value {
+                TripletValue::Empty=>(no_relation,[0;4]),
+                TripletValue::Fact{subject,relation,object}=>{
+                    let a=Self::tuple_span(context,row,query,subject);let b=Self::tuple_span(context,row,query,object);
+                    (relation,[a[2],a[3],b[2],b[3]])
+                }
+            };
+            addresses.extend([row,owner,0,relation,tokens[0],tokens[1],tokens[2],tokens[3]].map(|v|v as i32));
+            for role in 0..2 {
+                let id=if relation==no_relation{0}else{
+                    let next=spans.len()+1;*spans.entry((row,tokens[role*2],tokens[role*2+1])).or_insert(next)
+                };
+                ids.push(id as i32);
+            }
+        }
+        pair_context::project_pairs(cache.source_prefix(context),&self.pair_context_input.weight.val(),
+            &int(addresses,[n,8],&device),&boolean(vec![true;n],[n],&device),&int(ids,[n,2],&device),spans.len()+1,no_relation)
     }
     fn tuple_embeddings(&self,cache:&TripletSourceCache,context:&SourcePointerContext,round:&TripletRound,
-        records:&[(usize,TripletCandidate)],no_relation:usize)->Tensor<2> {
+        records:&[(usize,TripletCandidate)],no_relation:usize,pair_context:Tensor<2>)->Tensor<2> {
         use burn::tensor::IndexingUpdateOp;
         let slots=&round.hidden;let [batch,queries,h]=slots.dims();let n=records.len();let device=slots.device();
         let _phase=dre_core::profile::phase("denoiser.tuple",||device.clone());
@@ -449,7 +486,7 @@ impl TripletDenoiser {
         let logp=round.candidate_log_probs(records).reshape([n,1]);
         let possible=logp.clone().not_equal_elem(f32::NEG_INFINITY);
         self.tuple_features(Tensor::cat(vec![subject,relation,object,slot,source,float(geometry,[n,8],&device),
-            logp.mask_fill(possible.clone().bool_not(),0.0)],1)).mask_fill(possible.bool_not(),0.0)
+            logp.mask_fill(possible.clone().bool_not(),0.0)],1),pair_context).mask_fill(possible.bool_not(),0.0)
     }
     /// Score public complete tuples through the same compact replay as the pool.
     /// Host records are source annotations or final public records, never proposals
@@ -1029,9 +1066,12 @@ impl TripletDenoiser {
         let records:Vec<_>=candidates.iter().enumerate().filter_map(|(owner,candidate)|candidate.as_ref()
             .filter(|_|context.slot_documents[owner/queries][owner%queries].is_some()).map(|candidate|(owner,*candidate))).collect();
         let mut tuple=Tensor::zeros([batch*queries,h],&device);
-        for tile in records.chunks(512) {let n=tile.len();
+        let pairs=if records.is_empty(){None}else{Some(self.native_pair_projection(cache,context,&records,no_relation))};
+        for (tile_index,tile) in records.chunks(512).enumerate() {let n=tile.len();let first=tile_index*512;
+            let pairs=pairs.as_ref().expect("nonempty evidence records");
+            let projected=pairs.values.clone().select(0,pairs.ids.clone().slice([first..first+n]));
             tuple=tuple.select_assign(0,int(tile.iter().map(|(owner,_)|*owner as i32).collect(),[n],&device),
-                self.tuple_embeddings(cache,context,round,tile,no_relation),IndexingUpdateOp::Assign);
+                self.tuple_embeddings(cache,context,round,tile,no_relation,projected),IndexingUpdateOp::Assign);
         }
         let feature=round.hidden.clone()+self.evidence_output.forward(tuple).reshape([batch,queries,h]);
         let outside=context.outside.clone().slice([0..batch,0..queries,0..context.none]);
