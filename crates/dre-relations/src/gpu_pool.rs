@@ -2,7 +2,7 @@
 use super::*;
 use burn::tensor::{Int, Bool};
 use crate::gpu_sampling::GpuTupleProposals;
-use crate::gpu_metadata::{masked_unique_scatter,unique_int_scatter};
+use crate::gpu_metadata::{inclusive_scan,masked_unique_scatter,unique_int_scatter};
 
 /// One EMPTY row plus at most sixteen proposals from each of ten rounds.
 /// Append storage preserves logical IDs; expensive consumers use `compact()`.
@@ -43,7 +43,7 @@ impl CompactIndices {
         use burn::tensor::IntDType;
         let [groups,width]=mask.dims();let allocated=groups*width;
         let prefix=if allocated==0 {Tensor::<1,Int>::zeros([0],&mask.device()).cast(IntDType::I32)}else{
-            mask.clone().reshape([allocated]).int().cast(IntDType::I32).cumsum(0)
+            inclusive_scan(mask.clone().reshape([allocated]).int().cast(IntDType::I32))
         };
         Self::from_prefix(mask,prefix)
     }
@@ -121,11 +121,11 @@ impl GpuCompactRecords {
         // overflow from packing wide raw byte offsets into mixed-radix keys.
         for column in columns {
             let (sorted,permutation)=column.sort_with_indices(0);
-            let rank=flags(sorted).cumsum(0)-1;
+            let rank=inclusive_scan(flags(sorted))-1;
             let rank=unique_int_scatter(permutation.cast(IntDType::I32),rank,n,0);
             let key=group*(n+1) as i64+rank.cast(IntDType::I64);
             let (sorted,permutation)=key.sort_with_indices(0);
-            let rank=flags(sorted).cumsum(0)-1;
+            let rank=inclusive_scan(flags(sorted))-1;
             group=unique_int_scatter(permutation.cast(IntDType::I32),rank,n,0).cast(IntDType::I64);
         }
         // A tie is always won by the first original row, not a backend sort tie.

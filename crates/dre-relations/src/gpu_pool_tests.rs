@@ -12,6 +12,28 @@ fn gpu()->Device {
 
 #[test]
 #[ignore = "CUDA regression; requires DRE_TEST_GPU=1"]
+fn metadata_inclusive_scan_boundaries_strides_and_signed_values_gpu() {
+    let device=gpu();
+    // 65,537 crosses the recursive block-total boundary; the million-row case
+    // exercises the same linear-work hierarchy used by production inventories.
+    for n in [0usize,1,31,32,255,256,257,513,65_537,1_048_579] {
+        for signed in [false,true] {
+            let values=(0..n).map(|i|if signed {(i%13) as i32-6}else{i32::from(i%5!=1)}).collect::<Vec<_>>();
+            let mut sum=0i64;
+            let expected=values.iter().map(|&value|{sum+=value as i64;sum}).collect::<Vec<_>>();
+            for strided in [false,true] {
+                let input=if strided&&n>0 {
+                    let backing=values.iter().flat_map(|&value|[value,0x5a5a5a5a]).collect::<Vec<_>>();
+                    int(backing,[2*n],&device).slice([burn::tensor::Slice::new(0,Some((2*n) as isize),2)])
+                }else{int(values.clone(),[n],&device)};
+                assert_eq!(ints(inclusive_scan(input)),expected,"length={n}, signed={signed}, strided={strided}");
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "CUDA regression; requires DRE_TEST_GPU=1"]
 fn metadata_unique_scatter_skips_invalid_and_preserves_permutations_gpu() {
     let device=gpu();
     for n in [0usize,1,127,128,129,257] {

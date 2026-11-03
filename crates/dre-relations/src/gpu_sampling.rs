@@ -108,7 +108,7 @@ impl GpuByteProjection {
             Tensor::cat(vec![Tensor::<1,Int>::ones([1],&device).not_equal_elem(0),
                 condition.clone().slice([1..live_count]).not_equal(condition.clone().slice([0..live_count-1]))],0)
         };
-        let prefix=first.clone().int().cast(IntDType::I32).cumsum(0);
+        let prefix=crate::gpu_metadata::inclusive_scan(first.clone().int().cast(IntDType::I32));
         let selected=crate::triplet_head::CompactIndices::from_prefix(first.reshape([1,live_count]),prefix.clone());
         let unique_count=selected.count;
         let keys=condition.select(0,selected.indices.clone());

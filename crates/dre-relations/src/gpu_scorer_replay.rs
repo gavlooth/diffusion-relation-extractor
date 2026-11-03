@@ -245,7 +245,7 @@ impl GpuScorerReplay{
         let (sorted,permutation)=keys.sort_with_indices(0);
         let flags=if total>1{Tensor::cat(vec![Tensor::<1,Int>::ones([1],&device).cast(IntDType::I32),
             sorted.clone().slice([1..total]).not_equal(sorted.clone().slice([0..total-1])).int().cast(IntDType::I32)],0)}else{Tensor::<1,Int>::ones([1],&device).cast(IntDType::I32)};
-        let groups=flags.clone().cumsum(0)-1;
+        let groups=crate::gpu_metadata::inclusive_scan(flags.clone())-1;
         let count=groups.clone().max()+1;
         let unique_count=dre_core::profile::host_readback("source_span_unique_count",||count.to_data().try_to_vec_as::<i64>())
             .expect("GPU source-span unique count")[0] as usize;

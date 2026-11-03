@@ -80,6 +80,112 @@ pub(crate) fn unique_int_scatter(indices:Tensor<1,Int>,values:Tensor<1,Int>,leng
     Tensor::from_dispatch(result)
 }
 
+fn scan_meta(input:&TensorSpec)->TensorSpec {
+    TensorSpec::new(input.shape.clone(),DType::I32)
+}
+#[backend_extension(Cube,Fusion)]
+pub(crate) trait MetadataScanOps:Backend {
+    #[fusion(meta = scan_meta)]
+    fn metadata_scan(input:IntTensor<Self>)->IntTensor<Self>;
+}
+
+// A work-efficient Blelloch tree over 256 values, with two coalesced loads
+// per worker. Partial blocks contribute zeros, and every worker reaches every
+// barrier. Integer associativity permits this tree; FP32 scan order is untouched.
+#[cube(launch,address_type = "dynamic")]
+fn scan_blocks_kernel(input:&View<i32>,output:&mut View<i32>,totals:&mut View<i32>,
+    #[comptime] save_totals:bool) {
+    let block=CUBE_POS as usize;let lane=UNIT_POS as usize;
+    let n=input.shape(0);let blocks=(n+255)/256;
+    if block>=blocks {terminate!();}
+    let first=block*256+lane;let second=first+128;
+    let mut a=0i32;let mut b=0i32;
+    if first<n {a=input[first*input.stride(0)];}
+    if second<n {b=input[second*input.stride(0)];}
+    let mut tree=Shared::new_slice(256usize);
+    tree[lane]=a;tree[lane+128]=b;
+    sync_cube();
+    let mut step=1usize;
+    while step<256 {
+        let at=(lane+1)*step*2-1;
+        if at<256 {
+            let left=tree[at-step];let right=tree[at];
+            tree[at]=left+right;
+        }
+        sync_cube();
+        step*=2;
+    }
+    if lane==0 {
+        if comptime!(save_totals) {
+            let at=block*totals.stride(0);totals[at]=tree[255usize];
+        }
+        tree[255usize]=0i32;
+    }
+    sync_cube();
+    step=128usize;
+    while step>0 {
+        let at=(lane+1)*step*2-1;
+        if at<256 {
+            let left=tree[at-step];let right=tree[at];
+            tree[at-step]=right;tree[at]=right+left;
+        }
+        sync_cube();
+        step/=2;
+    }
+    if first<n {output[first]=tree[lane]+a;}
+    if second<n {output[second]=tree[lane+128]+b;}
+}
+
+#[cube(launch,address_type = "dynamic")]
+fn scan_offsets_kernel(output:&mut View<i32>,totals:&View<i32>) {
+    let block=CUBE_POS as usize;let lane=UNIT_POS as usize;
+    // The first block already has its global prefix. These guards are uniform
+    // across the whole block, including excess blocks in a 2D launch grid.
+    if block==0||block>=totals.shape(0) {terminate!();}
+    let offset=totals[(block-1)*totals.stride(0)];
+    let first=block*256+lane;let second=first+128;let n=output.shape(0);
+    if first<n {let value=output[first];output[first]=value+offset;}
+    if second<n {let value=output[second];output[second]=value+offset;}
+}
+
+fn scan_grid(client:&Client,blocks:usize)->CubeCount {
+    let (max_x,max_y,_)=client.properties().hardware.max_cube_count;
+    let x=blocks.min(max_x.min(u16::MAX as u32) as usize);let y=blocks.div_ceil(x);
+    assert!(y<=max_y as usize,"metadata scan exceeds device workgroup limits");
+    CubeCount::Static(x as u32,y as u32,1)
+}
+
+fn scan_i32(input:CubeTensor)->CubeTensor {
+    let n=input.shape()[0];
+    let output=CubeBackend::int_empty(Shape::new([n]),&input.device,IntDType::I32);
+    if n==0 {return output;}
+    let blocks=n.div_ceil(256);let client=input.client.clone();
+    let totals=CubeBackend::int_empty(Shape::new([if blocks>1 {blocks}else{0}]),&input.device,IntDType::I32);
+    scan_blocks_kernel::launch(&client,scan_grid(&client,blocks),CubeDim::new_1d(128),
+        circuit_address_type([&input,&output,&totals]),input.into_tensor_arg(),output.clone().into_tensor_arg(),
+        totals.clone().into_tensor_arg(),blocks>1);
+    if blocks>1 {
+        // Only block totals recurse. Total work/storage across levels is a
+        // geometric series, never full-inventory global passes at each level.
+        let totals=scan_i32(totals);
+        scan_offsets_kernel::launch(&client,scan_grid(&client,blocks),CubeDim::new_1d(128),
+            circuit_address_type([&output,&totals]),output.clone().into_tensor_arg(),totals.into_tensor_arg());
+    }
+    output
+}
+impl MetadataScanOps for CubeBackend {
+    fn metadata_scan(input:CubeTensor)->CubeTensor {scan_i32(input)}
+}
+
+/// Inclusive signed-I32 metadata prefix with O(N) work and no host readbacks.
+/// The input may be strided. Callers keep prefix/subtotal values in I32 range;
+/// floating-point cumulative sums must retain their existing ordered primitive.
+pub(crate) fn inclusive_scan(input:Tensor<1,Int>)->Tensor<1,Int> {
+    assert_eq!(input.dtype(),DType::I32,"metadata scan requires I32 input");
+    assert!(input.dims()[0]<=i32::MAX as usize,"metadata scan length fits i32");
+    Tensor::from_dispatch(<burn::backend::Dispatch as MetadataScanOps>::metadata_scan(input.inner().into_dispatch()))
+}
+
 fn float_scatter_meta(_values:&TensorSpec,_indices:&TensorSpec,length:&usize,_fill:&f32)->TensorSpec{
     TensorSpec::new(Shape::new([*length]),DType::F32)
 }

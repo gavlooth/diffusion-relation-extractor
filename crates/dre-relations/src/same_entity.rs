@@ -924,6 +924,3 @@ mod tests {
     }
 }
 
-#[cfg(test)]
-#[path = "cumsum_tests.rs"]
-mod cumsum_tests;

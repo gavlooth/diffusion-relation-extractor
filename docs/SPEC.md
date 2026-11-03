@@ -45,6 +45,10 @@ Integer ranges are created directly on GPU through Fusion/native CubeCL operatio
 
 Compact selections, inverse permutations and first representatives use parallel GPU writes to caller-proven unique destinations. Masked entries are skipped before reading their addresses; no invalid-row sink is processed. Restoring live byte values uses the same unique-destination rule, with an exact gather for its gradient. These operations replace rank-one scatter loops that serialized all updates in one GPU worker.
 
+Integer metadata prefixes use hierarchical parallel block scans and GPU block-total recursion, including partial and strided inputs. Floating-point source prefixes retain left-to-right FP32 addition. No scan performs a host tensor calculation or an allocation-count readback.
+
+When local-normalizer backward needs both input and table gradients, one fused GPU producer computes the input gradient and caches coefficients in a temporary tile of at most64MiB. The table gradient reuses those coefficients, retaining original owner order and sequential accumulation across tiles. Unsupported entries keep zero adjoints; no floating atomic reduction is used.
+
 CubeCL kernel and tuning caches are Turso databases. Inspect mutable caches only through the native environment API: an external SQLite connection can truncate the WAL without updating Turso's separate shared-memory state. A read-only cache after a WAL error cannot save new tuning results; preserve the database and all sidecars before repair, and verify persistence across processes without changing model checkpoints.
 
 ## Public behavior

@@ -1,8 +1,9 @@
 //! Legal-domain leaf contractions with compact statistics and source-shaped VJPs.
 //!
 //! Owner CSR visits only legal coordinates; transposed table CSR visits only
-//! owners using each source row/coordinate. Immutable metadata fixes reduction
-//! order. No query-by-value-by-state scores, adjoints, or floating atomics exist.
+//! owners using each source row/coordinate. Normalizer VJPs share temporary
+//! coefficient tiles of at most64MiB, never a retained query-by-value-by-state bank.
+//! Scalar state/owner sums keep their original order without floating atomics.
 use burn::backend::{AutodiffBackend, Backend, TensorMetadata, backend_extension,
     autodiff::{Autodiff, checkpoint::{base::Checkpointer, strategy::CheckpointStrategy},
         grads::Gradients, ops::{Backward, Ops, OpsKind}},
@@ -25,6 +26,8 @@ pub(crate) struct LeafDomain {
     pub table_offsets: Tensor<1, Int>,
     pub table_points: Tensor<1, Int>,
 }
+
+const COEFFICIENT_SCRATCH_BYTES:usize=64*1024*1024;
 fn forward_meta(high: &TensorSpec, _low: &TensorSpec, table: &TensorSpec, _potential: &TensorSpec,
     _local_maximum: &TensorSpec, coordinates: &TensorSpec, _owners: &TensorSpec, _owner_offsets: &TensorSpec,
     _table_offsets: &TensorSpec, _table_points: &TensorSpec, normalized: &bool) -> (TensorSpec, TensorSpec) {
@@ -150,83 +153,157 @@ fn forward_kernel(high: &View<f32>, low: &View<f32>, table: &View<f32>, potentia
     stats[at + 2 * stride] = inverse;
 }
 #[cube]
-fn adjoint(high: &View<f32>, low: &View<f32>, table: &View<f32>, potential: &View<f32>, local_maximum: &View<f32>,
-    stats: &View<f32>, grad: &View<f32>, owner: usize, coordinate: usize, state: usize, point: usize,
-    #[comptime] normalized: bool) -> f32 {
-    let stat_row = if comptime!(normalized) { point } else { owner * table.shape(2) + state };
-    let at = stat_row * stats.stride(0);
-    let maximum = stats[at];
-    let mut result = f32::cast_from(0.0f32);
-    if maximum != f32::NEG_INFINITY {
-        let residual = stats[at + stats.stride(1)];
-        let inverse = stats[at + 2 * stats.stride(1)];
-        let value = score(high, low, table, potential, local_maximum, owner, coordinate, state, normalized);
-        let column = if comptime!(normalized) { coordinate } else { state };
-        let batch = owner / high.shape(1);
-        let query = owner % high.shape(1);
-        let upstream = grad[batch * grad.stride(0) + query * grad.stride(1) + column * grad.stride(2)];
-        result = ((value.high - maximum) + (value.low - residual)).exp() * inverse * upstream;
+fn coefficient(high:&View<f32>,low:&View<f32>,table:&View<f32>,potential:&View<f32>,local_maximum:&View<f32>,
+    owner:usize,coordinate:usize,state:usize,maximum:f32,residual:f32,inverse:f32,#[comptime] normalized:bool)->f32 {
+    let value=score(high,low,table,potential,local_maximum,owner,coordinate,state,normalized);
+    ((value.high-maximum)+(value.low-residual)).exp()*inverse
+}
+
+#[cube]
+fn adjoint(high:&View<f32>,low:&View<f32>,table:&View<f32>,potential:&View<f32>,local_maximum:&View<f32>,
+    stats:&View<f32>,grad:&View<f32>,coefficients:&View<f32>,owner:usize,coordinate:usize,state:usize,point:usize,
+    point_first:usize,state_first:usize,state_count:usize,#[comptime] normalized:bool,#[comptime] cached:bool)->f32 {
+    let stat_row=if comptime!(normalized){point}else{owner*table.shape(2)+state};
+    let at=stat_row*stats.stride(0);let maximum=stats[at];let mut result=0.0f32;
+    // Absence must bypass upstream multiplication, including NaN upstreams.
+    // Supported zeros still multiply: suppressing them would hide NaN/+inf.
+    if maximum!=f32::NEG_INFINITY {
+        let mut factor=0.0f32;
+        if comptime!(cached) {
+            let index=(point-point_first)*state_count+state-state_first;
+            factor=coefficients[index*coefficients.stride(0)];
+        }else {
+            factor=coefficient(high,low,table,potential,local_maximum,owner,coordinate,state,maximum,
+                stats[at+stats.stride(1)],stats[at+2*stats.stride(1)],normalized);
+        }
+        let column=if comptime!(normalized){coordinate}else{state};
+        let batch=owner/high.shape(1);let query=owner%high.shape(1);
+        let upstream=grad[batch*grad.stride(0)+query*grad.stride(1)+column*grad.stride(2)];
+        result=factor*upstream;
     }
     result
 }
-#[cube(launch, address_type = "dynamic")]
-fn high_backward_kernel(high: &View<f32>, low: &View<f32>, table: &View<f32>, potential: &View<f32>, local_maximum: &View<f32>,
-    coordinates: &View<i32>, owners: &View<i32>, offsets: &View<i32>, stats: &View<f32>, grad: &View<f32>, output: &mut View<f32>,
-    #[comptime] normalized: bool) {
-    let index = ABSOLUTE_POS as usize;
-    let states = table.shape(2);
-    let mut owner = usize::cast_from(0u32);
-    let mut coordinate = usize::cast_from(0u32);
-    let mut state = usize::cast_from(0u32);
-    let mut first = usize::cast_from(0u32);
-    let mut last = usize::cast_from(0u32);
-    if comptime!(normalized) {
-        if index >= high.shape(0) * high.shape(1) * states { terminate!(); }
-        owner = index / states;
-        state = index % states;
-        first = usize::cast_from(offsets[owner * offsets.stride(0)]);
-        last = usize::cast_from(offsets[(owner + 1) * offsets.stride(0)]);
-    } else {
-        if index >= coordinates.shape(0) { terminate!(); }
-        owner = usize::cast_from(owners[index * owners.stride(0)]);
-        coordinate = usize::cast_from(coordinates[index * coordinates.stride(0)]);
-        last = states;
+
+/// Four points per CTA, with coalesced state lanes. Leaders add individual
+/// state terms serially, not a warp/tree partial, preserving the normalizer VJP.
+#[cube(launch,address_type="dynamic")]
+fn normalizer_high_kernel(high:&View<f32>,low:&View<f32>,table:&View<f32>,potential:&View<f32>,local_maximum:&View<f32>,
+    coordinates:&View<i32>,owners:&View<i32>,stats:&View<f32>,grad:&View<f32>,output:&mut View<f32>,
+    coefficients:&mut View<f32>,point_first_arg:InputScalar,point_last_arg:InputScalar,
+    state_first_arg:InputScalar,state_last_arg:InputScalar,#[comptime] cache:bool) {
+    let point_first=usize::cast_from(point_first_arg.get::<u64>());
+    let point_last=usize::cast_from(point_last_arg.get::<u64>());
+    let state_first=usize::cast_from(state_first_arg.get::<u64>());
+    let state_last=usize::cast_from(state_last_arg.get::<u64>());
+    let cube=CUBE_POS as usize;let unit=UNIT_POS as usize;
+    if cube>=(point_last-point_first+3)/4 {terminate!();}
+    let point=point_first+cube*4+unit/32;let lane=unit%32;let live=point<point_last;
+    let mut owner=usize::cast_from(0u32);let mut coordinate=usize::cast_from(0u32);
+    if live {
+        owner=usize::cast_from(owners[point*owners.stride(0)]);
+        coordinate=usize::cast_from(coordinates[point*coordinates.stride(0)]);
     }
-    let mut total = 0.0f32;
-    for item in first..last {
-        let i = if comptime!(normalized) { usize::cast_from(coordinates[item * coordinates.stride(0)]) } else { coordinate };
-        let k = if comptime!(normalized) { state } else { item };
-        let point = if comptime!(normalized) { item } else { index };
-        total += adjoint(high, low, table, potential, local_maximum, stats, grad, owner, i, k, point, normalized);
+    let batch=owner/high.shape(1);let query=owner%high.shape(1);let states=table.shape(2);
+    let destination=batch*output.stride(0)+query*output.stride(1)+coordinate*output.stride(2);
+    let mut total=0.0f32;
+    if live&&lane==0&&state_first>0 {total=output[destination];}
+    let mut factors=Shared::new_slice(128usize);
+    let mut upstreams=Shared::new_slice(128usize);
+    let mut support=Shared::new_slice(128usize);
+    let tiles=(state_last-state_first+31)/32;
+    for tile in 0..tiles {
+        let state_start=state_first+tile*32;let state=state_start+lane;
+        let mut factor=0.0f32;let mut upstream=0.0f32;let mut present=u32::cast_from(0u32);
+        if live&&state<state_last {
+            let at=(owner*states+state)*stats.stride(0);let maximum=stats[at];
+            if maximum!=f32::NEG_INFINITY {
+                factor=coefficient(high,low,table,potential,local_maximum,owner,coordinate,state,maximum,
+                    stats[at+stats.stride(1)],stats[at+2*stats.stride(1)],false);
+                upstream=grad[batch*grad.stride(0)+query*grad.stride(1)+state*grad.stride(2)];
+                present=u32::cast_from(1u32);
+            }
+            if comptime!(cache) {
+                let index=(point-point_first)*(state_last-state_first)+state-state_first;
+                let at=index*coefficients.stride(0);coefficients[at]=factor;
+            }
+        }
+        factors[unit]=factor;upstreams[unit]=upstream;support[unit]=present;
+        sync_cube();
+        if live&&lane==0 {
+            for column in 0..32 {
+                if state_start+column<state_last {
+                    let at=(unit/32)*32+column;let mut term=0.0f32;
+                    if support[at]!=0u32 {term=factors[at]*upstreams[at];}
+                    total+=term;
+                }
+            }
+        }
+        sync_cube();
     }
-    let column = if comptime!(normalized) { state } else { coordinate };
-    let batch = owner / high.shape(1);
-    let query = owner % high.shape(1);
-    let at = batch * output.stride(0) + query * output.stride(1) + column * output.stride(2);
-    output[at] = total;
+    if live&&lane==0 {output[destination]=total;}
 }
-#[cube(launch, address_type = "dynamic")]
-fn table_backward_kernel(high: &View<f32>, low: &View<f32>, table: &View<f32>, potential: &View<f32>, local_maximum: &View<f32>,
-    coordinates: &View<i32>, owners: &View<i32>, offsets: &View<i32>, points: &View<i32>, stats: &View<f32>, grad: &View<f32>,
-    output: &mut View<f32>, #[comptime] normalized: bool) {
-    let index = ABSOLUTE_POS as usize;
-    let states = table.shape(2);
-    let values = table.shape(1);
-    if index >= table.shape(0) * values * states { terminate!(); }
-    let state = index % states;
-    let coordinate = (index / states) % values;
-    let row = index / (values * states);
-    let group = row * values + coordinate;
-    let first = usize::cast_from(offsets[group * offsets.stride(0)]);
-    let last = usize::cast_from(offsets[(group + 1) * offsets.stride(0)]);
-    let mut total = 0.0f32;
-    for entry in first..last {
-        let point = usize::cast_from(points[entry * points.stride(0)]);
-        let owner = usize::cast_from(owners[point * owners.stride(0)]);
-        total += adjoint(high, low, table, potential, local_maximum, stats, grad, owner, coordinate, state, point, normalized);
+
+#[cube(launch,address_type="dynamic")]
+fn mixture_high_kernel(high:&View<f32>,low:&View<f32>,table:&View<f32>,potential:&View<f32>,local_maximum:&View<f32>,
+    coordinates:&View<i32>,offsets:&View<i32>,stats:&View<f32>,grad:&View<f32>,output:&mut View<f32>) {
+    let index=ABSOLUTE_POS as usize;let states=table.shape(2);
+    if index>=high.shape(0)*high.shape(1)*states {terminate!();}
+    let owner=index/states;let state=index%states;
+    let first=usize::cast_from(offsets[owner*offsets.stride(0)]);
+    let last=usize::cast_from(offsets[(owner+1)*offsets.stride(0)]);let mut total=0.0f32;
+    for point in first..last {
+        let coordinate=usize::cast_from(coordinates[point*coordinates.stride(0)]);
+        total+=adjoint(high,low,table,potential,local_maximum,stats,grad,high,owner,coordinate,state,point,
+            usize::cast_from(0u32),usize::cast_from(0u32),states,true,false);
     }
-    let at = row * output.stride(0) + coordinate * output.stride(1) + state * output.stride(2);
-    output[at] = total;
+    let batch=owner/high.shape(1);let query=owner%high.shape(1);
+    let at=batch*output.stride(0)+query*output.stride(1)+state*output.stride(2);output[at]=total;
+}
+
+#[cube]
+fn point_bound(points:&View<i32>,first:usize,last:usize,needle:usize)->usize {
+    let mut lower=first;let mut upper=last;
+    while lower<upper {
+        let middle=lower+(upper-lower)/2;
+        if usize::cast_from(points[middle*points.stride(0)])<needle {lower=middle+1;}else{upper=middle;}
+    }
+    lower
+}
+
+#[cube(launch,address_type="dynamic")]
+fn table_backward_kernel(high:&View<f32>,low:&View<f32>,table:&View<f32>,potential:&View<f32>,local_maximum:&View<f32>,
+    owners:&View<i32>,offsets:&View<i32>,points:&View<i32>,stats:&View<f32>,grad:&View<f32>,coefficients:&View<f32>,
+    output:&mut View<f32>,point_first_arg:InputScalar,point_last_arg:InputScalar,state_first_arg:InputScalar,
+    state_last_arg:InputScalar,#[comptime] normalized:bool,#[comptime] cached:bool) {
+    let point_first=usize::cast_from(point_first_arg.get::<u64>());
+    let point_last=usize::cast_from(point_last_arg.get::<u64>());
+    let state_first=usize::cast_from(state_first_arg.get::<u64>());
+    let state_last=usize::cast_from(state_last_arg.get::<u64>());
+    let index=ABSOLUTE_POS as usize;let state_count=state_last-state_first;let values=table.shape(1);
+    if index>=table.shape(0)*values*state_count {terminate!();}
+    let state=state_first+index%state_count;let group=index/state_count;
+    let coordinate=group%values;let row=group/values;
+    let mut first=usize::cast_from(offsets[group*offsets.stride(0)]);
+    let mut last=usize::cast_from(offsets[(group+1)*offsets.stride(0)]);
+    if comptime!(cached) {
+        if first==last {terminate!();}
+        let minimum=usize::cast_from(points[first*points.stride(0)]);
+        let maximum=usize::cast_from(points[(last-1)*points.stride(0)]);
+        if maximum<point_first||minimum>=point_last {terminate!();}
+        first=point_bound(points,first,last,point_first);
+        last=point_bound(points,first,last,point_last);
+        if first==last {terminate!();}
+    }
+    let at=row*output.stride(0)+coordinate*output.stride(1)+state*output.stride(2);
+    let mut total=0.0f32;
+    if comptime!(cached) {total=output[at];}
+    for entry in first..last {
+        let point=usize::cast_from(points[entry*points.stride(0)]);
+        let owner=usize::cast_from(owners[point*owners.stride(0)]);
+        total+=adjoint(high,low,table,potential,local_maximum,stats,grad,coefficients,owner,coordinate,state,point,
+            point_first,state_first,state_count,normalized,cached);
+    }
+    output[at]=total;
 }
 #[cube(launch, address_type = "dynamic")]
 fn potential_backward_kernel(high: &View<f32>, coordinates: &View<i32>, owners: &View<i32>, stats: &View<f32>, grad: &View<f32>, output: &mut View<f32>) {
@@ -248,10 +325,15 @@ fn potential_backward_kernel(high: &View<f32>, coordinates: &View<i32>, owners: 
 fn dispatch(client: &Client, elements: usize) -> CubeCount {
     let blocks = elements.div_ceil(128);
     let (mx, my, _) = client.properties().hardware.max_cube_count;
-    let x = blocks.min(mx.min(u16::MAX as u32) as usize).max(1);
-    let y = blocks.div_ceil(x).max(1);
+    let maximum=mx.min(u16::MAX as u32) as usize;
+    let y=blocks.div_ceil(maximum).max(1);
+    let x=blocks.div_ceil(y).max(1);
     assert!(y <= my as usize, "leaf domain dispatch exceeds device limits");
     CubeCount::Static(x as u32, y as u32, 1)
+}
+
+fn index_arg(value:usize)->InputScalar {
+    InputScalar::new(value as u64,cubecl::ir::UIntKind::U64)
 }
 fn initialize(tensor: &CubeTensor, absent: bool) {
     let elements = tensor.shape().num_elements();
@@ -288,23 +370,75 @@ impl LeafDomainOps for CubeBackend {
         let dh = Self::float_empty(if high_grad { high.shape() } else { Shape::new([0]) }, &high.device, DType::F32.into());
         let dt = Self::float_empty(if table_grad { table.shape() } else { Shape::new([0]) }, &high.device, DType::F32.into());
         let dp = Self::float_empty(if potential_grad { potential.shape() } else { Shape::new([0]) }, &high.device, DType::F32.into());
-        if high_grad {
-            if !normalized { initialize(&dh, false); }
-            let elements = if normalized { high.shape().num_elements() } else { coordinates.shape()[0] };
-            if elements > 0 {
-                high_backward_kernel::launch(&client, dispatch(&client, elements), CubeDim::new_1d(128),
-                    circuit_address_type([&high, &low, &table, &potential, &local_maximum, &coordinates, &owners, &owner_offsets, &stats, &grad, &dh]),
-                    high.clone().into_tensor_arg(), low.clone().into_tensor_arg(), table.clone().into_tensor_arg(), potential.clone().into_tensor_arg(),
-                    local_maximum.clone().into_tensor_arg(), coordinates.clone().into_tensor_arg(), owners.clone().into_tensor_arg(),
-                    owner_offsets.into_tensor_arg(), stats.clone().into_tensor_arg(), grad.clone().into_tensor_arg(), dh.clone().into_tensor_arg(), normalized);
+        let points=coordinates.shape()[0];let states=table.shape()[2];
+        let consume_table=|coefficients:&CubeTensor,point_first:usize,point_last:usize,
+            state_first:usize,state_last:usize,cached:bool| {
+            let elements=table.shape()[0]*table.shape()[1]*(state_last-state_first);
+            if table_grad&&elements>0 {
+                table_backward_kernel::launch(&client,dispatch(&client,elements),CubeDim::new_1d(128),
+                    circuit_address_type([&high,&low,&table,&potential,&local_maximum,&owners,&table_offsets,&table_points,
+                        &stats,&grad,coefficients,&dt]),
+                    high.clone().into_tensor_arg(),low.clone().into_tensor_arg(),table.clone().into_tensor_arg(),
+                    potential.clone().into_tensor_arg(),local_maximum.clone().into_tensor_arg(),owners.clone().into_tensor_arg(),
+                    table_offsets.clone().into_tensor_arg(),table_points.clone().into_tensor_arg(),stats.clone().into_tensor_arg(),
+                    grad.clone().into_tensor_arg(),coefficients.clone().into_tensor_arg(),dt.clone().into_tensor_arg(),
+                    index_arg(point_first),index_arg(point_last),index_arg(state_first),index_arg(state_last),normalized,cached);
             }
-        }
-        if table_grad && dt.shape().num_elements() > 0 {
-            table_backward_kernel::launch(&client, dispatch(&client, dt.shape().num_elements()), CubeDim::new_1d(128),
-                circuit_address_type([&high, &low, &table, &potential, &local_maximum, &coordinates, &owners, &table_offsets, &table_points, &stats, &grad, &dt]),
-                high.clone().into_tensor_arg(), low.into_tensor_arg(), table.into_tensor_arg(), potential.into_tensor_arg(), local_maximum.into_tensor_arg(),
-                coordinates.clone().into_tensor_arg(), owners.clone().into_tensor_arg(), table_offsets.into_tensor_arg(), table_points.into_tensor_arg(),
-                stats.clone().into_tensor_arg(), grad.clone().into_tensor_arg(), dt.clone().into_tensor_arg(), normalized);
+        };
+        if !normalized&&high_grad {
+            initialize(&dh,false);
+            let produce=|coefficients:&CubeTensor,point_first:usize,point_last:usize,
+                state_first:usize,state_last:usize,cache:bool| {
+                let threads=(point_last-point_first).div_ceil(4).checked_mul(128).expect("normalizer VJP dispatch fits usize");
+                if threads>0 {
+                    normalizer_high_kernel::launch(&client,dispatch(&client,threads),CubeDim::new_1d(128),
+                        circuit_address_type([&high,&low,&table,&potential,&local_maximum,&coordinates,&owners,&stats,&grad,&dh,coefficients]),
+                        high.clone().into_tensor_arg(),low.clone().into_tensor_arg(),table.clone().into_tensor_arg(),
+                        potential.clone().into_tensor_arg(),local_maximum.clone().into_tensor_arg(),coordinates.clone().into_tensor_arg(),
+                        owners.clone().into_tensor_arg(),stats.clone().into_tensor_arg(),grad.clone().into_tensor_arg(),
+                        dh.clone().into_tensor_arg(),coefficients.clone().into_tensor_arg(),
+                        index_arg(point_first),index_arg(point_last),index_arg(state_first),index_arg(state_last),cache);
+                }
+            };
+            if table_grad {
+                initialize(&dt,false);
+                if points>0 {
+                    let capacity=COEFFICIENT_SCRATCH_BYTES/std::mem::size_of::<f32>();
+                    let state_capacity=states.min(capacity);
+                    let point_capacity=(capacity/state_capacity).min(points);
+                    // One-dimensional storage bounds physical scratch even when
+                    // the backend aligns rows. Nothing is saved in AD state.
+                    let coefficients=Self::float_empty(Shape::new([point_capacity*state_capacity]),&high.device,DType::F32.into());
+                    let mut point_first=0;
+                    while point_first<points {
+                        let point_last=(point_first+point_capacity).min(points);let mut state_first=0;
+                        while state_first<states {
+                            let state_last=(state_first+state_capacity).min(states);
+                            produce(&coefficients,point_first,point_last,state_first,state_last,true);
+                            // Chunks append each original owner term, not a
+                            // regrouped chunk partial or an atomic reduction.
+                            consume_table(&coefficients,point_first,point_last,state_first,state_last,true);
+                            state_first=state_last;
+                        }
+                        point_first=point_last;
+                    }
+                }
+            }else {
+                // The cache stores compile away: no unrequested scratch or
+                // table work is allocated for a high-only normalizer VJP.
+                produce(&dh,0,points,0,states,false);
+            }
+        }else {
+            if high_grad&&high.shape().num_elements()>0 {
+                mixture_high_kernel::launch(&client,dispatch(&client,high.shape().num_elements()),CubeDim::new_1d(128),
+                    circuit_address_type([&high,&low,&table,&potential,&local_maximum,&coordinates,&owner_offsets,&stats,&grad,&dh]),
+                    high.clone().into_tensor_arg(),low.clone().into_tensor_arg(),table.clone().into_tensor_arg(),
+                    potential.clone().into_tensor_arg(),local_maximum.clone().into_tensor_arg(),coordinates.clone().into_tensor_arg(),
+                    owner_offsets.clone().into_tensor_arg(),stats.clone().into_tensor_arg(),grad.clone().into_tensor_arg(),dh.clone().into_tensor_arg());
+            }
+            // The same coefficient helper computes the requested table VJP
+            // directly when there is no second normalizer consumer.
+            consume_table(&high,0,points,0,states,false);
         }
         if potential_grad {
             initialize(&dp, false);
@@ -585,5 +719,41 @@ mod tests {
         fixture(2, true, 1.0e8, 63, false, &device);
         fixture(1, true, 0.0, 63, true, &device);
         for parent in 0..6 { fixture(2, true, 0.0, 1 << parent, false, &device); }
+    }
+
+    #[test]
+    #[ignore="CUDA analytic chunk-boundary VJP; requires DRE_TEST_GPU=1"]
+    fn leaf_domain_normalizer_chunk_boundary_gpu() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+        let device=dre_core::gpu_device();let queries=131_073usize;let states=64usize;let points=queries*2;
+        assert_eq!(COEFFICIENT_SCRATCH_BYTES/std::mem::size_of::<f32>()/states,262_144);
+        assert_eq!(points,262_146);
+        let domain=LeafDomain {
+            coordinates:crate::plan::int((0..points).map(|point|(point%2) as i32).collect(),[points],&device),
+            owners:crate::plan::int((0..points).map(|point|(point/2) as i32).collect(),[points],&device),
+            owner_offsets:crate::plan::int((0..=queries).map(|owner|(owner*2) as i32).collect(),[queries+1],&device),
+            table_offsets:crate::plan::int(vec![0,queries as i32,points as i32],[3],&device),
+            table_points:crate::plan::int((0..queries).map(|owner|(owner*2) as i32)
+                .chain((0..queries).map(|owner|(owner*2+1) as i32)).collect(),[points],&device),
+        };
+        // All scores are zero, so every coefficient is exactly 1/2. Broadcast
+        // views keep the analytic inputs tiny; production still allocates and
+        // crosses its real 64-MiB coefficient capacity, without a test override.
+        let high=Tensor::<3>::zeros([1,1,2],&device).expand([1,queries,2]);
+        let table=Tensor::<3>::zeros([1,2,states],&device);
+        let stats=Tensor::<2>::from_data(TensorData::new(vec![0.0f32,0.0,0.5],[1,3]),&device)
+            .expand([queries*states,3]);
+        let grad=Tensor::<3>::ones([1,1,states],&device).expand([1,queries,states]);
+        let (dh,dt,dp)=<burn::backend::Dispatch as LeafDomainOps>::domain_leaf_backward(
+            high.clone().into_dispatch(),high.clone().into_dispatch(),table.into_dispatch(),high.clone().into_dispatch(),
+            high.into_dispatch(),domain.coordinates.into_dispatch(),domain.owners.into_dispatch(),
+            domain.owner_offsets.into_dispatch(),domain.table_offsets.into_dispatch(),domain.table_points.into_dispatch(),
+            stats.into_dispatch(),grad.into_dispatch(),false,true,true,false);
+        assert_eq!(dp.shape().num_elements(),0);
+        let dh=Tensor::<3>::from_dispatch(dh).to_data().try_to_vec_as::<f32>().unwrap();
+        let dt=Tensor::<3>::from_dispatch(dt).to_data().try_to_vec_as::<f32>().unwrap();
+        assert_eq!(dh.len(),points);assert_eq!(dt.len(),2*states);
+        assert!(dh.iter().all(|&value|value==32.0),"uniform state sum must remain exact");
+        assert!(dt.iter().all(|&value|value==65_536.5),"table sum must append the final chunk exactly");
     }
 }
