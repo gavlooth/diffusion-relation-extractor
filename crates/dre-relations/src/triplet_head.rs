@@ -93,13 +93,14 @@ impl TripletDenoiserConfig {
             source_query:embedding.init([h],device), source_query_position:field(),
             span_input:LinearConfig::new(3*h+8,h).init(device),
             tuple_input:{
-                let mut layer=LinearConfig::new(5*h+8,h).init(device);
+                let mut layer=LinearConfig::new(5*h+8,2*h).init(device);
                 layer.weight=layer.weight.map(|weight|{
-                    let weight=Tensor::cat(vec![weight,Tensor::zeros([1,h],device)],0).detach();
+                    let weight=Tensor::cat(vec![weight,Tensor::zeros([1,2*h],device)],0).detach();
                     if device.is_autodiff(){weight.require_grad()}else{weight}
                 });
                 layer
             },
+            tuple_hidden:LinearConfig::new(2*h,h).init(device),
             scoring_output:LinearConfig::new(h,1).with_initializer(Initializer::Zeros).init(device),
             evidence_output:LinearConfig::new(h,h).with_initializer(Initializer::Zeros).init(device),
             field_gates:Initializer::Zeros.init([CONTINUOUS_FIELDS],device),
@@ -128,7 +129,7 @@ pub struct TripletDenoiser {
     pub head_norm:RmsNorm,pub relation_head:Linear,pub evidence_start_query:Linear,pub evidence_end_query:Linear,
     pub pointer_head:PointerHead,pub joint_circuit:JointCircuit,
     pub source_query:Param<Tensor<1>>,pub source_query_position:Linear,
-    pub span_input:Linear,pub tuple_input:Linear,pub evidence_output:Linear,pub scoring_output:Linear,
+    pub span_input:Linear,pub tuple_input:Linear,pub tuple_hidden:Linear,pub evidence_output:Linear,pub scoring_output:Linear,
     pub root_input:Linear,pub root_output:Linear,pub root_prior:Linear,
     pub field_gates:Param<Tensor<1>>,
     pub feedback_context_input:Linear,pub feedback_context_output:Linear,
@@ -401,6 +402,10 @@ impl TripletDenoiser {
             [row,query,endpoints[0].token,endpoints[1].token,endpoints[0].byte_offset,endpoints[1].byte_offset]
         }
     }
+    /// The shared H-dimensional tuple feature feeds both score and evidence heads.
+    fn tuple_features(&self,features:Tensor<2>)->Tensor<2>{
+        silu(self.tuple_hidden.forward(silu(self.tuple_input.forward(features))))
+    }
     fn tuple_embeddings(&self,cache:&TripletSourceCache,context:&SourcePointerContext,round:&TripletRound,
         records:&[(usize,TripletCandidate)],no_relation:usize)->Tensor<2> {
         use burn::tensor::IndexingUpdateOp;
@@ -443,8 +448,8 @@ impl TripletDenoiser {
         let source=cache.document_values.clone().select(0,int(source_indices,[n],&device));
         let logp=round.candidate_log_probs(records).reshape([n,1]);
         let possible=logp.clone().not_equal_elem(f32::NEG_INFINITY);
-        silu(self.tuple_input.forward(Tensor::cat(vec![subject,relation,object,slot,source,float(geometry,[n,8],&device),
-            logp.mask_fill(possible.clone().bool_not(),0.0)],1))).mask_fill(possible.bool_not(),0.0)
+        self.tuple_features(Tensor::cat(vec![subject,relation,object,slot,source,float(geometry,[n,8],&device),
+            logp.mask_fill(possible.clone().bool_not(),0.0)],1)).mask_fill(possible.bool_not(),0.0)
     }
     /// Score public complete tuples through the same compact replay as the pool.
     /// Host records are source annotations or final public records, never proposals

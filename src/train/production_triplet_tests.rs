@@ -223,8 +223,8 @@ fn shared_scorer_relative_labels_match_host_loss_and_train_reused_mlp_gpu() {
     device.seed(5101);
     let (example, config) = rollout_fixture();
     let mut model = tiny_model(&config, &device);
-    // A zero-initialized migration scalar learns first; after it moves, gradients
-    // must also reach the reused tuple MLP (not a second scorer-only hidden layer).
+    // Nonzero trained output weights must pass the objective's adjoint through
+    // both shared tuple hidden layers, not a separate scorer-only network.
     model.denoiser.scoring_output.weight = model.denoiser.scoring_output.weight.clone()
         .map(|value| Tensor::full(value.dims(), 0.2, &device).require_grad());
     let tokens = example.tokenized.len();
@@ -269,14 +269,15 @@ fn shared_scorer_relative_labels_match_host_loss_and_train_reused_mlp_gpu() {
     let gradients = GradientsParams::from_grads(loss.backward(), &model);
     for gradient in [
         gradients.get::<2>(model.denoiser.tuple_input.weight.id),
+        gradients.get::<2>(model.denoiser.tuple_hidden.weight.id),
         gradients.get::<2>(model.denoiser.scoring_output.weight.id),
     ] {
         let values = host(gradient.expect("shared scorer parameter gradient"));
         assert!(values.iter().all(|value| value.is_finite()));
         assert!(values.iter().any(|value| value.abs() > 1e-9));
     }
-    // At migration's zero scalar, the same relative objective must learn the
-    // output weight before the reused hidden MLP can receive a nonzero adjoint.
+    // Even a zero output scalar must learn from this relative objective before
+    // the shared hidden layers can receive a nonzero adjoint.
     // Use an independent forward graph: the first backward consumed the
     // source context's pointer-NONE graph as well as the scorer's intermediates.
     device.seed(5101);
@@ -295,7 +296,7 @@ fn shared_scorer_relative_labels_match_host_loss_and_train_reused_mlp_gpu() {
     let gradients = GradientsParams::from_grads(
         candidate_score_loss(scores, &supervision, &[vec![0]], 1).backward(), &model);
     let scalar = host(gradients.get::<2>(model.denoiser.scoring_output.weight.id)
-        .expect("zero migration scalar must learn from relative labels"));
+        .expect("zero output scalar must learn from relative labels"));
     assert!(scalar.iter().all(|value| value.is_finite()));
     assert!(scalar.iter().any(|value| value.abs() > 1e-9));
 }
@@ -425,8 +426,8 @@ fn final_union_matching_reuses_raw_roots_values_decisions_and_gradients_gpu(){
     let source_gradient=host(source.grad(&gradients).expect("source VJP participates"));
     assert!(source_gradient.iter().all(|value|value.is_finite()&&value.abs()<3e-5));
     let gradients=GradientsParams::from_grads(gradients,&model);
-    for id in [model.denoiser.tuple_input.weight.id,model.denoiser.scoring_output.weight.id,
-        model.denoiser.joint_circuit.transition_logits.id]{
+    for id in [model.denoiser.tuple_input.weight.id,model.denoiser.tuple_hidden.weight.id,
+        model.denoiser.scoring_output.weight.id,model.denoiser.joint_circuit.transition_logits.id]{
         let values=host(gradients.get::<2>(id).expect("matching-equivalent objective VJP participates"));
         assert!(values.iter().all(|value|value.is_finite()&&value.abs()<3e-5));
     }
@@ -1435,6 +1436,7 @@ fn gpu_sampled_pool_real_rollout_and_extraction() {
     for (name, gradient) in [
         ("scoring_output", gradients.get::<2>(model.denoiser.scoring_output.weight.id)),
         ("tuple_input", gradients.get::<2>(model.denoiser.tuple_input.weight.id)),
+        ("tuple_hidden", gradients.get::<2>(model.denoiser.tuple_hidden.weight.id)),
         ("relation_head", gradients.get::<2>(model.denoiser.relation_head.weight.id)),
         ("relation_projection", gradients.get::<2>(model.denoiser.joint_circuit.relation_projection.weight.id)),
         ("definition_encoder", gradients.get::<2>(model.encoder.embedding.table.weight.id)),
@@ -1597,6 +1599,8 @@ fn semantic_streamed_definition_adjoints_real_production_rollout_gpu(){
             ("definition encoder",model.encoder.embedding.table.weight.id),
             ("circuit relation projection",model.denoiser.joint_circuit.relation_projection.weight.id),
             ("final scorer",model.denoiser.scoring_output.weight.id),
+            ("scorer input",model.denoiser.tuple_input.weight.id),
+            ("scorer hidden",model.denoiser.tuple_hidden.weight.id),
         ]{
             let actual=host(actual.get::<2>(id).unwrap_or_else(||panic!("{name} must receive gradients")));
             let expected=host(expected.get::<2>(id).unwrap());

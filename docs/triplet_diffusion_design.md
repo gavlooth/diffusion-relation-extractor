@@ -4,7 +4,7 @@
 
 The production extraction head is **GPU sampled-pool whole-triplet diffusion with runtime text-conditioned relations**, using the retained encoder for both source text and relation definitions. Every slot proposes complete `(subject raw span, relation, object raw span)` values throughout ten revisable rounds. Relation identities are graph/data metadata, not learned classifier rows; every round consumes the same current-call semantic vectors `[R,H]`. Persistent GPU tensors retain all distinct valid tuples plus one EMPTY per owner. Recurrence uses detached own-circuit signed field evidence only; the whole-triplet MLP scores retained history only after the final proposals. There is one weighted Codpula with a shared document latent, not a second state circuit or a CPU proposal/feedback implementation.
 
-Final decisions use the existing `tuple_input`/SiLU representation and `scoring_output[H→1]`, with separate public `evidence_output`. Obsolete recurrent `tuple_output`, `chosen_gate` and its contextual output column are deleted. The circuit remains the full-domain proposer and all-round gold-likelihood learner. Final retained candidates plus EMPTY are scored for final matching/loss/output; no intermediate MLP energies or retained-history logP features are evaluated. Candidate recall bounds final selection; historical measurements do not establish this policy's quality, speed or peak memory.
+Final decisions use the widened/deepened scorer `(5H+9)→2H→H→1`, with SiLU after both hidden layers: `tuple_input`, new `tuple_hidden`, then unchanged `scoring_output[H→1]`. At production H512 this is `2569→1024→512→1`; the final tuple feature remains H512 for the unchanged separate public `evidence_output[H,H]`. Native scoring and GPU replay/VJP use the same two-hidden-layer math. Obsolete recurrent `tuple_output`, `chosen_gate` and its contextual output column are deleted. The circuit remains the full-domain proposer and all-round gold-likelihood learner. Final retained candidates plus EMPTY are scored for final matching/loss/output; no intermediate MLP energies or retained-history logP features are evaluated. Candidate recall bounds final selection; historical measurements do not establish this policy's quality, speed or peak memory.
 
 There is **no pre-decision mention top-K, entity inventory, 32-entity cap, all-ordered-pair expansion, separate relation-only phase, top-eight feedback list, probability-floor evidence formula or SLERP input**. Remasking is removed entirely: no energy head, subset sampler, ranking/comparison forks, warmup, exploration, cosine counts or visible/hidden tuple input. Positive evidence and all-round own-evidence gold likelihood provide the recovery path.
 
@@ -12,7 +12,7 @@ The sections below specify this replacement contract and its required checks. §
 
 The retained source architecture now has one forced local policy: `dre_attention::LOCAL_ATTENTION_RADIUS=24`, used by pure local attention, hybrid relay-local reads and the H2 span prior. A source query has at most49 same-document local keys; hybrid queries additionally normalize over all16 own-document relay keys. Tile32 halo overfetch does not enlarge that support: forward and all Q/K/V adjoints enforce exact per-query distance/document masks. Padding outputs and gradients remain zero with nonfinite physical padding.
 
-Q/K/V/O projections, tensor shapes/IDs, eight heads of width64, rotary4096, mixed-precision boundaries, Kron/HOLA, schedule and tokenizer are unchanged. Radius24 nevertheless changes pretrained encoder/prior outputs: it is not an output-equivalent optimization. Historical radius128 bundles are not valid sources for the sole semantic converter and are rejected by native loading; their conversion procedures are no longer shipped. The checkpoint168 rescore below predates semantic relation conditioning and combines terminal-decoder and radius changes; it does not isolate their individual effects.
+Q/K/V/O projections, tensor shapes/IDs, eight heads of width64, rotary4096, mixed-precision boundaries, Kron/HOLA, schedule and tokenizer are unchanged. Radius24 nevertheless changes pretrained encoder/prior outputs: it is not an output-equivalent optimization. Historical radius128 bundles are not valid sources for the sole scorer-capacity converter and are rejected by native loading; their conversion procedures are no longer shipped. The checkpoint168 rescore below predates semantic relation conditioning and combines terminal-decoder and radius changes; it does not isolate their individual effects.
 
 ## 1. Evidence, provenance and measurement semantics
 
@@ -196,11 +196,11 @@ Relation input includes NO_RELATION and uses the semantic expectation `p(R) @ re
 
 The nonlinear tuple representation preserves complete joint identity for final scoring and public evidence. It is not a recurrent mixture: `tuple_output`, `chosen_gate` and its tenth contextual output are removed. Signed soft masking and exact circuit field expectations provide the only previous-round evidence/input paths.
 
-Fresh-model field gates/context outputs start zero. Tuple input remains `[5H+9,H]`, with its final scalar row consuming final own-circuit complete raw-event logP and its relation block consuming the selected runtime semantic vector. Semantic continuation preserves that tuple weight/bias/ParamID and existing nine-output contextual gates; it does not repeat the historical tuple-feedback deletion/slicing migration. Public `evidence_output` remains separate. Span/tuple geometry stays document-local with exact byte units and zero EMPTY geometry.
+Fresh-model field gates/context outputs start zero. Tuple input is `[5H+9,2H]` with bias `[2H]`; its final scalar row consumes final own-circuit complete raw-event logP and its relation block consumes the selected runtime semantic vector. The tuple feature is `SiLU(tuple_hidden(SiLU(tuple_input(features))))`, with `tuple_hidden.weight[2H,H]` and bias `[H]`. The resulting H-dimensional feature feeds unchanged `scoring_output[H,1]` and separate `evidence_output[H,H]`, preserving H512 public-evidence features in production. Existing nine-output contextual gates are unchanged. Span/tuple geometry stays document-local with exact byte units and zero EMPTY geometry. The function-preserving capacity conversion is specified in §7; it does not repeat historical semantic replacement or tuple-feedback slicing migrations.
 
 The raw-event logP feature is numerically current but read-only to autodiff. Stop-gradient belongs before the GPU raw-event evaluator so the feature branch does not record a duplicate raw-message tape; detaching only the evaluator output would retain the unwanted construction cost. The appended MLP input row remains trainable with respect to its weights. Full-domain likelihood continues to train circuit/encoder parameters, and ordinary MLP source/tuple-feature paths remain attached. This is a gradient-lifetime decision, not a new tensor layout, migration or measured performance claim.
 
-At final scoring, GPU validity selection packs live records before event likelihoods or neural scoring. Owner/raw-tuple grouping creates one record inventory for retained candidates and supervised matching, with inverse maps keeping gold-only records outside inference support. Canonical `(source row, token start, token end)` spans are grouped across both roles and all score tiles; native autodiff computes each span encoding and source projection once. Each record adds its own raw geometry before SiLU. Aggregate live/unique counts may size CUDA allocations; candidate values remain on GPU until final materialization. Pool, matching and supervised loss use the same scorer. Detached score views serve assignment search; assigned loss gathers keep source/MLP gradients attached. Tuple-only backward replay scatters cached-base adjoints on GPU and invokes native span-cache backward once; logP stays read-only.
+At final scoring, GPU validity selection packs live records before event likelihoods or neural scoring. Owner/raw-tuple grouping creates one record inventory for retained candidates and supervised matching, with inverse maps keeping gold-only records outside inference support. Canonical `(source row, token start, token end)` spans are grouped across both roles and all score tiles; native autodiff computes each span encoding and source projection once. Each record adds its own raw geometry before the first SiLU. Native scoring and GPU replay compute the wide affine/SiLU, new H-dimensional affine/SiLU and scalar output identically; replay's exact VJP trains both hidden layers and propagates source/relation-feature adjoints. The shared source-span cache and `MAX_REPLAY_ROWS=8192` are unchanged. Aggregate live/unique counts may size CUDA allocations; candidate values remain on GPU until final materialization. Pool, matching and supervised loss use the same scorer. Detached score views serve assignment search; assigned loss gathers keep source/MLP gradients attached. Tuple-only backward replay scatters cached-base adjoints on GPU and invokes native span-cache backward once; logP stays read-only, and no CPU numerical scorer path is added.
 
 Partial-negative membership selects complete event groups on GPU before computing their probabilities. Excluded groups do not build likelihood graphs. Selected raw events retain every equivalent alias. Indexed event leaves, owner-transition message steps, byte-point factors and alias reductions use batched GPU operations with grouped source/owner adjoints rather than per-event transition copies or chains of host-submitted scalar operations.
 
@@ -338,8 +338,8 @@ input is4H: hidden, subject, object and semantic relation expectation. At the
 training detector call, detach the **whole duplicate base**, not only R:
 duplicate BCE trains detector parameters only, with no gradient into source
 span features, query hidden state, relation vectors or the shared encoder.
-The caller detachment defines this auxiliary's gradient contract. Semantic
-migration replaces the changed unary weight as described in §7.
+The caller detachment defines this auxiliary's gradient contract. Scorer-capacity
+conversion preserves the entire duplicate detector and its optimizer state.
 
 Only at round ten, let `s_q(c)` be final MLP energy for owner q and `a_g=logmeanexp(s_q_g(alias))` over deduplicated gold aliases under the separate final scorer assignment. Scorer loss is `mean_gold softplus(s_q_g(EMPTY)-a_g) + mean_known_false_history softplus(s_owner(c)(c)-s_owner(c)(EMPTY))`, with separate denominators and connected zero for empty groups. Multiply by `candidate_score_loss_weight` (0.1) and average logical documents once, **without1/10**. Unknown/other-known positives stay masked, including on matched owners. There are no absolute EMPTY labels or exhaustive spare-EMPTY scorer terms; `empty_loss_weight` remains circuit-only. Ownerwise score shifts cancel. Gold aliases remain training-only, and final own-circuit logP never uses the supervised relation-gold fork. Earlier scorer loss metrics are exactly zero.
 
@@ -402,10 +402,8 @@ Routine production validation executes proposed mode only, with a default interv
 of 24 optimizer updates and the unchanged complete native selection. Standalone
 provided diagnostics remain available but are not implicitly run during training.
 Native resume accepts cadence and output-location changes while preserving optimizer, schedule, RNG and loader state; seed, encoder freeze state, learning rate and other experiment options stay strict. It records accepted options through native Rust serialization.
-Manifests identify selection `gpu_retained_tuple_pool_final_mlp_v3`, learned-output `whole_triplet_ten_round_gpu_pool_final_scorer_v4`, objective `document_joint_all_rounds_final_relative_scorer_v3` and feedback `circuit_signed_field_evidence_only_v3`.
-When the saved candidate-selection policy differs or is absent, clear only best/latest F1 and
-log the previous scores: new-policy validation must establish comparable selection
-scores. Preserve historical best checkpoint weights separately before cutover.
+Manifests identify model `multilingual_semantic_relation_triplet_diffusion_z16_v3`, learned-output `text_conditioned_relation_wide_deep_scorer_v6`, selection `gpu_retained_tuple_pool_semantic_relation_final_mlp_v4`, objective `document_joint_all_rounds_final_relative_scorer_v3` and feedback `circuit_signed_field_evidence_only_v3`.
+The scorer-capacity conversion leaves the candidate-selection policy unchanged and copies resume JSON byte-for-byte, including best/latest F1. Native resume retains those metrics when the existing policy comparison permits; changing only model/learned-output identity is not a reason to reset them. The general native rule still clears only best/latest F1 and logs previous scores if the saved candidate-selection policy differs or is absent. Preserve historical best checkpoint weights separately before cutover.
 
 ### Remaining support and optimization limitations
 
@@ -424,11 +422,11 @@ Executed historical costs remain in §1 and [the historical head-cost report](be
 
 Archived failure evidence under `dgx-christos:/home/christos/dre-scratch/triplet-runs-failure-20261029/` records a273,678,336-byte (261MiB) allocation failure for an eight-document objective, followed by a B4/T768/Q512 replay and a strict native-vs-U8 Boolean readback mismatch. That log establishes neither a saved current-policy update nor a current peak. It is provenance, not permission to rerun the failed workload or a54-document rescore for this cutover.
 
-The current narrow admission is the tiny real-CUDA smoke plus one saved active-checkpoint update described in §8. Parent controls the exclusive window and existing allocator/headroom settings. Do not infer timing, memory savings or quality from operation-count/storage estimates or old decoder measurements.
+Current scorer-capacity admission requires focused real-CUDA numerical/transform checks and the actual ten-round rollout/backward/extraction path plus saved active-checkpoint continuation described in §8. Parent controls the exclusive window and existing allocator/headroom settings. Do not infer timing, memory savings or quality from operation-count/storage estimates or old decoder measurements.
 
 ## 7. File layout, tensor migration and one-model cutover
 
-The replacement uses normal production entrypoints, not a feature flag. There is one semantic converter; old importer, radius, scorer and GPU-pool converter implementations/binaries are removed. Restore historical behavior from version history, not dormant source branches.
+The replacement uses normal production entrypoints, not a feature flag. There is one scorer-capacity converter; superseded semantic, importer, radius, scorer and GPU-pool converter implementations/binaries are removed. Restore historical behavior from version history, not dormant source branches.
 
 | Location | Responsibility |
 |---|---|
@@ -439,35 +437,38 @@ The replacement uses normal production entrypoints, not a feature flag. There is
 | `pointer.rs` and span encoders | full-source token/byte domains, legal grounding and tuple features |
 | `src/train/production_triplet.rs` and packing/RNG/checkpoint drivers | native supervision boundary, matching/losses and streamed source/definition/prior adjoint replay |
 | `src/extract.rs`, `src/extract/terminal.rs`, `src/bin/extract.rs` | one prepared native/supplied ontology path, ten rounds, terminal triplets/entities/alias/dedup |
-| `src/train/semantic_conversion.rs`, `src/bin/migrate_semantic_relations.rs` | sole preserved-copy conversion and native saved-options export |
+| `src/train/scorer_capacity_conversion.rs`, `src/bin/migrate_scorer_capacity.rs` | sole preserved-copy scorer-capacity conversion and native saved-options export |
 | `src/config.rs`, native bundle/resume modules | current semantic model/policy, definitions/mappings and strict tensor/objective/RNG identity |
 
 ### Sole supported conversion
 
-`migrate_semantic_relations` accepts only the native fixed-relation final-scorer source model `multilingual_whole_triplet_diffusion_z16_v1` with output policy `whole_triplet_ten_round_gpu_pool_final_scorer_v4`, phase2 and uniform relation prior. The source already has fixed radius24, final-only scoring and circuit-only recurrence. Historical v10, radius128, pre-scorer and pre-final-only bundles are not additional accepted inputs.
+`migrate_scorer_capacity` accepts only the native semantic v2 source model `multilingual_semantic_relation_triplet_diffusion_z16_v2` with learned-output policy `text_conditioned_relation_ten_round_gpu_pool_final_scorer_v5`, phase2 and uniform relation prior. The source already has runtime semantic definitions/mappings, fixed radius24, final-only scoring, detached own-circuit logP and circuit-only soft masking/recurrence. Fixed-relation, historical v10, radius128, pre-scorer and pre-final-only bundles are not accepted inputs. There is no current semantic-conversion command.
 
 ```sh
-BURN_DEVICE=cuda cargo run --release --features cuda --bin migrate_semantic_relations -- \
-  --source PRESERVED_FIXED_RELATION_BUNDLE --output NEW_SEMANTIC_ROOT/latest
-cargo run --release --bin migrate_semantic_relations -- \
-  --write-resume-options NEW_SEMANTIC_ROOT/latest \
-  --output-root NEW_SEMANTIC_ROOT --options NEW_OPTIONS.json
+BURN_DEVICE=cuda cargo run --release --features cuda --bin migrate_scorer_capacity -- \
+  --source PRESERVED_SEMANTIC_V2_BUNDLE --output NEW_WIDE_DEEP_ROOT/latest
+cargo run --release --bin migrate_scorer_capacity -- \
+  --write-resume-options NEW_WIDE_DEEP_ROOT/latest \
+  --output-root NEW_WIDE_DEEP_ROOT --options NEW_OPTIONS.json
 ```
 
-The source is immutable and output must be a new directory outside it. Conversion requires flat, self-contained, checksummed regular-file bundles; nonregular/unchecksummed members reject. It validates the source tokenizer, model inventory, Adam shapes/IDs/rank/local clocks and saved resume/manifest clock/freeze agreement. CUDA initializes only the new small parameter matrices; there is no CPU model run, implicit native-load repair, service activation or service-control option.
+The source is immutable and output must be a new directory outside it. Conversion requires flat, self-contained, checksummed regular-file bundles; nonregular/unchecksummed members reject. It validates the source tokenizer, policies, complete model inventory, Adam shapes/IDs/rank/local clocks and saved resume/manifest clock/freeze agreement. CUDA performs the scorer tensor transform and numerical feature check. Host work is metadata/byte copying only, with no CPU model run or alternative numerical path, implicit native-load repair, service activation or service-control option.
 
-| Removed fixed-inventory parameter | Semantic replacement |
+| Parameter | Capacity transform |
 |---|---|
-| `denoiser.relation_labels[R,H]` | attached runtime definition vectors, no learned label table |
-| `denoiser.relation_head.weight[H,R]` and `.bias[R]` | fresh bias-free `relation_head.weight[H,H]` |
-| `denoiser.joint_circuit.relation_table[R,K]` | fresh bias-free `relation_projection.weight[H,K]` |
-| `duplicate_fact_detector.unary.weight[3H+R,64]` | fresh-ID `[4H,64]` weight; copy the original first3H rows exactly and initialize the semantic H-row block |
+| `denoiser.tuple_input.weight` | source `[5H+9,H]` W becomes `[W,-W]` of shape `[5H+9,2H]` |
+| `denoiser.tuple_input.bias` | source `[H]` b becomes `[b,-b]` of shape `[2H]` |
+| `denoiser.tuple_hidden.weight` | new `[2H,H]` vertical `[I;-I]` |
+| `denoiser.tuple_hidden.bias` | new `[H]` zero |
+| `denoiser.scoring_output` and `denoiser.evidence_output` | unchanged payloads, shapes and ParamIDs; consume the final H-dimensional feature |
 
-Removed/replaced parameters lose their Adam states. The three replacement matrices have fresh ParamIDs and lazy Adam state; the duplicate unary bias and every other unchanged tensor retain payload/ID/moments/local clocks exactly. Copying3H duplicate rows does not preserve the changed parameter's old optimizer state. The tuple MLP, nine-output field gates, encoder, pointer/span priors, root coupling, pair/output duplicate layers and SameEntity module are unchanged.
+For source preactivation `z=xW+b`, the wide layer yields `[SiLU(z),SiLU(-z)]`. The new hidden preactivation is `SiLU(z)-SiLU(-z)=z`, so its final SiLU reproduces the original `SiLU(z)` feature up to floating-point arithmetic. Initial scalar scores and public evidence are therefore preserved through their unchanged heads. At H512 the new scorer is `2569→1024→512→1`, while the feature passed to `evidence_output` remains H512. This is an initial-function-preserving capacity increase, not a claim that subsequent training, extraction quality or throughput is unchanged.
 
-Configuration is canonicalized through the tracked ontology and explicit native mappings. The resume file changes only saved loader label inventory to ordered canonical IDs; RNG seeds/counters, data cursors, schedule, optimizer step and recorded options/freeze remain inherited. Native Rust saved-options export changes only `output` and creates a new options file; never roundtrip full-width resume counters through JavaScript Numbers. Prior best/latest F1 is incomparable and is reset by current selection-policy handling rather than presented as semantic-model quality.
+Both changed `tuple_input` parameters and both new `tuple_hidden` parameters receive fresh ParamIDs and fresh lazy Adam state; old `tuple_input` moments/local clocks are removed rather than widened or copied. Every other model payload/ParamID and Adam moment/local clock is retained exactly, including scoring/evidence heads, semantic relation projections, the entire duplicate detector, nine-output field gates, encoder, pointer/span priors, root coupling and SameEntity module. No relation parameter is replaced and no ontology/loader labels are rewritten.
 
-The checksummed `semantic_relation_conversion.json` records source hashes, removed/new parameters and preservation semantics. The resulting native model is `multilingual_semantic_relation_triplet_diffusion_z16_v2`, with output policy `text_conditioned_relation_ten_round_gpu_pool_final_scorer_v5`; strict loading requires its complete current tensor inventory, semantic definitions/mappings and existing precision/objective/RNG identities. Missing public evidence/scorer tensors, unknown fields, unsupported policies and changed shapes/dtypes reject.
+Resume JSON is copied byte-for-byte: full-width RNG seeds/counters, data cursors, schedule, optimizer step, learning rate, recorded options/freeze and best/latest F1 remain inherited. Candidate selection stays `gpu_retained_tuple_pool_semantic_relation_final_mlp_v4`, with the existing native resume selection-metric rule unchanged. Native Rust saved-options export changes only `output` and creates a new options file; never roundtrip full-width resume counters through JavaScript Numbers. Proposal counts, rounds, circuit-only soft masking, detached logP, objectives and selection algorithm are not changed by conversion.
+
+The checksummed `scorer_capacity_conversion.json` records source hashes, replaced/new parameters, scorer widths and preservation semantics. The resulting native model is `multilingual_semantic_relation_triplet_diffusion_z16_v3`, with learned-output policy `text_conditioned_relation_wide_deep_scorer_v6`; strict loading requires its complete current tensor inventory, semantic definitions/mappings and existing precision/objective/RNG identities. Missing public evidence/scorer/hidden tensors, unknown fields, unsupported policies and changed shapes/dtypes reject.
 
 ### Historical transfer evidence
 
@@ -475,7 +476,7 @@ The original read-only live-header check on2026-10-29 covered all719source names
 
 The historical v10 disposition was628exact transfers and91drops; the then-new duplicate detector was not an exact transfer. These counts and the archived import test results in §12 are evidence about the retired importer, not a current tensor inventory or supported command. The completed packing experiment's628/38/91 transfer/initialize/drop counts remain in [its historical record](benchmarks/triplet_packing_gpu_plan.md).
 
-## 8. Semantic cutover acceptance
+## 8. Semantic model and scorer-capacity acceptance
 
 Acceptance uses serialized CUDA integration checks and the actual training/extraction path, not a full-model CPU run. Required evidence is:
 
@@ -484,8 +485,9 @@ Acceptance uses serialized CUDA integration checks and the actual training/extra
 3. Actual ten-round streamed-versus-retained objective/gradient checks, including summed definition adjoints, final scorer and circuit projection gradients; frozen encoder receives neither source nor definition gradients.
 4. Native positive/rated-negative/unknown supervision and output-alias preservation; missing, duplicate, foreign and conflicting mappings/definitions reject explicitly.
 5. Real CUDA extraction through both named native schemas and supplied ontology CLI/API, with the same loaded weights accepting unseen definitions and a changed runtime R without shape reload.
-6. Preserved-copy conversion and strict native resume: unchanged tensors/ParamIDs/Adam moments/local clocks and inherited RNG/data/schedule/freeze, exactly declared new/removed parameters, and only canonical loader-label rewriting.
-7. A short actual saved-checkpoint continuation with finite updates, advancing clocks and changed model/optimizer hashes. Record startup/JIT, update costs and memory separately; no quality/speed equivalence is promised and performance misses do not restore obsolete runtime paths.
+6. Preserved-copy scorer-capacity conversion and strict native resume: complementary-SiLU initial feature/score/evidence preservation, unchanged tensors/ParamIDs/Adam moments/local clocks, fresh IDs/lazy Adam only for changed `tuple_input` and new `tuple_hidden`, and byte-identical resume including RNG/data/schedule/freeze/options/best/latest F1. Exercise the actual transform at H4 and production H512, strict bundle rejection and native output-only saved-options export; no canonical loader-label rewriting is part of this conversion.
+7. CUDA native-versus-replay value/VJP checks for both hidden layers and source/relation inputs, plus initial-function-preserving feature-input gradients. Exercise actual ten-round rollout/backward/extraction with the unchanged H-dimensional evidence interface, source-span cache, replay row limit, detached logP and circuit-only soft masking.
+8. A short actual saved-checkpoint continuation with finite updates, advancing clocks and changed model/optimizer hashes. Record startup/JIT, update costs and memory separately; initial feature preservation is not a quality/speed promise and performance misses do not restore obsolete runtime paths.
 
 Full-domain likelihood, own-EMPTY-relative scorer loss, supervised-only gold-relation curriculum, exact supplied spans and document constraints remain correctness requirements. Prepared checks and historical fixed-label results do not prove semantic cutover acceptance. Record actual test names/results, CLI outputs and saved updates separately; production continuation remains explicitly controlled.
 
@@ -508,12 +510,12 @@ gradient is not a learned replacement.
 |---|---|---|
 | `R/triplet_head.rs` | Three `EvidenceStrength` family MLPs | `(H+8)→32→1`, SiLU; output weights/bias exactly zero give s=0. Weighted gold NLL trains signed trust from detached confidence features and attached slot hidden. |
 | `R/triplet_head.rs` | Nine field gates plus contextual residuals | Global gates and context output start zero. The next-round NLL trains exact previous weighted marginal embedding input. |
-| `R/triplet_head.rs` | `feedback_context_input/output` | `(H+40)→32→9`, SiLU, final output zero on fresh models. Existing nine-output tensors/moments are retained by semantic migration. |
-| `R/span_prior.rs`, `src/model.rs` | Four positive H2 prior strengths: subject/object × start/end | Fresh-model softplus strengths start0.1. Semantic migration preserves all four trained scalars/moments; endpoint likelihood/coverage trains them. |
-| `R/triplet_head.rs` | Nonlinear complete-tuple encoder and separate public-evidence transform | Trainable span/tuple projections feed final-only scoring and public `evidence_output`; no recurrent tuple mixture. |
-| `R/triplet_head.rs` | Shared-root contextual coupling and document prior | Distinct fixed latent codes with zero root-output/prior projections preserve initial imported distribution. NLL trains contextual coupling; test K>1 nonzero coupling gradients. |
-| `R/duplicate_fact.rs` | Unary/pair/output duplicate MLP |4H grounded hidden/span/semantic features; unary64, pair128. Fresh output starts zero (probability0.5); semantic continuation preserves trained pair/output/bias tensors and replaces only the changed unary weight. Detached-base source-known BCE trains the detector. |
-| `src/model.rs`, `R/triplet_head.rs`, `R/joint_circuit.rs` | Shared definition encoder, bias-free `[H,H]` compatibility and `[H,K]` circuit projections | Existing trainable source encoder supplies mean-pooled RMS0.02 vectors; new shared projections are initialized on CUDA during conversion. Circuit/scorer/feedback losses consume the same runtime vectors and accumulate definition adjoints. No learned relation-ID rows or classifier bias remain. |
+| `R/triplet_head.rs` | `feedback_context_input/output` | `(H+40)→32→9`, SiLU, final output zero on fresh models. Existing nine-output tensors/moments are retained by scorer-capacity conversion. |
+| `R/span_prior.rs`, `src/model.rs` | Four positive H2 prior strengths: subject/object × start/end | Fresh-model softplus strengths start0.1. Scorer-capacity conversion preserves all four trained scalars/moments; endpoint likelihood/coverage trains them. |
+| `R/triplet_head.rs` | Wide/deep complete-tuple encoder and separate public-evidence transform | `(5H+9)→2H→H`, SiLU after both hidden layers, feeds unchanged H-dimensional scalar-score/public-evidence heads; no recurrent tuple mixture. Conversion uses complementary SiLU to preserve the initial feature, with fresh IDs/Adam for changed/new hidden parameters only. |
+| `R/triplet_head.rs` | Shared-root contextual coupling and document prior | Distinct fixed latent codes with zero root-output/prior projections preserve the fresh-model independent-root distribution. NLL trains contextual coupling; test K>1 nonzero coupling gradients. Trained tensors/moments are unchanged by scorer-capacity conversion. |
+| `R/duplicate_fact.rs` | Unary/pair/output duplicate MLP |4H grounded hidden/span/semantic features; unary64, pair128. Fresh output starts zero (probability0.5); scorer-capacity conversion preserves every trained detector tensor/ParamID/moment. Detached-base source-known BCE trains the detector. |
+| `src/model.rs`, `R/triplet_head.rs`, `R/joint_circuit.rs` | Shared definition encoder, bias-free `[H,H]` compatibility and `[H,K]` circuit projections | Existing trainable source encoder supplies mean-pooled RMS0.02 vectors; scorer-capacity conversion retains trained shared projections unchanged. Circuit/scorer/feedback losses consume the same runtime vectors and accumulate definition adjoints. No learned relation-ID rows or classifier bias remain. |
 
 Neural-gate context retains40 metadata inputs for GPU temporal marginal overlap, previous maxima/entropies, domain counts, round, circuit certainty and root statistics. Signed-strength networks retain eight metadata inputs per field. Neither direct MLP confidence nor previous MLP-weighted hidden input is present. Statistics detach and never use gold outcomes as confidence context.
 
@@ -594,7 +596,7 @@ mechanism; remasking itself is deleted.
 
 Only executed, shape/policy-pinned measurements are performance evidence. Historical costs for tuple-mixture/all-round scoring do not establish final-only scorer speed, whole-process peak or quality. Preserve earlier results under their historical identities, not as current runtime options.
 
-## 12. Exercised continuous-evidence CPU acceptance
+## 12. Historical continuous-evidence CPU acceptance
 
 Historical pre-signed-strength acceptance: the integrated CUDA-feature library and binary test targets built successfully
 with `CARGO_TARGET_DIR=/home/heefoo/build-targets/diffusion-relation-extractor`.
@@ -691,4 +693,4 @@ adjoints, and exercises both direct pooling and H2 spans plus NONE/EMPTY.
 The H2 regression separately checks interval logits, wide span representations
 and source/projection gradients across those layouts.
 
-Historical missing-evidence-output repair and all historical converter commands are unsupported. The acceptance counts above preserve executed evidence for their recorded policies, including deleted import/conversion modules. They do not establish semantic conversion, actual CUDA resume, throughput or extraction quality; current requirements are in §8.
+Historical missing-evidence-output repair and all historical converter commands are unsupported. The acceptance counts above preserve executed evidence for their recorded policies, including deleted import/conversion modules. They do not establish current semantic-model/scorer-capacity acceptance, actual CUDA resume, throughput or extraction quality; current requirements are in §8.

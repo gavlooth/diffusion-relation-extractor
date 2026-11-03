@@ -1,6 +1,6 @@
 # Whole-triplet diffusion relation extraction
 
-The production extractor keeps the source encoder and predicts complete grounded triplets conditioned on supplied relation names and definitions. There is one head and one weighted Codpula circuit, not a selectable historical model. The architecture and acceptance gates are in [the approved design](docs/triplet_diffusion_design.md); [PLAN.md](PLAN.md) records the semantic-relation cutover and remaining runtime admission work.
+The production extractor keeps the source encoder and predicts complete grounded triplets conditioned on supplied relation names and definitions. There is one head and one weighted Codpula circuit, not a selectable historical model. The final scorer now widens and deepens to `2569→1024→512→1` at production hidden size512. The architecture and acceptance gates are in [the approved design](docs/triplet_diffusion_design.md); [PLAN.md](PLAN.md) records the capacity cutover, historical measurements and current runtime admission boundary.
 
 ## Source and model contract
 
@@ -18,11 +18,11 @@ The previous weighted relation marginals and positive-branch token/byte joint ma
 
 Mask-strength and feedback-context metadata receive **circuit certainty**, defined as the mean of the existing nine field-marginal maxima, not MLP confidence. This summary is neither a joint-event probability nor calibrated correctness. Strength networks remain contextual through hidden state and circuit-derived field embeddings; no previous MLP score or tuple mixture enters those inputs.
 
-The shared `tuple_input` + SiLU representation feeds final candidate `scoring_output` and separate public `evidence_output`. Its final numeric input remains the **current own-circuit complete raw-event log probability**, summed over equivalent token/byte encodings, local states and document-root explanations, not the sampled path probability. Scheduled training-gold relation exposure remains isolated in the supervised circuit fork; it never supplies this feature, proposals or recurrence. `tuple_input.weight` remains `[5H+9,H]` with its trained ParamID and logP row unchanged. There is no epsilon-floor formula, SLERP, hard-visible state, remasking or legacy exact-decoder option.
+The shared tuple representation is `SiLU(tuple_hidden(SiLU(tuple_input(features))))`: `(5H+9)→2H→H`, followed by `scoring_output` `H→1`. At production `H=512`, this is `2569→1024→512→1`, with SiLU after both hidden affine layers. The H-dimensional feature also feeds the unchanged public `evidence_output` `H→H`. `tuple_input.weight` is `[5H+9,2H]`; the new `tuple_hidden.weight` is `[2H,H]`, and both hidden layers have biases. Its final numeric input remains the **current own-circuit complete raw-event log probability**, summed over equivalent token/byte encodings, local states and document-root explanations, not the sampled path probability. Scheduled training-gold relation exposure remains isolated in the supervised circuit fork; it never supplies this feature, proposals or recurrence. There is no epsilon-floor formula, SLERP, hard-visible state, remasking or legacy exact-decoder option.
 
 The logP scalar is a **read-only numerical feature**: stop-gradient is applied to the probability-evaluation branch **before** the GPU raw-event evaluator, preserving its numerical value without recording a duplicate raw-message autodiff tape. The MLP can learn how to use that scalar, but scorer gradients do not train the circuit through the logP-feature branch. All-round full-domain likelihood still trains the circuit and encoder, and the final MLP's ordinary source/tuple-feature paths remain trainable.
 
-The final GPU pool scorer groups canonical `(source row, token start, token end)` spans across all owners/roles, including a zero sentinel. Native autodiff runs the span encoder and source projection once per unique span, while each record adds its eight raw-geometry features before SiLU. One unique-count scalar may size CUDA allocations; candidate coordinates/spans/scores stay on GPU until final materialization. Tuple-only replay/VJP shares `MAX_REPLAY_ROWS=8192` across outer scoring and inner backward, scatters cached-base adjoints on GPU and invokes native span-cache backward once. Gold scoring retains native span deduplication with the same weights/math. No nested autodiff, per-record span-network VJP or proposal reduction is introduced; learned source/MLP/encoder paths remain attached and logP remains read-only. Unique caches, parameter/source banks and transient work remain costs, not measured savings.
+The final GPU pool scorer groups canonical `(source row, token start, token end)` spans across all owners/roles, including a zero sentinel. Native autodiff runs the span encoder and source projection once per unique span, while each record adds its eight raw-geometry features before SiLU. One unique-count scalar may size CUDA allocations; candidate coordinates/spans/scores stay on GPU until final materialization. Tuple-only replay/VJP recomputes both hidden affine layers and SiLUs on GPU, differentiates through `scoring_output`, `tuple_hidden` and `tuple_input`, scatters cached-base adjoints on GPU and invokes native span-cache backward once. Outer scoring and inner backward retain `MAX_REPLAY_ROWS=8192`. Gold scoring retains native span deduplication with the same weights/math; public evidence uses the same H-dimensional feature. No nested autodiff, per-record span-network VJP, CPU numerical fallback or proposal reduction is introduced; learned source/MLP/encoder paths remain attached and logP remains read-only. Unique caches, parameter/source banks and transient work remain costs, not measured savings.
 
 After round ten, all retained alternatives and EMPTY are scored once with final own-circuit raw-event logP features. One final candidate inventory can then be materialized for the host document-constraint selector; public selected event probabilities remain separate from uncalibrated MLP energies. No per-round pool download or CPU raw-tuple search is used.
 
@@ -71,9 +71,9 @@ Round-local backward accumulates gradients for one optimizer update per logical 
 ```sh
 cargo run --release --bin prod_train -- --prepare-data OPTIONS.json
 cargo run --release --bin prod_train -- --config OPTIONS.json
-cargo run --release --bin extract -- --bundle runs/semantic/latest --schema redfm --input document.txt --report report.json
-cargo run --release --bin extract -- --bundle runs/semantic/latest --schema redfm --entities mentions.json --input document.txt
-cargo run --release --bin extract -- --bundle runs/semantic/latest --ontology ontology.json --input document.txt
+cargo run --release --bin extract -- --bundle runs/wide-scorer/latest --schema redfm --input document.txt --report report.json
+cargo run --release --bin extract -- --bundle runs/wide-scorer/latest --schema redfm --entities mentions.json --input document.txt
+cargo run --release --bin extract -- --bundle runs/wide-scorer/latest --ontology ontology.json --input document.txt
 ```
 
 The extraction input is raw UTF-8 from a file or stdin. `--schema` selects a declared native schema; it may be omitted only when the bundle records a default. `--ontology` supplies a per-call inventory using the same loaded weights and is mutually exclusive with `--schema`. Unseen IDs with explicit definitions need no weight reload. Supplied extraction emits the supplied positive IDs, not guessed native aliases.
@@ -110,28 +110,30 @@ The extraction input is raw UTF-8 from a file or stdin. `--schema` selects a dec
 
 Without `--entities`, extraction defaults to `proposed_entities`; with it, extraction defaults to `provided_entities`. `--mode provided_entities|proposed_entities` makes the choice explicit. Every public surface is a slice of the original source; nothing is generated from the vocabulary.
 
-### Checkpoint boundary and semantic migration
+### Checkpoint boundary and scorer-capacity migration
 
-Native bundles require model `multilingual_semantic_relation_triplet_diffusion_z16_v2`, output policy `text_conditioned_relation_ten_round_gpu_pool_final_scorer_v5`, objective `document_joint_all_rounds_final_relative_scorer_v3`, circuit-only feedback and explicit fixed radius24 metadata. Loading is strict: fixed-label weights are not silently reinterpreted and missing tensors are not randomly filled.
+Native bundles require model `multilingual_semantic_relation_triplet_diffusion_z16_v3`, output policy `text_conditioned_relation_wide_deep_scorer_v6`, objective `document_joint_all_rounds_final_relative_scorer_v3`, circuit-only feedback and explicit fixed radius24 metadata. Loading is strict: narrow semantic v2 weights require explicit conversion, and missing tensors are not randomly filled. The candidate-selection policy remains `gpu_retained_tuple_pool_semantic_relation_final_mlp_v4`; the wider scorer does not change the selection algorithm.
 
-The only current checkpoint converter is `migrate_semantic_relations`. It accepts a preserved native fixed-relation final-scorer bundle (`multilingual_whole_triplet_diffusion_z16_v1`, output policy `whole_triplet_ten_round_gpu_pool_final_scorer_v4`) and writes a new semantic bundle:
+The only current checkpoint converter is `migrate_scorer_capacity`, implemented by `src/train/scorer_capacity_conversion.rs`. It accepts a preserved native narrow semantic bundle (`multilingual_semantic_relation_triplet_diffusion_z16_v2`, output policy `text_conditioned_relation_ten_round_gpu_pool_final_scorer_v5`) and writes a new wide/deep bundle:
 
 ```sh
-BURN_DEVICE=cuda cargo run --release --bin migrate_semantic_relations -- \
-  --source PRESERVED_FIXED_RELATION_BUNDLE --output NEW_RUN_ROOT/latest
+BURN_DEVICE=cuda cargo run --release --bin migrate_scorer_capacity -- \
+  --source PRESERVED_SEMANTIC_V2_BUNDLE --output NEW_RUN_ROOT/latest
 
-cargo run --release --bin migrate_semantic_relations -- \
+cargo run --release --bin migrate_scorer_capacity -- \
   --write-resume-options NEW_RUN_ROOT/latest --output-root NEW_RUN_ROOT --options NEW_OPTIONS.json
 
 # Only after the coordinator completes runtime admission:
 BURN_DEVICE=cuda cargo run --release --bin prod_train -- --config NEW_OPTIONS.json
 ```
 
-Create the destination parent first; the destination bundle must not exist and must be outside the preserved source bundle. Bundles must be flat and self-contained, with regular checksummed members only; symlinks, FIFOs and unchecksummed extras are rejected. Keep originals and historical best weights immutable. Unsupported older bundles are not accepted through a fallback or chained legacy converter.
+Create the destination parent first; the destination bundle must not exist and must be outside the preserved source bundle. Bundles must be flat and self-contained, with regular checksummed members only; symlinks, FIFOs and unchecksummed extras are rejected. Keep originals and historical best weights immutable. Superseded semantic and earlier converters are removed; historical implementations remain in commits, not as fallback commands or a supported conversion chain.
 
-The converter verifies the source inventory and initializes the new shared projections on CUDA. It removes fixed label embeddings, classifier weight/bias, circuit relation table and their Adam states. It replaces the duplicate unary matrix, copying its source/subject/object rows and freshly initializing the semantic-relation block; that replacement has a new ParamID and fresh optimizer state. All unchanged tensors retain exact payloads, ParamIDs, Adam moments and clocks. Tokenizer, RNG, data cursors, schedule and encoder freeze state remain unchanged; the saved loader's label inventory alone is rewritten to canonical IDs. `semantic_relation_conversion.json` records the source checksums and exact removed/new parameters.
+The CUDA transform preserves the old scorer's initial function. For old preactivation `z=xW+b`, it sets the widened input weight to `[W,-W]`, its bias to `[b,-b]`, the new hidden weight to the vertical stack `[I;-I]` and hidden bias to zero. Because `SiLU(z)-SiLU(-z)=z`, the second SiLU returns the old feature `SiLU(z)`, up to floating-point arithmetic. The existing score and public-evidence heads therefore receive the same H-dimensional feature initially; this is not a claim about identical future optimizer trajectories.
 
-`--write-resume-options` verifies the bundle and writes a **new** options file from its recorded options using native serialization, changing only `output`. It does not activate a checkpoint or start a service. Do not roundtrip resume JSON or full-width counters through JavaScript Numbers. The semantic representation is a genuine model change: historical F1 is not comparable, and native resume clears incomparable selection metrics without resetting optimizer progress. Migration is not evidence of quality equivalence or successful resumed training.
+Only `tuple_input` weight/bias and the new `tuple_hidden` weight/bias receive fresh ParamIDs and fresh, lazily created Adam state. The old `tuple_input` Adam records are removed. Every other model payload, ParamID, Adam moment and clock—including `scoring_output` and `evidence_output`—is retained. Tokenizer, the **529-positive canonical ontology**, loader labels/data cursors, RNG, schedule, learning rate and encoder freeze state are unchanged. Resume JSON is copied byte-for-byte, including recorded options and best/latest F1; `scorer_capacity_conversion.json` records source checksums and exact parameter changes. There is **no capacity-driven selection-policy or F1 reset**; native resume still applies its existing policy-identity checks.
+
+`--write-resume-options` verifies the bundle and writes a **new** options file from its recorded options using native serialization, changing only `output`. It does not activate a checkpoint or start a service. Do not roundtrip resume JSON or full-width counters through JavaScript Numbers. Function preservation and conversion checks do not establish successful real-bundle CLI extraction, resumed training, improved quality or a speed gain.
 
 ### Training and native resume
 
@@ -141,13 +143,29 @@ Native resume permits managed output relocation and validation-cadence/profiling
 
 ## Verification and GPU discipline
 
-The semantic cutover has completed **12 focused actual-CUDA tests** and **8 metadata/contract checks**. These cover the dynamic relation representation and its consumers, rather than establish extraction quality or production throughput. The completed preserved-copy migration retained **662 unchanged model tensors and 1,324 Adam moment tensors byte-for-byte**, adding three replacement/shared parameter matrices; parameter count changed from **90,264,993 to 89,506,547**.
+The capacity cutover has passed **four focused actual-CUDA checks and one metadata check**:
 
-Both real CUDA CLI extraction smokes passed against migrated checkpoint852 on the same 21-token source: a supplied four-class ontology took **49.452s**, and native SREDFM extraction with 401 allowed classes took **81.846s** (encoding all 530 configured definitions). Both completed all ten rounds and source/label invariant checks. Fresh semantic projections emitted 220 and 255 relations respectively; these are execution results, **not accuracy evidence**, and the wall times do not isolate definition-encoding cost.
+| Check | Recorded wall time |
+|---|---:|
+| GPU replay versus native forward/VJP, including both hidden layers | 12.278s |
+| Function-preserving tuple features, scores, public evidence and gradients | 5.703s |
+| Real ten-round rollout, backward and extraction fixture | 110.498s |
+| Actual CUDA migration transform at H4 and production H512, including retained parameter/Adam state | 15.068s |
+| Closed-bundle metadata rejection | 0.063s |
 
-Joint training resumed from checkpoint852 and reached **saved858 at 15:52:47 UTC on 2026-11-03**. All six updates had finite losses/gradients, the encoder remained unfrozen, and model/Adam payloads advanced. Actual update times ranged **121.699–341.635s**, with2–7physical microbatches per update. Training remains running; see [PLAN.md](PLAN.md).
+The integrated CUDA build completed in **365.148s**. The real preserved-copy migration from saved **884** completed on CUDA in **21.482s**, retaining **663 unchanged model tensors and 1,326 Adam moment tensors byte-for-byte**. Resume JSON remained byte-identical, and exported options changed only managed output. Parameter count increased from **89,506,547 to 91,347,187**.
 
-Measure definition-encoding cost, peak memory and quality separately. The six variable batches do not establish a controlled speedup. Older fixed-label checkpoint measurements cannot establish quality after freshly initialized semantic projections. See [historical measured costs](docs/benchmarks/triplet_head_cost.md). The document selector may report approximation over the retained pool; no exhaustive raw-tuple search mode is retained.
+Real migrated-bundle CLI extraction passed with a custom four-class ontology on a 21-token source in **48.066s**, completing all ten rounds and source/label invariant checks. This proves execution, not accuracy or speed equivalence. The narrow source remains preserved under `wide-scorer-20261103/preserved-narrow-scorer`. Joint training resumed from 884 and reached **saved 886 at 17:16:19 UTC on 2026-11-03**. Both updates had finite losses/gradients, the encoder remained unfrozen, and model/Adam payloads advanced. Times were 311.000s and 99.186s for 5 and 2 physical microbatches respectively; these are not a controlled speed comparison.
+
+#### Historical semantic-cutover measurements
+
+Before this capacity change, the semantic cutover completed **12 focused actual-CUDA tests** and **8 metadata/contract checks**. Its preserved-copy migration retained **662 unchanged model tensors and 1,324 Adam moment tensors byte-for-byte**, adding three replacement/shared parameter matrices; parameter count changed from **90,264,993 to 89,506,547**. These counts describe the earlier semantic conversion, not the current capacity conversion.
+
+Both real CUDA CLI extraction smokes passed against semantic checkpoint852 on the same 21-token source: a supplied four-class ontology took **49.452s**, and native SREDFM extraction with 401 allowed classes took **81.846s** (encoding all 530 configured definitions). Both completed all ten rounds and source/label invariant checks. Fresh semantic projections emitted 220 and 255 relations respectively; these are execution results, **not accuracy evidence**, and the wall times do not isolate definition-encoding cost.
+
+That narrow-model joint run resumed from checkpoint852 and reached **saved858 at 15:52:47 UTC on 2026-11-03**. Its six updates had finite losses/gradients, the encoder remained unfrozen, and model/Adam payloads advanced. Actual update times ranged **121.699–341.635s**, with2–7physical microbatches per update. These are historical measurements, not evidence of wide/deep production continuation.
+
+One integration owner controls builds, CUDA windows and services; do not run concurrent independent GPU checks. Measure definition-encoding cost, scorer cost, peak memory and quality separately. Variable batches and the larger scorer do not establish a controlled speedup. Older fixed-label checkpoint measurements cannot establish quality after the earlier semantic initialization. See [historical measured costs](docs/benchmarks/triplet_head_cost.md) and [PLAN.md](PLAN.md). The document selector may report approximation over the retained pool; no exhaustive raw-tuple search mode is retained.
 
 ## References
 

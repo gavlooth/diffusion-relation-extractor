@@ -11,8 +11,8 @@ use burn::tensor::{Slice,IndexingUpdateOp,IntDType};
 /// Exact recomputation tile budget inside one union-wide autodiff primitive.
 /// Source/SP2 work and its native backward are shared across every tuple tile.
 pub(crate) const MAX_REPLAY_ROWS:usize=8192;
-const SPAN_GEO:usize=0;const TUPLE_W:usize=1;const TUPLE_B:usize=2;const SCORE_W:usize=3;const SCORE_B:usize=4;
-const WEIGHTS:usize=5;
+const SPAN_GEO:usize=0;const TUPLE_W:usize=1;const TUPLE_B:usize=2;const HIDDEN_W:usize=3;const HIDDEN_B:usize=4;const SCORE_W:usize=5;const SCORE_B:usize=6;
+const WEIGHTS:usize=7;
 type F<B>=FloatTensor<B>;type I<B>=IntTensor<B>;type Mask<B>=BoolTensor<B>;
 #[derive(Clone,Copy,Debug)]
 struct Config{h:usize,no_relation:usize}
@@ -20,7 +20,7 @@ struct Config{h:usize,no_relation:usize}
 struct Layout{shape:[[usize;2];WEIGHTS],offset:[usize;WEIGHTS+1]}
 impl Layout{
     fn new(c:Config)->Self{
-        let shape=[[8,c.h],[5*c.h+9,c.h],[1,c.h],[c.h,1],[1,1]];
+        let shape=[[8,c.h],[5*c.h+9,2*c.h],[1,2*c.h],[2*c.h,c.h],[1,c.h],[c.h,1],[1,1]];
         let mut offset=[0;WEIGHTS+1];for i in 0..WEIGHTS{offset[i+1]=offset[i]+shape[i][0]*shape[i][1];}
         Self{shape,offset}
     }
@@ -57,7 +57,7 @@ struct Inputs<B:Backend>{spans:F<B>,slots:F<B>,documents:F<B>,relations:F<B>,wei
 #[derive(Debug)]
 struct RoleReplay<B:Backend>{geometry:F<B>,z:F<B>,span:F<B>}
 #[derive(Debug)]
-struct Replay<B:Backend>{roles:[RoleReplay<B>;2],tuple:F<B>,feature:F<B>,positive_missing:Mask<B>,invalid:Mask<B>,relation:I<B>}
+struct Replay<B:Backend>{roles:[RoleReplay<B>;2],tuple:F<B>,wide:F<B>,hidden:F<B>,feature:F<B>,positive_missing:Mask<B>,invalid:Mask<B>,relation:I<B>}
 fn role_forward<B:Backend>(inputs:&Inputs<B>,layout:&Layout,role:usize,positive_missing:&Mask<B>)->RoleReplay<B>{
     let n=inputs.addresses.shape()[0];let bt=inputs.valid.dtype().into();
     let sp=col::<B>(&inputs.geometry,role*2);let ep=col::<B>(&inputs.geometry,role*2+1);
@@ -79,7 +79,7 @@ fn replay<B:Backend>(inputs:&Inputs<B>)->Replay<B>{
     let positive_missing=B::bool_reshape(B::bool_not(positive),Shape::new([n,1]));
     let roles=[role_forward::<B>(inputs,&layout,0,&positive_missing),role_forward::<B>(inputs,&layout,1,&positive_missing)];
     let weight=layout.get::<B>(&inputs.weights,TUPLE_W);
-    let w=|range:std::ops::Range<usize>|slice2::<B>(weight.clone(),range,0..c.h);
+    let w=|range:std::ops::Range<usize>|slice2::<B>(weight.clone(),range,0..2*c.h);
     let mut tuple=B::float_add(B::float_matmul(roles[0].span.clone(),w(0..c.h)),B::float_matmul(roles[1].span.clone(),w(2*c.h..3*c.h)));
     tuple=B::float_add(tuple,gather::<B>(&inputs.relations,relation.clone()));
     tuple=B::float_add(tuple,gather::<B>(&inputs.slots,address::<B>(&inputs.addresses,1)));
@@ -87,8 +87,10 @@ fn replay<B:Backend>(inputs:&Inputs<B>)->Replay<B>{
     tuple=B::float_add(tuple,B::float_matmul(mask::<B>(inputs.geometry.clone(),positive_missing.clone()),w(5*c.h..5*c.h+8)));
     tuple=B::float_add(tuple,B::float_matmul(mask::<B>(reshape::<B>(inputs.logp.clone(),[n,1]),invalid.clone()),w(5*c.h+8..5*c.h+9)));
     tuple=B::float_add(tuple,layout.get::<B>(&inputs.weights,TUPLE_B));
-    let tuple=mask::<B>(tuple,invalid.clone());let feature=silu_forward::<B>(tuple.clone());
-    Replay{roles,tuple,feature,positive_missing,invalid,relation}
+    let tuple=mask::<B>(tuple,invalid.clone());let wide=silu_forward::<B>(tuple.clone());
+    let hidden=affine::<B>(wide.clone(),layout.get::<B>(&inputs.weights,HIDDEN_W),layout.get::<B>(&inputs.weights,HIDDEN_B));
+    let feature=silu_forward::<B>(hidden.clone());
+    Replay{roles,tuple,wide,hidden,feature,positive_missing,invalid,relation}
 }
 fn forward_tile<B:Backend>(inputs:&Inputs<B>)->F<B>{
     let n=inputs.addresses.shape()[0];let out=replay::<B>(inputs);let layout=Layout::new(inputs.config);
@@ -97,11 +99,13 @@ fn forward_tile<B:Backend>(inputs:&Inputs<B>)->F<B>{
 }
 fn backward_tile<B:Backend>(inputs:Inputs<B>,gradient:F<B>)->[F<B>;5]{
     let c=inputs.config;let n=inputs.addresses.shape()[0];let layout=Layout::new(c);let tape=replay::<B>(&inputs);
-    let weight=layout.get::<B>(&inputs.weights,TUPLE_W);let tw=|range:std::ops::Range<usize>|slice2::<B>(weight.clone(),range,0..c.h);
+    let weight=layout.get::<B>(&inputs.weights,TUPLE_W);let tw=|range:std::ops::Range<usize>|slice2::<B>(weight.clone(),range,0..2*c.h);
     let mut dw:[Option<F<B>>;WEIGHTS]=std::array::from_fn(|_|None);
     let gradient=mask::<B>(reshape::<B>(gradient,[n,1]),tape.invalid.clone());
     let (df,dsw,dsb)=affine_vjp::<B>(tape.feature,layout.get::<B>(&inputs.weights,SCORE_W),gradient);dw[SCORE_W]=Some(dsw);dw[SCORE_B]=Some(dsb);
-    let dz=mask::<B>(silu_vjp::<B>(tape.tuple,df),tape.invalid);dw[TUPLE_B]=Some(B::float_sum_dim(dz.clone(),0));
+    let dh=mask::<B>(silu_vjp::<B>(tape.hidden,df),tape.invalid.clone());
+    let (dwide,dhw,dhb)=affine_vjp::<B>(tape.wide,layout.get::<B>(&inputs.weights,HIDDEN_W),dh);dw[HIDDEN_W]=Some(dhw);dw[HIDDEN_B]=Some(dhb);
+    let dz=mask::<B>(silu_vjp::<B>(tape.tuple,dwide),tape.invalid);dw[TUPLE_B]=Some(B::float_sum_dim(dz.clone(),0));
     let slot=scatter::<B>(zeros::<B>(&inputs.slots,inputs.slots.shape()),address::<B>(&inputs.addresses,1),dz.clone());
     let document=scatter::<B>(zeros::<B>(&inputs.documents,inputs.documents.shape()),address::<B>(&inputs.addresses,2),dz.clone());
     let relation=scatter::<B>(zeros::<B>(&inputs.relations,inputs.relations.shape()),tape.relation,dz.clone());
@@ -115,7 +119,7 @@ fn backward_tile<B:Backend>(inputs:Inputs<B>,gradient:F<B>)->[F<B>;5]{
         let geometry_weight=B::float_matmul(B::float_transpose(state.geometry),gradient);
         dw[SPAN_GEO]=Some(match dw[SPAN_GEO].take(){Some(old)=>B::float_add(old,geometry_weight),None=>geometry_weight});
     }
-    let blank=zeros::<B>(&inputs.weights,[c.h,c.h]);
+    let blank=zeros::<B>(&inputs.weights,[c.h,2*c.h]);
     let dgeometry=B::float_matmul(B::float_transpose(mask::<B>(inputs.geometry,tape.positive_missing)),dz.clone());
     let dlogp=B::float_matmul(B::float_transpose(mask::<B>(reshape::<B>(inputs.logp,[n,1]),B::bool_reshape(B::bool_not(inputs.valid),Shape::new([n,1])))),dz);
     dw[TUPLE_W]=Some(B::float_cat(vec![role_weights[0].take().expect("subject projection"),blank.clone(),role_weights[1].take().expect("object projection"),blank.clone(),blank,dgeometry,dlogp],0));
@@ -212,12 +216,14 @@ pub(crate) struct GpuScorerReplay{source:SourceSpans,slots:Tensor<2>,documents:T
 impl GpuScorerReplay{
     pub(crate) fn new(model:&TripletDenoiser,cache:&TripletSourceCache,context:&SourcePointerContext,hidden:&Tensor<3>,relations:&Tensor<2>,no_relation:usize)->Self{
         let [batch,queries,h]=hidden.dims();let device=hidden.device();let tokens=context.none;let weight=model.tuple_input.weight.val();
-        let slots=hidden.clone().reshape([batch*queries,h]).matmul(weight.clone().slice([3*h..4*h,0..h]));
-        let documents=cache.document_values.clone().matmul(weight.clone().slice([4*h..5*h,0..h]));
-        let relations=relations.clone().matmul(weight.slice([h..2*h,0..h]));
+        let slots=hidden.clone().reshape([batch*queries,h]).matmul(weight.clone().slice([3*h..4*h,0..2*h]));
+        let documents=cache.document_values.clone().matmul(weight.clone().slice([4*h..5*h,0..2*h]));
+        let relations=relations.clone().matmul(weight.slice([h..2*h,0..2*h]));
         let bias=|value:&Option<Param<Tensor<1>>>,width:usize|value.as_ref().map(|v|v.val()).unwrap_or_else(||Tensor::zeros([width],&device));
         let weights=Tensor::cat(vec![model.span_input.weight.val().slice([3*h..3*h+8,0..h]).reshape([8*h]),
-            model.tuple_input.weight.val().reshape([(5*h+9)*h]),bias(&model.tuple_input.bias,h),model.scoring_output.weight.val().reshape([h]),bias(&model.scoring_output.bias,1)],0);
+            model.tuple_input.weight.val().reshape([(5*h+9)*2*h]),bias(&model.tuple_input.bias,2*h),
+            model.tuple_hidden.weight.val().reshape([2*h*h]),bias(&model.tuple_hidden.bias,h),
+            model.scoring_output.weight.val().reshape([h]),bias(&model.scoring_output.bias,1)],0);
         let fallback_prefix=if cache.span_prior.is_none(){
             let mut rows=Vec::with_capacity(batch);for row in 0..batch{let mut pieces=Vec::new();let mut end=0;
                 for &(first,last) in context.document_ranges[row].iter(){pieces.push(context.h_final.clone().slice([row..row+1,first..last+1]).cumsum(1));end=last+1;}

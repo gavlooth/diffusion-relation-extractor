@@ -56,9 +56,11 @@ fn final_score_current_logp(device:&Device) {
     let (mut head,_layout,plan,cache,context,_)=fixture(device);
     let mut pool=head.initial_state(&plan,2).pool;
     pool.append(pair_proposals(pool.owners(),device));
-    let weight=Tensor::zeros([19,2],device);
+    let weight=Tensor::zeros([19,4],device);
     set(&mut head.tuple_input.weight,weight);
-    set(head.tuple_input.bias.as_mut().unwrap(),float(vec![5.0,0.0],[2],device));
+    set(head.tuple_input.bias.as_mut().unwrap(),float(vec![5.0,0.0,0.0,0.0],[4],device));
+    set(&mut head.tuple_hidden.weight,float(vec![1.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],[4,2],device));
+    set(head.tuple_hidden.bias.as_mut().unwrap(),Tensor::zeros([2],device));
     set(&mut head.scoring_output.weight,float(vec![1.0,0.0],[2,1],device));
     set(head.scoring_output.bias.as_mut().unwrap(),Tensor::zeros([1],device));
     let left=biased_round(&head,&plan,&cache,&context,0);
@@ -66,7 +68,7 @@ fn final_score_current_logp(device:&Device) {
     let closed_left=head.score_candidate_pool(&cache,&context,&left,&pool);
     let closed_right=head.score_candidate_pool(&cache,&context,&right,&pool);
     close(&values(&closed_left.scores),&values(&closed_right.scores),1e-6);
-    let open=Tensor::zeros([19,2],device).slice_assign([18..19,0..1],Tensor::full([1,1],0.1,device));
+    let open=Tensor::zeros([19,4],device).slice_assign([18..19,0..1],Tensor::full([1,1],0.1,device));
     set(&mut head.tuple_input.weight,open);
     // Parameter snapshots are fixed within a round; cloning keeps the same
     // circuit while invalidating the scorer snapshot for this intervention.
@@ -334,6 +336,7 @@ fn finite_real_gradients(device:&Device) {
     let gradients=objective.backward();
     for (name,gradient) in [
         ("tuple_input",head.tuple_input.weight.val().grad(&gradients)),
+        ("tuple_hidden",head.tuple_hidden.weight.val().grad(&gradients)),
         ("shared_scorer",head.scoring_output.weight.val().grad(&gradients)),
         ("runtime_relations",round.relations.grad(&gradients)),
         ("relation_projection",head.joint_circuit.relation_projection.weight.val().grad(&gradients)),
@@ -341,7 +344,7 @@ fn finite_real_gradients(device:&Device) {
         let gradient=gradient.unwrap_or_else(||panic!("missing {name} gradient"));let values=values(&gradient);
         assert!(values.iter().all(|v|v.is_finite()));assert!(values.iter().any(|v|v.abs()>1e-12));
     }
-    let appended=head.tuple_input.weight.val().grad(&gradients).unwrap().slice([18..19,0..2]);
+    let appended=head.tuple_input.weight.val().grad(&gradients).unwrap().slice([18..19,0..4]);
     assert!(values(&appended).iter().any(|v|v.abs()>1e-12),"new logP input row must receive a real gradient");
     let encoder=features.grad(&gradients).expect("source encoder path remains unfrozen");
     assert!(values(&encoder).iter().all(|v|v.is_finite()));assert!(values(&encoder).iter().any(|v|v.abs()>1e-12));

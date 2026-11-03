@@ -3,6 +3,7 @@
 use super::*;
 use burn::module::{ModuleMapper, ModuleVisitor, Param};
 use burn::optim::GradientsParams;
+use burn::nn::{Linear, LinearConfig};
 use burn::prelude::*;
 use burn::tensor::{Bool, Int, activation::{gelu, silu}};
 use crate::pointer::{SourcePointerContext, SourcePointerDocument};
@@ -59,6 +60,14 @@ fn set_matrix(parameter: &mut Param<Tensor<2>>, phase: f32, device: &Device) {
     *parameter = parameter.clone().map(|_| matrix(rows, columns, phase, device));
 }
 
+fn set_bias(layer: &mut Linear, phase: f32, device: &Device) {
+    let bias = layer.bias.as_mut().unwrap();
+    let [width] = bias.val().dims();
+    *bias = bias.clone().map(|_| Tensor::from_data(TensorData::new(
+        (0..width).map(|index| (index as f32 * 0.43 + phase).sin() * 0.2).collect::<Vec<_>>(),
+        [width]), device).detach().require_grad());
+}
+
 fn model(device: &Device) -> OracleModel {
     device.seed(6193);
     let mut head = TripletDenoiserConfig::new().with_hidden(H).with_heads(1).with_head_dim(H)
@@ -68,6 +77,9 @@ fn model(device: &Device) -> OracleModel {
         .with_feedforward_hidden(6).with_span_chunk(3).init(device);
     set_matrix(&mut head.span_input.weight, 0.2, device);
     set_matrix(&mut head.tuple_input.weight, 0.7, device);
+    set_matrix(&mut head.tuple_hidden.weight, 0.8, device);
+    set_bias(&mut head.tuple_input, 0.3, device);
+    set_bias(&mut head.tuple_hidden, 0.6, device);
     set_matrix(&mut head.scoring_output.weight, 1.1, device);
     set_matrix(&mut span.width_embedding.weight, 0.5, device);
     set_matrix(&mut span.first.weight, 0.9, device);
@@ -95,10 +107,10 @@ fn close(name: &str, actual: &[f32], expected: &[f32], tolerance: f32) {
 
 fn metadata(device: &Device) -> (Tensor<2, Int>, Tensor<2>, Tensor<1>, Tensor<1, Bool>) {
     let addresses = (0..8).flat_map(|field| (0..RECORDS)
-        .map(move |index| ADDRESSES[index % BASE_RECORDS][field])).collect::<Vec<_>>();
+        .map(move |index| if VALID[index % BASE_RECORDS] { ADDRESSES[index % BASE_RECORDS][field] } else { -7 })).collect::<Vec<_>>();
     let addresses = Tensor::<2, Int>::from_data(TensorData::new(addresses, [8, RECORDS]), device).swap_dims(0, 1);
     let geometry = ADDRESSES.iter().enumerate().map(|(index, address)| {
-        if address[3] == 0 { [0.0; 8] } else {
+        if !VALID[index] { [f32::NAN; 8] } else if address[3] == 0 { [0.0; 8] } else {
             // These raw boundaries share canonical source-token spans, but
             // differ inside the two-byte token covers. Cache source terms,
             // never the complete geometry-dependent span representation.
@@ -179,8 +191,9 @@ fn ordinary(model: &OracleModel, context: &SourcePointerContext, h2: &Tensor<3>,
         let relation = relations.clone().slice([relation..relation + 1]);
         let slot = hidden.clone().slice([0..1, owner..owner + 1]).reshape([1, H]);
         let document = documents.clone().slice([address[2] as usize..address[2] as usize + 1]);
-        let feature = silu(model.head.tuple_input.forward(Tensor::cat(vec![spans.remove(0), relation,
+        let wide = silu(model.head.tuple_input.forward(Tensor::cat(vec![spans.remove(0), relation,
             spans.remove(0), slot, document, tuple_geometry, logp.clone().slice([index..index + 1]).reshape([1, 1])], 1)));
+        let feature = silu(model.head.tuple_hidden.forward(wide));
         scores.push(model.head.scoring_output.forward(feature).reshape([1]));
     }
     // Repeating the six ordinary native rows is the same function and VJP as
@@ -218,7 +231,7 @@ fn execute(base: &OracleModel, device: &Device, use_sp2: bool, replay: bool) -> 
         let spans = scorer.prepare_spans(&addresses, &valid);
         assert!(spans.unique_count < 2 * BASE_RECORDS, "repeated source spans must share their GPU representation");
         assert_eq!(scorer.retained_record_elements(RECORDS), (RECORDS * 9, RECORDS * 10));
-        assert!(scorer.parameter_elements() > 0);
+        assert_eq!(scorer.parameter_elements(), 12 * H * H + 30 * H + 1);
         // One union-wide node crosses the internal recomputation boundary.
         // The independent oracle compares every participating parameter/source
         // adjoint, including rows that share a span across different tiles.
@@ -274,7 +287,7 @@ fn gpu_scorer_replay_matches_native_autodiff() {
         close("scores", &replay.scores, &native.scores, 3e-5);
         let mut compare = CompareParameters { actual: &replay.gradients, expected: &native.gradients, compared: 0 };
         base.visit(&mut compare);
-        assert!(compare.compared >= if use_sp2 { 17 } else { 6 }, "all scorer parameter families must participate");
+        assert!(compare.compared >= if use_sp2 { 19 } else { 8 }, "all scorer parameter families must participate");
         for (name, expected) in &native.inputs {
             match (&replay.inputs[name], expected) {
                 (Some(actual), Some(expected)) => close(name, actual, expected, 3e-4),
@@ -285,11 +298,112 @@ fn gpu_scorer_replay_matches_native_autodiff() {
         for name in ["raw source", "hidden", "document", "relations"] {
             assert!(replay.inputs[name].as_ref().unwrap().iter().any(|value| value.abs() > 1e-8), "{name} must train");
         }
+        let relation_gradients = replay.inputs["relations"].as_ref().unwrap();
+        for relation in 0..3 {
+            assert!(relation_gradients[relation * H..(relation + 1) * H].iter().any(|value| value.abs() > 1e-8),
+                "both EMPTY and fact relation rows must train");
+        }
+        assert!(relation_gradients[3 * H..].iter().all(|value| *value == 0.0),
+            "unused and invalid relation rows must receive no contribution");
         assert_eq!(replay.inputs["geometry"], None);
         assert_eq!(replay.inputs["logP"], None, "exact own logP is a read-only feature, not an upstream candidate-event graph");
         if use_sp2 { assert!(replay.inputs["H2 source"].as_ref().unwrap().iter().any(|value| value.abs() > 1e-8)); }
+        for (name, parameter) in [("tuple_input", &base.head.tuple_input.weight), ("tuple_hidden", &base.head.tuple_hidden.weight)] {
+            let gradient = values(replay.gradients.get::<2>(parameter.id).unwrap());
+            assert!(gradient.iter().all(|value| value.is_finite()), "{name} gradients must be finite");
+            assert!(gradient.iter().any(|value| value.abs() > 1e-8), "{name} must train");
+        }
         let tuple = values(replay.gradients.get::<2>(base.head.tuple_input.weight.id).unwrap());
-        assert!(tuple[(5 * H + 8) * H..(5 * H + 9) * H].iter().any(|value| value.abs() > 1e-8),
+        assert!(tuple[(5 * H + 8) * 2 * H..(5 * H + 9) * 2 * H].iter().any(|value| value.abs() > 1e-8),
             "the read-only logP input row must still learn");
+    }
+}
+
+#[test]
+#[ignore = "Controlled tiny CUDA capacity identity oracle; requires DRE_TEST_GPU=1"]
+fn gpu_wide_deep_scorer_preserves_function_and_gradients() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    let device = dre_core::gpu_device().autodiff();
+    let mut head = model(&device).head;
+    let width = 5 * H + 9;
+    let rows = 7;
+    // The superseded single-hidden-layer scorer exists only as this test oracle.
+    let mut old_input = LinearConfig::new(width, H).init(&device);
+    set_matrix(&mut old_input.weight, 0.27, &device);
+    set_bias(&mut old_input, -0.4, &device);
+    set_matrix(&mut head.evidence_output.weight, 1.6, &device);
+    set_bias(&mut head.scoring_output, 0.8, &device);
+    set_bias(&mut head.evidence_output, -0.2, &device);
+    let old_score = head.scoring_output.clone().map(&mut FreshLeaves);
+    let old_evidence = head.evidence_output.clone().map(&mut FreshLeaves);
+
+    // Perform the actual widening/deepening identity on CUDA, not on host data.
+    let weight = old_input.weight.val();
+    head.tuple_input.weight = head.tuple_input.weight.clone().map(|_| {
+        Tensor::cat(vec![weight.clone(), weight.neg()], 1).detach().require_grad()
+    });
+    let bias = old_input.bias.as_ref().unwrap().val();
+    head.tuple_input.bias = head.tuple_input.bias.map(|parameter| parameter.map(|_| {
+        Tensor::cat(vec![bias.clone(), bias.neg()], 0).detach().require_grad()
+    }));
+    let identity = Tensor::<2>::eye(H, &device);
+    head.tuple_hidden.weight = head.tuple_hidden.weight.clone().map(|_| {
+        Tensor::cat(vec![identity.clone(), identity.neg()], 0).detach().require_grad()
+    });
+    head.tuple_hidden.bias = head.tuple_hidden.bias.map(|parameter| parameter.map(|_| {
+        Tensor::zeros([H], &device).require_grad()
+    }));
+    assert_eq!(head.tuple_input.weight.val().dims(), [width, 2 * H]);
+    assert_eq!(head.tuple_hidden.weight.val().dims(), [2 * H, H]);
+
+    let old_features = matrix(rows, width, -0.6, &device);
+    let new_features = old_features.clone().detach().require_grad();
+    let expected_feature = silu(old_input.forward(old_features.clone()));
+    let actual_feature = head.tuple_features(new_features.clone());
+    let expected_score = old_score.forward(expected_feature.clone());
+    let actual_score = head.scoring_output.forward(actual_feature.clone());
+    let expected_evidence = old_evidence.forward(expected_feature.clone());
+    let actual_evidence = head.evidence_output.forward(actual_feature.clone());
+    close("identity tuple feature", &values(actual_feature.clone()), &values(expected_feature.clone()), 3e-6);
+    let scores = values(expected_score.clone());
+    assert!(scores.iter().any(|score| score.abs() > 1e-3), "identity must preserve nonzero scores");
+    assert!(scores.iter().any(|score| (score - scores[0]).abs() > 1e-3), "identity must preserve nonconstant scores");
+    close("identity score", &values(actual_score.clone()), &scores, 3e-6);
+    close("identity evidence", &values(actual_evidence.clone()), &values(expected_evidence.clone()), 3e-6);
+
+    let score_coefficients = matrix(rows, 1, 0.4, &device).detach();
+    let evidence_coefficients = matrix(rows, H, 1.2, &device).detach();
+    let objective = |feature: Tensor<2>, score: Tensor<2>, evidence: Tensor<2>| {
+        (score * score_coefficients.clone()).sum()
+            + (evidence * evidence_coefficients.clone()).sum() * 0.3
+            + (feature.clone() * feature).sum() * 0.02
+    };
+    let expected_gradients = objective(expected_feature, expected_score, expected_evidence).backward();
+    let actual_gradients = objective(actual_feature, actual_score, actual_evidence).backward();
+    close("identity feature adjoint", &values(new_features.grad(&actual_gradients).unwrap()),
+        &values(old_features.grad(&expected_gradients).unwrap()), 3e-5);
+    let widened_gradient = head.tuple_input.weight.val().grad(&actual_gradients).unwrap();
+    let pulled_back = widened_gradient.clone().slice([0..width, 0..H])
+        - widened_gradient.slice([0..width, H..2 * H]);
+    close("identity original weight adjoint", &values(pulled_back),
+        &values(old_input.weight.val().grad(&expected_gradients).unwrap()), 3e-5);
+    let widened_bias = head.tuple_input.bias.as_ref().unwrap().val().grad(&actual_gradients).unwrap();
+    close("identity original bias adjoint", &values(widened_bias.clone().slice([0..H]) - widened_bias.slice([H..2 * H])),
+        &values(old_input.bias.as_ref().unwrap().val().grad(&expected_gradients).unwrap()), 3e-5);
+    for (name, actual, expected) in [
+        ("scoring output", &head.scoring_output, &old_score),
+        ("evidence output", &head.evidence_output, &old_evidence),
+    ] {
+        close(name, &values(actual.weight.val().grad(&actual_gradients).unwrap()),
+            &values(expected.weight.val().grad(&expected_gradients).unwrap()), 3e-5);
+        close(name, &values(actual.bias.as_ref().unwrap().val().grad(&actual_gradients).unwrap()),
+            &values(expected.bias.as_ref().unwrap().val().grad(&expected_gradients).unwrap()), 3e-5);
+    }
+    for (name, layer) in [("tuple_input", &head.tuple_input), ("tuple_hidden", &head.tuple_hidden)] {
+        for gradient in [values(layer.weight.val().grad(&actual_gradients).unwrap()),
+            values(layer.bias.as_ref().unwrap().val().grad(&actual_gradients).unwrap())] {
+            assert!(gradient.iter().all(|value| value.is_finite()), "{name} gradient must be finite");
+            assert!(gradient.iter().any(|value| value.abs() > 1e-8), "{name} must participate in training");
+        }
     }
 }
