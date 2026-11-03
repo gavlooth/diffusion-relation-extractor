@@ -258,6 +258,27 @@ mod tests {
             native_label_index(&config,"sredfm","sredfm:country").unwrap());
     }
     #[test]
+    fn rated_only_webred_predicates_extend_only_their_native_schema() {
+        let ontology = OntologyConfig::from_native_labels(crate::ontology::native_relations().iter()
+            .map(|relation|relation.label.clone()).collect()).unwrap();
+        let config = RelationExtractorConfig::for_tokenizer(
+            crate::TextConfig::new("unused.model".into(), "0".repeat(64), 32), ontology);
+        validate_schemas(&config).unwrap();
+        assert_eq!(config.ontology.labels.len(), 638);
+        for (schema, count) in [("klue", 30), ("redfm", 33), ("redocred", 97), ("sredfm", 401), ("webred", 522)] {
+            assert_eq!(schema_domain(&config, Some(schema)).unwrap().labels().len(), count, "{schema}");
+        }
+        let unemployment = native_label_index(&config, "webred", "webred:P1198").unwrap();
+        assert_eq!(unemployment, native_label_index(&config, "redocred", "redocred:P1198").unwrap());
+        assert_eq!(config.ontology.labels[unemployment], "wikidata:P1198");
+        let marriageable_age = native_label_index(&config, "webred", "webred:P3000").unwrap();
+        assert_eq!(config.ontology.labels[marriageable_age], "wikidata:P3000");
+        assert!(schema_domain(&config, Some("webred")).unwrap().contains(marriageable_age));
+        for schema in ["klue", "redfm", "redocred", "sredfm"] {
+            assert!(!schema_domain(&config, Some(schema)).unwrap().contains(marriageable_age), "{schema}");
+        }
+    }
+    #[test]
     fn single_schema_default_is_a_recorded_contract() {
         let mut config = RelationExtractorConfig::for_tokenizer(crate::TextConfig::new("unused.model".into(), "0".repeat(64), 32), OntologyConfig::synthetic());
         assert_eq!(schema_domain(&config, None).unwrap().id(), "synthetic");

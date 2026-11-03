@@ -1,18 +1,79 @@
 {
-  "version": "audited-directed-529-v1",
+  "version": "audited-directed-637-v2",
   "provenance": {
-    "basis": "Frozen Wikidata English names/descriptions; 299 approved cross-source same-directed-property groups.",
+    "basis": "Frozen Wikidata English names/descriptions and reviewed same-directed-property groups; native dataset definitions preserve source-specific scope.",
     "definition_source": "data/ontology_constraints/wikidata/{property}.json:entities.{property}.{labels,descriptions}.en.value",
     "native_property_source": "data/ontology_constraints/manifest.json:label_properties",
     "direction": "Native subject -> object retained; no inverse normalization.",
     "truth_policy": "Shared predicate identity never merges source-specific positive, negative, unknown or exhaustiveness judgments.",
     "unresolved": {
-      "P17": "Retain four source-native identities: frozen definition excludes humans but source domain metadata permits PER.",
-      "P450": "Retain two source-native identities: factual definition unavailable; name astronaut mission comes from native SREDFM label."
+      "P17": "Retain four source-native identities: released country annotations have broader source-specific scope than the non-human-only Wikidata definition. Dataset-native text does not assert citizenship or country of origin equivalence.",
+      "P450": "Retain two source-native identities: the Wikidata entity is unavailable; directed person-to-mission definitions are grounded in primary publisher metadata, not an approved cross-source merge."
     },
-    "klue": "29 source-native identities; text expands actual native labels, never unapproved candidate property links.",
-    "available_wikidata_definitions": 495,
-    "approved_cross_source_groups": 299
+    "klue": "29 source-native identities; directed subject/object semantics from the publisher paper Table 10 and section 3.5.1; no Wikidata equivalence is approved.",
+    "available_wikidata_definitions": 603,
+    "approved_cross_source_groups": 328,
+    "webred_candidate_coverage": {
+      "prepared_path": "/home/christos/data/dre/relations/prepared/webred/en/train.jsonl",
+      "sha256": "182d95475f94db2bfb993506ec9f4af6e4d593f7c4d44ae2433d7dca2a912a73",
+      "rows": 106754,
+      "positive_rows": 49161,
+      "negative_rows": 57593,
+      "rated_candidate_labels": 521,
+      "positive_native_labels": 384,
+      "added_negative_only_labels": 137,
+      "previously_unrepresented_negative_rows": 2480,
+      "existing_canonical_aliases": 29,
+      "additional_canonical_definitions": 108
+    },
+    "native_definition_sources": {
+      "klue": {
+        "url": "https://arxiv.org/html/2105.09680v4#S3.T10",
+        "annotation_scope": "https://arxiv.org/html/2105.09680v4#S3.SS5.SSS1",
+        "publisher_revision": "3efd98708a40ff49251fddde35453f8fbb11f536",
+        "label_inventory": "klue/klue_benchmark/klue-re-v1.1/relation_list.json"
+      },
+      "P17": {
+        "property_source": "data/ontology_constraints/manifest.json:label_properties",
+        "released_scope_evidence": [
+          "data/ontology_constraints/redfm.json:candidates[redfm:country]",
+          "data/ontology_constraints/redocred.json:candidates[redocred:P17]"
+        ],
+        "policy": "Native country assertions retain released direction and subjects; frozen Wikidata non-human usage guidance is not imposed as source annotation truth."
+      },
+      "P450": {
+        "native_name": "tests/fixtures/relation_native.json:relations.P450 (pinned SREDFM relations.tsv)",
+        "primary_webred_path": "/home/christos/data/dre/relations/prepared/webred/en/train.jsonl",
+        "primary_webred_sha256": "182d95475f94db2bfb993506ec9f4af6e4d593f7c4d44ae2433d7dca2a912a73",
+        "primary_examples": [
+          {
+            "id": "train:1482",
+            "source_name": "Alan Shepard",
+            "target_name": "Mercury-Redstone 3",
+            "candidate_name": "astronaut mission",
+            "positive_votes": 2,
+            "total_votes": 3
+          },
+          {
+            "id": "train:8084",
+            "source_name": "Bertalan Farkas",
+            "target_name": "Soyuz 36",
+            "candidate_name": "astronaut mission",
+            "positive_votes": 2,
+            "total_votes": 3
+          },
+          {
+            "id": "train:28886",
+            "source_name": "Sergei Krikalev",
+            "target_name": "Expedition 11",
+            "candidate_name": "astronaut mission",
+            "positive_votes": 2,
+            "total_votes": 3
+          }
+        ],
+        "wikidata_status": "data/ontology_constraints/manifest.json:properties[P450].status=http_404_no_rules"
+      }
+    }
   },
   "relations": [
     {
@@ -23,177 +84,177 @@
     {
       "id": "klue:org:alternate_names",
       "name": "organization alternate names",
-      "description": "Directed organization relation with the native label “alternate names”. Subject and object follow the released annotation order; no Wikidata equivalence is approved."
+      "description": "The subject organization is also known by the alternative name denoted by the object, instead of its official name."
     },
     {
       "id": "klue:org:dissolved",
       "name": "organization dissolved",
-      "description": "Directed organization relation with the native label “dissolved”. Subject and object follow the released annotation order; no Wikidata equivalence is approved."
+      "description": "The subject organization was dissolved on the date denoted by the object."
     },
     {
       "id": "klue:org:founded",
       "name": "organization founded",
-      "description": "Directed organization relation with the native label “founded”. Subject and object follow the released annotation order; no Wikidata equivalence is approved."
+      "description": "The subject organization was founded on the date denoted by the object."
     },
     {
       "id": "klue:org:founded_by",
       "name": "organization founded by",
-      "description": "Directed organization relation with the native label “founded by”. Subject and object follow the released annotation order; no Wikidata equivalence is approved."
+      "description": "The subject organization was founded by the person or organization denoted by the object."
     },
     {
       "id": "klue:org:member_of",
       "name": "organization member of",
-      "description": "Directed organization relation with the native label “member of”. Subject and object follow the released annotation order; no Wikidata equivalence is approved."
+      "description": "The subject organization belongs to the organization denoted by the object, including a parent organization. The object is the containing organization, not an organization belonging to the subject."
     },
     {
       "id": "klue:org:members",
       "name": "organization members",
-      "description": "Directed organization relation with the native label “members”. Subject and object follow the released annotation order; no Wikidata equivalence is approved."
+      "description": "The object organization belongs to the subject organization, including a subsidiary. The subject is the containing organization, not a member of the object."
     },
     {
       "id": "klue:org:number_of_employees/members",
       "name": "organization number of employees/members",
-      "description": "Directed organization relation with the native label “number of employees/members”. Subject and object follow the released annotation order; no Wikidata equivalence is approved."
+      "description": "The object denotes the total number of employees or members affiliated with the subject organization."
     },
     {
       "id": "klue:org:place_of_headquarters",
       "name": "organization place of headquarters",
-      "description": "Directed organization relation with the native label “place of headquarters”. Subject and object follow the released annotation order; no Wikidata equivalence is approved."
+      "description": "The headquarters of the subject organization are located in the place denoted by the object; place includes country, city, and other regional levels."
     },
     {
       "id": "klue:org:political/religious_affiliation",
       "name": "organization political/religious affiliation",
-      "description": "Directed organization relation with the native label “political/religious affiliation”. Subject and object follow the released annotation order; no Wikidata equivalence is approved."
+      "description": "The subject organization is affiliated with the political or religious group denoted by the object."
     },
     {
       "id": "klue:org:product",
       "name": "organization product",
-      "description": "Directed organization relation with the native label “product”. Subject and object follow the released annotation order; no Wikidata equivalence is approved."
+      "description": "The subject organization produced the product or merchandise denoted by the object, including intangible goods such as an event it hosted or a business it launched."
     },
     {
       "id": "klue:org:top_members/employees",
       "name": "organization top members/employees",
-      "description": "Directed organization relation with the native label “top members/employees”. Subject and object follow the released annotation order; no Wikidata equivalence is approved."
+      "description": "The object person is a representative, top member, or employee of the subject organization; the subject is the organization, not the person."
     },
     {
       "id": "klue:per:alternate_names",
       "name": "person alternate names",
-      "description": "Directed person relation with the native label “alternate names”. Subject and object follow the released annotation order; no Wikidata equivalence is approved."
+      "description": "The subject person is also known by the alternative name denoted by the object, instead of the person's official name."
     },
     {
       "id": "klue:per:children",
       "name": "person children",
-      "description": "Directed person relation with the native label “children”. Subject and object follow the released annotation order; no Wikidata equivalence is approved."
+      "description": "The object person is a child of the subject person; the subject is the parent."
     },
     {
       "id": "klue:per:colleagues",
       "name": "person colleagues",
-      "description": "Directed person relation with the native label “colleagues”. Subject and object follow the released annotation order; no Wikidata equivalence is approved."
+      "description": "The object person works together with the subject person, including people in the same group such as a political party or alliance."
     },
     {
       "id": "klue:per:date_of_birth",
       "name": "person date of birth",
-      "description": "Directed person relation with the native label “date of birth”. Subject and object follow the released annotation order; no Wikidata equivalence is approved."
+      "description": "The subject person was born on the date denoted by the object."
     },
     {
       "id": "klue:per:date_of_death",
       "name": "person date of death",
-      "description": "Directed person relation with the native label “date of death”. Subject and object follow the released annotation order; no Wikidata equivalence is approved."
+      "description": "The subject person died on the date denoted by the object."
     },
     {
       "id": "klue:per:employee_of",
       "name": "person employee of",
-      "description": "Directed person relation with the native label “employee of”. Subject and object follow the released annotation order; no Wikidata equivalence is approved."
+      "description": "The subject person works for the organization denoted by the object; the subject is the worker and the object is the employing organization."
     },
     {
       "id": "klue:per:origin",
       "name": "person origin",
-      "description": "Directed person relation with the native label “origin”. Subject and object follow the released annotation order; no Wikidata equivalence is approved."
+      "description": "The object denotes an origin or nationality of the subject person. This native label includes origins as well as nationality and is not limited to a place of birth or a legal citizenship assertion."
     },
     {
       "id": "klue:per:other_family",
       "name": "person other family",
-      "description": "Directed person relation with the native label “other family”. Subject and object follow the released annotation order; no Wikidata equivalence is approved."
+      "description": "The object person is a family member of the subject person other than a parent, child, sibling, or spouse."
     },
     {
       "id": "klue:per:parents",
       "name": "person parents",
-      "description": "Directed person relation with the native label “parents”. Subject and object follow the released annotation order; no Wikidata equivalence is approved."
+      "description": "The object person is a parent of the subject person; the subject is the child."
     },
     {
       "id": "klue:per:place_of_birth",
       "name": "person place of birth",
-      "description": "Directed person relation with the native label “place of birth”. Subject and object follow the released annotation order; no Wikidata equivalence is approved."
+      "description": "The subject person was born in the place denoted by the object; place includes country, city, and other regional levels."
     },
     {
       "id": "klue:per:place_of_death",
       "name": "person place of death",
-      "description": "Directed person relation with the native label “place of death”. Subject and object follow the released annotation order; no Wikidata equivalence is approved."
+      "description": "The subject person died in the place denoted by the object; place includes country, city, and other regional levels."
     },
     {
       "id": "klue:per:place_of_residence",
       "name": "person place of residence",
-      "description": "Directed person relation with the native label “place of residence”. Subject and object follow the released annotation order; no Wikidata equivalence is approved."
+      "description": "The subject person lives in the place denoted by the object; place includes country, city, and other regional levels."
     },
     {
       "id": "klue:per:product",
       "name": "person product",
-      "description": "Directed person relation with the native label “product”. Subject and object follow the released annotation order; no Wikidata equivalence is approved."
+      "description": "The subject person produced or contributed to producing the product or artwork denoted by the object, such as a book, music, or movie."
     },
     {
       "id": "klue:per:religion",
       "name": "person religion",
-      "description": "Directed person relation with the native label “religion”. Subject and object follow the released annotation order; no Wikidata equivalence is approved."
+      "description": "The subject person believes in the religion denoted by the object."
     },
     {
       "id": "klue:per:schools_attended",
       "name": "person schools attended",
-      "description": "Directed person relation with the native label “schools attended”. Subject and object follow the released annotation order; no Wikidata equivalence is approved."
+      "description": "The subject person attended the school denoted by the object."
     },
     {
       "id": "klue:per:siblings",
       "name": "person siblings",
-      "description": "Directed person relation with the native label “siblings”. Subject and object follow the released annotation order; no Wikidata equivalence is approved."
+      "description": "The object person is a brother or sister of the subject person."
     },
     {
       "id": "klue:per:spouse",
       "name": "person spouse",
-      "description": "Directed person relation with the native label “spouse”. Subject and object follow the released annotation order; no Wikidata equivalence is approved."
+      "description": "The object person is a spouse of the subject person."
     },
     {
       "id": "klue:per:title",
       "name": "person title",
-      "description": "Directed person relation with the native label “title”. Subject and object follow the released annotation order; no Wikidata equivalence is approved."
+      "description": "The object denotes an official or unofficial title representing the occupational position of the subject person."
     },
     {
       "id": "redfm:country",
       "name": "country",
-      "description": "sovereign state that this subject item is in (not to be used for human beings)"
+      "description": "The object denotes the country in which the subject is located or with which the subject is associated under the released REDFM country annotation. Preserve the released subject-to-country direction, including person subjects where annotated; this native predicate is not automatically country of citizenship or country of origin."
     },
     {
       "id": "redocred:P17",
       "name": "country",
-      "description": "sovereign state that this subject item is in (not to be used for human beings)"
+      "description": "The object denotes the country in which the subject is located or with which the subject is associated under the released Re-DocRED P17 annotation. Preserve the released subject-to-country direction, including person subjects where annotated; this native predicate is not automatically country of citizenship or country of origin."
     },
     {
       "id": "sredfm:astronaut mission",
       "name": "astronaut mission",
-      "description": "The native label is “astronaut mission”. A factual property definition is unavailable in the frozen metadata."
+      "description": "The subject astronaut or cosmonaut participated in the space mission denoted by the object. The direction is person to mission, not mission to crew member."
     },
     {
       "id": "sredfm:country",
       "name": "country",
-      "description": "sovereign state that this subject item is in (not to be used for human beings)"
+      "description": "The object denotes the country in which the subject is located or with which the subject is associated under the released SREDFM country predicate. Preserve the released subject-to-country assertion without importing a non-human-only restriction or replacing it with country of citizenship or country of origin."
     },
     {
       "id": "webred:P17",
       "name": "country",
-      "description": "sovereign state that this subject item is in (not to be used for human beings)"
+      "description": "The object denotes the country in which the subject is located or with which the subject is associated under the released WebRED country candidate. The subject-to-country assertion is judged only for that rated candidate; it is not automatically country of citizenship or country of origin."
     },
     {
       "id": "webred:P450",
       "name": "astronaut mission",
-      "description": "The native label is “astronaut mission”. A factual property definition is unavailable in the frozen metadata."
+      "description": "The subject astronaut or cosmonaut participated in the space mission denoted by the object. The direction is person to mission, not mission to crew member."
     },
     {
       "id": "wikidata:P1001",
@@ -214,6 +275,11 @@
       "id": "wikidata:P1027",
       "name": "conferred by",
       "description": "person or organization who grants an award, certification, grant, or role"
+    },
+    {
+      "id": "wikidata:P1028",
+      "name": "donated by",
+      "description": "person or organization who donated the object"
     },
     {
       "id": "wikidata:P1029",
@@ -311,9 +377,24 @@
       "description": "number of people inhabiting the place; number of people of subject"
     },
     {
+      "id": "wikidata:P1086",
+      "name": "atomic number",
+      "description": "number of protons found in the nucleus of the atom"
+    },
+    {
+      "id": "wikidata:P1088",
+      "name": "Mohs' hardness",
+      "description": "qualitative ordinal scale characterizing scratch resistance of various minerals"
+    },
+    {
       "id": "wikidata:P1092",
       "name": "total produced",
       "description": "quantity of item produced"
+    },
+    {
+      "id": "wikidata:P1098",
+      "name": "number of speakers, writers, or signers",
+      "description": "number of people who use a language"
     },
     {
       "id": "wikidata:P110",
@@ -331,9 +412,24 @@
       "description": "above ground floor count of a building (ground floor and attic included)"
     },
     {
+      "id": "wikidata:P1102",
+      "name": "flattening",
+      "description": "measure of the compression of an ellipsoid of revolution"
+    },
+    {
       "id": "wikidata:P1103",
       "name": "number of platform tracks",
       "description": "number of tracks served by the platforms at a railway station"
+    },
+    {
+      "id": "wikidata:P1108",
+      "name": "electronegativity",
+      "description": "tendency of an atom or functional group to attract electrons."
+    },
+    {
+      "id": "wikidata:P1109",
+      "name": "refractive index",
+      "description": "refractive index of a substance with wavelength and temperature as qualifiers"
     },
     {
       "id": "wikidata:P111",
@@ -351,6 +447,11 @@
       "description": "number of instances of this subject in the universe of the subject (the actual number of instances in Wikidata may be lower or higher)"
     },
     {
+      "id": "wikidata:P1117",
+      "name": "pKa",
+      "description": "acid dissociation constant"
+    },
+    {
       "id": "wikidata:P112",
       "name": "founder",
       "description": "founder or co-founder of this organization, religion, place or entity"
@@ -364,6 +465,31 @@
       "id": "wikidata:P1121",
       "name": "oxidation state",
       "description": "this atom has or can have the oxidation number"
+    },
+    {
+      "id": "wikidata:P1122",
+      "name": "spin quantum number",
+      "description": "dimensionless rational quantum number; the intrinsic spin angular momentum divided by the Dirac constant"
+    },
+    {
+      "id": "wikidata:P1123",
+      "name": "parity quantum number",
+      "description": "property of particles"
+    },
+    {
+      "id": "wikidata:P1126",
+      "name": "isospin quantum number",
+      "description": "characteristic property of any particle"
+    },
+    {
+      "id": "wikidata:P1127",
+      "name": "isospin z-component",
+      "description": "characteristic property of any elementary particle"
+    },
+    {
+      "id": "wikidata:P1128",
+      "name": "employees",
+      "description": "total number of employees of a company at a given \"point in time\" (P585). Most recent data would generally have preferred rank; data for previous years normal rank (not deprecated rank). Add data for recent years, don't overwrite"
     },
     {
       "id": "wikidata:P113",
@@ -401,9 +527,19 @@
       "description": "home stadium or venue of a sports team or performing arts organization"
     },
     {
+      "id": "wikidata:P1174",
+      "name": "visitors per year",
+      "description": "number of people visiting a location or an event each year"
+    },
+    {
       "id": "wikidata:P118",
       "name": "league or competition",
       "description": "league or competition in which team or player has played, or in which an event occurs"
+    },
+    {
+      "id": "wikidata:P1181",
+      "name": "numeric value",
+      "description": "numerical value of a number, a mathematical constant, or a physical constant"
     },
     {
       "id": "wikidata:P119",
@@ -484,6 +620,16 @@
       "id": "wikidata:P1279",
       "name": "inflation rate",
       "description": "percent change in the consumer price index (CPI)"
+    },
+    {
+      "id": "wikidata:P128",
+      "name": "regulates (molecular biology)",
+      "description": "process regulated by a protein or RNA in molecular biology"
+    },
+    {
+      "id": "wikidata:P129",
+      "name": "physically interacts with",
+      "description": "physical entity that the subject interacts with"
     },
     {
       "id": "wikidata:P1299",
@@ -649,6 +795,11 @@
       "id": "wikidata:P141",
       "name": "IUCN conservation status",
       "description": "conservation status assigned by the International Union for Conservation of Nature"
+    },
+    {
+      "id": "wikidata:P1410",
+      "name": "number of seats in assembly",
+      "description": "number of seats a political party, faction, or group has in a given assembly"
     },
     {
       "id": "wikidata:P1411",
@@ -821,9 +972,19 @@
       "description": "award or recognition received by a person, organization or creative work"
     },
     {
+      "id": "wikidata:P1661",
+      "name": "Alexa rank",
+      "description": "the website's Alexa ranking with \"point in time\" (P585) as a qualifier for each value"
+    },
+    {
       "id": "wikidata:P1672",
       "name": "this taxon is source of",
       "description": "links a taxon to natural products it produces. Note that it does not say \"this taxon is the source of\" or \"this taxon is a source of\" as this may vary. Some products may be yielded by more than one taxon."
+    },
+    {
+      "id": "wikidata:P1686",
+      "name": "for work",
+      "description": "qualifier of award received (P166) to specify the work that an award was given to the creator for"
     },
     {
       "id": "wikidata:P169",
@@ -869,6 +1030,11 @@
       "id": "wikidata:P178",
       "name": "developer",
       "description": "organization or person that developed the item"
+    },
+    {
+      "id": "wikidata:P1789",
+      "name": "chief operating officer",
+      "description": "the chief operating officer of an organization"
     },
     {
       "id": "wikidata:P179",
@@ -991,6 +1157,11 @@
       "description": "like 'Participant' (P710) but for teams. For an event like a cycle race or a football match you can use this property to list the teams and P710 to list the individuals (with 'member of sports team' (P54) as a qualifier for the individuals)"
     },
     {
+      "id": "wikidata:P1924",
+      "name": "vaccine for",
+      "description": "disease that a vaccine is for"
+    },
+    {
       "id": "wikidata:P194",
       "name": "legislative body",
       "description": "legislative body governing this entity; political institution with elected representatives, such as a parliament/legislature or council"
@@ -1046,6 +1217,11 @@
       "description": "type of food served by a restaurant or restaurant chain or national food culture"
     },
     {
+      "id": "wikidata:P2021",
+      "name": "Erdős number",
+      "description": "the \"collaborative distance\" between mathematician Paul Erdős and another person. Use point in time (P585) as qualifier and should be used with a source."
+    },
+    {
       "id": "wikidata:P2031",
       "name": "start of work period",
       "description": "start of period during which a person or group flourished (fl. = \"floruit\") in their professional activity"
@@ -1091,6 +1267,11 @@
       "description": "country that have drainage to/from or border the body of water"
     },
     {
+      "id": "wikidata:P2050",
+      "name": "wingspan",
+      "description": "distance from one wingtip to the other, of an airplane or an animal"
+    },
+    {
       "id": "wikidata:P2053",
       "name": "watershed area",
       "description": "size of a stream's watershed (drainage basin)"
@@ -1106,9 +1287,19 @@
       "description": "mass (in colloquial usage also known as weight) of the item"
     },
     {
+      "id": "wikidata:P2068",
+      "name": "thermal conductivity",
+      "description": "property of a material that describes how efficiently heat is conducted"
+    },
+    {
       "id": "wikidata:P2076",
       "name": "temperature",
       "description": "qualifier to indicate at what temperature something took place"
+    },
+    {
+      "id": "wikidata:P2077",
+      "name": "under pressure",
+      "description": "qualifier to indicate at what pressure something took place"
     },
     {
       "id": "wikidata:P2079",
@@ -1131,14 +1322,64 @@
       "description": "official classification by a regulating body under which the subject (events, teams, participants, or equipment) qualifies for inclusion"
     },
     {
+      "id": "wikidata:P2097",
+      "name": "term length of position",
+      "description": "length of time in years (unit: Q577) a person (usually a politician) is to serve in a particular position. Do not add bounds."
+    },
+    {
       "id": "wikidata:P2098",
       "name": "substitute/deputy/replacement of office/officeholder",
       "description": "function that serves as deputy/replacement of this function/office (scope/conditions vary depending on office)"
     },
     {
+      "id": "wikidata:P210",
+      "name": "party chief representative",
+      "description": "chief representative of a party in an institution or an administrative unit (use qualifier to identify the party)"
+    },
+    {
+      "id": "wikidata:P2101",
+      "name": "melting point",
+      "description": "temperature at which a solid changes its state from solid to liquid at atmospheric pressure"
+    },
+    {
+      "id": "wikidata:P2102",
+      "name": "boiling point",
+      "description": "temperature at which a substance changes its phase from liquid to gas (indicate the corresponding pressure as qualifier)"
+    },
+    {
+      "id": "wikidata:P2107",
+      "name": "decomposition point",
+      "description": "decomposition point of a substance"
+    },
+    {
+      "id": "wikidata:P2119",
+      "name": "vapor pressure",
+      "description": "pressure exerted by a vapor in thermodynamic equilibrium with its condensed phases"
+    },
+    {
       "id": "wikidata:P2120",
       "name": "radius",
       "description": "distance between the center and the surface of a circle or sphere"
+    },
+    {
+      "id": "wikidata:P2124",
+      "name": "member count",
+      "description": "number of entities that are part of an organization at a particular time"
+    },
+    {
+      "id": "wikidata:P2128",
+      "name": "flash point",
+      "description": "lowest temperature at which it can vaporize to form an ignitable mixture in air. Add qualifier for measurement method (P459): open cup or closed cup. Not equal to fire point."
+    },
+    {
+      "id": "wikidata:P2129",
+      "name": "immediately dangerous to life or health",
+      "description": "Immediately Dangerous to Life and Health value"
+    },
+    {
+      "id": "wikidata:P2131",
+      "name": "nominal GDP",
+      "description": "market value of all officially recognized final goods and services produced within a country in a given period of time"
     },
     {
       "id": "wikidata:P2144",
@@ -1151,6 +1392,11 @@
       "description": "particle with the same rest mass and opposite charges"
     },
     {
+      "id": "wikidata:P2154",
+      "name": "binding energy",
+      "description": "energy required to disassemble a whole system into separate parts"
+    },
+    {
       "id": "wikidata:P2175",
       "name": "medical condition treated",
       "description": "disease that this pharmaceutical drug, procedure, or therapy is used to treat"
@@ -1159,6 +1405,11 @@
       "id": "wikidata:P2176",
       "name": "drug or therapy used for treatment",
       "description": "drug, procedure, or therapy that can be used to treat a medical condition"
+    },
+    {
+      "id": "wikidata:P2177",
+      "name": "solubility",
+      "description": "property of a chemical to dissolve in another chemical forming a solution. Provide solvent (P2178) and temperature (P2076) as qualifiers"
     },
     {
       "id": "wikidata:P2184",
@@ -1171,9 +1422,39 @@
       "description": "male parent of the subject. For stepfather, use \"stepparent\" (P3448)"
     },
     {
+      "id": "wikidata:P2200",
+      "name": "electric charge",
+      "description": "electric charge of a subatomic particle"
+    },
+    {
+      "id": "wikidata:P2202",
+      "name": "lower flammable limit",
+      "description": "the lower bound of the concentration range over which a flammable mixture of gas or vapour in air can be ignited at a given temperature and pressure (0-1)"
+    },
+    {
+      "id": "wikidata:P2203",
+      "name": "upper flammable limit",
+      "description": "upper bound of the concentration range over which a flammable mixture of gas or vapour in air can be ignited at a given temperature and pressure (0-1)"
+    },
+    {
       "id": "wikidata:P2219",
       "name": "real GDP growth rate",
       "description": "percentage change in nominal gross domestic product from one year to the next minus the inflation rate"
+    },
+    {
+      "id": "wikidata:P2233",
+      "name": "semi-major axis of an orbit",
+      "description": "semi-major axis of a stable orbit (Astronomy)"
+    },
+    {
+      "id": "wikidata:P2240",
+      "name": "median lethal dose (LD50)",
+      "description": "the dose required to kill half the members of a tested population after a specified test duration (LC₅₀ → P2712)"
+    },
+    {
+      "id": "wikidata:P2250",
+      "name": "life expectancy",
+      "description": "average life expectancy for this group or species"
     },
     {
       "id": "wikidata:P2257",
@@ -1186,9 +1467,19 @@
       "description": "item or concept used by the subject or in the operation (see also instrument [P1303] and armament [P520])"
     },
     {
+      "id": "wikidata:P2284",
+      "name": "price",
+      "description": "published price listed or paid for a product (use with unit of currency)"
+    },
+    {
       "id": "wikidata:P2293",
       "name": "genetic association",
       "description": "general link between a disease and the causal genetic entity, if the detailed mechanism is unknown/unavailable"
+    },
+    {
+      "id": "wikidata:P2300",
+      "name": "minimal lethal dose",
+      "description": "lowest dose of a toxic substance in an environmental medium that kills individual organisms or test species under a defined set of conditions"
     },
     {
       "id": "wikidata:P2321",
@@ -1204,6 +1495,16 @@
       "id": "wikidata:P2348",
       "name": "time period",
       "description": "time period (historic period or era, sports season, theatre season, legislative period etc.) in which the subject occurred or with which it is associated"
+    },
+    {
+      "id": "wikidata:P237",
+      "name": "coat of arms",
+      "description": "subject's coat of arms"
+    },
+    {
+      "id": "wikidata:P2370",
+      "name": "conversion to SI unit",
+      "description": "conversion of the unit into a coherent SI unit"
     },
     {
       "id": "wikidata:P2386",
@@ -1226,6 +1527,16 @@
       "description": "recommended or required concentration limit for chemical exposure in a workplace in a given work day"
     },
     {
+      "id": "wikidata:P2405",
+      "name": "ceiling exposure limit",
+      "description": "recommended or required maximum concentration for chemical exposure in a given work day"
+    },
+    {
+      "id": "wikidata:P2407",
+      "name": "short-term exposure limit",
+      "description": "recommended or required concentration limit for chemical exposure during a brief time window"
+    },
+    {
       "id": "wikidata:P241",
       "name": "military branch",
       "description": "branch to which this military unit, award, office, or person belongs, e.g. Royal Navy"
@@ -1239,6 +1550,16 @@
       "id": "wikidata:P2437",
       "name": "number of seasons",
       "description": "number of seasons a television or radio series has had"
+    },
+    {
+      "id": "wikidata:P2438",
+      "name": "narrator",
+      "description": "narrator, character or person that tells the story"
+    },
+    {
+      "id": "wikidata:P2442",
+      "name": "conversion to standard unit",
+      "description": "translation of the value of a measurement to different units"
     },
     {
       "id": "wikidata:P2499",
@@ -1276,6 +1597,11 @@
       "description": "close companion of a fictional character"
     },
     {
+      "id": "wikidata:P2547",
+      "name": "perimeter",
+      "description": "linear distance around the outside of an object"
+    },
+    {
       "id": "wikidata:P2554",
       "name": "production designer",
       "description": "person(s) responsible for overall aesthetic of the story of this motion picture, play, video game or similar; responsible for visual concept, producing interior, exterior, location, graphics, etc; deals with many and varied logistic related to this"
@@ -1294,6 +1620,16 @@
       "id": "wikidata:P2578",
       "name": "is the study of",
       "description": "the object that an academic field studies; distinct from field of work (P101), which is used for human, organization, etc."
+    },
+    {
+      "id": "wikidata:P2579",
+      "name": "studied by",
+      "description": "subject is studied by this science or domain"
+    },
+    {
+      "id": "wikidata:P2583",
+      "name": "distance from Earth",
+      "description": "estimated distance to astronomical objects"
     },
     {
       "id": "wikidata:P2596",
@@ -1334,6 +1670,11 @@
       "id": "wikidata:P2650",
       "name": "interested in",
       "description": "item of special or vested interest to this person or organisation"
+    },
+    {
+      "id": "wikidata:P2669",
+      "name": "discontinuation date",
+      "description": "date that the availability of a product or service was discontinued; see also \"dissolved, abolished or demolished\" (P576) and \"service retirement\" (P730) for pieces or classes of equipment"
     },
     {
       "id": "wikidata:P2670",
@@ -1391,6 +1732,21 @@
       "description": "alphabet, character set or other system of writing used by a language, word, or text, supported by a typeface"
     },
     {
+      "id": "wikidata:P2834",
+      "name": "individual tax rate",
+      "description": "percentage tax rate on individuals by income"
+    },
+    {
+      "id": "wikidata:P2844",
+      "name": "incidence",
+      "description": "probability of occurrence of a given condition in a population within a specified period of time"
+    },
+    {
+      "id": "wikidata:P2849",
+      "name": "produced by",
+      "description": "links a class of biological features (such as a biochemical compound) with another class of biological entities known to produce it"
+    },
+    {
       "id": "wikidata:P2855",
       "name": "VAT rate",
       "description": "percentage value-added tax in this country or region. Do not use for sales tax. For specialised rates, use qualifiers"
@@ -1416,6 +1772,11 @@
       "description": "person or organization which designed the object. For buildings use \"architect\" (Property:P84)"
     },
     {
+      "id": "wikidata:P2884",
+      "name": "mains voltage",
+      "description": "voltage of residential mains electricity in a country or region"
+    },
+    {
       "id": "wikidata:P289",
       "name": "vessel class",
       "description": "series of vessels or other watercraft built to the same design of which this vessel is a member"
@@ -1434,6 +1795,21 @@
       "id": "wikidata:P291",
       "name": "place of publication",
       "description": "geographical place of publication of the edition (use 1st edition when referring to works)"
+    },
+    {
+      "id": "wikidata:P2922",
+      "name": "month of the year",
+      "description": "month of the year during which this item occurs, applies to or is valid in"
+    },
+    {
+      "id": "wikidata:P2927",
+      "name": "water as percent of area",
+      "description": "which percentage of the territory of this item inside coast line and international bounderies is water. Use \"percent\" (Q11229) as unit"
+    },
+    {
+      "id": "wikidata:P2928",
+      "name": "storage capacity",
+      "description": "data storage size of a device"
     },
     {
       "id": "wikidata:P2936",
@@ -1466,9 +1842,19 @@
       "description": "minimum age at which a person can legally qualify to hold certain elected government offices"
     },
     {
+      "id": "wikidata:P2999",
+      "name": "age of consent",
+      "description": "youngest age at which a person can legally consent to sexual activity"
+    },
+    {
       "id": "wikidata:P30",
       "name": "continent",
       "description": "continent of which the subject is a part"
+    },
+    {
+      "id": "wikidata:P3000",
+      "name": "marriageable age",
+      "description": "minimum age at which a person is generally allowed by law to marry. Use qualifier \"applies to part\" (P518), to specify if it applies only to males (Q6581097), females (Q6581072) or both genders (Q27177113)"
     },
     {
       "id": "wikidata:P3001",
@@ -1486,9 +1872,24 @@
       "description": "protected area where a place or geographical feature is physically located"
     },
     {
+      "id": "wikidata:P3020",
+      "name": "residence time of water",
+      "description": "time water remains in a lake or sea"
+    },
+    {
+      "id": "wikidata:P3033",
+      "name": "package management system",
+      "description": "package management system used to publish the software"
+    },
+    {
       "id": "wikidata:P306",
       "name": "operating system",
       "description": "operating system (OS) on which a software works or the OS installed on hardware"
+    },
+    {
+      "id": "wikidata:P3063",
+      "name": "gestation period",
+      "description": "amount of time needed for gestation for this animal taxon"
     },
     {
       "id": "wikidata:P3075",
@@ -1501,9 +1902,19 @@
       "description": "this event qualifies for that event"
     },
     {
+      "id": "wikidata:P3086",
+      "name": "speed limit",
+      "description": "maximum speed allowed on a transport route or in a certain area"
+    },
+    {
       "id": "wikidata:P3091",
       "name": "mount",
       "description": "creature ridden by the subject, for instance a horse"
+    },
+    {
+      "id": "wikidata:P3092",
+      "name": "film crew member",
+      "description": "member of the crew creating an audiovisual work, used for miscellaneous roles qualified with the job title when no specific property exists. Don't use if such a property is available: notably for cast member (P161), director (P57), etc."
     },
     {
       "id": "wikidata:P3095",
@@ -1521,9 +1932,19 @@
       "description": "higher peak whose territory this peak resides in, where the territory is defined by a contour line through a key col, which can be selected based on several competing approaches"
     },
     {
+      "id": "wikidata:P3148",
+      "name": "repeals",
+      "description": "this document or act repeals that other document or act"
+    },
+    {
       "id": "wikidata:P3157",
       "name": "event distance",
       "description": "distance over which a race or other event is conducted or was achieved"
+    },
+    {
+      "id": "wikidata:P3174",
+      "name": "art director",
+      "description": "person credited as the art director/artistic director of this work; manages the process of making the visuals, which is done by concept artists, graphic designers, set designers, costume designers, lighting designers; See also P8938 for organizations"
     },
     {
       "id": "wikidata:P3179",
@@ -1534,6 +1955,16 @@
       "id": "wikidata:P3270",
       "name": "compulsory education (minimum age)",
       "description": "minimum age for children when compulsory education starts. Qualifiers: \"subject of\" to link to more detail. If applicable, use qualifier P31 with value \"varies by state/province\" (Q27145860). Use \"start time\" or \"point in time\" for historic data."
+    },
+    {
+      "id": "wikidata:P3271",
+      "name": "compulsory education (maximum age)",
+      "description": "maximum age for children when compulsory education ends. Qualifiers: \"subject of\" to link to more detail. If applicable, use qualifier P31 with value \"varies by state/province\" (Q27145860). Use \"start time\" or \"point in time\" for historic data."
+    },
+    {
+      "id": "wikidata:P3279",
+      "name": "statistical leader",
+      "description": "leader of a sports tournament in one of statistical qualities (points, assists, rebounds etc.)."
     },
     {
       "id": "wikidata:P3301",
@@ -1551,9 +1982,24 @@
       "description": "person linked to the item in any possible way"
     },
     {
+      "id": "wikidata:P3355",
+      "name": "negative therapeutic predictor for",
+      "description": "the presence of the genetic variant helps to predict no response or resistance to a treatment"
+    },
+    {
       "id": "wikidata:P3373",
       "name": "sibling",
       "description": "the subject and the object have at least one common parent (brother, sister, etc. including half-siblings); use \"relative\" (P1038) for siblings-in-law (brother-in-law, sister-in-law, etc.) and step-siblings (step-brothers, step-sisters, etc.)"
+    },
+    {
+      "id": "wikidata:P3395",
+      "name": "heart rate",
+      "description": "speed of the heartbeat measured by the number of contractions of the heart per minute (bpm)"
+    },
+    {
+      "id": "wikidata:P3433",
+      "name": "biological variant of",
+      "description": "a variant of a physical biological entity (e.g., gene sequence, protein sequence, epigenetic mark)"
     },
     {
       "id": "wikidata:P3439",
@@ -1579,6 +2025,16 @@
       "id": "wikidata:P3461",
       "name": "designated as terrorist by",
       "description": "country or organization that has officially designated a given group as a terrorist organization (e.g. for India, listed on http://mha.nic.in/BO )"
+    },
+    {
+      "id": "wikidata:P3487",
+      "name": "maximal incubation period in humans",
+      "description": "maximal time between an infection and the onset of disease symptoms in infected humans"
+    },
+    {
+      "id": "wikidata:P3488",
+      "name": "minimal incubation period in humans",
+      "description": "minimal time between an infection and the onset of disease symptoms in infected humans"
     },
     {
       "id": "wikidata:P35",
@@ -1631,6 +2087,11 @@
       "description": "main role in presenting a radio or television program or a performing arts show"
     },
     {
+      "id": "wikidata:P3712",
+      "name": "has goal",
+      "description": "desired result or outcome"
+    },
+    {
       "id": "wikidata:P3729",
       "name": "next lower rank",
       "description": "lower rank or level in a ranked hierarchy like sport league, military ranks. If there are several possible, list each one and qualify with \"criterion used\" (P1013), avoid using ranks and date qualifiers. For sports leagues/taxa, use specific properties instead."
@@ -1639,6 +2100,11 @@
       "id": "wikidata:P3730",
       "name": "next higher rank",
       "description": "higher rank or level in a ranked hierarchy like sport league, military ranks. If there are several possible, list each one and qualify with \"criterion used\" (P1013), avoid using ranks and date qualifiers. For sports leagues/taxa, use specific properties instead."
+    },
+    {
+      "id": "wikidata:P3738",
+      "name": "minimum wavelength of sensitivity",
+      "description": "minimum wavelength that the item can detect"
     },
     {
       "id": "wikidata:P375",
@@ -1669,6 +2135,11 @@
       "id": "wikidata:P3842",
       "name": "located in the present-day administrative territorial entity",
       "description": "the item was located in the territory of this present-day administrative unit; however the two did not at any point coexist in time"
+    },
+    {
+      "id": "wikidata:P3864",
+      "name": "suicide rate",
+      "description": "amount of suicides per 100,000 people and year in the place or group"
     },
     {
       "id": "wikidata:P39",
@@ -1791,6 +2262,11 @@
       "description": "patron saint adopted by the subject"
     },
     {
+      "id": "wikidata:P4185",
+      "name": "iconographic symbol",
+      "description": "identifying element typically depicted as accompanying or worn by this religious figure, hero, fictional or historical character"
+    },
+    {
       "id": "wikidata:P421",
       "name": "located in time zone",
       "description": "time zone for this item"
@@ -1799,6 +2275,11 @@
       "id": "wikidata:P425",
       "name": "field of this occupation",
       "description": "field corresponding to this occupation or profession (use only for occupations/professions - for people use Property:P101, for companies use P452)"
+    },
+    {
+      "id": "wikidata:P4250",
+      "name": "defined daily dose",
+      "description": "average maintenance dose per day for a medicine used for its main indication in adults"
     },
     {
       "id": "wikidata:P4253",
@@ -1826,6 +2307,11 @@
       "description": "method (or type) of distribution for the subject"
     },
     {
+      "id": "wikidata:P4379",
+      "name": "youth wing",
+      "description": "group of younger people associated with this organization"
+    },
+    {
       "id": "wikidata:P4387",
       "name": "update method",
       "description": "method used by an app/OS to receive updates or self-update"
@@ -1836,9 +2322,19 @@
       "description": "network(s) or service(s) that originally broadcast a radio or television program"
     },
     {
+      "id": "wikidata:P4500",
+      "name": "family relationship degree",
+      "description": "kinship degree, degree of consanguinity, generation of people with this kinship type when clearly identifiable."
+    },
+    {
       "id": "wikidata:P451",
       "name": "unmarried partner",
       "description": "someone with whom the person is in a relationship without being married. Use \"spouse\" (P26) for married couples"
+    },
+    {
+      "id": "wikidata:P4511",
+      "name": "vertical depth",
+      "description": "vertical distance from a horizontal area to a point below. Compare with \"horizontal depth\" (P5524)"
     },
     {
       "id": "wikidata:P452",
@@ -1936,6 +2432,11 @@
       "description": "construction impounding this watercourse or creating this reservoir"
     },
     {
+      "id": "wikidata:P4841",
+      "name": "total fertility rate",
+      "description": "average number of children that would be born to a woman over her lifetime who lives in this territorial entity"
+    },
+    {
       "id": "wikidata:P485",
       "name": "archives at",
       "description": "the institution holding the subject's archives"
@@ -2026,6 +2527,11 @@
       "description": "equipment used by the subject to convert a source into mechanical or electrical energy"
     },
     {
+      "id": "wikidata:P5167",
+      "name": "vehicles per thousand people",
+      "description": "number of vehicles per 1000 people. Use qualifier determination method (P459) to describe how it's done."
+    },
+    {
       "id": "wikidata:P518",
       "name": "applies to part",
       "description": "part, aspect, or form of the item to which the claim applies"
@@ -2071,9 +2577,29 @@
       "description": "what or whom is commemorated by the place, monument, memorial, or holiday"
     },
     {
+      "id": "wikidata:P5479",
+      "name": "ultimate tensile strength",
+      "description": "material property measuring the tensil strengh at break"
+    },
+    {
+      "id": "wikidata:P5480",
+      "name": "tensile modulus of elasticity",
+      "description": "material property linking elastic deformation to yield strength"
+    },
+    {
+      "id": "wikidata:P5483",
+      "name": "hardness",
+      "description": "measure of how resistant solid matter is to various kinds of permanent shape change when a force is applied"
+    },
+    {
       "id": "wikidata:P551",
       "name": "residence",
       "description": "the place where the person is or has been, resident"
+    },
+    {
+      "id": "wikidata:P553",
+      "name": "website account on",
+      "description": "website that the person or organization has an account on (use with P554) Note: only used with reliable source or if the person or organization disclosed it."
     },
     {
       "id": "wikidata:P556",
@@ -2091,9 +2617,29 @@
       "description": "the feature (intersecting road, train station, etc.) at the end of a linear feature"
     },
     {
+      "id": "wikidata:P5593",
+      "name": "Poisson's ratio",
+      "description": "the negative of the ratio of (signed) transverse strain to (signed) axial strain"
+    },
+    {
+      "id": "wikidata:P566",
+      "name": "has basionym",
+      "description": "the legitimate, previously published name on which a new combination or name at new rank is based"
+    },
+    {
       "id": "wikidata:P567",
       "name": "underlies",
       "description": "stratigraphic unit that this unit lies under (i.e. the overlying unit)"
+    },
+    {
+      "id": "wikidata:P5675",
+      "name": "relative permittivity",
+      "description": "measure of capacitance that is encountered when forming an electric field in a particular medium expressed as a ratio relative to the permittivity of vacuum"
+    },
+    {
+      "id": "wikidata:P5676",
+      "name": "relative permeability",
+      "description": "measure of the ability of a material to support the formation of a magnetic field within itself"
     },
     {
       "id": "wikidata:P569",
@@ -2176,6 +2722,11 @@
       "description": "for persons who are notable as commanding officers, the units they commanded"
     },
     {
+      "id": "wikidata:P5993",
+      "name": "compressive modulus of elasticity",
+      "description": "the ratio of mechanical stress to strain in an elastic material when that material is being compressed"
+    },
+    {
       "id": "wikidata:P6",
       "name": "head of government",
       "description": "head of the executive power of this town, city, municipality, state, country, or other governmental body"
@@ -2189,6 +2740,11 @@
       "id": "wikidata:P607",
       "name": "participated in conflict",
       "description": "battles, wars or other military engagements in which the person or item participated"
+    },
+    {
+      "id": "wikidata:P6075",
+      "name": "embodied energy",
+      "description": "sum of all the energy required to produce any goods or services, considered as if that energy was incorporated or 'embodied' in the product itself"
     },
     {
       "id": "wikidata:P6087",
@@ -2241,6 +2797,11 @@
       "description": "person, group or organisation responsible for the structural engineering of a building or structure"
     },
     {
+      "id": "wikidata:P636",
+      "name": "route of administration",
+      "description": "path by which a drug, fluid, poison, or other substance is taken into the body"
+    },
+    {
       "id": "wikidata:P6379",
       "name": "has works in the collection",
       "description": "collection that has works of this person or organisation (use archives at [P485] for archives)"
@@ -2249,6 +2810,11 @@
       "id": "wikidata:P641",
       "name": "sport",
       "description": "sport that the subject participates or participated in or is associated with"
+    },
+    {
+      "id": "wikidata:P6438",
+      "name": "Euler characteristic",
+      "description": "topological invariant of a space; the alternating sum of the dimensions of the (co)homology of a space"
     },
     {
       "id": "wikidata:P647",
@@ -2261,6 +2827,11 @@
       "description": "the place where an astronomical object was discovered (observatory, satellite)"
     },
     {
+      "id": "wikidata:P655",
+      "name": "translator",
+      "description": "agent who adapts any kind of written text from one language to another"
+    },
+    {
       "id": "wikidata:P658",
       "name": "tracklist",
       "description": "audio tracks contained in this release"
@@ -2269,6 +2840,11 @@
       "id": "wikidata:P6587",
       "name": "league system",
       "description": "league system the league belongs to"
+    },
+    {
+      "id": "wikidata:P66",
+      "name": "ancestral home",
+      "description": "place of origin for ancestors of subject"
     },
     {
       "id": "wikidata:P664",
@@ -2331,6 +2907,11 @@
       "description": "previously published name on which a replacement name (avowed substitute, nomen novum) is based"
     },
     {
+      "id": "wikidata:P702",
+      "name": "encoded by",
+      "description": "the gene that encodes some gene product"
+    },
+    {
       "id": "wikidata:P703",
       "name": "found in taxon",
       "description": "the taxon in which the item can be found"
@@ -2391,6 +2972,11 @@
       "description": "first name or another given name of this person; values used with the property should not link disambiguations nor family names"
     },
     {
+      "id": "wikidata:P736",
+      "name": "cover art by",
+      "description": "name of person or team creating cover artwork for book, record album, single record etc."
+    },
+    {
       "id": "wikidata:P737",
       "name": "influenced by",
       "description": "the subject (person, idea, etc.) was influenced or inspired by this object entity, e.g. \"Heidegger was influenced by Aristotle\""
@@ -2444,6 +3030,11 @@
       "id": "wikidata:P780",
       "name": "symptoms and signs",
       "description": "possible symptoms or signs of a medical condition"
+    },
+    {
+      "id": "wikidata:P788",
+      "name": "mushroom ecological type",
+      "description": "property classifying the ecological type of a mushroom"
     },
     {
       "id": "wikidata:P7888",
@@ -2504,6 +3095,16 @@
       "id": "wikidata:P8138",
       "name": "located in the statistical territorial entity",
       "description": "statistical territorial entity in which a place is located or is part of. If a municipality or county is split into or part of several regions: add several values"
+    },
+    {
+      "id": "wikidata:P816",
+      "name": "decays to",
+      "description": "what isotope does this radioactive isotope decay to"
+    },
+    {
+      "id": "wikidata:P822",
+      "name": "mascot",
+      "description": "mascot of an organization, e.g. a sports team or university"
     },
     {
       "id": "wikidata:P823",
@@ -2673,7 +3274,7 @@
       "source": "klue",
       "property": null,
       "review": "native_only",
-      "definition_status": "native_label_metadata"
+      "definition_status": "primary_dataset_definition"
     },
     {
       "label": "klue:org:dissolved",
@@ -2681,7 +3282,7 @@
       "source": "klue",
       "property": null,
       "review": "native_only",
-      "definition_status": "native_label_metadata"
+      "definition_status": "primary_dataset_definition"
     },
     {
       "label": "klue:org:founded",
@@ -2689,7 +3290,7 @@
       "source": "klue",
       "property": null,
       "review": "native_only",
-      "definition_status": "native_label_metadata"
+      "definition_status": "primary_dataset_definition"
     },
     {
       "label": "klue:org:founded_by",
@@ -2697,7 +3298,7 @@
       "source": "klue",
       "property": null,
       "review": "native_only",
-      "definition_status": "native_label_metadata"
+      "definition_status": "primary_dataset_definition"
     },
     {
       "label": "klue:org:member_of",
@@ -2705,7 +3306,7 @@
       "source": "klue",
       "property": null,
       "review": "native_only",
-      "definition_status": "native_label_metadata"
+      "definition_status": "primary_dataset_definition"
     },
     {
       "label": "klue:org:members",
@@ -2713,7 +3314,7 @@
       "source": "klue",
       "property": null,
       "review": "native_only",
-      "definition_status": "native_label_metadata"
+      "definition_status": "primary_dataset_definition"
     },
     {
       "label": "klue:org:number_of_employees/members",
@@ -2721,7 +3322,7 @@
       "source": "klue",
       "property": null,
       "review": "native_only",
-      "definition_status": "native_label_metadata"
+      "definition_status": "primary_dataset_definition"
     },
     {
       "label": "klue:org:place_of_headquarters",
@@ -2729,7 +3330,7 @@
       "source": "klue",
       "property": null,
       "review": "native_only",
-      "definition_status": "native_label_metadata"
+      "definition_status": "primary_dataset_definition"
     },
     {
       "label": "klue:org:political/religious_affiliation",
@@ -2737,7 +3338,7 @@
       "source": "klue",
       "property": null,
       "review": "native_only",
-      "definition_status": "native_label_metadata"
+      "definition_status": "primary_dataset_definition"
     },
     {
       "label": "klue:org:product",
@@ -2745,7 +3346,7 @@
       "source": "klue",
       "property": null,
       "review": "native_only",
-      "definition_status": "native_label_metadata"
+      "definition_status": "primary_dataset_definition"
     },
     {
       "label": "klue:org:top_members/employees",
@@ -2753,7 +3354,7 @@
       "source": "klue",
       "property": null,
       "review": "native_only",
-      "definition_status": "native_label_metadata"
+      "definition_status": "primary_dataset_definition"
     },
     {
       "label": "klue:per:alternate_names",
@@ -2761,7 +3362,7 @@
       "source": "klue",
       "property": null,
       "review": "native_only",
-      "definition_status": "native_label_metadata"
+      "definition_status": "primary_dataset_definition"
     },
     {
       "label": "klue:per:children",
@@ -2769,7 +3370,7 @@
       "source": "klue",
       "property": null,
       "review": "native_only",
-      "definition_status": "native_label_metadata"
+      "definition_status": "primary_dataset_definition"
     },
     {
       "label": "klue:per:colleagues",
@@ -2777,7 +3378,7 @@
       "source": "klue",
       "property": null,
       "review": "native_only",
-      "definition_status": "native_label_metadata"
+      "definition_status": "primary_dataset_definition"
     },
     {
       "label": "klue:per:date_of_birth",
@@ -2785,7 +3386,7 @@
       "source": "klue",
       "property": null,
       "review": "native_only",
-      "definition_status": "native_label_metadata"
+      "definition_status": "primary_dataset_definition"
     },
     {
       "label": "klue:per:date_of_death",
@@ -2793,7 +3394,7 @@
       "source": "klue",
       "property": null,
       "review": "native_only",
-      "definition_status": "native_label_metadata"
+      "definition_status": "primary_dataset_definition"
     },
     {
       "label": "klue:per:employee_of",
@@ -2801,7 +3402,7 @@
       "source": "klue",
       "property": null,
       "review": "native_only",
-      "definition_status": "native_label_metadata"
+      "definition_status": "primary_dataset_definition"
     },
     {
       "label": "klue:per:origin",
@@ -2809,7 +3410,7 @@
       "source": "klue",
       "property": null,
       "review": "native_only",
-      "definition_status": "native_label_metadata"
+      "definition_status": "primary_dataset_definition"
     },
     {
       "label": "klue:per:other_family",
@@ -2817,7 +3418,7 @@
       "source": "klue",
       "property": null,
       "review": "native_only",
-      "definition_status": "native_label_metadata"
+      "definition_status": "primary_dataset_definition"
     },
     {
       "label": "klue:per:parents",
@@ -2825,7 +3426,7 @@
       "source": "klue",
       "property": null,
       "review": "native_only",
-      "definition_status": "native_label_metadata"
+      "definition_status": "primary_dataset_definition"
     },
     {
       "label": "klue:per:place_of_birth",
@@ -2833,7 +3434,7 @@
       "source": "klue",
       "property": null,
       "review": "native_only",
-      "definition_status": "native_label_metadata"
+      "definition_status": "primary_dataset_definition"
     },
     {
       "label": "klue:per:place_of_death",
@@ -2841,7 +3442,7 @@
       "source": "klue",
       "property": null,
       "review": "native_only",
-      "definition_status": "native_label_metadata"
+      "definition_status": "primary_dataset_definition"
     },
     {
       "label": "klue:per:place_of_residence",
@@ -2849,7 +3450,7 @@
       "source": "klue",
       "property": null,
       "review": "native_only",
-      "definition_status": "native_label_metadata"
+      "definition_status": "primary_dataset_definition"
     },
     {
       "label": "klue:per:product",
@@ -2857,7 +3458,7 @@
       "source": "klue",
       "property": null,
       "review": "native_only",
-      "definition_status": "native_label_metadata"
+      "definition_status": "primary_dataset_definition"
     },
     {
       "label": "klue:per:religion",
@@ -2865,7 +3466,7 @@
       "source": "klue",
       "property": null,
       "review": "native_only",
-      "definition_status": "native_label_metadata"
+      "definition_status": "primary_dataset_definition"
     },
     {
       "label": "klue:per:schools_attended",
@@ -2873,7 +3474,7 @@
       "source": "klue",
       "property": null,
       "review": "native_only",
-      "definition_status": "native_label_metadata"
+      "definition_status": "primary_dataset_definition"
     },
     {
       "label": "klue:per:siblings",
@@ -2881,7 +3482,7 @@
       "source": "klue",
       "property": null,
       "review": "native_only",
-      "definition_status": "native_label_metadata"
+      "definition_status": "primary_dataset_definition"
     },
     {
       "label": "klue:per:spouse",
@@ -2889,7 +3490,7 @@
       "source": "klue",
       "property": null,
       "review": "native_only",
-      "definition_status": "native_label_metadata"
+      "definition_status": "primary_dataset_definition"
     },
     {
       "label": "klue:per:title",
@@ -2897,7 +3498,7 @@
       "source": "klue",
       "property": null,
       "review": "native_only",
-      "definition_status": "native_label_metadata"
+      "definition_status": "primary_dataset_definition"
     },
     {
       "label": "redfm:author",
@@ -2945,7 +3546,7 @@
       "source": "redfm",
       "property": "P17",
       "review": "unresolved",
-      "definition_status": "unresolved_source_identity"
+      "definition_status": "released_dataset_definition"
     },
     {
       "label": "redfm:country of citizenship",
@@ -3377,7 +3978,7 @@
       "source": "redocred",
       "property": "P17",
       "review": "unresolved",
-      "definition_status": "unresolved_source_identity"
+      "definition_status": "released_dataset_definition"
     },
     {
       "label": "redocred:P170",
@@ -3924,6 +4525,38 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "sredfm:GUI toolkit or framework",
+      "canonical": "wikidata:P1414",
+      "source": "sredfm",
+      "property": "P1414",
+      "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "sredfm:Gram staining",
+      "canonical": "wikidata:P2597",
+      "source": "sredfm",
+      "property": "P2597",
+      "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "sredfm:IUCN conservation status",
+      "canonical": "wikidata:P141",
+      "source": "sredfm",
+      "property": "P141",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "sredfm:UTC date of spacecraft launch",
+      "canonical": "wikidata:P619",
+      "source": "sredfm",
+      "property": "P619",
+      "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "sredfm:adjacent station",
       "canonical": "wikidata:P197",
       "source": "sredfm",
@@ -3984,7 +4617,7 @@
       "canonical": "wikidata:P927",
       "source": "sredfm",
       "property": "P927",
-      "review": "single_source_verified_property_metadata",
+      "review": "approved_property_identity",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -4064,8 +4697,8 @@
       "canonical": "sredfm:astronaut mission",
       "source": "sredfm",
       "property": "P450",
-      "review": "unresolved",
-      "definition_status": "definition_unavailable"
+      "review": "native_only",
+      "definition_status": "primary_dataset_definition"
     },
     {
       "label": "sredfm:author",
@@ -4080,7 +4713,7 @@
       "canonical": "wikidata:P797",
       "source": "sredfm",
       "property": "P797",
-      "review": "single_source_verified_property_metadata",
+      "review": "approved_property_identity",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -4368,7 +5001,7 @@
       "canonical": "wikidata:P1598",
       "source": "sredfm",
       "property": "P1598",
-      "review": "single_source_verified_property_metadata",
+      "review": "approved_property_identity",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -4441,7 +5074,7 @@
       "source": "sredfm",
       "property": "P17",
       "review": "unresolved",
-      "definition_status": "unresolved_source_identity"
+      "definition_status": "released_dataset_definition"
     },
     {
       "label": "sredfm:country for sport",
@@ -4696,7 +5329,7 @@
       "canonical": "wikidata:P344",
       "source": "sredfm",
       "property": "P344",
-      "review": "single_source_verified_property_metadata",
+      "review": "approved_property_identity",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -4752,7 +5385,7 @@
       "canonical": "wikidata:P4614",
       "source": "sredfm",
       "property": "P4614",
-      "review": "single_source_verified_property_metadata",
+      "review": "approved_property_identity",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -5024,7 +5657,7 @@
       "canonical": "wikidata:P2144",
       "source": "sredfm",
       "property": "P2144",
-      "review": "single_source_verified_property_metadata",
+      "review": "approved_property_identity",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -5092,22 +5725,6 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
-      "label": "sredfm:Gram staining",
-      "canonical": "wikidata:P2597",
-      "source": "sredfm",
-      "property": "P2597",
-      "review": "single_source_verified_property_metadata",
-      "definition_status": "frozen_wikidata_definition"
-    },
-    {
-      "label": "sredfm:GUI toolkit or framework",
-      "canonical": "wikidata:P1414",
-      "source": "sredfm",
-      "property": "P1414",
-      "review": "approved_property_identity",
-      "definition_status": "frozen_wikidata_definition"
-    },
-    {
       "label": "sredfm:has boundary",
       "canonical": "wikidata:P4777",
       "source": "sredfm",
@@ -5128,7 +5745,7 @@
       "canonical": "wikidata:P1552",
       "source": "sredfm",
       "property": "P1552",
-      "review": "single_source_verified_property_metadata",
+      "review": "approved_property_identity",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -5192,7 +5809,7 @@
       "canonical": "wikidata:P2048",
       "source": "sredfm",
       "property": "P2048",
-      "review": "single_source_verified_property_metadata",
+      "review": "approved_property_identity",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -5352,7 +5969,7 @@
       "canonical": "wikidata:P833",
       "source": "sredfm",
       "property": "P833",
-      "review": "single_source_verified_property_metadata",
+      "review": "approved_property_identity",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -5360,7 +5977,7 @@
       "canonical": "wikidata:P2650",
       "source": "sredfm",
       "property": "P2650",
-      "review": "single_source_verified_property_metadata",
+      "review": "approved_property_identity",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -5377,14 +5994,6 @@
       "source": "sredfm",
       "property": "P121",
       "review": "approved_property_identity",
-      "definition_status": "frozen_wikidata_definition"
-    },
-    {
-      "label": "sredfm:IUCN conservation status",
-      "canonical": "wikidata:P141",
-      "source": "sredfm",
-      "property": "P141",
-      "review": "single_source_verified_property_metadata",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -5464,7 +6073,7 @@
       "canonical": "wikidata:P1454",
       "source": "sredfm",
       "property": "P1454",
-      "review": "single_source_verified_property_metadata",
+      "review": "approved_property_identity",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -5608,7 +6217,7 @@
       "canonical": "wikidata:P189",
       "source": "sredfm",
       "property": "P189",
-      "review": "single_source_verified_property_metadata",
+      "review": "approved_property_identity",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -5616,7 +6225,7 @@
       "canonical": "wikidata:P4647",
       "source": "sredfm",
       "property": "P4647",
-      "review": "single_source_verified_property_metadata",
+      "review": "approved_property_identity",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -5632,7 +6241,7 @@
       "canonical": "wikidata:P1589",
       "source": "sredfm",
       "property": "P1589",
-      "review": "single_source_verified_property_metadata",
+      "review": "approved_property_identity",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -5856,7 +6465,7 @@
       "canonical": "wikidata:P1582",
       "source": "sredfm",
       "property": "P1582",
-      "review": "single_source_verified_property_metadata",
+      "review": "approved_property_identity",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -5928,7 +6537,7 @@
       "canonical": "wikidata:P1339",
       "source": "sredfm",
       "property": "P1339",
-      "review": "single_source_verified_property_metadata",
+      "review": "approved_property_identity",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -5944,7 +6553,7 @@
       "canonical": "wikidata:P1132",
       "source": "sredfm",
       "property": "P1132",
-      "review": "single_source_verified_property_metadata",
+      "review": "approved_property_identity",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -5952,7 +6561,7 @@
       "canonical": "wikidata:P2635",
       "source": "sredfm",
       "property": "P2635",
-      "review": "single_source_verified_property_metadata",
+      "review": "approved_property_identity",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -6032,7 +6641,7 @@
       "canonical": "wikidata:P263",
       "source": "sredfm",
       "property": "P263",
-      "review": "single_source_verified_property_metadata",
+      "review": "approved_property_identity",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -6120,7 +6729,7 @@
       "canonical": "wikidata:P3137",
       "source": "sredfm",
       "property": "P3137",
-      "review": "single_source_verified_property_metadata",
+      "review": "approved_property_identity",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -6264,7 +6873,7 @@
       "canonical": "wikidata:P3764",
       "source": "sredfm",
       "property": "P3764",
-      "review": "single_source_verified_property_metadata",
+      "review": "approved_property_identity",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -6592,7 +7201,7 @@
       "canonical": "wikidata:P730",
       "source": "sredfm",
       "property": "P730",
-      "review": "single_source_verified_property_metadata",
+      "review": "approved_property_identity",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -6624,7 +7233,7 @@
       "canonical": "wikidata:P2546",
       "source": "sredfm",
       "property": "P2546",
-      "review": "single_source_verified_property_metadata",
+      "review": "approved_property_identity",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -6904,7 +7513,7 @@
       "canonical": "wikidata:P3179",
       "source": "sredfm",
       "property": "P3179",
-      "review": "single_source_verified_property_metadata",
+      "review": "approved_property_identity",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -6920,7 +7529,7 @@
       "canonical": "wikidata:P1249",
       "source": "sredfm",
       "property": "P1249",
-      "review": "single_source_verified_property_metadata",
+      "review": "approved_property_identity",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -6952,7 +7561,7 @@
       "canonical": "wikidata:P1092",
       "source": "sredfm",
       "property": "P1092",
-      "review": "single_source_verified_property_metadata",
+      "review": "approved_property_identity",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -7028,14 +7637,6 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
-      "label": "sredfm:UTC date of spacecraft launch",
-      "canonical": "wikidata:P619",
-      "source": "sredfm",
-      "property": "P619",
-      "review": "approved_property_identity",
-      "definition_status": "frozen_wikidata_definition"
-    },
-    {
       "label": "sredfm:vehicle",
       "canonical": "wikidata:P1876",
       "source": "sredfm",
@@ -7072,7 +7673,7 @@
       "canonical": "wikidata:P2049",
       "source": "sredfm",
       "property": "P2049",
-      "review": "single_source_verified_property_metadata",
+      "review": "approved_property_identity",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -7153,6 +7754,14 @@
       "source": "webred",
       "property": "P1027",
       "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P1028",
+      "canonical": "wikidata:P1028",
+      "source": "webred",
+      "property": "P1028",
+      "review": "single_source_verified_property_metadata",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -7276,6 +7885,38 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P1086",
+      "canonical": "wikidata:P1086",
+      "source": "webred",
+      "property": "P1086",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P1088",
+      "canonical": "wikidata:P1088",
+      "source": "webred",
+      "property": "P1088",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P1092",
+      "canonical": "wikidata:P1092",
+      "source": "webred",
+      "property": "P1092",
+      "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P1098",
+      "canonical": "wikidata:P1098",
+      "source": "webred",
+      "property": "P1098",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P110",
       "canonical": "wikidata:P110",
       "source": "webred",
@@ -7292,10 +7933,34 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P1102",
+      "canonical": "wikidata:P1102",
+      "source": "webred",
+      "property": "P1102",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P1103",
       "canonical": "wikidata:P1103",
       "source": "webred",
       "property": "P1103",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P1108",
+      "canonical": "wikidata:P1108",
+      "source": "webred",
+      "property": "P1108",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P1109",
+      "canonical": "wikidata:P1109",
+      "source": "webred",
+      "property": "P1109",
       "review": "single_source_verified_property_metadata",
       "definition_status": "frozen_wikidata_definition"
     },
@@ -7313,6 +7978,14 @@
       "source": "webred",
       "property": "P1114",
       "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P1117",
+      "canonical": "wikidata:P1117",
+      "source": "webred",
+      "property": "P1117",
+      "review": "single_source_verified_property_metadata",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -7340,10 +8013,58 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P1122",
+      "canonical": "wikidata:P1122",
+      "source": "webred",
+      "property": "P1122",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P1123",
+      "canonical": "wikidata:P1123",
+      "source": "webred",
+      "property": "P1123",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P1126",
+      "canonical": "wikidata:P1126",
+      "source": "webred",
+      "property": "P1126",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P1127",
+      "canonical": "wikidata:P1127",
+      "source": "webred",
+      "property": "P1127",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P1128",
+      "canonical": "wikidata:P1128",
+      "source": "webred",
+      "property": "P1128",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P113",
       "canonical": "wikidata:P113",
       "source": "webred",
       "property": "P113",
+      "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P1132",
+      "canonical": "wikidata:P1132",
+      "source": "webred",
+      "property": "P1132",
       "review": "approved_property_identity",
       "definition_status": "frozen_wikidata_definition"
     },
@@ -7388,11 +8109,27 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P1174",
+      "canonical": "wikidata:P1174",
+      "source": "webred",
+      "property": "P1174",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P118",
       "canonical": "wikidata:P118",
       "source": "webred",
       "property": "P118",
       "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P1181",
+      "canonical": "wikidata:P1181",
+      "source": "webred",
+      "property": "P1181",
+      "review": "single_source_verified_property_metadata",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -7420,6 +8157,14 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P1198",
+      "canonical": "wikidata:P1198",
+      "source": "webred",
+      "property": "P1198",
+      "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P1202",
       "canonical": "wikidata:P1202",
       "source": "webred",
@@ -7440,6 +8185,14 @@
       "canonical": "wikidata:P123",
       "source": "webred",
       "property": "P123",
+      "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P1249",
+      "canonical": "wikidata:P1249",
+      "source": "webred",
+      "property": "P1249",
       "review": "approved_property_identity",
       "definition_status": "frozen_wikidata_definition"
     },
@@ -7480,6 +8233,22 @@
       "canonical": "wikidata:P1279",
       "source": "webred",
       "property": "P1279",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P128",
+      "canonical": "wikidata:P128",
+      "source": "webred",
+      "property": "P128",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P129",
+      "canonical": "wikidata:P129",
+      "source": "webred",
+      "property": "P129",
       "review": "single_source_verified_property_metadata",
       "definition_status": "frozen_wikidata_definition"
     },
@@ -7568,6 +8337,14 @@
       "canonical": "wikidata:P1336",
       "source": "webred",
       "property": "P1336",
+      "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P1339",
+      "canonical": "wikidata:P1339",
+      "source": "webred",
+      "property": "P1339",
       "review": "approved_property_identity",
       "definition_status": "frozen_wikidata_definition"
     },
@@ -7708,6 +8485,14 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P1410",
+      "canonical": "wikidata:P1410",
+      "source": "webred",
+      "property": "P1410",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P1411",
       "canonical": "wikidata:P1411",
       "source": "webred",
@@ -7804,6 +8589,14 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P1454",
+      "canonical": "wikidata:P1454",
+      "source": "webred",
+      "property": "P1454",
+      "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P1462",
       "canonical": "wikidata:P1462",
       "source": "webred",
@@ -7860,6 +8653,14 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P1552",
+      "canonical": "wikidata:P1552",
+      "source": "webred",
+      "property": "P1552",
+      "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P156",
       "canonical": "wikidata:P156",
       "source": "webred",
@@ -7876,10 +8677,34 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P1582",
+      "canonical": "wikidata:P1582",
+      "source": "webred",
+      "property": "P1582",
+      "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P1589",
+      "canonical": "wikidata:P1589",
+      "source": "webred",
+      "property": "P1589",
+      "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P159",
       "canonical": "wikidata:P159",
       "source": "webred",
       "property": "P159",
+      "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P1598",
+      "canonical": "wikidata:P1598",
+      "source": "webred",
+      "property": "P1598",
       "review": "approved_property_identity",
       "definition_status": "frozen_wikidata_definition"
     },
@@ -7932,10 +8757,26 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P1661",
+      "canonical": "wikidata:P1661",
+      "source": "webred",
+      "property": "P1661",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P1672",
       "canonical": "wikidata:P1672",
       "source": "webred",
       "property": "P1672",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P1686",
+      "canonical": "wikidata:P1686",
+      "source": "webred",
+      "property": "P1686",
       "review": "single_source_verified_property_metadata",
       "definition_status": "frozen_wikidata_definition"
     },
@@ -7953,7 +8794,7 @@
       "source": "webred",
       "property": "P17",
       "review": "unresolved",
-      "definition_status": "unresolved_source_identity"
+      "definition_status": "released_dataset_definition"
     },
     {
       "label": "webred:P170",
@@ -8017,6 +8858,14 @@
       "source": "webred",
       "property": "P178",
       "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P1789",
+      "canonical": "wikidata:P1789",
+      "source": "webred",
+      "property": "P1789",
+      "review": "single_source_verified_property_metadata",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -8124,6 +8973,14 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P189",
+      "canonical": "wikidata:P189",
+      "source": "webred",
+      "property": "P189",
+      "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P1891",
       "canonical": "wikidata:P1891",
       "source": "webred",
@@ -8169,6 +9026,14 @@
       "source": "webred",
       "property": "P1923",
       "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P1924",
+      "canonical": "wikidata:P1924",
+      "source": "webred",
+      "property": "P1924",
+      "review": "single_source_verified_property_metadata",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -8244,6 +9109,14 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P2021",
+      "canonical": "wikidata:P2021",
+      "source": "webred",
+      "property": "P2021",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P2031",
       "canonical": "wikidata:P2031",
       "source": "webred",
@@ -8292,11 +9165,35 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P2048",
+      "canonical": "wikidata:P2048",
+      "source": "webred",
+      "property": "P2048",
+      "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P2049",
+      "canonical": "wikidata:P2049",
+      "source": "webred",
+      "property": "P2049",
+      "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P205",
       "canonical": "wikidata:P205",
       "source": "webred",
       "property": "P205",
       "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P2050",
+      "canonical": "wikidata:P2050",
+      "source": "webred",
+      "property": "P2050",
+      "review": "single_source_verified_property_metadata",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -8324,10 +9221,26 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P2068",
+      "canonical": "wikidata:P2068",
+      "source": "webred",
+      "property": "P2068",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P2076",
       "canonical": "wikidata:P2076",
       "source": "webred",
       "property": "P2076",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P2077",
+      "canonical": "wikidata:P2077",
+      "source": "webred",
+      "property": "P2077",
       "review": "single_source_verified_property_metadata",
       "definition_status": "frozen_wikidata_definition"
     },
@@ -8348,6 +9261,54 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P2097",
+      "canonical": "wikidata:P2097",
+      "source": "webred",
+      "property": "P2097",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P210",
+      "canonical": "wikidata:P210",
+      "source": "webred",
+      "property": "P210",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P2101",
+      "canonical": "wikidata:P2101",
+      "source": "webred",
+      "property": "P2101",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P2102",
+      "canonical": "wikidata:P2102",
+      "source": "webred",
+      "property": "P2102",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P2107",
+      "canonical": "wikidata:P2107",
+      "source": "webred",
+      "property": "P2107",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P2119",
+      "canonical": "wikidata:P2119",
+      "source": "webred",
+      "property": "P2119",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P2120",
       "canonical": "wikidata:P2120",
       "source": "webred",
@@ -8356,10 +9317,58 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P2124",
+      "canonical": "wikidata:P2124",
+      "source": "webred",
+      "property": "P2124",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P2128",
+      "canonical": "wikidata:P2128",
+      "source": "webred",
+      "property": "P2128",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P2129",
+      "canonical": "wikidata:P2129",
+      "source": "webred",
+      "property": "P2129",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P2131",
+      "canonical": "wikidata:P2131",
+      "source": "webred",
+      "property": "P2131",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P2144",
+      "canonical": "wikidata:P2144",
+      "source": "webred",
+      "property": "P2144",
+      "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P2152",
       "canonical": "wikidata:P2152",
       "source": "webred",
       "property": "P2152",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P2154",
+      "canonical": "wikidata:P2154",
+      "source": "webred",
+      "property": "P2154",
       "review": "single_source_verified_property_metadata",
       "definition_status": "frozen_wikidata_definition"
     },
@@ -8380,6 +9389,14 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P2177",
+      "canonical": "wikidata:P2177",
+      "source": "webred",
+      "property": "P2177",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P2184",
       "canonical": "wikidata:P2184",
       "source": "webred",
@@ -8396,10 +9413,58 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P2200",
+      "canonical": "wikidata:P2200",
+      "source": "webred",
+      "property": "P2200",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P2202",
+      "canonical": "wikidata:P2202",
+      "source": "webred",
+      "property": "P2202",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P2203",
+      "canonical": "wikidata:P2203",
+      "source": "webred",
+      "property": "P2203",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P2219",
       "canonical": "wikidata:P2219",
       "source": "webred",
       "property": "P2219",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P2233",
+      "canonical": "wikidata:P2233",
+      "source": "webred",
+      "property": "P2233",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P2240",
+      "canonical": "wikidata:P2240",
+      "source": "webred",
+      "property": "P2240",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P2250",
+      "canonical": "wikidata:P2250",
+      "source": "webred",
+      "property": "P2250",
       "review": "single_source_verified_property_metadata",
       "definition_status": "frozen_wikidata_definition"
     },
@@ -8420,11 +9485,27 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P2284",
+      "canonical": "wikidata:P2284",
+      "source": "webred",
+      "property": "P2284",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P2293",
       "canonical": "wikidata:P2293",
       "source": "webred",
       "property": "P2293",
       "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P2300",
+      "canonical": "wikidata:P2300",
+      "source": "webred",
+      "property": "P2300",
+      "review": "single_source_verified_property_metadata",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -8441,6 +9522,22 @@
       "source": "webred",
       "property": "P2348",
       "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P237",
+      "canonical": "wikidata:P237",
+      "source": "webred",
+      "property": "P237",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P2370",
+      "canonical": "wikidata:P2370",
+      "source": "webred",
+      "property": "P2370",
+      "review": "single_source_verified_property_metadata",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -8476,6 +9573,22 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P2405",
+      "canonical": "wikidata:P2405",
+      "source": "webred",
+      "property": "P2405",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P2407",
+      "canonical": "wikidata:P2407",
+      "source": "webred",
+      "property": "P2407",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P241",
       "canonical": "wikidata:P241",
       "source": "webred",
@@ -8497,6 +9610,22 @@
       "source": "webred",
       "property": "P2437",
       "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P2438",
+      "canonical": "wikidata:P2438",
+      "source": "webred",
+      "property": "P2438",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P2442",
+      "canonical": "wikidata:P2442",
+      "source": "webred",
+      "property": "P2442",
+      "review": "single_source_verified_property_metadata",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -8548,6 +9677,22 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P2546",
+      "canonical": "wikidata:P2546",
+      "source": "webred",
+      "property": "P2546",
+      "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P2547",
+      "canonical": "wikidata:P2547",
+      "source": "webred",
+      "property": "P2547",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P2567",
       "canonical": "wikidata:P2567",
       "source": "webred",
@@ -8572,10 +9717,34 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P2579",
+      "canonical": "wikidata:P2579",
+      "source": "webred",
+      "property": "P2579",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P2583",
+      "canonical": "wikidata:P2583",
+      "source": "webred",
+      "property": "P2583",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P2596",
       "canonical": "wikidata:P2596",
       "source": "webred",
       "property": "P2596",
+      "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P2597",
+      "canonical": "wikidata:P2597",
+      "source": "webred",
+      "property": "P2597",
       "review": "approved_property_identity",
       "definition_status": "frozen_wikidata_definition"
     },
@@ -8588,10 +9757,26 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P263",
+      "canonical": "wikidata:P263",
+      "source": "webred",
+      "property": "P263",
+      "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P2632",
       "canonical": "wikidata:P2632",
       "source": "webred",
       "property": "P2632",
+      "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P2635",
+      "canonical": "wikidata:P2635",
+      "source": "webred",
+      "property": "P2635",
       "review": "approved_property_identity",
       "definition_status": "frozen_wikidata_definition"
     },
@@ -8601,6 +9786,22 @@
       "source": "webred",
       "property": "P264",
       "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P2650",
+      "canonical": "wikidata:P2650",
+      "source": "webred",
+      "property": "P2650",
+      "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P2669",
+      "canonical": "wikidata:P2669",
+      "source": "webred",
+      "property": "P2669",
+      "review": "single_source_verified_property_metadata",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -8684,6 +9885,30 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P2834",
+      "canonical": "wikidata:P2834",
+      "source": "webred",
+      "property": "P2834",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P2844",
+      "canonical": "wikidata:P2844",
+      "source": "webred",
+      "property": "P2844",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P2849",
+      "canonical": "wikidata:P2849",
+      "source": "webred",
+      "property": "P2849",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P2855",
       "canonical": "wikidata:P2855",
       "source": "webred",
@@ -8724,6 +9949,14 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P2884",
+      "canonical": "wikidata:P2884",
+      "source": "webred",
+      "property": "P2884",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P289",
       "canonical": "wikidata:P289",
       "source": "webred",
@@ -8756,6 +9989,30 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P2922",
+      "canonical": "wikidata:P2922",
+      "source": "webred",
+      "property": "P2922",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P2927",
+      "canonical": "wikidata:P2927",
+      "source": "webred",
+      "property": "P2927",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P2928",
+      "canonical": "wikidata:P2928",
+      "source": "webred",
+      "property": "P2928",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P2936",
       "canonical": "wikidata:P2936",
       "source": "webred",
@@ -8780,11 +10037,27 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P2999",
+      "canonical": "wikidata:P2999",
+      "source": "webred",
+      "property": "P2999",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P30",
       "canonical": "wikidata:P30",
       "source": "webred",
       "property": "P30",
       "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P3000",
+      "canonical": "wikidata:P3000",
+      "source": "webred",
+      "property": "P3000",
+      "review": "single_source_verified_property_metadata",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -8812,11 +10085,35 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P3020",
+      "canonical": "wikidata:P3020",
+      "source": "webred",
+      "property": "P3020",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P3033",
+      "canonical": "wikidata:P3033",
+      "source": "webred",
+      "property": "P3033",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P306",
       "canonical": "wikidata:P306",
       "source": "webred",
       "property": "P306",
       "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P3063",
+      "canonical": "wikidata:P3063",
+      "source": "webred",
+      "property": "P3063",
+      "review": "single_source_verified_property_metadata",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -8828,10 +10125,26 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P3086",
+      "canonical": "wikidata:P3086",
+      "source": "webred",
+      "property": "P3086",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P3091",
       "canonical": "wikidata:P3091",
       "source": "webred",
       "property": "P3091",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P3092",
+      "canonical": "wikidata:P3092",
+      "source": "webred",
+      "property": "P3092",
       "review": "single_source_verified_property_metadata",
       "definition_status": "frozen_wikidata_definition"
     },
@@ -8852,10 +10165,58 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P3137",
+      "canonical": "wikidata:P3137",
+      "source": "webred",
+      "property": "P3137",
+      "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P3148",
+      "canonical": "wikidata:P3148",
+      "source": "webred",
+      "property": "P3148",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P3174",
+      "canonical": "wikidata:P3174",
+      "source": "webred",
+      "property": "P3174",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P3179",
+      "canonical": "wikidata:P3179",
+      "source": "webred",
+      "property": "P3179",
+      "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P3270",
       "canonical": "wikidata:P3270",
       "source": "webred",
       "property": "P3270",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P3271",
+      "canonical": "wikidata:P3271",
+      "source": "webred",
+      "property": "P3271",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P3279",
+      "canonical": "wikidata:P3279",
+      "source": "webred",
+      "property": "P3279",
       "review": "single_source_verified_property_metadata",
       "definition_status": "frozen_wikidata_definition"
     },
@@ -8884,6 +10245,14 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P3355",
+      "canonical": "wikidata:P3355",
+      "source": "webred",
+      "property": "P3355",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P3373",
       "canonical": "wikidata:P3373",
       "source": "webred",
@@ -8892,11 +10261,35 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P3395",
+      "canonical": "wikidata:P3395",
+      "source": "webred",
+      "property": "P3395",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P3433",
+      "canonical": "wikidata:P3433",
+      "source": "webred",
+      "property": "P3433",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P3439",
       "canonical": "wikidata:P3439",
       "source": "webred",
       "property": "P3439",
       "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P344",
+      "canonical": "wikidata:P344",
+      "source": "webred",
+      "property": "P344",
+      "review": "approved_property_identity",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -8921,6 +10314,22 @@
       "source": "webred",
       "property": "P3461",
       "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P3487",
+      "canonical": "wikidata:P3487",
+      "source": "webred",
+      "property": "P3487",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P3488",
+      "canonical": "wikidata:P3488",
+      "source": "webred",
+      "property": "P3488",
+      "review": "single_source_verified_property_metadata",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -8988,6 +10397,14 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P3712",
+      "canonical": "wikidata:P3712",
+      "source": "webred",
+      "property": "P3712",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P3729",
       "canonical": "wikidata:P3729",
       "source": "webred",
@@ -9004,6 +10421,14 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P3738",
+      "canonical": "wikidata:P3738",
+      "source": "webred",
+      "property": "P3738",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P375",
       "canonical": "wikidata:P375",
       "source": "webred",
@@ -9016,6 +10441,14 @@
       "canonical": "wikidata:P376",
       "source": "webred",
       "property": "P376",
+      "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P3764",
+      "canonical": "wikidata:P3764",
+      "source": "webred",
+      "property": "P3764",
       "review": "approved_property_identity",
       "definition_status": "frozen_wikidata_definition"
     },
@@ -9041,6 +10474,14 @@
       "source": "webred",
       "property": "P3842",
       "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P3864",
+      "canonical": "wikidata:P3864",
+      "source": "webred",
+      "property": "P3864",
+      "review": "single_source_verified_property_metadata",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -9180,10 +10621,26 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P4185",
+      "canonical": "wikidata:P4185",
+      "source": "webred",
+      "property": "P4185",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P421",
       "canonical": "wikidata:P421",
       "source": "webred",
       "property": "P421",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P4250",
+      "canonical": "wikidata:P4250",
+      "source": "webred",
+      "property": "P4250",
       "review": "single_source_verified_property_metadata",
       "definition_status": "frozen_wikidata_definition"
     },
@@ -9220,6 +10677,14 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P4379",
+      "canonical": "wikidata:P4379",
+      "source": "webred",
+      "property": "P4379",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P4387",
       "canonical": "wikidata:P4387",
       "source": "webred",
@@ -9240,8 +10705,16 @@
       "canonical": "webred:P450",
       "source": "webred",
       "property": "P450",
-      "review": "unresolved",
-      "definition_status": "definition_unavailable"
+      "review": "native_only",
+      "definition_status": "primary_dataset_definition"
+    },
+    {
+      "label": "webred:P4500",
+      "canonical": "wikidata:P4500",
+      "source": "webred",
+      "property": "P4500",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
     },
     {
       "label": "webred:P451",
@@ -9249,6 +10722,14 @@
       "source": "webred",
       "property": "P451",
       "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P4511",
+      "canonical": "wikidata:P4511",
+      "source": "webred",
+      "property": "P4511",
+      "review": "single_source_verified_property_metadata",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -9292,10 +10773,26 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P4614",
+      "canonical": "wikidata:P4614",
+      "source": "webred",
+      "property": "P4614",
+      "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P463",
       "canonical": "wikidata:P463",
       "source": "webred",
       "property": "P463",
+      "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P4647",
+      "canonical": "wikidata:P4647",
+      "source": "webred",
+      "property": "P4647",
       "review": "approved_property_identity",
       "definition_status": "frozen_wikidata_definition"
     },
@@ -9329,6 +10826,14 @@
       "source": "webred",
       "property": "P47",
       "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P4841",
+      "canonical": "wikidata:P4841",
+      "source": "webred",
+      "property": "P4841",
+      "review": "single_source_verified_property_metadata",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -9444,6 +10949,14 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P5167",
+      "canonical": "wikidata:P5167",
+      "source": "webred",
+      "property": "P5167",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P518",
       "canonical": "wikidata:P518",
       "source": "webred",
@@ -9500,11 +11013,43 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P5479",
+      "canonical": "wikidata:P5479",
+      "source": "webred",
+      "property": "P5479",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P5480",
+      "canonical": "wikidata:P5480",
+      "source": "webred",
+      "property": "P5480",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P5483",
+      "canonical": "wikidata:P5483",
+      "source": "webred",
+      "property": "P5483",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P551",
       "canonical": "wikidata:P551",
       "source": "webred",
       "property": "P551",
       "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P553",
+      "canonical": "wikidata:P553",
+      "source": "webred",
+      "property": "P553",
+      "review": "single_source_verified_property_metadata",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -9521,6 +11066,38 @@
       "source": "webred",
       "property": "P559",
       "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P5593",
+      "canonical": "wikidata:P5593",
+      "source": "webred",
+      "property": "P5593",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P566",
+      "canonical": "wikidata:P566",
+      "source": "webred",
+      "property": "P566",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P5675",
+      "canonical": "wikidata:P5675",
+      "source": "webred",
+      "property": "P5675",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P5676",
+      "canonical": "wikidata:P5676",
+      "source": "webred",
+      "property": "P5676",
+      "review": "single_source_verified_property_metadata",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -9652,6 +11229,14 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P5993",
+      "canonical": "wikidata:P5993",
+      "source": "webred",
+      "property": "P5993",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P6",
       "canonical": "wikidata:P6",
       "source": "webred",
@@ -9665,6 +11250,14 @@
       "source": "webred",
       "property": "P607",
       "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P6075",
+      "canonical": "wikidata:P6075",
+      "source": "webred",
+      "property": "P6075",
+      "review": "single_source_verified_property_metadata",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -9740,6 +11333,14 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P636",
+      "canonical": "wikidata:P636",
+      "source": "webred",
+      "property": "P636",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P6379",
       "canonical": "wikidata:P6379",
       "source": "webred",
@@ -9756,6 +11357,14 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P6438",
+      "canonical": "wikidata:P6438",
+      "source": "webred",
+      "property": "P6438",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P647",
       "canonical": "wikidata:P647",
       "source": "webred",
@@ -9764,11 +11373,27 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P655",
+      "canonical": "wikidata:P655",
+      "source": "webred",
+      "property": "P655",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P658",
       "canonical": "wikidata:P658",
       "source": "webred",
       "property": "P658",
       "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P66",
+      "canonical": "wikidata:P66",
+      "source": "webred",
+      "property": "P66",
+      "review": "single_source_verified_property_metadata",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -9844,6 +11469,14 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P702",
+      "canonical": "wikidata:P702",
+      "source": "webred",
+      "property": "P702",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P703",
       "canonical": "wikidata:P703",
       "source": "webred",
@@ -9889,6 +11522,22 @@
       "source": "webred",
       "property": "P729",
       "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P730",
+      "canonical": "wikidata:P730",
+      "source": "webred",
+      "property": "P730",
+      "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P736",
+      "canonical": "wikidata:P736",
+      "source": "webred",
+      "property": "P736",
+      "review": "single_source_verified_property_metadata",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -9948,6 +11597,14 @@
       "definition_status": "frozen_wikidata_definition"
     },
     {
+      "label": "webred:P788",
+      "canonical": "wikidata:P788",
+      "source": "webred",
+      "property": "P788",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
       "label": "webred:P790",
       "canonical": "wikidata:P790",
       "source": "webred",
@@ -9960,6 +11617,14 @@
       "canonical": "wikidata:P793",
       "source": "webred",
       "property": "P793",
+      "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P797",
+      "canonical": "wikidata:P797",
+      "source": "webred",
+      "property": "P797",
       "review": "approved_property_identity",
       "definition_status": "frozen_wikidata_definition"
     },
@@ -9993,6 +11658,22 @@
       "source": "webred",
       "property": "P81",
       "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P816",
+      "canonical": "wikidata:P816",
+      "source": "webred",
+      "property": "P816",
+      "review": "single_source_verified_property_metadata",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P822",
+      "canonical": "wikidata:P822",
+      "source": "webred",
+      "property": "P822",
+      "review": "single_source_verified_property_metadata",
       "definition_status": "frozen_wikidata_definition"
     },
     {
@@ -10032,6 +11713,14 @@
       "canonical": "wikidata:P832",
       "source": "webred",
       "property": "P832",
+      "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P833",
+      "canonical": "wikidata:P833",
+      "source": "webred",
+      "property": "P833",
       "review": "approved_property_identity",
       "definition_status": "frozen_wikidata_definition"
     },
@@ -10128,6 +11817,14 @@
       "canonical": "wikidata:P921",
       "source": "webred",
       "property": "P921",
+      "review": "approved_property_identity",
+      "definition_status": "frozen_wikidata_definition"
+    },
+    {
+      "label": "webred:P927",
+      "canonical": "wikidata:P927",
+      "source": "webred",
+      "property": "P927",
       "review": "approved_property_identity",
       "definition_status": "frozen_wikidata_definition"
     },

@@ -1,4 +1,4 @@
-//! Fit preserved fixed-label relation functions into a current CUDA checkpoint.
+//! Refresh dataset metadata while preserving all model and optimizer bytes.
 use std::path::Path;
 use std::process::ExitCode;
 use std::io::Write;
@@ -15,15 +15,15 @@ fn run(args:&[String])->Result<(),String>{
         file.write_all(&bytes).and_then(|_|file.sync_all()).map_err(|e|e.to_string())?;
         println!("{}",serde_json::json!({"options":args[5],"output":args[3],"other_options_unchanged":true}));return Ok(());
     }
-    if args.len()!=6||args[0]!="--source"||args[2]!="--fixed-relations"||args[4]!="--output"{
-        return Err("usage: BURN_DEVICE=cuda migrate_relation_warm_start --source CURRENT_V5_BUNDLE --fixed-relations PRESERVED_FIXED_LABEL_BUNDLE --output NEW_DIR\n       migrate_relation_warm_start --write-resume-options BUNDLE --output-root NEW_RUN_ROOT --options NEW_OPTIONS.json".into());
+    if args.len()!=4||args[0]!="--source"||args[2]!="--output"{
+        return Err("usage: migrate_dataset_labels --source CURRENT_V6_BUNDLE --output NEW_DIR\n       migrate_dataset_labels --write-resume-options BUNDLE --output-root NEW_RUN_ROOT --options NEW_OPTIONS.json".into());
     }
-    let manifest=diffusion_relation_extractor::train::relation_warm_start_conversion::migrate_relation_warm_start(
-        Path::new(&args[1]),Path::new(&args[3]),Path::new(&args[5])).map_err(|e|e.to_string())?;
-    println!("{}",serde_json::json!({"source":args[1],"fixed_relations":args[3],"output":args[5],
-        "optimizer_steps":manifest.optimizer_steps,"conversion":"relation_warm_start_conversion.json",
-        "source_modified":false,"fixed_relations_modified":false,
-        "candidate_selection_policy_unchanged":true,"resume_bytes_unchanged":true}));Ok(())
+    let manifest=diffusion_relation_extractor::train::dataset_label_conversion::migrate_dataset_labels(
+        Path::new(&args[1]),Path::new(&args[3])).map_err(|e|e.to_string())?;
+    println!("{}",serde_json::json!({"source":args[1],"output":args[3],
+        "optimizer_steps":manifest.optimizer_steps,"conversion":"dataset_label_conversion.json",
+        "source_modified":false,"model_and_optimizer_bytes_unchanged":true,
+        "resume_changed_fields":["loader.labels"]}));Ok(())
 }
 fn main()->ExitCode{match run(&std::env::args().skip(1).collect::<Vec<_>>()){Ok(())=>ExitCode::SUCCESS,Err(e)=>{eprintln!("{e}");ExitCode::FAILURE}}}
 
@@ -39,7 +39,7 @@ mod tests{
 
     #[test]
     fn native_resume_option_export_changes_only_output_and_never_overwrites(){
-        let root=std::env::temp_dir().join(format!("dre-relation-warm-start-options-{}",burn::module::ParamId::new().val()));
+        let root=std::env::temp_dir().join(format!("dre-dataset-label-options-{}",burn::module::ParamId::new().val()));
         std::fs::create_dir(&root).unwrap();
         let bundle=root.join("bundle");std::fs::create_dir(&bundle).unwrap();
         let options=ProductionOptions{output:"preserved-run".into(),freeze_encoder:false,

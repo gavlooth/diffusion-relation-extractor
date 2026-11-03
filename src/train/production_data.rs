@@ -24,6 +24,7 @@ use super::production_recovery::{RecoveryJournal, document_identity};
 
 pub type Result<T, E = String> = std::result::Result<T, E>;
 const SOURCES: [(&str, f64); 5] = [("sredfm", 0.35), ("redfm", 0.20), ("redocred", 0.20), ("klue", 0.15), ("webred", 0.10)];
+const INVENTORY_CACHE_VERSION: u32 = 2;
 
 #[derive(Debug, Clone)]
 pub struct ProductionExample {
@@ -301,9 +302,19 @@ struct InventoryCache {
 }
 
 #[derive(Deserialize)]
-struct LabelRecord { relations: Vec<LabelOnly> }
+struct LabelRecord<'a> {
+    source: &'a str,
+    #[serde(borrow)]
+    relations: Vec<LabelOnly<'a>>,
+}
 #[derive(Deserialize)]
-struct LabelOnly { label: String }
+struct LabelOnly<'a> {
+    label: String,
+    #[serde(borrow)]
+    metadata: Option<LabelMetadata<'a>>,
+}
+#[derive(Deserialize)]
+struct LabelMetadata<'a> { candidate_label: Option<&'a str> }
 
 fn file_identity(path: &Path) -> Result<FileIdentity> {
     let path = fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -333,11 +344,11 @@ fn cached_inventory(config: &LoaderConfig) -> Result<(Vec<Shard>, Vec<String>)> 
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => InventoryCache::default(),
         Err(error) => return Err(error.to_string()),
     };
-    if cache.version != 1 { cache = InventoryCache::default(); }
+    if cache.version != INVENTORY_CACHE_VERSION { cache = InventoryCache::default(); }
     let mut files = Vec::with_capacity(paths.len());
     let mut labels = BTreeSet::new();
     let mut content_by_path = BTreeMap::new();
-    let mut changed = cache.version != 1;
+    let mut changed = cache.version != INVENTORY_CACHE_VERSION;
     for path in paths {
         let identity = file_identity(&path)?;
         let checksum = cache.files.iter().find(|(old, checksum)| old == &identity && cache.by_checksum.contains_key(checksum)).map(|(_, checksum)| checksum.clone());
@@ -353,7 +364,15 @@ fn cached_inventory(config: &LoaderConfig) -> Result<(Vec<Shard>, Vec<String>)> 
                 hash.update(line.as_bytes());
                 let record: LabelRecord = serde_json::from_str(&line).map_err(|e| format!("{}: {e}", path.display()))?;
                 content.records += 1;
-                content.labels.extend(record.relations.into_iter().map(|relation| relation.label));
+                for relation in record.relations {
+                    let rated_negative = record.source == "webred" && relation.label == "NO_RELATION";
+                    content.labels.insert(relation.label);
+                    if rated_negative {
+                        if let Some(candidate) = relation.metadata.and_then(|metadata| metadata.candidate_label) {
+                            content.labels.insert(candidate.to_owned());
+                        }
+                    }
+                }
             }
             if file_identity(&path)? != identity { return Err(format!("shard changed during inventory: {}", path.display())); }
             let checksum = format!("{:x}", hash.finalize());
@@ -366,7 +385,7 @@ fn cached_inventory(config: &LoaderConfig) -> Result<(Vec<Shard>, Vec<String>)> 
         files.push((identity, checksum));
     }
     if changed || cache.files != files {
-        cache.version = 1;
+        cache.version = INVENTORY_CACHE_VERSION;
         cache.files = files;
         // Atomic publication: different processes never read a partially written cache.
         let temporary = cache_path.with_extension(format!("{}.part", std::process::id()));

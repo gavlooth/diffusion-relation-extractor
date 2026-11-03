@@ -46,6 +46,13 @@ fn native_records() -> Vec<Record> {
 }
 fn ontology(records: &[Record]) -> OntologyConfig {
     let mut labels: BTreeSet<_> = records.iter().flat_map(|record| record.relations.iter().map(|relation| relation.label.clone())).collect();
+    for record in records.iter().filter(|record|record.source == "webred") {
+        for relation in record.relations.iter().filter(|relation|relation.label == "NO_RELATION") {
+            if let Some(candidate) = relation.metadata.get("candidate_label").and_then(Value::as_str) {
+                labels.insert(candidate.to_owned());
+            }
+        }
+    }
     labels.remove("NO_RELATION");
     fixture_ontology(std::iter::once("NO_RELATION".into()).chain(labels).collect())
 }
@@ -534,6 +541,61 @@ fn checksum_cache_reuses_inventory_and_invalidates_changed_training_shards() {
     root.write("sredfm", "ar", "train", &records);
     assert!(Loader::discover(&config).unwrap().contains(&"sredfm:cache_invalidation_fixture".into()));
     assert!(Loader::restore(config, &ontology, state).is_err());
+}
+
+#[test]
+fn webred_negative_only_predicates_survive_discovery_cache_and_native_preparation() {
+    use sha2::{Digest, Sha256};
+    let root = FixtureRoot::new(); let config = root.config();
+    let base = native_records().into_iter().find(|record| record.source == "webred").unwrap();
+    let mut records = copies(&base, 2, "webred", "en", "train");
+    for (record, candidate) in records.iter_mut().zip(["webred:P1198", "webred:P3000"]) {
+        record.relations.truncate(1);
+        record.relations[0].label = "NO_RELATION".into();
+        record.relations[0].metadata = serde_json::json!({"candidate_label":candidate,"num_pos_raters":0,"num_raters":2});
+    }
+    root.write("webred", "en", "train", &records);
+    let mut other_source = records[0].clone(); other_source.source = "klue".into();
+    other_source.relations[0].metadata["candidate_label"] = Value::String("webred:P17".into());
+    root.write("klue", "ko", "train", &[other_source]);
+    let expected = vec!["NO_RELATION".to_owned(), "webred:P1198".to_owned(), "webred:P3000".to_owned()];
+    assert_eq!(Loader::discover(&config).unwrap(), expected, "cold discovery includes rated-only predicates");
+    assert_eq!(Loader::discover(&config).unwrap(), expected, "warm discovery keeps rated-only predicates");
+
+    let cache_root = std::env::var_os("XDG_CACHE_HOME").map(std::path::PathBuf::from)
+        .or_else(||std::env::var_os("HOME").map(|home|std::path::PathBuf::from(home).join(".cache"))).unwrap()
+        .join("dre/production-data");
+    let mut key = Sha256::new();
+    key.update(fs::canonicalize(&config.prepared_root).unwrap().as_os_str().as_encoded_bytes());
+    key.update([0]);
+    key.update(config.checked_root.as_os_str().as_encoded_bytes());
+    let cache_path = cache_root.join(format!("{:x}.json", key.finalize()));
+    let mut cache: Value = serde_json::from_slice(&fs::read(&cache_path).unwrap()).unwrap();
+    cache["version"] = Value::from(1);
+    for content in cache["by_checksum"].as_object_mut().unwrap().values_mut() {
+        content["labels"] = serde_json::json!(["NO_RELATION"]);
+    }
+    fs::write(&cache_path, serde_json::to_vec(&cache).unwrap()).unwrap();
+    assert_eq!(Loader::discover(&config).unwrap(), expected, "old positive-only cache metadata must be reparsed");
+    let cache: Value = serde_json::from_slice(&fs::read(cache_path).unwrap()).unwrap();
+    assert_eq!(cache["version"], 2);
+
+    let ontology = OntologyConfig::from_native_labels(expected).unwrap();
+    let model_config = diffusion_relation_extractor::RelationExtractorConfig::for_tokenizer(
+        diffusion_relation_extractor::TextConfig::new("unused.model".into(), "0".repeat(64), 32), ontology.clone());
+    let tokenizer = SentencePieceTokenizer::load(&config.tokenizer_config).unwrap().0;
+    for record in records {
+        let example = prepare_example(record.clone(), &tokenizer, &labels(&ontology), config.max_tokens).unwrap().unwrap();
+        assert_eq!(example.record, record);
+        assert_eq!(example.output_schema, "webred");
+        assert_eq!(example.candidate_pairs, vec![(0, 1)]);
+        assert_eq!(example.gold.len(), 1);
+        assert_eq!(example.gold[0].label, model_config.no_relation_label(),
+            "the rated assertion is negative, never a fabricated positive");
+        let candidate = record.relations[0].metadata["candidate_label"].as_str().unwrap();
+        let label = diffusion_relation_extractor::schema_domain::native_label_index(&model_config, "webred", candidate).unwrap();
+        assert!(diffusion_relation_extractor::schema_domain::example_domain(&model_config, &example).unwrap().contains(label));
+    }
 }
 
 #[test]

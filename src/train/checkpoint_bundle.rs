@@ -296,7 +296,7 @@ pub fn load_bundle(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
     let model_identity=manifest.ablation_switches.get("model").map(String::as_str);
     let policy=manifest.ablation_switches.get("learned_output_policy").map(String::as_str);
     if model_identity!=Some(crate::config::TRIPLET_MODEL) || policy!=Some(crate::config::LEARNED_OUTPUT_POLICY) {
-        return Err(BundleError::Format("native checkpoint identity differs; v5 bundles require migrate_relation_warm_start into a new directory".into()));
+        return Err(BundleError::Format("native checkpoint requires the current learned relation-definition projection model identity".into()));
     }
     let config_path = dir.join(CONFIG_FILE);
     let config_text=std::fs::read_to_string(&config_path).map_err(io(&config_path))?;

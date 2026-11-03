@@ -4,15 +4,15 @@
 
 The production extraction head is **GPU sampled-pool whole-triplet diffusion with runtime text-conditioned relations**, using the retained encoder for both source text and relation definitions. Every slot proposes complete `(subject raw span, relation, object raw span)` values throughout ten revisable rounds. Relation identities are graph/data metadata, not learned classifier rows; every round consumes the same current-call semantic vectors `[R,H]`. Persistent GPU tensors retain all distinct valid tuples plus one EMPTY per owner. Recurrence uses detached own-circuit signed field evidence only; the whole-triplet MLP scores retained history only after the final proposals. There is one weighted Codpula with a shared document latent, not a second state circuit or a CPU proposal/feedback implementation.
 
-The retained scorer is `(5H+9)→4H→H→1`: **2569→2048→512→1**, bias-free **1536→2048** pair context, public evidence **H512**. Current v6/v9 adds learned definition projection/biased semantic head through approximate942→530 recovery. Migration, runtime, saved938/939 and five-tensor learning checks passed, but native54-document F1 fell from3.62% at936 to2.55% at938. The fit did not restore quality. Verify dataset-specific labels/targets and continue sustained joint training; no further recovery fits, width changes or automatic rollback.
+The retained scorer is `(5H+9)→4H→H→1`: **2569→2048→512→1**, bias-free **1536→2048** pair context, public evidence **H512**. Model v6 / learned-output policy v9 and all learned tensor shapes are unchanged. The current correction refreshes dataset labels and directed semantic definitions without fitting or replacing weights; sustained joint training continues with inherited settings. No further recovery fits, width changes or automatic rollback are authorized.
 
 There is **no pre-decision mention top-K, entity inventory, 32-entity cap, all-ordered-pair expansion, separate relation-only phase, top-eight feedback list, probability-floor evidence formula or SLERP input**. Remasking is removed entirely: no energy head, subset sampler, ranking/comparison forks, warmup, exploration, cosine counts or visible/hidden tuple input. Positive evidence and all-round own-evidence gold likelihood provide the recovery path.
 
-The sections below specify this replacement contract and its required checks. §1 separates the completed checkpoint168 native54 rescore from historical frozen continuation measurements of old-head weights. Larger-cohort quality, training latency and current peak memory remain **unmeasured**; only executed gates establish implementation acceptance.
+The sections below specify the production contract and its required checks. §1 preserves historical checkpoint168 and forced-continuation measurements of old-head weights. [PLAN's deployment-results section](../PLAN.md#deployment-results) alone records current deployment/runtime evidence; its [historical failed-fit results](../PLAN.md#historical-fit-runtime-and-quality-results) and successful conversion do not establish quality after corrected labels.
 
 The retained source architecture now has one forced local policy: `dre_attention::LOCAL_ATTENTION_RADIUS=24`, used by pure local attention, hybrid relay-local reads and the H2 span prior. A source query has at most49 same-document local keys; hybrid queries additionally normalize over all16 own-document relay keys. Tile32 halo overfetch does not enlarge that support: forward and all Q/K/V adjoints enforce exact per-query distance/document masks. Padding outputs and gradients remain zero with nonfinite physical padding.
 
-Q/K/V/O projections, eight heads of width64, rotary4096, mixed precision, Kron/HOLA, schedule and tokenizer remain retained. Radius24 changed historical encoder/prior outputs and is not output-equivalent. Current recovery uses the current v5 encoder; its fixed-label donor contributes target matrices only, not an alternate encoder/runtime. Checkpoint168 rescores below predate semantic conditioning and combine terminal/radius changes rather than isolating them.
+Q/K/V/O projections, eight heads of width64, rotary4096, mixed precision, Kron/HOLA, schedule and tokenizer remain retained. Radius24 changed historical encoder/prior outputs and is not output-equivalent. Dataset-label conversion copies the current encoder byte-for-byte and uses no donor model. Checkpoint168 rescores below predate semantic conditioning and combine terminal/radius changes rather than isolating them.
 
 ## 1. Evidence, provenance and measurement semantics
 
@@ -128,7 +128,25 @@ Native-only record identity: `efe25b6f76f41ab3b696ecf4b56e6ba970bf87433524b2d7e4
 
 `OntologyConfig` carries ordered canonical `labels`, `no_relation` and `relations: Vec<RelationDefinition>`. Each definition has `id`, `name` and `description`; IDs are unique/nonempty and match `labels` exactly in order. Names and descriptions are nonempty. NO_RELATION is explicit, with stable name “No relation” and description “No relationship is asserted between the directed subject and object.” Its index identifies the circuit's EMPTY branch, but it has no special learned row.
 
-The tracked audited ontology at `data/ontology_constraints/canonical_relations.json` contains529positive canonical identities plus EMPTY and941native positive aliases. Approved same-property merges share canonical definitions; source-native P17/P450 exceptions and29KLUE identities remain distinct. Native source names and canonical IDs never enter the neural definition text. `OutputSchemaConfig.labels` stays native and `label_mapping` explicitly maps every alias, including NO_RELATION, to a canonical ID. Missing mappings, duplicate canonical targets within one schema, wrong source aliases and conflicts with audited metadata reject. Raw gold/evaluation records remain native; current model indices are resolved only at the model boundary and named-schema outputs return native aliases. Canonicalization does not create negative supervision for unrated assertions.
+The tracked audited ontology at `data/ontology_constraints/canonical_relations.json`, version **`audited-directed-637-v2`**, contains **637 non-EMPTY canonical identities plus EMPTY**, covering **1,078 native predicate aliases**. This includes predicates observed only as rated negatives, not just positive annotations. Approved same-property merges share canonical definitions; source-native P17/P450 exceptions and 29 KLUE identities remain distinct. KLUE definitions explicitly describe directed subject/object semantics; four native P17 descriptions are corrected, and two native P450 definitions are grounded in primary source examples. New identities use factual definitions from frozen metadata, not guessed semantics or fabricated positive examples.
+
+Native source names and canonical IDs never enter the neural definition text. `OutputSchemaConfig.labels` stays native and `label_mapping` explicitly maps every alias, including NO_RELATION, to a canonical ID. Missing mappings, duplicate canonical targets within one schema, wrong source aliases and conflicts with audited metadata reject. Raw gold/evaluation records remain native; current model indices are resolved only at the model boundary and named-schema outputs return native aliases. Canonicalization does not create negative supervision for unrated assertions. Native loading rejects obsolete audited ontology versions; the explicit conversion in §7 is required for the previous inventory.
+
+### Native domains and label discovery
+
+Per-document schema domains and source-specific likelihood/scorer truth tables were already correct and are unchanged. A shared inventory of 638 definitions is not a shared competition domain for every dataset:
+
+| Native schema | Classes including NO_RELATION |
+|---|---:|
+| KLUE | 30 |
+| REDFM | 33 |
+| Re-DocRED | 97 |
+| SREDFM | 401 |
+| WebRED | 522 |
+
+Document domains mask relation logits and circuit support. SREDFM/REDFM unannotated assertions stay unknown; Re-DocRED supports absent-relation negatives on its ordered entity pairs; KLUE judges wrong labels false only on its released labelled pair. WebRED judges only the exact rated candidate on its directed pair, not every other label or pair. These same source-specific judgements gate retained-negative tuple likelihood and final scorer negatives.
+
+Discovery includes the already namespaced `metadata.candidate_label` on WebRED NO_RELATION annotations, even if that predicate has no positive training example. Its 137 negative-only predicate aliases cover 2,480 released training ratings: 29 reuse approved canonical identities and 108 add definitions. They are not promoted to positive gold. Inventory cache **format 2** records this candidate-label discovery and rejects old positive-only format-1 inventories even when shard checksums are unchanged. [Relation data preparation](relations_data.md#production-training-loader) owns the full loader and source-truth contract.
 
 `RelationExtractor::encode_relations` tokenizes `name + "\n" + description` with the existing tokenizer and encodes isolated packed documents. Mean pooling and attached per-vector RMS0.02 normalization yield raw definitions `R[R,H]`; learned bias-free `relation_definition_projection.weight[H,H]` then gives `L̂=R A`. There is **no renormalization after A**. Fresh A is identity; `freeze_encoder` freezes both definition encoder and A. All relation consumers use L̂; no learned ID-indexed label table, second encoder or detached training cache is introduced.
 
@@ -196,7 +214,7 @@ Relation input includes NO_RELATION and uses the semantic expectation `p(R) @ re
 
 The nonlinear tuple representation preserves complete joint identity for final scoring and public evidence. It is not a recurrent mixture: `tuple_output`, `chosen_gate` and its tenth contextual output are removed. Signed soft masking and exact circuit field expectations provide the only previous-round evidence/input paths.
 
-Fresh-model field gates/context outputs start zero. Tuple input remains `[5H+9,4H]`, bias `[4H]`; its final scalar row consumes detached final own-circuit complete raw-event logP and its relation block consumes the current projected semantic vector. First preactivation is `tuple_input(x)+pair_context_input(c)`; `SiLU(tuple_hidden(SiLU(z)))` yields H512 features for scalar/public evidence. Relation recovery retains every existing tuple/pair/evidence payload/ID/moment, while changed semantic inputs can change outputs. §7 specifies the approximate five-tensor relation warm start, not a width transform.
+Fresh-model field gates/context outputs start zero. Tuple input remains `[5H+9,4H]`, bias `[4H]`; its final scalar row consumes detached final own-circuit complete raw-event logP and its relation block consumes the current projected semantic vector. First preactivation is `tuple_input(x)+pair_context_input(c)`; `SiLU(tuple_hidden(SiLU(z)))` yields H512 features for scalar/public evidence. Dataset-label conversion retains every learned payload, parameter ID and Adam state. Corrected definition text can change semantic inputs and outputs despite byte-exact weights; §7 specifies the metadata-only conversion, not a tensor transform.
 
 ### Local supporting text and shared pair computation
 
@@ -424,7 +442,7 @@ of 24 optimizer updates and the unchanged complete native selection. Standalone
 provided diagnostics remain available but are not implicitly run during training.
 Native resume accepts cadence and output-location changes while preserving optimizer, schedule, RNG and loader state; seed, encoder freeze state, learning rate and other experiment options stay strict. It records accepted options through native Rust serialization.
 Current manifests identify model `multilingual_semantic_relation_triplet_diffusion_z16_v6`, learned-output `text_conditioned_relation_definition_projection_v9`, selection `gpu_retained_tuple_pool_semantic_relation_final_mlp_v4`, objective `document_joint_all_rounds_final_relative_scorer_v3` and feedback `circuit_signed_field_evidence_only_v3`.
-Relation warm start leaves candidate policy unchanged and copies current resume JSON byte-for-byte, including best/latest F1. Native resume's existing policy rule remains authoritative; there is no recovery-specific metric reset. Keep current source and fixed-label donor immutable, and preserve historical best weights. Conversion changes semantic predictions approximately, not the candidate-selection algorithm.
+Dataset-label conversion preserves candidate policy and every saved resume value except `loader.labels` when a loader is present, including best/latest F1. Native resume's existing policy rule remains authoritative; there is no conversion-specific metric reset. Keep the source bundle and historical best weights immutable. Updated definitions can change semantic predictions without changing the candidate-selection algorithm or learned tensors.
 
 ### Remaining support and optimization limitations
 
@@ -435,41 +453,18 @@ Relation warm start leaves candidate policy unchanged and copies current resume 
 
 
 
-## 6. Measured costs and unmeasured current behavior
+## 6. Measurement boundaries
 
-The scorer-only comparison below establishes synchronized cache/forward/backward cost on real retained pools, not full-training throughput, encoder/capture cost, whole-process peak or quality. Complete work still includes encoding, ten-round proposals/circuit likelihood, final event aliases, scoring and document constraints; deleting intermediate scoring alone is not a measured end-to-end speedup.
+Current deployment, conversion, CUDA acceptance, saved-update and quality evidence is recorded only in [PLAN's deployment-results section](../PLAN.md#deployment-results). The [historical failed relation fit](../PLAN.md#historical-fit-runtime-and-quality-results) and [real retained-pool capacity comparison](../PLAN.md#completed-real-pool-capacity-comparison) are not measurements of the corrected-label continuation. No additional fit, scorer expansion or immediate off-cadence validation is part of this correction.
 
-Executed historical costs remain in §1 and [the historical head-cost report](benchmarks/triplet_head_cost.md). The checkpoint168 exact-terminal/radius24 native54 inference took879.2556s wall time with four document streams; those weights/decoder are not this candidate-pool policy. Historical packing results do not establish current fit or throughput.
+Historical costs remain in §1 and [the historical head-cost report](benchmarks/triplet_head_cost.md). Those weights, decoder policies and relation inventories are provenance, not current runtime alternatives. Scorer-only cache/forward/backward timings exclude source/definition encoding and ten-round pool capture and do not establish whole-training throughput or quality. Allocator-backing peaks include baseline and reusable reserve, not live-used bytes, incremental scorer allocation or physical whole-training peak.
 
-Archived failure evidence under `dgx-christos:/home/christos/dre-scratch/triplet-runs-failure-20261029/` records a273,678,336-byte (261MiB) allocation failure for an eight-document objective, followed by a B4/T768/Q512 replay and a strict native-vs-U8 Boolean readback mismatch. That log establishes neither a saved current-policy update nor a current peak. It is provenance, not permission to rerun the failed workload or a54-document rescore for this cutover.
+Archived failure evidence under `dgx-christos:/home/christos/dre-scratch/triplet-runs-failure-20261029/` records an allocation failure and a strict native-vs-U8 Boolean readback mismatch. It is provenance, not permission to rerun the failed workload or repeat an unchanged expensive validation path.
 
-### Completed real retained-pool GPU comparison
 
-Same trained checkpoint922, source/geometry/retained records per variant; two warmups and three synchronized measured repetitions per shape. Total is warmed median **cache construction + forward + all source/weight backward**. Cache work includes span/endpoint/role/pair/slot/relation/document construction, not just the last matmul. Source/definition encoding and ten-round pool capture are excluded.
+## 7. File layout, dataset conversion and one-model cutover
 
-| Real case | 1024→512→1 | **2048→512→1 selected** | 3500→1024→512→1 |
-|---|---:|---:|---:|
-| Small:261tokens /17,417records | 0.401037s /1,104MiB | **0.499026s /1,104MiB** | 0.919481s /1,652MiB |
-| Medium:550tokens /36,881records | 0.892300s /1,652MiB | **1.471638s /2,200MiB** | 1.991947s /2,748MiB |
-| Long:2,188tokens /93,361records | 2.660473s /7,132MiB | **3.513375s /8,497MiB** | 5.980660s /11,428MiB |
-
-Cells are total seconds / maximum reset **allocator-backing MiB** across measured repetitions. Backing includes preexisting baseline and reusable reserve: not live-used bytes, incremental scorer allocation, external process/device memory or physical whole-training peak. No full-training fit or quality result follows. Cache/forward/backward component timings are in [PLAN](../PLAN.md#completed-real-pool-capacity-comparison); evidence is `.agents/endpoint-scorer-20261103/capacity-summary.json`.
-
-| Case | Unique token spans | Exact endpoints (union) | Subject endpoints | Object endpoints | Unique pairs | Slots |
-|---|---:|---:|---:|---:|---:|---:|
-| Small | 2,271 | 2,924 | 1,567 | 1,981 | 6,831 | 256 |
-| Medium | 6,609 | 7,445 | 2,798 | 5,880 | 18,436 | 512 |
-| Long | 59,406 | 63,995 | 20,579 | 47,177 | 83,446 | 2,048 |
-
-Each pool is one document/batch with 530 relations including EMPTY; unique caches include the zero sentinel. Role subsets overlap and raw geometry makes endpoint/token-span counts differ. The earlier blanket **1.3× expanded-cost** claim was invalid. 2048 is deployed; the 3500 shape/results above are retained **only as historical comparison**, not the future capacity option.
-
-Historical 3500-minus-2048 pool cost was **0.420454s / 0.520309s / 2.467285s** for small/medium/long, establishing no whole-update slowdown or superior overall return from 2048. **Current recommendation is continued authorized joint training at 2048, not another width change.** Earlier 4096→1024→512→1 remains hypothetical/unmeasured; its possible duplicate/paired-SiLU preserving design is not implemented by this converter and no expansion is authorized.
-
-Historical cache/width gates and saved923/924 certified their former mechanisms only. Current relation migration preserved665 tensors/1,330 Adam moments and exact retained state. Real extraction, saved938/939 and all five fitted/new tensors' learning checks passed. Immediate54-document validation938 took529.232529096s, F1 **2.55%**, below baseline936 **3.62%**; the fit did not restore quality. Final deployment verified1,740 source hashes/six binaries and active joint training at saved940. Normal24-update validation is restored, next960. [PLAN](../PLAN.md#completed-recovery-runtime-and-quality-results) records the measurements. No more recovery fits or width changes; verify dataset-specific labels/targets and continue sustained training.
-
-## 7. File layout, tensor migration and one-model cutover
-
-Production retains one architecture and one converter, `migrate_relation_warm_start`; the width converter and earlier converter implementations/recipes are removed, not dormant chains or fallback flags. The fixed checkpoint supplies one-time fit targets, never an executable alternative model.
+Production retains one architecture and one converter, `migrate_dataset_labels`. The earlier relation-recovery and width-converter implementations/recipes are removed, not dormant chains, helper responsibilities or fallback flags. There is no donor checkpoint, model fit or parameter initialization in the current conversion.
 
 | Location | Responsibility |
 |---|---|
@@ -480,43 +475,35 @@ Production retains one architecture and one converter, `migrate_relation_warm_st
 | `pointer.rs` and span encoders | full-source token/byte domains, legal grounding and tuple features |
 | `src/train/production_triplet.rs` and packing/RNG/checkpoint drivers | native supervision boundary, matching/losses and streamed source/definition/prior adjoint replay |
 | `src/extract.rs`, `src/extract/terminal.rs`, `src/bin/extract.rs` | one prepared native/supplied ontology path, ten rounds, terminal triplets/entities/alias/dedup |
-| `src/train/relation_warm_start_conversion.rs`, `src/bin/migrate_relation_warm_start.rs` | sole current-v5 + fixed-v1 approximate relation recovery, residual/checksum metadata and native saved-options export |
+| `src/train/dataset_label_conversion.rs`, `src/bin/migrate_dataset_labels.rs` | sole metadata-only dataset-label conversion, checksum/provenance publication and lossless output-only saved-options export |
 | `src/config.rs`, native bundle/resume modules | current semantic model/policy, definitions/mappings and strict tensor/objective/RNG identity |
 
 ### Sole supported conversion
 
-`migrate_relation_warm_start` accepts current semantic model `multilingual_semantic_relation_triplet_diffusion_z16_v5` / `text_conditioned_relation_cached_endpoint_scorer_v8`, phase2/uniform prior, plus preserved fixed-label model `multilingual_whole_triplet_diffusion_z16_v1` with942labels. Current source must have H512and530canonical identities; it supplies the encoder,2048scorer, all unaffected weights/Adam and resume. The fixed donor supplies trained relation target matrices only. Both inputs stay immutable; output is a new flat/closed/checksummed bundle outside both, with no service control or implicit native-load repair.
-The actual preserved fixed-label donor manifest records **optimizer step 852**. The one-time loader permits only the two expected new missing tensors (`relation_definition_projection.weight` and `denoiser.relation_head.bias`) after exact source-inventory validation; native loading is not relaxed into a general missing-weight fallback.
-
+`migrate_dataset_labels` accepts a current v6/v9, phase-2/uniform-prior bundle with the previous ontology **`audited-directed-529-v1`**. It writes the current **`audited-directed-637-v2`** inventory and output schemas. The old inventory has 530 classes including EMPTY; the new inventory has 638. Every old canonical identity and native alias mapping is retained, and the default output schema cannot change.
 
 ```sh
-BURN_DEVICE=cuda cargo run --release --features cuda --bin migrate_relation_warm_start -- \
-  --source CURRENT_V5_BUNDLE --fixed-relations PRESERVED_FIXED_LABEL_BUNDLE \
-  --output NEW_RUN_ROOT/latest
-cargo run --release --bin migrate_relation_warm_start -- \
-  --write-resume-options NEW_RUN_ROOT/latest \
+migrate_dataset_labels --source CURRENT_V6_BUNDLE --output NEW_DIR
+migrate_dataset_labels --write-resume-options NEW_DIR \
   --output-root NEW_RUN_ROOT --options NEW_OPTIONS.json
 ```
 
-Current definitions are encoded on **CUDA** through the actual current encoder and normalized to RMS0.02. The 530×512 raw vectors and small target matrices are then fitted on **host f64**, not a CPU model run or a production host-scoring path. For a design matrix X and target Y, solve
-`(XᵀX+lambda I)B=XᵀY+lambda B0`,
-where `lambda=1e-3 * mean(diag(XᵀX))`. Cholesky solves the f64 normal equations; stored fitted matrices are FP32. Projection prior B0 is identity; other priors are zero. This relative ridge conditions the near-square definition fit without depending on raw vector scale.
+Conversion is a CPU filesystem/JSON operation with **no model computation on any device**. The source must be a real directory containing unique flat regular files, a verified manifest and checksummed optimizer/resume payloads; symlinks, untracked files, duplicate members and a source already carrying this conversion record reject. Manifest/config ablation policies, resume/manifest optimizer clocks and saved encoder-freeze settings must agree. The target must not exist and must be outside the immutable source bundle. Copies are checksummed, source stability is checked again, and the new bundle is synced and published through the native bundle publisher.
 
-Audited `ontology::native_relations()` mapping from `data/ontology_constraints/canonical_relations.json` groups942old labels into530current identities, with NO_RELATION mapping to itself. Every canonical row needs members; unknown/duplicate/missing labels reject. Old label vectors, classifier weight columns, circuit rows and duplicate relation rows use group means. Old classifier biases use group **log-sum-exp**. Fit Afrom raw definitions to merged label vectors; then fit all other consumers against `L̂=R A`. Head weight/bias targets include `sqrt(H)` to match the scaled semantic dot product. The fitted head bias gives a semantic per-relation prior, not a new R-wide table.
-
-| Tensor | Recovery action |
+| Bundle component | Conversion contract |
 |---|---|
-| `relation_definition_projection.weight[H,H]` | New bias-free fitted projection, fresh ID/no Adam; fresh-model default is identity |
-| `denoiser.relation_head.weight[H,H]` | Replace with fitted shared classifier map, fresh ID/no inherited Adam |
-| `denoiser.relation_head.bias[H]` | New fitted shared prior vector, fresh ID/no Adam; fresh-model default is zero |
-| `denoiser.joint_circuit.relation_projection.weight[H,K]` | Replace with fitted canonical circuit map, fresh ID/no inherited Adam |
-| `duplicate_fact_detector.unary.weight[4H,D]` | Fit last Hrelation rows, preserve current first3Hvalues; whole tensor gets fresh ID/no inherited Adam |
+| Model weights | Copy every payload byte, retaining every learned value, parameter ID and shape; no new or replaced tensors |
+| Adam state | Copy every payload byte, retaining moments, scalars and local/global clocks; no state removal or reset |
+| Tokenizer and other existing payloads | Copy byte-for-byte, except config/resume JSON metadata |
+| Config | Replace only `ontology` and `output_schemas`; retain model v6, policy v9, scorer and all other options |
+| Resume | Change only `loader.labels` to the new canonical IDs if a loader is present; a null loader remains null |
+| Conversion record and manifest | Add `dataset_label_conversion.json` with source checksums/version/counts/preservation provenance; update metadata checksums and the conversion marker |
 
-Source v5has neither A nor head bias: **two new tensors and three replacements**, exactly five fresh IDs. Drop only the three replaced source Adam states. Every other current model payload/ID and retained Adam moment/scalar/local-clock byte value is exact, including **all tuple-input/hidden/scalar/pair/evidence weights**, encoder, priors and auxiliary modules. The duplicate tensor's retained prefix values do not imply retained tensor state. Do not import donor optimizer/encoder/resume.
+Before replacing saved loader labels, the converter requires exact equality with the source ontology labels. All other resume values remain exact: loader RNG, shard offsets, pending records, sequence/pass/stage counters, optimizer step, sampling RNG, schedule, learning rate, recorded options, freeze setting, validation identity and best/latest F1. No rewind or metric reset occurs. Config/resume JSON is reserialized, so **value preservation outside `loader.labels` is not a claim of byte-identical resume JSON**. Model/optimizer/tokenizer payload preservation is byte-exact.
 
-The entire current resume JSON remains byte-identical, including RNG/data cursors/loader labels/options/schedule/learning rate/freeze/best/latest F1. Tokenizer, ontology, selector and historical best are unchanged. Native exclusive saved-options export changes only output, without JavaScript full-width-counter roundtrips. `relation_warm_start_conversion.json` records both manifests/file checksums, audited memberships, relative ridge/solver, per-target relative residuals (absolute norm for zero target), and changed/new IDs.
+The optional saved-options mode verifies the bundle and reads native `ProductionOptions` from its saved resume. It exclusively creates `NEW_OPTIONS.json`, changing only `output` to `NEW_RUN_ROOT`; it never overwrites a file or changes bundle state. Native Rust serialization preserves full-width counters and numeric values without a JavaScript roundtrip.
 
-**The actual942→530 merge/ridge fit is approximate, not function-preserving.** Exact preservation covers unaffected current payload/state, not predictions. Targetv6/v9 passed six CUDA gates, corrected migration/independent state proof, real CLI, saved938/939, five-tensor learning proof and final deployment checks. Immediate938 native F1 was below baseline936. Matrix residuals and runtime success are not accuracy metrics; no further recovery fitting is planned.
+Corrected definition text and additional legal labels can change predictions despite unchanged weights. Conversion makes no function-equivalence or F1-gain claim. Changed training behavior is exercised on CUDA first, and continuation retains inherited learning settings and the normal 24-update validation cadence.
 
 ### Historical transfer evidence
 
@@ -524,24 +511,24 @@ The original read-only live-header check on2026-10-29 covered all719source names
 
 The historical v10 disposition was628exact transfers and91drops; the then-new duplicate detector was not an exact transfer. These counts and the archived import test results in §12 are evidence about the retired importer, not a current tensor inventory or supported command. The completed packing experiment's628/38/91 transfer/initialize/drop counts remain in [its historical record](benchmarks/triplet_packing_gpu_plan.md).
 
-## 8. Semantic model, endpoint reuse and relation-recovery acceptance
+## 8. Semantic model, endpoint reuse and dataset-label acceptance
 
 Acceptance uses serialized CUDA integration checks and the actual training/extraction path, not a full-model CPU run. Required evidence is:
 
 1. Dynamic relation-count and permutation value/gradient checks across slot compatibility, circuit leaves, recurrence, final tuple scorer/replay and duplicate semantic features. EMPTY's branch identity follows its supplied index, not an assumed learned row.
 2. Definition encoding isolation/packing/permutation checks, identical semantic text across native aliases and attached gradients reaching the shared definition encoder, learned definition projection and biased semantic head.
 3. Actual ten-round streamed-versus-retained objective/gradient checks, including summed definition adjoints and final scorer/circuit consumers; encoder freeze suppresses both source/definition encoder gradients and definition-projection gradients.
-4. Native positive/rated-negative/unknown supervision and output-alias preservation; missing, duplicate, foreign and conflicting mappings/definitions reject explicitly.
+4. Native positive/rated-negative/unknown supervision and output-alias preservation, with unchanged per-document domains and source-specific losses. Cover WebRED negative-only `metadata.candidate_label` discovery, format-2 cache invalidation and the corrected directed definitions; missing, duplicate, foreign and conflicting mappings/definitions reject explicitly.
 5. Real CUDA extraction through both named native schemas and supplied ontology CLI/API, with the same loaded weights accepting unseen definitions and a changed runtime R without shape reload.
-6. Actual two-input relation warm start: audited942→530membership, current CUDA definition encoding, finite relative-ridge fits/residuals, exactly five fresh tensors (two new/three replaced), exact unaffected payloads/IDs/retained Adam clocks and byte-identical resume/options export. Test projection/head-bias gradients, all consumers and encoder-freeze behavior. Synthetic reproduced functions are not proof of exact real canonical merging or restored quality.
-7. Exact endpoint cache versus independent native oracle: raw-byte aliases, full float-bit geometry, separate role gradients, EMPTY/invalid/document bounds, rectangular first width and streamed pair/definition/source adjoints. Preserve local-context/public-evidence behavior, H512 interface, union-wide cache VJP, unchanged8192tile bound, read-only logP and circuit-only masking. Historical endpoint gates/benchmark do not substitute for new relation-projection/fit/quality gates.
-8. Actual migration/state proof, real CLI, saved938/939, five-tensor learning and final source/binary checks passed. Immediate54-document validation938 was below baseline936, so quality recovery is not established. Keep fit residuals, state preservation, runtime, saved learning and F1 separate. Continue sustained joint training after verifying dataset-specific labels/targets; no automatic rollback or additional head experiments.
+6. Actual dataset-label conversion: validated previous-inventory v6/v9 input, complete audited target inventory/native schemas, every previous identity and alias mapping retained, byte-exact model/Adam/tokenizer payloads, no fresh IDs and no initialization. Independently compare every resume value outside `loader.labels`, including full-width counters, RNG, pending records, schedule, learning rate, options and quality metrics. Saved-options export changes only output and refuses overwrite. Reject malformed/changed sources, obsolete native-load metadata and unsafe/existing destinations.
+7. Exact endpoint cache versus independent native oracle: raw-byte aliases, full float-bit geometry, separate role gradients, EMPTY/invalid/document bounds, rectangular first width and streamed pair/definition/source adjoints. Preserve local-context/public-evidence behavior, H512 interface, union-wide cache VJP, unchanged8192tile bound, read-only logP and circuit-only masking.
+8. Actual named-schema/supplied-ontology extraction and saved training continuation on CUDA, with source-specific targets and native domains preserved. Keep conversion/state evidence, runtime, saved learning and F1 separate; metadata correctness and historical fit results are not quality evidence for corrected labels.
 
-Full-domain likelihood, own-EMPTY-relative scorer loss, supervised-only gold-relation curriculum, exact supplied spans and document constraints remain correctness requirements. Prepared checks and historical fixed-label results do not prove semantic cutover acceptance. Record actual test names/results, CLI outputs and saved updates separately; production continuation remains explicitly controlled.
+Full-domain likelihood, own-EMPTY-relative scorer loss, supervised-only gold-relation curriculum, exact supplied spans and document constraints remain correctness requirements. Record actual checks, CLI results and saved updates only in [PLAN's deployment-results section](../PLAN.md#deployment-results); required checks listed here are not claims that they ran. Sustained continuation does not authorize additional head experiments, recovery fits or automatic rollback.
 
 ## 9. What remains assumed
 
-Semantic relation conditioning changes the learned representation and requires training. Trained extraction quality, current latency/peak memory, longer-shape fit and recovery rates are not established by historical fixed-label results, a successful conversion or tiny correctness checks. Q/Z/M and ten rounds are declared compute choices, not tuned quality optima. Positive support and retained alternatives permit revision but do not prove learned recovery.
+Semantic relation conditioning requires training. Corrected labels and definitions do not imply improved extraction quality, latency or memory use; a successful metadata conversion or tiny correctness check cannot establish those outcomes. Q/Z/M and ten rounds are declared compute choices, not tuned quality optima. Positive support and retained alternatives permit revision but do not prove learned recovery.
 
 ## 10. Fixed versus learned values
 
@@ -558,13 +545,13 @@ gradient is not a learned replacement.
 |---|---|---|
 | `R/triplet_head.rs` | Three `EvidenceStrength` family MLPs | `(H+8)→32→1`, SiLU; output weights/bias exactly zero give s=0. Weighted gold NLL trains signed trust from detached confidence features and attached slot hidden. |
 | `R/triplet_head.rs` | Nine field gates plus contextual residuals | Global gates and context output start zero. The next-round NLL trains exact previous weighted marginal embedding input. |
-| `R/triplet_head.rs` | `feedback_context_input/output` | `(H+40)→32→9`, SiLU, zero fresh output; recovery retains current tensors/moments, but their semantic inputs change through the definition projection. |
+| `R/triplet_head.rs` | `feedback_context_input/output` | `(H+40)→32→9`, SiLU, zero fresh output; dataset-label conversion retains all tensors/moments, while corrected definitions can change semantic inputs. |
 | `R/span_prior.rs`, `src/model.rs` | Four positive H2 prior strengths: subject/object × start/end | Fresh softplus strengths start0.1; preserve trained scalars/moments. Endpoint likelihood/coverage trains them. |
-| `R/triplet_head.rs` | Complete-tuple encoder and separate public evidence | `(5H+9)→4H→H`, two SiLUs, final H512; all current tensor payloads/IDs/moments retained by relation recovery. Fresh logP-row initialization remains zero. Semantic relation inputs can change scores despite exact scorer weights. |
-| `R/triplet_head.rs`, `R/pair_context.rs` | Bias-free local supporting-text projection | `[3H,4H]`, zero only on fresh models; relation recovery retains trained payload/ID/moments exactly. Full-gap/flank means still pool/project once per compact span-ID pair. |
+| `R/triplet_head.rs` | Complete-tuple encoder and separate public evidence | `(5H+9)→4H→H`, two SiLUs, final H512; all current payloads/IDs/moments retained by dataset-label conversion. Fresh logP-row initialization remains zero. Corrected semantic inputs can change scores despite exact scorer weights. |
+| `R/triplet_head.rs`, `R/pair_context.rs` | Bias-free local supporting-text projection | `[3H,4H]`, zero only on fresh models; dataset-label conversion retains trained payload/ID/moments exactly. Full-gap/flank means still pool/project once per compact span-ID pair. |
 | `R/triplet_head.rs` | Shared-root contextual coupling and document prior | Distinct fixed latent codes and zero fresh output/prior projections; NLL trains coupling. Preserve trained tensors/moments. |
-| `R/duplicate_fact.rs` | Unary/pair/output duplicate MLP |4Hinput, unary64/pair128; recovery fits only unary relation rows while retaining its first3Hvalues, but gives the entire unary tensor fresh ID/no Adam. Other duplicate tensors/moments are exact. |
-| `src/model.rs`, `R/triplet_head.rs`, `R/joint_circuit.rs` | Shared definition projection, biased relation head and circuit projection |RMS0.02raw definitions pass through learned bias-free H→H A(fresh identity), without renormalization. Biased H→H head has fresh zero bias; H→K circuit map stays bias-free. Recovery fits these semantic parameters; gradients/freeze include A. No R-wide learned rows/bias table returns. |
+| `R/duplicate_fact.rs` | Unary/pair/output duplicate MLP | 4H input, unary64/pair128; dataset-label conversion copies every tensor and Adam state exactly, including the complete unary tensor. |
+| `src/model.rs`, `R/triplet_head.rs`, `R/joint_circuit.rs` | Shared definition projection, biased relation head and circuit projection | RMS0.02 raw definitions pass through learned bias-free H→H A (fresh identity), without renormalization. Biased H→H head has fresh zero bias; H→K circuit map stays bias-free. Dataset-label conversion preserves all trained parameters and state; gradients/freeze include A. No R-wide learned rows/bias table returns. |
 
 Neural-gate context retains40 metadata inputs for GPU temporal marginal overlap, previous maxima/entropies, domain counts, round, circuit certainty and root statistics. Signed-strength networks retain eight metadata inputs per field. Neither direct MLP confidence nor previous MLP-weighted hidden input is present. Statistics detach and never use gold outcomes as confidence context.
 
@@ -645,7 +632,7 @@ mechanism; remasking itself is deleted.
 
 ## 11. Cost reporting boundary
 
-Only executed, shape/policy-pinned measurements are evidence. §6 reports scorer cache/forward/backward on actual retained pools and reset allocator-backing peaks, excluding encoding and ten-round capture. Those peaks include baseline/reserve and are not live/incremental memory or whole-training physical peaks. Historical tuple-mixture/all-round costs do not establish selected-model throughput or quality; keep historical identities distinct from current runtime options.
+Only executed, shape/policy-pinned measurements are evidence. [PLAN's deployment-results section](../PLAN.md#deployment-results) records current runtime; its [historical retained-pool scorer comparison](../PLAN.md#completed-real-pool-capacity-comparison) states the encoding/capture exclusions and allocator-backing boundaries. Historical tuple-mixture/all-round costs do not establish selected-model throughput or quality; keep historical identities distinct from current runtime options.
 
 ## 12. Historical continuous-evidence CPU acceptance
 

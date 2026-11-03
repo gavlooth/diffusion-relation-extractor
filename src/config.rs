@@ -42,6 +42,9 @@ impl OntologyConfig {
     }
     pub fn from_native_labels(labels:Vec<String>)->Result<Self,String>{crate::ontology::from_native_labels(labels)}
     pub fn validate_definitions(&self)->Result<(),String>{
+        if self.version.starts_with("audited-directed-")&&self.version!=crate::ontology::ONTOLOGY_VERSION {
+            return Err("obsolete audited dataset labels require migrate_dataset_labels into a new directory".into());
+        }
         crate::ontology::validate_definitions(&self.relations,&self.no_relation)?;
         if self.labels.len()!=self.relations.len()||self.labels.iter().zip(&self.relations).any(|(id,definition)|id!=&definition.id){
             return Err("ordered ontology labels and relation definition IDs must match exactly".into());
@@ -134,7 +137,7 @@ impl RelationExtractorConfig {
     pub(crate) fn from_bundle_value(value:serde_json::Value)->Result<Self,String> {
         if value.get("model").and_then(serde_json::Value::as_str)!=Some(TRIPLET_MODEL)
             ||value.get("learned_output_policy").and_then(serde_json::Value::as_str)!=Some(LEARNED_OUTPUT_POLICY) {
-            return Err("native loading requires the learned relation-definition projection identity; v5 semantic bundles require migrate_relation_warm_start with a preserved fixed-label bundle into a new directory".into());
+            return Err("native loading requires the current learned relation-definition projection model identity".into());
         }
         if value.get("local_attention_radius").and_then(serde_json::Value::as_u64)!=Some(dre_attention::LOCAL_ATTENTION_RADIUS as u64) {
             return Err("native loading requires the explicit fixed radius24 identity".into());

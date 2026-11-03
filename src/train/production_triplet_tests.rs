@@ -1198,6 +1198,84 @@ fn uploaded_source_truth_matches_native_judgements_and_partial_complement_gpu(){
 }
 
 #[test]
+#[ignore = "CUDA regression; requires DRE_TEST_GPU=1"]
+fn audited_webred_negative_only_predicate_supervises_tuple_and_scorer_gpu() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    let device = dre_core::gpu_device().autodiff();
+    let (original, mut config) = super::super::exp004_tests::example();
+    config.ontology = OntologyConfig::from_native_labels(
+        ["NO_RELATION", "webred:P1198", "webred:P3000"].into_iter().map(str::to_owned).collect()).unwrap();
+    (config.output_schemas, config.default_output_schema) = crate::schema_domain::schemas_for_ontology(&config.ontology).unwrap();
+    let negative_label = crate::schema_domain::native_label_index(&config, "webred", "webred:P1198").unwrap();
+    let other_label = crate::schema_domain::native_label_index(&config, "webred", "webred:P3000").unwrap();
+    let mut record = original.record;
+    record.source = "webred".into();
+    record.relations[0].label = "NO_RELATION".into();
+    record.relations[0].metadata = serde_json::json!({"candidate_label":"webred:P1198","num_pos_raters":0,"num_raters":2});
+    let (_, tokenizer) = TokenizerFiles::read(&crate::fixture_tokenizer_config()).unwrap();
+    let labels = crate::schema_domain::native_label_indices(&config.ontology).unwrap();
+    let example = crate::train::production_data::prepare_example(record.clone(), &tokenizer, &labels, 4096).unwrap().unwrap();
+    assert_eq!(example.record, record);
+    assert!(example.gold.iter().all(|gold|gold.label == config.no_relation_label()));
+    assert!(source_has_known_targets(&example));
+    assert_eq!(record.relation_judgement(0, 1, "webred:P1198"), Some(false));
+    assert_eq!(record.relation_judgement(0, 1, "webred:P3000"), None);
+    assert_eq!(record.relation_judgement(1, 0, "webred:P1198"), None);
+
+    let tokens = example.tokenized.len();
+    let layout = BatchLayout::new(DocumentLayout::packed(vec![vec![tokens]], tokens), &device);
+    let plan = SlotPlan::queries(&layout.host, &[vec![2]]).unwrap();
+    let head = TripletDenoiserConfig::new().with_hidden(4).with_heads(1).with_head_dim(4)
+        .with_graph_hidden(4).with_circuit_states(64).with_slot_chunk(2).init(&device);
+    let source = Tensor::<3>::full([1, tokens, 4], 0.2, &device).require_grad();
+    let offsets = example.tokenized.tokens().iter().map(|token|(token.raw.start(), token.raw.end())).collect::<Vec<_>>();
+    let context = SourcePointerContext::new(&plan, source.clone(), &[SourcePointerDocument {
+        row:0, document:0, first_token:0, text:&example.record.text, token_offsets:&offsets,
+    }], head.pointer_head.none.val()).unwrap();
+    let documents = [Document { example:0, row:0, document:0, first_token:0, queries:0..2 }];
+    let gold = gold_triplets(&example, &config, &context, &documents[0]).unwrap();
+    assert!(gold.is_empty(), "a rated-negative predicate never becomes a positive fact");
+    let events = assigned_events(&documents, &[gold], &[vec![]], std::slice::from_ref(&example), 2, config.no_relation_label());
+    assert_eq!(events.positive.group_count, 0);
+    assert_eq!(events.empty_counts, vec![0]);
+    assert!(events.with_empty.is_none(), "partial negative annotation does not force spare owners to EMPTY");
+    let truth = source_truth(&documents, std::slice::from_ref(&example), &config, 2, &device).unwrap();
+    assert_eq!(truth[0].positive.dims()[0], 0);
+    assert_eq!(truth[0].negative_values.len(), 1);
+    assert_eq!(truth[0].negative_values[0][4], negative_label);
+    assert!(!truth[0].exhaustive);
+    let a = &example.record.entities[0].mentions[0]; let b = &example.record.entities[1].mentions[0];
+    let a = RawSpan { start:a.start, end:a.end }; let b = RawSpan { start:b.start, end:b.end };
+    let pool = source_pool(&plan, &context, &[
+        TripletValue::Empty,
+        TripletValue::Fact { subject:a, relation:negative_label, object:b },
+        TripletValue::Fact { subject:a, relation:other_label, object:b },
+        TripletValue::Fact { subject:b, relation:negative_label, object:a },
+    ]);
+    assert_eq!(source_false_mask(&pool, &truth[0]).to_data().try_to_vec_as::<bool>().unwrap(),
+        vec![false, true, false, false, false, true, false, false]);
+    let scores = Tensor::<2>::zeros([2, 4], &device).require_grad();
+    let scorer_loss = pool_score_loss(scores.clone(), pool.valid.clone(), &pool, &truth, 1);
+    assert!((host(scorer_loss.clone())[0] as f64 - std::f64::consts::LN_2).abs() < 1e-6);
+    let gradients = scorer_loss.backward();
+    let adjoints = host(scores.grad(&gradients).unwrap());
+    for owner in 0..2 {
+        assert!(adjoints[owner * 4] < 0.0 && adjoints[owner * 4 + 1] > 0.0);
+        assert_eq!(&adjoints[owner * 4 + 2..owner * 4 + 4], &[0.0, 0.0]);
+    }
+    let negatives = partial_negative_events(&context, &documents, &truth, &[vec![]], &[1], 2, 1);
+    assert_eq!(negatives.group_count, 2, "each unmatched owner retains only the rated false tuple");
+    let domains = crate::schema_domain::relation_domains(&config, &plan, &[(0, 0, "webred")], &device).unwrap();
+    let cache = head.prepare(source.clone(), source, &layout);
+    let state = head.initial_state(&plan, config.no_relation_label());
+    let round = head.round(&plan, &plan.tensors(&device), &cache, &context,
+        &relation_vectors(config.ontology.labels.len(), 4, &device), &domains, &state, None).unwrap();
+    let tuple_loss = partial_negative_tuple_loss(&round, &pool, &negatives);
+    let value = host(tuple_loss)[0];
+    assert!(value.is_finite() && value > 0.0, "retained rated-only predicates must contribute their tuple complement loss");
+}
+
+#[test]
 fn actual_terminal_duplicate_loss_detaches_the_complete_base_cpu(){
     let device=Device::ndarray().autodiff();device.seed(5027);
     let (mut example,config)=rollout_fixture();let model=tiny_model(&config,&device);

@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use crate::config::{NO_RELATION, OntologyConfig};
 
-pub const ONTOLOGY_VERSION: &str = "audited-directed-529-v1";
+pub const ONTOLOGY_VERSION: &str = "audited-directed-637-v2";
 const EMPTY_NAME: &str = "No relation";
 const EMPTY_DESCRIPTION: &str = "No relationship is asserted between the directed subject and object.";
 
@@ -94,17 +94,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn complete_audited_inventory_has_529_positive_identities_and_native_exceptions() {
+    fn complete_audited_inventory_covers_source_rated_candidates_and_native_exceptions() {
         let ontology = from_native_labels(native_relations().iter().map(|relation| relation.label.clone()).collect()).unwrap();
         ontology.validate_definitions().unwrap();
-        assert_eq!(ontology.labels.len(), 530);
-        assert_eq!(native_relations().len(), 941);
+        assert_eq!(ontology.labels.len(), 638);
+        assert_eq!(native_relations().len(), 1078);
         assert_eq!(ontology.relations.iter().filter(|relation| relation.id.starts_with("klue:")).count(), 29);
         assert!(!ontology.labels.iter().any(|id| id == "wikidata:P17" || id == "wikidata:P450"));
-        let unresolved = ontology.relations.iter().filter(|relation| relation.name == "astronaut mission").collect::<Vec<_>>();
-        assert_eq!(unresolved.len(), 2);
-        assert!(unresolved.iter().all(|relation| relation.description.contains("unavailable")));
-        assert_eq!(ontology.labels.iter().filter(|id| id.starts_with("wikidata:")).count(), 494);
+        let missions = ontology.relations.iter().filter(|relation| relation.name == "astronaut mission").collect::<Vec<_>>();
+        assert_eq!(missions.len(), 2);
+        assert_eq!(ontology.labels.iter().filter(|id| id.starts_with("wikidata:")).count(), 602);
+        let webred = native_relations().iter().filter(|relation| relation.source == "webred").collect::<Vec<_>>();
+        assert_eq!(webred.len(), 521);
+        assert_eq!(webred.iter().map(|relation| &relation.canonical).collect::<BTreeSet<_>>().len(), 521);
+        for native in ["webred:P1198", "webred:P1086"] {
+            let relation = webred.iter().find(|relation| relation.label == native).unwrap();
+            assert!(ontology.labels.contains(&relation.canonical));
+        }
+        assert_ne!(native_relations().iter().find(|relation| relation.label == "klue:per:place_of_birth").unwrap().canonical,
+            native_relations().iter().find(|relation| relation.label == "redfm:place of birth").unwrap().canonical);
+        assert_ne!(native_relations().iter().find(|relation| relation.label == "redocred:P1365").unwrap().canonical,
+            native_relations().iter().find(|relation| relation.label == "redocred:P1366").unwrap().canonical);
     }
 
     #[test]
