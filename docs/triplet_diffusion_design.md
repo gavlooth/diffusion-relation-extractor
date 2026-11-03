@@ -191,6 +191,10 @@ Packed-layout metadata is shared among encoder layers: wavelet tap/inverse table
 
 Fusion integer-range creation is a direct native GPU operation with runtime integer start/step values and fixed-size thread blocks. It no longer constructs a range through fill, cumulative sum and affine operations, or materializes range values on the host. Mathematical prefix sums used for compaction remain intact.
 
+Compaction and inverse maps write unique destinations in parallel rather than using the backend's serial rank-one scatter. Masked entries do not read or write a destination. Live byte restoration also writes unique original positions directly; its backward gathers the upstream gradient at those positions, without a scatter reduction or sort. Owner offsets use the already sorted owner inventory.
+
+Indexed reverse messages share a fixed32-by32 transition tile across four event/choice rows per thread block. Contiguous cooperative loads replace strided state-lane reads when rows share the cached owner; rows with another owner read their own transition bank. Both maximum and exponential-sum passes retain ascending input order and compensated arithmetic. Partial tiles keep every thread at shared-memory barriers; no state-square event copy is allocated.
+
 Circuit marginal/statistic/byte state and discrete candidate IDs detach between rounds; field embedding/gate paths remain trainable where consumed. Final scorer operations remain attached only to final loss. Gold never enters inference history or own recurrence. Scheduled relation-gold conditioning stays in the supervised circuit fork; the own circuit supplies proposals, marginals, recurrence, final logP and scorer matching.
 
 ### Shared document root instead of a 1,280-position chain

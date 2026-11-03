@@ -12,6 +12,29 @@ fn gpu()->Device {
 
 #[test]
 #[ignore = "CUDA regression; requires DRE_TEST_GPU=1"]
+fn metadata_unique_scatter_skips_invalid_and_preserves_permutations_gpu() {
+    let device=gpu();
+    for n in [0usize,1,127,128,129,257] {
+        let destinations=(0..n).map(|i|(n-1-i) as i32).collect::<Vec<_>>();
+        let values=(0..n).map(|i|i as i32*3-19).collect::<Vec<_>>();
+        let expected=values.iter().rev().map(|&v|v as i64).collect::<Vec<_>>();
+        assert_eq!(ints(unique_int_scatter(int(destinations,[n],&device),int(values,[n],&device),n,-91)),expected);
+    }
+    let n=513;let length=37;
+    let live=(0..n).map(|i|i%113==1).collect::<Vec<_>>();
+    let destinations=(0..n).map(|i|if live[i] {(i/113) as i32}else if i%2==0 {-17}else{i32::MAX}).collect::<Vec<_>>();
+    let values=(0..n).map(|i|if live[i] {i as i32*3-11}else{i32::MIN}).collect::<Vec<_>>();
+    let mut expected=vec![-7i64;length];
+    for i in 0..n {if live[i] {expected[destinations[i] as usize]=values[i] as i64;}}
+    let indices=int(destinations,[n],&device);let values=int(values,[n],&device);
+    assert_eq!(ints(masked_unique_scatter(indices.clone(),values.clone(),boolean(live,[n],&device),length,-7)),expected);
+    assert_eq!(ints(masked_unique_scatter(indices.clone(),values.clone(),boolean(vec![false;n],[n],&device),length,13)),vec![13;length]);
+    assert!(ints(masked_unique_scatter(indices,values,boolean(vec![false;n],[n],&device),0,0)).is_empty());
+    assert_eq!(ints(unique_int_scatter(int(vec![2,0],[2],&device),int(vec![17,-4],[2],&device),4,9)),vec![-4,9,17,9]);
+}
+
+#[test]
+#[ignore = "CUDA regression; requires DRE_TEST_GPU=1"]
 fn compact_indices_boundaries_and_gather_gradients_gpu() {
     let device=gpu();
     for (groups,width) in [(0,0),(0,7),(4,0),(1,1),(3,161),(4,257)] {

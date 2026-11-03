@@ -4,7 +4,7 @@
 //! UTF-8/document/coherence masks, raw alias conversion and canonical covered
 //! tokens stay on device. No raw-span pair domain is enumerated or repaired.
 use burn::prelude::*;
-use burn::tensor::{DType,IntDType,IndexingUpdateOp,TensorData,activation::log_softmax};
+use burn::tensor::{DType,IntDType,TensorData,activation::log_softmax};
 use crate::joint_circuit::{CircuitSamples,PreparedSharedRoot,TensorEventRole};
 use crate::plan::int;
 use crate::pointer::SourcePointerContext;
@@ -127,7 +127,8 @@ impl GpuByteProjection {
         let sorted_values=crate::circuit_byte_condition::log_probs(self.query.clone(),self.source.clone(),weights,
             context.byte_outside.clone().float(),keys,offsets,groups,sorted_bytes,source_order,query_offsets,source_offsets);
         dre_core::profile::phase_values("byte_condition_inventory",&[live_count as f32,unique_count as f32,classes as f32]);
-        Tensor::full([count],f32::NEG_INFINITY,&device).select_assign(0,original.select(0,permutation),sorted_values,IndexingUpdateOp::Assign)
+        // Original live ordinals are unique; sorting only permutes their order.
+        crate::gpu_metadata::unique_scatter(sorted_values,original.select(0,permutation),count,f32::NEG_INFINITY)
     }
 }
 

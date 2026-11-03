@@ -250,11 +250,11 @@ impl GpuScorerReplay{
         let unique_count=dre_core::profile::host_readback("source_span_unique_count",||count.to_data().try_to_vec_as::<i64>())
             .expect("GPU source-span unique count")[0] as usize;
         assert!(unique_count>0&&unique_count<=total);
-        let first=Tensor::<1,Int>::arange(0..total as i64,&device).cast(IntDType::I32).mask_fill(flags.equal_elem(0),0);
-        let first=Tensor::<1,Int>::zeros([unique_count],&device).cast(IntDType::I32).select_assign(0,groups.clone(),first,IndexingUpdateOp::Add);
+        let first=crate::gpu_metadata::masked_unique_scatter(groups.clone(),
+            Tensor::<1,Int>::arange(0..total as i64,&device).cast(IntDType::I32),
+            flags.greater_elem(0),unique_count,0);
         let unique=sorted.select(0,first);
-        let inverse=Tensor::<1,Int>::zeros([total],&device).cast(IntDType::I32)
-            .select_assign(0,permutation.cast(IntDType::I32),groups,IndexingUpdateOp::Assign);
+        let inverse=crate::gpu_metadata::unique_int_scatter(permutation.cast(IntDType::I32),groups,total,0);
         let ids=Tensor::stack(vec![inverse.clone().slice([0..n]),inverse.slice([n..2*n])],1);
         let encoded=(unique.clone()-1).clamp_min(0);let start_global=encoded.clone()/global as i64;
         let end_global=encoded-start_global.clone()*global as i64;let rows=start_global.clone()/self.source.tokens as i64;

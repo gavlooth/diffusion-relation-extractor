@@ -43,6 +43,10 @@ Packed-layout tables are immutable shared device data: wavelet taps/inverse maps
 
 Integer ranges are created directly on GPU through Fusion/native CubeCL operations, with exact integer arithmetic and runtime start/step arguments. Range creation no longer uses fill/scan/affine operations or host value arrays.
 
+Compact selections, inverse permutations and first representatives use parallel GPU writes to caller-proven unique destinations. Masked entries are skipped before reading their addresses; no invalid-row sink is processed. Restoring live byte values uses the same unique-destination rule, with an exact gather for its gradient. These operations replace rank-one scatter loops that serialized all updates in one GPU worker.
+
+CubeCL kernel and tuning caches are Turso databases. Inspect mutable caches only through the native environment API: an external SQLite connection can truncate the WAL without updating Turso's separate shared-memory state. A read-only cache after a WAL error cannot save new tuning results; preserve the database and all sidecars before repair, and verify persistence across processes without changing model checkpoints.
+
 ## Public behavior
 
 Source bytes and IDs are immutable. Every emitted endpoint/evidence interval slices the original UTF-8 document. EMPTY means NO_RELATION with all endpoints marginalized. Supplied spans are hard observations inside the same normalized circuit. Unknown annotations do not become negative labels. Capacity follows source length, never gold or an entity count.

@@ -6,6 +6,10 @@
 //! When both bank adjoints are requested, normalizer rows subtract the already
 //! reduced transition adjoint in ascending input order. Normalizer-only VJPs
 //! recompute scalar adjoints without allocating an unrequested transition bank.
+//! Forward caches a fixed 32-state by 32-input transition tile in shared
+//! memory. Padded input-major storage avoids shared-bank conflicts. Four flat
+//! (event, choice) slots use the first owner's cache; other owners read their
+//! original bank. Both scalar passes retain ascending input/reduction order.
 use burn::backend::{AutodiffBackend, Backend, TensorMetadata, backend_extension,
     autodiff::{Autodiff, checkpoint::{base::Checkpointer, strategy::CheckpointStrategy},
         grads::Gradients, ops::{Backward, Ops, OpsKind}},
@@ -74,49 +78,111 @@ fn score(message: &View<f32>, emission: &View<f32>, transition: &View<f32>, tran
 fn forward_kernel(message: &View<f32>, emission: &View<f32>, owners: &View<i32>,
     transition: &View<f32>, transition_low: &View<f32>, normalizer: &View<f32>, normalizer_low: &View<f32>,
     output: &mut View<f32>, stats: &mut View<f32>, #[comptime] save_stats: bool) {
-    let index = ABSOLUTE_POS as usize;
-    let states = message.shape(2);
-    let choices = message.shape(1);
-    if index >= message.shape(0) * choices * states { terminate!(); }
-    let state = index % states;
-    let choice = (index / states) % choices;
-    let event = index / (states * choices);
-    let owner = usize::cast_from(owners[event * owners.stride(0)]);
-    let mut high = f32::cast_from(f32::NEG_INFINITY);
-    let mut low = 0.0f32;
-    for input in 0..states {
-        let value = score(message, emission, transition, transition_low, normalizer, normalizer_low, event, choice, owner, input, state);
-        if value.high.is_nan() || value.low.is_nan() || value.high > high || (value.high == high && value.low > low) {
-            high = value.high;
-            low = value.low;
-            if value.low.is_nan() { high = value.low; }
-        }
+    let states=message.shape(2);let choices=message.shape(1);
+    let state_tiles=(states+31)/32;let slots=message.shape(0)*choices;let slot_groups=(slots+3)/4;
+    let cube=CUBE_POS as usize;let unit=UNIT_POS as usize;
+    // This guard is uniform for the whole CTA. No lane leaves after the
+    // shared-memory barriers begin, even on partial state/choice tiles.
+    if cube>=state_tiles*slot_groups {terminate!();}
+    let state_first=(cube%state_tiles)*32;let first_slot=(cube/state_tiles)*4;
+    let slot=first_slot+unit/32;
+    let event=slot/choices;let choice=slot%choices;
+    let local_state=unit%32;let state=state_first+local_state;
+    let active=state<states&&slot<slots;
+    let cached_owner=usize::cast_from(owners[(first_slot/choices)*owners.stride(0)]);
+    let mut owner=cached_owner;
+    if slot<slots {owner=usize::cast_from(owners[event*owners.stride(0)]);}
+    let mut norm_high=0.0f32;let mut norm_low=0.0f32;
+    if active {
+        norm_high=normalizer[owner*normalizer.stride(0)+state*normalizer.stride(1)];
+        norm_low=normalizer_low[owner*normalizer_low.stride(0)+state*normalizer_low.stride(1)];
     }
-    let mut sum = 0.0f32;
-    let mut result_high = f32::cast_from(f32::NEG_INFINITY);
-    let mut result_low = 0.0f32;
-    if high != f32::NEG_INFINITY {
-        for input in 0..states {
-            let value = score(message, emission, transition, transition_low, normalizer, normalizer_low, event, choice, owner, input, state);
-            sum += ((value.high - high) + (value.low - low)).exp();
+    // A warp loads one contiguous input row, then stores its transpose with
+    // stride 33. Compute warps read contiguous states for one input; neither
+    // the load/store transpose nor the compute access conflicts on 32 banks.
+    let mut tile_high=Shared::new_slice(32usize*33usize);
+    let mut tile_low=Shared::new_slice(32usize*33usize);
+    let input_tiles=(states+31)/32;
+    let mut high=f32::cast_from(f32::NEG_INFINITY);let mut low=0.0f32;
+    for tile in 0..input_tiles {
+        let input_first=tile*32;
+        for load in 0usize..8usize {
+            let linear=unit+load*128;let row=linear/32;let column=linear%32;
+            let source_state=state_first+row;let input=input_first+column;
+            let mut h=0.0f32;let mut l=0.0f32;
+            if source_state<states&&input<states {
+                h=transition[cached_owner*transition.stride(0)+source_state*transition.stride(1)+input*transition.stride(2)];
+                l=transition_low[cached_owner*transition_low.stride(0)+source_state*transition_low.stride(1)+input*transition_low.stride(2)];
+            }
+            let at=column*33+row;tile_high[at]=h;tile_low[at]=l;
         }
-        let result = add_pair(LogPair { high, low }, LogPair { high: sum.ln(), low: 0.0f32 });
-        result_high = result.high;
-        result_low = result.low;
+        sync_cube();
+        if active {
+            for column in 0usize..32usize {
+                let input=input_first+column;
+                if input<states {
+                    let pair=add_pair(read_pair(message,event,choice,input),read_pair(emission,event,choice,input));
+                    let at=column*33+local_state;let mut h=0.0f32;let mut l=0.0f32;
+                    if owner==cached_owner {h=tile_high[at];l=tile_low[at];}else {
+                        h=transition[owner*transition.stride(0)+state*transition.stride(1)+input*transition.stride(2)];
+                        l=transition_low[owner*transition_low.stride(0)+state*transition_low.stride(1)+input*transition_low.stride(2)];
+                    }
+                    let weighted=add_pair(pair,LogPair {high:h,low:l});
+                    let value=add_pair(weighted,LogPair {high:-norm_high,low:-norm_low});
+                    if value.high.is_nan()||value.low.is_nan()||value.high>high||(value.high==high&&value.low>low) {
+                        high=value.high;low=value.low;if value.low.is_nan(){high=value.low;}
+                    }
+                }
+            }
+        }
+        sync_cube();
     }
-    let at = event * output.stride(0) + choice * output.stride(1) + state * output.stride(2);
-    let residual = at + output.stride(3);
-    output[at] = result_high;
-    output[residual] = result_low;
-    if comptime!(save_stats) {
-        let at = event * stats.stride(0) + choice * stats.stride(1) + state * stats.stride(2);
-        let residual = at + stats.stride(3);
-        let reciprocal = at + 2 * stats.stride(3);
-        let mut inverse = 0.0f32;
-        if high != f32::NEG_INFINITY { inverse = 1.0f32 / sum; }
-        stats[at] = high;
-        stats[residual] = low;
-        stats[reciprocal] = inverse;
+    let mut sum=0.0f32;
+    for tile in 0..input_tiles {
+        let input_first=tile*32;
+        for load in 0usize..8usize {
+            let linear=unit+load*128;let row=linear/32;let column=linear%32;
+            let source_state=state_first+row;let input=input_first+column;
+            let mut h=0.0f32;let mut l=0.0f32;
+            if source_state<states&&input<states {
+                h=transition[cached_owner*transition.stride(0)+source_state*transition.stride(1)+input*transition.stride(2)];
+                l=transition_low[cached_owner*transition_low.stride(0)+source_state*transition_low.stride(1)+input*transition_low.stride(2)];
+            }
+            let at=column*33+row;tile_high[at]=h;tile_low[at]=l;
+        }
+        sync_cube();
+        if active&&high!=f32::NEG_INFINITY {
+            for column in 0usize..32usize {
+                let input=input_first+column;
+                if input<states {
+                    let pair=add_pair(read_pair(message,event,choice,input),read_pair(emission,event,choice,input));
+                    let at=column*33+local_state;let mut h=0.0f32;let mut l=0.0f32;
+                    if owner==cached_owner {h=tile_high[at];l=tile_low[at];}else {
+                        h=transition[owner*transition.stride(0)+state*transition.stride(1)+input*transition.stride(2)];
+                        l=transition_low[owner*transition_low.stride(0)+state*transition_low.stride(1)+input*transition_low.stride(2)];
+                    }
+                    let weighted=add_pair(pair,LogPair {high:h,low:l});
+                    let value=add_pair(weighted,LogPair {high:-norm_high,low:-norm_low});
+                    sum+=((value.high-high)+(value.low-low)).exp();
+                }
+            }
+        }
+        sync_cube();
+    }
+    if active {
+        let mut result_high=f32::cast_from(f32::NEG_INFINITY);let mut result_low=0.0f32;
+        if high!=f32::NEG_INFINITY {
+            let result=add_pair(LogPair {high,low},LogPair {high:sum.ln(),low:0.0f32});
+            result_high=result.high;result_low=result.low;
+        }
+        let at=event*output.stride(0)+choice*output.stride(1)+state*output.stride(2);
+        let residual=at+output.stride(3);output[at]=result_high;output[residual]=result_low;
+        if comptime!(save_stats) {
+            let at=event*stats.stride(0)+choice*stats.stride(1)+state*stats.stride(2);
+            let residual=at+stats.stride(3);let reciprocal=at+2*stats.stride(3);
+            let mut inverse=0.0f32;if high!=f32::NEG_INFINITY {inverse=1.0f32/sum;}
+            stats[at]=high;stats[residual]=low;stats[reciprocal]=inverse;
+        }
     }
 }
 #[cube]
@@ -258,7 +324,10 @@ impl IndexedMessageOps for CubeBackend {
         let elements = shape.num_elements() / 2;
         if elements > 0 {
             let client = message.client.clone();
-            forward_kernel::launch(&client, dispatch(&client, elements), CubeDim::new_1d(128),
+            let cubes=shape[0].checked_mul(shape[1]).map(|value|value.div_ceil(4)).and_then(|value|value.checked_mul(shape[2].div_ceil(32)))
+                .expect("indexed forward tile count fits usize");
+            let threads=cubes.checked_mul(128).expect("indexed forward dispatch fits usize");
+            forward_kernel::launch(&client, dispatch(&client, threads), CubeDim::new_1d(128),
                 circuit_address_type([&message, &emission, &owner, &transition, &transition_low, &normalizer, &normalizer_low, &output, &stats]),
                 message.into_tensor_arg(), emission.into_tensor_arg(), owner.into_tensor_arg(),
                 transition.into_tensor_arg(), transition_low.into_tensor_arg(), normalizer.into_tensor_arg(), normalizer_low.into_tensor_arg(),
@@ -471,8 +540,8 @@ mod tests {
         [vectors, transition.greater_elem(0), normalizer]
     }
 
-    fn fixture(states: usize, layout: usize, common: f32, tracked: usize, device: &Device) {
-        let (events, choices, owners) = (5, 2, 4);
+    fn fixture(states:usize,choices:usize,layout:usize,common:f32,tracked:usize,device:&Device) {
+        let (events,owners)=(5,4);
         let count = events * choices * states;
         // Owners are unsorted, repeated, and omit owner 1 entirely. Interleaved
         // junk indices ensure the stepped owner view's stride is respected.
@@ -577,11 +646,15 @@ mod tests {
         // Their real sum is zero; CUDA reduction rounding can leave ~1e-6.
         // Keep the existing tolerance there, but exact zero on absent paths.
         for states in [1, 3, 64] { for layout in [0, 1, 2] {
-            fixture(states, layout, 0.0, 255, &device);
+            fixture(states,2,layout,0.0,255,&device);
         }}
-        fixture(3, 1, 1.0e8, 255, &device);
+        fixture(3,2,1,1.0e8,255,&device);
         // Each parent can independently be the only tracked coordinate.
-        for input in 0..8 { fixture(3, 1, 0.0, 1 << input, &device); }
+        for input in 0..8 {fixture(3,2,1,0.0,1<<input,&device);}
+        // Flat four-slot CTAs cross owner/event boundaries at choices=1/3;
+        // K33 also exercises a partially live state/input tile.
+        fixture(64,1,1,0.0,255,&device);
+        fixture(33,3,1,0.0,255,&device);
         for shape in [[0, 2, 3], [5, 0, 3]] {
             let empty = indexed_message_step_split(LogValue::from_tensor(Tensor::zeros(shape, &device)),
                 LogValue::from_tensor(Tensor::zeros(shape, &device)), Tensor::zeros([shape[0]], &device),

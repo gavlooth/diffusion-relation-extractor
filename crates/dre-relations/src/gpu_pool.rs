@@ -2,6 +2,7 @@
 use super::*;
 use burn::tensor::{Int, Bool};
 use crate::gpu_sampling::GpuTupleProposals;
+use crate::gpu_metadata::{masked_unique_scatter,unique_int_scatter};
 
 /// One EMPTY row plus at most sixteen proposals from each of ten rounds.
 /// Append storage preserves logical IDs; expensive consumers use `compact()`.
@@ -49,7 +50,7 @@ impl CompactIndices {
     /// Reuse an existing global inclusive prefix of the flattened live mask.
     /// Callers may retain that same prefix for sorted-group inverse maps.
     pub fn from_prefix(mask:Tensor<2,Bool>,prefix:Tensor<1,Int>)->Self {
-        use burn::tensor::{IntDType,IndexingUpdateOp};
+        use burn::tensor::IntDType;
         let [groups,width]=mask.dims();let device=mask.device();let allocated=groups*width;
         assert_eq!(prefix.dims(),[allocated]);
         let count=if allocated==0 {0}else{
@@ -65,13 +66,10 @@ impl CompactIndices {
         dre_core::profile::phase_values("compact_record_selection",&[allocated as f32,count as f32,groups as f32]);
         let indices=if count==0 {Tensor::<1,Int>::zeros([0],&device).cast(IntDType::I32)}else{
             let live=mask.reshape([allocated]);
-            // Slot zero absorbs invalid rows, each contributing exactly zero.
-            // Live destinations are unique, so integer Add preserves stability.
-            let destinations=prefix.mask_fill(live.clone().bool_not(),0);
-            let values=(Tensor::<1,Int>::arange(0..allocated as i64,&device).cast(IntDType::I32)+1)
-                .mask_fill(live.bool_not(),0);
-            Tensor::<1,Int>::zeros([count+1],&device).cast(IntDType::I32)
-                .select_assign(0,destinations,values,IndexingUpdateOp::Add).slice([1..count+1])-1
+            // Invalid prefix destinations may be -1; masked lanes are skipped
+            // before any address read/write. Live destinations are unique.
+            masked_unique_scatter(prefix-1,
+                Tensor::<1,Int>::arange(0..allocated as i64,&device).cast(IntDType::I32),live,count,0)
         };
         Self{indices,group_offsets:offsets,count}
     }
@@ -100,7 +98,7 @@ impl GpuCompactRecords {
     /// Pool-first ownership is independent of sorting and every consumer gets an
     /// inverse map into the same union. Gold-only rows never mutate the pool.
     pub fn union(&self,extra:&Self)->(Self,Tensor<1,Int>,Tensor<1,Int>) {
-        use burn::tensor::{IntDType,IndexingUpdateOp};
+        use burn::tensor::IntDType;
         let device=self.owner_ids.device();let n=self.count+extra.count;
         let owners=self.group_offsets.dims()[0]-1;
         assert_eq!(extra.group_offsets.dims(),[owners+1]);
@@ -124,21 +122,18 @@ impl GpuCompactRecords {
         for column in columns {
             let (sorted,permutation)=column.sort_with_indices(0);
             let rank=flags(sorted).cumsum(0)-1;
-            let rank=Tensor::<1,Int>::zeros([n],&device).cast(IntDType::I32)
-                .select_assign(0,permutation.cast(IntDType::I32),rank,IndexingUpdateOp::Assign);
+            let rank=unique_int_scatter(permutation.cast(IntDType::I32),rank,n,0);
             let key=group*(n+1) as i64+rank.cast(IntDType::I64);
             let (sorted,permutation)=key.sort_with_indices(0);
             let rank=flags(sorted).cumsum(0)-1;
-            group=Tensor::<1,Int>::zeros([n],&device).cast(IntDType::I32)
-                .select_assign(0,permutation.cast(IntDType::I32),rank,IndexingUpdateOp::Assign).cast(IntDType::I64);
+            group=unique_int_scatter(permutation.cast(IntDType::I32),rank,n,0).cast(IntDType::I64);
         }
         // A tie is always won by the first original row, not a backend sort tie.
         let (_,permutation)=(group.clone()*(n+1) as i64+ordinal.clone().cast(IntDType::I64)).sort_with_indices(0);
         let ordered_group=group.clone().select(0,permutation.clone());
         let first=flags(ordered_group.clone()).greater_elem(0);
-        let representatives=Tensor::<1,Int>::zeros([n],&device).cast(IntDType::I32).select_assign(0,
-            ordered_group.cast(IntDType::I32),(permutation.clone().cast(IntDType::I32)+1)
-                .mask_fill(first.bool_not(),0),IndexingUpdateOp::Add)-1;
+        let representatives=masked_unique_scatter(ordered_group.cast(IntDType::I32),
+            permutation.clone().cast(IntDType::I32),first,n,-1);
         let retain=ordinal.clone().equal(representatives.select(0,group.clone().cast(IntDType::I32)));
         let selected=CompactIndices::from_mask(retain.reshape([1,n]));let count=selected.count;
         let selected=selected.indices;
@@ -146,13 +141,12 @@ impl GpuCompactRecords {
             +selected.clone().cast(IntDType::I64)).sort_with_indices(0);
         let selected=selected.select(0,order);
         let selected_owners=all_owners.select(0,selected.clone());
-        let group_to_row=Tensor::<1,Int>::zeros([n],&device).cast(IntDType::I32).select_assign(0,
-            group.clone().select(0,selected.clone()).cast(IntDType::I32),
-            Tensor::<1,Int>::arange(0..count as i64,&device).cast(IntDType::I32),IndexingUpdateOp::Assign);
+        let group_to_row=unique_int_scatter(group.clone().select(0,selected.clone()).cast(IntDType::I32),
+            Tensor::<1,Int>::arange(0..count as i64,&device).cast(IntDType::I32),count,0);
         let inverse=group_to_row.select(0,group.cast(IntDType::I32));
-        let counts=Tensor::<1,Int>::zeros([owners],&device).cast(IntDType::I32).select_assign(0,
-            selected_owners.clone(),Tensor::<1,Int>::ones([count],&device).cast(IntDType::I32),IndexingUpdateOp::Add);
-        let group_offsets=Tensor::cat(vec![Tensor::<1,Int>::zeros([1],&device).cast(IntDType::I32),counts.cumsum(0)],0);
+        // selected_owners is sorted by the owner-major key above. Reuse the
+        // grouped lower-bound kernel rather than reducing repeated owner IDs.
+        let group_offsets=crate::circuit_byte_aliases::group_offsets(selected_owners.clone().cast(IntDType::I64),owners,1);
         let gather=|a:Tensor<2,Int>,b:Tensor<2,Int>|cat_record_rows(a,b).select(0,selected.clone());
         let union=Self{
             owner_ids:selected_owners,stable_ids:cat_record_rows(self.stable_ids.clone(),extra.stable_ids.clone()).select(0,selected.clone()),
