@@ -455,15 +455,6 @@ impl TripletDenoiser {
             source.rows.clone().select(0,inventory.owner_ids.clone()),inventory.owner_ids.clone(),
             source.documents.clone().select(0,inventory.owner_ids.clone()),relation,
             coordinate(0),coordinate(1),coordinate(2),coordinate(3)],1);
-        let source_phase=dre_core::profile::phase("scorer.source_span_prepare",||device.clone());
-        let replay=round.scorer_replay(self,cache,context);
-        let spans=replay.prepare_spans(&addresses,&possible);
-        drop(source_phase);
-        let tile=super::gpu_scorer_replay::MAX_REPLAY_ROWS;
-        let (scalar_elements,index_elements)=replay.retained_record_elements(count);
-        dre_core::profile::phase_values("scorer_replay_shape",&[
-            source.rows.dims()[0] as f32,count as f32,tile.min(count) as f32,
-            spans.unique_count as f32,(2*count) as f32,scalar_elements as f32,index_elements as f32,replay.parameter_elements() as f32,0.0]);
         let base=source.first.clone().select(0,inventory.owner_ids.clone());
         let length=source.length.clone().select(0,inventory.owner_ids.clone());
         let mut fields=Vec::with_capacity(8);
@@ -473,11 +464,24 @@ impl TripletDenoiser {
         for field in 0..4 {
             fields.push(inventory.feature_bytes.clone().slice([0..count,field..field+1]).reshape([count]).float());
         }
-        // Exactly one autodiff node owns the complete union. Its bounded internal
-        // replay tiles accumulate five adjoints before the one source-SP2 VJP.
+        let geometry=Tensor::stack(fields,1);
+        let source_phase=dre_core::profile::phase("scorer.source_span_prepare",||device.clone());
+        let replay=round.scorer_replay(self,cache,context);
+        let spans=replay.prepare_spans(&addresses,&geometry,&possible);
+        drop(source_phase);
+        let tile=super::gpu_scorer_replay::MAX_REPLAY_ROWS;
+        let (scalar_elements,index_elements)=replay.retained_record_elements(count);
+        dre_core::profile::phase_values("scorer_replay_shape",&[
+            source.rows.dims()[0] as f32,count as f32,tile.min(count) as f32,
+            spans.unique_count as f32,(2*count) as f32,scalar_elements as f32,index_elements as f32,replay.parameter_elements() as f32,0.0]);
+        dre_core::profile::phase_values("scorer_endpoint_cache_shape",&[
+            spans.endpoint_count as f32,spans.role_counts[0] as f32,spans.role_counts[1] as f32,
+            spans.pairs.unique_count as f32]);
+        // Exactly one autodiff node owns the complete union. Bounded replay
+        // tiles scatter into the shared native source/endpoint/pair graph.
         let scores={
             let _phase=dre_core::profile::phase("scorer.mlp_replay_forward",||device.clone());
-            replay.evaluate(&spans,0..count,addresses,Tensor::stack(fields,1),logp,possible.clone())
+            replay.evaluate(&spans,0..count,addresses,geometry,logp,possible.clone())
         };
         if records.is_empty(){
             return GpuFinalScores{pool:retained.map(|records|GpuPoolScores{scores,valid:possible,records}),

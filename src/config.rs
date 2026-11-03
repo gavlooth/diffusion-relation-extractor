@@ -6,8 +6,8 @@ use dre_relations::triplet_head::TripletDenoiserConfig;
 use dre_text::{Ontology,OverlayError};
 pub const SYNTHETIC_LABELS:[&str;5]=["NO_RELATION","FOUNDED","BORN_IN","WORKS_FOR","LOCATED_IN"];
 pub const NO_RELATION:&str="NO_RELATION";
-pub const TRIPLET_MODEL:&str="multilingual_semantic_relation_triplet_diffusion_z16_v4";
-pub const LEARNED_OUTPUT_POLICY:&str="text_conditioned_relation_pair_context_scorer_v7";
+pub const TRIPLET_MODEL:&str="multilingual_semantic_relation_triplet_diffusion_z16_v5";
+pub const LEARNED_OUTPUT_POLICY:&str="text_conditioned_relation_cached_endpoint_scorer_v8";
 pub const MIXER_POLICY:&str="kron_hola_bidirectional_clean_source_v1";
 pub const JOINT_WEIGHTING_POLICY:&str="document_joint_all_rounds_final_relative_scorer_v3";
 pub const CIRCUIT_POLICY:&str="codpula_weighted_shared_document_z16_v1";
@@ -134,7 +134,7 @@ impl RelationExtractorConfig {
     pub(crate) fn from_bundle_value(value:serde_json::Value)->Result<Self,String> {
         if value.get("model").and_then(serde_json::Value::as_str)!=Some(TRIPLET_MODEL)
             ||value.get("learned_output_policy").and_then(serde_json::Value::as_str)!=Some(LEARNED_OUTPUT_POLICY) {
-            return Err("native loading requires the pair-context semantic-relation scorer identity; semantic v3 wide/deep bundles require migrate_pair_context into a new directory".into());
+            return Err("native loading requires the selected cached-endpoint scorer identity; v4 pair-context bundles require migrate_scorer_width into a new directory".into());
         }
         if value.get("local_attention_radius").and_then(serde_json::Value::as_u64)!=Some(dre_attention::LOCAL_ATTENTION_RADIUS as u64) {
             return Err("native loading requires the explicit fixed radius24 identity".into());

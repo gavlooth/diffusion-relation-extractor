@@ -56,10 +56,13 @@ fn final_score_current_logp(device:&Device) {
     let (mut head,_layout,plan,cache,context,_)=fixture(device);
     let mut pool=head.initial_state(&plan,2).pool;
     pool.append(pair_proposals(pool.owners(),device));
-    let weight=Tensor::zeros([19,4],device);
+    let [input,wide]=head.tuple_input.weight.val().dims();
+    let weight=Tensor::zeros([input,wide],device);
     set(&mut head.tuple_input.weight,weight);
-    set(head.tuple_input.bias.as_mut().unwrap(),float(vec![5.0,0.0,0.0,0.0],[4],device));
-    set(&mut head.tuple_hidden.weight,float(vec![1.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],[4,2],device));
+    set(head.tuple_input.bias.as_mut().unwrap(),Tensor::zeros([wide],device)
+        .slice_assign([0..1],Tensor::full([1],5.0,device)));
+    set(&mut head.tuple_hidden.weight,Tensor::zeros([wide,2],device)
+        .slice_assign([0..1,0..1],Tensor::ones([1,1],device)));
     set(head.tuple_hidden.bias.as_mut().unwrap(),Tensor::zeros([2],device));
     set(&mut head.scoring_output.weight,float(vec![1.0,0.0],[2,1],device));
     set(head.scoring_output.bias.as_mut().unwrap(),Tensor::zeros([1],device));
@@ -68,7 +71,7 @@ fn final_score_current_logp(device:&Device) {
     let closed_left=head.score_candidate_pool(&cache,&context,&left,&pool);
     let closed_right=head.score_candidate_pool(&cache,&context,&right,&pool);
     close(&values(&closed_left.scores),&values(&closed_right.scores),1e-6);
-    let open=Tensor::zeros([19,4],device).slice_assign([18..19,0..1],Tensor::full([1,1],0.1,device));
+    let open=Tensor::zeros([input,wide],device).slice_assign([input-1..input,0..1],Tensor::full([1,1],0.1,device));
     set(&mut head.tuple_input.weight,open);
     // Parameter snapshots are fixed within a round; cloning keeps the same
     // circuit while invalidating the scorer snapshot for this intervention.
@@ -344,7 +347,8 @@ fn finite_real_gradients(device:&Device) {
         let gradient=gradient.unwrap_or_else(||panic!("missing {name} gradient"));let values=values(&gradient);
         assert!(values.iter().all(|v|v.is_finite()));assert!(values.iter().any(|v|v.abs()>1e-12));
     }
-    let appended=head.tuple_input.weight.val().grad(&gradients).unwrap().slice([18..19,0..4]);
+    let [input,wide]=head.tuple_input.weight.val().dims();
+    let appended=head.tuple_input.weight.val().grad(&gradients).unwrap().slice([input-1..input,0..wide]);
     assert!(values(&appended).iter().any(|v|v.abs()>1e-12),"new logP input row must receive a real gradient");
     let encoder=features.grad(&gradients).expect("source encoder path remains unfrozen");
     assert!(values(&encoder).iter().all(|v|v.is_finite()));assert!(values(&encoder).iter().any(|v|v.abs()>1e-12));
@@ -489,9 +493,11 @@ fn gpu_public_evidence_consumes_pair_context_without_changing_old_features(){
     let device=dre_core::gpu_device().autodiff();
     let mut head=TripletDenoiserConfig::new().with_hidden(2).with_heads(1).with_head_dim(2)
         .with_graph_hidden(4).with_circuit_states(2).init(&device);
-    set(&mut head.tuple_input.weight,Tensor::zeros([19,4],&device));
-    set(head.tuple_input.bias.as_mut().unwrap(),Tensor::ones([4],&device));
-    set(&mut head.tuple_hidden.weight,float(vec![1.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],[4,2],&device));
+    let [input,wide]=head.tuple_input.weight.val().dims();
+    set(&mut head.tuple_input.weight,Tensor::zeros([input,wide],&device));
+    set(head.tuple_input.bias.as_mut().unwrap(),Tensor::ones([wide],&device));
+    set(&mut head.tuple_hidden.weight,Tensor::zeros([wide,2],&device)
+        .slice_assign([0..1,0..1],Tensor::ones([1,1],&device)));
     set(head.tuple_hidden.bias.as_mut().unwrap(),Tensor::zeros([2],&device));
     set(&mut head.scoring_output.weight,float(vec![1.0,0.0],[2,1],&device));
     set(&mut head.evidence_output.weight,Tensor::eye(2,&device));
@@ -519,7 +525,7 @@ fn gpu_public_evidence_consumes_pair_context_without_changing_old_features(){
     let (zero_c,zero_d)=head.evidence_for_candidates(&changed,&context,&round,&candidates,2);
     close_named("zero projection preserves public start evidence",&values(&zero_a),&values(&zero_c),0.0);
     close_named("zero projection preserves public end evidence",&values(&zero_b),&values(&zero_d),0.0);
-    set(&mut head.pair_context_input.weight,Tensor::zeros([6,4],&device)
+    set(&mut head.pair_context_input.weight,Tensor::zeros([6,wide],&device)
         .slice_assign([2..3,0..1],Tensor::full([1,1],0.5,&device)));
     let pair_cache=head.native_pair_projection(&cache,&context,&records,2);
     assert_eq!(pair_cache.unique_count,2,"two owners share one projected pair plus EMPTY");

@@ -96,15 +96,15 @@ impl TripletDenoiserConfig {
             source_query:embedding.init([h],device), source_query_position:field(),
             span_input:LinearConfig::new(3*h+8,h).init(device),
             tuple_input:{
-                let mut layer=LinearConfig::new(5*h+8,2*h).init(device);
+                let mut layer=LinearConfig::new(5*h+8,4*h).init(device);
                 layer.weight=layer.weight.map(|weight|{
-                    let weight=Tensor::cat(vec![weight,Tensor::zeros([1,2*h],device)],0).detach();
+                    let weight=Tensor::cat(vec![weight,Tensor::zeros([1,4*h],device)],0).detach();
                     if device.is_autodiff(){weight.require_grad()}else{weight}
                 });
                 layer
             },
-            tuple_hidden:LinearConfig::new(2*h,h).init(device),
-            pair_context_input:LinearConfig::new(3*h,2*h).with_bias(false).with_initializer(Initializer::Zeros).init(device),
+            tuple_hidden:LinearConfig::new(4*h,h).init(device),
+            pair_context_input:LinearConfig::new(3*h,4*h).with_bias(false).with_initializer(Initializer::Zeros).init(device),
             scoring_output:LinearConfig::new(h,1).with_initializer(Initializer::Zeros).init(device),
             evidence_output:LinearConfig::new(h,h).with_initializer(Initializer::Zeros).init(device),
             field_gates:Initializer::Zeros.init([CONTINUOUS_FIELDS],device),

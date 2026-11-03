@@ -1,6 +1,6 @@
 # Whole-triplet diffusion relation extraction
 
-The production extractor keeps the source encoder and predicts complete grounded triplets conditioned on supplied relation names and definitions. There is one head and one weighted Codpula circuit, not a selectable historical model. The final scorer adds explicit local supporting text to the existing `2569→1024→512→1` scorer at production hidden size512: its first preactivation sums the unchanged 2569-feature projection and a cached `3H→1024` pair-context projection. The old input matrix itself is not widened. The architecture and acceptance gates are in [the approved design](docs/triplet_diffusion_design.md); [PLAN.md](PLAN.md) records the pair-context cutover, historical measurements and current runtime admission boundary.
+The production extractor keeps the source encoder and predicts complete grounded triplets conditioned on supplied relation names and definitions. There is one head and one weighted Codpula circuit, not a selectable historical model. The running scorer is **2569→2048→512→1** at H512 (first width 4H), with cached bias-free **1536→2048** local pair context before the first SiLU. Public evidence remains H512. **Keep 2048 running and measure F1 first: the user expects current expressivity is likely sufficient, not a measured quality conclusion. The future larger candidate is 4096→1024→512→1, replacing the historical 3500→1024→512→1 proposal; no automatic expansion.** [Design](docs/triplet_diffusion_design.md) and [PLAN](PLAN.md) record architecture, GPU costs and completed migration/CLI/saved-update admission.
 
 ## Source and model contract
 
@@ -18,11 +18,11 @@ The previous weighted relation marginals and positive-branch token/byte joint ma
 
 Mask-strength and feedback-context metadata receive **circuit certainty**, defined as the mean of the existing nine field-marginal maxima, not MLP confidence. This summary is neither a joint-event probability nor calibrated correctness. Strength networks remain contextual through hidden state and circuit-derived field embeddings; no previous MLP score or tuple mixture enters those inputs.
 
-The shared tuple representation is `SiLU(tuple_hidden(SiLU(tuple_input(features) + pair_context_input(local_means))))`, followed by `scoring_output` `H→1`. The existing `(5H+9)→2H→H→1` path remains **2569→1024 SiLU→512 SiLU→1** at production `H=512`; a separate bias-free `pair_context_input.weight[3H,2H]` supplies the additional first-layer contribution. Neither `tuple_input.weight[5H+9,2H]` nor the existing hidden/output matrices are replaced or widened by this cutover. The H-dimensional feature also feeds the unchanged public `evidence_output` `H→H`. The final numeric old-input feature remains the **current own-circuit complete raw-event log probability**, summed over equivalent token/byte encodings, local states and document-root explanations, not the sampled path probability. Scheduled training-gold relation exposure remains isolated in the supervised circuit fork; it never supplies this feature, proposals or recurrence. There is no epsilon-floor formula, SLERP, hard-visible state, remasking or legacy exact-decoder option.
+The shared tuple representation is `SiLU(tuple_hidden(SiLU(tuple_input(features) + pair_context_input(local_means))))`, followed by `scoring_output` `H→1`. The selected `(5H+9)→4H→H→1` path is **2569→2048 SiLU→512 SiLU→1** at production `H=512`, with bias-free `pair_context_input.weight[3H,4H]`. Its final H-dimensional feature also feeds the unchanged public `evidence_output` `H→H`; neither public evidence nor the second hidden width is widened. The final numeric input remains the **current own-circuit complete raw-event log probability**, summed over equivalent token/byte encodings, local states and document-root explanations, not the sampled path probability. Scheduled training-gold relation exposure stays in the supervised circuit fork and never supplies this feature, proposals or recurrence.
 
 The logP scalar is a **read-only numerical feature**: stop-gradient is applied to the probability-evaluation branch **before** the GPU raw-event evaluator, preserving its numerical value without recording a duplicate raw-message autodiff tape. The MLP can learn how to use that scalar, but scorer gradients do not train the circuit through the logP-feature branch. All-round full-domain likelihood still trains the circuit and encoder, and the final MLP's ordinary source/tuple-feature paths remain trainable.
 
-The final GPU pool scorer groups canonical `(source row, token start, token end)` spans across all owners/roles, including a zero sentinel. Native autodiff runs the span encoder and source projection once per unique span, while each record adds its eight raw-geometry features before SiLU. GPU grouping of compact span IDs also pools and projects local context **once per unique token-span pair per scoring union**, reusing it across owners, relation variants and swapped subject/object roles; existing role-specific features preserve direction. Unique-count scalars may size CUDA allocations; candidate coordinates/spans/scores stay on GPU until final materialization. Tuple-only replay/VJP recomputes both hidden affine layers and SiLUs on GPU, differentiates through `scoring_output`, `tuple_hidden`, `tuple_input` and the new pair projection, scatters shared span/pair adjoints on GPU and invokes native cache backward once. Outer scoring and inner backward retain `MAX_REPLAY_ROWS=8192`. Gold scoring and public evidence use the same local-context math and H-dimensional feature. Attached caches are recreated per streaming round, with source adjoints accumulated for the existing encoder backward; graphs are not reused across separate backwards. No nested autodiff, per-record span-network VJP, CPU numerical fallback or proposal reduction is introduced.
+The final GPU pool scorer groups canonical `(source row, token start, token end)` spans across the complete scoring union, including a zero sentinel. It then groups endpoints by compact source-span ID **and the exact float bits of all representation-changing raw geometry**. Token-identical raw-byte aliases remain distinct when their geometry differs; token identity alone is not an endpoint-feature key. Native autodiff computes each shared endpoint feature `SiLU(source_base + geometry_projection)` once, then applies the distinct subject/object projection only to that role's unique endpoint subset. Local context is pooled/projected once per unique token-span pair, reused across owners, relations and swapped roles without erasing direction. The union-wide GPU VJP gathers these caches, replays only remaining tuple work in `MAX_REPLAY_ROWS=8192` tiles, scatters/sums all role/pair/source adjoints and runs one attached native cache backward. The superseded per-record endpoint activation/projection/VJP is removed. Only allocation-sizing unique counts return to the host; candidates, scores and grouping remain on GPU. Gold scoring and native public evidence use the same endpoint/local-feature math and H-dimensional output. Attached graphs are recreated per streaming round, never reused across separate backwards.
 
 Local input concatenates three H-dimensional means of the already-computed source `h_final`: up to **24 tokens before the earlier mention**, the **full exclusive gap** between non-overlapping mentions, and up to **24 tokens after the later mention**. The flanks reuse `dre_attention::LOCAL_ATTENTION_RADIUS=24`, not a new option. Document-reset GPU prefix sums provide range means; inclusive mention endpoints are converted to ranges clamped to the same packed document. Overlapping or adjacent mentions have a zero gap; empty intervals are zero, and EMPTY/invalid pairs have an all-zero local input. No gap truncation, extra encoder pass or replacement of whole-document context occurs.
 
@@ -80,9 +80,9 @@ Round-local backward accumulates gradients for one optimizer update per logical 
 ```sh
 cargo run --release --bin prod_train -- --prepare-data OPTIONS.json
 cargo run --release --bin prod_train -- --config OPTIONS.json
-cargo run --release --bin extract -- --bundle runs/pair-context/latest --schema redfm --input document.txt --report report.json
-cargo run --release --bin extract -- --bundle runs/pair-context/latest --schema redfm --entities mentions.json --input document.txt
-cargo run --release --bin extract -- --bundle runs/pair-context/latest --ontology ontology.json --input document.txt
+cargo run --release --bin extract -- --bundle runs/cached-endpoint/latest --schema redfm --input document.txt --report report.json
+cargo run --release --bin extract -- --bundle runs/cached-endpoint/latest --schema redfm --entities mentions.json --input document.txt
+cargo run --release --bin extract -- --bundle runs/cached-endpoint/latest --ontology ontology.json --input document.txt
 ```
 
 The extraction input is raw UTF-8 from a file or stdin. `--schema` selects a declared native schema; it may be omitted only when the bundle records a default. `--ontology` supplies a per-call inventory using the same loaded weights and is mutually exclusive with `--schema`. Unseen IDs with explicit definitions need no weight reload. Supplied extraction emits the supplied positive IDs, not guessed native aliases.
@@ -119,30 +119,30 @@ The extraction input is raw UTF-8 from a file or stdin. `--schema` selects a dec
 
 Without `--entities`, extraction defaults to `proposed_entities`; with it, extraction defaults to `provided_entities`. `--mode provided_entities|proposed_entities` makes the choice explicit. Every public surface is a slice of the original source; nothing is generated from the vocabulary.
 
-### Checkpoint boundary and pair-context migration
+### Checkpoint boundary and selected-width migration
 
-Native bundles require model `multilingual_semantic_relation_triplet_diffusion_z16_v4`, output policy `text_conditioned_relation_pair_context_scorer_v7`, objective `document_joint_all_rounds_final_relative_scorer_v3`, circuit-only feedback and explicit fixed radius24 metadata. Loading is strict: wide/deep semantic v3 weights require explicit conversion, and missing tensors are not randomly filled. The candidate-selection policy remains `gpu_retained_tuple_pool_semantic_relation_final_mlp_v4`; adding local input does not change the selection algorithm.
+The selected native identity is model `multilingual_semantic_relation_triplet_diffusion_z16_v5`, learned-output policy `text_conditioned_relation_cached_endpoint_scorer_v8`, objective `document_joint_all_rounds_final_relative_scorer_v3`, with circuit-only feedback and fixed radius24. The candidate-selection policy remains `gpu_retained_tuple_pool_semantic_relation_final_mlp_v4`. Strict loading does not silently fill missing tensors or accept old widths.
 
-The only current checkpoint converter is `migrate_pair_context`, implemented by `src/train/pair_context_conversion.rs`. It accepts a preserved native wide/deep semantic bundle (`multilingual_semantic_relation_triplet_diffusion_z16_v3`, output policy `text_conditioned_relation_wide_deep_scorer_v6`) and writes a new pair-context bundle:
+The sole converter is `migrate_scorer_width`, implemented by `src/train/scorer_width_conversion.rs`. Its source is the preserved native pair-context v4 bundle (`text_conditioned_relation_pair_context_scorer_v7`) with learned first width 2H, including its **trained, nonzero pair-context projection**. It writes a new 4H-width bundle; the old pair-context converter and conversion chain are not current commands.
 
 ```sh
-BURN_DEVICE=cuda cargo run --release --bin migrate_pair_context -- \
-  --source PRESERVED_WIDE_DEEP_V3_BUNDLE --output NEW_RUN_ROOT/latest
+BURN_DEVICE=cuda cargo run --release --bin migrate_scorer_width -- \
+  --source PRESERVED_PAIR_CONTEXT_V4_BUNDLE --output NEW_RUN_ROOT/latest
 
-cargo run --release --bin migrate_pair_context -- \
+cargo run --release --bin migrate_scorer_width -- \
   --write-resume-options NEW_RUN_ROOT/latest --output-root NEW_RUN_ROOT --options NEW_OPTIONS.json
 
-# Only after the coordinator completes runtime admission:
+# Only after the coordinator completes selected-width runtime admission:
 BURN_DEVICE=cuda cargo run --release --bin prod_train -- --config NEW_OPTIONS.json
 ```
 
-Create the destination parent first; the destination bundle must not exist and must be outside the preserved source bundle. Bundles must be flat and self-contained, with regular checksummed members only; symlinks, FIFOs and unchecksummed extras are rejected. Keep originals and historical best weights immutable. The superseded scorer-capacity converter is removed, as are earlier converters; historical implementations remain in commits, not as fallback commands or a supported conversion chain.
+Create the destination parent first. The destination must not exist and must be outside the immutable source bundle. Both are flat, self-contained, checksummed regular-file bundles; symlinks, FIFOs and unchecksummed extras reject. No converter activates a service or overwrites a live latest directory.
 
-The CUDA transform adds only `denoiser.pair_context_input.weight[3H,2H]`, initialized to zero, with a fresh ParamID and no Adam state. There is no new bias. Every existing model tensor payload and ParamID is retained, including `tuple_input`, `tuple_hidden`, `scoring_output` and `evidence_output`; the entire existing Adam file is copied byte-for-byte, preserving every moment and clock. With zero added projection, the existing score and public-evidence functions are preserved. The new projection can learn immediately; its local-source gradient branch is zero initially and becomes active with nonzero weights.
+For source first width `w=2H`, CUDA duplicates `tuple_input.weight` columns and its bias, and duplicates the **learned** `pair_context_input.weight` columns. It replaces `tuple_hidden.weight[w,H]` by the vertical concatenation `[0.5V+E; 0.5V-E]`. E is deterministic and nonzero, with varied direction and RMS equal to 1% of the old weight RMS (floored at `1e-8`). Duplicate activations retain the old outgoing sum within floating-point tolerance, while differing outgoing rows break duplicate-channel training symmetry without consuming resume RNG. The final H512 features, scalar scores, public evidence and source/input gradients must preserve the learned function within tested tolerance.
 
-Tokenizer, the **529-positive canonical ontology**, loader labels/data cursors, RNG, schedule, learning rate and encoder freeze state are unchanged. Resume JSON is copied byte-for-byte, including recorded options and best/latest F1; `pair_context_conversion.json` records source checksums and the sole new parameter. There is **no selection-policy or F1 reset**; native resume still applies its existing policy-identity checks. The real-bundle verifier confirmed the expected **1,572,864 added parameters** at H512: **91,347,187→92,920,051**.
+**Only four changed-shape parameters get fresh ParamIDs and no inherited Adam state:** `tuple_input.weight`, `tuple_input.bias`, `tuple_hidden.weight`, and `pair_context_input.weight`. Every other payload/ParamID is exact, including `tuple_hidden.bias`, both output heads, encoder, circuit, relation projections and auxiliary modules. Remove only the four old optimizer states; retained moments, scalars and clocks remain byte-value identical. The optimizer archive as a whole is consequently **not** byte-identical.
 
-`--write-resume-options` verifies the bundle and writes a **new** options file from its recorded options using native serialization, changing only `output`. It does not activate a checkpoint or start a service. Do not roundtrip resume JSON or full-width counters through JavaScript Numbers. Focused conversion/function-preservation checks do not establish successful real-bundle CLI extraction, resumed training, improved quality or a speed gain.
+The entire saved resume JSON remains byte-for-byte identical, including options, loader labels/cursors, RNG, schedule, learning rate, freeze and best/latest F1. Tokenizer, the **529-positive canonical ontology**, candidate policy and historical best weights are unchanged. `scorer_width_conversion.json` records source hashes, replaced shapes/IDs and preservation metadata. Native `--write-resume-options` uses exclusive creation and serialization, changing only `output`; do not roundtrip full-width counters through JavaScript Numbers. Actual migrated parameters are **92,920,051→97,648,883** (+4,728,832). CUDA conversion, independent state verification, output-only options export, H4/H512 preservation/symmetry and selected native/replay gates, real CLI extraction and **saved updates 923/924** all passed. Independent saved 924 inspection confirmed all four resized parameters changed from their initialized selected payloads while retaining IDs and acquiring both Adam moments.
 
 ### Training and native resume
 
@@ -152,23 +152,31 @@ Native resume permits managed output relocation and validation-cadence/profiling
 
 ## Verification and GPU discipline
 
-The pair-context cutover has passed **eight focused actual-CUDA checks and one metadata check**:
+Exact endpoint reuse has passed **five focused actual-CUDA gates**:
 
 | Check | Recorded wall time |
 |---|---:|
-| Packed-source boundaries, direct-versus-cached values and source gradients | 2.149s |
-| Unique-pair reuse across 32,769 repeated relation/owner records and swapped roles | 1.776s |
-| Zero-init preservation, projection learning and local-text intervention with old features fixed | 4.218s |
-| Native public-evidence local-context path and gradients | 15.311s |
-| GPU replay versus native forward/VJP with nonzero pair projection | 11.876s |
-| Additive CUDA converter, old model/Adam state and function preservation | 10.821s |
-| Streamed source/definition adjoints | 69.107s |
-| Real ten-round rollout, backward and extraction fixture | 109.430s |
-| Closed-bundle metadata rejection | 0.063s |
+| Independent native oracle, raw-byte aliases and backward | 12.458s |
+| Full geometry-bit identity and role gradients | 2.500s |
+| EMPTY, invalid records and packed-document bounds | 2.629s |
+| Rectangular first width 3H (not an assumed 2H) | 8.872s |
+| Real streamed pair/definition/source adjoints | 70.358s |
 
-The corrected integrated CUDA build completed in **370.72s** after two compile-integration fixes. The old wide/deep run was gracefully saved at **897** and preserved under `pair-context-20261103/preserved-wide-scorer`. Real preserved-copy migration completed in **11.266s**. Its verifier confirmed **667 unchanged model tensors and 1,334 Adam moment tensors**, byte-identical entire optimizer and resume files, and only the new zero pair projection. Actual parameters increased **91,347,187→92,920,051**, exactly **1,572,864**.
+The corrected CUDA build took **390.713s** after an explicit rank fix. The real retained-pool capacity comparison completed (temporary probe execution **640.646s**); **2048→512→1** is deployed. The measured 3500 variant below is retained **only as a historical comparison**, not the future capacity candidate:
 
-Real migrated-bundle CLI extraction passed with a custom four-class ontology and 21-token source in **49.359s**, completing all ten rounds and source/label invariant checks. Joint training reached **saved 899 at 18:08:36 UTC on 2026-11-03**. Updates 898/899 took **217.422/224.393s** for **3/5** physical microbatches, with finite losses/gradients and encoder unfrozen. The new `[1536,1024]` pair-context matrix changed from zero and acquired both Adam moments. Training remains running. These checks prove execution and learning, not improved quality or a controlled speed comparison. The larger 3500-wide head and loss changes remain deferred.
+| Real source / retained records | 1024→512→1 | **2048→512→1 selected** | Historical 3500→1024→512→1 |
+|---|---:|---:|---:|
+| Small: 261 tokens / 17,417 | 0.401037s / 1,104 MiB | **0.499026s / 1,104 MiB** | 0.919481s / 1,652 MiB |
+| Medium: 550 tokens / 36,881 | 0.892300s / 1,652 MiB | **1.471638s / 2,200 MiB** | 1.991947s / 2,748 MiB |
+| Long: 2,188 tokens / 93,361 | 2.660473s / 7,132 MiB | **3.513375s / 8,497 MiB** | 5.980660s / 11,428 MiB |
+
+Cells show synchronized warmed median total seconds / maximum reset allocator-backing MiB, with two warmups/three measured repetitions per shape on checkpoint 922 records. Total includes cache/forward/all source-and-weight backward, excluding encoding/ten-round capture. Backing includes baseline/reserve, not live/incremental bytes or whole-training physical peak. [PLAN](PLAN.md#completed-real-pool-capacity-comparison) gives component timings/counts; evidence is `.agents/endpoint-scorer-20261103/capacity-summary.json`. The blanket 1.3× claim was invalid. Historical 3500-minus-2048 cost was **0.420454s / 0.520309s / 2.467285s** per small/medium/long pool; accumulation establishes no whole-update slowdown or superior overall return from 2048. **Future 4096→1024→512→1 cost is unmeasured**. A reasoned expectation is above the measured 3500 variant because its first layer is wider, not an observed GPU result. A possible preserving migration duplicates 2048 first-layer channels to 4096, then uses paired `[V,-V]` and `[I;-I]` layers via `SiLU(z)-SiLU(-z)=z`, retaining the final 512 feature/public-evidence interface. This is a design argument, not an implemented or authorized expansion. Keep 2048 running; F1 first.
+
+Checkpoint **922** is immutable under `endpoint-scorer-20261103/preserved-pair-scorer`; its old trainer was gracefully paused. The selected 2048 trainer resumed from 922 at **19:49:16 UTC on 2026-11-03**. Migration preserved **664 unchanged model tensors and 1,328 Adam moment tensors**, exact retained IDs/payloads/scalars/clocks, four fresh resized IDs and byte-identical resume. CUDA conversion 12.783s, native options export 2.993s, four-class/21-token CLI 52.779s, H4/H512 gate 20.965s and selected native/replay 15.664s passed. **Saved 923/924** then completed in **317.090094/286.473029s**, with 8,156/8,113 tokens and 2/5 physical microbatches, finite losses/gradients, encoder unfrozen and advancing model/Adam. Independent saved 924 proof confirmed all four resized parameters learned with stable IDs/both Adam moments. [Full evidence](PLAN.md#selected-width-deployment-evidence) records losses, learning rates and measurement limits. Training remains running; next validation is 936. **Keep 2048 running and measure F1 before any 4096 decision.** Variable batches/restart costs establish no controlled runtime delta, quality gain, whole-training memory fit or reason for automatic expansion/rollback.
+
+#### Historical pair-context cutover
+
+The earlier additive pair-context cutover passed eight actual-CUDA checks and one metadata check; its build took **370.72s**. Migration from 897 took **11.266s**, preserving 667 existing model tensors, 1,334 Adam moment tensors and the entire optimizer/resume bytes, adding only the zero `[1536,1024]` projection. Parameters grew 91,347,187→92,920,051. Its real four-class/21-token CLI smoke took 49.359s; saved updates 898/899 took 217.422/224.393s for 3/5 physical microbatches, with finite losses/gradients, encoder unfrozen and learned pair weights acquiring both moments. These are historical additive-conversion/learning results, not proof of selected-width migration or controlled throughput.
 
 #### Historical wide/deep capacity-cutover measurements
 

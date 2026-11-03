@@ -295,7 +295,7 @@ pub fn load_bundle(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
     let manifest = verified_bundle_manifest(dir)?;
     let policy=manifest.ablation_switches.get("learned_output_policy").map(String::as_str);
     if policy!=Some(crate::config::LEARNED_OUTPUT_POLICY) {
-        return Err(BundleError::Format("native checkpoint policy differs; semantic v3 wide/deep bundles require migrate_pair_context into a new directory".into()));
+        return Err(BundleError::Format("native checkpoint policy differs; v4 pair-context bundles require migrate_scorer_width into a new directory".into()));
     }
     let config_path = dir.join(CONFIG_FILE);
     let config_text=std::fs::read_to_string(&config_path).map_err(io(&config_path))?;
@@ -340,23 +340,24 @@ mod triplet_identity_tests {
     }
 
     #[test]
-    fn native_weights_reject_missing_pair_context_without_silent_initialization_cpu() {
+    fn native_weights_reject_previous_scorer_width_without_silent_initialization_cpu() {
         use burn::nn::{Linear, LinearConfig};
         #[derive(Module, Debug)]
-        struct Previous { tuple_input: Linear, tuple_hidden: Linear, scoring_output: Linear }
+        struct Previous { tuple_input: Linear, tuple_hidden: Linear, pair_context_input: Linear, scoring_output: Linear }
         #[derive(Module, Debug)]
         struct Current { tuple_input: Linear, tuple_hidden: Linear, pair_context_input: Linear, scoring_output: Linear }
         let device = Device::ndarray();
         let previous = Previous { tuple_input: LinearConfig::new(3,4).init(&device),
             tuple_hidden: LinearConfig::new(4,2).init(&device),
+            pair_context_input: LinearConfig::new(6,4).with_bias(false).init(&device),
             scoring_output: LinearConfig::new(2,1).init(&device) };
         let root = std::env::temp_dir().join(format!("dre-strict-load-{}",burn::module::ParamId::new().val()));
         std::fs::create_dir(&root).unwrap();
         let weights = root.join(WEIGHTS_FILE);
         previous.save_into(&mut BurnpackStore::from_file(&weights)).unwrap();
-        let mut current = Current { tuple_input: LinearConfig::new(3,4).init(&device),
-            tuple_hidden: LinearConfig::new(4,2).init(&device),
-            pair_context_input: LinearConfig::new(6,4).with_bias(false).init(&device),
+        let mut current = Current { tuple_input: LinearConfig::new(3,8).init(&device),
+            tuple_hidden: LinearConfig::new(8,2).init(&device),
+            pair_context_input: LinearConfig::new(6,8).with_bias(false).init(&device),
             scoring_output: LinearConfig::new(2,1).init(&device) };
         assert!(load_native_weights(&mut current,&weights).is_err());
         std::fs::remove_dir_all(root).unwrap();
