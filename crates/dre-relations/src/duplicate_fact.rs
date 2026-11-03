@@ -1,7 +1,7 @@
 //! Learned source-grounded assertion representations and source-known equivalence targets.
 use burn::nn::{Linear,LinearConfig};
 use burn::prelude::*;
-use burn::tensor::{IndexingUpdateOp,activation::{gelu,sigmoid}};
+use burn::tensor::{IndexingUpdateOp,activation::gelu};
 use std::collections::BTreeMap;
 use crate::learned_output::{KnownBinaryTargets,LEARNED_OUTPUT_CHUNK,symmetric_features};
 
@@ -37,7 +37,20 @@ impl DuplicateFactDetector {
             .select_assign(0,left.clone(),Tensor::<1,Int>::ones([pairs],&device),IndexingUpdateOp::Add)
             .select_assign(0,right.clone(),Tensor::<1,Int>::ones([pairs],&device),IndexingUpdateOp::Add)
             .equal_elem(0).reshape([rows,1]).expand([rows,width]);
-        let encoded=gelu(self.unary.forward(base.mask_fill(used,0.0)));
+        let encoded=self.prepare(base.mask_fill(used,0.0));
+        self.forward_prepared(encoded,left,right,geometry)
+    }
+    /// Cache one tuple bottleneck per touched candidate during terminal search.
+    /// Training removes unknown rows before calling this same projection.
+    pub fn prepare(&self,base:Tensor<2>)->Tensor<2> {
+        assert_eq!(base.dims()[1],3*self.hidden+self.relations);
+        gelu(self.unary.forward(base))
+    }
+    /// Pair tiles over previously encoded tuples; never repeats the unary MLP.
+    pub fn forward_prepared(&self,encoded:Tensor<2>,left:Tensor<1,Int>,right:Tensor<1,Int>,geometry:Tensor<2>)->Tensor<1> {
+        let pairs=left.dims()[0];assert_eq!(right.dims(),[pairs]);assert_eq!(geometry.dims(),[pairs,DUPLICATE_GEOMETRY_FEATURES]);
+        assert_eq!(encoded.dims()[1],DUPLICATE_TUPLE_WIDTH);
+        if pairs==0{return Tensor::zeros([0],&encoded.device());}
         let mut outputs=Vec::with_capacity(pairs.div_ceil(LEARNED_OUTPUT_CHUNK));
         for first in (0..pairs).step_by(LEARNED_OUTPUT_CHUNK) {
             let end=(first+LEARNED_OUTPUT_CHUNK).min(pairs);
@@ -47,9 +60,6 @@ impl DuplicateFactDetector {
             outputs.push(self.output.forward(gelu(self.pair.forward(input))).reshape([end-first]));
         }
         if outputs.len()==1 {outputs.pop().unwrap()}else{Tensor::cat(outputs,0)}
-    }
-    pub fn probabilities(&self,base:Tensor<2>,left:Tensor<1,Int>,right:Tensor<1,Int>,geometry:Tensor<2>)->Tensor<1> {
-        sigmoid(self.forward(base,left,right,geometry))
     }
     /// Unknown pair rows are removed before their endpoint features enter the neural network.
     pub fn loss(&self,base:Tensor<2>,left:Tensor<1,Int>,right:Tensor<1,Int>,geometry:Tensor<2>,targets:&KnownBinaryTargets)->Tensor<1> {
@@ -212,5 +222,25 @@ mod tests {
             crate::plan::int(vec![0],[1],&device),crate::plan::int(vec![1],[1],&device),
             tensor(vec![0.4,0.6,0.1,0.2,1.0],[1,5],&device));
         assert_eq!(logits.to_data().try_to_vec_as::<f32>().unwrap(),vec![0.0]);
+    }
+    #[test]
+    #[ignore="Controlled GPU duplicate-cache comparison; requires DRE_TEST_GPU=1"]
+    fn terminal_duplicate_cached_unaries_match_direct_pair_scores_gpu() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+        let device=dre_core::gpu_device();device.seed(412);
+        let mut model=DuplicateFactDetector::new(4,3,&device);
+        model.output.weight=burn::module::Param::from_tensor(Tensor::full([DUPLICATE_PAIR_WIDTH,1],0.03,&device));
+        let base=tensor((0..7*15).map(|i|(i as f32-30.0)/101.0).collect(),[7,15],&device);
+        let left=crate::plan::int(vec![0,1,2,3,4,5],[6],&device);
+        let right=crate::plan::int(vec![6,5,4,3,2,1],[6],&device);
+        let geometry=tensor((0..30).map(|i|(i%7) as f32/7.0).collect(),[6,5],&device);
+        let direct=model.forward(base.clone(),left.clone(),right.clone(),geometry.clone()).to_data().try_to_vec_as::<f32>().unwrap();
+        let encoded=model.prepare(base);
+        let cached=model.forward_prepared(encoded.clone(),left.clone(),right.clone(),geometry.clone()).to_data().try_to_vec_as::<f32>().unwrap();
+        let reversed=model.forward_prepared(encoded,right,left,geometry).to_data().try_to_vec_as::<f32>().unwrap();
+        for ((direct,cached),reversed) in direct.iter().zip(&cached).zip(&reversed){
+            assert!((direct-cached).abs()<=2e-5*(1.0+direct.abs()),"{direct} versus {cached}");
+            assert_eq!(cached,reversed,"cached pair scores remain exactly swap symmetric");
+        }
     }
 }

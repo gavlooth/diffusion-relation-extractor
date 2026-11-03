@@ -522,3 +522,91 @@ fn exact_conflict_assignment_ties_prefer_empty_then_raw_tuple_per_owner_cpu(){
     assert_eq!(chosen.chosen,vec![Some(1),None],"equal positive choices use raw tuple identity, not storage order");
 }
 
+#[test]
+#[ignore="GPU lazy-cache requested-pair check; requires DRE_TEST_GPU=1"]
+fn terminal_lazy_link_cache_scores_only_new_selected_edges_gpu(){
+    use burn::module::Param;
+    use dre_relations::same_entity::SameEntityLinkerConfig;
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device();
+    let mut linker=SameEntityLinkerConfig::new().with_source_hidden(4).init(&device);
+    linker.output.weight=Param::from_tensor(Tensor::zeros(linker.output.weight.val().dims(),&device));
+    linker.output.bias=Some(Param::from_tensor(Tensor::full([1],-2.0,&device)));
+    let spans=(0..4096).map(|i|(2*i,2*i+1)).collect::<Vec<_>>();
+    let indices=spans.iter().copied().enumerate().map(|(i,span)|(span,i)).collect::<BTreeMap<_,_>>();
+    let mentions=spans.iter().enumerate().map(|(i,&(start,end))|LinkMention{row:0,document:0,
+        token_start:i,token_end:i+1,byte_start:start,byte_end:end,text:format!("m{}",i%17)}).collect::<Vec<_>>();
+    let prepared=linker.prepare_mentions(Tensor::full([1,4096,4],0.2,&device),&mentions,None);
+    let mut cache=EntityLinkCache::default();
+    Extractor::prepare_link_cache(&linker,&spans[..8],&indices,Some(&prepared),&mut cache).unwrap();
+    assert_eq!(cache.probabilities.len(),28,"only the active 8-mention clique, not 4096 choose 2");
+    Extractor::prepare_link_cache(&linker,&spans[1..9],&indices,Some(&prepared),&mut cache).unwrap();
+    assert_eq!(cache.probabilities.len(),35,"one replacement discovers only 7 missing edges");
+    Extractor::prepare_link_cache(&linker,&spans[1..9],&indices,Some(&prepared),&mut cache).unwrap();
+    assert_eq!(cache.probabilities.len(),35,"a repeated trial performs no pair inference");
+    Extractor::prepare_link_cache(&linker,&[spans[1],spans[8]],&indices,Some(&prepared),&mut cache).unwrap();
+    Extractor::prepare_link_cache(&linker,&[spans[0],spans[1],spans[8]],&indices,Some(&prepared),&mut cache).unwrap();
+    assert_eq!(cache.probabilities.len(),36,"reactivating a mention queries its one previously unseen edge");
+    assert!(cache.positive.is_empty());
+    // A discarded endpoint is not a transitive bridge, even though both learned
+    // positive edge values remain cached from earlier assignments.
+    cache.probabilities.insert((spans[0],spans[1]),0.9);
+    cache.probabilities.insert((spans[1],spans[8]),0.9);
+    cache.positive.insert(spans[0],vec![spans[1]]);
+    cache.positive.insert(spans[1],vec![spans[0],spans[8]]);
+    cache.positive.insert(spans[8],vec![spans[1]]);
+    let (groups,links)=Extractor::link_final(&[spans[0],spans[8]],None,&cache,true).unwrap();
+    assert_eq!(groups,vec![0,1],"only the selected induced graph determines identity");
+    assert_eq!(links.len(),1);
+    assert!(links[0].2<0.5);
+}
+
+#[test]
+#[ignore="Controlled GPU lazy selection comparison; requires DRE_TEST_GPU=1"]
+fn terminal_lazy_link_selection_matches_complete_pair_oracle_gpu(){
+    use burn::module::Param;
+    use dre_relations::same_entity::SameEntityLinkerConfig;
+    use dre_relations::factor_constraints::SolverLimits;
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device();
+    let mut linker=SameEntityLinkerConfig::new().with_source_hidden(4).init(&device);
+    linker.output.weight=Param::from_tensor(Tensor::zeros(linker.output.weight.val().dims(),&device));
+    linker.output.bias=Some(Param::from_tensor(Tensor::full([1],-2.0,&device)));
+    let source=SourceText::new(&"x ".repeat(36));
+    let mut decisions=Vec::new();
+    for query in 0..2{for choice in 0..8{
+        let (s,o)=if choice==0{(0,1)}else{(2+query*16+2*(choice-1),3+query*16+2*(choice-1))};
+        decisions.push(fact(query,(2*s,2*s+1),(2*o,2*o+1),1,0.5));
+    }}
+    let mut inventory=terminal::inventory(&source,decisions,&labels(),&[0,1,2],0);
+    for fact in &mut inventory.facts{
+        fact.score=if fact.subject==(0,1){10.0-fact.query as f32}else{8.0-(fact.subject.0 as f32)/100.0};
+    }
+    let offsets=(0..36).map(|i|(2*i,2*i+1)).collect::<Vec<_>>();
+    let mentions=final_link_mentions(&source,&offsets,&inventory.mentions).unwrap();
+    let prepared=linker.prepare_mentions(Tensor::full([1,36,4],0.2,&device),&mentions,None);
+    let indices=inventory.mentions.iter().copied().enumerate().map(|(i,span)|(span,i)).collect::<BTreeMap<_,_>>();
+    let mut complete=EntityLinkCache::default();
+    Extractor::prepare_link_cache(&linker,&inventory.mentions,&indices,Some(&prepared),&mut complete).unwrap();
+    for max_component_slots in [10,1] {
+        let choose=|cache:&mut EntityLinkCache|{
+            selection::select(&inventory,&[0.0;2],&vec![true;inventory.facts.len()],&vec![vec![0];inventory.facts.len()],&[],
+                SolverLimits{max_component_slots,max_assignments:1024,max_total_assignments:1024},|selected|{
+                    let mut exact=BTreeSet::new();
+                    for &i in selected{let fact=&inventory.facts[i];if !exact.insert((fact.subject,fact.relation,fact.object)){return Ok(false);}}
+                    let spans=selected.iter().flat_map(|&i|[inventory.facts[i].subject,inventory.facts[i].object]).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
+                    Extractor::prepare_link_cache(&linker,&spans,&indices,Some(&prepared),cache)?;
+                    let (groups,_)=Extractor::link_final(&spans,None,cache,false)?;
+                    assert_eq!(groups.len(),spans.len());
+                    Ok(true)
+                }).unwrap()
+        };
+        let expected=choose(&mut complete);
+        let mut lazy=EntityLinkCache::default();let actual=choose(&mut lazy);
+        assert_eq!(actual.chosen,expected.chosen,"exact and fallback choices preserve every legal runner-up");
+        assert_eq!(actual.repaired,expected.repaired);
+        assert_eq!(actual.chosen.iter().flatten().count(),2);
+        assert!(lazy.probabilities.len()<complete.probabilities.len(),"unqueried alternatives never enter learned pair work");
+    }
+}
+

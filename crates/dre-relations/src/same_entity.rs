@@ -8,10 +8,10 @@
 //! ℓ_ij  = W_o · MLP(x_ij),   link iff sigmoid(ℓ_ij) ≥ 0.5
 //! ```
 //!
-//! `g_ij` are host features: exact text match, match after Unicode full case folding, Jaccard similarity of
-//! character 3-grams of the folded text, acronym match, and a one-hot bucket of the token gap. `p` are optional
-//! entity-type probabilities. Every term is exactly symmetric under swapping the two mentions.
-//! The pair list of the whole physical batch is one flat list, scored in fixed tiles of `pair_chunk` pairs.
+//! `g_ij` are exact text match, Unicode full case folding, scalar-character trigram Jaccard, acronym match,
+//! and a one-hot token-gap bucket. Unicode normalization is unary host metadata; pair comparisons and
+//! sorted-set intersections run on the GPU. Every term is exactly symmetric under swapping the mentions.
+//! Only requested pairs are scored in fixed tiles of `pair_chunk` pairs.
 //!
 //! Predicted links are grouped into entities as connected components; each entity keeps the original byte spans
 //! of its mentions, so no source offset is changed.
@@ -28,6 +28,8 @@ use crate::learned_output::{
     connected_components, symmetric_features,
 };
 use crate::plan::{DISTANCE_BUCKETS, distance_bucket};
+#[path = "same_entity_features.rs"]
+mod text_features;
 
 /// Lexical features (exact, case-folded, character 3-gram Jaccard, acronym) plus the one-hot token-gap bucket.
 pub const LINK_HOST_FEATURES: usize = 4 + DISTANCE_BUCKETS;
@@ -134,6 +136,7 @@ impl MentionText {
         Self { folded, grams, short_form, initials }
     }
 
+    #[cfg(any(test, feature = "cpu-oracle"))]
     fn abbreviates(&self, other: &Self) -> bool {
         match (&self.short_form, &other.initials) {
             (Some(short), Some((all, capitalized))) => {
@@ -145,6 +148,7 @@ impl MentionText {
 }
 
 /// `|A ∩ B| / |A ∪ B|` of the 3-gram sets; texts shorter than 3 characters are one whole-text item.
+#[cfg(any(test, feature = "cpu-oracle"))]
 fn trigram_jaccard(a: &MentionText, b: &MentionText) -> f32 {
     match (a.grams.is_empty(), b.grams.is_empty()) {
         (true, true) => f32::from(u8::from(a.folded == b.folded)),
@@ -168,6 +172,7 @@ fn trigram_jaccard(a: &MentionText, b: &MentionText) -> f32 {
 }
 
 /// The symmetric host features `g_ij` of two mentions.
+#[cfg(any(test, feature = "cpu-oracle"))]
 fn pair_host_features(a: &LinkMention, b: &LinkMention, text_a: &MentionText, text_b: &MentionText) -> [f32; LINK_HOST_FEATURES] {
     let mut features = [0.0f32; LINK_HOST_FEATURES];
     features[EXACT] = f32::from(u8::from(a.text == b.text));
@@ -179,14 +184,12 @@ fn pair_host_features(a: &LinkMention, b: &LinkMention, text_a: &MentionText, te
     features
 }
 
-/// Mentions of a physical batch with the flat within-document pair list and its host features.
+/// Validated mentions and requested within-document pairs; no quadratic text-feature bank.
 #[derive(Debug, Clone)]
 pub struct LinkBatch {
     mentions: Vec<LinkMention>,
     /// `(first, second)` mention indices, `first < second`, same row and document.
     pairs: Vec<(usize, usize)>,
-    /// `[pairs · LINK_HOST_FEATURES]`.
-    host_features: Vec<f32>,
 }
 
 impl LinkBatch {
@@ -235,32 +238,12 @@ impl LinkBatch {
             }
             ordered.push(pair);
         }
-        // Text features only for mentions some pair references, each computed once.
-        let mut texts: Vec<Option<MentionText>> = vec![None; mentions.len()];
-        for &(a, b) in &ordered {
-            for mention in [a, b] {
-                if texts[mention].is_none() {
-                    texts[mention] = Some(MentionText::new(&mentions[mention].text));
-                }
-            }
-        }
-        let mut host_features = Vec::with_capacity(ordered.len() * LINK_HOST_FEATURES);
-        for &(a, b) in &ordered {
-            let (text_a, text_b) = (texts[a].as_ref().expect("text of a paired mention"), texts[b].as_ref().expect("text of a paired mention"));
-            host_features.extend(pair_host_features(&mentions[a], &mentions[b], text_a, text_b));
-        }
-        Ok(Self { mentions, pairs: ordered, host_features })
+        Ok(Self { mentions, pairs: ordered })
     }
 
     /// The pairs at `keep` (indices into [`LinkBatch::pairs`]); all mentions are kept.
     pub fn select(&self, keep: &[usize]) -> Self {
-        let mut pairs = Vec::with_capacity(keep.len());
-        let mut host_features = Vec::with_capacity(keep.len() * LINK_HOST_FEATURES);
-        for &index in keep {
-            pairs.push(self.pairs[index]);
-            host_features.extend_from_slice(self.host_features(index));
-        }
-        Self { mentions: self.mentions.clone(), pairs, host_features }
+        Self { mentions: self.mentions.clone(), pairs: keep.iter().map(|&index|self.pairs[index]).collect() }
     }
 
     pub fn mentions(&self) -> &[LinkMention] {
@@ -275,9 +258,11 @@ impl LinkBatch {
         self.pairs.len()
     }
 
-    /// `g_ij` of pair `index`, `LINK_HOST_FEATURES` values.
-    pub fn host_features(&self, index: usize) -> &[f32] {
-        &self.host_features[index * LINK_HOST_FEATURES..(index + 1) * LINK_HOST_FEATURES]
+    /// Scalar lexical oracle, never used by model execution.
+    #[cfg(any(test, feature = "cpu-oracle"))]
+    pub fn host_features(&self, index: usize) -> [f32; LINK_HOST_FEATURES] {
+        let (a,b)=self.pairs[index];
+        text_features::oracle(&self.mentions[a],&self.mentions[b])
     }
 }
 
@@ -354,6 +339,15 @@ pub struct LinkLoss {
     pub positive_pairs: usize,
 }
 
+/// Reusable GPU unary mention vectors and exact lexical metadata. Pair logits
+/// remain local to the caller's requested graph, never global transitive groups.
+#[derive(Debug, Clone)]
+pub struct PreparedLinkMentions {
+    vectors: Tensor<2>,
+    text: text_features::PreparedText,
+    types: Option<Tensor<2>>,
+}
+
 impl SameEntityLinker {
     /// Link logits `[P]` of every pair of `batch`. `source: [B, T, h]`; `type_probabilities: [N_mentions, types]`
     /// is required exactly when the linker was built with entity types. An empty pair list gives `[0]`.
@@ -401,33 +395,45 @@ impl SameEntityLinker {
                 }
             }
         }
-        let int = |values: Vec<i32>, axis_rows: usize| {
-            debug_assert!(values.iter().all(|&index|index>=0&&(index as usize)<axis_rows),
-                "mention selector outside target rows or contains an unassigned compact index");
-            let length = values.len();
-            Tensor::<1, Int>::from_data(TensorData::new(values, [length]), &device)
-        };
-        let mentions = self.mention_vectors(source, &batch.mentions, &used);
-        let types = type_probabilities.map(|types| types.select(0, int(used.iter().map(|&m| m as i32).collect(), batch.mentions.len())));
+        let text=text_features::PreparedText::new(used.iter().map(|&i|&batch.mentions[i]),&device);
+        let types=type_probabilities.map(|types|types.select(0,crate::plan::int(used.iter().map(|&m|m as i32).collect(),[used.len()],&device)));
+        let vectors=self.mention_vectors(source,&batch.mentions,&used);
+        let prepared=PreparedLinkMentions{vectors,text,types};
+        let pairs=selection.iter().map(|&pair|{let (a,b)=batch.pairs[pair];(compact[a],compact[b])}).collect::<Vec<_>>();
+        self.score_prepared(&prepared,&pairs)
+    }
 
-        let mut logits = Vec::with_capacity(selection.len().div_ceil(self.pair_chunk));
-        for tile in selection.chunks(self.pair_chunk) {
-            let first = int(tile.iter().map(|&pair| compact[batch.pairs[pair].0] as i32).collect(), used.len());
-            let second = int(tile.iter().map(|&pair| compact[batch.pairs[pair].1] as i32).collect(), used.len());
-            let mut host = Vec::with_capacity(tile.len() * LINK_HOST_FEATURES);
-            tile.iter().for_each(|&pair| host.extend_from_slice(batch.host_features(pair)));
-            let host = Tensor::<2>::from_data(TensorData::new(host, [tile.len(), LINK_HOST_FEATURES]), &device);
-            let mut input = vec![
-                symmetric_features(mentions.clone().select(0, first.clone()), mentions.clone().select(0, second.clone())),
-                host,
-            ];
-            if let Some(types) = &types {
-                input.push(symmetric_features(types.clone().select(0, first), types.clone().select(0, second)));
+    /// Pool each inventory mention once. Inference reuses this across exact
+    /// assignment trials; training supplies only known-pair endpoints.
+    pub fn prepare_mentions(&self,source:Tensor<3>,mentions:&[LinkMention],types:Option<Tensor<2>>)->PreparedLinkMentions {
+        let [rows,tokens,hidden]=source.dims();assert_eq!(hidden,self.source_hidden);
+        assert_eq!(types.is_some(),self.entity_types>0);
+        if let Some(types)=&types {assert_eq!(types.dims(),[mentions.len(),self.entity_types]);}
+        assert!(mentions.iter().all(|m|m.row<rows&&m.token_start<m.token_end&&m.token_end<=tokens));
+        let text=text_features::PreparedText::new(mentions.iter(),&source.device());
+        let vectors=self.mention_vectors(source,mentions,&(0..mentions.len()).collect::<Vec<_>>());
+        PreparedLinkMentions {vectors,text,types}
+    }
+
+    /// Score precisely these missing pairs using reusable unary data.
+    pub fn score_prepared(&self,prepared:&PreparedLinkMentions,pairs:&[(usize,usize)])->Tensor<1> {
+        let device=prepared.vectors.device();
+        if pairs.is_empty(){return Tensor::zeros([0],&device);}
+        let count=prepared.vectors.dims()[0];
+        assert!(pairs.iter().all(|&(a,b)|a<count&&b<count&&a!=b));
+        let mut logits=Vec::with_capacity(pairs.len().div_ceil(self.pair_chunk));
+        for tile in pairs.chunks(self.pair_chunk) {
+            let index=|right:bool|crate::plan::int(tile.iter().map(|&(a,b)|if right{b as i32}else{a as i32}).collect(),[tile.len()],&device);
+            let first=index(false);let second=index(true);
+            let lexical=prepared.text.features(first.clone(),second.clone());
+            let mut input=vec![symmetric_features(prepared.vectors.clone().select(0,first.clone()),
+                prepared.vectors.clone().select(0,second.clone())),lexical];
+            if let Some(types)=&prepared.types {
+                input.push(symmetric_features(types.clone().select(0,first),types.clone().select(0,second)));
             }
-            // The shared helper pads the tile to a power-of-two row count before the MLP and drops the padding.
-            logits.push(binary_output_logits(&self.mlp, &self.output, Tensor::cat(input, 1)));
+            logits.push(binary_output_logits(&self.mlp,&self.output,Tensor::cat(input,1)));
         }
-        Tensor::cat(logits, 0)
+        if logits.len()==1{logits.pop().unwrap()}else{Tensor::cat(logits,0)}
     }
 
     /// `a_m = [h_start; h_end; interior mean]` for the mentions `used`, `[used, 3h]`. The interior is the span without
@@ -921,6 +927,58 @@ mod tests {
         );
         let none = link_groups(&batch, &[0.0; 6]);
         assert_eq!(none.entities.len(), 6);
+    }
+    #[test]
+    #[ignore="Controlled GPU lexical comparison; requires DRE_TEST_GPU=1"]
+    fn terminal_link_gpu_lexicals_match_unicode_scalar_oracle() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+        let device=dre_core::gpu_device();
+        let words=["","a","ab","AB","abc","abcd","abce","Straße","STRASSE","STRAẞE","ΟΔΟΣ","οδος",
+            "IBM","International Business Machines","UN","United Nations","Union","日本語","日本語学",
+            "Bank of America","BoA","🙂","e\u{301}","é","-"," - ","B2","Bank 2","İB","İstanbul Bank"];
+        let mentions=words.iter().enumerate().map(|(i,text)|
+            mention(0,0,(i*i*13,i*i*13+1+i%4),(i*100,i*100+1),text)).collect::<Vec<_>>();
+        let batch=LinkBatch::within_documents(mentions.clone()).unwrap();
+        let prepared=text_features::PreparedText::new(mentions.iter(),&device);
+        let index=|reverse:bool|crate::plan::int(batch.pairs().iter().map(|&(a,b)|if reverse{b as i32}else{a as i32}).collect(),[batch.pair_count()],&device);
+        let actual=prepared.features(index(false),index(true)).to_data().try_to_vec_as::<f32>().unwrap();
+        let reversed=prepared.features(index(true),index(false)).to_data().try_to_vec_as::<f32>().unwrap();
+        assert_eq!(actual,reversed,"all lexical features are exactly swap symmetric");
+        for (row,&(a,b)) in batch.pairs().iter().enumerate(){
+            let expected=pair_host_features(&mentions[a],&mentions[b],&MentionText::new(&mentions[a].text),&MentionText::new(&mentions[b].text));
+            for (feature,(&actual,&expected)) in actual[row*LINK_HOST_FEATURES..(row+1)*LINK_HOST_FEATURES].iter().zip(&expected).enumerate(){
+                assert!((actual-expected).abs()<=1e-7,"{} / {} feature {feature}: {actual} != {expected}",mentions[a].text,mentions[b].text);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore="Controlled GPU requested-pair MLP comparison; requires DRE_TEST_GPU=1"]
+    fn terminal_link_cached_requested_pairs_match_scalar_feature_mlp_gpu() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+        let device=dre_core::gpu_device();device.seed(132);
+        let linker=SameEntityLinkerConfig::new().with_source_hidden(8).with_pair_chunk(31).init(&device);
+        let words=["Straße","STRASSE","IBM","International Business Machines","日本語","日本語学","e\u{301}","é"];
+        let mentions=(0..64).map(|i|mention(0,0,(i*2,i*2+1+i%4),(i*8,i*8+1),words[i%words.len()])).collect::<Vec<_>>();
+        let prepared=linker.prepare_mentions(source(&device,1,132,8),&mentions,None);
+        // Unselected inventory rows stay prepared, but never enter these pair lists.
+        for selected in [vec![0,3,5,19,63],vec![3,5,19],vec![0,3,5,19,62],vec![63,0]] {
+            let pairs=selected.iter().enumerate().flat_map(|(i,&a)|selected[i+1..].iter().map(move |&b|(a,b))).collect::<Vec<_>>();
+            let actual=values(linker.score_prepared(&prepared,&pairs));
+            let mut expected=Vec::new();
+            for tile in pairs.chunks(linker.pair_chunk) {
+                let index=|right:bool|crate::plan::int(tile.iter().map(|&(a,b)|if right{b as i32}else{a as i32}).collect(),[tile.len()],&device);
+                let host=tile.iter().flat_map(|&(a,b)|pair_host_features(&mentions[a],&mentions[b],
+                    &MentionText::new(&mentions[a].text),&MentionText::new(&mentions[b].text))).collect::<Vec<_>>();
+                let input=Tensor::cat(vec![symmetric_features(prepared.vectors.clone().select(0,index(false)),
+                    prepared.vectors.clone().select(0,index(true))),Tensor::from_data(TensorData::new(host,[tile.len(),LINK_HOST_FEATURES]),&device)],1);
+                expected.extend(values(binary_output_logits(&linker.mlp,&linker.output,input)));
+            }
+            for (&actual,&expected) in actual.iter().zip(&expected) {
+                assert!((actual-expected).abs()<=2e-5*(1.0+expected.abs()),"{actual} versus {expected}");
+                if expected.abs()>1e-4{assert_eq!(actual>=0.0,expected>=0.0,"link choices at the 0.5 sigmoid boundary");}
+            }
+        }
     }
 }
 

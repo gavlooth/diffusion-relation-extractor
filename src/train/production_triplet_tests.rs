@@ -53,7 +53,6 @@ fn compare_terminal_link_mentions(text:&str,covers:&[(usize,usize)],spans:[(usiz
     }
     assert_eq!(training,inference,"the same raw mentions must select identical source features");
     let training=LinkBatch::within_documents(training).unwrap();let inference=LinkBatch::within_documents(inference).unwrap();
-    assert_eq!(training.host_features(0),inference.host_features(0));
     let linker=SameEntityLinkerConfig::new().with_source_hidden(4).init(&device).valid();
     assert_eq!(linker.forward(source.clone(),&training,None).to_data(),linker.forward(source,&inference,None).to_data());
 }

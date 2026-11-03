@@ -4,7 +4,7 @@
 
 Replace the inefficient execution paths in the existing implementation. Keep one production implementation; superseded source belongs in Git history, not selectable modes, duplicated helpers or unused modules. This document replaces the obsolete chosen-tuple plan.
 
-Both approved GPU followups are implemented: shared message-input preparation and direct full-support leaf sampling. All six targeted CUDA checks passed, including the real ten-round training/extraction path. Joint training resumed from saved732 and saved733–734 with unchanged options and advancing model/Adam state. Update733 took331.946seconds across five physical microbatches after restart; update734 took104.766seconds across three. These are different batches, not a controlled speedup measurement. Further optimization is selected for expected benefit and cost, not a rigid90second requirement.
+At saved745, training was stopped after validation744 took92.72minutes and F1 fell from22.34% at720 to11.72%. Exact requested-pair checks now replace eager whole-inventory comparisons. On the same native54cohort, read-only GPU evaluation reproduced720's exact61/198/226 counts in160.86seconds;732 scored15.78% in122.14seconds and745 scored11.67% in153.56seconds. These measurements include temporary diagnostic reductions. The quality decline was already substantial before the two GPU followups in80ed3d09. The user authorized joint resumption from745 after the clean repair check, preserving the current learning-rate schedule and optimizer state; scorer changes are deferred. Preserve best720, latest745 and saved732 without automatic rollback.
 
 The executable specifications are `docs/triplet_diffusion_design.md` and `docs/SPEC.md`; update both with implementation changes. This plan authorizes no service restart by itself.
 
@@ -39,6 +39,20 @@ The selected design replaces existing functions rather than wrapping them with a
 | Normalize and sample full-support leaf scores directly on GPU | Removes per-draw score banks with67million/123million elements at captured token/relation geometry | More kernel and numerical-testing work; selected by the user with explicit permission for FP32-reduction rounding differences in boundary-sensitive draws |
 
 Preserve compensated per-class score formulas, supplied-coordinate masks, all legal classes, strict inverse-CDF comparisons, fallback/residual behavior and keyed uniforms. The direct sampler need not reproduce the old autotuner's reduction ordering; probability-boundary draws can differ in their last-bit-sensitive decisions. No support pruning, reduced proposal count or alternative runtime path is allowed. Remove replaced materialization helpers and verify targeted CUDA cases plus the actual ten-round training/extraction path once after integration. Prior capture timings identify costs; they do not establish either followup's achieved speedup.
+
+### Validation cost and quality repair
+
+| Design | Expected benefit | Cost and decision |
+|---|---|---|
+| Tile all retained-inventory pairs on GPU | Removes CPU text-comparison work | Still computes quadratically many mostly unused neural pair scores; rejected as the complete fix |
+| Prepare only the exact pairs required by selection trials, reuse values, and compute pair features on GPU | Avoids unused comparisons while retaining every candidate and every required entity/duplicate check | Moderate extraction-cache and GPU-feature work; selected |
+| Truncate candidates, suppress entity checks or validate fewer documents | Reduces work directly | Changes coverage or semantics and conceals the defect; rejected |
+
+Replace eager whole-inventory link/duplicate caches with exact request-driven caches. Reuse mention features and duplicate unary projections. Preserve Unicode text features and selected-induced entity components: unselected spans must not connect selected entities. A trial may request missing GPU values, but never recompute cached values or require a full source/denoiser pass.
+
+Quality diagnosis compares fixed checkpoints on the same implementation and native54cohort. First compare best720 against its existing61/198/226 reference counts; then evaluate latest745, explicitly distinguishing it from the744weights that produced the earlier report. Capture already-materialized pool scores, own EMPTY scores and final choices to separate missing proposals, ranking failures and final projection losses. Do not tune validation thresholds or change the learning schedule on chronology alone. Run a formerly slow large document before a full cohort; do not repeat the unchanged92minute path. A faster validator does not by itself fix F1.
+
+Completed attribution:720→745 lost41previously correct facts and gained8. Of the41losses,28correct tuples remained available but lost to another tuple in their slots,12were absent from the retained pool, and1was lost in final projection. No gold fact's first failure was the own-EMPTY threshold or unary legality. Valid draws fell from1,597,284 to1,042,143 out of2,498,560, primarily from subject start/end ordering;732 already had815,726subject-order rejections versus333,806at720. No endpoint-order implementation defect was established. Do not describe a lower learning rate or a new loss as a verified F1 repair; changing the training policy is a separate decision.
 
 ## 3. Complete work breakdown
 
