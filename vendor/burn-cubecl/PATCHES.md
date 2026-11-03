@@ -3,6 +3,32 @@
 Pinned dependency: `burn-cubecl` **0.22.1**. Original license files are preserved. The workspace
 patches this dependency locally. Fusion stays enabled.
 
+## Native CUDA generic elementwise execution (3 November 2026)
+
+`src/fusion/registry.rs` omits only the `ElementWise` provider when constructing
+CUDA execution streams. Standalone generic elementwise operations use the
+existing native CUDA implementations. This is the CUDA default, not a runtime
+flag or an alternate model path. Matmul, reduction, broadcast-reduction, NHWC
+relayout, and custom optimization providers remain enabled. Backend-extension
+CUDA kernels, including the model's compensated likelihood and replay kernels,
+are unchanged. Vulkan and other runtimes retain the previous provider list.
+
+Actual-service records showed recurring first-seen elementwise programs across
+updates. The diagnostic Full-IR sample contained 447 keys and 443 distinct
+normalized IR/source programs; its address-sized literals were only 0–16,
+with shapes, strides, and scalar values loaded at runtime. Thus pretending
+different IR had one cache key would be incorrect, and a smaller operation
+limit would not address most of the observed small programs. These records
+cover a diagnostic tail and partial next update, not a complete warm update.
+
+The cutover changes execution granularity, not tensor shapes, model parameters,
+precision, operation ordering, or optimizer policy. It can increase native
+launches and intermediate memory traffic; that cost must be measured rather
+than assumed free. No cache identity is weakened and no cache reset is needed.
+`dre-gpu-check`'s existing `arange` integration target includes a CUDA values and
+analytic-gradient regression across repeated graphs with different shapes,
+slice ranges, strides, and aliasing. Throughput acceptance remains separate.
+
 ## Exclude unsupported accelerated matmul candidates (3 November 2026)
 
 `src/kernel/matmul/tune/base.rs` assigns `PRIORITY_NEVER` to an accelerated

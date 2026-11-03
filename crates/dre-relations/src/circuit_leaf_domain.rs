@@ -184,8 +184,10 @@ fn adjoint(high:&View<f32>,low:&View<f32>,table:&View<f32>,potential:&View<f32>,
     result
 }
 
-/// Four points per CTA, with coalesced state lanes. Leaders add individual
-/// state terms serially, not a warp/tree partial, preserving the normalizer VJP.
+/// One point per thread keeps each scalar state sum in its original order.
+/// Cached factors transpose through a padded 32-state by 128-point shared tile:
+/// point threads write contiguous shared rows, then warps store contiguous
+/// states for one point into the existing point-major scratch.
 #[cube(launch,address_type="dynamic")]
 fn normalizer_high_kernel(high:&View<f32>,low:&View<f32>,table:&View<f32>,potential:&View<f32>,local_maximum:&View<f32>,
     coordinates:&View<i32>,owners:&View<i32>,stats:&View<f32>,grad:&View<f32>,output:&mut View<f32>,
@@ -196,8 +198,8 @@ fn normalizer_high_kernel(high:&View<f32>,low:&View<f32>,table:&View<f32>,potent
     let state_first=usize::cast_from(state_first_arg.get::<u64>());
     let state_last=usize::cast_from(state_last_arg.get::<u64>());
     let cube=CUBE_POS as usize;let unit=UNIT_POS as usize;
-    if cube>=(point_last-point_first+3)/4 {terminate!();}
-    let point=point_first+cube*4+unit/32;let lane=unit%32;let live=point<point_last;
+    if cube>=(point_last-point_first+127)/128 {terminate!();}
+    let point=point_first+cube*128+unit;let live=point<point_last;
     let mut owner=usize::cast_from(0u32);let mut coordinate=usize::cast_from(0u32);
     if live {
         owner=usize::cast_from(owners[point*owners.stride(0)]);
@@ -206,41 +208,55 @@ fn normalizer_high_kernel(high:&View<f32>,low:&View<f32>,table:&View<f32>,potent
     let batch=owner/high.shape(1);let query=owner%high.shape(1);let states=table.shape(2);
     let destination=batch*output.stride(0)+query*output.stride(1)+coordinate*output.stride(2);
     let mut total=0.0f32;
-    if live&&lane==0&&state_first>0 {total=output[destination];}
-    let mut factors=Shared::new_slice(128usize);
-    let mut upstreams=Shared::new_slice(128usize);
-    let mut support=Shared::new_slice(128usize);
-    let tiles=(state_last-state_first+31)/32;
-    for tile in 0..tiles {
-        let state_start=state_first+tile*32;let state=state_start+lane;
-        let mut factor=0.0f32;let mut upstream=0.0f32;let mut present=u32::cast_from(0u32);
-        if live&&state<state_last {
-            let at=(owner*states+state)*stats.stride(0);let maximum=stats[at];
-            if maximum!=f32::NEG_INFINITY {
-                factor=coefficient(high,low,table,potential,local_maximum,owner,coordinate,state,maximum,
-                    stats[at+stats.stride(1)],stats[at+2*stats.stride(1)],false);
-                upstream=grad[batch*grad.stride(0)+query*grad.stride(1)+state*grad.stride(2)];
-                present=u32::cast_from(1u32);
-            }
-            if comptime!(cache) {
-                let index=(point-point_first)*(state_last-state_first)+state-state_first;
-                let at=index*coefficients.stride(0);coefficients[at]=factor;
-            }
-        }
-        factors[unit]=factor;upstreams[unit]=upstream;support[unit]=present;
-        sync_cube();
-        if live&&lane==0 {
-            for column in 0..32 {
-                if state_start+column<state_last {
-                    let at=(unit/32)*32+column;let mut term=0.0f32;
-                    if support[at]!=0u32 {term=factors[at]*upstreams[at];}
+    if live&&state_first>0 {total=output[destination];}
+    if comptime!(cache) {
+        // Stride 129 avoids bank conflicts in both point-wise writes and the
+        // state-wise transpose. All lanes, including point tails, cross barriers.
+        let mut factors=Shared::new_slice(32usize*129usize);
+        let tiles=(state_last-state_first+31)/32;
+        for tile in 0..tiles {
+            let state_start=state_first+tile*32;
+            for column in 0..32usize {
+                let state=state_start+column;let mut factor=0.0f32;let mut term=0.0f32;
+                if live&&state<state_last {
+                    let at=(owner*states+state)*stats.stride(0);let maximum=stats[at];
+                    if maximum!=f32::NEG_INFINITY {
+                        factor=coefficient(high,low,table,potential,local_maximum,owner,coordinate,state,maximum,
+                            stats[at+stats.stride(1)],stats[at+2*stats.stride(1)],false);
+                        let upstream=grad[batch*grad.stride(0)+query*grad.stride(1)+state*grad.stride(2)];
+                        // Keep coefficient rounding before the upstream product,
+                        // and do not multiply absent terms by NaN upstreams.
+                        term=factor*upstream;
+                    }
                     total+=term;
                 }
+                factors[column*129+unit]=factor;
+            }
+            sync_cube();
+            for column in 0..32usize {
+                let flat=unit+column*128;
+                let point_lane=flat/32;let state_lane=flat%32;
+                let stored_point=point_first+cube*128+point_lane;
+                let state=state_start+state_lane;
+                if stored_point<point_last&&state<state_last {
+                    let index=(stored_point-point_first)*(state_last-state_first)+state-state_first;
+                    let destination=index*coefficients.stride(0);
+                    coefficients[destination]=factors[state_lane*129+point_lane];
+                }
+            }
+            sync_cube();
+        }
+    }else {
+        // A high-only VJP uses the same coefficient/absence arithmetic without
+        // allocating shared or global coefficient storage.
+        if live {
+            for state in state_first..state_last {
+                total+=adjoint(high,low,table,potential,local_maximum,stats,grad,high,owner,coordinate,state,point,
+                    point_first,state_first,state_last-state_first,false,false);
             }
         }
-        sync_cube();
     }
-    if live&&lane==0 {output[destination]=total;}
+    if live {output[destination]=total;}
 }
 
 #[cube(launch,address_type="dynamic")]
@@ -389,7 +405,7 @@ impl LeafDomainOps for CubeBackend {
             initialize(&dh,false);
             let produce=|coefficients:&CubeTensor,point_first:usize,point_last:usize,
                 state_first:usize,state_last:usize,cache:bool| {
-                let threads=(point_last-point_first).div_ceil(4).checked_mul(128).expect("normalizer VJP dispatch fits usize");
+                let threads=point_last-point_first;
                 if threads>0 {
                     normalizer_high_kernel::launch(&client,dispatch(&client,threads),CubeDim::new_1d(128),
                         circuit_address_type([&high,&low,&table,&potential,&local_maximum,&coordinates,&owners,&stats,&grad,&dh,coefficients]),
@@ -721,39 +737,59 @@ mod tests {
         for parent in 0..6 { fixture(2, true, 0.0, 1 << parent, false, &device); }
     }
 
-    #[test]
-    #[ignore="CUDA analytic chunk-boundary VJP; requires DRE_TEST_GPU=1"]
-    fn leaf_domain_normalizer_chunk_boundary_gpu() {
-        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
-        let device=dre_core::gpu_device();let queries=131_073usize;let states=64usize;let points=queries*2;
-        assert_eq!(COEFFICIENT_SCRATCH_BYTES/std::mem::size_of::<f32>()/states,262_144);
-        assert_eq!(points,262_146);
+    fn uniform_normalizer_backward(queries:usize,states:usize,table_grad:bool,device:&Device) {
+        let points=queries*2;
         let domain=LeafDomain {
-            coordinates:crate::plan::int((0..points).map(|point|(point%2) as i32).collect(),[points],&device),
-            owners:crate::plan::int((0..points).map(|point|(point/2) as i32).collect(),[points],&device),
-            owner_offsets:crate::plan::int((0..=queries).map(|owner|(owner*2) as i32).collect(),[queries+1],&device),
-            table_offsets:crate::plan::int(vec![0,queries as i32,points as i32],[3],&device),
+            coordinates:crate::plan::int((0..points).map(|point|(point%2) as i32).collect(),[points],device),
+            owners:crate::plan::int((0..points).map(|point|(point/2) as i32).collect(),[points],device),
+            owner_offsets:crate::plan::int((0..=queries).map(|owner|(owner*2) as i32).collect(),[queries+1],device),
+            table_offsets:crate::plan::int(vec![0,queries as i32,points as i32],[3],device),
             table_points:crate::plan::int((0..queries).map(|owner|(owner*2) as i32)
-                .chain((0..queries).map(|owner|(owner*2+1) as i32)).collect(),[points],&device),
+                .chain((0..queries).map(|owner|(owner*2+1) as i32)).collect(),[points],device),
         };
-        // All scores are zero, so every coefficient is exactly 1/2. Broadcast
-        // views keep the analytic inputs tiny; production still allocates and
-        // crosses its real 64-MiB coefficient capacity, without a test override.
-        let high=Tensor::<3>::zeros([1,1,2],&device).expand([1,queries,2]);
-        let table=Tensor::<3>::zeros([1,2,states],&device);
-        let stats=Tensor::<2>::from_data(TensorData::new(vec![0.0f32,0.0,0.5],[1,3]),&device)
+        // Analytic CUDA fixture: all coefficients are exactly 1/2. Broadcast
+        // views keep inputs tiny; the chunk-boundary case still allocates the
+        // production 64-MiB scratch, without a test-budget override.
+        let high=Tensor::<3>::zeros([1,1,2],device).expand([1,queries,2]);
+        let table=Tensor::<3>::zeros([1,2,states],device);
+        let stats=Tensor::<2>::from_data(TensorData::new(vec![0.0f32,0.0,0.5],[1,3]),device)
             .expand([queries*states,3]);
-        let grad=Tensor::<3>::ones([1,1,states],&device).expand([1,queries,states]);
+        let grad=Tensor::<3>::ones([1,1,states],device).expand([1,queries,states]);
         let (dh,dt,dp)=<burn::backend::Dispatch as LeafDomainOps>::domain_leaf_backward(
             high.clone().into_dispatch(),high.clone().into_dispatch(),table.into_dispatch(),high.clone().into_dispatch(),
             high.into_dispatch(),domain.coordinates.into_dispatch(),domain.owners.into_dispatch(),
             domain.owner_offsets.into_dispatch(),domain.table_offsets.into_dispatch(),domain.table_points.into_dispatch(),
-            stats.into_dispatch(),grad.into_dispatch(),false,true,true,false);
+            stats.into_dispatch(),grad.into_dispatch(),false,true,table_grad,false);
         assert_eq!(dp.shape().num_elements(),0);
         let dh=Tensor::<3>::from_dispatch(dh).to_data().try_to_vec_as::<f32>().unwrap();
         let dt=Tensor::<3>::from_dispatch(dt).to_data().try_to_vec_as::<f32>().unwrap();
-        assert_eq!(dh.len(),points);assert_eq!(dt.len(),2*states);
-        assert!(dh.iter().all(|&value|value==32.0),"uniform state sum must remain exact");
-        assert!(dt.iter().all(|&value|value==65_536.5),"table sum must append the final chunk exactly");
+        assert_eq!(dh.len(),points);
+        assert!(dh.iter().all(|&value|value==states as f32*0.5),"uniform state sum must remain exact");
+        if table_grad {
+            assert_eq!(dt.len(),2*states);
+            assert!(dt.iter().all(|&value|value==queries as f32*0.5),"table sum must append every original owner");
+        }else {assert!(dt.is_empty());}
+    }
+
+    #[test]
+    #[ignore="CUDA analytic chunk-boundary VJP; requires DRE_TEST_GPU=1"]
+    fn leaf_domain_normalizer_chunk_boundary_gpu() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+        assert_eq!(COEFFICIENT_SCRATCH_BYTES/std::mem::size_of::<f32>()/64,262_144);
+        let queries=131_073usize;
+        assert_eq!(queries*2,262_146);
+        uniform_normalizer_backward(queries,64,true,&dre_core::gpu_device());
+    }
+
+    #[test]
+    #[ignore="CUDA analytic point/state-tail VJP; requires DRE_TEST_GPU=1"]
+    fn leaf_domain_normalizer_point_state_tails_gpu() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+        let device=dre_core::gpu_device();
+        // 130 points exercise a second CTA with only two live point threads.
+        // K33 also crosses the shared state tile with a single live state.
+        for states in [1,7,33] {for table_grad in [false,true] {
+            uniform_normalizer_backward(65,states,table_grad,&device);
+        }}
     }
 }

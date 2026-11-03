@@ -8,7 +8,7 @@ use burn_cubecl_fusion::optim::reduce_broadcasted::{
 };
 use burn_cubecl_fusion::optim::{CubeOptimization, CubeOptimizationState, FusedOperation};
 use burn_fusion::OperationFuser;
-use core::any::Any;
+use core::any::{Any, TypeId};
 use std::sync::{Mutex, OnceLock};
 
 /// A fuser competing for the operation segments of an execution stream,
@@ -58,7 +58,7 @@ pub trait OptimizationProvider: Send + Sync + 'static {
 /// Object-safe view of an [`OptimizationProvider`], implemented for every one
 /// of them below. Private on purpose: the erasure, like the box holding it,
 /// is an implementation detail of the registry.
-trait DynProvider: Send + Sync {
+trait DynProvider: Any + Send + Sync {
     fn fuser(&self, device: &CubeDevice) -> CubeFuser;
     fn restore(&self, device: &CubeDevice, state: &CubeOptimizationState) -> CubeOptimization;
 }
@@ -228,17 +228,21 @@ pub(crate) fn restore(device: &CubeDevice, state: CubeOptimizationState) -> Cube
         })
 }
 
-/// The fusers for a new execution stream: one per registered provider — the
-/// built-ins minus the [`remove`]d ones, plus the user-registered ones. Seals
-/// the registry — streams only exist once the fusion service runs, and later
-/// registrations could not apply to the streams already built.
+/// The fusers for a new execution stream. CUDA runs standalone generic
+/// elementwise work through native operations: data-dependent graph fragments
+/// otherwise generate recurring JIT programs. Specialized and custom fusion
+/// remains available, and all other runtimes keep their existing providers.
+/// The registry is sealed before constructing the stream's fusers.
 pub(crate) fn fusers(device: &CubeDevice) -> Vec<Box<dyn OperationFuser<CubeOptimization>>> {
     let mut registry = registry().lock().unwrap();
     registry
         .start()
         .providers
         .iter()
-        .map(|(_, slot)| downcast(slot).fuser(device).fuser)
+        .map(|(_, slot)| downcast(slot))
+        .filter(|provider| !matches!(device, CubeDevice::Cuda(_))
+            || (*provider).type_id() != TypeId::of::<ElemwiseProvider>())
+        .map(|provider| provider.fuser(device).fuser)
         .collect()
 }
 

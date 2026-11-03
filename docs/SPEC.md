@@ -49,6 +49,8 @@ Integer metadata prefixes use hierarchical parallel block scans and GPU block-to
 
 When local-normalizer backward needs both input and table gradients, one fused GPU producer computes the input gradient and caches coefficients in a temporary tile of at most64MiB. The table gradient reuses those coefficients, retaining original owner order and sequential accumulation across tiles. Unsupported entries keep zero adjoints; no floating atomic reduction is used.
 
+CUDA executes generic elementwise operations through native GPU kernels instead of compiling a new fused program for each operation graph and buffer-alias pattern. Specialized matrix-multiplication/reduction fusion and custom circuit kernels remain enabled; Vulkan keeps its existing fusion choices. This changes execution, not model arithmetic, precision or gradients.
+
 CubeCL kernel and tuning caches are Turso databases. Inspect mutable caches only through the native environment API: an external SQLite connection can truncate the WAL without updating Turso's separate shared-memory state. A read-only cache after a WAL error cannot save new tuning results; preserve the database and all sidecars before repair, and verify persistence across processes without changing model checkpoints.
 
 ## Public behavior

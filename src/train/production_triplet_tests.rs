@@ -1384,7 +1384,10 @@ fn gpu_sampled_pool_real_rollout_and_extraction() {
         slots_per_row: slots, oversized_document: false };
     let (tokenizer, _) = dre_text::SentencePieceTokenizer::load(&crate::fixture_tokenizer_config()).unwrap();
     let pad = tokenizer.special_id("<pad>").unwrap();
-    let before = model.denoiser.scoring_output.weight.val().inner().to_data();
+    // CUDA TensorData can defer its device read until first access. Copy now,
+    // before SGD can update/reuse that device storage, to own a stable snapshot.
+    let before = model.denoiser.scoring_output.weight.val().inner().to_data()
+        .as_slice::<f32>().unwrap().to_vec();
     let examples = [example.clone()];
     let (ids, layout, tokens) = physical_input_data(&examples, &physical, pad, true, &device);
     let input = Tensor::<2, Int>::from_data(TensorData::new(ids, [1, physical.tokens]), &device);
@@ -1443,7 +1446,9 @@ fn gpu_sampled_pool_real_rollout_and_extraction() {
     assert!(!encoder_summary.values.is_empty(),"freeze=false must train the real encoder");
     assert!(host(Tensor::cat(encoder_summary.values,0)).chunks_exact(2).any(|pair|pair[1]>1e-9));
     model = SgdConfig::new().init().step(1e-3, model, gradients);
-    assert_ne!(model.denoiser.scoring_output.weight.val().inner().to_data(), before);
+    let after = model.denoiser.scoring_output.weight.val().inner().to_data()
+        .as_slice::<f32>().unwrap().to_vec();
+    assert_ne!(after, before, "the real SGD step must update the scorer weight");
     let mut extractor = crate::extract::Extractor::new(config.clone(), model.valid(), tokenizer, plain).unwrap();
     extractor.record_round_readouts = true;
     let entities = example.record.entities.iter().enumerate().map(|(index,entity)|crate::extract::EntityMentions {

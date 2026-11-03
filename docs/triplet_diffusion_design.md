@@ -199,6 +199,10 @@ Indexed reverse messages share a fixed32-by32 transition tile across four event/
 
 Local-normalizer backward computes each legal point/state coefficient once when both input and table gradients need it. A fused producer computes the input gradient and writes a temporary coefficient tile of at most64MiB; the table gradient consumes that tile in original owner order. Tiles are processed in order, without floating atomics or sums of partial sums. Only requested gradients are computed, and no full-domain state tensor is retained.
 
+Each producer thread owns one legal point and sums states in ascending order. A padded shared-memory transpose writes32-state tiles with adjacent threads writing adjacent coefficients, without assigning an entire warp to one point's serial sum. Partial point/state tiles keep all threads at barriers. High-only gradients allocate neither the shared transpose nor coefficient scratch.
+
+CUDA generic elementwise operations use the native GPU kernels. Fresh production compiler records contained hundreds of genuinely different small fused programs, not document sizes baked into addresses; reducing the fusion-operation limit would leave most of that compilation work. Removing generic CUDA elementwise fusion avoids this source of first-seen compilation at the cost of more launches and intermediate memory traffic. Specialized matrix-multiplication/reduction fusion, custom circuit kernels and Vulkan fusion remain unchanged. Production-update timing, not compiler-record counts alone, determines acceptance.
+
 Circuit marginal/statistic/byte state and discrete candidate IDs detach between rounds; field embedding/gate paths remain trainable where consumed. Final scorer operations remain attached only to final loss. Gold never enters inference history or own recurrence. Scheduled relation-gold conditioning stays in the supervised circuit fork; the own circuit supplies proposals, marginals, recurrence, final logP and scorer matching.
 
 ### Shared document root instead of a 1,280-position chain

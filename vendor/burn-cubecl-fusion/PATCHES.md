@@ -3,6 +3,20 @@
 Pinned dependency: `burn-cubecl-fusion` **0.22.1**. Published license metadata is preserved. The workspace
 patches this dependency locally; fusion remains enabled.
 
+## CUDA generic elementwise execution policy (3 November 2026)
+
+The companion `burn-cubecl` registry now selects native execution for standalone
+generic CUDA elementwise work instead of constructing `ElementWiseFuser`.
+This crate's specialized matmul/reduction optimizers and their fused arithmetic
+remain available; Vulkan and other runtime selection is unchanged. There is no
+new runtime mode or precision setting.
+
+Full-IR evidence showed genuinely different generated programs, not baked
+batch-address constants. The change therefore does not coarsen kernel keys or
+reuse unequal IR. Native launch count and intermediate traffic can increase;
+the existing CUDA integration target checks values and gradients independently
+of any later performance measurement.
+
 ## Exclude unsupported accelerated matmul candidates (3 November 2026)
 
 `src/optim/matmul/tune.rs` now returns `PRIORITY_NEVER`, not `PRIORITY_MIN`,
