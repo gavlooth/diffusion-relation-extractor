@@ -380,6 +380,8 @@ pub fn evaluate(options:&Options)->Result<Value,String> {
     let evaluator_sha256=crate::train::checkpoint_bundle::checksum(&executable).map_err(|e|e.to_string())?;
     let mut extractor=Extractor::from_bundle(&options.bundle).map_err(|e|e.to_string())?;
     extractor.record_round_readouts=true;
+    // Captures the retained candidate pool for loss-stage accounting; selection is unchanged.
+    extractor.capture_diagnostics=true;
     let (examples,cohort)=cohort(options,&extractor)?;
     let pool=rayon::ThreadPoolBuilder::new().num_threads(options.threads).build().map_err(|e|e.to_string())?;
     let mut modes=serde_json::Map::new();
@@ -388,7 +390,7 @@ pub fn evaluate(options:&Options)->Result<Value,String> {
         ("proposed_entities",ExtractionMode::ProposedEntities,false),
     ] {
         let mode_started=Instant::now();
-        let evaluate_document=|example:&ProductionExample|->Result<DocumentScore,ExtractError> {
+        let evaluate_document=|example:&ProductionExample|->Result<(DocumentScore,super::loss_stages::LossDocument),ExtractError> {
             let entities:Vec<_>=if provided {example.record.entities.iter().map(|e|EntityMentions {
                 id:format!("e{}",e.id),mentions:e.mentions.iter().map(|m|SpanInput {start_byte:m.start,end_byte:m.end}).collect()
             }).collect()} else {Vec::new()};
@@ -398,13 +400,15 @@ pub fn evaluate(options:&Options)->Result<Value,String> {
                 provided.then_some(entities.as_slice()),mode,facts.as_deref(),&example.output_schema)?;
             let seconds=now.elapsed().as_secs_f64();
             let (boundary_variants,missed_spans)=super::boundaries::diagnostics(example,&extraction,&extractor.config);
-            Ok(DocumentScore {id:example.record.id.clone(),source:example.record.source.clone(),language:example.record.language.clone(),
+            let loss=super::loss_stages::LossDocument::from_extraction(example,&extraction,&extractor.config);
+            Ok((DocumentScore {id:example.record.id.clone(),source:example.record.source.clone(),language:example.record.language.clone(),
                 record_sha256:record_digest(example),counts:score(example,&extraction,&extractor.config,provided),seconds,boundary_variants,missed_spans,
                 round_counts:round_counts(example,&extraction,&extractor.config),
                 proposed_selected_candidate_diagnostics:super::slot_diagnostics::SelectedCandidateDiagnostics::from_extraction(example,&extraction,&extractor.config),
-                refinement:extraction.refinement})
+                refinement:extraction.refinement},loss))
         };
-        let (documents,failures)=mode_document_map(&pool,&examples,options.threads,mode,&evaluate_document)?;
+        let (scored,failures)=mode_document_map(&pool,&examples,options.threads,mode,&evaluate_document)?;
+        let (documents,losses):(Vec<_>,Vec<_>)=scored.into_iter().unzip();
         let wall=mode_started.elapsed().as_secs_f64();
         let refs:Vec<_>=documents.iter().collect();
         let mut overall=aggregate(&refs,options.bootstrap_samples,options.bootstrap_seed,Some(wall));
@@ -424,7 +428,7 @@ pub fn evaluate(options:&Options)->Result<Value,String> {
         for missed in documents.iter().flat_map(|d|&d.missed_spans) {
             *missing_span_categories.entry(missed["category"].as_str().expect("category").into()).or_default()+=1;
         }
-        let mut report=json!({"overall":overall,
+        let mut report=json!({"overall":overall,"loss_stages":super::loss_stages::report(&losses),
             "diagnostics":{"boundary_variants":boundary_variants,"missing_span_categories":missing_span_categories,
                 "warning":"NON-PRIMARY; permissive many-to-many endpoint matching is optimistic and can match broad spans to several gold entities; unknown pairs remain unscored",
                 "missing_span_category_precedence":"inside source token piece (now representable); same text at unannotated decoded occurrence; any overlapping decoded span; no overlap; flags retained; same string does not prove entity identity"},

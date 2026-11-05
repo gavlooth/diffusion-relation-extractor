@@ -44,6 +44,26 @@ Deployed on **2026-11-03**, preserving saved update **947**, and resumed joint t
 
 At **21:55:28 UTC**, all **1,740 deployed source hashes and seven executable hashes** matched the build manifest; the active process's executable hash also matched. Saved checkpoint **949** retained the new inventory and joint-training settings. Source manifest SHA256: `d4efd60d3effcdf0044285d6d68c18f60e19008eb38a182906f767e9a175c60e`; running `prod_train`: `0b6df03a48ddb12e09f46f926682a6ef9dc71a2eeb5ac7b09233f17fe0f405ec`. Later changes are documentation only. Obsolete fitting source/CLI/runtime executables and transfer scaffolding were removed; checkpoints and useful evidence remain preserved.
 
+### Low-F1 diagnosis, checkpoint 1680 on native-216
+
+`eval_modes` with `loss_stages` on 2026-11-05 (training paused 13:32–14:47 UTC, resumed from saved 1692). Proposed mode: F1 **27.0%** (95% CI 22.5–31.8%), TP 279 / FP 379 / FN 1,130 over 216 documents. Per-document counts reproduced the earlier native-54 run of the same checkpoint on 52 of 54 documents; the other two differ by at most one count. Validation differences between checkpoints are model changes, but 54 documents cannot rank them reliably.
+
+| Gold triples (1,409) | Proposed | Gold entities provided (1,112, 166 docs) |
+|---|---:|---:|
+| Output | 19.8% | 41.6% |
+| Entity pair never in retained pool | 31.3% | 5.8% |
+| Pair in pool, gold relation never proposed | 17.7% | 18.9% |
+| In pool, outscored by another candidate | 30.0% | 32.6% |
+| In pool, outscored by EMPTY | 1.1% | 1.1% |
+| Removed by document selection or after it | 0% | 0% |
+
+- Of the 718 proposed-mode gold triples present in the pool, 413 lose their best slot to a candidate the metric cannot score (span matches no annotated entity, or the pair is unrated), 68 to another rated pair or relation and 16 to EMPTY. In exhaustive ReDocRED, 75 lose to non-entity spans and 64 to another real pair or relation.
+- 84.4% of gold mentions appear somewhere in the retained pool, against 49.9% in final output. About 20% of retained endpoints are at least 64 bytes long, against 0.4% of gold mentions.
+- Document selection loses no gold triple; it raises TP from 221 for independent slot winners to 279.
+- Shifting EMPTY's score does not help: proposed F1 for independent winners peaks at the current offset (22.2%); larger offsets remove ReDocRED TP as fast as FP.
+
+Main loss points, in order: candidate generation (49% of gold never retained) and within-slot ranking against wrong-boundary or unrated candidates (29%). Abstention, document selection and run-to-run noise are not material. Report: Spark `dataset-labels-20261103/diagnosis-20261105/eval-1680-216-loss-stages.json`.
+
 ## Historical failed-fit evidence
 
 The previous approximate 942→530 relation-function fit is **historical**, not the implementation or deployment measurement of the dataset correction. Baseline v5/v8 validation 936 preceded clean saved 937; the fit ran at v6/v9 and did not restore quality at validation 938. Its recorded runtime/state successes below do not justify another fit or head change.
