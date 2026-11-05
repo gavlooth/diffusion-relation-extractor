@@ -15,6 +15,7 @@ use dre_relations::SlotPlan;
 use serde::{Deserialize,Serialize};
 use serde_json::{Value,json};
 use crate::{OntologyConfig,RelationExtractor,RelationExtractorConfig,TextConfig};
+use crate::eval::production_validation::SELECTION_SCORE_IDENTITY;
 use super::checkpoint_bundle::{TOKENIZER_CONFIG_FILE,TokenizerFiles,load_bundle};
 use super::production_checkpoint::{OPTIMIZER_FILE,ResumeState,cleanup_incomplete_bundles,production_optimizer,read_resume,save_production_bundle};
 use super::production_data::{Loader,LoaderConfig,LoaderState,ProductionExample,fixed_validation};
@@ -216,9 +217,12 @@ fn relocate_loader_state(saved:&mut LoaderState,requested:&LoaderConfig,previous
 }
 fn reset_selection_for_policy(state:&mut ResumeState,previous_policy:Option<&str>,previous_attention_policy:Option<&str>)->Option<Value>{
     if previous_policy==Some(crate::config::CANDIDATE_SELECTION_POLICY)
-        &&previous_attention_policy==Some(crate::config::LOCAL_ATTENTION_POLICY){return None;}
+        &&previous_attention_policy==Some(crate::config::LOCAL_ATTENTION_POLICY)
+        &&state.selection_score_identity.as_deref()==Some(SELECTION_SCORE_IDENTITY){return None;}
+    let previous_selection_score_identity=state.selection_score_identity.replace(SELECTION_SCORE_IDENTITY.into());
     Some(json!({"previous_policy":previous_policy,"current_policy":crate::config::CANDIDATE_SELECTION_POLICY,
         "previous_attention_policy":previous_attention_policy,"current_attention_policy":crate::config::LOCAL_ATTENTION_POLICY,
+        "previous_selection_score_identity":previous_selection_score_identity,"current_selection_score_identity":SELECTION_SCORE_IDENTITY,
         "previous_best_f1":state.best_f1.take(),"previous_latest_f1":state.latest_f1.take(),"selection_reset":true}))
 }
 fn loader_snapshot(loader:&Loader,path:&Path)->Result<Value,String> {
@@ -274,6 +278,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         let state=ResumeState{version:1,next_step:0,total_steps:options.steps,elapsed_seconds:0.0,consumed_tokens:0,
             rng_seed:options.seed,accumulation:options.accumulation,batch_documents:options.batch_documents,batch_tokens:options.batch_tokens,
             packing:options.packing_limits(&config),packing_policy:PACKING_POLICY.into(),best_f1:None,latest_f1:None,loader:Value::Null,
+            selection_score_identity:Some(SELECTION_SCORE_IDENTITY.into()),
             validation_identity:String::new(),validation_per_shard:options.validation_per_shard,
             recorded_options:serde_json::to_value(options).map_err(|e|e.to_string())?,tensor_transfer:None,
             nonfinite_gradient_retries:0,nonfinite_gradient_failures:0,failed_batch:None};
@@ -307,6 +312,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
     log(&mut metrics,json!({"kind":"start","options":options,"step":state.next_step,"model":config.model,
         "validation_identity":state.validation_identity,"query_count":"next_power_of_two(max(256,ceil(T/2)))",
         "candidate_selection_policy":crate::config::CANDIDATE_SELECTION_POLICY,
+        "selection_score_identity":state.selection_score_identity,
         "local_attention_radius":dre_attention::LOCAL_ATTENTION_RADIUS,"local_attention_policy":crate::config::LOCAL_ATTENTION_POLICY,
         "selection_policy_transition":selection_policy_transition,
         "rounds":10,"feedback":crate::config::FEEDBACK_POLICY,"draws":16,"phase_file":phase_path,
@@ -415,8 +421,9 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             let _phase=profile::phase("validation",||device.clone());
             plain.seed(seed(state.rng_seed,state.next_step,usize::MAX));
             let report=validation(&model.valid(),&config,&heldout,&tokenizer_files,&plain)?;
-            let f1=report["f1"].as_f64().or_else(||report["metrics"]["f1"].as_f64()).ok_or("validation report lacks numeric f1")?;
-            let best=state.record_selection(f1);log(&mut metrics,json!({"kind":"validation","step":state.next_step,"report":report}))?;
+            let selection_score=report["selection_score"].as_f64().ok_or("validation report lacks numeric selection_score")?;
+            let best=state.record_selection(selection_score);
+            log(&mut metrics,json!({"kind":"validation","step":state.next_step,"selection_score":selection_score,"report":report}))?;
             if options.checked_diagnostics&&!checked.is_empty(){
                 let tokenizer=dre_text::SentencePieceTokenizer::from_model_bytes(&tokenizer_files.model_bytes).map_err(|error|error.to_string())?;
                 let report=crate::eval::production_validation::extraction_diagnostics(&model.valid(),&config,&checked,
@@ -434,6 +441,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
     state.elapsed_seconds=elapsed_before+started.elapsed().as_secs_f64();state.loader=loader_snapshot(&loader,&bundled_tokenizer)?;
     save_production_bundle(&options.output,"latest",&model,&config,&tokenizer_files,&optimizer,&state).map_err(|e|e.to_string())?;
     log(&mut metrics,json!({"kind":"finish","step":state.next_step,"consumed_tokens":state.consumed_tokens,"best_f1":state.best_f1,
+        "selection_score":state.latest_f1,"selection_score_identity":state.selection_score_identity,
         "memory_guard":memory_guard.checkpoint_requested(),"elapsed_seconds":state.elapsed_seconds}))?;
     if memory_guard.checkpoint_requested(){return Err("memory guard requested graceful checkpoint exit".into());}
     Ok(())
@@ -626,6 +634,7 @@ mod phase_telemetry_tests {
             packing:MicrobatchLimits {row_tokens:512,row_slots:256,max_padded_tokens:2048,max_padded_slots:1024,
                 length_bucket:32,max_document_tokens:4096},
             packing_policy:PACKING_POLICY.into(),best_f1:Some(0.25),latest_f1:Some(0.125),
+            selection_score_identity:Some(SELECTION_SCORE_IDENTITY.into()),
             loader:json!({"pending_seed":u64::MAX,"draw":47}),validation_identity:"full-native-cohort".into(),
             validation_per_shard:2,recorded_options:serde_json::to_value(&options).unwrap(),tensor_transfer:None,
             nonfinite_gradient_retries:1,nonfinite_gradient_failures:0,failed_batch:Some("pending-batch".into())}
@@ -752,21 +761,38 @@ mod phase_telemetry_tests {
 
     #[test]
     fn candidate_policy_transition_resets_only_incomparable_selection_scores_cpu(){
-        for previous_policy in [None,Some("first_valid_sample_v1")] {
-            let mut state=resume_fixture(&ProductionOptions::default());
+        for (previous_policy,previous_score_identity) in [
+            (None,Some(SELECTION_SCORE_IDENTITY)),
+            (Some("first_valid_sample_v1"),Some(SELECTION_SCORE_IDENTITY)),
+            (Some(crate::config::CANDIDATE_SELECTION_POLICY),None),
+            (Some(crate::config::CANDIDATE_SELECTION_POLICY),Some("pooled_validation_micro_f1")),
+        ]{
+            let mut saved=serde_json::to_value(resume_fixture(&ProductionOptions::default())).unwrap();
+            if let Some(identity)=previous_score_identity{saved["selection_score_identity"]=json!(identity);}
+            else{saved.as_object_mut().unwrap().remove("selection_score_identity");}
+            let mut state:ResumeState=serde_json::from_value(saved).unwrap();
+            state.validate().unwrap();
             let mut expected=state.clone();
             expected.best_f1=None;expected.latest_f1=None;
+            expected.selection_score_identity=Some(SELECTION_SCORE_IDENTITY.into());
             let transition=reset_selection_for_policy(&mut state,previous_policy,Some(crate::config::LOCAL_ATTENTION_POLICY)).unwrap();
             assert_eq!(transition,json!({"previous_policy":previous_policy,
                 "current_policy":crate::config::CANDIDATE_SELECTION_POLICY,
                 "previous_attention_policy":crate::config::LOCAL_ATTENTION_POLICY,"current_attention_policy":crate::config::LOCAL_ATTENTION_POLICY,
+                "previous_selection_score_identity":previous_score_identity,"current_selection_score_identity":SELECTION_SCORE_IDENTITY,
                 "previous_best_f1":0.25,"previous_latest_f1":0.125,"selection_reset":true}));
             assert_eq!(serde_json::to_value(&state).unwrap(),serde_json::to_value(&expected).unwrap(),
                 "policy migration must preserve optimizer clocks, schedule, RNG, loader, and all other resume state");
-            assert!(state.record_selection(0.1),"first exact-policy validation must select even below the historical best");
+            assert!(state.record_selection(0.1),"first current-policy validation must select even below the historical best");
             let selected=serde_json::to_value(&state).unwrap();
             assert!(reset_selection_for_policy(&mut state,Some(crate::config::CANDIDATE_SELECTION_POLICY),Some(crate::config::LOCAL_ATTENTION_POLICY)).is_none());
             assert_eq!(serde_json::to_value(&state).unwrap(),selected,"same-policy resumes must preserve their selected best");
+            assert!(!state.record_selection(0.09),"later lower selection scores must not replace the selected best");
+            assert_eq!(state.best_f1,Some(0.1));assert_eq!(state.latest_f1,Some(0.09));
+            let saved=serde_json::to_value(&state).unwrap();
+            let mut restored:ResumeState=serde_json::from_value(saved.clone()).unwrap();
+            assert!(reset_selection_for_policy(&mut restored,Some(crate::config::CANDIDATE_SELECTION_POLICY),Some(crate::config::LOCAL_ATTENTION_POLICY)).is_none());
+            assert_eq!(serde_json::to_value(&restored).unwrap(),saved,"persisted identity must prevent a second reset");
         }
         let mut state=resume_fixture(&ProductionOptions::default());
         let original=serde_json::to_value(&state).unwrap();
@@ -786,6 +812,19 @@ mod phase_telemetry_tests {
         let selected=serde_json::to_value(&state).unwrap();
         assert!(reset_selection_for_policy(&mut state,Some(crate::config::CANDIDATE_SELECTION_POLICY),Some(crate::config::LOCAL_ATTENTION_POLICY)).is_none());
         assert_eq!(serde_json::to_value(&state).unwrap(),selected);
+    }
+
+    #[test]
+    fn record_selection_compares_human_source_selection_scores_cpu(){
+        let mut state=resume_fixture(&ProductionOptions::default());
+        let lower_human_score=json!({"f1":0.99,"selection_score":0.2});
+        assert!(!state.record_selection(lower_human_score["selection_score"].as_f64().unwrap()));
+        assert_eq!(state.best_f1,Some(0.25));assert_eq!(state.latest_f1,Some(0.2));
+        let higher_human_score=json!({"f1":0.01,"selection_score":0.3});
+        assert!(state.record_selection(higher_human_score["selection_score"].as_f64().unwrap()));
+        assert_eq!(state.best_f1,Some(0.3));assert_eq!(state.latest_f1,Some(0.3));
+        assert!(!state.record_selection(0.3),"ties must not replace the best checkpoint");
+        assert_eq!(state.best_f1,Some(0.3));assert_eq!(state.latest_f1,Some(0.3));
     }
 
     #[test]

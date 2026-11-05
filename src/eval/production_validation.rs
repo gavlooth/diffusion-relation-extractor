@@ -1,4 +1,4 @@
-//! Production extraction validation. Selection uses strict proposed-mode triples, never test data.
+//! Production extraction validation. Selection uses human-labeled proposed-mode triples, never test data.
 use std::collections::BTreeMap;
 use std::time::Instant;
 use burn::prelude::Device;
@@ -10,6 +10,8 @@ use crate::train::production_data::ProductionExample;
 use super::modes::{Counts,mode_document_map,report_mode_coverage,score};
 
 pub const VALIDATION_DOCUMENT_WORKERS_ENV:&str="DRE_VALIDATION_DOCUMENT_WORKERS";
+pub(crate) const SELECTION_SOURCES:[&str;2]=["redfm","redocred"];
+pub(crate) const SELECTION_SCORE_IDENTITY:&str="native_validation_redfm_redocred_micro_f1_v1";
 fn parse_document_workers(value:Option<&str>)->Result<usize,String>{
     let workers=match value{Some(value)=>value.parse::<usize>().map_err(|_|format!("{VALIDATION_DOCUMENT_WORKERS_ENV} must be a positive integer"))?,None=>4};
     if workers==0{return Err(format!("{VALIDATION_DOCUMENT_WORKERS_ENV} must be a positive integer"));}
@@ -127,8 +129,25 @@ fn assemble_report(primary:Value,selection_mode:ExtractionMode,documents:usize,p
     if primary["documents_skipped"].as_u64()!=Some(0){
         return Err(format!("selected {selected} evaluation is incomplete: {}",primary["failures"]));
     }
+    let mut sources:BTreeMap<&str,Counts>=BTreeMap::new();
+    if let Some(slices)=primary["slices"].as_object(){
+        for (key,slice) in slices{
+            let source=key.split('/').next().ok_or("validation slice lacks source")?;
+            let counts=sources.entry(source).or_default();
+            for (field,total) in [("tp",&mut counts.tp),("fp",&mut counts.fp),("fn_",&mut counts.fn_)]{
+                *total+=slice["details"][field].as_u64().ok_or_else(||format!("validation slice {key} lacks numeric {field}"))?;
+            }
+        }
+    }
+    let mut selection=Counts::default();
+    let by_source:BTreeMap<_,_>=sources.into_iter().map(|(source,counts)|{
+        if SELECTION_SOURCES.contains(&source){selection.add(&counts);}
+        let values=counts.metrics();
+        (source,json!({"tp":counts.tp,"fp":counts.fp,"fn":counts.fn_,"precision":values[3],"recall":values[4],"f1":values[5]}))
+    }).collect();
     let mut report=json!({"f1":primary["f1"],"counts":primary["counts"],"selection_phase":native_validation.then_some(2),"selection_mode":selection_mode,
         "selection_eligible":native_validation,"evaluation_role":if native_validation{"native_validation"}else{"checked_diagnostic"},
+        "by_source":by_source,"selection_score":selection.metrics()[5],"selection_sources":SELECTION_SOURCES,
         "documents":documents,"seconds":seconds,"evaluation_streams":workers,
         "document_worker_control":VALIDATION_DOCUMENT_WORKERS_ENV,
         "document_execution":if workers==1{"inline_caller_thread"}else{"parallel_document_streams"},
@@ -236,6 +255,45 @@ mod tests {
                 assert!(error.contains(&format!("selected {name} evaluation is incomplete")));
                 assert!(error.contains("missing"));
             }
+        }
+    }
+    #[test]
+    fn selection_score_uses_human_source_micro_counts_from_selected_mode_slices_cpu(){
+        for mode in [ExtractionMode::ProposedEntities,ExtractionMode::ProvidedEntities]{
+            let primary=json!({"f1":0.99,"counts":[1007,7,15],"documents_skipped":0,"slices":{
+                "sredfm/zh/validation":{"details":{"tp":1000,"fp":0,"fn_":0}},
+                "redfm/en/validation":{"details":{"tp":2,"fp":1,"fn_":3}},
+                "redfm/zh/validation":{"details":{"tp":1,"fp":2,"fn_":4}},
+                "redocred/en/validation":{"details":{"tp":4,"fp":4,"fn_":8}},
+                "webred/en/validation":{"details":{"tp":0,"fp":500,"fn_":0}}
+            }});
+            let report=assemble_report(primary.clone(),mode,5,"policy".into(),0.0,1,true).unwrap();
+            assert_eq!(report["f1"],primary["f1"]);assert_eq!(report["counts"],primary["counts"]);
+            assert_eq!(report["selection_sources"],json!(["redfm","redocred"]));
+            assert_eq!(report["selection_score"],14.0/36.0);
+            assert_eq!(report["by_source"]["redfm"],json!({"tp":3,"fp":3,"fn":7,
+                "precision":0.5,"recall":0.3,"f1":6.0/16.0}));
+            assert_eq!(report["by_source"]["redocred"],json!({"tp":4,"fp":4,"fn":8,
+                "precision":0.5,"recall":4.0/12.0,"f1":0.4}));
+            assert_eq!(report["by_source"]["sredfm"]["tp"],1000);
+            assert_eq!(report["by_source"]["webred"]["fp"],500);
+        }
+    }
+    #[test]
+    fn selection_score_handles_missing_sources_and_zero_denominator_cpu(){
+        for (slices,expected) in [
+            (json!({}),0.0),
+            (json!({"sredfm/zh/validation":{"details":{"tp":100,"fp":0,"fn_":0}}}),0.0),
+            (json!({"redfm/en/validation":{"details":{"tp":0,"fp":0,"fn_":0}},
+                "redocred/en/validation":{"details":{"tp":0,"fp":0,"fn_":0}}}),0.0),
+            (json!({"redfm/en/validation":{"details":{"tp":2,"fp":1,"fn_":3}}}),0.5),
+            (json!({"redocred/en/validation":{"details":{"tp":1,"fp":2,"fn_":1}}}),0.4),
+            (json!({"redfm/en/validation":{"details":{"tp":0,"fp":2,"fn_":1}}}),0.0),
+        ]{
+            let primary=json!({"f1":0.9,"counts":[100,0,0],"documents_skipped":0,"slices":slices});
+            let report=assemble_report(primary,ExtractionMode::ProposedEntities,1,"policy".into(),0.0,1,true).unwrap();
+            assert_eq!(report["selection_score"],expected);
+            assert_eq!(report["selection_sources"],json!(["redfm","redocred"]));
         }
     }
     #[test]

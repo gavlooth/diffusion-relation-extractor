@@ -5,14 +5,26 @@ use std::collections::{BTreeMap,BTreeSet};
 pub(super) type RawSpan=(usize,usize);
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq)]
-pub(super) enum EntityIdentity {Missing,Ambiguous,Known(usize)}
+pub(super) enum EntityIdentity {Missing,BoundaryError,Ambiguous,Known(usize)}
 impl EntityIdentity {
-    pub(super) fn known(self)->Option<usize> {match self {Self::Known(entity)=>Some(entity),Self::Missing|Self::Ambiguous=>None}}
+    pub(super) fn known(self)->Option<usize> {match self {Self::Known(entity)=>Some(entity),Self::Missing|Self::BoundaryError|Self::Ambiguous=>None}}
 }
 
 pub(super) fn entity_identity(record:&Record,mentions:impl Clone+Iterator<Item=RawSpan>)->EntityIdentity {
-    let matches=crate::eval::modes::exact_entity_matches(record,mentions);
-    match matches.as_slice() {[]=>EntityIdentity::Missing,[entity]=>EntityIdentity::Known(*entity),_=>EntityIdentity::Ambiguous}
+    let matches=crate::eval::modes::exact_entity_matches(record,mentions.clone());
+    match matches.as_slice() {
+        [] if mentions.clone().any(|(start,end)|start<end&&boundary_error_mentions(record).any(|(a,b)|
+            start<b&&end>a&&(start<a||end>b)))=>EntityIdentity::BoundaryError,
+        []=>EntityIdentity::Missing,[entity]=>EntityIdentity::Known(*entity),_=>EntityIdentity::Ambiguous,
+    }
+}
+
+/// Exact mentions of any entity take precedence over these partial-source overlap negatives.
+pub(super) fn boundary_error_mentions(record:&Record)->impl Iterator<Item=RawSpan>+'_ {
+    let partial=matches!(record.source.as_str(),"sredfm"|"redfm"|"klue"|"webred");
+    record.entities.iter().enumerate().filter(move |(entity,_)|partial&&record.relations.iter().any(|relation|
+        relation.label!="NO_RELATION"&&(relation.subject==*entity||relation.object==*entity)))
+        .flat_map(|(_,entity)|entity.mentions.iter().map(|mention|(mention.start,mention.end)))
 }
 
 /// Linker equivalence is separate from relation annotation indices and rated pairs.
@@ -57,6 +69,9 @@ pub(super) fn fact_target_for_identities(record:&Record,config:&RelationExtracto
         return FactTarget {value:None,gold:None};
     }
     let mut result=FactTarget {value:None,gold:None};
+    if subject==EntityIdentity::BoundaryError||object==EntityIdentity::BoundaryError {
+        return FactTarget {value:Some(false),gold:None};
+    }
     if subject==EntityIdentity::Ambiguous||object==EntityIdentity::Ambiguous {return result;}
     if let (EntityIdentity::Known(subject),EntityIdentity::Known(object))=(subject,object) {
         let selected=GoldTriple {subject,object,label};
@@ -96,6 +111,83 @@ mod tests {
     }
     fn fact(record:&Record,config:&RelationExtractorConfig,label:usize)->FactTarget {
         fact_target(record,config,"redocred",label,Some((1,4)),Some((14,18)),None)
+    }
+
+    fn boundary_fixture(source:&str)->(Record,RelationExtractorConfig) {
+        let (mut record,mut config)=fixture();record.source=source.into();
+        config.ontology.labels[1]=format!("{source}:r");config.ontology.labels[2]=format!("{source}:other");
+        record.relations[0].label=config.ontology.labels[1].clone();
+        record.relations[0].metadata=serde_json::json!({"candidate_label":config.ontology.labels[1]});
+        super::super::exp004_tests::refresh_schemas(&mut config);
+        (record,config)
+    }
+
+    #[test]
+    fn partial_sources_reject_containing_and_crossing_mentions_cpu() {
+        for source in ["sredfm","redfm","klue","webred"] {
+            let (record,config)=boundary_fixture(source);
+            let omitted=BTreeSet::from([GoldTriple{subject:0,object:1,label:1}]);
+            for span in [(0,5),(0,4),(1,5),(0,2),(3,5)] {for label in [1,2] {
+                let expected=FactTarget{value:Some(false),gold:None};
+                assert_eq!(entity_identity(&record,std::iter::once(span)),EntityIdentity::BoundaryError);
+                assert_eq!(fact_target(&record,&config,source,label,Some(span),Some((14,18)),None),expected,"{source} {span:?}");
+                assert_eq!(fact_target(&record,&config,source,label,Some((14,18)),Some(span),None),expected,"{source} object {span:?}");
+                assert_eq!(fact_target(&record,&config,source,label,Some(span),Some((14,18)),Some(&omitted)),expected);
+                assert_eq!(fact_target_for_identities(&record,&config,source,label,
+                    entity_identity(&record,std::iter::once(span)),EntityIdentity::Known(1),None),expected);
+            }}
+            assert_eq!(EntityIdentity::BoundaryError.known(),None);
+        }
+    }
+
+    #[test]
+    fn partial_sources_keep_nested_disjoint_and_unrelated_mentions_unknown_cpu() {
+        for source in ["sredfm","redfm","klue","webred"] {
+            let (mut record,config)=boundary_fixture(source);
+            for span in [(2,3),(1,3),(2,4),(0,1),(4,5),(19,24),(20,24),(0,0),(2,2)] {
+                for label in [1,2] {
+                    assert_eq!(fact_target(&record,&config,source,label,Some(span),Some((14,18)),None),
+                        FactTarget{value:None,gold:None},"{source} {span:?}");
+                }
+            }
+            record.relations[0].label="NO_RELATION".into();
+            assert_eq!(fact_target(&record,&config,source,1,Some((0,5)),Some((14,18)),None).value,None,
+                "negative-only annotations do not identify positive-relation mentions");
+        }
+    }
+
+    #[test]
+    fn partial_sources_preserve_exact_alias_ratings_and_ambiguity_cpu() {
+        for source in ["sredfm","redfm","klue","webred"] {
+            let (mut record,config)=boundary_fixture(source);
+            assert_eq!(fact_target(&record,&config,source,1,Some((1,4)),Some((14,18)),None),
+                FactTarget{value:Some(true),gold:Some(GoldTriple{subject:0,object:1,label:1})});
+            assert_eq!(fact_target(&record,&config,source,2,Some((1,4)),Some((14,18)),None).value,
+                (source=="klue").then_some(false));
+            let mut alias=record.entities[2].mentions[0].clone();alias.start=0;alias.end=5;alias.text="Alice".into();
+            record.entities[2].mentions.push(alias);
+            assert_eq!(entity_identity(&record,std::iter::once((0,5))),EntityIdentity::Known(2));
+            assert_eq!(fact_target(&record,&config,source,1,Some((0,5)),Some((14,18)),None).value,None,
+                "an exact mention of an unrelated entity takes precedence over overlap");
+            let mut duplicate=record.entities[2].clone();duplicate.id=record.entities.len();record.entities.push(duplicate);
+            assert_eq!(fact_target(&record,&config,source,1,Some((0,5)),Some((14,18)),None).value,None,
+                "ambiguous exact mentions remain unknown");
+            let mut duplicate=record.entities[1].clone();duplicate.id=record.entities.len();record.entities.push(duplicate);
+            assert_eq!(fact_target(&record,&config,source,1,Some((0,2)),Some((14,18)),None),
+                FactTarget{value:Some(false),gold:None},"one wrong endpoint suffices even if the other is ambiguous");
+        }
+    }
+
+    #[test]
+    fn redocred_unmatched_mentions_keep_exhaustive_targets_cpu() {
+        let (mut record,config)=fixture();
+        for span in [Some((0,5)),Some((0,2)),Some((2,3)),Some((0,1)),Some((19,24)),None] {for label in [1,2] {
+            assert_eq!(fact_target(&record,&config,"redocred",label,span,Some((14,18)),None),
+                FactTarget{value:Some(false),gold:None});
+        }}
+        let mut duplicate=record.entities[1].clone();duplicate.id=record.entities.len();record.entities.push(duplicate);
+        assert_eq!(fact_target(&record,&config,"redocred",1,Some((0,5)),Some((14,18)),None).value,None,
+            "exhaustive sources still keep an ambiguous endpoint unknown");
     }
 
     #[test]
@@ -182,7 +274,7 @@ mod tests {
         assert_eq!(fact(&record,&config,1).value,Some(true));
         assert_eq!(fact(&record,&config,2).value,Some(false),"wrong relation on a rated pair is known");
         assert_eq!(fact_target(&record,&config,"redocred",1,Some((14,18)),Some((1,4)),None).value,None,"unrated reverse is unknown");
-        assert_eq!(fact_target(&record,&config,"redocred",1,Some((0,5)),Some((14,18)),None).value,None,"surface overlap is not exact alias matching");
+        assert_eq!(fact_target(&record,&config,"redocred",1,Some((0,5)),Some((14,18)),None).value,Some(false),"wrong mention edges are known false on partial sources");
         assert_eq!(fact_target(&record,&config,"redocred",1,None,Some((14,18)),None).value,None);
         let mut explicit=record.relations[0].clone();explicit.subject=1;explicit.object=0;explicit.label="NO_RELATION".into();
         record.relations.push(explicit);
@@ -258,11 +350,12 @@ mod tests {
 
     #[test]
     fn wrong_schema_fact_candidates_are_not_negative_supervision() {
-        let (record,mut config)=fixture();
+        let (mut record,mut config)=fixture();record.source="klue".into();
         config.ontology.labels.push("sredfm:other".into());
         super::super::exp004_tests::refresh_schemas(&mut config);
         let foreign=config.ontology.labels.len()-1;
         assert_eq!(fact_target(&record,&config,"redocred",foreign,Some((1,4)),Some((14,18)),None).value,None);
+        assert_eq!(fact_target(&record,&config,"redocred",foreign,Some((0,5)),Some((14,18)),None).value,None);
         assert_eq!(fact_target(&record,&config,"redocred",1,Some((1,4)),Some((14,18)),None).value,Some(true));
     }
 }

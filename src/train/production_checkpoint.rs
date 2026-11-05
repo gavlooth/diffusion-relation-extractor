@@ -54,8 +54,12 @@ pub struct ResumeState {
     pub batch_tokens: usize,
     pub packing: super::production_packing::MicrobatchLimits,
     pub packing_policy: String,
+    /// Best and latest selection-score F1 over REDFM and ReDocRED, not pooled validation F1.
     pub best_f1: Option<f64>,
     pub latest_f1: Option<f64>,
+    /// Missing in earlier version-1 states; production resume resets their pooled-F1 selection.
+    #[serde(default)]
+    pub selection_score_identity: Option<String>,
     pub loader: serde_json::Value,
     pub validation_identity: String,
     pub validation_per_shard: usize,
@@ -70,10 +74,10 @@ impl ResumeState {
     pub fn learning_rate(&self, optimizer: &crate::config::OptimizerConfig, step: usize) -> f64 {
         optimizer.learning_rate_at(step, self.total_steps)
     }
-    pub fn record_selection(&mut self, f1: f64) -> bool {
-        self.latest_f1 = Some(f1);
-        if !f1.is_finite() || self.best_f1.is_some_and(|best| f1 <= best) { return false; }
-        self.best_f1 = Some(f1); true
+    pub fn record_selection(&mut self, selection_score: f64) -> bool {
+        self.latest_f1 = Some(selection_score);
+        if !selection_score.is_finite() || self.best_f1.is_some_and(|best| selection_score <= best) { return false; }
+        self.best_f1 = Some(selection_score); true
     }
     pub fn validate(&self) -> Result<(), String> {
         if self.version != 1 || self.accumulation == 0 || self.batch_documents == 0
@@ -154,7 +158,7 @@ pub fn save_production_bundle(root: &Path, name: &str, model: &RelationExtractor
         BundleState { phase: 2, optimizer_steps: resume.next_step })?;
     manifest.files.extend(write_training_state(&temp, optimizer, resume)?);
     manifest.ablation_switches.insert("source_query_formula".into(), "next_power_of_two(max(256,ceil(tokens/2)))".into());
-    manifest.ablation_switches.insert("selection_metric".into(), "native_validation_triplet_rated_pair_f1".into());
+    manifest.ablation_switches.insert("selection_metric".into(), crate::eval::production_validation::SELECTION_SCORE_IDENTITY.into());
     manifest.ablation_switches.insert("candidate_selection_policy".into(), crate::config::CANDIDATE_SELECTION_POLICY.into());
     manifest.ablation_switches.insert("selection_local_attention_policy".into(), crate::config::LOCAL_ATTENTION_POLICY.into());
     let path = temp.join(MANIFEST_FILE);
@@ -211,6 +215,7 @@ mod tests {
             packing:super::super::production_packing::MicrobatchLimits {row_tokens:256,row_slots:256,max_padded_tokens:256,
                 max_padded_slots:256,length_bucket:32,max_document_tokens:512},
             packing_policy:super::super::production_packing::PACKING_POLICY.into(),best_f1:None,latest_f1:None,
+            selection_score_identity:Some(crate::eval::production_validation::SELECTION_SCORE_IDENTITY.into()),
             loader:json!({"next_sequence":9}),validation_identity:"fixed".into(),validation_per_shard:1,
             recorded_options:json!({"steps":10}),tensor_transfer:Some(transfer.clone()),nonfinite_gradient_retries:0,
             nonfinite_gradient_failures:0,failed_batch:None};

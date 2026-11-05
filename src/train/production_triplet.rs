@@ -540,14 +540,16 @@ fn candidate_score_loss(scores: Tensor<1>, examples: &ScorerExamples, assignment
     loss / logical_documents.max(1) as f64
 }
 
-/// Immutable source annotation tables, uploaded once. Unknown is the default for
-/// partial sources; ambiguous aliases stay unknown even for exhaustive ReDocRED.
+/// Immutable source annotation tables, uploaded once. Partial sources only reject
+/// rated tuples or wrong mention edges; exhaustive ReDocRED keeps ambiguous aliases unknown.
 struct SourceTruth {
     first_owner: usize,
     owners: usize,
     positive: Tensor<2, Int>,
     negative: Tensor<2, Int>,
     ambiguous: Tensor<2, Int>,
+    aliases: Tensor<2, Int>,
+    relation_mentions: Tensor<2, Int>,
     allowed: Tensor<1, Bool>,
     exhaustive: bool,
     negative_values: Vec<[usize; 5]>,
@@ -556,6 +558,12 @@ struct SourceTruth {
 fn tuple_table(values: &[[usize; 5]], device: &Device) -> Tensor<2, Int> {
     Tensor::from_data(TensorData::new(values.iter().flatten().map(|&value| value as i64)
         .collect::<Vec<_>>(), [values.len(), 5]), (device, burn::tensor::DType::I64))
+}
+
+fn span_table(values: impl Iterator<Item = (usize, usize)>, device: &Device) -> Tensor<2, Int> {
+    let values = values.flat_map(|(start, end)| [start as i64, end as i64]).collect::<Vec<_>>();
+    let rows = values.len() / 2;
+    Tensor::from_data(TensorData::new(values, [rows, 2]), (device, burn::tensor::DType::I64))
 }
 
 fn source_truth(documents: &[Document], examples: &[ProductionExample],
@@ -605,6 +613,8 @@ fn source_truth(documents: &[Document], examples: &[ProductionExample],
             owners: document.queries.len(), positive: tuple_table(&positive, device),
             negative: tuple_table(&negative_values, device),
             ambiguous: Tensor::from_data(TensorData::new(ambiguous.clone(), [ambiguous.len() / 2, 2]), (device, burn::tensor::DType::I64)),
+            aliases: span_table(aliases.keys().copied().filter(|_| !unmatched_empty_known(&record.source)), device),
+            relation_mentions: span_table(super::head_targets::boundary_error_mentions(record), device),
             allowed: Tensor::from_data(TensorData::new(allowed, [config.ontology.labels.len()]), device),
             exhaustive: unmatched_empty_known(&record.source), negative_values,
         })
@@ -636,6 +646,37 @@ fn table_membership<const F: usize>(values: Tensor<2, Int>, table: &Tensor<2, In
     Tensor::cat(output, 0)
 }
 
+/// Compare raw spans with positive-relation mentions in device tiles, excluding every exact alias.
+fn boundary_error_mask(values: Tensor<2, Int>, truth: &SourceTruth) -> Tensor<1, Bool> {
+    let rows = values.dims()[0];
+    let count = truth.relation_mentions.dims()[0];
+    if rows == 0 || count == 0 {
+        return Tensor::<1, Int>::zeros([rows], &values.device()).equal_elem(1);
+    }
+    let mut output = Vec::new();
+    for first in (0..rows).step_by(4096) {
+        let stop = (first + 4096).min(rows);
+        let size = stop - first;
+        let start = values.clone().slice([first..stop, 0..1]);
+        let end = values.clone().slice([first..stop, 1..2]);
+        let mut matches = Tensor::<1, Int>::zeros([size], &values.device()).equal_elem(1);
+        for offset in (0..count).step_by(32) {
+            let last = (offset + 32).min(count);
+            let width = last - offset;
+            let mention_start = truth.relation_mentions.clone().slice([offset..last, 0..1]).reshape([1, width]);
+            let mention_end = truth.relation_mentions.clone().slice([offset..last, 1..2]).reshape([1, width]);
+            let overlaps = start.clone().lower(mention_end.clone().expand([size, width]))
+                .bool_and(end.clone().greater(mention_start.clone().expand([size, width])))
+                .bool_and(start.clone().lower(mention_start.expand([size, width]))
+                    .bool_or(end.clone().greater(mention_end.expand([size, width]))))
+                .int().sum_dim(1).greater_elem(0).reshape([size]);
+            matches = matches.bool_or(overlaps);
+        }
+        output.push(matches.bool_and(start.lower(end).reshape([size])));
+    }
+    Tensor::cat(output, 0).bool_and(table_membership::<2>(values, &truth.aliases).bool_not())
+}
+
 fn pool_values(pool: &dre_relations::triplet_head::GpuCandidatePool, truth: &SourceTruth) -> Tensor<2, Int> {
     let end = truth.first_owner + truth.owners;
     let width = pool.valid.dims()[1];
@@ -654,7 +695,11 @@ fn source_false_mask(pool: &dre_relations::triplet_head::GpuCandidatePool, truth
         let ambiguous = table_membership::<2>(values.clone().slice([0..rows, 0..2]), &truth.ambiguous)
             .bool_or(table_membership::<2>(values.clone().slice([0..rows, 2..4]), &truth.ambiguous));
         ambiguous.bool_not()
-    } else { table_membership::<5>(values.clone(), &truth.negative) };
+    } else {
+        table_membership::<5>(values.clone(), &truth.negative)
+            .bool_or(boundary_error_mask(values.clone().slice([0..rows, 0..2]), truth))
+            .bool_or(boundary_error_mask(values.clone().slice([0..rows, 2..4]), truth))
+    };
     let relation = values.slice([0..rows, 4..5]).reshape([rows]).mask_fill(
         pool.valid.clone().slice([truth.first_owner..truth.first_owner + truth.owners])
             .reshape([rows]).bool_not(), 0);
@@ -665,7 +710,7 @@ fn source_false_mask(pool: &dre_relations::triplet_head::GpuCandidatePool, truth
 }
 
 /// Every retained source-false proposal competes with its own owner's EMPTY.
-/// Normalize by known false rows, not padded capacity or source alias counts.
+/// Normalize within each document by known false rows, not padded capacity or source alias counts.
 fn false_score_loss(scores: Tensor<2>, known_false: Tensor<2, Bool>) -> Tensor<1> {
     let [owners, width] = scores.dims();
     let count = known_false.clone().int().float().sum().clamp_min(1.0);

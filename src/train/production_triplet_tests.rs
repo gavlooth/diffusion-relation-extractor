@@ -1080,6 +1080,84 @@ fn source_pool(plan: &SlotPlan, context: &SourcePointerContext, values: &[Triple
 
 #[test]
 #[ignore = "CUDA regression; requires DRE_TEST_GPU=1"]
+fn partial_source_boundary_mask_matches_host_and_trains_only_known_false_scores_gpu() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device().autodiff();
+    let (original,original_config)=super::super::exp004_tests::example();
+    let layout=BatchLayout::new(DocumentLayout::packed(vec![vec![1]],1),&device);
+    let plan=SlotPlan::queries(&layout.host,&[vec![2]]).unwrap();
+    let context=SourcePointerContext::new(&plan,Tensor::<3>::zeros([1,1,4],&device),&[SourcePointerDocument{
+        row:0,document:0,first_token:0,text:&original.record.text,token_offsets:&[(0,original.record.text.len())],
+    }],Tensor::<1>::zeros([4],&device)).unwrap();
+    let documents=[Document{example:0,row:0,document:0,first_token:0,queries:0..2}];
+    let a=RawSpan{start:1,end:4};let b=RawSpan{start:14,end:18};
+    let values=[
+        TripletValue::Empty,
+        TripletValue::Fact{subject:RawSpan{start:0,end:5},relation:1,object:b},
+        TripletValue::Fact{subject:RawSpan{start:0,end:2},relation:2,object:b},
+        TripletValue::Fact{subject:RawSpan{start:3,end:5},relation:1,object:b},
+        TripletValue::Fact{subject:a,relation:1,object:b},
+        TripletValue::Fact{subject:a,relation:2,object:b},
+        TripletValue::Fact{subject:RawSpan{start:2,end:3},relation:1,object:b},
+        TripletValue::Fact{subject:RawSpan{start:19,end:24},relation:1,object:b},
+        TripletValue::Fact{subject:RawSpan{start:4,end:5},relation:1,object:b},
+        TripletValue::Fact{subject:a,relation:2,object:RawSpan{start:13,end:19}},
+        TripletValue::Fact{subject:a,relation:1,object:RawSpan{start:15,end:17}},
+        TripletValue::Fact{subject:RawSpan{start:0,end:5},relation:3,object:b},
+        TripletValue::Fact{subject:b,relation:1,object:a},
+        TripletValue::Fact{subject:RawSpan{start:0,end:4},relation:1,object:b},
+    ];
+    let width=values.len();let mut pool=source_pool(&plan,&context,&values);
+    let mut valid=vec![true;2*width];valid[2]=false;
+    pool.valid=Tensor::from_data(TensorData::new(valid.clone(),[2,width]),&device);
+    for source in ["sredfm","redfm","klue","webred","redocred"] {for ambiguous in [false,true] {
+        let mut example=original.clone();let mut config=original_config.clone();
+        example.record.source=source.into();example.output_schema=source.into();
+        let foreign=if source=="redocred"{"webred:foreign"}else{"redocred:foreign"};
+        config.ontology.labels=vec!["NO_RELATION".into(),format!("{source}:r"),format!("{source}:other"),foreign.into()];
+        super::super::exp004_tests::refresh_schemas(&mut config);
+        example.record.relations[0].label=config.ontology.labels[1].clone();
+        example.record.relations[0].metadata=serde_json::json!({"candidate_label":config.ontology.labels[1]});
+        let mut alias=example.record.entities[2].mentions[0].clone();alias.start=0;alias.end=4;alias.text="Alic".into();
+        example.record.entities[2].mentions.push(alias);
+        if ambiguous {
+            let mut duplicate=example.record.entities[1].clone();duplicate.id=example.record.entities.len();
+            example.record.entities.push(duplicate);
+        }
+        let truth=source_truth(&documents,std::slice::from_ref(&example),&config,2,&device).unwrap();
+        let mask=source_false_mask(&pool,&truth[0]).to_data().try_to_vec_as::<bool>().unwrap();
+        for owner in 0..2 {for (index,value) in values.iter().enumerate() {
+            let expected=match value {TripletValue::Empty=>false,
+                TripletValue::Fact{subject,relation,object}=>super::super::head_targets::fact_target(
+                    &example.record,&config,source,*relation,Some((subject.start,subject.end)),
+                    Some((object.start,object.end)),None).value==Some(false)};
+            assert_eq!(mask[owner*width+index],expected&&valid[owner*width+index],
+                "{source} ambiguity={ambiguous}, owner={owner}, {value:?}");
+        }}
+        if source!="redocred" {
+            assert!(mask[width+1]&&mask[width+2]&&mask[width+3]&&mask[width+9]);
+            for index in [0,4,6,7,8,10,11,12,13] {assert!(!mask[width+index],"{source} unknown or exact {index}");}
+        }
+        let scores=Tensor::<2>::zeros([2,width],&device).require_grad();
+        let loss=pool_score_loss(scores.clone(),pool.valid.clone(),&pool,&truth,1);
+        assert!((host(loss.clone())[0] as f64-std::f64::consts::LN_2).abs()<1e-6,
+            "false proposals retain one document's average loss regardless of their count");
+        let adjoints=host(scores.grad(&loss.backward()).unwrap());
+        let scale=0.5/mask.iter().filter(|&&known|known).count() as f32;
+        for owner in 0..2 {
+            let count=mask[owner*width..(owner+1)*width].iter().filter(|&&known|known).count();
+            assert!((adjoints[owner*width]+count as f32*scale).abs()<1e-6,"own EMPTY gradient");
+            for index in 1..width {
+                let expected=if mask[owner*width+index]{scale}else{0.0};
+                assert!((adjoints[owner*width+index]-expected).abs()<1e-6,
+                    "{source} ambiguity={ambiguous}, owner={owner}, score={index}");
+            }
+        }
+    }}
+}
+
+#[test]
+#[ignore = "CUDA regression; requires DRE_TEST_GPU=1"]
 fn uploaded_source_truth_matches_native_judgements_and_partial_complement_gpu(){
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
     let device=dre_core::gpu_device().autodiff();let (mut example,mut config)=super::super::exp004_tests::example();
