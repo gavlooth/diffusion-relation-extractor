@@ -443,25 +443,37 @@ fn reference_softplus(value: f64) -> f64 {
 }
 
 #[test]
-fn relative_false_pool_penalizes_wrong_empty_ranking_and_masks_unknowns_cpu() {
-    let device = Device::ndarray().autodiff();
-    let scores = Tensor::<2>::from_data(TensorData::new(
-        vec![-40.0f32, -20.0, 100.0, 8.0, 7.0, f32::NEG_INFINITY], [2, 3]), &device).require_grad();
-    let known = Tensor::<2, Bool>::from_data(TensorData::new(
-        vec![false, true, false, false, true, false], [2, 3]), &device);
-    let loss = false_score_loss(scores.clone(), known);
-    let expected = (reference_softplus(20.0) + reference_softplus(-1.0)) / 2.0;
-    assert!((f64::from(host(loss.clone().inner())[0]) - expected).abs() < 2e-6);
-    let gradients = host(scores.grad(&loss.backward()).unwrap());
-    assert!(gradients[1] > 0.49 && gradients[0] < -0.49);
-    assert!(gradients[4] > 0.0 && gradients[3] < 0.0);
-    assert_eq!(gradients[2], 0.0, "unknown finite alternatives are not false");
-    assert_eq!(gradients[5], 0.0, "masked invalid pool rows are graph safe");
+#[ignore = "CUDA regression; requires DRE_TEST_GPU=1"]
+fn relative_false_pool_single_group_matches_previous_mean_and_gradients_gpu() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device = dre_core::gpu_device().autodiff();
+    for real_entities in [false, true] {
+        let scores = Tensor::<2>::from_data(TensorData::new(
+            vec![-40.0f32, -20.0, 100.0, 8.0, 7.0, f32::NEG_INFINITY], [2, 3]), &device).require_grad();
+        let known = Tensor::<2, Bool>::from_data(TensorData::new(
+            vec![false, true, false, false, true, false], [2, 3]), &device);
+        let real = if real_entities { known.clone() } else {
+            Tensor::<2, Int>::zeros([2,3], &device).equal_elem(1)
+        };
+        let loss = false_score_loss(scores.clone(), known, real);
+        let expected = (reference_softplus(20.0) + reference_softplus(-1.0)) / 2.0;
+        assert!((f64::from(host(loss.clone().inner())[0]) - expected).abs() < 2e-6);
+        let gradients = host(scores.grad(&loss.backward()).unwrap());
+        let expected = [0.5 / (1.0 + (-20.0f64).exp()), 0.5 / (1.0 + 1.0f64.exp())];
+        for (owner, &expected) in expected.iter().enumerate() {
+            assert!((f64::from(gradients[owner*3+1])-expected).abs()<1e-6);
+            assert!((f64::from(gradients[owner*3])+expected).abs()<1e-6);
+        }
+        assert_eq!(gradients[2], 0.0, "unknown finite alternatives are not false");
+        assert_eq!(gradients[5], 0.0, "masked invalid pool rows are graph safe");
+    }
 }
 
 #[test]
-fn relative_false_pool_owner_shifts_preserve_all_gradients_cpu() {
-    let device = Device::ndarray().autodiff();
+#[ignore = "CUDA regression; requires DRE_TEST_GPU=1"]
+fn relative_false_pool_owner_shifts_preserve_group_gradients_gpu() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device = dre_core::gpu_device().autodiff();
     let mut observed = Vec::new();
     for shift in [[0.0f32, 0.0], [11.0, -7.0]] {
         let values = [1.5f32, -0.3, 80.0, -2.0, 0.5, -90.0].iter().enumerate()
@@ -469,7 +481,9 @@ fn relative_false_pool_owner_shifts_preserve_all_gradients_cpu() {
         let scores = Tensor::<2>::from_data(TensorData::new(values, [2, 3]), &device).require_grad();
         let known = Tensor::<2, Bool>::from_data(TensorData::new(
             vec![false, true, false, false, true, false], [2, 3]), &device);
-        let loss = false_score_loss(scores.clone(), known);
+        let real = Tensor::<2, Bool>::from_data(TensorData::new(
+            vec![false, true, false, false, false, false], [2, 3]), &device);
+        let loss = false_score_loss(scores.clone(), known, real);
         let value = host(loss.clone().inner())[0];
         let gradients = host(scores.grad(&loss.backward()).unwrap());
         assert_eq!(gradients[2], 0.0); assert_eq!(gradients[5], 0.0);
@@ -481,13 +495,46 @@ fn relative_false_pool_owner_shifts_preserve_all_gradients_cpu() {
 }
 
 #[test]
-fn relative_false_pool_all_unknown_is_graph_safe_zero_cpu() {
-    let device = Device::ndarray().autodiff();
+#[ignore = "CUDA regression; requires DRE_TEST_GPU=1"]
+fn relative_false_pool_all_unknown_is_graph_safe_zero_gpu() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device = dre_core::gpu_device().autodiff();
     let scores = Tensor::<2>::from_data(TensorData::new(vec![8.0f32, f32::NEG_INFINITY], [1,2]), &device).require_grad();
     let known = Tensor::<2, Int>::zeros([1,2], &device).equal_elem(1);
-    let loss = false_score_loss(scores.clone(), known);
+    let loss = false_score_loss(scores.clone(), known.clone(), known);
     assert_eq!(host(loss.clone().inner()), vec![0.0]);
     assert_eq!(host(scores.grad(&loss.backward()).unwrap()), vec![0.0,0.0]);
+}
+
+#[test]
+#[ignore = "CUDA regression; requires DRE_TEST_GPU=1"]
+fn relative_false_pool_real_entity_gradient_keeps_half_with_many_other_rows_gpu() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device = dre_core::gpu_device().autodiff();
+    // One document, two owners: the real-entity false row has its own EMPTY;
+    // all 256 other-false rows compete with the second owner's EMPTY.
+    let width = 257;
+    let scores = Tensor::<2>::zeros([2,width], &device).require_grad();
+    let mut known = vec![false;2*width];
+    known[1] = true;
+    known[width+1..].fill(true);
+    let mut real = vec![false;2*width];
+    real[1] = true;
+    let loss = false_score_loss(scores.clone(),
+        Tensor::from_data(TensorData::new(known,[2,width]), &device),
+        Tensor::from_data(TensorData::new(real,[2,width]), &device));
+    assert!((f64::from(host(loss.clone().inner())[0])-std::f64::consts::LN_2).abs()<1e-6);
+    let gradients = host(scores.grad(&loss.backward()).unwrap());
+    let sigmoid = 0.5;
+    assert!((gradients[1]/sigmoid-0.5).abs()<1e-6,
+        "the real-entity row receives half the document's loss weight");
+    assert!((gradients[width+1..].iter().sum::<f32>()/sigmoid-0.5).abs()<1e-6);
+    assert!((gradients[0]+0.25).abs()<1e-6);
+    assert!((gradients[width]+0.25).abs()<1e-6);
+    assert!(gradients[2..width].iter().all(|&gradient|gradient==0.0));
+    for &gradient in &gradients[width+1..] {
+        assert!((gradient-0.25/(width-1) as f32).abs()<1e-7);
+    }
 }
 
 #[test]
@@ -1080,7 +1127,7 @@ fn source_pool(plan: &SlotPlan, context: &SourcePointerContext, values: &[Triple
 
 #[test]
 #[ignore = "CUDA regression; requires DRE_TEST_GPU=1"]
-fn partial_source_boundary_mask_matches_host_and_trains_only_known_false_scores_gpu() {
+fn source_false_groups_match_host_identities_and_train_known_false_scores_gpu() {
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
     let device=dre_core::gpu_device().autodiff();
     let (original,original_config)=super::super::exp004_tests::example();
@@ -1118,6 +1165,9 @@ fn partial_source_boundary_mask_matches_host_and_trains_only_known_false_scores_
         super::super::exp004_tests::refresh_schemas(&mut config);
         example.record.relations[0].label=config.ontology.labels[1].clone();
         example.record.relations[0].metadata=serde_json::json!({"candidate_label":config.ontology.labels[1]});
+        let mut negative=example.record.relations[0].clone();
+        negative.subject=1;negative.object=0;negative.label="NO_RELATION".into();
+        example.record.relations.push(negative);
         let mut alias=example.record.entities[2].mentions[0].clone();alias.start=0;alias.end=4;alias.text="Alic".into();
         example.record.entities[2].mentions.push(alias);
         if ambiguous {
@@ -1125,7 +1175,9 @@ fn partial_source_boundary_mask_matches_host_and_trains_only_known_false_scores_
             example.record.entities.push(duplicate);
         }
         let truth=source_truth(&documents,std::slice::from_ref(&example),&config,2,&device).unwrap();
-        let mask=source_false_mask(&pool,&truth[0]).to_data().try_to_vec_as::<bool>().unwrap();
+        let (known_false,real_entity_false)=source_false_masks(&pool,&truth[0]);
+        let mask=known_false.to_data().try_to_vec_as::<bool>().unwrap();
+        let real=real_entity_false.to_data().try_to_vec_as::<bool>().unwrap();
         for owner in 0..2 {for (index,value) in values.iter().enumerate() {
             let expected=match value {TripletValue::Empty=>false,
                 TripletValue::Fact{subject,relation,object}=>super::super::head_targets::fact_target(
@@ -1133,22 +1185,37 @@ fn partial_source_boundary_mask_matches_host_and_trains_only_known_false_scores_
                     Some((object.start,object.end)),None).value==Some(false)};
             assert_eq!(mask[owner*width+index],expected&&valid[owner*width+index],
                 "{source} ambiguity={ambiguous}, owner={owner}, {value:?}");
+            let exact=match value {TripletValue::Empty=>false,
+                TripletValue::Fact{subject,object,..}=>{
+                    use super::super::head_targets::{entity_identity,EntityIdentity};
+                    matches!(entity_identity(&example.record,std::iter::once((subject.start,subject.end))),EntityIdentity::Known(_))
+                        &&matches!(entity_identity(&example.record,std::iter::once((object.start,object.end))),EntityIdentity::Known(_))
+                }};
+            assert_eq!(real[owner*width+index],expected&&valid[owner*width+index]&&exact,
+                "{source} ambiguity={ambiguous}, owner={owner}, real-entity {value:?}");
         }}
         if source!="redocred" {
             assert!(mask[width+1]&&mask[width+2]&&mask[width+3]&&mask[width+9]);
-            for index in [0,4,6,7,8,10,11,12,13] {assert!(!mask[width+index],"{source} unknown or exact {index}");}
+            for index in [0,4,6,7,8,10,11,13] {assert!(!mask[width+index],"{source} unknown or exact {index}");}
+            // An explicit NO_RELATION record rates the reverse pair only where the source defines it.
+            assert_eq!(mask[width+12],matches!(source,"klue"|"webred")&&!ambiguous,"{source} rated reverse pair");
         }
         let scores=Tensor::<2>::zeros([2,width],&device).require_grad();
         let loss=pool_score_loss(scores.clone(),pool.valid.clone(),&pool,&truth,1);
         assert!((host(loss.clone())[0] as f64-std::f64::consts::LN_2).abs()<1e-6,
             "false proposals retain one document's average loss regardless of their count");
         let adjoints=host(scores.grad(&loss.backward()).unwrap());
-        let scale=0.5/mask.iter().filter(|&&known|known).count() as f32;
+        let real_count=real.iter().filter(|&&known|known).count();
+        let other_count=mask.iter().zip(&real).filter(|(known,exact)|**known&&!**exact).count();
+        let groups=usize::from(real_count>0)+usize::from(other_count>0);
+        let scale=|index:usize|if !mask[index] {0.0} else {
+            0.5/(groups*if real[index]{real_count}else{other_count}) as f32
+        };
         for owner in 0..2 {
-            let count=mask[owner*width..(owner+1)*width].iter().filter(|&&known|known).count();
-            assert!((adjoints[owner*width]+count as f32*scale).abs()<1e-6,"own EMPTY gradient");
+            let expected_empty=-(1..width).map(|index|scale(owner*width+index)).sum::<f32>();
+            assert!((adjoints[owner*width]-expected_empty).abs()<1e-6,"own EMPTY gradient");
             for index in 1..width {
-                let expected=if mask[owner*width+index]{scale}else{0.0};
+                let expected=scale(owner*width+index);
                 assert!((adjoints[owner*width+index]-expected).abs()<1e-6,
                     "{source} ambiguity={ambiguous}, owner={owner}, score={index}");
             }
@@ -1190,12 +1257,12 @@ fn uploaded_source_truth_matches_native_judgements_and_partial_complement_gpu(){
         .expand([2,5,5]),-1);
     let documents=[Document{example:0,row:0,document:0,first_token:0,queries:0..2}];
     let initial=source_truth(&documents,&[example.clone()],&config,2,&device).unwrap();
-    assert!(source_false_mask(&pool,&initial[0]).to_data().try_to_vec_as::<bool>().unwrap().iter().all(|&known|!known));
+    assert!(source_false_masks(&pool,&initial[0]).0.to_data().try_to_vec_as::<bool>().unwrap().iter().all(|&known|!known));
     let mut rating=example.record.relations[0].clone();rating.subject=1;rating.object=0;rating.label="NO_RELATION".into();
     example.record.relations.push(rating);
     let round=head.round(&plan,&plan.tensors(&device),&cache,&context,&relation_vectors(3,4,&device),&domains,&state,None).unwrap();
     let rated=source_truth(&documents,&[example.clone()],&config,2,&device).unwrap();
-    assert_eq!(source_false_mask(&pool,&rated[0]).to_data().try_to_vec_as::<bool>().unwrap(),
+    assert_eq!(source_false_masks(&pool,&rated[0]).0.to_data().try_to_vec_as::<bool>().unwrap(),
         vec![false,false,false,false,false,false,true,false,false,false]);
     let unsupported_scores=Tensor::<2>::from_data(TensorData::new(
         vec![0.0f32,f32::NEG_INFINITY,f32::NEG_INFINITY,f32::NEG_INFINITY,f32::NEG_INFINITY,
@@ -1251,7 +1318,7 @@ fn uploaded_source_truth_matches_native_judgements_and_partial_complement_gpu(){
                 current.record.entities.push(duplicate);
             }
             let truth=source_truth(&documents,&[current.clone()],&config,2,&device).unwrap();
-            let mask=source_false_mask(&pool,&truth[0]).to_data().try_to_vec_as::<bool>().unwrap();
+            let mask=source_false_masks(&pool,&truth[0]).0.to_data().try_to_vec_as::<bool>().unwrap();
             for (index,value) in values.iter().enumerate() {
                 let expected=match value { TripletValue::Empty=>false,
                     TripletValue::Fact{subject,relation,object}=>super::super::head_targets::fact_target(
@@ -1263,16 +1330,16 @@ fn uploaded_source_truth_matches_native_judgements_and_partial_complement_gpu(){
     }
     let mut negative_only=example.clone();negative_only.record.relations.retain(|relation|relation.label=="NO_RELATION");
     let truth=source_truth(&documents,&[negative_only],&config,2,&device).unwrap();
-    assert!(source_false_mask(&pool,&truth[0]).to_data().try_to_vec_as::<bool>().unwrap()[6]);
+    assert!(source_false_masks(&pool,&truth[0]).0.to_data().try_to_vec_as::<bool>().unwrap()[6]);
     let mut multilabel=example.clone();let mut co_label=multilabel.record.relations[0].clone();
     co_label.label="webred:P2".into();co_label.metadata=serde_json::json!({"candidate_label":"webred:P2"});
     multilabel.record.relations.push(co_label);
     let truth=source_truth(&documents,&[multilabel],&config,2,&device).unwrap();
-    assert!(!source_false_mask(&pool,&truth[0]).to_data().try_to_vec_as::<bool>().unwrap()[8],
+    assert!(!source_false_masks(&pool,&truth[0]).0.to_data().try_to_vec_as::<bool>().unwrap()[8],
         "another gold fact or co-label is never a source-false alternative");
     let mut all_unknown=example;all_unknown.record.relations.clear();
     let truth=source_truth(&documents,&[all_unknown],&config,2,&device).unwrap();
-    assert!(source_false_mask(&pool,&truth[0]).to_data().try_to_vec_as::<bool>().unwrap().iter().all(|&known|!known));
+    assert!(source_false_masks(&pool,&truth[0]).0.to_data().try_to_vec_as::<bool>().unwrap().iter().all(|&known|!known));
 }
 
 #[test]
@@ -1330,7 +1397,7 @@ fn audited_webred_negative_only_predicate_supervises_tuple_and_scorer_gpu() {
         TripletValue::Fact { subject:a, relation:other_label, object:b },
         TripletValue::Fact { subject:b, relation:negative_label, object:a },
     ]);
-    assert_eq!(source_false_mask(&pool, &truth[0]).to_data().try_to_vec_as::<bool>().unwrap(),
+    assert_eq!(source_false_masks(&pool, &truth[0]).0.to_data().try_to_vec_as::<bool>().unwrap(),
         vec![false, true, false, false, false, true, false, false]);
     let scores = Tensor::<2>::zeros([2, 4], &device).require_grad();
     let scorer_loss = pool_score_loss(scores.clone(), pool.valid.clone(), &pool, &truth, 1);
@@ -1461,7 +1528,7 @@ fn coupled_primary_matching_host_cache_equals_direct_scorer_and_circuit_objectiv
                     let direct = document_event_loss(&fixture.round, &targets, &fixture.documents,
                         logical_documents, pointer_weight, empty_weight)
                         + (candidate_score_loss(scores.clone(), &supervision, &assignment, logical_documents)
-                            + false_score_loss(pool_scores.clone(), false_mask.clone()) / logical_documents as f64) * scorer_weight;
+                            + false_score_loss(pool_scores.clone(), false_mask.clone(), false_mask.clone()) / logical_documents as f64) * scorer_weight;
                     let direct = f64::from(host(direct.inner())[0]);
                     let cached = (data.objective(&assignment[0], pointer_weight, empty_weight, scorer_weight / ROUND_WEIGHT)
                         * ROUND_WEIGHT + negative * scorer_weight) / logical_documents as f64;
@@ -1546,7 +1613,7 @@ fn gpu_sampled_pool_real_rollout_and_extraction() {
         vec![-40.0f32,-20.0,100.0,8.0,7.0,f32::NEG_INFINITY],[2,3]),&device).require_grad();
     let known_false=Tensor::<2,Bool>::from_data(TensorData::new(
         vec![false,true,false,false,true,false],[2,3]),&device);
-    let relative_loss=false_score_loss(relative_scores.clone(),known_false);
+    let relative_loss=false_score_loss(relative_scores.clone(),known_false.clone(),known_false);
     let relative_gradients=host(relative_scores.grad(&relative_loss.backward()).unwrap());
     assert!(relative_gradients[1]>0.49 && relative_gradients[0]< -0.49,
         "known false must compete with its own EMPTY even when both energies are negative");

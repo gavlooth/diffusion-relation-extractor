@@ -613,7 +613,7 @@ fn source_truth(documents: &[Document], examples: &[ProductionExample],
             owners: document.queries.len(), positive: tuple_table(&positive, device),
             negative: tuple_table(&negative_values, device),
             ambiguous: Tensor::from_data(TensorData::new(ambiguous.clone(), [ambiguous.len() / 2, 2]), (device, burn::tensor::DType::I64)),
-            aliases: span_table(aliases.keys().copied().filter(|_| !unmatched_empty_known(&record.source)), device),
+            aliases: span_table(aliases.keys().copied(), device),
             relation_mentions: span_table(super::head_targets::boundary_error_mentions(record), device),
             allowed: Tensor::from_data(TensorData::new(allowed, [config.ontology.labels.len()]), device),
             exhaustive: unmatched_empty_known(&record.source), negative_values,
@@ -647,7 +647,7 @@ fn table_membership<const F: usize>(values: Tensor<2, Int>, table: &Tensor<2, In
 }
 
 /// Compare raw spans with positive-relation mentions in device tiles, excluding every exact alias.
-fn boundary_error_mask(values: Tensor<2, Int>, truth: &SourceTruth) -> Tensor<1, Bool> {
+fn boundary_error_mask(values: Tensor<2, Int>, exact_alias: Tensor<1, Bool>, truth: &SourceTruth) -> Tensor<1, Bool> {
     let rows = values.dims()[0];
     let count = truth.relation_mentions.dims()[0];
     if rows == 0 || count == 0 {
@@ -674,7 +674,7 @@ fn boundary_error_mask(values: Tensor<2, Int>, truth: &SourceTruth) -> Tensor<1,
         }
         output.push(matches.bool_and(start.lower(end).reshape([size])));
     }
-    Tensor::cat(output, 0).bool_and(table_membership::<2>(values, &truth.aliases).bool_not())
+    Tensor::cat(output, 0).bool_and(exact_alias.bool_not())
 }
 
 fn pool_values(pool: &dre_relations::triplet_head::GpuCandidatePool, truth: &SourceTruth) -> Tensor<2, Int> {
@@ -686,39 +686,58 @@ fn pool_values(pool: &dre_relations::triplet_head::GpuCandidatePool, truth: &Sou
     ], 1)
 }
 
-fn source_false_mask(pool: &dre_relations::triplet_head::GpuCandidatePool, truth: &SourceTruth) -> Tensor<2, Bool> {
+/// Return known-false rows and their exact, unambiguous real-entity subset.
+fn source_false_masks(pool: &dre_relations::triplet_head::GpuCandidatePool, truth: &SourceTruth)
+    -> (Tensor<2, Bool>, Tensor<2, Bool>) {
     let width = pool.valid.dims()[1];
     let rows = truth.owners * width;
     let values = pool_values(pool, truth);
     let positive = table_membership::<5>(values.clone(), &truth.positive);
+    let ambiguous = table_membership::<2>(values.clone().slice([0..rows, 0..2]), &truth.ambiguous)
+        .bool_or(table_membership::<2>(values.clone().slice([0..rows, 2..4]), &truth.ambiguous));
+    let subject_alias = table_membership::<2>(values.clone().slice([0..rows, 0..2]), &truth.aliases);
+    let object_alias = table_membership::<2>(values.clone().slice([0..rows, 2..4]), &truth.aliases);
+    let real_entities = subject_alias.clone().bool_and(object_alias.clone())
+        .bool_and(ambiguous.clone().bool_not()).reshape([truth.owners, width]);
     let negative = if truth.exhaustive {
-        let ambiguous = table_membership::<2>(values.clone().slice([0..rows, 0..2]), &truth.ambiguous)
-            .bool_or(table_membership::<2>(values.clone().slice([0..rows, 2..4]), &truth.ambiguous));
         ambiguous.bool_not()
     } else {
         table_membership::<5>(values.clone(), &truth.negative)
-            .bool_or(boundary_error_mask(values.clone().slice([0..rows, 0..2]), truth))
-            .bool_or(boundary_error_mask(values.clone().slice([0..rows, 2..4]), truth))
+            .bool_or(boundary_error_mask(values.clone().slice([0..rows, 0..2]), subject_alias, truth))
+            .bool_or(boundary_error_mask(values.clone().slice([0..rows, 2..4]), object_alias, truth))
     };
     let relation = values.slice([0..rows, 4..5]).reshape([rows]).mask_fill(
         pool.valid.clone().slice([truth.first_owner..truth.first_owner + truth.owners])
             .reshape([rows]).bool_not(), 0);
     let legal = truth.allowed.clone().select(0, relation);
-    negative.bool_and(positive.bool_not()).bool_and(legal)
+    let known_false = negative.bool_and(positive.bool_not()).bool_and(legal)
         .reshape([truth.owners, width])
-        .bool_and(pool.valid.clone().slice([truth.first_owner..truth.first_owner + truth.owners]))
+        .bool_and(pool.valid.clone().slice([truth.first_owner..truth.first_owner + truth.owners]));
+    let real_entity_false = known_false.clone().bool_and(real_entities);
+    (known_false, real_entity_false)
 }
 
 /// Every retained source-false proposal competes with its own owner's EMPTY.
-/// Normalize within each document by known false rows, not padded capacity or source alias counts.
-fn false_score_loss(scores: Tensor<2>, known_false: Tensor<2, Bool>) -> Tensor<1> {
+/// Average real-entity false rows and other false rows separately per document,
+/// then average the nonempty groups. A lone group keeps the full document weight;
+/// a document without known-false rows contributes an attached zero.
+fn false_score_loss(scores: Tensor<2>, known_false: Tensor<2, Bool>,
+    real_entity_false: Tensor<2, Bool>) -> Tensor<1> {
     let [owners, width] = scores.dims();
-    let count = known_false.clone().int().float().sum().clamp_min(1.0);
-    let unknown = known_false.clone().bool_not();
+    let other_false = known_false.clone().bool_and(real_entity_false.clone().bool_not());
+    let real_count = real_entity_false.clone().int().float().sum();
+    let other_count = other_false.clone().int().float().sum();
+    let groups = real_count.clone().greater_elem(0.0).int().float()
+        + other_count.clone().greater_elem(0.0).int().float();
+    let unknown = known_false.bool_not();
     let margin = scores.clone().mask_fill(unknown.clone(), 0.0)
         - scores.slice([0..owners, 0..1]).expand([owners, width]).mask_fill(unknown, 0.0);
-    burn::tensor::activation::softplus(margin, 1.0)
-        .mask_fill(known_false.bool_not(), 0.0).sum() / count
+    let losses = burn::tensor::activation::softplus(margin, 1.0);
+    let real_mean = losses.clone().mask_fill(real_entity_false.bool_not(), 0.0).sum()
+        / real_count.clamp_min(1.0);
+    let other_mean = losses.mask_fill(other_false.bool_not(), 0.0).sum()
+        / other_count.clamp_min(1.0);
+    (real_mean + other_mean) / groups.clamp_min(1.0)
 }
 
 fn pool_score_loss(scores: Tensor<2>, score_valid: Tensor<2, Bool>,
@@ -727,9 +746,10 @@ fn pool_score_loss(scores: Tensor<2>, score_valid: Tensor<2, Bool>,
     let mut loss = Tensor::zeros([1], &scores.device());
     for document in truth {
         let owners = document.first_owner..document.first_owner + document.owners;
-        let known_false = source_false_mask(pool, document)
-            .bool_and(score_valid.clone().slice([owners.clone()]));
-        loss = loss + false_score_loss(scores.clone().slice([owners]), known_false);
+        let (known_false, real_entity_false) = source_false_masks(pool, document);
+        let valid = score_valid.clone().slice([owners.clone()]);
+        loss = loss + false_score_loss(scores.clone().slice([owners]),
+            known_false.bool_and(valid.clone()), real_entity_false.bool_and(valid));
     }
     loss / logical_documents.max(1) as f64
 }
