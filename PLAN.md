@@ -64,6 +64,14 @@ At **21:55:28 UTC**, all **1,740 deployed source hashes and seven executable has
 
 Main loss points, in order: candidate generation (49% of gold never retained) and within-slot ranking against wrong-boundary or unrated candidates (29%). Abstention, document selection and run-to-run noise are not material. Report: Spark `dataset-labels-20261103/diagnosis-20261105/eval-1680-216-loss-stages.json`.
 
+### Boundary negatives and human-labeled checkpoint selection, deployed 2026-11-05
+
+Training resumed at **15:53 UTC from saved update 1715** with two changes (rules in [README](README.md)): wrong-boundary candidates on partial sources are scorer negatives, and the best checkpoint is chosen by micro F1 over REDFM and ReDocRED (`selection_score`). The stored best reset once, from pooled F1 .2747 at 1680; every other resume field was preserved. Learning rate, mixture and model are unchanged.
+
+- Checks on the Spark: CPU tests for targets (13), validation (8), checkpoint (1) and production loop (11) passed. GPU tests passed: the new boundary-mask test (1.1s), the source-truth regression (12.1s) and the WebRED negative-label regression (6.8s). An independent code review found no defects.
+- Updates 1716–1718 saved with finite losses 8.29, 7.35 and 5.16 at 105–157 seconds each. Running `prod_train` is `3b75b25799bc…`.
+- Measurement: after update 1763, the same native-216 `eval_modes` loss-stage evaluation runs automatically and is compared with checkpoint 1680. Results go here.
+
 ## Historical failed-fit evidence
 
 The previous approximate 942→530 relation-function fit is **historical**, not the implementation or deployment measurement of the dataset correction. Baseline v5/v8 validation 936 preceded clean saved 937; the fit ran at v6/v9 and did not restore quality at validation 938. Its recorded runtime/state successes below do not justify another fit or head change.
