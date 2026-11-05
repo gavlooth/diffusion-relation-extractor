@@ -70,7 +70,10 @@ Training resumed at **15:53 UTC from saved update 1715** with two changes (rules
 
 - Checks on the Spark: CPU tests for targets (13), validation (8), checkpoint (1) and production loop (11) passed. GPU tests passed: the new boundary-mask test (1.1s), the source-truth regression (12.1s) and the WebRED negative-label regression (6.8s). An independent code review found no defects.
 - Updates 1716–1718 saved with finite losses 8.29, 7.35 and 5.16 at 105–157 seconds each. Running `prod_train` is `3b75b25799bc…`.
-- Measurement: after update 1763, the same native-216 `eval_modes` loss-stage evaluation runs automatically and is compared with checkpoint 1680. Results go here.
+- Measurement, native-216, same documents, checkpoint 1680 → 1764 (49 updates after deployment; no separate control run). Proposed F1 **27.0% → 34.1%** (95% CI 22.5–31.8% → 28.5–40.8%); recall 19.8% → 31.0%; precision 42.4% → 37.9%; TP 279 → 437, FP 379 → 716; exact span recall 49.9% → 64.5%.
+- Mechanism signature: final endpoints of at least 64 bytes fell from **15.9% to 0.8%**, while the retained pool stayed at 20%. The scorer now rejects long spans, but the circuit still proposes them. Gold triples lost to unscored candidates fell 413 → 283, and slot wins rose 221 → 368. Absent-from-pool losses barely moved (441 → 430 pair, 250 → 225 relation).
+- Per source, proposed F1: SREDFM .259 → .406 and REDFM .444 → .627, both from recall. ReDocRED .247 → .229: TP 100 → 135 but FP 378 → 713, because outputs now land on real entity pairs where exhaustive labels count wrong pairs and relations. Micro F1 over REDFM+ReDocRED (`selection_score` definition) was roughly flat, .283 → .288. Provided-entity mode was unchanged overall (.302 → .300); EMPTY wins rose there (12 → 102 gold triples).
+- Next limits: the circuit still proposes long spans and misses pairs (46% of gold never retained), and wrong-pair/relation discrimination on real entity pairs is now the main precision loss. Report: `diagnosis-20261105/compare-1680-1764.json`.
 
 ## Historical failed-fit evidence
 
