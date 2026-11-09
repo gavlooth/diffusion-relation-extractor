@@ -42,7 +42,7 @@ describe('H009 registered preparation plan', () => {
     expect(plan.working_directory).toBe('/home/christos/dre-scratch/triplet-runs/roi-gpu-20261103/source');
     expect(plan.arms).toHaveLength(2);
     for (const arm of plan.arms) {
-      expect(arm.command.slice(0, 13)).toEqual(['timeout', '--kill-after=30', '3960', 'flock', '--wait', '300', '/tmp/dre-gpu.lock', 'timeout', '--kill-after=30', '3600', 'nice', '-n', '10']);
+      expect(arm.command.slice(0, 13)).toEqual(['timeout', '--kill-after=30', '5760', 'flock', '--wait', '300', '/tmp/dre-gpu.lock', 'timeout', '--kill-after=30', '5400', 'nice', '-n', '10']);
       expect(arm.command).toContain('DRE_CUDA_MEMORY_LIMIT_BYTES=16000000000');
       expect(arm.command).toContain('DRE_CUDA_MEMORY_RESERVE_BYTES=27000000000');
       expect(arm.command.slice(-12)).toEqual(['--output', arm.full, '--documents', '1000', '--modes', 'proposed', '--bootstrap', '200', '--threads', '1', '--draws', '16']);

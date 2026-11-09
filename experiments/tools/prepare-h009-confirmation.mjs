@@ -48,8 +48,8 @@ export function preparationPlan(entry) {
     const action = { kind: 'fixed_checkpoint', bundle: input.bundle, eval: entry.evidence.evaluator.path,
       documents: 1000, args: ['--draws', '16'], eval_memory_limit_bytes: 16000000000 };
     const environment = evaluationEnvironment(action);
-    const command = ['timeout', '--kill-after=30', '3960', 'flock', '--wait', '300', '/tmp/dre-gpu.lock',
-      'timeout', '--kill-after=30', '3600', 'nice', '-n', '10', 'env',
+    const command = ['timeout', '--kill-after=30', '5760', 'flock', '--wait', '300', '/tmp/dre-gpu.lock',
+      'timeout', '--kill-after=30', '5400', 'nice', '-n', '10', 'env',
       ...Object.entries(environment).map(([name, value]) => `${name}=${value}`), ...evaluationCommand(action, full)];
     return { arm, ...input, expected, output, full, command };
   });

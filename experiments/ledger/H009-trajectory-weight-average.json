@@ -731,6 +731,12 @@
       "measurement_change": false,
       "change": "Allowed logged graceful pauses at update boundaries (schedule.training_pauses); confirmation evaluation time limit set from the measured exclusive-GPU rate.",
       "reason": "The first confirmation attempt ran alongside training and timed out: 356/1000 documents in 2,621 s (7.4 s per document), and it halved training speed. Exclusive-GPU evaluations measured 463-483 s per 216 documents (2.1-2.2 s per document), so both 1000-document evaluations take about 75 minutes in a short training pause. No result existed: the control evaluation never completed and nothing was decided."
+    },
+    {
+      "before_any_result": true,
+      "measurement_change": false,
+      "change": "Confirmation evaluation limit 3,600 s -> 5,400 s per native-1000 evaluation (outer 5,760 s).",
+      "reason": "Third attempt, exclusive GPU, no verdict: 618/1000 documents at 2,914 s; with the CPU free the rate was 26 documents per minute (2.3 s per document), giving about 2,300 s for 1,000 documents plus startup, and up to ~4,900 s when the CPU is shared. The first 33 minutes overlapped CPU-heavy builds, which the owner will not schedule during evaluations again. 5,400 s covers the measured worst case. Evidence: confirmation-cpu-contention-2026-11-09T083850584Z."
     }
   ]
 }
