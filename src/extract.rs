@@ -66,15 +66,6 @@ pub struct ExtractionDiagnostics {
     pub mention_groups:Vec<usize>,pub duplicate_representatives:Vec<Option<usize>>,
     pub hard_repaired_queries:Vec<usize>,pub report_slot_indices:Vec<usize>,
     pub retained_candidates:RetainedCandidateDiagnostics,
-    /// H2 intervals in descending logit order, at most 512; diagnostic only.
-    pub h2_spans:Vec<H2SpanDiagnostic>,
-}
-#[derive(Debug,Clone,Serialize)]
-pub struct H2SpanDiagnostic {
-    /// Whole-token raw bytes and physical token coordinates, both half-open.
-    pub span:[usize;2],
-    pub tokens:[usize;2],
-    pub logit:f32,
 }
 /// Host-only view of the complete source/schema-valid retained inventory.
 /// `chosen` indexes `facts`; `None` is the owner's scored EMPTY. `legal` is
@@ -262,15 +253,6 @@ impl Extractor {
         let plan=SlotPlan::queries(&layout.host,&[vec![q]]).map_err(|e|ExtractError::Output(e.to_string()))?;
         let slots=plan.tensors(&self.device);
         let offsets:Vec<_>=tokenized.tokens().iter().map(|token|(token.raw.start(),token.raw.end())).collect();
-        let h2_spans=if self.capture_diagnostics {
-            let logits=prior.logits.to_data().try_to_vec_as::<f32>().map_err(|error|ExtractError::Output(error.to_string()))?;
-            let mut ranked=prior.spans.iter().zip(logits).collect::<Vec<_>>();
-            ranked.sort_unstable_by(|(a,x),(b,y)|y.total_cmp(x).then(a.cmp(b)));
-            ranked.into_iter().take(512).map(|(span,logit)|H2SpanDiagnostic{
-                span:[offsets[span.token_start].0,offsets[span.token_end-1].1],
-                tokens:[span.token_start,span.token_end],logit,
-            }).collect()
-        }else{Vec::new()};
         let docs=[dre_relations::pointer::SourcePointerDocument{row:0,document:0,first_token:0,text:source.as_str(),token_offsets:&offsets}];
         let context=SourcePointerContext::new(&plan,encoded.h_final.clone(),&docs,self.model.denoiser.pointer_head.none.val()).map_err(ExtractError::Output)?;
         let supplied=provided.map(|entities|supplied_span_coordinates(&context,entities)).transpose()?;
@@ -377,7 +359,7 @@ impl Extractor {
             input_ids:frozen_ids,mode,average_refinement_steps:TRIPLET_ROUNDS as f64,slot_steps:vec![TRIPLET_ROUNDS;q],output_diagnostics:diagnostics,
             diagnostics:self.capture_diagnostics.then(||ExtractionDiagnostics{same_entity_links,duplicate_links,mention_groups:groups,
                 duplicate_representatives:representatives.iter().map(|&index|Some(inventory.facts[index].query)).collect(),
-                hard_repaired_queries:repaired_queries.into_iter().collect(),report_slot_indices,h2_spans,
+                hard_repaired_queries:repaired_queries.into_iter().collect(),report_slot_indices,
                 retained_candidates:RetainedCandidateDiagnostics{
                     facts:pool.facts.iter().zip(legal).map(|(fact,legal)|RetainedFactDiagnostic{
                         query:fact.query,subject:[fact.subject.0,fact.subject.1],relation:fact.relation,
