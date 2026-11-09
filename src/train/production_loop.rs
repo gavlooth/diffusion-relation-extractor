@@ -400,6 +400,8 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         let rate=state.learning_rate(&config.train.optimizer,step);
         {let _phase=profile::phase("optimizer",||device.clone());
             model=optimizer.step(rate,model,grads);recovery.finish_optimizer(&model);}
+        // Return unused backing pages; model parameters and Adam moments remain live.
+        device.memory_cleanup();
         state.next_step+=1;state.consumed_tokens+=tokens as u64;state.failed_batch=None;
         state.elapsed_seconds=elapsed_before+started.elapsed().as_secs_f64();state.loader=loader_snapshot(&loader,&bundled_tokenizer)?;
         let update_timing=update_phase.map(|timer|timer.finish());
@@ -410,7 +412,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
             "tokens":tokens,"slots":slots,"consumed_tokens":state.consumed_tokens,"seconds":update_seconds,
             "logical_documents":examples.len(),"physical_microbatches":plans.len(),"optimizer_step":true,
             "documents_per_second":examples.len() as f64/update_seconds,"tokens_per_second":tokens as f64/update_seconds,
-            "timing_boundary":"loader through completed optimizer parameter buffers and loader snapshot; excludes validation/checkpoint and step diagnostic readbacks",
+            "timing_boundary":"loader through completed optimizer parameter buffers, unused-page cleanup and loader snapshot; excludes validation/checkpoint and step diagnostic readbacks",
             "rounds":joint_round_report(&rounds),"memory":memory_snapshot(),"cuda_memory":cuda_memory,
             "feedback_field_gates":host(model.denoiser.field_gates.val().inner()),
             "phase_timing":update_timing,
