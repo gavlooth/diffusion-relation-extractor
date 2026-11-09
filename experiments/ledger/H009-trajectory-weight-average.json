@@ -1,0 +1,282 @@
+{
+  "id": "H009-trajectory-weight-average",
+  "created": "2026-11-09T05:18:35Z",
+  "status": "registered",
+  "registration": {
+    "state": "Uncommitted design draft only. The status value follows the ledger schema; this file is not a completed registration and authorizes no execution.",
+    "destination": "experiments/ledger/H009-trajectory-weight-average.json",
+    "branch": "working-1823",
+    "source_commit": "cf07493c",
+    "scope": "Record the completed fixed-checkpoint evidence and pre-register a disjoint-document confirmation and two fixed production-trajectory windows. Do not commit, train, evaluate, pause a service or deploy anything as part of this drafting task.",
+    "timing": "The native-216 results below existed before H009. They are retrospective evidence, not a pre-registered H009 success. No prospective H009 result is claimed.",
+    "before_execution": "Resolve the preparation/admission requirements below, obtain an independent falsification-critic review using a different model, and commit the exact entry before new quality measurements. Freeze the recipe and windows before inspecting run-1823b quality. If a registered window has already been inspected, it cannot be presented as prospective evidence; register new future windows before their results exist."
+  },
+  "claim": "An element-wise uniform average of model weights from checkpoints on one clean training trajectory beats its individual members because single checkpoints scatter around a better center. The measured clean continuation swings by about plus or minus 0.04 F1 within tens of updates while its learning rate is still about 94% of peak and every update is clipped. The prospective production prediction is that the fixed recent-checkpoint mean beats the latest single checkpoint at both registered window ends, without a clear REDFM or ReDocRED regression.",
+  "mechanism": "Average corresponding floating model parameters, including the encoder, along one unchanged trajectory. This can reduce the effect of landing at a poor point in the training swing without changing the architecture, training objective, decoding or inference budget. The center explanation is a hypothesis, not established geometry: document-bootstrap gains alone do not prove that the trajectory stays in one basin or that future swings disappear.",
+  "signature": [
+    { "metric": "f1", "direction": "up", "min_effect": 0 }
+  ],
+  "guardrails": [
+    { "metric": "f1", "sources": ["redfm"], "direction": "not_down", "tolerance": 0 },
+    { "metric": "f1", "sources": ["redocred"], "direction": "not_down", "tolerance": 0 }
+  ],
+  "evidence": {
+    "tier": 2,
+    "status": "completed_before_this_draft",
+    "training": "None: existing fixed checkpoints and offline weight transforms only.",
+    "path": "/home/christos/dre-scratch/experiments/evidence/weight-average",
+    "files": [
+      "report.md", "results.json", "comparison-checks.json", "provenance.json",
+      "checkpoint-history.json", "preregistration-amendment.json", "analyze.mjs",
+      "paired-1823-vs-1968.json", "paired-1823-vs-2074.json",
+      "paired-1823-vs-mean-1823-1968-2074.json", "paired-1823-vs-mean-1968-2074.json",
+      "paired-1968-vs-mean-1823-1968-2074.json", "paired-1968-vs-mean-1968-2074.json",
+      "self-1823-checks.json", "mean-1823-1968-2074-checks.json", "mean-1968-2074-checks.json"
+    ],
+    "metric": "Source-rated proposed-entity micro F1, recomputed from summed document TP/FP/FN. All F1 values and changes here are fractions, not percentage points.",
+    "cohort": {
+      "name": "native-216-v1",
+      "rows": 216,
+      "unique_record_hashes": 213,
+      "sha256": "ab2f3dff7d5194e6399e418325b40d92970731b04c20b94b1b52cd3abe7357fb",
+      "selection_caution": "Checkpoint 1823 was selected as best-of on native-54 validation, which is contained in native-216. The full 216 documents were used for the selection-free averaging comparisons and evaluation: no document subset or per-checkpoint validation weighting chose the mean. They are nevertheless not independent of the earlier 1823 selection. Observing both recipes and preferring the higher observed F1 is also model selection, not fresh confirmation."
+    },
+    "evaluator": {
+      "path": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/old-arch-source/bin/eval_modes",
+      "sha256": "28633efeb641327ae1138212b9752d2efb5f2be095a292000a46d3cbad7be63f",
+      "mode": "proposed only",
+      "admission": "The recorded native-54 validation found byte-identical per-document counts against the original evaluator. This accepted comparison was not rerun for this draft.",
+      "historical_control": "The saved 1823 native-216 report has evaluator SHA256 2a6b76e59c9df687038d8dfd92d15e9cd758beadd9ef3e1e5598c51385621a40. The other four reports use the validated port. The evidence admits this explicit evaluator substitution, matching document multisets and shared sampling/scoring/decoding settings; it is not a claim that all executable hashes match.",
+      "settings": "Native-216, proposed mode, 16 draws, ten rounds, radius 24, one thread, evaluator bootstrap 200. Historical absent draws metadata was derived from the recorded 16 joint samples; only added endpoint/output diagnostic descriptions were excluded from the historical compatibility check."
+    },
+    "statistics": {
+      "computed_by": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/diagnosis-20261105/paired-f1.mjs",
+      "method": "2,000 paired document-row bootstrap draws, seed 7, treatment minus control, 95% intervals. Repeated native-216 rows were retained; this is not the canonical-record cluster bootstrap used by decide.mjs.",
+      "protocol_status": "These completed intervals were not computed by decide.mjs and are not persisted H009 SURVIVES decisions. Do not relabel them as such or use them as runner prerequisite records."
+    },
+    "results": [
+      { "weights": [1823], "tp": 428, "fp": 481, "fn": 981, "f1_rounded": 0.3693 },
+      { "weights": [1968], "tp": 433, "fp": 451, "fn": 976, "f1_rounded": 0.3777, "vs_1823": { "delta": 0.0084, "ci95": [-0.0212, 0.0387] } },
+      { "weights": [2074], "tp": 422, "fp": 469, "fn": 987, "f1_rounded": 0.3670, "vs_1823": { "delta": -0.0023, "ci95": [-0.0243, 0.0223] } },
+      { "weights": [1823, 1968, 2074], "tp": 514, "fp": 572, "fn": 895, "f1_rounded": 0.4120, "vs_1823": { "delta": 0.0427, "ci95": [0.0248, 0.0681] }, "vs_1968": { "delta": 0.0344, "ci95": [0.0164, 0.0572] } },
+      { "weights": [1968, 2074], "tp": 504, "fp": 554, "fn": 905, "f1_rounded": 0.4086, "vs_1823": { "delta": 0.0393, "ci95": [0.0195, 0.0682] }, "vs_1968": { "delta": 0.0309, "ci95": [0.0124, 0.0526] } }
+    ],
+    "source_changes_vs_1823": {
+      "mean_1823_1968_2074": {
+        "redfm": { "delta": 0.0553, "ci95": [0.0052, 0.1239] },
+        "redocred": { "delta": 0.0076, "ci95": [-0.0174, 0.0363] },
+        "redfm_plus_redocred": { "delta": 0.0117, "ci95": [-0.0089, 0.0421] },
+        "sredfm": { "delta": 0.0750, "ci95": [0.0479, 0.1055] }
+      },
+      "mean_1968_2074": {
+        "redfm": { "delta": 0.0553, "ci95": [-0.0299, 0.1703] },
+        "redocred": { "delta": 0.0021, "ci95": [-0.0294, 0.0333] },
+        "redfm_plus_redocred": { "delta": 0.0084, "ci95": [-0.0177, 0.0467] },
+        "sredfm": { "delta": 0.0700, "ci95": [0.0347, 0.1008] }
+      },
+      "interpretation": "Gains are strongest on SREDFM. Pooled REDFM plus ReDocRED intervals include zero for both means, and no ReDocRED-alone gain is established. KLUE has zero TP and zero F1 throughout; unchanged zero is not useful extraction. Separate REDFM and ReDocRED guards remain necessary."
+    },
+    "lineage": "1823, 1968 and 2074 belong to one clean old-architecture continuation after restoring 1823. Checkpoint 2011 was saved before the recorded 2011-to-1823 restore and is excluded. Do not mix pre-restore weights or architecture/loss experiments into either mean.",
+    "numerical_admission": "The retained checks cover all 670 floating parameter tensors, 97,911,539 F32 elements, including all 511 encoder tensors. Accumulation is f64 and output is rounded to F32. The evidence reports independent scalar-by-scalar arithmetic checks for both means and tensor-byte identity for mean(1823,1823); the latter need not have the same whole-container hash because serialization order/padding changes.",
+    "model_sha256": {
+      "1823": "e230e4169f8cb78fe5939f2a7ea63e0dd652888d136f958ab3a20b5418c0dac7",
+      "1968": "d312edf3dbfc47e55176fa83a448a8cc1d4116e5814cf3b5f11d914a6ce7390e",
+      "2074": "d1b49df8870a4880d64739fda116c7012cc2fdbc2f4aaff5c7e6dff11bdafc69",
+      "mean_1823_1968_2074": "5c66b77b9f4c5ca8f7487b00ebf2e4b22a2a1e7c31236d1c5f831da073c74e1e",
+      "mean_1968_2074": "f71cd9fbd90b0a86fa5d962e17e7bae53669767148dc29c1f180574c85b60410"
+    },
+    "limits": "Both means have higher observed F1 than every member. Recorded paired intervals establish gains over 1823 and 1968, not a separately computed mean-versus-2074 interval. No paired comparison between the two mean recipes was computed. This one trajectory and reused validation cohort do not establish a generally better training procedure.",
+    "swing_context": "The experiment rules record clean-continuation changes of -0.041, +0.008 and -0.035 against 1823 within tens of updates. The approximately 94%-of-peak learning rate and all-updates-clipped observation are supplied context for the mechanism, not newly measured by this draft. An exact oscillation period has not been estimated."
+  },
+  "cheapest_tiers": {
+    "tier_1": "Existing report/lineage/numerical evidence is sufficient to motivate the fixed-checkpoint test. No new offline analysis is claimed as a protocol survival gate.",
+    "tier_2_completed": "The retrospective native-216 fixed-checkpoint comparison above is complete; it cannot be pre-registered after the fact.",
+    "tier_2_next": "One fixed-recipe confirmation on the 784 native-validation documents outside native-216. Test0 records this prospective comparison; do not retune the recipe on that cohort.",
+    "tier_3_next": "After test0 survives, observe the already planned run-1823b continuation at two fixed 96-update windows. Compare each window mean with its same-trajectory latest checkpoint and with fixed 1823. There is no second training arm and no changed training objective. Tier3 identifies the prospective training-trajectory observation, although its runner actions are fixed-checkpoint evaluations.",
+    "tier_4": "Not separately authorized: the prospective comparisons already use native-216. Broader architecture or schedule changes need their own entry."
+  },
+  "confirmation": {
+    "registered": true,
+    "tier": 2,
+    "recipe": "Confirm only the already fixed mean(1823,1968,2074) against 1823; no comparison or selection between averaging recipes.",
+    "availability_checked": "The local working-1823 and old-arch-selection sources, and the remote validated port source, accept --documents 1000. In the remote old-arch-source/src/eval/modes.rs, native_validation_extension preserves the exact 216 base rows and adds 784 canonical-hash-unique records disjoint from every base hash; it also excludes matching source/language/id keys. The binary source advertises 54|216|1000. This is a source inspection, not a newly exercised evaluator run.",
+    "cohort": "native-1000-v2 minus every native-216 canonical record hash: exactly 784 rows and 784 unique hashes. Retain all 784, not a source- or result-selected subset.",
+    "preparation": [
+      "Freeze the native-216 identity inventory from the admitted historical report, not from new scores. Freeze the native-1000 inventory before inspecting comparison outcomes.",
+      "Generate proposed-only native-1000 reports for the exact preserved 1823 and mean(1823,1968,2074) bundles using the same pinned validated port and shared settings. The full-1000 inference is report preparation only; its native-216 rows and full-1000 aggregate are not confirmation evidence and must not be consulted for selection.",
+      "Build a reference inventory by identity only: remove every row whose record_sha256 occurs in native-216, require the exact 216 base exposure multiset and 784 unique remaining hashes, and preserve the remaining order. Project BOTH reports to that same reference with experiments/tools/subset-report.mjs. Retain reference/projection provenance and report byte hashes; remove stale full-cohort aggregates.",
+      "Use only the two projected native-784 reports in test0 and decide.mjs. Do not open the test split, choose a different mean, change weights/windows, or change the production selection cohort from native-216."
+    ],
+    "independence_limit": "This is a document-disjoint confirmation of the fixed H009 recipe, not an untouched final test. The repository documents earlier span-head/cap/veto selection on selection784. Therefore the extension has prior project-level validation use even though it is outside the 1823 native-54/native-216 selection cohort. Do not call its documents historically unexposed.",
+    "cost_minutes_estimate": 112,
+    "cost_basis": "Two full native-1000 forwards, estimated at 2 * 12 * 1000/216 minutes. Linear document scaling is a planning estimate, not a measurement; token lengths can change it. Projection and bootstrap are CPU-only."
+  },
+  "checkpoint": {
+    "source": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/diagnosis-20261105/checkpoint-1823",
+    "model_sha256": "e230e4169f8cb78fe5939f2a7ea63e0dd652888d136f958ab3a20b5418c0dac7",
+    "source_next_step": 1823,
+    "production_trajectory": "run-1823b, being deployed from 1823 according to the owner at drafting time; this draft does not claim deployment completion.",
+    "continuation": "Use the clean working-1823 architecture, losses, optimizer state, data/RNG cursor and learning-rate schedule. Do not add H004/H006/H007/H008 treatment behavior, restore to a different checkpoint, reset the optimizer or bundle in a schedule change. Serving an average is distinct from resuming training from one.",
+    "snapshot_policy": "Retain immutable same-trajectory checkpoints at source-relative offsets 0,24,48,72,96,120,144,168,192. Use saved next_step/optimizer_steps rather than filenames or wall time. The source snapshot is the admitted 1823. Any other periodic saves are excluded from this fixed 24-update recipe regardless of F1. Freeze model/manifest hashes and lineage before evaluating each mean."
+  },
+  "schedule": {
+    "checkpoint_spacing_updates": 24,
+    "full_observation_updates": 192,
+    "windows": [
+      { "name": "window-96", "start_next_step": 1823, "end_next_step": 1919, "checkpoints": [1823, 1847, 1871, 1895, 1919], "count": 5, "weights": "1/5 each", "latest_control": 1919 },
+      { "name": "window-192", "start_next_step": 1919, "end_next_step": 2015, "checkpoints": [1919, 1943, 1967, 1991, 2015], "count": 5, "weights": "1/5 each", "latest_control": 2015 }
+    ],
+    "reason": "A 24-update spacing samples the measured tens-of-updates swing rather than adjacent updates. Five equally weighted checkpoints span a full 96 updates, several of the observed short changes, and the second fixed window checks whether the benefit persists through 192 updates. This is a reasoned coverage choice, not an estimated exact period or a power guarantee. The windows share checkpoint 1919 and are not independent replications.",
+    "no_selection": "Do not choose members, weights, endpoints, width or extensions after seeing validation. In particular, do not include the historical 1968/2074 checkpoints in run-1823b means, omit a weak member, choose the better of the two windows as the scientific result, or stop the observation at the first positive or negative result.",
+    "comparison_fairness": "The averaging intervention is the summary procedure itself. At each fixed end, its control is the latest raw model from the identical continuation; neither arm is validation-best-of. Comparing both registered windows avoids calling one endpoint a training verdict. The extra comparison against best-of-54 checkpoint 1823 is a production-reference gate, not the causal control for averaging.",
+    "early_results": "The 96-update result is provisional even if decide.mjs labels that individual comparison KILL. Complete the full 192-update observation before a trajectory-quality conclusion. Missing checkpoints, an unregistered restart/restore or changed training behavior invalidate the registered trajectory; they are not evidence that averaging helps or hurts."
+  },
+  "treatment": {
+    "tool": "src/bin/average_weights.rs, included at the stated working-1823 HEAD",
+    "usage": "average_weights OUTPUT_BUNDLE INPUT_BUNDLE INPUT_BUNDLE [...]",
+    "recipe": "At each registered endpoint, average all five registered model snapshots uniformly, including every floating encoder parameter. Use the existing f64 accumulation and source-dtype rounding; no validation weights, tensor subset, EMA, interpolation coefficient, calibration or decoder change.",
+    "state": "The tool copies nonparameter state and bundle payloads from the greatest optimizer_steps input and updates the model checksum. It copies rather than averages optimizer state. Means are evaluation/serving artifacts only: continue training from the raw latest checkpoint, not from an averaged model with that copied optimizer.",
+    "artifact_root": "/home/christos/dre-scratch/experiments/H009-trajectory-weight-average",
+    "planned_artifacts": "checkpoints/run-1823b-N names immutable snapshots, means/run-1823b-window-96 and means/run-1823b-window-192 name deterministic five-checkpoint means, and confirmation/*-native784.json names identity-projected reports. These are planned artifact paths, not claims that the files exist. Do not overwrite source or production bundles."
+  },
+  "tests": [
+    {
+      "tier": 2,
+      "kind": "offline",
+      "cost_minutes": 112,
+      "requires_survival": [],
+      "differs": ["model"],
+      "control": { "kind": "report", "path": "/home/christos/dre-scratch/experiments/H009-trajectory-weight-average/confirmation/1823-native784.json" },
+      "treatment": { "kind": "report", "path": "/home/christos/dre-scratch/experiments/H009-trajectory-weight-average/confirmation/mean-1823-1968-2074-native784.json" },
+      "report_identities": {
+        "control": { "evaluator_sha256": "28633efeb641327ae1138212b9752d2efb5f2be095a292000a46d3cbad7be63f", "model_sha256": "e230e4169f8cb78fe5939f2a7ea63e0dd652888d136f958ab3a20b5418c0dac7" },
+        "treatment": { "evaluator_sha256": "28633efeb641327ae1138212b9752d2efb5f2be095a292000a46d3cbad7be63f", "model_sha256": "5c66b77b9f4c5ca8f7487b00ebf2e4b22a2a1e7c31236d1c5f831da073c74e1e" }
+      },
+      "purpose": "Prospective paired F1 confirmation on all 784 documents outside native-216, with separate REDFM/ReDocRED guards. Only the scoring/projection stage is offline; the 112-minute allowance includes future GPU report preparation, not completed work.",
+      "preconditions": [
+        "Resolve draft_admission.confirmation_preparation before running any new inference. The report action itself does not launch or budget full-1000 inference.",
+        "Bind both projected report hashes, the identity-only reference and their full-1000/native-216 provenance. Require exactly 784 identical unique canonical hashes in both arms, none in native-216, and complete source reports without failed documents.",
+        "No recipe tuning on native-784. Require the entry-level F1 signature and each source guard; descriptive source-pooled gains cannot override them."
+      ]
+    },
+    {
+      "tier": 3,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 24,
+      "requires_survival": [0],
+      "differs": ["model"],
+      "control": { "kind": "fixed_checkpoint", "bundle": "/home/christos/dre-scratch/experiments/H009-trajectory-weight-average/checkpoints/run-1823b-1919", "eval": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/old-arch-source/bin/eval_modes", "documents": 216, "args": ["--draws", "16"], "eval_memory_limit_bytes": 16000000000 },
+      "treatment": { "kind": "fixed_checkpoint", "bundle": "/home/christos/dre-scratch/experiments/H009-trajectory-weight-average/means/run-1823b-window-96", "eval": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/old-arch-source/bin/eval_modes", "documents": 216, "args": ["--draws", "16"], "eval_memory_limit_bytes": 16000000000 },
+      "report_identities": {
+        "control": { "evaluator_sha256": "28633efeb641327ae1138212b9752d2efb5f2be095a292000a46d3cbad7be63f", "cohort_sha256": "ab2f3dff7d5194e6399e418325b40d92970731b04c20b94b1b52cd3abe7357fb" },
+        "treatment": { "evaluator_sha256": "28633efeb641327ae1138212b9752d2efb5f2be095a292000a46d3cbad7be63f", "cohort_sha256": "ab2f3dff7d5194e6399e418325b40d92970731b04c20b94b1b52cd3abe7357fb" }
+      },
+      "purpose": "First fixed-window primary comparison: mean(1823,1847,1871,1895,1919) versus latest single 1919. Provisional, not an early stopping gate."
+    },
+    {
+      "tier": 3,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 24,
+      "requires_survival": [0],
+      "differs": ["model"],
+      "control": { "kind": "fixed_checkpoint", "bundle": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/diagnosis-20261105/checkpoint-1823", "eval": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/old-arch-source/bin/eval_modes", "documents": 216, "args": ["--draws", "16"], "eval_memory_limit_bytes": 16000000000 },
+      "treatment": { "kind": "fixed_checkpoint", "bundle": "/home/christos/dre-scratch/experiments/H009-trajectory-weight-average/means/run-1823b-window-96", "eval": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/old-arch-source/bin/eval_modes", "documents": 216, "args": ["--draws", "16"], "eval_memory_limit_bytes": 16000000000 },
+      "report_identities": {
+        "control": { "evaluator_sha256": "28633efeb641327ae1138212b9752d2efb5f2be095a292000a46d3cbad7be63f", "cohort_sha256": "ab2f3dff7d5194e6399e418325b40d92970731b04c20b94b1b52cd3abe7357fb", "model_sha256": "e230e4169f8cb78fe5939f2a7ea63e0dd652888d136f958ab3a20b5418c0dac7" },
+        "treatment": { "evaluator_sha256": "28633efeb641327ae1138212b9752d2efb5f2be095a292000a46d3cbad7be63f", "cohort_sha256": "ab2f3dff7d5194e6399e418325b40d92970731b04c20b94b1b52cd3abe7357fb" }
+      },
+      "purpose": "First-window production-reference comparison against fixed 1823, with the same F1 signature and source guards. It is not an unbiased attribution test against the earlier best-of baseline."
+    },
+    {
+      "tier": 3,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 24,
+      "requires_survival": [0],
+      "differs": ["model"],
+      "control": { "kind": "fixed_checkpoint", "bundle": "/home/christos/dre-scratch/experiments/H009-trajectory-weight-average/checkpoints/run-1823b-2015", "eval": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/old-arch-source/bin/eval_modes", "documents": 216, "args": ["--draws", "16"], "eval_memory_limit_bytes": 16000000000 },
+      "treatment": { "kind": "fixed_checkpoint", "bundle": "/home/christos/dre-scratch/experiments/H009-trajectory-weight-average/means/run-1823b-window-192", "eval": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/old-arch-source/bin/eval_modes", "documents": 216, "args": ["--draws", "16"], "eval_memory_limit_bytes": 16000000000 },
+      "report_identities": {
+        "control": { "evaluator_sha256": "28633efeb641327ae1138212b9752d2efb5f2be095a292000a46d3cbad7be63f", "cohort_sha256": "ab2f3dff7d5194e6399e418325b40d92970731b04c20b94b1b52cd3abe7357fb" },
+        "treatment": { "evaluator_sha256": "28633efeb641327ae1138212b9752d2efb5f2be095a292000a46d3cbad7be63f", "cohort_sha256": "ab2f3dff7d5194e6399e418325b40d92970731b04c20b94b1b52cd3abe7357fb" }
+      },
+      "purpose": "Second fixed-window primary comparison: mean(1919,1943,1967,1991,2015) versus latest single 2015. Run after the full 192 updates regardless of the provisional native-216 verdicts; no same-tier survival dependency on tests1/2 is registered."
+    },
+    {
+      "tier": 3,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 24,
+      "requires_survival": [0],
+      "differs": ["model"],
+      "control": { "kind": "fixed_checkpoint", "bundle": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/diagnosis-20261105/checkpoint-1823", "eval": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/old-arch-source/bin/eval_modes", "documents": 216, "args": ["--draws", "16"], "eval_memory_limit_bytes": 16000000000 },
+      "treatment": { "kind": "fixed_checkpoint", "bundle": "/home/christos/dre-scratch/experiments/H009-trajectory-weight-average/means/run-1823b-window-192", "eval": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/old-arch-source/bin/eval_modes", "documents": 216, "args": ["--draws", "16"], "eval_memory_limit_bytes": 16000000000 },
+      "report_identities": {
+        "control": { "evaluator_sha256": "28633efeb641327ae1138212b9752d2efb5f2be095a292000a46d3cbad7be63f", "cohort_sha256": "ab2f3dff7d5194e6399e418325b40d92970731b04c20b94b1b52cd3abe7357fb", "model_sha256": "e230e4169f8cb78fe5939f2a7ea63e0dd652888d136f958ab3a20b5418c0dac7" },
+        "treatment": { "evaluator_sha256": "28633efeb641327ae1138212b9752d2efb5f2be095a292000a46d3cbad7be63f", "cohort_sha256": "ab2f3dff7d5194e6399e418325b40d92970731b04c20b94b1b52cd3abe7357fb" }
+      },
+      "purpose": "Full-window production-reference comparison against fixed 1823. Passing against a poor latest single alone is not sufficient for replacement."
+    }
+  ],
+  "draft_admission": {
+    "confirmation_preparation": "Current runner.mjs can evaluate fixed checkpoints and consume existing report actions, but it does not perform a native-1000-minus-216 projection between inference and decide.mjs. Test0 therefore registers the final projected-report comparison, not an executable composite GPU action. Before execution, the owner must register and review the runner-managed full-1000 report-generation/projection preparation under this same frozen recipe, pin its identities/provenance and account for its GPU pause budget. Do not run the preparation through an offline action, silently decide on all 1000 documents, or call ungenerated report paths runnable. This requirement is a tooling/admission gap, not a missing experiment definition or permission to run now.",
+    "trajectory_artifacts": "Prospective checkpoint and mean hashes cannot be known before training. Preserve immutable input bundles and a manifest tying each saved next_step to run-1823b and each output to the exact five registered input hashes. Record the deterministic transform/executable identity before inference and bind every report model_sha256 to its actual mean or raw snapshot. Do not amend window membership after seeing scores or use arbitrary bundles at the planned paths.",
+    "execution": "Use the experiment runner for admitted GPU work, its budget ledger and caller-owned service coordination, with one GPU process at a time under the shared lock. This draft authorizes no service or production changes. Use the same frozen port evaluator, proposed mode, native216/native1000 as registered, draws16, ten rounds, radius24, evaluator bootstrap200 and threads1 in both arms. Use decide.mjs, not evaluator absolute intervals, for prospective paired decisions.",
+    "data_and_model_admission": "Require no failed/missing documents, exact document multisets, matching evaluator and sampling/scoring/decoding settings, nonempty evaluator/model/cohort/policy identities, unchanged registered source lineage, and unchanged tensor names/shapes/dtypes/architecture across each mean. Preserve complete report bytes and checkpoint/mean provenance. An admission failure gives no quality verdict.",
+    "review": "Independent critic approval is still required. In particular, review the 96/192 timing, the conservative two-window decision rule, prior use of selection784 and the preparation gap before committing a runnable registration. No approval is claimed here."
+  },
+  "costs": {
+    "averaging": "CPU/disk only: N input bundle reads plus an output write, with the tool's checksum/architecture checks and copying of newest non-model payloads. Each planned production mean has N=5; two means require ten input-bundle positions in total and two outputs. Retain nine distinct raw checkpoints for the two inclusive windows. Averaging/checksum/copy wall time and peak RAM are not yet measured for this recipe.",
+    "native216_minutes_per_model_estimate": 12,
+    "native216_unique_models": 5,
+    "native216_minutes_with_report_reuse_estimate": 60,
+    "native216_conservative_registered_pair_minutes": 96,
+    "native216_reuse": "Five unique evaluations are 1823, raw1919, mean1919, raw2015 and mean2015. Identical action hashes allow runner report reuse across comparisons; per-test 24-minute allowances conservatively count both arms. Reuse only unchanged reports with admitted identities and bytes, not historical mixed-evaluator controls.",
+    "confirmation_minutes_estimate": 112,
+    "conservative_total_gpu_evaluation_minutes_estimate": 208,
+    "budget": "The total is a planning allowance, not time already spent or permission to exceed a daily pause cap. Record actual pauses in budget.jsonl; preparation must be included. Full-1000 scaling and window-average preparation remain unmeasured.",
+    "training": "The 192 updates are on the production continuation already planned by the owner, not an extra treatment/control training pair. Their wall time is not newly measured here. Record the actual continuation time and checkpoint-write/storage overhead; do not change spacing, training settings or window size to fit an optimistic estimate.",
+    "deployment": "No additional model parameters, inference forwards or intended serving latency. Incremental costs are retained checkpoint storage, offline transforms, evaluations and deployment bookkeeping. If any measured cost is unexpectedly high, fix that cost rather than treating a quality gain as an exemption."
+  },
+  "diagnostics": {
+    "required": [
+      "For every admitted evaluation, publish summed and per-document TP/FP/FN, F1, precision and recall, plus per-source REDFM, ReDocRED, SREDFM and KLUE results. Inspect source contributions even when the overall signature passes.",
+      "Retain existing span/pair, loss-stage and output/unscored/endpoint diagnostics where the pinned evaluator provides them. Distinguish scored recall gains from merely moving outputs to unscored endpoints; do not invent missing diagnostics or change the success criteria after results.",
+      "Publish the two fixed-window deltas side by side against latest and 1823, their paired intervals, raw checkpoint/mean identities, exact members/weights, checkpoint chronology, averaging wall time, storage/RAM and evaluation wall time. Do not hide an adverse window behind the better one."
+    ],
+    "bootstrap": "Prospective decide.mjs decisions use 2,000 canonical-document paired resamples, seed 20261106, retaining repeated exposures in each canonical cluster. This differs from the completed paired-f1.mjs row bootstrap. Intervals condition on the realized trajectory and do not estimate across-run or checkpoint-phase uncertainty.",
+    "temporal_scope": "The primary evidence is two pre-specified window averages, not a single treatment endpoint or a best checkpoint selected from many. No extra architecture adaptation period applies because this changes only the weight-summary procedure. The shared boundary, seed and training data mean the windows are dependent observations, not two independent training replications."
+  },
+  "confounders": [
+    "1823 was best-of on native54; native216 contains those documents and was reused for the completed averaging evidence. Gains against that checkpoint are a useful production comparison, not an independent generalization estimate or the matched procedural control.",
+    "The observed three-checkpoint mean has higher F1 than the two-checkpoint mean, but their difference was not tested. Only the fixed three-checkpoint recipe goes to the disjoint confirmation; it must not be replaced after that result.",
+    "The native784 extension is disjoint from native216 but has historical project-level selection use. It is not a virgin final test or a new training seed.",
+    "All included historical models and all proposed run-1823b models are correlated points from one trajectory. A document bootstrap does not quantify temporal sampling or between-trajectory variation.",
+    "The two prospective 96-update windows share checkpoint1919. The 24-update spacing and 96-update width cover observed short swings but do not guarantee independent phases or an exact swing period.",
+    "SREDFM dominates the established historical gain. An overall improvement can conceal a human-source regression; REDFM and ReDocRED must be guarded separately, not only pooled.",
+    "Uniform averaging can blur genuine progress or fail if the trajectory moves into incompatible regions. The same-trajectory latest controls measure that tradeoff without a validation-best-of control.",
+    "Copied optimizer and nonparameter state are not averaged. Evaluating or serving these bundles says nothing about the safety or equivalence of training from their copied optimizer state.",
+    "Native216 remains the production decision cohort. Selecting later deployed averages on it further reuses validation; neither disjoint confirmation nor a bootstrap erases that selection history."
+  ],
+  "decision_rule": {
+    "command": "bun experiments/tools/decide.mjs ENTRY CONTROL_REPORT TREATMENT_REPORT --test-index INDEX; retain its stdout and report/content provenance through the runner",
+    "per_comparison": "A signature passes only when its paired 95% F1 interval is wholly above zero. A guard fails only on a clear adverse move under decide.mjs. All min_effect and tolerance values stay zero; gains and losses use the same standard.",
+    "confirmation": "Test0 must SURVIVE before new H009 production-trajectory evaluation is admitted by the runner. Its failure means no H009 adoption from this entry; do not retune the recipe on native784. Ordinary owner-authorized production training is not itself stopped or controlled by this draft.",
+    "full_window": "After all 192 updates, require both primary latest-control comparisons, tests1 and3, to SURVIVE and require both production-reference comparisons, tests2 and4, to SURVIVE, with all source guards intact. This deliberately tests a stable benefit at both pre-registered windows rather than accepting whichever endpoint wins. Do not stop on tests1/2 or require their survival before collecting tests3/4. These are separate conditional intervals, not a fabricated pooled temporal confidence interval.",
+    "inconclusive": "If any required valid comparison remains indistinguishable from zero, the registered adoption gate has not passed and the average is not deployed under H009. Record this as insufficient evidence at the fixed horizon, not proof that the mechanism is false. Do not extend the horizon, change weights or pick another window after results.",
+    "failure": "A clear adverse full-window result or source guard failure rejects this recent-five, 24-spaced, 96-update recipe for production. Record the measured failure and window. A single raw checkpoint dip or the provisional 96-update comparison alone is never a kill of a training change or of averaging in general.",
+    "invalid_execution": "Wrong lineage, missing snapshots, changed settings, corrupt/incorrect means, cohort/identity mismatches or preparation/admission failures yield no quality verdict. Do not suppress them, substitute checkpoints or treat them as a model-quality loss.",
+    "production": "Only after the fixed confirmation and full-window gates pass, and the gain is worth the measured incremental cost, propose deploying the latest admitted recent-five uniform average instead of a raw single checkpoint. Keep training on raw trajectory state. Subsequent serving candidates use the same most-recent-five/every24-updates recipe and selection on native216, not native54 best-of or recipe tuning on native784. Record the eventual decision and cost in the ledger/results and PLAN.md; no replacement is authorized by this draft."
+  },
+  "review": {
+    "status": "pending",
+    "notes": "Draft awaiting an independent falsification-critic review from a different model. Completed evidence is retrospective; prospective measurements, critic approval, committed registration and production adoption are not claimed."
+  },
+  "decision": null,
+  "revisions": [
+    {
+      "at": "2026-11-09T05:18:35Z",
+      "before_any_prospective_result": true,
+      "change": "Create the requested uncommitted H009 draft. Preserve the measured tier2 evidence, choose two inclusive five-checkpoint 96-update windows on run-1823b, register the document-disjoint fixed-recipe confirmation, disclose prior selection/cohort dependence and the report-preparation admission gap.",
+      "reason": "Draft only; no commit, GPU action, training, service operation, protocol verdict or deployment."
+    }
+  ]
+}
