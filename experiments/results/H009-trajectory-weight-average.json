@@ -1,0 +1,494 @@
+[
+  {
+    "id": "H009-trajectory-weight-average",
+    "test_index": 0,
+    "tier": 2,
+    "verdict": "SURVIVES",
+    "reasons": [
+      "all predicted signatures pass and no guardrail fails"
+    ],
+    "cohort_sha256": "f7c8ee6a480df060e11034a135fce2773252365ccd009aa1c806d5db9fdad8b1",
+    "n_documents": 784,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [
+      {
+        "metric": "f1",
+        "sources": [],
+        "direction": "up",
+        "control": 0.34072289156626506,
+        "treatment": 0.381950774840474,
+        "point_estimate": 0.041227883274208954,
+        "ci95": [
+          0.03069800504450023,
+          0.05263062125412113
+        ],
+        "n_documents": 784,
+        "min_effect": 0,
+        "passed": true,
+        "reasons": []
+      }
+    ],
+    "guardrails": [
+      {
+        "metric": "f1",
+        "sources": [
+          "redfm"
+        ],
+        "direction": "not_down",
+        "control": 0.5888888888888889,
+        "treatment": 0.6613965744400527,
+        "point_estimate": 0.07250768555116383,
+        "ci95": [
+          0.04231294900609995,
+          0.10308100743129063
+        ],
+        "n_documents": 202,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "f1",
+        "sources": [
+          "redocred"
+        ],
+        "direction": "not_down",
+        "control": 0.2344296710986704,
+        "treatment": 0.24041250402835965,
+        "point_estimate": 0.005982832929689236,
+        "ci95": [
+          -0.008678349925602628,
+          0.02266409090459808
+        ],
+        "n_documents": 26,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "tp",
+        "sources": [],
+        "direction": "not_down",
+        "control": 1414,
+        "treatment": 1676,
+        "point_estimate": 262,
+        "ci95": [
+          214,
+          316
+        ],
+        "n_documents": 784,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "tp",
+        "sources": [
+          "redfm"
+        ],
+        "direction": "not_down",
+        "control": 212,
+        "treatment": 251,
+        "point_estimate": 39,
+        "ci95": [
+          22,
+          56
+        ],
+        "n_documents": 202,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "tp",
+        "sources": [
+          "redocred"
+        ],
+        "direction": "not_down",
+        "control": 335,
+        "treatment": 373,
+        "point_estimate": 38,
+        "ci95": [
+          13,
+          65.02499999999986
+        ],
+        "n_documents": 26,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "span_recall",
+        "sources": [],
+        "direction": "not_down",
+        "control": 0.6261504021225437,
+        "treatment": 0.6754829616118067,
+        "point_estimate": 0.04933255948926296,
+        "ci95": [
+          0.042043152765284524,
+          0.056555110165028705
+        ],
+        "n_documents": 784,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      }
+    ],
+    "entry_commit": "317d1fb8c06610b78f183a9ddaeae91faa432bb2",
+    "entry_sha256": "29b896d6e39621e5852e6064e4e4a148ac85545b022ffd1ff3b6018f3d952346",
+    "report_inventory": {
+      "control": {
+        "sha256": "f824f52127787f7322ba0eb47a7404d91f1a66cbfd9b39d94444ccdd8b6f8aa1",
+        "evaluator_sha256": "28633efeb641327ae1138212b9752d2efb5f2be095a292000a46d3cbad7be63f",
+        "model_sha256": "e230e4169f8cb78fe5939f2a7ea63e0dd652888d136f958ab3a20b5418c0dac7",
+        "cohort_sha256": "f7c8ee6a480df060e11034a135fce2773252365ccd009aa1c806d5db9fdad8b1"
+      },
+      "treatment": {
+        "sha256": "7145ae146b51f28b494e247e61284f97c9334c444026e401d492c2e36cb313b1",
+        "evaluator_sha256": "28633efeb641327ae1138212b9752d2efb5f2be095a292000a46d3cbad7be63f",
+        "model_sha256": "5c66b77b9f4c5ca8f7487b00ebf2e4b22a2a1e7c31236d1c5f831da073c74e1e",
+        "cohort_sha256": "f7c8ee6a480df060e11034a135fce2773252365ccd009aa1c806d5db9fdad8b1"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/experiments/H009-trajectory-weight-average/test-0/control/report.json",
+      "treatment": "/home/christos/dre-scratch/experiments/H009-trajectory-weight-average/test-0/treatment/report.json"
+    },
+    "decided_at": "2026-11-09T14:14:06.493Z"
+  },
+  {
+    "id": "H009-trajectory-weight-average",
+    "test_index": 1,
+    "tier": 3,
+    "verdict": "SURVIVES",
+    "reasons": [
+      "all predicted signatures pass and no guardrail fails"
+    ],
+    "cohort_sha256": "ab2f3dff7d5194e6399e418325b40d92970731b04c20b94b1b52cd3abe7357fb",
+    "n_documents": 213,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [
+      {
+        "metric": "f1",
+        "sources": [],
+        "direction": "up",
+        "control": 0.3401969561324978,
+        "treatment": 0.410958904109589,
+        "point_estimate": 0.07076194797709123,
+        "ci95": [
+          0.04760923344791824,
+          0.09564288839285885
+        ],
+        "n_documents": 213,
+        "min_effect": 0,
+        "passed": true,
+        "reasons": []
+      }
+    ],
+    "guardrails": [
+      {
+        "metric": "f1",
+        "sources": [
+          "redfm"
+        ],
+        "direction": "not_down",
+        "control": 0.5263157894736842,
+        "treatment": 0.7272727272727273,
+        "point_estimate": 0.2009569377990431,
+        "ci95": [
+          0.12486535528122117,
+          0.27227912579527463
+        ],
+        "n_documents": 56,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "f1",
+        "sources": [
+          "redocred"
+        ],
+        "direction": "not_down",
+        "control": 0.23261117445838084,
+        "treatment": 0.2876447876447876,
+        "point_estimate": 0.05503361318640679,
+        "ci95": [
+          0.02184960147373599,
+          0.09306874206162029
+        ],
+        "n_documents": 8,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "tp",
+        "sources": [],
+        "direction": "not_down",
+        "control": 380,
+        "treatment": 510,
+        "point_estimate": 130,
+        "ci95": [
+          89.975,
+          177
+        ],
+        "n_documents": 213,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "tp",
+        "sources": [
+          "redfm"
+        ],
+        "direction": "not_down",
+        "control": 50,
+        "treatment": 80,
+        "point_estimate": 30,
+        "ci95": [
+          17,
+          44
+        ],
+        "n_documents": 56,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "tp",
+        "sources": [
+          "redocred"
+        ],
+        "direction": "not_down",
+        "control": 102,
+        "treatment": 149,
+        "point_estimate": 47,
+        "ci95": [
+          25,
+          69
+        ],
+        "n_documents": 8,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "span_recall",
+        "sources": [],
+        "direction": "not_down",
+        "control": 0.6505001515610791,
+        "treatment": 0.6980903304031525,
+        "point_estimate": 0.047590178842073394,
+        "ci95": [
+          0.03037837671645251,
+          0.06571902676540492
+        ],
+        "n_documents": 213,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      }
+    ],
+    "entry_commit": "317d1fb8c06610b78f183a9ddaeae91faa432bb2",
+    "entry_sha256": "29b896d6e39621e5852e6064e4e4a148ac85545b022ffd1ff3b6018f3d952346",
+    "report_inventory": {
+      "control": {
+        "sha256": "20b578457b6ac1e4b19748588dac541322368a45f3d67d731fe13c41fd7be0d0",
+        "evaluator_sha256": "28633efeb641327ae1138212b9752d2efb5f2be095a292000a46d3cbad7be63f",
+        "model_sha256": "d7d7a77cf290b48a8e04a38c7d1d457027e8e55befba92a7f97419674170efb9",
+        "cohort_sha256": "ab2f3dff7d5194e6399e418325b40d92970731b04c20b94b1b52cd3abe7357fb"
+      },
+      "treatment": {
+        "sha256": "7be996cc0767db41e14510adc51761ab675eb437e4d4f193dc0bf01892ed5eac",
+        "evaluator_sha256": "28633efeb641327ae1138212b9752d2efb5f2be095a292000a46d3cbad7be63f",
+        "model_sha256": "34abf215a400bbfd2c550bbbe2f091529e2a91fde2856a9db2bd7eb3a353844a",
+        "cohort_sha256": "ab2f3dff7d5194e6399e418325b40d92970731b04c20b94b1b52cd3abe7357fb"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/experiments/H009-trajectory-weight-average/test-1/control/report.json",
+      "treatment": "/home/christos/dre-scratch/experiments/H009-trajectory-weight-average/test-1/treatment/report.json"
+    },
+    "decided_at": "2026-11-09T14:30:22.462Z"
+  },
+  {
+    "id": "H009-trajectory-weight-average",
+    "test_index": 2,
+    "tier": 3,
+    "verdict": "SURVIVES",
+    "reasons": [
+      "all predicted signatures pass and no guardrail fails"
+    ],
+    "cohort_sha256": "ab2f3dff7d5194e6399e418325b40d92970731b04c20b94b1b52cd3abe7357fb",
+    "n_documents": 213,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [
+      {
+        "metric": "f1",
+        "sources": [],
+        "direction": "up",
+        "control": 0.3694432455761761,
+        "treatment": 0.410958904109589,
+        "point_estimate": 0.041515658533412936,
+        "ci95": [
+          0.02170535282022806,
+          0.06575022114996229
+        ],
+        "n_documents": 213,
+        "min_effect": 0,
+        "passed": true,
+        "reasons": []
+      }
+    ],
+    "guardrails": [
+      {
+        "metric": "f1",
+        "sources": [
+          "redfm"
+        ],
+        "direction": "not_down",
+        "control": 0.6602870813397129,
+        "treatment": 0.7272727272727273,
+        "point_estimate": 0.06698564593301437,
+        "ci95": [
+          0.006198712368342957,
+          0.13472021695638958
+        ],
+        "n_documents": 56,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "f1",
+        "sources": [
+          "redocred"
+        ],
+        "direction": "not_down",
+        "control": 0.27867095391211144,
+        "treatment": 0.2876447876447876,
+        "point_estimate": 0.008973833732676184,
+        "ci95": [
+          -0.008996523263909104,
+          0.03116416924029275
+        ],
+        "n_documents": 8,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "tp",
+        "sources": [],
+        "direction": "not_down",
+        "control": 428,
+        "treatment": 510,
+        "point_estimate": 82,
+        "ci95": [
+          53,
+          114
+        ],
+        "n_documents": 213,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "tp",
+        "sources": [
+          "redfm"
+        ],
+        "direction": "not_down",
+        "control": 69,
+        "treatment": 80,
+        "point_estimate": 11,
+        "ci95": [
+          1,
+          22
+        ],
+        "n_documents": 56,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "tp",
+        "sources": [
+          "redocred"
+        ],
+        "direction": "not_down",
+        "control": 130,
+        "treatment": 149,
+        "point_estimate": 19,
+        "ci95": [
+          8,
+          31
+        ],
+        "n_documents": 8,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "span_recall",
+        "sources": [],
+        "direction": "not_down",
+        "control": 0.6471658078205517,
+        "treatment": 0.6980903304031525,
+        "point_estimate": 0.05092452258260083,
+        "ci95": [
+          0.02937436979550222,
+          0.07522091768660182
+        ],
+        "n_documents": 213,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      }
+    ],
+    "entry_commit": "317d1fb8c06610b78f183a9ddaeae91faa432bb2",
+    "entry_sha256": "29b896d6e39621e5852e6064e4e4a148ac85545b022ffd1ff3b6018f3d952346",
+    "report_inventory": {
+      "control": {
+        "sha256": "47460e18f2dd91aaf860bd00f76c29c23c034a01346b66f140dabbf8b642435b",
+        "evaluator_sha256": "28633efeb641327ae1138212b9752d2efb5f2be095a292000a46d3cbad7be63f",
+        "model_sha256": "e230e4169f8cb78fe5939f2a7ea63e0dd652888d136f958ab3a20b5418c0dac7",
+        "cohort_sha256": "ab2f3dff7d5194e6399e418325b40d92970731b04c20b94b1b52cd3abe7357fb"
+      },
+      "treatment": {
+        "sha256": "7be996cc0767db41e14510adc51761ab675eb437e4d4f193dc0bf01892ed5eac",
+        "evaluator_sha256": "28633efeb641327ae1138212b9752d2efb5f2be095a292000a46d3cbad7be63f",
+        "model_sha256": "34abf215a400bbfd2c550bbbe2f091529e2a91fde2856a9db2bd7eb3a353844a",
+        "cohort_sha256": "ab2f3dff7d5194e6399e418325b40d92970731b04c20b94b1b52cd3abe7357fb"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/experiments/H009-trajectory-weight-average/test-2/control/report.json",
+      "treatment": "/home/christos/dre-scratch/experiments/H009-trajectory-weight-average/test-2/treatment/report.json"
+    },
+    "decided_at": "2026-11-09T14:30:26.922Z"
+  }
+]
