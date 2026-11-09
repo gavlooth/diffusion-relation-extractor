@@ -44,6 +44,9 @@ export function prerequisiteTests(entry, index) {
   return [...new Set([...entry.tests.flatMap((test, prior) => prior < index && test.tier < entry.tests[index].tier ? [prior] : []),
     ...(entry.tests[index].requires_survival ?? [])])].sort((a, b) => a - b);
 }
+export function shouldSkipTest(test, killed) {
+  return [...(killed.get(test.id) ?? [])].some(index => !test.runs_regardless_of.includes(index));
+}
 async function survivingDecision(test, index) {
   if (!test.prerequisites.includes(index)) fail(`Model reference test ${index} must be a registered prerequisite`);
   if (!test.entry_commit || !test.entry_sha256) fail('Prerequisite checks require committed entry provenance');
@@ -181,12 +184,13 @@ export function buildPlan(batch, entries, { cache = new Map(), history = [], reg
     if (test.control.kind === 'train_probe' && test.treatment.kind === 'train_probe' && test.control.bundle !== test.treatment.bundle) fail(`${key}: paired probes must start from the same checkpoint`);
     return { entry: spec.entry, id: entry.id, index: spec.test, tier: test.tier, cost_minutes: test.cost_minutes,
       directory: join(root, entry.id, `test-${spec.test}`), test, prerequisites: prerequisiteTests(entry, spec.test),
+      runs_regardless_of: test.runs_regardless_of ?? [],
       report_identities: test.report_identities, ...registrations.get(spec.entry) };
   }).sort((a, b) => a.tier - b.tier || a.cost_minutes - b.cost_minutes);
-  // Keep selected prerequisite tests before their dependants, even at equal tier.
+  // Keep selected prerequisites and explicitly ignored earlier verdicts in registration order.
   const pending = [...tests]; tests.length = 0;
   while (pending.length) {
-    const next = pending.findIndex(test => !test.prerequisites.some(index => pending.some(prior => prior.entry === test.entry && prior.index === index)));
+    const next = pending.findIndex(test => ![...test.prerequisites, ...test.runs_regardless_of].some(index => pending.some(prior => prior.entry === test.entry && prior.index === index)));
     if (next < 0) fail('Selected prerequisite tests contain a cycle');
     tests.push(...pending.splice(next, 1));
   }
@@ -644,10 +648,10 @@ async function decideTest(test, context) {
   return decision.verdict;
 }
 
-async function execute(plan) {
+export async function execute(plan) {
   const context = executionContext();
   context.reports = new Map();
-  const killed = new Set();
+  const killed = new Map();
   let cursor = 0;
   const skip = async test => {
     const reason = 'An earlier test of this entry returned KILLED';
@@ -655,13 +659,16 @@ async function execute(plan) {
     console.log(`${test.id} test ${test.index}: SKIPPED (${reason})`);
   };
   const finish = async test => {
-    if (await decideTest(test, context) === 'KILLED') killed.add(test.id);
+    if (await decideTest(test, context) === 'KILLED') {
+      if (!killed.has(test.id)) killed.set(test.id, new Set());
+      killed.get(test.id).add(test.index);
+    }
   };
   try {
     // Complete the cheap prefix, including fully cached tests, before any pause.
     for (; cursor < plan.tests.length; cursor++) {
       const test = plan.tests[cursor];
-      if (killed.has(test.id)) { await skip(test); continue; }
+      if (shouldSkipTest(test, killed)) { await skip(test); continue; }
       if (test.arms.some(arm => arm.gpu)) break;
       await requirePrerequisiteSurvival(test);
       for (const arm of test.arms) await runArm(arm, context, test);
@@ -686,7 +693,7 @@ async function execute(plan) {
     await withProductionService(context.status, plan.serviceOwnedByCaller, async () => {
       for (; cursor < plan.tests.length; cursor++) {
         const test = plan.tests[cursor];
-        if (killed.has(test.id)) { await skip(test); continue; }
+        if (shouldSkipTest(test, killed)) { await skip(test); continue; }
         await requirePrerequisiteSurvival(test);
         for (const arm of test.arms) await runArm(arm, context, test);
         await finish(test);

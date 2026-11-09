@@ -121,6 +121,13 @@ export function validateEntry(entry) {
       if (test.requires_survival !== undefined && (!Array.isArray(test.requires_survival)
         || test.requires_survival.some((prior) => !Number.isSafeInteger(prior) || prior < 0 || prior >= index)
         || new Set(test.requires_survival).size !== test.requires_survival.length)) errors.push(`${path}.requires_survival must contain unique earlier test indices`);
+      if (test.runs_regardless_of !== undefined) {
+        if (!Array.isArray(test.runs_regardless_of)
+          || test.runs_regardless_of.some((prior) => !Number.isSafeInteger(prior) || prior < 0 || prior >= index)
+          || new Set(test.runs_regardless_of).size !== test.runs_regardless_of.length) errors.push(`${path}.runs_regardless_of must contain unique earlier test indices`);
+        else if (test.runs_regardless_of.some((prior) => entry.tests[prior]?.tier < test.tier
+          || (Array.isArray(test.requires_survival) && test.requires_survival.includes(prior)))) errors.push(`${path}.runs_regardless_of cannot include survival prerequisites`);
+      }
       if (test.report_identities !== undefined) {
         if (!object(test.report_identities) || Object.keys(test.report_identities).some((arm) => !["control", "treatment"].includes(arm))) errors.push(`${path}.report_identities must contain control/treatment identity objects`);
         else for (const [arm, identities] of Object.entries(test.report_identities)) {

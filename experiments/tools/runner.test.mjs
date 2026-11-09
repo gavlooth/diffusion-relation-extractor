@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { createHash } from 'node:crypto';
 import {
-  ROOT, GPU_ENV, SERVICE, actionHash, budgetArithmetic, buildPlan, evaluationCommand, parseArgs, withProductionService,
+  ROOT, GPU_ENV, SERVICE, actionHash, budgetArithmetic, buildPlan, evaluationCommand, execute, shouldSkipTest, parseArgs, withProductionService,
   assertPairedResume, assertPairedUpdates, pairedUpdateEvidence, preflight, publishPairedResume, readPairedResume, runArm, assertFreshPair, evaluationEnvironment, trainingEnvironment, prerequisiteTests, requirePrerequisiteSurvival, requireReferencedModel, requireReportModel, resolveRegistration, probeOptions, probeTarget, refusalReasons, reuseReport,
 } from './runner.mjs';
 import { validateEntry } from './validate-entry.mjs';
@@ -451,6 +451,61 @@ describe('registered tier4 and persistent prerequisite survival', () => {
     expect(draft.draft).toBe(true); expect(draft.entry_commit).toBeUndefined();
     await expect(requirePrerequisiteSurvival({ ...chosen, entry_commit: draft.entry_commit, entry_sha256: draft.entry_sha256 })).rejects.toThrow('committed entry');
     await expect(requirePrerequisiteSurvival({ ...chosen, draft: true, entry_commit: draft.entry_commit }, new Set([`${entryPath}/0`]))).rejects.toThrow('Draft dry runs cannot admit');
+  });
+});
+
+describe('registered tests that run after earlier kills', () => {
+  const directories = [];
+  afterEach(async () => { for (const directory of directories.splice(0)) await rm(directory, { recursive: true, force: true }); });
+  const schema = tests => validateEntry({ ...entry(tests), created: '2026-11-09T00:00:00Z',
+    claim: 'Compare every registered window.', mechanism: 'Fixed window summaries.', confounders: [],
+    signature: [{ metric: 'f1', direction: 'up', min_effect: 0 }], guardrails: [], decision: null,
+    review: { status: 'approved', notes: '' } });
+  test('validates unique earlier indices and refuses survival conflicts', () => {
+    expect(schema([offline(), { ...offline(), runs_regardless_of: [0] }])).toEqual([]);
+    for (const value of [null, '0', [0, 0], [-1], [1], [0.5], ['0']]) {
+      expect(schema([offline(), { ...offline(), runs_regardless_of: value }]).join(' ')).toContain('runs_regardless_of');
+    }
+    for (const test of [{ ...offline(), tier: 2 }, { ...offline(), requires_survival: [0] }]) {
+      expect(schema([offline(), { ...test, runs_regardless_of: [0] }]).join(' ')).toContain('survival prerequisites');
+    }
+  });
+  test('requires an exemption for every killed test of this entry only', () => {
+    const chosen = { id: 'H001-test-claim', runs_regardless_of: [1, 2] };
+    const killed = new Map([['H999-other', new Set([0])]]);
+    expect(shouldSkipTest(chosen, killed)).toBe(false);
+    killed.set(chosen.id, new Set([1, 2]));
+    expect(shouldSkipTest(chosen, killed)).toBe(false);
+    expect(shouldSkipTest({ ...chosen, runs_regardless_of: [1] }, killed)).toBe(true);
+    killed.get(chosen.id).add(0);
+    expect(shouldSkipTest(chosen, killed)).toBe(true);
+  });
+  test('orders selected exempted comparisons after their registered earlier tests without adding survival prerequisites', () => {
+    const tests = [offline(), { ...offline(), runs_regardless_of: [0] }, { ...offline(), runs_regardless_of: [0, 1] }];
+    const result = plan(entry(tests), {}, batch([2, 1, 0].map(test => ({ entry: ledger, test }))));
+    expect(result.tests.map(test => test.index)).toEqual([0, 1, 2]);
+    expect(result.tests.every(test => test.prerequisites.length === 0)).toBe(true);
+  });
+  test('executes mandatory comparisons after a kill while preserving default skips', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'experiment-kill-')); directories.push(root);
+    const source = join(root, 'source.json'); await Bun.write(source, '{}');
+    const tests = [
+      offline(),
+      { ...offline(), runs_regardless_of: [0] },
+      offline(),
+      { ...offline(), runs_regardless_of: [0, 1] },
+      { ...offline(), runs_regardless_of: [0] },
+    ].map(test => ({ ...test, control: report(source), treatment: report(source) }));
+    const selected = plan(entry(tests), { root }, batch(tests.map((_, test) => ({ entry: ledger, test }))));
+    expect(selected.tests.map(test => test.runs_regardless_of)).toEqual([[], [0], [], [0, 1], [0]]);
+    for (const test of selected.tests) test.decisionCommand = [process.execPath, '-e',
+      `console.log(JSON.stringify({verdict:${JSON.stringify(test.index < 2 ? 'KILLED' : 'SURVIVES')}}))`];
+    await execute(selected);
+    for (const index of [0, 1, 3]) expect(await Bun.file(selected.tests[index].decision).exists()).toBe(true);
+    for (const index of [2, 4]) {
+      expect(await Bun.file(selected.tests[index].decision).exists()).toBe(false);
+      expect(await Bun.file(join(selected.tests[index].directory, 'skip.json')).json()).toMatchObject({ test: index });
+    }
   });
 });
 
