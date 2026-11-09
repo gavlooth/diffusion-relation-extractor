@@ -1,0 +1,184 @@
+{
+  "id": "H004-unknown-winner-scorer",
+  "created": "2026-11-06T19:00:00Z",
+  "status": "killed",
+  "claim": "On REDFM and SREDFM, a weak negative on each slot’s highest-scoring training-unknown candidate that already beats EMPTY lets more gold tuples win their slot, raising recall on those sources without lowering span recall or ReDocRED quality.",
+  "mechanism": "Final-scorer truth is defined only for gold (positive), rated negatives and boundary errors (src/train/production_triplet.rs source_false_masks; src/train/production_head_targets.rs). Other retained candidates are unknown and receive no loss, so they are free to outrank gold. A small-weight negative term on the highest-scoring unknown retained candidates per slot supplies pressure only where the scorer already prefers them.",
+  "evidence": [
+    "Checkpoint 1823 native-216: removing unscored competitors diagnostically lets +206 SREDFM and +45 REDFM gold tuples win their slot (independent ranking, before document selection); ReDocRED rated false predictions would rise 408 -> 733.",
+    "Nine sampled partial-source documents: unknown-target candidates are 55.7% of the retained pool but 87.5% of selected outputs; known-false boundary candidates are 44.2% of the pool but 12.1% of selected outputs.",
+    "Blind model judgment of 160 selected unknown outputs (SREDFM+REDFM, 8 documents, 20 each): 11% judged true, 56% wrong relation, 33% junk spans; the same judge accepted 92% of 13 gold controls but 70% of 10 ReDocRED rated-false controls (one English document) and 25% of 36 boundary-false controls. Calibration does not transfer to the target strata (half of the unknowns are Hindi, Chinese or Japanese; gold controls cover English, German, Russian), so the figure is suggestive only. Human adjudication of the existing blinded items is the sounder check.",
+    "Second, stronger blind judge on the same 224 items: selected unknown outputs 5% true (64% junk spans, 31% wrong relation); gold controls 92% true; ReDocRED rated-false controls 20% true; boundary-false controls 11% true; true/false agreement with the first judge 203/224. Calibration still does not cover Hindi, Chinese or Japanese."
+  ],
+  "signature": [
+    {
+      "metric": "recall",
+      "sources": [
+        "sredfm"
+      ],
+      "direction": "up",
+      "min_effect": 0
+    },
+    {
+      "metric": "recall",
+      "sources": [
+        "redfm"
+      ],
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "span_recall",
+      "sources": [
+        "sredfm"
+      ],
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "span_recall",
+      "sources": [
+        "redfm"
+      ],
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "recall",
+      "sources": [
+        "redocred"
+      ],
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "f1",
+      "sources": [
+        "redocred"
+      ],
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "fp",
+      "sources": [
+        "redocred"
+      ],
+      "direction": "not_up",
+      "tolerance": 0
+    },
+    {
+      "metric": "span_recall",
+      "sources": [
+        "redocred"
+      ],
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "recall",
+      "sources": [
+        "klue"
+      ],
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "fp",
+      "sources": [
+        "klue"
+      ],
+      "direction": "not_up",
+      "tolerance": 0
+    },
+    {
+      "metric": "span_recall",
+      "sources": [
+        "klue"
+      ],
+      "direction": "not_down",
+      "tolerance": 0
+    }
+  ],
+  "confounders": [
+    "Calibration of the judge does not transfer across languages and sources; judged-true rates must not be corrected or called bounds.",
+    "The annotation-based inference penalty is an oracle (uses annotations unavailable at inference) and removes boundary errors training already treats as false; it was dropped.",
+    "About 11% of judged unknown winners were judged true; suppressing them removes useful unannotated relations that the metric cannot see. A blinded paired audit of changed unscored outputs must measure both false-output burden and true-output yield.",
+    "Other explanations of the pattern remain: proposal volume and extreme-score selection from a mostly false pool, weak averaged known-false pressure, missing partial-source spare-slot EMPTY supervision, incomplete annotations, language-dependent judging.",
+    "Oracle ranking headroom is from checkpoint 1823; the sample pools were extracted at checkpoint 1983 (no checkpoint hash in sample reports)."
+  ],
+  "tests": [
+    {
+      "tier": 3,
+      "kind": "train_probe",
+      "cost_minutes": 230,
+      "control": {
+        "kind": "train_probe",
+        "bundle": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/run/latest",
+        "prod_train": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/deploy-9/bin-control/prod_train",
+        "options": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/options.json",
+        "option_overrides": {},
+        "updates": 24,
+        "eval": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/deploy-9/bin-next/eval_modes",
+        "eval_args": [],
+        "documents": 216
+      },
+      "treatment": {
+        "kind": "train_probe",
+        "bundle": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/run/latest",
+        "prod_train": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/deploy-9/bin-next/prod_train",
+        "options": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/options.json",
+        "option_overrides": {},
+        "updates": 24,
+        "eval": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/deploy-9/bin-next/eval_modes",
+        "eval_args": [],
+        "documents": 216
+      },
+      "differs": [
+        "model"
+      ],
+      "start": "runner --at-step 1920 waits for at least that saved step, then stops production; both arms copy the identical stopped snapshot. The actual start_step is recorded in each probe.json.",
+      "after": "Two-judge blinded audit of unscored outputs present in only one arm, per source and language, reporting true-output and false-output counts per document; informative, not a gate.",
+      "preconditions": [
+        "Control and treatment trainers are built from the same source tree, differing only in UNKNOWN_WINNER_NEGATIVE_WEIGHT (0.0 vs 0.25); their hashes and the source manifest are recorded.",
+        "Both arms use the identical evaluator executable and settings.",
+        "Both probe.json records must have the same start_step and the same final_step; otherwise the pair is not compared."
+      ],
+      "diagnostics": [
+        "Report per-source output counts, outputs_per_gold, endpoint_exact_share, endpoint_unannotated_share and endpoint_cuts_word_share for both arms.",
+        "Record unknown_winner_negative_count and unknown_winner_negative_loss over both probes."
+      ],
+      "interpretation": "24-update, weight-0.25 screen. A non-passing signature rejects this dose at this length, not every version of the mechanism."
+    }
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "Independent review accepted the treatment specification. Applied: corrected gradient scope, KLUE guardrails, start-snapshot and equal-update preconditions, control provenance, output-validity diagnostics. Not adopted as gates (thresholds come from measured noise in decide.mjs; reviewer-proposed gates are not adopted unchanged): an identical-inventory rescoring tool for mechanistic attribution, and a full adjudicated semantic audit as an acceptance condition. The audit remains an informative after-step."
+  },
+  "decision": {
+    "verdict": "KILLED",
+    "tier": 3,
+    "date": "2026-11-07",
+    "result": "experiments/results/H004-unknown-winner-scorer.json",
+    "summary": "25 paired updates from 1921: SREDFM/REDFM recall not improved; exact span recall fell (SREDFM -0.026 [-0.039,-0.014], REDFM -0.036 [-0.061,-0.014]). ReDocRED unchanged."
+  },
+  "treatment": {
+    "sources": [
+      "redfm",
+      "sredfm"
+    ],
+    "round": "final scorer round only",
+    "eligibility": "retained legal Fact candidates that are training-unknown: not a gold alias, not known-false by source_false_masks (rated negatives, boundary errors), not ambiguous-alias, not EMPTY, not padding or invalid",
+    "selection": "per slot, the single highest detached-score eligible candidate, kept only if its detached score exceeds the slot’s detached EMPTY score",
+    "loss": "per document, mean over selected candidates of softplus(s(candidate) - s(EMPTY_owner)) with attached scores; documents without selections contribute connected zero; averaged over logical documents like the pool false term",
+    "weight": "candidate_score_loss_weight * 0.25 (UNKNOWN_WINNER_NEGATIVE_WEIGHT)",
+    "gradient_scope": "Loss is added only at the final scorer round. Selection and circuit logP features are detached. Attached candidate and owner-EMPTY scores backpropagate through the existing scorer, slot, source, pair-context and relation-feature paths, including shared encoder parameters when unfrozen. Circuit loss formulas, recurrence, matching and inference policy are unchanged; their learned outputs may change.",
+    "control": "same source revision built with UNKNOWN_WINNER_NEGATIVE_WEIGHT = 0.0",
+    "metrics": [
+      "unknown_winner_negative_loss",
+      "unknown_winner_negative_count"
+    ]
+  }
+}

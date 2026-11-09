@@ -1,0 +1,214 @@
+[
+  {
+    "id": "H006-monotone-relative-circuit-evidence",
+    "test_index": 0,
+    "tier": 3,
+    "verdict": "KILLED",
+    "reasons": [
+      "signature[0] f1: 95% CI does not exclude zero in the predicted direction",
+      "guardrails[1] span_recall: adverse effect exceeds tolerance and 95% CI excludes zero"
+    ],
+    "cohort_sha256": "cfebfaef3b4dd45c42a6c5b5feb0f6cd06fd7fdc905d85fe2e842f14a097476f",
+    "n_documents": 53,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [
+      {
+        "metric": "f1",
+        "sources": [],
+        "direction": "up",
+        "control": 0.30406852248394006,
+        "treatment": 0.3690773067331671,
+        "point_estimate": 0.06500878424922701,
+        "ci95": [
+          -0.0307748459855449,
+          0.11729840714958924
+        ],
+        "n_documents": 53,
+        "min_effect": 0,
+        "passed": false,
+        "reasons": [
+          "95% CI does not exclude zero in the predicted direction"
+        ]
+      }
+    ],
+    "guardrails": [
+      {
+        "metric": "tp",
+        "sources": [],
+        "direction": "not_down",
+        "control": 71,
+        "treatment": 74,
+        "point_estimate": 3,
+        "ci95": [
+          -9,
+          17
+        ],
+        "n_documents": 53,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "span_recall",
+        "sources": [],
+        "direction": "not_down",
+        "control": 0.7193460490463215,
+        "treatment": 0.6457765667574932,
+        "point_estimate": -0.07356948228882831,
+        "ci95": [
+          -0.10843515571720846,
+          -0.031523279690281875
+        ],
+        "n_documents": 53,
+        "tolerance": 0,
+        "failed": true,
+        "reasons": [
+          "adverse effect exceeds tolerance and 95% CI excludes zero"
+        ]
+      },
+      {
+        "metric": "pair_coverage",
+        "sources": [],
+        "direction": "not_down",
+        "control": 0.7978723404255319,
+        "treatment": 0.7021276595744681,
+        "point_estimate": -0.0957446808510638,
+        "ci95": [
+          -0.18283442722500898,
+          0.005578311212717462
+        ],
+        "n_documents": 53,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "endpoint_exact_share",
+        "sources": [],
+        "direction": "not_down",
+        "control": 0.3253660999831678,
+        "treatment": 0.4067848101265823,
+        "point_estimate": 0.08141871014341451,
+        "ci95": [
+          0.05624303123448418,
+          0.10310154175695913
+        ],
+        "n_documents": 53,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "f1",
+        "sources": [
+          "redfm",
+          "redocred"
+        ],
+        "direction": "not_down",
+        "control": 0.19090909090909092,
+        "treatment": 0.3246753246753247,
+        "point_estimate": 0.13376623376623376,
+        "ci95": [
+          -0.062330164626501414,
+          0.2169546449718862
+        ],
+        "n_documents": 16,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "stage:pair_not_in_pool",
+        "sources": [],
+        "direction": "not_up",
+        "control": 0.13588850174216027,
+        "treatment": 0.1254355400696864,
+        "point_estimate": -0.010452961672473865,
+        "ci95": [
+          -0.046878338675213675,
+          0.02020544427324087
+        ],
+        "n_documents": 53,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "stage:relation_not_in_pool",
+        "sources": [],
+        "direction": "not_up",
+        "control": 0.18466898954703834,
+        "treatment": 0.1951219512195122,
+        "point_estimate": 0.010452961672473865,
+        "ci95": [
+          -0.02941176470588236,
+          0.05622993541564377
+        ],
+        "n_documents": 53,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "stage:beaten_by_empty",
+        "sources": [],
+        "direction": "not_up",
+        "control": 0.05226480836236934,
+        "treatment": 0.1289198606271777,
+        "point_estimate": 0.07665505226480836,
+        "ci95": [
+          -0.007664314560866281,
+          0.15608878968253964
+        ],
+        "n_documents": 53,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "stage:beaten_by_other_fact",
+        "sources": [],
+        "direction": "not_up",
+        "control": 0.3797909407665505,
+        "treatment": 0.2926829268292683,
+        "point_estimate": -0.08710801393728224,
+        "ci95": [
+          -0.18926762611573567,
+          0.018328840970350372
+        ],
+        "n_documents": 53,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      }
+    ],
+    "entry_commit": "93dc0d0215a46fa6aebe134e006706b67a2c6b1f",
+    "entry_sha256": "d394abf87a136c3ce53bf16c75485b47d58505204f2f1906dfbfb0bdbfa3b454",
+    "report_inventory": {
+      "control": {
+        "sha256": "b69e14c60cd5c77a8133e3985ca61032ace5cf746b16a597748b041012c9e78a",
+        "evaluator_sha256": "ac1a506f362da2f7132553bcfb7e6c3a544c4dea4e903612b06b18713ca89335",
+        "model_sha256": "6528f18f6e8496a4ef48be28c4b36b63e0e4e41d2f6c0e4eda81c44f09f61d9e",
+        "cohort_sha256": "cfebfaef3b4dd45c42a6c5b5feb0f6cd06fd7fdc905d85fe2e842f14a097476f"
+      },
+      "treatment": {
+        "sha256": "1375152627b36d475b95d938db028e0ba037cb90b076f30f86fc8844d56f478a",
+        "evaluator_sha256": "5030ac79829ac687d0315a74f37213607ce05c72d15e71281295f4864392b5fd",
+        "model_sha256": "e8320c7bc5b45e0a4a80485f53858947da31f65a9e26ec664b54b34e2ef82f22",
+        "cohort_sha256": "cfebfaef3b4dd45c42a6c5b5feb0f6cd06fd7fdc905d85fe2e842f14a097476f"
+      }
+    },
+    "reports": {
+      "control": "/home/christos/dre-scratch/experiments/H006-monotone-relative-circuit-evidence/test-0/control/report.json",
+      "treatment": "/home/christos/dre-scratch/experiments/H006-monotone-relative-circuit-evidence/test-0/treatment/report.json"
+    },
+    "decided_at": "2026-11-08T19:59:54.107Z"
+  }
+]

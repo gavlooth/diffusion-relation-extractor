@@ -1,0 +1,77 @@
+# Experiment protocol
+
+Every model idea is tested as a pre-registered, falsifiable hypothesis. Decisions are computed by code from paired evaluations, not by judgement.
+
+## Cycle
+
+1. **Register** an entry in `ledger/<id>.json` and commit it before any result exists. It states the claim, the mechanism, the predicted **signature** (metric, sources, direction, minimum effect), **guardrails**, known confounders and tiered tests. `tools/validate-entry.mjs` checks the schema and refuses entries that are uncommitted or edited after commit.
+2. **Review**: an independent critic, using a different model from the author, checks that the signature follows from the mechanism, looks for measurement artifacts and confounders, and proposes a cheaper or stronger falsifier. The entry runs only with `review.status = approved`. A critic may reject an idea outright when existing data already falsifies it.
+3. **Run the cheapest tier first** with `tools/runner.mjs` on the training host:
+   - tier 1: offline analysis of existing reports, no GPU;
+   - tier 2: fixed-checkpoint inference variants, batched into one training pause;
+   - tier 3: paired training probes, where both arms resume from the same checkpoint with the same data order and run a few updates;
+   - tier 4: full build and 216-document comparison.
+   Each tier runs only if the previous one survived. GPU pauses are capped by a daily budget recorded in `budget.jsonl`.
+4. **Measure** with `tools/decide.mjs`: paired document bootstrap of treatment minus control. A signature is real when its 95% interval excludes zero in the predicted direction; a guardrail fails on a clear move the wrong way. Keep `min_effect` at 0 unless the project owner sets a required effect. Results go to `results/<id>.json`.
+5. **Decide by gain versus cost.** A real effect with no guardrail failure is kept when its gain is worth its incremental cost (compute, memory, latency, parameters, engineering, risk), and dropped when it is not; an effect indistinguishable from noise is dropped. Self-chosen effect thresholds are not a reason to keep or drop an idea. Record the measured effect, its uncertainty and the cost in the entry decision and in `PLAN.md`. Dropped ideas stay dropped unless a new mechanism is registered as a new entry.
+
+## Rules for judging training changes
+
+These rules bind every entry, critic and agent. They exist because single-checkpoint F1 comparisons were treated as verdicts and produced unsound kills.
+
+1. **F1 is not monotone in training.** Training minimizes likelihood and ranking losses; F1 depends on discrete choices. A good change can lower F1 for a while, and unchanged training swings: the clean old-architecture continuation measured −0.041, +0.008 and −0.035 against 1823 within tens of updates. A dip at one point is never by itself a reason to kill.
+2. **One checkpoint is one sample.** A paired document bootstrap covers document choice only, not where the checkpoint fell in its training swing. Compare arms by the trend over several checkpoints across a pre-registered window, or by weight-averaged models over that window, never by a single endpoint.
+3. **Use the same baseline procedure for both arms.** Never compare a treatment checkpoint against a baseline chosen as the best of many on validation. Continue the baseline over the same window and summarize both arms the same way.
+4. **Gains and losses use one standard.** The same evidence that would make an effect a regression makes the opposite effect an improvement. Do not call −x a regression while calling +x "not established".
+5. **Measure each component's own signal first.** An architecture change states the intermediate quantity it targets (for example gold pair coverage of the pool, or selection of reachable gold), and is judged on that signal before F1. F1 follows only if the downstream parts adapt.
+6. **Allow for adaptation.** A change that replaces or adds components (new heads, new inputs to an existing head, new losses) gets a pre-registered adaptation window before any F1 judgement; size it from the measured swing period, not from convenience. Short probes may detect breakage, not capability.
+7. **Kill only on a real failure:** the targeted signal does not move, or after the full window the averaged F1 trend is below the continued baseline. Record which failure applied.
+8. **Cost is attacked, not just counted.** An unusually high cost (for example 2× training time) is a defect to fix in its own right, whether or not the change it came with survives; a quality verdict never removes the need to attack it.
+9. **Swing size sets the evidence needed.** Before testing a change whose expected effect is smaller than the measured swing, first reduce the swing (weight averaging, checkpoint selection on all 216 documents, schedule) or lengthen the window; otherwise the test cannot decide.
+10. **Re-examine earlier verdicts under these rules.** A kill decided on a single checkpoint against a best-of baseline is recorded as "not tested fairly", not as falsified.
+
+## Metrics
+
+Computed from `eval_modes` reports (`--modes proposed`) per document and summed before taking ratios: `f1`, `precision` (among scored outputs), `recall`, `tp`, `fp`, `span_recall`, `pair_coverage`, loss stages as `stage:<field>` (rate per gold triple), and endpoint width shares `width_ge64:pool|chosen`.
+
+Output diagnostics: `outputs_per_gold`, `endpoint_exact_share`, `endpoint_unannotated_share`, and `endpoint_cuts_word_share`. These are ratios of summed counts, not scored precision; inspect word cuts separately in `by_language` for `zh`/`ja`/`ko`.
+
+Outputs whose spans or pairs have no annotation are not scored, even on exhaustive sources. A change that moves outputs off annotated entities lowers counted false positives without better decisions; pair a precision signature with a `span_recall` or `tp` guardrail.
+
+## Comparability
+
+`decide.mjs` refuses a comparison unless both arms evaluated the same document multiset, with the same evaluator, model and recorded settings. A test may declare intended differences with `"differs": ["model", "evaluator", "settings"]`; training probes may differ in model automatically. Nothing else is exempted implicitly.
+
+Tests may pre-register their own `signature` and `guardrails`; omitted fields inherit the entry criteria. A guardrail-only comparison uses `signature: []` and at least one guardrail. This supports an additional paired baseline without applying a different comparison's signature. `model_policy_fields` may name only `candidate_selection_policy` and `posterior_policy_sha256`, with `differs: ["model"]`: those declared model-policy fields may differ while every other recorded setting is still checked. Record both policy identities and evaluator hashes.
+
+Report model/evaluator identities must be nonempty even when their difference is declared. `tests[].report_identities` pins the admitted control/treatment evaluator, model, cohort and policy values where known; declared policy differences still require nonempty values. A report action may pin its file `sha256`. A training action may pin `prod_train_sha256` and `bundle_manifest_sha256`. These checks do not exempt other settings.
+
+A fixed-checkpoint action can register `model_from_test: {"test":0,"arm":"treatment"}` and explicitly list that earlier test in `requires_survival`. The runner verifies the surviving decision under this committed entry, hashes the bundle's actual `model.bpk` and checks its manifest before evaluation, then requires the resulting report to carry that exact model SHA256. This also applies to reused reports.
+
+An explicitly registered `report_schema_compatibility: "native-v3-v4"` requires `differs: ["evaluator"]`. It accepts only report versions3/4, derives a missing historical `draws_per_round` from the recorded manifest's `joint_samples`, and ignores only the two added diagnostic descriptions `endpoint_validity`/`output_validity`. Shared scoring semantics and all runtime settings still have to match.
+
+`bun tools/subset-report.mjs SOURCE_REPORT REFERENCE_REPORT NEW_OUTPUT` projects an existing report to the reference's exact document multiset without inference or metric-based selection. It rejects missing exposures, changed hashes and ambiguous hash-free loss stages, removes stale aggregates, and writes provenance beside the new report. Decisions still use `decide.mjs` on the projected per-document counts.
+
+## Running
+
+The ledger must be committed before a test runs. Mirror the repository to the training host, then start a batch there:
+
+```sh
+bun experiments/tools/sync-to-host.mjs                     # local: bundle HEAD and reset the host checkout
+bun experiments/tools/runner.mjs --batch BATCH.json --dry-run   # on the host: plan, budget, commands
+bun experiments/tools/runner.mjs --batch BATCH.json [--at-step N]
+```
+
+A batch lists `{"entries":[{"entry":"/abs/ledger/<id>.json","test":0}],"budget":{"daily_pause_minutes":240}}`. Offline tests run without pausing training. GPU tests share one guarded pause and the service is always restarted. Outputs go to `/home/christos/dre-scratch/experiments/<id>/test-<i>/`.
+
+The runner supports tiers1–4. Every earlier lower-tier test is a prerequisite; `requires_survival: [0,1]` can additionally require earlier tests in the same tier. Before execution, each prerequisite must have a recorded `SURVIVES` decision under the same committed entry content and registration commit, with unchanged report bytes and matching report identities. A missing, killed, stale or altered prerequisite is refused across batches as well as within one batch. Selected prerequisites run before their dependants, even when a dependant is cheaper.
+
+Committed-entry dry runs resolve the same registration commit/content SHA and enforce the same persisted prerequisite checks as execution. Draft dry runs may display an initial plan, but have no committed provenance and cannot admit persisted prerequisites.
+
+`decide.mjs` records the entry content SHA256 and each report's byte SHA256, evaluator, model and cohort identities alongside the decision. Those records, not an optional shell check or the current process's memory, admit later tests.
+
+A `train_probe` may register an absolute `paired_resume` path to its immutable matched endpoint and omit `updates` to derive its target from that record. An explicit update count must agree. Before evaluation the runner compares final step, seed, complete saved loader cursor, consumed tokens, packing, learning-rate schedule and recorded settings. Only managed output paths and the loader's output-derived tokenizer/recovery paths are excluded. Full-width integer cursors/RNG states are compared without double rounding; overshoot aborts rather than producing a verdict.
+
+GPU training defaults to the runner's80GB allocation cap. A `train_probe` may pre-register `train_memory_limit_bytes` (an integer up to90000000000) to change only that command's `DRE_CUDA_MEMORY_LIMIT_BYTES`; reserve, cache, options and all paired-state checks remain unchanged. The trainer must independently support the registered ceiling. An action may register `eval_memory_limit_bytes` (for example16000000000) to match its frozen evaluator's allocation policy without changing training allocation. Each GPU command records the effective environment in its timing journal; compare intermediate recovery/admission records as well as final data cursors.
+
+A `train_probe` may register `guard_resumes: {max_restarts: 15}` (maximum15). Exit1 or75 is accepted only with a new post-launch `finish.memory_guard=true`, a matching saved step/token cursor, verified model/optimizer/resume/configuration checksums, unchanged state/options and zero new recovery/exclusions. Any other failure stops. `guard-resumes.json` records each resume's step, MemAvailable and committed bytes; segment logs/timings remain separate. An explicitly pinned `continuation` may reuse a valid guarded checkpoint in that arm: directory, manifest SHA, previous unfinished action identity, finish SHA and frozen timing path/SHA are required. It counts toward the same bound. This is not split-replay admission and never relaxes the final paired endpoint checks.

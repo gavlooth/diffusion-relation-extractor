@@ -1,0 +1,199 @@
+{
+  "id": "H005-subject-conditioned-object",
+  "created": "2026-11-07T12:00:00Z",
+  "status": "killed",
+  "pipeline": "dedicated",
+  "claim": "At the frozen H004 control checkpoint 1946, a small relation- and subject-conditioned object-start probe improves document-macro correct-versus-known-false partner AUC by at least 0.03 over the same-capacity document-mean control.",
+  "mechanism": "Expose the canonical raw subject-span representation to a rank-32 SiLU query/key residual on frozen object-start logits; compare against an otherwise identical probe receiving the document mean annotated-mention span vector. This tests frozen-feature small-pointer pairing, not entity discovery, end boundaries, or every end-to-end subject-conditioned architecture.",
+  "checkpoint": {
+    "bundle": "/home/christos/dre-scratch/experiments/H004-unknown-winner-scorer/test-0/control/probe-9HCcPC/latest",
+    "optimizer_steps": 1946,
+    "model_sha256": "130146aeb1181657d4d3c963a41ca4a244fa4ff2da38f0af081677849339b6d5"
+  },
+  "signature": [
+    {
+      "metric": "document_macro_object_auc",
+      "sources": [
+        "redocred"
+      ],
+      "direction": "up",
+      "min_effect": 0.03
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "document_macro_object_top1",
+      "sources": [
+        "redocred"
+      ],
+      "direction": "not_down",
+      "tolerance": 0
+    }
+  ],
+  "cohort": {
+    "selector": "experiments/tools/pair-probe/select-cohort.mjs",
+    "tag": "subject-object-frozen-v1",
+    "source": "redocred",
+    "language": "en",
+    "input_files": [
+      "/home/christos/data/dre/relations/prepared/redocred/en/train.jsonl",
+      "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl"
+    ],
+    "never_read": "test data",
+    "eligibility": [
+      "A relation has at least two subject entities with nonidentical gold-object sets",
+      "Each selected subject/relation has a positive and a source-known-false object among other annotated entities",
+      "Exclude previously inspected document IDs",
+      "Sort each split by document hash, deduplicate exact text, and remove all eligible validation text hashes from training"
+    ],
+    "excluded_ids": [
+      "Nicky Ladanowski",
+      "Association of Australian Artistes",
+      "Lehmann Bernheimer",
+      "Two Doors Down",
+      "ROKETSAN",
+      "Fyllingen Fotball",
+      "University College London Hospitals NHS Foundation Trust",
+      "Surreal (song)"
+    ],
+    "document_hash": "SHA256(tag NUL split NUL source NUL language NUL id NUL SHA256(text)); ascending hash, then ID",
+    "anchor_hash": "SHA256(tag NUL anchor NUL source NUL language NUL id NUL SHA256(text) NUL subject-decimal NUL native-relation-label); ascending hash, numeric subject, native label; first 16",
+    "anchor_hash_provenance": "Deterministic completion supplied by PairCouplingPlan; original cohort computation established capped anchor counts but had not selected individual anchor IDs.",
+    "manifest_digest": "SHA256(JSON.stringify(ordered documents mapped to objects with keys id then textsha)); UTF-8, no spaces or trailing newline",
+    "fit": {
+      "documents": 256,
+      "anchors_before_tokenization": 2632,
+      "mentions_before_tokenization": 6984,
+      "digest": "7b176713b5c2a2c844e40a43bc69bf94c4130b589e949aa087c8f94076f74540"
+    },
+    "dev": {
+      "documents": 64,
+      "anchors_before_tokenization": 636,
+      "mentions_before_tokenization": 1649,
+      "digest": "98bba2d854ce9a01812a353b366c75fc0776ad22777e23c13152dfbef2f4ce89"
+    },
+    "heldout": {
+      "documents": 128,
+      "anchors_before_tokenization": 1311,
+      "mentions_before_tokenization": 3290,
+      "digest": "9944c581cce27642aa2c9feac66f274edcffb02d4d0fde6b9a512c31a9fb052a"
+    },
+    "tokenization_exclusions": "Record every whole-document exclusion and reason without replacement. At least 112 of the 128 held-out documents (87.5%) must remain valid for a conclusive verdict; below that, INCONCLUSIVE. Reject documents with unrepresentable annotated mentions rather than silently removing positive candidates."
+  },
+  "export": {
+    "binary": "export_pair_features",
+    "backend": "CUDA only; no GPU backward or optimizer",
+    "rounds": 1,
+    "supplied_entities": false,
+    "gold_recurrence": false,
+    "final_scoring": false,
+    "primary_subject": "earliest raw mention, with end offset as tie breaker",
+    "slot": "max exact P(R=r, raw subject=s), integrating out all object tokens and bytes; lowest slot breaks ties",
+    "features": "Compact float32-le banks: selected slot states, shared used relation vectors, unique canonical raw mention vectors, unique mention-start context.values, sparse base object-start logits. JSON retains entity memberships even for shared raw mentions. Anchor identities include both raw endpoints, and duplicate identities are rejected.",
+    "on_policy": "Actual unchanged first-round positive-stratified own proposals matching a selected eligible native relation and any raw subject mention. Export separate sampled-owner anchors; no gold-created proposals and no claim of unconditional sampling."
+  },
+  "probe": {
+    "formula": "u=SiLU(W_h h_q + W_r e_r + W_s v_s + b); k_t=W_x x_t; a_t=frozen_object_start_logit(q,t)+dot(u,k_t)/sqrt(32)",
+    "hidden": 512,
+    "rank": 32,
+    "parameters_per_arm": 65568,
+    "entity_score": "log-mean-exp over distinct canonical mention-start tokens",
+    "target": "negative log total softmax probability of the union of all correct candidate object entities; other correct objects are never negatives",
+    "control": "Same architecture and parameter count, replacing actual subject vector with the mean over distinct document-local span_index values, not entity-membership records. Shared raw mentions contribute once while memberships remain in metadata; identical slot and relation.",
+    "frozen": [
+      "encoder",
+      "denoiser",
+      "span encoder",
+      "relation encoder"
+    ],
+    "optimizer": "Adam with coupled L2 decay (not AdamW), beta1=0.9, beta2=0.999, epsilon=1e-8",
+    "learning_rate": 0.001,
+    "weight_decay": 0.001,
+    "max_epochs": 20,
+    "seeds": [
+      20261107,
+      20261108,
+      20261109
+    ],
+    "pairing": "Same corresponding initial weights, document batches and shuffled document order per paired seed; mean anchor loss within each document; one-document Adam updates",
+    "epoch_selection": "Minimum development document-macro union cross-entropy, independently per arm; earliest epoch breaks ties; no held-out tuning",
+    "training_stratum": "Primary anchors only; own-sample anchors evaluated secondarily"
+  },
+  "metrics": {
+    "primary": "Within anchor, mean positive-versus-known-false entity comparisons, ties half; mean anchors within document; mean documents",
+    "secondary": [
+      "top-1 accuracy, earliest entity ID breaks exact ties; any correct object counts",
+      "correct-set probability and union cross-entropy",
+      "on-policy sampled-owner results and eligible-anchor coverage",
+      "frozen-base-only AUC, top-1 and union CE",
+      "1 minus control AUC headroom",
+      "count and fraction of positive-versus-negative comparisons with identical mention-start supports",
+      "evaluation-only nonidentity cyclic subject permutation within each document/native relation; original-minus-permuted paired document bootstrap differences and coverage"
+    ],
+    "seed_aggregation": "Compute the log of the mean entity softmax probability over three seeds using logSumExp(seed log-probabilities) minus log(3), without probability flooring or clamping, before document metrics; also report seed-specific document-macro AUC differences",
+    "uncertainty": "10000 paired document bootstrap resamples, percentile 95% CI, bootstrap seed 20261107; not anchor resamples"
+  },
+  "decision_rule": {
+    "command": "experiments/tools/pair-probe/decide-probe.mjs",
+    "minimum_worthwhile_effect": 0.03,
+    "SURVIVES": "Document-paired bootstrap AUC difference CI lower bound > 0, point estimate >= 0.03, all three seed AUC differences > 0, and no clear adverse top-1 move",
+    "KILLED": "AUC difference CI upper bound < 0.03 OR top-1 difference CI upper bound < 0",
+    "INCONCLUSIVE": "Otherwise; also fewer than 112 valid held-out documents (87.5% of the registered 128)",
+    "resource_failure": "Incomplete export or CPU deadline abort is not evidence-based rejection and produces no pairing verdict"
+  },
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 120,
+      "command": "bun test experiments/tools",
+      "purpose": "Cohort and feature/prediction binding, shared-span control mean, endpoint-complete anchor identity, underflow-safe ensembling, metrics/bootstrap/decision correctness, diagnostics, and tiny planted subject-dependent probe",
+      "gpu": false
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 45,
+      "command": "export_pair_features --bundle CHECKPOINT --cohort cohort.json --output FEATURES",
+      "purpose": "Single CUDA round export only; first 16 fixed-order documents estimate resource use; abort if projected total exceeds 45 minutes"
+    },
+    {
+      "tier": 3,
+      "kind": "offline",
+      "cost_minutes": 120,
+      "command": "bun experiments/tools/pair-probe/fit-probe.mjs --features FEATURES --cohort cohort.json --output FIT; bun experiments/tools/pair-probe/decide-probe.mjs --predictions FIT/predictions.json --features FEATURES --cohort cohort.json --output verdict.json",
+      "purpose": "Both frozen-feature arms, three paired seeds, bound held-out document bootstrap and non-gating diagnostics"
+    }
+  ],
+  "preconditions": [
+    "Fit and decide both require the cohort manifest and recompute all registered ordered id/textsha digests rather than trusting copied digest fields.",
+    "Every exported document and exclusion must reconcile exactly once to the registered partition; reject substitutions, duplicates, unexplained omissions and exclusions without tokenization reasons.",
+    "Verify feature-bank checksums and the predictions feature_metadata_sha256 against the supplied metadata bytes.",
+    "Every run and subject-permutation inventory must equal the exported held-out documents and complete anchor inventory; candidate entity IDs/order, labels, anchor identities and selection flags must match exported metadata across all arms and seeds.",
+    "Count only reconciled, validated held-out documents toward the unchanged 112-of-128 minimum; all diagnostics remain non-gating.",
+    "Independent review remains pending and a pre-registration commit is required before an evidence run."
+  ],
+  "costs": {
+    "gpu_export_cap_minutes": 45,
+    "cpu_fit_cap_minutes": 120,
+    "reference_not_prediction": "Existing full ten-round extraction averaged 14.18 sec/document on eight inspected ReDocRED documents; no single-round timing is yet observed"
+  },
+  "confounders": [
+    "Oracle annotated-entity alternatives isolate pairing, not entity discovery or object end boundaries",
+    "Selected slot can already carry subject identity in both arms",
+    "Frozen features may fail even when encoder finetuning could succeed",
+    "On-policy coverage can be sparse and positive-stratified proposals are not unconditional draws",
+    "Small-capacity or CPU optimization failure is not evidence against all subject-conditioned models",
+    "This dedicated pipeline uses probe-specific metrics/actions rather than generic evaluator reports; validate-entry still enforces pre-registration, and review remains pending"
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "Independent review: leakage controls sound; required fixes applied (distinct-span control mean, endpoint-complete anchor IDs, log-space seed ensemble, cohort/metadata binding, non-gating diagnostics). Decision rule set by the experimenter (0.03 AUC, paired CI above zero, all seeds positive, top-1 harm, 112/128 valid held-out documents) is unchanged."
+  },
+  "decision": {
+    "verdict": "KILLED",
+    "date": "2026-11-07",
+    "result": "experiments/results/H005-subject-conditioned-object.json",
+    "summary": "Subject-selected slot leaked the subject into the control: aware 0.876 vs control 0.879; frozen circuit object logits 0.849. Superseded by H005b."
+  }
+}

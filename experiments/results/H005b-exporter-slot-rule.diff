@@ -1,0 +1,80 @@
+diff --git a/src/bin/export_pair_features.rs b/src/bin/export_pair_features.rs
+index d6ccc4c2..b6221c91 100644
+--- a/src/bin/export_pair_features.rs
++++ b/src/bin/export_pair_features.rs
+@@ -105,6 +105,17 @@ fn subject_slot_nll(round: &TripletRound, context: &SourcePointerContext, relati
+     let events = JointGoldEvents::from_host(owners, values, groups, known, queries, &round.hidden.device());
+     Ok(round.raw_event_nll(&events, &bytes))
+ }
++static SLOT_BY_RELATION: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++/// Only R is observed: subject and object outcomes are integrated out, so the
++/// slot carries no information about which subject is being asked about.
++fn relation_slot_nll(round: &TripletRound, relation: usize) -> Result<Tensor<1>, String> {
++    let queries = round.hidden.dims()[1];
++    let owners = (0..queries as i64).collect::<Vec<_>>();
++    let values = (0..queries).flat_map(|_| [relation as i64, 0, 0, 0, 0]).collect();
++    let known = (0..queries).flat_map(|_| [true, false, false, false, false]).collect();
++    let events = JointGoldEvents::from_host(owners.clone(), values, owners, known, queries, &round.hidden.device());
++    Ok(round.raw_event_nll(&events, &vec![Vec::new(); queries]))
++}
+ fn choose_slot(nll: Tensor<1>) -> Result<usize, String> {
+     let values = nll.to_data().try_to_vec_as::<f32>().map_err(error)?;
+     values.iter().enumerate().filter(|(_, value)| value.is_finite()).min_by(|(a, x), (b, y)| x.total_cmp(y).then(a.cmp(b)))
+@@ -202,7 +213,7 @@ fn export_document(bundle: &diffusion_relation_extractor::train::checkpoint_bund
+         let entity = &record.entities[anchor.subject];
+         let mention = entity.mentions.iter().min_by_key(|mention| (mention.start, mention.end)).ok_or("empty subject mentions")?;
+         let subject = RawSpan { start: mention.start, end: mention.end };
+-        let owner = choose_slot(subject_slot_nll(&round, &context, relation, subject)?)?;
++        let owner = choose_slot(if *SLOT_BY_RELATION.get().expect("slot rule set") { relation_slot_nll(&round, relation)? } else { subject_slot_nll(&round, &context, relation, subject)? })?;
+         let mut proposals = BTreeMap::<(usize, RawSpan), Vec<Value>>::new();
+         for index in 0..owners.len() {
+             if coordinates[index * 5] as usize != relation { continue; }
+@@ -242,7 +253,7 @@ fn run(args: &[String]) -> Result<(), String> {
+     if args.len() % 2 != 0 { return Err("each option needs a value".into()); }
+     let mut options = BTreeMap::new();
+     for pair in args.chunks_exact(2) {
+-        if !["--bundle", "--cohort", "--output", "--data-root"].contains(&pair[0].as_str()) || options.insert(pair[0].as_str(), pair[1].as_str()).is_some() { return Err(format!("unknown or duplicate option {}", pair[0])); }
++        if !["--bundle", "--cohort", "--output", "--data-root", "--slot-by"].contains(&pair[0].as_str()) || options.insert(pair[0].as_str(), pair[1].as_str()).is_some() { return Err(format!("unknown or duplicate option {}", pair[0])); }
+     }
+     let required = |key: &str| options.get(key).map(|value| PathBuf::from(*value)).ok_or_else(|| format!("{key} is required"));
+     let cohort: Cohort = serde_json::from_reader(File::open(required("--cohort")?).map_err(error)?).map_err(error)?;
+@@ -269,6 +280,8 @@ fn run(args: &[String]) -> Result<(), String> {
+             return Err(format!("cohort record/anchor mismatch: {}", doc.id));
+         }
+     }
++    let slot_by_relation = match options.get("--slot-by").copied().unwrap_or("subject") { "subject" => false, "relation" => true, other => return Err(format!("--slot-by must be subject or relation, got {other}")) };
++    SLOT_BY_RELATION.set(slot_by_relation).map_err(|_| "slot rule already set".to_string())?;
+     let output = required("--output")?; std::fs::create_dir_all(&output).map_err(error)?;
+     let metadata_path = output.join("metadata.json");
+     if metadata_path.exists() { return Err("output already contains metadata.json; use a fresh output directory".into()); }
+@@ -312,7 +325,7 @@ fn run(args: &[String]) -> Result<(), String> {
+     let bank_metadata = json!({"slots": banks.slots.finish()?, "spans": banks.spans.finish()?, "starts": banks.starts.finish()?, "relations": banks.relations.finish()?, "base": banks.base.finish()?});
+     let metadata = json!({"format": "pair-features-v1", "status": status, "resource_failure": resource_failure, "model_sha256": MODEL_SHA, "optimizer_steps": 1946,
+         "cohort_digests": cohort.digests, "hidden": 512, "rounds": 1, "supplied_entities": false, "gold_recurrence": false, "final_scoring": false,
+-        "slot_rule": "maximum exact P(R=r,raw subject=s), object integrated out; lowest slot breaks ties", "banks": bank_metadata,
++        "slot_rule": if slot_by_relation { "maximum exact P(R=r), subject and object integrated out; lowest slot breaks ties" } else { "maximum exact P(R=r,raw subject=s), object integrated out; lowest slot breaks ties" }, "banks": bank_metadata,
+         "relation_mapping": mapping.iter().filter(|(_, index)| used.contains(*index)).map(|(native, index)| json!({"native": native, "model_index": index, "vector_index": relation_rows[index], "canonical": bundle.config.ontology.labels[*index]})).collect::<Vec<_>>(),
+         "documents": documents, "exclusions": exclusions, "elapsed_seconds": started.elapsed().as_secs_f64(), "first_sixteen_document_seconds": first_sixteen_seconds,
+         "proposal_policy": "unchanged own positive-stratified first-round proposals, raw-tuple deduplicated; not unconditional model samples"});
+@@ -322,7 +335,7 @@ fn run(args: &[String]) -> Result<(), String> {
+ }
+ fn main() -> ExitCode {
+     match run(&std::env::args().skip(1).collect::<Vec<_>>()) { Ok(()) => ExitCode::SUCCESS, Err(err) => {
+-        eprintln!("export_pair_features: {err}\nusage: export_pair_features --bundle DIR --cohort cohort.json --output DIR [--data-root REDOCRED_EN_DIR]"); ExitCode::FAILURE
++        eprintln!("export_pair_features: {err}\nusage: export_pair_features --bundle DIR --cohort cohort.json --output DIR [--data-root REDOCRED_EN_DIR] [--slot-by subject|relation]"); ExitCode::FAILURE
+     }}
+ }
+ 
+@@ -367,10 +380,10 @@ mod tests {
+         let addresses = [TripletDenoiser::tuple_span(&context, 0, 0, raw), TripletDenoiser::tuple_span(&context, 0, 0, RawSpan { start: 2, end: 3 })];
+         assert_eq!(addresses, [[0, 0, 0, 0, 0, 1], [0, 0, 1, 1, 0, 1]]);
+         assert_eq!(head.span_representations(&cache, &context, &addresses).dims(), [2, 4]);
+-        assert_eq!(round.hidden.clone().slice([0..1, selected..selected + 1]).reshape::<2>([1, 4]).dims(), [1, 4]);
++        assert_eq!(round.hidden.clone().slice([0..1, selected..selected + 1]).reshape::<2, _>([1, 4]).dims(), [1, 4]);
+         let indices = integer([0, 1], &device);
+         assert_eq!(context.values.clone().reshape([4, 4]).select(0, indices.clone()).dims(), [2, 4]);
+-        assert_eq!(round.token_logits[2].clone().slice([0..1, selected..selected + 1]).reshape::<1>([4]).select(0, indices).dims(), [2]);
++        assert_eq!(round.token_logits[2].clone().slice([0..1, selected..selected + 1]).reshape::<1, _>([4]).select(0, indices).dims(), [2]);
+         let directory = std::env::temp_dir().join(format!("dre-pair-features-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+         std::fs::create_dir(&directory).unwrap();
+         let mut bank = Bank::new(&directory, "spans", 4).unwrap();

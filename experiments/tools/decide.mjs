@@ -1,0 +1,307 @@
+import { mkdir } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { criteriaForTest, parseMetric, validateEntry, validateEntryFile } from "./validate-entry.mjs";
+import { isDeepStrictEqual } from "node:util";
+import { createHash } from "node:crypto";
+
+export const BOOTSTRAP_RESAMPLES = 2000;
+export const BOOTSTRAP_SEED = 20261106;
+
+function identity(row, includeHash = true) {
+  const fields = includeHash ? ["source", "language", "id", "record_sha256"] : ["source", "language", "id"];
+  if (!row || fields.some((field) => typeof row[field] !== "string" || row[field].length === 0)) {
+    throw new Error(`Document requires ${fields.join("/")}`);
+  }
+  return JSON.stringify(fields.map((field) => row[field]));
+}
+
+function indexReport(report, label, needStages) {
+  const mode = report?.modes?.proposed_entities;
+  if (!Array.isArray(mode?.documents)) throw new Error(`${label}: missing modes.proposed_entities.documents`);
+  const documents = new Map();
+  const identities = new Map();
+  for (const row of mode.documents) {
+    const key = identity(row);
+    const base = identity(row, false);
+    if (!documents.has(key)) documents.set(key, { source: row.source, counts: [], stages: [] });
+    documents.get(key).counts.push(row.counts);
+    if (!identities.has(base)) identities.set(base, new Set());
+    identities.get(base).add(key);
+  }
+  if (needStages) {
+    if (!Array.isArray(mode.loss_stages?.documents)) throw new Error(`${label}: missing loss_stages.documents`);
+    for (const row of mode.loss_stages.documents) {
+      // Existing reports omit the hash here. Resolve it only when the full
+      // source/language/id identifies exactly one canonical count document.
+      let key;
+      if (row.record_sha256 !== undefined) key = identity(row);
+      else {
+        const candidates = identities.get(identity(row, false));
+        if (!candidates || candidates.size !== 1) throw new Error(`${label}: ambiguous or missing loss-stage document identity`);
+        key = candidates.values().next().value;
+      }
+      if (!documents.has(key)) throw new Error(`${label}: loss-stage document has no matching counts`);
+      documents.get(key).stages.push(row.stages);
+    }
+  }
+  return documents;
+}
+
+export function reportIdentity(report) {
+  const fields = ["evaluator_sha256", "model_sha256"];
+  for (const field of fields) if (typeof report?.[field] !== "string" || !report[field].trim()) throw new Error(`Both reports require ${field}`);
+  if (typeof report?.cohort?.sha256 !== "string" || !report.cohort.sha256.trim()) throw new Error("Both reports require cohort.sha256");
+  return { evaluator_sha256: report.evaluator_sha256, model_sha256: report.model_sha256, cohort_sha256: report.cohort.sha256 };
+}
+
+function assertComparableReports(test, control, treatment) {
+  const differs = new Set(test.differs ?? []);
+  for (const [arm, report] of [["control", control], ["treatment", treatment]]) {
+    const identity = reportIdentity(report);
+    for (const field of test.model_policy_fields ?? []) if (typeof report[field] !== "string" || !report[field].trim()) throw new Error(`Both reports require ${field}`);
+    for (const [field, expected] of Object.entries(test.report_identities?.[arm] ?? {})) {
+      if ((field === "cohort_sha256" ? identity[field] : report[field]) !== expected) throw new Error(`${arm} report ${field} does not match registered identity`);
+    }
+  }
+  for (const [category, field] of [["evaluator", "evaluator_sha256"], ["model", "model_sha256"]]) {
+    if (differs.has(category) || (category === "model" && test.kind === "train_probe")) continue;
+    if (control[field] !== treatment[field]) throw new Error(`Report ${field} differs; register tests[].differs: ["${category}"] to permit this treatment`);
+  }
+  if (!differs.has("settings")) {
+    const legacy = test.report_schema_compatibility === "native-v3-v4";
+    if (legacy && (![3, 4].includes(control.version) || ![3, 4].includes(treatment.version))) throw new Error("native-v3-v4 requires report version 3 or 4");
+    const setting = (report, field) => {
+      if (legacy && field === "draws_per_round" && report[field] === undefined) {
+        const samples = report.manifest?.ablation_switches?.joint_samples;
+        if (typeof samples !== "string" || !/^[1-9]\d*$/.test(samples) || !Number.isSafeInteger(Number(samples))) throw new Error("Historical report needs manifest joint_samples to compare draws_per_round");
+        return Number(samples);
+      }
+      if (legacy && field === "semantics") {
+        const { endpoint_validity, output_validity, ...shared } = report.semantics ?? {};
+        return shared;
+      }
+      return report[field];
+    };
+    // Compare recorded configuration, not outputs, checkpoint locations or
+    // checkpoint manifests (which legitimately change after training).
+    const outputs = new Set(["model_sha256", "evaluator_sha256", "bundle", "manifest", "cohort", "modes", "latency", "timing", ...(test.model_policy_fields ?? []), ...(legacy ? ["version"] : [])]);
+    const fields = new Set([...Object.keys(control), ...Object.keys(treatment)]);
+    const changed = [...fields].filter((field) => !outputs.has(field) && !isDeepStrictEqual(setting(control, field), setting(treatment, field)));
+    for (const field of ["threads", "document_execution"]) {
+      if (!isDeepStrictEqual(control.latency?.[field], treatment.latency?.[field])) changed.push(`latency.${field}`);
+    }
+    if (changed.length) throw new Error(`Report settings differ: ${changed.sort().join(", ")}; register tests[].differs: ["settings"] to permit this treatment`);
+  }
+}
+
+function assertSameDocuments(control, treatment) {
+  let controlRows = 0, treatmentRows = 0, missingTreatmentRows = 0, missingControlRows = 0;
+  for (const [key, document] of control) {
+    controlRows += document.counts.length;
+    missingTreatmentRows += Math.max(0, document.counts.length - (treatment.get(key)?.counts.length ?? 0));
+  }
+  for (const [key, document] of treatment) {
+    treatmentRows += document.counts.length;
+    missingControlRows += Math.max(0, document.counts.length - (control.get(key)?.counts.length ?? 0));
+  }
+  if (missingTreatmentRows || missingControlRows) {
+    const overlap = [...control.keys()].some((key) => treatment.has(key));
+    throw new Error(`Report document-key multisets differ${overlap ? "" : " (no overlapping documents)"}: control=${controlRows} rows/${control.size} keys, treatment=${treatmentRows} rows/${treatment.size} keys, missing_from_treatment=${missingTreatmentRows}, missing_from_control=${missingControlRows}`);
+  }
+  if (control.size === 0) throw new Error("Reports have no overlapping documents");
+}
+
+function count(row, field) {
+  const value = row?.[field];
+  if (!Number.isFinite(value) || value < 0) throw new Error(`Missing or invalid nonnegative count: ${field}`);
+  return value;
+}
+
+function components(document, metric) {
+  let numerator = 0;
+  let denominator = 0;
+  const stageMetric = metric.kind === "stage" || metric.kind === "width";
+  const rows = stageMetric ? document.stages : document.counts;
+  if (stageMetric && rows.length !== document.counts.length) throw new Error("Missing loss-stage rows for paired document");
+  for (const row of rows) {
+    switch (metric.kind) {
+      case "tp": case "fp": numerator += count(row, metric.kind); break;
+      case "precision": numerator += count(row, "tp"); denominator += count(row, "tp") + count(row, "fp"); break;
+      case "recall": numerator += count(row, "tp"); denominator += count(row, "tp") + count(row, "fn_"); break;
+      case "f1": numerator += 2 * count(row, "tp"); denominator += 2 * count(row, "tp") + count(row, "fp") + count(row, "fn_"); break;
+      case "span_recall": numerator += count(row, "span_matched"); denominator += count(row, "span_gold"); break;
+      case "pair_coverage": numerator += count(row, "pair_covered"); denominator += count(row, "pair_gold"); break;
+      case "outputs_per_gold": numerator += count(row, "outputs"); denominator += count(row, "gold_relations"); break;
+      case "endpoint_exact_share": numerator += count(row, "endpoint_exact"); denominator += 2 * count(row, "outputs"); break;
+      case "endpoint_unannotated_share": numerator += count(row, "endpoint_unannotated"); denominator += 2 * count(row, "outputs"); break;
+      case "endpoint_cuts_word_share": numerator += count(row, "endpoint_cuts_word"); denominator += 2 * count(row, "outputs"); break;
+      case "stage": numerator += count(row, metric.field); denominator += count(row, "gold"); break;
+      case "width": {
+        const widths = row?.[metric.field];
+        if (!Array.isArray(widths) || widths.length < 7) throw new Error(`Missing or invalid width histogram: ${metric.field}`);
+        widths.forEach((_, index) => {
+          const value = count(widths, index);
+          denominator += value;
+          if (index >= 6) numerator += value;
+        });
+        break;
+      }
+    }
+  }
+  return [numerator, denominator];
+}
+
+function randomGenerator(seed) {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let value = Math.imul(state ^ (state >>> 15), state | 1);
+    value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
+    return ((value ^ (value >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function percentile(sorted, probability) {
+  const position = (sorted.length - 1) * probability;
+  const lower = Math.floor(position);
+  const weight = position - lower;
+  return sorted[lower] + weight * (sorted[Math.ceil(position)] - sorted[lower]);
+}
+
+function estimate(criterion, control, treatment, pairedKeys) {
+  const metric = parseMetric(criterion.metric);
+  const sources = new Set(criterion.sources ?? []);
+  const keys = pairedKeys.filter((key) => sources.size === 0 || sources.has(control.get(key).source));
+  if (keys.length === 0) throw new Error(`No overlapping documents for metric ${criterion.metric} and its sources filter`);
+  const left = keys.map((key) => components(control.get(key), metric));
+  const right = keys.map((key) => components(treatment.get(key), metric));
+  const additive = metric.kind === "tp" || metric.kind === "fp";
+  const value = (numerator, denominator) => additive ? numerator : denominator === 0 ? 0 : numerator / denominator;
+  let cn = 0, cd = 0, tn = 0, td = 0;
+  for (let i = 0; i < keys.length; i++) {
+    cn += left[i][0]; cd += left[i][1]; tn += right[i][0]; td += right[i][1];
+  }
+  const controlValue = value(cn, cd);
+  const treatmentValue = value(tn, td);
+  const random = randomGenerator(BOOTSTRAP_SEED);
+  const draws = new Array(BOOTSTRAP_RESAMPLES);
+  for (let sample = 0; sample < draws.length; sample++) {
+    cn = 0; cd = 0; tn = 0; td = 0;
+    for (let i = 0; i < keys.length; i++) {
+      const index = Math.floor(random() * keys.length);
+      cn += left[index][0]; cd += left[index][1]; tn += right[index][0]; td += right[index][1];
+    }
+    draws[sample] = value(tn, td) - value(cn, cd);
+  }
+  draws.sort((a, b) => a - b);
+  return {
+    metric: criterion.metric,
+    sources: criterion.sources ?? [],
+    direction: criterion.direction,
+    control: controlValue,
+    treatment: treatmentValue,
+    point_estimate: treatmentValue - controlValue,
+    ci95: [percentile(draws, 0.025), percentile(draws, 0.975)],
+    n_documents: keys.length,
+  };
+}
+
+export function decide(entry, controlReport, treatmentReport, { testIndex = 0 } = {}) {
+  const errors = validateEntry(entry);
+  if (errors.length) throw new Error(errors.join("\n"));
+  if (!Number.isSafeInteger(testIndex) || testIndex < 0 || testIndex >= entry.tests.length) throw new Error("test-index is outside the registered tests array");
+  const criteria = criteriaForTest(entry, entry.tests[testIndex]);
+  const cohort = controlReport?.cohort?.sha256;
+  if (typeof cohort !== "string" || !cohort || typeof treatmentReport?.cohort?.sha256 !== "string") throw new Error("Both reports require cohort.sha256");
+  if (cohort !== treatmentReport.cohort.sha256) throw new Error("Report cohorts differ (cohort.sha256)");
+  assertComparableReports(entry.tests[testIndex], controlReport, treatmentReport);
+  const needStages = [...criteria.signature, ...criteria.guardrails].some(({ metric }) => ["stage", "width"].includes(parseMetric(metric).kind));
+  const control = indexReport(controlReport, "control", needStages);
+  const treatment = indexReport(treatmentReport, "treatment", needStages);
+  assertSameDocuments(control, treatment);
+  // Sorting makes the fixed-seed computation independent of report row order.
+  const keys = [...control.keys()].sort();
+  const signature = criteria.signature.map((criterion) => {
+    const result = estimate(criterion, control, treatment, keys);
+    const signedEffect = criterion.direction === "up" ? result.point_estimate : -result.point_estimate;
+    const excludesZero = criterion.direction === "up" ? result.ci95[0] > 0 : result.ci95[1] < 0;
+    const passed = excludesZero && signedEffect >= criterion.min_effect;
+    const reasons = [];
+    if (!excludesZero) reasons.push("95% CI does not exclude zero in the predicted direction");
+    if (signedEffect < criterion.min_effect) reasons.push("predicted effect is below min_effect");
+    return { ...result, min_effect: criterion.min_effect, passed, reasons };
+  });
+  const guardrails = criteria.guardrails.map((criterion) => {
+    const result = estimate(criterion, control, treatment, keys);
+    const failed = criterion.direction === "not_down"
+      ? result.point_estimate < -criterion.tolerance && result.ci95[1] < 0
+      : result.point_estimate > criterion.tolerance && result.ci95[0] > 0;
+    return { ...result, tolerance: criterion.tolerance, failed,
+      reasons: failed ? ["adverse effect exceeds tolerance and 95% CI excludes zero"] : [] };
+  });
+  const reasons = [];
+  signature.forEach((result, index) => { if (!result.passed) reasons.push(`signature[${index}] ${result.metric}: ${result.reasons.join("; ")}`); });
+  guardrails.forEach((result, index) => { if (result.failed) reasons.push(`guardrails[${index}] ${result.metric}: ${result.reasons.join("; ")}`); });
+  return {
+    id: entry.id,
+    test_index: testIndex,
+    tier: entry.tests[testIndex].tier,
+    verdict: reasons.length === 0 ? "SURVIVES" : "KILLED",
+    reasons: reasons.length ? reasons : ["all predicted signatures pass and no guardrail fails"],
+    cohort_sha256: cohort,
+    n_documents: keys.length,
+    bootstrap: { resamples: BOOTSTRAP_RESAMPLES, seed: BOOTSTRAP_SEED, confidence: 0.95, unit: "canonical_document", interval: "percentile", zero_denominator: 0 },
+    signature,
+    guardrails,
+  };
+}
+
+export async function appendResult(path, result) {
+  const file = Bun.file(path);
+  let results = [];
+  if (await file.exists()) {
+    results = await file.json();
+    if (!Array.isArray(results)) throw new Error(`Results file must contain an array: ${path}`);
+  }
+  results.push(result);
+  await mkdir(dirname(path), { recursive: true });
+  await Bun.write(path, `${JSON.stringify(results, null, 2)}\n`);
+}
+
+export async function runDecision(entryPath, controlPath, treatmentPath, { testIndex = 0 } = {}) {
+  const { entry, commit, root } = await validateEntryFile(entryPath);
+  const paths = { control: resolve(controlPath), treatment: resolve(treatmentPath) };
+  const texts = await Promise.all([Bun.file(controlPath).text(), Bun.file(treatmentPath).text()]);
+  const [control, treatment] = texts.map(text => JSON.parse(text));
+  const report_inventory = Object.fromEntries(["control", "treatment"].map((arm, index) => [arm, {
+    sha256: createHash("sha256").update(texts[index]).digest("hex"), ...reportIdentity(index === 0 ? control : treatment),
+  }]));
+  for (const arm of ["control", "treatment"]) {
+    const action = entry.tests[testIndex]?.[arm];
+    if (action?.kind === "report" && action.sha256 !== undefined && action.sha256 !== report_inventory[arm].sha256) throw new Error(`${arm} report differs from registered SHA256`);
+  }
+  const result = {
+    ...decide(entry, control, treatment, { testIndex }),
+    entry_commit: commit,
+    entry_sha256: createHash("sha256").update(await Bun.file(entryPath).text()).digest("hex"),
+    report_inventory,
+    reports: paths,
+    decided_at: new Date().toISOString(),
+  };
+  await appendResult(join(root, "experiments", "results", `${entry.id}.json`), result);
+  return result;
+}
+
+if (import.meta.main) {
+  try {
+    const args = Bun.argv.slice(2);
+    if (args.length !== 3 && (args.length !== 5 || args[3] !== "--test-index" || !/^\d+$/.test(args[4]))) {
+      throw new Error("Usage: bun experiments/tools/decide.mjs ENTRY.json CONTROL_REPORT.json TREATMENT_REPORT.json [--test-index i]");
+    }
+    const result = await runDecision(args[0], args[1], args[2], { testIndex: args.length === 5 ? Number(args[4]) : 0 });
+    console.log(JSON.stringify(result, null, 2));
+  } catch (error) {
+    console.error(error.message);
+    process.exitCode = 1;
+  }
+}

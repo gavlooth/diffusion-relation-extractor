@@ -1,0 +1,242 @@
+[
+  {
+    "id": "H004-unknown-winner-scorer",
+    "test_index": 0,
+    "tier": 3,
+    "verdict": "KILLED",
+    "reasons": [
+      "signature[0] recall: 95% CI does not exclude zero in the predicted direction; predicted effect is below min_effect",
+      "signature[1] recall: 95% CI does not exclude zero in the predicted direction; predicted effect is below min_effect",
+      "guardrails[0] span_recall: adverse effect exceeds tolerance and 95% CI excludes zero",
+      "guardrails[1] span_recall: adverse effect exceeds tolerance and 95% CI excludes zero"
+    ],
+    "cohort_sha256": "ab2f3dff7d5194e6399e418325b40d92970731b04c20b94b1b52cd3abe7357fb",
+    "n_documents": 213,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [
+      {
+        "metric": "recall",
+        "sources": [
+          "sredfm"
+        ],
+        "direction": "up",
+        "control": 0.22245989304812835,
+        "treatment": 0.2192513368983957,
+        "point_estimate": -0.0032085561497326442,
+        "ci95": [
+          -0.025807619174700588,
+          0.01884918557300753
+        ],
+        "n_documents": 141,
+        "min_effect": 0,
+        "passed": false,
+        "reasons": [
+          "95% CI does not exclude zero in the predicted direction",
+          "predicted effect is below min_effect"
+        ]
+      },
+      {
+        "metric": "recall",
+        "sources": [
+          "redfm"
+        ],
+        "direction": "up",
+        "control": 0.38571428571428573,
+        "treatment": 0.37857142857142856,
+        "point_estimate": -0.007142857142857173,
+        "ci95": [
+          -0.07692307692307693,
+          0.05517241379310345
+        ],
+        "n_documents": 56,
+        "min_effect": 0,
+        "passed": false,
+        "reasons": [
+          "95% CI does not exclude zero in the predicted direction",
+          "predicted effect is below min_effect"
+        ]
+      }
+    ],
+    "guardrails": [
+      {
+        "metric": "span_recall",
+        "sources": [
+          "sredfm"
+        ],
+        "direction": "not_down",
+        "control": 0.654281098546042,
+        "treatment": 0.6280290791599353,
+        "point_estimate": -0.026252019386106662,
+        "ci95": [
+          -0.03888450649194962,
+          -0.013599763261727259
+        ],
+        "n_documents": 141,
+        "tolerance": 0,
+        "failed": true,
+        "reasons": [
+          "adverse effect exceeds tolerance and 95% CI excludes zero"
+        ]
+      },
+      {
+        "metric": "span_recall",
+        "sources": [
+          "redfm"
+        ],
+        "direction": "not_down",
+        "control": 0.7696428571428572,
+        "treatment": 0.7339285714285714,
+        "point_estimate": -0.03571428571428581,
+        "ci95": [
+          -0.060765364117471736,
+          -0.014328169723161926
+        ],
+        "n_documents": 56,
+        "tolerance": 0,
+        "failed": true,
+        "reasons": [
+          "adverse effect exceeds tolerance and 95% CI excludes zero"
+        ]
+      },
+      {
+        "metric": "recall",
+        "sources": [
+          "redocred"
+        ],
+        "direction": "not_down",
+        "control": 0.3102409638554217,
+        "treatment": 0.32831325301204817,
+        "point_estimate": 0.018072289156626453,
+        "ci95": [
+          -0.020408163265306145,
+          0.04709571946362368
+        ],
+        "n_documents": 8,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "f1",
+        "sources": [
+          "redocred"
+        ],
+        "direction": "not_down",
+        "control": 0.24523809523809523,
+        "treatment": 0.25952380952380955,
+        "point_estimate": 0.014285714285714318,
+        "ci95": [
+          -0.02016867702061668,
+          0.04150218165558098
+        ],
+        "n_documents": 8,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "fp",
+        "sources": [
+          "redocred"
+        ],
+        "direction": "not_up",
+        "control": 405,
+        "treatment": 399,
+        "point_estimate": -6,
+        "ci95": [
+          -65,
+          47
+        ],
+        "n_documents": 8,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "span_recall",
+        "sources": [
+          "redocred"
+        ],
+        "direction": "not_down",
+        "control": 0.7935222672064778,
+        "treatment": 0.7732793522267206,
+        "point_estimate": -0.020242914979757165,
+        "ci95": [
+          -0.06198990089503105,
+          0.023999999999999914
+        ],
+        "n_documents": 8,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "recall",
+        "sources": [
+          "klue"
+        ],
+        "direction": "not_down",
+        "control": 0,
+        "treatment": 0,
+        "point_estimate": 0,
+        "ci95": [
+          0,
+          0
+        ],
+        "n_documents": 8,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "fp",
+        "sources": [
+          "klue"
+        ],
+        "direction": "not_up",
+        "control": 5,
+        "treatment": 4,
+        "point_estimate": -1,
+        "ci95": [
+          -3,
+          0
+        ],
+        "n_documents": 8,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "span_recall",
+        "sources": [
+          "klue"
+        ],
+        "direction": "not_down",
+        "control": 0.8125,
+        "treatment": 0.6875,
+        "point_estimate": -0.125,
+        "ci95": [
+          -0.3125,
+          0
+        ],
+        "n_documents": 8,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      }
+    ],
+    "entry_commit": "852b2c3d4a9c4bf61923cd0f5b576b03d42b7026",
+    "reports": {
+      "control": "/home/christos/dre-scratch/experiments/H004-unknown-winner-scorer/test-0/control/report.json",
+      "treatment": "/home/christos/dre-scratch/experiments/H004-unknown-winner-scorer/test-0/treatment/report.json"
+    },
+    "decided_at": "2026-11-07T01:34:20.261Z"
+  }
+]

@@ -1,0 +1,277 @@
+[
+  {
+    "id": "H001-coherent-span-precision",
+    "test_index": 0,
+    "tier": 1,
+    "verdict": "KILLED",
+    "reasons": [
+      "signature[0] precision: 95% CI does not exclude zero in the predicted direction",
+      "guardrails[7] span_recall: adverse effect exceeds tolerance and 95% CI excludes zero",
+      "guardrails[8] span_recall: adverse effect exceeds tolerance and 95% CI excludes zero",
+      "guardrails[9] span_recall: adverse effect exceeds tolerance and 95% CI excludes zero"
+    ],
+    "cohort_sha256": "cfebfaef3b4dd45c42a6c5b5feb0f6cd06fd7fdc905d85fe2e842f14a097476f",
+    "n_documents": 53,
+    "bootstrap": {
+      "resamples": 2000,
+      "seed": 20261106,
+      "confidence": 0.95,
+      "unit": "canonical_document",
+      "interval": "percentile",
+      "zero_denominator": 0
+    },
+    "signature": [
+      {
+        "metric": "precision",
+        "sources": [
+          "redfm",
+          "redocred"
+        ],
+        "direction": "up",
+        "control": 0.14655172413793102,
+        "treatment": 0.2116788321167883,
+        "point_estimate": 0.06512710797885729,
+        "ci95": [
+          0,
+          0.11049692893231003
+        ],
+        "n_documents": 16,
+        "min_effect": 0,
+        "passed": false,
+        "reasons": [
+          "95% CI does not exclude zero in the predicted direction"
+        ]
+      },
+      {
+        "metric": "precision",
+        "sources": [
+          "redocred"
+        ],
+        "direction": "up",
+        "control": 0.07906976744186046,
+        "treatment": 0.11475409836065574,
+        "point_estimate": 0.035684330918795276,
+        "ci95": [
+          0.02559884856584764,
+          0.04751131221719458
+        ],
+        "n_documents": 2,
+        "min_effect": 0,
+        "passed": true,
+        "reasons": []
+      }
+    ],
+    "guardrails": [
+      {
+        "metric": "f1",
+        "sources": [
+          "redfm"
+        ],
+        "direction": "not_down",
+        "control": 0.6938775510204082,
+        "treatment": 0.6382978723404256,
+        "point_estimate": -0.05557967867998259,
+        "ci95": [
+          -0.240631687405881,
+          0.06410399677841529
+        ],
+        "n_documents": 14,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "f1",
+        "sources": [
+          "redocred"
+        ],
+        "direction": "not_down",
+        "control": 0.12454212454212454,
+        "treatment": 0.15555555555555556,
+        "point_estimate": 0.031013431013431014,
+        "ci95": [
+          0.010368502171780869,
+          0.06666666666666665
+        ],
+        "n_documents": 2,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "f1",
+        "sources": [
+          "sredfm"
+        ],
+        "direction": "not_down",
+        "control": 0.4846153846153846,
+        "treatment": 0.44881889763779526,
+        "point_estimate": -0.03579648697758936,
+        "ci95": [
+          -0.07626717219921257,
+          0.011068073477705581
+        ],
+        "n_documents": 35,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "f1",
+        "sources": [
+          "klue"
+        ],
+        "direction": "not_down",
+        "control": 0,
+        "treatment": 0,
+        "point_estimate": 0,
+        "ci95": [
+          0,
+          0
+        ],
+        "n_documents": 2,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "recall",
+        "sources": [
+          "redfm"
+        ],
+        "direction": "not_down",
+        "control": 0.53125,
+        "treatment": 0.46875,
+        "point_estimate": -0.0625,
+        "ci95": [
+          -0.24999999999999994,
+          0.06896551724137923
+        ],
+        "n_documents": 14,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "recall",
+        "sources": [
+          "redocred"
+        ],
+        "direction": "not_down",
+        "control": 0.29310344827586204,
+        "treatment": 0.2413793103448276,
+        "point_estimate": -0.05172413793103445,
+        "ci95": [
+          -0.06521739130434781,
+          0
+        ],
+        "n_documents": 2,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "recall",
+        "sources": [
+          "sredfm"
+        ],
+        "direction": "not_down",
+        "control": 0.3197969543147208,
+        "treatment": 0.2893401015228426,
+        "point_estimate": -0.03045685279187821,
+        "ci95": [
+          -0.06604556022534203,
+          0.009904721627941676
+        ],
+        "n_documents": 35,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      },
+      {
+        "metric": "span_recall",
+        "sources": [
+          "redfm"
+        ],
+        "direction": "not_down",
+        "control": 0.8712871287128713,
+        "treatment": 0.801980198019802,
+        "point_estimate": -0.06930693069306926,
+        "ci95": [
+          -0.11627906976744184,
+          -0.02857142857142858
+        ],
+        "n_documents": 14,
+        "tolerance": 0,
+        "failed": true,
+        "reasons": [
+          "adverse effect exceeds tolerance and 95% CI excludes zero"
+        ]
+      },
+      {
+        "metric": "span_recall",
+        "sources": [
+          "redocred"
+        ],
+        "direction": "not_down",
+        "control": 0.9298245614035088,
+        "treatment": 0.8421052631578947,
+        "point_estimate": -0.08771929824561409,
+        "ci95": [
+          -0.1071428571428572,
+          -0.06896551724137934
+        ],
+        "n_documents": 2,
+        "tolerance": 0,
+        "failed": true,
+        "reasons": [
+          "adverse effect exceeds tolerance and 95% CI excludes zero"
+        ]
+      },
+      {
+        "metric": "span_recall",
+        "sources": [
+          "sredfm"
+        ],
+        "direction": "not_down",
+        "control": 0.6888111888111889,
+        "treatment": 0.5734265734265734,
+        "point_estimate": -0.11538461538461542,
+        "ci95": [
+          -0.16283524904214552,
+          -0.07520152493564292
+        ],
+        "n_documents": 35,
+        "tolerance": 0,
+        "failed": true,
+        "reasons": [
+          "adverse effect exceeds tolerance and 95% CI excludes zero"
+        ]
+      },
+      {
+        "metric": "span_recall",
+        "sources": [
+          "klue"
+        ],
+        "direction": "not_down",
+        "control": 0.75,
+        "treatment": 0.75,
+        "point_estimate": 0,
+        "ci95": [
+          0,
+          0
+        ],
+        "n_documents": 2,
+        "tolerance": 0,
+        "failed": false,
+        "reasons": []
+      }
+    ],
+    "entry_commit": "bf46d2b6419e2a737440f6a3e85e500a7c1b2d05",
+    "reports": {
+      "control": "/home/christos/dre-scratch/experiments/H001-coherent-span-precision/test-0/control/report.json",
+      "treatment": "/home/christos/dre-scratch/experiments/H001-coherent-span-precision/test-0/treatment/report.json"
+    },
+    "decided_at": "2026-11-06T14:45:01.194Z"
+  }
+]

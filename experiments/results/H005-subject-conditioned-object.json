@@ -1,0 +1,391 @@
+{
+  "format": "pair-probe-verdict-v1",
+  "verdict": "KILLED",
+  "reason": "AUC upper confidence bound below 0.03",
+  "minimum_worthwhile_auc": 0.03,
+  "seed_differences": [
+    {
+      "seed": 20261107,
+      "auc": 0.008601204793924122,
+      "top1": 0.017320743492618695
+    },
+    {
+      "seed": 20261108,
+      "auc": -0.01347468035238597,
+      "top1": -0.01828345265845266
+    },
+    {
+      "seed": 20261109,
+      "auc": -0.005897182452133887,
+      "top1": -0.00894680406399162
+    }
+  ],
+  "primary": {
+    "subject_aware": {
+      "documents": 128,
+      "anchors": 1311,
+      "auc": 0.8764816896764824,
+      "top1": 0.5490247924818238,
+      "union_ce": 1.6309215453032389,
+      "correct_probability": 0.5122670679390604
+    },
+    "control": {
+      "documents": 128,
+      "anchors": 1311,
+      "auc": 0.8794379177650655,
+      "top1": 0.5460429869609557,
+      "union_ce": 1.627601017358803,
+      "correct_probability": 0.5145454892181485
+    },
+    "differences": {
+      "auc": {
+        "estimate": -0.002956228088582924,
+        "ci95": [
+          -0.008319598540881127,
+          0.002566745846849349
+        ],
+        "documents": 128,
+        "samples": 10000,
+        "seed": 20261107
+      },
+      "top1": {
+        "estimate": 0.002981805520868022,
+        "ci95": [
+          -0.016492053952991453,
+          0.02128252118974775
+        ],
+        "documents": 128,
+        "samples": 10000,
+        "seed": 20261107
+      },
+      "union_ce": {
+        "estimate": 0.003320527944437787,
+        "ci95": [
+          -0.07301856781213054,
+          0.08062379546489594
+        ],
+        "documents": 128,
+        "samples": 10000,
+        "seed": 20261107
+      },
+      "correct_probability": {
+        "estimate": -0.002278421279088136,
+        "ci95": [
+          -0.01038464983789582,
+          0.005692173226971884
+        ],
+        "documents": 128,
+        "samples": 10000,
+        "seed": 20261107
+      }
+    }
+  },
+  "on_policy": {
+    "subject_aware": {
+      "documents": 128,
+      "anchors": 11832,
+      "auc": 0.8349047985481651,
+      "top1": 0.5059891852331668,
+      "union_ce": 1.8473187574046892,
+      "correct_probability": 0.46026473663039924
+    },
+    "control": {
+      "documents": 128,
+      "anchors": 11832,
+      "auc": 0.8294094457014163,
+      "top1": 0.49716530475251064,
+      "union_ce": 1.947532085474946,
+      "correct_probability": 0.4587628929740974
+    },
+    "differences": {
+      "auc": {
+        "estimate": 0.005495352846748717,
+        "ci95": [
+          -0.0015498099536128674,
+          0.013199728841109913
+        ],
+        "documents": 128,
+        "samples": 10000,
+        "seed": 20261107
+      },
+      "top1": {
+        "estimate": 0.00882388048065637,
+        "ci95": [
+          -0.004301523931681674,
+          0.022771932176328644
+        ],
+        "documents": 128,
+        "samples": 10000,
+        "seed": 20261107
+      },
+      "union_ce": {
+        "estimate": -0.10021332807025576,
+        "ci95": [
+          -0.1958363514681427,
+          -0.004985568716008153
+        ],
+        "documents": 128,
+        "samples": 10000,
+        "seed": 20261107
+      },
+      "correct_probability": {
+        "estimate": 0.0015018436563015514,
+        "ci95": [
+          -0.007820749220668374,
+          0.011396052580226813
+        ],
+        "documents": 128,
+        "samples": 10000,
+        "seed": 20261107
+      }
+    }
+  },
+  "coverage": {
+    "eligible_anchors": 1311,
+    "own_sample_covered_anchors": 1062,
+    "fraction": 0.8100686498855835,
+    "sampled_anchor_rows": 11832
+  },
+  "diagnostics": {
+    "frozen_base_only": {
+      "documents": 128,
+      "anchors": 1311,
+      "auc": 0.84940822563753,
+      "top1": 0.5057762224754411,
+      "union_ce": 3.103465414438055,
+      "correct_probability": 0.5006354421524644
+    },
+    "control_auc_headroom": 0.12056208223493448,
+    "identical_mention_start_support": {
+      "positive_negative_pairs": 34384,
+      "identical_mention_start_support_pairs": 0,
+      "fraction": 0,
+      "anchors": []
+    }
+  },
+  "subject_permutation": {
+    "original": {
+      "subject_aware": {
+        "documents": 128,
+        "anchors": 1284,
+        "auc": 0.877069101492592,
+        "top1": 0.5510720941385006,
+        "union_ce": 1.6220207660212194,
+        "correct_probability": 0.514425028275253
+      },
+      "control": {
+        "documents": 128,
+        "anchors": 1284,
+        "auc": 0.8795928594176129,
+        "top1": 0.548120531811938,
+        "union_ce": 1.6221034878102258,
+        "correct_probability": 0.5165923955681534
+      },
+      "differences": {
+        "auc": {
+          "estimate": -0.0025237579250207256,
+          "ci95": [
+            -0.00807054332528865,
+            0.0033223332370452582
+          ],
+          "documents": 128,
+          "samples": 10000,
+          "seed": 20261107
+        },
+        "top1": {
+          "estimate": 0.0029515623265623254,
+          "ci95": [
+            -0.016835207977786103,
+            0.02130572769244644
+          ],
+          "documents": 128,
+          "samples": 10000,
+          "seed": 20261107
+        },
+        "union_ce": {
+          "estimate": -0.00008272178900442257,
+          "ci95": [
+            -0.07794708102137027,
+            0.0789771290615869
+          ],
+          "documents": 128,
+          "samples": 10000,
+          "seed": 20261107
+        },
+        "correct_probability": {
+          "estimate": -0.002167367292900264,
+          "ci95": [
+            -0.010248125793683173,
+            0.005756003935192604
+          ],
+          "documents": 128,
+          "samples": 10000,
+          "seed": 20261107
+        }
+      }
+    },
+    "permuted": {
+      "subject_aware": {
+        "documents": 128,
+        "anchors": 1284,
+        "auc": 0.8735266604596349,
+        "top1": 0.546619645545427,
+        "union_ce": 1.6727844203148998,
+        "correct_probability": 0.5026658158829298
+      },
+      "control": {
+        "documents": 128,
+        "anchors": 1284,
+        "auc": 0.8795928594176129,
+        "top1": 0.548120531811938,
+        "union_ce": 1.6221034878102258,
+        "correct_probability": 0.5165923955681534
+      },
+      "differences": {
+        "auc": {
+          "estimate": -0.006066198957978076,
+          "ci95": [
+            -0.011662901861114648,
+            -0.0005303367479461067
+          ],
+          "documents": 128,
+          "samples": 10000,
+          "seed": 20261107
+        },
+        "top1": {
+          "estimate": -0.0015008862665112648,
+          "ci95": [
+            -0.022644408542846037,
+            0.017918339527226244
+          ],
+          "documents": 128,
+          "samples": 10000,
+          "seed": 20261107
+        },
+        "union_ce": {
+          "estimate": 0.050680932504674966,
+          "ci95": [
+            -0.03000962130661354,
+            0.1309441255742152
+          ],
+          "documents": 128,
+          "samples": 10000,
+          "seed": 20261107
+        },
+        "correct_probability": {
+          "estimate": -0.013926579685223282,
+          "ci95": [
+            -0.022272435002070025,
+            -0.005867031041923944
+          ],
+          "documents": 128,
+          "samples": 10000,
+          "seed": 20261107
+        }
+      }
+    },
+    "original_minus_permuted": {
+      "subject_aware": {
+        "auc": {
+          "estimate": 0.0035424410329573507,
+          "ci95": [
+            -0.00023465375754051437,
+            0.007302744982001568
+          ],
+          "documents": 128,
+          "samples": 10000,
+          "seed": 20261107
+        },
+        "top1": {
+          "estimate": 0.004452448593073592,
+          "ci95": [
+            -0.010475789672567019,
+            0.01933303187697719
+          ],
+          "documents": 128,
+          "samples": 10000,
+          "seed": 20261107
+        },
+        "union_ce": {
+          "estimate": -0.050763654293679406,
+          "ci95": [
+            -0.09356461407397354,
+            -0.011150507673329629
+          ],
+          "documents": 128,
+          "samples": 10000,
+          "seed": 20261107
+        },
+        "correct_probability": {
+          "estimate": 0.011759212392323016,
+          "ci95": [
+            0.006734010439488699,
+            0.016984978949747664
+          ],
+          "documents": 128,
+          "samples": 10000,
+          "seed": 20261107
+        }
+      },
+      "control": {
+        "auc": {
+          "estimate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "documents": 128,
+          "samples": 10000,
+          "seed": 20261107
+        },
+        "top1": {
+          "estimate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "documents": 128,
+          "samples": 10000,
+          "seed": 20261107
+        },
+        "union_ce": {
+          "estimate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "documents": 128,
+          "samples": 10000,
+          "seed": 20261107
+        },
+        "correct_probability": {
+          "estimate": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "documents": 128,
+          "samples": 10000,
+          "seed": 20261107
+        }
+      }
+    },
+    "coverage": {
+      "documents": 128,
+      "anchors": 1284,
+      "total_documents": 128,
+      "total_anchors": 1311,
+      "fraction": 0.9794050343249427
+    }
+  },
+  "cohort_digests": {
+    "dev": "98bba2d854ce9a01812a353b366c75fc0776ad22777e23c13152dfbef2f4ce89",
+    "fit": "7b176713b5c2a2c844e40a43bc69bf94c4130b589e949aa087c8f94076f74540",
+    "heldout": "9944c581cce27642aa2c9feac66f274edcffb02d4d0fde6b9a512c31a9fb052a"
+  },
+  "model_sha256": "130146aeb1181657d4d3c963a41ca4a244fa4ff2da38f0af081677849339b6d5",
+  "feature_metadata_sha256": "d037398ec7078d704357def90597eac274c7007251db924a2de3ab10fee78d5d",
+  "exclusions": [],
+  "uncertainty": "10000 paired document resamples, percentile 95% interval; log-mean entity softmax probabilities over the three seeds before document metrics",
+  "interpretation": "Falsifies only the small frozen-feature conditional-pointer mechanism, not end-to-end subject conditioning."
+}

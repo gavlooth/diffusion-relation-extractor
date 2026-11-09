@@ -1,0 +1,140 @@
+{
+  "id": "H003-partial-source-abstention",
+  "created": "2026-11-06T17:10:00Z",
+  "status": "registered",
+  "claim": "On REDFM and SREDFM, unmatched query slots get no circuit EMPTY event (only ReDocRED spare slots do), so the circuit keeps proposing facts from most slots. A separately weighted, per-document spare-slot circuit EMPTY regularizer for these two sources lowers outputs per gold relation and the share of slots preferring a fact, without lowering gold recall.",
+  "mechanism": "Circuit: matched slots get positive joint events; on ReDocRED unmatched slots get an EMPTY relation event; on REDFM/SREDFM unmatched slots get none (only explicitly rated negative tuples get a complement loss). The final scorer already receives known-false and boundary negatives on all sources and is left unchanged. Treatment: circuit-only spare-slot EMPTY term for REDFM/SREDFM with its own coefficient, not a widening of unmatched_empty_known.",
+  "evidence": [
+    "Checkpoint 1983, native-216: emitted/query slots REDFM 86.4%, SREDFM 93.5%, KLUE 38.2%, ReDocRED 64.8%; 99.46% of REDFM and SREDFM emissions are unscored.",
+    "Nine sampled documents: partial-source documents emit 17-84 outputs per annotated gold relation versus about 4 for the sampled ReDocRED document (different documents and annotation densities, not a causal comparison).",
+    "Sampled outputs include word fragments and markup (about 7% of endpoints cut through a word where checkable)."
+  ],
+  "signature": [
+    {
+      "metric": "outputs_per_gold",
+      "sources": [
+        "sredfm"
+      ],
+      "direction": "down",
+      "min_effect": 0
+    },
+    {
+      "metric": "outputs_per_gold",
+      "sources": [
+        "redfm"
+      ],
+      "direction": "down",
+      "min_effect": 0
+    },
+    {
+      "metric": "stage:slots_preferring_fact",
+      "sources": [
+        "sredfm"
+      ],
+      "direction": "down",
+      "min_effect": 0
+    },
+    {
+      "metric": "stage:slots_preferring_fact",
+      "sources": [
+        "redfm"
+      ],
+      "direction": "down",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "recall",
+      "sources": [
+        "sredfm"
+      ],
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "recall",
+      "sources": [
+        "redfm"
+      ],
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "span_recall",
+      "sources": [
+        "sredfm"
+      ],
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "span_recall",
+      "sources": [
+        "redfm"
+      ],
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "recall",
+      "sources": [
+        "redocred"
+      ],
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "f1",
+      "sources": [
+        "redocred"
+      ],
+      "direction": "not_down",
+      "tolerance": 0
+    }
+  ],
+  "confounders": [
+    "Partial labels are incomplete: some unannotated outputs are true relations (e.g. Newfoundland, country, Canada); suppressing them lowers real usefulness but is invisible to recall on annotated relations.",
+    "A short probe may move the EMPTY calibration without changing which pairs the generator forms; recall effects may need longer training.",
+    "outputs_per_gold is a cardinality measure, not precision; it can fall by dropping correct unannotated relations.",
+    "99.5% of REDFM/SREDFM emissions are unscored, so success would barely move measured F1; its value is practical precision, which the metric cannot see.",
+    "Sample raw_score values are circuit probabilities, not final scorer margins; they cannot stand in for an EMPTY-margin intervention."
+  ],
+  "tests": [
+    {
+      "tier": 3,
+      "kind": "train_probe",
+      "cost_minutes": 150,
+      "control": {
+        "kind": "train_probe",
+        "bundle": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/diagnosis-20261105/checkpoint-1983",
+        "prod_train": "/home/christos/dre-scratch/experiments/H003-partial-source-abstention/bin/control/prod_train",
+        "options": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/options.json",
+        "option_overrides": {},
+        "updates": 24,
+        "eval": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/deploy-8/bin-next/eval_modes",
+        "eval_args": [],
+        "documents": 54
+      },
+      "treatment": {
+        "kind": "train_probe",
+        "bundle": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/diagnosis-20261105/checkpoint-1983",
+        "prod_train": "/home/christos/dre-scratch/experiments/H003-partial-source-abstention/bin/treatment/prod_train",
+        "options": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/options.json",
+        "option_overrides": {},
+        "updates": 24,
+        "eval": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/deploy-8/bin-next/eval_modes",
+        "eval_args": [],
+        "documents": 54
+      },
+      "differs": [
+        "model"
+      ]
+    }
+  ],
+  "review": {
+    "status": "revise",
+    "notes": "Independent review: final scorer already receives negatives on partial sources; only circuit spare-slot EMPTY is missing. Scope narrowed to REDFM/SREDFM, circuit-only treatment with its own coefficient, slots_preferring_fact signature, ReDocRED recall guardrail. On hold: expected measured-F1 gain is small because 99.5% of affected outputs are unscored; requires a coefficient specification and a same-revision control trainer before approval."
+  },
+  "decision": null
+}

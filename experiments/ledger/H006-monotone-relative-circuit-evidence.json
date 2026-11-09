@@ -1,0 +1,928 @@
+{
+  "id": "H006-monotone-relative-circuit-evidence",
+  "created": "2026-11-08T12:57:43.575Z",
+  "status": "killed",
+  "claim": "The specified nonlinear-logP removal, monotone additive circuit term, and fixed migration initialization improve paired native-54 F1 over clean run2-1849 after matched training, without clear extraction or loss-stage regressions. This tests the complete scorer replacement, not whether common circuit-logP drift alone caused the historical degradation. Production replacement additionally requires real paired F1 gains over1823 and survival of both registered native216 comparisons.",
+  "mechanism": "score = MLP(other features) + a*(logP - retained_slot_max), a=softplus(circuit_alpha)>0. Raw logP is removed entirely from the MLP and its shared public-evidence feature path. With other features fixed, own-logP monotonicity is structural. For any two candidates in the same slot, including EMPTY, score_i-score_j = MLP_i-MLP_j + a*(logP_i-logP_j): the shared maximum cancels. Retained-max and EMPTY centering therefore do not distinguish this additive scorer’s ranking mechanism in exact arithmetic. The GPU reference includes retained candidates and EMPTY, excludes annotation-only gold and impossible rows, and gives within-slot absolute-score shift invariance. This is a utility test of the complete nonlinear-input removal, additive term, fixed initialization and subsequent adaptation; a gain does not causally establish common scale drift as the historical cause. LogP remains detached before circuit evaluation in both arms; exact local alpha/max adjoints do not train the circuit through logP. Other source/slot/relation/pair features remain trainable. Among44 ReDocRED wrong winners,43 are training-known-false, but only14 are evaluator-known-false;29 are evaluator-unknown and one is another gold fact. These categories must not be conflated.",
+  "initialization": {
+    "fresh": "alpha=log(expm1(1)); coefficient one.",
+    "migration": "Set softplus(alpha) to the absolute exact old d(score)/d(logP) at zero non-circuit inputs and logP=0, with learned biases retained. Compute this data-free Jacobian from the preserved scorer weights in FP64 and store inverse-softplus alpha in FP32. Reject zero/nonfinite sensitivity rather than inventing a scale.",
+    "justification": "A source/label/outcome-independent local magnitude carries the old sensitivity scale without retaining its sign or tuning on the diagnosed failures. It is a neutral-input reference, not an estimate of average real-candidate sensitivity; no candidate/source-specific coefficient, validation fitting or rescue-count tuning is used.",
+    "alternatives": "A unit coefficient is simple but ignores trained score units. Outcome-fitted or source-specific coefficients can exploit this inspected cohort. Retaining any raw-logP MLP route would defeat structural monotonicity.",
+    "recorded_dry_conversion": {
+      "at": "2026-11-08T13:38:08.998Z",
+      "scratch_bundle": "/home/christos/dre-scratch/experiments/H006-dry-conversion-hQyI0x/bundle",
+      "source_manifest_sha256": "4c95bfd5c08fe8c48481d345dc837cfffa4681544e9e338a51bdbf46909b0983",
+      "manifest_sha256": "653027ec62be3b0637da3dcec7bec44b78931e50ab44f9499940475e751991dd",
+      "conversion_sha256": "2dd8dd0e01c2d851f5e2038528196977e0553f8aa30181469eae4252e51502f7",
+      "alpha": -1.3591201305389404,
+      "softplus_alpha": 0.2286377937335562,
+      "old_absolute_neutral_logp_derivative": 0.2286378011162881,
+      "alpha_parameter_id": "1192720991811048989",
+      "adam_moments": "zero",
+      "adam_time": 0,
+      "parameter_count": 98859764,
+      "policy": "Freeze this exact converted bundle as the planned initial state. No outcome-driven initialization adjustment; do not regenerate a different migration or reuse trained1849 state.",
+      "resume_sha256": "9ef626391e55bcc57af79761d7201393c840d6fc5337aa392d1260054a8015b9",
+      "resume_proof": "Converted resume bytes have the identical source SHA256; loader, full-width RNG/counters, pending records and exact LR state are unchanged. Config changes only model identity. Converter byte/ID/clock tests cover retained parameter/Adam preservation.",
+      "target_files": [
+        {
+          "file": "config.json",
+          "sha256": "6efcb754828d5147b1d838f3c981a79089469b35e4b8124e9bfd53f3a0fab82d"
+        },
+        {
+          "file": "model.bpk",
+          "sha256": "f77856cd2f32c5cd7702b99c7872502bf211bf82b14ae55bbbd6d8b272549345"
+        },
+        {
+          "file": "tokenizer.model",
+          "sha256": "84b3a1e92342bfc6792fed0b2caa601a6039765c7ac345ab80171e6381b24907"
+        },
+        {
+          "file": "tokenizer.json",
+          "sha256": "6cd22e9e501757bcfb93749184f6e699661554207805ebe25e8072567b681cc6"
+        },
+        {
+          "file": "optimizer.bpk",
+          "sha256": "057b5e2a30b67fcbf4423864b2653604fd73c49ec7ee49c359289386b4d4c9e6"
+        },
+        {
+          "file": "resume.json",
+          "sha256": "9ef626391e55bcc57af79761d7201393c840d6fc5337aa392d1260054a8015b9"
+        },
+        {
+          "file": "tensor_transfer.json",
+          "sha256": "574051dc70988dc627403131f0b1e2e378af60836180825a105089f315c10c5c"
+        },
+        {
+          "file": "conditional_span_conversion.json",
+          "sha256": "2d7effd47e0386370c6e01512bcf0ae0fc47a75f5118bcdd50f0c13e2b0c5e1d"
+        },
+        {
+          "file": "monotone_scorer_conversion.json",
+          "sha256": "2dd8dd0e01c2d851f5e2038528196977e0553f8aa30181469eae4252e51502f7"
+        }
+      ]
+    }
+  },
+  "signature": [
+    {
+      "metric": "f1",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "tp",
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "span_recall",
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "pair_coverage",
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "endpoint_exact_share",
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "f1",
+      "sources": [
+        "redfm",
+        "redocred"
+      ],
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "stage:pair_not_in_pool",
+      "direction": "not_up",
+      "tolerance": 0
+    },
+    {
+      "metric": "stage:relation_not_in_pool",
+      "direction": "not_up",
+      "tolerance": 0
+    },
+    {
+      "metric": "stage:beaten_by_empty",
+      "direction": "not_up",
+      "tolerance": 0
+    },
+    {
+      "metric": "stage:beaten_by_other_fact",
+      "direction": "not_up",
+      "tolerance": 0
+    }
+  ],
+  "completed_tiers": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "status": "completed",
+      "cost_minutes": 0,
+      "cost_note": "Previously incurred diagnosis; wall time not recorded here. No new evidence run in this assignment.",
+      "artifacts": "/home/christos/dre-scratch/experiments/evidence/H006-scorer-logp/",
+      "evidence": [
+        "Fresh clean migration: run2-1824 vs1823 native54 F1 -0.001 [-0.046,+0.029], beaten_by_other_fact83. At run2-1849 F1 -0.065 [-0.118,-0.021], beaten_by_other_fact109; 22 of 26 extra losses are ReDocRED.",
+        "Gold and wrong-winner circuit logP rose2.6–5.3 nats from1824 to1849. At1849 d(score)/d(logP) is negative for39/44 ReDocRED wrong winners and15/44 golds; all tested response curves change sign over the observed range, and non-monotonicity is already present at1824. Of the44 winners,43 are training-known-false,14 evaluator-known-false,29 evaluator-unknown, and one another gold fact.",
+        "The reported counterfactual rescues / affected breaks / control breaks were fixed-5:12/103/14; mean shift-back:2/100/12; EMPTY-relative:11/2/0; max-relative:11/0/0. This feeds relative logP into the OLD nonlinear MLP, not the H006 additive scorer. It does not compute counterfactual document-projected F1. Selected-rank damage excludes9 affected and3 control selected-correct slots, so zero reported breaks is not a full-document no-harm result.",
+        "Existing compare-logp-ablation-54.json: plain removal alone changes TP92→70, FP120→252 and F1 .3687→.2299. This rejects removal-alone benefit, not the fixed initialized/trained additive replacement. No new GPU inference is needed for that challenge.",
+        "Frozen1849 control:71 TP,109 FP,216 FN,11882 outputs and11700 unscored positive slots. Native54 has53 independent identities; only two ReDocRED documents contribute44/109 fact-beaten losses, split34 and10. Bootstrap cannot create additional independent evidence. Outputs/unscored outputs are reported, not constrained to increase or decrease."
+      ],
+      "verdict": "DIAGNOSIS_ONLY_NOT_AN_H006_TREATMENT_SURVIVAL"
+    }
+  ],
+  "skipped_tier_2": "Fixed-checkpoint evaluation can check the immediate function change but cannot test robustness to scale drift created during joint training. Existing counterfactual evidence is the cheaper screen; GPU numerical/monotonicity tests are implementation admission, not an end-to-end survival verdict.",
+  "checkpoint": {
+    "source": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/conditional-run-2/migrated-1823",
+    "optimizer_steps": 1823,
+    "manifest_sha256": "4c95bfd5c08fe8c48481d345dc837cfffa4681544e9e338a51bdbf46909b0983",
+    "model_sha256": "0cdae98a5950578a9c28d3680e0986e0fb5cec48f1996c6e4f1a81f891210dea",
+    "optimizer_sha256": "3bf411d3b1404b36626104e5b3ef94528bb318e1e7db5065c850dc12e112d97f",
+    "resume_sha256": "9ef626391e55bcc57af79761d7201393c840d6fc5337aa392d1260054a8015b9",
+    "conditional_migration_sha256": "2d7effd47e0386370c6e01512bcf0ae0fc47a75f5118bcdd50f0c13e2b0c5e1d",
+    "treatment_migration": "A separate immutable-source migration to a new H006 probe root is required because tuple_input loses one row and circuit_alpha is new. Do not reuse the old migration as a v8 bundle or migrate the already-trained1849 endpoint."
+  },
+  "pairing": {
+    "control_endpoint": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/diagnosis-20261105/checkpoint-conditional-run2-1849",
+    "control_report": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/diagnosis-20261105/eval-conditional-run2-1849-54.json",
+    "control_report_sha256": "b69e14c60cd5c77a8133e3985ca61032ace5cf746b16a597748b041012c9e78a",
+    "control_model_sha256": "6528f18f6e8496a4ef48be28c4b36b63e0e4e41d2f6c0e4eda81c44f09f61d9e",
+    "source_next_step": 1823,
+    "control_next_step": 1849,
+    "update_count": "Derived from the two immutable resume records, not hard-coded. These records currently imply26 updates; the earlier25 was rounded.",
+    "seed": 20261015,
+    "loader_seed": 20261015,
+    "loader_start_next_sequence": 124623,
+    "loader_control_next_sequence": 126188,
+    "learning_rate_decay": {
+      "start_step": 1823,
+      "updates": 1000,
+      "initial_rate": 0.0001882343061807506,
+      "final_rate": 0.00001882343061807506
+    },
+    "settings_checked": "Read migrated1823 and saved run2-1849 resume records: same seed, packing, workers6, documents128/tokens8192, FP32, unfrozen encoder, all training settings and exact learning-rate tail. Recorded option differences are only output, eval_interval24→48 and absent draw override→explicit16; saved model/manifest already uses16. The treatment exports run2 endpoint options (not its loader state) so every recorded training setting matches, changing output only.",
+    "data_order": "Restore the exact migrated1823 loader positions, pending records, next_sequence and full-width RNG state. Before evaluation the runner requires final next_step, seed, consumed tokens, complete loader cursor and LR schedule to equal the frozen control endpoint; only output-derived tokenizer/recovery paths may differ. Abort on mismatch or overshoot; do not compare a merely similar update count."
+  },
+  "evaluators": {
+    "control": {
+      "path": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/eval-bin/eval_modes",
+      "sha256": "ac1a506f362da2f7132553bcfb7e6c3a544c4dea4e903612b06b18713ca89335",
+      "source": "4330ad69 (reconstructed from the owner build log; byte-identical rebuild not verified). Built from next-source/deploy-14 tree7797a933 plus src/eval/modes.rs from6b03e1b8 and the nine EvalSpeed files committed as4330ad69; only uncommitted .gitignore was outside that tree.",
+      "log": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/diagnosis-20261105/conditional-eval-run2-1849-54.log",
+      "build_command": "cargo build --release --locked --offline --features cuda --bin eval_modes",
+      "build_at": "2026-11-07 ~22:50 UTC",
+      "build_environment": {
+        "CARGO_TARGET_DIR": "/home/christos/dre-scratch/target-fused"
+      },
+      "source_inventory": "/home/christos/dre-scratch/experiments/evidence/H006-scorer-logp/historical-build-inventory.json"
+    },
+    "treatment": {
+      "built_path": "/home/christos/dre-scratch/target-fused/release/eval_modes",
+      "frozen_path": "/home/christos/dre-scratch/experiments/H006-monotone-relative-circuit-evidence/bin/eval_modes",
+      "sha256": "5030ac79829ac687d0315a74f37213607ce05c72d15e71281295f4864392b5fd",
+      "source_base": "Local base2c9812b8a62921d79cca449cc492c88e4fc44c97 with the current working state, including H006 and pre-existing profiling instrumentation; mirrored scorer changes into next-source for build. The recorded binary hash and relevant matching local/remote source hashes identify the build, not a claim of a clean source commit.",
+      "source_files": [
+        {
+          "path": "src/train/checkpoint_bundle.rs",
+          "sha256": "6e232ddacc415e2420ad02b0f1632fceab992f6d4d207cf141e825cbf4a39443"
+        },
+        {
+          "path": "src/train/production_loop.rs",
+          "sha256": "8090e8e3e7071af4ab6c7e3783c8382cf17f4066d7b242d70a758a4d2f8b7317"
+        },
+        {
+          "path": "Cargo.lock",
+          "sha256": "d83bfaeaa18a8595998311d43e77df644e7ab478dda2b95b7b5221507318ed4e"
+        },
+        {
+          "path": "src/config.rs",
+          "sha256": "9b56e0fbfb547bafd4e5bcda00413b7c219601350af81be43ec0120a3a9163f3"
+        },
+        {
+          "path": "src/eval/modes.rs",
+          "sha256": "5459f66dd2e04318fc73846e3d89e379f039638b0183921a3f7580084888a808"
+        },
+        {
+          "path": "src/train/production_triplet.rs",
+          "sha256": "25bc94277fe8c0ecf18889ef6ed4e61b2c1c7446b598e29b9570ae1e0769ebe8"
+        },
+        {
+          "path": "crates/dre-relations/src/triplet_head.rs",
+          "sha256": "528cbe225d7165abe06d00ce54393a60f2b135fbe0251a228e7d63bdfccc9f46"
+        },
+        {
+          "path": "crates/dre-relations/src/gpu_pool.rs",
+          "sha256": "f48b0d52352b692999d03ffacd73cf1e93f10a17b02232c9728f0a1a76034274"
+        },
+        {
+          "path": "crates/dre-relations/src/gpu_scorer_replay.rs",
+          "sha256": "f2f8b561300845f95cda2d0c7e40b7e88dbd49646312766e44c39081ed8ba0a3"
+        },
+        {
+          "path": "crates/dre-relations/src/gpu_relative_logp.rs",
+          "sha256": "ea01f3f0c3cc80724f735d35ba872556d34c9ddd554570d77273b6cf37b709a3"
+        }
+      ]
+    },
+    "baseline_1823": {
+      "report": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/diagnosis-20261105/eval-1823-216-loss-stages.json",
+      "evaluator_sha256": "2a6b76e59c9df687038d8dfd92d15e9cd758beadd9ef3e1e5598c51385621a40",
+      "model_sha256": "e230e4169f8cb78fe5939f2a7ea63e0dd652888d136f958ab3a20b5418c0dac7",
+      "schema": "Native v3; paired54 is a strict identity-multiset projection of the original216 report. Missing draws are proven by manifest joint_samples=16; only added diagnostic descriptions and version differ from v4."
+    },
+    "comparability": "Different model inventories require different executables. Declare differs only evaluator/model; no blanket settings exemption. Scorer policy identity and posterior-policy digest are explicitly declared model fields. Same evaluator logic, cohort, modes, draws16, radius24, bootstrap200/seed20261016, one inline document thread and all other recorded settings are required."
+  },
+  "cohort": {
+    "name": "native-54-v1",
+    "sha256": "cfebfaef3b4dd45c42a6c5b5feb0f6cd06fd7fdc905d85fe2e842f14a097476f",
+    "record_rows": 54,
+    "unique_records": 53,
+    "seed": 20261015,
+    "selection": "two bottom-hash native validation examples per shard; retain duplicate exposure; proposed mode only; no test split"
+  },
+  "tests": [
+    {
+      "tier": 3,
+      "kind": "train_probe",
+      "cost_minutes": 121,
+      "differs": [
+        "evaluator",
+        "model"
+      ],
+      "model_policy_fields": [
+        "candidate_selection_policy",
+        "posterior_policy_sha256"
+      ],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/diagnosis-20261105/eval-conditional-run2-1849-54.json",
+        "sha256": "b69e14c60cd5c77a8133e3985ca61032ace5cf746b16a597748b041012c9e78a"
+      },
+      "treatment": {
+        "kind": "train_probe",
+        "bundle": "/home/christos/dre-scratch/experiments/H006-monotone-relative-circuit-evidence/migrated-1823",
+        "prod_train": "/home/christos/dre-scratch/experiments/H006-monotone-relative-circuit-evidence/bin/prod_train-cap90",
+        "options": "/home/christos/dre-scratch/experiments/H006-monotone-relative-circuit-evidence/options.json",
+        "option_overrides": {
+          "eval_interval": 48
+        },
+        "paired_resume": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/diagnosis-20261105/checkpoint-conditional-run2-1849/resume.json",
+        "eval": "/home/christos/dre-scratch/experiments/H006-monotone-relative-circuit-evidence/bin/eval_modes",
+        "eval_args": [
+          "--draws",
+          "16"
+        ],
+        "documents": 54,
+        "eval_memory_limit_bytes": 16000000000,
+        "train_memory_limit_bytes": 90000000000,
+        "guard_resumes": {
+          "max_restarts": 15,
+          "continuation": {
+            "directory": "/home/christos/dre-scratch/experiments/H006-monotone-relative-circuit-evidence/test-0/treatment/probe-7DW0bX",
+            "manifest_sha256": "1ae2a5ba04ed849922218ec56d97f58c19aef35bd9cf857201978c6dd7ca8567",
+            "previous_action_sha256": "89e28fa11d969a6abb282b8b2ecb3c1cf5e647453b7ec718958963d512071f97",
+            "finish_sha256": "cdbc7c856a92962544f841bd160728d9216a78952724d524bd4f86292787d293",
+            "timing": "/home/christos/dre-scratch/experiments/evidence/H006-scorer-logp/test0-90gb-runner/train.timing.json",
+            "timing_sha256": "f6eaf316448af10b324df0ad6b68263c6e046a5ffb08e39b3686e991a6672fdd"
+          }
+        },
+        "prod_train_sha256": "6ce5d074f44a7c90bf4c4b1a34dac6ea592b74a2178efe70cc227d3311ff3428",
+        "bundle_manifest_sha256": "653027ec62be3b0637da3dcec7bec44b78931e50ab44f9499940475e751991dd"
+      },
+      "purpose": "Paired training screen from identical migrated1823 source and data order, ending at the frozen run2 control next_step. About1.7hours training plus54-document evaluation, estimates not measurements.",
+      "preconditions": [
+        "Revised ledger and tool corrections committed and independently approved before evidence execution.",
+        "Runner supports registered tier4 tests, enforces prerequisite survival across separate batches, and requires nonempty report identities even for declared differences.",
+        "Freeze and verify evaluators, trainer, converter, control reports and checkpoint payloads against the registered identities; preserve production files and services.",
+        "Publish reviewed control/treatment source and build inventories establishing unchanged evaluation semantics and unchanged training objectives outside H006, including absence of the unknown-winner loss in clean run2. Document allocation-policy differences and recovery behavior.",
+        "Verify conversion uses the registered migrated1823 source. Publish conversion provenance, actual alpha and softplus(alpha), retained parameter and Adam preservation, initial loader/RNG/LR preservation, and the new parameter’s zero optimizer state. No outcome-driven initialization tuning.",
+        "Require implementation-admission evidence for monotonicity, within-slot shift invariance, EMPTY participation, retained-only references, impossible rows and exact backward behavior before the training probe.",
+        "Require paired_resume equality at the frozen1849 endpoint before evaluation, including complete loader cursor, consumed tokens, full-width RNG values, recorded settings and learning-rate schedule; abort on overshoot or mismatch.",
+        "Prepare the exact1823-to-native54 identity-multiset projection with provenance. Do not synthesize missing historical endpoint diagnostics.",
+        "Publish per-source and per-document TP, FP, FN, output and unscored-output counts, all loss-stage counts, and available endpoint diagnostics alongside the decision. Distinguish training-known-false from evaluator-known-false.",
+        "Run test0 alone first. Later batches require recorded survival of their prerequisites under this committed entry.",
+        "Before training, derive and freeze the expected treatment posterior_policy_sha256 from the admitted frozen configuration, without inference or outcome inspection. Pin the expected control and treatment posterior_policy_sha256 in report_identities for all four tests; reject any other nonempty digest.",
+        "Committed-entry dry runs must resolve entry_commit and entry_sha256 and enforce persisted prerequisite survival exactly as execution does. Draft dry runs must not admit persisted prerequisites.",
+        "Use the registered90GB training cap only for the treatment. Control remains frozen at80GB, evaluations at16GB, reserve at27GB. Require zero new split/exclusion recovery events from the initial1823 state; any recovery invalidates test0 even when the final cursor matches. If90GB also needs recovery, rerun both arms under identical physical conditions.",
+        "Permit at most15 verified graceful process resumes, including continuation from saved1826. Exit1 or75 alone is insufficient: require a new finish.memory_guard=true record after that launch, matching saved latest step/consumed tokens, verified bundle hashes, unchanged state/options, and zero new recovery/exclusions. Every other exit stops. Record step, MemAvailable and committed bytes for each resume."
+      ],
+      "requires_survival": [],
+      "report_identities": {
+        "control": {
+          "evaluator_sha256": "ac1a506f362da2f7132553bcfb7e6c3a544c4dea4e903612b06b18713ca89335",
+          "model_sha256": "6528f18f6e8496a4ef48be28c4b36b63e0e4e41d2f6c0e4eda81c44f09f61d9e",
+          "cohort_sha256": "cfebfaef3b4dd45c42a6c5b5feb0f6cd06fd7fdc905d85fe2e842f14a097476f",
+          "posterior_policy_sha256": "6e2993d136d52bd06cd998b1b4cf1abcaaebdeb03b4a08c8b375341cad604650",
+          "candidate_selection_policy": "gpu_conditional_span_pool_final_mlp_v5"
+        },
+        "treatment": {
+          "evaluator_sha256": "5030ac79829ac687d0315a74f37213607ce05c72d15e71281295f4864392b5fd",
+          "cohort_sha256": "cfebfaef3b4dd45c42a6c5b5feb0f6cd06fd7fdc905d85fe2e842f14a097476f",
+          "posterior_policy_sha256": "01ad7942d02fc051796ce07f0c6321242f61cd36672d344e9a283a7e063932b7",
+          "candidate_selection_policy": "gpu_conditional_span_pool_monotone_relative_circuit_v6"
+        }
+      }
+    },
+    {
+      "tier": 3,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "differs": [
+        "evaluator",
+        "model"
+      ],
+      "model_policy_fields": [
+        "candidate_selection_policy",
+        "posterior_policy_sha256"
+      ],
+      "report_schema_compatibility": "native-v3-v4",
+      "signature": [
+        {
+          "metric": "f1",
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [
+        {
+          "metric": "tp",
+          "direction": "not_down",
+          "tolerance": 0
+        },
+        {
+          "metric": "span_recall",
+          "direction": "not_down",
+          "tolerance": 0
+        },
+        {
+          "metric": "pair_coverage",
+          "direction": "not_down",
+          "tolerance": 0
+        },
+        {
+          "metric": "f1",
+          "sources": [
+            "redfm",
+            "redocred"
+          ],
+          "direction": "not_down",
+          "tolerance": 0
+        }
+      ],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H006-monotone-relative-circuit-evidence/baseline-1823-54.json",
+        "sha256": "791fc4fd94a8f4ddf68d1c0ccabf27883d511cfa3886339b5e59a36d202455b9"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H006-monotone-relative-circuit-evidence/test-0/treatment/report.json"
+      },
+      "purpose": "Production baseline: require a real paired F1 gain over1823 with TP/span/pair/human-source guardrails. Historical v3 lacks endpoint diagnostic counts, so endpoint guards are not silently inherited. Run only after test0 survival.",
+      "preconditions": [
+        "Test0 survived under this committed entry; use its unchanged treatment report and the provenance-checked1823 projection."
+      ],
+      "requires_survival": [
+        0
+      ],
+      "report_identities": {
+        "control": {
+          "evaluator_sha256": "2a6b76e59c9df687038d8dfd92d15e9cd758beadd9ef3e1e5598c51385621a40",
+          "model_sha256": "e230e4169f8cb78fe5939f2a7ea63e0dd652888d136f958ab3a20b5418c0dac7",
+          "cohort_sha256": "cfebfaef3b4dd45c42a6c5b5feb0f6cd06fd7fdc905d85fe2e842f14a097476f",
+          "posterior_policy_sha256": "9e8e8391271948763e1ce40fabbd0fb23a605392959aabb284b00b498782c380",
+          "candidate_selection_policy": "gpu_retained_tuple_pool_semantic_relation_final_mlp_v4"
+        },
+        "treatment": {
+          "evaluator_sha256": "5030ac79829ac687d0315a74f37213607ce05c72d15e71281295f4864392b5fd",
+          "cohort_sha256": "cfebfaef3b4dd45c42a6c5b5feb0f6cd06fd7fdc905d85fe2e842f14a097476f",
+          "posterior_policy_sha256": "01ad7942d02fc051796ce07f0c6321242f61cd36672d344e9a283a7e063932b7",
+          "candidate_selection_policy": "gpu_conditional_span_pool_monotone_relative_circuit_v6"
+        }
+      }
+    },
+    {
+      "tier": 4,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 90,
+      "differs": [
+        "evaluator",
+        "model"
+      ],
+      "model_policy_fields": [
+        "candidate_selection_policy",
+        "posterior_policy_sha256"
+      ],
+      "control": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/diagnosis-20261105/checkpoint-conditional-run2-1849",
+        "eval": "/home/christos/dre-scratch/experiments/H006-monotone-relative-circuit-evidence/bin/eval_modes-control",
+        "args": [
+          "--draws",
+          "16"
+        ],
+        "documents": 216,
+        "eval_memory_limit_bytes": 16000000000
+      },
+      "treatment": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/experiments/H006-monotone-relative-circuit-evidence/saved-1849",
+        "eval": "/home/christos/dre-scratch/experiments/H006-monotone-relative-circuit-evidence/bin/eval_modes",
+        "args": [
+          "--draws",
+          "16"
+        ],
+        "model_from_test": {
+          "test": 0,
+          "arm": "treatment"
+        },
+        "documents": 216,
+        "eval_memory_limit_bytes": 16000000000
+      },
+      "purpose": "Only after the tier3 comparisons survive. No additional training: evaluate the same saved matched endpoint on native216. Publish a separate immutable copy of the successful probe endpoint at saved-1849 first.",
+      "preconditions": [
+        "Tests0 and1 survived under this committed entry.",
+        "Evaluate the exact saved treatment1849 endpoint from test0 and frozen control1849 endpoint; no additional training, initialization changes or inference-setting changes.",
+        "Reuse the admitted build inventories and publish the same output, source and loss-stage diagnostics as test0.",
+        "Before GPU evaluation, the runner must require the saved-1849 treatment bundle model SHA256 to equal test0 decision.report_inventory.treatment.model_sha256 under this committed entry. Require the resulting treatment report model_sha256 to equal that same identity; abort on mismatch."
+      ],
+      "requires_survival": [
+        0,
+        1
+      ],
+      "report_identities": {
+        "control": {
+          "evaluator_sha256": "ac1a506f362da2f7132553bcfb7e6c3a544c4dea4e903612b06b18713ca89335",
+          "model_sha256": "6528f18f6e8496a4ef48be28c4b36b63e0e4e41d2f6c0e4eda81c44f09f61d9e",
+          "cohort_sha256": "ab2f3dff7d5194e6399e418325b40d92970731b04c20b94b1b52cd3abe7357fb",
+          "posterior_policy_sha256": "6e2993d136d52bd06cd998b1b4cf1abcaaebdeb03b4a08c8b375341cad604650",
+          "candidate_selection_policy": "gpu_conditional_span_pool_final_mlp_v5"
+        },
+        "treatment": {
+          "evaluator_sha256": "5030ac79829ac687d0315a74f37213607ce05c72d15e71281295f4864392b5fd",
+          "cohort_sha256": "ab2f3dff7d5194e6399e418325b40d92970731b04c20b94b1b52cd3abe7357fb",
+          "posterior_policy_sha256": "01ad7942d02fc051796ce07f0c6321242f61cd36672d344e9a283a7e063932b7",
+          "candidate_selection_policy": "gpu_conditional_span_pool_monotone_relative_circuit_v6"
+        }
+      }
+    },
+    {
+      "tier": 4,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "differs": [
+        "evaluator",
+        "model"
+      ],
+      "model_policy_fields": [
+        "candidate_selection_policy",
+        "posterior_policy_sha256"
+      ],
+      "report_schema_compatibility": "native-v3-v4",
+      "signature": [
+        {
+          "metric": "f1",
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [
+        {
+          "metric": "tp",
+          "direction": "not_down",
+          "tolerance": 0
+        },
+        {
+          "metric": "span_recall",
+          "direction": "not_down",
+          "tolerance": 0
+        },
+        {
+          "metric": "pair_coverage",
+          "direction": "not_down",
+          "tolerance": 0
+        },
+        {
+          "metric": "f1",
+          "sources": [
+            "redfm",
+            "redocred"
+          ],
+          "direction": "not_down",
+          "tolerance": 0
+        }
+      ],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/diagnosis-20261105/eval-1823-216-loss-stages.json",
+        "sha256": "dc9df4bd24dfa23e38f04536be46adb308912f69482fb9739cd5fbd97c183806"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H006-monotone-relative-circuit-evidence/test-2/treatment/report.json"
+      },
+      "purpose": "Full216 production baseline: positive paired F1 versus1823, with only historically available TP/span/pair/human-source guardrails. Run only after test2 survival.",
+      "preconditions": [
+        "Test2 survived under this committed entry; compare its unchanged treatment report against the original immutable1823 native216 report."
+      ],
+      "requires_survival": [
+        2
+      ],
+      "report_identities": {
+        "control": {
+          "evaluator_sha256": "2a6b76e59c9df687038d8dfd92d15e9cd758beadd9ef3e1e5598c51385621a40",
+          "model_sha256": "e230e4169f8cb78fe5939f2a7ea63e0dd652888d136f958ab3a20b5418c0dac7",
+          "cohort_sha256": "ab2f3dff7d5194e6399e418325b40d92970731b04c20b94b1b52cd3abe7357fb",
+          "posterior_policy_sha256": "9e8e8391271948763e1ce40fabbd0fb23a605392959aabb284b00b498782c380",
+          "candidate_selection_policy": "gpu_retained_tuple_pool_semantic_relation_final_mlp_v4"
+        },
+        "treatment": {
+          "evaluator_sha256": "5030ac79829ac687d0315a74f37213607ce05c72d15e71281295f4864392b5fd",
+          "cohort_sha256": "ab2f3dff7d5194e6399e418325b40d92970731b04c20b94b1b52cd3abe7357fb",
+          "posterior_policy_sha256": "01ad7942d02fc051796ce07f0c6321242f61cd36672d344e9a283a7e063932b7",
+          "candidate_selection_policy": "gpu_conditional_span_pool_monotone_relative_circuit_v6"
+        }
+      }
+    }
+  ],
+  "confounders": [
+    "The control evaluator is not the treatment executable: old weights cannot load the new parameter inventory. Pin both source provenance and binary hashes; review the evaluator diff so that only scorer behavior and its declared identities differ.",
+    "The cohort and response failures were already inspected; this is an adaptive repair probe, not fresh confirmatory evidence. Native54 has only two ReDocRED documents and53 unique records across54 exposures.",
+    "Removing an input row and replacing a nonlinear response is not function-preserving. Early gains/losses can reflect initialization and adaptation as well as drift robustness; no initialization tuning after results.",
+    "Neutral-input sensitivity is a deterministic label-free reference but need not match typical candidate sensitivity; a kill rejects this specified scorer fix, not all monotone designs.",
+    "Equal nominal seed/update count is insufficient: migration identity, loader pending/cursor/RNG state, learning-rate schedule and final saved step must match. Any new split/exclusion recovery invalidates the comparison even if its final cursor matches: active linker dropout uses per-microbatch device RNG, so splitting changes the update.",
+    "The specified GPU reference excludes annotation-only gold and includes EMPTY, keeping normalization independent of annotations. Its common offset cancels in additive same-slot ranking and fact–EMPTY losses; it is not an independently identified source of ranking gain.",
+    "LogP remains detached from the circuit in both arms; any circuit changes arise through existing losses/shared features, not a new logP gradient path.",
+    "A gain only over degraded run2 does not justify the conditional architecture’s roughly2× update cost or replacement of1823. Frozen-generator scorer fitting is a separate architecture-level test, not an unregistered rescue of a killed H006.",
+    "The owner commits allocator/source, tool and ledger revisions separately and obtains the required independent review before execution.",
+    "beaten_by_other_fact can decline merely by moving errors into EMPTY, missing-relation or unscored-output partitions. F1 is the utility signature; stages are guarded diagnostics. F1 may also improve through other-feature adaptation, not solely removal of drift sensitivity.",
+    "The old nonlinear-MLP relative-input counterfactual is diagnosis only and excludes some selected-correct slots; it is not evidence that this additive treatment survived. The inspected plain-removal ablation is harmful, making the fixed initialization material.",
+    "Treatment training alone uses a90GB allocation cap versus the frozen control’s80GB. This declared difference changes allocator headroom, not the objective or sampling when no recovery occurs. The trainer rebuild changes only the allowed ceiling; its80GB default, all evaluators, model/configuration/migration, data order, seeds, learning-rate schedule and paired endpoint remain pinned."
+  ],
+  "costs": {
+    "training_minutes_estimate": 106,
+    "evaluation_54_minutes_estimate": 15,
+    "evaluation_216_pair_minutes_estimate": 90,
+    "estimates_not_measurements": true,
+    "parameters_delta": -2047,
+    "fp32_weights_bytes_delta": -8188,
+    "fp32_weights_plus_adam_bytes_delta": -24564,
+    "compute": "Remove one N×1 by1×2048 raw-logP projection and its weight adjoint; add one GPU retained-slot maximum scan O(retained rows), scalar softplus, relative subtraction and multiplication O(union rows). No new encoder or circuit evaluation, no readbacks and no owner×candidate grid. The local logP adjoint is skipped when detached in production.",
+    "memory": "Relative logP replaces the raw scalar; the shape estimate remains O(union rows + owners), approximately12N+8Q transient bytes with no circuit-autodiff tape or owner×candidate grid. Read-only matched e311 measurements from initial1823 gave control/treatment peak CUDA backing bytes68,928,133,632/68,912,340,992 (reserved equal); from each saved1824 state65,308,449,280/65,297,899,520. No treatment peak increase was observed in either isolated case. The treatment-only cap increases allowed reservation by10GB (12.5%), not a measured10GB live-memory cost.",
+    "architecture_cost": "Conditional-span updates remain roughly2× older1823 architecture cost; this scorer change does not remove that burden.",
+    "graceful_resumes": "No additional optimizer updates, validation cadence changes or parameter cost. Bound process reload/checkpoint overhead to15 resumes; record each segment timing and all actual environments. Existing costs remain estimates, not measured wall-time guarantees."
+  },
+  "decision_rule": {
+    "command": "bun experiments/tools/decide.mjs experiments/ledger/H006-monotone-relative-circuit-evidence.json CONTROL TREATMENT --test-index INDEX",
+    "primary": "Test0 requires paired F1 improvement with its decide.mjs95% interval strictly above zero and no clear registered guardrail regression. Report beaten_by_other_fact as a guarded diagnostic, not a necessary consequence of monotonicity. Use min_effect0 and tolerance0; no outcome-driven thresholds or retries.",
+    "production": "Checkpoint1823 remains production unless test1 also shows real paired F1 gain (95% interval strictly above zero). The same two comparisons must survive at216 (tests2/3) before production replacement.",
+    "real_but_insufficient": "Primary survives but treatment clearly loses F1 to1823: reject production replacement; this does not justify the roughly2× architecture cost.",
+    "inconclusive_against_1823": "Primary survives but F1 interval versus1823 includes zero: further training may be a separately authorized experiment, never production replacement or a claim that the2× cost is justified. Do not call this production survival.",
+    "kill_interpretation": "A native54 kill is insufficient evidence for this specified fixed repair under its registered training schedule. It is not disproof of monotonic scoring generally, not causal identification of drift, and not a falsification of the conditional pairing architecture. No outcome-driven initialization changes or retries under this entry."
+  },
+  "probe_plan": {
+    "continuation_not_executed": true,
+    "previous_attempt": "The80GB attempt had a split recovery and is unusable. The approved90GB attempt completed three unsplit updates from1823 through1826, then saved a graceful memory-guard checkpoint with zero new recovery/exclusions. Continue only the pinned valid probe-7DW0bX/latest1826; never use recovered probe-UUFY4P/1825.",
+    "prerequisites": "Owner commits tools and this ledger revision separately, obtains scoped independent critic approval, mirrors the committed repository and owns the paused GPU/service window. Verify the registered continuation and all unchanged executable, migration, options and report identities. Do not start the continuation before approval.",
+    "local_committed_sync": "bun experiments/tools/sync-to-host.mjs",
+    "rerun_preparation": "Keep conversion, options, projection and batches at their registered identities; do not repeat copy/export steps or create a fresh probe. The80GB failed arm logs are preserved in test0-80gb-runner; the valid90GB guard-exit logs are preserved in test0-90gb-runner. After separate commits and scoped review, verify the frozen executables and pinned1826 continuation, then use remote_steps[5] (dry run followed by authorized test0). The registered guard policy continues probe-7DW0bX/latest; later tests still require survival.",
+    "remote_prelude": "export R=/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103 P=/home/christos/dre-scratch/experiments/H006-monotone-relative-circuit-evidence REPO=/home/christos/dre-scratch/experiments/repo BUN=/home/christos/.bun/bin/bun; export BURN_DEVICE=cuda DRE_CUDA_MEMORY_LIMIT_BYTES=16000000000 DRE_CUDA_MEMORY_RESERVE_BYTES=27000000000 CUDA_CACHE_MAXSIZE=8589934592 CUDA_CACHE_PATH=/home/christos/dre-scratch/cubecl/cuda-driver-v8-ce5733ab24576ef9ab4ab702b7ab0420072f41f5 CUBECL_ENVIRONMENT=triplet-exact-output-20261031-radius24",
+    "remote_steps": [
+      {
+        "purpose": "Verify the already frozen H006 executables; keep the original80GB trainer and all control/evaluator artifacts",
+        "command": "$BUN -e 'const p=process.env.P;const files=[[p+\"/bin/eval_modes\",\"5030ac79829ac687d0315a74f37213607ce05c72d15e71281295f4864392b5fd\"],[p+\"/bin/prod_train-cap90\",\"6ce5d074f44a7c90bf4c4b1a34dac6ea592b74a2178efe70cc227d3311ff3428\"],[p+\"/bin/migrate_monotone_scorer\",\"737a9fcccf52601caa102ec1a22cf9315e22e2eef4df623455365a9f27308bdd\"],[p+\"/bin/eval_modes-control\",\"ac1a506f362da2f7132553bcfb7e6c3a544c4dea4e903612b06b18713ca89335\"]];for(const [path,sha]of files)if(new Bun.CryptoHasher(\"sha256\").update(await Bun.file(path).arrayBuffer()).digest(\"hex\")!==sha)throw Error(\"Frozen executable changed: \"+path);'"
+      },
+      {
+        "purpose": "Copy the exact preregistered scratch conversion as the probe’s immutable initial state; no fresh initialization",
+        "command": "$BUN -e 'import {cp} from \"node:fs/promises\";const from=\"/home/christos/dre-scratch/experiments/H006-dry-conversion-hQyI0x/bundle\",to=process.env.P+\"/migrated-1823\";if(new Bun.CryptoHasher(\"sha256\").update(await Bun.file(from+\"/manifest.json\").arrayBuffer()).digest(\"hex\")!==\"653027ec62be3b0637da3dcec7bec44b78931e50ab44f9499940475e751991dd\")throw Error(\"Frozen conversion changed\");await cp(from,to,{recursive:true,errorOnExist:true,force:false});'"
+      },
+      {
+        "purpose": "Export identical run2 settings (seed20261015, eval_interval48, explicit16 draws), changing output only; this exports options, never control loader state",
+        "command": "$P/bin/migrate_monotone_scorer --write-resume-options $R/diagnosis-20261105/checkpoint-conditional-run2-1849 --output-root $P --options $P/options.json"
+      },
+      {
+        "purpose": "Copy the frozen exact1823 native54 projection and its original-input provenance; no new inference",
+        "command": "$BUN -e 'import {copyFile,constants} from \"node:fs/promises\";const root=\"/home/christos/dre-scratch/experiments/evidence/H006-scorer-logp\",p=process.env.P;for(const [name,to,sha] of [[\"h006-revision-baseline-54.json\",\"baseline-1823-54.json\",\"791fc4fd94a8f4ddf68d1c0ccabf27883d511cfa3886339b5e59a36d202455b9\"],[\"h006-revision-baseline-54.json.provenance.json\",\"baseline-1823-54.json.provenance.json\",\"e9fa69caaa00a2dc7c247c19178a32f98051dcc5cad4e769b7e16a95e2fe5f2a\"]]){const from=root+\"/\"+name;if(new Bun.CryptoHasher(\"sha256\").update(await Bun.file(from).arrayBuffer()).digest(\"hex\")!==sha)throw Error(\"Frozen projection changed\");await copyFile(from,p+\"/\"+to,constants.COPYFILE_EXCL);}'"
+      },
+      {
+        "purpose": "Prepare separate batches so offline comparisons never preflight missing reports",
+        "command": "$BUN -e 'import {writeFile} from \"node:fs/promises\"; const p=process.env.P,entry=process.env.REPO+\"/experiments/ledger/H006-monotone-relative-circuit-evidence.json\";for(let test=0;test<4;test++)await writeFile(p+\"/batch-\"+test+\".json\",JSON.stringify({entries:[{entry,test}],budget:{daily_pause_minutes:240}},null,2),{flag:\"wx\"});'"
+      },
+      {
+        "purpose": "Derive target from paired_resume control next_step; run the primary only after approval",
+        "command": "env -C /home/christos/dre-scratch/triplet-runs/roi-gpu-20261103/source $BUN $REPO/experiments/tools/runner.mjs --batch $P/batch-0.json --service-owned-by-caller --dry-run\n# Only after commitment, critic approval, owner GPU ownership and budget admission:\nenv -C /home/christos/dre-scratch/triplet-runs/roi-gpu-20261103/source $BUN $REPO/experiments/tools/runner.mjs --batch $P/batch-0.json --service-owned-by-caller"
+      },
+      {
+        "purpose": "Run the production-baseline comparison only after primary survival",
+        "command": "$BUN -e 'const x=await Bun.file(process.env.P+\"/test-0/decision.json\").json();if(x.verdict!==\"SURVIVES\")throw Error(\"Primary killed; stop H006\");' && env -C /home/christos/dre-scratch/triplet-runs/roi-gpu-20261103/source $BUN $REPO/experiments/tools/runner.mjs --batch $P/batch-1.json --service-owned-by-caller"
+      },
+      {
+        "purpose": "Keep tier4 optional and gated; no training beyond the matched endpoint",
+        "command": "$BUN -e 'import {cp} from \"node:fs/promises\";const p=process.env.P;for(const i of[0,1])if((await Bun.file(p+\"/test-\"+i+\"/decision.json\").json()).verdict!==\"SURVIVES\")throw Error(\"Tier3 did not survive; no tier4 or production replacement\");const probe=await Bun.file(p+\"/test-0/treatment/probe.json\").json();await cp(probe.directory+\"/latest\",p+\"/saved-1849\",{recursive:true,errorOnExist:true,force:false});'\n# Optional owner-authorized tier4, one GPU process at a time:\nenv -C /home/christos/dre-scratch/triplet-runs/roi-gpu-20261103/source $BUN $REPO/experiments/tools/runner.mjs --batch $P/batch-2.json --service-owned-by-caller\n# Only if test2 SURVIVES:\nenv -C /home/christos/dre-scratch/triplet-runs/roi-gpu-20261103/source $BUN $REPO/experiments/tools/runner.mjs --batch $P/batch-3.json --service-owned-by-caller"
+      }
+    ],
+    "runner_owned_commands": {
+      "training": "Use only the registered runner with --service-owned-by-caller. It keeps the90GB training cap, verifies and continues pinned probe-7DW0bX/latest1826, and allows at most15 fully proven graceful guard resumes, including this continuation. Never launch or resume the trainer by hand. Stop at the exact paired control next_step1849.",
+      "pre_eval_assertion": "runner assertPairedResume(control1849, final treatment) requires equal next_step=1849, seed, full-width saved loader cursor, consumed tokens, packing, LR schedule and recorded settings. Reject any mismatch or overshoot before eval/decide.",
+      "evaluation": "$P/bin/eval_modes --bundle RUNNER_PROBE_DIRECTORY/latest --output $P/test-0/treatment/report.json --documents 54 --modes proposed --bootstrap 200 --threads 1 --draws 16",
+      "decision": "bun experiments/tools/decide.mjs experiments/ledger/H006-monotone-relative-circuit-evidence.json CONTROL_REPORT TREATMENT_REPORT --test-index 0; the runner invokes the same decision function and records it automatically."
+    },
+    "environment_note": "Treatment remains90GB versus frozen control80GB; evaluation16GB, reserve27GB and cache namespace unchanged. The90GB run completed1824–1826 without split recovery and then guarded at MemAvailable29,066,276,864B. No continuation has run. The trainer/evaluator artifacts are unchanged; publish per-segment environments, guard-resume proofs and zero new allocation recovery/exclusions alongside the final paired state.",
+    "production_rule": "Never replace1823 unless paired F1 versus1823 has a95% interval wholly above zero and the full registered checks survive. An inconclusive interval versus1823 allows only separately authorized further experimental training, not production replacement."
+  },
+  "posterior_policy_admission": {
+    "method": "Metadata-only call to the admitted compiled RelationExtractorConfig::from_bundle_json and posterior_policy_sha256. No model initialization, tensor operation or inference.",
+    "configuration": "/home/christos/dre-scratch/experiments/H006-dry-conversion-hQyI0x/bundle/config.json",
+    "configuration_sha256": "6efcb754828d5147b1d838f3c981a79089469b35e4b8124e9bfd53f3a0fab82d",
+    "compiled_library_sha256": "c5a7b6a8ab5729cdae2e094f1a3b582cb8e496b9e2f1c3d1069f637b28c7ed5d",
+    "proof_path": "/home/christos/dre-scratch/experiments/evidence/H006-scorer-logp/treatment-policy-digest.json",
+    "proof_sha256": "99a38e4f126966eb289433e84cd56428c72c1efefcdb4f73a4ae11897005fc64",
+    "treatment_posterior_policy_sha256": "01ad7942d02fc051796ce07f0c6321242f61cd36672d344e9a283a7e063932b7",
+    "control1849_posterior_policy_sha256": "6e2993d136d52bd06cd998b1b4cf1abcaaebdeb03b4a08c8b375341cad604650",
+    "baseline1823_posterior_policy_sha256": "9e8e8391271948763e1ce40fabbd0fb23a605392959aabb284b00b498782c380",
+    "derived_before_training": true,
+    "rule": "Reject any other nonempty digest. Never learn the allowed treatment digest from an eventual result."
+  },
+  "review": {
+    "status": "approved",
+    "reviewer": "falsification-critic (independent model)",
+    "rounds": [
+      {
+        "verdict": "revise",
+        "record": "CriticH006, first review: signature narrowed to F1, guardrails expanded, provenance and tier-4 runner support required"
+      },
+      {
+        "verdict": "revise",
+        "record": "CriticH006b: tier-4 model binding, pinned posterior digests, committed dry-run prerequisites"
+      },
+      {
+        "verdict": "approved",
+        "record": "CriticH006c: the three edits verified with tests at d7ecca8e and d080adb8"
+      },
+      {
+        "verdict": "approved",
+        "record": "CriticH006d: treatment-only 90 GB training cap revision (2747ff8e, 5322b0e9, 9a061fb7); comparability holds given zero new recovery in both arms; override scoped to DRE_CUDA_MEMORY_LIMIT_BYTES; pinned trainer 6ce5d074 matches the one-file source inventory."
+      },
+      {
+        "verdict": "approved",
+        "record": "CriticH006e: verified guard resumes (550b91b7, 1e448082); step-boundary mathematical equivalence supported by source audit, not bitwise GPU equivalence; saved 1826 admissible."
+      }
+    ],
+    "notes": "Architecture/scorer and treatment-only90GB cap previously approved (rounds retained above). The valid90GB run saved1826 and exited through its memory guard, without recovery. Bounded exact checkpoint resumes and this pinned continuation now require scoped independent critic approval; no registered terminal treatment evaluation or verdict exists."
+  },
+  "decision": {
+    "verdict": "KILLED",
+    "test": 0,
+    "computed_by": "decide.mjs",
+    "at": "2026-11-08T19:59:54Z",
+    "entry_commit": "93dc0d02",
+    "documents": "53 paired canonical documents (native-54 request)",
+    "f1": {
+      "control": 0.304069,
+      "treatment": 0.369077,
+      "change": 0.065009,
+      "ci95": [
+        -0.030775,
+        0.117298
+      ],
+      "signature": "interval includes 0"
+    },
+    "span_recall": {
+      "control": 0.719346,
+      "treatment": 0.645777,
+      "change": -0.073569,
+      "ci95": [
+        -0.108435,
+        -0.031523
+      ],
+      "guardrail": "failed"
+    },
+    "beaten_by_other_fact_share": {
+      "control": 0.379791,
+      "treatment": 0.292683,
+      "change": -0.087108,
+      "ci95": [
+        -0.189268,
+        0.018329
+      ]
+    },
+    "not_run": [
+      "test1 (vs 1823)",
+      "tier 4"
+    ],
+    "execution": "Zero recovery; one verified guard resume at 1826; stopped exactly at 1849.",
+    "action": "Treatment code reverted. Production stays checkpoint 1823. A new mechanism needs a new entry."
+  },
+  "admission_inventory": {
+    "path": "/home/christos/dre-scratch/experiments/evidence/H006-scorer-logp/admission-inventory.json",
+    "sha256": "dafedc94cb119ddd9bc0a47dd18f30e09d51cf2e8b65df55d2c0413bc88d519d",
+    "source_files": 1770,
+    "review_status": "awaiting independent inventory review before evidence execution",
+    "contents": "Historical evaluator git tree4330ad69 and trainer git tree4d800b41 inventories; deploy-15 actual build manifest/result;1770 actual treatment source file hashes and all three binary hashes; scratch conversion provenance/payload hashes; exact initial resume/config preservation and allocation/recovery record."
+  },
+  "allocator_source_inventory": {
+    "path": "/home/christos/dre-scratch/experiments/evidence/H006-scorer-logp/cap90-source-inventory.json",
+    "sha256": "20a87eaf003466df1eaa0b26ebcd9a16073e32585be933779a358284cd25fdf0",
+    "source_files": 1770,
+    "unchanged_files": 1769,
+    "changed_file": "vendor/cubecl-cuda/src/compute/storage/budget.rs",
+    "before_sha256": "85cace8528c69ab8012210a10003a7eb05c559f868d38ca583af3aa0bb8e337c",
+    "after_sha256": "4248fcfba800fbc68865aa51aac8a145c3695f04e8c52204bea776195431a76a",
+    "change": "Allowed allocation ceiling80→90GB; default80GB and reserve27GB unchanged. Boundary tests cover90GB accepted and90GB+1 byte rejected. No other trainer source file differs from the original frozen treatment inventory.",
+    "verification": "Remote allocator tests7 passed; locked offline CUDA release prod_train build passed. Bun experiment tools110 passed. The rebuilt trainer is frozen separately as prod_train-cap90; original trainer/evaluator/control artifacts remain unchanged."
+  },
+  "clean_control_provenance": {
+    "trainer_source": "4d800b41 (H004 unknown-winner loss removed)",
+    "source_manifest": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/deploy-15/next-source-manifest.json",
+    "build_inventory": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/deploy-15/staged-build-result.json",
+    "trainer_binary": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/bin/prod_train",
+    "trainer_sha256": "dd7072b5741882de345b15685a65d8c9bd2999f7f8c19f2b68e1ba52173cc2dd",
+    "metrics": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/conditional-run-2/metrics.jsonl",
+    "unknown_winner_occurrences": 0,
+    "occurrence_evidence": "Owner’s historical metrics inspection; not inferred from matching settings.",
+    "objective_file": "src/train/production_triplet.rs",
+    "objective_control_sha256": "25bc94277fe8c0ecf18889ef6ed4e61b2c1c7446b598e29b9570ae1e0769ebe8",
+    "objective_treatment_sha256": "25bc94277fe8c0ecf18889ef6ed4e61b2c1c7446b598e29b9570ae1e0769ebe8",
+    "objective_byte_identical": true
+  },
+  "trainers": {
+    "control": {
+      "source": "4d800b41",
+      "path": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/bin/prod_train",
+      "sha256": "dd7072b5741882de345b15685a65d8c9bd2999f7f8c19f2b68e1ba52173cc2dd",
+      "build_inventory": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/deploy-15/staged-build-result.json"
+    },
+    "treatment": {
+      "path": "/home/christos/dre-scratch/experiments/H006-monotone-relative-circuit-evidence/bin/prod_train-cap90",
+      "sha256": "6ce5d074f44a7c90bf4c4b1a34dac6ea592b74a2178efe70cc227d3311ff3428",
+      "source_inventory": "/home/christos/dre-scratch/experiments/evidence/H006-scorer-logp/cap90-source-inventory.json"
+    },
+    "objective_comparison": {
+      "source_path": "src/train/production_triplet.rs",
+      "control_sha256": "25bc94277fe8c0ecf18889ef6ed4e61b2c1c7446b598e29b9570ae1e0769ebe8",
+      "treatment_sha256": "25bc94277fe8c0ecf18889ef6ed4e61b2c1c7446b598e29b9570ae1e0769ebe8",
+      "byte_identical": true
+    }
+  },
+  "allocation_policy": {
+    "control_training_limit_bytes": 80000000000,
+    "treatment_training_limit_bytes": 90000000000,
+    "declared_difference": {
+      "variable": "DRE_CUDA_MEMORY_LIMIT_BYTES",
+      "scope": "treatment train_probe only",
+      "control": 80000000000,
+      "treatment": 90000000000
+    },
+    "evaluation_limit_bytes": 16000000000,
+    "reserve_bytes": 27000000000,
+    "control_training_evidence": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/deploy-15/deploy.sh:15",
+    "control_evaluation_evidence": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/diagnosis-20261105/run-conditional-eval.sh:8",
+    "handling": "Control remains frozen at80GB; treatment training alone registers90GB. All evaluations remain16GB, reserve27GB, and every other GPU environment and recorded setting is unchanged. The action-scoped runner override changes only DRE_CUDA_MEMORY_LIMIT_BYTES; it never exempts settings from comparison.",
+    "control_recovery": {
+      "path": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/conditional-run-2/allocation-recovery.json",
+      "sha256": "844cc77af758158568928b45956edac161df62da149b6929bf4a210fc0b218a8",
+      "batches": 0,
+      "skipped_documents": 0
+    },
+    "admission": "Require zero new allocation-recovery batches and zero exclusions after the initial1823 state in both arms (the frozen control has zero). Publish treatment recovery and intermediate admission records before deciding. Split replay is not identical: linker dropout uses device RNG keyed by physical microbatch, so endpoint equality alone is insufficient. Both initial resume.loader journals contain the same historical7d9dc… event at step698; that unchanged inherited metadata is not a new probe recovery. If treatment needs any new recovery at90GB, invalidate test0 and rerun both arms under identical physical conditions.",
+    "graceful_process_resumes": {
+      "max_restarts": 15,
+      "scope": "Treatment only, retaining valid updates through1826; the frozen control has no recorded restart between1824 and1849.",
+      "admission": "Native exits1/75 are resumable only with a new post-launch finish.memory_guard=true, matching saved step/consumed tokens, every required bundle member checksum, unchanged RNG/LR/options/validation identity and zero new allocation recovery/exclusions. Source audits establish same mathematical updates after a step-boundary resume; no new full-model bitwise GPU comparison is claimed. Any other exit or proof mismatch stops.",
+      "recording": "arm/guard-resumes.json records each resume's saved step, MemAvailable, committed bytes, manifest/finish hashes and exit code. Per-segment train[-resume-N] logs and timing preserve actual environments. The initial saved1826 continuation counts as restart1.",
+      "source_audit": {
+        "optimizer_and_checkpoint": "production_checkpoint.rs:30-40,160-203; production_loop.rs:327-329,423-427,464-469. Model, all Adam moments/clocks, consumed tokens, schedule and committed loader snapshot are saved after a completed update.",
+        "parameter_identity": "checkpoint_bundle.rs:291-329 strictly restores every parameter; locked burn-store0.22.1 applier.rs:337-348 restores persisted ParamIds, keeping Adam state attached.",
+        "loader_host_rng": "production_data.rs:457,469-486 exposes only delivered snapshots;541-616 restores exact offsets, pending order and counters;789-796 advances the serialized SplitMix state. Speculative tokenizer/producer work is discarded, not committed.",
+        "device_rng": "production_loop.rs:109-111,369 reseeds each physical microbatch by base seed/step/micro. burn-cubecl/backend.rs:113-114 and locked cubek-random0.3.1/base.rs:21-24 replace StdRng; no uncheckpointed stream position carries across updates.",
+        "proposal_rng": "production_triplet.rs:366-374,1040-1042 and triplet_head.rs:851-856 derive document/occurrence/round/logical-slot/draw/channel keys, independent of process lifetime.",
+        "episode_and_caches": "production_triplet.rs:1038-1073 creates fresh episode/pool/adjoints for each objective, with per-round source caches at1090. KronHola layer.rs:203-205 has no shared mutable memory; factor_constraints.rs:173-181 caches pure input-keyed solvers. Runtime allocator/compiler caches are operational, not learned state.",
+        "validation": "production_loop.rs:318-324 checks the same fixed cohort;443-446 uses step modulo eval_interval and a separate deterministic validation seed. Scores and policies are restored; elapsed/checkpoint clocks affect I/O only.",
+        "control_history": "/home/christos/dre-scratch/experiments/evidence/H006-scorer-logp/control-run2-start-finish.json: one start1823 at metrics line1, no subsequent start/finish records, hence no recorded interruption in1824–1849."
+      },
+      "continuation_evidence": "/home/christos/dre-scratch/experiments/evidence/H006-scorer-logp/guard-resume-continuation-pins.json",
+      "previous_exit_evidence": "/home/christos/dre-scratch/experiments/evidence/H006-scorer-logp/cap90-a25d1f38-memory-guard-exit.json"
+    },
+    "headroom": {
+      "measured_at": "2026-11-08T15:52:04.411Z",
+      "idle_mem_available_bytes": 123182034944,
+      "production_peak_host_rss_bytes": 1344872448,
+      "host_reserve_bytes": 27000000000,
+      "additional_margin_bytes": 4000000000,
+      "calculated_maximum_bytes": 90837162496,
+      "selected_cap_bytes": 90000000000,
+      "minimum_usable_cap_bytes": 84000000000,
+      "formula": "floor_GB(idle MemAvailable -27GB reserve -max observed production peak host RSS -4GB additional margin)",
+      "evidence": "/home/christos/dre-scratch/experiments/H006-memory-e311-20261108/idle-capacity.json"
+    },
+    "invalid_attempt_evidence": "/home/christos/dre-scratch/experiments/evidence/H006-scorer-logp/test0-invalid-execution.json",
+    "isolated_initial_measurement": "/home/christos/dre-scratch/experiments/H006-memory-e311-20261108/comparison.json",
+    "isolated_after_update_measurement": "/home/christos/dre-scratch/experiments/H006-memory-e311-20261108/comparison-after-update.json"
+  },
+  "historical_projection": {
+    "path": "/home/christos/dre-scratch/experiments/evidence/H006-scorer-logp/h006-revision-baseline-54.json",
+    "sha256": "791fc4fd94a8f4ddf68d1c0ccabf27883d511cfa3886339b5e59a36d202455b9",
+    "provenance_path": "/home/christos/dre-scratch/experiments/evidence/H006-scorer-logp/h006-revision-baseline-54.json.provenance.json",
+    "provenance_sha256": "e9fa69caaa00a2dc7c247c19178a32f98051dcc5cad4e769b7e16a95e2fe5f2a",
+    "source_report_sha256": "dc9df4bd24dfa23e38f04536be46adb308912f69482fb9739cd5fbd97c183806",
+    "reference_report_sha256": "b69e14c60cd5c77a8133e3985ca61032ace5cf746b16a597748b041012c9e78a",
+    "record_rows": 54,
+    "independent_identities": 53,
+    "totals": {
+      "tp": 92,
+      "fp": 120,
+      "fn": 195
+    },
+    "qualification": "Projection was prepared from byte-preserving local copies of the two frozen remote reports. Provenance retains those temporary input path names and exact original hashes; original remote paths remain registered above. No inference or endpoint-diagnostic synthesis."
+  },
+  "revisions": [
+    {
+      "at": "2026-11-08T13:46:24.662Z",
+      "previous_registration_commit": "9b21de6e35c548d6e150d86a5b8713022dc13c73",
+      "critic_verdict": "revise",
+      "superseding_commit": "0459542592564a9529f2f34c854a9d3e8cc469dd",
+      "before_any_treatment_result": true,
+      "changes": [
+        "F1 is the sole utility signature; add extraction/human-source/loss-partition guardrails and historically available baseline guards.",
+        "Describe common-offset cancellation, diagnosis-only counterfactuals and the distinction between training/evaluator truth.",
+        "Add exact per-test admission/preconditions, persistent prerequisite survival, tier4 support and nonempty/pinned report identities.",
+        "Record reconstructed historical evaluator/trainer build inventories, clean no-H004 objective evidence, matched allocation policies, actual frozen migration coefficient and payloads, and strict historical projection provenance."
+      ],
+      "reason": "Critic found overclaimed mechanistic evidence, scoring escape routes, provenance confounders and two protocol execution holes. No H006 treatment result exists; this is a pre-result revision, not first-pass approval or result-driven retuning."
+    },
+    {
+      "at": "2026-11-08T14:09:26.454Z",
+      "review_round": 2,
+      "previous_registration_commit": "0459542592564a9529f2f34c854a9d3e8cc469dd",
+      "critic_verdict": "revise",
+      "superseding_commit": "The commit containing this second revision (self-reference; resolved by validate-entry.mjs/runDecision.entry_commit). Owner has not committed this revision yet.",
+      "before_any_treatment_result": true,
+      "changes": [
+        "Bind test2 treatment bundle bytes/manifest and resulting report to test0’s recorded surviving treatment model SHA256 under this committed entry.",
+        "Derive the expected treatment posterior policy from the admitted configuration without inference and pin both arms’ exact posterior digests in all four tests.",
+        "Resolve committed provenance for dry runs and apply persisted prerequisite checks; drafts cannot admit persisted survival."
+      ],
+      "reason": "Second independent review identified three remaining protocol holes. This pre-result revision changes admission only, not utility metrics, guardrails, initialization or training."
+    },
+    {
+      "after_approval": true,
+      "measurement_change": false,
+      "commit": "3cd255a5",
+      "change": "Runner gains --service-owned-by-caller: production training stays paused under the owner; the runner only checks it is inactive, never stops or starts it, and records no budget pause.",
+      "reason": "Registered runner would restart the known-degrading production run after the probe."
+    },
+    {
+      "after_approval": true,
+      "measurement_change": false,
+      "change": "probe_plan.remote_steps[4]: removed the trailing newline argument whose escape became a literal newline inside the single-quoted shell string (Bun syntax error). Batch file contents are unchanged apart from the final newline.",
+      "reason": "Execution failure before any run; no result existed."
+    },
+    {
+      "after_approval": true,
+      "measurement_change": false,
+      "change": "probe_plan runner invocations pass --service-owned-by-caller so production training stays paused under the owner.",
+      "reason": "Without the flag the runner stops and restarts the production unit."
+    },
+    {
+      "at": "2026-11-08T16:07:11.590Z",
+      "after_approval": true,
+      "measurement_change": true,
+      "previous_registration_commit": "59dbc270a23ecdd6312fd2210e8ed92847e2c923",
+      "critic_verdict": "pending",
+      "before_any_valid_treatment_result": true,
+      "superseding_commit": "The owner-created commit containing this allocation revision; resolve it from validate-entry.mjs/runDecision.entry_commit.",
+      "prior_attempt": "test0 at80GB ended with a new e311 split recovery at step1824, no treatment evaluation and no statistical verdict. The recovered endpoint cannot be used for the rerun.",
+      "changes": [
+        "Register treatment training allocation cap90GB only; retain frozen control80GB, all evaluation16GB, reserve27GB and all other environment/settings.",
+        "Rebuild and freeze only the treatment trainer from its exact admitted source inventory with one changed file: CUDA allocation allowed ceiling90GB, unchanged default80GB, plus boundary tests. Keep evaluator/control artifacts frozen.",
+        "Permit only the action-scoped train_memory_limit_bytes runner field; preserve all paired resume, report identity and ordinary settings checks.",
+        "Retain zero new recovery/exclusion admission. Split replay changes active linker dropout masks through per-microbatch device RNG; matching the final cursor cannot excuse recovery."
+      ],
+      "reason": "Both exact e311 isolated measurements, from1823 and saved1824 states, have no treatment peak increase. The failed continuous process carried preceding update/validation allocator history. Idle host headroom supports90GB with27GB reserve, observed peak host RSS and4GB extra margin. This revision changes no scorer, objective, RNG, initialization, migration, cohort, evaluator, signature, guardrail or endpoint.",
+      "required_before_rerun": "Three separate owner commits (allocator/source, tools, ledger) and scoped independent critic approval. If90GB still requires new recovery, invalidate test0 and rerun both arms under identical physical conditions."
+    },
+    {
+      "after_approval": true,
+      "measurement_change": true,
+      "previous_registration_commit": "a25d1f381fb8426c603600a902a39a506f35ddf1",
+      "critic_verdict": "pending",
+      "after_partial_training": true,
+      "before_terminal_treatment_evaluation": true,
+      "superseding_commit": "The owner-created commit containing this graceful-resume revision.",
+      "change": "Allow at most15 fully verified graceful guard resumes and continue the pinned unsplit1826 state. The actual frozen trainer reports guard exit1, so1 and75 require the same new finish, saved-state/hash, invariant and zero-new-recovery proof; arbitrary exit1 remains fatal. Count the pinned continuation as restart1.",
+      "reason": "The90GB process completed updates1824–1826 without recovery, then the30GB checkpoint threshold fired at MemAvailable29,066,276,864B. A fresh process releases retained allocator cache. The source audit restores every computational state and RNG and preserves physical batches; only process lifetime changes.",
+      "unchanged": "No trainer/evaluator/model/scorer/migration, initialization, cap, data order, seed, LR, cohort, guardrail, utility criterion or paired1849 endpoint changes. Zero new split recovery and zero exclusions remain mandatory. No registered terminal treatment result or verdict informed this revision.",
+      "required_before_continuation": "Separate owner commits for tools and ledger, scoped independent critic approval, recheck all pins, dry run, then authorized test0 continuation only."
+    }
+  ]
+}

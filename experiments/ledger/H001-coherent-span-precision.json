@@ -1,0 +1,175 @@
+{
+  "id": "H001-coherent-span-precision",
+  "created": "2026-11-06T15:20:00Z",
+  "status": "killed",
+  "claim": "Mixing a coherent exact-span component (alpha=0.5, top-512 span-scorer intervals) into the circuit at inference raises precision on human-labeled sources without damaging any source's F1, recall or exact-span recall.",
+  "mechanism": "Spans proposed from the span scorer's whole intervals replace mismatched independent start/end combinations, so fewer chosen tuples join wrong entity pairs on exhaustively labeled documents.",
+  "signature": [
+    {
+      "metric": "precision",
+      "sources": [
+        "redfm",
+        "redocred"
+      ],
+      "direction": "up",
+      "min_effect": 0
+    },
+    {
+      "metric": "precision",
+      "sources": [
+        "redocred"
+      ],
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "f1",
+      "sources": [
+        "redfm"
+      ],
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "f1",
+      "sources": [
+        "redocred"
+      ],
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "f1",
+      "sources": [
+        "sredfm"
+      ],
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "f1",
+      "sources": [
+        "klue"
+      ],
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "recall",
+      "sources": [
+        "redfm"
+      ],
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "recall",
+      "sources": [
+        "redocred"
+      ],
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "recall",
+      "sources": [
+        "sredfm"
+      ],
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "span_recall",
+      "sources": [
+        "redfm"
+      ],
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "span_recall",
+      "sources": [
+        "redocred"
+      ],
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "span_recall",
+      "sources": [
+        "sredfm"
+      ],
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "span_recall",
+      "sources": [
+        "klue"
+      ],
+      "direction": "not_down",
+      "tolerance": 0
+    }
+  ],
+  "confounders": [
+    "Outputs whose spans match no annotated entity are not scored; in the 54-document screen ReDocRED emitting slots rose 369 -> 393 while scored slots fell 238 -> 138, so precision can rise without better decisions.",
+    "The checkpoint was never trained with the coherent component (inference-only setting); survival does not show training with it would work.",
+    "Precision evidence rests on few independent ReDocRED documents (2 in the screen, 8 in native-216).",
+    "Tier 1 uses the 54-document screen, which was observed before this revision; its criteria are review-driven, not prospectively registered. Tier 2 is prospective."
+  ],
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/diagnosis-20261105/eval-1978-alpha0-54.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/diagnosis-20261105/eval-1978-alpha05-54.json"
+      },
+      "differs": [
+        "settings"
+      ]
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 70,
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/diagnosis-20261105/eval-1983-alpha0-216.json"
+      },
+      "treatment": {
+        "kind": "fixed_checkpoint",
+        "bundle": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/diagnosis-20261105/checkpoint-1983",
+        "eval": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/deploy-6/bin-next/eval_modes",
+        "args": [
+          "--coherent-span-mix",
+          "0.5",
+          "--coherent-span-limit",
+          "512"
+        ],
+        "documents": 216
+      },
+      "differs": [
+        "settings"
+      ]
+    }
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "Independent review: added per-source guardrails (pooled F1 hid an REDFM drop), a ReDocRED-specific signature, the offline tier-1 screen pair, and recorded the scored-exposure confounder. Arms must share model, evaluator and document multiset."
+  },
+  "decision": {
+    "verdict": "KILLED",
+    "tier": 1,
+    "date": "2026-11-06",
+    "result": "experiments/results/H001-coherent-span-precision.json",
+    "summary": "Precision gain not significant; exact-span recall fell significantly on REDFM, ReDocRED and SREDFM. Tier 2 skipped."
+  }
+}

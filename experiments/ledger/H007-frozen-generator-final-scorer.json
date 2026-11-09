@@ -1,0 +1,268 @@
+{
+  "id": "H007-frozen-generator-final-scorer",
+  "created": "2026-11-08T22:00:00Z",
+  "status": "withdrawn",
+  "claim": "A final scorer fitted to fixed conditional-span candidate pools from saved run2-1824 beats checkpoint1823 on paired native54 F1. This is an architecture utility test at the existing conditional-span rollout cost, not a claim that circuit-logP shift alone explains degradation.",
+  "mechanism": "Resume saved run2-1824, freeze the shared source/definition encoder, relation-definition projection, mention/span priors, circuit, pointer/conditional-span heads and every denoiser parameter outside the final scorer. Train exactly denoiser.span_input.{weight,bias}, denoiser.tuple_input.{weight,bias}, denoiser.pair_context_input.weight, denoiser.tuple_hidden.{weight,bias}, denoiser.scoring_output.{weight,bias}. At hidden512 this retains the existing2569->2048->512->1 MLP and its span/pair feature projections. Do not change raw-logP inputs, loss weights, matching, proposals, sampling, data order or learning-rate schedule. Fixed generator/encoder weights remove learned feature drift; pools still differ by document, round and the existing deterministic step/occurrence sampling keys. Shared scorer projections retain all of their existing objective contributions, including evidence-loss gradients; freezing is parameter selection, not a new loss.",
+  "signature": [
+    {
+      "metric": "f1",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "tp",
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "span_recall",
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "pair_coverage",
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "f1",
+      "sources": [
+        "redfm",
+        "redocred"
+      ],
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "stage:pair_not_in_pool",
+      "direction": "not_up",
+      "tolerance": 0
+    },
+    {
+      "metric": "stage:relation_not_in_pool",
+      "direction": "not_up",
+      "tolerance": 0
+    },
+    {
+      "metric": "stage:beaten_by_empty",
+      "direction": "not_up",
+      "tolerance": 0
+    },
+    {
+      "metric": "stage:beaten_by_other_fact",
+      "direction": "not_up",
+      "tolerance": 0
+    }
+  ],
+  "evidence": {
+    "path": "/home/christos/dre-scratch/experiments/evidence/H006-scorer-logp/",
+    "observations": [
+      "Conditional-span pools reduce pair_not_in_pool55 at1823 to39-44 later, but joint training loses F1 within26 updates: run2-1849 minus1823=-0.065[-0.118,-0.021].",
+      "Saved run2-1824, one update after migration, equals1823 within noise: F1 difference=-0.001[-0.046,+0.029].",
+      "Circuit logP moves2.6-5.3 nats during joint training; the retained scorer response is non-monotone. H006's monotone replacement was KILLED, including a clear span-recall guardrail failure; its code is reverted. H004 remains killed. Neither mechanism is revived."
+    ],
+    "completed_tier": "Existing tier1 diagnosis only; no H007 treatment evidence or survival is claimed.",
+    "cheapest_falsifier": "No new fixed-checkpoint inference can answer whether a scorer can adapt to fixed pools. Reuse existing diagnosis and reports; the first new behavior test is the short scorer-only training comparison. Build/admission tests are not survival evidence."
+  },
+  "schedule": {
+    "updates": 52,
+    "source_step": 1824,
+    "target_step": 1876,
+    "reason": "Two26-update windows: joint degradation is already clear in one window, while the scorer receives twice that adaptation opportunity. Fix N now; no checkpoint picking, extension or retry based on observed F1. This tests52 updates, not eventual convergence.",
+    "settings": "Use source1824 recorded options, seed20261015, documents128/tokens8192, accumulation1, workers6, FP32, draws16, exact saved loader/pending records/full-width RNG and the1000-update cosine LR tail starting1823. Change only trainable_parameters=final_scorer and managed artifact paths; keep validation cadence unchanged.",
+    "seconds_per_update_estimate": 120,
+    "seconds_per_update_range": [
+      60,
+      240
+    ],
+    "cost_basis": "Estimate, not measurement: H006 registered26 joint updates at about102 training minutes (~235s/update). Frozen encoder/circuit remove their backwards and optimizer work but all ten rollout rounds and matching/loss evaluation remain. Use120s/update planning midpoint, conservative240s/update budget; do not benchmark by running a probe in this assignment.",
+    "estimated_training_minutes": 104,
+    "conservative_training_minutes": 208,
+    "native54_evaluation_minutes_estimate": 20,
+    "new_gpu_process_policy": "One GPU process at a time, caller-owned paused service, timeout900 per process. Long probe execution must respect process limits without counting an unverified timeout as a resumable guard exit."
+  },
+  "checkpoint": {
+    "source": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/diagnosis-20261105/checkpoint-conditional-run2-1824",
+    "copy_policy": "Only create new experiment copies. Never modify source checkpoints, production run directories, production bin/options or services.",
+    "transition": "An explicit offline trainable-parameter conversion of the copied bundle changes config.train and resume.recorded_options together, updates manifest checksums and preserves model/optimizer bytes, parameter IDs, all Adam moments/clocks, loader, counters, LR and migration sidecars. Native resume refuses an unregistered parameter-set change. Historical freeze_encoder checkpoint settings are translated at the checkpoint/options import boundary; new options and saved configs use only trainable_parameters."
+  },
+  "tests": [
+    {
+      "tier": 3,
+      "kind": "train_probe",
+      "cost_minutes": 228,
+      "differs": [
+        "model",
+        "evaluator"
+      ],
+      "model_policy_fields": [
+        "candidate_selection_policy",
+        "posterior_policy_sha256"
+      ],
+      "report_schema_compatibility": "native-v3-v4",
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/evidence/H006-scorer-logp/h006-revision-baseline-54.json",
+        "sha256": "791fc4fd94a8f4ddf68d1c0ccabf27883d511cfa3886339b5e59a36d202455b9"
+      },
+      "treatment": {
+        "kind": "train_probe",
+        "bundle": "/home/christos/dre-scratch/experiments/H007-frozen-generator-final-scorer/frozen-1824",
+        "prod_train": "/home/christos/dre-scratch/experiments/H007-frozen-generator-final-scorer/bin/prod_train",
+        "options": "/home/christos/dre-scratch/experiments/H007-frozen-generator-final-scorer/options.json",
+        "updates": 52,
+        "option_overrides": {},
+        "eval": "/home/christos/dre-scratch/experiments/H007-frozen-generator-final-scorer/bin/eval_modes",
+        "eval_args": [
+          "--draws",
+          "16"
+        ],
+        "documents": 54,
+        "eval_memory_limit_bytes": 16000000000,
+        "train_memory_limit_bytes": 90000000000,
+        "guard_resumes": {
+          "max_restarts": 15
+        }
+      },
+      "report_identities": {
+        "control": {
+          "evaluator_sha256": "2a6b76e59c9df687038d8dfd92d15e9cd758beadd9ef3e1e5598c51385621a40",
+          "model_sha256": "e230e4169f8cb78fe5939f2a7ea63e0dd652888d136f958ab3a20b5418c0dac7",
+          "cohort_sha256": "cfebfaef3b4dd45c42a6c5b5feb0f6cd06fd7fdc905d85fe2e842f14a097476f",
+          "candidate_selection_policy": "gpu_retained_tuple_pool_semantic_relation_final_mlp_v4",
+          "posterior_policy_sha256": "9e8e8391271948763e1ce40fabbd0fb23a605392959aabb284b00b498782c380"
+        },
+        "treatment": {
+          "cohort_sha256": "cfebfaef3b4dd45c42a6c5b5feb0f6cd06fd7fdc905d85fe2e842f14a097476f",
+          "candidate_selection_policy": "gpu_conditional_span_pool_final_mlp_v5"
+        }
+      },
+      "purpose": "Architecture screen B versus fixed1823 report; paired documents, not a training-control arm. Runner must check exact54 exposure multiset and all shared evaluation settings. No paired_resume to a nonexistent training control endpoint.",
+      "preconditions": [
+        "Committed entry and independent different-model critic approval before execution; never execute a probe in this assignment.",
+        "Pin actual source/copy manifests, trainer/evaluator/source inventories and expected posterior digest before execution, without model-outcome inspection.",
+        "Pass GPU admission tests: frozen parameter bitwise preservation, scorer change, joint/scorer-only gradient equality, frozen Adam-state byte preservation and resume/migration contracts.",
+        "Preserve exact source1824 loader state and settings; require exactly52 completed updates ending1876, no new split/exclusion recovery, verified guard resumes only. Record actual seconds/update and total runtime without retuning N.",
+        "Use runner --service-owned-by-caller and existing budget/guard-resume tools.90GB is a declared ceiling, reserve27GB unchanged; if current free host memory cannot admit it, stop rather than alter physical batching.",
+        "Evaluate with unchanged native scoring semantics and original draws/radius/bootstrap/settings. Historical v3 lacks endpoint counts: do not invent them; endpoint_exact_share is the separate test1 guardrail."
+      ]
+    },
+    {
+      "tier": 3,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "requires_survival": [
+        0
+      ],
+      "signature": [],
+      "guardrails": [
+        {
+          "metric": "endpoint_exact_share",
+          "direction": "not_down",
+          "tolerance": 0
+        }
+      ],
+      "differs": [
+        "model"
+      ],
+      "model_policy_fields": [
+        "posterior_policy_sha256"
+      ],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/diagnosis-20261105/eval-conditional-run2-1824-54.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H007-frozen-generator-final-scorer/test-0/treatment/report.json"
+      },
+      "purpose": "Endpoint guardrail against the unchanged generator's pretraining1824 native-v4 report because historical1823 lacks this diagnostic. Pin/declare evaluator differences only after establishing matching evaluation semantics; this is not a replacement for test0 F1 against1823."
+    },
+    {
+      "tier": 3,
+      "kind": "train_probe",
+      "cost_minutes": 124,
+      "requires_survival": [
+        0,
+        1
+      ],
+      "differs": [
+        "model",
+        "evaluator"
+      ],
+      "model_policy_fields": [
+        "candidate_selection_policy",
+        "posterior_policy_sha256"
+      ],
+      "report_schema_compatibility": "native-v3-v4",
+      "control": {
+        "kind": "train_probe",
+        "bundle": "/home/christos/dre-scratch/experiments/H007-frozen-generator-final-scorer/old-1823-aligned-1824",
+        "prod_train": "/home/christos/dre-scratch/experiments/H007-frozen-generator-final-scorer/bin/prod_train-old",
+        "options": "/home/christos/dre-scratch/experiments/H007-frozen-generator-final-scorer/options-old.json",
+        "updates": 52,
+        "paired_resume": "/home/christos/dre-scratch/experiments/H007-frozen-generator-final-scorer/saved-1876/resume.json",
+        "option_overrides": {},
+        "eval": "/home/christos/dre-scratch/experiments/H007-frozen-generator-final-scorer/bin/eval_modes-old",
+        "eval_args": [
+          "--draws",
+          "16"
+        ],
+        "documents": 54,
+        "eval_memory_limit_bytes": 16000000000,
+        "train_memory_limit_bytes": 90000000000,
+        "guard_resumes": {
+          "max_restarts": 15
+        }
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H007-frozen-generator-final-scorer/test-0/treatment/report.json"
+      },
+      "purpose": "Confounder test B versus A: same52 scorer-only updates on old-architecture1823 weights versus frozen conditional1824 weights. Run only if test0 and endpoint guardrail survive. A gains from extra scorer training too; a real B-A F1 gain is required before attributing utility to conditional pools.",
+      "preconditions": [
+        "Keep the admitted test0 report/checkpoint unchanged; publish verified saved-1876 copy and pair A's full final loader/counters/RNG/LR/settings to B through paired_resume before evaluation.",
+        "Build old architecture in an isolated source tree at f6f24d75, the actual parent of conditional cutover3e51dd27 confirmed by git log. Backport only reviewed trainable-parameter selection, explicit bundle setting conversion and unchanged experiment runtime guards; do not revive H004 or H006.",
+        "Initialize A's learned weights and Adam state from1823, but explicitly align its resume step, consumed-token count, full loader/pending/cursor and LR schedule to source1824 without a parameter update. Record byte-level provenance for both sources and each changed resume field. This matches B's data/order; B's one historical joint update remains a declared confounder.",
+        "Require same trainable paths, objectives, draw count, data order and schedule; only architecture-specific candidate generation differs. Admit source-specific policy differences explicitly, never blanket settings exemptions.",
+        "Pin old trainer/evaluator/build identities before running; no follow-up build or training is authorized by this assignment."
+      ]
+    }
+  ],
+  "diagnostics": {
+    "common_logp_shift_contract": "For identical candidate features including EMPTY, add the same logP shift to every candidate in a slot and record whether the scorer's chosen candidate changes. The existing nonlinear raw-logP MLP has no structural invariance guarantee; implement and record the current deterministic test result. Diagnostic only, not a SURVIVES/KILLED gate and not permission to restore H006.",
+    "outputs": "Publish TP/FP/FN, unscored/output counts, per-source and per-document losses and endpoint diagnostics.54 exposures contain53 independent identities; do not portray them as54 independent documents."
+  },
+  "alternatives": [
+    "Continue joint training: no implementation cost but already loses F1 within26 updates, so rejected.",
+    "Freeze only circuit: leaves encoder/feature drift and cannot isolate fixed-pool scorer adaptation, so rejected.",
+    "Freeze generator and encoder, train final scorer: one parameter-selection implementation, less backward compute, directly answers requested architecture utility; selected."
+  ],
+  "confounders": [
+    "Test0 improvement can arise from extra scorer-only training, not conditional pools. Only gated B-versus-A follow-up addresses this; test0 alone is not architecture attribution.",
+    "B starts after one joint conditional update at1824; A starts with1823 learned weights and aligned1824 data clocks. That one update and architecture initialization remain inseparable here, although1824 versus1823 F1 is within noise.",
+    "Frozen weights do not mean a single globally cached candidate pool: step/occurrence RNG and relation exposure still vary exactly as run2. Common-logP shift invariance is diagnosed, not enforced.",
+    "Native54 was already inspected and has only53 independent identities. Findings are local to this cohort and fixed52-update schedule; positive deployment needs a separately registered larger comparison.",
+    "Historical1823 has no endpoint diagnostic counts. Test0 uses available H006 loss/quality guards; test1 compares endpoint_exact_share against1824, explicitly a different baseline."
+  ],
+  "decision_rule": {
+    "command": "bun experiments/tools/decide.mjs ENTRY CONTROL_REPORT TREATMENT_REPORT --test INDEX --output RESULT",
+    "survival": "Use only decide.mjs paired document bootstrap: F1 treatment-minus-baseline95% interval above0, with no clear registered guardrail regression. min_effect0. Test0 survival is necessary, not sufficient: endpoint test1 and confounder test2 must survive before architecture attribution.",
+    "kill": "If test0 fails, a scorer fitted for52 updates to frozen new-architecture pools cannot beat1823 on native54. This is strong evidence against retaining this architecture at its roughly2x rollout cost. Limits: finite adaptation horizon/current LR and objectives, historical initialization, inspected small cohort, one-update starting-weight difference; it does not prove no alternative scorer or longer schedule could ever help. Do not extend or change this treatment after a kill.",
+    "cost": "Estimate B training104min (conservative208)+evaluation20; gated A training104+evaluation20. No extra joint training. Record measured runtime and conditional/old rollout cost before ROI judgement."
+  },
+  "review": {
+    "status": "revise",
+    "notes": "Awaiting independent different-model falsification-critic review; no H007 build, training or probe has run.",
+    "record": "CriticH007 (falsification-critic): revise. Do not run as registered: the trainable set included span_input, which feeds candidate generation; run2-1824 pools show no pair-coverage gain over 1823 (pair_not_in_pool 55 vs 55)."
+  },
+  "decision": {
+    "verdict": "WITHDRAWN_BEFORE_RUN",
+    "at": "2026-11-08",
+    "reason": "Existing native-54 loss stages bound any pool gain: reachable-gold ceiling 178 at 1823 vs 190-197 at later new-architecture checkpoints (287 gold), while selection already loses 86 of 178 reachable facts at 1823. Expected gain (about +0.03 F1 at best) does not justify the run or the architecture 2x training cost. Owner decision: drop the conditional-span architecture and target selection.",
+    "probe_run": false
+  }
+}
