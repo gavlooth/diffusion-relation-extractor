@@ -166,6 +166,9 @@ Each completed optimizer step returns unused allocator backing pages while prese
 Native resume permits managed output relocation and validation-cadence/profiling changes, not a new seed, freeze setting, learning rate, schedule or loader configuration. The migration options helper deliberately changes only output. Output relocation remaps the bundled tokenizer and managed `allocation-recovery.json` path before strict loader restore. If an old recovery journal exists, its exact bytes are copied into an absent new journal; an existing new journal must be byte-identical or resume stops for explicit reconciliation. A missing old journal never clears an existing target. Embedded exclusions, pending references, RNG and counters retain native loader restore semantics.
 
 ## Verification and GPU discipline
+
+Production document-product and rollout value/gradient regressions are opt-in CUDA tests (`DRE_TEST_GPU=1`, `--ignored`, one test thread), not CPU tensor tests. Independent FP64 arithmetic and metadata checks remain on CPU. The uploaded source-truth regression seeds the backend with `20261015`.
+
 ### Current deployment evidence
 
 Current converter admission, CUDA checks, state-preservation proof and saved-update results belong only in [PLAN](PLAN.md#deployment-results). Keep normal 24-update validation; do not request an extra immediate F1 run or infer a quality gain from corrected labels.

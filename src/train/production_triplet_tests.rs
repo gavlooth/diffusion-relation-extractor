@@ -1,4 +1,4 @@
-//! CPU regressions of the actual production rollout and independent FP64 event arithmetic.
+//! GPU regressions of the actual production rollout and CPU independent FP64 event arithmetic.
 use super::*;
 use burn::module::{ModuleMapper,ModuleVisitor,Param};
 use dre_relations::triplet::{RawSpan,TripletCandidate,TripletValue};
@@ -99,17 +99,21 @@ fn redfm_terminal_link_targets_use_canonical_entities_without_expanding_ratings_
     assert_eq!(record.relation_judgement(3,0,"redfm:manufacturer"),None);
 }
 
+#[cfg(feature="cuda")]
 #[test]
-fn shared_span_native_validation_is_proposed_only_cpu(){
+#[ignore="Controlled CUDA native validation regression; requires DRE_TEST_GPU=1"]
+fn shared_span_native_validation_is_proposed_only_gpu(){
     use crate::extract::ExtractionMode;
-    let device=Device::ndarray();device.seed(1613);
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device();device.seed(1613);
     let (mut example,config)=super::super::exp004_tests::example();
     example.record.split="validation".into();
     let mut alias=example.record.entities[0].clone();alias.id=example.record.entities.len();
     example.record.entities.push(alias);example.entities.push(example.entities[0].clone());
     example.record.validate().unwrap();
-    let mut model=tiny_model(&config,&device);
-    model.denoiser.relation_head.weight=Param::from_tensor(Tensor::zeros([4,4],&device));
+    let mut model=tiny_model_with_width(&config,&device,64);
+    model.denoiser.relation_head.weight=model.denoiser.relation_head.weight.clone()
+        .map(|value|Tensor::zeros(value.dims(),&device));
     model.denoiser.scoring_output.weight=model.denoiser.scoring_output.weight.clone()
         .map(|value|Tensor::zeros(value.dims(),&device));
     let (tokenizer,_)=dre_text::SentencePieceTokenizer::load(&crate::fixture_tokenizer_config()).unwrap();
@@ -153,9 +157,12 @@ fn alias_union_preserves_byte_alternatives_and_empty_is_relation_only_cpu(){
     assert_eq!(events.tensors(&Device::ndarray()).groups,2);
 }
 
+#[cfg(feature="cuda")]
 #[test]
-fn batched_matching_costs_equal_per_candidate_reference_cpu() {
-    let device = Device::ndarray();
+#[ignore="Controlled CUDA event comparison; requires DRE_TEST_GPU=1"]
+fn batched_matching_costs_equal_per_candidate_reference_gpu() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device = dre_core::gpu_device();
     let (head, plan, layout, context) = fixture(&device, 2);
     let cache = head.prepare(context.h_final.clone(), context.h_final.clone(), &layout);
     let slots = plan.tensors(&device);
@@ -192,9 +199,12 @@ fn batched_matching_costs_equal_per_candidate_reference_cpu() {
 }
 
 
+#[cfg(feature="cuda")]
 #[test]
-fn weighted_token_document_loss_preserves_cached_pointer_mix_cpu() {
-    let device = Device::ndarray();
+#[ignore="Controlled CUDA token-event comparison; requires DRE_TEST_GPU=1"]
+fn weighted_token_document_loss_preserves_cached_pointer_mix_gpu() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device = dre_core::gpu_device();
     let (head, plan, layout, context) = fixture(&device, 2);
     let cache = head.prepare(context.h_final.clone(), context.h_final.clone(), &layout);
     let round = head.round(&plan, &plan.tensors(&device), &cache, &context, &relation_vectors(2,4,&device),
@@ -571,8 +581,11 @@ fn relative_scorer_empty_only_documents_have_graph_safe_zero_without_labels_cpu(
 }
 
 
+#[cfg(feature="cuda")]
 #[test]
-fn batched_coverage_matches_per_target_values_and_all_parameter_adjoints_cpu() {
+#[ignore="Controlled CUDA coverage value and gradient comparison; requires DRE_TEST_GPU=1"]
+fn batched_coverage_matches_per_target_values_and_all_parameter_adjoints_gpu() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
     use burn::tensor::activation::log_softmax;
     struct Collect<'a> { gradients: &'a GradientsParams, values: Vec<Option<Vec<f32>>> }
     impl ModuleVisitor for Collect<'_> {
@@ -580,7 +593,7 @@ fn batched_coverage_matches_per_target_values_and_all_parameter_adjoints_cpu() {
             self.values.push(self.gradients.get::<D>(param.id).map(host));
         }
     }
-    let device = Device::ndarray().autodiff();
+    let device = dre_core::gpu_device().autodiff();
     let mut outputs = Vec::new();
     let mut adjoints = Vec::new();
     for previous in [true, false] {
@@ -643,9 +656,12 @@ fn batched_coverage_matches_per_target_values_and_all_parameter_adjoints_cpu() {
         }
     }
 }
+#[cfg(feature="cuda")]
 #[test]
-fn packed_feedback_metric_means_match_two_downloads_exactly_cpu() {
-    let device = Device::ndarray();
+#[ignore="Controlled CUDA round metrics; requires DRE_TEST_GPU=1"]
+fn packed_feedback_metric_means_match_two_downloads_exactly_gpu() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device = dre_core::gpu_device();
     let (head, plan, layout, context) = fixture(&device, 2);
     let cache = head.prepare(context.h_final.clone(), context.h_final.clone(), &layout);
     let mut round = head.round(&plan, &plan.tensors(&device), &cache, &context, &relation_vectors(2,4,&device),
@@ -846,9 +862,12 @@ fn reference_gradient(values:&[f64],evaluate:impl Fn(&[f64])->f64)->Vec<f64> {
     }).collect()
 }
 
+#[cfg(feature="cuda")]
 #[test]
-fn redocred_empty_rebalance_is_invariant_to_independent_spare_capacity_cpu() {
-    let device=Device::ndarray().autodiff();
+#[ignore="Controlled CUDA root oracle; requires DRE_TEST_GPU=1"]
+fn redocred_empty_rebalance_is_invariant_to_independent_spare_capacity_gpu() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device().autodiff();
     for spare in [0,1,3,7] {
         let fixture=document_loss_fixture(&device,&[vec![2+spare]],false);
         let targets=document_loss_targets(&fixture,&["redocred"],&[2]);
@@ -871,9 +890,12 @@ fn redocred_empty_rebalance_is_invariant_to_independent_spare_capacity_cpu() {
     }
 }
 
+#[cfg(feature="cuda")]
 #[test]
-fn redocred_empty_rebalance_uses_coupled_root_conditional_and_adjoints_cpu() {
-    let device=Device::ndarray().autodiff();
+#[ignore="Controlled CUDA root oracle; requires DRE_TEST_GPU=1"]
+fn redocred_empty_rebalance_uses_coupled_root_conditional_and_adjoints_gpu() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device().autodiff();
     let fixture=document_loss_fixture(&device,&[vec![3]],true);
     let targets=document_loss_targets(&fixture,&["redocred"],&[1]);
     let root=host(fixture.root_logits.clone().inner()).into_iter().map(f64::from).collect::<Vec<_>>();
@@ -905,9 +927,12 @@ fn redocred_empty_rebalance_uses_coupled_root_conditional_and_adjoints_cpu() {
     }}
 }
 
+#[cfg(feature="cuda")]
 #[test]
-fn redocred_empty_rebalance_mixed_packed_documents_and_zero_cases_cpu() {
-    let device=Device::ndarray().autodiff();
+#[ignore="Controlled CUDA root oracle; requires DRE_TEST_GPU=1"]
+fn redocred_empty_rebalance_mixed_packed_documents_and_zero_cases_gpu() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device().autodiff();
     let fixture=document_loss_fixture(&device,&[vec![4,3,2],vec![3,1,0]],true);
     let gold=[2,1,0,0,1,0];let empty=[2,0,2,0,0,0];
     let targets=document_loss_targets(&fixture,&["redocred","webred","redocred","redfm","redocred","redocred"],&gold);
@@ -978,9 +1003,12 @@ impl ModuleMapper for ZeroParameters{
         param.map(|value|Tensor::zeros(value.dims(),&value.device()))
     }
 }
+#[cfg(feature="cuda")]
 #[test]
-fn shared_root_with_multiple_local_states_has_nonzero_gradient_cpu(){
-    let device=Device::ndarray().autodiff();let (head,plan,layout,context)=fixture(&device,2);
+#[ignore="Controlled CUDA shared-root gradient; requires DRE_TEST_GPU=1"]
+fn shared_root_with_multiple_local_states_has_nonzero_gradient_gpu(){
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device().autodiff();let (head,plan,layout,context)=fixture(&device,2);
     let slots=plan.tensors(&device);let domains=dre_relations::joint_circuit::RelationDomains::all(&plan,2,0,&device);
     let cache=head.prepare(context.h_final.clone(),context.h_final.clone(),&layout);
     let round=head.round(&plan,&slots,&cache,&context,&relation_vectors(2,4,&device),&domains,&head.initial_state(&plan,0),None).unwrap();
@@ -1030,12 +1058,13 @@ fn rollout_fixture()->(ProductionExample,RelationExtractorConfig){
 fn execute_rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[ProductionExample],
     lifecycle:GradientLifecycle,device:&Device)->JointObjective{
     let tokens=examples[0].tokenized.len();
+    let width=model.denoiser.relation_mask.val().dims()[0];
     let layout=BatchLayout::new(DocumentLayout::packed(vec![vec![tokens]],tokens),device);
     let physical=PlannedMicrobatch{placement:vec![vec![0]],tokens,slots_per_row:2,oversized_document:false};
     let plan=SlotPlan::queries(&layout.host,&[vec![2]]).unwrap();
-    let source=|phase:f32|Tensor::<3>::from_data(TensorData::new((0..tokens*4)
-        .map(|index|(index as f32*0.17+phase).sin()).collect::<Vec<_>>(),[1,tokens,4]),device).require_grad();
-    let encoded=dre_encoder::EncoderOutput{h_early:source(0.1),h_final:source(0.7),relays_final:Tensor::zeros([1,16,4,4],device)};
+    let source=|phase:f32|Tensor::<3>::from_data(TensorData::new((0..tokens*width)
+        .map(|index|(index as f32*0.17+phase).sin()).collect::<Vec<_>>(),[1,tokens,width]),device).require_grad();
+    let encoded=dre_encoder::EncoderOutput{h_early:source(0.1),h_final:source(0.7),relays_final:Tensor::zeros([1,16,4,width],device)};
     let (tokenizer,_)=dre_text::SentencePieceTokenizer::load(&crate::fixture_tokenizer_config()).unwrap();
     let relations=model.encode_relations(&tokenizer,&config.ontology.relations,device).unwrap();
     device.seed(5017);
@@ -1053,10 +1082,13 @@ impl ModuleVisitor for CompareGradients<'_>{
         }
     }
 }
+#[cfg(feature="cuda")]
 #[test]
-fn actual_production_rollout_streaming_matches_retained_full_objective_cpu(){
-    let device=Device::ndarray().autodiff();device.seed(5021);
-    let (example,config)=rollout_fixture();let mut model=tiny_model(&config,&device);let examples=[example];
+#[ignore="Controlled CUDA streaming/retained gradient oracle; requires DRE_TEST_GPU=1"]
+fn actual_production_rollout_streaming_matches_retained_full_objective_gpu(){
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device().autodiff();device.seed(5021);
+    let (example,config)=rollout_fixture();let mut model=tiny_model_with_width(&config,&device,64);let examples=[example];
     model.denoiser.scoring_output.weight=model.denoiser.scoring_output.weight.clone()
         .map(|value|Tensor::full(value.dims(),0.2,&device).require_grad());
     model.denoiser.pair_context_input.weight=model.denoiser.pair_context_input.weight.clone()
@@ -1081,10 +1113,13 @@ fn actual_production_rollout_streaming_matches_retained_full_objective_cpu(){
     assert!(host(actual.get::<2>(model.denoiser.pair_context_input.weight.id).expect("pair-context projection gradient"))
         .iter().any(|value|value.abs()>1e-9));
 }
+#[cfg(feature="cuda")]
 #[test]
-fn actual_production_rollout_trains_four_source_priors_with_frozen_encoder_cpu(){
-    let device=Device::ndarray().autodiff();device.seed(5023);
-    let (example,mut config)=rollout_fixture();config.train.freeze_encoder=true;let model=tiny_model(&config,&device);
+#[ignore="Controlled CUDA frozen-source prior gradients; requires DRE_TEST_GPU=1"]
+fn actual_production_rollout_trains_four_source_priors_with_frozen_encoder_gpu(){
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device().autodiff();device.seed(5023);
+    let (example,mut config)=rollout_fixture();config.train.freeze_encoder=true;let model=tiny_model_with_width(&config,&device,64);
     let mut result=execute_rollout(&model,&config,&[example],GradientLifecycle::Streaming,&device);
     assert!(result.source_adjoints.is_none());let gradients=result.gradients.take().unwrap();
     assert!(result.relation_adjoint.is_none());
@@ -1227,7 +1262,8 @@ fn source_false_groups_match_host_identities_and_train_known_false_scores_gpu() 
 #[ignore = "CUDA regression; requires DRE_TEST_GPU=1"]
 fn uploaded_source_truth_matches_native_judgements_and_partial_complement_gpu(){
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
-    let device=dre_core::gpu_device().autodiff();let (mut example,mut config)=super::super::exp004_tests::example();
+    let device=dre_core::gpu_device().autodiff();device.seed(20261015);
+    let (mut example,mut config)=super::super::exp004_tests::example();
     example.record.source="webred".into();example.output_schema="webred".into();
     config.ontology.labels=vec!["NO_RELATION".into(),"webred:P1".into(),"webred:P2".into()];
     super::super::exp004_tests::refresh_schemas(&mut config);
@@ -1420,9 +1456,12 @@ fn audited_webred_negative_only_predicate_supervises_tuple_and_scorer_gpu() {
     assert!(value.is_finite() && value > 0.0, "retained rated-only predicates must contribute their tuple complement loss");
 }
 
+#[cfg(feature="cuda")]
 #[test]
-fn actual_terminal_duplicate_loss_detaches_the_complete_base_cpu(){
-    let device=Device::ndarray().autodiff();device.seed(5027);
+#[ignore="Controlled CUDA terminal auxiliary gradient isolation; requires DRE_TEST_GPU=1"]
+fn actual_terminal_duplicate_loss_detaches_the_complete_base_gpu(){
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device().autodiff();device.seed(5027);
     let (mut example,config)=rollout_fixture();let model=tiny_model(&config,&device);
     let mut alias=example.record.entities[0].mentions[0].clone();alias.start=0;alias.end=5;alias.text="Alice".into();
     example.record.entities[0].mentions.push(alias);
@@ -1463,9 +1502,12 @@ fn actual_terminal_duplicate_loss_detaches_the_complete_base_cpu(){
     model.duplicate_fact_detector.visit(&mut observed);assert!(observed.nonzero);
 }
 
+#[cfg(feature="cuda")]
 #[test]
-fn coupled_primary_matching_host_cache_equals_direct_scorer_and_circuit_objective_cpu() {
-    let device = Device::ndarray().autodiff();
+#[ignore="Controlled CUDA matching oracle; requires DRE_TEST_GPU=1"]
+fn coupled_primary_matching_host_cache_equals_direct_scorer_and_circuit_objective_gpu() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device = dre_core::gpu_device().autodiff();
     let fixture = document_loss_fixture(&device, &[vec![3]], true);
     let gold = vec![vec![
         GoldTriplet { label: 1, alternatives: vec![alternative([1,0,0,1,1], [0,1,0,1])], evidence: vec![] },
