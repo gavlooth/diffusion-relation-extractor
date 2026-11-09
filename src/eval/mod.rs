@@ -8,3 +8,5 @@ pub mod boundaries;
 pub mod comparison;
 pub mod production_validation;
 pub mod final_test;
+#[cfg(all(test,feature="cuda"))]
+mod integration_suite;

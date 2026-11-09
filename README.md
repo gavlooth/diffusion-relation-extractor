@@ -169,6 +169,8 @@ Native resume permits managed output relocation and validation-cadence/profiling
 
 Production document-product and rollout value/gradient regressions are opt-in CUDA tests (`DRE_TEST_GPU=1`, `--ignored`, one test thread), not CPU tensor tests. Independent FP64 arithmetic and metadata checks remain on CPU. The uploaded source-truth regression seeds the backend with `20261015`.
 
+Before deployment, run the [real-checkpoint integration suite](docs/integration_suite.md) with `bun scripts/integration_suite.mjs`. One five-update CUDA sequence checks overfit, scorer/circuit consistency and allocator growth; separate checks compare trainer/evaluator settings and reject killed experiment code.
+
 ### Current deployment evidence
 
 Current converter admission, CUDA checks, state-preservation proof and saved-update results belong only in [PLAN](PLAN.md#deployment-results). Keep normal 24-update validation; do not request an extra immediate F1 run or infer a quality gain from corrected labels.

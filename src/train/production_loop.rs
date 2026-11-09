@@ -90,7 +90,7 @@ pub fn prepare_production_data(options:&ProductionOptions)->Result<Value,String>
 fn host<const D:usize>(tensor:Tensor<D>)->Vec<f32>{
     profile::host_readback("production.float",||tensor.into_data().try_to_vec_as::<f32>().expect("float tensor"))
 }
-pub(super) fn seed(base:u64,step:usize,micro:usize)->u64 {
+pub(crate) fn seed(base:u64,step:usize,micro:usize)->u64 {
     let mut x=base^(step as u64).wrapping_mul(0x9e3779b97f4a7c15)^(micro as u64).wrapping_mul(0xbf58476d1ce4e5b9);
     x=(x^(x>>30)).wrapping_mul(0xbf58476d1ce4e5b9);x=(x^(x>>27)).wrapping_mul(0x94d049bb133111eb);x^(x>>31)
 }

@@ -135,19 +135,22 @@ fn training_failure_exit(error:&str)->u8 {
     } else {1}
 }
 
-const USAGE: &str = "usage: prod_train --config OPTIONS.json | --prepare-data OPTIONS.json | --profile-microbatch 1|2|4|8|16 --config OPTIONS.json";
+const USAGE: &str = "usage: prod_train --config OPTIONS.json | --prepare-data OPTIONS.json | --profile-microbatch 1|2|4|8|16 --config OPTIONS.json | --settings-report BUNDLE --config OPTIONS.json";
 
 #[derive(Debug, PartialEq, Eq)]
 enum TrainingCommand {
     Train,
     PrepareData,
     ProfileMicrobatch(usize),
+    Settings(std::path::PathBuf),
 }
 
 fn parse_command_line(args: &[std::ffi::OsString]) -> Result<(&Path, TrainingCommand), &'static str> {
     match args {
         [flag, path] if flag == "--config" => Ok((Path::new(path), TrainingCommand::Train)),
         [flag, path] if flag == "--prepare-data" => Ok((Path::new(path), TrainingCommand::PrepareData)),
+        [flag,bundle,config,path] if flag=="--settings-report"&&config=="--config"=>
+            Ok((Path::new(path),TrainingCommand::Settings(bundle.into()))),
         [flag, documents, config, path] if flag == "--profile-microbatch" && config == "--config" => {
             match documents.to_str().and_then(|value| value.parse::<usize>().ok()) {
                 Some(documents @ (1 | 2 | 4 | 8 | 16)) => Ok((Path::new(path), TrainingCommand::ProfileMicrobatch(documents))),
@@ -169,6 +172,12 @@ fn main() -> ExitCode {
         Ok(options) => options,
         Err(error) => { eprintln!("{}: {error}", path.display()); return ExitCode::from(2); }
     };
+    if let TrainingCommand::Settings(bundle)=&command {
+        return match diffusion_relation_extractor::settings::report(bundle){
+            Ok(report)=>{println!("{report}");ExitCode::SUCCESS},
+            Err(error)=>{eprintln!("{error}");ExitCode::FAILURE},
+        };
+    }
     if let TrainingCommand::ProfileMicrobatch(documents) = command {
         // A bounded single-process measurement must never launch a recovery replay.
         return match diffusion_relation_extractor::train::production_loop::profile_microbatch(&options, documents) {

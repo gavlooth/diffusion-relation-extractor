@@ -156,6 +156,7 @@ fn terminal_public_json_round_trip_scores_native_exact_selected_spans_cpu(){
         report.object_entity_id=wire.object_entity_id.clone();report.predicate_id=wire.predicate_id.clone();
         report.subject_span=wire.subject_span;report.object_span=wire.object_span;report}).collect();
     let extraction=Extraction{output,step_checks:Vec::new(),slots,input_ids:Vec::new(),
+        integration_probe:None,
         mode:ExtractionMode::ProposedEntities,average_refinement_steps:10.0,slot_steps:vec![10],output_diagnostics:inventory.diagnostics,
         diagnostics:None,refinement:Default::default(),round_readouts:Vec::new()};
     assert_eq!(crate::eval::modes::extraction_counts(&example,&extraction,&config),[1,0,0]);

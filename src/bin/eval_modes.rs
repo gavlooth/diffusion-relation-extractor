@@ -3,16 +3,18 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use diffusion_relation_extractor::eval::modes::{Options, write_report};
 
-const USAGE: &str = "eval_modes --bundle DIR --output REPORT.json [--split validation|test] [--documents 54|216|1000] [--modes all|proposed] [--prepared-root DIR] [--bootstrap 2000] [--bootstrap-seed 20261016] [--threads 4]";
-fn parse() -> Result<(Options, PathBuf, bool), String> {
+const USAGE: &str = "eval_modes --bundle DIR (--output REPORT.json | --settings-report) [--split validation|test] [--documents 54|216|1000] [--modes all|proposed] [--prepared-root DIR] [--bootstrap 2000] [--bootstrap-seed 20261016] [--threads 4]";
+fn parse() -> Result<(Options, PathBuf, bool, bool), String> {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let mut options = Options {bundle:PathBuf::new(), prepared_root:home.join("data/dre/relations/prepared"),
         documents:216, bootstrap_samples:2000, bootstrap_seed:20261016, threads:4,proposed_only:false};
     let mut output = None;
     let mut test = false;
     let mut documents_explicit = false;
+    let mut settings=false;
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
+        if flag=="--settings-report"{settings=true;continue;}
         let value = args.next().ok_or_else(||format!("{flag} needs a value"))?;
         match flag.as_str() {
             "--bundle" => options.bundle = value.into(),
@@ -29,10 +31,16 @@ fn parse() -> Result<(Options, PathBuf, bool), String> {
     }
     if options.bundle.as_os_str().is_empty() {return Err("--bundle is required".into());}
     if test && documents_explicit {return Err("test split uses its frozen per-shard sample".into());}
-    Ok((options, output.ok_or("--output is required")?, test))
+    Ok((options, output.or_else(||settings.then(PathBuf::new)).ok_or("--output is required")?, test,settings))
 }
 fn main() -> ExitCode {
-    let (options, path, test) = match parse() {Ok(value)=>value,Err(error)=>{eprintln!("{error}\n{USAGE}");return ExitCode::from(2);}};
+    let (options, path, test,settings) = match parse() {Ok(value)=>value,Err(error)=>{eprintln!("{error}\n{USAGE}");return ExitCode::from(2);}};
+    if settings{
+        return match diffusion_relation_extractor::settings::report(&options.bundle){
+            Ok(report)=>{println!("{report}");ExitCode::SUCCESS},
+            Err(error)=>{eprintln!("{error}");ExitCode::FAILURE},
+        };
+    }
     let report = if test {diffusion_relation_extractor::eval::final_test::evaluate(&options)}
         else {diffusion_relation_extractor::eval::modes::evaluate(&options)};
     match report.and_then(|report|write_report(&path,&report)) {

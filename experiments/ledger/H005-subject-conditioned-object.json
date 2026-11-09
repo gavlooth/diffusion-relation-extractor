@@ -2,6 +2,7 @@
   "id": "H005-subject-conditioned-object",
   "created": "2026-11-07T12:00:00Z",
   "status": "killed",
+  "code_identifiers": ["export_pair_features"],
   "pipeline": "dedicated",
   "claim": "At the frozen H004 control checkpoint 1946, a small relation- and subject-conditioned object-start probe improves document-macro correct-versus-known-false partner AUC by at least 0.03 over the same-capacity document-mean control.",
   "mechanism": "Expose the canonical raw subject-span representation to a rank-32 SiLU query/key residual on frozen object-start logits; compare against an otherwise identical probe receiving the document mean annotated-mention span vector. This tests frozen-feature small-pointer pairing, not entity discovery, end boundaries, or every end-to-end subject-conditioned architecture.",

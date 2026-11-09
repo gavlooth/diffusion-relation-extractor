@@ -2,6 +2,7 @@
   "id": "H004-unknown-winner-scorer",
   "created": "2026-11-06T19:00:00Z",
   "status": "killed",
+  "code_identifiers": ["UNKNOWN_WINNER", "unknown_winner"],
   "claim": "On REDFM and SREDFM, a weak negative on each slot’s highest-scoring training-unknown candidate that already beats EMPTY lets more gold tuples win their slot, raising recall on those sources without lowering span recall or ReDocRED quality.",
   "mechanism": "Final-scorer truth is defined only for gold (positive), rated negatives and boundary errors (src/train/production_triplet.rs source_false_masks; src/train/production_head_targets.rs). Other retained candidates are unknown and receive no loss, so they are free to outrank gold. A small-weight negative term on the highest-scoring unknown retained candidates per slot supplies pressure only where the scorer already prefers them.",
   "evidence": [

@@ -22,6 +22,7 @@ use crate::train::checkpoint_bundle::{BundleError,BundleManifest,load_bundle};
 mod rounds;
 mod terminal;
 mod selection;
+#[cfg(test)] pub(crate) mod integration_probe;
 pub use rounds::{RefinementDiagnostics,RoundReadout,RoundFact,RoundStatistics};
 use terminal::{FinalDecision,FinalFact,Inventory};
 #[cfg(test)] mod tests;
@@ -54,6 +55,8 @@ pub struct Extraction {
     pub input_ids:Vec<u32>,pub mode:ExtractionMode,
     pub average_refinement_steps:f64,pub slot_steps:Vec<usize>,pub output_diagnostics:OutputDiagnostics,
     pub diagnostics:Option<ExtractionDiagnostics>,pub refinement:RefinementDiagnostics,pub round_readouts:Vec<RoundReadout>,
+    #[cfg(test)]
+    pub(crate) integration_probe:Option<integration_probe::Probe>,
 }
 #[derive(Debug,Clone,Copy,Default,Serialize)]
 pub struct OutputDiagnostics {
@@ -113,6 +116,8 @@ pub struct Extractor {
     pub config:RelationExtractorConfig,pub model:RelationExtractor,pub tokenizer:SentencePieceTokenizer,pub ontology:Ontology,
     pub manifest:Option<BundleManifest>,pub entity_facts:Option<Vec<dre_relations::factor_constraints::EntityFacts>>,
     pub capture_diagnostics:bool,pub record_round_readouts:bool,pub output_schema:Option<String>,device:Device,
+    #[cfg(test)]
+    pub(crate) diagnostic_gold:Vec<integration_probe::GoldRelation>,
 }
 #[derive(Default)]
 struct EntityLinkCache {
@@ -207,7 +212,9 @@ impl Extractor {
         crate::schema_domain::validate_schemas(&config).map_err(ExtractError::Output)?;
         let ontology=config.ontology.ontology().map_err(|e|ExtractError::Output(e.to_string()))?;
         Ok(Self{config,model:model.valid(),tokenizer,ontology,manifest:None,entity_facts:None,
-            capture_diagnostics:false,record_round_readouts:false,output_schema:None,device})
+            capture_diagnostics:false,record_round_readouts:false,output_schema:None,device,
+            #[cfg(test)]
+            diagnostic_gold:Vec::new()})
     }
     pub fn extract(&self,id:&str,raw:&[u8],entities:&[EntityMentions])->Result<Extraction,ExtractError>{
         self.extract_mode(id,raw,Some(entities),ExtractionMode::ProvidedEntities)
@@ -297,6 +304,10 @@ impl Extractor {
             if let Some(scores)=scores {terminal=Some((frame,scores));}
         }
         let (frame,scores)=terminal.expect("ten rounds");
+        #[cfg(test)]
+        let integration_probe=if std::env::var_os("DRE_INTEGRATION_PROBE").is_some()&&!self.diagnostic_gold.is_empty(){
+            Some(integration_probe::measure(self,&frame,&cache,&context,&episode.pool,&scores,&self.diagnostic_gold)?)
+        }else{None};
         let (relation,_)=frame.circuit.prepared(&frame.supplied).conditional_log_marginals(false);
         let (relation,marginal_clamps)=bounded_probability_readout(relation.exp().to_data().try_to_vec_as::<f32>().map_err(|e|ExtractError::Output(e.to_string()))?)?;
         refinement.rounds.last_mut().expect("ten actual rounds").probability_clamps+=marginal_clamps;
@@ -363,6 +374,8 @@ impl Extractor {
         diagnostics.hard_repaired=repaired_queries.len() as u64;
         let report_slot_indices=inventory.facts.iter().map(|fact|fact.query).collect();
         Ok(Extraction{output,step_checks,slots:reports,
+            #[cfg(test)]
+            integration_probe,
             input_ids:frozen_ids,mode,average_refinement_steps:TRIPLET_ROUNDS as f64,slot_steps:vec![TRIPLET_ROUNDS;q],output_diagnostics:diagnostics,
             diagnostics:self.capture_diagnostics.then(||ExtractionDiagnostics{same_entity_links,duplicate_links,mention_groups:groups,
                 duplicate_representatives:representatives.iter().map(|&index|Some(inventory.facts[index].query)).collect(),

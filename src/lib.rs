@@ -10,6 +10,7 @@ pub mod schema_domain;
 pub mod model;
 pub mod text;
 pub mod train;
+pub mod settings;
 
 #[cfg(test)]mod test_support;
 #[cfg(test)]mod fusion_drop_tests;

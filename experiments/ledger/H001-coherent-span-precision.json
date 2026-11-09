@@ -2,6 +2,7 @@
   "id": "H001-coherent-span-precision",
   "created": "2026-11-06T15:20:00Z",
   "status": "killed",
+  "code_identifiers": ["coherent_span_mix", "coherent_span_limit", "coherent_spans", "coherent_span_list", "CoherentSpanList", "CIRCUIT_SELF_NEGATIVE", "circuit_self_negative"],
   "claim": "Mixing a coherent exact-span component (alpha=0.5, top-512 span-scorer intervals) into the circuit at inference raises precision on human-labeled sources without damaging any source's F1, recall or exact-span recall.",
   "mechanism": "Spans proposed from the span scorer's whole intervals replace mismatched independent start/end combinations, so fewer chosen tuples join wrong entity pairs on exhaustively labeled documents.",
   "signature": [

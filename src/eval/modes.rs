@@ -512,6 +512,7 @@ mod tests {
             predicate_id:slot.predicate_id.clone(),emitted:true,
         }).collect()};
         let extraction=Extraction{
+            integration_probe:None,
             output:ExtractionOutput{source_id:"tiny".into(),source_text_unchanged:true,calibration_status:"missing".into(),
                 entities,relations:Vec::new(),constraints:Vec::new()},
             step_checks:Vec::new(),slots,input_ids:Vec::new(),mode:ExtractionMode::ProposedEntities,
@@ -726,6 +727,7 @@ mod tests {
                 raw_score:0.5,candidate_score:0.0,distribution:vec![0.5,0.5],byte_offsets:[0;4]}
         };
         let mut extraction=Extraction {
+            integration_probe:None,
             output:ExtractionOutput {source_id:"fixture".into(),source_text_unchanged:true,calibration_status:"missing".into(),
                 entities:vec![entity("span_0",14,18),entity("span_1",9,12)],relations:vec![],constraints:vec![]},
             step_checks:vec![],slots:vec![slot("span_0","span_1","redfm:R"),slot("span_0","span_1","redfm:R"),
