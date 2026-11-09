@@ -1,5 +1,18 @@
 # Correct dataset labels and continue sustained training
 
+## Current state (2026-11-09)
+
+**Production.** Training resumed at 05:42 UTC from checkpoint 1823 in run root `run-1823b`, on this branch at `811e2fb0`: the exact source that trained 1823 (`2bb0f9bd`; rebuilt `prod_train` and `eval_modes` byte-identical to the deployed ones) plus allocator page cleanup after each optimizer step, shared relation definitions in evaluation, the experiment protocol and tools, GPU test fixes, and the integration suite. Settings are 1823's recorded options unchanged (validation every 24 updates); only the output root differs. The deploy gate passed the integration suite in 191 s; update 1824 was saved and checked at 05:59 UTC.
+
+**Why the revert.** Every continuation from 1823 looked worse on single checkpoints, and later changes (swap negatives, the conditional-span architecture, H004 left live, H006) were judged on single checkpoints against 1823, a best-of choice on a noisy 54-document validation. The commit audit (`.agents/commit-audit.md`, local) kept only infrastructure with measured gains.
+
+**Training swings, not steady decline.** On native-216, paired against 1823, the clean continuation measured 1946 −0.035, 1968 +0.008 [−0.021, +0.039], 2009 −0.041, 2074 −0.002 [−0.024, +0.022]. Learning rate was 94% of peak at 1823 and every update was clipped (raw gradient norm 17–20 against 1).
+
+**Weight averaging.** The element-wise mean of 1823, 1968 and 2074 scores F1 .412, **+0.043 [+0.025, +0.068]** over 1823 and +0.034 [+0.016, +0.057] over 1968; the mean of 1968 and 2074 scores +0.039 [+0.020, +0.068]. Most of the gain is SREDFM (57 of 86 added TP), where 41,660 of 41,946 emitted slots are unscored; REDFM and ReDocRED intervals include zero. Tool: `src/bin/average_weights.rs`. Entry [H009](experiments/ledger/H009-trajectory-weight-average.json) registers a 784-document confirmation and prospective five-checkpoint averages; snapshot capture, the runner's kill-skip and confirmation preparation must be built first.
+
+**Judging rules.** `experiments/README.md`, "Rules for judging training changes": F1 is not monotone; one checkpoint is one sample; same baseline procedure in both arms; one standard for gains and losses; component signals first; adaptation windows; kill only on a real failure; high cost is attacked regardless. The conditional-span architecture, H006 and swap negatives were not tested fairly under these rules. The conditional architecture's pool coverage gain (gold pairs never generated 55 → 39–44 on native-54) is its clean signal, and its 2× training cost is a defect to fix in any case.
+
+
 ## Decision and current state
 
 Retain model `multilingual_semantic_relation_triplet_diffusion_z16_v6`, learned-output policy `text_conditioned_relation_definition_projection_v9` and **97,911,539 parameters**. The shared definition projection and biased semantic head already exist; this correction adds or fits no learned tensors. The **2569→2048→512→1** scorer, cached **1536→2048** local input, exact endpoint reuse and native public evidence **H512** remain unchanged.
