@@ -757,5 +757,11 @@ fn supplied_text_ontologies_change_count_and_permute_on_identical_weights_gpu(){
     let native=extractor.extract("native",raw,&entities).unwrap();
     assert_eq!(native.step_checks.len(),TRIPLET_ROUNDS);
     assert!(native.slots.iter().all(|slot|extractor.config.ontology.labels.contains(&slot.predicate_id)));
+    let relations=extractor.model.encode_relations(&extractor.tokenizer,&extractor.config.ontology.relations,&device).unwrap();
+    let schema=crate::schema_domain::schema_domain(&extractor.config,extractor.output_schema.as_deref()).unwrap();
+    let reused=extractor.extract_mode_with_schema_and_relations("native",raw,Some(&entities),ExtractionMode::ProvidedEntities,
+        None,schema.id(),&relations).unwrap();
+    assert_eq!(serde_json::to_vec(&reused.output).unwrap(),serde_json::to_vec(&native.output).unwrap(),
+        "sharing unchanged definition vectors must preserve the complete public output bytes");
     assert_eq!(extractor.model.parameter_inventory().total,before,"no relation-count-dependent learned rows or reload");
 }

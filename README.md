@@ -133,6 +133,8 @@ The extraction input is raw UTF-8 from a file or stdin. `--schema` selects a dec
 
 Without `--entities`, extraction defaults to `proposed_entities`; with it, extraction defaults to `provided_entities`. `--mode provided_entities|proposed_entities` makes the choice explicit. Every public surface is a slice of the original source; nothing is generated from the vocabulary.
 
+Native validation with `eval_modes --modes proposed` skips the supplied-gold-entity diagnostic; `--modes all` is the default. Evaluation prints completed document counts, elapsed time and estimated remaining time, and shares unchanged encoded relation definitions across validation documents.
+
 ### Checkpoint boundary and dataset label conversion
 
 Current native identity remains model `multilingual_semantic_relation_triplet_diffusion_z16_v6`, learned-output policy `text_conditioned_relation_definition_projection_v9`. The objective, signed circuit-only feedback, fixed radius24 and candidate policy `gpu_retained_tuple_pool_semantic_relation_final_mlp_v4` are unchanged. Native loading rejects obsolete audited inventories; the sole converter accepts a current v6/v9 bundle with the previous `audited-directed-529-v1` inventory.

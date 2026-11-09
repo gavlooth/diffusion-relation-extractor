@@ -222,8 +222,14 @@ impl Extractor {
     }
     pub fn extract_mode_with_schema(&self,id:&str,raw:&[u8],provided:Option<&[EntityMentions]>,mode:ExtractionMode,
         facts:Option<&[dre_relations::factor_constraints::EntityFacts]>,output_schema:&str)->Result<Extraction,ExtractError>{
+        let relations=self.model.encode_relations(&self.tokenizer,&self.config.ontology.relations,&self.device).map_err(ExtractError::Output)?;
+        self.extract_mode_with_schema_and_relations(id,raw,provided,mode,facts,output_schema,&relations)
+    }
+    pub(crate) fn extract_mode_with_schema_and_relations(&self,id:&str,raw:&[u8],provided:Option<&[EntityMentions]>,mode:ExtractionMode,
+        facts:Option<&[dre_relations::factor_constraints::EntityFacts]>,output_schema:&str,
+        relations:&Tensor<2>)->Result<Extraction,ExtractError>{
         let ontology=PreparedExtractionOntology::native(&self.config,output_schema)?;
-        self.extract_prepared(id,raw,provided,mode,facts,&ontology)
+        self.extract_prepared(id,raw,provided,mode,facts,&ontology,relations)
     }
     /// Extract with a supplied text ontology using the already-loaded model weights.
     /// The ontology includes one explicit EMPTY definition named by `no_relation`.
@@ -231,10 +237,12 @@ impl Extractor {
     pub fn extract_mode_with_ontology(&self,id:&str,raw:&[u8],provided:Option<&[EntityMentions]>,mode:ExtractionMode,
         ontology:&crate::config::OntologyConfig)->Result<Extraction,ExtractError>{
         let ontology=PreparedExtractionOntology::supplied(&self.config,ontology)?;
-        self.extract_prepared(id,raw,provided,mode,self.entity_facts.as_deref(),&ontology)
+        let relations=self.model.encode_relations(&self.tokenizer,ontology.definitions,&self.device).map_err(ExtractError::Output)?;
+        self.extract_prepared(id,raw,provided,mode,self.entity_facts.as_deref(),&ontology,&relations)
     }
     fn extract_prepared(&self,id:&str,raw:&[u8],provided:Option<&[EntityMentions]>,mode:ExtractionMode,
-        facts:Option<&[dre_relations::factor_constraints::EntityFacts]>,ontology:&PreparedExtractionOntology<'_>)->Result<Extraction,ExtractError>{
+        facts:Option<&[dre_relations::factor_constraints::EntityFacts]>,ontology:&PreparedExtractionOntology<'_>,
+        relations:&Tensor<2>)->Result<Extraction,ExtractError>{
         if (mode==ExtractionMode::ProvidedEntities)!=provided.is_some(){return Err(ExtractError::Entity("provided mode requires mentions; proposed mode accepts source only".into()));}
         if facts.is_some()&&provided.is_none(){return Err(ExtractError::Entity("entity facts require provided entities".into()));}
         let source=SourceText::from_bytes(raw).map_err(|e|ExtractError::InvalidUtf8{valid_up_to:e.valid_up_to})?;
@@ -247,7 +255,6 @@ impl Extractor {
         let input_ids=Tensor::<2,Int>::from_data(TensorData::new(frozen_ids.iter().map(|&id|id as i32).collect::<Vec<_>>(),[1,t]),&self.device);
         let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[t],t),&self.device);
         let encoded=self.model.encode(&input_ids,&layout);
-        let relations=self.model.encode_relations(&self.tokenizer,ontology.definitions,&self.device).map_err(ExtractError::Output)?;
         let prior=self.model.prepare_source_prior(encoded.h_final.clone(),&layout);
         let q=TripletDenoiserConfig::query_count(t);
         let plan=SlotPlan::queries(&layout.host,&[vec![q]]).map_err(|e|ExtractError::Output(e.to_string()))?;
@@ -269,7 +276,7 @@ impl Extractor {
         let mut refinement=RefinementDiagnostics{slots:q as u64,..Default::default()};
         let mut terminal=None;
         for round in 0..TRIPLET_ROUNDS {
-            let frame=self.model.denoiser.round(&plan,&slots,&cache,&context,&relations,&domains,&episode,supplied.as_deref()).map_err(ExtractError::Output)?;
+            let frame=self.model.denoiser.round(&plan,&slots,&cache,&context,relations,&domains,&episode,supplied.as_deref()).map_err(ExtractError::Output)?;
             let (feedback,scores)=if round+1==TRIPLET_ROUNDS {
                 let (feedback,scores)=self.model.denoiser.finish(&frame,&context,&cache,&mut episode,self.config.train.sampling_seed)
                     .map_err(ExtractError::Output)?;

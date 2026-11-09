@@ -21,6 +21,8 @@ pub struct Options {
     pub bootstrap_samples: usize,
     pub bootstrap_seed: u64,
     pub threads: usize,
+    /// Skip the gold-entity diagnostic mode; proposed mode alone is the native metric.
+    pub proposed_only: bool,
 }
 
 // Named integer counters remain auditable in per-document JSON and additive under resampling.
@@ -346,14 +348,18 @@ pub(super) fn document_map<I: Sync, O: Send>(
 pub(super) fn mode_document_map<O:Send>(pool:&rayon::ThreadPool,examples:&[ProductionExample],
     streams:usize,mode:ExtractionMode,evaluate:&(impl Fn(&ProductionExample)->Result<O,ExtractError>+Sync))
     ->Result<(Vec<O>,Vec<Value>),String>{
+    let finished=std::sync::atomic::AtomicUsize::new(0);let started=Instant::now();let total=examples.len();
     let outcomes=document_map(pool,examples,streams,&|example|{
-        match evaluate(example){
+        let outcome=match evaluate(example){
             Ok(document)=>Ok(Ok(document)),
             Err(error) if mode==ExtractionMode::ProvidedEntities&&matches!(error,ExtractError::Entity(_))=>Ok(Err(json!({
                 "mode":mode,"id":example.record.id,"source":example.record.source,
                 "language":example.record.language,"split":example.record.split,"error":error.to_string()}))),
             Err(error)=>Err(format!("{mode:?}/{}/{}/{}: {error}",example.record.source,example.record.language,example.record.id)),
-        }
+        };
+        let done=finished.fetch_add(1,std::sync::atomic::Ordering::Relaxed)+1;let elapsed=started.elapsed().as_secs_f64();
+        eprintln!("{mode:?} {done}/{total} documents, {elapsed:.0} s elapsed, about {:.0} s remaining",elapsed/done as f64*(total-done) as f64);
+        outcome
     })?;
     let mut documents=Vec::with_capacity(outcomes.len());let mut failures=Vec::new();
     for outcome in outcomes {match outcome {Ok(document)=>documents.push(document),Err(failure)=>failures.push(failure)}}
@@ -383,12 +389,14 @@ pub fn evaluate(options:&Options)->Result<Value,String> {
     // Captures the retained candidate pool for loss-stage accounting; selection is unchanged.
     extractor.capture_diagnostics=true;
     let (examples,cohort)=cohort(options,&extractor)?;
+    // The checkpoint and definition inventory are immutable for this evaluation.
+    let relations=extractor.model.encode_relations(&extractor.tokenizer,&extractor.config.ontology.relations,&dre_core::gpu_device())?;
     let pool=rayon::ThreadPoolBuilder::new().num_threads(options.threads).build().map_err(|e|e.to_string())?;
     let mut modes=serde_json::Map::new();
     for (name,mode,provided) in [
         ("provided_entities",ExtractionMode::ProvidedEntities,true),
         ("proposed_entities",ExtractionMode::ProposedEntities,false),
-    ] {
+    ].into_iter().filter(|&(_,_,provided)|!(options.proposed_only&&provided)) {
         let mode_started=Instant::now();
         let evaluate_document=|example:&ProductionExample|->Result<(DocumentScore,super::loss_stages::LossDocument),ExtractError> {
             let entities:Vec<_>=if provided {example.record.entities.iter().map(|e|EntityMentions {
@@ -396,8 +404,8 @@ pub fn evaluate(options:&Options)->Result<Value,String> {
             }).collect()} else {Vec::new()};
             let facts=provided.then(||crate::guidance::record_facts(&example.record));
             let now=Instant::now();
-            let extraction=extractor.extract_mode_with_schema(&example.record.id,example.record.text.as_bytes(),
-                provided.then_some(entities.as_slice()),mode,facts.as_deref(),&example.output_schema)?;
+            let extraction=extractor.extract_mode_with_schema_and_relations(&example.record.id,example.record.text.as_bytes(),
+                provided.then_some(entities.as_slice()),mode,facts.as_deref(),&example.output_schema,&relations)?;
             let seconds=now.elapsed().as_secs_f64();
             let (boundary_variants,missed_spans)=super::boundaries::diagnostics(example,&extraction,&extractor.config);
             let loss=super::loss_stages::LossDocument::from_extraction(example,&extraction,&extractor.config);
