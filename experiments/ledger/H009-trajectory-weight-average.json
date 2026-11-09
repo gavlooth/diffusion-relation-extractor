@@ -371,7 +371,14 @@
     "no_selection": "Do not choose members, weights, endpoints, width or extensions after seeing validation. In particular, do not include the historical 1968/2074 checkpoints in run-1823b means, omit a weak member, choose the better of the two windows as the scientific result, or stop the observation at the first positive or negative result.",
     "comparison_fairness": "The averaging intervention is the summary procedure itself. At each fixed end, its control is the latest raw model from the identical continuation; neither arm is validation-best-of. Comparing both registered windows avoids calling one endpoint a training verdict. The extra comparison against best-of-54 checkpoint 1823 is a production-reference gate, not the causal control for averaging.",
     "early_results": "The 96-update result is provisional even if decide.mjs labels that individual comparison KILL. Complete the full 192-update observation before a trajectory-quality conclusion. Missing checkpoints, an unregistered restart/restore or changed training behavior invalidate the registered trajectory; they are not evidence that averaging helps or hurts.",
-    "snapshot_admission": "Capture is implemented by the host watcher /home/christos/dre-scratch/experiments/H009-trajectory-weight-average/capture-snapshots.mjs under systemd user unit dre-h009-snapshots. The unchanged trainer already saves latest after every update (checkpoint_steps=1). The watcher copies run-1823b/latest only when saved next_step equals an exact registered step, verifies optimizer_steps, resume.next_step and every manifest checksum, then publishes snapshots/step-N read-only and records capture/model identity or a missed target in snapshots/capture.jsonl. It does not alter training, services or save cadence. Offset zero is the pinned preserved checkpoint-1823; the watcher captures the eight later steps. Missing exact snapshots invalidate the recipe; no nearby substitutes."
+    "snapshot_admission": "Use the unchanged trainer's existing checkpoint_steps=1 saves. Preserve pinned checkpoint1823 and capture exactly1847,1871,1895,1919,1943,1967,1991,2015 without quality selection or changes to training, save cadence or production services. The watcher must explicitly handle copy and verification failures caused by concurrent latest-directory replacement; incomplete, mixed-generation or wrong-step copies must never be published or admitted. Verify every manifest member and both saved step fields, complete read-only preparation before publication, and retain manifest/model identities and capture provenance. On watcher restart, revalidate existing snapshots and their read-only state rather than trusting filenames. Keep capture supervision available until all registered targets have explicit captured or missed outcomes; remove the independent12-hour service cutoff. Any missing or invalid exact snapshot invalidates the recipe; no nearby substitutions or quality verdict.",
+    "snapshot_watcher": {
+      "unit": "dre-h009-snapshots (systemd --user, Restart=on-failure, no runtime limit)",
+      "script": "/home/christos/dre-scratch/experiments/H009-trajectory-weight-average/capture-snapshots.mjs",
+      "log": "/home/christos/dre-scratch/experiments/H009-trajectory-weight-average/snapshots/capture.jsonl",
+      "replaced_at": "2026-11-09T06:24:00Z (before any registered target was reached; latest saved step 1832)",
+      "fake_bundle_check": "captured an exact target read-only, recorded earlier and later targets as missed, and revalidated on restart without change"
+    }
   },
   "treatment": {
     "tool": "src/bin/average_weights.rs, included at the stated working-1823 HEAD",
@@ -465,7 +472,7 @@
       },
       "purpose": "First fixed-window primary comparison: mean(1823,1847,1871,1895,1919) versus latest single 1919. Provisional, not an early stopping gate.",
       "preconditions": [
-        "Admit exact immutable watcher captures and their step/checksum records before quality inspection.",
+        "Before quality inspection, require admission of the corrected watcher and service lifecycle. Verify each required snapshot's exact step, manifest/member checksums, read-only state and capture provenance; directory names alone are insufficient.",
         "Tests2,3,4 remain mandatory after test0 survives regardless of this provisional verdict; their registered runs_regardless_of fields prevent same-batch kill skips."
       ]
     },
@@ -476,7 +483,9 @@
       "requires_survival": [
         0
       ],
-      "runs_regardless_of": [1],
+      "runs_regardless_of": [
+        1
+      ],
       "differs": [
         "model"
       ],
@@ -519,7 +528,10 @@
       "requires_survival": [
         0
       ],
-      "runs_regardless_of": [1, 2],
+      "runs_regardless_of": [
+        1,
+        2
+      ],
       "differs": [
         "model"
       ],
@@ -567,7 +579,11 @@
       "requires_survival": [
         0
       ],
-      "runs_regardless_of": [1, 2, 3],
+      "runs_regardless_of": [
+        1,
+        2,
+        3
+      ],
       "differs": [
         "model"
       ],
@@ -614,7 +630,10 @@
   "costs": {
     "averaging": "CPU/disk only: N input bundle reads plus an output write, with the tool's checksum/architecture checks and copying of newest non-model payloads. Each planned production mean has N=5; two means require ten input-bundle positions in total and two outputs. Retain nine distinct raw checkpoints for the two inclusive windows. Averaging/checksum/copy wall time and peak RAM are not yet measured for this recipe.",
     "native216_minutes_per_model_estimate": 12,
-    "native216_seconds_per_model_measured": [463, 483],
+    "native216_seconds_per_model_measured": [
+      463,
+      483
+    ],
     "native216_unique_models_after_confirmation": 4,
     "native216_minutes_with_report_reuse_estimate": 48,
     "native216_conservative_registered_pair_minutes": 96,
@@ -662,6 +681,10 @@
       {
         "verdict": "revise",
         "record": "CriticH009: claim narrowed to a serving-summary policy; TP and span-recall guards added; snapshot capture, runner kill-skip and confirmation preparation are execution gaps to close before running."
+      },
+      {
+        "verdict": "revise",
+        "record": "CriticH009b: runner exemptions and confirmation preparation closed; watcher needed failure handling, read-only-before-publication with restart revalidation, and no wall-clock cutoff. Fixed in the replaced watcher; wording applied verbatim."
       }
     ],
     "notes": "Edits applied before any result; re-review required after the execution gaps are implemented."
@@ -681,6 +704,11 @@
     {
       "before_any_result": true,
       "change": "Record the existing exact-step snapshot watcher without changing training; implement registered runner kill exemptions for tests2/3/4 while preserving test0 survival; add the pinned, budgeted confirmation preparation and post-decision native216 projection script. Bind the preserved fixed mean bundle, manifests and historical reference bytes. Keep this revision uncommitted and review.status=revise; only CPU tool tests and preparation dry runs are authorized by this task."
+    },
+    {
+      "before_any_result": true,
+      "measurement_change": false,
+      "change": "Applied CriticH009b replacement fields; watcher replaced with failure-safe, restart-revalidating capture and no service deadline."
     }
   ]
 }
