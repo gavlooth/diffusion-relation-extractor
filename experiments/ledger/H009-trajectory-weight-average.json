@@ -379,7 +379,8 @@
       "replaced_at": "2026-11-09T06:24:00Z (before any registered target was reached; latest saved step 1832)",
       "fake_bundle_check": "captured an exact target read-only, recorded earlier and later targets as missed, and revalidated on restart without change",
       "partial_cleanup": "Startup restores owner write access on stale .step-N.partial directories before removing them and logs any cleanup failure; partials are never published. Checked on a nonempty read-only partial: removed, capture continued."
-    }
+    },
+    "training_pauses": "Production training may be stopped gracefully at an update boundary (systemctl stop: the trainer finishes the running update, saves latest and exits) and resumed by starting the same unit with the same options from that saved latest. Each pause is logged with its last saved step and start/end times in /home/christos/dre-scratch/experiments/H009-trajectory-weight-average/pauses.jsonl before resume. No other restart, restore, option, binary or data change is allowed; any of those invalidates the trajectory as registered. The snapshot watcher keeps running across pauses."
   },
   "treatment": {
     "tool": "src/bin/average_weights.rs, included at the stated working-1823 HEAD",
@@ -724,6 +725,12 @@
       "before_any_result": true,
       "measurement_change": false,
       "change": "Stale read-only partial cleanup added to the watcher (CriticH009c); review recorded as approved."
+    },
+    {
+      "before_any_result": true,
+      "measurement_change": false,
+      "change": "Allowed logged graceful pauses at update boundaries (schedule.training_pauses); confirmation evaluation time limit set from the measured exclusive-GPU rate.",
+      "reason": "The first confirmation attempt ran alongside training and timed out: 356/1000 documents in 2,621 s (7.4 s per document), and it halved training speed. Exclusive-GPU evaluations measured 463-483 s per 216 documents (2.1-2.2 s per document), so both 1000-document evaluations take about 75 minutes in a short training pause. No result existed: the control evaluation never completed and nothing was decided."
     }
   ]
 }
