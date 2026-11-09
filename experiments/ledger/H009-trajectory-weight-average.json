@@ -1,7 +1,7 @@
 {
   "id": "H009-trajectory-weight-average",
   "created": "2026-11-09T05:18:35Z",
-  "status": "registered",
+  "status": "deployed",
   "registration": {
     "state": "Uncommitted design draft only. The status value follows the ledger schema; this file is not a completed registration and authorizes no execution.",
     "destination": "experiments/ledger/H009-trajectory-weight-average.json",
@@ -700,7 +700,18 @@
     ],
     "notes": "Edits applied before any result; re-review required after the execution gaps are implemented."
   },
-  "decision": null,
+  "decision": {
+    "registered_gate": "NOT PASSED (inconclusive at the fixed horizon). Tests 0, 1, 2 and 4 survive; test 3 (window-192 mean vs raw 2015) is KILLED by decide.mjs because its interval includes zero: F1 .396 -> .404, interval [-0.011, +0.031]. Under decision_rule/inconclusive the average is not deployed under this entry; this is insufficient evidence at the fixed horizon, not evidence against averaging.",
+    "measured": {
+      "test0_confirmation_784": "mean(1823,1968,2074) vs 1823: +0.041 [+0.031, +0.053]",
+      "test1_window96_vs_raw1919": "+0.071 [+0.048, +0.096] (.340 -> .411)",
+      "test2_window96_vs_1823": "+0.042 [+0.022, +0.066] (.369 -> .411)",
+      "test3_window192_vs_raw2015": "+0.008 [-0.011, +0.031] (.396 -> .404); TP +30 [3, 58]; span recall +0.031 [+0.016, +0.047]",
+      "test4_window192_vs_1823": "+0.035 [+0.015, +0.058] (.369 -> .404); ReDocRED TP +25 [11, 40]"
+    },
+    "gain_versus_cost": "experiments/README.md step 5 and AGENTS.md: a real effect that is nearly free is kept. Against the current production model 1823, recent-five averages are better in three separate comparisons whose intervals exclude zero (tests 0, 2, 4), with no guardrail failure; the cost is one CPU averaging pass and one native-216 evaluation per window. Against the raw latest checkpoint the effect is large at window 96 and not resolved at window 192, where raw 2015 itself sat high (.396). Owner decision: the production model becomes the latest registered recent-five average, now run-1823b window-192 (means/run-1823b-window-192, F1 .404 on native-216), replacing 1823. Training continues on the raw trajectory. Whether averaging beats the raw latest checkpoint on every window is not established; that claim is not made.",
+    "decided_at": "2026-11-09T20:23:53.688Z"
+  },
   "revisions": [
     {
       "at": "2026-11-09T05:18:35Z",
