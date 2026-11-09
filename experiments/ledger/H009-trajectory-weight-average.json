@@ -296,7 +296,33 @@
     ],
     "independence_limit": "This is a document-disjoint confirmation of the fixed H009 recipe, not an untouched final test. The repository documents earlier span-head/cap/veto selection on selection784. Therefore the extension has prior project-level validation use even though it is outside the 1823 native-54/native-216 selection cohort. Do not call its documents historically unexposed.",
     "cost_minutes_estimate": 112,
-    "cost_basis": "Two full native-1000 forwards, estimated at 2 * 12 * 1000/216 minutes. Linear document scaling is a planning estimate, not a measurement; token lengths can change it. Projection and bootstrap are CPU-only."
+    "cost_basis": "Measured native-216 evaluations took 463–483 seconds. Linear document scaling estimates two native-1000 forwards at 71.45–74.54 minutes; token lengths and concurrent production training can change this. Retain the conservative 112-minute preparation allowance, charged separately to budget.jsonl. Each evaluator has a 2670-second timeout plus at most 30 seconds to exit; each outer lock/evaluation command has a 3000-second timeout and at most 300 seconds of lock waiting. Projection and bootstrap are CPU-only.",
+    "preparation_plan": {
+      "tool": "experiments/tools/prepare-h009-confirmation.mjs",
+      "working_directory": "/home/christos/dre-scratch/triplet-runs/roi-gpu-20261103/source",
+      "budget_minutes": 112,
+      "daily_pause_minutes": 240,
+      "native216_reference": {
+        "path": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/diagnosis-20261105/eval-1823-216-loss-stages.json",
+        "sha256": "dc9df4bd24dfa23e38f04536be46adb308912f69482fb9739cd5fbd97c183806",
+        "cohort_sha256": "ab2f3dff7d5194e6399e418325b40d92970731b04c20b94b1b52cd3abe7357fb"
+      },
+      "control": {
+        "bundle": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/diagnosis-20261105/checkpoint-1823",
+        "bundle_manifest_sha256": "05d5b92a15c67d7612def1154d165896ab285098a26b9584393f3e94bf9a2c49",
+        "model_sha256": "e230e4169f8cb78fe5939f2a7ea63e0dd652888d136f958ab3a20b5418c0dac7",
+        "next_step": 1823
+      },
+      "treatment": {
+        "bundle": "/home/christos/dre-scratch/experiments/evidence/weight-average/means/mean-1823-1968-2074",
+        "bundle_manifest_sha256": "965b007bed4f4f807d381267f124edc31cdb01f6efd6e73e43e8ac0d4f661971",
+        "model_sha256": "5c66b77b9f4c5ca8f7487b00ebf2e4b22a2a1e7c31236d1c5f831da073c74e1e",
+        "next_step": 2074
+      },
+      "execution": "After independent approval and commit, invoke the tool with ENTRY prepare; first use ENTRY prepare --dry-run. It checks pinned evaluator/reference/manifest hashes and every bundle member, shares runner.lock and the rolling budget ledger, then evaluates sequentially with --documents 1000 --modes proposed --draws 16 --bootstrap 200 --threads 1, /tmp/dre-gpu.lock, nice -n 10, 16 GB allocation and 27 GB reserve. It neither pauses training nor changes services, run directories, options or production binaries.",
+      "projection": "The script freezes an identity-only native784 reference after the control report, before treatment inference, without displaying scores. It requires complete source reports, the exact native216 exposure multiset, identical full native1000 multisets, and all 784 remaining hashes unique and disjoint from native216 (also excluding matching source/language/id). It imports subset-report.mjs for both projections, removes stale aggregates and retains source/reference/output byte hashes, model/evaluator identities, tool hashes and command timings in confirmation/preparation.json and per-output provenance.",
+      "reference_after_decision": "Run ENTRY reference216 only after runner test0 has frozen a decision. This CPU-only action verifies its registration and report inventory against preparation.json, checks all source/reference/projected bytes, and projects the full 1823 report onto the pinned historical native216 reference. It writes confirmation/1823-native216.json for tests2/4, with decision/preparation provenance; no native216 scores are consulted before that decision."
+    }
   },
   "checkpoint": {
     "source": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/diagnosis-20261105/checkpoint-1823",
@@ -345,7 +371,7 @@
     "no_selection": "Do not choose members, weights, endpoints, width or extensions after seeing validation. In particular, do not include the historical 1968/2074 checkpoints in run-1823b means, omit a weak member, choose the better of the two windows as the scientific result, or stop the observation at the first positive or negative result.",
     "comparison_fairness": "The averaging intervention is the summary procedure itself. At each fixed end, its control is the latest raw model from the identical continuation; neither arm is validation-best-of. Comparing both registered windows avoids calling one endpoint a training verdict. The extra comparison against best-of-54 checkpoint 1823 is a production-reference gate, not the causal control for averaging.",
     "early_results": "The 96-update result is provisional even if decide.mjs labels that individual comparison KILL. Complete the full 192-update observation before a trajectory-quality conclusion. Missing checkpoints, an unregistered restart/restore or changed training behavior invalidate the registered trajectory; they are not evidence that averaging helps or hurts.",
-    "snapshot_admission": "Before execution, register and review the mechanism that preserves the exact nine specified next_step snapshots without selecting by validation score or changing training behavior. Absolute-modulo validation and timer-based latest saves do not satisfy this requirement. Missing exact snapshots invalidate the recipe; do not substitute nearby checkpoints."
+    "snapshot_admission": "Capture is implemented by the host watcher /home/christos/dre-scratch/experiments/H009-trajectory-weight-average/capture-snapshots.mjs under systemd user unit dre-h009-snapshots. The unchanged trainer already saves latest after every update (checkpoint_steps=1). The watcher copies run-1823b/latest only when saved next_step equals an exact registered step, verifies optimizer_steps, resume.next_step and every manifest checksum, then publishes snapshots/step-N read-only and records capture/model identity or a missed target in snapshots/capture.jsonl. It does not alter training, services or save cadence. Offset zero is the pinned preserved checkpoint-1823; the watcher captures the eight later steps. Missing exact snapshots invalidate the recipe; no nearby substitutes."
   },
   "treatment": {
     "tool": "src/bin/average_weights.rs, included at the stated working-1823 HEAD",
@@ -353,14 +379,15 @@
     "recipe": "At each registered endpoint, average all five registered model snapshots uniformly, including every floating encoder parameter. Use the existing f64 accumulation and source-dtype rounding; no validation weights, tensor subset, EMA, interpolation coefficient, calibration or decoder change.",
     "state": "The tool copies nonparameter state and bundle payloads from the greatest optimizer_steps input and updates the model checksum. It copies rather than averages optimizer state. Means are evaluation/serving artifacts only: continue training from the raw latest checkpoint, not from an averaged model with that copied optimizer.",
     "artifact_root": "/home/christos/dre-scratch/experiments/H009-trajectory-weight-average",
-    "planned_artifacts": "checkpoints/run-1823b-N names immutable snapshots, means/run-1823b-window-96 and means/run-1823b-window-192 name deterministic five-checkpoint means, and confirmation/*-native784.json names identity-projected reports. These are planned artifact paths, not claims that the files exist. Do not overwrite source or production bundles."
+    "planned_artifacts": "snapshots/step-N names immutable watcher captures, with offset zero supplied by the pinned preserved checkpoint-1823; means/run-1823b-window-96 and means/run-1823b-window-192 name deterministic five-checkpoint means. confirmation/*-native1000.json preserves full reports and confirmation/*-native784.json names identity-projected confirmation reports. confirmation/1823-native216.json is produced only after the confirmation decision. These are registered paths, not claims that prospective files exist. Do not overwrite source or production bundles."
   },
   "tests": [
     {
       "tier": 2,
       "kind": "offline",
-      "cost_minutes": 112,
+      "cost_minutes": 0,
       "requires_survival": [],
+      "runs_regardless_of": [],
       "differs": [
         "model"
       ],
@@ -375,16 +402,20 @@
       "report_identities": {
         "control": {
           "evaluator_sha256": "28633efeb641327ae1138212b9752d2efb5f2be095a292000a46d3cbad7be63f",
-          "model_sha256": "e230e4169f8cb78fe5939f2a7ea63e0dd652888d136f958ab3a20b5418c0dac7"
+          "model_sha256": "e230e4169f8cb78fe5939f2a7ea63e0dd652888d136f958ab3a20b5418c0dac7",
+          "candidate_selection_policy": "gpu_retained_tuple_pool_semantic_relation_final_mlp_v4",
+          "posterior_policy_sha256": "9e8e8391271948763e1ce40fabbd0fb23a605392959aabb284b00b498782c380"
         },
         "treatment": {
           "evaluator_sha256": "28633efeb641327ae1138212b9752d2efb5f2be095a292000a46d3cbad7be63f",
-          "model_sha256": "5c66b77b9f4c5ca8f7487b00ebf2e4b22a2a1e7c31236d1c5f831da073c74e1e"
+          "model_sha256": "5c66b77b9f4c5ca8f7487b00ebf2e4b22a2a1e7c31236d1c5f831da073c74e1e",
+          "candidate_selection_policy": "gpu_retained_tuple_pool_semantic_relation_final_mlp_v4",
+          "posterior_policy_sha256": "9e8e8391271948763e1ce40fabbd0fb23a605392959aabb284b00b498782c380"
         }
       },
       "purpose": "Document-disjoint confirmation of the fixed historical mean(1823,1968,2074) versus fixed 1823 on all 784 extension records. This is neither a historically untouched test nor confirmation of the prospective five-checkpoint recipe or temporal-smoothing mechanism. The comparison includes historical training progression and is not an isolated causal estimate of averaging.",
       "preconditions": [
-        "Resolve draft_admission.confirmation_preparation before running any new inference. The report action itself does not launch or budget full-1000 inference.",
+        "Run the separately budgeted preparation script only after independent approval and commit. The report-only test0 costs zero additional GPU minutes; its report actions do not relaunch or double-charge the 112-minute preparation allowance.",
         "Bind both projected report hashes, the identity-only reference and their full-1000/native-216 provenance. Require exactly 784 identical unique canonical hashes in both arms, none in native-216, and complete source reports without failed documents.",
         "No recipe tuning on native-784. Require the entry-level F1 signature and each source guard; descriptive source-pooled gains cannot override them."
       ]
@@ -396,12 +427,13 @@
       "requires_survival": [
         0
       ],
+      "runs_regardless_of": [],
       "differs": [
         "model"
       ],
       "control": {
         "kind": "fixed_checkpoint",
-        "bundle": "/home/christos/dre-scratch/experiments/H009-trajectory-weight-average/checkpoints/run-1823b-1919",
+        "bundle": "/home/christos/dre-scratch/experiments/H009-trajectory-weight-average/snapshots/step-1919",
         "eval": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/old-arch-source/bin/eval_modes",
         "documents": 216,
         "args": [
@@ -433,8 +465,8 @@
       },
       "purpose": "First fixed-window primary comparison: mean(1823,1847,1871,1895,1919) versus latest single 1919. Provisional, not an early stopping gate.",
       "preconditions": [
-        "Before quality inspection, admit exact immutable source-relative checkpoint capture; eval_interval=24 alone does not implement the registered snapshots.",
-        "Run this test as the only H009 comparison in its runner invocation. Commit the complete invocation schedule before outcomes; tests2,3,4 remain mandatory after test0 survives, regardless of this provisional verdict."
+        "Admit exact immutable watcher captures and their step/checksum records before quality inspection.",
+        "Tests2,3,4 remain mandatory after test0 survives regardless of this provisional verdict; their registered runs_regardless_of fields prevent same-batch kill skips."
       ]
     },
     {
@@ -444,6 +476,7 @@
       "requires_survival": [
         0
       ],
+      "runs_regardless_of": [1],
       "differs": [
         "model"
       ],
@@ -475,7 +508,7 @@
       },
       "purpose": "First-window production-reference comparison against fixed 1823, with the same F1 signature and source guards. It is not an unbiased attribution test against the earlier best-of baseline.",
       "preconditions": [
-        "Run this test as the only H009 comparison in its runner invocation, regardless of test1's verdict, after test0 survives.",
+        "Run regardless of test1's verdict after test0 survives; runs_regardless_of=[1] applies within a batch, and requires_survival=[0] still applies within and across batches.",
         "Use the identity-projected native216 control from the admitted confirmation full-1000 report. Do not consult its scores before the confirmation decision is frozen."
       ]
     },
@@ -486,12 +519,13 @@
       "requires_survival": [
         0
       ],
+      "runs_regardless_of": [1, 2],
       "differs": [
         "model"
       ],
       "control": {
         "kind": "fixed_checkpoint",
-        "bundle": "/home/christos/dre-scratch/experiments/H009-trajectory-weight-average/checkpoints/run-1823b-2015",
+        "bundle": "/home/christos/dre-scratch/experiments/H009-trajectory-weight-average/snapshots/step-2015",
         "eval": "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/old-arch-source/bin/eval_modes",
         "documents": 216,
         "args": [
@@ -523,7 +557,7 @@
       },
       "purpose": "Second fixed-window primary comparison: mean(1919,1943,1967,1991,2015) versus latest single 2015. Run after the full 192 updates regardless of the provisional native-216 verdicts; no same-tier survival dependency on tests1/2 is registered.",
       "preconditions": [
-        "After all 192 registered updates, run this test as the only H009 comparison in its runner invocation, regardless of tests1/2 verdicts, after test0 survives."
+        "After all 192 registered updates, run regardless of tests1/2 verdicts after test0 survives; runs_regardless_of=[1,2] prevents those same-batch kills from skipping this comparison."
       ]
     },
     {
@@ -533,6 +567,7 @@
       "requires_survival": [
         0
       ],
+      "runs_regardless_of": [1, 2, 3],
       "differs": [
         "model"
       ],
@@ -564,28 +599,29 @@
       },
       "purpose": "Full-window production-reference comparison against fixed 1823. Passing against a poor latest single alone is not sufficient for replacement.",
       "preconditions": [
-        "Run this test as the only H009 comparison in its runner invocation, regardless of tests1/2/3 verdicts, after test0 survives.",
+        "Run regardless of tests1/2/3 verdicts after test0 survives; runs_regardless_of=[1,2,3] prevents those same-batch kills from skipping this comparison.",
         "Reuse the same admitted projected native216 control as test2."
       ]
     }
   ],
   "draft_admission": {
-    "confirmation_preparation": "Before new inference, commit and independently review a runner-managed, budgeted preparation plan for the two fixed native1000 reports and their identity-only native784 projections. After freezing the confirmation decision, project the admitted 1823 report onto the historical native216 reference for tests2/4. Bind source reports, references, projections and model/evaluator identities; verify complete source reports before projection. The current report actions alone do not implement this preparation.",
+    "confirmation_preparation": "Implemented by experiments/tools/prepare-h009-confirmation.mjs and confirmation.preparation_plan. Dry-run both prepare and reference216 before execution. Independent review and commitment of this exact draft remain required; no new inference is authorized by the uncommitted revision.",
     "trajectory_artifacts": "Prospective checkpoint and mean hashes cannot be known before training. Preserve immutable input bundles and a manifest tying each saved next_step to run-1823b and each output to the exact five registered input hashes. Record the deterministic transform/executable identity before inference and bind every report model_sha256 to its actual mean or raw snapshot. Do not amend window membership after seeing scores or use arbitrary bundles at the planned paths.",
-    "execution": "Use the experiment runner for admitted GPU work, its budget ledger and caller-owned service coordination, with one GPU process at a time under the shared lock. This draft authorizes no service or production changes. Use the same frozen port evaluator, proposed mode, native216/native1000 as registered, draws16, ten rounds, radius24, evaluator bootstrap200 and threads1 in both arms. Use decide.mjs, not evaluator absolute intervals, for prospective paired decisions.",
+    "execution": "Use the reviewed preparation tool for confirmation and the experiment runner for registered comparisons. Both share runner.lock and budget.jsonl; preparation leaves production training running and admits only one extra GPU process under /tmp/dre-gpu.lock. This draft authorizes no service or production changes. Use the pinned evaluator, proposed mode, native216/native1000 as registered, draws16, ten rounds, radius24, evaluator bootstrap200 and threads1 in both arms. Use decide.mjs for prospective paired decisions. Tests2/3/4 register runs_regardless_of=[1], [1,2], [1,2,3]; no exemption includes test0, whose SURVIVES decision remains mandatory.",
     "data_and_model_admission": "Require no failed/missing documents, exact document multisets, matching evaluator and sampling/scoring/decoding settings, nonempty evaluator/model/cohort/policy identities, unchanged registered source lineage, and unchanged tensor names/shapes/dtypes/architecture across each mean. Preserve complete report bytes and checkpoint/mean provenance. An admission failure gives no quality verdict.",
-    "review": "Independent critic approval is still required. In particular, review the 96/192 timing, the conservative two-window decision rule, prior use of selection784 and the preparation gap before committing a runnable registration. No approval is claimed here."
+    "review": "Independent critic approval is still required. Re-review the watcher record, per-test kill exemptions and preparation script/budget/identity checks along with the prior timing, two-window decision rule and historical selection784 use before committing a runnable registration. No approval is claimed here."
   },
   "costs": {
     "averaging": "CPU/disk only: N input bundle reads plus an output write, with the tool's checksum/architecture checks and copying of newest non-model payloads. Each planned production mean has N=5; two means require ten input-bundle positions in total and two outputs. Retain nine distinct raw checkpoints for the two inclusive windows. Averaging/checksum/copy wall time and peak RAM are not yet measured for this recipe.",
     "native216_minutes_per_model_estimate": 12,
-    "native216_unique_models": 5,
-    "native216_minutes_with_report_reuse_estimate": 60,
+    "native216_seconds_per_model_measured": [463, 483],
+    "native216_unique_models_after_confirmation": 4,
+    "native216_minutes_with_report_reuse_estimate": 48,
     "native216_conservative_registered_pair_minutes": 96,
-    "native216_reuse": "Five unique evaluations are 1823, raw1919, mean1919, raw2015 and mean2015. Identical action hashes allow runner report reuse across comparisons; per-test 24-minute allowances conservatively count both arms. Reuse only unchanged reports with admitted identities and bytes, not historical mixed-evaluator controls.",
+    "native216_reuse": "After confirmation, four new unique native216 evaluations remain: raw1919, mean1919, raw2015 and mean2015. The fixed1823 native216 report is projected from the admitted full1000 control only after the frozen confirmation decision. Identical action hashes reuse both window means across their two comparisons; four per-test 24-minute allowances conservatively total96. Do not reuse historical mixed-evaluator controls.",
     "confirmation_minutes_estimate": 112,
     "conservative_total_gpu_evaluation_minutes_estimate": 208,
-    "budget": "The total is a planning allowance, not time already spent or permission to exceed a daily pause cap. Record actual pauses in budget.jsonl; preparation must be included. Full-1000 scaling and window-average preparation remain unmeasured.",
+    "budget": "The 112-minute confirmation preparation allowance is charged by the preparation tool to budget.jsonl; report-only runner test0 adds zero, avoiding double charging. Four subsequent comparisons conservatively register96 minutes, for208 total, or160 with the planned native216 report reuse estimate. Linear full1000 scaling predicts71.45–74.54 preparation minutes from measured463–483-second native216 evaluations; concurrent training/token lengths remain unmeasured. Actual preparation elapsed time is charged even without a training pause; averaging/checksum costs are recorded separately.",
     "training": "The 192 updates are on the production continuation already planned by the owner, not an extra treatment/control training pair. Their wall time is not newly measured here. Record the actual continuation time and checkpoint-write/storage overhead; do not change spacing, training settings or window size to fit an optimistic estimate.",
     "deployment": "No additional model parameters, inference forwards or intended serving latency. Incremental costs are retained checkpoint storage, offline transforms, evaluations and deployment bookkeeping. If any measured cost is unexpectedly high, fix that cost rather than treating a quality gain as an exemption."
   },
@@ -641,6 +677,10 @@
     {
       "before_any_result": true,
       "change": "Applied CriticH009 required edits verbatim."
+    },
+    {
+      "before_any_result": true,
+      "change": "Record the existing exact-step snapshot watcher without changing training; implement registered runner kill exemptions for tests2/3/4 while preserving test0 survival; add the pinned, budgeted confirmation preparation and post-decision native216 projection script. Bind the preserved fixed mean bundle, manifests and historical reference bytes. Keep this revision uncommitted and review.status=revise; only CPU tool tests and preparation dry runs are authorized by this task."
     }
   ]
 }
