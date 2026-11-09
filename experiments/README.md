@@ -52,6 +52,8 @@ An explicitly registered `report_schema_compatibility: "native-v3-v4"` requires 
 
 `bun tools/subset-report.mjs SOURCE_REPORT REFERENCE_REPORT NEW_OUTPUT` projects an existing report to the reference's exact document multiset without inference or metric-based selection. It rejects missing exposures, changed hashes and ambiguous hash-free loss stages, removes stale aggregates, and writes provenance beside the new report. Decisions still use `decide.mjs` on the projected per-document counts.
 
+`average_weights OUTPUT INPUT INPUT [...]` accepts immutable, read-only input bundles. It copies the newest bundle's non-model payloads unchanged, averages the floating parameters, and writes a fresh manifest with the new model checksum instead of copying the input manifest's read-only permissions. Input bundles are never modified.
+
 ## Running
 
 The ledger must be committed before a test runs. Mirror the repository to the training host, then start a batch there:

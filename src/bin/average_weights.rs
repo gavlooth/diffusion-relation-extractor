@@ -22,6 +22,10 @@ fn run() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let output = PathBuf::from(args.next().ok_or("usage: average_weights OUTPUT INPUT INPUT...")?);
     let inputs: Vec<PathBuf> = args.map(PathBuf::from).collect();
+    average_weights(&output, &inputs)
+}
+
+fn average_weights(output: &Path, inputs: &[PathBuf]) -> Result<()> {
     if inputs.len() < 2 { return Err("at least two inputs required".into()); }
     if output.exists() { return Err("output already exists".into()); }
     let manifests = inputs.iter().map(|p| verified_bundle_manifest(p)).collect::<std::result::Result<Vec<_>, _>>()?;
@@ -92,7 +96,7 @@ fn run() -> Result<()> {
     for entry in fs::read_dir(&inputs[newest])? {
         let entry = entry?;
         if !entry.file_type()?.is_file() { return Err("checkpoint contains a non-file member".into()); }
-        if entry.file_name() != "model.bpk" { fs::copy(entry.path(), output.join(entry.file_name()))?; }
+        if entry.file_name() != "model.bpk" && entry.file_name() != "manifest.json" { fs::copy(entry.path(), output.join(entry.file_name()))?; }
     }
     let mut writer = Writer::new(tensors);
     for (key, value) in metadata { writer = writer.with_metadata(&key, &value); }
@@ -112,3 +116,87 @@ fn run() -> Result<()> {
 }
 
 fn main() { if let Err(error) = run() { eprintln!("{error}"); std::process::exit(1); } }
+
+#[cfg(all(test, unix))]
+#[path = "../../tests/common/mod.rs"]
+mod test_common;
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+    use diffusion_relation_extractor::{BundleManifest, OntologyConfig, TextConfig,
+        train::checkpoint_bundle::{BUNDLE_FORMAT, FileChecksum}};
+
+    struct RestoreDirectoryWrites<'a>(&'a [PathBuf]);
+    impl Drop for RestoreDirectoryWrites<'_> {
+        fn drop(&mut self) {
+            for path in self.0 {
+                fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+            }
+        }
+    }
+
+    fn input(path: &Path, step: usize, offset: f32) {
+        fs::create_dir(path).unwrap();
+        let config = RelationExtractorConfig::for_tokenizer(
+            TextConfig::new("tokenizer.model".into(), "0".repeat(64), 32),
+            OntologyConfig::synthetic(),
+        );
+        fs::write(path.join("config.json"), serde_json::to_vec(&config).unwrap()).unwrap();
+        fs::write(path.join("tokenizer.json"), b"{}").unwrap();
+        fs::write(path.join("optimizer.bpk"), format!("optimizer-{step}")).unwrap();
+        fs::write(path.join("resume.json"), format!("{{\"next_step\":{step}}}")).unwrap();
+        Writer::new(vec![
+            bridge::from_data(TensorData::new(vec![offset + 1.0, offset + 3.0], [2]), "encoder.weight".into(), Some(1)),
+            bridge::from_data(TensorData::new(vec![offset + 2.0, offset + 4.0], [2]), "head.weight".into(), Some(2)),
+            bridge::from_data(TensorData::new(vec![step as i32], [1]), "saved_step".into(), None),
+        ]).with_metadata("input", &step.to_string()).write_to_file(path.join("model.bpk")).unwrap();
+        let files = ["config.json", "model.bpk", "tokenizer.json", "optimizer.bpk", "resume.json"]
+            .into_iter().map(|file| FileChecksum { file: file.into(), sha256: checksum(&path.join(file)).unwrap() }).collect();
+        let manifest = BundleManifest { format: BUNDLE_FORMAT.into(), phase: 2,
+            optimizer_steps: step, relation_prior: "uniform".into(), ablation_switches: BTreeMap::new(), files };
+        fs::write(path.join("manifest.json"), serde_json::to_vec(&manifest).unwrap()).unwrap();
+        for entry in fs::read_dir(path).unwrap() {
+            fs::set_permissions(entry.unwrap().path(), fs::Permissions::from_mode(0o444)).unwrap();
+        }
+        fs::set_permissions(path, fs::Permissions::from_mode(0o555)).unwrap();
+    }
+
+    #[test]
+    fn averages_read_only_bundles_without_changing_weights_or_newest_state_rules() {
+        let root = test_common::TempRoot::new("dre-read-only-average");
+        let inputs = [root.join("first"), root.join("latest")];
+        input(&inputs[0], 1, 0.0);
+        input(&inputs[1], 2, 4.0);
+        let _restore = RestoreDirectoryWrites(&inputs);
+        let original_manifests: Vec<_> = inputs.iter().map(|path| fs::read(path.join("manifest.json")).unwrap()).collect();
+        let output = root.join("mean");
+        average_weights(&output, &inputs).unwrap();
+        let manifest = verified_bundle_manifest(&output).unwrap();
+        assert_eq!(manifest.optimizer_steps, 2);
+        assert!(!fs::metadata(output.join("manifest.json")).unwrap().permissions().readonly());
+        for file in ["config.json", "tokenizer.json", "optimizer.bpk", "resume.json"] {
+            assert_eq!(fs::read(output.join(file)).unwrap(), fs::read(inputs[1].join(file)).unwrap());
+        }
+        let reader = Reader::from_file_exact(output.join("model.bpk")).unwrap();
+        assert_eq!(reader.metadata()["input"], "2");
+        for tensor in reader.into_tensors().unwrap() {
+            let data = bridge::to_data(&tensor).unwrap();
+            match tensor.name.as_str() {
+                "encoder.weight" => assert_eq!(data.iter::<f32>().collect::<Vec<_>>(), [3.0, 5.0]),
+                "head.weight" => assert_eq!(data.iter::<f32>().collect::<Vec<_>>(), [4.0, 6.0]),
+                "saved_step" => assert_eq!(data.iter::<i32>().collect::<Vec<_>>(), [2]),
+                other => panic!("unexpected tensor {other}"),
+            }
+        }
+        for (path, original) in inputs.iter().zip(original_manifests) {
+            assert!(fs::metadata(path).unwrap().permissions().readonly());
+            assert_eq!(fs::read(path.join("manifest.json")).unwrap(), original);
+            for entry in fs::read_dir(path).unwrap() {
+                assert!(entry.unwrap().metadata().unwrap().permissions().readonly());
+            }
+            verified_bundle_manifest(path).unwrap();
+        }
+    }
+}
