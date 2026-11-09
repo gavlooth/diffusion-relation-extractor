@@ -377,7 +377,8 @@
       "script": "/home/christos/dre-scratch/experiments/H009-trajectory-weight-average/capture-snapshots.mjs",
       "log": "/home/christos/dre-scratch/experiments/H009-trajectory-weight-average/snapshots/capture.jsonl",
       "replaced_at": "2026-11-09T06:24:00Z (before any registered target was reached; latest saved step 1832)",
-      "fake_bundle_check": "captured an exact target read-only, recorded earlier and later targets as missed, and revalidated on restart without change"
+      "fake_bundle_check": "captured an exact target read-only, recorded earlier and later targets as missed, and revalidated on restart without change",
+      "partial_cleanup": "Startup restores owner write access on stale .step-N.partial directories before removing them and logs any cleanup failure; partials are never published. Checked on a nonempty read-only partial: removed, capture continued."
     }
   },
   "treatment": {
@@ -473,6 +474,7 @@
       "purpose": "First fixed-window primary comparison: mean(1823,1847,1871,1895,1919) versus latest single 1919. Provisional, not an early stopping gate.",
       "preconditions": [
         "Before quality inspection, require admission of the corrected watcher and service lifecycle. Verify each required snapshot's exact step, manifest/member checksums, read-only state and capture provenance; directory names alone are insufficient.",
+        "Require restart recovery to handle nonempty read-only stale partials left between read-only preparation and publication, without crashing or publishing those partials.",
         "Tests2,3,4 remain mandatory after test0 survives regardless of this provisional verdict; their registered runs_regardless_of fields prevent same-batch kill skips."
       ]
     },
@@ -676,7 +678,7 @@
     "interpretation": "Tests1/3 estimate conditional serving-summary differences on two dependent realized windows. Tests2/4 retain strict superiority over 1823 as a conservative production hurdle only. Failure of either hurdle, or a null latest-control comparison, does not falsify temporal smoothing. Report all four comparisons after the full observation; no best-window selection and no general training-procedure verdict."
   },
   "review": {
-    "status": "revise",
+    "status": "approved",
     "rounds": [
       {
         "verdict": "revise",
@@ -685,6 +687,14 @@
       {
         "verdict": "revise",
         "record": "CriticH009b: runner exemptions and confirmation preparation closed; watcher needed failure handling, read-only-before-publication with restart revalidation, and no wall-clock cutoff. Fixed in the replaced watcher; wording applied verbatim."
+      },
+      {
+        "verdict": "revise",
+        "record": "CriticH009c: one defect, read-only stale partials could block restart cleanup. Fixed and checked; wording applied verbatim."
+      },
+      {
+        "verdict": "approved",
+        "record": "Execution gaps closed: runner exemptions and confirmation preparation (CriticH009b), watcher failure handling, read-only publication, restart revalidation, no service deadline (CriticH009b/c), stale read-only partial cleanup (CriticH009c, fixed). All other parts already reviewed in CriticH009."
       }
     ],
     "notes": "Edits applied before any result; re-review required after the execution gaps are implemented."
@@ -709,6 +719,11 @@
       "before_any_result": true,
       "measurement_change": false,
       "change": "Applied CriticH009b replacement fields; watcher replaced with failure-safe, restart-revalidating capture and no service deadline."
+    },
+    {
+      "before_any_result": true,
+      "measurement_change": false,
+      "change": "Stale read-only partial cleanup added to the watcher (CriticH009c); review recorded as approved."
     }
   ]
 }
