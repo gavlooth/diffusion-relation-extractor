@@ -442,11 +442,12 @@ async function run(plan, sourcePlan) {
           }
         }
         const captureReady = async () => {
-          const now = await verifiedProbeBundle(latest);
+          if (remainingSteps.every(step => captured.has(step))) return;
+          const now = parseTrainingJSON(await readFile(join(latest, 'resume.json'), 'utf8'));
           for (const step of remainingSteps) {
             if (captured.has(step)) continue;
-            if (now.state.next_step > step) fail(`${arm}: missed registered snapshot step ${step}; latest is ${now.state.next_step}`);
-            if (now.state.next_step === step) {
+            if (now.next_step > step) fail(`${arm}: missed registered snapshot step ${step}; latest is ${now.next_step}`);
+            if (now.next_step === step) {
               const snapshot = join(snapshotsDir, `step-${step}`);
               const saved = await captureSnapshot(latest, snapshot, step);
               snapshotList.push(snapshot); captured.add(step);
