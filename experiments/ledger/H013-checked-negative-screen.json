@@ -1,0 +1,69 @@
+{
+  "id": "H013-checked-negative-screen",
+  "created": "2026-11-10T14:49:37Z",
+  "status": "registered",
+  "claim": "On the fixed native54 validation set, the already saved six-update checked-negative model reproduces fewer previously double-checked false assertions than the unchanged-supervision model, without clearly worsening precision within the reviewed assertion set or losing native positives beyond the observed native54 temporal range. This is a small component-usefulness screen, not a general extraction-quality or training-capability verdict.",
+  "mechanism": "Evaluate only the two existing step2021 endpoints. No training, new checkpoints, weight means, new judgments or output-dependent case selection. Reuse the fixed135 reviewed assertions:105 unsupported,15 supported and15 uncertain across46 unique validation documents. Count exact source-byte/predicate assertions within this fixed universe; uncertain and new assertions remain unresolved. Keep native TP/gold separately. The known cases were selected from an older model, so no population precision estimate is inferred.",
+  "signature": [{"metric":"fp","direction":"down","min_effect":0}],
+  "guardrails": [
+    {"metric":"precision","direction":"not_down","tolerance":0},
+    {"metric":"stage:native_tp","direction":"not_down","tolerance":0.06620209059233449}
+  ],
+  "tests": [{
+    "tier":2,"kind":"fixed_checkpoint","cost_minutes":8,"differs":["model"],
+    "report_identities": {
+      "control":{"model_sha256":"e4ad8335dad72b130748e64e10c61817a02f3a38b5b2d63e15be9c2e84f85367","cohort_sha256":"cfebfaef3b4dd45c42a6c5b5feb0f6cd06fd7fdc905d85fe2e842f14a097476f"},
+      "treatment":{"model_sha256":"3944f63da658ce9e3fd834404904d9701d34083fd5f709ddac2c85511d697eca","cohort_sha256":"cfebfaef3b4dd45c42a6c5b5feb0f6cd06fd7fdc905d85fe2e842f14a097476f"}
+    },
+    "control": {
+      "kind":"fixed_checkpoint","bundle":"/home/christos/dre-scratch/experiments/H012-checked-negative-quality/control/latest",
+      "eval":"/tmp/dre-checked-quality-source/experiments/tools/eval-checked-assertions.mjs","documents":54,"eval_memory_limit_bytes":16000000000,
+      "args":["--native-evaluator","/home/christos/dre-scratch/experiments/H012-checked-negative-quality/bin/eval_modes","--native-evaluator-sha256","ede920bce5997303f5ef322384fb4e23faed10b22bddab87a6e93d1c32b1d922","--coverage","/home/christos/dre-scratch/experiments/H013-checked-negative-screen/coverage.json","--coverage-sha256","2f37c09c9bf83a9555ee850e77fbc27c93a1a75ab14ca5c14ce0ff0f9cbd468d","--bundle-manifest-sha256","de8ef6f4ada5b1730cd3466feccb484373f47f261be17a7ba36be32e61e95b1e","--expected-model-sha256","e4ad8335dad72b130748e64e10c61817a02f3a38b5b2d63e15be9c2e84f85367","--prepared-root","/home/christos/data/dre/relations/prepared","--bootstrap-seed","20261016"]
+    },
+    "treatment": {
+      "kind":"fixed_checkpoint","bundle":"/home/christos/dre-scratch/experiments/H012-checked-negative-quality/treatment/latest",
+      "eval":"/tmp/dre-checked-quality-source/experiments/tools/eval-checked-assertions.mjs","documents":54,"eval_memory_limit_bytes":16000000000,
+      "args":["--native-evaluator","/home/christos/dre-scratch/experiments/H012-checked-negative-quality/bin/eval_modes","--native-evaluator-sha256","ede920bce5997303f5ef322384fb4e23faed10b22bddab87a6e93d1c32b1d922","--coverage","/home/christos/dre-scratch/experiments/H013-checked-negative-screen/coverage.json","--coverage-sha256","2f37c09c9bf83a9555ee850e77fbc27c93a1a75ab14ca5c14ce0ff0f9cbd468d","--bundle-manifest-sha256","aa4c59840b8fe9d6429406479dd2de13d3b62f7227e9082359aa220559afaa9a","--expected-model-sha256","3944f63da658ce9e3fd834404904d9701d34083fd5f709ddac2c85511d697eca","--prepared-root","/home/christos/data/dre/relations/prepared","--bootstrap-seed","20261016"]
+    }
+  }],
+  "admission": {
+    "coverage_sha256":"2f37c09c9bf83a9555ee850e77fbc27c93a1a75ab14ca5c14ce0ff0f9cbd468d",
+    "record_rows":54,"unique_record_hashes":53,"reviewed_assertions":135,"reviewed_documents":46,
+    "selection":"The first two sorted rows per source/language shard of the unchanged native216 cohort, matching native54. Preserve the repeated exposure; bootstrap by canonical document, not independent row.",
+    "paired_saved_state":"Both endpoints independently verify at2021; saved data cursors, RNG seed, schedule and settings agree after removing only the intended annotation descriptor and managed paths. Actual six-update counts/rates and microbatch shapes agree. Per-document placements were not logged; do not fabricate them.",
+    "evidence_root":"/home/christos/dre-scratch/experiments/H013-checked-negative-screen",
+    "native_positive_tolerance":{"gold":287,"historical_native_tp":[92,85,104],"formula":"(104-85)/287","meaning":"Observed native54 temporal range from raw1823,1919,2015 projected to these exact identities. Includes learning, not independent-run noise or proof that smaller losses are harmless."}
+  },
+  "cost": {
+    "measured_old_model_document_seconds_on_same54":105.164782769,
+    "estimated_two_model_document_seconds":210.329565538,
+    "expected_pause_minutes":"Approximately4-6 including model/startup overhead; estimate, not measured H013 runtime.",
+    "maximum_guarded_service_minutes":8,
+    "no_training":true,"no_new_judge_calls":true,
+    "alternatives":[
+      {"option":"Read completed training logs only","gain":"Already establishes target use, not better predictions","cost":"0GPU minutes","decision":"Completed; insufficient to answer the prediction question"},
+      {"option":"This fixed54 held-out screen","gain":"Tests105 known wrong assertions plus15 supported cases and native positives without more learning","cost":"Estimated4-6GPU minutes; small offline counter only","decision":"Selected"},
+      {"option":"Finish52-update/full216 comparison","gain":"Broader but still costly before any cheap prediction signal","cost":"Hours","decision":"Withdrawn H012; never resumed by this entry"}
+    ]
+  },
+  "scoring": {
+    "counts":"For every ordered native54 row, tp=distinct emitted double-supported reviewed assertions, fp=distinct emitted double-unsupported reviewed assertions, fn_=supported reviewed opportunities not emitted. These are fixed-case diagnostic counts, not estimates for all outputs. Preserve all zero-case rows and repeated exposures.",
+    "native_recall":"loss_stages.documents stages.gold=native TP+FN and stages.native_tp=native TP, unchanged from the native evaluator.",
+    "unresolved":"Report all emitted, new/unjudged and uncertain-reviewed assertion counts separately. Never label them false. Removing an exact bad tuple can replace it with another unknown error; this screen cannot establish overall precision.",
+    "identities":"Keep native model/cohort identities, bind the report evaluator identity to the scoring wrapper and retain the native evaluator SHA as shared scoring metadata. Both arms use the exact same script and coverage bytes. Keep complete native reports and tuple sidecars as evidence."
+  },
+  "confounders":[
+    "One endpoint per arm after six updates cannot decide general capability or long-run effect. A result here is only a fixed-case usefulness screen; never reclassify H012's unrun52-update result.",
+    "The cases came from older-model outputs and model judgments, not fresh random samples of either endpoint. No inverse-probability population precision, human accuracy or full-model precision claim is made.",
+    "Exact source-byte assertion removal can hide boundary/predicate replacements. Publish new/unjudged volume and native positive retention; a survival does not automatically justify more training.",
+    "The native54 set has53 canonical records and one repeated exposure. Keep row identity/order, and group repeated documents in paired bootstrap.",
+    "Historical native-positive variation includes learning and source effects. No additional perfect-positive-retention gate or arbitrary required quality gain is introduced."
+  ],
+  "interpretation": {
+    "survives":"A discernible reduction in reproducing these previously checked false assertions, with no registered guardrail failure, warrants noting a small useful signal only. It does not authorize training, expanded judging, deployment or an hours-long comparison.",
+    "killed":"No discernible benefit on this screen, or a guardrail failure, earns no additional spending. Do not chase another subset, seed or endpoint. This is not evidence that correctly checked negatives can never help after adaptation.",
+    "invalid":"Changed pinned inputs, wrong cohort, missing rows/judgments, changed model/evaluator hashes or incomplete inference means no screen verdict; do not invent data or silently expand the GPU allowance."
+  },
+  "review":{"status":"pending","notes":"Independent falsification review required before the single inference-only pause."},
+  "decision":null
+}
