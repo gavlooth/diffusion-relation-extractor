@@ -100,7 +100,7 @@ fn execute(options:Options)->Result<(),String> {
         let extraction=extractor.extract_mode_with_schema_and_relations(&record.id,record.text.as_bytes(),None,
             ExtractionMode::ProposedEntities,None,&record.source,&relations)
             .map_err(|e|format!("{}/{}/{}: {e}",record.source,record.language,record.id))?;
-        let tuples=extraction.output.relations.into_iter().map(|relation|Tuple{
+        let tuples:Vec<Tuple>=extraction.output.relations.into_iter().map(|relation|Tuple{
             subject_span:relation.subject_span,predicate_id:relation.predicate_id,object_span:relation.object_span}).collect();
         eprintln!("record {}/{}: {}/{}/{} tuples={}",index+1,total,record.source,record.language,record.id,tuples.len());
         records.push(OutputRecord{split:record.split,source:record.source,language:record.language,id:record.id,record_sha256,tuples});
