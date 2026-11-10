@@ -36,6 +36,7 @@ async function writeResetBundle(source, destination, options, expectedManifest) 
     'initial resume cursors changed while copying');
   resume.loader = null;
   resume.recorded_options = options;
+  await chmod(resumePath, (await stat(resumePath)).mode | 0o200);
   await writeFile(resumePath, textJSON(resume), { flag: 'w' });
   const updated = await readFile(resumePath), member = manifest.files.find(file => file.file === 'resume.json');
   assert(member, 'bundle manifest does not register resume.json');
