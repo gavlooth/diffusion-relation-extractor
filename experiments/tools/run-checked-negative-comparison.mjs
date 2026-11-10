@@ -495,7 +495,10 @@ async function run(plan, sourcePlan) {
         delete recorded_options.checked_training_negatives;
         return { ...state, recorded_options };
       };
-      assertPairedResume(textJSON(endpointState(control.final.state)), textJSON(endpointState(treatment.final.state)));
+      assertPairedResume(textJSON(endpointState(control.final.state)), textJSON(endpointState(treatment.final.state)), {
+        control: JSON.parse(await readFile(join(control.latest, 'config.json'), 'utf8')),
+        treatment: JSON.parse(await readFile(join(treatment.latest, 'config.json'), 'utf8')),
+      });
       const settings = state => { const { output, checked_training_negatives, ...rest } = state; return rest; };
       assert(isDeepStrictEqual(settings(control.final.state.recorded_options), settings(treatment.final.state.recorded_options)),
         'paired final options differ beyond annotation and output paths');
