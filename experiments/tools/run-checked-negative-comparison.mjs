@@ -405,6 +405,7 @@ async function run(plan, sourcePlan) {
           if (error.code !== 'ENOENT') throw error;
           await cp(initialBundle.path, latest, { recursive: true, dereference: true, errorOnExist: true, force: false });
         }
+        await chmod(latest, (await stat(latest)).mode | 0o200);
         const target = initial.state.next_step + throughUpdates, current = await verifiedProbeBundle(latest);
         assert(current.state.next_step >= initial.state.next_step && current.state.next_step <= target
           && (throughUpdates === 6 || current.state.next_step >= initial.state.next_step + 6),
