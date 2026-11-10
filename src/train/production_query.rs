@@ -6,6 +6,7 @@ mod triplet;
 mod head_targets;
 #[path = "checked_training_negatives.rs"]
 pub(crate) mod checked_training_negatives;
+pub(crate) use triplet::gold_likelihood;
 
 pub(super) const JOINT_METRIC_ROUNDS: usize = 10;
 pub(super) const JOINT_METRIC_WIDTH: usize = 30;

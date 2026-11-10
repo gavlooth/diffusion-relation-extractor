@@ -19,6 +19,8 @@ use dre_text::source::sha256;
 use serde::{Deserialize,Serialize};
 use crate::{config::RelationExtractorConfig,model::RelationExtractor,text::TokenizedSource};
 use crate::train::checkpoint_bundle::{BundleError,BundleManifest,load_bundle};
+use crate::train::production_data::ProductionExample;
+use crate::train::production_loop::gold_likelihood::{DocumentGoldLikelihood,GoldLikelihoodRun};
 mod rounds;
 mod terminal;
 mod selection;
@@ -236,7 +238,16 @@ impl Extractor {
         facts:Option<&[dre_relations::factor_constraints::EntityFacts]>,output_schema:&str,
         relations:&Tensor<2>)->Result<Extraction,ExtractError>{
         let ontology=PreparedExtractionOntology::native(&self.config,output_schema)?;
-        self.extract_prepared(id,raw,provided,mode,facts,&ontology,relations)
+        self.extract_prepared(id,raw,provided,mode,facts,&ontology,relations,None).map(|(extraction,_)|extraction)
+    }
+    /// Proposed-entity extraction of one validation example that also measures the teacher-forced
+    /// gold likelihood on the same round frames. The extraction equals the one without measurement.
+    pub(crate) fn extract_proposed_with_gold_likelihood(&self,example:&ProductionExample,relations:&Tensor<2>)
+        ->Result<(Extraction,DocumentGoldLikelihood),ExtractError>{
+        let ontology=PreparedExtractionOntology::native(&self.config,&example.output_schema)?;
+        let (extraction,likelihood)=self.extract_prepared(&example.record.id,example.record.text.as_bytes(),None,
+            ExtractionMode::ProposedEntities,None,&ontology,relations,Some(example))?;
+        Ok((extraction,likelihood.expect("gold likelihood was requested")))
     }
     /// Extract with a supplied text ontology using the already-loaded model weights.
     /// The ontology includes one explicit EMPTY definition named by `no_relation`.
@@ -245,11 +256,12 @@ impl Extractor {
         ontology:&crate::config::OntologyConfig)->Result<Extraction,ExtractError>{
         let ontology=PreparedExtractionOntology::supplied(&self.config,ontology)?;
         let relations=self.model.encode_relations(&self.tokenizer,ontology.definitions,&self.device).map_err(ExtractError::Output)?;
-        self.extract_prepared(id,raw,provided,mode,self.entity_facts.as_deref(),&ontology,&relations)
+        self.extract_prepared(id,raw,provided,mode,self.entity_facts.as_deref(),&ontology,&relations,None).map(|(extraction,_)|extraction)
     }
+    #[allow(clippy::too_many_arguments)]
     fn extract_prepared(&self,id:&str,raw:&[u8],provided:Option<&[EntityMentions]>,mode:ExtractionMode,
         facts:Option<&[dre_relations::factor_constraints::EntityFacts]>,ontology:&PreparedExtractionOntology<'_>,
-        relations:&Tensor<2>)->Result<Extraction,ExtractError>{
+        relations:&Tensor<2>,gold:Option<&ProductionExample>)->Result<(Extraction,Option<DocumentGoldLikelihood>),ExtractError>{
         if (mode==ExtractionMode::ProvidedEntities)!=provided.is_some(){return Err(ExtractError::Entity("provided mode requires mentions; proposed mode accepts source only".into()));}
         if facts.is_some()&&provided.is_none(){return Err(ExtractError::Entity("entity facts require provided entities".into()));}
         let source=SourceText::from_bytes(raw).map_err(|e|ExtractError::InvalidUtf8{valid_up_to:e.valid_up_to})?;
@@ -282,6 +294,7 @@ impl Extractor {
         let mut step_checks=Vec::with_capacity(TRIPLET_ROUNDS);let mut readouts=Vec::new();
         let mut refinement=RefinementDiagnostics{slots:q as u64,..Default::default()};
         let mut terminal=None;
+        let mut gold_likelihood=gold.map(|example|GoldLikelihoodRun::new(&self.config,example,&context,plan.slots_per_row()));
         for round in 0..TRIPLET_ROUNDS {
             let frame=self.model.denoiser.round(&plan,&slots,&cache,&context,relations,&domains,&episode,supplied.as_deref()).map_err(ExtractError::Output)?;
             let (feedback,scores)=if round+1==TRIPLET_ROUNDS {
@@ -301,6 +314,8 @@ impl Extractor {
             refinement.rounds.push(RoundStatistics{round:round+1,executed_slots:q as u64,
                 invalid_draws:invalid_draws as u64,total_draws:feedback.total_draws as u64,
                 probability_clamps:feedback.probability_clamps as u64});
+            // After the round's draw readback, so its wall time contains only this measurement.
+            if let Some(run)=gold_likelihood.as_mut(){run.measure(round+1,&frame,&episode.pool);}
             if let Some(scores)=scores {terminal=Some((frame,scores));}
         }
         let (frame,scores)=terminal.expect("ten rounds");
@@ -373,7 +388,7 @@ impl Extractor {
         let mut diagnostics=inventory.diagnostics;
         diagnostics.hard_repaired=repaired_queries.len() as u64;
         let report_slot_indices=inventory.facts.iter().map(|fact|fact.query).collect();
-        Ok(Extraction{output,step_checks,slots:reports,
+        Ok((Extraction{output,step_checks,slots:reports,
             #[cfg(test)]
             integration_probe,
             input_ids:frozen_ids,mode,average_refinement_steps:TRIPLET_ROUNDS as f64,slot_steps:vec![TRIPLET_ROUNDS;q],output_diagnostics:diagnostics,
@@ -387,7 +402,7 @@ impl Extractor {
                     }).collect(),
                     empty_scores:empty,chosen:selection.chosen,
                 }}),
-            refinement,round_readouts:readouts})
+            refinement,round_readouts:readouts},gold_likelihood.map(GoldLikelihoodRun::finish)))
     }
     pub fn report<'a>(&self,raw:&[u8],extraction:&'a Extraction)->ExtractionReport<'a>{
         ExtractionReport{source_sha256:dre_text::source::sha256_hex(&sha256(raw)),token_count:extraction.input_ids.len(),

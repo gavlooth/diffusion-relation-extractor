@@ -1,0 +1,327 @@
+//! Validation-only teacher-forced gold likelihood on one extracted document's actual round frames.
+//!
+//! Gold targets, the round-one circuit assignment, the union-of-alternatives raw event NLL and the
+//! per-document loss are the training functions themselves. Nothing here samples, enters episode
+//! history or changes extraction output.
+use super::*;
+use std::time::Instant;
+use dre_relations::pointer::PointerEndpoint;
+use dre_relations::triplet_head::{GpuCandidatePool, TripletRound};
+
+/// Rounds whose factor ranks enumerate every value of each factor.
+const RANKED_ROUNDS: [usize; 2] = [1, ROUNDS];
+/// Alternative rows per circuit call; the indexed contraction keeps about 0.5 KiB per row.
+const EVENT_ROWS_PER_CALL: usize = 65536;
+
+type EventSpec = (usize, Vec<CanonicalRawAlternative>, [bool; 5]);
+
+fn prefix_known(fields: usize) -> [bool; 5] { std::array::from_fn(|field| field < fields) }
+
+/// One gold triple at one round. Log-probabilities are natural logarithms; zero probability
+/// serializes as null, and so does a factor that conditions on a zero-probability prefix.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct GoldFactorRound {
+    pub round: usize,
+    /// Slot with the most probable complete gold event (lowest slot on ties).
+    pub best_slot: usize,
+    pub joint_log_p: f32,
+    pub factor_log_p: [f32; 5],
+    /// Rounds one and ten only: rank of the best gold value among nonzero-probability values.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub factor_rank: Option<[Option<u32>; 5]>,
+    /// Rounds one and ten only: number of values with nonzero probability.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub factor_support: Option<[u32; 5]>,
+    /// Slot fixed by training's round-one circuit matching.
+    pub training_slot: usize,
+    pub training_joint_log_p: f32,
+    pub training_factor_log_p: [f32; 5],
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct GoldTripleLikelihood {
+    /// `[subject entity, object entity, label]`.
+    pub triple: [usize; 3],
+    pub rounds: Vec<GoldFactorRound>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub(crate) struct DocumentGoldLikelihood {
+    /// Why no round was measured; training targets or matching could not be formed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unavailable: Option<String>,
+    /// Wall time spent here; it is excluded from the document's extraction latency.
+    pub seconds: f64,
+    /// Training's round-one circuit assignment, one slot per entry of `triples`.
+    pub training_assignment: Vec<usize>,
+    /// Training's per-round `joint_nll` formula for this one document (logical documents = 1).
+    pub joint_nll: Vec<f32>,
+    pub triples: Vec<GoldTripleLikelihood>,
+}
+
+/// Rank of the most probable gold value among values with nonzero probability: one plus the
+/// number of strictly more probable non-gold values. `None` when every gold value has zero
+/// probability. The second value is the number of nonzero-probability values.
+pub(crate) fn gold_rank(values: impl IntoIterator<Item=(f32, bool)>) -> (Option<u32>, u32) {
+    let values = values.into_iter().filter(|&(log_p, _)| log_p > f32::NEG_INFINITY).collect::<Vec<_>>();
+    let best = values.iter().filter(|&&(_, gold)| gold).map(|&(log_p, _)| log_p)
+        .fold(None, |best: Option<f32>, log_p| Some(best.map_or(log_p, |best| best.max(log_p))));
+    (best.map(|best| 1 + values.iter().filter(|&&(log_p, gold)| !gold && log_p > best).count() as u32),
+        values.len() as u32)
+}
+
+/// Chain-rule factors from NLLs of nested gold-prefix events (one, two, ... five fields known).
+fn factor_log_p(prefix_nll: &[f32]) -> [f32; 5] {
+    std::array::from_fn(|field| if field == 0 { -prefix_nll[0] } else { prefix_nll[field - 1] - prefix_nll[field] })
+}
+
+/// Every legal value of endpoint `field` (1..=4) appended to each gold prefix projection.
+fn endpoint_candidates<'a>(owner: usize, alternatives: &'a [RawAlternative], field: usize,
+    points: &'a [(usize, Vec<PointerEndpoint>)]) -> impl Iterator<Item=EventSpec> + 'a {
+    let prefix = RawEvents::projected_alternatives(alternatives, prefix_known(field)).collect::<Vec<_>>();
+    let known = prefix_known(field + 1);
+    points.iter().map(move |(_, encodings)| {
+        let candidates = prefix.iter().flat_map(|base| encodings.iter().map(move |encoding| {
+            let mut tokens = base.tokens;
+            tokens[field] = encoding.token;
+            let set = |mut bytes: [usize; 4]| { bytes[field - 1] = encoding.byte_offset; bytes };
+            let bytes = if base.bytes.is_empty() { vec![set([0; 4])] } else { base.bytes.iter().copied().map(set).collect() };
+            CanonicalRawAlternative { tokens, bytes }
+        })).collect();
+        (owner, candidates, known)
+    })
+}
+
+/// Per-group raw event NLL in spec order, evaluated in calls of at most `EVENT_ROWS_PER_CALL` rows.
+fn event_nll(round: &TripletRound, specs: impl IntoIterator<Item=EventSpec>) -> Tensor<1> {
+    let device = round.hidden.device();
+    let mut pieces = Vec::new();
+    let mut events = RawEvents::default();
+    for (owner, alternatives, known) in specs {
+        if events.group_count > 0 && events.owners.len() + alternatives.len() > EVENT_ROWS_PER_CALL {
+            pieces.push(round.raw_event_nll(&events.tensors(&device), &events.bytes));
+            events = RawEvents::default();
+        }
+        events.push_canonical(owner, alternatives, known);
+    }
+    if events.group_count > 0 { pieces.push(round.raw_event_nll(&events.tensors(&device), &events.bytes)); }
+    Tensor::cat(pieces, 0)
+}
+
+struct PreparedTargets {
+    document: Document,
+    targets: Vec<GoldTriplet>,
+    inventory: ScorerExamples,
+    /// Every legal raw byte of the document with its token/offset encodings.
+    points: Vec<(usize, Vec<PointerEndpoint>)>,
+    /// Per target and endpoint field, the raw bytes of all gold alternatives.
+    gold_points: Vec<[BTreeSet<usize>; 4]>,
+    events: Option<AssignedEvents>,
+}
+
+/// Teacher-forced gold likelihood of one proposed-mode extraction, measured round by round.
+pub(crate) struct GoldLikelihoodRun<'a> {
+    config: &'a RelationExtractorConfig,
+    example: &'a ProductionExample,
+    slots: usize,
+    targets: Option<PreparedTargets>,
+    result: DocumentGoldLikelihood,
+}
+
+impl<'a> GoldLikelihoodRun<'a> {
+    /// Forms training's gold targets on the extraction's single-document source context.
+    pub(crate) fn new(config: &'a RelationExtractorConfig, example: &'a ProductionExample,
+        context: &SourcePointerContext, slots: usize) -> Self {
+        let started = Instant::now();
+        let document = Document { example: 0, row: 0, document: 0, first_token: 0, queries: 0..slots };
+        let mut result = DocumentGoldLikelihood::default();
+        let targets = match gold_triplets(example, config, context, &document) {
+            Err(error) => { result.unavailable = Some(error); None }
+            Ok(targets) => {
+                let identities = gold_identities(example, config).expect("identities formed with the targets");
+                result.triples = identities.into_iter().map(|triple| GoldTripleLikelihood { triple, rounds: Vec::new() }).collect();
+                let mut points = BTreeMap::<usize, Vec<PointerEndpoint>>::new();
+                for (token, metadata) in context.token_offsets[0].iter().enumerate() {
+                    let Some(metadata) = metadata else { continue };
+                    for &byte_offset in &metadata.valid_offsets {
+                        points.entry(metadata.start + byte_offset).or_default().push(PointerEndpoint { token, byte_offset });
+                    }
+                }
+                let gold_points = targets.iter().map(|target| std::array::from_fn(|field| target.alternatives.iter()
+                    .map(|alternative| context.raw_offset(0, PointerEndpoint {
+                        token: alternative.tokens[field + 1], byte_offset: alternative.bytes[field],
+                    }).expect("gold alternatives are grounded source endpoints")).collect())).collect();
+                let inventory = scorer_examples(context, std::slice::from_ref(&document), std::slice::from_ref(&targets),
+                    std::slice::from_ref(example), slots);
+                Some(PreparedTargets { document, targets, inventory, points: points.into_iter().collect(), gold_points, events: None })
+            }
+        };
+        result.seconds += started.elapsed().as_secs_f64();
+        Self { config, example, slots, targets, result }
+    }
+
+    /// Measure one actual extraction round. Round one also fixes training's circuit assignment
+    /// from the same round-one frame and retained-pool source that training matches against.
+    pub(crate) fn measure(&mut self, round_number: usize, round: &TripletRound, pool: &GpuCandidatePool) {
+        let started = Instant::now();
+        if let Err(error) = self.measure_round(round_number, round, pool) {
+            self.result.unavailable = Some(error);
+            self.targets = None;
+        }
+        self.result.seconds += started.elapsed().as_secs_f64();
+    }
+
+    pub(crate) fn finish(self) -> DocumentGoldLikelihood { self.result }
+
+    fn measure_round(&mut self, round_number: usize, round: &TripletRound, pool: &GpuCandidatePool) -> Result<(), String> {
+        let Some(prepared) = self.targets.as_mut() else { return Ok(()) };
+        let documents = std::slice::from_ref(&prepared.document);
+        let examples = std::slice::from_ref(self.example);
+        let gold = std::slice::from_ref(&prepared.targets);
+        let roots = (!prepared.targets.is_empty())
+            .then(|| round.candidate_root_log_ratios(pool, &prepared.inventory.records));
+        if round_number == 1 {
+            let assignment = match &roots {
+                None => Vec::new(),
+                Some(roots) => matching(self.config, round, documents, gold, examples, self.slots,
+                    &prepared.inventory, roots, None)?.remove(0),
+            };
+            prepared.events = Some(assigned_events(documents, gold, std::slice::from_ref(&assignment), examples,
+                self.slots, self.config.no_relation_label()));
+            self.result.training_assignment = assignment;
+        }
+        let events = prepared.events.as_ref().ok_or("gold likelihood must start at round one")?;
+        let joint_nll = document_event_loss(round, events, documents, 1,
+            self.config.train.pointer_loss_weight, self.config.train.empty_loss_weight);
+        let Some(roots) = roots else {
+            self.result.joint_nll.push(host(joint_nll)[0]);
+            return Ok(());
+        };
+        let posterior = round.prepared().root_log_posterior();
+        let branches = posterior.dims()[2];
+        let records = prepared.inventory.records.len();
+        let packed = host(Tensor::cat(vec![joint_nll, posterior.reshape([branches]), roots.reshape([records * branches])], 0));
+        self.result.joint_nll.push(packed[0]);
+        let posterior = packed[1..1 + branches].iter().map(|&value| f64::from(value)).collect::<Vec<_>>();
+        let (positive, _) = matching_raw_roots(&prepared.inventory, &packed[1 + branches..], branches, branches);
+        let slots = self.slots;
+        let joint = |target: usize, slot: usize| host_log_union(posterior.iter().zip(&positive[target * slots + slot])
+            .map(|(root, event)| root + event));
+        let best = (0..prepared.targets.len()).map(|target| (0..slots)
+            .max_by(|&a, &b| joint(target, a).total_cmp(&joint(target, b)).then(b.cmp(&a)))
+            .expect("documents have slots")).collect::<Vec<_>>();
+
+        // Nested gold-prefix events at the best and the training slot, then rank candidates.
+        let ranked = RANKED_ROUNDS.contains(&round_number);
+        let relations = round.relation_logits.dims()[2];
+        let assignment = &self.result.training_assignment;
+        let prefix_specs = prepared.targets.iter().zip(&best).zip(assignment).flat_map(|((target, &slot), &training)|
+            [slot, training].into_iter().flat_map(move |owner| (1..=5).map(move |fields| {
+                let known = prefix_known(fields);
+                (owner, RawEvents::projected_alternatives(&target.alternatives, known).collect(), known)
+            })));
+        let points = &prepared.points;
+        let rank_specs = prepared.targets.iter().zip(&best).filter(|_| ranked).flat_map(|(target, &slot)|
+            (0..relations).map(move |relation| (slot, vec![CanonicalRawAlternative {
+                tokens: [relation, 0, 0, 0, 0], bytes: Vec::new(),
+            }], RELATION_ONLY_EVENT)).chain((1..=4).flat_map(move |field|
+                endpoint_candidates(slot, &target.alternatives, field, points))));
+        let nll = host(event_nll(round, prefix_specs.chain(rank_specs)));
+
+        let (prefix, candidates) = nll.split_at(prepared.targets.len() * 10);
+        let mut candidates = candidates.iter().map(|&value| -value);
+        for (index, target) in prepared.targets.iter().enumerate() {
+            let prefix = &prefix[index * 10..index * 10 + 10];
+            let ranks = ranked.then(|| {
+                let mut rank = [None; 5];
+                let mut support = [0; 5];
+                (rank[0], support[0]) = gold_rank(candidates.by_ref().take(relations).enumerate()
+                    .map(|(relation, log_p)| (log_p, relation == target.label)));
+                for field in 1..=4 {
+                    let gold = &prepared.gold_points[index][field - 1];
+                    (rank[field], support[field]) = gold_rank(candidates.by_ref().take(points.len()).zip(points)
+                        .map(|(log_p, (raw, _))| (log_p, gold.contains(raw))));
+                }
+                (rank, support)
+            });
+            self.result.triples[index].rounds.push(GoldFactorRound {
+                round: round_number, best_slot: best[index],
+                joint_log_p: -prefix[4], factor_log_p: factor_log_p(&prefix[..5]),
+                factor_rank: ranks.map(|(rank, _)| rank), factor_support: ranks.map(|(_, support)| support),
+                training_slot: assignment[index],
+                training_joint_log_p: -prefix[9], training_factor_log_p: factor_log_p(&prefix[5..]),
+            });
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gold_rank_counts_strictly_more_probable_non_gold_values_in_nonzero_support_cpu() {
+        let values = [(-1.0, false), (-2.0, true), (-0.5, false), (-2.0, false), (f32::NEG_INFINITY, false), (-3.0, true)];
+        assert_eq!(gold_rank(values), (Some(3), 5), "the best gold value ranks behind two values; ties do not count");
+        assert_eq!(gold_rank([(-0.1, true), (-4.0, false)]), (Some(1), 2));
+        assert_eq!(gold_rank([(f32::NEG_INFINITY, true), (-1.0, false)]), (None, 1), "zero-probability gold has no rank");
+        assert_eq!(gold_rank([(f32::NAN, true), (-1.0, false)]), (None, 1), "undefined values are outside the support");
+    }
+
+    #[test]
+    fn factor_log_p_telescopes_to_the_complete_event_cpu() {
+        let prefix = [0.5f32, 1.25, 2.0, 2.0, 3.5];
+        let factors = factor_log_p(&prefix);
+        assert_eq!(factors, [-0.5, -0.75, -0.75, 0.0, -1.5]);
+        assert!((factors.iter().sum::<f32>() + prefix[4]).abs() < 1e-6);
+        let impossible = factor_log_p(&[0.5, f32::INFINITY, f32::INFINITY, f32::INFINITY, f32::INFINITY]);
+        assert_eq!(impossible[1], f32::NEG_INFINITY);
+        assert!(impossible[2..].iter().all(|value| value.is_nan()), "factors after a zero-probability prefix are undefined");
+    }
+
+    #[test]
+    fn prefix_projection_unites_bytes_and_drops_unknown_fields_cpu() {
+        let alternatives = [
+            RawAlternative { tokens: [3, 1, 2, 5, 6], bytes: [0, 1, 0, 2] },
+            RawAlternative { tokens: [3, 1, 2, 7, 7], bytes: [0, 1, 0, 1] },
+            RawAlternative { tokens: [3, 1, 4, 5, 6], bytes: [1, 2, 0, 2] },
+        ];
+        let relation = RawEvents::projected_alternatives(&alternatives, prefix_known(1)).collect::<Vec<_>>();
+        assert_eq!(relation.len(), 1);
+        assert_eq!(relation[0].tokens, [3, 0, 0, 0, 0]);
+        assert!(relation[0].bytes.is_empty(), "relation-only events carry no byte alternative");
+        let start = RawEvents::projected_alternatives(&alternatives, prefix_known(2)).collect::<Vec<_>>();
+        assert_eq!(start.len(), 1);
+        assert_eq!(start[0].tokens, [3, 1, 0, 0, 0]);
+        assert_eq!(start[0].bytes, vec![[0, 0, 0, 0], [1, 0, 0, 0]]);
+        let subject = RawEvents::projected_alternatives(&alternatives, prefix_known(3)).collect::<Vec<_>>();
+        assert_eq!(subject.iter().map(|alternative| alternative.tokens).collect::<Vec<_>>(), vec![[3, 1, 2, 0, 0], [3, 1, 4, 0, 0]]);
+        assert_eq!(subject[0].bytes, vec![[0, 1, 0, 0]]);
+        let complete = RawEvents::projected_alternatives(&alternatives, COMPLETE_EVENT).collect::<Vec<_>>();
+        assert_eq!(complete.len(), 3);
+    }
+
+    #[test]
+    fn endpoint_candidates_extend_every_gold_prefix_with_every_encoding_cpu() {
+        let alternatives = [
+            RawAlternative { tokens: [3, 1, 2, 5, 6], bytes: [0, 1, 0, 2] },
+            RawAlternative { tokens: [3, 4, 4, 5, 6], bytes: [0, 2, 0, 2] },
+        ];
+        let points = vec![
+            (10, vec![PointerEndpoint { token: 2, byte_offset: 3 }, PointerEndpoint { token: 3, byte_offset: 0 }]),
+            (12, vec![PointerEndpoint { token: 3, byte_offset: 2 }]),
+        ];
+        let start = endpoint_candidates(7, &alternatives, 1, &points).collect::<Vec<_>>();
+        assert_eq!(start.len(), 2);
+        assert_eq!(start[0].0, 7);
+        assert_eq!(start[0].2, prefix_known(2));
+        assert_eq!(start[0].1.iter().map(|candidate| (candidate.tokens, candidate.bytes.clone())).collect::<Vec<_>>(),
+            vec![([3, 2, 0, 0, 0], vec![[3, 0, 0, 0]]), ([3, 3, 0, 0, 0], vec![[0, 0, 0, 0]])]);
+        let end = endpoint_candidates(7, &alternatives, 2, &points).collect::<Vec<_>>();
+        assert_eq!(end[1].2, prefix_known(3));
+        assert_eq!(end[1].1.iter().map(|candidate| (candidate.tokens, candidate.bytes.clone())).collect::<Vec<_>>(),
+            vec![([3, 1, 3, 0, 0], vec![[0, 2, 0, 0]]), ([3, 4, 3, 0, 0], vec![[0, 2, 0, 0]])],
+            "each gold subject start keeps its own byte alternatives");
+    }
+}

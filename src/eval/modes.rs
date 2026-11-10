@@ -477,11 +477,18 @@ pub fn evaluate(options:&Options)->Result<Evaluation,String> {
             }).collect()} else {Vec::new()};
             let facts=provided.then(||crate::guidance::record_facts(&example.record));
             let now=Instant::now();
-            let extraction=extractor.extract_mode_with_schema_and_relations(&example.record.id,example.record.text.as_bytes(),
-                provided.then_some(entities.as_slice()),mode,facts.as_deref(),&example.output_schema,&relations)?;
-            let seconds=now.elapsed().as_secs_f64();
+            // Proposed mode measures the teacher-forced gold likelihood on its own round frames;
+            // that wall time is removed from the document latency.
+            let (extraction,gold_likelihood)=if provided {
+                (extractor.extract_mode_with_schema_and_relations(&example.record.id,example.record.text.as_bytes(),
+                    Some(entities.as_slice()),mode,facts.as_deref(),&example.output_schema,&relations)?,None)
+            }else{
+                let (extraction,likelihood)=extractor.extract_proposed_with_gold_likelihood(example,&relations)?;
+                (extraction,Some(likelihood))
+            };
+            let seconds=now.elapsed().as_secs_f64()-gold_likelihood.as_ref().map_or(0.0,|likelihood|likelihood.seconds);
             let (boundary_variants,missed_spans)=super::boundaries::diagnostics(example,&extraction,&extractor.config);
-            let loss=super::loss_stages::LossDocument::from_extraction(example,&extraction,&extractor.config);
+            let loss=super::loss_stages::LossDocument::from_extraction(example,&extraction,&extractor.config,gold_likelihood);
             let tuples=if mode==ExtractionMode::ProposedEntities {emitted_tuples(&extraction)}else{Vec::new()};
             let document=DocumentScore {id:example.record.id.clone(),source:example.record.source.clone(),language:example.record.language.clone(),
                 record_sha256:example.record.sha256(),counts:score(example,&extraction,&extractor.config,provided),seconds,boundary_variants,missed_spans,
@@ -572,7 +579,7 @@ pub fn evaluate(options:&Options)->Result<Evaluation,String> {
             "zero_denominator":"zero; empty slices omitted"},
         "latency":{"threads":options.threads,"total_wall_seconds":started.elapsed().as_secs_f64(),
             "document_execution":if options.threads==1{"inline_caller_thread"}else{"parallel_document_streams"},
-            "scope":"per-document extraction includes tokenization, encoder, learned refinement, grounding and postprocessing of cached actual-round readouts; source tokens counted once; mode wall excludes bootstrap; concurrent latency includes contention; cold/JIT retained"},
+            "scope":"per-document extraction includes tokenization, encoder, learned refinement, grounding and postprocessing of cached actual-round readouts; source tokens counted once; mode wall excludes bootstrap; concurrent latency includes contention; cold/JIT retained; proposed-mode document seconds exclude the measured gold-likelihood diagnostic time, but proposed mode wall includes it"},
         "semantics":{"scoring":"source-rated entity-pair label-set triples; unknown pairs NEVER negatives; duplicate triples deduplicated",
             "precision_limit":"unscored_positive_slots counts outputs on unknown/unmapped endpoints, NOT false positives; annotation-complete precision is not established",
             "pair_coverage":"unique positive gold ordered entity pairs; any exact raw mention alternative suffices for each endpoint",

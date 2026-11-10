@@ -76,20 +76,29 @@ struct CanonicalRawAlternative {
     bytes: Vec<[usize; 4]>,
 }
 
+/// Field masks in circuit order R, SS, SE, OS, OE.
+const COMPLETE_EVENT: [bool; 5] = [true; 5];
+const RELATION_ONLY_EVENT: [bool; 5] = [true, false, false, false, false];
+
 impl RawEvents {
-    fn canonical_alternatives(alternatives: &[RawAlternative], empty: bool) -> impl Iterator<Item=CanonicalRawAlternative> {
+    /// Project alternatives onto the known fields; unknown token and byte coordinates become zero.
+    /// Byte alternatives sharing one projected token tuple form one union. An event without a
+    /// known endpoint carries no byte alternative.
+    fn projected_alternatives(alternatives: &[RawAlternative], known: [bool; 5]) -> impl Iterator<Item=CanonicalRawAlternative> {
         assert!(!alternatives.is_empty());
+        let endpoint_known = known[1..].iter().any(|&value| value);
         let mut tokens = BTreeMap::<[usize; 5], BTreeSet<[usize; 4]>>::new();
         for alternative in alternatives {
-            let key = if empty { [alternative.tokens[0], 0, 0, 0, 0] } else { alternative.tokens };
-            tokens.entry(key).or_default().insert(if empty { [0; 4] } else { alternative.bytes });
+            let key = std::array::from_fn(|field| if known[field] { alternative.tokens[field] } else { 0 });
+            let bytes = std::array::from_fn(|field| if known[field + 1] { alternative.bytes[field] } else { 0 });
+            tokens.entry(key).or_default().insert(bytes);
         }
         tokens.into_iter().map(move |(tokens, bytes)| CanonicalRawAlternative {
-            tokens, bytes: if empty { Vec::new() } else { bytes.into_iter().collect() },
+            tokens, bytes: if endpoint_known { bytes.into_iter().collect() } else { Vec::new() },
         })
     }
 
-    fn push_canonical(&mut self, owner: usize, alternatives: impl IntoIterator<Item=CanonicalRawAlternative>, empty: bool) {
+    fn push_canonical(&mut self, owner: usize, alternatives: impl IntoIterator<Item=CanonicalRawAlternative>, known: [bool; 5]) {
         for alternative in alternatives {
             self.owners.push(owner as i64);
             self.values.extend(alternative.tokens.map(|value| value as i64));
@@ -97,12 +106,13 @@ impl RawEvents {
             self.byte_alias_count += alternative.bytes.len();
             self.bytes.push(alternative.bytes);
         }
-        self.known.extend(if empty { [true, false, false, false, false] } else { [true; 5] });
+        self.known.extend(known);
         self.group_count += 1;
     }
 
     fn push(&mut self, owner: usize, alternatives: &[RawAlternative], empty: bool) {
-        self.push_canonical(owner, Self::canonical_alternatives(alternatives, empty), empty);
+        let known = if empty { RELATION_ONLY_EVENT } else { COMPLETE_EVENT };
+        self.push_canonical(owner, Self::projected_alternatives(alternatives, known), known);
     }
 
     fn tensors(&self, device: &Device) -> JointGoldEvents {
@@ -111,16 +121,25 @@ impl RawEvents {
     }
 }
 
-fn gold_triplets(example: &ProductionExample, config: &RelationExtractorConfig,
-    context: &SourcePointerContext, document: &Document) -> Result<Vec<GoldTriplet>, String> {
+/// Distinct positive gold identities `[subject entity, object entity, label]` in annotation order.
+fn gold_identities(example: &ProductionExample, config: &RelationExtractorConfig) -> Result<Vec<[usize; 3]>, String> {
     let mut identities = BTreeSet::new();
-    let mut gold = Vec::new();
+    let mut ordered = Vec::new();
     for relation in &example.record.relations {
         let label = crate::schema_domain::native_label_index(config,&example.output_schema,&relation.label)
             .map_err(|error|format!("{} in {}",error,example.record.id))?;
         if label == config.no_relation_label() || !identities.insert((relation.subject, relation.object, label)) { continue; }
+        ordered.push([relation.subject, relation.object, label]);
+    }
+    Ok(ordered)
+}
+
+fn gold_triplets(example: &ProductionExample, config: &RelationExtractorConfig,
+    context: &SourcePointerContext, document: &Document) -> Result<Vec<GoldTriplet>, String> {
+    let mut gold = Vec::new();
+    for [subject_entity, object_entity, label] in gold_identities(example, config)? {
         let mut spans = [BTreeSet::new(), BTreeSet::new()];
-        for (role, entity) in [relation.subject, relation.object].into_iter().enumerate() {
+        for (role, entity) in [subject_entity, object_entity].into_iter().enumerate() {
             let entity = example.record.entities.get(entity)
                 .ok_or_else(|| format!("gold endpoint outside entity inventory in {}", example.record.id))?;
             for mention in &entity.mentions {
@@ -137,10 +156,10 @@ fn gold_triplets(example: &ProductionExample, config: &RelationExtractorConfig,
         }}
         if alternatives.is_empty() {
             return Err(format!("gold triplet ({},{},{}) has no exact source representation in {}; refusing to drop a positive",
-                relation.subject, relation.object, label, example.record.id));
+                subject_entity, object_entity, label, example.record.id));
         }
-        let evidence = example.gold.iter().filter(|gold| gold.subject == relation.subject
-            && gold.object == relation.object && gold.label == label).filter_map(|gold| gold.evidence)
+        let evidence = example.gold.iter().filter(|gold| gold.subject == subject_entity
+            && gold.object == object_entity && gold.label == label).filter_map(|gold| gold.evidence)
             .map(|span| (document.first_token + span.start, document.first_token + span.end - 1))
             .collect::<BTreeSet<_>>().into_iter().collect();
         gold.push(GoldTriplet { label,
@@ -1398,6 +1417,9 @@ fn evidence_loss(model: &RelationExtractor, config: &RelationExtractorConfig,
     }
     loss
 }
+
+#[path = "production_gold_likelihood.rs"]
+pub(crate) mod gold_likelihood;
 
 #[cfg(test)]
 #[path = "production_triplet_tests.rs"]

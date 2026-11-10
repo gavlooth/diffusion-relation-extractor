@@ -566,7 +566,7 @@ pub fn profile_microbatch(options:&ProductionOptions,batch:usize)->Result<Value,
 
 #[path="production_query.rs"]
 mod source_training;
-pub(crate) use source_training::{triplet_objective,triplet_plans};
+pub(crate) use source_training::{gold_likelihood,triplet_objective,triplet_plans};
 use source_training::{triplet_slot_count,JOINT_METRIC_WIDTH,JOINT_METRIC_VALUES,joint_round_report,joint_round_values_report};
 
 #[cfg(test)]
