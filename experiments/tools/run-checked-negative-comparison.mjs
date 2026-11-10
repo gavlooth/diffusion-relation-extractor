@@ -467,7 +467,7 @@ async function run(plan, sourcePlan) {
         try {
           await trainProbeSegments({ action, probe: armDir, directory: armDir, initial: initial.state, target,
             options, optionsPath, context: captureContext, continuation: null,
-            environment: trainingEnvironment({ train_memory_limit_bytes: 90_000_000_000 }) });
+            environment: trainingEnvironment({ train_memory_limit_bytes: 80_000_000_000 }) });
         } finally {
           const freshGuard = await readFile(guardPath, 'utf8').then(JSON.parse).catch(error => {
             if (error.code === 'ENOENT') return [];
