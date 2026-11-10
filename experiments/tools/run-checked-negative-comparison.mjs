@@ -462,7 +462,7 @@ async function run(plan, sourcePlan) {
         action.guard_resumes.max_restarts = Math.max(1, plan.max_restarts - usedRestarts);
         const captureContext = { ...context, command: (args, commandOptions) => context.command(
           [...args, '--stop-at-step', String(target)], { ...commandOptions,
-            monitor: async () => { await captureReady(); return commandOptions.monitor(); } }) };
+            monitor: async () => { await captureReady(); await commandOptions.monitor(); return false; } }) };
         try {
           await trainProbeSegments({ action, probe: armDir, directory: armDir, initial: initial.state, target,
             options, optionsPath, context: captureContext, continuation: null,
