@@ -75,8 +75,16 @@ export async function prepare(options) {
     && arms[0].source.evaluator_sha256 === arms[1].source.evaluator_sha256, 'arms differ in evaluator/cohort');
   assert(isDeepStrictEqual(arms[0].rendered.modes.proposed_entities.documents.map(identity), arms[1].rendered.modes.proposed_entities.documents.map(identity)), 'arms differ in ordered identity rows');
   const output = path.resolve(required(options, '--output-dir')); await mkdir(output, { recursive: true });
-  const provenance = { version: 1, kind: 'checked-negative-quality-report-preparation', cohort_sha256: arms[0].source.cohort.sha256, arms: {} };
+  const scoring = {
+    method: 'ordered-row checked-assertion precision v1',
+    report_preparer_sha256: sha(await readFile(new URL(import.meta.url))),
+    assertion_sampler_sha256: sha(await readFile(new URL('./collect-validation-assertions.mjs', import.meta.url))),
+    overrides: 'REDFM/SREDFM precision counts use the frozen per-row inclusion weights; exact source positives assumed true; only double-true votes add support. Complete uncertain votes add zero support. Other sources keep native counts; recall uses native_tp/gold.',
+  };
+  const provenance = { version: 1, kind: 'checked-negative-quality-report-preparation', scoring,
+    cohort_sha256: arms[0].source.cohort.sha256, arms: {} };
   for (const arm of arms) {
+    arm.rendered.checked_precision_scoring = scoring;
     const bytes = Buffer.from(`${JSON.stringify(arm.rendered, null, 2)}\n`), filename = path.join(output, `${arm.arm}-quality.json`);
     await writeFile(filename, bytes, { flag: 'wx' });
     provenance.arms[arm.arm] = { ...arm.hashes, prepared_report_sha256: sha(bytes), path: filename };
