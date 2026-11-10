@@ -1,0 +1,144 @@
+{
+  "id": "H011-checked-training-negatives",
+  "created": "2026-11-10T00:00:00Z",
+  "status": "registered",
+  "claim": "On a frozen, train-only, source/language-stratified sample of eligible REDFM and SREDFM documents, explicit review of at most600 emitted unknown assertions will add a measurable number of confirmed-false assertions to the fixed model's scored outputs beyond existing known annotations. This is a data-availability test only: it predicts increased measured false-assertion coverage on the same exact proposed outputs, not better F1, improved decisions, or a training benefit.",
+  "mechanism": "Freeze two positive-bearing train records per eligible REDFM/SREDFM source/language stratum and one immutable proposed-output inventory. Review at most600 unique emitted assertions with two cheap prompt orders. Compare current production FactTargets with the same targets plus exact, current-unknown assertions judged false by both orders. Existing boundary-error negatives do not count as new supervision. Preserve source positives, all unresolved assertions and the complete document/output inventory. The predicted FP increase measures marginal explicit-false label availability, not prediction quality or training benefit.",
+  "signature": [
+    {
+      "metric": "fp",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "tp",
+      "direction": "not_down",
+      "tolerance": 0
+    }
+  ],
+  "evidence": {
+    "historical_audit": {
+      "path": "/home/christos/dre-scratch/experiments/evidence/checked-silver",
+      "scope": "Retrospective native216 audit only; not a prospective train cohort, survival prerequisite, or estimate of train-only labels.",
+      "observed": "Retrospective 600 unknown partial-source tuples:54 supported,484 unsupported,62 uncertain with double order; weighted precision among resolved10.06%, CI8.08-13.04. Separate CPU comparison to current production FactTarget found419 current-unknown unsupported,43 current-unknown supported,54 current-unknown uncertain;65 unsupported,11 supported,8 uncertain were already false. Thus only419/600 (about69.8%) were clearly false and genuinely new under current targets in this audit, not all484 unsupported. This motivates train-only collection but is retrospective evidence only: no prospective H011 result, survival prerequisite, or train-label outcome."
+    },
+    "fixed_model": {
+      "path": "/home/christos/dre-scratch/experiments/H009-trajectory-weight-average/means/run-1823b-window-192",
+      "model_sha256": "fc664f0d14657ee41c2df6f78d8942ec170fea33a447f84ec1644f62576eedd9",
+      "role": "Use only as the fixed proposed-output source for this availability assay after immutable bundle provenance and exact-document output identities are admitted. It is not a prospective training arm or evidence that annotations are complete."
+    },
+    "collection": {
+      "root": "/home/christos/dre-scratch/experiments/H011-checked-training-negatives",
+      "records": "/home/christos/dre-scratch/experiments/H011-checked-training-negatives/collection/train-records.jsonl",
+      "tuples": "/home/christos/dre-scratch/experiments/H011-checked-training-negatives/collection/train-tuples.json",
+      "audit_items": "/home/christos/dre-scratch/experiments/H011-checked-training-negatives/collection/train-audit-items.jsonl",
+      "selection": "Select two lowest deterministic-ID ranked eligible documents in each REDFM/SREDFM source-language stratum from prepared, decontaminated train shards. Keep records with at least one positive. Record shard, source, language, raw document ID, deterministic rank, record/content hash and selection rule. Freeze selected raw records and provenance before tuple extraction and judging; no validation material."
+    },
+    "prospective_reporting": "The train cohort and its canonical cohort SHA256, complete document multiset, frozen proposed outputs, evaluator identity and both report byte hashes do not exist yet and are not fabricated. Derive those only from the frozen train sample and admitted exact outputs. Establish current production FactTarget for every reviewed assertion before judgment augmentation. Treatment may add only double-order-adjudicated false assertions whose current FactTarget is not already false; assertions already false (including partial-source BoundaryError endpoints), supported and uncertain items do not count toward marginal false-label coverage. Preserve per-document counts and provenance tying every marginal added FP to an exact emitted assertion and its before/after target."
+  },
+  "cheapest_tiers": {
+    "tier1": "Freeze train records and proposed outputs, classify their current FactTargets before paid review, and obtain at most600 double-order judgments. Then prepare and independently admit real per-document FP/TP reports for the existing report-only runner/decider. Only current-unknown assertions explicitly false in both orders add FP. Acquisition and accounting preparation are not verdicts; retrospective validation results are background only.",
+    "training": "A separate, later training entry is required after the final rated tuples, train corpus, trainer/evaluator behavior and execution preparation exist. Do not register an unexecutable train_probe here: runner train_probe does not implement the required five-checkpoint mean construction or its full matched trajectory/provenance."
+  },
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "requires_survival": [],
+      "signature": [
+        {
+          "metric": "fp",
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [
+        {
+          "metric": "tp",
+          "direction": "not_down",
+          "tolerance": 0
+        }
+      ],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H011-checked-training-negatives/reports/train-known-annotations.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H011-checked-training-negatives/reports/train-known-plus-checked-false.json"
+      },
+      "report_identities": {
+        "control": {"model_sha256": "fc664f0d14657ee41c2df6f78d8942ec170fea33a447f84ec1644f62576eedd9"},
+        "treatment": {"model_sha256": "fc664f0d14657ee41c2df6f78d8942ec170fea33a447f84ec1644f62576eedd9"}
+      },
+      "purpose": "Check whether the frozen proposed outputs contain newly measured false assertions: paired increase in fp after adding only confirmed-false labels, with true-positive counts unchanged by construction. This is false-assertion coverage availability, not a quality or F1 test.",
+      "preconditions": [
+        "Approve and commit this entry before prospective selection, extraction or judging. Resolve collection and judgment-input defects before collection, and independently admit the report preparation bridge before invoking the runner.",
+        "Enumerate only REDFM/SREDFM train shards from the fixed bundle's saved loader inventory, verify their exact byte hashes and current conversion-manifest/family-exclusion provenance, and reject any non-train row within those admitted shards. Never scan heldout shards or use heldout labels for selection.",
+        "Freeze two lowest deterministic-ID-ranked positive-bearing records per eligible source/language stratum with seed H011-checked-training-negatives-v1. Freeze raw records, ranks, admitted shard hashes and complete stratum inventory before extraction. Preserve every selected document, including documents without sampled judgments or outputs.",
+        "Extract once from the registered immutable model; freeze and verify the model bundle, collector executable, input-record and exact-output hashes before judging. Validate exact directed assertions using canonical record identity, native predicate and both half-open UTF-8 source-byte spans. Derive surfaces from those bytes without searching or repairing occurrences. Preserve repeated emissions in the raw inventory but sample and count unique exact assertions, retaining occurrence counts/indices. Duplicate document identities or duplicate judgment IDs are errors.",
+        "Compute current production FactTarget for every emitted assertion before augmentation. Admit the assay's equivalence to native schema, exact-alias, ambiguity, boundary-error and relation_judgement rules using independent inspection and real edge checks. If no current-unknown assertions exist, marginal availability is zero without paid judgments. Already-false assertions never count as additions.",
+        "Freeze at most600 sampled assertions before judging and write train-audit-items.jsonl with the same exact field names as the admitted judge: candidate_id, record_sha256, document_id, source, language, subject_text, subject_span_bytes, object_text, object_span_bytes, predicate_id, document_text and recorded inclusion weights. Freeze a companion manifest binding sample bytes and output provenance.",
+        "Use only gpt-5.6-luna, low reasoning effort, standard service, with separate relation-first and text-first requests. Neither request sees baseline truth or the other response. Both must explicitly judge false for an added negative. Disagreement, insufficient evidence or unclear grounding remains unknown. Retain exact response-ID mappings, prompts, reasons, model/settings, byte hashes and actual token/time costs. Agreement measures stability, not accuracy.",
+        "Prepare both reports with one FactTarget assertion-counting assay over the same complete frozen output inventory, never ordinary native evaluation counts. Per document, control fp counts unique assertions currently false and tp counts assertions currently true. Treatment changes only sampled, current-unknown, double-order-false assertions to false. Verify per-document fp delta equals unique admitted additions and per-document tp is exactly unchanged. Do not expand sampled counts using inclusion weights.",
+        "Before runner admission, freeze an independently checked artifact binding entry commit, cohort and complete document multiset, output inventory, scoring implementation/settings, judgments and both report byte hashes. Both arms must have identical model/evaluator/cohort/output-inventory identities and scoring semantics. Keep arm-specific details outside differing top-level settings. Changed outputs, altered positives, already-false additions or inconsistent accounting invalidate the comparison.",
+        "Use decide.mjs paired-document bootstrap with min_effect0 and tolerance0. Report actual marginal counts and document/source/language concentration. An interval including zero does not establish availability; it is not proof useful negatives do not exist. The interval conditions on the selected documents and model judgments.",
+        "Survival authorizes only the separately registered training comparison. The requested task remains incomplete until matched52-update training and the same pre-registered five-checkpoint summary for both arms, paired quality/coverage guards and measured costs are complete."
+      ]
+    }
+  ],
+  "planned_training_test": {
+    "status": "Not runnable or admitted by this data-availability entry; register separately after data and implementation prerequisites are available.",
+    "comparison": "Same fixed minable train corpus, model and optimizer start, document/order/packing and input shapes in both arms. Baseline-only versus checked-negative treatment, where treatment adds only exact adjudicated-false span/predicate assertions that are not already false under current production FactTarget semantics to the existing false-tuple likelihood/final-scorer supervision; no blanket negatives and no new false span as positive entity or gold. In particular, endpoint BoundaryError cases or any assertion already yielding Some(false) before relation_judgement are not new supervision. Preserve original positives and unknowns. A positive-filtering variant is a distinct alternative, not silently merged into the checked-negative arm.",
+    "adaptation": "52 matched optimizer updates, twice the observed26-update swing, before judging adaptation. Summarize each arm with the same five-checkpoint mean recipe, checkpoint spacing, evaluation cohort, evaluator and settings. The mean recipe must be technically implemented, independently admitted and pre-registered in the later entry; current runner train_probe does not construct or evaluate that five-checkpoint summary. Compare paired reports with the same multi-checkpoint procedure, never one treatment endpoint against a best baseline. Validation labels never enter either training arm or selection.",
+    "starting_state": "Pin the actual immutable starting bundle, optimizer/resume state and manifest hashes in the later entry; this entry does not assert the current H009 evaluation mean is a resumable training start."
+  },
+  "alternatives": [
+    {
+      "option": "Baseline-only",
+      "tradeoff": "No new curation or negative supervision; lowest incremental labeling and implementation cost, but leaves the measured unknown-output false assertion coverage unavailable to training."
+    },
+    {
+      "option": "Positive-filtering",
+      "tradeoff": "Remove or filter positives rather than add checked false assertions; this changes positive evidence and may discard valid relations. It requires its own isolated arm and does not answer the exact-negative mechanism registered here."
+    },
+    {
+      "option": "Mined checked negatives",
+      "tradeoff": "Review at most600 assertions and add only exact confirmed-false assertions to existing negative tuple supervision; yields specific false-label evidence while preserving unknowns, but pays annotation, extraction, integration, compute and evaluation costs. Proceed only if measured availability and later matched quality evidence justify incremental cost."
+    }
+  ],
+  "costs": {
+    "measured": {
+      "reference_judging": "The retrospective checked-silver audit used600 judgments in382.432s,1,339,104 input tokens and70,486 output tokens. Dollar cost is unknown. This is a reference measurement, not an H011 train-sample measurement.",
+      "reference_extraction": "A separate extraction216 job took433.259s during a7.8111-minute planned production pause. It is not a measured cost for this approximately50-document train collection."
+    },
+    "assumptions": {
+      "judging": "At most600 assertions, with actual token/time cost to be recorded; no linear cost extrapolation is claimed because H011 tuples and prompts may differ from the retrospective audit.",
+      "collection_and_reports": "Train tuple extraction, report generation/re-scoring, CPU/RAM and storage costs are unmeasured. The report-only decision action costs zero additional GPU minutes, but does not include preparation cost.",
+      "training": "No H011 matched update timing, total 52-update cost, five-checkpoint averaging cost or added memory/storage cost is measured. Measure before authorizing the separate training test; do not budget it as free or substitute a smaller probe."
+    },
+    "roi": "Compare actual curation and integration costs with the number and document/source concentration of exact confirmed-false assertions, then compare later matched quality effects and added training/evaluation resource costs. Baseline-only avoids cost; positive-filtering changes a different mechanism; mined negatives are worthwhile only when incremental evidence and downstream gain warrant their cost. No hardcoded coverage target or strong perfection gate is set."
+  },
+  "confounders": [
+    "The deterministic approximately50-document sample is selected from eligible train documents, not a random sample of the whole corpus; document bootstrap describes paired document variation in that fixed sample and is not population-level sampling uncertainty.",
+    "Train-document fixed-model outputs may be in-sample. This assay measures label availability on emitted assertions, not generalization or causal training benefit.",
+    "Judgment uncertainty and reviewer/order effects can misclassify assertions; uncertain or unresolved items are excluded from explicit-false treatment labels, and all rating provenance must be retained.",
+    "Production already assigns false targets for endpoint BoundaryError cases before relation judging; the retrospective partial-source audit's unsupported rate is not the number of newly trainable negatives. Compute marginal labels against actual current FactTarget semantics and exclude already-false assertions.",
+    "A report-only fp increase can be an annotation-coverage result only if exact outputs are identical and treatment adds exclusively explicit false labels. It must not be presented as improved prediction, precision, F1, or model quality.",
+    "The report tool's paired bootstrap does not account for labeler uncertainty, selection uncertainty, training seeds, or future adaptation."
+  ],
+  "interpretation": {
+    "availability": "A positive fp signature with no TP decrease establishes measurable marginal checked-false assertion coverage only for assertions not already false under current production FactTarget, on this frozen sample. The magnitude and source/language concentration inform ROI; they do not establish a minimum quality effect.",
+    "uncertain": "A signature interval including zero means this report comparison did not establish an increase under its paired-document uncertainty; it is not proof that checked negatives are unavailable. Do not replace the interval with raw-count thresholding or retrospective validation evidence.",
+    "invalid": "Changed outputs, cohort, current FactTargets, evaluator/scoring semantics, validation contamination, inclusion of already-false targets, added supported/uncertain labels, or altered TP counts invalidate the availability comparison rather than produce a quality verdict.",
+    "next": "Only after this data is frozen and the separate implementation can consume exact negative assertions should a separately reviewed/registered matched training experiment test adaptation, using the same 52-update window and same five-checkpoint mean procedure for both arms."
+  },
+  "review": {
+    "status": "approved",
+    "notes": "Independent criticism approved the revised availability design on2026-11-10, conditional on its explicit collection and accounting admission requirements. The first review found heldout-shard enumeration, judge input mismatch, provenance and accounting defects; these must pass implementation smoke and independent bridge inspection before execution. Existing min_effect0/tolerance0 noise-relative criteria were retained; no count/perfection gate was added. This is not approval of a training effect or of unfinished implementation."
+  },
+  "decision": null
+}

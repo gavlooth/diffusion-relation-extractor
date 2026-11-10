@@ -141,7 +141,7 @@ pub(crate) fn ablation_switches(config: &RelationExtractorConfig) -> BTreeMap<St
     switches
 }
 
-pub(crate) fn checksum(path: &Path) -> Result<String, BundleError> {
+pub fn checksum(path: &Path) -> Result<String, BundleError> {
     use std::io::Read;
     use sha2::{Digest, Sha256};
     let mut file = std::fs::File::open(path).map_err(io(path))?;

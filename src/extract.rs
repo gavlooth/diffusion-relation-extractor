@@ -232,7 +232,7 @@ impl Extractor {
         let relations=self.model.encode_relations(&self.tokenizer,&self.config.ontology.relations,&self.device).map_err(ExtractError::Output)?;
         self.extract_mode_with_schema_and_relations(id,raw,provided,mode,facts,output_schema,&relations)
     }
-    pub(crate) fn extract_mode_with_schema_and_relations(&self,id:&str,raw:&[u8],provided:Option<&[EntityMentions]>,mode:ExtractionMode,
+    pub fn extract_mode_with_schema_and_relations(&self,id:&str,raw:&[u8],provided:Option<&[EntityMentions]>,mode:ExtractionMode,
         facts:Option<&[dre_relations::factor_constraints::EntityFacts]>,output_schema:&str,
         relations:&Tensor<2>)->Result<Extraction,ExtractError>{
         let ontology=PreparedExtractionOntology::native(&self.config,output_schema)?;

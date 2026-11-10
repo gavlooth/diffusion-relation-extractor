@@ -81,3 +81,39 @@ A `train_probe` may register an absolute `paired_resume` path to its immutable m
 GPU training defaults to the runner's80GB allocation cap. A `train_probe` may pre-register `train_memory_limit_bytes` (an integer up to90000000000) to change only that command's `DRE_CUDA_MEMORY_LIMIT_BYTES`; reserve, cache, options and all paired-state checks remain unchanged. The trainer must independently support the registered ceiling. An action may register `eval_memory_limit_bytes` (for example16000000000) to match its frozen evaluator's allocation policy without changing training allocation. Each GPU command records the effective environment in its timing journal; compare intermediate recovery/admission records as well as final data cursors.
 
 A `train_probe` may register `guard_resumes: {max_restarts: 15}` (maximum15). Exit1 or75 is accepted only with a new post-launch `finish.memory_guard=true`, a matching saved step/token cursor, verified model/optimizer/resume/configuration checksums, unchanged state/options and zero new recovery/exclusions. Any other failure stops. `guard-resumes.json` records each resume's step, MemAvailable and committed bytes; segment logs/timings remain separate. An explicitly pinned `continuation` may reuse a valid guarded checkpoint in that arm: directory, manifest SHA, previous unfinished action identity, finish SHA and frozen timing path/SHA are required. It counts toward the same bound. This is not split-replay admission and never relaxes the final paired endpoint checks.
+
+## Train-only checked assertion collection
+
+`select` verifies the fixed bundle's resume shard inventory against the decontamination conversion manifest and streams only admitted REDFM/SREDFM train shards; it freezes two positive-bearing records per eligible source/language stratum before inference. `collect_training_tuples` loads the bundle once and atomically writes ordered train-only outputs. `sample` validates frozen records and model/bundle/evaluator hashes, then samples at most 600 unique exact assertions; repeated emissions are retained as occurrence and tuple-index provenance.
+
+```sh
+COLLECTION=/home/christos/dre-scratch/experiments/H011-checked-training-negatives/collection
+BUNDLE=/home/christos/dre-scratch/experiments/H009-trajectory-weight-average/means/run-1823b-window-192
+bun experiments/tools/collect-training-assertions.mjs select \
+  --records-root /home/christos/data/dre/relations/prepared \
+  --bundle "$BUNDLE" --conversion-manifest /home/christos/data/dre/relations/conversion_manifest.json \
+  --output-dir "$COLLECTION" --seed H011-checked-training-negatives-v1
+cargo build --release --bin collect_training_tuples
+target/release/collect_training_tuples --bundle "$BUNDLE" \
+  --records "$COLLECTION/train-records.jsonl" --output "$COLLECTION/train-tuples.json"
+bun experiments/tools/collect-training-assertions.mjs sample \
+  --selection "$COLLECTION/selection.json" --records "$COLLECTION/train-records.jsonl" \
+  --tuples "$COLLECTION/train-tuples.json" --bundle "$BUNDLE" \
+  --binary target/release/collect_training_tuples \
+  --output "$COLLECTION/train-audit-items.jsonl"
+```
+
+The selector checks current train shard bytes, hashes and record counts against the bundle's frozen loader inventory and verifies the conversion/family-link decontamination provenance. The sampler excludes only exact native positive endpoint/predicate mappings. Other items carry existing baseline fact-target state: REDFM/SREDFM boundary-error negatives remain marked as such, and an unknown predicate on a partial source remains unknown, not false. Output is judge-ready JSONL; its `${output}.manifest.json` binds sample bytes, selected records, source shards, tuple output, bundle, evaluator and model. Audit candidates are not gold entity additions.
+
+After independent double-order review has frozen its verdict JSONL, prepare the paired current-FactTarget availability reports. This is data-availability accounting, not a model-quality or training verdict:
+
+```sh
+ENTRY=experiments/ledger/H011-checked-training-negatives.json
+VERDICTS_JSONL=/home/christos/dre-scratch/experiments/H011-checked-training-negatives/collection/train-verdicts.jsonl
+bun experiments/tools/prepare-checked-training-reports.mjs "$ENTRY" \
+  "$COLLECTION/selection.json" "$COLLECTION/train-records.jsonl" \
+  "$COLLECTION/train-tuples.json" "$COLLECTION/train-audit-items.jsonl" \
+  "$VERDICTS_JSONL" /home/christos/dre-scratch/experiments/H011-checked-training-negatives/reports
+```
+
+This writes `reports/checked-training-negatives.json` and the exact paired report files for the registered report-only runner action. It records current-FactTarget false-assertion coverage only; it is not a quality verdict and does not authorize training.
