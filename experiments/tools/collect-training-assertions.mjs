@@ -281,10 +281,17 @@ async function sample(opts) {
   const { selection_identity: frozenIdentity, ...selectionBody } = selection;
   if (!frozenIdentity || sha256(Buffer.from(stable(selectionBody))) !== frozenIdentity) fail('frozen selection identity is invalid');
   const recordRows = [];
-  const recordsDigest = await scanJsonl(recordsPath, async (raw, line) => {
+  const selectedInputBytes = await readFile(recordsPath);
+  for (let start = 0, line = 1; start < selectedInputBytes.length; line++) {
+    const newline = selectedInputBytes.indexOf(0x0a, start);
+    const end = newline < 0 ? selectedInputBytes.length : newline;
+    const raw = selectedInputBytes.subarray(start, end);
+    if (!raw.length) fail(`${recordsPath}:${line}: blank selected record`);
     let record; try { record = normalRecord(raw); } catch (error) { fail(`${recordsPath}:${line}: ${error.message}`); }
-    recordRows.push({ record, raw: Buffer.from(raw), hash: recordHash(raw) });
-  });
+    recordRows.push({ record, raw, hash: recordHash(raw) });
+    start = end + 1;
+  }
+  const recordsDigest = { sha256: sha256(selectedInputBytes), bytes: selectedInputBytes.length, records: recordRows.length };
   if (selection.records_file_sha256 !== recordsDigest.sha256) fail('selected records bytes differ from frozen selection');
   const expected = selection.selected_records;
   if (!Array.isArray(expected) || expected.length !== recordRows.length) fail('selected records have missing or extra documents');
