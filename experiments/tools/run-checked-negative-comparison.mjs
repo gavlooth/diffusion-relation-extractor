@@ -273,7 +273,7 @@ async function prepare(plan) {
 }
 async function run(plan, sourcePlan) {
   const throughUpdates = plan.through_updates ?? 6;
-  assert(throughUpdates === 6 || throughUpdates === TARGET_UPDATES, 'run stages are exactly the six-update smoke prefix or full 52-update trajectory');
+  assert(throughUpdates === 6 || throughUpdates === TARGET_UPDATES, 'run must stop after the six-update prefix or the complete 52-update comparison');
   const prep = JSON.parse(await readFile(resolve(plan.preparation_manifest), 'utf8'));
   assert(prep.updates === TARGET_UPDATES && JSON.stringify(prep.checkpoint_offsets) === JSON.stringify(CHECKPOINT_OFFSETS),
     'comparison is not the complete fixed 52-update/five-checkpoint protocol');
@@ -343,7 +343,7 @@ async function run(plan, sourcePlan) {
     assert(gpuRegressionSha256 === plan.gpu_regression_sha256, 'GPU regression test binary SHA256 differs from its independent pin');
   }
   assert(Number.isSafeInteger(plan.max_restarts) && plan.max_restarts >= 1 && plan.max_restarts <= 15,
-    'max_restarts must be explicitly bounded to1..15');
+    'max_restarts must be an integer from1 through15');
   const budgetPath = join(ROOT, 'budget.jsonl');
   const historyText = await readFile(budgetPath, 'utf8').catch(error => { if (error.code === 'ENOENT') return ''; throw error; });
   const history = historyText.split('\n').filter(Boolean).map(line => JSON.parse(line));
