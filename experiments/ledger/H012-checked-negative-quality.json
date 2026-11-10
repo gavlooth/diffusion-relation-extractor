@@ -1,0 +1,200 @@
+{
+  "id": "H012-checked-negative-quality",
+  "created": "2026-11-10T00:00:00Z",
+  "status": "registered",
+  "claim": "After the train-only H011 data-availability test survives, augmenting the existing false-tuple loss with only exact, double-order-confirmed, previously unknown false assertions will improve conservatively audited precision on REDFM and SREDFM proposed outputs after a matched 52-update adaptation window, without a native-TP loss distinguishable from the measured H009 temporal range.",
+  "mechanism": "Use existing loss data augmentation only: feed the treatment arm the exact H011 checked-negative raw spans and native predicates through the existing false-tuple supervision. Do not add an architecture, scorer, head, positive entity/gold span, blanket negative, or label for a supported, uncertain, unresolved, or already-false assertion. The control uses unchanged supervision. Both arms use the same training records, corpus bytes, positive labels, initialization, optimizer, loader reset, document/order/packing, update/RNG plan and 52-update trajectory. Summarize each trajectory using the same five-checkpoint uniform mean at offsets 0, 13, 26, 39, 52; evaluate only those means on the same complete native-216 cohort. Precision is audited with frozen, source/language-stratified, inverse-probability-weighted samples of non-positive outputs; source-supported positives count as supported, and unresolved audit items count as unsupported for this evaluation only. Evaluation audit judgments never become training labels.",
+  "signature": [
+    {
+      "metric": "precision",
+      "sources": ["redfm", "sredfm"],
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "stage:native_tp",
+      "direction": "not_down",
+      "tolerance": 0.063875088715401
+    }
+  ],
+  "tests": [
+    {
+      "tier": 3,
+      "kind": "train_probe",
+      "cost_minutes": 0,
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H012-checked-negative-quality/reports/control-quality.json"
+      },
+      "treatment": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H012-checked-negative-quality/reports/treatment-quality.json"
+      },
+      "differs": ["model"]
+    }
+  ],
+  "registration": {
+    "prerequisite": {
+      "entry": "/home/heefoo/Documents/code/diffusion-relation-extractor-1823/experiments/ledger/H011-checked-training-negatives.json",
+      "test": 0,
+      "requirement": "H011 test-0 decision must be SURVIVES for the committed H011 entry, with unchanged admitted report bytes and identity, before any H012 training, adaptation smoke or quality evaluation. H011 has not yet been shown to survive; this H012 registration does not assert that it has. H011's test-0 index is in a different entry: the current generic runner's requires_survival indices are same-entry only, so the matched native driver/launch procedure must enforce this external prerequisite by checking the persisted H011 decision and report inventory. Do not treat this H012 test as executable until that check passes."
+    },
+    "quality_test": {
+      "kind": "train_probe",
+      "tier": 3,
+      "control_report_action": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H012-checked-negative-quality/reports/control-quality.json"
+      },
+      "treatment_report_action": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H012-checked-negative-quality/reports/treatment-quality.json"
+      },
+      "execution": "A dedicated matched native driver prepares the two 52-update trajectories, their five-checkpoint means and the final reports. These report actions are only the existing runner/decider comparison interface; they do not claim the runner trains, creates means, or implements a generic training API. Train-probe report identities legitimately have different model hashes."
+    },
+    "quality_gate_order": [
+      "Verify H011 test-0 survival and unchanged report inventory.",
+      "Run updates1 through6 of the same matched52-update trajectories. Require actual checked-negative target/loss consumption and finite directed gradient effects. Preserve both endpoints; make no quality decision.",
+      "After smoke admission, continue both trajectories for exactly46 further updates and construct uniform means at offsets0,13,26,39,52. Do not restart, extend, shorten or select checkpoints by quality.",
+      "Only then freeze/evaluate the audit sample and write the two complete report actions for the paired quality decision."
+    ],
+    "five_checkpoint_summary": {
+      "offsets_from_start_next_step": [0, 13, 26, 39, 52],
+      "weights": "Uniform 1/5 over the five checkpoints, same implementation and member steps in both arms.",
+      "means": [
+        "/home/christos/dre-scratch/experiments/H012-checked-negative-quality/control/mean",
+        "/home/christos/dre-scratch/experiments/H012-checked-negative-quality/treatment/mean"
+      ],
+      "selection": "No best/latest checkpoint, member omission, unequal averaging, extension, or validation-based selection. Keep each arm's start checkpoint as offset 0 and the same four later offsets."
+    },
+    "paired_execution_contract": {
+      "start": "Both arms start from the same raw resumable H009 checkpoint /home/christos/dre-scratch/experiments/H009-trajectory-weight-average/snapshots/step-2015, model SHA25644a94fe4431c14c9d0c66106a8433131480e33029241b7ea123943a5918fa39b. Preserve matching optimizer/moments, RNG, next_step, consumed_tokens and original total_steps10000 schedule. Freeze manifest/model/optimizer/resume/configuration/options hashes before running. The H011 mining mean fc664f0d14657ee41c2df6f78d8942ec170fea33a447f84ec1644f62576eedd9 is annotation provenance only, never a resumable training state. Only treatment supervision differs.",
+      "data_and_reset": "Use identical immutable selected H011 train records, corpus and annotation artifact in both arms; reset both loaders intentionally to the same frozen mini-corpus while preserving identical original next_step, RNG state, consumed_tokens, total_steps and LR schedule. Only treatment consumes the checked_training_negatives descriptor. Its declared baseline-unknown, double-order-false tuples become explicit negatives. Existing positives, every other target, record boundaries, tokenization, model-input token/query tensor shapes, data order and packing stay unchanged. The explicit-false annotation table may gain rows; it is supervision, not an input-frame equality invariant.",
+      "h011_frozen_sample": "Consume the exact train records, source-shard SHA256 inventory, family/decontamination provenance and offset-witnessed freeze artifacts admitted by H011. H011 freezes two unique positive-bearing records per eligible source/language stratum using deterministic whole-file byte seeks, at most 64 attempts per stratum, and the next complete row at each accepted offset. Reuse those frozen records verbatim; H012 must not rescan, globally rank/select lowest IDs, reimplement the collection rule, or claim the resulting records are a uniform/random or corpus-representative sample. Selection is train-only and provenance-bound; this clause describes the H011 freeze contract, not a claim that H011 has survived.",
+      "equality_proofs": "Before execution and at checkpoints preserve corpus/annotation bytes, initial model/optimizer hashes, options except the descriptor, identical loader reset, token/query input shapes, per-update frame/RNG/physical plan and consumed-token/step cursor. Require the same initial RNG and optimizer state and identical per-update model inputs, physical plans and RNG-consumption schedules. At the endpoint require exactly52updates and equal saved step, loader cursor, consumed_tokens, total_steps and schedule. Additional declared false-label table rows, their loss contribution and learned parameters/moments may differ intentionally; source positives and unrelated truth values may not. Reject overshoot or an unexplained input/start/plan difference, not the intended supervision difference.",
+      "validation_and_test": "Keep native validation/test shards byte-identical to the existing full216 evaluation inputs, use them only for the final read-only evaluation, and never train on them, on H011 judged verdicts outside the exact training descriptor, or on the H012 evaluation audit sample. Preserve all 216 canonical document identities including documents with zero outputs in both reports.",
+      "runtime": "Use the existing guarded service-pause/shared-lock, paired-resume evidence, recovery guard and rolling GPU budget procedures. Do not independently operate the production service or GPU for this registration."
+    },
+    "evaluation": {
+      "cohort": "The complete unchanged native-216 evaluation cohort; exact canonical cohort SHA256, document multiset, all 216 source/language/id/hash identities and report-byte hashes are recorded from the actual matched-driver output, not fabricated here.",
+      "evaluator": {
+        "binary": "/home/christos/dre-scratch/experiments/H012-checked-negative-quality/bin/eval_modes",
+        "mode": "proposed",
+        "draws": 16,
+        "bootstrap": 200,
+        "bootstrap_seed": 20261016,
+        "threads": 1,
+        "cwd": "/home/christos/dre-scratch/triplet-runs/roi-gpu-20261103/source",
+        "admission_rule": "Before any H012 training or inference, build this binary from the exact committed checked-option integration source used by prod_train, retaining native-216 scoring semantics and the required sidecar tuple export. Freeze the source commit, deterministic build command/toolchain, sidecar schema, binary SHA256 and evaluator-reported identity in the H012 admission record; require the same admitted executable/identity in both arms. The compiled digest is unavailable at registration and is intentionally not pinned here; do not substitute the legacy roi-gpu-20261103 evaluator digest.",
+        "comparison": "Same actual binary, cwd, settings, native validation/test files, evaluation identities and scoring procedure in both arms; preserve report evaluator/settings identities. Different model hashes are the intended treatment consequence."
+      },
+      "per_document": "Preserve all 216 ordered cohort rows, including the three repeated exposures and zero-output rows, with row index, identity and native scoring provenance. For every row, set loss_stages.documents.stages.gold = raw native TP + raw native FN and stages.native_tp = raw native TP from untouched native source scoring; the recall guard uses these native fields, not precision-audit estimates. For partial REDFM/SREDFM rows, report counts.tp and counts.fp for the precision comparison as the row-specific estimated audited TP/FP below; retain raw native TP/FP/FN separately. Other source rows retain native counts. Do not require audited source-positive counts to reconcile to native TP because their exact alias/matching semantics differ; reconcile each report's raw native totals and audit estimates to their own per-row records and aggregates.",
+      "precision_audit": {
+        "population": "For each arm, audit every unique exact non-positive proposed assertion from REDFM/SREDFM within its ordered cohort row, keyed by exact raw subject-span/predicate/object-span and canonical assertion ID. Exclude only exact matches to known source-positive assertions, which are counted supported under the explicit assumption that source positives are true. Include all other assertions, even those current production false-target heuristics or native target labels mark false; do not presume existing negative heuristics are true-negative.",
+        "freeze": "After all 52 updates and mean construction, freeze each arm's ordered 216-row output inventory, including the three repeated exposures as distinct rows, all exact per-row candidate populations, source/language, N_i, row index, canonical assertion ID, record hash and immutable output/provenance hashes before judgment. Use zero-based indices in the exact ordered cohort row sequence. Derive candidate_id = SHA256(UTF8(decimal rowIndex + NUL + canonicalAssertionID)); retain candidate_id, canonicalAssertionID, record hash and exact tuple for every candidate. Freeze the sample seed/rule and complete manifest before judgments; no adaptive replacement or post-judgment changes.",
+        "sample": "Sample at most 600 candidates per arm. For each ordered REDFM/SREDFM row i, census when N_i <= 2; for each other nonempty row start with n_i = 2. Allocate any remaining budget up to 600 proportionally to each row's residual N_i - n_i, using deterministic largest-remainder apportionment; break equal remainders by ascending SHA256 hash rank under the fixed seed H012-checked-negative-quality-audit-v1. If total population is at most 600, census it. Within each row select the n_i candidates with lowest SHA256(UTF8(seed + NUL + candidate_id)), with candidate_id as a deterministic collision tie-break. Record every N_i, n_i, inclusion weight N_i/n_i, quota/remainder, rank and selected item. There are at most 216 rows, so the minimum allocation is at most 432 items. Obtain two cheap independent prompt-order judgments per selected assertion. Supported means both orders support; disagreements, uncertainty and unresolved outcomes count unsupported for evaluation only. Missing either vote invalidates the audit/report; do not score it as false.",
+        "estimation": "Let K_i be the number of exact known source-positive unique assertions in partial row i, and true_i the sampled candidates in that row supported in both orders. For every nonempty sampled row use audited TP_i = K_i + N_i * (true_i/n_i) and FP_i = N_i * ((n_i - true_i)/n_i); these are inverse-probability-weighted estimates, not integer ground truth. Set the report precision counts for that partial row to these values. Other source rows keep native counts. Source positives are assumed true; no audit label establishes human accuracy. Keep all raw sample counts, per-row weights, estimated counts and raw native scoring counts in provenance. Do not reconcile K_i or audited TP_i against native TP: exact source-positive alias matching differs. If a required row is empty, record N_i=0 and no weight; missing votes, incomplete coverage/provenance, or inability to represent row estimates without changing the registered decision semantics blocks scoring.",
+        "uncertainty": "The existing decide.mjs paired canonical-document bootstrap (2,000 resamples, seed 20261106, 95% percentile interval) tests report precision and the separately preserved raw-native native_tp/gold deltas over the complete ordered216-row cohort, retaining repeated exposures in canonical document clusters. Retain row-sampling and two-order disagreement/unresolved counts separately; the document bootstrap does not capture audit sampling, labeling, run-seed or checkpoint-phase uncertainty. Unresolved complete votes count unsupported only for the evaluation estimate; any missing vote invalidates the audit. This is a conservative model-judged estimate, not a human accuracy estimate. H011 training labels and H012 evaluation audit labels remain disjoint and immutable."
+      }
+    },
+    "baseline_temporal_tolerance": {
+      "source": "Read-only actual native-216 H009 reports from the fixed run-1823b trajectory; report files were summarized directly from the production-host artifacts on 2026-11-10. The available successive registered raw-checkpoint observations are step 1823, 1919 and 2015 (96-update intervals), not five adjacent saved checkpoints; intermediate native-216 evaluations do not exist in the located H009 report inventory. These are temporal observations, not independent runs.",
+      "reports": [
+        {
+          "checkpoint": 1823,
+          "path": "/home/christos/dre-scratch/experiments/H009-trajectory-weight-average/confirmation/1823-native216.json",
+          "source_test_action": "/home/christos/dre-scratch/experiments/H009-trajectory-weight-average/test-2/control/action.json",
+          "model_sha256": "e230e4169f8cb78fe5939f2a7ea63e0dd652888d136f958ab3a20b5418c0dac7",
+          "cohort_sha256": "ab2f3dff7d5194e6399e418325b40d92970731b04c20b94b1b52cd3abe7357fb",
+          "tp_by_source": {"klue": 0, "redfm": 69, "redocred": 130, "sredfm": 229},
+          "native_tp_total": 428,
+          "native_fn_total": 981,
+          "native_gold_total": 1409,
+          "native_tp_over_gold": 0.30376153300212916
+        },
+        {
+          "checkpoint": 1919,
+          "path": "/home/christos/dre-scratch/experiments/H009-trajectory-weight-average/test-1/control/report.json",
+          "model_sha256": "d7d7a77cf290b48a8e04a38c7d1d457027e8e55befba92a7f97419674170efb9",
+          "cohort_sha256": "ab2f3dff7d5194e6399e418325b40d92970731b04c20b94b1b52cd3abe7357fb",
+          "tp_by_source": {"klue": 0, "redfm": 50, "redocred": 102, "sredfm": 228},
+          "native_tp_total": 380,
+          "native_fn_total": 1029,
+          "native_gold_total": 1409,
+          "native_tp_over_gold": 0.26969481902058196
+        },
+        {
+          "checkpoint": 2015,
+          "path": "/home/christos/dre-scratch/experiments/H009-trajectory-weight-average/test-3/control/report.json",
+          "model_sha256": "44a94fe4431c14c9d0c66106a8433131480e33029241b7ea123943a5918fa39b",
+          "cohort_sha256": "ab2f3dff7d5194e6399e418325b40d92970731b04c20b94b1b52cd3abe7357fb",
+          "tp_by_source": {"klue": 0, "redfm": 69, "redocred": 149, "sredfm": 252},
+          "native_tp_total": 470,
+          "native_fn_total": 939,
+          "native_gold_total": 1409,
+          "native_tp_over_gold": 0.33356990773598294
+        }
+      ],
+      "formula": "Use the stage metric native_tp/gold. The three reports have gold1409 and TP428,380,470, so register tolerance(maxTP-minTP)/gold=90/1409=0.063875088715401. This observed96-update-spaced trajectory range includes learning, is not independent-run or pure-noise evidence, and does not establish that smaller losses are harmless. The decider fails when the adverse point delta exceeds this tolerance AND its95% paired-document interval is wholly adverse. Preserve real native stage.gold=TP+FN and stage.native_tp=TP.",
+      "limitation": "Only three 96-updates-apart native-216 raw observations were available; the registered five-checkpoint averaged H009 reports are not raw temporal controls and were not substituted. If report re-admission shows these paths/identities are not the immutable native-216 reports stated here, stop: do not invent another tolerance or claim a valid noise range."
+    },
+    "alternatives": [
+      {
+        "option": "Full-joint checked-negative retraining",
+        "description": "Jointly retrain or redesign the extraction/scoring stack around audited false labels, rather than only adding exact false tuples to the existing loss.",
+        "cost": "Estimated high engineering, model/data integration and GPU cost; no measured H012 implementation or training cost exists. It changes more mechanisms and confounds attribution, so it is not selected."
+      },
+      {
+        "option": "Unmodified supervision",
+        "description": "Keep current supervision and do not consume the H011 checked-negative descriptor; this is the H012 control.",
+        "cost": "Measured incremental H012 annotation/integration/training cost for this arm is zero by design; it still incurs the matched control's execution/evaluation cost. It cannot test whether checked negatives improve quality."
+      },
+      {
+        "option": "Scorer-cache alternative",
+        "description": "Keep training unchanged and use a cached/serving-time scorer or output filtering path for reviewed assertions instead of training from those labels.",
+        "cost": "Estimated lower training integration than full-joint but introduces inference/cache maintenance, coverage/refresh and serving-cost risks; no implementation or latency measurement exists. It changes the deployment decision rather than testing the specified loss supervision."
+      },
+      {
+        "option": "Selected: existing-loss data augmentation",
+        "description": "Add only exact H011 checked-false assertions as negatives to the existing false-tuple likelihood/final-scorer supervision; no new architecture and no change to positives or unknowns.",
+        "cost": "Retrospective reference only: 600 double-order judgments took 382.432 seconds and used 1,339,104 input plus 70,486 output tokens; dollar cost is unknown. H011's prospective sample cost, H012 52-update paired training, five-checkpoint averaging, storage and native-216 evaluation costs are not measured. The existing H011 report notes 433.259 seconds for a different extraction216 task; it is not a cost estimate for this training pair. Measure every actual component before any ROI decision."
+      }
+    ],
+    "decision_separation": "The paired quality decision is solely the pre-registered precision signature and native_tp guardrail. Statistical significance does not establish positive ROI. Separately compare measured curation/judging, integration, matched training, averaging/storage and evaluation costs against the estimated precision/recall effect, uncertainty, source/language concentration and number of newly useful labels. If costs are unavailable, record ROI as unresolved and do not claim the intervention is worth deployment; do not change significance criteria to encode cost."
+  },
+  "costs": {
+    "measured": {
+      "historical_judging_reference": "600 retrospective double-order judgments: 382.432 seconds, 1,339,104 input tokens, 70,486 output tokens; dollar cost unknown. Not a measurement of H011/H012 prospective labels.",
+      "historical_extraction_reference": "433.259 seconds for a separate extraction216 task, during a 7.8111-minute planned production pause; not an estimate of the H012 training or report job."
+    },
+    "unmeasured": {
+      "prospective_judging": "H011 train-only collection/verdict acquisition and H012 per-arm sampled output audit; record actual time, tokens and dollar cost.",
+      "training": "Native 52-update pair, six-update smoke, warm-start/reset overhead and time attributable to this experiment; no measured cost is claimed.",
+      "means_and_evaluation": "Five-checkpoint averaging CPU/RAM/storage, full216 evaluations, reports and any pause overhead; no measured H012 cost is claimed."
+    },
+    "budget": "Use the existing shared production-service lock, independent restart guard and rolling GPU pause budget; register actual predicted GPU minutes after measured smoke/step timing and refuse execution if the full unshortened plan exceeds the remaining cap. Do not assume free GPU time or shorten 52 updates to fit a budget.",
+    "roi": "A separate post-effect decision must compare actual total incremental curation/integration/training/evaluation/storage cost with the observed weighted precision/recall effect, its paired interval, label yield and stratum concentration. Cost effectiveness is not part of the decide.mjs test signature; significance alone is insufficient to justify deployment."
+  },
+  "confounders": [
+    "The H011 train corpus is a deterministic small train-only subset; train outputs may be in-sample and neither H011 label yield nor H012 quality generalizes to the full corpus without further evidence.",
+    "Judgment sampling and two-order model-judge uncertainty are not captured by the canonical-document paired bootstrap. Unresolved H012 audit outputs count unsupported only for evaluation and are not facts or training labels.",
+    "Training seeds, temporal checkpoint phase and the matched adaptation trajectory remain sources of uncertainty; the five-member means and H009 tolerance do not estimate across-run uncertainty.",
+    "The native-TP tolerance is based on three observed H009 raw checkpoints separated by 96 updates, not consecutive-update noise or a calibrated distribution. It is a permissive measured temporal range, not a guarantee that losses below 90 are harmless.",
+    "Different output populations between arms can affect audit sample composition. Freeze each arm's whole population and strata before judging, retain N_h/n_h and use the same sampling rule; do not compare only convenient or overlapping outputs.",
+    "Changes outside the declared exact unknown-to-false annotations invalidate attribution: existing positives, already-false or other unknown targets, validation/test inputs, tokenizer, native source-truth rules, data order, model-input physical plan, starting model/optimizer or report scoring must not change. Additional explicit-negative supervision rows and their loss/gradient effects are the intended treatment, not an invalidation."
+  ],
+  "interpretation": {
+    "survives": "Only if the paired audited precision effect on REDFM/SREDFM has a 95% interval above zero, its point estimate meets min_effect 0, and the native_tp loss does not exceed the registered measured-range guardrail. This is an estimated conservative audited precision result, not human-verified accuracy or a causal guarantee beyond this matched run.",
+    "killed": "A failed precision signature or a native_tp adverse effect exceeding the tolerance with a wholly adverse 95% paired interval is evidence against this registered one-window intervention; do not select a better checkpoint, source, stratum, or alternate scoring rule after seeing results.",
+    "invalid": "Missing H011 survival, failed/absent target-use smoke, unmatched inputs/start/optimizer/RNG/physical plan, changed validation bytes, incomplete identities, missing native loss-stage fields, changed evaluator/settings, unrecorded audit sampling, or H011/H012 label leakage invalidates the comparison. It is not a treatment quality verdict.",
+    "roi": "A statistical quality survival is not an automatic deployment decision. Make a separate cost-versus-effect decision only after actual curation, integration, training, mean, storage and evaluation costs are recorded; unresolved cost is not zero cost.",
+    "h011_status": "No H011 survival result is claimed by this registration."
+  },
+  "review": {
+    "status": "approved",
+    "notes": "Independent falsification review approved the corrected registration before training: same raw resumable start, six-update prefix within52, equal five-checkpoint means, all-non-positive row-stratified audit and conditional model-judged precision. No additional efficacy threshold or experiment required. Execution still requires independent driver correctness inspection, persisted H011 survival and actual directed-gradient/target-use proof. Audit-sampling, judge accuracy, unannotated recall and source-specific harm remain disclosed limitations."
+  },
+  "decision": null
+}
