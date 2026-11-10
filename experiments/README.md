@@ -130,3 +130,23 @@ H013 attempted the inference-only 54-document check with no new training or judg
 
 The existing audit/report tools bind populations, judgments and sampler/preparer source hashes. They must not turn unknown judgments into training negatives or interpret disappearing outputs alone as improved precision.
 
+## Body probe
+
+Diagnostic for whether the encoder body or the relation head limits decisions between gold entities. `export_entity_features` loads a bundle, runs only the source encoder on each record exactly as extraction tokenizes and encodes it (records over `config.encoder.max_tokens` are skipped and listed), and mean-pools the final encoder states over every token overlapping any mention of each gold entity. It writes `PREFIX.f32` (little-endian f32 rows, width `config.encoder.backbone.d_model`) and `PREFIX.json` (documents, entity rows, mention byte spans, gold relations, skip counts). The encoder runs on the GPU device, so run the exporter only while the GPU is free; build with `--features cuda` on CUDA hosts.
+
+`fit.mjs` trains a frozen-feature probe on all ordered gold-entity pairs (`[s, o, s*o, |s-o|]`, one 256-wide SiLU layer, per-label sigmoid BCE, at most 3× no-relation pairs per training document, Adam, 10 epochs, seeds 20261107–20261109 run concurrently). Epoch and one global probability threshold are chosen on a fixed 10% of training documents. It reports micro P/R/F1 and TP/FP/FN over (subject, object, label) triples per seed, mean/min/max over seeds, and per closest subject–object mention byte-gap bucket `[0,1)`, `[1,100)`, `[100,300)`, `[300,1000)`, `[1000,inf)`, next to an entity-type-pair label-prior baseline. `--eval-ids` takes a JSON list of `{"source","language","id"}` and scores only those documents; listed documents the exporter skipped are reported with the skip reason.
+
+```sh
+BUNDLE=/path/to/bundle
+PREPARED=/home/christos/data/dre/relations/prepared/redocred/en
+OUT=/home/christos/dre-scratch/experiments/body-probe
+cargo build --release --bin export_entity_features
+target/release/export_entity_features --bundle "$BUNDLE" --records "$PREPARED/train.jsonl" --output "$OUT/train"
+target/release/export_entity_features --bundle "$BUNDLE" --records "$PREPARED/validation.jsonl" --output "$OUT/validation"
+bun experiments/tools/body-probe/fit.mjs --train "$OUT/train" --eval "$OUT/validation" --output "$OUT/result.json"
+bun experiments/tools/body-probe/fit.mjs --train "$OUT/train" --eval "$OUT/validation" \
+  --eval-ids "$OUT/native216-redocred-ids.json" --output "$OUT/result-native216.json"
+```
+
+`--max-documents N` and `--skip-documents N` limit the exporter to a slice of the records file. `fit.mjs --threads N` sets worker threads per seed (default: a third of the CPU threads minus one).
+

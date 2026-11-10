@@ -21,7 +21,20 @@ Measured so far, offline from existing reports (production mean model `fc664f0d�
 
 Steps, cheapest first:
 
-1. **Gold-entity counterfactual** (no code; one pause of about 16 minutes estimated): `eval_modes --modes all` on the production mean. Gold spans replace span proposal; the change in pool losses and TP is the span component's recoverable gold. At 1680, gold spans cut pair-absent losses 31% → 6% but recall only rose to 42%, pointing past spans.
+1. **Gold-entity counterfactual — done 2026-11-11** (pause 16.7 minutes). `eval_modes --modes all` on the production mean; proposed mode reproduced the earlier report exactly (TP/FP/FN 500/564/909). Gold-entity mode skips 50 documents whose provided mentions belong to several entities, so both modes are compared on the same 166 documents (1,112 gold):
+
+   | Same 166 documents | Proposed spans | Gold spans | Change |
+   |---|---:|---:|---:|
+   | TP (recall) | 402 (36.2%) | 561 (50.4%) | +159 |
+   | FP (ReDocRED only) | 564 | 1,209 | +645 |
+   | Pair never in pool | 257 | 58 | −199 |
+   | Gold relation never proposed | 185 | 143 | −42 |
+   | Beaten in its slot by another fact | 245 | 296 | +51 |
+   | Beaten by EMPTY | 23 | 54 | +31 |
+
+   Span proposal accounts for 159 of 710 missed triples (22%). With perfect spans, 350 of the remaining 551 misses lose at the scorer and 143 are never proposed with the gold relation by the circuit's relation factor. By closest slot, gold-span losses are mostly to unrated pairs between annotated entities on SREDFM (224) and to wrong rated pairs, other gold triples and EMPTY on ReDocRED (52, 37, 34). Exact ReDocRED precision falls 21.7% → 13.3% because outputs now land on real entity pairs: the scorer cannot tell true from false relations between real entities. Report: Spark `experiments/evidence/component-attribution/step1-gold-entities-216/`.
+
+   Distance check (offline, same report): with gold spans, the chance that an in-pool gold triple wins its slot is 61% when the closest subject and object mentions are under 100 bytes apart, 42–45% at 100–999 bytes and 6% at 1,000 bytes or more; 41% of gold triples are at least 100 bytes apart. Proposed mode shows the same drop, plus pool coverage falling from 66% to 46% (14% beyond 1,000 bytes). The encoder's local attention covers 24 tokens plus 16 relay keys, and the scorer's pair context uses 24-token flanks, so long-range pair evidence is a candidate limit in both the body and the scorer. The effect is mixed with source and document length; step 2 and the body probe must separate them. Script: `distance-attribution.mjs` beside the reports.
 2. **Gold-factor likelihood** (eval-only code): teacher-force each gold triple through the trained circuit and report, per round, its log-probability and rank under each factor (relation, subject start/end, object start/end). Locates which circuit factor drops the 583 pool-absent gold, and whether a larger draw budget could reach them. The same quantity on training documents separates generalization from capacity.
 3. **Unscored-winner identity** (small eval-only code in loss stages): classify the 304 slot losses to unscored candidates as wrong boundary of the gold entity, another annotated entity in an unrated pair, or a non-entity span. Separates scorer boundary discrimination from partial-annotation artifacts.
 4. **Body probe** (only for the factor step 2 implicates): fit a small probe on exported encoder states for that factor. A probe far better than the head means the information is in the body and the head loses it; a probe no better means the body is the limit.
