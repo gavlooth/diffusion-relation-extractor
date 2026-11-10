@@ -1,7 +1,7 @@
 {
   "id": "H013-checked-negative-screen",
   "created": "2026-11-10T14:49:37Z",
-  "status": "registered",
+  "status": "withdrawn",
   "claim": "On the fixed native54 validation set, the already saved six-update checked-negative model reproduces fewer previously double-checked false assertions than the unchanged-supervision model, without clearly worsening precision within the reviewed assertion set or losing native positives beyond the observed native54 temporal range. This is a small component-usefulness screen, not a general extraction-quality or training-capability verdict.",
   "mechanism": "Evaluate only the two existing step2021 endpoints. No training, new checkpoints, weight means, new judgments or output-dependent case selection. Reuse the fixed135 reviewed assertions:105 unsupported,15 supported and15 uncertain across46 unique validation documents. Count exact source-byte/predicate assertions within this fixed universe; uncertain and new assertions remain unresolved. Keep native TP/gold separately. The known cases were selected from an older model, so no population precision estimate is inferred.",
   "signature": [{"metric":"fp","direction":"down","min_effect":0}],
@@ -65,5 +65,15 @@
     "invalid":"Changed pinned inputs, wrong cohort, missing rows/judgments, changed model/evaluator hashes or incomplete inference means no screen verdict; do not invent data or silently expand the GPU allowance."
   },
   "review":{"status":"approved","notes":"Independent falsification review approved the fixed-case screen, unchanged signature and guards, before new inference. Approval is not a global capability verdict or wrapper code review.135 unique cases become138 row-exposures because one document repeats: maxima106 unsupported,16 supported,16 uncertain. Keep duplicate-linked bootstrap, native positives and unresolved-output diagnostics. Review introduced no extra effect or retention threshold; existing protocol and the measured native54 temporal range remain the criteria."},
-  "decision":null
+  "decision":{
+    "outcome":"invalid_execution",
+    "quality_verdict":null,
+    "reason":"Control completed54 native documents, then the scoring wrapper requested report.json.native.json.proposed-tuples.json instead of the native output report.json.native.proposed-tuples.json. The runner stopped before treatment; no paired reports or decider verdict exist. This is a file-handling failure, not evidence for or against checked negatives.",
+    "actual_pause":{"start":"2026-11-10T15:15:24.239Z","end":"2026-11-10T15:21:07.605Z","minutes":5.722766666666667},
+    "control_eval_seconds":164.769,
+    "recovery":"Corrected native sidecar filename handling; full CLI CPU replay of the saved control files passed, preserving54 rows and nativeTP97/gold287. Replay is not new inference or a quality comparison. The original evaluator pin above records the attempted version and is not retroactively changed.",
+    "production":"Original service active; actual optimizer update2470 observed after the pause, loss8.606752157211304.",
+    "next":"Stop without an automatic retry, larger allowance, new training or judging. Preserve both saved models and raw control evidence. No benefit has been demonstrated.",
+    "evidence_root":"/home/christos/dre-scratch/experiments/H013-checked-negative-screen"
+  }
 }

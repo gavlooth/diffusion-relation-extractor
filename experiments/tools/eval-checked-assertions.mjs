@@ -209,10 +209,11 @@ export async function main(args = process.argv.slice(2)) {
   if (checkedBundle.manifest_sha256 !== options['--bundle-manifest-sha256']) fail('bundle manifest SHA256 differs from pin');
   const wrapperSha = await hashFile(fileURLToPath(import.meta.url));
   const rawReport = `${output}.native.json`;
-  await Promise.all([rawReport, `${rawReport}.proposed-tuples.json`, output].map(requireAbsent));
+  const rawSidecar = `${output}.native.proposed-tuples.json`;
+  await Promise.all([rawReport, rawSidecar, output].map(requireAbsent));
   await runNative(binary, nativeArgs.map((value, index) => value === output && nativeArgs[index - 1] === '--output' ? rawReport : value));
   const [reportBytes, sidecarBytes] = await Promise.all([
-    readFile(rawReport), readFile(`${rawReport}.proposed-tuples.json`),
+    readFile(rawReport), readFile(rawSidecar),
   ]);
   if (await hashFile(coveragePath) !== options['--coverage-sha256']) fail('coverage changed during native evaluation');
   const result = scoreCheckedAssertions({ report: JSON.parse(reportBytes), sidecar: JSON.parse(sidecarBytes),
