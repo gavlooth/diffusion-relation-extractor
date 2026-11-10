@@ -2,6 +2,33 @@
 
 ## Current state (2026-11-09)
 
+**Component bottleneck search (2026-11-11).** Validation F1 has been flat at about 35% (single readings 28–42%) for 840 updates of run-1823b while training losses fell about 8%, so more of the same training is not the next step. Goal: find which part limits quality — the encoder body, the H2 span prior, the circuit's proposal factors (relation leaf, subject start, conditional span pointers, draw budget, recurrence), the final scorer MLP, EMPTY abstention or document selection — before changing any of them. Each step measures a component's recoverable gold triples; only the top-ranked component gets a ledger idea.
+
+Measured so far, offline from existing reports (production mean model `fc664f0d…`, native-216, 1,409 gold):
+
+| Where gold is lost | Gold | Component |
+|---|---:|---|
+| Output | 500 | — |
+| Entity pair never in retained pool | 347 | Span proposal or pairing in the circuit |
+| Pair in pool, gold relation never proposed | 236 | Circuit relation factor |
+| In pool, loses its closest slot to an unscored candidate (non-entity span or unrated pair) | 304 | Scorer, or partial annotation |
+| Loses to another gold triple in the same slot | 41 | Slot capacity |
+| Loses to a wrong rated pair or relation | 31 | Scorer discrimination |
+| Loses to EMPTY | 24 | Abstention |
+| Removed by document selection | 0 | Not a bottleneck |
+
+(The four loss rows classify each in-pool gold triple by its closest slot under independent per-slot winners, so they sum to 400 rather than the 326 final losses: document selection still outputs 74 of them. Script and output: Spark `experiments/evidence/component-attribution/`.) Other facts: 37% of circuit draws are invalid in every round; round-10 training NLL is only 3% below round 1, so nine extra rounds barely change the circuit's likelihood; the encoder is trained (`freeze_encoder: false`); every update is clipped (gradient norm about 20 against 1). The scorer emits a fact in 95% of slots, but shifting EMPTY's score did not help at checkpoint 1680.
+
+Steps, cheapest first:
+
+1. **Gold-entity counterfactual** (no code; one pause of about 16 minutes estimated): `eval_modes --modes all` on the production mean. Gold spans replace span proposal; the change in pool losses and TP is the span component's recoverable gold. At 1680, gold spans cut pair-absent losses 31% → 6% but recall only rose to 42%, pointing past spans.
+2. **Gold-factor likelihood** (eval-only code): teacher-force each gold triple through the trained circuit and report, per round, its log-probability and rank under each factor (relation, subject start/end, object start/end). Locates which circuit factor drops the 583 pool-absent gold, and whether a larger draw budget could reach them. The same quantity on training documents separates generalization from capacity.
+3. **Unscored-winner identity** (small eval-only code in loss stages): classify the 304 slot losses to unscored candidates as wrong boundary of the gold entity, another annotated entity in an unrated pair, or a non-entity span. Separates scorer boundary discrimination from partial-annotation artifacts.
+4. **Body probe** (only for the factor step 2 implicates): fit a small probe on exported encoder states for that factor. A probe far better than the head means the information is in the body and the head loses it; a probe no better means the body is the limit.
+5. Register one ledger idea for the component with the most recoverable gold per unit of cost and test it with the usual paired protocol.
+
+Steps 2 and 3 share one evaluation run. Diagnostic pauses use `experiments/tools/diagnostic-eval.mjs`, which shares the runner's lock, GPU lock, rolling pause budget and restart path, and never produces an experiment verdict.
+
 **Checked training mistakes (2026-11-10).** H011 collected outputs from46 decontaminated training documents and checked600 predictions twice with the cheap judge:31 supported,500 wrong,69 uncertain. This yielded449 new exact false assertions; existing positive coverage stayed98. The registered availability comparison survived:449 additional covered mistakes, paired95% interval[401,499]. This is label availability, not a measured extraction improvement. Collection paused training3.3995 minutes; judging took343.686 seconds and1,299,008 input/58,639 output tokens. Dollar cost is unavailable.
 
 **ROI-first plan (2026-11-10).** The hours-long H012 comparison is withdrawn. Both versions completed six updates and are saved at step 2021. The 449 checked negatives affected all six treatment updates; losses and gradients were finite. Better predictions have not been demonstrated. Production remains unchanged.
