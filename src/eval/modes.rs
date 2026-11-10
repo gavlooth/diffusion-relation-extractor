@@ -1,6 +1,10 @@
 //! Fixed native-validation referee. No fitting, checked diagnostics, or test paths.
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ffi::OsString;
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use rand::{Rng, SeedableRng, rngs::StdRng};
@@ -8,11 +12,80 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use dre_text::source::{sha256, sha256_hex};
 use crate::extract::{EntityMentions,ExtractError,Extraction,ExtractionMode,Extractor,SpanInput};
-use crate::train::checkpoint_bundle::{TOKENIZER_CONFIG_FILE, WEIGHTS_FILE};
+use crate::train::checkpoint_bundle::{MANIFEST_FILE, TOKENIZER_CONFIG_FILE, WEIGHTS_FILE};
 use crate::train::production_data::{LoaderConfig, ProductionExample, fixed_native_validation};
 
 /// Cohort seed is independent of every evaluated checkpoint's training seed.
 pub const COHORT_SEED: u64 = 20261015;
+#[derive(Debug, Clone, Serialize)]
+struct TupleEndpoint {
+    entity_id: String,
+    start_byte: usize,
+    end_byte: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct EmittedTuple {
+    subject: TupleEndpoint,
+    predicate_id: String,
+    object: TupleEndpoint,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct TupleDocument {
+    source: String,
+    language: String,
+    id: String,
+    record_sha256: String,
+    tuples: Vec<EmittedTuple>,
+}
+
+#[derive(Debug, Serialize)]
+struct TupleCohort {
+    name: String,
+    seed: u64,
+    sha256: String,
+    split: String,
+    record_rows: usize,
+}
+
+#[derive(Debug, Serialize)]
+struct TupleProvenance {
+    bundle_manifest_sha256: String,
+    model_sha256: String,
+    evaluator_sha256: String,
+    cohort: TupleCohort,
+}
+
+#[derive(Debug, Serialize)]
+struct ProposedTupleSidecar {
+    version: u32,
+    kind: &'static str,
+    manifest: TupleProvenance,
+    documents: Vec<TupleDocument>,
+}
+
+pub struct Evaluation {
+    report: Value,
+    proposed_tuples: ProposedTupleSidecar,
+}
+
+fn emitted_tuples(extraction: &Extraction) -> Vec<EmittedTuple> {
+    extraction.slots.iter().filter(|slot| slot.emitted).map(|slot| EmittedTuple {
+        subject: TupleEndpoint {
+            entity_id: slot.subject_entity_id.clone(),
+            start_byte: slot.subject_span.start(),
+            end_byte: slot.subject_span.end(),
+        },
+        predicate_id: slot.predicate_id.clone(),
+        object: TupleEndpoint {
+            entity_id: slot.object_entity_id.clone(),
+            start_byte: slot.object_span.start(),
+            end_byte: slot.object_span.end(),
+        },
+    }).collect()
+}
+
 #[derive(Debug, Clone)]
 pub struct Options {
     pub bundle: PathBuf,
@@ -377,7 +450,7 @@ pub(super) fn report_mode_coverage(report:&mut Value,evaluated:usize,failures:Ve
     object.insert("metric_scope".into(),"successfully evaluated documents only; skips never count as zero-score documents".into());
 }
 
-pub fn evaluate(options:&Options)->Result<Value,String> {
+pub fn evaluate(options:&Options)->Result<Evaluation,String> {
     if !matches!(options.documents,54|216|1000)||options.bootstrap_samples<100||options.threads==0 {
         return Err("documents must be 54, 216 or 1000; bootstrap >=100; threads positive".into());
     }
@@ -385,6 +458,8 @@ pub fn evaluate(options:&Options)->Result<Value,String> {
     let executable=std::env::current_exe().map_err(|e|e.to_string())?;
     let evaluator_sha256=crate::train::checkpoint_bundle::checksum(&executable).map_err(|e|e.to_string())?;
     let mut extractor=Extractor::from_bundle(&options.bundle).map_err(|e|e.to_string())?;
+    let bundle_manifest_sha256=crate::train::checkpoint_bundle::checksum(&options.bundle.join(MANIFEST_FILE))
+        .map_err(|error|error.to_string())?;
     extractor.record_round_readouts=true;
     // Captures the retained candidate pool for loss-stage accounting; selection is unchanged.
     extractor.capture_diagnostics=true;
@@ -393,12 +468,13 @@ pub fn evaluate(options:&Options)->Result<Value,String> {
     let relations=extractor.model.encode_relations(&extractor.tokenizer,&extractor.config.ontology.relations,&dre_core::gpu_device())?;
     let pool=rayon::ThreadPoolBuilder::new().num_threads(options.threads).build().map_err(|e|e.to_string())?;
     let mut modes=serde_json::Map::new();
+    let mut tuple_documents=Vec::with_capacity(examples.len());
     for (name,mode,provided) in [
         ("provided_entities",ExtractionMode::ProvidedEntities,true),
         ("proposed_entities",ExtractionMode::ProposedEntities,false),
     ].into_iter().filter(|&(_,_,provided)|!(options.proposed_only&&provided)) {
         let mode_started=Instant::now();
-        let evaluate_document=|example:&ProductionExample|->Result<(DocumentScore,super::loss_stages::LossDocument),ExtractError> {
+        let evaluate_document=|example:&ProductionExample|->Result<(DocumentScore,super::loss_stages::LossDocument,Vec<EmittedTuple>),ExtractError> {
             let entities:Vec<_>=if provided {example.record.entities.iter().map(|e|EntityMentions {
                 id:format!("e{}",e.id),mentions:e.mentions.iter().map(|m|SpanInput {start_byte:m.start,end_byte:m.end}).collect()
             }).collect()} else {Vec::new()};
@@ -409,14 +485,25 @@ pub fn evaluate(options:&Options)->Result<Value,String> {
             let seconds=now.elapsed().as_secs_f64();
             let (boundary_variants,missed_spans)=super::boundaries::diagnostics(example,&extraction,&extractor.config);
             let loss=super::loss_stages::LossDocument::from_extraction(example,&extraction,&extractor.config);
-            Ok((DocumentScore {id:example.record.id.clone(),source:example.record.source.clone(),language:example.record.language.clone(),
+            let tuples=if mode==ExtractionMode::ProposedEntities {emitted_tuples(&extraction)}else{Vec::new()};
+            let document=DocumentScore {id:example.record.id.clone(),source:example.record.source.clone(),language:example.record.language.clone(),
                 record_sha256:record_digest(example),counts:score(example,&extraction,&extractor.config,provided),seconds,boundary_variants,missed_spans,
                 round_counts:round_counts(example,&extraction,&extractor.config),
                 proposed_selected_candidate_diagnostics:super::slot_diagnostics::SelectedCandidateDiagnostics::from_extraction(example,&extraction,&extractor.config),
-                refinement:extraction.refinement},loss))
+                refinement:extraction.refinement};
+            Ok((document,loss,tuples))
         };
         let (scored,failures)=mode_document_map(&pool,&examples,options.threads,mode,&evaluate_document)?;
-        let (documents,losses):(Vec<_>,Vec<_>)=scored.into_iter().unzip();
+        let mut documents=Vec::with_capacity(scored.len());
+        let mut losses=Vec::with_capacity(scored.len());
+        for (document,loss,tuples) in scored {
+            if mode==ExtractionMode::ProposedEntities {
+                tuple_documents.push(TupleDocument {source:document.source.clone(),language:document.language.clone(),
+                    id:document.id.clone(),record_sha256:document.record_sha256.clone(),tuples});
+            }
+            documents.push(document);
+            losses.push(loss);
+        }
         let wall=mode_started.elapsed().as_secs_f64();
         let refs:Vec<_>=documents.iter().collect();
         let mut overall=aggregate(&refs,options.bootstrap_samples,options.bootstrap_seed,Some(wall));
@@ -446,8 +533,36 @@ pub fn evaluate(options:&Options)->Result<Value,String> {
         report_mode_coverage(&mut report,documents.len(),failures);
         modes.insert(name.into(),report);
     }
+
+    let cohort_records=cohort["records"].as_array().expect("cohort has its ordered record inventory");
+    if tuple_documents.len()!=cohort_records.len()||!tuple_documents.iter().zip(cohort_records).all(|(document,record)|
+        record["source"].as_str()==Some(document.source.as_str())
+            &&record["language"].as_str()==Some(document.language.as_str())
+            &&record["id"].as_str()==Some(document.id.as_str())
+            &&record["record_sha256"].as_str()==Some(document.record_sha256.as_str())) {
+        return Err("proposed tuple sidecar documents do not match the ordered batch cohort".into());
+    }
     let manifest=extractor.manifest.as_ref().expect("loaded bundle manifest");
-    Ok(json!({"version":3,"bundle":options.bundle,"manifest":manifest,
+    let model_sha256=manifest.files.iter().find(|file|file.file==WEIGHTS_FILE)
+        .expect("verified bundle manifest contains model weights").sha256.clone();
+    let proposed_tuples=ProposedTupleSidecar {
+        version:1,
+        kind:"proposed_entity_relation_tuples",
+        manifest:TupleProvenance {
+            bundle_manifest_sha256,
+            model_sha256,
+            evaluator_sha256:evaluator_sha256.clone(),
+            cohort:TupleCohort {
+                name:cohort["name"].as_str().expect("cohort has a name").into(),
+                seed:cohort["seed"].as_u64().expect("cohort has a seed"),
+                sha256:cohort["sha256"].as_str().expect("cohort has a digest").into(),
+                split:cohort["split"].as_str().expect("cohort has a split").into(),
+                record_rows:cohort["record_rows"].as_u64().expect("cohort has a row count") as usize,
+            },
+        },
+        documents:tuple_documents,
+    };
+    let report=json!({"version":3,"bundle":options.bundle,"manifest":manifest,
         "evaluator_sha256":evaluator_sha256,
         "model_sha256":manifest.files.iter().find(|f|f.file==WEIGHTS_FILE).map(|f|&f.sha256),
         "posterior_policy_sha256":extractor.config.posterior_policy_sha256(),
@@ -467,7 +582,58 @@ pub fn evaluate(options:&Options)->Result<Value,String> {
             "error_buckets":"false-negative triples partition: missing decoded span; endpoints in inventory but not selected together by any final tuple; otherwise wrong relation or terminal duplicate/hard projection",
             "output_counters":"shared whole-triplet MLP scores over retained alternatives plus EMPTY; legality before candidate-aware duplicate/document constraint selection; reported solver-budget approximation; raw circuit probabilities remain separate",
             "span_recall":"unique exact raw gold mentions in the output entity inventory, including aliases; not coverage of every query; provided inputs are diagnostic only",
-            "calibration":"not fitted or applied; configured label decisions and guidance unchanged"}}))
+            "calibration":"not fitted or applied; configured label decisions and guidance unchanged"}});
+    Ok(Evaluation {report,proposed_tuples})
+}
+
+fn tuple_sidecar_path(report_path:&Path)->Result<PathBuf,String> {
+    let filename=report_path.file_stem().or_else(||report_path.file_name())
+        .ok_or_else(||format!("{} has no report filename",report_path.display()))?;
+    let mut sidecar_name=OsString::from(filename);
+    sidecar_name.push(".proposed-tuples.json");
+    Ok(report_path.with_file_name(sidecar_name))
+}
+
+fn write_atomic(path:&Path,bytes:&[u8])->Result<(),String> {
+    static NEXT_TEMP:AtomicU64=AtomicU64::new(0);
+    let parent=path.parent().filter(|parent|!parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    std::fs::create_dir_all(parent).map_err(|error|format!("{}: {error}",parent.display()))?;
+    let filename=path.file_name().ok_or_else(||format!("{} has no filename",path.display()))?;
+    loop {
+        let mut temporary_name=OsString::from(".");
+        temporary_name.push(filename);
+        temporary_name.push(format!(".{}.{}.tmp",std::process::id(),NEXT_TEMP.fetch_add(1,Ordering::Relaxed)));
+        let temporary=parent.join(temporary_name);
+        let mut file=match OpenOptions::new().write(true).create_new(true).open(&temporary) {
+            Ok(file)=>file,
+            Err(error) if error.kind()==std::io::ErrorKind::AlreadyExists=>continue,
+            Err(error)=>return Err(format!("{}: {error}",temporary.display())),
+        };
+        let result=file.write_all(bytes).and_then(|()|file.sync_all());
+        drop(file);
+        if let Err(error)=result {
+            let _=std::fs::remove_file(&temporary);
+            return Err(format!("{}: {error}",temporary.display()));
+        }
+        if let Err(error)=std::fs::rename(&temporary,path) {
+            let _=std::fs::remove_file(&temporary);
+            return Err(format!("{}: {error}",path.display()));
+        }
+        return Ok(());
+    }
+}
+
+pub fn write_evaluation(report_path:&Path,evaluation:&Evaluation)->Result<(),String> {
+    write_report(report_path,&evaluation.report)?;
+    let sidecar_path=tuple_sidecar_path(report_path)
+        .map_err(|error|format!("report was written to {} but proposed tuple sidecar path failed: {error}",report_path.display()))?;
+    let mut bytes=serde_json::to_vec_pretty(&evaluation.proposed_tuples).map_err(|error|format!(
+        "report was written to {} but proposed tuple sidecar serialization failed: {error}",report_path.display()))?;
+    bytes.push(b'\n');
+    write_atomic(&sidecar_path,&bytes).map_err(|error|format!(
+        "report was written to {} but proposed tuple sidecar {} could not be finalized: {error}",
+        report_path.display(),sidecar_path.display()))?;
+    Ok(())
 }
 
 pub fn write_report(path:&Path,report:&Value)->Result<(),String> {
@@ -521,6 +687,86 @@ mod tests {
             refinement:Default::default(),round_readouts:vec![round],
         };
         (example,extraction,config)
+    }
+    #[test]
+    fn proposed_tuple_sidecar_uses_only_emitted_slots_in_extraction_order_cpu(){
+        let (_,mut extraction,_)=rated_fixture("webred",3);
+        extraction.slots[1].emitted=false;
+        let tuples=emitted_tuples(&extraction);
+        assert_eq!(tuples.len(),2);
+        assert_eq!(tuples[0].subject.entity_id,"e0");
+        assert_eq!((tuples[0].subject.start_byte,tuples[0].subject.end_byte),(0,5));
+        assert_eq!(tuples[0].predicate_id,"webred:P3373");
+        assert_eq!(tuples[0].object.entity_id,"e1");
+        assert_eq!((tuples[0].object.start_byte,tuples[0].object.end_byte),(10,13));
+        assert_eq!(tuples[1].subject.entity_id,"e1","retained slot order is preserved");
+        assert_eq!(tuples[1].predicate_id,"webred:P3373");
+    }
+
+    struct SidecarScratch(PathBuf);
+    impl SidecarScratch {
+        fn new()->Self {
+            static NEXT:AtomicU64=AtomicU64::new(0);
+            let path=std::env::temp_dir().join(format!("dre-proposed-tuples-{}-{}",std::process::id(),NEXT.fetch_add(1,Ordering::Relaxed)));
+            std::fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+    }
+    impl Drop for SidecarScratch {
+        fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}
+    }
+
+    #[test]
+    fn proposed_tuple_sidecar_is_deterministic_and_report_survives_sidecar_failure_cpu(){
+        let scratch=SidecarScratch::new();
+        let evaluation=Evaluation {
+            report:json!({"version":3,"modes":{"proposed_entities":{"documents":[]}}}),
+            proposed_tuples:ProposedTupleSidecar {
+                version:1,kind:"proposed_entity_relation_tuples",
+                manifest:TupleProvenance {
+                    bundle_manifest_sha256:"bundle-manifest-hash".into(),model_sha256:"model-hash".into(),
+                    evaluator_sha256:"evaluator-hash".into(),
+                    cohort:TupleCohort{name:"native-216-v1".into(),seed:COHORT_SEED,sha256:"cohort-hash".into(),
+                        split:"validation".into(),record_rows:1},
+                },
+                documents:vec![TupleDocument {
+                    source:"redfm".into(),language:"en".into(),id:"doc-1".into(),record_sha256:"record-hash".into(),
+                    tuples:vec![EmittedTuple {
+                        subject:TupleEndpoint{entity_id:"entity_0".into(),start_byte:4,end_byte:9},
+                        predicate_id:"redfm:P3373".into(),
+                        object:TupleEndpoint{entity_id:"entity_1".into(),start_byte:15,end_byte:19},
+                    }],
+                }],
+            },
+        };
+        let report_path=scratch.0.join("batch.json");
+        write_evaluation(&report_path,&evaluation).unwrap();
+        let report_bytes=std::fs::read(&report_path).unwrap();
+        assert_eq!(report_bytes,serde_json::to_vec_pretty(&evaluation.report).unwrap());
+        let sidecar_path=scratch.0.join("batch.proposed-tuples.json");
+        let sidecar_bytes=std::fs::read(&sidecar_path).unwrap();
+        let sidecar:Value=serde_json::from_slice(&sidecar_bytes).unwrap();
+        assert_eq!(sidecar["manifest"]["bundle_manifest_sha256"],"bundle-manifest-hash");
+        assert_eq!(sidecar["manifest"]["model_sha256"],"model-hash");
+        assert_eq!(sidecar["manifest"]["evaluator_sha256"],"evaluator-hash");
+        assert_eq!(sidecar["manifest"]["cohort"]["sha256"],"cohort-hash");
+        assert_eq!(sidecar["documents"][0]["source"],"redfm");
+        assert_eq!(sidecar["documents"][0]["language"],"en");
+        assert_eq!(sidecar["documents"][0]["id"],"doc-1");
+        assert_eq!(sidecar["documents"][0]["record_sha256"],"record-hash");
+        assert_eq!(sidecar["documents"][0]["tuples"][0]["subject"]["start_byte"],4);
+        assert_eq!(sidecar["documents"][0]["tuples"][0]["predicate_id"],"redfm:P3373");
+        assert_eq!(sidecar["documents"][0]["tuples"][0]["object"]["end_byte"],19);
+
+        let second_report=scratch.0.join("repeat.json");
+        write_evaluation(&second_report,&evaluation).unwrap();
+        assert_eq!(std::fs::read(scratch.0.join("repeat.proposed-tuples.json")).unwrap(),sidecar_bytes);
+
+        let blocked_report=scratch.0.join("blocked.json");
+        std::fs::create_dir(scratch.0.join("blocked.proposed-tuples.json")).unwrap();
+        let error=write_evaluation(&blocked_report,&evaluation).unwrap_err();
+        assert!(error.contains("report was written"));
+        assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(blocked_report).unwrap()).unwrap(),evaluation.report);
     }
 
     fn assert_rated_scores(example:&ProductionExample,extraction:&Extraction,config:&crate::RelationExtractorConfig,

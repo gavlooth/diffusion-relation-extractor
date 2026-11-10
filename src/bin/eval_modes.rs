@@ -41,9 +41,14 @@ fn main() -> ExitCode {
             Err(error)=>{eprintln!("{error}");ExitCode::FAILURE},
         };
     }
-    let report = if test {diffusion_relation_extractor::eval::final_test::evaluate(&options)}
-        else {diffusion_relation_extractor::eval::modes::evaluate(&options)};
-    match report.and_then(|report|write_report(&path,&report)) {
+    let result=if test {
+        diffusion_relation_extractor::eval::final_test::evaluate(&options)
+            .and_then(|report|write_report(&path,&report))
+    } else {
+        diffusion_relation_extractor::eval::modes::evaluate(&options)
+            .and_then(|evaluation|diffusion_relation_extractor::eval::modes::write_evaluation(&path,&evaluation))
+    };
+    match result {
         Ok(())=>{println!("{}",path.display());ExitCode::SUCCESS},
         Err(error)=>{eprintln!("evaluation failed: {error}");ExitCode::FAILURE},
     }
