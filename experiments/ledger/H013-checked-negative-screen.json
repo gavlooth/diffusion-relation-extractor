@@ -12,8 +12,8 @@
   "tests": [{
     "tier":2,"kind":"fixed_checkpoint","cost_minutes":8,"differs":["model"],
     "report_identities": {
-      "control":{"model_sha256":"e4ad8335dad72b130748e64e10c61817a02f3a38b5b2d63e15be9c2e84f85367","cohort_sha256":"cfebfaef3b4dd45c42a6c5b5feb0f6cd06fd7fdc905d85fe2e842f14a097476f"},
-      "treatment":{"model_sha256":"3944f63da658ce9e3fd834404904d9701d34083fd5f709ddac2c85511d697eca","cohort_sha256":"cfebfaef3b4dd45c42a6c5b5feb0f6cd06fd7fdc905d85fe2e842f14a097476f"}
+      "control":{"evaluator_sha256":"1731d18df314ec35cab5a6f159f70c9fc352d02c6a24124f1ed7f1ce67e3ca8f","model_sha256":"e4ad8335dad72b130748e64e10c61817a02f3a38b5b2d63e15be9c2e84f85367","cohort_sha256":"cfebfaef3b4dd45c42a6c5b5feb0f6cd06fd7fdc905d85fe2e842f14a097476f"},
+      "treatment":{"evaluator_sha256":"1731d18df314ec35cab5a6f159f70c9fc352d02c6a24124f1ed7f1ce67e3ca8f","model_sha256":"3944f63da658ce9e3fd834404904d9701d34083fd5f709ddac2c85511d697eca","cohort_sha256":"cfebfaef3b4dd45c42a6c5b5feb0f6cd06fd7fdc905d85fe2e842f14a097476f"}
     },
     "control": {
       "kind":"fixed_checkpoint","bundle":"/home/christos/dre-scratch/experiments/H012-checked-negative-quality/control/latest",
@@ -64,6 +64,6 @@
     "killed":"No discernible benefit on this screen, or a guardrail failure, earns no additional spending. Do not chase another subset, seed or endpoint. This is not evidence that correctly checked negatives can never help after adaptation.",
     "invalid":"Changed pinned inputs, wrong cohort, missing rows/judgments, changed model/evaluator hashes or incomplete inference means no screen verdict; do not invent data or silently expand the GPU allowance."
   },
-  "review":{"status":"pending","notes":"Independent falsification review required before the single inference-only pause."},
+  "review":{"status":"approved","notes":"Independent falsification review approved the fixed-case screen, unchanged signature and guards, before new inference. Approval is not a global capability verdict or wrapper code review.135 unique cases become138 row-exposures because one document repeats: maxima106 unsupported,16 supported,16 uncertain. Keep duplicate-linked bootstrap, native positives and unresolved-output diagnostics. Review introduced no extra effect or retention threshold; existing protocol and the measured native54 temporal range remain the criteria."},
   "decision":null
 }
