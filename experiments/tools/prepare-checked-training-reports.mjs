@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFile, mkdir, writeFile, realpath, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { baselineTarget, recordHash } from './collect-training-assertions.mjs';
+import { baselineTarget, recordHash, assertionId } from './collect-training-assertions.mjs';
 import { validateEntryFile } from './validate-entry.mjs';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -21,11 +21,6 @@ function endpoint(tuple, side, record) {
     && span.start_byte >= 0 && span.start_byte < span.end_byte && span.end_byte <= bytes.length, 'invalid tuple source-byte span');
   const surface = new TextDecoder('utf8', { fatal: true }).decode(bytes.subarray(span.start_byte, span.end_byte));
   return { span, surface };
-}
-function candidateId(recordHash, subject, predicate, object) {
-  return sha(Buffer.from(JSON.stringify({ record_sha256: recordHash,
-    subject_span: [subject.start_byte, subject.end_byte], predicate_id: predicate,
-    object_span: [object.start_byte, object.end_byte] })));
 }
 
 export async function prepare(args) {
@@ -70,7 +65,7 @@ export async function prepare(args) {
     for (const tuple of output.tuples) {
       assert(typeof tuple.predicate_id === 'string' && tuple.predicate_id.startsWith(`${record.source}:`) && tuple.predicate_id !== 'NO_RELATION', 'invalid native predicate');
       const subject = endpoint(tuple, 'subject', record), object = endpoint(tuple, 'object', record);
-      const id = candidateId(digest, subject.span, tuple.predicate_id, object.span);
+      const id = assertionId(digest, subject.span, tuple.predicate_id, object.span);
       if (unique.has(id)) { duplicateEmissions++; continue; }
       unique.add(id);
       const baseline = baselineTarget(record, subject.span, object.span, tuple.predicate_id).value;
