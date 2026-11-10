@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use crate::extract::{EntityMentions, ExtractionMode, Extractor, SpanInput};
 use crate::train::checkpoint_bundle::{MANIFEST_FILE, TOKENIZER_CONFIG_FILE, WEIGHTS_FILE, checksum};
 use crate::train::production_data::{LoaderConfig, ProductionExample, fixed_native_test};
-use super::modes::{Options, DocumentScore, aggregate, slices, score, record_digest, document_map};
+use super::modes::{Options, DocumentScore, aggregate, slices, score, document_map};
 
 fn evaluate_document(extractor: &Extractor, example: &ProductionExample, provided: bool) -> Result<DocumentScore, String> {
     let entities: Vec<_> = if provided {example.record.entities.iter().map(|entity| EntityMentions {
@@ -20,7 +20,7 @@ fn evaluate_document(extractor: &Extractor, example: &ProductionExample, provide
         provided.then_some(entities.as_slice()), if provided {ExtractionMode::ProvidedEntities} else {ExtractionMode::ProposedEntities},
         facts.as_deref(), &example.output_schema).map_err(|e| format!("{}/{}/{}: {e}", example.record.source, example.record.language, example.record.id))?;
     Ok(DocumentScore {id: example.record.id.clone(), source: example.record.source.clone(),
-        language: example.record.language.clone(), record_sha256: record_digest(example),
+        language: example.record.language.clone(), record_sha256: example.record.sha256(),
         counts: score(example, &extraction, &extractor.config, provided), seconds: started.elapsed().as_secs_f64(),
         boundary_variants:BTreeMap::new(),missed_spans:Vec::new(),round_counts:Vec::new(),refinement:extraction.refinement,proposed_selected_candidate_diagnostics:Default::default()})
 }
@@ -52,7 +52,7 @@ pub fn evaluate(options: &Options) -> Result<Value, String> {
     let timing = json!({"source":first.source,"language":first.language,"documents":first.examples.len(),
         "seconds_both_modes":pilot_seconds,"projected_40_per_shard_seconds":projected_seconds,
         "selected_per_shard":per_shard,"rule":"40 lowest canonical SHA256 per native test shard; reduce to25 iff first-shard both-mode wall time times shard count exceeds7200 seconds; no metric inspected",
-        "pilot_record_hashes":first.examples.iter().map(record_digest).collect::<Vec<_>>(),
+        "pilot_record_hashes":first.examples.iter().map(|example|example.record.sha256()).collect::<Vec<_>>(),
         "pilot_reuse":"retained pilot documents are never evaluated again; discarded ranks26-40, if any, never enter metrics"});
     eprintln!("PILOT_TIMING {}", timing);
     let mut inventories = Vec::new();
@@ -61,14 +61,14 @@ pub fn evaluate(options: &Options) -> Result<Value, String> {
     for (index, shard) in shards.iter_mut().enumerate() {
         shard.selected_hashes.truncate(per_shard);
         let selected: HashSet<_> = shard.selected_hashes.iter().map(String::as_str).collect();
-        shard.examples.retain(|e| selected.contains(record_digest(e).as_str()));
+        shard.examples.retain(|e| selected.contains(e.record.sha256().as_str()));
         let overlength = shard.selected_hashes.len() - shard.examples.len();
         skipped += overlength;
         inventories.push(json!({"path":shard.path,"source":shard.source,"language":shard.language,
             "sha256":checksum(&shard.path).map_err(|e| e.to_string())?, "selected_record_hashes":shard.selected_hashes,
             "selected":shard.selected_hashes.len(),"usable":shard.examples.len(),"over_encoder_max_tokens":overlength}));
         records.extend(shard.examples.iter().map(|e| json!({"source":e.record.source,"language":e.record.language,
-            "id":e.record.id,"record_sha256":record_digest(e)})));
+            "id":e.record.id,"record_sha256":e.record.sha256()})));
         if index == 0 {
             proposed.retain(|d| selected.contains(d.record_sha256.as_str()));
             provided.retain(|d| selected.contains(d.record_sha256.as_str()));

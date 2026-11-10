@@ -4,6 +4,8 @@ use super::*;
 mod triplet;
 #[path = "production_head_targets.rs"]
 mod head_targets;
+#[path = "checked_training_negatives.rs"]
+pub(crate) mod checked_training_negatives;
 
 pub(super) const JOINT_METRIC_ROUNDS: usize = 10;
 pub(super) const JOINT_METRIC_WIDTH: usize = 30;

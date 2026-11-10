@@ -1456,6 +1456,63 @@ fn audited_webred_negative_only_predicate_supervises_tuple_and_scorer_gpu() {
     assert!(value.is_finite() && value > 0.0, "retained rated-only predicates must contribute their tuple complement loss");
 }
 
+#[test]
+#[ignore = "CUDA regression; requires DRE_TEST_GPU=1"]
+fn checked_training_negatives_penalize_only_the_exact_assertion_gpu() {
+    use super::super::checked_training_negatives::{CheckedTrainingNegatives, tests as checked};
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    let device = dre_core::gpu_device().autodiff();
+    let (mut example, config) = checked::partial_example();
+    let original = example.record.clone();
+    let label = crate::schema_domain::native_label_index(&config, "redfm", "redfm:instance of").unwrap();
+    let positive_label = crate::schema_domain::native_label_index(&config, "redfm", "redfm:country").unwrap();
+    let fixture = checked::file(&checked::body(&example));
+    let mut input = CheckedTrainingNegatives::load(&fixture.0, &config).unwrap();
+    let tokens = example.tokenized.len();
+    let layout = BatchLayout::new(DocumentLayout::packed(vec![vec![tokens]], tokens), &device);
+    let plan = SlotPlan::queries(&layout.host, &[vec![2]]).unwrap();
+    let head = TripletDenoiserConfig::new().with_hidden(4).with_heads(1).with_head_dim(4)
+        .with_graph_hidden(4).with_circuit_states(64).with_slot_chunk(2).init(&device);
+    let source = Tensor::<3>::full([1, tokens, 4], 0.2, &device).require_grad();
+    let offsets = example.tokenized.tokens().iter().map(|token|(token.raw.start(), token.raw.end())).collect::<Vec<_>>();
+    let context = SourcePointerContext::new(&plan, source.clone(), &[SourcePointerDocument {
+        row:0, document:0, first_token:0, text:&original.text, token_offsets:&offsets,
+    }], head.pointer_head.none.val()).unwrap();
+    let documents = [Document { example:0, row:0, document:0, first_token:0, queries:0..2 }];
+    let a = RawSpan { start:1, end:4 }; let b = RawSpan { start:14, end:18 };
+    let pool = source_pool(&plan, &context, &[
+        TripletValue::Empty,
+        TripletValue::Fact { subject:a, relation:positive_label, object:b },
+        TripletValue::Fact { subject:a, relation:label, object:b },
+        TripletValue::Fact { subject:b, relation:label, object:a },
+    ]);
+    let before = source_truth(&documents, std::slice::from_ref(&example), &config, 2, &device).unwrap();
+    assert_eq!(source_false_masks(&pool, &before[0]).0.to_data().try_to_vec_as::<bool>().unwrap(), vec![false;8]);
+    input.attach(&mut example, &config).unwrap();
+    assert_eq!(example.record, original);
+    let after = source_truth(&documents, std::slice::from_ref(&example), &config, 2, &device).unwrap();
+    assert_eq!(source_false_masks(&pool, &after[0]).0.to_data().try_to_vec_as::<bool>().unwrap(),
+        vec![false,false,true,false,false,false,true,false]);
+    let scores = Tensor::<2>::zeros([2,4], &device).require_grad();
+    let loss = pool_score_loss(scores.clone(), pool.valid.clone(), &pool, &after, 1);
+    let gradients = loss.backward();
+    let adjoints = host(scores.grad(&gradients).unwrap());
+    for owner in 0..2 {
+        assert!(adjoints[owner*4] < 0.0 && adjoints[owner*4+2] > 0.0);
+        assert_eq!(adjoints[owner*4+1], 0.0);
+        assert_eq!(adjoints[owner*4+3], 0.0);
+    }
+    let negatives = partial_negative_events(&context, &documents, &after, &[vec![0]], &[1], 2, 1);
+    assert_eq!(negatives.group_count, 1);
+    let domains = crate::schema_domain::relation_domains(&config, &plan, &[(0,0,"redfm")], &device).unwrap();
+    let cache = head.prepare(source.clone(), source, &layout);
+    let state = head.initial_state(&plan, config.no_relation_label());
+    let round = head.round(&plan, &plan.tensors(&device), &cache, &context,
+        &relation_vectors(config.ontology.labels.len(),4,&device), &domains, &state, None).unwrap();
+    let tuple_loss = host(partial_negative_tuple_loss(&round, &pool, &negatives))[0];
+    assert!(tuple_loss.is_finite() && tuple_loss > 0.0);
+}
+
 #[cfg(feature="cuda")]
 #[test]
 #[ignore="Controlled CUDA terminal auxiliary gradient isolation; requires DRE_TEST_GPU=1"]

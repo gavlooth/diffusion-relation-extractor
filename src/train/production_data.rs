@@ -37,6 +37,7 @@ pub struct ProductionExample {
     /// Native strings and judgments remain in `record`, unchanged. Row/document are relocated by batching.
     pub gold: Vec<GoldRelation>,
     pub candidate_pairs: Vec<(usize, usize)>,
+    pub(crate) checked_negatives: Option<Arc<[[usize; 5]]>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -255,7 +256,7 @@ pub fn prepare_example(
     // Coalesce only identical mapped supervision; the original record remains unchanged.
     gold.dedup();
     // Other sources expose only released annotated/rated pairs, never inverse/cartesian negatives.
-    Ok(Some(ProductionExample { record, output_schema, tokenized, entities, gold, candidate_pairs: pairs.into_iter().collect() }))
+    Ok(Some(ProductionExample { record, output_schema, tokenized, entities, gold, candidate_pairs: pairs.into_iter().collect(), checked_negatives:None }))
 }
 
 fn children(path: &Path) -> Result<Vec<PathBuf>> {
@@ -943,8 +944,7 @@ pub fn fixed_native_test(config: &LoaderConfig, ontology: &OntologyConfig, per_s
             if record.split != "test" || record.source != source || record.language != language {
                 return Err("native test shard metadata differs from its source/language/test path".into());
             }
-            let hash = dre_text::source::sha256_hex(&dre_text::source::sha256(
-                &serde_json::to_vec(&record).map_err(|e| e.to_string())?));
+            let hash = record.sha256();
             if ranked.contains_key(&hash) { continue; }
             if ranked.len() < per_shard || ranked.last_key_value().is_some_and(|(largest, _)| &hash < largest) {
                 ranked.insert(hash, line);

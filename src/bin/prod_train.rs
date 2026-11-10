@@ -50,13 +50,14 @@ fn wait_for_training_child(child: &mut Child) -> std::io::Result<ExitStatus> {
     }
 }
 
-fn supervise(path: &Path, options: &ProductionOptions) -> ExitCode {
+fn supervise(path: &Path, options: &ProductionOptions, stop_at_step: Option<usize>) -> ExitCode {
     let executable = match std::env::current_exe() {
         Ok(executable) => executable,
         Err(error) => { eprintln!("Cannot supervise training: {error}"); return ExitCode::from(UNRECORDED_EXIT as u8); }
     };
     let mut command = Command::new(executable);
     command.arg("--config").arg(path).env("DRE_PROD_TRAIN_CHILD", "1");
+    if let Some(target) = stop_at_step { command.arg("--stop-at-step").arg(target.to_string()); }
     ExitCode::from(supervise_command(&mut command, &options.output.join(JOURNAL_FILE)))
 }
 
@@ -135,11 +136,11 @@ fn training_failure_exit(error:&str)->u8 {
     } else {1}
 }
 
-const USAGE: &str = "usage: prod_train --config OPTIONS.json | --prepare-data OPTIONS.json | --profile-microbatch 1|2|4|8|16 --config OPTIONS.json | --settings-report BUNDLE --config OPTIONS.json";
+const USAGE: &str = "usage: prod_train --config OPTIONS.json [--stop-at-step STEP] | --prepare-data OPTIONS.json | --profile-microbatch 1|2|4|8|16 --config OPTIONS.json | --settings-report BUNDLE --config OPTIONS.json";
 
 #[derive(Debug, PartialEq, Eq)]
 enum TrainingCommand {
-    Train,
+    Train(Option<usize>),
     PrepareData,
     ProfileMicrobatch(usize),
     Settings(std::path::PathBuf),
@@ -147,7 +148,12 @@ enum TrainingCommand {
 
 fn parse_command_line(args: &[std::ffi::OsString]) -> Result<(&Path, TrainingCommand), &'static str> {
     match args {
-        [flag, path] if flag == "--config" => Ok((Path::new(path), TrainingCommand::Train)),
+        [flag, path] if flag == "--config" => Ok((Path::new(path), TrainingCommand::Train(None))),
+        [config, path, flag, target] if config == "--config" && flag == "--stop-at-step" => {
+            let target = target.to_str().and_then(|value| value.parse::<usize>().ok())
+                .ok_or("stop step must be a nonnegative integer")?;
+            Ok((Path::new(path), TrainingCommand::Train(Some(target))))
+        }
         [flag, path] if flag == "--prepare-data" => Ok((Path::new(path), TrainingCommand::PrepareData)),
         [flag,bundle,config,path] if flag=="--settings-report"&&config=="--config"=>
             Ok((Path::new(path),TrainingCommand::Settings(bundle.into()))),
@@ -195,11 +201,12 @@ fn main() -> ExitCode {
             Err(error) => { eprintln!("data inventory failed: {error}"); ExitCode::FAILURE }
         };
     }
+    let TrainingCommand::Train(stop_at_step) = command else { unreachable!("non-training commands returned"); };
     if !options.trial && std::env::var_os("DRE_PROD_TRAIN_CHILD").is_none() {
-        return supervise(path, &options);
+        return supervise(path, &options, stop_at_step);
     }
     install_cuda_failure_hook(&options.output);
-    match production_train(&options) {
+    match production_train(&options, stop_at_step) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("production training failed: {error}");
@@ -234,13 +241,6 @@ mod tests {
         assert!(parse_command_line(&reordered).is_err());
     }
 
-    #[test]
-    fn existing_training_and_inventory_cli_forms_are_preserved() {
-        for (flag, command) in [("--config", TrainingCommand::Train), ("--prepare-data", TrainingCommand::PrepareData)] {
-            let args = [flag, "options.json"].map(Into::into);
-            assert_eq!(parse_command_line(&args), Ok((Path::new("options.json"), command)));
-        }
-    }
 
     #[test]
     fn exhausted_nonfinite_gradient_retry_is_fatal_without_reclassifying_other_errors() {

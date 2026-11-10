@@ -70,8 +70,7 @@ fn execute(options:Options)->Result<(),String> {
         if !matches!(record.source.as_str(),"redfm"|"sredfm") { return Err(format!("record line {} has unsupported source {:?}",index+1,record.source)); }
         if record.id.is_empty()||record.language.is_empty(){return Err(format!("record line {} has empty id/language",index+1));}
         if !identities.insert((record.source.clone(),record.language.clone(),record.id.clone())) { return Err(format!("duplicate record identity at line {}",index+1)); }
-        let canonical=serde_json::to_vec(&record).map_err(|e|e.to_string())?;
-        let record_sha256=sha256_hex(&dre_text::source::sha256(&canonical));
+        let record_sha256=record.sha256();
         if !hashes.insert(record_sha256.clone()){return Err(format!("duplicate canonical record hash at line {}",index+1));}
         parsed.push((record,record_sha256));
     }

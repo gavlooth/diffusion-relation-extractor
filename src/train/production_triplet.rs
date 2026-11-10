@@ -361,6 +361,7 @@ fn host_softplus(value: f64) -> f64 {
 fn source_has_known_targets(example: &ProductionExample) -> bool {
     unmatched_empty_known(&example.record.source) || !example.record.relations.is_empty()
         || !example.record.entities.is_empty()
+        || example.checked_negatives.as_ref().is_some_and(|tuples|!tuples.is_empty())
 }
 
 fn source_key(example: &ProductionExample, step: usize, occurrence: usize, seed: u64) -> u64 {
@@ -606,6 +607,7 @@ fn source_truth(documents: &[Document], examples: &[ProductionExample],
                 }
             }
         }
+        if let Some(tuples)=&example.checked_negatives {negative.extend(tuples.iter().copied());}
         let positive = positive.into_iter().collect::<Vec<_>>();
         let negative_values = negative.into_iter().collect::<Vec<_>>();
         Ok(SourceTruth {

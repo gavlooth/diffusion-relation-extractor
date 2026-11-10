@@ -84,7 +84,7 @@ A `train_probe` may register `guard_resumes: {max_restarts: 15}` (maximum15). Ex
 
 ## Train-only checked assertion collection
 
-`select` verifies the fixed bundle's resume shard inventory against the decontamination conversion manifest and streams only admitted REDFM/SREDFM train shards; it freezes two positive-bearing records per eligible source/language stratum before inference. `collect_training_tuples` loads the bundle once and atomically writes ordered train-only outputs. `sample` validates frozen records and model/bundle/evaluator hashes, then samples at most 600 unique exact assertions; repeated emissions are retained as occurrence and tuple-index provenance.
+`select` verifies the fixed bundle's resume shard inventory against the decontamination conversion manifest, verifies full admitted REDFM/SREDFM train-shard bytes, and seeks seeded byte offsets through those same original shards. It takes the first two unique positive-bearing rows per eligible source/language stratum (at most64 draws, no fallback); the draw, byte offset and row hash are frozen. Byte-seek selection can favor rows following short lines and is not uniform over records. `collect_training_tuples` loads the bundle once and atomically writes ordered train-only outputs. `sample` validates frozen records and model/bundle/evaluator hashes, then samples at most600 unique exact assertions; repeated emissions are retained as occurrence and tuple-index provenance.
 
 ```sh
 COLLECTION=/home/christos/dre-scratch/experiments/H011-checked-training-negatives/collection
@@ -117,3 +117,45 @@ bun experiments/tools/prepare-checked-training-reports.mjs "$ENTRY" \
 ```
 
 This writes `reports/checked-training-negatives.json` and the exact paired report files for the registered report-only runner action. It records current-FactTarget false-assertion coverage only; it is not a quality verdict and does not authorize training.
+
+## Checked-negative training quality comparison
+
+Training requires committed, approved H012 registration and the persisted H011 `SURVIVES` result. `run-checked-negative-comparison.mjs prepare --plan ABSOLUTE_PLAN.json` verifies the frozen46 training records and449 checked false assertions, copies the raw H009 step2015 model and optimizer, resets both loaders to the same mini-corpus, and preserves RNG, consumed tokens and the original10000-step schedule. Original validation/test files remain unchanged symlinks. Only treatment adds `checked_training_negatives: {"path":"/absolute/file.json","sha256":"..."}`; absent descriptors preserve existing training behavior.
+
+Preflight with `run --plan ABSOLUTE_RUN_PLAN.json`; execute `--execute yes --through-updates 6`, verify actual GPU target/loss and matched-update evidence, then write `admission/target-use-smoke.json`. Continue with `--through-updates 52`: the first6 updates are retained, followed by46 more. Native `prod_train --config OPTIONS.json --stop-at-step STEP` stops exactly at the requested saved step without changing the learning-rate schedule.
+
+Run plans pin `source_commit`, `prod_train_sha256`, `eval_modes_sha256`, `average_weights_sha256` and actual `cubecl_toml_sha256`. `source_directory` is the separate isolated build checkout. `working_directory` remains `/home/christos/dre-scratch/triplet-runs/roi-gpu-20261103/source`; never replace its production source. The prefix additionally pins `gpu_regression_binary`/`gpu_regression_sha256` and runs `checked_training_negatives_penalize_only_the_exact_assertion_gpu --ignored --nocapture` with `DRE_TEST_GPU=1`. The driver uses the shared GPU/runner locks, planned service pause/restart and rolling240-minute budget. Training uses90GB with27GB reserve; inference uses16GB. Pause allowances include298 seconds for restart work. Both trajectories contribute the same five checkpoints at offsets0,13,26,39,52 to uniform means; only those means are evaluated.
+
+Freeze each arm's native216 output population before cheap double-order review:
+
+```sh
+H=/home/christos/dre-scratch/experiments/H012-checked-negative-quality
+bun experiments/tools/collect-validation-assertions.mjs \
+  --bundle "$H/control/mean" --report "$H/control/native216.json" \
+  --sidecar "$H/control/native216.json.proposed-tuples.json" \
+  --output "$H/audit/control-sample.jsonl"
+bun experiments/tools/collect-validation-assertions.mjs \
+  --bundle "$H/treatment/mean" --report "$H/treatment/native216.json" \
+  --sidecar "$H/treatment/native216.json.proposed-tuples.json" \
+  --output "$H/audit/treatment-sample.jsonl"
+```
+
+Each sample has adjacent `.records.jsonl` and `.manifest.json` files binding the216 ordered raw rows, reports, tuple outputs and sampling rule. Only exact source positives are excluded. Every other REDFM/SREDFM assertion remains eligible, including existing heuristic negatives. Sample at most600 per arm, at least2 per nonempty ordered row (or census smaller rows), with remaining slots proportional to each row's remaining population. Repeated cohort exposures have distinct row-specific candidate IDs.
+
+After complete double-order judgments:
+
+```sh
+bun experiments/tools/prepare-checked-quality-reports.mjs \
+  --control-report "$H/control/native216.json" \
+  --treatment-report "$H/treatment/native216.json" \
+  --control-sidecar "$H/control/native216.json.proposed-tuples.json" \
+  --treatment-sidecar "$H/treatment/native216.json.proposed-tuples.json" \
+  --control-sample "$H/audit/control-sample.jsonl" \
+  --treatment-sample "$H/audit/treatment-sample.jsonl" \
+  --control-verdicts "$H/audit/control-verdicts.jsonl" \
+  --treatment-verdicts "$H/audit/treatment-verdicts.jsonl" \
+  --output-dir "$H/reports"
+```
+
+Preparation recomputes the frozen population/sample, rejects missing or inconsistent votes, and writes row-specific weighted TP/FP into the actual precision counts. Source positives are assumed true; complete uncertain/disagreeing judgments contribute zero support for evaluation only. Native TP/gold remain separate for the recall guard. All216 rows, including repeats and zero outputs, remain present. The existing runner/decider computes the registered outcome from these paired reports. Its document interval is conditional on frozen sample estimates and model judgments, not a human-accuracy or audit-sampling interval. Never train on these validation judgments.
+

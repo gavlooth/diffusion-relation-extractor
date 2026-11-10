@@ -454,7 +454,7 @@ function showPlan(plan) {
   }
 }
 
-function executionContext() {
+export function executionContext() {
   let signal = null, active = null;
   const check = () => { if (signal) fail(`Interrupted by ${signal}`); };
   const onSignal = name => { signal ??= name; active?.terminate(); };

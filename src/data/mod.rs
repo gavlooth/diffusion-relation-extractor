@@ -61,6 +61,11 @@ fn relation(subject: usize, object: usize, label: String) -> Relation {
     Relation { subject, object, label, evidence: vec![], evidence_granularity: None, metadata: Value::Null }
 }
 impl Record {
+    pub fn sha256(&self) -> String {
+        let bytes = serde_json::to_vec(self).expect("record serializes");
+        dre_text::source::sha256_hex(&dre_text::source::sha256(&bytes))
+    }
+
     /// Judge one directed positive assertion, not every label on an annotated pair.
     /// WebRED stores the already-namespaced rated predicate in `candidate_label`.
     pub(crate) fn relation_judgement(&self, subject: usize, object: usize, label: &str) -> Option<bool> {

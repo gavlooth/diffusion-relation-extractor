@@ -22,6 +22,8 @@ use super::production_data::{Loader,LoaderConfig,LoaderState,ProductionExample,f
 use super::production_gradient::clip_gradients;
 use super::production_memory::{MINIMUM_RESERVE_BYTES,MemoryGuard,memory_snapshot};
 use super::production_packing::{PACKING_POLICY,MicrobatchLimits,PlannedMicrobatch,plan_query_microbatches};
+pub use source_training::checked_training_negatives::CheckedTrainingNegativeInput;
+use source_training::checked_training_negatives::CheckedTrainingNegatives;
 
 static STOP:AtomicBool=AtomicBool::new(false);
 unsafe extern "C" {fn signal(number:i32,handler:extern "C" fn(i32))->usize;}
@@ -35,6 +37,8 @@ impl ModuleVisitor for InitializeParameters {
 #[serde(default,deny_unknown_fields)]
 pub struct ProductionOptions {
     pub prepared_root:PathBuf,pub checked_root:PathBuf,pub tokenizer:PathBuf,pub output:PathBuf,
+    #[serde(skip_serializing_if="Option::is_none")]
+    pub checked_training_negatives:Option<CheckedTrainingNegativeInput>,
     pub steps:usize,pub train_indefinitely:bool,pub training_tokens:u64,
     pub batch_documents:usize,pub batch_tokens:usize,pub accumulation:usize,pub workers:usize,
     pub row_tokens:usize,pub row_slots:usize,pub max_padded_tokens:usize,pub max_padded_slots:usize,
@@ -50,6 +54,7 @@ impl Default for ProductionOptions {
     fn default()->Self {
         Self {prepared_root:PathBuf::from("data/relations/prepared"),checked_root:PathBuf::from("data/relations/checked"),
             tokenizer:PathBuf::from("models/tokenizer/tokenizer.json"),output:PathBuf::from("runs/triplet"),
+            checked_training_negatives:None,
             steps:10000,train_indefinitely:false,training_tokens:100_000_000,batch_documents:16,batch_tokens:0,accumulation:1,
             workers:4,row_tokens:512,row_slots:256,max_padded_tokens:2048,max_padded_slots:1024,
             slot_chunk:64,validation_per_shard:2,checked_diagnostics:false,
@@ -80,6 +85,7 @@ impl ProductionOptions {
             ||self.throughput_only&&!self.trial {
             return Err("invalid triplet production schedule, capacity, or memory policy".into());
         }
+        if let Some(input)=&self.checked_training_negatives {input.validate()?;}
         Ok(())
     }
 }
@@ -233,9 +239,9 @@ fn validation(model:&RelationExtractor,config:&RelationExtractorConfig,examples:
     let tokenizer=dre_text::SentencePieceTokenizer::from_model_bytes(&tokenizer.model_bytes).map_err(|e|e.to_string())?;
     crate::eval::production_validation::extraction_validation(model,config,examples,tokenizer,device)
 }
-pub fn production_train(options:&ProductionOptions)->Result<(),String>{production_train_with_device(options,gpu_device)}
+pub fn production_train(options:&ProductionOptions,stop_at_step:Option<usize>)->Result<(),String>{production_train_with_device(options,stop_at_step,gpu_device)}
 
-fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOnce()->Device)->Result<(),String> {
+fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<usize>,make_device:impl FnOnce()->Device)->Result<(),String> {
     options.validate()?;
     let phase_path=options.output.join("phases.jsonl");
     let (phase_sink,phase_log)=open_phase_log(&phase_path)?;
@@ -286,6 +292,9 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
     };
     drop(load_phase);
     config.validate().map_err(|e|e.to_string())?;
+    let mut checked_negatives=options.checked_training_negatives.as_ref()
+        .map(|input|CheckedTrainingNegatives::load(input,&config)).transpose()?;
+    let checked_negative_count=checked_negatives.as_ref().map_or(0,|input|input.assertions);
     model.encoder=model.encoder.set_require_grad(!config.train.freeze_encoder);
     let limits=options.packing_limits(&config);
     let data_phase=profile::phase("data_setup",||device.clone());
@@ -311,6 +320,7 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
     if !latest.exists(){save_production_bundle(&options.output,"latest",&model,&config,&tokenizer_files,&optimizer,&state).map_err(|e|e.to_string())?;}
     log(&mut metrics,json!({"kind":"start","options":options,"step":state.next_step,"model":config.model,
         "validation_identity":state.validation_identity,"query_count":"next_power_of_two(max(256,ceil(T/2)))",
+        "loaded_checked_negative_assertions":checked_negative_count,
         "candidate_selection_policy":crate::config::CANDIDATE_SELECTION_POLICY,
         "selection_score_identity":state.selection_score_identity,
         "local_attention_radius":dre_attention::LOCAL_ATTENTION_RADIUS,"local_attention_policy":crate::config::LOCAL_ATTENTION_POLICY,
@@ -318,7 +328,8 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         "rounds":10,"feedback":crate::config::FEEDBACK_POLICY,"draws":16,"phase_file":phase_path,
         "phase_sync":options.profile_phase_sync,"readback_count_unit":"wrapped logical host download calls"}))?;
     let started=Instant::now();let elapsed_before=state.elapsed_seconds;let mut checkpoint=Instant::now();
-    while (options.train_indefinitely||state.next_step<state.total_steps)&&!STOP.load(Ordering::Relaxed){
+    while (options.train_indefinitely||state.next_step<state.total_steps)
+        &&stop_at_step.is_none_or(|target|state.next_step<target)&&!STOP.load(Ordering::Relaxed){
         let step_started=Instant::now();let step=state.next_step;
         let _step_session=profile::phase_session(PhaseContext{step:Some(step),..Default::default()},
             options.profile_phase_sync,Arc::clone(&phase_sink));
@@ -328,6 +339,9 @@ fn production_train_with_device(options:&ProductionOptions,make_device:impl FnOn
         {let _phase=profile::phase("loader",||device.clone());
             for _ in 0..options.accumulation{let batch=loader.next_batch()?;if batch.is_empty(){break;}examples.extend(batch);}}
         if examples.is_empty(){break;}
+        if let Some(input)=&mut checked_negatives {
+            for example in &mut examples {input.attach(example,&config)?;}
+        }
         let hash=super::production_recovery::batch_identity(&examples);
         if state.failed_batch.as_ref().is_some_and(|failed|failed!=&hash){return Err("pending numeric retry drew a different logical batch".into());}
         let planning_phase=profile::phase("planning",||device.clone());
@@ -477,7 +491,7 @@ pub fn profile_microbatch(options:&ProductionOptions,batch:usize)->Result<Value,
         if !config.train.freeze_encoder{return Err("profiling checkpoint must declare a frozen encoder".into());}
         model.encoder=model.encoder.set_require_grad(false);
         let pad=bundle.tokenizer.special_id("<pad>").ok_or("profiling tokenizer has no <pad>")?;
-        let examples={
+        let mut examples={
             let _phase=profile::phase("profile.cohort_select",||device.clone());
             let mut loader_config=options.loader_config();
             loader_config.max_tokens=config.train.max_document_tokens;
@@ -500,6 +514,10 @@ pub fn profile_microbatch(options:&ProductionOptions,batch:usize)->Result<Value,
             }
             selected
         };
+        if let Some(input)=&options.checked_training_negatives {
+            let mut negatives=CheckedTrainingNegatives::load(input,&config)?;
+            for example in &mut examples {negatives.attach(example,&config)?;}
+        }
         if examples.iter().any(|example|triplet_slot_count(example)!=512) {
             return Err("profiling documents do not produce the required Q512 under the current model formula".into());
         }

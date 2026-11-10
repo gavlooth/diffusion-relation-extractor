@@ -146,18 +146,15 @@ pub struct DocumentScore {
     pub(super) proposed_selected_candidate_diagnostics:super::slot_diagnostics::SelectedCandidateDiagnostics,
 }
 fn digest(bytes:&[u8])->String {sha256_hex(&sha256(bytes))}
-pub(super) fn record_digest(example:&ProductionExample)->String {
-    digest(&serde_json::to_vec(&example.record).expect("record serializes"))
-}
 
 /// Shared native-1000-v2 extension: preserve all 216 referee rows, select 784 distinct new records.
 /// The historical referee contains repeated rows; only the extension must be internally unique.
 pub(crate) fn native_validation_extension(base:&[ProductionExample],pool:Vec<ProductionExample>)->Result<Vec<ProductionExample>,String> {
     if base.len()!=216 {return Err(format!("expected the fixed 216-document base, got {}",base.len()));}
     let keys:HashSet<_>=base.iter().map(|e|(e.record.source.as_str(),e.record.language.as_str(),e.record.id.as_str())).collect();
-    let base_hashes:HashSet<_>=base.iter().map(record_digest).collect();
+    let base_hashes:HashSet<_>=base.iter().map(|example|example.record.sha256()).collect();
     let mut extra:Vec<_>=pool.into_iter().filter(|e|!keys.contains(&(e.record.source.as_str(),e.record.language.as_str(),e.record.id.as_str())))
-        .map(|e|(record_digest(&e),e)).collect();
+        .map(|e|(e.record.sha256(),e)).collect();
     extra.sort_unstable_by(|a,b|a.0.cmp(&b.0));
     // Duplicate released rows must not consume selection slots. Deduplicate before the cap.
     extra.dedup_by(|a,b|a.0==b.0);
@@ -193,7 +190,7 @@ pub(super) fn cohort(options:&Options, extractor:&Extractor)->Result<(Vec<Produc
         examples.extend(native_validation_extension(&examples,larger.examples)?);
     }
     let records:Vec<_>=examples.iter().map(|e|json!({"source":e.record.source,"language":e.record.language,
-        "id":e.record.id,"record_sha256":record_digest(e)})).collect();
+        "id":e.record.id,"record_sha256":e.record.sha256()})).collect();
     let identity=digest(&serde_json::to_vec(&records).expect("cohort serializes"));
     let unique_records=records.iter().map(|record|record["record_sha256"].as_str().expect("record hash")).collect::<HashSet<_>>().len();
     Ok((examples,json!({"name":match options.documents {54=>"native-54-v1",216=>"native-216-v1",_=>"native-1000-v2"},"seed":COHORT_SEED,
@@ -487,7 +484,7 @@ pub fn evaluate(options:&Options)->Result<Evaluation,String> {
             let loss=super::loss_stages::LossDocument::from_extraction(example,&extraction,&extractor.config);
             let tuples=if mode==ExtractionMode::ProposedEntities {emitted_tuples(&extraction)}else{Vec::new()};
             let document=DocumentScore {id:example.record.id.clone(),source:example.record.source.clone(),language:example.record.language.clone(),
-                record_sha256:record_digest(example),counts:score(example,&extraction,&extractor.config,provided),seconds,boundary_variants,missed_spans,
+                record_sha256:example.record.sha256(),counts:score(example,&extraction,&extractor.config,provided),seconds,boundary_variants,missed_spans,
                 round_counts:round_counts(example,&extraction,&extractor.config),
                 proposed_selected_candidate_diagnostics:super::slot_diagnostics::SelectedCandidateDiagnostics::from_extraction(example,&extraction,&extractor.config),
                 refinement:extraction.refinement};
