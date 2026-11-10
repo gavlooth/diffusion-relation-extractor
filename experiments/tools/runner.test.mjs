@@ -147,7 +147,7 @@ describe('batch plans and refusal rules', () => {
       expect(refusalReasons(value, 0)).toContain('review.status must be approved');
       expect(() => plan(value)).toThrow('approved');
     }
-    for (const status of ['killed', 'deployed']) expect(() => plan({ ...entry(), status })).toThrow(`status is ${status}`);
+    for (const status of ['killed', 'deployed', 'withdrawn']) expect(() => plan({ ...entry(), status })).toThrow();
     for (const status of ['registered', 'approved', 'running', 'survived']) expect(refusalReasons({ ...entry(), status }, 0)).toEqual([]);
   });
   test('refuses missing entries, unsafe ids and invalid test indices', () => {

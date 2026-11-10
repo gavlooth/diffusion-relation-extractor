@@ -118,44 +118,15 @@ bun experiments/tools/prepare-checked-training-reports.mjs "$ENTRY" \
 
 This writes `reports/checked-training-negatives.json` and the exact paired report files for the registered report-only runner action. It records current-FactTarget false-assertion coverage only; it is not a quality verdict and does not authorize training.
 
-## Checked-negative training quality comparison
+## Checked training negatives: current checkpoint
 
-Training requires committed, approved H012 registration and the persisted H011 `SURVIVES` result. `run-checked-negative-comparison.mjs prepare --plan ABSOLUTE_PLAN.json` verifies the frozen46 training records and449 checked false assertions, copies the raw H009 step2015 model and optimizer, resets both loaders to the same mini-corpus, and preserves RNG, consumed tokens and the original10000-step schedule. Original validation/test files remain unchanged symlinks. Only treatment adds `checked_training_negatives: {"path":"/absolute/file.json","sha256":"..."}`; absent descriptors preserve existing training behavior.
+H011 produced 449 new exact false assertions from 46 training-only documents. Training accepts an optional `checked_training_negatives: {"path":"/absolute/file.json","sha256":"..."}` descriptor. The hash and record identities are checked; existing positives, entities and other unknown assertions remain unchanged.
 
-Preflight with `run --plan ABSOLUTE_RUN_PLAN.json`; execute `--execute yes --through-updates 6`, verify actual GPU target/loss and matched-update evidence, then write `admission/target-use-smoke.json`. Continue with `--through-updates 52`: the first6 updates are retained, followed by46 more. Native `prod_train --config OPTIONS.json --stop-at-step STEP` stops exactly at the requested saved step without changing the learning-rate schedule.
+Both saved versions completed six updates at step 2021 with finite losses and gradients. The treatment loaded 449 negatives and used explicit negative supervision in all six updates. This establishes target use, not better extraction.
 
-Run plans pin `source_commit`, `prod_train_sha256`, `eval_modes_sha256`, `average_weights_sha256` and actual `cubecl_toml_sha256`. `source_directory` is the separate isolated build checkout. `working_directory` remains `/home/christos/dre-scratch/triplet-runs/roi-gpu-20261103/source`; never replace its production source. The prefix additionally pins `gpu_regression_binary`/`gpu_regression_sha256` and runs `checked_training_negatives_penalize_only_the_exact_assertion_gpu --ignored --nocapture` with `DRE_TEST_GPU=1`. The driver uses the shared GPU/runner locks, planned service pause/restart and rolling240-minute budget. Training uses the native80GB limit with27GB reserve; inference uses16GB. Pause allowances include298 seconds for restart work. Both trajectories contribute the same five checkpoints at offsets0,13,26,39,52 to uniform means; only those means are evaluated.
+H012's 52-update quality comparison is **withdrawn** on ROI grounds. Its registration remains as historical protocol, not an instruction to continue. Withdrawn entries cannot execute through the runner. Preserve both saved models and original production training; do not create its five-checkpoint means or continue the long run.
 
-Freeze each arm's native216 output population before cheap double-order review:
+The next candidate is the existing 54-document validation command on both saved models, with no additional training. Its estimated 4–6 GPU-minute cost is scaled from the measured 216-document run, not yet measured for this pair. Check existing label coverage offline first. Reuse checked validation assertions, count known correct and wrong assertions separately, and keep new/unjudged outputs unresolved. This check needs its own prospective question and stopping rule; it is not queued automatically and cannot retroactively satisfy H012.
 
-```sh
-H=/home/christos/dre-scratch/experiments/H012-checked-negative-quality
-bun experiments/tools/collect-validation-assertions.mjs \
-  --bundle "$H/control/mean" --report "$H/control/native216.json" \
-  --sidecar "$H/control/native216.json.proposed-tuples.json" \
-  --output "$H/audit/control-sample.jsonl"
-bun experiments/tools/collect-validation-assertions.mjs \
-  --bundle "$H/treatment/mean" --report "$H/treatment/native216.json" \
-  --sidecar "$H/treatment/native216.json.proposed-tuples.json" \
-  --output "$H/audit/treatment-sample.jsonl"
-```
-
-Each sample has adjacent `.records.jsonl` and `.manifest.json` files binding the216 ordered raw rows, reports, tuple outputs and sampling rule. Only exact source positives are excluded. Every other REDFM/SREDFM assertion remains eligible, including existing heuristic negatives. Sample at most600 per arm, at least2 per nonempty ordered row (or census smaller rows), with remaining slots proportional to each row's remaining population. Repeated cohort exposures have distinct row-specific candidate IDs.
-
-After complete double-order judgments:
-
-```sh
-bun experiments/tools/prepare-checked-quality-reports.mjs \
-  --control-report "$H/control/native216.json" \
-  --treatment-report "$H/treatment/native216.json" \
-  --control-sidecar "$H/control/native216.json.proposed-tuples.json" \
-  --treatment-sidecar "$H/treatment/native216.json.proposed-tuples.json" \
-  --control-sample "$H/audit/control-sample.jsonl" \
-  --treatment-sample "$H/audit/treatment-sample.jsonl" \
-  --control-verdicts "$H/audit/control-verdicts.jsonl" \
-  --treatment-verdicts "$H/audit/treatment-verdicts.jsonl" \
-  --output-dir "$H/reports"
-```
-
-Preparation recomputes the frozen population/sample, rejects missing or inconsistent votes, and writes row-specific weighted TP/FP into the actual precision counts. Both reports record the sampler/preparer source hashes as shared scoring settings; differing scoring code is rejected. Source positives are assumed true; complete uncertain/disagreeing judgments contribute zero support for evaluation only. Native TP/gold remain separate for the recall guard. All216 rows, including repeats and zero outputs, remain present. The existing runner/decider computes the registered outcome from these paired reports. Its document interval is conditional on frozen sample estimates and model judgments, not a human-accuracy or audit-sampling interval. Never train on these validation judgments.
+The existing audit/report tools bind populations, judgments and sampler/preparer source hashes. They must not turn unknown judgments into training negatives or interpret disappearing outputs alone as improved precision.
 

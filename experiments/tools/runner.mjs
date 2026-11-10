@@ -123,7 +123,7 @@ export function budgetArithmetic(history, requestedMinutes, cap, now = Date.now(
 export function refusalReasons(entry, index) {
   const reasons = [];
   if (entry?.review?.status !== 'approved') reasons.push('review.status must be approved');
-  if (['killed', 'deployed'].includes(entry?.status)) reasons.push(`status is ${entry.status}`);
+  if (['killed', 'deployed', 'withdrawn'].includes(entry?.status)) reasons.push(`status is ${entry.status}`);
   if (!/^H\d{3,}-[a-z0-9]+(?:-[a-z0-9]+)*$/.test(entry?.id ?? '')) reasons.push('invalid entry id');
   if (!Number.isSafeInteger(index) || index < 0 || !entry?.tests?.[index]) reasons.push('test index is out of range');
   return reasons;

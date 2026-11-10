@@ -1,7 +1,14 @@
 {
   "id": "H012-checked-negative-quality",
   "created": "2026-11-10T00:00:00Z",
-  "status": "registered",
+  "status": "withdrawn",
+  "withdrawal": {
+    "reason": "The hours-long quality comparison was over-scoped before a cheap usefulness check. Withdrawn on the user's ROI-first direction; no further training is authorized by this entry.",
+    "completed_updates_per_arm": 6,
+    "saved_step_per_arm": 2021,
+    "quality_result": null,
+    "evidence": "Both saved endpoints and finite updates verified; treatment loaded449 checked negatives and used them in all six updates. This proves target use, not improved predictions. Preserve both endpoints; do not reinterpret the six-update prefix as the registered52-update quality result."
+  },
   "claim": "After the train-only H011 data-availability test survives, augmenting the existing false-tuple loss with only exact, double-order-confirmed, previously unknown false assertions will improve conservatively audited precision on REDFM and SREDFM proposed outputs after a matched 52-update adaptation window, without a native-TP loss distinguishable from the measured H009 temporal range.",
   "mechanism": "Use existing loss data augmentation only: feed the treatment arm the exact H011 checked-negative raw spans and native predicates through the existing false-tuple supervision. Do not add an architecture, scorer, head, positive entity/gold span, blanket negative, or label for a supported, uncertain, unresolved, or already-false assertion. The control uses unchanged supervision. Both arms use the same training records, corpus bytes, positive labels, initialization, optimizer, loader reset, document/order/packing, update/RNG plan and 52-update trajectory. Summarize each trajectory using the same five-checkpoint uniform mean at offsets 0, 13, 26, 39, 52; evaluate only those means on the same complete native-216 cohort. Precision is audited with frozen, source/language-stratified, inverse-probability-weighted samples of non-positive outputs; source-supported positives count as supported, and unresolved audit items count as unsupported for this evaluation only. Evaluation audit judgments never become training labels.",
   "signature": [
