@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { readFile, mkdir, link, unlink, writeFile, realpath, stat } from 'node:fs/promises';
+import { readFile, mkdir, link, unlink, writeFile, realpath, stat, open } from 'node:fs/promises';
 import path from 'node:path';
 
 const MODEL_SHA256 = 'fc664f0d14657ee41c2df6f78d8942ec170fea33a447f84ec1644f62576eedd9';
@@ -72,27 +72,31 @@ async function hashFile(filename) {
   for await (const chunk of createReadStream(filename)) hash.update(chunk);
   return hash.digest('hex');
 }
-async function scanJsonl(file, visit) {
-  const hash = createHash('sha256');
-  let byteCount = 0; let rowCount = 0; let pending = Buffer.alloc(0);
-  const consume = async line => {
-    if (!line.length || !encoder.decode(line).trim()) fail(`${file}: blank row ${rowCount + 1}`);
-    rowCount++;
-    await visit(line, rowCount);
-  };
-  for await (const chunk of createReadStream(file)) {
-    hash.update(chunk); byteCount += chunk.length;
-    pending = pending.length ? Buffer.concat([pending, chunk]) : chunk;
-    let begin = 0;
-    for (let index = 0; index < pending.length; index++) {
-      if (pending[index] === 0x0a) { await consume(pending.subarray(begin, index)); begin = index + 1; }
+export async function readFullRecordAfterByte(file, offset, fileSize) {
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset >= fileSize) return null;
+  const buffer = Buffer.allocUnsafe(64 * 1024);
+  const parts = [];
+  let position = offset, skipFragment = offset !== 0, recordStart = offset;
+  while (position < fileSize) {
+    const { bytesRead } = await file.read(buffer, 0, Math.min(buffer.length, fileSize - position), position);
+    if (!bytesRead) break;
+    let cursor = 0;
+    if (skipFragment) {
+      const end = buffer.indexOf(0x0a, 0);
+      if (end < 0 || end >= bytesRead) { position += bytesRead; continue; }
+      cursor = end + 1; recordStart = position + cursor; skipFragment = false;
     }
-    pending = Buffer.from(pending.subarray(begin));
+    const end = buffer.indexOf(0x0a, cursor);
+    if (end >= cursor && end < bytesRead) {
+      parts.push(Buffer.from(buffer.subarray(cursor, end)));
+      return { raw: Buffer.concat(parts), record_start_byte: recordStart };
+    }
+    parts.push(Buffer.from(buffer.subarray(cursor, bytesRead)));
+    position += bytesRead;
   }
-  if (pending.length) await consume(pending);
-  return { sha256: hash.digest('hex'), bytes: byteCount, records: rowCount };
+  return !skipFragment && parts.some(part => part.length)
+    ? { raw: Buffer.concat(parts), record_start_byte: recordStart } : null;
 }
-function rankId(seed, source, language, id) { return sha256(Buffer.from(`${seed}\0${source}\0${language}\0${id}`)); }
 function checkPreparedManifest(manifest) {
   if (manifest.converter_version !== 'relations-1' || manifest.heldout_only !== false) fail('conversion manifest is not the full prepared corpus');
   const decontamination = manifest.decontamination;
@@ -149,32 +153,41 @@ async function select(opts) {
     const converterShard = converterShards.find(item => item.source === shard.source && item.language === shard.language
       && item.split === 'train' && path.resolve(item.local_path) === expectedPath);
     if (!converterShard || converterShard.accepted !== shard.records) fail(`conversion manifest does not match loader shard ${shard.source}/${shard.language}`);
-    const stratum = `${shard.source}\0${shard.language}`;
-    if (!groups.has(stratum)) groups.set(stratum, { source: shard.source, language: shard.language, eligible_documents: 0, winners: [] });
-    const group = groups.get(stratum);
-    const observed = await scanJsonl(expectedPath, async (raw, line) => {
-      let record;
-      try { record = normalRecord(raw); } catch (error) { fail(`${expectedPath}:${line}: ${error.message}`); }
-      if (record.split !== 'train' || record.source !== shard.source || record.language !== shard.language)
-        fail(`${expectedPath}:${line}: row differs from frozen source/language/train shard identity`);
-      if (!record.id || !Array.isArray(record.entities) || !Array.isArray(record.relations)) fail(`${expectedPath}:${line}: malformed prepared Record`);
-      if (!record.relations.some(relation => relation.label !== 'NO_RELATION')) return;
-      group.eligible_documents++;
-      const rank = rankId(seed, record.source, record.language, record.id);
-      const last = group.winners.at(-1);
-      if (group.winners.length === 2 && (rank > last.id_rank_sha256
-        || (rank === last.id_rank_sha256 && record.id > last.record.id))) return;
-      const record_sha256 = recordHash(raw);
-      const candidate = { record, raw: Buffer.from(raw), record_sha256, source_shard: expectedPath,
-        id_rank_sha256: rank };
-      group.winners.push(candidate);
-      group.winners.sort((a,b) => a.id_rank_sha256.localeCompare(b.id_rank_sha256) || a.record.id.localeCompare(b.record.id));
-      if (group.winners.length > 2) group.winners.pop();
-    });
-    if (observed.sha256 !== shard.sha256 || observed.bytes !== shard.bytes || observed.records !== shard.records)
-      fail(`prepared shard bytes/hash/record count differ from frozen loader inventory: ${expectedPath}`);
+    const before = await stat(expectedPath);
+    const digest = await hashFile(expectedPath);
+    const after = await stat(expectedPath);
+    if (digest !== shard.sha256 || before.size !== shard.bytes || after.size !== shard.bytes
+      || before.mtimeMs !== after.mtimeMs) fail(`prepared shard bytes differ from frozen loader inventory: ${expectedPath}`);
+    const group = { source: shard.source, language: shard.language, draws: 0, winners: [] };
+    groups.set(inventoryKey, group);
+    const file = await open(expectedPath, 'r');
+    try {
+      for (let draw = 0; draw < 64 && group.winners.length < 2; draw++) {
+        group.draws++;
+        const rank = sha256(Buffer.from(`${seed}\0${shard.source}\0${shard.language}\0${draw}`));
+        const seek_byte_offset = Number(BigInt(`0x${rank.slice(0,16)}`) % BigInt(shard.bytes));
+        const row = await readFullRecordAfterByte(file, seek_byte_offset, shard.bytes);
+        if (!row) continue;
+        const record = normalRecord(row.raw);
+        if (record.split !== 'train' || record.source !== shard.source || record.language !== shard.language)
+          fail(`${expectedPath}:${row.record_start_byte}: sampled row differs from admitted train identity`);
+        if (!record.id || !Array.isArray(record.entities) || !Array.isArray(record.relations))
+          fail(`${expectedPath}:${row.record_start_byte}: malformed prepared Record`);
+        if (!record.relations.some(relation => relation.label !== 'NO_RELATION')) continue;
+        const record_sha256 = recordHash(row.raw);
+        const previous = group.winners.find(item => item.record.id === record.id);
+        if (previous) {
+          if (previous.record_sha256 !== record_sha256) fail(`conflicting duplicate document ${record.id}`);
+          continue;
+        }
+        group.winners.push({ record, raw: row.raw, record_sha256, source_shard: expectedPath,
+          draw_index: draw, draw_sha256: rank, seek_byte_offset, record_start_byte: row.record_start_byte });
+      }
+    } finally { await file.close(); }
+    if (group.winners.length !== 2) fail(`could not draw two positive-bearing documents within64attempts: ${expectedPath}`);
     sourceShards.push({ path: expectedPath, source: shard.source, language: shard.language,
-      sha256: observed.sha256, bytes: observed.bytes, records: observed.records, eligible_documents: group.eligible_documents });
+      sha256: digest, bytes: shard.bytes, records: shard.records, draws: group.draws });
+    console.log(`verified ${shard.source}/${shard.language}: ${shard.bytes} bytes; selected2records in${group.draws}draws`);
   }
   const selected = [];
   const strata = [];
@@ -185,24 +198,26 @@ async function select(opts) {
       if (selectedHashes.has(item.record_sha256)) fail(`duplicate selected canonical record hash ${item.record_sha256}`);
       selectedIdentities.add(identity); selectedHashes.add(item.record_sha256); selected.push(item);
     }
-    if (group.winners.length) strata.push({ source: group.source, language: group.language,
-      eligible_documents: group.eligible_documents, selected_ids: group.winners.map(item => item.record.id),
+    strata.push({ source: group.source, language: group.language, draws: group.draws,
+      selected_ids: group.winners.map(item => item.record.id),
       selected_record_sha256: group.winners.map(item => item.record_sha256),
-      selected_id_ranks: group.winners.map(item => item.id_rank_sha256) });
+      selected_byte_draws: group.winners.map(({draw_index, seek_byte_offset, record_start_byte}) =>
+        ({draw_index, seek_byte_offset, record_start_byte})) });
   }
   if (!selected.length) fail('no positive-bearing REDFM/SREDFM train records in the admitted inventory');
   selected.sort((a,b) => a.record.source.localeCompare(b.record.source) || a.record.language.localeCompare(b.record.language)
-    || a.id_rank_sha256.localeCompare(b.id_rank_sha256) || a.record.id.localeCompare(b.record.id));
+    || a.draw_index - b.draw_index || a.record.id.localeCompare(b.record.id));
   const recordsBytes = Buffer.concat(selected.flatMap(item => [item.raw, Buffer.from('\n')]));
-  const selection = { format: 'checked-training-selection-v2', seed, per_stratum: 2,
+  const selection = { format: 'checked-training-selection-v3', seed, per_stratum: 2, max_draws_per_stratum:64,
+    sampling_method:'Seeded whole-shard byte seeks, then the next complete positive-bearing record. Not uniform over documents; selection is affected by the previous line length.',
     records_file: 'train-records.jsonl', records_file_sha256: sha256(recordsBytes),
     source_root: rootPath, bundle_manifest_sha256: sha256(bundleManifestBytes), resume_sha256: resumeSha256,
     conversion_manifest_path: conversionPath, conversion_manifest_sha256: sha256(conversionBytes),
     family_links_path: familyPath, family_links_sha256: familyDigest,
     source_shards: sourceShards,
-    selected_records: selected.map(({record, record_sha256, source_shard, id_rank_sha256}) => ({
+    selected_records: selected.map(({record, record_sha256, source_shard, draw_index, draw_sha256, seek_byte_offset, record_start_byte}) => ({
       split: record.split, source: record.source, language: record.language, id: record.id,
-      record_sha256, source_shard, id_rank_sha256 })), strata };
+      record_sha256, source_shard, draw_index, draw_sha256, seek_byte_offset, record_start_byte })), strata };
   selection.selection_identity = sha256(Buffer.from(stable(selection)));
   await mkdir(outputDir, { recursive: true });
   await atomic(path.join(outputDir, 'train-records.jsonl'), recordsBytes);
