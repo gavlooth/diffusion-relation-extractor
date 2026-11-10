@@ -29,13 +29,17 @@ async function writeResetBundle(source, destination, options, expectedManifest) 
     assert(item.file && !item.file.includes('/') && !item.file.includes('\\') && item.file !== '.' && item.file !== '..', 'bundle manifest has an unsafe member');
     await copyFile(join(source, item.file), join(destination, item.file));
   }
-  const resumePath = join(destination, 'resume.json'), resume = parseTrainingJSON(await readFile(resumePath, 'utf8'));
+  const resumePath = join(destination, 'resume.json'), resumeText = await readFile(resumePath, 'utf8');
+  const resume = parseTrainingJSON(resumeText);
+  const originalOptions = JSON.parse(resumeText, (_key, value, context) =>
+    typeof value === 'number' ? JSON.rawJSON(context.source) : value).recorded_options;
   const sourceState = parseTrainingJSON(await readFile(join(source, 'resume.json'), 'utf8'));
   assert(sourceState.next_step === resume.next_step && sourceState.total_steps === 10000
     && sourceState.consumed_tokens === resume.consumed_tokens && sourceState.rng_seed === resume.rng_seed,
     'initial resume cursors changed while copying');
   resume.loader = null;
-  resume.recorded_options = options;
+  resume.recorded_options = Object.fromEntries(Object.entries(options).map(([key, value]) =>
+    [key, isDeepStrictEqual(sourceState.recorded_options[key], value) ? originalOptions[key] : value]));
   await chmod(resumePath, (await stat(resumePath)).mode | 0o200);
   await writeFile(resumePath, textJSON(resume), { flag: 'w' });
   const updated = await readFile(resumePath), member = manifest.files.find(file => file.file === 'resume.json');
