@@ -2,6 +2,14 @@
 
 > **Implementation verification, not a quality benchmark (2026-11-11).** Corrected-padding source `7280e5ce` completed the actual production-shaped private update described below. It retains the previous zero-gamma/one-prefix policy; the new γ0.1/sampled-depth policy still requires final integrated verification. Historical failed runs and the short smoke remain recorded. Allocator backing is not peak live memory. Tables below the dated verification observations retain their original policies/shapes.
 
+### Current affected behavior verification (2026-11-11)
+
+Source361b9370 completed17 pure behavior/conversion cases and16 CUDA cases in23 invocations; latest f8c155f1 CUDA libraries/binaries also compile. Evidence `/home/christos/dre-scratch/soft-diffusion-regressions-361b9370/summary.json`. Includes exact support, source/NONE gradients after metadata reuse, document/padding/interleaved-slot isolation, deterministic depths/resume, training/extraction prefix parity, partial unknown masks, K1/2/4 modal insertion, circuit-only max-slot selection and full source/definition/prior/model gradient agreement. Managed pause11.6611min; production restored active/running, no private test processes.
+
+Controlled default-γ fixture: cross-slot hidden max difference0.032210033; target NLL0.11139344→0.11850211 (worse, not useful-refinement evidence); graph query/key max gradient0.0017214713/0.002153059. Numerical repeatability and document isolation passed.
+
+The Q2/H64 gradient oracle measured streaming34.7809s first, retained4.0158s second in the same process after releasing streaming device outputs. Cold/JIT/order effects are not isolated, so this is not evidence of an8.7× production speedup. Sampled live bytes before/after: streaming11,245,672/18,163,592; retained11,307,912/18,176,016. Backing after both30,576,640B; neither is a peak-live observation or a real-packing memory comparison. Keep streaming production; retained stays test-only. Final-policy real packed update and labeled cohort remain unexercised until separately recorded.
+
 ## Current accounting contract
 
 - Training costs include detached all-hidden matching/inventory, the first corrupted-state prediction where needed, and the maximum selected document prefix depth in each physical batch. Each own-prediction document draws input depth uniformly1..K−1; first advance is hidden-field-only, later detached steps fully revise unsupplied state. Exactly one attached weight1 clean-target pass plus separately valid auxiliaries and required encoder/prior backwards remain. Report actual physical detached passes, not average depth multiplied by0.5.
