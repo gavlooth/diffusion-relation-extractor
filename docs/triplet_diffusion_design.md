@@ -271,7 +271,7 @@ Known positive event NLL and exhaustive spare-EMPTY likelihood retain their sepa
 
 ### Frozen corruption policy
 
-1. Draw `t=1` with probability0.15, otherwise `t~U(0,1]`, with replayable document/slot/field streams.
+1. Draw an update-level all-hidden atom with probability0.15; otherwise draw document-indexed `t~U(0,1]`. The shared atom preserves each document's noise law and reuses the all-hidden prediction for a whole update. Continuous noise and slot/field draws remain replayable indexed streams.
 2. Independently show each field with probability `1−t`. Shown fields use `a·onehot(value)+(1−a)·legal_ignorance`, `a~U(0.3,1)`. With probability0.1 choose a legal non-gold detached prediction alternative when available; never manufacture an invalid alternative.
 3. Construct endpoint token/byte components on the same legal-pair support with shared positive mass. Shown flags sample corruption; the model consumes soft state, not binary input masks.
 4. A detached pass predicts from corrupted gold. With `p_sm=0.5`, advance hidden fields once toward that prediction with `η=0.5`, leaving other corrupted fields unchanged. The all-hidden atom reuses the all-hidden matching prediction.

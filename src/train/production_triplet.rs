@@ -389,9 +389,12 @@ fn training_corruptions(plan:&SlotPlan,domains:&dre_relations::joint_circuit::Re
     let labels=first.relations.dims()[0];
     let mut corruptions=vec![None;owners];let mut own_prediction=vec![false;owners];
     let mut noise=Vec::with_capacity(documents.len());let mut requests=Vec::new();let mut request_fields=Vec::new();
+    // Share the atom across an update so 15% of updates reuse the all-hidden
+    // prediction; continuous document noise and field draws remain indexed.
+    let all_hidden=indexed_uniform(seed,0,step,0,0,40)<0.15;
     for ((document,targets),assignment) in documents.iter().zip(gold).zip(assignments){
         let key=keys[document.row][document.document];
-        let t=if indexed_uniform(seed,key,step,0,0,40)<0.15{1.0}else{1.0-indexed_uniform(seed,key,step,0,0,41)};
+        let t=if all_hidden{1.0}else{1.0-indexed_uniform(seed,key,step,0,0,41)};
         noise.push(t);
         let soft=indexed_uniform(seed,key,step,0,0,42)<0.5;
         let assigned=assignment.iter().enumerate().map(|(target,&query)|(query,target)).collect::<BTreeMap<_,_>>();
@@ -564,19 +567,17 @@ fn matching_inventory(context: &SourcePointerContext, documents: &[Document],
 }
 
 /// Complete raw alternatives are disjoint source events, never an alias mean.
-/// `stride` is the number of shared-document root states.
-fn matching_raw_roots(examples:&MatchingInventory,packed:&[f32],branches:usize,stride:usize)
+fn matching_raw_roots(examples:&MatchingInventory,packed:&[f32],branches:usize)
     ->(Vec<Vec<f64>>,Vec<Vec<f64>>) {
-    assert!(stride>=branches);
-    assert_eq!(packed.len(),examples.records.len()*stride);
+    assert_eq!(packed.len(),examples.records.len()*branches);
     let mut positive=Vec::new();let mut empty=Vec::new();
     for document in &examples.documents {
         for target in &document.positive {for indices in target {
             positive.push((0..branches).map(|branch|
-                host_log_union(indices.iter().map(|&index|f64::from(packed[index*stride+branch])))).collect());
+                host_log_union(indices.iter().map(|&index|f64::from(packed[index*branches+branch])))).collect());
         }}
         for &index in &document.empty {
-            empty.push((0..branches).map(|branch|f64::from(packed[index*stride+branch])).collect());
+            empty.push((0..branches).map(|branch|f64::from(packed[index*branches+branch])).collect());
         }
     }
     (positive,empty)
@@ -817,9 +818,8 @@ fn matching(config: &RelationExtractorConfig,
     let root_posterior=round.prepared().root_log_posterior();
     let branches=root_posterior.dims()[2];let records=supervision.records.len();
     assert_eq!(roots.dims(),[records,branches]);
-    let stride=branches;
     let readout=host(roots.clone().inner());
-    let (raw,raw_empty)=matching_raw_roots(supervision,&readout,branches,stride);
+    let (raw,raw_empty)=matching_raw_roots(supervision,&readout,branches);
     let posterior=host(root_posterior);let capacity=round.circuit.documents();
     // Token-only alternatives are genuinely distinct when pointer weighting is
     // nonunit. They never carry byte aliases or rebuild the raw root evaluation.

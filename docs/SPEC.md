@@ -43,7 +43,7 @@ Evaluate the whole pool under the final circuit. Slot candidate scores are exact
 ## Corrupted-state training
 
 1. Detached all-hidden pass: perform gold-to-slot matching and construct candidate/negative inventory using the existing circuit event objective and source truth.
-2. Draw `t=1` with probability0.15, otherwise `t~U(0,1]`; independently show fields with probability `1−t`. For shown fields use sharpness `a~U(0.3,1)` in `a·onehot+(1−a)·legal_ignorance`, with probability0.1 choosing a legal non-gold detached alternative when available. Sampling shown flags does not create binary masks in model input.
+2. Draw a shared update-level all-hidden atom with probability0.15; otherwise draw document-indexed `t~U(0,1]`. This preserves each document's declared noise law while allowing whole detached-pass reuse for all-hidden updates. Independently show fields with probability `1−t`. For shown fields use sharpness `a~U(0.3,1)` in `a·onehot+(1−a)·legal_ignorance`, with probability0.1 choosing a legal non-gold detached alternative when available. Sampling shown flags does not create binary masks in model input.
 3. Predict from corrupted gold without gradients. With probability0.5 advance hidden fields once toward the detached prediction at `η=0.5`. Reuse the all-hidden prediction when the corrupted state is all hidden.
 4. One attached pass scores the clean known target under its evidence-weighted circuit with weight1. Softened correct and wrong fields remain targets. Only exactly supplied correct observations can be excluded. Retain separately valid negative, coverage, evidence-span, alias and duplicate losses.
 

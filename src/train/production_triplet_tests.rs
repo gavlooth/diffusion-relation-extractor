@@ -1665,7 +1665,7 @@ fn matching_inventory_unites_aliases_and_matches_direct_circuit_roots_gpu(){
     assert_eq!(pool.coordinates.to_data(),before,"matching annotations never enter the proposal pool");
     let roots=round.candidate_root_log_ratios(&pool,&inventory.records);
     let branches=roots.dims()[1];
-    let (raw,raw_empty)=matching_raw_roots(&inventory,&host(roots.clone()),branches,branches);
+    let (raw,raw_empty)=matching_raw_roots(&inventory,&host(roots.clone()),branches);
     let mut events=RawEvents::default();let mut empty=RawEvents::default();
     for owner in 0..2{
         events.push(owner,&gold[0][0].alternatives,false);

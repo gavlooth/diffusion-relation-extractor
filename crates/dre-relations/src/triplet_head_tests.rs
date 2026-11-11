@@ -227,38 +227,54 @@ fn circuit_likelihood_gradients(device:&Device) {
     }
 }
 fn graph_messages_respect_documents(device:&Device) {
-    let (mut head,_,_,_,_,_)=fixture(device);
+    let mut head=TripletDenoiserConfig::new().with_hidden(4).with_heads(1).with_head_dim(4)
+        .with_graph_hidden(4).with_circuit_states(2).with_slot_chunk(2).init(device);
+    for projection in [&mut head.subject_field,&mut head.object_field,&mut head.evidence_start_field,
+        &mut head.evidence_end_field,&mut head.source_query_position,&mut head.graph.query,&mut head.graph.key,
+        &mut head.graph.update_out,&mut head.sparse_global_attention_1.output,&mut head.sparse_global_attention_2.output] {
+        let shape=projection.weight.val().dims();set(&mut projection.weight,Tensor::zeros(shape,device));
+        if let Some(bias)=&mut projection.bias {let shape=bias.val().dims();set(bias,Tensor::zeros(shape,device));}
+    }
+    for projection in [&mut head.relation_field,&mut head.graph.value,&mut head.graph.output] {
+        set(&mut projection.weight,Tensor::eye(4,device));
+        if let Some(bias)=&mut projection.bias {let shape=bias.val().dims();set(bias,Tensor::zeros(shape,device));}
+    }
+    set(&mut head.relation_head.weight,Tensor::eye(4,device)*4.0);
+    set(&mut head.relation_mask,float(vec![1.0,0.0,0.0,0.0],[4],device));
+    set(&mut head.source_query,float(vec![0.0,0.0,0.0,1.0],[4],device));
+    set(&mut head.step_bias,Tensor::zeros([4],device));
+    set(&mut head.graph_interaction,Tensor::ones([1],device));
     let layout=BatchLayout::new(DocumentLayout::packed(vec![vec![2,2]],4),device);
     let plan=SlotPlan::queries(&layout.host,&[vec![2,2]]).unwrap().with_slot_padding(5);
-    let context=SourcePointerContext::new(&plan,Tensor::zeros([1,4,2],device),&[
+    let source=float((0..16).map(|i|(i as f32*0.3).sin()).collect(),[1,4,4],device);
+    let context=SourcePointerContext::new(&plan,source.clone(),&[
         crate::pointer::SourcePointerDocument{row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]},
         crate::pointer::SourcePointerDocument{row:0,document:1,first_token:2,text:"cd",token_offsets:&[(0,1),(1,2)]}
     ],head.pointer_head.none.val()).unwrap();
+    let cache=head.prepare(source.clone(),source,&layout);
     let (domains,reference,hidden)=hidden_state(&plan,&context,3,2);
     let changed=FieldState::from_shown(&plan,&domains,&reference,3,2,&[
-        Some(FieldCorruption{values:assignment(0),shown:[true,false,false,false,false],sharpness:[1.0;5]}),
+        Some(FieldCorruption{values:assignment(1),shown:[true,false,false,false,false],sharpness:[1.0;5]}),
         None,None,None,None]).unwrap();
-    let slots=reference.slots(&plan.tensors(device));
-    assert_eq!(slots.graph_offsets.clone().to_data().try_to_vec_as::<i32>().unwrap(),vec![0,2,4,6,8,8]);
-    assert_eq!(slots.graph_edges.clone().to_data().try_to_vec_as::<i32>().unwrap(),vec![0,1,0,1,2,3,2,3]);
-    for projection in [&mut head.graph.query,&mut head.graph.key] {
-        set(&mut projection.weight,Tensor::zeros([2,2],device));
-    }
-    set(&mut head.graph.value.weight,Tensor::eye(2,device));
-    set(&mut head.graph.output.weight,Tensor::eye(2,device));
-    set(&mut head.graph.update_out.weight,Tensor::zeros([4,2],device));
-    let definitions=float(vec![1.0,0.0,0.0,1.0,-1.0,-1.0],[3,2],device);
-    let input=|state:&FieldState|state.relation.clone().matmul(definitions.clone().unsqueeze_dim::<3>(0));
-    let x=input(&hidden);let changed_x=input(&changed);
-    let messages=|x:Tensor<3>,gamma|head.graph.forward_with_interaction(x,&slots,Tensor::full([1],gamma,device));
-    let baseline=messages(x.clone(),1.0);let perturbed=messages(changed_x.clone(),1.0);
-    let a=values(&baseline);let b=values(&perturbed);
-    assert!(a[2..4].iter().zip(&b[2..4]).any(|(a,b)|(a-b).abs()>1e-4),"another slot reads the changed field state");
-    close_named("document-local messages",&a[4..],&b[4..],0.0);
-    let self_only=messages(x,0.0);let changed_self=messages(changed_x,0.0);
-    close_named("zero interaction preserves other slots",&values(&self_only)[2..],&values(&changed_self)[2..],0.0);
-    let self_graph=head.graph.forward(input(&hidden),&plan.tensors(device));
-    close_named("zero interaction matches self graph",&values(&self_only)[..8],&values(&self_graph)[..8],5e-5);
+    close_named("other slot input state stays fixed",&values(&hidden.relation.clone().slice([0..1,1..5])),
+        &values(&changed.relation.clone().slice([0..1,1..5])),0.0);
+    let slots=plan.tensors(device);let document_slots=reference.slots(&slots);
+    assert_eq!(document_slots.graph_offsets.to_data().try_to_vec_as::<i32>().unwrap(),vec![0,2,4,6,8,8]);
+    assert_eq!(document_slots.graph_edges.to_data().try_to_vec_as::<i32>().unwrap(),vec![0,1,0,1,2,3,2,3]);
+    let definitions=float(vec![1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0],[3,4],device);
+    let run=|head:&TripletDenoiser,state:&FieldState|head.step(&plan,&slots,&cache,&context,&definitions,&domains,state,&reference,None).unwrap();
+    let baseline=run(&head,&hidden);let perturbed=run(&head,&changed);
+    let a=values(&baseline.hidden);let b=values(&perturbed.hidden);
+    assert!(a[4..8].iter().zip(&b[4..8]).any(|(a,b)|(a-b).abs()>1e-6),"shared step reads another slot's current state");
+    close_named("shared step keeps document boundaries",&a[8..],&b[8..],5e-6);
+    let target=JointGoldEvents::from_host(vec![1],vec![0,0,0,0,0],vec![0],vec![true,false,false,false,false],1,device);
+    let before=values(&baseline.raw_event_nll(&target,&[vec![]]))[0];
+    let after=values(&perturbed.raw_event_nll(&target,&[vec![]]))[0];
+    assert!(before.is_finite()&&after.is_finite()&&(after-before).abs()>1e-6,
+        "the same hidden target's circuit conditional changes through shared-step messages");
+    set(&mut head.graph_interaction,Tensor::zeros([1],device));
+    let self_only=run(&head,&hidden);let changed_self=run(&head,&changed);
+    close_named("zero interaction removes other-slot hidden change",&values(&self_only.hidden)[4..],&values(&changed_self.hidden)[4..],5e-6);
 }
 
 fn soft_byte_evidence_gradients(device:&Device) {
@@ -334,6 +350,53 @@ fn runtime_relation_inventory(device:&Device) {
             check_state(&state);check_state(&other);
         }
     }
+}
+
+#[test]
+#[ignore="requires the parent-controlled CUDA window and DRE_TEST_GPU=1"]
+fn gpu_hidden_step_matches_masked_self_graph_reference() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device();device.seed(731);
+    let (mut head,_layout,plan,cache,context,_)=fixture(&device);
+    set(&mut head.graph_interaction,Tensor::zeros([1],&device));
+    let (domains,reference,state)=hidden_state(&plan,&context,3,2);
+    let slots=plan.tensors(&device);let definitions=relation_vectors(3,&device);
+    let shared=head.step(&plan,&slots,&cache,&context,&definitions,&domains,&state,&reference,None).unwrap();
+    let h=head.hidden;let masks=head.pointer_head.masks.val();
+    let identity=head.source_query_position.forward(reference.positions())+head.source_query.val().reshape([1,1,h]);
+    let relation=project(&head.relation_field,head.relation_mask.val().reshape([1,1,h]),head.mixed);
+    let subject_mask=(masks.clone().slice([0..1])+masks.clone().slice([1..2]))*0.5;
+    let object_mask=(masks.clone().slice([2..3])+masks.slice([3..4]))*0.5;
+    let subject=project(&head.subject_field,subject_mask.reshape([1,1,h]),head.mixed);
+    let object=project(&head.object_field,object_mask.reshape([1,1,h]),head.mixed);
+    let evidence=project(&head.evidence_start_field,head.evidence_start_mask.val().reshape([1,1,h]),head.mixed)
+        +project(&head.evidence_end_field,head.evidence_end_mask.val().reshape([1,1,h]),head.mixed);
+    let query=head.query_norm.forward(identity+relation+subject+object+evidence+head.step_bias.val().reshape([1,1,h]))
+        .mask_fill(slots.slot_valid.clone().lower_elem(0.5).unsqueeze_dim::<3>(2),0.0);
+    let mut masked=head.from_query(&plan,&slots,&cache,&context,&definitions,&domains,query,2,None).unwrap();
+    masked.replace_circuit(masked.circuit.clone());
+    let shared_hidden=values(&shared.hidden);let masked_hidden=values(&masked.hidden);
+    let shared_relation=shared.prepared().conditional_log_marginals(false).0.exp();
+    let masked_relation=masked.prepared().conditional_log_marginals(false).0.exp();
+    let shared_marginals=values(&shared_relation);let masked_marginals=values(&masked_relation);
+    let mut pool=GpuCandidatePool::new(&plan,2,&device);pool.append(pair_proposals(pool.owners(),&device));
+    let records=pool.materialize().unwrap();
+    let shared_logp=shared.candidate_log_probs(&records);let masked_logp=masked.candidate_log_probs(&records);
+    let actual_logp=values(&shared_logp);let expected_logp=values(&masked_logp);
+    let max_difference=|a:&[f32],b:&[f32]|a.iter().zip(b).map(|(a,b)|(a-b).abs()).fold(0.0f32,f32::max);
+    eprintln!("masked_self_graph_reference max_abs_hidden={:.9e} max_abs_marginal_probability={:.9e} max_abs_event_logp={:.9e}",
+        max_difference(&shared_hidden,&masked_hidden),max_difference(&shared_marginals,&masked_marginals),
+        max_difference(&actual_logp,&expected_logp));
+    close_named("masked self-graph hidden",&shared_hidden,&masked_hidden,5e-6);
+    close_named("masked self-graph relation logits",&values(&shared.relation_logits),&values(&masked.relation_logits),5e-6);
+    close_named("masked self-graph normalized marginals",&shared_marginals,&masked_marginals,5e-6);
+    close_named("shared relation normalization",&values(&shared_relation.sum_dim(2)),&[1.0,1.0],5e-6);
+    close_named("reference relation normalization",&values(&masked_relation.sum_dim(2)),&[1.0,1.0],5e-6);
+    assert!(actual_logp.iter().chain(&expected_logp).all(|p|p.is_finite()));
+    close_named("masked self-graph raw event logP",&actual_logp,&expected_logp,5e-6);
+    let actual=values(&shared_logp.exp());let expected=values(&masked_logp.exp());
+    assert!(actual.iter().chain(&expected).all(|p|p.is_finite()&&*p>0.0&&*p<=1.0));
+    close_named("masked self-graph normalized raw event probabilities",&actual,&expected,5e-6);
 }
 
 #[test]
