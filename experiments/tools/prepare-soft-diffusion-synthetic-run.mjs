@@ -3,7 +3,7 @@
 // executionContext (command/status/close), withProductionService, SERVICE, ROOT,
 // budgetArithmetic, and the runner.lock O_EXCL protocol. External `timeout`/`flock`
 // are invoked as commands, not re-implemented. Sequence: approved committed entry/source
-// preflight -> isolated CPU compile (cap 1200, no GPU; preserve/reuse admitted target cache) ->
+// preflight -> isolated CPU compile (cap 3600, no GPU; preserve/reuse admitted target cache) ->
 // runner.lock + budget gate -> managed USER-service pause (withProductionService: stop,
 // idle-GPU check, harness under /tmp/dre-gpu.lock flock + timeout 300; ALWAYS resumes
 // and charges budget, even when resume fails) -> offline adapter report generation.
@@ -18,7 +18,7 @@ import { prepare as prepareReports } from './prepare-soft-diffusion-synthetic.mj
 
 const sha = value => createHash('sha256').update(value).digest('hex');
 const TEST_FILTER = 'triplet_head::tests::gpu_soft_diffusion_synthetic';
-const COMPILE_CAP_SECONDS = 1200;
+const COMPILE_CAP_SECONDS = 3600;
 const RUN_CAP_SECONDS = 300;
 const TOTAL_PAUSE_MINUTES = 10;
 const DAILY_CAP_MINUTES = 240;
