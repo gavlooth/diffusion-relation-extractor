@@ -52,6 +52,8 @@ pub(crate) struct GoldProjectionStep {
     pub legal_representable:bool,
     pub valid_proposal_present:bool,
     pub beats_empty:bool,
+    pub best_positive_in_some_slot:bool,
+    pub no_non_gold_tie_in_some_best_slot:bool,
     pub selected:bool,
     pub best_exact_tuple_probability:Option<f32>,
     pub best_slot_log_odds:Option<f32>,
@@ -71,6 +73,28 @@ pub(crate) struct DocumentGoldLikelihood {
     pub joint_nll: Vec<f32>,
     pub triples: Vec<GoldTripleLikelihood>,
     pub projection:Vec<GoldProjectionStep>,
+}
+
+fn positive_gold_slot_rank(records:impl IntoIterator<Item=(usize,bool,f32)>,empty:&[f32],best:&[f32])->(bool,bool){
+    let mut top=vec![0_u8;empty.len()];
+    for (owner,gold,logp) in records{
+        if logp==best[owner]&&logp>empty[owner]{top[owner]|=if gold{1}else{2};}
+    }
+    (top.iter().any(|value|value&1!=0),top.contains(&1))
+}
+
+#[cfg(test)]
+mod projection_tests{
+    use super::positive_gold_slot_rank;
+    #[test]
+    fn gold_positive_competition_and_alias_ties_are_not_final_projection_loss(){
+        assert_eq!(positive_gold_slot_rank([(0,true,-2.0),(0,false,-1.0)],&[-3.0],&[-1.0]),(false,false));
+        assert_eq!(positive_gold_slot_rank([(0,true,-1.0),(0,false,-1.0)],&[-3.0],&[-1.0]),(true,false));
+        assert_eq!(positive_gold_slot_rank([(0,true,-1.0),(0,true,-1.0)],&[-3.0],&[-1.0]),(true,true));
+        assert_eq!(positive_gold_slot_rank([(0,true,-1.0)],&[-0.5],&[-1.0]),(false,false));
+        assert_eq!(positive_gold_slot_rank([(0,true,-2.0),(0,false,-1.0),(1,true,-0.5)],
+            &[-3.0,-1.0],&[-1.0,-0.5]),(true,true));
+    }
 }
 
 /// Rank of the most probable gold value among values with nonzero probability: one plus the
@@ -193,6 +217,8 @@ impl<'a> GoldLikelihoodRun<'a> {
             Ok(proposals)=>proposals,
             Err(error)=>{self.result.unavailable=Some(error);return;}
         };
+        let mut best_by_owner=vec![f32::NEG_INFINITY;empty.len()];
+        for (owner,_,logp) in records{if *logp>best_by_owner[*owner]{best_by_owner[*owner]=*logp;}}
         for (target,triple) in self.result.triples.iter().enumerate(){
             let values=prepared.inventory.documents[0].positive[target].iter().flatten()
                 .map(|&index|prepared.inventory.records[index].1.value).collect::<BTreeSet<_>>();
@@ -202,13 +228,19 @@ impl<'a> GoldLikelihoodRun<'a> {
                 .max_by(|a,b|a.0.total_cmp(&b.0));
             let beats_empty=best.is_some_and(|(odds,_)|odds>0.0);
             let selected=chosen.iter().flatten().any(|candidate|values.contains(&candidate.value));
+            let (slot_best,unopposed)=positive_gold_slot_rank(records.iter().map(|(owner,candidate,logp)|
+                (*owner,values.contains(&candidate.value),*logp)),empty,&best_by_owner);
             self.result.projection.push(GoldProjectionStep{
                 step,triple:triple.triple,legal_representable:!values.is_empty(),
                 valid_proposal_present:present,beats_empty,selected,
+                best_positive_in_some_slot:slot_best,no_non_gold_tie_in_some_best_slot:unopposed,
                 best_exact_tuple_probability:best.map(|(_,logp)|logp.exp()),
                 best_slot_log_odds:best.map(|(odds,_)|odds).filter(|odds|odds.is_finite()),
                 loss_reason:if values.is_empty(){Some("not_representable")}else if !present{Some("proposal_missing")}
-                    else if !beats_empty{Some("does_not_beat_empty")}else if !selected{Some("duplicate_or_ontology_selection")}else{None},
+                    else if !beats_empty{Some("does_not_beat_empty")}
+                    else if !selected&&!slot_best{Some("another_positive_tuple_ranks_higher")}
+                    else if !selected&&!unopposed{Some("positive_tuple_tie_or_final_selection")}
+                    else if !selected{Some("duplicate_or_ontology_selection")}else{None},
             });
         }
         self.result.seconds+=started.elapsed().as_secs_f64();
