@@ -1,39 +1,196 @@
 # Restore soft-masked diffusion in the relation head
 
-## Plan (2026-11-11)
+## Detailed plan (2026-11-11)
 
-**Why.** The head stopped being diffusion between 2026-10-29 and 2026-11-02: training never shows a corrupted gold state, each slot only receives its own detached marginals, slots do not see each other, and a separate tuple MLP decides the output. Measured on the production mean: gold log-probability at round 1 equals round 10 within 0.1 nat while rounds take 54% of update time. The contract, its two sources (soft masking, Codpula), the owner's decisions and the history are in [docs/references/soft_diffusion.md](docs/references/soft_diffusion.md); `AGENTS.md` makes it binding. The ranked candidates in the bottleneck search below are superseded where they assume the tuple scorer stays.
+**Scope: planning only.** This document specifies the replacement and its evidence sequence. It does not start implementation, training, a GPU pause or a long comparison. The owner's requirements are [soft masking with the Codpula circuit](docs/references/soft_diffusion.md): progressive, revisable soft states; corrupted-target training; communication between slots; circuit probabilities instead of a separate final scorer.
 
-**Target (contract D1–D10).** Each field of each slot carries a distribution `Z` and a visibility `ρ ∈ [0,1]`. The denoiser reads `(1−ρ)·mask + ρ·ΣZ·E` per field and the other slots' states; the Codpula circuit gives the joint over the fields under soft evidence tied to `ρ`. Training corrupts gold into such states and trains the gold likelihood of the hidden part in two passes (first without gradient). Extraction runs K steps from all-hidden and reads facts from the circuit at the last step.
+**Problem.** The production head's training no longer includes corrupted gold states, its slot graph is self-only, and a separate tuple MLP decides output. Earlier measurements recorded nearly unchanged gold log-probability from round 1 to round 10 and 54% of update time in those rounds. These observations motivate replacement; unchanged probabilities alone do not define whether a mechanism is diffusion. Historical bottleneck proposals below that retain the final scorer are superseded.
 
-**Mechanisms this replaces (deleted at cutover, not kept as options).**
-- Ten identical rounds trained on all-round gold likelihood under the slot's own evidence, and the random gold-relation exposure in training (`set_relation_gold`).
-- The three signed-strength networks and zero-initialized field gates; visibility `ρ` sets both the query mixture and the evidence strength.
-- The sampled candidate pool, the final tuple MLP with its pair-context input and replay, and document selection by MLP score.
-- Self-only edges for slots with unknown endpoints in the slot graph.
+### Design choice and expected return
 
-**Kept.** Encoder, relation-definition encoding, H2 span prior, pointer heads, the Codpula circuit with its document latent and exact conditional queries (`CircuitEvidence`, `CircuitCall::weighted`), slot planning, gold-to-slot matching, same-entity linker, evaluation and diagnostics. The current checkpoint's weights for these are migrated; new inputs start at zero effect.
-
-**Steps.**
-
-| # | Step | Result that must be seen | Cost |
+| Candidate | Expected gain and evidence | Cost and effort | Decision |
 |---|---|---|---|
-| 1 | Design chosen under the owner's delegation: "Baseline design" in the reference note (visibility from state entropy, mixture input, evidence strength from visibility, all-slot graph, two-pass corrupted-gold training, K = 4 steps, circuit-scored output). `docs/SPEC.md` and `docs/triplet_diffusion_design.md` are rewritten at cutover | Done 2026-11-11 | No GPU |
-| 2 | Head core in `crates/dre-relations`: state, visibility, query mixture, evidence from state, all-slot graph, step and advance; old signed-strength feedback and gold-relation exposure removed | Unit tests: no state reproduces the all-hidden model exactly; a sharp true state acts like supplied evidence | CPU |
-| 3 | Synthetic signature test (CPU, small head trained with the two-pass corrupted-gold objective): one slot's answer depends on another slot's field | Last step beats first step and shown fields raise the likelihood of hidden ones; permanent check for D9 | CPU, minutes |
-| 4 | Training objective: assign gold to slots from an all-hidden pass, draw a noise level, corrupt gold into states (hidden, partly visible, softened, wrong value), first pass without gradient, second pass with gradient, noise-weighted gold likelihood of the hidden part | Step 2's test passes; finite gradients on real batches | Estimate: one gradient pass and two without, against ten gradient rounds today |
-| 5 | Reverse process and output: K steps with the S0 baseline update, facts and EMPTY from the circuit at the last step; delete pool, tuple MLP and document selection by MLP score | Extraction runs end to end on real documents; primary metrics computed without the scorer | — |
-| 6 | Validation reports D9: first- and last-step gold log-probability and F1, and gold log-probability with k true fields shown; deploy gate reads them | Report fields present; gate refuses a head whose last step does not beat its first | Small |
-| 7 | Ledger entry with critic review, then a paired training probe from the migrated production mean | Signature first: reveal gain and last-step-over-first-step gold log-probability above their bootstrap intervals. F1 is judged only after the registered adaptation window | GPU: probe of tens of updates, then the window |
-| 8 | Cut over production training when step 7 survives; choose K from measured gain per step | 216-document comparison against the production mean, averaged over the window | GPU |
-| 9 | Enhancements, one ledger entry each, in this order: dependence-aware visibility from exact circuit influence; learned revision trained on the model's own states | Each must add to D9 or F1 beyond noise for its cost | — |
+| Retune the existing recurrence and final scorer | Small change; no evidence it restores corrupted-state learning or slot communication | Low engineering effort; retains ten-round work and the wrong output mechanism | Reject: fails the owner's requirements |
+| Restore soft-state denoising around the existing circuit | Directly restores the missing input, target and interaction paths; S1/S2 motivate them, but task-specific gain remains unmeasured | Moderate rewrite of head, training and extraction; reuse encoder, circuit and pointer weights | Chosen: best expected gain per cost |
+| Replace the encoder/circuit as well and add all research-watch ideas | Could raise capacity, but no evidence these changes address the present failure better | Highest compute, migration and attribution cost | Defer: first establish a useful diffusion process |
 
-**Risks.**
-- Within one slot the circuit already conditions each field on the earlier ones, so the gain has to come from re-reading the source with a partly filled hypothesis and from other slots' states. If step 7 shows no reveal gain, the design is wrong, not under-trained.
-- Without the tuple MLP, slots on partially labeled sources have no target for EMPTY and will emit a fact almost always (96.6% of slots prefer a fact today). Cross-slot visibility can remove repeats but not unrated extra facts; the registered H003 idea (EMPTY regularization for spare slots) becomes necessary rather than optional.
-- Gold-to-slot matching uses an all-hidden pass; if matching is unstable between updates the corrupted targets move. Measure assignment stability in step 4.
+**Delete in the replacement:** the own-evidence ten-round training objective, `set_relation_gold`, signed evidence-strength networks and obsolete feedback gates, separate tuple `scoring_output`, scoring replay and its losses, self-only slot edges, and obsolete fixed-ten-round configuration. Replace discrete round conditioning with shared noise/progress conditioning rather than assuming it is unnecessary.
 
-**Decided under delegation.** Old-head production training keeps running until cutover; probes pause it through the runner.
+**Keep:** encoder and relation definitions; H2 span prior; pointer heads; normalized joint circuit and document latent; exact conditional queries; slot planning and matching; circuit candidate sampling; same-entity and duplicate handling where independent of the removed scorer. Keep tuple features needed by the evidence-span head. Migrate only semantically unchanged weights. Numerical first-step equivalence is a test, not an assumption.
+
+### Order and ownership
+
+```mermaid
+flowchart TD
+  P0[0 Register and review cheapest probe] --> P1[1 Offline mathematics and state probe]
+  P1 --> P2[2 Minimal synthetic denoising probe]
+  P2 --> P3[3 Shared head and state interface]
+  P3 --> P4[4 Training objective]
+  P3 --> P5[5 Extraction and output]
+  P3 --> P6[6 Checkpoint migration]
+  P4 --> P7[7 Diagnostics and short GPU verification]
+  P5 --> P7
+  P6 --> P7
+  P7 --> P8[8 ROI decision and cutover]
+  P8 --> P9[9 Only justified enhancements]
+```
+
+One integration owner fixes the state and loss contracts first. Training, extraction and migration can then be independent implementation slices; no parallel edits to the shared head. These are future tasks, not agents launched by this plan.
+
+### Phase 0 — Register the mechanism before building it
+
+Files: `experiments/ledger/`, `experiments/README.md`; reuse `tools/runner.mjs`, `tools/validate-entry.mjs` and `tools/decide.mjs`.
+
+1. Allocate the next unused ledger ID (H014 was the next candidate when this plan was drafted). Pin source revision, checkpoint, document identities, random streams, metrics and compute limits.
+2. State the predicted signature: informative soft input improves a fixed hidden target's conditional log-probability; cross-slot communication affects another slot's answer; learned reverse steps recover from wrong states rather than merely repeat them. Initial task-effect magnitude is unknown. Require a signal distinguishable from measured noise, not an invented number of F1 points.
+3. Derive the corruption distribution, continuous visibility schedule, likelihood estimator and task adaptations from S1/S2. Separate paper equations from project choices. Specify which exact observations are conditioned on and which uncertain fields remain targets.
+4. Obtain an independent `falsification-critic` review before running the probe. Commit the reviewed registration; confirm its schema and runner dry-run. Any necessary report support is a separate preparatory tooling change, not permission to build the full model first.
+5. Register offline and minimal synthetic tests first. Later training comparisons need their own frozen scope and admission after these survive. Accept only the verdict computed by `decide.mjs`; no hand-written override of a killed entry.
+
+**Output:** reviewed, committed test definition and executable cheapest tier. No full head rewrite or long training yet.
+
+### Phase 1 — Offline mathematics and state probe
+
+Use a disposable Bun finite-domain script and existing reports. No model training or GPU needed. Save useful numerical results, then remove the script.
+
+| Question | Check | Failure caught |
+|---|---|---|
+| Are field states actual distributions? | Enumerate legal values, inactive/EMPTY mass and invalid spans; sums equal one. Handle one-value support without dividing by `log(1)`; empty support is rejected or mapped to the already defined inactive state. | Entropy calculated on subprobabilities; invented probability mass |
+| Does soft evidence behave correctly? | Enumerate a small joint circuit directly; compare weighted normalizers, marginals and finite-difference gradients. At `ρ=0`, recover the unweighted circuit; legal alternatives retain support. | Double-counted evidence, wrong normalizer or gradient |
+| Is corruption training well-defined? | Write `L = E[t∼q, s∼C_t(x)][w(t)·−log pθ(x_target∣s,t)]`. Derive `w` from the chosen objective and sampling law, including any all-hidden atom. Check finite endpoint behavior. | False equivalence between document averaging and `1/t`; targets hidden from the loss |
+| Does the diagnostic compare like with like? | Hold the target field and tuple fixed while revealing other fields; compare per-example deltas with the same source and legal support. | Apparent improvement caused only by fewer variables being scored |
+| Is the planned graph affordable? | Calculate edge and activation sizes from existing packed shapes, including Q=2,048 (4,194,304 directed pairs per document). Separate measured shapes from estimated bytes/time. | Small-fixture estimates hiding production memory cost |
+
+Initial numerical proposals: `η=0.5`, K=4, `p_sm=0.5`, positive evidence strength initially 3 nats. Freeze corruption sharpness, wrong-state frequency and visibility parameters in the reviewed entry before measuring their effects; do not turn guesses into owner requirements.
+
+**Advance only if:** the registered offline checks survive. A faulty kernel or estimator is redesigned and registered before proceeding, not patched after seeing a favorable result.
+
+### Phase 2 — Minimal synthetic denoising probe
+
+Use the smallest existing circuit/head surface capable of expressing the dependency, not a new production pipeline. Prefer CPU; if required operators only run on GPU, register a short runner-managed pause with a time limit derived from existing operator timings. A CPU toy cannot establish GPU correctness or production throughput.
+
+- Generate train/held-out documents with two facts sharing an entity, and a relation whose answer depends on the object's context. Keep entity names and combinations disjoint across splits.
+- Train on corrupted annotations with detached soft predictions and a gradient-bearing denoising pass.
+- Measure fixed-target conditional likelihood, exact fact recovery, repeated facts, recovery from an initially wrong confident field, and step-1 versus step-4 results.
+- Separately perturb another slot's state, and compare intact versus disabled cross-slot messages. Compare corrupted-state training with own-prediction-only training where the probe budget allows. These comparisons attribute benefit; do not require that every alternative has zero gain.
+- A useful signal must exceed measured noise and justify its added work under the registered decision rule. No measurable targeted effect ends this candidate; do not start a full build or retry longer with unchanged assumptions.
+
+**Output:** a reproducible result demonstrating the mechanism can use soft state and other slots. Keep a deterministic behavioral regression fixture after success; remove disposable probe machinery. Synthetic success is necessary evidence here, not proof of real-data quality.
+
+### Phase 3 — Shared head and soft-state interface
+
+Files: `crates/dre-relations/src/triplet_head.rs`, `graph.rs`, `plan.rs`, and their existing tests.
+
+| Component | Implementation contract |
+|---|---|
+| State | Replace episode feedback caches with one `FieldState`: normalized relation, endpoint and byte distributions; visibility; continuous noise/progress value. Document inactive endpoint mass and byte/endpoint coupling. The circuit's joint distribution remains the source of marginals. |
+| Soft query | `(1−ρ_f)E_MASK,f + ρ_f Σ_v Z_f(v)E_f(v)` using full legal support. No hard predicted commitments or top-k truncation. |
+| Visibility | Learned confidence-dependent visibility initialized to slow-start progress. Constrain scale to `[0,1]` and entropy slope nonnegative; hidden means exactly zero. Permit visibility to fall when an answer changes. Use the same equation in corruption and inference. |
+| Circuit evidence | The phase-1-checked positive likelihood is applied once to current potentials; normalize after weighting. Never multiply earlier posteriors into the new posterior repeatedly. |
+| Progress | Replace the fixed-ten-row mechanism with conditioning usable at any registered noise level/step budget. Preserve the old initial bias if mathematically equivalent; verify rather than promise bitwise equality. |
+| Cross-slot messages | Read current soft states of all document slots, not just source features or each slot itself. Begin with all-to-all attention. An interpolation initialized to self-only may ease migration, but a zero unused interaction path is not completion. |
+| API | One `step(..., state, progress, supplied) -> TripletStep`; one extraction of predicted marginals; one shared soft `advance` operation. Training corruption builds the same state type. Sampling is separate from state update. |
+| Memory | Reuse state buffers where safe; avoid duplicated Q×T tensors and tapes. Measure full packed shapes. If all-to-all is too costly, choose a measured cheaper communication topology that still lets slots exchange information; no silent self-only return. |
+
+Behavior checks: normalized state after repeated updates; finite gradients through visibility/evidence; exact supplied fields stay fixed; wrong unsupplied values remain revisable; cross-slot perturbations change the intended other-slot conditional; document boundaries prevent cross-document messages. Run the existing crate checks after integration, not independently inside each worker.
+
+### Phase 4 — Training objective
+
+Files: `src/train/{production_triplet.rs,production_loop.rs,production_query.rs,production_triplet_tests.rs}`, `src/config.rs`.
+
+1. All-hidden detached pass: keep gold-to-slot matching and required candidate/negative inventory.
+2. Corrupt assigned gold with the registered distribution. Draw randomness from existing document/slot/field-indexed streams so resume is reproducible. Partial-source unannotated tuples stay unknown; only justified negatives or exhaustive unmatched slots become EMPTY targets.
+3. Detached denoising pass: predict from corrupted soft states. Use these predictions for the registered fraction of second-pass states, including exposure to incorrect confident predictions.
+4. Gradient-bearing pass: optimize the derived clean-target conditional likelihood. Softened correct fields and wrong fields remain targets; only exactly observed correct fields can be removed from that target.
+5. Preserve negative, coverage, evidence-span, alias and duplicate objectives with their own validity/annotation masks. Remove scorer losses and configuration; do not apply one blanket shown-field mask to unrelated losses.
+6. Retain one head tape and the required encoder backward. Recalculate packing from measured peak memory. Count detached passes and inventory work as real cost.
+
+Metrics: noise level, visibility and entropy by field family, separate loss terms, evidence strength, cross-slot interaction, gradient norms, time and memory. Sample assignment stability on a fixed diagnostic subset; do not build a history cache for every streamed document.
+
+Tests cover loss-target inclusion, exact-condition exclusion, wrong-state correction, partial-label semantics, negative-only documents, supplied-entity boundaries and deterministic resume. Existing scoring-only tests disappear with the scorer.
+
+**Cost hypothesis:** fewer gradient-bearing head passes should reduce update cost. The historical 54% round share is not enough to promise a 40% total saving: new graph work and matching remain. Measure tokens/s, documents/s and peak memory at production packing.
+
+### Phase 5 — Extraction, probability and abstention
+
+Files: `src/extract.rs`, `src/extract/{selection.rs,terminal.rs,rounds.rs}`, existing extraction tests, circuit pool helpers, affected `src/bin/` consumers.
+
+1. Start unsupplied fields hidden; run the shared reverse operation at K=4 initially. Preserve supplied entities as exact constraints.
+2. Sample circuit candidates during refinement, preserving candidates as proposals rather than irreversible commitments.
+3. At the last step recompute every pooled candidate's normalized circuit event probability. Rank/abstain using explicitly named log odds against EMPTY where appropriate. Do not label log odds or a maximum over slots as a calibrated document probability.
+4. Specify aggregation across slots and duplicate removal before changing selectors. Repeated proposals of one fact must not inflate its probability merely by appearing more often.
+5. Remove `scoring_output`, `score_record_union`'s obsolete scorer path, `gpu_scorer_replay.rs`, scoring losses and dependent callers. Retain `pair_context.rs` and tuple features only where the evidence-span head still needs them.
+6. Migrate extraction, training-tuple collection and influence diagnostics to the shared state/probability interface; delete tools only if their purpose is obsolete.
+
+Checks: a pooled candidate is re-ranked when later evidence changes; stale early probabilities cannot win; EMPTY can defeat a positive; supplied entities remain fixed; duplicate proposals do not change selection. Recheck probability normalization under supplied and unsupplied modes.
+
+### Phase 6 — Checkpoint identity and migration
+
+Files: `src/config.rs`, `src/model.rs`, a migration command under `src/bin/`, and averaging utilities only where their tensor schema requires changes.
+
+- Assign new model/objective/random-policy identities; old bundles cannot silently load as the new model.
+- Freeze the input bundle and hashes before a probe. Copy semantically unchanged tensors; initialize new tensors explicitly; omit removed tensors.
+- Distinguish initialization from a production weight average from exact resume. An average is not assumed to contain optimizer moments consistent with those weights. Use fresh optimizer state for averaged-weight initialization, or use a raw resumable checkpoint for a continuation comparison; record the choice and apply it equally to comparison arms.
+- Preserve and validate applicable data cursors, randomness and schedule when the experiment is a continuation. Never pair averaged weights with stale moments and call that exact resume.
+- Compare initial first-step outputs where the migration was designed to preserve them, with a numerical tolerance measured from the same backend. If equivalence does not hold, locate the changed computation and declare it; do not conceal it with a loose tolerance.
+- Keep old bundles immutable as recoverable history, not a second supported implementation.
+
+### Phase 7 — Diagnostics and short GPU verification
+
+Files: `src/eval/{modes.rs,loss_stages.rs,production_validation.rs,integration_suite.rs}`, `src/train/production_gold_likelihood.rs`; experiment report/decision tools only for required metrics.
+
+| Diagnostic | Paired measurement | What it identifies |
+|---|---|---|
+| Refinement | Per-document step-1/step-K gold log-probability and TP/FP/FN | Whether later steps improve predictions |
+| Fixed-target reveal | Keep one target hidden; reveal k other true fields with nested sets and matched tuples | Whether conditioning is useful, without changing the target |
+| Error recovery | Start from matched correct versus incorrect soft inputs; observe the same final target | Copying a confident mistake instead of denoising |
+| Slot interaction | Hold source and one slot fixed; change another slot's state | An unused or ineffective cross-slot path |
+| Output behavior | EMPTY odds, proposals/gold, repeated facts, span/pair coverage, precision/recall by source | Scorer-removal calibration and partial-label failures |
+| Cost | K=1,2,4 time, throughput and peak memory at representative and maximum packed shapes | Best useful step budget and new memory bottlenecks |
+
+Store per-document numerical deltas, not only counts of wins. Bootstrap paired documents for evaluation uncertainty; record checkpoint variation separately. Do not demand a monotone reveal curve for every document or simultaneous F1/likelihood gains at every checkpoint. A synthetic regression catches broken mechanics; real-data usefulness follows the registered experiment verdict.
+
+Future GPU sequence:
+
+1. Runner saves and pauses production at an update boundary; checks exclusive GPU use and budget; resumes production on success or failure.
+2. Run migration comparisons and existing relevant integration checks, including negative-only and boundary behavior.
+3. Run a few real updates to exercise forward, backward, optimizer, save/reload and resume, observing finite outputs and valid state. This is a correctness/throughput smoke, not a quality verdict.
+4. Only if cheap evidence survives, register the smallest adaptation comparison justified by measured noise and throughput. Pin both arms to equivalent initialization, data order, optimizer treatment and checkpoint summary; unrelated production continuation is not a matched baseline.
+5. Evaluate the targeted component signal first. Expand evaluation or training only when its expected information and gain justify the measured cost. There is **no automatic 192-update or hours-long comparison** in this plan. If the affordable probe cannot resolve quality, record that limitation rather than pronounce success or failure from one F1 value.
+
+### Phase 8 — ROI decision and clean cutover
+
+- Deploy only after the owner invariants are implemented, integration checks and real runtime smoke pass, and the registered evidence supports useful refinement at acceptable cost. Do not deploy a zero-interaction graph or a scorer-backed output under the new name.
+- Choose K by end-to-end gain/cost, allowing intermediate steps that enable later benefit. Report the difference, uncertainty and latency against the matching baseline.
+- In the replacement commit remove superseded mechanisms, their options, callers and tests; no dormant legacy path. Historical checkpoints/commits remain available for recovery.
+- Update `docs/SPEC.md`, `docs/triplet_diffusion_design.md`, `README.md`, integration and cost documentation to the implemented behavior. Retain the source references, owner requirements and history; remove the current noncompliance status notes only when actually resolved.
+- Save the local report, commit source changes, deploy through the normal service procedure, and verify real extraction plus a training update/save/resume. No new experiment results are implied by this plan.
+
+### Phase 9 — Optional enhancements, selected by observed failure
+
+| Priority | Candidate from the discussion | Try only when | Cheapest useful check |
+|---|---|---|---|
+| First | Dependence-aware visibility, slow start, change-frequency | Fields become confident before related fields stabilize | Existing trajectory analysis; a fixed-checkpoint schedule comparison |
+| Next | Richer own-trajectory revision training | Wrong confident states persist despite baseline corruption | Matched wrong-state recovery probe |
+| Conditional | Top-k query mixture | Full-support input demonstrably blurs distinct hypotheses | Offline mixture comparison; preserve full circuit support and candidate recovery |
+| Cost only | Skip settled slots | Later-step compute is concentrated on unchanged slots | Trace changed slots, then measure a reactivatable schedule preserving communication |
+| Last | Distillation to fewer steps | A useful multi-step teacher exists | Compare teacher gains with their latency before adding another loss |
+
+Soft masking and Codpula remain the defining references. Other papers are optional evidence, not a checklist. Every new mechanism needs its own entry and cheap test; no queue of automatic builds.
+
+### Risks and response
+
+| Risk | Response before spending more |
+|---|---|
+| A normalized circuit still produces unhelpful reverse updates | Fixed-target likelihood and wrong-state recovery distinguish normalization from denoising; stop the candidate if the registered signal is absent |
+| Removing the scorer exposes poor EMPTY calibration | Measure odds and output counts by source early; improve normalized likelihood or justified negative supervision, not a replacement final scorer |
+| Partial annotations are mistaken for negatives | Preserve source-specific unknown labels; any H003-related supervision change is separate, not an implicit dependency |
+| All-to-all communication dominates long documents | Measure at Q=2,048 before full training; reduce communication cost without returning to isolated slots |
+| Synthetic gains do not transfer | Require real-data component evidence before deployment; do not call toy success a production gain |
+| A short adaptation run is too noisy | Use the registered noise/ROI decision; no automatic extension, single-checkpoint verdict or revival of a killed mechanism |
+| The model again drifts away from diffusion during optimization | D1–D10 review, source-linked design changes and permanent behavioral checks; weakening owner requirements needs explicit owner approval |
+
+**Completion of this planning task:** this plan, the reference contract and repository rules agree. Implementation and all planned experiments remain future work; existing training is unchanged.
 
 # Correct dataset labels and continue sustained training
 
