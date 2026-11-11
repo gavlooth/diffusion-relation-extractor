@@ -1543,8 +1543,16 @@ fn softened_correct_and_wrong_fields_remain_in_clean_target_loss_gpu(){
         assert!(value.is_finite()&&value>0.0,"wrong={wrong}, field={field} retains a clean denoising target");
         assert!((value-host(expected.inner())[0]).abs()<2e-5);
         let gradients=loss.backward();
-        let gradient=if field==0{round.relation_logits.grad(&gradients)}else{round.token_logits[field-1].grad(&gradients)};
-        let gradient=host(gradient.expect("softly shown clean target has a field adjoint"));
+        let parameter=match field{
+            0=>&head.relation_head.weight,
+            1=>&head.pointer_head.subject_start_query.weight,
+            2=>&head.pointer_head.subject_end_query.weight,
+            3=>&head.pointer_head.object_start_query.weight,
+            4=>&head.pointer_head.object_end_query.weight,
+            _=>unreachable!(),
+        };
+        let gradient=host(parameter.val().grad(&gradients)
+            .expect("clean-target loss trains the field's projection parameters"));
         assert!(gradient.iter().all(|value|value.is_finite()));
         assert!(gradient.iter().any(|value|value.abs()>1e-9),"wrong={wrong}, field={field} must still train");
     }}
