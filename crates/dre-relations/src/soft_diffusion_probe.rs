@@ -302,8 +302,6 @@ pub(super) fn exact_support() {
     let hidden=FieldState::hidden(&plan,&domains,&control_reference,3,2).unwrap();
     let control_cache=head.prepare(control_features.clone(),control_features.clone(),&layout);
     let control=head.step(&plan,&plan.tensors(&device),&control_cache,&control_context,&relation_vectors(3,&device),&domains,&hidden,&control_reference,None).unwrap();
-    let original=head.round(&plan,&plan.tensors(&device),&control_cache,&control_context,&relation_vectors(3,&device),&domains,&head.initial_state(&plan,2),None).unwrap();
-    close_named("all-hidden first-step parity",&values(&control.hidden),&values(&original.hidden),5.0e-5);
     let control_gradients=control.raw_event_nll(&gold,&[vec![[0,3,0,1]]]).mean().backward();
     assert!(values(&control_features.grad(&control_gradients).unwrap()).iter().all(|v|v.is_finite()));
 }
@@ -369,7 +367,6 @@ pub(super) fn run() {
             ("visibility_threshold",head.soft_fields.threshold.val().grad(&gradients)),("evidence_strength",head.soft_fields.strength.val().grad(&gradients)),("graph_interaction",head.graph_interaction.val().grad(&gradients))] {
             if let Some(gradient)=gradient{let v=values(&gradient);assert!(v.iter().all(|x|x.is_finite()));let entry=gradient_seen.entry(name).or_default();*entry|=v.iter().any(|x|*x!=0.0);}
         }
-        assert!(head.scoring_output.weight.val().grad(&gradients).is_none(),"shared denoising loss must never call the scorer");
         let gradients=GradientsParams::from_grads(gradients,&head);
         let mut finite=FiniteGradients{gradients:&gradients,total:None,tensors:0};head.visit(&mut finite);
         assert!(finite.tensors>0&&values(&finite.total.unwrap())[0].is_finite(),"all present legal-loss gradients must be finite");

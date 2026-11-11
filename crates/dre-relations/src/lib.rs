@@ -41,4 +41,4 @@ pub use plan::{Entity,GoldRelation,PlanError,Slot,SlotPlan,SlotTensors,TokenSpan
 pub use pointer::{PointerEndpoint,PointerHead,SourcePointerContext,SourcePointerDocument,SourceToken,POINTER_FIELDS,SUBJECT_START,SUBJECT_END,OBJECT_START,OBJECT_END,source_byte_bucket};
 pub use same_entity::{SameEntityLinker,SameEntityLinkerConfig,LinkMention,LinkBatch,LinkError,LinkTarget,LinkLoss,LinkedEntity,LinkedEntities,LINK_HOST_FEATURES,LINK_PROBABILITY,link_targets,link_groups};
 pub use sparse_global_attention::{SourceBank,SparseGlobalAttention1,SparseGlobalAttention2,SparseGlobalAttentionConfig,SparseGlobalAttentionInfo};
-pub use triplet_head::{TripletDenoiser,TripletDenoiserConfig,TripletSourceCache,TripletEpisode,TripletRound,RoundFeedback};
+pub use triplet_head::{TripletDenoiser,TripletDenoiserConfig,TripletSourceCache,TripletRound,RoundFeedback};

@@ -10,26 +10,26 @@ use super::production_checkpoint::{OPTIMIZER_FILE,RESUME_FILE,publish_new_bundle
 pub const CONVERSION_FILE:&str="dataset_label_conversion.json";
 const SOURCE_ONTOLOGY:&str="audited-directed-529-v1";
 const FORMAT:&str="dre-dataset-label-conversion-1";
-fn invalid(e:impl ToString)->BundleError{BundleError::Format(e.to_string())}
-fn io(p:&Path,e:impl ToString)->BundleError{BundleError::Io(p.into(),e.to_string())}
-fn read_json(p:&Path)->Result<Value,BundleError>{serde_json::from_slice(&std::fs::read(p).map_err(|e|io(p,e))?).map_err(invalid)}
-fn write_json(p:&Path,value:&impl serde::Serialize)->Result<(),BundleError>{std::fs::write(p,serde_json::to_vec_pretty(value).map_err(invalid)?).map_err(|e|io(p,e))}
+pub(crate) fn invalid(e:impl ToString)->BundleError{BundleError::Format(e.to_string())}
+pub(crate) fn io(p:&Path,e:impl ToString)->BundleError{BundleError::Io(p.into(),e.to_string())}
+pub(crate) fn read_json(p:&Path)->Result<Value,BundleError>{serde_json::from_slice(&std::fs::read(p).map_err(|e|io(p,e))?).map_err(invalid)}
+pub(crate) fn write_json(p:&Path,value:&impl serde::Serialize)->Result<(),BundleError>{std::fs::write(p,serde_json::to_vec_pretty(value).map_err(invalid)?).map_err(|e|io(p,e))}
 
-struct TemporaryBundle(PathBuf);
+pub(crate) struct TemporaryBundle(pub(crate) PathBuf);
 impl Drop for TemporaryBundle{fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}}
 impl TemporaryBundle{
-    fn new(parent:&Path)->Result<Self,BundleError>{loop{
+    pub(crate) fn new(parent:&Path)->Result<Self,BundleError>{loop{
         let p=parent.join(format!(".dataset-labels-{}-{}.tmp",std::process::id(),ParamId::new().val()));
         match std::fs::create_dir(&p){Ok(())=>return Ok(Self(p)),Err(e)if e.kind()==std::io::ErrorKind::AlreadyExists=>continue,Err(e)=>return Err(io(&p,e))}
     }}
-    fn sync(&self)->Result<(),BundleError>{
+    pub(crate) fn sync(&self)->Result<(),BundleError>{
         for entry in std::fs::read_dir(&self.0).map_err(|e|io(&self.0,e))?{
             let p=entry.map_err(|e|io(&self.0,e))?.path();std::fs::File::open(&p).and_then(|f|f.sync_all()).map_err(|e|io(&p,e))?;
         }
         std::fs::File::open(&self.0).and_then(|f|f.sync_all()).map_err(|e|io(&self.0,e))
     }
 }
-fn closed_bundle(dir:&Path)->Result<BundleManifest,BundleError>{
+pub(crate) fn closed_bundle(dir:&Path)->Result<BundleManifest,BundleError>{
     if !dir.symlink_metadata().map_err(|e|io(dir,e))?.is_dir(){return Err(invalid("bundle must be a real directory, not a symlink"));}
     let mut members=BTreeSet::new();
     for entry in std::fs::read_dir(dir).map_err(|e|io(dir,e))?{

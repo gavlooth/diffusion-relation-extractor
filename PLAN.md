@@ -2,7 +2,7 @@
 
 ## Detailed plan (2026-11-11)
 
-**Scope: staged implementation authorized.** The owner superseded the planning-only limit on 2026-11-11. Implementation follows the admission gates below: no full head before surviving cheaper tiers, no automatic long training or phase-9 enhancement queue. The owner's requirements are [soft masking with the Codpula circuit](docs/references/soft_diffusion.md): progressive, revisable soft states; corrupted-target training; communication between slots; circuit probabilities instead of a separate final scorer.
+**Scope: mandated implementation authorized (2026-11-11).** Complete phases 3–8 of the owner's required diffusion refactor. Correctness and D1–D10 contract checks verify the implementation; experiment survival is not a prerequisite for completing it. The owner explicitly lifted implementation admission after H016 failed, while requiring its `KILLED` result and all evidence to remain recorded. No production cutover, deployment, long training, new experiment or phase-9 enhancement is authorized. The admission gates below are dated history of the earlier staged authorization, not current completion instructions.
 
 **Why.** Between 2026-10-29 and 2026-11-02, the head lost the required diffusion mechanism: training stopped showing corrupted gold states, each slot received only its own detached marginals as feedback, slots stopped seeing each other, and a separate tuple MLP became the final output scorer. Detached predictions are not themselves the defect—S1 uses a detached first pass. The defect is training only on self-generated states without corrupted gold, alongside the lost soft-mask and cross-slot paths.
 
@@ -176,7 +176,7 @@ Checks: a pooled candidate is re-ranked when later evidence changes; stale early
 
 ### Phase 6 — Checkpoint identity and migration
 
-Files: `src/config.rs`, `src/model.rs`, proposed `src/bin/migrate_soft_diffusion.rs` beside existing `migrate_dataset_labels.rs`, and `src/bin/average_weights.rs` only where its tensor schema requires changes. Update `TRIPLET_MODEL`, `JOINT_WEIGHTING_POLICY`, `proposal_rng_policy`; strict loading must reject mismatched identities.
+Files: `src/config.rs`, `src/model.rs`, `src/train/checkpoint_conversion.rs`, `src/bin/migrate_soft_diffusion.rs` beside existing `migrate_dataset_labels.rs`, and `src/bin/average_weights.rs`. Native loading requires the v7 soft-diffusion model, v4 corrupted-gold objective and v2 corruption RNG identities; it rejects old identities.
 
 - Assign new model/objective/random-policy identities; old bundles cannot silently load as the new model.
 - Freeze the input bundle and hashes before a probe. Copy semantically unchanged tensors; initialize new tensors explicitly; omit removed tensors.
@@ -186,6 +186,8 @@ Files: `src/config.rs`, `src/model.rs`, proposed `src/bin/migrate_soft_diffusion
 - Keep old bundles immutable as recoverable history, not a second supported implementation.
 
 **Restored migration proposal and edit rationale.** The earlier plan copied kept tensors and both Adam moments byte-for-byte from the newest production mean, retained loader/RNG/schedule state, initialized `ω`, `κ`, `γ` and a row-0 step bias, and dropped removed tensors/moments. Retain byte-for-byte preservation for semantically unchanged tensors from a valid raw resume, but an averaged model does not establish compatible moments. The original 54-document first-round/first-step comparison remains a candidate cohort; verify its identities and numerical noise. This check establishes migration equivalence only where intended, not successful new cross-slot behavior.
+
+**Implemented converter interface.** `migrate_soft_diffusion --source V6_BUNDLE --output NEW_DIR --source-kind raw-resume|averaged-initialization` requires explicit source provenance because historical means are not reliably marked. The source must be a closed, checksummed v6/v9 bundle with the exact v3 objective and v1 RNG policies. It remains immutable; publication uses a separate, durable, no-replace atomic directory. Retained tensors keep their IDs and payload bytes, row 0 of the ten-row step embedding becomes the step bias, removed tensors and their Adam state are omitted, and new soft-field/graph parameters are initialized explicitly. Raw conversion preserves compatible Adam moments and local clocks, including row-0 step moments with corrected rank/path; malformed or foreign Adam state is rejected. Averaged initialization creates fresh Adam state. Both preserve resume bytes (cursor, RNG, schedule and counters); for an average this is explicitly an initialization policy, not exact optimizer continuation. The checksummed `soft_diffusion_migration.json` records source hashes and treatment. `average_weights OUTPUT INPUT INPUT...` accepts only native current identities, publishes atomically, records `weight_average.json`, and always creates fresh Adam state rather than copying stale moments. Numerical output equivalence is not claimed by these filesystem conversions.
 
 ### Phase 7 — Diagnostics and short GPU verification
 

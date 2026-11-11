@@ -2,6 +2,15 @@
 
 Every model idea is tested as a pre-registered, falsifiable hypothesis. Decisions are computed by code from paired evaluations, not by judgement.
 
+## Mandated implementation exception (2026-11-11)
+
+The owner explicitly authorized completing the soft-masked diffusion refactor despite H016's `KILLED` result. This is implementation admission only: shared `FieldState`/`TripletDenoiser::step`, corrupted-gold detached/attached training, circuit-only extraction and explicit immutable-source checkpoint conversion. It is not an experiment verdict, new experiment, production cutover, deployment or long-training authorization. H016's failed graph signature, frozen ledger, reports, raw data and checkpoints remain unchanged; do not tune, extend or rerun that registered candidate.
+
+The current source has model `multilingual_semantic_relation_soft_diffusion_z16_v7`, objective `document_corrupted_gold_detached_soft_denoising_v4`, RNG `document_occurrence_step_slot_sample_corruption_v2` and selection `gpu_circuit_final_event_empty_log_odds_v5`. The [binding contract](../docs/references/soft_diffusion.md) retains D1–D10 and the source papers. Implemented mechanisms and scoped correctness checks are not evidence of real-data quality, useful graph communication or runtime improvement. No integrated v7 quality, throughput or peak-memory result is reported here.
+
+Future experiments still follow the cycle below. An owner-required implementation exception does not mark a killed result `SURVIVES`, change the decision tool, revive H016 or authorize optional enhancements.
+
+
 ## Cycle
 
 1. **Register** an entry in `ledger/<id>.json` and commit it before any result exists. It states the claim, the mechanism, the predicted **signature** (metric, sources, direction, minimum effect), **guardrails**, known confounders and tiered tests. `tools/validate-entry.mjs` checks the schema and refuses entries that are uncommitted or edited after commit.
@@ -38,6 +47,15 @@ Output diagnostics: `outputs_per_gold`, `endpoint_exact_share`, `endpoint_unanno
 
 Outputs whose spans or pairs have no annotation are not scored, even on exhaustive sources. A change that moves outputs off annotated entities lowers counted false positives without better decisions; pair a precision signature with a `span_recall` or `tp` guardrail.
 
+### Diffusion measurements (D9/D10)
+
+Every new diffusion validation report pairs first-step and last-step gold log-probability and F1 on the same documents. Keep per-document event/target identities and numerical deltas, not just win counts. A reveal diagnostic holds one target hidden and fixed while revealing other fields; a smaller target event is not better denoising. Report wrong-state recovery, a synthetic dependency check and another-slot perturbation separately from quality.
+
+Report measured latency, throughput and peak-memory boundaries for each tested K budget, including detached training/matching work and end-to-end candidate/constraint costs. Preserve flat or harmful refinement and graph effects; document bootstrap covers document sampling, not checkpoint/seed uncertainty. No rule requires every individual intermediate step or noisy checkpoint to improve.
+
+K4/draws40, `η=0.5`, `p_sm=0.5`, the0.15 all-hidden atom/uniform noise law, sharpness0.3..1, wrong-field0.1 and clean-target likelihood weight1 are current versioned defaults, not measured optima. Any new comparison declares the changed mechanism and same target/initialization/cost boundaries prospectively. Unknown partial labels remain unknown, never EMPTY.
+
+
 ## Comparability
 
 `decide.mjs` refuses a comparison unless both arms evaluated the same document multiset, with the same evaluator, model and recorded settings. A test may declare intended differences with `"differs": ["model", "evaluator", "settings"]`; training probes may differ in model automatically. Nothing else is exempted implicitly.
@@ -52,7 +70,7 @@ An explicitly registered `report_schema_compatibility: "native-v3-v4"` requires 
 
 `bun tools/subset-report.mjs SOURCE_REPORT REFERENCE_REPORT NEW_OUTPUT` projects an existing report to the reference's exact document multiset without inference or metric-based selection. It rejects missing exposures, changed hashes and ambiguous hash-free loss stages, removes stale aggregates, and writes provenance beside the new report. Decisions still use `decide.mjs` on the projected per-document counts.
 
-`average_weights OUTPUT INPUT INPUT [...]` accepts immutable, read-only input bundles. It copies the newest bundle's non-model payloads unchanged, averages the floating parameters, and writes a fresh manifest with the new model checksum instead of copying the input manifest's read-only permissions. Input bundles are never modified.
+`average_weights OUTPUT INPUT INPUT [...]` accepts immutable native input bundles, averages floating parameters into a new checksummed bundle and writes **fresh optimizer state**. The newest input's cursor/RNG/schedule are preserved explicitly as an initialization policy, not exact Adam resume. Historical v6 averages enter v7 only through `migrate_soft_diffusion --source-kind averaged-initialization`, also with fresh optimizer treatment; valid raw continuation uses `raw-resume`. Never describe averaged weights plus stale moments as exact resume. Inputs remain unchanged.
 
 ## Running
 
@@ -86,6 +104,9 @@ A `train_probe` may register `guard_resumes: {max_restarts: 15}` (maximum15). Ex
 
 `select` verifies the fixed bundle's resume shard inventory against the decontamination conversion manifest, verifies full admitted REDFM/SREDFM train-shard bytes, and seeks seeded byte offsets through those same original shards. It takes the first two unique positive-bearing rows per eligible source/language stratum (at most64 draws, no fallback); the draw, byte offset and row hash are frozen. Byte-seek selection can favor rows following short lines and is not uniform over records. `collect_training_tuples` loads the bundle once and atomically writes ordered train-only outputs. `sample` validates frozen records and model/bundle/evaluator hashes, then samples at most600 unique exact assertions; repeated emissions are retained as occurrence and tuple-index provenance.
 
+The H011 commands below document its frozen historical v6 collection, not instructions to load that bundle with the current v7 binary or rerun H011. Current collection uses an explicitly current bundle and separately admitted cohort; historical hashes, samples and decisions remain preserved.
+
+
 ```sh
 COLLECTION=/home/christos/dre-scratch/experiments/H011-checked-training-negatives/collection
 BUNDLE=/home/christos/dre-scratch/experiments/H009-trajectory-weight-average/means/run-1823b-window-192
@@ -118,7 +139,7 @@ bun experiments/tools/prepare-checked-training-reports.mjs "$ENTRY" \
 
 This writes `reports/checked-training-negatives.json` and the exact paired report files for the registered report-only runner action. It records current-FactTarget false-assertion coverage only; it is not a quality verdict and does not authorize training.
 
-## Checked training negatives: current checkpoint
+## Checked training negatives: historical saved checkpoint
 
 H011 produced 449 new exact false assertions from 46 training-only documents. Training accepts an optional `checked_training_negatives: {"path":"/absolute/file.json","sha256":"..."}` descriptor. The hash and record identities are checked; existing positives, entities and other unknown assertions remain unchanged.
 

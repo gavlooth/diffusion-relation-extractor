@@ -224,6 +224,21 @@ impl FieldState {
         for field in 0..4 { values.push(maximum(self.byte.clone().slice([0..batch, 0..queries, field..field + 1, 0..classes]).reshape([batch, queries, classes]))); }
         Tensor::cat(values, 2)
     }
+    /// Entropy includes inactive EMPTY separately from positive-branch NONE.
+    pub fn entropy(&self)->Tensor<3>{
+        let [batch,queries,_]=self.relation.dims();let classes=self.byte.dims()[3];
+        let entropy=|p:Tensor<3>|{
+            let logs=p.clone().mask_fill(p.clone().equal_elem(0.0),1.0).log();
+            (p*logs).sum_dim(2).neg()
+        };
+        let inactive=entropy(self.inactive());let mut fields=vec![entropy(self.relation.clone())];
+        fields.extend(self.token.iter().cloned().map(|p|entropy(p)+inactive.clone()));
+        for field in 0..4{
+            fields.push(entropy(self.byte.clone().slice([0..batch,0..queries,field..field+1,0..classes])
+                .reshape([batch,queries,classes]))+inactive.clone());
+        }
+        Tensor::cat(fields,2)
+    }
     pub fn advance(&mut self, prediction: &Self, eta: f32) -> Result<(), String> {
         if !eta.is_finite() || !(0.0..=1.0).contains(&eta) || self.no_relation != prediction.no_relation
             || self.relation.dims() != prediction.relation.dims() || self.byte.dims() != prediction.byte.dims()

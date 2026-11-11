@@ -1,4 +1,4 @@
-//! Terminal source inventory and public output for shared-scored tuple candidates.
+//! Terminal source inventory and public output for exact circuit tuple events.
 //!
 //! Exact byte identity, not text equality, determines mentions. Learned links may
 //! group aliases and select duplicate representatives, never change a fact's bytes.
@@ -14,6 +14,7 @@ pub(super) struct FinalFact {
     pub relation: usize,
     /// Uncontracted proposals have no probability; public exports require one.
     pub probability: Option<f32>,
+    /// Exact slot event logP; ranking compares it with that slot's EMPTY logP.
     pub score: f32,
     pub tokens: [usize; 4],
     pub distribution: std::sync::Arc<[f32]>,

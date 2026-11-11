@@ -5,14 +5,12 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const runRoot = "/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103";
-const runtime = "/home/christos/dre-scratch/triplet-runs/roi-gpu-20261103/source";
 const { values } = parseArgs({ options: {
-  bundle: { type: "string", default: `${runRoot}/diagnosis-20261105/checkpoint-1823` },
-  "compare-bundle": { type: "string", default: `${runRoot}/conditional-run-2/migrated-1823` },
-  options: { type: "string", default: `${runRoot}/options.json` },
+  bundle: { type: "string" },
+  "compare-bundle": { type: "string" },
+  options: { type: "string" },
   "test-binary": { type: "string" }, trainer: { type: "string" }, evaluator: { type: "string" },
-  "trainer-cwd": { type: "string", default: runtime }, "evaluator-cwd": { type: "string", default: runtime },
+  "trainer-cwd": { type: "string", default: root }, "evaluator-cwd": { type: "string", default: root },
   updates: { type: "string", default: "5" },
   "lr-scale": { type: "string", default: "1" }, output: { type: "string", default: `${root}/.agents/integration-${Date.now()}` },
   "gpu-lock": { type: "string", default: "/tmp/dre-gpu.lock" },
@@ -22,6 +20,8 @@ const { values } = parseArgs({ options: {
 }});
 const testTimeout=Number(values["test-timeout"]);
 if(!Number.isInteger(testTimeout)||testTimeout<1||testTimeout>900)throw Error("--test-timeout must be an integer in 1..900");
+if(!values["killed-only"])for(const name of ["bundle","options"])
+  if(!values[name])throw Error(`--${name} is required; supply an explicit current v7 bundle and matching options`);
 
 async function killedExperiments() {
   const entries = [];
@@ -124,13 +124,14 @@ if (values["killed-only"]) {
     const report = line ? JSON.parse(line.slice(line.indexOf("INTEGRATION_RESULT ")+"INTEGRATION_RESULT ".length)) : null;
     if (report) await Bun.write(join(values.output, `${label}-metrics.json`), JSON.stringify(report, null, 2));
     add(`${label}: Overfit`, report?.overfit_pass === true, result.seconds, report ? `NLL ${report.before_nll} -> ${report.after_nll}; TP ${report.before.tp} -> ${report.after.tp}` : `exit ${result.code}; see ${label}-gpu.stderr`);
-    add(`${label}: Scorer/circuit`, report?.consistency_pass === true, result.seconds, report ? `false ${report.before.false_choice_fraction} -> ${report.after.false_choice_fraction}; shifted ${report.after.shift_changed_fraction}` : "shared GPU sequence failed");
+    add(`${label}: Circuit event readout`, report?.consistency_pass === true, result.seconds, report ? `score mismatches ${report.before.event_score_mismatches} -> ${report.after.event_score_mismatches}; max error ${report.after.maximum_score_logp_error}; false choices ${report.before.false_choice_fraction} -> ${report.after.false_choice_fraction}` : "shared GPU sequence failed");
     add(`${label}: Memory growth`, report?.memory_pass === true, result.seconds, report ? `committed/first-update peak = ${report.memory_ratio}` : "shared GPU sequence failed");
     if (result.code !== 0 && report && report.overfit_pass && report.consistency_pass && report.memory_pass) add(`${label}: GPU process`, false, result.seconds, `exit ${result.code}`);
-    // The overfit, scorer and memory checks share one GPU sequence: 5 real updates on 1823 measured 195–237 s.
+    // Overfit, circuit readout and memory share one sequence; historical v6 timings do not predict v7 cost.
     if(result.seconds>300)add(`${label}: Runtime budget`,false,result.seconds,"shared GPU sequence exceeded its 300-second deploy-test budget");
   }
   await train(bundle, basename(values.bundle));
+  if(values["compare-bundle"]){
   const comparison = await copyBundle(values["compare-bundle"], "comparison-bundle");
   const compatibility = await run("comparison-compatibility", [values["test-binary"], "eval::integration_suite::checkpoint_compatibility_gpu",
     "--exact", "--ignored", "--nocapture", "--test-threads=1"], values["trainer-cwd"], { DRE_INTEGRATION_BUNDLE: comparison });
@@ -138,6 +139,7 @@ if (values["killed-only"]) {
   else if (compatibility.stdout.includes("INTEGRATION_COMPATIBILITY loadable")) await train(comparison, basename(values["compare-bundle"]));
   else if (compatibility.stdout.includes("INTEGRATION_COMPATIBILITY incompatible:")) rows.push({ test: "Other architecture", result: "SKIP", seconds: compatibility.seconds, detail: "real native loader rejects this architecture" });
   else add("Comparison checkpoint load", false, compatibility.seconds, "missing compatibility measurement");
+  }
   }
   } catch (error) {
     add("Suite execution", false, 0, String(error));

@@ -368,10 +368,10 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                         loss+=f64::from(host(objective.total.inner())[0]);tokens+=objective.tokens;slots+=objective.slots;
                         let values=host(objective.joint_round_metrics.inner().reshape([JOINT_METRIC_VALUES]));
                         for (sum,values) in rounds.chunks_exact_mut(JOINT_METRIC_WIDTH).zip(values.chunks_exact(JOINT_METRIC_WIDTH)) {
-                            for index in 0..11 {sum[index]+=f64::from(values[index]);}
+                            for index in 0..11 {sum[index]+=f64::from(values[index])*if index==5{f64::from(values[10])}else{1.0};}
                             for index in 11..20 {sum[index]+=f64::from(values[index])*f64::from(values[10]);}
                             sum[20]+=f64::from(values[20]);
-                            for index in 21..30 {sum[index]+=f64::from(values[index])*f64::from(values[10]);}
+                            for index in 21..JOINT_METRIC_WIDTH {sum[index]+=f64::from(values[index])*f64::from(values[10]);}
                         }
                         if let Some(grads)=objective.gradients.take(){
                             let _phase=profile::phase("microbatch.finish_gradients",||device.clone());
@@ -399,8 +399,9 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                 (grads,norm)};
             if objective_failure.is_none()&&norm.is_finite()&&loss.is_finite(){
                 for values in rounds.chunks_exact_mut(JOINT_METRIC_WIDTH){
-                    let rows=values[10].max(1.0);for value in &mut values[11..20]{*value/=rows;}
-                    for value in &mut values[21..30]{*value/=rows;}
+                    let rows=values[10].max(1.0);values[5]/=rows;
+                    for value in &mut values[11..20]{*value/=rows;}
+                    for value in &mut values[21..JOINT_METRIC_WIDTH]{*value/=rows;}
                 }
                 break(grads,norm,loss,rounds,tokens,slots);
             }
@@ -427,8 +428,12 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
             "logical_documents":examples.len(),"physical_microbatches":plans.len(),"optimizer_step":true,
             "documents_per_second":examples.len() as f64/update_seconds,"tokens_per_second":tokens as f64/update_seconds,
             "timing_boundary":"loader through completed optimizer parameter buffers, unused-page cleanup and loader snapshot; excludes validation/checkpoint and step diagnostic readbacks",
-            "rounds":joint_round_report(&rounds),"memory":memory_snapshot(),"cuda_memory":cuda_memory,
-            "feedback_field_gates":host(model.denoiser.field_gates.val().inner()),
+            "denoising":joint_round_report(&rounds),"memory":memory_snapshot(),"cuda_memory":cuda_memory,
+            "soft_field_parameters":{"scale_raw":host(model.denoiser.soft_fields.scale.val().inner()),
+                "slope_raw":host(model.denoiser.soft_fields.slope.val().inner()),
+                "threshold":host(model.denoiser.soft_fields.threshold.val().inner()),
+                "strength_raw":host(model.denoiser.soft_fields.strength.val().inner()),
+                "graph_interaction":host(model.denoiser.graph_interaction.val().inner())},
             "phase_timing":update_timing,
             "h2_endpoint_prior_strengths":host(Tensor::cat(model.mention_head.endpoint_prior_strengths()
                 .into_iter().map(|value|value.inner()).collect(),0))}))?;
@@ -871,8 +876,8 @@ mod phase_telemetry_tests {
         assert_eq!(records.len(),2);
         assert_eq!(records[1]["kind"],"phase_values");
         assert_eq!(records[1]["metrics"]["known_targets"],1);
-        assert_eq!(records[1]["metrics"]["feedback_field_gates"].as_array().unwrap().len(),9);
-        assert_eq!(records[1]["metrics"]["feedback_strengths"].as_array().unwrap().len(),9);
+        assert_eq!(records[1]["metrics"]["field_visibility"].as_array().unwrap().len(),9);
+        assert_eq!(records[1]["metrics"]["evidence_strengths"].as_array().unwrap().len(),9);
         assert_eq!(records[1]["session_id"],begin["session_id"]);
         let measurement=timer.finish();
         assert_eq!(measurement.readbacks.calls,1);

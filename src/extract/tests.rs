@@ -38,29 +38,81 @@ fn terminal_aliases_never_rewrite_selected_source_spans_cpu(){
     assert!(verify_grounding(&bad,&source).is_err());
 }
 #[test]
-fn terminal_exact_duplicates_compete_by_shared_score_not_probability_cpu(){
+fn terminal_duplicate_facts_keep_maximum_slot_odds_and_its_probability_cpu(){
+    use dre_relations::factor_constraints::SolverLimits;
     let source=SourceText::new("A B C");let labels=labels();
-    let mut inventory=terminal::inventory(&source,vec![fact(0,(0,1),(2,3),1,0.95),fact(1,(0,1),(2,3),1,0.10),
-        fact(1,(0,1),(4,5),1,0.20)],&labels,&[0,1,2],0);
-    inventory.facts[0].score=2.0;inventory.facts[1].score=4.0;inventory.facts[2].score=3.0;
-    let selection=selection::select(&inventory,&[0.0,0.0],&[true;3],&[vec![0,1],vec![0,1],vec![0,2]],&[(0,1)],
-        dre_relations::factor_constraints::SolverLimits::default(),|_|Ok(true)).unwrap();
-    assert_eq!(selection.chosen,vec![Some(0),Some(2)],"duplicate winner's owner must reconsider a distinct nonempty alternative");
-    let mut one=terminal::inventory(&source,vec![fact(0,(0,1),(2,3),1,0.99),fact(0,(0,1),(4,5),1,0.01)],&labels,&[0,1,2],0);
-    one.facts[0].score=1.0;one.facts[1].score=2.0;
-    one.facts[0].probability=None;one.facts[1].probability=None;
-    let choose=|inventory:&terminal::Inventory|selection::select(inventory,&[0.0],&[true;2],&[vec![0],vec![0]],&[],
-        dre_relations::factor_constraints::SolverLimits::default(),|_|Ok(true)).unwrap().chosen;
-    assert_eq!(choose(&one),vec![Some(1)]);
-    one.facts[0].score=3.0;
-    assert_eq!(choose(&one),vec![Some(0)],"later scoring revisits every retained candidate");
-    let mut selected=terminal::inventory(&source,vec![FinalDecision::Fact(one.facts[0].clone())],&labels,&[0,1,2],0);
-    let error=terminal::output("uncontracted",&source,&labels,&selected,&[0,1],&[0],&[true],&[false],None).unwrap_err();
-    assert!(error.to_string().contains("no contracted circuit probability"),"an unmeasured proposal must never be exported as a zero-probability fact");
-    selected.facts[0].probability=Some(0.125);
-    let (output,reports)=terminal::output("contracted",&source,&labels,&selected,&[0,1],&[0],&[true],&[false],None).unwrap();
-    assert_eq!(output.relations[0].raw_score,Some(0.125));
-    assert_eq!(reports[0].candidate_score,3.0,"shared energy remains independent of the measured event probability");
+    let decisions=vec![fact(0,(0,1),(2,3),1,0.6),fact(1,(0,1),(2,3),1,0.2)];
+    let mut inventory=terminal::inventory(&source,decisions,&labels,&[0,1,2],0);
+    inventory.facts[0].score=0.6f32.ln();inventory.facts[1].score=0.2f32.ln();
+    let empty=[0.3f32.ln(),0.05f32.ln()];
+    let choose=|inventory:&Inventory|selection::select(inventory,&empty,&vec![true;inventory.facts.len()],
+        &vec![vec![0,1];inventory.facts.len()],&[],SolverLimits::default(),|_|Ok(true)).unwrap();
+    let selection=choose(&inventory);
+    assert_eq!(selection.chosen,vec![None,Some(1)],"odds 4 beat odds 2 despite a lower event probability");
+    let chosen=inventory.facts[selection.chosen[1].unwrap()].clone();
+    let selected=terminal::inventory(&source,vec![FinalDecision::Fact(chosen)],&labels,&[0,1,2],0);
+    let (output,reports)=terminal::output("winning-slot",&source,&labels,&selected,&[0,1],&[0],&[true],&[false],None).unwrap();
+    assert_eq!(output.relations[0].raw_score,Some(0.2));
+    assert_eq!(reports[0].candidate_score,0.2f32.ln());
+    inventory.facts.extend(std::iter::repeat_n(inventory.facts[0].clone(),8));
+    assert_eq!(choose(&inventory).chosen,selection.chosen,"repetition cannot add probability or change the winning slot");
+    for fact in &mut inventory.facts{fact.score=0.01f32.ln();}
+    assert_eq!(choose(&inventory).chosen,vec![None,None],"repeated losing events cannot outvote EMPTY");
+}
+
+#[cfg(feature="cuda")]
+#[test]
+#[ignore="Exact circuit output comparison; requires DRE_TEST_GPU=1"]
+fn current_circuit_reorders_retained_facts_and_empty_without_a_scorer_gpu(){
+    use dre_relations::joint_circuit::RelationDomains;
+    use dre_relations::triplet::RawSpan;
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device();device.seed(791);
+    let head=TripletDenoiserConfig::new().with_hidden(4).with_heads(1).with_head_dim(4)
+        .with_graph_hidden(4).with_circuit_states(2).with_slot_chunk(1).init(&device);
+    let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[1],1),&device);
+    let plan=SlotPlan::queries(&layout.host,&[vec![1]]).unwrap();let slots=plan.tensors(&device);
+    let features=Tensor::<3>::zeros([1,1,4],&device);let offsets=[(0,1)];
+    let context=SourcePointerContext::new(&plan,features.clone(),&[
+        dre_relations::pointer::SourcePointerDocument{row:0,document:0,first_token:0,text:"A",token_offsets:&offsets}],
+        head.pointer_head.none.val()).unwrap();
+    let cache=head.prepare(features.clone(),features,&layout);
+    let reference=FieldReference::new(&plan,&context).unwrap();
+    let domains=RelationDomains::all(&plan,3,0,&device);
+    let state=FieldState::hidden(&plan,&domains,&reference,3,0).unwrap();
+    let relations=Tensor::<2>::zeros([3,4],&device);
+    let supplied=vec![vec![vec![[0,0,0,1]]]];
+    let frame=head.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,Some(&supplied)).unwrap();
+    let mut pool=GpuCandidatePool::new(&plan,0,&device);
+    head.propose(&frame,&context,&mut pool,&[vec![917]],&[0],31,TRIPLET_ROUNDS-1).unwrap();
+    let fact=|relation|TripletCandidate{value:TripletValue::Fact{
+        subject:RawSpan{start:0,end:1},relation,object:RawSpan{start:0,end:1}},
+        tokens:[0;4],byte_offsets:[0,1,0,1],probability:None};
+    let records=vec![(0,TripletCandidate{value:TripletValue::Empty,tokens:[0;4],byte_offsets:[0;4],probability:None}),
+        (0,fact(1)),(0,fact(2))];
+    let read=|weights:[f32;3]|{
+        let mut current=frame.clone();
+        let mut factors=std::array::from_fn(|_|None);
+        factors[0]=Some(Tensor::from_data(TensorData::new(weights.to_vec(),[1,1,3]),&device));
+        current.replace_circuit(frame.circuit.weighted(&factors,0));
+        let logp=current.candidate_log_probs(&records).to_data().try_to_vec_as::<f32>().unwrap();
+        let mut probabilities=records.clone();current.candidate_probabilities(&mut probabilities).unwrap();
+        for ((_,candidate),&value) in probabilities.iter().zip(&logp){
+            assert!((candidate.probability.unwrap()-f64::from(value).exp()).abs()<2e-5);
+        }
+        let sum=probabilities.iter().map(|(_,candidate)|candidate.probability.unwrap()).sum::<f64>();
+        assert!((sum-1.0).abs()<2e-5,"supplied single-span facts plus EMPTY exhaust the exact circuit");
+        let scores=current.score_candidate_pool(&pool);
+        let retained=pool.materialize_scored(&scores).unwrap();
+        let exact=current.candidate_log_probs(&retained.iter().map(|&(owner,candidate,_)|(owner,candidate)).collect::<Vec<_>>())
+            .to_data().try_to_vec_as::<f32>().unwrap();
+        for ((_,_,score),expected) in retained.iter().zip(exact){assert!((*score-expected).abs()<2e-5);}
+        logp
+    };
+    let first=read([0.0,16.0,-16.0]);let last=read([0.0,-16.0,16.0]);
+    assert!(first[1]>first[2]&&last[2]>last[1],"the same proposals must follow current, never stale, circuit ordering");
+    let empty=read([32.0,-16.0,-16.0]);
+    assert!(empty[0]>empty[1]&&empty[0]>empty[2],"the exact EMPTY event defeats positive facts");
 }
 #[test]
 fn terminal_learned_duplicate_representative_keeps_its_own_bytes_and_label_cpu(){
@@ -157,7 +209,7 @@ fn terminal_public_json_round_trip_scores_native_exact_selected_spans_cpu(){
         report.subject_span=wire.subject_span;report.object_span=wire.object_span;report}).collect();
     let extraction=Extraction{output,step_checks:Vec::new(),slots,input_ids:Vec::new(),
         integration_probe:None,
-        mode:ExtractionMode::ProposedEntities,average_refinement_steps:10.0,slot_steps:vec![10],output_diagnostics:inventory.diagnostics,
+        mode:ExtractionMode::ProposedEntities,average_refinement_steps:TRIPLET_ROUNDS as f64,slot_steps:vec![TRIPLET_ROUNDS],output_diagnostics:inventory.diagnostics,
         diagnostics:None,refinement:Default::default(),round_readouts:Vec::new()};
     assert_eq!(crate::eval::modes::extraction_counts(&example,&extraction,&config),[1,0,0]);
     verify_grounding(&extraction.output,&source).unwrap();
@@ -195,15 +247,17 @@ fn supplied_inventories_change_final_triplets_with_identical_neural_scores_and_s
     let c=vec![EntityMentions{id:"last".into(),mentions:vec![SpanInput{start_byte:4,end_byte:5}]}];
     let run=|inventory:&[EntityMentions]|{
         let supplied=supplied_span_coordinates(&context,inventory).unwrap();
-        let mut episode=head.initial_state(&plan,0);episode.document_keys=vec![vec![419]];
+        let reference=FieldReference::new(&plan,&context).unwrap();
+        let mut state=FieldState::hidden(&plan,&domains,&reference,3,0).unwrap();
+        let mut pool=GpuCandidatePool::new(&plan,0,&device);
         let mut scores=Vec::new();
         for round in 0..TRIPLET_ROUNDS {
-            let frame=head.round(&plan,&slots,&cache,&context,&relations,&domains,&episode,Some(&supplied)).unwrap();
+            let frame=head.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,Some(&supplied)).unwrap();
             scores.push((frame.relation_logits.clone().to_data(),frame.token_logits.clone().map(|tensor|tensor.to_data())));
-            if round+1==TRIPLET_ROUNDS {head.finish(&frame,&context,&cache,&mut episode,71).unwrap();}
-            else {head.advance(&frame,&context,&mut episode,71,round).unwrap();}
+            head.propose(&frame,&context,&mut pool,&[vec![419]],&[0,1],71,round).unwrap();
+            if round+1<TRIPLET_ROUNDS{state.advance(&frame.predicted_state(),0.5).unwrap();}
         }
-        let records=episode.pool.materialize().unwrap();
+        let records=pool.materialize().unwrap();
         for &(_,candidate) in &records {
             let TripletValue::Fact{subject,object,relation}=candidate.value else{continue;};
             assert_eq!(relation,1);
@@ -213,23 +267,24 @@ fn supplied_inventories_change_final_triplets_with_identical_neural_scores_and_s
         (records,scores)
     };
     let (chosen_a,scores_a)=run(&a);let (chosen_c,scores_c)=run(&c);
-    assert_eq!(scores_a,scores_c,"supplied legality, not changed neural scores or seed, changes the retained source tuples");
+    assert_eq!(scores_a[0],scores_c[0],"all-hidden neural inputs are identical before supplied evidence; later soft states remain revisable");
     assert_ne!(chosen_a.iter().map(|(_,candidate)|candidate.value).collect::<Vec<_>>(),
         chosen_c.iter().map(|(_,candidate)|candidate.value).collect::<Vec<_>>());
     let supplied=supplied_span_coordinates(&context,&[]).unwrap();
-    let mut empty=head.initial_state(&plan,0);empty.document_keys=vec![vec![419]];
-    let frame=head.round(&plan,&slots,&cache,&context,&relations,&domains,&empty,Some(&supplied)).unwrap();
-    empty.round=TRIPLET_ROUNDS-1;
-    let (feedback,_)=head.finish(&frame,&context,&cache,&mut empty,71).unwrap();
-    assert_eq!(feedback.total_draws,2*dre_relations::triplet_head::TRIPLET_DRAWS,"the final round still gathers fresh proposals");
-    assert!(empty.pool.materialize().unwrap().iter().all(|(_,candidate)|candidate.value==TripletValue::Empty),
+    let reference=FieldReference::new(&plan,&context).unwrap();
+    let state=FieldState::hidden(&plan,&domains,&reference,3,0).unwrap();
+    let mut pool=GpuCandidatePool::new(&plan,0,&device);
+    let frame=head.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,Some(&supplied)).unwrap();
+    let feedback=head.propose(&frame,&context,&mut pool,&[vec![419]],&[0,1],71,TRIPLET_ROUNDS-1).unwrap();
+    assert_eq!(feedback.total_draws,2*dre_relations::triplet_head::TRIPLET_DRAWS,"the final step still gathers fresh proposals");
+    assert!(pool.materialize().unwrap().iter().all(|(_,candidate)|candidate.value==TripletValue::Empty),
         "an empty supplied inventory must leave exactly the EMPTY union event");
 }
 
 #[cfg(feature="cuda")]
 #[test]
 #[ignore="Controlled CUDA grounded extraction comparison; requires DRE_TEST_GPU=1"]
-fn tiny_raw_document_training_step_then_ten_round_grounded_extraction_gpu(){
+fn tiny_raw_document_training_step_then_shared_state_grounded_extraction_gpu(){
     use burn::module::Param;
     use burn::optim::{GradientsParams,SgdConfig};
     use dre_relations::joint_circuit::{JointGoldEvents,RelationDomains};
@@ -252,12 +307,13 @@ fn tiny_raw_document_training_step_then_ten_round_grounded_extraction_gpu(){
     let context=SourcePointerContext::new(&plan,features.clone(),&documents,head.pointer_head.none.val()).unwrap();
     let cache=head.prepare(features.clone(),features.clone(),&layout);
     let domains=RelationDomains::all(&plan,3,0,&device);
-    let episode=head.initial_state(&plan,0);
+    let reference=FieldReference::new(&plan,&context).unwrap();
+    let state=FieldState::hidden(&plan,&domains,&reference,3,0).unwrap();
     // Query 1 is unknown and integrated out of this document event. Gold is
     // used only in the loss, never as a recurrent input or supplied inventory.
     let gold=JointGoldEvents::from_host(vec![0],vec![2,0,0,1,1],vec![0],vec![true;5],1,&device);
     let bytes=vec![vec![[0,3,0,4]]];
-    let frame=head.round(&plan,&slots,&cache,&context,&relations,&domains,&episode,None).unwrap();
+    let frame=head.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,None).unwrap();
     let loss=frame.document_raw_event_nll(&gold,&bytes).sum();
     let measured=loss.clone().inner().to_data().try_to_vec::<f32>().unwrap()[0];
     assert!(measured.is_finite()&&measured>0.0);
@@ -282,21 +338,25 @@ fn tiny_raw_document_training_step_then_ten_round_grounded_extraction_gpu(){
     let entities=vec![EntityMentions{id:"subject".into(),mentions:vec![SpanInput{start_byte:0,end_byte:3}]},
         EntityMentions{id:"object".into(),mentions:vec![SpanInput{start_byte:4,end_byte:8}]}];
     let supplied=supplied_span_coordinates(&context,&entities).unwrap();
-    let mut episode=inference.initial_state(&plan,0);episode.document_keys=vec![vec![1019]];
+    let reference=FieldReference::new(&plan,&context).unwrap();
+    let mut state=FieldState::hidden(&plan,&domains,&reference,3,0).unwrap();
+    let mut pool=GpuCandidatePool::new(&plan,0,&plain);
     let mut terminal=None;
     for round in 0..TRIPLET_ROUNDS {
-        let frame=inference.round(&plan,&slots,&cache,&context,&relations,&domains,&episode,Some(&supplied)).unwrap();
-        let (feedback,scores)=if round+1==TRIPLET_ROUNDS {
-            let (feedback,scores)=inference.finish(&frame,&context,&cache,&mut episode,29).unwrap();
-            (feedback,Some(scores))
-        }else {(inference.advance(&frame,&context,&mut episode,29,round).unwrap(),None)};
+        let frame=inference.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,Some(&supplied)).unwrap();
+        let feedback=inference.propose(&frame,&context,&mut pool,&[vec![1019]],&[0,1],29,round).unwrap();
         assert_eq!(feedback.total_draws,2*dre_relations::triplet_head::TRIPLET_DRAWS);
         assert_eq!(sha256(&raw),snapshot);assert!(source_text.matches(&raw));
-        if let Some(scores)=scores {terminal=Some((frame,scores));}
+        if round+1==TRIPLET_ROUNDS {
+            let scores=frame.score_candidate_pool(&pool);
+            terminal=Some((frame,scores));
+        }else{state.advance(&frame.predicted_state(),0.5).unwrap();}
     }
-    assert_eq!(episode.round,TRIPLET_ROUNDS);
     let (frame,scores)=terminal.unwrap();
-    let records=episode.pool.materialize_scored(&scores).unwrap();
+    let records=pool.materialize_scored(&scores).unwrap();
+    let exact=frame.candidate_log_probs(&records.iter().map(|&(query,candidate,_)|(query,candidate)).collect::<Vec<_>>())
+        .to_data().try_to_vec_as::<f32>().unwrap();
+    for ((_,_,score),logp) in records.iter().zip(exact){assert!((*score-logp).abs()<2e-5,"pool scores are current circuit logP, including EMPTY");}
     let mut chosen=vec![None;2];let mut energies=vec![f32::NEG_INFINITY;2];
     for &(query,candidate,score) in &records {
         if candidate.value==TripletValue::Empty {energies[query]=score;continue;}
@@ -501,7 +561,7 @@ fn shared_candidate_choice_preserves_provided_alias_ids_and_exact_evidence_cpu()
     assert_eq!(relation.subject_span,ByteSpan::new(9,13).unwrap(),"the selected alias is never rewritten to the first provided mention");
     assert_eq!(relation.evidence,vec![ByteSpan::new(5,13).unwrap()]);
     assert_eq!(relation.raw_score,Some(0.01),"public raw_score remains the raw circuit probability");
-    assert_eq!(reports[0].candidate_score,2.0,"shared energy stays separate from circuit probability");
+    assert_eq!(reports[0].candidate_score,2.0,"slot logP stays separate from the public probability readout");
     verify_grounding(&output,&source).unwrap();
 }
 
@@ -712,6 +772,7 @@ fn supplied_text_ontologies_change_count_and_permute_on_identical_weights_gpu(){
         same_entity_linker:dre_relations::SameEntityLinkerConfig::new().with_source_hidden(H).init(&device)};
     let mut extractor=Extractor::new(config,model,tokenizer,device.clone()).unwrap();
     extractor.capture_diagnostics=true;
+    extractor.record_round_readouts=true;
     let before=extractor.model.parameter_inventory().total;
     let advises=RelationDefinition::new("user:advises".into(),"Advises".into(),"The subject gives advice to the object.".into());
     let owns=RelationDefinition::new("user:owns".into(),"Owns".into(),"The subject owns the object.".into());
@@ -736,6 +797,8 @@ fn supplied_text_ontologies_change_count_and_permute_on_identical_weights_gpu(){
     let mut retained_positive=0;
     for ontology in [&small,&large,&permuted] {
         let result=extractor.extract_mode_with_ontology("dynamic",raw,Some(&entities),ExtractionMode::ProvidedEntities,ontology).unwrap();
+        assert_eq!(result.round_readouts.iter().map(|readout|readout.round).collect::<Vec<_>>(),vec![1,TRIPLET_ROUNDS],
+            "first and last use the same source, supplied spans and exact circuit projection");
         assert_eq!(result.step_checks.len(),TRIPLET_ROUNDS);
         assert!(result.step_checks.iter().all(|check|check.source_unchanged&&check.input_ids_unchanged));
         assert_eq!(result.refinement.rounds.len(),TRIPLET_ROUNDS);
@@ -754,7 +817,7 @@ fn supplied_text_ontologies_change_count_and_permute_on_identical_weights_gpu(){
         assert!(retained.empty_scores.iter().all(|score|score.is_finite()));
         verify_grounding(&result.output,&source).unwrap();
     }
-    assert!(retained_positive>0,"exercise complete positive tuples and final scorer, not only EMPTY");
+    assert!(retained_positive>0,"exercise complete positive tuples and final circuit, not only EMPTY");
     let native=extractor.extract("native",raw,&entities).unwrap();
     assert_eq!(native.step_checks.len(),TRIPLET_ROUNDS);
     assert!(native.slots.iter().all(|slot|extractor.config.ontology.labels.contains(&slot.predicate_id)));

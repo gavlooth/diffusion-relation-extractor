@@ -8,27 +8,25 @@ mod head_targets;
 pub(crate) mod checked_training_negatives;
 pub(crate) use triplet::gold_likelihood;
 
-pub(super) const JOINT_METRIC_ROUNDS: usize = 10;
-pub(super) const JOINT_METRIC_WIDTH: usize = 30;
+pub(super) const JOINT_METRIC_ROUNDS: usize = 1;
+pub(super) const JOINT_METRIC_WIDTH: usize = 41;
 pub(super) const JOINT_METRIC_VALUES: usize = JOINT_METRIC_ROUNDS * JOINT_METRIC_WIDTH;
 
 pub(super) fn joint_round_values_report<T:Copy+Into<f64>+Serialize>(v:&[T])->Value {
     let count=|index:usize|Into::<f64>::into(v[index]) as u64;
     json!({"joint_nll":v[0],"known_targets":count(1),"invalid_draws":count(2),"total_draws":count(3),
-        "coverage_loss":v[4],"candidate_score_loss":v[5],"negative_tuple_complement_loss":v[6],
+        "coverage_loss":v[4],"noise_level":v[5],"negative_tuple_complement_loss":v[6],
         "same_entity_loss":v[7],"duplicate_loss":v[8],"evidence_loss":v[9],"executed_query_rows":count(10),
-        "feedback_strengths":&v[11..20],"draw_probability_roundoff_clamps":count(20),
-        "feedback_field_gates":&v[21..30]})
+        "evidence_strengths":&v[11..20],"draw_probability_roundoff_clamps":count(20),
+        "field_visibility":&v[21..30],"shown_field_share":v[30],
+        "own_prediction_share":v[31],"field_entropy":&v[32..41]})
 }
 
 pub(super) fn joint_round_report(values:&[f64;JOINT_METRIC_VALUES])->Value {
-    json!({"rounds":values.chunks_exact(JOINT_METRIC_WIDTH).enumerate().map(|(round,values)|{
-        let mut value=joint_round_values_report(values);value["round"]=json!(round+1);value
-    }).collect::<Vec<_>>(),
-        "joint_nll_semantics":"positive joint plus explicitly weighted conditional EMPTY event; each document divided by max(1,positive gold count) and all logical documents; each round weighted 1/10",
-        "feedback_fields":["R","SS_token","SE_token","OS_token","OE_token","SS_byte","SE_byte","OS_byte","OE_byte"],
-        "candidate_score_loss_semantics":"round ten only; gold aliases and known-false proposals separately averaged against their own EMPTY, then averaged over logical documents",
-        "recurrence":"ten actual GPU sampled-pool rounds; detached own-circuit signed marginal/byte evidence only; alternating half-document loss-only relation evidence after round one; no MLP scores or tuple mixture in recurrence"})
+    json!({"denoising_pass":joint_round_values_report(values),
+        "joint_nll_semantics":"clean-target joint event likelihood, noise weight1; positive joint plus conditional EMPTY only for exhaustive labels; each document divided by max(1,positive gold count) and logical documents",
+        "field_components":["R","SS_token","SE_token","OS_token","OE_token","SS_byte","SE_byte","OS_byte","OE_byte"],
+        "training_passes":"detached all-hidden matching/inventory, detached corrupted-state prediction (all-hidden atom reuses first prediction), one gradient-bearing clean-target pass; own predictions advance sampled-hidden fields with probability0.5"})
 }
 
 pub(crate) struct JointObjective {

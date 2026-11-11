@@ -94,7 +94,7 @@ fn compact_indices_boundaries_and_gather_gradients_gpu() {
 
 #[test]
 #[ignore = "CUDA regression; requires DRE_TEST_GPU=1"]
-fn compact_pool_preserves_all_sixteen_by_ten_candidates_gpu() {
+fn compact_pool_preserves_all_forty_by_four_candidates_gpu() {
     let device=gpu();
     let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[2,2],2),&device);
     let plan=SlotPlan::queries(&layout.host,&[vec![1],vec![2]]).unwrap();

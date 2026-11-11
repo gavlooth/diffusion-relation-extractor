@@ -1,4 +1,4 @@
-//! Sparse whole-triplet choices: one retained candidate or scored EMPTY per owner.
+//! Circuit log-odds choices: one retained candidate or EMPTY per slot.
 use std::collections::BTreeMap;
 use dre_relations::factor_constraints::{ComponentReport,ComponentStatus,SolverLimits};
 use super::{ExtractError,terminal::Inventory};
@@ -20,6 +20,22 @@ where F:FnMut(&[usize])->Result<bool,ExtractError> {
         ||inventory.facts.iter().any(|fact|fact.query>=q||!fact.score.is_finite()) {
         return Err(ExtractError::Output("candidate selection shape or nonfinite score".into()));
     }
+    // A repeated fact is one event, never independent evidence. Keep the legal
+    // slot with greatest odds against its own EMPTY and preserve that slot's logP.
+    let mut winners=BTreeMap::new();
+    for (index,fact) in inventory.facts.iter().enumerate().filter(|(index,_)|legal[*index]) {
+        let key=(fact.subject,fact.relation,fact.object);
+        let gain=f64::from(fact.score)-f64::from(empty[fact.query]);
+        let replace=winners.get(&key).is_none_or(|&previous: &usize|{
+            let other=&inventory.facts[previous];
+            let other_gain=f64::from(other.score)-f64::from(empty[other.query]);
+            gain>other_gain||(gain==other_gain&&(fact.query,index)<(other.query,previous))
+        });
+        if replace{winners.insert(key,index);}
+    }
+    let mut eligible=vec![false;n];
+    for index in winners.into_values(){eligible[index]=true;}
+    let legal=eligible;
     let mut domains=vec![Vec::new();q];
     for (i,fact) in inventory.facts.iter().enumerate(){if legal[i]{domains[fact.query].push(i);}}
     let raw_key=|index:Option<usize>|index.map(|i|{let fact=&inventory.facts[i];(fact.subject,fact.relation,fact.object)});

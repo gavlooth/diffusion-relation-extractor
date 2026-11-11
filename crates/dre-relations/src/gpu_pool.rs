@@ -4,7 +4,7 @@ use burn::tensor::{Int, Bool};
 use crate::gpu_sampling::GpuTupleProposals;
 use crate::gpu_metadata::{inclusive_scan,masked_unique_scatter,unique_int_scatter};
 
-/// One EMPTY row plus at most sixteen proposals from each of ten rounds.
+/// One EMPTY row and source-legal proposals from each soft denoising step.
 /// Append storage preserves logical IDs; expensive consumers use `compact()`.
 #[derive(Debug, Clone)]
 pub struct GpuCandidatePool {
@@ -18,17 +18,9 @@ pub struct GpuCandidatePool {
     /// Canonical byte offsets use I64; sampled byte_offsets remain I32.
     pub(super) feature_bytes:Tensor<3,Int>,
     pub(super) no_relation: usize,
-    source: OnceLock<Arc<GpuPoolSource>>,
     sampling:OnceLock<Arc<GpuSamplingSource>>,
 }
 
-#[derive(Debug)]
-pub(super) struct GpuPoolSource {
-    pub(super) rows: Tensor<1, Int>,
-    pub(super) documents: Tensor<1, Int>,
-    pub(super) first: Tensor<1>,
-    pub(super) length: Tensor<1>,
-}
 
 /// Device-only stable selection, shared by final scoring and likelihood groups.
 /// Offsets include the final sentinel and preserve empty owner groups.
@@ -193,7 +185,7 @@ impl GpuCandidatePool {
         Self { coordinates:int(coordinates,[owners,1,5],device), byte_offsets:Tensor::zeros([owners,1,4],device),
             raw_spans:Tensor::from_data(TensorData::new(vec![0i64;owners*4],[owners,1,4]),(device,burn::tensor::DType::I64)),
             valid:boolean(active,[owners,1],device),feature_tokens:Tensor::zeros([owners,1,4],device),
-            feature_bytes:Tensor::<3,Int>::zeros([owners,1,4],device).cast(burn::tensor::IntDType::I64),no_relation,source:OnceLock::new(),sampling:OnceLock::new() }
+            feature_bytes:Tensor::<3,Int>::zeros([owners,1,4],device).cast(burn::tensor::IntDType::I64),no_relation,sampling:OnceLock::new() }
     }
     pub fn capacity(&self)->usize { self.valid.dims()[1] }
     pub fn owners(&self)->usize { self.valid.dims()[0] }
@@ -229,7 +221,7 @@ impl GpuCandidatePool {
     pub fn append_canonical(&mut self,draws:GpuTupleProposals,feature_tokens:Tensor<3,Int>,feature_bytes:Tensor<3,Int>) {
         let [owners,new]=draws.valid.dims(); let old=self.capacity();
         assert_eq!(owners,self.owners()); assert!(new<=TRIPLET_DRAWS);
-        assert!(old+new<=1+TRIPLET_ROUNDS*TRIPLET_DRAWS);
+        assert!(old+new<=2+TRIPLET_ROUNDS*TRIPLET_DRAWS);
         let coordinates=Tensor::cat(vec![self.coordinates.clone(),draws.coordinates.clone()],1);
         let raw=Tensor::cat(vec![self.raw_spans.clone(),draws.raw_spans.clone()],1);
         let available=Tensor::cat(vec![self.valid.clone(),draws.valid.clone()],1);
@@ -255,9 +247,6 @@ impl GpuCandidatePool {
         self.valid=Tensor::cat(vec![self.valid.clone(),valid],1);
         self.feature_tokens=Tensor::cat(vec![self.feature_tokens.clone(),feature_tokens],1);
         self.feature_bytes=Tensor::cat(vec![self.feature_bytes.clone(),feature_bytes.cast(burn::tensor::IntDType::I64)],1);
-    }
-    pub(super) fn source(&self,cache:&TripletSourceCache,context:&SourcePointerContext)->&GpuPoolSource {
-        self.source.get_or_init(||Arc::new(GpuPoolSource::new(cache,context))).as_ref()
     }
     /// Stable logical IDs remain owner * append capacity + original draw column.
     /// Only the aggregate allocation count crosses the device boundary.
@@ -293,8 +282,7 @@ impl GpuCandidatePool {
     }
 }
 
-/// Final shared-scorer energies. Tuple feature tiles are discarded immediately
-/// rather than retaining an owners * pool * hidden tensor.
+/// Exact final-circuit event log probabilities, including each owner's EMPTY.
 #[derive(Debug,Clone)]
 pub struct GpuPoolScores {
     pub scores:Tensor<1>,
@@ -302,38 +290,11 @@ pub struct GpuPoolScores {
     pub records:GpuCompactRecords,
 }
 
-/// Consumer maps preserve gold isolation while sharing exact record evaluation.
-#[derive(Debug)]
-pub struct GpuFinalScores {
-    pub pool:Option<GpuPoolScores>,
-    pub supervised:Tensor<1>,
-    /// Same-round read-only root ratios, in the annotation consumer's row order.
-    /// Pool-only extraction does not retain a matching table.
-    pub supervised_root_log_ratios:Option<Tensor<2>>,
-}
 
-impl GpuPoolSource {
-    fn new(cache:&TripletSourceCache,context:&SourcePointerContext)->Self {
-        let queries=context.slot_documents[0].len();let owners=context.slot_documents.len()*queries;
-        let device=context.values.device();
-        let mut rows=Vec::with_capacity(owners);let mut documents=Vec::with_capacity(owners);
-        let mut first=Vec::with_capacity(owners);let mut length=Vec::with_capacity(owners);
-        for owner in 0..owners {
-            let row=owner/queries;let query=owner%queries;rows.push(row as i32);
-            let document=context.slot_documents[row][query];
-            documents.push((cache.document_offsets[row]+document.unwrap_or(0)) as i32);
-            let (lo,hi)=document.map(|document|context.document_ranges[row][document]).unwrap_or((0,0));
-            first.push(lo as f32);length.push((hi-lo+1) as f32);
-        }
-        Self{rows:int(rows,[owners],&device),documents:int(documents,[owners],&device),
-            first:float(first,[owners],&device),length:float(length,[owners],&device)}
-    }
-}
 
 impl TripletRound {
     /// Read-only complete annotation likelihoods for initial assignment. This
-    /// uses the same raw alias/end-state evaluator as final scorer matching,
-    /// without preparing tuple MLP parameters, source spans, or an SP2 tape.
+    /// uses the same exact raw alias evaluator as final circuit readout.
     pub fn candidate_root_log_ratios(&self,pool:&GpuCandidatePool,
         records:&[(usize,TripletCandidate)])->Tensor<2>{
         let device=self.hidden.device();
@@ -354,145 +315,23 @@ impl TripletRound {
         let owners=int(owners,[count],&device);let relations=int(relations,[count],&device);
         let raw=Tensor::<2,Int>::from_data(TensorData::new(raw,[count,4]),(&device,burn::tensor::DType::I64));
         let valid=Tensor::<1,Int>::ones([count],&device).not_equal_elem(0);
-        pool.sampling_source_for_round(own).raw_event_root_log_ratios(own.prepared_own(),&owners,&relations,&raw,&valid,
+        pool.sampling_source_for_round(own).raw_event_root_log_ratios(own.prepared(),&owners,&relations,&raw,&valid,
             own.byte_projection(),&own.context,own.byte_log_evidence.as_ref(),self.no_relation)
     }
 }
 
-impl TripletDenoiser {
-    /// Source annotations are uploaded separately, never appended to history.
-    fn annotation_records(&self,context:&SourcePointerContext,records:&[(usize,TripletCandidate)],
-        no_relation:usize)->GpuCompactRecords {
-        use burn::tensor::IntDType;
-        let queries=context.slot_documents[0].len();let owners=context.slot_documents.len()*queries;
-        let n=records.len();let device=context.values.device();
-        let mut owner_ids=Vec::with_capacity(n);let mut coordinates=Vec::with_capacity(5*n);
-        let mut bytes=Vec::with_capacity(4*n);let mut raw=Vec::with_capacity(4*n);
-        let mut tokens=Vec::with_capacity(4*n);let mut geometry=Vec::with_capacity(4*n);
-        let mut counts=vec![0i32;owners];
-        let mut addresses=std::collections::BTreeMap::new();
-        for &(owner,candidate) in records {
-            let row=owner/queries;let query=owner%queries;
-            let document=context.slot_documents[row][query].expect("annotation belongs to source");
-            owner_ids.push(owner as i32);counts[owner]+=1;
-            let (relation,spans)=match candidate.value {
-                TripletValue::Empty=>(no_relation,None),
-                TripletValue::Fact{subject,relation,object}=>(relation,Some([subject,object])),
-            };
-            coordinates.push(relation as i32);coordinates.extend(candidate.tokens.map(|v|v as i32));
-            bytes.extend(candidate.byte_offsets.map(|v|v as i32));
-            if let Some(spans)=spans {
-                raw.extend([spans[0].start,spans[0].end,spans[1].start,spans[1].end].map(|v|v as i64));
-                for span in spans {
-                    let address=*addresses.entry((row,document,span))
-                        .or_insert_with(||Self::tuple_span(context,row,query,span));
-                    tokens.extend([address[2] as i32,address[3] as i32]);
-                    geometry.extend([address[4] as i64,address[5] as i64]);
-                }
-            }else{raw.extend([0i64;4]);tokens.extend([0i32;4]);geometry.extend([0i64;4]);}
-        }
-        let mut offsets=Vec::with_capacity(owners+1);offsets.push(0);
-        for count in counts{offsets.push(offsets.last().copied().unwrap()+count);}
-        GpuCompactRecords{
-            owner_ids:int(owner_ids,[n],&device),stable_ids:Tensor::<1,Int>::arange(0..n as i64,&device).cast(IntDType::I32),
-            coordinates:int(coordinates,[n,5],&device),
-            byte_offsets:int(bytes,[n,4],&device),
-            raw_spans:Tensor::from_data(TensorData::new(raw,[n,4]),(&device,burn::tensor::DType::I64)),
-            feature_tokens:int(tokens,[n,4],&device),
-            feature_bytes:Tensor::from_data(TensorData::new(geometry,[n,4]),(&device,burn::tensor::DType::I64)),
-            group_offsets:int(offsets,[owners+1],&device),count:n,
-        }
-    }
-    pub fn score_candidate_pool(&self,cache:&TripletSourceCache,context:&SourcePointerContext,round:&TripletRound,
-        pool:&GpuCandidatePool)->GpuPoolScores {
-        self.score_record_union(cache,context,round,Some(pool),&[]).pool.expect("retained pool")
-    }
-    /// A single live owner/raw union supplies pool, matching, and supervised loss.
-    /// Matching detaches only its readout; replay retains compact exact backward
-    /// state and all tiles reduce into one canonical source-span graph.
-    pub fn score_record_union(&self,cache:&TripletSourceCache,context:&SourcePointerContext,round:&TripletRound,
-        pool:Option<&GpuCandidatePool>,records:&[(usize,TripletCandidate)])->GpuFinalScores {
-        let device=round.hidden.device();
-        if pool.is_none()&&records.is_empty(){
-            return GpuFinalScores{pool:None,supervised:Tensor::zeros([0],&device),supervised_root_log_ratios:None};
-        }
-        let retained=pool.map(GpuCandidatePool::compact);
-        let (inventory,pool_inverse,extra_inverse)=if let Some(retained)=retained.as_ref(){
-            if records.is_empty() {
-                let unused=Tensor::<1,Int>::zeros([0],&device);
-                (retained.clone(),unused.clone(),unused)
-            }else{retained.union(&self.annotation_records(context,records,round.no_relation))}
-        }else{
-            let empty=self.annotation_records(context,&[],round.no_relation);
-            empty.union(&self.annotation_records(context,records,round.no_relation))
-        };
-        let count=inventory.count;
-        if count==0 {
-            return GpuFinalScores{pool:retained.map(|records|GpuPoolScores{
-                scores:Tensor::zeros([0],&device),valid:boolean(Vec::new(),[0],&device),records}),
-                supervised:Tensor::zeros([records.len()],&device),supervised_root_log_ratios:None};
-        }
-        let own=round.read_only_own();
-        let owned_source;
-        let source=if let Some(pool)=pool{pool.source(cache,context)}else{
-            owned_source=GpuPoolSource::new(cache,context);&owned_source
-        };
-        let owned_sampling;
-        let supplied=own.supplied_spans.as_ref().map(|spans|spans.spans.as_slice());
-        let sampling=if let Some(pool)=pool{pool.sampling_source(&own.context,supplied).expect("validated source")}else{
-            owned_sampling=GpuSamplingSource::new(&own.context,supplied).expect("validated source");&owned_sampling
-        };
+impl TripletRound {
+    /// Selectors subtract the same owner's EMPTY logP to obtain log odds.
+    pub fn score_candidate_pool(&self,pool:&GpuCandidatePool)->GpuPoolScores {
+        let records=pool.compact();let count=records.count;
+        let own=self.read_only_own();let device=own.hidden.device();
+        if count==0{return GpuPoolScores{scores:Tensor::zeros([0],&device),valid:boolean(Vec::new(),[0],&device),records};}
+        let relation=records.coordinates.clone().slice([0..count,0..1]).reshape([count]);
         let valid=Tensor::<1,Int>::ones([count],&device).not_equal_elem(0);
-        let relation=inventory.coordinates.clone().slice([0..count,0..1]).reshape([count]);
-        let events=sampling.raw_event_evaluation(own.prepared_own(),&inventory.owner_ids,&relation,
-            &inventory.raw_spans,&valid,own.byte_projection(),&own.context,own.byte_log_evidence.as_ref(),round.no_relation);
-        let logp=events.log_probs;
-        let possible=logp.clone().equal_elem(f32::NEG_INFINITY).bool_not();
-        let logp=if device.is_autodiff(){logp.autodiff().detach()}else{logp};
-        let coordinate=|field:usize|inventory.feature_tokens.clone().slice([0..count,field..field+1])
-            .reshape([count]).clamp(0,context.none.saturating_sub(1) as i64);
-        let addresses=Tensor::stack(vec![
-            source.rows.clone().select(0,inventory.owner_ids.clone()),inventory.owner_ids.clone(),
-            source.documents.clone().select(0,inventory.owner_ids.clone()),relation,
-            coordinate(0),coordinate(1),coordinate(2),coordinate(3)],1);
-        let base=source.first.clone().select(0,inventory.owner_ids.clone());
-        let length=source.length.clone().select(0,inventory.owner_ids.clone());
-        let mut fields=Vec::with_capacity(8);
-        for field in 0..4 {
-            fields.push((addresses.clone().slice([0..count,4+field..5+field]).reshape([count]).float()-base.clone())/length.clone());
-        }
-        for field in 0..4 {
-            fields.push(inventory.feature_bytes.clone().slice([0..count,field..field+1]).reshape([count]).float());
-        }
-        let geometry=Tensor::stack(fields,1);
-        let source_phase=dre_core::profile::phase("scorer.source_span_prepare",||device.clone());
-        let replay=round.scorer_replay(self,cache,context);
-        let spans=replay.prepare_spans(&addresses,&geometry,&possible);
-        drop(source_phase);
-        let tile=super::gpu_scorer_replay::MAX_REPLAY_ROWS;
-        let (scalar_elements,index_elements)=replay.retained_record_elements(count);
-        dre_core::profile::phase_values("scorer_replay_shape",&[
-            source.rows.dims()[0] as f32,count as f32,tile.min(count) as f32,
-            spans.unique_count as f32,(2*count) as f32,scalar_elements as f32,index_elements as f32,replay.parameter_elements() as f32,0.0]);
-        dre_core::profile::phase_values("scorer_endpoint_cache_shape",&[
-            spans.endpoint_count as f32,spans.role_counts[0] as f32,spans.role_counts[1] as f32,
-            spans.pairs.unique_count as f32]);
-        // Exactly one autodiff node owns the complete union. Bounded replay
-        // tiles scatter into the shared native source/endpoint/pair graph.
-        let scores={
-            let _phase=dre_core::profile::phase("scorer.mlp_replay_forward",||device.clone());
-            replay.evaluate(&spans,0..count,addresses,geometry,logp,possible.clone())
-        };
-        if records.is_empty(){
-            return GpuFinalScores{pool:retained.map(|records|GpuPoolScores{scores,valid:possible,records}),
-                supervised:Tensor::zeros([0],&device),supervised_root_log_ratios:None};
-        }
-        GpuFinalScores{
-            pool:retained.map(|records|GpuPoolScores{
-                scores:scores.clone().select(0,pool_inverse.clone()),
-                valid:possible.select(0,pool_inverse),records}),
-            supervised:scores.select(0,extra_inverse.clone()),
-            supervised_root_log_ratios:Some(events.root_log_ratios.select(0,extra_inverse)),
-        }
+        let scores=pool.sampling_source_for_round(own).raw_event_log_probs(own.prepared(),&records.owner_ids,&relation,
+            &records.raw_spans,&valid,own.byte_projection(),&own.context,own.byte_log_evidence.as_ref(),own.no_relation);
+        let valid=scores.clone().not_equal_elem(f32::NEG_INFINITY);
+        GpuPoolScores{scores,valid,records}
     }
 }
+

@@ -6,14 +6,14 @@ use dre_relations::triplet_head::TripletDenoiserConfig;
 use dre_text::{Ontology,OverlayError};
 pub const SYNTHETIC_LABELS:[&str;5]=["NO_RELATION","FOUNDED","BORN_IN","WORKS_FOR","LOCATED_IN"];
 pub const NO_RELATION:&str="NO_RELATION";
-pub const TRIPLET_MODEL:&str="multilingual_semantic_relation_triplet_diffusion_z16_v6";
+pub const TRIPLET_MODEL:&str="multilingual_semantic_relation_soft_diffusion_z16_v7";
 pub const LEARNED_OUTPUT_POLICY:&str="text_conditioned_relation_definition_projection_v9";
 pub const MIXER_POLICY:&str="kron_hola_bidirectional_clean_source_v1";
-pub const JOINT_WEIGHTING_POLICY:&str="document_joint_all_rounds_final_relative_scorer_v3";
+pub const JOINT_WEIGHTING_POLICY:&str="document_corrupted_gold_detached_soft_denoising_v4";
 pub const CIRCUIT_POLICY:&str="codpula_weighted_shared_document_z16_v1";
-pub const PROPOSAL_RNG_POLICY:&str="document_occurrence_round_logical_slot_sample_channel_v1";
-pub const CANDIDATE_SELECTION_POLICY:&str="gpu_retained_tuple_pool_semantic_relation_final_mlp_v4";
-pub const FEEDBACK_POLICY:&str="circuit_signed_field_evidence_only_v3";
+pub const PROPOSAL_RNG_POLICY:&str="document_occurrence_step_slot_sample_corruption_v2";
+pub const CANDIDATE_SELECTION_POLICY:&str="gpu_circuit_final_event_empty_log_odds_v5";
+pub const FEEDBACK_POLICY:&str="revisable_legal_pair_centered_soft_fields_v4";
 /// Fixed execution policy, not a runtime window-size option.
 pub const LOCAL_ATTENTION_POLICY:&str="all_local_attention_fixed_radius24_v1";
 
@@ -93,7 +93,6 @@ pub struct TrainConfig {
     #[config(default = 1.0)]pub empty_loss_weight:f64,
     #[config(default = 0.1)]pub evidence_loss_weight:f64,
     #[config(default = 0.1)]pub span_coverage_loss_weight:f64,
-    #[config(default = 0.1)]pub candidate_score_loss_weight:f64,
     #[config(default = 0.1)]pub alias_loss_weight:f64,
     #[config(default = 0.1)]pub duplicate_loss_weight:f64,
     #[config(default = true)]pub freeze_encoder:bool,
@@ -161,7 +160,7 @@ impl RelationExtractorConfig {
         if self.train.joint_weighting_policy!=JOINT_WEIGHTING_POLICY||self.train.proposal_rng_policy!=PROPOSAL_RNG_POLICY{return Err(ConfigError::Train("unsupported triplet objective or random identity".into()));}
         if self.denoiser.slot_chunk==0||self.denoiser.circuit_states==0{return Err(ConfigError::Train("positive head execution widths required".into()));}
         for (name,weight) in [("pointer",self.train.pointer_loss_weight),("empty",self.train.empty_loss_weight),("evidence",self.train.evidence_loss_weight),
-            ("span coverage",self.train.span_coverage_loss_weight),("candidate score",self.train.candidate_score_loss_weight),
+            ("span coverage",self.train.span_coverage_loss_weight),
             ("aliases",self.train.alias_loss_weight),("duplicates",self.train.duplicate_loss_weight)] {
             if !weight.is_finite()||weight<0.0{return Err(ConfigError::Train(format!("{name} loss weight must be finite and nonnegative")));}
         }

@@ -6,6 +6,7 @@ use diffusion_relation_extractor::{load_bundle,text::TokenizedSource,schema_doma
 use dre_core::{BatchLayout,DocumentLayout};
 use dre_relations::{SlotPlan,SourcePointerContext,SourcePointerDocument};
 use dre_relations::triplet_head::{TripletDenoiserConfig,TRIPLET_ROUNDS};
+use dre_relations::field_state::{FieldReference,FieldState};
 use dre_relations::triplet_influence::{evaluate_influence,MINIMUM_INFLUENCE};
 use dre_text::SourceText;
 
@@ -24,7 +25,6 @@ fn run(args:&[String])->Result<bool,String> {
     let intervention_strength=intervention_strength.ok_or("--strength-nats is required")?;
     if !intervention_strength.is_finite()||intervention_strength<=0.0{return Err("--strength-nats must be finite and positive".into());}
     let input=input.ok_or("--input is required")?;
-    let source_id=input.file_stem().and_then(|s|s.to_str()).unwrap_or("stdin");
     let raw=std::fs::read(&input).map_err(|e|e.to_string())?;
     let source=SourceText::from_bytes(&raw).map_err(|e|format!("{e:?}"))?;
     let device=dre_core::gpu_device();
@@ -45,18 +45,16 @@ fn run(args:&[String])->Result<bool,String> {
     let domains=schema_domain::relation_domains(&bundle.config,&plan,&[(0,0,schema.id())],&device)?;
     let mut cache=bundle.model.denoiser.prepare(encoded.h_early,encoded.h_final,&layout);
     cache.token_priors=Some(bundle.model.source_token_priors(&prior,&layout));cache.span_prior=Some((bundle.model.mention_head.clone(),prior.cache));
-    let mut state=bundle.model.denoiser.initial_state(&plan,bundle.config.no_relation_label());
+    let reference=FieldReference::new(&plan,&context)?;
+    let mut state=FieldState::hidden(&plan,&domains,&reference,relations.dims()[0],bundle.config.no_relation_label())?;
     let identity=dre_text::source::sha256(&raw);
-    let mut key=source_id.as_bytes().to_vec();key.extend(identity);key.extend(schema.id().as_bytes());
-    let key=dre_text::source::sha256(&key);
-    state.document_keys=vec![vec![u64::from_le_bytes(key[..8].try_into().unwrap())]];
     let mut final_round=None;
     for index in 0..TRIPLET_ROUNDS {
-        let round=bundle.model.denoiser.round(&plan,&slots,&cache,&context,&relations,&domains,&state,None)?;
-        bundle.model.denoiser.advance(&round,&context,&mut state,bundle.config.train.sampling_seed,index)?;
+        let round=bundle.model.denoiser.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,None)?;
+        if index+1<TRIPLET_ROUNDS{state.advance(&round.predicted_state(),0.5)?;}
         final_round=Some(round);
     }
-    let round=final_round.expect("ten actual calls");let frozen=round.circuit.detach();let ablation=frozen.zero_coupling();
+    let round=final_round.expect("all denoising steps");let frozen=round.circuit.detach();let ablation=frozen.zero_coupling();
     // The intervention changes ONLY SS likelihood at one slot. All source tokens and NONE retain support.
     let (_,fields)=frozen.prepared(&round.supplied).conditional_log_marginals(false);
     let logs=fields[0].to_data().try_to_vec::<f32>().map_err(|e|format!("{e:?}"))?;
@@ -64,7 +62,8 @@ fn run(args:&[String])->Result<bool,String> {
     let target=(0..tokens).filter(|&token|logs[begin+token].is_finite())
         .max_by(|&a,&b|logs[begin+a].total_cmp(&logs[begin+b])).ok_or("no source-valid intervention token")?;
     let mut weights=vec![0.0f32;queries*(tokens+1)];
-    let model_feedback_strength=round.feedback_strengths.clone().inner().to_data().try_to_vec_as::<f32>().map_err(|e|format!("{e:?}"))?[source_slot*9+1];
+    let model_feedback_strength=(round.evidence_strengths.clone()*round.visibility.clone()).inner().to_data()
+        .try_to_vec_as::<f32>().map_err(|e|format!("{e:?}"))?[source_slot*9+1];
     let penalty=-intervention_strength;
     for token in 0..=tokens {if logs[begin+token].is_finite(){weights[begin+token]=if token==target{0.0}else{penalty};}}
     let mut intervention:[Option<Tensor<3>>;5]=std::array::from_fn(|_|None);

@@ -1,8 +1,8 @@
 //! Validation-only teacher-forced gold likelihood on one extracted document's actual round frames.
 //!
-//! Gold targets, the round-one circuit assignment, the union-of-alternatives raw event NLL and the
-//! per-document loss are the training functions themselves. Nothing here samples, enters episode
-//! history or changes extraction output.
+//! Gold targets, the first-step circuit assignment, the union-of-alternatives raw event NLL and the
+//! per-document loss are the training functions themselves. Nothing here samples or changes
+//! extraction state or output.
 use super::*;
 use std::time::Instant;
 use dre_relations::pointer::PointerEndpoint;
@@ -26,10 +26,10 @@ pub(crate) struct GoldFactorRound {
     pub best_slot: usize,
     pub joint_log_p: f32,
     pub factor_log_p: [f32; 5],
-    /// Rounds one and ten only: rank of the best gold value among nonzero-probability values.
+    /// First and last steps only: rank of the best gold value among nonzero-probability values.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub factor_rank: Option<[Option<u32>; 5]>,
-    /// Rounds one and ten only: number of values with nonzero probability.
+    /// First and last steps only: number of values with nonzero probability.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub factor_support: Option<[u32; 5]>,
     /// Slot fixed by training's round-one circuit matching.
@@ -111,7 +111,7 @@ fn event_nll(round: &TripletRound, specs: impl IntoIterator<Item=EventSpec>) -> 
 struct PreparedTargets {
     document: Document,
     targets: Vec<GoldTriplet>,
-    inventory: ScorerExamples,
+    inventory: MatchingInventory,
     /// Every legal raw byte of the document with its token/offset encodings.
     points: Vec<(usize, Vec<PointerEndpoint>)>,
     /// Per target and endpoint field, the raw bytes of all gold alternatives.
@@ -151,8 +151,7 @@ impl<'a> GoldLikelihoodRun<'a> {
                     .map(|alternative| context.raw_offset(0, PointerEndpoint {
                         token: alternative.tokens[field + 1], byte_offset: alternative.bytes[field],
                     }).expect("gold alternatives are grounded source endpoints")).collect())).collect();
-                let inventory = scorer_examples(context, std::slice::from_ref(&document), std::slice::from_ref(&targets),
-                    std::slice::from_ref(example), slots);
+                let inventory = matching_inventory(context, std::slice::from_ref(&document), std::slice::from_ref(&targets), slots);
                 Some(PreparedTargets { document, targets, inventory, points: points.into_iter().collect(), gold_points, events: None })
             }
         };
@@ -184,7 +183,7 @@ impl<'a> GoldLikelihoodRun<'a> {
             let assignment = match &roots {
                 None => Vec::new(),
                 Some(roots) => matching(self.config, round, documents, gold, examples, self.slots,
-                    &prepared.inventory, roots, None)?.remove(0),
+                    &prepared.inventory, roots)?.remove(0),
             };
             prepared.events = Some(assigned_events(documents, gold, std::slice::from_ref(&assignment), examples,
                 self.slots, self.config.no_relation_label()));

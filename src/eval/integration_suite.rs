@@ -58,7 +58,7 @@ fn extraction(model:&RelationExtractor,config:&RelationExtractorConfig,examples:
     let mut extractor=Extractor::new(config.clone(),model.valid(),tokenizer,device.clone()).unwrap();
     let relations=extractor.model.encode_relations(&extractor.tokenizer,&config.ontology.relations,device).unwrap();
     let mut counts=super::modes::Counts::default();let mut eligible=0u64;let mut reversed=0u64;
-    let mut changed=0u64;let mut slots=0u64;
+    let mut mismatches=0u64;let mut rank_mismatches=0u64;let mut maximum_error=0.0f32;let mut slots=0u64;
     for example in examples{
         extractor.diagnostic_gold=example.gold.iter().filter(|g|g.label!=config.no_relation_label()).map(|g|[g.subject,g.object,g.label])
             .collect::<std::collections::BTreeSet<_>>().into_iter().map(|triple|GoldRelation{triple,
@@ -68,25 +68,37 @@ fn extraction(model:&RelationExtractor,config:&RelationExtractorConfig,examples:
             ExtractionMode::ProposedEntities,None,&example.output_schema,&relations).unwrap();
         counts.add(&super::modes::score(example,&output,config,false));
         let probe=output.integration_probe.as_ref().expect("driver sets DRE_INTEGRATION_PROBE=1");
+        assert_eq!(probe.records.len(),probe.logp.len());
+        assert!(!probe.scores.is_empty()&&probe.scores.len()<=probe.records.len());
+        for (&score,&logp) in probe.scores.iter().zip(&probe.logp){
+            assert!(!score.is_nan()&&!logp.is_nan(),"circuit event scores must not be NaN");
+            assert!(logp<=1e-5,"normalized event logP must not exceed zero");
+            let error=if score==logp{0.0}else{(score-logp).abs()};
+            maximum_error=maximum_error.max(error);
+            mismatches+=u64::from(!error.is_finite()||error>1e-5*(1.0+logp.abs()));
+        }
         let mut owners:BTreeMap<usize,Vec<usize>>=BTreeMap::new();
         for (index,(owner,_)) in probe.records.iter().enumerate(){owners.entry(*owner).or_default().push(index);}
         for indices in owners.values(){
             slots+=1;
             let best=|values:&[f32]|indices.iter().copied().filter(|&index|index<values.len())
                 .max_by(|&a,&b|values[a].total_cmp(&values[b]).then(b.cmp(&a))).unwrap();
-            let circuit=best(&probe.logp);let scorer=best(&probe.scores);
-            changed+=u64::from(scorer!=best(&probe.shifted_scores));
+            let circuit=best(&probe.logp);let selected=best(&probe.scores);
+            let retained_circuit=best(&probe.logp[..probe.scores.len()]);
+            let rank_error=probe.logp[retained_circuit]-probe.logp[selected];
+            rank_mismatches+=u64::from(rank_error>1e-5*(1.0+probe.logp[retained_circuit].abs()));
             if truth(example,&probe.records[circuit].1,config)==Some(true)&&probe.logp[circuit].is_finite(){
                 eligible+=1;
-                reversed+=u64::from(truth(example,&probe.records[scorer].1,config)==Some(false)
-                    &&probe.logp[scorer]<probe.logp[circuit]);
+                reversed+=u64::from(truth(example,&probe.records[selected].1,config)==Some(false)
+                    &&probe.logp[selected]<probe.logp[circuit]);
             }
         }
     }
     json!({"tp":counts.tp,"fp":counts.fp,"fn":counts.fn_,"circuit_gold_first_slots":eligible,
         "lower_ranked_false_choices":reversed,"false_choice_fraction":(eligible>0).then(||reversed as f64/eligible as f64),
-        "scorer_inventory":"retained proposals and EMPTY only; diagnostic gold is circuit-ranked but never injected into the scorer choices",
-        "shift_constant":8.0,"shift_changed":changed,"slots":slots,"shift_changed_fraction":changed as f64/slots as f64})
+        "candidate_inventory":"retained proposals and EMPTY only; unpooled diagnostic gold never enters extraction",
+        "event_score_mismatches":mismatches,"retained_rank_mismatches":rank_mismatches,
+        "maximum_score_logp_error":maximum_error,"slots":slots})
 }
 
 #[test]
@@ -95,8 +107,8 @@ fn checkpoint_training_extraction_gpu(){
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
     assert!(cfg!(feature="cuda"),"deploy integration requires CUDA");
     let started=Instant::now();
-    let bundle_path=env_path("DRE_INTEGRATION_BUNDLE","/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/diagnosis-20261105/checkpoint-1823");
-    let options_path=env_path("DRE_INTEGRATION_OPTIONS","/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/options.json");
+    let bundle_path=PathBuf::from(std::env::var_os("DRE_INTEGRATION_BUNDLE").expect("explicit migrated v7 raw-resume bundle required"));
+    let options_path=PathBuf::from(std::env::var_os("DRE_INTEGRATION_OPTIONS").expect("explicit current production options required"));
     let options:ProductionOptions=serde_json::from_slice(&std::fs::read(options_path).unwrap()).unwrap();
     let updates:usize=std::env::var("DRE_INTEGRATION_UPDATES").unwrap_or_else(|_|"5".into()).parse().unwrap();
     assert!((5..=10).contains(&updates));
@@ -150,10 +162,12 @@ fn checkpoint_training_extraction_gpu(){
     }
     let after_nll=nll(&model,&config,&examples,&options,&bundle.tokenizer,state.next_step,state.rng_seed,&device);
     let after=extraction(&model,&config,&examples,&bundle.tokenizer_files.model_bytes,&plain);
+    let consistency=[&before,&after].into_iter().all(|measurement|
+        measurement["circuit_gold_first_slots"].as_u64().unwrap()>0
+            &&measurement["event_score_mismatches"].as_u64()==Some(0)
+            &&measurement["retained_rank_mismatches"].as_u64()==Some(0));
     let ratio=memory.iter().map(|row|row["committed_bytes"].as_u64().unwrap()).max().unwrap() as f64/first_peak as f64;
     let overfit=after_nll<before_nll&&after["tp"].as_u64()>=before["tp"].as_u64();
-    let consistency=before["circuit_gold_first_slots"].as_u64().unwrap()>0&&after["circuit_gold_first_slots"].as_u64().unwrap()>0
-        &&after["false_choice_fraction"].as_f64().unwrap()<=before["false_choice_fraction"].as_f64().unwrap();
     let report=json!({"bundle":bundle_path,"updates":updates,"learning_rate_scale":scale,"learning_rates":rates,"documents":documents,
         "model":config.model,"draws":dre_relations::triplet_head::TRIPLET_DRAWS,"freeze_encoder":config.train.freeze_encoder,
         "memory_limit_bytes":std::env::var("DRE_CUDA_MEMORY_LIMIT_BYTES").ok(),
@@ -162,7 +176,7 @@ fn checkpoint_training_extraction_gpu(){
         "memory_pass":ratio<=1.15,"seconds":started.elapsed().as_secs_f64()});
     println!("INTEGRATION_RESULT {report}");
     assert!(overfit,"NLL must decrease and extracted TP must not decrease");
-    assert!(consistency,"gold-first circuit slots must exist and false scorer reversals must not increase");
+    assert!(consistency,"gold-first circuit slots must exist and retained event scores/ranks must match final circuit logP");
     assert!(ratio<=1.15,"allocator committed/first-update peak ratio {ratio}");
 }
 
@@ -170,7 +184,7 @@ fn checkpoint_training_extraction_gpu(){
 #[ignore="Real native checkpoint loader; requires DRE_TEST_GPU=1"]
 fn checkpoint_compatibility_gpu(){
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
-    let bundle=env_path("DRE_INTEGRATION_BUNDLE","/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/diagnosis-20261105/checkpoint-1823");
+    let bundle=PathBuf::from(std::env::var_os("DRE_INTEGRATION_BUNDLE").expect("explicit comparison bundle required"));
     match load_bundle(&bundle,&dre_core::gpu_device()){
         Ok(_)=>println!("INTEGRATION_COMPATIBILITY loadable"),
         Err(crate::train::checkpoint_bundle::BundleError::Format(error))

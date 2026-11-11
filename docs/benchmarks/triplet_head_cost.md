@@ -1,6 +1,18 @@
-# Triplet head training cost and evidence
+# Triplet head cost: current accounting and historical evidence
 
-> Historical policy record, not a benchmark of the current GPU sampled-pool **final-only MLP scorer/circuit-derived signed-evidence recurrence**. Measured numbers below apply only to their named source, weights and execution shapes; analytical estimates and old chosen-tuple/exhaustive-decoder/soft-mixture mechanisms are not current costs or supported fallback modes. Current CUDA correctness, latency, throughput, peak memory and quality must be reported separately. The present cutover requires narrow real-CUDA smoke and one saved continuation update, not a repeat54-document rescore.
+> **Current source, not a measured v7 benchmark (2026-11-11).** The head now uses shared soft-state denoising, complete document-local graph messages, legal-pair-centered evidence and final circuit output. The scalar tuple scorer, scorer replay and ten-round attached objective are removed. No integrated v7 training/extraction timing, throughput, peak-memory or quality result is reported here. All measured tables below are **historical** and retain their original source, weights, shapes and policy; old mechanisms are not supported fallback modes.
+
+## Current accounting contract
+
+- Training costs include the detached all-hidden matching/inventory pass, corrupted-gold detached prediction (reusing the all-hidden atom), one attached weight1 clean-target likelihood pass, independently valid auxiliary work and the required shared encoder backward. Count all detached passes; removing the scorer or reducing attached passes is not by itself a speedup measurement.
+- Extraction runs K4 with40 circuit draws per slot per step, retains distinct raw proposals plus a legal final modal candidate, and evaluates every pooled event under the last circuit. Include source/definition encoding, graph work, legal byte sampling, raw-event scoring, constraints, aliases and public evidence in end-to-end cost.
+- `FieldReference` caches document-local legal-pair ignorance and complete graph edges. At Q2048, complete directed connectivity has4,194,304 pairs; memory/operation arithmetic is an estimate until measured at representative packed shapes. Do not reuse self-only graph timings as the new graph's cost.
+- Report paired first/last-step gold likelihood/F1 and K-budget utility alongside latency, throughput and peak-memory boundaries (D9/D10). Distinguish cold compilation/loading, synchronized device-inclusive work, host submission and save/pause overhead. Allocator backing, live-used bytes and physical device memory are different quantities.
+
+H016 remains `KILLED`: its registered graph contrast moved in the wrong direction despite passing correctness checks. The owner authorized the mandated implementation despite that result, not deployment, production cutover, a new experiment or long training. Its synthetic timings and uninstrumented peak memory do not establish v7 runtime or usefulness. Frozen ledgers/results remain unchanged.
+
+## Historical baseline and scope
+
 
 Baseline: `9b9fc36c`. Shape below is one physical microbatch, **one round**, FP32, frozen encoder, B=4 or 8, T=768, Q=512, H=512, K=64, Z=16, M=16, L=942. Let N=BQ, C=T+1=769, W=L+4C=4018. Byte-axis bucket U is data-dependent (at least 32); gold targets G, canonical token alternatives A, byte aliases J, chosen facts F and known entity-link pairs P are also data-dependent. A logical 128-document batch is not a single physical batch. Ten rounds multiply recurring costs by ten; matching runs only in round one, source-prior preparation/backward once per microbatch. No full-model CPU or GPU run was used to manufacture phase measurements.
 

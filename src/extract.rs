@@ -1,9 +1,9 @@
 //! Source-anchored whole-triplet extraction.
 //!
-//! Encode immutable source bytes once and execute ten GPU sampled-pool rounds.
-//! All retained complete proposals and EMPTY compete using the shared scorer;
-//! source/schema/ontology constraints project only the final sampled inventory.
-//! Public scores remain raw circuit event probabilities, not calibrated correctness.
+//! Encode immutable source bytes once and refine hidden annotation fields in four steps.
+//! Circuit samples remain revisable proposals; the current exact circuit scores
+//! first-step diagnostics and final output, including EMPTY. Repeated raw facts
+//! use their greatest slot log odds, retaining that slot's event probability.
 //! Native schemas and supplied per-call ontologies encode relation names and definitions
 //! with the source encoder once; all rounds and terminal consumers share those vectors.
 use std::{collections::{BTreeMap,BTreeSet},fmt,path::Path};
@@ -12,6 +12,8 @@ use dre_core::{BatchLayout,DocumentLayout,gpu_device};
 use dre_relations::{SourcePointerContext,SlotPlan};
 use dre_relations::triplet::{TripletCandidate,TripletValue,probability_with_roundoff};
 use dre_relations::triplet_head::{TripletDenoiserConfig,TripletRound,TRIPLET_ROUNDS};
+use dre_relations::field_state::{FieldReference,FieldState};
+use dre_relations::triplet_head::{GpuCandidatePool,GpuPoolScores};
 use dre_relations::same_entity::{LinkMention,PreparedLinkMentions};
 use dre_relations::duplicate_fact::{FactLocation,duplicate_geometry};
 use dre_text::{ByteSpan,ExtractionOutput,Ontology,SentencePieceTokenizer,SourceText};
@@ -48,7 +50,7 @@ pub struct SlotReport {
     /// Complete raw-tuple event probability, not calibrated fact correctness.
     pub fact_probability:f32,pub duplicate_representative:Option<usize>,pub hard_constraint_repair:bool,
     pub raw_score:f32,pub distribution:Vec<f32>,pub byte_offsets:[usize;4],
-    /// Shared whole-triplet MLP energy; not a probability or confidence.
+    /// Exact final-slot circuit event log-probability; selection compares EMPTY log odds.
     pub candidate_score:f32,
 }
 #[derive(Debug,Clone)]
@@ -87,7 +89,7 @@ pub struct RetainedFactDiagnostic {
     pub subject:[usize;2],
     pub relation:usize,
     pub object:[usize;2],
-    /// Shared final MLP energy, not the circuit event probability.
+    /// Exact final-slot circuit event log-probability, before subtracting EMPTY.
     pub score:f32,
     pub legal:bool,
 }
@@ -287,24 +289,21 @@ impl Extractor {
         let mut cache=self.model.denoiser.prepare(encoded.h_early,encoded.h_final.clone(),&layout);
         cache.token_priors=Some(self.model.source_token_priors(&prior,&layout));
         cache.span_prior=Some((self.model.mention_head.clone(),prior.cache));
-        let mut episode=self.model.denoiser.initial_state(&plan,ontology.no_relation);
+        let reference=FieldReference::new(&plan,&context).map_err(ExtractError::Output)?;
+        let mut state=FieldState::hidden(&plan,&domains,&reference,ontology.labels.len(),ontology.no_relation).map_err(ExtractError::Output)?;
+        let mut candidate_pool=GpuCandidatePool::new(&plan,ontology.no_relation,&self.device);
+        let logical_ids=(0..q).collect::<Vec<_>>();
         let mut identity=id.as_bytes().to_vec();identity.extend_from_slice(&snapshot);identity.extend_from_slice(ontology.identity.as_bytes());
         let identity=sha256(&identity);let document_key=u64::from_le_bytes(identity[..8].try_into().expect("eight hash bytes"));
-        episode.document_keys=vec![vec![document_key]];
+        let document_keys=vec![vec![document_key]];
         let mut step_checks=Vec::with_capacity(TRIPLET_ROUNDS);let mut readouts=Vec::new();
         let mut refinement=RefinementDiagnostics{slots:q as u64,..Default::default()};
         let mut terminal=None;
         let mut gold_likelihood=gold.map(|example|GoldLikelihoodRun::new(&self.config,example,&context,plan.slots_per_row()));
         for round in 0..TRIPLET_ROUNDS {
-            let frame=self.model.denoiser.round(&plan,&slots,&cache,&context,relations,&domains,&episode,supplied.as_deref()).map_err(ExtractError::Output)?;
-            let (feedback,scores)=if round+1==TRIPLET_ROUNDS {
-                let (feedback,scores)=self.model.denoiser.finish(&frame,&context,&cache,&mut episode,self.config.train.sampling_seed)
-                    .map_err(ExtractError::Output)?;
-                (feedback,Some(scores))
-            }else {
-                (self.model.denoiser.advance(&frame,&context,&mut episode,self.config.train.sampling_seed,round)
-                    .map_err(ExtractError::Output)?,None)
-            };
+            let frame=self.model.denoiser.step(&plan,&slots,&cache,&context,relations,&domains,&state,&reference,supplied.as_deref()).map_err(ExtractError::Output)?;
+            let feedback=self.model.denoiser.propose(&frame,&context,&mut candidate_pool,&document_keys,&logical_ids,
+                self.config.train.sampling_seed,round).map_err(ExtractError::Output)?;
             let check=StepCheck{step:round+1,source_unchanged:sha256(raw)==snapshot&&source.matches(raw),
                 input_ids_unchanged:tokenized.ids()==frozen_ids.as_slice()};
             if !check.source_unchanged||!check.input_ids_unchanged{return Err(ExtractError::SourceChanged{step:round+1,check});}
@@ -315,54 +314,49 @@ impl Extractor {
                 invalid_draws:invalid_draws as u64,total_draws:feedback.total_draws as u64,
                 probability_clamps:feedback.probability_clamps as u64});
             // After the round's draw readback, so its wall time contains only this measurement.
-            if let Some(run)=gold_likelihood.as_mut(){run.measure(round+1,&frame,&episode.pool);}
-            if let Some(scores)=scores {terminal=Some((frame,scores));}
+            if let Some(run)=gold_likelihood.as_mut(){run.measure(round+1,&frame,&candidate_pool);}
+            if round==0&&(self.record_round_readouts||gold.is_some()) {
+                let scores=frame.score_candidate_pool(&candidate_pool);
+                let (inventory,empty,clamps)=frame_inventory(&source,&frame,&candidate_pool,&scores,ontology)?;
+                let (selection,_)=self.project_final(&source,&offsets,&encoded.h_final,&frame,&inventory,&empty,provided,facts,&ontology.solver,
+                    &mut EntityLinkCache::default(),&mut DuplicateCache::default())?;
+                let chosen=selected_candidates(&inventory,&selection);
+                readouts.push(round_readout(1,&chosen,&ontology.labels));
+                refinement.rounds.last_mut().expect("first step").probability_clamps+=clamps;
+            }
+            if round+1==TRIPLET_ROUNDS {
+                let scores=frame.score_candidate_pool(&candidate_pool);
+                terminal=Some((frame,scores));
+            }else{state.advance(&frame.predicted_state(),0.5).map_err(ExtractError::Output)?;}
         }
-        let (frame,scores)=terminal.expect("ten rounds");
+        let (frame,scores)=terminal.expect("all denoising steps");
         #[cfg(test)]
         let integration_probe=if std::env::var_os("DRE_INTEGRATION_PROBE").is_some()&&!self.diagnostic_gold.is_empty(){
-            Some(integration_probe::measure(self,&frame,&cache,&context,&episode.pool,&scores,&self.diagnostic_gold)?)
+            Some(integration_probe::measure(&frame,&candidate_pool,&scores,&self.diagnostic_gold)?)
         }else{None};
-        let (relation,_)=frame.circuit.prepared(&frame.supplied).conditional_log_marginals(false);
-        let (relation,marginal_clamps)=bounded_probability_readout(relation.exp().to_data().try_to_vec_as::<f32>().map_err(|e|ExtractError::Output(e.to_string()))?)?;
-        refinement.rounds.last_mut().expect("ten actual rounds").probability_clamps+=marginal_clamps;
-        // The sole candidate inventory readback occurs after all ten GPU rounds.
-        let records=episode.pool.materialize_scored(&scores).map_err(ExtractError::Output)?;
-        let labels=&ontology.labels;let r=labels.len();let mut empty=vec![f32::NAN;q];
-        let distributions=relation.chunks_exact(r).map(std::sync::Arc::<[f32]>::from).collect::<Vec<_>>();
-        drop(relation);
-        let decisions=records.iter().filter_map(|&(query,candidate,score)|match candidate.value {
-            TripletValue::Empty=>{empty[query]=score;None},
-            TripletValue::Fact{subject,relation:label,object}=>Some(FinalDecision::Fact(FinalFact{
-                query,subject:(subject.start,subject.end),object:(object.start,object.end),relation:label,
-                probability:None,score,tokens:candidate.tokens,
-                distribution:distributions[query].clone(),evidence:Vec::new(),byte_offsets:candidate.byte_offsets})),
-        }).collect();
-        let pool=terminal::inventory(&source,decisions,labels,&ontology.allowed,ontology.no_relation);
+        let labels=&ontology.labels;
+        let (pool,empty,marginal_clamps)=frame_inventory(&source,&frame,&candidate_pool,&scores,ontology)?;
+        refinement.rounds.last_mut().expect("last step").probability_clamps+=marginal_clamps;
         let mut link_cache=EntityLinkCache::default();
         let mut duplicate_cache=DuplicateCache::default();
         let (selection,legal)=self.project_final(&source,&offsets,&encoded.h_final,&frame,&pool,&empty,provided,facts,&ontology.solver,
             &mut link_cache,&mut duplicate_cache)?;
         let mut decisions=Vec::with_capacity(q);
-        let mut chosen=vec![None;q];
-        for (query,index) in selection.chosen.iter().enumerate(){
+        let mut chosen=selected_candidates(&pool,&selection);
+        for index in &selection.chosen{
             let Some(index)=index else{decisions.push(FinalDecision::Empty);continue;};
             let fact=pool.facts[*index].clone();
-            chosen[query]=Some(TripletCandidate{value:TripletValue::Fact{
-                subject:dre_relations::triplet::RawSpan{start:fact.subject.0,end:fact.subject.1},
-                relation:fact.relation,object:dre_relations::triplet::RawSpan{start:fact.object.0,end:fact.object.1}},
-                tokens:fact.tokens,byte_offsets:fact.byte_offsets,probability:None});
             decisions.push(FinalDecision::Fact(fact));
         }
         let mut selected=chosen.iter().enumerate().filter_map(|(query,candidate)|candidate
             .filter(|candidate|matches!(candidate.value,TripletValue::Fact{..})).map(|candidate|(query,candidate))).collect::<Vec<_>>();
         let clamps=frame.candidate_probabilities(&mut selected).map_err(ExtractError::Output)?;
-        refinement.rounds.last_mut().expect("ten actual rounds").probability_clamps+=clamps as u64;
+        refinement.rounds.last_mut().expect("last step").probability_clamps+=clamps as u64;
         for (query,candidate) in selected{chosen[query]=Some(candidate);}
         for decision in &mut decisions{if let FinalDecision::Fact(fact)=decision{
             fact.probability=chosen[fact.query].and_then(|candidate|candidate.probability).map(|probability|probability as f32);
         }}
-        if self.record_round_readouts {readouts.push(round_readout(TRIPLET_ROUNDS,&chosen,labels));}
+        if self.record_round_readouts||gold.is_some() {readouts.push(round_readout(TRIPLET_ROUNDS,&chosen,labels));}
         let (evidence_start,evidence_end)=self.model.denoiser.evidence_for_candidates(&cache,&context,&frame,&chosen,ontology.no_relation);
         let starts=evidence_start.argmax(2).to_data().try_to_vec_as::<i32>().map_err(|e|ExtractError::Output(e.to_string()))?;
         let ends=evidence_end.argmax(2).to_data().try_to_vec_as::<i32>().map_err(|e|ExtractError::Output(e.to_string()))?;
@@ -449,6 +443,35 @@ fn round_readout(round:usize,chosen:&[Option<TripletCandidate>],labels:&[String]
     }).collect();
     let mentions=facts.iter().flat_map(|fact|[fact.subject_span,fact.object_span]).flatten().collect::<BTreeSet<_>>().into_iter().collect();
     RoundReadout{round,facts,mentions}
+}
+
+fn selected_candidates(inventory:&Inventory,selection:&selection::Selection)->Vec<Option<TripletCandidate>> {
+    selection.chosen.iter().map(|index|index.map(|index|{
+        let fact=&inventory.facts[index];
+        TripletCandidate{value:TripletValue::Fact{
+            subject:dre_relations::triplet::RawSpan{start:fact.subject.0,end:fact.subject.1},relation:fact.relation,
+            object:dre_relations::triplet::RawSpan{start:fact.object.0,end:fact.object.1}},
+            tokens:fact.tokens,byte_offsets:fact.byte_offsets,probability:None}
+    })).collect()
+}
+
+/// Both diagnostic and final decoding read the same exact current-step measure.
+fn frame_inventory(source:&SourceText,frame:&TripletRound,pool:&GpuCandidatePool,scores:&GpuPoolScores,
+    ontology:&PreparedExtractionOntology<'_>)->Result<(Inventory,Vec<f32>,u64),ExtractError>{
+    let (relation,_)=frame.circuit.prepared(&frame.supplied).conditional_log_marginals(false);
+    let (relation,clamps)=bounded_probability_readout(relation.exp().to_data().try_to_vec_as::<f32>()
+        .map_err(|error|ExtractError::Output(error.to_string()))?)?;
+    let distributions=relation.chunks_exact(ontology.labels.len()).map(std::sync::Arc::<[f32]>::from).collect::<Vec<_>>();
+    let mut empty=vec![f32::NAN;frame.hidden.dims()[1]];
+    let decisions=pool.materialize_scored(scores).map_err(ExtractError::Output)?.into_iter()
+        .filter_map(|(query,candidate,score)|match candidate.value {
+            TripletValue::Empty=>{empty[query]=score;None},
+            TripletValue::Fact{subject,relation,object}=>Some(FinalDecision::Fact(FinalFact{
+                query,subject:(subject.start,subject.end),object:(object.start,object.end),relation,
+                probability:None,score,tokens:candidate.tokens,distribution:distributions[query].clone(),
+                evidence:Vec::new(),byte_offsets:candidate.byte_offsets})),
+        }).collect();
+    Ok((terminal::inventory(source,decisions,&ontology.labels,&ontology.allowed,ontology.no_relation),empty,clamps))
 }
 
 /// Every selected relation mention must belong to its referenced alias group and
