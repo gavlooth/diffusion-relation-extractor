@@ -470,6 +470,14 @@ fn gpu_padded_shared_step_preserves_valid_outputs_and_finite_leaf_gradients() {
 
 #[test]
 #[ignore="requires the parent-controlled CUDA window and DRE_TEST_GPU=1"]
+fn gpu_default_graph_cross_slot_response_and_query_key_gradients() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device().autodiff();device.seed(731);
+    graph_messages_respect_documents(&device);
+}
+
+#[test]
+#[ignore="requires the parent-controlled CUDA window and DRE_TEST_GPU=1"]
 fn gpu_runtime_relation_inventory_permutation_and_gradients() {
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
     let device=dre_core::gpu_device();device.seed(731);

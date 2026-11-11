@@ -159,7 +159,7 @@ Visibility is `ρ_f=ω_s·sigmoid(ω_a(c_f−ω_b))`, with `c_f=max_v Z_f(v)` in
 
 The relation input is `(1−ρ_R)mask_R+ρ_RΣ_r Z_R(r)E_R(r)`. Endpoint input includes `(1−ρ_f)mask_f+ρ_f[Σ_v Z_f(v)E_f(v)+eE_NONE]` and byte expectations; subject/object projections average start/end components as in the hidden query. Tuple evidence features do not feed this state path.
 
-Every slot reads other slots' current state through `GraphMixer` on complete within-document edges. `graph_interaction` interpolates self and full messages, `v_self+γ(v_full−v_self)`. A zero initial γ preserves self behavior but is not useful learned communication; test cross-slot output sensitivity and document isolation separately. The probabilistic shared document latent remains.
+Every slot reads other slots' current state through `GraphMixer` on complete within-document edges. `graph_interaction` interpolates self and full messages, `v_self+γ(v_full−v_self)`, initially γ=0.1 for new heads and newly introduced conversion parameters. Native resume preserves learned γ and its Adam state. Zero γ remains a mathematical self-only regression, not the default. Test cross-slot output sensitivity, query/key gradients and document isolation separately; an active path alone does not establish useful refinement. The probabilistic shared document latent remains.
 
 `predicted_state` exposes circuit marginals. Between extraction steps use `FieldState::advance(...,η=0.5)` and recompute visibility. Training uses `from_shown`, constraints and hidden-field-only `advance_hidden` on the same legal representation. State and detached first-pass predictions do not retain consumed autodiff graphs.
 

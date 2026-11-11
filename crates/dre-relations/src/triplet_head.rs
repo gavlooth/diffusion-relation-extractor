@@ -53,7 +53,7 @@ impl TripletDenoiserConfig {
             evidence_start_mask:embedding.init([h],device), evidence_end_mask:embedding.init([h],device),
             relation_field:field(),subject_field:field(),object_field:field(), evidence_start_field:field(),evidence_end_field:field(),
             step_bias, soft_fields:SoftFieldParameters::new(device),
-            graph_interaction:Initializer::Zeros.init([1],device), query_norm:RmsNormConfig::new(h).init(device),
+            graph_interaction:Initializer::Constant { value:0.1 }.init([1],device), query_norm:RmsNormConfig::new(h).init(device),
             sparse_global_attention_1:SparseGlobalAttention1::new(&sparse,device),
             graph:GraphMixerConfig::new().with_hidden(h).with_heads(self.heads).with_head_dim(self.head_dim).with_graph_hidden(self.graph_hidden).with_precision(self.precision).init(device),
             sparse_global_attention_2:SparseGlobalAttention2::new(&sparse,device), head_norm:RmsNormConfig::new(h).init(device),

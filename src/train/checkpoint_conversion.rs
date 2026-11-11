@@ -133,7 +133,7 @@ fn migrate_model(tensors: Vec<Tensor>, hidden: usize) -> Result<(Vec<Tensor>, BT
     }
     let mut ids: BTreeSet<_> = output.iter().filter_map(|t| t.param_id).collect();
     let mut initialized = Vec::new();
-    for (name,value,size) in [("scale",9.0_f64.ln() as f32,3),("slope",8.0_f64.exp_m1().ln() as f32,3),("threshold",0.5,3),("strength",0.5_f64.ln() as f32,3),("graph_interaction",0.0,1)] {
+    for (name,value,size) in [("scale",9.0_f64.ln() as f32,3),("slope",8.0_f64.exp_m1().ln() as f32,3),("threshold",0.5,3),("strength",0.5_f64.ln() as f32,3),("graph_interaction",0.1,1)] {
         let name = if name == "graph_interaction" { format!("denoiser.{name}") } else { format!("denoiser.soft_fields.{name}") };
         let id = loop { let id = ParamId::new().val(); if !removed_ids.contains(&id) && ids.insert(id) { break id; } };
         output.push(bridge::from_data(TensorData::new(vec![value;size], [size]).convert_dtype(dtype),name.clone(),Some(id)));
@@ -297,7 +297,8 @@ pub fn migrate_soft_diffusion(source: &Path, target: &Path, kind: SourceKind) ->
         "initialized_parameters":initialized,"step_bias":"row 0 of step embedding; same parameter ID; row 0 moments and local clock retained for raw resume",
         "retained_parameters":"same IDs, shapes, dtypes and payload bytes","resume_changed_fields":resume_changed_fields,
         "config_changed_fields":config_changed_fields,
-        "numerical_output_equivalence":"not established; requires source-matched backend measurement"
+        "graph_interaction_initialization":0.1,
+        "numerical_output_equivalence":"intentionally different: active cross-slot communication; retained tensors and moments remain exact"
     }))?;
     let mut manifest = original.clone();
     manifest.ablation_switches.extend(ablation_switches(&config));
@@ -532,7 +533,7 @@ mod tests {
             let tensor=&new[&format!("denoiser.soft_fields.{name}")];
             assert_eq!(bridge::to_data(tensor).unwrap().iter::<f32>().collect::<Vec<_>>(),vec![value;3]);
         }
-        assert_eq!(bridge::to_data(&new["denoiser.graph_interaction"]).unwrap().iter::<f32>().collect::<Vec<_>>(),[0.0]);
+        assert_eq!(bridge::to_data(&new["denoiser.graph_interaction"]).unwrap().iter::<f32>().collect::<Vec<_>>(),[0.1]);
         let old_adam=table(&source.join(OPTIMIZER_FILE));
         let new_adam=table(&target.join(OPTIMIZER_FILE));
         let step_id=bias.param_id.unwrap();
