@@ -2,7 +2,7 @@
 use super::*;
 use crate::gpu_sampling::GpuTupleProposals;
 use dre_core::DocumentLayout;
-use crate::field_state::{FieldAssignment,FieldConstraint,FieldCorruption};
+use crate::field_state::{FieldAssignment,FieldConstraint,FieldCorruption,FieldReference,FieldState};
 
 fn values<const D:usize>(tensor:&Tensor<D>)->Vec<f32> {tensor.clone().inner().to_data().try_to_vec_as::<f32>().unwrap()}
 fn close(actual:&[f32],expected:&[f32],tolerance:f32) {close_named("tensor comparison",actual,expected,tolerance);}
@@ -230,7 +230,7 @@ fn graph_messages_respect_documents(device:&Device) {
     let mut head=TripletDenoiserConfig::new().with_hidden(4).with_heads(1).with_head_dim(4)
         .with_graph_hidden(4).with_circuit_states(2).with_slot_chunk(2).init(device);
     for projection in [&mut head.subject_field,&mut head.object_field,&mut head.evidence_start_field,
-        &mut head.evidence_end_field,&mut head.source_query_position,&mut head.graph.query,&mut head.graph.key,
+        &mut head.evidence_end_field,&mut head.source_query_position,
         &mut head.graph.update_out,&mut head.sparse_global_attention_1.output,&mut head.sparse_global_attention_2.output] {
         let shape=projection.weight.val().dims();set(&mut projection.weight,Tensor::zeros(shape,device));
         if let Some(bias)=&mut projection.bias {let shape=bias.val().dims();set(bias,Tensor::zeros(shape,device));}
@@ -243,7 +243,6 @@ fn graph_messages_respect_documents(device:&Device) {
     set(&mut head.relation_mask,float(vec![1.0,0.0,0.0,0.0],[4],device));
     set(&mut head.source_query,float(vec![0.0,0.0,0.0,1.0],[4],device));
     set(&mut head.step_bias,Tensor::zeros([4],device));
-    set(&mut head.graph_interaction,Tensor::ones([1],device));
     let layout=BatchLayout::new(DocumentLayout::packed(vec![vec![2,2]],4),device);
     let plan=SlotPlan::queries(&layout.host,&[vec![2,2]]).unwrap().with_slot_padding(5);
     let source=float((0..16).map(|i|(i as f32*0.3).sin()).collect(),[1,4,4],device);
@@ -272,6 +271,19 @@ fn graph_messages_respect_documents(device:&Device) {
     let after=values(&perturbed.raw_event_nll(&target,&[vec![]]))[0];
     assert!(before.is_finite()&&after.is_finite()&&(after-before).abs()>1e-6,
         "the same hidden target's circuit conditional changes through shared-step messages");
+    let repeat=run(&head,&changed);
+    close_named("cross-slot numerical repeatability",&values(&repeat.hidden),&b,5e-6);
+    let response=a[4..8].iter().zip(&b[4..8]).map(|(a,b)|(a-b).abs()).fold(0.0_f32,f32::max);
+    eprintln!("default_graph_response hidden_max_abs={response} target_nll_before={before} target_nll_after={after}");
+    if device.is_autodiff() {
+        let gradients=perturbed.raw_event_nll(&target,&[vec![]]).sum().backward();
+        for (name,parameter) in [("query",&head.graph.query.weight),("key",&head.graph.key.weight)] {
+            let gradient=values(&parameter.val().grad(&gradients).expect("graph attention parameter gradient"));
+            assert!(gradient.iter().all(|v|v.is_finite()),"{name} gradient");
+            assert!(gradient.iter().any(|v|v.abs()>1e-12),"default graph {name} must learn");
+            eprintln!("default_graph_{name}_gradient max_abs={}",gradient.iter().map(|x|x.abs()).fold(0.0_f32,f32::max));
+        }
+    }
     set(&mut head.graph_interaction,Tensor::zeros([1],device));
     let self_only=run(&head,&hidden);let changed_self=run(&head,&changed);
     close_named("zero interaction removes other-slot hidden change",&values(&self_only.hidden)[4..],&values(&changed_self.hidden)[4..],5e-6);
@@ -536,18 +548,65 @@ fn gpu_public_evidence_consumes_pair_context_without_changing_old_features(){
     }
 }
 
-#[path = "soft_diffusion_probe.rs"]
-mod soft_diffusion_probe;
-
-#[test]
-#[ignore = "requires the registered H016 CUDA window and DRE_TEST_GPU=1"]
-fn gpu_soft_diffusion_synthetic() {
-    soft_diffusion_probe::run();
+fn exact_support() {
+    let device = dre_core::gpu_device().autodiff();
+    let query = Tensor::zeros([4, 1, 3], &device).require_grad(); let source = Tensor::zeros([1, 3, 3], &device).require_grad();
+    let weights = float(vec![f32::NEG_INFINITY,f32::NEG_INFINITY,0.0, 0.0,0.0,0.0, 0.0,0.0,0.0, 0.0,0.0,0.0], [4,1,3], &device).require_grad();
+    let outside = float(vec![0.0,1.0,1.0, 1.0,0.0,0.0, 0.0,1.0,1.0], [1,3,3], &device);
+    let evidence = gpu_byte_evidence::integrate(query.clone(),source.clone(),weights.clone(),outside.clone(),Tensor::zeros([1,3],&device));
+    let expected = [f32::NEG_INFINITY,-std::f32::consts::LN_2,f32::NEG_INFINITY, 0.0,0.0,0.0, 0.0,0.0,0.0, 0.0,0.0,0.0];
+    close_named("hard byte support",&values(&evidence),&expected,5.0e-5);
+    let gradients = evidence.slice([0..1,0..1,1..2]).sum().backward();
+    close_named("legal query VJP",&values(&query.grad(&gradients).unwrap()),&[0.0,-0.5,0.5,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],5.0e-5);
+    close_named("legal source VJP",&values(&source.grad(&gradients).unwrap()),&[0.0,0.0,0.0,0.0,-0.5,0.5,0.0,0.0,0.0],5.0e-5);
+    close_named("legal weight VJP",&values(&weights.grad(&gradients).unwrap()),&[0.0,0.0,1.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0],5.0e-5);
+    let malformed=weights.clone().inner().slice_assign([0..1,0..1,2..3],Tensor::full([1,1,1],f32::NAN,&query.clone().inner().device()));
+    let bad=gpu_byte_evidence::integrate(query.clone().inner(),source.clone().inner(),malformed,outside.clone().inner(),Tensor::zeros([1,3],&query.clone().inner().device()));
+    assert!(values(&bad)[1].is_nan(),"malformed finite-support output must remain visible, not become impossible/zero");
+    let mass = float(vec![0.0,1.0,0.0, 1.0/3.0,1.0/3.0,1.0/3.0, 1.0/3.0,1.0/3.0,1.0/3.0, 1.0/3.0,1.0/3.0,1.0/3.0],[4,1,3],&device).inner();
+    let bounds=Tensor::<2,Int>::from_data(TensorData::new(vec![0i64,1],[1,2]),(&device,burn::tensor::DType::I64));
+    let marginal=crate::byte_contraction::contract(query.inner(),source.inner(),mass,weights.inner(),outside.inner(),bounds).sum_dim(2).reshape([4,3]);
+    close_named("zero token mass contraction",&values(&marginal),&[0.0,0.0,1.0, 2.0/3.0,1.0/6.0,1.0/6.0, 2.0/3.0,1.0/6.0,1.0/6.0, 2.0/3.0,1.0/6.0,1.0/6.0],5.0e-5);
+    let (head,layout,plan,cache,context,features)=fixture(&device);let domains=RelationDomains::all(&plan,3,2,&device);let reference=FieldReference::new(&plan,&context).unwrap();
+    let assignment=FieldAssignment{relation:0,endpoints:[PointerEndpoint{token:0,byte_offset:0},PointerEndpoint{token:0,byte_offset:3},PointerEndpoint{token:1,byte_offset:0},PointerEndpoint{token:1,byte_offset:1}]};
+    let empty=FieldCorruption{values:FieldAssignment{relation:2,..assignment.clone()},shown:[true,false,false,false,false],sharpness:[1.0;5]};
+    let state=FieldState::from_shown(&plan,&domains,&reference,3,2,&[Some(empty),None]).unwrap();check_state(&state);
+    let forced=state.clone().with_supplied(&[Some(FieldConstraint{values:assignment.clone(),known:[true;5]}),None],&reference,&domains).unwrap();check_state(&forced);
+    let round=head.step(&plan,&plan.tensors(&device),&cache,&context,&relation_vectors(3,&device),&domains,&forced,&reference,None).unwrap();
+    let gold=JointGoldEvents::from_host(vec![0],vec![0,0,0,1,1],vec![0],vec![true;5],1,&device);
+    close_named("forced exact event probability",&values(&round.raw_event_nll(&gold,&[vec![[0,3,0,1]]]).neg().exp()),&[1.0],5.0e-5);
+    let predicted=round.predicted_state();check_state(&predicted);
+    close_named("forced relation",&values(&predicted.relation.clone().slice([0..1,0..1,0..3])),&[1.0,0.0,0.0],5.0e-5);
+    close_named("forced subject end byte",&values(&predicted.byte.clone().slice([0..1,0..1,1..2,0..4])),&[0.0,0.0,0.0,1.0],5.0e-5);
+    let impossible=JointGoldEvents::from_host(vec![0],vec![1,0,0,1,1],vec![0],vec![true;5],1,&device);
+    assert_eq!(values(&round.raw_event_nll(&impossible,&[vec![[0,3,0,1]]]))[0],f32::INFINITY);
+    let endpoints=state.with_supplied(&[Some(FieldConstraint{values:assignment,known:[false,true,true,true,true]}),None],&reference,&domains).unwrap();
+    let conditional=head.step(&plan,&plan.tensors(&device),&cache,&context,&relation_vectors(3,&device),&domains,&endpoints,&reference,None).unwrap();
+    let relation=values(&conditional.predicted_state().relation.clone().slice([0..1,0..1,0..3]));assert!(relation[2]>0.0&&relation[2]<1.0);
+    let before=values(&endpoints.absent.clone().float());let mut unchanged=endpoints.clone();unchanged.advance(&predicted,0.0).unwrap();assert_eq!(before,values(&unchanged.absent.float()));
+    let illegal=RelationDomains::new(&plan,&[(0,0,vec![0,2])],3,2,&device).unwrap();
+    assert!(FieldState::hidden(&plan,&illegal,&reference,3,2).unwrap().with_supplied(&[Some(FieldConstraint{values:FieldAssignment{relation:1,endpoints:[PointerEndpoint{token:0,byte_offset:0};4]},known:[true,false,false,false,false]}),None],&reference,&illegal).is_err());
+    let wrong_token=JointGoldEvents::from_host(vec![0],vec![0,0,1,1,1],vec![0],vec![true;5],1,&device);
+    assert_eq!(values(&round.raw_event_nll(&wrong_token,&[vec![[0,1,0,1]]]))[0],f32::INFINITY,"disjoint weighted byte support is an impossible event, not NaN");
+    let mut no_mass=round.clone();
+    no_mass.replace_circuit(round.circuit.weighted(&[Some(Tensor::full([1,2,3],f32::NEG_INFINITY,&device)),None,None,None,None],2));
+    assert_eq!(values(&no_mass.raw_event_nll(&gold,&[vec![[0,3,0,1]]]))[0],f32::INFINITY,"zero whole-circuit support is not zero loss");
+    let hard_gradients=round.raw_event_nll(&gold,&[vec![[0,3,0,1]]]).mean().backward();
+    assert!(values(&features.grad(&hard_gradients).unwrap()).iter().all(|v|v.is_finite()));
+    let control_features=features.clone().detach().require_grad();
+    let control_context=SourcePointerContext::new(&plan,control_features.clone(),&[crate::pointer::SourcePointerDocument{
+        row:0,document:0,first_token:0,text:"aéx",token_offsets:&[(0,3),(3,4)]}],head.pointer_head.none.val()).unwrap();
+    let control_reference=FieldReference::new(&plan,&control_context).unwrap();
+    let hidden=FieldState::hidden(&plan,&domains,&control_reference,3,2).unwrap();
+    let control_cache=head.prepare(control_features.clone(),control_features.clone(),&layout);
+    let control=head.step(&plan,&plan.tensors(&device),&control_cache,&control_context,&relation_vectors(3,&device),&domains,&hidden,&control_reference,None).unwrap();
+    let control_gradients=control.raw_event_nll(&gold,&[vec![[0,3,0,1]]]).mean().backward();
+    assert!(values(&control_features.grad(&control_gradients).unwrap()).iter().all(|v|v.is_finite()));
 }
 
 #[test]
 #[ignore = "requires the parent-controlled CUDA window and DRE_TEST_GPU=1"]
 fn gpu_soft_diffusion_exact_support() {
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
-    soft_diffusion_probe::exact_support();
+    exact_support();
 }
