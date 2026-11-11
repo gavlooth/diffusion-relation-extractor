@@ -10,6 +10,20 @@ Controlled default-γ fixture: cross-slot hidden max difference0.032210033; targ
 
 The Q2/H64 gradient oracle measured streaming34.7809s first, retained4.0158s second in the same process after releasing streaming device outputs. Cold/JIT/order effects are not isolated, so this is not evidence of an8.7× production speedup. Sampled live bytes before/after: streaming11,245,672/18,163,592; retained11,307,912/18,176,016. Backing after both30,576,640B; neither is a peak-live observation or a real-packing memory comparison. Keep streaming production; retained stays test-only. Final-policy real packed update and labeled cohort remain unexercised until separately recorded.
 
+### First real-checkpoint representative costs (2026-11-11)
+
+Source6b5d48a9, immutable raw2074 conversion, fixed native54 identity `cfebfaef3b4dd45c42a6c5b5feb0f6cd06fd7fdc905d85fe2e842f14a097476f` (54 rows/53 unique hashes). Actual median-token, longest-token and most-prepared-gold representatives, unchanged text/token limits/query capacity; proposed includes gold diagnostics, provided uses actual native inventories.
+
+| Document | Tokens / queries | Prepared gold assertions | Provided / proposed including diagnostics |
+|---|---:|---:|---:|
+| Nicky Ladanowski | 240 /256 | 657 | 42.5412s /16.7060s |
+| 1180293 | 154 /256 | 4 | 6.7301s /5.0545s |
+| 2461151 | 887 /512 | 3 | 23.7565s /9.2226s |
+
+Setup68.6040s separately. Mean/max paired document cost34.6703/59.2472s; setup+54×mean/max =1940.8006/3267.9537s. These extrema-selected observations are neither an unbiased mean nor a guaranteed bound. A3600s full both-mode cap is the rounded110% maximum-representative envelope, not an easier cohort. Other command caps2340s plus3600s cohort =99min; a115min reservation leaves16min for saving/recovery, whose observed prior overhead was about0.67–1.61min but has no hard bound.
+
+Evidence `/home/christos/dre-scratch/soft-diffusion-native54-cost-20261111-followthrough1/evidence/native54-cost-basis.json`. Managed pause3.551983min; production restored active2988395; immutable source/input/converted files unchanged. This run predates the precise positive-competition/tie loss-attribution correction. Its mechanism/timings are real, but the corrected source's representative check remains required before the final cohort.
+
 ## Current accounting contract
 
 - Training costs include detached all-hidden matching/inventory, the first corrupted-state prediction where needed, and the maximum selected document prefix depth in each physical batch. Each own-prediction document draws input depth uniformly1..K−1; first advance is hidden-field-only, later detached steps fully revise unsupplied state. Exactly one attached weight1 clean-target pass plus separately valid auxiliaries and required encoder/prior backwards remain. Report actual physical detached passes, not average depth multiplied by0.5.
