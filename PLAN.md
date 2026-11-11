@@ -18,9 +18,9 @@
 
 | # | Step | Result that must be seen | Cost |
 |---|---|---|---|
-| 1 | Rewrite `docs/triplet_diffusion_design.md` §2–4 and `docs/SPEC.md` to the contract: state, corruption sampler, two-pass objective, cross-slot read, reverse process, circuit output | Owner approves the design text | No GPU |
-| 2 | Synthetic signature test in the integration suite: a small task where one slot's answer depends on another slot's field and on its own earlier field | Fails on today's head (last step equals first); becomes the permanent check D9 | CPU, minutes |
-| 3 | State and inputs: `(Z, ρ)` per field, query mixture, evidence strength from `ρ`, all slots of a document as graph neighbours | Unit tests: `ρ=0` reproduces the all-hidden model exactly; `ρ=1` with a true value equals supplied evidence | CPU |
+| 1 | Design chosen under the owner's delegation: "Baseline design" in the reference note (visibility from state entropy, mixture input, evidence strength from visibility, all-slot graph, two-pass corrupted-gold training, K = 4 steps, circuit-scored output). `docs/SPEC.md` and `docs/triplet_diffusion_design.md` are rewritten at cutover | Done 2026-11-11 | No GPU |
+| 2 | Head core in `crates/dre-relations`: state, visibility, query mixture, evidence from state, all-slot graph, step and advance; old signed-strength feedback and gold-relation exposure removed | Unit tests: no state reproduces the all-hidden model exactly; a sharp true state acts like supplied evidence | CPU |
+| 3 | Synthetic signature test (CPU, small head trained with the two-pass corrupted-gold objective): one slot's answer depends on another slot's field | Last step beats first step and shown fields raise the likelihood of hidden ones; permanent check for D9 | CPU, minutes |
 | 4 | Training objective: assign gold to slots from an all-hidden pass, draw a noise level, corrupt gold into states (hidden, partly visible, softened, wrong value), first pass without gradient, second pass with gradient, noise-weighted gold likelihood of the hidden part | Step 2's test passes; finite gradients on real batches | Estimate: one gradient pass and two without, against ten gradient rounds today |
 | 5 | Reverse process and output: K steps with the S0 baseline update, facts and EMPTY from the circuit at the last step; delete pool, tuple MLP and document selection by MLP score | Extraction runs end to end on real documents; primary metrics computed without the scorer | — |
 | 6 | Validation reports D9: first- and last-step gold log-probability and F1, and gold log-probability with k true fields shown; deploy gate reads them | Report fields present; gate refuses a head whose last step does not beat its first | Small |
@@ -33,7 +33,7 @@
 - Without the tuple MLP, slots on partially labeled sources have no target for EMPTY and will emit a fact almost always (96.6% of slots prefer a fact today). Cross-slot visibility can remove repeats but not unrated extra facts; the registered H003 idea (EMPTY regularization for spare slots) becomes necessary rather than optional.
 - Gold-to-slot matching uses an all-hidden pass; if matching is unstable between updates the corrupted targets move. Measure assignment stability in step 4.
 
-**Open until the owner decides.** Whether old-head production training keeps running until cutover (the encoder keeps learning) or stops now.
+**Decided under delegation.** Old-head production training keeps running until cutover; probes pause it through the runner.
 
 # Correct dataset labels and continue sustained training
 
