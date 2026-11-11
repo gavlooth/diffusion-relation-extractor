@@ -259,8 +259,8 @@ fn graph_messages_respect_documents(device:&Device) {
     close_named("other slot input state stays fixed",&values(&hidden.relation.clone().slice([0..1,1..5])),
         &values(&changed.relation.clone().slice([0..1,1..5])),0.0);
     let slots=plan.tensors(device);let document_slots=reference.slots(&slots);
-    assert_eq!(document_slots.graph_offsets.to_data().try_to_vec_as::<i32>().unwrap(),vec![0,2,4,6,8,8]);
-    assert_eq!(document_slots.graph_edges.to_data().try_to_vec_as::<i32>().unwrap(),vec![0,1,0,1,2,3,2,3]);
+    assert_eq!(document_slots.graph_offsets.to_data().try_to_vec_as::<i32>().unwrap(),vec![0,2,4,6,8,9]);
+    assert_eq!(document_slots.graph_edges.to_data().try_to_vec_as::<i32>().unwrap(),vec![0,1,0,1,2,3,2,3,4]);
     let definitions=float(vec![1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0],[3,4],device);
     let run=|head:&TripletDenoiser,state:&FieldState|head.step(&plan,&slots,&cache,&context,&definitions,&domains,state,&reference,None).unwrap();
     let baseline=run(&head,&hidden);let perturbed=run(&head,&changed);
@@ -397,6 +397,63 @@ fn gpu_hidden_step_matches_masked_self_graph_reference() {
     let actual=values(&shared_logp.exp());let expected=values(&masked_logp.exp());
     assert!(actual.iter().chain(&expected).all(|p|p.is_finite()&&*p>0.0&&*p<=1.0));
     close_named("masked self-graph normalized raw event probabilities",&actual,&expected,5e-6);
+}
+
+#[test]
+#[ignore="requires the parent-controlled CUDA window and DRE_TEST_GPU=1"]
+fn gpu_padded_shared_step_preserves_valid_outputs_and_finite_leaf_gradients() {
+    use burn::{module::{Module,ModuleVisitor},optim::GradientsParams};
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device().autodiff();device.seed(731);
+    struct Collect<'a>{gradients:&'a GradientsParams,values:Vec<Option<Vec<f32>>>}
+    impl ModuleVisitor for Collect<'_>{
+        fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>){
+            let data=self.gradients.get::<D>(param.id).map(|g|values(&g));
+            if let Some(data)=&data{assert!(data.iter().all(|x|x.is_finite()),"nonfinite leaf {}",param.id.val());}
+            self.values.push(data);
+        }
+    }
+    for gamma in [0.0,0.75] {
+        let (mut head,layout,base_plan,_,_,_)=fixture(&device);
+        set(&mut head.graph_interaction,Tensor::full([1],gamma,&device));
+        let mut baseline:Option<(Vec<f32>,Vec<f32>,Vec<f32>,Vec<Option<Vec<f32>>>)>=None;
+        for padded in [false,true] {
+            let plan=if padded{base_plan.clone().with_slot_padding(5)}else{base_plan.clone()};
+            let features=float(vec![-1.0,0.2,1.0,-0.3],[1,2,2],&device).require_grad();
+            let context=SourcePointerContext::new(&plan,features.clone(),&[
+                crate::pointer::SourcePointerDocument{row:0,document:0,first_token:0,text:"aéx",token_offsets:&[(0,3),(3,4)]}
+            ],head.pointer_head.none.val()).unwrap();
+            let cache=head.prepare(features.clone(),features.clone(),&layout);
+            let (domains,reference,state)=hidden_state(&plan,&context,3,2);
+            let definitions=relation_vectors(3,&device);
+            let step=head.step(&plan,&plan.tensors(&device),&cache,&context,&definitions,&domains,&state,&reference,None).unwrap();
+            let hidden=values(&step.hidden.clone().slice([0..1,0..2]));
+            assert!(values(&step.hidden).iter().all(|x|x.is_finite()));
+            let gold=JointGoldEvents::from_host(vec![0],vec![0,0,0,1,1],vec![0],vec![true;5],1,&device);
+            let loss=step.raw_event_nll(&gold,&[vec![[0,3,0,1]]]).mean();
+            let loss_values=values(&loss);assert!(loss_values[0].is_finite());
+            let gradients=loss.backward();
+            let source=values(&features.grad(&gradients).expect("source leaf gradient"));
+            assert!(source.iter().all(|x|x.is_finite()));
+            let gradients=GradientsParams::from_grads(gradients,&head);
+            let gamma_gradient=values(&gradients.get::<1>(head.graph_interaction.id).expect("gamma leaf gradient"));
+            assert!(gamma_gradient.iter().all(|x|x.is_finite()));
+            let mut collect=Collect{gradients:&gradients,values:Vec::new()};head.visit(&mut collect);
+            eprintln!("padded_shared_step gamma={gamma} padded={padded} loss={} gamma_gradient={gamma_gradient:?} all_present_leaf_gradients_finite=true",loss_values[0]);
+            if let Some((expected_hidden,expected_loss,expected_source,expected_gradients))=&baseline {
+                close_named("padding leaves valid hidden unchanged",&hidden,expected_hidden,5e-5);
+                close_named("padding leaves exact event loss unchanged",&loss_values,expected_loss,5e-5);
+                close_named("padding leaves source adjoints unchanged",&source,expected_source,5e-5);
+                for (actual,expected) in collect.values.iter().zip(expected_gradients) {
+                    match (actual,expected) {
+                        (Some(actual),Some(expected))=>close_named("padding leaves parameter adjoints unchanged",actual,expected,5e-5),
+                        (None,None)=>{},
+                        _=>panic!("padding changed parameter gradient presence"),
+                    }
+                }
+            }else{baseline=Some((hidden,loss_values,source,collect.values));}
+        }
+    }
 }
 
 #[test]

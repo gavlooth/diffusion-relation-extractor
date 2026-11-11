@@ -88,6 +88,11 @@ impl FieldReference {
                 for (other, candidate) in plan.rows()[row].iter().enumerate() {
                     if candidate.document == slot.document { edges.push((row * queries + other) as i32); }
                 }
+            } else {
+                // Fused CSR attention requires a nonempty row even for physical
+                // padding. A private self-edge cannot send to or receive from
+                // a valid slot and preserves the base SlotPlan invariant.
+                edges.push((row * queries + query) as i32);
             }
             offsets.push(edges.len() as i32);
         }}
