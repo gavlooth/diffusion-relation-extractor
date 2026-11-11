@@ -9,3 +9,10 @@
 # Experiments
 
 - Every model or training idea follows `experiments/README.md`: commit a pre-registered ledger entry, get an independent `falsification-critic` review, run the cheapest tier first with `experiments/tools/runner.mjs`, and accept only the verdict computed by `experiments/tools/decide.mjs`.
+
+# Diffusion contract
+
+- The relation head is soft-masked diffusion with the Codpula circuit. `docs/references/soft_diffusion.md` holds its sources, the properties D1–D10 and the owner's decisions. Read it before changing the head, its training objective, its extraction loop or their documents, and give it to every implementing, reviewing or critic agent.
+- No change may remove or weaken a listed property. If a change would, stop and tell the owner in one plain sentence what the model would stop doing (for example "training would no longer show the model partly hidden gold fields, so later steps cannot learn to use earlier ones") and which property and source it comes from. Only the owner's yes to that sentence allows it; record the date and the owner's words under "Approved deviations" in that file. Approval of a mechanism swap, a speed fix or a cleanup is not approval to lose a property.
+- Do not delete a paper reference, a pinned code commit or a "must" requirement from the documents as part of a rewrite or cleanup. Superseded text moves to the history section of the reference note.
+- Every validation table shows first-step and last-step numbers side by side (D9). Later steps that do not beat the first step by more than measured noise are a defect to report at once, not a cost to optimize. Do not call the rounds "diffusion", "denoising" or "refinement" in documents, reports or chat while D9 fails.

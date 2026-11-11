@@ -1,3 +1,40 @@
+# Restore soft-masked diffusion in the relation head
+
+## Plan (2026-11-11)
+
+**Why.** The head stopped being diffusion between 2026-10-29 and 2026-11-02: training never shows a corrupted gold state, each slot only receives its own detached marginals, slots do not see each other, and a separate tuple MLP decides the output. Measured on the production mean: gold log-probability at round 1 equals round 10 within 0.1 nat while rounds take 54% of update time. The contract, its two sources (soft masking, Codpula), the owner's decisions and the history are in [docs/references/soft_diffusion.md](docs/references/soft_diffusion.md); `AGENTS.md` makes it binding. The ranked candidates in the bottleneck search below are superseded where they assume the tuple scorer stays.
+
+**Target (contract D1–D10).** Each field of each slot carries a distribution `Z` and a visibility `ρ ∈ [0,1]`. The denoiser reads `(1−ρ)·mask + ρ·ΣZ·E` per field and the other slots' states; the Codpula circuit gives the joint over the fields under soft evidence tied to `ρ`. Training corrupts gold into such states and trains the gold likelihood of the hidden part in two passes (first without gradient). Extraction runs K steps from all-hidden and reads facts from the circuit at the last step.
+
+**Mechanisms this replaces (deleted at cutover, not kept as options).**
+- Ten identical rounds trained on all-round gold likelihood under the slot's own evidence, and the random gold-relation exposure in training (`set_relation_gold`).
+- The three signed-strength networks and zero-initialized field gates; visibility `ρ` sets both the query mixture and the evidence strength.
+- The sampled candidate pool, the final tuple MLP with its pair-context input and replay, and document selection by MLP score.
+- Self-only edges for slots with unknown endpoints in the slot graph.
+
+**Kept.** Encoder, relation-definition encoding, H2 span prior, pointer heads, the Codpula circuit with its document latent and exact conditional queries (`CircuitEvidence`, `CircuitCall::weighted`), slot planning, gold-to-slot matching, same-entity linker, evaluation and diagnostics. The current checkpoint's weights for these are migrated; new inputs start at zero effect.
+
+**Steps.**
+
+| # | Step | Result that must be seen | Cost |
+|---|---|---|---|
+| 1 | Rewrite `docs/triplet_diffusion_design.md` §2–4 and `docs/SPEC.md` to the contract: state, corruption sampler, two-pass objective, cross-slot read, reverse process, circuit output | Owner approves the design text | No GPU |
+| 2 | Synthetic signature test in the integration suite: a small task where one slot's answer depends on another slot's field and on its own earlier field | Fails on today's head (last step equals first); becomes the permanent check D9 | CPU, minutes |
+| 3 | State and inputs: `(Z, ρ)` per field, query mixture, evidence strength from `ρ`, all slots of a document as graph neighbours | Unit tests: `ρ=0` reproduces the all-hidden model exactly; `ρ=1` with a true value equals supplied evidence | CPU |
+| 4 | Training objective: assign gold to slots from an all-hidden pass, draw a noise level, corrupt gold into states (hidden, partly visible, softened, wrong value), first pass without gradient, second pass with gradient, noise-weighted gold likelihood of the hidden part | Step 2's test passes; finite gradients on real batches | Estimate: one gradient pass and two without, against ten gradient rounds today |
+| 5 | Reverse process and output: K steps with the S0 baseline update, facts and EMPTY from the circuit at the last step; delete pool, tuple MLP and document selection by MLP score | Extraction runs end to end on real documents; primary metrics computed without the scorer | — |
+| 6 | Validation reports D9: first- and last-step gold log-probability and F1, and gold log-probability with k true fields shown; deploy gate reads them | Report fields present; gate refuses a head whose last step does not beat its first | Small |
+| 7 | Ledger entry with critic review, then a paired training probe from the migrated production mean | Signature first: reveal gain and last-step-over-first-step gold log-probability above their bootstrap intervals. F1 is judged only after the registered adaptation window | GPU: probe of tens of updates, then the window |
+| 8 | Cut over production training when step 7 survives; choose K from measured gain per step | 216-document comparison against the production mean, averaged over the window | GPU |
+| 9 | Enhancements, one ledger entry each, in this order: dependence-aware visibility from exact circuit influence; learned revision trained on the model's own states | Each must add to D9 or F1 beyond noise for its cost | — |
+
+**Risks.**
+- Within one slot the circuit already conditions each field on the earlier ones, so the gain has to come from re-reading the source with a partly filled hypothesis and from other slots' states. If step 7 shows no reveal gain, the design is wrong, not under-trained.
+- Without the tuple MLP, slots on partially labeled sources have no target for EMPTY and will emit a fact almost always (96.6% of slots prefer a fact today). Cross-slot visibility can remove repeats but not unrated extra facts; the registered H003 idea (EMPTY regularization for spare slots) becomes necessary rather than optional.
+- Gold-to-slot matching uses an all-hidden pass; if matching is unstable between updates the corrupted targets move. Measure assignment stability in step 4.
+
+**Open until the owner decides.** Whether old-head production training keeps running until cutover (the encoder keeps learning) or stops now.
+
 # Correct dataset labels and continue sustained training
 
 ## Current state (2026-11-09)

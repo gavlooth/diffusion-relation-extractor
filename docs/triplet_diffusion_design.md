@@ -1,5 +1,7 @@
 # Production text-conditioned triplet diffusion and historical measurements
 
+> **Status (2026-11-11).** This document describes the head in production, which does not meet the diffusion contract in [references/soft_diffusion.md](references/soft_diffusion.md) and is being replaced (see [PLAN](../PLAN.md)). Where they disagree, the contract wins.
+
 ## Decision
 
 The production extraction head is **GPU sampled-pool whole-triplet diffusion with runtime text-conditioned relations**, using the retained encoder for both source text and relation definitions. Every slot proposes complete `(subject raw span, relation, object raw span)` values throughout ten revisable rounds. Relation identities are graph/data metadata, not learned classifier rows; every round consumes the same current-call semantic vectors `[R,H]`. Persistent GPU tensors retain all distinct valid tuples plus one EMPTY per owner. Recurrence uses detached own-circuit signed field evidence only; the whole-triplet MLP scores retained history only after the final proposals. There is one weighted Codpula with a shared document latent, not a second state circuit or a CPU proposal/feedback implementation.

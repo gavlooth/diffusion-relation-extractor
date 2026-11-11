@@ -1,5 +1,7 @@
 # Current production specification
 
+> **Status (2026-11-11).** This document describes the head in production, which does not meet the diffusion contract in [references/soft_diffusion.md](references/soft_diffusion.md) and is being replaced (see [PLAN](../PLAN.md)). Where they disagree, the contract wins.
+
 The one current extraction model is whole-triplet diffusion with runtime text-conditioned relations and the retained shared source encoder. Canonical relation identities organize data and constraints; learned tensor shapes do not depend on the relation inventory. The architecture and all acceptance gates are specified in [triplet_diffusion_design.md](triplet_diffusion_design.md). Historical source/measurements named there are provenance, not executable model options.
 
 ## Implementation map
