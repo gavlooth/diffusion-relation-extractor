@@ -50,6 +50,31 @@ pub fn clip_gradients(model:&RelationExtractor,mut grads:GradientsParams,max_nor
     (grads,norm)
 }
 
+/// Failure-only attribution; never read back parameter-sized gradient buffers.
+pub fn report_nonfinite_gradients(model:&impl Module,grads:&GradientsParams) {
+    struct Health<'a> { grads:&'a GradientsParams,path:Vec<String> }
+    impl ModuleVisitor for Health<'_> {
+        fn enter_module(&mut self,name:&str,_kind:&str) { self.path.push(name.into()); }
+        fn exit_module(&mut self,_name:&str,_kind:&str) { self.path.pop(); }
+        fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {
+            if let Some(grad)=self.grads.get::<D>(param.id) {
+                let shape=grad.dims();
+                let nan=grad.clone().not_equal(grad.clone());
+                let infinite=grad.clone().abs().equal_elem(f32::INFINITY);
+                let invalid=nan.clone().bool_or(infinite.clone());
+                let stats=Tensor::cat(vec![nan.float().sum(),infinite.float().sum(),
+                    grad.mask_fill(invalid,0.0).abs().max()],0);
+                let values=stats.into_data().to_vec::<f32>().expect("gradient health readback");
+                if values[0]>0.0||values[1]>0.0 {
+                    eprintln!("nonfinite_gradient parameter={} id={} shape={shape:?} nan={} infinite={} finite_max_abs={}",
+                        self.path.join("."),param.id.val(),values[0],values[1],values[2]);
+                }
+            }
+        }
+    }
+    model.visit(&mut Health{grads,path:Vec::new()});
+}
+
 #[cfg(test)]
 pub fn fixture_tokenizer_config()->std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/dre-text/tests/fixtures/fixture_unigram_4099.json")

@@ -406,8 +406,10 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                 }
                 break(grads,norm,loss,rounds,tokens,slots);
             }
+            eprintln!("nonfinite_update step={step} loss={loss} gradient_norm={norm} objective_failure={objective_failure:?}");
+            super::production_gradient::report_nonfinite_gradients(&model,&grads);
             state.nonfinite_gradient_failures+=1;
-            let reason=objective_failure.unwrap_or_else(||format!("non-finite triplet gradient norm {norm}"));
+            let reason=objective_failure.unwrap_or_else(||format!("non-finite triplet update loss={loss} gradient_norm={norm}"));
             state.failed_batch=Some(hash.clone());state.loader=serde_json::to_value(&before).map_err(|e|e.to_string())?;
             save_production_bundle(&options.output,"latest",&model,&config,&tokenizer_files,&optimizer,&state).map_err(|e|e.to_string())?;
             if retried||!options.retry_nonfinite_gradient_once{return Err(format!("{} {reason}",super::production_checkpoint::NONFINITE_GRADIENT_RETRY_EXHAUSTED));}
