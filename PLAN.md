@@ -71,6 +71,8 @@ Files: `experiments/ledger/`, `experiments/README.md`; reuse `tools/runner.mjs`,
 
 The first three rows are the unchanged registered down/min_effect0 signatures; the graph row fails. Descriptive first/last rows do not replace admission criteria or hide absent exact-fact recovery. All rows average the four frozen late checkpoints equally, with32paired documents and the existing2000-resample bootstrap; they do not estimate seed/checkpoint uncertainty. Actual CUDA test86.757s, successful cached compile224.656s then2.411s for unchanged Rust, successful managed pause5.670417min; the preceding stack-failure pause3.9627min was also charged and production resumed after both. Peak GPU memory was not instrumented by this probe, so no measured memory or production-quality/throughput claim follows. Initial2MiB libtest stack failed on finite nested frames exceeding2MiB; the approved16MiB test-stack/canonical GPU_ENV correction changed no numerical definitions. An accidental arm label in report semantics was removed before official decision, regenerating only metadata from identical immutable raw/checkpoints without another GPU run. Official result: `experiments/results/H016-synthetic-soft-denoising.json`; model source4a060cc0, registrationcf3cebbe. Preserve the frozen entry, raw/snapshots, actual environment/timings and original refused reports; no deployment or longer-training retry.
 
+Tooling completion: the standalone synthetic adapter imports `dirname` for its default fixture path. Its CLI may omit `--fixture`; an offline smoke on the same frozen raw/checkpoints writes only disposable output, without rerunning the model or changing official H016 provenance or its `KILLED` verdict.
+
 
 ### Phase 1 — Offline mathematics and state probe
 

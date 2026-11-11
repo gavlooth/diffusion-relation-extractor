@@ -11,7 +11,7 @@
 //   - JSON interface exactly as validated below
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
-import { resolve, join } from 'node:path';
+import { dirname, resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validateEntryFile } from './validate-entry.mjs';
 
