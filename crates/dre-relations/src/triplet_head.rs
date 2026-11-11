@@ -806,7 +806,7 @@ impl TripletDenoiser {
         let source=pool.sampling_source(&sampling.context,sampling.supplied_spans.as_ref().map(|supplied|supplied.spans.as_slice()))?;
         let proposals=source.sample(&draws,sampling.byte_projection(),&sampling.context,
             &float(byte_uniforms,[batch,queries,TRIPLET_DRAWS,4],&device),sampling.byte_log_evidence.as_ref());
-        let active=boolean(context.slot_documents.iter().flatten().map(Option::is_some).collect(),[batch*queries,1],&device);
+        let active=boolean(context.slot_documents.iter().flat_map(|row|row.iter()).map(Option::is_some).collect(),[batch*queries,1],&device);
         let rejection_counts=Tensor::cat((1..=4).map(|code|proposals.rejection_reasons.clone()
             .equal_elem(code).bool_and(active.clone()).int().sum().reshape([1])).collect(),0);
         let invalid=rejection_counts.clone().sum().reshape([1]);
