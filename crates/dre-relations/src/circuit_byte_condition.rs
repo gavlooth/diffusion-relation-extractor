@@ -71,8 +71,12 @@ fn normalized(query: &View<f32>, source: &View<f32>, weights: &View<f32>, stats:
     address: &Condition, row: usize, byte: usize) -> f32 {
     let at = row * stats.stride(0);
     let stride = stats.stride(1);
-    (((logit(query, source, address, byte) - stats[at]) - stats[at + stride]
-        + weight(weights, address, byte)) - stats[at + 2 * stride]) - stats[at + 3 * stride]
+    let mut value=f32::cast_from(f32::NEG_INFINITY);
+    if stats[at+2*stride]!=f32::cast_from(f32::NEG_INFINITY) {
+        value=(((logit(query,source,address,byte)-stats[at])-stats[at+stride]
+            +weight(weights,address,byte))-stats[at+2*stride])-stats[at+3*stride];
+    }
+    value
 }
 #[cube(launch, address_type = "dynamic")]
 fn normalize_kernel(query: &View<f32>, source: &View<f32>, weights: &View<f32>, outside: &View<f32>,
@@ -102,10 +106,12 @@ fn normalize_kernel(query: &View<f32>, source: &View<f32>, weights: &View<f32>, 
         }
     }
     let mut weighted_total = 0.0f32;
-    for byte in 0..query.shape(2) {
-        if legal(outside, &address, byte) {
-            let value = (logit(query, source, &address, byte) - maximum) - log_total + weight(weights, &address, byte);
-            weighted_total += (value - weighted_maximum).exp();
+    if weighted_maximum!=f32::cast_from(f32::NEG_INFINITY) {
+        for byte in 0..query.shape(2) {
+            if legal(outside,&address,byte) {
+                let value=(logit(query,source,&address,byte)-maximum)-log_total+weight(weights,&address,byte);
+                weighted_total+=(value-weighted_maximum).exp();
+            }
         }
     }
     let weighted_log_total = weighted_total.ln();
@@ -163,7 +169,8 @@ fn condition_adjoint(query: &View<f32>, source: &View<f32>, weights: &View<f32>,
     let address = decode(query, source, keys, row);
     let at = row * totals.stride(0);
     let mut result = f32::cast_from(0.0f32);
-    if legal(outside, &address, byte) && totals[at + totals.stride(1)] != 0.0f32 {
+    if legal(outside,&address,byte)&&totals[at+totals.stride(1)]!=0.0f32
+        &&stats[row*stats.stride(0)+2*stats.stride(1)]!=f32::cast_from(f32::NEG_INFINITY) {
         let probability = normalized(query, source, weights, stats, &address, row, byte).exp();
         result = -probability * totals[at];
         let first = usize::cast_from(offsets[row * offsets.stride(0)]);

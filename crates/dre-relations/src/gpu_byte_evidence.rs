@@ -44,19 +44,28 @@ fn evidence_kernel(query:&View<f32>,source:&View<f32>,weights:&View<f32>,outside
     let mb=owner*missing.stride(0)+token*missing.stride(1);
     let mut z=0.0f32;let mut zw=0.0f32;let mut maximum=f32::cast_from(f32::NEG_INFINITY);let mut weighted_max=maximum;
     if missing[mb]==0.0 {
+        let mut base_nan=false;let mut weighted_nan=false;
         for byte in 0..classes {
             if outside[ob+byte*outside.stride(2)]==0.0 {
                 let score=query[qb+byte*query.stride(2)]+source[sb+byte*source.stride(2)];
-                maximum=f32::max(maximum,score);weighted_max=f32::max(weighted_max,score+weights[wb+byte*weights.stride(2)]);
+                let score_weighted=score+weights[wb+byte*weights.stride(2)];
+                maximum=f32::max(maximum,score);weighted_max=f32::max(weighted_max,score_weighted);
+                if score.is_nan(){base_nan=true;}if score_weighted.is_nan(){weighted_nan=true;}
             }
         }
+        if base_nan{maximum=f32::cast_from(f32::NAN);}if weighted_nan{weighted_max=f32::cast_from(f32::NAN);}
         for byte in 0..classes {
             if outside[ob+byte*outside.stride(2)]==0.0 {
                 let score=query[qb+byte*query.stride(2)]+source[sb+byte*source.stride(2)];
-                z+=(score-maximum).exp();zw+=(score+weights[wb+byte*weights.stride(2)]-weighted_max).exp();
+                z+=(score-maximum).exp();
+                if weighted_max!=f32::cast_from(f32::NEG_INFINITY) {
+                    zw+=(score+weights[wb+byte*weights.stride(2)]-weighted_max).exp();
+                }
             }
         }
-        z=maximum+z.ln();zw=weighted_max+zw.ln();
+        z=maximum+z.ln();
+        // Hard supplied bytes can have no support at this token. Keep exact zero mass.
+        zw=if weighted_max!=f32::cast_from(f32::NEG_INFINITY){weighted_max+zw.ln()}else{f32::cast_from(f32::NEG_INFINITY)};
     }
     // Cube allocations may pad inner rows. Logical dispatch indices are not
     // storage addresses, even for newly allocated output tensors.
@@ -82,8 +91,10 @@ fn evidence_query_gradient_kernel(query:&View<f32>,source:&View<f32>,weights:&Vi
             let score=query[field*query.stride(0)+owner*query.stride(1)+byte*query.stride(2)]
                 +source[batch*source.stride(0)+token*source.stride(1)+byte*source.stride(2)];
             let weight=weights[field*weights.stride(0)+owner*weights.stride(1)+byte*weights.stride(2)];
-            let probability=(score+weight-weighted[weighted_index]).exp();
-            if comptime!(weights_only){value+=g*probability;}else{value+=g*(probability-(score-base[row]).exp());}
+            if weighted[weighted_index]!=f32::cast_from(f32::NEG_INFINITY) {
+                let probability=(score+weight-weighted[weighted_index]).exp();
+                if comptime!(weights_only){value+=g*probability;}else{value+=g*(probability-(score-base[row]).exp());}
+            }
         }
     }
     let output_index=field*output.stride(0)+owner*output.stride(1)+byte*output.stride(2);
@@ -110,7 +121,9 @@ fn evidence_source_gradient_kernel(query:&View<f32>,source:&View<f32>,weights:&V
                 let score=query[field*query.stride(0)+owner*query.stride(1)+byte*query.stride(2)]
                     +source[batch*source.stride(0)+token*source.stride(1)+byte*source.stride(2)];
                 let weight=weights[field*weights.stride(0)+owner*weights.stride(1)+byte*weights.stride(2)];
-                value+=g*((score+weight-weighted[weighted_index]).exp()-(score-base[base_index]).exp());
+                if weighted[weighted_index]!=f32::cast_from(f32::NEG_INFINITY) {
+                    value+=g*((score+weight-weighted[weighted_index]).exp()-(score-base[base_index]).exp());
+                }
             }
         }
     }

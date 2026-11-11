@@ -553,3 +553,19 @@ fn gpu_public_evidence_consumes_pair_context_without_changing_old_features(){
         assert!(gradient.iter().all(|v|v.is_finite())&&gradient.iter().any(|v|v.abs()>1e-8));
     }
 }
+
+#[path = "soft_diffusion_probe.rs"]
+mod soft_diffusion_probe;
+
+#[test]
+#[ignore = "requires the registered H016 CUDA window and DRE_TEST_GPU=1"]
+fn gpu_soft_diffusion_synthetic() {
+    soft_diffusion_probe::run();
+}
+
+#[test]
+#[ignore = "requires the parent-controlled CUDA window and DRE_TEST_GPU=1"]
+fn gpu_soft_diffusion_exact_support() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    soft_diffusion_probe::exact_support();
+}

@@ -54,6 +54,9 @@ fn contract_kernel<I:Int>(query:&View<f32>,source:&View<f32>,token_mass:&View<f3
             let token=if position+1usize==length{source.shape(1)-1usize}else{first as usize+position};
             let sb=batch*source.stride(0)+token*source.stride(1);
             let ob=batch*outside.stride(0)+token*outside.stride(1);
+            let mass=token_mass[field*token_mass.stride(0)+owner*token_mass.stride(1)+token*token_mass.stride(2)];
+            // A zero-mass token contributes nothing, even if its weighted byte support is empty.
+            if mass!=0.0f32 {
             let mut maximum=f32::cast_from(f32::NEG_INFINITY);
             #[unroll]
             for channel in 0..channels{
@@ -83,9 +86,9 @@ fn contract_kernel<I:Int>(query:&View<f32>,source:&View<f32>,token_mass:&View<f3
             for channel in 0..channels{second_total+=(scores[channel]-second_maximum).exp();}
             if comptime!(lane_width>1){second_total=plane_sum(second_total);}
             let second_normalizer=second_total.ln();
-            let mass=token_mass[field*token_mass.stride(0)+owner*token_mass.stride(1)+token*token_mass.stride(2)];
             #[unroll]
             for channel in 0..channels{totals[channel]+=((scores[channel]-second_maximum)-second_normalizer).exp()*mass;}
+            }
             position+=1usize;
         }
     }

@@ -74,6 +74,15 @@ pub struct GraphMixer {
 impl GraphMixer {
     /// `x: [B, M, h]`; the plan supplies known-entity-sharing/self CSR edges.
     pub fn forward(&self, x: Tensor<3>, slots: &SlotTensors) -> Tensor<3> {
+        self.forward_impl(x, slots, None)
+    }
+
+    /// Blend complete-document attention with its exact self-only message, sharing Q/K/V.
+    pub fn forward_with_interaction(&self, x: Tensor<3>, slots: &SlotTensors, interaction: Tensor<1>) -> Tensor<3> {
+        self.forward_impl(x, slots, Some(interaction))
+    }
+
+    fn forward_impl(&self, x: Tensor<3>, slots: &SlotTensors, interaction: Option<Tensor<1>>) -> Tensor<3> {
         let _profile = dre_core::profile::component("graph_attention_update", || x.device());
         let [b, m, h] = x.dims();
         let n = b * m;
@@ -88,7 +97,12 @@ impl GraphMixer {
         if let Some(profile) = projection_profile { profile.finish_many([&q, &k, &v]); }
         let attention_profile = dre_core::profile::exp004("graph_csr_attention", &q)
             .map(|profile| profile.dimensions(slots.tokens, m, slots.graph_edges.dims()[0]));
+        let self_message = interaction.as_ref().map(|_| v.clone().reshape([b, m, self.heads * self.head_dim]));
         let message = entity_graph_attention(q, k, v, slots).reshape([b, m, self.heads * self.head_dim]);
+        let message = match (self_message, interaction) {
+            (Some(own), Some(gamma)) => own.clone() + (message - own) * gamma.reshape([1, 1, 1]),
+            _ => message,
+        };
         if let Some(profile) = attention_profile { profile.finish(&message); }
         let update_profile = dre_core::profile::exp004("graph_output_update", &message)
             .map(|profile| profile.dimensions(slots.tokens, m, slots.graph_edges.dims()[0]));

@@ -16,6 +16,7 @@ mod circuit_message;
 mod circuit_sample;
 pub mod duplicate_fact;
 pub mod factor_constraints;
+pub mod field_state;
 pub mod graph;
 mod graph_attention;
 mod gpu_metadata;
