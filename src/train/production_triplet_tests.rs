@@ -133,16 +133,17 @@ fn shared_span_native_validation_is_proposed_only_gpu(){
         .map(|value|Tensor::zeros(value.dims(),&device));
     let (tokenizer,_)=dre_text::SentencePieceTokenizer::load(&crate::fixture_tokenizer_config()).unwrap();
     let report=crate::eval::production_validation::extraction_validation(&model,&config,&[example.clone()],
-        tokenizer.clone(),&device).expect("native validation evaluates only proposed entities");
+        tokenizer,&device).expect("native validation evaluates only proposed entities");
     assert_eq!(report["selection_eligible"],true);
     assert_eq!(report["selection_mode"],"proposed_entities");
     assert_eq!(report["counts"],serde_json::json!([0,0,1]));
     assert_eq!(report["modes"].as_object().unwrap().len(),1);
     assert!(report["modes"].get("provided_entities").is_none());
     let proposed=&report["modes"]["proposed_entities"];
-    let mut diagnostic=crate::extract::Extractor::new(config.clone(),model.clone(),tokenizer.clone(),device.clone()).unwrap();
+    let (tokenizer,_)=dre_text::SentencePieceTokenizer::load(&crate::fixture_tokenizer_config()).unwrap();
+    let mut diagnostic=crate::extract::Extractor::new(config.clone(),model.clone(),tokenizer,device.clone()).unwrap();
     diagnostic.record_round_readouts=true;
-    let definitions=model.encode_relations(&tokenizer,&config.ontology.relations,&device).unwrap();
+    let definitions=model.encode_relations(&diagnostic.tokenizer,&config.ontology.relations,&device).unwrap();
     let (measured,likelihood)=diagnostic.extract_proposed_with_gold_likelihood(&example,&definitions).unwrap();
     assert!(likelihood.unavailable.is_none(),"labeled fixture forms exact clean gold events");
     assert_eq!(likelihood.joint_nll.len(),dre_relations::triplet_head::TRIPLET_ROUNDS);
