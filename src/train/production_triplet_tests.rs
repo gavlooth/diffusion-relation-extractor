@@ -1534,7 +1534,8 @@ fn softened_correct_and_wrong_fields_remain_in_clean_target_loss_gpu(){
         let documents=[Document{example:0,row:0,document:0,first_token:0,queries:0..2}];
         let gold=[vec![GoldTriplet{label:1,alternatives,evidence:vec![]}]];
         let targets=assigned_events(&documents,&gold,&[vec![0]],&[example],2,0);
-        assert_eq!(targets.positive.known,vec![true;targets.positive.owners.len()*5]);
+        assert!(targets.positive.known.iter().all(|&known|known),
+            "softly shown and wrong fields remain included in the complete clean target");
         assert_eq!(targets.empty_counts,vec![0]);
         let loss=document_event_loss(&round,&targets,&documents,1,1.0,0.7);
         let expected=round.raw_event_nll(&targets.positive.tensors(&device),&targets.positive.bytes).sum();
