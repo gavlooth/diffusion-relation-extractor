@@ -42,7 +42,7 @@ impl Data {
             assert!(document.gold.iter().all(|fact|fact.relation==usize::from(words[6]=="blue")),"frozen source context and both gold relations agree");
             entities.push(std::array::from_fn(|entity| words.iter().enumerate().filter_map(|(i, word)| (*word == names[entity]).then_some(i)).collect()));
             for (position, word) in words.iter().enumerate() {
-                let hash = dre_text::source::sha256_hex(word.as_bytes());
+                let hash = dre_text::source::sha256_hex(&dre_text::source::sha256(word.as_bytes()));
                 for channel in 0..hidden {
                     let value = match channel {
                         0 => u8::from(*word == "red") as f32, 1 => u8::from(*word == "blue") as f32,
@@ -342,7 +342,7 @@ pub(super) fn run() {
     let device=dre_core::gpu_device().autodiff();device.seed(SEED);
     let mut head=TripletDenoiserConfig::new().with_hidden(16).with_heads(2).with_head_dim(8).with_graph_hidden(32).with_circuit_states(2).with_slot_chunk(3).init(&device);
     let train=Data::new(train_docs,&head);let heldout=Data::new(heldout_docs,&head);
-    let before=train.documents.iter().chain(&heldout.documents).map(|d|dre_text::source::sha256_hex(d.text.as_bytes())).collect::<Vec<_>>();
+    let before=train.documents.iter().chain(&heldout.documents).map(|d|dre_text::source::sha256_hex(&dre_text::source::sha256(d.text.as_bytes()))).collect::<Vec<_>>();
     let feature_before=vec![values(&train.features),values(&heldout.features)];
     let mut optimizer=AdamWConfig::new().with_weight_decay(0.0).init();let mut samples=vec![Vec::new();32];let mut gradient_seen=BTreeMap::<&str,bool>::new();
     let mut losses=Vec::new();
@@ -382,14 +382,14 @@ pub(super) fn run() {
         println!("soft_diffusion_synthetic update={} loss={} elapsed_seconds={}",update+1,value,started.elapsed().as_secs_f64());
     }
     for name in ["visibility_scale","visibility_slope","visibility_threshold","evidence_strength","graph_interaction"]{assert_eq!(gradient_seen.get(name),Some(&true),"missing effective finite gradient {name}");}
-    let after=train.documents.iter().chain(&heldout.documents).map(|d|dre_text::source::sha256_hex(d.text.as_bytes())).collect::<Vec<_>>();assert_eq!(before,after);
+    let after=train.documents.iter().chain(&heldout.documents).map(|d|dre_text::source::sha256_hex(&dre_text::source::sha256(d.text.as_bytes()))).collect::<Vec<_>>();assert_eq!(before,after);
     let feature_after=vec![values(&train.features),values(&heldout.features)];assert_eq!(feature_before,feature_after,"actual CUDA train/heldout source feature buffers must not change");
     let documents=heldout.documents.iter().zip(samples).map(|(document,samples)|json!({"source":"synthetic","language":"und","id":document.id,"record_sha256":document.record_sha256,"samples":samples})).collect::<Vec<_>>();
     let checks=["state_normalization","source_immutability","detached_state","supplied_constraints","document_graph","finite_backward","last_circuit_output"].map(|name|json!({"name":name,"executed":true,"passed":true}));
-    let result=json!({"policy":"H016-synthetic-v1","completed_updates":64,"checkpoints":CHECKPOINTS,"fixture_sha256":dre_text::source::sha256_hex(FIXTURE.as_bytes()),
+    let result=json!({"policy":"H016-synthetic-v1","completed_updates":64,"checkpoints":CHECKPOINTS,"fixture_sha256":dre_text::source::sha256_hex(&dre_text::source::sha256(FIXTURE.as_bytes())),
         "checks":checks,"documents":documents,"losses":losses,"gradient_seen":gradient_seen,"seconds":started.elapsed().as_secs_f64(),
-        "source_features_before_sha256":dre_text::source::sha256_hex(&serde_json::to_vec(&feature_before).unwrap()),
-        "source_features_after_sha256":dre_text::source::sha256_hex(&serde_json::to_vec(&feature_after).unwrap()),
+        "source_features_before_sha256":dre_text::source::sha256_hex(&dre_text::source::sha256(&serde_json::to_vec(&feature_before).unwrap())),
+        "source_features_after_sha256":dre_text::source::sha256_hex(&dre_text::source::sha256(&serde_json::to_vec(&feature_after).unwrap())),
         "limitations":"Tiny synthetic source features and fixture-known three-entity inventory:18 entity-pair facts plus EMPTY, not actual proposal recall. No encoder/production quality or deployment claim. Exact full-circuit candidate event probabilities, never pool-renormalized."});
     let text=serde_json::to_vec_pretty(&result).unwrap();std::fs::write(output.join("synthetic.json"),text).unwrap();
 }
