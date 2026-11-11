@@ -1,0 +1,94 @@
+{
+  "id": "H016-synthetic-soft-denoising",
+  "test_index": 0,
+  "tier": 2,
+  "verdict": "KILLED",
+  "reasons": [
+    "signature[2] stage:graph_nll: 95% CI does not exclude zero in the predicted direction; predicted effect is below min_effect"
+  ],
+  "cohort_sha256": "a4bc52cafc9e7d742c5dd780e9d00ea1fa858389b0be7647534d92239455e576",
+  "n_documents": 32,
+  "bootstrap": {
+    "resamples": 2000,
+    "seed": 20261106,
+    "confidence": 0.95,
+    "unit": "canonical_document",
+    "interval": "percentile",
+    "zero_denominator": 0
+  },
+  "signature": [
+    {
+      "metric": "stage:fixed_target_nll",
+      "sources": [],
+      "direction": "down",
+      "control": 1.3288082396611571,
+      "treatment": 0.693576670717448,
+      "point_estimate": -0.6352315689437091,
+      "ci95": [
+        -0.6372670729993842,
+        -0.6331848805071786
+      ],
+      "n_documents": 32,
+      "min_effect": 0,
+      "passed": true,
+      "reasons": []
+    },
+    {
+      "metric": "stage:wrong_state_nll",
+      "sources": [],
+      "direction": "down",
+      "control": 2.8187785912305117,
+      "treatment": 2.441510183736682,
+      "point_estimate": -0.3772684074938297,
+      "ci95": [
+        -0.3795846556313336,
+        -0.3749375858344138
+      ],
+      "n_documents": 32,
+      "min_effect": 0,
+      "passed": true,
+      "reasons": []
+    },
+    {
+      "metric": "stage:graph_nll",
+      "sources": [],
+      "direction": "down",
+      "control": 1.3288159323856235,
+      "treatment": 1.3288269694894552,
+      "point_estimate": 0.000011037103831768036,
+      "ci95": [
+        0.000003038882277905941,
+        0.00001903765369206667
+      ],
+      "n_documents": 32,
+      "min_effect": 0,
+      "passed": false,
+      "reasons": [
+        "95% CI does not exclude zero in the predicted direction",
+        "predicted effect is below min_effect"
+      ]
+    }
+  ],
+  "guardrails": [],
+  "entry_commit": "cf3cebbeba9732cd63304bf18a089210018b0f21",
+  "entry_sha256": "35d91e815ca96cd01477e7beabfc0be5bc6ffdf179d1ca5d16e6a3a02e24a287",
+  "report_inventory": {
+    "control": {
+      "sha256": "07d42820b342a5d5c4295b9c1084c36158c5065cbe285b2b5682cebc082da3fb",
+      "evaluator_sha256": "400306ae986b286ae333857781fb69eb58eb25527951bfbe0a2e3277fa2f1b1c",
+      "model_sha256": "9febda5c129ba212b4035a924fee4a1a7d7cbfaa29b551aca727b799f6632a15",
+      "cohort_sha256": "a4bc52cafc9e7d742c5dd780e9d00ea1fa858389b0be7647534d92239455e576"
+    },
+    "treatment": {
+      "sha256": "b1d8cbcf3bf7f10049d79c84e06031cd3184636331fe09e2dc756e81c5e9b79d",
+      "evaluator_sha256": "400306ae986b286ae333857781fb69eb58eb25527951bfbe0a2e3277fa2f1b1c",
+      "model_sha256": "9febda5c129ba212b4035a924fee4a1a7d7cbfaa29b551aca727b799f6632a15",
+      "cohort_sha256": "a4bc52cafc9e7d742c5dd780e9d00ea1fa858389b0be7647534d92239455e576"
+    }
+  },
+  "reports": {
+    "control": "/home/christos/dre-scratch/experiments/H016-synthetic-soft-denoising/test-0/control/report.json",
+    "treatment": "/home/christos/dre-scratch/experiments/H016-synthetic-soft-denoising/test-0/treatment/report.json"
+  },
+  "decided_at": "2026-11-11T13:33:30.439Z"
+}
