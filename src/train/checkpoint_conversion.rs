@@ -206,9 +206,22 @@ fn migrate_optimizer(source: &Path, target: &Path, model: &[Tensor], removed: &B
     write_pack(target,output,metadata,scalars)
 }
 
+fn migrate_resume(mut value: Value) -> Result<(Value, Vec<&'static str>), BundleError> {
+    let options=value.get_mut("recorded_options").and_then(Value::as_object_mut)
+        .ok_or_else(|| invalid("resume lacks recorded runtime options"))?;
+    let mut changed=Vec::new();
+    if let Some(draws)=options.remove("draws_per_round") {
+        if draws!=json!(16) { return Err(invalid("obsolete source draws_per_round must be exactly 16")); }
+        changed.push("recorded_options.draws_per_round");
+    }
+    serde_json::from_value::<super::production_loop::ProductionOptions>(value["recorded_options"].clone())
+        .map_err(|e| invalid(format!("migrated recorded runtime options: {e}")))?;
+    Ok((value,changed))
+}
+
 /// Convert only the declared v6 raw/averaged source into the one native soft-diffusion schema.
-/// Resume bytes (cursor, RNG, schedule and counters) are preserved; an averaged source explicitly
-/// starts fresh Adam state and is initialization, not exact optimizer continuation.
+/// Cursor, RNG, schedule and counter values are preserved. Only the obsolete recorded
+/// draws_per_round=16 option is removed; averaged sources start fresh Adam, not exact continuation.
 pub fn migrate_soft_diffusion(source: &Path, target: &Path, kind: SourceKind) -> Result<BundleManifest, BundleError> {
     let original = closed_bundle(source)?;
     let source_hash = checksum(&source.join(MANIFEST_FILE))?;
@@ -223,6 +236,12 @@ pub fn migrate_soft_diffusion(source: &Path, target: &Path, kind: SourceKind) ->
         || original.phase != 2 || original.relation_prior != "uniform" {
         return Err(invalid("expected the explicit v6/v9 model with v3 objective and v1 proposal RNG"));
     }
+    let old_denoiser=value["denoiser"].clone();
+    let mut config_changed_fields=vec!["model","train.joint_weighting_policy","train.proposal_rng_policy","train.candidate_score_loss_weight"];
+    if let Some(draws)=value["denoiser"].as_object_mut().ok_or_else(|| invalid("missing denoiser configuration"))?.remove("draws_per_round") {
+        if draws!=json!(16) { return Err(invalid("obsolete source denoiser.draws_per_round must be exactly 16")); }
+        config_changed_fields.push("denoiser.draws_per_round");
+    }
     value["model"] = json!(crate::config::TRIPLET_MODEL);
     value["train"]["joint_weighting_policy"] = json!(crate::config::JOINT_WEIGHTING_POLICY);
     value["train"]["proposal_rng_policy"] = json!(crate::config::PROPOSAL_RNG_POLICY);
@@ -236,7 +255,10 @@ pub fn migrate_soft_diffusion(source: &Path, target: &Path, kind: SourceKind) ->
         expected.insert(key.into(), if matches!(key,"joint_weighting_policy"|"proposal_rng_policy") { json!(value).to_string() } else { value.into() });
     }
     for (key,value) in expected {
-        if original.ablation_switches.get(&key) != Some(&value) { return Err(invalid(format!("source manifest/config identity differs: {key}"))); }
+        let matches=if key=="triplet_denoiser" {
+            original.ablation_switches.get(&key).and_then(|s| serde_json::from_str::<Value>(s).ok()).as_ref()==Some(&old_denoiser)
+        } else { original.ablation_switches.get(&key)==Some(&value) };
+        if !matches { return Err(invalid(format!("source manifest/config identity differs: {key}"))); }
     }
     if original.ablation_switches.get("candidate_selection_policy").map(String::as_str) != Some(OLD_SELECTION) {
         return Err(invalid("source lacks the explicit old candidate selection policy"));
@@ -245,13 +267,20 @@ pub fn migrate_soft_diffusion(source: &Path, target: &Path, kind: SourceKind) ->
     if resume.next_step != original.optimizer_steps || resume.recorded_options["freeze_encoder"].as_bool() != Some(config.train.freeze_encoder) {
         return Err(invalid("resume/manifest clock or freeze state differs"));
     }
+    let (resume_value,resume_changed_fields)=migrate_resume(read_json(&source.join(RESUME_FILE))?)?;
     let reader = Reader::from_file_exact(source.join(WEIGHTS_FILE)).map_err(weights_error)?;
     let metadata = reader.metadata().clone();
     let scalars = reader.scalars().clone();
     let old_tensors = reader.into_tensors().map_err(weights_error)?;
     let (tensors,removed,step_id,initialized) = migrate_model(old_tensors.clone(),config.denoiser.hidden)?;
     let temporary = new_output(source,target)?;
-    copy_members(source,&temporary.0,&original,&[CONFIG_FILE,WEIGHTS_FILE,OPTIMIZER_FILE])?;
+    copy_members(source,&temporary.0,&original,&[CONFIG_FILE,WEIGHTS_FILE,OPTIMIZER_FILE,RESUME_FILE])?;
+    if resume_changed_fields.is_empty() {
+        let to=temporary.0.join(RESUME_FILE);
+        std::fs::copy(source.join(RESUME_FILE),&to).map_err(|e| io(&to,e))?;
+    } else {
+        write_json(&temporary.0.join(RESUME_FILE),&resume_value)?;
+    }
     write_json(&temporary.0.join(CONFIG_FILE),&value)?;
     write_pack(&temporary.0.join(WEIGHTS_FILE),tensors,metadata,scalars)?;
     match kind {
@@ -267,7 +296,8 @@ pub fn migrate_soft_diffusion(source: &Path, target: &Path, kind: SourceKind) ->
         "source_rng_policy":OLD_RNG,"target_rng_policy":crate::config::PROPOSAL_RNG_POLICY,
         "removed_parameters":removed_shapes(config.denoiser.hidden).keys().collect::<Vec<_>>(),
         "initialized_parameters":initialized,"step_bias":"row 0 of step embedding; same parameter ID; row 0 moments and local clock retained for raw resume",
-        "retained_parameters":"same IDs, shapes, dtypes and payload bytes","resume_changed_fields":[],
+        "retained_parameters":"same IDs, shapes, dtypes and payload bytes","resume_changed_fields":resume_changed_fields,
+        "config_changed_fields":config_changed_fields,
         "numerical_output_equivalence":"not established; requires source-matched backend measurement"
     }))?;
     let mut manifest = original.clone();
@@ -275,7 +305,7 @@ pub fn migrate_soft_diffusion(source: &Path, target: &Path, kind: SourceKind) ->
     manifest.ablation_switches.insert("candidate_selection_policy".into(),crate::config::CANDIDATE_SELECTION_POLICY.into());
     manifest.ablation_switches.insert("soft_diffusion_migration".into(),MIGRATION_FORMAT.into());
     manifest.ablation_switches.insert("optimizer_treatment".into(),kind.optimizer_treatment().into());
-    update_files(&temporary.0,&mut manifest,&[CONFIG_FILE,WEIGHTS_FILE,OPTIMIZER_FILE,MIGRATION_FILE])?;
+    update_files(&temporary.0,&mut manifest,&[CONFIG_FILE,WEIGHTS_FILE,OPTIMIZER_FILE,RESUME_FILE,MIGRATION_FILE])?;
     write_json(&temporary.0.join(MANIFEST_FILE),&manifest)?;
     unchanged(source,&original,&source_hash)?;
     closed_bundle(&temporary.0)?;
@@ -294,6 +324,8 @@ pub fn average_weights(output: &Path, inputs: &[PathBuf]) -> Result<Value, Bundl
     let configs = inputs.iter().map(|p| RelationExtractorConfig::from_bundle_value(read_json(&p.join(CONFIG_FILE))?).map_err(BundleError::Config)).collect::<Result<Vec<_>,_>>()?;
     for ((config,manifest),path) in configs.iter().zip(&manifests).zip(inputs) {
         let resume=read_resume(path)?;
+        serde_json::from_value::<super::production_loop::ProductionOptions>(resume.recorded_options.clone())
+            .map_err(|e| invalid(format!("native average recorded runtime options: {e}")))?;
         if resume.next_step!=manifest.optimizer_steps || resume.recorded_options["freeze_encoder"].as_bool()!=Some(config.train.freeze_encoder) {
             return Err(invalid("average input resume/manifest clock or freeze state differs"));
         }
@@ -405,6 +437,9 @@ mod tests {
     }
     fn old_switches(config: &RelationExtractorConfig) -> BTreeMap<String,String> {
         let mut switches=ablation_switches(config);
+        let mut denoiser=serde_json::to_value(&config.denoiser).unwrap();
+        denoiser["draws_per_round"]=json!(16);
+        switches.insert("triplet_denoiser".into(),denoiser.to_string());
         for (key,value) in [("model",OLD_MODEL),("joint_weighting_policy",OLD_OBJECTIVE),
             ("proposal_rng_policy",OLD_RNG),("feedback_policy",OLD_FEEDBACK),
             ("candidate_selection_policy",OLD_SELECTION),("refinement_rounds","10"),("joint_samples","16")] {
@@ -421,9 +456,12 @@ mod tests {
             value["train"]["joint_weighting_policy"]=json!(OLD_OBJECTIVE);
             value["train"]["proposal_rng_policy"]=json!(OLD_RNG);
             value["train"]["candidate_score_loss_weight"]=json!(1.0);
+            value["denoiser"]["draws_per_round"]=json!(16);
         }
         write_json(&path.join(CONFIG_FILE),&value).unwrap();
-        write_json(&path.join(RESUME_FILE),&resume(step)).unwrap();
+        let mut state=resume(step);
+        if old { state["recorded_options"]["draws_per_round"]=json!(16); }
+        write_json(&path.join(RESUME_FILE),&state).unwrap();
         std::fs::write(path.join(TOKENIZER_CONFIG_FILE),b"{}").unwrap();
         let mut tensors=vec![bridge::from_data(TensorData::new(vec![offset+1.0,offset+3.0],[2]),"encoder.weight".into(),Some(1))];
         if old {
@@ -478,7 +516,13 @@ mod tests {
         assert_eq!(manifest.optimizer_steps,3);
         assert_eq!(std::fs::read(source.join(MANIFEST_FILE)).unwrap(),source_manifest);
         assert_eq!(closed_bundle(&source).unwrap(),original);
-        assert_eq!(std::fs::read(source.join(RESUME_FILE)).unwrap(),std::fs::read(target.join(RESUME_FILE)).unwrap());
+        let mut expected_resume=read_json(&source.join(RESUME_FILE)).unwrap();
+        expected_resume["recorded_options"].as_object_mut().unwrap().remove("draws_per_round");
+        assert_eq!(read_json(&target.join(RESUME_FILE)).unwrap(),expected_resume);
+        let provenance=read_json(&target.join(MIGRATION_FILE)).unwrap();
+        assert_eq!(provenance["resume_changed_fields"],json!(["recorded_options.draws_per_round"]));
+        assert!(provenance["config_changed_fields"].as_array().unwrap().contains(&json!("denoiser.draws_per_round")));
+        assert!(read_json(&target.join(CONFIG_FILE)).unwrap()["denoiser"].get("draws_per_round").is_none());
         let old=table(&source.join(WEIGHTS_FILE));
         let new=table(&target.join(WEIGHTS_FILE));
         same_tensor(&old["encoder.weight"],&new["encoder.weight"]);
@@ -606,6 +650,40 @@ mod tests {
             assert!(std::fs::metadata(path).unwrap().permissions().readonly());
             assert_eq!(closed_bundle(path).unwrap(),original);
         }
+    }
+
+    #[test]
+    fn legacy_runtime_option_removal_preserves_every_other_value_and_is_strict() {
+        let original=resume(2074);
+        let (unchanged,fields)=migrate_resume(original.clone()).unwrap();
+        assert_eq!(unchanged,original);
+        assert!(fields.is_empty());
+        let mut old=original.clone();
+        old["recorded_options"]["draws_per_round"]=json!(16);
+        let (converted,fields)=migrate_resume(old.clone()).unwrap();
+        assert_eq!(converted,original);
+        assert_eq!(fields,["recorded_options.draws_per_round"]);
+        old["recorded_options"]["draws_per_round"]=json!(8);
+        assert!(migrate_resume(old).is_err());
+        let mut foreign=original;
+        foreign["recorded_options"]["foreign_runtime_option"]=json!(true);
+        assert!(migrate_resume(foreign).is_err());
+    }
+
+    #[test]
+    fn rejects_non_sixteen_legacy_denoiser_option_without_publishing() {
+        let root=Root::new();
+        let source=root.0.join("bad-draws");
+        let mut manifest=fixture(&source,true,3,0.0);
+        let mut value=read_json(&source.join(CONFIG_FILE)).unwrap();
+        value["denoiser"]["draws_per_round"]=json!(8);
+        write_json(&source.join(CONFIG_FILE),&value).unwrap();
+        manifest.ablation_switches.insert("triplet_denoiser".into(),value["denoiser"].to_string());
+        update_files(&source,&mut manifest,&[CONFIG_FILE]).unwrap();
+        write_json(&source.join(MANIFEST_FILE),&manifest).unwrap();
+        let target=root.0.join("target");
+        assert!(migrate_soft_diffusion(&source,&target,SourceKind::RawResume).is_err());
+        assert!(!target.exists());
     }
 
     #[test]
