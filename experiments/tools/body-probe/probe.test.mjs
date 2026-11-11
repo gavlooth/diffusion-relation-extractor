@@ -122,7 +122,7 @@ test('probe reaches high F1 on separable synthetic relations', () => {
   } finally { result.probe.close(); }
 });
 
-test('command line writes per-seed, mean and baseline metrics for listed eval documents', async () => {
+test('command line scores all eval documents and, separately, the listed ones', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'body-probe-'));
   const write = async (name, { metadata, rows }) => {
     await Bun.write(join(directory, `${name}.json`), JSON.stringify(metadata));
@@ -138,11 +138,16 @@ test('command line writes per-seed, mean and baseline metrics for listed eval do
   expect(await child.exited).toBe(0);
   const result = await Bun.file(join(directory, 'result.json')).json();
   expect(result.seeds.map(run => run.seed)).toEqual(result.protocol.seeds);
-  const [evaluation] = result.evaluations;
-  expect(evaluation.documents).toBe(1);
-  expect(evaluation.eval_ids.missing).toEqual([{ source: 'redocred', language: 'en', id: 'long', reason: 'too_long' }]);
-  expect(evaluation.probe.seeds).toHaveLength(3);
-  expect(Object.keys(evaluation.probe.mean_over_seeds.buckets)).toEqual(BUCKETS);
-  expect(evaluation.probe.mean_over_seeds.overall.f1.min).toBeLessThanOrEqual(evaluation.probe.mean_over_seeds.overall.f1.max);
-  expect(evaluation.type_prior_baseline.overall.tp + evaluation.type_prior_baseline.overall.fn).toBe(evaluation.gold_triples);
+  const [all, listed] = result.evaluations;
+  expect(result.evaluations).toHaveLength(2);
+  expect(all.documents).toBe(6);
+  expect(all.eval_ids).toBeNull();
+  expect(listed.documents).toBe(1);
+  expect(listed.eval_ids.missing).toEqual([{ source: 'redocred', language: 'en', id: 'long', reason: 'too_long' }]);
+  for (const evaluation of [all, listed]) {
+    expect(evaluation.probe.seeds).toHaveLength(3);
+    expect(Object.keys(evaluation.probe.mean_over_seeds.buckets)).toEqual(BUCKETS);
+    expect(evaluation.probe.mean_over_seeds.overall.f1.min).toBeLessThanOrEqual(evaluation.probe.mean_over_seeds.overall.f1.max);
+    expect(evaluation.type_prior_baseline.overall.tp + evaluation.type_prior_baseline.overall.fn).toBe(evaluation.gold_triples);
+  }
 }, 60000);

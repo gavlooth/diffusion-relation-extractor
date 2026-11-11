@@ -1,6 +1,7 @@
 // bun fit.mjs --train PREFIX --eval PREFIX [--eval PREFIX2 ...] --output result.json [--eval-ids ids.json] [--threads N]
 // Fits the frozen-feature pair probe once per seed (seeds run concurrently, each with N worker threads) and
 // scores gold-entity relation triples on every eval export, next to an entity-type label-prior baseline.
+// With --eval-ids, each eval export is scored twice: on all its documents and on the listed documents only.
 import { PROTOCOL, SEEDS, bestThreshold, fit, identity, labelIndex, loadExport, prepareDocuments, rowStatistics,
   scoreTriples, seedSummary, splitTraining, typePriorScorer } from './probe.mjs';
 
@@ -15,10 +16,14 @@ export async function loadStudy({ train, evals, evalIds = null }) {
   for (const prefix of evals) {
     const { metadata, rows } = await loadExport(prefix);
     if (metadata.hidden !== hidden || metadata.model_sha256 !== trainMetadata.model_sha256) throw new Error(`${prefix} comes from a different model or width than ${train}`);
-    const documents = prepareDocuments(metadata, rows, statistics).filter(doc => !wanted || wanted.has(identity(doc)));
+    const all = prepareDocuments(metadata, rows, statistics);
+    const inTraining = documents => documents.filter(doc => trainIdentities.has(identity(doc))).length;
+    evaluations.push({ prefix, ...provenance(metadata), documents: all, listed: null, also_in_training: inTraining(all) });
+    if (!wanted) continue;
+    const documents = all.filter(doc => wanted.has(identity(doc)));
     const found = new Set(documents.map(identity)), skipped = new Map(metadata.skipped.map(doc => [identity(doc), doc.reason]));
-    const missing = (evalIds ?? []).filter(doc => !found.has(identity(doc))).map(doc => ({ ...doc, reason: skipped.get(identity(doc)) ?? 'not in export' }));
-    evaluations.push({ prefix, ...provenance(metadata), documents, missing, also_in_training: documents.filter(doc => trainIdentities.has(identity(doc))).length });
+    const missing = evalIds.filter(doc => !found.has(identity(doc))).map(doc => ({ ...doc, reason: skipped.get(identity(doc)) ?? 'not in export' }));
+    evaluations.push({ prefix, ...provenance(metadata), documents, listed: { requested: evalIds.length, scored: documents.length, missing }, also_in_training: inTraining(documents) });
   }
   const maxEntities = Math.max(1, ...[trainDocuments, ...evaluations.map(evaluation => evaluation.documents)].flat().map(doc => doc.entities.length));
   return { trainProvenance: provenance(trainMetadata), trainDocuments, fitDocuments, devDocuments, index: labelIndex(trainDocuments), evaluations, hidden, maxEntities };
@@ -74,7 +79,7 @@ if (import.meta.main) {
   const evaluations = study.evaluations.map((evaluation, e) => ({
     prefix: evaluation.prefix, model_sha256: evaluation.model_sha256, records_sha256: evaluation.records_sha256,
     documents: evaluation.documents.length, documents_also_in_training: evaluation.also_in_training,
-    eval_ids: evalIds && { requested: evalIds.length, scored: evaluation.documents.length, missing: evaluation.missing },
+    eval_ids: evaluation.listed,
     gold_triples: goldTriples(evaluation.documents),
     probe: { mean_over_seeds: seedSummary(seeds.map(run => run.evaluations[e])), seeds: seeds.map(run => ({ seed: run.seed, ...run.evaluations[e] })) },
     type_prior_baseline: scoreTriples(prior.scorer, evaluation.documents, study.index, priorThreshold.threshold),
@@ -91,7 +96,7 @@ if (import.meta.main) {
   await Bun.write(args.output, JSON.stringify(output, null, 2) + '\n');
   for (const evaluation of evaluations) {
     const { f1, precision, recall } = evaluation.probe.mean_over_seeds.overall, base = evaluation.type_prior_baseline.overall;
-    console.log(`${evaluation.prefix}: probe P ${precision.mean.toFixed(3)} R ${recall.mean.toFixed(3)} F1 ${f1.mean.toFixed(3)} [${f1.min.toFixed(3)}, ${f1.max.toFixed(3)}]; type prior F1 ${base.f1.toFixed(3)}`);
+    console.log(`${evaluation.prefix}${evaluation.eval_ids ? ' (listed documents)' : ''}: probe P ${precision.mean.toFixed(3)} R ${recall.mean.toFixed(3)} F1 ${f1.mean.toFixed(3)} [${f1.min.toFixed(3)}, ${f1.max.toFixed(3)}]; type prior F1 ${base.f1.toFixed(3)}`);
   }
   console.log(`${args.output} (${output.elapsed_seconds.toFixed(0)}s)`);
 }
