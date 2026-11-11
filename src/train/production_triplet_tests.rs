@@ -642,6 +642,22 @@ fn tuple_complement_is_stable_near_one_and_does_not_force_empty_gpu(){
     let endpoints=host(tuple_complement_nll(Tensor::<1>::from_data(
         TensorData::new(vec![f32::INFINITY,0.0],[2]),&device)).inner());
     assert_eq!(endpoints,[0.0,f32::INFINITY],"P=0 has zero complement loss; P=1 has positive infinite loss, never NaN");
+    let rare=[20.0f32,40.0,80.0];
+    let rare_nll=Tensor::<1>::from_data(TensorData::new(rare.to_vec(),[3]),&device).require_grad();
+    let stable=tuple_complement_nll(rare_nll.clone());
+    let direct=host(rare_nll.clone().inner().neg().exp().neg().log1p().neg());
+    let actual=host(stable.clone().inner());
+    eprintln!("rare_complement_gpu direct_log1p={direct:?} stable={actual:?}");
+    for (&actual,&input) in actual.iter().zip(&rare){
+        let p=(-f64::from(input)).exp();let expected=-(-p).ln_1p();
+        assert!(actual>0.0 && (f64::from(actual)/expected-1.0).abs()<2e-6,
+            "representable positive event retains its complement loss: {actual} vs {expected}");
+    }
+    let rare_gradients=stable.sum().backward();let rare_gradients=host(rare_nll.grad(&rare_gradients).unwrap());
+    for (&actual,&input) in rare_gradients.iter().zip(&rare){
+        let p=(-f64::from(input)).exp();let expected=-p/(1.0-p);
+        assert!((f64::from(actual)/expected-1.0).abs()<2e-6,"rare event gradient {actual} vs {expected}");
+    }
     let logits=Tensor::<1>::from_data(TensorData::new(vec![2.0f32,1.0,0.0],[3]),&device).require_grad();
     let wrong=burn::tensor::activation::log_softmax(logits.clone(),0).slice([0..1]).neg();
     let gradients=tuple_complement_nll(wrong).sum().backward();let gradients=host(logits.grad(&gradients).unwrap());
@@ -1751,7 +1767,7 @@ fn source_boundary_mask_trains_exact_complement_without_unknown_or_duplicate_tar
         vec![false,true,false,false,false,true,false,false]);
     let loss=source_false_tuple_loss(&round,&pool,&truth,&partial,1);
     let value=host(loss.clone().inner())[0];
-    assert!(value.is_finite()&&value>0.0);
+    assert!(value.is_finite()&&value>0.0,"legal source-false event has nonzero complement loss: {value}");
     let valid_before=pool.valid.clone().int().sum().to_data();
     pool.append(dre_relations::gpu_sampling::GpuTupleProposals{coordinates:pool.coordinates.clone(),
         byte_offsets:pool.byte_offsets.clone(),raw_spans:pool.raw_spans.clone(),valid:pool.valid.clone()});

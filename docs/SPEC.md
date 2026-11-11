@@ -51,6 +51,8 @@ The scored known target set does not shrink with `t`; `1/t` is not used. Unknown
 
 The old source-false masks now feed exact normalized circuit tuple-complement `source_false_tuple_loss`, not a scorer. Preserve rated/checked negatives, wrong-boundary and exhaustive-false semantics while excluding positives, ambiguous aliases, native-illegal facts and unknowns. Deduplicate per-owner raw facts, average real-entity false and other false groups separately, then documents. Retain `partial_negative_tuple_loss`, excluding its exact owner/raw tuples from the new term to avoid duplicate charging. There is no new supervision scope or tuning knob.
 
+Tuple complements preserve exact boundaries: `P=0` gives loss0 and `P=1` gives positive infinity. For representable rare events use the eight-term `−log(1−P)` series when `P≤1/16` (relative truncation error below3e−11), avoiding GPU cancellation to zero without clipping or inventing support.
+
 ## Checkpoint boundary
 
 Native identities are model `multilingual_semantic_relation_soft_diffusion_z16_v7`, learned output `text_conditioned_relation_definition_projection_v9`, objective `document_corrupted_gold_detached_soft_denoising_v4`, proposal/corruption RNG `document_occurrence_step_slot_sample_corruption_v2` and selection `gpu_circuit_final_event_empty_log_odds_v5`. Reject mismatches rather than keeping a runtime v6 path.

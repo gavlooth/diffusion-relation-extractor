@@ -1455,6 +1455,13 @@ fn tuple_complement_nll(tuple_nll: Tensor<1>) -> Tensor<1> {
     let half = tuple_nll.clone().mask_fill(small.clone().bool_not(), std::f64::consts::LN_2) * 0.5;
     let tangent = half.tanh();
     let near = tangent.clone().log().neg() + tangent.log1p() - std::f64::consts::LN_2;
-    let far = tuple_nll.mask_fill(small.clone(), std::f64::consts::LN_2).neg().exp().neg().log1p().neg();
-    far.mask_where(small, near)
+    let probability=tuple_nll.mask_fill(small.clone(),std::f64::consts::LN_2).neg().exp();
+    // Some GPU log1p kernels evaluate log(1-p), losing representable rare
+    // event losses when 1-p rounds to one. The eight-term positive series
+    // has relative truncation error below 3e-11 for p<=1/16 and keeps P=0 exact.
+    let mut series=probability.clone()/8.0+1.0/7.0;
+    for denominator in (1..7).rev(){series=probability.clone()*series+1.0/denominator as f64;}
+    let far=probability.clone().neg().log1p().neg()
+        .mask_where(probability.clone().lower_equal_elem(1.0/16.0),probability*series);
+    far.mask_where(small,near)
 }
