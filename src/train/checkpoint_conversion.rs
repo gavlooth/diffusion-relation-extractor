@@ -198,10 +198,9 @@ fn migrate_optimizer(source: &Path, target: &Path, model: &[Tensor], removed: &B
     let scalars = scalars.into_iter().filter_map(|(key,value)| {
         let (prefix,field) = key.split_once('.').unwrap();
         let id = prefix.parse::<u64>().unwrap();
-        (!removed.contains(&id)).then(|| {
-            let value = if id == step_id && field == "__rank" { Scalar::from(1usize) } else { value };
-            (key,value)
-        })
+        if removed.contains(&id) { return None; }
+        let value = if id == step_id && field == "__rank" { Scalar::from(1usize) } else { value };
+        Some((key,value))
     }).collect();
     write_pack(target,output,metadata,scalars)
 }

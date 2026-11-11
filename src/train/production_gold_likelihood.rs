@@ -9,7 +9,7 @@ use dre_relations::pointer::PointerEndpoint;
 use dre_relations::triplet_head::{GpuCandidatePool, TripletRound};
 
 /// Rounds whose factor ranks enumerate every value of each factor.
-const RANKED_ROUNDS: [usize; 2] = [1, ROUNDS];
+const RANKED_ROUNDS: [usize; 2] = [1, dre_relations::triplet_head::TRIPLET_ROUNDS];
 /// Alternative rows per circuit call; the indexed contraction keeps about 0.5 KiB per row.
 const EVENT_ROWS_PER_CALL: usize = 65536;
 
