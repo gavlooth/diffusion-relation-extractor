@@ -2,7 +2,7 @@
 
 ## Current plan — address the implementation review (2026-11-11)
 
-**Request:** address every finding from the eyeballed review of `67b24468..e5ef6c1f`. This section is the current follow-through plan; the original restoration plan below remains as dated design and implementation history. This change writes the plan only. It does not run training, alter production, deploy a model or start a new experiment.
+**Request:** address every finding from the eyeballed review of `67b24468..e5ef6c1f`. The implementation and verification below are complete; original restoration history remains dated. This is mandated implementation, not a new experiment or a reopening of H016. The owner subsequently authorized production continuation after the final verification report/commit; that separate operation uses the then-live checkpoint, not the raw2074 verification input.
 
 **Goal:** finish the diffusion mechanism, close its concrete integration gaps, and remove demonstrated waste without changing D1–D10. Correctness verification is part of implementation, not an experiment-survival prerequisite. Quality measurements must be reported honestly; they do not decide whether to complete the owner's required mechanism. Optional changes to the objective or output decision remain separate from these repairs.
 
@@ -127,9 +127,33 @@ Files: `src/train/production_triplet.rs`, existing negative-loss tests, diffusio
 - Exercise explicit conversion plus real forward/backward/optimizer/save/reload on the final integrated version. Compare retained tensor/moment payloads, changed parameter initialization, data position and next-batch corruption/depth choices. Preserve immutable input bundles.
 - Complete a production-shaped update and proposed/provided extraction. Report any unresolved time/memory limitation as incomplete verification, not as a successful production check. No automatic series of long retries or training run.
 - On a fixed labeled diagnostic cohort, show first/last gold likelihood and TP/FP/FN/F1 side by side, matched by document and checkpoint. Include fixed-target reveal, confident-error revision and cross-slot perturbation. Pair-bootstrap document differences where the cohort supports it; do not confuse document uncertainty with seed/checkpoint uncertainty.
-- Report K=1/2/4 costs and outcomes if those budgets are exercised. K=4 remains the implementation default pending evidence; the tiny fixture does not justify disabling refinement or declaring it useful. There is no deployment decision in this task.
+- Report K=1/2/4 costs/outcomes only where actually exercised. K4 remains default; K1/2/4 modal-budget behavior was tested, but no three-budget native quality comparison was run. Neither tiny fixtures nor the adverse native54 result is an automatic implementation gate.
 
 **Complete means:** R1–R11 each has an implemented repair or an explicit evidence-backed retain decision; later prefix exposure and active default communication work; exact constraints and normalized circuit-only output remain; migration/resume are explicit; real Spark verification covers changed behavior at production packing; obsolete current paths are removed; affected documents and the local report are updated and source changes committed. No claim of improved quality follows merely from finishing these implementation steps.
+
+### Implemented repairs and retained decisions
+
+| Finding | Implementation /evidence |
+|---|---|
+| R1 | Default/new-conversion gamma0.1; native gamma/moments preserved. Default-gamma controlled response0.0322100 and Q/K gradients0.00172147/0.00215306; native update gamma0.10018348. Response is not quality benefit. |
+| R2 | Exact supplied-field primitive retained; ordinary CUDA exact-support, conflicting/illegal support and source/NONE gradients pass. Inventory is not a fixed slot answer. |
+| R3 | Indexed document depths1..K−1, first hidden advance then full detached revisable prefixes, one attached pass. Production depth0/1/2/3 counts45/16/21/8; resume/packing/extraction-prefix parity pass. |
+| R4 | Legal reference/support preserved, no fabricated wrong value on zero alternative support, disjoint rejection reasons and actual modal budget; Unicode, NONE/EMPTY and supplied inventory regressions pass. |
+| R5 | Exact-reservation document CSR supports interleaved slots and private padded self-edges. Immutable pointer support reused, per-pass source/NONE values still differentiate. Streaming is the sole production path: full packing fits; retained test oracle agrees, but retained real-packing affordability was not established and no biased tiny-cost speedup is inferred. |
+| R6 | Matching/all-hidden predictions reused when identical; one attached weight1 loss.18 physical detached passes across five batches; extra eight prefixes measured4.693156s. |
+| R7 | Most-probable legal non-gold corruption/ties retained. Corruption6.988412s/575.909841s does not justify a new selector/batching design; law and zero-support behavior tested. |
+| R8 | Negative coefficient1 retained; positive/conditional EMPTY/partial-negative/source-false and valid auxiliaries reported separately. Actual positive2.64792784, partial-negative0.14122493, source-false0.00795623; conditional EMPTY0 for this batch. Full gradient accounting oracle passes. |
+| R9 | Final circuit event versus own EMPTY, max winning-slot odds/probability and unconditional modes retained. K1/2/4 final-modal behavior and duplicate/selection cases pass; both public CLI modes pass. |
+| R10 | Plain step APIs/JSON and distinct optimizer-update/denoising-pass telemetry; no aliases. H016-only runner/fixture removed; permanent exact-support case ordinary. Historical/frozen evidence unchanged. |
+| R11 | Draw reasons/denominators, positive mass versus best retained tuple and gold loss through pool/EMPTY/positive competition/ties/final selection reported.54 proposed/42 provided successes;12 ambiguous shared-span inventories rejected explicitly. Counts are unique slot/raw events, not cross-slot distinct document facts. |
+
+Final source78294677 passed CUDA compilation;17 pure/conversion+16 CUDA cases, one added attribution case and real native54 representatives passed. The actual production-shaped raw2074→2075 update used90documents/8117tokens,575.909841s, loss2.849367611, finite gradient norm23.750993246 and49,644,830,720B backing peak (not peak live). Native save/reload and explicit previous-policy byte preservation pass.
+
+One fixed native54 all-mode run completed. Proposed step1→4: TP/FP/FN63/11/224→64/50/223, F1.34903047→.31920200; fixed first-assignment NLL6.54812314→7.21191121 on52 paired positive documents.53-cluster document bootstrap ΔF1−.02982848 [−.06498175,.01421423], ΔNLL+.66378807 [.38044577,.97256283]. This checkpoint shows no refinement benefit; finishing the mechanism is not a quality verdict. Full evidence and limitations: `docs/benchmarks/triplet_head_cost.md` and Spark `/home/christos/dre-scratch/soft-diffusion-final-20261112-followthrough3/evidence/`.
+
+### Subsequently authorized production continuation
+
+After the final-window report/commit, stop/save the old USER service at an update boundary, record the real current `run-1823b/latest`, and convert that live raw checkpoint into a fresh immutable initialization bundle. Preserve applicable weights/Adam/cursor/RNG/schedule; explicitly record new parameters/identities. Build final committed code in a new pinned source/binary directory, retaining old pinned source/unit rollback. Keep production packing and validation cadence, existing idle-GPU/previous-trainer/heartbeat/watchdog guards and child semantics. Start through the normal unit pattern and observe the first finite new update, time/memory/soft-state metrics and checkpoint. Record the actual cutover and rollback command in README/report and commit; no push. This continuation is owner-authorized, not implied by the quality result above.
 
 ## Original restoration plan and implementation history (2026-11-11)
 

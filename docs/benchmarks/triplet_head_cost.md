@@ -1,6 +1,6 @@
 # Triplet head cost: current accounting and historical evidence
 
-> **Implementation verification, not a quality benchmark (2026-11-11).** Corrected-padding source `7280e5ce` completed the actual production-shaped private update described below. It retains the previous zero-gamma/one-prefix policy; the new γ0.1/sampled-depth policy still requires final integrated verification. Historical failed runs and the short smoke remain recorded. Allocator backing is not peak live memory. Tables below the dated verification observations retain their original policies/shapes.
+> **Implementation verification, not a quality gate (2026-11-11).** The corrected prior-policy baseline and final γ0.1/sampled-depth production-shaped update both completed. Current affected behavior, save/reload and paired native54 diagnostics passed their correctness checks. Refinement did not improve the measured checkpoint's quality. Owner-authorized production continuation is a separate subsequent operation. Backing/residency are not peak live memory; historical tables retain their original policies/shapes.
 
 ### Current affected behavior verification (2026-11-11)
 
@@ -25,6 +25,28 @@ Setup68.6040s separately. Mean/max paired document cost34.6703/59.2472s; setup+5
 Evidence `/home/christos/dre-scratch/soft-diffusion-native54-cost-20261111-followthrough1/evidence/native54-cost-basis.json`. Managed pause3.551983min; production restored active2988395; immutable source/input/converted files unchanged. This run predates the precise positive-competition/tie loss-attribution correction. Its mechanism/timings are real, but the corrected source's representative check remains required before the final cohort.
 
 Corrected-source78294677 representative verification also passed (new tuple-rank/tie distinctions plus first/final invariants). Setup59.83095s; provided/proposed means19.35503/10.28878s; paired mean/max29.64381/53.55383s. Setup+54×mean/max1660.59657/2951.73784s;3600s cap retained, covering the earlier cold envelope too. Evidence `/home/christos/dre-scratch/soft-diffusion-native54-cost-20261112-followthrough2/evidence/native54-cost-basis.json`. Pause3.469033min; production active3040665, no private processes, inputs unchanged. At22:25:31Z all earlier rolling pauses totaled123.43205min; adding the115min final reservation gives238.43205/240, allowed. This is a reservation check and representative estimate, not an observed full-cohort/runtime result.
+
+### Final integrated verification
+
+Compiled source78294677, real raw2074→2075:90documents/8117tokens, five microbatches and unchanged128document/8192token limits,512token/2048query row targets, unfrozen encoder. Update575.909841s; whole command591.246s; finite loss2.849367611 and gradient norm23.750993246. Backing peak49,644,830,720B, committed after cleanup4,205,838,336B; maximum sampled private-process residency45,483MiB. Peak live/category-live peaks remain unobserved. Static parameter/Adam payload391,353,256/782,706,408B. The575.91s versus602.10s baseline is not a controlled speedup: policy, inputs to the denoiser and cache/first-use conditions differ.
+
+There were18 physical detached passes: five matching, five first corrupted predictions and eight further prefixes. The extra eight measured4.693156s total. Input-depth counts0/1/2/3 were45/16/21/8; all90 documents were in the continuous-noise origin on this update (the existing15% all-hidden atom is shared across an update). Gamma updated0.1→0.1001834795. Field visibility/strengths and every decomposed loss are in `summary.json`; negative coefficient remains1.
+
+Synchronized totals (nested, not additive): host reference/CSR0.461933s, upload0.012774s, pointer support0.051401s, matching head46.851584s, proposals12.722297s, corruption6.988412s, first corrupted predictions3.076442s, attached head1.626175s, source-false complement198.447679s, attached backward99.219566s, prior backward28.840490s, encoder backward83.646722s and optimizer3.778518s. The selector's measured cost does not justify a new batching implementation.
+
+Native policy conversion retained complete model/Adam/resume bytes. Save/no-update reload retained656 model and1312 optimizer tensor payloads plus typed metadata exactly, and cursor/RNG/schedule/counters; native Duration serialization changed elapsed time by0.08microseconds only. Proposed/provided CLI commands passed40.210/33.105s. The single all-mode native54 run took389.822s, with54 proposed documents and42 provided successes;12 ambiguous shared-span/multiple-cluster inventories were explicitly rejected, not repaired or counted as zero.
+
+| Proposed native54 | Step1 | Step4 |
+|---|---:|---:|
+| TP /FP /FN | 63 /11 /224 | 64 /50 /223 |
+| F1 | 0.34903047 | 0.31920200 |
+| Fixed first-assignment gold NLL (52 paired positive documents) | 6.54812314 | 7.21191121 |
+| Gold missing from pool /losing EMPTY | 161 /25 | 126 /8 |
+| Higher-ranked positive competitor /final projection loss | 30 /8 | 78 /11 |
+
+Paired53-record-cluster bootstrap (54 fixed exposures,2000 draws): ΔF1−0.02982848,95% interval[−0.06498175,0.01421423]; Δgold NLL+0.66378807,[0.38044577,0.97256283]. This is document uncertainty at one checkpoint/seed, not training/checkpoint uncertainty. On42 mutually successful rows, proposed/provided invalid-random rates0.370710/0 and gold tuple pool coverage0.556604/0.839623. Unique counts are positive **slot/raw-tuple events**, not independently deduplicated document facts; no cross-slot unique-fact count is asserted.
+
+Evidence root `/home/christos/dre-scratch/soft-diffusion-final-20261112-followthrough3/evidence/`: `summary.json`, `phase-and-proposal-measurements.json`, `native-save-reload-proof.json`, `native-policy-update-proof.json`, `paired-real-checkpoint-summary.json` and full `native54-report.json`. First offline attempt used an incomplete snapshot; corrected to the full immutable short5 bundle for the separate policy-byte check only. Actual training always used clean raw2074 with production packing. Managed final pause17.99075min; old production restored active3049011, no private PIDs, all inputs/unit/binary/options unchanged. No quality improvement or deployment inference follows.
 
 ## Current accounting contract
 
