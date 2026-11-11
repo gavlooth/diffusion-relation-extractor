@@ -4,7 +4,9 @@
 
 **Scope: planning only.** This document specifies the replacement and its evidence sequence. It does not start implementation, training, a GPU pause or a long comparison. The owner's requirements are [soft masking with the Codpula circuit](docs/references/soft_diffusion.md): progressive, revisable soft states; corrupted-target training; communication between slots; circuit probabilities instead of a separate final scorer.
 
-**Problem.** The production head's training no longer includes corrupted gold states, its slot graph is self-only, and a separate tuple MLP decides output. Earlier measurements recorded nearly unchanged gold log-probability from round 1 to round 10 and 54% of update time in those rounds. These observations motivate replacement; unchanged probabilities alone do not define whether a mechanism is diffusion. Historical bottleneck proposals below that retain the final scorer are superseded.
+**Why.** Between 2026-10-29 and 2026-11-02, the head lost the required diffusion mechanism: training stopped showing corrupted gold states, each slot received only its own detached marginals as feedback, slots stopped seeing each other, and a separate tuple MLP became the final output scorer. Detached predictions are not themselves the defect—S1 uses a detached first pass. The defect is training only on self-generated states without corrupted gold, alongside the lost soft-mask and cross-slot paths.
+
+Measured on the production mean on 2026-11-11 (216 validation documents): gold log-probability per factor at round 1 equals round 10 within 0.1 nat, while rounds take 54% of update time. This shows the cost of ineffective refinement; the missing mechanisms, not a flat metric alone, establish the contract violation. The contract, its two sources (soft masking and Codpula), the owner's decisions and the history are in [docs/references/soft_diffusion.md](docs/references/soft_diffusion.md); `AGENTS.md` makes it binding. The ranked candidates in the bottleneck search below are superseded where they assume the tuple scorer stays.
 
 ### Design choice and expected return
 
