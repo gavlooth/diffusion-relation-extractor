@@ -1,6 +1,6 @@
 # Triplet head cost: current accounting and historical evidence
 
-> **Current source, not a measured v7 benchmark (2026-11-11).** The head now uses shared soft-state denoising, complete document-local graph messages, legal-pair-centered evidence and final circuit output. The scalar tuple scorer, scorer replay and ten-round attached objective are removed. No integrated v7 training/extraction timing, throughput, peak-memory or quality result is reported here. All measured tables below are **historical** and retain their original source, weights, shapes and policy; old mechanisms are not supported fallback modes.
+> **Current implementation verification (2026-11-11), not a quality benchmark.** The head uses shared soft-state denoising, complete document-local graph messages, legal-pair-centered evidence and final circuit output. The scalar tuple scorer, scorer replay and ten-round attached objective are removed. The first integrated production-shaped private update reached a nonfinite-update guard before its600.003s cap; it did not perform an optimizer update. This is an unresolved correctness/performance limitation, not a speedup result. All measured tables below the current verification section are **historical**, with their original source, weights, shapes and policy; old mechanisms are not fallback modes.
 
 ## Current accounting contract
 
@@ -10,6 +10,15 @@
 - Report paired first/last-step gold likelihood/F1 and K-budget utility alongside latency, throughput and peak-memory boundaries (D9/D10). Distinguish cold compilation/loading, synchronized device-inclusive work, host submission and save/pause overhead. Allocator backing, live-used bytes and physical device memory are different quantities.
 
 H016 remains `KILLED`: its registered graph contrast moved in the wrong direction despite passing correctness checks. The owner authorized the mandated implementation despite that result, not deployment, production cutover, a new experiment or long training. Its synthetic timings and uninstrumented peak memory do not establish v7 runtime or usefulness. Frozen ledgers/results remain unchanged.
+
+## Current integrated verification observations
+
+- Source `db71594a`, converted immutable raw checkpoint2074, logical128documents/8192tokens, configured physical512tokens/2048queries per row: the private attempt advanced through recorded microbatches but hit the nonfinite-update guard before optimizer execution, then its600.003s cap. The checkpoint's failure counter changed2→3 while its step stayed2074. Exact offending parameters were not recorded by that build; source `e9529f37` adds failure-only attribution. A smaller workload cannot by itself explain or dismiss this failure.
+- Completed phase wall durations included247.69/98.20/74.08/78.99s. They include existing synchronization/submission boundaries; kernel compilation was not separately measured. Do not label the difference as warmup or infer a production throughput from those intervals.
+- The private process held57,856MiB when inspected during cleanup. This is an observed process allocation, **not peak live memory**. Production was restored after the private process was terminated; the production unit/source were not changed.
+- CUDA correctness fixtures establish first-step hidden max-absolute difference0, normalized marginal probability difference5.960464478e−8 and event-logP difference0 versus the masked self-graph reference. They do not establish production-scale cost or quality.
+- Existing tiny labeled inference fixture (`58dc3155`, `triplet-query-data`, record SHA256 `4046a84d7fe55ced8459cd2bd5ddc2455bb07384657c93adbc8dd4e89f4b0cfa`) emitted paired exact circuit gold NLL13.6408891678/14.3600902557 and native first/last F1 both0 (TP/FP/FN0/0/1). It uses controlled zero relation compatibility and no training. These exercise reporting, not the migrated checkpoint's quality or H016's signature.
+
 
 ## Historical baseline and scope
 
