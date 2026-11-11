@@ -73,6 +73,9 @@ The first three rows are the unchanged registered down/min_effect0 signatures; t
 
 Tooling completion: the standalone synthetic adapter imports `dirname` for its default fixture path. Its CLI may omit `--fixture`; an offline smoke on the same frozen raw/checkpoints writes only disposable output, without rerunning the model or changing official H016 provenance or its `KILLED` verdict.
 
+**Owner implementation exception (2026-11-11).** The owner explicitly answered **yes** to: “Do you explicitly authorize completing this mandated refactor despite H016’s failed result, while keeping that result recorded?” This lifts implementation admission only for phases 3–8: complete the shared state/head, corrupted-state training, circuit-only extraction and explicit checkpoint migration, including scoped correctness verification. H016 remains `KILLED`, with its frozen registration, verdict and evidence unchanged. No deployment, production cutover, long training, new experiment, phase-9 enhancement or weakening of D1–D10 is authorized. The historical blocked-admission statements above describe the pre-exception decision.
+
+
 
 ### Phase 1 — Offline mathematics and state probe
 
