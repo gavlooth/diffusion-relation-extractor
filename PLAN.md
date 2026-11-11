@@ -47,10 +47,30 @@ Steps, cheapest first:
    - **Recurrence does nothing measurable:** every factor's log-probability at round 1 equals round 10 within 0.1 nat, for winners, losers and absent gold alike. Nine of ten rounds add cost (each round runs the full head) but not likelihood; the pool gains only from extra draws.
    - Validation joint NLL (training formula) is 0.63 against 0.44 on training batches for the same checkpoints (SREDFM 0.73, ReDocRED 0.53, REDFM 0.45). Training batches are documents not yet trained on (21.6 M tokens consumed from a 34 GB corpus), so this gap reflects the source mix or a train/validation shift, not memorization (inference; per-source training NLL is not logged).
 3. **What beats in-pool gold — done 2026-11-11** (302 triples beaten by another fact): a wrong-boundary span of the same entity 89, plus 31 overlapping another entity's mention; the same entity pair with a wrong relation 80; another gold triple 30; an unrated pair of annotated entities 26; a non-entity span 27; a wrong rated pair 19. Boundary discrimination (40%) and relation choice for the right pair (26%) dominate scorer losses; partial annotation explains at most 18%.
-4. **Body probe** (only for the factor step 2 implicates): fit a small probe on exported encoder states for that factor. A probe far better than the head means the information is in the body and the head loses it; a probe no better means the body is the limit.
-5. Register one ledger idea for the component with the most recoverable gold per unit of cost and test it with the usual paired protocol.
+4. **Body probe — done 2026-11-11** (exports 12 minutes inside the step-2 pause; probe 111 minutes on the slow CPU cores). Encoder states of the production mean, mean-pooled over every mention of each gold entity, feed a one-layer probe trained on 3,001 ReDocRED training documents; it classifies relations between gold entities.
 
-Steps 2 and 3 share one evaluation run. Diagnostic pauses use `experiments/tools/diagnostic-eval.mjs`, which shares the runner's lock, GPU lock, rolling pause budget and restart path, and never produces an experiment verdict.
+   | ReDocRED, gold entities | Precision | Recall | F1 |
+   |---|---:|---:|---:|
+   | Model, gold-entity mode, 8 native-216 documents | 13.3% | 51.8% | 0.211 |
+   | Frozen-body probe, same 8 documents (3 seeds) | 56.0% | 29.7% | 0.388 [0.362, 0.413] |
+   | Frozen-body probe, all 497 validation documents | 52.7% | 34.1% | 0.413 [0.405, 0.419] |
+   | Entity-type label prior, all 497 documents | | | 0.184 |
+
+   Probe F1 by mention gap on all 497 documents: 0.44 under 100 bytes, 0.38 at 100–299, 0.40 at 300–999 and 0.33 at 1,000 bytes or more. The body's entity features carry enough evidence for nearly twice the model's F1 between real entities, and that evidence degrades only mildly with distance, while the model's slot wins collapse (61% → 6%). **The head loses information the body has.** The probe's advantage comes from two things the head lacks: entity-level pooling across all mentions (the head scores single mention spans) and a calibrated per-pair decision. The body is not the first limit, though its frozen-probe level (0.41) is far below published ReDocRED systems on pretrained encoders (about 0.8), so it becomes the limit once the head is fixed (inference).
+
+**Ranked candidates (2026-11-11).** Recoverable gold is counted on the 216-document diagnostics; costs are estimates unless marked measured.
+
+| Rank | Component and change | Evidence of headroom | Cost | Cheapest next test |
+|---:|---|---|---|---|
+| 1 | **Head pair decision:** give the final scorer an entity-level pair signal pooled over linked mentions (the existing same-entity linker supplies clusters) | Frozen-body probe 0.39 vs model 0.21 F1 on the same documents; 80 same-pair wrong-relation and 120 boundary losses; long-range collapse | New scorer input and training; moderate | Offline: gate the model's ReDocRED outputs with the probe's pair probabilities; needs per-pair probe predictions saved and more ReDocRED validation documents than native-216's 8 |
+| 2 | **Recurrence cost:** 1–2 rounds with the same total draws instead of 10 rounds | Round 1 likelihood equals round 10 within 0.1 nat (measured) | Measured: rounds take 54% of update time (forward 39%, backward 15%), and round 10 alone carries the scorer; dropping rounds 2–9 saves roughly a third of training time (estimate); draws per round are a compile-time constant (16) today | Inference-only: draw 160 proposals in round 1 and skip rounds 2–9 on the fixed checkpoint; compare pool coverage and F1 with the paired runner |
+| 3 | **Span proposal factors** (subject/object start and end) | Gold spans recover 159 of 710 misses (22%); span factors lose 8.5 of 12.4 nats on pool-absent gold | Model change; unknown | Factor-level: which span factor fails by source and width, from the step-2 report |
+| 4 | **Circuit relation factor** | 143 triples never proposed with the gold relation even with gold spans; median gold rank 7–8 on SREDFM | Model change; unknown | Same report: relation-rank by source and by relation frequency |
+| 5 | **Body** | Not first: the head discards evidence the body has | Large (new or pretrained encoder) | After rank 1; repeat the probe with a pretrained multilingual encoder to measure its ceiling |
+
+Not bottlenecks: document selection (0 losses), EMPTY abstention (24 losses; an offset sweep did not help at 1680), draw budget for absent gold (5% chance at 160 draws). Train/validation shift (validation NLL 0.63 vs training 0.44) is unresolved and needs per-source training NLL.
+
+Diagnostic pauses use `experiments/tools/diagnostic-eval.mjs`, which shares the runner's lock, GPU lock, rolling pause budget and restart path, and never produces an experiment verdict. Measured pauses: 16.7 and 25.4 minutes. Evidence: Spark `experiments/evidence/component-attribution/` (reports, analysis scripts, binaries with SHA256SUMS, probe exports and `body-probe/result.json`).
 
 **Checked training mistakes (2026-11-10).** H011 collected outputs from46 decontaminated training documents and checked600 predictions twice with the cheap judge:31 supported,500 wrong,69 uncertain. This yielded449 new exact false assertions; existing positive coverage stayed98. The registered availability comparison survived:449 additional covered mistakes, paired95% interval[401,499]. This is label availability, not a measured extraction improvement. Collection paused training3.3995 minutes; judging took343.686 seconds and1,299,008 input/58,639 output tokens. Dollar cost is unavailable.
 
