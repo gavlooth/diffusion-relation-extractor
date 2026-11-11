@@ -12,7 +12,7 @@ import { createHash } from 'node:crypto';
 import { appendFile, mkdir, open, readFile, stat } from 'node:fs/promises';
 import { resolve, join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { SERVICE, ROOT, budgetArithmetic, executionContext, withProductionService } from './runner.mjs';
+import { GPU_ENV, SERVICE, ROOT, budgetArithmetic, executionContext, withProductionService } from './runner.mjs';
 import { validateEntryFile } from './validate-entry.mjs';
 import { prepare as prepareReports } from './prepare-soft-diffusion-synthetic.mjs';
 
@@ -82,9 +82,10 @@ export async function prepareRun({ source, entryPath, probeRoot, fixturePath, ou
         const ownerOut = gpuCheck.stdout.toString().trim();
         if (gpuCheck.exitCode !== 0 || ownerOut) throw Error(`GPU check failed (exit=${gpuCheck.exitCode}): ${gpuCheck.stderr.toString().slice(0, 400)}${ownerOut ? ` owners=[${ownerOut.slice(0, 200)}]` : ''}`);
         await ctx.command(['taskset', '-c', '5-9,15-19', 'flock', '-n', GPU_LOCK, 'timeout', '--kill-after=15s', String(RUN_CAP_SECONDS), 'env',
-          'BURN_DEVICE=cuda', 'DRE_TEST_GPU=1', `DRE_SOFT_DIFFUSION_PROBE_OUTPUT=${probeAbs}`,
+          'DRE_TEST_GPU=1', `DRE_SOFT_DIFFUSION_PROBE_OUTPUT=${probeAbs}`,
           harnessBinary, TEST_FILTER, '--exact', '--ignored', '--nocapture', '--test-threads=1'],
-          { directory: logsDir, name: 'probe' });
+          { directory: logsDir, name: 'probe', gpu: true,
+            gpuEnvironment: { ...GPU_ENV, RUST_MIN_STACK: '16777216' } });
 
       }, recordPause);
       const pauseMinutes = (Date.now() - pauseStart) / 60_000;
