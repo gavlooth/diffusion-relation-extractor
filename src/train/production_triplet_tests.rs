@@ -133,13 +133,27 @@ fn shared_span_native_validation_is_proposed_only_gpu(){
         .map(|value|Tensor::zeros(value.dims(),&device));
     let (tokenizer,_)=dre_text::SentencePieceTokenizer::load(&crate::fixture_tokenizer_config()).unwrap();
     let report=crate::eval::production_validation::extraction_validation(&model,&config,&[example.clone()],
-        tokenizer,&device).expect("native validation evaluates only proposed entities");
+        tokenizer.clone(),&device).expect("native validation evaluates only proposed entities");
     assert_eq!(report["selection_eligible"],true);
     assert_eq!(report["selection_mode"],"proposed_entities");
     assert_eq!(report["counts"],serde_json::json!([0,0,1]));
     assert_eq!(report["modes"].as_object().unwrap().len(),1);
     assert!(report["modes"].get("provided_entities").is_none());
     let proposed=&report["modes"]["proposed_entities"];
+    let mut diagnostic=crate::extract::Extractor::new(config.clone(),model.clone(),tokenizer.clone(),device.clone()).unwrap();
+    diagnostic.record_round_readouts=true;
+    let definitions=model.encode_relations(&tokenizer,&config.ontology.relations,&device).unwrap();
+    let (measured,likelihood)=diagnostic.extract_proposed_with_gold_likelihood(&example,&definitions).unwrap();
+    assert!(likelihood.unavailable.is_none(),"labeled fixture forms exact clean gold events");
+    assert_eq!(likelihood.joint_nll.len(),dre_relations::triplet_head::TRIPLET_ROUNDS);
+    assert!(likelihood.joint_nll.iter().all(|value|value.is_finite()));
+    assert!(measured.round_readouts.iter().all(|round|round.facts.iter().all(|fact|!fact.emitted)));
+    eprintln!("labeled_first_last_inference {}",serde_json::json!({
+        "source_id":example.record.id,"source_sha256":example.record.sha256(),
+        "controlled_model":"tiny64 zero relation compatibility; inference only, no training or quality claim",
+        "native_first_last":proposed["per_round"],"exact_gold_likelihood":likelihood,
+        "same_frame_emitted_counts":measured.round_readouts.iter().map(|round|
+            (round.round,round.facts.iter().filter(|fact|fact.emitted).count())).collect::<Vec<_>>()}));
     assert_eq!(proposed["status"],"complete");assert_eq!(proposed["documents_evaluated"],1);
     assert_eq!(proposed["documents_skipped"],0);assert_eq!(proposed["failures"],serde_json::json!([]));
     assert_eq!(proposed["per_round"].as_array().unwrap().len(),2);
