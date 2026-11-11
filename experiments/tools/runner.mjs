@@ -11,7 +11,7 @@ import { guardResumeErrors, parseTrainingJSON, requireNoProbeRecovery, trainProb
 
 export const ROOT = '/home/christos/dre-scratch/experiments';
 export const SERVICE = 'dre-shared-scorer-20261101.service';
-export const TRAINING_RESUME = '/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/run/latest/resume.json';
+export const TRAINING_RESUME = '/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/run-1823b/latest/resume.json';
 export const GPU_ENV = Object.freeze({
   BURN_DEVICE: 'cuda',
   DRE_CUDA_MEMORY_LIMIT_BYTES: '80000000000',
