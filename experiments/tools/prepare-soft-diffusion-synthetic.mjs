@@ -133,12 +133,12 @@ export function buildReports({ raw, checkpoints, harness_sha256, adapter_sha256,
     return { identity: identities[index], stages: { gold: 1, fixed_target_nll: m.fixed_target_k4, wrong_state_nll: m.wrong_last, graph_nll: m.graph_treatment }, raw: m };
   });
   const semantics = 'H016 synthetic probe: paired fixed-target reveal (k0 vs k4), wrong-state denoising (step1 vs step4), and graph communication noise-penalized difference-in-differences means. Mechanical sums only; learned effects are reported, not judged.';
-  const report = (armRows, armLabel) => ({
+  const report = armRows => ({
     version: 1,
     evaluator_sha256: evaluator,
     model_sha256: model,
     cohort,
-    semantics: `${semantics} arm=${armLabel}`,
+    semantics,
     modes: {
       proposed_entities: {
         documents: armRows.map(row => ({ ...row.identity, counts: {} })),
@@ -146,8 +146,8 @@ export function buildReports({ raw, checkpoints, harness_sha256, adapter_sha256,
       },
     },
   });
-  const control = report(rows, 'control');
-  const treatment = report(treatmentRows, 'treatment');
+  const control = report(rows);
+  const treatment = report(treatmentRows);
   for (const [label, value] of [['control', control], ['treatment', treatment]]) {
     if (value.modes.proposed_entities.documents.length !== 32 || value.modes.proposed_entities.loss_stages.documents.length !== 32) throw Error(`${label} report row parity failed`);
     for (const [i, identity] of identities.entries()) {

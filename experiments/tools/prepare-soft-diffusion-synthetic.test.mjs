@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import { POLICY, STEPS, REQUIRED_CHECKS, validateRaw, modelIdentity, evaluatorIdentity, documentMetrics, buildReports } from './prepare-soft-diffusion-synthetic.mjs';
+import { decide } from './decide.mjs';
 const sha = value => { const { createHash } = require('node:crypto'); return createHash('sha256').update(value).digest('hex'); };
 const checkpoints = STEPS.map(step => ({ step, sha256: sha(String(step)) }));
 const sample = (cp, over = {}) => ({
@@ -96,6 +97,15 @@ describe('documentMetrics and reports', () => {
     const ts = treatment.modes.proposed_entities.loss_stages.documents[0].stages;
     expect(ts).toMatchObject({ gold: 1, fixed_target_nll: 0.3, wrong_state_nll: 0.6 });
     expect(ts.graph_nll).toBeCloseTo(0.525, 12);
+    const entry = {
+      id: 'H016-report-comparability', created: '2026-11-11T00:00:00Z', status: 'registered',
+      claim: 'Paired synthetic reports share measurement semantics.', mechanism: 'Frozen mechanical report adapter.',
+      signature: [{ metric: 'stage:fixed_target_nll', direction: 'down', min_effect: 0 }], guardrails: [], confounders: [],
+      tests: [{ tier: 1, kind: 'offline', cost_minutes: 0,
+        control: { kind: 'report', path: '/reports/control.json' }, treatment: { kind: 'report', path: '/reports/treatment.json' } }],
+      review: { status: 'approved', notes: 'Report-comparability behavioral regression.' }, decision: null,
+    };
+    expect(decide(entry, control, treatment).verdict).toBe('SURVIVES');
 
   });
 });
