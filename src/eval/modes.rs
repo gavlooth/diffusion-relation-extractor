@@ -648,6 +648,72 @@ pub fn write_report(path:&Path,report:&Value)->Result<(),String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(feature="cuda")]
+    #[test]
+    #[ignore="requires managed CUDA, explicit real bundle and saved production options"]
+    fn native54_real_bundle_step_diagnostics_and_document_cost_gpu(){
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+        let bundle=PathBuf::from(std::env::var_os("DRE_INTEGRATION_BUNDLE").expect("immutable converted real bundle"));
+        let saved:crate::train::ProductionOptions=serde_json::from_slice(&std::fs::read(
+            std::env::var_os("DRE_INTEGRATION_OPTIONS").expect("saved production options")).unwrap()).unwrap();
+        let options=Options{bundle:bundle.clone(),prepared_root:saved.prepared_root,documents:54,
+            bootstrap_samples:100,bootstrap_seed:41,threads:1,proposed_only:false};
+        let started=Instant::now();
+        let mut extractor=Extractor::from_bundle(&bundle).unwrap();
+        extractor.record_step_readouts=true;extractor.capture_diagnostics=true;
+        let (examples,identity)=cohort(&options,&extractor).unwrap();
+        let relations=extractor.model.encode_relations(&extractor.tokenizer,
+            &extractor.config.ontology.relations,&dre_core::gpu_device()).unwrap();
+        let setup_seconds=started.elapsed().as_secs_f64();
+        let mut by_tokens=(0..examples.len()).collect::<Vec<_>>();
+        by_tokens.sort_by_key(|&index|(examples[index].tokenized.len(),index));
+        let most_gold=(0..examples.len()).max_by_key(|&index|(examples[index].gold.len(),examples[index].tokenized.len())).unwrap();
+        let representatives=[by_tokens[examples.len()/2],*by_tokens.last().unwrap(),most_gold]
+            .into_iter().collect::<std::collections::BTreeSet<_>>();
+        let mut measurements=Vec::new();
+        for index in representatives{
+            let example=&examples[index];let mut modes=Vec::new();
+            for provided in [true,false]{
+                let started=Instant::now();
+                let (extraction,likelihood)=if provided{
+                    let entities=example.record.entities.iter().map(|entity|EntityMentions{
+                        id:format!("e{}",entity.id),mentions:entity.mentions.iter().map(|mention|SpanInput{
+                            start_byte:mention.start,end_byte:mention.end}).collect()}).collect::<Vec<_>>();
+                    (extractor.extract_mode_with_schema_and_relations(&example.record.id,example.record.text.as_bytes(),
+                        Some(&entities),ExtractionMode::ProvidedEntities,Some(&crate::guidance::record_facts(&example.record)),
+                        &example.output_schema,&relations).unwrap(),None)
+                }else{
+                    let (extraction,likelihood)=extractor.extract_proposed_with_gold_likelihood(example,&relations).unwrap();
+                    (extraction,Some(likelihood))
+                };
+                dre_core::gpu_device().sync().unwrap();
+                let seconds=started.elapsed().as_secs_f64();
+                assert_eq!(extraction.step_readouts.first().unwrap().step,1);
+                assert_eq!(extraction.step_readouts.last().unwrap().step,dre_relations::triplet_head::TRIPLET_STEPS);
+                assert_eq!(extraction.refinement.steps.len(),dre_relations::triplet_head::TRIPLET_STEPS);
+                if let Some(likelihood)=likelihood.as_ref().filter(|value|value.unavailable.is_none()){
+                    assert_eq!(likelihood.joint_nll.len(),dre_relations::triplet_head::TRIPLET_STEPS);
+                    for triple in &likelihood.triples{
+                        assert_eq!(triple.steps.first().unwrap().step,1);
+                        assert_eq!(triple.steps.last().unwrap().step,dre_relations::triplet_head::TRIPLET_STEPS);
+                    }
+                }
+                modes.push(json!({"provided":provided,"seconds_including_gold_diagnostics":seconds,
+                    "gold_diagnostic_seconds":likelihood.as_ref().map(|value|value.seconds),
+                    "metrics":score(example,&extraction,&extractor.config,provided).metrics(),
+                    "first":extraction.step_readouts.first(),"last":extraction.step_readouts.last(),
+                    "refinement":extraction.refinement,"gold_likelihood":likelihood}));
+            }
+            measurements.push(json!({"index":index,"id":example.record.id,"record_sha256":example.record.sha256(),
+                "tokens":example.tokenized.len(),"gold":example.gold.len(),"modes":modes}));
+        }
+        println!("NATIVE54_DOCUMENT_COST {}",json!({"bundle":bundle,
+            "manifest_sha256":crate::train::checkpoint_bundle::checksum(&bundle.join(MANIFEST_FILE)).unwrap(),
+            "cohort":identity,"selection":"token median, longest token count, most gold assertions; deduplicated fixed cohort indices",
+            "setup_seconds":setup_seconds,"measurements":measurements,"seconds":started.elapsed().as_secs_f64(),
+            "scope":"real checkpoint and unmodified native54 documents; not full-cohort quality or a claimed upper bound"}));
+    }
+
     fn rated_fixture(source:&str,votes:usize)->(ProductionExample,Extraction,crate::RelationExtractorConfig){
         use crate::{OntologyConfig,TextConfig,RelationExtractorConfig,fixture_tokenizer_config};
         use crate::extract::{SlotReport,OutputDiagnostics,StepReadout,StepFact};
