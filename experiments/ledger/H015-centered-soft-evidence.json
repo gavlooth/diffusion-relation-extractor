@@ -1,0 +1,99 @@
+{
+  "id": "H015-centered-soft-evidence",
+  "created": "2026-11-11T00:00:00Z",
+  "status": "registered",
+  "claim": "Centering positive-branch endpoint and byte evidence against the actual legal-pair ignorance marginal removes arbitrary suppression from uninformative visible states while permitting informative soft evidence to improve the same fixed hidden target's absolute likelihood. This finite-domain arithmetic admission establishes neither learned denoising nor model usefulness.",
+  "mechanism": "For each document/endpoint let J be uniform on its legal positive token/byte pairs, including positive NONE with its legal byte offset. Define U_token(t)=sum_b J(t,b), U_byte(b)=sum_t J(t,b). State relation Z_R sums1; e=Z_R(EMPTY). Each endpoint state is a positive joint of total1-e; token/byte marginals Z_f both sum1-e. Set logL_f(v)=kappa_f*rho_f*(Z_f(v)-(1-e)*U_f(v)) for token and byte components. Relation retains logL_R(r)=kappa_R*rho_R*(Z_R(r)-1). Apply the sum of selected token/byte log factors only in the circuit's positive branch; relation weights apply in both branches. Reweight a fresh unweighted circuit every step and use its exact weighted normalizer. No circuit path, state shape, separate scorer or branch-normalization mechanism is added.",
+  "signature": [
+    {"metric": "stage:fixed_target_nll", "direction": "down", "min_effect": 0}
+  ],
+  "guardrails": [
+    {"metric": "stage:invariant_failures", "direction": "not_up", "tolerance": 0}
+  ],
+  "correctness_admission": "Every registered arithmetic check must execute and pass before reports exist. Any single failure, missing check, malformed reference, identity mismatch, nonfinite value or exceeded resource allowance aborts preparation directly. The redundant invariant_failures guardrail is not a statistical proof of correctness; valid reports contain actual zero failures in both arms after universal admission.",
+  "source": {
+    "revision": "b55b7b07",
+    "contract": "docs/references/soft_diffusion.md D1-D10; PLAN.md phases0-2",
+    "papers": ["S1 arXiv:2510.17206v2 Eq2-3 and Algorithm1", "S2 arXiv:2610.25723v1 Eq7,10-12 and AppendixE"],
+    "derivation": [
+      "triplet_head.rs205-241 persists normalized relation and positive token/byte subprobabilities; positive NONE is distinct from inactive relation EMPTY. All independently corrupted endpoint conditional joints must be scaled by the same1-e derived from relation, never independently normalized to1.",
+      "byte_contraction.rs14,54-88 includes positive NONE and contracts legal normalized token-conditional byte probabilities with positive token mass. Derive both noise/reference marginals from one legal pair joint; naively setting U=1/token_count and U_byte=1/byte_count is wrong when legal pair multiplicities differ.",
+      "joint_circuit.rs1480-1494 skips endpoint weights on EMPTY. Old subtraction1-e makes diffuse positive states send a fact-only negative likelihood. Original offset1 fixes no mixed-state issue; offset1-e only removes endpoint evidence at exact e=1.",
+      "For ignorance Z_f=(1-e)U_f, the centered log factor is identically0 for every e. At e=1 all positive masses and offsets are0. At absent rho0 every factor is0. These are symbolic identities independent of the leaked H014 numbers.",
+      "Largest-probability visibility, sigmoid cap9 initialized3, continuous revisable state, row0 bias, corrupted-gold weight1 two-pass training, all-to-all document-local GraphMixer and last-step circuit-only output remain unchanged candidates. This kernel is a declared task adaptation, not an equation attributed to S1/S2."
+    ],
+    "checkpoint": null,
+    "checkpoint_reason": "Arithmetic-only: no model, checkpoint, CUDA build, corpus or production action. Pin immutable model/backend/optimizer state in the later independently admitted synthetic tier."
+  },
+  "prior_exposure": {
+    "entry": "H014-soft-masked-diffusion",
+    "disposition": "Withdrawn unrun, not KILLED by decide.mjs. Before approved registration/commit an independent review improperly executed all64 original signature fixtures and a bootstrap; source/output are retained locally. This new kernel is prospective, but the fixture family is already exposed. The same cohort/criterion is retained to avoid post-result selection; success is arithmetic compatibility only, never fresh task-quality evidence.",
+    "scratch_source_sha256": "908353024412f68cd7e6158997e5127d080ea226d3aaa3f96e9dafac2ead2cf8",
+    "scratch_output_sha256": "5adf0b54e5d8af30e2f334949659ac2e46776b1832a9447392506061c48930a4",
+    "unchanged": "Do not tune strengths, visibility, corruption, support, target, fixture parameters, random streams, metric or signature using leaked values. The only mechanism change is the legal-pair-marginal reference subtraction. No H015 numerical calculation has been authorized before independent review and commit."
+  },
+  "design_choice": {
+    "chosen": "Legal-pair-marginal reference centering. Extra cost is one document-local reference vector per token/byte support and one elementwise subtraction, without a new circuit pass, tape or learned parameter. Reference is fixed by immutable source legality; repeated slots share it where their supports match. Production memory/runtime remain unmeasured.",
+    "old_offset": "Subtracting1-e from every positive value sends nonzero penalties under ignorance and biases fact versus EMPTY even before informative evidence. H014 is withdrawn; it is not a supported compatibility mode.",
+    "rejected_alternative": "Branch-normalized evidence could divide by the current circuit's expected evidence on the positive event, requiring additional exact conditional/partition work and careful shared-root/document semantics. It is unnecessary to establish the concrete ignorance-neutrality invariant, so is not selected or queued.",
+    "contract": "D1 immutable source; D2 finite full-support factors cannot create absorbing unsupplied commitments; D3 same state enters query/evidence, zero absent evidence, fresh base normalization; D4 weight1 corrupted-gold training unchanged; D5/D6 shared revisable reverse-state semantics unchanged; D7 graph requirement unchanged; D8 circuit-only outputs unchanged; D9 absolute fixed-target and paired first/last model metrics remain required later; D10 extra reference cost must be measured on CUDA before deployment. No D1-D10 deviation is requested."
+  },
+  "frozen_policy": {
+    "eta": 0.5,
+    "initial_steps": 4,
+    "visibility": {"statistic": "max probability; endpoint/byte max includes separate inactive e", "scale": 0.9, "slope": 8, "threshold": 0.5, "absent": 0, "supplied": 1},
+    "evidence": {"strength": "9*sigmoid(raw)", "initial": 3, "relation_offset": 1, "endpoint_byte_offset": "(1-e)*U_f(v)", "fresh_base_each_step": true},
+    "corruption": "All-hidden atom0.15; otherwise t~Uniform(0,1]. Each of the five annotation fields is independently shown with probability1-t. Shown values have sharpness a~Uniform(0.3,1), wrong-value probability0.1 using pass0 most probable legal non-gold alternative; singleton support records wrong_not_available and retains the legal gold value. Endpoint token/byte marginals derive from the same a*delta(legal pair)+(1-a)*J, scaled by1-e after relation construction. Hidden field absent markers force rho0 even if another component implies a nonuniform marginal. Own-prediction soft-masking probability0.5, eta0.5, applied to hidden fields in pass2; retain softly shown/wrong known targets in weight1 likelihood. At t1 reuse matching pass0. Partial-annotation unknowns never become EMPTY; auxiliary losses retain independent validity masks.",
+    "output": "No final scorer. Initial later-model proposal: K4,40 circuit draws/step, legal coherent last-step marginal-mode candidate; final circuit re-scores all proposals. Maximum-over-slots logP(event)-logP(EMPTY), report event P from that same slot, deduplicate without summing proposals. These model mechanisms are not built/admitted by this arithmetic entry."
+  },
+  "arithmetic_design": {
+    "preparer": "experiments/tools/prepare-soft-diffusion-arithmetic.mjs",
+    "fixture_policy": "H014-arithmetic-v1",
+    "cases": 64,
+    "case_identities": "Exactly the previously proposed64 fixture identities: source finite-domain-arithmetic, language und, id H014-case-000 through H014-case-063. record_sha256 is SHA256 of canonical complete fixture. Cohort SHA256 binds ordered identities; both reports and both loss-stage arrays have exactly those same64 identities, no selected omissions.",
+    "random_stream": "u(index,purpose)=first13hex(SHA256(UTF8 H014-arithmetic-v1 + NUL + decimal index + NUL + purpose))/2^52; fixture purposes empty, relation, root. Unchanged from H014.",
+    "joint": "Root0 prior=.35+.3*u(root), root1 complement. e=.15+.1*u(empty), a=.8+.1*u(relation). Root0 relation [EMPTY,A,B]=[e,(1-e)*a,(1-e)*(1-a)]; root1 swaps A/B. Each endpoint pair support [(0,0),(0,1),(1,0),(NONE,0)]. Subject-start root0 masses [.7,.1,.1,.1], root1 [.1,.1,.7,.1]; other endpoint joints uniform. Thus U_token=[.5,.25,.25], U_byte=[.75,.25], not uniform independently. Full support includes positive NONE; inactive EMPTY collapses endpoint assignments to one event. Enumerate1026 root/tuple rows, no sampled or trained model.",
+    "paired_target": "Target A and shown pair0 on even cases, B/pair2 on odd. Control all fields absent; treatment only subject-start softly shown with sharpness.75. Relation stays absent in both; state relation is uniform so its e is1/3, distinct from fixture base e. Score absolute -log P(target relation), marginalizing exactly the same endpoint support in both arms; do not switch to odds A/B or condition on positive.",
+    "oracle_checks": [
+      "Independent explicit root/tuple enumeration versus source-derived root-wise sum-product for weighted partition, normalized relation and positive endpoint joint marginals, including token/byte marginals; rho0 recovers unweighted circuit.",
+      "Common1-e token/byte normalization at e={0,.25,.5,.75,1}; preserve positive NONE distinct from inactive, legal-pair coupling, single support and empty-support rejection. Sample independent shown flags including relation with matching absent markers, then derive both endpoint marginals from one joint. Damped updates preserve common mass.",
+      "Ignorance log factors and positive-versus-EMPTY shift exactly zero for all tested e when Q=J, not just e1. Check the nonuniform U_token/U_byte references explicitly, and compare mixed informative-state weights against k*rho*(1-e)*(Q-U), including positive NONE.",
+      "Analytic log-partition and target-NLL gradients for evidence strength, visibility scale/slope/threshold and base relation logit versus symmetric finite differences h1e-5; raw strength {-30,log(.5),0,30} remains finite and effective cap<=9.",
+      "Four eta.5 updates, repeat then answer flip, probability normalization, reduced visibility on answer flip,33/4097 supports, actual local advance preserving supplied relation/endpoint while unsupplied endpoints change. This is arithmetic, not proof of production supplied-field handling.",
+      "Weight1 mixture integral and unchanged known-target inclusion at softened/wrong states; analytic truncated integral.15+.85*log(1/cutoff) demonstrates why1/t diverges as cutoff->0. Finite cutoff observations alone are not the proof.",
+      "Compute Q={2,64,2048},h512 document-local complete edge count, CSR i32 source-index bytes4*Q^2 plus4*(Q+1) offset bytes (plan.rs75-84),2*Q^2*h forward multiply-add estimate and slot activation bytes. Label arithmetic estimates, never CUDA runtime or complete GraphMixer backward memory."
+    ],
+    "numerics": "FP64 absolute normalization/contracted-oracle tolerance1e-10:1026 nonnegative terms and epsilon2.22e-16 imply roughly1e-12 rounding envelope;1e-10 permits ordering differences without admitting missing branches. Symmetric h1e-5 gives O(h^2) truncation and O(epsilon/h) cancellation; absolute gradient tolerance1e-6 is conservative for the bounded fixture parameters. Record every residual, not only pass/fail. These are numerical correctness tolerances, not task-effect gates.",
+    "reports": "Nonnegative fixed_target_nll in stage numerator, gold=1 per fixture. Empty count objects, no invented TP/FP/F1. evaluator_sha256 hashes exact committed preparer; model_sha256 hashes canonical finite-joint specification explicitly not a checkpoint. Equal cohort/model/evaluator/semantics in both arms. Admission manifest binds committed entry, source and report hashes. Reference validation must pass before its zero failure count is admitted; any failed/missing implementation invariant aborts rather than relying on bootstrap.",
+    "resources": "No GPU, checkpoint, corpus or service operations.60-second external wall-clock cap; preparer records elapsed time/maxRSS and refuses reports beyond60s or512MiB observed peak RSS. Zero GPU pause minutes does not mean CPU preparation is free. Fresh outputs only; no overwrite."
+  },
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "requires_survival": [],
+      "control": {"kind": "report", "path": "/home/christos/dre-scratch/experiments/H015-centered-soft-evidence/arithmetic/control.json"},
+      "treatment": {"kind": "report", "path": "/home/christos/dre-scratch/experiments/H015-centered-soft-evidence/arithmetic/treatment.json"},
+      "purpose": "Arithmetic compatibility only; engineered/exposed fixtures cannot establish useful learned diffusion or grant full-head permission.",
+      "preconditions": [
+        "Independent different-model review of exact entry/preparer, with review content digest in tracked notes and identities only in ignored session report. Approved entry and source must be committed before any new-kernel numeric evaluation; no scratch substitute.",
+        "Sequence: review code, commit approved registration/source, synchronize that commit into a fresh isolated Spark experiment checkout (or an explicitly admitted clean dedicated checkout; never reset an unrelated mirror), generate arithmetic reports, validate entry, runner dry-run, runner execution. Runner dry-run requires existing reports; do not fabricate files to satisfy it.",
+        "Preparation verifies committed entry and unchanged tracked source, computes every registered correctness check and aborts admission on any failure before report publication. Reports/manifest/evidence remain immutable after generation. Invoke timeout60s; no model build/check or GPU launch.",
+        "Report-only runner batch uses existing runner.lock O_EXCL PID protocol and daily_pause_minutes0. Accept only decide.mjs SURVIVES/KILLED. A failed fixed-target signature ends this candidate without tuning or longer rerun.",
+        "Survival permits only independently designing/registering the smallest CUDA synthetic mechanism test. No full production head, adaptation comparison,192-update run, deployment or optional phase9 queue is admitted."
+      ]
+    }
+  ],
+  "next_admission": "After arithmetic survives, separately reviewed minimal Spark CUDA synthetic probe on the smallest existing circuit/GraphMixer surface: shared-entity facts, disjoint heldout names/combinations, corrupt gold plus detached prediction, fixed-target reveal and wrong-confident recovery, paired first/last likelihood and exact recovery, repeated facts and other-slot perturbation with disabled-message attribution. Freeze source/executable/model identity and time/memory budgets from actual Spark timings, include build/start/save/resume cost; service pause/resume through existing protocol, never modify pinned production source. Synthetic success remains necessary not sufficient for real-data deployment.",
+  "confounders": [
+    "The fixture cohort is designed and exposed under the old kernel. Bootstrap is conditional on this family, not fresh generalization, corpus or checkpoint uncertainty; no real quality claim follows.",
+    "Marginal reference centering guarantees neutrality only when state equals the legal-pair ignorance reference, and at exact EMPTY/absent. It does not generally preserve branch probability for arbitrary informative states; measure absolute target likelihood and retain relation-only/full-kernel odds evidence.",
+    "Token/byte marginal evidence is an approximation to a full joint evidence function. Legality/corruption use a common joint; circuit exact byte integration still enforces legal pairs. This does not turn marginal state into independent invented byte offsets.",
+    "Finite FP64 oracle does not validate production CUDA kernels, GraphMixer communication, backward tapes, memory, learned denoising or task extraction. Those require later registered remote CUDA evidence.",
+    "A prior review's false summed-over-all-values explanation was rejected from source algebra. Retain its unregistered evidence honestly without adopting incorrect numerical causal claims.",
+    "All earlier diffusion contract mechanisms remain requirements; this cheap tier cannot substitute arithmetic success for useful reverse steps or circuit-only production output."
+  ],
+  "review": {"status": "approved", "notes": "Independent final source review approved arithmetic-only admission: centered legal-pair references/derivatives, source-derived sum-product versus enumeration, universal correctness abort, unchanged absolute-target criterion/fixtures, prior-exposure disclosure and limited inference. Approval text SHA256 78b065bdc01c4771b272c384f62bcfbfb1226e2768d86d552a9776bd358c32f9. Fresh isolated Spark checkout clarification and source-matched CSR storage accounting do not change numerical definitions. Reviewer identities and exact review text are retained only in the ignored session report. No centered-kernel numerical execution occurred before this approval."},
+  "decision": null
+}
