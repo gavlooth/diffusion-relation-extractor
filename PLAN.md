@@ -8,6 +8,12 @@
 
 Measured on the production mean on 2026-11-11 (216 validation documents): gold log-probability per factor at round 1 equals round 10 within 0.1 nat, while rounds take 54% of update time. This shows the cost of ineffective refinement; the missing mechanisms, not a flat metric alone, establish the contract violation. The contract, its two sources (soft masking and Codpula), the owner's decisions and the history are in [docs/references/soft_diffusion.md](docs/references/soft_diffusion.md); `AGENTS.md` makes it binding. The ranked candidates in the bottleneck search below are superseded where they assume the tuple scorer stays.
 
+**Target (D1–D10).** Each annotation field carries a distribution `Z` and visibility `ρ ∈ [0,1]`. The denoiser reads `(1−ρ)·mask + ρ·ΣZ·E` and other slots' current states; the Codpula circuit supplies the joint distribution under that soft evidence. Training corrupts gold and uses detached first-pass predictions before a gradient-bearing denoising pass. Extraction starts all unsupplied fields hidden, refines for K steps and reads facts from the final circuit, without a separate final scorer.
+
+**Reviewing the edits.** Concrete details below are restored from the earlier plan and reference design. Each **Edit rationale** distinguishes a mathematical correction, an untested design alternative or an execution-policy change. Proposed numbers remain visible; withdrawn experiments are not reauthorized. This is not a new implementation or a new experimental result. The reason for restoring the Why paragraph, target, API names and defaults is simple: their deletion lost useful evidence and specificity, not unnecessary complexity.
+
+Comparison points: `69353cdb` contains the earlier committed plan/reference; `87ad6cd0` contains the rewrite; `62fe5837` restores Why. The intervening expanded draft was not committed, so its additional details are restored from the recorded draft rather than presented as a Git-recoverable version. Review the old and current wording alongside the local rationale; neither an estimate nor an editorial explanation counts as experimental evidence.
+
 ### Design choice and expected return
 
 | Candidate | Expected gain and evidence | Cost and effort | Decision |
@@ -16,9 +22,9 @@ Measured on the production mean on 2026-11-11 (216 validation documents): gold l
 | Restore soft-state denoising around the existing circuit | Directly restores the missing input, target and interaction paths; S1/S2 motivate them, but task-specific gain remains unmeasured | Moderate rewrite of head, training and extraction; reuse encoder, circuit and pointer weights | Chosen: best expected gain per cost |
 | Replace the encoder/circuit as well and add all research-watch ideas | Could raise capacity, but no evidence these changes address the present failure better | Highest compute, migration and attribution cost | Defer: first establish a useful diffusion process |
 
-**Delete in the replacement:** the own-evidence ten-round training objective, `set_relation_gold`, signed evidence-strength networks and obsolete feedback gates, separate tuple `scoring_output`, scoring replay and its losses, self-only slot edges, and obsolete fixed-ten-round configuration. Replace discrete round conditioning with shared noise/progress conditioning rather than assuming it is unnecessary.
+**Delete in the replacement:** the own-evidence ten-round training objective; `set_relation_gold`; `relation_strength`, `token_strength`, `byte_strength`; `field_gates`; `feedback_context_input`/`feedback_context_output`; separate tuple `scoring_output`; scorer pool replay and its losses; self-only slot edges; obsolete fixed-ten-round configuration. The ten-row step embedding was originally to become one learned bias copied from row 0; continuous noise/progress conditioning is a later proposed alternative, to be assessed explicitly rather than silently substituted.
 
-**Keep:** encoder and relation definitions; H2 span prior; pointer heads; normalized joint circuit and document latent; exact conditional queries; slot planning and matching; circuit candidate sampling; same-entity and duplicate handling where independent of the removed scorer. Keep tuple features needed by the evidence-span head. Migrate only semantically unchanged weights. Numerical first-step equivalence is a test, not an assumption.
+**Keep:** encoder and relation definitions; H2 span prior; pointer heads; normalized joint circuit and document latent; exact conditional queries through `CircuitEvidence` and `CircuitCall::weighted`; slot planning and matching; circuit candidate sampling/pooling; same-entity linker and duplicate detector where independent of the removed scorer. Keep tuple features needed by `evidence_for_candidates`. Migrate semantically unchanged weights. Numerical first-step equivalence is a test, not an assumption.
 
 ### Order and ownership
 
@@ -38,6 +44,8 @@ flowchart TD
 ```
 
 One integration owner fixes the state and loss contracts first. Training, extraction and migration can then be independent implementation slices; no parallel edits to the shared head. These are future tasks, not agents launched by this plan.
+
+**Edit rationale — sequence changed, not just wording.** The earlier expanded draft put the ledger and critic in phase 7, after core implementation and synthetic training. `experiments/README.md` requires prospective registration and the cheapest surviving tier before the full build. That is why admission now comes first. The original parallel slices—training, extraction and migration after the shared API—remain.
 
 ### Phase 0 — Register the mechanism before building it
 
@@ -65,6 +73,8 @@ Use a disposable Bun finite-domain script and existing reports. No model trainin
 
 Initial numerical proposals: `η=0.5`, K=4, `p_sm=0.5`, positive evidence strength initially 3 nats. Freeze corruption sharpness, wrong-state frequency and visibility parameters in the reviewed entry before measuring their effects; do not turn guesses into owner requirements.
 
+The full original noise distribution, sharpness range, wrong-value rate, visibility equation and initial scalars are restored in the reference note's [baseline design](docs/references/soft_diffusion.md#baseline-design-chosen-2026-11-11-under-the-owners-delegation). They are candidate settings to assess here, not missing details to invent independently.
+
 **Advance only if:** the registered offline checks survive. A faulty kernel or estimator is redesigned and registered before proceeding, not patched after seeing a favorable result.
 
 ### Phase 2 — Minimal synthetic denoising probe
@@ -79,26 +89,32 @@ Use the smallest existing circuit/head surface capable of expressing the depende
 
 **Output:** a reproducible result demonstrating the mechanism can use soft state and other slots. Keep a deterministic behavioral regression fixture after success; remove disposable probe machinery. Synthetic success is necessary evidence here, not proof of real-data quality.
 
+**Restored probe specifics and edit rationale.** Use two or three facts, including a shared subject; measure step 1 versus step 4 exact match, repeated-fact share and fixed-target likelihood. The original alternatives were own-prediction-only training and `γ=0` communication. Keep them for attribution, but replace "both show no gain" with the registered difference: another method can also learn the task. The original CPU estimate was minutes; the GPU fallback was `src/eval/integration_suite.rs` within 300 seconds. Neither estimate proves the whole training probe fits. Preserve them as unmeasured planning estimates and include compilation, startup and save/resume separately before admitting a pause.
+
 ### Phase 3 — Shared head and soft-state interface
 
-Files: `crates/dre-relations/src/triplet_head.rs`, `graph.rs`, `plan.rs`, and their existing tests.
+Files: `crates/dre-relations/src/{triplet_head.rs,graph.rs,plan.rs,triplet_head_tests.rs,triplet_tests.rs}`. Earlier inspection sizes were 1,095 lines for `triplet_head.rs`; line counts are historical navigation context, not an implementation limit.
 
 | Component | Implementation contract |
 |---|---|
-| State | Replace episode feedback caches with one `FieldState`: normalized relation, endpoint and byte distributions; visibility; continuous noise/progress value. Document inactive endpoint mass and byte/endpoint coupling. The circuit's joint distribution remains the source of marginals. |
-| Soft query | `(1−ρ_f)E_MASK,f + ρ_f Σ_v Z_f(v)E_f(v)` using full legal support. No hard predicted commitments or top-k truncation. |
+| State | `FieldState` replaces `TripletEpisode.previous_marginals`; proposed layouts and normalized inactive-mass requirements are in the reference baseline. Remove obsolete `previous_hidden`, `repeats`, `root_summary`, `circuit_confidence`, `relation_gold`, `round`. Store any selected progress representation consistently in training and extraction. |
+| Soft query | `(1−ρ_f)E_MASK,f + ρ_f Σ_v Z_f(v)E_f(v)` in `relation_field`, `subject_field`, `object_field`; remove additive `neural` and obsolete field gates. Full legal support; no hard predicted commitments or top-k truncation. |
 | Visibility | Learned confidence-dependent visibility initialized to slow-start progress. Constrain scale to `[0,1]` and entropy slope nonnegative; hidden means exactly zero. Permit visibility to fall when an answer changes. Use the same equation in corruption and inference. |
-| Circuit evidence | The phase-1-checked positive likelihood is applied once to current potentials; normalize after weighting. Never multiply earlier posteriors into the new posterior repeatedly. |
-| Progress | Replace the fixed-ten-row mechanism with conditioning usable at any registered noise level/step budget. Preserve the old initial bias if mathematically equivalent; verify rather than promise bitwise equality. |
+| Circuit evidence | Use `CircuitCall::weighted` with the phase-1-checked likelihood and correct weighted normalization. Remove `strengths_for_state`, `EvidenceStrength` and `relation_weights`' gold branch. Never repeatedly multiply earlier posteriors into the new one. |
+| Progress | Original proposal: replace ten-row embedding with row-0-initialized bias, letting state carry progress. Later proposal: continuous noise/progress input. Phase 0 selects one; neither has measured superiority here. First-step preservation must be tested under the selected design. |
 | Cross-slot messages | Read current soft states of all document slots, not just source features or each slot itself. Begin with all-to-all attention. An interpolation initialized to self-only may ease migration, but a zero unused interaction path is not completion. |
-| API | One `step(..., state, progress, supplied) -> TripletStep`; one extraction of predicted marginals; one shared soft `advance` operation. Training corruption builds the same state type. Sampling is separate from state update. |
+| API | Original `step(plan, slots, cache, context, relations, domains, state, supplied) -> TripletStep`; `TripletStep::predicted_state()` exposes marginals currently computed by `advance`; `FieldState::advance(&predicted, η)`; `FieldState::from_shown(assignments, shown mask, sharpness a, wrong values)` is the gold-to-state constructor. Add a progress argument only if that design is selected. Sampling stays separate. |
 | Memory | Reuse state buffers where safe; avoid duplicated Q×T tensors and tapes. Measure full packed shapes. If all-to-all is too costly, choose a measured cheaper communication topology that still lets slots exchange information; no silent self-only return. |
 
 Behavior checks: normalized state after repeated updates; finite gradients through visibility/evidence; exact supplied fields stay fixed; wrong unsupplied values remain revisable; cross-slot perturbations change the intended other-slot conditional; document boundaries prevent cross-document messages. Run the existing crate checks after integration, not independently inside each worker.
 
+**Restored test details and edit rationale.** In `triplet_head_tests.rs`/`triplet_tests.rs`, test no-state versus the old first-round fixture, `γ=0` versus the self-edge graph, zero visibility for absent state, increasing visibility as normalized entropy falls, gradients of the three visibility parameters per family, and normalization after advance including EMPTY. For an informative true field, compare the direction of another target's likelihood change under sharp soft versus hard evidence; do not assert their values are equal. Keep legal alternatives nonzero. The draft's bit-for-bit parity promise becomes measured numerical parity because changed operation ordering can round differently. After integrated caller migration run `cargo check --locked --offline --lib --bins`; CPU checks alone do not establish GPU gradient behavior.
+
 ### Phase 4 — Training objective
 
 Files: `src/train/{production_triplet.rs,production_loop.rs,production_query.rs,production_triplet_tests.rs}`, `src/config.rs`.
+
+Original inspection size: `production_triplet.rs` 1,497 lines. Concrete retained losses: `document_event_loss`, `partial_negative_tuple_loss`, `coverage_loss`, `evidence_loss`, alias and duplicate losses. Removed losses/settings: `candidate_score_loss`, `pool_score_loss`, `candidate_score_loss_weight`. The per-round streaming adjoint machinery reduces to the one gradient-bearing pass; inventory and encoder dependencies must still be preserved.
 
 1. All-hidden detached pass: keep gold-to-slot matching and required candidate/negative inventory.
 2. Corrupt assigned gold with the registered distribution. Draw randomness from existing document/slot/field-indexed streams so resume is reproducible. Partial-source unannotated tuples stay unknown; only justified negatives or exhaustive unmatched slots become EMPTY targets.
@@ -109,13 +125,19 @@ Files: `src/train/{production_triplet.rs,production_loop.rs,production_query.rs,
 
 Metrics: noise level, visibility and entropy by field family, separate loss terms, evidence strength, cross-slot interaction, gradient norms, time and memory. Sample assignment stability on a fixed diagnostic subset; do not build a history cache for every streamed document.
 
+**Restored metric mapping and edit rationale.** `metrics.jsonl` records t, shown-field share, separate losses, `ω`, `κ`, `γ`, mean visibility by family; obsolete `rounds[]` is replaced by named denoising-pass/validation-step data. The draft requested assignment changes since each document's previous exposure. Restricting this to a fixed diagnostic subset is a cost/design choice to avoid a corpus-wide history cache, not a mathematical requirement; record the subset and interval so a reviewer can judge its representativeness.
+
 Tests cover loss-target inclusion, exact-condition exclusion, wrong-state correction, partial-label semantics, negative-only documents, supplied-entity boundaries and deterministic resume. Existing scoring-only tests disappear with the scorer.
+
+The original CPU cases were shown-mask statistics, "fully shown triple carries no loss" and "wrong shown value is in the loss." Correct the second to exclude only exactly observed targets from the denoising term, not softened targets or unrelated auxiliary losses. Keep the three named GPU regressions: checked negatives, WebRED negative-only and boundary mask.
 
 **Cost hypothesis:** fewer gradient-bearing head passes should reduce update cost. The historical 54% round share is not enough to promise a 40% total saving: new graph work and matching remain. Measure tokens/s, documents/s and peak memory at production packing.
 
+**Restored estimate and edit rationale.** The draft estimated three head forwards and one backward instead of ten of each, reducing the head's update-time share from measured 54% to about 13%, or roughly 40% total savings. The 13% and 40% are unmeasured estimates, not results. New all-slot attention and unchanged inventory work make linear pass-count extrapolation unreliable; keeping the estimate visible lets the runtime measurement confirm or reject it.
+
 ### Phase 5 — Extraction, probability and abstention
 
-Files: `src/extract.rs`, `src/extract/{selection.rs,terminal.rs,rounds.rs}`, existing extraction tests, circuit pool helpers, affected `src/bin/` consumers.
+Files: `src/extract.rs` (671 lines at the earlier inspection), `src/extract/{selection.rs,terminal.rs,rounds.rs}`, `src/extract/tests.rs`, `crates/dre-relations/src/{gpu_pool.rs,gpu_scorer_replay.rs,pair_context.rs}`, `src/bin/{extract.rs,collect_training_tuples.rs,triplet_influence.rs}`.
 
 1. Start unsupplied fields hidden; run the shared reverse operation at K=4 initially. Preserve supplied entities as exact constraints.
 2. Sample circuit candidates during refinement, preserving candidates as proposals rather than irreversible commitments.
@@ -126,9 +148,11 @@ Files: `src/extract.rs`, `src/extract/{selection.rs,terminal.rs,rounds.rs}`, exi
 
 Checks: a pooled candidate is re-ranked when later evidence changes; stale early probabilities cannot win; EMPTY can defeat a positive; supplied entities remain fixed; duplicate proposals do not change selection. Recheck probability normalization under supplied and unsupplied modes.
 
+**Restored output mapping and edit rationale.** `candidate_log_probs` supplies exact candidate event log-probabilities; `candidate_probabilities` supplies normalized probabilities for reporting. The proposed selector input is event logP minus EMPTY logP; `selection.rs` and `terminal.rs` must label and use that quantity consistently. The earlier proposal to delete all "scores are energies, not probabilities" wording was overbroad: replace it with the actual quantity, not a blanket assertion that every score is a probability. Retain the fixture where circuit ordering determines output, and verify provided-entity hard evidence. Early proposals can be dropped when the final circuit makes them unlikely; compare pool gold coverage, not merely pool size.
+
 ### Phase 6 — Checkpoint identity and migration
 
-Files: `src/config.rs`, `src/model.rs`, a migration command under `src/bin/`, and averaging utilities only where their tensor schema requires changes.
+Files: `src/config.rs`, `src/model.rs`, proposed `src/bin/migrate_soft_diffusion.rs` beside existing `migrate_dataset_labels.rs`, and `src/bin/average_weights.rs` only where its tensor schema requires changes. Update `TRIPLET_MODEL`, `JOINT_WEIGHTING_POLICY`, `proposal_rng_policy`; strict loading must reject mismatched identities.
 
 - Assign new model/objective/random-policy identities; old bundles cannot silently load as the new model.
 - Freeze the input bundle and hashes before a probe. Copy semantically unchanged tensors; initialize new tensors explicitly; omit removed tensors.
@@ -137,9 +161,11 @@ Files: `src/config.rs`, `src/model.rs`, a migration command under `src/bin/`, an
 - Compare initial first-step outputs where the migration was designed to preserve them, with a numerical tolerance measured from the same backend. If equivalence does not hold, locate the changed computation and declare it; do not conceal it with a loose tolerance.
 - Keep old bundles immutable as recoverable history, not a second supported implementation.
 
+**Restored migration proposal and edit rationale.** The earlier plan copied kept tensors and both Adam moments byte-for-byte from the newest production mean, retained loader/RNG/schedule state, initialized `ω`, `κ`, `γ` and a row-0 step bias, and dropped removed tensors/moments. Retain byte-for-byte preservation for semantically unchanged tensors from a valid raw resume, but an averaged model does not establish compatible moments. The original 54-document first-round/first-step comparison remains a candidate cohort; verify its identities and numerical noise. This check establishes migration equivalence only where intended, not successful new cross-slot behavior.
+
 ### Phase 7 — Diagnostics and short GPU verification
 
-Files: `src/eval/{modes.rs,loss_stages.rs,production_validation.rs,integration_suite.rs}`, `src/train/production_gold_likelihood.rs`; experiment report/decision tools only for required metrics.
+Files: `src/eval/{modes.rs,loss_stages.rs,production_validation.rs,integration_suite.rs}`, `src/train/production_gold_likelihood.rs`, `experiments/tools/{decide.mjs,validate-entry.mjs}`, `experiments/README.md` only for required metrics/contracts.
 
 | Diagnostic | Paired measurement | What it identifies |
 |---|---|---|
@@ -152,6 +178,10 @@ Files: `src/eval/{modes.rs,loss_stages.rs,production_validation.rs,integration_s
 
 Store per-document numerical deltas, not only counts of wins. Bootstrap paired documents for evaluation uncertainty; record checkpoint variation separately. Do not demand a monotone reveal curve for every document or simultaneous F1/likelihood gains at every checkpoint. A synthetic regression catches broken mechanics; real-data usefulness follows the registered experiment verdict.
 
+**Restored report proposal and edit rationale.** Keep k=0..4 reveal measurements with sharpness1, but choose one fixed hidden target and reveal k of the other four annotation fields. The draft proposed `gold_last_step_more_probable`, `gold_reveal_helps` (k4 versus k0), and `first_step_tp/fp/fn` through existing `stage:` metrics. Win counts can remain supplementary; retain per-document log-probability deltas and target counts because a win by 0.001 and a loss by 10 must not look balanced. Extend the decision tool only if its current metric representation cannot express the registered effect. The old deploy check required both significant F1/likelihood gains and a rising reveal curve; D9's in-place rationale explains why fixed-target and checkpoint-aware evidence replaces that test without accepting ineffective refinement.
+
+Original evaluation-cost estimate: four steps, one first-step decode and five reveal passes, roughly the head work of the old ten rounds. This was not timed and omitted possible extra per-target queries; measure the actual diagnostic workload.
+
 Future GPU sequence:
 
 1. Runner saves and pauses production at an update boundary; checks exclusive GPU use and budget; resumes production on success or failure.
@@ -160,12 +190,23 @@ Future GPU sequence:
 4. Only if cheap evidence survives, register the smallest adaptation comparison justified by measured noise and throughput. Pin both arms to equivalent initialization, data order, optimizer treatment and checkpoint summary; unrelated production continuation is not a matched baseline.
 5. Evaluate the targeted component signal first. Expand evaluation or training only when its expected information and gain justify the measured cost. There is **no automatic 192-update or hours-long comparison** in this plan. If the affordable probe cannot resolve quality, record that limitation rather than pronounce success or failure from one F1 value.
 
+**Original GPU schedule, retained for review—not authorization:**
+
+| Draft test | Proposed work and estimate | Edit rationale / current status |
+|---|---|---|
+| A | Migrated model on54 validation documents, about8minutes | Keep migration check; verify measured save/start/inference overhead before setting the pause limit |
+| B |24 updates then54-document D9 evaluation,30–40minutes | Proposed adaptation length, not measured adequacy. Finite losses and changing γ/κ prove execution, not useful denoising; absent reveal gain at24 updates alone does not prove permanent incapability |
+| C |192 updates, five-checkpoint averages,3–4hours, against old production continuing over that window | Withdrawn automatic comparison. The owner rejected hours-long work before cheap usefulness evidence; production at a different checkpoint/data stream is not a matched arm |
+| Cutover |216-document comparison with the same averaging in both arms | Larger evaluation remains conditional on earlier evidence and justified cost, not an automatic next item |
+
+The original proposed ledger name was `H014-soft-masked-diffusion`. Recheck availability before registration. Preserve the intent of an adaptation window and multiple-checkpoint summary; choose its size prospectively from noise and throughput instead of treating24 or192 as established answers.
+
 ### Phase 8 — ROI decision and clean cutover
 
 - Deploy only after the owner invariants are implemented, integration checks and real runtime smoke pass, and the registered evidence supports useful refinement at acceptable cost. Do not deploy a zero-interaction graph or a scorer-backed output under the new name.
 - Choose K by end-to-end gain/cost, allowing intermediate steps that enable later benefit. Report the difference, uncertainty and latency against the matching baseline.
 - In the replacement commit remove superseded mechanisms, their options, callers and tests; no dormant legacy path. Historical checkpoints/commits remain available for recovery.
-- Update `docs/SPEC.md`, `docs/triplet_diffusion_design.md`, `README.md`, integration and cost documentation to the implemented behavior. Retain the source references, owner requirements and history; remove the current noncompliance status notes only when actually resolved.
+- Update `docs/SPEC.md`, `docs/triplet_diffusion_design.md` §2–4, `README.md`, `docs/integration_suite.md`, `docs/triplet_head_cost.md` and `experiments/README.md` to implemented behavior. Retain source references, owner requirements and history; remove current noncompliance status notes only when actually resolved.
 - Save the local report, commit source changes, deploy through the normal service procedure, and verify real extraction plus a training update/save/resume. No new experiment results are implied by this plan.
 
 ### Phase 9 — Optional enhancements, selected by observed failure
@@ -180,17 +221,23 @@ Future GPU sequence:
 
 Soft masking and Codpula remain the defining references. Other papers are optional evidence, not a checklist. Every new mechanism needs its own entry and cheap test; no queue of automatic builds.
 
+**Edit rationale — preserve priority without inventing evidence.** This was originally a fixed queue, with learned revision restricted to mid-trajectory. Keep the candidate list and source links in the reference note; evaluate the timing restriction rather than import it untested. Likewise, exact within-slot circuit queries are not automatically free cross-slot influence measurements. Optional papers do not define the core head.
+
 ### Risks and response
 
 | Risk | Response before spending more |
 |---|---|
 | A normalized circuit still produces unhelpful reverse updates | Fixed-target likelihood and wrong-state recovery distinguish normalization from denoising; stop the candidate if the registered signal is absent |
-| Removing the scorer exposes poor EMPTY calibration | Measure odds and output counts by source early; improve normalized likelihood or justified negative supervision, not a replacement final scorer |
+| Removing the scorer exposes poor EMPTY calibration | The earlier plan recorded 96.6% of slots preferring a fact on its baseline; this is a historical diagnostic, not a post-change forecast. Measure odds and output counts by source early; improve normalized likelihood or justified negatives, not a replacement final scorer |
 | Partial annotations are mistaken for negatives | Preserve source-specific unknown labels; any H003-related supervision change is separate, not an implicit dependency |
 | All-to-all communication dominates long documents | Measure at Q=2,048 before full training; reduce communication cost without returning to isolated slots |
 | Synthetic gains do not transfer | Require real-data component evidence before deployment; do not call toy success a production gain |
 | A short adaptation run is too noisy | Use the registered noise/ROI decision; no automatic extension, single-checkpoint verdict or revival of a killed mechanism |
 | The model again drifts away from diffusion during optimization | D1–D10 review, source-linked design changes and permanent behavioral checks; weakening owner requirements needs explicit owner approval |
+
+**Restored risk reasoning and edit rationale.** Within a slot, existing conditional factors already use preceding fields; the hoped-for extra gain is re-reading source context with a partial hypothesis and using other slots. Its magnitude is unmeasured. The old plan concluded that absent reveal gain meant "wrong design, not under-trained"; that is only justified after the registered, adequate probe. It also made H003 EMPTY supervision mandatory. Partial labels do not justify labeling every unmatched fact false, so H003 remains a separate candidate. Matching instability still matters; measure it on the diagnostic subset. The original wrong-state mitigation was the restored 10% corruption rate plus the own-prediction half of pass2, not proof that confident errors are solved.
+
+**Operational decision retained.** Existing production is left running during this planning work; future probes pause and resume through the runner. The earlier "keep until cutover" decision is not silently reversed here. Its ongoing compute value can be reconsidered explicitly, not described as free.
 
 **Completion of this planning task:** this plan, the reference contract and repository rules agree. Implementation and all planned experiments remain future work; existing training is unchanged.
 
