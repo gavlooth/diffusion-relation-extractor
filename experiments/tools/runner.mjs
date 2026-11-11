@@ -228,9 +228,10 @@ export function buildPlan(batch, entries, { cache = new Map(), history = [], reg
       selected.arms[0].report, selected.arms[1].report, '--test-index', String(selected.index)];
     delete selected.test;
   }
+  const gpu = tests.some(test => test.arms.some(arm => arm.gpu));
   const budget = budgetArithmetic(history, tests.reduce((sum, test) => sum + test.cost_minutes, 0), batch?.budget?.daily_pause_minutes, now);
-  if (!budget.allowed) fail(`Batch refused: ${budget.arithmetic}`);
-  return { tests, budget, atStep, gpu: tests.some(test => test.arms.some(arm => arm.gpu)) };
+  if (gpu && !budget.allowed) fail(`Batch refused: ${budget.arithmetic}`);
+  return { tests, budget, atStep, gpu };
 }
 
 // Preserve untouched numeric tokens (including u64 seeds above 2^53) byte-for-byte.

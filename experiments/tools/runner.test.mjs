@@ -32,6 +32,15 @@ describe('rolling pause budget', () => {
     const value = entry([{ ...offline(), cost_minutes: 181 }]);
     expect(() => plan(value, { history })).toThrow('60.000 min used + 181.000 min requested = 241.000 min > 240.000 min cap (last 24 h)');
   });
+  test('report-only batches bypass exhausted-history refusal; GPU batches enforce it even at declared cost0', () => {
+    const history = [pause('2026-11-06T10:00:00Z', '2026-11-06T11:00:00Z', 260)];
+    const offlineResult = plan(entry([offline()]), { history });
+    expect(offlineResult.gpu).toBe(false);
+    expect(offlineResult.budget.used).toBe(260);
+    expect(offlineResult.budget.allowed).toBe(false);
+    const gpuValue = entry([{ tier: 2, kind: 'fixed_checkpoint', cost_minutes: 0, control: fixed(), treatment: fixed() }]);
+    expect(() => plan(gpuValue, { history })).toThrow('260.000 min used + 0.000 min requested = 260.000 min > 240.000 min cap (last 24 h)');
+  });
   test('ignores pauses outside the last 24 hours', () => {
     const history = [pause('2026-11-04T11:00:00Z', '2026-11-04T12:00:00Z', 60)];
     expect(budgetArithmetic(history, 240, 240, now).used).toBe(0);
