@@ -654,7 +654,7 @@ mod tests {
     fn native54_real_bundle_step_diagnostics_and_document_cost_gpu(){
         assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
         let bundle=PathBuf::from(std::env::var_os("DRE_INTEGRATION_BUNDLE").expect("immutable converted real bundle"));
-        let saved:crate::train::ProductionOptions=serde_json::from_slice(&std::fs::read(
+        let saved:crate::train::production_loop::ProductionOptions=serde_json::from_slice(&std::fs::read(
             std::env::var_os("DRE_INTEGRATION_OPTIONS").expect("saved production options")).unwrap()).unwrap();
         let options=Options{bundle:bundle.clone(),prepared_root:saved.prepared_root,documents:54,
             bootstrap_samples:100,bootstrap_seed:41,threads:1,proposed_only:false};
