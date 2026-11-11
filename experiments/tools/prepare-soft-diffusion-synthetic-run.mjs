@@ -24,15 +24,16 @@ const TOTAL_PAUSE_MINUTES = 10;
 const DAILY_CAP_MINUTES = 240;
 const GPU_LOCK = '/tmp/dre-gpu.lock';
 
-export function selectHarnessBinary(cargoJson, { libPattern = /dre_relations/ } = {}) {
+export function selectHarnessBinary(cargoJson) {
   const executables = [];
   for (const line of String(cargoJson).split('\n')) {
     if (!line.trim() || !line.startsWith('{')) continue;
     let artifact;
     try { artifact = JSON.parse(line); } catch { continue; }
-    if (artifact?.reason === 'compiler-artifact' && artifact.executable && artifact.target?.kind?.includes('test')) executables.push(artifact.executable);
+    if (artifact?.reason === 'compiler-artifact' && artifact.executable && artifact.profile?.test === true
+      && artifact.target?.name === 'dre_relations' && artifact.target.kind?.includes('lib')) executables.push(artifact.executable);
   }
-  const match = executables.find(path => libPattern.test(path));
+  const match = executables[0];
   if (!match) throw Error('no compiled dre-relations test executable found in cargo JSON');
   return match;
 }
