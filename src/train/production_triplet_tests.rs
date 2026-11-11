@@ -142,9 +142,9 @@ fn shared_span_native_validation_is_proposed_only_gpu(){
     let proposed=&report["modes"]["proposed_entities"];
     assert_eq!(proposed["status"],"complete");assert_eq!(proposed["documents_evaluated"],1);
     assert_eq!(proposed["documents_skipped"],0);assert_eq!(proposed["failures"],serde_json::json!([]));
-    assert_eq!(proposed["per_round"].as_array().unwrap().len(),ROUNDS);
+    assert_eq!(proposed["per_round"].as_array().unwrap().len(),2);
     assert_eq!(proposed["refinement"]["slots"],256);
-    assert_eq!(proposed["refinement"]["mean_executed_rounds"],ROUNDS as f64);
+    assert_eq!(proposed["refinement"]["mean_executed_rounds"],dre_relations::triplet_head::TRIPLET_ROUNDS as f64);
     let (tokenizer,_)=dre_text::SentencePieceTokenizer::load(&crate::fixture_tokenizer_config()).unwrap();
     let error=crate::eval::production_validation::extraction_diagnostics(&model,&config,&[example],
         tokenizer,ExtractionMode::ProvidedEntities,&device).unwrap_err();
@@ -1330,10 +1330,10 @@ fn gpu_sampled_pool_real_rollout_and_extraction() {
     }).collect::<Vec<_>>();
     let extraction = extractor.extract(&example.record.id, example.record.text.as_bytes(), &entities).unwrap();
     assert_eq!(extraction.slot_steps.len(), triplet_slot_count(&example));
-    assert_eq!(extraction.refinement.rounds.len(), ROUNDS);
+    assert_eq!(extraction.refinement.rounds.len(), dre_relations::triplet_head::TRIPLET_ROUNDS);
     assert_eq!(extraction.round_readouts.len(), 2);
     assert_eq!(extraction.round_readouts[0].round, 1);
-    assert_eq!(extraction.round_readouts[1].round, ROUNDS);
+    assert_eq!(extraction.round_readouts[1].round, dre_relations::triplet_head::TRIPLET_ROUNDS);
     assert!(extraction.step_checks.iter().all(|check|check.source_unchanged && check.input_ids_unchanged));
     crate::extract::verify_grounding(&extraction.output, &dre_text::SourceText::new(&example.record.text)).unwrap();
     assert!(extraction.slots.iter().all(|slot|slot.raw_score.is_finite() && (0.0..=1.0).contains(&slot.raw_score)));

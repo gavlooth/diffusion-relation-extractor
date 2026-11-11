@@ -209,16 +209,16 @@ fn circuit_likelihood_gradients(device:&Device) {
     assert!(values(&loss).iter().all(|v|v.is_finite()));
     let gradients=loss.backward();
     for (name,gradient) in [
-        ("visibility scale",head.soft_fields.scale.val().grad(&gradients)),
-        ("visibility slope",head.soft_fields.slope.val().grad(&gradients)),
-        ("visibility threshold",head.soft_fields.threshold.val().grad(&gradients)),
-        ("evidence strength",head.soft_fields.strength.val().grad(&gradients)),
-        ("runtime relations",definitions.grad(&gradients)),
-        ("relation compatibility",head.relation_head.weight.val().grad(&gradients)),
-        ("circuit relation projection",head.joint_circuit.relation_projection.weight.val().grad(&gradients)),
-        ("source",features.grad(&gradients)),
+        ("visibility scale",head.soft_fields.scale.val().grad(&gradients).map(|g|values(&g))),
+        ("visibility slope",head.soft_fields.slope.val().grad(&gradients).map(|g|values(&g))),
+        ("visibility threshold",head.soft_fields.threshold.val().grad(&gradients).map(|g|values(&g))),
+        ("evidence strength",head.soft_fields.strength.val().grad(&gradients).map(|g|values(&g))),
+        ("runtime relations",definitions.grad(&gradients).map(|g|values(&g))),
+        ("relation compatibility",head.relation_head.weight.val().grad(&gradients).map(|g|values(&g))),
+        ("circuit relation projection",head.joint_circuit.relation_projection.weight.val().grad(&gradients).map(|g|values(&g))),
+        ("source",features.grad(&gradients).map(|g|values(&g))),
     ] {
-        let data=values(&gradient.unwrap_or_else(||panic!("missing {name} gradient")));
+        let data=gradient.unwrap_or_else(||panic!("missing {name} gradient"));
         assert!(data.iter().all(|v|v.is_finite()),"{name}");
         assert!(data.iter().any(|v|v.abs()>1e-12),"{name} must affect circuit likelihood");
         if name.starts_with("visibility")||name=="evidence strength" {

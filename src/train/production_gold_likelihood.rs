@@ -202,7 +202,7 @@ impl<'a> GoldLikelihoodRun<'a> {
         let packed = host(Tensor::cat(vec![joint_nll, posterior.reshape([branches]), roots.reshape([records * branches])], 0));
         self.result.joint_nll.push(packed[0]);
         let posterior = packed[1..1 + branches].iter().map(|&value| f64::from(value)).collect::<Vec<_>>();
-        let (positive, _) = matching_raw_roots(&prepared.inventory, &packed[1 + branches..], branches, branches);
+        let (positive, _) = matching_raw_roots(&prepared.inventory, &packed[1 + branches..], branches);
         let slots = self.slots;
         let joint = |target: usize, slot: usize| host_log_union(posterior.iter().zip(&positive[target * slots + slot])
             .map(|(root, event)| root + event));

@@ -9,6 +9,7 @@ use burn::store::{BurnpackStore, ModuleSnapshot};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use crate::field_state::{FieldAssignment, FieldConstraint, FieldCorruption, FieldReference, FieldState};
+use crate::pointer::position_features;
 
 const FIXTURE: &str = include_str!("../tests/fixtures/soft_diffusion_synthetic.json");
 const SEED: u64 = 20261111016;
