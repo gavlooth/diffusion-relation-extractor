@@ -18,7 +18,7 @@ pub(crate) struct Probe {
     pub scores:Vec<f32>,
 }
 
-pub(super) fn measure(frame:&TripletRound,pool:&GpuCandidatePool,
+pub(super) fn measure(frame:&TripletStep,pool:&GpuCandidatePool,
     scores:&GpuPoolScores,gold:&[GoldRelation])->Result<Probe,ExtractError>{
     let retained=pool.materialize_scored(scores).map_err(ExtractError::Output)?;
     let (mut records,scores):(Vec<_>,Vec<_>)=retained.into_iter()

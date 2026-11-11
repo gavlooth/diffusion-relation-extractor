@@ -55,9 +55,9 @@ fn hungarian(cost:&[Vec<f64>])->Result<Vec<Option<usize>>,String>{
     let mut assignment=vec![None;original_rows];for column in 1..=columns{if p[column]==0{continue;}if transposed{assignment[column-1]=Some(p[column]-1);}else{assignment[p[column]-1]=Some(column-1);}}Ok(assignment)
 }
 /// Stateless 24-bit variates: root0, fields1..5, bytes8..11, training gold30.
-pub fn indexed_uniform(seed:u64,document_key:u64,round:usize,slot:usize,sample:usize,channel:usize)->f32{
+pub fn indexed_uniform(seed:u64,document_key:u64,step:usize,slot:usize,sample:usize,channel:usize)->f32{
     fn mix(mut value:u64)->u64{value=(value^(value>>30)).wrapping_mul(0xbf58476d1ce4e5b9);value=(value^(value>>27)).wrapping_mul(0x94d049bb133111eb);value^(value>>31)}
-    let mut key=mix(seed^0x747269706c657431);for value in [document_key,round as u64,slot as u64,sample as u64,channel as u64]{key=mix(key.wrapping_add(0x9e3779b97f4a7c15)^mix(value));}((key>>40) as u32) as f32/16_777_216.0
+    let mut key=mix(seed^0x747269706c657431);for value in [document_key,step as u64,slot as u64,sample as u64,channel as u64]{key=mix(key.wrapping_add(0x9e3779b97f4a7c15)^mix(value));}((key>>40) as u32) as f32/16_777_216.0
 }
 #[cfg(test)]
 #[path="triplet_tests.rs"]

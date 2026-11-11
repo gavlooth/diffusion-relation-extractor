@@ -1,7 +1,7 @@
 //! Document-local products with unchanged global query/source axes.
 //! Immutable maps pack length buckets on GPU; native GEMM keeps the backend's
 //! FP32/BF16 accumulation policy. Only metadata, never a differentiable value,
-//! survives across rounds. NONE remains one shared source position per row.
+//! survives across steps. NONE remains one shared source position per row.
 //! Device allocations may pad row pitches. Every pack/scatter addresses logical
 //! elements through allocation strides rather than assuming a flat row layout.
 use std::{collections::BTreeMap, sync::Arc};

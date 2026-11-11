@@ -126,7 +126,7 @@ pub(crate) fn ablation_switches(config: &RelationExtractorConfig) -> BTreeMap<St
         ("triplet_denoiser".to_string(), serde_json::to_string(&config.denoiser)
             .expect("triplet denoiser configuration serializes")),
         ("query_policy".into(), "max_256_ceil_tokens_over_2_next_power_of_two_v1".into()),
-        ("refinement_rounds".into(), dre_relations::triplet_head::TRIPLET_ROUNDS.to_string()),
+        ("refinement_steps".into(), dre_relations::triplet_head::TRIPLET_STEPS.to_string()),
         ("feedback_policy".into(), crate::config::FEEDBACK_POLICY.into()),
         ("candidate_selection_policy".into(), crate::config::CANDIDATE_SELECTION_POLICY.into()),
         ("joint_samples".into(), dre_relations::triplet_head::TRIPLET_DRAWS.to_string()),

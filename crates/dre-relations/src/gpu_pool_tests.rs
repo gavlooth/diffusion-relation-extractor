@@ -100,10 +100,10 @@ fn compact_pool_preserves_all_forty_by_four_candidates_gpu() {
     let plan=SlotPlan::queries(&layout.host,&[vec![1],vec![2]]).unwrap();
     let mut pool=GpuCandidatePool::new(&plan,0,&device);
     let owners=pool.owners();assert_eq!(owners,4);
-    for round in 0..TRIPLET_ROUNDS {
+    for step in 0..TRIPLET_STEPS {
         let mut coordinates=Vec::new();let mut raw=Vec::new();let mut valid=Vec::new();
         for owner in 0..owners {for draw in 0..TRIPLET_DRAWS {
-            let id=round*TRIPLET_DRAWS+draw;
+            let id=step*TRIPLET_DRAWS+draw;
             coordinates.extend([1,0,0,1,1]);
             let start=(1i64<<40)+id as i64*4;
             raw.extend([start,start+1,start+2,start+3]);
@@ -117,7 +117,7 @@ fn compact_pool_preserves_all_forty_by_four_candidates_gpu() {
             rejection_reasons:Tensor::zeros([owners,TRIPLET_DRAWS],&device),
         });
     }
-    let records=pool.compact();let capacity=1+TRIPLET_ROUNDS*TRIPLET_DRAWS;
+    let records=pool.compact();let capacity=1+TRIPLET_STEPS*TRIPLET_DRAWS;
     assert_eq!(capacity,161);assert_eq!(records.count,3*capacity);
     assert_eq!(ints(records.group_offsets.clone()),vec![0,161,161,322,483]);
     let expected=[0usize,2,3].into_iter().flat_map(|owner|(0..capacity).map(move |column|(owner*capacity+column) as i64)).collect::<Vec<_>>();

@@ -52,8 +52,8 @@ fn supplied_oracle_case(device:&Device) {
     // Neither a subject nor object can combine the start of one listed span
     // with the end of another. EMPTY deliberately has unconstrained endpoints.
     let mut counts=[[0usize;3];3];let mut rng=0x1234_5678u64;let mut random=|| {rng=rng.wrapping_mul(6364136223846793005).wrapping_add(1);((rng>>40) as f64+0.5)/(1u64<<24) as f64};
-    let rounds=96;let samples=16;
-    for _ in 0..rounds {
+    let steps=96;let samples=16;
+    for _ in 0..steps {
         let u=tensor(&(0..10).map(|_|random()).collect::<Vec<_>>(),[1,2,5],device);let du=tensor(&[random()],[1,1],device);
         let draw=prepared.sample_stratified(&du,&u,samples);assert!(draw.valid.to_data().try_to_vec_as::<bool>().unwrap().iter().all(|x|*x));
         let values=host_int(&draw.values);let indices=host_int(&draw.supplied_span_indices.unwrap());
@@ -65,7 +65,7 @@ fn supplied_oracle_case(device:&Device) {
     }
     for r0 in 0..3 {for r1 in 0..3 {
         let events=[vec![([r0,0,0,0,0],[true,false,false,false,false])],vec![([r1,0,0,0,0],[true,false,false,false,false])]];
-        close(counts[r0][r1] as f64/(rounds*samples) as f64,supplied_mass(&oracle,&events,&inventory,&factors)/denominator,0.035);
+        close(counts[r0][r1] as f64/(steps*samples) as f64,supplied_mass(&oracle,&events,&inventory,&factors)/denominator,0.035);
     }}
     // The EMPTY branch has exactly its old absolute (not posterior-normalized)
     // mass even when the inventory is nonempty.

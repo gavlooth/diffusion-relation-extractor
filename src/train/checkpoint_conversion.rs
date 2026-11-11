@@ -235,7 +235,10 @@ fn update_soft_diffusion_policy(source:&Path,target:&Path)->Result<BundleManifes
         return Err(invalid("expected native soft diffusion with v4 objective and v2 RNG for explicit policy update"));
     }
     let previous:RelationExtractorConfig=serde_json::from_value(value.clone()).map_err(invalid)?;
-    for (key,expected) in ablation_switches(&previous){
+    let mut expected=ablation_switches(&previous);
+    expected.remove("refinement_steps");
+    expected.insert("refinement_rounds".into(),dre_relations::triplet_head::TRIPLET_STEPS.to_string());
+    for (key,expected) in expected{
         if original.ablation_switches.get(&key)!=Some(&expected){
             return Err(invalid(format!("source manifest/config identity differs: {key}")));
         }
@@ -262,6 +265,7 @@ fn update_soft_diffusion_policy(source:&Path,target:&Path)->Result<BundleManifes
         "resume_changed_fields":[],"config_changed_fields":["train.joint_weighting_policy","train.proposal_rng_policy"]
     }))?;
     let mut manifest=original.clone();
+    manifest.ablation_switches.remove("refinement_rounds");
     manifest.ablation_switches.extend(ablation_switches(&config));
     manifest.ablation_switches.insert("soft_diffusion_policy_update".into(),"dre-soft-diffusion-policy-update-1".into());
     update_files(&temporary.0,&mut manifest,&[CONFIG_FILE,POLICY_UPDATE_FILE])?;
@@ -306,6 +310,7 @@ pub fn migrate_soft_diffusion(source: &Path, target: &Path, kind: SourceKind) ->
     if !score_weight.as_f64().is_some_and(|v| v.is_finite() && v>=0.0) { return Err(invalid("invalid source scorer loss weight")); }
     let config = RelationExtractorConfig::from_bundle_value(value.clone()).map_err(BundleError::Config)?;
     let mut expected = ablation_switches(&config);
+    expected.remove("refinement_steps");
     for (key,value) in [("model",OLD_MODEL),("joint_weighting_policy",OLD_OBJECTIVE),("proposal_rng_policy",OLD_RNG),
         ("feedback_policy",OLD_FEEDBACK),("candidate_selection_policy",OLD_SELECTION),("refinement_rounds","10"),("joint_samples","16")] {
         expected.insert(key.into(), if matches!(key,"joint_weighting_policy"|"proposal_rng_policy") { json!(value).to_string() } else { value.into() });
@@ -359,6 +364,7 @@ pub fn migrate_soft_diffusion(source: &Path, target: &Path, kind: SourceKind) ->
         "numerical_output_equivalence":"intentionally different: active cross-slot communication; retained tensors and moments remain exact"
     }))?;
     let mut manifest = original.clone();
+    manifest.ablation_switches.remove("refinement_rounds");
     manifest.ablation_switches.extend(ablation_switches(&config));
     manifest.ablation_switches.insert("candidate_selection_policy".into(),crate::config::CANDIDATE_SELECTION_POLICY.into());
     manifest.ablation_switches.insert("soft_diffusion_migration".into(),MIGRATION_FORMAT.into());
@@ -495,6 +501,7 @@ mod tests {
     }
     fn old_switches(config: &RelationExtractorConfig) -> BTreeMap<String,String> {
         let mut switches=ablation_switches(config);
+        switches.remove("refinement_steps");
         let mut denoiser=serde_json::to_value(&config.denoiser).unwrap();
         denoiser["draws_per_round"]=json!(16);
         switches.insert("triplet_denoiser".into(),denoiser.to_string());
@@ -619,6 +626,8 @@ mod tests {
         value["train"]["proposal_rng_policy"]=json!(PREVIOUS_RNG);
         let previous:RelationExtractorConfig=serde_json::from_value(value.clone()).unwrap();
         manifest.ablation_switches.extend(ablation_switches(&previous));
+        manifest.ablation_switches.remove("refinement_steps");
+        manifest.ablation_switches.insert("refinement_rounds".into(),dre_relations::triplet_head::TRIPLET_STEPS.to_string());
         write_json(&source.join(CONFIG_FILE),&value).unwrap();
         update_files(&source,&mut manifest,&[CONFIG_FILE]).unwrap();
         write_json(&source.join(MANIFEST_FILE),&manifest).unwrap();

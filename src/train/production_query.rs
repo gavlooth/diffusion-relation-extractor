@@ -8,11 +8,11 @@ mod head_targets;
 pub(crate) mod checked_training_negatives;
 pub(crate) use triplet::gold_likelihood;
 
-pub(super) const JOINT_METRIC_ROUNDS: usize = 1;
+pub(super) const JOINT_METRIC_PASSES: usize = 1;
 pub(super) const JOINT_METRIC_WIDTH: usize = 54;
-pub(super) const JOINT_METRIC_VALUES: usize = JOINT_METRIC_ROUNDS * JOINT_METRIC_WIDTH;
+pub(super) const JOINT_METRIC_VALUES: usize = JOINT_METRIC_PASSES * JOINT_METRIC_WIDTH;
 
-pub(super) fn joint_round_values_report<T:Copy+Into<f64>+Serialize>(v:&[T])->Value {
+pub(super) fn denoising_values_report<T:Copy+Into<f64>+Serialize>(v:&[T])->Value {
     let count=|index:usize|Into::<f64>::into(v[index]) as u64;
     json!({"joint_nll":v[0],"known_targets":count(1),"invalid_draws":count(2),"total_draws":count(3),
         "coverage_loss":v[4],"noise_level":v[5],"negative_tuple_complement_loss":v[6],
@@ -26,8 +26,8 @@ pub(super) fn joint_round_values_report<T:Copy+Into<f64>+Serialize>(v:&[T])->Val
         "explicit_partial_negative_loss":v[52],"source_false_loss":v[53]})
 }
 
-pub(super) fn joint_round_report(values:&[f64;JOINT_METRIC_VALUES])->Value {
-    json!({"denoising_pass":joint_round_values_report(values),
+pub(super) fn denoising_report(values:&[f64;JOINT_METRIC_VALUES])->Value {
+    json!({"denoising_pass":denoising_values_report(values),
         "joint_nll_semantics":"clean-target joint event likelihood, noise weight1; positive joint plus conditional EMPTY only for exhaustive labels; each document divided by max(1,positive gold count) and logical documents",
         "field_components":["R","SS_token","SE_token","OS_token","OE_token","SS_byte","SE_byte","OS_byte","OE_byte"],
         "training_passes":"detached all-hidden matching/inventory; each own-prediction document selects input depth uniformly1..K-1 on a dedicated indexed stream; first hidden-field update then full revisable prefix updates; one attached clean-target pass",
@@ -36,9 +36,9 @@ pub(super) fn joint_round_report(values:&[f64;JOINT_METRIC_VALUES])->Value {
 }
 
 pub(crate) struct JointObjective {
-    pub total:Tensor<1>,pub joint_round_metrics:Tensor<2>,pub gradients:Option<GradientsParams>,
+    pub total:Tensor<1>,pub denoising_metrics:Tensor<2>,pub gradients:Option<GradientsParams>,
     pub tokens:usize,pub slots:usize,pub byte_classes:usize,
-    pub timing:dre_core::profile::PhaseMeasurement,pub round_wall_seconds:[f64;JOINT_METRIC_ROUNDS],
+    pub timing:dre_core::profile::PhaseMeasurement,pub denoising_wall_seconds:[f64;JOINT_METRIC_PASSES],
     #[cfg(test)]
     pub source_adjoints:Option<[Tensor<3>;2]>,
     #[cfg(test)]
@@ -47,9 +47,9 @@ pub(crate) struct JointObjective {
 impl JointObjective {
     pub(super) fn zero(device:&Device,tokens:usize)->Self {
         Self {total:Tensor::zeros([1],device),
-            joint_round_metrics:Tensor::zeros([JOINT_METRIC_ROUNDS,JOINT_METRIC_WIDTH],device),
+            denoising_metrics:Tensor::zeros([JOINT_METRIC_PASSES,JOINT_METRIC_WIDTH],device),
             gradients:None,tokens,slots:0,byte_classes:0,
-            timing:Default::default(),round_wall_seconds:[0.0;JOINT_METRIC_ROUNDS],
+            timing:Default::default(),denoising_wall_seconds:[0.0;JOINT_METRIC_PASSES],
             #[cfg(test)]
             source_adjoints:None,
             #[cfg(test)]

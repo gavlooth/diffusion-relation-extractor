@@ -1,4 +1,4 @@
-//! Immutable hard-support coordinates. Integer layouts may outlive a round;
+//! Immutable hard-support coordinates. Integer layouts may outlive a step;
 //! no source values, probabilities, parameters or autodiff nodes are retained.
 use std::sync::Arc;
 use burn::prelude::*;

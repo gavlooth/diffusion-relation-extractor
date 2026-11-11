@@ -26,9 +26,9 @@ pub(crate) fn validation_document_workers()->Result<usize,String>{
     }
 }
 
-fn round_readouts_for_scope<'a>(native_validation:bool,mut splits:impl Iterator<Item=&'a str>)->Result<bool,String>{
+fn step_readouts_for_scope<'a>(native_validation:bool,mut splits:impl Iterator<Item=&'a str>)->Result<bool,String>{
     if native_validation&&splits.any(|split|split!="validation"){
-        return Err("extraction validation and per-round readouts require validation records".into());
+        return Err("extraction validation and per-step readouts require validation records".into());
     }
     Ok(native_validation)
 }
@@ -39,7 +39,7 @@ pub fn extraction_validation(model:&RelationExtractor, config:&RelationExtractor
     extraction_evaluation(model,config,examples,tokenizer,ExtractionMode::ProposedEntities,device,true)
 }
 /// Preselected checked side reports can have non-validation provenance. They never produce
-/// per-round gold curves or selection-eligible metrics, and use the same document worker control.
+/// per-step gold curves or selection-eligible metrics, and use the same document worker control.
 pub fn extraction_diagnostics(model:&RelationExtractor,config:&RelationExtractorConfig,
     examples:&[ProductionExample],tokenizer:SentencePieceTokenizer,selection_mode:ExtractionMode,
     device:&Device)->Result<Value,String>{
@@ -48,11 +48,11 @@ pub fn extraction_diagnostics(model:&RelationExtractor,config:&RelationExtractor
 fn extraction_evaluation(model:&RelationExtractor,config:&RelationExtractorConfig,
     examples:&[ProductionExample],tokenizer:SentencePieceTokenizer,selection_mode:ExtractionMode,
     device:&Device,native_validation:bool)->Result<Value,String>{
-    let round_readouts=round_readouts_for_scope(native_validation,examples.iter().map(|example|example.record.split.as_str()))?;
+    let step_readouts=step_readouts_for_scope(native_validation,examples.iter().map(|example|example.record.split.as_str()))?;
     let started=Instant::now();
     let workers=validation_document_workers()?;
     let mut extractor=Extractor::new(config.clone(),model.clone(),tokenizer,device.clone()).map_err(|e|e.to_string())?;
-    extractor.record_round_readouts=round_readouts;
+    extractor.record_step_readouts=step_readouts;
     let report=evaluate_mode(&extractor,examples,selection_mode,workers)?;
     assemble_report(report,selection_mode,examples.len(),config.posterior_policy_sha256(),started.elapsed().as_secs_f64(),workers,native_validation)
 }
@@ -60,7 +60,7 @@ fn metrics(counts:&Counts)->Value {
     let values=counts.metrics();
     json!({"precision":values[3],"recall":values[4],"f1":values[5]})
 }
-type ValidationDocument=(Counts,String,f64,Vec<super::modes::RoundCounts>,super::slot_diagnostics::SelectedCandidateDiagnostics,crate::extract::RefinementDiagnostics);
+type ValidationDocument=(Counts,String,f64,Vec<super::modes::StepCounts>,super::slot_diagnostics::SelectedCandidateDiagnostics,crate::extract::RefinementDiagnostics);
 fn evaluate_mode(extractor:&Extractor,examples:&[ProductionExample],mode:ExtractionMode,workers:usize)->Result<Value,String> {
     let started=Instant::now();
     let provided=mode==ExtractionMode::ProvidedEntities;
@@ -86,7 +86,7 @@ fn evaluate_mode(extractor:&Extractor,examples:&[ProductionExample],mode:Extract
             "tokens":example.tokenized.len(),"slots":extraction.slot_steps.len(),"seconds":seconds}));}
         Ok((score(example,&extraction,&extractor.config,provided),
             format!("{}/{}/{}",example.record.source,example.record.language,example.record.split),seconds,
-            super::modes::round_counts(example,&extraction,&extractor.config),
+            super::modes::step_counts(example,&extraction,&extractor.config),
             super::slot_diagnostics::SelectedCandidateDiagnostics::from_extraction(example,&extraction,&extractor.config),extraction.refinement))
     })?;
     let evaluated=documents.len();
@@ -100,7 +100,7 @@ fn aggregate_mode(documents:Vec<ValidationDocument>,policy:String,workers:usize,
     let mut slices:BTreeMap<String,Counts>=BTreeMap::new();
     let mut document_seconds=0.0;
     let mut refinement=crate::extract::RefinementDiagnostics::default();
-    let round_counts=super::modes::aggregate_round_counts(documents.iter().map(|(counts,_,_,rounds,_,_)|(rounds.as_slice(),counts)));
+    let step_counts=super::modes::aggregate_step_counts(documents.iter().map(|(counts,_,_,steps,_,_)|(steps.as_slice(),counts)));
     let mut selected_diagnostics=super::slot_diagnostics::SelectedCandidateDiagnostics::default();
     for (counts,key,seconds,_,slots,diagnostics) in documents {
         total.add(&counts);slices.entry(key).or_default().add(&counts);document_seconds+=seconds;refinement.add(&diagnostics);
@@ -116,13 +116,13 @@ fn aggregate_mode(documents:Vec<ValidationDocument>,policy:String,workers:usize,
         "slices":slices,"details":total,"posterior_policy_sha256":policy,
         "span_recall":(total.span_gold>0).then(||total.span_matched as f64/total.span_gold as f64),
         "relation_pair_coverage":(total.pair_gold>0).then(||total.pair_covered as f64/total.pair_gold as f64),
-        "per_round":super::modes::round_curve(&round_counts),"refinement":refinement.report(),
+        "per_step":super::modes::step_curve(&step_counts),"refinement":refinement.report(),
         "proposed_selected_candidate_diagnostics":selected_diagnostics.report(),
         "latency":{"mode_wall_seconds":seconds,"document_seconds_sum":document_seconds,
             "document_workers":workers,
             "document_execution":if workers==1{"inline_caller_thread"}else{"parallel_document_streams"},
             "tokens_per_wall_second":(seconds>0.0).then(||total.tokens as f64/seconds),
-            "scope":"source tokens once; includes per-document postprocessing of cached executed-round readouts; no extra encoder or denoiser passes"}})
+            "scope":"source tokens once; includes per-document postprocessing of cached executed-step readouts; no extra encoder or denoiser passes"}})
 }
 fn assemble_report(primary:Value,selection_mode:ExtractionMode,documents:usize,policy:String,seconds:f64,workers:usize,native_validation:bool)->Result<Value,String> {
     let selected=match selection_mode {ExtractionMode::ProvidedEntities=>"provided_entities",ExtractionMode::ProposedEntities=>"proposed_entities"};
@@ -154,7 +154,7 @@ fn assemble_report(primary:Value,selection_mode:ExtractionMode,documents:usize,p
         "selected_posterior_policy_sha256":policy,
         "candidate_selection_policy":crate::config::CANDIDATE_SELECTION_POLICY,
         "local_attention_radius":dre_attention::LOCAL_ATTENTION_RADIUS,"local_attention_policy":crate::config::LOCAL_ATTENTION_POLICY,
-        "semantics":"whole_triplet_diffusion_ten_gpu_rounds; sampled_complete_tuple_pool; shared_mlp_with_own_raw_event_log_probability; soft_complete_tuple_feedback; final_only_inventory_and_document_constraint_selection; strict_exact_alias_triples; rated_pair_scoring_only; unknown_pairs_not_negatives"});
+        "semantics":"soft_state_diffusion_final_circuit_gpu; sampled_complete_tuple_pool; exact_event_vs_empty_log_odds; revisable_soft_field_states; greatest_slot_duplicate_scores; final_inventory_and_document_selection; strict_exact_alias_triples; rated_pair_scoring_only; unknown_pairs_not_negatives"});
     let mut modes=Map::new();
     modes.insert(selected.into(),primary);
     report["modes"]=Value::Object(modes);
@@ -165,34 +165,36 @@ fn assemble_report(primary:Value,selection_mode:ExtractionMode,documents:usize,p
 mod tests {
     use super::*;
     use super::super::modes::document_map;
-    fn round_document(counts:Counts,rounds:Vec<super::super::modes::RoundCounts>)->ValidationDocument{
-        (counts,"s/en/validation".into(),0.0,rounds,Default::default(),Default::default())
+    fn step_document(counts:Counts,steps:Vec<super::super::modes::StepCounts>)->ValidationDocument{
+        (counts,"s/en/validation".into(),0.0,steps,Default::default(),Default::default())
     }
     #[test]
-    fn validation_rounds_preserve_sparse_actual_materialization_rounds(){
-        let long=round_document(Counts{tp:8,fp:2,fn_:2,..Default::default()},
-            vec![(6,[4,0,6]),(10,[8,2,2])]);
-        let short=round_document(Counts{tp:3,fp:4,fn_:3,..Default::default()},
-            vec![(10,[3,4,3])]);
+    fn validation_steps_preserve_sparse_actual_materialization_steps(){
+        let final_step=dre_relations::triplet_head::TRIPLET_STEPS;
+        let long=step_document(Counts{tp:8,fp:2,fn_:2,..Default::default()},
+            vec![(2,[4,0,6]),(final_step,[8,2,2])]);
+        let short=step_document(Counts{tp:3,fp:4,fn_:3,..Default::default()},
+            vec![(final_step,[3,4,3])]);
         let report=aggregate_mode(vec![long.clone(),short.clone()],"policy".into(),1,Instant::now());
-        assert_eq!(report["per_round"],super::super::modes::round_curve(&[(10,[11,6,5])]));
-        assert_eq!(report["per_round"][0]["round"],10);
+        assert_eq!(report["per_step"],super::super::modes::step_curve(&[(final_step,[11,6,5])]));
+        assert_eq!(report["per_step"][0]["step"],final_step);
         let reversed=aggregate_mode(vec![short,long],"policy".into(),1,Instant::now());
-        assert_eq!(report["per_round"],reversed["per_round"]);
+        assert_eq!(report["per_step"],reversed["per_step"]);
         assert_eq!(report["counts"],json!([11,6,5]),"primary final scoring is not replaced by terminal readouts");
         assert_eq!(report["slices"]["s/en/validation"]["counts"],report["counts"]);
     }
     #[test]
-    fn validation_rounds_include_round_free_final_counts_but_keep_round_free_cohorts_empty(){
-        let stopped=round_document(Counts{tp:2,fp:1,fn_:5,..Default::default()},Vec::new());
-        let live=round_document(Counts{tp:1,fn_:1,..Default::default()},vec![(10,[1,0,1])]);
+    fn validation_steps_include_step_free_final_counts_but_keep_step_free_cohorts_empty(){
+        let final_step=dre_relations::triplet_head::TRIPLET_STEPS;
+        let stopped=step_document(Counts{tp:2,fp:1,fn_:5,..Default::default()},Vec::new());
+        let live=step_document(Counts{tp:1,fn_:1,..Default::default()},vec![(final_step,[1,0,1])]);
         let report=aggregate_mode(vec![stopped.clone(),live.clone()],"policy".into(),1,Instant::now());
-        assert_eq!(report["per_round"],super::super::modes::round_curve(&[(10,[3,1,6])]));
+        assert_eq!(report["per_step"],super::super::modes::step_curve(&[(final_step,[3,1,6])]));
         let reversed=aggregate_mode(vec![live,stopped.clone()],"policy".into(),1,Instant::now());
-        assert_eq!(report["per_round"],reversed["per_round"]);
+        assert_eq!(report["per_step"],reversed["per_step"]);
         assert_eq!(report["counts"],json!([3,1,6]));
-        assert_eq!(aggregate_mode(vec![stopped],"policy".into(),1,Instant::now())["per_round"],json!([]));
-        assert_eq!(aggregate_mode(Vec::new(),"policy".into(),1,Instant::now())["per_round"],json!([]));
+        assert_eq!(aggregate_mode(vec![stopped],"policy".into(),1,Instant::now())["per_step"],json!([]));
+        assert_eq!(aggregate_mode(Vec::new(),"policy".into(),1,Instant::now())["per_step"],json!([]));
     }
     #[test]
     fn exp004_validation_document_worker_control_uses_serial_real_dispatch_and_reports_actual_count_cpu(){
@@ -214,7 +216,7 @@ mod tests {
         assert_eq!(report["evaluation_streams"],1);assert_eq!(report["seconds"],3.0);
         assert_eq!(report["document_execution"],"inline_caller_thread");
         assert_eq!(report["document_worker_control"],VALIDATION_DOCUMENT_WORKERS_ENV);
-        let primary=json!({"f1":0.0,"counts":[0,0,1],"per_round":[],"documents_skipped":0});
+        let primary=json!({"f1":0.0,"counts":[0,0,1],"per_step":[],"documents_skipped":0});
         let diagnostics=assemble_report(primary,ExtractionMode::ProposedEntities,12,"policy".into(),4.0,workers,false).unwrap();
         assert_eq!(diagnostics["evaluation_streams"],1);
         assert_eq!(diagnostics["document_execution"],"inline_caller_thread");
@@ -223,15 +225,15 @@ mod tests {
     }
     #[test]
     fn exp004_native_scope_rejects_nonvalidation_and_checked_scope_disables_round_curves_and_selection_cpu(){
-        assert!(round_readouts_for_scope(true,["validation","test"].into_iter()).is_err());
-        assert!(round_readouts_for_scope(true,["checked_diagnostic"].into_iter()).is_err());
-        assert_eq!(round_readouts_for_scope(true,["validation"].into_iter()).unwrap(),true);
-        assert_eq!(round_readouts_for_scope(false,["test","checked_diagnostic"].into_iter()).unwrap(),false);
-        let primary=json!({"f1":0.0,"counts":[0,0,1],"per_round":[],"documents_skipped":0});
+        assert!(step_readouts_for_scope(true,["validation","test"].into_iter()).is_err());
+        assert!(step_readouts_for_scope(true,["checked_diagnostic"].into_iter()).is_err());
+        assert_eq!(step_readouts_for_scope(true,["validation"].into_iter()).unwrap(),true);
+        assert_eq!(step_readouts_for_scope(false,["test","checked_diagnostic"].into_iter()).unwrap(),false);
+        let primary=json!({"f1":0.0,"counts":[0,0,1],"per_step":[],"documents_skipped":0});
         let report=assemble_report(primary,ExtractionMode::ProposedEntities,2,"policy".into(),1.0,1,false).unwrap();
         assert_eq!(report["selection_eligible"],false);assert!(report["selection_phase"].is_null());
         assert_eq!(report["evaluation_role"],"checked_diagnostic");
-        assert!(report["modes"]["proposed_entities"]["per_round"].as_array().unwrap().is_empty());
+        assert!(report["modes"]["proposed_entities"]["per_step"].as_array().unwrap().is_empty());
         assert_eq!(report["evaluation_streams"],1);assert_eq!(report["document_execution"],"inline_caller_thread");
     }
     #[test]

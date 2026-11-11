@@ -197,10 +197,10 @@ impl GpuCandidatePool {
         Ok(self.sampling.get().expect("source initialized").as_ref())
     }
     /// Share the physical microbatch's immutable raw-alias index with likelihood
-    /// selection, including any supplied-span restriction carried by the round.
-    pub fn sampling_source_for_round(&self,round:&TripletRound)->&GpuSamplingSource {
-        self.sampling_source(&round.context,round.supplied_spans.as_ref().map(|spans|spans.spans.as_slice()))
-            .expect("validated round source context")
+    /// selection, including any supplied-span restriction carried by the step.
+    pub fn sampling_source_for_step(&self,step:&TripletStep)->&GpuSamplingSource {
+        self.sampling_source(&step.context,step.supplied_spans.as_ref().map(|spans|spans.spans.as_slice()))
+            .expect("validated step source context")
     }
     pub fn raw(&self,field:usize)->Tensor<2,Int> {
         assert!(field<4); let [owners,capacity]=self.valid.dims();
@@ -221,7 +221,7 @@ impl GpuCandidatePool {
     pub fn append_canonical(&mut self,draws:GpuTupleProposals,feature_tokens:Tensor<3,Int>,feature_bytes:Tensor<3,Int>) {
         let [owners,new]=draws.valid.dims(); let old=self.capacity();
         assert_eq!(owners,self.owners()); assert!(new<=TRIPLET_DRAWS);
-        assert!(old+new<=2+TRIPLET_ROUNDS*TRIPLET_DRAWS);
+        assert!(old+new<=2+TRIPLET_STEPS*TRIPLET_DRAWS);
         let coordinates=Tensor::cat(vec![self.coordinates.clone(),draws.coordinates.clone()],1);
         let raw=Tensor::cat(vec![self.raw_spans.clone(),draws.raw_spans.clone()],1);
         let available=Tensor::cat(vec![self.valid.clone(),draws.valid.clone()],1);
@@ -265,7 +265,7 @@ impl GpuCandidatePool {
             group_offsets:selected.group_offsets,count,
         }
     }
-    /// The sole tuple download boundary, after the final refinement round.
+    /// The sole tuple download boundary, after the final refinement step.
     pub fn materialize(&self)->Result<Vec<(usize,TripletCandidate)>,String> {
         self.compact().materialize(self.no_relation)
     }
@@ -292,7 +292,7 @@ pub struct GpuPoolScores {
 
 
 
-impl TripletRound {
+impl TripletStep {
     /// Read-only complete annotation likelihoods for initial assignment. This
     /// uses the same exact raw alias evaluator as final circuit readout.
     pub fn candidate_root_log_ratios(&self,pool:&GpuCandidatePool,
@@ -315,12 +315,12 @@ impl TripletRound {
         let owners=int(owners,[count],&device);let relations=int(relations,[count],&device);
         let raw=Tensor::<2,Int>::from_data(TensorData::new(raw,[count,4]),(&device,burn::tensor::DType::I64));
         let valid=Tensor::<1,Int>::ones([count],&device).not_equal_elem(0);
-        pool.sampling_source_for_round(own).raw_event_root_log_ratios(own.prepared(),&owners,&relations,&raw,&valid,
+        pool.sampling_source_for_step(own).raw_event_root_log_ratios(own.prepared(),&owners,&relations,&raw,&valid,
             own.byte_projection(),&own.context,own.byte_log_evidence.as_ref(),self.no_relation)
     }
 }
 
-impl TripletRound {
+impl TripletStep {
     /// Selectors subtract the same owner's EMPTY logP to obtain log odds.
     pub fn score_candidate_pool(&self,pool:&GpuCandidatePool)->GpuPoolScores {
         let records=pool.compact();let count=records.count;
@@ -328,7 +328,7 @@ impl TripletRound {
         if count==0{return GpuPoolScores{scores:Tensor::zeros([0],&device),valid:boolean(Vec::new(),[0],&device),records};}
         let relation=records.coordinates.clone().slice([0..count,0..1]).reshape([count]);
         let valid=Tensor::<1,Int>::ones([count],&device).not_equal_elem(0);
-        let scores=pool.sampling_source_for_round(own).raw_event_log_probs(own.prepared(),&records.owner_ids,&relation,
+        let scores=pool.sampling_source_for_step(own).raw_event_log_probs(own.prepared(),&records.owner_ids,&relation,
             &records.raw_spans,&valid,own.byte_projection(),&own.context,own.byte_log_evidence.as_ref(),own.no_relation);
         let valid=scores.clone().not_equal_elem(f32::NEG_INFINITY);
         GpuPoolScores{scores,valid,records}

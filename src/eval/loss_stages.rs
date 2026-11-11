@@ -2,11 +2,11 @@
 //! absent from the retained candidate pool, outscored inside its slot, removed by
 //! document selection, or lost after selection. Reads the extractor's captured
 //! retained pool and the proposed-mode teacher-forced gold likelihood measured on
-//! the same extraction rounds; never changes selection or the primary metric.
+//! the same extraction steps; never changes selection or the primary metric.
 use std::collections::{BTreeMap,HashMap,HashSet};
 use serde::Serialize;
 use serde_json::{Value,json};
-use dre_relations::triplet_head::TRIPLET_ROUNDS;
+use dre_relations::triplet_head::TRIPLET_STEPS;
 use crate::extract::{Extraction,ExtractionMode,RetainedFactDiagnostic};
 use crate::train::production_data::ProductionExample;
 use crate::train::production_loop::gold_likelihood::DocumentGoldLikelihood;
@@ -44,7 +44,7 @@ pub(super) struct LossStages {
     pub beaten_by_unrated_annotated_pair:u64,
     pub beaten_by_non_entity_span:u64,
     pub beaten_by_other_entity_boundary_variant:u64,
-    /// Round-ten teacher-forced gold likelihood at each triple's best slot. With the unavailable
+    /// Step-ten teacher-forced gold likelihood at each triple's best slot. With the unavailable
     /// count, the worst-factor counters partition `gold`, and so do the joint-probability decades.
     pub gold_likelihood_unavailable:u64,
     pub gold_all_factors_rank_one:u64,
@@ -192,7 +192,7 @@ pub(super) struct LossDocument {
     pub stages:LossStages,
     pub gold_triples:Vec<[usize;3]>,
     pub sweep_slots:Vec<SweepSlot>,
-    /// Proposed mode only: teacher-forced gold likelihood measured on this extraction's rounds.
+    /// Proposed mode only: teacher-forced gold likelihood measured on this extraction's steps.
     #[serde(skip_serializing_if="Option::is_none")]
     pub gold_likelihood:Option<DocumentGoldLikelihood>,
 }
@@ -290,9 +290,9 @@ impl LossDocument {
             +stages.beaten_by_empty+stages.beaten_by_other_fact+stages.removed_by_document_selection+stages.lost_after_selection,
             stages.gold,"loss stages must partition gold triples");
         assert_eq!(stages.fact_winner_total(),stages.beaten_by_other_fact,"winner kinds must partition beaten_by_other_fact");
-        // Round-ten likelihood at the best slot, for every triple whose ranks were measured.
-        let measured=gold_likelihood.iter().flat_map(|likelihood|&likelihood.triples).filter_map(|triple|triple.rounds.iter()
-            .find(|round|round.round==TRIPLET_ROUNDS).and_then(|round|round.factor_rank.map(|ranks|(triple.triple,(ranks,round.joint_log_p)))))
+        // Step-ten likelihood at the best slot, for every triple whose ranks were measured.
+        let measured=gold_likelihood.iter().flat_map(|likelihood|&likelihood.triples).filter_map(|triple|triple.steps.iter()
+            .find(|step|step.step==TRIPLET_STEPS).and_then(|step|step.factor_rank.map(|ranks|(triple.triple,(ranks,step.joint_log_p)))))
             .collect::<HashMap<_,_>>();
         for triple in &gold {
             match measured.get(triple) {
@@ -322,22 +322,22 @@ pub(super) fn report(documents:&[LossDocument])->Value {
     for document in documents {
         overall.add(&document.stages);
         by_source.entry(document.source.as_str()).or_default().add(&document.stages);
-        if let Some(likelihood)=document.gold_likelihood.as_ref().filter(|likelihood|likelihood.joint_nll.len()==TRIPLET_ROUNDS) {
+        if let Some(likelihood)=document.gold_likelihood.as_ref().filter(|likelihood|likelihood.joint_nll.len()==TRIPLET_STEPS) {
             joint_nll.entry(document.source.as_str()).or_default().push(likelihood.joint_nll.clone());
         }
     }
-    let round_means=|rows:&[&Vec<f32>]|json!({"documents":rows.len(),"rounds":(0..TRIPLET_ROUNDS).map(|round|
-        rows.iter().map(|row|f64::from(row[round])).sum::<f64>()/rows.len().max(1) as f64).collect::<Vec<_>>()});
-    let validation_joint_nll=json!({"overall":round_means(&joint_nll.values().flatten().collect::<Vec<_>>()),
-        "by_source":joint_nll.iter().map(|(source,rows)|(*source,round_means(&rows.iter().collect::<Vec<_>>()))).collect::<BTreeMap<_,_>>()});
+    let step_means=|rows:&[&Vec<f32>]|json!({"documents":rows.len(),"steps":(0..TRIPLET_STEPS).map(|step|
+        rows.iter().map(|row|f64::from(row[step])).sum::<f64>()/rows.len().max(1) as f64).collect::<Vec<_>>()});
+    let validation_joint_nll=json!({"overall":step_means(&joint_nll.values().flatten().collect::<Vec<_>>()),
+        "by_source":joint_nll.iter().map(|(source,rows)|(*source,step_means(&rows.iter().collect::<Vec<_>>()))).collect::<BTreeMap<_,_>>()});
     json!({"diagnostic_only":true,
-        "semantics":{"pool":"retained candidates after ten rounds, before shared-score selection",
-            "winner":"independent per-slot best legal shared-MLP score versus that slot's scored EMPTY; ignores document constraints",
+        "semantics":{"pool":"retained circuit proposals through the actual final step, before exact event/EMPTY selection",
+            "winner":"independent per-slot best legal exact circuit event logP versus that slot's EMPTY logP; ignores document constraints",
             "stages":"output; pair_not_in_pool (no retained candidate with exact gold subject and object mentions); relation_not_in_pool (pair retained, never with gold relation); only_illegal_in_pool; beaten_by_empty or beaten_by_other_fact (no slot's independent winner is a gold candidate; classified at the slot where it came closest); removed_by_document_selection (an independent winner, but no final choice); lost_after_selection",
             "fact_winner":"beaten_by_other_fact is partitioned by the winning fact of that closest slot; the first matching kind counts, in this order: beaten_by_other_gold (its exact entity matches form another gold triple); beaten_by_same_pair_wrong_relation (exact gold subject and object entities, other relation); beaten_by_other_rated_pair (a source-rated, judged non-gold assertion); then unscored winners: beaten_by_boundary_variant (an endpoint that is no exact annotated mention overlaps a mention of the gold subject or object entity); beaten_by_unrated_annotated_pair (both endpoints are exact annotated mentions, pair or relation unrated); beaten_by_non_entity_span (an endpoint overlaps no annotated mention); beaten_by_other_entity_boundary_variant (the rest: every endpoint overlaps an annotated mention, and each inexact endpoint overlaps only mentions of entities other than the gold subject and object)",
-            "gold_likelihood":"proposed mode only; per document gold_likelihood. Teacher-forced, sampling-free read of each actual extraction round's own circuit with training's gold targets: every exact mention alternative of the subject and object entities, as a disjoint union of raw token/byte events. joint_log_p is the natural log of that union's probability at one slot, with the document root, local states and all other slots integrated out (other gold triples are not conditioned on). Factors follow the circuit order R, SS, SE, OS, OE: factor k is the log of P(first k+1 fields equal a gold projection)/P(first k fields equal a gold projection), so the five factors sum to joint_log_p. best_slot maximizes the complete-event probability from training's matching root ratios; training_slot is training's fixed round-one circuit assignment (Hungarian plus improving moves on the same round-one frame). Rounds 1 and 10 add factor_rank (1 + non-gold values strictly more probable than the best gold value, given the gold prefix; relation over every inventory label including NO_RELATION, endpoints over every raw source byte summed over its token/offset encodings) and factor_support (values with nonzero probability); null rank means the gold value has zero probability. null log-probability means zero, or undefined after a zero-probability prefix",
-            "gold_likelihood_counters":"round ten at the best slot. gold_worst_factor_* counts the factor with the largest rank (first zero-probability factor if any; earlier factor on ties); gold_all_factors_rank_one when every factor ranks one. gold_joint_p_ge_1e_k counts joint probability in [1e-k,1e-(k-1)); gold_joint_p_lt_1e_6 also holds zero. gold_likelihood_unavailable counts gold triples without a round-ten measurement (every provided-mode triple)",
-            "validation_joint_nll":"per document, training's rounds[i].joint_nll formula with one logical document (includes the 1/10 round weight, positive/max(1,G) plus weighted conditional EMPTY for ReDocRED) on the own circuit with training's round-one assignment; training additionally conditions half of its documents on scheduled gold relations after round one. Means are over documents",
+            "gold_likelihood":"proposed mode only; gold is queried without changing proposals or state. Each actual extraction circuit scores the disjoint union of exact subject/object mention token/byte events with document root, local states and other slots integrated out. Other gold triples are not conditioned on. Chain-rule factors in order R,SS,SE,OS,OE use nested gold-prefix event ratios and sum to joint_log_p. best_slot maximizes the complete gold event; training_slot is fixed by first-step circuit matching. First/final factor ranks count non-gold values strictly above the best gold value given the same gold prefix; support counts nonzero-probability values. Relation support is the full legal inventory including EMPTY, endpoint support every raw source byte summed over legal pointer encodings. Null rank means zero gold support; null log probability means zero support or an undefined ratio after zero prefix support",
+            "gold_likelihood_counters":"final step at the best slot. gold_worst_factor_* counts the largest rank (first zero-probability factor, earlier factor on ties); gold_all_factors_rank_one when all factors rank one. gold_joint_p_ge_1e_k partitions probability decades; below1e-6 includes zero. unavailable includes every provided-mode gold triple",
+            "validation_joint_nll":"per document, weight1 clean known-target joint likelihood on each actual extraction circuit with the fixed first-step assignment: positive/max(1,G) plus weighted conditional EMPTY only under exhaustive labels, one logical document. No scheduled gold-relation intervention or 1/K step weighting. Training instead samples corrupted/prefix inputs and attaches one denoising pass. Means are over documents",
             "widths":"endpoint byte-length buckets 1,2-3,4-7,...,>=1024; pool counts every retained candidate endpoint, chosen counts final document choices"},
         "overall":overall,"by_source":by_source,"validation_joint_nll":validation_joint_nll,
         "gold_likelihood_seconds":documents.iter().filter_map(|document|document.gold_likelihood.as_ref()).map(|likelihood|likelihood.seconds).sum::<f64>(),
@@ -348,7 +348,7 @@ pub(super) fn report(documents:&[LossDocument])->Value {
 mod tests {
     use super::*;
     use crate::extract::{ExtractionDiagnostics,OutputDiagnostics,RetainedCandidateDiagnostics};
-    use crate::train::production_loop::gold_likelihood::{GoldFactorRound,GoldTripleLikelihood};
+    use crate::train::production_loop::gold_likelihood::{GoldFactorStep,GoldTripleLikelihood};
 
     fn fact(query:usize,subject:[usize;2],relation:usize,object:[usize;2],score:f32)->RetainedFactDiagnostic {
         RetainedFactDiagnostic{query,subject,relation,object,score,legal:true}
@@ -415,12 +415,12 @@ mod tests {
             diagnostics:Some(ExtractionDiagnostics{same_entity_links:Vec::new(),duplicate_links:Vec::new(),mention_groups:Vec::new(),
                 duplicate_representatives:Vec::new(),hard_repaired_queries:Vec::new(),report_slot_indices:Vec::new(),
                 retained_candidates:RetainedCandidateDiagnostics{facts,empty_scores:vec![empty],chosen:vec![None]}}),
-            refinement:Default::default(),round_readouts:Vec::new(),
+            refinement:Default::default(),step_readouts:Vec::new(),
         }
     }
 
     #[test]
-    fn closest_slot_winners_and_round_ten_likelihood_partition_gold_cpu(){
+    fn closest_slot_winners_and_final_step_likelihood_partition_gold_cpu(){
         let (example,config)=fixture();
         let gold=[0,1,1];
         assert!(example.gold.iter().any(|g|[g.subject,g.object,g.label]==gold));
@@ -440,21 +440,21 @@ mod tests {
         let document=LossDocument::from_extraction(&example,&extraction(vec![losing.clone()],0.0),&config,None);
         assert_eq!((document.stages.beaten_by_empty,document.stages.beaten_by_other_fact,document.stages.fact_winner_total()),(1,0,0));
 
-        let round=|round:usize,factor_rank:Option<[Option<u32>;5]>|GoldFactorRound{round,best_slot:0,joint_log_p:-5.0,
+        let step=|step:usize,factor_rank:Option<[Option<u32>;5]>|GoldFactorStep{step,best_slot:0,joint_log_p:-5.0,
             factor_log_p:[-1.0;5],factor_rank,factor_support:factor_rank.map(|_|[3;5]),training_slot:0,
             training_joint_log_p:-5.0,training_factor_log_p:[-1.0;5]};
-        let likelihood=DocumentGoldLikelihood{unavailable:None,seconds:0.5,training_assignment:vec![0],joint_nll:vec![0.25;TRIPLET_ROUNDS],
-            triples:vec![GoldTripleLikelihood{triple:gold,rounds:vec![round(1,Some([Some(5);5])),round(2,None),
-                round(TRIPLET_ROUNDS,Some([Some(1),Some(3),Some(1),Some(3),Some(2)]))]}]};
+        let likelihood=DocumentGoldLikelihood{unavailable:None,seconds:0.5,projection:Vec::new(),training_assignment:vec![0],joint_nll:vec![0.25;TRIPLET_STEPS],
+            triples:vec![GoldTripleLikelihood{triple:gold,steps:vec![step(1,Some([Some(5);5])),step(2,None),
+                step(TRIPLET_STEPS,Some([Some(1),Some(3),Some(1),Some(3),Some(2)]))]}]};
         let measured=LossDocument::from_extraction(&example,&extraction(vec![losing],0.0),&config,Some(likelihood));
         let stages=&measured.stages;
         assert_eq!((stages.gold_likelihood_unavailable,stages.gold_worst_factor_subject_start,stages.gold_joint_p_ge_1e_3),(0,1,1),
-            "round ten decides the worst factor and the joint decade");
+            "the final step decides the worst factor and the joint decade");
         assert_eq!((stages.worst_factor_total(),stages.joint_decade_total()),(1,1));
         let report=report(&[measured,document]);
         assert_eq!(report["overall"]["gold_likelihood_unavailable"],1);
         assert_eq!(report["validation_joint_nll"]["overall"]["documents"],1);
-        assert_eq!(report["validation_joint_nll"]["overall"]["rounds"][9],0.25);
+        assert_eq!(report["validation_joint_nll"]["overall"]["steps"][9],0.25);
         assert_eq!(report["gold_likelihood_seconds"],0.5);
     }
 }

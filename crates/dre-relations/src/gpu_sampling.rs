@@ -49,14 +49,14 @@ fn reject<const D: usize>(reasons: Tensor<D, Int>, rejected: Tensor<D, Bool>, co
 }
 
 /// Scalar scorer features and root-conditional matching factors from one exact
-/// alias contraction of the same round and evidence state.
+/// alias contraction of the same step and evidence state.
 #[derive(Debug)]
 pub struct GpuRawEventEvaluation {
     pub log_probs:Tensor<1>,
     pub root_log_ratios:Tensor<2>,
 }
 
-/// Attached, round-cached byte projections shared by evidence, sampling and
+/// Attached, step-cached byte projections shared by evidence, sampling and
 /// exact event scoring. Project each query/source once, not per candidate alias.
 #[derive(Debug, Clone)]
 pub struct GpuByteProjection {
@@ -159,7 +159,7 @@ mod point_tests;
 mod sampling_tests;
 
 /// Source lookup tensors uploaded once per source/query layout and reused by
-/// every round. Their size is linear in source tokens plus supplied inventory,
+/// every step. Their size is linear in source tokens plus supplied inventory,
 /// never the Cartesian domain of possible raw spans or span pairs.
 #[derive(Debug, Clone)]
 pub struct GpuSamplingSource {

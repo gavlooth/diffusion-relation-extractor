@@ -399,7 +399,7 @@ Useful refinement, real-data graph benefit, calibration, pool gold coverage and 
 | Link/duplicate threshold0.5; existing component/assignment budgets | Separate trained binary relations and reported selector work limits |
 | Native optimizer/loader options and random keys | Explicit saved protocol; strict resume, not learned posterior scales |
 
-Training records name the attached denoising pass separately from validation reverse steps. Legacy `joint_round_metrics` transport can carry the one-pass event metric; its name does not reintroduce ten-round training. Noise, shown share, visibility, evidence strength, graph interaction and independent losses must be distinguishable in diagnostics. Event logP, normalized probability and EMPTY-relative rank are distinct quantities.
+Training records use `denoising_metrics` and profiler `denoising_pass`, separately from validation reverse steps and optimizer updates. Noise, shown share, visibility, evidence strength, graph interaction, sampled depth/origin counts and independent losses are distinguishable. Current types/constants use plain step names, including `TripletStep` and `TRIPLET_STEPS`, with no legacy aliases. Event logP, normalized probability and EMPTY-relative rank remain distinct quantities.
 
 ## 11. Cost reporting boundary
 

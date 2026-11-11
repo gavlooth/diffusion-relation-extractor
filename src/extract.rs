@@ -5,13 +5,13 @@
 //! first-step diagnostics and final output, including EMPTY. Repeated raw facts
 //! use their greatest slot log odds, retaining that slot's event probability.
 //! Native schemas and supplied per-call ontologies encode relation names and definitions
-//! with the source encoder once; all rounds and terminal consumers share those vectors.
+//! with the source encoder once; all steps and terminal consumers share those vectors.
 use std::{collections::{BTreeMap,BTreeSet},fmt,path::Path};
 use burn::prelude::*;
 use dre_core::{BatchLayout,DocumentLayout,gpu_device};
 use dre_relations::{SourcePointerContext,SlotPlan};
 use dre_relations::triplet::{TripletCandidate,TripletValue,probability_with_roundoff};
-use dre_relations::triplet_head::{TripletDenoiserConfig,TripletRound,TRIPLET_ROUNDS};
+use dre_relations::triplet_head::{TripletDenoiserConfig,TripletStep,TRIPLET_STEPS};
 use dre_relations::field_state::{FieldReference,FieldState};
 use dre_relations::triplet_head::{GpuCandidatePool,GpuPoolScores};
 use dre_relations::same_entity::{LinkMention,PreparedLinkMentions};
@@ -23,11 +23,11 @@ use crate::{config::RelationExtractorConfig,model::RelationExtractor,text::Token
 use crate::train::checkpoint_bundle::{BundleError,BundleManifest,load_bundle};
 use crate::train::production_data::ProductionExample;
 use crate::train::production_loop::gold_likelihood::{DocumentGoldLikelihood,GoldLikelihoodRun};
-mod rounds;
+mod steps;
 mod terminal;
 mod selection;
 #[cfg(test)] pub(crate) mod integration_probe;
-pub use rounds::{RefinementDiagnostics,RoundReadout,RoundFact,RoundStatistics};
+pub use steps::{RefinementDiagnostics,StepReadout,StepFact,StepStatistics};
 use terminal::{FinalDecision,FinalFact,Inventory};
 #[cfg(test)] mod tests;
 
@@ -58,7 +58,7 @@ pub struct Extraction {
     pub output:ExtractionOutput,pub step_checks:Vec<StepCheck>,pub slots:Vec<SlotReport>,
     pub input_ids:Vec<u32>,pub mode:ExtractionMode,
     pub average_refinement_steps:f64,pub slot_steps:Vec<usize>,pub output_diagnostics:OutputDiagnostics,
-    pub diagnostics:Option<ExtractionDiagnostics>,pub refinement:RefinementDiagnostics,pub round_readouts:Vec<RoundReadout>,
+    pub diagnostics:Option<ExtractionDiagnostics>,pub refinement:RefinementDiagnostics,pub step_readouts:Vec<StepReadout>,
     #[cfg(test)]
     pub(crate) integration_probe:Option<integration_probe::Probe>,
 }
@@ -111,7 +111,7 @@ impl fmt::Display for ExtractError {
         Self::Tokenizer(e)=>write!(f,"tokenizer: {e}"),Self::Entity(e)=>write!(f,"entity mentions: {e}"),
         Self::EmptySource=>write!(f,"the source has no token to annotate"),
         Self::TooLong{tokens,max_tokens}=>write!(f,"source has {tokens} tokens; encoder maximum is {max_tokens}"),
-        Self::SourceChanged{step,check}=>write!(f,"round {step} changed immutable source: {check:?}"),Self::Output(e)=>write!(f,"output: {e}"),
+        Self::SourceChanged{step,check}=>write!(f,"step {step} changed immutable source: {check:?}"),Self::Output(e)=>write!(f,"output: {e}"),
     }}
 }
 impl std::error::Error for ExtractError {}
@@ -119,7 +119,7 @@ impl std::error::Error for ExtractError {}
 pub struct Extractor {
     pub config:RelationExtractorConfig,pub model:RelationExtractor,pub tokenizer:SentencePieceTokenizer,pub ontology:Ontology,
     pub manifest:Option<BundleManifest>,pub entity_facts:Option<Vec<dre_relations::factor_constraints::EntityFacts>>,
-    pub capture_diagnostics:bool,pub record_round_readouts:bool,pub output_schema:Option<String>,device:Device,
+    pub capture_diagnostics:bool,pub record_step_readouts:bool,pub output_schema:Option<String>,device:Device,
     #[cfg(test)]
     pub(crate) diagnostic_gold:Vec<integration_probe::GoldRelation>,
 }
@@ -216,7 +216,7 @@ impl Extractor {
         crate::schema_domain::validate_schemas(&config).map_err(ExtractError::Output)?;
         let ontology=config.ontology.ontology().map_err(|e|ExtractError::Output(e.to_string()))?;
         Ok(Self{config,model:model.valid(),tokenizer,ontology,manifest:None,entity_facts:None,
-            capture_diagnostics:false,record_round_readouts:false,output_schema:None,device,
+            capture_diagnostics:false,record_step_readouts:false,output_schema:None,device,
             #[cfg(test)]
             diagnostic_gold:Vec::new()})
     }
@@ -243,7 +243,7 @@ impl Extractor {
         self.extract_prepared(id,raw,provided,mode,facts,&ontology,relations,None).map(|(extraction,_)|extraction)
     }
     /// Proposed-entity extraction of one validation example that also measures the teacher-forced
-    /// gold likelihood on the same round frames. The extraction equals the one without measurement.
+    /// gold likelihood on the same step frames. The extraction equals the one without measurement.
     pub(crate) fn extract_proposed_with_gold_likelihood(&self,example:&ProductionExample,relations:&Tensor<2>)
         ->Result<(Extraction,DocumentGoldLikelihood),ExtractError>{
         let ontology=PreparedExtractionOntology::native(&self.config,&example.output_schema)?;
@@ -296,43 +296,43 @@ impl Extractor {
         let mut identity=id.as_bytes().to_vec();identity.extend_from_slice(&snapshot);identity.extend_from_slice(ontology.identity.as_bytes());
         let identity=sha256(&identity);let document_key=u64::from_le_bytes(identity[..8].try_into().expect("eight hash bytes"));
         let document_keys=vec![vec![document_key]];
-        let mut step_checks=Vec::with_capacity(TRIPLET_ROUNDS);let mut readouts=Vec::new();
+        let mut step_checks=Vec::with_capacity(TRIPLET_STEPS);let mut readouts=Vec::new();
         let mut refinement=RefinementDiagnostics{slots:q as u64,..Default::default()};
         let mut terminal=None;
         let mut gold_likelihood=gold.map(|example|GoldLikelihoodRun::new(&self.config,example,&context,plan.slots_per_row()));
-        for round in 0..TRIPLET_ROUNDS {
+        for step in 0..TRIPLET_STEPS {
             let frame=self.model.denoiser.step(&plan,&slots,&cache,&context,relations,&domains,&state,&reference,supplied.as_deref()).map_err(ExtractError::Output)?;
             let feedback=self.model.denoiser.propose(&frame,&context,&mut candidate_pool,&document_keys,&logical_ids,
-                self.config.train.sampling_seed,round,round+1==TRIPLET_ROUNDS).map_err(ExtractError::Output)?;
-            let check=StepCheck{step:round+1,source_unchanged:sha256(raw)==snapshot&&source.matches(raw),
+                self.config.train.sampling_seed,step,step+1==TRIPLET_STEPS).map_err(ExtractError::Output)?;
+            let check=StepCheck{step:step+1,source_unchanged:sha256(raw)==snapshot&&source.matches(raw),
                 input_ids_unchanged:tokenized.ids()==frozen_ids.as_slice()};
-            if !check.source_unchanged||!check.input_ids_unchanged{return Err(ExtractError::SourceChanged{step:round+1,check});}
-            step_checks.push(check);refinement.executed_round_sum+=q as u64;
+            if !check.source_unchanged||!check.input_ids_unchanged{return Err(ExtractError::SourceChanged{step:step+1,check});}
+            step_checks.push(check);refinement.executed_step_sum+=q as u64;
             let counts=Tensor::cat(vec![feedback.invalid_draws,feedback.rejection_counts,
                 feedback.valid_unique_candidates,feedback.valid_modal_proposals],0)
                 .to_data().try_to_vec_as::<i64>().map_err(|error|ExtractError::Output(error.to_string()))?;
-            refinement.rounds.push(RoundStatistics{round:round+1,executed_slots:q as u64,
+            refinement.steps.push(StepStatistics{step:step+1,executed_slots:q as u64,
                 invalid_draws:counts[0] as u64,total_draws:feedback.total_draws as u64,
                 unsupported_token_byte_draws:counts[1] as u64,invalid_raw_span_draws:counts[2] as u64,
                 supplied_inventory_draws:counts[3] as u64,unavailable_positive_draws:counts[4] as u64,
                 valid_unique_slot_candidates:counts[5] as u64,modal_attempts:feedback.modal_attempts as u64,
                 valid_modal_proposals:counts[6] as u64,probability_clamps:feedback.probability_clamps as u64,
                 ..Default::default()});
-            // After the round's draw readback, so its wall time contains only this measurement.
-            if let Some(run)=gold_likelihood.as_mut(){run.measure(round+1,&frame,&candidate_pool);}
-            if round==0&&(self.record_round_readouts||gold.is_some()) {
+            // After the step's draw readback, so its wall time contains only this measurement.
+            if let Some(run)=gold_likelihood.as_mut(){run.measure(step+1,&frame,&candidate_pool);}
+            if step==0&&(self.record_step_readouts||gold.is_some()) {
                 let scores=frame.score_candidate_pool(&candidate_pool);
                 let (inventory,empty,clamps)=frame_inventory(&source,&frame,&candidate_pool,&scores,ontology)?;
                 let (selection,_)=self.project_final(&source,&offsets,&encoded.h_final,&frame,&inventory,&empty,provided,facts,&ontology.solver,
                     &mut EntityLinkCache::default(),&mut DuplicateCache::default())?;
                 let chosen=selected_candidates(&inventory,&selection);
-                record_circuit_statistics(refinement.rounds.last_mut().expect("first step"),&inventory,&empty);
+                record_circuit_statistics(refinement.steps.last_mut().expect("first step"),&inventory,&empty);
                 if let Some(run)=gold_likelihood.as_mut(){run.measure_projection(1,&frame,&candidate_pool,
                     &inventory.facts.iter().map(|fact|(fact.query,fact.candidate(),fact.score)).collect::<Vec<_>>(),&empty,&chosen);}
-                readouts.push(round_readout(1,&chosen,&ontology.labels));
-                refinement.rounds.last_mut().expect("first step").probability_clamps+=clamps;
+                readouts.push(step_readout(1,&chosen,&ontology.labels));
+                refinement.steps.last_mut().expect("first step").probability_clamps+=clamps;
             }
-            if round+1==TRIPLET_ROUNDS {
+            if step+1==TRIPLET_STEPS {
                 let scores=frame.score_candidate_pool(&candidate_pool);
                 terminal=Some((frame,scores));
             }else{state.advance(&frame.predicted_state(),0.5).map_err(ExtractError::Output)?;}
@@ -344,15 +344,15 @@ impl Extractor {
         }else{None};
         let labels=&ontology.labels;
         let (pool,empty,marginal_clamps)=frame_inventory(&source,&frame,&candidate_pool,&scores,ontology)?;
-        refinement.rounds.last_mut().expect("last step").probability_clamps+=marginal_clamps;
+        refinement.steps.last_mut().expect("last step").probability_clamps+=marginal_clamps;
         let mut link_cache=EntityLinkCache::default();
         let mut duplicate_cache=DuplicateCache::default();
         let (selection,legal)=self.project_final(&source,&offsets,&encoded.h_final,&frame,&pool,&empty,provided,facts,&ontology.solver,
             &mut link_cache,&mut duplicate_cache)?;
         let mut decisions=Vec::with_capacity(q);
         let mut chosen=selected_candidates(&pool,&selection);
-        record_circuit_statistics(refinement.rounds.last_mut().expect("last step"),&pool,&empty);
-        if let Some(run)=gold_likelihood.as_mut(){run.measure_projection(TRIPLET_ROUNDS,&frame,&candidate_pool,
+        record_circuit_statistics(refinement.steps.last_mut().expect("last step"),&pool,&empty);
+        if let Some(run)=gold_likelihood.as_mut(){run.measure_projection(TRIPLET_STEPS,&frame,&candidate_pool,
             &pool.facts.iter().map(|fact|(fact.query,fact.candidate(),fact.score)).collect::<Vec<_>>(),&empty,&chosen);}
         for index in &selection.chosen{
             let Some(index)=index else{decisions.push(FinalDecision::Empty);continue;};
@@ -362,12 +362,12 @@ impl Extractor {
         let mut selected=chosen.iter().enumerate().filter_map(|(query,candidate)|candidate
             .filter(|candidate|matches!(candidate.value,TripletValue::Fact{..})).map(|candidate|(query,candidate))).collect::<Vec<_>>();
         let clamps=frame.candidate_probabilities(&mut selected).map_err(ExtractError::Output)?;
-        refinement.rounds.last_mut().expect("last step").probability_clamps+=clamps as u64;
+        refinement.steps.last_mut().expect("last step").probability_clamps+=clamps as u64;
         for (query,candidate) in selected{chosen[query]=Some(candidate);}
         for decision in &mut decisions{if let FinalDecision::Fact(fact)=decision{
             fact.probability=chosen[fact.query].and_then(|candidate|candidate.probability).map(|probability|probability as f32);
         }}
-        if self.record_round_readouts||gold.is_some() {readouts.push(round_readout(TRIPLET_ROUNDS,&chosen,labels));}
+        if self.record_step_readouts||gold.is_some() {readouts.push(step_readout(TRIPLET_STEPS,&chosen,labels));}
         let (evidence_start,evidence_end)=self.model.denoiser.evidence_for_candidates(&cache,&context,&frame,&chosen,ontology.no_relation);
         let starts=evidence_start.argmax(2).to_data().try_to_vec_as::<i32>().map_err(|e|ExtractError::Output(e.to_string()))?;
         let ends=evidence_end.argmax(2).to_data().try_to_vec_as::<i32>().map_err(|e|ExtractError::Output(e.to_string()))?;
@@ -396,7 +396,7 @@ impl Extractor {
         Ok((Extraction{output,step_checks,slots:reports,
             #[cfg(test)]
             integration_probe,
-            input_ids:frozen_ids,mode,average_refinement_steps:TRIPLET_ROUNDS as f64,slot_steps:vec![TRIPLET_ROUNDS;q],output_diagnostics:diagnostics,
+            input_ids:frozen_ids,mode,average_refinement_steps:TRIPLET_STEPS as f64,slot_steps:vec![TRIPLET_STEPS;q],output_diagnostics:diagnostics,
             diagnostics:self.capture_diagnostics.then(||ExtractionDiagnostics{same_entity_links,duplicate_links,mention_groups:groups,
                 duplicate_representatives:representatives.iter().map(|&index|Some(inventory.facts[index].query)).collect(),
                 hard_repaired_queries:repaired_queries.into_iter().collect(),report_slot_indices,
@@ -407,7 +407,7 @@ impl Extractor {
                     }).collect(),
                     empty_scores:empty,chosen:selection.chosen,
                 }}),
-            refinement,round_readouts:readouts},gold_likelihood.map(GoldLikelihoodRun::finish)))
+            refinement,step_readouts:readouts},gold_likelihood.map(GoldLikelihoodRun::finish)))
     }
     pub fn report<'a>(&self,raw:&[u8],extraction:&'a Extraction)->ExtractionReport<'a>{
         ExtractionReport{source_sha256:dre_text::source::sha256_hex(&sha256(raw)),token_count:extraction.input_ids.len(),
@@ -446,21 +446,21 @@ fn supplied_span_coordinates(context:&SourcePointerContext,entities:&[EntityMent
     Ok(vec![vec![spans.into_iter().collect()]])
 }
 
-fn round_readout(round:usize,chosen:&[Option<TripletCandidate>],labels:&[String])->RoundReadout {
+fn step_readout(step:usize,chosen:&[Option<TripletCandidate>],labels:&[String])->StepReadout {
     let facts:Vec<_>=chosen.iter().enumerate().filter_map(|(query,candidate)|match candidate.as_ref()?.value {
-        TripletValue::Empty=>None,TripletValue::Fact{subject,relation,object}=>Some(RoundFact{query,
+        TripletValue::Empty=>None,TripletValue::Fact{subject,relation,object}=>Some(StepFact{query,
             subject_span:ByteSpan::new(subject.start,subject.end).ok(),object_span:ByteSpan::new(object.start,object.end).ok(),
             predicate_id:labels[relation].clone(),emitted:true}),
     }).collect();
     let mentions=facts.iter().flat_map(|fact|[fact.subject_span,fact.object_span]).flatten().collect::<BTreeSet<_>>().into_iter().collect();
-    RoundReadout{round,facts,mentions}
+    StepReadout{step,facts,mentions}
 }
 
 fn selected_candidates(inventory:&Inventory,selection:&selection::Selection)->Vec<Option<TripletCandidate>> {
     selection.chosen.iter().map(|index|index.map(|index|inventory.facts[index].candidate())).collect()
 }
 
-fn record_circuit_statistics(statistics:&mut RoundStatistics,inventory:&Inventory,empty:&[f32]) {
+fn record_circuit_statistics(statistics:&mut StepStatistics,inventory:&Inventory,empty:&[f32]) {
     let mut best=vec![0.0f64;empty.len()];
     for fact in &inventory.facts{best[fact.query]=best[fact.query].max(f64::from(fact.score).exp());}
     statistics.measured_circuit_slots=empty.len() as u64;
@@ -469,7 +469,7 @@ fn record_circuit_statistics(statistics:&mut RoundStatistics,inventory:&Inventor
 }
 
 /// Both diagnostic and final decoding read the same exact current-step measure.
-fn frame_inventory(source:&SourceText,frame:&TripletRound,pool:&GpuCandidatePool,scores:&GpuPoolScores,
+fn frame_inventory(source:&SourceText,frame:&TripletStep,pool:&GpuCandidatePool,scores:&GpuPoolScores,
     ontology:&PreparedExtractionOntology<'_>)->Result<(Inventory,Vec<f32>,u64),ExtractError>{
     let (relation,_)=frame.circuit.prepared(&frame.supplied).conditional_log_marginals(false);
     let (relation,clamps)=bounded_probability_readout(relation.exp().to_data().try_to_vec_as::<f32>()
@@ -561,7 +561,7 @@ impl Extractor {
     }
     /// Prepare only duplicate pairs queried by the current induced graph, never
     /// full-inventory component buckets. Each tuple's unary projection is cached.
-    fn prepare_duplicate_cache(&self,source:&Tensor<3>,frame:&TripletRound,inventory:&Inventory,
+    fn prepare_duplicate_cache(&self,source:&Tensor<3>,frame:&TripletStep,inventory:&Inventory,
         selected:&[usize],endpoints:&[[usize;2]],groups:&[usize],document_bytes:usize,
         cache:&mut DuplicateCache)->Result<(),ExtractError>{
         let mut buckets=BTreeMap::<_,Vec<usize>>::new();
@@ -626,7 +626,7 @@ impl Extractor {
         }}}
         Ok(links)
     }
-    fn project_final(&self,source:&SourceText,offsets:&[(usize,usize)],features:&Tensor<3>,frame:&TripletRound,
+    fn project_final(&self,source:&SourceText,offsets:&[(usize,usize)],features:&Tensor<3>,frame:&TripletStep,
         inventory:&Inventory,empty:&[f32],provided:Option<&[EntityMentions]>,
         supplied_facts:Option<&[dre_relations::factor_constraints::EntityFacts]>,
         solver:&dre_relations::factor_constraints::ConstraintSolver,

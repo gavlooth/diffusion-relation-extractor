@@ -25,9 +25,9 @@ fn nll(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[Produ
     for (micro,physical) in triplet_plans(examples,&options.packing_limits(config)).unwrap().iter().enumerate(){
         device.seed(crate::train::production_loop::seed(rng_seed,step,micro));
         let objective=triplet_objective(model,config,examples,physical,step,rng_seed,0,pad,tokenizer,device).unwrap();
-        let width=objective.joint_round_metrics.dims()[1];
-        let values=objective.joint_round_metrics.inner().into_data().try_to_vec_as::<f32>().unwrap();
-        nll+=values.chunks_exact(width).map(|round|f64::from(round[0])).sum::<f64>();
+        let width=objective.denoising_metrics.dims()[1];
+        let values=objective.denoising_metrics.inner().into_data().try_to_vec_as::<f32>().unwrap();
+        nll+=values.chunks_exact(width).map(|step|f64::from(step[0])).sum::<f64>();
     }
     assert!(nll.is_finite());nll
 }
@@ -139,9 +139,9 @@ fn checkpoint_training_extraction_gpu(){
             recovery.enter(&batch,step,physical,&examples);
             device.seed(crate::train::production_loop::seed(state.rng_seed,step,micro));
             let mut objective=triplet_objective(&model,&config,&examples,physical,step,state.rng_seed,0,pad,&bundle.tokenizer,&device).unwrap();
-            let width=objective.joint_round_metrics.dims()[1];
-            let metrics=objective.joint_round_metrics.inner().into_data().try_to_vec_as::<f32>().unwrap();
-            update_nll+=metrics.chunks_exact(width).map(|round|f64::from(round[0])).sum::<f64>();
+            let width=objective.denoising_metrics.dims()[1];
+            let metrics=objective.denoising_metrics.inner().into_data().try_to_vec_as::<f32>().unwrap();
+            update_nll+=metrics.chunks_exact(width).map(|step|f64::from(step[0])).sum::<f64>();
             let gradients=objective.gradients.take().expect("production objective gradients");
             recovery.accumulate_microbatch(&model,&mut accumulated,gradients);
         }

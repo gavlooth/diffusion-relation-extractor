@@ -66,17 +66,17 @@ fn circuit_positive_mass_does_not_substitute_for_the_best_exact_tuple_cpu(){
     let mut inventory=terminal::inventory(&source,vec![fact(0,(0,1),(2,3),1,0.2),
         fact(0,(0,1),(4,5),1,0.2)],&labels,&[0,1,2],0);
     for fact in &mut inventory.facts{fact.score=0.2f32.ln();}
-    let mut statistics=RoundStatistics::default();
+    let mut statistics=StepStatistics::default();
     record_circuit_statistics(&mut statistics,&inventory,&[0.4f32.ln(),0.8f32.ln()]);
     assert_eq!(statistics.measured_circuit_slots,2);
     assert!((statistics.positive_mass_sum-0.8).abs()<1e-6);
     assert!((statistics.best_retained_tuple_probability_sum-0.2).abs()<1e-6,
         "count the greatest exact tuple once per slot; unpooled slots have no retained tuple");
     let mut total=RefinementDiagnostics::default();
-    total.add(&RefinementDiagnostics{rounds:vec![statistics.clone()],..Default::default()});
-    total.add(&RefinementDiagnostics{rounds:vec![statistics],..Default::default()});
-    assert_eq!(total.rounds[0].measured_circuit_slots,4);
-    assert!((total.rounds[0].positive_mass_sum-1.6).abs()<1e-6);
+    total.add(&RefinementDiagnostics{steps:vec![statistics.clone()],..Default::default()});
+    total.add(&RefinementDiagnostics{steps:vec![statistics],..Default::default()});
+    assert_eq!(total.steps[0].measured_circuit_slots,4);
+    assert!((total.steps[0].positive_mass_sum-1.6).abs()<1e-6);
 }
 
 #[cfg(feature="cuda")]
@@ -239,8 +239,8 @@ fn terminal_public_json_round_trip_scores_native_exact_selected_spans_cpu(){
         report.subject_span=wire.subject_span;report.object_span=wire.object_span;report}).collect();
     let extraction=Extraction{output,step_checks:Vec::new(),slots,input_ids:Vec::new(),
         integration_probe:None,
-        mode:ExtractionMode::ProposedEntities,average_refinement_steps:TRIPLET_ROUNDS as f64,slot_steps:vec![TRIPLET_ROUNDS],output_diagnostics:inventory.diagnostics,
-        diagnostics:None,refinement:Default::default(),round_readouts:Vec::new()};
+        mode:ExtractionMode::ProposedEntities,average_refinement_steps:TRIPLET_STEPS as f64,slot_steps:vec![TRIPLET_STEPS],output_diagnostics:inventory.diagnostics,
+        diagnostics:None,refinement:Default::default(),step_readouts:Vec::new()};
     assert_eq!(crate::eval::modes::extraction_counts(&example,&extraction,&config),[1,0,0]);
     verify_grounding(&extraction.output,&source).unwrap();
 }
@@ -281,11 +281,11 @@ fn supplied_inventories_change_final_triplets_with_identical_neural_scores_and_s
         let mut state=FieldState::hidden(&plan,&domains,&reference,3,0).unwrap();
         let mut pool=GpuCandidatePool::new(&plan,0,&device);
         let mut scores=Vec::new();
-        for round in 0..TRIPLET_ROUNDS {
+        for step in 0..TRIPLET_STEPS {
             let frame=head.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,Some(&supplied)).unwrap();
             scores.push((frame.relation_logits.clone().to_data(),frame.token_logits.clone().map(|tensor|tensor.to_data())));
-            head.propose(&frame,&context,&mut pool,&[vec![419]],&[0,1],71,round,round+1==TRIPLET_ROUNDS).unwrap();
-            if round+1<TRIPLET_ROUNDS{state.advance(&frame.predicted_state(),0.5).unwrap();}
+            head.propose(&frame,&context,&mut pool,&[vec![419]],&[0,1],71,step,step+1==TRIPLET_STEPS).unwrap();
+            if step+1<TRIPLET_STEPS{state.advance(&frame.predicted_state(),0.5).unwrap();}
         }
         let records=pool.materialize().unwrap();
         for &(_,candidate) in &records {
@@ -305,7 +305,7 @@ fn supplied_inventories_change_final_triplets_with_identical_neural_scores_and_s
     let state=FieldState::hidden(&plan,&domains,&reference,3,0).unwrap();
     let mut pool=GpuCandidatePool::new(&plan,0,&device);
     let frame=head.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,Some(&supplied)).unwrap();
-    let feedback=head.propose(&frame,&context,&mut pool,&[vec![419]],&[0,1],71,TRIPLET_ROUNDS-1,true).unwrap();
+    let feedback=head.propose(&frame,&context,&mut pool,&[vec![419]],&[0,1],71,TRIPLET_STEPS-1,true).unwrap();
     assert_eq!(feedback.total_draws,2*dre_relations::triplet_head::TRIPLET_DRAWS,"the final step still gathers fresh proposals");
     assert!(pool.materialize().unwrap().iter().all(|(_,candidate)|candidate.value==TripletValue::Empty),
         "an empty supplied inventory must leave exactly the EMPTY union event");
@@ -372,12 +372,12 @@ fn tiny_raw_document_training_step_then_shared_state_grounded_extraction_gpu(){
     let mut state=FieldState::hidden(&plan,&domains,&reference,3,0).unwrap();
     let mut pool=GpuCandidatePool::new(&plan,0,&plain);
     let mut terminal=None;
-    for round in 0..TRIPLET_ROUNDS {
+    for step in 0..TRIPLET_STEPS {
         let frame=inference.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,Some(&supplied)).unwrap();
-        let feedback=inference.propose(&frame,&context,&mut pool,&[vec![1019]],&[0,1],29,round,round+1==TRIPLET_ROUNDS).unwrap();
+        let feedback=inference.propose(&frame,&context,&mut pool,&[vec![1019]],&[0,1],29,step,step+1==TRIPLET_STEPS).unwrap();
         assert_eq!(feedback.total_draws,2*dre_relations::triplet_head::TRIPLET_DRAWS);
         assert_eq!(sha256(&raw),snapshot);assert!(source_text.matches(&raw));
-        if round+1==TRIPLET_ROUNDS {
+        if step+1==TRIPLET_STEPS {
             let scores=frame.score_candidate_pool(&pool);
             terminal=Some((frame,scores));
         }else{state.advance(&frame.predicted_state(),0.5).unwrap();}
@@ -802,7 +802,7 @@ fn supplied_text_ontologies_change_count_and_permute_on_identical_weights_gpu(){
         same_entity_linker:dre_relations::SameEntityLinkerConfig::new().with_source_hidden(H).init(&device)};
     let mut extractor=Extractor::new(config,model,tokenizer,device.clone()).unwrap();
     extractor.capture_diagnostics=true;
-    extractor.record_round_readouts=true;
+    extractor.record_step_readouts=true;
     let before=extractor.model.parameter_inventory().total;
     let advises=RelationDefinition::new("user:advises".into(),"Advises".into(),"The subject gives advice to the object.".into());
     let owns=RelationDefinition::new("user:owns".into(),"Owns".into(),"The subject owns the object.".into());
@@ -827,13 +827,13 @@ fn supplied_text_ontologies_change_count_and_permute_on_identical_weights_gpu(){
     let mut retained_positive=0;
     for ontology in [&small,&large,&permuted] {
         let result=extractor.extract_mode_with_ontology("dynamic",raw,Some(&entities),ExtractionMode::ProvidedEntities,ontology).unwrap();
-        assert_eq!(result.round_readouts.iter().map(|readout|readout.round).collect::<Vec<_>>(),vec![1,TRIPLET_ROUNDS],
+        assert_eq!(result.step_readouts.iter().map(|readout|readout.step).collect::<Vec<_>>(),vec![1,TRIPLET_STEPS],
             "first and last use the same source, supplied spans and exact circuit projection");
-        assert_eq!(result.step_checks.len(),TRIPLET_ROUNDS);
+        assert_eq!(result.step_checks.len(),TRIPLET_STEPS);
         assert!(result.step_checks.iter().all(|check|check.source_unchanged&&check.input_ids_unchanged));
-        assert_eq!(result.refinement.rounds.len(),TRIPLET_ROUNDS);
-        for round in &result.refinement.rounds {
-            assert_eq!(round.total_draws,result.refinement.slots*dre_relations::triplet_head::TRIPLET_DRAWS as u64);
+        assert_eq!(result.refinement.steps.len(),TRIPLET_STEPS);
+        for step in &result.refinement.steps {
+            assert_eq!(step.total_draws,result.refinement.slots*dre_relations::triplet_head::TRIPLET_DRAWS as u64);
         }
         for slot in &result.slots {
             assert_eq!(slot.distribution.len(),ontology.relations.len());
@@ -849,7 +849,7 @@ fn supplied_text_ontologies_change_count_and_permute_on_identical_weights_gpu(){
     }
     assert!(retained_positive>0,"exercise complete positive tuples and final circuit, not only EMPTY");
     let native=extractor.extract("native",raw,&entities).unwrap();
-    assert_eq!(native.step_checks.len(),TRIPLET_ROUNDS);
+    assert_eq!(native.step_checks.len(),TRIPLET_STEPS);
     assert!(native.slots.iter().all(|slot|extractor.config.ontology.labels.contains(&slot.predicate_id)));
     let relations=extractor.model.encode_relations(&extractor.tokenizer,&extractor.config.ontology.relations,&device).unwrap();
     let schema=crate::schema_domain::schema_domain(&extractor.config,extractor.output_schema.as_deref()).unwrap();

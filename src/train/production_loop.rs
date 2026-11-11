@@ -127,13 +127,13 @@ fn open_phase_log(path:&Path)->Result<(PhaseSink,SharedPhaseLog),String>{
         let mut state=output.lock();
         if state.error.is_some(){return;}
         let result=(||->Result<(),String>{
-            if record.phase=="round_metrics" {
-                let values=record.values.expect("round metric event values");
+            if record.phase=="denoising_metrics" {
+                let values=record.values.expect("denoising_pass metric event values");
                 let value=json!({"kind":record.kind,"phase":record.phase,"id":record.id,"session_id":record.session_id,
                     "process_id":record.process_id,"step":record.context.step,"microbatch":record.context.microbatch,
-                    "round":record.context.round,"unix_time":record.unix_time,"synchronized":record.synchronized,
+                    "denoising_pass":record.context.denoising_pass,"unix_time":record.unix_time,"synchronized":record.synchronized,
                     "total_readback_calls":record.total_readback_calls,"total_readback_seconds":record.total_readback_seconds,
-                    "metrics":joint_round_values_report(values)});
+                    "metrics":denoising_values_report(values)});
                 serde_json::to_writer(&mut state.file,&value).map_err(|error|error.to_string())?;
             } else {
                 serde_json::to_writer(&mut state.file,record).map_err(|error|error.to_string())?;
@@ -325,7 +325,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         "selection_score_identity":state.selection_score_identity,
         "local_attention_radius":dre_attention::LOCAL_ATTENTION_RADIUS,"local_attention_policy":crate::config::LOCAL_ATTENTION_POLICY,
         "selection_policy_transition":selection_policy_transition,
-        "rounds":dre_relations::triplet_head::TRIPLET_ROUNDS,"feedback":crate::config::FEEDBACK_POLICY,
+        "steps":dre_relations::triplet_head::TRIPLET_STEPS,"feedback":crate::config::FEEDBACK_POLICY,
         "draws":dre_relations::triplet_head::TRIPLET_DRAWS,"phase_file":phase_path,
         "phase_sync":options.profile_phase_sync,"readback_count_unit":"wrapped logical host download calls"}))?;
     let started=Instant::now();let elapsed_before=state.elapsed_seconds;let mut checkpoint=Instant::now();
@@ -352,9 +352,9 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
             |index|triplet_slot_count(&examples[index]),plan_query_microbatches)?;
         drop(planning_phase);
         let mut retried=state.failed_batch.is_some();
-        let (grads,norm,loss,rounds,tokens,slots)=loop{
+        let (grads,norm,loss,denoising_values,tokens,slots)=loop{
             let mut accumulated=GradientsParams::new();let mut loss=0.0;let mut tokens=0;let mut slots=0;
-            let mut rounds=[0.0f64;JOINT_METRIC_VALUES];let mut objective_failure=None;
+            let mut denoising_values=[0.0f64;JOINT_METRIC_VALUES];let mut objective_failure=None;
             for (micro,physical) in plans.iter().enumerate(){
                 let _micro_context=profile::phase_scope(Some(micro),None);
                 let micro_phase=profile::phase("microbatch",||device.clone());
@@ -362,13 +362,13 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                 match triplet_objective(&model,&config,&examples,physical,step,state.rng_seed,0,pad,&tokenizer,&device){
                     Ok(mut objective)=>{
                         write_phase_value(&phase_log,json!({"kind":"microbatch_objective_complete","step":step,"microbatch":micro,
-                            "attempt":usize::from(retried)+1,"timing":objective.timing,"round_wall_seconds":objective.round_wall_seconds,
+                            "attempt":usize::from(retried)+1,"timing":objective.timing,"denoising_wall_seconds":objective.denoising_wall_seconds,
                             "tokens":objective.tokens,"slots":objective.slots,"byte_classes":objective.byte_classes,
                             "logical_documents":physical.placement.iter().map(Vec::len).sum::<usize>(),
                             "shape":{"batch":physical.placement.len(),"tokens":physical.tokens,"queries":physical.slots_per_row}}))?;
                         loss+=f64::from(host(objective.total.inner())[0]);tokens+=objective.tokens;slots+=objective.slots;
-                        let values=host(objective.joint_round_metrics.inner().reshape([JOINT_METRIC_VALUES]));
-                        for (sum,values) in rounds.chunks_exact_mut(JOINT_METRIC_WIDTH).zip(values.chunks_exact(JOINT_METRIC_WIDTH)) {
+                        let values=host(objective.denoising_metrics.inner().reshape([JOINT_METRIC_VALUES]));
+                        for (sum,values) in denoising_values.chunks_exact_mut(JOINT_METRIC_WIDTH).zip(values.chunks_exact(JOINT_METRIC_WIDTH)) {
                             for index in 0..11 {sum[index]+=f64::from(values[index])*if index==5{f64::from(values[10])}else{1.0};}
                             for index in 11..20 {sum[index]+=f64::from(values[index])*f64::from(values[10]);}
                             sum[20]+=f64::from(values[20]);
@@ -400,12 +400,12 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                 recovery.finish_gradient_clip(&model,&grads);
                 (grads,norm)};
             if objective_failure.is_none()&&norm.is_finite()&&loss.is_finite(){
-                for values in rounds.chunks_exact_mut(JOINT_METRIC_WIDTH){
+                for values in denoising_values.chunks_exact_mut(JOINT_METRIC_WIDTH){
                     let rows=values[10].max(1.0);values[5]/=rows;
                     for value in &mut values[11..20]{*value/=rows;}
                     for value in &mut values[21..41]{*value/=rows;}
                 }
-                break(grads,norm,loss,rounds,tokens,slots);
+                break(grads,norm,loss,denoising_values,tokens,slots);
             }
             eprintln!("nonfinite_update step={step} loss={loss} gradient_norm={norm} objective_failure={objective_failure:?}");
             super::production_gradient::report_nonfinite_gradients(&model,&grads);
@@ -432,7 +432,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
             "logical_documents":examples.len(),"physical_microbatches":plans.len(),"optimizer_step":true,
             "documents_per_second":examples.len() as f64/update_seconds,"tokens_per_second":tokens as f64/update_seconds,
             "timing_boundary":"loader through completed optimizer parameter buffers, unused-page cleanup and loader snapshot; excludes validation/checkpoint and step diagnostic readbacks",
-            "denoising":joint_round_report(&rounds),"memory":memory_snapshot(),"cuda_memory":cuda_memory,
+            "denoising":denoising_report(&denoising_values),"memory":memory_snapshot(),"cuda_memory":cuda_memory,
             "soft_field_parameters":{"scale_raw":host(model.denoiser.soft_fields.scale.val().inner()),
                 "slope_raw":host(model.denoiser.soft_fields.slope.val().inner()),
                 "threshold":host(model.denoiser.soft_fields.threshold.val().inner()),
@@ -485,7 +485,7 @@ pub fn profile_microbatch(options:&ProductionOptions,batch:usize)->Result<Value,
     if !options.freeze_encoder{return Err("isolated microbatch profiling requires freeze_encoder=true".into());}
     let phase_path=options.output.join(format!("profile-b{batch}-phases.jsonl"));
     let (sink,phase_log)=open_phase_log(&phase_path)?;
-    let session=profile::phase_session(PhaseContext{step:Some(0),microbatch:Some(0),round:None},
+    let session=profile::phase_session(PhaseContext{step:Some(0),microbatch:Some(0),denoising_pass:None},
         options.profile_phase_sync,sink);
     let session_id=session.id();
     let result=(||->Result<Value,String>{
@@ -543,8 +543,8 @@ pub fn profile_microbatch(options:&ProductionOptions,batch:usize)->Result<Value,
         device.seed(seed(options.seed,0,0));
         let mut objective=triplet_objective(&model,&config,&examples,&physical,0,options.seed,0,pad,&bundle.tokenizer,&device)?;
         let loss=f64::from(host(objective.total.inner())[0]);
-        let values=host(objective.joint_round_metrics.inner().reshape([JOINT_METRIC_VALUES]));
-        let round_values:[f64;JOINT_METRIC_VALUES]=std::array::from_fn(|index|f64::from(values[index]));
+        let values=host(objective.denoising_metrics.inner().reshape([JOINT_METRIC_VALUES]));
+        let denoising_values:[f64;JOINT_METRIC_VALUES]=std::array::from_fn(|index|f64::from(values[index]));
         let gradients=objective.gradients.take().ok_or("profiling objective produced no gradients")?;
         let gradient_norm={let _phase=profile::phase("profile.gradient_norm",||device.clone());
             super::production_gradient::global_gradient_norm(&model,&gradients)};
@@ -554,9 +554,9 @@ pub fn profile_microbatch(options:&ProductionOptions,batch:usize)->Result<Value,
             "shape":{"batch":batch,"tokens":768,"queries":512,"byte_classes":objective.byte_classes},
             "documents":identities,"checkpoint":latest.canonicalize().map_err(|error|error.to_string())?,
             "phase_file":phase_path,"profile_phase_sync":options.profile_phase_sync,
-            "timing":measured,"objective_timing":objective.timing,"round_wall_seconds":objective.round_wall_seconds,
+            "timing":measured,"objective_timing":objective.timing,"denoising_wall_seconds":objective.denoising_wall_seconds,
             "loss":loss,"gradient_norm":gradient_norm,"finite":finite,"valid_tokens":objective.tokens,"slots":objective.slots,
-            "rounds":joint_round_report(&round_values),"cuda_memory":super::production_memory::cuda_memory_snapshot(),
+            "denoising":denoising_report(&denoising_values),"cuda_memory":super::production_memory::cuda_memory_snapshot(),
             "host_memory":memory_snapshot(),"memory_guard_requested_stop":memory_guard.checkpoint_requested(),
             "optimizer_loaded":false,"optimizer_step":false,"checkpoint_write":false,"validation":false,
             "readback_count_unit":"wrapped logical host download calls",
@@ -576,7 +576,7 @@ pub fn profile_microbatch(options:&ProductionOptions,batch:usize)->Result<Value,
 #[path="production_query.rs"]
 mod source_training;
 pub(crate) use source_training::{gold_likelihood,triplet_objective,triplet_plans};
-use source_training::{triplet_slot_count,JOINT_METRIC_WIDTH,JOINT_METRIC_VALUES,joint_round_report,joint_round_values_report};
+use source_training::{triplet_slot_count,JOINT_METRIC_WIDTH,JOINT_METRIC_VALUES,denoising_report,denoising_values_report};
 
 #[cfg(test)]
 mod phase_telemetry_tests {
@@ -857,7 +857,7 @@ mod phase_telemetry_tests {
     }
 
     #[test]
-    fn phase_jsonl_flushes_round_metrics_before_phase_completion_cpu() {
+    fn phase_jsonl_flushes_step_metrics_before_phase_completion_cpu() {
         struct Scratch(PathBuf);
         impl Drop for Scratch {
             fn drop(&mut self){let _=std::fs::remove_dir_all(&self.0);}
@@ -865,16 +865,16 @@ mod phase_telemetry_tests {
         let scratch=Scratch(std::env::temp_dir().join(format!("dre-production-phases-{}",burn::module::ParamId::new().val())));
         let path=scratch.0.join("phases.jsonl");
         let (sink,state)=open_phase_log(&path).unwrap();
-        let session=profile::phase_session(PhaseContext{step:Some(17),microbatch:Some(2),round:None},false,sink);
-        let round=profile::phase_scope(None,Some(3));
-        let timer=profile::phase("round",||panic!("unsynchronized telemetry must not resolve a device")).unwrap();
+        let session=profile::phase_session(PhaseContext{step:Some(17),microbatch:Some(2),denoising_pass:None},false,sink);
+        let denoising_pass=profile::phase_scope(None,Some(3));
+        let timer=profile::phase("denoising_pass",||panic!("unsynchronized telemetry must not resolve a device")).unwrap();
         let first=std::fs::read_to_string(&path).unwrap();
         let begin:Value=serde_json::from_str(first.trim()).unwrap();
         assert_eq!(begin["kind"],"phase_begin");
-        assert_eq!(begin["step"],17);assert_eq!(begin["microbatch"],2);assert_eq!(begin["round"],3);
+        assert_eq!(begin["step"],17);assert_eq!(begin["microbatch"],2);assert_eq!(begin["denoising_pass"],3);
         profile::host_readback("fixture",||7);
         let values=std::array::from_fn::<f32,JOINT_METRIC_WIDTH,_>(|index|index as f32);
-        profile::phase_values("round_metrics",&values);
+        profile::phase_values("denoising_metrics",&values);
         let records=std::fs::read_to_string(&path).unwrap().lines()
             .map(|line|serde_json::from_str::<Value>(line).unwrap()).collect::<Vec<_>>();
         assert_eq!(records.len(),2);
@@ -885,7 +885,7 @@ mod phase_telemetry_tests {
         assert_eq!(records[1]["session_id"],begin["session_id"]);
         let measurement=timer.finish();
         assert_eq!(measurement.readbacks.calls,1);
-        drop(round);drop(session);
+        drop(denoising_pass);drop(session);
         write_phase_value(&state,json!({"kind":"fixture_complete","finite":true})).unwrap();
         check_phase_log(&state).unwrap();
         let records=std::fs::read_to_string(&path).unwrap().lines()

@@ -18,8 +18,8 @@ impl ReadbackCounts {
 #[derive(Debug,Clone,Copy,Default,Serialize,PartialEq,Eq)]
 pub struct PhaseContext {
     pub step:Option<usize>,pub microbatch:Option<usize>,
-    /// One-based production round number.
-    pub round:Option<usize>,
+    /// One-based attached denoising pass, separate from optimizer step.
+    pub denoising_pass:Option<usize>,
 }
 
 #[derive(Debug,Serialize)]
@@ -65,13 +65,13 @@ impl Drop for PhaseSession {
     fn drop(&mut self){PHASE_SESSION.with(|slot|{slot.replace(self.previous.take());});}
 }
 
-/// Nested microbatch/round metadata; unspecified fields retain their enclosing values.
-pub fn phase_scope(microbatch:Option<usize>,round:Option<usize>)->PhaseScope {
+/// Nested microbatch/pass metadata; unspecified fields retain enclosing values.
+pub fn phase_scope(microbatch:Option<usize>,denoising_pass:Option<usize>)->PhaseScope {
     let previous=PHASE_SESSION.with(|slot|{
         let mut slot=slot.borrow_mut();let session=slot.as_mut()?;
         let previous=session.context;
         if microbatch.is_some(){session.context.microbatch=microbatch;}
-        if round.is_some(){session.context.round=round;}
+        if denoising_pass.is_some(){session.context.denoising_pass=denoising_pass;}
         Some(previous)
     });
     PhaseScope{previous,_thread:std::marker::PhantomData}
@@ -409,40 +409,40 @@ mod production_phase_tests {
         (sink,records)
     }
     #[test]
-    fn unsynchronized_scope_streams_round_records_and_counts_existing_reads_cpu(){
+    fn unsynchronized_scope_streams_step_records_and_counts_existing_reads_cpu(){
         let (sink,records)=recorder();let before=host_readback_counts();
         let session=phase_session(PhaseContext{step:Some(7),..Default::default()},false,sink);
         let _micro=phase_scope(Some(2),None);
         {
-            let _round=phase_scope(None,Some(1));
-            let timer=phase("round",||panic!("unsynchronized phase must not request a device")).unwrap();
+            let _step=phase_scope(None,Some(1));
+            let timer=phase("denoising_pass",||panic!("unsynchronized phase must not request a device")).unwrap();
             assert_eq!(host_readback("fixture",||42),42);
-            phase_values("round_metrics",&[1.0,2.0]);
+            phase_values("denoising_metrics",&[1.0,2.0]);
             let measured=timer.finish();assert_eq!(measured.readbacks.calls,1);assert!(measured.wall_seconds>=0.0);
         }
-        phase("after_round",||panic!("no synchronization")).unwrap().finish();
+        phase("after_step",||panic!("no synchronization")).unwrap().finish();
         assert_eq!(host_readback_counts().since(before).calls,1);
         drop(session);
         assert!(phase("outside",||panic!("unscoped phase must not request a device")).is_none());
         let records=records.lock().unwrap();
-        assert_eq!(records[0].kind,"phase_begin");assert_eq!(records[0].name,"round");
-        assert_eq!(records[0].context,PhaseContext{step:Some(7),microbatch:Some(2),round:Some(1)});
+        assert_eq!(records[0].kind,"phase_begin");assert_eq!(records[0].name,"denoising_pass");
+        assert_eq!(records[0].context,PhaseContext{step:Some(7),microbatch:Some(2),denoising_pass:Some(1)});
         let values=records.iter().find(|record|record.kind=="phase_values").unwrap();
         assert_eq!(values.values.as_deref(),Some([1.0f32,2.0].as_slice()));
-        let end=records.iter().find(|record|record.kind=="phase_end"&&record.name=="round").unwrap();
+        let end=records.iter().find(|record|record.kind=="phase_end"&&record.name=="denoising_pass").unwrap();
         assert_eq!(end.readbacks,1);assert!(end.seconds.unwrap()>=0.0);
-        assert!(records.iter().filter(|record|record.name=="after_round").all(|record|record.context.round.is_none()));
+        assert!(records.iter().filter(|record|record.name=="after_step").all(|record|record.context.denoising_pass.is_none()));
     }
     #[test]
     fn workload_counts_preserve_u64_without_reads_or_device_resolution_cpu(){
         let (sink,records)=recorder();let before=host_readback_counts();
-        let _session=phase_session(PhaseContext{step:Some(7),microbatch:Some(2),round:Some(1)},false,sink);
+        let _session=phase_session(PhaseContext{step:Some(7),microbatch:Some(2),denoising_pass:Some(1)},false,sink);
         phase_counts("matching_workload",&[("groups",(1u64<<53)+17),("alternatives",u64::MAX)]);
         assert_eq!(host_readback_counts(),before);
         let records=records.lock().unwrap();
         assert_eq!(records.len(),1);
         assert_eq!(records[0].kind,"phase_counts");assert_eq!(records[0].name,"matching_workload");
-        assert_eq!(records[0].context,PhaseContext{step:Some(7),microbatch:Some(2),round:Some(1)});
+        assert_eq!(records[0].context,PhaseContext{step:Some(7),microbatch:Some(2),denoising_pass:Some(1)});
         assert_eq!(records[0].counts,Some(vec![("groups".into(),(1u64<<53)+17),("alternatives".into(),u64::MAX)]));
         assert_eq!(records[0].readbacks,0);assert!(records[0].seconds.is_none());assert!(records[0].values.is_none());
     }

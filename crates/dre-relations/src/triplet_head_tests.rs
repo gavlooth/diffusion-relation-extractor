@@ -79,29 +79,29 @@ fn check_state(state:&FieldState) {
         close(&[row.iter().sum::<f32>()+inactive[owner]],&[1.0],5e-5);
     }}
 }
-fn biased_round(head:&TripletDenoiser,plan:&SlotPlan,cache:&TripletSourceCache,context:&SourcePointerContext,label:usize)->TripletRound {
+fn biased_step(head:&TripletDenoiser,plan:&SlotPlan,cache:&TripletSourceCache,context:&SourcePointerContext,label:usize)->TripletStep {
     let device=context.values.device();let (domains,reference,state)=hidden_state(plan,context,3,2);let slots=plan.tensors(&device);
-    let mut round=head.step(plan,&slots,cache,context,&relation_vectors(3,&device),&domains,&state,&reference,None).unwrap();
+    let mut step=head.step(plan,&slots,cache,context,&relation_vectors(3,&device),&domains,&state,&reference,None).unwrap();
     let logits=float((0..plan.slots_per_row()).flat_map(|_|(0..3).map(|r|if r==label{8.0}else{-8.0})).collect(),[1,plan.slots_per_row(),3],&device);
-    let call=head.joint_circuit.call(round.hidden.clone(),logits,&round.token_logits,&head.joint_circuit.endpoint_tables(context),
-        &round.relations,&RelationDomains::all_source(context,3,2),&slots.slot_valid,&round.supplied);
-    round.replace_circuit(call.with_document_root(Tensor::zeros([1,1,DOCUMENT_STATES],&device),Tensor::zeros([1,plan.slots_per_row(),DOCUMENT_STATES,2],&device)));
-    round
+    let call=head.joint_circuit.call(step.hidden.clone(),logits,&step.token_logits,&head.joint_circuit.endpoint_tables(context),
+        &step.relations,&RelationDomains::all_source(context,3,2),&slots.slot_valid,&step.supplied);
+    step.replace_circuit(call.with_document_root(Tensor::zeros([1,1,DOCUMENT_STATES],&device),Tensor::zeros([1,plan.slots_per_row(),DOCUMENT_STATES,2],&device)));
+    step
 }
 fn final_score_current_logp(device:&Device) {
     let (head,_layout,plan,cache,context,_)=fixture(device);
     let mut pool=GpuCandidatePool::new(&plan,2,device);
     pool.append(pair_proposals(pool.owners(),device));
     let records=pool.materialize().unwrap();
-    let early=biased_round(&head,&plan,&cache,&context,0);
-    let final_step=biased_round(&head,&plan,&cache,&context,1);
+    let early=biased_step(&head,&plan,&cache,&context,0);
+    let final_step=biased_step(&head,&plan,&cache,&context,1);
     let first=early.score_candidate_pool(&pool);
     let last=final_step.score_candidate_pool(&pool);
     let a=values(&first.scores);let b=values(&last.scores);
     assert!(a[1]>a[2]&&b[2]>b[1],"the final circuit must revise retained candidate order");
     close_named("pool exact event logP",&b,&values(&final_step.candidate_log_probs(&records)),5e-5);
     assert!(b.iter().all(|v|v.is_finite()&&*v<=5e-5));
-    let empty=biased_round(&head,&plan,&cache,&context,2);
+    let empty=biased_step(&head,&plan,&cache,&context,2);
     let abstention=values(&empty.score_candidate_pool(&pool).scores);
     assert!(abstention[0]>abstention[1]&&abstention[0]>abstention[2],"the circuit's EMPTY event can defeat every positive proposal");
     let mut published=records.clone();final_step.candidate_probabilities(&mut published).unwrap();
@@ -115,7 +115,7 @@ fn final_score_current_logp(device:&Device) {
     let mut evidence_changed=head.clone();
     set(&mut evidence_changed.tuple_input.weight,Tensor::full(head.tuple_input.weight.val().dims(),4.0,device));
     set(&mut evidence_changed.evidence_output.weight,Tensor::full([2,2],7.0,device));
-    let unchanged=biased_round(&evidence_changed,&plan,&cache,&context,1);
+    let unchanged=biased_step(&evidence_changed,&plan,&cache,&context,1);
     close_named("circuit-only output",&values(&unchanged.score_candidate_pool(&pool).scores),&b,5e-5);
     assert_eq!(pool.materialize().unwrap(),records,"rescoring cannot change proposal identities");
 }
@@ -145,7 +145,7 @@ fn shared_state_hidden_revision_and_supplied(device:&Device) {
     close(&values(&wrong.relation.clone().slice([0..1,0..1,0..3])),&[0.0,1.0,0.0],1e-6);
     let constraints=[Some(FieldConstraint{values:assignment(0),known:[true;5]}),None];
     let mut supplied=hidden.with_supplied(&constraints,&reference,&domains).unwrap();
-    for _ in 0..TRIPLET_ROUNDS {
+    for _ in 0..TRIPLET_STEPS {
         let step=run(&supplied);let predicted=step.predicted_state();check_state(&predicted);
         let gold=JointGoldEvents::from_host(vec![0],vec![0,0,0,1,1],vec![0],vec![true;5],1,device);
         close_named("exact supplied event",&values(&step.raw_event_nll(&gold,&[vec![[0,3,0,1]]])),&[0.0],5e-5);
@@ -155,9 +155,9 @@ fn shared_state_hidden_revision_and_supplied(device:&Device) {
     }
     let mut state=FieldState::hidden(&plan,&domains,&reference,3,2).unwrap();
     let mut pool=GpuCandidatePool::new(&plan,2,device);
-    for index in 0..TRIPLET_ROUNDS {
+    for index in 0..TRIPLET_STEPS {
         let step=run(&state);let predicted=step.predicted_state();check_state(&predicted);
-        let report=head.propose(&step,&context,&mut pool,&[vec![917]],&[0,1],917,index,index+1==TRIPLET_ROUNDS).unwrap();
+        let report=head.propose(&step,&context,&mut pool,&[vec![917]],&[0,1],917,index,index+1==TRIPLET_STEPS).unwrap();
         assert_eq!(report.total_draws,plan.slot_count()*TRIPLET_DRAWS);
         state.advance(&predicted,0.5).unwrap();check_state(&state);
     }
@@ -358,7 +358,7 @@ fn runtime_relation_inventory(device:&Device) {
         let permuted_domains=RelationDomains::all(&plan,count,0,device);
         let mut state=FieldState::hidden(&plan,&domains,&reference,count,count-1).unwrap();
         let mut other=FieldState::hidden(&plan,&permuted_domains,&reference,count,0).unwrap();
-        for _ in 0..TRIPLET_ROUNDS {
+        for _ in 0..TRIPLET_STEPS {
             let a=head.step(&plan,&slots,&cache,&context,&definitions,&domains,&state,&reference,None).unwrap();
             let b=head.step(&plan,&slots,&cache,&context,&permuted,&permuted_domains,&other,&reference,None).unwrap();
             close_named("runtime relation compatibility permutation",&values(&a.relation_logits.clone().select(2,permutation.clone())),
@@ -574,7 +574,7 @@ fn gpu_public_evidence_consumes_pair_context_without_changing_old_features(){
     ],head.pointer_head.none.val()).unwrap();
     let cache=head.prepare(source.clone(),source,&layout);
     let (domains,reference,state)=hidden_state(&plan,&context,3,2);
-    let round=head.step(&plan,&plan.tensors(&device),&cache,&context,&relation_vectors(3,&device),
+    let step=head.step(&plan,&plan.tensors(&device),&cache,&context,&relation_vectors(3,&device),
         &domains,&state,&reference,None).unwrap();
     let candidate=TripletCandidate{value:TripletValue::Fact{subject:RawSpan{start:1,end:2},relation:0,
         object:RawSpan{start:4,end:5}},tokens:[1,1,4,4],byte_offsets:[0,1,0,1],probability:None};
@@ -583,16 +583,16 @@ fn gpu_public_evidence_consumes_pair_context_without_changing_old_features(){
     // span features, evidence keys, hidden, relation features and logP stay fixed.
     let changed_source=(cache.source_h_final.clone()+0.8).detach().require_grad();
     let mut changed=cache.clone();changed.source_h_final=changed_source.clone();changed.source_prefix=OnceLock::new();
-    let baseline=round.candidate_log_probs(&records);
-    let (zero_a,zero_b)=head.evidence_for_candidates(&cache,&context,&round,&candidates,2);
-    let (zero_c,zero_d)=head.evidence_for_candidates(&changed,&context,&round,&candidates,2);
+    let baseline=step.candidate_log_probs(&records);
+    let (zero_a,zero_b)=head.evidence_for_candidates(&cache,&context,&step,&candidates,2);
+    let (zero_c,zero_d)=head.evidence_for_candidates(&changed,&context,&step,&candidates,2);
     close_named("zero projection preserves public start evidence",&values(&zero_a),&values(&zero_c),0.0);
     close_named("zero projection preserves public end evidence",&values(&zero_b),&values(&zero_d),0.0);
     set(&mut head.pair_context_input.weight,Tensor::zeros([6,wide],&device)
         .slice_assign([2..3,0..1],Tensor::full([1,1],0.5,&device)));
-    let (a,b)=head.evidence_for_candidates(&cache,&context,&round,&candidates,2);
-    let (c,d)=head.evidence_for_candidates(&changed,&context,&round,&candidates,2);
-    close_named("public evidence cannot alter circuit event scores",&values(&baseline),&values(&round.candidate_log_probs(&records)),0.0);
+    let (a,b)=head.evidence_for_candidates(&cache,&context,&step,&candidates,2);
+    let (c,d)=head.evidence_for_candidates(&changed,&context,&step,&candidates,2);
+    close_named("public evidence cannot alter circuit event scores",&values(&baseline),&values(&step.candidate_log_probs(&records)),0.0);
     assert!(values(&a).iter().zip(values(&c)).chain(values(&b).iter().zip(values(&d))).any(|(a,b)|(a-b).abs()>1e-6),
         "actual public evidence caller consumes the local supporting text");
     let gradients=(c.sum()+d.sum()).backward();
@@ -626,14 +626,14 @@ fn exact_support() {
     let empty=FieldCorruption{values:FieldAssignment{relation:2,..assignment.clone()},shown:[true,false,false,false,false],sharpness:[1.0;5]};
     let state=FieldState::from_shown(&plan,&domains,&reference,3,2,&[Some(empty),None]).unwrap();check_state(&state);
     let forced=state.clone().with_supplied(&[Some(FieldConstraint{values:assignment.clone(),known:[true;5]}),None],&reference,&domains).unwrap();check_state(&forced);
-    let round=head.step(&plan,&plan.tensors(&device),&cache,&context,&relation_vectors(3,&device),&domains,&forced,&reference,None).unwrap();
+    let step=head.step(&plan,&plan.tensors(&device),&cache,&context,&relation_vectors(3,&device),&domains,&forced,&reference,None).unwrap();
     let gold=JointGoldEvents::from_host(vec![0],vec![0,0,0,1,1],vec![0],vec![true;5],1,&device);
-    close_named("forced exact event probability",&values(&round.raw_event_nll(&gold,&[vec![[0,3,0,1]]]).neg().exp()),&[1.0],5.0e-5);
-    let predicted=round.predicted_state();check_state(&predicted);
+    close_named("forced exact event probability",&values(&step.raw_event_nll(&gold,&[vec![[0,3,0,1]]]).neg().exp()),&[1.0],5.0e-5);
+    let predicted=step.predicted_state();check_state(&predicted);
     close_named("forced relation",&values(&predicted.relation.clone().slice([0..1,0..1,0..3])),&[1.0,0.0,0.0],5.0e-5);
     close_named("forced subject end byte",&values(&predicted.byte.clone().slice([0..1,0..1,1..2,0..4])),&[0.0,0.0,0.0,1.0],5.0e-5);
     let impossible=JointGoldEvents::from_host(vec![0],vec![1,0,0,1,1],vec![0],vec![true;5],1,&device);
-    assert_eq!(values(&round.raw_event_nll(&impossible,&[vec![[0,3,0,1]]]))[0],f32::INFINITY);
+    assert_eq!(values(&step.raw_event_nll(&impossible,&[vec![[0,3,0,1]]]))[0],f32::INFINITY);
     let endpoints=state.with_supplied(&[Some(FieldConstraint{values:assignment,known:[false,true,true,true,true]}),None],&reference,&domains).unwrap();
     let conditional=head.step(&plan,&plan.tensors(&device),&cache,&context,&relation_vectors(3,&device),&domains,&endpoints,&reference,None).unwrap();
     let relation=values(&conditional.predicted_state().relation.clone().slice([0..1,0..1,0..3]));assert!(relation[2]>0.0&&relation[2]<1.0);
@@ -641,11 +641,11 @@ fn exact_support() {
     let illegal=RelationDomains::new(&plan,&[(0,0,vec![0,2])],3,2,&device).unwrap();
     assert!(FieldState::hidden(&plan,&illegal,&reference,3,2).unwrap().with_supplied(&[Some(FieldConstraint{values:FieldAssignment{relation:1,endpoints:[PointerEndpoint{token:0,byte_offset:0};4]},known:[true,false,false,false,false]}),None],&reference,&illegal).is_err());
     let wrong_token=JointGoldEvents::from_host(vec![0],vec![0,0,1,1,1],vec![0],vec![true;5],1,&device);
-    assert_eq!(values(&round.raw_event_nll(&wrong_token,&[vec![[0,1,0,1]]]))[0],f32::INFINITY,"disjoint weighted byte support is an impossible event, not NaN");
-    let mut no_mass=round.clone();
-    no_mass.replace_circuit(round.circuit.weighted(&[Some(Tensor::full([1,2,3],f32::NEG_INFINITY,&device)),None,None,None,None],2));
+    assert_eq!(values(&step.raw_event_nll(&wrong_token,&[vec![[0,1,0,1]]]))[0],f32::INFINITY,"disjoint weighted byte support is an impossible event, not NaN");
+    let mut no_mass=step.clone();
+    no_mass.replace_circuit(step.circuit.weighted(&[Some(Tensor::full([1,2,3],f32::NEG_INFINITY,&device)),None,None,None,None],2));
     assert_eq!(values(&no_mass.raw_event_nll(&gold,&[vec![[0,3,0,1]]]))[0],f32::INFINITY,"zero whole-circuit support is not zero loss");
-    let hard_gradients=round.raw_event_nll(&gold,&[vec![[0,3,0,1]]]).mean().backward();
+    let hard_gradients=step.raw_event_nll(&gold,&[vec![[0,3,0,1]]]).mean().backward();
     assert!(values(&features.grad(&hard_gradients).unwrap()).iter().all(|v|v.is_finite()));
     let control_features=features.clone().detach().require_grad();
     let control_context=SourcePointerContext::new(&plan,control_features.clone(),&[crate::pointer::SourcePointerDocument{

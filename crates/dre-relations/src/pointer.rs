@@ -36,7 +36,7 @@ pub struct PointerEndpoint {
     pub byte_offset: usize,
 }
 
-/// Source features and legal local byte positions, prepared once and reused by every refinement round.
+/// Source features and legal local byte positions, prepared once and reused by every refinement step.
 /// Token values are `[B,T+1,h]`; the final position is NONE. No source-token square is constructed.
 #[derive(Debug, Clone)]
 pub struct SourcePointerContext {

@@ -144,7 +144,7 @@ mod tests {
         let documents:Vec<_>=records.iter().map(|r|Document {id:r.id.clone(),source:r.source.clone(),language:r.language.clone(),record_sha256:r.record_sha256.clone(),
             counts:Counts {tp,fn_:10-tp,span_matched:1,span_gold:2,pair_covered:1,pair_gold:2,..Default::default()}}).collect();
         Report {version:3,evaluator_sha256:"same-binary".into(),model_sha256:format!("model-{tp}"),posterior_policy_sha256:format!("policy-{tp}"),
-            query_policy:json!({"minimum_slots":256,"long_document_slots":"next_power_of_two(max(256,ceil(tokens/2)))","rounds":10}),
+            query_policy:json!({"minimum_slots":256,"long_document_slots":"next_power_of_two(max(256,ceil(tokens/2)))","steps":10}),
             cohort:Cohort {name:"native-216-v1".into(),sha256:"same-cohort".into(),seed:COHORT_SEED,split:"validation".into(),checked_diagnostics:false,test_splits_opened:false,records},
             modes:Modes {proposed_entities:Mode {overall:Overall {counts:counts(&documents)},documents}}}
     }

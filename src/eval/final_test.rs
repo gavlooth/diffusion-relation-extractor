@@ -22,7 +22,7 @@ fn evaluate_document(extractor: &Extractor, example: &ProductionExample, provide
     Ok(DocumentScore {id: example.record.id.clone(), source: example.record.source.clone(),
         language: example.record.language.clone(), record_sha256: example.record.sha256(),
         counts: score(example, &extraction, &extractor.config, provided), seconds: started.elapsed().as_secs_f64(),
-        boundary_variants:BTreeMap::new(),missed_spans:Vec::new(),round_counts:Vec::new(),refinement:extraction.refinement,proposed_selected_candidate_diagnostics:Default::default()})
+        boundary_variants:BTreeMap::new(),missed_spans:Vec::new(),step_counts:Vec::new(),refinement:extraction.refinement,proposed_selected_candidate_diagnostics:Default::default()})
 }
 
 /// No fitting, alternate policies, or metric-dependent decisions exist on this path.
@@ -96,7 +96,7 @@ pub fn evaluate(options: &Options) -> Result<Value, String> {
         "timing":timing,"modes":modes,
         "posterior_policy_sha256":extractor.config.posterior_policy_sha256(),
         "local_attention_radius":dre_attention::LOCAL_ATTENTION_RADIUS,"local_attention_policy":crate::config::LOCAL_ATTENTION_POLICY,
-        "policy":{"mode":"whole_triplet_diffusion_ten_rounds","calibration":"not fitted or applied"},
+        "policy":{"mode":"soft_state_diffusion_final_circuit","calibration":"not fitted or applied"},
         "bootstrap":{"unit":"canonical record hash clusters preserving repeated row exposures","samples":options.bootstrap_samples,"seed":options.bootstrap_seed,"confidence":0.95,
             "method":"percentile cluster bootstrap; common draws across modes; slice-local resampling"},
         "semantics":{"scoring":"strict source-rated entity-pair label-set triples; duplicate triples deduplicated; unknown pairs are not negatives",

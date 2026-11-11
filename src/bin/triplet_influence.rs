@@ -5,7 +5,7 @@ use burn::prelude::*;
 use diffusion_relation_extractor::{load_bundle,text::TokenizedSource,schema_domain};
 use dre_core::{BatchLayout,DocumentLayout};
 use dre_relations::{SlotPlan,SourcePointerContext,SourcePointerDocument};
-use dre_relations::triplet_head::{TripletDenoiserConfig,TRIPLET_ROUNDS};
+use dre_relations::triplet_head::{TripletDenoiserConfig,TRIPLET_STEPS};
 use dre_relations::field_state::{FieldReference,FieldState};
 use dre_relations::triplet_influence::{evaluate_influence,MINIMUM_INFLUENCE};
 use dre_text::SourceText;
@@ -48,31 +48,31 @@ fn run(args:&[String])->Result<bool,String> {
     let reference=FieldReference::new(&plan,&context)?;
     let mut state=FieldState::hidden(&plan,&domains,&reference,relations.dims()[0],bundle.config.no_relation_label())?;
     let identity=dre_text::source::sha256(&raw);
-    let mut final_round=None;
-    for index in 0..TRIPLET_ROUNDS {
-        let round=bundle.model.denoiser.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,None)?;
-        if index+1<TRIPLET_ROUNDS{state.advance(&round.predicted_state(),0.5)?;}
-        final_round=Some(round);
+    let mut final_step=None;
+    for index in 0..TRIPLET_STEPS {
+        let step=bundle.model.denoiser.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,None)?;
+        if index+1<TRIPLET_STEPS{state.advance(&step.predicted_state(),0.5)?;}
+        final_step=Some(step);
     }
-    let round=final_round.expect("all denoising steps");let frozen=round.circuit.detach();let ablation=frozen.zero_coupling();
+    let step=final_step.expect("all denoising steps");let frozen=step.circuit.detach();let ablation=frozen.zero_coupling();
     // The intervention changes ONLY SS likelihood at one slot. All source tokens and NONE retain support.
-    let (_,fields)=frozen.prepared(&round.supplied).conditional_log_marginals(false);
+    let (_,fields)=frozen.prepared(&step.supplied).conditional_log_marginals(false);
     let logs=fields[0].to_data().try_to_vec::<f32>().map_err(|e|format!("{e:?}"))?;
     let begin=source_slot*(tokens+1);
     let target=(0..tokens).filter(|&token|logs[begin+token].is_finite())
         .max_by(|&a,&b|logs[begin+a].total_cmp(&logs[begin+b])).ok_or("no source-valid intervention token")?;
     let mut weights=vec![0.0f32;queries*(tokens+1)];
-    let model_feedback_strength=(round.evidence_strengths.clone()*round.visibility.clone()).inner().to_data()
+    let model_feedback_strength=(step.evidence_strengths.clone()*step.visibility.clone()).inner().to_data()
         .try_to_vec_as::<f32>().map_err(|e|format!("{e:?}"))?[source_slot*9+1];
     let penalty=-intervention_strength;
     for token in 0..=tokens {if logs[begin+token].is_finite(){weights[begin+token]=if token==target{0.0}else{penalty};}}
     let mut intervention:[Option<Tensor<3>>;5]=std::array::from_fn(|_|None);
     intervention[1]=Some(Tensor::from_data(TensorData::new(weights,[1,queries,tokens+1]),&device));
-    let report=evaluate_influence(&frozen,&ablation,&round.supplied,bundle.config.no_relation_label(),&intervention,&[vec![(0..queries).collect()]],floor)?;
+    let report=evaluate_influence(&frozen,&ablation,&step.supplied,bundle.config.no_relation_label(),&intervention,&[vec![(0..queries).collect()]],floor)?;
     let distance:Vec<_>=report.slots.iter().map(|slot|serde_json::json!({"document":slot.document,"source_slot":slot.source_slot,
         "affected_slot":slot.affected_slot,"slot_distance":slot.source_slot.abs_diff(slot.affected_slot),"tv":slot.relation_tv,"kl":slot.relation_kl})).collect();
     println!("{}",serde_json::to_string_pretty(&serde_json::json!({"model":bundle.config.model,"source_sha256":dre_text::source::sha256_hex(&identity),
-        "rounds":TRIPLET_ROUNDS,"intervention":{"field":"subject_start","source_slot":source_slot,"source_token":target,"intervention_strength_nats":intervention_strength,"model_feedback_strength":model_feedback_strength,"other_log_likelihood":penalty},
+        "steps":TRIPLET_STEPS,"intervention":{"field":"subject_start","source_slot":source_slot,"source_token":target,"intervention_strength_nats":intervention_strength,"model_feedback_strength":model_feedback_strength,"other_log_likelihood":penalty},
         "source_and_neural_features_frozen":true,"gate":report,"by_slot_distance":distance,
         "quality_likelihood_tradeoff":"not measured by this source-only command; run source-rated native evaluation separately"})).map_err(|e|e.to_string())?);
     Ok(report.passed)

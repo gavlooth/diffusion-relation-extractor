@@ -23,7 +23,7 @@ mod gpu_byte_evidence;
 mod pair_context;
 use pair_context::SourcePrefix;
 
-pub const TRIPLET_ROUNDS: usize = 4;
+pub const TRIPLET_STEPS: usize = 4;
 pub const TRIPLET_DRAWS: usize = 40;
 pub const DOCUMENT_STATES: usize = 16;
 
@@ -119,7 +119,7 @@ impl TripletSourceCache {
     }
 }
 #[derive(Debug,Clone)]
-pub struct RoundFeedback {
+pub struct StepFeedback {
     pub invalid_draws:Tensor<1,Int>,
     /// Mutually exclusive random-draw rejections: token/byte support, raw
     /// boundary/order/document, supplied inventory, unavailable positive draw.
@@ -133,7 +133,7 @@ pub struct RoundFeedback {
 }
 
 #[derive(Debug)]
-pub struct TripletRound {
+pub struct TripletStep {
     pub circuit:SharedRootCircuit,pub supplied:CircuitEvidence,
     /// Runtime semantic inventory, including EMPTY, in this call's relation order.
     pub relations:Tensor<2>,
@@ -147,13 +147,13 @@ pub struct TripletRound {
     no_relation:usize,
     prepared:OnceLock<Arc<PreparedSharedRoot>>,
     decisions:OnceLock<Arc<PreparedSharedRoot>>,
-    read_only:OnceLock<Arc<TripletRound>>,
+    read_only:OnceLock<Arc<TripletStep>>,
 }
 
-impl Clone for TripletRound{
+impl Clone for TripletStep{
     fn clone(&self)->Self{
         // A clone may be used for a circuit intervention before its first loss.
-        // Never carry the original round's prepared messages into that clone.
+        // Never carry the original step's prepared messages into that clone.
         Self{circuit:self.circuit.clone(),supplied:self.supplied.clone(),hidden:self.hidden.clone(),relations:self.relations.clone(),
             relation_logits:self.relation_logits.clone(),token_logits:self.token_logits.clone(),byte_queries:self.byte_queries.clone(),
             evidence_strengths:self.evidence_strengths.clone(),
@@ -275,10 +275,10 @@ impl TripletDenoiser {
         pair_context::project_pairs(cache.source_prefix(context),&self.pair_context_input.weight.val(),
             &int(addresses,[n,8],&device),&boolean(vec![true;n],[n],&device),&int(ids,[n,2],&device),spans.len()+1,no_relation)
     }
-    fn tuple_embeddings(&self,cache:&TripletSourceCache,context:&SourcePointerContext,round:&TripletRound,
+    fn tuple_embeddings(&self,cache:&TripletSourceCache,context:&SourcePointerContext,step:&TripletStep,
         records:&[(usize,TripletCandidate)],no_relation:usize,pair_context:Tensor<2>)->Tensor<2> {
         use burn::tensor::IndexingUpdateOp;
-        let slots=&round.hidden;let [batch,queries,h]=slots.dims();let n=records.len();let device=slots.device();
+        let slots=&step.hidden;let [batch,queries,h]=slots.dims();let n=records.len();let device=slots.device();
         let _phase=dre_core::profile::phase("denoiser.tuple",||device.clone());
         if n==0{return Tensor::zeros([0,h],&device);}
         let mut spans=Vec::with_capacity(2*n);let mut span_rows=Vec::with_capacity(2*n);let mut relations=Vec::with_capacity(n);
@@ -312,10 +312,10 @@ impl TripletDenoiser {
                 self.span_representations(cache,context,&spans),IndexingUpdateOp::Assign)
         }.reshape([n,2,h]);
         let subject=span.clone().slice([0..n,0..1]).reshape([n,h]);let object=span.slice([0..n,1..2]).reshape([n,h]);
-        let relation=round.relations.clone().select(0,int(relations,[n],&device));
+        let relation=step.relations.clone().select(0,int(relations,[n],&device));
         let slot=slots.clone().reshape([batch*queries,h]).select(0,int(owners,[n],&device));
         let source=cache.document_values.clone().select(0,int(source_indices,[n],&device));
-        let logp=round.candidate_log_probs(records).reshape([n,1]);
+        let logp=step.candidate_log_probs(records).reshape([n,1]);
         let possible=logp.clone().not_equal_elem(f32::NEG_INFINITY);
         self.tuple_features(Tensor::cat(vec![subject,relation,object,slot,source,float(geometry,[n,8],&device),
             logp.mask_fill(possible.clone().bool_not(),0.0)],1),pair_context).mask_fill(possible.bool_not(),0.0)
@@ -357,7 +357,7 @@ impl TripletDenoiser {
     }
 
     fn from_query(&self,plan:&SlotPlan,slots:&SlotTensors,cache:&TripletSourceCache,context:&SourcePointerContext,
-        relations:&Tensor<2>,domains:&RelationDomains,query:Tensor<3>,no_relation:usize,interaction:Option<Tensor<1>>)->Result<TripletRound,String>{
+        relations:&Tensor<2>,domains:&RelationDomains,query:Tensor<3>,no_relation:usize,interaction:Option<Tensor<1>>)->Result<TripletStep,String>{
         let (batch,queries,h)=(plan.batch(),plan.slots_per_row(),self.hidden);let device=context.values.device();
         let labels=relations.dims()[0];let invalid=slots.slot_valid.clone().lower_elem(0.5).unsqueeze_dim::<3>(2);
         let ranges:Vec<_>=(0..queries).step_by(self.slot_chunk).map(|start|start..(start+self.slot_chunk).min(queries)).collect();
@@ -385,7 +385,7 @@ impl TripletDenoiser {
             .matmul(context.offset_features.clone().swap_dims(0,1)).div_scalar((h as f64).sqrt())
             .reshape([batch,context.none+1,context.byte_classes]);
         let byte_source=if device.is_autodiff(){source_projection()}else{cache.byte_source.get_or_init(source_projection).clone()};
-        Ok(TripletRound{circuit,supplied,hidden,relations:relations.clone(),relation_logits,token_logits:pointer.token,byte_queries:pointer.byte_queries,
+        Ok(TripletStep{circuit,supplied,hidden,relations:relations.clone(),relation_logits,token_logits:pointer.token,byte_queries:pointer.byte_queries,
             evidence_strengths:Tensor::zeros([batch,queries,9],&device),visibility:Tensor::zeros([batch,queries,9],&device),context:context.clone(),byte_log_evidence:None,
             byte_source,byte_projection:OnceLock::new(),supplied_spans:None,no_relation,
             prepared:OnceLock::new(),decisions:OnceLock::new(),read_only:OnceLock::new()})
@@ -394,7 +394,7 @@ impl TripletDenoiser {
     /// Shared denoising operation: no step/noise input and no sampled commitment.
     pub fn step(&self,plan:&SlotPlan,slots:&SlotTensors,cache:&TripletSourceCache,context:&SourcePointerContext,
         relations:&Tensor<2>,domains:&RelationDomains,state:&FieldState,reference:&FieldReference,
-        supplied_spans:Option<&[Vec<Vec<[usize;4]>>]>)->Result<TripletRound,String>{
+        supplied_spans:Option<&[Vec<Vec<[usize;4]>>]>)->Result<TripletStep,String>{
         let (batch,queries,h)=(plan.batch(),plan.slots_per_row(),self.hidden);let device=context.values.device();
         if state.relation.dims()!=[batch,queries,relations.dims()[0]]||relations.dims()[1]!=h
             ||state.no_relation>=relations.dims()[0]||state.byte.dims()!=[batch,queries,4,context.byte_classes]
@@ -480,7 +480,7 @@ impl TripletDenoiser {
 }
 
 
-impl TripletRound {
+impl TripletStep {
     /// Exact circuit predictions, detached from the denoising pass and without sampling side effects.
     pub fn predicted_state(&self)->FieldState{
         let sampling=self.read_only_own();let prepared=sampling.prepared();
@@ -551,7 +551,7 @@ impl TripletRound {
     /// Matching, advance and duplicate decisions share one non-autodiff message
     /// graph. No decision-only computation is recorded on the training tape.
     pub fn prepared_decisions(&self)->&PreparedSharedRoot{self.decisions_arc().as_ref()}
-    fn read_only_own(&self)->&TripletRound {
+    fn read_only_own(&self)->&TripletStep {
         if !self.hidden.device().is_autodiff(){return self;}
         self.read_only.get_or_init(||Arc::new(self.without_autodiff())).as_ref()
     }
@@ -781,28 +781,28 @@ fn stable_logsumexp<const D:usize>(values:Tensor<D>,axis:usize)->Tensor<D> {
 }
 
 impl TripletDenoiser {
-    pub fn propose(&self,round:&TripletRound,context:&SourcePointerContext,pool:&mut GpuCandidatePool,
-        document_keys:&[Vec<u64>],logical_ids:&[usize],seed:u64,round_index:usize,final_step:bool)->Result<RoundFeedback,String>{
-        let [batch,queries,_]=round.hidden.dims();
+    pub fn propose(&self,step:&TripletStep,context:&SourcePointerContext,pool:&mut GpuCandidatePool,
+        document_keys:&[Vec<u64>],logical_ids:&[usize],seed:u64,step_index:usize,final_step:bool)->Result<StepFeedback,String>{
+        let [batch,queries,_]=step.hidden.dims();
         if pool.owners()!=batch*queries||document_keys.len()!=batch||logical_ids.len()!=batch*queries {
             return Err("proposal source/slot shape mismatch".into());
         }
-        let sampling=round.read_only_own();let device=sampling.hidden.device();
+        let sampling=step.read_only_own();let device=sampling.hidden.device();
         let documents=document_keys.iter().map(Vec::len).max().unwrap_or(0);
         let mut roots=vec![0.5f32;batch*documents];let mut uniforms=vec![0.5f32;batch*queries*5];
         let mut byte_uniforms=vec![0.5f32;batch*queries*TRIPLET_DRAWS*4];let mut total=0;
         for row in 0..batch {
-            for document in 0..document_keys[row].len(){roots[row*documents+document]=indexed_uniform(seed,document_keys[row][document],round_index,0,0,0);}
+            for document in 0..document_keys[row].len(){roots[row*documents+document]=indexed_uniform(seed,document_keys[row][document],step_index,0,0,0);}
             for query in 0..queries {if let Some(document)=context.slot_documents[row][query] {
                 let owner=row*queries+query;total+=TRIPLET_DRAWS;
-                for field in 0..5 {uniforms[owner*5+field]=indexed_uniform(seed,document_keys[row][document],round_index,logical_ids[owner],0,field+1);}
+                for field in 0..5 {uniforms[owner*5+field]=indexed_uniform(seed,document_keys[row][document],step_index,logical_ids[owner],0,field+1);}
                 for draw in 0..TRIPLET_DRAWS {for field in 0..4 {
-                    byte_uniforms[(owner*TRIPLET_DRAWS+draw)*4+field]=indexed_uniform(seed,document_keys[row][document],round_index,logical_ids[owner],draw,field+8);
+                    byte_uniforms[(owner*TRIPLET_DRAWS+draw)*4+field]=indexed_uniform(seed,document_keys[row][document],step_index,logical_ids[owner],draw,field+8);
                 }}
             }}
         }
         let draws=sampling.prepared().sample_positive_stratified(&float(roots,[batch,documents],&device),
-            &float(uniforms,[batch,queries,5],&device),TRIPLET_DRAWS,round.no_relation);
+            &float(uniforms,[batch,queries,5],&device),TRIPLET_DRAWS,step.no_relation);
         let source=pool.sampling_source(&sampling.context,sampling.supplied_spans.as_ref().map(|supplied|supplied.spans.as_slice()))?;
         let proposals=source.sample(&draws,sampling.byte_projection(),&sampling.context,
             &float(byte_uniforms,[batch,queries,TRIPLET_DRAWS,4],&device),sampling.byte_log_evidence.as_ref());
@@ -818,7 +818,7 @@ impl TripletDenoiser {
             let coordinates=Tensor::cat(fields,2);
             let bytes=prediction.byte.argmax(3).reshape([batch*queries,1,4]);
             let valid=coordinates.clone().slice([0..batch*queries,0..1,0..1]).reshape([batch*queries,1])
-                .not_equal_elem(round.no_relation as i64).bool_and(active);
+                .not_equal_elem(step.no_relation as i64).bool_and(active);
             let proposal=source.from_endpoints(coordinates,bytes,valid,&sampling.context);
             let (tokens,bytes)=source.canonical_span_addresses(&proposal.raw_spans);
             Some((proposal,tokens,bytes))
@@ -828,12 +828,12 @@ impl TripletDenoiser {
         pool.append_canonical(proposals,feature_tokens,feature_bytes);
         if let Some((proposal,tokens,bytes))=modal{pool.append_canonical(proposal,tokens,bytes);}
         let valid_unique_candidates=(pool.valid.clone().int().sum()-(total/TRIPLET_DRAWS) as i64).reshape([1]);
-        Ok(RoundFeedback{invalid_draws:invalid,rejection_counts,total_draws:total,probability_clamps:0,
+        Ok(StepFeedback{invalid_draws:invalid,rejection_counts,total_draws:total,probability_clamps:0,
             valid_unique_candidates,modal_attempts:if final_step{total/TRIPLET_DRAWS}else{0},valid_modal_proposals})
     }
 }
 
-impl TripletRound {
+impl TripletStep {
     /// Download exact current circuit event probabilities for published records.
     pub fn candidate_probabilities(&self,records:&mut [(usize,TripletCandidate)])->Result<usize,String>{
         if records.is_empty(){return Ok(0);}
@@ -889,11 +889,11 @@ impl TripletRound {
 
 impl TripletDenoiser {
     /// Public evidence is conditioned on the selected exact tuple without a second tuple pass.
-    pub fn evidence_for_candidates(&self,cache:&TripletSourceCache,context:&SourcePointerContext,round:&TripletRound,
+    pub fn evidence_for_candidates(&self,cache:&TripletSourceCache,context:&SourcePointerContext,step:&TripletStep,
         candidates:&[Option<TripletCandidate>],no_relation:usize)->(Tensor<3>,Tensor<3>) {
-        let [batch,queries,h]=round.hidden.dims();assert_eq!(candidates.len(),batch*queries);
+        let [batch,queries,h]=step.hidden.dims();assert_eq!(candidates.len(),batch*queries);
         use burn::tensor::IndexingUpdateOp;
-        let device=round.hidden.device();
+        let device=step.hidden.device();
         let records:Vec<_>=candidates.iter().enumerate().filter_map(|(owner,candidate)|candidate.as_ref()
             .filter(|_|context.slot_documents[owner/queries][owner%queries].is_some()).map(|candidate|(owner,*candidate))).collect();
         let mut tuple=Tensor::zeros([batch*queries,h],&device);
@@ -902,9 +902,9 @@ impl TripletDenoiser {
             let pairs=pairs.as_ref().expect("nonempty evidence records");
             let projected=pairs.values.clone().select(0,pairs.ids.clone().slice([first..first+n]));
             tuple=tuple.select_assign(0,int(tile.iter().map(|(owner,_)|*owner as i32).collect(),[n],&device),
-                self.tuple_embeddings(cache,context,round,tile,no_relation,projected),IndexingUpdateOp::Assign);
+                self.tuple_embeddings(cache,context,step,tile,no_relation,projected),IndexingUpdateOp::Assign);
         }
-        let feature=round.hidden.clone()+self.evidence_output.forward(tuple).reshape([batch,queries,h]);
+        let feature=step.hidden.clone()+self.evidence_output.forward(tuple).reshape([batch,queries,h]);
         let outside=context.outside.clone().slice([0..batch,0..queries,0..context.none]);
         let score=|query:Tensor<3>,keys:Tensor<3>| {
             if self.mixed {

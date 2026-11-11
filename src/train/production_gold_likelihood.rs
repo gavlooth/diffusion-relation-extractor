@@ -1,4 +1,4 @@
-//! Validation-only teacher-forced gold likelihood on one extracted document's actual round frames.
+//! Validation-only teacher-forced gold likelihood on one extracted document's actual step frames.
 //!
 //! Gold targets, the first-step circuit assignment, the union-of-alternatives raw event NLL and the
 //! per-document loss are the training functions themselves. Nothing here samples or changes
@@ -6,10 +6,10 @@
 use super::*;
 use std::time::Instant;
 use dre_relations::pointer::PointerEndpoint;
-use dre_relations::triplet_head::{GpuCandidatePool, TripletRound};
+use dre_relations::triplet_head::{GpuCandidatePool, TripletStep};
 
-/// Rounds whose factor ranks enumerate every value of each factor.
-const RANKED_ROUNDS: [usize; 2] = [1, dre_relations::triplet_head::TRIPLET_ROUNDS];
+/// Steps whose factor ranks enumerate every value of each factor.
+const RANKED_STEPS: [usize; 2] = [1, dre_relations::triplet_head::TRIPLET_STEPS];
 /// Alternative rows per circuit call; the indexed contraction keeps about 0.5 KiB per row.
 const EVENT_ROWS_PER_CALL: usize = 65536;
 
@@ -17,11 +17,11 @@ type EventSpec = (usize, Vec<CanonicalRawAlternative>, [bool; 5]);
 
 fn prefix_known(fields: usize) -> [bool; 5] { std::array::from_fn(|field| field < fields) }
 
-/// One gold triple at one round. Log-probabilities are natural logarithms; zero probability
+/// One gold triple at one step. Log-probabilities are natural logarithms; zero probability
 /// serializes as null, and so does a factor that conditions on a zero-probability prefix.
 #[derive(Debug, Clone, Serialize)]
-pub(crate) struct GoldFactorRound {
-    pub round: usize,
+pub(crate) struct GoldFactorStep {
+    pub step: usize,
     /// Slot with the most probable complete gold event (lowest slot on ties).
     pub best_slot: usize,
     pub joint_log_p: f32,
@@ -32,7 +32,7 @@ pub(crate) struct GoldFactorRound {
     /// First and last steps only: number of values with nonzero probability.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub factor_support: Option<[u32; 5]>,
-    /// Slot fixed by training's round-one circuit matching.
+    /// Slot fixed by training's step-one circuit matching.
     pub training_slot: usize,
     pub training_joint_log_p: f32,
     pub training_factor_log_p: [f32; 5],
@@ -42,7 +42,7 @@ pub(crate) struct GoldFactorRound {
 pub(crate) struct GoldTripleLikelihood {
     /// `[subject entity, object entity, label]`.
     pub triple: [usize; 3],
-    pub rounds: Vec<GoldFactorRound>,
+    pub steps: Vec<GoldFactorStep>,
 }
 
 #[derive(Debug,Clone,Serialize)]
@@ -60,14 +60,14 @@ pub(crate) struct GoldProjectionStep {
 
 #[derive(Debug, Clone, Default, Serialize)]
 pub(crate) struct DocumentGoldLikelihood {
-    /// Why no round was measured; training targets or matching could not be formed.
+    /// Why no step was measured; training targets or matching could not be formed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unavailable: Option<String>,
     /// Wall time spent here; it is excluded from the document's extraction latency.
     pub seconds: f64,
-    /// Training's round-one circuit assignment, one slot per entry of `triples`.
+    /// Training's step-one circuit assignment, one slot per entry of `triples`.
     pub training_assignment: Vec<usize>,
-    /// Training's per-round `joint_nll` formula for this one document (logical documents = 1).
+    /// Training's per-step `joint_nll` formula for this one document (logical documents = 1).
     pub joint_nll: Vec<f32>,
     pub triples: Vec<GoldTripleLikelihood>,
     pub projection:Vec<GoldProjectionStep>,
@@ -107,18 +107,18 @@ fn endpoint_candidates<'a>(owner: usize, alternatives: &'a [RawAlternative], fie
 }
 
 /// Per-group raw event NLL in spec order, evaluated in calls of at most `EVENT_ROWS_PER_CALL` rows.
-fn event_nll(round: &TripletRound, specs: impl IntoIterator<Item=EventSpec>) -> Tensor<1> {
-    let device = round.hidden.device();
+fn event_nll(step: &TripletStep, specs: impl IntoIterator<Item=EventSpec>) -> Tensor<1> {
+    let device = step.hidden.device();
     let mut pieces = Vec::new();
     let mut events = RawEvents::default();
     for (owner, alternatives, known) in specs {
         if events.group_count > 0 && events.owners.len() + alternatives.len() > EVENT_ROWS_PER_CALL {
-            pieces.push(round.raw_event_nll(&events.tensors(&device), &events.bytes));
+            pieces.push(step.raw_event_nll(&events.tensors(&device), &events.bytes));
             events = RawEvents::default();
         }
         events.push_canonical(owner, alternatives, known);
     }
-    if events.group_count > 0 { pieces.push(round.raw_event_nll(&events.tensors(&device), &events.bytes)); }
+    if events.group_count > 0 { pieces.push(step.raw_event_nll(&events.tensors(&device), &events.bytes)); }
     Tensor::cat(pieces, 0)
 }
 
@@ -133,7 +133,7 @@ struct PreparedTargets {
     events: Option<AssignedEvents>,
 }
 
-/// Teacher-forced gold likelihood of one proposed-mode extraction, measured round by round.
+/// Teacher-forced gold likelihood of one proposed-mode extraction, measured step by step.
 pub(crate) struct GoldLikelihoodRun<'a> {
     config: &'a RelationExtractorConfig,
     example: &'a ProductionExample,
@@ -153,7 +153,7 @@ impl<'a> GoldLikelihoodRun<'a> {
             Err(error) => { result.unavailable = Some(error); None }
             Ok(targets) => {
                 let identities = gold_identities(example, config).expect("identities formed with the targets");
-                result.triples = identities.into_iter().map(|triple| GoldTripleLikelihood { triple, rounds: Vec::new() }).collect();
+                result.triples = identities.into_iter().map(|triple| GoldTripleLikelihood { triple, steps: Vec::new() }).collect();
                 let mut points = BTreeMap::<usize, Vec<PointerEndpoint>>::new();
                 for (token, metadata) in context.token_offsets[0].iter().enumerate() {
                     let Some(metadata) = metadata else { continue };
@@ -173,11 +173,11 @@ impl<'a> GoldLikelihoodRun<'a> {
         Self { config, example, slots, targets, result }
     }
 
-    /// Measure one actual extraction round. Round one also fixes training's circuit assignment
-    /// from the same round-one frame and retained-pool source that training matches against.
-    pub(crate) fn measure(&mut self, round_number: usize, round: &TripletRound, pool: &GpuCandidatePool) {
+    /// Measure one actual extraction step. Step one also fixes training's circuit assignment
+    /// from the same step-one frame and retained-pool source that training matches against.
+    pub(crate) fn measure(&mut self, step_number: usize, step: &TripletStep, pool: &GpuCandidatePool) {
         let started = Instant::now();
-        if let Err(error) = self.measure_round(round_number, round, pool) {
+        if let Err(error) = self.measure_step(step_number, step, pool) {
             self.result.unavailable = Some(error);
             self.targets = None;
         }
@@ -185,7 +185,7 @@ impl<'a> GoldLikelihoodRun<'a> {
     }
 
     /// Attribute fixed gold losses in inference order without adding gold proposals.
-    pub(crate) fn measure_projection(&mut self,step:usize,_frame:&TripletRound,pool:&GpuCandidatePool,
+    pub(crate) fn measure_projection(&mut self,step:usize,_frame:&TripletStep,pool:&GpuCandidatePool,
         records:&[(usize,TripletCandidate,f32)],empty:&[f32],chosen:&[Option<TripletCandidate>]){
         let started=Instant::now();
         let Some(prepared)=self.targets.as_ref()else{return};
@@ -216,31 +216,31 @@ impl<'a> GoldLikelihoodRun<'a> {
 
     pub(crate) fn finish(self) -> DocumentGoldLikelihood { self.result }
 
-    fn measure_round(&mut self, round_number: usize, round: &TripletRound, pool: &GpuCandidatePool) -> Result<(), String> {
+    fn measure_step(&mut self, step_number: usize, step: &TripletStep, pool: &GpuCandidatePool) -> Result<(), String> {
         let Some(prepared) = self.targets.as_mut() else { return Ok(()) };
         let documents = std::slice::from_ref(&prepared.document);
         let examples = std::slice::from_ref(self.example);
         let gold = std::slice::from_ref(&prepared.targets);
         let roots = (!prepared.targets.is_empty())
-            .then(|| round.candidate_root_log_ratios(pool, &prepared.inventory.records));
-        if round_number == 1 {
+            .then(|| step.candidate_root_log_ratios(pool, &prepared.inventory.records));
+        if step_number == 1 {
             let assignment = match &roots {
                 None => Vec::new(),
-                Some(roots) => matching(self.config, round, documents, gold, examples, self.slots,
+                Some(roots) => matching(self.config, step, documents, gold, examples, self.slots,
                     &prepared.inventory, roots)?.remove(0),
             };
             prepared.events = Some(assigned_events(documents, gold, std::slice::from_ref(&assignment), examples,
                 self.slots, self.config.no_relation_label()));
             self.result.training_assignment = assignment;
         }
-        let events = prepared.events.as_ref().ok_or("gold likelihood must start at round one")?;
-        let joint_nll = document_event_loss(round, events, documents, 1,
+        let events = prepared.events.as_ref().ok_or("gold likelihood must start at step one")?;
+        let joint_nll = document_event_loss(step, events, documents, 1,
             self.config.train.pointer_loss_weight, self.config.train.empty_loss_weight);
         let Some(roots) = roots else {
             self.result.joint_nll.push(host(joint_nll)[0]);
             return Ok(());
         };
-        let posterior = round.prepared().root_log_posterior();
+        let posterior = step.prepared().root_log_posterior();
         let branches = posterior.dims()[2];
         let records = prepared.inventory.records.len();
         let packed = host(Tensor::cat(vec![joint_nll, posterior.reshape([branches]), roots.reshape([records * branches])], 0));
@@ -255,8 +255,8 @@ impl<'a> GoldLikelihoodRun<'a> {
             .expect("documents have slots")).collect::<Vec<_>>();
 
         // Nested gold-prefix events at the best and the training slot, then rank candidates.
-        let ranked = RANKED_ROUNDS.contains(&round_number);
-        let relations = round.relation_logits.dims()[2];
+        let ranked = RANKED_STEPS.contains(&step_number);
+        let relations = step.relation_logits.dims()[2];
         let assignment = &self.result.training_assignment;
         let prefix_specs = prepared.targets.iter().zip(&best).zip(assignment).flat_map(|((target, &slot), &training)|
             [slot, training].into_iter().flat_map(move |owner| (1..=5).map(move |fields| {
@@ -269,7 +269,7 @@ impl<'a> GoldLikelihoodRun<'a> {
                 tokens: [relation, 0, 0, 0, 0], bytes: Vec::new(),
             }], RELATION_ONLY_EVENT)).chain((1..=4).flat_map(move |field|
                 endpoint_candidates(slot, &target.alternatives, field, points))));
-        let nll = host(event_nll(round, prefix_specs.chain(rank_specs)));
+        let nll = host(event_nll(step, prefix_specs.chain(rank_specs)));
 
         let (prefix, candidates) = nll.split_at(prepared.targets.len() * 10);
         let mut candidates = candidates.iter().map(|&value| -value);
@@ -287,8 +287,8 @@ impl<'a> GoldLikelihoodRun<'a> {
                 }
                 (rank, support)
             });
-            self.result.triples[index].rounds.push(GoldFactorRound {
-                round: round_number, best_slot: best[index],
+            self.result.triples[index].steps.push(GoldFactorStep {
+                step: step_number, best_slot: best[index],
                 joint_log_p: -prefix[4], factor_log_p: factor_log_p(&prefix[..5]),
                 factor_rank: ranks.map(|(rank, _)| rank), factor_support: ranks.map(|(_, support)| support),
                 training_slot: assignment[index],

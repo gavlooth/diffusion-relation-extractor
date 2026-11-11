@@ -272,7 +272,7 @@ impl JointGoldEvents {
     }
 }
 
-/// Validated immutable event indices, shared by all circuit rounds on one query layout.
+/// Validated immutable event indices, shared by all circuit steps on one query layout.
 #[derive(Debug,Clone)]
 pub struct PreparedJointGoldEvents {
     gold:JointGoldEvents,
@@ -595,7 +595,7 @@ pub struct SharedRootCircuit {
     no_relation: Option<usize>,
 }
 
-/// Owned once-per-round preparation. Cloned circuit handles keep the immutable
+/// Owned once-per-step preparation. Cloned circuit handles keep the immutable
 /// source alive without a self-reference; no tensor values are copied.
 /// Cavity messages exclude the complete slot factor.
 #[derive(Debug)]
@@ -631,7 +631,7 @@ impl SharedLocal {
     }
 }
 
-/// Immutable GPU read layouts shared by every raw-event tile in this round.
+/// Immutable GPU read layouts shared by every raw-event tile in this step.
 /// A reshape may compact CUDA-pitched storage; never repeat it per candidate tile.
 #[derive(Debug)]
 struct TensorEventLeafBank {
@@ -1194,7 +1194,7 @@ impl CircuitCall {
         }
     }
 
-    /// Exact joint whole-triplet draws using `frac(u + m/M)` from this round's
+    /// Exact joint whole-triplet draws using `frac(u + m/M)` from this step's
     /// indexed variates. All M draws share source tables and run in one query-axis
     /// batch, not M independent circuit traversals. Exact evidence is kept in every draw.
     pub fn sample_stratified(&self,evidence:&CircuitEvidence,uniforms:&Tensor<3>,samples:usize)->CircuitSamples {
@@ -1494,7 +1494,7 @@ impl SharedRootCircuit {
         Self { call, empty_call, no_relation: Some(no_relation), ..self.clone() }
     }
 
-    /// Same-round relation-only loss fork. Endpoints retain the exact own
+    /// Same-step relation-only loss fork. Endpoints retain the exact own
     /// tensors; replacement is based on the unweighted R leaf, not multiplied
     /// onto previous own evidence (including zero-level gold exposure).
     pub(crate) fn relation_fork(&self,base:&Self,weights:Option<Tensor<3>>)->Self {
@@ -1689,7 +1689,7 @@ impl SharedRootCircuit {
     }
 
     /// Reuse only endpoint/initial-state work from a relation-only fork of this
-    /// same round. All relation emissions, slot masses and document cavities are
+    /// same step. All relation emissions, slot masses and document cavities are
     /// rebuilt; own decisions never see the supervised relation likelihood.
     pub(crate) fn prepared_relation_fork(&self,shared:&PreparedSharedRoot)->PreparedSharedRoot {
         let _phase=dre_core::profile::phase("circuit.prepare_relation",||self.call.initial.device());
@@ -1770,7 +1770,7 @@ impl SharedRootCircuit {
 }
 
 impl PreparedSharedRoot {
-    /// Plain-backend view of already computed same-round values. No endpoint
+    /// Plain-backend view of already computed same-step values. No endpoint
     /// contractions, normalization or document reductions are rerun.
     pub(crate) fn without_autodiff(&self)->Self {
         Self {root:self.root.without_autodiff(),local:self.local.without_autodiff(),empty:self.empty.without_autodiff(),
