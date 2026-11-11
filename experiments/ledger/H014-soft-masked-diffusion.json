@@ -1,0 +1,94 @@
+{
+  "id": "H014-soft-masked-diffusion",
+  "created": "2026-11-11T00:00:00Z",
+  "status": "withdrawn",
+  "claim": "The selected soft-state representation and positive-branch evidence kernel are mathematically well-defined on finite legal supports, including mixed EMPTY and positive-NONE states, and informative soft evidence can improve the same still-hidden target under a declared correlated joint. This arithmetic admission is necessary but cannot establish learned denoising, GraphMixer communication, CUDA correctness, real-data quality or deployment readiness.",
+  "mechanism": "Restore the existing circuit rather than retune the scorer recurrence or replace the encoder. D1-D10 in docs/references/soft_diffusion.md are binding. The admitted candidate uses continuous revisable full-support field mixtures, largest-probability visibility, row-0 bias without time input, detached corrupted-gold two-pass training with weight1 and an all-hidden matching pass, complete within-document GraphMixer edges, and last-step circuit-only output. This entry admits only finite-domain arithmetic preparation and a report-only tier1 decision; it does not authorize building the full head or executing model/GPU work.",
+  "signature": [
+    {"metric": "stage:fixed_target_nll", "direction": "down", "min_effect": 0}
+  ],
+  "guardrails": [
+    {"metric": "stage:invariant_failures", "direction": "not_up", "tolerance": 0}
+  ],
+  "source": {
+    "revision": "2f967d2aebf496510cd4f4629f377cd2d23eb150",
+    "branch": "working-1823",
+    "checkpoint": null,
+    "checkpoint_reason": "No checkpoint or model is loaded in this arithmetic-only tier. Pin immutable checkpoint/model/optimizer and CUDA executable identities in the separately reviewed synthetic/model admission after this survives.",
+    "contract": "docs/references/soft_diffusion.md D1-D10; PLAN.md phases0-2",
+    "sources": ["S1 arXiv:2510.17206v2 Eq2-3, Algorithm1", "S2 arXiv:2610.25723v1 Eq7,10-12, AppendixE"],
+    "source_discovered_constraints": [
+      "triplet_head.rs205-241 persists normalized relation mass and positive token/byte subprobabilities, with the same inactive e read from relation=EMPTY. Positive endpoint NONE is not inactive EMPTY.",
+      "byte_contraction.rs14,54-88 includes positive NONE and contracts normalized legal token-conditional byte probabilities against positive token mass. Independent normalized token and byte noise is not a legal construction.",
+      "joint_circuit.rs1480-1494 applies endpoint evidence only to positive relations. Therefore offset1-e is exactly neutral at e=1, but mixed e generally retains a nonzero positive-versus-EMPTY shift. No claim of mixed-state branch neutrality is made.",
+      "runner.mjs132-165 supports report/fixed_checkpoint/train_probe actions, not arbitrary offline commands. Preparation is a separately admitted Bun arithmetic tool; both runner actions reuse its actual paired reports. No runner extension is required.",
+      "decide.mjs120-151 accepts nonnegative stage numerators divided by stage.gold. Use nonnegative NLL and explicit integer invariant-failure counts, never signed log-probabilities or fabricated TP/FP quality counts."
+    ]
+  },
+  "frozen_policy": {
+    "name": "soft-diffusion-candidate-v1",
+    "eta": 0.5,
+    "initial_steps": 4,
+    "visibility": {"statistic": "largest probability, with inactive e a separate alternative for token/byte components", "scale": 0.9, "slope": 8, "threshold": 0.5, "absent": 0, "supplied": 1},
+    "evidence": {"strength": "9*sigmoid(raw)", "initial": 3, "relation_offset": 1, "endpoint_byte_offset": "1-e", "fresh_base_each_step": true},
+    "noise": {"all_hidden_atom": 0.15, "continuous_t": "U(0,1] otherwise", "shown_probability": "1-t independently per annotation field", "sharpness": "U(0.3,1)", "wrong_value_probability": 0.1, "soft_mask_probability": 0.5, "loss_weight": 1},
+    "endpoint_corruption": "Construct the relation distribution first and read e=Z_R(EMPTY). For each endpoint construct a normalized conditional joint Q(token,byte | positive) on that document's legal pairs, including positive NONE with its legal byte offset. Obtain token and byte marginals from this one joint, then multiply both by1-e. Independent annotation-field shown/wrong draws modify those conditional joints, not their total mass. Endpoint NONE and inactive e remain separate. Exact supplied spans override corruption. A missing legal wrong alternative uses the correct value and records wrong_not_available, never an invalid alternative.",
+    "endpoint_joint_noise": "The hidden positive conditional is uniform over legal token/byte pairs, not a product of independently uniform marginals. For a shown endpoint, Q=a*delta(selected legal pair)+(1-a)*U_legal. All four endpoints use their field-specific legal supports. Source bytes and token IDs are immutable. Damping normalized relation and positive joint marginals with the same eta preserves the common positive mass; verify this algebra, including answer flips.",
+    "unknown_targets": "Only slots with known gold or justified EMPTY targets are corrupted/scored. Unmatched slots under partial annotation remain unknown, never implicitly EMPTY.",
+    "training_target": "L=E_{t~0.15*delta1+0.85*Uniform(0,1], state~C_t(gold)}[-log P_theta(gold tuple|state)]; weight1. Softly shown and wrong fields remain targets. Only exactly supplied correct fields may be excluded. Auxiliary losses retain independent validity masks. At t=1 reuse the all-hidden detached prediction.",
+    "reverse_state": "No per-field predicted commitment. State.advance damps unsupplied distributions and recomputes confidence/visibility; supplied constraints stay exact. Last-step circuit is conditioned on the previous state, not an unused post-final update.",
+    "output": "Forty circuit draws per step initially; legal coherent last-step marginal-mode tuple also proposed. Recompute pooled candidate event probabilities under the final circuit. Rank with maximum over slots of event logP minus EMPTY logP, report event P from that same slot, deduplicate without summing probabilities. Remove the separate scorer at cutover."
+  },
+  "arithmetic_design": {
+    "preparer": "experiments/tools/prepare-soft-diffusion-arithmetic.mjs",
+    "execution": "After independent approval and registration commit only: bun experiments/tools/prepare-soft-diffusion-arithmetic.mjs ENTRY OUTPUT_DIRECTORY; then remote runner report-only batch and decide.mjs. The preparer is disposable and is removed after retaining useful numerical evidence. It is not production model code.",
+    "fixture_policy": "H014-arithmetic-v1",
+    "cases": 64,
+    "case_identities": "source=finite-domain-arithmetic, language=und, id=H014-case-000 through H014-case-063; record_sha256 hashes the complete canonical fixture definition. Cohort hash binds the ordered complete identity multiset before scoring. Cases are deterministic fixtures, not sampled natural documents.",
+    "random_stream": "SHA256 of UTF8 H014-arithmetic-v1 + NUL + decimal case index + NUL + purpose; u is first13hex digits divided by2^52. Purposes root, empty, relation pin fixture parameters. No seed changes, metric selection, omitted cases or reruns with revised assumptions after results.",
+    "joint": "Enumerate two-root normalized mixture products. Root0 prior=.35+.3*u(root), root1 its complement. e=.15+.1*u(empty); a=.8+.1*u(relation). Root0 relation masses are [e,(1-e)*a,(1-e)*(1-a)] for [EMPTY,A,B]; root1 swaps A/B. Each endpoint has exactly four legal token/byte pairs [(0,0),(0,1),(1,0),(NONE,0)]; positive NONE is distinct from inactive. Subject-start root0 pair masses are [.7,.1,.1,.1], root1 [.1,.1,.7,.1]; other endpoint pair distributions are uniform in both roots. Target A/revealed pair0 on even cases, B/pair2 on odd. Retain all legal combinations including positive NONE; EMPTY collapses all endpoint assignments into one inactive event. This is source-derived shared-root mixture and branch semantics, not a claim to execute the Rust/CUDA implementation.",
+    "paired_target": "Hold the relation target and complete joint fixed in both arms, with target relation A on even cases/B on odd. Control has every field absent, rho0. Treatment reveals only the correlated subject-start pair through the frozen softened joint construction with sharpness0.75; relation remains absent, rho0, and all other endpoints remain absent. Compute -log P(target relation) in both arms, summing the same endpoint support. This checks evidence transfer, not a shrinking target set or training benefit.",
+    "oracle_checks": [
+      "Compare direct enumerated normalized P(x)*L(x) with independent root-wise sum-product evaluation for partition, relation/token/byte marginals and fixed-target conditional; rho0 exactly recovers the original joint. Check normalization residual <=1e-10 in FP64.",
+      "Exercise e in {0,0.25,0.5,0.75,1}, including positive NONE>0, single-value supports, singleton wrong-alternative cases and no legal support. Every relation sums1; every positive token/byte marginal sums1-e; adding inactive e gives1. Empty support is rejected, not supplied invented probability mass.",
+      "Use a joint over legal token/byte pairs to prove both corrupted and damped marginals realizable; no byte offset invalid for its token. Independent field draws must not change the common1-e factor. Record every tested joint and marginal, not only sums.",
+      "Compare analytic log-partition and target-NLL derivatives against symmetric finite differences for evidence strength, visibility scale/slope/threshold and selected base logits, step1e-5 with absolute error <=1e-6. Test raw strength at {-30,log(0.5),0,30}, finite endpoints and effective cap<=9.",
+      "Check endpoint/byte logL is exactly0 at e=1; for mixed e measure the actual positive-versus-EMPTY log-odds shift, including diffuse positive states, and compare to direct enumeration. Do not assert mixed e has zero branch shift. At fixed conditional Q, endpoint penalties scale with1-e at fixed rho. Record relation-only versus full-kernel shifts separately to expose residual calibration risk.",
+      "Four eta0.5 updates from a legal uniform start preserve mass and legal support; repeated answers raise maximum-probability visibility while an A-to-B answer flip can lower it. Supplied exact constraints stay fixed and unsupplied alternatives retain support. Compare 33 versus4097 supports to check the earlier numerical visibility claims independently.",
+      "Integrate weight1 under the declared t mixture using exact atom plus deterministic quadrature for the continuous component; all known softly shown/wrong targets stay included. Demonstrate that a1/t estimator for the same scored target set diverges as the lower integration cutoff approaches0, rather than attribute the weighting choice to document averaging.",
+      "Compute all-to-all edge and activation byte estimates for Q={2,64,2048}, h512, document-local edge count sum(Q_d^2); label these arithmetic estimates, not measured CUDA runtime or proof GraphMixer is affordable."
+    ],
+    "reporting": "Both native-shaped arithmetic reports carry the same evaluator SHA256 of the exact preparer, model_sha256 as the canonical finite-joint-spec hash (explicitly not a neural checkpoint), cohort and semantics. Both document and loss-stage arrays contain exactly64 identical canonical identity rows in order; count objects are empty because no count metric is used. Stages contain gold=1, actual fixed_target_nll and invariant_failures. Reference enumeration is independently checked before admitting its zero control failure count. Any failed or missing arithmetic correctness check aborts preparation directly: statistical guardrails cannot establish universal correctness. Retain every numerical check/residual/derivative/odds and complete fixture definition in evidence.json. decide.mjs alone computes the fixed-target signature SURVIVES/KILLED after valid preparation.",
+    "uncertainty": "The paired bootstrap is conditional on this designed fixture family; it is not data uncertainty, checkpoint uncertainty, evidence for learned error recovery or evidence for cross-slot GraphMixer behavior. Success on engineered correlation can establish only arithmetic compatibility."
+  },
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 0,
+      "requires_survival": [],
+      "control": {"kind": "report", "path": "/home/christos/dre-scratch/experiments/H014-soft-masked-diffusion/arithmetic/control.json"},
+      "treatment": {"kind": "report", "path": "/home/christos/dre-scratch/experiments/H014-soft-masked-diffusion/arithmetic/treatment.json"},
+      "purpose": "Admit the finite-domain arithmetic only. No GPU pause, model inference, build, training or deployment is part of this test.",
+      "preconditions": [
+        "Independent different-model falsification critique covers the entry and exact arithmetic preparer before execution. Record identities only in the ignored local session report; tracked review notes contain the independent review content digest, not attribution. review.status must be approved and reviewed registration plus preparation source committed before any numerical probe results.",
+        "Preparer binds committed entry content, preparer source, source revision, full fixture identities and both report byte hashes in an admission manifest; output paths must be fresh and existing results never overwritten. No results are manufactured for runner dry-run preflight: current runner requires report files even for dry-run, so perform executable plan validation after admitted preparation.",
+        "Run preparation under a60-second wall-clock limit and <=512MiB process memory allowance with no GPU, no checkpoint, no corpus reads and no production service changes. Record actual elapsed time and peak memory separately from the zero GPU pause cost.",
+        "Use the existing remote runner lock protocol and a report-only batch with daily_pause_minutes0; schema validation and runner dry-run must pass against the committed entry and actual prepared reports before runner execution.",
+        "Any KILLED decision stops this candidate as registered. A genuine arithmetic defect is corrected through a new reviewed registration rather than post-result criterion edits. A SURVIVES decision admits only preparation/registration of the smallest CUDA synthetic model probe, not a full production rewrite."
+      ]
+    }
+  ],
+  "next_admission": "After arithmetic survives, independently register the minimal Spark CUDA synthetic denoising task on the smallest existing circuit/head surface. Require two facts sharing an entity, heldout names/combinations, fixed-target reveal, wrong-confident recovery, first/last exact recovery and likelihood, duplicate share, cross-slot state perturbation with disabled-message attribution, and measured cost at representative/maximum shapes. Freeze executable/bundle/source identities and a budget from observed Spark timings; include compile/start/save/resume separately. Existing runner fixed_checkpoint/train_probe surfaces do not directly express arbitrary synthetic circuit tests, so any necessary executable/report adapter is a separately reviewed preparation change. No long192-update comparison, full head build, deployment, optional phase9 queue, or production disturbance is authorized by this arithmetic entry.",
+  "confounders": [
+    "Engineered correlation makes informative conditioning possible by construction; arithmetic success cannot establish the learned mechanism or real-data usefulness.",
+    "Endpoint and byte marginals are only coherent when derived from a legal shared conditional joint and scaled by the same relation-positive mass; independently sampled normalized arrays violate the representation.",
+    "Offset1-e removes endpoint evidence at exact EMPTY but does not remove the fact-only penalty in mixed diffuse states; quantify the remaining shift rather than silently assuming calibration neutrality or changing the kernel after observing a favorable signal.",
+    "Floating-point64 enumeration does not validate CUDA FP32 fused kernels or production maximum shapes; those require separately admitted remote CUDA checks.",
+    "The sum-product root in the finite oracle is not GraphMixer communication; no cross-slot mechanism claim follows from this tier.",
+    "Numerical derivative tolerances are arithmetic correctness tolerances, not self-chosen task-effect thresholds; fixed-target effect min_effect remains0.",
+    "The reviewed baseline's causal and numerical explanations are hypotheses to inspect, not measured model effects. Preserve D1-D10 and explain any genuine design correction in place before a later mechanism registration."
+  ],
+  "review": {"status": "revise", "notes": "Withdrawn before approved registration or official execution. Independent review performed an unauthorized scratch calculation over all64 proposed signature fixtures and bootstrap before commit, contaminating the prospective test. Its explanatory summed-over-values constant was wrong; inspected scratch source does implement the proposed signature weights. Review content SHA256 f315eb521c1de06e140677e5169825ab8cc1b857904d14b38f24bfec2ce1b264. No approval or decide.mjs verdict exists."},
+  "decision": {"kind": "withdrawn_unrun", "date": "2026-11-11", "reason": "Unregistered negative evidence plus a source-derived calibration defect: subtracting1-e from every endpoint/byte value adds a fact-only penalty even to diffuse visible states. Do not rerun or tune this candidate after exposure. A changed evidence kernel requires a new independent registration with the same absolute fixed-target likelihood criterion; D1-D10 remain binding.", "official_execution": false, "computed_verdict": null, "prior_exposure": {"scratch_source_sha256": "908353024412f68cd7e6158997e5127d080ea226d3aaa3f96e9dafac2ead2cf8", "scratch_output_sha256": "5adf0b54e5d8af30e2f334949659ac2e46776b1832a9447392506061c48930a4", "frozen_preparer_sha256": "f1b9eb29e6ff03662784289550cce58d6cc8e47a1413728af418fe2a8895f950", "reported_mean_treatment_minus_control_nll": 0.01, "reported_interval": [0.0004, 0.0198], "limitations": "Reviewer calculation before registration, not official results. Bootstrap sorted case deltas before seeded resampling and is not identical to decide.mjs. Retained locally; no confirmatory rerun and no claim of formal KILLED."}}
+}
