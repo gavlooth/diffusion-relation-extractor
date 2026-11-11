@@ -1,6 +1,137 @@
 # Restore soft-masked diffusion in the relation head
 
-## Detailed plan (2026-11-11)
+## Current plan — address the implementation review (2026-11-11)
+
+**Request:** address every finding from the eyeballed review of `67b24468..e5ef6c1f`. This section is the current follow-through plan; the original restoration plan below remains as dated design and implementation history. This change writes the plan only. It does not run training, alter production, deploy a model or start a new experiment.
+
+**Goal:** finish the diffusion mechanism, close its concrete integration gaps, and remove demonstrated waste without changing D1–D10. Correctness verification is part of implementation, not an experiment-survival prerequisite. Quality measurements must be reported honestly; they do not decide whether to complete the owner's required mechanism. Optional changes to the objective or output decision remain separate from these repairs.
+
+### Evidence corrections and starting point
+
+- The zero-initialized graph interpolation is real: `own + gamma * (all - own)`. At zero it blocks cross-slot influence and the attention query/key gradients through this path. One update moved gamma to `0.0001843995`; that does **not** establish an upper limit on later Adam updates or explain H016's result.
+- Training currently advances sampled-hidden fields once with a detached prediction. It does not explicitly sample later reverse-process prefixes. This leaves D6's own-trajectory exposure incomplete; a common tensor representation alone does not close it.
+- The adverse first/last result below came from a tiny zero-relation-compatibility fixture, **not the migrated checkpoint**. It cannot establish migrated-model quality, a suitable deployment K, or the cause of abstention.
+- The completed real update was raw2074→2075 on 3 documents / 233 tokens: 49.2149 s, finite loss and gradients. The allocator's 38,303,690,752-byte backing peak is not peak live tensor memory. Production-shaped completion after the padding fix remains unmeasured.
+- The earlier production-shaped run reached a nonfinite-gradient guard before its 600 s timeout. The subsequently corrected empty padded-CSR rows invalidate treating that run as a clean throughput measurement.
+- Choosing the most probable legal non-gold corruption is the existing design, not a discovered random-sampling defect. Exact supplied fields are required functionality, not removable merely because their current callers are tests.
+
+| Existing labeled fixture | First step | Last step | Interpretation |
+|---|---:|---:|---|
+| Gold NLL | 13.6408891678 | 14.3600902557 | Tiny inference-only fixture; harmful refinement here |
+| Exact-fact F1 | 0 | 0 | No demonstrated fact recovery; no migrated-checkpoint quality conclusion |
+
+Keep the completed 19 CUDA behavioral checks, 8 converter checks, real update/save/reload and proposed/provided extraction evidence. Rerun only checks affected by subsequent edits. H016's registration, `KILLED` verdict and frozen results remain unchanged.
+
+### Every review item and its disposition
+
+| ID | Finding | Action | Completion evidence |
+|---|---|---|---|
+| R1 | Cross-slot path starts at zero | Initialize the existing learned interpolation nonzero; update explicit initialization/migration and parity expectations | Default initialized head responds to another slot's state; finite nonzero graph query/key gradients on a dependency fixture; no cross-document effect |
+| R2 | Refinement benefit and abstention unresolved | Correct the fixture attribution; inspect real paired first/last output, target likelihood and decision losses | Same-document first/last table with checkpoint identity, uncertainty, K and cost; separate proposal misses from EMPTY and constraint rejection |
+| R3 | Production cost, host CSR construction, repeated preparation | Complete the actual packed update; profile before replacing anything; remove repeated immutable work | Production configuration and actual shapes, update time, component times, throughput, allocation lifetime and peak-memory categories |
+| R4 | Exact-field branches lack production callers | Retain the D2 exact-field primitive; distinguish it from an entity inventory; verify existing public paths | Supplied fields stay fixed across steps; supplied spans constrain legal endpoints without fixing slot assignments |
+| R5 | Streaming adjoints retained with one attached pass | Compare the existing streaming path with the retained oracle at the same workload; simplify only if correct and affordable | Parameter/source gradient agreement and measured time/live-memory difference; one production implementation afterward |
+| R6 | Only first own-prediction mixtures seen during training | Add sampled later detached reverse prefixes to the existing own-prediction branch | Training uses the same state transitions as extraction at every configured input depth; clean-target eligibility and deterministic resume unchanged |
+| R7 | Wrong-corruption preparation has host readback and per-request operations | Preserve the hard-negative law; batch requested relation/endpoint decisions if profiling identifies material work | Same legal selected values and tie behavior, no fabricated wrong value on singleton support; fewer launches/transfers with measured cost |
+| R8 | Negative-complement weight is 1 | Verify event masks, normalization and duplicate charging; keep weight 1 unless evidence supports a separate objective change | Positive/negative loss and gradient contributions by source; partial unknowns never become negatives; stable rare-event values/gradients |
+| R9 | Modal proposal omitted when relation mode is EMPTY | Keep the unconditional modal rule; distinguish it from positive-conditioned proposal search | EMPTY-dominant and incoherent endpoint modes cannot force output; pooled positives still receive final exact scoring |
+| R10 | “Round” names and old probe machinery remain | Rename current diffusion-step APIs together; extract useful regressions and remove obsolete execution machinery | All callers/docs migrated; no aliases; required exact-support tests still run independently; historical results remain reproducible from pinned commits |
+| R11 | Invalid draws reported without a comparable baseline | Attribute rejection causes and measure valid unique gold coverage, not just raw pool size | Paired proposed/provided counts with actual draw denominators, rejection reasons, legal-support checks and sampling cost |
+
+### Design choices and expected return
+
+All gains below are expectations from the code, not measured quality or speedups.
+
+| Choice | Expected gain and evidence | Incremental cost / effort | Decision |
+|---|---|---|---|
+| Leave gamma zero and wait for training | Preserves the old first-step computation; no initial cross-slot response | No code cost, but delayed graph learning of unknown duration | Reject as the completion default |
+| Keep the scalar interpolation, initialize gamma to 0.1 | Opens the existing graph and its query/key gradient path immediately | No additional tensor/kernel; small migration/test change; changes initial predictions | Recommended implementation default; 0.1 is an engineering starting value, not a measured optimum |
+| Replace gamma with a sigmoid or remove interpolation entirely | Sigmoid constrains mixing; full attention removes the scalar | Changes parameter meaning or applies a larger initial perturbation; no evidence of better return | Do not add either mechanism for this repair |
+| Retain only the first detached prediction | Lowest extra forward cost | Does not explicitly expose later inference-prefix states | Insufficient for R6 |
+| Sample a detached prefix depth inside the existing own-prediction branch | Supplies later states while keeping one gradient-bearing denoising pass | At most K−2 additional detached head steps; actual batch overhead must be measured | Recommended D6 completion |
+| Backpropagate through every reverse step | Could learn multi-step credit assignment | More tapes, memory and objective complexity; not required by D4/D6 | Exclude |
+| Optimize immutable metadata and batched corruption work, retain streaming initially | Removes proven duplicate work without changing probabilities or gradients | Local structural changes and equivalence checks | First performance option |
+| Switch immediately to one retained backward, or replace the graph topology | Potential simplicity or compute saving | Live-memory risk or changed communication behavior, neither measured yet | Retained backward only after parity/cost check; topology redesign excluded here |
+
+### Step A — active cross-slot communication
+
+Files: `crates/dre-relations/src/{triplet_head.rs,graph.rs,triplet_head_tests.rs}`, `src/train/checkpoint_conversion.rs`, associated converter tests and initialization documentation.
+
+1. Keep `own + gamma * (all - own)` and initialize new heads and newly introduced graph parameters in explicit old-head conversion to gamma=0.1. Do not add a second graph, a startup schedule, a sigmoid parameterization or a compatibility switch.
+2. Preserve learned gamma and its Adam state on an ordinary native resume. A deliberate reinitialization of an already converted zero-gamma bundle is a separate immutable-output conversion, recorded as changed initialization, never presented as exact resume. Reset only moments of a deliberately reset parameter.
+3. Retain the gamma=0 numerical self-only test as a mathematical regression, not the default production behavior. Replace the default first-step equivalence promise with exact retained-weight/moment preservation and a documented intentional output difference from active communication.
+4. Exercise the **default** initialized head, not only a fixture manually set to gamma=0.75: changing one slot's soft relation/endpoints must affect a selected other-slot conditional. Check graph query/key gradients, padding, one-slot documents and document isolation. Preserve private self-edges for padded rows.
+5. Report response magnitude alongside numerical repeatability. A changed scalar alone is insufficient; useful cross-slot quality is reported separately from the existence and gradient of the path.
+
+### Step B — later reverse-state exposure without another training implementation
+
+Files: `src/train/{production_triplet.rs,production_triplet_tests.rs}`, `crates/dre-relations/src/{field_state.rs,triplet_head.rs}`, `src/config.rs`.
+
+1. Retain the 15% all-hidden atom, corrupted clean fields, shown sharpness, legal non-gold corruption, p_sm=0.5 and weight-1 clean-target objective. No replacement with prediction-only training; no loss masking of softly shown or wrong fields.
+2. On each document's existing own-prediction branch, draw a target input depth `d` uniformly from 1..K−1 with a dedicated indexed RNG stream. With K=4, the attached denoiser sees inputs reached after one, two or three detached updates. Documents outside that branch retain their corrupted input.
+3. Form the first own-prediction input as today with `advance_hidden(..., 0.5)`. For each additional prefix step, invoke the shared detached `step` and full revisable `advance(..., 0.5)`; all unsupplied fields, including softly shown ones, may then change. Exactly supplied constraints remain fixed. Freeze completed documents without preventing communication among active slots of a document.
+4. For all-hidden documents, the first advance is identical to extraction's advance. Continue those prefixes through the same shared operation to obtain actual inference-origin inputs, not just distributions with similar sharpness. For other documents the prefixes expose revision of corrupted gold states.
+5. Reuse the all-hidden pass-0 prediction where its inputs match. Keep assignment and clean target fixed across the prefix, detach every prefix output, and retain exactly one gradient-bearing denoising pass. Do not sample extra candidate pools or rebuild source metadata solely to advance a prefix.
+6. Depth selection is document-indexed, independent of physical packing, and reproduced on resume. The maximum selected depth can drive work for a packed microbatch; do not estimate actual cost by multiplying an average document depth by 0.5.
+7. Advance objective/RNG identities for the new sampling law and provide an explicit conversion. Preserve applicable tensors, optimizer, loader, cursor and RNG state; changed future RNG interpretation is not an old-policy exact continuation.
+8. Verify identical training/extraction states for fixed all-hidden prefixes, recovery/revisibility after a confident error, target inclusion, partial-label negatives, and next-batch depth/corruption identity after save/reload. Report exposure counts by depth/origin and detached-pass count in existing diagnostics.
+
+This completes required trajectory exposure. It does not assert coverage of every possible reverse state or authorize a long training run.
+
+### Step C — supplied fields, circuit output and proposal losses
+
+Files: `crates/dre-relations/src/{field_state.rs,triplet_head.rs,joint_circuit.rs,gpu_sampling.rs,gpu_pool.rs}`, `src/extract.rs`, `src/extract/{selection.rs,terminal.rs}`, existing extraction/circuit tests.
+
+1. Preserve `FieldConstraint`, `with_supplied` and exact likelihood handling. An exact value for a particular slot/field is different from a set of allowed supplied entity spans. Do not convert an inventory into fixed slot answers, or remove exact conditioning because the CLI currently uses inventory constraints.
+2. Verify supplied relation and endpoint subsets, conflicting/illegal constraints, zero-support events, EMPTY versus positive NONE, and persistence across every advance. Route an existing explicit-field caller through this primitive if one is found; do not invent a new external API to make a caller count nonzero.
+3. Keep the centered evidence kernel and freshly normalized `joint_circuit.rs` path. Check hard constraints replace the matching soft factors, exact impossible events stay impossible without NaNs, and pooled candidates use the final circuit under the same constraints as sampling.
+4. Attribute gold losses in order: legal representability → valid proposal presence → final tuple-vs-EMPTY odds → duplicate/ontology selection. Record both total positive mass and the best exact tuple probability to expose mass spread over alternatives. Neither mass spread nor F1=0 alone proves an abstention bug.
+5. Keep greatest-slot odds for duplicate facts and the winning slot's event probability. Do not sum dependent proposals, relabel scores as calibrated document probabilities, introduce a learned final scorer or silently tune an abstention threshold.
+6. Keep the legal unconditional marginal-mode proposal. EMPTY being its relation mode is an intentional reason not to append a positive modal tuple; 40 positive-branch draws still provide positive proposals. A positive-conditioned mode would be a different proposal design, not an obvious fix.
+7. Split invalid draws by concrete rejection reason using the existing sampling/validation surfaces: unsupported token/byte combinations, invalid raw span boundaries/order, and supplied-span violations where applicable. Keep zero-support handling strict; never repair invalid draws into invented source spans.
+8. Measure valid unique candidates and gold pool coverage at the actual K/draw budget. Check final-mode insertion is tied to the actual final step in any K=1/2/4 diagnostic, rather than an unrelated fixed four-step condition. Record variable total draw counts; do not call those an isolated K effect.
+
+### Step D — production cost and simpler gradient/preparation work
+
+Files: `crates/dre-relations/src/{field_state.rs,triplet_head.rs,graph.rs}`, `src/train/{production_triplet.rs,production_loop.rs,production_triplet_tests.rs}`, `docs/benchmarks/triplet_head_cost.md`.
+
+1. Before optimization, obtain a corrected-baseline packed update on Spark using the actual saved production configuration and representative data identities. Record logical batch limits and physical rows separately. The prior logical8192token/128document and physical512token/2048query settings are a starting record, not a substitute for inspecting the active saved configuration.
+2. Time source preparation, host legal-reference/CSR creation and upload, detached passes, corruption selection/readback, attached head, circuit losses, backwards and optimizer. Separate compilation/first-use effects, diagnostics and checkpoint I/O. Use existing profiling rather than permanent new monitoring infrastructure.
+3. Account for parameters/Adam, encoder tape, source priors, state/reference tensors, graph indices, pool and circuit intermediates. Report live allocations if the allocator exposes them, backing/reserved peak, and process GPU residency separately. If live peak is unavailable, state that limit rather than equating it with backing bytes.
+4. Build within-document CSR from document query ranges and reserve its exact edge count, retaining all edges and private padded self-edges. Share immutable metadata/reference tensors for the lifetime of the physical batch and its prefix steps; no unbounded cross-batch cache. Report actual `sum(q_doc^2)` rather than squaring a whole packed row.
+5. Separate immutable pointer/support metadata from learned projections. Reuse the former between detached and attached paths; reuse the latter only with correct gradient ownership. A `.inner()` shortcut must not drop a required source/parameter gradient or retain a larger tape unnoticed.
+6. Preserve the most-probable-other corruption rule. Batch requested relation/endpoint choices and their readback if measured worthwhile, with deterministic ties and unchanged behavior when no legal non-gold alternative has positive support. Avoid materializing every slot×token×byte combination.
+7. Use the existing retained-gradient oracle to compare a single attached backward against streamed source/prior adjoints. Compare model and encoder/relation/source gradients, not just scalar loss. Select the simpler retained path only if it fits real packing and its cost is preferable; otherwise simplify the streaming code for one denoising pass while retaining its required memory separation.
+8. Remove the superseded production path in the same change. Keep a small behavioral gradient oracle only if it protects a real numerical invariant; no production mode switch.
+
+Performance acceptance is measured gain versus incremental memory and complexity, not a made-up speedup target. A low-cost real improvement can stay. Do not reduce the workload, graph connectivity, legal support or required reverse-state exposure to make a performance check pass.
+
+### Step E — objective accounting and current-code cleanup
+
+Files: `src/train/production_triplet.rs`, existing negative-loss tests, diffusion API callers, `crates/dre-relations/src/{triplet_head_tests.rs,soft_diffusion_probe.rs}`, related synthetic adapter/fixtures and current architecture documents.
+
+1. Check each negative event is charged once under its source annotation policy, with explicit tuple/slot/document normalizers. Report negative complement, positive/EMPTY, coverage, evidence, alias and duplicate contributions separately. Preserve stable complement values/gradients near P=0 and P=1.
+2. Keep negative-complement weight 1. The removed scorer's 0.1 coefficient applied to a different objective and supplies no conversion rule. Correct a proven mask/normalizer error; do not introduce a weight sweep or silently relabel partial unknowns.
+3. Rename current reverse-process `Round`/`round_index`/`TRIPLET_ROUNDS` concepts to plain step names in one caller migration. Inspect language-server references first. Distinguish detached training passes, extraction steps and optimizer updates; preserve unrelated optimizer rounding and historical terminology.
+4. `soft_diffusion_probe::exact_support` is still used by a permanent correctness test. Move its useful fixture/checks into the ordinary CUDA regression surface before deleting any H016-only training/report runner.
+5. Retain frozen ledger/results, source pins and required paper references. The historical training implementation is recoverable at its pinned commit, not kept as a dormant second model. Remove only obsolete adapters/fixtures after checking their current references; retain fixtures still needed by behavioral tests.
+6. Update the current SPEC, diffusion design, integration instructions, cost note, README and reference baseline to match the final choice. In the reference note, move superseded initialization/training proposals into dated history rather than deleting source requirements. No D1–D10 weakening is proposed.
+
+### Step F — integration, Spark verification and completion
+
+**Order and ownership:** one owner fixes the head/state and prefix contracts in A/B first. Output/support work C and objective-accounting cleanup E can then be independent slices with separate files. One owner handles `triplet_head.rs` and `production_triplet.rs`; shared-file edits are sequential. Metadata optimizations D use those settled interfaces. Checkpoint/config changes accompany each semantic change, not a late repair. Integrate once, then run affected checks.
+
+- Use remote Spark CUDA for every model execution. Reuse the isolated source/build cache; do not run a local CPU model as a substitute.
+- Preserve the existing managed save/pause/resume, exclusive GPU locks, private-worker termination and service-recovery checks. Build before the GPU pause. Derive the run limit from observed startup and workload cost; a timeout must not leave private workers or production stopped.
+- Run the affected behavioral checks: default graph response/gradients, padded/document-isolated attention, all sampled input depths, exact supplied fields, negative/partial semantics, final-circuit ordering, duplicate invariance and sampling legality. Reuse existing tests; add only missing consumer-visible cases.
+- Exercise explicit conversion plus real forward/backward/optimizer/save/reload on the final integrated version. Compare retained tensor/moment payloads, changed parameter initialization, data position and next-batch corruption/depth choices. Preserve immutable input bundles.
+- Complete a production-shaped update and proposed/provided extraction. Report any unresolved time/memory limitation as incomplete verification, not as a successful production check. No automatic series of long retries or training run.
+- On a fixed labeled diagnostic cohort, show first/last gold likelihood and TP/FP/FN/F1 side by side, matched by document and checkpoint. Include fixed-target reveal, confident-error revision and cross-slot perturbation. Pair-bootstrap document differences where the cohort supports it; do not confuse document uncertainty with seed/checkpoint uncertainty.
+- Report K=1/2/4 costs and outcomes if those budgets are exercised. K=4 remains the implementation default pending evidence; the tiny fixture does not justify disabling refinement or declaring it useful. There is no deployment decision in this task.
+
+**Complete means:** R1–R11 each has an implemented repair or an explicit evidence-backed retain decision; later prefix exposure and active default communication work; exact constraints and normalized circuit-only output remain; migration/resume are explicit; real Spark verification covers changed behavior at production packing; obsolete current paths are removed; affected documents and the local report are updated and source changes committed. No claim of improved quality follows merely from finishing these implementation steps.
+
+## Original restoration plan and implementation history (2026-11-11)
 
 **Scope: mandated implementation authorized (2026-11-11).** Complete phases 3–8 of the owner's required diffusion refactor. Correctness and D1–D10 contract checks verify the implementation; experiment survival is not a prerequisite for completing it. The owner explicitly lifted implementation admission after H016 failed, while requiring its `KILLED` result and all evidence to remain recorded. No production cutover, deployment, long training, new experiment or phase-9 enhancement is authorized. The admission gates below are dated history of the earlier staged authorization, not current completion instructions.
 
@@ -234,7 +365,7 @@ The original proposed ledger name was `H014-soft-masked-diffusion`. Recheck avai
 - Deploy only after the owner invariants are implemented, integration checks and real runtime smoke pass, and the registered evidence supports useful refinement at acceptable cost. Do not deploy a zero-interaction graph or a scorer-backed output under the new name.
 - Choose K by end-to-end gain/cost, allowing intermediate steps that enable later benefit. Report the difference, uncertainty and latency against the matching baseline.
 - In the replacement commit remove superseded mechanisms, their options, callers and tests; no dormant legacy path. Historical checkpoints/commits remain available for recovery.
-- Update `docs/SPEC.md`, `docs/triplet_diffusion_design.md` §2–4, `README.md`, `docs/integration_suite.md`, `docs/triplet_head_cost.md` and `experiments/README.md` to implemented behavior. Retain source references, owner requirements and history; remove current noncompliance status notes only when actually resolved.
+- Update `docs/SPEC.md`, `docs/triplet_diffusion_design.md` §2–4, `README.md`, `docs/integration_suite.md`, `docs/benchmarks/triplet_head_cost.md` and `experiments/README.md` to implemented behavior. Retain source references, owner requirements and history; remove current noncompliance status notes only when actually resolved.
 - Save the local report, commit source changes, deploy through the normal service procedure, and verify real extraction plus a training update/save/resume. No new experiment results are implied by this plan.
 
 ### Phase 9 — Optional enhancements, selected by observed failure
