@@ -38,6 +38,14 @@ pub struct GpuTupleProposals {
     /// `[owners,M,4]`, SS, SE, OS, OE, explicitly I64.
     pub raw_spans: Tensor<3, Int>,
     pub valid: Tensor<2, Bool>,
+    /// First rejection: 0 valid, 1 token/byte support, 2 raw boundary/order or
+    /// document, 3 supplied inventory, 4 unavailable positive circuit draw.
+    pub rejection_reasons: Tensor<2, Int>,
+}
+
+fn reject<const D: usize>(reasons: Tensor<D, Int>, rejected: Tensor<D, Bool>, code: i64) -> Tensor<D, Int> {
+    let first = reasons.clone().equal_elem(0).bool_and(rejected);
+    reasons.mask_fill(first, code)
 }
 
 /// Scalar scorer features and root-conditional matching factors from one exact
@@ -333,7 +341,8 @@ impl GpuSamplingSource {
         if count == 0 {
             return GpuTupleProposals { coordinates, byte_offsets: Tensor::zeros([owners, samples, 4], &device),
                 raw_spans: Tensor::<3, Int>::zeros([owners, samples, 4], &device).cast(IntDType::I64),
-                valid: draws.valid.clone().inner().reshape([owners, samples]) };
+                valid: draws.valid.clone().inner().reshape([owners, samples]),
+                rejection_reasons: draws.valid.clone().inner().bool_not().int().reshape([owners, samples]) * 4 };
         }
         assert_eq!(self.supplied_addresses.is_some(), draws.supplied_span_indices.is_some(), "supplied circuit/sample source modes must agree");
         assert_eq!(projection.query.dims(), [4,owners,classes]);
@@ -341,14 +350,14 @@ impl GpuSamplingSource {
         let projected_queries = projection.query.clone().inner();
         let source_logits = projection.source.clone().inner().reshape([batch*self.width,classes]);
         let byte_rows = byte_tile_rows(classes);
-        let mut valid = draws.valid.clone().inner().reshape([owners, samples, 1]);
+        let mut reasons = draws.valid.clone().inner().bool_not().int().reshape([owners, samples, 1]) * 4;
         let mut bytes = Vec::with_capacity(4);
         for field in 0..4 {
             let byte = if let (Some(table), Some(indices)) = (&self.supplied_addresses, &draws.supplied_span_indices) {
                 let rank = indices.clone().inner().reshape([owners, samples, 2]).slice([0..owners, 0..samples, field / 2..field / 2 + 1]);
                 let maximum = table.dims()[1];
                 let bad_rank = rank.clone().lower_elem(0).bool_or(rank.clone().greater_equal_elem(maximum as i64));
-                valid = valid.bool_and(bad_rank.clone().bool_not());
+                reasons = reject(reasons, bad_rank.clone(), 3);
                 table.clone().slice([0..owners, 0..maximum, field % 2 + 2..field % 2 + 3])
                     .gather(1, rank.mask_fill(bad_rank, 0)).reshape([count, 1])
             } else {
@@ -359,7 +368,7 @@ impl GpuSamplingSource {
                 let uniform = byte_uniforms.clone().inner().reshape([owners, samples, 4])
                     .slice([0..owners, 0..samples, field..field + 1]).reshape([count]);
                 let supported_uniform = uniform.clone().greater_equal_elem(0.0).bool_and(uniform.clone().lower_elem(1.0));
-                valid = valid.bool_and(supported_uniform.reshape([owners, samples, 1]));
+                reasons = reject(reasons, supported_uniform.bool_not().reshape([owners, samples, 1]), 1);
                 let query = projected_queries.clone().slice([field..field+1,0..owners,0..classes]).reshape([owners,classes]);
                 let mut choices = Vec::with_capacity(count.div_ceil(byte_rows));
                 for first in (0..count).step_by(byte_rows) {
@@ -381,7 +390,7 @@ impl GpuSamplingSource {
             };
             bytes.push(byte.reshape([owners, samples, 1]));
         }
-        self.from_endpoints(coordinates, Tensor::cat(bytes, 2), valid.reshape([owners, samples]), context)
+        self.validate_endpoints(coordinates, Tensor::cat(bytes, 2), reasons.reshape([owners, samples]), context)
     }
 
     /// Validate exact proposed endpoints, including independently selected
@@ -389,20 +398,26 @@ impl GpuSamplingSource {
     /// spans and absent supplied-inventory members stay invalid, never repaired.
     pub fn from_endpoints(&self, coordinates: Tensor<3, Int>, byte_offsets: Tensor<3, Int>,
         valid: Tensor<2, Bool>, context: &SourcePointerContext) -> GpuTupleProposals {
+        self.validate_endpoints(coordinates, byte_offsets, valid.inner().bool_not().int() * 4, context)
+    }
+
+    fn validate_endpoints(&self, coordinates: Tensor<3, Int>, byte_offsets: Tensor<3, Int>,
+        reasons: Tensor<2, Int>, context: &SourcePointerContext) -> GpuTupleProposals {
         let [owners, samples, fields] = coordinates.dims();
         assert_eq!(owners, self.batch * self.queries);
         assert_eq!(fields, 5);
         assert_eq!(byte_offsets.dims(), [owners, samples, 4]);
-        assert_eq!(valid.dims(), [owners, samples]);
+        assert_eq!(reasons.dims(), [owners, samples]);
         let coordinates = coordinates.inner();
         let byte_offsets = byte_offsets.inner();
-        let mut valid = valid.inner().reshape([owners, samples, 1]);
+        let mut reasons = reasons.inner().reshape([owners, samples, 1]);
         let count = owners * samples;
         let device = context.values.clone().inner().device();
         if count == 0 {
             return GpuTupleProposals { coordinates, byte_offsets,
                 raw_spans: Tensor::<3, Int>::zeros([owners, samples, 4], &device).cast(IntDType::I64),
-                valid: valid.reshape([owners, samples]) };
+                valid: reasons.clone().equal_elem(0).reshape([owners, samples]),
+                rejection_reasons: reasons.reshape([owners, samples]) };
         }
         let classes = context.byte_classes;
         let mut raw = Vec::with_capacity(4);
@@ -410,17 +425,17 @@ impl GpuSamplingSource {
         for field in 0..4 {
             let token = coordinates.clone().slice([0..owners, 0..samples, field + 1..field + 2]);
             let bad_token = token.clone().lower_elem(0).bool_or(token.clone().greater_equal_elem(context.none as i64));
-            valid = valid.bool_and(bad_token.clone().bool_not());
+            reasons = reject(reasons, bad_token.clone(), 1);
             let safe_token = token.mask_fill(bad_token, context.none as i64).reshape([owners, samples]);
             let source = (safe_token + self.row_offsets.clone()).reshape([count]);
             let byte = byte_offsets.clone().slice([0..owners, 0..samples, field..field + 1]).reshape([count, 1]);
             let bad_byte = byte.clone().lower_elem(0).bool_or(byte.clone().greater_equal_elem(classes as i64));
-            valid = valid.bool_and(bad_byte.clone().bool_not().reshape([owners, samples, 1]));
+            reasons = reject(reasons, bad_byte.clone().reshape([owners, samples, 1]), 1);
             let safe_byte = byte.mask_fill(bad_byte, 0);
             let outside = context.byte_outside.clone().inner().reshape([self.batch * self.width, classes]).select(0, source.clone()).gather(1, safe_byte.clone());
             let source_document = self.documents.clone().reshape([self.batch * self.width]).select(0, source.clone()).reshape([owners, samples, 1]);
-            valid = valid.bool_and(outside.reshape([owners, samples, 1]).bool_not())
-                .bool_and(source_document.equal(self.owner_documents.clone().reshape([owners, 1, 1])));
+            reasons = reject(reasons, outside.reshape([owners, samples, 1]), 1);
+            reasons = reject(reasons, source_document.equal(self.owner_documents.clone().reshape([owners, 1, 1])).bool_not(), 2);
             let start = self.starts.clone().reshape([self.batch * self.width]).select(0, source.clone()).reshape([count, 1]);
             let end = self.ends.clone().reshape([self.batch * self.width]).select(0, source.clone()).reshape([count, 1]);
             let raw_byte = start + safe_byte.cast(IntDType::I64);
@@ -429,8 +444,8 @@ impl GpuSamplingSource {
             raw.push(raw_byte.reshape([owners, samples, 1]));
         }
         for role in 0..2 {
-            valid = valid.bool_and(raw[role * 2].clone().lower(raw[role * 2 + 1].clone()))
-                .bool_and(coverage[role * 2].clone().lower(raw[role * 2 + 1].clone()));
+            reasons = reject(reasons, raw[role * 2].clone().lower(raw[role * 2 + 1].clone())
+                .bool_and(coverage[role * 2].clone().lower(raw[role * 2 + 1].clone())).bool_not(), 2);
             if let Some(inventory) = &self.supplied_addresses {
                 let field = role * 2;
                 let addresses = Tensor::cat(vec![
@@ -440,11 +455,12 @@ impl GpuSamplingSource {
                 let member = crate::circuit_sample::supplied_membership(inventory.clone(),
                     self.supplied_lengths.as_ref().expect("supplied inventory lengths").clone(),
                     Tensor::<1, Int>::arange(0..owners as i64, &device), addresses);
-                valid = valid.bool_and(member.reshape([owners, samples, 1]));
+                reasons = reject(reasons, member.bool_not().reshape([owners, samples, 1]), 3);
             }
         }
         GpuTupleProposals { coordinates, byte_offsets, raw_spans: Tensor::cat(raw, 2),
-            valid: valid.reshape([owners, samples]) }
+            valid: reasons.clone().equal_elem(0).reshape([owners, samples]),
+            rejection_reasons: reasons.reshape([owners, samples]) }
     }
 
 

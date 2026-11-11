@@ -60,6 +60,25 @@ fn terminal_duplicate_facts_keep_maximum_slot_odds_and_its_probability_cpu(){
     assert_eq!(choose(&inventory).chosen,vec![None,None],"repeated losing events cannot outvote EMPTY");
 }
 
+#[test]
+fn circuit_positive_mass_does_not_substitute_for_the_best_exact_tuple_cpu(){
+    let source=SourceText::new("A B C");let labels=labels();
+    let mut inventory=terminal::inventory(&source,vec![fact(0,(0,1),(2,3),1,0.2),
+        fact(0,(0,1),(4,5),1,0.2)],&labels,&[0,1,2],0);
+    for fact in &mut inventory.facts{fact.score=0.2f32.ln();}
+    let mut statistics=RoundStatistics::default();
+    record_circuit_statistics(&mut statistics,&inventory,&[0.4f32.ln(),0.8f32.ln()]);
+    assert_eq!(statistics.measured_circuit_slots,2);
+    assert!((statistics.positive_mass_sum-0.8).abs()<1e-6);
+    assert!((statistics.best_retained_tuple_probability_sum-0.2).abs()<1e-6,
+        "count the greatest exact tuple once per slot; unpooled slots have no retained tuple");
+    let mut total=RefinementDiagnostics::default();
+    total.add(&RefinementDiagnostics{rounds:vec![statistics.clone()],..Default::default()});
+    total.add(&RefinementDiagnostics{rounds:vec![statistics],..Default::default()});
+    assert_eq!(total.rounds[0].measured_circuit_slots,4);
+    assert!((total.rounds[0].positive_mass_sum-1.6).abs()<1e-6);
+}
+
 #[cfg(feature="cuda")]
 #[test]
 #[ignore="Exact circuit output comparison; requires DRE_TEST_GPU=1"]
@@ -84,7 +103,18 @@ fn current_circuit_reorders_retained_facts_and_empty_without_a_scorer_gpu(){
     let supplied=vec![vec![vec![[0,0,0,1]]]];
     let frame=head.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,Some(&supplied)).unwrap();
     let mut pool=GpuCandidatePool::new(&plan,0,&device);
-    head.propose(&frame,&context,&mut pool,&[vec![917]],&[0],31,TRIPLET_ROUNDS-1).unwrap();
+    for budget in [1,2,4] {
+        if budget!=1{pool=GpuCandidatePool::new(&plan,0,&device);}
+        for step in 0..budget {
+            let feedback=head.propose(&frame,&context,&mut pool,&[vec![917]],&[0],31,step,step+1==budget).unwrap();
+            assert_eq!(pool.capacity(),1+(step+1)*dre_relations::triplet_head::TRIPLET_DRAWS+usize::from(step+1==budget),
+                "append the unconditional modal proposal at the requested last step, not a fixed K=4");
+            assert_eq!(feedback.total_draws,dre_relations::triplet_head::TRIPLET_DRAWS);
+            assert_eq!(feedback.modal_attempts,usize::from(step+1==budget));
+            assert_eq!(feedback.rejection_counts.sum().to_data(),feedback.invalid_draws.to_data(),
+                "each failed random draw has exactly one reason");
+        }
+    }
     let fact=|relation|TripletCandidate{value:TripletValue::Fact{
         subject:RawSpan{start:0,end:1},relation,object:RawSpan{start:0,end:1}},
         tokens:[0;4],byte_offsets:[0,1,0,1],probability:None};
@@ -254,7 +284,7 @@ fn supplied_inventories_change_final_triplets_with_identical_neural_scores_and_s
         for round in 0..TRIPLET_ROUNDS {
             let frame=head.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,Some(&supplied)).unwrap();
             scores.push((frame.relation_logits.clone().to_data(),frame.token_logits.clone().map(|tensor|tensor.to_data())));
-            head.propose(&frame,&context,&mut pool,&[vec![419]],&[0,1],71,round).unwrap();
+            head.propose(&frame,&context,&mut pool,&[vec![419]],&[0,1],71,round,round+1==TRIPLET_ROUNDS).unwrap();
             if round+1<TRIPLET_ROUNDS{state.advance(&frame.predicted_state(),0.5).unwrap();}
         }
         let records=pool.materialize().unwrap();
@@ -275,7 +305,7 @@ fn supplied_inventories_change_final_triplets_with_identical_neural_scores_and_s
     let state=FieldState::hidden(&plan,&domains,&reference,3,0).unwrap();
     let mut pool=GpuCandidatePool::new(&plan,0,&device);
     let frame=head.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,Some(&supplied)).unwrap();
-    let feedback=head.propose(&frame,&context,&mut pool,&[vec![419]],&[0,1],71,TRIPLET_ROUNDS-1).unwrap();
+    let feedback=head.propose(&frame,&context,&mut pool,&[vec![419]],&[0,1],71,TRIPLET_ROUNDS-1,true).unwrap();
     assert_eq!(feedback.total_draws,2*dre_relations::triplet_head::TRIPLET_DRAWS,"the final step still gathers fresh proposals");
     assert!(pool.materialize().unwrap().iter().all(|(_,candidate)|candidate.value==TripletValue::Empty),
         "an empty supplied inventory must leave exactly the EMPTY union event");
@@ -344,7 +374,7 @@ fn tiny_raw_document_training_step_then_shared_state_grounded_extraction_gpu(){
     let mut terminal=None;
     for round in 0..TRIPLET_ROUNDS {
         let frame=inference.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,Some(&supplied)).unwrap();
-        let feedback=inference.propose(&frame,&context,&mut pool,&[vec![1019]],&[0,1],29,round).unwrap();
+        let feedback=inference.propose(&frame,&context,&mut pool,&[vec![1019]],&[0,1],29,round,round+1==TRIPLET_ROUNDS).unwrap();
         assert_eq!(feedback.total_draws,2*dre_relations::triplet_head::TRIPLET_DRAWS);
         assert_eq!(sha256(&raw),snapshot);assert!(source_text.matches(&raw));
         if round+1==TRIPLET_ROUNDS {

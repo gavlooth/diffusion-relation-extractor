@@ -9,9 +9,9 @@ pub const NO_RELATION:&str="NO_RELATION";
 pub const TRIPLET_MODEL:&str="multilingual_semantic_relation_soft_diffusion_z16_v7";
 pub const LEARNED_OUTPUT_POLICY:&str="text_conditioned_relation_definition_projection_v9";
 pub const MIXER_POLICY:&str="kron_hola_bidirectional_clean_source_v1";
-pub const JOINT_WEIGHTING_POLICY:&str="document_corrupted_gold_detached_soft_denoising_v4";
+pub const JOINT_WEIGHTING_POLICY:&str="document_corrupted_gold_detached_prefix_denoising_v5";
 pub const CIRCUIT_POLICY:&str="codpula_weighted_shared_document_z16_v1";
-pub const PROPOSAL_RNG_POLICY:&str="document_occurrence_step_slot_sample_corruption_v2";
+pub const PROPOSAL_RNG_POLICY:&str="document_occurrence_step_slot_sample_corruption_depth_v3";
 pub const CANDIDATE_SELECTION_POLICY:&str="gpu_circuit_final_event_empty_log_odds_v5";
 pub const FEEDBACK_POLICY:&str="revisable_legal_pair_centered_soft_fields_v4";
 /// Fixed execution policy, not a runtime window-size option.

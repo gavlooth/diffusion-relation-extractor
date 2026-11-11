@@ -9,7 +9,7 @@ pub(crate) mod checked_training_negatives;
 pub(crate) use triplet::gold_likelihood;
 
 pub(super) const JOINT_METRIC_ROUNDS: usize = 1;
-pub(super) const JOINT_METRIC_WIDTH: usize = 41;
+pub(super) const JOINT_METRIC_WIDTH: usize = 54;
 pub(super) const JOINT_METRIC_VALUES: usize = JOINT_METRIC_ROUNDS * JOINT_METRIC_WIDTH;
 
 pub(super) fn joint_round_values_report<T:Copy+Into<f64>+Serialize>(v:&[T])->Value {
@@ -19,14 +19,20 @@ pub(super) fn joint_round_values_report<T:Copy+Into<f64>+Serialize>(v:&[T])->Val
         "same_entity_loss":v[7],"duplicate_loss":v[8],"evidence_loss":v[9],"executed_query_rows":count(10),
         "evidence_strengths":&v[11..20],"draw_probability_roundoff_clamps":count(20),
         "field_visibility":&v[21..30],"shown_field_share":v[30],
-        "own_prediction_share":v[31],"field_entropy":&v[32..41]})
+        "own_prediction_share":v[31],"field_entropy":&v[32..41],
+        "prefix_documents_all_hidden_by_input_depth":&v[41..45],
+        "prefix_documents_corrupted_by_input_depth":&v[45..49],
+        "detached_passes":count(49),"positive_loss":v[50],"conditional_empty_loss":v[51],
+        "explicit_partial_negative_loss":v[52],"source_false_loss":v[53]})
 }
 
 pub(super) fn joint_round_report(values:&[f64;JOINT_METRIC_VALUES])->Value {
     json!({"denoising_pass":joint_round_values_report(values),
         "joint_nll_semantics":"clean-target joint event likelihood, noise weight1; positive joint plus conditional EMPTY only for exhaustive labels; each document divided by max(1,positive gold count) and logical documents",
         "field_components":["R","SS_token","SE_token","OS_token","OE_token","SS_byte","SE_byte","OS_byte","OE_byte"],
-        "training_passes":"detached all-hidden matching/inventory, detached corrupted-state prediction (all-hidden atom reuses first prediction), one gradient-bearing clean-target pass; own predictions advance sampled-hidden fields with probability0.5"})
+        "training_passes":"detached all-hidden matching/inventory; each own-prediction document selects input depth uniformly1..K-1 on a dedicated indexed stream; first hidden-field update then full revisable prefix updates; one attached clean-target pass",
+        "negative_normalization":"weight1; explicit rated tuples once per unmatched owner divided by positive normalizer and logical documents; retained source-false raw tuples unique per owner, excluding explicit partial events, averaged real-entity/other groups then documents",
+        "prefix_depth_zero":"corrupted input without own-prediction advance; detached_passes counts physical passes, not averaged document depths"})
 }
 
 pub(crate) struct JointObjective {

@@ -1655,6 +1655,10 @@ fn resumed_indexed_corruptions_ignore_mutable_rng_gpu(){
         let _=host(Tensor::<1>::random([17],burn::tensor::Distribution::Default,&device));
         let (resumed,resumed_enabled,resumed_noise)=draw();
         assert_eq!(enabled,resumed_enabled);assert_eq!(noise,resumed_noise);
+        let depths=training_input_depths(&plan,&documents,&keys,8219,step,&enabled);
+        let resumed_depths=training_input_depths(&plan,&documents,&keys,8219,step,&resumed_enabled);
+        assert_eq!(depths,resumed_depths,"resume preserves the dedicated prefix stream");
+        assert!(depths.iter().zip(&enabled).all(|(&depth,&enabled)|if enabled{(1..dre_relations::triplet_head::TRIPLET_ROUNDS).contains(&depth)}else{depth==0}));
         all_hidden|=noise[0]==1.0;own_prediction|=enabled[0];
         for (before,after) in before.iter().zip(&resumed){
             match (before,after){
@@ -1680,6 +1684,48 @@ fn resumed_indexed_corruptions_ignore_mutable_rng_gpu(){
         for (before,after) in before.token.into_iter().zip(after.token){assert_eq!(before.to_data(),after.to_data());}
     }
     assert!(all_hidden&&shown&&own_prediction,"indexed fixtures cover hidden, shown and own-prediction cases");
+}
+
+#[cfg(feature="cuda")]
+#[test]
+#[ignore="Controlled CUDA shared reverse-prefix regression; requires DRE_TEST_GPU=1"]
+fn training_prefixes_match_extraction_and_preserve_completed_documents_gpu(){
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device();device.seed(8219);
+    let (head,plan,layout,context)=fixture(&device,2);
+    let cache=head.prepare(context.h_final.clone(),context.h_final.clone(),&layout);
+    let domains=dre_relations::joint_circuit::RelationDomains::all(&plan,2,0,&device);
+    let reference=FieldReference::new(&plan,&context).unwrap();
+    let relations=relation_vectors(2,4,&device);let slots=plan.tensors(&device);
+    let mut extracted=FieldState::hidden(&plan,&domains,&reference,2,0).unwrap();
+    let mut training=extracted.clone();
+    for depth in 1..dre_relations::triplet_head::TRIPLET_ROUNDS{
+        let prediction=head.step(&plan,&slots,&cache,&context,&relations,&domains,&extracted,&reference,None).unwrap().predicted_state();
+        extracted.advance(&prediction,0.5).unwrap();
+        if depth==1{advance_training_hidden(&mut training,&prediction,&reference,&[true,true]).unwrap();}
+        else{training.advance(&prediction,0.5).unwrap();}
+        for (actual,expected) in [(&training.relation,&extracted.relation)]
+            .into_iter().chain(training.token.iter().zip(&extracted.token)){
+            for (a,b) in host(actual.clone()).into_iter().zip(host(expected.clone())){
+                assert!((a-b).abs()<5e-6,"depth {depth}: training/extraction state {a} != {b}");
+            }
+        }
+        assert_eq!(training.byte.to_data(),extracted.byte.to_data());
+        assert_eq!(training.absent.to_data(),extracted.absent.to_data());
+    }
+    let documents=[Document{example:0,row:0,document:0,first_token:0,queries:0..2}];
+    let mut seen=BTreeSet::new();
+    for update in 0..64{
+        let depths=training_input_depths(&plan,&documents,&[vec![917]],8219,update,&[true,true]);
+        assert_eq!(depths[0],depths[1]);seen.insert(depths[0]);
+        assert_eq!(training_input_depths(&plan,&documents,&[vec![917]],8219,update,&[false,false]),vec![0,0]);
+    }
+    assert_eq!(seen,(1..dre_relations::triplet_head::TRIPLET_ROUNDS).collect());
+    let previous=training.clone();training.advance(&extracted,0.5).unwrap();
+    keep_training_documents(&mut training,previous.clone(),&[false,false]);
+    assert_eq!(training.relation.to_data(),previous.relation.to_data());
+    assert_eq!(training.byte.to_data(),previous.byte.to_data());
+    assert_eq!(training.absent.to_data(),previous.absent.to_data());
 }
 
 #[cfg(feature="cuda")]
@@ -1785,7 +1831,8 @@ fn source_boundary_mask_trains_exact_complement_without_unknown_or_duplicate_tar
     assert!(value.is_finite()&&value>0.0,"legal source-false event has nonzero complement loss: {value}");
     let valid_before=pool.valid.clone().int().sum().to_data();
     pool.append(dre_relations::gpu_sampling::GpuTupleProposals{coordinates:pool.coordinates.clone(),
-        byte_offsets:pool.byte_offsets.clone(),raw_spans:pool.raw_spans.clone(),valid:pool.valid.clone()});
+        byte_offsets:pool.byte_offsets.clone(),raw_spans:pool.raw_spans.clone(),valid:pool.valid.clone(),
+        rejection_reasons:Tensor::zeros(pool.valid.dims(),&device)});
     assert_eq!(pool.valid.clone().int().sum().to_data(),valid_before,"duplicate proposals never add targets");
     assert!((host(source_false_tuple_loss(&round,&pool,&truth,&partial,1).inner())[0]-value).abs()<2e-6);
     let gradients=loss.backward();

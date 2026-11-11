@@ -121,6 +121,13 @@ impl TripletSourceCache {
 #[derive(Debug,Clone)]
 pub struct RoundFeedback {
     pub invalid_draws:Tensor<1,Int>,
+    /// Mutually exclusive random-draw rejections: token/byte support, raw
+    /// boundary/order/document, supplied inventory, unavailable positive draw.
+    pub rejection_counts:Tensor<1,Int>,
+    /// Valid distinct positive (slot, raw tuple) events after this step.
+    pub valid_unique_candidates:Tensor<1,Int>,
+    pub modal_attempts:usize,
+    pub valid_modal_proposals:Tensor<1,Int>,
     pub total_draws:usize,
     pub probability_clamps:usize,
 }
@@ -775,7 +782,7 @@ fn stable_logsumexp<const D:usize>(values:Tensor<D>,axis:usize)->Tensor<D> {
 
 impl TripletDenoiser {
     pub fn propose(&self,round:&TripletRound,context:&SourcePointerContext,pool:&mut GpuCandidatePool,
-        document_keys:&[Vec<u64>],logical_ids:&[usize],seed:u64,round_index:usize)->Result<RoundFeedback,String>{
+        document_keys:&[Vec<u64>],logical_ids:&[usize],seed:u64,round_index:usize,final_step:bool)->Result<RoundFeedback,String>{
         let [batch,queries,_]=round.hidden.dims();
         if pool.owners()!=batch*queries||document_keys.len()!=batch||logical_ids.len()!=batch*queries {
             return Err("proposal source/slot shape mismatch".into());
@@ -799,22 +806,30 @@ impl TripletDenoiser {
         let source=pool.sampling_source(&sampling.context,sampling.supplied_spans.as_ref().map(|supplied|supplied.spans.as_slice()))?;
         let proposals=source.sample(&draws,sampling.byte_projection(),&sampling.context,
             &float(byte_uniforms,[batch,queries,TRIPLET_DRAWS,4],&device),sampling.byte_log_evidence.as_ref());
-        let invalid=(proposals.valid.clone().int().sum().neg()+total as i64).reshape([1]);
+        let active=boolean(context.slot_documents.iter().flatten().map(Option::is_some).collect(),[batch*queries,1],&device);
+        let rejection_counts=Tensor::cat((1..=4).map(|code|proposals.rejection_reasons.clone()
+            .equal_elem(code).bool_and(active.clone()).int().sum().reshape([1])).collect(),0);
+        let invalid=rejection_counts.clone().sum().reshape([1]);
         let (feature_tokens,feature_bytes)=source.canonical_span_addresses(&proposals.raw_spans);
-        let modal=if round_index+1==TRIPLET_ROUNDS{
+        let modal=if final_step{
             let prediction=sampling.predicted_state();
             let mut fields=vec![prediction.relation.argmax(2).reshape([batch*queries,1,1])];
             fields.extend(prediction.token.map(|p|p.argmax(2).reshape([batch*queries,1,1])));
             let coordinates=Tensor::cat(fields,2);
             let bytes=prediction.byte.argmax(3).reshape([batch*queries,1,4]);
-            let valid=coordinates.clone().slice([0..batch*queries,0..1,0..1]).reshape([batch*queries,1]).not_equal_elem(round.no_relation as i64);
+            let valid=coordinates.clone().slice([0..batch*queries,0..1,0..1]).reshape([batch*queries,1])
+                .not_equal_elem(round.no_relation as i64).bool_and(active);
             let proposal=source.from_endpoints(coordinates,bytes,valid,&sampling.context);
             let (tokens,bytes)=source.canonical_span_addresses(&proposal.raw_spans);
             Some((proposal,tokens,bytes))
         }else{None};
+        let valid_modal_proposals=modal.as_ref().map(|(proposal,_,_)|proposal.valid.clone().int().sum().reshape([1]))
+            .unwrap_or_else(||Tensor::zeros([1],&device));
         pool.append_canonical(proposals,feature_tokens,feature_bytes);
         if let Some((proposal,tokens,bytes))=modal{pool.append_canonical(proposal,tokens,bytes);}
-        Ok(RoundFeedback{invalid_draws:invalid,total_draws:total,probability_clamps:0})
+        let valid_unique_candidates=(pool.valid.clone().int().sum()-(total/TRIPLET_DRAWS) as i64).reshape([1]);
+        Ok(RoundFeedback{invalid_draws:invalid,rejection_counts,total_draws:total,probability_clamps:0,
+            valid_unique_candidates,modal_attempts:if final_step{total/TRIPLET_DRAWS}else{0},valid_modal_proposals})
     }
 }
 

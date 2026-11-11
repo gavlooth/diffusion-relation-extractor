@@ -21,6 +21,15 @@ pub(super) struct FinalFact {
     pub evidence: Vec<ByteSpan>,
     pub byte_offsets: [usize; 4],
 }
+impl FinalFact {
+    pub(super) fn candidate(&self)->dre_relations::triplet::TripletCandidate {
+        use dre_relations::triplet::{RawSpan,TripletCandidate,TripletValue};
+        TripletCandidate{value:TripletValue::Fact{
+            subject:RawSpan{start:self.subject.0,end:self.subject.1},relation:self.relation,
+            object:RawSpan{start:self.object.0,end:self.object.1}},
+            tokens:self.tokens,byte_offsets:self.byte_offsets,probability:self.probability.map(f64::from)}
+    }
+}
 
 /// EMPTY has no endpoint record; positive decisions retain their exact source
 /// spans and are checked against source/schema legality by the inventory.

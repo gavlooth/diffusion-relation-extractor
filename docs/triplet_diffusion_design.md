@@ -161,7 +161,7 @@ The relation input is `(1−ρ_R)mask_R+ρ_RΣ_r Z_R(r)E_R(r)`. Endpoint input i
 
 Every slot reads other slots' current state through `GraphMixer` on complete within-document edges. `graph_interaction` interpolates self and full messages, `v_self+γ(v_full−v_self)`, initially γ=0.1 for new heads and newly introduced conversion parameters. Native resume preserves learned γ and its Adam state. Zero γ remains a mathematical self-only regression, not the default. Test cross-slot output sensitivity, query/key gradients and document isolation separately; an active path alone does not establish useful refinement. The probabilistic shared document latent remains.
 
-`predicted_state` exposes circuit marginals. Between extraction steps use `FieldState::advance(...,η=0.5)` and recompute visibility. Training uses `from_shown`, constraints and hidden-field-only `advance_hidden` on the same legal representation. State and detached first-pass predictions do not retain consumed autodiff graphs.
+`predicted_state` exposes circuit marginals. Between extraction steps use `FieldState::advance(...,η=0.5)` and recompute visibility. Training uses `from_shown`, exact constraints, first hidden-field `advance_hidden` and then sampled full revisable advances on that same representation. State and every prefix prediction detach; exactly one denoising pass carries gradients.
 
 ## 3. One Codpula with soft evidence and document coupling
 
@@ -274,7 +274,7 @@ Known positive event NLL and exhaustive spare-EMPTY likelihood retain their sepa
 1. Draw an update-level all-hidden atom with probability0.15; otherwise draw document-indexed `t~U(0,1]`. The shared atom preserves each document's noise law and reuses the all-hidden prediction for a whole update. Continuous noise and slot/field draws remain replayable indexed streams.
 2. Independently show each field with probability `1−t`. Shown fields use `a·onehot(value)+(1−a)·legal_ignorance`, `a~U(0.3,1)`. With probability0.1 choose a legal non-gold detached prediction alternative when available; never manufacture an invalid alternative.
 3. Construct endpoint token/byte components on the same legal-pair support with shared positive mass. Shown flags sample corruption; the model consumes soft state, not binary input masks.
-4. A detached pass predicts from corrupted gold. With `p_sm=0.5`, advance hidden fields once toward that prediction with `η=0.5`, leaving other corrupted fields unchanged. The all-hidden atom reuses the all-hidden matching prediction.
+4. Each document takes the own-prediction branch with `p_sm=0.5`, independently drawing input depth `d~Uniform{1,…,K−1}` from a dedicated document-indexed stream. The first detached prediction advances sampled-hidden fields with `η=0.5`, reusing matching's all-hidden prediction when inputs match. Further prefixes invoke the shared detached `step` and full revisable `advance(...,0.5)`; softly shown and wrong fields may change, exact supplied fields remain fixed. Completed documents keep their state without disconnecting active document slots. Other documents retain corrupted input.
 5. One attached pass optimizes clean known target likelihood with weight1, plus independently valid auxiliary losses.
 
 Because all unsupplied known targets remain scored at every `t`, their target set does not shrink as `tN`. `1/t` would have infinite expectation under uniform `t` and is not used. The 15% all-hidden atom deliberately emphasizes the first extraction step; task-specific rates and kernel are engineering defaults, not paper-mandated optima.
@@ -310,7 +310,7 @@ Routine validation remains proposed mode on the native cohort at the recorded ca
 
 D9 reporting pairs first/last-step F1 and fixed gold-event logP on the same documents, records fixed-target reveal/recovery and cross-slot perturbation effects, and preserves per-document deltas. D10 adds time, throughput and peak-memory boundaries for each tested step budget. Missing/harmful refinement is reported, not hidden or redefined from one checkpoint. K=4/draws40 are defaults, not measured deployment optima.
 
-Native identity is model `multilingual_semantic_relation_soft_diffusion_z16_v7`, learned output `text_conditioned_relation_definition_projection_v9`, selection `gpu_circuit_final_event_empty_log_odds_v5`, objective `document_corrupted_gold_detached_soft_denoising_v4` and RNG `document_occurrence_step_slot_sample_corruption_v2`. No v6 runtime shim remains.
+Native identity is model `multilingual_semantic_relation_soft_diffusion_z16_v7`, learned output `text_conditioned_relation_definition_projection_v9`, selection `gpu_circuit_final_event_empty_log_odds_v5`, objective `document_corrupted_gold_detached_prefix_denoising_v5` and RNG `document_occurrence_step_slot_sample_corruption_depth_v3`. Previous native policies require immutable-output `--source-kind soft-diffusion-policy-update`, preserving learned γ, model/Adam/resume payloads and explicitly changing future sampling. No previous training implementation remains.
 
 ## 6. Measurement boundaries
 

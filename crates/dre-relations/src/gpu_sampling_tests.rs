@@ -46,6 +46,7 @@ fn gpu_byte_sampling_zero_support_tokens_stay_invalid() {
         let uniforms = Tensor::full([1, 1, 2, 4], uniform, &device);
         let proposed = source.sample(&draws, &projection, &context, &uniforms, Some(&weights));
         assert_eq!(proposed.valid.to_data().try_to_vec_as::<bool>().unwrap(), vec![true, false]);
+        assert_eq!(proposed.rejection_reasons.to_data().try_to_vec_as::<i32>().unwrap(),vec![0,1]);
         assert_eq!(proposed.byte_offsets.to_data().try_to_vec_as::<i32>().unwrap(), vec![0, 2, 0, 2, 0, -1, 0, -1]);
         assert_eq!(&proposed.raw_spans.to_data().try_to_vec_as::<i64>().unwrap()[..4], &[0, 2, 0, 2]);
     }
@@ -148,6 +149,7 @@ fn gpu_supplied_span_sampling_rejects_impossible_draws_without_repair() {
     let proposed = source.sample(&draws, &projection, &context,
         &Tensor::full([1, 1, 3, 4], f32::NAN, &device), None);
     assert_eq!(proposed.valid.to_data().try_to_vec_as::<bool>().unwrap(), vec![false, true, false]);
+    assert_eq!(proposed.rejection_reasons.to_data().try_to_vec_as::<i32>().unwrap(),vec![1,0,3]);
     assert_eq!(&proposed.byte_offsets.to_data().try_to_vec_as::<i32>().unwrap()[4..8], &[0, 2, 0, 2]);
     assert_eq!(&proposed.raw_spans.to_data().try_to_vec_as::<i64>().unwrap()[4..8], &[0, 2, 0, 2]);
 }
@@ -175,6 +177,8 @@ fn gpu_modal_endpoints_validate_source_and_supplied_membership_without_repair() 
     let modal = source.from_endpoints(coordinates.clone(), bytes.clone(), valid, &context);
     assert_eq!(modal.valid.to_data().try_to_vec_as::<bool>().unwrap(),
         vec![true,false,false,false,false,false, true,false,false,false,false,false]);
+    assert_eq!(modal.rejection_reasons.to_data().try_to_vec_as::<i32>().unwrap(),
+        vec![0,1,2,2,1,4, 0,1,1,2,2,1]);
     assert_eq!(modal.coordinates.to_data(), coordinates.to_data(), "validation must not repair token choices");
     assert_eq!(modal.byte_offsets.to_data(), bytes.to_data(), "validation must not repair byte choices");
     let raw = modal.raw_spans.to_data().try_to_vec_as::<i64>().unwrap();
@@ -191,6 +195,7 @@ fn gpu_modal_endpoints_validate_source_and_supplied_membership_without_repair() 
     assert_eq!(unconstrained.valid.to_data().try_to_vec_as::<bool>().unwrap(), vec![true; 4]);
     let modal = supplied.from_endpoints(coordinates, bytes, valid, &context);
     assert_eq!(modal.valid.to_data().try_to_vec_as::<bool>().unwrap(), vec![true,false,true,true]);
+    assert_eq!(modal.rejection_reasons.to_data().try_to_vec_as::<i32>().unwrap(),vec![0,3,0,0]);
     let empty = supplied.from_endpoints(Tensor::zeros([2,0,5], &device), Tensor::zeros([2,0,4], &device),
         boolean(Vec::new(), [2,0], &device), &context);
     assert_eq!(empty.raw_spans.dims(), [2,0,4]);

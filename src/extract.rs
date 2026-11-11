@@ -303,16 +303,21 @@ impl Extractor {
         for round in 0..TRIPLET_ROUNDS {
             let frame=self.model.denoiser.step(&plan,&slots,&cache,&context,relations,&domains,&state,&reference,supplied.as_deref()).map_err(ExtractError::Output)?;
             let feedback=self.model.denoiser.propose(&frame,&context,&mut candidate_pool,&document_keys,&logical_ids,
-                self.config.train.sampling_seed,round).map_err(ExtractError::Output)?;
+                self.config.train.sampling_seed,round,round+1==TRIPLET_ROUNDS).map_err(ExtractError::Output)?;
             let check=StepCheck{step:round+1,source_unchanged:sha256(raw)==snapshot&&source.matches(raw),
                 input_ids_unchanged:tokenized.ids()==frozen_ids.as_slice()};
             if !check.source_unchanged||!check.input_ids_unchanged{return Err(ExtractError::SourceChanged{step:round+1,check});}
             step_checks.push(check);refinement.executed_round_sum+=q as u64;
-            let invalid_draws=feedback.invalid_draws.to_data().try_to_vec_as::<i64>()
-                .map_err(|error|ExtractError::Output(error.to_string()))?[0];
+            let counts=Tensor::cat(vec![feedback.invalid_draws,feedback.rejection_counts,
+                feedback.valid_unique_candidates,feedback.valid_modal_proposals],0)
+                .to_data().try_to_vec_as::<i64>().map_err(|error|ExtractError::Output(error.to_string()))?;
             refinement.rounds.push(RoundStatistics{round:round+1,executed_slots:q as u64,
-                invalid_draws:invalid_draws as u64,total_draws:feedback.total_draws as u64,
-                probability_clamps:feedback.probability_clamps as u64});
+                invalid_draws:counts[0] as u64,total_draws:feedback.total_draws as u64,
+                unsupported_token_byte_draws:counts[1] as u64,invalid_raw_span_draws:counts[2] as u64,
+                supplied_inventory_draws:counts[3] as u64,unavailable_positive_draws:counts[4] as u64,
+                valid_unique_slot_candidates:counts[5] as u64,modal_attempts:feedback.modal_attempts as u64,
+                valid_modal_proposals:counts[6] as u64,probability_clamps:feedback.probability_clamps as u64,
+                ..Default::default()});
             // After the round's draw readback, so its wall time contains only this measurement.
             if let Some(run)=gold_likelihood.as_mut(){run.measure(round+1,&frame,&candidate_pool);}
             if round==0&&(self.record_round_readouts||gold.is_some()) {
@@ -321,6 +326,9 @@ impl Extractor {
                 let (selection,_)=self.project_final(&source,&offsets,&encoded.h_final,&frame,&inventory,&empty,provided,facts,&ontology.solver,
                     &mut EntityLinkCache::default(),&mut DuplicateCache::default())?;
                 let chosen=selected_candidates(&inventory,&selection);
+                record_circuit_statistics(refinement.rounds.last_mut().expect("first step"),&inventory,&empty);
+                if let Some(run)=gold_likelihood.as_mut(){run.measure_projection(1,&frame,&candidate_pool,
+                    &inventory.facts.iter().map(|fact|(fact.query,fact.candidate(),fact.score)).collect::<Vec<_>>(),&empty,&chosen);}
                 readouts.push(round_readout(1,&chosen,&ontology.labels));
                 refinement.rounds.last_mut().expect("first step").probability_clamps+=clamps;
             }
@@ -343,6 +351,9 @@ impl Extractor {
             &mut link_cache,&mut duplicate_cache)?;
         let mut decisions=Vec::with_capacity(q);
         let mut chosen=selected_candidates(&pool,&selection);
+        record_circuit_statistics(refinement.rounds.last_mut().expect("last step"),&pool,&empty);
+        if let Some(run)=gold_likelihood.as_mut(){run.measure_projection(TRIPLET_ROUNDS,&frame,&candidate_pool,
+            &pool.facts.iter().map(|fact|(fact.query,fact.candidate(),fact.score)).collect::<Vec<_>>(),&empty,&chosen);}
         for index in &selection.chosen{
             let Some(index)=index else{decisions.push(FinalDecision::Empty);continue;};
             let fact=pool.facts[*index].clone();
@@ -446,13 +457,15 @@ fn round_readout(round:usize,chosen:&[Option<TripletCandidate>],labels:&[String]
 }
 
 fn selected_candidates(inventory:&Inventory,selection:&selection::Selection)->Vec<Option<TripletCandidate>> {
-    selection.chosen.iter().map(|index|index.map(|index|{
-        let fact=&inventory.facts[index];
-        TripletCandidate{value:TripletValue::Fact{
-            subject:dre_relations::triplet::RawSpan{start:fact.subject.0,end:fact.subject.1},relation:fact.relation,
-            object:dre_relations::triplet::RawSpan{start:fact.object.0,end:fact.object.1}},
-            tokens:fact.tokens,byte_offsets:fact.byte_offsets,probability:None}
-    })).collect()
+    selection.chosen.iter().map(|index|index.map(|index|inventory.facts[index].candidate())).collect()
+}
+
+fn record_circuit_statistics(statistics:&mut RoundStatistics,inventory:&Inventory,empty:&[f32]) {
+    let mut best=vec![0.0f64;empty.len()];
+    for fact in &inventory.facts{best[fact.query]=best[fact.query].max(f64::from(fact.score).exp());}
+    statistics.measured_circuit_slots=empty.len() as u64;
+    statistics.positive_mass_sum=empty.iter().map(|&logp|-f64::from(logp).exp_m1()).sum();
+    statistics.best_retained_tuple_probability_sum=best.into_iter().sum();
 }
 
 /// Both diagnostic and final decoding read the same exact current-step measure.

@@ -372,7 +372,8 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                             for index in 0..11 {sum[index]+=f64::from(values[index])*if index==5{f64::from(values[10])}else{1.0};}
                             for index in 11..20 {sum[index]+=f64::from(values[index])*f64::from(values[10]);}
                             sum[20]+=f64::from(values[20]);
-                            for index in 21..JOINT_METRIC_WIDTH {sum[index]+=f64::from(values[index])*f64::from(values[10]);}
+                            for index in 21..41 {sum[index]+=f64::from(values[index])*f64::from(values[10]);}
+                            for index in 41..JOINT_METRIC_WIDTH {sum[index]+=f64::from(values[index]);}
                         }
                         if let Some(grads)=objective.gradients.take(){
                             let _phase=profile::phase("microbatch.finish_gradients",||device.clone());
@@ -402,7 +403,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                 for values in rounds.chunks_exact_mut(JOINT_METRIC_WIDTH){
                     let rows=values[10].max(1.0);values[5]/=rows;
                     for value in &mut values[11..20]{*value/=rows;}
-                    for value in &mut values[21..JOINT_METRIC_WIDTH]{*value/=rows;}
+                    for value in &mut values[21..41]{*value/=rows;}
                 }
                 break(grads,norm,loss,rounds,tokens,slots);
             }

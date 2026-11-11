@@ -15,6 +15,14 @@ pub struct RoundReadout {pub round:usize,pub facts:Vec<RoundFact>,pub mentions:V
 pub struct RoundStatistics {
     pub round:usize,pub executed_slots:u64,
     pub invalid_draws:u64,pub total_draws:u64,pub probability_clamps:u64,
+    pub unsupported_token_byte_draws:u64,pub invalid_raw_span_draws:u64,
+    pub supplied_inventory_draws:u64,pub unavailable_positive_draws:u64,
+    /// Cumulative distinct positive (slot, raw tuple) events, not independent facts.
+    pub valid_unique_slot_candidates:u64,
+    pub modal_attempts:u64,pub valid_modal_proposals:u64,
+    /// First/final circuit observations. Missing retained tuples contribute zero
+    /// to the best-tuple sum; these are event probabilities, not correctness.
+    pub measured_circuit_slots:u64,pub positive_mass_sum:f64,pub best_retained_tuple_probability_sum:f64,
 }
 #[derive(Clone,Debug,Default,Serialize,Deserialize)]
 pub struct RefinementDiagnostics {
@@ -28,6 +36,15 @@ impl RefinementDiagnostics {
                 round.executed_slots+=incoming.executed_slots;
                 round.invalid_draws+=incoming.invalid_draws;round.total_draws+=incoming.total_draws;
                 round.probability_clamps+=incoming.probability_clamps;
+                round.unsupported_token_byte_draws+=incoming.unsupported_token_byte_draws;
+                round.invalid_raw_span_draws+=incoming.invalid_raw_span_draws;
+                round.supplied_inventory_draws+=incoming.supplied_inventory_draws;
+                round.unavailable_positive_draws+=incoming.unavailable_positive_draws;
+                round.valid_unique_slot_candidates+=incoming.valid_unique_slot_candidates;
+                round.modal_attempts+=incoming.modal_attempts;round.valid_modal_proposals+=incoming.valid_modal_proposals;
+                round.measured_circuit_slots+=incoming.measured_circuit_slots;
+                round.positive_mass_sum+=incoming.positive_mass_sum;
+                round.best_retained_tuple_probability_sum+=incoming.best_retained_tuple_probability_sum;
             }else{self.rounds.push(incoming.clone());}
         }
         self.rounds.sort_by_key(|round|round.round);

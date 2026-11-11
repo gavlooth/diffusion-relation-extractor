@@ -42,7 +42,7 @@ fn pair_proposals(owners:usize,device:&Device)->GpuTupleProposals {
     let raw=(0..owners*2).flat_map(|_|[0i64,1,3,4]).collect();
     GpuTupleProposals{coordinates:int(coordinates,[owners,2,5],device),byte_offsets:int(bytes,[owners,2,4],device),
         raw_spans:Tensor::from_data(TensorData::new(raw,[owners,2,4]),(device,burn::tensor::DType::I64)),
-        valid:boolean(vec![true;owners*2],[owners,2],device)}
+        valid:boolean(vec![true;owners*2],[owners,2],device),rejection_reasons:Tensor::zeros([owners,2],device)}
 }
 fn hidden_state(plan:&SlotPlan,context:&SourcePointerContext,labels:usize,no_relation:usize)->(RelationDomains,FieldReference,FieldState) {
     let domains=RelationDomains::all(plan,labels,no_relation,&context.values.device());
@@ -157,7 +157,7 @@ fn shared_state_hidden_revision_and_supplied(device:&Device) {
     let mut pool=GpuCandidatePool::new(&plan,2,device);
     for index in 0..TRIPLET_ROUNDS {
         let step=run(&state);let predicted=step.predicted_state();check_state(&predicted);
-        let report=head.propose(&step,&context,&mut pool,&[vec![917]],&[0,1],917,index).unwrap();
+        let report=head.propose(&step,&context,&mut pool,&[vec![917]],&[0,1],917,index,index+1==TRIPLET_ROUNDS).unwrap();
         assert_eq!(report.total_draws,plan.slot_count()*TRIPLET_DRAWS);
         state.advance(&predicted,0.5).unwrap();check_state(&state);
     }

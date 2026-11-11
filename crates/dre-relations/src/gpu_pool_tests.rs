@@ -114,6 +114,7 @@ fn compact_pool_preserves_all_forty_by_four_candidates_gpu() {
             byte_offsets:Tensor::zeros([owners,TRIPLET_DRAWS,4],&device),
             raw_spans:Tensor::from_data(TensorData::new(raw,[owners,TRIPLET_DRAWS,4]),(&device,burn::tensor::DType::I64)),
             valid:boolean(valid,[owners,TRIPLET_DRAWS],&device),
+            rejection_reasons:Tensor::zeros([owners,TRIPLET_DRAWS],&device),
         });
     }
     let records=pool.compact();let capacity=1+TRIPLET_ROUNDS*TRIPLET_DRAWS;
@@ -182,6 +183,7 @@ fn compact_pool_duplicates_keep_first_logical_alias_gpu() {
         coordinates:int(tokens,[1,3,5],&device),byte_offsets:Tensor::zeros([1,3,4],&device),
         raw_spans:Tensor::from_data(TensorData::new(vec![0i64,1,2,3,0,1,2,3,0,0,0,0],[1,3,4]),(&device,burn::tensor::DType::I64)),
         valid:boolean(vec![true,true,true],[1,3],&device),
+        rejection_reasons:Tensor::zeros([1,3],&device),
     };
     pool.append(proposals(vec![1,0,0,1,1,1,1,1,0,0,0,0,0,0,0]));
     pool.append(proposals(vec![1,1,1,0,0,1,0,0,1,1,0,0,0,0,0]));

@@ -126,7 +126,7 @@ Native validation with `eval_modes --modes proposed` skips the supplied-gold-ent
 
 ### Checkpoint boundary and dataset label conversion
 
-Native loading is strict: model `multilingual_semantic_relation_soft_diffusion_z16_v7`, learned-output policy `text_conditioned_relation_definition_projection_v9`, objective `document_corrupted_gold_detached_soft_denoising_v4`, RNG `document_occurrence_step_slot_sample_corruption_v2` and selection `gpu_circuit_final_event_empty_log_odds_v5`. A v6 checkpoint cannot silently load under the new identity.
+Native loading is strict: model `multilingual_semantic_relation_soft_diffusion_z16_v7`, learned-output policy `text_conditioned_relation_definition_projection_v9`, objective `document_corrupted_gold_detached_prefix_denoising_v5`, RNG `document_occurrence_step_slot_sample_corruption_depth_v3` and selection `gpu_circuit_final_event_empty_log_odds_v5`. A previous objective or RNG cannot silently load under the new identity.
 
 The explicit architecture converter writes a separate bundle outside the immutable source:
 
@@ -138,7 +138,7 @@ cargo run --release --bin migrate_soft_diffusion -- \
   --source V6_AVERAGE --output NEW_V7_INITIALIZATION --source-kind averaged-initialization
 ```
 
-Semantically compatible parameters and their valid raw-resume Adam state are retained; step row0 becomes `step_bias`, new soft-state/interaction parameters are initialized explicitly, and obsolete scorer/history/strength tensors are omitted. Averaged weights require explicit fresh optimizer treatment, not stale moments presented as exact resume. Conversion provenance names the source kind and treatment. No converter starts training or deploys anything; first-step numerical equivalence is not asserted without a source-matched check.
+Semantically compatible parameters and their valid raw-resume Adam state are retained; step row0 becomes `step_bias`, new soft-state parameters and graph γ=0.1 are initialized explicitly, and obsolete scorer/history/strength tensors are omitted. Active communication intentionally changes initial outputs, while retained tensor/moment payloads remain exact. Averaged weights require explicit fresh optimizer treatment. For an existing v7 bundle using the previous v4 objective/v2 RNG, use `--source-kind soft-diffusion-policy-update`: every model, Adam and resume byte, including learned γ, is preserved; future prefix-depth sampling deliberately changes. No converter trains or deploys anything.
 
 The separate dataset-label metadata converter, `migrate_dataset_labels`, changes audited ontology/output-schema metadata and `resume.loader.labels` in a new bundle, preserving compatible learned payloads and every other resume value. It is not an architecture compatibility reader or a replacement for `migrate_soft_diffusion`. Historical v6 dataset-conversion commands and measurements do not authorize continuation of this new model.
 

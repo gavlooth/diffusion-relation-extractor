@@ -264,11 +264,17 @@ fn weighted_document_nll(round: &dre_relations::triplet_head::TripletRound, even
 
 fn document_event_loss(round: &dre_relations::triplet_head::TripletRound, targets: &AssignedEvents,
     documents: &[Document], logical_documents: usize, pointer_weight: f64, empty_weight: f64) -> Tensor<1> {
-    let positive = weighted_document_nll(round, &targets.positive, pointer_weight);
-    let [batch, capacity] = positive.dims();
-    let device = round.hidden.device();
-    let mut weighted = positive.clone() * document_weights(documents, &targets.positive_normalizers,
-        batch, capacity, logical_documents, &device);
+    let [positive,empty]=document_event_losses(round,targets,documents,logical_documents,pointer_weight,empty_weight);
+    positive+empty
+}
+
+fn document_event_losses(round:&dre_relations::TripletRound,targets:&AssignedEvents,documents:&[Document],
+    logical_documents:usize,pointer_weight:f64,empty_weight:f64)->[Tensor<1>;2]{
+    let positive=weighted_document_nll(round,&targets.positive,pointer_weight);
+    let [batch,capacity]=positive.dims();let device=round.hidden.device();
+    let weighted_positive=(positive.clone()*document_weights(documents,&targets.positive_normalizers,
+        batch,capacity,logical_documents,&device)).sum();
+    let mut weighted_empty=Tensor::zeros([1],&device);
     if empty_weight != 0.0 {
         if let Some(full) = &targets.with_empty {
             // Keep the shared-root posterior conditioned on all assigned positives:
@@ -276,11 +282,11 @@ fn document_event_loss(round: &dre_relations::triplet_head::TripletRound, target
             // ReDocRED alone supervises E; average it by its own spare-slot count,
             // so slot capacity does not multiply EMPTY's weight relative to facts.
             let conditional = weighted_document_nll(round, full, pointer_weight) - positive;
-            weighted = weighted + conditional * document_weights(documents, &targets.empty_counts,
-                batch, capacity, logical_documents, &device) * empty_weight;
+            weighted_empty=(conditional * document_weights(documents, &targets.empty_counts,
+                batch, capacity, logical_documents, &device) * empty_weight).sum();
         }
     }
-    weighted.sum()
+    [weighted_positive,weighted_empty]
 }
 
 
@@ -436,8 +442,31 @@ fn training_corruptions(plan:&SlotPlan,domains:&dre_relations::joint_circuit::Re
     Ok((corruptions,own_prediction,noise))
 }
 
+/// A separate document stream chooses the denoiser input depth independently
+/// of packing, field corruption and proposal draws. Zero retains corrupted gold.
+fn training_input_depths(plan:&SlotPlan,documents:&[Document],keys:&[Vec<u64>],
+    seed:u64,step:usize,enabled:&[bool])->Vec<usize>{
+    let maximum=dre_relations::triplet_head::TRIPLET_ROUNDS-1;
+    assert!(maximum>0);
+    let mut depths=vec![0;plan.batch()*plan.slots_per_row()];
+    for document in documents {
+        let draw=dre_relations::triplet::indexed_uniform(seed,keys[document.row][document.document],step,0,0,47);
+        let depth=1+((draw*maximum as f32) as usize).min(maximum-1);
+        for query in document.queries.clone(){
+            let owner=document.row*plan.slots_per_row()+query;
+            if enabled[owner]{depths[owner]=depth;}
+        }
+    }
+    depths
+}
+
 fn advance_training_hidden(state:&mut FieldState,prediction:&FieldState,reference:&FieldReference,enabled:&[bool])->Result<(),String>{
     let previous=state.clone();state.advance_hidden(prediction,0.5,reference)?;
+    keep_training_documents(state,previous,enabled);
+    Ok(())
+}
+
+fn keep_training_documents(state:&mut FieldState,previous:FieldState,enabled:&[bool]){
     let [batch,queries,labels]=state.relation.dims();let width=state.token[0].dims()[2];let classes=state.byte.dims()[3];
     let disabled=Tensor::<1,Bool>::from_data(TensorData::new(enabled.iter().map(|v|!*v).collect::<Vec<_>>(),[batch*queries]),
         &state.relation.device()).reshape([batch,queries,1]);
@@ -446,7 +475,6 @@ fn advance_training_hidden(state:&mut FieldState,prediction:&FieldState,referenc
     state.byte=state.byte.clone().mask_where(disabled.clone().unsqueeze_dim::<4>(3).expand([batch,queries,4,classes]),previous.byte);
     let disabled=disabled.expand([batch,queries,9]);
     state.absent=state.absent.clone().bool_and(disabled.clone().bool_not()).bool_or(previous.absent.bool_and(disabled));
-    Ok(())
 }
 
 fn coverage_loss(round: &dre_relations::triplet_head::TripletRound, documents: &[Document],
@@ -969,7 +997,7 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         dre_relations::span_prior::SpanPriorCache::from_source(source_prior.cache.source.clone().inner(),&layout)));
     let hidden=FieldState::hidden(&plan,&domains,&reference,encoded_relations.dims()[0],config.no_relation_label())?;
     let first=detached.denoiser.step(&plan,&slots,&detached_cache,&detached_context,&encoded_relations.clone().inner(),&domains,&hidden,&reference,None)?;
-    let draws=detached.denoiser.propose(&first,&detached_context,&mut pool,&document_keys,&logical_ids,rng_seed,0)?;
+    let draws=detached.denoiser.propose(&first,&detached_context,&mut pool,&document_keys,&logical_ids,rng_seed,0,false)?;
     let gold=documents.iter().map(|document|gold_triplets(&examples[document.example],config,&detached_context,document)).collect::<Result<Vec<_>,_>>()?;
     let inventory=matching_inventory(&detached_context,&documents,&gold,plan.slots_per_row());
     let assignment=if gold.iter().all(Vec::is_empty){gold.iter().map(|_|Vec::new()).collect()}else{
@@ -979,12 +1007,41 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     let events=assigned_events(&documents,&gold,&assignment,examples,plan.slots_per_row(),config.no_relation_label());
     let negative_events=partial_negative_events(&detached_context,&documents,&truth,&assignment,&events.positive_normalizers,plan.slots_per_row(),normalization_documents);
     let auxiliary_inventory=source_auxiliary_inventory(examples,config,&documents,&detached_context,&gold,&assignment)?;
-    let (corruptions,soft,noise)=training_corruptions(&plan,&domains,&reference,&first,&documents,&gold,&assignment,examples,&document_keys,rng_seed,step,config.no_relation_label())?;
-    let mut state=FieldState::from_shown(&plan,&domains,&reference,encoded_relations.dims()[0],config.no_relation_label(),&corruptions)?;
-    let prediction=if noise.iter().all(|&t|t==1.0){first.predicted_state()}else{
-        detached.denoiser.step(&plan,&slots,&detached_cache,&detached_context,&encoded_relations.clone().inner(),&domains,&state,&reference,None)?.predicted_state()
+    let (corruptions,soft,noise)={
+        let _phase=profile::phase("training_corruption",||device.clone());
+        training_corruptions(&plan,&domains,&reference,&first,&documents,&gold,&assignment,examples,&document_keys,rng_seed,step,config.no_relation_label())?
     };
-    advance_training_hidden(&mut state,&prediction,&reference,&soft)?;
+    let depths=training_input_depths(&plan,&documents,&document_keys,rng_seed,step,&soft);
+    let maximum_depth=depths.iter().copied().max().unwrap_or(0);
+    let mut state=FieldState::from_shown(&plan,&domains,&reference,encoded_relations.dims()[0],config.no_relation_label(),&corruptions)?;
+    let mut detached_passes=1;
+    if maximum_depth>0{
+        let prediction=if noise.iter().all(|&t|t==1.0){first.predicted_state()}else{
+            let _phase=profile::phase("training_corrupted_prediction",||device.clone());
+            detached_passes+=1;
+            detached.denoiser.step(&plan,&slots,&detached_cache,&detached_context,&encoded_relations.clone().inner(),&domains,&state,&reference,None)?.predicted_state()
+        };
+        advance_training_hidden(&mut state,&prediction,&reference,&soft)?;
+        for input_depth in 2..=maximum_depth{
+            let _phase=profile::phase("training_prefix_step",||device.clone());
+            let prediction=detached.denoiser.step(&plan,&slots,&detached_cache,&detached_context,
+                &encoded_relations.clone().inner(),&domains,&state,&reference,None)?.predicted_state();
+            detached_passes+=1;
+            let previous=state.clone();state.advance(&prediction,0.5)?;
+            let enabled=depths.iter().map(|&depth|depth>=input_depth).collect::<Vec<_>>();
+            keep_training_documents(&mut state,previous,&enabled);
+        }
+    }
+    // Document counts by origin then input depth (0 means no own prediction),
+    // followed by the actual physical detached-pass count, including matching.
+    let mut exposure=vec![0.0;2*dre_relations::triplet_head::TRIPLET_ROUNDS+1];
+    for (document,&noise) in documents.iter().zip(&noise){
+        let depth=depths[document.row*plan.slots_per_row()+document.queries.start];
+        let origin=usize::from(noise!=1.0);
+        exposure[origin*dre_relations::triplet_head::TRIPLET_ROUNDS+depth]+=1.0;
+    }
+    *exposure.last_mut().unwrap()=detached_passes as f32;
+    profile::phase_values("training_prefix_exposure",&exposure);
     let state=state.detached_for(device.is_autodiff());let reference=reference.detached_for(device.is_autodiff());
     drop(first);drop(detached_cache);drop(detached_context);drop(detached);
     {
@@ -1013,10 +1070,12 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         drop(prepare_phase);
         let round={let _phase=profile::phase("denoising_pass.head",||device.clone());
             model.denoiser.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,None)?};
-        let nll=document_event_loss(&round,&events,&documents,normalization_documents,
+        let [positive,empty]=document_event_losses(&round,&events,&documents,normalization_documents,
             config.train.pointer_loss_weight,config.train.empty_loss_weight);
-        let negative=partial_negative_tuple_loss(&round,&pool,&negative_events)
-            +source_false_tuple_loss(&round,&pool,&truth,&negative_events,normalization_documents);
+        let nll=positive.clone()+empty.clone();
+        let partial_negative=partial_negative_tuple_loss(&round,&pool,&negative_events);
+        let source_negative=source_false_tuple_loss(&round,&pool,&truth,&negative_events,normalization_documents);
+        let negative=partial_negative.clone()+source_negative.clone();
         let coverage=coverage_loss(&round,&documents,&gold,&assignment,normalization_documents)*config.train.span_coverage_loss_weight;
         let evidence={let _phase=profile::phase("round.evidence_loss",||device.clone());
             evidence_loss(model,config,&cache,&context,&round,&documents,&gold,
@@ -1030,7 +1089,7 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         let metrics_phase=profile::phase("round.metrics_readback",||device.clone());
         let values=host(Tensor::cat(vec![loss.clone().inner(),nll.clone().inner(),coverage.clone().inner(),
             negative.clone().inner(),entity.clone().inner(),duplicate.clone().inner(),evidence.clone().inner(),
-            draws.invalid_draws.float().inner()],0));
+            draws.invalid_draws.float().inner(),positive.inner(),empty.inner(),partial_negative.inner(),source_negative.inner()],0));
         if values.iter().any(|value| !value.is_finite()) {
             return Err(format!("non-finite triplet objective at round {}: {values:?}", round_index + 1));
         }
@@ -1050,6 +1109,8 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         metric[31]=soft.iter().filter(|&&enabled|enabled).count() as f32/plan.slot_count().max(1) as f32;
         metric[32..41].copy_from_slice(&host((state.entropy().inner()*valid).sum_dim(0).sum_dim(1).reshape([9])
             /plan.slot_count().max(1) as f64));
+        metric[41..50].copy_from_slice(&exposure);
+        metric[50..54].copy_from_slice(&values[8..12]);
         drop(metrics_phase);
         if device.is_autodiff() && supervised && loss.is_tracked() && !streaming {
             retained_loss = Some(match retained_loss.take() { Some(previous) => previous + loss, None => loss });

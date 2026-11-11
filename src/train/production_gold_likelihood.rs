@@ -45,6 +45,19 @@ pub(crate) struct GoldTripleLikelihood {
     pub rounds: Vec<GoldFactorRound>,
 }
 
+#[derive(Debug,Clone,Serialize)]
+pub(crate) struct GoldProjectionStep {
+    pub step:usize,
+    pub triple:[usize;3],
+    pub legal_representable:bool,
+    pub valid_proposal_present:bool,
+    pub beats_empty:bool,
+    pub selected:bool,
+    pub best_exact_tuple_probability:Option<f32>,
+    pub best_slot_log_odds:Option<f32>,
+    pub loss_reason:Option<&'static str>,
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 pub(crate) struct DocumentGoldLikelihood {
     /// Why no round was measured; training targets or matching could not be formed.
@@ -57,6 +70,7 @@ pub(crate) struct DocumentGoldLikelihood {
     /// Training's per-round `joint_nll` formula for this one document (logical documents = 1).
     pub joint_nll: Vec<f32>,
     pub triples: Vec<GoldTripleLikelihood>,
+    pub projection:Vec<GoldProjectionStep>,
 }
 
 /// Rank of the most probable gold value among values with nonzero probability: one plus the
@@ -168,6 +182,36 @@ impl<'a> GoldLikelihoodRun<'a> {
             self.targets = None;
         }
         self.result.seconds += started.elapsed().as_secs_f64();
+    }
+
+    /// Attribute fixed gold losses in inference order without adding gold proposals.
+    pub(crate) fn measure_projection(&mut self,step:usize,_frame:&TripletRound,pool:&GpuCandidatePool,
+        records:&[(usize,TripletCandidate,f32)],empty:&[f32],chosen:&[Option<TripletCandidate>]){
+        let started=Instant::now();
+        let Some(prepared)=self.targets.as_ref()else{return};
+        let proposals=match pool.materialize(){
+            Ok(proposals)=>proposals,
+            Err(error)=>{self.result.unavailable=Some(error);return;}
+        };
+        for (target,triple) in self.result.triples.iter().enumerate(){
+            let values=prepared.inventory.documents[0].positive[target].iter().flatten()
+                .map(|&index|prepared.inventory.records[index].1.value).collect::<BTreeSet<_>>();
+            let present=proposals.iter().any(|(_,candidate)|values.contains(&candidate.value));
+            let best=records.iter().filter(|(_,candidate,_)|values.contains(&candidate.value))
+                .map(|(owner,_,logp)|(*logp-empty[*owner],*logp))
+                .max_by(|a,b|a.0.total_cmp(&b.0));
+            let beats_empty=best.is_some_and(|(odds,_)|odds>0.0);
+            let selected=chosen.iter().flatten().any(|candidate|values.contains(&candidate.value));
+            self.result.projection.push(GoldProjectionStep{
+                step,triple:triple.triple,legal_representable:!values.is_empty(),
+                valid_proposal_present:present,beats_empty,selected,
+                best_exact_tuple_probability:best.map(|(_,logp)|logp.exp()),
+                best_slot_log_odds:best.map(|(odds,_)|odds).filter(|odds|odds.is_finite()),
+                loss_reason:if values.is_empty(){Some("not_representable")}else if !present{Some("proposal_missing")}
+                    else if !beats_empty{Some("does_not_beat_empty")}else if !selected{Some("duplicate_or_ontology_selection")}else{None},
+            });
+        }
+        self.result.seconds+=started.elapsed().as_secs_f64();
     }
 
     pub(crate) fn finish(self) -> DocumentGoldLikelihood { self.result }

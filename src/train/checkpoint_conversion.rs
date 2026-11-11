@@ -9,6 +9,9 @@ use super::production_checkpoint::{OPTIMIZER_FILE, RESUME_FILE, production_optim
 
 pub const MIGRATION_FILE: &str = "soft_diffusion_migration.json";
 pub const AVERAGE_FILE: &str = "weight_average.json";
+pub const POLICY_UPDATE_FILE: &str = "soft_diffusion_policy_update.json";
+const PREVIOUS_OBJECTIVE: &str = "document_corrupted_gold_detached_soft_denoising_v4";
+const PREVIOUS_RNG: &str = "document_occurrence_step_slot_sample_corruption_v2";
 const MIGRATION_FORMAT: &str = "dre-soft-diffusion-migration-1";
 const AVERAGE_FORMAT: &str = "dre-weight-average-1";
 const OLD_MODEL: &str = "multilingual_semantic_relation_triplet_diffusion_z16_v6";
@@ -21,11 +24,12 @@ const BIAS: &str = "denoiser.step_bias";
 
 /// The caller must declare provenance: legacy means carry no reliable machine-readable marker.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SourceKind { RawResume, AveragedInitialization }
+pub enum SourceKind { RawResume, AveragedInitialization, SoftDiffusionPolicyUpdate }
 impl SourceKind {
     fn optimizer_treatment(self) -> &'static str { match self {
         Self::RawResume => "retained_compatible_adam_with_row0_step_bias",
         Self::AveragedInitialization => "fresh_optimizer_initialization",
+        Self::SoftDiffusionPolicyUpdate => "retained_model_and_adam_changed_future_prefix_sampling",
     }}
 }
 fn weights_error(e: impl ToString) -> BundleError { BundleError::Weights(e.to_string()) }
@@ -217,11 +221,64 @@ fn migrate_resume(mut value: Value) -> Result<(Value, Vec<&'static str>), Bundle
         .map_err(|e| invalid(format!("migrated recorded runtime options: {e}")))?;
     Ok((value,changed))
 }
+/// Explicitly change future prefix sampling, retaining every learned tensor,
+/// Adam moment, source position and RNG word. This is not old-policy continuation.
+fn update_soft_diffusion_policy(source:&Path,target:&Path)->Result<BundleManifest,BundleError>{
+    let original=closed_bundle(source)?;
+    let source_hash=checksum(&source.join(MANIFEST_FILE))?;
+    let mut value=read_json(&source.join(CONFIG_FILE))?;
+    if value["model"]!=crate::config::TRIPLET_MODEL
+        ||value["train"]["joint_weighting_policy"]!=PREVIOUS_OBJECTIVE
+        ||value["train"]["proposal_rng_policy"]!=PREVIOUS_RNG
+        ||original.phase!=2||original.relation_prior!="uniform"
+        ||original.files.iter().any(|f|f.file==POLICY_UPDATE_FILE){
+        return Err(invalid("expected native soft diffusion with v4 objective and v2 RNG for explicit policy update"));
+    }
+    let previous:RelationExtractorConfig=serde_json::from_value(value.clone()).map_err(invalid)?;
+    for (key,expected) in ablation_switches(&previous){
+        if original.ablation_switches.get(&key)!=Some(&expected){
+            return Err(invalid(format!("source manifest/config identity differs: {key}")));
+        }
+    }
+    let resume=read_resume(source)?;
+    if resume.next_step!=original.optimizer_steps
+        ||resume.recorded_options["freeze_encoder"].as_bool()!=Some(previous.train.freeze_encoder){
+        return Err(invalid("resume/manifest clock or freeze state differs"));
+    }
+    value["train"]["joint_weighting_policy"]=json!(crate::config::JOINT_WEIGHTING_POLICY);
+    value["train"]["proposal_rng_policy"]=json!(crate::config::PROPOSAL_RNG_POLICY);
+    let config=RelationExtractorConfig::from_bundle_value(value.clone()).map_err(BundleError::Config)?;
+    let temporary=new_output(source,target)?;
+    copy_members(source,&temporary.0,&original,&[CONFIG_FILE])?;
+    write_json(&temporary.0.join(CONFIG_FILE),&value)?;
+    write_json(&temporary.0.join(POLICY_UPDATE_FILE),&json!({
+        "format":"dre-soft-diffusion-policy-update-1","source_manifest_sha256":source_hash,
+        "source_files":original.files,"source_objective":PREVIOUS_OBJECTIVE,
+        "target_objective":crate::config::JOINT_WEIGHTING_POLICY,"source_rng_policy":PREVIOUS_RNG,
+        "target_rng_policy":crate::config::PROPOSAL_RNG_POLICY,
+        "optimizer_treatment":SourceKind::SoftDiffusionPolicyUpdate.optimizer_treatment(),
+        "retained":"all model and Adam bytes, including learned graph interaction; complete resume bytes",
+        "changed_future_sampling":"document-indexed input depths 1..K-1; no old-policy exact-continuation promise",
+        "resume_changed_fields":[],"config_changed_fields":["train.joint_weighting_policy","train.proposal_rng_policy"]
+    }))?;
+    let mut manifest=original.clone();
+    manifest.ablation_switches.extend(ablation_switches(&config));
+    manifest.ablation_switches.insert("soft_diffusion_policy_update".into(),"dre-soft-diffusion-policy-update-1".into());
+    update_files(&temporary.0,&mut manifest,&[CONFIG_FILE,POLICY_UPDATE_FILE])?;
+    write_json(&temporary.0.join(MANIFEST_FILE),&manifest)?;
+    unchanged(source,&original,&source_hash)?;
+    closed_bundle(&temporary.0)?;
+    temporary.sync()?;
+    publish_new_bundle(&temporary.0,target)?;
+    Ok(manifest)
+}
+
 
 /// Convert only the declared v6 raw/averaged source into the one native soft-diffusion schema.
 /// Cursor, RNG, schedule and counter values are preserved. Only the obsolete recorded
 /// draws_per_round=16 option is removed; averaged sources start fresh Adam, not exact continuation.
 pub fn migrate_soft_diffusion(source: &Path, target: &Path, kind: SourceKind) -> Result<BundleManifest, BundleError> {
+    if kind==SourceKind::SoftDiffusionPolicyUpdate{return update_soft_diffusion_policy(source,target);}
     let original = closed_bundle(source)?;
     let source_hash = checksum(&source.join(MANIFEST_FILE))?;
     if original.files.iter().any(|f| f.file == MIGRATION_FILE) { return Err(invalid("source already migrated")); }
@@ -282,9 +339,10 @@ pub fn migrate_soft_diffusion(source: &Path, target: &Path, kind: SourceKind) ->
     }
     write_json(&temporary.0.join(CONFIG_FILE),&value)?;
     write_pack(&temporary.0.join(WEIGHTS_FILE),tensors,metadata,scalars)?;
-    match kind {
-        SourceKind::RawResume => migrate_optimizer(&source.join(OPTIMIZER_FILE),&temporary.0.join(OPTIMIZER_FILE),&old_tensors,&removed,step_id)?,
-        SourceKind::AveragedInitialization => production_optimizer(&config.train.optimizer).save(temporary.0.join(OPTIMIZER_FILE)).map_err(weights_error)?,
+    if kind==SourceKind::AveragedInitialization{
+        production_optimizer(&config.train.optimizer).save(temporary.0.join(OPTIMIZER_FILE)).map_err(weights_error)?;
+    }else{
+        migrate_optimizer(&source.join(OPTIMIZER_FILE),&temporary.0.join(OPTIMIZER_FILE),&old_tensors,&removed,step_id)?;
     }
     write_json(&temporary.0.join(MIGRATION_FILE),&json!({
         "format":MIGRATION_FORMAT,"source_manifest_sha256":source_hash,"source_files":original.files,
@@ -471,6 +529,7 @@ mod tests {
             }
         } else {
             tensors.push(bridge::from_data(TensorData::new(vec![step as i32],[1]),"saved_step".into(),None));
+            tensors.push(bridge::from_data(TensorData::new(vec![0.0001844_f32],[1]),"denoiser.graph_interaction".into(),Some(2)));
         }
         let state_parameters:Vec<_>=tensors.iter().filter(|t| t.param_id.is_some()).cloned().collect();
         write_pack(&path.join(WEIGHTS_FILE),tensors,BTreeMap::from([("fixture".into(),"retained".into())]),BTreeMap::new()).unwrap();
@@ -549,6 +608,32 @@ mod tests {
         assert_eq!(usize::try_from(reader.scalars()[&format!("{step_id}.momentum.time")]).unwrap(),3);
         assert!(migrate_soft_diffusion(&source,&target,SourceKind::RawResume).is_err());
         assert!(migrate_soft_diffusion(&target,&root.0.join("again"),SourceKind::RawResume).is_err());
+    }
+
+    #[test]
+    fn prefix_policy_update_preserves_learned_gamma_adam_and_complete_resume(){
+        let root=Root::new();let source=root.0.join("previous-native");
+        let mut manifest=fixture(&source,false,3,0.0);
+        let mut value=read_json(&source.join(CONFIG_FILE)).unwrap();
+        value["train"]["joint_weighting_policy"]=json!(PREVIOUS_OBJECTIVE);
+        value["train"]["proposal_rng_policy"]=json!(PREVIOUS_RNG);
+        let previous:RelationExtractorConfig=serde_json::from_value(value.clone()).unwrap();
+        manifest.ablation_switches.extend(ablation_switches(&previous));
+        write_json(&source.join(CONFIG_FILE),&value).unwrap();
+        update_files(&source,&mut manifest,&[CONFIG_FILE]).unwrap();
+        write_json(&source.join(MANIFEST_FILE),&manifest).unwrap();
+        let original_manifest=std::fs::read(source.join(MANIFEST_FILE)).unwrap();
+        let target=root.0.join("prefix-native");
+        migrate_soft_diffusion(&source,&target,SourceKind::SoftDiffusionPolicyUpdate).unwrap();
+        for name in [WEIGHTS_FILE,OPTIMIZER_FILE,RESUME_FILE]{
+            assert_eq!(std::fs::read(source.join(name)).unwrap(),std::fs::read(target.join(name)).unwrap(),"{name}");
+        }
+        assert_eq!(std::fs::read(source.join(MANIFEST_FILE)).unwrap(),original_manifest);
+        let updated=RelationExtractorConfig::from_bundle_value(read_json(&target.join(CONFIG_FILE)).unwrap()).unwrap();
+        assert_eq!(updated.train.joint_weighting_policy,crate::config::JOINT_WEIGHTING_POLICY);
+        assert_eq!(updated.train.proposal_rng_policy,crate::config::PROPOSAL_RNG_POLICY);
+        assert!(migrate_soft_diffusion(&target,&root.0.join("again"),SourceKind::SoftDiffusionPolicyUpdate).is_err());
+        assert!(migrate_soft_diffusion(&source,&source.join("inside"),SourceKind::SoftDiffusionPolicyUpdate).is_err());
     }
 
     #[test]
