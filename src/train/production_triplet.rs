@@ -382,6 +382,11 @@ fn source_key(example: &ProductionExample, step: usize, occurrence: usize, seed:
     u64::from_le_bytes(hash.finalize()[..8].try_into().expect("SHA-256 prefix"))
 }
 
+fn most_probable_other_relation(legal:&[usize],probabilities:&[f32],clean:usize)->Option<usize>{
+    legal.iter().copied().filter(|&relation|relation!=clean&&probabilities[relation]>0.0)
+        .max_by(|&a,&b|probabilities[a].total_cmp(&probabilities[b]))
+}
+
 /// Indexed corruption streams depend on source occurrence, logical slot and
 /// field, never physical packing or mutable process RNG state.
 fn training_corruptions(plan:&SlotPlan,domains:&dre_relations::joint_circuit::RelationDomains,
@@ -424,8 +429,8 @@ fn training_corruptions(plan:&SlotPlan,domains:&dre_relations::joint_circuit::Re
                 if corruption.shown[field]&&indexed_uniform(seed,key,step,logical,field,46)<0.1{
                     if field==0{
                         let clean=corruption.values.relation;
-                        if let Some(other)=domains.labels(document.row,query).iter().copied().filter(|&r|r!=clean)
-                            .max_by(|&a,&b|relation[owner*labels+a].total_cmp(&relation[owner*labels+b])){
+                        if let Some(other)=most_probable_other_relation(domains.labels(document.row,query),
+                            &relation[owner*labels..(owner+1)*labels],clean){
                             corruption.values.relation=other;
                         }
                     }else{
@@ -962,8 +967,8 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     let logical_ids=(0..plan.batch()*plan.slots_per_row()).map(|owner|plan.slot(owner/plan.slots_per_row(),owner%plan.slots_per_row()).map_or(0,|s|s.logical_id)).collect::<Vec<_>>();
     let mut accumulator = GradientsAccumulator::<RelationExtractor>::new();
     let train_source = device.is_autodiff() && !config.train.freeze_encoder;
-    let mut early_adjoint = (train_source && streaming).then(|| Tensor::zeros(encoded.h_early.dims(), device));
-    let mut final_adjoint = (train_source && streaming).then(|| Tensor::zeros(encoded.h_final.dims(), device));
+    let mut early_adjoint:Option<Tensor<3>>=None;
+    let mut final_adjoint:Option<Tensor<3>>=None;
     let encoded_relations=if train_source {encoded_relations}else{encoded_relations.detach()};
     // The retained oracle reads this leaf's adjoint without detaching the encoder graph.
     #[cfg(test)]
@@ -988,16 +993,25 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     let mut retained_loss:Option<Tensor<1>>=None;
     let mut metric_values=vec![0.0f32;JOINT_METRIC_VALUES];
     let detached=model.valid();
-    let detached_context=SourcePointerContext::new_padded(&plan,encoded.h_final.clone().inner(),&sources,
-        detached.denoiser.pointer_head.none.val(),byte_classes)?;
+    let detached_context={
+        let _phase=profile::phase("pointer_support",||device.clone());
+        SourcePointerContext::new_padded(&plan,encoded.h_final.clone().inner(),&sources,
+            detached.denoiser.pointer_head.none.val(),byte_classes)?
+    };
     let reference=FieldReference::new(&plan,&detached_context)?;
     let mut detached_cache=detached.denoiser.prepare(encoded.h_early.clone().inner(),encoded.h_final.clone().inner(),&layout);
     detached_cache.token_priors=Some(token_priors.each_ref().map(|t|t.clone().inner()));
     detached_cache.span_prior=Some((detached.mention_head.clone(),
         dre_relations::span_prior::SpanPriorCache::from_source(source_prior.cache.source.clone().inner(),&layout)));
     let hidden=FieldState::hidden(&plan,&domains,&reference,encoded_relations.dims()[0],config.no_relation_label())?;
-    let first=detached.denoiser.step(&plan,&slots,&detached_cache,&detached_context,&encoded_relations.clone().inner(),&domains,&hidden,&reference,None)?;
-    let draws=detached.denoiser.propose(&first,&detached_context,&mut pool,&document_keys,&logical_ids,rng_seed,0,false)?;
+    let first={
+        let _phase=profile::phase("detached_matching_step",||device.clone());
+        detached.denoiser.step(&plan,&slots,&detached_cache,&detached_context,&encoded_relations.clone().inner(),&domains,&hidden,&reference,None)?
+    };
+    let draws={
+        let _phase=profile::phase("matching_proposals",||device.clone());
+        detached.denoiser.propose(&first,&detached_context,&mut pool,&document_keys,&logical_ids,rng_seed,0,false)?
+    };
     let gold=documents.iter().map(|document|gold_triplets(&examples[document.example],config,&detached_context,document)).collect::<Result<Vec<_>,_>>()?;
     let inventory=matching_inventory(&detached_context,&documents,&gold,plan.slots_per_row());
     let assignment=if gold.iter().all(Vec::is_empty){gold.iter().map(|_|Vec::new()).collect()}else{
@@ -1043,7 +1057,7 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     *exposure.last_mut().unwrap()=detached_passes as f32;
     profile::phase_values("training_prefix_exposure",&exposure);
     let state=state.detached_for(device.is_autodiff());let reference=reference.detached_for(device.is_autodiff());
-    drop(first);drop(detached_cache);drop(detached_context);drop(detached);
+    drop(first);drop(detached_cache);drop(detached);
     {
         let round_index=0;
         let _round_context=profile::phase_scope(None,Some(1));
@@ -1065,18 +1079,30 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         cache.token_priors = Some(prior_leaves.clone());
         cache.span_prior = Some((model.mention_head.clone(),
             dre_relations::span_prior::SpanPriorCache::from_source(h2_source.clone(), &layout)));
-        let context = SourcePointerContext::new_padded(&plan, final_.clone(), &sources,
-            model.denoiser.pointer_head.none.val(), byte_classes)?;
+        let context=detached_context.with_source_values(final_.clone(),model.denoiser.pointer_head.none.val())?;
+        drop(detached_context);
         drop(prepare_phase);
         let round={let _phase=profile::phase("denoising_pass.head",||device.clone());
             model.denoiser.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,None)?};
-        let [positive,empty]=document_event_losses(&round,&events,&documents,normalization_documents,
-            config.train.pointer_loss_weight,config.train.empty_loss_weight);
+        let [positive,empty]={
+            let _phase=profile::phase("denoising_pass.clean_target",||device.clone());
+            document_event_losses(&round,&events,&documents,normalization_documents,
+                config.train.pointer_loss_weight,config.train.empty_loss_weight)
+        };
         let nll=positive.clone()+empty.clone();
-        let partial_negative=partial_negative_tuple_loss(&round,&pool,&negative_events);
-        let source_negative=source_false_tuple_loss(&round,&pool,&truth,&negative_events,normalization_documents);
+        let partial_negative={
+            let _phase=profile::phase("denoising_pass.partial_negative",||device.clone());
+            partial_negative_tuple_loss(&round,&pool,&negative_events)
+        };
+        let source_negative={
+            let _phase=profile::phase("denoising_pass.source_false",||device.clone());
+            source_false_tuple_loss(&round,&pool,&truth,&negative_events,normalization_documents)
+        };
         let negative=partial_negative.clone()+source_negative.clone();
-        let coverage=coverage_loss(&round,&documents,&gold,&assignment,normalization_documents)*config.train.span_coverage_loss_weight;
+        let coverage={
+            let _phase=profile::phase("denoising_pass.coverage",||device.clone());
+            coverage_loss(&round,&documents,&gold,&assignment,normalization_documents)*config.train.span_coverage_loss_weight
+        };
         let evidence={let _phase=profile::phase("round.evidence_loss",||device.clone());
             evidence_loss(model,config,&cache,&context,&round,&documents,&gold,
                 &assignment,normalization_documents)}*config.train.evidence_loss_weight;
@@ -1113,39 +1139,18 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         metric[50..54].copy_from_slice(&values[8..12]);
         drop(metrics_phase);
         if device.is_autodiff() && supervised && loss.is_tracked() && !streaming {
-            retained_loss = Some(match retained_loss.take() { Some(previous) => previous + loss, None => loss });
+            retained_loss=Some(loss);
         } else if device.is_autodiff() && supervised && loss.is_tracked() {
             let _phase=profile::phase("round.backward",||device.clone());
             let gradients = loss.backward();
-            for field in 0..4 {
-                if let Some(gradient) = prior_leaves[field].grad(&gradients) {
-                    let gradient = gradient.detach();
-                    token_prior_adjoint[field] = Some(match token_prior_adjoint[field].take() {
-                        Some(previous) => previous + gradient, None => gradient,
-                    });
-                }
+            for field in 0..4{
+                token_prior_adjoint[field]=prior_leaves[field].grad(&gradients).map(|gradient|gradient.detach());
             }
-            if let Some(gradient) = h2_source.grad(&gradients) {
-                let gradient = gradient.detach();
-                h2_source_adjoint = Some(match h2_source_adjoint.take() {
-                    Some(previous) => previous + gradient, None => gradient,
-                });
-            }
-            if train_source {
-                if let Some(gradient)=relations.grad(&gradients){
-                    let gradient=gradient.detach();
-                    relation_adjoint=Some(match relation_adjoint.take(){
-                        Some(previous)=>previous+gradient,None=>gradient,
-                    });
-                }
-                if let Some(gradient) = early.grad(&gradients) {
-                    let adjoint = early_adjoint.as_mut().expect("trainable early source");
-                    *adjoint = adjoint.clone() + gradient.detach();
-                }
-                if let Some(gradient) = final_.grad(&gradients) {
-                    let adjoint = final_adjoint.as_mut().expect("trainable final source");
-                    *adjoint = adjoint.clone() + gradient.detach();
-                }
+            h2_source_adjoint=h2_source.grad(&gradients).map(|gradient|gradient.detach());
+            if train_source{
+                relation_adjoint=relations.grad(&gradients).map(|gradient|gradient.detach());
+                early_adjoint=early.grad(&gradients).map(|gradient|gradient.detach());
+                final_adjoint=final_.grad(&gradients).map(|gradient|gradient.detach());
             }
             accumulator.accumulate(model, GradientsParams::from_grads(gradients, model));
         }
@@ -1174,20 +1179,27 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
             let gradients = surrogate.backward();
             if train_source {
                 if let Some(gradient) = prior_source.grad(&gradients) {
-                    let adjoint = final_adjoint.as_mut().expect("trainable prior source");
-                    *adjoint = adjoint.clone() + gradient.detach();
+                    final_adjoint=Some(match final_adjoint.take(){
+                        Some(previous)=>previous+gradient.detach(),None=>gradient.detach(),
+                    });
                 }
             }
             accumulator.accumulate(model, GradientsParams::from_grads(gradients, model));
         }
         drop(prior_phase);
         let mut encoder_surrogate:Option<Tensor<1>>=None;
-        if let (Some(early_adjoint), Some(final_adjoint)) = (early_adjoint, final_adjoint) {
-            let _phase=profile::phase("encoder.surrogate",||device.clone());
-            #[cfg(test)]
-            { result.source_adjoints = Some([early_adjoint.clone(), final_adjoint.clone()]); }
-            encoder_surrogate=Some((encoded.h_early.clone()*early_adjoint).sum()
-                +(encoded.h_final.clone()*final_adjoint).sum());
+        #[cfg(test)]
+        if train_source{
+            result.source_adjoints=Some([
+                early_adjoint.clone().unwrap_or_else(||Tensor::zeros(encoded.h_early.dims(),device)),
+                final_adjoint.clone().unwrap_or_else(||Tensor::zeros(encoded.h_final.dims(),device)),
+            ]);
+        }
+        for (source,adjoint) in [(encoded.h_early.clone(),early_adjoint),(encoded.h_final.clone(),final_adjoint)]{
+            if let Some(adjoint)=adjoint{
+                let term=(source*adjoint).sum();
+                encoder_surrogate=Some(match encoder_surrogate.take(){Some(previous)=>previous+term,None=>term});
+            }
         }
         if let Some(adjoint)=relation_adjoint{
             #[cfg(test)]

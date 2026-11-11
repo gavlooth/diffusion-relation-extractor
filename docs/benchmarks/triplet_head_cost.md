@@ -1,15 +1,42 @@
 # Triplet head cost: current accounting and historical evidence
 
-> **Current implementation verification (2026-11-11), not a quality benchmark.** The head uses shared soft-state denoising, complete document-local graph messages, legal-pair-centered evidence and final circuit output. The scalar tuple scorer, scorer replay and ten-round attached objective are removed. A production-shaped private update failed before its600.003s cap. Its padded-graph numerical defect was reproduced and corrected; a declared short workload subsequently completed a finite optimizer update and exact native reload. Production-scale completion/throughput and peak live memory remain unmeasured, not established by that smaller smoke. Tables below the current verification section are **historical**, with their original source, weights, shapes and policy; old mechanisms are not fallback modes.
+> **Implementation verification, not a quality benchmark (2026-11-11).** Corrected-padding source `7280e5ce` completed the actual production-shaped private update described below. It retains the previous zero-gamma/one-prefix policy; the new γ0.1/sampled-depth policy still requires final integrated verification. Historical failed runs and the short smoke remain recorded. Allocator backing is not peak live memory. Tables below the dated verification observations retain their original policies/shapes.
 
 ## Current accounting contract
 
-- Training costs include the detached all-hidden matching/inventory pass, corrupted-gold detached prediction (reusing the all-hidden atom), one attached weight1 clean-target likelihood pass, independently valid auxiliary work and the required shared encoder backward. Count all detached passes; removing the scorer or reducing attached passes is not by itself a speedup measurement.
+- Training costs include detached all-hidden matching/inventory, the first corrupted-state prediction where needed, and the maximum selected document prefix depth in each physical batch. Each own-prediction document draws input depth uniformly1..K−1; first advance is hidden-field-only, later detached steps fully revise unsupplied state. Exactly one attached weight1 clean-target pass plus separately valid auxiliaries and required encoder/prior backwards remain. Report actual physical detached passes, not average depth multiplied by0.5.
 - Extraction runs K4 with40 circuit draws per slot per step, retains distinct raw proposals plus a legal final modal candidate, and evaluates every pooled event under the last circuit. Include source/definition encoding, graph work, legal byte sampling, raw-event scoring, constraints, aliases and public evidence in end-to-end cost.
-- `FieldReference` caches document-local legal-pair ignorance and complete graph edges. At Q2048, complete directed connectivity has4,194,304 pairs; memory/operation arithmetic is an estimate until measured at representative packed shapes. Do not reuse self-only graph timings as the new graph's cost.
+- `FieldReference` holds document-local legal-pair ignorance and complete graph edges. Report `sum_doc(q_doc²)` plus private padded self-edges, not the square of an entire packed row. At a single document's Q2048 there are4,194,304 directed pairs. New graph γ0.1 opens initial communication but adds no tensor/kernel versus the same interpolation at zero. These are arithmetic/code facts, not measured speedups.
 - Report paired first/last-step gold likelihood/F1 and K-budget utility alongside latency, throughput and peak-memory boundaries (D9/D10). Distinguish cold compilation/loading, synchronized device-inclusive work, host submission and save/pause overhead. Allocator backing, live-used bytes and physical device memory are different quantities.
 
 H016 remains `KILLED`: its registered graph contrast moved in the wrong direction despite passing correctness checks. The owner authorized the mandated implementation despite that result, not deployment, production cutover, a new experiment or long training. Its synthetic timings and uninstrumented peak memory do not establish v7 runtime or usefulness. Frozen ledgers/results remain unchanged.
+
+### Review follow-through measurement requirements
+
+The corrected baseline must use the actual saved production configuration/data identities and report logical document/token limits separately from physical B/T/Q axes. Existing phase profiling should distinguish source preparation, host legal-reference/CSR construction/upload, detached prefixes, corruption selection/readback, attached head, circuit losses, backward and optimizer; nested phases are not additive. Compilation/first-use, diagnostic and checkpoint time stay separate.
+
+Count parameter/Adam payloads, encoder tape, source priors, immutable support/state/reference/graph data, pool and circuit intermediates. `memory_phase` can expose synchronized **sampled** live-used/padding bytes and backing peaks; samples are not a continuously observed peak-live value. Report unavailable live peak honestly. Process GPU residency is a third measure. Compare retained/streaming gradient agreement and actual cost at the same workload before changing the sole production path; do not use a tiny retained oracle to assert production packing fits.
+
+Current repairs retain the hard-negative most-probable-other law, exact constraints, complete document connectivity and negative weight1. Batch corruption work only if the measured profile justifies its added code. Shared immutable metadata must not detach source/NONE/projection gradients or cache across physical batches. Future evidence belongs here with its source/checkpoint identities; no new timing or memory result is asserted by these instructions.
+
+### Corrected production-shaped baseline before optimization
+
+Source `7280e5ce`, private executable SHA256 `5b15efb53770f695c050ffc606ae93bf4536d093935e05f3a4b171b3b2ea4994`, immutable raw2074 conversion. Active saved workload inspected: logical128documents/8192tokens, physical row targets512tokens/2048queries, unfrozen encoder. Actual2074→2075 update used90documents/8117tokens in five microbatches: three4×512×2048, one1×512×2048, one4×512×1024. Exact document edges5,898,240 plus7680 private padded self-edges.
+
+| Measurement | Observed |
+|---|---:|
+| Update / command including startup+save | 602.104s /616.745s |
+| Loss / gradient norm | 2.6124489084 /15.3845106033, finite |
+| Allocator backing peak committed/reserved | 49,582,964,736B |
+| Maximum sampled process GPU residency | 45,424MiB |
+| Parameter / Adam tensor payload | 391,353,256B /782,706,408B |
+| Peak live / per-category live peak | unavailable |
+
+Existing synchronized phase totals: source encoder23.775s, relation encoder29.126s, priors7.760s, attached head1.835s, attached backward103.794s, prior backward30.123s, encoder backward87.346s and optimizer3.720s. Nested totals overlap. Coarse observed setup intervals sum0.525s for pointer/reference/CSR/upload,78.573s for detached/matching/corruption setup,228.663s for attached losses/auxiliaries. These are not isolated corruption/CSR/JIT measurements.
+
+Evidence: `/home/christos/dre-scratch/soft-diffusion-packed-baseline-7280e5ce-20261111T2135/evidence/summary.json`. Managed pause11.893min; production active/running MainPID2969436 afterwards; inputs and production files unchanged. No throughput or quality comparison with the final repair follows from this older-policy baseline.
+
+The prescribed exact-reservation CSR and shared pointer metadata changes were prepared while this unchanged pinned baseline ran. The duplicate was proven directly: detached/attached constructors received identical plan, source covers and byte bucket; only learned source/NONE values differ. The replacement shares masks/legal supports/products and rebuilds only those values, retaining their gradients. CSR now enumerates document query runs and reserves the exact edge total, including arbitrary slot permutations and private padding. The coarse0.525s baseline interval supplies no claim of a material end-to-end speedup. Hard-negative batching is not justified by a separately measured selector cost and is therefore not added. Streaming remains the sole production gradient path; the retained test oracle measures agreement and cost, but no real-packing retained-memory evidence justifies switching production to it.
 
 ## Current integrated verification observations
 

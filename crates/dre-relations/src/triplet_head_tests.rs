@@ -244,7 +244,7 @@ fn graph_messages_respect_documents(device:&Device) {
     set(&mut head.source_query,float(vec![0.0,0.0,0.0,1.0],[4],device));
     set(&mut head.step_bias,Tensor::zeros([4],device));
     let layout=BatchLayout::new(DocumentLayout::packed(vec![vec![2,2]],4),device);
-    let plan=SlotPlan::queries(&layout.host,&[vec![2,2]]).unwrap().with_slot_padding(5);
+    let plan=SlotPlan::queries(&layout.host,&[vec![2,1]]).unwrap().with_slot_padding(5);
     let source=float((0..16).map(|i|(i as f32*0.3).sin()).collect(),[1,4,4],device);
     let context=SourcePointerContext::new(&plan,source.clone(),&[
         crate::pointer::SourcePointerDocument{row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]},
@@ -258,8 +258,8 @@ fn graph_messages_respect_documents(device:&Device) {
     close_named("other slot input state stays fixed",&values(&hidden.relation.clone().slice([0..1,1..5])),
         &values(&changed.relation.clone().slice([0..1,1..5])),0.0);
     let slots=plan.tensors(device);let document_slots=reference.slots(&slots);
-    assert_eq!(document_slots.graph_offsets.to_data().try_to_vec_as::<i32>().unwrap(),vec![0,2,4,6,8,9]);
-    assert_eq!(document_slots.graph_edges.to_data().try_to_vec_as::<i32>().unwrap(),vec![0,1,0,1,2,3,2,3,4]);
+    assert_eq!(document_slots.graph_offsets.to_data().try_to_vec_as::<i32>().unwrap(),vec![0,2,4,5,6,7]);
+    assert_eq!(document_slots.graph_edges.to_data().try_to_vec_as::<i32>().unwrap(),vec![0,1,0,1,2,3,4]);
     let definitions=float(vec![1.0,0.0,0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0,1.0,0.0],[3,4],device);
     let run=|head:&TripletDenoiser,state:&FieldState|head.step(&plan,&slots,&cache,&context,&definitions,&domains,state,&reference,None).unwrap();
     let baseline=run(&head,&hidden);let perturbed=run(&head,&changed);
@@ -273,6 +273,17 @@ fn graph_messages_respect_documents(device:&Device) {
         "the same hidden target's circuit conditional changes through shared-step messages");
     let repeat=run(&head,&changed);
     close_named("cross-slot numerical repeatability",&values(&repeat.hidden),&b,5e-6);
+    let permuted=plan.permute_slots(&[vec![0,2,1]]).unwrap();
+    let permuted_context=SourcePointerContext::new(&permuted,cache.source_h_final.clone(),&[
+        crate::pointer::SourcePointerDocument{row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]},
+        crate::pointer::SourcePointerDocument{row:0,document:1,first_token:2,text:"cd",token_offsets:&[(0,1),(1,2)]}
+    ],head.pointer_head.none.val()).unwrap();
+    let (permuted_domains,permuted_reference,_)=hidden_state(&permuted,&permuted_context,3,2);
+    let permuted_state=FieldState::from_shown(&permuted,&permuted_domains,&permuted_reference,3,2,&[
+        Some(FieldCorruption{values:assignment(1),shown:[true,false,false,false,false],sharpness:[1.0;5]}),None,None,None,None]).unwrap();
+    let reordered=head.step(&permuted,&permuted.tensors(device),&cache,&permuted_context,&definitions,
+        &permuted_domains,&permuted_state,&permuted_reference,None).unwrap();
+    close_named("interleaved document slots preserve output",&values(&reordered.hidden.select(1,int(vec![0,2,1,3,4],[5],device))),&b,5e-5);
     let response=a[4..8].iter().zip(&b[4..8]).map(|(a,b)|(a-b).abs()).fold(0.0_f32,f32::max);
     eprintln!("default_graph_response hidden_max_abs={response} target_nll_before={before} target_nll_after={after}");
     if device.is_autodiff() {
@@ -466,6 +477,41 @@ fn gpu_padded_shared_step_preserves_valid_outputs_and_finite_leaf_gradients() {
             }else{baseline=Some((hidden,loss_values,source,collect.values));}
         }
     }
+}
+
+#[test]
+#[ignore="requires the parent-controlled CUDA window and DRE_TEST_GPU=1"]
+fn gpu_reused_pointer_support_preserves_source_and_none_gradients(){
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device().autodiff();device.seed(8219);
+    let (head,layout,plan,_,template,old_features)=fixture(&device);
+    let features=(template.h_final.clone().detach()+0.2).require_grad();
+    let context=template.with_source_values(features.clone(),head.pointer_head.none.val()).unwrap();
+    let fresh=SourcePointerContext::new_padded(&plan,features.clone(),&[
+        crate::pointer::SourcePointerDocument{row:0,document:0,first_token:0,text:"aéx",token_offsets:&[(0,3),(3,4)]}
+    ],head.pointer_head.none.val(),template.byte_classes).unwrap();
+    close_named("replacement source and NONE values",&values(&context.values),&values(&fresh.values),0.0);
+    assert_eq!(context.outside.to_data(),fresh.outside.to_data());
+    assert_eq!(context.byte_outside.to_data(),fresh.byte_outside.to_data());
+    let cache=head.prepare(features.clone(),features.clone(),&layout);
+    let (domains,reference,state)=hidden_state(&plan,&context,3,2);
+    let relations=relation_vectors(3,&device);let slots=plan.tensors(&device);
+    let reused=head.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,None).unwrap();
+    let rebuilt=head.step(&plan,&slots,&cache,&fresh,&relations,&domains,&state,&reference,None).unwrap();
+    let gold=JointGoldEvents::from_host(vec![0],vec![1,0,0,1,1],vec![0],vec![true;5],1,&device);
+    let loss=reused.raw_event_nll(&gold,&[vec![[0,3,0,1]]]).sum();
+    close_named("shared support preserves circuit likelihood",&values(&loss),
+        &values(&rebuilt.raw_event_nll(&gold,&[vec![[0,3,0,1]]]).sum()),5e-5);
+    let gradients=loss.backward();
+    for (name,gradient) in [
+        ("source",features.grad(&gradients).map(|g|values(&g))),
+        ("NONE",head.pointer_head.none.val().grad(&gradients).map(|g|values(&g))),
+    ]{
+        let gradient=gradient.unwrap_or_else(||panic!("missing replacement {name} gradient"));
+        assert!(gradient.iter().all(|value|value.is_finite()),"{name}");
+        assert!(gradient.iter().any(|value|value.abs()>1e-12),"{name}");
+    }
+    assert!(old_features.grad(&gradients).is_none(),"metadata reuse must not retain the previous source graph");
 }
 
 #[test]

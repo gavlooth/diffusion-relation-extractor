@@ -4,6 +4,14 @@ use burn::module::{ModuleMapper,ModuleVisitor,Param};
 use dre_relations::triplet::{RawSpan,TripletCandidate,TripletValue};
 use dre_relations::triplet_head::{TripletDenoiser,TripletDenoiserConfig};
 
+#[test]
+fn wrong_relation_requires_positive_legal_support_and_retains_tie_order(){
+    assert_eq!(most_probable_other_relation(&[0],&[1.0,0.0,0.0],0),None);
+    assert_eq!(most_probable_other_relation(&[0,1,2],&[1.0,0.0,0.0],0),None);
+    assert_eq!(most_probable_other_relation(&[0,1,2],&[0.9,0.05,0.05],0),Some(2));
+    assert_eq!(most_probable_other_relation(&[0,1],&[0.1,0.2,0.7],0),Some(1));
+}
+
 fn alternative(tokens:[usize;5],bytes:[usize;4])->RawAlternative{RawAlternative{tokens,bytes}}
 fn relation_vectors(count:usize,hidden:usize,device:&Device)->Tensor<2>{
     Tensor::from_data(TensorData::new((0..count*hidden).map(|index|
@@ -776,25 +784,57 @@ fn actual_production_rollout_streaming_matches_retained_full_objective_gpu(){
         .map(|value|Tensor::full(value.dims(),0.03,&device).require_grad());
     model.denoiser.evidence_output.weight=model.denoiser.evidence_output.weight.clone()
         .map(|value|Tensor::full(value.dims(),0.02,&device).require_grad());
+    device.sync().unwrap();
+    profile::memory_phase("gradient_oracle.streaming_before",&device,||json!({"documents":1,"queries":2,"hidden":64}).to_string());
+    let started=std::time::Instant::now();
     let mut streaming=execute_rollout(&model,&config,&examples,GradientLifecycle::Streaming,&device);
+    device.sync().unwrap();let streaming_seconds=started.elapsed().as_secs_f64();
+    profile::memory_phase("gradient_oracle.streaming_after",&device,||"{}".into());
+    struct HostGradients<'a>{gradients:&'a GradientsParams,values:BTreeMap<u64,Option<Vec<f32>>>}
+    impl ModuleVisitor for HostGradients<'_>{
+        fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>){
+            self.values.insert(param.id.val(),self.gradients.get::<D>(param.id).map(host));
+        }
+    }
+    let streamed_loss=host(streaming.total.clone().inner())[0];
+    let streamed_metrics=host(streaming.joint_round_metrics.clone().inner());
+    let streamed_source=streaming.source_adjoints.take().unwrap().map(host);
+    let streamed_relation=host(streaming.relation_adjoint.take().unwrap());
+    let gradients=streaming.gradients.take().unwrap();
+    let mut streamed_parameters=HostGradients{gradients:&gradients,values:BTreeMap::new()};
+    model.visit(&mut streamed_parameters);let streamed_parameters=streamed_parameters.values;
+    drop(gradients);drop(streaming);device.sync().unwrap();
+    profile::memory_phase("gradient_oracle.retained_before",&device,||"{}".into());
+    let started=std::time::Instant::now();
     let mut retained=execute_rollout(&model,&config,&examples,GradientLifecycle::Retained,&device);
-    assert!((host(streaming.total.inner())[0]-host(retained.total.inner())[0]).abs()<2e-5);
-    let streamed_metrics=host(streaming.joint_round_metrics.inner());let retained_metrics=host(retained.joint_round_metrics.inner());
+    device.sync().unwrap();let retained_seconds=started.elapsed().as_secs_f64();
+    profile::memory_phase("gradient_oracle.retained_after",&device,||"{}".into());
+    eprintln!("{{\"kind\":\"gradient_oracle_cost\",\"streaming_seconds\":{streaming_seconds},\"retained_seconds\":{retained_seconds},\"documents\":1,\"queries\":2,\"hidden\":64,\"order\":\"streaming first; its device results released before retained; sampled live bytes are not peak live\"}}");
+    assert!((streamed_loss-host(retained.total.inner())[0]).abs()<2e-5);
+    let retained_metrics=host(retained.joint_round_metrics.inner());
     for (a,b) in streamed_metrics.iter().zip(&retained_metrics){assert!((a-b).abs()<2e-5);}
     assert!(streamed_metrics.chunks_exact(JOINT_METRIC_WIDTH).all(|row|row[1]==2.0&&row[10]==2.0&&row[4]>0.0&&row[9]>0.0));
-    for (actual,expected) in streaming.source_adjoints.take().unwrap().into_iter().zip(retained.source_adjoints.take().unwrap()){
-        for (a,b) in host(actual).into_iter().zip(host(expected)){assert!((a-b).abs()<5e-5*(1.0+b.abs()));}
+    for (actual,expected) in streamed_source.into_iter().zip(retained.source_adjoints.take().unwrap()){
+        for (a,b) in actual.into_iter().zip(host(expected)){assert!((a-b).abs()<5e-5*(1.0+b.abs()));}
     }
-    for (a,b) in host(streaming.relation_adjoint.take().unwrap()).into_iter()
-        .zip(host(retained.relation_adjoint.take().unwrap())){
+    for (a,b) in streamed_relation.into_iter().zip(host(retained.relation_adjoint.take().unwrap())){
         assert!((a-b).abs()<5e-5*(1.0+b.abs()),"streamed definition VJP {a} != {b}");
     }
-    let actual=streaming.gradients.take().unwrap();let expected=retained.gradients.take().unwrap();
-    model.visit(&mut CompareGradients{expected:&expected,actual:&actual});
-    assert!(host(actual.get::<2>(model.denoiser.root_output.weight.id).unwrap()).iter().any(|value|value.abs()>1e-9));
-    assert!(host(actual.get::<2>(model.mention_head.first.weight.id).unwrap()).iter().any(|value|value.abs()>1e-9));
-    assert!(host(actual.get::<2>(model.denoiser.pair_context_input.weight.id).expect("pair-context projection gradient"))
-        .iter().any(|value|value.abs()>1e-9));
+    let gradients=retained.gradients.take().unwrap();
+    let mut retained_parameters=HostGradients{gradients:&gradients,values:BTreeMap::new()};
+    model.visit(&mut retained_parameters);
+    for (id,actual) in streamed_parameters{
+        match(actual,retained_parameters.values.remove(&id).unwrap()){
+            (Some(actual),Some(expected))=>for (a,b) in actual.into_iter().zip(expected){
+                assert!(a.is_finite()&&b.is_finite());assert!((a-b).abs()<5e-5*(1.0+b.abs()),"parameter {id}");
+            },
+            (None,None)=>{},
+            _=>panic!("gradient presence differs for {id}"),
+        }
+    }
+    for id in [model.denoiser.root_output.weight.id,model.mention_head.first.weight.id,model.denoiser.pair_context_input.weight.id]{
+        assert!(host(gradients.get::<2>(id).expect("attached projection gradient")).iter().any(|value|value.abs()>1e-9));
+    }
 }
 #[cfg(feature="cuda")]
 #[test]
@@ -1684,6 +1724,26 @@ fn resumed_indexed_corruptions_ignore_mutable_rng_gpu(){
         for (before,after) in before.token.into_iter().zip(after.token){assert_eq!(before.to_data(),after.to_data());}
     }
     assert!(all_hidden&&shown&&own_prediction,"indexed fixtures cover hidden, shown and own-prediction cases");
+}
+
+#[test]
+fn indexed_input_depths_ignore_document_packing(){
+    let packed=SlotPlan::queries(&DocumentLayout::packed(vec![vec![2,3]],5),&[vec![2,2]]).unwrap();
+    let separate=SlotPlan::queries(&DocumentLayout::packed(vec![vec![2],vec![3]],3),&[vec![2],vec![2]]).unwrap().with_slot_padding(4);
+    let documents=[
+        Document{example:0,row:0,document:0,first_token:0,queries:0..2},
+        Document{example:1,row:0,document:1,first_token:2,queries:2..4}];
+    let repacked=[
+        Document{example:0,row:0,document:0,first_token:0,queries:0..2},
+        Document{example:1,row:1,document:0,first_token:0,queries:0..2}];
+    let mut counts=[0;4];
+    for update in 0..128{
+        let a=training_input_depths(&packed,&documents,&[vec![101,202]],8219,update,&[true;4]);
+        let b=training_input_depths(&separate,&repacked,&[vec![101],vec![202]],8219,update,&[true;8]);
+        assert_eq!(&a[..2],&b[..2]);assert_eq!(&a[2..4],&b[4..6]);
+        for depth in a{counts[depth]+=1;}
+    }
+    assert_eq!(counts[0],0);assert!(counts[1..].iter().all(|&count|count>0));
 }
 
 #[cfg(feature="cuda")]

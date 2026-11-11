@@ -45,6 +45,7 @@ pub struct SourcePointerContext {
     pub values: Tensor<3>,
     pub outside: Tensor<3, Bool>,
     pub(crate) query_missing: Tensor<3,Bool>,
+    source_missing: Tensor<3,Bool>,
     pub prior: Tensor<3>,
     pub byte_outside: Tensor<3, Bool>,
     pub offset_features: Tensor<2>,
@@ -130,9 +131,8 @@ impl SourcePointerContext {
             byte_outside[(row * (t + 1) + t) * byte_classes] = false;
         }
         let source_missing=boolean(token_offsets.iter().flat_map(|row|row.iter().map(Option::is_none)).collect(),[b,t,1],&device);
-        let h_final=h_final.mask_fill(source_missing,0.0);
+        let (h_final,values)=Self::source_values(h_final,none_embedding,source_missing.clone());
         let (outside, prior, slot_documents, query_missing) = Self::slot_tensors(plan, &device);
-        let values = Tensor::cat(vec![h_final.clone(), none_embedding.reshape([1, 1, h]).expand([b, 1, h])], 1);
         let features = (0..byte_classes).flat_map(|position| position_features(position, h)).collect();
         let document_ranges = std::sync::Arc::new((0..b).map(|row| std::sync::Arc::new(
             (0..plan.documents_in_row(row)).map(|document| plan.document_range(row, document)).collect())).collect());
@@ -142,6 +142,7 @@ impl SourcePointerContext {
             values,
             outside,
             query_missing,
+            source_missing,
             prior,
             byte_outside: boolean(byte_outside, [b, t + 1, byte_classes], &device),
             offset_features: float(features, [byte_classes, h], &device),
@@ -149,6 +150,29 @@ impl SourcePointerContext {
             slot_documents, none: t, byte_classes,
             document_ranges, products,
         })
+    }
+
+    fn source_values(h_final:Tensor<3>,none_embedding:Tensor<1>,missing:Tensor<3,Bool>)->(Tensor<3>,Tensor<3>){
+        let [batch,_,hidden]=h_final.dims();
+        let source=h_final.mask_fill(missing,0.0);
+        let values=Tensor::cat(vec![source.clone(),none_embedding.reshape([1,1,hidden]).expand([batch,1,hidden])],1);
+        (source,values)
+    }
+
+    /// Reuse source legality and support data; only this pass's source and NONE
+    /// values join its learned graph. No parameter projection is cached here.
+    pub fn with_source_values(&self,h_final:Tensor<3>,none_embedding:Tensor<1>)->Result<Self,String>{
+        if h_final.dims()!=self.h_final.dims()||none_embedding.dims()!=[self.h_final.dims()[2]]{
+            return Err("replacement pointer values must preserve source and hidden axes".into());
+        }
+        let autodiff=h_final.device().is_autodiff();
+        let mut context=self.without_autodiff();
+        if autodiff{
+            context.prior=context.prior.autodiff().detach();
+            context.offset_features=context.offset_features.autodiff().detach();
+        }
+        (context.h_final,context.values)=Self::source_values(h_final,none_embedding,context.source_missing.clone());
+        Ok(context)
     }
 
     fn products(
@@ -208,6 +232,7 @@ impl SourcePointerContext {
         let products = Self::products(&slot_documents, &self.document_ranges, self.none, &self.values);
         Ok(Self {h_final: self.h_final.clone(), values: self.values.clone(), outside, prior,
             query_missing,
+            source_missing:self.source_missing.clone(),
             byte_outside: self.byte_outside.clone(), offset_features: self.offset_features.clone(),
             token_offsets: self.token_offsets.clone(), slot_documents, none: self.none, byte_classes: self.byte_classes,
             document_ranges: self.document_ranges.clone(), products})

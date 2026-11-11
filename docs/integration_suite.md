@@ -4,24 +4,22 @@
 
 The owner authorized completing the mandated refactor despite H016's `KILLED` verdict. That graph-communication failure and all frozen evidence stay unchanged. An integration pass establishes scoped execution/correctness, not useful refinement or deployment permission.
 
-## Build and admission
+## Build and managed execution
 
-Only the integration owner builds and verifies the complete source after caller migrations land. Use a private source export from the actual current revision, including runtime TOML and embedded data; never build in production or another worker's tree. Do not rebuild the historical working-1823/infrastructure-patch recipe as the current implementation.
-
-On the CUDA host, hold the shared GPU lock while building and copying the matching artifacts into that private tree:
+Only the integration owner builds the settled caller migration. On Spark reuse `/tmp/dre-h016-source` and its existing `target/`, synchronizing commits by bundle/fetch and fast-forward only. Never reset/delete the cache or modify the pinned production source.
 
 ```sh
-flock -w 900 /tmp/dre-gpu.lock bash
-export CARGO_TARGET_DIR=/home/christos/dre-scratch/target-fused CARGO_BUILD_JOBS=12
-cargo build --release --features cuda --bin prod_train --bin eval_modes
-cargo test --release --features cuda --no-run --message-format=json
+taskset -c 0-4,10-14 cargo build --release --features cuda \
+  --bin prod_train --bin eval_modes --bin extract --bin migrate_soft_diffusion
+taskset -c 0-4,10-14 cargo test --release --features cuda \
+  -p dre-relations -p diffusion-relation-extractor --lib --no-run
 ```
 
-Copy the emitted root **library test** executable, trainer and evaluator into the same private tree before releasing the lock; the shared target's public binaries may have been overwritten by another source. The library test artifact is not a binary test harness. Do not run the driver while retaining the shell's lock: it acquires that lock itself.
+Run from that source directory so `cubecl.toml` is applied. Build before pausing production. Every CUDA/model execution is wrapped by `experiments/tools/runner.mjs` `executionContext`/`withProductionService`: managed save/stop, exclusive root `runner.lock`, rolling240-minute daily budget, then always restart and verify the USER service active. GPU children use fast cores5-9,15-19, runner `GPU_ENV`, `RUST_MIN_STACK=16777216`, `DRE_PROD_TRAIN_CHILD=1` and `flock --no-fork /tmp/dre-gpu.lock`. Terminate only owned private descendants on timeout. The integration driver below does not operate services itself and must run inside this managed window, never with a competing lock already held.
 
 ## Explicit current inputs
 
-There is no safe current checkpoint/options default. Supply a v7 **raw-resume** bundle with compatible saved Adam state and matching current options. A v6 bundle is not silently loaded or converted; use the explicit separate-output architecture converter first. An averaged initialization does not establish compatible raw optimizer moments.
+There is no safe current checkpoint/options default. Supply a current v7 raw bundle with compatible Adam and saved options. A v6 bundle needs explicit separate-output architecture conversion. Previous native v4-objective/v2-RNG bundles need `migrate_soft_diffusion --source OLD --output NEW --source-kind soft-diffusion-policy-update`; this preserves model/Adam/resume bytes including learned gamma and records changed future sampling. Native resume never resets gamma or moments. Averaged initialization has explicitly fresh optimizer state.
 
 ```sh
 bun scripts/integration_suite.mjs \
@@ -47,6 +45,12 @@ CUDA defaults remain `BURN_DEVICE=cuda`, `DRE_TEST_GPU=1`, `DRE_INTEGRATION_PROB
 
 ## What is measured
 
+Affected behavior checks include default γ0.1 cross-slot response and query/key gradients, one-slot/padded/document-isolated attention, indexed depths1..K−1 with packing/resume identity, all-hidden prefix equality with extraction, confident-error revisability, exact supplied relation/endpoint persistence, partial-unknown/negative masks and stable rare-event complements. An entity-span inventory restricts legal endpoints but never fixes slot answers. Run `gpu_soft_diffusion_exact_support` from the ordinary relation test surface; its former H016-only runner is removed.
+
+Proposal diagnostics record actual random draw counts, mutually exclusive unsupported-token/byte, raw-boundary/order, supplied-inventory and unavailable-positive reasons, separate modal counts and valid unique slot/raw tuples. Final modal insertion follows the actual last step for K1/2/4. Keep unconditional marginal modes, max slot tuple-versus-EMPTY odds and the winning slot's probability. Paired labeled diagnostics attribute representability, valid proposal presence, EMPTY comparison and duplicate/ontology selection; report total positive mass separately from the best retained exact tuple.
+
+Training reports positive and conditional EMPTY, explicit partial-negative and retained source-false complements (weight1), coverage, evidence, alias and duplicate contributions separately. Depth/origin counts and actual physical detached passes are counts, not query-weighted means. Exactly one attached denoising pass remains. The retained-gradient oracle compares source/definition/prior/model adjoints against streaming, not only total loss.
+
 - **Overfit:** eight released short training records in `tests/fixtures/integration_documents.jsonl`, two each from REDFM, SREDFM, KLUE and WebRED, retaining original IDs/text/spans/labels/licences. Production preparation resolves native-to-canonical labels. Load real model and saved Adam state; perform5–10 actual production objectives, gradient accumulation/clipping and optimizer steps at the saved schedule's rates. Require the clean-target denoising event NLL to fall under the same step/random seeds and extracted TP not to fall. Auxiliary losses are separate. Record document identities/token counts/hashes, rates, finite gradient norms and actual times. No synthetic text pin, parameter-count pin or automatic learning-rate search substitutes for this path.
 - **Final circuit event readout:** the extraction probe returns `records`, `logp` and `scores`. Records begin with retained proposals/EMPTY and end with unpooled diagnostic gold aliases. `logp` covers all records; `scores` covers only the retained prefix. Require each retained score to match its final exact event logP within `1e-5·(1+|logP|)`, permit equal mathematical `−infinity`, reject NaN/positive event logP, and require retained per-slot winners to agree up to that tolerance. Require nonempty finite gold-first slots before/after so the real gold path is exercised. Gold never enters the inference pool or reverse state.
 - **Source truth diagnostics:** among gold-first circuit slots, report retained choices that are lower-circuit-ranked source-known false. This can reveal missing proposals, not an independent scorer reversal; it is diagnostic rather than an asserted improvement. Source-rated/boundary-error semantics stay production-consistent and partial unknowns are never called false. The removed `shifted_scores`/affine-logP-shift MLP probe has no replacement because no final MLP remains.
@@ -55,6 +59,8 @@ CUDA defaults remain `BURN_DEVICE=cuda`, `DRE_TEST_GPU=1`, `DRE_INTEGRATION_PROB
 - **Retired experiments:** `--killed-only` is CPU-only. The existing literal source-identifier scan applies to entries marked `killed`, excluding vendor/build/dependency trees and symlinks but including ignored source. It does not rewrite ledgers or reinterpret the H016 verdict. Frozen experiment evidence is not production source.
 
 Overfit, circuit readout and memory share one real update sequence per admitted bundle. The driver writes complete process stdout/stderr, settings and JSON metrics under a fresh output directory, prints one table and fails on failed rows.
+
+The historical driver's overfit/TP and runtime rows are diagnostic outcomes, not completion gates for the owner's mandated mechanism. This implementation task uses correctness checks plus one real update/save/reload and proposed/provided extraction; quality numbers are reported honestly and do not authorize a retry series or block finishing. Use the actual production saved workload for production-shaped cost; a small smoke is not a substitute. Record checkpoint/cohort/document identities and first/last gold NLL plus TP/FP/FN/F1, with document bootstrap uncertainty where meaningful, separately from seed/checkpoint uncertainty.
 
 ## Evidence limits and historical timing
 

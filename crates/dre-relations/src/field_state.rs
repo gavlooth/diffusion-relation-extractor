@@ -53,6 +53,7 @@ impl FieldReference {
         let batch = plan.batch(); let queries = plan.slots_per_row();
         let width = context.none + 1; let classes = context.byte_classes;
         let device = context.values.device();
+        let host_phase=dre_core::profile::phase("field_reference.host",||device.clone());
         let mut documents = Vec::new(); let mut rows = Vec::with_capacity(batch);
         for row in 0..batch {
             let mut row_documents = Vec::new();
@@ -77,17 +78,29 @@ impl FieldReference {
             let rows = &rows;
             (0..queries).map(move |query| plan.slot(row, query).map_or(0, |slot| rows[row][slot.document]))
         }).collect::<Vec<_>>();
-        let token = float(documents.iter().flat_map(|d| d.token.iter().copied()).collect(), [documents.len(), width], &device);
-        let byte = float(documents.iter().flat_map(|d| d.byte.iter().copied()).collect(), [documents.len(), classes], &device);
-        let indices = int(owner_documents.iter().map(|&d| d as i32).collect(), [batch * queries], &device);
-        let mut offsets = Vec::with_capacity(batch * queries + 1); let mut edges = Vec::new(); offsets.push(0);
+        let token_values=documents.iter().flat_map(|d|d.token.iter().copied()).collect();
+        let byte_values=documents.iter().flat_map(|d|d.byte.iter().copied()).collect();
+        let indices=owner_documents.iter().map(|&d|d as i32).collect();
+        let query_ranges=(0..batch).map(|row|{
+            let mut ranges=vec![Vec::<std::ops::Range<usize>>::new();plan.documents_in_row(row)];
+            for (query,slot) in plan.rows()[row].iter().enumerate(){
+                let ranges=&mut ranges[slot.document];
+                if let Some(last)=ranges.last_mut().filter(|last|last.end==query){last.end=query+1;}
+                else{ranges.push(query..query+1);}
+            }
+            ranges
+        }).collect::<Vec<_>>();
+        let document_edges=query_ranges.iter().flatten().map(|ranges|{
+            let count=ranges.iter().map(|range|range.len()).sum::<usize>();count*count
+        }).sum::<usize>();
+        let padding_edges=batch*queries-plan.slot_count();
+        let edge_count=document_edges+padding_edges;
+        let mut offsets=Vec::with_capacity(batch*queries+1);let mut edges=Vec::with_capacity(edge_count);offsets.push(0);
         let hidden=context.values.dims()[2];let mut positions=vec![0.0;batch*queries*hidden];
         for row in 0..batch { for query in 0..queries {
             if let Some(slot) = plan.slot(row, query) {
                 for (channel,value) in position_features(slot.logical_id,hidden).enumerate(){positions[(row*queries+query)*hidden+channel]=value;}
-                for (other, candidate) in plan.rows()[row].iter().enumerate() {
-                    if candidate.document == slot.document { edges.push((row * queries + other) as i32); }
-                }
+                edges.extend(query_ranges[row][slot.document].iter().flat_map(|range|range.clone()).map(|other|(row*queries+other) as i32));
             } else {
                 // Fused CSR attention requires a nonempty row even for physical
                 // padding. A private self-edge cannot send to or receive from
@@ -96,11 +109,17 @@ impl FieldReference {
             }
             offsets.push(edges.len() as i32);
         }}
-        let edge_count = edges.len();
+        let active=(0..batch).flat_map(|row|(0..queries).map(move |query|plan.slot(row,query).is_some())).collect();
+        drop(host_phase);
+        dre_core::profile::phase_values("field_reference_shape",&[batch as f32,queries as f32,document_edges as f32,padding_edges as f32]);
+        let _upload_phase=dre_core::profile::phase("field_reference.upload",||device.clone());
+        let token=float(token_values,[documents.len(),width],&device);
+        let byte=float(byte_values,[documents.len(),classes],&device);
+        let indices=int(indices,[batch*queries],&device);
         Ok(Self { documents: Arc::new(documents), owner_documents: Arc::new(owner_documents), indices, token, byte,
             graph_offsets: int(offsets, [batch * queries + 1], &device), graph_edges: int(edges, [edge_count], &device),
             positions:float(positions,[batch,queries,hidden],&device),
-            active: boolean((0..batch).flat_map(|row|(0..queries).map(move |query|plan.slot(row,query).is_some())).collect(), [batch,queries,1], &device),
+            active:boolean(active,[batch,queries,1],&device),
             batch, queries, width, classes })
     }
     pub fn token_marginal(&self) -> Tensor<3> {
