@@ -1,0 +1,44 @@
+{
+  "id":"H019-oracle-gold-proposal-headroom",
+  "created":"2026-11-12T00:00:00Z",
+  "status":"registered",
+  "claim":"At the fixed native-v7 checkpoint, adding every legal gold raw tuple to every slot's final selection inventory increases selected native gold triples beyond paired document noise. This measures proposal headroom under the current exact circuit and constraints, not a deployable sampler or a model-quality improvement.",
+  "mechanism":"Control uses the unchanged K4/draws40 sampled candidate inventory and final exact circuit/document selection. Treatment runs the identical trajectory and only at final selection unions all representable gold raw subject/relation/object alternatives into every slot's candidate inventory. Deduplicate by (slot,raw tuple), score the added raw events through TripletStep::candidate_probabilities (the same exact source-alias circuit evaluator used for published candidates), and apply the unchanged EMPTY, duplicate and document-constraint selection. Do not inject gold into the soft state or denoiser and do not alter the physical sampled pool, checkpoint, priors, relation weights or training targets. Exactly zero-probability additions cannot beat finite EMPTY and may be omitted; score all other additions by log P from their exact event P. Record original sampled-pool coverage separately from oracle additions and final selected facts.",
+  "signature":[{"metric":"tp","sources":["redocred"],"direction":"up","min_effect":0}],
+  "guardrails":[{"metric":"fp","sources":["redocred"],"direction":"not_up","tolerance":0}],
+  "confounders":[
+    "This is a gold oracle, never an extraction pipeline or deployable result. Gold reaches only the final counterfactual selection inventory, not the source encoding, soft state or sampled reverse trajectory. No training or production authorization follows.",
+    "Selection compares complete raw-tuple probabilities, not the sum over a gold triple's mention alternatives or a teacher-forced best-slot union. Preserve all legal raw alternatives and exact source alias integration; adding only a convenient mention could underestimate headroom.",
+    "Some gold has no legal source/token/byte representation; record it and never repair bytes or fabricate proposals. Low-probability but representable gold may still lose to EMPTY, another tuple or an ontology constraint.",
+    "Native judged triples deduplicate entity identities; slot outputs and distinct raw facts differ. Unannotated endpoints/pairs remain unjudged even in ReDocRED; falling outputs are not exhaustive precision.",
+    "Oracle candidates can compete with other gold facts and document constraints, so perfect recall is not guaranteed even with every gold alternative in every slot. The first three executed steps, complete per-step fixed-target likelihood and all soft states must remain unchanged.",
+    "One checkpoint and one fixed report20 describe conditional headroom only, not training capability or proposal performance at other checkpoints. The report half excludes only the supplied eight historical native216 ids.",
+    "If headroom is noise, do not build a larger learned proposal pipeline for recall. Lattice/valid-span engineering can still be separately registered and judged on measured sampling cost and coverage, with unchanged exact final scoring. If headroom survives, any actual sampler still needs its own prospective registration and review."
+  ],
+  "source":{
+    "contract":"docs/references/soft_diffusion.md D1-D10; experiments/README.md",
+    "checkpoint":"/home/christos/dre-scratch/improvement-eval-20261112/input",
+    "cohort_manifest":"/home/christos/dre-scratch/improvement-eval-20261112/report-cohort.json",
+    "cohort":"The fixed20 report records from Step0; exact source/file/line and Rust record identities. No result-based resampling or gold-informed changes to the trajectory.",
+    "implementation_commit":"02c9aa7ccaf391b4fd758d8f1eedcd9d6a911617",
+    "eval_sha256":"42aaa045330cd9a33c690bfe335b37f3f4583e1247937b68e4dd4ca2b0486f04",
+    "bundle_manifest_sha256":"6d66b148ad27e65d9a06766a7b4676661ae8528c62d7ecf98110c60b0a845f4d",
+    "resume_sha256":"4631fdf1370dd8eb0e7a4ef8a6daad4af8e79db15cf25cb9f2a6daa95a361e98",
+    "cohort_file_sha256":"018364de827b5406b626bfbb8c526dd71822ae3a93b2bd86bf3f63258c46797c",
+    "metric":"Native tp counts distinct selected gold entity triples in the final strict referee after oracle projection, never raw emitted slots; source filter redocred, min_effect zero. The earlier reviewed stage:output was also selected gold/gold (not outputs_per_gold), but native tp is plainer; no result existed before this prospective choice.",
+    "enumeration":"For each distinct native positive gold entity triple enumerate the Cartesian product of all subject/object raw mention alternatives. Require both context.span_endpoints supports nonempty; choose one legal token/byte representative per distinct raw tuple because exact raw-event evaluation integrates all aliases. Deduplicate each active owner/raw tuple and skip context.slot_documents None/padded owners explicitly. Record unrepresentable triples/raw alternatives and zero-probability unselected additions. Existing ontology/document constraints still apply. Original physical-pool gold coverage remains projection.valid_proposal_present; final selected booleans and native tp are recorded separately.",
+    "admission":"No saved report scores every missing gold raw tuple in the final inventory, so fixed-checkpoint tier2 is the cheapest available counterfactual. Source/evaluator binary, input bundle manifest/model and fixed cohort SHA256 will be pinned before registration commit and model execution. The evaluator must reject reports unless nonfinal outputs and the complete step-one-fixed target identities/log probabilities at all steps match control exactly. Record oracle row counts, original pool coverage, selected-gold changes and cost. Remove the diagnostic-only switch after the frozen result."
+  },
+  "report_identities":{
+    "control":{"evaluator_sha256":"42aaa045330cd9a33c690bfe335b37f3f4583e1247937b68e4dd4ca2b0486f04","model_sha256":"3b8749a7a737171028f8bf5300d616a1c7c71901e99ed3a7670634d371c321a1","cohort_sha256":"4c1f43133c90c0841e5ebb9e66d4e9346fa42d0bda2069b25d5c824cc9a68d9b"},
+    "treatment":{"evaluator_sha256":"42aaa045330cd9a33c690bfe335b37f3f4583e1247937b68e4dd4ca2b0486f04","model_sha256":"3b8749a7a737171028f8bf5300d616a1c7c71901e99ed3a7670634d371c321a1","cohort_sha256":"4c1f43133c90c0841e5ebb9e66d4e9346fa42d0bda2069b25d5c824cc9a68d9b"}
+  },
+  "tests":[{
+    "tier":2,"kind":"fixed_checkpoint","cost_minutes":30,"differs":["settings"],
+    "control":{"kind":"fixed_checkpoint","bundle":"/home/christos/dre-scratch/improvement-eval-20261112/input","eval":"/home/christos/dre-scratch/improvement-eval-20261112/bin/eval_modes-ablation","documents":20,"args":["--cohort","/home/christos/dre-scratch/improvement-eval-20261112/report-cohort.json","--soft-evidence","full"]},
+    "treatment":{"kind":"fixed_checkpoint","bundle":"/home/christos/dre-scratch/improvement-eval-20261112/input","eval":"/home/christos/dre-scratch/improvement-eval-20261112/bin/eval_modes-ablation","documents":20,"args":["--cohort","/home/christos/dre-scratch/improvement-eval-20261112/report-cohort.json","--soft-evidence","full","--oracle-gold-proposals","true","--trajectory-reference","/home/christos/dre-scratch/experiments/H019-oracle-gold-proposal-headroom/test-0/control/report.json"]},
+    "purpose":"Small fixed-checkpoint counterfactual before actual sampler changes; no gold feedback, no larger proposal pipeline or deployment."
+  }],
+  "review":{"status":"approved","notes":"Independent different-model critic approved the final-only oracle and re-approved native tp up/redocred/min_effect0 with fp not_up. Source review confirmed active-owner filtering, full per-target per-step vectors/identities/assignment plus joint_nll equality, unchanged nonfinal outputs, exact raw-event probability scoring, zero/unrepresentable accounting and distinct original physical-pool coverage. An earlier vector-check concern was retracted after reading the full triples JSON comparison. Binary/source/input/cohort identities and measured cost must be pinned in the final committed registration before any oracle run. No numerical/model results existed. Exact review/reviewer identity retained in ignored session report."},
+  "decision":null
+}

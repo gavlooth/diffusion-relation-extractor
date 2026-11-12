@@ -1,0 +1,50 @@
+{
+  "id":"H018-endpoint-evidence-attribution",
+  "created":"2026-11-12T00:00:00Z",
+  "status":"registered",
+  "claim":"At the fixed live native-v7 checkpoint, removing only soft endpoint/byte circuit evidence reduces judged false-positive triples without a clear loss of true positives on the fixed ReDocRED report half. This is a causal diagnostic of a complete inference trajectory, not authorization to deploy an endpoint-evidence-free model or proof of a branch-neutral replacement.",
+  "mechanism":"In the isolated diagnostic evaluator only, replace soft_fields.strength family raw parameters for token and byte with -1000 (FP32 sigmoid underflows to exactly zero); retain the relation family, state query mixtures, visibility, exact supplied-field constraints, graph, model weights on disk, proposals, K4/draws40 and final circuit/document selection. Control leaves all strengths unchanged. The second comparison removes all three soft strength families to distinguish relation evidence from endpoint evidence. First step starts hidden and must agree exactly across arms. Later state trajectories may diverge through changed circuit marginals and denoiser input, so this does not isolate a direct factor effect at a held-fixed state. No binary mask or predicted commitment is introduced.",
+  "signature":[{"metric":"fp","sources":["redocred"],"direction":"down","min_effect":0}],
+  "guardrails":[{"metric":"tp","sources":["redocred"],"direction":"not_down","tolerance":0}],
+  "confounders":[
+    "Judged false positives and true positives are deduplicated exact native entity triples, not slot outputs. Unknown endpoints/pairs remain unjudged, even on ReDocRED. Report emitted slots, distinct raw facts, judged precision/recall/F1 and unjudged slots for both arms; do not call falling outputs exhaustive precision.",
+    "Changing evidence changes later soft states and the denoiser's later inputs. No-effect does not prove that only the denoiser causes over-emission; relation evidence and all learned potentials still interact.",
+    "The learned evidence strengths were trained under full evidence. This inference ablation is a mechanism diagnostic conditional on one checkpoint, not a trained replacement or long-term quality verdict. D3 requires state evidence; neither ablation can be deployed even if its diagnostic survives.",
+    "K1 marginal normalization does not preserve the correlated joint positive-branch partition: correlated endpoint factors can have E(product L) unequal to product E(L). K2 local balance can reweight the shared root and change document-level posterior branch odds. Neither speculative kernel is implemented or tested here. Any precise replacement needs a new registration and exact correlated-root enumeration.",
+    "The fixed report half excludes only the supplied eight historical native216 ids. Same checkpoint/source/records/settings except the registered inference strength ablation; no tuning on report outputs or changing K/draw count/cohort.",
+    "A surviving diagnostic admits only design/registration of the smallest D1-D10-preserving replacement, never production. A noise/failed diagnostic preserves the current kernel and training."
+  ],
+  "source":{
+    "contract":"docs/references/soft_diffusion.md D1-D10; experiments/README.md",
+    "checkpoint":"/home/christos/dre-scratch/improvement-eval-20261112/input",
+    "cohort":"The 20 report records from the committed Step0 cohort, outside the supplied eight historical ids; source file SHA256 226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d. Project frozen manifest before inference, without model output selection.",
+    "implementation_commit":"02c9aa7ccaf391b4fd758d8f1eedcd9d6a911617",
+    "eval_sha256":"42aaa045330cd9a33c690bfe335b37f3f4583e1247937b68e4dd4ca2b0486f04",
+    "bundle_manifest_sha256":"6d66b148ad27e65d9a06766a7b4676661ae8528c62d7ecf98110c60b0a845f4d",
+    "resume_sha256":"4631fdf1370dd8eb0e7a4ef8a6daad4af8e79db15cf25cb9f2a6daa95a361e98",
+    "cohort_manifest":"/home/christos/dre-scratch/improvement-eval-20261112/report-cohort.json",
+    "cohort_file_sha256":"018364de827b5406b626bfbb8c526dd71822ae3a93b2bd86bf3f63258c46797c",
+    "correctness":"Diagnostic strength replacement changes only the requested three-family parameter values in memory after verified load, preserving Param id and all other tensors; input bundle remains byte-identical. Existing exact supplied-field logic replaces soft weights independently. Raw=-1000 relies on FP32 sigmoid saturation/underflow; strengths(1,1) must produce exact finite zero for the requested families on Spark before inference proceeds. The first executed state is all absent, visibility is exactly zero, so first-step circuits, counts, assignments and per-target probability vectors must match full-evidence control exactly before report publication. Later likelihood may differ; the same complete gold-alternative event and step-one-assigned slot remain fixed, not the likelihood value.",
+    "admission":"No existing report contains these counterfactual circuits, so the cheapest available causal tier is fixed-checkpoint inference (tier2). No training, checkpoint conversion, candidate deployment, K1/K2 implementation or long run. Remove diagnostic-only switches after the frozen decision."
+  },
+  "report_identities":{
+    "control":{"evaluator_sha256":"42aaa045330cd9a33c690bfe335b37f3f4583e1247937b68e4dd4ca2b0486f04","model_sha256":"3b8749a7a737171028f8bf5300d616a1c7c71901e99ed3a7670634d371c321a1","cohort_sha256":"4c1f43133c90c0841e5ebb9e66d4e9346fa42d0bda2069b25d5c824cc9a68d9b"},
+    "treatment":{"evaluator_sha256":"42aaa045330cd9a33c690bfe335b37f3f4583e1247937b68e4dd4ca2b0486f04","model_sha256":"3b8749a7a737171028f8bf5300d616a1c7c71901e99ed3a7670634d371c321a1","cohort_sha256":"4c1f43133c90c0841e5ebb9e66d4e9346fa42d0bda2069b25d5c824cc9a68d9b"}
+  },
+  "tests":[
+    {
+      "tier":2,"kind":"fixed_checkpoint","cost_minutes":18,"differs":["settings"],
+      "control":{"kind":"fixed_checkpoint","bundle":"/home/christos/dre-scratch/improvement-eval-20261112/input","eval":"/home/christos/dre-scratch/improvement-eval-20261112/bin/eval_modes-ablation","documents":20,"args":["--cohort","/home/christos/dre-scratch/improvement-eval-20261112/report-cohort.json","--soft-evidence","full"]},
+      "treatment":{"kind":"fixed_checkpoint","bundle":"/home/christos/dre-scratch/improvement-eval-20261112/input","eval":"/home/christos/dre-scratch/improvement-eval-20261112/bin/eval_modes-ablation","documents":20,"args":["--cohort","/home/christos/dre-scratch/improvement-eval-20261112/report-cohort.json","--soft-evidence","relation-only","--first-step-reference","/home/christos/dre-scratch/experiments/H018-endpoint-evidence-attribution/test-0/control/report.json"]},
+      "purpose":"Endpoint/byte soft circuit evidence attribution; compare full trajectories, native rated labels and fixed complete gold targets."
+    },
+    {
+      "tier":2,"kind":"fixed_checkpoint","cost_minutes":18,"runs_regardless_of":[0],"differs":["settings"],
+      "control":{"kind":"fixed_checkpoint","bundle":"/home/christos/dre-scratch/improvement-eval-20261112/input","eval":"/home/christos/dre-scratch/improvement-eval-20261112/bin/eval_modes-ablation","documents":20,"args":["--cohort","/home/christos/dre-scratch/improvement-eval-20261112/report-cohort.json","--soft-evidence","full"]},
+      "treatment":{"kind":"fixed_checkpoint","bundle":"/home/christos/dre-scratch/improvement-eval-20261112/input","eval":"/home/christos/dre-scratch/improvement-eval-20261112/bin/eval_modes-ablation","documents":20,"args":["--cohort","/home/christos/dre-scratch/improvement-eval-20261112/report-cohort.json","--soft-evidence","none","--first-step-reference","/home/christos/dre-scratch/experiments/H018-endpoint-evidence-attribution/test-1/control/report.json"]},
+      "purpose":"No-soft-circuit-evidence attribution; always report independently of endpoint-ablation verdict; no deployment admission."
+    }
+  ],
+  "review":{"status":"approved","notes":"Independent different-model critic approved diagnostic design and implementation: exact execution-device zero strengths, preserved Param id/hard supplied semantics, identical hidden first executed circuit with full per-target first-step identity/probability checks, later trajectory divergence explicitly allowed, no ablation deployment under D3, K1/K2 overclaims rejected. Binary/source/input/cohort identities and measured cost must be pinned in the final committed registration before any ablation run. Exact review/reviewer identity retained in ignored session report."},
+  "decision":null
+}
