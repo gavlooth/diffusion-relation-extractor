@@ -1435,14 +1435,18 @@ struct PartialNegativeEvents {
     owners: Tensor<1, Int>,
     values: Tensor<2, Int>,
     weights: Tensor<1>,
+    /// Contiguous explicit-event rows for each source document, in `truth` order.
+    document_groups:Vec<std::ops::Range<usize>>,
 }
 
 fn partial_negative_events(context: &SourcePointerContext, documents: &[Document], truth: &[SourceTruth],
     assignments: &[Vec<usize>], normalizers: &[usize], slots: usize, logical_documents: usize) -> PartialNegativeEvents {
     let device = context.h_final.device();
     let (mut owners, mut values, mut weights) = (Vec::new(), Vec::new(), Vec::new());
+    let mut document_groups=Vec::with_capacity(documents.len());
     for (((document, truth), assignment), &normalizer) in documents.iter().zip(truth).zip(assignments).zip(normalizers) {
-        if truth.exhaustive { continue; }
+        let first=owners.len();
+        if truth.exhaustive {document_groups.push(first..first);continue;}
         let matched = assignment.iter().copied().collect::<BTreeSet<_>>();
         for tuple in &truth.negative_values {
             let subjects = context.span_endpoints(document.row, document.document, tuple[0], tuple[1]);
@@ -1455,9 +1459,10 @@ fn partial_negative_events(context: &SourcePointerContext, documents: &[Document
                 weights.push((1.0 / (normalizer * logical_documents.max(1)) as f64) as f32);
             }
         }
+        document_groups.push(first..owners.len());
     }
     let count = owners.len();
-    PartialNegativeEvents { group_count: count,
+    PartialNegativeEvents { group_count: count,document_groups,
         owners: Tensor::<1,Int>::from_data(TensorData::new(owners, [count]), &device).cast(burn::tensor::IntDType::I32),
         values: tuple_table(&values, &device), weights: Tensor::from_data(TensorData::new(weights, [count]), &device) }
 }
@@ -1495,41 +1500,58 @@ fn partial_negative_tuple_loss(step: &dre_relations::triplet_head::TripletStep,
 fn source_false_tuple_loss(step:&dre_relations::TripletStep,pool:&dre_relations::triplet_head::GpuCandidatePool,
     truth:&[SourceTruth],partial:&PartialNegativeEvents,logical_documents:usize)->Tensor<1>{
     let device=step.hidden.device();let width=pool.capacity();
+    if truth.is_empty(){return Tensor::zeros([1],&device);}
     let explicit=Tensor::cat(vec![partial.owners.clone().cast(burn::tensor::IntDType::I64).reshape([partial.group_count,1]),
         partial.values.clone()],1);
-    let mut loss=Tensor::zeros([1],&device);
-    for document in truth{
-        let (known,real,values)={
+    let mut masks=Vec::with_capacity(truth.len());let mut values=Vec::with_capacity(truth.len());
+    let mut owners=Vec::with_capacity(truth.len());let mut groups=Vec::with_capacity(truth.len());
+    for (document_id,document) in truth.iter().enumerate(){
+        let (known,real,rows)={
             let _phase=profile::phase("source_false.membership",||device.clone());
             let (known,real)=source_false_masks(pool,document);
             (known,real,pool_values(pool,document))
         };
         let count=document.owners*width;
-        let owners=Tensor::<1,Int>::arange(document.first_owner as i64..(document.first_owner+document.owners) as i64,&device)
+        let row_owners=Tensor::<1,Int>::arange(document.first_owner as i64..(document.first_owner+document.owners) as i64,&device)
             .reshape([document.owners,1]).expand([document.owners,width]).reshape([count]);
-        let selected={
-            let _phase=profile::phase("source_false.exclude_and_compact",||device.clone());
-            let duplicate=table_membership::<6>(Tensor::cat(vec![owners.clone().cast(burn::tensor::IntDType::I64).reshape([count,1]),values.clone()],1),&explicit)
-                .reshape([document.owners,width]);
-            dre_relations::triplet_head::CompactIndices::from_mask(known.bool_and(duplicate.bool_not()))
+        let retained={
+            let _phase=profile::phase("source_false.exclude_explicit",||device.clone());
+            // Owner keys are globally unique. Other documents' explicit events
+            // cannot match; keep the original exact comparison within this range.
+            let range=partial.document_groups[document_id].clone();
+            if range.is_empty(){known.reshape([count])}else{
+                let duplicate=table_membership::<6>(Tensor::cat(vec![
+                    row_owners.clone().cast(burn::tensor::IntDType::I64).reshape([count,1]),rows.clone()],1),
+                    &explicit.clone().slice([range,0..6]));
+                known.reshape([count]).bool_and(duplicate.bool_not())
+            }
         };
-        if selected.count==0{continue;}
-        let indices=selected.indices;let n=selected.count;
-        let rows=values.select(0,indices.clone());let owners=owners.select(0,indices.clone());
-        let relations=rows.clone().slice([0..n,4..5]).reshape([n]).cast(burn::tensor::IntDType::I32);
-        let losses={
-            let _phase=profile::phase("source_false.event_evaluation",||device.clone());
-            let nll=step.selected_raw_tuple_nll(pool.sampling_source_for_step(step),&owners,&relations,&rows.slice([0..n,0..4]));
-            tuple_complement_nll(nll)
-        };
-        let _phase=profile::phase("source_false.document_reduction",||device.clone());
-        let real=real.reshape([count]).select(0,indices);let other=real.clone().bool_not();
-        let real_count=real.clone().float().sum();let other_count=other.clone().float().sum();
-        let groups=real_count.clone().greater_elem(0.0).float()+other_count.clone().greater_elem(0.0).float();
-        loss=loss+(losses.clone().mask_fill(real.bool_not(),0.0).sum()/real_count.clamp_min(1.0)
-            +losses.mask_fill(other.bool_not(),0.0).sum()/other_count.clamp_min(1.0))/groups.clamp_min(1.0);
+        masks.push(retained);values.push(rows);owners.push(row_owners);
+        groups.push(real.reshape([count]).bool_not().int().cast(burn::tensor::IntDType::I32)+(2*document_id) as i64);
     }
-    loss/logical_documents.max(1) as f64
+    let selected={
+        let _phase=profile::phase("source_false.compact",||device.clone());
+        let mask=Tensor::cat(masks,0);let count=mask.dims()[0];
+        dre_relations::triplet_head::CompactIndices::from_mask(mask.reshape([1,count]))
+    };
+    if selected.count==0{return Tensor::zeros([1],&device);}
+    let n=selected.count;let indices=selected.indices;
+    let rows=Tensor::cat(values,0).select(0,indices.clone());
+    let owners=Tensor::cat(owners,0).select(0,indices.clone());
+    let groups=Tensor::cat(groups,0).select(0,indices);
+    let relations=rows.clone().slice([0..n,4..5]).reshape([n]).cast(burn::tensor::IntDType::I32);
+    let losses={
+        let _phase=profile::phase("source_false.event_evaluation",||device.clone());
+        tuple_complement_nll(step.selected_raw_tuple_nll(pool.sampling_source_for_step(step),&owners,&relations,&rows.slice([0..n,0..4])))
+    };
+    let _phase=profile::phase("source_false.document_reduction",||device.clone());
+    // Two independent per-document groups: real entity tuples and all other
+    // source-false tuples. Flat indexed sums avoid padding or cross-document scans.
+    let shape=[2*truth.len()];
+    let sums=Tensor::zeros(shape,&device).scatter(0,groups.clone(),losses,burn::tensor::IndexingUpdateOp::Add).reshape([truth.len(),2]);
+    let counts=Tensor::zeros(shape,&device).scatter(0,groups,Tensor::ones([n],&device),burn::tensor::IndexingUpdateOp::Add).reshape([truth.len(),2]);
+    let present=counts.clone().greater_elem(0.0).float().sum_dim(1).clamp_min(1.0);
+    ((sums/counts.clamp_min(1.0)).sum_dim(1)/present).sum()/logical_documents.max(1) as f64
 }
 
 fn tuple_complement_nll(tuple_nll: Tensor<1>) -> Tensor<1> {

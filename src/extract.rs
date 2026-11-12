@@ -331,12 +331,12 @@ impl Extractor {
                 let (inventory,empty,clamps,_)=frame_inventory(&source,&frame,&candidate_pool,&scores,ontology,None)?;
                 let (selection,_)=self.project_final(&source,&offsets,&encoded.h_final,&frame,&inventory,&empty,provided,facts,&ontology.solver,
                     &mut EntityLinkCache::default(),&mut DuplicateCache::default())?;
-                let chosen=selected_candidates(&inventory,&selection);
+                let (chosen,probability_clamps)=selected_candidates(&inventory,&selection)?;
                 record_circuit_statistics(refinement.steps.last_mut().expect("current step"),&inventory,&empty);
                 if let Some(run)=gold_likelihood.as_mut(){run.measure_projection(step+1,&frame,&candidate_pool,
                     &inventory.facts.iter().map(|fact|(fact.query,fact.candidate(),fact.score)).collect::<Vec<_>>(),&empty,&chosen);}
                 readouts.push(step_readout(step+1,&chosen,&empty,&ontology.labels));
-                refinement.steps.last_mut().expect("current step").probability_clamps+=clamps;
+                refinement.steps.last_mut().expect("current step").probability_clamps+=clamps+probability_clamps;
             }
             if step+1==TRIPLET_STEPS {
                 let scores=frame.score_candidate_pool(&candidate_pool);
@@ -357,7 +357,8 @@ impl Extractor {
         let (selection,legal)=self.project_final(&source,&offsets,&encoded.h_final,&frame,&pool,&empty,provided,facts,&ontology.solver,
             &mut link_cache,&mut duplicate_cache)?;
         let mut decisions=Vec::with_capacity(q);
-        let mut chosen=selected_candidates(&pool,&selection);
+        let (mut chosen,probability_clamps)=selected_candidates(&pool,&selection)?;
+        refinement.steps.last_mut().expect("last step").probability_clamps+=probability_clamps;
         record_circuit_statistics(refinement.steps.last_mut().expect("last step"),&pool,&empty);
         if let Some(run)=gold_likelihood.as_mut(){run.measure_projection(TRIPLET_STEPS,&frame,&candidate_pool,
             &pool.facts.iter().map(|fact|(fact.query,fact.candidate(),fact.score)).collect::<Vec<_>>(),&empty,&chosen);}
@@ -468,13 +469,16 @@ fn step_readout(step:usize,chosen:&[Option<TripletCandidate>],empty:&[f32],label
     StepReadout{step,facts,mentions}
 }
 
-fn selected_candidates(inventory:&Inventory,selection:&selection::Selection)->Vec<Option<TripletCandidate>> {
-    selection.chosen.iter().map(|index|index.map(|index|{
+fn selected_candidates(inventory:&Inventory,selection:&selection::Selection)->Result<(Vec<Option<TripletCandidate>>,u64),ExtractError> {
+    let mut clamps=0;
+    let candidates=selection.chosen.iter().map(|index|index.map(|index|{
         let fact=&inventory.facts[index];
-        let mut candidate=fact.candidate();
-        candidate.probability=Some(f64::from(fact.score).exp());
-        candidate
-    })).collect()
+        let (probability,clamped)=probability_with_roundoff(f64::from(fact.score).exp()).map_err(ExtractError::Output)?;
+        clamps+=u64::from(clamped);
+        let mut candidate=fact.candidate();candidate.probability=Some(probability);
+        Ok(candidate)
+    }).transpose()).collect::<Result<Vec<_>,ExtractError>>()?;
+    Ok((candidates,clamps))
 }
 
 fn record_circuit_statistics(statistics:&mut StepStatistics,inventory:&Inventory,empty:&[f32]) {

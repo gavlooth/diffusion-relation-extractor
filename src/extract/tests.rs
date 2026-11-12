@@ -478,6 +478,21 @@ fn circuit_marginal_roundoff_is_counted_without_renormalizing_or_hiding_errors_c
 }
 
 #[test]
+fn selected_step_event_probabilities_use_the_existing_roundoff_guard_cpu(){
+    let source=SourceText::new("A B");
+    let mut inventory=terminal::inventory(&source,vec![fact(0,(0,1),(2,3),1,0.5)],&labels(),&[0,1,2],0);
+    let selected=selection::Selection{chosen:vec![Some(0)],repaired:vec![false],components:Vec::new()};
+    let tolerance=dre_relations::triplet::PROBABILITY_ROUNDOFF_TOLERANCE;
+    inventory.facts[0].score=(1.0+tolerance*0.5).ln() as f32;
+    let (candidates,clamps)=selected_candidates(&inventory,&selected).unwrap();
+    assert_eq!(candidates[0].unwrap().probability,Some(1.0));assert_eq!(clamps,1);
+    for score in [(1.0+2.0*tolerance).ln() as f32,f32::NAN]{
+        inventory.facts[0].score=score;
+        assert!(selected_candidates(&inventory,&selected).is_err());
+    }
+}
+
+#[test]
 fn candidate_projection_rescues_nonempty_runner_up_from_ontology_conflict_cpu(){
     use dre_relations::factor_constraints::{ConstraintSlot,EntityFacts,TypeProvenance,SolverLimits,OntologyConstraints,ComponentStatus};
     let labels=vec!["NO_RELATION".into(),"webred:P375".into(),"redfm:S".into()];

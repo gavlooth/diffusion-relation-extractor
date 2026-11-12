@@ -1,5 +1,5 @@
 import {test,expect} from 'bun:test';
-import {chooseThreshold,micro,replayStep} from './prepare-abstention-reports.mjs';
+import {chooseThreshold,micro,replayStep,frozenManifest} from './prepare-abstention-reports.mjs';
 const document=()=>{
   const row=(slot,p,right=[],wrong=[],subject=[0,1])=>({document:'d',source:'redocred',language:'en',record_sha256:'hash',slot,step:4,
     subject,predicate_id:'redocred:P',object:[2,3],fact_probability:p,empty_probability:0.001,judged_right:right,judged_wrong:wrong});
@@ -22,4 +22,13 @@ test('invalid row coverage and changed native counts abort rather than publishin
   const d=document();d.diffusion.steps[0].counts=[2,1,0];expect(()=>replayStep(d,4,0)).toThrow('native counts differ');
   const duplicate=document();duplicate.diffusion.rows[1].slot=0;expect(()=>replayStep(duplicate,4,0)).toThrow('invalid emitted row');
   const missing=document();missing.diffusion.rows.pop();expect(()=>replayStep(missing,4,0)).toThrow('incomplete emitted rows');
+});
+
+test('Rust-sorted object keys preserve manifest identity; changed bytes or content fail',()=>{
+  const bytes=Buffer.from('{"source_file":"p","records":[{"partition":"report","id":"d"}]}');
+  const hash=new Bun.CryptoHasher('sha256').update(bytes).digest('hex');
+  const expected={manifest_sha256:hash,manifest:{records:[{id:'d',partition:'report'}],source_file:'p'}};
+  expect(frozenManifest(expected,bytes)).toEqual(expected.manifest);
+  expect(()=>frozenManifest(expected,Buffer.from(bytes+' '))).toThrow('frozen cohort differs');
+  expect(()=>frozenManifest({...expected,manifest:{records:[],source_file:'p'}},bytes)).toThrow('frozen cohort differs');
 });

@@ -1902,3 +1902,122 @@ fn source_boundary_mask_trains_exact_complement_without_unknown_or_duplicate_tar
         }
     }
 }
+
+/// Frozen per-document reduction/exclusion order from the pre-batching implementation.
+#[cfg(feature="cuda")]
+fn source_false_tuple_loss_reference(step:&dre_relations::TripletStep,pool:&dre_relations::triplet_head::GpuCandidatePool,
+    truth:&[SourceTruth],partial:&PartialNegativeEvents,logical_documents:usize)->Tensor<1>{
+    let device=step.hidden.device();let width=pool.capacity();
+    let explicit=Tensor::cat(vec![partial.owners.clone().cast(burn::tensor::IntDType::I64).reshape([partial.group_count,1]),
+        partial.values.clone()],1);
+    let mut loss=Tensor::zeros([1],&device);
+    for document in truth{
+        let (known,real)=source_false_masks(pool,document);let values=pool_values(pool,document);
+        let count=document.owners*width;
+        let owners=Tensor::<1,Int>::arange(document.first_owner as i64..(document.first_owner+document.owners) as i64,&device)
+            .reshape([document.owners,1]).expand([document.owners,width]).reshape([count]);
+        let duplicate=table_membership::<6>(Tensor::cat(vec![owners.clone().cast(burn::tensor::IntDType::I64).reshape([count,1]),values.clone()],1),&explicit)
+            .reshape([document.owners,width]);
+        let selected=dre_relations::triplet_head::CompactIndices::from_mask(known.bool_and(duplicate.bool_not()));
+        if selected.count==0{continue;}
+        let indices=selected.indices;let n=selected.count;
+        let rows=values.select(0,indices.clone());let owners=owners.select(0,indices.clone());
+        let relations=rows.clone().slice([0..n,4..5]).reshape([n]).cast(burn::tensor::IntDType::I32);
+        let losses=tuple_complement_nll(step.selected_raw_tuple_nll(pool.sampling_source_for_step(step),&owners,&relations,&rows.slice([0..n,0..4])));
+        let real=real.reshape([count]).select(0,indices);let other=real.clone().bool_not();
+        let real_count=real.clone().float().sum();let other_count=other.clone().float().sum();
+        let groups=real_count.clone().greater_elem(0.0).float()+other_count.clone().greater_elem(0.0).float();
+        loss=loss+(losses.clone().mask_fill(real.bool_not(),0.0).sum()/real_count.clamp_min(1.0)
+            +losses.mask_fill(other.bool_not(),0.0).sum()/other_count.clamp_min(1.0))/groups.clamp_min(1.0);
+    }
+    loss/logical_documents.max(1) as f64
+}
+
+#[cfg(feature="cuda")]
+#[test]
+#[ignore="Controlled CUDA flat compaction/loss/source-and-parameter adjoint parity; requires DRE_TEST_GPU=1"]
+fn batched_source_false_matches_reference_with_explicit_groups_padding_and_gradients_gpu(){
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device().autodiff();device.seed(18234);
+    let (original,mut config)=rollout_fixture();
+    config.ontology=OntologyConfig::from_native_labels(["NO_RELATION","webred:P1","webred:P2","redocred:P1","redocred:P2"]
+        .into_iter().map(str::to_owned).collect()).unwrap();
+    super::super::exp004_tests::refresh_schemas(&mut config);
+    let label=|name:&str|config.ontology.labels.iter().position(|value|value==name).unwrap();
+    let (w1,w2,r1,r2)=(label("webred:P1"),label("webred:P2"),label("redocred:P1"),label("redocred:P2"));
+    let mut web=original.clone();web.record.source="webred".into();web.output_schema="webred".into();
+    web.record.relations[0].label="webred:P1".into();web.gold[0].label=w1;
+    let mut negative=web.record.relations[0].clone();negative.label="NO_RELATION".into();
+    negative.metadata=serde_json::json!({"candidate_label":"webred:P2","num_pos_raters":0,"num_raters":2});web.record.relations.push(negative);
+    let mut red=original;red.record.source="redocred".into();red.output_schema="redocred".into();
+    red.record.relations[0].label="redocred:P1".into();red.gold[0].label=r1;
+    let mut unknown=web.clone();unknown.record.relations.clear();unknown.gold.clear();unknown.candidate_pairs.clear();
+    let examples=[web,red,unknown];let tokens=examples[0].tokenized.len();
+    let layout=BatchLayout::new(DocumentLayout::packed(vec![vec![tokens];3],tokens),&device);
+    let plan=SlotPlan::queries(&layout.host,&[vec![2],vec![3],vec![1]]).unwrap();
+    let slots=plan.slots_per_row();
+    let documents=[Document{example:0,row:0,document:0,first_token:0,queries:0..2},
+        Document{example:1,row:1,document:0,first_token:0,queries:0..3},
+        Document{example:2,row:2,document:0,first_token:0,queries:0..1}];
+    let head=TripletDenoiserConfig::new().with_hidden(4).with_heads(1).with_head_dim(4)
+        .with_graph_hidden(4).with_circuit_states(2).with_slot_chunk(2).init(&device);
+    let domains=crate::schema_domain::relation_domains(&config,&plan,&[(0,0,"webred"),(1,0,"redocred"),(2,0,"webred")],&device).unwrap();
+    let offsets=examples[0].tokenized.tokens().iter().map(|token|(token.raw.start(),token.raw.end())).collect::<Vec<_>>();
+    let a=RawSpan{start:1,end:4};let b=RawSpan{start:14,end:18};let wrong=RawSpan{start:0,end:5};
+    struct Collect<'a>{gradients:&'a GradientsParams,values:BTreeMap<u64,Option<Vec<f32>>>}
+    impl ModuleVisitor for Collect<'_>{
+        fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>){
+            self.values.insert(param.id.val(),self.gradients.get::<D>(param.id).map(host));
+        }
+    }
+    let evaluate=|reference:bool|{
+        let source=Tensor::<3>::from_data(TensorData::new((0..3*tokens*4).map(|index|(index as f32*0.19).sin())
+            .collect::<Vec<_>>(),[3,tokens,4]),&device).require_grad();
+        let descriptions=examples.iter().enumerate().map(|(row,example)|SourcePointerDocument{
+            row,document:0,first_token:0,text:&example.record.text,token_offsets:&offsets}).collect::<Vec<_>>();
+        let context=SourcePointerContext::new(&plan,source.clone(),&descriptions,head.pointer_head.none.val()).unwrap();
+        let cache=head.prepare(source.clone(),source.clone(),&layout);
+        let step=hidden_step(&head,&plan,&cache,&context,&relation_vectors(config.ontology.labels.len(),4,&device),&domains,0);
+        let mut pool=source_pool(&plan,&context,&[TripletValue::Empty,
+            TripletValue::Fact{subject:wrong,relation:w1,object:b},TripletValue::Fact{subject:a,relation:w1,object:b},
+            TripletValue::Fact{subject:a,relation:w2,object:b},TripletValue::Fact{subject:b,relation:w1,object:a},
+            TripletValue::Fact{subject:a,relation:r1,object:b},TripletValue::Fact{subject:a,relation:r2,object:b},
+            TripletValue::Fact{subject:wrong,relation:r2,object:b}]);
+        let width=pool.capacity();let mut valid=vec![true;plan.batch()*slots*width];valid[width+3]=false;
+        pool.valid=Tensor::from_data(TensorData::new(valid,[plan.batch()*slots,width]),&device);
+        let truth=source_truth(&documents,&examples,&config,slots,&device).unwrap();
+        let partial=partial_negative_events(&context,&documents,&truth,&[vec![0],vec![0],Vec::new()],&[2,3,1],slots,7);
+        assert_eq!(partial.document_groups.len(),3);assert_eq!(partial.document_groups[0].len(),1);
+        assert!(partial.document_groups[1].is_empty()&&partial.document_groups[2].is_empty());
+        let loss=if reference{source_false_tuple_loss_reference(&step,&pool,&truth,&partial,7)}
+            else{source_false_tuple_loss(&step,&pool,&truth,&partial,7)};
+        let value=host(loss.clone().inner())[0];let gradients=loss.backward();
+        let source_gradient=host(source.grad(&gradients).expect("source false source adjoint"));
+        let parameters=GradientsParams::from_grads(gradients,&head);
+        let mut visitor=Collect{gradients:&parameters,values:BTreeMap::new()};head.visit(&mut visitor);
+        (value,source_gradient,visitor.values)
+    };
+    let (expected,expected_source,expected_parameters)=evaluate(true);
+    let (actual,actual_source,actual_parameters)=evaluate(false);
+    // FP32 indexed sums and batched event contractions change reduction order,
+    // not masks/events/weights; compare finite scalar and every adjoint, not bits.
+    let close=|actual:f32,expected:f32|{
+        assert!(actual.is_finite()&&expected.is_finite());
+        assert!((actual-expected).abs()<=1e-7+2e-4*expected.abs(),"{actual} != {expected}");
+    };
+    assert!(expected>0.0);close(actual,expected);
+    assert!(expected_source.iter().any(|value|value.abs()>1e-9));
+    for (&actual,&expected) in actual_source.iter().zip(&expected_source){close(actual,expected);}
+    assert_eq!(actual_parameters.len(),expected_parameters.len());
+    let mut nonzero=0;
+    for (id,expected) in expected_parameters{
+        let actual=actual_parameters.get(&id).expect("same parameter ids");
+        assert_eq!(actual.is_some(),expected.is_some(),"same active parameters (AdamW decay eligibility)");
+        if let (Some(actual),Some(expected))=(actual,expected){
+            assert_eq!(actual.len(),expected.len());
+            nonzero+=usize::from(expected.iter().any(|value|value.abs()>1e-9));
+            for (&actual,&expected) in actual.iter().zip(&expected){close(actual,expected);}
+        }
+    }
+    assert!(nonzero>0,"parameter adjoints were actually compared");
+}

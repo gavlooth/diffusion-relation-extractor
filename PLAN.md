@@ -16,8 +16,8 @@ Sources: live run `soft-diffusion-20261112-2c239a69/run/metrics.jsonl` (validati
 | Probability of an emitted fact | median 0.02, mean 0.09, 5% above 0.5 |
 | What the labels can judge | 164 distinct facts (89 right, 75 wrong); 14,112 slot outputs cannot be judged either way |
 | Where the 75 judged wrong ones are | all in the 2 ReDocRED documents; unknown entities and pairs remain unscored there too |
-| ReDocRED judged-label slice, last step, new head 3456 | 202 of 512 slots emit; 12 right, 75 wrong, 46 missed (judged-only precision 14%) |
-| ReDocRED judged-label slice, old head 3408 | 273 of 512 slots emit; 12 right, 109 wrong, 46 missed (judged-only precision 10%) |
+| ReDocRED judged-label slice, last step, new head 3456 | 202 emitting slots; distinct judged triples 12 TP, 75 FP, 46 FN (judged-only precision 14%) |
+| ReDocRED judged-label slice, old head 3408 | 273 emitting slots; distinct judged triples 12 TP, 109 FP, 46 FN (judged-only precision 10%) |
 | Slots emitting by source (pre-cutover check) | ReDocRED 25%, RED-FM 97%, SRED-FM 93%, KLUE 59% with zero gold facts |
 | EMPTY probability per slot, step 1 → step 4 (3456) | 0.039 → 0.025 |
 | Overall first → last step (3456) | right 79 → 89, wrong 17 → 75 |
@@ -61,6 +61,9 @@ No model change. Extend the existing validation and diagnostic reports; do not a
 4. Paired bootstrap over documents gives the noise of every difference reported below.
 
 Cost: about 10–20 s per document from the measured per-document times, so roughly 15 minutes of paused training for the cohort (estimate).
+
+**Measured Step 0 (immutable checkpoint3497, frozen40 records):** first→last native F1 0.154839→0.279812, paired Δ+0.124973,95%CI[+0.095627,+0.153888]; TP120→298, FP32→434, FN1278→1100. Judged-only precision0.789474→0.407104 and recall0.085837→0.213162. Same1398 complete gold targets at their step-one slots: mean logP−5.900232→−6.203159, paired Δ−0.302927,CI[−0.501937,−0.127633]. Emitted slots/distinct raw facts199→1274; unjudged slots32→474. Both heads/steps do abstain. This cohort supports a precision/recall tradeoff, not a claim that refinement always worsens F1 or an exhaustive precision claim. GPU evaluation570.264s; baseline+cohort managed pause30.48255min, budget recorded, original production restored. Evidence: `/home/christos/dre-scratch/improvement-eval-20261112/step0/report.json`.
+
 
 ### Item 2 — abstention
 
@@ -118,8 +121,8 @@ Before any model-idea run, register exact finite-joint equations and the cheapes
 
 Same mathematics unless stated; every change is checked by equal loss and gradients on a fixed batch.
 
-1. **Source-derived negatives: 198 s of 576 s for a loss term of 0.001–0.012.** `source_false_tuple_loss` loops over documents; each pass builds membership masks over the whole pool, compacts them with a count read back to the host, and evaluates its events separately. The event evaluation itself is cheap (the batched partial-negative term costs 1.6 s). First split the 198 s by sub-phase with the existing profiler on one update; then build the masks for all documents in one pass, compact once, evaluate once, and form the per-document means by indexed sums. Expected: most of the 198 s (assumed; the split decides).
-2. **If membership itself dominates:** replace the broadcast comparison with a search over sorted packed keys.
+1. **Measured bottleneck, not a membership rewrite.** Fixed input3497→3498,183documents/6microbatches: synchronized update1104.518s, source-false644.340s; per-document exclude+compaction631.675s/183readbacks, membership3.022s, exact events8.470s, document reduction0.495s. Preserve the existing per-document masks. Limit explicit-negative comparison to its already-known document range (owner keys cannot match another document), compact flat active rows once, evaluate once, then indexed sums/counts reproduce real-entity/other group means and logical-document scaling. No D×maxRows padding or global Cartesian membership table. Source implementation has passed static checks; GPU scalar/source/all-parameter adjoint parity and same-input after-profile remain required before acceptance/deployment.
+2. Float32 indexed additive reductions can change accumulation order and are not bitwise-stable. The permanent GPU regression compares the frozen old per-document formula, loss, source adjoints, all parameter adjoints and gradient presence (AdamW decay eligibility), including explicit negatives, exhaustive/unknown documents, padding and invalid rows. No membership algorithm change is justified by this profile.
 3. **Fallback with a changed estimator (needs a ledger entry):** compute this term on a random quarter of updates at four times the weight. Same expectation, a quarter of the cost; only if 1–2 fall short.
 4. **Backward passes (99 s + 84 s + 29 s).** Re-measure after 1; the head backward includes this loss's graph. No change planned before that number.
 5. **All-hidden matching pass (47 s) and relation encoder (30 s).** Measure whether the relation inventory is re-encoded identically for each microbatch within an update; reuse it within the update only if gradients are unaffected.

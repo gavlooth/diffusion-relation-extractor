@@ -3,10 +3,16 @@
 import {mkdir,open,readFile} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {isDeepStrictEqual} from 'node:util';
 import {validateEntryFile} from './validate-entry.mjs';
 import {decide,reportIdentity} from './decide.mjs';
 const sha=bytes=>new Bun.CryptoHasher('sha256').update(bytes).digest('hex');
 const fail=message=>{throw Error(message);};
+export function frozenManifest(expected,bytes){
+  const manifest=JSON.parse(bytes);
+  if(expected.manifest_sha256!==sha(bytes)||!isDeepStrictEqual(expected.manifest,manifest))fail('Step0 frozen cohort differs');
+  return manifest;
+}
 export function replayStep(document,step,tau){
   const summary=document.diffusion?.steps?.find(row=>row.step===step);
   if(!summary)fail(`missing actual step ${step}: ${document.id}`);
@@ -75,9 +81,8 @@ export async function main(args=Bun.argv.slice(2)){
   if(entry.id!=='H017-circuit-probability-abstention'||entry.review.status!=='approved')fail('approved H017 registration required');
   const inputPath=entry.source.step0_report,cohortPath=entry.source.cohort_manifest;
   const [inputBytes,cohortBytes]=await Promise.all([readFile(inputPath),readFile(cohortPath)]);
-  const input=JSON.parse(inputBytes),cohort=JSON.parse(cohortBytes);
+  const input=JSON.parse(inputBytes),cohort=frozenManifest(input.cohort,cohortBytes);
   if(cohort.source_sha256!==entry.source.source_file_sha256||sha(await readFile(cohort.source_file))!==cohort.source_sha256)fail('cohort source bytes changed');
-  if(input.cohort.manifest_sha256!==sha(cohortBytes)||JSON.stringify(input.cohort.manifest)!==JSON.stringify(cohort))fail('Step0 frozen cohort differs');
   const documents=input.modes?.proposed_entities?.documents;
   if(!Array.isArray(documents)||documents.length!==40||cohort.records.length!==40)fail('complete 40-document Step0 report required');
   if(input.modes.proposed_entities.documents_skipped!==0)fail('Step0 skipped documents');
