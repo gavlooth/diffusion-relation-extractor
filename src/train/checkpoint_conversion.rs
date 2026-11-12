@@ -276,7 +276,7 @@ fn add_empty_depth_bias(source:&Path,target:&Path)->Result<BundleManifest,Bundle
         "retained":"every old parameter ID/shape/dtype/payload, Adam moment and local clock; complete resume bytes",
         "initialized_parameter":EMPTY_DEPTH,"initialized_parameter_id":id,"initial_value":0,
         "new_adam_moments":0,"new_adam_local_time":0,
-        "resume_changed_fields":[],"config_changed_fields":["model"],"zero_init_output_parity":true
+        "resume_changed_fields":[],"config_changed_fields":["model"],"zero_init_output_parity_expectation":"mathematical identity; execution-device parity not measured by conversion"
     }))?;
     let mut manifest=original.clone();
     manifest.ablation_switches.extend(ablation_switches(&config));
