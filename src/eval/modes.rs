@@ -98,6 +98,11 @@ pub struct Options {
     pub proposed_only: bool,
     /// Frozen validation-only record inventory; never selects by model output.
     pub cohort_manifest:Option<PathBuf>,
+    /// Registered inference-only attribution; never saved into a model bundle.
+    pub soft_evidence:String,
+    pub first_step_reference:Option<PathBuf>,
+    pub oracle_gold_proposals:bool,
+    pub trajectory_reference:Option<PathBuf>,
 }
 
 // Named integer counters remain auditable in per-document JSON and additive under resampling.
@@ -481,7 +486,103 @@ pub(super) fn report_mode_coverage(report:&mut Value,evaluated:usize,failures:Ve
     object.insert("metric_scope".into(),"successfully evaluated documents only; skips never count as zero-score documents".into());
 }
 
+/// H018 attribution only. Hard supplied evidence is constructed independently in `TripletDenoiser::step`.
+fn apply_soft_evidence_ablation(extractor:&mut Extractor,mode:&str)->Result<Value,String>{
+    use burn::prelude::{Tensor,TensorData};
+    if !matches!(mode,"full"|"relation-only"|"none"){return Err("soft evidence must be full, relation-only or none".into());}
+    let parameter=&extractor.model.denoiser.soft_fields.strength;
+    let before=parameter.val().to_data().try_to_vec_as::<f32>().map_err(|e|e.to_string())?;
+    if before.len()!=3{return Err("soft strength family shape changed".into());}
+    let mut after=before.clone();
+    for (family,value) in after.iter_mut().enumerate(){
+        if mode=="none"||(mode=="relation-only"&&family>0){*value=-1000.0;}
+    }
+    if mode!="full"{
+        extractor.model.denoiser.soft_fields.strength=burn::module::Param::initialized(parameter.id,
+            Tensor::from_data(TensorData::new(after.clone(),[3]),&parameter.val().device()));
+    }
+    let effective=extractor.model.denoiser.soft_fields.strengths(1,1).to_data().try_to_vec_as::<f32>().map_err(|e|e.to_string())?;
+    if effective.len()!=9||effective.iter().any(|v|!v.is_finite())
+        ||effective.iter().enumerate().any(|(field,&value)|(mode=="none"||(mode=="relation-only"&&field>0))&&value!=0.0){
+        return Err("soft evidence ablation did not produce exact finite zero strengths on the execution device".into());
+    }
+    Ok(json!({"mode":mode,"raw_before":before,"raw_after":after,"effective_nine_components":effective,
+        "exact_zero_checked_on_execution_device":true,"on_disk_weights_unchanged":true,"hard_supplied_evidence":"unchanged independent exact constraints"}))
+}
+
+fn proposed_documents(report:&Value)->Result<&[Value],String>{
+    report["modes"]["proposed_entities"]["documents"].as_array().map(Vec::as_slice)
+        .ok_or_else(||"missing proposed-mode documents".into())
+}
+fn fixed_target_documents(report:&Value)->Result<&[Value],String>{
+    report["modes"]["proposed_entities"]["loss_stages"]["documents"].as_array().map(Vec::as_slice)
+        .ok_or_else(||"missing fixed target documents".into())
+}
+fn require_identical_first_step(report:&Value,reference:&Value)->Result<(),String>{
+    for field in ["model_sha256","evaluator_sha256"]{
+        if report[field].as_str().is_none()||report[field]!=reference[field]{return Err(format!("first-step reference differs in {field}"));}
+    }
+    if report["cohort"]["sha256"].as_str().is_none()||report["cohort"]["sha256"]!=reference["cohort"]["sha256"]{return Err("first-step cohort differs".into());}
+    let actual=proposed_documents(report)?;let expected=proposed_documents(&reference)?;
+    if actual.len()!=expected.len(){return Err("first-step document count differs".into());}
+    for (a,b) in actual.iter().zip(expected){
+        for field in ["source","language","id","record_sha256"]{if a[field]!=b[field]{return Err("first-step record identity differs".into());}}
+        if a["step_counts"][0]!=b["step_counts"][0]||a["diffusion"]["steps"][0]!=b["diffusion"]["steps"][0]{
+            return Err(format!("hidden first-step counts or fixed target likelihood differ: {}",a["id"]));
+        }
+    }
+    for source in [report,&reference]{
+        let documents=fixed_target_documents(source)?;
+        if documents.len()!=actual.len(){return Err("fixed target document coverage differs".into());}
+        for document in documents{
+            let likelihood=&document["gold_likelihood"];
+            if !likelihood["unavailable"].is_null()||!likelihood["triples"].is_array()||!likelihood["training_assignment"].is_array(){
+                return Err(format!("fixed target likelihood unavailable: {}",document["id"]));
+            }
+        }
+    }
+    for (a,b) in fixed_target_documents(report)?.iter().zip(fixed_target_documents(&reference)?){
+        for field in ["id","source","language"]{if a[field]!=b[field]{return Err("fixed target record identity differs".into());}}
+        let a=&a["gold_likelihood"];let b=&b["gold_likelihood"];
+        let triples_a=a["triples"].as_array().expect("checked triples");let triples_b=b["triples"].as_array().expect("checked triples");
+        if a["training_assignment"]!=b["training_assignment"]||triples_a.len()!=triples_b.len(){return Err("fixed step-one target assignment differs".into());}
+        for (a,b) in triples_a.iter().zip(triples_b){
+            if a["triple"]!=b["triple"]||a["steps"][0]["step"]!=1||a["steps"][0]!=b["steps"][0]{
+                return Err("hidden first-step target identities/probabilities differ".into());
+            }
+        }
+    }
+    Ok(())
+}
+fn require_identical_trajectory(report:&Value,reference:&Value)->Result<(),String>{
+    require_identical_first_step(report,reference)?;
+    for (actual,expected) in proposed_documents(report)?.iter().zip(proposed_documents(&reference)?){
+        let a=actual["step_counts"].as_array().ok_or("missing oracle step counts")?;
+        let b=expected["step_counts"].as_array().ok_or("missing control step counts")?;
+        if a.len()!=dre_relations::triplet_head::TRIPLET_STEPS||b.len()!=a.len()||a[..a.len()-1]!=b[..b.len()-1]{
+            return Err(format!("gold oracle changed a nonfinal output: {}",actual["id"]));
+        }
+        if actual["refinement"]["oracle"].is_null(){return Err("missing final oracle counts".into());}
+    }
+    for (a,b) in fixed_target_documents(report)?.iter().zip(fixed_target_documents(&reference)?){
+        let a=&a["gold_likelihood"];let b=&b["gold_likelihood"];
+        if a["training_assignment"]!=b["training_assignment"]||a["triples"]!=b["triples"]||a["joint_nll"]!=b["joint_nll"]{
+            return Err("gold oracle changed fixed target likelihood or identities".into());
+        }
+    }
+    Ok(())
+}
+
 pub fn evaluate(options:&Options)->Result<Evaluation,String> {
+    if options.first_step_reference.is_some()&&options.trajectory_reference.is_some(){
+        return Err("choose one diagnostic reference".into());
+    }
+    if options.soft_evidence!="full"&&options.first_step_reference.is_none(){
+        return Err("soft evidence ablation requires its full-evidence first-step reference".into());
+    }
+    if options.oracle_gold_proposals&&(options.trajectory_reference.is_none()||options.soft_evidence!="full"){
+        return Err("gold proposal oracle requires its unchanged full-evidence trajectory reference".into());
+    }
     if (options.cohort_manifest.is_none()&&!matches!(options.documents,54|216|1000))||options.bootstrap_samples<100||options.threads==0 {
         return Err("documents must be 54, 216 or 1000 unless a frozen cohort is supplied; bootstrap >=100; threads positive".into());
     }
@@ -489,6 +590,11 @@ pub fn evaluate(options:&Options)->Result<Evaluation,String> {
     let executable=std::env::current_exe().map_err(|e|e.to_string())?;
     let evaluator_sha256=crate::train::checkpoint_bundle::checksum(&executable).map_err(|e|e.to_string())?;
     let mut extractor=Extractor::from_bundle(&options.bundle).map_err(|e|e.to_string())?;
+    if options.oracle_gold_proposals&&(!options.proposed_only||options.cohort_manifest.is_none()){
+        return Err("gold proposal oracle requires proposed-only frozen validation cohort".into());
+    }
+    extractor.oracle_gold_proposals=options.oracle_gold_proposals;
+    let evidence_ablation=apply_soft_evidence_ablation(&mut extractor,&options.soft_evidence)?;
     let bundle_manifest_sha256=crate::train::checkpoint_bundle::checksum(&options.bundle.join(MANIFEST_FILE))
         .map_err(|error|error.to_string())?;
     extractor.record_step_readouts=true;
@@ -606,6 +712,8 @@ pub fn evaluate(options:&Options)->Result<Evaluation,String> {
         "model_sha256":manifest.files.iter().find(|f|f.file==WEIGHTS_FILE).map(|f|&f.sha256),
         "posterior_policy_sha256":extractor.config.posterior_policy_sha256(),
         "candidate_selection_policy":crate::config::CANDIDATE_SELECTION_POLICY,
+        "diagnostic_soft_evidence":evidence_ablation,
+        "diagnostic_oracle_gold_proposals":options.oracle_gold_proposals,
         "local_attention_radius":dre_attention::LOCAL_ATTENTION_RADIUS,"local_attention_policy":crate::config::LOCAL_ATTENTION_POLICY,
         "query_policy":{"minimum_slots":256,"long_document_slots":"next_power_of_two(max(256,ceil(tokens/2)))","steps":dre_relations::triplet_head::TRIPLET_STEPS},"cohort":cohort,"modes":modes,
         "provided_inference":{"kind":"same_triplet_steps_with_supplied_endpoint_inventory","steps":dre_relations::triplet_head::TRIPLET_STEPS,"calibration":"not applied"},
@@ -622,6 +730,11 @@ pub fn evaluate(options:&Options)->Result<Evaluation,String> {
             "output_counters":"final exact circuit event logP versus own EMPTY; greatest-slot log odds for duplicate facts; legality then candidate-aware duplicate/document selection; reported solver-budget approximation; winning-slot probabilities are not calibrated document probabilities",
             "span_recall":"unique exact raw gold mentions in the output entity inventory, including aliases; not coverage of every query; provided inputs are diagnostic only",
             "calibration":"not fitted or applied; configured label decisions and guidance unchanged"}});
+    if let Some(path)=options.trajectory_reference.as_ref().or(options.first_step_reference.as_ref()){
+        let reference:Value=serde_json::from_slice(&std::fs::read(path).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
+        if options.trajectory_reference.is_some(){require_identical_trajectory(&report,&reference)?;}
+        else{require_identical_first_step(&report,&reference)?;}
+    }
     Ok(Evaluation {report,proposed_tuples})
 }
 
@@ -692,7 +805,8 @@ mod tests {
         let saved:crate::train::production_loop::ProductionOptions=serde_json::from_slice(&std::fs::read(
             std::env::var_os("DRE_INTEGRATION_OPTIONS").expect("saved production options")).unwrap()).unwrap();
         let options=Options{bundle:bundle.clone(),prepared_root:saved.prepared_root,documents:54,
-            bootstrap_samples:100,bootstrap_seed:41,threads:1,proposed_only:false,cohort_manifest:None};
+            bootstrap_samples:100,bootstrap_seed:41,threads:1,proposed_only:false,cohort_manifest:None,soft_evidence:"full".into(),first_step_reference:None,
+            oracle_gold_proposals:false,trajectory_reference:None};
         let started=Instant::now();
         let mut extractor=Extractor::from_bundle(&bundle).unwrap();
         extractor.record_step_readouts=true;extractor.capture_diagnostics=true;

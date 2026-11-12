@@ -64,6 +64,9 @@ For the frozen Step-0 ReDocRED cohort, run `bun experiments/tools/prepare-diffus
 
 H017's probability-floor comparison is output-only post-selection rejection, not a pre-selection floor with replacement. Its committed registration/preparer and independent review precede threshold analysis; the choosing curve never supplies the held-out verdict. Partial-source EMPTY targets are not approved.
 
+Registered attribution builds may use `--soft-evidence relation-only|none --first-step-reference CONTROL.json` or `--oracle-gold-proposals true --trajectory-reference CONTROL.json` on a frozen proposed-only validation cohort. These are diagnostic-only, not production policies: the former checks exact execution-device zero strengths and identical hidden first-step targets/counts; the latter adds gold only to the final inventory, explicitly skips unsupported owners and checks unchanged nonfinal outputs plus every fixed-target probability vector. Missing target likelihood, changed identities or failed parity aborts report publication. Neither diagnostic permits deployment; source/input/binary/cohort pins and approved committed entries are still required before running, and the switches are removed after freezing their results.
+
+
 
 
 ## Comparability

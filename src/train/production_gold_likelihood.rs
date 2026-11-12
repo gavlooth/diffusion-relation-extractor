@@ -237,7 +237,7 @@ impl<'a> GoldLikelihoodRun<'a> {
                 best_positive_in_some_slot:slot_best,no_non_gold_tie_in_some_best_slot:unopposed,
                 best_exact_tuple_probability:best.map(|(_,logp)|logp.exp()),
                 best_slot_log_odds:best.map(|(odds,_)|odds).filter(|odds|odds.is_finite()),
-                loss_reason:if values.is_empty(){Some("not_representable")}else if !present{Some("proposal_missing")}
+                loss_reason:if selected{None}else if values.is_empty(){Some("not_representable")}else if !present{Some("proposal_missing")}
                     else if !beats_empty{Some("does_not_beat_empty")}
                     else if !selected&&!slot_best{Some("another_positive_tuple_ranks_higher")}
                     else if !selected&&!unopposed{Some("positive_tuple_tie_or_final_selection")}

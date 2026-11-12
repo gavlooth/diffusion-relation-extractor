@@ -26,6 +26,7 @@ use crate::train::production_loop::gold_likelihood::{DocumentGoldLikelihood,Gold
 mod steps;
 mod terminal;
 mod selection;
+mod oracle;
 #[cfg(test)] pub(crate) mod integration_probe;
 pub use steps::{RefinementDiagnostics,StepReadout,StepFact,StepStatistics};
 use terminal::{FinalDecision,FinalFact,Inventory};
@@ -120,6 +121,7 @@ pub struct Extractor {
     pub config:RelationExtractorConfig,pub model:RelationExtractor,pub tokenizer:SentencePieceTokenizer,pub ontology:Ontology,
     pub manifest:Option<BundleManifest>,pub entity_facts:Option<Vec<dre_relations::factor_constraints::EntityFacts>>,
     pub capture_diagnostics:bool,pub record_step_readouts:bool,pub output_schema:Option<String>,device:Device,
+    pub(crate) oracle_gold_proposals:bool,
     #[cfg(test)]
     pub(crate) diagnostic_gold:Vec<integration_probe::GoldRelation>,
 }
@@ -216,7 +218,7 @@ impl Extractor {
         crate::schema_domain::validate_schemas(&config).map_err(ExtractError::Output)?;
         let ontology=config.ontology.ontology().map_err(|e|ExtractError::Output(e.to_string()))?;
         Ok(Self{config,model:model.valid(),tokenizer,ontology,manifest:None,entity_facts:None,
-            capture_diagnostics:false,record_step_readouts:false,output_schema:None,device,
+            capture_diagnostics:false,record_step_readouts:false,output_schema:None,device,oracle_gold_proposals:false,
             #[cfg(test)]
             diagnostic_gold:Vec::new()})
     }
@@ -300,6 +302,10 @@ impl Extractor {
         let mut refinement=RefinementDiagnostics{slots:q as u64,..Default::default()};
         let mut terminal=None;
         let mut gold_likelihood=gold.map(|example|GoldLikelihoodRun::new(&self.config,example,&context,plan.slots_per_row()));
+        let oracle=if self.oracle_gold_proposals{
+            Some(oracle::OracleInventory::new(gold.ok_or_else(||ExtractError::Output("gold oracle requires a validation example".into()))?,
+                &self.config,&context,q)?)
+        }else{None};
         for step in 0..TRIPLET_STEPS {
             let frame=self.model.denoiser.step(&plan,&slots,&cache,&context,relations,&domains,&state,&reference,supplied.as_deref()).map_err(ExtractError::Output)?;
             let feedback=self.model.denoiser.propose(&frame,&context,&mut candidate_pool,&document_keys,&logical_ids,
@@ -322,7 +328,7 @@ impl Extractor {
             if let Some(run)=gold_likelihood.as_mut(){run.measure(step+1,&frame,&candidate_pool);}
             if step+1<TRIPLET_STEPS&&(self.record_step_readouts||gold.is_some()) {
                 let scores=frame.score_candidate_pool(&candidate_pool);
-                let (inventory,empty,clamps)=frame_inventory(&source,&frame,&candidate_pool,&scores,ontology)?;
+                let (inventory,empty,clamps,_)=frame_inventory(&source,&frame,&candidate_pool,&scores,ontology,None)?;
                 let (selection,_)=self.project_final(&source,&offsets,&encoded.h_final,&frame,&inventory,&empty,provided,facts,&ontology.solver,
                     &mut EntityLinkCache::default(),&mut DuplicateCache::default())?;
                 let chosen=selected_candidates(&inventory,&selection);
@@ -343,7 +349,8 @@ impl Extractor {
             Some(integration_probe::measure(&frame,&candidate_pool,&scores,&self.diagnostic_gold)?)
         }else{None};
         let labels=&ontology.labels;
-        let (pool,empty,marginal_clamps)=frame_inventory(&source,&frame,&candidate_pool,&scores,ontology)?;
+        let (pool,empty,marginal_clamps,oracle_diagnostics)=frame_inventory(&source,&frame,&candidate_pool,&scores,ontology,oracle.as_ref())?;
+        refinement.oracle=oracle_diagnostics;
         refinement.steps.last_mut().expect("last step").probability_clamps+=marginal_clamps;
         let mut link_cache=EntityLinkCache::default();
         let mut duplicate_cache=DuplicateCache::default();
@@ -480,13 +487,13 @@ fn record_circuit_statistics(statistics:&mut StepStatistics,inventory:&Inventory
 
 /// Both diagnostic and final decoding read the same exact current-step measure.
 fn frame_inventory(source:&SourceText,frame:&TripletStep,pool:&GpuCandidatePool,scores:&GpuPoolScores,
-    ontology:&PreparedExtractionOntology<'_>)->Result<(Inventory,Vec<f32>,u64),ExtractError>{
+    ontology:&PreparedExtractionOntology<'_>,oracle:Option<&oracle::OracleInventory>)->Result<(Inventory,Vec<f32>,u64,Option<serde_json::Value>),ExtractError>{
     let (relation,_)=frame.circuit.prepared(&frame.supplied).conditional_log_marginals(false);
     let (relation,clamps)=bounded_probability_readout(relation.exp().to_data().try_to_vec_as::<f32>()
         .map_err(|error|ExtractError::Output(error.to_string()))?)?;
     let distributions=relation.chunks_exact(ontology.labels.len()).map(std::sync::Arc::<[f32]>::from).collect::<Vec<_>>();
     let mut empty=vec![f32::NAN;frame.hidden.dims()[1]];
-    let decisions=pool.materialize_scored(scores).map_err(ExtractError::Output)?.into_iter()
+    let mut decisions=pool.materialize_scored(scores).map_err(ExtractError::Output)?.into_iter()
         .filter_map(|(query,candidate,score)|match candidate.value {
             TripletValue::Empty=>{empty[query]=score;None},
             TripletValue::Fact{subject,relation,object}=>Some(FinalDecision::Fact(FinalFact{
@@ -494,7 +501,11 @@ fn frame_inventory(source:&SourceText,frame:&TripletStep,pool:&GpuCandidatePool,
                 probability:None,score,tokens:candidate.tokens,distribution:distributions[query].clone(),
                 evidence:Vec::new(),byte_offsets:candidate.byte_offsets})),
         }).collect();
-    Ok((terminal::inventory(source,decisions,&ontology.labels,&ontology.allowed,ontology.no_relation),empty,clamps))
+    let (oracle_diagnostics,oracle_clamps)=match oracle{
+        Some(oracle)=>{let (diagnostics,clamps)=oracle.append(&mut decisions,&distributions,frame)?;(Some(diagnostics),clamps as u64)},
+        None=>(None,0),
+    };
+    Ok((terminal::inventory(source,decisions,&ontology.labels,&ontology.allowed,ontology.no_relation),empty,clamps+oracle_clamps,oracle_diagnostics))
 }
 
 /// Every selected relation mention must belong to its referenced alias group and

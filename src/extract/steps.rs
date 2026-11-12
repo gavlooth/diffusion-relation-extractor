@@ -28,6 +28,8 @@ pub struct StepStatistics {
 #[derive(Clone,Debug,Default,Serialize,Deserialize)]
 pub struct RefinementDiagnostics {
     pub slots:u64,pub executed_step_sum:u64,pub steps:Vec<StepStatistics>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub oracle:Option<Value>,
 }
 impl RefinementDiagnostics {
     pub fn add(&mut self,other:&Self){
