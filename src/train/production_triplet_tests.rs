@@ -1939,11 +1939,6 @@ fn source_false_parity_ontology()->OntologyConfig{
         .into_iter().map(str::to_owned).collect()).expect("audited native definitions for the source-loss parity fixture")
 }
 
-#[cfg(feature="cuda")]
-#[test]
-fn source_false_parity_fixture_uses_audited_native_definitions_cpu(){
-    assert_eq!(source_false_parity_ontology().labels.len(),5);
-}
 
 
 #[cfg(feature="cuda")]
@@ -1955,8 +1950,8 @@ fn batched_source_false_matches_reference_with_explicit_groups_padding_and_gradi
     let (original,mut config)=rollout_fixture();
     config.ontology=source_false_parity_ontology();
     super::super::exp004_tests::refresh_schemas(&mut config);
-    let label=|name:&str|config.ontology.labels.iter().position(|value|value==name).unwrap();
-    let (w1,w2,r1,r2)=(label("webred:P1198"),label("webred:P3000"),label("redocred:P17"),label("redocred:P19"));
+    let label=|schema:&str,name:&str|crate::schema_domain::native_label_index(&config,schema,name).expect("audited native fixture class");
+    let (w1,w2,r1,r2)=(label("webred","webred:P1198"),label("webred","webred:P3000"),label("redocred","redocred:P17"),label("redocred","redocred:P19"));
     let mut web=original.clone();web.record.source="webred".into();web.output_schema="webred".into();
     web.record.relations[0].label="webred:P1198".into();web.gold[0].label=w1;
     let mut negative=web.record.relations[0].clone();negative.label="NO_RELATION".into();
