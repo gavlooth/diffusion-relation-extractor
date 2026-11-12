@@ -1934,23 +1934,35 @@ fn source_false_tuple_loss_reference(step:&dre_relations::TripletStep,pool:&dre_
 }
 
 #[cfg(feature="cuda")]
+fn source_false_parity_ontology()->OntologyConfig{
+    OntologyConfig::from_native_labels(["NO_RELATION","webred:P1198","webred:P3000","redocred:P17","redocred:P19"]
+        .into_iter().map(str::to_owned).collect()).expect("audited native definitions for the source-loss parity fixture")
+}
+
+#[cfg(feature="cuda")]
+#[test]
+fn source_false_parity_fixture_uses_audited_native_definitions_cpu(){
+    assert_eq!(source_false_parity_ontology().labels.len(),5);
+}
+
+
+#[cfg(feature="cuda")]
 #[test]
 #[ignore="Controlled CUDA flat compaction/loss/source-and-parameter adjoint parity; requires DRE_TEST_GPU=1"]
 fn batched_source_false_matches_reference_with_explicit_groups_padding_and_gradients_gpu(){
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
     let device=dre_core::gpu_device().autodiff();device.seed(18234);
     let (original,mut config)=rollout_fixture();
-    config.ontology=OntologyConfig::from_native_labels(["NO_RELATION","webred:P1","webred:P2","redocred:P1","redocred:P2"]
-        .into_iter().map(str::to_owned).collect()).unwrap();
+    config.ontology=source_false_parity_ontology();
     super::super::exp004_tests::refresh_schemas(&mut config);
     let label=|name:&str|config.ontology.labels.iter().position(|value|value==name).unwrap();
-    let (w1,w2,r1,r2)=(label("webred:P1"),label("webred:P2"),label("redocred:P1"),label("redocred:P2"));
+    let (w1,w2,r1,r2)=(label("webred:P1198"),label("webred:P3000"),label("redocred:P17"),label("redocred:P19"));
     let mut web=original.clone();web.record.source="webred".into();web.output_schema="webred".into();
-    web.record.relations[0].label="webred:P1".into();web.gold[0].label=w1;
+    web.record.relations[0].label="webred:P1198".into();web.gold[0].label=w1;
     let mut negative=web.record.relations[0].clone();negative.label="NO_RELATION".into();
-    negative.metadata=serde_json::json!({"candidate_label":"webred:P2","num_pos_raters":0,"num_raters":2});web.record.relations.push(negative);
+    negative.metadata=serde_json::json!({"candidate_label":"webred:P3000","num_pos_raters":0,"num_raters":2});web.record.relations.push(negative);
     let mut red=original;red.record.source="redocred".into();red.output_schema="redocred".into();
-    red.record.relations[0].label="redocred:P1".into();red.gold[0].label=r1;
+    red.record.relations[0].label="redocred:P17".into();red.gold[0].label=r1;
     let mut unknown=web.clone();unknown.record.relations.clear();unknown.gold.clear();unknown.candidate_pairs.clear();
     let examples=[web,red,unknown];let tokens=examples[0].tokenized.len();
     let layout=BatchLayout::new(DocumentLayout::packed(vec![vec![tokens];3],tokens),&device);
