@@ -670,7 +670,7 @@ fn gpu_soft_diffusion_exact_support() {
 #[ignore="requires the parent-controlled CUDA window and DRE_TEST_GPU=1"]
 fn gpu_empty_depth_unary_matches_shared_circuit_weighting() {
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
-    let device=dre_core::gpu_device();device.seed(731);
+    let device=dre_core::gpu_device().autodiff();device.seed(731);
     let (mut head,_layout,plan,cache,context,_)=fixture(&device);
     let (domains,reference,mut state)=hidden_state(&plan,&context,3,2);
     let slots=plan.tensors(&device);let relations=relation_vectors(3,&device);
