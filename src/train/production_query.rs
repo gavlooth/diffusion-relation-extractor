@@ -9,11 +9,20 @@ pub(crate) mod checked_training_negatives;
 pub(crate) use triplet::gold_likelihood;
 
 pub(super) const JOINT_METRIC_PASSES: usize = 1;
-pub(super) const JOINT_METRIC_WIDTH: usize = 54;
+pub(super) const TRAINING_TARGET_METRIC_START: usize = 54;
+pub(super) const TRAINING_TARGET_DEPTHS: usize = dre_relations::triplet_head::TRIPLET_STEPS;
+pub(super) const TRAINING_TARGET_CELLS: usize = 2 * TRAINING_TARGET_DEPTHS;
+pub(super) const JOINT_METRIC_WIDTH: usize = TRAINING_TARGET_METRIC_START + 5 * TRAINING_TARGET_CELLS;
 pub(super) const JOINT_METRIC_VALUES: usize = JOINT_METRIC_PASSES * JOINT_METRIC_WIDTH;
 
 pub(super) fn denoising_values_report<T:Copy+Into<f64>+Serialize>(v:&[T])->Value {
     let count=|index:usize|Into::<f64>::into(v[index]) as u64;
+    let targets=|field:usize|{
+        let start=TRAINING_TARGET_METRIC_START+field*TRAINING_TARGET_CELLS;
+        [&v[start..start+TRAINING_TARGET_DEPTHS],&v[start+TRAINING_TARGET_DEPTHS..start+TRAINING_TARGET_CELLS]]
+    };
+    let target_count=|field:usize|targets(field).into_iter().flatten()
+        .map(|&value|Into::<f64>::into(value) as u64).sum::<u64>();
     json!({"joint_nll":v[0],"known_targets":count(1),"invalid_draws":count(2),"total_draws":count(3),
         "coverage_loss":v[4],"noise_level":v[5],"negative_tuple_complement_loss":v[6],
         "same_entity_loss":v[7],"duplicate_loss":v[8],"evidence_loss":v[9],"executed_query_rows":count(10),
@@ -23,7 +32,13 @@ pub(super) fn denoising_values_report<T:Copy+Into<f64>+Serialize>(v:&[T])->Value
         "prefix_documents_all_hidden_by_input_depth":&v[41..45],
         "prefix_documents_corrupted_by_input_depth":&v[45..49],
         "detached_passes":count(49),"positive_loss":v[50],"conditional_empty_loss":v[51],
-        "explicit_partial_negative_loss":v[52],"source_false_loss":v[53]})
+        "explicit_partial_negative_loss":v[52],"source_false_loss":v[53],
+        "positive_targets":target_count(2),"empty_targets":target_count(3),
+        "empty_eligible_documents_by_origin_input_depth":targets(0),
+        "documents_with_empty_targets_by_origin_input_depth":targets(1),
+        "positive_targets_by_origin_input_depth":targets(2),
+        "empty_targets_by_origin_input_depth":targets(3),
+        "conditional_empty_loss_by_origin_input_depth":targets(4)})
 }
 
 pub(super) fn denoising_report(values:&[f64;JOINT_METRIC_VALUES])->Value {
@@ -32,7 +47,10 @@ pub(super) fn denoising_report(values:&[f64;JOINT_METRIC_VALUES])->Value {
         "field_components":["R","SS_token","SE_token","OS_token","OE_token","SS_byte","SE_byte","OS_byte","OE_byte"],
         "training_passes":"detached all-hidden matching/inventory; each own-prediction document selects input depth uniformly1..K-1 on a dedicated indexed stream; first hidden-field update then full revisable prefix updates; one attached clean-target pass",
         "negative_normalization":"weight1; explicit rated tuples once per unmatched owner divided by positive normalizer and logical documents; retained source-false raw tuples unique per owner, excluding explicit partial events, averaged real-entity/other groups then documents",
-        "prefix_depth_zero":"corrupted input without own-prediction advance; detached_passes counts physical passes, not averaged document depths"})
+        "prefix_depth_zero":"corrupted input without own-prediction advance; detached_passes counts physical passes, not averaged document depths",
+        "target_exposure_axes":{"origin":["ALL_HIDDEN","CORRUPTED"],"origin_semantics":"sampled noise equals1 versus differs from1; not dataset source or realized shown-field count","input_depth":"0 is the attached first pass; 1..3 attach after that many own-state updates, as sampled and actually applied; not the supervised pass number"},
+        "target_exposure_semantics":"document occurrences and clean target events counted once at the attached pass, including zero-loss targets; only ReDocRED is EMPTY-eligible, including eligible documents with no spare slots; partial sources have no EMPTY targets",
+        "conditional_empty_normalization":"each document's joint conditional EMPTY NLL divided by its EMPTY target count and logical batch documents, multiplied by configured empty_loss_weight; depth contributions sum to conditional_empty_loss, not a per-depth mean"})
 }
 
 pub(crate) struct JointObjective {

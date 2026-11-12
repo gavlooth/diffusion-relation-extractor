@@ -12,6 +12,76 @@ fn wrong_relation_requires_positive_legal_support_and_retains_tie_order(){
     assert_eq!(most_probable_other_relation(&[0,1],&[0.1,0.2,0.7],0),Some(1));
 }
 
+#[test]
+fn training_target_exposure_partial_and_no_spares_cpu(){
+    let (example,_)=super::super::exp004_tests::example();
+    let sources=["webred","redfm","sredfm","klue","redocred","redocred"];
+    let counts=[1,0,1,0,2,1];
+    let examples=sources.iter().map(|&source|{
+        let mut example=example.clone();example.record.source=source.into();example
+    }).collect::<Vec<_>>();
+    let documents=(0..sources.len()).map(|row|Document{
+        example:row,row,document:0,first_token:0,queries:0..2,
+    }).collect::<Vec<_>>();
+    let gold=counts.iter().map(|&count|(0..count).map(|_|GoldTriplet{
+        label:1,alternatives:vec![alternative([1,0,0,1,1],[0;4])],evidence:vec![],
+    }).collect::<Vec<_>>()).collect::<Vec<_>>();
+    let assignments=counts.iter().map(|&count|(0..count).collect::<Vec<_>>()).collect::<Vec<_>>();
+    let events=assigned_events(&documents,&gold,&assignments,&examples,2,0);
+    assert_eq!(events.empty_counts,[0,0,0,0,0,1]);
+    let mut metric=[0.0;JOINT_METRIC_WIDTH];
+    let depths=[0,0,1,1,2,2,3,3,2,2,3,3];
+    for (index,document) in documents.iter().enumerate(){
+        record_training_target_metrics(&mut metric,document,sources[index],
+            [gold[index].len(),events.empty_counts[index]],&depths,2,1.0,&[],1);
+    }
+    let field=|index:usize|&metric[TRAINING_TARGET_METRIC_START+index*TRAINING_TARGET_CELLS
+        ..TRAINING_TARGET_METRIC_START+(index+1)*TRAINING_TARGET_CELLS];
+    assert_eq!(field(0),[0.0,0.0,1.0,1.0,0.0,0.0,0.0,0.0],
+        "eligible documents without spare slots remain in the denominator");
+    assert_eq!(field(1),[0.0,0.0,0.0,1.0,0.0,0.0,0.0,0.0]);
+    assert_eq!(field(2).iter().sum::<f32>(),5.0);
+    assert_eq!(field(3).iter().sum::<f32>(),1.0,"zero weighted loss does not erase targets");
+    assert_eq!(field(4).iter().sum::<f32>(),0.0);
+    assert_eq!(field(2).iter().chain(field(3)).sum::<f32>(),events.constrained_slots() as f32);
+}
+
+#[test]
+fn training_target_exposure_packed_microbatches_and_padding_cpu(){
+    let documents=[
+        Document{example:0,row:0,document:0,first_token:0,queries:0..2},
+        Document{example:1,row:0,document:1,first_token:2,queries:2..4},
+        Document{example:2,row:1,document:0,first_token:0,queries:0..1},
+        Document{example:3,row:1,document:1,first_token:2,queries:1..3},
+    ];
+    let counts=[[1,1],[2,0],[0,1],[1,1]];
+    let noise=[1.0,0.7,1.0,0.9];
+    let depths=[0,99,3,99,2,1,99,99];
+    // Padding contains conspicuous values: it must never become a document or a loss.
+    let losses=[0.125,0.0,900.0,901.0,0.25,0.5,902.0,903.0];
+    let mut packed=[0.0;JOINT_METRIC_WIDTH];
+    let mut accumulated=[0.0;JOINT_METRIC_WIDTH];
+    for (index,document) in documents.iter().enumerate(){
+        record_training_target_metrics(&mut packed,document,"redocred",counts[index],
+            &depths,4,noise[index],&losses,4);
+        let mut micro=[0.0;JOINT_METRIC_WIDTH];
+        let local=Document{example:index,row:0,document:0,first_token:0,queries:0..document.queries.len()};
+        record_training_target_metrics(&mut micro,&local,"redocred",counts[index],
+            &[depths[document.row*4+document.queries.start];4],4,noise[index],
+            &[losses[document.row*4+document.document]],1);
+        for (sum,value) in accumulated.iter_mut().zip(micro){*sum+=value;}
+    }
+    assert_eq!(packed,accumulated,"physical placement does not change attached-pass attribution");
+    let field=|index:usize|&packed[TRAINING_TARGET_METRIC_START+index*TRAINING_TARGET_CELLS
+        ..TRAINING_TARGET_METRIC_START+(index+1)*TRAINING_TARGET_CELLS];
+    assert_eq!(field(0).iter().sum::<f32>(),4.0);
+    assert_eq!(field(1).iter().sum::<f32>(),3.0);
+    assert_eq!(field(2),[1.0,0.0,0.0,0.0,0.0,1.0,0.0,2.0]);
+    assert_eq!(field(3),[1.0,0.0,1.0,0.0,0.0,1.0,0.0,0.0]);
+    assert_eq!(field(4),[0.125,0.0,0.25,0.0,0.0,0.5,0.0,0.0]);
+    assert_eq!(field(4).iter().sum::<f32>(),0.875);
+}
+
 fn alternative(tokens:[usize;5],bytes:[usize;4])->RawAlternative{RawAlternative{tokens,bytes}}
 fn relation_vectors(count:usize,hidden:usize,device:&Device)->Tensor<2>{
     Tensor::from_data(TensorData::new((0..count*hidden).map(|index|
@@ -622,7 +692,15 @@ fn redocred_empty_rebalance_mixed_packed_documents_and_zero_cases_gpu() {
     let delta=host(fixture.root_delta.clone().inner()).into_iter().map(f64::from).collect::<Vec<_>>();
     let relation=host(fixture.relation_logits.clone().inner()).into_iter().map(f64::from).collect::<Vec<_>>();
     let reference=|relation:&[f64]|document_loss_reference(&fixture,&gold,&empty,&root,&delta,relation,1.0,0.6,6);
-    let loss=document_event_loss(&fixture.step,&targets,&fixture.documents,6,1.0,0.6);
+    let ([positive,weighted_empty],empty_documents)=document_event_losses(
+        &fixture.step,&targets,&fixture.documents,6,1.0,0.6);
+    let by_document=host(empty_documents.unwrap().inner());
+    let empty_total=f64::from(host(weighted_empty.clone().inner())[0]);
+    assert!((by_document.iter().copied().map(f64::from).sum::<f64>()-empty_total).abs()<3e-5);
+    for index in [1,3,4,5]{
+        assert_eq!(by_document[index],0.0,"partial sources and eligible documents without spare slots contribute no EMPTY loss");
+    }
+    let loss=positive+weighted_empty;
     let actual=f64::from(host(loss.clone().inner())[0]);
     assert!(actual.is_finite());assert!((actual-reference(&relation)).abs()<3e-5,"{actual} != mixed packed FP64 reference");
     let gradients=loss.backward();

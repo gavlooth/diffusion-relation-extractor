@@ -227,6 +227,23 @@ fn assigned_events(documents: &[Document], gold: &[Vec<GoldTriplet>], assignment
     AssignedEvents { positive, with_empty, positive_normalizers, empty_counts }
 }
 
+/// Record only real documents at their attached pass; padded rows never own targets.
+#[allow(clippy::too_many_arguments)]
+fn record_training_target_metrics(metric:&mut [f32],document:&Document,source:&str,
+    target_counts:[usize;2],depths:&[usize],slots:usize,noise:f32,
+    empty_losses:&[f32],document_capacity:usize){
+    let depth=depths[document.row*slots+document.queries.start];
+    let cell=usize::from(noise!=1.0)*TRAINING_TARGET_DEPTHS+depth;
+    let empty_loss=if empty_losses.is_empty(){0.0}else{
+        empty_losses[document.row*document_capacity+document.document]
+    };
+    for (field,value) in [usize::from(unmatched_empty_known(source)) as f32,
+        usize::from(target_counts[1]>0) as f32,target_counts[0] as f32,
+        target_counts[1] as f32,empty_loss].into_iter().enumerate(){
+        metric[TRAINING_TARGET_METRIC_START+field*TRAINING_TARGET_CELLS+cell]+=value;
+    }
+}
+
 fn document_weights(documents: &[Document], known: &[usize], batch: usize, capacity: usize,
     logical_known_documents: usize, device: &Device) -> Tensor<2> {
     let mut weights = vec![0.0f32; batch * capacity];
@@ -264,17 +281,18 @@ fn weighted_document_nll(step: &dre_relations::triplet_head::TripletStep, events
 
 fn document_event_loss(step: &dre_relations::triplet_head::TripletStep, targets: &AssignedEvents,
     documents: &[Document], logical_documents: usize, pointer_weight: f64, empty_weight: f64) -> Tensor<1> {
-    let [positive,empty]=document_event_losses(step,targets,documents,logical_documents,pointer_weight,empty_weight);
+    let ([positive,empty],_)=document_event_losses(step,targets,documents,logical_documents,pointer_weight,empty_weight);
     positive+empty
 }
 
 fn document_event_losses(step:&dre_relations::TripletStep,targets:&AssignedEvents,documents:&[Document],
-    logical_documents:usize,pointer_weight:f64,empty_weight:f64)->[Tensor<1>;2]{
+    logical_documents:usize,pointer_weight:f64,empty_weight:f64)->([Tensor<1>;2],Option<Tensor<2>>){
     let positive=weighted_document_nll(step,&targets.positive,pointer_weight);
     let [batch,capacity]=positive.dims();let device=step.hidden.device();
     let weighted_positive=(positive.clone()*document_weights(documents,&targets.positive_normalizers,
         batch,capacity,logical_documents,&device)).sum();
     let mut weighted_empty=Tensor::zeros([1],&device);
+    let mut empty_documents=None;
     if empty_weight != 0.0 {
         if let Some(full) = &targets.with_empty {
             // Keep the shared-root posterior conditioned on all assigned positives:
@@ -282,11 +300,13 @@ fn document_event_losses(step:&dre_relations::TripletStep,targets:&AssignedEvent
             // ReDocRED alone supervises E; average it by its own spare-slot count,
             // so slot capacity does not multiply EMPTY's weight relative to facts.
             let conditional = weighted_document_nll(step, full, pointer_weight) - positive;
-            weighted_empty=(conditional * document_weights(documents, &targets.empty_counts,
-                batch, capacity, logical_documents, &device) * empty_weight).sum();
+            let weighted=conditional * document_weights(documents, &targets.empty_counts,
+                batch, capacity, logical_documents, &device) * empty_weight;
+            weighted_empty=weighted.clone().sum();
+            empty_documents=Some(weighted);
         }
     }
-    [weighted_positive,weighted_empty]
+    ([weighted_positive,weighted_empty],empty_documents)
 }
 
 
@@ -1084,7 +1104,7 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         drop(prepare_phase);
         let step={let _phase=profile::phase("denoising_pass.head",||device.clone());
             model.denoiser.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,None)?};
-        let [positive,empty]={
+        let ([positive,empty],empty_documents)={
             let _phase=profile::phase("denoising_pass.clean_target",||device.clone());
             document_event_losses(&step,&events,&documents,normalization_documents,
                 config.train.pointer_loss_weight,config.train.empty_loss_weight)
@@ -1113,9 +1133,15 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         let duplicate = duplicate * config.train.duplicate_loss_weight;
         let loss=nll.clone()+negative.clone()+coverage.clone()+entity.clone()+duplicate.clone()+evidence.clone();
         let metrics_phase=profile::phase("step.metrics_readback",||device.clone());
-        let values=host(Tensor::cat(vec![loss.clone().inner(),nll.clone().inner(),coverage.clone().inner(),
+        let mut readout=vec![loss.clone().inner(),nll.clone().inner(),coverage.clone().inner(),
             negative.clone().inner(),entity.clone().inner(),duplicate.clone().inner(),evidence.clone().inner(),
-            draws.invalid_draws.float().inner(),positive.inner(),empty.inner(),partial_negative.inner(),source_negative.inner()],0));
+            draws.invalid_draws.float().inner(),positive.inner(),empty.inner(),partial_negative.inner(),source_negative.inner()];
+        // Reuse the objective's document values and this read; no depth-specific device queries.
+        if let Some(weighted)=empty_documents{
+            let [batch,capacity]=weighted.dims();
+            readout.push(weighted.inner().reshape([batch*capacity]));
+        }
+        let values=host(Tensor::cat(readout,0));
         if values.iter().any(|value| !value.is_finite()) {
             return Err(format!("non-finite triplet objective at step {}: {values:?}", pass_index + 1));
         }
@@ -1137,6 +1163,11 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
             /plan.slot_count().max(1) as f64));
         metric[41..50].copy_from_slice(&exposure);
         metric[50..54].copy_from_slice(&values[8..12]);
+        for (index,document) in documents.iter().enumerate(){
+            record_training_target_metrics(metric,document,&examples[document.example].record.source,
+                [gold[index].len(),events.empty_counts[index]],&depths,plan.slots_per_row(),
+                noise[index],&values[12..],step.circuit.documents());
+        }
         drop(metrics_phase);
         if device.is_autodiff() && supervised && loss.is_tracked() && !streaming {
             retained_loss=Some(loss);
