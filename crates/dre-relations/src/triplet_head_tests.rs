@@ -1,5 +1,6 @@
 #![cfg(feature="cuda")]
 use super::*;
+use burn::tensor::activation::log_softmax;
 use crate::gpu_sampling::GpuTupleProposals;
 use dre_core::DocumentLayout;
 use crate::field_state::{FieldAssignment,FieldConstraint,FieldCorruption,FieldReference,FieldState};

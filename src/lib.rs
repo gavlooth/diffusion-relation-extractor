@@ -12,7 +12,6 @@ pub mod text;
 pub mod train;
 pub mod settings;
 
-#[cfg(test)]mod test_support;
 #[cfg(test)]mod fusion_drop_tests;
 pub use config::{GuidanceConfig,OntologyConfig,OptimizerConfig,RelationExtractorConfig,TextConfig,TrainConfig};
 pub use ontology::RelationDefinition;

@@ -4,7 +4,7 @@ use std::sync::{Arc,OnceLock};
 use burn::module::Param;
 use burn::nn::{Initializer, Linear, LinearConfig, RmsNorm, RmsNormConfig};
 use burn::prelude::*;
-use burn::tensor::activation::{silu,log_softmax};
+use burn::tensor::activation::silu;
 use dre_core::{BatchLayout,Precision,project};
 use crate::graph::{GraphMixer, GraphMixerConfig};
 use crate::field_state::{FieldReference, FieldState, SoftFieldParameters};
@@ -713,9 +713,6 @@ impl TripletStep {
         sampling.raw_event_log_probs(self.prepared(),owners,relations,raw_spans,
             &owners.clone().greater_equal_elem(0),self.byte_projection(),&self.context,
             self.byte_log_evidence.as_ref(),self.no_relation).neg()
-    }
-    pub fn raw_event_nll_with_roundoff(&self,gold:&JointGoldEvents,byte_alternatives:&[Vec<[usize;4]>])->(Tensor<1>,Tensor<1,Int>){
-        self.prepared().event_nll_with_log_factors_and_roundoff(gold,&self.raw_log_factors(gold,byte_alternatives))
     }
     pub fn document_raw_event_nll(&self,gold:&JointGoldEvents,byte_alternatives:&[Vec<[usize;4]>])->Tensor<2> {
         self.prepared().joint_event_nll_with_log_factors(gold,&self.raw_log_factors(gold,byte_alternatives))

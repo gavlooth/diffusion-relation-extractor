@@ -16,15 +16,6 @@ use burn::prelude::*;
 use burn::tensor::activation::softmax;
 use burn::tensor::DType;
 
-/// Projection-like matrix products keep the annotation simplex and downstream reductions in FP32.
-pub(crate) fn mixed_matmul<const D: usize>(lhs: Tensor<D>, rhs: Tensor<D>, mixed: bool) -> Tensor<D> {
-    if mixed {
-        lhs.cast(DType::BF16).matmul(rhs.cast(DType::BF16)).cast(DType::F32)
-    } else {
-        lhs.matmul(rhs)
-    }
-}
-
 /// `[B, T, heads·head_dim] -> [B, heads, T, head_dim]`.
 pub fn split_heads(x: Tensor<3>, heads: usize) -> Tensor<4> {
     let [b, t, width] = x.dims();

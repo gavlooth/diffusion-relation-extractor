@@ -76,15 +76,26 @@ Tests print maximum absolute/relative errors and error/tolerance percentiles; th
 independent relay test checks forward and all five input gradients against an f64
 analytic adjoint.
 
-`./scripts/cuda_gates.sh` runs the CUDA acceptance groups and mixed gates serially on the Spark,
-checking repository GPU processes and NVIDIA Xid counts before/after each group. Each group has a
-600-second deadline and explicit SIGKILL escalation after ten seconds. Individual labels may be
-passed to run only those groups. Logs are `runs/cuda-gates/LABEL.log`, with statuses in
-`runs/cuda-gates/results.tsv`. For production-shape timing use labels `timing_fp32 timing_bf16`:
-B=4, T=2048, default full encoder, forward plus backward, synchronized GPU wall time, first iteration
-compilation/autotuning and second iteration warm. Optimizer and data loading are not included.
+### Current CUDA commands (2026-11-12)
 
-Native replacement selectors in `scripts/cuda_gates.sh` are:
+`./scripts/cuda_gates.sh` compiles once with `--features cuda` and serially runs three
+ignored `dre-relations` tests: `shared_root_fp64_oracle_gpu`,
+`shared_root_supplied_span_fp64_oracle_gpu`, and
+`shared_root_positive_only_mixed_evidence_fp64_gpu`. It requires an already managed
+exclusive Spark window (`DRE_GPU_WINDOW=1`); it does not acquire locks, inspect remote
+processes, enforce deadlines, collect Xid/log files, or control a training service.
+Real-checkpoint compatibility and training/extraction checks use
+`scripts/integration_suite.mjs`. None was rerun for the deletion-only cleanup.
+
+### Historical command selectors (superseded)
+
+The former label-based runner checked repository GPU processes and NVIDIA Xid counts,
+used 600-second group deadlines, and wrote `runs/cuda-gates/LABEL.log` and `results.tsv`.
+Its `timing_fp32 timing_bf16` labels measured B=4, T=2048 full-encoder forward/backward,
+excluding optimizer and loading, with cold then warm iterations. Those labels and logs
+describe historical evidence, not the current script.
+
+The former native replacement selectors were:
 
 | Label | Focused target | Evidence boundary |
 | --- | --- | --- |
@@ -93,9 +104,9 @@ Native replacement selectors in `scripts/cuda_gates.sh` are:
 | `kron_hola` | ignored `kron_scan_gpu_`, `hola_gpu_`, `kron_hola_whole_layer_f64_forward_and_gradients_gpu` in `dre-kron-hola --lib --features cuda` |8 GPU cases ignored in the reported CPU suite; no CUDA certification |
 | `kron_hola_encoder` | ignored `kron_hola_a5_real_encoder_packed_forward_reverse_and_cache_gradients_gpu` in `dre-encoder --lib --features cuda` | opt-in GPU gate, not a reported pass |
 
-There is no BF16 mixer label: replacement fixtures use f32 and do not implement
-`DRE_BF16_GATE`. Never present these focused FP32 selectors or historical mixed
-measurements as executed native CUDA/BF16, quality or launch certification.
+Those replacement fixtures use f32 and do not implement `DRE_BF16_GATE`.
+Never present the historical focused FP32 selectors or mixed measurements as
+executed current CUDA/BF16, quality or launch certification.
 
 ## Spark measurements (15 Oct 2026)
 

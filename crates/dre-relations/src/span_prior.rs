@@ -195,23 +195,6 @@ impl SpanPrior {
         for tile in spans.chunks(self.span_chunk) { output.push(self.span_to_byte.forward(self.scored_features(cache, tile))); }
         Ok(Tensor::cat(output, 0))
     }
-    /// Native-autodiff encoder for GPU-deduplicated canonical source spans.
-    /// Both token endpoints are inclusive; addresses are source-validated.
-    pub(crate) fn scorer_representations_tensor(&self,cache:&SpanPriorCache,rows:Tensor<1,Int>,
-        start:Tensor<1,Int>,end:Tensor<1,Int>)->Tensor<2>{
-        let [batch,tokens,hidden]=cache.source.dims();let n=start.dims()[0];
-        let source=cache.source.clone().reshape([batch*tokens,hidden]);
-        let lower=rows.clone()*(tokens+1) as i64+start.clone()+1;
-        let upper=rows.clone()*(tokens+1) as i64+end.clone().max_pair(start.clone()+1);
-        let interior=(cache.prefix.clone().select(0,upper)-cache.prefix.clone().select(0,lower))
-            /(end.clone()-start.clone()-1).clamp_min(1).float().reshape([n,1]);
-        let features=Tensor::cat(vec![source.clone().select(0,rows.clone()*tokens as i64+start.clone()),
-            source.select(0,rows*tokens as i64+end.clone()),interior],1);
-        let widths=(end-start).clamp(0,(self.max_width-1) as i64).reshape([n,1]);
-        let widths=self.width_embedding.forward(widths).reshape([n,self.width_embedding.weight.val().dims()[1]]);
-        let first=self.first_norm.forward(gelu(self.first.forward(Tensor::cat(vec![features,widths],1))));
-        self.span_to_byte.forward(self.second_norm.forward(gelu(self.second.forward(first))))
-    }
     fn scored_features(&self, cache: &SpanPriorCache, spans: &[SpanInterval]) -> Tensor<2> {
         let [rows, tokens, hidden] = cache.source.dims(); let count = spans.len(); let device = cache.source.device();
         let features = span_features(cache.source.clone().reshape([rows * tokens, hidden]), cache.prefix.clone(), tokens, spans);

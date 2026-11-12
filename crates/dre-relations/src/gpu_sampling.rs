@@ -48,14 +48,6 @@ fn reject<const D: usize>(reasons: Tensor<D, Int>, rejected: Tensor<D, Bool>, co
     reasons.mask_fill(first, code)
 }
 
-/// Scalar scorer features and root-conditional matching factors from one exact
-/// alias contraction of the same step and evidence state.
-#[derive(Debug)]
-pub struct GpuRawEventEvaluation {
-    pub log_probs:Tensor<1>,
-    pub root_log_ratios:Tensor<2>,
-}
-
 /// Attached, step-cached byte projections shared by evidence, sampling and
 /// exact event scoring. Project each query/source once, not per candidate alias.
 #[derive(Debug, Clone)]
@@ -483,16 +475,6 @@ impl GpuSamplingSource {
             no_relation,prepared.tensor_event_tile_rows(pairs),true,false).0.expect("requested raw log probabilities")
     }
 
-    pub fn raw_event_evaluation(&self,prepared:&PreparedSharedRoot,owners:&Tensor<1,Int>,
-        relations:&Tensor<1,Int>,raw_spans:&Tensor<2,Int>,valid:&Tensor<1,Bool>,projection:&GpuByteProjection,
-        context:&SourcePointerContext,byte_log_weights:Option<&Tensor<3>>,no_relation:usize)->GpuRawEventEvaluation {
-        let pairs=self.max_aliases.checked_mul(self.max_aliases).expect("source alias count fits usize");
-        let (log_probs,root_log_ratios)=self.raw_event_evaluation_core(prepared,owners,relations,raw_spans,valid,projection,
-            context,byte_log_weights,no_relation,prepared.tensor_event_tile_rows(pairs),true,true);
-        GpuRawEventEvaluation {log_probs:log_probs.expect("requested raw log probabilities"),
-            root_log_ratios:root_log_ratios.expect("requested raw root ratios")}
-    }
-
     /// Root-only matching uses the same alias contraction without materializing
     /// scalar likelihoods, document-cavity collapse or NLL roundoff outputs.
     pub fn raw_event_root_log_ratios(&self,prepared:&PreparedSharedRoot,owners:&Tensor<1,Int>,
@@ -501,15 +483,6 @@ impl GpuSamplingSource {
         let pairs=self.max_aliases.checked_mul(self.max_aliases).expect("source alias count fits usize");
         self.raw_event_evaluation_core(prepared,owners,relations,raw_spans,valid,projection,context,byte_log_weights,
             no_relation,prepared.tensor_event_tile_rows(pairs),false,true).1.expect("requested raw root ratios")
-    }
-
-    fn raw_event_evaluation_tiled(&self,prepared:&PreparedSharedRoot,owners:&Tensor<1,Int>,relations:&Tensor<1,Int>,
-        raw_spans:&Tensor<2,Int>,valid:&Tensor<1,Bool>,projection:&GpuByteProjection,context:&SourcePointerContext,
-        byte_log_weights:Option<&Tensor<3>>,no_relation:usize,tile_rows:usize)->GpuRawEventEvaluation {
-        let (log_probs,root_log_ratios)=self.raw_event_evaluation_core(prepared,owners,relations,raw_spans,valid,
-            projection,context,byte_log_weights,no_relation,tile_rows,true,true);
-        GpuRawEventEvaluation {log_probs:log_probs.expect("requested raw log probabilities"),
-            root_log_ratios:root_log_ratios.expect("requested raw root ratios")}
     }
 
     fn raw_event_evaluation_core(&self,prepared:&PreparedSharedRoot,owners:&Tensor<1,Int>,relations:&Tensor<1,Int>,
@@ -756,9 +729,9 @@ mod tests {
             for (&actual,&expected) in actual.iter().zip(expected.iter()) {
                 assert!(actual.is_finite() && (actual-expected).abs()<2.0e-5,"raw alias union: {actual} vs {expected}");
             }
-            let singleton_tiles=source.raw_event_evaluation_tiled(&prepared,&int(vec![0,0],[2],&device),&int(vec![1,0],[2],&device),
-                &records,&boolean(vec![true;2],[2],&device),&projection,&context,None,0,1)
-                .log_probs.to_data().try_to_vec_as::<f32>().unwrap();
+            let singleton_tiles=source.raw_event_evaluation_core(&prepared,&int(vec![0,0],[2],&device),&int(vec![1,0],[2],&device),
+                &records,&boolean(vec![true;2],[2],&device),&projection,&context,None,0,1,true,false)
+                .0.unwrap().to_data().try_to_vec_as::<f32>().unwrap();
             for (&actual,&expected) in singleton_tiles.iter().zip(expected.iter()) {
                 assert!((actual-expected).abs()<2.0e-5,"single-record alias tile: {actual} vs {expected}");
             }
@@ -784,9 +757,9 @@ mod tests {
                 }}
                 let count = groups*capacity;
                 let grouped_raw = Tensor::<2,Int>::from_data(TensorData::new(grouped_raw,[count,4]),(&device,DType::I64));
-                let batched=source.raw_event_evaluation_tiled(&prepared,&int(grouped_owners,[count],&device),
+                let batched=source.raw_event_evaluation_core(&prepared,&int(grouped_owners,[count],&device),
                     &int(grouped_relations,[count],&device),&grouped_raw,&boolean(vec![true;count],[count],&device),
-                    &projection,&context,None,0,512).log_probs;
+                    &projection,&context,None,0,512,true,false).0.unwrap();
                 assert_eq!(batched.dims(),[count]);
                 for (actual,expected) in batched.to_data().try_to_vec_as::<f32>().unwrap().into_iter().zip(grouped_expected) {
                     assert!(actual.is_finite() && (actual-expected).abs()<2.0e-5,"multi-owner P{capacity} raw alias union: {actual} vs {expected}");

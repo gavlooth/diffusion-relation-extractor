@@ -555,19 +555,18 @@ surviving checkout edits. These dry runs do not modify the production service.
 
 ### GPU jobs and CPU tests
 
-Full-size tuning (`prod_tune.py`), phase-2 batching trials and `nan_repro.py run` require the production unit to be
-inactive and no process named `prod_train` to be running. This includes the pinned trainer at
-`runs/prod/<run>/executables/prod_train`, not just `target/release/prod_train`. They also refuse other repository
-GPU executables launched from `target/release/`, including test binaries, evaluation and extraction.
-Full-model NaN replays still require `--gpu-window-open`; the small `nan_repro.py regression` commands keep
-their explicit-window rule. `cuda_gates.sh` checks these conditions on the remote host before running Cargo;
-the workstation's local training unit and processes do not decide whether a Spark gate can run.
-`tests/test_prod_gpu_guards.py` exercises the Python checks with mocked processes and shell checks with stub
-commands in temporary directories; none of those tests uses CUDA or contacts the GPU host.
+The current `scripts/cuda_gates.sh` runs three small circuit f64 oracle tests serially:
+shared-root normalization, supplied spans, and positive-only mixed evidence. It requires
+`DRE_GPU_WINDOW=1`, sets `DRE_TEST_GPU=1` and `BURN_DEVICE=cuda`, compiles with the `cuda`
+feature, then invokes the ignored tests. It does not inspect remote processes, reserve a
+window, or stop/start production. The coordinator must provide the managed exclusive
+Spark GPU window before invoking it; never run it beside production.
 
-The CUDA tests in `dre-gpu-check` are ignored by plain `cargo test`; its Flex CPU test remains enabled.
-Running a GPU test deliberately requires both `DRE_TEST_GPU=1` and `--ignored`, with the `cuda` feature on the
-Spark. `cuda_gates.sh` supplies the opt-in and `--ignored` for its `dre-gpu-check` gates, after the stopped checks.
+Real-checkpoint compatibility and update/extraction checks use `scripts/integration_suite.mjs`.
+The old `prod_tune.py`, `nan_repro.py` and EXP004 profiler were removed at the whole-triplet
+cutover; their orphan Python tests are no longer part of the current test surface.
+The independent `dre-gpu-check` platform regressions remain available but are not invoked
+by `cuda_gates.sh`. Historical measurements below describe their original commands.
 
 ## Stop at 6468 on the unbatched binary, 21 October 2026
 

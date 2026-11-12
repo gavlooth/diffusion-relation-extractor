@@ -41,10 +41,6 @@ impl SourcePrefix {
             .bool_and(starts.clone().greater_equal_elem(0)).bool_and(starts.clone().lower_elem(self.tokens as i64))
             .bool_and(first.greater_equal_elem(0)).bool_and(ends.clone().greater_equal(starts)).bool_and(ends.lower_equal(last))
     }
-    pub(super) fn span_means(&self,rows:Tensor<1,Int>,starts:Tensor<1,Int>,ends:Tensor<1,Int>)->Tensor<2>{
-        let first=self.first.clone().select(0,rows.clone()*self.tokens as i64+starts.clone());
-        self.mean(rows,starts,ends+1,first)
-    }
     /// Inclusive mention endpoints; physical order, independent of subject role.
     pub(super) fn summaries(&self,addresses:&Tensor<2,Int>,valid:Tensor<1,Bool>,no_relation:usize)->Tensor<2>{
         let n=addresses.dims()[0];let field=|i|addresses.clone().slice([0..n,i..i+1]).reshape([n]).cast(IntDType::I64);

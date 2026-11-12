@@ -1,7 +1,7 @@
 //! GPU regressions of the actual production rollout and CPU independent FP64 event arithmetic.
 use super::*;
 use burn::module::{ModuleMapper,ModuleVisitor,Param};
-use dre_relations::triplet::{RawSpan,TripletCandidate,TripletValue};
+use dre_relations::triplet::{RawSpan,TripletValue};
 use dre_relations::triplet_head::{TripletDenoiser,TripletDenoiserConfig};
 
 #[test]
@@ -709,9 +709,6 @@ fn shared_root_with_multiple_local_states_has_nonzero_gradient_gpu(){
     assert!(values.iter().all(|value|value.is_finite()));assert!(values.iter().any(|value|value.abs()>1e-9));
 }
 
-fn span_prior(device:&Device)->dre_relations::span_prior::SpanPrior{
-    span_prior_with_width(device,4)
-}
 fn span_prior_with_width(device:&Device,width:usize)->dre_relations::span_prior::SpanPrior{
     dre_relations::span_prior::SpanPriorConfig::new(2).with_source_hidden(width).with_scorer_width(2*width)
         .with_width_embedding(3).with_heads(1).with_head_dim(width)
@@ -760,18 +757,6 @@ fn execute_rollout(model:&RelationExtractor,config:&RelationExtractorConfig,exam
     let relations=model.encode_relations(&tokenizer,&config.ontology.relations,device).unwrap();
     device.seed(5017);
     rollout(model,config,examples,&physical,0,5017,0,layout,plan,encoded,relations,tokens,lifecycle).unwrap()
-}
-struct CompareGradients<'a>{expected:&'a GradientsParams,actual:&'a GradientsParams}
-impl ModuleVisitor for CompareGradients<'_>{
-    fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>){
-        match(self.expected.get::<D>(param.id),self.actual.get::<D>(param.id)){
-            (None,None)=>{},
-            (Some(expected),Some(actual))=>for (a,b) in host(actual).into_iter().zip(host(expected)){
-                assert!(a.is_finite()&&b.is_finite());assert!((a-b).abs()<5e-5*(1.0+b.abs()),"{}: {a} != {b}",param.id.val());
-            },
-            _=>panic!("gradient presence differs for {}",param.id.val()),
-        }
-    }
 }
 #[cfg(feature="cuda")]
 #[test]

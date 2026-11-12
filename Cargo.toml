@@ -78,7 +78,6 @@ burn = { workspace = true, features = ["ndarray"] }
 dre-core.workspace = true
 dre-text.workspace = true
 dre-attention.workspace = true
-dre-kron-hola.workspace = true
 dre-encoder.workspace = true
 dre-relations.workspace = true
 # Same pinned versions as dre-relations / dre-text: `StdRng` is the generator type of `dre_relations::corrupt`.
@@ -95,6 +94,7 @@ sha2 = "=0.10.9"
 burn = { workspace = true, features = ["ndarray"] }
 burn-fusion = { version = "=0.22.1", features = ["test-util"] }
 cubecl-common = { version = "=0.11.1", features = ["channel-stats"] }
+# Root ndarray model tests need these implementations inside encoder dependencies.
 dre-attention = { workspace = true, features = ["cpu-oracle"] }
 dre-kron-hola = { workspace = true, features = ["cpu-oracle"] }
 dre-wavelet = { workspace = true, features = ["cpu-oracle"] }

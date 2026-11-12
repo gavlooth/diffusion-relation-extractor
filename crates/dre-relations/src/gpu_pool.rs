@@ -202,10 +202,6 @@ impl GpuCandidatePool {
         self.sampling_source(&step.context,step.supplied_spans.as_ref().map(|spans|spans.spans.as_slice()))
             .expect("validated step source context")
     }
-    pub fn raw(&self,field:usize)->Tensor<2,Int> {
-        assert!(field<4); let [owners,capacity]=self.valid.dims();
-        self.raw_spans.clone().slice([0..owners,0..capacity,field..field+1]).reshape([owners,capacity])
-    }
     pub fn coordinate(&self,field:usize)->Tensor<2,Int> {
         assert!(field<5); let [owners,capacity]=self.valid.dims();
         self.coordinates.clone().slice([0..owners,0..capacity,field..field+1]).reshape([owners,capacity])

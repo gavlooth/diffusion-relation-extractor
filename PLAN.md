@@ -22,6 +22,14 @@
 
 Keep the completed 19 CUDA behavioral checks, 8 converter checks, real update/save/reload and proposed/provided extraction evidence. Rerun only checks affected by subsequent edits. H016's registration, `KILLED` verdict and frozen results remain unchanged.
 
+**Deletion-only follow-through (2026-11-12).** Removed caller-free raw-event/combined-readout
+wrappers, unused pool raw-field accessor, obsolete mixed/scorer/span-mean helpers, and
+caller-free Rust test support. Tile parity still exercises the shared exact evaluator.
+Removed orphan tests for deleted EXP004/NaN/tuning tools, the nonexistent
+v10 gate and its unused bundle input, and the redundant direct mixer dependency. Keep
+exact supplied primitives, CPU-oracle feature dependencies, manual platform diagnostics,
+and historical pins/results. The deployed source/binary and running service are unchanged.
+
 ### Every review item and its disposition
 
 | ID | Finding | Action | Completion evidence |
