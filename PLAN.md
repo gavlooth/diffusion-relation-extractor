@@ -80,7 +80,10 @@ Cost: about 10–20 s per document from the measured per-document times, so roug
 
 **Plan.** H017 selects τ by maximum choosing-half micro-F1 over zero and saved final-step probabilities (ties: smallest τ), then tests that single τ on the separate report half with the existing paired bootstrap/runner/decide rule. Signature: F1 up, `min_effect=0`; guardrail: judged-only precision not down. Report the actual recall/TP/FP/unjudged tradeoff and CPU preparation cost. There is no arbitrary 90%-retention or half-the-errors gate. Unknown labels remain unknown regardless of the outcome.
 
-If H017 survives, apply the frozen floor as **post-selection rejection without replacement**, identically at every recorded step. Saved selected-fact rows replay exactly this rule, not a pre-selection floor that can choose an alternative. Report with/without it once and version the selection identity. Item 2b remains outside approval; no automatic case for changing label policy follows from a failed floor.
+**H017 completed: no change.** Committed/reviewed offline replay selectedτ0.04840656652417986 from678 choosing thresholds; every tau0 document/step exactly matched the native referee. Separate report20: F1 0.296443→0.295455, Δ−0.000988,95%CI[−0.008435,+0.006969]; judged-only precision0.449102→0.493103,Δ+0.044002,CI[+0.027985,+0.059162]; recall0.221239→0.210914. TP150→143,FP184→147,FN528→535; emitted/distinct raw597→482,unjudged232→164. Existing runner/decide verdict **KILLED**: no demonstrated F1 benefit, not proof of harm. CPU preparation370.919ms/262,184,960B maxRSS; zero GPU pause. Preserve unfloored policy and partial unknowns. Full curve/paired verdict/provenance in `experiments/H017-circuit-probability-abstention` on Spark; ledger records exact paths/hashes.
+
+
+No floor or selection-policy change is admitted by H017. Item 2b remains outside approval; this precision/recall tradeoff does not justify changing unknown labels.
 
 ### Item 1 — endpoint feedback and the fact/EMPTY balance
 

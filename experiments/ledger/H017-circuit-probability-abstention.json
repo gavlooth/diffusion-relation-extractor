@@ -1,7 +1,7 @@
 {
   "id": "H017-circuit-probability-abstention",
   "created": "2026-11-12T00:00:00Z",
-  "status": "registered",
+  "status": "killed",
   "claim": "A circuit-event probability floor selected on the fixed choosing half improves held-out judged-label F1 compared with the identical unfloored selected outputs. This is not annotation-complete precision or calibrated fact correctness.",
   "mechanism": "After the existing exact circuit, duplicate and document-constraint selection, remove a selected fact when its own slot event probability is below tau. Do not replace it with another candidate or change any span, score, entity identity, EMPTY probability, denoising state, model tensor, or training target. Apply the same eventual floor at every recorded step. Select tau from {0} union the distinct final-step choosing-half event probabilities, maximizing micro F1 on choosing; ties choose the smallest tau. Report all choosing precision/recall/F1/output/unjudged values. Evaluate the one frozen tau on the report half once. This post-selection rejection semantics makes the saved selected-fact rows sufficient for exact replay; a pre-selection floor with replacement is a different unregistered mechanism.",
   "signature": [{"metric":"f1","direction":"up","min_effect":0}],
@@ -38,5 +38,23 @@
     ]
   }],
   "review":{"status":"approved","notes":"Independent different-model falsification review approved exact post-selection rejection mechanism, choosing/report split, min_effect zero and precision guardrail. Re-review approved the sorted event sweep with per-document labelled/raw fact occurrence counts, >=tau ties and smallest-threshold tie rule; Rust-added report record hashes close the line-only frozen manifest interface; native zero-floor per-document/per-step parity and nonempty reportIdentity checks precede numerical analysis. No threshold/model analysis ran before approval. Exact review text and reviewer identity retained in ignored session report."},
-  "decision":null
+  "decision":{
+    "verdict":"KILLED","test_index":0,"decided_at":"2026-11-12T08:42:09.598Z",
+    "tau":0.04840656652417986,"choosing_thresholds":678,"report_documents":20,
+    "reason":"No held-out F1 improvement outside paired document noise; retain the current unfloored policy. The precision increase is real but trades away recall; this is not proof the floor worsens F1.",
+    "f1":{"control":0.2964426877470356,"treatment":0.29545454545454547,"difference":-0.0009881422924901129,"ci95":[-0.008435261444526896,0.006969321900516596]},
+    "judged_only_precision":{"control":0.4491017964071856,"treatment":0.49310344827586206,"difference":0.04400165186867644,"ci95":[0.02798494741154161,0.05916231737462003]},
+    "control":{"tp":150,"fp":184,"fn":528,"emitted_slots":597,"distinct_raw_facts":597,"unjudged_slots":232,"recall":0.22123893805309736},
+    "treatment":{"tp":143,"fp":147,"fn":535,"emitted_slots":482,"distinct_raw_facts":482,"unjudged_slots":164,"recall":0.21091445427728614},
+    "cost":{"gpu_pause_minutes":0,"preparation_milliseconds":370.918606,"max_rss_bytes":262184960},
+    "evidence":"/home/christos/dre-scratch/experiments/H017-circuit-probability-abstention/test-0/decision.json",
+    "curve":"/home/christos/dre-scratch/experiments/H017-circuit-probability-abstention/offline/choosing-curve.json",
+    "provenance":"/home/christos/dre-scratch/experiments/H017-circuit-probability-abstention/offline/provenance.json",
+    "registered_entry_commit":"05fb3041b4ca64c2778d8ebd3f4af8f49a38deab",
+    "registered_entry_sha256":"a02ef76877b32c8d87aae5f14969edd1227b01732eca742a2ce0c7d43cd008cf",
+    "input_report_sha256":"4ab80c1fc24707247a40e9eea5ee1d29e6b87651f246faf6e78c796cc5c2e775",
+    "preparer_sha256":"a7cf197c59d7e400ad0c007b0db9bac792dca818e6ab5917bc4b67eb72e33c81",
+    "control_sha256":"7c519726db7690c1a5b0e60636f785ee4a809303823a9c5458a450b229fe99ce",
+    "treatment_sha256":"cdf151382cbd2bdc467b4241b24d9009183af144fcb7d386f236181e0ed58369"
+  }
 }
