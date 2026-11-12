@@ -2,7 +2,7 @@
 
 ## Current plan — address the implementation review (2026-11-11)
 
-**Request:** address every finding from the eyeballed review of `67b24468..e5ef6c1f`. The implementation and verification below are complete; original restoration history remains dated. This is mandated implementation, not a new experiment or a reopening of H016. The owner subsequently authorized production continuation after the final verification report/commit; that separate operation uses the then-live checkpoint, not the raw2074 verification input.
+**Request:** address every finding from the eyeballed review of `67b24468..e5ef6c1f`. Implementation, verification and the subsequently owner-authorized production continuation below are complete; original restoration history remains dated. This is mandated implementation, not a new experiment or a reopening of H016. Production continuation used the live step3417 checkpoint, never the raw2074 verification input.
 
 **Goal:** finish the diffusion mechanism, close its concrete integration gaps, and remove demonstrated waste without changing D1–D10. Correctness verification is part of implementation, not an experiment-survival prerequisite. Quality measurements must be reported honestly; they do not decide whether to complete the owner's required mechanism. Optional changes to the objective or output decision remain separate from these repairs.
 
@@ -151,9 +151,19 @@ Final source78294677 passed CUDA compilation;17 pure/conversion+16 CUDA cases, o
 
 One fixed native54 all-mode run completed. Proposed step1→4: TP/FP/FN63/11/224→64/50/223, F1.34903047→.31920200; fixed first-assignment NLL6.54812314→7.21191121 on52 paired positive documents.53-cluster document bootstrap ΔF1−.02982848 [−.06498175,.01421423], ΔNLL+.66378807 [.38044577,.97256283]. This checkpoint shows no refinement benefit; finishing the mechanism is not a quality verdict. Full evidence and limitations: `docs/benchmarks/triplet_head_cost.md` and Spark `/home/christos/dre-scratch/soft-diffusion-final-20261112-followthrough3/evidence/`.
 
-### Subsequently authorized production continuation
+### Owner-authorized production continuation — completed 2026-11-12
+
+Original authorization, fulfilled below:
 
 After the final-window report/commit, stop/save the old USER service at an update boundary, record the real current `run-1823b/latest`, and convert that live raw checkpoint into a fresh immutable initialization bundle. Preserve applicable weights/Adam/cursor/RNG/schedule; explicitly record new parameters/identities. Build final committed code in a new pinned source/binary directory, retaining old pinned source/unit rollback. Keep production packing and validation cadence, existing idle-GPU/previous-trainer/heartbeat/watchdog guards and child semantics. Start through the normal unit pattern and observe the first finite new update, time/memory/soft-state metrics and checkpoint. Record the actual cutover and rollback command in README/report and commit; no push. This continuation is owner-authorized, not implied by the quality result above.
+
+Actual cutover: the old USER service reached/saved step3417 in `/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/run-1823b/latest`. Its source, weights/Adam, options and old pinned source remained untouched. The separate immutable initialization is `/home/christos/dre-scratch/triplet-runs/soft-diffusion-20261112-2c239a69/initial-bundle`; compatible tensors/moments plus exact cursor/full-u64 RNG/schedule/counters were preserved. Legacy raw conversion directly records v7 architecture/v5 objective/v3 RNG and gamma0.1; applying old-native policy conversion again would be incorrect.
+
+Final committed2c239a69 was built with `--release --features cuda --locked` from the NEW pinned `.../soft-diffusion-20261112-2c239a69/source` in301.873s, not the `/tmp` source (only compiled target cache reused). The same USER unit now uses sibling `bin/prod_train`, `options.json` and `run/`, MainPID3353076/GPU child3353079 at final observation.128documents/8192tokens, row512/2048, FP32/unfrozen encoder, indefinite training, eval24/checkpoint1 cadence, source/binary+idleGPU/previoustrainer checks and fast-core/parentchild supervision are unchanged. Existing unrelated watchdog timers were not altered; a separate instance of the existing heartbeat observer watches the new run and reported healthy.
+
+First update3418 and checkpoint3418 observed:5documents/8082tokens, two physical microbatches,242.600251s, finite loss10.1931716204 and norm89.6945255306, allocator backing peak57,838,414,848B (not peak live); gamma0.0998427868, field visibility/strengths, depth0/1/2/3 counts1/2/1/1 and six detached passes recorded. Service remains active/running; only its parent/child prod_train processes and its GPU owner remained, both execution locks released. Pause8.950317min; rolling used108.317333/240min at03:57:54Z. Evidence: new root `evidence/{summary,first-update,resume-preservation,final-live-state,cutover-pause}.json`.
+
+Rollback: stop the new heartbeat timer and shared service, restore the retained `.../soft-diffusion-20261112-2c239a69/rollback/dre-shared-scorer-20261101.service` over the user unit, daemon-reload and start it. README contains the exact commands. This returns to the untouched old step3417 checkpoint, not to new-head progress. No rollback was performed; continuing training is explicitly owner-authorized despite adverse private-cohort refinement numbers. No push.
 
 ## Original restoration plan and implementation history (2026-11-11)
 

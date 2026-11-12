@@ -124,7 +124,25 @@ Without `--entities`, extraction defaults to `proposed_entities`; with it, extra
 
 Native validation with `eval_modes --modes proposed` skips the supplied-gold-entity diagnostic; `--modes all` is the default. Evaluation prints completed document counts, elapsed time and estimated remaining time, and shares unchanged encoded relation definitions across validation documents. Every standard validation batch writes `REPORT.proposed-tuples.json` beside the chosen `REPORT.json`; the separate explicit frozen `--split test` action remains unchanged. The sidecar's versioned manifest pins the bundle-manifest, model and evaluator hashes plus the exact ordered cohort identity, while each document records its source, language, canonical ID/hash and emitted tuples (entity IDs, source-byte spans and predicate). It is assembled from the same proposed extraction without another model load or forward, atomically finalized by same-directory rename, and retained as evaluation evidence—not a permanent source of labels. The report JSON schema is unchanged; if sidecar finalization fails, the report remains available and the command returns an error.
 
-The current mechanism has Spark CUDA behavioral verification and a real production-shaped update/save/reload. At one migrated checkpoint, native54 first→last F1 was0.3490→0.3192 and fixed-slot gold NLL6.5481→7.2119; this is not evidence of useful refinement. See [cost and verification evidence](docs/benchmarks/triplet_head_cost.md) for cohort identities, uncertainty, rejected ambiguous provided inventories and memory limitations. The owner separately authorized continuing production with the new process after this verification.
+The current mechanism has Spark CUDA behavioral verification and a real production-shaped update/save/reload. At one migrated checkpoint, native54 first→last F1 was0.3490→0.3192 and fixed-slot gold NLL6.5481→7.2119; this is not evidence of useful refinement. See [cost and verification evidence](docs/benchmarks/triplet_head_cost.md) for cohort identities, uncertainty, rejected ambiguous provided inventories and memory limitations. The owner separately authorized the production continuation below.
+
+### Production continuation (2026-11-12)
+
+The USER unit `dre-shared-scorer-20261101.service` now runs pinned commit `2c239a690442e714852c529cf22d211c74ed825c` from `/home/christos/dre-scratch/triplet-runs/soft-diffusion-20261112-2c239a69/source`, with the sibling `bin/prod_train` and mutable `run/`. Initialization is the separate immutable `initial-bundle/`, converted from the **live** `dataset-labels-20261103/run-1823b/latest` saved at step3417, not the raw2074 verification copy.
+
+Compatible weights/Adam, full-u64 loader/RNG/cursor/schedule and counters were preserved. New model/objective/RNG identities are v7/v5/v3; new gamma initializes0.1. Production128document/8192token limits,512token/2048query row targets, FP32, unfrozen encoder, indefinite training, validation every24updates and checkpoint everyupdate are unchanged. The old pinned source, binary/options/checkpoint and unit backup remain available.
+
+First new update3418 completed and saved:5documents/8082tokens,242.600251s, finite loss10.19317162 and gradient norm89.69452553, backing peak57,838,414,848B (not peak live). Gamma became0.09984279; depth0/1/2/3 exposure counts1/2/1/1 and six physical detached passes were recorded. Same idle-GPU/old-trainer/source-identity checks, fast-core affinity and parent/child supervision remain; `dre-soft-diffusion-heartbeat-20261112.timer` observes the new run and reported healthy. These are execution checks, not a quality improvement claim.
+
+Evidence is under that root's `evidence/`, especially `summary.json`, `first-update.json`, `resume-preservation.json`, `final-live-state.json` and `cutover-pause.json`. Roll back only explicitly, using the retained old step3417 run (new-head progress cannot be loaded by the old architecture):
+
+```sh
+R=/home/christos/dre-scratch/triplet-runs/soft-diffusion-20261112-2c239a69
+systemctl --user stop dre-soft-diffusion-heartbeat-20261112.timer dre-shared-scorer-20261101.service
+cp "$R/rollback/dre-shared-scorer-20261101.service" "$HOME/.config/systemd/user/dre-shared-scorer-20261101.service"
+systemctl --user daemon-reload
+systemctl --user start dre-shared-scorer-20261101.service
+```
 
 ### Checkpoint boundary and dataset label conversion
 
