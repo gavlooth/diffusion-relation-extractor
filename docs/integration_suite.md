@@ -19,7 +19,7 @@ Run from that source directory so `cubecl.toml` is applied. Build before pausing
 
 ## Explicit current inputs
 
-There is no safe current checkpoint/options default. Supply a current v7 raw bundle with compatible Adam and saved options. A v6 bundle needs explicit separate-output architecture conversion. Previous native v4-objective/v2-RNG bundles need `migrate_soft_diffusion --source OLD --output NEW --source-kind soft-diffusion-policy-update`; this preserves model/Adam/resume bytes including learned gamma and records changed future sampling. Native resume never resets gamma or moments. Averaged initialization has explicitly fresh optimizer state.
+There is no safe current checkpoint/options default. Supply a current v8 raw bundle with compatible Adam and saved options. Native v7 bundles require `migrate_soft_diffusion --source OLD --output NEW --source-kind empty-depth-bias`; all old parameters, Adam moments/clocks and resume bytes remain exact, while only the four depth unaries and their moments start at0. A v6 bundle needs explicit separate-output architecture conversion. Native resume never resets learned gamma or moments. Averaged initialization has explicitly fresh optimizer state.
 
 ```sh
 bun scripts/integration_suite.mjs \

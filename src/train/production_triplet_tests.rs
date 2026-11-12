@@ -1835,6 +1835,8 @@ fn training_prefixes_match_extraction_and_preserve_completed_documents_gpu(){
         }
         assert_eq!(training.byte.to_data(),extracted.byte.to_data());
         assert_eq!(training.absent.to_data(),extracted.absent.to_data());
+        assert_eq!(training.input_depth.to_data(),extracted.input_depth.to_data());
+        assert_eq!(training.input_depth.clone().reshape([2]).to_data().try_to_vec_as::<i64>().unwrap(),vec![depth as i64;2]);
     }
     let documents=[Document{example:0,row:0,document:0,first_token:0,queries:0..2}];
     let mut seen=BTreeSet::new();
@@ -1846,6 +1848,13 @@ fn training_prefixes_match_extraction_and_preserve_completed_documents_gpu(){
     assert_eq!(seen,(1..dre_relations::triplet_head::TRIPLET_STEPS).collect());
     let previous=training.clone();training.advance(&extracted,0.5).unwrap();
     keep_training_documents(&mut training,previous.clone(),&[false,false]);
+    assert_eq!(training.input_depth.to_data(),previous.input_depth.to_data());
+    let mut mixed=FieldState::hidden(&plan,&domains,&reference,2,0).unwrap();
+    for depth in 1..dre_relations::triplet_head::TRIPLET_STEPS{
+        let before=mixed.clone();mixed.advance(&extracted,0.5).unwrap();
+        keep_training_documents(&mut mixed,before,&[false,true]);
+        assert_eq!(mixed.input_depth.clone().reshape([2]).to_data().try_to_vec_as::<i64>().unwrap(),vec![0,depth as i64]);
+    }
     assert_eq!(training.relation.to_data(),previous.relation.to_data());
     assert_eq!(training.byte.to_data(),previous.byte.to_data());
     assert_eq!(training.absent.to_data(),previous.absent.to_data());

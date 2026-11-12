@@ -72,6 +72,9 @@ pub(crate) struct DocumentGoldLikelihood {
     pub training_assignment: Vec<usize>,
     /// Training's per-step `joint_nll` formula for this one document (logical documents = 1).
     pub joint_nll: Vec<f32>,
+    /// The two actual training-objective components, including configured fixed weights.
+    pub positive_nll: Vec<f32>,
+    pub conditional_empty_nll: Vec<f32>,
     pub triples: Vec<GoldTripleLikelihood>,
     pub projection:Vec<GoldProjectionStep>,
 }
@@ -267,19 +270,24 @@ impl<'a> GoldLikelihoodRun<'a> {
             self.result.training_assignment = assignment;
         }
         let events = prepared.events.as_ref().ok_or("gold likelihood must start at step one")?;
-        let joint_nll = document_event_loss(step, events, documents, 1,
+        let ([positive_nll,empty_nll],_) = document_event_losses(step, events, documents, 1,
             self.config.train.pointer_loss_weight, self.config.train.empty_loss_weight);
+        let joint_nll=positive_nll.clone()+empty_nll.clone();
         let Some(roots) = roots else {
-            self.result.joint_nll.push(host(joint_nll)[0]);
+            let values=host(Tensor::cat(vec![joint_nll,positive_nll,empty_nll],0));
+            self.result.joint_nll.push(values[0]);
+            self.result.positive_nll.push(values[1]);
+            self.result.conditional_empty_nll.push(values[2]);
             return Ok(());
         };
         let posterior = step.prepared().root_log_posterior();
         let branches = posterior.dims()[2];
         let records = prepared.inventory.records.len();
-        let packed = host(Tensor::cat(vec![joint_nll, posterior.reshape([branches]), roots.reshape([records * branches])], 0));
+        let packed = host(Tensor::cat(vec![joint_nll,positive_nll,empty_nll,posterior.reshape([branches]), roots.reshape([records * branches])], 0));
         self.result.joint_nll.push(packed[0]);
-        let posterior = packed[1..1 + branches].iter().map(|&value| f64::from(value)).collect::<Vec<_>>();
-        let (positive, _) = matching_raw_roots(&prepared.inventory, &packed[1 + branches..], branches);
+        self.result.positive_nll.push(packed[1]);self.result.conditional_empty_nll.push(packed[2]);
+        let posterior = packed[3..3 + branches].iter().map(|&value| f64::from(value)).collect::<Vec<_>>();
+        let (positive, _) = matching_raw_roots(&prepared.inventory, &packed[3 + branches..], branches);
         let slots = self.slots;
         let joint = |target: usize, slot: usize| host_log_union(posterior.iter().zip(&positive[target * slots + slot])
             .map(|(root, event)| root + event));

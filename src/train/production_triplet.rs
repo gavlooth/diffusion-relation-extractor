@@ -495,6 +495,7 @@ fn keep_training_documents(state:&mut FieldState,previous:FieldState,enabled:&[b
     let [batch,queries,labels]=state.relation.dims();let width=state.token[0].dims()[2];let classes=state.byte.dims()[3];
     let disabled=Tensor::<1,Bool>::from_data(TensorData::new(enabled.iter().map(|v|!*v).collect::<Vec<_>>(),[batch*queries]),
         &state.relation.device()).reshape([batch,queries,1]);
+    state.input_depth=state.input_depth.clone().mask_where(disabled.clone().reshape([batch,queries]),previous.input_depth);
     state.relation=state.relation.clone().mask_where(disabled.clone().expand([batch,queries,labels]),previous.relation);
     for field in 0..4{state.token[field]=state.token[field].clone().mask_where(disabled.clone().expand([batch,queries,width]),previous.token[field].clone());}
     state.byte=state.byte.clone().mask_where(disabled.clone().unsqueeze_dim::<4>(3).expand([batch,queries,4,classes]),previous.byte);

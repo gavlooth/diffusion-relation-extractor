@@ -53,6 +53,7 @@ impl TripletDenoiserConfig {
             evidence_start_mask:embedding.init([h],device), evidence_end_mask:embedding.init([h],device),
             relation_field:field(),subject_field:field(),object_field:field(), evidence_start_field:field(),evidence_end_field:field(),
             step_bias, soft_fields:SoftFieldParameters::new(device),
+            empty_depth_bias:Initializer::Zeros.init([TRIPLET_STEPS],device),
             graph_interaction:Initializer::Constant { value:0.1 }.init([1],device), query_norm:RmsNormConfig::new(h).init(device),
             sparse_global_attention_1:SparseGlobalAttention1::new(&sparse,device),
             graph:GraphMixerConfig::new().with_hidden(h).with_heads(self.heads).with_head_dim(self.head_dim).with_graph_hidden(self.graph_hidden).with_precision(self.precision).init(device),
@@ -93,6 +94,7 @@ pub struct TripletDenoiser {
     pub evidence_start_field:Linear,pub evidence_end_field:Linear,
     pub query_norm:RmsNorm,
     pub step_bias:Param<Tensor<1>>,pub soft_fields:SoftFieldParameters,pub graph_interaction:Param<Tensor<1>>,
+    pub empty_depth_bias:Param<Tensor<1>>,
     pub sparse_global_attention_1:SparseGlobalAttention1,pub graph:GraphMixer,pub sparse_global_attention_2:SparseGlobalAttention2,
     pub head_norm:RmsNorm,pub relation_head:Linear,pub evidence_start_query:Linear,pub evidence_end_query:Linear,
     pub pointer_head:PointerHead,pub joint_circuit:JointCircuit,
@@ -391,14 +393,16 @@ impl TripletDenoiser {
             prepared:OnceLock::new(),decisions:OnceLock::new(),read_only:OnceLock::new()})
     }
 
-    /// Shared denoising operation: no step/noise input and no sampled commitment.
+    /// Input depth is actual own-prediction advances and must be in0..TRIPLET_STEPS.
+    /// Extraction queries depths0..3; a state advanced after the terminal pass is not queried.
     pub fn step(&self,plan:&SlotPlan,slots:&SlotTensors,cache:&TripletSourceCache,context:&SourcePointerContext,
         relations:&Tensor<2>,domains:&RelationDomains,state:&FieldState,reference:&FieldReference,
         supplied_spans:Option<&[Vec<Vec<[usize;4]>>]>)->Result<TripletStep,String>{
         let (batch,queries,h)=(plan.batch(),plan.slots_per_row(),self.hidden);let device=context.values.device();
         if state.relation.dims()!=[batch,queries,relations.dims()[0]]||relations.dims()[1]!=h
             ||state.no_relation>=relations.dims()[0]||state.byte.dims()!=[batch,queries,4,context.byte_classes]
-            ||state.token.iter().any(|field|field.dims()!=[batch,queries,context.none+1]){
+            ||state.token.iter().any(|field|field.dims()!=[batch,queries,context.none+1])
+            ||state.input_depth.dims()!=[batch,queries]{
             return Err("soft state/source/inventory shape mismatch".into());
         }
         let visibility=self.soft_fields.visibility(state);
@@ -451,6 +455,11 @@ impl TripletDenoiser {
             context.byte_outside.clone().float(),context.outside.clone().float().reshape([owners,width]));
         let mut weights=std::array::from_fn(|_|None);
         let mut relation_weights=(state.relation.clone()-1.0)*strength(0);
+        let correction=self.empty_depth_bias.val().select(0,state.input_depth.clone().reshape([owners]))
+            .reshape([batch,queries,1]);
+        // Apply inside the shared circuit measure, not to a selected saved score.
+        let empty=relation_weights.clone().slice([0..batch,0..queries,state.no_relation..state.no_relation+1])+correction;
+        relation_weights=relation_weights.slice_assign([0..batch,0..queries,state.no_relation..state.no_relation+1],empty);
         if let Some(indices)=&exact{
             let selected=indices.clone().slice([0..batch,0..queries,0..1]);let labels=relations.dims()[0];
             let values=Tensor::<1,Int>::arange(0..labels as i64,&device).reshape([1,1,labels]);

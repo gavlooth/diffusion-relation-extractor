@@ -665,3 +665,32 @@ fn gpu_soft_diffusion_exact_support() {
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     exact_support();
 }
+
+#[test]
+#[ignore="requires the parent-controlled CUDA window and DRE_TEST_GPU=1"]
+fn gpu_empty_depth_unary_matches_shared_circuit_weighting() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device();device.seed(731);
+    let (mut head,_layout,plan,cache,context,_)=fixture(&device);
+    let (domains,reference,mut state)=hidden_state(&plan,&context,3,2);
+    let slots=plan.tensors(&device);let relations=relation_vectors(3,&device);
+    let zero=head.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,None).unwrap();
+    state.input_depth=int(vec![0,3],[1,2],&device);
+    let same=head.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,None).unwrap();
+    close(&values(&zero.prepared().conditional_log_marginals(false).0),
+        &values(&same.prepared().conditional_log_marginals(false).0),0.0);
+    set(&mut head.empty_depth_bias,float(vec![-0.7,0.2,0.8,-0.3],[4],&device));
+    let changed=head.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,None).unwrap();
+    let relation_weights=float(vec![0.0,0.0,-0.7,0.0,0.0,-0.3],[1,2,3],&device);
+    let expected=zero.circuit.weighted(&[Some(relation_weights),None,None,None,None],2);
+    let expected=expected.prepared(&zero.supplied);
+    let actual=changed.prepared().conditional_log_marginals(false).0;
+    close(&values(&actual),&values(&expected.conditional_log_marginals(false).0),5e-5);
+    close(&values(&actual.exp().sum_dim(2)),&[1.0,1.0],5e-5);
+    let gradients=changed.prepared().conditional_log_marginals(false).0.slice([0..1,0..2,2..3]).sum().neg().backward();
+    let gradient=head.empty_depth_bias.val().grad(&gradients).unwrap();
+    let gradient=values(&gradient);
+    assert!(gradient[0].is_finite()&&gradient[3].is_finite());
+    assert!(gradient[0].abs()>0.0&&gradient[3].abs()>0.0);
+    assert_eq!(gradient[1..3],[0.0,0.0]);
+}

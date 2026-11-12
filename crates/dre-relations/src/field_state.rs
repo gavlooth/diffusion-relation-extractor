@@ -158,6 +158,8 @@ pub struct FieldState {
     pub token: [Tensor<3>; 4],
     pub byte: Tensor<4>,
     pub absent: Tensor<3, Bool>,
+    /// Number of own-prediction advances actually applied to each slot.
+    pub input_depth: Tensor<2, Int>,
     exact: Option<ExactFields>,
     pub no_relation: usize,
 }
@@ -176,7 +178,8 @@ impl FieldState {
         let token=reference.token_marginal()*positive.clone();
         let byte=reference.byte_marginal().unsqueeze_dim::<4>(2).expand([batch,queries,4,reference.classes])*positive.unsqueeze_dim::<4>(2);
         Ok(Self{relation,token:std::array::from_fn(|_|token.clone()),byte,
-            absent:Tensor::<3,Bool>::full([batch,queries,9],true,&device),exact:None,no_relation})
+            absent:Tensor::<3,Bool>::full([batch,queries,9],true,&device),
+            input_depth:Tensor::zeros([batch,queries],&device),exact:None,no_relation})
     }
     /// Upload only indexed values/sharpness/absence; form full-support mixtures on the device.
     pub fn from_shown(plan: &SlotPlan, domains: &RelationDomains, reference: &FieldReference, labels: usize,
@@ -223,7 +226,8 @@ impl FieldState {
         let [batch, queries, _] = relation.dims(); let device = relation.device();
         let detach3 = |x: Tensor<3>| if device.is_autodiff() { x.autodiff().detach() } else { x.detach() };
         Self { relation: detach3(relation), token: token.map(detach3), byte: if device.is_autodiff() { bytes.autodiff().detach() } else { bytes.detach() },
-            absent: Tensor::<3,Bool>::full([batch,queries,9],false,&device), exact:None,no_relation }
+            absent: Tensor::<3,Bool>::full([batch,queries,9],false,&device),
+            input_depth:Tensor::zeros([batch,queries],&device),exact:None,no_relation }
     }
     /// Change only the autodiff wrapper, never retain a prior pass's tape.
     pub fn detached_for(&self,autodiff:bool)->Self{
@@ -273,6 +277,7 @@ impl FieldState {
         self.byte = self.byte.clone() * (1.0 - eta) + prediction.byte.clone() * eta;
         let [batch, queries, _] = self.relation.dims();
         self.absent = Tensor::<3,Bool>::full([batch,queries,9],false,&self.relation.device());
+        self.input_depth = self.input_depth.clone() + 1;
         self.apply_exact();
         Ok(())
     }

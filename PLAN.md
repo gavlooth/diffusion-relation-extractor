@@ -1,5 +1,11 @@
 # Restore soft-masked diffusion in the relation head
 
+## Learned per-depth EMPTY unary (2026-11-13, H022)
+
+The owner requested four learned EMPTY corrections inside the normalized shared circuit, not a loss multiplier or external rejection. The isolated model branch starts from exact deployed `c235c494`; undeployed endpoint/sampler interventions are excluded. `FieldState.input_depth` counts executed own-state advances independently of visibility/emission and preserves disabled training documents; the same state interface covers matching, corruption, detached prefixes, attached mixed-depth training and extraction. Zero initialization leaves the imported distribution unchanged.
+
+H022's independent-reviewed finite-contract tier survived the actual Spark runner/decider at `/home/christos/dre-scratch/experiments/H022-learned-empty-depth-bias/test-0/decision.json`:32 engineered cases/1416 checks,0.141s CPU,47.2MB peak RSS and no GPU pause. This is abstract arithmetic correctness only, not implementation correctness, usefulness or improved F1. The separately registered early real screen is12 paired updates from identical saved state, snapshots4/8/12 and eight predetermined held-out ReDocRED documents. Average the original matching-based per-document target objective over snapshots before document bootstrap; retain separate actual positive/conditional EMPTY terms, assignment movement and first/last FP/TP/F1. Adoption remains contingent on that later native decision; current production is unchanged during implementation/build.
+
 ## Current implementation — abstention, feedback, proposals and update cost (2026-11-12)
 
 **Request:** the owner approved proceeding with all four workstreams: (1) diagnose endpoint feedback, (2) evaluate circuit-probability abstention, (3) evaluate proposals, (4) profile then reduce update cost without changing mathematics. D1–D10 remain binding. Item 2b is **not approved**: partial unknowns remain unknown, never EMPTY. Model ideas require committed registration, independent different-model review, cheapest-tier survival and the existing runner/decide protocol before implementation or GPU evaluation.
