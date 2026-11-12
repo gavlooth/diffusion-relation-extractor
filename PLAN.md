@@ -1,5 +1,138 @@
 # Restore soft-masked diffusion in the relation head
 
+## Next plan — abstention, feedback, proposals and update cost (2026-11-12)
+
+**Request:** a plan for the four improvement suggestions made after the cutover: (1) stop endpoint feedback from tilting slots toward "fact", (2) teach the model to say EMPTY, (3) better proposal sampling, (4) cheaper updates. This section is a plan only: no code, training, pause or deployment change comes with it. D1–D10 stay as they are.
+
+Items 1–3 change what the model computes or learns, so each gets a ledger entry and an independent critic review before its GPU run (`experiments/README.md`; next free id H017). Step 0 and item 4 change no model behaviour and need neither.
+
+### What the measurements say
+
+Sources: live run `soft-diffusion-20261112-2c239a69/run/metrics.jsonl` (validations at updates 3432 and 3456, 54 documents); the pre-cutover check `soft-diffusion-final-20261112-followthrough3/evidence/` (same 54 documents, checkpoint after one new-head update); old head `dataset-labels-20261103/run-1823b/metrics.jsonl`.
+
+| Fact | Number |
+|---|---|
+| Slots that emit a fact, new head, update 3456, last step | 14,281 of 15,616 (91%) |
+| Probability of an emitted fact | median 0.02, mean 0.09, 5% above 0.5 |
+| What the labels can judge | 164 distinct facts (89 right, 75 wrong); 14,112 slot outputs cannot be judged either way |
+| Where the 75 wrong ones are | all in the 2 ReDocRED documents, the only source whose labels list every fact |
+| ReDocRED slice, last step, new head 3456 | 202 of 512 slots emit; 12 right, 75 wrong, 46 missed (precision 14%) |
+| ReDocRED slice, old head 3408 | 273 of 512 slots emit; 12 right, 109 wrong, 46 missed (precision 10%) |
+| Slots emitting by source (pre-cutover check) | ReDocRED 25%, RED-FM 97%, SRED-FM 93%, KLUE 59% with zero gold facts |
+| EMPTY probability per slot, step 1 → step 4 (3456) | 0.039 → 0.025 |
+| Overall first → last step (3456) | right 79 → 89, wrong 17 → 75 |
+| Right answers outside ReDocRED, old head 3408 vs new 3456 | 100 vs 77 of 229 |
+| Gold facts by model probability (pre-cutover, 287 gold) | 73 at ≥0.1; 87 between 0.001 and 0.1; 127 below 0.001 |
+| Gold facts in the candidate pool / selected (pre-cutover) | 161 / 64; 97 pooled gold facts lost to another fact, EMPTY or a constraint |
+| Gold mentions present in the pool | 666 of 734 (91%) |
+| Invalid draws | 27–38% per step; 99.8% are a start/end pair that is not a span |
+| Unique tuples per slot from 160 draws | 52.6 |
+| One production-sized update (90 documents, 576 s) | source-derived negatives 198 s, head backward 99 s, encoder backward 84 s, all-hidden matching pass 47 s, relation encoder 30 s, prior backward 29 s, encoder forward 22 s |
+| Live cost | 155 s per update (mean of the last 40); validation 312–371 s every 24 updates |
+
+**Corrections to the suggestions as first given.**
+
+- "Refinement lowers precision from 82% to 54%" is true of the judged facts only, and every judged wrong fact sits in two ReDocRED documents. On the other 52 documents a wrong fact is invisible to the metric. The headline F1 therefore says little about precision; it mostly tracks recall on partially labelled sources.
+- Neither head abstains. Both emit a fact in about nine slots of ten, most with a probability of a few percent. Outside ReDocRED, a slot without a gold fact has no training target at all (`unmatched_empty_known` is true only for ReDocRED), so nothing teaches EMPTY there. This is the largest defect and it is item 2, not item 1.
+- Item 3 was oversold. The pool already holds about as many gold facts (161) as have probability ≥0.001 (160), and 97 pooled gold facts still lose selection. Recall is limited by the probability the model gives gold facts and by slots choosing the same facts, not mainly by sampling. The sampler work below is kept for its cost saving; its recall gain must be shown before anything larger is built.
+- Against the old head, the new one is no worse on ReDocRED (same 12 right, fewer wrong) and has 23 fewer right answers on the partially labelled sources.
+
+### Order of work and expected return
+
+Expected gains are judgments from the numbers above, not measurements.
+
+| Order | Work | Expected gain | Cost |
+|---|---|---|---|
+| 0 | A yardstick that can see wrong facts | Makes items 1–3 judgeable; today 2 documents decide precision | Reporting code plus one inference run of about 15 minutes |
+| 4 | Cheaper updates | Up to a third of update time from one loss; more training per day with the same mathematics | Engineering only; starts at once, independent of the rest |
+| 2 | Abstention | Largest: removes most low-probability output; measured on the yardstick | Output floor: none in training. EMPTY training on partial sources: an owner decision |
+| 1 | Endpoint feedback | Removes the step-1 → step-4 rise in emitted facts if the cause is confirmed | One inference comparison, then a small circuit change |
+| 3 | Proposals | Fewer wasted draws; recall gain unproven | Two small sampler changes after one inference check |
+
+### Step 0 — a yardstick that can see wrong facts
+
+No model change. Extend the existing validation and diagnostic reports; do not add a second evaluator.
+
+1. Report, per source and per step: slots emitting a fact, distinct facts emitted per document, and the split right / wrong / unjudged. Keep overall F1, and add precision, recall and F1 on documents whose labels list every fact, as a separate line.
+2. Fix a larger cohort of such documents: the ReDocRED documents of the 216-document validation set (the id list `native216-redocred-ids.json` that `experiments/README.md` describes), extended with further ReDocRED dev documents to at least 40 if the data holds them. Record ids and hashes once; never tune on the documents used for reporting (split the cohort in two halves: one for choosing, one for reporting).
+3. For every emitted fact write one row: document, slot, step, fact probability, that slot's EMPTY probability, judged right / wrong / unjudged. One saved run then answers any later question about a probability floor without another GPU run.
+4. Paired bootstrap over documents gives the noise of every difference reported below.
+
+Cost: about 10–20 s per document from the measured per-document times, so roughly 15 minutes of paused training for the cohort (estimate).
+
+### Item 2 — abstention
+
+**Problem.** A slot emits whenever its best tuple is more probable than EMPTY, and EMPTY holds 2–4% of a slot's probability. On partially labelled sources nothing ever trains EMPTY.
+
+**Candidates.**
+
+| | Change | Expected gain | Cost and risk |
+|---|---|---|---|
+| 2a | Output floor: emit a fact only if its circuit probability is at least τ and above EMPTY. τ is one reported number, chosen on the choosing half of the Step 0 cohort | Removes the low-probability bulk at once; 95% of emitted facts are below 0.5 | No training. The circuit still decides (D8); no learned scorer. Works only as far as the probabilities separate right from wrong; Step 0's rows show that before any code |
+| 2b | EMPTY targets for unmatched slots of partially labelled documents, with a small weight (most unmatched slots are assumed empty) | Teaches abstention where 52 of 54 validation documents live | Reverses the standing rule "an unlabelled fact is never a negative"; real unlabelled facts are pushed down too. Needs the owner's yes |
+| 2c | More weight or share for ReDocRED, the one source with EMPTY targets | Small; EMPTY loss is already present in 42% of recent updates | Shifts the model toward one English source |
+| 2d | Known false tuples at every refinement depth: rated negatives and boundary errors (in the loss now), and the 449 checked false assertions from 46 training documents (collected, but `checked_training_negatives` is unset in the production options) | Small: a tuple complement lowers single tuples, not the urge to emit | Switching the checked set on is cheap; decide after 2a |
+
+**Plan.** Do 2a first. Its test is free once Step 0 has run: on the choosing half, sweep τ over the saved rows and read precision, recall and F1 on fully labelled documents, plus emitted facts per document on the others. **Predicted:** at the τ that keeps at least nine of ten right answers, wrong answers on the fully labelled half fall by more than half. **No effect** means right and wrong facts have the same probability distribution (the curve is flat); then 2a is dropped and the case for 2b is made to the owner with those curves.
+
+If 2a holds: add τ to the selection rule in `src/extract/selection.rs` as one named constant with its evidence, apply it at every step so first/last numbers stay comparable, and report both with and without it for one validation. Ask the owner about 2b separately; it is a label-policy change, not part of 2a.
+
+### Item 1 — endpoint feedback and the fact/EMPTY balance
+
+**Hypothesis.** `SharedRootCircuit::weighted` applies endpoint evidence only to the fact side of a slot. A state that is confident about where its spans are multiplies the fact side by up to `exp(κρ)` per endpoint component and leaves EMPTY untouched, so "sure about where" becomes "there is a fact". Measured so far, consistent but not proof: EMPTY probability per slot falls from 0.039 to 0.025 between step 1 and step 4, and judged wrong facts rise 17 → 75, all on ReDocRED.
+
+**Cheapest test (inference only, Step 0 cohort, one saved checkpoint).** Run steps 2–4 five ways and compare slots emitting, right and wrong on the fully labelled half:
+
+1. as now;
+2. relation evidence only (endpoint weights off);
+3. no circuit evidence at all (the soft state still feeds the denoiser);
+4. K1 — endpoint evidence rescaled so that it cannot change the fact side's total when the circuit agrees with the state: `w(v) = κρ·Z(v) − log Σ_u Q(u)·exp(κρ·Z(u))`, `Q = Z/(1−e)`, and `w = 0` where the slot's fact mass `1−e` is zero;
+5. K2 — endpoint evidence applied on both sides of the fact/EMPTY split, so that for a given circuit state it cannot change the balance at all.
+
+**Predicted if the hypothesis is right:** variants 2, 4 and 5 remove most of the step-1 → step-4 rise in emitting slots and wrong facts, and right answers stay within noise. **No effect:** variant 2 emits as many as variant 1. Then the rise comes from the denoiser's soft input, not from circuit evidence; item 1 is dropped and the remedy is training time plus item 2.
+
+Before the GPU run, extend the existing 64-bit enumeration test of mixed evidence (`shared_root_positive_only_mixed_evidence_fp64_gpu`) to K1 and K2 and read the fact/EMPTY log odds for three states: no information, confident and agreeing with the circuit, confident and wrong.
+
+**If confirmed.** Adopt whichever of K1 or K2 keeps more right answers. K2 needs no new arithmetic (soft endpoint weights go to both sides); K1 keeps EMPTY free of endpoint evidence at the cost of one log-sum per field. Hard supplied endpoints stay fact-side only in both, as D2 requires, so the split in `weighted` remains for them. The soft state still conditions the circuit and is still zero when a field is hidden (D3). Record the superseded kernel in `docs/references/soft_diffusion.md` with its history; bump the kernel identity with an explicit conversion (no tensor changes); training continues under the new kernel.
+
+### Item 3 — proposals
+
+**What the numbers allow.** Two cheap defects are certain; a recall gain is not.
+
+- 27–38% of draws are a start and an end that do not form a span.
+- All five fields of draw *k* use the same quantile shift `k/40` (`sample_positive_stratified`: `slot_uniforms + shifts`), so the 40 draws of a step walk one diagonal of the five-field space instead of covering combinations. 160 draws give only 52.6 distinct tuples per slot.
+
+**Check first (diagnostic, inference only).** Put every gold tuple into the pool by hand and count how many are selected. **Predicted from the probability table:** few of the 126 unpooled gold facts win, because most have probability below 0.001. If recall rises by less than its noise, no sampler change is justified by recall, and the two changes below are judged on cost alone. If it rises clearly, sampling is worth more than assumed and the larger option 3c is costed.
+
+| | Change | Expected gain | Cost |
+|---|---|---|---|
+| 3a | A different stride per field for the draw shifts (a proper lattice instead of the diagonal) | More distinct tuples per draw; assumed 1.5–2× | A few lines; draws stay reproducible; RNG identity bump |
+| 3b | Draw the end given the start only from ends that form a span: the end token at or after the start token, and the end byte after the start byte when both fall in one token, by rescaling the uniform inside the existing scan | Invalid draws from about a third to near zero | One kernel change in `circuit_sample.rs` and the byte draw in `gpu_sampling.rs`; candidates are still scored by the exact circuit probability, so output stays exact |
+| 3c | Two steps: propose spans, then run the supplied-span circuit on them (that mode has no invalid draws and 84% gold coverage with gold spans) | Possibly large | A new pipeline step whose span recall caps everything; only after the check above shows sampling limits recall |
+
+**Plan.** Run the check. Then 3a and 3b together, measured on the 54 documents: distinct tuples per slot, invalid share, gold in pool, right/wrong, and time per document. If the pool is as good with fewer draws, lower the draws per step and bank the time. 3c stays unbuilt unless the check calls for it.
+
+### Item 4 — cheaper updates
+
+Same mathematics unless stated; every change is checked by equal loss and gradients on a fixed batch.
+
+1. **Source-derived negatives: 198 s of 576 s for a loss term of 0.001–0.012.** `source_false_tuple_loss` loops over documents; each pass builds membership masks over the whole pool, compacts them with a count read back to the host, and evaluates its events separately. The event evaluation itself is cheap (the batched partial-negative term costs 1.6 s). First split the 198 s by sub-phase with the existing profiler on one update; then build the masks for all documents in one pass, compact once, evaluate once, and form the per-document means by indexed sums. Expected: most of the 198 s (assumed; the split decides).
+2. **If membership itself dominates:** replace the broadcast comparison with a search over sorted packed keys.
+3. **Fallback with a changed estimator (needs a ledger entry):** compute this term on a random quarter of updates at four times the weight. Same expectation, a quarter of the cost; only if 1–2 fall short.
+4. **Backward passes (99 s + 84 s + 29 s).** Re-measure after 1; the head backward includes this loss's graph. No change planned before that number.
+5. **All-hidden matching pass (47 s) and relation encoder (30 s).** Measure whether the relation inventory is re-encoded identically for each microbatch within an update; reuse it within the update only if gradients are unaffected.
+6. **Validation: 312–371 s every 24 updates, about 8% of wall time.** Leave the interval; item 3's lower draw count shortens it.
+
+Report update time before and after on the same batch, by phase. No speed target is set; a change stays if its measured saving is real and it adds no second code path.
+
+### GPU time and sequence
+
+Every probe is inference on a saved checkpoint and pauses production through the existing managed stop and restart. Step 0 and the item 1 comparison share one cohort and can share one pause (about 15 minutes for Step 0, about an hour for the five variants; estimates from measured per-document times). Item 3's check is one more 54-document run (measured 390 s). Item 4 needs one profiled update before and one after (about 10 minutes each). The rolling limit is 240 paused minutes per day.
+
+Sequence: Step 0 and item 4 start together. Item 2a is decided from Step 0's rows. Item 1's comparison runs in the same pause as Step 0 if its variants are ready, otherwise in the next. Item 3 follows item 1 so that pool measurements are taken under the final evidence kernel.
+
+**Done means:** fully labelled precision, recall and emitted-facts-per-document are in every validation report; 2a is adopted or dropped on its curve and 2b has an owner decision; item 1 is adopted or dropped on the five-way comparison; 3a/3b are measured and the draw count reset; update time is re-measured by phase; every adopted change has its conversion, documentation and first/last numbers side by side.
+
 ## Current plan — address the implementation review (2026-11-11)
 
 **Request:** address every finding from the eyeballed review of `67b24468..e5ef6c1f`. Implementation, verification and the subsequently owner-authorized production continuation below are complete; original restoration history remains dated. This is mandated implementation, not a new experiment or a reopening of H016. Production continuation used the live step3417 checkpoint, never the raw2074 verification input.
