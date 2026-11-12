@@ -1,8 +1,8 @@
 # Restore soft-masked diffusion in the relation head
 
-## Next plan — abstention, feedback, proposals and update cost (2026-11-12)
+## Current implementation — abstention, feedback, proposals and update cost (2026-11-12)
 
-**Request:** a plan for the four improvement suggestions made after the cutover: (1) stop endpoint feedback from tilting slots toward "fact", (2) teach the model to say EMPTY, (3) better proposal sampling, (4) cheaper updates. This section is a plan only: no code, training, pause or deployment change comes with it. D1–D10 stay as they are.
+**Request:** the owner approved proceeding with all four workstreams: (1) diagnose endpoint feedback, (2) evaluate circuit-probability abstention, (3) evaluate proposals, (4) profile then reduce update cost without changing mathematics. D1–D10 remain binding. Item 2b is **not approved**: partial unknowns remain unknown, never EMPTY. Model ideas require committed registration, independent different-model review, cheapest-tier survival and the existing runner/decide protocol before implementation or GPU evaluation.
 
 Items 1–3 change what the model computes or learns, so each gets a ledger entry and an independent critic review before its GPU run (`experiments/README.md`; next free id H017). Step 0 and item 4 change no model behaviour and need neither.
 
@@ -15,9 +15,9 @@ Sources: live run `soft-diffusion-20261112-2c239a69/run/metrics.jsonl` (validati
 | Slots that emit a fact, new head, update 3456, last step | 14,281 of 15,616 (91%) |
 | Probability of an emitted fact | median 0.02, mean 0.09, 5% above 0.5 |
 | What the labels can judge | 164 distinct facts (89 right, 75 wrong); 14,112 slot outputs cannot be judged either way |
-| Where the 75 wrong ones are | all in the 2 ReDocRED documents, the only source whose labels list every fact |
-| ReDocRED slice, last step, new head 3456 | 202 of 512 slots emit; 12 right, 75 wrong, 46 missed (precision 14%) |
-| ReDocRED slice, old head 3408 | 273 of 512 slots emit; 12 right, 109 wrong, 46 missed (precision 10%) |
+| Where the 75 judged wrong ones are | all in the 2 ReDocRED documents; unknown entities and pairs remain unscored there too |
+| ReDocRED judged-label slice, last step, new head 3456 | 202 of 512 slots emit; 12 right, 75 wrong, 46 missed (judged-only precision 14%) |
+| ReDocRED judged-label slice, old head 3408 | 273 of 512 slots emit; 12 right, 109 wrong, 46 missed (judged-only precision 10%) |
 | Slots emitting by source (pre-cutover check) | ReDocRED 25%, RED-FM 97%, SRED-FM 93%, KLUE 59% with zero gold facts |
 | EMPTY probability per slot, step 1 → step 4 (3456) | 0.039 → 0.025 |
 | Overall first → last step (3456) | right 79 → 89, wrong 17 → 75 |
@@ -33,7 +33,7 @@ Sources: live run `soft-diffusion-20261112-2c239a69/run/metrics.jsonl` (validati
 **Corrections to the suggestions as first given.**
 
 - "Refinement lowers precision from 82% to 54%" is true of the judged facts only, and every judged wrong fact sits in two ReDocRED documents. On the other 52 documents a wrong fact is invisible to the metric. The headline F1 therefore says little about precision; it mostly tracks recall on partially labelled sources.
-- Neither head abstains. Both emit a fact in about nine slots of ten, most with a probability of a few percent. Outside ReDocRED, a slot without a gold fact has no training target at all (`unmatched_empty_known` is true only for ReDocRED), so nothing teaches EMPTY there. This is the largest defect and it is item 2, not item 1.
+- Both heads emit in about nine slots of ten, not literally every slot: both do abstain. Most emitted facts have a circuit event probability of a few percent, which is not calibrated correctness. Partial-source slots without known targets are deliberately unsupervised, not a defect authorizing unknown negatives.
 - Item 3 was oversold. The pool already holds about as many gold facts (161) as have probability ≥0.001 (160), and 97 pooled gold facts still lose selection. Recall is limited by the probability the model gives gold facts and by slots choosing the same facts, not mainly by sampling. The sampler work below is kept for its cost saving; its recall gain must be shown before anything larger is built.
 - Against the old head, the new one is no worse on ReDocRED (same 12 right, fewer wrong) and has 23 fewer right answers on the partially labelled sources.
 
@@ -53,8 +53,8 @@ Expected gains are judgments from the numbers above, not measurements.
 
 No model change. Extend the existing validation and diagnostic reports; do not add a second evaluator.
 
-1. Report, per source and per step: slots emitting a fact, distinct facts emitted per document, and the split right / wrong / unjudged. Keep overall F1, and add precision, recall and F1 on documents whose labels list every fact, as a separate line.
-2. Fix a larger cohort of such documents: the ReDocRED documents of the 216-document validation set (the id list `native216-redocred-ids.json` that `experiments/README.md` describes), extended with further ReDocRED dev documents to at least 40 if the data holds them. Record ids and hashes once; never tune on the documents used for reporting (split the cohort in two halves: one for choosing, one for reporting).
+1. Report, per source and recorded step: emitting slots, distinct raw facts per document, judged right / wrong / unjudged slot outputs, and distinct scored facts. Keep overall F1 and report the ReDocRED judged-label precision, recall and F1 separately. Even ReDocRED is not an annotation-complete precision measurement: unannotated endpoints/pairs remain UNSCORED.
+2. Fix a larger labelled cohort from the ReDocRED validation documents of the 216-document set (`native216-redocred-ids.json` in `experiments/README.md`), extended with further ReDocRED dev documents to at least 40 if available. Freeze ids/hashes and choosing/reporting halves without inspecting predictions. Do not claim this exhaustively judges novel endpoints/pairs.
 3. For every emitted fact write one row: document, slot, step, fact probability, that slot's EMPTY probability, judged right / wrong / unjudged. One saved run then answers any later question about a probability floor without another GPU run.
 4. Paired bootstrap over documents gives the noise of every difference reported below.
 
@@ -86,14 +86,14 @@ If 2a holds: add τ to the selection rule in `src/extract/selection.rs` as one n
 1. as now;
 2. relation evidence only (endpoint weights off);
 3. no circuit evidence at all (the soft state still feeds the denoiser);
-4. K1 — endpoint evidence rescaled so that it cannot change the fact side's total when the circuit agrees with the state: `w(v) = κρ·Z(v) − log Σ_u Q(u)·exp(κρ·Z(u))`, `Q = Z/(1−e)`, and `w = 0` where the slot's fact mass `1−e` is zero;
-5. K2 — endpoint evidence applied on both sides of the fact/EMPTY split, so that for a given circuit state it cannot change the balance at all.
+4. K1 — a proposed marginal-normalized soft endpoint kernel, `w(v)=κρ·Z(v)−log Σ_u Q(u)exp(κρ·Z(u))`, `Q=Z/(1−e)`, with zero weights when fact mass is zero. This normalizes each field under the state marginal, **not** their joint under the correlated circuit; it does not guarantee fact-branch neutrality.
+5. K2 — a proposed root-conditional branch-balanced soft endpoint kernel. Applying a local compensator on both branches can still reweight the shared document root and shift posterior fact/EMPTY odds. Its precise joint normalization must be registered and checked before implementation; no neutrality promise follows from local cancellation.
 
 **Predicted if the hypothesis is right:** variants 2, 4 and 5 remove most of the step-1 → step-4 rise in emitting slots and wrong facts, and right answers stay within noise. **No effect:** variant 2 emits as many as variant 1. Then the rise comes from the denoiser's soft input, not from circuit evidence; item 1 is dropped and the remedy is training time plus item 2.
 
-Before the GPU run, extend the existing 64-bit enumeration test of mixed evidence (`shared_root_positive_only_mixed_evidence_fp64_gpu`) to K1 and K2 and read the fact/EMPTY log odds for three states: no information, confident and agreeing with the circuit, confident and wrong.
+Before any model-idea run, register exact finite-joint equations and the cheapest falsifier, obtain independent different-model review, and execute the existing runner/decide protocol. Preserve the existing FP64 mixed-evidence enumeration as a correctness surface: no information, agreeing confidence, and wrong confidence, including correlated roots and another slot. No speculative K1/K2 implementation is admitted by this plan alone.
 
-**If confirmed.** Adopt whichever of K1 or K2 keeps more right answers. K2 needs no new arithmetic (soft endpoint weights go to both sides); K1 keeps EMPTY free of endpoint evidence at the cost of one log-sum per field. Hard supplied endpoints stay fact-side only in both, as D2 requires, so the split in `weighted` remains for them. The soft state still conditions the circuit and is still zero when a field is hidden (D3). Record the superseded kernel in `docs/references/soft_diffusion.md` with its history; bump the kernel identity with an explicit conversion (no tensor changes); training continues under the new kernel.
+**If confirmed.** Adopt only a registered surviving kernel, weighing measured gain and cost. Soft finite evidence must remain distinct from exact supplied endpoint constraints (D2); neither can be silently routed through the other's branch semantics. Preserve the current kernel and production when variants fail. Any accepted change updates kernel identity and explicit checkpoint conversion without losing cursor/RNG/optimizer state.
 
 ### Item 3 — proposals
 
@@ -131,7 +131,7 @@ Every probe is inference on a saved checkpoint and pauses production through the
 
 Sequence: Step 0 and item 4 start together. Item 2a is decided from Step 0's rows. Item 1's comparison runs in the same pause as Step 0 if its variants are ready, otherwise in the next. Item 3 follows item 1 so that pool measurements are taken under the final evidence kernel.
 
-**Done means:** fully labelled precision, recall and emitted-facts-per-document are in every validation report; 2a is adopted or dropped on its curve and 2b has an owner decision; item 1 is adopted or dropped on the five-way comparison; 3a/3b are measured and the draw count reset; update time is re-measured by phase; every adopted change has its conversion, documentation and first/last numbers side by side.
+**Done means:** judged-only precision/recall, distinct facts, unjudged slots and paired first/last F1 plus fixed-target gold likelihood are reported; 2a is adopted or dropped by the registered curve (2b remains unapproved); item 1 is adopted or dropped on its admitted comparison; proposals are measured before changing draws; update phases are re-measured on the same batch. Adopted changes require conversion/documentation and exact reload/cursor/RNG/optimizer proof before continuing production. No-change and failed-idea verdicts are valid outcomes.
 
 ## Current plan — address the implementation review (2026-11-11)
 

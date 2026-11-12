@@ -1499,19 +1499,30 @@ fn source_false_tuple_loss(step:&dre_relations::TripletStep,pool:&dre_relations:
         partial.values.clone()],1);
     let mut loss=Tensor::zeros([1],&device);
     for document in truth{
-        let (known,real)=source_false_masks(pool,document);let count=document.owners*width;
-        let values=pool_values(pool,document);
+        let (known,real,values)={
+            let _phase=profile::phase("source_false.membership",||device.clone());
+            let (known,real)=source_false_masks(pool,document);
+            (known,real,pool_values(pool,document))
+        };
+        let count=document.owners*width;
         let owners=Tensor::<1,Int>::arange(document.first_owner as i64..(document.first_owner+document.owners) as i64,&device)
             .reshape([document.owners,1]).expand([document.owners,width]).reshape([count]);
-        let duplicate=table_membership::<6>(Tensor::cat(vec![owners.clone().cast(burn::tensor::IntDType::I64).reshape([count,1]),values.clone()],1),&explicit)
-            .reshape([document.owners,width]);
-        let selected=dre_relations::triplet_head::CompactIndices::from_mask(known.bool_and(duplicate.bool_not()));
+        let selected={
+            let _phase=profile::phase("source_false.exclude_and_compact",||device.clone());
+            let duplicate=table_membership::<6>(Tensor::cat(vec![owners.clone().cast(burn::tensor::IntDType::I64).reshape([count,1]),values.clone()],1),&explicit)
+                .reshape([document.owners,width]);
+            dre_relations::triplet_head::CompactIndices::from_mask(known.bool_and(duplicate.bool_not()))
+        };
         if selected.count==0{continue;}
         let indices=selected.indices;let n=selected.count;
         let rows=values.select(0,indices.clone());let owners=owners.select(0,indices.clone());
         let relations=rows.clone().slice([0..n,4..5]).reshape([n]).cast(burn::tensor::IntDType::I32);
-        let nll=step.selected_raw_tuple_nll(pool.sampling_source_for_step(step),&owners,&relations,&rows.slice([0..n,0..4]));
-        let losses=tuple_complement_nll(nll);
+        let losses={
+            let _phase=profile::phase("source_false.event_evaluation",||device.clone());
+            let nll=step.selected_raw_tuple_nll(pool.sampling_source_for_step(step),&owners,&relations,&rows.slice([0..n,0..4]));
+            tuple_complement_nll(nll)
+        };
+        let _phase=profile::phase("source_false.document_reduction",||device.clone());
         let real=real.reshape([count]).select(0,indices);let other=real.clone().bool_not();
         let real_count=real.clone().float().sum();let other_count=other.clone().float().sum();
         let groups=real_count.clone().greater_elem(0.0).float()+other_count.clone().greater_elem(0.0).float();
