@@ -1,0 +1,42 @@
+{
+  "id": "H017-circuit-probability-abstention",
+  "created": "2026-11-12T00:00:00Z",
+  "status": "registered",
+  "claim": "A circuit-event probability floor selected on the fixed choosing half improves held-out judged-label F1 compared with the identical unfloored selected outputs. This is not annotation-complete precision or calibrated fact correctness.",
+  "mechanism": "After the existing exact circuit, duplicate and document-constraint selection, remove a selected fact when its own slot event probability is below tau. Do not replace it with another candidate or change any span, score, entity identity, EMPTY probability, denoising state, model tensor, or training target. Apply the same eventual floor at every recorded step. Select tau from {0} union the distinct final-step choosing-half event probabilities, maximizing micro F1 on choosing; ties choose the smallest tau. Report all choosing precision/recall/F1/output/unjudged values. Evaluate the one frozen tau on the report half once. This post-selection rejection semantics makes the saved selected-fact rows sufficient for exact replay; a pre-selection floor with replacement is a different unregistered mechanism.",
+  "signature": [{"metric":"f1","direction":"up","min_effect":0}],
+  "guardrails": [{"metric":"precision","direction":"not_down","tolerance":0}],
+  "confounders": [
+    "Precision is among source-rated exact entity-pair triples only. Unknown/unmapped endpoints and unknown pairs remain unjudged even in ReDocRED; report both slots and distinct raw/labelled facts and unjudged outputs.",
+    "The report half excludes the supplied eight historical native216 ReDocRED ids, not every document ever seen by any human or training process. No global unseen claim follows.",
+    "A floor can discard correct facts as well as wrong ones. There is no arbitrary retained-TP threshold; report the actual precision/recall/F1 tradeoff and paired uncertainty, with min_effect zero.",
+    "A single fixed checkpoint inference decision is conditional on that checkpoint. It does not establish a training improvement or calibration; fixed-target likelihood is unchanged by this output-only rule.",
+    "Choosing the best threshold creates selection optimism on choosing. Only the separate fixed report half supplies the protocol verdict. No report-half threshold tuning or repeated checkpoint search is permitted.",
+    "This only removes outputs; it cannot improve the metric by moving an endpoint off annotations or relabelling unknown as false. The native referee's rated-pair semantics and deduplication remain unchanged."
+  ],
+  "source": {
+    "contract":"docs/references/soft_diffusion.md D1-D10",
+    "preparer":"experiments/tools/prepare-abstention-reports.mjs",
+    "cohort_manifest":"/home/christos/dre-scratch/improvement-eval-20261112/cohort.json",
+    "step0_report":"/home/christos/dre-scratch/improvement-eval-20261112/step0/report.json",
+    "source_file_sha256":"226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+    "selection":"prepare-diffusion-cohort.mjs fixed seed diffusion-step0-cohort-v1; 40 ReDocRED validation records: 20 choosing including all eight supplied historical native216 ids; 20 report outside that supplied list; exact file/line hashes, Rust record hashes and complete row coverage checked before replay",
+    "row_schema":"Step0 report.cohort.records adds Rust Record::sha256 after verifying manifest source_file/source_sha256 and exact line_sha256; the frozen input manifest itself has no record_sha256. documents[].diffusion.rows has source/language/document/record_sha256/slot/step/subject[2]/native predicate_id/object[2]/fact_probability/empty_probability/judgement/judged_right[]/judged_wrong[]. Judgment arrays contain deduplicated [native subject entity,native object entity,model label index] triples using the unchanged candidate_pairs and Record::relation_judgement rules. Unknown endpoints/pairs remain unjudged. Every zero-floor step count and final native count must agree before threshold selection; reportIdentity checks nonempty model/evaluator/cohort identities before analysis; decide also checks same model/evaluator and intended settings differences.",
+    "checkpoint":"One immutable native-v7 update-boundary production snapshot captured by the managed Step0/profile window before any floor analysis. The snapshot, source evaluator and cohort bytes are hashed in Step0 evidence and bound by preparer provenance. No checkpoint selection by output quality.",
+    "deployment":"Only a SURVIVES runner/decide verdict can admit the exact frozen tau and post-selection rejection in production. No training-objective/unknown-label change; item2b is not approved."
+  },
+  "tests": [{
+    "tier":1,"kind":"offline","cost_minutes":0,
+    "differs":["settings"],
+    "control":{"kind":"report","path":"/home/christos/dre-scratch/experiments/H017-circuit-probability-abstention/offline/control.json"},
+    "treatment":{"kind":"report","path":"/home/christos/dre-scratch/experiments/H017-circuit-probability-abstention/offline/treatment.json"},
+    "preconditions":[
+      "Independent different-model review approves exact entry and preparer, then both are committed before any threshold analysis. Step0 descriptive evaluation needs no model-idea registration.",
+      "Preparer verifies committed entry/review, full fixed cohort/file/line/record identities and all four actual-step row inventories; zero-floor row replay must equal every native per-document step count exactly. Missing/nonfinite/mismatched rows abort instead of publishing a result.",
+      "Fresh outputs only. Preserve the entire choosing curve, selected tau, per-document first/last counts, unchanged fixed-target likelihood, step0/evaluator/model/cohort/source identities and preparation time/RSS. No GPU, service action, new model, new judging or training.",
+      "Run the existing runner.mjs report-only batch and decide.mjs. Keep only a real held-out F1 effect without a clear wrong-way precision guardrail; noise is no change. Report all TP/FP/FN and precision/recall tradeoffs and costs. No custom survival gate or 90-percent retention rule."
+    ]
+  }],
+  "review":{"status":"approved","notes":"Independent different-model falsification review approved exact post-selection rejection mechanism, choosing/report split, min_effect zero and precision guardrail. Re-review approved the sorted event sweep with per-document labelled/raw fact occurrence counts, >=tau ties and smallest-threshold tie rule; Rust-added report record hashes close the line-only frozen manifest interface; native zero-floor per-document/per-step parity and nonempty reportIdentity checks precede numerical analysis. No threshold/model analysis ran before approval. Exact review text and reviewer identity retained in ignored session report."},
+  "decision":null
+}

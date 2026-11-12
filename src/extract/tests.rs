@@ -827,8 +827,8 @@ fn supplied_text_ontologies_change_count_and_permute_on_identical_weights_gpu(){
     let mut retained_positive=0;
     for ontology in [&small,&large,&permuted] {
         let result=extractor.extract_mode_with_ontology("dynamic",raw,Some(&entities),ExtractionMode::ProvidedEntities,ontology).unwrap();
-        assert_eq!(result.step_readouts.iter().map(|readout|readout.step).collect::<Vec<_>>(),vec![1,TRIPLET_STEPS],
-            "first and last use the same source, supplied spans and exact circuit projection");
+        assert_eq!(result.step_readouts.iter().map(|readout|readout.step).collect::<Vec<_>>(),(1..=TRIPLET_STEPS).collect::<Vec<_>>(),
+            "all recorded steps use the same source, supplied spans and exact circuit projection");
         assert_eq!(result.step_checks.len(),TRIPLET_STEPS);
         assert!(result.step_checks.iter().all(|check|check.source_unchanged&&check.input_ids_unchanged));
         assert_eq!(result.refinement.steps.len(),TRIPLET_STEPS);

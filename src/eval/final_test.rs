@@ -22,7 +22,7 @@ fn evaluate_document(extractor: &Extractor, example: &ProductionExample, provide
     Ok(DocumentScore {id: example.record.id.clone(), source: example.record.source.clone(),
         language: example.record.language.clone(), record_sha256: example.record.sha256(),
         counts: score(example, &extraction, &extractor.config, provided), seconds: started.elapsed().as_secs_f64(),
-        boundary_variants:BTreeMap::new(),missed_spans:Vec::new(),step_counts:Vec::new(),refinement:extraction.refinement,proposed_selected_candidate_diagnostics:Default::default()})
+        boundary_variants:BTreeMap::new(),missed_spans:Vec::new(),step_counts:Vec::new(),refinement:extraction.refinement,proposed_selected_candidate_diagnostics:Default::default(),diffusion:Default::default()})
 }
 
 /// No fitting, alternate policies, or metric-dependent decisions exist on this path.

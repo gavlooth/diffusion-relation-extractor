@@ -320,17 +320,17 @@ impl Extractor {
                 ..Default::default()});
             // After the step's draw readback, so its wall time contains only this measurement.
             if let Some(run)=gold_likelihood.as_mut(){run.measure(step+1,&frame,&candidate_pool);}
-            if step==0&&(self.record_step_readouts||gold.is_some()) {
+            if step+1<TRIPLET_STEPS&&(self.record_step_readouts||gold.is_some()) {
                 let scores=frame.score_candidate_pool(&candidate_pool);
                 let (inventory,empty,clamps)=frame_inventory(&source,&frame,&candidate_pool,&scores,ontology)?;
                 let (selection,_)=self.project_final(&source,&offsets,&encoded.h_final,&frame,&inventory,&empty,provided,facts,&ontology.solver,
                     &mut EntityLinkCache::default(),&mut DuplicateCache::default())?;
                 let chosen=selected_candidates(&inventory,&selection);
-                record_circuit_statistics(refinement.steps.last_mut().expect("first step"),&inventory,&empty);
-                if let Some(run)=gold_likelihood.as_mut(){run.measure_projection(1,&frame,&candidate_pool,
+                record_circuit_statistics(refinement.steps.last_mut().expect("current step"),&inventory,&empty);
+                if let Some(run)=gold_likelihood.as_mut(){run.measure_projection(step+1,&frame,&candidate_pool,
                     &inventory.facts.iter().map(|fact|(fact.query,fact.candidate(),fact.score)).collect::<Vec<_>>(),&empty,&chosen);}
-                readouts.push(step_readout(1,&chosen,&ontology.labels));
-                refinement.steps.last_mut().expect("first step").probability_clamps+=clamps;
+                readouts.push(step_readout(step+1,&chosen,&empty,&ontology.labels));
+                refinement.steps.last_mut().expect("current step").probability_clamps+=clamps;
             }
             if step+1==TRIPLET_STEPS {
                 let scores=frame.score_candidate_pool(&candidate_pool);
@@ -367,7 +367,7 @@ impl Extractor {
         for decision in &mut decisions{if let FinalDecision::Fact(fact)=decision{
             fact.probability=chosen[fact.query].and_then(|candidate|candidate.probability).map(|probability|probability as f32);
         }}
-        if self.record_step_readouts||gold.is_some() {readouts.push(step_readout(TRIPLET_STEPS,&chosen,labels));}
+        if self.record_step_readouts||gold.is_some() {readouts.push(step_readout(TRIPLET_STEPS,&chosen,&empty,labels));}
         let (evidence_start,evidence_end)=self.model.denoiser.evidence_for_candidates(&cache,&context,&frame,&chosen,ontology.no_relation);
         let starts=evidence_start.argmax(2).to_data().try_to_vec_as::<i32>().map_err(|e|ExtractError::Output(e.to_string()))?;
         let ends=evidence_end.argmax(2).to_data().try_to_vec_as::<i32>().map_err(|e|ExtractError::Output(e.to_string()))?;
@@ -446,18 +446,28 @@ fn supplied_span_coordinates(context:&SourcePointerContext,entities:&[EntityMent
     Ok(vec![vec![spans.into_iter().collect()]])
 }
 
-fn step_readout(step:usize,chosen:&[Option<TripletCandidate>],labels:&[String])->StepReadout {
-    let facts:Vec<_>=chosen.iter().enumerate().filter_map(|(query,candidate)|match candidate.as_ref()?.value {
-        TripletValue::Empty=>None,TripletValue::Fact{subject,relation,object}=>Some(StepFact{query,
-            subject_span:ByteSpan::new(subject.start,subject.end).ok(),object_span:ByteSpan::new(object.start,object.end).ok(),
-            predicate_id:labels[relation].clone(),emitted:true}),
+fn step_readout(step:usize,chosen:&[Option<TripletCandidate>],empty:&[f32],labels:&[String])->StepReadout {
+    let facts:Vec<_>=chosen.iter().enumerate().filter_map(|(query,candidate)|{
+        let candidate=candidate.as_ref()?;
+        match candidate.value {
+            TripletValue::Empty=>None,TripletValue::Fact{subject,relation,object}=>Some(StepFact{query,
+                subject_span:ByteSpan::new(subject.start,subject.end).ok(),object_span:ByteSpan::new(object.start,object.end).ok(),
+                predicate_id:labels[relation].clone(),emitted:true,
+                fact_probability:candidate.probability.expect("selected circuit event has probability"),
+                empty_probability:f64::from(empty[query]).exp()}),
+        }
     }).collect();
     let mentions=facts.iter().flat_map(|fact|[fact.subject_span,fact.object_span]).flatten().collect::<BTreeSet<_>>().into_iter().collect();
     StepReadout{step,facts,mentions}
 }
 
 fn selected_candidates(inventory:&Inventory,selection:&selection::Selection)->Vec<Option<TripletCandidate>> {
-    selection.chosen.iter().map(|index|index.map(|index|inventory.facts[index].candidate())).collect()
+    selection.chosen.iter().map(|index|index.map(|index|{
+        let fact=&inventory.facts[index];
+        let mut candidate=fact.candidate();
+        candidate.probability=Some(f64::from(fact.score).exp());
+        candidate
+    })).collect()
 }
 
 fn record_circuit_statistics(statistics:&mut StepStatistics,inventory:&Inventory,empty:&[f32]) {

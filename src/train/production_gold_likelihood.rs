@@ -34,6 +34,7 @@ pub(crate) struct GoldFactorStep {
     pub factor_support: Option<[u32; 5]>,
     /// Slot fixed by training's step-one circuit matching.
     pub training_slot: usize,
+    /// Natural log-probability of the same complete gold-alternative event, not a per-factor mean.
     pub training_joint_log_p: f32,
     pub training_factor_log_p: [f32; 5],
 }

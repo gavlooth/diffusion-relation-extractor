@@ -2,6 +2,7 @@
 
 pub mod metrics_language_slices;
 pub mod modes;
+mod diffusion;
 mod slot_diagnostics;
 mod loss_stages;
 pub mod boundaries;

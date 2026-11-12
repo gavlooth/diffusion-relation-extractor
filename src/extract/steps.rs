@@ -2,14 +2,15 @@
 use dre_text::ByteSpan;
 use serde::{Deserialize,Serialize};
 use serde_json::{Value,json};
-#[derive(Clone,Debug,Serialize,PartialEq,Eq)]
+#[derive(Clone,Debug,Serialize,PartialEq)]
 pub struct StepFact {
     pub query:usize,pub subject_span:Option<ByteSpan>,pub object_span:Option<ByteSpan>,
     pub predicate_id:String,pub emitted:bool,
+    pub fact_probability:f64,pub empty_probability:f64,
 }
-/// First and final steps use their current exact circuit and the same projection;
+/// Recorded steps use their current exact circuit and the same projection;
 /// samples are proposals, never commitments of predicted annotation fields.
-#[derive(Clone,Debug,Serialize,PartialEq,Eq)]
+#[derive(Clone,Debug,Serialize,PartialEq)]
 pub struct StepReadout {pub step:usize,pub facts:Vec<StepFact>,pub mentions:Vec<ByteSpan>}
 #[derive(Clone,Debug,Default,Serialize,Deserialize)]
 pub struct StepStatistics {

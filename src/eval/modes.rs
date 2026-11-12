@@ -96,6 +96,8 @@ pub struct Options {
     pub threads: usize,
     /// Skip the gold-entity diagnostic mode; proposed mode alone is the native metric.
     pub proposed_only: bool,
+    /// Frozen validation-only record inventory; never selects by model output.
+    pub cohort_manifest:Option<PathBuf>,
 }
 
 // Named integer counters remain auditable in per-document JSON and additive under resampling.
@@ -144,6 +146,8 @@ pub struct DocumentScore {
     pub refinement:crate::extract::RefinementDiagnostics,
     #[serde(default)]
     pub(super) proposed_selected_candidate_diagnostics:super::slot_diagnostics::SelectedCandidateDiagnostics,
+    #[serde(default)]
+    pub(super) diffusion:super::diffusion::DiffusionDocument,
 }
 fn digest(bytes:&[u8])->String {sha256_hex(&sha256(bytes))}
 
@@ -166,10 +170,55 @@ pub(crate) fn native_validation_extension(base:&[ProductionExample],pool:Vec<Pro
     }
     Ok(extra.into_iter().map(|(_,example)|example).collect())
 }
+/// Resolve a frozen inventory against immutable validation bytes, without replacement or re-ranking.
+fn frozen_cohort(path:&Path,options:&Options,extractor:&Extractor)->Result<(Vec<ProductionExample>,Value),String>{
+    let bytes=std::fs::read(path).map_err(|e|e.to_string())?;
+    let manifest:Value=serde_json::from_slice(&bytes).map_err(|e|e.to_string())?;
+    if manifest["format"]!="diffusion-step0-cohort-v1"{return Err("unsupported frozen cohort format".into());}
+    let source=manifest["source_file"].as_str().ok_or("frozen cohort lacks source_file")?;
+    let source_bytes=std::fs::read(source).map_err(|e|e.to_string())?;
+    if Some(digest(&source_bytes).as_str())!=manifest["source_sha256"].as_str(){return Err("frozen cohort source bytes changed".into());}
+    let records=manifest["records"].as_array().ok_or("frozen cohort lacks records")?;
+    if records.len()!=options.documents||records.is_empty(){return Err("frozen cohort record count differs from --documents".into());}
+    let mut wanted=BTreeMap::new();
+    for row in records{
+        if row["source"]!="redocred"||row["language"]!="en"||!matches!(row["partition"].as_str(),Some("report"|"choosing")){
+            return Err("frozen cohort requires partitioned English ReDocRED validation records".into());
+        }
+        let id=row["id"].as_str().ok_or("frozen cohort lacks id")?;
+        if wanted.insert(id,row).is_some(){return Err("duplicate frozen cohort id".into());}
+    }
+    let labels=crate::schema_domain::native_label_indices(&extractor.config.ontology)?;
+    let mut found=BTreeMap::new();
+    for line in source_bytes.split(|&byte|byte==b'\n').filter(|line|!line.is_empty()){
+        let record:crate::data::Record=serde_json::from_slice(line).map_err(|e|e.to_string())?;
+        if record.split!="validation"||record.source!="redocred"||record.language!="en"{return Err("non-validation source row in frozen cohort input".into());}
+        let Some(row)=wanted.get(record.id.as_str())else{continue};
+        if row["line_sha256"].as_str()!=Some(digest(line).as_str()){
+            return Err(format!("frozen cohort record changed: {}",record.id));
+        }
+        let id=record.id.clone();
+        let example=crate::train::production_data::prepare_example(record,&extractor.tokenizer,&labels,extractor.config.encoder.max_tokens)?
+            .ok_or_else(||format!("frozen cohort record exceeds encoder capacity: {id}; no replacement permitted"))?;
+        if found.insert(id,example).is_some(){return Err("duplicate frozen cohort source id".into());}
+    }
+    let examples=records.iter().map(|row|{
+        let id=row["id"].as_str().expect("checked id");
+        found.remove(id).ok_or_else(||format!("missing frozen cohort record {id}"))
+    }).collect::<Result<Vec<_>,_>>()?;
+    let records=records.iter().zip(&examples).map(|(row,example)|{
+        let mut row=row.clone();row["record_sha256"]=example.record.sha256().into();row
+    }).collect::<Vec<_>>();
+    Ok((examples,json!({"name":"diffusion-step0-cohort-v1","seed":COHORT_SEED,"sha256":digest(&serde_json::to_vec(&records).map_err(|e|e.to_string())?),
+        "manifest_sha256":digest(&bytes),"manifest":manifest,"records":records,"split":"validation","record_rows":records.len(),
+        "unique_record_hashes":records.len(),"duplicate_record_rows":0,"selection":"frozen choosing/report inventory; source bytes and exact line hashes verified; Rust canonical record hashes recorded; no replacements",
+        "checked_diagnostics":false,"test_splits_opened":false})))
+}
 
 /// The 216 cohort is exactly the prior bottom-eight-per-native-shard cohort.
 /// The 1,000 cohort retains all of it, adding bottom-hash documents from a larger per-shard pool.
 pub(super) fn cohort(options:&Options, extractor:&Extractor)->Result<(Vec<ProductionExample>,Value),String> {
+    if let Some(path)=&options.cohort_manifest{return frozen_cohort(path,options,extractor);}
     let loader=LoaderConfig {
         prepared_root:options.prepared_root.clone(), checked_root:PathBuf::new(),
         tokenizer_config:options.bundle.join(TOKENIZER_CONFIG_FILE),
@@ -292,27 +341,11 @@ pub(super) fn score(example:&ProductionExample,extraction:&Extraction,config:&cr
 }
 
 
+#[cfg(test)]
 /// Validation-only exact per-fact scoring; learned groups never lend an endpoint identity.
 pub(super) fn step_counts(example:&ProductionExample,extraction:&Extraction,config:&crate::RelationExtractorConfig)->Vec<StepCounts>{
-    let nr=config.no_relation_label();
-    let gold:HashSet<_>=example.gold.iter().filter(|g|g.label!=nr).map(|g|(g.subject,g.object,g.label)).collect();
-    let rated:HashSet<_>=example.candidate_pairs.iter().copied().collect();
-    let labels=crate::schema_domain::schema_label_indices(config,&example.output_schema).expect("validated native output schema");
-    extraction.step_readouts.iter().map(|step|{
-        let mut predicted=HashSet::new();
-        for fact in step.facts.iter().filter(|fact|fact.emitted){
-            let (Some(subject),Some(object))=(fact.subject_span,fact.object_span)else{continue;};
-            let label=labels[fact.predicate_id.as_str()];if label==nr{continue;}
-            let subjects=exact_entity_matches(&example.record,std::iter::once((subject.start(),subject.end())));
-            let objects=exact_entity_matches(&example.record,std::iter::once((object.start(),object.end())));
-            for &subject in &subjects{for &object in &objects{
-                if rated.contains(&(subject,object))&&example.record.relation_judgement(subject,object,&fact.predicate_id).is_some(){
-                    predicted.insert((subject,object,label));
-                }
-            }}
-        }
-        (step.step,[predicted.intersection(&gold).count() as u64,predicted.difference(&gold).count() as u64,gold.difference(&predicted).count() as u64])
-    }).collect()
+    super::diffusion::DiffusionDocument::from_extraction(example,extraction,config,None).steps.into_iter()
+        .map(|step|(step.step,step.counts)).collect()
 }
 /// Aggregate only actual shared readout steps. No prior winner is carried
 /// forward and a final-only inventory is never mislabeled as step one.
@@ -375,6 +408,7 @@ pub(super) fn aggregate(documents:&[&DocumentScore],samples:usize,seed:u64,wall_
     }
     let report=json!({"documents":documents.len(),"canonical_document_clusters":groups.len(),"counts":total,"metrics":metrics,
         "refinement":refinement.report(),"per_step":step_curve(&steps),
+        "diffusion":super::diffusion::report(documents.iter().map(|document|&document.diffusion),samples,seed),
         "proposed_selected_candidate_diagnostics":selected_diagnostics.report(),
         "latency":{"document_seconds_sum":sum_seconds,"mean_seconds":if times.is_empty(){0.0}else{sum_seconds/times.len() as f64},
             "p50_seconds":percentile(&times,0.5),"p95_seconds":percentile(&times,0.95),
@@ -448,8 +482,8 @@ pub(super) fn report_mode_coverage(report:&mut Value,evaluated:usize,failures:Ve
 }
 
 pub fn evaluate(options:&Options)->Result<Evaluation,String> {
-    if !matches!(options.documents,54|216|1000)||options.bootstrap_samples<100||options.threads==0 {
-        return Err("documents must be 54, 216 or 1000; bootstrap >=100; threads positive".into());
+    if (options.cohort_manifest.is_none()&&!matches!(options.documents,54|216|1000))||options.bootstrap_samples<100||options.threads==0 {
+        return Err("documents must be 54, 216 or 1000 unless a frozen cohort is supplied; bootstrap >=100; threads positive".into());
     }
     let started=Instant::now();
     let executable=std::env::current_exe().map_err(|e|e.to_string())?;
@@ -487,12 +521,13 @@ pub fn evaluate(options:&Options)->Result<Evaluation,String> {
                 (extraction,Some(likelihood))
             };
             let seconds=now.elapsed().as_secs_f64()-gold_likelihood.as_ref().map_or(0.0,|likelihood|likelihood.seconds);
+            let diffusion=super::diffusion::DiffusionDocument::from_extraction(example,&extraction,&extractor.config,gold_likelihood.as_ref());
             let (boundary_variants,missed_spans)=super::boundaries::diagnostics(example,&extraction,&extractor.config);
             let loss=super::loss_stages::LossDocument::from_extraction(example,&extraction,&extractor.config,gold_likelihood);
             let tuples=if mode==ExtractionMode::ProposedEntities {emitted_tuples(&extraction)}else{Vec::new()};
             let document=DocumentScore {id:example.record.id.clone(),source:example.record.source.clone(),language:example.record.language.clone(),
                 record_sha256:example.record.sha256(),counts:score(example,&extraction,&extractor.config,provided),seconds,boundary_variants,missed_spans,
-                step_counts:step_counts(example,&extraction,&extractor.config),
+                step_counts:diffusion.steps.iter().map(|step|(step.step,step.counts)).collect(),diffusion,
                 proposed_selected_candidate_diagnostics:super::slot_diagnostics::SelectedCandidateDiagnostics::from_extraction(example,&extraction,&extractor.config),
                 refinement:extraction.refinement};
             Ok((document,loss,tuples))
@@ -518,7 +553,7 @@ pub fn evaluate(options:&Options)->Result<Evaluation,String> {
             let relaxed:Vec<_>=documents.iter().map(|d|DocumentScore {
                 id:d.id.clone(),source:d.source.clone(),language:d.language.clone(),record_sha256:d.record_sha256.clone(),
                 counts:d.boundary_variants[name].clone(),seconds:d.seconds,boundary_variants:BTreeMap::new(),missed_spans:Vec::new(),
-                step_counts:Vec::new(),refinement:Default::default(),proposed_selected_candidate_diagnostics:Default::default(),
+                step_counts:Vec::new(),refinement:Default::default(),proposed_selected_candidate_diagnostics:Default::default(),diffusion:Default::default(),
             }).collect();
             let refs:Vec<_>=relaxed.iter().collect();
             boundary_variants.insert(name,aggregate(&refs,options.bootstrap_samples,options.bootstrap_seed,None));
@@ -657,7 +692,7 @@ mod tests {
         let saved:crate::train::production_loop::ProductionOptions=serde_json::from_slice(&std::fs::read(
             std::env::var_os("DRE_INTEGRATION_OPTIONS").expect("saved production options")).unwrap()).unwrap();
         let options=Options{bundle:bundle.clone(),prepared_root:saved.prepared_root,documents:54,
-            bootstrap_samples:100,bootstrap_seed:41,threads:1,proposed_only:false};
+            bootstrap_samples:100,bootstrap_seed:41,threads:1,proposed_only:false,cohort_manifest:None};
         let started=Instant::now();
         let mut extractor=Extractor::from_bundle(&bundle).unwrap();
         extractor.record_step_readouts=true;extractor.capture_diagnostics=true;
@@ -745,7 +780,7 @@ mod tests {
         }).collect();
         let step=StepReadout{step:10,mentions:Vec::new(),facts:slots.iter().enumerate().map(|(query,slot)|StepFact{
             query,subject_span:Some(slot.subject_span),object_span:Some(slot.object_span),
-            predicate_id:slot.predicate_id.clone(),emitted:true,
+            predicate_id:slot.predicate_id.clone(),emitted:true,fact_probability:0.0,empty_probability:0.0,
         }).collect()};
         let extraction=Extraction{
             integration_probe:None,
@@ -901,7 +936,7 @@ mod tests {
     fn step_document(id:&str,counts:Counts,step_counts:Vec<StepCounts>)->DocumentScore{
         DocumentScore{id:id.into(),source:"s".into(),language:"en".into(),record_sha256:id.into(),
             counts,seconds:0.0,boundary_variants:BTreeMap::new(),missed_spans:Vec::new(),step_counts,
-            refinement:Default::default(),proposed_selected_candidate_diagnostics:Default::default()}
+            refinement:Default::default(),proposed_selected_candidate_diagnostics:Default::default(),diffusion:Default::default()}
     }
     #[test]
     fn aggregate_steps_preserve_sparse_actual_materialization_steps(){
@@ -932,7 +967,7 @@ mod tests {
     #[test]
     fn exp004_absolute_bootstrap_keeps_repeated_document_exposures_together() {
         let a=DocumentScore{id:"a".into(),source:"s".into(),language:"en".into(),record_sha256:"a".into(),
-            counts:Counts{tp:1,..Default::default()},seconds:0.0,boundary_variants:BTreeMap::new(),missed_spans:Vec::new(),step_counts:Vec::new(),refinement:Default::default(),proposed_selected_candidate_diagnostics:Default::default()};
+            counts:Counts{tp:1,..Default::default()},seconds:0.0,boundary_variants:BTreeMap::new(),missed_spans:Vec::new(),step_counts:Vec::new(),refinement:Default::default(),proposed_selected_candidate_diagnostics:Default::default(),diffusion:Default::default()};
         let b=DocumentScore{id:"b".into(),record_sha256:"b".into(),counts:Counts{fn_:2,..Default::default()},..a.clone()};
         let report=aggregate(&[&a,&a,&b],2000,17,None);
         assert_eq!(report["documents"],3);
@@ -1000,7 +1035,7 @@ mod tests {
     #[test]
     fn bootstrap_is_document_clustered_reproducible_and_empty_safe() {
         let d=DocumentScore {id:"x".into(),source:"s".into(),language:"en".into(),record_sha256:"h".into(),seconds:2.0,
-            boundary_variants:BTreeMap::new(),missed_spans:Vec::new(),step_counts:Vec::new(),refinement:Default::default(),proposed_selected_candidate_diagnostics:Default::default(),
+            boundary_variants:BTreeMap::new(),missed_spans:Vec::new(),step_counts:Vec::new(),refinement:Default::default(),proposed_selected_candidate_diagnostics:Default::default(),diffusion:Default::default(),
             counts:Counts {tp:2,fp:1,fn_:1,span_matched:1,span_gold:4,pair_covered:1,pair_gold:2,tokens:20,..Default::default()}};
         let a=aggregate(&[&d],100,17,Some(2.0));
         assert_eq!(a,aggregate(&[&d],100,17,Some(2.0)));
@@ -1074,9 +1109,13 @@ mod tests {
         assert_eq!(selected.fact_probabilities,vec![0.25],"probability diagnostics contain only the actual selected candidate");
         extraction.step_readouts=vec![crate::extract::StepReadout{step:10,
             facts:extraction.slots.iter().map(|slot|crate::extract::StepFact{query:0,subject_span:Some(slot.subject_span),
-                object_span:Some(slot.object_span),predicate_id:slot.predicate_id.clone(),emitted:slot.emitted}).collect(),mentions:Vec::new()}];
+                object_span:Some(slot.object_span),predicate_id:slot.predicate_id.clone(),emitted:slot.emitted,
+                fact_probability:0.0,empty_probability:0.0}).collect(),mentions:Vec::new()}];
         assert_eq!(step_counts(&example,&extraction,&config),vec![(10,[c.tp,c.fp,c.fn_])],
             "final step metrics use the same rated exact selected-span triples as the primary score");
+        let rows=super::super::diffusion::DiffusionDocument::from_extraction(&example,&extraction,&config,None);
+        assert_eq!((rows.steps[0].emitted_slots,rows.steps[0].distinct_raw_facts,rows.steps[0].unjudged_slots),(3,2,1));
+        assert_eq!(rows.steps[0].counts,[1,0,0],"repeated slot emissions deduplicate only the judged facts");
         extraction.step_readouts[0].facts.iter_mut().for_each(|fact|fact.emitted=false);
         assert_eq!(step_counts(&example,&extraction,&config)[0],(10,[0,0,1]));
         assert_eq!(step_curve(&[(10,[1,0,1])])[0]["f1"],2.0/3.0);

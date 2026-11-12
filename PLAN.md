@@ -37,6 +37,8 @@ Sources: live run `soft-diffusion-20261112-2c239a69/run/metrics.jsonl` (validati
 - Item 3 was oversold. The pool already holds about as many gold facts (161) as have probability ≥0.001 (160), and 97 pooled gold facts still lose selection. Recall is limited by the probability the model gives gold facts and by slots choosing the same facts, not mainly by sampling. The sampler work below is kept for its cost saving; its recall gain must be shown before anything larger is built.
 - Against the old head, the new one is no worse on ReDocRED (same 12 right, fewer wrong) and has 23 fewer right answers on the partially labelled sources.
 
+**Current evidence, not a monotonic refinement claim:** validation 3480 reports first F1 0.421333 (79 TP, 9 FP, 208 FN), last F1 0.428571 (90 TP, 43 FP, 197 FN). The last-step F1 is slightly higher here; paired uncertainty is not yet measured. The older 3456 table remains a dated observation, not proof that refinement always hurts.
+
 ### Order of work and expected return
 
 Expected gains are judgments from the numbers above, not measurements.
@@ -73,15 +75,15 @@ Cost: about 10–20 s per document from the measured per-document times, so roug
 | 2c | More weight or share for ReDocRED, the one source with EMPTY targets | Small; EMPTY loss is already present in 42% of recent updates | Shifts the model toward one English source |
 | 2d | Known false tuples at every refinement depth: rated negatives and boundary errors (in the loss now), and the 449 checked false assertions from 46 training documents (collected, but `checked_training_negatives` is unset in the production options) | Small: a tuple complement lowers single tuples, not the urge to emit | Switching the checked set on is cheap; decide after 2a |
 
-**Plan.** Do 2a first. Its test is free once Step 0 has run: on the choosing half, sweep τ over the saved rows and read precision, recall and F1 on fully labelled documents, plus emitted facts per document on the others. **Predicted:** at the τ that keeps at least nine of ten right answers, wrong answers on the fully labelled half fall by more than half. **No effect** means right and wrong facts have the same probability distribution (the curve is flat); then 2a is dropped and the case for 2b is made to the owner with those curves.
+**Plan.** H017 selects τ by maximum choosing-half micro-F1 over zero and saved final-step probabilities (ties: smallest τ), then tests that single τ on the separate report half with the existing paired bootstrap/runner/decide rule. Signature: F1 up, `min_effect=0`; guardrail: judged-only precision not down. Report the actual recall/TP/FP/unjudged tradeoff and CPU preparation cost. There is no arbitrary 90%-retention or half-the-errors gate. Unknown labels remain unknown regardless of the outcome.
 
-If 2a holds: add τ to the selection rule in `src/extract/selection.rs` as one named constant with its evidence, apply it at every step so first/last numbers stay comparable, and report both with and without it for one validation. Ask the owner about 2b separately; it is a label-policy change, not part of 2a.
+If H017 survives, apply the frozen floor as **post-selection rejection without replacement**, identically at every recorded step. Saved selected-fact rows replay exactly this rule, not a pre-selection floor that can choose an alternative. Report with/without it once and version the selection identity. Item 2b remains outside approval; no automatic case for changing label policy follows from a failed floor.
 
 ### Item 1 — endpoint feedback and the fact/EMPTY balance
 
 **Hypothesis.** `SharedRootCircuit::weighted` applies endpoint evidence only to the fact side of a slot. A state that is confident about where its spans are multiplies the fact side by up to `exp(κρ)` per endpoint component and leaves EMPTY untouched, so "sure about where" becomes "there is a fact". Measured so far, consistent but not proof: EMPTY probability per slot falls from 0.039 to 0.025 between step 1 and step 4, and judged wrong facts rise 17 → 75, all on ReDocRED.
 
-**Cheapest test (inference only, Step 0 cohort, one saved checkpoint).** Run steps 2–4 five ways and compare slots emitting, right and wrong on the fully labelled half:
+**Cheapest test (inference only, Step 0 cohort, one saved checkpoint).** After exact equations and the cheapest falsifier have survived registration/review, compare emitting slots, judged right/wrong and unjudged outputs on the fixed labelled cohort. These are candidate diagnostics, not a promise to build all speculative kernels:
 
 1. as now;
 2. relation evidence only (endpoint weights off);

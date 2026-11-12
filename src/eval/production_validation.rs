@@ -53,18 +53,19 @@ fn extraction_evaluation(model:&RelationExtractor,config:&RelationExtractorConfi
     let workers=validation_document_workers()?;
     let mut extractor=Extractor::new(config.clone(),model.clone(),tokenizer,device.clone()).map_err(|e|e.to_string())?;
     extractor.record_step_readouts=step_readouts;
-    let report=evaluate_mode(&extractor,examples,selection_mode,workers)?;
+    let report=evaluate_mode(&extractor,examples,selection_mode,workers,device)?;
     assemble_report(report,selection_mode,examples.len(),config.posterior_policy_sha256(),started.elapsed().as_secs_f64(),workers,native_validation)
 }
 fn metrics(counts:&Counts)->Value {
     let values=counts.metrics();
     json!({"precision":values[3],"recall":values[4],"f1":values[5]})
 }
-type ValidationDocument=(Counts,String,f64,Vec<super::modes::StepCounts>,super::slot_diagnostics::SelectedCandidateDiagnostics,crate::extract::RefinementDiagnostics);
-fn evaluate_mode(extractor:&Extractor,examples:&[ProductionExample],mode:ExtractionMode,workers:usize)->Result<Value,String> {
+type ValidationDocument=(Counts,String,f64,Vec<super::modes::StepCounts>,super::slot_diagnostics::SelectedCandidateDiagnostics,crate::extract::RefinementDiagnostics,super::diffusion::DiffusionDocument);
+fn evaluate_mode(extractor:&Extractor,examples:&[ProductionExample],mode:ExtractionMode,workers:usize,device:&Device)->Result<Value,String> {
     let started=Instant::now();
     let provided=mode==ExtractionMode::ProvidedEntities;
     let profile=std::env::var("DRE_VALIDATION_PROFILE").is_ok_and(|value|value=="1");
+    let relations=extractor.model.encode_relations(&extractor.tokenizer,&extractor.config.ontology.relations,device)?;
     let (documents,failures)=mode_document_map(dre_relations::factor_constraints::inference_cpu_pool(),examples,workers,mode,&|example| {
         if profile {eprintln!("{}",json!({"kind":"validation_document_begin","mode":mode,
             "id":example.record.id,"source":example.record.source,"language":example.record.language,
@@ -78,16 +79,22 @@ fn evaluate_mode(extractor:&Extractor,examples:&[ProductionExample],mode:Extract
         }).collect()} else {Vec::new()};
         let facts=provided.then(||crate::guidance::record_facts(&example.record));
         let now=Instant::now();
-        let extraction=extractor.extract_mode_with_schema(&example.record.id,example.record.text.as_bytes(),
-            provided.then_some(entities.as_slice()),mode,facts.as_deref(),&example.output_schema)?;
-        let seconds=now.elapsed().as_secs_f64();
+        let (extraction,likelihood)=if extractor.record_step_readouts&&!provided{
+            let (extraction,likelihood)=extractor.extract_proposed_with_gold_likelihood(example,&relations)?;
+            (extraction,Some(likelihood))
+        }else{
+            (extractor.extract_mode_with_schema_and_relations(&example.record.id,example.record.text.as_bytes(),
+                provided.then_some(entities.as_slice()),mode,facts.as_deref(),&example.output_schema,&relations)?,None)
+        };
+        let seconds=now.elapsed().as_secs_f64()-likelihood.as_ref().map_or(0.0,|value|value.seconds);
+        let diffusion=super::diffusion::DiffusionDocument::from_extraction(example,&extraction,&extractor.config,likelihood.as_ref());
         if profile {eprintln!("{}",json!({"kind":"validation_document_profile","mode":mode,
             "id":example.record.id,"source":example.record.source,"language":example.record.language,
             "tokens":example.tokenized.len(),"slots":extraction.slot_steps.len(),"seconds":seconds}));}
         Ok((score(example,&extraction,&extractor.config,provided),
             format!("{}/{}/{}",example.record.source,example.record.language,example.record.split),seconds,
-            super::modes::step_counts(example,&extraction,&extractor.config),
-            super::slot_diagnostics::SelectedCandidateDiagnostics::from_extraction(example,&extraction,&extractor.config),extraction.refinement))
+            diffusion.steps.iter().map(|step|(step.step,step.counts)).collect(),
+            super::slot_diagnostics::SelectedCandidateDiagnostics::from_extraction(example,&extraction,&extractor.config),extraction.refinement,diffusion))
     })?;
     let evaluated=documents.len();
     let mut report=aggregate_mode(documents,extractor.config.posterior_policy_sha256(),workers,started);
@@ -100,9 +107,12 @@ fn aggregate_mode(documents:Vec<ValidationDocument>,policy:String,workers:usize,
     let mut slices:BTreeMap<String,Counts>=BTreeMap::new();
     let mut document_seconds=0.0;
     let mut refinement=crate::extract::RefinementDiagnostics::default();
-    let step_counts=super::modes::aggregate_step_counts(documents.iter().map(|(counts,_,_,steps,_,_)|(steps.as_slice(),counts)));
+    let step_counts=super::modes::aggregate_step_counts(documents.iter().map(|(counts,_,_,steps,_,_,_)|(steps.as_slice(),counts)));
+    let diffusion=super::diffusion::report(documents.iter().map(|(_,_,_,_,_,_,diffusion)|diffusion),2000,20261016);
+    let document_readouts=documents.iter().map(|(_,_,_,_,_,_,diffusion)|diffusion).collect::<Vec<_>>();
+    let document_readouts=json!(document_readouts);
     let mut selected_diagnostics=super::slot_diagnostics::SelectedCandidateDiagnostics::default();
-    for (counts,key,seconds,_,slots,diagnostics) in documents {
+    for (counts,key,seconds,_,slots,diagnostics,_) in documents {
         total.add(&counts);slices.entry(key).or_default().add(&counts);document_seconds+=seconds;refinement.add(&diagnostics);
         selected_diagnostics.add(&slots);
     }
@@ -117,12 +127,13 @@ fn aggregate_mode(documents:Vec<ValidationDocument>,policy:String,workers:usize,
         "span_recall":(total.span_gold>0).then(||total.span_matched as f64/total.span_gold as f64),
         "relation_pair_coverage":(total.pair_gold>0).then(||total.pair_covered as f64/total.pair_gold as f64),
         "per_step":super::modes::step_curve(&step_counts),"refinement":refinement.report(),
+        "diffusion":diffusion,"document_readouts":document_readouts,
         "proposed_selected_candidate_diagnostics":selected_diagnostics.report(),
         "latency":{"mode_wall_seconds":seconds,"document_seconds_sum":document_seconds,
             "document_workers":workers,
             "document_execution":if workers==1{"inline_caller_thread"}else{"parallel_document_streams"},
             "tokens_per_wall_second":(seconds>0.0).then(||total.tokens as f64/seconds),
-            "scope":"source tokens once; includes per-document postprocessing of cached executed-step readouts; no extra encoder or denoiser passes"}})
+            "scope":"source tokens once; relation definitions encoded once per mode; cached actual-step projection plus fixed-target likelihood diagnostics, whose wall time is excluded from document seconds but included in mode wall"}})
 }
 fn assemble_report(primary:Value,selection_mode:ExtractionMode,documents:usize,policy:String,seconds:f64,workers:usize,native_validation:bool)->Result<Value,String> {
     let selected=match selection_mode {ExtractionMode::ProvidedEntities=>"provided_entities",ExtractionMode::ProposedEntities=>"proposed_entities"};
@@ -166,7 +177,7 @@ mod tests {
     use super::*;
     use super::super::modes::document_map;
     fn step_document(counts:Counts,steps:Vec<super::super::modes::StepCounts>)->ValidationDocument{
-        (counts,"s/en/validation".into(),0.0,steps,Default::default(),Default::default())
+        (counts,"s/en/validation".into(),0.0,steps,Default::default(),Default::default(),Default::default())
     }
     #[test]
     fn validation_steps_preserve_sparse_actual_materialization_steps(){

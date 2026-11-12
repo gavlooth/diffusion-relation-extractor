@@ -56,6 +56,15 @@ Report measured latency, throughput and peak-memory boundaries for each tested K
 
 K4/draws40, `η=0.5`, `p_sm=0.5`, the0.15 all-hidden atom/uniform noise law, sharpness0.3..1, wrong-field0.1 and clean-target likelihood weight1 are current versioned defaults, not measured optima. Any new comparison declares the changed mechanism and same target/initialization/cost boundaries prospectively. Unknown partial labels remain unknown, never EMPTY.
 
+Validation now retains actual-step selected-fact rows (`documents[].diffusion.rows`; production validation uses `document_readouts[].rows`): document/source/language/record hash, slot, step, exact subject/object bytes and native predicate, exact slot event probability, own-slot EMPTY probability, and deduplicated `judged_right`/`judged_wrong` native entity triples. Ambiguous aliases can produce a mixed row. Unknown endpoints or pairs remain unjudged, including on ReDocRED. Rows describe selected slots; distinct raw facts and distinct judged triples are separate counters.
+
+`diffusion.per_step` and `diffusion.by_source` give emitting slots, distinct raw facts, unjudged/right/wrong/mixed slots, judged-only precision/recall/F1 and fixed-target gold log-probability. The target is the same complete gold-alternative event at its step-one-assigned slot at every step, never a shrinking target or a reselected best slot. `paired_first_last` gives paired canonical-document cluster-bootstrap differences; missing/nonfinite gold likelihood stays explicitly unavailable, not zero. Extra actual-step projection and gold diagnostics are included in mode wall time; measured gold diagnostic time is excluded from extraction-only document seconds.
+
+For the frozen Step-0 ReDocRED cohort, run `bun experiments/tools/prepare-diffusion-cohort.mjs --output /absolute/cohort.json` on the training host with the explicitly pinned source and historical native216 id list. It freezes 20 choosing records (including those eight historical ids) and 20 report records outside that supplied list, without inspecting predictions. The source file and exact line hashes bind the manifest. `eval_modes --cohort /absolute/cohort.json --documents 40 --modes proposed ...` verifies those bytes, computes Rust `Record::sha256`, records both identities and refuses missing/overlength records instead of replacing them. Outside the supplied historical list does not mean globally unseen.
+
+H017's probability-floor comparison is output-only post-selection rejection, not a pre-selection floor with replacement. Its committed registration/preparer and independent review precede threshold analysis; the choosing curve never supplies the held-out verdict. Partial-source EMPTY targets are not approved.
+
+
 
 ## Comparability
 
