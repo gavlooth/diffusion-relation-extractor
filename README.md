@@ -2,7 +2,11 @@
 
 The extractor predicts source-grounded triplets from runtime relation definitions. The current source implements model `multilingual_semantic_relation_soft_diffusion_z16_v9`: revisable soft annotation state, corrupted-gold denoising and circuit-only output. The binding [diffusion contract](docs/references/soft_diffusion.md) records the papers, owner requirements D1–D10 and adaptations.
 
-**Implementation is not deployment or a quality result.** The owner authorized completing this refactor despite H016's `KILLED` verdict; its failed graph-communication result and frozen evidence remain unchanged. No production cutover, deployment, new experiment or long training is authorized. The new integrated model has no reported runtime, peak-memory or extraction-quality result yet. Historical measurements below describe their original policies only.
+**Correctness is not a quality result.** H016's `KILLED` verdict and frozen evidence remain unchanged. The owner separately directed the v8 learned-EMPTY deployment and the v9 combined encoder/FFN expansion with ordinary production continuation after migration/reload checks. H023's finite arithmetic admission and native/CUDA preservation checks do not establish F1 superiority; normal paired first/last-step validation remains visible. Historical measurements below retain their original policies and scope.
+
+The2026-11-13 capacity cutover built source `6c30b3ea` once in283.38s using the stable CUDA cache, migrated fresh saved5258→5258 with no lost completed updates, and resumed ordinary saved5259–5261. Native proof checked657 model/1314 Adam tensor maps;407 unchanged model/814 Adam tensors and the entire learned head/EMPTY state were exact, with raw resume/clocks retained. Small actual-CUDA module fixtures measured maximum bank/head-interface drift2.384e−7, source/relay drift1.192e−7, and0/256 known-margin route-symbol changes; this was not a paired full-circuit output comparison.
+
+The first three normal updates took261.055s/71.030s/79.638s for8187/8108/8101tokens,9728/9472/13056total slots across2/2/3microbatches and38/37/51documents. First-update cold shape/cache effects and changing packing preclude a warmed-throughput claim; timing excludes validation/checkpoint. Added encoder/FFN moments were live at the first save, and the bank's initially zero gradient became nonzero by its third ordinary update. Production remains indefinite with native54 every24 and scheduled40 every240; no post-growth F1 superiority claim follows. Detailed evidence is under `/home/christos/dre-scratch/experiments/H023-combined-capacity-growth/`.
 
 ## Source and model contract
 
@@ -148,19 +152,16 @@ systemctl --user start dre-shared-scorer-20261101.service
 
 ### Checkpoint boundary and dataset label conversion
 
-Native loading is strict: model `multilingual_semantic_relation_soft_diffusion_z16_v7`, learned-output policy `text_conditioned_relation_definition_projection_v9`, objective `document_corrupted_gold_detached_prefix_denoising_v5`, RNG `document_occurrence_step_slot_sample_corruption_depth_v3` and selection `gpu_circuit_final_event_empty_log_odds_v5`. A previous objective or RNG cannot silently load under the new identity.
+Native loading is strict: model `multilingual_semantic_relation_soft_diffusion_z16_v9`, learned-output policy `text_conditioned_relation_definition_projection_v9`, objective `document_corrupted_gold_detached_prefix_denoising_v5`, RNG `document_occurrence_step_slot_sample_corruption_depth_v3` and selection `gpu_circuit_final_event_empty_log_odds_v5`. The head policy was already v9 in the width512 v8 model and does not change with encoder growth.
 
-The explicit architecture converter writes a separate bundle outside the immutable source:
+The explicit capacity converter writes a separate bundle outside the immutable native v8 source:
 
 ```sh
-cargo run --release --bin migrate_soft_diffusion -- \
-  --source V6_RAW_BUNDLE --output NEW_V7_BUNDLE --source-kind raw-resume
-
-cargo run --release --bin migrate_soft_diffusion -- \
-  --source V6_AVERAGE --output NEW_V7_INITIALIZATION --source-kind averaged-initialization
+cargo run --release --features cuda --bin migrate_soft_diffusion -- \
+  --source V8_BUNDLE --output NEW_V9_BUNDLE --source-kind capacity-growth
 ```
 
-Semantically compatible parameters and their valid raw-resume Adam state are retained; step row0 becomes `step_bias`, new soft-state parameters and graph γ=0.1 are initialized explicitly, and obsolete scorer/history/strength tensors are omitted. Active communication intentionally changes initial outputs, while retained tensor/moment payloads remain exact. Averaged weights require explicit fresh optimizer treatment. For an existing v7 bundle using the previous v4 objective/v2 RNG, use `--source-kind soft-diffusion-policy-update`: every model, Adam and resume byte, including learned γ, is preserved; future prefix-depth sampling deliberately changes. No converter trains or deploys anything.
+Old encoder submatrices retain their coordinates, except the declared normalization/gate rescaling and wavelet band-major scatter. Unchanged tensors, the learned head/EMPTY biases, IDs, loader/RNG/schedule and raw resume remain exact. Scaled coordinates carry covector Adam moments `m/c`, `v/c²`; added coordinates have zero moments with inherited tensor clocks, while the new residual-bank parameter starts at clock0. This preserves the initial function in real arithmetic, not bit-identical CUDA reductions or future AdamW trajectories. Native payload/reload and small actual-CUDA checks are separate from quality. Historical v6/v7 converters and their evidence describe earlier migrations; they are not width640 continuation instructions.
 
 The separate dataset-label metadata converter, `migrate_dataset_labels`, changes audited ontology/output-schema metadata and `resume.loader.labels` in a new bundle, preserving compatible learned payloads and every other resume value. It is not an architecture compatibility reader or a replacement for `migrate_soft_diffusion`. Historical v6 dataset-conversion commands and measurements do not authorize continuation of this new model.
 
