@@ -6,6 +6,25 @@ The owner requested four learned EMPTY corrections inside the normalized shared 
 
 H022's independent-reviewed finite-contract tier survived the actual Spark runner/decider at `/home/christos/dre-scratch/experiments/H022-learned-empty-depth-bias/test-0/decision.json`:32 engineered cases/1416 checks,0.141s CPU,47.2MB peak RSS and no GPU pause. This is abstract arithmetic correctness only, not implementation correctness, usefulness or improved F1. The separately registered early real screen is12 paired updates from identical saved state, snapshots4/8/12 and eight predetermined held-out ReDocRED documents. Average the original matching-based per-document target objective over snapshots before document bootstrap; retain separate actual positive/conditional EMPTY terms, assignment movement and first/last FP/TP/F1. Adoption remains contingent on that later native decision; current production is unchanged during implementation/build.
 
+**Real screen completed; candidate not deployed.** The registered native decision is **KILLED** because the early likelihood effect is inconclusive, not because harm or a disproved mechanism was established. Across the eight held-out documents, averaging snapshots4/8/12 within each document, control joint NLL is7.863186875979105 and treatment7.863514482975006: treatment−control+0.0003276069959010641,95% paired document-bootstrap CI[−0.016718029975890246,+0.018036792178948734]. No window extension or tuning follows. The isolated normalized-unary implementation and source fixes remain available but inactive; original v7 production continues. Decision and preserved raw reports: `/home/christos/dre-scratch/experiments/H022-learned-empty-depth-bias/test-1/decision.json` and `evaluation-only/`. The final completion receipt records actual diagnostic trajectories, all managed pauses and a subsequent ordinary saved production update.
+
+Actual native D9 first→last extraction diagnostics on the same eight documents (diagnostics only, not the adoption gate):
+
+| Saved update offset | Arm | TP first→last | FP first→last | FN first→last | F1 first→last |
+|---|---|---|---|---|---|
+| 4 | control | 59→82 | 39→161 | 197→174 | 0.333333→0.328657 |
+| 4 | treatment | 59→82 | 39→161 | 197→174 | 0.333333→0.328657 |
+| 8 | control | 68→93 | 68→270 | 188→163 | 0.346939→0.300485 |
+| 8 | treatment | 68→93 | 68→259 | 188→163 | 0.346939→0.305921 |
+| 12 | control | 63→73 | 45→138 | 193→183 | 0.346154→0.312634 |
+| 12 | treatment | 65→75 | 44→135 | 191→181 | 0.356164→0.321888 |
+
+Last-step positive/conditional-EMPTY NLL respectively: offset4 control5.774873/1.674820, treatment5.773647/1.675019; offset8 control5.707414/2.839247, treatment5.667069/2.850470; offset12 control6.278745/1.314462, treatment6.296810/1.327527. The learned bias is `[-0.0004705975,-0.0003114594,-0.0001206694,+0.0000262801]`: predominantly negative, not uniform EMPTY promotion. These sparse diagnostics establish neither quality superiority nor real harm.
+
+Original production was restored after each managed window; total paused time43.214667min (19.0715+15.133133+9.010033). Ordinary v7 training subsequently saved4171→4172, verified from an immutable copy at `H022-learned-empty-depth-bias/resumed-saved-update`; original service PID619325 was active/running and its scheduled40 timer active/waiting. Active checkpoint remains `/home/christos/dre-scratch/triplet-runs/soft-diffusion-20261112-empty-depth-c235c494/run/latest`.
+
+Costs include control1035.09s+treatment841.143s for24 total trial updates, six preserved evaluations,629.58s CPU CLI/settings preflight,1632.88s production build, and a canceled604.60s wrong-absolute-build-path cache miss. Native/CUDA helper links cost49.69s/16.60s. Harness failures were a prerequisite helper API mismatch, terminal live-checksum capture racing finish publication, a newer admission requirement for absent placement telemetry, and an offline diagnostics hierarchy mismatch. Paid control and all six raw reports were preserved; no training/evaluation reruns or extra build followed these corrections. Reuse the stable absolute build cwd, capture immutable copies before verifying, and use the actual deployed logger/report schema rather than assumed fields.
+
 ## Current implementation — abstention, feedback, proposals and update cost (2026-11-12)
 
 **Request:** the owner approved proceeding with all four workstreams: (1) diagnose endpoint feedback, (2) evaluate circuit-probability abstention, (3) evaluate proposals, (4) profile then reduce update cost without changing mathematics. D1–D10 remain binding. Item 2b is **not approved**: partial unknowns remain unknown, never EMPTY. Model ideas require committed registration, independent different-model review, cheapest-tier survival and the existing runner/decide protocol before implementation or GPU evaluation.
