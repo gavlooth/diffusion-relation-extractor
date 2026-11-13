@@ -1,12 +1,12 @@
 //! Configuration of the one current whole-triplet model. Historical bundles are import-only.
 use std::fmt;
 use burn::prelude::*;
-use dre_encoder::{EncoderConfig,FactorizedEmbeddingConfig};
+use dre_encoder::{Backbone15Config,EncoderConfig,FactorizedEmbeddingConfig};
 use dre_relations::triplet_head::TripletDenoiserConfig;
 use dre_text::{Ontology,OverlayError};
 pub const SYNTHETIC_LABELS:[&str;5]=["NO_RELATION","FOUNDED","BORN_IN","WORKS_FOR","LOCATED_IN"];
 pub const NO_RELATION:&str="NO_RELATION";
-pub const TRIPLET_MODEL:&str="multilingual_semantic_relation_soft_diffusion_z16_v8";
+pub const TRIPLET_MODEL:&str="multilingual_semantic_relation_soft_diffusion_z16_v9";
 pub const LEARNED_OUTPUT_POLICY:&str="text_conditioned_relation_definition_projection_v9";
 pub const MIXER_POLICY:&str="kron_hola_bidirectional_clean_source_v1";
 pub const JOINT_WEIGHTING_POLICY:&str="document_corrupted_gold_detached_prefix_denoising_v5";
@@ -123,7 +123,8 @@ impl std::error::Error for ConfigError {}
 impl RelationExtractorConfig {
     pub fn for_tokenizer(text:TextConfig,ontology:OntologyConfig)->Self {
         let (schemas,default_schema)=crate::schema_domain::schemas_for_ontology(&ontology).expect("ontology has declared source schemas");
-        let encoder=EncoderConfig::new().with_embedding(FactorizedEmbeddingConfig::new().with_vocab_size(text.vocab_size));
+        let encoder=EncoderConfig::new().with_backbone(Backbone15Config::a5())
+            .with_embedding(FactorizedEmbeddingConfig::new().with_vocab_size(text.vocab_size));
         Self::new(text,ontology,encoder,TripletDenoiserConfig::new(),TrainConfig::new())
             .with_output_schemas(schemas).with_default_output_schema(default_schema)
     }
@@ -152,7 +153,9 @@ impl RelationExtractorConfig {
         self.encoder.validate().map_err(|e|ConfigError::Encoder(e.to_string()))?;
         self.ontology.ontology().map_err(|e|ConfigError::Ontology(e.to_string()))?;
         self.ontology.validate_definitions().map_err(ConfigError::Ontology)?;
-        if self.denoiser.hidden!=self.encoder.embedding.d_model{return Err(ConfigError::Mismatch{what:"denoiser width",expected:self.encoder.embedding.d_model,found:self.denoiser.hidden});}
+        if self.encoder.embedding.d_model!=640{return Err(ConfigError::Mismatch{what:"encoder width",expected:640,found:self.encoder.embedding.d_model});}
+        if self.denoiser.hidden!=512{return Err(ConfigError::Mismatch{what:"denoiser width",expected:512,found:self.denoiser.hidden});}
+        if self.encoder.backbone.schedule.len()!=20{return Err(ConfigError::Mismatch{what:"encoder blocks",expected:20,found:self.encoder.backbone.schedule.len()});}
         if self.span_prior.source_hidden!=self.denoiser.hidden{return Err(ConfigError::Mismatch{what:"span prior width",expected:self.denoiser.hidden,found:self.span_prior.source_hidden});}
         if self.text.vocab_size!=self.encoder.embedding.vocab_size{return Err(ConfigError::Mismatch{what:"tokenizer vocabulary",expected:self.text.vocab_size,found:self.encoder.embedding.vocab_size});}
         if self.model!=TRIPLET_MODEL||self.learned_output_policy!=LEARNED_OUTPUT_POLICY||self.mixer_policy!=MIXER_POLICY{return Err(ConfigError::Train("unsupported model identity".into()));}

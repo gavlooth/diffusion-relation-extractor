@@ -6,6 +6,8 @@ use crate::config::RelationExtractorConfig;
 use super::checkpoint_bundle::{BundleError, BundleManifest, FileChecksum, CONFIG_FILE, MANIFEST_FILE, WEIGHTS_FILE, ablation_switches, checksum};
 use super::dataset_label_conversion::{TemporaryBundle, closed_bundle, invalid, io, read_json, write_json};
 use super::production_checkpoint::{OPTIMIZER_FILE, RESUME_FILE, production_optimizer, publish_new_bundle, read_resume};
+mod capacity;
+pub use capacity::CAPACITY_FILE;
 
 pub const MIGRATION_FILE: &str = "soft_diffusion_migration.json";
 pub const AVERAGE_FILE: &str = "weight_average.json";
@@ -24,12 +26,13 @@ const BIAS: &str = "denoiser.step_bias";
 
 /// The caller must declare provenance: legacy means carry no reliable machine-readable marker.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SourceKind { RawResume, AveragedInitialization, EmptyDepthBias }
+pub enum SourceKind { RawResume, AveragedInitialization, EmptyDepthBias, CapacityGrowth }
 impl SourceKind {
     fn optimizer_treatment(self) -> &'static str { match self {
         Self::RawResume => "retained_compatible_adam_with_row0_step_bias",
         Self::AveragedInitialization => "fresh_optimizer_initialization",
         Self::EmptyDepthBias => "retained_adam_with_zero_new_depth_moments",
+        Self::CapacityGrowth => "retained_ids_clocks_mapped_covector_moments_zero_added_coordinates",
     }}
 }
 fn weights_error(e: impl ToString) -> BundleError { BundleError::Weights(e.to_string()) }
@@ -295,6 +298,7 @@ fn add_empty_depth_bias(source:&Path,target:&Path)->Result<BundleManifest,Bundle
 /// Cursor, RNG, schedule and counter values are preserved. Only the obsolete recorded
 /// draws_per_round=16 option is removed; averaged sources start fresh Adam, not exact continuation.
 pub fn migrate_soft_diffusion(source: &Path, target: &Path, kind: SourceKind) -> Result<BundleManifest, BundleError> {
+    if kind==SourceKind::CapacityGrowth{return capacity::migrate(source,target);}
     if kind==SourceKind::EmptyDepthBias{return add_empty_depth_bias(source,target);}
     let original = closed_bundle(source)?;
     let source_hash = checksum(&source.join(MANIFEST_FILE))?;

@@ -4,8 +4,8 @@
 //! `learned_output_contract` followed by the final norm):
 //!
 //! ```text
-//! x'_t = vec(X_t) / sqrt(mean(vec(X_t)²) + ε)         [4d]
-//! c_t  = σ(s · x'_t W_c + β_c) + ε                    [4]    (W_c: [4d, 4])
+//! x'_t = vec(X_t) / sqrt(mean(vec(X_t)²) + norm_epsilon) [4d]
+//! c_t  = σ(s · x'_t W_c + β_c) + epsilon               [4]    (W_c: [4d, 4])
 //! H_t  = RMSNorm(Σ_s c_ts X_ts)                       [d]
 //! ```
 //!
@@ -22,11 +22,14 @@ use crate::STREAMS;
 pub struct OhcReadoutConfig {
     #[config(default = "dre_core::Precision::Fp32")]
     pub precision: dre_core::Precision,
-    #[config(default = 512)]
+    #[config(default = 640)]
     pub d_model: usize,
-    /// `ε` of the gate RMS, the gate floor and the output RMSNorm (reference `layernorm_epsilon`).
+    /// Additive gate floor, independent of normalization epsilon.
     #[config(default = 1e-5)]
     pub epsilon: f64,
+    /// Epsilon of both the flattened gate RMS and the output RMSNorm.
+    #[config(default = 8e-6)]
+    pub norm_epsilon: f64,
 }
 
 impl OhcReadoutConfig {
@@ -38,6 +41,7 @@ impl OhcReadoutConfig {
             mixed: self.precision == dre_core::Precision::Bf16Mixed,
             d_model: self.d_model,
             epsilon: self.epsilon,
+            norm_epsilon: self.norm_epsilon,
             gate_projection: LinearConfig::new(flat, STREAMS)
                 .with_bias(false)
                 .with_initializer(Initializer::Uniform {
@@ -48,7 +52,7 @@ impl OhcReadoutConfig {
             gate_bias: Initializer::Zeros.init([STREAMS], device),
             gate_scale: Initializer::Ones.init([1], device),
             norm: RmsNormConfig::new(self.d_model)
-                .with_epsilon(self.epsilon)
+                .with_epsilon(self.norm_epsilon)
                 .init(device),
         }
     }
@@ -60,6 +64,7 @@ pub struct OhcReadout {
     mixed: bool,
     pub d_model: usize,
     pub epsilon: f64,
+    pub norm_epsilon: f64,
     /// `W_c: [4d, 4]`.
     pub gate_projection: Linear,
     /// `β_c`, `[4]`.
@@ -85,7 +90,7 @@ impl OhcReadout {
         );
 
         let flat = streams.clone().reshape([batch, tokens, STREAMS * width]);
-        let inverse_rms = (flat.clone().square().mean_dim(2) + self.epsilon)
+        let inverse_rms = (flat.clone().square().mean_dim(2) + self.norm_epsilon)
             .sqrt()
             .recip();
         let weights = sigmoid(

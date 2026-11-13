@@ -1,6 +1,6 @@
 # Soft-masked diffusion relation extraction
 
-The extractor predicts source-grounded triplets from runtime relation definitions. The current source implements model `multilingual_semantic_relation_soft_diffusion_z16_v7`: revisable soft annotation state, corrupted-gold denoising and circuit-only output. The binding [diffusion contract](docs/references/soft_diffusion.md) records the papers, owner requirements D1–D10 and adaptations.
+The extractor predicts source-grounded triplets from runtime relation definitions. The current source implements model `multilingual_semantic_relation_soft_diffusion_z16_v9`: revisable soft annotation state, corrupted-gold denoising and circuit-only output. The binding [diffusion contract](docs/references/soft_diffusion.md) records the papers, owner requirements D1–D10 and adaptations.
 
 **Implementation is not deployment or a quality result.** The owner authorized completing this refactor despite H016's `KILLED` verdict; its failed graph-communication result and frozen evidence remain unchanged. No production cutover, deployment, new experiment or long training is authorized. The new integrated model has no reported runtime, peak-memory or extraction-quality result yet. Historical measurements below describe their original policies only.
 
@@ -22,6 +22,8 @@ Tuple features and cached physical-order left/gap/right source means remain only
 
 All source-local attention, including hybrid relay-local reads and the H2 prior, uses fixed radius24: at most49 own-document local keys, plus16 own-document relay keys in hybrid attention. Historical radius128 measurements do not measure this implementation. Encoder components and definition encoding remain shared.
 
+The current20-block encoder uses width640, ten attention heads of width64, ten wavelet groups of width64, SwiGLU1536 at blocks5/10/17 and3072 at block20. Token lookup width256, four streams, sixteen relays and Kron internals (four heads per direction, key32/value64) stay unchanged. Both raw640-wide banks pass through the same bias-free residual map `h_head=h_raw[:512]+h_raw[512:] @ encoder_bank_projection.weight[128,512]` inside `RelationExtractor::encode`; all source-head consumers and definition pooling receive512-wide banks, while relays remain640. The learned head, including all four EMPTY-depth biases, is unchanged. Historical512-wide bundles require explicit immutable migration, not a runtime fallback.
+
 ### Text-conditioned relations
 
 The audited training inventory `audited-directed-637-v2` has **637 non-EMPTY canonical directed identities plus EMPTY**, mapped from **1,078 non-EMPTY native aliases**, including rated-negative-only predicates. Canonical IDs identify directed predicates, not source namespaces. Only reviewed equivalent predicates share an identity; source-native P17/P450 exceptions and the 29 KLUE relations remain distinct.
@@ -38,7 +40,7 @@ WebRED discovery previously omitted **137 predicates with no positive training a
 
 The definition audit also replaces all 29 KLUE descriptions with their directed native semantics, corrects four source-native P17 descriptions and defines the two source-native P450 meanings from primary native examples. Native annotation records and evaluation labels stay native: each output schema has native `labels` and an explicit `label_mapping`, including `NO_RELATION` to itself. Missing mappings, foreign/unknown identities and duplicate canonical targets within a schema are rejected. Named-schema extraction emits that schema's native aliases. Existing per-document relation masks and source-specific loss/truth-table algorithms remain unchanged and correct: shared definition encoding does not make every dataset compete over all 638 identities. See [relation data](docs/relations_data.md#production-training-loader).
 
-The shared source encoder processes each relation's `name + "\n" + description` in an isolated packed document. Mean pooling and RMS0.02 normalization precede a learned bias-free H→H `relation_definition_projection`, with fresh identity initialization and no second normalization. Circuit, soft-state expectations, evidence and duplicate features share these vectors. Definitions run once per physical batch/extraction call; encoder freezing also freezes their projection.
+The shared source encoder processes each relation's `name + "\n" + description` in an isolated packed document. The shared residual bank map first produces512-wide vectors; mean pooling and RMS0.02 normalization then precede a learned bias-free H→H `relation_definition_projection`, with fresh identity initialization and no second normalization. Circuit, soft-state expectations, evidence and duplicate features share these vectors. Definitions run once per physical batch/extraction call; encoder freezing also freezes both projections.
 
 The biased shared H→H relation head computes `(hidden W+c)·L̂_j/sqrt(H)` without inventory-sized learned rows. The bias-free H→K circuit projection and marginal expectation `p(R) @ L̂` retain inventory-independent shapes; unseen definitions use the same loaded weights.
 

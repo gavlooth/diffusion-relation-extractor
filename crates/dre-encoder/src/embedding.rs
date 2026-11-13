@@ -1,10 +1,10 @@
-//! Factorized token embedding (spec §1.2): `E: [V, 256]` lookup, then `P: 256 → 512` projection.
+//! Factorized token embedding (spec §1.2): `E: [V, 256]` lookup, then `P: 256 → 640` projection.
 //!
 //! ```text
-//! ids [B,T] → E[ids] [B,T,256] → select valid → · P [B,T,512] → select valid
+//! ids [B,T] → E[ids] [B,T,256] → select valid → · P [B,T,640] → select valid
 //! ```
 //!
-//! `P` has no bias, so the module holds exactly `V·d_emb + d_emb·d` weights (33,685,504 at the spec sizes).
+//! `P` has no bias, so the module holds exactly `V·d_emb + d_emb·d` weights (33,718,272 at current sizes).
 //! No absolute position table: position information comes from rotary encoding inside local attention
 //! (spec §1.2). There is no vocabulary-sized output head anywhere in the encoder.
 //!
@@ -25,7 +25,7 @@ pub struct FactorizedEmbeddingConfig {
     #[config(default = 256)]
     pub embedding_dim: usize,
     /// Model width `d`.
-    #[config(default = 512)]
+    #[config(default = 640)]
     pub d_model: usize,
 }
 

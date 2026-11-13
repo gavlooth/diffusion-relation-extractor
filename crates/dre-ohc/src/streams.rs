@@ -13,7 +13,7 @@ use crate::STREAMS;
 pub struct StreamInitConfig {
     #[config(default = "dre_core::Precision::Fp32")]
     pub precision: dre_core::Precision,
-    #[config(default = 512)]
+    #[config(default = 640)]
     pub d_model: usize,
     /// Standard deviation of the initial perturbation of scales (around 1) and offsets (around 0).
     #[config(default = 0.02)]

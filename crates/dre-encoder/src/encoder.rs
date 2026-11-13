@@ -10,7 +10,7 @@ use crate::backbone::{Backbone15, Backbone15Config, check_widths};
 use crate::embedding::{FactorizedEmbedding, FactorizedEmbeddingConfig};
 use crate::schedule::{OperatorKind, Schedule, ScheduleError};
 
-/// Encoder configuration; defaults are the spec §0 / §13 values.
+/// Current-width encoder construction. The extractor uses explicit A5; the A4 builder supports `grow_a4`.
 #[derive(Config, Debug)]
 pub struct EncoderConfig {
     #[config(default = "dre_core::Precision::Fp32")]
@@ -94,11 +94,12 @@ impl EncoderConfig {
 }
 
 /// Source banks plus the persistent global relay stream sidecar.
+/// `Encoder::forward` emits raw640-wide banks; the extractor maps both banks to its512-wide head interface.
 #[derive(Debug, Clone)]
 pub struct EncoderOutput {
-    /// oHC readout after stage 5.
+    /// oHC readout after stage5 (raw encoder width, or mapped head width at the extractor boundary).
     pub h_early: Tensor<3>,
-    /// oHC readout after the final block.
+    /// oHC readout after the final block, with the same bank-width convention as `h_early`.
     pub h_final: Tensor<3>,
     /// Relay sidecar after the final block `[documents,16,4,d]`.
     pub relays_final: Tensor<4>,

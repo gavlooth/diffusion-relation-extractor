@@ -118,6 +118,8 @@ fn checkpoint_training_extraction_gpu(){
     let bundle=load_bundle(&bundle_path,&device).unwrap();let config=bundle.config;
     let state=read_resume(&bundle_path).unwrap();let mut model=bundle.model;
     model.encoder=model.encoder.set_require_grad(!config.train.freeze_encoder);
+    model.encoder_bank_projection=model.encoder_bank_projection.set_require_grad(!config.train.freeze_encoder);
+    model.relation_definition_projection=model.relation_definition_projection.set_require_grad(!config.train.freeze_encoder);
     let examples=corpus(&bundle.tokenizer,&config);assert_eq!(examples.len(),8);
     let documents=examples.iter().map(|e|json!({"id":e.record.id,"source":e.record.source,"tokens":e.tokenized.len(),
         "text_sha256":dre_text::source::sha256_hex(&dre_text::source::sha256(e.record.text.as_bytes()))})).collect::<Vec<_>>();

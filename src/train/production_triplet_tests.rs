@@ -798,16 +798,18 @@ fn tiny_model(config:&RelationExtractorConfig,device:&Device)->RelationExtractor
 fn tiny_model_with_width(config:&RelationExtractorConfig,device:&Device,width:usize)->RelationExtractor{
     use dre_encoder::{Encoder,EncoderConfig,FactorizedEmbeddingConfig,Backbone15,BackboneStage,StageOperator};
     let base=EncoderConfig::new();
+    let raw_width=width+1;
     let encoder=Encoder{embedding:FactorizedEmbeddingConfig::new().with_vocab_size(config.text.vocab_size)
-        .with_embedding_dim(width).with_d_model(width).init(device),stream_init:base.stream_init.with_d_model(width).init(device),
+        .with_embedding_dim(width).with_d_model(raw_width).init(device),stream_init:base.stream_init.with_d_model(raw_width).init(device),
         backbone:Backbone15{stages:(0..15).map(|_|BackboneStage{
-            ohc:base.backbone.ohc.clone().with_d_model(width).init(device),
-            operator:StageOperator::SwiGlu(base.backbone.swiglu.clone().with_d_model(width).with_d_ff(2*width).init(device))}).collect(),
-            early_readout:base.backbone.readout.clone().with_d_model(width).init(device),
-            final_readout:base.backbone.readout.clone().with_d_model(width).init(device),
-            relay_init:base.backbone.relay_init.clone().with_d_model(width).init(device)},max_tokens:4096};
+            ohc:base.backbone.ohc.clone().with_d_model(raw_width).init(device),
+            operator:StageOperator::SwiGlu(base.backbone.swiglu.clone().with_d_model(raw_width).with_d_ff(2*width).init(device))}).collect(),
+            early_readout:base.backbone.readout.clone().with_d_model(raw_width).init(device),
+            final_readout:base.backbone.readout.clone().with_d_model(raw_width).init(device),
+            relay_init:base.backbone.relay_init.clone().with_d_model(raw_width).init(device)},max_tokens:4096};
     let model=RelationExtractor{encoder,denoiser:TripletDenoiserConfig::new().with_hidden(width).with_heads(1).with_head_dim(width)
         .with_graph_hidden(2*width).with_circuit_states(2).with_slot_chunk(2).init(device),
+        encoder_bank_projection:burn::nn::LinearConfig::new(raw_width-width,width).with_bias(false).init(device),
         relation_definition_projection:burn::nn::Linear {weight:Param::from_tensor(Tensor::eye(width,device)),bias:None},
         mention_head:span_prior_with_width(device,width),duplicate_fact_detector:dre_relations::DuplicateFactDetector::new(width,device),
         same_entity_linker:dre_relations::SameEntityLinkerConfig::new().with_source_hidden(width).init(device)};

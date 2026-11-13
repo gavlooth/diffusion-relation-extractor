@@ -10,11 +10,11 @@ use dre_core::BatchLayout;
 pub struct LocalGlobalRelayAttentionConfig {
     #[config(default = "dre_core::Precision::Fp32")]
     pub precision: dre_core::Precision,
-    #[config(default = 8)]
+    #[config(default = 10)]
     pub heads: usize,
     #[config(default = 64)]
     pub head_dim: usize,
-    #[config(default = 512)]
+    #[config(default = 640)]
     pub d: usize,
 }
 

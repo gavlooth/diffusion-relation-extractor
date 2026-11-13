@@ -98,7 +98,7 @@ fn execute(options: Options) -> Result<(), String> {
     let model = bundle.model.valid();
     let tokenizer = bundle.tokenizer;
     let max_tokens = bundle.config.encoder.max_tokens;
-    let hidden = bundle.config.encoder.backbone.d_model;
+    let hidden = bundle.config.denoiser.hidden;
     let model_sha256 = bundle.manifest.files.iter().find(|file| file.file == WEIGHTS_FILE)
         .map(|file| file.sha256.clone()).ok_or("bundle manifest has no model.bpk entry")?;
     let manifest_bytes = fs::read(bundle_path.join("manifest.json")).map_err(|e| e.to_string())?;

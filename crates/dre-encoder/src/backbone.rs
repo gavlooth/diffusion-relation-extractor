@@ -3,9 +3,9 @@
 //! Every stage is one oHC read, one operator and one oHC write (`dre_ohc::OhcStage`):
 //!
 //! ```text
-//! u    = Σ_s a_s RMSNorm(X_s)        [B,T,512]
-//! f    = F_l(u)                      [B,T,512]   F_l = the stage operator, documents kept separate
-//! X'   = Q X + γ b fᵀ                [B,T,4,512]
+//! u    = Σ_s a_s RMSNorm(X_s)        [B,T,640]
+//! f    = F_l(u)                      [B,T,640]   F_l = the stage operator, documents kept separate
+//! X'   = Q X + γ b fᵀ                [B,T,4,640]
 //! ```
 //!
 //! The early bank is read out after block 5, and the final bank after the last block.
@@ -79,26 +79,30 @@ impl BlockOperatorConfig {
         };
         match self {
             Self::LocalAttention(config) => {
-                dimension("d_model", config.d, 512)?;
-                dimension("heads * head_dim", config.heads * config.head_dim, 512)
-            }
-            Self::LocalGlobalRelaySparse(config) => {
-                dimension("d_model", config.d, 512)?;
-                dimension("heads", config.heads, 8)?;
+                dimension("d_model", config.d, 640)?;
+                dimension("heads", config.heads, 10)?;
                 dimension("head_dim", config.head_dim, 64)
             }
-            Self::Wavelet(config) => dimension("d_model", config.d_model, 512),
-            Self::Lngram(config) => dimension("d_model", config.d_model, 512),
+            Self::LocalGlobalRelaySparse(config) => {
+                dimension("d_model", config.d, 640)?;
+                dimension("heads", config.heads, 10)?;
+                dimension("head_dim", config.head_dim, 64)
+            }
+            Self::Wavelet(config) => {
+                dimension("d_model", config.d_model, 640)?;
+                dimension("groups", config.groups, 10)?;
+                dimension("levels", config.levels, 4)
+            }
+            Self::Lngram(config) => dimension("d_model", config.d_model, 640),
             Self::KronHolaBidir(config) => {
-                dimension("d_model", config.d_model, 512)?;
+                dimension("d_model", config.d_model, 640)?;
                 dimension("heads", config.heads, 4)?;
                 dimension("key_dim", config.key_dim, 32)?;
                 dimension("value_dim", config.value_dim, 64)
             }
             Self::SwiGlu(config) => {
-                dimension("d_model", config.d_model, 512)?;
-                if a5 { dimension("d_ff", config.d_ff, if block == 19 { 2048 } else { 1024 }) }
-                else { Ok(()) }
+                dimension("d_model", config.d_model, 640)?;
+                dimension("d_ff", config.d_ff, if a5 && block == 19 { 3072 } else { 1536 })
             }
         }
     }
@@ -121,7 +125,7 @@ pub struct Backbone15Config {
     #[config(default = "dre_core::Precision::Fp32")]
     pub precision: dre_core::Precision,
     /// Width `d` of every stream, operator and bank.
-    #[config(default = 512)]
+    #[config(default = 640)]
     pub d_model: usize,
     /// Operator of each stage; must pass [`Schedule::new`].
     #[config(default = "spec_schedule()")]
@@ -157,7 +161,7 @@ impl Backbone15Config {
     /// Checks the schedule and that every component has width `d_model`.
     pub fn validate(&self) -> Result<Schedule, EncoderConfigError> {
         let schedule = Schedule::new(&self.schedule).map_err(EncoderConfigError::Schedule)?;
-        check_widths(&[("backbone", self.d_model)], 512)?;
+        check_widths(&[("backbone", self.d_model)], 640)?;
         if self.relay_init.relay_slots != 16 {
             return Err(EncoderConfigError::RelaySlots(self.relay_init.relay_slots));
         }
@@ -188,6 +192,9 @@ impl Backbone15Config {
             ("backbone.swiglu", self.swiglu.d_model),
         ];
         check_widths(&widths, self.d_model)?;
+        check_widths(&[("backbone.local_attention heads", self.local_attention.heads),
+            ("backbone.relay_attention heads", self.relay_attention.heads),
+            ("backbone.wavelet groups", self.wavelet.groups)], 10)?;
         check_widths(&[("backbone.relay_init", self.relay_init.d_model)], self.d_model)?;
         Ok(schedule)
     }
@@ -244,7 +251,7 @@ impl Backbone15Config {
             if let Some(old) = A4_TO_A5_BLOCKS.iter().position(|&new| new == index) {
                 blocks.push(original[old].clone());
             } else if kind == OperatorKind::SwiGlu {
-                blocks.push(BlockOperatorConfig::SwiGlu(self.swiglu.clone().with_d_ff(2048)));
+                blocks.push(BlockOperatorConfig::SwiGlu(self.swiglu.clone().with_d_ff(3072)));
             } else {
                 let donor = A4_TO_A5_BLOCKS.iter().enumerate()
                     .filter(|(old, _)| original[*old].kind() == kind)
@@ -265,7 +272,7 @@ impl Backbone15Config {
         Ok(grown)
     }
 
-    /// The single A5 encoder configuration, with original F=1024 and the new F=2048.
+    /// The current A5 encoder configuration: width640, F=1536 and final F=3072.
     pub fn a5() -> Self {
         Self::new().grow_a4().expect("default A4 grows to A5")
     }

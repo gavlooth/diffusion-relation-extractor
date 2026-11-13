@@ -4,7 +4,7 @@
 //! streams (mHC Eq. 4 as used by oHC §5), three input-dependent maps:
 //!
 //! ```text
-//! x'_t   = vec(X_t) / (sqrt(mean(vec(X_t)²)) + 1e-6)                    [4d]
+//! x'_t   = vec(X_t) / (sqrt(mean(vec(X_t)²)) + gate_norm_epsilon)         [4d]
 //! p_t    = x'_t W                                                       [16]  (W: [4d, 16])
 //! a_t    = σ(α_read · p_t[0..4] + β_read) + 1e-6                         read weights
 //! b_t    = 2 σ(α_write · p_t[4..8] + β_write)                            write weights
@@ -31,9 +31,9 @@ use burn::tensor::activation::sigmoid;
 use crate::STREAMS;
 use crate::rotation::{QuaternionPair, ROTATION_LOGITS};
 
-/// `ε` added after the flattened-stream RMS, matching the linked mHC controller.
+/// Current `ε = sqrt(512/640) · 1e-6` added after the flattened-stream RMS.
 /// The composite normalized projection has derivative `W / ε` at zero.
-pub const GATE_NORM_EPSILON: f64 = 1e-6;
+pub const GATE_NORM_EPSILON: f64 = 8.944271909999159e-7;
 
 /// Lower limit added to the read weights, as in the reference's `h_pre = σ(·) + 1e-6`.
 pub const READ_WEIGHT_FLOOR: f64 = 1e-6;
@@ -46,7 +46,7 @@ pub struct OhcStageConfig {
     #[config(default = "dre_core::Precision::Fp32")]
     pub precision: dre_core::Precision,
     /// Width of each stream and of the stage operator.
-    #[config(default = 512)]
+    #[config(default = 640)]
     pub d_model: usize,
     /// Initial `α_read`, `α_write` and the fixed `α_mix` (reference `mhc_init_gating_factor`).
     #[config(default = 0.01)]
@@ -54,8 +54,11 @@ pub struct OhcStageConfig {
     /// Initial residual-write scale `γ` (spec §2.1: conservative; LayerScale value for depth ≤ 18).
     #[config(default = 0.1)]
     pub write_scale_init: f64,
+    /// Epsilon added after the flattened-stream RMS.
+    #[config(default = "GATE_NORM_EPSILON")]
+    pub gate_norm_epsilon: f64,
     /// `ε` of the per-stream RMSNorm in the read.
-    #[config(default = 1e-5)]
+    #[config(default = 8e-6)]
     pub norm_epsilon: f64,
 }
 
@@ -68,6 +71,7 @@ impl OhcStageConfig {
         OhcStage {
             mixed: self.precision == dre_core::Precision::Bf16Mixed,
             d_model: self.d_model,
+            gate_norm_epsilon: self.gate_norm_epsilon,
             gate_projection: LinearConfig::new(flat, GATE_CHANNELS)
                 .with_bias(false)
                 .with_initializer(Initializer::Uniform {
@@ -105,6 +109,8 @@ impl OhcStageConfig {
 pub struct OhcStage {
     mixed: bool,
     pub d_model: usize,
+    /// Epsilon added after the flattened-stream RMS, independently of the read floor.
+    pub gate_norm_epsilon: f64,
     /// `W: [4d, 16]`, shared source of read, write and rotation gates.
     pub gate_projection: Linear,
     pub read_bias: Param<Tensor<1>>,
@@ -175,7 +181,7 @@ impl OhcStage {
         // active nonzero inputs still use exactly RMS(x) + eps, while at zero the
         // denominator branch has derivative zero and the complete projection has W / eps.
         let rms = mean_square.mask_fill(zero.clone(), 1.0).sqrt().mask_fill(zero, 0.0);
-        let inverse_rms = (rms + GATE_NORM_EPSILON).recip();
+        let inverse_rms = (rms + self.gate_norm_epsilon).recip();
         let projected = dre_core::project(&self.gate_projection, flat, self.mixed) * inverse_rms;
 
         let read_weights = sigmoid(

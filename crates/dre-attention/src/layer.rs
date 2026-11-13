@@ -11,13 +11,13 @@ pub struct LocalAttentionConfig {
     #[config(default = "dre_core::Precision::Fp32")]
     pub precision: dre_core::Precision,
     /// Number of attention heads.
-    #[config(default = 8)]
+    #[config(default = 10)]
     pub heads: usize,
     /// Width of each attention head.
     #[config(default = 64)]
     pub head_dim: usize,
     /// Model width.
-    #[config(default = 512)]
+    #[config(default = 640)]
     pub d: usize,
 }
 

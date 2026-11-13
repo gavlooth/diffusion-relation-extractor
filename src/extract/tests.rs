@@ -795,21 +795,23 @@ fn supplied_text_ontologies_change_count_and_permute_on_identical_weights_gpu(){
     use dre_encoder::{Encoder,EncoderConfig,FactorizedEmbeddingConfig,Backbone15,BackboneStage,StageOperator};
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
     const H:usize=64;
+    const E:usize=H+1;
     let device=dre_core::gpu_device();device.seed(871);
     let (tokenizer,_)=SentencePieceTokenizer::load(&crate::fixture_tokenizer_config()).unwrap();
     let config=RelationExtractorConfig::for_tokenizer(crate::TextConfig::new("fixture.model".into(),
         tokenizer.model_sha256_hex(),tokenizer.vocab_size()),crate::config::OntologyConfig::synthetic());
     let base=EncoderConfig::new();
     let encoder=Encoder{embedding:FactorizedEmbeddingConfig::new().with_vocab_size(tokenizer.vocab_size())
-        .with_embedding_dim(H).with_d_model(H).init(&device),stream_init:base.stream_init.with_d_model(H).init(&device),
+        .with_embedding_dim(H).with_d_model(E).init(&device),stream_init:base.stream_init.with_d_model(E).init(&device),
         backbone:Backbone15{stages:(0..15).map(|_|BackboneStage{
-            ohc:base.backbone.ohc.clone().with_d_model(H).init(&device),
-            operator:StageOperator::SwiGlu(base.backbone.swiglu.clone().with_d_model(H).with_d_ff(2*H).init(&device))}).collect(),
-            early_readout:base.backbone.readout.clone().with_d_model(H).init(&device),
-            final_readout:base.backbone.readout.clone().with_d_model(H).init(&device),
-            relay_init:base.backbone.relay_init.clone().with_d_model(H).init(&device)},max_tokens:4096};
+            ohc:base.backbone.ohc.clone().with_d_model(E).init(&device),
+            operator:StageOperator::SwiGlu(base.backbone.swiglu.clone().with_d_model(E).with_d_ff(2*H).init(&device))}).collect(),
+            early_readout:base.backbone.readout.clone().with_d_model(E).init(&device),
+            final_readout:base.backbone.readout.clone().with_d_model(E).init(&device),
+            relay_init:base.backbone.relay_init.clone().with_d_model(E).init(&device)},max_tokens:4096};
     let model=RelationExtractor{encoder,denoiser:TripletDenoiserConfig::new().with_hidden(H).with_heads(1).with_head_dim(H)
         .with_graph_hidden(2*H).with_circuit_states(2).with_slot_chunk(2).init(&device),
+        encoder_bank_projection:burn::nn::LinearConfig::new(E-H,H).with_bias(false).init(&device),
         relation_definition_projection:burn::nn::Linear {weight:Param::from_tensor(Tensor::eye(H,&device)),bias:None},
         mention_head:dre_relations::span_prior::SpanPriorConfig::new(2).with_source_hidden(H).with_scorer_width(2*H)
             .with_width_embedding(3).with_heads(1).with_head_dim(H).with_feedforward_hidden(2*H).with_span_chunk(3).init(&device),

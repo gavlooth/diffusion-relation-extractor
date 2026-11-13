@@ -12,7 +12,7 @@ pub struct RelayStreamInitConfig {
     pub precision: dre_core::Precision,
     #[config(default = 16)]
     pub relay_slots: usize,
-    #[config(default = 512)]
+    #[config(default = 640)]
     pub d_model: usize,
     #[config(default = 0.02)]
     pub perturbation_std: f64,

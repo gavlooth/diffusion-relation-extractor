@@ -150,13 +150,13 @@ pub struct WaveletDynConfig {
     #[config(default = "dre_core::Precision::Fp32")]
     pub precision: dre_core::Precision,
     /// Model width `d`.
-    #[config(default = 512)]
+    #[config(default = 640)]
     pub d_model: usize,
     /// Decomposition levels `J`; the mixer uses `J + 1` bands.
     #[config(default = 4)]
     pub levels: usize,
     /// Gate groups per band; each group covers `d_model / groups` channels.
-    #[config(default = 8)]
+    #[config(default = 10)]
     pub groups: usize,
     /// Initial gate value `σ(b_0)` of the coarse band `A_J` (WNet §4.2).
     #[config(default = 0.88)]

@@ -1,6 +1,6 @@
-//! The current extractor: unchanged source encoder and one whole-triplet denoiser.
+//! The current 640-wide source encoder and one 512-wide whole-triplet denoiser.
 use burn::module::{Param,ParamId};
-use burn::nn::Linear;
+use burn::nn::{Linear,LinearConfig};
 use burn::prelude::*;
 use burn::tensor::IndexingUpdateOp;
 use dre_core::BatchLayout;
@@ -14,6 +14,8 @@ use crate::config::{ConfigError,RelationExtractorConfig};
 #[derive(Module,Debug)]
 pub struct RelationExtractor {
     pub encoder:Encoder,
+    /// Shared residual map from the added encoder channels into the unchanged head banks.
+    pub encoder_bank_projection:Linear,
     pub relation_definition_projection:Linear,
     pub denoiser:TripletDenoiser,
     pub mention_head:SpanPrior,
@@ -22,7 +24,7 @@ pub struct RelationExtractor {
 }
 #[derive(Debug,Serialize)]
 pub struct ParameterInventory {
-    pub encoder:usize,pub relation_definition_projection:usize,pub denoiser:usize,pub joint_circuit:usize,
+    pub encoder:usize,pub encoder_bank_projection:usize,pub relation_definition_projection:usize,pub denoiser:usize,pub joint_circuit:usize,
     pub span_prior:usize,
     pub duplicate_fact_detector:usize,pub same_entity_linker:usize,pub total:usize,
 }
@@ -31,6 +33,8 @@ impl RelationExtractorConfig {
         self.validate()?;
         Ok(RelationExtractor {
             encoder:self.encoder.init(device).map_err(|e|ConfigError::Encoder(e.to_string()))?,
+            encoder_bank_projection:LinearConfig::new(self.encoder.embedding.d_model-self.denoiser.hidden,self.denoiser.hidden)
+                .with_bias(false).init(device),
             relation_definition_projection:Linear {
                 weight:Param::from_tensor(Tensor::eye(self.denoiser.hidden,device)),bias:None,
             },
@@ -47,18 +51,28 @@ impl RelationExtractor {
         let duplicate_fact_detector=self.duplicate_fact_detector.num_params();let same_entity_linker=self.same_entity_linker.num_params();
         let span_prior=self.mention_head.num_params();
         let relation_definition_projection=self.relation_definition_projection.num_params();
-        ParameterInventory {encoder,relation_definition_projection,denoiser,span_prior,joint_circuit:self.denoiser.joint_circuit.num_params(),duplicate_fact_detector,same_entity_linker,
-            total:encoder+relation_definition_projection+denoiser+span_prior+duplicate_fact_detector+same_entity_linker}
+        let encoder_bank_projection=self.encoder_bank_projection.num_params();
+        ParameterInventory {encoder,encoder_bank_projection,relation_definition_projection,denoiser,span_prior,joint_circuit:self.denoiser.joint_circuit.num_params(),duplicate_fact_detector,same_entity_linker,
+            total:encoder+encoder_bank_projection+relation_definition_projection+denoiser+span_prior+duplicate_fact_detector+same_entity_linker}
     }
     pub fn lngram_table_ids(&self)->Vec<ParamId> {
         self.encoder.backbone.stages.iter().filter_map(|stage|match &stage.operator{StageOperator::Lngram(lngram)=>Some(lngram),_=>None})
             .flat_map(|lngram|lngram.tables.iter().map(|table|table.weight.id)).collect()
     }
-    pub fn encode(&self,input_ids:&Tensor<2,Int>,layout:&BatchLayout)->EncoderOutput {self.encoder.forward(input_ids,layout)}
+    /// Map both raw encoder banks before source consumers or definition pooling; relays stay raw.
+    pub fn encode(&self,input_ids:&Tensor<2,Int>,layout:&BatchLayout)->EncoderOutput {
+        let raw=self.encoder.forward(input_ids,layout);
+        let [added,hidden]=self.encoder_bank_projection.weight.dims();
+        let map=|bank:Tensor<3>|{
+            assert_eq!(bank.dims()[2],hidden+added,"encoder bank width must match the residual head map");
+            bank.clone().narrow(2,0,hidden)+self.encoder_bank_projection.forward(bank.narrow(2,hidden,added))
+        };
+        EncoderOutput {h_early:map(raw.h_early),h_final:map(raw.h_final),relays_final:raw.relays_final}
+    }
     /// Encode the current ordered inventory once, using the source encoder's weights.
     /// IDs and native namespaces never enter the text; each definition is an isolated document.
     /// Every relation consumer receives definition vectors projected after RMS normalization.
-    /// With `freeze_encoder=true`, training freezes the projection together with the definition encoder.
+    /// With `freeze_encoder=true`, training freezes both projections together with the encoder.
     pub fn encode_relations(&self,tokenizer:&dre_text::SentencePieceTokenizer,
         definitions:&[crate::ontology::RelationDefinition],device:&Device)->Result<Tensor<2>,String> {
         if definitions.is_empty(){return Err("relation definitions must not be empty".into());}

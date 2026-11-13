@@ -296,6 +296,8 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         .map(|input|CheckedTrainingNegatives::load(input,&config)).transpose()?;
     let checked_negative_count=checked_negatives.as_ref().map_or(0,|input|input.assertions);
     model.encoder=model.encoder.set_require_grad(!config.train.freeze_encoder);
+    model.encoder_bank_projection=model.encoder_bank_projection.set_require_grad(!config.train.freeze_encoder);
+    model.relation_definition_projection=model.relation_definition_projection.set_require_grad(!config.train.freeze_encoder);
     let limits=options.packing_limits(&config);
     let data_phase=profile::phase("data_setup",||device.clone());
     let mut loader=if state.loader.is_null(){Loader::new(loader_config.clone(),&config.ontology)?}else{
@@ -499,6 +501,8 @@ pub fn profile_microbatch(options:&ProductionOptions,batch:usize)->Result<Value,
         let config=bundle.config;let mut model=bundle.model;
         if !config.train.freeze_encoder{return Err("profiling checkpoint must declare a frozen encoder".into());}
         model.encoder=model.encoder.set_require_grad(false);
+        model.encoder_bank_projection=model.encoder_bank_projection.set_require_grad(false);
+        model.relation_definition_projection=model.relation_definition_projection.set_require_grad(false);
         let pad=bundle.tokenizer.special_id("<pad>").ok_or("profiling tokenizer has no <pad>")?;
         let mut examples={
             let _phase=profile::phase("profile.cohort_select",||device.clone());

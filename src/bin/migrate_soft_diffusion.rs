@@ -1,18 +1,19 @@
-//! Convert immutable legacy heads or add the native normalized depth EMPTY unary.
+//! Convert an explicitly declared immutable historical checkpoint into the current model.
 use std::{path::Path, process::ExitCode};
-use diffusion_relation_extractor::train::checkpoint_conversion::{MIGRATION_FILE, EMPTY_DEPTH_FILE, SourceKind, migrate_soft_diffusion};
+use diffusion_relation_extractor::train::checkpoint_conversion::{MIGRATION_FILE, EMPTY_DEPTH_FILE, CAPACITY_FILE, SourceKind, migrate_soft_diffusion};
 fn run(args: &[String]) -> Result<(), String> {
     if args.len()!=6 || args[0]!="--source" || args[2]!="--output" || args[4]!="--source-kind" {
-        return Err("usage: migrate_soft_diffusion --source SOURCE_BUNDLE --output NEW_DIR --source-kind raw-resume|averaged-initialization|empty-depth-bias".into());
+        return Err("usage: migrate_soft_diffusion --source SOURCE_BUNDLE --output NEW_DIR --source-kind raw-resume|averaged-initialization|empty-depth-bias|capacity-growth".into());
     }
     let kind=match args[5].as_str() {
         "raw-resume" => SourceKind::RawResume,
         "averaged-initialization" => SourceKind::AveragedInitialization,
         "empty-depth-bias" => SourceKind::EmptyDepthBias,
-        _ => return Err("source kind must be raw-resume, averaged-initialization or empty-depth-bias".into()),
+        "capacity-growth" => SourceKind::CapacityGrowth,
+        _ => return Err("source kind must be raw-resume, averaged-initialization, empty-depth-bias or capacity-growth".into()),
     };
     let manifest=migrate_soft_diffusion(Path::new(&args[1]),Path::new(&args[3]),kind).map_err(|e| e.to_string())?;
-    let conversion=if kind==SourceKind::EmptyDepthBias{EMPTY_DEPTH_FILE}else{MIGRATION_FILE};
+    let conversion=match kind{SourceKind::EmptyDepthBias=>EMPTY_DEPTH_FILE,SourceKind::CapacityGrowth=>CAPACITY_FILE,_=>MIGRATION_FILE};
     let provenance:serde_json::Value=serde_json::from_slice(
         &std::fs::read(Path::new(&args[3]).join(conversion)).map_err(|e| e.to_string())?
     ).map_err(|e| e.to_string())?;

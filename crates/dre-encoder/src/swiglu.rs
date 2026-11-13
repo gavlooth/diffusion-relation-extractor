@@ -1,10 +1,10 @@
-//! Standalone SwiGLU operator `F`: original A4 blocks use 1024, the new A5 block uses 2048.
+//! Standalone SwiGLU operator `F`: current blocks use1536, with3072 in the final A5 block.
 //!
 //! ```text
 //! F(x) = W_o (SiLU(x W_g) ⊙ (x W_v)),   W_g, W_v: [d, d_ff],  W_o: [d_ff, d]
 //! ```
 //!
-//! No biases, so a stage has exactly `3 · d · d_ff` weights (1,572,864 at `d = 512`, `d_ff = 1024`). `W_g` is
+//! No biases, so a stage has exactly `3 · d · d_ff` weights (2,949,120 at `d = 640`, `d_ff = 1536`). `W_g` is
 //! `nn::SwiGlu::linear_inner` (the SiLU branch), `W_v` is `nn::SwiGlu::linear_outer`. Initialization is the
 //! Burn default of both modules: `U(−1/√fan_in, 1/√fan_in)`.
 
@@ -17,10 +17,10 @@ pub struct SwiGluStageConfig {
     #[config(default = "dre_core::Precision::Fp32")]
     pub precision: dre_core::Precision,
     /// Input and output width `d`.
-    #[config(default = 512)]
+    #[config(default = 640)]
     pub d_model: usize,
     /// Intermediate width `d_ff`.
-    #[config(default = 1024)]
+    #[config(default = 1536)]
     pub d_ff: usize,
 }
 

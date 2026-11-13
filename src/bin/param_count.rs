@@ -18,6 +18,7 @@ fn row(name: &str, count: usize) {
 
 fn relation_rows(model: &RelationExtractor) {
     let inventory=model.parameter_inventory();
+    row("residual encoder bank projection",inventory.encoder_bank_projection);
     row("relation definition projection",inventory.relation_definition_projection);
     row("whole-triplet denoiser",inventory.denoiser);
     row("  of which weighted shared-root Codpula",inventory.joint_circuit);

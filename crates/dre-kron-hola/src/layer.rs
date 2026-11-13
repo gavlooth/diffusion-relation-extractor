@@ -20,7 +20,7 @@ use crate::normalization::l2_floor;
 pub struct BidirKronHolaConfig {
     #[config(default = "dre_core::Precision::Fp32")]
     pub precision: dre_core::Precision,
-    #[config(default = 512)]
+    #[config(default = 640)]
     pub d_model: usize,
     /// Heads in EACH direction, not the sum of both directions.
     #[config(default = 4)]

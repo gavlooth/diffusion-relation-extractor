@@ -38,7 +38,7 @@ pub struct LngramConfig {
     #[config(default = "dre_core::Precision::Fp32")]
     pub precision: dre_core::Precision,
     /// Width of the input and output features.
-    #[config(default = 512)]
+    #[config(default = 640)]
     pub d_model: usize,
     /// Number of discrete routes `R`.
     #[config(default = 64)]
@@ -74,7 +74,7 @@ pub struct LngramConfig {
     #[config(default = "Initializer::Zeros")]
     pub table_initializer: Initializer,
     /// Epsilon of every RMSNorm in the module.
-    #[config(default = 1e-6)]
+    #[config(default = 8e-7)]
     pub norm_epsilon: f64,
 }
 
