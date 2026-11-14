@@ -1,5 +1,5 @@
 //! Differentiable soft byte-evidence integration without a Q*T*C tensor.
-//! Forward retains only two log normalizers per (field,owner,source token).
+//! Forward retains a base maximum and two centered log normalizers per token.
 //! Backward recomputes individual byte probabilities and reduces each input
 //! element deterministically, avoiding atomics and conditional-table storage.
 use burn::backend::{Backend,AutodiffBackend,TensorMetadata,backend_extension,
@@ -13,7 +13,9 @@ use cubecl::frontend::Tensor as View;
 fn evidence_meta(query:&TensorSpec,source:&TensorSpec,_weights:&TensorSpec,_outside:&TensorSpec,_missing:&TensorSpec)
     ->(TensorSpec,TensorSpec,TensorSpec) {
     let shape=Shape::new([query.shape[0],query.shape[1],source.shape[1]]);
-    let result=TensorSpec::new(shape,DType::F32);(result.clone(),result.clone(),result)
+    let result=TensorSpec::new(shape,DType::F32);
+    let base=TensorSpec::new(Shape::new([query.shape[0],query.shape[1],source.shape[1],2]),DType::F32);
+    (result.clone(),base,result)
 }
 fn gradient_meta(query:&TensorSpec,source:&TensorSpec,weights:&TensorSpec,_outside:&TensorSpec,_missing:&TensorSpec,
     _base:&TensorSpec,_weighted:&TensorSpec,_gradient:&TensorSpec)->(TensorSpec,TensorSpec,TensorSpec) {
@@ -48,22 +50,32 @@ fn evidence_kernel(query:&View<f32>,source:&View<f32>,weights:&View<f32>,outside
         for byte in 0..classes {
             if outside[ob+byte*outside.stride(2)]==0.0 {
                 let score=query[qb+byte*query.stride(2)]+source[sb+byte*source.stride(2)];
-                let score_weighted=score+weights[wb+byte*weights.stride(2)];
-                maximum=f32::max(maximum,score);weighted_max=f32::max(weighted_max,score_weighted);
-                if score.is_nan(){base_nan=true;}if score_weighted.is_nan(){weighted_nan=true;}
+                maximum=f32::max(maximum,score);
+                if score.is_nan(){base_nan=true;}
             }
         }
-        if base_nan{maximum=f32::cast_from(f32::NAN);}if weighted_nan{weighted_max=f32::cast_from(f32::NAN);}
+        if base_nan{maximum=f32::cast_from(f32::NAN);}
+        // Evidence is small relative to a possible common base offset. Remove
+        // that offset before adding evidence, and never restore it in zw-z.
         for byte in 0..classes {
             if outside[ob+byte*outside.stride(2)]==0.0 {
-                let score=query[qb+byte*query.stride(2)]+source[sb+byte*source.stride(2)];
-                z+=(score-maximum).exp();
+                let score=(query[qb+byte*query.stride(2)]+source[sb+byte*source.stride(2)])-maximum;
+                let score_weighted=score+weights[wb+byte*weights.stride(2)];
+                weighted_max=f32::max(weighted_max,score_weighted);
+                if score_weighted.is_nan(){weighted_nan=true;}
+            }
+        }
+        if weighted_nan{weighted_max=f32::cast_from(f32::NAN);}
+        for byte in 0..classes {
+            if outside[ob+byte*outside.stride(2)]==0.0 {
+                let score=(query[qb+byte*query.stride(2)]+source[sb+byte*source.stride(2)])-maximum;
+                z+=score.exp();
                 if weighted_max!=f32::cast_from(f32::NEG_INFINITY) {
                     zw+=(score+weights[wb+byte*weights.stride(2)]-weighted_max).exp();
                 }
             }
         }
-        z=maximum+z.ln();
+        z=z.ln();
         // Hard supplied bytes can have no support at this token. Keep exact zero mass.
         zw=if weighted_max!=f32::cast_from(f32::NEG_INFINITY){weighted_max+zw.ln()}else{f32::cast_from(f32::NEG_INFINITY)};
     }
@@ -72,7 +84,9 @@ fn evidence_kernel(query:&View<f32>,source:&View<f32>,weights:&View<f32>,outside
     let base_index=field*base.stride(0)+owner*base.stride(1)+token*base.stride(2);
     let weighted_index=field*weighted.stride(0)+owner*weighted.stride(1)+token*weighted.stride(2);
     let result_index=field*result.stride(0)+owner*result.stride(1)+token*result.stride(2);
-    base[base_index]=z;weighted[weighted_index]=zw;result[result_index]=zw-z;
+    let base_component_stride=base.stride(3);
+    base[base_index]=maximum;base[base_index+base_component_stride]=z;
+    weighted[weighted_index]=zw;result[result_index]=zw-z;
 }
 
 #[cube(launch,address_type="dynamic")]
@@ -88,12 +102,12 @@ fn evidence_query_gradient_kernel(query:&View<f32>,source:&View<f32>,weights:&Vi
             let row=field*base.stride(0)+owner*base.stride(1)+token*base.stride(2);
             let weighted_index=field*weighted.stride(0)+owner*weighted.stride(1)+token*weighted.stride(2);
             let g=gradient[field*gradient.stride(0)+owner*gradient.stride(1)+token*gradient.stride(2)];
-            let score=query[field*query.stride(0)+owner*query.stride(1)+byte*query.stride(2)]
-                +source[batch*source.stride(0)+token*source.stride(1)+byte*source.stride(2)];
+            let score=(query[field*query.stride(0)+owner*query.stride(1)+byte*query.stride(2)]
+                +source[batch*source.stride(0)+token*source.stride(1)+byte*source.stride(2)])-base[row];
             let weight=weights[field*weights.stride(0)+owner*weights.stride(1)+byte*weights.stride(2)];
             if weighted[weighted_index]!=f32::cast_from(f32::NEG_INFINITY) {
                 let probability=(score+weight-weighted[weighted_index]).exp();
-                if comptime!(weights_only){value+=g*probability;}else{value+=g*(probability-(score-base[row]).exp());}
+                if comptime!(weights_only){value+=g*probability;}else{value+=g*(probability-(score-base[row+base.stride(3)]).exp());}
             }
         }
     }
@@ -118,11 +132,11 @@ fn evidence_source_gradient_kernel(query:&View<f32>,source:&View<f32>,weights:&V
                 let base_index=field*base.stride(0)+owner*base.stride(1)+token*base.stride(2);
                 let weighted_index=field*weighted.stride(0)+owner*weighted.stride(1)+token*weighted.stride(2);
                 let g=gradient[field*gradient.stride(0)+owner*gradient.stride(1)+token*gradient.stride(2)];
-                let score=query[field*query.stride(0)+owner*query.stride(1)+byte*query.stride(2)]
-                    +source[batch*source.stride(0)+token*source.stride(1)+byte*source.stride(2)];
+                let score=(query[field*query.stride(0)+owner*query.stride(1)+byte*query.stride(2)]
+                    +source[batch*source.stride(0)+token*source.stride(1)+byte*source.stride(2)])-base[base_index];
                 let weight=weights[field*weights.stride(0)+owner*weights.stride(1)+byte*weights.stride(2)];
                 if weighted[weighted_index]!=f32::cast_from(f32::NEG_INFINITY) {
-                    value+=g*((score+weight-weighted[weighted_index]).exp()-(score-base[base_index]).exp());
+                    value+=g*((score+weight-weighted[weighted_index]).exp()-(score-base[base_index+base.stride(3)]).exp());
                 }
             }
         }
@@ -140,7 +154,7 @@ impl ByteEvidenceOps for CubeBackend {
     fn byte_evidence(query:CubeTensor,source:CubeTensor,weights:CubeTensor,outside:CubeTensor,missing:CubeTensor)->(CubeTensor,CubeTensor,CubeTensor) {
         let shape=Shape::new([query.shape()[0],query.shape()[1],source.shape()[1]]);
         let result=Self::float_empty(shape.clone(),&query.device,DType::F32.into());
-        let base=Self::float_empty(shape.clone(),&query.device,DType::F32.into());
+        let base=Self::float_empty(Shape::new([query.shape()[0],query.shape()[1],source.shape()[1],2]),&query.device,DType::F32.into());
         let weighted=Self::float_empty(shape,&query.device,DType::F32.into());let client=query.client.clone();
         let address=crate::circuit_log_fused::circuit_address_type([&query,&source,&weights,&outside,&missing,&result,&base,&weighted]);
         evidence_kernel::launch(&client,dispatch(&client,result.shape().num_elements()),CubeDim::new_1d(256),address,
@@ -202,3 +216,7 @@ pub(super) fn integrate(query:Tensor<3>,source:Tensor<3>,weights:Tensor<3>,outsi
     let (result,_,_)=<burn::backend::Dispatch as ByteEvidenceOps>::byte_evidence(query.into_dispatch(),source.into_dispatch(),weights.into_dispatch(),outside.into_dispatch(),missing.into_dispatch());
     Tensor::from_dispatch(result)
 }
+
+#[cfg(test)]
+#[path = "gpu_byte_evidence_tests.rs"]
+mod tests;
