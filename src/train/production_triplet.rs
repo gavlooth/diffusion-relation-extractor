@@ -8,6 +8,7 @@ use dre_relations::pointer::{SourcePointerContext, SourcePointerDocument};
 use dre_relations::triplet::match_triplet_costs;
 use dre_relations::triplet::{RawSpan, TripletCandidate, TripletValue};
 use dre_relations::field_state::{FieldAssignment,FieldCorruption,FieldReference,FieldState};
+use crate::extract::DuplicateRow;
 
 
 #[derive(Clone, Copy)]
@@ -1295,7 +1296,7 @@ fn terminal_link_mentions(record:&crate::data::Record,document:&Document,context
 struct AuxiliaryDocument {
     links: dre_relations::same_entity::LinkBatch,
     link_targets: Vec<dre_relations::same_entity::LinkTarget>,
-    rows: Vec<(usize, usize, [usize; 4])>,
+    rows: Vec<DuplicateRow>,
     left: Tensor<1, Int>,
     right: Tensor<1, Int>,
     geometry: Tensor<2>,
@@ -1330,7 +1331,11 @@ fn source_auxiliary_inventory(examples: &[ProductionExample], config: &RelationE
                 let query = document.queries.start + local;
                 locations.push(FactLocation { document: 0, subject: (subject.start, subject.end),
                     object: (object.start, object.end), relation, document_bytes: example.record.text.len(), source_index: query });
-                rows.push((document.row, query, candidate.tokens));
+                let covers=context.token_offsets[document.row].iter().flatten()
+                    .filter(|token|token.document==document.document).map(|token|(token.start,token.end));
+                rows.push(DuplicateRow::from_raw_spans(document.row,document.document,document.first_token,query,
+                    &example.record.text,covers,[(subject.start,subject.end),(object.start,object.end)])
+                    .ok_or_else(||format!("duplicate endpoint has no overlapping source token or valid raw span in {}",example.record.id))?);
             }
         }
         // A sparse source-supervised pair cover: every alias is compared with
@@ -1387,16 +1392,16 @@ fn duplicate_relation_probabilities(step: &dre_relations::triplet_head::TripletS
         .conditional_log_marginals(false).0.exp().detach()
 }
 
-fn duplicate_relation_rows(probabilities: &Tensor<3>, rows: &[(usize, usize, [usize; 4])]) -> Tensor<2> {
+fn duplicate_relation_rows(probabilities: &Tensor<3>, rows: &[DuplicateRow]) -> Tensor<2> {
     let [batch, slots, labels] = probabilities.dims();
     let indices = Tensor::<1, Int>::from_data(TensorData::new(
-        rows.iter().map(|&(row, query, _)| (row * slots + query) as i32).collect::<Vec<_>>(),
+        rows.iter().map(|entry| (entry.row * slots + entry.query) as i32).collect::<Vec<_>>(),
         [rows.len()]), &probabilities.device());
     probabilities.clone().reshape([batch * slots, labels]).select(0, indices)
 }
 
 fn detached_duplicate_base(source: Tensor<3>, hidden: Tensor<3>,
-    rows: &[(usize, usize, [usize; 4])], probabilities: Tensor<2>, relations:Tensor<2>) -> Tensor<2> {
+    rows: &[DuplicateRow], probabilities: Tensor<2>, relations:Tensor<2>) -> Tensor<2> {
     let training = hidden.device().is_autodiff();
     // Duplicate supervision deliberately has no source/head adjoint. Construct
     // its features on the inner backend rather than recording then discarding

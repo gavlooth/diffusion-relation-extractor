@@ -142,12 +142,29 @@ struct DuplicateCache {
     rows:BTreeMap<usize,(usize,usize)>,
 }
 
+/// Content-token pools for one directed raw fact, never its sampled pointer aliases.
+#[derive(Debug,Clone,PartialEq,Eq)]
+pub(crate) struct DuplicateRow {
+    pub(crate) row:usize,
+    pub(crate) query:usize,
+    subject:std::ops::Range<usize>,
+    object:std::ops::Range<usize>,
+}
+impl DuplicateRow {
+    pub(crate) fn from_raw_spans(row:usize,document:usize,first_token:usize,query:usize,text:&str,
+        covers:impl Iterator<Item=(usize,usize)>+Clone,spans:[(usize,usize);2])->Option<Self>{
+        let subject=LinkMention::from_raw_span(row,document,first_token,text,covers.clone(),spans[0])?;
+        let object=LinkMention::from_raw_span(row,document,first_token,text,covers,spans[1])?;
+        Some(Self{row,query,subject:subject.token_start..subject.token_end,object:object.token_start..object.token_end})
+    }
+}
+
 /// Shared source-grounded duplicate features for current training and inference.
-/// Token bounds are inclusive; rows are (physical row, logical query, four tokens).
+/// Rows use the shared raw-mention content covers, with directed subject/object pools.
 /// The exact weighted circuit relation marginal is detached input metadata.
 /// Feature construction preserves source/hidden/definition attachment; detector callers
 /// detach the completed base so duplicate BCE trains only the detector.
-pub(crate) fn terminal_duplicate_base(source:Tensor<3>,hidden:Tensor<3>,rows:&[(usize,usize,[usize;4])],
+pub(crate) fn terminal_duplicate_base(source:Tensor<3>,hidden:Tensor<3>,rows:&[DuplicateRow],
     relation_probabilities:Tensor<2>,relations:Tensor<2>)->Tensor<2> {
     let h=source.dims()[2];let device=source.device();
     assert_eq!(relation_probabilities.dims(),[rows.len(),relations.dims()[0]]);
@@ -155,10 +172,11 @@ pub(crate) fn terminal_duplicate_base(source:Tensor<3>,hidden:Tensor<3>,rows:&[(
     if rows.is_empty(){return Tensor::zeros([0,4*h],&device);}
     let semantic_relation=relation_probabilities.detach().matmul(relations);
     let mut features=Vec::with_capacity(rows.len());
-    for (index,&(row,query,tokens)) in rows.iter().enumerate() {
-        let pool=|start,end|source.clone().slice([row..row+1,start..end+1]).mean_dim(1).reshape([1,h]);
+    for (index,entry) in rows.iter().enumerate() {
+        let row=entry.row;let query=entry.query;
+        let pool=|tokens:std::ops::Range<usize>|source.clone().slice([row..row+1,tokens]).mean_dim(1).reshape([1,h]);
         features.push(Tensor::cat(vec![hidden.clone().slice([row..row+1,query..query+1]).reshape([1,h]),
-            pool(tokens[0],tokens[1]),pool(tokens[2],tokens[3]),semantic_relation.clone().slice([index..index+1])],1));
+            pool(entry.subject.clone()),pool(entry.object.clone()),semantic_relation.clone().slice([index..index+1])],1));
     }
     Tensor::cat(features,0)
 }
@@ -533,6 +551,14 @@ pub(crate) fn final_link_mentions(source:&SourceText,offsets:&[(usize,usize)],sp
         .ok_or_else(||ExtractError::Output("endpoint has no overlapping source token or valid raw span".into()))).collect()
 }
 
+pub(crate) fn extraction_duplicate_rows(source:&SourceText,offsets:&[(usize,usize)],
+    facts:impl Iterator<Item=(usize,[(usize,usize);2])>)->Result<Vec<DuplicateRow>,ExtractError>{
+    facts.map(|(query,spans)|{
+        DuplicateRow::from_raw_spans(0,0,0,query,source.as_str(),offsets.iter().copied(),spans)
+            .ok_or_else(||ExtractError::Output("duplicate endpoint has no overlapping source token or valid raw span".into()))
+    }).collect()
+}
+
 impl Extractor {
     /// Complete only this selected graph's missing edges. The prepared GPU unary
     /// vectors and Unicode metadata are shared by every assignment trial.
@@ -587,7 +613,7 @@ impl Extractor {
     /// Prepare only duplicate pairs queried by the current induced graph, never
     /// full-inventory component buckets. Each tuple's unary projection is cached.
     fn prepare_duplicate_cache(&self,source:&Tensor<3>,frame:&TripletStep,inventory:&Inventory,
-        selected:&[usize],endpoints:&[[usize;2]],groups:&[usize],document_bytes:usize,
+        selected:&[usize],endpoints:&[[usize;2]],groups:&[usize],text:&SourceText,offsets:&[(usize,usize)],
         cache:&mut DuplicateCache)->Result<(),ExtractError>{
         let mut buckets=BTreeMap::<_,Vec<usize>>::new();
         for (local,&global) in selected.iter().enumerate(){
@@ -606,7 +632,9 @@ impl Extractor {
         let touched=pairs.iter().flat_map(|&(a,b)|[a,b]).collect::<BTreeSet<_>>();
         let unseen=touched.iter().copied().filter(|i|!cache.rows.contains_key(i)).collect::<Vec<_>>();
         if !unseen.is_empty(){
-            let rows=unseen.iter().map(|&i|{let fact=&inventory.facts[i];(0,fact.query,fact.tokens)}).collect::<Vec<_>>();
+            let rows=extraction_duplicate_rows(text,offsets,unseen.iter().map(|&index|{
+                let fact=&inventory.facts[index];(fact.query,[fact.subject,fact.object])
+            }))?;
             let relation=Tensor::<2>::from_data(TensorData::new(unseen.iter().flat_map(|&i|inventory.facts[i].distribution.iter().copied()).collect::<Vec<_>>(),
                 [unseen.len(),frame.relations.dims()[0]]),&self.device);
             let base=terminal_duplicate_base(source.clone(),frame.hidden.clone(),&rows,relation,frame.relations.clone()).detach();
@@ -623,7 +651,7 @@ impl Extractor {
             for (global,_) in rows {
                 local.insert(global,locations.len());let fact=&inventory.facts[global];
                 locations.push(FactLocation{document:0,subject:fact.subject,object:fact.object,
-                    relation:fact.relation,document_bytes,source_index:fact.query});
+                    relation:fact.relation,document_bytes:text.as_str().len(),source_index:fact.query});
             }
         }
         let encoded=if encoded.len()==1{encoded.pop().unwrap()}else{Tensor::cat(encoded,0)};
@@ -706,7 +734,7 @@ impl Extractor {
             let facts=selected.iter().map(|&i|&inventory.facts[i]).collect::<Vec<_>>();
             let entity_facts=if provided.is_some(){entities.as_slice()}else{&active_entities[..spans.len()]};
             if !solver.validate_assignments(&active_slots,entity_facts,identity,&labels).map_err(ExtractError::Output)?{return Ok(false);}
-            self.prepare_duplicate_cache(features,frame,inventory,selected,&endpoints,&groups,source.as_str().len(),duplicate_cache)?;
+            self.prepare_duplicate_cache(features,frame,inventory,selected,&endpoints,&groups,source,offsets,duplicate_cache)?;
             let duplicates=self.duplicate_final(&facts,&endpoints,&groups,selected,&duplicate_cache.probabilities)?;
             Ok(!duplicates.iter().any(|&(_,_,p)|p>=0.5))
         })?;

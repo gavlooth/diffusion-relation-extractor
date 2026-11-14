@@ -448,7 +448,9 @@ fn terminal_duplicate_features_share_exact_order_and_detached_relation_contract_
     let hidden=Tensor::<3>::from_data(TensorData::new(vec![7.0f32,8.0],[1,1,2]),&device).require_grad();
     let relation=Tensor::<2>::from_floats([[0.2,0.3,0.5]],&device).require_grad();
     let definitions=Tensor::<2>::from_floats([[1.0,0.0],[0.0,1.0],[2.0,3.0]],&device).require_grad();
-    let base=terminal_duplicate_base(source.clone(),hidden.clone(),&[(0,0,[0,1,1,2])],relation.clone(),definitions.clone());
+    let rows=extraction_duplicate_rows(&SourceText::new("abc"),&[(0,1),(1,2),(2,3)],
+        std::iter::once((0,[(0,2),(1,3)]))).unwrap();
+    let base=terminal_duplicate_base(source.clone(),hidden.clone(),&rows,relation.clone(),definitions.clone());
     let values=base.clone().inner().to_data().try_to_vec::<f32>().unwrap();
     for (actual,expected) in values.iter().zip([7.0,8.0,2.0,3.0,4.0,5.0,1.2,1.8]){assert!((actual-expected).abs()<1e-6);}
     let gradients=base.sum().backward();

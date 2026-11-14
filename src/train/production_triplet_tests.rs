@@ -432,21 +432,143 @@ fn packed_evidence_strength_and_visibility_means_match_direct_downloads_gpu() {
     assert_eq!(actual, expected);
 }
 
+#[test]
+fn duplicate_raw_aliases_share_training_and_extraction_features_cpu() {
+    let device=Device::ndarray();
+    let (mut example,config)=super::super::exp004_tests::example();
+    example.record.text="ab".into();example.record.entities.truncate(2);
+    for (entity,(start,end)) in example.record.entities.iter_mut().zip([(1,2),(0,1)]) {
+        entity.mentions.truncate(1);entity.mentions[0].start=start;entity.mentions[0].end=end;
+        entity.mentions[0].text=example.record.text[start..end].into();
+    }
+    let layout=BatchLayout::new(DocumentLayout::packed(vec![vec![2]],2),&device);
+    let plan=SlotPlan::queries(&layout.host,&[vec![1]]).unwrap();
+    let source=Tensor::<3>::from_data(TensorData::new(vec![1.0f32,2.0,3.0,4.0],[1,2,2]),&device);
+    let offsets=[(0,1),(1,2)];
+    let context=SourcePointerContext::new(&plan,source.clone(),&[SourcePointerDocument{
+        row:0,document:0,first_token:0,text:"ab",token_offsets:&offsets}],Tensor::zeros([2],&device)).unwrap();
+    let document=Document{example:0,row:0,document:0,first_token:0,queries:0..1};
+    let aliases=[alternative([1,0,1,0,0],[1,1,0,1]),alternative([1,1,1,0,0],[0,1,0,1])];
+    let legal=raw_alternatives(&context,(1,2),(0,1),1);
+    assert!(aliases.iter().all(|alias|legal.contains(alias)),"both boundary addresses are legal");
+    let hidden=Tensor::<3>::from_data(TensorData::new(vec![7.0f32,8.0],[1,1,2]),&device);
+    let probabilities=Tensor::<2>::from_floats([[0.25,0.75]],&device);
+    let relations=Tensor::<2>::from_floats([[2.0,0.0],[0.0,2.0]],&device);
+    let mut bases=Vec::new();let mut retained=Vec::new();
+    for alias in aliases {
+        let target=GoldTriplet{label:1,alternatives:vec![alias],evidence:Vec::new()};
+        let candidates=gold_candidates(&context,&document,&target);
+        retained.push(candidates[0].tokens);
+        let inventory=source_auxiliary_inventory(std::slice::from_ref(&example),&config,std::slice::from_ref(&document),
+            &context,&[vec![target]],&[vec![0]]).unwrap();
+        let extraction=crate::extract::extraction_duplicate_rows(&dre_text::SourceText::new("ab"),&offsets,
+            candidates.iter().map(|candidate|{
+                let TripletValue::Fact{subject,object,..}=candidate.value else{unreachable!()};
+                (0,[(subject.start,subject.end),(object.start,object.end)])
+            })).unwrap();
+        assert_eq!(inventory[0].rows,extraction);
+        let training=detached_duplicate_base(source.clone(),hidden.clone(),&inventory[0].rows,probabilities.clone(),relations.clone());
+        let inference=crate::extract::terminal_duplicate_base(source.clone(),hidden.clone(),&extraction,probabilities.clone(),relations.clone());
+        let values=|base:Tensor<2>|base.to_data().try_to_vec::<f32>().unwrap();
+        let training=values(training);assert_eq!(training,values(inference));bases.push(training);
+    }
+    assert_ne!(retained[0],retained[1],"the training representatives really differ");
+    assert_eq!(bases[0],bases[1],"pointer aliases cannot change duplicate input features");
+    assert_eq!(bases[0],vec![7.0,8.0,3.0,4.0,1.0,2.0,0.5,1.5],
+        "the b mention excludes the preceding token's boundary alias, and roles remain directed");
+}
+
+#[cfg(feature="cuda")]
+#[test]
+#[ignore="Controlled CUDA duplicate-feature noninterference; requires DRE_TEST_GPU=1"]
+fn duplicate_content_features_preserve_circuit_state_and_other_losses_gpu() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device();device.seed(5127);
+    let (mut example,config)=super::super::exp004_tests::example();
+    example.record.text="ab".into();example.record.entities.truncate(2);
+    for (entity,(start,end)) in example.record.entities.iter_mut().zip([(1,2),(0,1)]) {
+        entity.mentions.truncate(1);entity.mentions[0].start=start;entity.mentions[0].end=end;
+        entity.mentions[0].text=example.record.text[start..end].into();
+    }
+    let model=tiny_model(&config,&device).valid();
+    let layout=BatchLayout::new(DocumentLayout::packed(vec![vec![2]],2),&device);
+    let plan=SlotPlan::queries(&layout.host,&[vec![2]]).unwrap();
+    let source=Tensor::<3>::from_data(TensorData::new((0..8).map(|i|i as f32*0.2).collect::<Vec<_>>(),[1,2,4]),&device);
+    let offsets=[(0,1),(1,2)];
+    let context=SourcePointerContext::new(&plan,source.clone(),&[SourcePointerDocument{
+        row:0,document:0,first_token:0,text:"ab",token_offsets:&offsets}],model.denoiser.pointer_head.none.val()).unwrap();
+    let cache=model.denoiser.prepare(source.clone(),source.clone(),&layout);
+    let domains=dre_relations::joint_circuit::RelationDomains::all(&plan,2,0,&device);
+    let step=hidden_step(&model.denoiser,&plan,&cache,&context,&relation_vectors(2,4,&device),&domains,0);
+    let documents=[Document{example:0,row:0,document:0,first_token:0,queries:0..2}];
+    let mut gold=vec![gold_triplets(&example,&config,&context,&documents[0]).unwrap()];
+    gold[0][0].evidence=vec![(0,1)];
+    let assignments=[vec![0]];
+    let examples=[example];
+    let inventory=source_auxiliary_inventory(&examples,&config,&documents,&context,&gold,&assignments).unwrap();
+    let assigned=assigned_events(&documents,&gold,&assignments,&examples,2,0);
+    let empty=TripletCandidate{value:TripletValue::Empty,tokens:[0;4],byte_offsets:[0;4],probability:None};
+    let candidate=gold_candidates(&context,&documents[0],&gold[0][0])[0];
+    let records=[(0,candidate),(0,empty)];
+    let a=RawSpan{start:0,end:1};let b=RawSpan{start:1,end:2};
+    let pool=source_pool(&plan,&context,&[TripletValue::Empty,candidate.value,
+        TripletValue::Fact{subject:a,relation:1,object:b},
+        TripletValue::Fact{subject:a,relation:1,object:RawSpan{start:0,end:2}}]);
+    let truth=source_truth(&documents,&examples,&config,2,&device).unwrap();
+    let partial=PartialNegativeEvents{group_count:1,
+        owners:Tensor::<1,Int>::from_data(TensorData::new(vec![1i32],[1]),&device),
+        values:tuple_table(&[[0,1,1,2,1]],&device),weights:Tensor::ones([1],&device),document_groups:vec![0..1]};
+    let snapshot=||{
+        let scores=step.candidate_log_probs(&records).to_data().try_to_vec::<f32>().unwrap();
+        let ([positive,empty],_)=document_event_losses(&step,&assigned,&documents,1,0.7,1.3);
+        let (entity,_,_,_)=terminal_auxiliaries(&model,&context,&step,&inventory,1);
+        let losses=Tensor::cat(vec![positive,empty,coverage_loss(&step,&documents,&gold,&assignments,1),
+            evidence_loss(&model,&config,&cache,&context,&step,&documents,&gold,&assignments,1),entity,
+            partial_negative_tuple_loss(&step,&pool,&partial),source_false_tuple_loss(&step,&pool,&truth,&partial,1)],0).to_data();
+        let reference=FieldReference::new(&plan,&context).unwrap();
+        let mut state=FieldState::hidden(&plan,&domains,&reference,2,0).unwrap();
+        state.advance(&step.predicted_state(),0.5).unwrap();
+        (scores.clone(),scores[0]-scores[1],losses,state)
+    };
+    let (scores,odds,losses,state)=snapshot();
+    // The old alias pools both tokens for b; the corrected content pool uses h1.
+    // This reference exists only in this test, never as a selectable feature path.
+    let old_subject=source.clone().mean_dim(1).reshape([1,4]);
+    let corrected=detached_duplicate_base(source.clone(),step.hidden.clone(),&inventory[0].rows,
+        duplicate_relation_rows(&duplicate_relation_probabilities(&step),&inventory[0].rows),step.relations.clone());
+    assert_ne!(old_subject.to_data(),corrected.slice([0..1,4..8]).to_data());
+    let (after_scores,after_odds,after_losses,after_state)=snapshot();
+    assert_eq!(scores,after_scores,"duplicate input construction cannot alter circuit event logP");
+    assert_eq!(odds,after_odds,"EMPTY-relative circuit log odds stay exact");
+    assert_eq!(losses,after_losses,"positive/EMPTY, coverage, evidence, linker and negative losses stay exact");
+    assert_eq!(state.relation.to_data(),after_state.relation.to_data());
+    assert_eq!(state.byte.to_data(),after_state.byte.to_data());
+    assert_eq!(state.absent.to_data(),after_state.absent.to_data());
+    assert_eq!(state.input_depth.to_data(),after_state.input_depth.to_data());
+    for (before,after) in state.token.into_iter().zip(after_state.token){assert_eq!(before.to_data(),after.to_data());}
+}
+
+#[cfg(feature="cuda")]
+fn duplicate_test_row(row:usize,query:usize,tokens:[usize;4])->DuplicateRow {
+    DuplicateRow::from_raw_spans(row,0,0,query,"abcd",[(0,1),(1,2),(2,3),(3,4)].into_iter(),
+        [(tokens[0],tokens[1]+1),(tokens[2],tokens[3]+1)]).unwrap()
+}
+
 #[cfg(feature="cuda")]
 #[test]
 #[ignore="Controlled CUDA duplicate gather regression; requires DRE_TEST_GPU=1"]
 fn duplicate_relation_row_gather_preserves_candidate_order_values_and_adjoints_gpu() {
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
     let device = dre_core::gpu_device().autodiff();
-    let rows = [(1, 2, [0; 4]), (0, 1, [0; 4]), (1, 2, [0; 4])];
+    let rows = [duplicate_test_row(1,2,[0;4]),duplicate_test_row(0,1,[0;4]),duplicate_test_row(1,2,[0;4])];
     let mut outputs = Vec::new();
     let mut adjoints = Vec::new();
     for scalar in [true, false] {
         let probabilities = Tensor::<3>::from_data(TensorData::new(
             (0..24).map(|index| index as f32 / 17.0).collect::<Vec<_>>(), [2, 3, 4]), &device).require_grad();
         let selected = if scalar {
-            Tensor::cat(rows.iter().map(|&(row, query, _)| probabilities.clone()
-                .slice([row..row + 1, query..query + 1]).reshape([1, 4])).collect(), 0)
+            Tensor::cat(rows.iter().map(|entry| probabilities.clone()
+                .slice([entry.row..entry.row + 1, entry.query..entry.query + 1]).reshape([1, 4])).collect(), 0)
         } else {
             duplicate_relation_rows(&probabilities, &rows)
         };
@@ -470,7 +592,7 @@ fn inner_duplicate_features_preserve_values_and_detector_adjoints_without_source
     let mut detector = dre_relations::duplicate_fact::DuplicateFactDetector::new(2, &device);
     detector.output.weight = Param::from_tensor(Tensor::full(
         [dre_relations::duplicate_fact::DUPLICATE_PAIR_WIDTH, 1], 0.1, &device));
-    let rows = [(1, 2, [0, 1, 2, 3]), (0, 1, [1, 2, 0, 0])];
+    let rows = [duplicate_test_row(1,2,[0,1,2,3]),duplicate_test_row(0,1,[1,2,0,0])];
     let mut outputs = Vec::new();
     let mut adjoints = Vec::new();
     for original in [true, false] {
