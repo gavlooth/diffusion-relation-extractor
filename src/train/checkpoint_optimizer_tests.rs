@@ -1,0 +1,110 @@
+use super::*;
+use burn::store::{bridge, burn_pack::{Scalar, Tensor as PackTensor, Writer}};
+use burn::tensor::TensorData;
+use super::super::production_checkpoint::{OPTIMIZER_FILE,RESUME_FILE};
+
+fn tensor(name:&str,id:u64) -> PackTensor {
+    bridge::from_data(TensorData::new(vec![0.0_f32;2],[2]),name.into(),Some(id))
+}
+fn model() -> Vec<PackTensor> { vec![tensor("encoder.weight",7),tensor("unused.weight",9)] }
+fn moments() -> Vec<PackTensor> {
+    vec![tensor("7.momentum.moment_1",7),tensor("7.momentum.moment_2",7)]
+}
+fn paths() -> BTreeMap<String,String> { BTreeMap::from([("7".into(),"encoder.weight".into())]) }
+fn scalars() -> BTreeMap<String,Scalar> {
+    BTreeMap::from([("7.__rank".into(),Scalar::from(1usize)),("7.momentum.time".into(),Scalar::from(3usize))])
+}
+
+#[test]
+fn optimizer_inventory_rejects_partial_entries_without_requiring_unused_parameters() {
+    validate_optimizer_inventory(&model(),&moments(),&paths(),&scalars()).unwrap();
+    validate_optimizer_inventory(&model(),&[],&BTreeMap::new(),&BTreeMap::new()).unwrap();
+    let mut zero_clock = scalars();
+    zero_clock.insert("7.momentum.time".into(),Scalar::from(0usize));
+    validate_optimizer_inventory(&model(),&moments(),&paths(),&zero_clock).unwrap();
+    // Rank/time only, a lone ordinary moment, and an orphan recognized max moment all fail.
+    for partial in [vec![],vec![tensor("7.momentum.moment_1",7)],vec![tensor("7.momentum.max_moment_2",7)]] {
+        assert!(validate_optimizer_inventory(&model(),&partial,&paths(),&scalars()).is_err());
+    }
+    for field in ["7.__rank","7.momentum.time"] {
+        let mut incomplete = scalars(); incomplete.remove(field);
+        assert!(validate_optimizer_inventory(&model(),&moments(),&paths(),&incomplete).is_err());
+    }
+    assert!(validate_optimizer_inventory(&model(),&moments(),&BTreeMap::new(),&scalars()).is_err());
+    assert!(validate_optimizer_inventory(&model(),&[],&paths(),&BTreeMap::new()).is_err());
+    for wrong_paths in [BTreeMap::from([("7".into(),"unused.weight".into())]),BTreeMap::from([("99".into(),"encoder.weight".into())])] {
+        assert!(validate_optimizer_inventory(&model(),&moments(),&wrong_paths,&scalars()).is_err());
+    }
+    for field in ["7.__rank","7.momentum.time"] {
+        let mut wrong = scalars(); wrong.insert(field.into(),Scalar::from(-1i64));
+        assert!(validate_optimizer_inventory(&model(),&moments(),&paths(),&wrong).is_err());
+    }
+    let mut wrong_rank = scalars(); wrong_rank.insert("7.__rank".into(),Scalar::from(2usize));
+    assert!(validate_optimizer_inventory(&model(),&moments(),&paths(),&wrong_rank).is_err());
+    let mut duplicate = moments(); duplicate.push(tensor("7.momentum.moment_1",7));
+    assert!(validate_optimizer_inventory(&model(),&duplicate,&paths(),&scalars()).is_err());
+    let mut wrong_shape = moments();
+    wrong_shape[0] = bridge::from_data(TensorData::new(vec![0.0_f32],[1]),"7.momentum.moment_1".into(),Some(7));
+    assert!(validate_optimizer_inventory(&model(),&wrong_shape,&paths(),&scalars()).is_err());
+    let mut wrong_id = moments(); wrong_id[0].param_id = Some(9);
+    assert!(validate_optimizer_inventory(&model(),&wrong_id,&paths(),&scalars()).is_err());
+}
+
+fn write_pack(path:&Path,moments:Vec<PackTensor>,paths:BTreeMap<String,String>,scalars:BTreeMap<String,Scalar>) {
+    let mut writer = Writer::new(moments);
+    for (key,value) in paths { writer = writer.with_metadata(&key,&value); }
+    for (key,value) in scalars { writer = writer.with_scalar(&key,value); }
+    writer.write_to_file(path).unwrap();
+}
+
+#[test]
+fn optimizer_training_resume_requires_checked_members_and_matching_cursor() {
+    let root = std::env::temp_dir().join(format!("dre-optimizer-inventory-{}",burn::module::ParamId::new().val()));
+    std::fs::create_dir(&root).unwrap();
+    write_pack(&root.join(WEIGHTS_FILE),model(),BTreeMap::new(),BTreeMap::new());
+    write_pack(&root.join(OPTIMIZER_FILE),moments(),paths(),scalars());
+    let resume = serde_json::json!({"version":1,"next_step":11,"total_steps":20,"elapsed_seconds":1.0,
+        "consumed_tokens":42,"rng_seed":1,"accumulation":1,"batch_documents":1,"batch_tokens":0,
+        "packing":{"row_tokens":256,"row_slots":256,"max_padded_tokens":256,"max_padded_slots":256,"length_bucket":32,"max_document_tokens":512},
+        "packing_policy":super::super::production_packing::PACKING_POLICY,"best_f1":null,"latest_f1":null,
+        "selection_score_identity":null,"loader":null,"validation_identity":"fixture","validation_per_shard":1,
+        "recorded_options":{},"tensor_transfer":null,"nonfinite_gradient_retries":0,"nonfinite_gradient_failures":0,"failed_batch":null});
+    std::fs::write(root.join(RESUME_FILE),serde_json::to_vec(&resume).unwrap()).unwrap();
+    for name in [CONFIG_FILE,TOKENIZER_CONFIG_FILE] { std::fs::write(root.join(name),b"{}").unwrap(); }
+    let mut manifest = BundleManifest {format:BUNDLE_FORMAT.into(),phase:2,optimizer_steps:11,
+        relation_prior:"uniform".into(),ablation_switches:BTreeMap::new(),files:Vec::new()};
+    for name in [CONFIG_FILE,WEIGHTS_FILE,TOKENIZER_CONFIG_FILE,OPTIMIZER_FILE,RESUME_FILE] {
+        manifest.files.push(FileChecksum{file:name.into(),sha256:checksum(&root.join(name)).unwrap()});
+    }
+    let publish = |manifest:&BundleManifest| {
+        std::fs::write(root.join(MANIFEST_FILE),serde_json::to_vec(manifest).unwrap()).unwrap();
+        verified_bundle_manifest(&root).unwrap()
+    };
+    let verified = publish(&manifest);
+    // Per-parameter time3 intentionally differs from global next-step11; parameter9 is absent.
+    assert_eq!(verified_training_resume(&root,&verified).unwrap().next_step,11);
+    for missing in [OPTIMIZER_FILE,RESUME_FILE] {
+        let mut incomplete = manifest.clone(); incomplete.files.retain(|entry|entry.file != missing);
+        assert!(verified_training_resume(&root,&publish(&incomplete)).unwrap_err().to_string().contains("missing checksum"));
+    }
+    manifest.optimizer_steps = 12;
+    assert!(verified_training_resume(&root,&publish(&manifest)).unwrap_err().to_string().contains("resume cursor"));
+    manifest.optimizer_steps = 11;
+    write_pack(&root.join(OPTIMIZER_FILE),vec![],BTreeMap::new(),scalars());
+    manifest.files.iter_mut().find(|entry|entry.file == OPTIMIZER_FILE).unwrap().sha256 = checksum(&root.join(OPTIMIZER_FILE)).unwrap();
+    assert!(verified_training_resume(&root,&publish(&manifest)).unwrap_err().to_string().contains("incomplete state"));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[ignore = "Read-only real production bundle check; set DRE_INTEGRATION_BUNDLE"]
+fn optimizer_real_saved_bundle_passes_training_inventory() {
+    let root = PathBuf::from(std::env::var_os("DRE_INTEGRATION_BUNDLE").expect("explicit immutable real bundle"));
+    let before = checksum(&root.join(MANIFEST_FILE)).unwrap();
+    let manifest = verified_bundle_manifest(&root).unwrap();
+    let resume = verified_training_resume(&root,&manifest).unwrap();
+    assert_eq!(before,checksum(&root.join(MANIFEST_FILE)).unwrap());
+    // Rechecking all listed hashes also proves the input payloads remain unchanged.
+    verified_bundle_manifest(&root).unwrap();
+    println!("REAL_BUNDLE path={} next_step={} manifest_sha256={before}",root.display(),resume.next_step);
+}

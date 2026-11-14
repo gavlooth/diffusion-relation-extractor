@@ -253,6 +253,94 @@ pub fn verified_bundle_manifest(dir: &Path) -> Result<BundleManifest, BundleErro
     Ok(manifest)
 }
 
+/// Validate one serialized Adam inventory before Burn can silently discard partial state.
+/// Entirely absent parameters are valid: they may never have received a gradient.
+pub(crate) fn validate_optimizer_inventory(
+    model: &[burn::store::burn_pack::Tensor],
+    moments: &[burn::store::burn_pack::Tensor],
+    paths: &BTreeMap<String,String>,
+    scalars: &BTreeMap<String,burn::store::burn_pack::Scalar>,
+) -> Result<(),BundleError> {
+    use std::collections::BTreeSet;
+    let invalid = |message: String| BundleError::Format(format!("optimizer: {message}"));
+    let mut parameters = BTreeMap::new();
+    let mut names = BTreeSet::new();
+    for tensor in model {
+        if !names.insert(tensor.name.as_str()) {
+            return Err(invalid(format!("duplicate model tensor {}",tensor.name)));
+        }
+        if let Some(id) = tensor.param_id {
+            if parameters.insert(id,tensor).is_some() {
+                return Err(invalid(format!("duplicate model parameter {id}")));
+            }
+        }
+    }
+    let mut states = BTreeMap::<u64,BTreeSet<&str>>::new();
+    for tensor in moments {
+        let id = tensor.param_id.ok_or_else(||invalid(format!("moment {} lacks parameter ID",tensor.name)))?;
+        let parameter = parameters.get(&id).ok_or_else(||invalid(format!("unknown moment parameter {id}")))?;
+        let prefix = format!("{id}.");
+        let field = tensor.name.strip_prefix(&prefix).ok_or_else(||invalid(format!("moment name/ID mismatch {}",tensor.name)))?;
+        if !matches!(field,"momentum.moment_1"|"momentum.moment_2"|"momentum.max_moment_2")
+            || tensor.dtype != parameter.dtype || tensor.shape != parameter.shape
+            || !states.entry(id).or_default().insert(field) {
+            return Err(invalid(format!("incompatible or duplicate moment {}",tensor.name)));
+        }
+    }
+    for (key,value) in scalars {
+        let (id,field) = key.split_once('.').ok_or_else(||invalid(format!("invalid scalar {key}")))?;
+        let id = id.parse::<u64>().map_err(|_|invalid(format!("invalid scalar ID {key}")))?;
+        let parameter = parameters.get(&id).ok_or_else(||invalid(format!("unknown scalar parameter {id}")))?;
+        match field {
+            "__rank" if usize::try_from(*value).ok() == Some(parameter.shape.len()) => {},
+            "momentum.time" if usize::try_from(*value).is_ok() => {},
+            _ => return Err(invalid(format!("invalid rank or clock {key}"))),
+        }
+        states.entry(id).or_default();
+    }
+    for (key,path) in paths {
+        let id = key.parse::<u64>().map_err(|_|invalid(format!("invalid path ID {key}")))?;
+        if parameters.get(&id).map(|parameter|parameter.name.as_str()) != Some(path.as_str()) {
+            return Err(invalid(format!("parameter path differs for {id}: {path}")));
+        }
+        states.entry(id).or_default();
+    }
+    for (id,fields) in states {
+        if !fields.contains("momentum.moment_1") || !fields.contains("momentum.moment_2")
+            || !scalars.contains_key(&format!("{id}.__rank"))
+            || !scalars.contains_key(&format!("{id}.momentum.time"))
+            || paths.get(&id.to_string()).map(String::as_str) != Some(parameters[&id].name.as_str()) {
+            return Err(invalid(format!("incomplete state for parameter {id}")));
+        }
+    }
+    Ok(())
+}
+
+/// Training alone requires checked optimizer/resume files and a matching global cursor.
+pub(crate) fn verified_training_resume(dir:&Path,manifest:&BundleManifest)
+    -> Result<super::production_checkpoint::ResumeState,BundleError> {
+    use burn::store::burn_pack::Reader;
+    use super::production_checkpoint::{OPTIMIZER_FILE,RESUME_FILE,read_resume};
+    for required in [OPTIMIZER_FILE,RESUME_FILE] {
+        if !manifest.files.iter().any(|entry|entry.file == required) {
+            return Err(BundleError::Format(format!("training bundle is missing checksum for {required}")));
+        }
+    }
+    let resume = read_resume(dir)?;
+    if resume.next_step != manifest.optimizer_steps {
+        return Err(BundleError::Format(format!("resume cursor {} differs from manifest {}",resume.next_step,manifest.optimizer_steps)));
+    }
+    let model = Reader::from_file_exact(dir.join(WEIGHTS_FILE))
+        .and_then(Reader::into_tensors).map_err(|error|BundleError::Weights(error.to_string()))?;
+    let optimizer = Reader::from_file_exact(dir.join(OPTIMIZER_FILE))
+        .map_err(|error|BundleError::Weights(error.to_string()))?;
+    let paths = optimizer.metadata().clone();
+    let scalars = optimizer.scalars().clone();
+    let moments = optimizer.into_tensors().map_err(|error|BundleError::Weights(error.to_string()))?;
+    validate_optimizer_inventory(&model,&moments,&paths,&scalars)?;
+    Ok(resume)
+}
+
 pub(crate) fn load_bundle_tokenizer(dir: &Path, config: &RelationExtractorConfig, manifest: &BundleManifest)
     -> Result<(TokenizerFiles,SentencePieceTokenizer),BundleError> {
     let path = dir.join(TOKENIZER_CONFIG_FILE);
@@ -390,3 +478,7 @@ mod triplet_identity_tests {
         assert!(serde_json::from_value::<BundleManifest>(value).is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "checkpoint_optimizer_tests.rs"]
+mod optimizer_tests;

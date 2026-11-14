@@ -17,7 +17,7 @@ use serde_json::{Value,json};
 use crate::{OntologyConfig,RelationExtractor,RelationExtractorConfig,TextConfig};
 use crate::eval::production_validation::SELECTION_SCORE_IDENTITY;
 use super::checkpoint_bundle::{TOKENIZER_CONFIG_FILE,TokenizerFiles,load_bundle};
-use super::production_checkpoint::{OPTIMIZER_FILE,ResumeState,cleanup_incomplete_bundles,production_optimizer,read_resume,save_production_bundle};
+use super::production_checkpoint::{OPTIMIZER_FILE,ResumeState,cleanup_incomplete_bundles,production_optimizer,save_production_bundle};
 use super::production_data::{Loader,LoaderConfig,LoaderState,ProductionExample,fixed_validation};
 use super::production_gradient::clip_gradients;
 use super::production_memory::{MINIMUM_RESERVE_BYTES,MemoryGuard,memory_snapshot};
@@ -257,7 +257,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
     let mut selection_policy_transition=None;
     let (config,mut model,tokenizer_files,tokenizer,mut state)=if latest.exists(){
         let bundle=load_bundle(&latest,&device).map_err(|e|e.to_string())?;
-        let mut state=read_resume(&latest).map_err(|e|e.to_string())?;
+        let mut state=super::checkpoint_bundle::verified_training_resume(&latest,&bundle.manifest).map_err(|e|e.to_string())?;
         let previous_output=state.recorded_options.get("output").and_then(Value::as_str)
             .map(PathBuf::from).ok_or("saved experiment lacks its original output location")?;
         apply_resume_options(&mut state,options)?;

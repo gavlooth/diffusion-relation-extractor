@@ -152,46 +152,11 @@ fn migrate_model(tensors: Vec<Tensor>, hidden: usize) -> Result<(Vec<Tensor>, BT
 // Work on the named serialized state, never load moments through a backend that might silently
 // discard malformed state. Unchanged IDs, bytes and local Adam clocks stay exact.
 fn migrate_optimizer(source: &Path, target: &Path, model: &[Tensor], removed: &BTreeSet<u64>, step_id: u64, initialized:Option<&Tensor>) -> Result<(), BundleError> {
-    let params = parameter_map(model)?;
     let reader = Reader::from_file_exact(source).map_err(weights_error)?;
     let metadata = reader.metadata().clone();
     let scalars = reader.scalars().clone();
     let tensors = reader.into_tensors().map_err(weights_error)?;
-    let mut states = BTreeMap::<u64, BTreeSet<String>>::new();
-    for tensor in &tensors {
-        let id = tensor.param_id.ok_or_else(|| invalid("Adam tensor lacks parameter ID"))?;
-        let param = params.get(&id).ok_or_else(|| invalid("Adam state references an unknown parameter"))?;
-        let prefix = format!("{id}.");
-        let field = tensor.name.strip_prefix(&prefix).ok_or_else(|| invalid("Adam name/ID mismatch"))?;
-        if !matches!(field,"momentum.moment_1"|"momentum.moment_2"|"momentum.max_moment_2")
-            || tensor.dtype != param.dtype || tensor.shape != param.shape
-            || !states.entry(id).or_default().insert(field.into()) {
-            return Err(invalid("incompatible or duplicate Adam moment"));
-        }
-    }
-    for (key,value) in &scalars {
-        let (id,field) = key.split_once('.').ok_or_else(|| invalid("invalid Adam scalar key"))?;
-        let id: u64 = id.parse().map_err(invalid)?;
-        let param = params.get(&id).ok_or_else(|| invalid("Adam scalar references an unknown parameter"))?;
-        match field {
-            "__rank" if usize::try_from(*value).ok() == Some(param.shape.len()) => {},
-            "momentum.time" if usize::try_from(*value).is_ok_and(|t| t>0) => {},
-            _ => return Err(invalid("incompatible Adam scalar")),
-        }
-        states.entry(id).or_default();
-    }
-    for (id,fields) in &states {
-        if !fields.contains("momentum.moment_1") || !fields.contains("momentum.moment_2")
-            || !scalars.contains_key(&format!("{id}.__rank")) || !scalars.contains_key(&format!("{id}.momentum.time")) {
-            return Err(invalid("incomplete Adam state would silently reset on resume"));
-        }
-    }
-    for (key,path) in &metadata {
-        let id: u64 = key.parse().map_err(invalid)?;
-        if params.get(&id).map(|t| t.name.as_str()) != Some(path.as_str()) || !states.contains_key(&id) {
-            return Err(invalid("Adam parameter path differs from model"));
-        }
-    }
+    super::checkpoint_bundle::validate_optimizer_inventory(model,&tensors,&metadata,&scalars)?;
     let mut output = Vec::new();
     for tensor in tensors {
         let id = tensor.param_id.unwrap();

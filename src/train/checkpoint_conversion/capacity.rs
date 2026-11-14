@@ -130,20 +130,17 @@ fn transformed(tensor:&Tensor,map:&Map,moment:Option<u32>)->Result<Tensor,Bundle
     Ok(bridge::from_data(TensorData::new(values,map.shape.clone()),tensor.name.clone(),tensor.param_id))
 }
 fn optimizer(source:&Path,target:&Path,model:&[Tensor],maps:&BTreeMap<u64,Map>,bank:&Tensor)->Result<(),BundleError>{
-    let params=parameter_map(model)?;let reader=Reader::from_file_exact(source).map_err(weights_error)?;
-    let mut metadata=reader.metadata().clone();let mut scalars=reader.scalars().clone();let mut output=Vec::new();let mut seen=BTreeMap::<u64,BTreeSet<String>>::new();
-    for tensor in reader.into_tensors().map_err(weights_error)?{
-        let id=tensor.param_id.ok_or_else(||invalid("Adam tensor missing ID"))?;let param=params.get(&id).ok_or_else(||invalid("unknown Adam parameter"))?;
-        let prefix=format!("{id}.");let field=tensor.name.strip_prefix(&prefix).ok_or_else(||invalid("Adam path/ID mismatch"))?;
-        let power=match field{"momentum.moment_1"=>1,"momentum.moment_2"|"momentum.max_moment_2"=>2,_=>return Err(invalid("unknown Adam moment"))};
-        if tensor.shape!=param.shape||tensor.dtype!=param.dtype||!seen.entry(id).or_default().insert(field.into()){return Err(invalid("incompatible/duplicate source Adam moment"));}
+    let reader=Reader::from_file_exact(source).map_err(weights_error)?;
+    let mut metadata=reader.metadata().clone();let mut scalars=reader.scalars().clone();
+    let moments=reader.into_tensors().map_err(weights_error)?;
+    super::super::checkpoint_bundle::validate_optimizer_inventory(model,&moments,&metadata,&scalars)?;
+    let mut output=Vec::with_capacity(moments.len()+2);
+    for tensor in moments {
+        let id=tensor.param_id.expect("validated Adam ID");
+        let field=tensor.name.split_once('.').expect("validated Adam field").1;
+        let power=if field=="momentum.moment_1"{1}else{2};
         output.push(match maps.get(&id){Some(map)=>transformed(&tensor,map,Some(power))?,None=>tensor});
     }
-    for(key,value)in &scalars{let(id,field)=key.split_once('.').ok_or_else(||invalid("invalid Adam scalar"))?;let id=id.parse::<u64>().map_err(invalid)?;let param=params.get(&id).ok_or_else(||invalid("unknown Adam scalar ID"))?;
-        match field{"__rank" if usize::try_from(*value).ok()==Some(param.shape.len())=>{},"momentum.time" if usize::try_from(*value).is_ok()=>{},_=>return Err(invalid("invalid Adam clock/rank"))}
-    }
-    for(id,fields)in &seen{if !fields.contains("momentum.moment_1")||!fields.contains("momentum.moment_2")||!scalars.contains_key(&format!("{id}.__rank"))||!scalars.contains_key(&format!("{id}.momentum.time")){return Err(invalid("incomplete Adam state"));}}
-    for(id,path)in &metadata{let key=id.parse::<u64>().map_err(invalid)?;if params.get(&key).map(|t|t.name.as_str())!=Some(path.as_str())||!seen.contains_key(&key){return Err(invalid("Adam metadata mismatch"));}}
     let id=bank.param_id.unwrap();metadata.insert(id.to_string(),BANK.into());scalars.insert(format!("{id}.__rank"),Scalar::from(2usize));scalars.insert(format!("{id}.momentum.time"),Scalar::from(0usize));
     for field in ["momentum.moment_1","momentum.moment_2"]{output.push(bridge::from_data(TensorData::new(vec![0.0_f32;128*512],[128,512]),format!("{id}.{field}"),Some(id)));}
     write_pack(target,output,metadata,scalars)
