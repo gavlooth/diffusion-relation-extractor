@@ -59,6 +59,8 @@ Tuple complements preserve exact boundaries: `P=0` gives loss0 and `P=1` gives p
 
 Native identities are model `multilingual_semantic_relation_soft_diffusion_z16_v9`, learned output `text_conditioned_relation_definition_projection_v9`, objective `document_corrupted_gold_detached_prefix_denoising_v5`, proposal/corruption/depth RNG `document_occurrence_step_slot_sample_corruption_depth_v3` and selection `gpu_circuit_final_event_empty_log_odds_v5`. Reject mismatches rather than keeping a previous training path. The four EMPTY-depth unaries remain part of the normalized shared circuit, not learned loss weights or a postfilter.
 
+Adam beta values must be finite in `[0,1)` and epsilon finite and positive, including after the FP32 conversion used by the optimizer. Weight decay is finite and nonnegative (also after FP32 conversion); gradient clip norm and learning rate are finite and positive; the final learning-rate fraction is in `[0,1]`. Zero warmup and a zero final rate remain supported. The deployed `.9`, `.999`, `1e-8` beta/epsilon values remain valid.
+
 Historical depth-only migration (`migrate_soft_diffusion --source V7_BUNDLE --output NEW_DIR --source-kind empty-depth-bias`) preserved every existing parameter and Adam moment/local clock, and the complete resume payload, while initializing the four new parameters and their moments at0 with local time0. The current640-wide model additionally requires explicit encoder-capacity migration; depth-only conversion is not current native continuation. Source bundles remain immutable. Historical v6 `raw-resume|averaged-initialization` imports and v7 prefix-policy changes are migration provenance, not alternate runtime architectures.
 
 ## Current source encoder and unchanged head

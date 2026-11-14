@@ -162,6 +162,28 @@ impl RelationExtractorConfig {
         if self.local_attention_radius!=dre_attention::LOCAL_ATTENTION_RADIUS{return Err(ConfigError::Train("all local attention requires the fixed radius24 policy".into()));}
         if self.train.joint_weighting_policy!=JOINT_WEIGHTING_POLICY||self.train.proposal_rng_policy!=PROPOSAL_RNG_POLICY{return Err(ConfigError::Train("unsupported triplet objective or random identity".into()));}
         if self.denoiser.slot_chunk==0||self.denoiser.circuit_states==0{return Err(ConfigError::Train("positive head execution widths required".into()));}
+        let optimizer = &self.train.optimizer;
+        for (name,beta) in [("beta_1",optimizer.beta_1),("beta_2",optimizer.beta_2)] {
+            if !beta.is_finite() || !(0.0..1.0).contains(&beta) || !(0.0..1.0).contains(&(beta as f32)) {
+                return Err(ConfigError::Train(format!("Adam {name} must be in [0,1) in both config and FP32")));
+            }
+        }
+        if !optimizer.epsilon.is_finite() || optimizer.epsilon <= 0.0
+            || !(optimizer.epsilon as f32).is_finite() || optimizer.epsilon as f32 <= 0.0 {
+            return Err(ConfigError::Train("Adam epsilon must be finite and positive in both config and FP32".into()));
+        }
+        if !optimizer.weight_decay.is_finite() || optimizer.weight_decay < 0.0 || !(optimizer.weight_decay as f32).is_finite() {
+            return Err(ConfigError::Train("Adam weight decay must be finite and nonnegative in both config and FP32".into()));
+        }
+        if !optimizer.gradient_clip_norm.is_finite() || optimizer.gradient_clip_norm <= 0.0 {
+            return Err(ConfigError::Train("gradient clip norm must be finite and positive".into()));
+        }
+        if !optimizer.learning_rate.is_finite() || optimizer.learning_rate <= 0.0 {
+            return Err(ConfigError::Train("learning rate must be finite and positive".into()));
+        }
+        if !optimizer.final_learning_rate_fraction.is_finite() || !(0.0..=1.0).contains(&optimizer.final_learning_rate_fraction) {
+            return Err(ConfigError::Train("final learning rate fraction must be finite and in [0,1]".into()));
+        }
         if !self.train.pointer_loss_weight.is_finite() || !(0.0..=1.0).contains(&self.train.pointer_loss_weight) {
             return Err(ConfigError::Train("pointer loss weight must be finite and in [0,1]".into()));
         }
@@ -203,6 +225,64 @@ mod validation_tests {
         assert!(-token + 2.0 * raw < 0.0);
         for weight in [0.0, 0.25, 1.0] {
             assert!((1.0 - weight) * token + weight * raw >= 0.0);
+        }
+    }
+
+    #[test]
+    fn adam_numerics_reject_singular_effective_fp32_values() {
+        let mut config = config();
+        config.validate().unwrap(); // Deployed .9, .999, 1e-8.
+        config.train.optimizer.beta_1 = 0.0;
+        config.train.optimizer.beta_2 = 0.0;
+        config.validate().unwrap();
+        for beta in [-f64::EPSILON, 1.0, 1.0 + f64::EPSILON, f64::NAN, f64::INFINITY, 1.0 - f64::EPSILON] {
+            for field in [0,1] {
+                config.train.optimizer = OptimizerConfig::new();
+                if field == 0 { config.train.optimizer.beta_1 = beta; }
+                else { config.train.optimizer.beta_2 = beta; }
+                assert!(config.validate().unwrap_err().to_string().contains("Adam beta_"));
+            }
+        }
+        for epsilon in [0.0, -f64::EPSILON, f64::NAN, f64::INFINITY, f64::MIN_POSITIVE, f64::MAX] {
+            config.train.optimizer = OptimizerConfig::new();
+            config.train.optimizer.epsilon = epsilon;
+            assert!(config.validate().unwrap_err().to_string().contains("Adam epsilon"));
+        }
+    }
+
+    #[test]
+    fn adam_decay_clipping_and_schedule_reject_invalid_domains() {
+        let mut config = config();
+        for field in 0..4 {
+            for invalid in [-f64::EPSILON, f64::NAN, f64::INFINITY] {
+                config.train.optimizer = OptimizerConfig::new();
+                match field {
+                    0 => config.train.optimizer.weight_decay = invalid,
+                    1 => config.train.optimizer.gradient_clip_norm = invalid,
+                    2 => config.train.optimizer.learning_rate = invalid,
+                    _ => config.train.optimizer.final_learning_rate_fraction = invalid,
+                }
+                assert!(config.validate().is_err(), "field {field}: {invalid}");
+            }
+        }
+        for field in 0..2 {
+            config.train.optimizer = OptimizerConfig::new();
+            if field == 0 { config.train.optimizer.gradient_clip_norm = 0.0; }
+            else { config.train.optimizer.learning_rate = 0.0; }
+            assert!(config.validate().is_err());
+        }
+        config.train.optimizer = OptimizerConfig::new().with_weight_decay(f64::MAX);
+        assert!(config.validate().is_err());
+        config.train.optimizer = OptimizerConfig::new().with_final_learning_rate_fraction(1.0 + f64::EPSILON);
+        assert!(config.validate().is_err());
+        for fraction in [0.0, 0.1, 1.0] {
+            config.train.optimizer = OptimizerConfig::new().with_weight_decay(0.0)
+                .with_warmup_steps(0).with_final_learning_rate_fraction(fraction);
+            config.validate().unwrap();
+            for step in 0..=11 {
+                let rate = config.train.optimizer.learning_rate_at(step,10);
+                assert!(rate.is_finite() && rate >= 0.0 && rate <= config.train.optimizer.learning_rate);
+            }
         }
     }
 }
