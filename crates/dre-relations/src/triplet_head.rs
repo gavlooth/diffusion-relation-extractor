@@ -639,6 +639,10 @@ impl TripletStep {
             let group=gold.alternative_groups()[event] as usize;
             let known=&gold.known_fields()[group*5+1..group*5+5];
             if !known.iter().any(|&value|value){inactive[event]=true;continue;} // EMPTY/R-only union.
+            // The supplied-span ratio below cancels a union only after all four
+            // endpoint tokens are fixed. Unknown canonical zeros are not evidence.
+            assert!(self.supplied_spans.is_none()||known.iter().all(|&value|value),
+                "partial raw endpoint events are unsupported with supplied span inventories; specify all four endpoints or a relation-only event");
             let owner=gold.queries()[event] as usize;let row=owner/queries;let query=owner%queries;
             assert!(owner<batch*queries&&!alternatives.is_empty(),"raw event needs coherent byte alternatives");
             let tokens:[usize;4]=std::array::from_fn(|field|gold.coordinates()[event*5+field+1] as usize);
@@ -711,8 +715,11 @@ impl TripletStep {
         (numerator.mask_fill(absent.clone(),0.0)-denominator.mask_fill(absent.clone(),0.0))
             .mask_fill(absent,f32::NEG_INFINITY).mask_fill(boolean(inactive,[count],&device),0.0)
     }
+    /// Exact raw-event NLL. With supplied spans, endpoint fields must be all known
+    /// or all unknown (relation-only); partial endpoint events panic.
     pub fn raw_event_nll(&self,gold:&JointGoldEvents,byte_alternatives:&[Vec<[usize;4]>])->Tensor<1> {
-        self.prepared().event_nll_with_log_factors(gold,&self.raw_log_factors(gold,byte_alternatives))
+        let factors=self.raw_log_factors(gold,byte_alternatives);
+        self.prepared().event_nll_with_log_factors(gold,&factors)
     }
     /// Attached exact likelihood for selected compact raw tuples. The source
     /// index is immutable microbatch metadata shared with pool scoring.
@@ -724,12 +731,16 @@ impl TripletStep {
             &owners.clone().greater_equal_elem(0),self.byte_projection(),&self.context,
             self.byte_log_evidence.as_ref(),self.no_relation).neg()
     }
+    /// Joint document NLL with the same supplied-span event contract as `raw_event_nll`.
     pub fn document_raw_event_nll(&self,gold:&JointGoldEvents,byte_alternatives:&[Vec<[usize;4]>])->Tensor<2> {
-        self.prepared().joint_event_nll_with_log_factors(gold,&self.raw_log_factors(gold,byte_alternatives))
+        let factors=self.raw_log_factors(gold,byte_alternatives);
+        self.prepared().joint_event_nll_with_log_factors(gold,&factors)
     }
     /// Exact root-conditional event replacement factors for cached matching.
+    /// Uses the same supplied-span event contract as `raw_event_nll`.
     pub fn raw_event_root_log_ratios(&self,gold:&JointGoldEvents,byte_alternatives:&[Vec<[usize;4]>])->Tensor<2>{
-        self.prepared().event_root_log_ratios(gold,&self.raw_log_factors(gold,byte_alternatives))
+        let factors=self.raw_log_factors(gold,byte_alternatives);
+        self.prepared().event_root_log_ratios(gold,&factors)
     }
     pub fn token_event_root_log_ratios(&self,gold:&JointGoldEvents)->Tensor<2>{
         self.prepared().event_root_log_ratios(gold,&Tensor::zeros([gold.queries().len()],&self.hidden.device()))

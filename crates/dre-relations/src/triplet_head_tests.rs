@@ -733,3 +733,175 @@ fn gpu_supplied_overlapping_spans_reject_reversed_only_inventory() {
             "increasing raw offsets and inventory membership do not permit reversed token roles");
     }
 }
+
+#[test]
+#[ignore = "CUDA regression; requires DRE_TEST_GPU=1"]
+fn gpu_supplied_raw_events_reject_partial_endpoints_and_preserve_supported_events() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device();
+    let (head,_layout,plan,cache,context,_)=fixture(&device);
+    let (domains,reference,state)=hidden_state(&plan,&context,3,2);
+    let relations=relation_vectors(3,&device);let slots=plan.tensors(&device);
+    let inventory=vec![vec![vec![[1,1,0,1]]]];
+    let supplied=head.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,Some(&inventory)).unwrap();
+    let proposed=head.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,None).unwrap();
+    let readouts=|step:&TripletStep,gold:&JointGoldEvents,bytes:&[Vec<[usize;4]>]|[
+        values(&step.raw_event_nll(gold,bytes)),
+        values(&step.document_raw_event_nll(gold,bytes)),
+        values(&step.raw_event_root_log_ratios(gold,bytes)),
+    ];
+    let token_readouts=|step:&TripletStep,gold:&JointGoldEvents,factors:&Tensor<1>|[
+        values(&step.prepared().event_nll_with_log_factors(gold,factors)),
+        values(&step.prepared().joint_event_nll_with_log_factors(gold,factors)),
+        values(&step.prepared().event_root_log_ratios(gold,factors)),
+    ];
+    let bytes=vec![vec![[0,1,0,1]]];
+    // Every nontrivial endpoint mask is unsupported in supplied mode. Mask 1
+    // is MATH-002's positive-relation/subject-start witness at token 1.
+    for mask in 1..15 {
+        let mut known=vec![true];known.extend((0..4).map(|field|mask&(1<<field)!=0));
+        let partial=JointGoldEvents::from_host(vec![0],vec![0,1,1,1,1],vec![0],known,1,&device);
+        if mask==1 {
+            assert_eq!(partial.known_fields(),&[true,true,false,false,false]);
+            assert_eq!(partial.coordinates(),&[0,1,0,0,0],"unknown placeholders are not observed token zero");
+            let (log_probability,error)=partial_raw_event_f64_reference(&head,&proposed,&context);
+            println!("independent partial raw logP={log_probability:.12}, FP32 error bound={error:.12}");
+            let expected=[vec![-log_probability],vec![-log_probability],vec![log_probability;DOCUMENT_STATES]];
+            for (api,(actual,expected)) in readouts(&proposed,&partial,&bytes).iter().zip(&expected).enumerate() {
+                assert_eq!(actual.len(),expected.len());
+                for (&actual,&expected) in actual.iter().zip(expected) {
+                    assert!((f64::from(actual)-expected).abs()<=error,
+                        "ordinary partial raw API {api}: {actual} != independent {expected}, float error bound {error}");
+                }
+            }
+        }
+        for api in 0..3 {
+            let failure=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||match api {
+                0=>drop(supplied.raw_event_nll(&partial,&bytes)),
+                1=>drop(supplied.document_raw_event_nll(&partial,&bytes)),
+                _=>drop(supplied.raw_event_root_log_ratios(&partial,&bytes)),
+            })).expect_err("partial supplied raw events must fail explicitly, not return infinite NLL");
+            let message=failure.downcast_ref::<String>().map(String::as_str)
+                .or_else(||failure.downcast_ref::<&str>().copied()).unwrap_or("");
+            assert!(message.contains("partial raw endpoint events are unsupported with supplied span inventories"),
+                "API {api}, endpoint mask {mask}: unexpected rejection: {message}");
+        }
+    }
+    let complete=JointGoldEvents::from_host(vec![0],vec![0,1,1,1,1],vec![0],vec![true;5],1,&device);
+    let positive=JointGoldEvents::from_host(vec![0],vec![0;5],vec![0],vec![true,false,false,false,false],1,&device);
+    let empty=JointGoldEvents::from_host(vec![0],vec![2,0,0,0,0],vec![0],vec![true,false,false,false,false],1,&device);
+    let positive_readouts=readouts(&supplied,&positive,&[vec![]]);
+    assert!(positive_readouts[0][0].is_finite(),"the rejected partial witness has positive circuit support");
+    for (actual,expected) in readouts(&supplied,&complete,&bytes).iter().zip(&positive_readouts) {
+        close_named("complete singleton-inventory event equals positive relation",actual,expected,5e-5);
+    }
+    for step in [&supplied,&proposed] {
+        for event in [&positive,&empty] {
+            let expected=token_readouts(step,event,&Tensor::zeros([1],&device));
+            for (actual,expected) in readouts(step,event,&[vec![]]).iter().zip(&expected) {
+                close_named("unchanged relation-only event",actual,expected,5e-5);
+            }
+        }
+    }
+    // Ordinary complete events still multiply the conditional byte factors;
+    // token zero here deliberately has more than one legal byte boundary.
+    let ordinary=JointGoldEvents::from_host(vec![0],vec![0,0,0,1,1],vec![0],vec![true;5],1,&device);
+    let factor=proposed.raw_byte_point_log_probs(&[[0,0,0,0],[1,0,0,3],[2,0,1,0],[3,0,1,1]]).sum();
+    let expected=token_readouts(&proposed,&ordinary,&factor);
+    for (actual,expected) in readouts(&proposed,&ordinary,&[vec![[0,3,0,1]]]).iter().zip(&expected) {
+        close_named("unchanged ordinary complete raw event",actual,expected,5e-5);
+    }
+}
+
+// Enumerate the actual tiny fixture in f64. Read only neural energies, raw projection
+// inputs/parameters and the byte kernel's inputs, never an event or byte-conditional output.
+fn partial_raw_event_f64_reference(head:&TripletDenoiser,step:&TripletStep,context:&SourcePointerContext)->(f64,f64) {
+    let states=2usize;let classes=3usize;let fields=5usize;let queries=2usize;
+    assert_eq!(head.states,states);assert_eq!(step.hidden.dims(),[1,queries,2]);
+    assert_eq!(context.values.dims(),[1,classes,2]);
+    for parameter in [head.joint_circuit.initial_logits.val().reshape([states]),
+        head.joint_circuit.transition_logits.val().reshape([states*states]),head.empty_depth_bias.val()] {
+        assert!(values(&parameter).iter().all(|&x|x==0.0));
+    }
+    // Neutral initial/transition gates and root outputs make all 32 hidden paths
+    // equiprobable and the 16 document-root branches identical, not independent approximations.
+    for layer in head.joint_circuit.gates.iter().chain([&head.root_output,&head.root_prior]) {
+        assert!(values(&layer.weight.val()).iter().all(|&x|x==0.0));
+        assert!(values(&layer.bias.as_ref().unwrap().val()).iter().all(|&x|x==0.0));
+    }
+    assert!(values(step.byte_log_evidence.as_ref().unwrap()).iter().all(|&x|x==0.0));
+    assert!(values(&step.visibility).iter().all(|&x|x==0.0));
+    let neural:[Vec<f32>;5]=std::array::from_fn(|field|if field==0 {
+        values(&step.relation_logits)
+    }else{values(&step.token_logits[field-1])});
+    let inputs=[values(&step.relations),values(&context.values)];
+    let weights:[Vec<f32>;5]=std::array::from_fn(|field| {
+        let layer=if field==0{&head.joint_circuit.relation_projection}else{&head.joint_circuit.endpoints[field-1]};
+        assert!(layer.bias.is_none());assert_eq!(layer.weight.val().dims(),[2,states]);
+        values(&layer.weight.val())
+    });
+    let projection=step.byte_projection();
+    let byte_query=values(&projection.query);let byte_source=values(&projection.source);
+    let byte_classes=context.byte_classes;
+    let legal=&context.token_offsets[0][1].as_ref().unwrap().valid_offsets;
+    assert_eq!(legal,&[0,1]);
+    let byte_scores:Vec<_>=legal.iter().map(|&byte|f64::from(byte_query[byte])+f64::from(byte_source[byte_classes+byte])).collect();
+    let byte_max=byte_scores.iter().copied().fold(f64::NEG_INFINITY,f64::max);
+    let byte_total=byte_scores.iter().map(|score|(score-byte_max).exp()).sum::<f64>();
+    let byte_probability=(byte_scores[0]-byte_max).exp()/byte_total;
+    let mut energy_condition=legal.iter().map(|&byte|f64::from(byte_query[byte]).abs()
+        +f64::from(byte_source[byte_classes+byte]).abs()).fold(0.0,f64::max);
+    let mut maximum_log_leaf=0.0_f64;
+    let mut total=[0.0;2];let mut event=[0.0;2];
+    for query in 0..queries {
+        let mut leaves=[[[0.0;3];2];5];
+        for field in 0..fields {for state in 0..states {
+            let scores:[f64;3]=std::array::from_fn(|value| {
+                let input=&inputs[usize::from(field!=0)];
+                let terms:[f64;2]=std::array::from_fn(|channel|
+                    f64::from(input[value*2+channel])*f64::from(weights[field][channel*states+state]));
+                let neural=f64::from(neural[field][query*classes+value]);
+                energy_condition=energy_condition.max(neural.abs()+terms.iter().map(|x|x.abs()).sum::<f64>());
+                neural+terms.iter().sum::<f64>()
+            });
+            let maximum=scores.iter().copied().fold(f64::NEG_INFINITY,f64::max);
+            let denominator=scores.iter().map(|score|(score-maximum).exp()).sum::<f64>();
+            for value in 0..classes {
+                let log_probability=scores[value]-maximum-denominator.ln();
+                maximum_log_leaf=maximum_log_leaf.max(log_probability.abs());
+                leaves[field][state][value]=log_probability.exp();
+            }
+        }}
+        for tuple in 0..classes.pow(fields as u32) {
+            let mut code=tuple;let values:[usize;5]=std::array::from_fn(|_|{let value=code%classes;code/=classes;value});
+            for path in 0..states.pow(fields as u32) {
+                let mut code=path;let mut mass=1.0/(states as f64).powi(fields as i32);
+                for field in 0..fields {let state=code%states;code/=states;mass*=leaves[field][state][values[field]];}
+                total[query]+=mass;
+                if query!=0 {event[query]+=mass;}
+                else if values[0]==0&&values[1]==1 {event[query]+=mass*byte_probability;}
+            }
+        }
+    }
+    let mut document_total=0.0;let mut document_event=0.0;
+    for _ in 0..DOCUMENT_STATES {
+        document_total+=total.iter().product::<f64>()/DOCUMENT_STATES as f64;
+        document_event+=event.iter().product::<f64>()/DOCUMENT_STATES as f64;
+    }
+    let log_probability=(document_event/document_total).ln();
+    // Positive sums have condition number one. Propagate gamma_n for projected
+    // energies, five-field/two-state contractions, two slot factors and root sums.
+    // CUDA exp/log's two-ulp limits contribute at most 4u per elementary result.
+    let u=f64::from(f32::EPSILON)/2.0;
+    let gamma=|n:usize|{let nu=n as f64*u;nu/(1.0-nu)};
+    let operations=queries*fields*(2*states+3)+2*DOCUMENT_STATES;
+    let scale=1.0+fields as f64*(maximum_log_leaf+(states as f64).ln())+log_probability.abs();
+    let elementary_results=2*fields+2*DOCUMENT_STATES+2;
+    let float_error=2.0*fields as f64*gamma(2*2+1)*energy_condition
+        +(gamma(operations)+4.0*u*elementary_results as f64)*scale;
+    let reference_operations=queries*classes.pow(fields as u32)*states.pow(fields as u32)*(2*fields+3);
+    let nu=reference_operations as f64*f64::EPSILON/2.0;
+    let error=float_error+2.0*nu/(1.0-nu);
+    assert!(log_probability.is_finite()&&error.is_finite()&&byte_probability>0.0&&byte_probability<1.0);
+    (log_probability,error)
+}

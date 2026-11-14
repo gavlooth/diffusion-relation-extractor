@@ -175,6 +175,8 @@ For a slot q, `W_q(x)=L_R(R)[1(R=EMPTY)+1(R≠EMPTY)Π_endpoint/byte L_f(x_f)]`.
 
 Apply evidence once to each fresh unweighted step call. Do not recursively multiply past posteriors or erase evidence by renormalizing leaves independently of the circuit partition. Exact event probabilities sum equivalent token/byte encodings, local states and document-root explanations. Finite legal evidence retains revision support; that alone does not prove useful recovery.
 
+The host raw-event APIs (`raw_event_nll`, `document_raw_event_nll`, `raw_event_root_log_ratios`) accept supplied-inventory events only when all four endpoint fields are known or all four are unknown (relation-only, including EMPTY). A shared assertion rejects partially known endpoints before circuit preparation or inventory matching, with an explicit unsupported-event error; canonical unknown-coordinate zeros never become observations. The existing scalar byte-factor ratio cancels the inventory union only for fixed endpoint tokens. Supporting partial supplied raw events would instead require applying their predicates inside the span contraction, so this interface refuses them rather than changing the circuit measure. Complete raw events, relation-only events and partial events without supplied inventories retain their existing likelihoods.
+
 ### Local supporting text and public evidence
 
 Tuple features are retained only for `evidence_for_candidates`; there is no `scoring_output` or scorer replay/VJP. The H-dimensional public evidence representation still combines span/role/geometry/relation features and cached local text. Its gradients remain attached to valid evidence targets, independently of denoising targets.
