@@ -296,8 +296,9 @@ fn document_event_losses(step:&dre_relations::TripletStep,targets:&AssignedEvent
     let mut empty_documents=None;
     if empty_weight != 0.0 {
         if let Some(full) = &targets.with_empty {
-            // Keep the shared-root posterior conditioned on all assigned positives:
-            // NLL(P ∩ E) - NLL(P) = -log Pr(E | P), not a sum of slot marginals.
+            // Keep the shared-root posterior conditioned on all assigned positives.
+            // At pointer weight1 this is -log Pr(E | P_raw); weights in [0,1]
+            // mix that with -log Pr(E | P_token), not with slot marginals.
             // ReDocRED alone supervises E; average it by its own spare-slot count,
             // so slot capacity does not multiply EMPTY's weight relative to facts.
             let conditional = weighted_document_nll(step, full, pointer_weight) - positive;

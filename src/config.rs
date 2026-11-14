@@ -162,12 +162,47 @@ impl RelationExtractorConfig {
         if self.local_attention_radius!=dre_attention::LOCAL_ATTENTION_RADIUS{return Err(ConfigError::Train("all local attention requires the fixed radius24 policy".into()));}
         if self.train.joint_weighting_policy!=JOINT_WEIGHTING_POLICY||self.train.proposal_rng_policy!=PROPOSAL_RNG_POLICY{return Err(ConfigError::Train("unsupported triplet objective or random identity".into()));}
         if self.denoiser.slot_chunk==0||self.denoiser.circuit_states==0{return Err(ConfigError::Train("positive head execution widths required".into()));}
-        for (name,weight) in [("pointer",self.train.pointer_loss_weight),("empty",self.train.empty_loss_weight),("evidence",self.train.evidence_loss_weight),
+        if !self.train.pointer_loss_weight.is_finite() || !(0.0..=1.0).contains(&self.train.pointer_loss_weight) {
+            return Err(ConfigError::Train("pointer loss weight must be finite and in [0,1]".into()));
+        }
+        for (name,weight) in [("empty",self.train.empty_loss_weight),("evidence",self.train.evidence_loss_weight),
             ("span coverage",self.train.span_coverage_loss_weight),
             ("aliases",self.train.alias_loss_weight),("duplicates",self.train.duplicate_loss_weight)] {
             if !weight.is_finite()||weight<0.0{return Err(ConfigError::Train(format!("{name} loss weight must be finite and nonnegative")));}
         }
         crate::schema_domain::validate_schemas(self).map_err(ConfigError::Ontology)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod validation_tests {
+    use super::*;
+
+    fn config() -> RelationExtractorConfig {
+        RelationExtractorConfig::for_tokenizer(
+            TextConfig::new("fixture.model".into(), "0".repeat(64), 32),
+            OntologyConfig::synthetic(),
+        )
+    }
+
+    #[test]
+    fn pointer_weight_accepts_only_convex_conditional_loss_weights() {
+        let mut config = config();
+        for weight in [0.0, 0.25, 1.0] {
+            config.train.pointer_loss_weight = weight;
+            config.validate().unwrap();
+        }
+        for weight in [-f64::EPSILON, 1.0 + f64::EPSILON, 2.0, f64::NAN, f64::INFINITY] {
+            config.train.pointer_loss_weight = weight;
+            assert!(config.validate().unwrap_err().to_string().contains("pointer loss weight"));
+        }
+        // The audit's normalized event table gives a negative conditional loss at w=2.
+        let token = -(0.1_f64).ln();
+        let raw = -(0.9_f64).ln();
+        assert!(-token + 2.0 * raw < 0.0);
+        for weight in [0.0, 0.25, 1.0] {
+            assert!((1.0 - weight) * token + weight * raw >= 0.0);
+        }
     }
 }

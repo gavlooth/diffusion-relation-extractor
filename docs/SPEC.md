@@ -49,6 +49,8 @@ Evaluate the whole pool under the final circuit. Slot candidate scores are exact
 
 The scored known target set does not shrink with `t`; `1/t` is not used. Unknown partial-source assertions are not EMPTY. Exhaustive unmatched slots and explicit rated negatives retain their distinct valid event targets. Matching, corruption and own-prediction state detach; required source/definition/prior adjoints still reach the shared encoder when unfrozen. No scorer assignment/loss/replay, relation-only gold curriculum, `TripletEpisode` or history feedback remains.
 
+The pointer loss weight is finite and in `[0,1]`. It mixes token-only and raw-event NLLs without changing either event measure. The conditional EMPTY term is the same convex mixture of their conditional NLLs; at the deployed weight1 it is exactly the raw-positive-conditioned EMPTY NLL. Other loss weights remain finite and nonnegative without an upper limit.
+
 The old source-false masks now feed exact normalized circuit tuple-complement `source_false_tuple_loss`, not a scorer. Preserve rated/checked negatives, wrong-boundary and exhaustive-false semantics while excluding positives, ambiguous aliases, native-illegal facts and unknowns. Deduplicate per-owner raw facts, average real-entity false and other false groups separately, then documents. Retain `partial_negative_tuple_loss`, excluding its exact owner/raw tuples from the new term to avoid duplicate charging. There is no new supervision scope or tuning knob.
 
 Tuple complements preserve exact boundaries: `P=0` gives loss0 and `P=1` gives positive infinity. For representable rare events use the eight-term `−log(1−P)` series when `P≤1/16` (relative truncation error below3e−11), avoiding GPU cancellation to zero without clipping or inventing support.
