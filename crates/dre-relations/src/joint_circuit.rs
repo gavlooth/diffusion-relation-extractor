@@ -1604,24 +1604,30 @@ impl SharedRootCircuit {
             ends.push(span.map_or(-1, |span| span[1] as i32));
         }}}
         let coordinates = [int(starts, [owners, width], &device), int(ends, [owners, width], &device)];
-        let unused = call.missing.clone().reshape([owners, 1]).expand([owners, width]);
-        let known = evidence.known.clone().reshape([owners, CIRCUIT_FIELDS]);
-        let values = evidence.values.clone().reshape([owners, CIRCUIT_FIELDS]);
-        let selected: [[LogValue<3>; 2]; 2] = std::array::from_fn(|role| std::array::from_fn(|side| {
-            let field = 1 + role * 2 + side;
-            let leaf = &call.leaves[field];
-            let classes = leaf.log_potential.dims()[2];
-            let [rows, positions, _] = leaf.table.log_weights.dims();
-            crate::circuit_event_leaf::event_leaf(
-                leaf.log_potential.clone().reshape([owners * classes]),
-                leaf.evidence_log_weights.as_ref().map(|weights| weights.clone().reshape([owners * classes])),
-                leaf.table.log_weights.clone().reshape([rows * positions, states]),
-                leaf.normalizer_maximum.clone().reshape([owners, states]),
-                leaf.log_normalizer.clone().reshape([owners, states]),
-                offsets[field].clone().reshape([owners, 1]), owner.clone(),
-                coordinates[side].clone().mask_fill(unused.clone(), -1), known.clone(), values.clone(),
-                field, queries, classes, rows, positions)
-        }));
+        let selected: [[LogValue<3>; 2]; 2] = if width == 0 {
+            // There are no options to select. Burn cannot broadcast into a zero-width axis.
+            let empty = LogValue::from_tensor(Tensor::zeros([owners, 0, states], &device));
+            [[empty.clone(), empty.clone()], [empty.clone(), empty]]
+        } else {
+            let unused = call.missing.clone().reshape([owners, 1]).expand([owners, width]);
+            let known = evidence.known.clone().reshape([owners, CIRCUIT_FIELDS]);
+            let values = evidence.values.clone().reshape([owners, CIRCUIT_FIELDS]);
+            std::array::from_fn(|role| std::array::from_fn(|side| {
+                let field = 1 + role * 2 + side;
+                let leaf = &call.leaves[field];
+                let classes = leaf.log_potential.dims()[2];
+                let [rows, positions, _] = leaf.table.log_weights.dims();
+                crate::circuit_event_leaf::event_leaf(
+                    leaf.log_potential.clone().reshape([owners * classes]),
+                    leaf.evidence_log_weights.as_ref().map(|weights| weights.clone().reshape([owners * classes])),
+                    leaf.table.log_weights.clone().reshape([rows * positions, states]),
+                    leaf.normalizer_maximum.clone().reshape([owners, states]),
+                    leaf.log_normalizer.clone().reshape([owners, states]),
+                    offsets[field].clone().reshape([owners, 1]), owner.clone(),
+                    coordinates[side].clone().mask_fill(unused.clone(), -1), known.clone(), values.clone(),
+                    field, queries, classes, rows, positions)
+            }))
+        };
         // Endpoint inventories are shared by both roles; retain the rank axis
         // through readout instead of slicing and concatenating every option.
         let tokens = if width == 0 { Tensor::<3, Int>::zeros([owners, 0, 2], &device) } else {
@@ -1629,7 +1635,9 @@ impl SharedRootCircuit {
                 coordinate.clone().mask_fill(coordinate.lower_elem(0), 0).unsqueeze_dim::<3>(2)).collect(), 2)
         };
         let tokens = [tokens.clone(), tokens];
-        let weights = supplied.role_log_factors.each_ref().map(|value| value.clone().reshape([owners, width]));
+        let weights = supplied.role_log_factors.each_ref().map(|value| if width == 0 {
+            Tensor::zeros([owners, 0], &device)
+        } else { value.clone().reshape([owners, width]) });
         let mut suffix = [zero(), zero()];
         let mut option_backward: [LogValue<3>; 2] = std::array::from_fn(|_| LogValue::from_tensor(Tensor::zeros([owners, 0, states], &device)));
         let mut blocks = [absent(), absent()];
@@ -2033,7 +2041,9 @@ impl PreparedSharedRoot {
                         +spans.option_backward[role].clone(),2)-total.clone().reshape([owners,1,1]))
                         .value().reshape([owners,choices])
                 };
-                span_readout.push(mass.clone().reshape([batch,queries,choices]));
+                span_readout.push(if choices == 0 {
+                    Tensor::zeros([batch, queries, 0], &call.initial.device())
+                } else { mass.clone().reshape([batch, queries, choices]) });
                 for side in 0..2 {
                     let logs = if choices == 0 {
                         Tensor::full([owners, width], f32::NEG_INFINITY, &call.initial.device())
