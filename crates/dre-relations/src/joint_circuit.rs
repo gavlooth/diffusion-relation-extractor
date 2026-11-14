@@ -698,8 +698,15 @@ struct BranchReadout {
 
 impl BranchReadout {
     fn combined(&self) -> (Tensor<3>, [Tensor<3>; 4]) {
-        (self.relation.clone(), std::array::from_fn(|field|
-            (self.positive[field].clone().exp() + self.empty[field].clone().exp()).log()))
+        (self.relation.clone(), std::array::from_fn(|field| {
+            let [batch, queries, width] = self.positive[field].dims();
+            // Reduce log masses directly: finite rare support must not become
+            // impossible merely because its probability underflows in FP32.
+            LogValue::from_tensor(Tensor::cat(vec![
+                self.positive[field].clone().reshape([batch * queries, 1, width]),
+                self.empty[field].clone().reshape([batch * queries, 1, width]),
+            ], 1)).logsumexp(1).value().reshape([batch, queries, width])
+        }))
     }
 }
 
@@ -1998,6 +2005,23 @@ impl PreparedSharedRoot {
         let mut span_readout = Vec::with_capacity(2);
         if let Some(spans) = spans {
             let zero = || LogValue::from_tensor(Tensor::zeros([batch, queries, states], &call.initial.device()));
+            // Both roles share inventory coordinates. Reuse one sparse grouping
+            // per side; padded ranks join token zero but retain -infinity mass.
+            let choices = spans.start[0].dims()[1];
+            let owners = batch * queries;
+            let endpoint_groups: [_; 2] = std::array::from_fn(|side| {
+                let width = call.leaves[1 + side].log_potential.dims()[2];
+                let mut groups = Vec::with_capacity(owners * choices);
+                for row in 0..batch { for query in 0..queries { for rank in 0..choices {
+                    let coordinate = call.query_documents[row][query]
+                        .and_then(|doc| self.root.supplied.as_ref().unwrap().spans[row][doc].get(rank))
+                        .map_or(0, |span| span[side]);
+                    groups.push(i32::try_from((row * queries + query) * width + coordinate)
+                        .expect("endpoint group fits i32"));
+                }}}
+                let (indices, offsets) = crate::circuit_event_reduce::host_layout(&groups, owners * width, &call.initial.device());
+                (indices, offsets, int(groups, [owners * choices], &call.initial.device()))
+            });
             let mut forward = message_step_split(call.initial.clone(), relation_emissions[1].clone(),
                 call.transitions[0].clone(), call.transition_normalizers[0].clone(), false);
             for role in 0..2 {
@@ -2011,12 +2035,15 @@ impl PreparedSharedRoot {
                 };
                 span_readout.push(mass.clone().reshape([batch,queries,choices]));
                 for side in 0..2 {
-                    let probabilities=Tensor::<2>::zeros([owners,width],&call.initial.device());
-                    let probabilities=if choices==0 {probabilities}else {
-                        probabilities.scatter(1,spans.tokens[role].clone().slice([0..owners,0..choices,side..side+1])
-                            .reshape([owners,choices]),mass.clone().exp(),IndexingUpdateOp::Add)
+                    let logs = if choices == 0 {
+                        Tensor::full([owners, width], f32::NEG_INFINITY, &call.initial.device())
+                    } else {
+                        let (indices, offsets, groups) = &endpoint_groups[side];
+                        crate::circuit_event_reduce::reduce(
+                            LogValue::from_tensor(mass.clone().reshape([owners * choices, 1])),
+                            indices.clone(), offsets.clone(), groups.clone()).value().reshape([owners, width])
                     };
-                    endpoint.push(probabilities.log().reshape([batch,queries,width]));
+                    endpoint.push(logs.reshape([batch,queries,width]));
                 }
                 let end_forward=if choices==0 {
                     LogValue::from_tensor(Tensor::full([batch,queries,states],f32::NEG_INFINITY,&call.initial.device()))
@@ -2738,6 +2765,7 @@ mod tests {
     use dre_core::DocumentLayout;
 
     include!("joint_circuit_relation_domain_tests.rs");
+    include!("joint_circuit_numerics_tests.rs");
 
     const HIDDEN: [f64; 2] = [0.4, -0.6];
     const SOURCE: [[f64; 2]; 3] = [[0.2, -0.8], [0.7, 0.3], [-0.4, 0.5]];
