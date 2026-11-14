@@ -3,6 +3,7 @@
 //! Backward recomputes probabilities without gathered keys/values or edge-by-channel activations.
 //! Normalization state is `[slots,heads,2]`: separate FP32 maximum and shifted total, never rounded LSE.
 //! CPU unit tests use the existing dense masked-attention oracle with the same complete CSR edge set.
+//! Ignored CUDA tests compare the CSR kernels with independent dense f64 values and analytic Q/K/V adjoints.
 use burn::backend::{Backend, AutodiffBackend, TensorMetadata, backend_extension,
     autodiff::{Autodiff, checkpoint::{base::Checkpointer, strategy::CheckpointStrategy}, grads::Gradients, ops::{Backward, Ops, OpsKind}},
     cubecl::dtype_to_storage_type, fusion::custom::TensorSpec, ops::FloatTensorOps,
@@ -422,3 +423,7 @@ mod graph_attention_tests {
         }
     }
 }
+
+#[cfg(all(test, feature = "cuda"))]
+#[path = "graph_attention_tests.rs"]
+mod csr_reference_tests;
