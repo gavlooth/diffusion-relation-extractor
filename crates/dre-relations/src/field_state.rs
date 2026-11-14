@@ -49,6 +49,10 @@ pub struct FieldReference {
     classes: usize,
 }
 impl FieldReference {
+    /// Build source references and the head's nonempty, duplicate-free symmetric CSR.
+    /// Every real slot reads every slot of its own document once; padding reads only itself.
+    /// These are construction preconditions of the shared CPU/CUDA attention interface:
+    /// CUDA's key/value adjoint uses outgoing rows as incoming rows, and CPU masks are Boolean.
     pub fn new(plan: &SlotPlan, context: &SourcePointerContext) -> Result<Self, String> {
         let batch = plan.batch(); let queries = plan.slots_per_row();
         let width = context.none + 1; let classes = context.byte_classes;
@@ -81,6 +85,10 @@ impl FieldReference {
         let token_values=documents.iter().flat_map(|d|d.token.iter().copied()).collect();
         let byte_values=documents.iter().flat_map(|d|d.byte.iter().copied()).collect();
         let indices=owner_documents.iter().map(|&d|d as i32).collect();
+        // SlotPlan's private rows contain each logical slot once, and permute_slots
+        // rejects omissions/repetitions. These disjoint ranges therefore enumerate each
+        // physical slot once per owning document: expanding them for every member
+        // constructs both orientations once (including one self edge), without a scan.
         let query_ranges=(0..batch).map(|row|{
             let mut ranges=vec![Vec::<std::ops::Range<usize>>::new();plan.documents_in_row(row)];
             for (query,slot) in plan.rows()[row].iter().enumerate(){
