@@ -97,7 +97,7 @@ bun experiments/tools/runner.mjs --batch BATCH.json --dry-run   # on the host: p
 bun experiments/tools/runner.mjs --batch BATCH.json [--at-step N]
 ```
 
-A batch lists `{"entries":[{"entry":"/abs/ledger/<id>.json","test":0}],"budget":{"daily_pause_minutes":240}}`. Offline tests run without pausing training. GPU tests share one guarded pause and the service is always restarted. Outputs go to `/home/christos/dre-scratch/experiments/<id>/test-<i>/`.
+A batch lists `{"entries":[{"entry":"/abs/ledger/<id>.json","test":0}],"budget":{"daily_pause_minutes":240}}`. Offline tests run without pausing training. The rolling 24-hour GPU-pause budget refuses only batches that actually need GPU commands; report-only batches still run when the budget arithmetic exceeds the cap, even if a nonzero cost was declared. GPU tests share one guarded pause and the service is always restarted. Outputs go to `/home/christos/dre-scratch/experiments/<id>/test-<i>/`.
 
 The runner supports tiers1–4. Every earlier lower-tier test is a prerequisite; `requires_survival: [0,1]` can additionally require earlier tests in the same tier. Before execution, each prerequisite must have a recorded `SURVIVES` decision under the same committed entry content and registration commit, with unchanged report bytes and matching report identities. A missing, killed, stale or altered prerequisite is refused across batches as well as within one batch. Selected prerequisites run before their dependants, even when a dependant is cheaper.
 

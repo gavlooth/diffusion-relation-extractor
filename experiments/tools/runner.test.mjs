@@ -27,17 +27,16 @@ describe('rolling pause budget', () => {
     expect(result).toMatchObject({ used: 60, requested: 180, total: 240, cap: 240, allowed: true });
     expect(result.arithmetic).toBe('60.000 min used + 180.000 min requested = 240.000 min <= 240.000 min cap (last 24 h)');
   });
-  test('refuses overspend with the complete arithmetic', () => {
+  test('refuses GPU overspend with the complete arithmetic', () => {
     const history = [pause('2026-11-06T10:00:00Z', '2026-11-06T11:00:00Z', 60)];
-    const value = entry([{ ...offline(), cost_minutes: 181 }]);
+    const value = entry([{ tier: 2, kind: 'fixed_checkpoint', cost_minutes: 181, control: fixed(), treatment: fixed() }]);
     expect(() => plan(value, { history })).toThrow('60.000 min used + 181.000 min requested = 241.000 min > 240.000 min cap (last 24 h)');
   });
-  test('report-only batches bypass exhausted-history refusal; GPU batches enforce it even at declared cost0', () => {
+  test('report-only batches bypass budget refusal even with declared cost; GPU batches enforce it even at declared cost0', () => {
     const history = [pause('2026-11-06T10:00:00Z', '2026-11-06T11:00:00Z', 260)];
-    const offlineResult = plan(entry([offline()]), { history });
+    const offlineResult = plan(entry([{ ...offline(), cost_minutes: 181 }]), { history });
     expect(offlineResult.gpu).toBe(false);
-    expect(offlineResult.budget.used).toBe(260);
-    expect(offlineResult.budget.allowed).toBe(false);
+    expect(offlineResult.budget).toMatchObject({ used: 260, requested: 181, total: 441, allowed: false });
     const gpuValue = entry([{ tier: 2, kind: 'fixed_checkpoint', cost_minutes: 0, control: fixed(), treatment: fixed() }]);
     expect(() => plan(gpuValue, { history })).toThrow('260.000 min used + 0.000 min requested = 260.000 min > 240.000 min cap (last 24 h)');
   });
