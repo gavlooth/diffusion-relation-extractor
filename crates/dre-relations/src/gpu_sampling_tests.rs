@@ -202,3 +202,174 @@ fn gpu_modal_endpoints_validate_source_and_supplied_membership_without_repair() 
     assert_eq!(empty.raw_spans.dtype(), DType::I64);
     assert_eq!(empty.valid.dims(), [2,0]);
 }
+
+#[test]
+#[ignore = "CUDA regression; requires DRE_TEST_GPU=1"]
+fn gpu_overlapping_cover_proposals_match_scored_ordered_alias_union() {
+    use crate::joint_circuit::{CircuitEvidence,JointCircuitConfig,JointGoldEvents,RelationDomains};
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device().autodiff();
+    let plan=SlotPlan::queries(&DocumentLayout::one_document_per_row(&[2],2),&[vec![1]]).unwrap();
+    let context=SourcePointerContext::new(&plan,Tensor::zeros([1,2,2],&device),
+        &[SourcePointerDocument{row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,2),(0,2)]}],
+        Tensor::zeros([2],&device)).unwrap();
+    let source=GpuSamplingSource::new(&context,None).unwrap();
+    let aliases=context.span_endpoints(0,0,0,2);
+    let scored:Vec<[i32;5]>=aliases.iter().flat_map(|subject|aliases.iter().map(move |object|
+        [1,subject[0].token as i32,subject[1].token as i32,object[0].token as i32,object[1].token as i32])).collect();
+    assert_eq!(scored.len(),9,"three ordered aliases per role");
+    let mut coordinates=Vec::new();
+    for ss in 0..2 {for se in 0..2 {for os in 0..2 {for oe in 0..2 {
+        coordinates.extend([1,ss,se,os,oe]);
+    }}}}
+    let proposed=source.from_endpoints(int(coordinates.clone(),[1,16,5],&device),
+        int((0..16).flat_map(|_|[0,2,0,2]).collect(),[1,16,4],&device),
+        boolean(vec![true;16],[1,16],&device),&context);
+    let valid=proposed.valid.to_data().try_to_vec_as::<bool>().unwrap();
+    let reasons=proposed.rejection_reasons.to_data().try_to_vec_as::<i32>().unwrap();
+    let accepted:Vec<[i32;5]>=coordinates.chunks_exact(5).zip(&valid).filter_map(|(address,&valid)|
+        valid.then(||address.try_into().unwrap())).collect();
+    assert_eq!(accepted,scored,"accepted addresses must be exactly the scored disjoint token events");
+    for ((address,&valid),reason) in coordinates.chunks_exact(5).zip(&valid).zip(reasons) {
+        assert_eq!(valid,address[1]<=address[2]&&address[3]<=address[4]);
+        assert_eq!(reason,if valid {0}else{2});
+    }
+    assert_eq!(proposed.coordinates.to_data().try_to_vec_as::<i32>().unwrap(),coordinates,"no alias repair");
+    assert!(proposed.raw_spans.to_data().try_to_vec_as::<i64>().unwrap().chunks_exact(4).all(|raw|raw==[0,2,0,2]));
+
+    // Even exact inventory membership cannot legalize a reversed-only alias.
+    let inventory=vec![vec![vec![[1,0,0,2]]]];
+    let supplied=GpuSamplingSource::new(&context,Some(&inventory)).unwrap();
+    let reversed=supplied.from_endpoints(int(vec![1,1,0,1,0],[1,1,5],&device),
+        int(vec![0,2,0,2],[1,1,4],&device),boolean(vec![true],[1,1],&device),&context);
+    assert_eq!(reversed.valid.to_data().try_to_vec_as::<bool>().unwrap(),vec![false]);
+    assert_eq!(reversed.rejection_reasons.to_data().try_to_vec_as::<i32>().unwrap(),vec![2]);
+
+    // Independent exact-event oracle: explicitly sum the nine complete token
+    // events, with ordinary two-softmax byte factors, then compare attached VJPs.
+    let model=JointCircuitConfig::new(2).with_states(2).init(&device);
+    let evidence=CircuitEvidence::empty(1,1,&device);
+    let gold=JointGoldEvents::from_host(vec![0;9],scored.iter().flatten().map(|&token|i64::from(token)).collect(),
+        vec![0;9],vec![true;5],1,&device);
+    let mut results=Vec::new();
+    for oracle in [false,true] {
+        let query=float((0..12).map(|i|(i%5) as f32*0.13-0.2).collect(),[4,1,3],&device).require_grad();
+        let byte_source=float((0..9).map(|i|(i%7) as f32*0.17-0.3).collect(),[1,3,3],&device).require_grad();
+        let weights=float((0..12).map(|i|(i%7) as f32*0.11-0.4).collect(),[1,4,3],&device).require_grad();
+        let token_logits:[Tensor<3>;4]=std::array::from_fn(|field|
+            float(vec![0.1*field as f32,-0.3,0.2],[1,1,3],&device).require_grad());
+        let call=model.call(Tensor::zeros([1,1,2],&device),Tensor::zeros([1,1,2],&device),
+            &token_logits,&model.endpoint_tables(&context),
+            &Tensor::from_data(TensorData::new(vec![1.0f32,0.0,0.0,1.0],[2,2]),&device),
+            &RelationDomains::all_source(&context,2,0),&Tensor::ones([1,1],&device),&evidence);
+        let root=call.with_document_root(Tensor::zeros([1,1,2],&device),Tensor::zeros([1,1,2,2],&device));
+        let prepared=root.prepared(&evidence);
+        let loss=if oracle {
+            let mut factors=Vec::new();
+            for address in &scored {
+                let mut factor=Tensor::zeros([1],&device);
+                for field in 0..4 {
+                    let token=address[field+1] as usize;let byte=if field%2==0 {0}else{2};
+                    let logits=query.clone().slice([field..field+1,0..1,0..3]).reshape([3])
+                        +byte_source.clone().slice([0..1,token..token+1,0..3]).reshape([3]);
+                    let base=log_softmax(logits,0);
+                    let weighted=base+weights.clone().slice([0..1,field..field+1,0..3]).reshape([3]);
+                    factor=factor+log_softmax(weighted,0).slice([byte..byte+1]);
+                }
+                factors.push(factor);
+            }
+            prepared.event_nll_with_log_factors(&gold,&Tensor::cat(factors,0)).sum()
+        }else{
+            let projection=GpuByteProjection{query:query.clone(),source:byte_source.clone()};
+            let raw=Tensor::<2,Int>::from_data(TensorData::new(vec![0i64,2,0,2],[1,4]),(&device,DType::I64));
+            source.raw_event_log_probs(&prepared,&int(vec![0],[1],&device),&int(vec![1],[1],&device),
+                &raw,&boolean(vec![true],[1],&device),&projection,&context,Some(&weights),0).neg().sum()
+        };
+        let value=values(loss.clone());
+        let gradients=loss.backward();
+        let mut derivatives=vec![values(query.grad(&gradients).expect("query gradient")),
+            values(byte_source.grad(&gradients).expect("source gradient")),
+            values(weights.grad(&gradients).expect("byte evidence gradient"))];
+        derivatives.extend(token_logits.iter().map(|logits|values(logits.grad(&gradients).expect("token gradient"))));
+        results.push((value,derivatives));
+    }
+    for (actual,expected) in std::iter::once((&results[0].0,&results[1].0))
+        .chain(results[0].1.iter().zip(&results[1].1)) {
+        assert_eq!(actual.len(),expected.len());
+        for (&actual,&expected) in actual.iter().zip(expected) {
+            assert!(actual.is_finite()&&expected.is_finite());
+            assert!((actual-expected).abs()<3e-4*(1.0+expected.abs()),"{actual} != {expected}");
+        }
+    }
+    assert!(results[0].1.iter().all(|gradient|gradient.iter().any(|value|value.abs()>1e-5)),
+        "the value/gradient oracle must exercise every attached input");
+}
+
+#[test]
+#[ignore = "CUDA regression; requires DRE_TEST_GPU=1"]
+fn gpu_nonoverlapping_proposal_support_scores_and_empty_odds_stay_unchanged() {
+    use crate::joint_circuit::{CircuitEvidence,JointCircuitConfig,JointGoldEvents,RelationDomains};
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device();
+    for (text,covers) in [
+        ("ab",vec![(0,1),(1,2)]),
+        ("ab",vec![(0,1),(1,1),(1,2)]),
+        ("a b",vec![(0,1),(2,3)]),
+    ] {
+        assert!(covers.windows(2).all(|pair|pair[0].0<=pair[1].0&&pair[0].1<=pair[1].1&&pair[0].1<=pair[1].0),
+            "address-support equality requires monotone AND non-overlapping covers");
+        let tokens=covers.len();
+        let plan=SlotPlan::queries(&DocumentLayout::one_document_per_row(&[tokens],tokens),&[vec![1]]).unwrap();
+        let context=SourcePointerContext::new(&plan,Tensor::zeros([1,tokens,2],&device),
+            &[SourcePointerDocument{row:0,document:0,first_token:0,text,token_offsets:&covers}],
+            Tensor::zeros([2],&device)).unwrap();
+        let source=GpuSamplingSource::new(&context,None).unwrap();
+        let endpoints:Vec<_>=covers.iter().enumerate().flat_map(|(token,&(start,end))|
+            (0..=end-start).map(move |byte|(token,byte,start+byte))).collect();
+        // Test-only reconstruction of the pre-repair predicate: legal real
+        // endpoints, increasing raw bytes, and intersection with source cover.
+        let old_role=|a:(usize,usize,usize),b:(usize,usize,usize)|
+            a.2<b.2&&covers.iter().any(|&(start,end)|start<b.2&&a.2<end);
+        let mut coordinates=Vec::new();let mut bytes=Vec::new();let mut old_valid=Vec::new();
+        let mut raw_events=std::collections::BTreeSet::new();
+        for &ss in &endpoints {for &se in &endpoints {for &os in &endpoints {for &oe in &endpoints {
+            coordinates.extend([1,ss.0 as i32,se.0 as i32,os.0 as i32,oe.0 as i32]);
+            bytes.extend([ss.1 as i32,se.1 as i32,os.1 as i32,oe.1 as i32]);
+            let valid=old_role(ss,se)&&old_role(os,oe);old_valid.push(valid);
+            if valid {raw_events.insert([ss.2 as i64,se.2 as i64,os.2 as i64,oe.2 as i64]);}
+        }}}}
+        assert!(old_valid.iter().any(|&valid|valid));
+        let count=old_valid.len();
+        let model=JointCircuitConfig::new(2).with_states(2).init(&device);
+        let evidence=CircuitEvidence::empty(1,1,&device);
+        let call=model.call(Tensor::zeros([1,1,2],&device),Tensor::zeros([1,1,2],&device),
+            &std::array::from_fn(|_|Tensor::zeros([1,1,tokens+1],&device)),&model.endpoint_tables(&context),
+            &Tensor::from_data(TensorData::new(vec![1.0f32,0.0,0.0,1.0],[2,2]),&device),
+            &RelationDomains::all_source(&context,2,0),&Tensor::ones([1,1],&device),&evidence);
+        let root=call.with_document_root(Tensor::zeros([1,1,2],&device),Tensor::zeros([1,1,2,2],&device));
+        let prepared=root.prepared(&evidence);
+        let projection=GpuByteProjection::new(&std::array::from_fn(|_|Tensor::zeros([1,1,2],&device)),&context);
+        let records=raw_events.len()+1;
+        let raw=Tensor::<2,Int>::from_data(TensorData::new(
+            raw_events.iter().flatten().copied().chain([0i64;4]).collect(),[records,4]),(&device,DType::I64));
+        let relations=int((0..records).map(|index|if index+1==records {0}else{1}).collect(),[records],&device);
+        let score=||source.raw_event_log_probs(&prepared,&int(vec![0;records],[records],&device),&relations,
+            &raw,&boolean(vec![true;records],[records],&device),&projection,&context,None,0);
+        let before=values(score());
+        let proposed=source.from_endpoints(int(coordinates.clone(),[1,count,5],&device),
+            int(bytes.clone(),[1,count,4],&device),boolean(vec![true;count],[1,count],&device),&context);
+        assert_eq!(proposed.valid.to_data().try_to_vec_as::<bool>().unwrap(),old_valid,
+            "the complete accepted address set must not change for non-overlapping covers: {covers:?}");
+        assert_eq!(proposed.coordinates.to_data().try_to_vec_as::<i32>().unwrap(),coordinates);
+        assert_eq!(proposed.byte_offsets.to_data().try_to_vec_as::<i32>().unwrap(),bytes);
+        let after=values(score());
+        assert_eq!(before,after,"validation cannot change any circuit raw-event score");
+        let empty=JointGoldEvents::from_host(vec![0],vec![0;5],vec![0],vec![true,false,false,false,false],1,&device);
+        let empty_logp=values(prepared.event_nll(&empty).neg())[0];
+        assert!((before[records-1]-empty_logp).abs()<2e-5);
+        for (&before,&after) in before[..records-1].iter().zip(&after[..records-1]) {
+            assert!(before.is_finite()&&after.is_finite()&&empty_logp.is_finite());
+            assert_eq!(before-empty_logp,after-empty_logp,"EMPTY log odds must stay unchanged");
+        }
+    }
+}

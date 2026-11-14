@@ -694,3 +694,42 @@ fn gpu_empty_depth_unary_matches_shared_circuit_weighting() {
     assert!(gradient[0].abs()>0.0&&gradient[3].abs()>0.0);
     assert_eq!(gradient[1..3],[0.0,0.0]);
 }
+
+#[test]
+#[ignore = "CUDA regression; requires DRE_TEST_GPU=1"]
+fn gpu_supplied_overlapping_spans_reject_reversed_only_inventory() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device();
+    let (head,_layout,plan,cache,_context,_)=fixture(&device);
+    let context=SourcePointerContext::new(&plan,Tensor::zeros([1,2,2],&device),
+        &[crate::pointer::SourcePointerDocument{row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,2),(0,2)]}],
+        head.pointer_head.none.val()).unwrap();
+    let (domains,reference,state)=hidden_state(&plan,&context,3,2);
+    let relations=relation_vectors(3,&device);let slots=plan.tensors(&device);
+    let ordered=vec![vec![vec![[0,0,0,2],[0,1,0,2],[1,1,0,2]]]];
+    let step=head.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,Some(&ordered)).unwrap();
+    let before=step.predicted_state();
+    let source=GpuSamplingSource::new(&context,Some(&ordered)).unwrap();
+    let checked=source.from_endpoints(int(vec![0,0,1,0,1, 0,1,0,1,0, 0,0,1,0,1, 0,1,0,1,0],[2,2,5],&device),
+        int(vec![0,2,0,2, 0,2,0,2, 0,2,0,2, 0,2,0,2],[2,2,4],&device),
+        boolean(vec![true;4],[2,2],&device),&context);
+    assert_eq!(checked.valid.to_data().try_to_vec_as::<bool>().unwrap(),vec![true,false,true,false]);
+    let after=step.predicted_state();
+    let mut before_update=state.clone();before_update.advance(&before,0.5).unwrap();
+    let mut after_update=state.clone();after_update.advance(&after,0.5).unwrap();
+    close_named("proposal validation leaves soft relation updates unchanged",
+        &values(&before_update.relation),&values(&after_update.relation),0.0);
+    close_named("proposal validation leaves soft byte updates unchanged",
+        &values(&before_update.byte),&values(&after_update.byte),0.0);
+    for field in 0..4 {
+        close_named("proposal validation leaves soft token updates unchanged",
+            &values(&before_update.token[field]),&values(&after_update.token[field]),0.0);
+    }
+    assert_eq!(before_update.absent.to_data(),after_update.absent.to_data());
+    assert_eq!(before_update.input_depth.to_data(),after_update.input_depth.to_data());
+    for spans in [vec![vec![vec![[1,0,0,2]]]],vec![vec![vec![[0,0,0,2],[1,0,0,2]]]]] {
+        let result=head.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,Some(&spans));
+        assert_eq!(result.err().as_deref(),Some("supplied span is not coherent legal source evidence"),
+            "increasing raw offsets and inventory membership do not permit reversed token roles");
+    }
+}

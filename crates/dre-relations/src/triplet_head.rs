@@ -578,6 +578,7 @@ impl TripletStep {
             no_relation:self.no_relation,prepared:OnceLock::from(decisions.clone()),
             decisions:OnceLock::from(decisions),read_only:OnceLock::new()}
     }
+    /// Supplied inventories retain exact aliases, each with ordered tokens and increasing raw bytes.
     fn prepare_supplied_spans(&self,spans:&[Vec<Vec<[usize;4]>>],no_relation:usize)->Result<SuppliedSpans,String>{
         use burn::tensor::IndexingUpdateOp;
         let [batch,queries,_]=self.hidden.dims();let device=self.hidden.device();

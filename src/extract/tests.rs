@@ -26,6 +26,23 @@ fn project(source:&SourceText,decisions:Vec<FinalDecision>,groups:Vec<usize>,lin
     let (output,reports)=terminal::output("fixture",source,&labels,&inventory,&groups,&reps,&emitted,&selection.repaired,None).unwrap();
     (output,reports,inventory)
 }
+
+#[test]
+fn production_tokenizer_covers_are_monotone_and_can_overlap_cpu() {
+    let tokenizer=SentencePieceTokenizer::from_model_bytes(include_bytes!("../../models/tokenizer/tokenizer.model")).unwrap();
+    let mut identical=false;
+    for text in ["ab","e\u{301}","\u{fb2a}","\u{344}","\u{f73}","a\u{301}\u{323}"] {
+        let tokenized=TokenizedSource::new(&tokenizer,SourceText::new(text)).unwrap();
+        let covers=tokenized.tokens().iter().map(|token|(token.raw.start(),token.raw.end())).collect::<Vec<_>>();
+        assert!(covers.windows(2).all(|pair|pair[0].0<=pair[1].0&&pair[0].1<=pair[1].1),
+            "production source preparation preserves monotone starts and ends: {text:?}: {covers:?}");
+        if covers.windows(2).any(|pair|pair[0]==pair[1]&&pair[0].0<pair[0].1) {
+            identical=true;
+            eprintln!("production tokenizer identical content covers: {text:?}: {covers:?}");
+        }
+    }
+    assert!(identical,"normalization can map multiple production pieces onto the same nonempty raw cover");
+}
 #[test]
 fn terminal_aliases_never_rewrite_selected_source_spans_cpu(){
     let source=SourceText::new("Acme Bob ACME");

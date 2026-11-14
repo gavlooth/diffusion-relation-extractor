@@ -38,8 +38,8 @@ pub struct GpuTupleProposals {
     /// `[owners,M,4]`, SS, SE, OS, OE, explicitly I64.
     pub raw_spans: Tensor<3, Int>,
     pub valid: Tensor<2, Bool>,
-    /// First rejection: 0 valid, 1 token/byte support, 2 raw boundary/order or
-    /// document, 3 supplied inventory, 4 unavailable positive circuit draw.
+    /// First rejection: 0 valid, 1 token/byte support, 2 token/raw order or
+    /// source coverage/document, 3 supplied inventory, 4 unavailable positive circuit draw.
     pub rejection_reasons: Tensor<2, Int>,
 }
 
@@ -386,8 +386,8 @@ impl GpuSamplingSource {
     }
 
     /// Validate exact proposed endpoints, including independently selected
-    /// modal fields. Illegal UTF-8 boundaries, other documents, incoherent
-    /// spans and absent supplied-inventory members stay invalid, never repaired.
+    /// modal fields. Each role requires start-token <= end-token and increasing
+    /// raw boundaries. Illegal UTF-8/document/inventory choices stay invalid, never repaired.
     pub fn from_endpoints(&self, coordinates: Tensor<3, Int>, byte_offsets: Tensor<3, Int>,
         valid: Tensor<2, Bool>, context: &SourcePointerContext) -> GpuTupleProposals {
         self.validate_endpoints(coordinates, byte_offsets, valid.inner().bool_not().int() * 4, context)
@@ -436,6 +436,10 @@ impl GpuSamplingSource {
             raw.push(raw_byte.reshape([owners, samples, 1]));
         }
         for role in 0..2 {
+            let field = role * 2;
+            let start_token = coordinates.clone().slice([0..owners, 0..samples, field + 1..field + 2]);
+            let end_token = coordinates.clone().slice([0..owners, 0..samples, field + 2..field + 3]);
+            reasons = reject(reasons, start_token.greater(end_token), 2);
             reasons = reject(reasons, raw[role * 2].clone().lower(raw[role * 2 + 1].clone())
                 .bool_and(coverage[role * 2].clone().lower(raw[role * 2 + 1].clone())).bool_not(), 2);
             if let Some(inventory) = &self.supplied_addresses {
