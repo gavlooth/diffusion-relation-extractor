@@ -6,12 +6,12 @@
 //! â  = a' + W_2 · SiLU(W_1 · RMSNorm(a'))                             W_1: [h, d_graph], W_2: [d_graph, h]
 //! ```
 //!
-//! `N(i)` is the exact symmetric known-entity-sharing graph of the slot plan, with self edges.
-//! Unknown-endpoint source queries have only self edges, never sharing an entity by sentinel equality.
+//! `N(i)` contains every real slot of the same document exactly once, including self.
+//! Physical padding has a private self edge; endpoint values do not determine connectivity.
 //! Fused CSR attention costs `O(edges · h)` without expanding keys/values to `[slots,degree,h]`.
 //! Backward retains projected Q/K/V, output and separate FP32 maximum/shifted-total statistics
 //! (`O(slots · heads)`), reconstructing `exp(score - maximum) / total` without score clipping.
-//! There is no neighbor cap or dropped known-entity-sharing edge.
+//! There is no neighbor cap or dropped same-document slot edge.
 
 use burn::nn::{Linear, LinearConfig, RmsNorm, RmsNormConfig};
 use burn::prelude::*;
@@ -72,7 +72,7 @@ pub struct GraphMixer {
 }
 
 impl GraphMixer {
-    /// `x: [B, M, h]`; the plan supplies known-entity-sharing/self CSR edges.
+    /// `x: [B, M, h]`; the field reference supplies complete-document/private-padding CSR edges.
     pub fn forward(&self, x: Tensor<3>, slots: &SlotTensors) -> Tensor<3> {
         self.forward_impl(x, slots, None)
     }

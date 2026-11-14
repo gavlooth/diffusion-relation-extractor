@@ -1,5 +1,5 @@
-//! Production FP32 attention over the symmetric known-entity-sharing/self CSR graph. Each hardware plane
-//! handles one slot/head, with lanes sharing channel reductions and retaining only their own channels.
+//! Production FP32 attention over complete same-document CSR rows and private padding self edges.
+//! Each hardware plane handles one slot/head, with lanes sharing channel reductions and retaining only their own channels.
 //! Backward recomputes probabilities without gathered keys/values or edge-by-channel activations.
 //! Normalization state is `[slots,heads,2]`: separate FP32 maximum and shifted total, never rounded LSE.
 //! CPU unit tests use the existing dense masked-attention oracle with the same complete CSR edge set.
@@ -215,7 +215,8 @@ fn graph_key_value_backward_kernel<I: Int>(q: &View<f32>, k: &View<f32>, v: &Vie
         }
     }
     let scale = 1.0_f32 / f32::cast_from(width).sqrt();
-    // Entity sharing is symmetric: neighbors of this key are exactly its incoming query slots.
+    // Outgoing neighbors must equal incoming queries, including edge multiplicity.
+    // The complete-document graph is duplicate-free and symmetric; padding is private self.
     let mut edge = u32::cast_from(offsets[slot]) as usize;
     let end = u32::cast_from(offsets[slot + 1usize]) as usize;
     while edge < end {
