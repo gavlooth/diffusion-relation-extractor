@@ -149,7 +149,7 @@ pub fn undecimated_bands(v: Tensor<3>, layout: &BatchLayout, levels: usize) -> V
 pub struct WaveletDynConfig {
     #[config(default = "dre_core::Precision::Fp32")]
     pub precision: dre_core::Precision,
-    /// Model width `d`.
+    /// Model width `d`, at least 1 and divisible by `groups`.
     #[config(default = 640)]
     pub d_model: usize,
     /// Decomposition levels `J`; the mixer uses `J + 1` bands.
@@ -168,6 +168,7 @@ pub struct WaveletDynConfig {
 
 impl WaveletDynConfig {
     pub fn init(&self, device: &Device) -> WaveletDyn {
+        assert!(self.d_model >= 1, "wavelet d_model must be at least 1, got {}", self.d_model);
         assert!(self.levels >= 1, "the wavelet mixer needs at least one level");
         assert!(
             self.groups > 0 && self.d_model % self.groups == 0,

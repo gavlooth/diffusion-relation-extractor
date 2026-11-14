@@ -39,7 +39,8 @@ M(U) = ((Σ_j G_j ⊙ B_j(U W_i)) ⊙ U W_v) W_o                  (7)
 
 Each gate group covers `d/g` contiguous channels (channel `c` belongs to group `⌊c/(d/g)⌋`). `W_i, W_v, W_o` have no
 bias (none in Eq. 7); `W_g` has the bias `b`. Mixing parameters `3d² + (J+1)gd` as stated in §4.2, plus the
-`(J+1)g` bias entries: `806,952` at `d=512, J=4, g=8`.
+`(J+1)g` bias entries: `1,260,850` at the current `d=640, J=4, g=10`
+(historically `806,952` at `d=512, J=4, g=8`).
 
 **Gate initialisation** (§4.2): `σ(b_0) = 0.88` for the coarse band `A_J`, `σ(b_{j>0}) = 0.12` for every detail
 band, the same for every group. `W_g` initialisation is not given; Burn's default `Linear` initialiser is used
@@ -54,7 +55,7 @@ transform"), §8 ("WNet-Dyn keeps the wavelet transform fixed and linear-time") 
 | Item | Paper | Spec / this crate | Why |
 |---|---|---|---|
 | Levels | `J = 3` for WNet-Dyn (Table 1, App. C) | `J = 4`, five bands | spec §3.2 dimension wins |
-| Width / groups | `d = 256`, `g = 8` | `d = 512`, `g = 8` (64 channels per group) | spec §3.2 |
+| Width / groups | `d = 256`, `g = 8` | current `d = 640`, `g = 10` (64 channels per group); historically `d = 512`, `g = 8` | capacity640 in `docs/SPEC.md` |
 | Boundary | circular convolution over packed 256-token blocks (App. B) | symmetric extension **inside each document** of a packed row | spec §3.2 requires reflection/symmetric boundaries; circular wrap would also mix documents packed in one row |
 | Placement | every attention sublayer of a pre-LN encoder | three standalone `W` stages inside the oHC backbone | spec §2 |
 
@@ -73,6 +74,14 @@ transform"), §8 ("WNet-Dyn keeps the wavelet transform fixed and linear-time") 
    cross-correlation with the reversed filter). Reaches: `(L, R) = (9,10), (19,19), (38,38), (76,76)`.
 3. **Padding positions** map to themselves (never read by valid positions); the mixer zeroes `U` at padding first,
    so the output there is exactly 0 and padding never influences valid positions even when it holds NaN.
+4. **Supported mixer widths.** `d_model` must be at least 1, with a positive number of gate groups dividing
+   it exactly. The minimum is one channel with one group, or ten channels with the default ten groups; the
+   smoothing kernels and group broadcast do not require a larger tile-aligned width. Zero width is rejected
+   during configuration initialisation, before constructing projections. The native configuration remains
+   `d_model=640`, `groups=10`, `levels=4`.
+   Narrow CPU and opt-in CUDA witnesses compare the minimum and native widths, including all input/projection/
+   gate-bias gradients, against the independent `f64` reference. Historical 512/8 and 128/8 fixtures state their
+   dimensions explicitly rather than assuming the native defaults.
 
 The wavelet tap, reflected-transpose and filter tensors are immutable metadata
 owned by the exact `BatchLayout`, shared across layers and autodiff views without

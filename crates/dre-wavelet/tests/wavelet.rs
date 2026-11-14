@@ -89,7 +89,7 @@ fn wavelet_filter_and_contract_constants() {
 fn wavelet_shapes_and_forward_match_reference() {
     let device = Device::ndarray();
     let precision = dre_core::Precision::Fp32;
-    let config = WaveletDynConfig::new().with_precision(precision);
+    let config = WaveletDynConfig::new().with_precision(precision).with_d_model(512).with_groups(8);
     assert_eq!((config.d_model, config.levels, config.groups), (512, 4, 8));
     let shape = Shape { documents: vec![vec![5, 300, 19, 400], vec![777]], tokens: 777, d: 512, groups: 8, levels: 4 };
     let layout = batch_layout(&shape, &device);
@@ -202,7 +202,7 @@ fn wavelet_receptive_field_matches_support_estimate() {
 #[test]
 fn wavelet_gates_are_sigmoid_with_paper_initialisation() {
     let device = Device::ndarray();
-    let module = WaveletDynConfig::new().init(&device);
+    let module = WaveletDynConfig::new().with_d_model(512).with_groups(8).init(&device);
 
     // U = 0 leaves only the bias: σ(b_0) = 0.88 for A4, σ(b_j) = 0.12 for every detail band and group.
     let gates = download(module.gates(Tensor::zeros([1, 777, 512], &device)));
@@ -243,7 +243,7 @@ fn wavelet_gradients_match_reference_cuda() {
 fn gradients_match_reference(device: Device, precision: dre_core::Precision) {
     let shape = Shape { documents: vec![vec![3, 40, 9], vec![61]], tokens: 70, d: 128, groups: 8, levels: 4 };
     let layout = batch_layout(&shape, &device);
-    let module = WaveletDynConfig::new().with_precision(precision).with_d_model(128).init(&device);
+    let module = WaveletDynConfig::new().with_precision(precision).with_d_model(128).with_groups(8).init(&device);
     let weights = weights_of(&module);
 
     let mut rng = Rng::new(97);
@@ -281,7 +281,7 @@ fn gradients_match_reference(device: Device, precision: dre_core::Precision) {
 #[test]
 fn wavelet_packed_rows_equal_separate_documents() {
     let device = Device::ndarray();
-    let module = WaveletDynConfig::new().init(&device);
+    let module = WaveletDynConfig::new().with_d_model(512).with_groups(8).init(&device);
     let shape = Shape { documents: vec![vec![5, 300, 19, 400], vec![777]], tokens: 777, d: 512, groups: 8, levels: 4 };
     let mut rng = Rng::new(41);
     let u = input_with_nan_padding(&shape, &mut rng);
@@ -403,4 +403,71 @@ fn wavelet_layout_reuse_values_and_gradients_cuda() {
             "packed-document forward or adjoint leaked");
     }
     device.sync().unwrap();
+}
+
+#[test]
+#[should_panic(expected = "wavelet d_model must be at least 1, got 0")]
+fn wavelet_rejects_zero_width_before_initialising_projections() {
+    WaveletDynConfig::new().with_d_model(0).init(&Device::ndarray());
+}
+
+#[test]
+#[should_panic(expected = "d_model 9 is not divisible into 10 gate groups")]
+fn wavelet_rejects_width_smaller_than_default_group_count() {
+    WaveletDynConfig::new().with_d_model(9).init(&Device::ndarray());
+}
+
+#[test]
+fn wavelet_minimum_and_native_widths_match_reference() {
+    minimum_and_native_widths_match_reference(Device::ndarray().autodiff());
+}
+
+#[test]
+#[ignore = "CUDA; requires DRE_TEST_GPU=1"]
+fn wavelet_minimum_and_native_widths_match_reference_cuda() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    minimum_and_native_widths_match_reference(gpu_device().autodiff());
+}
+
+fn minimum_and_native_widths_match_reference(device: Device) {
+    let native = WaveletDynConfig::new();
+    assert_eq!((native.d_model, native.levels, native.groups), (640, 4, 10));
+    // Neither smoothing nor group broadcasting imposes a tile-size minimum:
+    // one channel and one group are supported, while zero channels are not.
+    for config in [native.clone().with_d_model(1).with_groups(1), native.clone().with_d_model(10), native] {
+        let shape = Shape { documents: vec![vec![1, 2]], tokens: 4,
+            d: config.d_model, groups: config.groups, levels: config.levels };
+        let module = config.init(&device);
+        assert_eq!(module.num_params(), 3 * shape.d * shape.d + shape.bands() * shape.groups * (shape.d + 1));
+        let layout = batch_layout(&shape, &device);
+        let mut rng = Rng::new(1901);
+        let u = input_with_nan_padding(&shape, &mut rng);
+        let r: Vec<f64> = (0..shape.rows() * shape.d).map(|_| rng.normal()).collect();
+        let weights = weights_of(&module);
+        let expected = reference::forward(&shape, &weights, &u);
+        let expected_gradient = reference::backward(&shape, &weights, &expected, &r);
+        let dims = [1, shape.tokens, shape.d];
+        let input = upload(&u, dims, &device).require_grad();
+        let output = module.forward(input.clone(), &layout);
+        let gradients = (output.clone() * upload(&r, dims, &device)).sum().backward();
+        let output = download(output);
+        assert_close("width witness forward", &output, &expected.out, rms(&expected.out));
+        assert_padding_zero("width witness output", &output, &shape, shape.d);
+        let du = download(input.grad(&gradients).expect("input gradient"));
+        assert_close("width witness input gradient", &du, &expected_gradient.u, rms(&expected_gradient.u));
+        assert_padding_zero("width witness input gradient", &du, &shape, shape.d);
+        for (parameter, expected) in [
+            (module.input.weight.val(), &expected_gradient.weights.input),
+            (module.gate.weight.val(), &expected_gradient.weights.gate),
+            (module.value.weight.val(), &expected_gradient.weights.value),
+            (module.output.weight.val(), &expected_gradient.weights.output),
+        ] {
+            let actual = download(parameter.grad(&gradients).expect("parameter gradient"));
+            assert_close("width witness parameter gradient", &actual, expected, rms(expected));
+        }
+        let bias = module.gate.bias.as_ref().expect("gate bias").val();
+        let actual = download(bias.grad(&gradients).expect("gate bias gradient"));
+        let expected = &expected_gradient.weights.gate_bias;
+        assert_close("width witness gate bias gradient", &actual, expected, rms(expected));
+    }
 }
