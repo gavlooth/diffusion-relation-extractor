@@ -1,18 +1,17 @@
 # Soft-masked triplet diffusion and historical measurements
 
-> **Status (2026-11-11).** This describes the current source implementation, not a deployed model or measured quality improvement. The owner authorized completing the mandated refactor despite H016's `KILLED` graph result. Its frozen registration, results and evidence remain unchanged. No deployment, production cutover, new experiment or long training is authorized.
+> **Status (2026-11-15).** The owner said “ok implement the diffusion”, authorizing the [true soft diffusion design](true_soft_diffusion_design.md), not deployment or long training. No new runtime or quality result is implied. H016's `KILLED` result and frozen evidence remain unchanged.
 
 ## Decision
 
-Use soft-masked diffusion over annotation fields of immutable source text with the single normalized Codpula circuit. The binding [sources and D1–D10](references/soft_diffusion.md) retain S0's original task, S1's soft masking/two-pass denoising and S2's joint conditional model. The current model is `multilingual_semantic_relation_soft_diffusion_z16_v8`, with runtime text-conditioned relations and the retained shared source encoder.
+Use true soft diffusion over annotation fields of immutable source text with the single normalized Codpula circuit. The binding [sources and D1–D10](references/soft_diffusion.md) retain S0's original task, S1's soft masking/two-pass denoising and S2's joint conditional model. The pinned baseline already uses encoder width640 and head width512; preserve its established capacity and unrelated learned parameters.
 
-`FieldState` carries full legal distributions, inactive mass, absent markers and the number of actually executed own-prediction advances per slot. `TripletDenoiser::step` uses that input depth0..3 to gather one of four trainable zero-initialized EMPTY corrections, added to the relation unary before shared-root normalization. Hidden matching and corrupted-origin inputs start at0; selective training advances preserve disabled documents' previous depths. No event emission or visibility condition controls the count. The graph, legal-pair-centered soft evidence, four steps/draws40 and final circuit-only output remain unchanged. This depth input is an H022 calibration adaptation, not a learned loss coefficient or output rejection.
 
-Training includes detached all-hidden matching/inventory, corrupted gold, detached own predictions and one attached clean-target likelihood pass. Unknown partial-source facts are not EMPTY. Remove the old episode/history recurrence, signed strength networks, contextual field gates, relation-only gold curriculum, final scorer/loss/replay and ten-row time table; retain tuple features only for public evidence.
+Free fields use centered Gaussian coordinates and full-support canonical log-simplex observations. Twelve time-conditioned calls start at information-free erasure; each nonfinal call draws a whole-document circuit assignment and samples the analytic bridge, while the final circuit supplies discrete reconstruction and output scores. Direct corrupted-completion NLL with canonical completion entropy is the bound term; detached own-prefix observed-event likelihood is a separate addition. Unknown partial labels remain integrated.
 
-§1 and §12 preserve historical measurements under their original policies, not v7 acceptance. The historical root oracle in §3 and transfer evidence in §7 are likewise provenance. No integrated v7 runtime, quality, peak-memory or useful-refinement result is reported here. The failed H016 graph signature is not erased by implementing the owner-required communication path.
+Historical measurements and transfer evidence retain their original policies and are not acceptance results for the new process. The failed H016 graph signature is not erased by implementing the owner-required communication path.
 
-The source encoder still uses fixed `dre_attention::LOCAL_ATTENTION_RADIUS=24`, up to49 same-document local keys plus16 relay keys at hybrid reads; projections, eight heads of width64, rotary4096, mixed precision, Kron/HOLA, schedule and tokenizer are retained. Radius24's historical change was not output-equivalent to radius128; historical rescores must retain that distinction.
+The retained source encoder uses fixed `dre_attention::LOCAL_ATTENTION_RADIUS=24`, up to49 same-document local keys plus16 relay keys at hybrid reads, ten heads of width64, rotary4096 and the existing width640/512 residual bank map. Radius24's historical change was not output-equivalent to radius128; historical rescores must retain that distinction.
 
 
 ## 1. Historical evidence, provenance and measurement semantics
@@ -143,25 +142,10 @@ WebRED discovery includes `metadata.candidate_label` on rated-negative NO_RELATI
 
 The shared encoder processes `name+"\n"+description` in isolated packed documents once per physical batch/extraction. Mean pooling and RMS0.02 normalization precede learned bias-free H→H projection A (fresh identity), without post-projection normalization. All circuit/state/evidence/duplicate consumers use the same vectors. The biased H→H relation head and bias-free H→K circuit projection keep inventory-independent shapes; encoder freezing includes A. Named schemas and supplied ontologies use the same neural path, reject conflicting configured meanings and emit the requested aliases/IDs.
 
-### FieldState and FieldReference
 
-`FieldState` stores `Z_R[B,Q,R]`, four `Z_tok[B,Q,T+1]` arrays, `Z_byte[B,Q,4,C]` and per-field absent markers. These are nine input components representing five annotation variables. Let `e=Z_R(EMPTY)`: relation mass sums to1, each endpoint/byte component holds positive-branch joint mass summing to `1−e`. Positive NONE remains its legal endpoint entry; inactive mass `e` is read separately, never merged into NONE.
+### Current field state and shared step
 
-`FieldReference` caches each document's legal positive token/byte-pair ignorance joint marginals `U_tok`, `U_byte`, complete within-document graph edges, position/source data and relation support. Token and byte ignorance need not be individually uniform. Construct immutable references/context once outside iterative calls, never duplicate document references into every slot state.
-
-Hidden fields hold legal ignorance with exactly zero visibility through their absent markers. Supplied exact fields stay fixed with visibility1. Unsupplied fields remain revisable over their full legal support; there is no top-k input truncation, absorbing prediction or source-text mutation.
-
-Visibility is `ρ_f=ω_s·sigmoid(ω_a(c_f−ω_b))`, with `c_f=max_v Z_f(v)` including inactive mass for endpoints/bytes. Scale is in `[0,1]`, slope positive, initial effective values `(0.9,8,0.5)`. Maximum probability, not normalized entropy, lets conflicting later predictions lower visibility. A single-value legal support needs no entropy division.
-
-### Shared denoising step
-
-`TripletDenoiser::step(plan,slots,cache,context,relations,domains,state,reference,supplied)` is shared by training and extraction. It has no time/noise input. `step_bias` replaces the old time table and architecture conversion copies row0 into it.
-
-The relation input is `(1−ρ_R)mask_R+ρ_RΣ_r Z_R(r)E_R(r)`. Endpoint input includes `(1−ρ_f)mask_f+ρ_f[Σ_v Z_f(v)E_f(v)+eE_NONE]` and byte expectations; subject/object projections average start/end components as in the hidden query. Tuple evidence features do not feed this state path.
-
-Every slot reads other slots' current state through `GraphMixer` on complete within-document edges. `graph_interaction` interpolates self and full messages, `v_self+γ(v_full−v_self)`, initially γ=0.1 for new heads and newly introduced conversion parameters. Native resume preserves learned γ and its Adam state. Zero γ remains a mathematical self-only regression, not the default. Test cross-slot output sensitivity, query/key gradients and document isolation separately; an active path alone does not establish useful refinement. The probabilistic shared document latent remains.
-
-`predicted_state` exposes circuit marginals. Between extraction steps use `FieldState::advance(...,η=0.5)` and recompute visibility. Training uses `from_shown`, exact constraints, first hidden-field `advance_hidden` and then sampled full revisable advances on that same representation. State and every prefix prediction detach; exactly one denoising pass carries gradients.
+`FieldState` carries centered coordinates, canonical full legal log distributions, exact supplied constraints and actual per-field times. Positive NONE and inactive EMPTY are distinct; finite observations retain full support and terminal erasure is uniform with zero visibility. The shared time-conditioned step mixes mask and value embeddings, reads other slots within the same document, and applies soft evidence once to the fresh normalized circuit. No source bytes or token IDs are diffused.
 
 ## 3. One Codpula with soft evidence and document coupling
 
@@ -169,13 +153,8 @@ Every slot reads other slots' current state through `GraphMixer` on complete wit
 
 Retain one Codpula, its shared document Z16 and exact weighted raw-event queries. The historical narrow port (`e2859d4f`, accepted `4b976f78234fa7376cabf1ebe050906feb4de521`) supplied weighted calls; its donor is not a second supported circuit.
 
-For relation values, `log L_R(r)=κ_Rρ_R[Z_R(r)−1]`. For token/byte components, `log L_f(v)=κ_fρ_f[Z_f(v)−(1−e)U_f(v)]`, where both references are marginals of the same uniform legal token/byte-pair joint. Positive strength `κ=9·sigmoid(raw)` starts at3. This H015 reference centering supersedes the historical offsets1 and `1−e`; neither signed strengths nor the old contextual strength networks remain.
 
-For a slot q, `W_q(x)=L_R(R)[1(R=EMPTY)+1(R≠EMPTY)Π_endpoint/byte L_f(x_f)]`. Thus `P_L(X|source)∝P_neural(X|source)Π_q W_q(X_q)`, with the exact corresponding weighted partition. Endpoint evidence vanishes at ignorance, at exact EMPTY and at zero visibility. Endpoint factors apply only on the positive branch; relation evidence still decides EMPTY against facts.
-
-Apply evidence once to each fresh unweighted step call. Do not recursively multiply past posteriors or erase evidence by renormalizing leaves independently of the circuit partition. Exact event probabilities sum equivalent token/byte encodings, local states and document-root explanations. Finite legal evidence retains revision support; that alone does not prove useful recovery.
-
-The host raw-event APIs (`raw_event_nll`, `document_raw_event_nll`, `raw_event_root_log_ratios`) accept supplied-inventory events only when all four endpoint fields are known or all four are unknown (relation-only, including EMPTY). A shared assertion rejects partially known endpoints before circuit preparation or inventory matching, with an explicit unsupported-event error; canonical unknown-coordinate zeros never become observations. The existing scalar byte-factor ratio cancels the inventory union only for fixed endpoint tokens. Supporting partial supplied raw events would instead require applying their predicates inside the span contraction, so this interface refuses them rather than changing the circuit measure. Complete raw events, relation-only events and partial events without supplied inventories retain their existing likelihoods.
+For relation values, use `κρ[Z_R(r)−1]`; for endpoint positive raw boundaries use `κρ[Z_f(v)−Z_f(⊥)]`, with positive `κ` and identical factors for all legal aliases. Integrate byte evidence before normalization. Apply evidence once to each fresh circuit; never multiply past posteriors. Canonical event probabilities sum aliases, shared-root explanations and unobserved fields without conflating NONE and inactive.
 
 ### Local supporting text and public evidence
 
@@ -275,17 +254,8 @@ The exact scorer and EMPTY log odds for a fixed raw event, soft-state updates, d
 
 An all-hidden detached pass supplies initial circuit gold-to-slot matching and candidate/negative inventory. Hungarian initialization plus deterministic improving moves/swaps retains the existing sparse alternate-slot search, not a globally optimal permutation claim. Source length alone sets capacity; gold overflow is an error. Exact aliases form coherent union events without double-counting equivalent byte encodings.
 
-Known positive event NLL and exhaustive spare-EMPTY likelihood retain their separate target counts/denominators. Partial sources do not make unmatched slots EMPTY. Explicit rated-negative tuples train their exact complement `−log(1−P(tuple))`; unannotated fields/predicates remain marginalized. Source-rated and boundary-error truth rules do not invent new positive facts. Only exactly supplied correct fields may leave the denoising target; soft correct and wrong shown states remain targets.
 
-### Frozen corruption policy
-
-1. Draw an update-level all-hidden atom with probability0.15; otherwise draw document-indexed `t~U(0,1]`. The shared atom preserves each document's noise law and reuses the all-hidden prediction for a whole update. Continuous noise and slot/field draws remain replayable indexed streams.
-2. Independently show each field with probability `1−t`. Shown fields use `a·onehot(value)+(1−a)·legal_ignorance`, `a~U(0.3,1)`. With probability0.1 choose a legal non-gold detached prediction alternative when available; never manufacture an invalid alternative.
-3. Construct endpoint token/byte components on the same legal-pair support with shared positive mass. Shown flags sample corruption; the model consumes soft state, not binary input masks.
-4. Each document takes the own-prediction branch with `p_sm=0.5`, independently drawing input depth `d~Uniform{1,…,K−1}` from a dedicated document-indexed stream. The first detached prediction advances sampled-hidden fields with `η=0.5`, reusing matching's all-hidden prediction when inputs match. Further prefixes invoke the shared detached `step` and full revisable `advance(...,0.5)`; softly shown and wrong fields may change, exact supplied fields remain fixed. Completed documents keep their state without disconnecting active document slots. Other documents retain corrupted input.
-5. One attached pass optimizes clean known target likelihood with weight1, plus independently valid auxiliary losses.
-
-Because all unsupplied known targets remain scored at every `t`, their target set does not shrink as `tN`. `1/t` would have infinite expectation under uniform `t` and is not used. The 15% all-hidden atom deliberately emphasizes the first extraction step; task-specific rates and kernel are engineering defaults, not paper-mandated optima.
+Draw a frozen canonical whole-document completion conditioned on the fixed observed event, and calculate its canonical `log r(X)`. Uniformly sample time `j=1..12`. The equal-probability direct branch contributes `2[K·NLL(X|S_j)+log r(X)]`; the own-exposure branch contributes the separate detached-prefix observed-event loss `2·NLL(B|S_j^own)`. Their expectation is the direct bound term plus own exposure, not a halved bound. Average by logical document; unknown partial fields are integrated, and only justified exhaustive spare slots are EMPTY.
 
 ### Auxiliary targets and lifetime
 
@@ -304,7 +274,8 @@ Detached all-hidden and corrupted passes retain no head tape. The single attache
 
 ## 5. Final triplets, probabilities and aliases
 
-Extraction starts unsupplied fields hidden and runs K=4 shared steps. Each step draws40 positive-conditioned proposals per slot via shared document Z16 followed by legal local token/byte paths. These proposal draws prevent EMPTY starvation but are not a sample-path probability feature or exact positive raw-marginal promise. Pool every distinct valid raw tuple and EMPTY; no gold, independent-field hard commitment or early score pruning enters the state.
+
+Extraction starts free fields at erasure and runs K=12 actual circuit calls. Each of the first eleven calls samples one unrestricted whole-document clean joint and analytically bridges to the next observation; call twelve supplies final reconstruction. Separately draw 160 positive output proposals per slot over the trajectory (13 on calls1–8, 14 on calls9–12). Invalid output proposals never truncate the reverse law.
 
 At the last step add each slot's tuple of marginal modes only if legal and coherent. Its exact event is scored like every sample; it is not necessarily the joint MAP. Final candidates are all evaluated under the last circuit, never their stale discovery-step probabilities. Full likelihood support is larger than this sampled/modal inventory, so proposal coverage still limits output.
 
@@ -322,13 +293,14 @@ Derive entities only from selected relation endpoints; isolated entities are not
 
 Routine validation remains proposed mode on the native cohort at the recorded cadence; provided-entity diagnostics are separate and report ambiguous supplied-ID skips. Human-labeled REDFM/Re-DocRED micro F1 supplies checkpoint `selection_score`; partial-source unknowns never become counted negative labels merely because the ontology is shared.
 
-D9 reporting pairs first/last-step F1 and fixed gold-event logP on the same documents, records fixed-target reveal/recovery and cross-slot perturbation effects, and preserves per-document deltas. D10 adds time, throughput and peak-memory boundaries for each tested step budget. Missing/harmful refinement is reported, not hidden or redefined from one checkpoint. K=4/draws40 are defaults, not measured deployment optima.
+D9 reporting pairs first/last-step F1 and fixed gold-event logP on the same documents, records fixed-target reveal/recovery and cross-slot perturbation effects, and preserves per-document deltas. D10 adds time, throughput and peak-memory boundaries for each tested step budget. Missing/harmful refinement is reported, not hidden or redefined from one checkpoint. K=12 is the selected grid, not a measured deployment optimum.
 
-Native identity is model `multilingual_semantic_relation_soft_diffusion_z16_v8`, learned output `text_conditioned_relation_definition_projection_v9`, selection `gpu_circuit_final_event_empty_log_odds_v5`, objective `document_corrupted_gold_detached_prefix_denoising_v5` and RNG `document_occurrence_step_slot_sample_corruption_depth_v3`. Native v7 imports require immutable-output `--source-kind empty-depth-bias`, retaining old parameter IDs/payloads, Adam moments/local clocks and complete resume bytes while adding only four zero parameters and zero moments. Historical prefix-policy conversion is superseded, not an alternate native loading path.
+
+Strict native identities cover the new process, solver/grid hash, objective, RNG and reporting policy. The explicit converter verifies the actual immutable source identity and shapes and creates a new destination; preserved moments and cursor make this a warm start, not old-objective continuation.
 
 ## 6. Measurement boundaries
 
-There is no reported integrated v7 runtime, memory or extraction-quality result yet. Historical costs in §1, §12, [the head-cost report](benchmarks/triplet_head_cost.md) and [PLAN](../PLAN.md) describe their recorded source, weights and policies only. Scorer-only timings exclude source/definition encoding and old pool capture; allocator backing includes reserve and is not physical whole-training peak.
+No integrated runtime, memory or extraction-quality result for the new process is asserted here. Historical costs in §1, §12, [the head-cost report](benchmarks/triplet_head_cost.md) and [PLAN](../PLAN.md) describe their recorded source, weights and policies only. Scorer-only timings exclude source/definition encoding and old pool capture; allocator backing includes reserve and is not physical whole-training peak.
 
 H016's exact shared synthetic CUDA slice passed its correctness checks but officially failed its graph-communication signature. Its `KILLED` verdict, checkpoints, raw data, frozen ledger and uncertainty remain unchanged. Descriptive refinement improvements do not replace that failed signature or establish real-data quality. The owner authorized implementation despite this result, not deployment, production cutover, a new experiment, longer training or a retry.
 
@@ -350,14 +322,8 @@ Archived allocation/readback failures remain evidence, not permission to repeat 
 
 ### Architecture conversion
 
-```sh
-migrate_soft_diffusion --source V6_RAW_BUNDLE --output NEW_V7_BUNDLE --source-kind raw-resume
-migrate_soft_diffusion --source V6_AVERAGE --output NEW_V7_INITIALIZATION --source-kind averaged-initialization
-```
 
-Input bundles remain immutable; output must be a separate new directory. Copy semantically compatible parameters and valid raw-resume moments; row0 of the old step table becomes `step_bias`. Initialize visibility/evidence/graph parameters explicitly and omit removed scorer/history/strength tensors and moments. Record exact source kind and optimizer treatment in migration provenance.
-
-Averaged weights are initialization, not exact optimizer resume: use explicit fresh optimizer state rather than stale copied moments. Preserve applicable data cursor, RNG and schedule values, with source-kind semantics stated. No converter starts a service or training run. First-step equivalence requires a source-matched numerical check and is not asserted here.
+Conversion preserves compatible source/encoder/graph/circuit/pointer/auxiliary tensors, IDs, moments and clocks; slices retained gate coordinates and their moments, removes EMPTY-depth entries, initializes new parameters with zero moments and clock zero, and preserves full-width cursor/RNG/schedule. Selection values reset under the new identity and retain provenance. Source and destination must differ; source bytes remain unchanged.
 
 ### Separate dataset-label conversion
 
@@ -373,14 +339,13 @@ The historical v10 disposition was628exact transfers and91drops; the then-new du
 
 These checks are requirements, not assertions of new executions:
 
-1. Full-support state normalization, legal token/byte-pair marginals, separate inactive/positive NONE mass, exact-zero absent visibility and finite learned visibility/evidence gradients.
-2. Supplied exact fields stay fixed while wrong unsupplied states remain revisable; endpoint ignorance/EMPTY sends no evidence; fresh weighted partitions match independent finite enumeration.
-3. Training and extraction call the same state/step path without time input. Complete graph messages respect document boundaries; perturbing another slot changes the intended conditional when interaction is active. Initialization alone is not completion.
-4. Detached all-hidden matching/inventory, corrupted gold and detached own-prediction hidden-field advance feed one attached clean-target likelihood with weight1. Softened/wrong targets remain included, partial unknowns are not EMPTY, and valid auxiliary masks/encoder gradients remain.
-5. Four-step40-draw pooling plus legal final modal candidates, last-circuit event scoring, EMPTY competition, winning-slot maximum odds/probability semantics and duplicate invariance. Impossible supplied draws must not produce NaN or fabricated positives.
-6. Dynamic relation inventories, isolated definition encoding, permutation/packing and native schema aliases retain their actual value/gradient paths. Freeze includes source/definition encoding and its projection. Public evidence stays separate from state and fact scoring.
-7. Strict v7/objective/RNG loading and explicit separate-output migration: compatible raw parameters/moments retained, new/removed state recorded, row0 bias conversion, fresh optimizer for averaged initialization and immutable source evidence.
-8. Real-checkpoint [integration checks](integration_suite.md) exercise actual source/gold/negative objectives, extraction, optimizer updates, settings parity and allocator growth. D9/D10 measurements report first/last quality and likelihood, fixed-target reveal/recovery/interaction and actual cost separately from correctness.
+1. Verify centered direct/bridge moments and composition, canonical alias normalization, whole-document correlated sampling and completion entropy against independent references.
+2. Verify full-support state, positive NONE versus inactive, supplied constraints, finite evidence, shared actual time inputs, graph isolation and cross-slot response.
+3. Verify one attached direct or own branch with correct weighting and unknown integration; retain valid auxiliary and encoder gradients.
+4. Verify twelve actual calls, 160 output proposal draws and capacity162, final circuit event/EMPTY scoring and paired fixed-target first/last reports.
+5. Verify strict new identities and immutable-source migration with preserved compatible payloads, optimizer moments/clocks and cursor, initialized state and selection reset.
+6. Verify dynamic relation inventories, definitions, schema aliases, packing and public evidence without a separate final scorer.
+7. Real-checkpoint [integration checks](integration_suite.md) exercise actual source/gold/negative objectives, extraction, optimizer updates, settings parity and allocator growth. D9/D10 measurements report first/last quality and likelihood, fixed-target reveal/recovery/interaction and actual cost separately from correctness.
 
 No deployment, production cutover, new experiment or long training follows from this checklist. H016 remains killed. The refactor does not establish that the graph, legal-pair evidence, modal candidate or selected step budget improves real extraction.
 
@@ -392,9 +357,9 @@ Useful refinement, real-data graph benefit, calibration, pool gold coverage and 
 
 | Component | Learned quantities / initialization |
 |---|---|
-| Visibility | Three family scales/slopes/centers, effective initial `(0.9,8,0.5)`; constrained scale/slope |
-| Evidence | Positive family strengths `κ=9·sigmoid(raw)`, initially3; centered legal-pair kernel |
-| Step input | One learned bias, migrated from step row0; no time/noise argument |
+| Visibility | Relation/endpoint family scales, slopes and centers; effective initial `(0.9,8,0.5)` and known schedule progress |
+| Evidence | Positive family strengths initially3 and raw-boundary-centered legal factors |
+| Step input | Constant query bias and actual `(j/K,a,σ)` for five fields through a shared time MLP |
 | Slot graph | `graph_interaction` interpolates self/full document messages; nonzero useful interaction must be measured |
 | Semantic model | Shared definition projection (fresh identity), biased H→H relation head, H→K circuit projection |
 | Public evidence | Retained tuple/span/geometry and local-context features, not a scalar fact scorer |
@@ -403,17 +368,15 @@ Useful refinement, real-data graph benefit, calibration, pool gold coverage and 
 | Fixed choice | Reason / boundary |
 |---|---|
 | `next_power_of_two(max(256,ceil(T/2)))` slots | Source-derived capacity, never gold-derived |
-| K4, draws40, document Z16, default circuit states64 | Initial execution/capacity choices, not measured quality optima |
-| `η=0.5`, `p_sm=0.5` | Shared damped reverse update and hidden-field own-prediction exposure |
-| `P(t=1)=0.15`, otherwise uniform `t`; shown `1−t`; sharpness0.3..1; wrong0.1 | Versioned corruption law, not binary model-state masks |
-| Denoising weight1 | All known unsupplied target events remain scored; no hidden-share `1/t` compensation |
-| Five circuit variables / nine input components | Relation plus four token/byte endpoint representations, not extra independent fields |
+| K12, 160 output proposals, document Z16 | Eleven Gaussian bridges and one discrete reconstruction; output proposals remain separate |
+| Uniform time and equal direct/own branches | Weight `2K` for complete direct NLL, canonical entropy retained; own observed-event loss separately weighted2 |
+| Five circuit variables / five semantic field times | Relation plus four canonical raw-boundary endpoints |
 | Legal support and `−infinity` impossibility | Annotation/source/schema semantics, not learned probability pruning |
 | Radius24 local reads / full exclusive gap | Shared source context and evidence-only pair means; no new crop encoder |
 | Link/duplicate threshold0.5; existing component/assignment budgets | Separate trained binary relations and reported selector work limits |
 | Native optimizer/loader options and random keys | Explicit saved protocol; strict resume, not learned posterior scales |
 
-Training records use `denoising_metrics` and profiler `denoising_pass`, separately from validation reverse steps and optimizer updates. Noise, shown share, visibility, evidence strength, graph interaction, sampled depth/origin counts and independent losses are distinguishable. Current types/constants use plain step names, including `TripletStep` and `TRIPLET_STEPS`, with no legacy aliases. Event logP, normalized probability and EMPTY-relative rank remain distinct quantities.
+Training records distinguish branch, actual field times, completion entropy, prefix lengths, visibility and independent losses from validation calls and optimizer updates. Event logP, normalized probability and EMPTY-relative rank remain distinct.
 
 ## 11. Cost reporting boundary
 
@@ -517,3 +480,83 @@ The H2 regression separately checks interval logits, wide span representations
 and source/projection gradients across those layouts.
 
 Historical missing-evidence-output repair and all historical converter commands are unsupported. The acceptance counts above preserve executed evidence for their recorded policies, including deleted import/conversion modules. They do not establish current semantic-model/pair-context acceptance, actual CUDA resume, throughput or extraction quality; current requirements are in §8.
+
+## Historical pre-2026-11-15 soft-marginal recurrence
+
+The following preserved descriptions and formulas concern the superseded K4 implementation, not the approved current process.
+
+### Prior decision
+
+`FieldState` carries full legal distributions, inactive mass, absent markers and the number of actually executed own-prediction advances per slot. `TripletDenoiser::step` uses that input depth0..3 to gather one of four trainable zero-initialized EMPTY corrections, added to the relation unary before shared-root normalization. Hidden matching and corrupted-origin inputs start at0; selective training advances preserve disabled documents' previous depths. No event emission or visibility condition controls the count. The graph, legal-pair-centered soft evidence, four steps/draws40 and final circuit-only output remain unchanged. This depth input is an H022 calibration adaptation, not a learned loss coefficient or output rejection.
+
+Training includes detached all-hidden matching/inventory, corrupted gold, detached own predictions and one attached clean-target likelihood pass. Unknown partial-source facts are not EMPTY. Remove the old episode/history recurrence, signed strength networks, contextual field gates, relation-only gold curriculum, final scorer/loss/replay and ten-row time table; retain tuple features only for public evidence.
+### Prior state and shared step
+
+### FieldState and FieldReference
+
+`FieldState` stores `Z_R[B,Q,R]`, four `Z_tok[B,Q,T+1]` arrays, `Z_byte[B,Q,4,C]` and per-field absent markers. These are nine input components representing five annotation variables. Let `e=Z_R(EMPTY)`: relation mass sums to1, each endpoint/byte component holds positive-branch joint mass summing to `1−e`. Positive NONE remains its legal endpoint entry; inactive mass `e` is read separately, never merged into NONE.
+
+`FieldReference` caches each document's legal positive token/byte-pair ignorance joint marginals `U_tok`, `U_byte`, complete within-document graph edges, position/source data and relation support. Token and byte ignorance need not be individually uniform. Construct immutable references/context once outside iterative calls, never duplicate document references into every slot state.
+
+Hidden fields hold legal ignorance with exactly zero visibility through their absent markers. Supplied exact fields stay fixed with visibility1. Unsupplied fields remain revisable over their full legal support; there is no top-k input truncation, absorbing prediction or source-text mutation.
+
+Visibility is `ρ_f=ω_s·sigmoid(ω_a(c_f−ω_b))`, with `c_f=max_v Z_f(v)` including inactive mass for endpoints/bytes. Scale is in `[0,1]`, slope positive, initial effective values `(0.9,8,0.5)`. Maximum probability, not normalized entropy, lets conflicting later predictions lower visibility. A single-value legal support needs no entropy division.
+
+### Shared denoising step
+
+`TripletDenoiser::step(plan,slots,cache,context,relations,domains,state,reference,supplied)` is shared by training and extraction. It has no time/noise input. `step_bias` replaces the old time table and architecture conversion copies row0 into it.
+
+The relation input is `(1−ρ_R)mask_R+ρ_RΣ_r Z_R(r)E_R(r)`. Endpoint input includes `(1−ρ_f)mask_f+ρ_f[Σ_v Z_f(v)E_f(v)+eE_NONE]` and byte expectations; subject/object projections average start/end components as in the hidden query. Tuple evidence features do not feed this state path.
+
+Every slot reads other slots' current state through `GraphMixer` on complete within-document edges. `graph_interaction` interpolates self and full messages, `v_self+γ(v_full−v_self)`, initially γ=0.1 for new heads and newly introduced conversion parameters. Native resume preserves learned γ and its Adam state. Zero γ remains a mathematical self-only regression, not the default. Test cross-slot output sensitivity, query/key gradients and document isolation separately; an active path alone does not establish useful refinement. The probabilistic shared document latent remains.
+
+`predicted_state` exposes circuit marginals. Between extraction steps use `FieldState::advance(...,η=0.5)` and recompute visibility. Training uses `from_shown`, exact constraints, first hidden-field `advance_hidden` and then sampled full revisable advances on that same representation. State and every prefix prediction detach; exactly one denoising pass carries gradients.
+### Prior evidence
+
+For relation values, `log L_R(r)=κ_Rρ_R[Z_R(r)−1]`. For token/byte components, `log L_f(v)=κ_fρ_f[Z_f(v)−(1−e)U_f(v)]`, where both references are marginals of the same uniform legal token/byte-pair joint. Positive strength `κ=9·sigmoid(raw)` starts at3. This H015 reference centering supersedes the historical offsets1 and `1−e`; neither signed strengths nor the old contextual strength networks remain.
+
+For a slot q, `W_q(x)=L_R(R)[1(R=EMPTY)+1(R≠EMPTY)Π_endpoint/byte L_f(x_f)]`. Thus `P_L(X|source)∝P_neural(X|source)Π_q W_q(X_q)`, with the exact corresponding weighted partition. Endpoint evidence vanishes at ignorance, at exact EMPTY and at zero visibility. Endpoint factors apply only on the positive branch; relation evidence still decides EMPTY against facts.
+
+Apply evidence once to each fresh unweighted step call. Do not recursively multiply past posteriors or erase evidence by renormalizing leaves independently of the circuit partition. Exact event probabilities sum equivalent token/byte encodings, local states and document-root explanations. Finite legal evidence retains revision support; that alone does not prove useful recovery.
+
+The host raw-event APIs (`raw_event_nll`, `document_raw_event_nll`, `raw_event_root_log_ratios`) accept supplied-inventory events only when all four endpoint fields are known or all four are unknown (relation-only, including EMPTY). A shared assertion rejects partially known endpoints before circuit preparation or inventory matching, with an explicit unsupported-event error; canonical unknown-coordinate zeros never become observations. The existing scalar byte-factor ratio cancels the inventory union only for fixed endpoint tokens. Supporting partial supplied raw events would instead require applying their predicates inside the span contraction, so this interface refuses them rather than changing the circuit measure. Complete raw events, relation-only events and partial events without supplied inventories retain their existing likelihoods.
+### Prior supervision
+
+Known positive event NLL and exhaustive spare-EMPTY likelihood retain their separate target counts/denominators. Partial sources do not make unmatched slots EMPTY. Explicit rated-negative tuples train their exact complement `−log(1−P(tuple))`; unannotated fields/predicates remain marginalized. Source-rated and boundary-error truth rules do not invent new positive facts. Only exactly supplied correct fields may leave the denoising target; soft correct and wrong shown states remain targets.
+
+### Frozen corruption policy
+
+1. Draw an update-level all-hidden atom with probability0.15; otherwise draw document-indexed `t~U(0,1]`. The shared atom preserves each document's noise law and reuses the all-hidden prediction for a whole update. Continuous noise and slot/field draws remain replayable indexed streams.
+2. Independently show each field with probability `1−t`. Shown fields use `a·onehot(value)+(1−a)·legal_ignorance`, `a~U(0.3,1)`. With probability0.1 choose a legal non-gold detached prediction alternative when available; never manufacture an invalid alternative.
+3. Construct endpoint token/byte components on the same legal-pair support with shared positive mass. Shown flags sample corruption; the model consumes soft state, not binary input masks.
+4. Each document takes the own-prediction branch with `p_sm=0.5`, independently drawing input depth `d~Uniform{1,…,K−1}` from a dedicated document-indexed stream. The first detached prediction advances sampled-hidden fields with `η=0.5`, reusing matching's all-hidden prediction when inputs match. Further prefixes invoke the shared detached `step` and full revisable `advance(...,0.5)`; softly shown and wrong fields may change, exact supplied fields remain fixed. Completed documents keep their state without disconnecting active document slots. Other documents retain corrupted input.
+5. One attached pass optimizes clean known target likelihood with weight1, plus independently valid auxiliary losses.
+
+Because all unsupplied known targets remain scored at every `t`, their target set does not shrink as `tN`. `1/t` would have infinite expectation under uniform `t` and is not used. The 15% all-hidden atom deliberately emphasizes the first extraction step; task-specific rates and kernel are engineering defaults, not paper-mandated optima.
+### Prior proposal rollout
+
+Extraction starts unsupplied fields hidden and runs K=4 shared steps. Each step draws40 positive-conditioned proposals per slot via shared document Z16 followed by legal local token/byte paths. These proposal draws prevent EMPTY starvation but are not a sample-path probability feature or exact positive raw-marginal promise. Pool every distinct valid raw tuple and EMPTY; no gold, independent-field hard commitment or early score pruning enters the state.
+
+### Prior identity, conversion and acceptance
+
+Native identity is model `multilingual_semantic_relation_soft_diffusion_z16_v8`, learned output `text_conditioned_relation_definition_projection_v9`, selection `gpu_circuit_final_event_empty_log_odds_v5`, objective `document_corrupted_gold_detached_prefix_denoising_v5` and RNG `document_occurrence_step_slot_sample_corruption_depth_v3`. Native v7 imports require immutable-output `--source-kind empty-depth-bias`, retaining old parameter IDs/payloads, Adam moments/local clocks and complete resume bytes while adding only four zero parameters and zero moments. Historical prefix-policy conversion is superseded, not an alternate native loading path.
+```sh
+migrate_soft_diffusion --source V6_RAW_BUNDLE --output NEW_V7_BUNDLE --source-kind raw-resume
+migrate_soft_diffusion --source V6_AVERAGE --output NEW_V7_INITIALIZATION --source-kind averaged-initialization
+```
+
+Input bundles remain immutable; output must be a separate new directory. Copy semantically compatible parameters and valid raw-resume moments; row0 of the old step table becomes `step_bias`. Initialize visibility/evidence/graph parameters explicitly and omit removed scorer/history/strength tensors and moments. Record exact source kind and optimizer treatment in migration provenance.
+
+Averaged weights are initialization, not exact optimizer resume: use explicit fresh optimizer state rather than stale copied moments. Preserve applicable data cursor, RNG and schedule values, with source-kind semantics stated. No converter starts a service or training run. First-step equivalence requires a source-matched numerical check and is not asserted here.
+1. Full-support state normalization, legal token/byte-pair marginals, separate inactive/positive NONE mass, exact-zero absent visibility and finite learned visibility/evidence gradients.
+2. Supplied exact fields stay fixed while wrong unsupplied states remain revisable; endpoint ignorance/EMPTY sends no evidence; fresh weighted partitions match independent finite enumeration.
+3. Training and extraction call the same state/step path without time input. Complete graph messages respect document boundaries; perturbing another slot changes the intended conditional when interaction is active. Initialization alone is not completion.
+4. Detached all-hidden matching/inventory, corrupted gold and detached own-prediction hidden-field advance feed one attached clean-target likelihood with weight1. Softened/wrong targets remain included, partial unknowns are not EMPTY, and valid auxiliary masks/encoder gradients remain.
+5. Four-step40-draw pooling plus legal final modal candidates, last-circuit event scoring, EMPTY competition, winning-slot maximum odds/probability semantics and duplicate invariance. Impossible supplied draws must not produce NaN or fabricated positives.
+6. Dynamic relation inventories, isolated definition encoding, permutation/packing and native schema aliases retain their actual value/gradient paths. Freeze includes source/definition encoding and its projection. Public evidence stays separate from state and fact scoring.
+7. Strict v7/objective/RNG loading and explicit separate-output migration: compatible raw parameters/moments retained, new/removed state recorded, row0 bias conversion, fresh optimizer for averaged initialization and immutable source evidence.
+| K4, draws40, document Z16, default circuit states64 | Initial execution/capacity choices, not measured quality optima |
+| `η=0.5`, `p_sm=0.5` | Shared damped reverse update and hidden-field own-prediction exposure |
+| `P(t=1)=0.15`, otherwise uniform `t`; shown `1−t`; sharpness0.3..1; wrong0.1 | Versioned corruption law, not binary model-state masks |
+| Denoising weight1 | All known unsupplied target events remain scored; no hidden-share `1/t` compensation |
+| Five circuit variables / nine input components | Relation plus four token/byte endpoint representations, not extra independent fields |

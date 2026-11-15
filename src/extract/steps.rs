@@ -54,7 +54,7 @@ impl RefinementDiagnostics {
     }
     pub fn report(&self)->Value{
         json!({"slots":self.slots,"mean_executed_steps":(self.slots>0).then(||self.executed_step_sum as f64/self.slots as f64),
-            "steps":self.steps,"semantics":"four_shared_soft_state_steps;damped_exact_marginals;all_unsupplied_fields_revisable",
+            "steps":self.steps,"semantics":"twelve_gaussian_soft_observation_steps;analytic_joint_posterior_bridge;actual_field_times;all_unsupplied_fields_revisable",
             "probability_clamps":self.steps.iter().map(|step|step.probability_clamps).sum::<u64>(),
             "candidate_selection":crate::config::CANDIDATE_SELECTION_POLICY,
             "candidate_score":"exact_slot_circuit_event_log_probability;selection_uses_max_slot_log_odds_against_empty;never_sum_duplicates",

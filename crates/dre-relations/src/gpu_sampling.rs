@@ -56,6 +56,58 @@ pub struct GpuByteProjection {
     pub source: Tensor<3>,
 }
 
+/// Shared canonical factors, not an owner × token × byte expansion.
+/// Raw boundaries use document-local sorted indices; NONE follows the last
+/// boundary, and inactive is the reference already factored out of the measure.
+#[derive(Debug,Clone)]
+pub struct CanonicalByteEvidence {
+    pub log_weights:Tensor<3>,
+    pub source_aliases:Tensor<3,Int>,
+    pub owner_ranges:Tensor<2,Int>,
+}
+
+impl CanonicalByteEvidence {
+    pub fn without_autodiff(&self)->Self {
+        Self {log_weights:self.log_weights.clone().inner(),source_aliases:self.source_aliases.clone(),
+            owner_ranges:self.owner_ranges.clone()}
+    }
+
+    fn neutral(batch:usize,owners:usize,width:usize,classes:usize,device:&Device)->Self {
+        Self {log_weights:Tensor::zeros([owners,4,2],device),
+            source_aliases:Tensor::zeros([batch,width,classes],device),
+            owner_ranges:Tensor::cat(vec![Tensor::zeros([owners,1],device),Tensor::ones([owners,1],device)],1)}
+    }
+
+    /// Read only the sampled source rows, preserving the shared canonical tensor.
+    fn selected_log_weights(&self,owners:Tensor<1,Int>,sources:Tensor<1,Int>,field:usize)->Tensor<2> {
+        let [batch,width,classes]=self.source_aliases.dims();
+        let rows=owners.dims()[0];
+        let [owner_count,_,support]=self.log_weights.dims();
+        let ranges=self.owner_ranges.clone().select(0,owners.clone());
+        let first=ranges.clone().slice([0..rows,0..1]);
+        let end=ranges.slice([0..rows,1..2]);
+        let aliases=self.source_aliases.clone().reshape([batch*width,classes]).select(0,sources.clone());
+        let none=(sources%width as i64).equal_elem((width-1) as i64).reshape([rows,1]).expand([rows,classes]);
+        let outside_owner=aliases.clone().lower(first.clone()).bool_or(aliases.clone().greater_equal(end.clone()))
+            .bool_and(none.clone().bool_not());
+        let indices=(aliases-first.clone()).mask_where(none,(end-first).expand([rows,classes]));
+        let invalid=indices.clone().lower_elem(0).bool_or(indices.clone().greater_equal_elem(support as i64)).bool_or(outside_owner);
+        let indices=(owners.cast(IntDType::I64).reshape([rows,1])*4+field as i64)*support as i64
+            +indices.mask_fill(invalid.clone(),0).cast(IntDType::I64);
+        self.log_weights.clone().reshape([owner_count*4*support]).select(0,indices.reshape([rows*classes]))
+            .reshape([rows,classes]).mask_fill(invalid,f32::NEG_INFINITY)
+    }
+}
+
+/// One unrestricted canonical pushforward draw. Invalid emitted spans remain
+/// valid circuit outcomes; only padding or an undefined conditional is invalid.
+#[derive(Debug,Clone)]
+pub struct GpuJointSample {
+    pub tokens:Tensor<4,Int>,
+    pub bytes:Tensor<3,Int>,
+    pub valid:Tensor<3,Bool>,
+}
+
 impl GpuByteProjection {
     pub fn new(byte_queries: &[Tensor<3>;4], context: &SourcePointerContext) -> Self {
         let [batch,width,hidden] = context.values.dims();
@@ -73,7 +125,7 @@ impl GpuByteProjection {
     /// Select valid points before sorting, normalize each distinct
     /// (owner,field,token) distribution once, then scatter to original ordinals.
     pub fn point_log_probs(&self,context:&SourcePointerContext,owners:Tensor<1,Int>,fields:Tensor<1,Int>,
-        tokens:Tensor<1,Int>,bytes:Tensor<1,Int>,live:Tensor<1,Bool>,weights:Option<&Tensor<3>>)->Tensor<1> {
+        tokens:Tensor<1,Int>,bytes:Tensor<1,Int>,live:Tensor<1,Bool>,weights:Option<&CanonicalByteEvidence>)->Tensor<1> {
         let count=owners.dims()[0];let device=self.query.device();
         if count==0 {
             dre_core::profile::phase_values("byte_point_inventory",&[0.0,0.0]);
@@ -132,9 +184,11 @@ impl GpuByteProjection {
         let (sorted_sources,source_order)=(source_id*source_stride as i64
             +Tensor::<1,Int>::arange(0..unique_count as i64,&device).cast(IntDType::I64)).sort_with_indices(0);
         let source_offsets=crate::circuit_byte_aliases::group_offsets(sorted_sources/source_stride as i64,batch*width,1);
-        let weights=match weights {Some(weights)=>weights.clone().permute([1,0,2]),
-            None=>Tensor::zeros([4,owner_count,classes],&device)};
-        let sorted_values=crate::circuit_byte_condition::log_probs(self.query.clone(),self.source.clone(),weights,
+        let neutral;
+        let evidence=match weights {Some(weights)=>weights,None=>{
+            neutral=CanonicalByteEvidence::neutral(batch,owner_count,width,classes,&device);&neutral}};
+        let sorted_values=crate::circuit_byte_condition::log_probs(self.query.clone(),self.source.clone(),
+            evidence.log_weights.clone().permute([1,0,2]),evidence.source_aliases.clone(),evidence.owner_ranges.clone(),
             context.byte_outside.clone().float(),keys,offsets,groups,sorted_bytes,source_order,query_offsets,source_offsets);
         dre_core::profile::phase_values("byte_condition_inventory",&[live_count as f32,unique_count as f32,classes as f32]);
         // Original live ordinals are unique; sorting only permutes their order.
@@ -168,7 +222,9 @@ pub struct GpuSamplingSource {
     boundary_values: Tensor<1, Int>,
     boundary_aliases: Tensor<3, Int>,
     owner_boundary_ranges: Tensor<2, Int>,
+    source_aliases:Tensor<3,Int>,
     max_aliases: usize,
+    canonical_width:usize,
     batch: usize,
     queries: usize,
     width: usize,
@@ -212,6 +268,7 @@ impl GpuSamplingSource {
         let mut boundary_values = Vec::new();
         let mut boundary_aliases = Vec::<Vec<[i32;2]>>::new();
         let mut boundary_ranges = Vec::with_capacity(batch);
+        let mut source_aliases=vec![-1i32;batch*width*context.byte_classes];
         for row in 0..batch {
             let mut by_document = vec![std::collections::BTreeMap::<i64,Vec<[i32;2]>>::new(); context.document_ranges[row].len()];
             for (token, metadata) in context.token_offsets[row].iter().enumerate() {
@@ -225,7 +282,13 @@ impl GpuSamplingSource {
             let mut ranges = Vec::with_capacity(by_document.len());
             for boundaries in by_document {
                 let first = boundary_values.len();
-                for (value, aliases) in boundaries { boundary_values.push(value); boundary_aliases.push(aliases); }
+                for (value,aliases) in boundaries {
+                    let boundary=i32::try_from(boundary_values.len()).map_err(|_|"source boundary index exceeds I32".to_string())?;
+                    for &[token,byte] in &aliases {
+                        source_aliases[(row*width+token as usize)*context.byte_classes+byte as usize]=boundary;
+                    }
+                    boundary_values.push(value);boundary_aliases.push(aliases);
+                }
                 ranges.push([i32::try_from(first).map_err(|_|"source boundary index exceeds I32".to_string())?,
                     i32::try_from(boundary_values.len()).map_err(|_|"source boundary index exceeds I32".to_string())?]);
             }
@@ -298,6 +361,7 @@ impl GpuSamplingSource {
         } else { (None, None) };
         let boundary_count = boundary_values.len();
         let integers = |values: Vec<i64>| Tensor::<2, Int>::from_data(TensorData::new(values, [batch, width]), (&device, DType::I64));
+        let canonical_width=boundary_ranges.iter().flatten().map(|range|(range[1]-range[0]) as usize+2).max().unwrap_or(2);
         Ok(Self { starts: integers(starts), ends: integers(ends), next_covered: integers(next),
             documents: int(documents, [batch, width], &device),
             owner_documents: int(owner_documents, [batch * queries, 1], &device),
@@ -306,12 +370,49 @@ impl GpuSamplingSource {
             owner_token_geometry: int(owner_token_geometry, [batch * queries, 4], &device),
             boundary_aliases: int(alias_addresses, [boundary_count, max_aliases, 2], &device),
             owner_boundary_ranges: int(owner_boundary_ranges, [batch * queries, 2], &device),
+            source_aliases:int(source_aliases,[batch,width,context.byte_classes],&device),
             boundary_values: Tensor::from_data(TensorData::new(boundary_values, [boundary_count]), (&device, DType::I64)),
-            max_aliases, batch, queries, width })
+            max_aliases,canonical_width,batch,queries,width })
+    }
+
+    pub fn canonical_byte_evidence(&self,log_weights:Tensor<3>)->CanonicalByteEvidence {
+        let [owners,fields,support]=log_weights.dims();
+        assert_eq!([owners,fields],[self.batch*self.queries,4]);
+        assert!(support>=self.canonical_width,"canonical evidence includes every boundary, NONE and inactive");
+        CanonicalByteEvidence {log_weights,source_aliases:self.source_aliases.clone(),owner_ranges:self.owner_boundary_ranges.clone()}
+    }
+
+    /// Draw a whole document, including EMPTY, NONE and non-emittable spans.
+    /// This is the reverse/completion law, not a positive output proposal.
+    pub fn sample_joint(&self,prepared:&PreparedSharedRoot,projection:&GpuByteProjection,context:&SourcePointerContext,
+        evidence:Option<&CanonicalByteEvidence>,document_uniforms:&Tensor<2>,slot_uniforms:&Tensor<3>,
+        byte_uniforms:&Tensor<4>,no_relation:usize)->GpuJointSample {
+        let draws=prepared.sample_stratified(document_uniforms,slot_uniforms,1);
+        self.sample_joint_bytes(&draws,projection,context,byte_uniforms,evidence,no_relation)
+    }
+
+    /// Complete a previously drawn shared-root token assignment without any
+    /// emitted-span rule. EMPTY integrates its endpoint encodings and maps to
+    /// the single inactive outcome; positive NONE has its own deterministic byte.
+    pub fn sample_joint_bytes(&self,draws:&CircuitSamples,projection:&GpuByteProjection,context:&SourcePointerContext,
+        byte_uniforms:&Tensor<4>,evidence:Option<&CanonicalByteEvidence>,no_relation:usize)->GpuJointSample {
+        let [batch,queries,samples,fields]=draws.values.dims();
+        assert_eq!(samples,1);
+        let owners=batch*queries;
+        let coordinates=draws.values.clone().inner().reshape([owners,samples,fields]);
+        let empty=coordinates.clone().slice([0..owners,0..samples,0..1]).equal_elem(no_relation as i64);
+        let (bytes,reasons)=self.draw_bytes(draws,projection,context,byte_uniforms,evidence);
+        let relation=coordinates.clone().slice([0..owners,0..samples,0..1]);
+        let endpoints=coordinates.slice([0..owners,0..samples,1..5])
+            .mask_fill(empty.clone().expand([owners,samples,4]),context.none as i64);
+        let valid=draws.valid.clone().inner().reshape([owners,samples])
+            .bool_and(reasons.equal_elem(0).bool_or(empty.clone().reshape([owners,samples])));
+        GpuJointSample {tokens:Tensor::cat(vec![relation,endpoints],2).reshape([batch,queries,samples,fields]),
+            bytes:bytes.mask_fill(empty.expand([owners,samples,4]),0),valid:valid.reshape([batch,queries,samples])}
     }
 
     /// Complete only the M structured token tuples, not the full raw domain.
-    /// Byte evidence is `[owners,4,C]` and uniforms are `[B,Q,M,4]`.
+    /// Byte evidence is canonical `[owners,4,Nmax]`; uniforms are `[B,Q,M,4]`.
     /// Proposed mode draws local bytes conditional on sampled token addresses;
     /// invalid or incoherent intervals are rejected, never projected to a span.
     /// Thus this is a masked proposal, not sampling from a globally normalized
@@ -320,7 +421,15 @@ impl GpuSamplingSource {
     /// Exact-zero byte evidence leaves unsupported token draws invalid; it
     /// never creates fallback byte support.
     pub fn sample(&self, draws: &CircuitSamples, projection: &GpuByteProjection, context: &SourcePointerContext,
-        byte_uniforms: &Tensor<4>, byte_log_weights: Option<&Tensor<3>>) -> GpuTupleProposals {
+        byte_uniforms: &Tensor<4>, byte_log_weights: Option<&CanonicalByteEvidence>) -> GpuTupleProposals {
+        let [batch,queries,samples,_]=draws.values.dims();
+        let coordinates=draws.values.clone().inner().reshape([batch*queries,samples,5]);
+        let (bytes,reasons)=self.draw_bytes(draws,projection,context,byte_uniforms,byte_log_weights);
+        self.validate_endpoints(coordinates,bytes,reasons,context)
+    }
+
+    fn draw_bytes(&self,draws:&CircuitSamples,projection:&GpuByteProjection,context:&SourcePointerContext,
+        byte_uniforms:&Tensor<4>,byte_log_weights:Option<&CanonicalByteEvidence>)->(Tensor<3,Int>,Tensor<2,Int>) {
         let [batch, queries, samples, fields] = draws.values.dims();
         assert_eq!([batch, queries, fields], [self.batch, self.queries, 5]);
         assert_eq!(byte_uniforms.dims(), [batch, queries, samples, 4]);
@@ -328,13 +437,11 @@ impl GpuSamplingSource {
         let count = owners * samples;
         let classes = context.byte_classes;
         let device = context.values.clone().inner().device();
-        if let Some(weights) = byte_log_weights { assert_eq!(weights.dims(), [owners, 4, classes]); }
+        if let Some(weights)=byte_log_weights {assert_eq!(&weights.log_weights.dims()[..2],&[owners,4]);}
         let coordinates = draws.values.clone().inner().reshape([owners, samples, 5]);
         if count == 0 {
-            return GpuTupleProposals { coordinates, byte_offsets: Tensor::zeros([owners, samples, 4], &device),
-                raw_spans: Tensor::<3, Int>::zeros([owners, samples, 4], &device).cast(IntDType::I64),
-                valid: draws.valid.clone().inner().reshape([owners, samples]),
-                rejection_reasons: draws.valid.clone().inner().bool_not().int().reshape([owners, samples]) * 4 };
+            return (Tensor::zeros([owners,samples,4],&device),
+                draws.valid.clone().inner().bool_not().int().reshape([owners,samples])*4);
         }
         assert_eq!(self.supplied_addresses.is_some(), draws.supplied_span_indices.is_some(), "supplied circuit/sample source modes must agree");
         assert_eq!(projection.query.dims(), [4,owners,classes]);
@@ -354,7 +461,7 @@ impl GpuSamplingSource {
                     .gather(1, rank.mask_fill(bad_rank, 0)).reshape([count, 1])
             } else {
                 let token = coordinates.clone().slice([0..owners, 0..samples, field + 1..field + 2]);
-                let bad_token = token.clone().lower_elem(0).bool_or(token.clone().greater_equal_elem(context.none as i64));
+                let bad_token = token.clone().lower_elem(0).bool_or(token.clone().greater_elem(context.none as i64));
                 let safe_token = token.mask_fill(bad_token, context.none as i64).reshape([owners, samples]);
                 let source = (safe_token + self.row_offsets.clone()).reshape([count]);
                 let uniform = byte_uniforms.clone().inner().reshape([owners, samples, 4])
@@ -369,10 +476,9 @@ impl GpuSamplingSource {
                     let owner = Tensor::<1, Int>::arange(first as i64..end as i64, &device) / samples as i32;
                     let source = source.clone().slice([first..end]);
                     let outside = context.byte_outside.clone().inner().reshape([batch*self.width,classes]).select(0,source.clone());
-                    let logits = (query.clone().select(0,owner.clone())+source_logits.clone().select(0,source)).mask_fill(outside.clone(),f32::NEG_INFINITY);
+                    let logits = (query.clone().select(0,owner.clone())+source_logits.clone().select(0,source.clone())).mask_fill(outside.clone(),f32::NEG_INFINITY);
                     let logits = if let Some(weights) = byte_log_weights {
-                        (byte_log_probs(logits) + weights.clone().inner().select(0, owner)
-                            .slice([0..rows, field..field + 1, 0..classes]).reshape([rows, classes]))
+                        (byte_log_probs(logits)+weights.without_autodiff().selected_log_weights(owner,source.clone(),field))
                             .mask_fill(outside,f32::NEG_INFINITY)
                     } else { logits };
                     choices.push(crate::byte_contraction::selected_byte_choices(byte_log_probs(logits).exp(),
@@ -380,9 +486,10 @@ impl GpuSamplingSource {
                 }
                 Tensor::cat(choices, 0).reshape([count, 1])
             };
+            reasons=reject(reasons,byte.clone().lower_elem(0).reshape([owners,samples,1]),1);
             bytes.push(byte.reshape([owners, samples, 1]));
         }
-        self.validate_endpoints(coordinates, Tensor::cat(bytes, 2), reasons.reshape([owners, samples]), context)
+        (Tensor::cat(bytes,2),reasons.reshape([owners,samples]))
     }
 
     /// Validate exact proposed endpoints, including independently selected
@@ -472,7 +579,7 @@ impl GpuSamplingSource {
     /// matrices, and their adjoints reduce straight into that bank.
     pub fn raw_event_log_probs(&self, prepared: &PreparedSharedRoot, owners: &Tensor<1, Int>,
         relations: &Tensor<1, Int>, raw_spans: &Tensor<2, Int>, valid: &Tensor<1, Bool>,
-        projection: &GpuByteProjection, context: &SourcePointerContext, byte_log_weights: Option<&Tensor<3>>,
+        projection: &GpuByteProjection, context: &SourcePointerContext, byte_log_weights: Option<&CanonicalByteEvidence>,
         no_relation: usize) -> Tensor<1> {
         let pairs=self.max_aliases.checked_mul(self.max_aliases).expect("source alias count fits usize");
         self.raw_event_evaluation_core(prepared,owners,relations,raw_spans,valid,projection,context,byte_log_weights,
@@ -483,7 +590,7 @@ impl GpuSamplingSource {
     /// scalar likelihoods, document-cavity collapse or NLL roundoff outputs.
     pub fn raw_event_root_log_ratios(&self,prepared:&PreparedSharedRoot,owners:&Tensor<1,Int>,
         relations:&Tensor<1,Int>,raw_spans:&Tensor<2,Int>,valid:&Tensor<1,Bool>,projection:&GpuByteProjection,
-        context:&SourcePointerContext,byte_log_weights:Option<&Tensor<3>>,no_relation:usize)->Tensor<2> {
+        context:&SourcePointerContext,byte_log_weights:Option<&CanonicalByteEvidence>,no_relation:usize)->Tensor<2> {
         let pairs=self.max_aliases.checked_mul(self.max_aliases).expect("source alias count fits usize");
         self.raw_event_evaluation_core(prepared,owners,relations,raw_spans,valid,projection,context,byte_log_weights,
             no_relation,prepared.tensor_event_tile_rows(pairs),false,true).1.expect("requested raw root ratios")
@@ -491,7 +598,7 @@ impl GpuSamplingSource {
 
     fn raw_event_evaluation_core(&self,prepared:&PreparedSharedRoot,owners:&Tensor<1,Int>,relations:&Tensor<1,Int>,
         raw_spans:&Tensor<2,Int>,valid:&Tensor<1,Bool>,projection:&GpuByteProjection,context:&SourcePointerContext,
-        byte_log_weights:Option<&Tensor<3>>,no_relation:usize,tile_rows:usize,retain_log_probs:bool,retain_root_ratios:bool)
+        byte_log_weights:Option<&CanonicalByteEvidence>,no_relation:usize,tile_rows:usize,retain_log_probs:bool,retain_root_ratios:bool)
         ->(Option<Tensor<1>>,Option<Tensor<2>>) {
         let count=owners.dims()[0];
         if count==0 {return (retain_log_probs.then(||Tensor::zeros([0],&projection.query.device())),
@@ -588,6 +695,44 @@ mod tests {
     use dre_core::DocumentLayout;
 
     #[test]
+    fn unrestricted_completion_keeps_none_incoherent_and_empty_cpu() {
+        let device=Device::ndarray();
+        let plan=SlotPlan::queries(&DocumentLayout::one_document_per_row(&[2],2),&[vec![3]]).unwrap();
+        let context=SourcePointerContext::new(&plan,Tensor::zeros([1,2,2],&device),
+            &[SourcePointerDocument {row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]}],
+            Tensor::zeros([2],&device)).unwrap();
+        let source=GpuSamplingSource::new(&context,None).unwrap();
+        let projection=GpuByteProjection::new(&std::array::from_fn(|_|Tensor::zeros([1,3,2],&device)),&context);
+        let draws=CircuitSamples {
+            values:int(vec![1,2,2,2,2, 1,1,0,1,0, 0,0,1,1,0],[1,3,1,5],&device),
+            valid:boolean(vec![true;3],[1,3,1],&device),supplied_span_indices:None,
+        };
+        let sample=source.sample_joint_bytes(&draws,&projection,&context,&Tensor::zeros([1,3,1,4],&device),None,0);
+        assert_eq!(sample.valid.to_data().try_to_vec_as::<bool>().unwrap(),vec![true;3]);
+        assert_eq!(sample.tokens.to_data().try_to_vec_as::<i32>().unwrap(),
+            vec![1,2,2,2,2, 1,1,0,1,0, 0,2,2,2,2]);
+        assert_eq!(sample.bytes.to_data().try_to_vec_as::<i32>().unwrap(),vec![0;12]);
+    }
+
+    #[test]
+    fn canonical_pair_evidence_shares_overlapping_source_aliases_cpu() {
+        let device=Device::ndarray();
+        let plan=SlotPlan::queries(&DocumentLayout::one_document_per_row(&[2],2),&[vec![1]]).unwrap();
+        let context=SourcePointerContext::new(&plan,Tensor::zeros([1,2,2],&device),
+            &[SourcePointerDocument {row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,2),(1,2)]}],
+            Tensor::zeros([2],&device)).unwrap();
+        let source=GpuSamplingSource::new(&context,None).unwrap();
+        let evidence=source.canonical_byte_evidence(float((0..20).map(|x|x as f32).collect(),[1,4,5],&device));
+        let selected=evidence.selected_log_weights(int(vec![0,0],[2],&device),int(vec![0,1],[2],&device),0)
+            .to_data().try_to_vec_as::<f32>().unwrap();
+        assert_eq!(&selected[..3],&[0.0,1.0,2.0]);
+        assert_eq!(&selected[3..],&[1.0,2.0,f32::NEG_INFINITY]);
+        let none=evidence.selected_log_weights(int(vec![0],[1],&device),int(vec![2],[1],&device),0)
+            .to_data().try_to_vec_as::<f32>().unwrap();
+        assert_eq!(none,vec![3.0;3]);
+    }
+
+    #[test]
     #[ignore = "CUDA smoke; requires DRE_TEST_GPU=1"]
     fn gpu_raw_proposal_support_masks_and_aliases() {
         assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
@@ -609,7 +754,7 @@ mod tests {
             0.1,0.9,0.1,0.9, 0.1,0.9,0.1,0.9, 0.1,0.9,0.1,0.9, 0.1,0.9,0.1,0.9], [1,2,4,4], &device);
         let queries = std::array::from_fn(|_| Tensor::zeros([1,2,2], &device));
         let projection = GpuByteProjection::new(&queries,&context);
-        let weights = Tensor::zeros([2,4,context.byte_classes], &device);
+        let weights=source.canonical_byte_evidence(Tensor::zeros([2,4,source.canonical_width],&device));
         let proposed = source.sample(&draws, &projection, &context, &uniforms, Some(&weights));
         assert_eq!(proposed.valid.to_data().try_to_vec_as::<bool>().unwrap(), vec![true,false,false,false,true,false,false,true]);
         let raw = proposed.raw_spans.to_data().try_to_vec_as::<i64>().unwrap();

@@ -364,3 +364,29 @@ fn shared_root_supplied_span_backward_offset_fixed_uniform_relation_cpu() {
         assert_eq!(draws[0],draws[1]);
     }
 }
+
+#[test]
+fn canonical_active_none_event_and_conditioning_exclude_empty_cpu() {
+    let device=Device::ndarray();let model=make_model(&parameters(),&device);
+    let (call,_,_)=two_slots(&model,&device);
+    let root=call.with_document_root(tensor(&PI,[1,1,3],&device),tensor(&DELTA,[1,2,3,2],&device))
+        .weighted(&[None,None,None,None,None],0);
+    let prepared=root.prepared(&CircuitEvidence::empty(1,2,&device));
+    let active=JointGoldEvents::from_host(vec![0],vec![0,2,0,0,0],vec![0],
+        vec![false,true,false,false,false],1,&device);
+    let explicit=JointGoldEvents::from_host(vec![0,0],vec![1,2,0,0,0,2,2,0,0,0],vec![0,0],
+        vec![true,true,false,false,false],1,&device);
+    close(host(&prepared.joint_event_nll(&active))[0],host(&prepared.joint_event_nll(&explicit))[0],2e-5);
+    let (draws,_)=prepared.sample_event(&active,&Tensor::zeros([1],&device),&Tensor::full([1,1],0.4,&device),
+        &Tensor::full([1,2,5],0.2,&device),&Tensor::full([2],0.5,&device));
+    let values=host_int(&draws.values);assert_ne!(values[0],0);assert_eq!(values[1],2);
+    assert!(draws.valid.to_data().try_to_vec_as::<bool>().unwrap().iter().all(|&valid|valid));
+    let mut known=vec![false;10];known[1]=true;let mut values=vec![0;10];values[1]=2;
+    let conditional=root.prepared(&CircuitEvidence::from_host(values,known,1,2,&device));
+    let empty=JointGoldEvents::from_host(vec![0],vec![0;5],vec![0],
+        vec![true,false,false,false,false],1,&device);
+    assert_eq!(host(&conditional.joint_event_nll(&empty))[0],f64::INFINITY);
+    let positive=JointGoldEvents::from_host(vec![0,0],vec![1,0,0,0,0,2,0,0,0,0],vec![0,0],
+        vec![true,false,false,false,false],1,&device);
+    close(host(&conditional.joint_event_nll(&positive))[0],0.0,2e-5);
+}

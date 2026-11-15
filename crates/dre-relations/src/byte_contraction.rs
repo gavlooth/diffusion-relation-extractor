@@ -3,31 +3,34 @@
 //! across lanes. Both log-softmax operations remain explicit; no BQTC table or
 //! host-selected tile graph is constructed. The separate selected-byte scan below
 //! leaves sampling logits/normalization untouched and compacts only their draws.
+//! Canonical pair factors share raw-boundary values across all source aliases;
+//! positive NONE contracts entirely into byte zero, independently of logits.
 use burn::backend::{Backend,AutodiffBackend,TensorMetadata,backend_extension,
     autodiff::{Autodiff,checkpoint::strategy::CheckpointStrategy},cubecl::dtype_to_storage_type,
     fusion::custom::TensorSpec,ops::{FloatTensorOps,IntTensorOps},tensor::{FloatTensor,IntTensor},wgpu::{CubeBackend,CubeTensor}};
 use burn::cubecl::prelude::*;
 use burn::prelude::{Shape,Tensor};
-use burn::tensor::{DType,Int as IntKind};
+use burn::tensor::{DType,Int as IntKind,IntDType};
 use cubecl::{features::Plane as PlaneFeature,frontend::{Array,Tensor as View}};
+use crate::triplet_head::gpu_byte_evidence::{canonical_index,canonical_weight};
 
 // Execution partition only; all source tokens, including NONE, are contracted.
 const TOKENS_PER_PART:usize=64;
 
 fn output_meta(query:&TensorSpec,source:&TensorSpec,_token_mass:&TensorSpec,_weights:&TensorSpec,
-    _outside:&TensorSpec,_bounds:&TensorSpec)->TensorSpec{
+    _aliases:&TensorSpec,_ranges:&TensorSpec,_outside:&TensorSpec,_bounds:&TensorSpec)->TensorSpec{
     TensorSpec::new(Shape::new([query.shape[0],query.shape[1],source.shape[1].div_ceil(TOKENS_PER_PART),query.shape[2]]),DType::F32)
 }
 #[backend_extension(Cube,Autodiff,Fusion)]
 trait ByteContractionOps:Backend{
     #[fusion(meta=output_meta)]
     fn byte_contract(query:FloatTensor<Self>,source:FloatTensor<Self>,token_mass:FloatTensor<Self>,weights:FloatTensor<Self>,
-        outside:FloatTensor<Self>,bounds:IntTensor<Self>)->FloatTensor<Self>;
+        aliases:IntTensor<Self>,ranges:IntTensor<Self>,outside:FloatTensor<Self>,bounds:IntTensor<Self>)->FloatTensor<Self>;
 }
 
 #[cube(launch,address_type="dynamic")]
-fn contract_kernel<I:Int>(query:&View<f32>,source:&View<f32>,token_mass:&View<f32>,weights:&View<f32>,outside:&View<f32>,
-    bounds:&View<I>,output:&mut View<f32>,
+fn contract_kernel<I:Int>(query:&View<f32>,source:&View<f32>,token_mass:&View<f32>,weights:&View<f32>,
+    aliases:&View<i64>,ranges:&View<i64>,outside:&View<f32>,bounds:&View<I>,output:&mut View<f32>,
     #[comptime] classes:usize,#[comptime] lane_width:usize,#[comptime] part_tokens:usize,#[define(I)] _types:ElemType){
     let row=CUBE_POS as usize*CUBE_DIM_Y as usize+UNIT_POS_Y as usize;
     let lane=UNIT_POS_X as usize;
@@ -46,8 +49,8 @@ fn contract_kernel<I:Int>(query:&View<f32>,source:&View<f32>,token_mass:&View<f3
         let byte=lane+channel*lane_width;query_values[channel]=0.0;totals[channel]=0.0;
         if byte<classes{query_values[channel]=query[field*query.stride(0)+owner*query.stride(1)+byte*query.stride(2)];}
     }
-    if first>=0&&last>=first{
-        let length=(last-first) as usize+2usize;
+    if first>=0&&last+1i64>=first {
+        let length=(last+1i64-first) as usize+1usize;
         let limit=(part+1usize)*part_tokens;let end=if limit<length{limit}else{length};
         let mut position=part*part_tokens;
         while position<end{
@@ -56,13 +59,17 @@ fn contract_kernel<I:Int>(query:&View<f32>,source:&View<f32>,token_mass:&View<f3
             let ob=batch*outside.stride(0)+token*outside.stride(1);
             let mass=token_mass[field*token_mass.stride(0)+owner*token_mass.stride(1)+token*token_mass.stride(2)];
             // A zero-mass token contributes nothing, even if its weighted byte support is empty.
-            if mass!=0.0f32 {
+            if mass!=0.0f32&&token+1usize==source.shape(1) {
+                if lane==0usize {totals[0]+=mass;}
+            } else if mass!=0.0f32 {
             let mut maximum=f32::cast_from(f32::NEG_INFINITY);
             #[unroll]
             for channel in 0..channels{
                 let byte=lane+channel*lane_width;let mut score=f32::cast_from(f32::NEG_INFINITY);
                 if byte<classes{
-                    if outside[ob+byte*outside.stride(2)]==0.0{score=query_values[channel]+source[sb+byte*source.stride(2)];}
+                    if outside[ob+byte*outside.stride(2)]==0.0&&canonical_index(aliases,ranges,batch,owner,token,byte)>=0i64 {
+                        score=query_values[channel]+source[sb+byte*source.stride(2)];
+                    }
                 }
                 scores[channel]=score;maximum=f32::max(maximum,score);
             }
@@ -76,18 +83,20 @@ fn contract_kernel<I:Int>(query:&View<f32>,source:&View<f32>,token_mass:&View<f3
             #[unroll]
             for channel in 0..channels{
                 let byte=lane+channel*lane_width;
-                let weight=if byte<classes{weights[field*weights.stride(0)+owner*weights.stride(1)+byte*weights.stride(2)]}else{0.0f32};
+                let weight=if byte<classes {canonical_weight(weights,aliases,ranges,field,batch,owner,token,byte)}else{0.0f32};
                 scores[channel]=(scores[channel]-maximum)-normalizer+weight;
                 second_maximum=f32::max(second_maximum,scores[channel]);
             }
             if comptime!(lane_width>1){second_maximum=plane_max(second_maximum);}
             let mut second_total=0.0f32;
-            #[unroll]
-            for channel in 0..channels{second_total+=(scores[channel]-second_maximum).exp();}
-            if comptime!(lane_width>1){second_total=plane_sum(second_total);}
-            let second_normalizer=second_total.ln();
-            #[unroll]
-            for channel in 0..channels{totals[channel]+=((scores[channel]-second_maximum)-second_normalizer).exp()*mass;}
+            if second_maximum!=f32::cast_from(f32::NEG_INFINITY) {
+                #[unroll]
+                for channel in 0..channels{second_total+=(scores[channel]-second_maximum).exp();}
+                if comptime!(lane_width>1){second_total=plane_sum(second_total);}
+                let second_normalizer=second_total.ln();
+                #[unroll]
+                for channel in 0..channels{totals[channel]+=((scores[channel]-second_maximum)-second_normalizer).exp()*mass;}
+            }
             }
             position+=1usize;
         }
@@ -103,7 +112,7 @@ fn contract_kernel<I:Int>(query:&View<f32>,source:&View<f32>,token_mass:&View<f3
 }
 
 impl ByteContractionOps for CubeBackend{
-    fn byte_contract(query:CubeTensor,source:CubeTensor,token_mass:CubeTensor,weights:CubeTensor,outside:CubeTensor,
+    fn byte_contract(query:CubeTensor,source:CubeTensor,token_mass:CubeTensor,weights:CubeTensor,aliases:CubeTensor,ranges:CubeTensor,outside:CubeTensor,
         bounds:CubeTensor)->CubeTensor{
         let [fields,owners,classes]=query.shape().dims::<3>();
         let parts=source.shape()[1].div_ceil(TOKENS_PER_PART);
@@ -121,35 +130,37 @@ impl ByteContractionOps for CubeBackend{
             assert!(y<=max_y as usize,"byte contraction dispatch exceeds device workgroup limits");
             let types=dtype_to_storage_type(bounds.dtype);
             let address_type=crate::circuit_log_fused::circuit_address_type(
-                [&query,&source,&token_mass,&weights,&outside,&bounds,&output]);
+                [&query,&source,&token_mass,&weights,&aliases,&ranges,&outside,&bounds,&output]);
             contract_kernel::launch(&client,CubeCount::Static(x as u32,y as u32,1),cube_dim,address_type,
-                query.into_tensor_arg(),source.into_tensor_arg(),token_mass.into_tensor_arg(),weights.into_tensor_arg(),outside.into_tensor_arg(),
+                query.into_tensor_arg(),source.into_tensor_arg(),token_mass.into_tensor_arg(),weights.into_tensor_arg(),aliases.into_tensor_arg(),ranges.into_tensor_arg(),outside.into_tensor_arg(),
                 bounds.into_tensor_arg(),output.clone().into_tensor_arg(),classes,lane_width,TOKENS_PER_PART,types);
         }
         output
     }
 }
 impl<B:Backend+ByteContractionOps,C:CheckpointStrategy> ByteContractionOps for Autodiff<B,C>{
-    fn byte_contract(query:FloatTensor<Self>,source:FloatTensor<Self>,token_mass:FloatTensor<Self>,weights:FloatTensor<Self>,outside:FloatTensor<Self>,
+    fn byte_contract(query:FloatTensor<Self>,source:FloatTensor<Self>,token_mass:FloatTensor<Self>,weights:FloatTensor<Self>,
+        aliases:IntTensor<Self>,ranges:IntTensor<Self>,outside:FloatTensor<Self>,
         bounds:IntTensor<Self>)->FloatTensor<Self>{
         // This is detached decision feedback, never an event-likelihood path.
-        Self::from_inner(B::byte_contract(Self::inner(query),Self::inner(source),Self::inner(token_mass),Self::inner(weights),Self::inner(outside),bounds))
+        Self::from_inner(B::byte_contract(Self::inner(query),Self::inner(source),Self::inner(token_mass),Self::inner(weights),aliases,ranges,Self::inner(outside),bounds))
     }
 }
 
 /// Inputs use field-major ordering. The result retains token partitions so the
 /// final FP32 sum can parallelize across the source as well as slots/bytes.
 /// Token mass is exponentiated once before this op, not redundantly per byte lane.
-pub(crate) fn contract(query:Tensor<3>,source:Tensor<3>,token_mass:Tensor<3>,weights:Tensor<3>,outside:Tensor<3>,
+pub(crate) fn contract(query:Tensor<3>,source:Tensor<3>,token_mass:Tensor<3>,weights:Tensor<3>,source_aliases:Tensor<3,IntKind>,owner_ranges:Tensor<2,IntKind>,outside:Tensor<3>,
     bounds:Tensor<2,IntKind>)->Tensor<4>{
     let [fields,owners,classes]=query.dims();let [batch,tokens,source_classes]=source.dims();
     assert!(!query.device().is_autodiff(),"byte marginal feedback must be detached");
     assert!(classes>0&&batch>0&&tokens>0);assert_eq!(source_classes,classes);assert_eq!(owners%batch,0);
-    assert_eq!(token_mass.dims(),[fields,owners,tokens]);assert_eq!(weights.dims(),[fields,owners,classes]);assert_eq!(outside.dims(),source.dims());
+    assert_eq!(token_mass.dims(),[fields,owners,tokens]);assert_eq!(weights.dims()[..2],[fields,owners]);assert_eq!(outside.dims(),source.dims());
+    assert_eq!(source_aliases.dims(),source.dims());assert_eq!(owner_ranges.dims(),[owners,2]);
     assert_eq!(bounds.dims(),[owners,2]);assert_eq!(bounds.dtype(),DType::I64);
     for tensor in [&query,&source,&token_mass,&weights,&outside]{assert_eq!(tensor.dtype(),DType::F32);}
     Tensor::from_dispatch(<burn::backend::Dispatch as ByteContractionOps>::byte_contract(query.into_dispatch(),source.into_dispatch(),token_mass.into_dispatch(),
-        weights.into_dispatch(),outside.into_dispatch(),bounds.into_dispatch()))
+        weights.into_dispatch(),source_aliases.cast(IntDType::I64).into_dispatch(),owner_ranges.cast(IntDType::I64).into_dispatch(),outside.into_dispatch(),bounds.into_dispatch()))
 }
 
 
@@ -372,7 +383,8 @@ pub(crate) mod tests{
             let weights=Tensor::from_data(TensorData::new(vec![-9.0f32,0.0,-9.0,-9.0],[1,1,4]),device);
             let outside=Tensor::from_data(TensorData::new(vec![0.0f32,0.0,0.0,1.0,0.0,1.0,1.0,1.0],[1,2,4]),device);
             let integer=|values:Vec<i64>,shape:[usize;2]|Tensor::<2,IntKind>::from_data(TensorData::new(values,shape),(device,DType::I64));
-            contract(query,source,mass,weights,outside,integer(vec![0,0],[1,2]))
+            let aliases=Tensor::<3,IntKind>::from_data(TensorData::new(vec![40i64,41,42,-1,-1,-1,-1,-1],[1,2,4]),device);
+            contract(query,source,mass,weights,aliases,integer(vec![40,43],[1,2]),outside,integer(vec![0,0],[1,2]))
                 .to_data().try_to_vec_as::<f32>().unwrap()
         };
         let expected=run(source);let actual=run(wide);
@@ -380,5 +392,65 @@ pub(crate) mod tests{
         for (actual,expected) in actual.into_iter().zip(expected){
             assert!((actual-expected).abs()<=5e-6*(1.0+expected.abs()),"wide-stride byte contraction {actual} != {expected}");
         }
+    }
+
+    fn canonical_contraction_case(device:&burn::tensor::Device) {
+        use burn::tensor::TensorData;
+        let (fields,owners,tokens,classes,canonical)=(4usize,2usize,4usize,3usize,6usize);
+        let qv:Vec<f32>=(0..fields*owners*classes).map(|i|(i as f32%7.0-3.0)*0.2).collect();
+        let sv:Vec<f32>=(0..tokens*classes).map(|i|(i as f32%5.0-2.0)*0.3).collect();
+        let wv:Vec<f32>=(0..fields*owners*canonical).map(|i|if i%canonical==3 {f32::NEG_INFINITY}else{(i as f32%11.0-5.0)*0.25}).collect();
+        let av=vec![40i64,41,-1,41,42,41,42,-1,43,-1,-1,-1];
+        let ov:Vec<f32>=av.iter().map(|&a|if a<0 {1.0}else{0.0}).collect();
+        let mass=vec![0.1f32,0.2,0.3,0.4].repeat(fields*owners);
+        let output=contract(
+            Tensor::from_data(TensorData::new(qv.clone(),[fields,owners,classes]),device),
+            Tensor::from_data(TensorData::new(sv.clone(),[1,tokens,classes]),device),
+            Tensor::from_data(TensorData::new(mass.clone(),[fields,owners,tokens]),device),
+            Tensor::from_data(TensorData::new(wv.clone(),[fields,owners,canonical]),device),
+            Tensor::from_data(TensorData::new(av.clone(),[1,tokens,classes]),device),
+            Tensor::from_data(TensorData::new(vec![40i64,44,40,44],[owners,2]),device),
+            Tensor::from_data(TensorData::new(ov.clone(),[1,tokens,classes]),device),
+            Tensor::from_data(TensorData::new(vec![0i64,2,0,2],[owners,2]),(device,DType::I64)))
+            .sum_dim(2).reshape([fields,owners,classes]).to_data().try_to_vec_as::<f32>().unwrap();
+        for field in 0..fields {for owner in 0..owners {
+            let qb=(field*owners+owner)*classes;let wb=(field*owners+owner)*canonical;
+            let mut expected=[0.4f64,0.0,0.0];
+            for token in 0..tokens-1 {
+                let mut weighted=[0.0f64;3];
+                for byte in 0..classes {
+                    if ov[token*classes+byte]==0.0 {
+                        let local=(av[token*classes+byte]-40) as usize;
+                        weighted[byte]=(f64::from(qv[qb+byte]+sv[token*classes+byte])+f64::from(wv[wb+local])).exp();
+                    }
+                }
+                let total=weighted.iter().sum::<f64>();
+                for byte in 0..classes {expected[byte]+=f64::from(mass[(field*owners+owner)*tokens+token])*weighted[byte]/total;}
+            }
+            for byte in 0..classes {
+                assert!((f64::from(output[qb+byte])-expected[byte]).abs()<3e-5,"canonical contraction field={field} owner={owner} byte={byte}");
+            }
+            assert!((output[qb..qb+classes].iter().sum::<f32>()-1.0).abs()<3e-5);
+        }}
+        // An empty raw range still has one positive NONE outcome. Its byte is
+        // deterministic even when every nominal byte mask excludes it.
+        let singleton=contract(Tensor::full([4,1,3],7.0,device),Tensor::full([1,1,3],-9.0,device),
+            Tensor::full([4,1,1],0.75,device),Tensor::full([4,1,2],13.0,device),
+            Tensor::full([1,1,3],-1,device),Tensor::from_data(TensorData::new(vec![10i64,10],[1,2]),device),
+            Tensor::ones([1,1,3],device),Tensor::from_data(TensorData::new(vec![0i64,-1],[1,2]),(device,DType::I64)))
+            .to_data().try_to_vec_as::<f32>().unwrap();
+        assert_eq!(singleton,vec![0.75,0.0,0.0].repeat(4));
+    }
+
+    #[test]
+    fn canonical_byte_contraction_normalization_cube_cpu() {
+        canonical_contraction_case(&burn::tensor::Device::cpu());
+    }
+
+    #[test]
+    #[ignore="CUDA backend; requires DRE_TEST_GPU=1"]
+    fn canonical_byte_contraction_normalization_gpu() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+        canonical_contraction_case(&dre_core::gpu_device());
     }
 }

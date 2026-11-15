@@ -371,11 +371,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                         loss+=f64::from(host(objective.total.inner())[0]);tokens+=objective.tokens;slots+=objective.slots;
                         let values=host(objective.denoising_metrics.inner().reshape([JOINT_METRIC_VALUES]));
                         for (sum,values) in denoising_values.chunks_exact_mut(JOINT_METRIC_WIDTH).zip(values.chunks_exact(JOINT_METRIC_WIDTH)) {
-                            for index in 0..11 {sum[index]+=f64::from(values[index])*if index==5{f64::from(values[10])}else{1.0};}
-                            for index in 11..20 {sum[index]+=f64::from(values[index])*f64::from(values[10]);}
-                            sum[20]+=f64::from(values[20]);
-                            for index in 21..41 {sum[index]+=f64::from(values[index])*f64::from(values[10]);}
-                            for index in 41..JOINT_METRIC_WIDTH {sum[index]+=f64::from(values[index]);}
+                            accumulate_denoising_metrics(sum,values);
                         }
                         if let Some(grads)=objective.gradients.take(){
                             let _phase=profile::phase("microbatch.finish_gradients",||device.clone());
@@ -383,11 +379,13 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                         }else{recovery.leave();}
                     },
                     Err(error) if error.starts_with("non-finite triplet objective")=>{
-                        write_phase_value(&phase_log,json!({"kind":"microbatch_failed","step":step,"microbatch":micro,"error":error}))?;
+                        write_phase_value(&phase_log,json!({"kind":"microbatch_failed","step":step,"microbatch":micro,
+                            "nonfinite_failures":1,"error":error}))?;
                         objective_failure=Some(error);recovery.leave();break;
                     },
                     Err(error)=>{
-                        write_phase_value(&phase_log,json!({"kind":"microbatch_failed","step":step,"microbatch":micro,"error":error}))?;
+                        write_phase_value(&phase_log,json!({"kind":"microbatch_failed","step":step,"microbatch":micro,
+                            "nonfinite_failures":usize::from(error.contains("non-finite")||error.contains("nonfinite")),"error":error}))?;
                         return Err(error);
                     },
                 }
@@ -402,11 +400,6 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                 recovery.finish_gradient_clip(&model,&grads);
                 (grads,norm)};
             if objective_failure.is_none()&&norm.is_finite()&&loss.is_finite(){
-                for values in denoising_values.chunks_exact_mut(JOINT_METRIC_WIDTH){
-                    let rows=values[10].max(1.0);values[5]/=rows;
-                    for value in &mut values[11..20]{*value/=rows;}
-                    for value in &mut values[21..41]{*value/=rows;}
-                }
                 break(grads,norm,loss,denoising_values,tokens,slots);
             }
             eprintln!("nonfinite_update step={step} loss={loss} gradient_norm={norm} objective_failure={objective_failure:?}");
@@ -580,7 +573,8 @@ pub fn profile_microbatch(options:&ProductionOptions,batch:usize)->Result<Value,
 #[path="production_query.rs"]
 mod source_training;
 pub(crate) use source_training::{gold_likelihood,triplet_objective,triplet_plans};
-use source_training::{triplet_slot_count,JOINT_METRIC_WIDTH,JOINT_METRIC_VALUES,denoising_report,denoising_values_report};
+use source_training::{triplet_slot_count,JOINT_METRIC_WIDTH,JOINT_METRIC_VALUES,denoising_report,
+    denoising_values_report,accumulate_denoising_metrics};
 
 #[cfg(test)]
 mod phase_telemetry_tests {
@@ -883,9 +877,10 @@ mod phase_telemetry_tests {
             .map(|line|serde_json::from_str::<Value>(line).unwrap()).collect::<Vec<_>>();
         assert_eq!(records.len(),2);
         assert_eq!(records[1]["kind"],"phase_values");
-        assert_eq!(records[1]["metrics"]["known_targets"],1);
-        assert_eq!(records[1]["metrics"]["field_visibility"].as_array().unwrap().len(),9);
-        assert_eq!(records[1]["metrics"]["evidence_strengths"].as_array().unwrap().len(),9);
+        assert_eq!(records[1]["metrics"]["known_targets"],json!(1.0));
+        assert_eq!(records[1]["metrics"]["field_visibility"].as_array().unwrap().len(),5);
+        assert_eq!(records[1]["metrics"]["evidence_strengths"].as_array().unwrap().len(),5);
+        assert_eq!(records[1]["metrics"]["field_time_inputs"].as_array().unwrap().len(),5);
         assert_eq!(records[1]["session_id"],begin["session_id"]);
         let measurement=timer.finish();
         assert_eq!(measurement.readbacks.calls,1);

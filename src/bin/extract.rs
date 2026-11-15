@@ -104,6 +104,7 @@ fn run(options: Options) -> Result<(), String> {
     let mut extractor = Extractor::from_bundle(&options.bundle).map_err(|e| e.to_string())?;
     extractor.output_schema = options.output_schema;
     extractor.capture_diagnostics=options.report.is_some();
+    extractor.record_step_readouts=options.report.is_some();
     if let Some(path)=options.entity_facts {
         let json=std::fs::read_to_string(&path).map_err(|e|format!("{}: {e}",path.display()))?;
         extractor.entity_facts=Some(serde_json::from_str(&json).map_err(|e|format!("{}: {e}",path.display()))?);

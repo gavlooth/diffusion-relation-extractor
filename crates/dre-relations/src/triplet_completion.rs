@@ -1,0 +1,505 @@
+//! Detached whole-document clean draws and canonical variational completions.
+use super::*;
+use crate::field_state::FieldAssignment;
+use crate::gpu_sampling::GpuJointSample;
+use burn::tensor::{IndexingUpdateOp,activation::log_softmax};
+use std::collections::{BTreeMap,BTreeSet};
+
+#[derive(Debug,Clone)]
+pub struct CleanCompletion {
+    pub assignments:Vec<Option<FieldAssignment>>,
+    pub complete_events:JointGoldEvents,
+    pub byte_alternatives:Vec<Vec<[usize;4]>>,
+    /// Canonical log P(X | B), with root and all encoding aliases integrated.
+    pub log_probability:Tensor<2>,
+}
+
+type EventRows=BTreeMap<(usize,usize,[i64;5]),BTreeSet<[usize;4]>>;
+
+fn assemble_events(rows:EventRows,known:Vec<bool>,groups:usize,weights:Option<Tensor<1>>,device:&Device)
+    ->Result<(JointGoldEvents,Vec<Vec<[usize;4]>>),String> {
+    let mut query=Vec::with_capacity(rows.len());
+    let mut values=Vec::with_capacity(rows.len()*5);
+    let mut group=Vec::with_capacity(rows.len());
+    let mut bytes=Vec::with_capacity(rows.len());
+    let mut present=vec![false;groups];
+    for ((id,owner,tuple),alternatives) in rows {
+        present[id]=true;
+        query.push(owner as i64);values.extend(tuple);group.push(id as i64);
+        bytes.push(alternatives.into_iter().collect());
+    }
+    if present.iter().any(|&present|!present) {return Err("observed event has no supplied-inventory completion".into());}
+    let mut events=JointGoldEvents::from_host(query,values,group,known,groups,device);
+    if let Some(weights)=weights {events.group_weight=weights;}
+    Ok((events,bytes))
+}
+
+fn mix(mut value:u64)->u64 {
+    value=(value^(value>>30)).wrapping_mul(0xbf58476d1ce4e5b9);
+    value=(value^(value>>27)).wrapping_mul(0x94d049bb133111eb);
+    value^(value>>31)
+}
+fn time_identity(times:&[usize;5])->usize {
+    times.iter().fold(0x636c65616e74696du64,|key,&time|mix(key^time as u64)) as usize
+}
+
+struct CleanUniforms {
+    documents:Tensor<2>,slots:Tensor<3>,bytes:Tensor<4>,events:Tensor<1>,byte_unions:Tensor<1>,
+}
+
+impl TripletStep {
+    fn clean_uniforms(&self,reference:&FieldReference,keys:&[Vec<u64>],logical_ids:&[usize],seed:u64,purpose:usize)
+        ->Result<CleanUniforms,String> {
+        let [batch,queries,_]=self.hidden.dims();let owners=batch*queries;let device=self.hidden.device();
+        if keys.len()!=batch||logical_ids.len()!=owners||self.noise_indices.len()!=owners {
+            return Err("clean draw source/slot identity shape mismatch".into());
+        }
+        let documents=self.context.document_ranges.iter().map(|row|row.len()).max().unwrap_or(0).max(1);
+        let mut roots=vec![0.0;batch*documents];let mut slots=vec![0.0;owners*5];
+        let mut bytes=vec![0.0;owners*4];let mut events=vec![0.0;owners];let mut byte_unions=events.clone();
+        for row in 0..batch {
+            if keys[row].len()!=self.context.document_ranges[row].len() {return Err("clean draw document keys differ from source".into());}
+            for (document,&key) in keys[row].iter().enumerate() {
+                let mut identities=Vec::new();
+                for query in 0..queries {
+                    let owner=row*queries+query;
+                    if reference.owner_document(owner)!=self.context.slot_documents[row][query].map(|doc|(row,doc)) {
+                        return Err("clean draw reference differs from source documents".into());
+                    }
+                    if self.context.slot_documents[row][query]!=Some(document) {continue;}
+                    if reference.logical_slot(owner)!=Some(logical_ids[owner]) {return Err("clean draw logical slot differs from reference".into());}
+                    let times=self.noise_indices[owner];let identity=time_identity(&times);
+                    identities.push((logical_ids[owner],times));
+                    for field in 0..5 {
+                        slots[owner*5+field]=indexed_uniform(seed,key,purpose,logical_ids[owner],times[field],field+1);
+                    }
+                    for field in 0..4 {
+                        bytes[owner*4+field]=indexed_uniform(seed,key,purpose,logical_ids[owner],times[field+1],field+8);
+                    }
+                    events[owner]=indexed_uniform(seed,key,purpose,logical_ids[owner],identity,16);
+                    byte_unions[owner]=indexed_uniform(seed,key,purpose,logical_ids[owner],identity,17);
+                }
+                identities.sort_unstable_by_key(|(slot,_)|*slot);
+                let identity=identities.into_iter().fold(0x646f63726f6f7431u64,|hash,(slot,times)|
+                    mix(mix(hash^slot as u64)^time_identity(&times) as u64));
+                roots[row*documents+document]=indexed_uniform(seed,key,purpose,0,identity as usize,0);
+            }
+        }
+        Ok(CleanUniforms {documents:float(roots,[batch,documents],&device),slots:float(slots,[batch,queries,5],&device),
+            bytes:float(bytes,[batch,queries,1,4],&device),events:float(events,[owners],&device),byte_unions:float(byte_unions,[owners],&device)})
+    }
+
+    /// Expand only partial supplied-inventory events. Unknown source endpoints
+    /// are otherwise integrated by the circuit, never enumerated or set to EMPTY.
+    pub(super) fn canonical_raw_events(&self,gold:&JointGoldEvents,bytes:&[Vec<[usize;4]>])
+        ->Result<(JointGoldEvents,Vec<Vec<[usize;4]>>),String> {
+        if bytes.len()!=gold.queries().len() {return Err("byte alternatives differ from token events".into());}
+        let partial=(0..gold.groups).any(|group| {
+            let known=&gold.known_fields()[group*5+1..group*5+5];
+            known.iter().any(|&known|known)&&!known.iter().all(|&known|known)
+        });
+        let Some(supplied)=self.supplied_spans.as_ref().filter(|_|partial) else {return Ok((gold.clone(),bytes.to_vec()));};
+        let [batch,queries,_]=self.hidden.dims();let mut known=gold.known_fields().to_vec();let mut rows=EventRows::new();
+        for (event,alternatives) in bytes.iter().enumerate() {
+            let group=gold.alternative_groups()[event] as usize;let owner=gold.queries()[event] as usize;
+            if owner>=batch*queries {return Err("observed event owner is outside source slots".into());}
+            let row=owner/queries;let query=owner%queries;
+            let document=self.context.slot_documents[row][query].ok_or("observed event addresses padding")?;
+            let mask=&gold.known_fields()[group*5..group*5+5];
+            let tuple:[i64;5]=gold.coordinates()[event*5..event*5+5].try_into().unwrap();
+            let endpoint_known=mask[1..].iter().any(|&known|known);
+            if !endpoint_known||mask[1..].iter().all(|&known|known) {
+                rows.entry((group,owner,tuple)).or_default().extend(alternatives.iter().copied());continue;
+            }
+            if mask[0]&&tuple[0] as usize==self.no_relation {continue;}
+            known[group*5+1..group*5+5].fill(true);
+            let inventory=&supplied.spans[row][document];
+            for &subject in inventory {for &object in inventory {
+                let tokens=[subject[0],subject[1],object[0],object[1]];
+                let selected=[subject[2],subject[3],object[2],object[3]];
+                let matches=alternatives.iter().any(|bytes|(0..4).all(|field| {
+                    if !mask[field+1] {return true;}
+                    let target=PointerEndpoint {token:tuple[field+1] as usize,byte_offset:bytes[field]};
+                    let actual=PointerEndpoint {token:tokens[field],byte_offset:selected[field]};
+                    self.context.legal(row,query,target)&&self.context.raw_offset(row,target)==self.context.raw_offset(row,actual)
+                        &&target.token!=self.context.none
+                }));
+                if matches {
+                    let tuple=[tuple[0],tokens[0] as i64,tokens[1] as i64,tokens[2] as i64,tokens[3] as i64];
+                    rows.entry((group,owner,tuple)).or_default().insert(selected);
+                }
+            }}
+        }
+        let mut present=vec![false;gold.groups];
+        for &(group,_,_) in rows.keys(){present[group]=true;}
+        for (group,&present) in present.iter().enumerate() {if !present {
+            let event=gold.alternative_groups().iter().position(|&id|id as usize==group).unwrap();
+            let owner=gold.queries()[event] as usize;
+            known[group*5..group*5+5].fill(true);
+            // Preserve a genuine zero-mass event, not an invented completion.
+            // Canonical EMPTY cannot have these active NONE endpoints.
+            rows.entry((group,owner,[self.no_relation as i64,self.context.none as i64,self.context.none as i64,
+                self.context.none as i64,self.context.none as i64])).or_default().insert([0;4]);
+        }}
+        assemble_events(rows,known,gold.groups,Some(gold.group_weight.clone()),&self.hidden.device())
+    }
+
+    fn conditional_byte_union(&self,gold:&JointGoldEvents,alternatives:&[Vec<[usize;4]>],selected:Tensor<1,Int>,
+        bytes:Tensor<3,Int>,uniforms:Tensor<1>)->Result<(Tensor<3,Int>,Tensor<1,Bool>),String> {
+        let [batch,queries,_]=self.hidden.dims();let owners=batch*queries;let device=self.hidden.device();
+        let count=gold.queries().len();
+        if count==0 {return Ok((bytes,boolean(vec![true;owners],[owners],&device)));}
+        let mut points=Vec::<[usize;4]>::new();let mut point_map=BTreeMap::new();
+        let mut point_indices=Vec::new();let mut point_groups=Vec::new();
+        let mut tuple_bytes=Vec::new();let mut event_tuples=vec![Vec::new();count];let mut masks=Vec::with_capacity((count+1)*4);
+        for (event,alternatives) in alternatives.iter().enumerate() {
+            let group=gold.alternative_groups()[event] as usize;let owner=gold.queries()[event] as usize;
+            let mask=&gold.known_fields()[group*5+1..group*5+5];masks.extend_from_slice(mask);
+            let tokens:[usize;4]=std::array::from_fn(|field|gold.coordinates()[event*5+field+1] as usize);
+            let inventory=self.supplied_spans.as_ref().map(|supplied| {
+                let document=self.context.slot_documents[owner/queries][owner%queries].unwrap();
+                &supplied.spans[owner/queries][document]
+            });
+            let candidates: BTreeSet<[usize;4]>=if !mask.iter().any(|&known|known) {
+                [[0;4]].into_iter().collect()
+            }else{
+                alternatives.iter().copied().filter(|bytes| {
+                    (0..4).all(|field|!mask[field]||self.context.legal(owner/queries,owner%queries,
+                        PointerEndpoint {token:tokens[field],byte_offset:bytes[field]}))
+                        &&inventory.is_none_or(|inventory|(0..2).all(|role|inventory.contains(
+                            &[tokens[role*2],tokens[role*2+1],bytes[role*2],bytes[role*2+1]])))
+                }).map(|bytes|std::array::from_fn(|field|if mask[field]{bytes[field]}else{0})).collect()
+            };
+            for bytes in candidates {
+                let tuple=tuple_bytes.len();tuple_bytes.push(bytes);event_tuples[event].push(tuple);
+                for field in 0..4 {if mask[field] {
+                    let point=[field,owner,tokens[field],bytes[field]];
+                    let index=*point_map.entry(point).or_insert_with(||{let index=points.len();points.push(point);index});
+                    point_indices.push(index as i32);point_groups.push(tuple as i32);
+                }}
+            }
+        }
+        let tuples=tuple_bytes.len();let refs=point_indices.len();
+        let scores=if refs==0 {Tensor::zeros([tuples],&device)}else {
+            let probabilities=self.raw_byte_point_log_probs(&points).select(0,int(point_indices,[refs],&device));
+            Tensor::zeros([tuples],&device).select_assign(0,int(point_groups,[refs],&device),probabilities,IndexingUpdateOp::Add)
+        };
+        let width=event_tuples.iter().map(Vec::len).max().unwrap_or(0).max(1);
+        let mut table=vec![-1i32;(count+1)*width];
+        for (event,tuples) in event_tuples.iter().enumerate() {for (rank,&tuple) in tuples.iter().enumerate(){table[event*width+rank]=tuple as i32;}}
+        table[count*width]=tuples as i32;
+        let table=int(table,[count+1,width],&device);let absent=table.clone().lower_elem(0);
+        let scores=Tensor::cat(vec![scores,Tensor::zeros([1],&device)],0)
+            .select(0,table.clone().mask_fill(absent.clone(),0).reshape([(count+1)*width])).reshape([count+1,width])
+            .mask_fill(absent,f32::NEG_INFINITY);
+        let unknown=selected.clone().lower_elem(0);
+        let selected=selected.mask_fill(unknown,count as i64);
+        let scores=scores.select(0,selected.clone());let no_mass=scores.clone().equal_elem(f32::NEG_INFINITY).all_dim(1);
+        let probability=log_softmax(scores.mask_fill(no_mass.clone().expand([owners,width]),0.0),1)
+            .mask_fill(no_mass.expand([owners,width]),f32::NEG_INFINITY).exp();
+        let choices=crate::byte_contraction::selected_byte_choices(probability,uniforms,
+            Tensor::<1,Int>::arange(0..owners as i64,&device));
+        let unsupported=choices.clone().lower_elem(0);
+        let indices=table.select(0,selected.clone()).gather(1,choices.mask_fill(unsupported.clone(),0).reshape([owners,1])).reshape([owners]);
+        let unsupported=unsupported.bool_or(indices.clone().lower_elem(0));
+        tuple_bytes.push([0;4]);masks.extend([false;4]);
+        let values=int(tuple_bytes.into_iter().flat_map(|bytes|bytes.map(|byte|byte as i32)).collect(),[tuples+1,4],&device)
+            .select(0,indices.mask_fill(unsupported.clone(),0));
+        let mask=boolean(masks,[count+1,4],&device).select(0,selected);
+        Ok((bytes.reshape([owners,4]).mask_where(mask,values).reshape([owners,1,4]),unsupported.bool_not()))
+    }
+
+    fn clean_assignments(&self,sample:GpuJointSample,reference:&FieldReference)->Result<Vec<Option<FieldAssignment>>,String> {
+        let [batch,queries,_,_]=sample.tokens.dims();let owners=batch*queries;
+        let valid=dre_core::profile::host_readback("clean_assignment_valid",||sample.valid.to_data().try_to_vec_as::<bool>()).map_err(|error|format!("clean draw validity: {error:?}"))?;
+        let tokens=dre_core::profile::host_readback("clean_assignment_tokens",||sample.tokens.to_data().try_to_vec_as::<i64>()).map_err(|error|format!("clean draw tokens: {error:?}"))?;
+        let bytes=dre_core::profile::host_readback("clean_assignment_bytes",||sample.bytes.to_data().try_to_vec_as::<i64>()).map_err(|error|format!("clean draw bytes: {error:?}"))?;
+        let mut assignments=Vec::with_capacity(owners);
+        for owner in 0..owners {
+            if reference.owner_document(owner).is_none() {assignments.push(None);continue;}
+            if !valid[owner] {return Err(format!("undefined clean document conditional at slot {owner}"));}
+            let relation=usize::try_from(tokens[owner*5]).map_err(|_|"negative clean relation")?;
+            if relation>=self.relations.dims()[0] {return Err("clean relation outside current inventory".into());}
+            let mut endpoints=[PointerEndpoint {token:self.context.none,byte_offset:0};4];
+            if relation!=self.no_relation {for field in 0..4 {
+                let token=usize::try_from(tokens[owner*5+field+1]).map_err(|_|"negative clean endpoint token")?;
+                let byte_offset=usize::try_from(bytes[owner*4+field]).map_err(|_|"negative clean endpoint byte")?;
+                let endpoint=PointerEndpoint {token,byte_offset};
+                if reference.canonical_index(owner,endpoint).is_none() {return Err("clean endpoint outside canonical source support".into());}
+                endpoints[field]=endpoint;
+            }}
+            assignments.push(Some(FieldAssignment {relation,endpoints}));
+        }
+        Ok(assignments)
+    }
+
+    fn complete_raw_events(&self,assignments:&[Option<FieldAssignment>],reference:&FieldReference)
+        ->Result<(JointGoldEvents,Vec<Vec<[usize;4]>>),String> {
+        let mut rows=EventRows::new();let mut known=Vec::new();let mut groups=0;
+        for (owner,assignment) in assignments.iter().enumerate() {
+            let Some(assignment)=assignment else {continue;};let group=groups;groups+=1;
+            if assignment.relation==self.no_relation {
+                known.extend([true,false,false,false,false]);
+                rows.entry((group,owner,[self.no_relation as i64,0,0,0,0])).or_default().insert([0;4]);continue;
+            }
+            known.extend([true;5]);
+            let indices:Vec<_>=assignment.endpoints.iter().map(|&endpoint|reference.canonical_index(owner,endpoint)
+                .ok_or_else(||"completion endpoint outside canonical support".to_string())).collect::<Result<_,_>>()?;
+            let aliases:[&[PointerEndpoint];4]=std::array::from_fn(|field|reference.aliases(owner,indices[field]));
+            if aliases.iter().any(|aliases|aliases.is_empty()) {return Err("active completion endpoint has no source alias".into());}
+            for &ss in aliases[0] {for &se in aliases[1] {for &os in aliases[2] {for &oe in aliases[3] {
+                let endpoints=[ss,se,os,oe];
+                let tuple=[assignment.relation as i64,ss.token as i64,se.token as i64,os.token as i64,oe.token as i64];
+                rows.entry((group,owner,tuple)).or_default().insert(endpoints.map(|endpoint|endpoint.byte_offset));
+            }}}}
+        }
+        assemble_events(rows,known,groups,None,&self.hidden.device())
+    }
+
+    pub fn sample_clean(&self,reference:&FieldReference,keys:&[Vec<u64>],logical_ids:&[usize],seed:u64,purpose:usize)
+        ->Result<Vec<Option<FieldAssignment>>,String> {
+        let own=self.read_only_own();let uniforms=own.clean_uniforms(reference,keys,logical_ids,seed,purpose)?;
+        let sample=own.sampling_source.sample_joint(own.prepared(),own.byte_projection(),&own.context,own.byte_log_evidence.as_ref(),
+            &uniforms.documents,&uniforms.slots,&uniforms.bytes,own.no_relation);
+        own.clean_assignments(sample,reference)
+    }
+
+    pub fn complete_conditioned(&self,gold:&JointGoldEvents,bytes:&[Vec<[usize;4]>],reference:&FieldReference,
+        keys:&[Vec<u64>],logical_ids:&[usize],seed:u64,purpose:usize)->Result<CleanCompletion,String> {
+        let own=self.read_only_own();let (gold,bytes)=own.canonical_raw_events(gold,bytes)?;
+        let factors=own.raw_log_factors(&gold,&bytes);let prepared=own.prepared();
+        let observed_nll=prepared.joint_event_nll_with_log_factors(&gold,&factors);
+        let values=dre_core::profile::host_readback("completion_observed_nll",||observed_nll.to_data().try_to_vec_as::<f32>())
+            .map_err(|error|format!("completion event likelihood: {error:?}"))?;
+        if values.iter().any(|value|!value.is_finite()) {return Err("observed document event has zero or nonfinite conditional probability".into());}
+        let uniforms=own.clean_uniforms(reference,keys,logical_ids,seed,purpose)?;
+        let (draws,selected)=prepared.sample_event(&gold,&factors,&uniforms.documents,&uniforms.slots,&uniforms.events);
+        let mut sample=own.sampling_source.sample_joint_bytes(&draws,own.byte_projection(),&own.context,
+            &uniforms.bytes,own.byte_log_evidence.as_ref(),own.no_relation);
+        let (bytes,valid)=own.conditional_byte_union(&gold,&bytes,selected,sample.bytes,uniforms.byte_unions)?;
+        let [batch,queries,_]=sample.valid.dims();sample.bytes=bytes;sample.valid=sample.valid.bool_and(valid.reshape([batch,queries,1]));
+        let assignments=own.clean_assignments(sample,reference)?;
+        let (complete_events,byte_alternatives)=own.complete_raw_events(&assignments,reference)?;
+        let complete_nll=prepared.joint_event_nll_with_log_factors(&complete_events,&own.raw_log_factors(&complete_events,&byte_alternatives));
+        let log_probability=observed_nll-complete_nll;
+        let values=dre_core::profile::host_readback("completion_canonical_log_probability",||log_probability.to_data().try_to_vec_as::<f32>())
+            .map_err(|error|format!("canonical completion probability: {error:?}"))?;
+        if values.iter().any(|value|!value.is_finite()||*value>crate::joint_circuit::EVENT_NLL_ROUNDOFF_TOLERANCE as f32) {
+            return Err("canonical completion probability is nonfinite or exceeds one".into());
+        }
+        Ok(CleanCompletion {assignments,complete_events,byte_alternatives,log_probability})
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dre_core::DocumentLayout;
+
+    fn fixture(supplied:bool)->(TripletStep,FieldReference,Vec<Vec<u64>>,Vec<usize>) {
+        let device=Device::cpu();
+        let plan=SlotPlan::queries(&DocumentLayout::one_document_per_row(&[2],2),&[vec![2]]).unwrap();
+        let context=SourcePointerContext::new(&plan,Tensor::zeros([1,2,2],&device),
+            &[crate::pointer::SourcePointerDocument {row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,2),(0,2)]}],
+            Tensor::zeros([2],&device)).unwrap();
+        let model=JointCircuitConfig::new(2).with_states(2).init(&device);
+        let hidden=Tensor::zeros([1,2,2],&device);let relation_logits=Tensor::zeros([1,2,3],&device);
+        let token_logits=std::array::from_fn(|_|Tensor::zeros([1,2,3],&device));
+        let byte_queries=std::array::from_fn(|_|Tensor::zeros([1,2,2],&device));
+        let relations=Tensor::zeros([3,2],&device);let supplied_evidence=CircuitEvidence::empty(1,2,&device);
+        let call=model.call(hidden.clone(),relation_logits.clone(),&token_logits,&model.endpoint_tables(&context),&relations,
+            &RelationDomains::all_source(&context,3,0),&Tensor::ones([1,2],&device),&supplied_evidence);
+        let circuit=call.with_document_root(Tensor::zeros([1,1,2],&device),Tensor::zeros([1,2,2,2],&device))
+            .weighted(&[None,None,None,None,None],0);
+        let spans=vec![vec![vec![[0,0,0,1],[1,1,1,2]]]];
+        let projection=GpuByteProjection::new(&byte_queries,&context);
+        let sampling_source=Arc::new(GpuSamplingSource::new(&context,supplied.then_some(spans.as_slice())).unwrap());
+        let mut step=TripletStep {circuit,supplied:supplied_evidence,relations,hidden,relation_logits,token_logits,byte_queries,
+            evidence_strengths:Tensor::zeros([1,2,5],&device),visibility:Tensor::zeros([1,2,5],&device),
+            context:context.clone(),byte_log_evidence:None,sampling_source,noise_indices:vec![[TRIPLET_STEPS;5];2],
+            byte_source:projection.source.clone(),byte_projection:OnceLock::from(Arc::new(projection)),supplied_spans:None,
+            no_relation:0,prepared:OnceLock::new(),decisions:OnceLock::new(),read_only:OnceLock::new()};
+        if supplied {
+            let inventory=step.prepare_supplied_spans(&spans,0).unwrap();
+            step.circuit=step.circuit.with_supplied_spans(Some(inventory.clone()));step.supplied_spans=Some(inventory);
+        }
+        let reference=FieldReference::new(&plan,&context).unwrap();
+        let logical_ids=(0..2).map(|owner|reference.logical_slot(owner).unwrap()).collect();
+        (step,reference,vec![vec![12345]],logical_ids)
+    }
+
+    #[test]
+    fn canonical_completion_point_mass_has_zero_alias_entropy_cube_cpu() {
+        let (step,reference,keys,logical_ids)=fixture(false);
+        let target=Some(FieldAssignment {relation:1,endpoints:[PointerEndpoint {token:0,byte_offset:0};4]});
+        let (gold,bytes)=step.complete_raw_events(&[target.clone(),target],&reference).unwrap();
+        assert_eq!(gold.queries().len(),32,"all sixteen endpoint encodings per slot remain in the event");
+        let completion=step.complete_conditioned(&gold,&bytes,&reference,&keys,&logical_ids,7,43).unwrap();
+        let log=completion.log_probability.to_data().try_to_vec_as::<f32>().unwrap();
+        assert!(log.iter().all(|value|value.abs()<1e-5),"canonical completion entropy is zero, not encoding entropy: {log:?}");
+        for (owner,assignment) in completion.assignments.iter().enumerate() {
+            let assignment=assignment.as_ref().unwrap();assert_eq!(assignment.relation,1);
+            assert!(assignment.endpoints.iter().all(|&endpoint|reference.canonical_index(owner,endpoint)==Some(0)));
+        }
+    }
+
+    #[test]
+    fn completion_preserves_correlated_byte_union_and_unknown_slot_cube_cpu() {
+        let (step,reference,keys,logical_ids)=fixture(false);
+        let device=step.hidden.device();let mut rows=EventRows::new();
+        for code in 0..16 {
+            let tuple=[1,code&1,(code>>1)&1,(code>>2)&1,(code>>3)&1];
+            rows.entry((0,0,tuple)).or_default().extend([[0,1,0,1],[1,2,1,2]]);
+        }
+        let (gold,bytes)=assemble_events(rows,vec![true;5],1,None,&device).unwrap();
+        let completion=step.complete_conditioned(&gold,&bytes,&reference,&keys,&logical_ids,17,43).unwrap();
+        let first=completion.assignments[0].as_ref().unwrap();
+        let raw=first.endpoints.map(|endpoint|step.context.raw_offset(0,endpoint).unwrap());
+        assert!([[0,1,0,1],[1,2,1,2]].contains(&raw),"correlated byte alternatives must not factorize: {raw:?}");
+        let unknown=completion.assignments[1].as_ref().unwrap();
+        let mut expected=-2.0f64.ln()-3.0f64.ln();
+        if unknown.relation!=0 {for &endpoint in &unknown.endpoints {
+            expected+=if endpoint.token==step.context.none {(1.0f64/3.0).ln()}else{(2.0f64/9.0).ln()};
+        }}
+        let actual=completion.log_probability.to_data().try_to_vec_as::<f32>().unwrap()[0] as f64;
+        assert!((actual-expected).abs()<2e-5,"canonical unknown-slot integration: {actual} != {expected}");
+    }
+
+    #[test]
+    fn supplied_partial_completion_matches_raw_alias_and_excludes_empty_cube_cpu() {
+        let (step,reference,keys,logical_ids)=fixture(true);let device=step.hidden.device();
+        // The observed address is an alias of the inventory's token-zero start.
+        let gold=JointGoldEvents::from_host(vec![0],vec![0,1,0,0,0],vec![0],
+            vec![false,true,false,false,false],1,&device);
+        let completion=step.complete_conditioned(&gold,&[vec![[0;4]]],&reference,&keys,&logical_ids,31,43).unwrap();
+        let assignment=completion.assignments[0].as_ref().unwrap();
+        assert_ne!(assignment.relation,0,"an observed active endpoint excludes canonical EMPTY");
+        assert_eq!(step.context.raw_offset(0,assignment.endpoints[0]),Some(0));
+        assert_eq!(step.context.raw_offset(0,assignment.endpoints[1]),Some(1));
+        let (expanded,_)=step.canonical_raw_events(&gold,&[vec![[0;4]]]).unwrap();
+        assert!(expanded.known_fields()[1..5].iter().all(|&known|known));
+    }
+    #[test]
+    fn clean_draw_keeps_positive_none_and_integrates_empty_endpoints_cube_cpu() {
+        let (mut step,reference,keys,logical_ids)=fixture(false);
+        let device=step.hidden.device();let targets=[2usize,0,1,0];
+        let weights=std::array::from_fn(|field|Some(if field==0 {
+            float(vec![f32::NEG_INFINITY,0.0,f32::NEG_INFINITY,0.0,f32::NEG_INFINITY,f32::NEG_INFINITY],[1,2,3],&device)
+        }else{
+            let mut values=vec![f32::NEG_INFINITY;6];values[targets[field-1]]=0.0;
+            float(values,[1,2,3],&device)
+        }));
+        step.circuit=step.circuit.weighted(&weights,0);
+        let assignments=step.sample_clean(&reference,&keys,&logical_ids,57,45).unwrap();
+        let positive=assignments[0].as_ref().unwrap();assert_eq!(positive.relation,1);
+        assert_eq!(positive.endpoints.map(|endpoint|endpoint.token),targets);
+        assert_eq!(positive.endpoints[0].byte_offset,0);
+        let empty=assignments[1].as_ref().unwrap();assert_eq!(empty.relation,0);
+        assert!(empty.endpoints.iter().all(|endpoint|endpoint.token==step.context.none&&endpoint.byte_offset==0));
+    }
+
+    #[test]
+    fn impossible_partial_inventory_event_retains_zero_mass_cube_cpu() {
+        let (step,reference,keys,logical_ids)=fixture(true);let device=step.hidden.device();
+        let gold=JointGoldEvents::from_host(vec![0],vec![0,2,0,0,0],vec![0],
+            vec![false,true,false,false,false],1,&device);
+        let (expanded,bytes)=step.canonical_raw_events(&gold,&[vec![[0;4]]]).unwrap();
+        let nll=step.prepared().joint_event_nll_with_log_factors(&expanded,&step.raw_log_factors(&expanded,&bytes));
+        assert_eq!(nll.to_data().try_to_vec_as::<f32>().unwrap(),vec![f32::INFINITY]);
+        assert!(step.complete_conditioned(&gold,&[vec![[0;4]]],&reference,&keys,&logical_ids,61,43).is_err());
+    }
+
+    fn oracle_fixture(rows:usize)->(TripletStep,FieldReference,Vec<Vec<u64>>,Vec<usize>,Vec<f64>) {
+        let device=Device::cpu();
+        let (circuit,context,plan,oracle)=crate::joint_circuit::canonical_completion_fixture(rows,&device);
+        let byte_queries=std::array::from_fn(|_|Tensor::zeros([rows,2,2],&device));
+        let projection=GpuByteProjection::new(&byte_queries,&context);
+        let step=TripletStep {
+            circuit,supplied:CircuitEvidence::empty(rows,2,&device),relations:Tensor::zeros([2,2],&device),
+            hidden:Tensor::zeros([rows,2,2],&device),relation_logits:Tensor::zeros([rows,2,2],&device),
+            token_logits:std::array::from_fn(|_|Tensor::zeros([rows,2,3],&device)),byte_queries,
+            evidence_strengths:Tensor::zeros([rows,2,5],&device),visibility:Tensor::zeros([rows,2,5],&device),
+            context:context.clone(),byte_log_evidence:None,
+            sampling_source:Arc::new(GpuSamplingSource::new(&context,None).unwrap()),noise_indices:vec![[TRIPLET_STEPS;5];rows*2],
+            byte_source:projection.source.clone(),byte_projection:OnceLock::from(Arc::new(projection)),supplied_spans:None,
+            no_relation:0,prepared:OnceLock::new(),decisions:OnceLock::new(),read_only:OnceLock::new(),
+        };
+        let reference=FieldReference::new(&plan,&context).unwrap();
+        let logical_ids=(0..rows*2).map(|owner|reference.logical_slot(owner).unwrap()).collect();
+        (step,reference,(0..rows).map(|row|vec![100_000+row as u64]).collect(),logical_ids,oracle)
+    }
+
+    fn binary_assignment(code:usize)->Option<FieldAssignment> {
+        Some(FieldAssignment {relation:usize::from(code!=0),endpoints:std::array::from_fn(|field|PointerEndpoint {
+            token:if code==0||((code-1)>>field)&1!=0 {2}else{0},byte_offset:0,
+        })})
+    }
+
+    fn binary_code(assignment:&FieldAssignment)->usize {
+        if assignment.relation==0 {0}else {
+            assert_eq!(assignment.relation,1);
+            1+assignment.endpoints.iter().enumerate().map(|(field,endpoint)|usize::from(endpoint.token==2)<<field).sum::<usize>()
+        }
+    }
+
+    fn observed_boundary_event(rows:usize,device:&Device)->(JointGoldEvents,Vec<Vec<[usize;4]>>) {
+        let gold=JointGoldEvents::from_host((0..rows).flat_map(|row|[row as i64*2;2]).collect(),
+            (0..rows).flat_map(|_|[0,0,0,0,0,0,1,0,0,0]).collect(),
+            (0..rows).flat_map(|row|[row as i64;2]).collect(),
+            [false,true,false,false,false].repeat(rows),rows,device);
+        (gold,vec![vec![[0;4]];rows*2])
+    }
+
+    #[test]
+    fn canonical_completion_full_conditional_law_entropy_and_histogram_cube_cpu() {
+        let (step,reference,_,_,oracle)=oracle_fixture(1);let device=step.hidden.device();
+        let observed=|left:usize|left>0&&(left-1)&1==0;
+        assert!((oracle.iter().sum::<f64>()-1.0).abs()<1e-12);
+        let observed_mass: f64=oracle.iter().enumerate().filter(|(index,_)|observed(index/17)).map(|(_,p)|p).sum();
+        let expected:Vec<_>=oracle.iter().enumerate().map(|(index,&p)|if observed(index/17){p/observed_mass}else{0.0}).collect();
+        let (gold,bytes)=observed_boundary_event(1,&device);
+        let observed_nll=step.prepared().joint_event_nll_with_log_factors(&gold,&step.raw_log_factors(&gold,&bytes));
+        let mut actual_total=0.0;let mut actual_log_mean=0.0;let mut expected_log_mean=0.0;
+        for left in 0..17 {if observed(left) {for right in 0..17 {
+            let probability=expected[left*17+right];assert!(probability>0.0);
+            let assignments=[binary_assignment(left),binary_assignment(right)];
+            let (full,full_bytes)=step.complete_raw_events(&assignments,&reference).unwrap();
+            let full_nll=step.prepared().joint_event_nll_with_log_factors(&full,&step.raw_log_factors(&full,&full_bytes));
+            let log=(observed_nll.clone()-full_nll).to_data().try_to_vec_as::<f32>().unwrap()[0] as f64;
+            assert!((log-probability.ln()).abs()<8e-5*(1.0+probability.ln().abs()),
+                "canonical conditional ({left},{right}): {log} != {}",probability.ln());
+            actual_total+=log.exp();actual_log_mean+=log.exp()*log;expected_log_mean+=probability*probability.ln();
+        }}}
+        assert!((actual_total-1.0).abs()<8e-5,"conditional canonical mass: {actual_total}");
+        assert!((actual_log_mean-expected_log_mean).abs()<8e-5,"canonical E log r: {actual_log_mean} != {expected_log_mean}");
+        assert!(expected_log_mean < -1.0,"this fixture must have nonzero completion entropy");
+        let expected_right:Vec<f64>=(0..17).map(|right|(0..17).map(|left|expected[left*17+right]).sum()).collect();
+        let root_effect=(0..17).map(|right| {
+            let marginal:f64=(0..17).map(|left|oracle[left*17+right]).sum();
+            (marginal-expected_right[right]).abs()
+        }).fold(0.0f64,f64::max);
+        assert!(root_effect>1e-3,"observing slot zero must change the unknown slot through the shared root");
+
+        let draws=2048;
+        let (sample_step,sample_reference,keys,logical_ids,_)=oracle_fixture(draws);
+        let (sample_gold,sample_bytes)=observed_boundary_event(draws,&sample_step.hidden.device());
+        let completion=sample_step.complete_conditioned(&sample_gold,&sample_bytes,&sample_reference,
+            &keys,&logical_ids,0x51a7_932d,43).unwrap();
+        let logs=completion.log_probability.to_data().try_to_vec_as::<f32>().unwrap();
+        let mut counts=[0usize;17*17];let mut right_counts=[0usize;17];let mut empirical_log_mean=0.0;
+        for row in 0..draws {
+            let left=binary_code(completion.assignments[row*2].as_ref().unwrap());
+            let right=binary_code(completion.assignments[row*2+1].as_ref().unwrap());
+            assert!(observed(left));counts[left*17+right]+=1;right_counts[right]+=1;
+            let log=logs[row] as f64;let expected_log=expected[left*17+right].ln();
+            assert!((log-expected_log).abs()<8e-5*(1.0+expected_log.abs()),"sampled canonical log r differs from explicit root/path sum");
+            empirical_log_mean+=log/draws as f64;
+        }
+        let joint_tv=counts.iter().zip(&expected).map(|(&count,&p)|(count as f64/draws as f64-p).abs()).sum::<f64>()/2.0;
+        let unknown_tv=right_counts.iter().zip(&expected_right).map(|(&count,&p)|(count as f64/draws as f64-p).abs()).sum::<f64>()/2.0;
+        assert!(joint_tv<0.17,"conditional whole-document histogram TV: {joint_tv}");
+        assert!(unknown_tv<0.09,"unknown-slot conditional histogram TV: {unknown_tv}");
+        assert!((empirical_log_mean-expected_log_mean).abs()<0.12,"sampled E log r: {empirical_log_mean} != {expected_log_mean}");
+    }
+}
+

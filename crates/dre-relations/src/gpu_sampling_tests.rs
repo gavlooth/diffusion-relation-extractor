@@ -12,10 +12,10 @@ fn context(device: &Device) -> SourcePointerContext {
         Tensor::zeros([2], device)).unwrap()
 }
 
-fn exact_byte_weights(classes: usize) -> Vec<f32> {
-    let mut weights = vec![f32::NEG_INFINITY; 4 * classes];
-    for (field, byte) in [0, 2, 0, 2].into_iter().enumerate() {
-        weights[field * classes + byte] = 0.0;
+fn exact_byte_weights(support:usize)->Vec<f32> {
+    let mut weights=vec![f32::NEG_INFINITY;4*support];
+    for (field,boundary) in [0,1,0,1].into_iter().enumerate() {
+        weights[field*support+boundary]=0.0;
     }
     weights
 }
@@ -39,18 +39,19 @@ fn gpu_byte_sampling_zero_support_tokens_stay_invalid() {
         valid: boolean(vec![true; 2], [1, 1, 2], &device),
         supplied_span_indices: None,
     };
-    // Byte two is legal on é but outside the one-byte token x. The same
-    // supplied byte constraint must not create support on that second token.
-    let weights = float(exact_byte_weights(classes), [1, 4, classes], &device);
+    // The canonical start boundary is absent from token x. The same raw
+    // boundary factor must never create support on an unrelated token.
+    let weights=source.canonical_byte_evidence(float(exact_byte_weights(source.canonical_width),
+        [1,4,source.canonical_width],&device));
     for uniform in [0.0, 0.5, 0.999] {
         let uniforms = Tensor::full([1, 1, 2, 4], uniform, &device);
         let proposed = source.sample(&draws, &projection, &context, &uniforms, Some(&weights));
         assert_eq!(proposed.valid.to_data().try_to_vec_as::<bool>().unwrap(), vec![true, false]);
         assert_eq!(proposed.rejection_reasons.to_data().try_to_vec_as::<i32>().unwrap(),vec![0,1]);
-        assert_eq!(proposed.byte_offsets.to_data().try_to_vec_as::<i32>().unwrap(), vec![0, 2, 0, 2, 0, -1, 0, -1]);
+        assert_eq!(proposed.byte_offsets.to_data().try_to_vec_as::<i32>().unwrap(),vec![0,2,0,2,-1,0,-1,0]);
         assert_eq!(&proposed.raw_spans.to_data().try_to_vec_as::<i64>().unwrap()[..4], &[0, 2, 0, 2]);
     }
-    let weights = Tensor::full([1, 4, classes], f32::NEG_INFINITY, &device);
+    let weights=source.canonical_byte_evidence(Tensor::full([1,4,source.canonical_width],f32::NEG_INFINITY,&device));
     let impossible = source.sample(&draws, &projection, &context, &Tensor::zeros([1, 1, 2, 4], &device), Some(&weights));
     assert_eq!(impossible.valid.to_data().try_to_vec_as::<bool>().unwrap(), vec![false; 2]);
     assert_eq!(impossible.byte_offsets.to_data().try_to_vec_as::<i32>().unwrap(), vec![-1; 8],
@@ -97,7 +98,8 @@ fn gpu_byte_sampling_supplied_bytes_keep_legal_gradients() {
         supplied_span_indices: None,
     };
     let uniforms = Tensor::zeros([1, 1, 1, 4], &device);
-    let hard = float(exact_byte_weights(classes), [1, 4, classes], &device);
+    let hard=source.canonical_byte_evidence(float(exact_byte_weights(source.canonical_width),
+        [1,4,source.canonical_width],&device));
     let exact = source.sample(&draws, &projection, &context, &uniforms, Some(&hard));
     assert_eq!(exact.valid.to_data().try_to_vec_as::<bool>().unwrap(), vec![true]);
     assert_eq!(exact.byte_offsets.to_data().try_to_vec_as::<i32>().unwrap(), vec![0, 2, 0, 2]);
@@ -105,28 +107,30 @@ fn gpu_byte_sampling_supplied_bytes_keep_legal_gradients() {
     // Keep the exact end bytes, but let each start distribute mass over both
     // legal UTF-8 boundaries. Sampling is detached; its selected legal points
     // must still have a finite, nonzero likelihood gradient in the shared path.
-    let mut soft = exact_byte_weights(classes);
-    soft[2] = 0.0;
-    soft[2 * classes + 2] = 0.0;
-    let weights = float(soft, [1, 4, classes], &device).require_grad();
-    let proposed = source.sample(&draws, &projection, &context, &uniforms, Some(&weights));
+    let support=source.canonical_width;
+    let mut soft=exact_byte_weights(support);
+    soft[1]=0.0;
+    soft[2*support+1]=0.0;
+    let weights=float(soft,[1,4,support],&device).require_grad();
+    let evidence=source.canonical_byte_evidence(weights.clone());
+    let proposed=source.sample(&draws,&projection,&context,&uniforms,Some(&evidence));
     assert_eq!(proposed.valid.to_data().try_to_vec_as::<bool>().unwrap(), vec![true]);
     assert_eq!(proposed.raw_spans.to_data().try_to_vec_as::<i64>().unwrap(), vec![0, 2, 0, 2]);
     let logs = projection.point_log_probs(&context, int(vec![0; 4], [4], &device),
         int(vec![0, 1, 2, 3], [4], &device),
         proposed.coordinates.slice([0..1, 0..1, 1..5]).reshape([4]),
-        proposed.byte_offsets.reshape([4]), boolean(vec![true; 4], [4], &device), Some(&weights));
+        proposed.byte_offsets.reshape([4]),boolean(vec![true;4],[4],&device),Some(&evidence));
     let expected = [-2.0f32.ln(), 0.0, -2.0f32.ln(), 0.0];
     for (actual, expected) in values(logs.clone()).into_iter().zip(expected) {
         assert!(actual.is_finite() && (actual - expected).abs() < 1e-6, "{actual} != {expected}");
     }
     let gradients = logs.sum().neg().backward();
-    for gradient in [query.grad(&gradients).expect("query gradient"),
-        source_logits.grad(&gradients).expect("source gradient"), weights.grad(&gradients).expect("byte evidence gradient")] {
-        let gradient = values(gradient);
-        assert!(gradient.iter().all(|value| value.is_finite()));
-        assert!(gradient.iter().any(|value| value.abs() > 0.1), "legal alternatives must receive a likelihood gradient");
-        assert!(gradient.chunks_exact(classes).all(|row| row[1] == 0.0), "UTF-8 continuation byte has no gradient");
+    for (index,gradient) in [query.grad(&gradients).expect("query gradient"),
+        source_logits.grad(&gradients).expect("source gradient"),weights.grad(&gradients).expect("canonical evidence gradient")].into_iter().enumerate() {
+        let gradient=values(gradient);
+        assert!(gradient.iter().all(|value|value.is_finite()));
+        assert!(gradient.iter().any(|value|value.abs()>0.1),"legal alternatives must receive a likelihood gradient");
+        if index<2 {assert!(gradient.chunks_exact(classes).all(|row|row[1]==0.0),"UTF-8 continuation byte has no gradient");}
     }
 }
 
@@ -255,7 +259,9 @@ fn gpu_overlapping_cover_proposals_match_scored_ordered_alias_union() {
     for oracle in [false,true] {
         let query=float((0..12).map(|i|(i%5) as f32*0.13-0.2).collect(),[4,1,3],&device).require_grad();
         let byte_source=float((0..9).map(|i|(i%7) as f32*0.17-0.3).collect(),[1,3,3],&device).require_grad();
-        let weights=float((0..12).map(|i|(i%7) as f32*0.11-0.4).collect(),[1,4,3],&device).require_grad();
+        let weights=float((0..4*source.canonical_width).map(|i|(i%7) as f32*0.11-0.4).collect(),
+            [1,4,source.canonical_width],&device).require_grad();
+        let canonical=source.canonical_byte_evidence(weights.clone());
         let token_logits:[Tensor<3>;4]=std::array::from_fn(|field|
             float(vec![0.1*field as f32,-0.3,0.2],[1,1,3],&device).require_grad());
         let call=model.call(Tensor::zeros([1,1,2],&device),Tensor::zeros([1,1,2],&device),
@@ -283,7 +289,7 @@ fn gpu_overlapping_cover_proposals_match_scored_ordered_alias_union() {
             let projection=GpuByteProjection{query:query.clone(),source:byte_source.clone()};
             let raw=Tensor::<2,Int>::from_data(TensorData::new(vec![0i64,2,0,2],[1,4]),(&device,DType::I64));
             source.raw_event_log_probs(&prepared,&int(vec![0],[1],&device),&int(vec![1],[1],&device),
-                &raw,&boolean(vec![true],[1],&device),&projection,&context,Some(&weights),0).neg().sum()
+                &raw,&boolean(vec![true],[1],&device),&projection,&context,Some(&canonical),0).neg().sum()
         };
         let value=values(loss.clone());
         let gradients=loss.backward();

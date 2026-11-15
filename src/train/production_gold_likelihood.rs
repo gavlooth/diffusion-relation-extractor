@@ -1,8 +1,8 @@
 //! Validation-only teacher-forced gold likelihood on one extracted document's actual step frames.
 //!
-//! Gold targets, the first-step circuit assignment, the union-of-alternatives raw event NLL and the
-//! per-document loss are the training functions themselves. Nothing here samples or changes
-//! extraction state or output.
+//! Gold targets, frozen first-step matching and canonical observed-event probabilities are shared
+//! with training. These are fixed-event likelihood diagnostics, not noisy direct-bound estimates.
+//! Nothing here samples or changes extraction state or output.
 use super::*;
 use std::time::Instant;
 use dre_relations::pointer::PointerEndpoint;
@@ -70,9 +70,9 @@ pub(crate) struct DocumentGoldLikelihood {
     pub seconds: f64,
     /// Training's step-one circuit assignment, one slot per entry of `triples`.
     pub training_assignment: Vec<usize>,
-    /// Training's per-step `joint_nll` formula for this one document (logical documents = 1).
+    /// Fixed matched observed-event document CE, without time or branch weighting.
     pub joint_nll: Vec<f32>,
-    /// The two actual training-objective components, including configured fixed weights.
+    /// Exact chain-rule attribution of observed CE: positives, then exhaustive EMPTY.
     pub positive_nll: Vec<f32>,
     pub conditional_empty_nll: Vec<f32>,
     pub triples: Vec<GoldTripleLikelihood>,
@@ -262,16 +262,14 @@ impl<'a> GoldLikelihoodRun<'a> {
         if step_number == 1 {
             let assignment = match &roots {
                 None => Vec::new(),
-                Some(roots) => matching(self.config, step, documents, gold, examples, self.slots,
-                    &prepared.inventory, roots)?.remove(0),
+                Some(roots) => matching(step,documents,gold,examples,&prepared.inventory,roots)?.remove(0),
             };
             prepared.events = Some(assigned_events(documents, gold, std::slice::from_ref(&assignment), examples,
                 self.slots, self.config.no_relation_label()));
             self.result.training_assignment = assignment;
         }
         let events = prepared.events.as_ref().ok_or("gold likelihood must start at step one")?;
-        let ([positive_nll,empty_nll],_) = document_event_losses(step, events, documents, 1,
-            self.config.train.pointer_loss_weight, self.config.train.empty_loss_weight);
+        let [positive_nll,empty_nll] = document_event_losses(step,events,documents,1);
         let joint_nll=positive_nll.clone()+empty_nll.clone();
         let Some(roots) = roots else {
             let values=host(Tensor::cat(vec![joint_nll,positive_nll,empty_nll],0));

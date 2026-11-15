@@ -6,14 +6,20 @@ use dre_relations::triplet_head::TripletDenoiserConfig;
 use dre_text::{Ontology,OverlayError};
 pub const SYNTHETIC_LABELS:[&str;5]=["NO_RELATION","FOUNDED","BORN_IN","WORKS_FOR","LOCATED_IN"];
 pub const NO_RELATION:&str="NO_RELATION";
-pub const TRIPLET_MODEL:&str="multilingual_semantic_relation_soft_diffusion_z16_v9";
+pub const TRIPLET_MODEL:&str="multilingual_semantic_relation_gaussian_soft_diffusion_z16_v10";
 pub const LEARNED_OUTPUT_POLICY:&str="text_conditioned_relation_definition_projection_v9";
 pub const MIXER_POLICY:&str="kron_hola_bidirectional_clean_source_v1";
-pub const JOINT_WEIGHTING_POLICY:&str="document_corrupted_gold_detached_prefix_denoising_v5";
+pub const JOINT_WEIGHTING_POLICY:&str="document_proper_clean_ce_k_completion_entropy_half_direct_own_v6";
 pub const CIRCUIT_POLICY:&str="codpula_weighted_shared_document_z16_v1";
-pub const PROPOSAL_RNG_POLICY:&str="document_occurrence_step_slot_sample_corruption_depth_v3";
-pub const CANDIDATE_SELECTION_POLICY:&str="gpu_circuit_final_event_empty_log_odds_v5";
-pub const FEEDBACK_POLICY:&str="revisable_legal_pair_centered_soft_fields_v4";
+pub const PROPOSAL_RNG_POLICY:&str="document_occurrence_logical_slot_semantic_field_noise_purpose_v4";
+pub const CANDIDATE_SELECTION_POLICY:&str="gpu_final_canonical_event_empty_log_odds_total160_v6";
+pub const STATE_POLICY:&str="canonical_raw_boundary_none_inactive_centered_y_log_simplex_v1";
+pub const FORWARD_POLICY:&str="support_calibrated_gaussian_markov_terminal_erasure_v1";
+pub const REVERSE_POLICY:&str="whole_document_clean_joint_gaussian_bridge_mixture_v1";
+pub const TIME_POLICY:&str="five_semantic_fields_j_a_sigma_silu15_64_2h_v1";
+pub const COMPLETION_POLICY:&str="frozen_hidden_canonical_joint_completion_with_entropy_v1";
+pub const REPORT_POLICY:&str="actual_noise_calls_fixed_document_targets_first_last_v1";
+pub const SELECTION_POLICY:&str="gaussian_diffusion_native_validation_micro_f1_v2";
 /// Fixed execution policy, not a runtime window-size option.
 pub const LOCAL_ATTENTION_POLICY:&str="all_local_attention_fixed_radius24_v1";
 
@@ -109,6 +115,13 @@ pub struct RelationExtractorConfig {
     #[config(default = "GuidanceConfig::new()")]pub guidance:GuidanceConfig,
     #[config(default = "TRIPLET_MODEL.to_string()")]pub model:String,
     #[config(default = "LEARNED_OUTPUT_POLICY.to_string()")]pub learned_output_policy:String,
+    #[config(default = "STATE_POLICY.to_string()")]pub state_policy:String,
+    #[config(default = "FORWARD_POLICY.to_string()")]pub forward_policy:String,
+    #[config(default = "REVERSE_POLICY.to_string()")]pub reverse_policy:String,
+    #[config(default = "TIME_POLICY.to_string()")]pub time_policy:String,
+    #[config(default = "COMPLETION_POLICY.to_string()")]pub completion_policy:String,
+    #[config(default = "CANDIDATE_SELECTION_POLICY.to_string()")]pub candidate_selection_policy:String,
+    #[config(default = "REPORT_POLICY.to_string()")]pub report_policy:String,
     #[config(default = "MIXER_POLICY.to_string()")]pub mixer_policy:String,
     #[config(default = "dre_attention::LOCAL_ATTENTION_RADIUS")]pub local_attention_radius:usize,
     #[config(default = "crate::schema_domain::SCHEMA_POLICY.to_string()")]pub schema_policy:String,
@@ -137,7 +150,7 @@ impl RelationExtractorConfig {
     pub(crate) fn from_bundle_value(value:serde_json::Value)->Result<Self,String> {
         if value.get("model").and_then(serde_json::Value::as_str)!=Some(TRIPLET_MODEL)
             ||value.get("learned_output_policy").and_then(serde_json::Value::as_str)!=Some(LEARNED_OUTPUT_POLICY) {
-            return Err("native loading requires the current learned relation-definition projection model identity".into());
+            return Err("native loading requires the current Gaussian soft-diffusion model; old bundles require explicit migration".into());
         }
         if value.get("local_attention_radius").and_then(serde_json::Value::as_u64)!=Some(dre_attention::LOCAL_ATTENTION_RADIUS as u64) {
             return Err("native loading requires the explicit fixed radius24 identity".into());
@@ -147,7 +160,12 @@ impl RelationExtractorConfig {
         config.validate().map_err(|e|e.to_string())?;Ok(config)
     }
     pub fn posterior_policy_sha256(&self)->String {
-        dre_text::source::sha256_hex(&dre_text::source::sha256(&serde_json::to_vec(&(self,CANDIDATE_SELECTION_POLICY,LOCAL_ATTENTION_POLICY)).expect("current posterior policy serializes")))
+        dre_text::source::sha256_hex(&dre_text::source::sha256(&serde_json::to_vec(&(
+            self,CANDIDATE_SELECTION_POLICY,LOCAL_ATTENTION_POLICY,SELECTION_POLICY,
+            dre_relations::diffusion_process::SOLVER_ID,dre_relations::diffusion_process::GRID_FAMILY_ID,
+            dre_relations::diffusion_process::NOISE_ID,
+            dre_relations::diffusion_process::solver_hash(),
+        )).expect("current posterior policy serializes")))
     }
     pub fn validate(&self)->Result<(),ConfigError> {
         self.encoder.validate().map_err(|e|ConfigError::Encoder(e.to_string()))?;
@@ -161,6 +179,12 @@ impl RelationExtractorConfig {
         if self.model!=TRIPLET_MODEL||self.learned_output_policy!=LEARNED_OUTPUT_POLICY||self.mixer_policy!=MIXER_POLICY{return Err(ConfigError::Train("unsupported model identity".into()));}
         if self.local_attention_radius!=dre_attention::LOCAL_ATTENTION_RADIUS{return Err(ConfigError::Train("all local attention requires the fixed radius24 policy".into()));}
         if self.train.joint_weighting_policy!=JOINT_WEIGHTING_POLICY||self.train.proposal_rng_policy!=PROPOSAL_RNG_POLICY{return Err(ConfigError::Train("unsupported triplet objective or random identity".into()));}
+        if self.state_policy!=STATE_POLICY || self.forward_policy!=FORWARD_POLICY
+            || self.reverse_policy!=REVERSE_POLICY || self.time_policy!=TIME_POLICY
+            || self.completion_policy!=COMPLETION_POLICY || self.candidate_selection_policy!=CANDIDATE_SELECTION_POLICY
+            || self.report_policy!=REPORT_POLICY {
+            return Err(ConfigError::Train("unsupported Gaussian diffusion mechanism identity".into()));
+        }
         if self.denoiser.slot_chunk==0||self.denoiser.circuit_states==0{return Err(ConfigError::Train("positive head execution widths required".into()));}
         let optimizer = &self.train.optimizer;
         for (name,beta) in [("beta_1",optimizer.beta_1),("beta_2",optimizer.beta_2)] {
@@ -206,6 +230,21 @@ mod validation_tests {
             TextConfig::new("fixture.model".into(), "0".repeat(64), 32),
             OntologyConfig::synthetic(),
         )
+    }
+
+    #[test]
+    fn native_configuration_requires_every_current_mechanism_identity() {
+        let original=serde_json::to_value(config()).unwrap();
+        RelationExtractorConfig::from_bundle_value(original.clone()).unwrap();
+        for key in ["state_policy","forward_policy","reverse_policy","time_policy","completion_policy",
+            "candidate_selection_policy","report_policy"] {
+            let mut missing=original.clone();missing.as_object_mut().unwrap().remove(key);
+            assert!(RelationExtractorConfig::from_bundle_value(missing).is_err(),"{key}");
+            let mut old=original.clone();old[key]=serde_json::json!("superseded");
+            assert!(RelationExtractorConfig::from_bundle_value(old).is_err(),"{key}");
+        }
+        let mut old=original;old["model"]=serde_json::json!("multilingual_semantic_relation_soft_diffusion_z16_v9");
+        assert!(RelationExtractorConfig::from_bundle_value(old).is_err());
     }
 
     #[test]

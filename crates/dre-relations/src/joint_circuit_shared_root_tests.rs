@@ -309,3 +309,107 @@ fn shared_root_document_reduction_preserves_compensated_residual_cpu() {
         close(host_log(&root.document_sum(LogValue::from_tensor(slots)))[0],1.0,0.0);
     }
 }
+
+#[test]
+fn shared_root_union_sampler_fixed_root_matches_exact_alternative_law_cpu() {
+    let device=Device::ndarray();
+    let model=make_model(&parameters(),&device);
+    let (call,_,_)=two_slots(&model,&device);
+    let rows=1024;
+    let call=CircuitCall::cat_rows(&vec![call;rows]);
+    let fixed=[f64::NEG_INFINITY,0.0,f64::NEG_INFINITY];
+    let root=call.with_document_root(tensor(&fixed.repeat(rows),[rows,1,3],&device),
+        tensor(&DELTA.repeat(rows),[rows,2,3,2],&device));
+    let prepared=root.prepared(&CircuitEvidence::empty(rows,2,&device));
+    let gold=JointGoldEvents::from_host((0..rows).flat_map(|row|[2*row as i64,2*row as i64]).collect(),
+        (0..rows).flat_map(|_|GOLD[0].into_iter().chain(GOLD[1]).map(|x|x as i64)).collect(),
+        (0..rows).flat_map(|row|[row as i64,row as i64]).collect(),vec![true;rows*5],rows,&device);
+    let mut rng=0x1234_5678u64;
+    let mut random=||{rng=rng.wrapping_mul(6364136223846793005).wrapping_add(1);((rng>>40) as f64+0.5)/(1u64<<24) as f64};
+    let slots=tensor(&(0..rows*10).map(|_|random()).collect::<Vec<_>>(),[rows,2,5],&device);
+    let uniforms:Vec<_>=(0..rows).flat_map(|row|[(row as f64+0.5)/rows as f64,0.5]).collect();
+    let (draws,selected)=prepared.sample_event(&gold,&tensor(&[0.3f64.ln(),0.9f64.ln()].repeat(rows),[rows*2],&device),
+        &Tensor::full([rows,1],0.5,&device),&slots,&tensor(&uniforms,[rows*2],&device));
+    assert!(draws.valid.to_data().try_to_vec_as::<bool>().unwrap().iter().all(|&valid|valid));
+    let oracle=RootOracle::new(&parameters(),&DELTA,&fixed);
+    let probability=|tuple:[usize;5]|oracle.local[0][1].entries.iter().filter(|(value,_)|*value==tuple).map(|(_,p)|p).sum::<f64>();
+    let first=0.3*probability(GOLD[0]);
+    let threshold=first/(first+0.9*probability(GOLD[1]));
+    let selected=host_int(&selected);
+    let values=host_int(&draws.values);
+    let mut counts=[0usize;3];
+    for row in 0..rows {
+        let alternative=usize::from(uniforms[row*2]>=threshold);
+        assert_eq!(selected[row*2],(row*2+alternative) as i64);
+        assert_eq!(selected[row*2+1],-1,"unknown slots are sampled, not filled with EMPTY");
+        assert_eq!(&values[row*10..row*10+5],&GOLD[alternative].map(|x|x as i64));
+        counts[values[row*10+5] as usize]+=1;
+    }
+    for relation in 0..3 {
+        let expected=oracle.local[1][1].entries.iter().filter(|(value,_)|value[0]==relation).map(|(_,p)|p).sum::<f64>();
+        close(counts[relation] as f64/rows as f64,expected,0.05);
+    }
+}
+
+#[test]
+fn shared_root_completion_updates_root_from_observed_slot_cpu() {
+    let device=Device::ndarray();
+    let model=make_model(&parameters(),&device);
+    let (call,_,_)=two_slots(&model,&device);
+    let rows=2048;
+    let call=CircuitCall::cat_rows(&vec![call;rows]);
+    let root=call.with_document_root(tensor(&PI.repeat(rows),[rows,1,3],&device),
+        tensor(&DELTA.repeat(rows),[rows,2,3,2],&device));
+    let prepared=root.prepared(&CircuitEvidence::empty(rows,2,&device));
+    let mask=[true,false,false,false,false];
+    let gold=JointGoldEvents::from_host((0..rows).map(|row|2*row as i64).collect(),vec![0;rows*5],
+        (0..rows as i64).collect(),mask.repeat(rows),rows,&device);
+    let mut rng=0x4567_89abu64;
+    let mut random=||{rng=rng.wrapping_mul(6364136223846793005).wrapping_add(1);((rng>>40) as f64+0.5)/(1u64<<24) as f64};
+    let slots=tensor(&(0..rows*10).map(|_|random()).collect::<Vec<_>>(),[rows,2,5],&device);
+    let documents=tensor(&(0..rows).map(|row|(row as f64+0.5)/rows as f64).collect::<Vec<_>>(),[rows,1],&device);
+    let (draws,_)=prepared.sample_event(&gold,&Tensor::zeros([rows],&device),&documents,&slots,
+        &Tensor::full([rows*2],0.5,&device));
+    assert!(draws.valid.to_data().try_to_vec_as::<bool>().unwrap().iter().all(|&valid|valid));
+    let values=host_int(&draws.values);
+    let mut counts=[0usize;3];
+    for row in 0..rows {
+        assert_eq!(values[row*10],0);
+        counts[values[row*10+5] as usize]+=1;
+    }
+    let oracle=RootOracle::new(&parameters(),&DELTA,&PI);
+    let observed=[vec![([0;5],mask)],vec![]];
+    let denominator=oracle.mass(&observed,false);
+    for relation in 0..3 {
+        let mut event=observed.clone();
+        event[1].push(([relation,0,0,0,0],mask));
+        close(counts[relation] as f64/rows as f64,oracle.mass(&event,false)/denominator,0.04);
+    }
+}
+
+#[test]
+fn canonical_alias_completion_entropy_integrates_incoherent_encodings_cpu() {
+    let device=Device::ndarray();
+    let model=make_model(&parameters(),&device);
+    let plan=SlotPlan::queries(&DocumentLayout::one_document_per_row(&[2],2),&[vec![1]]).unwrap();
+    let context=SourcePointerContext::new(&plan,Tensor::zeros([1,2,2],&device),
+        &[crate::pointer::SourcePointerDocument {row:0,document:0,first_token:0,text:"",token_offsets:&[(0,0),(0,0)]}],
+        Tensor::zeros([2],&device)).unwrap();
+    let definitions=relation_vectors(&model,3);
+    let call=model.call(Tensor::zeros([1,1,2],&device),Tensor::zeros([1,1,2],&device),
+        &std::array::from_fn(|_|Tensor::zeros([1,1,3],&device)),&model.endpoint_tables(&context),
+        &definitions,&full_relation_domain(&context,3),&Tensor::ones([1,1],&device),&CircuitEvidence::empty(1,1,&device));
+    let weights=std::array::from_fn(|field|Some(if field==0 {
+        tensor(&[f64::NEG_INFINITY,0.0,f64::NEG_INFINITY],[1,1,3],&device)
+    }else{tensor(&[0.0,0.0,f64::NEG_INFINITY],[1,1,3],&device)}));
+    let root=call.weighted(&weights).with_document_root(Tensor::zeros([1,1,1],&device),Tensor::zeros([1,1,1,2],&device));
+    let prepared=root.prepared(&CircuitEvidence::empty(1,1,&device));
+    // Byte zero is the only legal byte on both zero-width source tokens.
+    // Both tokens encode boundary zero independently at every endpoint,
+    // including reversed indices and non-emittable zero-width spans.
+    let values:Vec<i64>=(0..16).flat_map(|code|[1,code&1,(code>>1)&1,(code>>2)&1,(code>>3)&1]).collect();
+    let event=JointGoldEvents::from_host(vec![0;16],values.clone(),vec![0;16],vec![true;5],1,&device);
+    close(host(&prepared.joint_event_nll(&event))[0],0.0,2e-5);
+    let encoded=JointGoldEvents::from_host(vec![0],values[..5].to_vec(),vec![0],vec![true;5],1,&device);
+    assert!(host(&prepared.joint_event_nll(&encoded))[0]>0.1,"encoding entropy is not canonical completion entropy");
+}

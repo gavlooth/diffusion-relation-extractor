@@ -96,7 +96,6 @@ fn circuit_positive_mass_does_not_substitute_for_the_best_exact_tuple_cpu(){
     assert!((total.steps[0].positive_mass_sum-1.6).abs()<1e-6);
 }
 
-#[cfg(feature="cuda")]
 #[test]
 #[ignore="Exact circuit output comparison; requires DRE_TEST_GPU=1"]
 fn current_circuit_reorders_retained_facts_and_empty_without_a_scorer_gpu(){
@@ -120,18 +119,17 @@ fn current_circuit_reorders_retained_facts_and_empty_without_a_scorer_gpu(){
     let supplied=vec![vec![vec![[0,0,0,1]]]];
     let frame=head.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,Some(&supplied)).unwrap();
     let mut pool=GpuCandidatePool::new(&plan,0,&device);
-    for budget in [1,2,4] {
-        if budget!=1{pool=GpuCandidatePool::new(&plan,0,&device);}
-        for step in 0..budget {
-            let feedback=head.propose(&frame,&context,&mut pool,&[vec![917]],&[0],31,step,step+1==budget).unwrap();
-            assert_eq!(pool.capacity(),1+(step+1)*dre_relations::triplet_head::TRIPLET_DRAWS+usize::from(step+1==budget),
-                "append the unconditional modal proposal at the requested last step, not a fixed K=4");
-            assert_eq!(feedback.total_draws,dre_relations::triplet_head::TRIPLET_DRAWS);
-            assert_eq!(feedback.modal_attempts,usize::from(step+1==budget));
-            assert_eq!(feedback.rejection_counts.sum().to_data(),feedback.invalid_draws.to_data(),
-                "each failed random draw has exactly one reason");
-        }
+    let mut allocated=1;
+    for step in 0..TRIPLET_STEPS {
+        let feedback=head.propose(&frame,&context,&mut pool,&[vec![917]],&[0],31,step,step+1==TRIPLET_STEPS).unwrap();
+        let draws=dre_relations::triplet_head::output_draws(step);allocated+=draws;
+        assert_eq!(pool.capacity(),allocated+usize::from(step+1==TRIPLET_STEPS));
+        assert_eq!(feedback.total_draws,draws);
+        assert_eq!(feedback.modal_attempts,usize::from(step+1==TRIPLET_STEPS));
+        assert_eq!(feedback.rejection_counts.sum().to_data(),feedback.invalid_draws.to_data(),
+            "each failed random draw has exactly one reason");
     }
+    assert_eq!(pool.capacity(),162);
     let fact=|relation|TripletCandidate{value:TripletValue::Fact{
         subject:RawSpan{start:0,end:1},relation,object:RawSpan{start:0,end:1}},
         tokens:[0;4],byte_offsets:[0,1,0,1],probability:None};
@@ -262,7 +260,6 @@ fn terminal_public_json_round_trip_scores_native_exact_selected_spans_cpu(){
     verify_grounding(&extraction.output,&source).unwrap();
 }
 
-#[cfg(feature="cuda")]
 #[test]
 #[ignore="Controlled CUDA supplied-span comparison; requires DRE_TEST_GPU=1"]
 fn supplied_inventories_change_final_triplets_with_identical_neural_scores_and_seed_gpu(){
@@ -302,7 +299,8 @@ fn supplied_inventories_change_final_triplets_with_identical_neural_scores_and_s
             let frame=head.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,Some(&supplied)).unwrap();
             scores.push((frame.relation_logits.clone().to_data(),frame.token_logits.clone().map(|tensor|tensor.to_data())));
             head.propose(&frame,&context,&mut pool,&[vec![419]],&[0,1],71,step,step+1==TRIPLET_STEPS).unwrap();
-            if step+1<TRIPLET_STEPS{state.advance(&frame.predicted_state(),0.5).unwrap();}
+            if step+1<TRIPLET_STEPS{head.reverse_state(&frame,&mut state,&reference,&vec![TRIPLET_STEPS-step-1;2],
+                &[vec![419]],&[0,1],71,step).unwrap();}
         }
         let records=pool.materialize().unwrap();
         for &(_,candidate) in &records {
@@ -392,12 +390,13 @@ fn tiny_raw_document_training_step_then_shared_state_grounded_extraction_gpu(){
     for step in 0..TRIPLET_STEPS {
         let frame=inference.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,Some(&supplied)).unwrap();
         let feedback=inference.propose(&frame,&context,&mut pool,&[vec![1019]],&[0,1],29,step,step+1==TRIPLET_STEPS).unwrap();
-        assert_eq!(feedback.total_draws,2*dre_relations::triplet_head::TRIPLET_DRAWS);
+        assert_eq!(feedback.total_draws,2*dre_relations::triplet_head::output_draws(step));
         assert_eq!(sha256(&raw),snapshot);assert!(source_text.matches(&raw));
         if step+1==TRIPLET_STEPS {
             let scores=frame.score_candidate_pool(&pool);
             terminal=Some((frame,scores));
-        }else{state.advance(&frame.predicted_state(),0.5).unwrap();}
+        }else{inference.reverse_state(&frame,&mut state,&reference,&vec![TRIPLET_STEPS-step-1;2],
+            &[vec![1019]],&[0,1],29,step).unwrap();}
     }
     let (frame,scores)=terminal.unwrap();
     let records=pool.materialize_scored(&scores).unwrap();
@@ -805,7 +804,6 @@ fn native_preparation_preserves_aliases_and_scopes_constraints_cpu(){
     assert!(PreparedExtractionOntology::native(&config,"first").is_err());
 }
 
-#[cfg(feature="cuda")]
 #[test]
 #[ignore="Real shared-encoder dynamic ontology extraction; requires DRE_TEST_GPU=1"]
 fn supplied_text_ontologies_change_count_and_permute_on_identical_weights_gpu(){

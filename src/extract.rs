@@ -1,6 +1,6 @@
 //! Source-anchored whole-triplet extraction.
 //!
-//! Encode immutable source bytes once and refine hidden annotation fields in four steps.
+//! Encode immutable source bytes once and reverse twelve Gaussian annotation-noise levels.
 //! Circuit samples remain revisable proposals; the current exact circuit scores
 //! first-step diagnostics and final output, including EMPTY. Repeated raw facts
 //! use their greatest slot log odds, retaining that slot's event probability.
@@ -60,6 +60,7 @@ pub struct Extraction {
     pub input_ids:Vec<u32>,pub mode:ExtractionMode,
     pub average_refinement_steps:f64,pub slot_steps:Vec<usize>,pub output_diagnostics:OutputDiagnostics,
     pub diagnostics:Option<ExtractionDiagnostics>,pub refinement:RefinementDiagnostics,pub step_readouts:Vec<StepReadout>,
+    pub diffusion_times:Vec<Vec<[usize;5]>>,
     #[cfg(test)]
     pub(crate) integration_probe:Option<integration_probe::Probe>,
 }
@@ -100,6 +101,7 @@ pub struct ExtractionReport<'a> {
     pub slots:&'a [SlotReport],pub mode:ExtractionMode,pub average_refinement_steps:f64,pub slot_steps:&'a [usize],
     pub calibration_status:&'a str,pub output_diagnostics:OutputDiagnostics,pub refinement:serde_json::Value,
     #[serde(skip_serializing_if="Option::is_none")]pub learned_heads:Option<&'a ExtractionDiagnostics>,
+    pub call_readouts:&'a [StepReadout],pub diffusion_times:&'a [Vec<[usize;5]>],
 }
 #[derive(Debug)]
 pub enum ExtractError {
@@ -317,6 +319,7 @@ impl Extractor {
         let identity=sha256(&identity);let document_key=u64::from_le_bytes(identity[..8].try_into().expect("eight hash bytes"));
         let document_keys=vec![vec![document_key]];
         let mut step_checks=Vec::with_capacity(TRIPLET_STEPS);let mut readouts=Vec::new();
+        let mut diffusion_times=Vec::with_capacity(TRIPLET_STEPS);
         let mut refinement=RefinementDiagnostics{slots:q as u64,..Default::default()};
         let mut terminal=None;
         let mut gold_likelihood=gold.map(|example|GoldLikelihoodRun::new(&self.config,example,&context,plan.slots_per_row()));
@@ -325,6 +328,7 @@ impl Extractor {
                 &self.config,&context,q)?)
         }else{None};
         for step in 0..TRIPLET_STEPS {
+            diffusion_times.push(state.field_times());
             let frame=self.model.denoiser.step(&plan,&slots,&cache,&context,relations,&domains,&state,&reference,supplied.as_deref()).map_err(ExtractError::Output)?;
             let feedback=self.model.denoiser.propose(&frame,&context,&mut candidate_pool,&document_keys,&logical_ids,
                 self.config.train.sampling_seed,step,step+1==TRIPLET_STEPS).map_err(ExtractError::Output)?;
@@ -359,12 +363,13 @@ impl Extractor {
             if step+1==TRIPLET_STEPS {
                 let scores=frame.score_candidate_pool(&candidate_pool);
                 terminal=Some((frame,scores));
-            }else{state.advance(&frame.predicted_state(),0.5).map_err(ExtractError::Output)?;}
+            }else{self.model.denoiser.reverse_state(&frame,&mut state,&reference,&vec![TRIPLET_STEPS-step-1;q],
+                &document_keys,&logical_ids,self.config.train.sampling_seed,step).map_err(ExtractError::Output)?;}
         }
         let (frame,scores)=terminal.expect("all denoising steps");
         #[cfg(test)]
-        let integration_probe=if std::env::var_os("DRE_INTEGRATION_PROBE").is_some()&&!self.diagnostic_gold.is_empty(){
-            Some(integration_probe::measure(&frame,&candidate_pool,&scores,&self.diagnostic_gold)?)
+        let integration_probe=if !self.diagnostic_gold.is_empty(){
+            Some(integration_probe::measure(&frame,&candidate_pool,&scores,&self.diagnostic_gold,&context,&reference,ontology.no_relation)?)
         }else{None};
         let labels=&ontology.labels;
         let (pool,empty,marginal_clamps,oracle_diagnostics)=frame_inventory(&source,&frame,&candidate_pool,&scores,ontology,oracle.as_ref())?;
@@ -433,14 +438,15 @@ impl Extractor {
                     }).collect(),
                     empty_scores:empty,chosen:selection.chosen,
                 }}),
-            refinement,step_readouts:readouts},gold_likelihood.map(GoldLikelihoodRun::finish)))
+            refinement,step_readouts:readouts,diffusion_times},gold_likelihood.map(GoldLikelihoodRun::finish)))
     }
     pub fn report<'a>(&self,raw:&[u8],extraction:&'a Extraction)->ExtractionReport<'a>{
         ExtractionReport{source_sha256:dre_text::source::sha256_hex(&sha256(raw)),token_count:extraction.input_ids.len(),
             refinement_steps:extraction.step_checks.len(),step_checks:&extraction.step_checks,slots:&extraction.slots,mode:extraction.mode,
             average_refinement_steps:extraction.average_refinement_steps,slot_steps:&extraction.slot_steps,
             calibration_status:&extraction.output.calibration_status,output_diagnostics:extraction.output_diagnostics,
-            refinement:extraction.refinement.report(),learned_heads:extraction.diagnostics.as_ref()}
+            refinement:extraction.refinement.report(),learned_heads:extraction.diagnostics.as_ref(),
+            call_readouts:&extraction.step_readouts,diffusion_times:&extraction.diffusion_times}
     }
 }
 

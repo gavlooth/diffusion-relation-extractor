@@ -126,10 +126,27 @@ pub(crate) fn ablation_switches(config: &RelationExtractorConfig) -> BTreeMap<St
         ("triplet_denoiser".to_string(), serde_json::to_string(&config.denoiser)
             .expect("triplet denoiser configuration serializes")),
         ("query_policy".into(), "max_256_ceil_tokens_over_2_next_power_of_two_v1".into()),
-        ("refinement_steps".into(), dre_relations::triplet_head::TRIPLET_STEPS.to_string()),
-        ("feedback_policy".into(), crate::config::FEEDBACK_POLICY.into()),
-        ("candidate_selection_policy".into(), crate::config::CANDIDATE_SELECTION_POLICY.into()),
-        ("joint_samples".into(), dre_relations::triplet_head::TRIPLET_DRAWS.to_string()),
+        ("reverse_transitions".into(), dre_relations::triplet_head::TRIPLET_STEPS.to_string()),
+        ("state_policy".into(), config.state_policy.clone()),
+        ("forward_policy".into(), config.forward_policy.clone()),
+        ("reverse_policy".into(), config.reverse_policy.clone()),
+        ("time_policy".into(), config.time_policy.clone()),
+        ("completion_policy".into(), config.completion_policy.clone()),
+        ("candidate_selection_policy".into(), config.candidate_selection_policy.clone()),
+        ("report_policy".into(), config.report_policy.clone()),
+        ("selection_policy".into(), crate::config::SELECTION_POLICY.into()),
+        ("gaussian_noise".into(), dre_relations::diffusion_process::NOISE_ID.into()),
+        ("grid_family".into(), dre_relations::diffusion_process::GRID_FAMILY_ID.into()),
+        ("grid_solver".into(), dre_relations::diffusion_process::SOLVER_ID.into()),
+        ("grid_solver_hash".into(), dre_relations::diffusion_process::solver_hash()),
+        ("relation_grid_hash".into(), dre_relations::diffusion_process::schedule(config.ontology.labels.len())
+            .expect("validated relation support").hash()),
+        ("output_total_draws".into(), "160".into()),
+        ("output_draws_per_call".into(), serde_json::to_string(&(0..dre_relations::triplet_head::TRIPLET_STEPS)
+            .map(|call| 160/dre_relations::triplet_head::TRIPLET_STEPS
+                + usize::from(call >= dre_relations::triplet_head::TRIPLET_STEPS-160%dre_relations::triplet_head::TRIPLET_STEPS))
+            .collect::<Vec<_>>()).expect("draw allocation serializes")),
+        ("matching_proposal_draws".into(), "40".into()),
         ("document_states".into(), dre_relations::triplet_head::DOCUMENT_STATES.to_string()),
     ].into_iter().collect();
     let value = serde_json::to_value(config).expect("current configuration serializes");
@@ -385,7 +402,7 @@ pub fn load_bundle(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
     let model_identity=manifest.ablation_switches.get("model").map(String::as_str);
     let policy=manifest.ablation_switches.get("learned_output_policy").map(String::as_str);
     if model_identity!=Some(crate::config::TRIPLET_MODEL) || policy!=Some(crate::config::LEARNED_OUTPUT_POLICY) {
-        return Err(BundleError::Format("native checkpoint requires the current learned relation-definition projection model identity".into()));
+        return Err(BundleError::Format("native checkpoint requires the current Gaussian soft-diffusion identity; migrate old bundles explicitly".into()));
     }
     let config_path = dir.join(CONFIG_FILE);
     let config_text=std::fs::read_to_string(&config_path).map_err(io(&config_path))?;
@@ -413,14 +430,23 @@ mod triplet_identity_tests {
     use super::*;
 
     #[test]
-    fn native_metadata_records_gpu_soft_feedback_without_retired_switches() {
+    fn native_metadata_records_gaussian_process_grid_and_output_allocation() {
         let config = RelationExtractorConfig::for_tokenizer(
             crate::config::TextConfig::new("fixture.model".into(), "0".repeat(64), 32),
             crate::config::OntologyConfig::synthetic(),
         );
         let switches = ablation_switches(&config);
-        assert_eq!(switches["feedback_policy"], crate::config::FEEDBACK_POLICY);
-        for retired in ["feedback_candidates", "noise_schedule", "precision", "pack_documents",
+        assert_eq!(switches["state_policy"], crate::config::STATE_POLICY);
+        assert_eq!(switches["forward_policy"], crate::config::FORWARD_POLICY);
+        assert_eq!(switches["reverse_policy"], crate::config::REVERSE_POLICY);
+        assert_eq!(switches["time_policy"], crate::config::TIME_POLICY);
+        assert_eq!(switches["completion_policy"], crate::config::COMPLETION_POLICY);
+        assert_eq!(switches["reverse_transitions"], "12");
+        assert_eq!(switches["output_total_draws"], "160");
+        assert_eq!(switches["output_draws_per_call"], "[13,13,13,13,13,13,13,13,14,14,14,14]");
+        assert_eq!(switches["grid_solver_hash"], dre_relations::diffusion_process::solver_hash());
+        assert_eq!(switches["gaussian_noise"], dre_relations::diffusion_process::NOISE_ID);
+        for retired in ["feedback_policy", "refinement_steps", "joint_samples", "feedback_candidates", "noise_schedule", "precision", "pack_documents",
             "packed_row_tokens", "proposal_seed_policy", "inference_proposal_seed_policy"] {
             assert!(!switches.contains_key(retired), "retired manifest switch: {retired}");
         }

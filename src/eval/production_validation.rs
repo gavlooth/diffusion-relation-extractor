@@ -11,7 +11,7 @@ use super::modes::{Counts,mode_document_map,report_mode_coverage,score};
 
 pub const VALIDATION_DOCUMENT_WORKERS_ENV:&str="DRE_VALIDATION_DOCUMENT_WORKERS";
 pub(crate) const SELECTION_SOURCES:[&str;2]=["redfm","redocred"];
-pub(crate) const SELECTION_SCORE_IDENTITY:&str="native_validation_redfm_redocred_micro_f1_v1";
+pub(crate) const SELECTION_SCORE_IDENTITY:&str=crate::config::SELECTION_POLICY;
 fn parse_document_workers(value:Option<&str>)->Result<usize,String>{
     let workers=match value{Some(value)=>value.parse::<usize>().map_err(|_|format!("{VALIDATION_DOCUMENT_WORKERS_ENV} must be a positive integer"))?,None=>4};
     if workers==0{return Err(format!("{VALIDATION_DOCUMENT_WORKERS_ENV} must be a positive integer"));}

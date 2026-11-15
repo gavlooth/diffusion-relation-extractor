@@ -9,48 +9,94 @@ pub(crate) mod checked_training_negatives;
 pub(crate) use triplet::gold_likelihood;
 
 pub(super) const JOINT_METRIC_PASSES: usize = 1;
-pub(super) const TRAINING_TARGET_METRIC_START: usize = 54;
-pub(super) const TRAINING_TARGET_DEPTHS: usize = dre_relations::triplet_head::TRIPLET_STEPS;
-pub(super) const TRAINING_TARGET_CELLS: usize = 2 * TRAINING_TARGET_DEPTHS;
-pub(super) const JOINT_METRIC_WIDTH: usize = TRAINING_TARGET_METRIC_START + 5 * TRAINING_TARGET_CELLS;
-pub(super) const JOINT_METRIC_VALUES: usize = JOINT_METRIC_PASSES * JOINT_METRIC_WIDTH;
+pub(super) const TRAINING_TIMES: usize = dre_relations::triplet_head::TRIPLET_STEPS;
 
-pub(super) fn denoising_values_report<T:Copy+Into<f64>+Serialize>(v:&[T])->Value {
-    let count=|index:usize|Into::<f64>::into(v[index]) as u64;
-    let targets=|field:usize|{
-        let start=TRAINING_TARGET_METRIC_START+field*TRAINING_TARGET_CELLS;
-        [&v[start..start+TRAINING_TARGET_DEPTHS],&v[start+TRAINING_TARGET_DEPTHS..start+TRAINING_TARGET_CELLS]]
-    };
-    let target_count=|field:usize|targets(field).into_iter().flatten()
-        .map(|&value|Into::<f64>::into(value) as u64).sum::<u64>();
-    json!({"joint_nll":v[0],"known_targets":count(1),"invalid_draws":count(2),"total_draws":count(3),
-        "coverage_loss":v[4],"noise_level":v[5],"negative_tuple_complement_loss":v[6],
-        "same_entity_loss":v[7],"duplicate_loss":v[8],"evidence_loss":v[9],"executed_query_rows":count(10),
-        "evidence_strengths":&v[11..20],"draw_probability_roundoff_clamps":count(20),
-        "field_visibility":&v[21..30],"shown_field_share":v[30],
-        "own_prediction_share":v[31],"field_entropy":&v[32..41],
-        "prefix_documents_all_hidden_by_input_depth":&v[41..45],
-        "prefix_documents_corrupted_by_input_depth":&v[45..49],
-        "detached_passes":count(49),"positive_loss":v[50],"conditional_empty_loss":v[51],
-        "explicit_partial_negative_loss":v[52],"source_false_loss":v[53],
-        "positive_targets":target_count(2),"empty_targets":target_count(3),
-        "empty_eligible_documents_by_origin_input_depth":targets(0),
-        "documents_with_empty_targets_by_origin_input_depth":targets(1),
-        "positive_targets_by_origin_input_depth":targets(2),
-        "empty_targets_by_origin_input_depth":targets(3),
-        "conditional_empty_loss_by_origin_input_depth":targets(4)})
+#[repr(usize)]
+#[derive(Clone, Copy)]
+pub(super) enum DenoisingMetric {
+    Objective, KnownTargets, InvalidDraws, TotalDraws, CoverageLoss, NegativeLoss,
+    SameEntityLoss, DuplicateLoss, EvidenceLoss, QueryRows, DetachedPasses,
+    ProbabilityClamps, DirectDocuments, OwnDocuments, CompletionEntropy,
+    CompleteCe, ObservedCe, DirectBound, OwnObservedLoss, PositiveObservedCe,
+    EmptyObservedCe, UnknownCompletionCe, PositiveTargets, EmptyTargets,
+    UnknownSlots, PartialNegativeLoss, SourceFalseLoss, RequestedPrefixCalls,
+    ExecutedPrefixCalls, NonfiniteFailures, SeedConfidentWrongFields,
+    AttachedStateConfidentWrongFields, PrefixConfidentErrorRecoveries,
+    PrefixConfidentErrorsRemaining, Count,
 }
 
-pub(super) fn denoising_report(values:&[f64;JOINT_METRIC_VALUES])->Value {
-    json!({"denoising_pass":denoising_values_report(values),
-        "joint_nll_semantics":"clean-target joint event likelihood, noise weight1; positive joint plus conditional EMPTY only for exhaustive labels; each document divided by max(1,positive gold count) and logical documents",
-        "field_components":["R","SS_token","SE_token","OS_token","OE_token","SS_byte","SE_byte","OS_byte","OE_byte"],
-        "training_passes":"detached all-hidden matching/inventory; each own-prediction document selects input depth uniformly1..K-1 on a dedicated indexed stream; first hidden-field update then full revisable prefix updates; one attached clean-target pass",
-        "negative_normalization":"weight1; explicit rated tuples once per unmatched owner divided by positive normalizer and logical documents; retained source-false raw tuples unique per owner, excluding explicit partial events, averaged real-entity/other groups then documents",
-        "prefix_depth_zero":"corrupted input without own-prediction advance; detached_passes counts physical passes, not averaged document depths",
-        "target_exposure_axes":{"origin":["ALL_HIDDEN","CORRUPTED"],"origin_semantics":"sampled noise equals1 versus differs from1; not dataset source or realized shown-field count","input_depth":"0 is the attached first pass; 1..3 attach after that many own-state updates, as sampled and actually applied; not the supervised pass number"},
-        "target_exposure_semantics":"document occurrences and clean target events counted once at the attached pass, including zero-loss targets; only ReDocRED is EMPTY-eligible, including eligible documents with no spare slots; partial sources have no EMPTY targets",
-        "conditional_empty_normalization":"each document's joint conditional EMPTY NLL divided by its EMPTY target count and logical batch documents, multiplied by configured empty_loss_weight; depth contributions sum to conditional_empty_loss, not a per-depth mean"})
+const METRIC_NAMES: [&str; DenoisingMetric::Count as usize] = [
+    "main_objective", "known_targets", "invalid_draws", "total_draws", "coverage_loss",
+    "negative_tuple_complement_loss", "same_entity_loss", "duplicate_loss", "evidence_loss",
+    "executed_query_rows", "detached_passes", "draw_probability_roundoff_clamps",
+    "direct_documents", "own_documents", "completion_entropy", "complete_ce", "observed_ce",
+    "direct_bound", "own_observed_loss", "positive_observed_ce", "conditional_empty_observed_ce",
+    "unknown_completion_ce", "positive_targets", "empty_targets", "unknown_slots",
+    "explicit_partial_negative_loss", "source_false_loss", "requested_prefix_calls",
+    "executed_prefix_calls", "nonfinite_failures", "seed_confident_wrong_fields",
+    "attached_state_confident_wrong_fields", "prefix_confident_error_recoveries",
+    "prefix_confident_errors_remaining",
+];
+pub(super) const METRIC_FIELD_START: usize = DenoisingMetric::Count as usize;
+pub(super) const METRIC_TIME_START: usize = METRIC_FIELD_START + 3 * 5;
+pub(super) const METRIC_TRAJECTORY_START: usize = METRIC_TIME_START + 5 * 3;
+pub(super) const METRIC_TIME_LOSS_START: usize = METRIC_TRAJECTORY_START + 4 * TRAINING_TIMES * TRAINING_TIMES;
+pub(super) const METRIC_TIME_LOSS_FIELDS: usize = 7;
+pub(super) const JOINT_METRIC_WIDTH: usize = METRIC_TIME_LOSS_START + 2 * TRAINING_TIMES * METRIC_TIME_LOSS_FIELDS;
+pub(super) const JOINT_METRIC_VALUES: usize = JOINT_METRIC_PASSES * JOINT_METRIC_WIDTH;
+
+pub(super) fn trajectory_metric_index(direct: bool, origin: usize, seed: usize, target: usize) -> usize {
+    METRIC_TRAJECTORY_START
+        + (((usize::from(!direct) * 2 + origin) * TRAINING_TIMES + seed - 1) * TRAINING_TIMES + target - 1)
+}
+
+pub(super) fn time_loss_metric_index(direct: bool, target: usize, field: usize) -> usize {
+    METRIC_TIME_LOSS_START
+        + (usize::from(!direct) * TRAINING_TIMES + target - 1) * METRIC_TIME_LOSS_FIELDS + field
+}
+
+/// Every stored value is an additive sum; only reporting derives field means.
+pub(super) fn accumulate_denoising_metrics(sum: &mut [f64], values: &[f32]) {
+    for (sum, &value) in sum.iter_mut().zip(values) { *sum += f64::from(value); }
+}
+
+pub(super) fn denoising_values_report<T: Copy + Into<f64>>(v: &[T]) -> Value {
+    let mut report = serde_json::Map::new();
+    for (index, name) in METRIC_NAMES.iter().enumerate() {
+        report.insert((*name).into(), json!(Into::<f64>::into(v[index])));
+    }
+    let rows = Into::<f64>::into(v[DenoisingMetric::QueryRows as usize]).max(1.0);
+    for (field, name) in ["evidence_strengths", "field_visibility", "field_entropy"].into_iter().enumerate() {
+        report.insert(name.into(), json!((0..5).map(|f|
+            Into::<f64>::into(v[METRIC_FIELD_START + field * 5 + f]) / rows).collect::<Vec<_>>()));
+    }
+    report.insert("field_time_inputs".into(), json!((0..5).map(|field| (0..3).map(|coordinate|
+        Into::<f64>::into(v[METRIC_TIME_START + field * 3 + coordinate]) / rows).collect::<Vec<_>>()).collect::<Vec<_>>()));
+    report.insert("trajectory_documents".into(), json!((0..2).map(|branch| (0..2).map(|origin|
+        (1..=TRAINING_TIMES).map(|seed| (1..=TRAINING_TIMES).map(|target|
+            Into::<f64>::into(v[trajectory_metric_index(branch == 0, origin, seed, target)]))
+            .collect::<Vec<_>>()).collect::<Vec<_>>()).collect::<Vec<_>>()).collect::<Vec<_>>()));
+    report.insert("loss_by_branch_noise".into(), json!((0..2).map(|branch|
+        (1..=TRAINING_TIMES).map(|target| (0..METRIC_TIME_LOSS_FIELDS).map(|field|
+            Into::<f64>::into(v[time_loss_metric_index(branch == 0, target, field)]))
+            .collect::<Vec<_>>()).collect::<Vec<_>>()).collect::<Vec<_>>()));
+    Value::Object(report)
+}
+
+pub(super) fn denoising_report(values: &[f64; JOINT_METRIC_VALUES]) -> Value {
+    json!({"denoising_pass": denoising_values_report(values),
+        "main_objective_semantics": "document mean; direct Bernoulli half: 2*(K*complete canonical document CE + frozen log r); own Bernoulli half: 2*observed canonical document CE; not an exact ELBO",
+        "completion_semantics": "detached all-hidden whole-document circuit conditioned jointly on fixed matched B; canonical aliases and shared root summed; unknown slots sampled, not asserted as EMPTY",
+        "field_components": ["R", "SS", "SE", "OS", "OE"],
+        "field_time_coordinates": ["j/K", "a", "sigma"],
+        "training_passes": "one detached all-hidden matching/completion call, 40 matching proposals; sampled actual reverse prefix; exactly one attached denoiser pass",
+        "trajectory_axes": ["branch DIRECT/OWN", "origin H/CORRUPTED", "seed noise 1..K", "target noise 1..K"],
+        "loss_by_branch_noise_fields": ["documents", "complete_ce", "observed_ce", "direct_complete_ce", "direct_log_r", "direct_bound", "own_observed_loss"],
+        "attribution_semantics": "positive and conditional EMPTY CE decompose observed CE; complete CE minus observed CE is latent-completion CE, not a gold assertion; no target-count normalization",
+        "auxiliary_semantics": "checked-negative weight1; coverage, evidence, same-entity and duplicate retain separate configured coefficients and independent masks; all outside the direct bound",
+        "confident_error_semantics": "confidence >0.9 in the Gaussian state; compare seed and attached-input canonical MAP with the same latent completion; prefix recovery is not an assertion of unknown gold",
+        "training_document_draw_values": "four little-endian u16 document-key chunks, direct flag, target j, seed s, requested prefix, executed prefix; then each real logical slot id and its ordered 15 actual field-time inputs",
+        "rng_identity": "document occurrence key, logical slot, semantic field, actual noise index and purpose; no physical padding identity"})
 }
 
 pub(crate) struct JointObjective {

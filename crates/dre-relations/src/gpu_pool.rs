@@ -217,7 +217,7 @@ impl GpuCandidatePool {
     pub fn append_canonical(&mut self,draws:GpuTupleProposals,feature_tokens:Tensor<3,Int>,feature_bytes:Tensor<3,Int>) {
         let [owners,new]=draws.valid.dims(); let old=self.capacity();
         assert_eq!(owners,self.owners()); assert!(new<=TRIPLET_DRAWS);
-        assert!(old+new<=2+TRIPLET_STEPS*TRIPLET_DRAWS);
+        assert!(old+new<=2+crate::triplet_head::OUTPUT_DRAWS);
         let coordinates=Tensor::cat(vec![self.coordinates.clone(),draws.coordinates.clone()],1);
         let raw=Tensor::cat(vec![self.raw_spans.clone(),draws.raw_spans.clone()],1);
         let available=Tensor::cat(vec![self.valid.clone(),draws.valid.clone()],1);

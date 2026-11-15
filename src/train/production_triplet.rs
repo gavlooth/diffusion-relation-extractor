@@ -1,5 +1,5 @@
-//! Corrupted-gold soft denoising with detached matching and prediction passes.
-//! Source-specific unknown labels never become EMPTY targets.
+//! Frozen canonical completion with direct diffusion-bound and own-exposure objectives.
+//! Source-specific unknown labels are integrated, never asserted as EMPTY.
 use super::*;
 use burn::tensor::Bool;
 use std::collections::{BTreeMap, BTreeSet};
@@ -7,7 +7,7 @@ use dre_relations::joint_circuit::JointGoldEvents;
 use dre_relations::pointer::{SourcePointerContext, SourcePointerDocument};
 use dre_relations::triplet::match_triplet_costs;
 use dre_relations::triplet::{RawSpan, TripletCandidate, TripletValue};
-use dre_relations::field_state::{FieldAssignment,FieldCorruption,FieldReference,FieldState};
+use dre_relations::field_state::{FieldAssignment,FieldReference,FieldState};
 use crate::extract::DuplicateRow;
 
 
@@ -228,34 +228,7 @@ fn assigned_events(documents: &[Document], gold: &[Vec<GoldTriplet>], assignment
     AssignedEvents { positive, with_empty, positive_normalizers, empty_counts }
 }
 
-/// Record only real documents at their attached pass; padded rows never own targets.
-#[allow(clippy::too_many_arguments)]
-fn record_training_target_metrics(metric:&mut [f32],document:&Document,source:&str,
-    target_counts:[usize;2],depths:&[usize],slots:usize,noise:f32,
-    empty_losses:&[f32],document_capacity:usize){
-    let depth=depths[document.row*slots+document.queries.start];
-    let cell=usize::from(noise!=1.0)*TRAINING_TARGET_DEPTHS+depth;
-    let empty_loss=if empty_losses.is_empty(){0.0}else{
-        empty_losses[document.row*document_capacity+document.document]
-    };
-    for (field,value) in [usize::from(unmatched_empty_known(source)) as f32,
-        usize::from(target_counts[1]>0) as f32,target_counts[0] as f32,
-        target_counts[1] as f32,empty_loss].into_iter().enumerate(){
-        metric[TRAINING_TARGET_METRIC_START+field*TRAINING_TARGET_CELLS+cell]+=value;
-    }
-}
 
-fn document_weights(documents: &[Document], known: &[usize], batch: usize, capacity: usize,
-    logical_known_documents: usize, device: &Device) -> Tensor<2> {
-    let mut weights = vec![0.0f32; batch * capacity];
-    for (document, &known) in documents.iter().zip(known) {
-        if known > 0 {
-            weights[document.row * capacity + document.document] =
-                (1.0 / (known * logical_known_documents.max(1)) as f64) as f32;
-        }
-    }
-    Tensor::from_data(TensorData::new(weights, [batch, capacity]), device)
-}
 
 fn feedback_metric_means(step: &dre_relations::triplet_head::TripletStep,
     valid: Tensor<3>, slot_count: usize) -> Vec<f32> {
@@ -268,80 +241,35 @@ fn feedback_metric_means(step: &dre_relations::triplet_head::TripletStep,
     host(Tensor::cat(means, 0))
 }
 
-fn weighted_document_nll(step: &dre_relations::triplet_head::TripletStep, events: &RawEvents,
-    pointer_weight: f64) -> Tensor<2> {
+fn document_raw_nll(step: &dre_relations::TripletStep, events: &RawEvents) -> Tensor<2> {
     if events.group_count == 0 {
         return Tensor::zeros([step.hidden.dims()[0], step.circuit.documents()], &step.hidden.device());
     }
-    let tensors = events.tensors(&step.hidden.device());
-    let raw = step.document_raw_event_nll(&tensors, &events.bytes);
-    if pointer_weight == 1.0 { return raw; }
-    let token = step.prepared().joint_event_nll(&tensors);
-    token.clone() + (raw - token) * pointer_weight
+    step.document_raw_event_nll(&events.tensors(&step.hidden.device()), &events.bytes)
 }
 
-fn document_event_loss(step: &dre_relations::triplet_head::TripletStep, targets: &AssignedEvents,
-    documents: &[Document], logical_documents: usize, pointer_weight: f64, empty_weight: f64) -> Tensor<1> {
-    let ([positive,empty],_)=document_event_losses(step,targets,documents,logical_documents,pointer_weight,empty_weight);
-    positive+empty
+/// Chain-rule attribution only: the main objective always uses the full document event.
+fn document_event_losses(step: &dre_relations::TripletStep, targets: &AssignedEvents,
+    documents: &[Document], logical_documents: usize) -> [Tensor<1>; 2] {
+    let positive = document_raw_nll(step, &targets.positive);
+    let full = targets.with_empty.as_ref().map_or_else(|| positive.clone(),
+        |events| document_raw_nll(step, events));
+    let [batch, capacity] = positive.dims();
+    let weights = document_mean_weights(documents, batch, capacity, logical_documents, &step.hidden.device());
+    [(positive.clone() * weights.clone()).sum(), ((full - positive) * weights).sum()]
 }
 
-fn document_event_losses(step:&dre_relations::TripletStep,targets:&AssignedEvents,documents:&[Document],
-    logical_documents:usize,pointer_weight:f64,empty_weight:f64)->([Tensor<1>;2],Option<Tensor<2>>){
-    let positive=weighted_document_nll(step,&targets.positive,pointer_weight);
-    let [batch,capacity]=positive.dims();let device=step.hidden.device();
-    let weighted_positive=(positive.clone()*document_weights(documents,&targets.positive_normalizers,
-        batch,capacity,logical_documents,&device)).sum();
-    let mut weighted_empty=Tensor::zeros([1],&device);
-    let mut empty_documents=None;
-    if empty_weight != 0.0 {
-        if let Some(full) = &targets.with_empty {
-            // Keep the shared-root posterior conditioned on all assigned positives.
-            // At pointer weight1 this is -log Pr(E | P_raw); weights in [0,1]
-            // mix that with -log Pr(E | P_token), not with slot marginals.
-            // ReDocRED alone supervises E; average it by its own spare-slot count,
-            // so slot capacity does not multiply EMPTY's weight relative to facts.
-            let conditional = weighted_document_nll(step, full, pointer_weight) - positive;
-            let weighted=conditional * document_weights(documents, &targets.empty_counts,
-                batch, capacity, logical_documents, &device) * empty_weight;
-            weighted_empty=weighted.clone().sum();
-            empty_documents=Some(weighted);
-        }
+fn document_mean_weights(documents: &[Document], batch: usize, capacity: usize,
+    logical_documents: usize, device: &Device) -> Tensor<2> {
+    let mut weights = vec![0.0; batch * capacity];
+    for document in documents {
+        weights[document.row * capacity + document.document] = 1.0 / logical_documents.max(1) as f32;
     }
-    ([weighted_positive,weighted_empty],empty_documents)
+    Tensor::from_data(TensorData::new(weights, [batch, capacity]), device)
 }
 
 
 
-
-/// The pointer mixture's token-only term has a distinct event identity. Dedup
-/// token encodings once per target; never build raw byte-alias expansions here.
-fn matching_token_events(documents:&[Document],gold:&[Vec<GoldTriplet>],slots:usize,
-    no_relation:usize,device:&Device)->(JointGoldEvents,JointGoldEvents,usize){
-    let mut owners=Vec::new();let mut values=Vec::new();let mut groups=Vec::new();let mut count=0;
-    let mut empty_owners=Vec::new();let mut empty_values=Vec::new();
-    for (document,targets) in documents.iter().zip(gold){
-        for target in targets{
-            let alternatives=target.alternatives.iter().map(|alternative|alternative.tokens).collect::<BTreeSet<_>>();
-            for query in document.queries.clone(){
-                for tokens in &alternatives{
-                    owners.push((document.row*slots+query) as i64);
-                    values.extend(tokens.map(|value|value as i64));groups.push(count as i64);
-                }
-                count+=1;
-            }
-        }
-        for query in document.queries.clone(){
-            empty_owners.push((document.row*slots+query) as i64);
-            empty_values.extend([no_relation as i64,0,0,0,0]);
-        }
-    }
-    let empty_count=empty_owners.len();
-    let empty_known=(0..empty_count).flat_map(|_|[true,false,false,false,false]).collect();
-    (JointGoldEvents::from_host(owners,values,groups,vec![true;count*5],count,device),
-        JointGoldEvents::from_host(empty_owners,empty_values,(0..empty_count as i64).collect(),
-            empty_known,empty_count,device),count)
-}
 
 /// Deterministic sparse local improvement of the coupled primary assignment objective.
 /// Every target retains its current slot and tries four best other unary slots,
@@ -387,11 +315,6 @@ fn host_log_union(values: impl Iterator<Item=f64> + Clone) -> f64 {
 }
 
 
-fn source_has_known_targets(example: &ProductionExample) -> bool {
-    unmatched_empty_known(&example.record.source) || !example.record.relations.is_empty()
-        || !example.record.entities.is_empty()
-        || example.checked_negatives.as_ref().is_some_and(|tuples|!tuples.is_empty())
-}
 
 fn source_key(example: &ProductionExample, step: usize, occurrence: usize, seed: u64) -> u64 {
     use sha2::{Digest, Sha256};
@@ -404,105 +327,107 @@ fn source_key(example: &ProductionExample, step: usize, occurrence: usize, seed:
     u64::from_le_bytes(hash.finalize()[..8].try_into().expect("SHA-256 prefix"))
 }
 
-fn most_probable_other_relation(legal:&[usize],probabilities:&[f32],clean:usize)->Option<usize>{
-    legal.iter().copied().filter(|&relation|relation!=clean&&probabilities[relation]>0.0)
-        .max_by(|&a,&b|probabilities[a].total_cmp(&probabilities[b]))
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TrainingDraw {
+    direct: bool,
+    target: usize,
+    seed: usize,
 }
 
-/// Indexed corruption streams depend on source occurrence, logical slot and
-/// field, never physical packing or mutable process RNG state.
-fn training_corruptions(plan:&SlotPlan,domains:&dre_relations::joint_circuit::RelationDomains,
-    reference:&FieldReference,first:&dre_relations::TripletStep,documents:&[Document],
-    gold:&[Vec<GoldTriplet>],assignments:&[Vec<usize>],examples:&[ProductionExample],
-    keys:&[Vec<u64>],seed:u64,step:usize,no_relation:usize)
-    ->Result<(Vec<Option<FieldCorruption>>,Vec<bool>,Vec<f32>),String>{
+impl TrainingDraw {
+    fn prefix(self) -> usize { self.seed - self.target }
+    fn origin(self) -> usize { usize::from(self.seed != dre_relations::triplet_head::TRIPLET_STEPS) }
+}
+
+/// Separate indexed streams make branch/time/prefix choices independent of packing and padding.
+fn training_draws(documents: &[Document], keys: &[Vec<u64>], seed: u64, update: usize) -> Vec<TrainingDraw> {
     use dre_relations::triplet::indexed_uniform;
-    let slots=plan.slots_per_row();let owners=plan.batch()*slots;
-    let relation=host(first.prepared().conditional_log_marginals(false).0.exp());
-    let labels=first.relations.dims()[0];
-    let mut corruptions=vec![None;owners];let mut own_prediction=vec![false;owners];
-    let mut noise=Vec::with_capacity(documents.len());let mut requests=Vec::new();let mut request_fields=Vec::new();
-    // Share the atom across an update so 15% of updates reuse the all-hidden
-    // prediction; continuous document noise and field draws remain indexed.
-    let all_hidden=indexed_uniform(seed,0,step,0,0,40)<0.15;
-    for ((document,targets),assignment) in documents.iter().zip(gold).zip(assignments){
-        let key=keys[document.row][document.document];
-        let t=if all_hidden{1.0}else{1.0-indexed_uniform(seed,key,step,0,0,41)};
-        noise.push(t);
-        let soft=indexed_uniform(seed,key,step,0,0,42)<0.5;
-        let assigned=assignment.iter().enumerate().map(|(target,&query)|(query,target)).collect::<BTreeMap<_,_>>();
-        for (local,query) in document.queries.clone().enumerate(){
-            let owner=document.row*slots+query;let logical=plan.slot(document.row,query).expect("document slot").logical_id;
-            own_prediction[owner]=soft;
-            let (values,positive)=if let Some(&target)=assigned.get(&local){
-                let target=&targets[target];
-                let alias=(indexed_uniform(seed,key,step,logical,0,43)*target.alternatives.len() as f32) as usize;
-                let alias=&target.alternatives[alias.min(target.alternatives.len()-1)];
-                (FieldAssignment{relation:target.label,endpoints:std::array::from_fn(|field|
-                    dre_relations::PointerEndpoint{token:alias.tokens[field+1],byte_offset:alias.bytes[field]})},true)
-            }else if unmatched_empty_known(&examples[document.example].record.source){
-                (FieldAssignment{relation:no_relation,endpoints:[dre_relations::PointerEndpoint{token:reference.legal_pairs(owner)[0].token,
-                    byte_offset:reference.legal_pairs(owner)[0].byte_offset};4]},false)
-            }else{continue};
-            let mut corruption=FieldCorruption{values,shown:[false;5],sharpness:[0.0;5]};
-            for field in 0..5{
-                corruption.shown[field]=(positive||field==0)&&indexed_uniform(seed,key,step,logical,field,44)<1.0-t;
-                corruption.sharpness[field]=0.3+0.7*indexed_uniform(seed,key,step,logical,field,45);
-                if corruption.shown[field]&&indexed_uniform(seed,key,step,logical,field,46)<0.1{
-                    if field==0{
-                        let clean=corruption.values.relation;
-                        if let Some(other)=most_probable_other_relation(domains.labels(document.row,query),
-                            &relation[owner*labels..(owner+1)*labels],clean){
-                            corruption.values.relation=other;
-                        }
-                    }else{
-                        requests.push((owner,field-1,corruption.values.endpoints[field-1]));request_fields.push((owner,field-1));
-                    }
-                }
+    let steps = dre_relations::triplet_head::TRIPLET_STEPS;
+    documents.iter().map(|document| {
+        let key = keys[document.row][document.document];
+        let uniform_index = |width: usize, purpose: usize| {
+            let range=1usize<<24;
+            let limit=range-range%width;
+            let mut sample=0;
+            loop {
+                let value=(indexed_uniform(seed,key,update,0,sample,purpose)*range as f32) as usize;
+                if value<limit {break value%width;}
+                sample+=1;
             }
-            corruptions[owner]=Some(corruption);
+        };
+        let target = 1 + uniform_index(steps, 40);
+        let direct = indexed_uniform(seed, key, update, 0, 0, 41) < 0.5;
+        let seed = if direct || target == steps { target } else {
+            target + 1 + uniform_index(steps - target, 42)
+        };
+        TrainingDraw { direct, target, seed }
+    }).collect()
+}
+
+fn owner_times(plan: &SlotPlan, documents: &[Document], draws: &[TrainingDraw]) -> Vec<usize> {
+    let mut times = vec![dre_relations::triplet_head::TRIPLET_STEPS; plan.batch() * plan.slots_per_row()];
+    for (document, draw) in documents.iter().zip(draws) {
+        for query in document.queries.clone() {
+            times[document.row * plan.slots_per_row() + query] = draw.seed;
         }
     }
-    for ((owner,field),endpoint) in request_fields.into_iter().zip(first.other_endpoints(&requests,reference)?){
-        corruptions[owner].as_mut().expect("known corruption target").values.endpoints[field]=endpoint;
-    }
-    Ok((corruptions,own_prediction,noise))
+    times
 }
 
-/// A separate document stream chooses the denoiser input depth independently
-/// of packing, field corruption and proposal draws. Zero retains corrupted gold.
-fn training_input_depths(plan:&SlotPlan,documents:&[Document],keys:&[Vec<u64>],
-    seed:u64,step:usize,enabled:&[bool])->Vec<usize>{
-    let maximum=dre_relations::triplet_head::TRIPLET_STEPS-1;
-    assert!(maximum>0);
-    let mut depths=vec![0;plan.batch()*plan.slots_per_row()];
-    for document in documents {
-        let draw=dre_relations::triplet::indexed_uniform(seed,keys[document.row][document.document],step,0,0,47);
-        let depth=1+((draw*maximum as f32) as usize).min(maximum-1);
-        for query in document.queries.clone(){
-            let owner=document.row*plan.slots_per_row()+query;
-            if enabled[owner]{depths[owner]=depth;}
+fn branch_weights(documents: &[Document], draws: &[TrainingDraw], batch: usize, capacity: usize,
+    logical_documents: usize, direct: bool, device: &Device) -> Tensor<2> {
+    let mut weights = vec![0.0; batch * capacity];
+    for (document, draw) in documents.iter().zip(draws) {
+        if draw.direct == direct {
+            weights[document.row * capacity + document.document] = 2.0 / logical_documents.max(1) as f32;
         }
     }
-    depths
+    Tensor::from_data(TensorData::new(weights, [batch, capacity]), device)
 }
 
-fn advance_training_hidden(state:&mut FieldState,prediction:&FieldState,reference:&FieldReference,enabled:&[bool])->Result<(),String>{
-    let previous=state.clone();state.advance_hidden(prediction,0.5,reference)?;
-    keep_training_documents(state,previous,enabled);
-    Ok(())
+fn branch_objective(complete_ce: Tensor<2>, observed_ce: Tensor<2>, log_r: Tensor<2>,
+    documents: &[Document], draws: &[TrainingDraw], logical_documents: usize) -> [Tensor<1>; 2] {
+    let [batch, capacity]=complete_ce.dims();
+    let device=complete_ce.device();
+    let direct=branch_weights(documents,draws,batch,capacity,logical_documents,true,&device);
+    let own=branch_weights(documents,draws,batch,capacity,logical_documents,false,&device);
+    [((complete_ce*dre_relations::triplet_head::TRIPLET_STEPS as f64+log_r.detach())*direct).sum(),
+        (observed_ce*own).sum()]
 }
 
-fn keep_training_documents(state:&mut FieldState,previous:FieldState,enabled:&[bool]){
-    let [batch,queries,labels]=state.relation.dims();let width=state.token[0].dims()[2];let classes=state.byte.dims()[3];
-    let disabled=Tensor::<1,Bool>::from_data(TensorData::new(enabled.iter().map(|v|!*v).collect::<Vec<_>>(),[batch*queries]),
-        &state.relation.device()).reshape([batch,queries,1]);
-    state.input_depth=state.input_depth.clone().mask_where(disabled.clone().reshape([batch,queries]),previous.input_depth);
-    state.relation=state.relation.clone().mask_where(disabled.clone().expand([batch,queries,labels]),previous.relation);
-    for field in 0..4{state.token[field]=state.token[field].clone().mask_where(disabled.clone().expand([batch,queries,width]),previous.token[field].clone());}
-    state.byte=state.byte.clone().mask_where(disabled.clone().unsqueeze_dim::<4>(3).expand([batch,queries,4,classes]),previous.byte);
-    let disabled=disabled.expand([batch,queries,9]);
-    state.absent=state.absent.clone().bool_and(disabled.clone().bool_not()).bool_or(previous.absent.bool_and(disabled));
+fn canonical_clean_targets(state: &FieldState, reference: &FieldReference,
+    assignments: &[Option<FieldAssignment>], no_relation: usize) -> Result<(Tensor<2,Int>,Tensor<2,Bool>),String> {
+    let owners=assignments.len();
+    let mut values=vec![0i64;owners*5];
+    let mut valid=vec![false;owners*5];
+    for (owner,assignment) in assignments.iter().enumerate() {
+        let Some(assignment)=assignment else {continue};
+        values[owner*5]=assignment.relation as i64;
+        for field in 0..4 {
+            values[owner*5+field+1]=if assignment.relation==no_relation {
+                reference.inactive_index(owner)
+            } else {
+                reference.canonical_index(owner,assignment.endpoints[field])
+                    .ok_or("sampled completion endpoint has no canonical source value")?
+            } as i64;
+        }
+        valid[owner*5..owner*5+5].fill(true);
+    }
+    let device=state.time_features.device();
+    Ok((Tensor::from_data(TensorData::new(values,[owners,5]),&device),
+        Tensor::from_data(TensorData::new(valid,[owners,5]),&device)))
+}
+
+/// Diagnostics compare the same latent completion at the seed and destination, not invented gold.
+fn state_error_flags(state: &FieldState, targets: &Tensor<2,Int>, valid: &Tensor<2,Bool>)
+    -> (Tensor<2,Bool>,Tensor<2,Bool>) {
+    let owners=targets.dims()[0];
+    let predicted=Tensor::cat(vec![state.relation_log_z().argmax(2).reshape([owners,1]),
+        state.endpoint_log_z().argmax(3).reshape([owners,4])],1);
+    let correct=predicted.equal(targets.clone()).bool_and(valid.clone());
+    let confident_wrong=correct.clone().bool_not().bool_and(valid.clone())
+        .bool_and(state.confidence().reshape([owners,5]).greater_elem(0.9));
+    (confident_wrong,correct)
 }
 
 fn coverage_loss(step: &dre_relations::triplet_head::TripletStep, documents: &[Document],
@@ -822,71 +747,39 @@ fn source_false_masks(pool: &dre_relations::triplet_head::GpuCandidatePool, trut
 struct MatchingDocument {
     posterior: Vec<f64>,
     raw: Vec<Vec<Vec<f64>>>,
-    token: Vec<Vec<Vec<f64>>>,
     raw_empty: Vec<Vec<f64>>,
-    token_empty: Vec<Vec<f64>>,
     exhaustive: bool,
 }
 
 impl MatchingDocument {
-    fn nll(&self, assignment: &[usize], matched: &[bool], empty: bool, raw: bool) -> f64 {
-        let events = if raw { &self.raw } else { &self.token };
-        let empty_events = if raw { &self.raw_empty } else { &self.token_empty };
-        -host_log_union(self.posterior.iter().enumerate().map(|(branch, &posterior)| {
-            let positive = assignment.iter().enumerate().map(|(target, &query)| events[target][query][branch]).sum::<f64>();
-            let empty = if empty { empty_events.iter().enumerate().filter(|(query, _)| !matched[*query])
-                .map(|(_, event)| event[branch]).sum::<f64>() } else { 0.0 };
-            posterior + positive + empty
-        }))
-    }
-
-    fn objective(&self, assignment: &[usize], pointer_weight: f64, empty_weight: f64) -> f64 {
+    fn objective(&self, assignment: &[usize]) -> f64 {
         let mut matched = vec![false; self.raw_empty.len()];
         for &query in assignment { matched[query] = true; }
-        let weighted = |empty| {
-            let raw = self.nll(assignment, &matched, empty, true);
-            if pointer_weight == 1.0 { raw } else {
-                let token = self.nll(assignment, &matched, empty, false);
-                token + (raw - token) * pointer_weight
-            }
-        };
-        let positive = weighted(false);
-        let facts = assignment.len().max(1) as f64;
-        let spare = self.raw_empty.len() - assignment.len();
-        let mut value = positive / facts;
-        if self.exhaustive && spare > 0 {
-            value += (weighted(true) - positive) * empty_weight / spare as f64;
-        }
-        // Known-false history terms are assignment-independent and cancel from every trial.
-        value
+        -host_log_union(self.posterior.iter().enumerate().map(|(branch, &posterior)| {
+            let positive = assignment.iter().enumerate()
+                .map(|(target, &query)| self.raw[target][query][branch]).sum::<f64>();
+            let empty = if self.exhaustive {
+                self.raw_empty.iter().enumerate().filter(|(query, _)| !matched[*query])
+                    .map(|(_, event)| event[branch]).sum::<f64>()
+            } else { 0.0 };
+            posterior + positive + empty
+        }))
     }
 }
 
 #[allow(clippy::too_many_arguments)]
-fn matching(config: &RelationExtractorConfig,
-    step: &dre_relations::triplet_head::TripletStep,
+fn matching(step: &dre_relations::triplet_head::TripletStep,
     documents: &[Document], gold: &[Vec<GoldTriplet>], examples: &[ProductionExample],
-    slots:usize,supervision:&MatchingInventory,roots:&Tensor<2>)
-    ->Result<Vec<Vec<usize>>,String>{
-    if gold.iter().all(Vec::is_empty){return Ok(vec![Vec::new();documents.len()]);}
-    let step=step.without_autodiff();let device=step.hidden.device();
-    let mixed_pointer=config.train.pointer_loss_weight!=1.0;
-    let root_posterior=step.prepared().root_log_posterior();
-    let branches=root_posterior.dims()[2];let records=supervision.records.len();
-    assert_eq!(roots.dims(),[records,branches]);
-    let readout=host(roots.clone().inner());
-    let (raw,raw_empty)=matching_raw_roots(supervision,&readout,branches);
-    let posterior=host(root_posterior);let capacity=step.circuit.documents();
-    // Token-only alternatives are genuinely distinct when pointer weighting is
-    // nonunit. They never carry byte aliases or rebuild the raw root evaluation.
-    let (token_rows,token_count)=if mixed_pointer{
-        let (positive,empty,count)=matching_token_events(documents,gold,slots,config.no_relation_label(),&device);
-        let tables=vec![step.token_event_root_log_ratios(&positive),step.token_event_root_log_ratios(&empty)];
-        let rows=host(Tensor::cat(tables,0)).chunks_exact(branches).map(|row|
-            row.iter().map(|&value|f64::from(value)).collect::<Vec<_>>()).collect::<Vec<_>>();
-        (rows,count)
-    }else{(Vec::new(),0)};
-    let (token,token_empty)=token_rows.split_at(token_count);
+    supervision: &MatchingInventory, roots: &Tensor<2>)
+    -> Result<Vec<Vec<usize>>, String> {
+    if gold.iter().all(Vec::is_empty) { return Ok(vec![Vec::new(); documents.len()]); }
+    let step = step.without_autodiff();
+    let root_posterior = step.prepared().root_log_posterior();
+    let branches = root_posterior.dims()[2];
+    assert_eq!(roots.dims(), [supervision.records.len(), branches]);
+    let (raw, raw_empty) = matching_raw_roots(supervision, &host(roots.clone().inner()), branches);
+    let posterior = host(root_posterior);
+    let capacity = step.circuit.documents();
     let (mut first, mut first_empty) = (0, 0);
     documents.iter().zip(gold).map(|(document, targets)| {
         let count = document.queries.len();
@@ -895,27 +788,18 @@ fn matching(config: &RelationExtractorConfig,
         let end_empty = first_empty + count;
         let root = (document.row * capacity + document.document) * branches;
         let data = MatchingDocument {
-            posterior: posterior[root..root + branches].iter().map(|&value| value as f64).collect(),
+            posterior: posterior[root..root + branches].iter().map(|&value| f64::from(value)).collect(),
             raw: raw[first..end].chunks_exact(count).map(<[_]>::to_vec).collect(),
-            token: if mixed_pointer { token[first..end].chunks_exact(count).map(<[_]>::to_vec).collect() } else { Vec::new() },
             raw_empty: raw_empty[first_empty..end_empty].to_vec(),
-            token_empty: if mixed_pointer { token_empty[first_empty..end_empty].to_vec() } else { Vec::new() },
             exhaustive: unmatched_empty_known(&examples[document.example].record.source),
         };
         first = end;
         first_empty = end_empty;
-        let facts = targets.len() as f64;
-        let costs = (0..targets.len()).map(|target| (0..count).map(|query| {
-            let raw = -host_log_union(data.posterior.iter().zip(&data.raw[target][query]).map(|(&a, &b)| a + b));
-            let event = if mixed_pointer {
-                let token = -host_log_union(data.posterior.iter().zip(&data.token[target][query]).map(|(&a, &b)| a + b));
-                token + (raw - token) * config.train.pointer_loss_weight
-            } else { raw };
-            event / facts
-        }).collect::<Vec<_>>()).collect::<Vec<_>>();
+        let costs = (0..targets.len()).map(|target| (0..count).map(|query|
+            -host_log_union(data.posterior.iter().zip(&data.raw[target][query])
+                .map(|(&a, &b)| a + b))).collect::<Vec<_>>()).collect::<Vec<_>>();
         let initial = match_complete_costs(&costs)?;
-        let objective = |assignment: &[usize]| data.objective(assignment,
-            config.train.pointer_loss_weight, config.train.empty_loss_weight);
+        let objective = |assignment: &[usize]| data.objective(assignment);
         if !objective(&initial).is_finite() { return Err("non-finite coupled primary matching objective".into()); }
         Ok(improve_assignment(&costs, initial, objective))
     }).collect()
@@ -1012,7 +896,7 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     let mut token_prior_adjoint: [Option<Tensor<2>>; 4] = std::array::from_fn(|_| None);
     let mut h2_source_adjoint: Option<Tensor<3>> = None;
     let normalization_documents=examples.len().max(1);
-    let supervised=documents.iter().any(|document|source_has_known_targets(&examples[document.example]));
+    let supervised=!documents.is_empty();
     let mut retained_loss:Option<Tensor<1>>=None;
     let mut metric_values=vec![0.0f32;JOINT_METRIC_VALUES];
     let detached=model.valid();
@@ -1033,52 +917,70 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     };
     let draws={
         let _phase=profile::phase("matching_proposals",||device.clone());
-        detached.denoiser.propose(&first,&detached_context,&mut pool,&document_keys,&logical_ids,rng_seed,0,false)?
+        detached.denoiser.propose_with_draws(&first,&detached_context,&mut pool,&document_keys,&logical_ids,rng_seed,0,false,40)?
     };
     let gold=documents.iter().map(|document|gold_triplets(&examples[document.example],config,&detached_context,document)).collect::<Result<Vec<_>,_>>()?;
     let inventory=matching_inventory(&detached_context,&documents,&gold,plan.slots_per_row());
     let assignment=if gold.iter().all(Vec::is_empty){gold.iter().map(|_|Vec::new()).collect()}else{
         let roots=first.candidate_root_log_ratios(&pool,&inventory.records);
-        matching(config,&first,&documents,&gold,examples,plan.slots_per_row(),&inventory,&roots)?
+        matching(&first,&documents,&gold,examples,&inventory,&roots)?
     };
     let events=assigned_events(&documents,&gold,&assignment,examples,plan.slots_per_row(),config.no_relation_label());
     let negative_events=partial_negative_events(&detached_context,&documents,&truth,&assignment,&events.positive_normalizers,plan.slots_per_row(),normalization_documents);
     let auxiliary_inventory=source_auxiliary_inventory(examples,config,&documents,&detached_context,&gold,&assignment)?;
-    let (corruptions,soft,noise)={
-        let _phase=profile::phase("training_corruption",||device.clone());
-        training_corruptions(&plan,&domains,&reference,&first,&documents,&gold,&assignment,examples,&document_keys,rng_seed,step,config.no_relation_label())?
+    let observed = events.with_empty.as_ref().unwrap_or(&events.positive);
+    let completion = {
+        let _phase=profile::phase("training_completion",||device.clone());
+        first.complete_conditioned(&observed.tensors(&detached_context.values.device()), &observed.bytes,
+            &reference, &document_keys, &logical_ids, rng_seed, 43)?
     };
-    let depths=training_input_depths(&plan,&documents,&document_keys,rng_seed,step,&soft);
-    let maximum_depth=depths.iter().copied().max().unwrap_or(0);
-    let mut state=FieldState::from_shown(&plan,&domains,&reference,encoded_relations.dims()[0],config.no_relation_label(),&corruptions)?;
+    let training_draws=training_draws(&documents,&document_keys,rng_seed,step);
+    let seed_times=owner_times(&plan,&documents,&training_draws);
+    let mut state=FieldState::corrupt(&plan,&domains,&reference,encoded_relations.dims()[0],
+        config.no_relation_label(),&completion.assignments,&seed_times,&document_keys,rng_seed,44)?;
+    let (clean_targets,valid_targets)=canonical_clean_targets(&state,&reference,&completion.assignments,config.no_relation_label())?;
+    let (seed_confident_wrong,_)=state_error_flags(&state,&clean_targets,&valid_targets);
+    let maximum_prefix=training_draws.iter().map(|draw|draw.prefix()).max().unwrap_or(0);
+    let mut executed_prefix=vec![0usize;documents.len()];
     let mut detached_passes=1;
-    if maximum_depth>0{
-        let prediction=if noise.iter().all(|&t|t==1.0){first.predicted_state()}else{
-            let _phase=profile::phase("training_corrupted_prediction",||device.clone());
-            detached_passes+=1;
-            detached.denoiser.step(&plan,&slots,&detached_cache,&detached_context,&encoded_relations.clone().inner(),&domains,&state,&reference,None)?.predicted_state()
-        };
-        advance_training_hidden(&mut state,&prediction,&reference,&soft)?;
-        for input_depth in 2..=maximum_depth{
-            let _phase=profile::phase("training_prefix_step",||device.clone());
-            let prediction=detached.denoiser.step(&plan,&slots,&detached_cache,&detached_context,
-                &encoded_relations.clone().inner(),&domains,&state,&reference,None)?.predicted_state();
-            detached_passes+=1;
-            let previous=state.clone();state.advance(&prediction,0.5)?;
-            let enabled=depths.iter().map(|&depth|depth>=input_depth).collect::<Vec<_>>();
-            keep_training_documents(&mut state,previous,&enabled);
+    for _ in 0..maximum_prefix {
+        let _phase=profile::phase("training_prefix_step",||device.clone());
+        let current=state.noise_indices();
+        let mut destinations=current.clone();
+        for (index,(document,draw)) in documents.iter().zip(&training_draws).enumerate() {
+            let owner=document.row*plan.slots_per_row()+document.queries.start;
+            if !draw.direct && current[owner]>draw.target {
+                for query in document.queries.clone() {
+                    destinations[document.row*plan.slots_per_row()+query]=current[owner]-1;
+                }
+                executed_prefix[index]+=1;
+            }
         }
+        let prediction=detached.denoiser.step(&plan,&slots,&detached_cache,&detached_context,
+            &encoded_relations.clone().inner(),&domains,&state,&reference,None)?;
+        detached.denoiser.reverse_state(&prediction,&mut state,&reference,&destinations,
+            &document_keys,&logical_ids,rng_seed,45)?;
+        detached_passes+=1;
     }
-    // Document counts by origin then input depth (0 means no own prediction),
-    // followed by the actual physical detached-pass count, including matching.
-    let mut exposure=vec![0.0;2*dre_relations::triplet_head::TRIPLET_STEPS+1];
-    for (document,&noise) in documents.iter().zip(&noise){
-        let depth=depths[document.row*plan.slots_per_row()+document.queries.start];
-        let origin=usize::from(noise!=1.0);
-        exposure[origin*dre_relations::triplet_head::TRIPLET_STEPS+depth]+=1.0;
+    let (attached_confident_wrong,attached_correct)=state_error_flags(&state,&clean_targets,&valid_targets);
+    let error_metrics=host(Tensor::cat(vec![seed_confident_wrong.clone().float().sum(),
+        attached_confident_wrong.float().sum(),
+        seed_confident_wrong.clone().bool_and(attached_correct.clone()).float().sum(),
+        seed_confident_wrong.bool_and(attached_correct.bool_not()).float().sum()],0).inner());
+    let time_inputs=host(state.time_features.clone().inner());
+    for (index,(document,draw)) in documents.iter().zip(&training_draws).enumerate() {
+        let key=document_keys[document.row][document.document];
+        let mut identity=vec![(key & 0xffff) as f32,((key>>16)&0xffff) as f32,
+            ((key>>32)&0xffff) as f32,((key>>48)&0xffff) as f32,
+            draw.direct as u8 as f32,draw.target as f32,draw.seed as f32,
+            draw.prefix() as f32,executed_prefix[index] as f32];
+        for query in document.queries.clone() {
+            let owner=document.row*plan.slots_per_row()+query;
+            identity.push(logical_ids[owner] as f32);
+            identity.extend_from_slice(&time_inputs[owner*15..owner*15+15]);
+        }
+        profile::phase_values("training_document_draw",&identity);
     }
-    *exposure.last_mut().unwrap()=detached_passes as f32;
-    profile::phase_values("training_prefix_exposure",&exposure);
     let state=state.detached_for(device.is_autodiff());let reference=reference.detached_for(device.is_autodiff());
     drop(first);drop(detached_cache);drop(detached);
     {
@@ -1107,12 +1009,18 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         drop(prepare_phase);
         let step={let _phase=profile::phase("denoising_pass.head",||device.clone());
             model.denoiser.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,None)?};
-        let ([positive,empty],empty_documents)={
+        let (complete_ce,observed_ce,positive_ce)={
             let _phase=profile::phase("denoising_pass.clean_target",||device.clone());
-            document_event_losses(&step,&events,&documents,normalization_documents,
-                config.train.pointer_loss_weight,config.train.empty_loss_weight)
+            (step.document_raw_event_nll(&completion.complete_events,&completion.byte_alternatives),
+                document_raw_nll(&step,observed),document_raw_nll(&step,&events.positive))
         };
-        let nll=positive.clone()+empty.clone();
+        let [batch,capacity]=complete_ce.dims();
+        let log_r=if device.is_autodiff() {
+            completion.log_probability.clone().inner().autodiff().detach()
+        } else { completion.log_probability.clone().inner().detach() };
+        let [direct_bound,own_loss]=branch_objective(complete_ce.clone(),observed_ce.clone(),log_r.clone(),
+            &documents,&training_draws,normalization_documents);
+        let nll=direct_bound.clone()+own_loss.clone();
         let partial_negative={
             let _phase=profile::phase("denoising_pass.partial_negative",||device.clone());
             partial_negative_tuple_loss(&step,&pool,&negative_events)
@@ -1136,40 +1044,68 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         let duplicate = duplicate * config.train.duplicate_loss_weight;
         let loss=nll.clone()+negative.clone()+coverage.clone()+entity.clone()+duplicate.clone()+evidence.clone();
         let metrics_phase=profile::phase("step.metrics_readback",||device.clone());
-        let mut readout=vec![loss.clone().inner(),nll.clone().inner(),coverage.clone().inner(),
+        let document_values=batch*capacity;
+        let values=host(Tensor::cat(vec![loss.clone().inner(),nll.clone().inner(),coverage.clone().inner(),
             negative.clone().inner(),entity.clone().inner(),duplicate.clone().inner(),evidence.clone().inner(),
-            draws.invalid_draws.float().inner(),positive.inner(),empty.inner(),partial_negative.inner(),source_negative.inner()];
-        // Reuse the objective's document values and this read; no depth-specific device queries.
-        if let Some(weighted)=empty_documents{
-            let [batch,capacity]=weighted.dims();
-            readout.push(weighted.inner().reshape([batch*capacity]));
-        }
-        let values=host(Tensor::cat(readout,0));
+            draws.invalid_draws.float().inner(),partial_negative.inner(),source_negative.inner(),
+            direct_bound.inner(),own_loss.inner(),complete_ce.inner().reshape([document_values]),
+            observed_ce.inner().reshape([document_values]),positive_ce.inner().reshape([document_values]),
+            log_r.inner().reshape([document_values])],0));
         if values.iter().any(|value| !value.is_finite()) {
-            return Err(format!("non-finite triplet objective at step {}: {values:?}", pass_index + 1));
+            return Err(format!("non-finite triplet objective at noise-conditioned attached pass: {values:?}"));
         }
         result.total = result.total + loss.clone().detach();
         let metric = &mut metric_values[pass_index * JOINT_METRIC_WIDTH..(pass_index + 1) * JOINT_METRIC_WIDTH];
-        metric[..11].copy_from_slice(&[values[1],events.constrained_slots() as f32,values[7],
-            draws.total_draws as f32,values[2],noise.iter().sum::<f32>()/noise.len().max(1) as f32,values[3],values[4],values[5],values[6],plan.slot_count() as f32]);
-        let valid = slots.slot_valid.clone().inner().unsqueeze_dim::<3>(2);
-        let means=feedback_metric_means(&step,valid.clone(),plan.slot_count());
-        let mut first=0;
-        for (offset,fields) in [(11,9),(21,9)] {
-            metric[offset..offset+fields].copy_from_slice(&means[first..first+fields]);first+=fields;
+        use DenoisingMetric as M;
+        for (field,value) in [(M::Objective,values[1]),(M::KnownTargets,events.constrained_slots() as f32),
+            (M::InvalidDraws,values[7]),(M::TotalDraws,draws.total_draws as f32),
+            (M::CoverageLoss,values[2]),(M::NegativeLoss,values[3]),(M::SameEntityLoss,values[4]),
+            (M::DuplicateLoss,values[5]),(M::EvidenceLoss,values[6]),(M::QueryRows,plan.slot_count() as f32),
+            (M::DetachedPasses,detached_passes as f32),(M::ProbabilityClamps,draws.probability_clamps as f32),
+            (M::PartialNegativeLoss,values[8]),(M::SourceFalseLoss,values[9]),
+            (M::DirectBound,values[10]),(M::OwnObservedLoss,values[11])] {
+            metric[field as usize]=value;
         }
-        metric[20] = draws.probability_clamps as f32;
-        metric[30]=corruptions.iter().flatten().flat_map(|c|c.shown).filter(|shown|*shown).count() as f32
-            /(5*plan.slot_count()).max(1) as f32;
-        metric[31]=soft.iter().filter(|&&enabled|enabled).count() as f32/plan.slot_count().max(1) as f32;
-        metric[32..41].copy_from_slice(&host((state.entropy().inner()*valid).sum_dim(0).sum_dim(1).reshape([9])
-            /plan.slot_count().max(1) as f64));
-        metric[41..50].copy_from_slice(&exposure);
-        metric[50..54].copy_from_slice(&values[8..12]);
-        for (index,document) in documents.iter().enumerate(){
-            record_training_target_metrics(metric,document,&examples[document.example].record.source,
-                [gold[index].len(),events.empty_counts[index]],&depths,plan.slots_per_row(),
-                noise[index],&values[12..],step.circuit.documents());
+        let valid=slots.slot_valid.clone().inner().unsqueeze_dim::<3>(2);
+        let means=feedback_metric_means(&step,valid.clone(),plan.slot_count());
+        for (index,value) in means.into_iter().enumerate() {
+            metric[METRIC_FIELD_START+index]=value*plan.slot_count() as f32;
+        }
+        metric[METRIC_FIELD_START+10..METRIC_FIELD_START+15].copy_from_slice(
+            &host((state.entropy().inner()*valid.clone()).sum_dim(0).sum_dim(1).reshape([5])));
+        for (field,value) in [M::SeedConfidentWrongFields,M::AttachedStateConfidentWrongFields,
+            M::PrefixConfidentErrorRecoveries,M::PrefixConfidentErrorsRemaining].into_iter().zip(&error_metrics) {
+            metric[field as usize]=*value;
+        }
+        for document in &documents {for query in document.queries.clone() {
+            let owner=document.row*plan.slots_per_row()+query;
+            for field in 0..15 {metric[METRIC_TIME_START+field]+=time_inputs[owner*15+field];}
+        }}
+        for (index,(document,draw)) in documents.iter().zip(&training_draws).enumerate() {
+            let position=document.row*capacity+document.document;
+            let complete=values[12+position];
+            let observed=values[12+document_values+position];
+            let positive=values[12+2*document_values+position];
+            let log_r=values[12+3*document_values+position];
+            let weight=1.0/normalization_documents as f32;
+            let direct_ce=if draw.direct {2.0*TRAINING_TIMES as f32*complete*weight}else{0.0};
+            let direct_entropy=if draw.direct {2.0*log_r*weight}else{0.0};
+            let own=if draw.direct {0.0}else{2.0*observed*weight};
+            for (field,value) in [(M::DirectDocuments,draw.direct as u8 as f32),
+                (M::OwnDocuments,(!draw.direct) as u8 as f32),(M::CompletionEntropy,-log_r*weight),
+                (M::CompleteCe,complete*weight),(M::ObservedCe,observed*weight),
+                (M::PositiveObservedCe,positive*weight),(M::EmptyObservedCe,(observed-positive)*weight),
+                (M::UnknownCompletionCe,(complete-observed)*weight),
+                (M::PositiveTargets,gold[index].len() as f32),(M::EmptyTargets,events.empty_counts[index] as f32),
+                (M::UnknownSlots,(document.queries.len()-gold[index].len()-events.empty_counts[index]) as f32),
+                (M::RequestedPrefixCalls,draw.prefix() as f32),(M::ExecutedPrefixCalls,executed_prefix[index] as f32)] {
+                metric[field as usize]+=value;
+            }
+            metric[trajectory_metric_index(draw.direct,draw.origin(),draw.seed,draw.target)]+=1.0;
+            for (field,value) in [1.0,complete*weight,observed*weight,direct_ce,direct_entropy,
+                direct_ce+direct_entropy,own].into_iter().enumerate() {
+                metric[time_loss_metric_index(draw.direct,draw.target,field)]+=value;
+            }
         }
         drop(metrics_phase);
         if device.is_autodiff() && supervised && loss.is_tracked() && !streaming {

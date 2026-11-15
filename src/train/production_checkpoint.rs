@@ -148,6 +148,9 @@ pub fn save_production_bundle(root: &Path, name: &str, model: &RelationExtractor
     resume: &ResumeState) -> Result<(), BundleError> {
     if !matches!(name, "latest" | "best") { return Err(BundleError::Format("invalid production bundle destination".into())); }
     resume.validate().map_err(BundleError::Format)?;
+    if resume.selection_score_identity.as_deref()!=Some(crate::config::SELECTION_POLICY) {
+        return Err(BundleError::Format("Gaussian training bundles require the new selection identity; previous best/latest values are provenance only".into()));
+    }
     if name == "best" && resume.best_f1.is_none() {
         return Err(BundleError::Format("best requires triplet extraction validation selection".into()));
     }
@@ -158,7 +161,7 @@ pub fn save_production_bundle(root: &Path, name: &str, model: &RelationExtractor
         BundleState { phase: 2, optimizer_steps: resume.next_step })?;
     manifest.files.extend(write_training_state(&temp, optimizer, resume)?);
     manifest.ablation_switches.insert("source_query_formula".into(), "next_power_of_two(max(256,ceil(tokens/2)))".into());
-    manifest.ablation_switches.insert("selection_metric".into(), crate::eval::production_validation::SELECTION_SCORE_IDENTITY.into());
+    manifest.ablation_switches.insert("selection_metric".into(), crate::config::SELECTION_POLICY.into());
     manifest.ablation_switches.insert("candidate_selection_policy".into(), crate::config::CANDIDATE_SELECTION_POLICY.into());
     manifest.ablation_switches.insert("selection_local_attention_policy".into(), crate::config::LOCAL_ATTENTION_POLICY.into());
     let path = temp.join(MANIFEST_FILE);

@@ -7,7 +7,8 @@ Every model idea is tested as a pre-registered, falsifiable hypothesis. Decision
 The owner explicitly authorized completing the soft-masked diffusion refactor despite H016's `KILLED` result. This is implementation admission only: shared `FieldState`/`TripletDenoiser::step`, corrupted-gold detached/attached training, circuit-only extraction and explicit immutable-source checkpoint conversion. It is not an experiment verdict, new experiment, production cutover, deployment or long-training authorization. H016's failed graph signature, frozen ledger, reports, raw data and checkpoints remain unchanged; do not tune, extend or rerun that registered candidate.
 H016's disposable synthetic training/report runner (`prepare-soft-diffusion-synthetic*.mjs`, `prepare-soft-diffusion-arithmetic.mjs`) and its fixture were removed once the exact-support regressions moved into the ordinary CUDA test surface; the historical runner, frozen reports and results remain reproducible from pinned commits `1c56acbb` and `cf3cebbe`.
 
-The candidate source has model `multilingual_semantic_relation_soft_diffusion_z16_v8`, objective `document_corrupted_gold_detached_prefix_denoising_v5`, RNG `document_occurrence_step_slot_sample_corruption_depth_v3` and selection `gpu_circuit_final_event_empty_log_odds_v5`. H022 adds four zero-initialized per-input-depth EMPTY unaries inside the normalized shared circuit; the fixed EMPTY loss coefficient is unchanged. The [binding contract](../docs/references/soft_diffusion.md) retains D1–D10. Finite arithmetic and implementation smoke evidence do not establish task usefulness, quality or runtime improvement; the separate early matching-based held-out likelihood screen controls candidate admission.
+
+On 2026-11-15 the owner said “ok implement the diffusion”, authorizing the [true soft diffusion design](../docs/true_soft_diffusion_design.md), not deployment or long training. The selected K12 Gaussian process uses one whole-document circuit draw per bridge, direct clean-joint NLL with canonical completion entropy and a separate detached own-prefix term. The pinned starting architecture already has width640 encoder and width512 head. This exception neither changes H016 nor establishes runtime, quality or cost improvement; D1–D10 remain binding.
 
 Future experiments still follow the cycle below. An owner-required implementation exception does not mark a killed result `SURVIVES`, change the decision tool, revive H016 or authorize optional enhancements.
 
@@ -54,7 +55,8 @@ Every new diffusion validation report pairs first-step and last-step gold log-pr
 
 Report measured latency, throughput and peak-memory boundaries for each tested K budget, including detached training/matching work and end-to-end candidate/constraint costs. Preserve flat or harmful refinement and graph effects; document bootstrap covers document sampling, not checkpoint/seed uncertainty. No rule requires every individual intermediate step or noisy checkpoint to improve.
 
-K4/draws40, `η=0.5`, `p_sm=0.5`, the0.15 all-hidden atom/uniform noise law, sharpness0.3..1, wrong-field0.1 and clean-target likelihood weight1 are current versioned defaults, not measured optima. Any new comparison declares the changed mechanism and same target/initialization/cost boundaries prospectively. Unknown partial labels remain unknown, never EMPTY.
+
+The selected K12 process uses 160 output proposals per slot over twelve calls; matching retains 40 independent proposals. Uniform time sampling applies the K-weighted direct bound with canonical completion entropy, while own-prefix likelihood is separate. Any comparison declares its mechanism, fixed targets, initialization and cost boundaries prospectively; unknown partial labels remain unknown, never EMPTY.
 
 Validation now retains actual-step selected-fact rows (`documents[].diffusion.rows`; production validation uses `document_readouts[].rows`): document/source/language/record hash, slot, step, exact subject/object bytes and native predicate, exact slot event probability, own-slot EMPTY probability, and deduplicated `judged_right`/`judged_wrong` native entity triples. Ambiguous aliases can produce a mixed row. Unknown endpoints or pairs remain unjudged, including on ReDocRED. Rows describe selected slots; distinct raw facts and distinct judged triples are separate counters.
 
@@ -119,7 +121,7 @@ A `train_probe` may register `guard_resumes: {max_restarts: 15}` (maximum15). Ex
 
 `select` verifies the fixed bundle's resume shard inventory against the decontamination conversion manifest, verifies full admitted REDFM/SREDFM train-shard bytes, and seeks seeded byte offsets through those same original shards. It takes the first two unique positive-bearing rows per eligible source/language stratum (at most64 draws, no fallback); the draw, byte offset and row hash are frozen. Byte-seek selection can favor rows following short lines and is not uniform over records. `collect_training_tuples` loads the bundle once and atomically writes ordered train-only outputs. `sample` validates frozen records and model/bundle/evaluator hashes, then samples at most600 unique exact assertions; repeated emissions are retained as occurrence and tuple-index provenance.
 
-The H011 commands below document its frozen historical v6 collection, not instructions to load that bundle with the current v7 binary or rerun H011. Current collection uses an explicitly current bundle and separately admitted cohort; historical hashes, samples and decisions remain preserved.
+The H011 commands below document its frozen historical v6 collection, not instructions to load that bundle with the new binary or rerun H011. Current collection uses an explicitly current bundle and separately admitted cohort; historical hashes, samples and decisions remain preserved.
 
 
 ```sh
@@ -185,3 +187,10 @@ bun experiments/tools/body-probe/fit.mjs --train "$OUT/train" --eval "$OUT/valid
 
 `--max-documents N` and `--skip-documents N` limit the exporter to a slice of the records file. `fit.mjs --threads N` sets worker threads per seed (default: a third of the CPU threads minus one).
 
+
+## Historical pre-2026-11-15 diffusion defaults
+
+These retained settings describe the superseded K4 candidate, not current runtime instructions.
+
+The candidate source has model `multilingual_semantic_relation_soft_diffusion_z16_v8`, objective `document_corrupted_gold_detached_prefix_denoising_v5`, RNG `document_occurrence_step_slot_sample_corruption_depth_v3` and selection `gpu_circuit_final_event_empty_log_odds_v5`. H022 adds four zero-initialized per-input-depth EMPTY unaries inside the normalized shared circuit; the fixed EMPTY loss coefficient is unchanged. The [binding contract](../docs/references/soft_diffusion.md) retains D1–D10. Finite arithmetic and implementation smoke evidence do not establish task usefulness, quality or runtime improvement; the separate early matching-based held-out likelihood screen controls candidate admission.
+K4/draws40, `η=0.5`, `p_sm=0.5`, the0.15 all-hidden atom/uniform noise law, sharpness0.3..1, wrong-field0.1 and clean-target likelihood weight1 are current versioned defaults, not measured optima. Any new comparison declares the changed mechanism and same target/initialization/cost boundaries prospectively. Unknown partial labels remain unknown, never EMPTY.

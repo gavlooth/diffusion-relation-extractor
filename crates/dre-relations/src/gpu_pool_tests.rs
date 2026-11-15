@@ -1,4 +1,3 @@
-#![cfg(feature="cuda")]
 use super::*;
 use dre_core::{BatchLayout,DocumentLayout};
 
@@ -93,31 +92,34 @@ fn compact_indices_boundaries_and_gather_gradients_gpu() {
 }
 
 #[test]
-#[ignore = "CUDA regression; requires DRE_TEST_GPU=1"]
-fn compact_pool_preserves_all_forty_by_four_candidates_gpu() {
+#[ignore = "Device regression; requires DRE_TEST_GPU=1"]
+fn compact_pool_preserves_all_160_proposals_across_the_current_grid_gpu() {
     let device=gpu();
     let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[2,2],2),&device);
     let plan=SlotPlan::queries(&layout.host,&[vec![1],vec![2]]).unwrap();
     let mut pool=GpuCandidatePool::new(&plan,0,&device);
     let owners=pool.owners();assert_eq!(owners,4);
+    let mut base=0;
     for step in 0..TRIPLET_STEPS {
+        let draws=crate::triplet_head::output_draws(step);
         let mut coordinates=Vec::new();let mut raw=Vec::new();let mut valid=Vec::new();
-        for owner in 0..owners {for draw in 0..TRIPLET_DRAWS {
-            let id=step*TRIPLET_DRAWS+draw;
+        for owner in 0..owners {for draw in 0..draws {
+            let id=base+draw;
             coordinates.extend([1,0,0,1,1]);
             let start=(1i64<<40)+id as i64*4;
             raw.extend([start,start+1,start+2,start+3]);
             valid.push(owner!=1);
         }}
         pool.append(GpuTupleProposals {
-            coordinates:int(coordinates,[owners,TRIPLET_DRAWS,5],&device),
-            byte_offsets:Tensor::zeros([owners,TRIPLET_DRAWS,4],&device),
-            raw_spans:Tensor::from_data(TensorData::new(raw,[owners,TRIPLET_DRAWS,4]),(&device,burn::tensor::DType::I64)),
-            valid:boolean(valid,[owners,TRIPLET_DRAWS],&device),
-            rejection_reasons:Tensor::zeros([owners,TRIPLET_DRAWS],&device),
+            coordinates:int(coordinates,[owners,draws,5],&device),
+            byte_offsets:Tensor::zeros([owners,draws,4],&device),
+            raw_spans:Tensor::from_data(TensorData::new(raw,[owners,draws,4]),(&device,burn::tensor::DType::I64)),
+            valid:boolean(valid,[owners,draws],&device),
+            rejection_reasons:Tensor::zeros([owners,draws],&device),
         });
+        base+=draws;
     }
-    let records=pool.compact();let capacity=1+TRIPLET_STEPS*TRIPLET_DRAWS;
+    let records=pool.compact();let capacity=1+crate::triplet_head::OUTPUT_DRAWS;
     assert_eq!(capacity,161);assert_eq!(records.count,3*capacity);
     assert_eq!(ints(records.group_offsets.clone()),vec![0,161,161,322,483]);
     let expected=[0usize,2,3].into_iter().flat_map(|owner|(0..capacity).map(move |column|(owner*capacity+column) as i64)).collect::<Vec<_>>();

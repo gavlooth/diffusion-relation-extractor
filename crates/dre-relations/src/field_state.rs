@@ -1,397 +1,630 @@
-//! Revisable annotation state and source-legal ignorance references shared by training and extraction.
-use std::sync::Arc;
+//! Centered Gaussian annotation state on canonical source-boundary supports.
+use std::{collections::BTreeMap, sync::Arc};
 use burn::module::Param;
 use burn::nn::Initializer;
 use burn::prelude::*;
-use burn::tensor::activation::{sigmoid, softmax};
+use burn::tensor::{IndexingUpdateOp, activation::{log_softmax, sigmoid}};
+use crate::diffusion_process::{Schedule, STEPS, schedule};
 use crate::joint_circuit::RelationDomains;
-use crate::plan::{SlotPlan, SlotTensors, boolean, float, int};
+use crate::plan::{Slot, SlotPlan, SlotTensors, boolean, float, int};
 use crate::pointer::{PointerEndpoint, SourcePointerContext, position_features};
 
 #[derive(Debug, Clone)]
-pub struct FieldAssignment {
-    pub relation: usize,
-    pub endpoints: [PointerEndpoint; 4],
-}
+pub struct FieldAssignment { pub relation: usize, pub endpoints: [PointerEndpoint; 4] }
 #[derive(Debug, Clone)]
-pub struct FieldCorruption {
-    /// Selected values may be incorrect; this never marks a field supplied/exact.
-    pub values: FieldAssignment,
-    pub shown: [bool; 5],
-    pub sharpness: [f32; 5],
-}
-#[derive(Debug, Clone)]
-pub struct FieldConstraint {
-    pub values: FieldAssignment,
-    pub known: [bool; 5],
-}
+pub struct FieldConstraint { pub values: FieldAssignment, pub known: [bool; 5] }
+
 #[derive(Debug, Clone)]
 struct DocumentReference {
+    boundaries: Vec<usize>,
     pairs: Vec<PointerEndpoint>,
-    token: Vec<f32>,
-    byte: Vec<f32>,
+    aliases: Vec<Vec<PointerEndpoint>>,
+    lookup: BTreeMap<PointerEndpoint, usize>,
+    owners: Tensor<1, Int>,
+    canonical: Tensor<1, Int>,
+    tokens: Tensor<1, Int>,
+    bytes: Tensor<1, Int>,
+    weights: Tensor<2>,
 }
-/// References are stored per document, not copied into nine slot-state tensors.
+/// Supports and reverse aliases are immutable and shared across trajectory states.
+/// Endpoints are sorted unique raw boundaries, positive NONE, then inactive.
 #[derive(Debug, Clone)]
 pub struct FieldReference {
     documents: Arc<Vec<DocumentReference>>,
     owner_documents: Arc<Vec<usize>>,
-    indices: Tensor<1, Int>,
-    token: Tensor<2>,
-    byte: Tensor<2>,
+    owners: Arc<Vec<Option<Slot>>>,
     positions: Tensor<3>,
     graph_offsets: Tensor<1, Int>,
     graph_edges: Tensor<1, Int>,
-    active: Tensor<3, Bool>,
+    inactive_indices: Tensor<3, Int>,
+    legal: Tensor<3, Bool>,
+    counts: Tensor<3>,
     batch: usize,
     queries: usize,
     width: usize,
     classes: usize,
+    maximum: usize,
 }
 impl FieldReference {
-    /// Build source references and the head's nonempty, duplicate-free symmetric CSR.
-    /// Every real slot reads every slot of its own document once; padding reads only itself.
-    /// These are construction preconditions of the shared CPU/CUDA attention interface:
-    /// CUDA's key/value adjoint uses outgoing rows as incoming rows, and CPU masks are Boolean.
+    /// Keep the symmetric, nonempty document-local source graph unchanged.
     pub fn new(plan: &SlotPlan, context: &SourcePointerContext) -> Result<Self, String> {
-        let batch = plan.batch(); let queries = plan.slots_per_row();
-        let width = context.none + 1; let classes = context.byte_classes;
-        let device = context.values.device();
+        let batch=plan.batch(); let queries=plan.slots_per_row();
+        let width=context.none+1; let classes=context.byte_classes; let device=context.values.device();
         let host_phase=dre_core::profile::phase("field_reference.host",||device.clone());
-        let mut documents = Vec::new(); let mut rows = Vec::with_capacity(batch);
+        let mut documents=Vec::new(); let mut rows=Vec::with_capacity(batch);
         for row in 0..batch {
-            let mut row_documents = Vec::new();
+            let mut row_documents=Vec::new();
             for document in 0..plan.documents_in_row(row) {
                 row_documents.push(documents.len());
-                let mut pairs = Vec::new();
-                let (first, last) = plan.document_range(row, document);
+                let mut boundary_aliases=BTreeMap::<usize,Vec<PointerEndpoint>>::new();
+                let (first,last)=plan.document_range(row,document);
                 for token in first..=last {
-                    let metadata = context.token_offsets[row][token].as_ref().ok_or("missing legal source token")?;
-                    for &byte_offset in &metadata.valid_offsets { pairs.push(PointerEndpoint { token, byte_offset }); }
+                    let metadata=context.token_offsets[row][token].as_ref().ok_or("missing legal source token")?;
+                    for &byte_offset in &metadata.valid_offsets {
+                        if byte_offset>=classes { return Err("legal byte offset exceeds pointer classes".into()); }
+                        boundary_aliases.entry(metadata.start+byte_offset).or_default().push(PointerEndpoint {token,byte_offset});
+                    }
                 }
-                pairs.push(PointerEndpoint { token: context.none, byte_offset: 0 });
-                let mut token = vec![0.0; width]; let mut byte = vec![0.0; classes];
-                let mass = 1.0 / pairs.len() as f32;
-                for pair in &pairs { token[pair.token] += mass; byte[pair.byte_offset] += mass; }
-                documents.push(DocumentReference { pairs, token, byte });
+                let boundaries=boundary_aliases.keys().copied().collect::<Vec<_>>();
+                let mut aliases=boundary_aliases.into_values().collect::<Vec<_>>();
+                for addresses in &mut aliases { addresses.sort_unstable(); addresses.dedup(); }
+                aliases.push(vec![PointerEndpoint { token:context.none, byte_offset:0 }]);
+                aliases.push(Vec::new());
+                let mut pairs=Vec::new(); let mut lookup=BTreeMap::new();
+                let mut canonical=Vec::new(); let mut tokens=Vec::new(); let mut bytes=Vec::new(); let mut weights=Vec::new();
+                for (index,addresses) in aliases.iter().enumerate() {
+                    for &pair in addresses {
+                        pairs.push(pair); lookup.insert(pair,index);
+                        canonical.push(index as i32); tokens.push(pair.token as i32); bytes.push(pair.byte_offset as i32);
+                        weights.push(1.0/addresses.len() as f32);
+                    }
+                }
+                pairs.sort_unstable();
+                let count=canonical.len();
+                let owner_indices=plan.rows()[row].iter().enumerate().filter_map(|(query,slot)|
+                    (slot.document==document).then_some((row*queries+query) as i32)).collect::<Vec<_>>();
+                let owner_count=owner_indices.len();
+                documents.push(DocumentReference { boundaries,pairs,aliases,lookup,
+                    owners:int(owner_indices,[owner_count],&device), canonical:int(canonical,[count],&device),
+                    tokens:int(tokens,[count],&device), bytes:int(bytes,[count],&device),
+                    weights:float(weights,[1,count],&device) });
             }
             rows.push(row_documents);
         }
         if documents.is_empty() { return Err("field state requires a source document".into()); }
-        let owner_documents = (0..batch).flat_map(|row| {
-            let rows = &rows;
-            (0..queries).map(move |query| plan.slot(row, query).map_or(0, |slot| rows[row][slot.document]))
-        }).collect::<Vec<_>>();
-        let token_values=documents.iter().flat_map(|d|d.token.iter().copied()).collect();
-        let byte_values=documents.iter().flat_map(|d|d.byte.iter().copied()).collect();
-        let indices=owner_documents.iter().map(|&d|d as i32).collect();
-        // SlotPlan's private rows contain each logical slot once, and permute_slots
-        // rejects omissions/repetitions. These disjoint ranges therefore enumerate each
-        // physical slot once per owning document: expanding them for every member
-        // constructs both orientations once (including one self edge), without a scan.
-        let query_ranges=(0..batch).map(|row|{
+        let owners=(0..batch).flat_map(|row|(0..queries).map(move |query|plan.slot(row,query).copied())).collect::<Vec<_>>();
+        let owner_documents=owners.iter().map(|slot|slot.map_or(0,|slot|rows[slot.row][slot.document])).collect::<Vec<_>>();
+        let maximum=documents.iter().map(|d|d.aliases.len()).max().unwrap();
+        let mut legal=vec![false;batch*queries*maximum]; let mut counts=vec![1.0;batch*queries];
+        for owner in 0..batch*queries {
+            let count=documents[owner_documents[owner]].aliases.len();
+            if owners[owner].is_some() { legal[owner*maximum..owner*maximum+count].fill(true); counts[owner]=count as f32; }
+            else { legal[owner*maximum+count-1]=true; }
+        }
+        // SlotPlan ranges enumerate every real logical record once, even after a permutation.
+        let query_ranges=(0..batch).map(|row| {
             let mut ranges=vec![Vec::<std::ops::Range<usize>>::new();plan.documents_in_row(row)];
-            for (query,slot) in plan.rows()[row].iter().enumerate(){
+            for (query,slot) in plan.rows()[row].iter().enumerate() {
                 let ranges=&mut ranges[slot.document];
-                if let Some(last)=ranges.last_mut().filter(|last|last.end==query){last.end=query+1;}
-                else{ranges.push(query..query+1);}
+                if let Some(last)=ranges.last_mut().filter(|last|last.end==query) { last.end=query+1; }
+                else { ranges.push(query..query+1); }
             }
             ranges
         }).collect::<Vec<_>>();
-        let document_edges=query_ranges.iter().flatten().map(|ranges|{
-            let count=ranges.iter().map(|range|range.len()).sum::<usize>();count*count
+        let document_edges=query_ranges.iter().flatten().map(|ranges| {
+            let count=ranges.iter().map(|range|range.len()).sum::<usize>(); count*count
         }).sum::<usize>();
-        let padding_edges=batch*queries-plan.slot_count();
-        let edge_count=document_edges+padding_edges;
-        let mut offsets=Vec::with_capacity(batch*queries+1);let mut edges=Vec::with_capacity(edge_count);offsets.push(0);
-        let hidden=context.values.dims()[2];let mut positions=vec![0.0;batch*queries*hidden];
+        let padding_edges=batch*queries-plan.slot_count(); let edge_count=document_edges+padding_edges;
+        let mut offsets=Vec::with_capacity(batch*queries+1); let mut edges=Vec::with_capacity(edge_count); offsets.push(0);
+        let hidden=context.values.dims()[2]; let mut positions=vec![0.0;batch*queries*hidden];
         for row in 0..batch { for query in 0..queries {
-            if let Some(slot) = plan.slot(row, query) {
-                for (channel,value) in position_features(slot.logical_id,hidden).enumerate(){positions[(row*queries+query)*hidden+channel]=value;}
+            if let Some(slot)=plan.slot(row,query) {
+                for (channel,value) in position_features(slot.logical_id,hidden).enumerate() { positions[(row*queries+query)*hidden+channel]=value; }
                 edges.extend(query_ranges[row][slot.document].iter().flat_map(|range|range.clone()).map(|other|(row*queries+other) as i32));
-            } else {
-                // Fused CSR attention requires a nonempty row even for physical
-                // padding. A private self-edge cannot send to or receive from
-                // a valid slot and preserves the base SlotPlan invariant.
-                edges.push((row * queries + query) as i32);
-            }
+            } else { edges.push((row*queries+query) as i32); }
             offsets.push(edges.len() as i32);
         }}
-        let active=(0..batch).flat_map(|row|(0..queries).map(move |query|plan.slot(row,query).is_some())).collect();
+        let inactive_indices=owner_documents.iter().map(|&document|(documents[document].aliases.len()-1) as i32).collect();
         drop(host_phase);
         dre_core::profile::phase_values("field_reference_shape",&[batch as f32,queries as f32,document_edges as f32,padding_edges as f32]);
-        let _upload_phase=dre_core::profile::phase("field_reference.upload",||device.clone());
-        let token=float(token_values,[documents.len(),width],&device);
-        let byte=float(byte_values,[documents.len(),classes],&device);
-        let indices=int(indices,[batch*queries],&device);
-        Ok(Self { documents: Arc::new(documents), owner_documents: Arc::new(owner_documents), indices, token, byte,
-            graph_offsets: int(offsets, [batch * queries + 1], &device), graph_edges: int(edges, [edge_count], &device),
-            positions:float(positions,[batch,queries,hidden],&device),
-            active:boolean(active,[batch,queries,1],&device),
-            batch, queries, width, classes })
+        Ok(Self { documents:Arc::new(documents),owner_documents:Arc::new(owner_documents),owners:Arc::new(owners),
+            positions:float(positions,[batch,queries,hidden],&device),graph_offsets:int(offsets,[batch*queries+1],&device),
+            graph_edges:int(edges,[edge_count],&device),inactive_indices:int(inactive_indices,[batch,queries,1],&device),
+            legal:boolean(legal,[batch,queries,maximum],&device),counts:float(counts,[batch,queries,1],&device),
+            batch,queries,width,classes,maximum })
     }
-    pub fn token_marginal(&self) -> Tensor<3> {
-        self.token.clone().select(0, self.indices.clone()).reshape([self.batch, self.queries, self.width])
-    }
-    pub fn byte_marginal(&self) -> Tensor<3> {
-        self.byte.clone().select(0, self.indices.clone()).reshape([self.batch, self.queries, self.classes])
-    }
-    pub fn positions(&self)->Tensor<3>{self.positions.clone()}
-    pub fn detached_for(&self,autodiff:bool)->Self{
+    pub fn positions(&self)->Tensor<3> { self.positions.clone() }
+    pub fn detached_for(&self,autodiff:bool)->Self {
         let mut result=self.clone();
-        result.token=if autodiff{self.token.clone().inner().autodiff().detach()}else{self.token.clone().inner().detach()};
-        result.byte=if autodiff{self.byte.clone().inner().autodiff().detach()}else{self.byte.clone().inner().detach()};
-        result.positions=if autodiff{self.positions.clone().inner().autodiff().detach()}else{self.positions.clone().inner().detach()};
+        result.positions=convert3(self.positions.clone(),autodiff);
+        result.counts=convert3(self.counts.clone(),autodiff);
         result
     }
-    /// Preserve all source masks/axes while replacing only the document-local CSR graph.
-    pub fn slots(&self, slots: &SlotTensors) -> SlotTensors {
-        SlotTensors { graph_offsets: self.graph_offsets.clone(), graph_edges: self.graph_edges.clone(), ..slots.clone() }
+    pub fn slots(&self,slots:&SlotTensors)->SlotTensors {
+        SlotTensors { graph_offsets:self.graph_offsets.clone(),graph_edges:self.graph_edges.clone(),..slots.clone() }
     }
-    pub fn legal_pairs(&self, owner: usize) -> &[PointerEndpoint] {
-        &self.documents[self.owner_documents[owner]].pairs
+    pub fn legal_pairs(&self,owner:usize)->&[PointerEndpoint] { &self.document(owner).pairs }
+    pub fn boundaries(&self,owner:usize)->&[usize] { &self.document(owner).boundaries }
+    pub fn aliases(&self,owner:usize,canonical:usize)->&[PointerEndpoint] {
+        self.document(owner).aliases.get(canonical).map_or(&[],Vec::as_slice)
+    }
+    pub fn canonical_index(&self,owner:usize,endpoint:PointerEndpoint)->Option<usize> {
+        self.owners.get(owner)?.as_ref()?;
+        self.document(owner).lookup.get(&endpoint).copied()
+    }
+    pub fn boundary_index(&self,owner:usize,raw_boundary:usize)->Option<usize> {
+        self.boundaries(owner).binary_search(&raw_boundary).ok()
+    }
+    pub fn none_index(&self,owner:usize)->usize { self.document(owner).boundaries.len() }
+    pub fn inactive_index(&self,owner:usize)->usize { self.none_index(owner)+1 }
+    pub fn endpoint_support_size(&self,owner:usize)->usize {
+        if self.owners[owner].is_some() { self.document(owner).aliases.len() } else { 1 }
+    }
+    pub fn maximum_support(&self)->usize { self.maximum }
+    pub fn owner_document(&self,owner:usize)->Option<(usize,usize)> { self.owners.get(owner)?.map(|slot|(slot.row,slot.document)) }
+    pub fn logical_slot(&self,owner:usize)->Option<usize> { self.owners.get(owner)?.map(|slot|slot.logical_id) }
+    pub fn endpoint_legal_mask(&self)->Tensor<3,Bool> { self.legal.clone() }
+    fn document(&self,owner:usize)->&DocumentReference { &self.documents[self.owner_documents[owner]] }
+    fn project(&self,probabilities:Tensor<3>)->(Tensor<3>,Tensor<3>) {
+        let device=probabilities.device(); let owners=self.batch*self.queries;
+        let probabilities=probabilities.reshape([owners,self.maximum]);
+        let mut token=Tensor::<2>::zeros([owners,self.width],&device);
+        let mut byte=Tensor::<2>::zeros([owners,self.classes],&device);
+        for document in self.documents.iter() {
+            let count=document.owners.dims()[0]; if count==0 { continue; }
+            let weights=if device.is_autodiff() { document.weights.clone().inner().autodiff().detach() } else { document.weights.clone().inner() };
+            let mass=probabilities.clone().select(0,document.owners.clone()).select(1,document.canonical.clone())*weights;
+            let tokens=Tensor::<2>::zeros([count,self.width],&device).select_assign(1,document.tokens.clone(),mass.clone(),IndexingUpdateOp::Add);
+            let bytes=Tensor::<2>::zeros([count,self.classes],&device).select_assign(1,document.bytes.clone(),mass,IndexingUpdateOp::Add);
+            token=token.select_assign(0,document.owners.clone(),tokens,IndexingUpdateOp::Assign);
+            byte=byte.select_assign(0,document.owners.clone(),bytes,IndexingUpdateOp::Assign);
+        }
+        (token.reshape([self.batch,self.queries,self.width]),byte.reshape([self.batch,self.queries,self.classes]))
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug,Clone)]
 struct ExactFields {
-    values: Tensor<3, Int>,
-    reference: FieldReference,
+    values:Tensor<3,Int>,
+    canonical:Tensor<3,Int>,
+    mask:Tensor<3,Bool>,
+    host:Vec<[Option<usize>;5]>,
 }
-
-#[derive(Debug, Clone)]
+#[derive(Debug,Clone)]
 pub struct FieldState {
-    pub relation: Tensor<3>,
-    /// Positive-branch marginals: positive NONE is an entry; inactive EMPTY is not.
-    pub token: [Tensor<3>; 4],
-    pub byte: Tensor<4>,
-    pub absent: Tensor<3, Bool>,
-    /// Number of own-prediction advances actually applied to each slot.
-    pub input_depth: Tensor<2, Int>,
-    exact: Option<ExactFields>,
-    pub no_relation: usize,
+    /// Derived reductions for existing additive embeddings and modal diagnostics.
+    pub relation:Tensor<3>,
+    pub token:[Tensor<3>;4],
+    pub byte:Tensor<4>,
+    pub time_features:Tensor<3>,
+    pub no_relation:usize,
+    relation_y:Tensor<3>,
+    endpoint_y:Tensor<4>,
+    relation_log:Tensor<3>,
+    endpoint_log:Tensor<4>,
+    relation_legal:Tensor<3,Bool>,
+    relation_counts:Tensor<3>,
+    relation_supports:Arc<Vec<Arc<Vec<usize>>>>,
+    grids:Arc<BTreeMap<usize,Arc<Schedule>>>,
+    reference:FieldReference,
+    times:Vec<usize>,
+    progress:Tensor<3>,
+    clean:Tensor<3,Int>,
+    exact:Option<ExactFields>,
+}
+fn convert3(value:Tensor<3>,autodiff:bool)->Tensor<3> {
+    if autodiff { value.inner().autodiff().detach() } else { value.inner().detach() }
+}
+fn convert4(value:Tensor<4>,autodiff:bool)->Tensor<4> {
+    if autodiff { value.inner().autodiff().detach() } else { value.inner().detach() }
 }
 impl FieldState {
-    pub fn hidden(plan: &SlotPlan, domains: &RelationDomains, reference: &FieldReference, labels: usize, no_relation: usize) -> Result<Self, String> {
-        let batch=plan.batch();let queries=plan.slots_per_row();let device=reference.token.device();
-        if labels==0||no_relation>=labels||[batch,queries]!=[reference.batch,reference.queries]{return Err("hidden field support shape mismatch".into());}
-        for row in 0..batch{for query in 0..queries{if plan.slot(row,query).is_some(){
-            let allowed=domains.labels(row,query);
-            if allowed.is_empty()||!allowed.contains(&no_relation){return Err("field state has no legal EMPTY relation".into());}
-        }}}
-        let relation_values=Tensor::<1,Int>::arange(0..labels as i64,&device).reshape([1,1,labels]);
-        let relation=softmax(domains.mask_logits(Tensor::zeros([batch,queries,labels],&device)),2)
-            .mask_where(reference.active.clone().bool_not().expand([batch,queries,labels]),relation_values.equal_elem(no_relation as i64).float().expand([batch,queries,labels]));
-        let positive=relation.clone().slice([0..batch,0..queries,no_relation..no_relation+1]).neg()+1.0;
-        let token=reference.token_marginal()*positive.clone();
-        let byte=reference.byte_marginal().unsqueeze_dim::<4>(2).expand([batch,queries,4,reference.classes])*positive.unsqueeze_dim::<4>(2);
-        Ok(Self{relation,token:std::array::from_fn(|_|token.clone()),byte,
-            absent:Tensor::<3,Bool>::full([batch,queries,9],true,&device),
-            input_depth:Tensor::zeros([batch,queries],&device),exact:None,no_relation})
+    pub fn hidden(plan:&SlotPlan,domains:&RelationDomains,reference:&FieldReference,labels:usize,no_relation:usize)->Result<Self,String> {
+        let batch=plan.batch();let queries=plan.slots_per_row();let owners=batch*queries;let device=reference.positions.device();
+        if labels==0||no_relation>=labels||[batch,queries]!=[reference.batch,reference.queries] { return Err("hidden field support shape mismatch".into()); }
+        let mut supports=Vec::with_capacity(owners); let mut legal=vec![false;owners*labels]; let mut counts=Vec::with_capacity(owners);
+        let mut grids=BTreeMap::new();
+        let mut domain_supports=Vec::<Arc<Vec<usize>>>::new();
+        for owner in 0..owners {
+            let allowed=domains.labels(owner/queries,owner%queries);
+            if allowed.is_empty()||!allowed.contains(&no_relation)||allowed.iter().any(|&label|label>=labels) { return Err("field state has no legal EMPTY relation".into()); }
+            for &label in allowed { legal[owner*labels+label]=true; }
+            counts.push(allowed.len() as f32);
+            for n in [allowed.len(),reference.endpoint_support_size(owner)] {
+                if !grids.contains_key(&n) { grids.insert(n,schedule(n)?); }
+            }
+            let support=if let Some(support)=domain_supports.iter().find(|support|support.as_slice()==allowed) { support.clone() }
+                else { let support=Arc::new(allowed.to_vec());domain_supports.push(support.clone());support };
+            supports.push(support);
+        }
+        let maximum=reference.maximum;
+        let mut result=Self { relation:Tensor::zeros([batch,queries,labels],&device),
+            token:std::array::from_fn(|_|Tensor::zeros([batch,queries,reference.width],&device)),
+            byte:Tensor::zeros([batch,queries,4,reference.classes],&device),
+            time_features:Tensor::zeros([batch,queries,15],&device),no_relation,
+            relation_y:Tensor::zeros([batch,queries,labels],&device),endpoint_y:Tensor::zeros([batch,queries,4,maximum],&device),
+            relation_log:Tensor::zeros([batch,queries,labels],&device),endpoint_log:Tensor::zeros([batch,queries,4,maximum],&device),
+            relation_legal:boolean(legal,[batch,queries,labels],&device),relation_counts:float(counts,[batch,queries,1],&device),
+            relation_supports:Arc::new(supports),grids:Arc::new(grids),reference:reference.clone(),
+            times:vec![STEPS;owners],progress:Tensor::zeros([batch,queries,5],&device),
+            clean:int(vec![0;owners*5],[batch,queries,5],&device),exact:None };
+        result.refresh()?; Ok(result)
     }
-    /// Upload only indexed values/sharpness/absence; form full-support mixtures on the device.
-    pub fn from_shown(plan: &SlotPlan, domains: &RelationDomains, reference: &FieldReference, labels: usize,
-        no_relation: usize, corruptions: &[Option<FieldCorruption>]) -> Result<Self, String> {
-        let batch=plan.batch();let queries=plan.slots_per_row();let owners=batch*queries;
-        if corruptions.len()!=owners{return Err("field corruption shape mismatch".into());}
+    pub fn corrupt(plan:&SlotPlan,domains:&RelationDomains,reference:&FieldReference,labels:usize,no_relation:usize,
+        assignments:&[Option<FieldAssignment>],times:&[usize],keys:&[Vec<u64>],seed:u64,purpose:usize)->Result<Self,String> {
         let mut state=Self::hidden(plan,domains,reference,labels,no_relation)?;
-        let mut values=vec![0;owners*9];let mut sharpness=vec![0.0;owners*5];let mut absent=vec![true;owners*9];
-        for (owner,corruption) in corruptions.iter().enumerate(){if let Some(c)=corruption{
-            if plan.slot(owner/queries,owner%queries).is_none(){return Err("corruption addresses a padded slot".into());}
-            if c.sharpness.iter().any(|a|!a.is_finite()||!(0.0..=1.0).contains(a)){return Err("invalid corruption sharpness".into());}
-            if c.shown[0]{
-                if !domains.labels(owner/queries,owner%queries).contains(&c.values.relation){return Err("corrupt relation outside legal support".into());}
-                values[owner*9]=c.values.relation as i32;sharpness[owner*5]=c.sharpness[0];absent[owner*9]=false;
+        if times.len()!=state.times.len()||times.iter().enumerate().any(|(owner,&time)|
+            reference.owner_document(owner).is_some()&&(time==0||time>STEPS)) {
+            return Err("direct corruption needs one time in 1..=K per real owner".into());
+        }
+        state.transition(assignments,reference,times,keys,seed,purpose,true)?; Ok(state)
+    }
+    /// Equal destinations freeze every tensor entry of the owner's master state.
+    /// A sampled EMPTY ignores arbitrary endpoint aliases and maps to four inactive values.
+    pub fn bridge(&mut self,assignments:&[Option<FieldAssignment>],reference:&FieldReference,destinations:&[usize],
+        keys:&[Vec<u64>],seed:u64,purpose:usize)->Result<(),String> {
+        self.transition(assignments,reference,destinations,keys,seed,purpose,false)
+    }
+    fn transition(&mut self,assignments:&[Option<FieldAssignment>],reference:&FieldReference,destinations:&[usize],
+        keys:&[Vec<u64>],seed:u64,purpose:usize,direct:bool)->Result<(),String> {
+        let [batch,queries,labels]=self.relation.dims();let owners=batch*queries;let maximum=reference.maximum;
+        if assignments.len()!=owners||destinations.len()!=owners||[batch,queries,maximum]!=[reference.batch,reference.queries,self.reference.maximum] {
+            return Err("Gaussian state transition shape mismatch".into());
+        }
+        let mut clean=vec![0i32;owners*5];let mut changed=vec![false;owners];
+        let mut parameters=vec![0.0f32;owners*5*3];
+        let mut streams=vec![[0u32;2];owners*5];
+        let mut enabled=vec![false;owners*5];
+        for owner in 0..owners {
+            let destination=destinations[owner];let source=self.times[owner];
+            let Some((row,document))=reference.owner_document(owner) else { continue; };
+            if destination>STEPS||(!direct&&destination>source) { return Err("reverse destination exceeds current time".into()); }
+            if !direct&&destination==source { continue; }
+            let occurrence=*keys.get(row).and_then(|row|row.get(document)).ok_or("missing diffusion document-occurrence key")?;
+            let assignment=assignments[owner].as_ref();
+            if destination<STEPS&&assignment.is_none() { return Err("finite Gaussian corruption requires a whole-document clean sample".into()); }
+            let selected=if let Some(assignment)=assignment { self.canonical_assignment(owner,assignment)? }
+                else { [self.no_relation,reference.inactive_index(owner),reference.inactive_index(owner),reference.inactive_index(owner),reference.inactive_index(owner)] };
+            if let Some(exact)=&self.exact {
+                for (field,value) in selected.iter().enumerate() {
+                    if exact.host[owner][field].is_some_and(|known|known!=*value) { return Err("clean draw violates a supplied field".into()); }
+                }
             }
-            for field in 0..4{if c.shown[field+1]{
-                let endpoint=c.values.endpoints[field];
-                if !reference.legal_pairs(owner).contains(&endpoint){return Err("corrupt endpoint outside legal token/byte pairs".into());}
-                values[owner*9+field+1]=endpoint.token as i32;values[owner*9+field+5]=endpoint.byte_offset as i32;
-                sharpness[owner*5+field+1]=c.sharpness[field+1];absent[owner*9+field+1]=false;absent[owner*9+field+5]=false;
-            }}
-        }}
-        let device=reference.token.device();let indices=int(values,[batch,queries,9],&device);
-        let sharpness=float(sharpness,[batch,queries,5],&device);
-        let a=sharpness.clone().slice([0..batch,0..queries,0..1]);
-        let selected=indices.clone().slice([0..batch,0..queries,0..1]);
-        let values=Tensor::<1,Int>::arange(0..labels as i64,&device).reshape([1,1,labels]);
-        state.relation=state.relation*(a.clone().neg()+1.0)+values.equal(selected).float()*a;
-        let positive=state.inactive().neg()+1.0;
-        let token_reference=reference.token_marginal();let byte_reference=reference.byte_marginal();
-        let token_values=Tensor::<1,Int>::arange(0..reference.width as i64,&device).reshape([1,1,reference.width]);
-        let byte_values=Tensor::<1,Int>::arange(0..reference.classes as i64,&device).reshape([1,1,reference.classes]);
-        let mut bytes=Vec::with_capacity(4);
-        for field in 0..4{
-            let a=sharpness.clone().slice([0..batch,0..queries,field+1..field+2]);
-            let token=indices.clone().slice([0..batch,0..queries,field+1..field+2]);
-            let byte=indices.clone().slice([0..batch,0..queries,field+5..field+6]);
-            state.token[field]=(token_reference.clone()*(a.clone().neg()+1.0)+token_values.clone().equal(token).float()*a.clone())*positive.clone();
-            bytes.push(((byte_reference.clone()*(a.clone().neg()+1.0)+byte_values.clone().equal(byte).float()*a)*positive.clone()).unsqueeze_dim::<4>(2));
-        }
-        state.byte=Tensor::cat(bytes,2);state.absent=boolean(absent,[batch,queries,9],&device);Ok(state)
-    }
-    pub(crate) fn predicted(relation: Tensor<3>, token: [Tensor<3>; 4], bytes: Tensor<4>, no_relation: usize) -> Self {
-        let [batch, queries, _] = relation.dims(); let device = relation.device();
-        let detach3 = |x: Tensor<3>| if device.is_autodiff() { x.autodiff().detach() } else { x.detach() };
-        Self { relation: detach3(relation), token: token.map(detach3), byte: if device.is_autodiff() { bytes.autodiff().detach() } else { bytes.detach() },
-            absent: Tensor::<3,Bool>::full([batch,queries,9],false,&device),
-            input_depth:Tensor::zeros([batch,queries],&device),exact:None,no_relation }
-    }
-    /// Change only the autodiff wrapper, never retain a prior pass's tape.
-    pub fn detached_for(&self,autodiff:bool)->Self{
-        let convert=|x:Tensor<3>|if autodiff{x.inner().autodiff().detach()}else{x.inner().detach()};
-        let mut result=self.clone();result.relation=convert(self.relation.clone());result.token=self.token.clone().map(convert);
-        result.byte=if autodiff{self.byte.clone().inner().autodiff().detach()}else{self.byte.clone().inner().detach()};
-        if let Some(exact)=&mut result.exact{
-            exact.reference.token=if autodiff{exact.reference.token.clone().inner().autodiff().detach()}else{exact.reference.token.clone().inner().detach()};
-            exact.reference.byte=if autodiff{exact.reference.byte.clone().inner().autodiff().detach()}else{exact.reference.byte.clone().inner().detach()};
-        }
-        result
-    }
-    pub fn inactive(&self) -> Tensor<3> {
-        let [batch, queries, _] = self.relation.dims();
-        self.relation.clone().slice([0..batch, 0..queries, self.no_relation..self.no_relation + 1])
-    }
-    pub fn confidence(&self) -> Tensor<3> {
-        let [batch, queries, _] = self.relation.dims(); let classes = self.byte.dims()[3]; let e = self.inactive();
-        let maximum = |p: Tensor<3>| { let m = p.max_dim(2); m.clone().mask_where(e.clone().greater(m), e.clone()) };
-        let mut values = vec![self.relation.clone().max_dim(2)];
-        values.extend(self.token.iter().cloned().map(&maximum));
-        for field in 0..4 { values.push(maximum(self.byte.clone().slice([0..batch, 0..queries, field..field + 1, 0..classes]).reshape([batch, queries, classes]))); }
-        Tensor::cat(values, 2)
-    }
-    /// Entropy includes inactive EMPTY separately from positive-branch NONE.
-    pub fn entropy(&self)->Tensor<3>{
-        let [batch,queries,_]=self.relation.dims();let classes=self.byte.dims()[3];
-        let entropy=|p:Tensor<3>|{
-            let logs=p.clone().mask_fill(p.clone().equal_elem(0.0),1.0).log();
-            (p*logs).sum_dim(2).neg()
-        };
-        let inactive=entropy(self.inactive());let mut fields=vec![entropy(self.relation.clone())];
-        fields.extend(self.token.iter().cloned().map(|p|entropy(p)+inactive.clone()));
-        for field in 0..4{
-            fields.push(entropy(self.byte.clone().slice([0..batch,0..queries,field..field+1,0..classes])
-                .reshape([batch,queries,classes]))+inactive.clone());
-        }
-        Tensor::cat(fields,2)
-    }
-    pub fn advance(&mut self, prediction: &Self, eta: f32) -> Result<(), String> {
-        if !eta.is_finite() || !(0.0..=1.0).contains(&eta) || self.no_relation != prediction.no_relation
-            || self.relation.dims() != prediction.relation.dims() || self.byte.dims() != prediction.byte.dims()
-            || self.token.iter().zip(&prediction.token).any(|(a, b)| a.dims() != b.dims()) { return Err("field advance shape or damping mismatch".into()); }
-        if eta==0.0{return Ok(());}
-        self.relation = self.relation.clone() * (1.0 - eta) + prediction.relation.clone() * eta;
-        for field in 0..4 { self.token[field] = self.token[field].clone() * (1.0 - eta) + prediction.token[field].clone() * eta; }
-        self.byte = self.byte.clone() * (1.0 - eta) + prediction.byte.clone() * eta;
-        let [batch, queries, _] = self.relation.dims();
-        self.absent = Tensor::<3,Bool>::full([batch,queries,9],false,&self.relation.device());
-        self.input_depth = self.input_depth.clone() + 1;
-        self.apply_exact();
-        Ok(())
-    }
-    /// S1's own-prediction half advances only sampled-hidden fields, not softly shown fields.
-    pub fn advance_hidden(&mut self,prediction:&Self,eta:f32,reference:&FieldReference)->Result<(),String>{
-        if eta==0.0{return self.advance(prediction,eta);}
-        let previous=self.clone();self.advance(prediction,eta)?;
-        let [batch,queries,labels]=self.relation.dims();let width=self.token[0].dims()[2];let classes=self.byte.dims()[3];
-        let mixed_positive=self.inactive().neg()+1.0;let old_positive=previous.inactive().neg()+1.0;
-        let shown_relation=previous.absent.clone().slice([0..batch,0..queries,0..1]).bool_not();
-        self.relation=self.relation.clone().mask_where(shown_relation.expand([batch,queries,labels]),previous.relation.clone());
-        let positive=self.inactive().neg()+1.0;
-        let old_zero=old_positive.clone().equal_elem(0.0);let mix_zero=mixed_positive.clone().equal_elem(0.0);
-        let old_denominator=old_positive.mask_fill(old_zero.clone(),1.0);let mix_denominator=mixed_positive.mask_fill(mix_zero.clone(),1.0);
-        let token_reference=reference.token_marginal();let byte_reference=reference.byte_marginal();let mut bytes=Vec::with_capacity(4);
-        for field in 0..4{
-            let shown=previous.absent.clone().slice([0..batch,0..queries,field+1..field+2]).bool_not();
-            let old=(previous.token[field].clone()/old_denominator.clone()).mask_where(old_zero.clone().expand([batch,queries,width]),token_reference.clone());
-            let mixed=(self.token[field].clone()/mix_denominator.clone()).mask_where(mix_zero.clone().expand([batch,queries,width]),token_reference.clone());
-            self.token[field]=mixed.mask_where(shown.clone().expand([batch,queries,width]),old)*positive.clone();
-            let old=(previous.byte.clone().slice([0..batch,0..queries,field..field+1,0..classes]).reshape([batch,queries,classes])/old_denominator.clone())
-                .mask_where(old_zero.clone().expand([batch,queries,classes]),byte_reference.clone());
-            let mixed=(self.byte.clone().slice([0..batch,0..queries,field..field+1,0..classes]).reshape([batch,queries,classes])/mix_denominator.clone())
-                .mask_where(mix_zero.clone().expand([batch,queries,classes]),byte_reference.clone());
-            bytes.push((mixed.mask_where(shown.expand([batch,queries,classes]),old)*positive.clone()).unsqueeze_dim::<4>(2));
-        }
-        self.byte=Tensor::cat(bytes,2);self.apply_exact();Ok(())
-    }
-    pub fn with_supplied(mut self, constraints: &[Option<FieldConstraint>], reference: &FieldReference, domains: &RelationDomains) -> Result<Self, String> {
-        let [batch, queries, labels] = self.relation.dims();
-        if constraints.len()!=batch*queries||[batch,queries]!=[reference.batch,reference.queries]{return Err("supplied field shape mismatch".into());}
-        let mut values=vec![-1;batch*queries*9];let mut any=false;
-        for (owner,constraint) in constraints.iter().enumerate(){if let Some(c)=constraint{
-            if c.known[0]{
-                if c.values.relation>=labels||!domains.labels(owner/queries,owner%queries).contains(&c.values.relation){return Err("supplied relation outside slot legal support".into());}
-                values[owner*9]=c.values.relation as i32;any=true;
+            changed[owner]=true;
+            for field in 0..5 {
+                clean[owner*5+field]=selected[field] as i32;
+                let n=if field==0 { self.relation_supports[owner].len() } else { reference.endpoint_support_size(owner) };
+                let grid=&self.grids[&n];
+                let (a,b,variance)=if n==1 { (0.0,0.0,0.0) }
+                    else if direct { if destination==STEPS {(0.0,0.0,0.0)}else{let row=grid.rows[destination];(0.0,row.a,row.variance)} }
+                    else { let bridge=grid.bridge(source,destination)?;(bridge.a,bridge.b,bridge.variance) };
+                let offset=(owner*5+field)*3; parameters[offset]=a as f32;parameters[offset+1]=b as f32;parameters[offset+2]=variance.sqrt() as f32;
+                enabled[owner*5+field]=variance>0.0&&!self.exact.as_ref().is_some_and(|exact|exact.host[owner][field].is_some());
+                streams[owner*5+field]=crate::gpu_diffusion_noise::stream(seed,occurrence,reference.logical_slot(owner).unwrap(),field,
+                    if direct {STEPS+1}else{source},destination,purpose);
             }
-            for field in 0..4{if c.known[field+1]{
-                let endpoint=c.values.endpoints[field];
-                if !reference.legal_pairs(owner).contains(&endpoint){return Err("supplied endpoint outside legal support".into());}
-                values[owner*9+field+1]=endpoint.token as i32;values[owner*9+field+5]=endpoint.byte_offset as i32;any=true;
-            }}
+        }
+        if !changed.iter().any(|&changed|changed) { return Ok(()); }
+        let device=self.relation_y.device();let selected=int(clean,[batch,queries,5],&device);
+        let changed_mask=boolean(changed.clone(),[batch,queries,1],&device);
+        let parameters=float(parameters,[owners,5,3],&device);
+        let relation_streams=(0..owners).map(|owner|streams[owner*5]).collect::<Vec<_>>();
+        let relation_enabled=(0..owners).map(|owner|enabled[owner*5]).collect::<Vec<_>>();
+        let endpoint_streams=(0..owners).flat_map(|owner|(1..5).map({let streams=&streams;move |field|streams[owner*5+field]})).collect::<Vec<_>>();
+        let endpoint_enabled=(0..owners).flat_map(|owner|(1..5).map({let enabled=&enabled;move |field|enabled[owner*5+field]})).collect::<Vec<_>>();
+        let relation_noise=crate::gpu_diffusion_noise::normal(self.relation_y.clone().inner().reshape([owners,labels]),
+            &relation_streams,&relation_enabled,self.relation_legal.clone().reshape([owners,labels])).reshape([batch,queries,labels]);
+        let relation_noise=convert3(relation_noise,device.is_autodiff());
+        let endpoint_legal=self.endpoint_legal_mask();
+        let endpoint_noise=crate::gpu_diffusion_noise::normal(self.endpoint_y.clone().inner().reshape([owners*4,maximum]),
+            &endpoint_streams,&endpoint_enabled,endpoint_legal.clone().reshape([owners*4,maximum])).reshape([batch,queries,4,maximum]);
+        let endpoint_noise=convert4(endpoint_noise,device.is_autodiff());
+        let rv=Tensor::<1,Int>::arange(0..labels as i64,&device).reshape([1,1,labels]);
+        let ev=Tensor::<1,Int>::arange(0..maximum as i64,&device).reshape([1,1,1,maximum]);
+        let relation_mean=(rv.equal(selected.clone().slice([0..batch,0..queries,0..1])).float()-self.relation_counts.clone().recip())
+            .mask_fill(self.relation_legal.clone().bool_not(),0.0);
+        let endpoint_mean=(ev.equal(selected.clone().slice([0..batch,0..queries,1..5]).unsqueeze_dim::<4>(3)).float()
+            -self.reference.counts.clone().recip().unsqueeze_dim::<4>(2)).mask_fill(endpoint_legal.clone().bool_not(),0.0);
+        let r=parameters.clone().slice([0..owners,0..1,0..3]).reshape([batch,queries,3]);
+        let e=parameters.slice([0..owners,1..5,0..3]).reshape([batch,queries,4,3]);
+        let rp=|coordinate|r.clone().slice([0..batch,0..queries,coordinate..coordinate+1]);
+        let ep=|coordinate|e.clone().slice([0..batch,0..queries,0..4,coordinate..coordinate+1]);
+        let relation=(self.relation_y.clone()*rp(0)+relation_mean*rp(1)+relation_noise*rp(2)).mask_fill(self.relation_legal.clone().bool_not(),0.0);
+        let endpoint=(self.endpoint_y.clone()*ep(0)+endpoint_mean*ep(1)+endpoint_noise*ep(2)).mask_fill(endpoint_legal.bool_not(),0.0);
+        self.relation_y=self.relation_y.clone().mask_where(changed_mask.clone().expand([batch,queries,labels]),relation);
+        self.endpoint_y=self.endpoint_y.clone().mask_where(changed_mask.clone().unsqueeze_dim::<4>(2).expand([batch,queries,4,maximum]),endpoint);
+        self.clean=self.clean.clone().mask_where(changed_mask.expand([batch,queries,5]),selected);
+        for owner in 0..owners { if changed[owner] { self.times[owner]=destinations[owner]; } }
+        self.refresh()
+    }
+    fn canonical_assignment(&self,owner:usize,assignment:&FieldAssignment)->Result<[usize;5],String> {
+        if !self.relation_supports[owner].contains(&assignment.relation) { return Err("clean relation outside legal support".into()); }
+        let mut values=[self.reference.inactive_index(owner);5];values[0]=assignment.relation;
+        if assignment.relation!=self.no_relation {
+            for field in 0..4 { values[field+1]=self.reference.canonical_index(owner,assignment.endpoints[field]).ok_or("clean endpoint outside legal source aliases")?; }
+        }
+        Ok(values)
+    }
+    fn refresh(&mut self)->Result<(),String> {
+        let [batch,queries,labels]=self.relation_y.dims();let owners=batch*queries;let maximum=self.reference.maximum;
+        let device=self.relation_y.device();let mut features=Vec::with_capacity(owners*15);let mut progress=Vec::with_capacity(owners*5);
+        let mut coefficients=Vec::with_capacity(owners*5);
+        for owner in 0..owners { for field in 0..5 {
+            let supplied=self.exact.as_ref().is_some_and(|exact|exact.host[owner][field].is_some());
+            let time=if supplied {0}else{self.times[owner]};
+            let n=if field==0 {self.relation_supports[owner].len()}else{self.reference.endpoint_support_size(owner)};
+            let row=self.grids[&n].rows[time];
+            features.extend([time as f32/STEPS as f32,row.a as f32,row.sigma() as f32]);
+            coefficients.push(if time==0||time==STEPS||n==1 {0.0}else{(row.a/row.variance) as f32});
+            progress.push(if self.reference.owners[owner].is_some() {1.0-time as f32/STEPS as f32}else{0.0});
         }}
-        if any{
-            self.exact=Some(ExactFields{values:int(values,[batch,queries,9],&self.relation.device()),reference:reference.clone()});
-            self.apply_exact();
+        self.time_features=float(features,[batch,queries,15],&device);
+        self.progress=float(progress,[batch,queries,5],&device);
+        let coefficients=float(coefficients,[batch,queries,5],&device);
+        self.relation_log=log_softmax((self.relation_y.clone()*coefficients.clone().slice([0..batch,0..queries,0..1]))
+            .mask_fill(self.relation_legal.clone().bool_not(),f32::NEG_INFINITY),2);
+        self.endpoint_log=log_softmax((self.endpoint_y.clone()*coefficients.slice([0..batch,0..queries,1..5]).unsqueeze_dim::<4>(3))
+            .mask_fill(self.endpoint_legal_mask().bool_not(),f32::NEG_INFINITY),3);
+        if self.times.contains(&0) {
+            let at_clean=boolean(self.times.iter().map(|&time|time==0).collect(),[batch,queries,1],&device);
+            self.apply_points(self.clean.clone(),at_clean.expand([batch,queries,5]));
         }
-        Ok(self)
-    }
-    fn apply_exact(&mut self) {
-        let Some(exact)=self.exact.as_ref()else{return};
-        let indices=exact.values.clone();let reference=exact.reference.clone();
-        let [batch,queries,labels]=self.relation.dims();let device=self.relation.device();
-        let index=|field|indices.clone().slice([0..batch,0..queries,field..field+1]);
-        let exact_relation=index(0);let old_positive=self.inactive().neg()+1.0;
-        let relation_values=Tensor::<1,Int>::arange(0..labels as i64,&device).reshape([1,1,labels]);
-        self.relation=self.relation.clone().mask_where(exact_relation.clone().greater_equal_elem(0).expand([batch,queries,labels]),relation_values.equal(exact_relation).float());
-        let positive=self.inactive().neg()+1.0;let width=self.token[0].dims()[2];let classes=self.byte.dims()[3];
-        let missing=old_positive.clone().equal_elem(0.0);let denominator=old_positive.mask_fill(missing.clone(),1.0);
-        let token_reference=reference.token_marginal();let byte_reference=reference.byte_marginal();
-        let token_values=Tensor::<1,Int>::arange(0..width as i64,&device).reshape([1,1,width]);
-        let byte_values=Tensor::<1,Int>::arange(0..classes as i64,&device).reshape([1,1,classes]);
-        let mut bytes=Vec::with_capacity(4);
-        for field in 0..4{
-            let t=index(field+1);let b=index(field+5);
-            let conditional=(self.token[field].clone()/denominator.clone()).mask_where(missing.clone().expand([batch,queries,width]),token_reference.clone());
-            self.token[field]=(conditional*positive.clone()).mask_where(t.clone().greater_equal_elem(0).expand([batch,queries,width]),token_values.clone().equal(t).float()*positive.clone());
-            let conditional=(self.byte.clone().slice([0..batch,0..queries,field..field+1,0..classes]).reshape([batch,queries,classes])/denominator.clone())
-                .mask_where(missing.clone().expand([batch,queries,classes]),byte_reference.clone());
-            bytes.push((conditional*positive.clone()).mask_where(b.clone().greater_equal_elem(0).expand([batch,queries,classes]),byte_values.clone().equal(b).float()*positive.clone()).unsqueeze_dim::<4>(2));
+        if let Some(exact)=&self.exact { self.apply_points(exact.canonical.clone(),exact.mask.clone()); }
+        let relation_exempt=self.relation_legal.clone().bool_not().bool_or(
+            self.exact_mask().slice([0..batch,0..queries,0..1]).bool_or(boolean(self.times.iter().map(|&time|time==0).collect(),[batch,queries,1],&device)).expand([batch,queries,labels]));
+        let endpoint_exempt=self.endpoint_legal_mask().bool_not().bool_or(
+            self.exact_mask().slice([0..batch,0..queries,1..5]).unsqueeze_dim::<4>(3)
+                .bool_or(boolean(self.times.iter().map(|&time|time==0).collect(),[batch,queries,1,1],&device)).expand([batch,queries,4,maximum]));
+        let finite=Tensor::cat(vec![
+            self.relation_y.clone().is_finite().all().reshape([1]),
+            self.endpoint_y.clone().is_finite().all().reshape([1]),
+            self.relation_log.clone().mask_fill(relation_exempt,0.0).is_finite().all().reshape([1]),
+            self.endpoint_log.clone().mask_fill(endpoint_exempt,0.0).is_finite().all().reshape([1])],0).all().into_scalar::<bool>();
+        if !finite { return Err("nonfinite Gaussian annotation state; no redraw, clamp, or support deletion is permitted".into()); }
+        self.relation=self.relation_log.clone().exp();
+        let probabilities=self.endpoint_z();let mut tokens=Vec::with_capacity(4);let mut bytes=Vec::with_capacity(4);
+        for field in 0..4 {
+            let probabilities=probabilities.clone().slice([0..batch,0..queries,field..field+1,0..maximum]).reshape([batch,queries,maximum]);
+            let (token,byte)=self.reference.project(probabilities);tokens.push(token);bytes.push(byte.unsqueeze_dim::<4>(2));
         }
-        self.byte=Tensor::cat(bytes,2);self.absent=self.absent.clone().bool_and(indices.lower_elem(0));
+        self.token=tokens.try_into().unwrap();self.byte=Tensor::cat(bytes,2);Ok(())
     }
-    pub(crate) fn exact_indices(&self) -> Option<Tensor<3,Int>> { self.exact.as_ref().map(|exact|exact.values.clone()) }
-    pub(crate) fn exact_mask(&self) -> Tensor<3,Bool> {
-        self.exact_indices().map(|values|values.greater_equal_elem(0)).unwrap_or_else(||Tensor::<3,Bool>::full(self.absent.dims(),false,&self.relation.device()))
+    fn apply_points(&mut self,values:Tensor<3,Int>,mask:Tensor<3,Bool>) {
+        let [batch,queries,labels]=self.relation_y.dims();let maximum=self.reference.maximum;let device=self.relation_y.device();
+        let relation=Tensor::<1,Int>::arange(0..labels as i64,&device).reshape([1,1,labels])
+            .equal(values.clone().slice([0..batch,0..queries,0..1]));
+        let endpoint=Tensor::<1,Int>::arange(0..maximum as i64,&device).reshape([1,1,1,maximum])
+            .equal(values.slice([0..batch,0..queries,1..5]).unsqueeze_dim::<4>(3));
+        let rm=mask.clone().slice([0..batch,0..queries,0..1]).expand([batch,queries,labels]);
+        let em=mask.slice([0..batch,0..queries,1..5]).unsqueeze_dim::<4>(3).expand([batch,queries,4,maximum]);
+        self.relation_log=self.relation_log.clone().mask_where(rm.clone(),Tensor::zeros([batch,queries,labels],&device).mask_fill(relation.clone().bool_not(),f32::NEG_INFINITY));
+        self.endpoint_log=self.endpoint_log.clone().mask_where(em.clone(),Tensor::zeros([batch,queries,4,maximum],&device).mask_fill(endpoint.clone().bool_not(),f32::NEG_INFINITY));
+        self.relation_y=self.relation_y.clone().mask_where(rm,(relation.float()-self.relation_counts.clone().recip()).mask_fill(self.relation_legal.clone().bool_not(),0.0));
+        self.endpoint_y=self.endpoint_y.clone().mask_where(em,(endpoint.float()-self.reference.counts.clone().recip().unsqueeze_dim::<4>(2)).mask_fill(self.endpoint_legal_mask().bool_not(),0.0));
+    }
+    pub fn with_supplied(mut self,constraints:&[Option<FieldConstraint>],reference:&FieldReference,domains:&RelationDomains)->Result<Self,String> {
+        let [batch,queries,labels]=self.relation.dims();let owners=batch*queries;
+        if constraints.len()!=owners||[batch,queries]!=[reference.batch,reference.queries] { return Err("supplied field shape mismatch".into()); }
+        let mut host=self.exact.as_ref().map_or_else(||vec![[None;5];owners],|exact|exact.host.clone());
+        let mut values=vec![-1i32;owners*9];
+        // Retain an existing exact payload when adding compatible supplied fields.
+        if let Some(exact)=&self.exact {
+            for owner in 0..owners { for field in 0..5 { if let Some(value)=exact.host[owner][field] {
+                if field==0 { values[owner*9]=value as i32; }
+                else { let pair=reference.aliases(owner,value)[0];values[owner*9+field]=pair.token as i32;values[owner*9+field+4]=pair.byte_offset as i32; }
+            }}}
+        }
+        for (owner,constraint) in constraints.iter().enumerate() { if let Some(c)=constraint {
+            if reference.owner_document(owner).is_none() { return Err("supplied constraint addresses a padded owner".into()); }
+            for field in 0..5 { if c.known[field] {
+                let value=if field==0 {
+                    if c.values.relation>=labels||!domains.labels(owner/queries,owner%queries).contains(&c.values.relation) { return Err("supplied relation outside legal support".into()); }
+                    values[owner*9]=c.values.relation as i32;c.values.relation
+                } else {
+                    let endpoint=c.values.endpoints[field-1];
+                    let value=reference.canonical_index(owner,endpoint).ok_or("supplied endpoint outside legal source aliases")?;
+                    values[owner*9+field]=endpoint.token as i32;values[owner*9+field+4]=endpoint.byte_offset as i32;value
+                };
+                if host[owner][field].is_some_and(|previous|previous!=value) { return Err("contradictory supplied fields".into()); }
+                host[owner][field]=Some(value);
+            }}
+            if host[owner][1..].iter().any(Option::is_some)
+                && (host[owner][0]==Some(self.no_relation)||!self.relation_supports[owner].iter().any(|&label|label!=self.no_relation)) {
+                return Err("supplied active endpoint is incompatible with the legal EMPTY-only relation condition".into());
+            }
+        }}
+        if host.iter().all(|fields|fields.iter().all(Option::is_none)) { return Ok(self); }
+        let canonical=host.iter().flat_map(|fields|fields.iter().map(|value|value.map_or(-1,|value|value as i32))).collect();
+        let mask=host.iter().flat_map(|fields|fields.iter().map(Option::is_some)).collect();
+        let device=self.relation_y.device();
+        self.exact=Some(ExactFields {values:int(values,[batch,queries,9],&device),canonical:int(canonical,[batch,queries,5],&device),
+            mask:boolean(mask,[batch,queries,5],&device),host});
+        self.refresh()?;Ok(self)
+    }
+    pub fn noise_indices(&self)->Vec<usize> { self.times.clone() }
+    pub fn field_times(&self)->Vec<[usize;5]> {
+        self.times.iter().enumerate().map(|(owner,&time)|std::array::from_fn(|field|
+            if self.exact.as_ref().is_some_and(|exact|exact.host[owner][field].is_some()) {0}else{time})).collect()
+    }
+    pub fn relation_y(&self)->Tensor<3> { self.relation_y.clone() }
+    pub fn endpoint_y(&self)->Tensor<4> { self.endpoint_y.clone() }
+    pub fn relation_log_z(&self)->Tensor<3> { self.relation_log.clone() }
+    pub fn endpoint_log_z(&self)->Tensor<4> { self.endpoint_log.clone() }
+    pub fn endpoint_z(&self)->Tensor<4> { self.endpoint_log.clone().exp() }
+    pub fn endpoint_legal_mask(&self)->Tensor<4,Bool> {
+        self.reference.legal.clone().unsqueeze_dim::<4>(2).expand([self.reference.batch,self.reference.queries,4,self.reference.maximum])
+    }
+    pub fn endpoint_inactive(&self,field:usize)->Tensor<3> {
+        assert!(field<4);let [batch,queries,_,maximum]=self.endpoint_log.dims();
+        self.endpoint_log.clone().slice([0..batch,0..queries,field..field+1,0..maximum]).reshape([batch,queries,maximum])
+            .gather(2,self.reference.inactive_indices.clone()).exp()
+    }
+    /// Relation EMPTY probability, distinct from each endpoint's inactive probability.
+    pub fn inactive(&self)->Tensor<3> {
+        let [batch,queries,_]=self.relation.dims();self.relation.clone().slice([0..batch,0..queries,self.no_relation..self.no_relation+1])
+    }
+    pub fn confidence(&self)->Tensor<3> {
+        let [batch,queries,_,_]=self.endpoint_log.dims();
+        Tensor::cat(vec![self.relation_log.clone().max_dim(2).exp(),self.endpoint_log.clone().max_dim(3).exp().reshape([batch,queries,4])],2)
+    }
+    pub fn entropy(&self)->Tensor<3> {
+        let [batch,queries,_,_]=self.endpoint_log.dims();
+        let relation=(self.relation_log.clone().exp()*self.relation_log.clone().mask_fill(self.relation_log.clone().is_inf(),0.0)).sum_dim(2).neg();
+        let endpoint=(self.endpoint_log.clone().exp()*self.endpoint_log.clone().mask_fill(self.endpoint_log.clone().is_inf(),0.0)).sum_dim(3).neg().reshape([batch,queries,4]);
+        Tensor::cat(vec![relation,endpoint],2)
+    }
+    pub fn exact_indices(&self)->Option<Tensor<3,Int>> { self.exact.as_ref().map(|exact|exact.values.clone()) }
+    pub fn exact_mask(&self)->Tensor<3,Bool> {
+        self.exact.as_ref().map_or_else(||Tensor::full(self.progress.dims(),false,&self.relation.device()),|exact|exact.mask.clone())
+    }
+    pub fn detached_for(&self,autodiff:bool)->Self {
+        let mut result=self.clone();
+        result.relation=convert3(self.relation.clone(),autodiff);result.token=self.token.clone().map(|x|convert3(x,autodiff));
+        result.byte=convert4(self.byte.clone(),autodiff);result.relation_y=convert3(self.relation_y.clone(),autodiff);
+        result.endpoint_y=convert4(self.endpoint_y.clone(),autodiff);result.relation_log=convert3(self.relation_log.clone(),autodiff);
+        result.endpoint_log=convert4(self.endpoint_log.clone(),autodiff);result.time_features=convert3(self.time_features.clone(),autodiff);
+        result.progress=convert3(self.progress.clone(),autodiff);result.relation_counts=convert3(self.relation_counts.clone(),autodiff);
+        result.reference=self.reference.detached_for(autodiff);result
     }
 }
 
-#[derive(Module, Debug)]
+#[derive(Module,Debug)]
 pub struct SoftFieldParameters {
-    pub scale: Param<Tensor<1>>,
-    pub slope: Param<Tensor<1>>,
-    pub threshold: Param<Tensor<1>>,
-    pub strength: Param<Tensor<1>>,
+    pub scale:Param<Tensor<1>>,
+    pub slope:Param<Tensor<1>>,
+    pub threshold:Param<Tensor<1>>,
+    pub strength:Param<Tensor<1>>,
 }
+fn softplus(raw:Tensor<1>)->Tensor<1> { (raw.clone().abs().neg().exp()+1.0).log()+raw.clamp_min(0.0) }
 impl SoftFieldParameters {
-    pub fn new(device: &Device) -> Self {
-        Self { scale: Initializer::Constant { value: 9.0f64.ln() }.init([3], device),
-            slope: Initializer::Constant { value: 8.0f64.exp_m1().ln() }.init([3], device),
-            threshold: Initializer::Constant { value: 0.5 }.init([3], device),
-            strength: Initializer::Constant { value: 0.5f64.ln() }.init([3], device) }
+    pub fn new(device:&Device)->Self {
+        Self { scale:Initializer::Constant {value:9.0f64.ln()}.init([2],device),
+            slope:Initializer::Constant {value:8.0f64.exp_m1().ln()}.init([2],device),
+            threshold:Initializer::Constant {value:0.0}.init([2],device),
+            strength:Initializer::Constant {value:3.0f64.exp_m1().ln()}.init([2],device) }
     }
-    fn families(values: Tensor<1>, batch: usize, queries: usize) -> Tensor<3> {
-        Tensor::cat(vec![values.clone().slice([0..1]).reshape([1, 1, 1]).expand([batch, queries, 1]),
-            values.clone().slice([1..2]).reshape([1, 1, 1]).expand([batch, queries, 4]),
-            values.slice([2..3]).reshape([1, 1, 1]).expand([batch, queries, 4])], 2)
+    fn families(values:Tensor<1>,batch:usize,queries:usize)->Tensor<3> {
+        Tensor::cat(vec![values.clone().slice([0..1]).reshape([1,1,1]).expand([batch,queries,1]),
+            values.slice([1..2]).reshape([1,1,1]).expand([batch,queries,4])],2)
     }
-    pub fn visibility(&self, state: &FieldState) -> Tensor<3> {
-        let [batch, queries, _] = state.relation.dims();
-        let raw = self.slope.val(); let slope = (raw.clone().abs().neg().exp() + 1.0).log() + raw.clamp_min(0.0);
-        let rho = Self::families(sigmoid(self.scale.val()), batch, queries)
-            * sigmoid(Self::families(slope, batch, queries) * (state.confidence() - Self::families(self.threshold.val(), batch, queries)));
-        rho.mask_fill(state.absent.clone(), 0.0).mask_fill(state.exact_mask(), 1.0)
+    pub fn visibility(&self,state:&FieldState)->Tensor<3> {
+        let [batch,queries,_]=state.relation.dims();
+        let rho=state.progress.clone()*Self::families(sigmoid(self.scale.val()),batch,queries)
+            *sigmoid(Self::families(softplus(self.slope.val()),batch,queries)
+                *(state.confidence()-Self::families(sigmoid(self.threshold.val()),batch,queries)));
+        rho.mask_fill(state.exact_mask(),1.0)
     }
-    pub fn strengths(&self, batch: usize, queries: usize) -> Tensor<3> {
-        Self::families(sigmoid(self.strength.val()) * 9.0, batch, queries)
+    pub fn strengths(&self,batch:usize,queries:usize)->Tensor<3> { Self::families(softplus(self.strength.val()),batch,queries) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pointer::SourcePointerDocument;
+    use dre_core::DocumentLayout;
+
+    fn fixture(device:&Device,permuted:bool)->(SlotPlan,RelationDomains,FieldReference,Vec<Option<FieldAssignment>>) {
+        let layout=DocumentLayout::one_document_per_row(&[2,1],2);
+        let plan=SlotPlan::queries(&layout,&[vec![2],vec![1]]).unwrap();
+        let plan=if permuted {plan.permute_slots(&[vec![1,0],vec![0]]).unwrap()}else{plan};
+        let context=SourcePointerContext::new(&plan,Tensor::zeros([2,2,1],device),&[
+            SourcePointerDocument {row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,2),(0,2)]},
+            SourcePointerDocument {row:1,document:0,first_token:0,text:"é",token_offsets:&[(0,2)]},
+        ],Tensor::zeros([1],device)).unwrap();
+        let reference=FieldReference::new(&plan,&context).unwrap();
+        let domains=RelationDomains::new(&plan,&[(0,0,vec![0,2,4]),(1,0,vec![1,4])],5,4,device).unwrap();
+        let point=|token,byte_offset|PointerEndpoint {token,byte_offset};
+        let a=Some(FieldAssignment {relation:0,endpoints:[point(0,0),point(1,2),point(context.none,0),point(0,1)]});
+        let b=Some(FieldAssignment {relation:2,endpoints:[point(1,0),point(0,2),point(context.none,0),point(1,1)]});
+        let c=Some(FieldAssignment {relation:1,endpoints:[point(0,0),point(0,2),point(context.none,0),point(0,0)]});
+        let assignments=if permuted {vec![b,a,c,None]}else{vec![a,b,c,None]};
+        (plan,domains,reference,assignments)
+    }
+    fn values<const D:usize>(value:Tensor<D>)->Vec<f32> {value.inner().to_data().try_to_vec_as::<f32>().unwrap()}
+    fn close(actual:&[f32],expected:&[f32],tolerance:f32) {
+        assert_eq!(actual.len(),expected.len());
+        for (&a,&b) in actual.iter().zip(expected) {
+            if a.is_finite()&&b.is_finite() {assert!((a-b).abs()<=tolerance*(1.0+b.abs()),"{a} != {b}");}
+            else {assert_eq!(a,b);}
+        }
+    }
+    #[test]
+    fn canonical_support_deduplicates_aliases_and_keeps_none_inactive_distinct() {
+        let device=Device::ndarray();let (plan,domains,reference,_)=fixture(&device,false);
+        assert_eq!(reference.boundaries(0),[0,1,2]);assert_eq!(reference.endpoint_support_size(0),5);
+        assert_eq!(reference.aliases(0,1).len(),2);
+        assert_eq!(reference.canonical_index(0,PointerEndpoint {token:0,byte_offset:1}),reference.canonical_index(0,PointerEndpoint {token:1,byte_offset:1}));
+        let hidden=FieldState::hidden(&plan,&domains,&reference,5,4).unwrap();
+        close(&values(hidden.endpoint_inactive(0))[..3],&[0.2,0.2,0.25],1e-6);
+        close(&values(hidden.inactive())[..3],&[1.0/3.0,1.0/3.0,0.5],1e-6);
+        let entropy=values(hidden.entropy());close(&entropy[..5],&[(3.0f32).ln(),(5.0f32).ln(),(5.0f32).ln(),(5.0f32).ln(),(5.0f32).ln()],1e-6);
+        for field in 0..4 {
+            let sums=values(hidden.token[field].clone().sum_dim(2)+hidden.endpoint_inactive(field));
+            close(&sums[..3],&[1.0;3],1e-6);
+        }
+        assert_eq!(hidden.time_features.dims(),[2,2,15]);
+        assert_eq!(SoftFieldParameters::new(&device).visibility(&hidden).to_data().try_to_vec_as::<f32>().unwrap(),vec![0.0;20]);
+    }
+    #[test]
+    fn corruption_and_bridges_follow_logical_slots_and_freeze_completed_owners() {
+        let device=Device::ndarray();let (plan,domains,reference,assignments)=fixture(&device,false);
+        let keys=vec![vec![17],vec![29]];let times=[3,8,5,STEPS];
+        let mut state=FieldState::corrupt(&plan,&domains,&reference,5,4,&assignments,&times,&keys,11,7).unwrap();
+        let (permuted,pdomains,pref,passignments)=fixture(&device,true);
+        let other=FieldState::corrupt(&permuted,&pdomains,&pref,5,4,&passignments,&[8,3,5,STEPS],&keys,11,7).unwrap();
+        let a=values(state.endpoint_y());let b=values(other.endpoint_y());let width=4*reference.maximum_support();
+        close(&a[..width],&b[width..2*width],0.0);close(&a[width..2*width],&b[..width],0.0);
+        let before=state.endpoint_y().to_data();
+        state.bridge(&[None,None,None,None],&reference,&times,&[],91,91).unwrap();
+        assert_eq!(state.endpoint_y().to_data(),before);
+        state.bridge(&assignments,&reference,&[3,7,5,STEPS],&keys,13,8).unwrap();
+        close(&values(state.endpoint_y())[..width],&a[..width],0.0);
+        let logs=values(state.endpoint_log_z());let master=values(state.endpoint_y());
+        for owner in 0..3 {let n=reference.endpoint_support_size(owner);let time=state.noise_indices()[owner];let row=schedule(n).unwrap().rows[time];
+            for field in 0..4 {
+                let start=(owner*4+field)*reference.maximum_support();let log=&logs[start..start+n];let mean=log.iter().sum::<f32>()/n as f32;
+                for value in 0..n {assert!(log[value].is_finite());let inverse=(row.variance/row.a) as f32*(log[value]-mean);
+                    assert!((inverse-master[start+value]).abs()<2e-5);}
+            }
+        }
+    }
+    #[test]
+    fn supplied_fields_are_exact_and_empty_reconstruction_ignores_endpoint_aliases() {
+        let device=Device::ndarray();let (plan,domains,reference,mut assignments)=fixture(&device,false);
+        let constraint=FieldConstraint {values:assignments[0].clone().unwrap(),known:[false,true,false,false,false]};
+        let mut state=FieldState::hidden(&plan,&domains,&reference,5,4).unwrap()
+            .with_supplied(&[Some(constraint.clone()),None,None,None],&reference,&domains).unwrap();
+        assert_eq!(state.exact_mask().dims(),[2,2,5]);
+        assert_eq!(state.field_times()[0],[STEPS,0,STEPS,STEPS,STEPS]);
+        assert_eq!(state.field_times()[1],[STEPS;5]);
+        close(&values(state.time_features.clone())[3..6],&[0.0,1.0,0.0],0.0);
+        assert_eq!(values(SoftFieldParameters::new(&device).visibility(&state))[1],1.0);
+        assert_eq!(values(state.entropy())[1],0.0);
+        let mut contradictory=constraint;contradictory.known[0]=true;contradictory.values.relation=4;
+        assert!(state.clone().with_supplied(&[Some(contradictory),None,None,None],&reference,&domains).is_err());
+        assignments[1]=Some(FieldAssignment {relation:4,endpoints:[PointerEndpoint {token:usize::MAX,byte_offset:usize::MAX};4]});
+        state.bridge(&assignments,&reference,&[0,0,0,STEPS],&[vec![17],vec![29]],11,9).unwrap();
+        assert_eq!(values(state.endpoint_inactive(0))[1],1.0);
+        assert_eq!(values(state.inactive())[1],1.0);
+        assert_eq!(values(state.endpoint_inactive(0))[0],0.0);
+    }
+    fn device_parity(device:&Device) {
+        let cpu=Device::ndarray();let (plan,domains,reference,assignments)=fixture(device,false);
+        let (cplan,cdomains,creference,cassignments)=fixture(&cpu,false);let keys=vec![vec![17],vec![29]];
+        let mut actual=FieldState::corrupt(&plan,&domains,&reference,5,4,&assignments,&[3,8,5,STEPS],&keys,11,7).unwrap();
+        let mut expected=FieldState::corrupt(&cplan,&cdomains,&creference,5,4,&cassignments,&[3,8,5,STEPS],&keys,11,7).unwrap();
+        close(&values(actual.relation_y()),&values(expected.relation_y()),2e-6);
+        close(&values(actual.endpoint_y()),&values(expected.endpoint_y()),2e-6);
+        actual.bridge(&assignments,&reference,&[2,6,4,STEPS],&keys,19,8).unwrap();
+        expected.bridge(&cassignments,&creference,&[2,6,4,STEPS],&keys,19,8).unwrap();
+        close(&values(actual.relation_y()),&values(expected.relation_y()),4e-6);
+        close(&values(actual.endpoint_y()),&values(expected.endpoint_y()),4e-6);
+        close(&values(actual.endpoint_log_z()),&values(expected.endpoint_log_z()),8e-6);
+    }
+    #[test] fn gaussian_direct_and_bridge_match_cpu_oracle_on_cube_cpu() {device_parity(&Device::cpu());}
+    #[test]
+    #[ignore="GPU backend; requires DRE_TEST_GPU=1"]
+    fn gaussian_direct_and_bridge_match_cpu_oracle_on_gpu() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));device_parity(&dre_core::gpu_device());
     }
 }

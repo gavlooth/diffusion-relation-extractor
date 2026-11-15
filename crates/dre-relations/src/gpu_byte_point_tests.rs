@@ -26,7 +26,10 @@ fn byte_point_compaction_preserves_ordinals_values_and_gradients_gpu() {
     let classes=context.byte_classes;let width=context.none+1;
     let query=float((0..4*2*classes).map(|i|(i%7) as f32*0.13-0.4).collect(),[4,2,classes],&device).require_grad();
     let source=float((0..width*classes).map(|i|(i%5) as f32*0.17-0.3).collect(),[1,width,classes],&device).require_grad();
-    let weights=float((0..2*4*classes).map(|i|(i%11) as f32*1.2-3.0).collect(),[2,4,classes],&device).require_grad();
+    let sampling=GpuSamplingSource::new(&context,None).unwrap();
+    let support=sampling.canonical_width;
+    let weights=float((0..2*4*support).map(|i|(i%11) as f32*1.2-3.0).collect(),[2,4,support],&device).require_grad();
+    let evidence=sampling.canonical_byte_evidence(weights.clone());
     let projection=GpuByteProjection{query:query.clone(),source:source.clone()};
     let owner=vec![1,-1,0,1,0,0,99,0,1,0];
     let field=vec![3,0,0,3,1,0,0,4,3,0];
@@ -35,7 +38,7 @@ fn byte_point_compaction_preserves_ordinals_values_and_gradients_gpu() {
     let live=vec![true,true,true,true,true,false,true,true,true,false];
     let n=owner.len();
     let actual=projection.point_log_probs(&context,int(owner.clone(),[n],&device),int(field.clone(),[n],&device),
-        int(token.clone(),[n],&device),int(byte.clone(),[n],&device),boolean(live,[n],&device),Some(&weights));
+        int(token.clone(),[n],&device),int(byte.clone(),[n],&device),boolean(live,[n],&device),Some(&evidence));
     let selected=vec![0i32,2,3,4,8];let selected_count=selected.len();
     let actual_values=values(actual.clone());
     for (i,&value) in actual_values.iter().enumerate() {
@@ -56,7 +59,8 @@ fn byte_point_compaction_preserves_ordinals_values_and_gradients_gpu() {
             +rs.clone().slice([0..1,token..token+1,0..classes]).reshape([classes]);
         let outside=context.byte_outside.clone().slice([0..1,token..token+1,0..classes]).reshape([classes]);
         let base=log_softmax(logits.mask_fill(outside.clone(),f32::NEG_INFINITY),0);
-        let evidence=rw.clone().slice([owner..owner+1,field..field+1,0..classes]).reshape([classes]);
+        let evidence=rw.clone().slice([owner..owner+1,field..field+1,0..support]).reshape([support])
+            .select(0,int((0..classes).map(|byte|(token+byte) as i32).collect(),[classes],&device));
         reference.push(log_softmax((base+evidence).mask_fill(outside,f32::NEG_INFINITY),0).slice([byte..byte+1]));
     }
     let reference=Tensor::cat(reference,0);

@@ -51,6 +51,11 @@ pub(super) struct DiffusionDocument {
 impl DiffusionDocument {
     pub fn from_extraction(example:&ProductionExample,extraction:&Extraction,config:&RelationExtractorConfig,
         likelihood:Option<&DocumentGoldLikelihood>)->Self{
+        let expected=(1..=dre_relations::triplet_head::TRIPLET_STEPS).collect::<Vec<_>>();
+        assert_eq!(extraction.step_checks.iter().map(|row|row.step).collect::<Vec<_>>(),expected,"missing actual diffusion call");
+        assert_eq!(extraction.step_readouts.iter().map(|row|row.step).collect::<Vec<_>>(),expected,"missing per-call diffusion readout");
+        assert_eq!(extraction.refinement.steps.iter().map(|row|row.step).collect::<Vec<_>>(),expected,"missing per-call diffusion statistics");
+        assert_eq!(extraction.diffusion_times.len(),expected.len(),"missing actual field-time trace");
         let record=&example.record;
         let gold=example.gold.iter().filter(|g|g.label!=config.no_relation_label())
             .map(|g|[g.subject,g.object,g.label]).collect::<BTreeSet<_>>();
