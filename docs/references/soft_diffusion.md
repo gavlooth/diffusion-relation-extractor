@@ -24,7 +24,7 @@ Each property names its source. "Field" means one of a slot's five variables: re
 - **D3 The state is the input.** The denoiser's query for a field is `(1−ρ_f)·E_MASK,f + ρ_f·Σ_v Z_f(v)·E_f(v)`. The same state conditions the circuit as soft evidence whose strength is zero at `ρ=0` and grows with `ρ`; it is applied to the encoder-conditioned circuit of the current step, never by multiplying earlier posteriors. (S0 §6.3; S1 §3.1; owner 2026-11-02 "essential is evidence soft masking")
 - **D4 Training denoises corrupted states.** Draw a noise level and corrupt clean annotation fields into soft distributions and visibility values; include detached first-pass predictions so the model learns to use its own uncertain answers. Optimize the clean target's conditional likelihood under the declared corruption and noise weighting. Only exactly supplied correct fields may be excluded from the prediction target; softened or wrong fields still need denoising. Drawing discrete corruption events internally does not introduce a binary mask into the model state. A model trained only on its own predictions from all-hidden inputs does not satisfy this contract. (S0 §8.1; S1 Algorithm 1; S2 Eq. (7))
   - **Edit rationale — correct target eligibility.** The earlier "hidden part" wording could exclude a correct but softened field, although its answer was not fully supplied. The training section below retains the original corruption settings and identifies the loss-mask correction. A detached first pass is retained because S1 explicitly uses it.
-- **D5 Reverse process.** Extraction starts with every unsupplied field hidden and runs K steps. Each step predicts fields through the joint circuit and updates their soft state. Visibility progresses toward a clearer answer but can decrease when the model revises it; no per-field monotonicity requirement. K is chosen from measured gain per cost. The initial proposal is damped marginal updates with `η=0.5` and K=4, not a paper-mandated constant. (S0 §6.5; S1 App. A)
+- **D5 Reverse process.** Extraction starts with every unsupplied field hidden and runs K steps. Each step predicts fields through the joint circuit and updates their soft state. Visibility progresses toward a clearer answer but can decrease when the model revises it; no per-field monotonicity requirement. K is chosen from measured gain per cost. Numerical proposals are preserved in History; the 2026-11-15 task adaptation specifies the next design, not a deployed change. (S0 §6.5; S1 App. A)
   - **Edit rationale — distinguish schedule from requirement.** The earlier baseline stated `Z ← (1−η)Z + ηẐ`, `η=0.5`, with visibility rising by `1/K`. Those proposals remain review inputs; a compulsory increase for every field would prevent learned remasking. Progressive visibility and the ability to revise are requirements; the precise schedule is not yet experimentally chosen.
 - **D6 Same state interface in training and extraction.** Both use the same legal supports, soft mixtures, evidence and any selected progress conditioning. Training includes states produced by the reverse process; measure the remaining distribution mismatch rather than assuming corruption alone covers every reachable state. Gold has no inference-only shortcut.
   - **Edit rationale — make exposure testable.** The original demanded "every state the reverse process can reach is one training produces." A shared representation and sampled own-trajectory states do not establish that universal statement. Keep the exposure goal, measure missing cases (especially confident errors), and reject an inference-only state path. Adding explicit progress conditioning is a separate design proposal, not evidence that the original representation was mathematically invalid.
@@ -49,6 +49,7 @@ Task adaptations that are part of the contract, not deviations: fields instead o
 | 2026-11-02 | Evidence soft masking is essential; feeding the tuple MLP back between rounds is not. |
 | 2026-11-11 | Masking is soft. No final scorer; circuit improvements for likelihood are allowed. Slots should see each other. The production head is to be replaced by real diffusion. |
 | 2026-11-11 | Remaining design choices are delegated: priority is a diffusion that works with progressive soft masking; add what has the best return for its cost. The choices made under this delegation are the "Baseline design" below. |
+| 2026-11-15 | **READ FROM A SOURCE — owner's exact words:** "this repo as i said before should do true diffusion, investigaet what you must change. the steps should be around 10 to 12" and "I dont care the lenghts you are goind to go". After the investigation: "ok design to make it TRUE soft diffusion NOW". Design and CPU reference only; no implementation or production action is inferred. |
 
 ## Approved deviations
 
@@ -57,6 +58,16 @@ A property above may be dropped or weakened only by an entry here, written after
 | Date | Property | What the model stops doing | Owner's words |
 |---|---|---|---|
 | — | — | none | — |
+
+## Task adaptation — true soft diffusion design, 2026-11-15
+
+**READ FROM A SOURCE:** [The final specification](../true_soft_diffusion_design.md) is headed "approved for design by the owner on 2026-11-15; not implemented". D1–D10, S0/S1/S2, the IBM pin, full legal support, slot communication and final-circuit output remain requirements. No Approved deviations row is added.
+
+**PROVEN — specification §§4–6 and H033:** The selected process is Markov Gaussian corruption on centered legal-field coordinates with an information-free hidden terminal, a whole-document clean-joint posterior mixture of analytic Gaussian bridges, and direct-corruption clean-joint NLL summed over K times. K=12 is selected; K=10 uses the same support-calibrated MAP-accuracy family with recomputed transitions and retraining. The finite soft state is an invertible log-simplex representation, not a categorical binary mask or an absorbing predicted answer.
+
+**PROVEN — specification §6:** Uniform time sampling needs weight K for the unscaled variational upper bound. Partially observed annotations require canonical variational completion plus its entropy term; unknown labels are not EMPTY. A tighter Gaussian-mixture diagnostic is derived but is not a proper posterior score and is not the training objective. Detached own-prefix likelihood and auxiliary objectives are separate additions, never replacements for the direct bound term.
+
+**GUESS — specification §§7–10:** Own-exposure weights, visibility/evidence gates, time-network width, adaptation length and the utility of two extra calls remain empirical choices with named cheapest measurements. No quality, runtime or deployment benefit follows from the mathematical identities.
 
 ## How the mechanism was lost
 
@@ -74,9 +85,11 @@ Measured result on 2026-11-11 (production mean, 216 validation documents): gold 
 
 The first restoration draft added requirements the owner had not set: simultaneous statistically significant F1 and likelihood gains at every validation, and a monotonically rising likelihood while the target set shrank. Those are replaced by paired utility measurements on fixed targets, without weakening the owner's soft-mask, revision, slot-communication or circuit-output requirements. Other corrected assumptions: document averaging is not `1/t` weighting; endpoint joint masses need normalization before entropy; averaged weights do not imply matching optimizer moments; an initially zero interaction path is not working communication; a production continuation is not automatically a matched comparison. The automatic 192-update comparison is withdrawn from the plan. These are corrections to the draft, not approved departures from the owner contract.
 
-## Baseline design (chosen 2026-11-11 under the owner's delegation)
+## History — baseline design chosen 2026-11-11
 
-The owner's invariants above are fixed. The following is the initial engineering proposal, to be checked through the pre-registered cheap tests in `PLAN.md` before the full implementation. Numerical settings are starting hypotheses, not additional owner requirements.
+**READ FROM A SOURCE — superseded numerical sentence from D5, retained verbatim:** The initial proposal is damped marginal updates with `η=0.5` and K=4, not a paper-mandated constant.
+
+**READ FROM A SOURCE — historical scope:** All baseline state, visibility, state-only conditioning/depth calibration, K4/η averaging, corruption, exposure, weighting and draw-count proposals below are retained for provenance, not a parallel implementation path. The 2026-11-15 specification supersedes them for the next design. The original wording follows unchanged: The owner's invariants above are fixed. The following is the initial engineering proposal, to be checked through the pre-registered cheap tests in `PLAN.md` before the full implementation. Numerical settings are starting hypotheses, not additional owner requirements.
 
 **Architecture review (2026-11-11).** Each component below ends with a **Review** note: the verdict on the proposal and its edit rationale, and the rule to implement where the review changes it. The numbers in these notes are computed from the formulas and read from the current code (`triplet_head.rs`, `joint_circuit.rs`, `graph.rs`); none is measured on a model. The original proposals stay above each note for comparison. D1–D10 are unchanged.
 

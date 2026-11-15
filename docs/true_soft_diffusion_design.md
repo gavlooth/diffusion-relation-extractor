@@ -1,0 +1,284 @@
+# approved for design by the owner on 2026-11-15; not implemented
+
+## 1. Decision, evidence words and scope
+
+**READ FROM A SOURCE — owner, 2026-11-15:** “this repo as i said before should do true diffusion, investigaet what you must change. the steps should be around 10 to 12”; “I dont care the lenghts you are goind to go”; after the investigation, “ok design to make it TRUE soft diffusion NOW”. This authorizes this design and its local CPU reference, not implementation, GPU work, production changes, merge or deployment.
+
+**PROVEN — §§3–6 and H033:** Choose one design: a Markov Gaussian process on centered coordinates of the legal annotation simplex, an information-free terminal erasure, a whole-document clean-joint posterior mixture reverse, and direct-corruption clean-joint negative log likelihood with the exact time weight. Twelve reverse transitions require twelve denoiser calls: eleven continuous bridges and one discrete clean reconstruction. Ten uses the same formula with only the compile-time constant changed and retraining.
+
+**READ FROM A SOURCE:** `docs/references/soft_diffusion.md` D1–D10 and S0/S1/S2 remain binding. The inspected source is commit `e5afc7259774b98fc3ed97a436cdef8b3bdb2d5d`, not the older conditional-span checkout. `crates/dre-relations/src/triplet_head.rs:26–28` has K=4, draws=40 and document states=16; `:55–57` has four EMPTY-depth biases. Existing mathematical-reference evidence is not evidence that a trained model has improved.
+
+**READ FROM A SOURCE:** Evidence words apply to the paragraph or table row they introduce. PROVEN means the displayed derivation plus the identified numerical check establish the stated mathematical or finite-reference result, not universal correctness of future code. READ FROM A SOURCE identifies owner words, paper sections or code locations. MEASURED identifies saved observations or this CPU run. GUESS identifies an engineering choice, forecast or untested empirical statement. Definitions specify the proposed design; they do not assert that production implements it.
+
+## 2. Why this design, not categorical remasking
+
+**READ FROM A SOURCE:** S1 §2.1 Eq.(2) uses an absorbing categorical corruption and its posterior; §3.1–3.3 and Algorithm 1 add detached soft feedback at retained masks. [ReMDM §3.1 Eqs.(5–7)](https://arxiv.org/html/2503.00307v4#S3.SS1) changes the coupling to allow remasking while retaining categorical masked marginals. S1's IBM code is pinned at `8c3ec65872f6943ad366ffac877a0d6d8cffe29e`, `language/algo.py:159–344` and `language/transparency_head.py:56–153`. Neither a soft embedding at a masked position nor remasking eliminates the underlying discrete revealed-versus-masked state.
+
+**PROVEN — state definitions and D2:** A literal categorical-mask/ReMDM state still carries a binary masked/revealed distinction, and a revealed categorical observation is not a full-support distribution. Remasking repairs absorbing commitment but not the words “Soft state, no binary mask” or “no binary masking, progressive soft”. Replacing its observation by soft feedback changes the process and needs a new posterior/objective derivation. Therefore it is not the selected contract-preserving design. Gaussian log-simplex observations below need no D-property exception; the Approved deviations table remains unchanged.
+
+## 3. Clean space, source legality and supplied information
+
+**READ FROM A SOURCE:** The five variables are relation and four endpoints. `field_state.rs:66–76` enumerates each document's legal token/byte addresses and positive NONE. `pointer.rs:24–29,105–107,257–277` defines UTF-8-legal offsets and raw addresses. The circuit's simultaneous document event integrates absent slots (`joint_circuit.rs:1760–1783,1799–1857`); its shared-root draw is documented at `:2384–2454`. Positive-conditioned proposals explicitly differ from full-joint draws (`:2457–2463`).
+
+**PROVEN — definition:** For each document construct a sorted unique list of raw UTF-8 boundaries represented by at least one legal token/byte address; add positive NONE and inactive \(\bot\) to each endpoint support. Keep a separate map from every legal address to its raw boundary and all reverse aliases. Relations include EMPTY. The clean space is the canonical pushforward of the entire normalized circuit assignment law: EMPTY maps all four endpoints to \(\bot\); positive relations retain all endpoint outcomes, including NONE and combinations that do not form an emitted span. Do not reject such assignments in reverse or completion sampling. Output-span validity is a separate deterministic output rule, not an unrecorded normalization of the reverse law. Summing aliases, including the endpoints integrated under EMPTY, defines the canonical probability \(P_\theta(X)\).
+
+**PROVEN — definition:** A truly supplied slot field is exact information \(C\), is never noised, has visibility one, and is a hard condition of every circuit and completion draw. A supplied *inventory* of candidate entity spans is instead a restriction on the circuit's legal domain, not an assertion that every slot has a positive endpoint. A genuinely fixed active endpoint is incompatible with canonical EMPTY; conditioning excludes that EMPTY outcome. Inconsistent supplied information, including supplied EMPTY with a supplied active endpoint, is an error before sampling, never overwritten by an EMPTY draw.
+
+**PROVEN — completion measure:** Raw aliases are not additional clean labels. For two equiprobable encodings of one canonical outcome, canonical probability is one and its entropy is zero, not \(\log2\). Every entropy and clean likelihood below uses canonical probabilities, computed by alias sums. This also applies to \(\log r\) in §6.
+
+## 4. Forward law and the final constants
+
+### 4.1 Centered Gaussian Markov process
+
+**PROVEN — definition and derivation:** For a free support of size \(n>1\), let
+\[
+P_n=I-\mathbf1\mathbf1^T/n,\quad \mu_x=e_x-\mathbf1/n,\quad
+Y_0=\mu_x.
+\]
+For \(0\le s<t<K\), choose decreasing positive \(a_{n,j}\), set \(\sigma_{n,j}^2=1-a_{n,j}^2\), and use the Markov transition
+\[
+q(Y_t\mid Y_s)=\mathcal N((a_t/a_s)Y_s,[1-(a_t/a_s)^2]P_n).
+\]
+Independent Gaussian increments compose because \(r_{ut}r_{su}=r_{st}\) and \(r_{ut}^2(1-r_{su}^2)+(1-r_{ut}^2)=1-r_{st}^2\). Consequently
+\[
+q_j(Y_j\mid x)=\mathcal N(a_j\mu_x,\sigma_j^2P_n).
+\]
+All densities are on the centered subspace with its ordinary \(n-1\) dimensional measure, not a nonsingular density in \(\mathbb R^n\). Fields have independent forward noises conditional on the whole clean document, not independent clean labels. For n=1, the centered space is zero dimensional and its unique state has probability one.
+
+**PROVEN — terminal law:** The final forward transition sends every free field to the deterministic erasure atom H, represented to the denoiser by uniform legal probabilities and visibility zero. Thus \(q(S_K\mid X,C)=\delta_H\), the prior is \(p(S_K\mid C)=\delta_H\), its KL term is zero, and \(I(X;S_K\mid C)=0\). The supplied information C and the immutable source are conditions, not information secretly carried by a free terminal field. H is not a binary revealed/masked flag for individual values: all free fields begin there, and every finite noisy state is continuous and full-support.
+
+### 4.2 Support-calibrated grid, not a guessed cosine or temperature
+
+**PROVEN — identifiability analysis:** Write \(\lambda=a/\sigma\). Under a uniform prior for one field, the observation gives
+\[
+\Pr(X=v\mid Y)=\operatorname{softmax}_v(aY/\sigma^2),
+\]
+because all \(\|\mu_v\|\) are equal. Its MAP accuracy is
+\[
+I_n(\lambda)=\int_{-\infty}^{\infty}\phi(g)\Phi(g+\lambda)^{n-1}\,dg.
+\]
+Centering subtracts a common noise mean and does not affect argmax. For n>1 the integrand proves continuity and strict increase from \(I_n(0)=1/n\) to one. The maximum of n−1 normal distractors grows roughly as \(\sqrt{2\log n}\); a support-independent λ therefore places different n at different identification levels. The formula, not that asymptotic estimate, chooses our grid. A nonuniform document prior or joint dependence changes actual accuracy; this is a calibrated observation-channel statistic, not a promised model accuracy.
+
+**PROVEN — selected constants:** Set the latent scale \(c_n=1\): scale is a coordinate convention once a/σ is selected. Set K=12. For each support n>1 and j=1,…,K−1 solve the unique equation
+\[
+I_n(\lambda_{n,j})=\frac1n+(1-\frac1n)\frac{K-j}{K},\qquad
+\sigma_{n,j}^2=\frac1{1+\lambda_{n,j}^2},\quad
+ a_{n,j}=\frac{\lambda_{n,j}}{\sqrt{1+\lambda_{n,j}^2}}.
+\]
+Use a0=1 and terminal H at K. Store σ² from the reciprocal, not subtracting nearly equal rounded numbers. The full numeric rows for K12 and K10 are in `experiments/results/H033-reference-checks.json` under `schedules.records`. The normative grid is this equation; its recomputed transitions are §5, not an old fixed update repeated more often. Cache one f64 grid per (n,K); the reference supplies deterministic CDF, quadrature and bisection routines. Require inversion residual ≤2e−6 and hash the resulting grid/solver identity in model metadata. n=1 requires no solver and no noise.
+
+**PROVEN — reason for twelve:** The normalized excess MAP accuracies are exactly 11/12,10/12,…,1/12 for K12 and 9/10,8/10,…,1/10 for K10; clean and H complete the endpoints one and zero. Any monotone K-interval grid with these endpoints has a largest normalized accuracy jump at least 1/K; this equal-spacing grid attains that minimum. Twelve has 0.08333 maximum jump versus ten's 0.1. This justifies twelve as the finest allowed observation-channel resolution, not as a measured extraction-quality optimum. **GUESS:** the extra two calls repay their cost on this task; D10 must settle that before deployment. A K change regenerates the same grid and draw-count formula and requires retraining, not a new execution path.
+
+### 4.3 Saved support evidence and its limits
+
+**MEASURED — saved files read only:** `dgx-christos:/home/christos/dre-scratch/visualization-build-e5afc725-20261115/diagnostics/actual.trace.json`, SHA256 `121cc3f0f958ab96ad6854e63957757ce82b4725cad8210e7b4023e70ece60a8`, contains 638 relation entries, 256 slots, token width12, byte classes6 and four calls. Its `/source_text` has 32 ASCII bytes including its final newline, and `/tokens` covers [0,32]. The canonical endpoint support for this source is 35: 33 boundaries plus NONE and inactive; token/byte aliases are not extra values.
+
+**MEASURED — saved population:** The fixed scheduled report `/home/christos/dre-scratch/refinement-training-exposure-20261112/scheduled40doc/boundary-6480/report.json`, SHA256 `7cee3ff680250280de010ad19e2f3d407f54c1d56c3319b7684e0e34dd442a9d`, has 40 documents and recorded token counts193…607. Its cohort pins `/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl`, SHA256 `226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d`. Reading that saved source gives497 rows; character counts imply endpoint-support ceilings611…2668 (characters+one boundary+two symbols). Maximum is `Faliero coup`, line388, raw-line SHA256 `7a37f8218385d702ad9ca490b39ed28c076ab19d7947c7bfbd7a3a0e67882875`, 2665 ASCII characters. In the saved40 the largest ceiling is2333 (`Admission to the Union`, line425). These are rigorous source-size ceilings, not measured token-alias support counts or a production-wide maximum. CPU fixtures include n35,638,2668 and16000; 16000 covers the requested large-support range, without pretending the saved run proves a global maximum.
+
+## 5. Exact reverse and soft observation
+
+### 5.1 Gaussian bridge and joint mixture
+
+**PROVEN — Gaussian conditioning:** For \(0<s<t<K\), \(r=a_t/a_s\), conditional covariance \(\operatorname{Cov}(Y_s,Y_t\mid x)=r\sigma_s^2P_n\) gives
+\[
+q(Y_s\mid Y_t,x)=\mathcal N(AY_t+B\mu_x,VP_n),
+\quad A=\frac{r\sigma_s^2}{\sigma_t^2},\quad
+B=\frac{a_s(1-r^2)}{\sigma_t^2},\quad
+V=\frac{\sigma_s^2(1-r^2)}{\sigma_t^2}.
+\]
+At H, \(A=0,B=a_s,V=\sigma_s^2\); at s=0 the bridge is the discrete point mass on x, not a Gaussian division by zero. At n=1 it is the unique zero-dimensional point. Conditioning and integrating an intermediate Gaussian proves adjacent bridge composition equals the skipped bridge. Per-field times are valid: use that field's a,σ at its two actual indices; the joint product is conditional on one clean X. No common a across support sizes is assumed.
+
+**READ FROM A SOURCE:** This is the centered-subspace counterpart of [DDPM §2, Eqs.(4),(6),(7)](https://arxiv.org/html/2006.11239#S2); the finite-grid transition must be recomputed, as emphasized for respaced schedules in [Nichol–Dhariwal §4, Eq.(19)](https://arxiv.org/html/2102.09672#S4).
+
+**PROVEN — model definition:** Let \(P_\theta(X\mid S_j,d,C)\) be the freshly normalized full document circuit, including its shared document latent summed out. Define
+\[
+p_\theta(S_{j-1}\mid S_j,d,C)=
+\sum_X P_\theta(X\mid S_j,d,C)\prod_{f\text{ free}}q(S_{j-1,f}\mid S_{j,f},X_f).
+\]
+Draw one document root, then all slot paths/fields conditional on that root, including EMPTY; draw conditional bytes without output rejection; map aliases to canonical X. Then draw independent Gaussian bridges given this ONE X. This is an exact sample of the defined mixture in real arithmetic. Separate field/slot marginals cannot replace the joint draw.
+
+**PROVEN — reversal theorem:** If \(P_\theta(X\mid S_j,d,C)=q_{data}(X\mid S_j,d,C)\), total probability makes this mixture exactly \(q_{data}(S_{j-1}\mid S_j,d,C)\). Starting from the correct H prior, induction yields the entire reversed forward joint law, including clean X at j=0. Therefore either finite grid, ten or twelve, exactly recovers the conditional data distribution with a perfect denoiser. This is distribution recovery, not recovery of a particular annotation from an independent H sample. Finite circuits, optimization and finite-machine sampling remain approximations; exact circuit queries do not prove the learned posterior is the data posterior.
+
+### 5.2 Full-support state, invertibility and numerical representation
+
+**PROVEN — selected mapping:** At every finite denoiser time j≥1 use
+\[
+\log Z_v=\frac{a_j}{\sigma_j^2}Y_v-
+\operatorname{LSE}(a_jY/\sigma_j^2),\quad
+Y=\frac{\sigma_j^2}{a_j}\bigl(\log Z-\operatorname{mean}\log Z\bigr).
+\]
+All finite Y have strictly positive legal Z in real arithmetic. Substitution proves both inverse identities on the centered subspace. Z encodes a noisy observation; it coincides with a single-field uniform-prior posterior but is NOT generally the model's clean joint marginal. No guessed temperature remains: the multiplier is the observation likelihood coefficient a/σ². H is uniform with ρ0; supplied fields are exact one-hot with ρ1; n1 is Z1 and needs no inverse division.
+
+**GUESS — visibility choice:** For free finite fields let \(\rho_f=((K-j_f)/K)\,s\,\operatorname{sigmoid}(a_c(\max Z_f-b))\), with learned s∈[0,1], a_c≥0, b∈[0,1], initialized to s=.9,a_c=8,b=.5 and shared relation/endpoint families. This keeps the current interpretable gate while adding known schedule progress. It can fall when confidence falls; it is not the Gaussian variance or a categorical reveal probability. Cheapest settling measurement: log per-field visibility/error/recovery by support and time on the frozen development cohort, compared with schedule-only gating after the first trained probe.
+
+**PROVEN — numerical scope:** Centered Y is the master state; finite log Z is the canonical distribution representation. Keep all legal entries, no floor, clipping, top-k or “already settled” deletion. Use f64 schedule constants and stable logsumexp; compute query expectations with the usual max-subtracted exponentials, but never reconstruct Y from exponentiated f32 probabilities. Such exponentials can underflow; that is loss in an embedding reduction, not deletion from the master distribution or permission to remove a circuit value. Do not use probability-zero tests on those temporary query weights to change supports. Keep finite circuit log potentials and exact legal-domain masks distinct.
+
+**PROVEN — limitation:** A real Gaussian has unbounded support, so no finite f32 implementation has a uniform exactness or finite-value theorem over all real draws. The reference reports its finite RNG domain, Box–Muller transform, f32 operation order, roundtrip errors and temporary exponent underflows. The eventual implementation must report overflow/nonfinite events as errors, not silently redraw, clamp or floor them. A 32-bit open-uniform Box–Muller generator is a finite approximation to Gaussian sampling; the mathematical theorem is about real Gaussians. These qualifications do not change the declared theoretical process.
+
+## 6. Objective: the diffusion bound, its gap, and partial observations
+
+### 6.1 Complete data: verified director hypothesis
+
+**PROVEN — negative ELBO:** With generative prior H and the reverse above, Jensen applied to the forward trajectory gives
+\[
+-\log p_\theta(X\mid d,C)\le \mathcal L_{VLB}(X)
+=\mathbb E_{q_1}[-\log P_\theta(X\mid S_1,d,C)]
++\sum_{j=2}^K\mathbb E_{q_j}\mathrm{KL}\!\left(q(S_{j-1}\mid S_j,X)\Vert p_\theta(S_{j-1}\mid S_j)\right).
+\]
+The terminal prior term is zero; j=1 is reconstruction because its clean-conditioned bridge is δX. For each j≥2, the mixture density is at least \(P_\theta(X\mid S_j)q(S_{j-1}\mid S_j,X)\), hence pointwise log-ratio integration gives
+\[
+\mathrm{KL}(q_X\Vert\textstyle\sum_z P_\theta(z\mid S_j)q_z)
+\le-\log P_\theta(X\mid S_j).
+\]
+This proves the director's inequality, including whole-document X and shared root: component domination makes no independence assumption about Pθ. Summing the forward-noise expectations yields
+\[
+-\log p_\theta(X)\le\mathcal L_{VLB}(X)\le
+\mathcal C(X):=\sum_{j=1}^K\mathbb E_{q_j}[-\log P_\theta(X\mid S_j)].
+\]
+Uniform j with weight K is an unbiased estimator of C. Weight1 gives C/K, not the unscaled likelihood upper bound. A particular noisy sample is not itself a likelihood bound. Do not carry over target-count normalization or 1/t weights; use the mean of document sums across the logical batch.
+
+**PROVEN — why train clean NLL:** At a fixed j under the true complete-data law, expected clean NLL equals conditional entropy plus \(\mathbb E_{S_j}\mathrm{KL}(q_{data}(X\mid S_j)\Vert P_\theta(X\mid S_j))\). Thus its population optimum is the true clean posterior when the model can represent it. This does not prove finite-capacity learning, SGD convergence, usefulness, or posterior identification from arbitrary incomplete labels. Added own-exposure terms may change the total objective's optimum; they are not silently part of this consistency theorem.
+
+### 6.2 Closed-form tighter diagnostic; do not train it instead
+
+**PROVEN — Gaussian component penalty:** For equal-covariance bridge components,
+\[
+D_{xz}=\mathrm{KL}(q_x\Vert q_z)=
+\sum_f d_{f,j}\mathbf1[x_f\ne z_f],\quad d_{f,j}=B_f^2/V_f,
+\]
+using \(\|\mu_x-\mu_z\|^2=2\) for distinct values. At H, d=λ² at the destination; singleton d=0. Convexity of logsumexp gives
+\[
+\mathrm{KL}(q_x\Vert\sum_zp_zq_z)
+\le U_j(x):=-\log\sum_zp_z e^{-D_{xz}}
+\le-\log p_x.
+\]
+At reconstruction U1 is clean NLL. The middle expression is a tighter closed-form *prediction-dependent* replacement for a step loss, obtainable through one circuit weighted partition with mismatch factors. It is not a universal scalar schedule weight times clean NLL, and no such scalar equality to the Gaussian-mixture KL is asserted. The exact KL of overlapping Gaussian mixtures generally still requires integration. The gap is explicitly reported by the CPU examples.
+
+**PROVEN — repaired failed approach:** U is NOT a proper clean-posterior score. With binary posterior π and c=e^(−d), its minimizer is \(p^*=\operatorname{clip}_{[0,1]}[(\pi-(1-\pi)c)/(1-c)]\), generally not π. Therefore the final training objective remains the proper clean NLL sum C; U is reported only to quantify looseness, never substituted for C. This repair follows the independent critic's technical objection, not a hidden failed check.
+
+**PROVEN — a tighter scalar weighting is available:** Let \(D_{\max,j}=\sum_{f:n_f>1}d_{f,j}\) and \(w_j=2\Phi(\sqrt{D_{\max,j}/2})-1\) for j≥2, with w1=1. Equal-covariance Gaussian components have total variation \(2\Phi(\sqrt{D_{xz}/2})-1\le w_j\). Write the non-x mixture as R and let δ=TV(qx,R). Decompose qx and R into their common density of mass1−δ and their two residual densities of massδ. Joint convexity of KL then gives \(\mathrm{KL}(q_x\Vert p_xq_x+(1-p_x)R)\le\delta(-\log p_x)\le w_j(-\log p_x)\). Thus a scalar-weighted clean-NLL sum is another valid upper bound, and preserves proper posterior scoring when its weights are positive. It is often effectively weight1 for a whole document because Dmax adds over every free field/slot; it is not an equality to the ELBO. The final objective deliberately retains unit per-step weights for uniform posterior supervision and simpler accounting; CPU rows report this scalar upper bound as well as U. For a singleton-only document all losses are zero. If the scalar alternative is ever selected, numerical weights must round conservatively upward, and its different noise emphasis requires registration rather than a silent substitution.
+
+### 6.3 Partial labels: completion and entropy, not a false event-NLL theorem
+
+**PROVEN — observed-data bound:** Let A be the observed document event conditional on source and genuine supplied constraints C. Unknown slots/fields impose no restrictions; only exhaustive known spare slots may impose EMPTY. Gold-to-slot matching selects one fixed event B⊆A before corruption; use B consistently and name it, not a changing best-slot union. For any normalized completion distribution r on canonical X supported inside B,
+\[
+-\log p_\theta(A\mid C)\le-\log p_\theta(B\mid C)
+\le\mathbb E_{X\sim r}[ -\log p_\theta(X\mid C)+\log r(X)]
+\le\mathbb E_r[\mathcal L_{VLB}(X)+\log r(X)]
+\le\mathbb E_r[\mathcal C(X)+\log r(X)].
+\]
+The first variational gap is \(\mathrm{KL}(r\Vert p_\theta(X\mid B,C))\) for B. Thus unknowns are genuinely integrated by an expectation, not assigned fabricated labels or EMPTY. Completion entropy MUST use canonical raw-boundary pushforward probabilities, not sampled encoding or sampled circuit-root path probabilities. The bound is on the matched observation event, and is also an upper bound on the larger annotation event's negative log likelihood; it is not its exact permutation-marginal likelihood.
+
+**PROVEN — implementable frozen completion law:** Before the update, use the detached all-hidden circuit \(r(X)=P_{\bar\theta}(X\mid H,d,C,B)\). Draw its root after multiplying all observed-slot event masses, then all slots conditional on this same root and each slot's union event. Compute \(\log r(X)=\log P_{\bar\theta}(X\mid H,d,C)-\log P_{\bar\theta}(B\mid H,d,C)\) by exact canonical document events. Unknown slots are integrated in the denominator and sampled in the numerator; complete annotation alternatives are sampled jointly, not fieldwise. The completion law is frozen for the attached θ gradient. Refreshing it at each update defines an alternating variational surrogate; no theorem says the refresh minimizes the surrogate or makes optimization monotone.
+
+**PROVEN — limit of naive partial-event loss:** In general, replacing complete NLL by \(-\log P_\theta(B\mid S_j)\) and omitting completion entropy is NOT the derived full-state diffusion bound: components corresponding to different unknown clean values have different bridges. The partial CPU fixture exhibits the missing-component issue. Keep the observed-event NLL as an additional own-exposure term only. Arbitrary missing labels do not identify the complete clean data law without further assumptions or complete-data evidence.
+
+## 7. Exact training algorithm, one attached pass
+
+**PROVEN — objective definition:** Each optimizer update averages documents, not target-count-weighted events. The required direct term is \(F_{\bar\theta}(\theta)=\mathbb E_{r_{\bar\theta},j,q_j}[K(-\log P_\theta(X\mid S_j))+\log r_{\bar\theta}(X)]\). It upper-bounds observed-data negative log likelihood in expectation as above. The gradient treats r and the sampled state as fixed. The optional-in-mathematics but required-by-D4 own-exposure term is separately identified and does not replace or halve F.
+
+**GUESS — selected exposure weights:** Use a Bernoulli branch with probability one-half each and coefficient one for own exposure. Direct attached loss is \(2[K(-\log P_\theta(X\mid S_j))+\log r(X)]\); own attached loss is \(2[-\log P_\theta(B\mid S_j^{own})]\). Their expectation is F plus own exposure; the branch weighting is essential. The entropy contributes to reported bound values but has no θ gradient. Coefficient one, half branching, seed law below and time-network width64 are engineering guesses, not proved optimal. Cheapest measurements: per-time gradient variance and effective direct-example counts; confident-error coverage/recovery; isolated prefix/head wall time; held-out conditional likelihood after the adaptation window. Never describe this total objective as the exact ELBO.
+
+1. **READ FROM A SOURCE / definition:** Encode the immutable source once; build its existing document slot plan, legal aliases, supplied constraints C and relation domains. Retain all-to-all within-document slot reads and shared document root (D1,D7).
+2. **PROVEN — definition:** Run one detached all-hidden circuit for matching/inventory, retaining40 matching proposals independent of extraction's draw allocation. Assign gold once; construct the exact per-slot union event B. Known exhaustive spare slots are EMPTY; partial-source unknown slots are not. Reject contradictory supplied conditions and impossible observed events explicitly.
+3. **PROVEN — definition:** Form and sample frozen canonical completion r as §6.3; compute log r. For complete singleton targets r is a point mass and log r=0. Keep one document clean sample, not one independent clean value per field.
+4. **PROVEN — definition:** Draw attached noise index j uniformly1…K, the branch Bernoulli and all RNG streams using document-occurrence, logical slot, semantic field, noise index and purpose identities, separate from packing/padding.
+5. **PROVEN — direct branch:** Corrupt every free field of sampled X directly at its support-specific qj. Supplied fields stay exact. At j=K all free fields are H. Run one attached denoiser/circuit; compute complete canonical document NLL and the direct loss above. All free fields, including softened correct ones and sampled unknown completions, participate in this variational expectation; unknown completions are latent integration samples, never gold assertions.
+6. **GUESS — own branch seed law:** If j<K, choose seed index s uniformly from j+1…K, draw q_s using the same completion X, and run detached actual reverse calls s→s−1→…→j. If j=K use H directly. Freeze completed documents' state without removing their graph inputs. At the destination run one attached denoiser and the observed-event exposure NLL above; no gradient through categorical draws or prefixes. This includes H-origin prefixes and corrupted-origin one-step prefixes. It is not qj and is not an unbiased ELBO sample.
+7. **READ FROM A SOURCE / definition:** Keep independently valid checked-negative, coverage, evidence-span, alias/same-entity and duplicate objectives with their own masks and explicit coefficients. Log them separately; they are outside F and the diffusion variational derivation. Do not blanket-mask them because a field was softly shown.
+8. **PROVEN — definition:** Average the selected branch loss and separate auxiliary terms across logical documents, then backpropagate once. Log direct versus own counts, j and actual five-field (a,σ) inputs, requested/executed prefix lengths, completion entropy, positive/EMPTY/unknown contributions, complete CE, observed event CE, visibility, nonfinite failures and confident-error recovery. Preserve document, completion, trajectory and RNG identities.
+
+**GUESS — denoiser time input:** Each slot receives the ordered15 finite values (j_f/K,a_f,σ_f) for its five semantic fields. Supplied fields use (0,1,0) with their exact-constraint mask; singleton fields use their singleton marker through the legal-domain metadata. A shared SiLU MLP15→64→2H adds H features before the first source read and H after graph mixing before the second source read. Thus relation/endpoint/byte heads, transitions, local/root gates and document summaries receive actual noise information. Keep a single constant query bias; delete the four EMPTY-depth unaries. Width64 and insertion points are guesses to measure, not requirements derived from a paper.
+
+**PROVEN — D3 input definition:** Retain exactly \((1-\rho_f)E_{MASK,f}+\rho_f\sum_v Z_f(v)E_f(v)\). Endpoint embeddings use each joint raw-boundary value's existing token/offset embedding plus separate NONE and inactive embeddings; no token/byte marginal product replaces Z. Add finite soft evidence once to the fresh encoder-conditioned circuit: relation log factor κρ(Z_R(v)−1), endpoint positive factor κρ(Z_f(v)−Z_f(⊥)), with inactive reference factored out of the complete measure; κ=softplus(raw)>0, initial3. Apply each raw-boundary factor identically to every alias and integrate it in conditional-byte messages before normalization. This is a learned task-specific circuit tilt, not the analytic Gaussian likelihood or multiplication of past posteriors. **GUESS:** these retained evidence strengths/centering improve learning; the exact normalized model is defined even if their empirical usefulness is poor.
+
+## 8. Extraction, candidate pool, scores and reports
+
+1. **PROVEN — definition:** Encode source once, build supports/constraints, initialize every free field H with uniform legal distribution and visibility0. Supplied fields remain exact. Run the single K-loop with call c=1…K corresponding to noise j=K+1−c.
+2. **PROVEN — definition:** At each call build its time-conditioned query/evidence and normalize one fresh joint circuit. Record this actual call's fixed-target probabilities and output readout. Do not average its clean marginals into the next state.
+3. **PROVEN — definition:** If j>1, draw one unrestricted clean whole-document joint assignment and bridge every free field to j−1. At j=1 the reverse reconstruction kernel is the final circuit's clean joint law; its clean sample completes the generative process without another denoiser call. No continuous Y0 buffer is needed. Every free finite observation before that reconstruction has full support and remains revisable.
+4. **GUESS — output coverage policy:** Keep160 positive output proposal draws per slot in total, separate from unrestricted reverse/completion draws. Let b=floor(160/K), r=160−Kb; use b draws on the first K−r calls and b+1 on the last r calls. K12 gives13 on calls1–8 and14 on9–12; K10 gives16 each. Keep EMPTY and the final legal marginal-modal tuple, capacity162; skip the modal tuple only when it fails the existing emitted-span validity rule. Output proposal rejection is allowed only here and never changes the normalized reverse law.
+5. **READ FROM A SOURCE / definition:** Deduplicate raw tuple proposals per slot; evaluate every candidate's exact canonical event probability and each slot's EMPTY probability under the final call K circuit. A fact's ranking score is the maximum over slots of log P(event)−log P(EMPTY), not a probability and not a slot-probability sum. Apply the existing ontology/document constraints and duplicate rule; retain an exactly named winning-slot event probability. Repeated proposals do not increase probability. No separate learned scorer, no earlier-circuit score and no averaged-trajectory probability decides output (D8).
+6. **PROVEN — reporting distinction:** This deterministic ranked/filtered extractor is a decision procedure using the final diffusion circuit. Its chosen fact set is not asserted to be an ancestral sample from pgen. The perfect-posterior distribution theorem is about the complete ancestral kernel including final reconstruction, not about F1-optimal proposal selection.
+
+**READ FROM A SOURCE / definition — D9:** Every validation retains paired first/last F1 and fixed-target gold logP at calls1/K on identical documents; all calls1…K retain actual selected rows, raw bytes, native predicate, winning slot, event/EMPTY probabilities, judged right/wrong/unjudged status, source/language and canonical document hash. Targets are assigned at the first call and remain fixed, never reselected best slots or shrinking events. Preserve per-call per-source curves, positive/EMPTY/endpoint chain-rule contributions, owner movement separately, fixed-hidden-target reveal checks, synthetic same-marginal/opposite-correlation tests, wrong-state recovery and another-slot perturbation. Report harmful or absent refinement with uncertainty and cost, not as a hidden exception. Conditional gold logP can fall along an exact self-generated stochastic path; that is not a reason to hide D9 or a proof of usefulness.
+
+## 9. Implementation change list and clean cutover
+
+**READ FROM A SOURCE:** Locations below refer to the pinned production source. **GUESS — implementation scope:** these are required future edits; no model code is changed by this design task.
+
+| Evidence | Files | Change and deletion |
+|---|---|---|
+| READ FROM A SOURCE / proposed design | `crates/dre-relations/src/field_state.rs:51–85,163–238,278–315,368–397` | Replace token/byte-marginal persistence with canonical boundary maps, centered master Y, full log Z, five field times, supplied constraints and shared direct/bridge routines. Delete `advance`, `advance_hidden`, shown/sharpness constructors, η averaging, absent/depth recurrence and separate byte visibility families. Reuse sequential buffers, never retain all K states. |
+| READ FROM A SOURCE / proposed design | `crates/dre-relations/src/triplet_head.rs:26–56,361–503,802–850` | K12, actual time MLP/query injection, raw-boundary expectation/evidence, unrestricted full-document clean draw and per-call output counts. Delete `empty_depth_bias[4]`, marginal-as-state APIs and fixed40-per-extraction-call assumption. Keep constant query bias, evidence-span features, graph and circuit. |
+| READ FROM A SOURCE / proposed design | `joint_circuit.rs:1760–1874,2384–2463`; `circuit_sample.rs`, `circuit_byte_aliases.rs`, `circuit_byte_condition.rs`, `gpu_byte_evidence.rs`, `gpu_sampling.rs` | Add normalized per-boundary pair evidence in every byte/token contraction; exact canonical whole-document complete event, observed union event and conditional completion sampling. Draw one conditioned shared root across slots; sample all outcomes without emitted-span rejection. Canonical EMPTY absorbs endpoint aliases by integration, not duplicate labels. Existing output-positive proposal sampler remains only an output proposal API, never a reverse API. |
+| READ FROM A SOURCE / proposed design | `gpu_pool.rs:217–245`; proposal tests | Allocate capacity162 from total160 plus EMPTY/modal. Derive counts by K formula; delete `2+K*uniform_draws` and uniform40 trajectory assumptions. Preserve per-slot raw deduplication/final scoring. |
+| READ FROM A SOURCE / proposed design | `src/train/production_triplet.rs:233–309,414–505,1029–1168` | Replace corruption, depth/prefix sampler and separate positive/conditional-EMPTY count-normalized main objective with §7. Add exact frozen completion and entropy reporting. Delete15% hidden atom, U(0,1] time, shown/sharpness/top-wrong rates, hidden-only updates and old depth exposure weights. Keep independent valid auxiliaries and40-draw matching inventory. |
+| READ FROM A SOURCE / proposed design | `src/train/production_query.rs:11–53`; metric writers/readers | Replace literal metric slices41…49 and target-start54 with one schema for actual noise times, branch/prefix/completion identity and bound components. Delete old four-column origin/depth labels, not pad them with zeros. |
+| READ FROM A SOURCE / proposed design | `src/extract.rs:313–425`; `src/eval/{modes,production_validation,diffusion,loss_stages}.rs`; `src/train/production_gold_likelihood.rs`; `src/bin/triplet_influence.rs` | Use only the shared K-loop in all supplied/proposed/custom-ontology paths; retain first/last1/K and all actual-call rows, fixed target events, paired source diagnostics and RNG identity. Delete every four-step/η caller and hidden-only shortcut. |
+| READ FROM A SOURCE / proposed design | `src/config.rs`; `src/train/checkpoint_bundle.rs:119–142,278–313,382–407`; `production_loop.rs` | New current-only model/state/forward/reverse/time/objective/RNG/output/report identities, exact grid solver/hash and K. No flags, shims, silent metadata relabel or native old-head loading. Distinguish optimizer update from reverse call. |
+| READ FROM A SOURCE / proposed design | `src/train/checkpoint_conversion.rs`; `src/bin/migrate_soft_diffusion.rs`; `production_checkpoint.rs:30–80` | Explicit immutable source→new destination conversion described below. Remove old shape/depth assumptions, never reinterpret four moments as a time network. |
+| READ FROM A SOURCE / proposed design | Scheduled evaluator source/config, `README.md`, `docs/SPEC.md`, `docs/triplet_diffusion_design.md`, `docs/references/soft_diffusion.md`, `experiments/README.md`, `PLAN.md` | Replace current labels/policies/summary[1,4] with dynamic[1,K], update binary/policy/schema hashes together. Preserve cohorts, historical results and cadence. Move old mechanisms to dated history; never delete sources/pins/must. Do not invoke scheduling during this task. |
+
+### Saved-state migration
+
+1. **READ FROM A SOURCE / definition:** Pin a complete frozen source bundle, source commit, all member hashes, parameter/optimizer inventories, full-width loader/RNG cursor and resume progress. Write a different destination; never mutate `latest` or the source.
+2. **PROVEN — definition:** Preserve unrelated encoder/source/graph/circuit/pointer/auxiliary parameter payloads, IDs, dtypes, ranks, moments and tensor-local clocks exactly. Preserve optimizer hyperparameters, consumed tokens, data/packing/recovery cursor, elapsed time and learning-rate schedule. This is a warm start under a new objective, not bitwise old-objective continuation.
+3. **PROVEN — definition:** Remove the EMPTY-depth vector and all optimizer entries for its ID. Slice relation/token/byte visibility/evidence family tensors and their first/second/optional maximum moments to relation/endpoint coordinates, retaining meaningful relation/token-family coordinates and their clocks; delete obsolete byte-family coordinates. New time MLP and genuinely new input/embedding parameters receive new IDs, stated initialization, zero moments and clock0. The per-example latent is not a checkpoint parameter.
+4. **GUESS — initialization:** Retain constant query bias and unchanged learned graph interaction, use ordinary existing linear/embedding initializers for new parameters, and retain the gate/evidence effective initial values stated above where new coordinates are needed. Warm-start usefulness is unmeasured; there is no first-call parity promise.
+5. **PROVEN — definition:** Write a retained/removed/initialized coordinate manifest and full new mechanism identity; reject missing or partial optimizer state. Reset only old best/latest selection values under a new selection identity, keep old values in provenance, and begin a new best directory. Preserve data progress and indefinite-run setting. Old bundles fail native load; migration is explicit and current-only.
+
+### Tests required before a model run
+
+**READ FROM A SOURCE / proposed tests:** Implement CPU/device parity of direct/bridge moments and composition; joint root/slot/byte sampling with identical marginals/opposite correlations; exact canonical alias normalization and completion entropy; whole-document conditional event probability/sampling; positive NONE versus inactive/EMPTY; supplied contradictions and inventory semantics; n1 and heterogeneous support times; stable log-state mapping and no support deletion; finite log evidence and fresh normalizer; one-attached-pass branch/time scaling; unknown integration and exhaustive EMPTY eligibility; graph response/padding/document isolation; all K report rows/fixed targets; pool total160/capacity162 and final-circuit scores; conversion exact retained tensors/moments/cursors, removed IDs, new clocks, strict old rejection, source immutability and next Adam update. These future model/device tests were not run here.
+
+## 10. Costs, guesses and next steps
+
+**MEASURED — existing recorded references:** The completed investigation `.agents/true-diffusion-design.md` §9 cites the production run's updates6001–6480,480 updates/1664 physical microbatches: outer update61.160s mean; detached matching .433s/update; corrupted prediction .844s/update; later prefixes3.221s/update; later prefix scope .499950s/call; checkpoint I/O8.282s/update outside update. These are asynchronous host scopes, not isolated GPU kernel times. Recorded extraction sums give about1.54s/native document and3.696s/scheduled document; regular54-document validation mean117.125s. Allocator backing peak79,705,700,864 bytes is not live memory; RSS peak1,690,574,848 bytes. The same investigation records an owner-supplied slow-core release build about2.8 hours. No Rust build or GPU measurement was run here.
+
+**GUESS — cost formula:** Let E be source encoding, H one recurrent head/circuit, S one output proposal, J one unrestricted document clean draw, G one Gaussian update, and O output work. Current extraction is roughly E+4H+160S+O; proposed extraction is E+12H+160S+11(J+G)+O, plus the final clean reconstruction draw if materialized. Eight extra heads are real; multiplying entire end-to-end latency by three is not a measured forecast. Added pair evidence/time input and alias contractions also cost work. Training now adds conditioned completion/event computation and long detached own prefixes, while retaining one attached pass and reusing source encoding. No defensible total update-time forecast exists without those isolated measurements; the previous investigation's roughly70s legacy-prefix illustration excludes this repaired partial-data objective and is not adopted as a forecast.
+
+**PROVEN — memory arithmetic:** A single f32 state-sized array costs \(4\sum_d Q_d[R_d+\sum_{f=1}^4n_{d,f}]\) bytes. With hypothetical Q2048,R638,n16000 this is529,514,496 bytes per array; centered Y/log Z, noise and temporary work must be counted separately. This is shape arithmetic, not a measured batch. Sequential buffers avoid a K-fold state history but cannot make new pair coordinates free.
+
+| Evidence | Remaining guess | Cheapest settling measurement |
+|---|---|---|
+| GUESS | K12 repays two extra calls versus K10 | Matched retrained K10/K12 adaptation windows and D9/D10 quality/cost, not truncating one model's grid. |
+| GUESS | Half direct/own branch, own coefficient1 and uniform seed law | Per-time direct counts/gradient variance, confident-error coverage/recovery, detached-prefix seconds before a long run. |
+| GUESS | Time MLP width64 and two insertion points | Actual parameter/latency cost and time-sensitivity gradients; held-out CE after the adaptation window. |
+| GUESS | Confidence gate and finite learned evidence tilt | Reveal/revision diagnostics and held-out calibration by support/time, preserving D3 and normalized probabilities. |
+| GUESS | Current circuit capacity64 local/16 document is sufficient | Tiny dependency fit first, then held-out full-joint CE and missingness diagnostics; no unmeasured capacity increase. |
+| GUESS | Existing warm-start and auxiliary coefficients are useful | Registered matched adaptation versus appropriate initialization, separate CE/auxiliary/EMPTY accounting. |
+| GUESS | How many updates adaptation needs | Determine from existing checkpoint swing and new loss/time-input settling in a prospective probe; never invent an F1 forecast or fixed cheap success window. |
+
+### D1–D10 impact
+
+| Property | Evidence and effect |
+|---|---|
+| D1 | PROVEN — defined noise acts only on annotation coordinates; emitted boundaries remain source addresses. |
+| D2 | PROVEN — log-simplex full support at finite times; no absorbing predicted value; supplied constraints exact; numerical limits explicit. |
+| D3 | PROVEN — required mask/value mixture and fresh normalized soft evidence retained; time features do not replace the state. |
+| D4 | PROVEN — direct corrupted complete-completion objective has the derived weighting; detached own states receive separate attached likelihood; unknowns integrated, never EMPTY by default. |
+| D5 | PROVEN — explicit Markov q, exact clean-conditioned reverse mixture, H start and K reverse transitions. GUESS — K12's quality/cost utility remains unmeasured. |
+| D6 | PROVEN — same support, map, actual field times and bridge routines; own trajectories included. GUESS — sufficient confident-error exposure remains to measure. |
+| D7 | READ FROM A SOURCE / definition — retain all-to-all document graph and shared root every call. |
+| D8 | PROVEN — final call K circuit supplies event/EMPTY probabilities and probability-derived scores; no separate learned scorer. |
+| D9 | READ FROM A SOURCE / definition — paired1/K, all rows, fixed targets, reveal/dependency/perturbation/recovery checks retained; harmful refinement reported. |
+| D10 | READ FROM A SOURCE / definition — record complete time/memory/quality for each tested K; no utility or runtime improvement asserted. |
+
+**PROVEN — approval question:** No D-property is removed by this design; no owner deviation question is required. Numerical exactness claims are explicitly limited to the mathematical process and reference tolerances, not a nonexistent f32 theorem over every Gaussian value.
+
+### Steps from proof to trained model
+
+1. **READ FROM A SOURCE / current task:** H033 commits theory registration before any check, receives independent technical review, then runs the local CPU reference once and preserves every result. Stop if a required identity is false; repair the mathematics prospectively, never retune exposed seeds or thresholds.
+2. **GUESS — future implementation cost:** The coordinated files in §9 include pair-coordinate state/evidence, unrestricted conditional document sampling, completion entropy and checkpoint conversion; this is materially more work than raising K. Engineer-time has no measured estimate. Begin only as a separately authorized implementation; stop on any normalization, alias, supplied-field, gradient or migration defect. No Rust build has been prepaid by these CPU results.
+3. **READ FROM A SOURCE / future protocol:** Register a cheap CPU/device parity and synthetic dependency tier before GPU work; use the runner's existing operational procedure only when separately authorized. The recorded release-build planning cost is about2.8h on the stated slow cores; exact future build/device-test time and GPU minutes are GUESS until measured. Stop before long training if arithmetic/sampler/graph/time checks fail.
+4. **GUESS — future training probe:** Register frozen initialization, complete objective/RNG identities, real per-time exposure, memory/live-allocation and isolated completion/prefix/head timings. Start from explicit converted immutable weights; stop on nonfinite state, unknown-label fabrication, missing direct bound mass, excessive cost or unusable gradient/exposure. No quality verdict from one checkpoint.
+5. **READ FROM A SOURCE / future adaptation comparison:** Follow `experiments/README.md` matched arms, checkpoint/seed window and document bootstrap; measure proper held-out likelihood first, then D9 F1/refinement, cost and K10/K12. Adaptation duration must be registered from observed swing, not guessed here. No GPU, production pause, service action, merge, push or deployment follows from a mathematical PASS.
+
+## 11. CPU evidence and independent review
+
+**READ FROM A SOURCE:** H033 is the next free ledger id by owner instruction; H023–H030/H032 are on `self-evidence-test` in `-loop-switch`, H031 on `three-steps` in `-three-steps`. `experiments/ledger/H033-true-soft-diffusion.json` was committed before checking. `experiments/tools/validate-entry.mjs` supports dedicated registrations; `runner.mjs` has no dedicated command dispatch and `decide.mjs` expects paired extraction-document reports, so fabricating such reports would be wrong. This proof tier records each required check as PASS/FAIL directly, never a SURVIVES/KILLED extraction verdict.
+
+**READ FROM A SOURCE:** `experiments/results/H033-critic-review.md` retains the independent review's technical objections and responses. The decisive repair was rejecting U as the training score despite its tighter upper bound; the final objective uses proper clean NLL. Other repairs fix canonical completion entropy, exact supplied-event semantics, explicit fixture/seed/sample counts, finite numerical scope and deterministic reverse-law checks separate from sampling diagnostics.
+
+**MEASURED — result location:** The single registered Bun test writes `experiments/results/H033-reference-checks.json`, including both grids, moment/composition residuals, exact-posterior joint frequencies, objective gaps, partial/supplied/EMPTY/n1 fixtures, soft mapping/f32 results, seed and sample counts. Numerical outcome and exact command are recorded with that artifact after execution; no numerical PASS is inferred from this prose before the run.
