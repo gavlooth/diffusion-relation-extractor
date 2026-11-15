@@ -50,6 +50,7 @@ Task adaptations that are part of the contract, not deviations: fields instead o
 | 2026-11-11 | Masking is soft. No final scorer; circuit improvements for likelihood are allowed. Slots should see each other. The production head is to be replaced by real diffusion. |
 | 2026-11-11 | Remaining design choices are delegated: priority is a diffusion that works with progressive soft masking; add what has the best return for its cost. The choices made under this delegation are the "Baseline design" below. |
 | 2026-11-15 | **READ FROM A SOURCE — owner's exact words:** "this repo as i said before should do true diffusion, investigaet what you must change. the steps should be around 10 to 12" and "I dont care the lenghts you are goind to go". After the investigation: "ok design to make it TRUE soft diffusion NOW". Design and CPU reference only; no implementation or production action is inferred. |
+| 2026-11-15 | **READ FROM A SOURCE — later implementation authorization, exact quote:** "ok implement the diffusion". Implement the final H033 design end to end with focused actual runtime checks; no production deployment, service change or long training is implied. The earlier design-only authorization remains historical. |
 
 ## Approved deviations
 
@@ -61,7 +62,7 @@ A property above may be dropped or weakened only by an entry here, written after
 
 ## Task adaptation — true soft diffusion design, 2026-11-15
 
-**READ FROM A SOURCE:** [The final specification](../true_soft_diffusion_design.md) is headed "approved for design by the owner on 2026-11-15; not implemented". D1–D10, S0/S1/S2, the IBM pin, full legal support, slot communication and final-circuit output remain requirements. No Approved deviations row is added.
+**READ FROM A SOURCE:** [The final specification](../true_soft_diffusion_design.md) now records the owner's later implementation authorization, "ok implement the diffusion". Its original heading, "approved for design by the owner on 2026-11-15; not implemented", is retained there as historical scope. D1–D10, S0/S1/S2, the IBM pin, full legal support, slot communication and final-circuit output remain requirements. No Approved deviations row is added.
 
 **PROVEN — specification §§4–6 and H033:** The selected process is Markov Gaussian corruption on centered legal-field coordinates with an information-free hidden terminal, a whole-document clean-joint posterior mixture of analytic Gaussian bridges, and direct-corruption clean-joint NLL summed over K times. K=12 is selected; K=10 uses the same support-calibrated MAP-accuracy family with recomputed transitions and retraining. The finite soft state is an invertible log-simplex representation, not a categorical binary mask or an absorbing predicted answer.
 

@@ -1,8 +1,14 @@
-# approved for design by the owner on 2026-11-15; not implemented
+# True soft diffusion — approved for implementation on 2026-11-15
 
 ## 1. Decision, evidence words and scope
 
-**READ FROM A SOURCE — owner, 2026-11-15:** “this repo as i said before should do true diffusion, investigaet what you must change. the steps should be around 10 to 12”; “I dont care the lenghts you are goind to go”; after the investigation, “ok design to make it TRUE soft diffusion NOW”. This authorizes this design and its local CPU reference, not implementation, GPU work, production changes, merge or deployment.
+**READ FROM A SOURCE — historical design authorization, owner2026-11-15:** “this repo as i said before should do true diffusion, investigaet what you must change. the steps should be around 10 to 12”; “I dont care the lenghts you are goind to go”; after the investigation, “ok design to make it TRUE soft diffusion NOW”. The original heading was “approved for design by the owner on 2026-11-15; not implemented”; its design-only scope remains historical, not the current implementation instruction.
+
+**READ FROM A SOURCE — current implementation authorization, owner2026-11-15:** “ok implement the diffusion”. Implement the complete design, callers, migration, metrics and focused real runtime checks. This does not authorize deployment, service changes or long training; the remote indefinite production run remains untouched.
+
+**READ FROM A SOURCE — corrected baseline identity:** Absolute immutable-object reads establish that both e5afc725 and design HEADed01798 use config blob `328ad91fe469de5b6d42da0aae29a67f73bd841c`: native-v9 encoder640/head512, with existing capacity conversion code. The frozen saved source and checkpoint manifest also identify v9. Any earlier v8/512 source-geometry assumption was stale. This diffusion implementation preserves the actual committed capacity and performs no capacity expansion; conversion admits only verified source identities and matching retained tensor shapes. Incompatible older geometry requires its separate existing conversion or a clear rejection, never silent expansion.
+
+**READ FROM A SOURCE — finite device RNG adaptation:** Actual portable Cube kernels use two open23-bit midpoint uniforms and f32 Box–Muller, with the same CPU oracle operation order. This avoids requiring shader f64 on local Vulkan and runs the same implementation on CUDA. It differs from H033's finite32-bit/f64 numerical oracle, not from the declared real-arithmetic Gaussian process; it is explicitly a finite-machine approximation, with no endpoint clamp, probability floor or redraw.
 
 **PROVEN — §§3–6 and H033:** Choose one design: a Markov Gaussian process on centered coordinates of the legal annotation simplex, an information-free terminal erasure, a whole-document clean-joint posterior mixture reverse, and direct-corruption clean-joint negative log likelihood with the exact time weight. Twelve reverse transitions require twelve denoiser calls: eleven continuous bridges and one discrete clean reconstruction. Ten uses the same formula with only the compile-time constant changed and retraining.
 
