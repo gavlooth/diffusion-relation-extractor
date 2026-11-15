@@ -1,0 +1,46 @@
+{
+  "id": "H033-true-soft-diffusion",
+  "created": "2026-11-15T00:00:00Z",
+  "status": "registered",
+  "pipeline": "dedicated",
+  "claim": "GUESS pending the registered checks: the centered-simplex Gaussian observation chain with an information-free terminal erasure, exact whole-document clean-posterior mixture bridges, and an explicit diffusion variational objective meets the four requested mathematical requirements at K=12 and K=10. This entry tests identities and a finite CPU reference, never trained-model quality.",
+  "mechanism": "READ FROM A SOURCE: the owner authorized design and local CPU reference checks only on 2026-11-15. GUESS to test: for support n>1 use centered unit simplex vertices and choose each finite noise level by uniform-prior MAP correctness I_n(lambda)=integral phi(g) Phi(g+lambda)^(n-1) dg = 1/n+(1-1/n)(K-j)/K; alpha=lambda^2/(1+lambda^2), with exact hidden terminal H. Gaussian posterior bridges are mixed over one whole-document clean joint draw, never independent field marginals. The denoiser state is logsoftmax(a Y/sigma^2), an invertible noisy observation at finite levels, with exact supplied fields excluded from noise. The complete clean NLL sum upper-bounds the negative ELBO; a tighter closed-form surrogate at j>=2 is -log E_p exp(-sum_f (B_f^2/V_f) 1[X_f!=x0_f]), with reconstruction clean NLL at j=1. Partial observations require variational completion r(X|A) and entropy term E_r log r, not a naive assertion that observed-event NLL alone bounds the full-state process. Detached own trajectories and auxiliary terms are additional exposure and do not replace the direct bound term.",
+  "signature": [{"metric":"registered_identity_checks","direction":"up","min_effect":0}],
+  "guardrails": [{"metric":"nonfinite_log_states","direction":"not_up","tolerance":0}],
+  "confounders": [
+    "READ FROM A SOURCE: H023-H030 and H032 live on self-evidence-test in worktree -loop-switch; H031 lives on three-steps in worktree -three-steps. H033 is the next free id by the owner's instruction; this branch starts at e5afc7259774b98fc3ed97a436cdef8b3bdb2d5d.",
+    "GUESS: exact denoising in a finite reference says nothing about learned circuit expressiveness, annotation missingness identification, F1 gain, adaptation length, latency or GPU memory.",
+    "GUESS: finite normal-CDF quadrature and floating-point arithmetic approximate real arithmetic. Predicted identities use independent closed forms or quadrature refinement, never only two calls to the same formula.",
+    "GUESS: a finite statistical check may fail by chance. Fixed seeds and six-standard-error sampling thresholds are specified before running; no seed or tolerance changes after exposure without a new prospective entry.",
+    "READ FROM A SOURCE: a raw-boundary alias is not a separate clean value; EMPTY/inactive differs from positive NONE. Unrestricted reverse and variational-completion samples must never use the output proposal rejection policy.",
+    "GUESS: independent clean field sampling is demonstrated to destroy a known joint distribution in the terminal-to-clean test; later denoising could repair some error, so that negative example does not assert every projected K-step chain ends independent.",
+    "READ FROM A SOURCE: the paired extraction decision tool accepts document quality reports, not Gaussian moment or KL identities. No fabricated quality reports, deployment verdict, GPU pause or runner host invocation is authorized. The dedicated entry records per-identity pass/fail and the numeric artifact directly."
+  ],
+  "proof_requirements": [
+    {"id":"forward","prediction":"GUESS to test: forward means/covariances and bridge conditional moments match closed form, and adjacent-bridge composition matches the skipped posterior including terminal erasure.","falsifier":"GUESS rejection rule: absolute algebraic errors above 1e-10 or empirical errors beyond six standard errors plus 1e-10; quadrature comparisons use refinement error reported explicitly."},
+    {"id":"joint_reverse","prediction":"GUESS to test: K=12 and K=10 exact-posterior ancestral samples reproduce both binary joints [0.45,0.05,0.05,0.45] and [0.05,0.45,0.45,0.05], which share marginals but have opposite correlation.","falsifier":"GUESS rejection rule: any multinomial cell differs from its target by more than six binomial standard errors at a predeclared sample count of at least 30000; independent terminal-to-clean field sampling must fail to retain the correlation."},
+    {"id":"objective","prediction":"GUESS to test: enumerated Gaussian-mixture examples satisfy KL <= analytic mixture surrogate <= clean NLL, with reconstruction equality. Report clean-NLL-minus-KL and surrogate-minus-KL rather than hiding looseness.","falsifier":"GUESS rejection rule: inequality violation above deterministic quadrature refinement uncertainty or, if Monte Carlo is used, six estimated standard errors; report sample count and numerical method."},
+    {"id":"partial_and_fixed","prediction":"GUESS to test: variational completion plus entropy upper-bounds observed-event negative log likelihood; supplied fields never change; EMPTY/inactive is distinct from positive NONE; n=1 has zero-dimensional noise.","falsifier":"GUESS rejection rule: observed-data inequality fails beyond numerical uncertainty, any supplied value changes, symbols are conflated, or singleton handling is nonfinite."},
+    {"id":"soft_state","prediction":"GUESS to test: the finite-level log-simplex map round-trips and has finite log probabilities for n=2,3,638,16000 and the largest real support recovered from saved evidence, for both K grids; f32 emulation reports its error.","falsifier":"GUESS rejection rule: f64 centered-coordinate roundtrip exceeds 1e-10, f32 relative/absolute scaled error exceeds 2e-5, or any tested legal log probability is nonfinite; raw exponent underflow is reported separately, not repaired by a probability floor."},
+    {"id":"schedule","prediction":"GUESS to test: quadrature inversion meets the target normalized MAP accuracy to 2e-6 for n=2,3,638,16000 and actual maximum; alpha decreases strictly at finite levels and all bridge variances are nonnegative.","falsifier":"GUESS rejection rule: target accuracy residual above 2e-6 after independently reported quadrature refinement, nonmonotone alpha, negative bridge variance, or nonfinite parameter."}
+  ],
+  "source": {
+    "contract": "READ FROM A SOURCE: docs/references/soft_diffusion.md D1-D10; experiments/README.md; owner design authorization 2026-11-15.",
+    "investigation": "READ FROM A SOURCE: /home/heefoo/Documents/code/diffusion-relation-extractor/.agents/true-diffusion-design.md, 2026-11-15; candidate B is repaired here with a proven objective, support-calibrated grid, and partial-data completion term.",
+    "remote_reads": "READ FROM A SOURCE: dgx-christos saved files only, including visualization-build-e5afc725-20261115/diagnostics/actual.trace.json and triplet-runs/soft-diffusion-20261114-defect-fixes-e5afc725. No commands that change remote state."
+  },
+  "tests": [{
+    "tier": 1,
+    "kind": "offline",
+    "cost_minutes": 10,
+    "command": "bun test experiments/tools/true-soft-diffusion-reference.test.mjs",
+    "purpose": "READ FROM A SOURCE: local CPU numerical identities only; this is not a paired-document extraction experiment. GUESS: finite run time is below ten minutes; record actual elapsed time.",
+    "output": "experiments/results/H033-reference-checks.json"
+  }],
+  "decision_rule": {
+    "command": "bun test experiments/tools/true-soft-diffusion-reference.test.mjs",
+    "notes": "READ FROM A SOURCE: validate-entry.mjs supports a dedicated registration; runner.mjs has no dedicated command dispatch and decide.mjs requires extraction document reports. Run the registered local command once after approved review and committed registration; record PASS/FAIL per registered identity and exact numeric evidence, not a SURVIVES/KILLED quality verdict."
+  },
+  "review": {"status":"pending","notes":"READ FROM A SOURCE: independent falsification review is required before numerical execution."},
+  "decision": null
+}
