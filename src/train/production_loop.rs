@@ -327,8 +327,9 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         "selection_score_identity":state.selection_score_identity,
         "local_attention_radius":dre_attention::LOCAL_ATTENTION_RADIUS,"local_attention_policy":crate::config::LOCAL_ATTENTION_POLICY,
         "selection_policy_transition":selection_policy_transition,
-        "steps":dre_relations::triplet_head::TRIPLET_STEPS,"feedback":crate::config::FEEDBACK_POLICY,
-        "draws":dre_relations::triplet_head::TRIPLET_DRAWS,"phase_file":phase_path,
+        "steps":dre_relations::triplet_head::TRIPLET_STEPS,"reverse":crate::config::REVERSE_POLICY,
+        "output_draws_per_slot":dre_relations::triplet_head::OUTPUT_DRAWS,
+        "matching_draws_per_slot":dre_relations::triplet_head::TRIPLET_DRAWS,"phase_file":phase_path,
         "phase_sync":options.profile_phase_sync,"readback_count_unit":"wrapped logical host download calls"}))?;
     let started=Instant::now();let elapsed_before=state.elapsed_seconds;let mut checkpoint=Instant::now();
     while (options.train_indefinitely||state.next_step<state.total_steps)

@@ -9,8 +9,11 @@ const plan = JSON.parse(await readFile(resolve(root, 'experiments/results/H034-c
 const args = process.argv.slice(2);
 const tier = args[args.indexOf('--tier') + 1];
 const selected = args.includes('--check') ? args[args.indexOf('--check') + 1] : undefined;
-if (!['cpu', 'device', 'native'].includes(tier)) throw new Error('Use --tier cpu|device|native [--check NAME]');
-const checks = plan[tier].filter(([, name]) => selected === undefined || name === selected);
+if (!['cpu', 'device', 'native'].includes(tier)) throw new Error('Use --tier cpu|device|native [--check NAME] [--from NAME]');
+const first = args.includes('--from') ? args[args.indexOf('--from') + 1] : undefined;
+const start = first === undefined ? 0 : plan[tier].findIndex(([, name]) => name === first);
+if (start < 0) throw new Error('Unknown registered starting check');
+const checks = plan[tier].slice(start).filter(([, name]) => selected === undefined || name === selected);
 if (!checks.length) throw new Error('No registered check selected');
 const target = process.env.CARGO_TARGET_DIR ?? '/home/heefoo/build-targets/diffusion-relation-extractor';
 const logs = resolve(root, '.agents/H034-logs');

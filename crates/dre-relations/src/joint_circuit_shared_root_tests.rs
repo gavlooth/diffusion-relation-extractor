@@ -312,7 +312,7 @@ fn shared_root_document_reduction_preserves_compensated_residual_cpu() {
 
 #[test]
 fn shared_root_union_sampler_fixed_root_matches_exact_alternative_law_cpu() {
-    let device=Device::ndarray();
+    let device=Device::cpu().autodiff();
     let model=make_model(&parameters(),&device);
     let (call,_,_)=two_slots(&model,&device);
     let rows=1024;
@@ -353,7 +353,7 @@ fn shared_root_union_sampler_fixed_root_matches_exact_alternative_law_cpu() {
 
 #[test]
 fn shared_root_completion_updates_root_from_observed_slot_cpu() {
-    let device=Device::ndarray();
+    let device=Device::cpu().autodiff();
     let model=make_model(&parameters(),&device);
     let (call,_,_)=two_slots(&model,&device);
     let rows=2048;
@@ -389,7 +389,7 @@ fn shared_root_completion_updates_root_from_observed_slot_cpu() {
 
 #[test]
 fn canonical_alias_completion_entropy_integrates_incoherent_encodings_cpu() {
-    let device=Device::ndarray();
+    let device=Device::cpu().autodiff();
     let model=make_model(&parameters(),&device);
     let plan=SlotPlan::queries(&DocumentLayout::one_document_per_row(&[2],2),&[vec![1]]).unwrap();
     let context=SourcePointerContext::new(&plan,Tensor::zeros([1,2,2],&device),

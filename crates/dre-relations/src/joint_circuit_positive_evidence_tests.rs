@@ -367,7 +367,7 @@ fn shared_root_supplied_span_backward_offset_fixed_uniform_relation_cpu() {
 
 #[test]
 fn canonical_active_none_event_and_conditioning_exclude_empty_cpu() {
-    let device=Device::ndarray();let model=make_model(&parameters(),&device);
+    let device=Device::cpu().autodiff();let model=make_model(&parameters(),&device);
     let (call,_,_)=two_slots(&model,&device);
     let root=call.with_document_root(tensor(&PI,[1,1,3],&device),tensor(&DELTA,[1,2,3,2],&device))
         .weighted(&[None,None,None,None,None],0);

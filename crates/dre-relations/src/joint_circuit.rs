@@ -2881,6 +2881,8 @@ mod tests {
     /// remains a distinct positive value, and EMPTY integrates every endpoint.
     pub(crate) fn canonical_completion_fixture(rows:usize,device:&Device)
         ->(SharedRootCircuit,SourcePointerContext,SlotPlan,Vec<f64>) {
+        let tracked=device.clone().autodiff();
+        let device=&tracked;
         let mut theta=parameters();
         theta[..4].copy_from_slice(&[1.2,-1.1,-0.9,1.3]);
         theta[20..22].copy_from_slice(&[0.1,-0.2]);
@@ -2921,7 +2923,7 @@ mod tests {
             let canonical=&canonical;let prior=&prior;
             move |right|(0..2).map(|z|prior[z]*canonical[0][z][left]*canonical[1][z][right]).sum()
         })).collect();
-        (root,context,plan,probabilities)
+        (root.without_autodiff(),context.without_autodiff(),plan,probabilities)
     }
 
     const HIDDEN: [f64; 2] = [0.4, -0.6];

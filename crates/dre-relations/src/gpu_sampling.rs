@@ -696,7 +696,7 @@ mod tests {
 
     #[test]
     fn unrestricted_completion_keeps_none_incoherent_and_empty_cpu() {
-        let device=Device::ndarray();
+        let device=Device::cpu();
         let plan=SlotPlan::queries(&DocumentLayout::one_document_per_row(&[2],2),&[vec![3]]).unwrap();
         let context=SourcePointerContext::new(&plan,Tensor::zeros([1,2,2],&device),
             &[SourcePointerDocument {row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]}],
@@ -716,7 +716,7 @@ mod tests {
 
     #[test]
     fn canonical_pair_evidence_shares_overlapping_source_aliases_cpu() {
-        let device=Device::ndarray();
+        let device=Device::cpu();
         let plan=SlotPlan::queries(&DocumentLayout::one_document_per_row(&[2],2),&[vec![1]]).unwrap();
         let context=SourcePointerContext::new(&plan,Tensor::zeros([1,2,2],&device),
             &[SourcePointerDocument {row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,2),(1,2)]}],
