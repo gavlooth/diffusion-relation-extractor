@@ -19,4 +19,8 @@
 
 **READ FROM A SOURCE:** Sampling checks use six standard errors with a reported normal-approximation union estimate; this is not exact finite-sample coverage or document bootstrap. Deterministic Bayes identities separately test the reverse law. The proof, arithmetic residuals and sampling diagnostics are reported separately.
 
-**READ FROM A SOURCE — final review:** Final prospective code/proof re-review requested before the single numerical command; its outcome is added before execution.
+**READ FROM A SOURCE — final review, before numerical execution:** Approved only for the registered local CPU reference command after prospective commit of proof, ledger and tests. The review accepted the Gaussian Markov/reverse/expected-CE derivations, the scalar total-variation upper bound, canonical completion, fixed matching subset and supplied-field definitions. Finite fixtures do not verify production circuit completion, alias contraction or gradients.
+
+**READ FROM A SOURCE — retained qualification:** Sampling results actually participate in the required PASS conjunction, despite being called diagnostics; therefore a correct sampler can fail this finite run by chance. Quadrature128/256 agreement is not a certified error enclosure and can share bias. Any such failure must be reported without automatically declaring the mathematical theorem false or retuning the exposed run. No new threshold was proposed.
+
+**READ FROM A SOURCE — final scope:** The independent review found the cheaper improper-U, alias-entropy, matching-subset and bivariate-density checks sufficient before this command. It did not certify numerical accuracy, implementation correctness, learned effectiveness, universal f32 tail safety or deployment. The review used inspection only and ran no numerical code, tests, builds or GPU operations.

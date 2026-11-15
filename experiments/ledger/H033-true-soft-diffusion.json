@@ -51,6 +51,6 @@
     "command": "H033_ACTUAL_MAX_SUPPORT=638 bun test experiments/tools/true-soft-diffusion-reference.test.mjs",
     "notes": "READ FROM A SOURCE: validate-entry.mjs supports a dedicated registration; runner.mjs has no dedicated command dispatch and decide.mjs requires extraction document reports. Run the registered local command once after approved review and committed registration; record PASS/FAIL per registered identity and exact numeric evidence, not a SURVIVES/KILLED quality verdict."
   },
-  "review": {"status":"pending","notes":"READ FROM A SOURCE: first independent review requested technical revisions; the final CE objective, canonical entropy, supplied semantics, fixed manifest and deterministic reverse checks address them. Final code/proof review is required before execution; retain its record in experiments/results/H033-critic-review.md."},
+  "review": {"status":"approved","notes":"READ FROM A SOURCE: final independent different-model inspection approved only the registered local CPU command after prospective commit. Bridge/reversal/CE, canonical partial completion, supplied semantics, scalar TV bound and branch weighting were accepted. Sampling checks can fail by chance and actually gate finite-reference PASS; quadrature order agreement is not a certified enclosure. No numerical code was run by the reviewer. Full technical record: experiments/results/H033-critic-review.md."},
   "decision": null
 }
