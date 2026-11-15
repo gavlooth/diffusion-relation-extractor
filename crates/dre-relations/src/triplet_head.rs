@@ -777,7 +777,7 @@ impl TripletStep {
 }
 
 
-#[cfg(all(test,feature="cuda"))]
+#[cfg(test)]
 fn stable_logsumexp<const D:usize>(values:Tensor<D>,axis:usize)->Tensor<D> {
     let maximum=values.clone().detach().max_dim(axis);
     let absent=maximum.clone().equal_elem(f32::NEG_INFINITY);
