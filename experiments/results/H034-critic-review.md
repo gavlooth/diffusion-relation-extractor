@@ -1,6 +1,6 @@
 # H034 independent prospective correctness review
 
-**READ FROM A SOURCE:** Registration49fa43b was committed before Rust checks or model/device experiments. The first independent different-model review requested revisions; it did not declare the implementation hypothesis false and ran no tests, builds, numerical code or GPU work.
+**READ FROM A SOURCE:** Registration49fa43b was committed before Rust checks or model/device experiments. The first independent review requested revisions; it did not declare the implementation hypothesis false and ran no tests, builds, numerical code or GPU work.
 
 ## Technical issues retained
 
@@ -26,3 +26,9 @@
 **READ FROM A SOURCE:** The earlier31CPU/16device/2native admission is historical. Owner capped further operation diagnostics after three sampler timeouts, then directed a prospective single-check Vulkan amendment with identical counts/seeds/FP64 oracle/tolerances and independent reapproval. `H034-sampler-backend-amendment.md` and numeric diagnostic receipts retain the negative attempts, tiny successes, corrected profile reading and unresolved post-repair cause. No CPU incompatibility or runtime PASS is inferred.
 
 **READ FROM A SOURCE:** Current independently reapproved inventory is30CPU/17device/2native, still49, with only the moved sampler allowed first as the owner-directed exception. All other CPU cases, full canonical entropy and actual native/public/authentic runtime gates remain. Reapproval admits one prospective local Vulkan execution only; fixed-root coverage and finite-FP32/statistical limitations, plus explicit once/order/deadline conditions, remain in H034-sampler-backend-amendment.md. No amended runtime result is inferred.
+
+## Prospective conditional-root CPU execution batching
+
+**MEASURED:** The approved single Vulkan sampler execution passed1/0/0 in49.43s; its earlier build-prerequisite failure executed no GPU test. The next distinct required CPU conditional-root law case timed out180.06s without a numerical result. No additional case is moved to GPU.
+
+**READ FROM A SOURCE:** H034-conditional-root-cpu-batching.json prospectively records64 cached identical independent two-slot document rows across32 chunks, retaining2048 whole-document draws, original global LCG/stratified uniforms, seed0x456789ab, independent FP64 conditional oracle, tolerance0.04 and every original assertion. Only simultaneous2048-row CPU stress coverage changes; draw count/statistical law are not reduced. All other numerical/native/public/authentic gates remain. Independent review pending before adapted CPU execution.

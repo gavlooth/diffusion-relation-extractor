@@ -14,7 +14,7 @@
     "executable_sha256":"12344acbfd1bd81a1d7073558804552bb7bcb9056cf245f4df4559e6fed1485b",
     "profile":{"opt_level":"1","debug_assertions":true,"overflow_checks":true,"debuginfo":"line-tables-only"},
     "confounders":"READ FROM A SOURCE: forced synchronization/prewarming changes the combined Fusion graph. Neither intrinsic CPU incompatibility nor a cold whole-model hotspot was observed. Initial compilation used wrong default target and failed sentencepiece CMake permission before any probe; retry used shared target. No sudo/settings changes in this cycle.",
-    "cleanup":{"temporary_probe_removed":true,"children_remaining":false,"parent_old_residual_fixture_CubeCPU_change_preserved":true},
+    "cleanup":{"temporary_probe_removed":true,"children_remaining":false,"existing_residual_fixture_CubeCPU_change_preserved":true},
     "receipts":[".agents/H034-cycle1-three-query.json",".agents/H034-cycle1-three-query-gdb.log",".agents/H034-cycle1-stop.json"]
   },{
     "cycle":2,
@@ -30,7 +30,7 @@
     "cleanup":{"temporary_probe_removed":true,"children_remaining":false,"third_cycle_started":false,"production_math_changed":false},
     "receipts":[".agents/H034-cycle2-cold-three-query.json",".agents/H034-cycle2-stop.json"]
   }],
-  "profile_correction":"MEASURED: parent initially misread an opt2 dependency compiler artifact as the test executable profile. Actual accepted ee5f artifact at logline827 and both probes explicitly report opt1/test=true. Current manifest inherits dev1, dependencies2; PWD/absolute manifest/shared target/lock identity verified, profile environment overrides unset. No profile mismatch is evidence of a failure.",
+  "profile_correction":"MEASURED: an initial reading confused an opt2 dependency compiler artifact with the test executable profile. Actual accepted ee5f artifact at logline827 and both probes explicitly report opt1/test=true. Current manifest inherits dev1, dependencies2; PWD/absolute manifest/shared target/lock identity verified, profile environment overrides unset. No profile mismatch is evidence of a failure.",
   "next_step":"READ FROM A SOURCE: both allowed cycles complete; no third cycle/CPU whole-fixture retry. Follow owner instruction with prospective reviewed amendment of only this sampler check to actual local Vulkan and identical counts/seeds/FP64 oracle/tolerances. This is device-path verification, not a diagnosed CPU kernel fix.",
   "deployment":"BLOCKED; phase probes never replace unchanged sampler law/entropy/state/native/executable gates"
 }
