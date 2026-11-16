@@ -322,7 +322,7 @@ fn supplied_inventories_change_final_triplets_with_identical_neural_scores_and_s
     let mut pool=GpuCandidatePool::new(&plan,0,&device);
     let frame=head.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,Some(&supplied)).unwrap();
     let feedback=head.propose(&frame,&context,&mut pool,&[vec![419]],&[0,1],71,TRIPLET_STEPS-1,true).unwrap();
-    assert_eq!(feedback.total_draws,2*dre_relations::triplet_head::TRIPLET_DRAWS,"the final step still gathers fresh proposals");
+    assert_eq!(feedback.total_draws,2*dre_relations::triplet_head::output_draws(TRIPLET_STEPS-1),"the final step still gathers its scheduled fresh proposals");
     assert!(pool.materialize().unwrap().iter().all(|(_,candidate)|candidate.value==TripletValue::Empty),
         "an empty supplied inventory must leave exactly the EMPTY union event");
 }
@@ -867,9 +867,12 @@ fn supplied_text_ontologies_change_count_and_permute_on_identical_weights_gpu(){
         assert_eq!(result.step_checks.len(),TRIPLET_STEPS);
         assert!(result.step_checks.iter().all(|check|check.source_unchanged&&check.input_ids_unchanged));
         assert_eq!(result.refinement.steps.len(),TRIPLET_STEPS);
-        for step in &result.refinement.steps {
-            assert_eq!(step.total_draws,result.refinement.slots*dre_relations::triplet_head::TRIPLET_DRAWS as u64);
+        for (call,step) in result.refinement.steps.iter().enumerate() {
+            assert_eq!(step.step,call+1);
+            assert_eq!(step.total_draws,result.refinement.slots*dre_relations::triplet_head::output_draws(call) as u64);
         }
+        assert_eq!(result.refinement.steps.iter().map(|step|step.total_draws).sum::<u64>(),
+            result.refinement.slots*dre_relations::triplet_head::OUTPUT_DRAWS as u64);
         for slot in &result.slots {
             assert_eq!(slot.distribution.len(),ontology.relations.len());
             assert!(ontology.labels.contains(&slot.predicate_id));
