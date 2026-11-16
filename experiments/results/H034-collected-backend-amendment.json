@@ -1,6 +1,6 @@
 {
   "entry":"H034-true-soft-diffusion-implementation",
-  "status":"APPROVED_FOR_ONE_PROSPECTIVE_DEVICE_EXECUTION",
+  "status":"SINGLE_PROSPECTIVE_DEVICE_EXECUTION_PASSED",
   "owner_decision":"READ FROM A SOURCE: each GPU-oriented circuit-law case that stalls in its own finite CPU attempt may move to actual Vulkan against identical CPU FP64 oracle/counts/seeds/uniforms/tolerances, with its own written reason and one independent review for the collected batch. Do not move unstalled or already-passing CPU proofs.",
   "census":{"remaining_cases":9,"passed_cpu":8,"numeric_failure_cpu":1,"stalls":0,"evidence":"H034-cpu-admission-census.json"},
   "affected":[{
@@ -17,5 +17,6 @@
   "inventory":{"cpu":29,"device":18,"native":2,"total":49,"extra":"actual public migration/train/extract and H035 authentic frozen-Vulkan update/resume/twelve-call fixed-target D9 still required"},
   "compatibility":"READ FROM A SOURCE: prior-plan hashes are explicitly registered to retain unchanged passed criteria with source-compatibility reasons, rather than rerun the already-once device test. A moved case needs its NEW GPU name/tier actual PASS, never an old CPU record. SHA-pinned dedicated evidence files allow concurrent CPU repair/device admission records without lost updates.",
   "falsifier":"READ FROM A SOURCE: any changed oracle/count/seed/uniform/tolerance, wrong observed value/joint law, missing actual execution, invalid draw, device error or timeout is FAIL and blocks deployment. No quality/SURVIVES verdict.",
+  "outcome":{"status":"PASS","counts":{"passed":1,"failed":0,"ignored":0},"test_seconds":2.57,"command_seconds":19.158644641,"evidence":"H034-conditional-root-device-checks.json","log":".agents/H034-conditional-root-vulkan-first-execution.log","scope":"MEASURED: one actual Vulkan execution preserved original2048simultaneousdraws/seed/uniforms/oracle/assertions. No firstsampler rerun, CPUentropy success, complete joint-law proof, quality or deployment approval inferred."},
   "review":"READ FROM A SOURCE: independent critic approved the complete affected batch before execution after immutable9f7f341 comparison. Retain original relative close threshold, finite diagnostic limitations, actual device requirement and900second execution deadline (compile/listing not included). Conditional relation marginals do not prove all endpoint correlations or calibrated statistical power. Source-only136-row entropy evaluation equivalence accepted; no numerical success inferred. Source compatibility remains per-result, especially canonical Some(no_relation) paths. Review ran no checks, builds, numerical code, device or remote actions."
 }
