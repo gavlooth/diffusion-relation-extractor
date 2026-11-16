@@ -217,7 +217,7 @@ fn shared_span_native_validation_is_proposed_only_gpu(){
     let mut diagnostic=crate::extract::Extractor::new(config.clone(),model.clone(),tokenizer,device.clone()).unwrap();
     diagnostic.record_step_readouts=true;
     let definitions=model.encode_relations(&diagnostic.tokenizer,&config.ontology.relations,&device).unwrap();
-    let (measured,likelihood)=diagnostic.extract_proposed_with_gold_likelihood(&example,&definitions).unwrap();
+    let (measured,likelihood)=diagnostic.extract_with_gold_likelihood(&example,&definitions,None,crate::extract::ExtractionMode::ProposedEntities,None).unwrap();
     assert!(likelihood.unavailable.is_none(),"labeled fixture forms exact clean gold events");
     assert_eq!(likelihood.joint_nll.len(),dre_relations::triplet_head::TRIPLET_STEPS);
     assert!(likelihood.joint_nll.iter().all(|value|value.is_finite()));

@@ -617,15 +617,10 @@ pub fn evaluate(options:&Options)->Result<Evaluation,String> {
             }).collect()} else {Vec::new()};
             let facts=provided.then(||crate::guidance::record_facts(&example.record));
             let now=Instant::now();
-            // Proposed mode measures the teacher-forced gold likelihood on its own step frames;
-            // that wall time is removed from the document latency.
-            let (extraction,gold_likelihood)=if provided {
-                (extractor.extract_mode_with_schema_and_relations(&example.record.id,example.record.text.as_bytes(),
-                    Some(entities.as_slice()),mode,facts.as_deref(),&example.output_schema,&relations)?,None)
-            }else{
-                let (extraction,likelihood)=extractor.extract_proposed_with_gold_likelihood(example,&relations)?;
-                (extraction,Some(likelihood))
-            };
+            // Both entity modes measure fixed gold events on their actual frames.
+            let (extraction,likelihood)=extractor.extract_with_gold_likelihood(example,&relations,
+                provided.then_some(entities.as_slice()),mode,facts.as_deref())?;
+            let gold_likelihood=Some(likelihood);
             let seconds=now.elapsed().as_secs_f64()-gold_likelihood.as_ref().map_or(0.0,|likelihood|likelihood.seconds);
             let diffusion=super::diffusion::DiffusionDocument::from_extraction(example,&extraction,&extractor.config,gold_likelihood.as_ref());
             let (boundary_variants,missed_spans)=super::boundaries::diagnostics(example,&extraction,&extractor.config);
@@ -824,17 +819,14 @@ mod tests {
             let example=&examples[index];let mut modes=Vec::new();
             for provided in [true,false]{
                 let started=Instant::now();
-                let (extraction,likelihood)=if provided{
-                    let entities=example.record.entities.iter().map(|entity|EntityMentions{
-                        id:format!("e{}",entity.id),mentions:entity.mentions.iter().map(|mention|SpanInput{
-                            start_byte:mention.start,end_byte:mention.end}).collect()}).collect::<Vec<_>>();
-                    (extractor.extract_mode_with_schema_and_relations(&example.record.id,example.record.text.as_bytes(),
-                        Some(&entities),ExtractionMode::ProvidedEntities,Some(&crate::guidance::record_facts(&example.record)),
-                        &example.output_schema,&relations).unwrap(),None)
-                }else{
-                    let (extraction,likelihood)=extractor.extract_proposed_with_gold_likelihood(example,&relations).unwrap();
-                    (extraction,Some(likelihood))
-                };
+                let entities=example.record.entities.iter().map(|entity|EntityMentions{
+                    id:format!("e{}",entity.id),mentions:entity.mentions.iter().map(|mention|SpanInput{
+                        start_byte:mention.start,end_byte:mention.end}).collect()}).collect::<Vec<_>>();
+                let mode=if provided{ExtractionMode::ProvidedEntities}else{ExtractionMode::ProposedEntities};
+                let facts=provided.then(||crate::guidance::record_facts(&example.record));
+                let (extraction,likelihood)=extractor.extract_with_gold_likelihood(example,&relations,
+                    provided.then_some(entities.as_slice()),mode,facts.as_deref()).unwrap();
+                let likelihood=Some(likelihood);
                 dre_core::gpu_device().sync().unwrap();
                 let seconds=started.elapsed().as_secs_f64();
                 assert_eq!(extraction.step_readouts.first().unwrap().step,1);

@@ -5,20 +5,24 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
 
 const root = resolve(import.meta.dir, '../..');
-const plan = JSON.parse(await readFile(resolve(root, 'experiments/results/H034-check-plan.json'), 'utf8'));
 const args = process.argv.slice(2);
+const entry = args.includes('--entry') ? args[args.indexOf('--entry') + 1] : 'H034';
+if (!['H034', 'H035'].includes(entry)) throw new Error('Unknown registered entry');
+const planPath = resolve(root, `experiments/results/${entry}-check-plan.json`);
+const plan = JSON.parse(await readFile(planPath, 'utf8'));
 const tier = args[args.indexOf('--tier') + 1];
 const selected = args.includes('--check') ? args[args.indexOf('--check') + 1] : undefined;
-if (!['cpu', 'device', 'native'].includes(tier)) throw new Error('Use --tier cpu|device|native [--check NAME] [--from NAME]');
+if (!['cpu', 'device', 'native', 'authentic'].includes(tier) || !Array.isArray(plan[tier]))
+  throw new Error('Use a registered --tier cpu|device|native|authentic [--entry H034|H035] [--check NAME] [--from NAME]');
 const first = args.includes('--from') ? args[args.indexOf('--from') + 1] : undefined;
 const start = first === undefined ? 0 : plan[tier].findIndex(([, name]) => name === first);
 if (start < 0) throw new Error('Unknown registered starting check');
 const checks = plan[tier].slice(start).filter(([, name]) => selected === undefined || name === selected);
 if (!checks.length) throw new Error('No registered check selected');
 const target = process.env.CARGO_TARGET_DIR ?? '/home/heefoo/build-targets/diffusion-relation-extractor';
-const logs = resolve(root, '.agents/H034-logs');
+const logs = resolve(root, `.agents/${entry}-logs`);
 await mkdir(logs, { recursive: true });
-const resultPath = resolve(root, 'experiments/results/H034-implementation-checks.json');
+const resultPath = resolve(root, `experiments/results/${entry}-implementation-checks.json`);
 let results;
 try { results = JSON.parse(await readFile(resultPath, 'utf8')); }
 catch (error) { if (error.code !== 'ENOENT') throw error; results = { entry: plan.entry, attempts: [], overall: 'NOT_RUN' }; }
@@ -33,12 +37,48 @@ const sources = ['Cargo.lock', 'crates/dre-relations/src/diffusion_process.rs', 
   'crates/dre-relations/src/gpu_sampling.rs', 'crates/dre-relations/src/gpu_byte_evidence.rs',
   'crates/dre-relations/src/circuit_byte_condition.rs', 'crates/dre-relations/src/byte_contraction.rs',
   'src/train/production_triplet.rs', 'src/train/checkpoint_conversion.rs', 'src/train/checkpoint_conversion_tests.rs',
-  'src/train/production_diffusion_smoke_tests.rs', 'src/extract.rs', 'src/config.rs'];
+  'src/train/production_diffusion_smoke_tests.rs', 'src/extract.rs', 'src/config.rs', ...(plan.extra_sources ?? [])];
+async function requirePriorAdmission() {
+  if (entry !== 'H035') return;
+  const priorPlanPath = resolve(root, 'experiments/results/H034-check-plan.json');
+  const priorPlan = JSON.parse(await readFile(priorPlanPath, 'utf8'));
+  const prior = JSON.parse(await readFile(resolve(root, 'experiments/results/H034-implementation-checks.json'), 'utf8'));
+  const admission = prior.admission;
+  if (prior.overall !== 'PASS' || !admission || admission.planSha256 !== await hash(priorPlanPath))
+    throw new Error('H035 requires complete, compatible H034 admission before compilation or device execution');
+  for (const source of sources) {
+    if (admission.sources?.[source] !== await hash(resolve(root, source)))
+      throw new Error(`H034 admission does not cover current source: ${source}`);
+  }
+  for (const requiredTier of ['cpu', 'device', 'native']) {
+    for (const [pkg, name] of priorPlan[requiredTier]) {
+      const accepted = admission.checks?.find(row => row.tier === requiredTier && row.package === pkg && row.name === name);
+      const attempt = prior.attempts[accepted?.attemptIndex];
+      if (!attempt || attempt.status !== 'PASS' || attempt.name !== name || attempt.package !== pkg ||
+          attempt.tier !== requiredTier || attempt.counts?.passed !== 1 || attempt.counts?.failed !== 0 ||
+          attempt.counts?.ignored !== 0 || attempt.planSha256 !== admission.planSha256 ||
+          attempt.executableSha256 !== accepted.executableSha256 || !accepted.compatibility)
+        throw new Error(`H034 required check lacks compatible exact-execution evidence: ${name}`);
+    }
+  }
+  for (const name of ['migrate_soft_diffusion', 'prod_train', 'extract']) {
+    const executable = admission.executables?.find(row => row.name === name);
+    if (executable?.status !== 'PASS' || !executable.command || !executable.evidence ||
+        executable.evidenceSha256 !== await hash(resolve(root, executable.evidence)) ||
+        executable.binarySha256 !== await hash(executable.binary))
+      throw new Error(`H034 actual executable evidence is absent or changed: ${name}`);
+  }
+}
+await requirePriorAdmission();
 async function run(command, environment) {
   console.log(`$ ${command.join(' ')}`);
   const child = Bun.spawn(command, { cwd: root, env: { ...process.env, CARGO_TARGET_DIR: target, ...environment }, stdout: 'pipe', stderr: 'pipe' });
-  const [stdout, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
-  process.stdout.write(stdout); process.stderr.write(stderr);
+  const collect = async (stream, output) => {
+    const decoder = new TextDecoder(); let text = '';
+    for await (const bytes of stream) { const chunk = decoder.decode(bytes, { stream: true }); text += chunk; output.write(chunk); }
+    const tail = decoder.decode(); text += tail; output.write(tail); return text;
+  };
+  const [stdout, stderr, code] = await Promise.all([collect(child.stdout, process.stdout), collect(child.stderr, process.stderr), child.exited]);
   return { command, code, stdout, stderr };
 }
 const prepared = new Map();
@@ -46,7 +86,7 @@ for (const [pkg, name] of checks) {
   const started = performance.now();
   const record = { tier, package: pkg, name, status: 'FAIL', timestamp: new Date().toISOString(), sources: {} };
   for (const source of sources) record.sources[source] = await hash(resolve(root, source));
-  record.planSha256 = await hash(resolve(root, 'experiments/results/H034-check-plan.json'));
+  record.planSha256 = await hash(planPath);
   try {
     if (!prepared.has(pkg)) {
       const compile = await run(['cargo', 'test', '-p', pkg, '--lib', '--no-run', '--message-format=json'], {});
@@ -74,9 +114,16 @@ for (const [pkg, name] of checks) {
       environment.DRE_FROZEN_V9_BUNDLE = resolve(root, plan.authentic_source.path);
       environment.DRE_FROZEN_V9_MANIFEST_SHA256 = plan.authentic_source.manifest_sha256;
     }
+    if (tier === 'authentic') {
+      if (!process.env.DRE_FROZEN_GPU_OUTPUT) throw new Error('Authentic smoke requires a new absolute DRE_FROZEN_GPU_OUTPUT path');
+      environment.DRE_FROZEN_GPU_OUTPUT = resolve(process.env.DRE_FROZEN_GPU_OUTPUT);
+      environment.DRE_FROZEN_V9_BUNDLE = resolve(root, plan.authentic_source.path);
+      environment.DRE_FROZEN_V9_MANIFEST_SHA256 = plan.authentic_source.manifest_sha256;
+    }
     record.environment = environment;
     const command = [binary.executable, matches[0], '--exact', '--nocapture'];
     if (tier !== 'cpu') command.push('--ignored');
+    await writeFile(resolve(logs, 'in-progress.json'), JSON.stringify({ ...record, command, status: 'RUNNING' }, null, 2) + '\n');
     const executed = await run(command, environment);
     record.execution = executed;
     const summary = executed.stdout.match(/test result: (\w+)\. (\d+) passed; (\d+) failed; (\d+) ignored; (\d+) measured; (\d+) filtered out/);

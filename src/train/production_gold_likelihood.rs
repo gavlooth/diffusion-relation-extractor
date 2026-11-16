@@ -76,6 +76,11 @@ pub(crate) struct DocumentGoldLikelihood {
     pub positive_nll: Vec<f32>,
     pub conditional_empty_nll: Vec<f32>,
     pub triples: Vec<GoldTripleLikelihood>,
+    /// Exact canonical token/byte alias events, including exhaustive EMPTY where known.
+    /// Source bytes and token IDs are separately immutable throughout extraction.
+    pub fixed_events: Option<serde_json::Value>,
+    /// One digest per actual call, computed from the exact event passed to the circuit.
+    pub fixed_event_sha256_by_step: Vec<String>,
     pub projection:Vec<GoldProjectionStep>,
 }
 
@@ -269,6 +274,16 @@ impl<'a> GoldLikelihoodRun<'a> {
             self.result.training_assignment = assignment;
         }
         let events = prepared.events.as_ref().ok_or("gold likelihood must start at step one")?;
+        let fixed = events.with_empty.as_ref().unwrap_or(&events.positive);
+        let value = serde_json::to_value(fixed).expect("canonical observed event serializes");
+        let bytes = serde_json::to_vec(&value).expect("canonical observed event serializes");
+        let digest = dre_text::source::sha256_hex(&dre_text::source::sha256(&bytes));
+        if let Some(previous) = self.result.fixed_events.as_ref() {
+            assert_eq!(previous, &value, "observed event membership stays fixed across calls");
+        } else {
+            self.result.fixed_events = Some(value);
+        }
+        self.result.fixed_event_sha256_by_step.push(digest);
         let [positive_nll,empty_nll] = document_event_losses(step,events,documents,1);
         let joint_nll=positive_nll.clone()+empty_nll.clone();
         let Some(roots) = roots else {

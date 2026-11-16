@@ -264,13 +264,15 @@ impl Extractor {
         let ontology=PreparedExtractionOntology::native(&self.config,output_schema)?;
         self.extract_prepared(id,raw,provided,mode,facts,&ontology,relations,None).map(|(extraction,_)|extraction)
     }
-    /// Proposed-entity extraction of one validation example that also measures the teacher-forced
-    /// gold likelihood on the same step frames. The extraction equals the one without measurement.
-    pub(crate) fn extract_proposed_with_gold_likelihood(&self,example:&ProductionExample,relations:&Tensor<2>)
+    /// Measure fixed source-gold events on the actual frames of either entity mode.
+    /// Measurement does not change the extraction state, proposals or selected output.
+    pub(crate) fn extract_with_gold_likelihood(&self,example:&ProductionExample,relations:&Tensor<2>,
+        provided:Option<&[EntityMentions]>,mode:ExtractionMode,
+        facts:Option<&[dre_relations::factor_constraints::EntityFacts]>)
         ->Result<(Extraction,DocumentGoldLikelihood),ExtractError>{
         let ontology=PreparedExtractionOntology::native(&self.config,&example.output_schema)?;
-        let (extraction,likelihood)=self.extract_prepared(&example.record.id,example.record.text.as_bytes(),None,
-            ExtractionMode::ProposedEntities,None,&ontology,relations,Some(example))?;
+        let (extraction,likelihood)=self.extract_prepared(&example.record.id,example.record.text.as_bytes(),provided,
+            mode,facts,&ontology,relations,Some(example))?;
         Ok((extraction,likelihood.expect("gold likelihood was requested")))
     }
     /// Extract with a supplied text ontology using the already-loaded model weights.

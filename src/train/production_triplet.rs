@@ -57,7 +57,7 @@ struct Document {
 
 /// Canonical token events, each carrying a coherent union of conditional byte events.
 /// Different byte aliases inside one token are not lost by JointGoldEvents' token deduplication.
-#[derive(Default, Clone)]
+#[derive(Default, Clone, Serialize)]
 struct RawEvents {
     owners: Vec<i64>,
     values: Vec<i64>,

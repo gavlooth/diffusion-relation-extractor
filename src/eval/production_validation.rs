@@ -79,15 +79,18 @@ fn evaluate_mode(extractor:&Extractor,examples:&[ProductionExample],mode:Extract
         }).collect()} else {Vec::new()};
         let facts=provided.then(||crate::guidance::record_facts(&example.record));
         let now=Instant::now();
-        let (extraction,likelihood)=if extractor.record_step_readouts&&!provided{
-            let (extraction,likelihood)=extractor.extract_proposed_with_gold_likelihood(example,&relations)?;
+        let (extraction,likelihood)=if extractor.record_step_readouts{
+            let (extraction,likelihood)=extractor.extract_with_gold_likelihood(example,&relations,
+                provided.then_some(entities.as_slice()),mode,facts.as_deref())?;
             (extraction,Some(likelihood))
         }else{
             (extractor.extract_mode_with_schema_and_relations(&example.record.id,example.record.text.as_bytes(),
                 provided.then_some(entities.as_slice()),mode,facts.as_deref(),&example.output_schema,&relations)?,None)
         };
         let seconds=now.elapsed().as_secs_f64()-likelihood.as_ref().map_or(0.0,|value|value.seconds);
-        let diffusion=super::diffusion::DiffusionDocument::from_extraction(example,&extraction,&extractor.config,likelihood.as_ref());
+        let diffusion=if extractor.record_step_readouts{
+            super::diffusion::DiffusionDocument::from_extraction(example,&extraction,&extractor.config,likelihood.as_ref())
+        }else{super::diffusion::DiffusionDocument{record_sha256:example.record.sha256(),source:example.record.source.clone(),..Default::default()}};
         if profile {eprintln!("{}",json!({"kind":"validation_document_profile","mode":mode,
             "id":example.record.id,"source":example.record.source,"language":example.record.language,
             "tokens":example.tokenized.len(),"slots":extraction.slot_steps.len(),"seconds":seconds}));}

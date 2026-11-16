@@ -15,6 +15,21 @@ fn two_slots_with_relations(model: &JointCircuit, device: &Device, relations: &T
         &Tensor::ones([1, 2], device), &CircuitEvidence::empty(1, 2, device));
     (call, context, inputs)
 }
+
+fn batched_two_slots(model:&JointCircuit,rows:usize,device:&Device)->CircuitCall {
+    let plan=SlotPlan::queries(&DocumentLayout::one_document_per_row(&vec![2;rows],2),&vec![vec![2];rows]).unwrap();
+    let documents:Vec<_>=(0..rows).map(|row|crate::pointer::SourcePointerDocument {
+        row,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)],
+    }).collect();
+    let mut context=SourcePointerContext::new(&plan,
+        tensor(&SOURCE[..2].concat().repeat(rows),[rows,2,2],device),&documents,tensor(&SOURCE[2],[2],device)).unwrap();
+    context.values=tensor(&SOURCE.concat().repeat(rows),[rows,3,2],device);
+    let hidden=tensor(&HIDDEN.repeat(rows*2),[rows,2,2],device);
+    let relation=tensor(&LOGITS[0].repeat(rows*2),[rows,2,3],device);
+    let tokens=std::array::from_fn(|field|tensor(&LOGITS[field+1].repeat(rows*2),[rows,2,3],device));
+    model.call(hidden,relation,&tokens,&model.endpoint_tables(&context),&relation_vectors(model,3),
+        &full_relation_domain(&context,3),&Tensor::ones([rows,2],device),&CircuitEvidence::empty(rows,2,device))
+}
 const PI: [f64; 3] = [0.4, -0.7, 0.2];
 const DELTA: [f64; 12] = [0.7, -0.3, -0.5, 0.8, 0.2, -0.6, -0.4, 0.9, 0.6, -0.2, -0.7, 0.3];
 const WEIGHT: [[f64; 3]; 5] = [[0.7, 1.2, 0.4], [1.1, 0.3, 0.8], [0.6, 1.4, 0.5], [0.4, 0.9, 1.3], [1.2, 0.6, 0.2]];
@@ -314,9 +329,8 @@ fn shared_root_document_reduction_preserves_compensated_residual_cpu() {
 fn shared_root_union_sampler_fixed_root_matches_exact_alternative_law_cpu() {
     let device=Device::cpu().autodiff();
     let model=make_model(&parameters(),&device);
-    let (call,_,_)=two_slots(&model,&device);
     let rows=1024;
-    let call=CircuitCall::cat_rows(&vec![call;rows]);
+    let call=batched_two_slots(&model,rows,&device);
     let fixed=[f64::NEG_INFINITY,0.0,f64::NEG_INFINITY];
     let root=call.with_document_root(tensor(&fixed.repeat(rows),[rows,1,3],&device),
         tensor(&DELTA.repeat(rows),[rows,2,3,2],&device));
@@ -355,9 +369,8 @@ fn shared_root_union_sampler_fixed_root_matches_exact_alternative_law_cpu() {
 fn shared_root_completion_updates_root_from_observed_slot_cpu() {
     let device=Device::cpu().autodiff();
     let model=make_model(&parameters(),&device);
-    let (call,_,_)=two_slots(&model,&device);
     let rows=2048;
-    let call=CircuitCall::cat_rows(&vec![call;rows]);
+    let call=batched_two_slots(&model,rows,&device);
     let root=call.with_document_root(tensor(&PI.repeat(rows),[rows,1,3],&device),
         tensor(&DELTA.repeat(rows),[rows,2,3,2],&device));
     let prepared=root.prepared(&CircuitEvidence::empty(rows,2,&device));

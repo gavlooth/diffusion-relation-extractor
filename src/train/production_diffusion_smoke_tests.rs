@@ -263,7 +263,7 @@ fn gaussian_diffusion_native_conversion_train_extract_smoke_gpu(){
         subject_spans:example.record.entities[0].mentions.iter().map(|mention|[mention.start,mention.end]).collect(),
         object_spans:example.record.entities[1].mentions.iter().map(|mention|[mention.start,mention.end]).collect()}];
     let definitions=extractor.model.encode_relations(&extractor.tokenizer,&extractor.config.ontology.relations,&plain).unwrap();
-    let (extraction,gold)=extractor.extract_proposed_with_gold_likelihood(&example,&definitions).unwrap();
+    let (extraction,gold)=extractor.extract_with_gold_likelihood(&example,&definitions,None,crate::extract::ExtractionMode::ProposedEntities,None).unwrap();
     let calls=(1..=TRAINING_TIMES).collect::<Vec<_>>();
     assert_eq!(extraction.refinement.steps.iter().map(|row|row.step).collect::<Vec<_>>(),calls);
     assert_eq!(extraction.step_readouts.iter().map(|row|row.step).collect::<Vec<_>>(),calls);
@@ -349,3 +349,6 @@ fn gaussian_diffusion_native_conversion_train_extract_smoke_gpu(){
         "encoder_width":640,"head_width":512,"optimizer_updates":2,"reverse_calls":TRAINING_TIMES,
         "report":root.path.join("report.json"),"retained_fixture":root.retain}));
 }
+
+#[path="production_frozen_diffusion_smoke.rs"]
+mod authentic_frozen;
