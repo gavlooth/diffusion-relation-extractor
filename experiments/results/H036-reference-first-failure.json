@@ -1,0 +1,12 @@
+{
+  "entry":"H036",
+  "source_commit":"eaf1854",
+  "command":"bun experiments/tools/paper-dual-flow-checks.mjs",
+  "status":"FAIL",
+  "runtime":"Bun1.4.4 Linux x64",
+  "observed_test_output":{"passed":9,"failed":1,"expect_calls":89,"elapsed_ms":492},
+  "failure":"afterAll receipt hashing and wrapper hashing passed Bun ArrayBuffer directly to node:crypto Hash.update, which rejects ArrayBuffer with ERR_INVALID_ARG_TYPE. No final numerical receipt was written.",
+  "repair":"Wrap Bun.file(...).arrayBuffer() in Uint8Array at both hash sites. No mathematical implementation, assertions, oracles, numerical budgets or case inventory changed.",
+  "evidence":".agents/H036-reference-checks.log",
+  "admission":"The overall tier failed; nine passing mathematical cases alone are not recorded as complete admission. A focused run of the repaired committed receipt path is required."
+}
