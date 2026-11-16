@@ -1,0 +1,14 @@
+{
+  "entry":"H037",
+  "source_commit":"ee7e283",
+  "status":"FAIL_COMPILE",
+  "host":"dgx-christos",
+  "log":"/home/christos/dre-scratch/gaussian-cuda-build-20261116/dual-flow-typing-build.log",
+  "exit_code":101,
+  "whole_command_seconds":272.84,
+  "cargo_wall_seconds":235.21,
+  "observed_progress":"dre-relations compiled after explicit imports/device scalar typing. Root compilation stopped on one serde_json json! expression.",
+  "error":"src/train/checkpoint_conversion.rs:395: no rules expected '.' after an array literal followed by .into_iter() inside json!",
+  "repair":"Parenthesize the array iterator/filter/collect expression supplied as resume_changed_fields. No inventory/progress/optimizer mathematics changed.",
+  "runtime_evidence":"No registeredCPU/device/modelexecution orGPUwindow occurred. Original production continues."
+}

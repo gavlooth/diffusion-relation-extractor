@@ -392,8 +392,8 @@ pub fn migrate_soft_diffusion(source:&Path,target:&Path,source_commit:&str) -> R
         "initialized_parameters":tensor_inventory(&converted.initialized)?,
         "new_initialization":"ordinary burn LinearConfig initializer for time MLP; inactive_endpoint[4,H] Normal(0,0.02)",
         "new_adam_moments":0,"new_adam_local_time":0,
-        "resume_changed_fields":["best_f1","latest_f1","selection_score_identity"].into_iter()
-            .filter(|key|source_resume[*key]!=next_resume[*key]).collect::<Vec<_>>(),
+        "resume_changed_fields":(["best_f1","latest_f1","selection_score_identity"].into_iter()
+            .filter(|key|source_resume[*key]!=next_resume[*key]).collect::<Vec<_>>()),
         "previous_selection":{"best_f1":source_resume["best_f1"],"latest_f1":source_resume["latest_f1"],
             "selection_score_identity":source_resume["selection_score_identity"]},
         "config_changed_fields":["model","state_policy","forward_policy","reverse_policy","time_policy",

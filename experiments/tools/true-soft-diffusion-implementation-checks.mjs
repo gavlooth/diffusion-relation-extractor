@@ -7,7 +7,7 @@ import { isAbsolute, relative, resolve, dirname } from 'node:path';
 const root = resolve(import.meta.dir, '../..');
 const args = process.argv.slice(2);
 const entry = args.includes('--entry') ? args[args.indexOf('--entry') + 1] : 'H034';
-if (!['H034', 'H035'].includes(entry)) throw new Error('Unknown registered entry');
+if (!['H034', 'H035', 'H037'].includes(entry)) throw new Error('Unknown registered entry');
 const planPath = resolve(root, `experiments/results/${entry}-check-plan.json`);
 const plan = JSON.parse(await readFile(planPath, 'utf8'));
 const registration = JSON.parse(await readFile(resolve(root, `experiments/ledger/${plan.entry}.json`), 'utf8'));
@@ -16,7 +16,7 @@ if (registration.review?.status !== 'approved' || ['withdrawn', 'killed'].includ
 const tier = args[args.indexOf('--tier') + 1];
 const selected = args.includes('--check') ? args[args.indexOf('--check') + 1] : undefined;
 if (!['cpu', 'device', 'native', 'authentic'].includes(tier) || !Array.isArray(plan[tier]))
-  throw new Error('Use a registered --tier cpu|device|native|authentic [--entry H034|H035] [--check NAME] [--from NAME]');
+  throw new Error('Use a registered --tier cpu|device|native|authentic [--entry H034|H035|H037] [--check NAME] [--from NAME]');
 const first = args.includes('--from') ? args[args.indexOf('--from') + 1] : undefined;
 const through = args.includes('--through') ? args[args.indexOf('--through') + 1] : undefined;
 const end = through === undefined ? plan[tier].length : plan[tier].findIndex(([, name]) => name === through) + 1;
@@ -26,6 +26,8 @@ if (continueAfterFailure && tier !== 'cpu') throw new Error('Failure census is o
 const requestedDeadline = args.includes('--timeout-seconds') ? Number(args[args.indexOf('--timeout-seconds') + 1]) : undefined;
 if (requestedDeadline !== undefined && (!Number.isFinite(requestedDeadline) || requestedDeadline <= 0))
   throw new Error('Test deadline must be a positive number of seconds');
+const compilerArtifacts = args.includes('--compiler-artifacts') ? args[args.indexOf('--compiler-artifacts') + 1] : undefined;
+if (compilerArtifacts !== undefined && !isAbsolute(compilerArtifacts)) throw new Error('--compiler-artifacts requires an absolute Cargo JSON inventory from the completed build');
 const start = first === undefined ? 0 : plan[tier].findIndex(([, name]) => name === first);
 if (start < 0) throw new Error('Unknown registered starting check');
 const checks = plan[tier].slice(start, end).filter(([, name]) => selected === undefined || name === selected);
@@ -98,6 +100,28 @@ const sources = ['Cargo.lock', 'crates/dre-relations/src/diffusion_process.rs', 
   'src/train/production_diffusion_smoke_tests.rs', 'src/extract.rs', 'src/eval/diffusion.rs',
   'src/eval/production_validation.rs', 'src/extract/steps.rs', 'src/config.rs', ...(plan.extra_sources ?? [])];
 async function requirePriorAdmission() {
+  if (entry === 'H037') {
+    const proofPath = resolve(root, 'experiments/results/H036-reference-checks.json');
+    if (await hash(proofPath) !== plan.mathematical_prior?.sha256) throw new Error('H036 mathematical proof receipt changed');
+    const proof = JSON.parse(await readFile(proofPath, 'utf8'));
+    if (proof.overall !== 'PASS' || proof.test_runner_exit_code !== 0 || proof.checks?.length !== 9 || proof.checks.some(row => row.status !== 'PASS'))
+      throw new Error('H037 requires the complete approved H036 FP64 mathematical proof');
+    if (Object.keys(proof.sources ?? {}).length !== 5) throw new Error('H036 mathematical source inventory is incomplete');
+    for (const [file, expected] of Object.entries(proof.sources ?? {}))
+      if (expected !== await hash(resolve(root, 'experiments/tools', file))) throw new Error(`H036 source changed: ${file}`);
+    const priorTiers = tier === 'cpu' ? [] : tier === 'device' ? ['cpu'] : tier === 'native' ? ['cpu', 'device'] : ['cpu', 'device', 'native'];
+    const currentPlan = await hash(planPath);
+    for (const previous of priorTiers) for (const [pkg, name] of plan[previous]) {
+      const attempt = results.attempts.findLast(row => row.tier === previous && row.package === pkg && row.name === name);
+      if (attempt?.status !== 'PASS' || attempt.planSha256 !== currentPlan || attempt.counts?.passed !== 1 || attempt.counts.failed !== 0 || attempt.counts.ignored !== 0)
+        throw new Error(`H037 prerequisite did not pass exactly once: ${name}`);
+      if (previous !== 'cpu' && (attempt.backend !== 'cuda' || attempt.cudaCoreFeature !== true))
+        throw new Error(`H037 prerequisite lacks actual CUDA evidence: ${name}`);
+      for (const source of sources) if (attempt.sources?.[source] !== await hash(resolve(root, source)))
+        throw new Error(`H037 prerequisite source changed: ${name}: ${source}`);
+    }
+    return;
+  }
   if (entry !== 'H035') return;
   const priorPlanPath = resolve(root, 'experiments/results/H034-check-plan.json');
   const priorPlan = JSON.parse(await readFile(priorPlanPath, 'utf8'));
@@ -184,7 +208,10 @@ for (const [pkg, name] of checks) {
       const packages = backend === 'cuda' ? [...new Set(['diffusion-relation-extractor', pkg])] : [pkg];
       const command = ['cargo', 'test', ...packages.flatMap(name => ['-p', name]),
         ...(backend === 'cuda' ? ['--release', '--features', 'cuda'] : []), '--lib', '--no-run', '--message-format=json'];
-      const compile = await run(command, {});
+      const compile = compilerArtifacts
+        ? { command: ['prebuilt Cargo compiler-artifact inventory', compilerArtifacts], code: 0,
+          stdout: await readFile(compilerArtifacts, 'utf8'), stderr: '', compilerArtifactsSha256: await hash(compilerArtifacts) }
+        : await run(command, {});
       record.compile = compile;
       if (compile.code) throw new Error(`Test executable compilation failed (${compile.code})`);
       const rows = compile.stdout.split('\n').flatMap(line => {
