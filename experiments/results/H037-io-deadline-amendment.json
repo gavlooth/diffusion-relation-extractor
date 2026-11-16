@@ -1,0 +1,89 @@
+{
+  "entry": "H037-dual-flow-runtime",
+  "date": "2026-11-16",
+  "status": "prospectively approved",
+  "execution_source_commit": "09a2dcc649a3db2baff98456179242f93be44a23",
+  "execution_source_tree": "0b8fda7118a9bf32ab75195ef89315bb14af0608",
+  "plan_sha256": "864504143490838194098d03b04d249d1d6ea7feff175ff46f9053634b3de1bc",
+  "build_receipt_sha256": "b82a99cc05dc99a87ad6b5db9bd529bfab9bab133f454ca19e2a1b66d46ec0f8",
+  "prior_evidence_sha256": "81d03abc0d3c084b92a2f6227ba2bcdce4f485c03c657f5d8b99adbb76689929",
+  "reason": "MEASURED: full native BPK fixture source finished32s; converted optimizer71s/model79s; optimizer inventory95s; source inventory115s before original120.133s kill. Required I/O made progress; no serializer redesign or backend change. Deadline is operational, not numerical.",
+  "deadline_seconds": 600,
+  "unchanged_deadlines": {
+    "primitive_cpu": 120,
+    "cuda": 900,
+    "native": 1800,
+    "authentic": 1800
+  },
+  "checks": [
+    [
+      "diffusion-relation-extractor",
+      "conversion_preserves_payloads_all_adam_moments_local_times_and_full_width_progress"
+    ],
+    [
+      "diffusion-relation-extractor",
+      "conversion_rejects_wrong_pin_identity_and_partial_optimizer_without_publishing"
+    ],
+    [
+      "diffusion-relation-extractor",
+      "intrinsic_conversion_uses_normalized_log_probability_coordinates_and_retains_ids"
+    ],
+    [
+      "diffusion-relation-extractor",
+      "selection_migration_resets_only_an_obsolete_identity_and_preserves_progress"
+    ],
+    [
+      "diffusion-relation-extractor",
+      "native_mixed_inventory_rejects_entire_neural_deletion_partial_state_and_pc_adam"
+    ],
+    [
+      "diffusion-relation-extractor",
+      "truncated_native_model_inventory_is_rejected_before_publication"
+    ],
+    [
+      "diffusion-relation-extractor",
+      "native_inventory_rejects_extra_tensors_wrong_shapes_and_wrong_dtypes"
+    ],
+    [
+      "diffusion-relation-extractor",
+      "serialized_zero_clock_rejects_nonzero_adam_moments"
+    ],
+    [
+      "diffusion-relation-extractor",
+      "native_intrinsic_inventory_requires_normalized_log_rows"
+    ],
+    [
+      "diffusion-relation-extractor",
+      "fresh_native_save_records_unused_neural_adam_without_fabricating_state"
+    ]
+  ],
+  "preserved_pass_names": [
+    "intrinsic_dual_flow_logcounts_retain_exp_minus1000_cpu",
+    "intrinsic_dual_flow_original_roundoff_mask_matches_scalar_derivative_cpu",
+    "eq9_matches_independent_positive_weight_ratio_cpu",
+    "equal_signed_gradient_does_not_make_dual_channels_equivalent_cpu",
+    "alpha_zero_and_zero_flow_are_bit_exact_noops_cpu",
+    "logspace_preserves_underflowed_weights_and_tiny_reach_cpu",
+    "finite_logflows_below_probability_range_still_change_eq9_cpu",
+    "four_use_contextual_normalizer_oracle_has_exact_paper_update_cpu",
+    "tied_reach_sums_all_four_preupdate_base_chain_uses_cpu",
+    "unreachable_rows_stay_exact_and_nonzero_flow_is_rejected_cpu",
+    "physical_microbatch_flows_add_without_an_extra_average_cpu",
+    "invalid_logflow_representations_are_rejected_without_a_candidate_cpu",
+    "failed_transition_preparation_never_applies_partial_initial_update_cpu",
+    "replacement_keeps_parameter_identity_and_autodiff_context_cpu",
+    "intrinsic_signed_gradients_affect_neural_clip_but_never_adam_cpu",
+    "complement_flow_log_seed_matches_piecewise_loss_and_retains_rare_events",
+    "complement_flow_seed_matches_existing_scalar_autodiff",
+    "source_false_flow_seeds_preserve_present_group_and_logical_document_means",
+    "branch_flow_seeds_preserve_k_and_ignore_padding"
+  ],
+  "collector_sha256": "313332e3a02b79ebbc6a450714cd0619400c15d2801ceeed1c49aa83e5087a51",
+  "collector": "Ignored external operator copied from original runner; same exact ten test invocations/assertions/receipt validation, deadline600 and explicit amendment binding only. Original source and binaries remain09a2dcc. Its SHA is not covered by original build receipt.",
+  "review": {
+    "status": "approved",
+    "file": "H037-io-deadline-review.json",
+    "sha256": "90fdd3c8b40643db9a2b0664382b9afcd9a307ff70e050cec11e8c7daf70965f"
+  },
+  "outcome": "NOT_RUN; execute remaining ten once, stop first failure; retain old timeout and nineteen prior PASS rows verbatim."
+}

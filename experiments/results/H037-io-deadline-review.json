@@ -1,0 +1,14 @@
+{
+  "entry": "H037-dual-flow-runtime",
+  "date": "2026-11-16",
+  "review_type": "independent prospective falsification review",
+  "verdict": "APPROVE",
+  "scope": "Operational deadline only: ten native metadata/migration CPU fixtures use 600 seconds; primitive CPU120, CUDA900, native/authentic1800 remain unchanged. No assertion, numerical tolerance, seed, integrity requirement or quality gate changes.",
+  "technical_points": [
+    "The original 120.133-second FAIL_TIMEOUT remains failed/incomplete evidence, not a numerical failure or PASS. Recorded source/converted/inventory progress supports a longer I/O allowance, not proof that every resource problem is absent.",
+    "Keep execution source 09a2dcc649a3db2baff98456179242f93be44a23 and its successful build receipt/binaries unchanged. Preserve all nineteen current PASS rows without relabelling them as new executions.",
+    "Append the ten explicitly named fixture results, stop on the first failure, and retain original source/plan/build identities plus the approved amendment, review and external collector SHA256, commands, logs and actual deadline600.",
+    "The original build receipt does not cover the ignored collector. Admission is original plan plus this approved operational amendment, not compliance with the original 120-second limit.",
+    "Procedure approved prospectively; collector implementation and runtime outcome are not certified by this review. No checks executed during review."
+  ]
+}
