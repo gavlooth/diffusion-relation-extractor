@@ -1,0 +1,47 @@
+{
+  "kind": "actual_current_native_model_provided_alias_extraction",
+  "source_commit": "6a059f3eaf6fa3770836216209ce69c0b540003e",
+  "build_receipt_sha256": "2d9436c94acfc07909ff1da1b260c06a96d9e44b92860fe3a2b93a25b757a738",
+  "command": [
+    "/home/christos/dre-scratch/gaussian-review-repairs-20261116/target/release/extract",
+    "--bundle",
+    "/home/christos/dre-scratch/triplet-runs/gaussian-soft-diffusion-20261116-2270f00-source7923-20261116T204301Z/run/latest",
+    "--schema",
+    "redfm",
+    "--input",
+    "/home/christos/dre-scratch/gaussian-review-repairs-20261116/artifacts-review/provided-overlap.txt",
+    "--entities",
+    "/home/christos/dre-scratch/gaussian-review-repairs-20261116/artifacts-review/provided-overlap-entities.json",
+    "--report",
+    "/home/christos/dre-scratch/gaussian-review-repairs-20261116/artifacts-review/provided-overlap-report.json"
+  ],
+  "binary_sha256": "c003643c81ea927f260023e0a8b40cf818de86ed08b951a02069ecd67964f05b",
+  "bundle": "/home/christos/dre-scratch/triplet-runs/gaussian-soft-diffusion-20261116-2270f00-source7923-20261116T204301Z/run/latest",
+  "saved_next_step": 7933,
+  "before_members": {
+    "manifest.json": "ead3abda73f43559de9b779b18d39f1eda021f1f2be01027ccb29493a99404b4",
+    "config.json": "c75fae365c8049f16802f1d263cc80ad790058d47bbd1fd8f5b420b9ba2daaca",
+    "model.bpk": "d721f266f6ceac9e79aea92f0b94005b4e6b5fca214a52d72e0f3fe4856ae86b",
+    "tokenizer.model": "84b3a1e92342bfc6792fed0b2caa601a6039765c7ac345ab80171e6381b24907",
+    "tokenizer.json": "6cd22e9e501757bcfb93749184f6e699661554207805ebe25e8072567b681cc6",
+    "optimizer.bpk": "17b6259cf478169bcb0996967f84b0d3fcd690d119095b09044c41a3b7514c2c",
+    "resume.json": "7b45188984a91fc16d3c53e33fe46bd8ab636d350085d46ebb62ef06952ea2ea",
+    "tensor_transfer.json": "574051dc70988dc627403131f0b1e2e378af60836180825a105089f315c10c5c",
+    "optimizer_inventory.json": "45bd77216770159483d8b2aa5072419c6d437833c2cc86b55888ebb9714b72bd"
+  },
+  "status": "PASS",
+  "quality_verdict": false,
+  "started": "2026-11-16T22:45:22.636Z",
+  "interpretation": "Public supplied-entity conversion and complete real CUDA extraction, no labels or quality inference. Manual overlapping-cover CPU/helper and CUDA full-joint regressions are separate evidence.",
+  "seconds": 98.314624364,
+  "exit_code": 0,
+  "timed_out": false,
+  "report": {
+    "path": "/home/christos/dre-scratch/gaussian-review-repairs-20261116/artifacts-review/provided-overlap-report.json",
+    "sha256": "6290d9a003a27b98df224f237326163e8ccb14b91f20780c838028c40c86fa15",
+    "calls": 12
+  },
+  "input_sha256": "2b13212e2f483a366e3da9ff061a9a689d71e7b18cc27ceeb466545b01de3cb2",
+  "entities_sha256": "1f22d886487a4c7bff42939345bc4bf1b479c841482ffeb178b4774246179b3f",
+  "checkpoint_unchanged": true
+}

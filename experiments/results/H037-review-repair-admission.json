@@ -1,0 +1,26 @@
+{
+  "kind": "focused_review_repair_operational_admission",
+  "result": "PASS",
+  "quality_verdict": false,
+  "recorded_at": "2026-11-16T22:47:06.603Z",
+  "source_commit": "6a059f3eaf6fa3770836216209ce69c0b540003e",
+  "build_receipt_sha256": "2d9436c94acfc07909ff1da1b260c06a96d9e44b92860fe3a2b93a25b757a738",
+  "checks": {
+    "path": "/home/christos/dre-scratch/gaussian-review-repairs-20261116/artifacts-review/review-checks.json",
+    "sha256": "6fa6381257033794d1523fb51e3808fe24d88d0f80bf3b906b386f94458509a5",
+    "cpu": 13,
+    "cuda": 4
+  },
+  "public_smoke": {
+    "path": "/home/christos/dre-scratch/gaussian-review-repairs-20261116/artifacts-review/review-public-smoke.json",
+    "sha256": "d6b7ffab0b79e00a799f49d337e2dac2bce4f987a3404ac6ed86ff17635ebbb1",
+    "saved_next_step": 7933,
+    "calls": 12
+  },
+  "retained_prior_admission": {
+    "path": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/artifacts-dual-flow/H037-operational-admission.json",
+    "sha256": "ff495206d41a6b671381f504d1f4fd04f2cb65bba7e975fbb1944895ba27e2ac"
+  },
+  "live_continuation": "NOT_YET_OBSERVED_ON_REPAIRED_REVISION",
+  "quality": "No additional quality evaluation; historical harmful paired results retained, no improvement conclusion."
+}

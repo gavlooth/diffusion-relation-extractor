@@ -1,0 +1,247 @@
+{
+  "entry": "H037-dual-flow-runtime",
+  "kind": "actual_review_repaired_spark_cuda_deployment",
+  "evidence_label": "MEASURED",
+  "status": "DEPLOYED_AND_OBSERVED",
+  "quality_verdict": false,
+  "deployed_at": "2026-11-16T23:47:09+01:00",
+  "source_commit": "6a059f3eaf6fa3770836216209ce69c0b540003e",
+  "source_tree": "d3336113f068787ed914c38b7f0e8e8ec92b3339",
+  "rollback_range": "e5afc7259774b98fc3ed97a436cdef8b3bdb2d5d..6a059f3eaf6fa3770836216209ce69c0b540003e",
+  "steps": 12,
+  "run": "/home/christos/dre-scratch/triplet-runs/gaussian-soft-diffusion-20261116-2270f00-source7923-20261116T204301Z/run",
+  "bundle": "/home/christos/dre-scratch/triplet-runs/gaussian-soft-diffusion-20261116-2270f00-source7923-20261116T204301Z/run/latest",
+  "service": {
+    "name": "dre-shared-scorer-20261101.service",
+    "MainPID": "2394962",
+    "NRestarts": "0",
+    "ActiveState": "active"
+  },
+  "binary": {
+    "path": "/home/christos/dre-scratch/gaussian-review-repairs-20261116/target/release/prod_train",
+    "sha256": "98b9245a36e9b6526438f20f72299b84192fa83647a18a41ccf4f4c193692dcf"
+  },
+  "build": {
+    "command": [
+      "cargo",
+      "build",
+      "--locked",
+      "--release",
+      "--features",
+      "cuda",
+      "-j",
+      "5",
+      "--bin",
+      "prod_train",
+      "--bin",
+      "extract",
+      "--bin",
+      "migrate_soft_diffusion",
+      "--bin",
+      "triplet_influence",
+      "--bin",
+      "eval_modes"
+    ],
+    "code": 0,
+    "commit": "6a059f3eaf6fa3770836216209ce69c0b540003e",
+    "tree": "d3336113f068787ed914c38b7f0e8e8ec92b3339",
+    "cwd": "/home/christos/dre-scratch/gaussian-review-repairs-20261116/source",
+    "seconds": 1283.35,
+    "test_compile_seconds": 1015.28,
+    "integration_compile_seconds": 975.31,
+    "log": "/home/christos/dre-scratch/gaussian-review-repairs-20261116/review-build.log",
+    "complete_receipt_path": "/home/christos/dre-scratch/gaussian-review-repairs-20261116/review-build-receipt.json",
+    "complete_receipt_sha256": "2d9436c94acfc07909ff1da1b260c06a96d9e44b92860fe3a2b93a25b757a738"
+  },
+  "outer_build_job_seconds": 3318.12,
+  "deployment_receipt": {
+    "path": "/home/christos/dre-scratch/triplet-runs/gaussian-soft-diffusion-20261116-2270f00-source7923-20261116T204301Z/deployment.json",
+    "sha256": "633d1463daba259b3ff2f328d8eaab84e9ba78d42ba4f5bb78f89cb89c217bd3"
+  },
+  "current_model_continuation": {
+    "previous_source": "2270f0056bef1647c4bf3e44ff3b65af4dcca40b",
+    "saved_next_step_at_cutover": 7933,
+    "manifest_sha256_at_cutover": "ead3abda73f43559de9b779b18d39f1eda021f1f2be01027ccb29493a99404b4",
+    "conversion": "none; current nativev11 bundle/options/data/cursor retained, no historical v9 roundtrip"
+  },
+  "checks": {
+    "record": "experiments/results/H037-review-repair-checks.json",
+    "cpu": 13,
+    "spark_cuda": 4,
+    "passed": 17,
+    "failed": 0,
+    "ignored": 0,
+    "source_commit": "6a059f3eaf6fa3770836216209ce69c0b540003e"
+  },
+  "public_extraction": {
+    "record": "experiments/results/H037-review-repair-public-smoke.json",
+    "status": "PASS",
+    "seconds": 98.314624364,
+    "calls": 12,
+    "mode": "provided_entities",
+    "saved_next_step": 7933,
+    "checkpoint_unchanged_during_readonly_extraction": true
+  },
+  "admission": {
+    "record": "experiments/results/H037-review-repair-admission.json",
+    "path": "/home/christos/dre-scratch/gaussian-review-repairs-20261116/artifacts-review/review-operational-admission.json",
+    "sha256": "df951d26d430a1354e29374ac0270c4f76d387e39f632e98b28a9be570c8bccc"
+  },
+  "live_observation": {
+    "kind": "actual_indefinite_cuda_continuation",
+    "commit": "6a059f3eaf6fa3770836216209ce69c0b540003e",
+    "minimum_next_step": 7933,
+    "status": "PASS",
+    "started": "2026-11-16T22:48:00.755Z",
+    "updates": [
+      {
+        "step": 7934,
+        "loss": 8742.686096191406,
+        "gradient_norm": 15378.63244895332,
+        "seconds": 649.672220352,
+        "tokens": 8112,
+        "logical_documents": 52,
+        "tokens_per_second": 12.486296544440247,
+        "documents_per_second": 0.08004036246436055,
+        "memory": {
+          "available_bytes": 119963848704,
+          "process_peak_rss_bytes": 1578397696,
+          "process_rss_bytes": 1288613888,
+          "system_total_bytes": 130663235584
+        },
+        "cuda_memory": {
+          "committed_bytes": 2101721088,
+          "peak_committed_bytes": 78004250112,
+          "peak_reserved_bytes": 78004250112,
+          "reserved_bytes": 2101721088
+        },
+        "phase_timing": {
+          "readbacks": {
+            "calls": 161,
+            "seconds": 11.663388380999999
+          },
+          "wall_seconds": 649.6721750090001
+        },
+        "intrinsic_circuit_optimizer": {
+          "alpha": 0.05,
+          "ema": false,
+          "initial_reach": 1,
+          "momentum": false,
+          "reach": "base_chain_d0_initial_d_next_dW_tied_rho_sum_d0_through_d3",
+          "source_policy": "codpula_eq9_base_td_reach_alpha005_no_momentum_neural_adamw_v1",
+          "transition_uses": 4
+        }
+      }
+    ],
+    "quality": "No quality improvement conclusion from this operational observation.",
+    "service": {
+      "MainPID": "2394962",
+      "NRestarts": "0",
+      "ActiveState": "active"
+    },
+    "scheduled40": {
+      "state": {
+        "version": 1,
+        "anchor_step": 3911,
+        "next_boundary": 8160,
+        "models": [
+          "eb712d85db15b535d6c507a3532c7c8d527f7a47b12000982ba7583ce303e355",
+          "750b5e6210df3024f404eca2c29d01fb5a84a99381279ebc405148cfb36eb19f",
+          "2192761c1b5d0a35ab6da3d732e714a3a02195343bc7bc651ea14a1097370f2c",
+          "436d53792a21a8b0f5d10390f41a9f98353c4ff0b99c4296088fd45ebd31d083",
+          "372d9dd5361eff78a3ffc5fc0c0850a113c81d0ae86b97b01dc3fc8b0264570f",
+          "f5f48ca8cab50bb3a5d4af7729142130b1333ed078c46bccf052dcfb2fe1a1d1",
+          "9e55744f5e7b37f327f22d16f4a550648be24171450ea273208fba37713b6a51",
+          "76c809c199d4c987c9bd4940378caf829dfe57ef25abd032014a2d653601792b",
+          "a76c2d0b32d4095030f2c91afb79d8eee0f8a54c4ff32c51dfdf509796af15a9",
+          "15f9335da83d406b1688a5886a1e9e460ad917a5d212ba10796d04e56720ca8d",
+          "cdbac97160e05bce384674f252cbe363ccff608b43c36c9f2ab9ee2e61c8e663",
+          "685ddf360cf4b7cf8d1019d5f87fceec3458739a1a24647e07e958fb12ca186c",
+          "2b4210b8a904a13944dec7744c0466e46cb703071a8861da53cae6c491057ee7",
+          "ac1c4b4b3e5938356738d76256705c9ef836eddf5d1ec6b4eeabbc847fedb82b",
+          "f9880d4b6e409198ac7f5daa03d8b8dd638747c425b8f1271fa8954f5726f12e",
+          "4d9d8aabc877b185e8f7328c71b6bf163d92950d5339967c231849dcea7730ad"
+        ],
+        "outcome": "success",
+        "last_boundary": 7920,
+        "actual_step": 7923,
+        "model_sha256": "4d9d8aabc877b185e8f7328c71b6bf163d92950d5339967c231849dcea7730ad",
+        "error": "Error: /home/christos/.bun/bin/bun exited 1"
+      },
+      "current_run_success": false,
+      "observation": "Normal240-update cadence preserved; an earlier-source result is not a current result."
+    },
+    "operational_bindings": {
+      "timers": "active\nactive",
+      "scheduler": "{ path=/home/christos/.bun/bin/bun ; argv[]=/home/christos/.bun/bin/bun /home/christos/dre-scratch/gaussian-review-repairs-20261116/source/experiments/tools/scheduled-diffusion.mjs --run /home/christos/dre-scratch/triplet-runs/gaussian-soft-diffusion-20261116-2270f00-source7923-20261116T204301Z/scheduled40-config.json ; ignore_errors=no ; start_time=[Mon 2026-11-16 23:47:10 CET] ; stop_time=[Mon 2026-11-16 23:47:10 CET] ; pid=2394997 ; code=exited ; status=0 }",
+      "heartbeat": "{ path=/home/christos/.bun/bin/bun ; argv[]=/home/christos/.bun/bin/bun /home/christos/dre-scratch/gaussian-review-repairs-20261116/source/scripts/training_heartbeat.ts --once --unit dre-shared-scorer-20261101.service --run /home/christos/dre-scratch/triplet-runs/gaussian-soft-diffusion-20261116-2270f00-source7923-20261116T204301Z/run --output /home/christos/dre-scratch/triplet-runs/gaussian-soft-diffusion-20261116-2270f00-source7923-20261116T204301Z/run/heartbeat --metrics /home/christos/dre-scratch/triplet-runs/gaussian-soft-diffusion-20261116-2270f00-source7923-20261116T204301Z/run/metrics.jsonl --checkpoint /home/christos/dre-scratch/triplet-runs/gaussian-soft-diffusion-20261116-2270f00-source7923-20261116T204301Z/run/latest/resume.json --stall-minutes 45 --validation-minutes 180 ; ignore_errors=no ; start_time=[Mon 2026-11-16 23:47:12 CET] ; stop_time=[Mon 2026-11-16 23:47:12 CET] ; pid=2395077 ; code=exited ; status=0 }"
+    },
+    "gpu": "[N/A], [N/A], 95 %",
+    "host_memory": [
+      "MemTotal:       127600816 kB",
+      "MemFree:        19960432 kB",
+      "MemAvailable:   60080628 kB"
+    ],
+    "updated": "2026-11-16T22:59:32.920Z",
+    "checkpoint": {
+      "step": 7934,
+      "manifest_sha256": "7ef7b60c97b3ddcbca3a07042102bfa3e4aed3b79bf11dc960297c5ebd75ff72"
+    },
+    "original_manifest_unchanged": true,
+    "native54": {
+      "status": "NOT_YET_OBSERVED",
+      "interpretation": "No additional quality evaluation required by explicit immediate-deployment instruction; normal training/validation cadence remains unchanged."
+    }
+  },
+  "retained_evidence": {
+    "record": "experiments/results/H037-operational-admission.json",
+    "cpu": 30,
+    "spark_cuda": 13,
+    "native_cuda": 2,
+    "authentic_cuda": 1,
+    "public_executable_types": 3,
+    "public_invocations": 5,
+    "interpretation": "Prior actual executions retained under original source identities for unchanged paths; not rerun or relabelled as fresh6a executions."
+  },
+  "known_limits": {
+    "new_quality": "Repaired native54 not yet observed; no additional evaluation or step-budget experiment launched. Normal training/watchdog/validation cadence unchanged.",
+    "historical_quality_record": "experiments/results/H037-candidate7905-quality.json",
+    "historical_proposed_f1": {
+      "first": 0.5382830626450116,
+      "last": 0.48072562358276644,
+      "paired_difference": -0.05755743906224514,
+      "ci95": [
+        -0.08722404034811851,
+        -0.021730057234197717
+      ],
+      "clusters": 53
+    },
+    "historical_provided_f1": {
+      "first": 0.5971014492753624,
+      "last": 0.5722222222222222,
+      "paired_difference": -0.024879227053140163,
+      "ci95": [
+        -0.07268887084131438,
+        0.036459015575079905
+      ],
+      "eligible": 42,
+      "explicit_preexisting_skips": 12,
+      "clusters": 41
+    },
+    "cost": "First repaired actual update649.6722s/8112tokens/52logicaldocs. Initial227update7926 took1876.6272s/188docs; original20-update reference median51.4656s with different batches/objectives. Not a matched performance comparison or cost success.",
+    "memory": "Live/lifetime-peak CUDA allocator fields are not physical unified-memory usage; nvidia-smi total/used returned N/A. Public extraction peak memory was not recorded.",
+    "completion": "Documented frozen-model completion/self-reinforcement and separate negative auxiliary limitations remain; no objective change authorized or made."
+  },
+  "repair_scope": [
+    "full legal canonical aliases across host/device/supplied circuit/public caller",
+    "original production gold-target identities/events/hashes/slots/traces/unavailable reasons retained",
+    "likelihood description matches document-event document-mean semantics",
+    "same-open-file fresh training-shard digest verification on resume; ordinary inventory cache retained"
+  ],
+  "source_review": "Three independent narrow read-only reviews found no remaining concrete defect after supplied token-order validation repair; not a proof of absence elsewhere.",
+  "operational_launcher_failure": {
+    "error": "Bun1.4.3 rejects stderr stdout string redirection",
+    "fixtures_executed": 0,
+    "resolution": "Direct shell redirection; thirteen CPU identities then executed exactly once."
+  }
+}

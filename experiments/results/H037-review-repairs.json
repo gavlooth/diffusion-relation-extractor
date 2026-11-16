@@ -2,8 +2,9 @@
   "entry":"H037-dual-flow-runtime",
   "kind":"focused_correctness_repairs_after_static_review",
   "date":"2026-11-16",
-  "status":"SOURCE_REPAIRED_EXECUTION_PENDING",
+  "status":"DEPLOYED_AND_OBSERVED",
   "quality_verdict":false,
+  "outcome":{"source_commit":"6a059f3eaf6fa3770836216209ce69c0b540003e","cpu_passed":13,"spark_cuda_passed":4,"failed":0,"ignored":0,"public_supplied_extraction_calls":12,"current_model_saved_cursor_at_cutover":7933,"observed_finite_update_and_saved_cursor":7934,"service":"active","restarts":0,"timers":"both active","checks":"experiments/results/H037-review-repair-checks.json","public_smoke":"experiments/results/H037-review-repair-public-smoke.json","admission":"experiments/results/H037-review-repair-admission.json","deployment_and_live_observation":"experiments/results/H037-review-repair-deployment.json","current_quality":"NOT_YET_OBSERVED; no added evaluation/quality verdict"},
   "owner_instruction":"when as soon as the reviews all land fix and then deploy",
   "scope":"Canonical alias completeness, production fixed-target evidence retention, likelihood description, strict same-open-file training-shard digest verification. No objective, optimizer, model capacity, Gaussian schedule, K12, negative-completion, performance redesign or step-budget experiment.",
   "choices":[
