@@ -417,7 +417,7 @@ fn canonical_alias_completion_entropy_integrates_incoherent_encodings_cpu() {
         &[crate::pointer::SourcePointerDocument {row:0,document:0,first_token:0,text:"",token_offsets:&[(0,0),(0,0)]}],
         Tensor::zeros([2],&device)).unwrap();
     let definitions=relation_vectors(&model,3);
-    let call=model.call(Tensor::zeros([1,1,2],&device),Tensor::zeros([1,1,2],&device),
+    let call=model.call(Tensor::zeros([1,1,2],&device),Tensor::zeros([1,1,3],&device),
         &std::array::from_fn(|_|Tensor::zeros([1,1,3],&device)),&model.endpoint_tables(&context),
         &definitions,&full_relation_domain(&context,3),&Tensor::ones([1,1],&device),&CircuitEvidence::empty(1,1,&device));
     let weights=std::array::from_fn(|field|Some(if field==0 {

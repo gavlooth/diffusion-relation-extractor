@@ -18,9 +18,14 @@ const selected = args.includes('--check') ? args[args.indexOf('--check') + 1] : 
 if (!['cpu', 'device', 'native', 'authentic'].includes(tier) || !Array.isArray(plan[tier]))
   throw new Error('Use a registered --tier cpu|device|native|authentic [--entry H034|H035] [--check NAME] [--from NAME]');
 const first = args.includes('--from') ? args[args.indexOf('--from') + 1] : undefined;
+const through = args.includes('--through') ? args[args.indexOf('--through') + 1] : undefined;
+const end = through === undefined ? plan[tier].length : plan[tier].findIndex(([, name]) => name === through) + 1;
+if (end <= 0) throw new Error('Unknown registered last check');
+const continueAfterFailure = args.includes('--continue-after-failure');
+if (continueAfterFailure && tier !== 'cpu') throw new Error('Failure census is only for CPU admission');
 const start = first === undefined ? 0 : plan[tier].findIndex(([, name]) => name === first);
 if (start < 0) throw new Error('Unknown registered starting check');
-const checks = plan[tier].slice(start).filter(([, name]) => selected === undefined || name === selected);
+const checks = plan[tier].slice(start, end).filter(([, name]) => selected === undefined || name === selected);
 if (!checks.length) throw new Error('No registered check selected');
 const target = process.env.CARGO_TARGET_DIR ?? '/home/heefoo/build-targets/diffusion-relation-extractor';
 const logs = resolve(root, `.agents/${entry}-logs`);
@@ -77,18 +82,24 @@ async function requirePriorAdmission() {
   }
 }
 await requirePriorAdmission();
-async function run(command, environment) {
+async function run(command, environment, deadlineSeconds) {
   console.log(`$ ${command.join(' ')}`);
   const child = Bun.spawn(command, { cwd: root, env: { ...process.env, CARGO_TARGET_DIR: target, ...environment }, stdout: 'pipe', stderr: 'pipe' });
+  let timedOut = false;
+  const timer = deadlineSeconds === undefined ? undefined : setTimeout(() => {
+    timedOut = true; child.kill('SIGKILL');
+  }, deadlineSeconds * 1000);
   const collect = async (stream, output) => {
     const decoder = new TextDecoder(); let text = '';
     for await (const bytes of stream) { const chunk = decoder.decode(bytes, { stream: true }); text += chunk; output.write(chunk); }
     const tail = decoder.decode(); text += tail; output.write(tail); return text;
   };
   const [stdout, stderr, code] = await Promise.all([collect(child.stdout, process.stdout), collect(child.stderr, process.stderr), child.exited]);
-  return { command, code, stdout, stderr };
+  clearTimeout(timer);
+  return { command, code, stdout, stderr, timedOut };
 }
 const prepared = new Map();
+let failed = false;
 for (const [pkg, name] of checks) {
   const started = performance.now();
   const record = { tier, package: pkg, name, status: 'FAIL', timestamp: new Date().toISOString(), sources: {} };
@@ -131,8 +142,13 @@ for (const [pkg, name] of checks) {
     const command = [binary.executable, matches[0], '--exact', '--nocapture'];
     if (tier !== 'cpu') command.push('--ignored');
     await writeFile(resolve(logs, 'in-progress.json'), JSON.stringify({ ...record, command, status: 'RUNNING' }, null, 2) + '\n');
-    const executed = await run(command, environment);
+    record.deadlineSeconds = tier === 'cpu' ? 120 : undefined;
+    const executed = await run(command, environment, record.deadlineSeconds);
     record.execution = executed;
+    if (executed.timedOut) {
+      record.status = 'FAIL_TIMEOUT';
+      throw new Error('CPU admission exceeded120seconds; no numerical result inferred');
+    }
     const summary = executed.stdout.match(/test result: (\w+)\. (\d+) passed; (\d+) failed; (\d+) ignored; (\d+) measured; (\d+) filtered out/);
     if (!summary || executed.code || summary[1] !== 'ok' || Number(summary[2]) !== 1 || Number(summary[3]) !== 0 || Number(summary[4]) !== 0)
       throw new Error('Required assertion did not execute exactly once and pass');
@@ -145,6 +161,10 @@ for (const [pkg, name] of checks) {
   await writeFile(resultPath, JSON.stringify(results, null, 2) + '\n');
   await writeFile(resolve(logs, `${String(results.attempts.length).padStart(3, '0')}-${name}.json`), JSON.stringify(record, null, 2) + '\n');
   console.log(`${record.status}: ${name}`);
-  if (record.status !== 'PASS') process.exit(1);
+  if (record.status !== 'PASS') {
+    failed = true;
+    if (!continueAfterFailure || !record.execution) process.exit(1);
+  }
 }
-console.log('Selected correctness checks passed; overall admission still requires all registered checks and executable evidence.');
+if (failed) { console.log('CPU census retained failures; overall admission remains incomplete.'); process.exitCode = 1; }
+else console.log('Selected correctness checks passed; overall admission still requires all registered checks and executable evidence.');
