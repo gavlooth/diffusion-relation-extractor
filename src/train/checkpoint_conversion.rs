@@ -162,6 +162,18 @@ fn migrate_optimizer(source:&Path,target:&Path,old:&[Tensor],converted:&Converte
     let scalars=reader.scalars().clone();
     let tensors=reader.into_tensors().map_err(weights_error)?;
     super::checkpoint_bundle::validate_optimizer_inventory(old,&tensors,&metadata,&scalars)?;
+    let maximum_ids:BTreeSet<_>=tensors.iter()
+        .filter(|tensor|tensor.name.ends_with(".momentum.max_moment_2"))
+        .map(|tensor|tensor.param_id.expect("validated moment ID")).collect();
+    let maximum=!maximum_ids.is_empty();
+    if maximum {
+        for parameter in old {
+            let Some(id)=parameter.param_id else {continue;};
+            if metadata.contains_key(&id.to_string()) && !maximum_ids.contains(&id) {
+                return Err(invalid(format!("incomplete maximum Adam moment for {} ({id})",parameter.name)));
+            }
+        }
+    }
     // A migration is not allowed to turn missing trained state into a fresh optimizer.
     // Never-trained parameters must already have explicit, checksummed zero moments/time.
     let mut zero_clocks=BTreeSet::new();
@@ -181,7 +193,6 @@ fn migrate_optimizer(source:&Path,target:&Path,old:&[Tensor],converted:&Converte
             return Err(invalid(format!("zero-clock Adam state has nonzero moments for {}",metadata[&id.to_string()])));
         }
     }
-    let maximum=tensors.iter().any(|tensor|tensor.name.ends_with(".momentum.max_moment_2"));
     let mut output=Vec::with_capacity(tensors.len()+converted.initialized.len()*if maximum {3} else {2});
     for tensor in tensors {
         let id=tensor.param_id.expect("validated moment ID");

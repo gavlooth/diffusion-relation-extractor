@@ -1206,7 +1206,7 @@ fn audited_webred_negative_only_predicate_supervises_tuple_complement_gpu() {
     let example = crate::train::production_data::prepare_example(record.clone(), &tokenizer, &labels, 4096).unwrap().unwrap();
     assert_eq!(example.record, record);
     assert!(example.gold.iter().all(|gold|gold.label == config.no_relation_label()));
-    assert!(source_has_known_targets(&example));
+    assert!(!unmatched_empty_known(&example.record.source),"rated negative predicates do not establish exhaustive EMPTY");
     assert_eq!(record.relation_judgement(0, 1, "webred:P1198"), Some(false));
     assert_eq!(record.relation_judgement(0, 1, "webred:P3000"), None);
     assert_eq!(record.relation_judgement(1, 0, "webred:P1198"), None);

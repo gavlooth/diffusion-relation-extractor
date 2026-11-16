@@ -408,6 +408,7 @@ mod tests {
     fn extraction(facts:Vec<RetainedFactDiagnostic>,empty:f32)->Extraction {
         Extraction{
             integration_probe:None,
+            diffusion_times:Vec::new(),
             output:dre_text::ExtractionOutput{source_id:"tiny".into(),source_text_unchanged:true,calibration_status:"missing".into(),
                 entities:Vec::new(),relations:Vec::new(),constraints:Vec::new()},
             step_checks:Vec::new(),slots:Vec::new(),input_ids:Vec::new(),mode:ExtractionMode::ProposedEntities,
@@ -445,6 +446,7 @@ mod tests {
             training_joint_log_p:-5.0,training_factor_log_p:[-1.0;5]};
         let likelihood=DocumentGoldLikelihood{unavailable:None,seconds:0.5,projection:Vec::new(),training_assignment:vec![0],joint_nll:vec![0.25;TRIPLET_STEPS],
             positive_nll:vec![0.2;TRIPLET_STEPS],conditional_empty_nll:vec![0.05;TRIPLET_STEPS],
+            fixed_events:None,fixed_event_sha256_by_step:Vec::new(),
             triples:vec![GoldTripleLikelihood{triple:gold,steps:vec![step(1,Some([Some(5);5])),step(2,None),
                 step(TRIPLET_STEPS,Some([Some(1),Some(3),Some(1),Some(3),Some(2)]))]}]};
         let measured=LossDocument::from_extraction(&example,&extraction(vec![losing],0.0),&config,Some(likelihood));

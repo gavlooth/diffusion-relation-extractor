@@ -254,6 +254,7 @@ fn terminal_public_json_round_trip_scores_native_exact_selected_spans_cpu(){
         report.subject_span=wire.subject_span;report.object_span=wire.object_span;report}).collect();
     let extraction=Extraction{output,step_checks:Vec::new(),slots,input_ids:Vec::new(),
         integration_probe:None,
+        diffusion_times:Vec::new(),
         mode:ExtractionMode::ProposedEntities,average_refinement_steps:TRIPLET_STEPS as f64,slot_steps:vec![TRIPLET_STEPS],output_diagnostics:inventory.diagnostics,
         diagnostics:None,refinement:Default::default(),step_readouts:Vec::new()};
     assert_eq!(crate::eval::modes::extraction_counts(&example,&extraction,&config),[1,0,0]);

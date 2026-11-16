@@ -890,6 +890,7 @@ mod tests {
         }).collect()};
         let extraction=Extraction{
             integration_probe:None,
+            diffusion_times:Vec::new(),
             output:ExtractionOutput{source_id:"tiny".into(),source_text_unchanged:true,calibration_status:"missing".into(),
                 entities,relations:Vec::new(),constraints:Vec::new()},
             step_checks:Vec::new(),slots,input_ids:Vec::new(),mode:ExtractionMode::ProposedEntities,
@@ -1187,6 +1188,7 @@ mod tests {
         };
         let mut extraction=Extraction {
             integration_probe:None,
+            diffusion_times:Vec::new(),
             output:ExtractionOutput {source_id:"fixture".into(),source_text_unchanged:true,calibration_status:"missing".into(),
                 entities:vec![entity("span_0",14,18),entity("span_1",9,12)],relations:vec![],constraints:vec![]},
             step_checks:vec![],slots:vec![slot("span_0","span_1","redfm:R"),slot("span_0","span_1","redfm:R"),

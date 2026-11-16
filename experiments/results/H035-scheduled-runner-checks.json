@@ -1,0 +1,12 @@
+{
+  "entry":"H035-verified-true-diffusion-deployment",
+  "evidence":"MEASURED: ordinary pure scheduler/config/report checks; no model/GPU/service action or deployment admission",
+  "command":"bun test experiments/tools/scheduled-diffusion.test.mjs",
+  "status":"PASS",
+  "counts":{"passed":10,"failed":0,"expect_calls":86,"files":1},
+  "reported_elapsed_ms":72,
+  "sources":{"experiments/tools/scheduled-diffusion.mjs":"bd08494e2ee048bf1ba6433bfa8c1795c411cea16bec14e8cc8ae22fe39375dd","experiments/tools/scheduled-diffusion.test.mjs":"c10dfc37ec8dd9f32d0be76002ca6dc980f8059f2aa63d8743956fd8b334b7bc"},
+  "log":{"path":".agents/H035-scheduled-runner-tests.log","sha256":"d84f3b1f3f2e9ee9d45db96e57a725e9ec692bebdcc868dbef964d87a9b097bd"},
+  "remote_actions":"READ FROM A SOURCE: none; active old scheduler and trainer untouched",
+  "remaining":"READ FROM A SOURCE: deployment config/operational binding and actual CUDA scheduled report execution remain NOT_RUN"
+}

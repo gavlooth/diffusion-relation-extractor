@@ -36,8 +36,11 @@ const sources = ['Cargo.lock', 'crates/dre-relations/src/diffusion_process.rs', 
   'crates/dre-relations/src/triplet_completion.rs', 'crates/dre-relations/src/joint_circuit.rs',
   'crates/dre-relations/src/gpu_sampling.rs', 'crates/dre-relations/src/gpu_byte_evidence.rs',
   'crates/dre-relations/src/circuit_byte_condition.rs', 'crates/dre-relations/src/byte_contraction.rs',
-  'src/train/production_triplet.rs', 'src/train/checkpoint_conversion.rs', 'src/train/checkpoint_conversion_tests.rs',
-  'src/train/production_diffusion_smoke_tests.rs', 'src/extract.rs', 'src/config.rs', ...(plan.extra_sources ?? [])];
+  'crates/dre-relations/src/joint_circuit_shared_root_tests.rs',
+  'src/train/production_triplet.rs', 'src/train/production_gold_likelihood.rs',
+  'src/train/checkpoint_conversion.rs', 'src/train/checkpoint_conversion_tests.rs',
+  'src/train/production_diffusion_smoke_tests.rs', 'src/extract.rs', 'src/eval/diffusion.rs',
+  'src/eval/production_validation.rs', 'src/extract/steps.rs', 'src/config.rs', ...(plan.extra_sources ?? [])];
 async function requirePriorAdmission() {
   if (entry !== 'H035') return;
   const priorPlanPath = resolve(root, 'experiments/results/H034-check-plan.json');

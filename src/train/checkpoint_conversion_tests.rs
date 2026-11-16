@@ -173,7 +173,11 @@ fn conversion_rejects_wrong_pin_identity_and_partial_optimizer_without_publishin
     assert!(migrate_soft_diffusion(&source,&target,SOURCE_COMMIT).is_err());assert!(!target.exists());
     manifest.ablation_switches=old_switches(&read_json(&source.join(CONFIG_FILE)).unwrap());
     let reader=Reader::from_file_exact(source.join(OPTIMIZER_FILE)).unwrap();let paths=reader.metadata().clone();let scalars=reader.scalars().clone();
-    let moments=reader.into_tensors().unwrap();
+    // This fixture deliberately rewrites its optimizer file. Retain owned payloads,
+    // not lazy file-backed readers whose original file is about to be replaced.
+    let moments:Vec<_>=reader.into_tensors().unwrap().into_iter().map(|moment|
+        Tensor::new(moment.name.clone(),moment.dtype,moment.shape.to_vec(),moment.param_id,
+            Bytes::from_bytes_vec(moment.to_bytes().unwrap().to_vec()))).collect();
     let trained_id=table(&source.join(WEIGHTS_FILE))[BIAS].param_id.unwrap();
     let mut missing_paths=paths.clone();missing_paths.remove(&trained_id.to_string());
     let trained_prefix=format!("{trained_id}.");

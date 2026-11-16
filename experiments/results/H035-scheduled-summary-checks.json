@@ -1,0 +1,12 @@
+{
+  "entry":"H035-verified-true-diffusion-deployment",
+  "evidence":"MEASURED: ordinary report-schema correctness checks, not model/GPU/deployment admission or extraction quality",
+  "command":"bun test experiments/tools/scheduled-diffusion-summary.test.mjs",
+  "status":"PASS",
+  "counts":{"passed":11,"failed":0,"expect_calls":82,"files":1},
+  "reported_elapsed_ms":572,
+  "sources":{"experiments/tools/scheduled-diffusion-summary.mjs":"d20c16cef10f7faf20ecfba199cc49eaf16050c7b47931155ee85a819684442d","experiments/tools/scheduled-diffusion-summary.test.mjs":"1a2f5dd0b0f9bbce38710f163de6dcd6be0430dda34734bfd44ea42c564830c0"},
+  "log":{"path":".agents/H035-scheduled-summary-tests.log","sha256":"e20ab1581df456d1b8c5cf7c4f8ec1b3baeed8c1d080b4c0ae3f0027c83a9b18"},
+  "remote_actions":"READ FROM A SOURCE: none; current remote scheduled40 script is not changed or executed by these checks",
+  "remaining":"READ FROM A SOURCE: real model report compatibility and actual installed scheduled40 execution remain NOT_RUN; evaluator source provenance is external, raw boundary meaning requires immutable source/tokenizer identity"
+}

@@ -177,7 +177,8 @@ fn gaussian_diffusion_authentic_frozen_v9_resume_extract_smoke_gpu(){
     assert_eq!(expected,FROZEN_MANIFEST_SHA256);
     assert_eq!(checkpoint_bundle::checksum(&source.join(MANIFEST_FILE)).unwrap(),expected);
     let original=checkpoint_bundle::verified_bundle_manifest(&source).unwrap();
-    assert_eq!(original.version,9);assert_eq!(original.optimizer_steps,6567);
+    assert_eq!(original.ablation_switches["model"],"multilingual_semantic_relation_soft_diffusion_z16_v9");
+    assert_eq!(original.optimizer_steps,6567);
     let old_resume=production_checkpoint::read_resume(&source.join(production_checkpoint::RESUME_FILE)).unwrap();
     let old_config:Value=serde_json::from_slice(&std::fs::read(source.join("config.json")).unwrap()).unwrap();
     let output=ProbeOutput::new(&source);let converted=output.path.join("converted");
