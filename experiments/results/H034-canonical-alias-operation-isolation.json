@@ -1,7 +1,7 @@
 {
   "entry":"H034-true-soft-diffusion-implementation",
   "required_case":"canonical_alias_completion_entropy_integrates_incoherent_encodings_cpu",
-  "required_case_status":"CURRENT_SOURCE_WHOLE_TEST_TIMEOUT_RETAINED_OPERATION_PROBES_PASSED",
+  "required_case_status":"CURRENT_SOURCE_WHOLE_TEST_PASSED_AFTER_OPERATION_ISOLATION",
   "negative_evidence":"MEASURED: H034-canonical-regression-checks.json records120second timeout while the large canonicalCPUlaw/sampling fixture was concurrently running; earlier compatible source case passed65.808seconds. No numerical assertion failure was returned.",
   "semantic_diagnosis":"READ FROM A SOURCE: this fixture uses CircuitCall::weighted(weights), which does not setno_relation, then with_document_root(no_relationNone). The production repair changesonlySome(no_relation) branches, so newlyactivatedcanonicalEMPTYbranches cannot cause this fixture's slowdown. A temporary diagnostic explicitly assertedroot.no_relation.is_none().",
   "execution":{"backend":"actualDevice::cpu().autodiff CubeCPU, not NdArray or scalar replacement","one_attempt_per_operation":true,"deadline_each_seconds":120,"command_seconds_including_compile":70.88,"executable_sha256":"ceee2d2d783d7aa87625c4e0d19303fac4c975c45a90107939b61826a37e9491","log":".agents/H034-cpu-alias-operation-probes.log","raw_results":".agents/H034-cpu-alias-operation-probes.json"},
@@ -10,6 +10,6 @@
     {"name":"all16canonicalalias_union_NLL","status":"PASS","passed":1,"failed":0,"ignored":0,"seconds":36.927587181,"value":0.0,"assertion":"originalclose(value,0.0,2e-5)"},
     {"name":"singleencoding_NLL","status":"PASS","passed":1,"failed":0,"ignored":0,"seconds":14.105755131,"value":2.7725887298583984,"assertion":"originalvalue>0.1"}
   ],
-  "interpretation":"MEASURED: every original numerical assertion succeeds in finite isolated CPUoperations; aliasunion dominates(36.9seconds) versus singleencoding14.1seconds and partition1.9seconds. GUESS: earlier whole-test timeout reflects CPUJIT/resource contention, not a proven root cause; no intrinsicbackendincompatibility or performanceimprovement claimed. KeepcaseCPU and run its unchanged requiredtest oncealone after isolation; do not moveitGPU or relaxassertions.",
+  "interpretation":"MEASURED: everyoriginalassertionpassedinisolatedCPUoperations; afterisolationtheunchangedrequiredwholeCPUtestcompleted1PASS0fail0ignoredin34.165822575secondstotal(H034-canonical-regression-checks.json),andallother7currentcanonicalCPUregressionspassed. Earlier120secondtimeoutretained. GUESS: resource/JITcontentionexplainsit,butnotadiagnoseduniversalrootcauseoraperformanceimprovement. NoGPUmoveorassertionrelaxation.",
   "cleanup":"READ FROM A SOURCE: temporary operation-level test/instrumentation removed after receipts; no production behavior was changed. A misconfigured first diagnostic compile was cancelled before an execution receipt; first configured compile exposed seven double-referenceTensorCreationOptions errors in the newlyparameterized fixture helper, corrected devicearguments and retained compileerrors. Those failures are engineering negatives, not numericalresults."
 }

@@ -1,0 +1,20 @@
+{
+  "entry": "H034-true-soft-diffusion-implementation",
+  "status": "CPU_THEORY_NUMERIC_CHECK_PASSED_NOT_DEVICE_ADMISSION",
+  "kind": "analytic_f32_budget_constants_and_exhaustive_host_midpoints",
+  "uniforms": 8388608,
+  "gpuFullUlp": 1.1920928955078125e-7,
+  "gamma128": 0.000015259021896696422,
+  "gamma74": 0.000008821565246084716,
+  "gamma256": 0.00003051850947599719,
+  "radiusRelativeEnvelope": 0.000008165977635643529,
+  "phaseEnvelope": 7.490142351636954e-7,
+  "rawExtraBeyondCos": 0.000009694162132259618,
+  "logRelativeTail": 1.5373173391821243e-9,
+  "hostF32MaxRelativeLogError": 2.1124305760139038e-7,
+  "maximumSignedAngle": 3.141592264175415,
+  "piMargin": 3.8941437807693546e-7,
+  "interpretation": "MEASURED: host CPU math/domain check only, not actual GPU parity/native/model admission; prospective critic still required before changed registered device criterion.",
+  "scope": "MEASURED: dependency-free Bun host-f32 exhaustive8,388,608midpoints and analyticgamma/tail/phaseinequalities. ActualdefaultVulkanrounding is enclosedanalyticallybyfullULP; hostexhaustionisRTE,notGPUexecution. NochangedregisteredGPUcriterionexecutedyet.",
+  "log": ".agents/H034-gaussian-budget-derivation.log"
+}

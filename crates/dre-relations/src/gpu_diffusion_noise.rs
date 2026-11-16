@@ -1,7 +1,8 @@
 //! Counter-indexed Gaussian draws. Only stream identities are uploaded; GPU draws
 //! and centered-subspace reductions never download annotation state.
 //! Two 32-bit counter hashes provide open 23-bit midpoint uniforms in
-//! [2^-24, 1-2^-24]; Box–Muller uses f32 operations on every device.
+//! [2^-24, 1-2^-24]; v2 uses a stable near-one logarithm and signed-angle
+//! Box–Muller, sharing the ordered f32 expression with the CPU oracle.
 use burn::backend::{Backend, TensorMetadata, backend_extension,
     fusion::custom::TensorSpec, ops::FloatTensorOps, tensor::{FloatTensor, IntTensor},
     wgpu::{CubeBackend, CubeTensor}};
@@ -27,6 +28,41 @@ fn mix_word(value: u32) -> u32 {
     x=(x^(x>>15u32))*0x846ca68bu32;
     x^(x>>16u32)
 }
+// Native log's absolute error near one can exceed |ln(u)|. For u >= 1/2,
+// z is in [-1/3, 0): the positive eight-term atanh polynomial preserves
+// the negative sign and has relative truncation error <= (1/3)^16/(17*(1-1/9)).
+#[cube]
+fn stable_log_uniform(u:f32)->f32 {
+    if u>=0.5f32 {
+        let z=(u-1.0f32)/(u+1.0f32);
+        let square=z*z;
+        let mut polynomial=1.0f32/15.0f32;
+        polynomial=1.0f32/13.0f32+square*polynomial;
+        polynomial=1.0f32/11.0f32+square*polynomial;
+        polynomial=1.0f32/9.0f32+square*polynomial;
+        polynomial=1.0f32/7.0f32+square*polynomial;
+        polynomial=1.0f32/5.0f32+square*polynomial;
+        polynomial=1.0f32/3.0f32+square*polynomial;
+        polynomial=1.0f32+square*polynomial;
+        2.0f32*z*polynomial
+    } else {
+        u.ln()
+    }
+}
+#[cube]
+fn signed_angle(v:f32)->f32 {
+    // The midpoint subtraction is exact; both rounded extreme products remain
+    // strictly inside [-pi, pi], where Vulkan specifies native cosine accuracy.
+    6.283185307179586f32*(v-0.5f32)
+}
+#[cube]
+fn normal_from_uniforms(u:f32,v:f32)->f32 {
+    let logarithm=stable_log_uniform(u);
+    let radius=(-2.0f32*logarithm).sqrt();
+    let angle=signed_angle(v);
+    // cos(2*pi*v) = -cos(2*pi*(v-1/2)) in real arithmetic.
+    -radius*angle.cos()
+}
 #[cube(launch,address_type="dynamic")]
 fn normal_kernel(streams: &View<i32>, legal: &View<f32>, output: &mut View<f32>) {
     let index=ABSOLUTE_POS as usize; let width=output.shape(1);
@@ -43,12 +79,9 @@ fn normal_kernel(streams: &View<i32>, legal: &View<f32>, output: &mut View<f32>)
     let counter=u32::cast_from(coordinate);
     let word1=mix_word(first^mix_word(counter*2u32));
     let word2=mix_word(second^mix_word(counter*2u32+1u32));
-    let u=(f32::cast_from(word1>>9u32)+0.5f32)/8388608.0f32;
-    let v=(f32::cast_from(word2>>9u32)+0.5f32)/8388608.0f32;
-    let logarithm=u.ln();
-    let radius=(-2.0f32*logarithm).sqrt();
-    let angle=6.283185307179586f32*v;
-    output[output_index]=radius*angle.cos();
+    let u=open_uniform(word1);
+    let v=open_uniform(word2);
+    output[output_index]=normal_from_uniforms(u,v);
 }
 // Ascending legal-coordinate addition is independent of padded axis length and
 // physical packing; a generic padded reduction can change its rounding tree.
@@ -62,7 +95,8 @@ fn mean_kernel(values:&View<f32>,legal:&View<f32>,output:&mut View<f32>) {
             sum+=values[row*values.stride(0)+coordinate*values.stride(1)];count+=1.0;
         }
     }
-    let output_index=row*output.stride(0);output[output_index]=sum/count;
+    let output_index=row*output.stride(0);
+    output[output_index]=if count>0.0 {sum/count}else{0.0};
 }
 impl IndexedNormalOps for CubeBackend {
     fn indexed_normal(template: CubeTensor, streams: CubeTensor, legal: CubeTensor) -> (CubeTensor,CubeTensor) {
@@ -102,17 +136,19 @@ pub(crate) fn stream(seed:u64, occurrence:u64, logical_slot:usize, field:usize,
 fn scalar_mix(mut x:u32)->u32 {
     x=(x^(x>>16)).wrapping_mul(0x7feb352d);x=(x^(x>>15)).wrapping_mul(0x846ca68b);x^(x>>16)
 }
-fn open_uniform(word:u32)->f32 { ((word>>9) as f32+0.5f32)/8388608.0f32 }
+#[cube]
+fn open_uniform(word:u32)->f32 {
+    // Exact power-of-two multiplication preserves the open midpoint even on
+    // devices where division is only guaranteed within 2.5 ULP.
+    ((word>>9u32) as f32+0.5f32)*1.1920928955078125e-7f32
+}
 /// CPU oracle with the device's finite uniforms and ordered f32 operations.
 pub fn normal_oracle(stream:[u32;2], coordinate:usize)->f32 {
     let counter=coordinate as u32;
     let first=scalar_mix(stream[0]^scalar_mix(counter.wrapping_mul(2)));
     let second=scalar_mix(stream[1]^scalar_mix(counter.wrapping_mul(2).wrapping_add(1)));
     let u=open_uniform(first);let v=open_uniform(second);
-    let logarithm=u.ln();
-    let radius=(-2.0f32*logarithm).sqrt();
-    let angle=std::f32::consts::TAU*v;
-    radius*angle.cos()
+    normal_from_uniforms(u,v)
 }
 pub(crate) fn normal(template:Tensor<2>, streams:&[[u32;2]], enabled:&[bool],legal:Tensor<2,Bool>)->Tensor<2> {
     let template=template.inner();let legal=legal.float().inner();let shape=template.dims();let rows=shape[0];
@@ -151,6 +187,24 @@ mod tests {
         assert_eq!(open_uniform(u32::MAX),1.0f32-2.0f32.powi(-24));
         assert_eq!(open_uniform(511),open_uniform(0));
         assert_ne!(open_uniform(512),open_uniform(0));
+        let epsilon=2.0f64.powi(-24);
+        let log_budget=128.0*epsilon/(1.0-128.0*epsilon);
+        for u in [open_uniform(0),open_uniform(512),open_uniform(0x7fff_ffff),
+            0.5f32,open_uniform(0x8000_0000),open_uniform(u32::MAX-512),open_uniform(u32::MAX)] {
+            let logarithm=stable_log_uniform(u);
+            let exact=f64::from(u).ln();
+            assert!(logarithm.is_finite() && logarithm<0.0);
+            assert!((f64::from(logarithm)-exact).abs()<=log_budget*exact.abs());
+            assert!((-2.0f32*logarithm).sqrt().is_finite());
+            for v in [open_uniform(0),open_uniform(0x7fff_ffff),
+                open_uniform(0x8000_0000),open_uniform(u32::MAX)] {
+                let angle=signed_angle(v);
+                assert!(f64::from(angle).abs()<std::f64::consts::PI);
+                assert!(normal_from_uniforms(u,v).is_finite());
+            }
+        }
+        let tail_bound=(1.0f64/3.0).powi(16)/(17.0*(1.0-1.0/9.0));
+        assert!(tail_bound<1.6e-9);
     }
     #[test] fn indexed_normals_are_finite_and_identity_separated() {
         let a=stream(7,11,3,2,12,4,9);let b=stream(7,11,3,2,12,4,10);

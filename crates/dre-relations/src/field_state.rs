@@ -218,6 +218,10 @@ fn convert3(value:Tensor<3>,autodiff:bool)->Tensor<3> {
 fn convert4(value:Tensor<4>,autodiff:bool)->Tensor<4> {
     if autodiff { value.inner().autodiff().detach() } else { value.inner().detach() }
 }
+fn gaussian_affine<const D:usize>(previous:Tensor<D>,mean:Tensor<D>,noise:Tensor<D>,
+    a:Tensor<D>,b:Tensor<D>,sigma:Tensor<D>,legal:Tensor<D,Bool>)->Tensor<D> {
+    (previous*a+mean*b+noise*sigma).mask_fill(legal.bool_not(),0.0)
+}
 impl FieldState {
     pub fn hidden(plan:&SlotPlan,domains:&RelationDomains,reference:&FieldReference,labels:usize,no_relation:usize)->Result<Self,String> {
         let batch=plan.batch();let queries=plan.slots_per_row();let owners=batch*queries;let device=reference.positions.device();
@@ -329,8 +333,10 @@ impl FieldState {
         let e=parameters.slice([0..owners,1..5,0..3]).reshape([batch,queries,4,3]);
         let rp=|coordinate|r.clone().slice([0..batch,0..queries,coordinate..coordinate+1]);
         let ep=|coordinate|e.clone().slice([0..batch,0..queries,0..4,coordinate..coordinate+1]);
-        let relation=(self.relation_y.clone()*rp(0)+relation_mean*rp(1)+relation_noise*rp(2)).mask_fill(self.relation_legal.clone().bool_not(),0.0);
-        let endpoint=(self.endpoint_y.clone()*ep(0)+endpoint_mean*ep(1)+endpoint_noise*ep(2)).mask_fill(endpoint_legal.bool_not(),0.0);
+        let relation=gaussian_affine(self.relation_y.clone(),relation_mean,relation_noise,
+            rp(0),rp(1),rp(2),self.relation_legal.clone());
+        let endpoint=gaussian_affine(self.endpoint_y.clone(),endpoint_mean,endpoint_noise,
+            ep(0),ep(1),ep(2),endpoint_legal);
         self.relation_y=self.relation_y.clone().mask_where(changed_mask.clone().expand([batch,queries,labels]),relation);
         self.endpoint_y=self.endpoint_y.clone().mask_where(changed_mask.clone().unsqueeze_dim::<4>(2).expand([batch,queries,4,maximum]),endpoint);
         self.clean=self.clean.clone().mask_where(changed_mask.expand([batch,queries,5]),selected);
@@ -608,18 +614,289 @@ mod tests {
         assert_eq!(values(state.inactive())[1],1.0);
         assert_eq!(values(state.endpoint_inactive(0))[0],0.0);
     }
+    // Host f32 uses round-to-nearest (half an ULP). Vulkan does not request RTE:
+    // its implementation-defined rounding permits <=1 full ULP of error.
+    // Keep the two units explicit; no GPU bound assumes host rounding mode.
+    const CPU_UNIT_ROUNDOFF:f64=1.0/16777216.0;
+    const GPU_UNIT_ROUNDOFF:f64=1.0/8388608.0;
+    fn gamma(unit_roundoff:f64,operations:usize)->f64 {
+        let product=operations as f64*unit_roundoff;assert!(product<1.0);product/(1.0-product)
+    }
+    fn gpu_gamma(operations:usize)->f64 {gamma(GPU_UNIT_ROUNDOFF,operations)}
+    fn cpu_gamma(operations:usize)->f64 {gamma(CPU_UNIT_ROUNDOFF,operations)}
+    fn gamma64(operations:usize)->f64 {gamma(f64::EPSILON/2.0,operations)}
+    fn ideal_normal(stream:[u32;2],coordinate:usize)->(f64,f64) {
+        // Reconstruct the exact open midpoint uniforms independently of the f32
+        // oracle. Evaluate the original Box--Muller map, not the v2 approximation.
+        let mix=|mut x:u32| {
+            x=(x^(x>>16)).wrapping_mul(0x7feb352d);
+            x=(x^(x>>15)).wrapping_mul(0x846ca68b);x^(x>>16)
+        };
+        let counter=coordinate as u32;
+        let first=mix(stream[0]^mix(counter.wrapping_mul(2)));
+        let second=mix(stream[1]^mix(counter.wrapping_mul(2).wrapping_add(1)));
+        let u=((first>>9) as f64+0.5)/8388608.0;
+        let v=((second>>9) as f64+0.5)/8388608.0;
+        let radius=(-2.0*u.ln()).sqrt();
+        (radius*(std::f64::consts::TAU*v).cos(),radius)
+    }
+    fn centered_noise_reference(stream:[u32;2],coordinates:&[usize],width:usize)->(Vec<f32>,Vec<f64>) {
+        let n=coordinates.len();assert!(n>0&&n<=1<<24);
+        let mut cpu=vec![0.0f32;width];let mut ideal=vec![0.0f64;width];let mut raw_error=vec![0.0f64;width];
+        let mut cpu_sum=0.0f32;let mut ideal_sum=0.0f64;
+        let mut ideal_absolute_sum=0.0;let mut gpu_absolute_sum=0.0;let mut raw_error_sum=0.0;
+        for &coordinate in coordinates {
+            cpu[coordinate]=crate::gpu_diffusion_noise::normal_oracle(stream,coordinate);
+            let (value,radius)=ideal_normal(stream,coordinate);ideal[coordinate]=value;
+            // Vulkan 1.4.368, precision-operation Table 116:
+            // https://registry.khronos.org/vulkan/specs/latest/html/vkspec.html#spirvenv-precision-operation
+            // cos has absolute error <= 2^-11 ONLY on [-pi,pi]. The v2 signed
+            // angle stays inside that interval; v-.5 is exact for these uniforms.
+            // All following gamma bounds use the full-ULP GPU unit above.
+            // For u>=.5, z has gamma6 error, z^2 gamma13. The positive degree-7
+            // Horner polynomial costs at most 91+1+14+6+1 = 113 GPU units of
+            // roundoff, and its relative omitted tail is <1.6e-9, so gamma128
+            // bounds log. For u<.5 native log is <=3 ULP (<=3 GPU units relative).
+            // Half the log error plus sqrt's inherited 2-ULP inverse-sqrt and
+            // 2.5-ULP division error fits gamma74. The rounded TAU and angle
+            // contribute at most pi*gamma2 absolute phase error. Cos is
+            // 1-Lipschitz in its argument. Radius, phase, final multiplication
+            // and their cross terms (including f64 reference rounding) fit
+            // gamma256. This bound is derived, not fitted to a device residual.
+            raw_error[coordinate]=radius*(1.0/2048.0+gpu_gamma(256));
+            cpu_sum+=cpu[coordinate];ideal_sum+=value;ideal_absolute_sum+=value.abs();
+            gpu_absolute_sum+=value.abs()+raw_error[coordinate];raw_error_sum+=raw_error[coordinate];
+        }
+        let cpu_mean=cpu_sum/n as f32;let ideal_mean=ideal_sum/n as f64;
+        // The GPU adds legal coordinates in ascending order. Its count is exact
+        // up to 2^24, so no padded entries or count-rounding term enters here.
+        // gamma(n-1)*sum|raw| bounds the ordered sum; include the f64 sum's
+        // rounding too. A 2.5-ULP normal division is <=2.5 GPU units relative,
+        // conservatively enclosed by gamma5. Finally bound the centered
+        // subtraction's absolute error using the full-ULP GPU arithmetic unit.
+        let sum_error=gpu_gamma(n-1)*gpu_absolute_sum+gamma64(n)*ideal_absolute_sum;
+        let mut mean_error=(raw_error_sum+sum_error)/n as f64;
+        mean_error+=gpu_gamma(5)*(ideal_mean.abs()+mean_error);
+        let mut error=vec![0.0f64;width];
+        for &coordinate in coordinates {
+            cpu[coordinate]-=cpu_mean;
+            let centered_ideal=ideal[coordinate]-ideal_mean;
+            let subtraction_error=gpu_gamma(1)*(ideal[coordinate].abs()+raw_error[coordinate]+ideal_mean.abs()+mean_error);
+            // Triangle inequality includes the ACTUAL CPU ordered-f32 reference
+            // error, not an assumption that the f32 oracle is the ideal normal.
+            error[coordinate]=raw_error[coordinate]+mean_error+subtraction_error
+                +(f64::from(cpu[coordinate])-centered_ideal).abs();
+        }
+        (cpu,error)
+    }
+    struct ParityField {
+        owner:usize,field:usize,coordinates:Vec<usize>,selected:usize,identity:Option<(u64,usize)>,
+    }
+    struct ParityAxis { width:usize,fields:Vec<ParityField> }
+    struct ParityStep {
+        mean:Vec<f32>,noise:Vec<f32>,noise_error:Vec<f64>,a:Vec<f32>,b:Vec<f32>,sigma:Vec<f32>,
+    }
+    impl ParityAxis {
+        fn new(state:&FieldState,assignments:&[Option<FieldAssignment>],keys:&[Vec<u64>],endpoint:bool)->Self {
+            let width=if endpoint {state.reference.maximum}else{state.relation_y.dims()[2]};
+            let mut fields=Vec::new();
+            for owner in 0..state.times.len() {
+                let identity=state.reference.owner_document(owner).map(|(row,document)|
+                    (keys[row][document],state.reference.logical_slot(owner).unwrap()));
+                let selected=identity.map(|_|state.canonical_assignment(owner,assignments[owner].as_ref().unwrap()).unwrap());
+                for field in if endpoint {1..5}else{0..1} {
+                    let mut coordinates=if field==0 {state.relation_supports[owner].as_ref().clone()}
+                        else if identity.is_some() {(0..state.reference.endpoint_support_size(owner)).collect()}
+                        else {vec![state.reference.inactive_index(owner)]};
+                    coordinates.sort_unstable();
+                    fields.push(ParityField {owner,field,coordinates,selected:selected.map_or(0,|values|values[field]),identity});
+                }
+            }
+            Self {width,fields}
+        }
+        fn legal(&self)->Vec<bool> {
+            let mut legal=vec![false;self.fields.len()*self.width];
+            for (row,field) in self.fields.iter().enumerate() {
+                for &coordinate in &field.coordinates {legal[row*self.width+coordinate]=true;}
+            }
+            legal
+        }
+        fn exact(&self)->Vec<bool> {
+            let mut exact=vec![true;self.fields.len()*self.width];
+            for (row,field) in self.fields.iter().enumerate() {
+                if field.identity.is_some()&&field.coordinates.len()>1 {
+                    for &coordinate in &field.coordinates {exact[row*self.width+coordinate]=false;}
+                }
+            }
+            exact
+        }
+        fn step(&self,sources:&[usize],destinations:&[usize],seed:u64,purpose:usize,direct:bool)->ParityStep {
+            let rows=self.fields.len();let size=rows*self.width;
+            let mut step=ParityStep {mean:vec![0.0;size],noise:vec![0.0;size],noise_error:vec![0.0;size],
+                a:vec![0.0;rows],b:vec![0.0;rows],sigma:vec![0.0;rows]};
+            for (row,field) in self.fields.iter().enumerate() {
+                let Some((occurrence,logical_slot))=field.identity else {continue;};
+                let n=field.coordinates.len();let destination=destinations[field.owner];let source=sources[field.owner];
+                let grid=schedule(n).unwrap();
+                let (a,b,variance)=if n==1 {(0.0,0.0,0.0)}
+                    else if direct {
+                        if destination==STEPS {(0.0,0.0,0.0)}
+                        else {let at=grid.rows[destination];(0.0,at.a,at.variance)}
+                    } else {let bridge=grid.bridge(source,destination).unwrap();(bridge.a,bridge.b,bridge.variance)};
+                step.a[row]=a as f32;step.b[row]=b as f32;step.sigma[row]=variance.sqrt() as f32;
+                for &coordinate in &field.coordinates {
+                    step.mean[row*self.width+coordinate]=(if coordinate==field.selected {1.0f32}else{0.0})-1.0/n as f32;
+                }
+                if variance>0.0 {
+                    let stream=crate::gpu_diffusion_noise::stream(seed,occurrence,logical_slot,field.field,
+                        if direct {STEPS+1}else{source},destination,purpose);
+                    let (noise,error)=centered_noise_reference(stream,&field.coordinates,self.width);
+                    step.noise[row*self.width..(row+1)*self.width].copy_from_slice(&noise);
+                    step.noise_error[row*self.width..(row+1)*self.width].copy_from_slice(&error);
+                }
+            }
+            step
+        }
+    }
+    impl ParityStep {
+        fn propagate(&self,width:usize,previous:&[f64])->Vec<f64> {
+            assert_eq!(previous.len(),self.noise_error.len());
+            previous.iter().zip(&self.noise_error).enumerate().map(|(index,(&old,&noise))| {
+                let row=index/width;
+                // The shared affine map is A*previous+B*mean+sigma*noise.
+                // B and the clean mean are identical inputs; only A*previous
+                // and sigma*noise propagate Gaussian disagreement. gamma5
+                // also covers rounding of those input perturbations through
+                // three multiplies and two adds. Original residual criteria
+                // still cover arithmetic independent of the Gaussian inputs.
+                (1.0+gpu_gamma(5))*(f64::from(self.a[row]).abs()*old+f64::from(self.sigma[row]).abs()*noise)
+            }).collect()
+        }
+    }
+    fn shared_noise_affine<const D:usize>(device:&Device,axis:&ParityAxis,shape:[usize;D],scalar_shape:[usize;D],
+        steps:[&ParityStep;2]) {
+        let cpu=Device::ndarray();let legal=axis.legal();let exact=axis.exact();let size=legal.len();
+        let mut actual=Tensor::zeros(shape,device);let mut expected=Tensor::zeros(shape,&cpu);
+        let mut ideal=vec![0.0f64;size];let mut gpu_enclosure=vec![0.0f64;size];let mut cpu_enclosure=vec![0.0f64;size];
+        for (step_index,step) in steps.into_iter().enumerate() {
+            // Both backends receive the SAME host f32 mean, coefficients and
+            // centered noise, and execute the actual production helper. No
+            // native Gaussian-function allowance is permitted in this check.
+            actual=gaussian_affine(actual,float(step.mean.clone(),shape,device),float(step.noise.clone(),shape,device),
+                float(step.a.clone(),scalar_shape,device),float(step.b.clone(),scalar_shape,device),
+                float(step.sigma.clone(),scalar_shape,device),boolean(legal.clone(),shape,device));
+            expected=gaussian_affine(expected,float(step.mean.clone(),shape,&cpu),float(step.noise.clone(),shape,&cpu),
+                float(step.a.clone(),scalar_shape,&cpu),float(step.b.clone(),scalar_shape,&cpu),
+                float(step.sigma.clone(),scalar_shape,&cpu),boolean(legal.clone(),shape,&cpu));
+            let gpu_values=values(actual.clone());let cpu_values=values(expected.clone());
+            let mut maximum_difference=0.0f64;
+            for index in 0..size {
+                if exact[index] {assert_eq!(gpu_values[index],0.0);assert_eq!(cpu_values[index],0.0);continue;}
+                let row=index/axis.width;let a=f64::from(step.a[row]);let b=f64::from(step.b[row]);
+                let sigma=f64::from(step.sigma[row]);let mean=f64::from(step.mean[index]);let noise=f64::from(step.noise[index]);
+                let exact_products=(b*mean).abs()+(sigma*noise).abs();
+                let gpu_condition=a.abs()*(ideal[index].abs()+gpu_enclosure[index])+exact_products;
+                let cpu_condition=a.abs()*(ideal[index].abs()+cpu_enclosure[index])+exact_products;
+                let next=a*ideal[index]+b*mean+sigma*noise;
+                // Three products plus two additions give gamma5 times the
+                // absolute product sum. Vulkan's vendor path marks FAdd/FSub/
+                // FMul NoContraction, but does NOT enforce RTE: use its full-ULP
+                // unit, separately from the host's half-ULP RTE unit. Propagate
+                // each backend's own previous enclosure and account for the
+                // five f64 reference operations separately. A direct backend
+                // comparison needs BOTH errors, not either single enclosure.
+                let gpu_bound=a.abs()*gpu_enclosure[index]+(gpu_gamma(5)+gamma64(5))*gpu_condition;
+                let cpu_bound=a.abs()*cpu_enclosure[index]+(cpu_gamma(5)+gamma64(5))*cpu_condition;
+                let cpu_error=(f64::from(cpu_values[index])-next).abs();
+                let gpu_error=(f64::from(gpu_values[index])-next).abs();
+                let difference=(f64::from(gpu_values[index])-f64::from(cpu_values[index])).abs();
+                assert!(cpu_error<=cpu_bound,"host-noise CPU rank {D} step {step_index} coordinate {index}: {cpu_error} > {cpu_bound}");
+                assert!(gpu_error<=gpu_bound,"host-noise GPU rank {D} step {step_index} coordinate {index}: {gpu_error} > {gpu_bound}");
+                assert!(difference<=gpu_bound+cpu_error,"host-noise backend difference exceeds both affine errors");
+                maximum_difference=maximum_difference.max(difference);ideal[index]=next;
+                gpu_enclosure[index]=gpu_bound;cpu_enclosure[index]=cpu_bound;
+            }
+            eprintln!("identical-host-noise affine rank {D} step {step_index}: max CPU/GPU difference={maximum_difference:e}");
+        }
+    }
+    struct GpuParityBudget {
+        relation_exact:Vec<bool>,endpoint_exact:Vec<bool>,direct_relation:Vec<f64>,direct_endpoint:Vec<f64>,
+        bridge_relation:Vec<f64>,bridge_endpoint:Vec<f64>,endpoint_log:Vec<f64>,
+    }
+    impl GpuParityBudget {
+        fn new(device:&Device,state:&FieldState,assignments:&[Option<FieldAssignment>],keys:&[Vec<u64>],
+            times:&[usize],destinations:&[usize])->Self {
+            let relation=ParityAxis::new(state,assignments,keys,false);let endpoint=ParityAxis::new(state,assignments,keys,true);
+            let hidden=vec![STEPS;times.len()];
+            let rd=relation.step(&hidden,times,11,7,true);let ed=endpoint.step(&hidden,times,11,7,true);
+            let rb=relation.step(times,destinations,19,8,false);let eb=endpoint.step(times,destinations,19,8,false);
+            let [batch,queries,labels]=state.relation_y.dims();let maximum=state.reference.maximum;
+            shared_noise_affine(device,&relation,[batch,queries,labels],[batch,queries,1],[&rd,&rb]);
+            shared_noise_affine(device,&endpoint,[batch,queries,4,maximum],[batch,queries,4,1],[&ed,&eb]);
+            let direct_relation=rd.propagate(relation.width,&vec![0.0;rd.noise.len()]);
+            let direct_endpoint=ed.propagate(endpoint.width,&vec![0.0;ed.noise.len()]);
+            let bridge_relation=rb.propagate(relation.width,&direct_relation);
+            let bridge_endpoint=eb.propagate(endpoint.width,&direct_endpoint);
+            let mut endpoint_log=vec![0.0;bridge_endpoint.len()];
+            for (row,field) in endpoint.fields.iter().enumerate() {
+                let n=field.coordinates.len();let time=destinations[field.owner];
+                if field.identity.is_none()||n==1||time==0||time==STEPS {continue;}
+                let at=schedule(n).unwrap().rows[time];let coefficient=f64::from((at.a/at.variance) as f32);
+                let maximum_error=bridge_endpoint[row*maximum..(row+1)*maximum].iter().copied().fold(0.0,f64::max);
+                // log-softmax has infinity-norm Lipschitz constant 2:
+                // |delta log Z_i| <= 2*(a/variance)*max_j |delta Y_j|.
+                // Use the actual uploaded f32 coefficient; gamma1 covers the
+                // extra rounding of scaling a perturbed input. Its independent
+                // arithmetic residual remains the original 8e-6 criterion.
+                for &coordinate in &field.coordinates {
+                    endpoint_log[row*maximum+coordinate]=2.0*coefficient*(1.0+gpu_gamma(1))*maximum_error;
+                }
+            }
+            Self {relation_exact:relation.exact(),endpoint_exact:endpoint.exact(),direct_relation,direct_endpoint,
+                bridge_relation,bridge_endpoint,endpoint_log}
+        }
+    }
+    fn close_gpu(actual:&[f32],expected:&[f32],residual:f32,allowance:&[f64],exact:&[bool]) {
+        assert_eq!(actual.len(),expected.len());assert_eq!(actual.len(),allowance.len());assert_eq!(actual.len(),exact.len());
+        for (index,(&a,&b)) in actual.iter().zip(expected).enumerate() {
+            // Illegal coordinates and every padded owner remain EXACT, rather
+            // than receiving either the relative residual or a noise allowance.
+            if exact[index]||!a.is_finite()||!b.is_finite() {assert_eq!(a,b,"coordinate {index}");}
+            else {
+                let difference=(f64::from(a)-f64::from(b)).abs();
+                let limit=f64::from(residual)*(1.0+f64::from(b).abs())+allowance[index];
+                assert!(difference<=limit,"coordinate {index}: {a} != {b}; error {difference}, residual-plus-derived limit {limit}");
+            }
+        }
+    }
     fn device_parity(device:&Device) {
         let cpu=Device::ndarray();let (plan,domains,reference,assignments)=fixture(device,false);
         let (cplan,cdomains,creference,cassignments)=fixture(&cpu,false);let keys=vec![vec![17],vec![29]];
-        let mut actual=FieldState::corrupt(&plan,&domains,&reference,5,4,&assignments,&[3,8,5,STEPS],&keys,11,7).unwrap();
-        let mut expected=FieldState::corrupt(&cplan,&cdomains,&creference,5,4,&cassignments,&[3,8,5,STEPS],&keys,11,7).unwrap();
-        close(&values(actual.relation_y()),&values(expected.relation_y()),2e-6);
-        close(&values(actual.endpoint_y()),&values(expected.endpoint_y()),2e-6);
-        actual.bridge(&assignments,&reference,&[2,6,4,STEPS],&keys,19,8).unwrap();
-        expected.bridge(&cassignments,&creference,&[2,6,4,STEPS],&keys,19,8).unwrap();
-        close(&values(actual.relation_y()),&values(expected.relation_y()),4e-6);
-        close(&values(actual.endpoint_y()),&values(expected.endpoint_y()),4e-6);
-        close(&values(actual.endpoint_log_z()),&values(expected.endpoint_log_z()),8e-6);
+        let times=[3,8,5,STEPS];let destinations=[2,6,4,STEPS];
+        let mut expected=FieldState::corrupt(&cplan,&cdomains,&creference,5,4,&cassignments,&times,&keys,11,7).unwrap();
+        // Only the GPU test receives the native-function bound. Cube CPU keeps
+        // its existing f32-oracle parity assertions and tolerances unchanged.
+        let gpu=if device==&Device::cpu() {None}
+            else {Some(GpuParityBudget::new(device,&expected,&cassignments,&keys,&times,&destinations))};
+        let mut actual=FieldState::corrupt(&plan,&domains,&reference,5,4,&assignments,&times,&keys,11,7).unwrap();
+        if let Some(budget)=&gpu {
+            close_gpu(&values(actual.relation_y()),&values(expected.relation_y()),2e-6,&budget.direct_relation,&budget.relation_exact);
+            close_gpu(&values(actual.endpoint_y()),&values(expected.endpoint_y()),2e-6,&budget.direct_endpoint,&budget.endpoint_exact);
+        } else {
+            close(&values(actual.relation_y()),&values(expected.relation_y()),2e-6);
+            close(&values(actual.endpoint_y()),&values(expected.endpoint_y()),2e-6);
+        }
+        actual.bridge(&assignments,&reference,&destinations,&keys,19,8).unwrap();
+        expected.bridge(&cassignments,&creference,&destinations,&keys,19,8).unwrap();
+        if let Some(budget)=&gpu {
+            close_gpu(&values(actual.relation_y()),&values(expected.relation_y()),4e-6,&budget.bridge_relation,&budget.relation_exact);
+            close_gpu(&values(actual.endpoint_y()),&values(expected.endpoint_y()),4e-6,&budget.bridge_endpoint,&budget.endpoint_exact);
+            close_gpu(&values(actual.endpoint_log_z()),&values(expected.endpoint_log_z()),8e-6,&budget.endpoint_log,&budget.endpoint_exact);
+        } else {
+            close(&values(actual.relation_y()),&values(expected.relation_y()),4e-6);
+            close(&values(actual.endpoint_y()),&values(expected.endpoint_y()),4e-6);
+            close(&values(actual.endpoint_log_z()),&values(expected.endpoint_log_z()),8e-6);
+        }
     }
     #[test] fn gaussian_direct_and_bridge_match_cpu_oracle_on_cube_cpu() {device_parity(&Device::cpu());}
     #[test]

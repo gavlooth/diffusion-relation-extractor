@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, sync::{Arc, LazyLock, Mutex}};
 pub const STEPS: usize = 12;
 pub const SOLVER_ID: &str = "normal-cdf-cephes-simpson64-check128-bisect48-f64-v1";
 pub const GRID_FAMILY_ID: &str = "unit-scale-map-excess-linear-v1";
-pub const NOISE_ID: &str = "indexed-mix32-open23-f32-box-muller-ordered-center-v1";
+pub const NOISE_ID: &str = "indexed-mix32-open23-f32-box-muller-atanh8-signed-angle-ordered-center-v2";
 #[derive(Debug, Clone, Copy)]
 pub struct ScheduleRow { pub a: f64, pub variance: f64 }
 impl ScheduleRow { pub fn sigma(self) -> f64 { self.variance.sqrt() } }
