@@ -1,0 +1,22 @@
+{
+  "entry":"H036",
+  "scope":"Prospective CPU FP64 mathematical tier only; no checks run by review or before review",
+  "first_review":{"verdict":"REVISE","registered_commit":"940e2d6","technical_findings":[
+    "Both methods shared document aggregation and final channel assembly. An equal erroneous offset in both channels could pass the method comparison and signed finite differences yet change finite Eq9. Require independent raw-joint assembly and absolute conformance, not an unspecified effect baseline.",
+    "Normalization/positivity/first-order checks do not prove finite Eq9 equality. Compare independent scalar/rational updates; existing four-state hand oracle has mass81/512, A-row channels11/8,9/8 and1/8,3/8, updated entries2193/8404 and2009/8404 atalpha.05.",
+    "Original supplied-labelled case only repeated independent predicates; add coherent endpoint pair union excluding crossed pairs, distinct/duplicate alias alternatives and EMPTY bypass. Identity=true validates only supplied shortcut metadata, not production identity detection.",
+    "afterAll initially wrote completed PASS cases only; missing/failed cases could leave a misleading subset. Require complete expected inventory PASS/FAIL/NOT_RUN, numerical budgets, exact source hashes/runtime and actual successful test-runner termination; stale receipts must not pass.",
+    "CPU tinyweight test injects logflows; it does not prove production flow extraction, f32 precision, neural AdamW preservation, all auxiliaries, migration/resume or device runtime. Preserve explicit later model/CUDA review and no quality SURVIVES inference. Eq9alpha.05 is not automatically PyJuice interpolation.05; no claimed full experimental momentum configuration."
+  ]},
+  "repairs_before_execution":[
+    "Added independent paper-dual-flow-oracle.mjs raw joint enumeration and channel assembly without eventStatistics/conditionalFlows helpers.",
+    "Added exact hand-derived four-state channels/rational finite Eq9 test and separate scalar finite updates for both equal-gradient alternatives.",
+    "Added coherent AA/BB supplied pair union, alias duplicate elimination and explicit illegal-cross-pair/EMPTY support predicates checked against separate manual raw support.",
+    "Added nine-case NOT_RUN inventory with caught FAIL rows, source/runtime/run UUID, wrapper child exit code and stale receipt rejection. Only complete successful current invocation can become overallPASS.",
+    "Retained all original numerical budgets and explicit CPU-only scope; no model/GPU execution admitted."
+  ],
+  "second_review":{"verdict":"REVISE","technical_findings":["All five repairs present, but registration also promised absolute event/conditioning masses and individual expectedcount/rownormalizer components; tests only compared channels/logprobability. A common mass scaling could pass. Expose and compare existing independently accumulated masses/components within2e-11, report maxima; no new experiment or tolerance change."]},
+  "second_review_repair":"Independent oracle now exposes numerator/denominator masses, normalized expectedcounts and contextual normalizer components. Existing canonical_math cases compare every component and each absolute mass within2e-11, alongside channels/logprobability, and record all three maximum errors.",
+  "final_review":{"verdict":"APPROVE","scope":"CPU mathematical tier only","findings":["Independent oracle exposes both absolute masses and every normalized expectedcount/contextnormalizer component; existing cases compare all within unchanged2e-11 and record maxima, closing common-mass-scaling false survival.","Other previously reviewed repairs retained. No checks executed; production/model/GPU and quality are not admitted by this approval."]},
+  "execution":"NOT_RUN"
+}

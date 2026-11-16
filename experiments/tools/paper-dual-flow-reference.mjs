@@ -43,9 +43,9 @@ export function conditionalFlows(model,event,condition=()=>true,method='messages
  return{logProbability:Math.log(num.mass)-Math.log(den.mass),positive:num.count.map((v,k)=>v+den.normalizer[k]),negative:den.count.map((v,k)=>v+num.normalizer[k]),numerator:num,denominator:den};
 }
 export function logReach(logWeights){let d=logWeights.slice(0,2),rho=[-Infinity,-Infinity];for(let e=0;e<4;e++){rho=rho.map((v,i)=>logAdd(v,d[i]));if(e<3)d=[0,1].map(j=>logSum([0,1].map(i=>d[i]+logWeights[2+2*i+j])));}return[0,0,rho[0],rho[0],rho[1],rho[1]];}
-export function update(logWeights,positive,negative,alpha=.05,reach=logReach(logWeights)){
+export function update(logWeights,positive,negative,alpha=.05,reach=logReach(logWeights),rows=[[0,1],[2,3],[4,5]]){
  if(!Number.isFinite(alpha)||alpha<0)throw Error('Invalid alpha');if(alpha===0)return [...logWeights];const out=[...logWeights];
- for(const indices of[[0,1],[2,3],[4,5]]){
+ for(const indices of rows){
   if(indices.every(i=>positive[i]===-Infinity&&negative[i]===-Infinity))continue;
   if(indices.some(i=>reach[i]===-Infinity))throw Error('Nonzero flow at unreachable row');
   const row=indices.map(i=>{if(!Number.isFinite(logWeights[i])||Number.isNaN(positive[i])||Number.isNaN(negative[i])||positive[i]===Infinity||negative[i]===Infinity)throw Error('Invalid log weight/flow');const scale=Math.log(alpha)-reach[i];return logWeights[i]+logAdd(logWeights[i],scale+positive[i])-logAdd(logWeights[i],scale+negative[i]);});
