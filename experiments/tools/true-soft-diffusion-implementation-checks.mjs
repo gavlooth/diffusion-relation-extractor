@@ -10,6 +10,9 @@ const entry = args.includes('--entry') ? args[args.indexOf('--entry') + 1] : 'H0
 if (!['H034', 'H035'].includes(entry)) throw new Error('Unknown registered entry');
 const planPath = resolve(root, `experiments/results/${entry}-check-plan.json`);
 const plan = JSON.parse(await readFile(planPath, 'utf8'));
+const registration = JSON.parse(await readFile(resolve(root, `experiments/ledger/${plan.entry}.json`), 'utf8'));
+if (registration.review?.status !== 'approved' || ['withdrawn', 'killed'].includes(registration.status))
+  throw new Error('Required prospective independent review is not approved');
 const tier = args[args.indexOf('--tier') + 1];
 const selected = args.includes('--check') ? args[args.indexOf('--check') + 1] : undefined;
 if (!['cpu', 'device', 'native', 'authentic'].includes(tier) || !Array.isArray(plan[tier]))

@@ -1,0 +1,12 @@
+{
+  "entry":"H035-verified-true-diffusion-deployment",
+  "evidence":"MEASURED: file-only provenance component checks, not native model load/train, GPU execution or deployment admission",
+  "command":"bun test experiments/tools/diffusion-production-guard.test.mjs",
+  "status":"PASS",
+  "counts":{"passed":8,"failed":0,"expect_calls":16,"files":1},
+  "reported_elapsed_ms":229,
+  "sources":{"experiments/tools/diffusion-production-guard.mjs":"4995732499ec3eed4ba6f0827b7f309f7555820fbe821d7e91b81d19d97ef20f","experiments/tools/diffusion-production-guard.test.mjs":"826ac3d1f64e3a0da606ac03b0c176ace602c70a5c447fd4198d8449cd366f7a"},
+  "log":{"path":".agents/H035-production-guard-tests.log","sha256":"6af9d968a9bda9b42c3c9c9aefea541f19cd0b7bfd45c7b438fd8101b1583c26"},
+  "remote_actions":"READ FROM A SOURCE: none; tests import verification only and issue no GPU/service commands",
+  "remaining":"READ FROM A SOURCE: actual exact-source CUDA build receipt and active unit binding remain NOT_RUN; a file hash is not a model runtime proof"
+}
