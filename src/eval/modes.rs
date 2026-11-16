@@ -492,21 +492,21 @@ fn apply_soft_evidence_ablation(extractor:&mut Extractor,mode:&str)->Result<Valu
     if !matches!(mode,"full"|"relation-only"|"none"){return Err("soft evidence must be full, relation-only or none".into());}
     let parameter=&extractor.model.denoiser.soft_fields.strength;
     let before=parameter.val().to_data().try_to_vec_as::<f32>().map_err(|e|e.to_string())?;
-    if before.len()!=3{return Err("soft strength family shape changed".into());}
+    if before.len()!=2{return Err("soft strength family shape changed".into());}
     let mut after=before.clone();
     for (family,value) in after.iter_mut().enumerate(){
         if mode=="none"||(mode=="relation-only"&&family>0){*value=-1000.0;}
     }
     if mode!="full"{
         extractor.model.denoiser.soft_fields.strength=burn::module::Param::initialized(parameter.id,
-            Tensor::from_data(TensorData::new(after.clone(),[3]),&parameter.val().device()));
+            Tensor::from_data(TensorData::new(after.clone(),[2]),&parameter.val().device()));
     }
     let effective=extractor.model.denoiser.soft_fields.strengths(1,1).to_data().try_to_vec_as::<f32>().map_err(|e|e.to_string())?;
-    if effective.len()!=9||effective.iter().any(|v|!v.is_finite())
+    if effective.len()!=5||effective.iter().any(|v|!v.is_finite())
         ||effective.iter().enumerate().any(|(field,&value)|(mode=="none"||(mode=="relation-only"&&field>0))&&value!=0.0){
         return Err("soft evidence ablation did not produce exact finite zero strengths on the execution device".into());
     }
-    Ok(json!({"mode":mode,"raw_before":before,"raw_after":after,"effective_nine_components":effective,
+    Ok(json!({"mode":mode,"raw_before":before,"raw_after":after,"effective_five_fields":effective,
         "exact_zero_checked_on_execution_device":true,"on_disk_weights_unchanged":true,"hard_supplied_evidence":"unchanged independent exact constraints"}))
 }
 
