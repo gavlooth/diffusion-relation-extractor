@@ -77,7 +77,7 @@ A property above may be dropped or weakened only by an entry here, written after
 
 ## Task adaptation — true soft diffusion design, 2026-11-15
 
-**READ FROM A SOURCE:** [The final specification](../true_soft_diffusion_design.md) now records the owner's later implementation authorization, "ok implement the diffusion". Its original heading, "approved for design by the owner on 2026-11-15; not implemented", is retained there as historical scope. D1–D10, S0/S1/S2, the IBM pin, full legal support, slot communication and final-circuit output remain requirements. No Approved deviations row is added.
+**READ FROM A SOURCE:** [The final specification](../true_soft_diffusion_design.md) now records the owner's later implementation authorization, "ok implement the diffusion". Its original heading, "approved for design by the owner on 2026-11-15; not implemented", is retained there as historical scope. D1–D10, S0/S1/S2, the IBM pin, full legal support of the revisable master soft state, slot communication and final-circuit output remain requirements. This is not a blanket computational full-support requirement on the circuit; no top-k restriction has been adopted. No Approved deviations row is added.
 
 **PROVEN — specification §§4–6 and H033:** The selected process is Markov Gaussian corruption on centered legal-field coordinates with an information-free hidden terminal, a whole-document clean-joint posterior mixture of analytic Gaussian bridges, and direct-corruption clean-joint NLL summed over K times. K=12 is selected; K=10 uses the same support-calibrated MAP-accuracy family with recomputed transitions and retraining. The finite soft state is an invertible log-simplex representation, not a categorical binary mask or an absorbing predicted answer.
 
