@@ -23,6 +23,9 @@ const end = through === undefined ? plan[tier].length : plan[tier].findIndex(([,
 if (end <= 0) throw new Error('Unknown registered last check');
 const continueAfterFailure = args.includes('--continue-after-failure');
 if (continueAfterFailure && tier !== 'cpu') throw new Error('Failure census is only for CPU admission');
+const requestedDeadline = args.includes('--timeout-seconds') ? Number(args[args.indexOf('--timeout-seconds') + 1]) : undefined;
+if (requestedDeadline !== undefined && (!Number.isFinite(requestedDeadline) || requestedDeadline <= 0))
+  throw new Error('Test deadline must be a positive number of seconds');
 const start = first === undefined ? 0 : plan[tier].findIndex(([, name]) => name === first);
 if (start < 0) throw new Error('Unknown registered starting check');
 const checks = plan[tier].slice(start, end).filter(([, name]) => selected === undefined || name === selected);
@@ -30,7 +33,8 @@ if (!checks.length) throw new Error('No registered check selected');
 const target = process.env.CARGO_TARGET_DIR ?? '/home/heefoo/build-targets/diffusion-relation-extractor';
 const logs = resolve(root, `.agents/${entry}-logs`);
 await mkdir(logs, { recursive: true });
-const resultPath = resolve(root, `experiments/results/${entry}-implementation-checks.json`);
+const resultPath = resolve(root, args.includes('--results') ? args[args.indexOf('--results') + 1] : `experiments/results/${entry}-implementation-checks.json`);
+if (!resultPath.startsWith(resolve(root, 'experiments/results') + '/')) throw new Error('Result file must stay in this worktree results directory');
 let results;
 try { results = JSON.parse(await readFile(resultPath, 'utf8')); }
 catch (error) { if (error.code !== 'ENOENT') throw error; results = { entry: plan.entry, attempts: [], overall: 'NOT_RUN' }; }
@@ -65,10 +69,16 @@ async function requirePriorAdmission() {
   for (const requiredTier of ['cpu', 'device', 'native']) {
     for (const [pkg, name] of priorPlan[requiredTier]) {
       const accepted = admission.checks?.find(row => row.tier === requiredTier && row.package === pkg && row.name === name);
-      const attempt = prior.attempts[accepted?.attemptIndex];
+      if (accepted?.resultsPath && accepted.resultsSha256 !== await hash(resolve(root, accepted.resultsPath)))
+        throw new Error(`Required evidence file changed: ${name}`);
+      const evidence = accepted?.resultsPath ? JSON.parse(await readFile(resolve(root, accepted.resultsPath), 'utf8')) : prior;
+      const attempt = evidence.attempts[accepted?.attemptIndex];
+      const referencePlan = accepted?.planSha256 ?? admission.planSha256;
+      if (![admission.planSha256, ...(priorPlan.compatible_prior_plan_sha256 ?? [])].includes(referencePlan))
+        throw new Error(`Unregistered prior plan compatibility: ${name}`);
       if (!attempt || attempt.status !== 'PASS' || attempt.name !== name || attempt.package !== pkg ||
           attempt.tier !== requiredTier || attempt.counts?.passed !== 1 || attempt.counts?.failed !== 0 ||
-          attempt.counts?.ignored !== 0 || attempt.planSha256 !== admission.planSha256 ||
+          attempt.counts?.ignored !== 0 || attempt.planSha256 !== referencePlan ||
           attempt.executableSha256 !== accepted.executableSha256 || !accepted.compatibility)
         throw new Error(`H034 required check lacks compatible exact-execution evidence: ${name}`);
     }
@@ -142,12 +152,12 @@ for (const [pkg, name] of checks) {
     const command = [binary.executable, matches[0], '--exact', '--nocapture'];
     if (tier !== 'cpu') command.push('--ignored');
     await writeFile(resolve(logs, 'in-progress.json'), JSON.stringify({ ...record, command, status: 'RUNNING' }, null, 2) + '\n');
-    record.deadlineSeconds = tier === 'cpu' ? 120 : undefined;
+    record.deadlineSeconds = requestedDeadline ?? (tier === 'cpu' ? 120 : undefined);
     const executed = await run(command, environment, record.deadlineSeconds);
     record.execution = executed;
     if (executed.timedOut) {
       record.status = 'FAIL_TIMEOUT';
-      throw new Error('CPU admission exceeded120seconds; no numerical result inferred');
+      throw new Error(`Admission exceeded${record.deadlineSeconds}seconds; no numerical result inferred`);
     }
     const summary = executed.stdout.match(/test result: (\w+)\. (\d+) passed; (\d+) failed; (\d+) ignored; (\d+) measured; (\d+) filtered out/);
     if (!summary || executed.code || summary[1] !== 'ok' || Number(summary[2]) !== 1 || Number(summary[3]) !== 0 || Number(summary[4]) !== 0)

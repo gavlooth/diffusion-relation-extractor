@@ -1678,7 +1678,8 @@ impl SharedRootCircuit {
         let rho = (self.call.initial.clone().reshape([batch, queries, 1, states])
             + self.delta.clone()).normalized(3);
         let spans = self.supplied.as_ref().map(|s| Self::span_messages(&self.call,s.inputs(),&local.evidence,&local.emissions,&empty.backward,&offsets));
-        let relation = if spans.is_none() && self.empty_call.is_some() {
+        // Canonical EMPTY is semantic; a separate endpoint-weight copy is optional.
+        let relation = if spans.is_none() && self.no_relation.is_some() {
             Some(Self::relation_emissions(&self.call,self.no_relation.unwrap(),&local.evidence,&local.emissions,&offsets[0]))
         } else { None };
         self.finish_preparation(local,empty,offsets,rho,spans,relation)
@@ -1705,7 +1706,7 @@ impl SharedRootCircuit {
                 spans.relation[1].clone()+spans.positive_backward.clone());
             spans
         });
-        let relation=if spans.is_none()&&self.empty_call.is_some() {
+        let relation=if spans.is_none()&&self.no_relation.is_some() {
             Some(Self::relation_emissions(&self.call,self.no_relation.unwrap(),&local.evidence,&local.emissions,&offsets[0]))
         }else{None};
         self.finish_preparation(local,empty,offsets,shared.rho.clone(),spans,relation)

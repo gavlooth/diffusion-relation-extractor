@@ -460,6 +460,7 @@ mod tests {
         let (gold,bytes)=observed_boundary_event(1,&device);
         let observed_nll=step.prepared().joint_event_nll_with_log_factors(&gold,&step.raw_log_factors(&gold,&bytes));
         let mut actual_total=0.0;let mut actual_log_mean=0.0;let mut expected_log_mean=0.0;
+        let mut checked=0;
         for left in 0..17 {if observed(left) {for right in 0..17 {
             let probability=expected[left*17+right];assert!(probability>0.0);
             let assignments=[binary_assignment(left),binary_assignment(right)];
@@ -468,6 +469,8 @@ mod tests {
             let log=(observed_nll.clone()-full_nll).to_data().try_to_vec_as::<f32>().unwrap()[0] as f64;
             assert!((log-probability.ln()).abs()<8e-5*(1.0+probability.ln().abs()),
                 "canonical conditional ({left},{right}): {log} != {}",probability.ln());
+            checked+=1;
+            if left==1&&right==0 {println!("CANONICAL_CONDITIONAL left=1 right=0 actual={log:.12} expected={:.12}",probability.ln());}
             actual_total+=log.exp();actual_log_mean+=log.exp()*log;expected_log_mean+=probability*probability.ln();
         }}}
         assert!((actual_total-1.0).abs()<8e-5,"conditional canonical mass: {actual_total}");
@@ -479,6 +482,7 @@ mod tests {
             (marginal-expected_right[right]).abs()
         }).fold(0.0f64,f64::max);
         assert!(root_effect>1e-3,"observing slot zero must change the unknown slot through the shared root");
+        println!("CANONICAL_LAW cases={checked} total={actual_total:.12} expected_log_r={expected_log_mean:.12} actual_log_r={actual_log_mean:.12} root_effect={root_effect:.12}");
 
         let draws=2048;
         let (sample_step,sample_reference,keys,logical_ids,_)=oracle_fixture(draws);
@@ -500,6 +504,7 @@ mod tests {
         assert!(joint_tv<0.17,"conditional whole-document histogram TV: {joint_tv}");
         assert!(unknown_tv<0.09,"unknown-slot conditional histogram TV: {unknown_tv}");
         assert!((empirical_log_mean-expected_log_mean).abs()<0.12,"sampled E log r: {empirical_log_mean} != {expected_log_mean}");
+        println!("CANONICAL_SAMPLES draws={draws} joint_tv={joint_tv:.12} unknown_tv={unknown_tv:.12} expected_log_r={expected_log_mean:.12} empirical_log_r={empirical_log_mean:.12}");
     }
 }
 
