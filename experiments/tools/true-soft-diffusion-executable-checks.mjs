@@ -1,20 +1,75 @@
 #!/usr/bin/env bun
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { readFile, writeFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { lstat, readFile, realpath, writeFile } from 'node:fs/promises';
+import { isAbsolute, relative, resolve } from 'node:path';
 
 const root = resolve(import.meta.dir, '../..');
-const fixture = resolve(process.argv[2] ?? '');
-if (!fixture.startsWith(resolve(root, '.agents') + '/')) throw new Error('Use a retained local .agents native smoke directory');
+const args = process.argv.slice(2);
+const backend = args.includes('--backend') ? args[args.indexOf('--backend') + 1] : 'vulkan';
+if (!['cuda', 'vulkan'].includes(backend)) throw new Error('Use --backend cuda|vulkan');
+const requestedArtifacts = args.includes('--artifacts') ? args[args.indexOf('--artifacts') + 1] : resolve(root, 'experiments/results');
+if (!requestedArtifacts || !isAbsolute(requestedArtifacts)) throw new Error('--artifacts must be an absolute existing directory');
+const artifacts = await realpath(requestedArtifacts);
+const requestedFixture = args.includes('--fixture') ? args[args.indexOf('--fixture') + 1] :
+  args.find((arg, index) => !arg.startsWith('--') && (index === 0 || !['--backend', '--artifacts'].includes(args[index - 1])));
+if (!requestedFixture || !isAbsolute(requestedFixture)) throw new Error('--fixture must be an absolute native smoke directory');
+const fixture = await realpath(requestedFixture);
+function inside(directory, path) {
+  const rel = relative(directory, path);
+  return rel !== '' && rel !== '..' && !rel.startsWith('../') && !isAbsolute(rel);
+}
+if (!inside(artifacts, fixture)) throw new Error('Native smoke fixture must stay inside --artifacts');
 const report = JSON.parse(await readFile(resolve(fixture, 'report.json'), 'utf8'));
 if (report.kind !== 'native_gpu_diffusion_smoke' || report.optimizer_updates !== 2 || report.reverse_calls !== 12)
   throw new Error('A completed real native GPU smoke is required');
 const options = JSON.parse(await readFile(resolve(fixture, 'options.json'), 'utf8'));
 const plan = JSON.parse(await readFile(resolve(root, 'experiments/results/H034-check-plan.json'), 'utf8'));
-const binaries = resolve(process.env.CARGO_TARGET_DIR ?? '/home/heefoo/build-targets/diffusion-relation-extractor', 'debug');
-const resultPath = resolve(root, 'experiments/results/H034-executable-checks.json');
-const results = { entry: plan.entry, kind: 'actual_local_executable_correctness', fixture, attempts: [], overall: 'NOT_RUN' };
+const binaries = resolve(process.env.CARGO_TARGET_DIR ?? resolve(artifacts, 'target'), backend === 'cuda' ? 'release' : 'debug');
+const resultPath = resolve(artifacts, 'H034-executable-checks.json');
+try {
+  await lstat(resultPath);
+  if (!inside(artifacts, await realpath(resultPath))) throw new Error('Result path escapes --artifacts');
+} catch (error) {
+  if (error.code !== 'ENOENT') throw error;
+  try { await lstat(resultPath); throw new Error('Result path is a dangling symlink'); }
+  catch (missing) { if (missing.code !== 'ENOENT') throw missing; }
+}
+const results = { entry: plan.entry, kind: 'actual_local_executable_correctness', backend, fixture, attempts: [], overall: 'NOT_RUN' };
+async function outputPath(path) {
+  const target = resolve(path);
+  if (!inside(artifacts, target)) throw new Error(`Output must stay inside --artifacts: ${path}`);
+  const parent = await realpath(resolve(target, '..'));
+  if (parent !== artifacts && !inside(artifacts, parent)) throw new Error(`Output parent escapes --artifacts: ${path}`);
+  try {
+    await lstat(target);
+    if (!inside(artifacts, await realpath(target))) throw new Error(`Output escapes --artifacts: ${path}`);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    try { await lstat(target); throw new Error(`Dangling output path: ${path}`); }
+    catch (missing) { if (missing.code !== 'ENOENT') throw missing; }
+  }
+}
+function cliValue(command, flag) {
+  const index = command.indexOf(flag);
+  if (index < 0 || index + 1 >= command.length) throw new Error(`Missing fixture CLI ${flag}`);
+  return resolve(command[index + 1]);
+}
+async function validateFixtureOutputs() {
+  const bundle = resolve(fixture, 'cli-gaussian/latest');
+  const trainingOptions = resolve(fixture, 'train-options.json');
+  if (cliValue(options.migration_cli, '--output') !== bundle ||
+      cliValue(options.train_cli, '--config') !== trainingOptions ||
+      cliValue(options.extract_cli, '--bundle') !== bundle ||
+      cliValue(options.extract_cli, '--report') !== resolve(fixture, 'cli-extract-report.json'))
+    throw new Error('Fixture CLI paths do not match the retained smoke directory');
+  const trainOptions = JSON.parse(await readFile(trainingOptions, 'utf8'));
+  if (resolve(trainOptions.output) !== resolve(fixture, 'cli-gaussian'))
+    throw new Error('Fixture training output does not match the retained smoke directory');
+  for (const path of [bundle, trainOptions.output, resolve(fixture, 'authentic-cli-converted'),
+    resolve(fixture, 'cli-extract-report.json'), resolve(fixture, 'authentic-cli-extract-report.json')])
+    await outputPath(path);
+}
 async function hash(path) {
   const digest = createHash('sha256');
   for await (const chunk of createReadStream(path)) digest.update(chunk);
@@ -22,7 +77,7 @@ async function hash(path) {
 }
 async function run(name, args, suffix = name) {
   const binary = resolve(binaries, name);
-  const record = { name, suffix, binary, binarySha256: await hash(binary), command: [binary, ...args], status: 'FAIL' };
+  const record = { name, suffix, backend, binary, binarySha256: await hash(binary), command: [binary, ...args], status: 'FAIL' };
   const started = performance.now();
   results.attempts.push(record);
   try {
@@ -52,11 +107,15 @@ function assertCalls(report) {
   if (!report.step_checks.every(row => row.source_unchanged && row.input_ids_unchanged)) throw new Error('Source/token identity changed');
 }
 try {
+await validateFixtureOutputs();
 results.optionsSha256 = await hash(resolve(fixture, 'options.json'));
 results.trainingOptionsSha256 = await hash(resolve(fixture, 'train-options.json'));
 results.documentSha256 = await hash(resolve(fixture, 'document.txt'));
 results.nativeReportSha256 = await hash(resolve(fixture, 'report.json'));
-const frozen = resolve(root, plan.authentic_source.path);
+const configuredFrozen = process.env.DRE_FROZEN_V9_BUNDLE ??
+  (backend === 'cuda' ? plan.authentic_source.remote_immutable_path : plan.authentic_source.path);
+if (!configuredFrozen) throw new Error(`No ${backend} frozen source configured in plan or DRE_FROZEN_V9_BUNDLE`);
+const frozen = resolve(root, configuredFrozen);
 if (await hash(resolve(frozen, 'manifest.json')) !== plan.authentic_source.manifest_sha256) throw new Error('Frozen original manifest identity mismatch');
 const authenticOutput = resolve(fixture, 'authentic-cli-converted');
 await run('migrate_soft_diffusion', ['--source', frozen, '--output', authenticOutput, '--source-commit', options.source_commit], 'authentic_conversion');
