@@ -1,0 +1,24 @@
+{
+  "entry":"H037-dual-flow-runtime",
+  "date":"2026-11-16",
+  "status":"FAIL_TIMEOUT",
+  "case":"conversion_preserves_payloads_all_adam_moments_local_times_and_full_width_progress",
+  "execution_source_commit":"09a2dcc649a3db2baff98456179242f93be44a23",
+  "source_tree":"0b8fda7118a9bf32ab75195ef89315bb14af0608",
+  "build_receipt_sha256":"b82a99cc05dc99a87ad6b5db9bd529bfab9bab133f454ca19e2a1b66d46ec0f8",
+  "raw_attempts_sha256_before_amendment":"81d03abc0d3c084b92a2f6227ba2bcdce4f485c03c657f5d8b99adbb76689929",
+  "deadline_seconds":120,
+  "elapsed_seconds":120.13338259499999,
+  "exit_code":137,
+  "assertion_outcome":"NOT_REACHED; no numerical correctness inference",
+  "observed_file_progress":[
+    {"file":"source fixture complete","elapsed_seconds_approx":32},
+    {"file":"converted optimizer.bpk","bytes":647632896,"elapsed_seconds_approx":71},
+    {"file":"converted model.bpk","bytes":323793408,"elapsed_seconds_approx":79},
+    {"file":"optimizer_inventory.json","elapsed_seconds_approx":95},
+    {"file":"gaussian_diffusion_source_inventory.json","elapsed_seconds_approx":115}
+  ],
+  "resource_observation":"MEASURED afterward: host MemAvailable56190792kB, disk766GB free. No corresponding GPU window; original service active PID1864619/NRestarts0.",
+  "interpretation":"Required full-native BPK I/O and payload integrity scans made progress until the guessed operational deadline. This is not the earlier unsupported NdArray custom-op attempt or genuine Eq9 mask shape failure. Preserve all three nonpassing attempts distinctly. No serializer redesign, GPU retargeting or numerical relaxation.",
+  "prospective_resolution":"H037-io-deadline-amendment.json: independent review approved600s only for ten native I/O fixtures, same09a2dcc source/binaries/assertions; keep nineteen current prior PASS rows and append remaining ten once, stop first failure."
+}
