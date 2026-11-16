@@ -1,0 +1,52 @@
+{
+  "entry": "H037-dual-flow-runtime",
+  "date": "2026-11-16",
+  "kind": "post_failure_operational_eligibility_amendment",
+  "status": "prospectively approved for fresh candidate",
+  "original_requirement": "54 valid records in both modes",
+  "original_result": "FAIL: provided42evaluated+12explicitpreexistinginputambiguityskips; proposed54complete. All original failed receipts/old7905native evidence remain immutable and nondeployable.",
+  "predicted_measurable_signature":"On the same54-row/53-hash cohort: exactly54proposed rows with no failures; exactly42provided rows and the same12 input-only ambiguity records. Every evaluated row has calls1–12 and unchanged finite fixed-target statistics. Fresh source/model and all prior unchanged-source conformance identities bind the final persisted operationalPASS.",
+  "falsifier":"Any substituted/missing/extra cohort occurrence, different skip identity/error class/range/cluster IDs, otherEntity error, changed target count, absent call/nonfinite likelihood, stale source model, failed continuation or missing persisted admission prevents cutover. No metric-improvement condition is introduced.",
+  "requirements": {
+    "proposed": {
+      "documents_total": 54,
+      "evaluated": 54,
+      "skipped": 0,
+      "status": "complete"
+    },
+    "provided": {
+      "documents_total": 54,
+      "evaluated": 42,
+      "skipped": 12,
+      "status": "partial",
+      "skip_rule": "Exact frozen input-only shared-span multiple-cluster records, byte ranges and clusterIDs bound to cohort record hashes; no other Entity error/substitution/omission allowed."
+    },
+    "cohort": {
+      "record_rows": 54,
+      "distinct_record_hashes": 53,
+      "preserve_multiplicity": true
+    },
+    "calls": "Exactly1..12 for every evaluated row; invariant per-document fixed targets, finite gold log probability and no unavailable likelihood. Preserve53/41clusters and pairedfirst/last, no quality threshold.",
+    "freshness": "Then-current original checkpoint after clean save to NEWstep-labelleddestination; actual update/savedresume update/extract/nativevalidation. Neverdeployold7905. Reusecompletedunchanged-source46/public checks; no newRustbuild/sweeps/retune. PersistdedicatedH037PASSbeforecutover and observeindefiniteprogress/checkpoint/native54/timers."
+  },
+  "baseline_report": {
+    "path": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/artifacts-dual-flow/latest-native54.json",
+    "sha256": "3374d7c0d0d3bd6852ceb74a08add3be0334555fc52a1ed524abb252f652fabb",
+    "model_sha256": "900fe0320c547ca5a62147b0fc480f7e105daffd392711e1664c347e73099a03",
+    "checkpoint_next_step": 7905
+  },
+  "inventory": {
+    "file": "H037-native-eligibility-inventory.json",
+    "sha256": "29425f442fd99e99797a03d7fc25e32145859cb919dcd4d5b39365e348347135"
+  },
+  "validator_sha256": "0ec4546f177beb6ac07b1a2376a258379798b7b01465a77a57d94b7b33b18026",
+  "validator_source": "experiments/tools/h037-native-eligibility.mjs",
+  "review": {
+    "status": "approved",
+    "file": "H037-native-eligibility-review.json",
+    "sha256": "fc26d7fdc04ca7e604008b2c74e2943fad2f04e0ad7591e8fbbbc24f75f1b884"
+  },
+  "quality": "Not qualitySURVIVES, not evidence for12skippedinputs, no comparison ofprovided/proposed as treatment/control. Preserve harmfulpairedrefinement independently.",
+  "offline_validation": "NOT_RUN; validate frozen baseline before fresh current-candidate execution.",
+  "owner_scope": "Exact later owner words: deploy it. Eligible diagnostic interpretation is an implementation/verification decision, not additional literal owner words."
+}

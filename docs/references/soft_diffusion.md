@@ -55,8 +55,12 @@ Task adaptations that are part of the contract, not deviations: fields instead o
 | 2026-11-16 | **READ FROM A SOURCE — rollback decision, exact quote:** "rollback path should be only the commit differential". Revert the diffusion base-to-deployed-tip commit range, rebuild and use the unchanged pre-migration checkpoint. No extra rollback bundle/unit/config/directory copies, flags, compatibility shims or dormant old code; do not mutate migration source/latest or delete old checkpoints. |
 | 2026-11-16 | **READ FROM A SOURCE — production-target reminder, exact quote:** "dont forget we run the remote spakr gpu". |
 | 2026-11-16 | **READ FROM A SOURCE — later approval, exact quote:** "ok make the suggested changes". The immediately preceding recommendation concerned paper dual-flow for intrinsic circuit parameters while retaining neural AdamW and task adaptations; the implementation interpretation is recorded below, not presented as additional quoted words. |
+| 2026-11-16 | **READ FROM A SOURCE — latest deployment instruction, exact quote:** "deploy it". The required continuation/admission procedure is recorded separately as implementation decisions; this quote does not assert a quality improvement. |
 
 ## Assistant implementation and verification decisions
+
+**READ FROM A SOURCE — H037 operational eligibility correction:** The unchanged provided-entity diagnostic adapter rejects shared mention spans belonging to multiple clusters. The frozen native54 cohort has54 proposed records, but42 eligible provided records plus twelve explicit input-only skips. The registered amendment and independent review preserve those exact records/hashes, all evaluated calls1–12/fixed targets and53/41 bootstrap clusters; they do not claim54 valid provided inputs or evidence for the excluded twelve. This is an assistant verification-procedure correction, not additional quoted owner conditions, a model/evaluator change or a quality-improvement verdict. See `../../experiments/results/H037-native-eligibility-amendment.json`.
+
 
 **READ FROM A SOURCE — attribution correction, 2026-11-16:** The earlier Owner decisions table incorrectly attributed assistant verification instructions and an unverified historical optimizer choice to the owner. Actual owner quotations above remain unchanged. The following records describe assistant choices/instructions, not proof of owner selection or literal conditions attached to an owner quotation.
 

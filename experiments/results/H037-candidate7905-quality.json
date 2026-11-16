@@ -1,0 +1,2544 @@
+{
+  "status": "MEASURED_NOT_DEPLOYED_STALE",
+  "legacy_admission": "FAIL_LITERAL_PROVIDED54",
+  "source_commit": "2270f0056bef1647c4bf3e44ff3b65af4dcca40b",
+  "source_next_step": 7903,
+  "candidate_next_step": 7905,
+  "candidate_model_sha256": "900fe0320c547ca5a62147b0fc480f7e105daffd392711e1664c347e73099a03",
+  "target": "/home/christos/dre-scratch/triplet-runs/gaussian-soft-diffusion-20261116-2270f00/run/latest",
+  "baseline_report_sha256": "3374d7c0d0d3bd6852ceb74a08add3be0334555fc52a1ed524abb252f652fabb",
+  "latency": {
+    "document_execution": "inline_caller_thread",
+    "scope": "per-document extraction includes tokenization, encoder, learned refinement, grounding and postprocessing of cached actual-step readouts; source tokens counted once; mode wall excludes bootstrap; concurrent latency includes contention; cold/JIT retained; proposed-mode document seconds exclude the measured gold-likelihood diagnostic time, but proposed mode wall includes it",
+    "threads": 1,
+    "total_wall_seconds": 758.064242644
+  },
+  "command_timings": [
+    {
+      "name": "migrate_soft_diffusion",
+      "status": "PASS",
+      "seconds": 18.169232106
+    },
+    {
+      "name": "prod_train",
+      "status": "PASS",
+      "seconds": 266.436348864
+    },
+    {
+      "name": "prod_train",
+      "status": "PASS",
+      "seconds": 695.849202183
+    },
+    {
+      "name": "extract",
+      "status": "PASS",
+      "seconds": 17.487091803999967
+    },
+    {
+      "name": "eval_modes",
+      "status": "PASS",
+      "seconds": 759.1476822919999
+    }
+  ],
+  "update_metrics": [
+    {
+      "consumed_tokens": 63803666,
+      "cuda_memory": {
+        "committed_bytes": 2101721088,
+        "peak_committed_bytes": 72653169664,
+        "peak_reserved_bytes": 72653169664,
+        "reserved_bytes": 2101721088
+      },
+      "denoising": {
+        "attribution_semantics": "positive and conditional EMPTY CE decompose observed CE; complete CE minus observed CE is latent-completion CE, not a gold assertion; no target-count normalization",
+        "auxiliary_semantics": "checked-negative weight1; coverage, evidence, same-entity and duplicate retain separate configured coefficients and independent masks; all outside the direct bound",
+        "completion_semantics": "detached all-hidden whole-document circuit conditioned jointly on fixed matched B; canonical aliases and shared root summed; unknown slots sampled, not asserted as EMPTY",
+        "confident_error_semantics": "confidence >0.9 in the Gaussian state; compare seed and attached-input canonical MAP with the same latent completion; prefix recovery is not an assertion of unknown gold",
+        "denoising_pass": {
+          "attached_state_confident_wrong_fields": 169,
+          "complete_ce": 182.91075897216797,
+          "completion_entropy": 3.8946237564086914,
+          "conditional_empty_observed_ce": 122.68067169189453,
+          "coverage_loss": 0.05652634333819151,
+          "detached_passes": 14,
+          "direct_bound": 1227.1171264648438,
+          "direct_documents": 7,
+          "draw_probability_roundoff_clamps": 0,
+          "duplicate_loss": 0.0000029476383929250005,
+          "empty_targets": 5279,
+          "evidence_loss": 0.04334155470132828,
+          "evidence_strengths": [
+            0.5082988739013672,
+            0.39973749285158905,
+            0.39973749285158905,
+            0.39973749285158905,
+            0.39973749285158905
+          ],
+          "executed_prefix_calls": 36,
+          "executed_query_rows": 5888,
+          "explicit_partial_negative_loss": 0,
+          "field_entropy": [
+            2.8591389863387398,
+            3.824705123901367,
+            3.8443205460258154,
+            3.8540887418000596,
+            3.844219207763672
+          ],
+          "field_time_inputs": [
+            [
+              0.6630388964777407,
+              0.7547849157582158,
+              0.5349867447562839
+            ],
+            [
+              0.6630388964777407,
+              0.8123994495557703,
+              0.4294076898823614
+            ],
+            [
+              0.6630388964777407,
+              0.8123994495557703,
+              0.4294076898823614
+            ],
+            [
+              0.6630388964777407,
+              0.8123994495557703,
+              0.4294076898823614
+            ],
+            [
+              0.6630388964777407,
+              0.8123994495557703,
+              0.4294076898823614
+            ]
+          ],
+          "field_visibility": [
+            0.1410294201063073,
+            0.12934768718221915,
+            0.12659348353095676,
+            0.12475091996400253,
+            0.127995024556699
+          ],
+          "invalid_draws": 54341,
+          "known_targets": 5888,
+          "loss_by_branch_noise": [
+            [
+              [
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                1,
+                5.079063415527344,
+                5.078664302825928,
+                121.89751434326172,
+                -0.0013812521938234568,
+                121.89613342285156,
+                0
+              ],
+              [
+                1,
+                5.881259441375732,
+                5.7356109619140625,
+                141.1502227783203,
+                -0.59812331199646,
+                140.55209350585938,
+                0
+              ],
+              [
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                2,
+                16.457254886627197,
+                16.423937797546387,
+                394.97410583496094,
+                -0.06894319341517985,
+                394.90516662597656,
+                0
+              ],
+              [
+                1,
+                7.926088333129883,
+                7.8924150466918945,
+                190.2261199951172,
+                -0.07873402535915375,
+                190.1473846435547,
+                0
+              ],
+              [
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                2,
+                15.817546844482422,
+                15.81515884399414,
+                379.62115478515625,
+                -0.004777991212904453,
+                379.6163635253906,
+                0
+              ]
+            ],
+            [
+              [
+                1,
+                7.65086030960083,
+                7.440824031829834,
+                0,
+                0,
+                0,
+                14.881648063659668
+              ],
+              [
+                1,
+                5.796446323394775,
+                5.796446323394775,
+                0,
+                0,
+                0,
+                11.59289264678955
+              ],
+              [
+                1,
+                9.350741386413574,
+                9.255611419677734,
+                0,
+                0,
+                0,
+                18.51122283935547
+              ],
+              [
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0
+              ],
+              [
+                2,
+                16.10371208190918,
+                15.497955799102783,
+                0,
+                0,
+                0,
+                30.995911598205566
+              ],
+              [
+                1,
+                7.025929927825928,
+                6.912302494049072,
+                0,
+                0,
+                0,
+                13.824604988098145
+              ],
+              [
+                2,
+                12.62614393234253,
+                12.482240200042725,
+                0,
+                0,
+                0,
+                24.96448040008545
+              ],
+              [
+                1,
+                14.993725776672363,
+                14.657255172729492,
+                0,
+                0,
+                0,
+                29.314510345458984
+              ],
+              [
+                1,
+                5.773052215576172,
+                5.773052215576172,
+                0,
+                0,
+                0,
+                11.546104431152344
+              ],
+              [
+                5,
+                44.94918727874756,
+                43.30820083618164,
+                0,
+                0,
+                0,
+                86.61640167236328
+              ],
+              [
+                1,
+                7.479758262634277,
+                7.262128829956055,
+                0,
+                0,
+                0,
+                14.52425765991211
+              ]
+            ]
+          ],
+          "main_objective": 1483.8891296386719,
+          "negative_tuple_complement_loss": 0.010515991598367691,
+          "nonfinite_failures": 0,
+          "observed_ce": 179.33180236816406,
+          "own_documents": 16,
+          "own_observed_loss": 256.7720413208008,
+          "positive_observed_ce": 56.651132583618164,
+          "positive_targets": 609,
+          "prefix_confident_error_recoveries": 3,
+          "prefix_confident_errors_remaining": 34,
+          "requested_prefix_calls": 36,
+          "same_entity_loss": 0.00516235112445429,
+          "seed_confident_wrong_fields": 37,
+          "source_false_loss": 0.010515991598367691,
+          "total_draws": 235520,
+          "trajectory_documents": [
+            [
+              [
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  2
+                ]
+              ],
+              [
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  1,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  1,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  2,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  1,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ]
+              ]
+            ],
+            [
+              [
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  5,
+                  1
+                ]
+              ],
+              [
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  1,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  1,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  1,
+                  1,
+                  0,
+                  0,
+                  0,
+                  0,
+                  1,
+                  1,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  1,
+                  0,
+                  0,
+                  1,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  1,
+                  0,
+                  1,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ]
+              ]
+            ]
+          ],
+          "unknown_completion_ce": 3.5789657831192017,
+          "unknown_slots": 0
+        },
+        "field_components": [
+          "R",
+          "SS",
+          "SE",
+          "OS",
+          "OE"
+        ],
+        "field_time_coordinates": [
+          "j/K",
+          "a",
+          "sigma"
+        ],
+        "loss_by_branch_noise_fields": [
+          "documents",
+          "complete_ce",
+          "observed_ce",
+          "direct_complete_ce",
+          "direct_log_r",
+          "direct_bound",
+          "own_observed_loss"
+        ],
+        "main_objective_semantics": "document mean; direct Bernoulli half: 2*(K*complete canonical document CE + frozen log r); own Bernoulli half: 2*observed canonical document CE; not an exact ELBO",
+        "rng_identity": "document occurrence key, logical slot, semantic field, actual noise index and purpose; no physical padding identity",
+        "training_document_draw_values": "four little-endian u16 document-key chunks, direct flag, target j, seed s, requested prefix, executed prefix; then each real logical slot id and its ordered 15 actual field-time inputs",
+        "training_passes": "one detached all-hidden matching/completion call, 40 matching proposals; sampled actual reverse prefix; exactly one attached denoiser pass",
+        "trajectory_axes": [
+          "branch DIRECT/OWN",
+          "origin H/CORRUPTED",
+          "seed noise 1..K",
+          "target noise 1..K"
+        ]
+      },
+      "documents_per_second": 0.09313277152743774,
+      "gradient_norm": 45280.82543417247,
+      "h2_endpoint_prior_strengths": [
+        0.11624357104301453,
+        0.13075779378414154,
+        0.12053251266479492,
+        0.11136182397603989
+      ],
+      "intrinsic_circuit_optimizer": {
+        "alpha": 0.05,
+        "ema": false,
+        "initial_reach": 1,
+        "momentum": false,
+        "reach": "base_chain_d0_initial_d_next_dW_tied_rho_sum_d0_through_d3",
+        "source_policy": "codpula_eq9_base_td_reach_alpha005_no_momentum_neural_adamw_v1",
+        "transition_uses": 4
+      },
+      "kind": "step",
+      "learning_rate": 0.00003962744842224118,
+      "logical_documents": 23,
+      "loss": 1484.0046691894531,
+      "memory": {
+        "available_bytes": 117169123328,
+        "process_peak_rss_bytes": 1411432448,
+        "process_rss_bytes": 1114316800,
+        "system_total_bytes": 130663235584
+      },
+      "optimizer_step": true,
+      "phase_timing": {
+        "readbacks": {
+          "calls": 113,
+          "seconds": 2.719942543000001
+        },
+        "wall_seconds": 246.959210033
+      },
+      "physical_microbatches": 2,
+      "seconds": 246.959256369,
+      "slots": 5888,
+      "soft_field_parameters": {
+        "graph_interaction": [
+          0.17131365835666656
+        ],
+        "scale_raw": [
+          2.404940128326416,
+          2.050480842590332
+        ],
+        "slope_raw": [
+          8.079315185546875,
+          7.657397747039795
+        ],
+        "strength_raw": [
+          -0.41177695989608765,
+          -0.7104314565658569
+        ],
+        "threshold": [
+          0.23157364130020142,
+          0.3560084104537964
+        ]
+      },
+      "step": 7904,
+      "timing_boundary": "loader through completed optimizer parameter buffers, unused-page cleanup and loader snapshot; excludes validation/checkpoint and step diagnostic readbacks",
+      "tokens": 7941,
+      "tokens_per_second": 32.15510168258187,
+      "unix_time": 1794857845.3894207
+    },
+    {
+      "consumed_tokens": 63811847,
+      "cuda_memory": {
+        "committed_bytes": 3156588544,
+        "peak_committed_bytes": 71587023360,
+        "peak_reserved_bytes": 71587023360,
+        "reserved_bytes": 3156588544
+      },
+      "denoising": {
+        "attribution_semantics": "positive and conditional EMPTY CE decompose observed CE; complete CE minus observed CE is latent-completion CE, not a gold assertion; no target-count normalization",
+        "auxiliary_semantics": "checked-negative weight1; coverage, evidence, same-entity and duplicate retain separate configured coefficients and independent masks; all outside the direct bound",
+        "completion_semantics": "detached all-hidden whole-document circuit conditioned jointly on fixed matched B; canonical aliases and shared root summed; unknown slots sampled, not asserted as EMPTY",
+        "confident_error_semantics": "confidence >0.9 in the Gaussian state; compare seed and attached-input canonical MAP with the same latent completion; prefix recovery is not an assertion of unknown gold",
+        "denoising_pass": {
+          "attached_state_confident_wrong_fields": 1454,
+          "complete_ce": 831.0845184326172,
+          "completion_entropy": 830.6611785888672,
+          "conditional_empty_observed_ce": 0,
+          "coverage_loss": 0.019441307056695223,
+          "detached_passes": 45,
+          "direct_bound": 7808.572998046875,
+          "direct_documents": 41,
+          "draw_probability_roundoff_clamps": 0,
+          "duplicate_loss": 1.1728373314201512e-8,
+          "empty_targets": 0,
+          "evidence_loss": 0,
+          "evidence_strengths": [
+            0.5083056038076227,
+            0.39973684874447907,
+            0.39973684874447907,
+            0.39973684874447907,
+            0.39973684874447907
+          ],
+          "executed_prefix_calls": 173,
+          "executed_query_rows": 22528,
+          "explicit_partial_negative_loss": 0.06981587217592278,
+          "field_entropy": [
+            2.19744873046875,
+            2.3918169628490102,
+            2.378803946755149,
+            2.389946634119207,
+            2.3859248594804243
+          ],
+          "field_time_inputs": [
+            [
+              0.5208276293494485,
+              0.8339713703502308,
+              0.45237690752202814
+            ],
+            [
+              0.5208276293494485,
+              0.8608006997541948,
+              0.4067803133617748
+            ],
+            [
+              0.5208276293494485,
+              0.8608006997541948,
+              0.4067803133617748
+            ],
+            [
+              0.5208276293494485,
+              0.8608006997541948,
+              0.4067803133617748
+            ],
+            [
+              0.5208276293494485,
+              0.8608006997541948,
+              0.4067803133617748
+            ]
+          ],
+          "field_visibility": [
+            0.2371776591647755,
+            0.22435091842304578,
+            0.22654390335083008,
+            0.22453020919453015,
+            0.22487397898327222
+          ],
+          "invalid_draws": 221649,
+          "known_targets": 210,
+          "loss_by_branch_noise": [
+            [
+              [
+                4,
+                15.427375078201294,
+                0.011766307055950165,
+                370.25699615478516,
+                -39.28010606765747,
+                330.9768714904785,
+                0
+              ],
+              [
+                3,
+                21.710761547088623,
+                0.027839314425364137,
+                521.0582656860352,
+                -50.64586925506592,
+                470.4123992919922,
+                0
+              ],
+              [
+                2,
+                18.648643493652344,
+                0.0043532829731702805,
+                447.5674743652344,
+                -41.59235382080078,
+                405.97509765625,
+                0
+              ],
+              [
+                7,
+                76.20909309387207,
+                0.3000235930085182,
+                1829.0182189941406,
+                -163.54962158203125,
+                1665.4686889648438,
+                0
+              ],
+              [
+                1,
+                3.4749534130096436,
+                0.000041825278458418325,
+                83.39888763427734,
+                -8.197649955749512,
+                75.20124053955078,
+                0
+              ],
+              [
+                4,
+                40.379905223846436,
+                0.3653574177296832,
+                969.1177368164062,
+                -81.7025089263916,
+                887.4152221679688,
+                0
+              ],
+              [
+                6,
+                55.97287178039551,
+                0.08710809890180826,
+                1343.348876953125,
+                -111.58644676208496,
+                1231.762466430664,
+                0
+              ],
+              [
+                3,
+                16.144672393798828,
+                0.003713202429935336,
+                387.47212982177734,
+                -32.41734266281128,
+                355.0547790527344,
+                0
+              ],
+              [
+                4,
+                43.573368072509766,
+                0.09421543218195438,
+                1045.7609252929688,
+                -85.90151405334473,
+                959.8594207763672,
+                0
+              ],
+              [
+                2,
+                20.49061679840088,
+                0.017728074453771114,
+                491.7748260498047,
+                -40.46652889251709,
+                451.30828857421875,
+                0
+              ],
+              [
+                3,
+                30.399949073791504,
+                0.018932582810521126,
+                729.5987548828125,
+                -60.30154609680176,
+                669.2971954345703,
+                0
+              ],
+              [
+                2,
+                13.895696878433228,
+                0.06804866343736649,
+                333.49671936035156,
+                -27.655295848846436,
+                305.84141540527344,
+                0
+              ]
+            ],
+            [
+              [
+                6,
+                78.4102156162262,
+                0.034744101809337735,
+                0,
+                0,
+                0,
+                0.06948820361867547
+              ],
+              [
+                6,
+                86.97952318191528,
+                0.1387965762987733,
+                0,
+                0,
+                0,
+                0.2775931525975466
+              ],
+              [
+                1,
+                6.544172286987305,
+                0.021426837891340256,
+                0,
+                0,
+                0,
+                0.04285367578268051
+              ],
+              [
+                4,
+                32.25714874267578,
+                0.07324008829891682,
+                0,
+                0,
+                0,
+                0.14648017659783363
+              ],
+              [
+                4,
+                25.69932794570923,
+                0.07028760481625795,
+                0,
+                0,
+                0,
+                0.1405752096325159
+              ],
+              [
+                3,
+                36.37332057952881,
+                0.8162188641726971,
+                0,
+                0,
+                0,
+                1.6324377283453941
+              ],
+              [
+                1,
+                9.756224632263184,
+                0.002055197022855282,
+                0,
+                0,
+                0,
+                0.004110394045710564
+              ],
+              [
+                4,
+                44.56747913360596,
+                0.07784375676419586,
+                0,
+                0,
+                0,
+                0.15568751352839172
+              ],
+              [
+                8,
+                59.279680252075195,
+                0.33879593294113874,
+                0,
+                0,
+                0,
+                0.6775918658822775
+              ],
+              [
+                2,
+                21.48733901977539,
+                0.0038878817576915026,
+                0,
+                0,
+                0,
+                0.007775763515383005
+              ],
+              [
+                4,
+                46.77025890350342,
+                0.04242530377814546,
+                0,
+                0,
+                0,
+                0.08485060755629092
+              ],
+              [
+                4,
+                26.631941556930542,
+                0.09826896572485566,
+                0,
+                0,
+                0,
+                0.19653793144971132
+              ]
+            ]
+          ],
+          "main_objective": 7812.009033203125,
+          "negative_tuple_complement_loss": 0.08334269700571895,
+          "nonfinite_failures": 0,
+          "observed_ce": 2.717118740081787,
+          "own_documents": 47,
+          "own_observed_loss": 3.4359823763370514,
+          "positive_observed_ce": 2.717118740081787,
+          "positive_targets": 210,
+          "prefix_confident_error_recoveries": 18,
+          "prefix_confident_errors_remaining": 322,
+          "requested_prefix_calls": 173,
+          "same_entity_loss": 0.0023890255033620633,
+          "seed_confident_wrong_fields": 340,
+          "source_false_loss": 0.013526825583539903,
+          "total_draws": 901120,
+          "trajectory_documents": [
+            [
+              [
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  2
+                ]
+              ],
+              [
+                [
+                  4,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  3,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  2,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  7,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  1,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  4,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  6,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  3,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  4,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  2,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  3,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ]
+              ]
+            ],
+            [
+              [
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  3,
+                  1,
+                  0,
+                  0,
+                  0,
+                  1,
+                  0,
+                  1,
+                  1,
+                  2,
+                  4,
+                  4
+                ]
+              ],
+              [
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  1,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  1,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  1,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  1,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  2,
+                  1,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  1,
+                  0,
+                  1,
+                  1,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  1,
+                  0,
+                  0,
+                  1,
+                  1,
+                  0,
+                  1,
+                  0,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  1,
+                  1,
+                  1,
+                  0,
+                  1,
+                  0,
+                  0,
+                  1,
+                  3,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  1,
+                  0,
+                  1,
+                  1,
+                  1,
+                  4,
+                  0,
+                  0,
+                  0
+                ],
+                [
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0,
+                  0
+                ]
+              ]
+            ]
+          ],
+          "unknown_completion_ce": 828.3674774169922,
+          "unknown_slots": 22318
+        },
+        "field_components": [
+          "R",
+          "SS",
+          "SE",
+          "OS",
+          "OE"
+        ],
+        "field_time_coordinates": [
+          "j/K",
+          "a",
+          "sigma"
+        ],
+        "loss_by_branch_noise_fields": [
+          "documents",
+          "complete_ce",
+          "observed_ce",
+          "direct_complete_ce",
+          "direct_log_r",
+          "direct_bound",
+          "own_observed_loss"
+        ],
+        "main_objective_semantics": "document mean; direct Bernoulli half: 2*(K*complete canonical document CE + frozen log r); own Bernoulli half: 2*observed canonical document CE; not an exact ELBO",
+        "rng_identity": "document occurrence key, logical slot, semantic field, actual noise index and purpose; no physical padding identity",
+        "training_document_draw_values": "four little-endian u16 document-key chunks, direct flag, target j, seed s, requested prefix, executed prefix; then each real logical slot id and its ordered 15 actual field-time inputs",
+        "training_passes": "one detached all-hidden matching/completion call, 40 matching proposals; sampled actual reverse prefix; exactly one attached denoiser pass",
+        "trajectory_axes": [
+          "branch DIRECT/OWN",
+          "origin H/CORRUPTED",
+          "seed noise 1..K",
+          "target noise 1..K"
+        ]
+      },
+      "documents_per_second": 0.13066707328967062,
+      "gradient_norm": 14420.154784190077,
+      "h2_endpoint_prior_strengths": [
+        0.11624378710985184,
+        0.13075654208660126,
+        0.12053483724594116,
+        0.11136374622583389
+      ],
+      "intrinsic_circuit_optimizer": {
+        "alpha": 0.05,
+        "ema": false,
+        "initial_reach": 1,
+        "momentum": false,
+        "reach": "base_chain_d0_initial_d_next_dW_tied_rho_sum_d0_through_d3",
+        "source_policy": "codpula_eq9_base_td_reach_alpha005_no_momentum_neural_adamw_v1",
+        "transition_uses": 4
+      },
+      "kind": "step",
+      "learning_rate": 0.0000396094445709744,
+      "logical_documents": 88,
+      "loss": 7812.1141357421875,
+      "memory": {
+        "available_bytes": 115583156224,
+        "process_peak_rss_bytes": 1527877632,
+        "process_rss_bytes": 1240125440,
+        "system_total_bytes": 130663235584
+      },
+      "optimizer_step": true,
+      "phase_timing": {
+        "readbacks": {
+          "calls": 270,
+          "seconds": 8.847723548000003
+        },
+        "wall_seconds": 673.467219249
+      },
+      "physical_microbatches": 4,
+      "seconds": 673.467291985,
+      "slots": 22528,
+      "soft_field_parameters": {
+        "graph_interaction": [
+          0.17131996154785156
+        ],
+        "scale_raw": [
+          2.404952049255371,
+          2.0504660606384277
+        ],
+        "slope_raw": [
+          8.07931900024414,
+          7.657374858856201
+        ],
+        "strength_raw": [
+          -0.4117553234100342,
+          -0.7104240655899048
+        ],
+        "threshold": [
+          0.2315572053194046,
+          0.3559967875480652
+        ]
+      },
+      "step": 7905,
+      "timing_boundary": "loader through completed optimizer parameter buffers, unused-page cleanup and loader snapshot; excludes validation/checkpoint and step diagnostic readbacks",
+      "tokens": 8181,
+      "tokens_per_second": 12.147583256622674,
+      "unix_time": 1794858540.9180942
+    }
+  ],
+  "modes": {
+    "proposed_entities": {
+      "status": "complete",
+      "documents_total": 54,
+      "evaluated": 54,
+      "skipped": 0,
+      "failures": [],
+      "first": {
+        "counts": {
+          "counts": [
+            116,
+            28,
+            171
+          ],
+          "distinct_raw_facts": 11252,
+          "documents": 54,
+          "emitted_slots": 11252,
+          "fixed_target_gold_log_p_sum": -1311.1749794231728,
+          "fixed_target_gold_targets": 287,
+          "gold_likelihood_unavailable_documents": 0,
+          "mixed_slots": 0,
+          "right_slots": 118,
+          "slots": 15616,
+          "step": 1,
+          "unjudged_slots": 11105,
+          "wrong_slots": 29
+        },
+        "distinct_raw_facts_per_document": 208.37037037037038,
+        "emitted_facts_per_document": 208.37037037037038,
+        "f1": 0.5382830626450116,
+        "fixed_target_gold_log_p": -4.568553935272379,
+        "judged_only_precision": 0.8055555555555556,
+        "recall": 0.40418118466898956,
+        "step": 1
+      },
+      "last": {
+        "counts": {
+          "counts": [
+            106,
+            48,
+            181
+          ],
+          "distinct_raw_facts": 11843,
+          "documents": 54,
+          "emitted_slots": 11843,
+          "fixed_target_gold_log_p_sum": -1372.2542343959212,
+          "fixed_target_gold_targets": 287,
+          "gold_likelihood_unavailable_documents": 0,
+          "mixed_slots": 0,
+          "right_slots": 108,
+          "slots": 15616,
+          "step": 12,
+          "unjudged_slots": 11683,
+          "wrong_slots": 52
+        },
+        "distinct_raw_facts_per_document": 219.3148148148148,
+        "emitted_facts_per_document": 219.3148148148148,
+        "f1": 0.48072562358276644,
+        "fixed_target_gold_log_p": -4.781373639010178,
+        "judged_only_precision": 0.6883116883116883,
+        "recall": 0.3693379790940767,
+        "step": 12
+      },
+      "paired": {
+        "canonical_document_clusters": 53,
+        "differences": {
+          "f1": {
+            "ci95": [
+              -0.08722404034811851,
+              -0.021730057234197717
+            ],
+            "last_minus_first": -0.05755743906224514
+          },
+          "fixed_target_gold_log_p": {
+            "ci95": [
+              -0.35805691800893186,
+              -0.04275969698067445
+            ],
+            "last_minus_first": -0.21281970373779924
+          },
+          "judged_only_precision": {
+            "ci95": [
+              -0.18830892187895465,
+              0
+            ],
+            "last_minus_first": -0.11724386724386726
+          },
+          "recall": {
+            "ci95": [
+              -0.0752235531528863,
+              -0.003076923076923088
+            ],
+            "last_minus_first": -0.03484320557491288
+          }
+        },
+        "first_step": 1,
+        "last_step": 12
+      }
+    },
+    "provided_entities": {
+      "status": "partial",
+      "documents_total": 54,
+      "evaluated": 42,
+      "skipped": 12,
+      "failures": [
+        {
+          "error": "entity mentions: provided mention belongs to multiple clusters: 62..66 in e3 and e4; shared-span provided diagnostics are skipped",
+          "id": "644779-0",
+          "language": "fr",
+          "mode": "provided_entities",
+          "source": "redfm",
+          "split": "validation"
+        },
+        {
+          "error": "entity mentions: provided mention belongs to multiple clusters: 36..43 in e1 and e2; shared-span provided diagnostics are skipped",
+          "id": "282573-0",
+          "language": "zh",
+          "mode": "provided_entities",
+          "source": "redfm",
+          "split": "validation"
+        },
+        {
+          "error": "entity mentions: provided mention belongs to multiple clusters: 939..942 in e17 and e41; shared-span provided diagnostics are skipped",
+          "id": "273072",
+          "language": "ca",
+          "mode": "provided_entities",
+          "source": "sredfm",
+          "split": "validation"
+        },
+        {
+          "error": "entity mentions: provided mention belongs to multiple clusters: 1238..1250 in e18 and e22; shared-span provided diagnostics are skipped",
+          "id": "7503",
+          "language": "hi",
+          "mode": "provided_entities",
+          "source": "sredfm",
+          "split": "validation"
+        },
+        {
+          "error": "entity mentions: provided mention belongs to multiple clusters: 83..87 in e2 and e18; shared-span provided diagnostics are skipped",
+          "id": "4919053",
+          "language": "it",
+          "mode": "provided_entities",
+          "source": "sredfm",
+          "split": "validation"
+        },
+        {
+          "error": "entity mentions: provided mention belongs to multiple clusters: 283..287 in e3 and e5; shared-span provided diagnostics are skipped",
+          "id": "4418337",
+          "language": "it",
+          "mode": "provided_entities",
+          "source": "sredfm",
+          "split": "validation"
+        },
+        {
+          "error": "entity mentions: provided mention belongs to multiple clusters: 3..4 in e9 and e12; shared-span provided diagnostics are skipped",
+          "id": "1697887",
+          "language": "ja",
+          "mode": "provided_entities",
+          "source": "sredfm",
+          "split": "validation"
+        },
+        {
+          "error": "entity mentions: provided mention belongs to multiple clusters: 382..389 in e4 and e13; shared-span provided diagnostics are skipped",
+          "id": "380743",
+          "language": "ja",
+          "mode": "provided_entities",
+          "source": "sredfm",
+          "split": "validation"
+        },
+        {
+          "error": "entity mentions: provided mention belongs to multiple clusters: 461..468 in e15 and e42; shared-span provided diagnostics are skipped",
+          "id": "1071550",
+          "language": "ko",
+          "mode": "provided_entities",
+          "source": "sredfm",
+          "split": "validation"
+        },
+        {
+          "error": "entity mentions: provided mention belongs to multiple clusters: 195..199 in e12 and e14; shared-span provided diagnostics are skipped",
+          "id": "4570897",
+          "language": "nl",
+          "mode": "provided_entities",
+          "source": "sredfm",
+          "split": "validation"
+        },
+        {
+          "error": "entity mentions: provided mention belongs to multiple clusters: 449..453 in e7 and e8; shared-span provided diagnostics are skipped",
+          "id": "39508",
+          "language": "pl",
+          "mode": "provided_entities",
+          "source": "sredfm",
+          "split": "validation"
+        },
+        {
+          "error": "entity mentions: provided mention belongs to multiple clusters: 377..381 in e9 and e33; shared-span provided diagnostics are skipped",
+          "id": "6249262",
+          "language": "pt",
+          "mode": "provided_entities",
+          "source": "sredfm",
+          "split": "validation"
+        }
+      ],
+      "first": {
+        "counts": {
+          "counts": [
+            103,
+            30,
+            109
+          ],
+          "distinct_raw_facts": 3762,
+          "documents": 42,
+          "emitted_slots": 3762,
+          "fixed_target_gold_log_p_sum": -689.4623733040935,
+          "fixed_target_gold_targets": 212,
+          "gold_likelihood_unavailable_documents": 0,
+          "mixed_slots": 0,
+          "right_slots": 105,
+          "slots": 11776,
+          "step": 1,
+          "unjudged_slots": 3625,
+          "wrong_slots": 32
+        },
+        "distinct_raw_facts_per_document": 89.57142857142857,
+        "emitted_facts_per_document": 89.57142857142857,
+        "f1": 0.5971014492753624,
+        "fixed_target_gold_log_p": -3.2521810061513845,
+        "judged_only_precision": 0.7744360902255639,
+        "recall": 0.4858490566037736,
+        "step": 1
+      },
+      "last": {
+        "counts": {
+          "counts": [
+            103,
+            45,
+            109
+          ],
+          "distinct_raw_facts": 4075,
+          "documents": 42,
+          "emitted_slots": 4075,
+          "fixed_target_gold_log_p_sum": -827.1195013474207,
+          "fixed_target_gold_targets": 212,
+          "gold_likelihood_unavailable_documents": 0,
+          "mixed_slots": 0,
+          "right_slots": 103,
+          "slots": 11776,
+          "step": 12,
+          "unjudged_slots": 3923,
+          "wrong_slots": 49
+        },
+        "distinct_raw_facts_per_document": 97.02380952380952,
+        "emitted_facts_per_document": 97.02380952380952,
+        "f1": 0.5722222222222222,
+        "fixed_target_gold_log_p": -3.9015070818274564,
+        "judged_only_precision": 0.6959459459459459,
+        "recall": 0.4858490566037736,
+        "step": 12
+      },
+      "paired": {
+        "canonical_document_clusters": 41,
+        "differences": {
+          "f1": {
+            "ci95": [
+              -0.07268887084131438,
+              0.036459015575079905
+            ],
+            "last_minus_first": -0.024879227053140163
+          },
+          "fixed_target_gold_log_p": {
+            "ci95": [
+              -0.9300375417327768,
+              -0.31669877824405784
+            ],
+            "last_minus_first": -0.6493260756760719
+          },
+          "judged_only_precision": {
+            "ci95": [
+              -0.15071141216405687,
+              0
+            ],
+            "last_minus_first": -0.07849014427961798
+          },
+          "recall": {
+            "ci95": [
+              -0.055053123980128314,
+              0.05854375896700134
+            ],
+            "last_minus_first": 0
+          }
+        },
+        "first_step": 1,
+        "last_step": 12
+      }
+    }
+  }
+}

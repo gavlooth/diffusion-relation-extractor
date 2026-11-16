@@ -1,0 +1,15 @@
+{
+ "entry":"H037-dual-flow-runtime",
+ "date":"2026-11-16",
+ "review_type":"independent prospective operational-eligibility review after an original strict-gate failure",
+ "verdict":"APPROVE",
+ "scope":"54/54 proposed and42/42 eligible provided, retaining twelve exact pre-existing shared-span ambiguity skips. No evaluator/task/model/optimizer/objective/tolerance/quality-gate change.",
+ "technical_points":[
+  "Input-only rejection is implemented at src/extract.rs455–465. src/eval/modes.rs462–466 can turn any Entity error into a provided skip, so counts or generic Entity-error acceptance alone are insufficient.",
+  "Freeze all twelve failure identities, mode/source/language/ID/split, error class, byte range and cluster IDs, bound to frozen cohort record hashes. Preserve raw error strings. Proposed rows equal the full cohort multiset; provided rows equal its exact complement. Preserve54rows/53distinct hashes, not uniqueness-by-ID or a set-only comparison.",
+  "Provided status remains partial. No execution evidence exists for skipped inputs. Every evaluated document retains actualcalls1–12, fixed-target invariance and finite likelihood checks. Preserve53proposed/41provided bootstrap clusters and harmful paired refinement; modes are not a quality treatment comparison.",
+  "Before fresh execution freeze amendment/review/validator/baseline/inventory SHA256. Validate the baseline offline first; no extra model experiment. Final receipt binds unchanged build/binaries, fresh source checkpoint, saved destination/model and evaluated report.",
+  "Old7905 failed receipt and quality evidence remain immutable and nondeployable. Fresh migration/update/savedresume/extract/nativevalidation use then-current original checkpoint/new step-labelled destination. Reuse completed unchanged-source conformance/public evidence. Persist dedicated amended H037 operationalPASS before cutover; restoration/live observation remain required."
+ ],
+ "review_limit":"The procedure is approved, not an uninspected validator or deployment. Source/report inspected read-only; no builds, tests, GPU or service actions executed during review."
+}
