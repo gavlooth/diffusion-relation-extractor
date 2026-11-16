@@ -1,0 +1,12 @@
+{
+ "entry":"H037-dual-flow-runtime",
+ "source_commit":"9ddc54cef31bbfecb06989f70bb83b0778cb7723",
+ "cpu_admission":"30PASS: nineteen original primitive executions retained with exact proof; eleven actual native-I/O identities completed, including independently timed ordinary494.63s/maximum533.39s and remainingnine pool4PASS519.69s.",
+ "device_attempts":[{"name":"intrinsic_dual_flow_fp64_channels_root_gates_four_uses_cuda","status":"PASS","seconds":5.79,"counts":{"passed":1,"failed":0,"ignored":0}},{"name":"intrinsic_dual_flow_logcounts_retain_exp_minus1000_cuda","status":"FAIL","seconds":0.33,"oracle_absolute_tolerance":0.00001}],
+ "remaining":"Eleven device/two native/one authentic/public/latest-cursor NOT_RUN on this attempt; no cutover.",
+ "value_capture":{"method":"Source-unchanged GDB breakpoint at compiled host-vector comparison, not a tolerance change or rebuilt diagnostic.","expected":[0,-1000,-1000,0],"actual":[0,-1000,0,0],"probe_seconds":0.46,"raw_log":"dgx-christos:/home/christos/dre-scratch/gaussian-cuda-build-20261116/artifacts-dual-flow/rare-values-gdb.log","interpretation":"A missing third edge is a genuine implementation error, not f32 transcendental noise."},
+ "repair":"CUDA edge/input/scatter/cavity writers must iterate logical shape and store via destination strides, not counts[linear]/input[linear]/out[linear]. Linked one-dimensional reads also use their strides. All CPU implementations, scalar formulas, FP64 oracles and assertions stay unchanged. Specific K2 pitch explains the witness but remains inference until focused runtime verification.",
+ "restoration":[{"time":"2026-11-16T18:48:04+01:00","active_original_pid":2060617},{"time":"2026-11-16T18:55:01+01:00","active_original_pid":2063631}],
+ "safety":"Both observations had original service active,NRestarts0,both original timers active,runner lease released,NO_ACTUATION. No source/latest checkpoint mutation or rollback artifacts.",
+ "next":"Compile repaired source outside GPU lock; focused unchanged rare-log CUDA oracle first; only if green run complete required current-source CUDA/native/authentic/public/latest-cursor sequence in safe window. Cutover requires every gate, not focused PASS. Reuse exact unchanged CPU evidence with full-source proof restricting code differences to four CUDA-only writer bodies."
+}
