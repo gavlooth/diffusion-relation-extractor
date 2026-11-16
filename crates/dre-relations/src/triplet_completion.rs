@@ -409,16 +409,15 @@ mod tests {
         assert!(step.complete_conditioned(&gold,&[vec![[0;4]]],&reference,&keys,&logical_ids,61,43).is_err());
     }
 
-    fn oracle_fixture(rows:usize)->(TripletStep,FieldReference,Vec<Vec<u64>>,Vec<usize>,Vec<f64>) {
-        let device=Device::cpu();
-        let (circuit,context,plan,oracle)=crate::joint_circuit::canonical_completion_fixture(rows,&device);
-        let byte_queries=std::array::from_fn(|_|Tensor::zeros([rows,2,2],&device));
+    fn oracle_fixture(rows:usize,device:&Device)->(TripletStep,FieldReference,Vec<Vec<u64>>,Vec<usize>,Vec<f64>) {
+        let (circuit,context,plan,oracle)=crate::joint_circuit::canonical_completion_fixture(rows,device);
+        let byte_queries=std::array::from_fn(|_|Tensor::zeros([rows,2,2],device));
         let projection=GpuByteProjection::new(&byte_queries,&context);
         let step=TripletStep {
-            circuit,supplied:CircuitEvidence::empty(rows,2,&device),relations:Tensor::zeros([2,2],&device),
-            hidden:Tensor::zeros([rows,2,2],&device),relation_logits:Tensor::zeros([rows,2,2],&device),
-            token_logits:std::array::from_fn(|_|Tensor::zeros([rows,2,3],&device)),byte_queries,
-            evidence_strengths:Tensor::zeros([rows,2,5],&device),visibility:Tensor::zeros([rows,2,5],&device),
+            circuit,supplied:CircuitEvidence::empty(rows,2,device),relations:Tensor::zeros([2,2],device),
+            hidden:Tensor::zeros([rows,2,2],device),relation_logits:Tensor::zeros([rows,2,2],device),
+            token_logits:std::array::from_fn(|_|Tensor::zeros([rows,2,3],device)),byte_queries,
+            evidence_strengths:Tensor::zeros([rows,2,5],device),visibility:Tensor::zeros([rows,2,5],device),
             context:context.clone(),byte_log_evidence:None,
             sampling_source:Arc::new(GpuSamplingSource::new(&context,None).unwrap()),noise_indices:vec![[TRIPLET_STEPS;5];rows*2],
             byte_source:projection.source.clone(),byte_projection:OnceLock::from(Arc::new(projection)),supplied_spans:None,
@@ -451,11 +450,12 @@ mod tests {
     }
 
     #[test]
-    fn canonical_completion_full_conditional_law_entropy_and_histogram_cube_cpu() {
+    fn canonical_completion_full_conditional_law_and_entropy_cube_cpu() {
         let observed=|left:usize|left>0&&(left-1)&1==0;
         let pairs=(0..17).filter(|&left|observed(left))
             .flat_map(|left|(0..17).map(move|right|(left,right))).collect::<Vec<_>>();
-        let (step,reference,_,_,oracle)=oracle_fixture(pairs.len());let device=step.hidden.device();
+        let device=Device::cpu();
+        let (step,reference,_,_,oracle)=oracle_fixture(pairs.len(),&device);
         assert!((oracle.iter().sum::<f64>()-1.0).abs()<1e-12);
         let observed_mass: f64=oracle.iter().enumerate().filter(|(index,_)|observed(index/17)).map(|(_,p)|p).sum();
         let expected:Vec<_>=oracle.iter().enumerate().map(|(index,&p)|if observed(index/17){p/observed_mass}else{0.0}).collect();
@@ -486,9 +486,21 @@ mod tests {
         }).fold(0.0f64,f64::max);
         assert!(root_effect>1e-3,"observing slot zero must change the unknown slot through the shared root");
         println!("CANONICAL_LAW cases={checked} total={actual_total:.12} expected_log_r={expected_log_mean:.12} actual_log_r={actual_log_mean:.12} root_effect={root_effect:.12}");
+    }
 
+    #[test]
+    #[ignore="Actual Vulkan/CUDA sampling admission; requires DRE_TEST_GPU=1"]
+    fn canonical_completion_conditional_histogram_and_sampled_log_r_gpu() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+        let device=dre_core::gpu_device();
         let draws=2048;
-        let (sample_step,sample_reference,keys,logical_ids,_)=oracle_fixture(draws);
+        let (sample_step,sample_reference,keys,logical_ids,oracle)=oracle_fixture(draws,&device);
+        let observed=|left:usize|left>0&&(left-1)&1==0;
+        assert!((oracle.iter().sum::<f64>()-1.0).abs()<1e-12);
+        let observed_mass:f64=oracle.iter().enumerate().filter(|(index,_)|observed(index/17)).map(|(_,p)|p).sum();
+        let expected:Vec<_>=oracle.iter().enumerate().map(|(index,&p)|if observed(index/17){p/observed_mass}else{0.0}).collect();
+        let expected_log_mean=expected.iter().filter(|&&p|p>0.0).map(|&p|p*p.ln()).sum::<f64>();
+        let expected_right:Vec<f64>=(0..17).map(|right|(0..17).map(|left|expected[left*17+right]).sum()).collect();
         let (sample_gold,sample_bytes)=observed_boundary_event(draws,&sample_step.hidden.device());
         let completion=sample_step.complete_conditioned(&sample_gold,&sample_bytes,&sample_reference,
             &keys,&logical_ids,0x51a7_932d,43).unwrap();
