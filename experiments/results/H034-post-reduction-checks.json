@@ -1,0 +1,14 @@
+{
+  "entry":"H034-true-soft-diffusion-implementation",
+  "interpretation":"MEASURED: exact operation repair passed its own supplemental regression; whole model/circuit CPU execution remains unresolved, not runtime PASS",
+  "source_commit":"ace71f3",
+  "attempts":[
+    {"name":"grouped_document_sum_preserves_residual_padding_and_gradients_cube_cpu","command":"cargo test -p dre-relations --lib joint_circuit::document_sum::tests::grouped_document_sum_preserves_residual_padding_and_gradients_cube_cpu -- --exact --nocapture","status":"PASS","counts":{"passed":1,"failed":0,"ignored":0},"reported_test_seconds":5.74,"log":".agents/H034-document-sum-supplemental.log","scope":"Exact scalar FP32 high/low oracle, oddcarry/absent/padding/maskedowners/isolation/singletonlow and both gradients; not sampler acceptance"},
+    {"name":"shared_root_document_reduction_preserves_compensated_residual_cpu","backend":"NdArray autodiff original fixture","status":"FAIL","error":"unsupported domain_leaf before the intended sum assertion","log":".agents/H034-document-sum-supplemental.log"},
+    {"name":"shared_root_document_reduction_preserves_compensated_residual_cpu","backend":"CubeCPU autodiff fixture repair","status":"FAIL_TIMEOUT","elapsed_seconds":120.45,"numeric_outcome":"NOT_OBSERVED","log":".agents/H034-document-sum-existing-repaired.log"},
+    {"name":"shared_root_union_sampler_fixed_root_matches_exact_alternative_law_cpu","command":"bun experiments/tools/true-soft-diffusion-implementation-checks.mjs --tier cpu --check shared_root_union_sampler_fixed_root_matches_exact_alternative_law_cpu","backend":"CubeCPU autodiff","status":"FAIL_TIMEOUT","elapsed_seconds":600.03,"executable_sha256":"0387d79e765d39b5b5a2f19853b9fe506dd5823aa9bd7bf64690c47e62ac0a0a","numeric_outcome":"NOT_OBSERVED","log":".agents/H034-cpu-sampler-exact-reduction.log","registered_fixture":"1024draws, identical uniforms/seed/FP64oracle/tolerances after exact document_sum repair"}
+  ],
+  "live_observer":{"status":"NO_STACK_OBSERVED","ptrace_scope":1,"receipt":".agents/H034-live-acceptance-post-docsum-stack-20261116T003900Z.log","observed_child":{"pid":1120870,"elapsed":"07:09","cpu_percent":2083.9,"rss_kib":232932},"interpretation":"MEASURED: ordinary attach denied; later privileged read-only observer found process already gone. Do not infer a post-repair LLVM or kernel hotspot without a stack."},
+  "next_limit":"READ FROM A SOURCE: owner hard rule allows at most two further operation-level diagnostic cycles, each at most600seconds; no whole-fixture retry. If unresolved, explicitly amend only this sampler check to local Vulkan with identical counts/seeds/oracle/tolerances, independent critic reapproval before one execution, then remaining gates.",
+  "deployment":"BLOCKED; all remaining correctness/device/native/CLI/authentic requirements remain required"
+}
