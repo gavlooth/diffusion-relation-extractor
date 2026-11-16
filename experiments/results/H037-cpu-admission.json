@@ -1,0 +1,864 @@
+{
+  "entry": "H037-dual-flow-runtime",
+  "status": "CPU_SUBSET_PASS",
+  "quality_verdict": false,
+  "evidence_label": "MEASURED",
+  "total": 30,
+  "primitive_executions_retained": 19,
+  "native_metadata_executions": 11,
+  "admission": "Actual original executions retained verbatim in the full raw receipts; current2270f00 preflight printedH037_CPU_READY=30 before GPU lease at20:25:35CET. Exact full-source proof permits only reviewed GPU-only writers, literal test-harness changes and metadata; productionCPU math/migration/oracles unchanged. No current-binary CPU rerun is inferred.",
+  "source_receipts": {
+    "primitive": "H037-before-io-build-receipt.json",
+    "native_metadata": "recent-9ddc54c-build-receipt.json",
+    "immutable_native_evidence_sha256": "ac77138a001536311cc84752984eac471c118b1be352b29502bdf95ae15f5826"
+  },
+  "parallel": {
+    "concurrency": 4,
+    "remaining_cases": 9,
+    "wall_seconds": 519.69,
+    "interpretation": "Implementation scheduling decision in response to the owner request to reduce elapsedtime; concurrency is not an owner quotation."
+  },
+  "negative_attempts": "Original120s/combined600s timeouts and unsupportedNdArray/rowmask failures remain in raw attempts and separate failure records. They are not currentPASS or proof of numerical failure.",
+  "cases": [
+    {
+      "package": "dre-relations",
+      "name": "intrinsic_dual_flow_logcounts_retain_exp_minus1000_cpu",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsed_seconds": 2.655601956000002,
+      "deadline_seconds": 120,
+      "execution_commit": "09a2dcc649a3db2baff98456179242f93be44a23",
+      "execution_build_receipt_sha256": "b82a99cc05dc99a87ad6b5db9bd529bfab9bab133f454ca19e2a1b66d46ec0f8",
+      "execution_plan_sha256": "864504143490838194098d03b04d249d1d6ea7feff175ff46f9053634b3de1bc",
+      "execution_executable_sha256": "c28eb936f3536bebf84d5fe4aa30c375466c56d442d5be10d3c9c024d63c4709",
+      "logs": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/dre_relations-9ce8da04799223fb",
+          "joint_circuit::logflow_trace::tests::intrinsic_dual_flow_logcounts_retain_exp_minus1000_cpu",
+          "--exact",
+          "--nocapture"
+        ],
+        "code": 0,
+        "stdout": "\nrunning 1 test\ntest joint_circuit::logflow_trace::tests::intrinsic_dual_flow_logcounts_retain_exp_minus1000_cpu ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 221 filtered out; finished in 0.01s\n\n",
+        "stderr": "",
+        "timedOut": false
+      }
+    },
+    {
+      "package": "dre-relations",
+      "name": "intrinsic_dual_flow_original_roundoff_mask_matches_scalar_derivative_cpu",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsed_seconds": 0.14942666500000268,
+      "deadline_seconds": 120,
+      "execution_commit": "09a2dcc649a3db2baff98456179242f93be44a23",
+      "execution_build_receipt_sha256": "b82a99cc05dc99a87ad6b5db9bd529bfab9bab133f454ca19e2a1b66d46ec0f8",
+      "execution_plan_sha256": "864504143490838194098d03b04d249d1d6ea7feff175ff46f9053634b3de1bc",
+      "execution_executable_sha256": "c28eb936f3536bebf84d5fe4aa30c375466c56d442d5be10d3c9c024d63c4709",
+      "logs": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/dre_relations-9ce8da04799223fb",
+          "joint_circuit::logflow_trace::tests::intrinsic_dual_flow_original_roundoff_mask_matches_scalar_derivative_cpu",
+          "--exact",
+          "--nocapture"
+        ],
+        "code": 0,
+        "stdout": "\nrunning 1 test\ntest joint_circuit::logflow_trace::tests::intrinsic_dual_flow_original_roundoff_mask_matches_scalar_derivative_cpu ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 221 filtered out; finished in 0.01s\n\n",
+        "stderr": "",
+        "timedOut": false
+      }
+    },
+    {
+      "package": "diffusion-relation-extractor",
+      "name": "eq9_matches_independent_positive_weight_ratio_cpu",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsed_seconds": 2.9135010490000024,
+      "deadline_seconds": 120,
+      "execution_commit": "09a2dcc649a3db2baff98456179242f93be44a23",
+      "execution_build_receipt_sha256": "b82a99cc05dc99a87ad6b5db9bd529bfab9bab133f454ca19e2a1b66d46ec0f8",
+      "execution_plan_sha256": "864504143490838194098d03b04d249d1d6ea7feff175ff46f9053634b3de1bc",
+      "execution_executable_sha256": "91e79ea765315ebca966c5f6d2f1ee0ed302f9f6480b957f4566cd946c28039e",
+      "logs": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+          "train::production_circuit_optimizer::tests::eq9_matches_independent_positive_weight_ratio_cpu",
+          "--exact",
+          "--nocapture"
+        ],
+        "code": 0,
+        "stdout": "\nrunning 1 test\ntest train::production_circuit_optimizer::tests::eq9_matches_independent_positive_weight_ratio_cpu ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 223 filtered out; finished in 0.01s\n\n",
+        "stderr": "",
+        "timedOut": false
+      }
+    },
+    {
+      "package": "diffusion-relation-extractor",
+      "name": "equal_signed_gradient_does_not_make_dual_channels_equivalent_cpu",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsed_seconds": 0.18739899499999957,
+      "deadline_seconds": 120,
+      "execution_commit": "09a2dcc649a3db2baff98456179242f93be44a23",
+      "execution_build_receipt_sha256": "b82a99cc05dc99a87ad6b5db9bd529bfab9bab133f454ca19e2a1b66d46ec0f8",
+      "execution_plan_sha256": "864504143490838194098d03b04d249d1d6ea7feff175ff46f9053634b3de1bc",
+      "execution_executable_sha256": "91e79ea765315ebca966c5f6d2f1ee0ed302f9f6480b957f4566cd946c28039e",
+      "logs": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+          "train::production_circuit_optimizer::tests::equal_signed_gradient_does_not_make_dual_channels_equivalent_cpu",
+          "--exact",
+          "--nocapture"
+        ],
+        "code": 0,
+        "stdout": "\nrunning 1 test\ntest train::production_circuit_optimizer::tests::equal_signed_gradient_does_not_make_dual_channels_equivalent_cpu ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 223 filtered out; finished in 0.00s\n\n",
+        "stderr": "",
+        "timedOut": false
+      }
+    },
+    {
+      "package": "diffusion-relation-extractor",
+      "name": "alpha_zero_and_zero_flow_are_bit_exact_noops_cpu",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsed_seconds": 0.026664103999999498,
+      "deadline_seconds": 120,
+      "execution_commit": "09a2dcc649a3db2baff98456179242f93be44a23",
+      "execution_build_receipt_sha256": "b82a99cc05dc99a87ad6b5db9bd529bfab9bab133f454ca19e2a1b66d46ec0f8",
+      "execution_plan_sha256": "864504143490838194098d03b04d249d1d6ea7feff175ff46f9053634b3de1bc",
+      "execution_executable_sha256": "91e79ea765315ebca966c5f6d2f1ee0ed302f9f6480b957f4566cd946c28039e",
+      "logs": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+          "train::production_circuit_optimizer::tests::alpha_zero_and_zero_flow_are_bit_exact_noops_cpu",
+          "--exact",
+          "--nocapture"
+        ],
+        "code": 0,
+        "stdout": "\nrunning 1 test\ntest train::production_circuit_optimizer::tests::alpha_zero_and_zero_flow_are_bit_exact_noops_cpu ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 223 filtered out; finished in 0.00s\n\n",
+        "stderr": "",
+        "timedOut": false
+      }
+    },
+    {
+      "package": "diffusion-relation-extractor",
+      "name": "logspace_preserves_underflowed_weights_and_tiny_reach_cpu",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsed_seconds": 0.1621924439999966,
+      "deadline_seconds": 120,
+      "execution_commit": "09a2dcc649a3db2baff98456179242f93be44a23",
+      "execution_build_receipt_sha256": "b82a99cc05dc99a87ad6b5db9bd529bfab9bab133f454ca19e2a1b66d46ec0f8",
+      "execution_plan_sha256": "864504143490838194098d03b04d249d1d6ea7feff175ff46f9053634b3de1bc",
+      "execution_executable_sha256": "91e79ea765315ebca966c5f6d2f1ee0ed302f9f6480b957f4566cd946c28039e",
+      "logs": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+          "train::production_circuit_optimizer::tests::logspace_preserves_underflowed_weights_and_tiny_reach_cpu",
+          "--exact",
+          "--nocapture"
+        ],
+        "code": 0,
+        "stdout": "\nrunning 1 test\ntest train::production_circuit_optimizer::tests::logspace_preserves_underflowed_weights_and_tiny_reach_cpu ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 223 filtered out; finished in 0.00s\n\n",
+        "stderr": "",
+        "timedOut": false
+      }
+    },
+    {
+      "package": "diffusion-relation-extractor",
+      "name": "finite_logflows_below_probability_range_still_change_eq9_cpu",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsed_seconds": 0.2111722809999992,
+      "deadline_seconds": 120,
+      "execution_commit": "09a2dcc649a3db2baff98456179242f93be44a23",
+      "execution_build_receipt_sha256": "b82a99cc05dc99a87ad6b5db9bd529bfab9bab133f454ca19e2a1b66d46ec0f8",
+      "execution_plan_sha256": "864504143490838194098d03b04d249d1d6ea7feff175ff46f9053634b3de1bc",
+      "execution_executable_sha256": "91e79ea765315ebca966c5f6d2f1ee0ed302f9f6480b957f4566cd946c28039e",
+      "logs": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+          "train::production_circuit_optimizer::tests::finite_logflows_below_probability_range_still_change_eq9_cpu",
+          "--exact",
+          "--nocapture"
+        ],
+        "code": 0,
+        "stdout": "\nrunning 1 test\ntest train::production_circuit_optimizer::tests::finite_logflows_below_probability_range_still_change_eq9_cpu ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 223 filtered out; finished in 0.00s\n\n",
+        "stderr": "",
+        "timedOut": false
+      }
+    },
+    {
+      "package": "diffusion-relation-extractor",
+      "name": "four_use_contextual_normalizer_oracle_has_exact_paper_update_cpu",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsed_seconds": 0.18260772999999972,
+      "deadline_seconds": 120,
+      "execution_commit": "09a2dcc649a3db2baff98456179242f93be44a23",
+      "execution_build_receipt_sha256": "b82a99cc05dc99a87ad6b5db9bd529bfab9bab133f454ca19e2a1b66d46ec0f8",
+      "execution_plan_sha256": "864504143490838194098d03b04d249d1d6ea7feff175ff46f9053634b3de1bc",
+      "execution_executable_sha256": "91e79ea765315ebca966c5f6d2f1ee0ed302f9f6480b957f4566cd946c28039e",
+      "logs": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+          "train::production_circuit_optimizer::tests::four_use_contextual_normalizer_oracle_has_exact_paper_update_cpu",
+          "--exact",
+          "--nocapture"
+        ],
+        "code": 0,
+        "stdout": "\nrunning 1 test\ntest train::production_circuit_optimizer::tests::four_use_contextual_normalizer_oracle_has_exact_paper_update_cpu ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 223 filtered out; finished in 0.00s\n\n",
+        "stderr": "",
+        "timedOut": false
+      }
+    },
+    {
+      "package": "diffusion-relation-extractor",
+      "name": "tied_reach_sums_all_four_preupdate_base_chain_uses_cpu",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsed_seconds": 0.16560156500000084,
+      "deadline_seconds": 120,
+      "execution_commit": "09a2dcc649a3db2baff98456179242f93be44a23",
+      "execution_build_receipt_sha256": "b82a99cc05dc99a87ad6b5db9bd529bfab9bab133f454ca19e2a1b66d46ec0f8",
+      "execution_plan_sha256": "864504143490838194098d03b04d249d1d6ea7feff175ff46f9053634b3de1bc",
+      "execution_executable_sha256": "91e79ea765315ebca966c5f6d2f1ee0ed302f9f6480b957f4566cd946c28039e",
+      "logs": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+          "train::production_circuit_optimizer::tests::tied_reach_sums_all_four_preupdate_base_chain_uses_cpu",
+          "--exact",
+          "--nocapture"
+        ],
+        "code": 0,
+        "stdout": "\nrunning 1 test\ntest train::production_circuit_optimizer::tests::tied_reach_sums_all_four_preupdate_base_chain_uses_cpu ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 223 filtered out; finished in 0.00s\n\n",
+        "stderr": "",
+        "timedOut": false
+      }
+    },
+    {
+      "package": "diffusion-relation-extractor",
+      "name": "unreachable_rows_stay_exact_and_nonzero_flow_is_rejected_cpu",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsed_seconds": 0.1933761160000031,
+      "deadline_seconds": 120,
+      "execution_commit": "09a2dcc649a3db2baff98456179242f93be44a23",
+      "execution_build_receipt_sha256": "b82a99cc05dc99a87ad6b5db9bd529bfab9bab133f454ca19e2a1b66d46ec0f8",
+      "execution_plan_sha256": "864504143490838194098d03b04d249d1d6ea7feff175ff46f9053634b3de1bc",
+      "execution_executable_sha256": "91e79ea765315ebca966c5f6d2f1ee0ed302f9f6480b957f4566cd946c28039e",
+      "logs": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+          "train::production_circuit_optimizer::tests::unreachable_rows_stay_exact_and_nonzero_flow_is_rejected_cpu",
+          "--exact",
+          "--nocapture"
+        ],
+        "code": 0,
+        "stdout": "\nrunning 1 test\ntest train::production_circuit_optimizer::tests::unreachable_rows_stay_exact_and_nonzero_flow_is_rejected_cpu ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 223 filtered out; finished in 0.00s\n\n",
+        "stderr": "",
+        "timedOut": false
+      }
+    },
+    {
+      "package": "diffusion-relation-extractor",
+      "name": "physical_microbatch_flows_add_without_an_extra_average_cpu",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsed_seconds": 0.21029644099999859,
+      "deadline_seconds": 120,
+      "execution_commit": "09a2dcc649a3db2baff98456179242f93be44a23",
+      "execution_build_receipt_sha256": "b82a99cc05dc99a87ad6b5db9bd529bfab9bab133f454ca19e2a1b66d46ec0f8",
+      "execution_plan_sha256": "864504143490838194098d03b04d249d1d6ea7feff175ff46f9053634b3de1bc",
+      "execution_executable_sha256": "91e79ea765315ebca966c5f6d2f1ee0ed302f9f6480b957f4566cd946c28039e",
+      "logs": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+          "train::production_circuit_optimizer::tests::physical_microbatch_flows_add_without_an_extra_average_cpu",
+          "--exact",
+          "--nocapture"
+        ],
+        "code": 0,
+        "stdout": "\nrunning 1 test\ntest train::production_circuit_optimizer::tests::physical_microbatch_flows_add_without_an_extra_average_cpu ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 223 filtered out; finished in 0.01s\n\n",
+        "stderr": "",
+        "timedOut": false
+      }
+    },
+    {
+      "package": "diffusion-relation-extractor",
+      "name": "invalid_logflow_representations_are_rejected_without_a_candidate_cpu",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsed_seconds": 0.05872747199999867,
+      "deadline_seconds": 120,
+      "execution_commit": "09a2dcc649a3db2baff98456179242f93be44a23",
+      "execution_build_receipt_sha256": "b82a99cc05dc99a87ad6b5db9bd529bfab9bab133f454ca19e2a1b66d46ec0f8",
+      "execution_plan_sha256": "864504143490838194098d03b04d249d1d6ea7feff175ff46f9053634b3de1bc",
+      "execution_executable_sha256": "91e79ea765315ebca966c5f6d2f1ee0ed302f9f6480b957f4566cd946c28039e",
+      "logs": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+          "train::production_circuit_optimizer::tests::invalid_logflow_representations_are_rejected_without_a_candidate_cpu",
+          "--exact",
+          "--nocapture"
+        ],
+        "code": 0,
+        "stdout": "\nrunning 1 test\ntest train::production_circuit_optimizer::tests::invalid_logflow_representations_are_rejected_without_a_candidate_cpu ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 223 filtered out; finished in 0.00s\n\n",
+        "stderr": "",
+        "timedOut": false
+      }
+    },
+    {
+      "package": "diffusion-relation-extractor",
+      "name": "failed_transition_preparation_never_applies_partial_initial_update_cpu",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsed_seconds": 0.13764051699999982,
+      "deadline_seconds": 120,
+      "execution_commit": "09a2dcc649a3db2baff98456179242f93be44a23",
+      "execution_build_receipt_sha256": "b82a99cc05dc99a87ad6b5db9bd529bfab9bab133f454ca19e2a1b66d46ec0f8",
+      "execution_plan_sha256": "864504143490838194098d03b04d249d1d6ea7feff175ff46f9053634b3de1bc",
+      "execution_executable_sha256": "91e79ea765315ebca966c5f6d2f1ee0ed302f9f6480b957f4566cd946c28039e",
+      "logs": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+          "train::production_circuit_optimizer::tests::failed_transition_preparation_never_applies_partial_initial_update_cpu",
+          "--exact",
+          "--nocapture"
+        ],
+        "code": 0,
+        "stdout": "\nrunning 1 test\ntest train::production_circuit_optimizer::tests::failed_transition_preparation_never_applies_partial_initial_update_cpu ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 223 filtered out; finished in 0.01s\n\n",
+        "stderr": "",
+        "timedOut": false
+      }
+    },
+    {
+      "package": "diffusion-relation-extractor",
+      "name": "replacement_keeps_parameter_identity_and_autodiff_context_cpu",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsed_seconds": 0.21212021800000366,
+      "deadline_seconds": 120,
+      "execution_commit": "09a2dcc649a3db2baff98456179242f93be44a23",
+      "execution_build_receipt_sha256": "b82a99cc05dc99a87ad6b5db9bd529bfab9bab133f454ca19e2a1b66d46ec0f8",
+      "execution_plan_sha256": "864504143490838194098d03b04d249d1d6ea7feff175ff46f9053634b3de1bc",
+      "execution_executable_sha256": "91e79ea765315ebca966c5f6d2f1ee0ed302f9f6480b957f4566cd946c28039e",
+      "logs": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+          "train::production_circuit_optimizer::tests::replacement_keeps_parameter_identity_and_autodiff_context_cpu",
+          "--exact",
+          "--nocapture"
+        ],
+        "code": 0,
+        "stdout": "\nrunning 1 test\ntest train::production_circuit_optimizer::tests::replacement_keeps_parameter_identity_and_autodiff_context_cpu ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 223 filtered out; finished in 0.00s\n\n",
+        "stderr": "",
+        "timedOut": false
+      }
+    },
+    {
+      "package": "diffusion-relation-extractor",
+      "name": "intrinsic_signed_gradients_affect_neural_clip_but_never_adam_cpu",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsed_seconds": 0.21784271499999885,
+      "deadline_seconds": 120,
+      "execution_commit": "09a2dcc649a3db2baff98456179242f93be44a23",
+      "execution_build_receipt_sha256": "b82a99cc05dc99a87ad6b5db9bd529bfab9bab133f454ca19e2a1b66d46ec0f8",
+      "execution_plan_sha256": "864504143490838194098d03b04d249d1d6ea7feff175ff46f9053634b3de1bc",
+      "execution_executable_sha256": "91e79ea765315ebca966c5f6d2f1ee0ed302f9f6480b957f4566cd946c28039e",
+      "logs": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+          "train::production_gradient::tests::intrinsic_signed_gradients_affect_neural_clip_but_never_adam_cpu",
+          "--exact",
+          "--nocapture"
+        ],
+        "code": 0,
+        "stdout": "\nrunning 1 test\ntest train::production_gradient::tests::intrinsic_signed_gradients_affect_neural_clip_but_never_adam_cpu ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 223 filtered out; finished in 0.01s\n\n",
+        "stderr": "",
+        "timedOut": false
+      }
+    },
+    {
+      "package": "diffusion-relation-extractor",
+      "name": "complement_flow_log_seed_matches_piecewise_loss_and_retains_rare_events",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsed_seconds": 0.2274705260000046,
+      "deadline_seconds": 120,
+      "execution_commit": "09a2dcc649a3db2baff98456179242f93be44a23",
+      "execution_build_receipt_sha256": "b82a99cc05dc99a87ad6b5db9bd529bfab9bab133f454ca19e2a1b66d46ec0f8",
+      "execution_plan_sha256": "864504143490838194098d03b04d249d1d6ea7feff175ff46f9053634b3de1bc",
+      "execution_executable_sha256": "91e79ea765315ebca966c5f6d2f1ee0ed302f9f6480b957f4566cd946c28039e",
+      "logs": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+          "train::production_loop::source_training::triplet::tests::complement_flow_log_seed_matches_piecewise_loss_and_retains_rare_events",
+          "--exact",
+          "--nocapture"
+        ],
+        "code": 0,
+        "stdout": "\nrunning 1 test\ntest train::production_loop::source_training::triplet::tests::complement_flow_log_seed_matches_piecewise_loss_and_retains_rare_events ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 223 filtered out; finished in 0.00s\n\n",
+        "stderr": "",
+        "timedOut": false
+      }
+    },
+    {
+      "package": "diffusion-relation-extractor",
+      "name": "complement_flow_seed_matches_existing_scalar_autodiff",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsed_seconds": 0.21627749900000345,
+      "deadline_seconds": 120,
+      "execution_commit": "09a2dcc649a3db2baff98456179242f93be44a23",
+      "execution_build_receipt_sha256": "b82a99cc05dc99a87ad6b5db9bd529bfab9bab133f454ca19e2a1b66d46ec0f8",
+      "execution_plan_sha256": "864504143490838194098d03b04d249d1d6ea7feff175ff46f9053634b3de1bc",
+      "execution_executable_sha256": "91e79ea765315ebca966c5f6d2f1ee0ed302f9f6480b957f4566cd946c28039e",
+      "logs": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+          "train::production_loop::source_training::triplet::tests::complement_flow_seed_matches_existing_scalar_autodiff",
+          "--exact",
+          "--nocapture"
+        ],
+        "code": 0,
+        "stdout": "\nrunning 1 test\ntest train::production_loop::source_training::triplet::tests::complement_flow_seed_matches_existing_scalar_autodiff ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 223 filtered out; finished in 0.01s\n\n",
+        "stderr": "",
+        "timedOut": false
+      }
+    },
+    {
+      "package": "diffusion-relation-extractor",
+      "name": "source_false_flow_seeds_preserve_present_group_and_logical_document_means",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsed_seconds": 0.23128367900000013,
+      "deadline_seconds": 120,
+      "execution_commit": "09a2dcc649a3db2baff98456179242f93be44a23",
+      "execution_build_receipt_sha256": "b82a99cc05dc99a87ad6b5db9bd529bfab9bab133f454ca19e2a1b66d46ec0f8",
+      "execution_plan_sha256": "864504143490838194098d03b04d249d1d6ea7feff175ff46f9053634b3de1bc",
+      "execution_executable_sha256": "91e79ea765315ebca966c5f6d2f1ee0ed302f9f6480b957f4566cd946c28039e",
+      "logs": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+          "train::production_loop::source_training::triplet::tests::source_false_flow_seeds_preserve_present_group_and_logical_document_means",
+          "--exact",
+          "--nocapture"
+        ],
+        "code": 0,
+        "stdout": "\nrunning 1 test\ntest train::production_loop::source_training::triplet::tests::source_false_flow_seeds_preserve_present_group_and_logical_document_means ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 223 filtered out; finished in 0.00s\n\n",
+        "stderr": "",
+        "timedOut": false
+      }
+    },
+    {
+      "package": "diffusion-relation-extractor",
+      "name": "branch_flow_seeds_preserve_k_and_ignore_padding",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsed_seconds": 0.06413550600000599,
+      "deadline_seconds": 120,
+      "execution_commit": "09a2dcc649a3db2baff98456179242f93be44a23",
+      "execution_build_receipt_sha256": "b82a99cc05dc99a87ad6b5db9bd529bfab9bab133f454ca19e2a1b66d46ec0f8",
+      "execution_plan_sha256": "864504143490838194098d03b04d249d1d6ea7feff175ff46f9053634b3de1bc",
+      "execution_executable_sha256": "91e79ea765315ebca966c5f6d2f1ee0ed302f9f6480b957f4566cd946c28039e",
+      "logs": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+          "train::production_loop::source_training::triplet::tests::branch_flow_seeds_preserve_k_and_ignore_padding",
+          "--exact",
+          "--nocapture"
+        ],
+        "code": 0,
+        "stdout": "\nrunning 1 test\ntest train::production_loop::source_training::triplet::tests::branch_flow_seeds_preserve_k_and_ignore_padding ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 223 filtered out; finished in 0.00s\n\n",
+        "stderr": "",
+        "timedOut": false
+      }
+    },
+    {
+      "package": "diffusion-relation-extractor",
+      "name": "conversion_preserves_payloads_all_adam_moments_local_times_and_full_width_progress",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsed_seconds": 498.367913938,
+      "deadline_seconds": 600,
+      "execution_commit": "9ddc54cef31bbfecb06989f70bb83b0778cb7723",
+      "execution_build_receipt_sha256": "b292219ebfc9931ddc114ba9d0dc171e746415dbf6b72c46d69b41ec6d92e371",
+      "execution_plan_sha256": "3555072f8be4cbd45b61c3d3065c1da3d664639538ed335680565944f774482e",
+      "execution_executable_sha256": "fae4b55d0b11ca91c54103273563605d8cc4dd8011227af9cab02527cc2819b2",
+      "logs": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+          "train::checkpoint_conversion::tests::conversion_preserves_payloads_all_adam_moments_local_times_and_full_width_progress",
+          "--exact",
+          "--nocapture"
+        ],
+        "code": 0,
+        "stdout": "\nrunning 1 test\ntest train::checkpoint_conversion::tests::conversion_preserves_payloads_all_adam_moments_local_times_and_full_width_progress has been running for over 60 seconds\ntest train::checkpoint_conversion::tests::conversion_preserves_payloads_all_adam_moments_local_times_and_full_width_progress ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 224 filtered out; finished in 494.63s\n\n",
+        "stderr": "",
+        "timedOut": false
+      }
+    },
+    {
+      "package": "diffusion-relation-extractor",
+      "name": "conversion_preserves_payloads_maximum_adam_moments_local_times_and_full_width_progress",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsed_seconds": 533.754135964,
+      "deadline_seconds": 600,
+      "execution_commit": "9ddc54cef31bbfecb06989f70bb83b0778cb7723",
+      "execution_build_receipt_sha256": "b292219ebfc9931ddc114ba9d0dc171e746415dbf6b72c46d69b41ec6d92e371",
+      "execution_plan_sha256": "3555072f8be4cbd45b61c3d3065c1da3d664639538ed335680565944f774482e",
+      "execution_executable_sha256": "fae4b55d0b11ca91c54103273563605d8cc4dd8011227af9cab02527cc2819b2",
+      "logs": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+          "train::checkpoint_conversion::tests::conversion_preserves_payloads_maximum_adam_moments_local_times_and_full_width_progress",
+          "--exact",
+          "--nocapture"
+        ],
+        "code": 0,
+        "stdout": "\nrunning 1 test\ntest train::checkpoint_conversion::tests::conversion_preserves_payloads_maximum_adam_moments_local_times_and_full_width_progress has been running for over 60 seconds\ntest train::checkpoint_conversion::tests::conversion_preserves_payloads_maximum_adam_moments_local_times_and_full_width_progress ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 224 filtered out; finished in 533.39s\n\n",
+        "stderr": "",
+        "timedOut": false
+      }
+    },
+    {
+      "package": "diffusion-relation-extractor",
+      "name": "conversion_rejects_wrong_pin_identity_and_partial_optimizer_without_publishing",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsed_seconds": 281.999433124,
+      "deadline_seconds": 600,
+      "execution_commit": "9ddc54cef31bbfecb06989f70bb83b0778cb7723",
+      "execution_build_receipt_sha256": "b292219ebfc9931ddc114ba9d0dc171e746415dbf6b72c46d69b41ec6d92e371",
+      "execution_plan_sha256": "3555072f8be4cbd45b61c3d3065c1da3d664639538ed335680565944f774482e",
+      "execution_executable_sha256": "fae4b55d0b11ca91c54103273563605d8cc4dd8011227af9cab02527cc2819b2",
+      "logs": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+          "train::checkpoint_conversion::tests::conversion_rejects_wrong_pin_identity_and_partial_optimizer_without_publishing",
+          "--exact",
+          "--nocapture"
+        ],
+        "code": 0,
+        "stdout": "\nrunning 1 test\ntest train::checkpoint_conversion::tests::conversion_rejects_wrong_pin_identity_and_partial_optimizer_without_publishing has been running for over 60 seconds\ntest train::checkpoint_conversion::tests::conversion_rejects_wrong_pin_identity_and_partial_optimizer_without_publishing ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 224 filtered out; finished in 281.37s\n\n",
+        "stderr": "",
+        "timedOut": false
+      }
+    },
+    {
+      "package": "diffusion-relation-extractor",
+      "name": "intrinsic_conversion_uses_normalized_log_probability_coordinates_and_retains_ids",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsed_seconds": 0.4991774240000013,
+      "deadline_seconds": 600,
+      "execution_commit": "9ddc54cef31bbfecb06989f70bb83b0778cb7723",
+      "execution_build_receipt_sha256": "b292219ebfc9931ddc114ba9d0dc171e746415dbf6b72c46d69b41ec6d92e371",
+      "execution_plan_sha256": "3555072f8be4cbd45b61c3d3065c1da3d664639538ed335680565944f774482e",
+      "execution_executable_sha256": "fae4b55d0b11ca91c54103273563605d8cc4dd8011227af9cab02527cc2819b2",
+      "logs": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+          "train::checkpoint_conversion::tests::intrinsic_conversion_uses_normalized_log_probability_coordinates_and_retains_ids",
+          "--exact",
+          "--nocapture"
+        ],
+        "code": 0,
+        "stdout": "\nrunning 1 test\ntest train::checkpoint_conversion::tests::intrinsic_conversion_uses_normalized_log_probability_coordinates_and_retains_ids ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 224 filtered out; finished in 0.00s\n\n",
+        "stderr": "",
+        "timedOut": false
+      }
+    },
+    {
+      "package": "diffusion-relation-extractor",
+      "name": "selection_migration_resets_only_an_obsolete_identity_and_preserves_progress",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsed_seconds": 0.5006690859999999,
+      "deadline_seconds": 600,
+      "execution_commit": "9ddc54cef31bbfecb06989f70bb83b0778cb7723",
+      "execution_build_receipt_sha256": "b292219ebfc9931ddc114ba9d0dc171e746415dbf6b72c46d69b41ec6d92e371",
+      "execution_plan_sha256": "3555072f8be4cbd45b61c3d3065c1da3d664639538ed335680565944f774482e",
+      "execution_executable_sha256": "fae4b55d0b11ca91c54103273563605d8cc4dd8011227af9cab02527cc2819b2",
+      "logs": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+          "train::checkpoint_conversion::tests::selection_migration_resets_only_an_obsolete_identity_and_preserves_progress",
+          "--exact",
+          "--nocapture"
+        ],
+        "code": 0,
+        "stdout": "\nrunning 1 test\ntest train::checkpoint_conversion::tests::selection_migration_resets_only_an_obsolete_identity_and_preserves_progress ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 224 filtered out; finished in 0.00s\n\n",
+        "stderr": "",
+        "timedOut": false
+      }
+    },
+    {
+      "package": "diffusion-relation-extractor",
+      "name": "native_mixed_inventory_rejects_entire_neural_deletion_partial_state_and_pc_adam",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsed_seconds": 501.59669622499996,
+      "deadline_seconds": 600,
+      "execution_commit": "9ddc54cef31bbfecb06989f70bb83b0778cb7723",
+      "execution_build_receipt_sha256": "b292219ebfc9931ddc114ba9d0dc171e746415dbf6b72c46d69b41ec6d92e371",
+      "execution_plan_sha256": "3555072f8be4cbd45b61c3d3065c1da3d664639538ed335680565944f774482e",
+      "execution_executable_sha256": "fae4b55d0b11ca91c54103273563605d8cc4dd8011227af9cab02527cc2819b2",
+      "logs": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+          "train::checkpoint_conversion::tests::native_mixed_inventory_rejects_entire_neural_deletion_partial_state_and_pc_adam",
+          "--exact",
+          "--nocapture"
+        ],
+        "code": 0,
+        "stdout": "\nrunning 1 test\ntest train::checkpoint_conversion::tests::native_mixed_inventory_rejects_entire_neural_deletion_partial_state_and_pc_adam has been running for over 60 seconds\ntest train::checkpoint_conversion::tests::native_mixed_inventory_rejects_entire_neural_deletion_partial_state_and_pc_adam ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 224 filtered out; finished in 500.99s\n\n",
+        "stderr": "",
+        "timedOut": false
+      }
+    },
+    {
+      "package": "diffusion-relation-extractor",
+      "name": "truncated_native_model_inventory_is_rejected_before_publication",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsed_seconds": 88.412140217,
+      "deadline_seconds": 600,
+      "execution_commit": "9ddc54cef31bbfecb06989f70bb83b0778cb7723",
+      "execution_build_receipt_sha256": "b292219ebfc9931ddc114ba9d0dc171e746415dbf6b72c46d69b41ec6d92e371",
+      "execution_plan_sha256": "3555072f8be4cbd45b61c3d3065c1da3d664639538ed335680565944f774482e",
+      "execution_executable_sha256": "fae4b55d0b11ca91c54103273563605d8cc4dd8011227af9cab02527cc2819b2",
+      "logs": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+          "train::checkpoint_conversion::tests::truncated_native_model_inventory_is_rejected_before_publication",
+          "--exact",
+          "--nocapture"
+        ],
+        "code": 0,
+        "stdout": "\nrunning 1 test\ntest train::checkpoint_conversion::tests::truncated_native_model_inventory_is_rejected_before_publication has been running for over 60 seconds\ntest train::checkpoint_conversion::tests::truncated_native_model_inventory_is_rejected_before_publication ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 224 filtered out; finished in 85.48s\n\n",
+        "stderr": "",
+        "timedOut": false
+      }
+    },
+    {
+      "package": "diffusion-relation-extractor",
+      "name": "native_inventory_rejects_extra_tensors_wrong_shapes_and_wrong_dtypes",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsed_seconds": 2.7902017610000023,
+      "deadline_seconds": 600,
+      "execution_commit": "9ddc54cef31bbfecb06989f70bb83b0778cb7723",
+      "execution_build_receipt_sha256": "b292219ebfc9931ddc114ba9d0dc171e746415dbf6b72c46d69b41ec6d92e371",
+      "execution_plan_sha256": "3555072f8be4cbd45b61c3d3065c1da3d664639538ed335680565944f774482e",
+      "execution_executable_sha256": "fae4b55d0b11ca91c54103273563605d8cc4dd8011227af9cab02527cc2819b2",
+      "logs": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+          "train::checkpoint_conversion::tests::native_inventory_rejects_extra_tensors_wrong_shapes_and_wrong_dtypes",
+          "--exact",
+          "--nocapture"
+        ],
+        "code": 0,
+        "stdout": "\nrunning 1 test\ntest train::checkpoint_conversion::tests::native_inventory_rejects_extra_tensors_wrong_shapes_and_wrong_dtypes ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 224 filtered out; finished in 0.01s\n\n",
+        "stderr": "",
+        "timedOut": false
+      }
+    },
+    {
+      "package": "diffusion-relation-extractor",
+      "name": "serialized_zero_clock_rejects_nonzero_adam_moments",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsed_seconds": 2.8309938589999986,
+      "deadline_seconds": 600,
+      "execution_commit": "9ddc54cef31bbfecb06989f70bb83b0778cb7723",
+      "execution_build_receipt_sha256": "b292219ebfc9931ddc114ba9d0dc171e746415dbf6b72c46d69b41ec6d92e371",
+      "execution_plan_sha256": "3555072f8be4cbd45b61c3d3065c1da3d664639538ed335680565944f774482e",
+      "execution_executable_sha256": "fae4b55d0b11ca91c54103273563605d8cc4dd8011227af9cab02527cc2819b2",
+      "logs": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+          "train::checkpoint_conversion::tests::serialized_zero_clock_rejects_nonzero_adam_moments",
+          "--exact",
+          "--nocapture"
+        ],
+        "code": 0,
+        "stdout": "\nrunning 1 test\ntest train::checkpoint_conversion::tests::serialized_zero_clock_rejects_nonzero_adam_moments ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 224 filtered out; finished in 0.09s\n\n",
+        "stderr": "",
+        "timedOut": false
+      }
+    },
+    {
+      "package": "diffusion-relation-extractor",
+      "name": "native_intrinsic_inventory_requires_normalized_log_rows",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsed_seconds": 2.9465865449999984,
+      "deadline_seconds": 600,
+      "execution_commit": "9ddc54cef31bbfecb06989f70bb83b0778cb7723",
+      "execution_build_receipt_sha256": "b292219ebfc9931ddc114ba9d0dc171e746415dbf6b72c46d69b41ec6d92e371",
+      "execution_plan_sha256": "3555072f8be4cbd45b61c3d3065c1da3d664639538ed335680565944f774482e",
+      "execution_executable_sha256": "fae4b55d0b11ca91c54103273563605d8cc4dd8011227af9cab02527cc2819b2",
+      "logs": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+          "train::checkpoint_conversion::tests::native_intrinsic_inventory_requires_normalized_log_rows",
+          "--exact",
+          "--nocapture"
+        ],
+        "code": 0,
+        "stdout": "\nrunning 1 test\ntest train::checkpoint_conversion::tests::native_intrinsic_inventory_requires_normalized_log_rows ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 224 filtered out; finished in 0.01s\n\n",
+        "stderr": "",
+        "timedOut": false
+      }
+    },
+    {
+      "package": "diffusion-relation-extractor",
+      "name": "fresh_native_save_records_unused_neural_adam_without_fabricating_state",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsed_seconds": 59.16284456700001,
+      "deadline_seconds": 600,
+      "execution_commit": "9ddc54cef31bbfecb06989f70bb83b0778cb7723",
+      "execution_build_receipt_sha256": "b292219ebfc9931ddc114ba9d0dc171e746415dbf6b72c46d69b41ec6d92e371",
+      "execution_plan_sha256": "3555072f8be4cbd45b61c3d3065c1da3d664639538ed335680565944f774482e",
+      "execution_executable_sha256": "fae4b55d0b11ca91c54103273563605d8cc4dd8011227af9cab02527cc2819b2",
+      "logs": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+          "train::checkpoint_conversion::tests::fresh_native_save_records_unused_neural_adam_without_fabricating_state",
+          "--exact",
+          "--nocapture"
+        ],
+        "code": 0,
+        "stdout": "\nrunning 1 test\ntest train::checkpoint_conversion::tests::fresh_native_save_records_unused_neural_adam_without_fabricating_state ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 224 filtered out; finished in 56.29s\n\n",
+        "stderr": "",
+        "timedOut": false
+      }
+    }
+  ]
+}
