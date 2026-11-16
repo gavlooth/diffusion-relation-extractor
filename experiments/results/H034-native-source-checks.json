@@ -1,0 +1,23 @@
+{
+  "entry":"H034-true-soft-diffusion-implementation",
+  "overall":"NOT_RUN",
+  "scope":"MEASURED: actual immutable frozen-v9 conversion and full native model serialization/strict-load check on NdArray CPU; not Vulkan forward, optimizer update, production cursor replay or extraction proof",
+  "attempts":[{
+    "tier":"native",
+    "package":"diffusion-relation-extractor",
+    "name":"frozen_historical_native_v9_bundle_converts_and_strictly_loads",
+    "fullName":"train::checkpoint_conversion::tests::frozen_historical_native_v9_bundle_converts_and_strictly_loads",
+    "status":"PASS",
+    "counts":{"passed":1,"failed":0,"ignored":0},
+    "elapsedSeconds":39.16,
+    "reportedTestSeconds":10.02,
+    "reportedCompileSeconds":28.97,
+    "executable":"/home/heefoo/build-targets/diffusion-relation-extractor/debug/deps/diffusion_relation_extractor-c89310c8c5c982b6",
+    "executableSha256":"96457038c174c8a03d52e76336d6ecd240b8515e788a963cfdb1336f8f5674f2",
+    "planSha256":"292aed16da928b883e53b4687525ec9e79e68081e495fe14ebf7a3118a10899f",
+    "sourceCommit":"9759f0fe14ce67bcb5a7daefe0c0e6551a2e04eb",
+    "execution":{"code":0,"command":["cargo","test","--manifest-path","/home/heefoo/Documents/code/diffusion-relation-extractor-soft-diffusion-implementation/Cargo.toml","-p","diffusion-relation-extractor","--lib","frozen_historical_native_v9_bundle_converts_and_strictly_loads","--","--ignored","--nocapture"],"log":".agents/H034-frozen-source-serialization-admission.log","observed":"FROZEN_NATIVE_V9 manifest_sha256=0dbcc1167f6694cb217aa97b4c31d5950b6ca5da57df97466ac5647d6b508f6b optimizer_steps=6567 strict_native_load=true; test result ok1passed0failed0ignored"},
+    "environment":{"CARGO_TARGET_DIR":"/home/heefoo/build-targets/diffusion-relation-extractor","DRE_FROZEN_V9_BUNDLE":"/home/heefoo/Documents/code/diffusion-relation-extractor-soft-diffusion-implementation/.agents/H034-frozen-v9-source","DRE_FROZEN_V9_MANIFEST_SHA256":"0dbcc1167f6694cb217aa97b4c31d5950b6ca5da57df97466ac5647d6b508f6b"},
+    "compatibility":"READ FROM A SOURCE: later canonical EMPTY preparation predicate changes conditional forward probabilities, not parameter/schema/inventory/serialization/progress code exercised here. This record cannot replace the separately required actual converted Vulkan forward/update/resume/extraction smoke."
+  }]
+}

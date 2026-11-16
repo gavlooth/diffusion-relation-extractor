@@ -365,39 +365,31 @@ fn shared_root_union_sampler_fixed_root_matches_exact_alternative_law_gpu() {
 }
 
 #[test]
-fn shared_root_completion_updates_root_from_observed_slot_cpu() {
-    let device=Device::cpu().autodiff();
+#[ignore="Registered actual Vulkan conditional-root law check; requires DRE_TEST_GPU=1"]
+fn shared_root_completion_updates_root_from_observed_slot_gpu() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device().autodiff();
     let model=make_model(&parameters(),&device);
     let rows=2048;
-    let batch=64;
-    assert_eq!(rows%batch,0);
-    let call=batched_two_slots(&model,batch,&device);
-    let root=call.with_document_root(tensor(&PI.repeat(batch),[batch,1,3],&device),
-        tensor(&DELTA.repeat(batch),[batch,2,3,2],&device));
-    let prepared=root.prepared(&CircuitEvidence::empty(batch,2,&device));
+    let call=batched_two_slots(&model,rows,&device);
+    let root=call.with_document_root(tensor(&PI.repeat(rows),[rows,1,3],&device),
+        tensor(&DELTA.repeat(rows),[rows,2,3,2],&device));
+    let prepared=root.prepared(&CircuitEvidence::empty(rows,2,&device));
     let mask=[true,false,false,false,false];
-    let gold=JointGoldEvents::from_host((0..batch).map(|row|2*row as i64).collect(),vec![0;batch*5],
-        (0..batch as i64).collect(),mask.repeat(batch),batch,&device);
+    let gold=JointGoldEvents::from_host((0..rows).map(|row|2*row as i64).collect(),vec![0;rows*5],
+        (0..rows as i64).collect(),mask.repeat(rows),rows,&device);
     let mut rng=0x4567_89abu64;
     let mut random=||{rng=rng.wrapping_mul(6364136223846793005).wrapping_add(1);((rng>>40) as f64+0.5)/(1u64<<24) as f64};
-    let uniforms=(0..rows*10).map(|_|random()).collect::<Vec<_>>();
-    let mut counts=[0usize;3];
-    // The same independent document draws use one cached CPU circuit batch.
-    // Generate the complete stream first; neither seed nor global strata restart.
-    for first in (0..rows).step_by(batch) {
-        let slots=tensor(&uniforms[first*10..(first+batch)*10],[batch,2,5],&device);
-        let documents=tensor(&(first..first+batch).map(|row|(row as f64+0.5)/rows as f64)
-            .collect::<Vec<_>>(),[batch,1],&device);
-        let (draws,_)=prepared.sample_event(&gold,&Tensor::zeros([batch],&device),&documents,&slots,
-            &Tensor::full([batch*2],0.5,&device));
-        assert!(draws.valid.to_data().try_to_vec_as::<bool>().unwrap().iter().all(|&valid|valid));
-        let values=host_int(&draws.values);
-        for row in 0..batch {
-            assert_eq!(values[row*10],0);
-            counts[values[row*10+5] as usize]+=1;
-        }
+    let slots=tensor(&(0..rows*10).map(|_|random()).collect::<Vec<_>>(),[rows,2,5],&device);
+    let documents=tensor(&(0..rows).map(|row|(row as f64+0.5)/rows as f64).collect::<Vec<_>>(),[rows,1],&device);
+    let (draws,_)=prepared.sample_event(&gold,&Tensor::zeros([rows],&device),&documents,&slots,
+        &Tensor::full([rows*2],0.5,&device));
+    assert!(draws.valid.to_data().try_to_vec_as::<bool>().unwrap().iter().all(|&valid|valid));
+    let values=host_int(&draws.values);let mut counts=[0usize;3];
+    for row in 0..rows {
+        assert_eq!(values[row*10],0);
+        counts[values[row*10+5] as usize]+=1;
     }
-    assert_eq!(counts.iter().sum::<usize>(),rows);
     let oracle=RootOracle::new(&parameters(),&DELTA,&PI);
     let observed=[vec![([0;5],mask)],vec![]];
     let denominator=oracle.mass(&observed,false);

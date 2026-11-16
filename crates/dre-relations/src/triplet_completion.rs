@@ -452,21 +452,24 @@ mod tests {
 
     #[test]
     fn canonical_completion_full_conditional_law_entropy_and_histogram_cube_cpu() {
-        let (step,reference,_,_,oracle)=oracle_fixture(1);let device=step.hidden.device();
         let observed=|left:usize|left>0&&(left-1)&1==0;
+        let pairs=(0..17).filter(|&left|observed(left))
+            .flat_map(|left|(0..17).map(move|right|(left,right))).collect::<Vec<_>>();
+        let (step,reference,_,_,oracle)=oracle_fixture(pairs.len());let device=step.hidden.device();
         assert!((oracle.iter().sum::<f64>()-1.0).abs()<1e-12);
         let observed_mass: f64=oracle.iter().enumerate().filter(|(index,_)|observed(index/17)).map(|(_,p)|p).sum();
         let expected:Vec<_>=oracle.iter().enumerate().map(|(index,&p)|if observed(index/17){p/observed_mass}else{0.0}).collect();
-        let (gold,bytes)=observed_boundary_event(1,&device);
+        let (gold,bytes)=observed_boundary_event(pairs.len(),&device);
         let observed_nll=step.prepared().joint_event_nll_with_log_factors(&gold,&step.raw_log_factors(&gold,&bytes));
+        let assignments=pairs.iter().flat_map(|&(left,right)|[binary_assignment(left),binary_assignment(right)]).collect::<Vec<_>>();
+        let (full,full_bytes)=step.complete_raw_events(&assignments,&reference).unwrap();
+        let full_nll=step.prepared().joint_event_nll_with_log_factors(&full,&step.raw_log_factors(&full,&full_bytes));
+        let logs=(observed_nll-full_nll).to_data().try_to_vec_as::<f32>().unwrap();
         let mut actual_total=0.0;let mut actual_log_mean=0.0;let mut expected_log_mean=0.0;
         let mut checked=0;
         for left in 0..17 {if observed(left) {for right in 0..17 {
             let probability=expected[left*17+right];assert!(probability>0.0);
-            let assignments=[binary_assignment(left),binary_assignment(right)];
-            let (full,full_bytes)=step.complete_raw_events(&assignments,&reference).unwrap();
-            let full_nll=step.prepared().joint_event_nll_with_log_factors(&full,&step.raw_log_factors(&full,&full_bytes));
-            let log=(observed_nll.clone()-full_nll).to_data().try_to_vec_as::<f32>().unwrap()[0] as f64;
+            let log=logs[checked] as f64;
             assert!((log-probability.ln()).abs()<8e-5*(1.0+probability.ln().abs()),
                 "canonical conditional ({left},{right}): {log} != {}",probability.ln());
             checked+=1;
