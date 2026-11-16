@@ -1,0 +1,384 @@
+{
+  "entry": "H037-dual-flow-runtime",
+  "evidence_label": "MEASURED",
+  "kind": "actual_spark_cuda_deployment",
+  "quality_verdict": false,
+  "deployed_at": "2026-11-16T22:08:12+01:00",
+  "steps": 12,
+  "source_commit": "2270f0056bef1647c4bf3e44ff3b65af4dcca40b",
+  "source_tree": "02e15d35fc054251b2c1d73a2f54dd799b6c4221",
+  "rollback_range": "e5afc7259774b98fc3ed97a436cdef8b3bdb2d5d..2270f0056bef1647c4bf3e44ff3b65af4dcca40b",
+  "run": "/home/christos/dre-scratch/triplet-runs/gaussian-soft-diffusion-20261116-2270f00-source7923-20261116T204301Z/run",
+  "bundle": "/home/christos/dre-scratch/triplet-runs/gaussian-soft-diffusion-20261116-2270f00-source7923-20261116T204301Z/run/latest",
+  "service": {
+    "name": "dre-shared-scorer-20261101.service",
+    "initial_pid": 2266916,
+    "initial_state": "active",
+    "initial_restarts": 0
+  },
+  "original_checkpoint": {
+    "path": "/home/christos/dre-scratch/triplet-runs/soft-diffusion-20261114-defect-fixes-e5afc725/run/latest",
+    "manifest_sha256": "bf34cc606bab7789a395de59d1d7d437b0b7927790e8ec2a5268fdbaf6e09f75",
+    "members": {
+      "manifest.json": "bf34cc606bab7789a395de59d1d7d437b0b7927790e8ec2a5268fdbaf6e09f75",
+      "config.json": "df395e6212faad4a6edca80e24afc7175ab7089d601156e87bede4e6ca585abe",
+      "model.bpk": "4d9d8aabc877b185e8f7328c71b6bf163d92950d5339967c231849dcea7730ad",
+      "tokenizer.model": "84b3a1e92342bfc6792fed0b2caa601a6039765c7ac345ab80171e6381b24907",
+      "tokenizer.json": "6cd22e9e501757bcfb93749184f6e699661554207805ebe25e8072567b681cc6",
+      "optimizer.bpk": "db558546967e91313eccffbe235d53d6b34b870c7d273c53bd39440e856d1199",
+      "resume.json": "b724f4e32be06c486138371dfa4b9891379947f8e096062a52838be392403c34",
+      "tensor_transfer.json": "574051dc70988dc627403131f0b1e2e378af60836180825a105089f315c10c5c"
+    },
+    "next_step": 7923
+  },
+  "cutover_checkpoint": {
+    "next_step": 7925,
+    "model_sha256": "f152c84ce73a82930d6dcf9c29f10a15a50e4e9b5fe0852b69c4693628d36814",
+    "optimizer_sha256": "a2a308304eb438a83bc0a9d9a57f22f6f394140ded9d1eafec94d7506dab9aee",
+    "manifest_sha256": "c36fe3e7269cc6da433090edfaf0fcff181b3ab28f4125cbac1c8a313123a8a3",
+    "consumed_tokens": "63973690"
+  },
+  "binary": {
+    "path": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/prod_train",
+    "sha256": "a8f23e8b72f6b08369133126df16d7e316fb4ec4fde0e407950cec66160da4cb"
+  },
+  "build": {
+    "release_seconds": 430.66,
+    "test_compilation_seconds": 603.09,
+    "receipt_path": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/dual-flow-build-receipt.json",
+    "receipt_sha256": "f8caf676e2e70aa55f11e75dd1290539a3aa7d69bc71339fc3a6e2d22c108487"
+  },
+  "deployment_receipt": {
+    "path": "/home/christos/dre-scratch/triplet-runs/gaussian-soft-diffusion-20261116-2270f00-source7923-20261116T204301Z/deployment.json",
+    "sha256": "c908e1f19d0446ce7ed7e187d7a55ec5b7154e8ef165a6300f77555b1804a5e4"
+  },
+  "operational_admission": {
+    "path": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/artifacts-dual-flow/H037-operational-admission.json",
+    "sha256": "ff495206d41a6b671381f504d1f4fd04f2cb65bba7e975fbb1944895ba27e2ac",
+    "tracked": "experiments/results/H037-operational-admission.json",
+    "result": "PASS",
+    "required_cases": {
+      "cpu": 30,
+      "device_cuda": 13,
+      "native_cuda": 2,
+      "authentic_cuda": 1
+    }
+  },
+  "public_executable_types": 3,
+  "public_invocations": 5,
+  "continuation_commands": [
+    {
+      "name": "migrate_soft_diffusion",
+      "command": [
+        "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/migrate_soft_diffusion",
+        "--source",
+        "/home/christos/dre-scratch/triplet-runs/soft-diffusion-20261114-defect-fixes-e5afc725/run/latest",
+        "--output",
+        "/home/christos/dre-scratch/triplet-runs/gaussian-soft-diffusion-20261116-2270f00-source7923-20261116T204301Z/run/latest",
+        "--source-commit",
+        "e5afc7259774b98fc3ed97a436cdef8b3bdb2d5d"
+      ],
+      "status": "PASS",
+      "seconds": 18.210201911
+    },
+    {
+      "name": "prod_train",
+      "command": [
+        "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/prod_train",
+        "--config",
+        "/home/christos/dre-scratch/triplet-runs/gaussian-soft-diffusion-20261116-2270f00-source7923-20261116T204301Z/options.json",
+        "--stop-at-step",
+        "7924"
+      ],
+      "status": "PASS",
+      "seconds": 646.854538278
+    },
+    {
+      "name": "prod_train",
+      "command": [
+        "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/prod_train",
+        "--config",
+        "/home/christos/dre-scratch/triplet-runs/gaussian-soft-diffusion-20261116-2270f00-source7923-20261116T204301Z/options.json",
+        "--stop-at-step",
+        "7925"
+      ],
+      "status": "PASS",
+      "seconds": 455.8957449790001
+    },
+    {
+      "name": "extract",
+      "command": [
+        "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/extract",
+        "--bundle",
+        "/home/christos/dre-scratch/triplet-runs/gaussian-soft-diffusion-20261116-2270f00-source7923-20261116T204301Z/run/latest",
+        "--schema",
+        "redfm",
+        "--input",
+        "/home/christos/dre-scratch/gaussian-cuda-build-20261116/artifacts-dual-flow/production-extract-source7923.txt",
+        "--report",
+        "/home/christos/dre-scratch/gaussian-cuda-build-20261116/artifacts-dual-flow/production-extract-source7923-report.json"
+      ],
+      "status": "PASS",
+      "seconds": 14.894936241999966
+    },
+    {
+      "name": "eval_modes",
+      "command": [
+        "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/eval_modes",
+        "--bundle",
+        "/home/christos/dre-scratch/triplet-runs/gaussian-soft-diffusion-20261116-2270f00-source7923-20261116T204301Z/run/latest",
+        "--documents",
+        "54",
+        "--modes",
+        "all",
+        "--threads",
+        "1",
+        "--output",
+        "/home/christos/dre-scratch/gaussian-cuda-build-20261116/artifacts-dual-flow/latest-native54-source7923.json"
+      ],
+      "status": "CANCELLED_BY_OWNER_DEPLOYMENT_INSTRUCTION"
+    }
+  ],
+  "continuation_updates": [
+    {
+      "step": 7924,
+      "loss": 9256.915649414062,
+      "gradient_norm": 15055.558441984143,
+      "seconds": 624.318860913,
+      "tokens": 8163,
+      "logical_documents": 87,
+      "tokens_per_second": 13.075049483628414,
+      "documents_per_second": 0.13935186880750608,
+      "cuda_memory": {
+        "committed_bytes": 3156588544,
+        "peak_committed_bytes": 71587557888,
+        "peak_reserved_bytes": 71587557888,
+        "reserved_bytes": 3156588544
+      },
+      "intrinsic_circuit_optimizer": {
+        "alpha": 0.05,
+        "ema": false,
+        "initial_reach": 1,
+        "momentum": false,
+        "reach": "base_chain_d0_initial_d_next_dW_tied_rho_sum_d0_through_d3",
+        "source_policy": "codpula_eq9_base_td_reach_alpha005_no_momentum_neural_adamw_v1",
+        "transition_uses": 4
+      }
+    },
+    {
+      "step": 7925,
+      "loss": 9182.320739746094,
+      "gradient_norm": 20222.757082059805,
+      "seconds": 435.665074558,
+      "tokens": 8143,
+      "logical_documents": 50,
+      "tokens_per_second": 18.690963484418404,
+      "documents_per_second": 0.11476706056992757,
+      "cuda_memory": {
+        "committed_bytes": 2101721088,
+        "peak_committed_bytes": 76924066304,
+        "peak_reserved_bytes": 76924066304,
+        "reserved_bytes": 2101721088
+      },
+      "intrinsic_circuit_optimizer": {
+        "alpha": 0.05,
+        "ema": false,
+        "initial_reach": 1,
+        "momentum": false,
+        "reach": "base_chain_d0_initial_d_next_dW_tied_rho_sum_d0_through_d3",
+        "source_policy": "codpula_eq9_base_td_reach_alpha005_no_momentum_neural_adamw_v1",
+        "transition_uses": 4
+      }
+    }
+  ],
+  "deployment_instruction": {
+    "instruction": "deploy it",
+    "subsequent_priority": "then why aren't you doing it yet ?",
+    "recorded_at": "2026-11-16T21:07:59.849Z",
+    "quality_evaluation": "CANCELLED_BY_EXPLICIT_DEPLOYMENT_INSTRUCTION",
+    "scope": "Deploy already migrated/trained source7923 candidate immediately after completed CUDA conformance, actual strict update/saved resume/extract. No new validation loop. Historical harmful paired F1 remains disclosed.",
+    "step_budget": 12
+  },
+  "current_candidate_native54": {
+    "status": "CANCELLED_BY_EXPLICIT_DEPLOYMENT_INSTRUCTION",
+    "model_sha256": "f152c84ce73a82930d6dcf9c29f10a15a50e4e9b5fe0852b69c4693628d36814",
+    "quality_verdict": false,
+    "evidence_for_current_candidate": false,
+    "interpretation": "Current native54 was stopped for immediate deployment after actual migration/update/saved-resume/extract passed. Historical harmful paired results remain recorded; no current validation PASS is asserted."
+  },
+  "historical_quality": {
+    "record": "experiments/results/H037-candidate7905-quality.json",
+    "candidate_next_step": 7905,
+    "proposed": {
+      "documents": 54,
+      "clusters": 53,
+      "first_f1": 0.5382830626450116,
+      "last_f1": 0.48072562358276644,
+      "paired_difference": -0.05755743906224514,
+      "ci95": [
+        -0.08722404034811851,
+        -0.021730057234197717
+      ]
+    },
+    "provided": {
+      "documents": 42,
+      "explicit_preexisting_skips": 12,
+      "clusters": 41,
+      "first_f1": 0.5971014492753624,
+      "last_f1": 0.5722222222222222,
+      "paired_difference": -0.024879227053140163,
+      "ci95": [
+        -0.07268887084131438,
+        0.036459015575079905
+      ]
+    },
+    "interpretation": "Harmful proposed refinement; provided uncertainty crosses zero. Different modes are not treatment/control. Not current7925 quality, not a quality improvement verdict."
+  },
+  "original_cost_reference": {
+    "record": "experiments/results/H037-original-cost-reference.json",
+    "updates": 20,
+    "median_update_seconds": 51.4656404485,
+    "interpretation": "Different data/objective; no paired timing or physical-memory comparison. CUDA allocator lifetime peak is not physical unified-memory usage."
+  },
+  "retained_negative_evidence": [
+    "experiments/results/H037-initial-cpu-attempts.json",
+    "experiments/results/H037-native-io-first-timeout.json",
+    "experiments/results/H037-io-scenario-amendment.json",
+    "experiments/results/H037-first-cuda-failure.json",
+    "experiments/results/H037-cuda-fixture-lifetime.json",
+    "experiments/results/H037-root-fixture-parameters.json",
+    "experiments/results/H037-native-eligibility-amendment.json"
+  ],
+  "scope": "No capacity, objective, master-state support or evaluator changes from deployment instruction; no new quality evaluation or step-budget sweep. Normal validation/watchdog cadence retained.",
+  "live_observation": {
+    "kind": "actual_indefinite_cuda_continuation",
+    "commit": "2270f0056bef1647c4bf3e44ff3b65af4dcca40b",
+    "minimum_next_step": 7925,
+    "status": "PASS",
+    "started": "2026-11-16T21:08:48.404Z",
+    "updates": [
+      {
+        "step": 7926,
+        "loss": 8759.282958984375,
+        "gradient_norm": 14548.05828968251,
+        "seconds": 1876.627188691,
+        "tokens": 8176,
+        "logical_documents": 188,
+        "tokens_per_second": 4.356752395611933,
+        "documents_per_second": 0.10017972729636049,
+        "memory": {
+          "available_bytes": 115220197376,
+          "process_peak_rss_bytes": 1656098816,
+          "process_rss_bytes": 1303355392,
+          "system_total_bytes": 130663235584
+        },
+        "cuda_memory": {
+          "committed_bytes": 3156588544,
+          "peak_committed_bytes": 66352120832,
+          "peak_reserved_bytes": 66352120832,
+          "reserved_bytes": 3156588544
+        },
+        "phase_timing": {
+          "readbacks": {
+            "calls": 385,
+            "seconds": 13.655045127000008
+          },
+          "wall_seconds": 1876.627122195
+        },
+        "intrinsic_circuit_optimizer": {
+          "alpha": 0.05,
+          "ema": false,
+          "initial_reach": 1,
+          "momentum": false,
+          "reach": "base_chain_d0_initial_d_next_dW_tied_rho_sum_d0_through_d3",
+          "source_policy": "codpula_eq9_base_td_reach_alpha005_no_momentum_neural_adamw_v1",
+          "transition_uses": 4
+        }
+      }
+    ],
+    "quality": "No quality improvement conclusion from this operational observation.",
+    "service": {
+      "MainPID": "2266916",
+      "NRestarts": "0",
+      "ActiveState": "active"
+    },
+    "scheduled40": {
+      "state": {
+        "version": 1,
+        "anchor_step": 3911,
+        "next_boundary": 8160,
+        "models": [
+          "eb712d85db15b535d6c507a3532c7c8d527f7a47b12000982ba7583ce303e355",
+          "750b5e6210df3024f404eca2c29d01fb5a84a99381279ebc405148cfb36eb19f",
+          "2192761c1b5d0a35ab6da3d732e714a3a02195343bc7bc651ea14a1097370f2c",
+          "436d53792a21a8b0f5d10390f41a9f98353c4ff0b99c4296088fd45ebd31d083",
+          "372d9dd5361eff78a3ffc5fc0c0850a113c81d0ae86b97b01dc3fc8b0264570f",
+          "f5f48ca8cab50bb3a5d4af7729142130b1333ed078c46bccf052dcfb2fe1a1d1",
+          "9e55744f5e7b37f327f22d16f4a550648be24171450ea273208fba37713b6a51",
+          "76c809c199d4c987c9bd4940378caf829dfe57ef25abd032014a2d653601792b",
+          "a76c2d0b32d4095030f2c91afb79d8eee0f8a54c4ff32c51dfdf509796af15a9",
+          "15f9335da83d406b1688a5886a1e9e460ad917a5d212ba10796d04e56720ca8d",
+          "cdbac97160e05bce384674f252cbe363ccff608b43c36c9f2ab9ee2e61c8e663",
+          "685ddf360cf4b7cf8d1019d5f87fceec3458739a1a24647e07e958fb12ca186c",
+          "2b4210b8a904a13944dec7744c0466e46cb703071a8861da53cae6c491057ee7",
+          "ac1c4b4b3e5938356738d76256705c9ef836eddf5d1ec6b4eeabbc847fedb82b",
+          "f9880d4b6e409198ac7f5daa03d8b8dd638747c425b8f1271fa8954f5726f12e",
+          "4d9d8aabc877b185e8f7328c71b6bf163d92950d5339967c231849dcea7730ad"
+        ],
+        "outcome": "success",
+        "last_boundary": 7920,
+        "actual_step": 7923,
+        "model_sha256": "4d9d8aabc877b185e8f7328c71b6bf163d92950d5339967c231849dcea7730ad",
+        "error": "Error: /home/christos/.bun/bin/bun exited 1"
+      },
+      "current_run_success": false,
+      "observation": "Normal240-update cadence preserved; an earlier-source result is not a current result."
+    },
+    "operational_bindings": {
+      "timers": "active\nactive",
+      "scheduler": "{ path=/home/christos/.bun/bin/bun ; argv[]=/home/christos/.bun/bin/bun /home/christos/dre-scratch/gaussian-cuda-build-20261116/source/experiments/tools/scheduled-diffusion.mjs --run /home/christos/dre-scratch/triplet-runs/gaussian-soft-diffusion-20261116-2270f00-source7923-20261116T204301Z/scheduled40-config.json ; ignore_errors=no ; start_time=[Mon 2026-11-16 22:38:14 CET] ; stop_time=[Mon 2026-11-16 22:38:14 CET] ; pid=2324425 ; code=exited ; status=0 }",
+      "heartbeat": "{ path=/home/christos/.bun/bin/bun ; argv[]=/home/christos/.bun/bin/bun /home/christos/dre-scratch/gaussian-cuda-build-20261116/source/scripts/training_heartbeat.ts --once --unit dre-shared-scorer-20261101.service --run /home/christos/dre-scratch/triplet-runs/gaussian-soft-diffusion-20261116-2270f00-source7923-20261116T204301Z/run --output /home/christos/dre-scratch/triplet-runs/gaussian-soft-diffusion-20261116-2270f00-source7923-20261116T204301Z/run/heartbeat --metrics /home/christos/dre-scratch/triplet-runs/gaussian-soft-diffusion-20261116-2270f00-source7923-20261116T204301Z/run/metrics.jsonl --checkpoint /home/christos/dre-scratch/triplet-runs/gaussian-soft-diffusion-20261116-2270f00-source7923-20261116T204301Z/run/latest/resume.json --stall-minutes 45 --validation-minutes 180 ; ignore_errors=no ; start_time=[Mon 2026-11-16 22:38:16 CET] ; stop_time=[Mon 2026-11-16 22:38:16 CET] ; pid=2324496 ; code=exited ; status=0 }"
+    },
+    "gpu": "[N/A], [N/A], 95 %",
+    "host_memory": [
+      "MemTotal:       127600816 kB",
+      "MemFree:        21155588 kB",
+      "MemAvailable:   68893116 kB"
+    ],
+    "updated": "2026-11-16T21:39:52.421Z",
+    "checkpoint": {
+      "step": 7926,
+      "manifest_sha256": "dd0456d6298280df235070bdb6e56efe6303452c57445bbdcb43ef762a73e636"
+    },
+    "original_manifest_unchanged": true,
+    "native54": {
+      "status": "NOT_YET_OBSERVED",
+      "interpretation": "No additional quality evaluation required by explicit immediate-deployment instruction; normal training/validation cadence remains unchanged."
+    }
+  },
+  "initial_performance_concern": {
+    "elapsed_before_first_update_seconds": 1876.627188691,
+    "prior_sample": {
+      "local_time": "2026-11-16T22:26:19+01:00",
+      "elapsed_seconds": 1086,
+      "completed_updates": 0,
+      "saved_cursor": 7925,
+      "child_pid": 2266921,
+      "cpu_percent": 167,
+      "cuda_process_memory_mib": 63465
+    },
+    "phase_evidence": {
+      "path": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/artifacts-dual-flow/live-first-update-stack-root.txt",
+      "sample_local_time": "2026-11-16T22:20:00+01:00",
+      "phase": "actual training objective/rollout canonical event dual-flow Trace::finish; Fusion reduction worker and tensor-drop queue",
+      "interpretation": "Single stack snapshot, not an isolated timing profile. Subsequent completed finite7926/save proves slow progress, not a permanent stall."
+    },
+    "interpretation": "31.28-minute first update is a performance concern, not useful-refinement or cost success; no performance redesign authorized."
+  },
+  "subsequent_work": {
+    "owner_instruction": "when as soon as the reviews all land fix and then deploy",
+    "repair_source_commit": "6a059f3",
+    "repair_record": "experiments/results/H037-review-repairs.json",
+    "status": "Repair build running outside GPU lock; current initial trainer continues."
+  }
+}
