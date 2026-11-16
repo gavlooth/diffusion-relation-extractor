@@ -1,0 +1,20 @@
+{
+  "entry":"H034-true-soft-diffusion-implementation",
+  "evidence":"MEASURED: authorized tiny operation-level CPU diagnostics, not registered sampler acceptance or GPU proof",
+  "operation":"SharedRootCircuit::document_sum forced readback with exact compensated residual assertion",
+  "deadline_seconds_per_operation":120,
+  "backend_decision":"READ FROM A SOURCE: retain actual CubeCPU for unchanged registered acceptance. The same backend-independent differentiable tensor reduction is used by production CUDA; a GPU substitution is unnecessary for the isolated LLVM graph-size defect. No Vulkan/CUDA execution inferred.",
+  "cause":"MEASURED: GDB test thread at document_sum during preparation, dispatcher at pliron mem2reg::process_rename_block/LLVM compile_cpu. Per-document expressions and document-count-sized concat expanded Fusion IR; source-call batching alone did not fix it. Not sample_event detach recursion.",
+  "negative_attempts":[{"construction":"1024cat_rows and per-document reduction","timeout_seconds":3600.06,"numeric_result":"NOT_OBSERVED"},{"construction":"single batched call and original per-document reduction","timeout_seconds":900.06,"numeric_result":"NOT_OBSERVED"}],
+  "measurements":[
+    {"documents":1,"before_readback_seconds":0.091539374,"after_readback_seconds":0.064376857,"before_assertion":"PASS","after_assertion":"PASS"},
+    {"documents":2,"before_readback_seconds":0.103266047,"after_readback_seconds":0.075701413,"before_assertion":"PASS","after_assertion":"PASS"},
+    {"documents":16,"before_readback_seconds":0.165130161,"after_readback_seconds":0.071821159,"before_assertion":"PASS","after_assertion":"PASS"},
+    {"documents":64,"before_readback_seconds":0.387416875,"after_readback_seconds":0.071835677,"before_assertion":"PASS","after_assertion":"PASS"}
+  ],
+  "repair":"READ FROM A SOURCE: cached CSR pair plans apply identical first-half/second-half compensated pairs and odd carry to every document at once; no per-document expressions or large concat. Host metadata/int permutations reused, at most two concat inputs per level. Original missing mask, absent-document zero and within-group addition order retained.",
+  "final_sources":{"joint_circuit.rs":"f2aefb1d184e917ecf5d34062c50b2b3f038805a3e273f51f4191826d21f4d04","joint_circuit_shared_root_tests.rs":"b8325a68fed41892d04f4ba3bc72456e823fa6064f46bfcbdbcae1f229ef5e5e","circuit_document_sum.rs":"bbfd323a5164701e68d9b5890aef7f82bdf885cddecba8de020614aa54003fd7"},
+  "receipt_paths":[".agents/H034-docsum-isolation.json",".agents/H034-sampler-mem2reg-stack.log"],
+  "cleanup":"READ FROM A SOURCE: temporary diagnostic removed before acceptance;1024/2048 sample counts, uniforms, seeds, independent FP64 oracle and tolerances unchanged",
+  "acceptance":"NOT_RUN at this receipt; exactly one unchanged registered sampler execution after cause repair, plus supplemental scalar high/low/padding/gradient regression"
+}

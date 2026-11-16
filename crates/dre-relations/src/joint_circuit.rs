@@ -17,6 +17,9 @@
 //! Exact supplied raw spans are endpoint blocks, never independent coordinate
 //! masks. Their factor applies only to positive relations; EMPTY retains the
 //! unconstrained endpoint union. Byte factors stay attached to the caller's heads.
+#[path="circuit_document_sum.rs"]
+mod document_sum;
+
 use burn::module::Param;
 use burn::nn::{Initializer, Linear, LinearConfig};
 use burn::prelude::*;
@@ -589,6 +592,7 @@ pub struct SharedRootCircuit {
     documents: usize,
     slot_document: Tensor<1, Int>,
     document_present: Tensor<3, Bool>,
+    document_sum_plan:std::sync::Arc<document_sum::DocumentSumPlan>,
     supplied: Option<SuppliedSpans>,
     /// Endpoint likelihoods never enter the R=NO_RELATION branch.
     empty_call: Option<CircuitCall>,
@@ -926,6 +930,7 @@ impl CircuitCall {
         SharedRootCircuit {
             call: self.clone(), document_logits, delta, documents,
             slot_document, document_present,
+            document_sum_plan:std::sync::Arc::new(document_sum::DocumentSumPlan::new(&self.query_documents,queries,documents,&self.initial.device())),
             supplied: None,
             empty_call: None, no_relation: None,
         }
@@ -1437,6 +1442,7 @@ impl SharedRootCircuit {
         Self { call: self.call.detach(), document_logits: self.document_logits.clone().detach(),
             delta: self.delta.clone().detach(), documents: self.documents,
             slot_document: self.slot_document.clone(), document_present: self.document_present.clone(),
+            document_sum_plan:self.document_sum_plan.clone(),
             empty_call: self.empty_call.as_ref().map(CircuitCall::detach), no_relation: self.no_relation,
             supplied: self.supplied.as_ref().map(|s| SuppliedSpans { spans: s.spans.clone(),
                 role_log_factors: s.role_log_factors.clone().map(|x| x.detach()), no_relation: s.no_relation }) }
@@ -1446,6 +1452,7 @@ impl SharedRootCircuit {
         Self {call:self.call.without_autodiff(),document_logits:self.document_logits.clone().inner(),
             delta:self.delta.clone().inner(),documents:self.documents,slot_document:self.slot_document.clone().inner(),
             document_present:self.document_present.clone().inner(),empty_call:self.empty_call.as_ref().map(CircuitCall::without_autodiff),
+            document_sum_plan:self.document_sum_plan.clone(),
             no_relation:self.no_relation,supplied:self.supplied.as_ref().map(|supplied|SuppliedSpans {
                 spans:supplied.spans.clone(),role_log_factors:supplied.role_log_factors.clone().map(Tensor::inner),no_relation:supplied.no_relation,
             })}
@@ -1521,36 +1528,9 @@ impl SharedRootCircuit {
             .select(0, self.slot_document.clone()).reshape([batch, queries, width])
     }
 
-    // Balanced compensated reductions retain small log residuals and have
-    // logarithmic slot depth. Documents never allocate a D × Q Cartesian table.
-    fn document_sum(&self, slots: LogValue<3>) -> LogValue<3> {
-        let (batch, queries, _) = self.call.shape();
-        let width = slots.dims()[2];
-        let device = slots.device();
-        if batch == 0 { return LogValue::from_tensor(Tensor::zeros([0, self.documents, width], &device)); }
-        let slots = slots.mask_fill(self.call.missing.clone().expand([batch, queries, width]), 0.0)
-            .reshape([batch * queries, width]);
-        let mut totals = Vec::with_capacity(batch * self.documents);
-        for row in 0..batch { for doc in 0..self.documents {
-            let indices: Vec<i32> = self.call.query_documents[row].iter().enumerate()
-                .filter_map(|(query, &owner)| (owner == Some(doc)).then_some((row * queries + query) as i32)).collect();
-            if indices.is_empty() {
-                totals.push(LogValue::from_tensor(Tensor::zeros([1, width], &device)));
-                continue;
-            }
-            let mut count = indices.len();
-            let mut values = slots.clone().select(0, int(indices, [count], &device));
-            while count > 1 {
-                let pairs = count / 2;
-                let sum = values.clone().slice([0..pairs]) + values.clone().slice([pairs..pairs * 2]);
-                values = if count % 2 == 0 { sum } else {
-                    LogValue::cat(vec![sum, values.slice([count - 1..count])], 0)
-                };
-                count = count.div_ceil(2);
-            }
-            totals.push(values);
-        }}
-        LogValue::cat(totals, 0).reshape([batch, self.documents, width])
+    /// Apply the original compensated pair tree to every document together.
+    fn document_sum(&self,slots:LogValue<3>)->LogValue<3> {
+        self.document_sum_plan.sum(slots,&self.call.missing)
     }
 
     fn relation_emissions(call:&CircuitCall, no_relation: usize, evidence: &CircuitEvidence,

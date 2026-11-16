@@ -276,6 +276,10 @@ fn gaussian_diffusion_native_conversion_train_extract_smoke_gpu(){
     assert!(gold.unavailable.is_none(),"{:?}",gold.unavailable);
     assert_eq!(gold.joint_nll.len(),TRAINING_TIMES);assert!(gold.joint_nll.iter().all(|v|v.is_finite()));
     assert_eq!(gold.triples.len(),1);
+    assert!(gold.fixed_events.is_some());
+    assert_eq!(gold.fixed_event_sha256_by_step.len(),TRAINING_TIMES);
+    assert!(gold.fixed_event_sha256_by_step.iter().all(|hash|
+        hash.len()==64&&hash==&gold.fixed_event_sha256_by_step[0]));
     for triple in &gold.triples{
         assert_eq!(triple.steps.iter().map(|row|row.step).collect::<Vec<_>>(),calls);
         let fixed=triple.steps[0].training_slot;
