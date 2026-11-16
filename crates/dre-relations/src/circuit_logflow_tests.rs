@@ -118,9 +118,9 @@ fn channels(device:&Device) {
     assert!((event.edge.iter().sum::<f64>()-(Q*4) as f64).abs()<1e-10,"all four tied uses are summed");
     assert!(event.initial.iter().zip(&condition.initial).any(|(a,b)|(a-b).abs()>1e-5),"nontrivial root/event posterior");
 }
-#[test]
-fn intrinsic_dual_flow_fp64_channels_root_gates_four_uses_cpu() {channels(&Device::ndarray());}
 #[cfg(feature="cuda")]
+// Full prepared-circuit queries use device-only domain/leaf kernels. The same
+// independent FP64 oracle and every assertion run on the actual Spark backend.
 #[test]
 #[ignore="Spark CUDA; requires DRE_TEST_GPU=1"]
 fn intrinsic_dual_flow_fp64_channels_root_gates_four_uses_cuda() {
@@ -256,8 +256,6 @@ fn supplied_empty_channels(device:&Device) {
     close(&host(&flows.transition_positive),&plus(&e.edge,&c.edge_normalizer));
     close(&host(&flows.transition_negative),&plus(&c.edge,&e.edge_normalizer));
 }
-#[test]
-fn intrinsic_dual_flow_fp64_supplied_choices_empty_and_reused_suffix_cpu() {supplied_empty_channels(&Device::ndarray());}
 #[cfg(feature="cuda")]
 #[test]
 #[ignore="Spark CUDA supplied choice log-count reverse; requires DRE_TEST_GPU=1"]

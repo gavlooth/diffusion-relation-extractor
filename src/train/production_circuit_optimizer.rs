@@ -75,7 +75,7 @@ fn update_rows(weights:Tensor<2>,positive:Tensor<2>,negative:Tensor<2>,reach:Ten
         return Err("invalid circuit logflow: nonzero flow at structurally zero base reach or weight".into());
     }
     if alpha==0.0{return Ok(weights);}
-    let unchanged=no_reach.bool_or(has_flow.any_dim(1).bool_not());
+    let unchanged=no_reach.bool_or(has_flow.any_dim(1).bool_not()).expand(weights.dims());
     // log(omega*rho) + log(1 + alpha*F/(omega*rho)), evaluated
     // without ever exponentiating omega, rho, eta or the flows themselves.
     // Subtract the two log-adds BEFORE adding log omega, retaining finite
