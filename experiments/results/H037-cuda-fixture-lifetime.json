@@ -1,0 +1,12 @@
+{
+ "entry":"H037-dual-flow-runtime",
+ "source_commit":"378537b8c93626dfad66eee9a54221fc5aa828f0",
+ "build":"PASS: release+CUDA lib tests1117.41s; test compilation637.35s, FINISH2026-11-16T19:25:40+01:00",
+ "stride_repair_focused":{"name":"intrinsic_dual_flow_logcounts_retain_exp_minus1000_cuda","status":"PASS","seconds":0.67,"counts":{"passed":1,"failed":0,"ignored":0},"absolute_tolerance":0.00001},
+ "grouped_cuda_completed":[{"name":"intrinsic_dual_flow_fp64_channels_root_gates_four_uses_cuda","status":"PASS","seconds":1.89},{"name":"intrinsic_dual_flow_logcounts_retain_exp_minus1000_cuda","status":"PASS","seconds":0.32},{"name":"intrinsic_dual_flow_fp64_supplied_choices_empty_and_reused_suffix_cuda","status":"PASS","seconds":0.67}],
+ "failure":{"name":"intrinsic_dual_flow_document_aliases_supplied_empty_and_identity_cuda","status":"FAIL","seconds":7.34,"message":"Cannot run backward: graph tape has already been consumed at NodeId(219). Burn does not support retain_graph."},
+ "source_cause":"READ FROM SOURCE: this GPU fixture initialized f/root outside its[false,true] supplied-conditioning loop, then called logp.backward inside both iterations. Reusing that attached forward across independent backwards violates the existing Burn tape contract. Frozen-normalizer reference helpers already detach/rebuild their own graphs. Inference: the reported consumed node is reached by the second loop iteration.",
+ "repair":"Move only fixture/root forward construction inside that loop. Both scenarios, every canonical/channel/neural-gradient assertion, the FP64 oracle and all numerical tolerances remain identical. No detach, retain-graph extension, production kernel/optimizer/objective change or skipped gradient assertion.",
+ "safety":{"restored_at":"2026-11-16T19:30:03+01:00","original_service_pid":2121138,"active":true,"restarts":0,"original_timers":"both active","actuation":"none"},
+ "admission":"Retain thirty unchanged CPU and three actual CUDA laws with original source/build/executable/evidence identities and exact source proof. Reused GPU laws additionally require identical production kernel bytes; test-file comparison allows precisely moving the fresh-forward line, nothing else. Focused fourth fixture and every remaining unrun CUDA/native/authentic/public/latest-cursor/validation gate still required. No focused-only cutover."
+}

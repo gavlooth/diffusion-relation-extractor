@@ -20,8 +20,8 @@ export async function verifyH037Attempt(attempt,{root,artifactRoot,plan,verified
   for(const source of sources)if(attempt.sources?.[source]!==await hash(resolve(root,source)))throw Error('Current prerequisite source changed '+source);
   return{mode:'current_exact_build',execution_commit:attempt.buildCommit};
  }
- const reuse=[plan.cpu_prior_reuse,plan.cpu_recent_reuse].find(x=>x&&x.names.includes(attempt.name)&&x.commit===attempt.buildCommit);
- if(!reuse||attempt.tier!=='cpu'||attempt.buildReceiptSha256!==reuse.build_receipt_sha256||attempt.planSha256!==reuse.plan_sha256)throw Error('Unregistered prior execution '+attempt.name);
+ const reuse=[plan.cpu_prior_reuse,plan.cpu_recent_reuse,plan.gpu_prior_reuse].find(x=>x&&x.names.includes(attempt.name)&&x.commit===attempt.buildCommit);
+ if(!reuse||attempt.tier!==(reuse.tier??'cpu')||attempt.buildReceiptSha256!==reuse.build_receipt_sha256||attempt.planSha256!==reuse.plan_sha256)throw Error('Unregistered prior execution '+attempt.name);
  const receiptPath=resolve(artifactRoot,reuse.receipt_file??'H037-before-io-build-receipt.json'),evidencePath=resolve(artifactRoot,reuse.evidence_file??'H037-before-io-amendment.json');
  if(await priorHash(receiptPath)!==reuse.build_receipt_sha256||await priorHash(evidencePath)!==reuse.evidence_sha256)throw Error('Original execution evidence changed');
  const prior=JSON.parse(await readFile(receiptPath,'utf8')),evidence=JSON.parse(await readFile(evidencePath,'utf8'));
@@ -40,6 +40,10 @@ export async function verifyH037Attempt(attempt,{root,artifactRoot,plan,verified
  if(!old.includes(oldSection)||old.replace(oldSection,newSection)!==now)throw Error('Migration test file differs beyond the exact reviewed harness split');
  }
  const gpuPath='crates/dre-relations/src/circuit_logflow.rs',oldGpu=await committed(root,reuse.commit,gpuPath),nowGpu=await readFile(resolve(root,gpuPath),'utf8');
- if(withoutCudaWriters(oldGpu)!==withoutCudaWriters(nowGpu))throw Error('CPU log-flow implementation changed outside reviewed CUDA writers');
- return{mode:'reused_unchanged_cpu_execution',execution_commit:reuse.commit,execution_build_receipt_sha256:reuse.build_receipt_sha256,execution_evidence_sha256:reuse.evidence_sha256,execution_executable_sha256:attempt.executableSha256,current_admission_commit:verifiedBuild.receipt.source.commit,note:'Original CPU execution identity retained; complete source proof allows only reviewed test granularity, metadata and four CUDA writers. No CPU implementation/oracle change or current-binary execution inferred. All required CUDA/native paths must execute on repaired source.'};
+ if(attempt.tier==='cpu'?withoutCudaWriters(oldGpu)!==withoutCudaWriters(nowGpu):oldGpu!==nowGpu)throw Error('Required kernel/CPU implementation changed outside reviewed scope');
+ const testsPath='crates/dre-relations/src/circuit_logflow_tests.rs',oldTests=await committed(root,reuse.commit,testsPath),nowTests=await readFile(resolve(root,testsPath),'utf8');
+ const rootLine='    let mut f=fixture(&device);let root=f.prepared.root.clone().weighted(&[None,None,None,None,None],0);\n';
+ const expectedTests=oldTests.replace(rootLine,'').replace('    for supplied in [false,true] {\n','    for supplied in [false,true] {\n    '+rootLine);
+ if(oldTests!==nowTests&&expectedTests!==nowTests)throw Error('GPU fixture/oracle differs beyond fresh-forward graph lifetime repair');
+ return{mode:attempt.tier==='cpu'?'reused_unchanged_cpu_execution':'reused_identical_cuda_kernel_execution',execution_commit:reuse.commit,execution_build_receipt_sha256:reuse.build_receipt_sha256,execution_evidence_sha256:reuse.evidence_sha256,execution_executable_sha256:attempt.executableSha256,current_admission_commit:verifiedBuild.receipt.source.commit,note:'Original execution identity retained. Complete source proof restricts changes to reviewed test graph/granularity repair and metadata; reused CUDA evidence additionally requires byte-identical production kernels. No oracle change or current-binary execution inferred.'};
 }
