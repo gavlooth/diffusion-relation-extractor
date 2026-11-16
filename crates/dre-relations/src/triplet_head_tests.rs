@@ -950,7 +950,7 @@ fn partial_raw_event_f64_reference(head:&TripletDenoiser,step:&TripletStep,conte
     assert_eq!(context.values.dims(),[1,classes,2]);
     for parameter in [head.joint_circuit.initial_log_weights.val().reshape([states]),
         head.joint_circuit.transition_log_weights.val().reshape([states*states])] {
-        assert!(values(&parameter).iter().all(|&x|(x+(states as f64).ln()).abs()<2e-6));
+        assert!(values(&parameter).iter().all(|&x|(f64::from(x)+(states as f64).ln()).abs()<2e-6));
     }
     // Neutral initial/transition gates and root outputs make all 32 hidden paths
     // equiprobable and the 16 document-root branches identical, not independent approximations.

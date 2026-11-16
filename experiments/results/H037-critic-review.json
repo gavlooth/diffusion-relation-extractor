@@ -1,0 +1,19 @@
+{
+  "entry":"H037",
+  "scope":"Prospective execution admission, not learned quality; no registered checks executed by review",
+  "first_review":{"verdict":"REVISE","source_registration":"6d639ad","technical_findings":[
+    "Supplied Cargo JSON alone did not bind successful completed compilation/current committed inputs to produced binaries; current-source hashes could label an older executable. Add completed exact-source build receipt, build-finished success=true, observed commandexitcodes, both testexecutable and allpublicCLI hashes, and bind everycase/prerequisite. Include triplet_head_tests.rs wrapper body in covered inventory.",
+    "Plan registered device900/native-authentic1800second deadlines, but runner defaulted nonCPUto undefined and invocation omitted explicit deadlines. Enforce the registered criteria; keep timeoutfailures/restoration evidence.",
+    "IndependentFP64 Q2/Z3/K4^5 enumeration checks allfourchannels/counts/normalizers and totalfour-usecount8. Prospective logchannel1.5e-4*(1+abs logF), partition2e-5 acceptable for fixtures, not universalerrorbound. Special−1000 outputs exactlyrepresentable, so1e-5 criteriondefensible. Keepallcriteria unchanged.",
+    "Semanticidentity and originalscalarroundoffmask are distinct, negativeauxiliaries reuse samequery/degree8derivative, CPUcoefficients/groupmeans andnorm13/neural4over13clippingwitness target actualrisks. Signedgradientintegration appropriatelysupplements independentchanneloracles; productionEq9 preparedpreupdate, appliedafterneuralAdamW.",
+    "Mixedcheckpoint actualnative/authentic/currentlatestcursor paths remainindispensable. H035held7686/7687candidate lackedfinalnative54/deploy, cannotbeH037evidence. Native54qualityfigures aredescriptive withfreshGaussianparams/interveningupdates; noqualitysurvival orbootstrapthreshold."
+  ]},
+  "repairs_before_execution":[
+    "Added cuda-build-receipt.mjs verifying exactcommit/tree and everyactualsourcefile against immutableGitblob, completedbuildlog commandexits, Cargo build-finished success/CUDAfeature, both testbinaries andfivepublicCLI hashes. Runner/publichelper and everyprerequisite bindreceiptSHA; no caseadmitted frombareprovidedJSON.",
+    "Added requiredbuildmembers includingtriplet_head_tests.rs and bothreceipt/publichelpers; fulltree receipt covers allregisteredtestbodies.",
+    "Applied H037 registered CPU120/device900/native-authentic1800 defaults and rejectcontradictoryoverrides; invocation includesexplicitdevice/native/authenticdeadlines.",
+    "No namedcase, oracle, seed, drawcount, numericalcriterion, objective or samplerchange. H037execution remainsNOT_RUN pendingindependentreapproval."
+  ],
+  "final_review":{"verdict":"PENDING"},
+  "execution":"NOT_RUN"
+}

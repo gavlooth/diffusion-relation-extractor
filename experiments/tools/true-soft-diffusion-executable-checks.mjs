@@ -3,16 +3,20 @@ import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { lstat, readFile, realpath, writeFile } from 'node:fs/promises';
 import { isAbsolute, relative, resolve } from 'node:path';
+import { verifyCudaBuildReceipt } from './cuda-build-receipt.mjs';
 
 const root = resolve(import.meta.dir, '../..');
 const args = process.argv.slice(2);
+const entry = args.includes('--entry') ? args[args.indexOf('--entry') + 1] : 'H034';
+if (!['H034','H037'].includes(entry)) throw new Error('Unknown executable-check entry');
 const backend = args.includes('--backend') ? args[args.indexOf('--backend') + 1] : 'vulkan';
 if (!['cuda', 'vulkan'].includes(backend)) throw new Error('Use --backend cuda|vulkan');
+if (entry === 'H037' && backend !== 'cuda') throw new Error('H037 requires actual Spark CUDA');
 const requestedArtifacts = args.includes('--artifacts') ? args[args.indexOf('--artifacts') + 1] : resolve(root, 'experiments/results');
 if (!requestedArtifacts || !isAbsolute(requestedArtifacts)) throw new Error('--artifacts must be an absolute existing directory');
 const artifacts = await realpath(requestedArtifacts);
 const requestedFixture = args.includes('--fixture') ? args[args.indexOf('--fixture') + 1] :
-  args.find((arg, index) => !arg.startsWith('--') && (index === 0 || !['--backend', '--artifacts'].includes(args[index - 1])));
+  args.find((arg, index) => !arg.startsWith('--') && (index === 0 || !['--backend', '--artifacts', '--entry', '--build-receipt', '--compiler-artifacts'].includes(args[index - 1])));
 if (!requestedFixture || !isAbsolute(requestedFixture)) throw new Error('--fixture must be an absolute native smoke directory');
 const fixture = await realpath(requestedFixture);
 function inside(directory, path) {
@@ -24,9 +28,23 @@ const report = JSON.parse(await readFile(resolve(fixture, 'report.json'), 'utf8'
 if (report.kind !== 'native_gpu_diffusion_smoke' || report.optimizer_updates !== 2 || report.reverse_calls !== 12)
   throw new Error('A completed real native GPU smoke is required');
 const options = JSON.parse(await readFile(resolve(fixture, 'options.json'), 'utf8'));
-const plan = JSON.parse(await readFile(resolve(root, 'experiments/results/H034-check-plan.json'), 'utf8'));
+const plan = JSON.parse(await readFile(resolve(root, `experiments/results/${entry}-check-plan.json`), 'utf8'));
 const binaries = resolve(process.env.CARGO_TARGET_DIR ?? resolve(artifacts, 'target'), backend === 'cuda' ? 'release' : 'debug');
-const resultPath = resolve(artifacts, 'H034-executable-checks.json');
+const resultPath = resolve(artifacts, `${entry}-executable-checks.json`);
+let verifiedBuild;
+if (entry === 'H037') {
+  const receipt = args.includes('--build-receipt') ? args[args.indexOf('--build-receipt') + 1] : undefined;
+  const inventory = args.includes('--compiler-artifacts') ? args[args.indexOf('--compiler-artifacts') + 1] : undefined;
+  if (!receipt || !inventory) throw new Error('H037 public CLI checks require the successful build receipt and compiler inventory');
+  verifiedBuild = await verifyCudaBuildReceipt(receipt, root, inventory);
+  const prior = JSON.parse(await readFile(resolve(artifacts, 'H037-implementation-checks.json'), 'utf8'));
+  for (const tier of ['cpu','device','native','authentic']) for (const [pkg,name] of plan[tier]) {
+    const attempt = prior.attempts.findLast(row => row.tier === tier && row.package === pkg && row.name === name);
+    if (attempt?.status !== 'PASS' || attempt.counts?.passed !== 1 || attempt.counts.failed !== 0 || attempt.counts.ignored !== 0
+        || attempt.buildReceiptSha256 !== verifiedBuild.sha256 || attempt.planSha256 !== await hash(resolve(root, 'experiments/results/H037-check-plan.json')))
+      throw new Error(`H037 public execution lacks a compatible prerequisite: ${name}`);
+  }
+}
 try {
   await lstat(resultPath);
   if (!inside(artifacts, await realpath(resultPath))) throw new Error('Result path escapes --artifacts');
@@ -35,7 +53,8 @@ try {
   try { await lstat(resultPath); throw new Error('Result path is a dangling symlink'); }
   catch (missing) { if (missing.code !== 'ENOENT') throw missing; }
 }
-const results = { entry: plan.entry, kind: 'actual_local_executable_correctness', backend, fixture, attempts: [], overall: 'NOT_RUN' };
+const results = { entry: plan.entry, kind: entry === 'H037' ? 'actual_public_executable_correctness' : 'actual_local_executable_correctness',
+  backend, fixture, attempts: [], overall: 'NOT_RUN', ...(verifiedBuild ? { buildReceiptSha256: verifiedBuild.sha256, buildCommit: verifiedBuild.receipt.source.commit } : {}) };
 async function outputPath(path) {
   const target = resolve(path);
   if (!inside(artifacts, target)) throw new Error(`Output must stay inside --artifacts: ${path}`);
@@ -78,6 +97,8 @@ async function hash(path) {
 async function run(name, args, suffix = name) {
   const binary = resolve(binaries, name);
   const record = { name, suffix, backend, binary, binarySha256: await hash(binary), command: [binary, ...args], status: 'FAIL' };
+  if (verifiedBuild && (verifiedBuild.receipt.binaries[name]?.path !== binary || verifiedBuild.receipt.binaries[name].sha256 !== record.binarySha256))
+    throw new Error(`Public executable is not the receipt-bound build: ${name}`);
   const started = performance.now();
   results.attempts.push(record);
   try {

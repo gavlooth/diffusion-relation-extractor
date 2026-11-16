@@ -1,0 +1,15 @@
+{
+  "entry":"H037",
+  "source_commit":"6d639ad",
+  "status":"RELEASE_CLI_PASS_TEST_COMPILE_FAIL",
+  "host":"dgx-christos",
+  "log":"/home/christos/dre-scratch/gaussian-cuda-build-20261116/dual-flow-admission-build.log",
+  "compiler_diagnostics":"/home/christos/dre-scratch/gaussian-cuda-build-20261116/dual-flow-test-artifacts.jsonl",
+  "whole_command_seconds":503.19,
+  "test_compile_wall_seconds":233.88,
+  "exit_code":101,
+  "test_errors":3,
+  "cause":["Existing roundoff unit caller still called removed nll_roundoff; current helper returns value/count/originalmask as nll_roundoff_with_mask.","Normalized-initial test added f64 ln(states) to f32 tensor value; Rust reported type mismatch plus missing Add trait."],
+  "repair":["Migrate oldcaller to newhelper and ignore extra mask in this unchanged oldassertion.","Promote actual f32 tensor value to f64 before comparing independentf64 expected logweight. Keep original2e-6 threshold."],
+  "runtime_evidence":"No registeredH037case ormodelexecution; no GPUwindow. Existingproductioncontinues."
+}

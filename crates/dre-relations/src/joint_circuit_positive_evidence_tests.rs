@@ -133,7 +133,7 @@ fn shared_root_positive_only_mixed_evidence_fp64_gpu(){assert_eq!(std::env::var(
 #[test]
 fn shared_root_event_probability_roundoff_window_is_counted_not_hidden_cpu(){
     let device=Device::ndarray().autodiff();
-    let (values,count)=nll_roundoff(tensor(&[-2e-6,-9e-6,-2e-5,0.0,0.3,f64::INFINITY],[6],&device));
+    let (values,count,_)=nll_roundoff_with_mask(tensor(&[-2e-6,-9e-6,-2e-5,0.0,0.3,f64::INFINITY],[6],&device));
     let actual=host(&values);assert_eq!(actual[0],0.0);assert_eq!(actual[1],0.0);
     assert!(actual[2].is_nan());assert_eq!(actual[3],0.0);close(actual[4],0.3,1e-7);assert_eq!(actual[5],f64::INFINITY);
     assert_eq!(host_int(&count),vec![2]);

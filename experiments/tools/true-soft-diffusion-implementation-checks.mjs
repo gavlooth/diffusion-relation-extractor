@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { lstat, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, dirname } from 'node:path';
+import { verifyCudaBuildReceipt } from './cuda-build-receipt.mjs';
 
 const root = resolve(import.meta.dir, '../..');
 const args = process.argv.slice(2);
@@ -28,6 +29,12 @@ if (requestedDeadline !== undefined && (!Number.isFinite(requestedDeadline) || r
   throw new Error('Test deadline must be a positive number of seconds');
 const compilerArtifacts = args.includes('--compiler-artifacts') ? args[args.indexOf('--compiler-artifacts') + 1] : undefined;
 if (compilerArtifacts !== undefined && !isAbsolute(compilerArtifacts)) throw new Error('--compiler-artifacts requires an absolute Cargo JSON inventory from the completed build');
+const buildReceiptPath = args.includes('--build-receipt') ? args[args.indexOf('--build-receipt') + 1] : undefined;
+if (entry === 'H037' && (!compilerArtifacts || !buildReceiptPath || !isAbsolute(buildReceiptPath)))
+  throw new Error('H037 requires --compiler-artifacts and --build-receipt from the exact completed CUDA build');
+const registeredDeadline = tier === 'cpu' ? 120 : tier === 'device' ? 900 : 1800;
+if (entry === 'H037' && requestedDeadline !== undefined && requestedDeadline !== registeredDeadline)
+  throw new Error('H037 deadline must equal its registered per-tier deadline');
 const start = first === undefined ? 0 : plan[tier].findIndex(([, name]) => name === first);
 if (start < 0) throw new Error('Unknown registered starting check');
 const checks = plan[tier].slice(start, end).filter(([, name]) => selected === undefined || name === selected);
@@ -98,7 +105,8 @@ const sources = ['Cargo.lock', 'crates/dre-relations/src/diffusion_process.rs', 
   'src/train/production_triplet.rs', 'src/train/production_gold_likelihood.rs',
   'src/train/checkpoint_conversion.rs', 'src/train/checkpoint_conversion_tests.rs',
   'src/train/production_diffusion_smoke_tests.rs', 'src/extract.rs', 'src/eval/diffusion.rs',
-  'src/eval/production_validation.rs', 'src/extract/steps.rs', 'src/config.rs', ...(plan.extra_sources ?? [])];
+  'src/eval/production_validation.rs', 'src/extract/steps.rs', 'src/config.rs', ...(plan.extra_sources ?? []), ...(plan.required_build_members ?? [])];
+const verifiedBuild = entry === 'H037' ? await verifyCudaBuildReceipt(buildReceiptPath, root, compilerArtifacts) : undefined;
 async function requirePriorAdmission() {
   if (entry === 'H037') {
     const proofPath = resolve(root, 'experiments/results/H036-reference-checks.json');
@@ -115,6 +123,8 @@ async function requirePriorAdmission() {
       const attempt = results.attempts.findLast(row => row.tier === previous && row.package === pkg && row.name === name);
       if (attempt?.status !== 'PASS' || attempt.planSha256 !== currentPlan || attempt.counts?.passed !== 1 || attempt.counts.failed !== 0 || attempt.counts.ignored !== 0)
         throw new Error(`H037 prerequisite did not pass exactly once: ${name}`);
+      if (attempt.buildReceiptSha256 !== verifiedBuild.sha256)
+        throw new Error(`H037 prerequisite does not belong to the exact successful build: ${name}`);
       if (previous !== 'cpu' && (attempt.backend !== 'cuda' || attempt.cudaCoreFeature !== true))
         throw new Error(`H037 prerequisite lacks actual CUDA evidence: ${name}`);
       for (const source of sources) if (attempt.sources?.[source] !== await hash(resolve(root, source)))
@@ -200,7 +210,9 @@ const prepared = new Map();
 let failed = false;
 for (const [pkg, name] of checks) {
   const started = performance.now();
-  const record = { tier, package: pkg, name, backend, cudaCoreFeature: null, status: 'FAIL', timestamp: new Date().toISOString(), sources: {} };
+  const record = { tier, package: pkg, name, backend, cudaCoreFeature: null, status: 'FAIL', timestamp: new Date().toISOString(), sources: {},
+    ...(verifiedBuild ? { buildReceiptPath, buildReceiptSha256: verifiedBuild.sha256,
+      buildCommit: verifiedBuild.receipt.source.commit, buildTree: verifiedBuild.receipt.source.tree } : {}) };
   for (const source of sources) record.sources[source] = await hash(resolve(root, source));
   record.planSha256 = await hash(planPath);
   try {
@@ -247,7 +259,7 @@ for (const [pkg, name] of checks) {
     const command = [binary.executable, matches[0], '--exact', '--nocapture'];
     if (tier !== 'cpu') command.push('--ignored');
     await writeFile(resolve(logs, 'in-progress.json'), JSON.stringify({ ...record, command, status: 'RUNNING' }, null, 2) + '\n');
-    record.deadlineSeconds = requestedDeadline ?? (tier === 'cpu' ? 120 : undefined);
+    record.deadlineSeconds = requestedDeadline ?? (entry === 'H037' ? registeredDeadline : tier === 'cpu' ? 120 : undefined);
     const executed = await run(command, environment, record.deadlineSeconds);
     record.execution = executed;
     if (executed.timedOut) {
