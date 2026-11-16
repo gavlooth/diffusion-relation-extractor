@@ -6,11 +6,14 @@ use dre_relations::triplet_head::TripletDenoiserConfig;
 use dre_text::{Ontology,OverlayError};
 pub const SYNTHETIC_LABELS:[&str;5]=["NO_RELATION","FOUNDED","BORN_IN","WORKS_FOR","LOCATED_IN"];
 pub const NO_RELATION:&str="NO_RELATION";
-pub const TRIPLET_MODEL:&str="multilingual_semantic_relation_gaussian_soft_diffusion_z16_v10";
+pub const TRIPLET_MODEL:&str="multilingual_semantic_relation_gaussian_soft_diffusion_z16_v11";
 pub const LEARNED_OUTPUT_POLICY:&str="text_conditioned_relation_definition_projection_v9";
 pub const MIXER_POLICY:&str="kron_hola_bidirectional_clean_source_v1";
 pub const JOINT_WEIGHTING_POLICY:&str="document_proper_clean_ce_k_completion_entropy_half_direct_own_v6";
 pub const CIRCUIT_POLICY:&str="codpula_weighted_shared_document_z16_v1";
+pub const CIRCUIT_OPTIMIZER_POLICY:&str="codpula_eq9_base_td_reach_alpha005_no_momentum_neural_adamw_v1";
+/// Eq.(9) alpha, not PyJuice's interpolation coefficient; a starting choice, not an extraction optimum.
+pub const CIRCUIT_DUAL_FLOW_ALPHA:f64=0.05;
 pub const PROPOSAL_RNG_POLICY:&str="document_occurrence_logical_slot_semantic_field_noise_purpose_v4";
 pub const CANDIDATE_SELECTION_POLICY:&str="gpu_final_canonical_event_empty_log_odds_total160_v6";
 pub const STATE_POLICY:&str="canonical_raw_boundary_none_inactive_centered_y_log_simplex_v1";
@@ -95,6 +98,7 @@ pub struct GuidanceConfig {
 #[derive(Config,Debug)]
 pub struct TrainConfig {
     #[config(default = "OptimizerConfig::new()")]pub optimizer:OptimizerConfig,
+    #[config(default = "CIRCUIT_OPTIMIZER_POLICY.to_string()")]pub circuit_optimizer_policy:String,
     #[config(default = 1.0)]pub pointer_loss_weight:f64,
     #[config(default = 1.0)]pub empty_loss_weight:f64,
     #[config(default = 0.1)]pub evidence_loss_weight:f64,
@@ -179,6 +183,7 @@ impl RelationExtractorConfig {
         if self.model!=TRIPLET_MODEL||self.learned_output_policy!=LEARNED_OUTPUT_POLICY||self.mixer_policy!=MIXER_POLICY{return Err(ConfigError::Train("unsupported model identity".into()));}
         if self.local_attention_radius!=dre_attention::LOCAL_ATTENTION_RADIUS{return Err(ConfigError::Train("all local attention requires the fixed radius24 policy".into()));}
         if self.train.joint_weighting_policy!=JOINT_WEIGHTING_POLICY||self.train.proposal_rng_policy!=PROPOSAL_RNG_POLICY{return Err(ConfigError::Train("unsupported triplet objective or random identity".into()));}
+        if self.train.circuit_optimizer_policy!=CIRCUIT_OPTIMIZER_POLICY{return Err(ConfigError::Train("unsupported intrinsic-circuit optimizer identity".into()));}
         if self.state_policy!=STATE_POLICY || self.forward_policy!=FORWARD_POLICY
             || self.reverse_policy!=REVERSE_POLICY || self.time_policy!=TIME_POLICY
             || self.completion_policy!=COMPLETION_POLICY || self.candidate_selection_policy!=CANDIDATE_SELECTION_POLICY
