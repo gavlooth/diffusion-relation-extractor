@@ -122,9 +122,7 @@ fn fixture(path:&Path,step:usize,maximum:bool)->BundleManifest {
     write_json(&path.join(MANIFEST_FILE),&manifest).unwrap();manifest
 }
 
-#[test]
-fn conversion_preserves_payloads_all_adam_moments_local_times_and_full_width_progress() {
-    for maximum in [false,true] {
+fn conversion_preserves_payloads_case(maximum:bool) {
         let root=Root::new();let source=root.0.join("source");let target=root.0.join("gaussian");
         let original=fixture(&source,6480,maximum);
         let snapshots:Vec<_>=std::fs::read_dir(&source).unwrap().map(|entry| {let path=entry.unwrap().path();let hash=checksum(&path).unwrap();(path,hash)}).collect();
@@ -197,7 +195,16 @@ fn conversion_preserves_payloads_all_adam_moments_local_times_and_full_width_pro
         assert!(migrate_soft_diffusion(&source,&target,SOURCE_COMMIT).is_err());
         assert!(migrate_soft_diffusion(&target,&root.0.join("again"),SOURCE_COMMIT).is_err());
         assert!(migrate_soft_diffusion(&source,&source.join("inside"),SOURCE_COMMIT).is_err());
-    }
+}
+
+#[test]
+fn conversion_preserves_payloads_all_adam_moments_local_times_and_full_width_progress() {
+    conversion_preserves_payloads_case(false);
+}
+
+#[test]
+fn conversion_preserves_payloads_maximum_adam_moments_local_times_and_full_width_progress() {
+    conversion_preserves_payloads_case(true);
 }
 
 #[test]

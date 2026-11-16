@@ -4,6 +4,7 @@ import { createReadStream } from 'node:fs';
 import { lstat, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
 import { isAbsolute, relative, resolve, dirname } from 'node:path';
 import { verifyCudaBuildReceipt } from './cuda-build-receipt.mjs';
+import { verifyH037Attempt } from './h037-prior-evidence.mjs';
 
 const root = resolve(import.meta.dir, '../..');
 const args = process.argv.slice(2);
@@ -121,14 +122,9 @@ async function requirePriorAdmission() {
     const currentPlan = await hash(planPath);
     for (const previous of priorTiers) for (const [pkg, name] of plan[previous]) {
       const attempt = results.attempts.findLast(row => row.tier === previous && row.package === pkg && row.name === name);
-      if (attempt?.status !== 'PASS' || attempt.planSha256 !== currentPlan || attempt.counts?.passed !== 1 || attempt.counts.failed !== 0 || attempt.counts.ignored !== 0)
-        throw new Error(`H037 prerequisite did not pass exactly once: ${name}`);
-      if (attempt.buildReceiptSha256 !== verifiedBuild.sha256)
-        throw new Error(`H037 prerequisite does not belong to the exact successful build: ${name}`);
+      await verifyH037Attempt(attempt,{root,artifactRoot,plan,verifiedBuild,sources});
       if (previous !== 'cpu' && (attempt.backend !== 'cuda' || attempt.cudaCoreFeature !== true))
         throw new Error(`H037 prerequisite lacks actual CUDA evidence: ${name}`);
-      for (const source of sources) if (attempt.sources?.[source] !== await hash(resolve(root, source)))
-        throw new Error(`H037 prerequisite source changed: ${name}: ${source}`);
     }
     return;
   }
@@ -259,7 +255,8 @@ for (const [pkg, name] of checks) {
     const command = [binary.executable, matches[0], '--exact', '--nocapture'];
     if (tier !== 'cpu') command.push('--ignored');
     await writeFile(resolve(logs, 'in-progress.json'), JSON.stringify({ ...record, command, status: 'RUNNING' }, null, 2) + '\n');
-    record.deadlineSeconds = requestedDeadline ?? (entry === 'H037' ? registeredDeadline : tier === 'cpu' ? 120 : undefined);
+    record.deadlineSeconds = entry === 'H037' && tier === 'cpu' && plan.native_io_checks?.includes(name)
+      ? 600 : requestedDeadline ?? (entry === 'H037' ? registeredDeadline : tier === 'cpu' ? 120 : undefined);
     const executed = await run(command, environment, record.deadlineSeconds);
     record.execution = executed;
     if (executed.timedOut) {

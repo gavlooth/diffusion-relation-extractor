@@ -1,4 +1,5 @@
 #!/usr/bin/env bun
+import { verifyH037Attempt } from './h037-prior-evidence.mjs';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { lstat, readFile, realpath, writeFile } from 'node:fs/promises';
@@ -40,9 +41,7 @@ if (entry === 'H037') {
   const prior = JSON.parse(await readFile(resolve(artifacts, 'H037-implementation-checks.json'), 'utf8'));
   for (const tier of ['cpu','device','native','authentic']) for (const [pkg,name] of plan[tier]) {
     const attempt = prior.attempts.findLast(row => row.tier === tier && row.package === pkg && row.name === name);
-    if (attempt?.status !== 'PASS' || attempt.counts?.passed !== 1 || attempt.counts.failed !== 0 || attempt.counts.ignored !== 0
-        || attempt.buildReceiptSha256 !== verifiedBuild.sha256 || attempt.planSha256 !== await hash(resolve(root, 'experiments/results/H037-check-plan.json')))
-      throw new Error(`H037 public execution lacks a compatible prerequisite: ${name}`);
+    await verifyH037Attempt(attempt,{root,artifactRoot:artifacts,plan,verifiedBuild});
   }
 }
 try {
