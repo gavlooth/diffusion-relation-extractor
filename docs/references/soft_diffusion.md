@@ -56,6 +56,7 @@ Task adaptations that are part of the contract, not deviations: fields instead o
 | 2026-11-16 | **READ FROM A SOURCE — production-target reminder, exact quote:** "dont forget we run the remote spakr gpu". |
 | 2026-11-16 | **READ FROM A SOURCE — later approval, exact quote:** "ok make the suggested changes". The immediately preceding recommendation concerned paper dual-flow for intrinsic circuit parameters while retaining neural AdamW and task adaptations; the implementation interpretation is recorded below, not presented as additional quoted words. |
 | 2026-11-16 | **READ FROM A SOURCE — latest deployment instruction, exact quote:** "deploy it". The required continuation/admission procedure is recorded separately as implementation decisions; this quote does not assert a quality improvement. |
+| 2026-11-16 | **READ FROM A SOURCE — step-budget instruction, exact quote:** "no need further test, 12 is enought". Keep K12; do not launch a step-budget sweep or retune production from intermediate readouts of a K12 trajectory. |
 
 ## Assistant implementation and verification decisions
 
