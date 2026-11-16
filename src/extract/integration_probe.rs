@@ -90,10 +90,14 @@ fn fixed_events(frame:&TripletStep,context:&SourcePointerContext,reference:&Fiel
     let events=JointGoldEvents::from_host(owners,values,groups,known,count,&device);
     let nll=frame.raw_event_nll(&events,&bytes).into_data().try_to_vec_as::<f32>()
         .map_err(|error|ExtractError::Output(error.to_string()))?;
+    // Primitive encodings are disjoint outcomes, not separately closed canonical events.
+    let encoding_nll=frame.prepared().event_nll_with_log_factors(
+        &events,&frame.raw_log_factors(&events,&bytes)).into_data().try_to_vec_as::<f32>()
+        .map_err(|error|ExtractError::Output(error.to_string()))?;
     let alias=boundary.map(|index|AliasEvent{
         boundary:reference.boundaries(owner)[index],
         aliases:reference.aliases(owner,index).iter().map(|endpoint|[endpoint.token,endpoint.byte_offset]).collect(),
-        canonical_logp:-nll[2],encoding_logp:nll[3..].iter().map(|value|-value).collect(),
+        canonical_logp:-nll[2],encoding_logp:encoding_nll[3..].iter().map(|value|-value).collect(),
     });
     Ok(FixedEvents{owner,positive_relation,empty_logp:-nll[0],positive_none_logp:-nll[1],alias})
 }

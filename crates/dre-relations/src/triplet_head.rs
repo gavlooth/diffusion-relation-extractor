@@ -608,7 +608,9 @@ impl TripletStep {
             Tensor::<1,Int>::ones([count],&device).not_equal_elem(0),self.byte_log_evidence.as_ref())
     }
 
-    fn raw_log_factors(&self,gold:&JointGoldEvents,byte_alternatives:&[Vec<[usize;4]>])->Tensor<1> {
+    /// Byte factors for physical token/byte encodings, without canonical alias closure.
+    /// Use `raw_event_nll` for canonical boundary events instead.
+    pub fn raw_log_factors(&self,gold:&JointGoldEvents,byte_alternatives:&[Vec<[usize;4]>])->Tensor<1> {
         use burn::tensor::IndexingUpdateOp;
         let count=gold.query.dims()[0];let [batch,queries,_]=self.hidden.dims();let device=self.hidden.device();
         assert_eq!(byte_alternatives.len(),count,"byte aliases align canonical token alternatives");

@@ -1,0 +1,1567 @@
+{
+  "entry": "H034-true-soft-diffusion-implementation",
+  "attempts": [
+    {
+      "tier": "device",
+      "package": "dre-relations",
+      "name": "shared_root_union_sampler_fixed_root_matches_exact_alternative_law_gpu",
+      "backend": "cuda",
+      "cudaCoreFeature": true,
+      "status": "PASS",
+      "timestamp": "2026-11-16T12:17:40.013Z",
+      "sources": {
+        "Cargo.lock": "66aef551ad86d4e39431fd4ec54f3ec418cf685627fc76251681bd379bf82d4e",
+        "crates/dre-relations/src/diffusion_process.rs": "b98d5b259b6abf1a58c714baacd45931790cfe447568296c11c9a5632a64fc7f",
+        "crates/dre-relations/src/field_state.rs": "48092c5f7ae2d84360cda4caa6a9c11c74285d876dc30bef5533b069af5ccf11",
+        "crates/dre-relations/src/gpu_diffusion_noise.rs": "73a3965018320229b6d8c90341d5ac3a7ab60e3739f63b2f2a156af9fe15140f",
+        "crates/dre-relations/src/triplet_head.rs": "7119303629bce31719f311c5f4717a624e281197f7fe649aeb60d28814d27360",
+        "crates/dre-relations/src/triplet_completion.rs": "8c8bf68dc7af63c0c00bffb60e770858b0334093632cd8101c100e6686f321ce",
+        "crates/dre-relations/src/joint_circuit.rs": "431442fdfef60399f58659572e9998df576b5bc728e9d6fb7ffc75f2e80add6e",
+        "crates/dre-relations/src/gpu_sampling.rs": "30151bda1a3f62967b408187a1a6c6c1f4a647673d4d6e89d8329a7dd482d92e",
+        "crates/dre-relations/src/gpu_byte_evidence.rs": "e8a498a162562b60e53c264bb578e11fdf4546a8aac3ef173ed29fba632a4725",
+        "crates/dre-relations/src/circuit_byte_condition.rs": "bbe355fc1d582fcd99aeefb49d7b87fdbb21f2fa73ab0697316096a7acf5e544",
+        "crates/dre-relations/src/byte_contraction.rs": "9893d87abba50d9681672a66b9d264f41b853f1d3df84527149de0dbfca080ce",
+        "crates/dre-relations/src/joint_circuit_shared_root_tests.rs": "55f1e04de70ca686403a782ba03e5d9b0025ac1639dc44b2e6a137d2a120a8d9",
+        "crates/dre-relations/src/circuit_document_sum.rs": "bbfd323a5164701e68d9b5890aef7f82bdf885cddecba8de020614aa54003fd7",
+        "src/train/production_triplet.rs": "e80e02753aa0ca595f14cdd51a34faf35a63dd1a8ebae09cd1734831dffc1840",
+        "src/train/production_gold_likelihood.rs": "72165a27964c1fc56a6b65f43b416b76f934e2ba78af475d4eda575df7c6ed33",
+        "src/train/checkpoint_conversion.rs": "795ee284264cd4b8bd9e0c8b8f0bf3c09c338bd40bee8617dd04c6209c90ae0a",
+        "src/train/checkpoint_conversion_tests.rs": "5e80be33614665a783255b7ab05ee057173418228abbfae98bf7ae20943f6d69",
+        "src/train/production_diffusion_smoke_tests.rs": "2bb29b0f796135d14a2bdfdfcae4e457f443679ca05b26c52eec4af9e84c4b1f",
+        "src/extract.rs": "d918d423286407749be4e32e47fd635db320abdcd7b5607047adf837920e0cef",
+        "src/eval/diffusion.rs": "3854b7856918ec5845d2032ddfd5124086a07179f7874dde95b89de884f81567",
+        "src/eval/production_validation.rs": "eb279b1e9c26261fbc59ff5377eb71050d20d6e1ad2aa6f3419cc72b6091c93f",
+        "src/extract/steps.rs": "bf29f9114119fca1a1e3bebc26e06187fcf82b5b1a859ac78ee603a8eca7b67b",
+        "src/config.rs": "5831743dfb174b0f4dc940959e12d4feaa70c15f2a1dc5b8477f48f5f6d8acd4",
+        "vendor/cubecl-wgpu/src/backend/vulkan.rs": "e4970d1351210a3a8c5a12395dba62dac3efe4aec7b108731765daaae56c3ec7"
+      },
+      "planSha256": "cbfa10d6b9a19ddb785e582f9a63437f87c31d47d3e2a24cb4ff34d26b4f80bc",
+      "compile": {
+        "kind": "already_built_exact_release_test",
+        "artifacts": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/query-repair-test-artifacts.jsonl",
+        "artifactsSha256": "edc4fff9a9a2c96ddb82c3aa05c5b34e39e8d9a8a5757de16d357dc1e0cf7c14"
+      },
+      "executable": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/dre_relations-9ce8da04799223fb",
+      "executableSha256": "10bc5cb22c3605f0cfb368d02b10b156bcc1e77dbca7112170413dc6ec8049ad",
+      "fullName": "joint_circuit::tests::shared_root_tests::shared_root_union_sampler_fixed_root_matches_exact_alternative_law_gpu",
+      "environment": {
+        "DRE_TEST_GPU": "1"
+      },
+      "deadlineSeconds": 900,
+      "execution": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/dre_relations-9ce8da04799223fb",
+          "joint_circuit::tests::shared_root_tests::shared_root_union_sampler_fixed_root_matches_exact_alternative_law_gpu",
+          "--exact",
+          "--nocapture",
+          "--ignored"
+        ],
+        "stdout": "\nrunning 1 test\ntest joint_circuit::tests::shared_root_tests::shared_root_union_sampler_fixed_root_matches_exact_alternative_law_gpu ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 213 filtered out; finished in 2.40s\n\n",
+        "stderr": "",
+        "code": 0,
+        "timedOut": false,
+        "seconds": 2.572193322
+      },
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsedSeconds": 2.747818279
+    },
+    {
+      "tier": "device",
+      "package": "dre-relations",
+      "name": "shared_root_completion_updates_root_from_observed_slot_gpu",
+      "backend": "cuda",
+      "cudaCoreFeature": true,
+      "status": "PASS",
+      "timestamp": "2026-11-16T12:17:42.761Z",
+      "sources": {
+        "Cargo.lock": "66aef551ad86d4e39431fd4ec54f3ec418cf685627fc76251681bd379bf82d4e",
+        "crates/dre-relations/src/diffusion_process.rs": "b98d5b259b6abf1a58c714baacd45931790cfe447568296c11c9a5632a64fc7f",
+        "crates/dre-relations/src/field_state.rs": "48092c5f7ae2d84360cda4caa6a9c11c74285d876dc30bef5533b069af5ccf11",
+        "crates/dre-relations/src/gpu_diffusion_noise.rs": "73a3965018320229b6d8c90341d5ac3a7ab60e3739f63b2f2a156af9fe15140f",
+        "crates/dre-relations/src/triplet_head.rs": "7119303629bce31719f311c5f4717a624e281197f7fe649aeb60d28814d27360",
+        "crates/dre-relations/src/triplet_completion.rs": "8c8bf68dc7af63c0c00bffb60e770858b0334093632cd8101c100e6686f321ce",
+        "crates/dre-relations/src/joint_circuit.rs": "431442fdfef60399f58659572e9998df576b5bc728e9d6fb7ffc75f2e80add6e",
+        "crates/dre-relations/src/gpu_sampling.rs": "30151bda1a3f62967b408187a1a6c6c1f4a647673d4d6e89d8329a7dd482d92e",
+        "crates/dre-relations/src/gpu_byte_evidence.rs": "e8a498a162562b60e53c264bb578e11fdf4546a8aac3ef173ed29fba632a4725",
+        "crates/dre-relations/src/circuit_byte_condition.rs": "bbe355fc1d582fcd99aeefb49d7b87fdbb21f2fa73ab0697316096a7acf5e544",
+        "crates/dre-relations/src/byte_contraction.rs": "9893d87abba50d9681672a66b9d264f41b853f1d3df84527149de0dbfca080ce",
+        "crates/dre-relations/src/joint_circuit_shared_root_tests.rs": "55f1e04de70ca686403a782ba03e5d9b0025ac1639dc44b2e6a137d2a120a8d9",
+        "crates/dre-relations/src/circuit_document_sum.rs": "bbfd323a5164701e68d9b5890aef7f82bdf885cddecba8de020614aa54003fd7",
+        "src/train/production_triplet.rs": "e80e02753aa0ca595f14cdd51a34faf35a63dd1a8ebae09cd1734831dffc1840",
+        "src/train/production_gold_likelihood.rs": "72165a27964c1fc56a6b65f43b416b76f934e2ba78af475d4eda575df7c6ed33",
+        "src/train/checkpoint_conversion.rs": "795ee284264cd4b8bd9e0c8b8f0bf3c09c338bd40bee8617dd04c6209c90ae0a",
+        "src/train/checkpoint_conversion_tests.rs": "5e80be33614665a783255b7ab05ee057173418228abbfae98bf7ae20943f6d69",
+        "src/train/production_diffusion_smoke_tests.rs": "2bb29b0f796135d14a2bdfdfcae4e457f443679ca05b26c52eec4af9e84c4b1f",
+        "src/extract.rs": "d918d423286407749be4e32e47fd635db320abdcd7b5607047adf837920e0cef",
+        "src/eval/diffusion.rs": "3854b7856918ec5845d2032ddfd5124086a07179f7874dde95b89de884f81567",
+        "src/eval/production_validation.rs": "eb279b1e9c26261fbc59ff5377eb71050d20d6e1ad2aa6f3419cc72b6091c93f",
+        "src/extract/steps.rs": "bf29f9114119fca1a1e3bebc26e06187fcf82b5b1a859ac78ee603a8eca7b67b",
+        "src/config.rs": "5831743dfb174b0f4dc940959e12d4feaa70c15f2a1dc5b8477f48f5f6d8acd4",
+        "vendor/cubecl-wgpu/src/backend/vulkan.rs": "e4970d1351210a3a8c5a12395dba62dac3efe4aec7b108731765daaae56c3ec7"
+      },
+      "planSha256": "cbfa10d6b9a19ddb785e582f9a63437f87c31d47d3e2a24cb4ff34d26b4f80bc",
+      "compile": {
+        "kind": "already_built_exact_release_test",
+        "artifacts": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/query-repair-test-artifacts.jsonl",
+        "artifactsSha256": "edc4fff9a9a2c96ddb82c3aa05c5b34e39e8d9a8a5757de16d357dc1e0cf7c14"
+      },
+      "executable": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/dre_relations-9ce8da04799223fb",
+      "executableSha256": "10bc5cb22c3605f0cfb368d02b10b156bcc1e77dbca7112170413dc6ec8049ad",
+      "fullName": "joint_circuit::tests::shared_root_tests::shared_root_completion_updates_root_from_observed_slot_gpu",
+      "environment": {
+        "DRE_TEST_GPU": "1"
+      },
+      "deadlineSeconds": 900,
+      "execution": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/dre_relations-9ce8da04799223fb",
+          "joint_circuit::tests::shared_root_tests::shared_root_completion_updates_root_from_observed_slot_gpu",
+          "--exact",
+          "--nocapture",
+          "--ignored"
+        ],
+        "stdout": "\nrunning 1 test\ntest joint_circuit::tests::shared_root_tests::shared_root_completion_updates_root_from_observed_slot_gpu ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 213 filtered out; finished in 0.62s\n\n",
+        "stderr": "",
+        "code": 0,
+        "timedOut": false,
+        "seconds": 0.8225951789999999
+      },
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsedSeconds": 0.8250305520000002
+    },
+    {
+      "tier": "device",
+      "package": "dre-relations",
+      "name": "canonical_completion_conditional_histogram_and_sampled_log_r_gpu",
+      "backend": "cuda",
+      "cudaCoreFeature": true,
+      "status": "PASS",
+      "timestamp": "2026-11-16T12:17:43.587Z",
+      "sources": {
+        "Cargo.lock": "66aef551ad86d4e39431fd4ec54f3ec418cf685627fc76251681bd379bf82d4e",
+        "crates/dre-relations/src/diffusion_process.rs": "b98d5b259b6abf1a58c714baacd45931790cfe447568296c11c9a5632a64fc7f",
+        "crates/dre-relations/src/field_state.rs": "48092c5f7ae2d84360cda4caa6a9c11c74285d876dc30bef5533b069af5ccf11",
+        "crates/dre-relations/src/gpu_diffusion_noise.rs": "73a3965018320229b6d8c90341d5ac3a7ab60e3739f63b2f2a156af9fe15140f",
+        "crates/dre-relations/src/triplet_head.rs": "7119303629bce31719f311c5f4717a624e281197f7fe649aeb60d28814d27360",
+        "crates/dre-relations/src/triplet_completion.rs": "8c8bf68dc7af63c0c00bffb60e770858b0334093632cd8101c100e6686f321ce",
+        "crates/dre-relations/src/joint_circuit.rs": "431442fdfef60399f58659572e9998df576b5bc728e9d6fb7ffc75f2e80add6e",
+        "crates/dre-relations/src/gpu_sampling.rs": "30151bda1a3f62967b408187a1a6c6c1f4a647673d4d6e89d8329a7dd482d92e",
+        "crates/dre-relations/src/gpu_byte_evidence.rs": "e8a498a162562b60e53c264bb578e11fdf4546a8aac3ef173ed29fba632a4725",
+        "crates/dre-relations/src/circuit_byte_condition.rs": "bbe355fc1d582fcd99aeefb49d7b87fdbb21f2fa73ab0697316096a7acf5e544",
+        "crates/dre-relations/src/byte_contraction.rs": "9893d87abba50d9681672a66b9d264f41b853f1d3df84527149de0dbfca080ce",
+        "crates/dre-relations/src/joint_circuit_shared_root_tests.rs": "55f1e04de70ca686403a782ba03e5d9b0025ac1639dc44b2e6a137d2a120a8d9",
+        "crates/dre-relations/src/circuit_document_sum.rs": "bbfd323a5164701e68d9b5890aef7f82bdf885cddecba8de020614aa54003fd7",
+        "src/train/production_triplet.rs": "e80e02753aa0ca595f14cdd51a34faf35a63dd1a8ebae09cd1734831dffc1840",
+        "src/train/production_gold_likelihood.rs": "72165a27964c1fc56a6b65f43b416b76f934e2ba78af475d4eda575df7c6ed33",
+        "src/train/checkpoint_conversion.rs": "795ee284264cd4b8bd9e0c8b8f0bf3c09c338bd40bee8617dd04c6209c90ae0a",
+        "src/train/checkpoint_conversion_tests.rs": "5e80be33614665a783255b7ab05ee057173418228abbfae98bf7ae20943f6d69",
+        "src/train/production_diffusion_smoke_tests.rs": "2bb29b0f796135d14a2bdfdfcae4e457f443679ca05b26c52eec4af9e84c4b1f",
+        "src/extract.rs": "d918d423286407749be4e32e47fd635db320abdcd7b5607047adf837920e0cef",
+        "src/eval/diffusion.rs": "3854b7856918ec5845d2032ddfd5124086a07179f7874dde95b89de884f81567",
+        "src/eval/production_validation.rs": "eb279b1e9c26261fbc59ff5377eb71050d20d6e1ad2aa6f3419cc72b6091c93f",
+        "src/extract/steps.rs": "bf29f9114119fca1a1e3bebc26e06187fcf82b5b1a859ac78ee603a8eca7b67b",
+        "src/config.rs": "5831743dfb174b0f4dc940959e12d4feaa70c15f2a1dc5b8477f48f5f6d8acd4",
+        "vendor/cubecl-wgpu/src/backend/vulkan.rs": "e4970d1351210a3a8c5a12395dba62dac3efe4aec7b108731765daaae56c3ec7"
+      },
+      "planSha256": "cbfa10d6b9a19ddb785e582f9a63437f87c31d47d3e2a24cb4ff34d26b4f80bc",
+      "compile": {
+        "kind": "already_built_exact_release_test",
+        "artifacts": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/query-repair-test-artifacts.jsonl",
+        "artifactsSha256": "edc4fff9a9a2c96ddb82c3aa05c5b34e39e8d9a8a5757de16d357dc1e0cf7c14"
+      },
+      "executable": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/dre_relations-9ce8da04799223fb",
+      "executableSha256": "10bc5cb22c3605f0cfb368d02b10b156bcc1e77dbca7112170413dc6ec8049ad",
+      "fullName": "triplet_head::triplet_completion::tests::canonical_completion_conditional_histogram_and_sampled_log_r_gpu",
+      "environment": {
+        "DRE_TEST_GPU": "1"
+      },
+      "deadlineSeconds": 900,
+      "execution": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/dre_relations-9ce8da04799223fb",
+          "triplet_head::triplet_completion::tests::canonical_completion_conditional_histogram_and_sampled_log_r_gpu",
+          "--exact",
+          "--nocapture",
+          "--ignored"
+        ],
+        "stdout": "\nrunning 1 test\nCANONICAL_SAMPLES draws=2048 joint_tv=0.084690882693 unknown_tv=0.035574885708 expected_log_r=-3.971017581260 empirical_log_r=-3.958454358624\ntest triplet_head::triplet_completion::tests::canonical_completion_conditional_histogram_and_sampled_log_r_gpu ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 213 filtered out; finished in 2.29s\n\n",
+        "stderr": "",
+        "code": 0,
+        "timedOut": false,
+        "seconds": 2.487060489
+      },
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsedSeconds": 2.491098708
+    },
+    {
+      "tier": "device",
+      "package": "dre-relations",
+      "name": "centered_gpu_rng_matches_finite_cpu_oracle",
+      "backend": "cuda",
+      "cudaCoreFeature": true,
+      "status": "PASS",
+      "timestamp": "2026-11-16T12:17:46.079Z",
+      "sources": {
+        "Cargo.lock": "66aef551ad86d4e39431fd4ec54f3ec418cf685627fc76251681bd379bf82d4e",
+        "crates/dre-relations/src/diffusion_process.rs": "b98d5b259b6abf1a58c714baacd45931790cfe447568296c11c9a5632a64fc7f",
+        "crates/dre-relations/src/field_state.rs": "48092c5f7ae2d84360cda4caa6a9c11c74285d876dc30bef5533b069af5ccf11",
+        "crates/dre-relations/src/gpu_diffusion_noise.rs": "73a3965018320229b6d8c90341d5ac3a7ab60e3739f63b2f2a156af9fe15140f",
+        "crates/dre-relations/src/triplet_head.rs": "7119303629bce31719f311c5f4717a624e281197f7fe649aeb60d28814d27360",
+        "crates/dre-relations/src/triplet_completion.rs": "8c8bf68dc7af63c0c00bffb60e770858b0334093632cd8101c100e6686f321ce",
+        "crates/dre-relations/src/joint_circuit.rs": "431442fdfef60399f58659572e9998df576b5bc728e9d6fb7ffc75f2e80add6e",
+        "crates/dre-relations/src/gpu_sampling.rs": "30151bda1a3f62967b408187a1a6c6c1f4a647673d4d6e89d8329a7dd482d92e",
+        "crates/dre-relations/src/gpu_byte_evidence.rs": "e8a498a162562b60e53c264bb578e11fdf4546a8aac3ef173ed29fba632a4725",
+        "crates/dre-relations/src/circuit_byte_condition.rs": "bbe355fc1d582fcd99aeefb49d7b87fdbb21f2fa73ab0697316096a7acf5e544",
+        "crates/dre-relations/src/byte_contraction.rs": "9893d87abba50d9681672a66b9d264f41b853f1d3df84527149de0dbfca080ce",
+        "crates/dre-relations/src/joint_circuit_shared_root_tests.rs": "55f1e04de70ca686403a782ba03e5d9b0025ac1639dc44b2e6a137d2a120a8d9",
+        "crates/dre-relations/src/circuit_document_sum.rs": "bbfd323a5164701e68d9b5890aef7f82bdf885cddecba8de020614aa54003fd7",
+        "src/train/production_triplet.rs": "e80e02753aa0ca595f14cdd51a34faf35a63dd1a8ebae09cd1734831dffc1840",
+        "src/train/production_gold_likelihood.rs": "72165a27964c1fc56a6b65f43b416b76f934e2ba78af475d4eda575df7c6ed33",
+        "src/train/checkpoint_conversion.rs": "795ee284264cd4b8bd9e0c8b8f0bf3c09c338bd40bee8617dd04c6209c90ae0a",
+        "src/train/checkpoint_conversion_tests.rs": "5e80be33614665a783255b7ab05ee057173418228abbfae98bf7ae20943f6d69",
+        "src/train/production_diffusion_smoke_tests.rs": "2bb29b0f796135d14a2bdfdfcae4e457f443679ca05b26c52eec4af9e84c4b1f",
+        "src/extract.rs": "d918d423286407749be4e32e47fd635db320abdcd7b5607047adf837920e0cef",
+        "src/eval/diffusion.rs": "3854b7856918ec5845d2032ddfd5124086a07179f7874dde95b89de884f81567",
+        "src/eval/production_validation.rs": "eb279b1e9c26261fbc59ff5377eb71050d20d6e1ad2aa6f3419cc72b6091c93f",
+        "src/extract/steps.rs": "bf29f9114119fca1a1e3bebc26e06187fcf82b5b1a859ac78ee603a8eca7b67b",
+        "src/config.rs": "5831743dfb174b0f4dc940959e12d4feaa70c15f2a1dc5b8477f48f5f6d8acd4",
+        "vendor/cubecl-wgpu/src/backend/vulkan.rs": "e4970d1351210a3a8c5a12395dba62dac3efe4aec7b108731765daaae56c3ec7"
+      },
+      "planSha256": "cbfa10d6b9a19ddb785e582f9a63437f87c31d47d3e2a24cb4ff34d26b4f80bc",
+      "compile": {
+        "kind": "already_built_exact_release_test",
+        "artifacts": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/query-repair-test-artifacts.jsonl",
+        "artifactsSha256": "edc4fff9a9a2c96ddb82c3aa05c5b34e39e8d9a8a5757de16d357dc1e0cf7c14"
+      },
+      "executable": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/dre_relations-9ce8da04799223fb",
+      "executableSha256": "10bc5cb22c3605f0cfb368d02b10b156bcc1e77dbca7112170413dc6ec8049ad",
+      "fullName": "gpu_diffusion_noise::tests::centered_gpu_rng_matches_finite_cpu_oracle",
+      "environment": {
+        "DRE_TEST_GPU": "1"
+      },
+      "deadlineSeconds": 900,
+      "execution": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/dre_relations-9ce8da04799223fb",
+          "gpu_diffusion_noise::tests::centered_gpu_rng_matches_finite_cpu_oracle",
+          "--exact",
+          "--nocapture",
+          "--ignored"
+        ],
+        "stdout": "\nrunning 1 test\ntest gpu_diffusion_noise::tests::centered_gpu_rng_matches_finite_cpu_oracle ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 213 filtered out; finished in 0.42s\n\n",
+        "stderr": "",
+        "code": 0,
+        "timedOut": false,
+        "seconds": 0.6141782160000002
+      },
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsedSeconds": 0.6169381010000007
+    },
+    {
+      "tier": "device",
+      "package": "dre-relations",
+      "name": "gaussian_direct_and_bridge_match_cpu_oracle_on_gpu",
+      "backend": "cuda",
+      "cudaCoreFeature": true,
+      "status": "PASS",
+      "timestamp": "2026-11-16T12:17:46.696Z",
+      "sources": {
+        "Cargo.lock": "66aef551ad86d4e39431fd4ec54f3ec418cf685627fc76251681bd379bf82d4e",
+        "crates/dre-relations/src/diffusion_process.rs": "b98d5b259b6abf1a58c714baacd45931790cfe447568296c11c9a5632a64fc7f",
+        "crates/dre-relations/src/field_state.rs": "48092c5f7ae2d84360cda4caa6a9c11c74285d876dc30bef5533b069af5ccf11",
+        "crates/dre-relations/src/gpu_diffusion_noise.rs": "73a3965018320229b6d8c90341d5ac3a7ab60e3739f63b2f2a156af9fe15140f",
+        "crates/dre-relations/src/triplet_head.rs": "7119303629bce31719f311c5f4717a624e281197f7fe649aeb60d28814d27360",
+        "crates/dre-relations/src/triplet_completion.rs": "8c8bf68dc7af63c0c00bffb60e770858b0334093632cd8101c100e6686f321ce",
+        "crates/dre-relations/src/joint_circuit.rs": "431442fdfef60399f58659572e9998df576b5bc728e9d6fb7ffc75f2e80add6e",
+        "crates/dre-relations/src/gpu_sampling.rs": "30151bda1a3f62967b408187a1a6c6c1f4a647673d4d6e89d8329a7dd482d92e",
+        "crates/dre-relations/src/gpu_byte_evidence.rs": "e8a498a162562b60e53c264bb578e11fdf4546a8aac3ef173ed29fba632a4725",
+        "crates/dre-relations/src/circuit_byte_condition.rs": "bbe355fc1d582fcd99aeefb49d7b87fdbb21f2fa73ab0697316096a7acf5e544",
+        "crates/dre-relations/src/byte_contraction.rs": "9893d87abba50d9681672a66b9d264f41b853f1d3df84527149de0dbfca080ce",
+        "crates/dre-relations/src/joint_circuit_shared_root_tests.rs": "55f1e04de70ca686403a782ba03e5d9b0025ac1639dc44b2e6a137d2a120a8d9",
+        "crates/dre-relations/src/circuit_document_sum.rs": "bbfd323a5164701e68d9b5890aef7f82bdf885cddecba8de020614aa54003fd7",
+        "src/train/production_triplet.rs": "e80e02753aa0ca595f14cdd51a34faf35a63dd1a8ebae09cd1734831dffc1840",
+        "src/train/production_gold_likelihood.rs": "72165a27964c1fc56a6b65f43b416b76f934e2ba78af475d4eda575df7c6ed33",
+        "src/train/checkpoint_conversion.rs": "795ee284264cd4b8bd9e0c8b8f0bf3c09c338bd40bee8617dd04c6209c90ae0a",
+        "src/train/checkpoint_conversion_tests.rs": "5e80be33614665a783255b7ab05ee057173418228abbfae98bf7ae20943f6d69",
+        "src/train/production_diffusion_smoke_tests.rs": "2bb29b0f796135d14a2bdfdfcae4e457f443679ca05b26c52eec4af9e84c4b1f",
+        "src/extract.rs": "d918d423286407749be4e32e47fd635db320abdcd7b5607047adf837920e0cef",
+        "src/eval/diffusion.rs": "3854b7856918ec5845d2032ddfd5124086a07179f7874dde95b89de884f81567",
+        "src/eval/production_validation.rs": "eb279b1e9c26261fbc59ff5377eb71050d20d6e1ad2aa6f3419cc72b6091c93f",
+        "src/extract/steps.rs": "bf29f9114119fca1a1e3bebc26e06187fcf82b5b1a859ac78ee603a8eca7b67b",
+        "src/config.rs": "5831743dfb174b0f4dc940959e12d4feaa70c15f2a1dc5b8477f48f5f6d8acd4",
+        "vendor/cubecl-wgpu/src/backend/vulkan.rs": "e4970d1351210a3a8c5a12395dba62dac3efe4aec7b108731765daaae56c3ec7"
+      },
+      "planSha256": "cbfa10d6b9a19ddb785e582f9a63437f87c31d47d3e2a24cb4ff34d26b4f80bc",
+      "compile": {
+        "kind": "already_built_exact_release_test",
+        "artifacts": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/query-repair-test-artifacts.jsonl",
+        "artifactsSha256": "edc4fff9a9a2c96ddb82c3aa05c5b34e39e8d9a8a5757de16d357dc1e0cf7c14"
+      },
+      "executable": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/dre_relations-9ce8da04799223fb",
+      "executableSha256": "10bc5cb22c3605f0cfb368d02b10b156bcc1e77dbca7112170413dc6ec8049ad",
+      "fullName": "field_state::tests::gaussian_direct_and_bridge_match_cpu_oracle_on_gpu",
+      "environment": {
+        "DRE_TEST_GPU": "1"
+      },
+      "deadlineSeconds": 900,
+      "execution": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/dre_relations-9ce8da04799223fb",
+          "field_state::tests::gaussian_direct_and_bridge_match_cpu_oracle_on_gpu",
+          "--exact",
+          "--nocapture",
+          "--ignored"
+        ],
+        "stdout": "\nrunning 1 test\ntest field_state::tests::gaussian_direct_and_bridge_match_cpu_oracle_on_gpu ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 213 filtered out; finished in 0.91s\n\n",
+        "stderr": "identical-host-noise affine rank 3 step 0: max CPU/GPU difference=0e0\nidentical-host-noise affine rank 3 step 1: max CPU/GPU difference=0e0\nidentical-host-noise affine rank 4 step 0: max CPU/GPU difference=0e0\nidentical-host-noise affine rank 4 step 1: max CPU/GPU difference=0e0\n",
+        "code": 0,
+        "timedOut": false,
+        "seconds": 1.0852066969999996
+      },
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsedSeconds": 1.087747542
+    },
+    {
+      "tier": "device",
+      "package": "dre-relations",
+      "name": "byte_evidence_common_offset_and_vjp_gpu",
+      "backend": "cuda",
+      "cudaCoreFeature": true,
+      "status": "PASS",
+      "timestamp": "2026-11-16T12:17:47.784Z",
+      "sources": {
+        "Cargo.lock": "66aef551ad86d4e39431fd4ec54f3ec418cf685627fc76251681bd379bf82d4e",
+        "crates/dre-relations/src/diffusion_process.rs": "b98d5b259b6abf1a58c714baacd45931790cfe447568296c11c9a5632a64fc7f",
+        "crates/dre-relations/src/field_state.rs": "48092c5f7ae2d84360cda4caa6a9c11c74285d876dc30bef5533b069af5ccf11",
+        "crates/dre-relations/src/gpu_diffusion_noise.rs": "73a3965018320229b6d8c90341d5ac3a7ab60e3739f63b2f2a156af9fe15140f",
+        "crates/dre-relations/src/triplet_head.rs": "7119303629bce31719f311c5f4717a624e281197f7fe649aeb60d28814d27360",
+        "crates/dre-relations/src/triplet_completion.rs": "8c8bf68dc7af63c0c00bffb60e770858b0334093632cd8101c100e6686f321ce",
+        "crates/dre-relations/src/joint_circuit.rs": "431442fdfef60399f58659572e9998df576b5bc728e9d6fb7ffc75f2e80add6e",
+        "crates/dre-relations/src/gpu_sampling.rs": "30151bda1a3f62967b408187a1a6c6c1f4a647673d4d6e89d8329a7dd482d92e",
+        "crates/dre-relations/src/gpu_byte_evidence.rs": "e8a498a162562b60e53c264bb578e11fdf4546a8aac3ef173ed29fba632a4725",
+        "crates/dre-relations/src/circuit_byte_condition.rs": "bbe355fc1d582fcd99aeefb49d7b87fdbb21f2fa73ab0697316096a7acf5e544",
+        "crates/dre-relations/src/byte_contraction.rs": "9893d87abba50d9681672a66b9d264f41b853f1d3df84527149de0dbfca080ce",
+        "crates/dre-relations/src/joint_circuit_shared_root_tests.rs": "55f1e04de70ca686403a782ba03e5d9b0025ac1639dc44b2e6a137d2a120a8d9",
+        "crates/dre-relations/src/circuit_document_sum.rs": "bbfd323a5164701e68d9b5890aef7f82bdf885cddecba8de020614aa54003fd7",
+        "src/train/production_triplet.rs": "e80e02753aa0ca595f14cdd51a34faf35a63dd1a8ebae09cd1734831dffc1840",
+        "src/train/production_gold_likelihood.rs": "72165a27964c1fc56a6b65f43b416b76f934e2ba78af475d4eda575df7c6ed33",
+        "src/train/checkpoint_conversion.rs": "795ee284264cd4b8bd9e0c8b8f0bf3c09c338bd40bee8617dd04c6209c90ae0a",
+        "src/train/checkpoint_conversion_tests.rs": "5e80be33614665a783255b7ab05ee057173418228abbfae98bf7ae20943f6d69",
+        "src/train/production_diffusion_smoke_tests.rs": "2bb29b0f796135d14a2bdfdfcae4e457f443679ca05b26c52eec4af9e84c4b1f",
+        "src/extract.rs": "d918d423286407749be4e32e47fd635db320abdcd7b5607047adf837920e0cef",
+        "src/eval/diffusion.rs": "3854b7856918ec5845d2032ddfd5124086a07179f7874dde95b89de884f81567",
+        "src/eval/production_validation.rs": "eb279b1e9c26261fbc59ff5377eb71050d20d6e1ad2aa6f3419cc72b6091c93f",
+        "src/extract/steps.rs": "bf29f9114119fca1a1e3bebc26e06187fcf82b5b1a859ac78ee603a8eca7b67b",
+        "src/config.rs": "5831743dfb174b0f4dc940959e12d4feaa70c15f2a1dc5b8477f48f5f6d8acd4",
+        "vendor/cubecl-wgpu/src/backend/vulkan.rs": "e4970d1351210a3a8c5a12395dba62dac3efe4aec7b108731765daaae56c3ec7"
+      },
+      "planSha256": "cbfa10d6b9a19ddb785e582f9a63437f87c31d47d3e2a24cb4ff34d26b4f80bc",
+      "compile": {
+        "kind": "already_built_exact_release_test",
+        "artifacts": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/query-repair-test-artifacts.jsonl",
+        "artifactsSha256": "edc4fff9a9a2c96ddb82c3aa05c5b34e39e8d9a8a5757de16d357dc1e0cf7c14"
+      },
+      "executable": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/dre_relations-9ce8da04799223fb",
+      "executableSha256": "10bc5cb22c3605f0cfb368d02b10b156bcc1e77dbca7112170413dc6ec8049ad",
+      "fullName": "triplet_head::gpu_byte_evidence::tests::byte_evidence_common_offset_and_vjp_gpu",
+      "environment": {
+        "DRE_TEST_GPU": "1"
+      },
+      "deadlineSeconds": 900,
+      "execution": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/dre_relations-9ce8da04799223fb",
+          "triplet_head::gpu_byte_evidence::tests::byte_evidence_common_offset_and_vjp_gpu",
+          "--exact",
+          "--nocapture",
+          "--ignored"
+        ],
+        "stdout": "\nrunning 1 test\ntest triplet_head::gpu_byte_evidence::tests::byte_evidence_common_offset_and_vjp_gpu ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 213 filtered out; finished in 0.59s\n\n",
+        "stderr": "",
+        "code": 0,
+        "timedOut": false,
+        "seconds": 0.7876541690000004
+      },
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsedSeconds": 0.7909199090000002
+    },
+    {
+      "tier": "device",
+      "package": "dre-relations",
+      "name": "compact_pool_preserves_all_160_proposals_across_the_current_grid_gpu",
+      "backend": "cuda",
+      "cudaCoreFeature": true,
+      "status": "PASS",
+      "timestamp": "2026-11-16T12:17:48.576Z",
+      "sources": {
+        "Cargo.lock": "66aef551ad86d4e39431fd4ec54f3ec418cf685627fc76251681bd379bf82d4e",
+        "crates/dre-relations/src/diffusion_process.rs": "b98d5b259b6abf1a58c714baacd45931790cfe447568296c11c9a5632a64fc7f",
+        "crates/dre-relations/src/field_state.rs": "48092c5f7ae2d84360cda4caa6a9c11c74285d876dc30bef5533b069af5ccf11",
+        "crates/dre-relations/src/gpu_diffusion_noise.rs": "73a3965018320229b6d8c90341d5ac3a7ab60e3739f63b2f2a156af9fe15140f",
+        "crates/dre-relations/src/triplet_head.rs": "7119303629bce31719f311c5f4717a624e281197f7fe649aeb60d28814d27360",
+        "crates/dre-relations/src/triplet_completion.rs": "8c8bf68dc7af63c0c00bffb60e770858b0334093632cd8101c100e6686f321ce",
+        "crates/dre-relations/src/joint_circuit.rs": "431442fdfef60399f58659572e9998df576b5bc728e9d6fb7ffc75f2e80add6e",
+        "crates/dre-relations/src/gpu_sampling.rs": "30151bda1a3f62967b408187a1a6c6c1f4a647673d4d6e89d8329a7dd482d92e",
+        "crates/dre-relations/src/gpu_byte_evidence.rs": "e8a498a162562b60e53c264bb578e11fdf4546a8aac3ef173ed29fba632a4725",
+        "crates/dre-relations/src/circuit_byte_condition.rs": "bbe355fc1d582fcd99aeefb49d7b87fdbb21f2fa73ab0697316096a7acf5e544",
+        "crates/dre-relations/src/byte_contraction.rs": "9893d87abba50d9681672a66b9d264f41b853f1d3df84527149de0dbfca080ce",
+        "crates/dre-relations/src/joint_circuit_shared_root_tests.rs": "55f1e04de70ca686403a782ba03e5d9b0025ac1639dc44b2e6a137d2a120a8d9",
+        "crates/dre-relations/src/circuit_document_sum.rs": "bbfd323a5164701e68d9b5890aef7f82bdf885cddecba8de020614aa54003fd7",
+        "src/train/production_triplet.rs": "e80e02753aa0ca595f14cdd51a34faf35a63dd1a8ebae09cd1734831dffc1840",
+        "src/train/production_gold_likelihood.rs": "72165a27964c1fc56a6b65f43b416b76f934e2ba78af475d4eda575df7c6ed33",
+        "src/train/checkpoint_conversion.rs": "795ee284264cd4b8bd9e0c8b8f0bf3c09c338bd40bee8617dd04c6209c90ae0a",
+        "src/train/checkpoint_conversion_tests.rs": "5e80be33614665a783255b7ab05ee057173418228abbfae98bf7ae20943f6d69",
+        "src/train/production_diffusion_smoke_tests.rs": "2bb29b0f796135d14a2bdfdfcae4e457f443679ca05b26c52eec4af9e84c4b1f",
+        "src/extract.rs": "d918d423286407749be4e32e47fd635db320abdcd7b5607047adf837920e0cef",
+        "src/eval/diffusion.rs": "3854b7856918ec5845d2032ddfd5124086a07179f7874dde95b89de884f81567",
+        "src/eval/production_validation.rs": "eb279b1e9c26261fbc59ff5377eb71050d20d6e1ad2aa6f3419cc72b6091c93f",
+        "src/extract/steps.rs": "bf29f9114119fca1a1e3bebc26e06187fcf82b5b1a859ac78ee603a8eca7b67b",
+        "src/config.rs": "5831743dfb174b0f4dc940959e12d4feaa70c15f2a1dc5b8477f48f5f6d8acd4",
+        "vendor/cubecl-wgpu/src/backend/vulkan.rs": "e4970d1351210a3a8c5a12395dba62dac3efe4aec7b108731765daaae56c3ec7"
+      },
+      "planSha256": "cbfa10d6b9a19ddb785e582f9a63437f87c31d47d3e2a24cb4ff34d26b4f80bc",
+      "compile": {
+        "kind": "already_built_exact_release_test",
+        "artifacts": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/query-repair-test-artifacts.jsonl",
+        "artifactsSha256": "edc4fff9a9a2c96ddb82c3aa05c5b34e39e8d9a8a5757de16d357dc1e0cf7c14"
+      },
+      "executable": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/dre_relations-9ce8da04799223fb",
+      "executableSha256": "10bc5cb22c3605f0cfb368d02b10b156bcc1e77dbca7112170413dc6ec8049ad",
+      "fullName": "triplet_head::gpu_pool::tests::compact_pool_preserves_all_160_proposals_across_the_current_grid_gpu",
+      "environment": {
+        "DRE_TEST_GPU": "1"
+      },
+      "deadlineSeconds": 900,
+      "execution": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/dre_relations-9ce8da04799223fb",
+          "triplet_head::gpu_pool::tests::compact_pool_preserves_all_160_proposals_across_the_current_grid_gpu",
+          "--exact",
+          "--nocapture",
+          "--ignored"
+        ],
+        "stdout": "\nrunning 1 test\ntest triplet_head::gpu_pool::tests::compact_pool_preserves_all_160_proposals_across_the_current_grid_gpu ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 213 filtered out; finished in 0.78s\n\n",
+        "stderr": "",
+        "code": 0,
+        "timedOut": false,
+        "seconds": 0.9789589300000007
+      },
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsedSeconds": 0.9822792939999999
+    },
+    {
+      "tier": "device",
+      "package": "diffusion-relation-extractor",
+      "name": "direct_and_own_branches_use_document_means_exact_k_and_frozen_entropy_gpu",
+      "backend": "cuda",
+      "cudaCoreFeature": true,
+      "status": "PASS",
+      "timestamp": "2026-11-16T12:17:49.559Z",
+      "sources": {
+        "Cargo.lock": "66aef551ad86d4e39431fd4ec54f3ec418cf685627fc76251681bd379bf82d4e",
+        "crates/dre-relations/src/diffusion_process.rs": "b98d5b259b6abf1a58c714baacd45931790cfe447568296c11c9a5632a64fc7f",
+        "crates/dre-relations/src/field_state.rs": "48092c5f7ae2d84360cda4caa6a9c11c74285d876dc30bef5533b069af5ccf11",
+        "crates/dre-relations/src/gpu_diffusion_noise.rs": "73a3965018320229b6d8c90341d5ac3a7ab60e3739f63b2f2a156af9fe15140f",
+        "crates/dre-relations/src/triplet_head.rs": "7119303629bce31719f311c5f4717a624e281197f7fe649aeb60d28814d27360",
+        "crates/dre-relations/src/triplet_completion.rs": "8c8bf68dc7af63c0c00bffb60e770858b0334093632cd8101c100e6686f321ce",
+        "crates/dre-relations/src/joint_circuit.rs": "431442fdfef60399f58659572e9998df576b5bc728e9d6fb7ffc75f2e80add6e",
+        "crates/dre-relations/src/gpu_sampling.rs": "30151bda1a3f62967b408187a1a6c6c1f4a647673d4d6e89d8329a7dd482d92e",
+        "crates/dre-relations/src/gpu_byte_evidence.rs": "e8a498a162562b60e53c264bb578e11fdf4546a8aac3ef173ed29fba632a4725",
+        "crates/dre-relations/src/circuit_byte_condition.rs": "bbe355fc1d582fcd99aeefb49d7b87fdbb21f2fa73ab0697316096a7acf5e544",
+        "crates/dre-relations/src/byte_contraction.rs": "9893d87abba50d9681672a66b9d264f41b853f1d3df84527149de0dbfca080ce",
+        "crates/dre-relations/src/joint_circuit_shared_root_tests.rs": "55f1e04de70ca686403a782ba03e5d9b0025ac1639dc44b2e6a137d2a120a8d9",
+        "crates/dre-relations/src/circuit_document_sum.rs": "bbfd323a5164701e68d9b5890aef7f82bdf885cddecba8de020614aa54003fd7",
+        "src/train/production_triplet.rs": "e80e02753aa0ca595f14cdd51a34faf35a63dd1a8ebae09cd1734831dffc1840",
+        "src/train/production_gold_likelihood.rs": "72165a27964c1fc56a6b65f43b416b76f934e2ba78af475d4eda575df7c6ed33",
+        "src/train/checkpoint_conversion.rs": "795ee284264cd4b8bd9e0c8b8f0bf3c09c338bd40bee8617dd04c6209c90ae0a",
+        "src/train/checkpoint_conversion_tests.rs": "5e80be33614665a783255b7ab05ee057173418228abbfae98bf7ae20943f6d69",
+        "src/train/production_diffusion_smoke_tests.rs": "2bb29b0f796135d14a2bdfdfcae4e457f443679ca05b26c52eec4af9e84c4b1f",
+        "src/extract.rs": "d918d423286407749be4e32e47fd635db320abdcd7b5607047adf837920e0cef",
+        "src/eval/diffusion.rs": "3854b7856918ec5845d2032ddfd5124086a07179f7874dde95b89de884f81567",
+        "src/eval/production_validation.rs": "eb279b1e9c26261fbc59ff5377eb71050d20d6e1ad2aa6f3419cc72b6091c93f",
+        "src/extract/steps.rs": "bf29f9114119fca1a1e3bebc26e06187fcf82b5b1a859ac78ee603a8eca7b67b",
+        "src/config.rs": "5831743dfb174b0f4dc940959e12d4feaa70c15f2a1dc5b8477f48f5f6d8acd4",
+        "vendor/cubecl-wgpu/src/backend/vulkan.rs": "e4970d1351210a3a8c5a12395dba62dac3efe4aec7b108731765daaae56c3ec7"
+      },
+      "planSha256": "cbfa10d6b9a19ddb785e582f9a63437f87c31d47d3e2a24cb4ff34d26b4f80bc",
+      "compile": {
+        "kind": "already_built_exact_release_test",
+        "artifacts": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/query-repair-test-artifacts.jsonl",
+        "artifactsSha256": "edc4fff9a9a2c96ddb82c3aa05c5b34e39e8d9a8a5757de16d357dc1e0cf7c14"
+      },
+      "executable": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+      "executableSha256": "c70173f177ddebe68274e907beea4ed172170570b81a2f55c85430dbed5471cc",
+      "fullName": "train::production_loop::source_training::triplet::tests::direct_and_own_branches_use_document_means_exact_k_and_frozen_entropy_gpu",
+      "environment": {
+        "DRE_TEST_GPU": "1"
+      },
+      "deadlineSeconds": 900,
+      "execution": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+          "train::production_loop::source_training::triplet::tests::direct_and_own_branches_use_document_means_exact_k_and_frozen_entropy_gpu",
+          "--exact",
+          "--nocapture",
+          "--ignored"
+        ],
+        "stdout": "\nrunning 1 test\ntest train::production_loop::source_training::triplet::tests::direct_and_own_branches_use_document_means_exact_k_and_frozen_entropy_gpu ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 201 filtered out; finished in 0.48s\n\n",
+        "stderr": "",
+        "code": 0,
+        "timedOut": false,
+        "seconds": 0.6568504659999999
+      },
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsedSeconds": 0.8509137039999987
+    },
+    {
+      "tier": "device",
+      "package": "diffusion-relation-extractor",
+      "name": "frozen_completion_samples_unknown_slots_and_uses_canonical_document_log_r_gpu",
+      "backend": "cuda",
+      "cudaCoreFeature": true,
+      "status": "PASS",
+      "timestamp": "2026-11-16T12:17:50.411Z",
+      "sources": {
+        "Cargo.lock": "66aef551ad86d4e39431fd4ec54f3ec418cf685627fc76251681bd379bf82d4e",
+        "crates/dre-relations/src/diffusion_process.rs": "b98d5b259b6abf1a58c714baacd45931790cfe447568296c11c9a5632a64fc7f",
+        "crates/dre-relations/src/field_state.rs": "48092c5f7ae2d84360cda4caa6a9c11c74285d876dc30bef5533b069af5ccf11",
+        "crates/dre-relations/src/gpu_diffusion_noise.rs": "73a3965018320229b6d8c90341d5ac3a7ab60e3739f63b2f2a156af9fe15140f",
+        "crates/dre-relations/src/triplet_head.rs": "7119303629bce31719f311c5f4717a624e281197f7fe649aeb60d28814d27360",
+        "crates/dre-relations/src/triplet_completion.rs": "8c8bf68dc7af63c0c00bffb60e770858b0334093632cd8101c100e6686f321ce",
+        "crates/dre-relations/src/joint_circuit.rs": "431442fdfef60399f58659572e9998df576b5bc728e9d6fb7ffc75f2e80add6e",
+        "crates/dre-relations/src/gpu_sampling.rs": "30151bda1a3f62967b408187a1a6c6c1f4a647673d4d6e89d8329a7dd482d92e",
+        "crates/dre-relations/src/gpu_byte_evidence.rs": "e8a498a162562b60e53c264bb578e11fdf4546a8aac3ef173ed29fba632a4725",
+        "crates/dre-relations/src/circuit_byte_condition.rs": "bbe355fc1d582fcd99aeefb49d7b87fdbb21f2fa73ab0697316096a7acf5e544",
+        "crates/dre-relations/src/byte_contraction.rs": "9893d87abba50d9681672a66b9d264f41b853f1d3df84527149de0dbfca080ce",
+        "crates/dre-relations/src/joint_circuit_shared_root_tests.rs": "55f1e04de70ca686403a782ba03e5d9b0025ac1639dc44b2e6a137d2a120a8d9",
+        "crates/dre-relations/src/circuit_document_sum.rs": "bbfd323a5164701e68d9b5890aef7f82bdf885cddecba8de020614aa54003fd7",
+        "src/train/production_triplet.rs": "e80e02753aa0ca595f14cdd51a34faf35a63dd1a8ebae09cd1734831dffc1840",
+        "src/train/production_gold_likelihood.rs": "72165a27964c1fc56a6b65f43b416b76f934e2ba78af475d4eda575df7c6ed33",
+        "src/train/checkpoint_conversion.rs": "795ee284264cd4b8bd9e0c8b8f0bf3c09c338bd40bee8617dd04c6209c90ae0a",
+        "src/train/checkpoint_conversion_tests.rs": "5e80be33614665a783255b7ab05ee057173418228abbfae98bf7ae20943f6d69",
+        "src/train/production_diffusion_smoke_tests.rs": "2bb29b0f796135d14a2bdfdfcae4e457f443679ca05b26c52eec4af9e84c4b1f",
+        "src/extract.rs": "d918d423286407749be4e32e47fd635db320abdcd7b5607047adf837920e0cef",
+        "src/eval/diffusion.rs": "3854b7856918ec5845d2032ddfd5124086a07179f7874dde95b89de884f81567",
+        "src/eval/production_validation.rs": "eb279b1e9c26261fbc59ff5377eb71050d20d6e1ad2aa6f3419cc72b6091c93f",
+        "src/extract/steps.rs": "bf29f9114119fca1a1e3bebc26e06187fcf82b5b1a859ac78ee603a8eca7b67b",
+        "src/config.rs": "5831743dfb174b0f4dc940959e12d4feaa70c15f2a1dc5b8477f48f5f6d8acd4",
+        "vendor/cubecl-wgpu/src/backend/vulkan.rs": "e4970d1351210a3a8c5a12395dba62dac3efe4aec7b108731765daaae56c3ec7"
+      },
+      "planSha256": "cbfa10d6b9a19ddb785e582f9a63437f87c31d47d3e2a24cb4ff34d26b4f80bc",
+      "compile": {
+        "kind": "already_built_exact_release_test",
+        "artifacts": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/query-repair-test-artifacts.jsonl",
+        "artifactsSha256": "edc4fff9a9a2c96ddb82c3aa05c5b34e39e8d9a8a5757de16d357dc1e0cf7c14"
+      },
+      "executable": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+      "executableSha256": "c70173f177ddebe68274e907beea4ed172170570b81a2f55c85430dbed5471cc",
+      "fullName": "train::production_loop::source_training::triplet::tests::frozen_completion_samples_unknown_slots_and_uses_canonical_document_log_r_gpu",
+      "environment": {
+        "DRE_TEST_GPU": "1"
+      },
+      "deadlineSeconds": 900,
+      "execution": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+          "train::production_loop::source_training::triplet::tests::frozen_completion_samples_unknown_slots_and_uses_canonical_document_log_r_gpu",
+          "--exact",
+          "--nocapture",
+          "--ignored"
+        ],
+        "stdout": "\nrunning 1 test\ntest train::production_loop::source_training::triplet::tests::frozen_completion_samples_unknown_slots_and_uses_canonical_document_log_r_gpu ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 201 filtered out; finished in 8.20s\n\n",
+        "stderr": "",
+        "code": 0,
+        "timedOut": false,
+        "seconds": 8.395158213
+      },
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsedSeconds": 8.397598930000001
+    },
+    {
+      "tier": "device",
+      "package": "diffusion-relation-extractor",
+      "name": "actual_reverse_prefixes_preserve_completed_document_graph_inputs_gpu",
+      "backend": "cuda",
+      "cudaCoreFeature": true,
+      "status": "PASS",
+      "timestamp": "2026-11-16T12:17:58.809Z",
+      "sources": {
+        "Cargo.lock": "66aef551ad86d4e39431fd4ec54f3ec418cf685627fc76251681bd379bf82d4e",
+        "crates/dre-relations/src/diffusion_process.rs": "b98d5b259b6abf1a58c714baacd45931790cfe447568296c11c9a5632a64fc7f",
+        "crates/dre-relations/src/field_state.rs": "48092c5f7ae2d84360cda4caa6a9c11c74285d876dc30bef5533b069af5ccf11",
+        "crates/dre-relations/src/gpu_diffusion_noise.rs": "73a3965018320229b6d8c90341d5ac3a7ab60e3739f63b2f2a156af9fe15140f",
+        "crates/dre-relations/src/triplet_head.rs": "7119303629bce31719f311c5f4717a624e281197f7fe649aeb60d28814d27360",
+        "crates/dre-relations/src/triplet_completion.rs": "8c8bf68dc7af63c0c00bffb60e770858b0334093632cd8101c100e6686f321ce",
+        "crates/dre-relations/src/joint_circuit.rs": "431442fdfef60399f58659572e9998df576b5bc728e9d6fb7ffc75f2e80add6e",
+        "crates/dre-relations/src/gpu_sampling.rs": "30151bda1a3f62967b408187a1a6c6c1f4a647673d4d6e89d8329a7dd482d92e",
+        "crates/dre-relations/src/gpu_byte_evidence.rs": "e8a498a162562b60e53c264bb578e11fdf4546a8aac3ef173ed29fba632a4725",
+        "crates/dre-relations/src/circuit_byte_condition.rs": "bbe355fc1d582fcd99aeefb49d7b87fdbb21f2fa73ab0697316096a7acf5e544",
+        "crates/dre-relations/src/byte_contraction.rs": "9893d87abba50d9681672a66b9d264f41b853f1d3df84527149de0dbfca080ce",
+        "crates/dre-relations/src/joint_circuit_shared_root_tests.rs": "55f1e04de70ca686403a782ba03e5d9b0025ac1639dc44b2e6a137d2a120a8d9",
+        "crates/dre-relations/src/circuit_document_sum.rs": "bbfd323a5164701e68d9b5890aef7f82bdf885cddecba8de020614aa54003fd7",
+        "src/train/production_triplet.rs": "e80e02753aa0ca595f14cdd51a34faf35a63dd1a8ebae09cd1734831dffc1840",
+        "src/train/production_gold_likelihood.rs": "72165a27964c1fc56a6b65f43b416b76f934e2ba78af475d4eda575df7c6ed33",
+        "src/train/checkpoint_conversion.rs": "795ee284264cd4b8bd9e0c8b8f0bf3c09c338bd40bee8617dd04c6209c90ae0a",
+        "src/train/checkpoint_conversion_tests.rs": "5e80be33614665a783255b7ab05ee057173418228abbfae98bf7ae20943f6d69",
+        "src/train/production_diffusion_smoke_tests.rs": "2bb29b0f796135d14a2bdfdfcae4e457f443679ca05b26c52eec4af9e84c4b1f",
+        "src/extract.rs": "d918d423286407749be4e32e47fd635db320abdcd7b5607047adf837920e0cef",
+        "src/eval/diffusion.rs": "3854b7856918ec5845d2032ddfd5124086a07179f7874dde95b89de884f81567",
+        "src/eval/production_validation.rs": "eb279b1e9c26261fbc59ff5377eb71050d20d6e1ad2aa6f3419cc72b6091c93f",
+        "src/extract/steps.rs": "bf29f9114119fca1a1e3bebc26e06187fcf82b5b1a859ac78ee603a8eca7b67b",
+        "src/config.rs": "5831743dfb174b0f4dc940959e12d4feaa70c15f2a1dc5b8477f48f5f6d8acd4",
+        "vendor/cubecl-wgpu/src/backend/vulkan.rs": "e4970d1351210a3a8c5a12395dba62dac3efe4aec7b108731765daaae56c3ec7"
+      },
+      "planSha256": "cbfa10d6b9a19ddb785e582f9a63437f87c31d47d3e2a24cb4ff34d26b4f80bc",
+      "compile": {
+        "kind": "already_built_exact_release_test",
+        "artifacts": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/query-repair-test-artifacts.jsonl",
+        "artifactsSha256": "edc4fff9a9a2c96ddb82c3aa05c5b34e39e8d9a8a5757de16d357dc1e0cf7c14"
+      },
+      "executable": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+      "executableSha256": "c70173f177ddebe68274e907beea4ed172170570b81a2f55c85430dbed5471cc",
+      "fullName": "train::production_loop::source_training::triplet::tests::actual_reverse_prefixes_preserve_completed_document_graph_inputs_gpu",
+      "environment": {
+        "DRE_TEST_GPU": "1"
+      },
+      "deadlineSeconds": 900,
+      "execution": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+          "train::production_loop::source_training::triplet::tests::actual_reverse_prefixes_preserve_completed_document_graph_inputs_gpu",
+          "--exact",
+          "--nocapture",
+          "--ignored"
+        ],
+        "stdout": "\nrunning 1 test\ntest train::production_loop::source_training::triplet::tests::actual_reverse_prefixes_preserve_completed_document_graph_inputs_gpu ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 201 filtered out; finished in 2.69s\n\n",
+        "stderr": "",
+        "code": 0,
+        "timedOut": false,
+        "seconds": 2.8979808470000026
+      },
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsedSeconds": 2.900509291999999
+    },
+    {
+      "tier": "device",
+      "package": "diffusion-relation-extractor",
+      "name": "current_circuit_reorders_retained_facts_and_empty_without_a_scorer_gpu",
+      "backend": "cuda",
+      "cudaCoreFeature": true,
+      "status": "PASS",
+      "timestamp": "2026-11-16T12:18:01.710Z",
+      "sources": {
+        "Cargo.lock": "66aef551ad86d4e39431fd4ec54f3ec418cf685627fc76251681bd379bf82d4e",
+        "crates/dre-relations/src/diffusion_process.rs": "b98d5b259b6abf1a58c714baacd45931790cfe447568296c11c9a5632a64fc7f",
+        "crates/dre-relations/src/field_state.rs": "48092c5f7ae2d84360cda4caa6a9c11c74285d876dc30bef5533b069af5ccf11",
+        "crates/dre-relations/src/gpu_diffusion_noise.rs": "73a3965018320229b6d8c90341d5ac3a7ab60e3739f63b2f2a156af9fe15140f",
+        "crates/dre-relations/src/triplet_head.rs": "7119303629bce31719f311c5f4717a624e281197f7fe649aeb60d28814d27360",
+        "crates/dre-relations/src/triplet_completion.rs": "8c8bf68dc7af63c0c00bffb60e770858b0334093632cd8101c100e6686f321ce",
+        "crates/dre-relations/src/joint_circuit.rs": "431442fdfef60399f58659572e9998df576b5bc728e9d6fb7ffc75f2e80add6e",
+        "crates/dre-relations/src/gpu_sampling.rs": "30151bda1a3f62967b408187a1a6c6c1f4a647673d4d6e89d8329a7dd482d92e",
+        "crates/dre-relations/src/gpu_byte_evidence.rs": "e8a498a162562b60e53c264bb578e11fdf4546a8aac3ef173ed29fba632a4725",
+        "crates/dre-relations/src/circuit_byte_condition.rs": "bbe355fc1d582fcd99aeefb49d7b87fdbb21f2fa73ab0697316096a7acf5e544",
+        "crates/dre-relations/src/byte_contraction.rs": "9893d87abba50d9681672a66b9d264f41b853f1d3df84527149de0dbfca080ce",
+        "crates/dre-relations/src/joint_circuit_shared_root_tests.rs": "55f1e04de70ca686403a782ba03e5d9b0025ac1639dc44b2e6a137d2a120a8d9",
+        "crates/dre-relations/src/circuit_document_sum.rs": "bbfd323a5164701e68d9b5890aef7f82bdf885cddecba8de020614aa54003fd7",
+        "src/train/production_triplet.rs": "e80e02753aa0ca595f14cdd51a34faf35a63dd1a8ebae09cd1734831dffc1840",
+        "src/train/production_gold_likelihood.rs": "72165a27964c1fc56a6b65f43b416b76f934e2ba78af475d4eda575df7c6ed33",
+        "src/train/checkpoint_conversion.rs": "795ee284264cd4b8bd9e0c8b8f0bf3c09c338bd40bee8617dd04c6209c90ae0a",
+        "src/train/checkpoint_conversion_tests.rs": "5e80be33614665a783255b7ab05ee057173418228abbfae98bf7ae20943f6d69",
+        "src/train/production_diffusion_smoke_tests.rs": "2bb29b0f796135d14a2bdfdfcae4e457f443679ca05b26c52eec4af9e84c4b1f",
+        "src/extract.rs": "d918d423286407749be4e32e47fd635db320abdcd7b5607047adf837920e0cef",
+        "src/eval/diffusion.rs": "3854b7856918ec5845d2032ddfd5124086a07179f7874dde95b89de884f81567",
+        "src/eval/production_validation.rs": "eb279b1e9c26261fbc59ff5377eb71050d20d6e1ad2aa6f3419cc72b6091c93f",
+        "src/extract/steps.rs": "bf29f9114119fca1a1e3bebc26e06187fcf82b5b1a859ac78ee603a8eca7b67b",
+        "src/config.rs": "5831743dfb174b0f4dc940959e12d4feaa70c15f2a1dc5b8477f48f5f6d8acd4",
+        "vendor/cubecl-wgpu/src/backend/vulkan.rs": "e4970d1351210a3a8c5a12395dba62dac3efe4aec7b108731765daaae56c3ec7"
+      },
+      "planSha256": "cbfa10d6b9a19ddb785e582f9a63437f87c31d47d3e2a24cb4ff34d26b4f80bc",
+      "compile": {
+        "kind": "already_built_exact_release_test",
+        "artifacts": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/query-repair-test-artifacts.jsonl",
+        "artifactsSha256": "edc4fff9a9a2c96ddb82c3aa05c5b34e39e8d9a8a5757de16d357dc1e0cf7c14"
+      },
+      "executable": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+      "executableSha256": "c70173f177ddebe68274e907beea4ed172170570b81a2f55c85430dbed5471cc",
+      "fullName": "extract::tests::current_circuit_reorders_retained_facts_and_empty_without_a_scorer_gpu",
+      "environment": {
+        "DRE_TEST_GPU": "1"
+      },
+      "deadlineSeconds": 900,
+      "execution": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+          "extract::tests::current_circuit_reorders_retained_facts_and_empty_without_a_scorer_gpu",
+          "--exact",
+          "--nocapture",
+          "--ignored"
+        ],
+        "stdout": "\nrunning 1 test\ntest extract::tests::current_circuit_reorders_retained_facts_and_empty_without_a_scorer_gpu ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 201 filtered out; finished in 2.91s\n\n",
+        "stderr": "",
+        "code": 0,
+        "timedOut": false,
+        "seconds": 3.1081862899999977
+      },
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsedSeconds": 3.1099817440000006
+    },
+    {
+      "tier": "device",
+      "package": "dre-relations",
+      "name": "gpu_default_graph_cross_slot_response_and_query_key_gradients",
+      "backend": "cuda",
+      "cudaCoreFeature": true,
+      "status": "PASS",
+      "timestamp": "2026-11-16T12:18:04.821Z",
+      "sources": {
+        "Cargo.lock": "66aef551ad86d4e39431fd4ec54f3ec418cf685627fc76251681bd379bf82d4e",
+        "crates/dre-relations/src/diffusion_process.rs": "b98d5b259b6abf1a58c714baacd45931790cfe447568296c11c9a5632a64fc7f",
+        "crates/dre-relations/src/field_state.rs": "48092c5f7ae2d84360cda4caa6a9c11c74285d876dc30bef5533b069af5ccf11",
+        "crates/dre-relations/src/gpu_diffusion_noise.rs": "73a3965018320229b6d8c90341d5ac3a7ab60e3739f63b2f2a156af9fe15140f",
+        "crates/dre-relations/src/triplet_head.rs": "7119303629bce31719f311c5f4717a624e281197f7fe649aeb60d28814d27360",
+        "crates/dre-relations/src/triplet_completion.rs": "8c8bf68dc7af63c0c00bffb60e770858b0334093632cd8101c100e6686f321ce",
+        "crates/dre-relations/src/joint_circuit.rs": "431442fdfef60399f58659572e9998df576b5bc728e9d6fb7ffc75f2e80add6e",
+        "crates/dre-relations/src/gpu_sampling.rs": "30151bda1a3f62967b408187a1a6c6c1f4a647673d4d6e89d8329a7dd482d92e",
+        "crates/dre-relations/src/gpu_byte_evidence.rs": "e8a498a162562b60e53c264bb578e11fdf4546a8aac3ef173ed29fba632a4725",
+        "crates/dre-relations/src/circuit_byte_condition.rs": "bbe355fc1d582fcd99aeefb49d7b87fdbb21f2fa73ab0697316096a7acf5e544",
+        "crates/dre-relations/src/byte_contraction.rs": "9893d87abba50d9681672a66b9d264f41b853f1d3df84527149de0dbfca080ce",
+        "crates/dre-relations/src/joint_circuit_shared_root_tests.rs": "55f1e04de70ca686403a782ba03e5d9b0025ac1639dc44b2e6a137d2a120a8d9",
+        "crates/dre-relations/src/circuit_document_sum.rs": "bbfd323a5164701e68d9b5890aef7f82bdf885cddecba8de020614aa54003fd7",
+        "src/train/production_triplet.rs": "e80e02753aa0ca595f14cdd51a34faf35a63dd1a8ebae09cd1734831dffc1840",
+        "src/train/production_gold_likelihood.rs": "72165a27964c1fc56a6b65f43b416b76f934e2ba78af475d4eda575df7c6ed33",
+        "src/train/checkpoint_conversion.rs": "795ee284264cd4b8bd9e0c8b8f0bf3c09c338bd40bee8617dd04c6209c90ae0a",
+        "src/train/checkpoint_conversion_tests.rs": "5e80be33614665a783255b7ab05ee057173418228abbfae98bf7ae20943f6d69",
+        "src/train/production_diffusion_smoke_tests.rs": "2bb29b0f796135d14a2bdfdfcae4e457f443679ca05b26c52eec4af9e84c4b1f",
+        "src/extract.rs": "d918d423286407749be4e32e47fd635db320abdcd7b5607047adf837920e0cef",
+        "src/eval/diffusion.rs": "3854b7856918ec5845d2032ddfd5124086a07179f7874dde95b89de884f81567",
+        "src/eval/production_validation.rs": "eb279b1e9c26261fbc59ff5377eb71050d20d6e1ad2aa6f3419cc72b6091c93f",
+        "src/extract/steps.rs": "bf29f9114119fca1a1e3bebc26e06187fcf82b5b1a859ac78ee603a8eca7b67b",
+        "src/config.rs": "5831743dfb174b0f4dc940959e12d4feaa70c15f2a1dc5b8477f48f5f6d8acd4",
+        "vendor/cubecl-wgpu/src/backend/vulkan.rs": "e4970d1351210a3a8c5a12395dba62dac3efe4aec7b108731765daaae56c3ec7"
+      },
+      "planSha256": "cbfa10d6b9a19ddb785e582f9a63437f87c31d47d3e2a24cb4ff34d26b4f80bc",
+      "compile": {
+        "kind": "already_built_exact_release_test",
+        "artifacts": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/query-repair-test-artifacts.jsonl",
+        "artifactsSha256": "edc4fff9a9a2c96ddb82c3aa05c5b34e39e8d9a8a5757de16d357dc1e0cf7c14"
+      },
+      "executable": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/dre_relations-9ce8da04799223fb",
+      "executableSha256": "10bc5cb22c3605f0cfb368d02b10b156bcc1e77dbca7112170413dc6ec8049ad",
+      "fullName": "triplet_head::tests::gpu_default_graph_cross_slot_response_and_query_key_gradients",
+      "environment": {
+        "DRE_TEST_GPU": "1"
+      },
+      "deadlineSeconds": 900,
+      "execution": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/dre_relations-9ce8da04799223fb",
+          "triplet_head::tests::gpu_default_graph_cross_slot_response_and_query_key_gradients",
+          "--exact",
+          "--nocapture",
+          "--ignored"
+        ],
+        "stdout": "\nrunning 1 test\ntest triplet_head::tests::gpu_default_graph_cross_slot_response_and_query_key_gradients ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 213 filtered out; finished in 9.86s\n\n",
+        "stderr": "default_graph_response hidden_max_abs=0.04271543 target_nll_before=0.13863786 target_nll_after=0.15047133\ndefault_graph_query_gradient max_abs=0.0026239525\ndefault_graph_key_gradient max_abs=0.0032841237\n",
+        "code": 0,
+        "timedOut": false,
+        "seconds": 10.069407426999998
+      },
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsedSeconds": 10.072112495999997
+    },
+    {
+      "tier": "device",
+      "package": "dre-relations",
+      "name": "gpu_padded_shared_step_preserves_valid_outputs_and_finite_leaf_gradients",
+      "backend": "cuda",
+      "cudaCoreFeature": true,
+      "status": "PASS",
+      "timestamp": "2026-11-16T12:18:14.894Z",
+      "sources": {
+        "Cargo.lock": "66aef551ad86d4e39431fd4ec54f3ec418cf685627fc76251681bd379bf82d4e",
+        "crates/dre-relations/src/diffusion_process.rs": "b98d5b259b6abf1a58c714baacd45931790cfe447568296c11c9a5632a64fc7f",
+        "crates/dre-relations/src/field_state.rs": "48092c5f7ae2d84360cda4caa6a9c11c74285d876dc30bef5533b069af5ccf11",
+        "crates/dre-relations/src/gpu_diffusion_noise.rs": "73a3965018320229b6d8c90341d5ac3a7ab60e3739f63b2f2a156af9fe15140f",
+        "crates/dre-relations/src/triplet_head.rs": "7119303629bce31719f311c5f4717a624e281197f7fe649aeb60d28814d27360",
+        "crates/dre-relations/src/triplet_completion.rs": "8c8bf68dc7af63c0c00bffb60e770858b0334093632cd8101c100e6686f321ce",
+        "crates/dre-relations/src/joint_circuit.rs": "431442fdfef60399f58659572e9998df576b5bc728e9d6fb7ffc75f2e80add6e",
+        "crates/dre-relations/src/gpu_sampling.rs": "30151bda1a3f62967b408187a1a6c6c1f4a647673d4d6e89d8329a7dd482d92e",
+        "crates/dre-relations/src/gpu_byte_evidence.rs": "e8a498a162562b60e53c264bb578e11fdf4546a8aac3ef173ed29fba632a4725",
+        "crates/dre-relations/src/circuit_byte_condition.rs": "bbe355fc1d582fcd99aeefb49d7b87fdbb21f2fa73ab0697316096a7acf5e544",
+        "crates/dre-relations/src/byte_contraction.rs": "9893d87abba50d9681672a66b9d264f41b853f1d3df84527149de0dbfca080ce",
+        "crates/dre-relations/src/joint_circuit_shared_root_tests.rs": "55f1e04de70ca686403a782ba03e5d9b0025ac1639dc44b2e6a137d2a120a8d9",
+        "crates/dre-relations/src/circuit_document_sum.rs": "bbfd323a5164701e68d9b5890aef7f82bdf885cddecba8de020614aa54003fd7",
+        "src/train/production_triplet.rs": "e80e02753aa0ca595f14cdd51a34faf35a63dd1a8ebae09cd1734831dffc1840",
+        "src/train/production_gold_likelihood.rs": "72165a27964c1fc56a6b65f43b416b76f934e2ba78af475d4eda575df7c6ed33",
+        "src/train/checkpoint_conversion.rs": "795ee284264cd4b8bd9e0c8b8f0bf3c09c338bd40bee8617dd04c6209c90ae0a",
+        "src/train/checkpoint_conversion_tests.rs": "5e80be33614665a783255b7ab05ee057173418228abbfae98bf7ae20943f6d69",
+        "src/train/production_diffusion_smoke_tests.rs": "2bb29b0f796135d14a2bdfdfcae4e457f443679ca05b26c52eec4af9e84c4b1f",
+        "src/extract.rs": "d918d423286407749be4e32e47fd635db320abdcd7b5607047adf837920e0cef",
+        "src/eval/diffusion.rs": "3854b7856918ec5845d2032ddfd5124086a07179f7874dde95b89de884f81567",
+        "src/eval/production_validation.rs": "eb279b1e9c26261fbc59ff5377eb71050d20d6e1ad2aa6f3419cc72b6091c93f",
+        "src/extract/steps.rs": "bf29f9114119fca1a1e3bebc26e06187fcf82b5b1a859ac78ee603a8eca7b67b",
+        "src/config.rs": "5831743dfb174b0f4dc940959e12d4feaa70c15f2a1dc5b8477f48f5f6d8acd4",
+        "vendor/cubecl-wgpu/src/backend/vulkan.rs": "e4970d1351210a3a8c5a12395dba62dac3efe4aec7b108731765daaae56c3ec7"
+      },
+      "planSha256": "cbfa10d6b9a19ddb785e582f9a63437f87c31d47d3e2a24cb4ff34d26b4f80bc",
+      "compile": {
+        "kind": "already_built_exact_release_test",
+        "artifacts": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/query-repair-test-artifacts.jsonl",
+        "artifactsSha256": "edc4fff9a9a2c96ddb82c3aa05c5b34e39e8d9a8a5757de16d357dc1e0cf7c14"
+      },
+      "executable": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/dre_relations-9ce8da04799223fb",
+      "executableSha256": "10bc5cb22c3605f0cfb368d02b10b156bcc1e77dbca7112170413dc6ec8049ad",
+      "fullName": "triplet_head::tests::gpu_padded_shared_step_preserves_valid_outputs_and_finite_leaf_gradients",
+      "environment": {
+        "DRE_TEST_GPU": "1"
+      },
+      "deadlineSeconds": 900,
+      "execution": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/dre_relations-9ce8da04799223fb",
+          "triplet_head::tests::gpu_padded_shared_step_preserves_valid_outputs_and_finite_leaf_gradients",
+          "--exact",
+          "--nocapture",
+          "--ignored"
+        ],
+        "stdout": "\nrunning 1 test\ntest triplet_head::tests::gpu_padded_shared_step_preserves_valid_outputs_and_finite_leaf_gradients ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 213 filtered out; finished in 5.61s\n\n",
+        "stderr": "padded_shared_step gamma=0 padded=false loss=8.602001 gamma_gradient=[0.0032635601] all_present_leaf_gradients_finite=true\npadded_shared_step gamma=0 padded=true loss=8.602001 gamma_gradient=[0.0032635601] all_present_leaf_gradients_finite=true\npadded_shared_step gamma=0.75 padded=false loss=8.394485 gamma_gradient=[-0.020239312] all_present_leaf_gradients_finite=true\npadded_shared_step gamma=0.75 padded=true loss=8.394485 gamma_gradient=[-0.020239305] all_present_leaf_gradients_finite=true\n",
+        "code": 0,
+        "timedOut": false,
+        "seconds": 5.850988536999997
+      },
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsedSeconds": 5.853656885999997
+    },
+    {
+      "tier": "device",
+      "package": "dre-relations",
+      "name": "gpu_actual_noise_features_condition_hidden_and_circuit_with_finite_gradients",
+      "backend": "cuda",
+      "cudaCoreFeature": true,
+      "status": "PASS",
+      "timestamp": "2026-11-16T12:18:20.748Z",
+      "sources": {
+        "Cargo.lock": "66aef551ad86d4e39431fd4ec54f3ec418cf685627fc76251681bd379bf82d4e",
+        "crates/dre-relations/src/diffusion_process.rs": "b98d5b259b6abf1a58c714baacd45931790cfe447568296c11c9a5632a64fc7f",
+        "crates/dre-relations/src/field_state.rs": "48092c5f7ae2d84360cda4caa6a9c11c74285d876dc30bef5533b069af5ccf11",
+        "crates/dre-relations/src/gpu_diffusion_noise.rs": "73a3965018320229b6d8c90341d5ac3a7ab60e3739f63b2f2a156af9fe15140f",
+        "crates/dre-relations/src/triplet_head.rs": "7119303629bce31719f311c5f4717a624e281197f7fe649aeb60d28814d27360",
+        "crates/dre-relations/src/triplet_completion.rs": "8c8bf68dc7af63c0c00bffb60e770858b0334093632cd8101c100e6686f321ce",
+        "crates/dre-relations/src/joint_circuit.rs": "431442fdfef60399f58659572e9998df576b5bc728e9d6fb7ffc75f2e80add6e",
+        "crates/dre-relations/src/gpu_sampling.rs": "30151bda1a3f62967b408187a1a6c6c1f4a647673d4d6e89d8329a7dd482d92e",
+        "crates/dre-relations/src/gpu_byte_evidence.rs": "e8a498a162562b60e53c264bb578e11fdf4546a8aac3ef173ed29fba632a4725",
+        "crates/dre-relations/src/circuit_byte_condition.rs": "bbe355fc1d582fcd99aeefb49d7b87fdbb21f2fa73ab0697316096a7acf5e544",
+        "crates/dre-relations/src/byte_contraction.rs": "9893d87abba50d9681672a66b9d264f41b853f1d3df84527149de0dbfca080ce",
+        "crates/dre-relations/src/joint_circuit_shared_root_tests.rs": "55f1e04de70ca686403a782ba03e5d9b0025ac1639dc44b2e6a137d2a120a8d9",
+        "crates/dre-relations/src/circuit_document_sum.rs": "bbfd323a5164701e68d9b5890aef7f82bdf885cddecba8de020614aa54003fd7",
+        "src/train/production_triplet.rs": "e80e02753aa0ca595f14cdd51a34faf35a63dd1a8ebae09cd1734831dffc1840",
+        "src/train/production_gold_likelihood.rs": "72165a27964c1fc56a6b65f43b416b76f934e2ba78af475d4eda575df7c6ed33",
+        "src/train/checkpoint_conversion.rs": "795ee284264cd4b8bd9e0c8b8f0bf3c09c338bd40bee8617dd04c6209c90ae0a",
+        "src/train/checkpoint_conversion_tests.rs": "5e80be33614665a783255b7ab05ee057173418228abbfae98bf7ae20943f6d69",
+        "src/train/production_diffusion_smoke_tests.rs": "2bb29b0f796135d14a2bdfdfcae4e457f443679ca05b26c52eec4af9e84c4b1f",
+        "src/extract.rs": "d918d423286407749be4e32e47fd635db320abdcd7b5607047adf837920e0cef",
+        "src/eval/diffusion.rs": "3854b7856918ec5845d2032ddfd5124086a07179f7874dde95b89de884f81567",
+        "src/eval/production_validation.rs": "eb279b1e9c26261fbc59ff5377eb71050d20d6e1ad2aa6f3419cc72b6091c93f",
+        "src/extract/steps.rs": "bf29f9114119fca1a1e3bebc26e06187fcf82b5b1a859ac78ee603a8eca7b67b",
+        "src/config.rs": "5831743dfb174b0f4dc940959e12d4feaa70c15f2a1dc5b8477f48f5f6d8acd4",
+        "vendor/cubecl-wgpu/src/backend/vulkan.rs": "e4970d1351210a3a8c5a12395dba62dac3efe4aec7b108731765daaae56c3ec7"
+      },
+      "planSha256": "cbfa10d6b9a19ddb785e582f9a63437f87c31d47d3e2a24cb4ff34d26b4f80bc",
+      "compile": {
+        "kind": "already_built_exact_release_test",
+        "artifacts": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/query-repair-test-artifacts.jsonl",
+        "artifactsSha256": "edc4fff9a9a2c96ddb82c3aa05c5b34e39e8d9a8a5757de16d357dc1e0cf7c14"
+      },
+      "executable": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/dre_relations-9ce8da04799223fb",
+      "executableSha256": "10bc5cb22c3605f0cfb368d02b10b156bcc1e77dbca7112170413dc6ec8049ad",
+      "fullName": "triplet_head::tests::gpu_actual_noise_features_condition_hidden_and_circuit_with_finite_gradients",
+      "environment": {
+        "DRE_TEST_GPU": "1"
+      },
+      "deadlineSeconds": 900,
+      "execution": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/dre_relations-9ce8da04799223fb",
+          "triplet_head::tests::gpu_actual_noise_features_condition_hidden_and_circuit_with_finite_gradients",
+          "--exact",
+          "--nocapture",
+          "--ignored"
+        ],
+        "stdout": "\nrunning 1 test\ntest triplet_head::tests::gpu_actual_noise_features_condition_hidden_and_circuit_with_finite_gradients ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 213 filtered out; finished in 1.22s\n\n",
+        "stderr": "",
+        "code": 0,
+        "timedOut": false,
+        "seconds": 1.4268288259999973
+      },
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsedSeconds": 1.4289195420000034
+    },
+    {
+      "tier": "device",
+      "package": "dre-relations",
+      "name": "gpu_sampled_pool_smoke",
+      "backend": "cuda",
+      "cudaCoreFeature": true,
+      "status": "PASS",
+      "timestamp": "2026-11-16T12:18:22.177Z",
+      "sources": {
+        "Cargo.lock": "66aef551ad86d4e39431fd4ec54f3ec418cf685627fc76251681bd379bf82d4e",
+        "crates/dre-relations/src/diffusion_process.rs": "b98d5b259b6abf1a58c714baacd45931790cfe447568296c11c9a5632a64fc7f",
+        "crates/dre-relations/src/field_state.rs": "48092c5f7ae2d84360cda4caa6a9c11c74285d876dc30bef5533b069af5ccf11",
+        "crates/dre-relations/src/gpu_diffusion_noise.rs": "73a3965018320229b6d8c90341d5ac3a7ab60e3739f63b2f2a156af9fe15140f",
+        "crates/dre-relations/src/triplet_head.rs": "7119303629bce31719f311c5f4717a624e281197f7fe649aeb60d28814d27360",
+        "crates/dre-relations/src/triplet_completion.rs": "8c8bf68dc7af63c0c00bffb60e770858b0334093632cd8101c100e6686f321ce",
+        "crates/dre-relations/src/joint_circuit.rs": "431442fdfef60399f58659572e9998df576b5bc728e9d6fb7ffc75f2e80add6e",
+        "crates/dre-relations/src/gpu_sampling.rs": "30151bda1a3f62967b408187a1a6c6c1f4a647673d4d6e89d8329a7dd482d92e",
+        "crates/dre-relations/src/gpu_byte_evidence.rs": "e8a498a162562b60e53c264bb578e11fdf4546a8aac3ef173ed29fba632a4725",
+        "crates/dre-relations/src/circuit_byte_condition.rs": "bbe355fc1d582fcd99aeefb49d7b87fdbb21f2fa73ab0697316096a7acf5e544",
+        "crates/dre-relations/src/byte_contraction.rs": "9893d87abba50d9681672a66b9d264f41b853f1d3df84527149de0dbfca080ce",
+        "crates/dre-relations/src/joint_circuit_shared_root_tests.rs": "55f1e04de70ca686403a782ba03e5d9b0025ac1639dc44b2e6a137d2a120a8d9",
+        "crates/dre-relations/src/circuit_document_sum.rs": "bbfd323a5164701e68d9b5890aef7f82bdf885cddecba8de020614aa54003fd7",
+        "src/train/production_triplet.rs": "e80e02753aa0ca595f14cdd51a34faf35a63dd1a8ebae09cd1734831dffc1840",
+        "src/train/production_gold_likelihood.rs": "72165a27964c1fc56a6b65f43b416b76f934e2ba78af475d4eda575df7c6ed33",
+        "src/train/checkpoint_conversion.rs": "795ee284264cd4b8bd9e0c8b8f0bf3c09c338bd40bee8617dd04c6209c90ae0a",
+        "src/train/checkpoint_conversion_tests.rs": "5e80be33614665a783255b7ab05ee057173418228abbfae98bf7ae20943f6d69",
+        "src/train/production_diffusion_smoke_tests.rs": "2bb29b0f796135d14a2bdfdfcae4e457f443679ca05b26c52eec4af9e84c4b1f",
+        "src/extract.rs": "d918d423286407749be4e32e47fd635db320abdcd7b5607047adf837920e0cef",
+        "src/eval/diffusion.rs": "3854b7856918ec5845d2032ddfd5124086a07179f7874dde95b89de884f81567",
+        "src/eval/production_validation.rs": "eb279b1e9c26261fbc59ff5377eb71050d20d6e1ad2aa6f3419cc72b6091c93f",
+        "src/extract/steps.rs": "bf29f9114119fca1a1e3bebc26e06187fcf82b5b1a859ac78ee603a8eca7b67b",
+        "src/config.rs": "5831743dfb174b0f4dc940959e12d4feaa70c15f2a1dc5b8477f48f5f6d8acd4",
+        "vendor/cubecl-wgpu/src/backend/vulkan.rs": "e4970d1351210a3a8c5a12395dba62dac3efe4aec7b108731765daaae56c3ec7"
+      },
+      "planSha256": "cbfa10d6b9a19ddb785e582f9a63437f87c31d47d3e2a24cb4ff34d26b4f80bc",
+      "compile": {
+        "kind": "already_built_exact_release_test",
+        "artifacts": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/query-repair-test-artifacts.jsonl",
+        "artifactsSha256": "edc4fff9a9a2c96ddb82c3aa05c5b34e39e8d9a8a5757de16d357dc1e0cf7c14"
+      },
+      "executable": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/dre_relations-9ce8da04799223fb",
+      "executableSha256": "10bc5cb22c3605f0cfb368d02b10b156bcc1e77dbca7112170413dc6ec8049ad",
+      "fullName": "triplet_head::tests::gpu_sampled_pool_smoke",
+      "environment": {
+        "DRE_TEST_GPU": "1"
+      },
+      "deadlineSeconds": 900,
+      "execution": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/dre_relations-9ce8da04799223fb",
+          "triplet_head::tests::gpu_sampled_pool_smoke",
+          "--exact",
+          "--nocapture",
+          "--ignored"
+        ],
+        "stdout": "\nrunning 1 test\ntest triplet_head::tests::gpu_sampled_pool_smoke ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 213 filtered out; finished in 7.37s\n\n",
+        "stderr": "default_graph_response hidden_max_abs=0.025159985 target_nll_before=0.054401517 target_nll_after=0.057387576\n",
+        "code": 0,
+        "timedOut": false,
+        "seconds": 7.594408549
+      },
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsedSeconds": 7.596609521999999
+    },
+    {
+      "tier": "device",
+      "package": "dre-relations",
+      "name": "gpu_soft_byte_evidence_smoke",
+      "backend": "cuda",
+      "cudaCoreFeature": true,
+      "status": "PASS",
+      "timestamp": "2026-11-16T12:18:29.775Z",
+      "sources": {
+        "Cargo.lock": "66aef551ad86d4e39431fd4ec54f3ec418cf685627fc76251681bd379bf82d4e",
+        "crates/dre-relations/src/diffusion_process.rs": "b98d5b259b6abf1a58c714baacd45931790cfe447568296c11c9a5632a64fc7f",
+        "crates/dre-relations/src/field_state.rs": "48092c5f7ae2d84360cda4caa6a9c11c74285d876dc30bef5533b069af5ccf11",
+        "crates/dre-relations/src/gpu_diffusion_noise.rs": "73a3965018320229b6d8c90341d5ac3a7ab60e3739f63b2f2a156af9fe15140f",
+        "crates/dre-relations/src/triplet_head.rs": "7119303629bce31719f311c5f4717a624e281197f7fe649aeb60d28814d27360",
+        "crates/dre-relations/src/triplet_completion.rs": "8c8bf68dc7af63c0c00bffb60e770858b0334093632cd8101c100e6686f321ce",
+        "crates/dre-relations/src/joint_circuit.rs": "431442fdfef60399f58659572e9998df576b5bc728e9d6fb7ffc75f2e80add6e",
+        "crates/dre-relations/src/gpu_sampling.rs": "30151bda1a3f62967b408187a1a6c6c1f4a647673d4d6e89d8329a7dd482d92e",
+        "crates/dre-relations/src/gpu_byte_evidence.rs": "e8a498a162562b60e53c264bb578e11fdf4546a8aac3ef173ed29fba632a4725",
+        "crates/dre-relations/src/circuit_byte_condition.rs": "bbe355fc1d582fcd99aeefb49d7b87fdbb21f2fa73ab0697316096a7acf5e544",
+        "crates/dre-relations/src/byte_contraction.rs": "9893d87abba50d9681672a66b9d264f41b853f1d3df84527149de0dbfca080ce",
+        "crates/dre-relations/src/joint_circuit_shared_root_tests.rs": "55f1e04de70ca686403a782ba03e5d9b0025ac1639dc44b2e6a137d2a120a8d9",
+        "crates/dre-relations/src/circuit_document_sum.rs": "bbfd323a5164701e68d9b5890aef7f82bdf885cddecba8de020614aa54003fd7",
+        "src/train/production_triplet.rs": "e80e02753aa0ca595f14cdd51a34faf35a63dd1a8ebae09cd1734831dffc1840",
+        "src/train/production_gold_likelihood.rs": "72165a27964c1fc56a6b65f43b416b76f934e2ba78af475d4eda575df7c6ed33",
+        "src/train/checkpoint_conversion.rs": "795ee284264cd4b8bd9e0c8b8f0bf3c09c338bd40bee8617dd04c6209c90ae0a",
+        "src/train/checkpoint_conversion_tests.rs": "5e80be33614665a783255b7ab05ee057173418228abbfae98bf7ae20943f6d69",
+        "src/train/production_diffusion_smoke_tests.rs": "2bb29b0f796135d14a2bdfdfcae4e457f443679ca05b26c52eec4af9e84c4b1f",
+        "src/extract.rs": "d918d423286407749be4e32e47fd635db320abdcd7b5607047adf837920e0cef",
+        "src/eval/diffusion.rs": "3854b7856918ec5845d2032ddfd5124086a07179f7874dde95b89de884f81567",
+        "src/eval/production_validation.rs": "eb279b1e9c26261fbc59ff5377eb71050d20d6e1ad2aa6f3419cc72b6091c93f",
+        "src/extract/steps.rs": "bf29f9114119fca1a1e3bebc26e06187fcf82b5b1a859ac78ee603a8eca7b67b",
+        "src/config.rs": "5831743dfb174b0f4dc940959e12d4feaa70c15f2a1dc5b8477f48f5f6d8acd4",
+        "vendor/cubecl-wgpu/src/backend/vulkan.rs": "e4970d1351210a3a8c5a12395dba62dac3efe4aec7b108731765daaae56c3ec7"
+      },
+      "planSha256": "cbfa10d6b9a19ddb785e582f9a63437f87c31d47d3e2a24cb4ff34d26b4f80bc",
+      "compile": {
+        "kind": "already_built_exact_release_test",
+        "artifacts": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/query-repair-test-artifacts.jsonl",
+        "artifactsSha256": "edc4fff9a9a2c96ddb82c3aa05c5b34e39e8d9a8a5757de16d357dc1e0cf7c14"
+      },
+      "executable": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/dre_relations-9ce8da04799223fb",
+      "executableSha256": "10bc5cb22c3605f0cfb368d02b10b156bcc1e77dbca7112170413dc6ec8049ad",
+      "fullName": "triplet_head::tests::gpu_soft_byte_evidence_smoke",
+      "environment": {
+        "DRE_TEST_GPU": "1"
+      },
+      "deadlineSeconds": 900,
+      "execution": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/dre_relations-9ce8da04799223fb",
+          "triplet_head::tests::gpu_soft_byte_evidence_smoke",
+          "--exact",
+          "--nocapture",
+          "--ignored"
+        ],
+        "stdout": "\nrunning 1 test\ntest triplet_head::tests::gpu_soft_byte_evidence_smoke ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 213 filtered out; finished in 0.44s\n\n",
+        "stderr": "",
+        "code": 0,
+        "timedOut": false,
+        "seconds": 0.6201569489999965
+      },
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsedSeconds": 0.6222259059999997
+    },
+    {
+      "tier": "device",
+      "package": "dre-relations",
+      "name": "gpu_runtime_relation_inventory_permutation_and_gradients",
+      "backend": "cuda",
+      "cudaCoreFeature": true,
+      "status": "PASS",
+      "timestamp": "2026-11-16T12:18:30.397Z",
+      "sources": {
+        "Cargo.lock": "66aef551ad86d4e39431fd4ec54f3ec418cf685627fc76251681bd379bf82d4e",
+        "crates/dre-relations/src/diffusion_process.rs": "b98d5b259b6abf1a58c714baacd45931790cfe447568296c11c9a5632a64fc7f",
+        "crates/dre-relations/src/field_state.rs": "48092c5f7ae2d84360cda4caa6a9c11c74285d876dc30bef5533b069af5ccf11",
+        "crates/dre-relations/src/gpu_diffusion_noise.rs": "73a3965018320229b6d8c90341d5ac3a7ab60e3739f63b2f2a156af9fe15140f",
+        "crates/dre-relations/src/triplet_head.rs": "7119303629bce31719f311c5f4717a624e281197f7fe649aeb60d28814d27360",
+        "crates/dre-relations/src/triplet_completion.rs": "8c8bf68dc7af63c0c00bffb60e770858b0334093632cd8101c100e6686f321ce",
+        "crates/dre-relations/src/joint_circuit.rs": "431442fdfef60399f58659572e9998df576b5bc728e9d6fb7ffc75f2e80add6e",
+        "crates/dre-relations/src/gpu_sampling.rs": "30151bda1a3f62967b408187a1a6c6c1f4a647673d4d6e89d8329a7dd482d92e",
+        "crates/dre-relations/src/gpu_byte_evidence.rs": "e8a498a162562b60e53c264bb578e11fdf4546a8aac3ef173ed29fba632a4725",
+        "crates/dre-relations/src/circuit_byte_condition.rs": "bbe355fc1d582fcd99aeefb49d7b87fdbb21f2fa73ab0697316096a7acf5e544",
+        "crates/dre-relations/src/byte_contraction.rs": "9893d87abba50d9681672a66b9d264f41b853f1d3df84527149de0dbfca080ce",
+        "crates/dre-relations/src/joint_circuit_shared_root_tests.rs": "55f1e04de70ca686403a782ba03e5d9b0025ac1639dc44b2e6a137d2a120a8d9",
+        "crates/dre-relations/src/circuit_document_sum.rs": "bbfd323a5164701e68d9b5890aef7f82bdf885cddecba8de020614aa54003fd7",
+        "src/train/production_triplet.rs": "e80e02753aa0ca595f14cdd51a34faf35a63dd1a8ebae09cd1734831dffc1840",
+        "src/train/production_gold_likelihood.rs": "72165a27964c1fc56a6b65f43b416b76f934e2ba78af475d4eda575df7c6ed33",
+        "src/train/checkpoint_conversion.rs": "795ee284264cd4b8bd9e0c8b8f0bf3c09c338bd40bee8617dd04c6209c90ae0a",
+        "src/train/checkpoint_conversion_tests.rs": "5e80be33614665a783255b7ab05ee057173418228abbfae98bf7ae20943f6d69",
+        "src/train/production_diffusion_smoke_tests.rs": "2bb29b0f796135d14a2bdfdfcae4e457f443679ca05b26c52eec4af9e84c4b1f",
+        "src/extract.rs": "d918d423286407749be4e32e47fd635db320abdcd7b5607047adf837920e0cef",
+        "src/eval/diffusion.rs": "3854b7856918ec5845d2032ddfd5124086a07179f7874dde95b89de884f81567",
+        "src/eval/production_validation.rs": "eb279b1e9c26261fbc59ff5377eb71050d20d6e1ad2aa6f3419cc72b6091c93f",
+        "src/extract/steps.rs": "bf29f9114119fca1a1e3bebc26e06187fcf82b5b1a859ac78ee603a8eca7b67b",
+        "src/config.rs": "5831743dfb174b0f4dc940959e12d4feaa70c15f2a1dc5b8477f48f5f6d8acd4",
+        "vendor/cubecl-wgpu/src/backend/vulkan.rs": "e4970d1351210a3a8c5a12395dba62dac3efe4aec7b108731765daaae56c3ec7"
+      },
+      "planSha256": "cbfa10d6b9a19ddb785e582f9a63437f87c31d47d3e2a24cb4ff34d26b4f80bc",
+      "compile": {
+        "kind": "already_built_exact_release_test",
+        "artifacts": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/query-repair-test-artifacts.jsonl",
+        "artifactsSha256": "edc4fff9a9a2c96ddb82c3aa05c5b34e39e8d9a8a5757de16d357dc1e0cf7c14"
+      },
+      "executable": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/dre_relations-9ce8da04799223fb",
+      "executableSha256": "10bc5cb22c3605f0cfb368d02b10b156bcc1e77dbca7112170413dc6ec8049ad",
+      "fullName": "triplet_head::tests::gpu_runtime_relation_inventory_permutation_and_gradients",
+      "environment": {
+        "DRE_TEST_GPU": "1"
+      },
+      "deadlineSeconds": 900,
+      "execution": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/dre_relations-9ce8da04799223fb",
+          "triplet_head::tests::gpu_runtime_relation_inventory_permutation_and_gradients",
+          "--exact",
+          "--nocapture",
+          "--ignored"
+        ],
+        "stdout": "\nrunning 1 test\ntest triplet_head::tests::gpu_runtime_relation_inventory_permutation_and_gradients ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 213 filtered out; finished in 3.12s\n\n",
+        "stderr": "",
+        "code": 0,
+        "timedOut": false,
+        "seconds": 3.3274405679999983
+      },
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsedSeconds": 3.3303534599999987
+    },
+    {
+      "tier": "device",
+      "package": "diffusion-relation-extractor",
+      "name": "supplied_inventories_change_final_triplets_with_identical_neural_scores_and_seed_gpu",
+      "backend": "cuda",
+      "cudaCoreFeature": true,
+      "status": "FAIL",
+      "timestamp": "2026-11-16T12:18:33.728Z",
+      "sources": {
+        "Cargo.lock": "66aef551ad86d4e39431fd4ec54f3ec418cf685627fc76251681bd379bf82d4e",
+        "crates/dre-relations/src/diffusion_process.rs": "b98d5b259b6abf1a58c714baacd45931790cfe447568296c11c9a5632a64fc7f",
+        "crates/dre-relations/src/field_state.rs": "48092c5f7ae2d84360cda4caa6a9c11c74285d876dc30bef5533b069af5ccf11",
+        "crates/dre-relations/src/gpu_diffusion_noise.rs": "73a3965018320229b6d8c90341d5ac3a7ab60e3739f63b2f2a156af9fe15140f",
+        "crates/dre-relations/src/triplet_head.rs": "7119303629bce31719f311c5f4717a624e281197f7fe649aeb60d28814d27360",
+        "crates/dre-relations/src/triplet_completion.rs": "8c8bf68dc7af63c0c00bffb60e770858b0334093632cd8101c100e6686f321ce",
+        "crates/dre-relations/src/joint_circuit.rs": "431442fdfef60399f58659572e9998df576b5bc728e9d6fb7ffc75f2e80add6e",
+        "crates/dre-relations/src/gpu_sampling.rs": "30151bda1a3f62967b408187a1a6c6c1f4a647673d4d6e89d8329a7dd482d92e",
+        "crates/dre-relations/src/gpu_byte_evidence.rs": "e8a498a162562b60e53c264bb578e11fdf4546a8aac3ef173ed29fba632a4725",
+        "crates/dre-relations/src/circuit_byte_condition.rs": "bbe355fc1d582fcd99aeefb49d7b87fdbb21f2fa73ab0697316096a7acf5e544",
+        "crates/dre-relations/src/byte_contraction.rs": "9893d87abba50d9681672a66b9d264f41b853f1d3df84527149de0dbfca080ce",
+        "crates/dre-relations/src/joint_circuit_shared_root_tests.rs": "55f1e04de70ca686403a782ba03e5d9b0025ac1639dc44b2e6a137d2a120a8d9",
+        "crates/dre-relations/src/circuit_document_sum.rs": "bbfd323a5164701e68d9b5890aef7f82bdf885cddecba8de020614aa54003fd7",
+        "src/train/production_triplet.rs": "e80e02753aa0ca595f14cdd51a34faf35a63dd1a8ebae09cd1734831dffc1840",
+        "src/train/production_gold_likelihood.rs": "72165a27964c1fc56a6b65f43b416b76f934e2ba78af475d4eda575df7c6ed33",
+        "src/train/checkpoint_conversion.rs": "795ee284264cd4b8bd9e0c8b8f0bf3c09c338bd40bee8617dd04c6209c90ae0a",
+        "src/train/checkpoint_conversion_tests.rs": "5e80be33614665a783255b7ab05ee057173418228abbfae98bf7ae20943f6d69",
+        "src/train/production_diffusion_smoke_tests.rs": "2bb29b0f796135d14a2bdfdfcae4e457f443679ca05b26c52eec4af9e84c4b1f",
+        "src/extract.rs": "d918d423286407749be4e32e47fd635db320abdcd7b5607047adf837920e0cef",
+        "src/eval/diffusion.rs": "3854b7856918ec5845d2032ddfd5124086a07179f7874dde95b89de884f81567",
+        "src/eval/production_validation.rs": "eb279b1e9c26261fbc59ff5377eb71050d20d6e1ad2aa6f3419cc72b6091c93f",
+        "src/extract/steps.rs": "bf29f9114119fca1a1e3bebc26e06187fcf82b5b1a859ac78ee603a8eca7b67b",
+        "src/config.rs": "5831743dfb174b0f4dc940959e12d4feaa70c15f2a1dc5b8477f48f5f6d8acd4",
+        "vendor/cubecl-wgpu/src/backend/vulkan.rs": "e4970d1351210a3a8c5a12395dba62dac3efe4aec7b108731765daaae56c3ec7"
+      },
+      "planSha256": "cbfa10d6b9a19ddb785e582f9a63437f87c31d47d3e2a24cb4ff34d26b4f80bc",
+      "compile": {
+        "kind": "already_built_exact_release_test",
+        "artifacts": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/query-repair-test-artifacts.jsonl",
+        "artifactsSha256": "edc4fff9a9a2c96ddb82c3aa05c5b34e39e8d9a8a5757de16d357dc1e0cf7c14"
+      },
+      "executable": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+      "executableSha256": "c70173f177ddebe68274e907beea4ed172170570b81a2f55c85430dbed5471cc",
+      "fullName": "extract::tests::supplied_inventories_change_final_triplets_with_identical_neural_scores_and_seed_gpu",
+      "environment": {
+        "DRE_TEST_GPU": "1"
+      },
+      "deadlineSeconds": 900,
+      "execution": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+          "extract::tests::supplied_inventories_change_final_triplets_with_identical_neural_scores_and_seed_gpu",
+          "--exact",
+          "--nocapture",
+          "--ignored"
+        ],
+        "stdout": "\nrunning 1 test\ntest extract::tests::supplied_inventories_change_final_triplets_with_identical_neural_scores_and_seed_gpu ... FAILED\n\nfailures:\n\nfailures:\n    extract::tests::supplied_inventories_change_final_triplets_with_identical_neural_scores_and_seed_gpu\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 201 filtered out; finished in 4.66s\n\n",
+        "stderr": "\nthread 'extract::tests::supplied_inventories_change_final_triplets_with_identical_neural_scores_and_seed_gpu' (1724858) panicked at src/extract/tests.rs:325:5:\nassertion `left == right` failed: the final step still gathers fresh proposals\n  left: 28\n right: 80\nstack backtrace:\n   0: __rustc::rust_begin_unwind\n   1: core::panicking::panic_fmt\n   2: core::panicking::assert_failed_inner\n   3: core::panicking::assert_failed::<usize, usize>\n   4: diffusion_relation_extractor::extract::tests::supplied_inventories_change_final_triplets_with_identical_neural_scores_and_seed_gpu\n   5: <diffusion_relation_extractor::extract::tests::supplied_inventories_change_final_triplets_with_identical_neural_scores_and_seed_gpu::{closure#0} as core::ops::function::FnOnce<()>>::call_once\nnote: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.\n",
+        "code": 101,
+        "timedOut": false,
+        "seconds": 4.884801392000001
+      },
+      "error": "Error: Required exact case failed/skipped/timed out\n    at /home/christos/dre-scratch/gaussian-cuda-build-20261116/spark-query-prebuilt.mjs:19:189",
+      "elapsedSeconds": 4.886779676999999
+    },
+    {
+      "tier": "cpu",
+      "package": "dre-relations",
+      "name": "canonical_completion_point_mass_has_zero_alias_entropy_cube_cpu",
+      "backend": "cuda",
+      "cudaCoreFeature": true,
+      "status": "PASS",
+      "timestamp": "2026-11-16T12:36:20.800Z",
+      "sources": {
+        "Cargo.lock": "66aef551ad86d4e39431fd4ec54f3ec418cf685627fc76251681bd379bf82d4e",
+        "crates/dre-relations/src/diffusion_process.rs": "b98d5b259b6abf1a58c714baacd45931790cfe447568296c11c9a5632a64fc7f",
+        "crates/dre-relations/src/field_state.rs": "48092c5f7ae2d84360cda4caa6a9c11c74285d876dc30bef5533b069af5ccf11",
+        "crates/dre-relations/src/gpu_diffusion_noise.rs": "73a3965018320229b6d8c90341d5ac3a7ab60e3739f63b2f2a156af9fe15140f",
+        "crates/dre-relations/src/triplet_head.rs": "7119303629bce31719f311c5f4717a624e281197f7fe649aeb60d28814d27360",
+        "crates/dre-relations/src/triplet_completion.rs": "8c8bf68dc7af63c0c00bffb60e770858b0334093632cd8101c100e6686f321ce",
+        "crates/dre-relations/src/joint_circuit.rs": "431442fdfef60399f58659572e9998df576b5bc728e9d6fb7ffc75f2e80add6e",
+        "crates/dre-relations/src/gpu_sampling.rs": "30151bda1a3f62967b408187a1a6c6c1f4a647673d4d6e89d8329a7dd482d92e",
+        "crates/dre-relations/src/gpu_byte_evidence.rs": "e8a498a162562b60e53c264bb578e11fdf4546a8aac3ef173ed29fba632a4725",
+        "crates/dre-relations/src/circuit_byte_condition.rs": "bbe355fc1d582fcd99aeefb49d7b87fdbb21f2fa73ab0697316096a7acf5e544",
+        "crates/dre-relations/src/byte_contraction.rs": "9893d87abba50d9681672a66b9d264f41b853f1d3df84527149de0dbfca080ce",
+        "crates/dre-relations/src/joint_circuit_shared_root_tests.rs": "55f1e04de70ca686403a782ba03e5d9b0025ac1639dc44b2e6a137d2a120a8d9",
+        "crates/dre-relations/src/circuit_document_sum.rs": "bbfd323a5164701e68d9b5890aef7f82bdf885cddecba8de020614aa54003fd7",
+        "src/train/production_triplet.rs": "e80e02753aa0ca595f14cdd51a34faf35a63dd1a8ebae09cd1734831dffc1840",
+        "src/train/production_gold_likelihood.rs": "72165a27964c1fc56a6b65f43b416b76f934e2ba78af475d4eda575df7c6ed33",
+        "src/train/checkpoint_conversion.rs": "795ee284264cd4b8bd9e0c8b8f0bf3c09c338bd40bee8617dd04c6209c90ae0a",
+        "src/train/checkpoint_conversion_tests.rs": "5e80be33614665a783255b7ab05ee057173418228abbfae98bf7ae20943f6d69",
+        "src/train/production_diffusion_smoke_tests.rs": "2bb29b0f796135d14a2bdfdfcae4e457f443679ca05b26c52eec4af9e84c4b1f",
+        "src/extract.rs": "d918d423286407749be4e32e47fd635db320abdcd7b5607047adf837920e0cef",
+        "src/eval/diffusion.rs": "3854b7856918ec5845d2032ddfd5124086a07179f7874dde95b89de884f81567",
+        "src/eval/production_validation.rs": "eb279b1e9c26261fbc59ff5377eb71050d20d6e1ad2aa6f3419cc72b6091c93f",
+        "src/extract/steps.rs": "bf29f9114119fca1a1e3bebc26e06187fcf82b5b1a859ac78ee603a8eca7b67b",
+        "src/config.rs": "5831743dfb174b0f4dc940959e12d4feaa70c15f2a1dc5b8477f48f5f6d8acd4",
+        "vendor/cubecl-wgpu/src/backend/vulkan.rs": "e4970d1351210a3a8c5a12395dba62dac3efe4aec7b108731765daaae56c3ec7"
+      },
+      "planSha256": "cbfa10d6b9a19ddb785e582f9a63437f87c31d47d3e2a24cb4ff34d26b4f80bc",
+      "compile": {
+        "kind": "already_built_exact_release_test",
+        "artifacts": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/query-repair-test-artifacts.jsonl",
+        "artifactsSha256": "edc4fff9a9a2c96ddb82c3aa05c5b34e39e8d9a8a5757de16d357dc1e0cf7c14"
+      },
+      "executable": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/dre_relations-9ce8da04799223fb",
+      "executableSha256": "10bc5cb22c3605f0cfb368d02b10b156bcc1e77dbca7112170413dc6ec8049ad",
+      "fullName": "triplet_head::triplet_completion::tests::canonical_completion_point_mass_has_zero_alias_entropy_cube_cpu",
+      "environment": {
+        "DRE_TEST_GPU": "1"
+      },
+      "deadlineSeconds": 900,
+      "execution": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/dre_relations-9ce8da04799223fb",
+          "triplet_head::triplet_completion::tests::canonical_completion_point_mass_has_zero_alias_entropy_cube_cpu",
+          "--exact",
+          "--nocapture"
+        ],
+        "code": 0,
+        "timedOut": false,
+        "seconds": 157.93,
+        "stdout": "triplet_head::triplet_completion::tests::canonical_completion_point_mass_has_zero_alias_entropy_cube_cpu\n\nrunning 1 test\ntest triplet_head::triplet_completion::tests::canonical_completion_point_mass_has_zero_alias_entropy_cube_cpu has been running for over 60 seconds\ntest triplet_head::triplet_completion::tests::canonical_completion_point_mass_has_zero_alias_entropy_cube_cpu ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 213 filtered out; finished in 157.93s\n\n",
+        "stderr": ""
+      },
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsedSeconds": 3.3303534599999987
+    },
+    {
+      "tier": "device",
+      "package": "diffusion-relation-extractor",
+      "name": "supplied_inventories_change_final_triplets_with_identical_neural_scores_and_seed_gpu",
+      "backend": "cuda",
+      "cudaCoreFeature": true,
+      "status": "PASS",
+      "timestamp": "2026-11-16T12:37:42.157Z",
+      "sources": {
+        "Cargo.lock": "66aef551ad86d4e39431fd4ec54f3ec418cf685627fc76251681bd379bf82d4e",
+        "crates/dre-relations/src/diffusion_process.rs": "b98d5b259b6abf1a58c714baacd45931790cfe447568296c11c9a5632a64fc7f",
+        "crates/dre-relations/src/field_state.rs": "48092c5f7ae2d84360cda4caa6a9c11c74285d876dc30bef5533b069af5ccf11",
+        "crates/dre-relations/src/gpu_diffusion_noise.rs": "73a3965018320229b6d8c90341d5ac3a7ab60e3739f63b2f2a156af9fe15140f",
+        "crates/dre-relations/src/triplet_head.rs": "7119303629bce31719f311c5f4717a624e281197f7fe649aeb60d28814d27360",
+        "crates/dre-relations/src/triplet_completion.rs": "8c8bf68dc7af63c0c00bffb60e770858b0334093632cd8101c100e6686f321ce",
+        "crates/dre-relations/src/joint_circuit.rs": "431442fdfef60399f58659572e9998df576b5bc728e9d6fb7ffc75f2e80add6e",
+        "crates/dre-relations/src/gpu_sampling.rs": "30151bda1a3f62967b408187a1a6c6c1f4a647673d4d6e89d8329a7dd482d92e",
+        "crates/dre-relations/src/gpu_byte_evidence.rs": "e8a498a162562b60e53c264bb578e11fdf4546a8aac3ef173ed29fba632a4725",
+        "crates/dre-relations/src/circuit_byte_condition.rs": "bbe355fc1d582fcd99aeefb49d7b87fdbb21f2fa73ab0697316096a7acf5e544",
+        "crates/dre-relations/src/byte_contraction.rs": "9893d87abba50d9681672a66b9d264f41b853f1d3df84527149de0dbfca080ce",
+        "crates/dre-relations/src/joint_circuit_shared_root_tests.rs": "55f1e04de70ca686403a782ba03e5d9b0025ac1639dc44b2e6a137d2a120a8d9",
+        "crates/dre-relations/src/circuit_document_sum.rs": "bbfd323a5164701e68d9b5890aef7f82bdf885cddecba8de020614aa54003fd7",
+        "src/train/production_triplet.rs": "e80e02753aa0ca595f14cdd51a34faf35a63dd1a8ebae09cd1734831dffc1840",
+        "src/train/production_gold_likelihood.rs": "72165a27964c1fc56a6b65f43b416b76f934e2ba78af475d4eda575df7c6ed33",
+        "src/train/checkpoint_conversion.rs": "795ee284264cd4b8bd9e0c8b8f0bf3c09c338bd40bee8617dd04c6209c90ae0a",
+        "src/train/checkpoint_conversion_tests.rs": "5e80be33614665a783255b7ab05ee057173418228abbfae98bf7ae20943f6d69",
+        "src/train/production_diffusion_smoke_tests.rs": "2bb29b0f796135d14a2bdfdfcae4e457f443679ca05b26c52eec4af9e84c4b1f",
+        "src/extract.rs": "d918d423286407749be4e32e47fd635db320abdcd7b5607047adf837920e0cef",
+        "src/eval/diffusion.rs": "3854b7856918ec5845d2032ddfd5124086a07179f7874dde95b89de884f81567",
+        "src/eval/production_validation.rs": "eb279b1e9c26261fbc59ff5377eb71050d20d6e1ad2aa6f3419cc72b6091c93f",
+        "src/extract/steps.rs": "bf29f9114119fca1a1e3bebc26e06187fcf82b5b1a859ac78ee603a8eca7b67b",
+        "src/config.rs": "5831743dfb174b0f4dc940959e12d4feaa70c15f2a1dc5b8477f48f5f6d8acd4",
+        "vendor/cubecl-wgpu/src/backend/vulkan.rs": "e4970d1351210a3a8c5a12395dba62dac3efe4aec7b108731765daaae56c3ec7"
+      },
+      "planSha256": "cbfa10d6b9a19ddb785e582f9a63437f87c31d47d3e2a24cb4ff34d26b4f80bc",
+      "compile": {
+        "kind": "already_built_exact_release_test",
+        "artifacts": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/query-repair-test-artifacts.jsonl",
+        "artifactsSha256": "5015560a95b8e811e5dc30a9e716e2f37988d3be479fcc7a94c6306dd87899b3"
+      },
+      "executable": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+      "executableSha256": "277407d11b0f364f51931289a9b64fc81d557574821fa47650f58ec46370e107",
+      "fullName": "extract::tests::supplied_inventories_change_final_triplets_with_identical_neural_scores_and_seed_gpu",
+      "environment": {
+        "DRE_TEST_GPU": "1"
+      },
+      "deadlineSeconds": 900,
+      "execution": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+          "extract::tests::supplied_inventories_change_final_triplets_with_identical_neural_scores_and_seed_gpu",
+          "--exact",
+          "--nocapture",
+          "--ignored"
+        ],
+        "stdout": "\nrunning 1 test\ntest extract::tests::supplied_inventories_change_final_triplets_with_identical_neural_scores_and_seed_gpu ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 201 filtered out; finished in 8.90s\n\n",
+        "stderr": "",
+        "code": 0,
+        "timedOut": false,
+        "seconds": 9.078546372
+      },
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsedSeconds": 9.256945923
+    },
+    {
+      "tier": "device",
+      "package": "diffusion-relation-extractor",
+      "name": "supplied_text_ontologies_change_count_and_permute_on_identical_weights_gpu",
+      "backend": "cuda",
+      "cudaCoreFeature": true,
+      "status": "PASS",
+      "timestamp": "2026-11-16T12:37:51.424Z",
+      "sources": {
+        "Cargo.lock": "66aef551ad86d4e39431fd4ec54f3ec418cf685627fc76251681bd379bf82d4e",
+        "crates/dre-relations/src/diffusion_process.rs": "b98d5b259b6abf1a58c714baacd45931790cfe447568296c11c9a5632a64fc7f",
+        "crates/dre-relations/src/field_state.rs": "48092c5f7ae2d84360cda4caa6a9c11c74285d876dc30bef5533b069af5ccf11",
+        "crates/dre-relations/src/gpu_diffusion_noise.rs": "73a3965018320229b6d8c90341d5ac3a7ab60e3739f63b2f2a156af9fe15140f",
+        "crates/dre-relations/src/triplet_head.rs": "7119303629bce31719f311c5f4717a624e281197f7fe649aeb60d28814d27360",
+        "crates/dre-relations/src/triplet_completion.rs": "8c8bf68dc7af63c0c00bffb60e770858b0334093632cd8101c100e6686f321ce",
+        "crates/dre-relations/src/joint_circuit.rs": "431442fdfef60399f58659572e9998df576b5bc728e9d6fb7ffc75f2e80add6e",
+        "crates/dre-relations/src/gpu_sampling.rs": "30151bda1a3f62967b408187a1a6c6c1f4a647673d4d6e89d8329a7dd482d92e",
+        "crates/dre-relations/src/gpu_byte_evidence.rs": "e8a498a162562b60e53c264bb578e11fdf4546a8aac3ef173ed29fba632a4725",
+        "crates/dre-relations/src/circuit_byte_condition.rs": "bbe355fc1d582fcd99aeefb49d7b87fdbb21f2fa73ab0697316096a7acf5e544",
+        "crates/dre-relations/src/byte_contraction.rs": "9893d87abba50d9681672a66b9d264f41b853f1d3df84527149de0dbfca080ce",
+        "crates/dre-relations/src/joint_circuit_shared_root_tests.rs": "55f1e04de70ca686403a782ba03e5d9b0025ac1639dc44b2e6a137d2a120a8d9",
+        "crates/dre-relations/src/circuit_document_sum.rs": "bbfd323a5164701e68d9b5890aef7f82bdf885cddecba8de020614aa54003fd7",
+        "src/train/production_triplet.rs": "e80e02753aa0ca595f14cdd51a34faf35a63dd1a8ebae09cd1734831dffc1840",
+        "src/train/production_gold_likelihood.rs": "72165a27964c1fc56a6b65f43b416b76f934e2ba78af475d4eda575df7c6ed33",
+        "src/train/checkpoint_conversion.rs": "795ee284264cd4b8bd9e0c8b8f0bf3c09c338bd40bee8617dd04c6209c90ae0a",
+        "src/train/checkpoint_conversion_tests.rs": "5e80be33614665a783255b7ab05ee057173418228abbfae98bf7ae20943f6d69",
+        "src/train/production_diffusion_smoke_tests.rs": "2bb29b0f796135d14a2bdfdfcae4e457f443679ca05b26c52eec4af9e84c4b1f",
+        "src/extract.rs": "d918d423286407749be4e32e47fd635db320abdcd7b5607047adf837920e0cef",
+        "src/eval/diffusion.rs": "3854b7856918ec5845d2032ddfd5124086a07179f7874dde95b89de884f81567",
+        "src/eval/production_validation.rs": "eb279b1e9c26261fbc59ff5377eb71050d20d6e1ad2aa6f3419cc72b6091c93f",
+        "src/extract/steps.rs": "bf29f9114119fca1a1e3bebc26e06187fcf82b5b1a859ac78ee603a8eca7b67b",
+        "src/config.rs": "5831743dfb174b0f4dc940959e12d4feaa70c15f2a1dc5b8477f48f5f6d8acd4",
+        "vendor/cubecl-wgpu/src/backend/vulkan.rs": "e4970d1351210a3a8c5a12395dba62dac3efe4aec7b108731765daaae56c3ec7"
+      },
+      "planSha256": "cbfa10d6b9a19ddb785e582f9a63437f87c31d47d3e2a24cb4ff34d26b4f80bc",
+      "compile": {
+        "kind": "already_built_exact_release_test",
+        "artifacts": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/query-repair-test-artifacts.jsonl",
+        "artifactsSha256": "5015560a95b8e811e5dc30a9e716e2f37988d3be479fcc7a94c6306dd87899b3"
+      },
+      "executable": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+      "executableSha256": "277407d11b0f364f51931289a9b64fc81d557574821fa47650f58ec46370e107",
+      "fullName": "extract::tests::supplied_text_ontologies_change_count_and_permute_on_identical_weights_gpu",
+      "environment": {
+        "DRE_TEST_GPU": "1"
+      },
+      "deadlineSeconds": 900,
+      "execution": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+          "extract::tests::supplied_text_ontologies_change_count_and_permute_on_identical_weights_gpu",
+          "--exact",
+          "--nocapture",
+          "--ignored"
+        ],
+        "stdout": "\nrunning 1 test\ntest extract::tests::supplied_text_ontologies_change_count_and_permute_on_identical_weights_gpu ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 201 filtered out; finished in 38.52s\n\n",
+        "stderr": "",
+        "code": 0,
+        "timedOut": false,
+        "seconds": 38.725762881
+      },
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsedSeconds": 38.72767104
+    },
+    {
+      "tier": "native",
+      "package": "diffusion-relation-extractor",
+      "name": "frozen_historical_native_v9_bundle_converts_and_strictly_loads",
+      "backend": "cuda",
+      "cudaCoreFeature": true,
+      "status": "PASS",
+      "timestamp": "2026-11-16T12:38:30.203Z",
+      "sources": {
+        "Cargo.lock": "66aef551ad86d4e39431fd4ec54f3ec418cf685627fc76251681bd379bf82d4e",
+        "crates/dre-relations/src/diffusion_process.rs": "b98d5b259b6abf1a58c714baacd45931790cfe447568296c11c9a5632a64fc7f",
+        "crates/dre-relations/src/field_state.rs": "48092c5f7ae2d84360cda4caa6a9c11c74285d876dc30bef5533b069af5ccf11",
+        "crates/dre-relations/src/gpu_diffusion_noise.rs": "73a3965018320229b6d8c90341d5ac3a7ab60e3739f63b2f2a156af9fe15140f",
+        "crates/dre-relations/src/triplet_head.rs": "7119303629bce31719f311c5f4717a624e281197f7fe649aeb60d28814d27360",
+        "crates/dre-relations/src/triplet_completion.rs": "8c8bf68dc7af63c0c00bffb60e770858b0334093632cd8101c100e6686f321ce",
+        "crates/dre-relations/src/joint_circuit.rs": "431442fdfef60399f58659572e9998df576b5bc728e9d6fb7ffc75f2e80add6e",
+        "crates/dre-relations/src/gpu_sampling.rs": "30151bda1a3f62967b408187a1a6c6c1f4a647673d4d6e89d8329a7dd482d92e",
+        "crates/dre-relations/src/gpu_byte_evidence.rs": "e8a498a162562b60e53c264bb578e11fdf4546a8aac3ef173ed29fba632a4725",
+        "crates/dre-relations/src/circuit_byte_condition.rs": "bbe355fc1d582fcd99aeefb49d7b87fdbb21f2fa73ab0697316096a7acf5e544",
+        "crates/dre-relations/src/byte_contraction.rs": "9893d87abba50d9681672a66b9d264f41b853f1d3df84527149de0dbfca080ce",
+        "crates/dre-relations/src/joint_circuit_shared_root_tests.rs": "55f1e04de70ca686403a782ba03e5d9b0025ac1639dc44b2e6a137d2a120a8d9",
+        "crates/dre-relations/src/circuit_document_sum.rs": "bbfd323a5164701e68d9b5890aef7f82bdf885cddecba8de020614aa54003fd7",
+        "src/train/production_triplet.rs": "e80e02753aa0ca595f14cdd51a34faf35a63dd1a8ebae09cd1734831dffc1840",
+        "src/train/production_gold_likelihood.rs": "72165a27964c1fc56a6b65f43b416b76f934e2ba78af475d4eda575df7c6ed33",
+        "src/train/checkpoint_conversion.rs": "795ee284264cd4b8bd9e0c8b8f0bf3c09c338bd40bee8617dd04c6209c90ae0a",
+        "src/train/checkpoint_conversion_tests.rs": "5e80be33614665a783255b7ab05ee057173418228abbfae98bf7ae20943f6d69",
+        "src/train/production_diffusion_smoke_tests.rs": "2bb29b0f796135d14a2bdfdfcae4e457f443679ca05b26c52eec4af9e84c4b1f",
+        "src/extract.rs": "d918d423286407749be4e32e47fd635db320abdcd7b5607047adf837920e0cef",
+        "src/eval/diffusion.rs": "3854b7856918ec5845d2032ddfd5124086a07179f7874dde95b89de884f81567",
+        "src/eval/production_validation.rs": "eb279b1e9c26261fbc59ff5377eb71050d20d6e1ad2aa6f3419cc72b6091c93f",
+        "src/extract/steps.rs": "bf29f9114119fca1a1e3bebc26e06187fcf82b5b1a859ac78ee603a8eca7b67b",
+        "src/config.rs": "5831743dfb174b0f4dc940959e12d4feaa70c15f2a1dc5b8477f48f5f6d8acd4",
+        "vendor/cubecl-wgpu/src/backend/vulkan.rs": "e4970d1351210a3a8c5a12395dba62dac3efe4aec7b108731765daaae56c3ec7"
+      },
+      "planSha256": "cbfa10d6b9a19ddb785e582f9a63437f87c31d47d3e2a24cb4ff34d26b4f80bc",
+      "compile": {
+        "kind": "already_built_exact_release_test",
+        "artifacts": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/query-repair-test-artifacts.jsonl",
+        "artifactsSha256": "5015560a95b8e811e5dc30a9e716e2f37988d3be479fcc7a94c6306dd87899b3"
+      },
+      "executable": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+      "executableSha256": "277407d11b0f364f51931289a9b64fc81d557574821fa47650f58ec46370e107",
+      "fullName": "train::checkpoint_conversion::tests::frozen_historical_native_v9_bundle_converts_and_strictly_loads",
+      "environment": {
+        "DRE_TEST_GPU": "1",
+        "DRE_FROZEN_V9_BUNDLE": "/home/christos/dre-scratch/visualization-build-e5afc725-20261115/diagnostics/frozen-k4-latest-20261115-smoke",
+        "DRE_FROZEN_V9_MANIFEST_SHA256": "0dbcc1167f6694cb217aa97b4c31d5950b6ca5da57df97466ac5647d6b508f6b",
+        "DRE_SMOKE_OUTPUT": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/artifacts-query-repair/smoke/native-load"
+      },
+      "deadlineSeconds": 1800,
+      "execution": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+          "train::checkpoint_conversion::tests::frozen_historical_native_v9_bundle_converts_and_strictly_loads",
+          "--exact",
+          "--nocapture",
+          "--ignored"
+        ],
+        "stdout": "\nrunning 1 test\nFROZEN_NATIVE_V9 manifest_sha256=0dbcc1167f6694cb217aa97b4c31d5950b6ca5da57df97466ac5647d6b508f6b optimizer_steps=6567 strict_native_load=true readback_tensors=662 device=Device<Cube(Cuda(Cuda(0)))>\ntest train::checkpoint_conversion::tests::frozen_historical_native_v9_bundle_converts_and_strictly_loads ... ok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 201 filtered out; finished in 25.27s\n\n",
+        "stderr": "",
+        "code": 0,
+        "timedOut": false,
+        "seconds": 25.545204408999997
+      },
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "elapsedSeconds": 25.763398729000002
+    },
+    {
+      "tier": "native",
+      "package": "diffusion-relation-extractor",
+      "name": "gaussian_diffusion_native_conversion_train_extract_smoke_gpu",
+      "backend": "cuda",
+      "cudaCoreFeature": true,
+      "status": "FAIL",
+      "timestamp": "2026-11-16T12:38:55.967Z",
+      "sources": {
+        "Cargo.lock": "66aef551ad86d4e39431fd4ec54f3ec418cf685627fc76251681bd379bf82d4e",
+        "crates/dre-relations/src/diffusion_process.rs": "b98d5b259b6abf1a58c714baacd45931790cfe447568296c11c9a5632a64fc7f",
+        "crates/dre-relations/src/field_state.rs": "48092c5f7ae2d84360cda4caa6a9c11c74285d876dc30bef5533b069af5ccf11",
+        "crates/dre-relations/src/gpu_diffusion_noise.rs": "73a3965018320229b6d8c90341d5ac3a7ab60e3739f63b2f2a156af9fe15140f",
+        "crates/dre-relations/src/triplet_head.rs": "7119303629bce31719f311c5f4717a624e281197f7fe649aeb60d28814d27360",
+        "crates/dre-relations/src/triplet_completion.rs": "8c8bf68dc7af63c0c00bffb60e770858b0334093632cd8101c100e6686f321ce",
+        "crates/dre-relations/src/joint_circuit.rs": "431442fdfef60399f58659572e9998df576b5bc728e9d6fb7ffc75f2e80add6e",
+        "crates/dre-relations/src/gpu_sampling.rs": "30151bda1a3f62967b408187a1a6c6c1f4a647673d4d6e89d8329a7dd482d92e",
+        "crates/dre-relations/src/gpu_byte_evidence.rs": "e8a498a162562b60e53c264bb578e11fdf4546a8aac3ef173ed29fba632a4725",
+        "crates/dre-relations/src/circuit_byte_condition.rs": "bbe355fc1d582fcd99aeefb49d7b87fdbb21f2fa73ab0697316096a7acf5e544",
+        "crates/dre-relations/src/byte_contraction.rs": "9893d87abba50d9681672a66b9d264f41b853f1d3df84527149de0dbfca080ce",
+        "crates/dre-relations/src/joint_circuit_shared_root_tests.rs": "55f1e04de70ca686403a782ba03e5d9b0025ac1639dc44b2e6a137d2a120a8d9",
+        "crates/dre-relations/src/circuit_document_sum.rs": "bbfd323a5164701e68d9b5890aef7f82bdf885cddecba8de020614aa54003fd7",
+        "src/train/production_triplet.rs": "e80e02753aa0ca595f14cdd51a34faf35a63dd1a8ebae09cd1734831dffc1840",
+        "src/train/production_gold_likelihood.rs": "72165a27964c1fc56a6b65f43b416b76f934e2ba78af475d4eda575df7c6ed33",
+        "src/train/checkpoint_conversion.rs": "795ee284264cd4b8bd9e0c8b8f0bf3c09c338bd40bee8617dd04c6209c90ae0a",
+        "src/train/checkpoint_conversion_tests.rs": "5e80be33614665a783255b7ab05ee057173418228abbfae98bf7ae20943f6d69",
+        "src/train/production_diffusion_smoke_tests.rs": "2bb29b0f796135d14a2bdfdfcae4e457f443679ca05b26c52eec4af9e84c4b1f",
+        "src/extract.rs": "d918d423286407749be4e32e47fd635db320abdcd7b5607047adf837920e0cef",
+        "src/eval/diffusion.rs": "3854b7856918ec5845d2032ddfd5124086a07179f7874dde95b89de884f81567",
+        "src/eval/production_validation.rs": "eb279b1e9c26261fbc59ff5377eb71050d20d6e1ad2aa6f3419cc72b6091c93f",
+        "src/extract/steps.rs": "bf29f9114119fca1a1e3bebc26e06187fcf82b5b1a859ac78ee603a8eca7b67b",
+        "src/config.rs": "5831743dfb174b0f4dc940959e12d4feaa70c15f2a1dc5b8477f48f5f6d8acd4",
+        "vendor/cubecl-wgpu/src/backend/vulkan.rs": "e4970d1351210a3a8c5a12395dba62dac3efe4aec7b108731765daaae56c3ec7"
+      },
+      "planSha256": "cbfa10d6b9a19ddb785e582f9a63437f87c31d47d3e2a24cb4ff34d26b4f80bc",
+      "compile": {
+        "kind": "already_built_exact_release_test",
+        "artifacts": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/query-repair-test-artifacts.jsonl",
+        "artifactsSha256": "5015560a95b8e811e5dc30a9e716e2f37988d3be479fcc7a94c6306dd87899b3"
+      },
+      "executable": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+      "executableSha256": "277407d11b0f364f51931289a9b64fc81d557574821fa47650f58ec46370e107",
+      "fullName": "train::production_loop::source_training::triplet::tests::native_diffusion_smoke::gaussian_diffusion_native_conversion_train_extract_smoke_gpu",
+      "environment": {
+        "DRE_TEST_GPU": "1",
+        "DRE_FROZEN_V9_BUNDLE": "/home/christos/dre-scratch/visualization-build-e5afc725-20261115/diagnostics/frozen-k4-latest-20261115-smoke",
+        "DRE_FROZEN_V9_MANIFEST_SHA256": "0dbcc1167f6694cb217aa97b4c31d5950b6ca5da57df97466ac5647d6b508f6b",
+        "DRE_SMOKE_OUTPUT": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/artifacts-query-repair/smoke/native-train-extract"
+      },
+      "deadlineSeconds": 1800,
+      "execution": {
+        "command": [
+          "/home/christos/dre-scratch/gaussian-cuda-build-20261116/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+          "train::production_loop::source_training::triplet::tests::native_diffusion_smoke::gaussian_diffusion_native_conversion_train_extract_smoke_gpu",
+          "--exact",
+          "--nocapture",
+          "--ignored"
+        ],
+        "stdout": "\nrunning 1 test\ntest train::production_loop::source_training::triplet::tests::native_diffusion_smoke::gaussian_diffusion_native_conversion_train_extract_smoke_gpu has been running for over 60 seconds\ntest train::production_loop::source_training::triplet::tests::native_diffusion_smoke::gaussian_diffusion_native_conversion_train_extract_smoke_gpu ... FAILED\n\nfailures:\n\nfailures:\n    train::production_loop::source_training::triplet::tests::native_diffusion_smoke::gaussian_diffusion_native_conversion_train_extract_smoke_gpu\n\ntest result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 201 filtered out; finished in 115.00s\n\n",
+        "stderr": "\nthread 'train::production_loop::source_training::triplet::tests::native_diffusion_smoke::gaussian_diffusion_native_conversion_train_extract_smoke_gpu' (1731552) panicked at src/train/production_diffusion_smoke_tests.rs:320:5:\ncanonical raw-boundary mass equals the independently contracted sum of every encoding\nstack backtrace:\n   0: __rustc::rust_begin_unwind\n   1: core::panicking::panic_fmt\n   2: diffusion_relation_extractor::train::production_loop::source_training::triplet::tests::native_diffusion_smoke::gaussian_diffusion_native_conversion_train_extract_smoke_gpu\n   3: <diffusion_relation_extractor::train::production_loop::source_training::triplet::tests::native_diffusion_smoke::gaussian_diffusion_native_conversion_train_extract_smoke_gpu::{closure#0} as core::ops::function::FnOnce<()>>::call_once\nnote: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.\n",
+        "code": 101,
+        "timedOut": false,
+        "seconds": 115.30911355699999
+      },
+      "error": "Error: Required exact case failed/skipped/timed out\n    at /home/christos/dre-scratch/gaussian-cuda-build-20261116/spark-query-prebuilt.mjs:19:189",
+      "elapsedSeconds": 115.313109154
+    }
+  ],
+  "overall": "NOT_RUN"
+}
