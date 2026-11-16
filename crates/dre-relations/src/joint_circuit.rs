@@ -1495,7 +1495,7 @@ impl SharedRootCircuit {
                     let (first, last) = self.call.document_ranges[row][doc];
                     let mut unique = std::collections::HashSet::new();
                     for span in spans {
-                        assert!(first <= span[0] && span[0] <= span[1] && span[1] <= last,
+                        assert!(first <= span[0] && span[0] <= last && first <= span[1] && span[1] <= last,
                             "supplied span belongs to its document");
                         assert!(unique.insert(*span), "supplied raw spans are unique");
                     }

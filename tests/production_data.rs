@@ -544,6 +544,60 @@ fn checksum_cache_reuses_inventory_and_invalidates_changed_training_shards() {
 }
 
 #[test]
+fn restore_rehashes_every_training_shard_despite_cached_size_and_mtime() {
+    let root = FixtureRoot::new(); let mut config = root.config(); config.documents_per_batch = 1;
+    let base = native_records().into_iter().find(|record| record.source == "sredfm" && !record.relations.is_empty()).unwrap();
+    for language in ["ar", "de"] {
+        root.write("sredfm", language, "train", &copies(&base, 20, "sredfm", language, "train"));
+    }
+    let ontology = fixture_ontology(Loader::discover(&config).unwrap());
+    let mut loader = Loader::new(config.clone(), &ontology).unwrap();
+    loader.next_batch().unwrap();
+    let state = loader.snapshot();
+    assert_eq!(state.shards.len(), 2);
+    assert!(!state.pending.is_empty());
+    assert!(state.positions.iter().any(|position| position.byte_offset > 0));
+    let mut unchanged = Loader::restore(config.clone(), &ontology, state.clone()).unwrap();
+    assert_eq!(unchanged.snapshot(), state);
+    let expected = signature(loader.next_batch().unwrap());
+    let expected_state = loader.snapshot();
+    assert_eq!(signature(unchanged.next_batch().unwrap()), expected);
+    assert_eq!(unchanged.snapshot(), expected_state);
+    drop(loader);
+    drop(unchanged);
+
+    for shard in &state.shards {
+        let original = fs::read(&shard.path).unwrap();
+        let modified = fs::metadata(&shard.path).unwrap().modified().unwrap();
+        let write_preserving_metadata = |bytes: &[u8]| {
+            fs::write(&shard.path, bytes).unwrap();
+            fs::File::options().write(true).open(&shard.path).unwrap().set_modified(modified).unwrap();
+            let metadata = fs::metadata(&shard.path).unwrap();
+            assert_eq!(metadata.len(), shard.bytes);
+            assert_eq!(metadata.modified().unwrap(), modified);
+        };
+        let mut changed = original.clone();
+        changed[0] = b'!';
+        write_preserving_metadata(&changed);
+        // Malformed JSON still discovers successfully only because the inventory cache is reused.
+        assert_eq!(Loader::discover(&config).unwrap(), ontology.labels);
+        for error in [
+            Loader::restore(config.clone(), &ontology, state.clone()).err().expect("changed bytes must reject the saved cursor"),
+            Loader::new(config.clone(), &ontology).err().expect("new loaders must also reject stale cached checksums"),
+        ] {
+            assert!(error.contains("checksum"), "{error}");
+            assert!(error.contains(&shard.path.display().to_string()), "{error}");
+        }
+        write_preserving_metadata(&original);
+    }
+
+    let mut restored = Loader::restore(config, &ontology, state.clone()).unwrap();
+    assert_eq!(restored.snapshot(), state, "failed restores must not advance the saved state");
+    assert_eq!(signature(restored.next_batch().unwrap()), expected);
+    assert_eq!(restored.snapshot(), expected_state);
+}
+
+#[test]
 fn webred_negative_only_predicates_survive_discovery_cache_and_native_preparation() {
     use sha2::{Digest, Sha256};
     let root = FixtureRoot::new(); let config = root.config();

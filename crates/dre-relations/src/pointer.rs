@@ -259,13 +259,13 @@ impl SourcePointerContext {
         }).collect()
     }
 
-    /// Exact span aliases with start-token <= end-token, shared by observations and target matching.
+    /// Every legal token/byte alias of an increasing raw source span.
     pub fn span_endpoints(&self, row: usize, document: usize, start: usize, end: usize) -> Vec<[PointerEndpoint; 2]> {
         if start >= end { return Vec::new(); }
         let starts = self.endpoints(row, document, start);
         let ends = self.endpoints(row, document, end);
         let mut representations: Vec<_> = starts.into_iter().flat_map(|start|
-            ends.iter().copied().filter(move |end| start.token <= end.token).map(move |end| [start, end])).collect();
+            ends.iter().copied().map(move |end| [start, end])).collect();
         representations.sort_unstable();
         representations.dedup();
         representations
@@ -277,10 +277,10 @@ impl SourcePointerContext {
         Some(token.start + endpoint.byte_offset)
     }
 
-    /// A complete role is coherent only with ordered tokens and an increasing source interval.
+    /// A complete role is coherent only with an increasing source interval.
     /// This does not repair or alter the individually committed endpoint values.
     pub fn coherent_span(&self,row:usize,query:usize,start:PointerEndpoint,end:PointerEndpoint)->Option<(usize,usize)> {
-        if start.token>end.token||start.token==self.none||end.token==self.none||!self.legal(row,query,start)||!self.legal(row,query,end) {return None;}
+        if start.token==self.none||end.token==self.none||!self.legal(row,query,start)||!self.legal(row,query,end) {return None;}
         let raw=self.raw_offset(row,start).zip(self.raw_offset(row,end))?;
         if raw.0>=raw.1 {return None;}
         let document=self.slot_documents[row][query]?;
@@ -387,7 +387,7 @@ mod tests {
     }
 
     #[test]
-    fn overlapping_source_covers_require_ordered_span_aliases_cpu() {
+    fn overlapping_source_covers_keep_every_span_alias_cpu() {
         let device=Device::ndarray();
         let plan=SlotPlan::queries(&dre_core::DocumentLayout::one_document_per_row(&[2],2),&[vec![1]]).unwrap();
         let context=SourcePointerContext::new(&plan,Tensor::zeros([1,2,2],&device),
@@ -395,14 +395,14 @@ mod tests {
             Tensor::zeros([2],&device)).unwrap();
         let point=|token,byte_offset|PointerEndpoint{token,byte_offset};
         let aliases=context.span_endpoints(0,0,0,2);
-        assert_eq!(aliases,vec![[point(0,0),point(0,2)],[point(0,0),point(1,2)],[point(1,0),point(1,2)]]);
+        assert_eq!(aliases,vec![[point(0,0),point(0,2)],[point(0,0),point(1,2)],[point(1,0),point(0,2)],[point(1,0),point(1,2)]]);
         for start in 0..2 {for end in 0..2 {
             assert_eq!(context.coherent_span(0,0,point(start,0),point(end,2)).is_some(),
                 aliases.contains(&[point(start,0),point(end,2)]));
         }}
         assert_eq!(context.raw_offset(0,point(1,0)),Some(0));
         assert_eq!(context.raw_offset(0,point(0,2)),Some(2));
-        assert_eq!(context.coherent_span(0,0,point(1,0),point(0,2)),None);
+        assert_eq!(context.coherent_span(0,0,point(1,0),point(0,2)),Some((0,2)));
     }
     #[test]
     fn monotone_nonoverlapping_covers_preserve_raw_order_proposal_support_cpu() {
@@ -417,8 +417,7 @@ mod tests {
                 Tensor::zeros([2],&device)).unwrap();
             for a in 0..=count {for b in 0..=count {for x in 0..=4 {for y in 0..=4 {
                 let start=PointerEndpoint{token:a,byte_offset:x};let end=PointerEndpoint{token:b,byte_offset:y};
-                // The pre-repair predicate: legal endpoints, raw order and content overlap,
-                // without a token-order check. This is a test oracle, not a production path.
+                // Independent oracle: legal endpoints, raw order and source overlap.
                 let old=context.raw_offset(0,start).zip(context.raw_offset(0,end)).filter(|&(s,e)|
                     a!=context.none&&b!=context.none&&context.legal(0,0,start)&&context.legal(0,0,end)&&s<e
                     &&covers.iter().any(|&(first,last)|first<e&&s<last));
@@ -427,37 +426,31 @@ mod tests {
         }
     }
     #[test]
-    fn monotone_overlapping_covers_preserve_raw_span_proposal_support_cpu() {
+    fn overlapping_and_nested_covers_preserve_every_legal_span_alias_cpu() {
         let device=Device::ndarray();
         for (text,covers) in [("ab",vec![(0,2),(0,2)]),
-            ("éab",vec![(0,3),(2,4)]),("éab",vec![(0,0),(0,3),(2,3),(2,4)])] {
-            assert!(covers.windows(2).all(|pair|pair[0].0<=pair[1].0&&pair[0].1<=pair[1].1),
-                "raw-span support equality requires monotone starts AND ends");
+            ("éab",vec![(0,3),(2,4)]),("éab",vec![(0,0),(0,3),(2,3),(2,4)]),
+            ("éab",vec![(0,4),(2,3),(2,2)])] {
             let count=covers.len();
             let plan=SlotPlan::queries(&dre_core::DocumentLayout::one_document_per_row(&[count],count),&[vec![1]]).unwrap();
             let context=SourcePointerContext::new(&plan,Tensor::zeros([1,count,2],&device),
                 &[SourcePointerDocument{row:0,document:0,first_token:0,text,token_offsets:&covers}],
                 Tensor::zeros([2],&device)).unwrap();
-            let mut old_raw=std::collections::BTreeSet::new();let mut new_raw=std::collections::BTreeSet::new();
-            let mut removed=0;
+            let mut reversed=0;
             for a in 0..count {for b in 0..count {for x in 0..=text.len() {for y in 0..=text.len() {
                 let start=PointerEndpoint{token:a,byte_offset:x};let end=PointerEndpoint{token:b,byte_offset:y};
-                let old=context.raw_offset(0,start).zip(context.raw_offset(0,end)).filter(|&(s,e)|
+                let expected=context.raw_offset(0,start).zip(context.raw_offset(0,end)).filter(|&(s,e)|
                     context.legal(0,0,start)&&context.legal(0,0,end)&&s<e
                     &&covers.iter().any(|&(first,last)|first<e&&s<last));
-                let new=context.coherent_span(0,0,start,end);
-                if let Some(raw)=old {old_raw.insert(raw);}
-                if let Some(raw)=new {new_raw.insert(raw);assert_eq!(old,Some(raw));}
-                if let Some((s,e))=old.filter(|_|new.is_none()) {
-                    removed+=1;assert!(a>b,"only reversed-token addresses disappear");
-                    let ordered_start=PointerEndpoint{token:b,byte_offset:s-covers[b].0};
-                    let ordered_end=PointerEndpoint{token:b,byte_offset:e-covers[b].0};
-                    assert!(context.legal(0,0,ordered_start)&&context.legal(0,0,ordered_end),
-                        "both raw UTF-8 boundaries remain legal inside the earlier cover");
-                    assert_eq!(context.coherent_span(0,0,ordered_start,ordered_end),Some((s,e)));
+                assert_eq!(context.coherent_span(0,0,start,end),expected,
+                    "raw order, not token-index order, defines coherence: {covers:?}, {start:?}..{end:?}");
+                if let Some((s,e))=expected {
+                    assert!(context.span_endpoints(0,0,s,e).contains(&[start,end]),
+                        "canonical event must retain every disjoint legal address");
+                    reversed+=usize::from(a>b);
                 }
             }}}}
-            assert!(removed>0);assert_eq!(old_raw,new_raw,"no raw role span becomes unproposable");
+            assert!(reversed>0,"fixture exercises legal reversed-token aliases");
         }
     }
 }

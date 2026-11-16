@@ -1,0 +1,40 @@
+{
+  "entry":"H037-dual-flow-runtime",
+  "kind":"focused_correctness_repairs_after_static_review",
+  "date":"2026-11-16",
+  "status":"SOURCE_REPAIRED_EXECUTION_PENDING",
+  "quality_verdict":false,
+  "owner_instruction":"when as soon as the reviews all land fix and then deploy",
+  "scope":"Canonical alias completeness, production fixed-target evidence retention, likelihood description, strict same-open-file training-shard digest verification. No objective, optimizer, model capacity, Gaussian schedule, K12, negative-completion, performance redesign or step-budget experiment.",
+  "choices":[
+    {"issue":"canonical aliases","chosen":"Keep every legal endpoint-address pair for an increasing raw span; remove token-index ordering consistently from host aliases, coherence, device raw scoring/proposals and supplied-circuit validation.","rejected":"Restrict the normalized circuit domain to token-ordered pairs: that changes the represented law and loses legal aliases rather than repairing canonical probability."},
+    {"issue":"production evidence","chosen":"Retain original optional DocumentGoldLikelihood and use its existing complete serializer alongside unchanged reduced diffusion metrics.","rejected":"Reconstruct identities from aggregate counts or selected output rows: neither preserves fixed gold events or unavailable reasons."},
+    {"issue":"resume integrity","chosen":"Hash every actual opened training shard before accepting the saved cursor; reuse verified handles for pending-row reconstruction and streaming, retain ordinary discovery cache.","rejected":"Remove all inventory caching or trust metadata again: the former reparses the corpus needlessly; the latter cannot detect preserved-metadata changes."}
+  ],
+  "review":{"status":"SOURCE_REVIEW_COMPLETE","interpretation":"Three independent read-only slice reviews found no remaining concrete defect after the supplied-circuit token-order assertion was repaired. No execution proof is inferred."},
+  "cpu_checks":[
+    ["dre-relations","pointer::tests::triplet_source_spans_preserve_exact_utf8_and_documents_cpu"],
+    ["dre-relations","pointer::tests::overlapping_source_covers_keep_every_span_alias_cpu"],
+    ["dre-relations","pointer::tests::monotone_nonoverlapping_covers_preserve_raw_order_proposal_support_cpu"],
+    ["dre-relations","pointer::tests::overlapping_and_nested_covers_preserve_every_legal_span_alias_cpu"],
+    ["diffusion-relation-extractor","extract::tests::public_supplied_span_inventory_keeps_overlapping_cover_aliases_cpu"],
+    ["diffusion-relation-extractor","extract::tests::production_tokenizer_covers_are_monotone_and_can_overlap_cpu"],
+    ["diffusion-relation-extractor","eval::production_validation::tests::production_aggregate_preserves_full_fixed_target_gold_evidence_cpu"],
+    ["diffusion-relation-extractor","eval::production_validation::tests::production_aggregate_marks_unmeasured_diagnostic_gold_unavailable_cpu"],
+    ["diffusion-relation-extractor","eval::production_validation::tests::validation_steps_preserve_sparse_actual_materialization_steps"],
+    ["diffusion-relation-extractor","eval::production_validation::tests::validation_steps_include_step_free_final_counts_but_keep_step_free_cohorts_empty"],
+    ["integration","production_data::restore_rehashes_every_training_shard_despite_cached_size_and_mtime"],
+    ["integration","production_data::resume_discards_prefetch_but_matches_uninterrupted_records_rng_and_counters"],
+    ["integration","production_data::checksum_cache_reuses_inventory_and_invalidates_changed_training_shards"]
+  ],
+  "cuda_checks":[
+    "gpu_overlapping_cover_proposals_match_full_canonical_alias_union",
+    "gpu_supplied_overlapping_alias_inventory_keeps_exact_canonical_law",
+    "gpu_nonoverlapping_proposal_support_scores_and_empty_odds_stay_unchanged",
+    "intrinsic_dual_flow_raw_alias_supplied_domain_identity_and_neural_cuda"
+  ],
+  "signatures":{"aliases":"All16 complete address events retained for two identical covers; canonical raw probability and attached derivatives match independent explicit union; supplied positive event plus EMPTY sums to1, including reversed-only inventory.","evidence":"Round-trip original target triples/slots/events/hashes/traces/unavailable reasons, unchanged reduced curves/metrics and explicit diagnostic unavailability.","resume":"Unchanged nonzero-cursor/pending state resumes identically; changed equal-length bytes with restored original mtime are rejected for every shard despite populated metadata cache."},
+  "execution":"Build exact committed release and selected test executables outside GPU lock in separate source/target paths while current trainer continues. Run thirteen pure CPU identities, four affected CUDA identities on Spark, then public supplied-overlap extraction from the current new-model checkpoint. No unaffected46 rerun or fresh v9 conversion; no additional quality evaluation. Graceful same-service replacement preserves then-current new-model bundle/cursor and indefinite options, followed by an actual finite update/save and timer binding observation.",
+  "failures":"Any affected correctness failure stops replacement; keep the current service safe. Preserve original assertions/oracles/tolerances and actual source/binary identities. Current long first-update Fusion work remains a separately reported performance concern, not a passing training claim.",
+  "rollback":"Only revert e5afc7259774b98fc3ed97a436cdef8b3bdb2d5d..exact_deployed_tip, rebuild, use existing unchanged pre-migration checkpoint; no additional rollback copies/units/flags/shims. Ordinary current-model checkpoint progress is retained."
+}

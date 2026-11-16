@@ -2,10 +2,12 @@
 //!
 //! Checkpoints describe committed records only. Speculative CPU work is discarded on restore,
 //! then reproduced from byte/line offsets; thread scheduling never determines output order.
+//! Opened training shards are freshly byte-hashed before saved positions are used; ordinary
+//! inventory and ontology discovery retain their metadata-keyed cache.
 
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, VecDeque};
 use std::fs::{self, File};
-use std::io::{BufRead, BufReader, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
@@ -80,7 +82,7 @@ pub struct ShardPosition {
     pub shard_index: usize,
     /// Number of consumed JSONL lines in the current pass.
     pub line_offset: u64,
-    /// Byte offset of the next committed line (constant-time restore).
+    /// Byte offset of the next committed line (no record replay on restore).
     pub byte_offset: u64,
     pub completed_passes: u32,
     pub documents: u64,
@@ -548,15 +550,23 @@ impl LoaderCore {
         let recovered = RecoveryJournal::read(state.config.allocation_recovery.as_deref())?;
         state.allocation_recovery.merge(recovered)?;
         let mut readers = Vec::new();
+        let mut buffer = [0u8; 65536];
         for (i, (shard, position)) in state.shards.iter().zip(&state.positions).enumerate() {
             if position.shard_index != i || position.byte_offset > shard.bytes || position.line_offset > shard.records {
                 return Err("invalid committed shard position".into());
             }
-            let file = File::open(&shard.path).map_err(|e| format!("{}: {e}", shard.path.display()))?;
+            let mut file = File::open(&shard.path).map_err(|e| format!("{}: {e}", shard.path.display()))?;
             if file.metadata().map_err(|e| e.to_string())?.len() != shard.bytes { return Err(format!("prepared shard changed: {}", shard.path.display())); }
-            let mut reader = BufReader::new(file);
-            reader.seek(SeekFrom::Start(position.byte_offset)).map_err(|e| e.to_string())?;
-            readers.push(reader);
+            let mut hash = Sha256::new();
+            loop {
+                let count = file.read(&mut buffer).map_err(|e| format!("{}: {e}", shard.path.display()))?;
+                if count == 0 { break; }
+                hash.update(&buffer[..count]);
+            }
+            if format!("{:x}", hash.finalize()) != shard.sha256 {
+                return Err(format!("prepared shard checksum differs from checkpoint: {}", shard.path.display()));
+            }
+            readers.push(BufReader::new(file));
         }
         let mut language_weights = vec![0.0; state.shards.len()];
         for (source, _) in SOURCES {
@@ -576,8 +586,7 @@ impl LoaderCore {
         let mut bucket = Vec::with_capacity(state.config.documents_per_batch * 16);
         let mut replies = VecDeque::new();
         for position in std::mem::take(&mut state.pending) {
-            let shard = state.shards.get(position.shard_index).ok_or("bucket shard outside inventory")?;
-            let mut reader = BufReader::new(File::open(&shard.path).map_err(|e| e.to_string())?);
+            let reader = readers.get_mut(position.shard_index).ok_or("bucket shard outside inventory")?;
             reader.seek(SeekFrom::Start(position.byte_offset)).map_err(|e| e.to_string())?;
             let mut line = String::new();
             if reader.read_line(&mut line).map_err(|e| e.to_string())? == 0 { return Err("bucket reference past shard EOF".into()); }
@@ -591,6 +600,10 @@ impl LoaderCore {
         for (position, reply) in replies {
             let example = reply.recv().map_err(|_| "bucket restore worker stopped")??.ok_or("buffered document became overlong")?;
             bucket.push(BufferedExample { position, example });
+        }
+        // Pending records use the verified handles too; return each to its committed cursor.
+        for (reader, position) in readers.iter_mut().zip(&state.positions) {
+            reader.seek(SeekFrom::Start(position.byte_offset)).map_err(|e| e.to_string())?;
         }
         if !state.allocation_recovery.skipped_documents.is_empty() {
             let mut retained = Vec::with_capacity(bucket.len());

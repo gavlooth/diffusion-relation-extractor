@@ -1,4 +1,5 @@
 //! Production extraction validation. Selection uses human-labeled proposed-mode triples, never test data.
+//! Per-document gold likelihood preserves the standalone evaluation schema, separately from selected-output readouts.
 use std::collections::BTreeMap;
 use std::time::Instant;
 use burn::prelude::Device;
@@ -7,6 +8,7 @@ use serde_json::{Map, Value, json};
 use crate::{RelationExtractor, RelationExtractorConfig};
 use crate::extract::{EntityMentions, ExtractionMode, Extractor, SpanInput};
 use crate::train::production_data::ProductionExample;
+use crate::train::production_loop::gold_likelihood::DocumentGoldLikelihood;
 use super::modes::{Counts,mode_document_map,report_mode_coverage,score};
 
 pub const VALIDATION_DOCUMENT_WORKERS_ENV:&str="DRE_VALIDATION_DOCUMENT_WORKERS";
@@ -60,7 +62,15 @@ fn metrics(counts:&Counts)->Value {
     let values=counts.metrics();
     json!({"precision":values[3],"recall":values[4],"f1":values[5]})
 }
-type ValidationDocument=(Counts,String,f64,Vec<super::modes::StepCounts>,super::slot_diagnostics::SelectedCandidateDiagnostics,crate::extract::RefinementDiagnostics,super::diffusion::DiffusionDocument);
+#[derive(Clone)]
+struct ValidationDocument {
+    counts:Counts,slice:String,seconds:f64,
+    steps:Vec<super::modes::StepCounts>,
+    selected:super::slot_diagnostics::SelectedCandidateDiagnostics,
+    refinement:crate::extract::RefinementDiagnostics,
+    diffusion:super::diffusion::DiffusionDocument,
+    id:String,language:String,gold_likelihood:Option<DocumentGoldLikelihood>,
+}
 fn evaluate_mode(extractor:&Extractor,examples:&[ProductionExample],mode:ExtractionMode,workers:usize,device:&Device)->Result<Value,String> {
     let started=Instant::now();
     let provided=mode==ExtractionMode::ProvidedEntities;
@@ -94,10 +104,12 @@ fn evaluate_mode(extractor:&Extractor,examples:&[ProductionExample],mode:Extract
         if profile {eprintln!("{}",json!({"kind":"validation_document_profile","mode":mode,
             "id":example.record.id,"source":example.record.source,"language":example.record.language,
             "tokens":example.tokenized.len(),"slots":extraction.slot_steps.len(),"seconds":seconds}));}
-        Ok((score(example,&extraction,&extractor.config,provided),
-            format!("{}/{}/{}",example.record.source,example.record.language,example.record.split),seconds,
-            diffusion.steps.iter().map(|step|(step.step,step.counts)).collect(),
-            super::slot_diagnostics::SelectedCandidateDiagnostics::from_extraction(example,&extraction,&extractor.config),extraction.refinement,diffusion))
+        Ok(ValidationDocument{counts:score(example,&extraction,&extractor.config,provided),
+            slice:format!("{}/{}/{}",example.record.source,example.record.language,example.record.split),seconds,
+            steps:diffusion.steps.iter().map(|step|(step.step,step.counts)).collect(),
+            selected:super::slot_diagnostics::SelectedCandidateDiagnostics::from_extraction(example,&extraction,&extractor.config),
+            refinement:extraction.refinement,diffusion,id:example.record.id.clone(),language:example.record.language.clone(),
+            gold_likelihood:likelihood})
     })?;
     let evaluated=documents.len();
     let mut report=aggregate_mode(documents,extractor.config.posterior_policy_sha256(),workers,started);
@@ -110,14 +122,22 @@ fn aggregate_mode(documents:Vec<ValidationDocument>,policy:String,workers:usize,
     let mut slices:BTreeMap<String,Counts>=BTreeMap::new();
     let mut document_seconds=0.0;
     let mut refinement=crate::extract::RefinementDiagnostics::default();
-    let step_counts=super::modes::aggregate_step_counts(documents.iter().map(|(counts,_,_,steps,_,_,_)|(steps.as_slice(),counts)));
-    let diffusion=super::diffusion::report(documents.iter().map(|(_,_,_,_,_,_,diffusion)|diffusion),2000,20261016);
-    let document_readouts=documents.iter().map(|(_,_,_,_,_,_,diffusion)|diffusion).collect::<Vec<_>>();
+    let step_counts=super::modes::aggregate_step_counts(documents.iter().map(|document|(document.steps.as_slice(),&document.counts)));
+    let diffusion=super::diffusion::report(documents.iter().map(|document|&document.diffusion),2000,20261016);
+    let document_readouts=documents.iter().map(|document|&document.diffusion).collect::<Vec<_>>();
     let document_readouts=json!(document_readouts);
     let mut selected_diagnostics=super::slot_diagnostics::SelectedCandidateDiagnostics::default();
-    for (counts,key,seconds,_,slots,diagnostics,_) in documents {
-        total.add(&counts);slices.entry(key).or_default().add(&counts);document_seconds+=seconds;refinement.add(&diagnostics);
-        selected_diagnostics.add(&slots);
+    let mut gold_likelihood_documents=Vec::with_capacity(documents.len());
+    for document in documents {
+        total.add(&document.counts);slices.entry(document.slice).or_default().add(&document.counts);
+        document_seconds+=document.seconds;refinement.add(&document.refinement);
+        selected_diagnostics.add(&document.selected);
+        let mut evidence=json!({"id":document.id,"source":document.diffusion.source,"language":document.language,
+            "record_sha256":document.diffusion.record_sha256,"gold_likelihood":document.gold_likelihood});
+        if evidence["gold_likelihood"].is_null(){
+            evidence["gold_likelihood"]=json!({"unavailable":"per-step gold likelihood is not recorded for checked diagnostics"});
+        }
+        gold_likelihood_documents.push(evidence);
     }
     let slices:BTreeMap<_,_>=slices.into_iter().map(|(key,counts)| {
         let metric=metrics(&counts);
@@ -125,7 +145,7 @@ fn aggregate_mode(documents:Vec<ValidationDocument>,policy:String,workers:usize,
     }).collect();
     let seconds=started.elapsed().as_secs_f64();
     let metric=metrics(&total);
-    json!({"seconds":seconds,"f1":metric["f1"],"counts":[total.tp,total.fp,total.fn_],"metrics":metric,
+    let mut report=json!({"seconds":seconds,"f1":metric["f1"],"counts":[total.tp,total.fp,total.fn_],"metrics":metric,
         "slices":slices,"details":total,"posterior_policy_sha256":policy,
         "span_recall":(total.span_gold>0).then(||total.span_matched as f64/total.span_gold as f64),
         "relation_pair_coverage":(total.pair_gold>0).then(||total.pair_covered as f64/total.pair_gold as f64),
@@ -136,7 +156,9 @@ fn aggregate_mode(documents:Vec<ValidationDocument>,policy:String,workers:usize,
             "document_workers":workers,
             "document_execution":if workers==1{"inline_caller_thread"}else{"parallel_document_streams"},
             "tokens_per_wall_second":(seconds>0.0).then(||total.tokens as f64/seconds),
-            "scope":"source tokens once; relation definitions encoded once per mode; cached actual-step projection plus fixed-target likelihood diagnostics, whose wall time is excluded from document seconds but included in mode wall"}})
+            "scope":"source tokens once; relation definitions encoded once per mode; cached actual-step projection plus fixed-target likelihood diagnostics, whose wall time is excluded from document seconds but included in mode wall"}});
+    report["gold_likelihood_documents"]=Value::Array(gold_likelihood_documents);
+    report
 }
 fn assemble_report(primary:Value,selection_mode:ExtractionMode,documents:usize,policy:String,seconds:f64,workers:usize,native_validation:bool)->Result<Value,String> {
     let selected=match selection_mode {ExtractionMode::ProvidedEntities=>"provided_entities",ExtractionMode::ProposedEntities=>"proposed_entities"};
@@ -180,7 +202,92 @@ mod tests {
     use super::*;
     use super::super::modes::document_map;
     fn step_document(counts:Counts,steps:Vec<super::super::modes::StepCounts>)->ValidationDocument{
-        (counts,"s/en/validation".into(),0.0,steps,Default::default(),Default::default(),Default::default())
+        ValidationDocument{counts,slice:"s/en/validation".into(),seconds:0.0,steps,selected:Default::default(),
+            refinement:Default::default(),diffusion:Default::default(),id:String::new(),language:"en".into(),gold_likelihood:None}
+    }
+
+    #[test]
+    fn production_aggregate_preserves_full_fixed_target_gold_evidence_cpu(){
+        use crate::train::production_loop::gold_likelihood::{GoldFactorStep,GoldProjectionStep,GoldTripleLikelihood};
+        let final_step=dre_relations::triplet_head::TRIPLET_STEPS;
+        // Serialization fixtures only: no extraction or likelihood computation is exercised here.
+        let fixed_events=json!({"owners":[3,0],"values":[7,1,2,5,6,0,0,0,0,0],"groups":[0,1],
+            "known":[true,true,true,true,true,true,false,false,false,false],
+            "bytes":[[[0,1,0,2],[1,1,0,2]],[]],"group_count":2,"byte_alias_count":2});
+        let event_sha256=dre_text::source::sha256_hex(&dre_text::source::sha256(&serde_json::to_vec(&fixed_events).unwrap()));
+        let likelihood=DocumentGoldLikelihood{unavailable:None,seconds:0.5,training_assignment:vec![3],
+            joint_nll:vec![6.0;final_step],positive_nll:vec![5.0;final_step],conditional_empty_nll:vec![1.0;final_step],
+            fixed_events:Some(fixed_events),fixed_event_sha256_by_step:vec![event_sha256;final_step],
+            triples:vec![GoldTripleLikelihood{triple:[4,1,7],steps:(1..=final_step).map(|step|GoldFactorStep{
+                step,best_slot:step%2,joint_log_p:-4.0,factor_log_p:[-0.5,-0.5,-1.0,-1.0,-1.0],
+                factor_rank:([1,final_step].contains(&step)).then_some([Some(2),Some(1),None,Some(3),Some(1)]),
+                factor_support:([1,final_step].contains(&step)).then_some([8,4,4,6,6]),
+                training_slot:3,training_joint_log_p:-5.0,
+                training_factor_log_p:[-1.0;5],
+            }).collect()}],
+            projection:vec![GoldProjectionStep{step:final_step,triple:[4,1,7],legal_representable:true,
+                valid_proposal_present:false,beats_empty:false,best_positive_in_some_slot:false,
+                no_non_gold_tie_in_some_best_slot:false,selected:false,best_exact_tuple_probability:None,
+                best_slot_log_odds:None,loss_reason:Some("proposal_missing")}]};
+        let expected=serde_json::to_value(&likelihood).unwrap();
+        let mut measured=step_document(Counts{tp:1,..Default::default()},vec![(1,[0,0,1]),(final_step,[1,0,0])]);
+        measured.id="serialization-gold".into();measured.language="fr".into();measured.seconds=2.0;
+        measured.diffusion=super::super::diffusion::DiffusionDocument{record_sha256:"gold-record-hash".into(),source:"redfm".into(),
+            steps:vec![super::super::diffusion::OutputStep{step:1,documents:1,counts:[0,0,1],
+                fixed_target_gold_targets:1,fixed_target_gold_log_p_sum:-5.0,..Default::default()},
+                super::super::diffusion::OutputStep{step:final_step,documents:1,counts:[1,0,0],
+                    fixed_target_gold_targets:1,fixed_target_gold_log_p_sum:-5.0,..Default::default()}],..Default::default()};
+        measured.gold_likelihood=Some(likelihood);
+        let unavailable=DocumentGoldLikelihood{unavailable:Some("gold matching unavailable in serialization fixture".into()),
+            seconds:0.125,..Default::default()};
+        let expected_unavailable=serde_json::to_value(&unavailable).unwrap();
+        let mut missing=step_document(Counts::default(),vec![(1,[0,0,0]),(final_step,[0,0,0])]);
+        missing.id="serialization-unavailable".into();missing.seconds=0.25;
+        missing.diffusion=super::super::diffusion::DiffusionDocument{record_sha256:"unavailable-record-hash".into(),
+            source:"redocred".into(),steps:[1,final_step].into_iter().map(|step|super::super::diffusion::OutputStep{
+                step,documents:1,gold_likelihood_unavailable_documents:1,..Default::default()}).collect(),..Default::default()};
+        missing.gold_likelihood=Some(unavailable);
+        let expected_readouts=json!([&measured.diffusion,&missing.diffusion]);
+        let mut primary=aggregate_mode(vec![measured,missing],"policy".into(),1,Instant::now());
+        report_mode_coverage(&mut primary,2,Vec::new());
+        let report=assemble_report(primary,ExtractionMode::ProposedEntities,2,"policy".into(),3.0,1,true).unwrap();
+        let persisted:Value=serde_json::from_slice(&serde_json::to_vec(&report).unwrap()).unwrap();
+        let mode=&persisted["modes"]["proposed_entities"];
+        let documents=mode["gold_likelihood_documents"].as_array().unwrap();
+        assert_eq!(documents.len(),2);
+        for (field,value) in [("id","serialization-gold"),("source","redfm"),("language","fr"),("record_sha256","gold-record-hash")]{
+            assert_eq!(documents[0][field],value);
+        }
+        assert_eq!(documents[0]["gold_likelihood"],expected,"all original target identities, events, hashes, slots and traces survive");
+        assert_eq!(documents[1]["gold_likelihood"],expected_unavailable,"the original missing-likelihood reason survives unchanged");
+        assert_eq!(documents[1]["id"],"serialization-unavailable");
+        assert_eq!(documents[1]["record_sha256"],"unavailable-record-hash");
+        assert_eq!(mode["document_readouts"],expected_readouts,"selected-output readouts remain a separate unchanged report");
+        assert_eq!(mode["counts"],json!([1,0,0]));
+        assert_eq!(mode["per_step"],super::super::modes::step_curve(&[(1,[0,0,1]),(final_step,[1,0,0])]));
+        assert_eq!(mode["latency"]["document_seconds_sum"],2.25,"gold-diagnostic time is not added to extraction seconds");
+    }
+
+    #[test]
+    fn production_aggregate_marks_unmeasured_diagnostic_gold_unavailable_cpu(){
+        let mut diagnostic=step_document(Counts{fn_:1,..Default::default()},Vec::new());
+        diagnostic.id="serialization-diagnostic".into();
+        diagnostic.diffusion=super::super::diffusion::DiffusionDocument{record_sha256:"diagnostic-record-hash".into(),
+            source:"checked".into(),..Default::default()};
+        let mut primary=aggregate_mode(vec![diagnostic],"policy".into(),1,Instant::now());
+        report_mode_coverage(&mut primary,1,Vec::new());
+        let report=assemble_report(primary,ExtractionMode::ProposedEntities,1,"policy".into(),1.0,1,false).unwrap();
+        let mode=&report["modes"]["proposed_entities"];
+        let documents=mode["gold_likelihood_documents"].as_array().unwrap();
+        assert_eq!(documents.len(),1);
+        assert_eq!(documents[0],json!({"id":"serialization-diagnostic","source":"checked","language":"en",
+            "record_sha256":"diagnostic-record-hash",
+            "gold_likelihood":{"unavailable":"per-step gold likelihood is not recorded for checked diagnostics"}}),
+            "unmeasured diagnostics contain no invented targets, events, hashes, slots or traces");
+        assert_eq!(mode["per_step"],json!([]));
+        assert_eq!(mode["diffusion"]["per_step"],json!([]));
+        assert_eq!(report["selection_eligible"],false);
+        assert_eq!(aggregate_mode(Vec::new(),"policy".into(),1,Instant::now())["gold_likelihood_documents"],json!([]));
     }
     #[test]
     fn validation_steps_preserve_sparse_actual_materialization_steps(){

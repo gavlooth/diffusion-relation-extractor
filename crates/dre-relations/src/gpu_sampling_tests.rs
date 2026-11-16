@@ -209,7 +209,7 @@ fn gpu_modal_endpoints_validate_source_and_supplied_membership_without_repair() 
 
 #[test]
 #[ignore = "CUDA regression; requires DRE_TEST_GPU=1"]
-fn gpu_overlapping_cover_proposals_match_scored_ordered_alias_union() {
+fn gpu_overlapping_cover_proposals_match_full_canonical_alias_union() {
     use crate::joint_circuit::{CircuitEvidence,JointCircuitConfig,JointGoldEvents,RelationDomains};
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
     let device=dre_core::gpu_device().autodiff();
@@ -219,9 +219,8 @@ fn gpu_overlapping_cover_proposals_match_scored_ordered_alias_union() {
         Tensor::zeros([2],&device)).unwrap();
     let source=GpuSamplingSource::new(&context,None).unwrap();
     let aliases=context.span_endpoints(0,0,0,2);
-    let scored:Vec<[i32;5]>=aliases.iter().flat_map(|subject|aliases.iter().map(move |object|
-        [1,subject[0].token as i32,subject[1].token as i32,object[0].token as i32,object[1].token as i32])).collect();
-    assert_eq!(scored.len(),9,"three ordered aliases per role");
+    assert_eq!(aliases.len(),4,"both legal start encodings pair with both end encodings");
+    let scored:Vec<[i32;5]>=(0i32..16).map(|i|[1,(i>>3)&1,(i>>2)&1,(i>>1)&1,i&1]).collect();
     let mut coordinates=Vec::new();
     for ss in 0..2 {for se in 0..2 {for os in 0..2 {for oe in 0..2 {
         coordinates.extend([1,ss,se,os,oe]);
@@ -235,26 +234,26 @@ fn gpu_overlapping_cover_proposals_match_scored_ordered_alias_union() {
         valid.then(||address.try_into().unwrap())).collect();
     assert_eq!(accepted,scored,"accepted addresses must be exactly the scored disjoint token events");
     for ((address,&valid),reason) in coordinates.chunks_exact(5).zip(&valid).zip(reasons) {
-        assert_eq!(valid,address[1]<=address[2]&&address[3]<=address[4]);
-        assert_eq!(reason,if valid {0}else{2});
+        assert!(valid,"legal increasing raw span must retain alias {address:?}");
+        assert_eq!(reason,0);
     }
     assert_eq!(proposed.coordinates.to_data().try_to_vec_as::<i32>().unwrap(),coordinates,"no alias repair");
     assert!(proposed.raw_spans.to_data().try_to_vec_as::<i64>().unwrap().chunks_exact(4).all(|raw|raw==[0,2,0,2]));
 
-    // Even exact inventory membership cannot legalize a reversed-only alias.
+    // Exact supplied inventory membership also accepts a legal reversed-token alias.
     let inventory=vec![vec![vec![[1,0,0,2]]]];
     let supplied=GpuSamplingSource::new(&context,Some(&inventory)).unwrap();
     let reversed=supplied.from_endpoints(int(vec![1,1,0,1,0],[1,1,5],&device),
         int(vec![0,2,0,2],[1,1,4],&device),boolean(vec![true],[1,1],&device),&context);
-    assert_eq!(reversed.valid.to_data().try_to_vec_as::<bool>().unwrap(),vec![false]);
-    assert_eq!(reversed.rejection_reasons.to_data().try_to_vec_as::<i32>().unwrap(),vec![2]);
+    assert_eq!(reversed.valid.to_data().try_to_vec_as::<bool>().unwrap(),vec![true]);
+    assert_eq!(reversed.rejection_reasons.to_data().try_to_vec_as::<i32>().unwrap(),vec![0]);
 
-    // Independent exact-event oracle: explicitly sum the nine complete token
+    // Independent exact-event oracle: explicitly sum all sixteen complete token
     // events, with ordinary two-softmax byte factors, then compare attached VJPs.
     let model=JointCircuitConfig::new(2).with_states(2).init(&device);
     let evidence=CircuitEvidence::empty(1,1,&device);
-    let gold=JointGoldEvents::from_host(vec![0;9],scored.iter().flatten().map(|&token|i64::from(token)).collect(),
-        vec![0;9],vec![true;5],1,&device);
+    let gold=JointGoldEvents::from_host(vec![0;16],scored.iter().flatten().map(|&token|i64::from(token)).collect(),
+        vec![0;16],vec![true;5],1,&device);
     let mut results=Vec::new();
     for oracle in [false,true] {
         let query=float((0..12).map(|i|(i%5) as f32*0.13-0.2).collect(),[4,1,3],&device).require_grad();
@@ -309,6 +308,44 @@ fn gpu_overlapping_cover_proposals_match_scored_ordered_alias_union() {
     }
     assert!(results[0].1.iter().all(|gradient|gradient.iter().any(|value|value.abs()>1e-5)),
         "the value/gradient oracle must exercise every attached input");
+}
+
+#[test]
+#[ignore = "CUDA regression; requires DRE_TEST_GPU=1"]
+fn gpu_supplied_overlapping_alias_inventory_keeps_exact_canonical_law() {
+    use crate::joint_circuit::{CircuitEvidence,JointCircuitConfig,JointGoldEvents,RelationDomains,SuppliedSpans};
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device();
+    let plan=SlotPlan::queries(&DocumentLayout::one_document_per_row(&[2],2),&[vec![1]]).unwrap();
+    let context=SourcePointerContext::new(&plan,Tensor::zeros([1,2,2],&device),
+        &[SourcePointerDocument{row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,2),(0,2)]}],
+        Tensor::zeros([2],&device)).unwrap();
+    let all_aliases=vec![[0,0,0,2],[0,1,0,2],[1,0,0,2],[1,1,0,2]];
+    let coordinates:Vec<i64>=(0i64..16).flat_map(|i|[1,(i>>3)&1,(i>>2)&1,(i>>1)&1,i&1]).collect();
+    let gold=JointGoldEvents::from_host(vec![0;16],coordinates,vec![0;16],vec![true;5],1,&device);
+    let empty=JointGoldEvents::from_host(vec![0],vec![0;5],vec![0],vec![true,false,false,false,false],1,&device);
+    let projection=GpuByteProjection::new(&std::array::from_fn(|_|Tensor::zeros([1,1,2],&device)),&context);
+    let evidence=CircuitEvidence::empty(1,1,&device);
+    let model=JointCircuitConfig::new(2).with_states(2).init(&device);
+    let call=model.call(Tensor::zeros([1,1,2],&device),Tensor::zeros([1,1,2],&device),
+        &std::array::from_fn(|_|Tensor::zeros([1,1,3],&device)),&model.endpoint_tables(&context),
+        &Tensor::from_data(TensorData::new(vec![1.0f32,0.0,0.0,1.0],[2,2]),&device),
+        &RelationDomains::all_source(&context,2,0),&Tensor::ones([1,1],&device),&evidence);
+    let root=call.with_document_root(Tensor::zeros([1,1,2],&device),Tensor::zeros([1,1,2,2],&device));
+    for aliases in [all_aliases,vec![[1,0,0,2]]] {
+        let inventory=vec![vec![aliases]];
+        let supplied=root.with_supplied_spans(Some(SuppliedSpans{spans:inventory.clone(),no_relation:0,
+            role_log_factors:std::array::from_fn(|_|Tensor::full([1,1,inventory[0][0].len()],(1.0f64/9.0).ln(),&device))}));
+        let prepared=supplied.prepared(&evidence);
+        let source=GpuSamplingSource::new(&context,Some(&inventory)).unwrap();
+        let raw=Tensor::<2,Int>::from_data(TensorData::new(vec![0i64,2,0,2],[1,4]),(&device,DType::I64));
+        let actual=values(source.raw_event_log_probs(&prepared,&int(vec![0],[1],&device),&int(vec![1],[1],&device),
+            &raw,&boolean(vec![true],[1],&device),&projection,&context,None,0))[0];
+        let expected=values(prepared.event_nll(&gold).neg())[0];
+        let p_empty=values(prepared.event_nll(&empty).neg().exp())[0];
+        assert!((actual-expected).abs()<2e-5,"all supplied canonical aliases: {actual} != {expected}");
+        assert!((actual.exp()+p_empty-1.0).abs()<2e-5,"canonical positive event plus EMPTY exhausts the supplied law");
+    }
 }
 
 #[test]

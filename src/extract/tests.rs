@@ -43,6 +43,21 @@ fn production_tokenizer_covers_are_monotone_and_can_overlap_cpu() {
     }
     assert!(identical,"normalization can map multiple production pieces onto the same nonempty raw cover");
 }
+
+#[test]
+fn public_supplied_span_inventory_keeps_overlapping_cover_aliases_cpu() {
+    use dre_relations::{plan::SlotPlan,pointer::SourcePointerDocument};
+    let device=Device::ndarray();
+    let plan=SlotPlan::queries(&dre_core::DocumentLayout::one_document_per_row(&[2],2),&[vec![1]]).unwrap();
+    let context=SourcePointerContext::new(&plan,Tensor::zeros([1,2,2],&device),
+        &[SourcePointerDocument{row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,2),(0,2)]}],
+        Tensor::zeros([2],&device)).unwrap();
+    let entities=vec![EntityMentions{id:"e0".into(),mentions:vec![
+        SpanInput{start_byte:0,end_byte:2},SpanInput{start_byte:0,end_byte:2}]}];
+    assert_eq!(supplied_span_coordinates(&context,&entities).unwrap(),
+        vec![vec![vec![[0,0,0,2],[0,1,0,2],[1,0,0,2],[1,1,0,2]]]],
+        "the public provided-entity path retains and deduplicates every legal alias");
+}
 #[test]
 fn terminal_aliases_never_rewrite_selected_source_spans_cpu(){
     let source=SourceText::new("Acme Bob ACME");
