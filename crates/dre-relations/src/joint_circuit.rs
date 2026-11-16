@@ -2980,6 +2980,17 @@ mod tests {
     fn tensor<const D: usize>(values: &[f64], shape: [usize; D], device: &Device) -> Tensor<D> {
         float(values.iter().map(|&value| value as f32).collect(), shape, device).require_grad()
     }
+    fn log_weights<const D:usize>(values:&[f64],shape:[usize;D],device:&Device)->Tensor<D> {
+        // Parameters start as independent leaves, not the normalization graph
+        // used to calculate their numeric fixture values.
+        let mut normalized=Vec::with_capacity(values.len());
+        for row in values.chunks_exact(shape[D-1]) {
+            let maximum=row.iter().copied().fold(f64::NEG_INFINITY,f64::max);
+            let total=row.iter().map(|value|(*value-maximum).exp()).sum::<f64>().ln();
+            normalized.extend(row.iter().map(|value|(*value-maximum-total) as f32));
+        }
+        float(normalized,shape,device).require_grad()
+    }
     fn full_relation_domain(context:&SourcePointerContext,count:usize)->RelationDomains {
         RelationDomains::all_source(context,count,0)
     }
@@ -3000,8 +3011,8 @@ mod tests {
         for endpoint in &mut model.endpoints {
             endpoint.weight = Param::from_tensor(tensor(take(4), [2, 2], device));
         }
-        model.initial_log_weights = Param::from_tensor(LogValue::from_tensor(tensor(take(2), [2], device)).normalized(0).value());
-        model.transition_log_weights = Param::from_tensor(LogValue::from_tensor(tensor(take(4), [2, 2], device)).normalized(1).value());
+        model.initial_log_weights = Param::from_tensor(log_weights(take(2), [2], device));
+        model.transition_log_weights = Param::from_tensor(log_weights(take(4), [2, 2], device));
         model.gates[0].weight = Param::from_tensor(tensor(take(4), [2, 2], device));
         model.gates[0].bias = Some(Param::from_tensor(tensor(take(2), [2], device)));
         // K2/b2 is a one-cell gate grid, so its common scalar cancels in each row.
@@ -3087,9 +3098,9 @@ mod tests {
         }
         // Perturb the one learned base table, then read every heterogeneous edge
         // again. A base transition change must propagate to all four consumers.
-        model.transition_log_weights = Param::from_tensor(LogValue::from_tensor(tensor(&(0..16).map(|index|
+        model.transition_log_weights = Param::from_tensor(log_weights(&(0..16).map(|index|
             if (index / 4) / 2 == (index % 4) / 2 { 3.0f64.ln() } else { 0.0 }).collect::<Vec<_>>(),
-            [4, 4], device)).normalized(1).value());
+            [4, 4], device));
         let call = model.call(tensor(&[0.0, 0.0], [1, 1, 2], device), logits, &tokens,
             &tables,&relation_vectors(&model,3),&full_relation_domain(&context,3),&Tensor::ones([1,1],device),&empty);
         for edge in 0..4 {
@@ -3102,7 +3113,7 @@ mod tests {
         }
         // A huge common learned base must not erase the contextual Eq. (11)
         // gate. The same cross-odds still hold after base/gate cancellation.
-        model.transition_log_weights = Param::from_tensor(LogValue::from_tensor(tensor(&[1.0e8;16],[4,4],device)).normalized(1).value());
+        model.transition_log_weights = Param::from_tensor(log_weights(&[1.0e8;16],[4,4],device));
         let call=model.call(tensor(&[1.0,0.0],[1,1,2],device),
             tensor(&[0.0,0.0,f64::NEG_INFINITY],[1,1,3],device),&tokens,&tables,&relation_vectors(&model,3),&full_relation_domain(&context,3),&Tensor::ones([1,1],device),&empty);
         for edge in 0..4 {
@@ -3277,7 +3288,7 @@ mod tests {
     fn internal_rare_paths_case(device:&Device) {
         let scale=1.0e8;
         let mut model=JointCircuitConfig::new(2).with_states(2).init(device);
-        model.transition_log_weights=Param::from_tensor(LogValue::from_tensor(tensor(&[0.0,-scale,-scale,0.0],[2,2],device)).normalized(1).value());
+        model.transition_log_weights=Param::from_tensor(log_weights(&[0.0,-scale,-scale,0.0],[2,2],device));
         model.relation_projection.weight=Param::from_tensor(tensor(&[0.0,-scale,-scale,0.0],[2,2],device));
         for endpoint in &mut model.endpoints {
             endpoint.weight=Param::from_tensor(tensor(&[0.0,-scale,-scale,0.0],[2,2],device));
@@ -3323,7 +3334,7 @@ mod tests {
     fn anti_aligned_union_offsets_case(device:&Device) {
         let mut model=JointCircuitConfig::new(3).with_states(2).init(device);
         model.initial_log_weights=Param::from_tensor(tensor(&[0.25f64.ln(),0.75f64.ln()],[2],device));
-        model.transition_log_weights=Param::from_tensor(LogValue::from_tensor(tensor(&[0.0,-80.0,-80.0,0.0],[2,2],device)).normalized(1).value());
+        model.transition_log_weights=Param::from_tensor(log_weights(&[0.0,-80.0,-80.0,0.0],[2,2],device));
         model.relation_projection.weight=Param::from_tensor(tensor(&[0.0;6],[3,2],device));
         for endpoint in &mut model.endpoints {
             endpoint.weight=Param::from_tensor(tensor(&[0.0;6],[3,2],device));
@@ -4275,9 +4286,9 @@ mod tests {
     fn fused_consumers_case(device: &Device) {
         let states = 64;
         let mut model = JointCircuitConfig::new(2).with_states(states).init(device);
-        model.initial_log_weights = Param::from_tensor(LogValue::from_tensor(tensor(&(0..states).map(|i| (i % 17) as f64 / -9.0).collect::<Vec<_>>(), [states], device)).normalized(0).value());
-        model.transition_log_weights = Param::from_tensor(LogValue::from_tensor(tensor(&(0..states * states)
-            .map(|i| ((i * 13 % 71) as f64 - 35.0) / 11.0).collect::<Vec<_>>(), [states, states], device)).normalized(1).value());
+        model.initial_log_weights = Param::from_tensor(log_weights(&(0..states).map(|i| (i % 17) as f64 / -9.0).collect::<Vec<_>>(), [states], device));
+        model.transition_log_weights = Param::from_tensor(log_weights(&(0..states * states)
+            .map(|i| ((i * 13 % 71) as f64 - 35.0) / 11.0).collect::<Vec<_>>(), [states, states], device));
         let (call, _, inputs) = fixture_with_inputs(&model, device);
         let supplied = evidence([0; 5], [false, true, false, false, false], device);
         for known in [[false; 5], [false, true, true, true, true], [true; 5]] {

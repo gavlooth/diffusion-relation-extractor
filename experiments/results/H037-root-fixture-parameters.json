@@ -1,0 +1,12 @@
+{
+ "entry":"H037-dual-flow-runtime",
+ "source_commit":"74997ca17c81fad4352438d9579b46c7ebdd741d",
+ "build":"PASS407.89s; test compilation310.70s; FINISH2026-11-16T19:47:11+01:00",
+ "new_cuda_passes":[{"name":"intrinsic_dual_flow_document_aliases_supplied_empty_and_identity_cuda","seconds":4.04},{"name":"intrinsic_dual_flow_original_scalar_roundoff_zeroes_both_channels_cuda","seconds":3.21},{"name":"intrinsic_dual_flow_raw_alias_supplied_domain_identity_and_neural_cuda","seconds":9.0}],
+ "failure":{"name":"shared_root_fp64_oracle_gpu","seconds":0.31,"message":"Can't convert a non leaf tensor into a tracked tensor"},
+ "cause":"READ FROM SOURCE: eight test-only initial/transition Param::from_tensor constructors register the result of a tracked normalization operation. A model parameter must start as an independent leaf. Native initializer already uses leaf Tensor::full, so this is not a production initialization/optimizer defect.",
+ "repair":"Compute equivalent stable log-softmax numeric fixture rows on the host before constructing a fresh leaf tensor, for all eight identical constructors including the unrunS64 fixture. No loss detach or gradient assertion removed. Independent FP64 reference equations, assertions, tolerances, source/target inventories and production code remain unchanged. Finite differences in historical raw-logit coordinates agree with log-weight leaf gradients because contextual row normalization makes the likelihood invariant to a shared row shift.",
+ "provenance":"Exact full-file comparison allows only the private numeric leaf helper and literal eight-constructor transformation. All CPU and six completed CUDA executions retain original identities; reused GPU laws additionally require identical production kernels. No new cases/deadlines. Focus failed seventh root law then every remaining unrun CUDA/native/authentic/public/latest-cursor/validation identity.",
+ "restoration":{"time":"2026-11-16T19:51:16+01:00","active_original_pid":2128296,"restarts":0,"original_timers":"both active","actuation":"none"},
+ "quality":"No quality result for new dual-flow; completed earlier AdamW harmful-refinement evidence remains separate. No cutover on a focused test alone."
+}
