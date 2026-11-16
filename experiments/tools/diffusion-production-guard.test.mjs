@@ -31,7 +31,7 @@ async function fixture(run) {
     await writeFile(join(original, 'manifest.json'), originalManifest);
     await writeFile(join(output, 'latest/manifest.json'), JSON.stringify({ format: 'dre-triplet-checkpoint-bundle-1', phase: 2,
       optimizer_steps: 6568, files: [{ file: 'model.bpk', sha256: sha('component-model') }],
-      ablation_switches: { model: 'multilingual_semantic_relation_gaussian_soft_diffusion_z16_v10',
+      ablation_switches: { model: 'multilingual_semantic_relation_gaussian_soft_diffusion_z16_v11',
         report_policy: 'actual_noise_calls_fixed_document_targets_first_last_v1', reverse_transitions: '12' } }));
     await writeFile(join(output, 'latest/resume.json'), JSON.stringify({ next_step: 6568 }));
     const commit = '1'.repeat(40), tree = '2'.repeat(40);

@@ -5,7 +5,7 @@ import { summarizer } from "./scheduled-diffusion-summary.mjs";
 const sha = (value) => createHash("sha256").update(value).digest("hex");
 const options = { modelSha256: sha("model"), evaluatorSha256: sha("evaluator"), cohortSha256: sha("cohort") };
 const mechanism = {
-  model: "multilingual_semantic_relation_gaussian_soft_diffusion_z16_v10",
+  model: "multilingual_semantic_relation_gaussian_soft_diffusion_z16_v11",
   state_policy: "canonical_raw_boundary_none_inactive_centered_y_log_simplex_v1",
   forward_policy: "support_calibrated_gaussian_markov_terminal_erasure_v1",
   reverse_policy: "whole_document_clean_joint_gaussian_bridge_mixture_v1",

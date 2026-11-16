@@ -16,7 +16,7 @@ export const SERVICE = "dre-shared-scorer-20261101.service";
 const RUNNER_LOCK = "/home/christos/dre-scratch/experiments/runner.lock";
 const TOKEN_ENV = "DRE_SCHEDULED_DIFFUSION_EVALUATION_TOKEN";
 const SELF = fileURLToPath(import.meta.url);
-const MODEL = "multilingual_semantic_relation_gaussian_soft_diffusion_z16_v10";
+const MODEL = "multilingual_semantic_relation_gaussian_soft_diffusion_z16_v11";
 const fail = (message) => { throw new Error(message); };
 const assert = (condition, message) => { if (!condition) fail(message); };
 const nonnegative = (value) => Number.isSafeInteger(value) && value >= 0;

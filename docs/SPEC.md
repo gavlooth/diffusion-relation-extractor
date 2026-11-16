@@ -44,11 +44,11 @@ Tuple complements preserve exact boundaries: `P=0` gives loss0 and `P=1` gives p
 
 Native loading requires the new model, state, schedule, objective, RNG, output and reporting identities and the exact grid solver identity/hash. Conversion is explicit and writes a new immutable-source destination; preserve compatible parameter and Adam payloads and cursor/schedule, remove obsolete EMPTY-depth entries, initialize new coordinates and reset incomparable selection values with provenance. This is a warm start under a new objective, not bitwise continuation.
 
-The current implementation is H033 Gaussian full-joint K12, modelv10. The verified frozen input is sourcev9, not an alternate native model; both retain encoder640/head512. The retained learned-output policy's v9 suffix is independent of the model version.
+The current implementation is H033 Gaussian full-joint K12 plus H036 intrinsic dual-flow, modelv11. The frozen input is sourcev9; the undeployed circuit-AdamW Gaussianv10 candidate is superseded. Encoder640/head512 and the learned-output policy's independent v9 identity remain unchanged.
 
 | Identity | Current value |
 |---|---|
-| Model | `multilingual_semantic_relation_gaussian_soft_diffusion_z16_v10` |
+| Model | `multilingual_semantic_relation_gaussian_soft_diffusion_z16_v11` |
 | Learned output | `text_conditioned_relation_definition_projection_v9` |
 | Objective | `document_proper_clean_ce_k_completion_entropy_half_direct_own_v6` |
 | Random keys | `document_occurrence_logical_slot_semantic_field_noise_purpose_v4` |
@@ -60,6 +60,7 @@ The current implementation is H033 Gaussian full-joint K12, modelv10. The verifi
 | Completion | `frozen_hidden_canonical_joint_completion_with_entropy_v1` |
 | Reporting | `actual_noise_calls_fixed_document_targets_first_last_v1` |
 | Validation selection | `gaussian_diffusion_native_validation_micro_f1_v2` |
+| Intrinsic optimizer | `codpula_eq9_base_td_reach_alpha005_no_momentum_neural_adamw_v1` |
 | Grid family | `unit-scale-map-excess-linear-v1` |
 | Grid solver | `normal-cdf-cephes-simpson64-check128-bisect48-f64-v1` |
 | Finite Gaussian noise | `indexed-mix32-open23-f32-box-muller-atanh8-signed-angle-ordered-center-v2` |
@@ -69,6 +70,8 @@ The portable finite-noise implementation uses exact open23-bit midpoint uniforms
 Adam beta values must be finite in `[0,1)` and epsilon finite and positive, including after the FP32 conversion used by the optimizer. Weight decay is finite and nonnegative (also after FP32 conversion); gradient clip norm and learning rate are finite and positive; the final learning-rate fraction is in `[0,1]`. Zero warmup and a zero final rate remain supported. The deployed `.9`, `.999`, `1e-8` beta/epsilon values remain valid.
 
 Native training resume requires checksummed optimizer/resume members and a resume cursor equal to the manifest update count. Serialized Adam entries must match model ID, path, shape and dtype and contain rank, local clock and moments; conversion rejects missing or partial required source state.
+
+Modelv11 records a checksummed `optimizer_inventory.json` with every native parameter ID/path/shape/dtype and present-versus-unused neural Adam ownership. Intrinsic `initial_log_weights` and `transition_log_weights` must have no Adam entries. Conversion row-normalizes their historical raw logits into log probabilities while retaining IDs: this intentionally transforms PC tensor bytes while preserving the represented law; it is not a claim of PC byte identity. Unchanged neural tensors/moments/clocks and full-width progress remain exact. Migration format `dre-gaussian-soft-diffusion-migration-2` records both transformations and deletion of obsolete PC Adam state; no momentum state is initialized because the selected Eq.(9) has none. A fresh never-trained neural parameter may truthfully lack an entire Adam entry, but partial or deleted recorded trained state is invalid.
 
 Historical depth-only and capacity migrations are provenance, not alternate runtime architectures. The true-diffusion converter must inspect the actual source identity and tensor shapes rather than reinterpret an old head.
 

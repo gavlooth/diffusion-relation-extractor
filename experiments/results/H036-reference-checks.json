@@ -1,0 +1,100 @@
+{
+  "entry": "H036",
+  "run_id": "f98ea9b6-9462-4ac5-9ea5-ffa8e6ca49c3",
+  "tier": "FP64 CPU mathematical reference only",
+  "checks": [
+    {
+      "name": "canonical_math",
+      "status": "PASS",
+      "maximum_channel_error": 1.7763568394002505e-15,
+      "maximum_absolute_mass_error": 2.220446049250313e-16,
+      "maximum_component_error": 1.7763568394002505e-15,
+      "tolerance": 2e-11
+    },
+    {
+      "name": "signed_derivative",
+      "status": "PASS",
+      "maximum_error": 2.666329101952414e-10,
+      "step": 0.00001,
+      "tolerance": 2e-7
+    },
+    {
+      "name": "tied_edges_aliases_empty_partial_supplied",
+      "status": "PASS",
+      "transition_uses": 8,
+      "initial_uses": 2,
+      "physical_tuples_per_slot": 162,
+      "duplicate_alternatives": 3
+    },
+    {
+      "name": "identity_zero_alpha_zero_flow",
+      "status": "PASS",
+      "exact": true,
+      "scope": "Explicit identity metadata shortcut only, not production identity detection."
+    },
+    {
+      "name": "reach",
+      "status": "PASS",
+      "initial": 1,
+      "tied_transition_rows": [
+        2.4933337500000006,
+        1.5066662500000003
+      ],
+      "total": 4.000000000000001
+    },
+    {
+      "name": "logspace_update",
+      "status": "PASS",
+      "smallest_initial_weight": 1e-300,
+      "maximum_row_sum_error": 0,
+      "tolerance": 4e-15
+    },
+    {
+      "name": "finite_step_non_equivalence_and_expansion",
+      "status": "PASS",
+      "same_signed_gradient_update_difference": 0.0002582257868221638,
+      "first_order_errors": [
+        4.4884479466489324e-10,
+        1.1221440443520692e-10
+      ],
+      "half_step_error_ratio": 0.2500071422661502
+    },
+    {
+      "name": "rational_four_state",
+      "status": "PASS",
+      "event_mass": 0.158203125,
+      "expected_mass": "81/512",
+      "maximum_update_error": 5.551115123125783e-17,
+      "expected_A_row": [
+        "2193/8404",
+        "2193/8404",
+        "2009/8404",
+        "2009/8404"
+      ]
+    },
+    {
+      "name": "coherent_supplied_pairs",
+      "status": "PASS",
+      "maximum_channel_error": 8.881784197001252e-16,
+      "illegal_cross_pair_excluded": true,
+      "empty_bypasses_positive_pair": true,
+      "distinct_pair_alternatives": 2,
+      "duplicate_deduplicated": true
+    }
+  ],
+  "test_runner_exit_code": 0,
+  "quality": "No model/device/runtime or quality conclusion.",
+  "runtime": {
+    "bun": "1.4.4",
+    "platform": "linux",
+    "arch": "x64"
+  },
+  "sources": {
+    "../ledger/H036-paper-dual-flow.json": "62361541f0726a8145325ea897322d795ec3ee4ecb2b62c5c06859ecc69bec60",
+    "paper-dual-flow-reference.mjs": "dd8452fa2ab3a675e0a9c7a64ed6b6c3020bd0083aa414aa00f546b5abeabc62",
+    "paper-dual-flow-oracle.mjs": "ec97c6c971625fbc5db62f5726758401ceb53d54d4e77003e67b3ccde5e673b8",
+    "paper-dual-flow-reference.test.mjs": "201d1bd24e8d4a60708c4348382675a4b8afd2d61fcffc48eddbf3c2ca24f5b0",
+    "paper-dual-flow-checks.mjs": "cde5d56eff20a06e06a209af62786cad2ebb714c7e5192a08114338cb2d1a7bd"
+  },
+  "overall": "PASS"
+}

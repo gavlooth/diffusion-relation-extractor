@@ -1,0 +1,13 @@
+{
+  "entry":"H035",
+  "candidate_commit":"0afb955",
+  "status":"PARTIAL_SUPERSEDED_NO_DEPLOYMENT",
+  "raw_receipt":"H035-spark-superseded-candidate.json",
+  "raw_receipt_capture_note":"The interrupted operator left its raw receipt status RUNNING; that stale field is not an active job or PASS. Preserve it unchanged as raw evidence.",
+  "observed_completed_paths":["immutable-source converter at original next_step7685","actual CUDA optimizer update/save7686","actual saved CUDA resume/update/save7687","public extraction with exactly12 calls"],
+  "not_completed":["final manual native54 evaluation interrupted during owner-approved optimizer revision","service cutover","indefinite new run observation"],
+  "hold":{"pipeline_pid":1807154,"method":"Stopped outer automatic pipeline before any ACTUATION_STARTED/SWITCHED, then terminated superseded evaluation and aborted owned window as instructed.","cutover_markers_absent":true},
+  "restoration":{"original_service_restored":"2026-11-16T15:29:35+01:00","own_gpu_and_runner_leases_released":true,"normal_scheduled40_due_evaluation":"Original timers immediately executed their due boundary7680 evaluation and restored the old trainer afterward.","observed_active":"2026-11-16T15:51:53+01:00","main_pid":1864619,"restarts":0,"scheduled40_timer":"active","heartbeat_timer":"active","scheduled40_service":"inactive"},
+  "next_candidate":"Exact Eq9 intrinsic dual-flow/neural AdamW revision, not this intermediate circuit-AdamW candidate. Eventual conversion must use then-current original production latest, never this diagnostic candidate.",
+  "quality":"No quality or deployment conclusion from these partial checks."
+}

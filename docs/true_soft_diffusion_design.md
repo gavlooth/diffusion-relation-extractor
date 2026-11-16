@@ -224,7 +224,7 @@ The first variational gap is \(\mathrm{KL}(r\Vert p_\theta(X\mid B,C))\) for B. 
 
 ## 9. Implementation change list and clean cutover
 
-**READ FROM A SOURCE:** Locations below refer to the pinned production source. **GUESS — implementation scope:** these are required future edits; no model code is changed by this design task.
+**READ FROM A SOURCE — implementation record:** Locations in this table refer to the pinned source and describe the implemented H033 replacement, not a second future code path. H034/H035 retain actual runtime evidence for that source. The later H036 intrinsic-optimizer change below supersedes only circuit AdamW and its checkpoint semantics; it requires its own affected-path verification before deployment.
 
 | Evidence | Files | Change and deletion |
 |---|---|---|
@@ -242,7 +242,7 @@ The first variational gap is \(\mathrm{KL}(r\Vert p_\theta(X\mid B,C))\) for B. 
 ### Saved-state migration
 
 1. **READ FROM A SOURCE / definition:** Pin a complete frozen source bundle, source commit, all member hashes, parameter/optimizer inventories, full-width loader/RNG cursor and resume progress. Write a different destination; never mutate `latest` or the source.
-2. **PROVEN — definition:** Preserve unrelated encoder/source/graph/circuit/pointer/auxiliary parameter payloads, IDs, dtypes, ranks, moments and tensor-local clocks exactly. Preserve optimizer hyperparameters, consumed tokens, data/packing/recovery cursor, elapsed time and learning-rate schedule. This is a warm start under a new objective, not bitwise old-objective continuation.
+2. **READ FROM A SOURCE — current H036 migration definition:** Preserve unchanged neural encoder/source/graph/pointer/auxiliary/circuit-generator payloads, IDs, dtypes, moments and tensor-local clocks exactly. Intrinsic initial/transition logits are intentionally transformed to normalized log weights with retained IDs; their obsolete Adam state is deleted, not preserved. Preserve neural optimizer hyperparameters, consumed tokens, full-width data/packing/recovery cursor, elapsed time and learning-rate schedule. This is a warm start under a new objective/optimizer, not bitwise old-objective continuation. The original all-circuit-payload/Adam-preservation statement is historical and superseded for these two intrinsic tensors only.
 3. **PROVEN — definition:** Remove the EMPTY-depth vector and all optimizer entries for its ID. Slice relation/token/byte visibility/evidence family tensors and their first/second/optional maximum moments to relation/endpoint coordinates, retaining meaningful relation/token-family coordinates and their clocks; delete obsolete byte-family coordinates. New time MLP and genuinely new input/embedding parameters receive new IDs, stated initialization, zero moments and clock0. The per-example latent is not a checkpoint parameter.
 4. **GUESS — initialization:** Retain constant query bias and unchanged learned graph interaction, use ordinary existing linear/embedding initializers for new parameters, and retain the gate/evidence effective initial values stated above where new coordinates are needed. Warm-start usefulness is unmeasured; there is no first-call parity promise.
 5. **PROVEN — definition:** Write a retained/removed/initialized coordinate manifest and full new mechanism identity; reject missing or partial optimizer state. Reset only old best/latest selection values under a new selection identity, keep old values in provenance, and begin a new best directory. Preserve data progress and indefinite-run setting. Old bundles fail native load; migration is explicit and current-only.
@@ -310,7 +310,7 @@ The first variational gap is \(\mathrm{KL}(r\Vert p_\theta(X\mid B,C))\) for B. 
 
 ## 12. Conditional deployment and commit-only rollback
 
-**READ FROM A SOURCE — owner decision and H035:** Deployment remains blocked while any required H034 CPU/device/native/executable check or authentic H035 Vulkan check is missing or failed. Source inspection, H033 and ordinary Bun scheduler/guard tests are not actual model execution. After three full-size CPU sampler timeouts and two capped tiny diagnostic cycles, the owner directed a single-check Vulkan amendment with unchanged counts/seeds/FP64 oracle/tolerances and independent reapproval. H034-sampler-backend-amendment.md records why unresolved full-size CPU emulation is not a usable admission backend here, without claiming intrinsic unsupported kernels. Negative attempts remain history; no third CPU cycle or whole-fixture retry follows.
+**READ FROM A SOURCE — assistant verification procedure and H035 history:** Source inspection, H033 and ordinary Bun scheduler/guard checks are not model execution. CPU diagnostic caps, earlier local-Vulkan admission and numerical criteria were assistant verification instructions, not literal owner decisions. Their negative attempts and prospective reviews remain recorded. The owner identified the production target as the remote Spark GPU; actual CUDA evidence supersedes local-Vulkan admission. H034's completed CUDA/native/public evidence applies only to unchanged relevant paths. The owner subsequently approved the H036 circuit-optimizer revision below, so the intermediate circuit-AdamW candidate must not deploy.
 
 **READ FROM A SOURCE — operational identities:** The existing trainer is `dre-shared-scorer-20261101.service`. Its original root is `/home/christos/dre-scratch/triplet-runs/soft-diffusion-20261114-defect-fixes-e5afc725`; its original `run/latest` is never modified by migration or the new trainer. The matching timers are `dre-soft-diffusion-scheduled40-20261112.timer` and `dre-soft-diffusion-heartbeat-20261112.timer`; similarly named unrelated services/timers remain untouched. Read current unit contents before any action rather than treating these observations as a timeless host configuration.
 
@@ -351,3 +351,64 @@ The first variational gap is \(\mathrm{KL}(r\Vert p_\theta(X\mid B,C))\) for B. 
 **READ FROM A SOURCE / symbolic derivation — canonical query repair:** Supplying boundary3 for subject-end and object-start conditions on four raw token/byte encodings because boundary3 has two aliases. The hard byte kernels already normalize over those four; `canonical_raw_events` incorrectly left a fully observed single encoding unchanged. Therefore its query measured one encoding's conditional mass instead of the canonical event's probability1. The repaired query closes observed boundary aliases and deduplicates overlapping/already-expanded unions, retaining correlated alternatives, unknown-field integration, singleton positive NONE, EMPTY endpoint integration and incoherent positive outcomes. The independent oracle and assertions remain unchanged; the source repair is not a runtime PASS. Exact-source Spark build and affected/remaining CUDA, native, CLI and authentic gates still precede deployment.
 
 **MEASURED — repaired-source Spark window, 2026-11-16:** The canonical supplied-event regression now passes unchanged, as do canonical sampled entropy and seventeen of nineteen device cases. The next test stopped on an obsolete proposal-count assertion: actual28 equals two queries times the approved final-call14draws; old80 incorrectly reused matching-only40. The supplied-inventory and ontology test callers now use `output_draws(call)`, verify every call index, and additionally require the full160proposal budget. Production code, independent numerical oracles, tolerances and matching40 are unchanged. The old trainer/timers were restored13:18:40CET; native/public/authentic execution and deployment are still pending. See `H034-spark-cuda-query-window.json` and `H034-spark-proposal-count-correction.json`.
+
+## 14. Intrinsic circuit dual-flow revision — 2026-11-16
+
+**READ FROM A SOURCE — owner scope:** After questioning circuit AdamW and inherited full-support rationale, the owner said “ok make the suggested changes”. The preceding recommendation was paper dual-flow for intrinsic circuit parameters, neural AdamW for neural generators, with task variables/EMPTY/supplied constraints/canonical aliases, shared document latent and revisable Gaussian12 retained. This is not approval to change the loss, fixed source geometry, open inventory or master-state support. The intermediate Gaussianv10 circuit-AdamW candidate was held before any service actuation; it is not the deployment candidate.
+
+### Parameter classification and exact selected optimizer
+
+**READ FROM A SOURCE — S2 §3 Eq.(9), §4 Eq.(10)/(11), App.F.2/G and current parameter map:** Intrinsic parameters are only the 64-way initial mixture \(a\) and the shared64×64 transition rows \(W\). Store normalized finite log weights in `initial_log_weights` and `transition_log_weights`, not unconstrained logits updated by Eq.(9). Runtime relation/endpoint projection matrices, contextual gates, shared-document root generators and the remaining denoiser/encoder modules remain neural AdamW. Their signed matrix entries are not categorical PC probabilities. Dynamic source pointers and open relation inventories motivate retaining these neural leaf generators; this is a task-specific representation, not a literal reproduction of the paper's persistent vocabulary-sized \(\pi_n\) tables. No new intrinsic leaf table or top-k computation is introduced.
+
+**READ FROM A SOURCE — selected configuration:** Use exact Eq.(9), \(\alpha=0.05\), \(T=1/\rho\), no momentum, no EMA, no circuit weight decay. Here \(\rho\) is pre-update intrinsic base-chain generative reach: \(d_0=a,\ d_{e+1}=d_eW\); initial-row reach is1 and tied transition-row reach is \(\rho_i=\sum_{e=0}^{3}d_e(i)\). Sum all four uses, not their average; do not multiply this intrinsic-chain preconditioner by document slot count. This is a declared tied-parameter/base-chain convention, not contextual posterior occupancy or a learned/EMA statistic.
+
+**GUESS — starting step size, not a reproduced experiment:** Codpula Table5 reports a joint-SDAR “EM step size”0.05, while its shared settings report Anemone momentum0.9 without a complete dual-channel implementation formula. PyJuice interpolation0.05 can correspond to Eq.(9)alpha1/19 rather than0.05. The selected Eq.(9)alpha0.05 is explicit and unclaimed as optimal for extraction; no momentum extension is invented. The first CUDA updates measure validity/cost, not a quality advantage or complete paper-experiment replication.
+
+### Canonical positive and negative channels
+
+**PROVEN — derivation and H036 FP64 reference:** For fixed neural outputs, actual contextual transitions are
+\[
+ P_o(i,j)=\frac{W_{ij}\exp g_o(i,j)}{\sum_jW_{ij}\exp g_o(i,j)}.
+\]
+The final initial mixture under document root \(z\) is
+\[
+ r_o(z,k)=\frac{a_k\exp[h_o(k)+\delta_o(z,k)]}
+                  {\sum_k a_k\exp[h_o(k)+\delta_o(z,k)]}.
+\]
+The nested initial softmax cancels algebraically; flow extraction uses this single effective row normalization. Adding a redundant base softmax or arbitrary equal terms to both channels can preserve a signed gradient but changes a finite Eq.(9) update.
+
+**PROVEN — derivation and H036 FP64 reference:** Let \(E\) contain current support/conditioning, and \(N=E\cap A\) the queried canonical event. For \(S\in\{N,E\}\), let \(I_o^S(z,k)\) be posterior initial counts, \(C_o^S(i,j)\) the summed four-edge counts, \(U_o^S(z)=\sum_kI_o^S(z,k)\), and \(V_o^S(i)=\sum_jC_o^S(i,j)\), including the exact nonnegative objective coefficient. Then the ascent channels are
+\[
+\begin{aligned}
+ F_a^+&=\sum_{o,z}(I_o^N+U_o^E r_o),&
+ F_a^-&=\sum_{o,z}(I_o^E+U_o^N r_o),\\
+ F_W^+&=\sum_o(C_o^N+V_o^E P_o),&
+ F_W^-&=\sum_o(C_o^E+V_o^N P_o).
+\end{aligned}
+\]
+They are individually nonnegative and \(F^+-F^-=\partial\log P(A\mid E)/\partial\log\omega\). The negative log-likelihood has the opposite signed gradient. Compute contextual normalizer terms before summing owners/root states. Keep every real slot in a document posterior, including unknown or fully supplied slots, whenever another event in that document is informative. Canonical alias sums and EMPTY's marginalized endpoint chain contribute all latent paths.
+
+**READ FROM A SOURCE — semantic identity convention:** Compile \(E\cap A=E\) to exact zero in both channels after validating conditioning support. Determine this from canonical support/constraint identity, not rounded NLL0, probability1 or signed gradient0. Drop redundant event groups, not document slots. Equal common channels from a redundant query would change the finite update when added to informative terms, so eventless logical documents must contribute zero independently of physical packing.
+
+**PROVEN — Eq.(9) and H036 reference:** For each positive row,
+\[
+ \omega_i'=\operatorname{RowNorm}\!\left[
+ \omega_i\frac{1+\alpha F_i^+/(\rho_i\omega_i)}
+                    {1+\alpha F_i^-/(\rho_i\omega_i)}
+ \right].
+\]
+With finite nonnegative channels and positive reach/weights the update is positive and normalized. Zero alpha or two zero channels leaves the row exactly unchanged. A structurally unreachable row with zero channels remains unchanged; nonzero flow at zero reach is invalid, not repaired by epsilon. Use log-add-exp with \(\log\omega+\log\rho\) and \(\log\alpha+\log F^\pm\); no probability floor is needed. Production traces retain log counts rather than logging already underflowed f32 adjoints. The original signed neural VJP remains separate.
+
+### Unchanged objective and neural updates
+
+**READ FROM A SOURCE — exact scalar-chain composition:** Direct documents contribute \((2K/D)Q_{\rm complete}\); the detached completion entropy contributes no gradient/flow. Own documents contribute \((2/D)Q_{\rm observed}\). Unknown partial labels remain integrated. Negative tuple auxiliaries use their existing primitive scalar chain: \(-\log(1-p)\) reverses the event pair with nonnegative coefficient \(\kappa\), including the existing degree-eight rare-event series derivative \(\kappa=\sum_{k=1}^{8}p^k\), not an unapproved replacement by \(p/(1-p)\). Existing source-false group/document normalizers remain exact. Coefficients are carried as log reward/penalty seeds so rare terms are not silently erased by an intermediate exponential.
+
+**READ FROM A SOURCE — zero intrinsic paths:** Coverage uses neural token logits before the circuit; the alias/entity linker uses source neural features; duplicate circuit features and evidence candidate probabilities are already detached. These auxiliaries therefore have zero intrinsic channels but retain their current neural scalar losses/gradient treatment. No new detach or omitted loss is introduced. Accumulate un-clipped channels across physical microbatches under the existing logical-document normalization, then make one pre-update Eq.(9) step. Preserve the old global neural clipping membership/scale using intrinsic legacy-logit gradients for norm accounting only, remove their Adam ownership, apply unchanged neural AdamW and the independently prepared intrinsic update transactionally.
+
+### Native ABI, evidence and remaining admission
+
+**READ FROM A SOURCE — checkpoint ABI:** Current model is `multilingual_semantic_relation_gaussian_soft_diffusion_z16_v11` with `codpula_eq9_base_td_reach_alpha005_no_momentum_neural_adamw_v1`. Migration format `dre-gaussian-soft-diffusion-migration-2` records intentional historical-logit→normalized-log-weight transformations and retained IDs, deleted intrinsic Adam entries, and exact retained neural tensors/moments/clocks/progress. New Gaussian parameters still receive fresh IDs/zero moments/local clock0. A checksummed `optimizer_inventory.json` records every model parameter and actual neural Adam ownership; truthful entire unused-neural absence is distinct from partial/deleted recorded trained state. No circuit momentum state exists. Selection metric identityv2 remains because optimizer choice does not redefine evaluation.
+
+**MEASURED — cheap prerequisite, not runtime proof:** H036's independently reviewed FP64 tier passed9/9 with childexit0. Maximum individual-channel/component error was \(1.7764\times10^{-15}\), absolute-mass error \(2.2204\times10^{-16}\), signed finite-difference error \(2.6663\times10^{-10}\). The four-state hand oracle has event mass81/512, channels11/8 versus9/8 and1/8 versus3/8, and Eq.(9)alpha0.05 updated A-row entries2193/8404 and2009/8404. Coherent supplied pairs reject crossed combinations while EMPTY bypasses positive endpoint restrictions. The first run's nine mathematical passes were not overall admission: receipt hashing failed and is retained as negative evidence before the mechanical typed-array repair. See `H036-reference-checks.json` and `H036-reference-first-failure.json`.
+
+**READ FROM A SOURCE — execution separation:** The CPU reference injects tiny log-flow values and explicit identity metadata; it does not prove production flow extraction, identity detection, Rust/device precision, neural optimizer preservation or mixed-checkpoint resume. Those require the separately registered affected-path CPU and Spark CUDA checks, actual latest-production conversion/update/save/resume/twelve-call extraction and paired native54 reporting before the eventual cutover. Previously completed H034/H035 evidence is reused only for unchanged relevant paths; no automatic full-suite rerun or local Vulkan investigation follows. Source compilation, finite smoke losses and a normalized circuit do not establish a correct learned posterior, reduced self-reinforcement or improved quality.

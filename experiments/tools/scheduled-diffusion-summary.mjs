@@ -4,7 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 // Identities serialized by src/config.rs and checkpoint_bundle::ablation_switches.
 // A twelve-row historical report is not evidence of the current mechanism.
 const currentMechanism = {
-  model: "multilingual_semantic_relation_gaussian_soft_diffusion_z16_v10",
+  model: "multilingual_semantic_relation_gaussian_soft_diffusion_z16_v11",
   state_policy: "canonical_raw_boundary_none_inactive_centered_y_log_simplex_v1",
   forward_policy: "support_calibrated_gaussian_markov_terminal_erasure_v1",
   reverse_policy: "whole_document_clean_joint_gaussian_bridge_mixture_v1",
