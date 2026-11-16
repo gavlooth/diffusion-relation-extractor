@@ -1,0 +1,16 @@
+{
+  "entry":"H037",
+  "source_commit":"dce464f",
+  "host":"dgx-christos",
+  "status":"FAIL_COMPILE",
+  "command":"taskset -c0-4,10-14 nice -n10 ionice -c2 -n4 bash /home/christos/dre-scratch/gaussian-cuda-build-20261116/spark-dual-flow-build.sh",
+  "cargo_command":"cargo build --locked --release --features cuda -j5 --bin prod_train --bin extract --bin migrate_soft_diffusion --bin triplet_influence --bin eval_modes",
+  "log":"/home/christos/dre-scratch/gaussian-cuda-build-20261116/dual-flow-build.log",
+  "exit_code":101,
+  "whole_command_seconds":68.78,
+  "cargo_wall_seconds":38.43,
+  "errors":38,
+  "cause":"New circuit_logflow.rs imported both Burn and Cube Tensor through glob imports; mutable Cube scalar constants also inferred native host f32 instead of expanded device scalar.",
+  "repair":"Explicit Burn Tensor/Int imports and explicit Cube cast_from initialization, matching existing kernel convention. Mathematical expressions/flow decomposition unchanged.",
+  "runtime_evidence":"No new CPU/Rust/device/model check executed; no GPU pause or production change."
+}

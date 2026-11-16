@@ -2,7 +2,7 @@
 //!
 //! These are independent channels of the canonical probability graph, not the
 //! positive and negative parts of a signed gradient. `-inf` is an exact zero.
-use burn::prelude::*;
+use burn::prelude::{Device,Int,Shape,Tensor};
 use crate::circuit_log::LogValue;
 
 #[derive(Debug,Clone)]
@@ -92,7 +92,7 @@ fn log_add_scalar(a:f32,b:f32)->f32 {
 fn group_kernel(groups:&View<i32>,heads:&mut View<i32>,next:&mut View<i32>) {
     let group=ABSOLUTE_POS as usize;
     if group<heads.len() {
-        let mut previous=-1i32;heads[group]=-1;
+        let mut previous=i32::cast_from(-1i32);heads[group]=-1;
         for row in 0..groups.len() {
             if groups[row*groups.stride(0)]==i32::cast_from(group) {
                 if previous<0 {heads[group]=i32::cast_from(row);}else{next[usize::cast_from(previous)]=i32::cast_from(row);}
@@ -106,7 +106,7 @@ fn scatter_kernel(values:&View<f32>,heads:&View<i32>,next:&View<i32>,out:&mut Vi
     let linear=ABSOLUTE_POS as usize;
     if linear<out.len() {
         let width=out.shape(1);let group=linear/width;let column=linear%width;
-        let mut row=heads[group];let mut total=f32::NEG_INFINITY;
+        let mut row=heads[group];let mut total=f32::cast_from(f32::NEG_INFINITY);
         while row>=0 {let r=usize::cast_from(row);total=log_add_scalar(total,values[r*values.stride(0)+column*values.stride(1)]);row=next[r];}
         out[linear]=total;
     }
@@ -122,7 +122,7 @@ fn cavity_kernel(values:&View<f32>,owners:&View<i32>,heads:&View<i32>,next:&View
     if linear<out.len() {
         let width=out.shape(1);let slot=linear/width;let column=linear%width;
         let document=usize::cast_from(slots[slot*slots.stride(0)]);
-        let mut row=heads[document];let mut total=f32::NEG_INFINITY;
+        let mut row=heads[document];let mut total=f32::cast_from(f32::NEG_INFINITY);
         while row>=0 {
             let r=usize::cast_from(row);
             if owners[r*owners.stride(0)]!=i32::cast_from(slot) {
@@ -138,7 +138,7 @@ fn expected(message:&View<f32>,emission:&View<f32>,transition:&View<f32>,transit
     normalizer:&View<f32>,normalizer_low:&View<f32>,output:&View<f32>,adjoint:&View<f32>,
     row:usize,choice:usize,owner:usize,source:usize,target:usize)->f32 {
     let out=read_pair(output,row,choice,source);
-    let mut result=f32::NEG_INFINITY;
+    let mut result=f32::cast_from(f32::NEG_INFINITY);
     let adj=adjoint[row*adjoint.stride(0)+choice*adjoint.stride(1)+source*adjoint.stride(2)];
     if out.high!=f32::NEG_INFINITY&&adj!=f32::NEG_INFINITY {
         let at=owner*transition.stride(0)+source*transition.stride(1)+target*transition.stride(2);
@@ -160,7 +160,7 @@ fn input_kernel(message:&View<f32>,emission:&View<f32>,owners:&View<i32>,transit
     if linear<input.len() {
         let states=input.shape(2);let choices=input.shape(1);let target=linear%states;
         let choice=(linear/states)%choices;let row=linear/(states*choices);
-        let owner=usize::cast_from(owners[row*owners.stride(0)]);let mut total=f32::NEG_INFINITY;
+        let owner=usize::cast_from(owners[row*owners.stride(0)]);let mut total=f32::cast_from(f32::NEG_INFINITY);
         for source in 0..states {total=log_add_scalar(total,expected(message,emission,transition,transition_low,normalizer,normalizer_low,output,adjoint,row,choice,owner,source,target));}
         input[linear]=total;
     }
@@ -171,7 +171,7 @@ fn edge_kernel(message:&View<f32>,emission:&View<f32>,heads:&View<i32>,next:&Vie
     let linear=ABSOLUTE_POS as usize;
     if linear<counts.len() {
         let states=counts.shape(2);let target=linear%states;let source=(linear/states)%states;let owner=linear/(states*states);
-        let mut total=f32::NEG_INFINITY;let mut row=heads[owner];
+        let mut total=f32::cast_from(f32::NEG_INFINITY);let mut row=heads[owner];
         while row>=0 {
             let r=usize::cast_from(row);
             for choice in 0..message.shape(1) {total=log_add_scalar(total,expected(message,emission,transition,transition_low,normalizer,normalizer_low,output,adjoint,r,choice,owner,source,target));}
