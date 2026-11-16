@@ -36,14 +36,14 @@ fn stable_log_uniform(u:f32)->f32 {
     if u>=0.5f32 {
         let z=(u-1.0f32)/(u+1.0f32);
         let square=z*z;
-        let mut polynomial=1.0f32/15.0f32;
-        polynomial=1.0f32/13.0f32+square*polynomial;
-        polynomial=1.0f32/11.0f32+square*polynomial;
-        polynomial=1.0f32/9.0f32+square*polynomial;
-        polynomial=1.0f32/7.0f32+square*polynomial;
-        polynomial=1.0f32/5.0f32+square*polynomial;
-        polynomial=1.0f32/3.0f32+square*polynomial;
-        polynomial=1.0f32+square*polynomial;
+        let polynomial=1.0f32/15.0f32;
+        let polynomial=1.0f32/13.0f32+square*polynomial;
+        let polynomial=1.0f32/11.0f32+square*polynomial;
+        let polynomial=1.0f32/9.0f32+square*polynomial;
+        let polynomial=1.0f32/7.0f32+square*polynomial;
+        let polynomial=1.0f32/5.0f32+square*polynomial;
+        let polynomial=1.0f32/3.0f32+square*polynomial;
+        let polynomial=1.0f32+square*polynomial;
         2.0f32*z*polynomial
     } else {
         u.ln()
@@ -96,7 +96,7 @@ fn mean_kernel(values:&View<f32>,legal:&View<f32>,output:&mut View<f32>) {
         }
     }
     let output_index=row*output.stride(0);
-    output[output_index]=if count>0.0 {sum/count}else{0.0};
+    output[output_index]=if count>0.0f32 {sum/count}else{0.0f32};
 }
 impl IndexedNormalOps for CubeBackend {
     fn indexed_normal(template: CubeTensor, streams: CubeTensor, legal: CubeTensor) -> (CubeTensor,CubeTensor) {
