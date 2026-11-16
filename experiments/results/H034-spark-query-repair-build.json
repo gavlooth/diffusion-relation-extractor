@@ -1,0 +1,13 @@
+{
+  "source_commit":"1b75ded1d1bd3096c099eefab1edb74d32793a3c",
+  "host":"dgx-christos",
+  "hardware_target":"Spark NVIDIA GB10 CUDA",
+  "source":"/home/christos/dre-scratch/gaussian-cuda-build-20261116/source",
+  "log":"/home/christos/dre-scratch/gaussian-cuda-build-20261116/query-repair-build.log",
+  "completed":"2026-11-16T13:08:35+01:00",
+  "release":{"status":"PASS","exit_code":0,"seconds":369.84,"command":["cargo","build","--locked","--release","--features","cuda","-j","5","--bin","prod_train","--bin","extract","--bin","migrate_soft_diffusion","--bin","triplet_influence","--bin","eval_modes"]},
+  "test_compilation":{"status":"PASS","exit_code":0,"seconds":603.31,"command":["cargo","test","--locked","--release","--features","cuda","-j","5","-p","diffusion-relation-extractor","-p","dre-relations","--lib","--no-run","--message-format=json"],"compiler_artifacts":"/home/christos/dre-scratch/gaussian-cuda-build-20261116/query-repair-test-artifacts.jsonl","observed_dre_core_cuda_feature":true},
+  "binary_sha256":{"prod_train":"bd684f7d7748f41d91b8b782400c15aba6d4b0d0b5b51efae1029c0463a47b25","extract":"29be02274915b55a4233b8f0d3ca9d197f186e2f285c5e2e0683c6562f8eb484","migrate_soft_diffusion":"417cbc3050fd13ba8aa4c6ed8d2eade430e3b2db0b8a744db7223e476e9890fa","triplet_influence":"ed09b92540365889ea471a554b1fb6a99d468c324b8db8465cf2d632a0ff231c","eval_modes":"4e115f72ff1a9ad9ff2cd14a8346a5deb5fa8e9674c7343d157210f84936cf8f"},
+  "test_executable_sha256":{"dre_relations":"10bc5cb22c3605f0cfb368d02b10b156bcc1e77dbca7112170413dc6ec8049ad","diffusion_relation_extractor":"c70173f177ddebe68274e907beea4ed172170570b81a2f55c85430dbed5471cc"},
+  "interpretation":"MEASURED compilation only, outside GPU ownership while original production runs. No repaired-source test/model/CLI/deployment PASS inferred. All repaired runtime gates remain NOT_RUN. No quality conclusion."
+}
