@@ -342,6 +342,7 @@ mod tests {
         let mut step=TripletStep {circuit,supplied:supplied_evidence,relations,hidden,relation_logits,token_logits,byte_queries,
             evidence_strengths:Tensor::zeros([1,2,5],&device),visibility:Tensor::zeros([1,2,5],&device),
             context:context.clone(),byte_log_evidence:None,sampling_source,noise_indices:vec![[TRIPLET_STEPS;5];2],
+            canonical_supplied:None,flow_reference:None,flow_relation_supports:None,
             byte_source:projection.source.clone(),byte_projection:OnceLock::from(Arc::new(projection)),supplied_spans:None,
             no_relation:0,prepared:OnceLock::new(),decisions:OnceLock::new(),read_only:OnceLock::new()};
         if supplied {
@@ -487,6 +488,7 @@ mod tests {
             evidence_strengths:Tensor::zeros([rows,2,5],device),visibility:Tensor::zeros([rows,2,5],device),
             context:context.clone(),byte_log_evidence:None,
             sampling_source:Arc::new(GpuSamplingSource::new(&context,None).unwrap()),noise_indices:vec![[TRIPLET_STEPS;5];rows*2],
+            canonical_supplied:None,flow_reference:None,flow_relation_supports:None,
             byte_source:projection.source.clone(),byte_projection:OnceLock::from(Arc::new(projection)),supplied_spans:None,
             no_relation:0,prepared:OnceLock::new(),decisions:OnceLock::new(),read_only:OnceLock::new(),
         };

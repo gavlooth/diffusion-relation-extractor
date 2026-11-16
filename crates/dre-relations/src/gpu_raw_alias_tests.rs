@@ -75,7 +75,7 @@ fn raw_end_alias_snapshot(device:&Device,factored:bool)->(Vec<f64>,Vec<Option<Ve
     macro_rules! record {($value:expr)=>{adjoints.push($value.grad(&gradients).map(|value|host(&value)));}}
     record!(model.relation_projection.weight.val());record!(relation_vectors);
     for endpoint in &model.endpoints{record!(endpoint.weight.val());}
-    record!(model.initial_logits.val());record!(model.transition_logits.val());
+    record!(model.initial_log_weights.val());record!(model.transition_log_weights.val());
     for gate in &model.gates{record!(gate.weight.val());record!(gate.bias.as_ref().unwrap().val());}
     record!(inputs.hidden);record!(inputs.relation);for token in &inputs.tokens{record!(token);}
     record!(context.values);record!(pi);record!(delta);

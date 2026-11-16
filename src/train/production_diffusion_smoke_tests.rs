@@ -80,6 +80,13 @@ fn production_update(model:RelationExtractor,config:&RelationExtractorConfig,exa
     assert_eq!(values[DenoisingMetric::TotalDraws as usize],(40*slots) as f32);
     assert_eq!(objective.slots,slots);
     let gradients=objective.gradients.take().expect("one attached production pass supplies real parameter gradients");
+    let flows=objective.circuit_flows.take().expect("the real production objective supplies separate intrinsic logflow channels");
+    let circuit=&model.denoiser.joint_circuit;
+    let intrinsic_ids=[circuit.initial_log_weights.id,circuit.transition_log_weights.id];
+    let initial_before=host(circuit.initial_log_weights.val().inner());
+    let transition_before=host(circuit.transition_log_weights.val().inner());
+    let circuit_update=crate::train::production_circuit_optimizer::prepare_circuit_update(circuit,Some(&flows),
+        crate::config::CIRCUIT_DUAL_FLOW_ALPHA).expect("pre-update Eq9 preparation succeeds before either parameter block changes");
     assert_nonzero_gradient(&gradients,&model.denoiser.relation_head.weight,"relation circuit projection");
     assert_nonzero_gradient(&gradients,&model.encoder.embedding.table.weight,"640-wide source and definition encoder");
     if require_fresh_gradients {
@@ -89,9 +96,23 @@ fn production_update(model:RelationExtractor,config:&RelationExtractorConfig,exa
         assert_nonzero_gradient(&gradients,model.denoiser.time_output.bias.as_ref().unwrap(),"time output bias");
         assert_nonzero_gradient(&gradients,&model.denoiser.inactive_endpoint,"inactive endpoint embeddings");
     }
-    let (gradients,norm)=crate::train::production_gradient::clip_gradients(&model,gradients,config.train.optimizer.gradient_clip_norm);
+    let (gradients,norm)=crate::train::production_gradient::clip_neural_gradients(&model,&model.denoiser.joint_circuit,
+        gradients,config.train.optimizer.gradient_clip_norm);
     assert!(norm.is_finite()&&norm>0.0);
+    assert!(gradients.get::<1>(intrinsic_ids[0]).is_none());
+    assert!(gradients.get::<2>(intrinsic_ids[1]).is_none());
     let model=optimizer.step(config.train.optimizer.learning_rate_at(update,100),model,gradients);
+    assert_eq!(host(model.denoiser.joint_circuit.initial_log_weights.val().inner()),initial_before,
+        "neural AdamW must not change the intrinsic initial distribution");
+    assert_eq!(host(model.denoiser.joint_circuit.transition_log_weights.val().inner()),transition_before,
+        "neural AdamW must not change the tied intrinsic transition");
+    let model=circuit_update.apply(model);
+    assert_eq!(model.denoiser.joint_circuit.initial_log_weights.id,intrinsic_ids[0]);
+    assert_eq!(model.denoiser.joint_circuit.transition_log_weights.id,intrinsic_ids[1]);
+    assert_ne!(host(model.denoiser.joint_circuit.initial_log_weights.val().inner()),initial_before,
+        "the actual Eq9 update changes initial probabilities");
+    assert_ne!(host(model.denoiser.joint_circuit.transition_log_weights.val().inner()),transition_before,
+        "the actual Eq9 update changes the four-use tied transition");
     (model,values)
 }
 
@@ -144,6 +165,15 @@ fn assert_next_adam(path:&Path,fresh:&BTreeMap<String,u64>,retained:u64){
         assert!(data.iter::<f32>().all(|value|value.is_finite()),"{name} Adam state is finite");
         assert!(data.iter::<f32>().any(|value|value!=0.0),"{name} Adam state comes from the real objective");
     }}
+}
+
+fn assert_no_intrinsic_adam(path:&Path,ids:[burn::module::ParamId;2]){
+    let reader=Reader::from_file_exact(path).unwrap();
+    for id in ids {
+        assert!(!reader.metadata().contains_key(&id.val().to_string()),"intrinsic PC parameters have no Adam owner");
+        let prefix=format!("{}.",id.val());
+        assert!(!reader.scalars().keys().any(|key|key.starts_with(&prefix)),"intrinsic PC parameters have no Adam clock/state");
+    }
 }
 
 #[test]
@@ -200,7 +230,7 @@ fn gaussian_diffusion_native_conversion_train_extract_smoke_gpu(){
     std::fs::write(root.path.join("config.json"),serde_json::to_vec_pretty(&config).unwrap()).unwrap();
     let options=json!({"source_commit":SOURCE_COMMIT,"backend":if cfg!(feature="cuda"){"cuda"}else{"vulkan"},
         "native_architecture":{"encoder_width":640,"head_width":512,"encoder_blocks":20},
-        "native_v9_fixture_semantics":"complete native module after a real Gaussian-objective Adam update; only historical serialization is injected, not a claim of historical training",
+        "native_v9_fixture_semantics":"complete native module after a real Gaussian-objective Eq9 intrinsic plus neural AdamW update; only historical serialization is injected, not a claim of historical training",
         "migration_cli":["--source",source_path(&root.path,"source-v9"),"--output",source_path(&root.path,"cli-gaussian/latest"),"--source-commit",SOURCE_COMMIT],
         "train_cli":["--config",source_path(&root.path,"train-options.json"),"--stop-at-step","2"],
         "training_options":cli_training_options,
@@ -213,14 +243,22 @@ fn gaussian_diffusion_native_conversion_train_extract_smoke_gpu(){
     let mut optimizer=production_checkpoint::production_optimizer(&config.train.optimizer);
     let (model,first_metrics)=production_update(model,&config,&example,&tokenizer,&mut optimizer,seed,0,false,&device);
     let trained_relation=host(model.denoiser.relation_head.weight.val().inner());
-    assert_ne!(before,trained_relation,"the real Adam update changes native circuit parameters");
+    assert_ne!(before,trained_relation,"the real AdamW update changes the neural relation head");
+    let trained_initial=host(model.denoiser.joint_circuit.initial_log_weights.val().inner());
+    let trained_transition=host(model.denoiser.joint_circuit.transition_log_weights.val().inner());
+    let intrinsic_ids=[model.denoiser.joint_circuit.initial_log_weights.id,model.denoiser.joint_circuit.transition_log_weights.id];
     let resume=resume_state(&example,&config,&production_options,&loader);
     let native_root=root.path.join("native");
     production_checkpoint::save_production_bundle(&native_root,"latest",&model,&config,&tokenizer_files,&optimizer,&resume).unwrap();
+    assert_no_intrinsic_adam(&native_root.join("latest").join(OPTIMIZER_FILE),intrinsic_ids);
     drop(model);drop(optimizer);device.sync().unwrap();
     let bundle=checkpoint_bundle::load_bundle(&native_root.join("latest"),&device).expect("strict complete native model load");
     assert_eq!(bundle.config.encoder.embedding.d_model,640);assert_eq!(bundle.config.denoiser.hidden,512);
     assert_eq!(host(bundle.model.denoiser.relation_head.weight.val().inner()),trained_relation);
+    assert_eq!(host(bundle.model.denoiser.joint_circuit.initial_log_weights.val().inner()),trained_initial);
+    assert_eq!(host(bundle.model.denoiser.joint_circuit.transition_log_weights.val().inner()),trained_transition);
+    assert_eq!(bundle.model.denoiser.joint_circuit.initial_log_weights.id,intrinsic_ids[0]);
+    assert_eq!(bundle.model.denoiser.joint_circuit.transition_log_weights.id,intrinsic_ids[1]);
     let restored=checkpoint_bundle::verified_training_resume(&bundle.dir,&bundle.manifest).unwrap();
     assert_eq!(serde_json::to_value(&restored).unwrap(),serde_json::to_value(&resume).unwrap());
     let optimizer=production_checkpoint::production_optimizer(&config.train.optimizer).load(bundle.dir.join(OPTIMIZER_FILE)).unwrap();
@@ -254,6 +292,7 @@ fn gaussian_diffusion_native_conversion_train_extract_smoke_gpu(){
         &bundle.tokenizer_files,&optimizer,&next_resume).unwrap();
     let trained_dir=trained_root.join("latest");
     assert_next_adam(&trained_dir.join(OPTIMIZER_FILE),&fresh,retained);
+    assert_no_intrinsic_adam(&trained_dir.join(OPTIMIZER_FILE),intrinsic_ids);
     drop(model);drop(optimizer);device.sync().unwrap();
     let mut extractor=crate::extract::Extractor::from_bundle(&trained_dir).expect("actual strict production extractor bundle load");
     let trained_resume=checkpoint_bundle::verified_training_resume(&trained_dir,extractor.manifest.as_ref().unwrap()).unwrap();
@@ -341,6 +380,9 @@ fn gaussian_diffusion_native_conversion_train_extract_smoke_gpu(){
     crate::extract::verify_grounding(&extraction.output,&dre_text::SourceText::new(&example.record.text)).unwrap();
     let report=json!({"kind":"native_gpu_diffusion_smoke","root":root.path,"encoder_width":640,
         "head_width":512,"encoder_blocks":20,"source_manifest_sha256":source_manifest_hash,
+        "intrinsic_circuit_optimizer":{"source_policy":crate::config::CIRCUIT_OPTIMIZER_POLICY,
+            "alpha":crate::config::CIRCUIT_DUAL_FLOW_ALPHA,
+            "reach":crate::train::production_circuit_optimizer::CIRCUIT_REACH_POLICY,"momentum":false,"ema":false},
         "optimizer_updates":2,"reverse_calls":TRAINING_TIMES,"first_step_gold_nll":gold.joint_nll[0],
         "last_step_gold_nll":gold.joint_nll[TRAINING_TIMES-1],"first_update":denoising_values_report(&first_metrics),
         "converted_update":denoising_values_report(&second_metrics),"retained_fixture":root.retain,

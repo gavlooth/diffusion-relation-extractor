@@ -24,6 +24,8 @@ mod pair_context;
 use pair_context::SourcePrefix;
 #[path = "triplet_completion.rs"]
 mod triplet_completion;
+#[path = "triplet_logflow.rs"]
+mod triplet_logflow;
 pub use triplet_completion::CleanCompletion;
 
 pub const TRIPLET_STEPS: usize = crate::diffusion_process::STEPS;
@@ -157,6 +159,9 @@ pub struct TripletStep {
     context:SourcePointerContext,byte_log_evidence:Option<CanonicalByteEvidence>,
     sampling_source:Arc<GpuSamplingSource>,
     noise_indices:Vec<[usize;5]>,
+    canonical_supplied:Option<Arc<Vec<[Option<usize>;5]>>>,
+    flow_reference:Option<FieldReference>,
+    flow_relation_supports:Option<Arc<Vec<Arc<Vec<usize>>>>>,
     byte_source:Tensor<3>,
     byte_projection:OnceLock<Arc<GpuByteProjection>>,
     supplied_spans:Option<SuppliedSpans>,
@@ -177,6 +182,8 @@ impl Clone for TripletStep{
             byte_log_evidence:self.byte_log_evidence.clone(),supplied_spans:self.supplied_spans.clone(),no_relation:self.no_relation,
             sampling_source:self.sampling_source.clone(),
             noise_indices:self.noise_indices.clone(),
+            canonical_supplied:self.canonical_supplied.clone(),flow_reference:self.flow_reference.clone(),
+            flow_relation_supports:self.flow_relation_supports.clone(),
             byte_source:self.byte_source.clone(),byte_projection:OnceLock::new(),
             prepared:OnceLock::new(),decisions:OnceLock::new(),read_only:OnceLock::new()}
     }
@@ -412,6 +419,7 @@ impl TripletDenoiser {
             evidence_strengths:Tensor::zeros([batch,queries,5],&device),visibility:Tensor::zeros([batch,queries,5],&device),context:context.clone(),byte_log_evidence:None,
             sampling_source:cache.sampling.get().expect("initialized source metadata").clone(),
             noise_indices:vec![[TRIPLET_STEPS;5];batch*queries],
+            canonical_supplied:None,flow_reference:None,flow_relation_supports:None,
             byte_source,byte_projection:OnceLock::new(),supplied_spans:None,no_relation,
             prepared:OnceLock::new(),decisions:OnceLock::new(),read_only:OnceLock::new()})
     }
@@ -491,6 +499,9 @@ impl TripletDenoiser {
         step.evidence_strengths=self.soft_fields.strengths(batch,queries);
         step.visibility=self.soft_fields.visibility(state);
         step.noise_indices=state.field_times();
+        step.canonical_supplied=state.canonical_conditioning().map(|fields|Arc::new(fields.to_vec()));
+        step.flow_reference=Some(reference.clone());
+        step.flow_relation_supports=Some(state.canonical_relation_supports().clone());
         if let Some(spans)=supplied_spans{
             let supplied=step.prepare_supplied_spans(spans,state.no_relation)?;
             step.circuit=step.circuit.with_supplied_spans(Some(supplied.clone()));step.supplied_spans=Some(supplied);
@@ -556,6 +567,8 @@ impl TripletStep {
             context:self.context.without_autodiff(),byte_log_evidence:self.byte_log_evidence.as_ref().map(CanonicalByteEvidence::without_autodiff),
             sampling_source:self.sampling_source.clone(),
             noise_indices:self.noise_indices.clone(),
+            canonical_supplied:self.canonical_supplied.clone(),flow_reference:self.flow_reference.as_ref().map(|reference|reference.detached_for(false)),
+            flow_relation_supports:self.flow_relation_supports.clone(),
             byte_source:self.byte_source.clone().inner(),byte_projection:OnceLock::from(Arc::new(GpuByteProjection {
                 query:projection.query.clone().inner(),source:projection.source.clone().inner()})),
             supplied_spans:self.supplied_spans.as_ref().map(|spans|SuppliedSpans{spans:spans.spans.clone(),role_log_factors:spans.role_log_factors.clone().map(Tensor::inner),no_relation:spans.no_relation}),

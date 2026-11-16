@@ -3,7 +3,7 @@
 use super::*;
 use burn::tensor::Bool;
 use std::collections::{BTreeMap, BTreeSet};
-use dre_relations::joint_circuit::JointGoldEvents;
+use dre_relations::joint_circuit::{JointGoldEvents,LogCircuitFlows};
 use dre_relations::pointer::{SourcePointerContext, SourcePointerDocument};
 use dre_relations::triplet::match_triplet_costs;
 use dre_relations::triplet::{RawSpan, TripletCandidate, TripletValue};
@@ -393,6 +393,15 @@ fn branch_objective(complete_ce: Tensor<2>, observed_ce: Tensor<2>, log_r: Tenso
     let own=branch_weights(documents,draws,batch,capacity,logical_documents,false,&device);
     [((complete_ce*dre_relations::triplet_head::TRIPLET_STEPS as f64+log_r.detach())*direct).sum(),
         (observed_ce*own).sum()]
+}
+
+/// Log coefficients retain the logical-document mean and exact branch/K factors.
+/// Absent and opposite-branch cells are exact zero flow, represented by -infinity.
+fn branch_flow_log_weights(documents:&[Document],draws:&[TrainingDraw],batch:usize,capacity:usize,
+    logical_documents:usize,device:&Device)->[Tensor<2>;2] {
+    [branch_weights(documents,draws,batch,capacity,logical_documents,true,device).log()
+        +(dre_relations::triplet_head::TRIPLET_STEPS as f64).ln(),
+        branch_weights(documents,draws,batch,capacity,logical_documents,false,device).log()]
 }
 
 fn canonical_clean_targets(state: &FieldState, reference: &FieldReference,
@@ -898,6 +907,8 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     let normalization_documents=examples.len().max(1);
     let supervised=!documents.is_empty();
     let mut retained_loss:Option<Tensor<1>>=None;
+    let collect_circuit_flows=device.is_autodiff()&&supervised;
+    let mut circuit_flows:Option<LogCircuitFlows>=None;
     let mut metric_values=vec![0.0f32;JOINT_METRIC_VALUES];
     let detached=model.valid();
     let detached_context={
@@ -1011,8 +1022,27 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
             model.denoiser.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,None)?};
         let (complete_ce,observed_ce,positive_ce)={
             let _phase=profile::phase("denoising_pass.clean_target",||device.clone());
-            (step.document_raw_event_nll(&completion.complete_events,&completion.byte_alternatives),
-                document_raw_nll(&step,observed),document_raw_nll(&step,&events.positive))
+            if collect_circuit_flows {
+                let [batch,_,_]=step.hidden.dims();let capacity=step.circuit.documents();
+                let flow_device=step.hidden.clone().inner().device();
+                let [direct,own]=branch_flow_log_weights(&documents,&training_draws,batch,capacity,
+                    normalization_documents,&flow_device);
+                let zero=Tensor::full([batch,capacity],f32::NEG_INFINITY,&flow_device);
+                let (complete_logp,complete_flows)=step.document_raw_event_log_probability_and_flows(
+                    &completion.complete_events,&completion.byte_alternatives,&direct,&zero)?;
+                let (observed_ce,observed_flows)=if observed.group_count==0 {
+                    (document_raw_nll(&step,observed),LogCircuitFlows::zero(&flow_device,step.circuit.shape().2))
+                } else {
+                    let (logp,flows)=step.document_raw_event_log_probability_and_flows(
+                        &observed.tensors(device),&observed.bytes,&own,&zero)?;
+                    (logp.neg(),flows)
+                };
+                circuit_flows=Some(complete_flows.add(observed_flows));
+                (complete_logp.neg(),observed_ce,document_raw_nll(&step,&events.positive))
+            } else {
+                (step.document_raw_event_nll(&completion.complete_events,&completion.byte_alternatives),
+                    document_raw_nll(&step,observed),document_raw_nll(&step,&events.positive))
+            }
         };
         let [batch,capacity]=complete_ce.dims();
         let log_r=if device.is_autodiff() {
@@ -1023,11 +1053,11 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         let nll=direct_bound.clone()+own_loss.clone();
         let partial_negative={
             let _phase=profile::phase("denoising_pass.partial_negative",||device.clone());
-            partial_negative_tuple_loss(&step,&pool,&negative_events)
+            partial_negative_tuple_loss(&step,&pool,&negative_events,circuit_flows.as_mut())?
         };
         let source_negative={
             let _phase=profile::phase("denoising_pass.source_false",||device.clone());
-            source_false_tuple_loss(&step,&pool,&truth,&negative_events,normalization_documents)
+            source_false_tuple_loss(&step,&pool,&truth,&negative_events,normalization_documents,circuit_flows.as_mut())?
         };
         let negative=partial_negative.clone()+source_negative.clone();
         let coverage={
@@ -1042,6 +1072,9 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
                 &auxiliary_inventory, normalization_documents)};
         let entity = entity * config.train.alias_loss_weight;
         let duplicate = duplicate * config.train.duplicate_loss_weight;
+        // Coverage uses pre-circuit pointer logits. Entity uses source features;
+        // duplicate bases and evidence's circuit-logP feature are already detached.
+        // Their original neural losses remain attached, but add no intrinsic flow.
         let loss=nll.clone()+negative.clone()+coverage.clone()+entity.clone()+duplicate.clone()+evidence.clone();
         let metrics_phase=profile::phase("step.metrics_readback",||device.clone());
         let document_values=batch*capacity;
@@ -1200,6 +1233,7 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
             result.gradients = Some(GradientsParams::from_grads(gradients, model));
         }
     }
+    result.circuit_flows=circuit_flows;
     result.denoising_metrics = Tensor::from_data(TensorData::new(metric_values,
         [JOINT_METRIC_PASSES, JOINT_METRIC_WIDTH]), device);
     result.slots = plan.slot_count();
@@ -1442,9 +1476,10 @@ fn partial_negative_events(context: &SourcePointerContext, documents: &[Document
 }
 
 fn partial_negative_tuple_loss(step: &dre_relations::triplet_head::TripletStep,
-    pool: &dre_relations::triplet_head::GpuCandidatePool, supervision: &PartialNegativeEvents) -> Tensor<1> {
+    pool: &dre_relations::triplet_head::GpuCandidatePool, supervision: &PartialNegativeEvents,
+    flows:Option<&mut LogCircuitFlows>) -> Result<Tensor<1>,String> {
     let count = supervision.group_count;
-    if count == 0 { return Tensor::zeros([1], &step.hidden.device()); }
+    if count == 0 { return Ok(Tensor::zeros([1], &step.hidden.device())); }
     let width = pool.valid.dims()[1];
     let values = Tensor::cat(vec![pool.raw_spans.clone(),
         pool.coordinate(0).cast(burn::tensor::IntDType::I64).unsqueeze_dim::<3>(2)], 2).select(0, supervision.owners.clone());
@@ -1456,15 +1491,25 @@ fn partial_negative_tuple_loss(step: &dre_relations::triplet_head::TripletStep,
     // immutable source index resolves every exact token/byte alias on device.
     let selected=dre_relations::triplet_head::CompactIndices::from_mask(retained.reshape([1,count]));
     dre_core::profile::phase_values("partial_negative_event_groups",&[count as f32,selected.count as f32]);
-    if selected.count==0 {return Tensor::zeros([1],&step.hidden.device());}
+    if selected.count==0 {return Ok(Tensor::zeros([1],&step.hidden.device()));}
     let indices=selected.indices;
     let values=supervision.values.clone().select(0,indices.clone());
     let raw_spans=values.clone().slice([0..selected.count,0..4]);
     let relations=values.slice([0..selected.count,4..5]).reshape([selected.count]).cast(burn::tensor::IntDType::I32);
     let owners=supervision.owners.clone().select(0,indices.clone());
     let sampling=pool.sampling_source_for_step(step);
-    let nll=step.selected_raw_tuple_nll(sampling,&owners,&relations,&raw_spans);
-    (tuple_complement_nll(nll)*supervision.weights.clone().select(0,indices)).sum()
+    let weights=supervision.weights.clone().select(0,indices);
+    let nll=if let Some(flows)=flows {
+        let query=step.selected_raw_tuple_query(sampling,&owners,&relations,&raw_spans)?;
+        let nll=query.log_probability.clone().neg();
+        let log_penalty=tuple_complement_log_kappa(nll.clone().inner())+weights.clone().inner().log();
+        let zero=Tensor::full([selected.count],f32::NEG_INFINITY,&log_penalty.device());
+        *flows=flows.clone().add(query.circuit_flows(&zero,&log_penalty));
+        nll
+    } else {
+        step.selected_raw_tuple_nll(sampling,&owners,&relations,&raw_spans)
+    };
+    Ok((tuple_complement_nll(nll)*weights).sum())
 }
 
 /// Preserve source-false masks formerly consumed only by the tuple scorer.
@@ -1472,9 +1517,10 @@ fn partial_negative_tuple_loss(step: &dre_relations::triplet_head::TripletStep,
 /// Pool raw facts are unique per owner. Exclude explicit partial-negative
 /// groups here so their likelihood is not charged twice.
 fn source_false_tuple_loss(step:&dre_relations::TripletStep,pool:&dre_relations::triplet_head::GpuCandidatePool,
-    truth:&[SourceTruth],partial:&PartialNegativeEvents,logical_documents:usize)->Tensor<1>{
+    truth:&[SourceTruth],partial:&PartialNegativeEvents,logical_documents:usize,
+    flows:Option<&mut LogCircuitFlows>)->Result<Tensor<1>,String>{
     let device=step.hidden.device();let width=pool.capacity();
-    if truth.is_empty(){return Tensor::zeros([1],&device);}
+    if truth.is_empty(){return Ok(Tensor::zeros([1],&device));}
     let explicit=Tensor::cat(vec![partial.owners.clone().cast(burn::tensor::IntDType::I64).reshape([partial.group_count,1]),
         partial.values.clone()],1);
     let mut masks=Vec::with_capacity(truth.len());let mut values=Vec::with_capacity(truth.len());
@@ -1508,24 +1554,63 @@ fn source_false_tuple_loss(step:&dre_relations::TripletStep,pool:&dre_relations:
         let mask=Tensor::cat(masks,0);let count=mask.dims()[0];
         dre_relations::triplet_head::CompactIndices::from_mask(mask.reshape([1,count]))
     };
-    if selected.count==0{return Tensor::zeros([1],&device);}
+    if selected.count==0{return Ok(Tensor::zeros([1],&device));}
     let n=selected.count;let indices=selected.indices;
     let rows=Tensor::cat(values,0).select(0,indices.clone());
     let owners=Tensor::cat(owners,0).select(0,indices.clone());
     let groups=Tensor::cat(groups,0).select(0,indices);
     let relations=rows.clone().slice([0..n,4..5]).reshape([n]).cast(burn::tensor::IntDType::I32);
-    let losses={
-        let _phase=profile::phase("source_false.event_evaluation",||device.clone());
-        tuple_complement_nll(step.selected_raw_tuple_nll(pool.sampling_source_for_step(step),&owners,&relations,&rows.slice([0..n,0..4])))
-    };
-    let _phase=profile::phase("source_false.document_reduction",||device.clone());
+    let raw_spans=rows.slice([0..n,0..4]);
     // Two independent per-document groups: real entity tuples and all other
-    // source-false tuples. Flat indexed sums avoid padding or cross-document scans.
+    // source-false tuples. The same counts weight the scalar loss and log flows.
     let shape=[2*truth.len()];
-    let sums=Tensor::zeros(shape,&device).scatter(0,groups.clone(),losses,burn::tensor::IndexingUpdateOp::Add).reshape([truth.len(),2]);
-    let counts=Tensor::zeros(shape,&device).scatter(0,groups,Tensor::ones([n],&device),burn::tensor::IndexingUpdateOp::Add).reshape([truth.len(),2]);
+    let counts=Tensor::zeros(shape,&device).scatter(0,groups.clone(),Tensor::ones([n],&device),burn::tensor::IndexingUpdateOp::Add).reshape([truth.len(),2]);
     let present=counts.clone().greater_elem(0.0).float().sum_dim(1).clamp_min(1.0);
-    ((sums/counts.clamp_min(1.0)).sum_dim(1)/present).sum()/logical_documents.max(1) as f64
+    let nll={
+        let _phase=profile::phase("source_false.event_evaluation",||device.clone());
+        let sampling=pool.sampling_source_for_step(step);
+        if let Some(flows)=flows {
+            let query=step.selected_raw_tuple_query(sampling,&owners,&relations,&raw_spans)?;
+            let nll=query.log_probability.clone().neg();
+            let log_penalty=tuple_complement_log_kappa(nll.clone().inner())
+                +source_false_log_weights(&counts,&present,&groups,logical_documents);
+            let zero=Tensor::full([n],f32::NEG_INFINITY,&log_penalty.device());
+            *flows=flows.clone().add(query.circuit_flows(&zero,&log_penalty));
+            nll
+        } else {
+            step.selected_raw_tuple_nll(sampling,&owners,&relations,&raw_spans)
+        }
+    };
+    let losses=tuple_complement_nll(nll);
+    let _phase=profile::phase("source_false.document_reduction",||device.clone());
+    let sums=Tensor::zeros(shape,&device).scatter(0,groups.clone(),losses,burn::tensor::IndexingUpdateOp::Add).reshape([truth.len(),2]);
+    Ok(((sums/counts.clamp_min(1.0)).sum_dim(1)/present).sum()/logical_documents.max(1) as f64)
+}
+
+/// Each present source-false group receives an equal document share, then an
+/// equal share per retained event. Empty groups never contribute selected rows.
+fn source_false_log_weights(counts:&Tensor<2>,present:&Tensor<2>,groups:&Tensor<1,Int>,
+    logical_documents:usize)->Tensor<1> {
+    let cells=counts.dims()[0]*2;
+    (counts.clone().inner().clamp_min(1.0).log()+present.clone().inner().log()
+        +(logical_documents.max(1) as f64).ln()).neg().reshape([cells]).select(0,groups.clone().inner())
+}
+
+/// Log(-d complement_nll / d tuple_nll), including the existing degree-eight
+/// rare-event polynomial. Keeping the leading -NLL avoids exp underflow in
+/// nonnegative circuit flow seeds; the attached scalar helper below is unchanged.
+fn tuple_complement_log_kappa(tuple_nll:Tensor<1>)->Tensor<1> {
+    let small=tuple_nll.clone().lower_equal_elem(std::f64::consts::LN_2);
+    let tangent=(tuple_nll.clone().mask_fill(small.clone().bool_not(),std::f64::consts::LN_2)*0.5).tanh();
+    let near=tangent.clone().neg().log1p()-tangent.log()-std::f64::consts::LN_2;
+    let log_probability=tuple_nll.mask_fill(small.clone(),std::f64::consts::LN_2).neg();
+    let probability=log_probability.clone().exp();
+    let mut tail=probability.clone();
+    for _ in 0..6 {tail=probability.clone()*(tail+1.0);}
+    let series=log_probability.clone()+tail.log1p();
+    let far=(log_probability-probability.clone().neg().log1p())
+        .mask_where(probability.lower_equal_elem(1.0/16.0),series);
+    far.mask_where(small,near)
 }
 
 fn tuple_complement_nll(tuple_nll: Tensor<1>) -> Tensor<1> {

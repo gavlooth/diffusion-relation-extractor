@@ -14,6 +14,7 @@ use super::checkpoint_bundle::{BundleError, BundleState, FileChecksum, Tokenizer
 pub const RESUME_FILE: &str = "resume.json";
 pub const OPTIMIZER_FILE: &str = "optimizer.bpk";
 pub const TRANSFER_FILE: &str = "tensor_transfer.json";
+pub const OPTIMIZER_INVENTORY_FILE: &str = "optimizer_inventory.json";
 pub const NONFINITE_GRADIENT_RETRY_EXHAUSTED: &str = "nonfinite gradient retry exhausted:";
 pub const INVALID_PROBABILITY_OUTPUT: &str = "invalid probability output:";
 
@@ -160,6 +161,7 @@ pub fn save_production_bundle(root: &Path, name: &str, model: &RelationExtractor
     let mut manifest = save_bundle(&temp, model, config, tokenizer,
         BundleState { phase: 2, optimizer_steps: resume.next_step })?;
     manifest.files.extend(write_training_state(&temp, optimizer, resume)?);
+    manifest.files.push(write_optimizer_inventory(&temp)?);
     manifest.ablation_switches.insert("source_query_formula".into(), "next_power_of_two(max(256,ceil(tokens/2)))".into());
     manifest.ablation_switches.insert("selection_metric".into(), crate::config::SELECTION_POLICY.into());
     manifest.ablation_switches.insert("candidate_selection_policy".into(), crate::config::CANDIDATE_SELECTION_POLICY.into());
@@ -192,6 +194,47 @@ fn write_training_state(temp: &Path, optimizer: &ModuleOptimizer, resume: &Resum
         files.push(FileChecksum { file: TRANSFER_FILE.into(), sha256: checksum(&path)? });
     }
     Ok(files)
+}
+
+/// An inventory receipt records the actual live Adam pack, including intentionally
+/// unused neural parameters. It does not synthesize missing historical state.
+pub(crate) fn optimizer_inventory_receipt(
+    weights:&[burn::store::burn_pack::Tensor],
+    paths:&std::collections::BTreeMap<String,String>,
+    scalars:&std::collections::BTreeMap<String,burn::store::burn_pack::Scalar>,
+    optimizer_sha256:&str,
+)->Result<serde_json::Value,BundleError> {
+    use super::checkpoint_bundle::is_intrinsic_parameter;
+    let parameters=weights.iter().filter_map(|parameter|parameter.param_id.map(|id|serde_json::json!({
+        "parameter_id":id,"path":parameter.name,"shape":parameter.shape,"dtype":format!("{:?}",parameter.dtype),
+        "optimizer":if is_intrinsic_parameter(&parameter.name) {"intrinsic_eq9_no_state"}
+            else if paths.contains_key(&id.to_string()) {"serialized_neural_adam"} else {"unused_neural_no_adam"}
+    }))).collect::<Vec<_>>();
+    let scalars=scalars.iter().map(|(key,value)|usize::try_from(*value)
+        .map(|value|(key,value)).map_err(|error|BundleError::Format(error.to_string())))
+        .collect::<Result<std::collections::BTreeMap<_,_>,_>>()?;
+    Ok(serde_json::json!({"format":"dre-native-mixed-optimizer-inventory-1",
+        "intrinsic_circuit_optimizer":crate::config::CIRCUIT_OPTIMIZER_POLICY,
+        "optimizer_sha256":optimizer_sha256,
+        "parameters":parameters,"adam_paths":paths,"adam_scalars":scalars}))
+}
+
+pub(crate) fn write_optimizer_inventory(dir:&Path)->Result<FileChecksum,BundleError> {
+    use burn::store::burn_pack::Reader;
+    use super::checkpoint_bundle::{WEIGHTS_FILE,validate_native_optimizer_inventory};
+    let weights=Reader::from_file_exact(dir.join(WEIGHTS_FILE))
+        .and_then(Reader::into_tensors).map_err(|error|BundleError::Weights(error.to_string()))?;
+    let optimizer=Reader::from_file_exact(dir.join(OPTIMIZER_FILE))
+        .map_err(|error|BundleError::Weights(error.to_string()))?;
+    let paths=optimizer.metadata().clone();
+    let scalars=optimizer.scalars().clone();
+    let moments=optimizer.into_tensors().map_err(|error|BundleError::Weights(error.to_string()))?;
+    validate_native_optimizer_inventory(&weights,&moments,&paths,&scalars)?;
+    let receipt=optimizer_inventory_receipt(&weights,&paths,&scalars,&checksum(&dir.join(OPTIMIZER_FILE))?)?;
+    let path=dir.join(OPTIMIZER_INVENTORY_FILE);
+    std::fs::write(&path,serde_json::to_vec_pretty(&receipt)
+        .map_err(|error|BundleError::Json(path.clone(),error.to_string()))?).map_err(|e|error(&path,e))?;
+    Ok(FileChecksum {file:OPTIMIZER_INVENTORY_FILE.into(),sha256:checksum(&path)?})
 }
 
 #[cfg(test)]

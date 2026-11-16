@@ -948,9 +948,9 @@ fn partial_raw_event_f64_reference(head:&TripletDenoiser,step:&TripletStep,conte
     let states=2usize;let classes=3usize;let fields=5usize;let queries=2usize;
     assert_eq!(head.states,states);assert_eq!(step.hidden.dims(),[1,queries,2]);
     assert_eq!(context.values.dims(),[1,classes,2]);
-    for parameter in [head.joint_circuit.initial_logits.val().reshape([states]),
-        head.joint_circuit.transition_logits.val().reshape([states*states])] {
-        assert!(values(&parameter).iter().all(|&x|x==0.0));
+    for parameter in [head.joint_circuit.initial_log_weights.val().reshape([states]),
+        head.joint_circuit.transition_log_weights.val().reshape([states*states])] {
+        assert!(values(&parameter).iter().all(|&x|(x+(states as f64).ln()).abs()<2e-6));
     }
     // Neutral initial/transition gates and root outputs make all 32 hidden paths
     // equiprobable and the 16 document-root branches identical, not independent approximations.
@@ -1033,4 +1033,70 @@ fn partial_raw_event_f64_reference(head:&TripletDenoiser,step:&TripletStep,conte
     let error=float_error+2.0*nu/(1.0-nu);
     assert!(log_probability.is_finite()&&error.is_finite()&&byte_probability>0.0&&byte_probability<1.0);
     (log_probability,error)
+}
+
+#[cfg(feature="cuda")]
+#[test]
+#[ignore="Spark CUDA canonical task-flow integration; requires DRE_TEST_GPU=1"]
+fn intrinsic_dual_flow_raw_alias_supplied_domain_identity_and_neural_cuda() {
+    use crate::joint_circuit::LogCircuitFlows;
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device().autodiff();
+    device.seed(0xD0A1_F10A);
+    let (head,_layout,plan,cache,context,_)=fixture(&device);
+    let (domains,reference,hidden)=hidden_state(&plan,&context,3,2);
+    let state=hidden.clone().with_supplied(&[Some(FieldConstraint {values:assignment(0),known:[true;5]}),None],&reference,&domains).unwrap();
+    let step=head.step(&plan,&plan.tensors(&device),&cache,&context,&relation_vectors(3,&device),&domains,&state,&reference,None).unwrap();
+    let reward=Tensor::zeros([1,1],&device);let penalty=Tensor::full([1,1],f32::NEG_INFINITY,&device);
+    let assert_zero=|flows:LogCircuitFlows| {
+        assert!(values(&flows.initial_positive).into_iter().chain(values(&flows.initial_negative))
+            .chain(values(&flows.transition_positive)).chain(values(&flows.transition_negative)).all(|x|x==f32::NEG_INFINITY));
+    };
+    // Equivalent byte-boundary spellings at the touching token boundary.
+    let identity=JointGoldEvents::from_host(vec![0],vec![0,0,1,0,1],vec![0],vec![true;5],1,&device);
+    let (logp,flows)=step.document_raw_event_log_probability_and_flows(&identity,&[vec![[0,0,3,1]]],&reward,&penalty).unwrap();
+    close(&values(&logp),&[0.0],5e-5);assert_zero(flows);
+    let raw=Tensor::<2,Int>::from_data(TensorData::new(vec![0i64,3,3,4],[1,4]),(&device,burn::tensor::DType::I64));
+    let (_,flows)=step.selected_raw_tuple_log_probability_and_flows(step.sampling_source.as_ref(),&int(vec![0],[1],&device),
+        &int(vec![0],[1],&device),&raw,&reward.clone().reshape([1]),&penalty.clone().reshape([1])).unwrap();assert_zero(flows);
+    // Removing an entailed group never removes its slot from the shared root.
+    let informative=JointGoldEvents::from_host(vec![1],vec![1,0,0,0,0],vec![0],vec![true,false,false,false,false],1,&device);
+    let combined=JointGoldEvents::from_host(vec![0,1],vec![0,0,1,0,1,1,0,0,0,0],vec![0,1],
+        vec![true,true,true,true,true,true,false,false,false,false],2,&device);
+    let (logp,one)=step.document_raw_event_log_probability_and_flows(&informative,&[vec![]],&reward,&penalty).unwrap();
+    let (_,both)=step.document_raw_event_log_probability_and_flows(&combined,&[vec![[0,0,3,1]],vec![]],&reward,&penalty).unwrap();
+    close(&values(&one.initial_positive),&values(&both.initial_positive),2e-4);
+    close(&values(&one.initial_negative),&values(&both.initial_negative),2e-4);
+    close(&values(&one.transition_positive),&values(&both.transition_positive),2e-4);
+    close(&values(&one.transition_negative),&values(&both.transition_negative),2e-4);
+    let gradients=logp.neg().sum().backward();
+    assert!(head.joint_circuit.gates[0].weight.val().grad(&gradients).is_some());
+    assert!(head.joint_circuit.relation_projection.weight.val().grad(&gradients).is_some());
+    let empty=JointGoldEvents::from_host(vec![],vec![],vec![],vec![],0,&device);
+    assert_zero(step.document_raw_event_log_probability_and_flows(&empty,&[],&reward,&penalty).unwrap().1);
+    // A singleton supplied raw span fixes both endpoint blocks without exact
+    // endpoint fields. This must be recognized from support, not rounded NLL.
+    let relation_only=hidden.clone().with_supplied(&[Some(FieldConstraint {values:assignment(0),known:[true,false,false,false,false]}),None],&reference,&domains).unwrap();
+    let spans=vec![vec![vec![[0,0,0,3]]]];
+    let supplied=head.step(&plan,&plan.tensors(&device),&cache,&context,&relation_vectors(3,&device),&domains,&relation_only,&reference,Some(&spans)).unwrap();
+    let event=JointGoldEvents::from_host(vec![0],vec![0,0,0,0,0],vec![0],vec![true;5],1,&device);
+    assert_zero(supplied.document_raw_event_log_probability_and_flows(&event,&[vec![[0,3,0,3]]],&reward,&penalty).unwrap().1);
+    // Positive NONE is an active field value, never EMPTY's inactive marker.
+    let none=FieldAssignment {relation:0,endpoints:[PointerEndpoint {token:context.none,byte_offset:0};4]};
+    let none_state=hidden.clone().with_supplied(&[Some(FieldConstraint {values:none,known:[true;5]}),None],&reference,&domains).unwrap();
+    let none_step=head.step(&plan,&plan.tensors(&device),&cache,&context,&relation_vectors(3,&device),&domains,&none_state,&reference,None).unwrap();
+    let event=JointGoldEvents::from_host(vec![0],vec![0,context.none as i64,context.none as i64,context.none as i64,context.none as i64],
+        vec![0],vec![true;5],1,&device);
+    assert_zero(none_step.document_raw_event_log_probability_and_flows(&event,&[vec![[0;4]]],&reward,&penalty).unwrap().1);
+    let not_empty=JointGoldEvents::from_host(vec![0],vec![2,0,0,0,0],vec![0],vec![true,false,false,false,false],1,&device);
+    let (impossible,flows)=none_step.document_raw_event_log_probability_and_flows(&not_empty,&[vec![]],&reward,&penalty).unwrap();
+    assert_eq!(values(&impossible),vec![f32::NEG_INFINITY]);
+    assert!(values(&flows.initial_positive).iter().any(|x|x.is_nan()));
+    // Domain-only EMPTY entailment needs no allocated ExactFields metadata.
+    let only_empty=RelationDomains::new(&plan,&[(0,0,vec![2])],3,2,&device).unwrap();
+    let state=FieldState::hidden(&plan,&only_empty,&reference,3,2).unwrap();
+    assert!(state.canonical_conditioning().is_none());
+    let step=head.step(&plan,&plan.tensors(&device),&cache,&context,&relation_vectors(3,&device),&only_empty,&state,&reference,None).unwrap();
+    let event=JointGoldEvents::from_host(vec![0],vec![2,0,0,0,0],vec![0],vec![true,false,false,false,false],1,&device);
+    assert_zero(step.document_raw_event_log_probability_and_flows(&event,&[vec![]],&reward,&penalty).unwrap().1);
 }

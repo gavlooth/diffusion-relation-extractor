@@ -13,6 +13,7 @@ mod circuit_log_fused;
 mod circuit_event_reduce;
 mod circuit_indexed_message;
 mod circuit_message;
+mod circuit_logflow;
 mod circuit_sample;
 pub mod duplicate_fact;
 pub mod factor_constraints;

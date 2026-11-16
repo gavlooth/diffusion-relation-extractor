@@ -1,0 +1,156 @@
+//! Objective-facing exact log-event flow queries.
+use super::*;
+
+fn selected_events(gold:&JointGoldEvents,factors:&Tensor<1>,informative:&[bool],device:&Device)->(JointGoldEvents,Tensor<1>) {
+    assert_eq!(informative.len(),gold.groups);
+    let mut mapping=vec![None;gold.groups];let mut known=Vec::new();let mut groups=0;
+    for (old,&active) in informative.iter().enumerate() {if active {
+        mapping[old]=Some(groups);groups+=1;known.extend_from_slice(&gold.host_known[old*5..old*5+5]);
+    }}
+    let mut query=Vec::new();let mut values=Vec::new();let mut group=Vec::new();let mut indices=Vec::new();
+    for (row,&old) in gold.host_group.iter().enumerate() {if let Some(new)=mapping[old as usize] {
+        query.push(gold.host_query[row]);values.extend_from_slice(&gold.host_values[row*5..row*5+5]);group.push(new as i64);indices.push(row as i32);
+    }}
+    let count=indices.len();
+    (JointGoldEvents::from_host(query,values,group,known,groups,device),factors.clone().inner().select(0,int(indices,[count],device)))
+}
+fn checked_flows(mut flows:LogCircuitFlows,bad:Tensor<1,Bool>)->LogCircuitFlows {
+    let states=flows.initial_positive.dims()[0];let bad=bad.any().reshape([1]);
+    flows.initial_positive=flows.initial_positive.mask_fill(bad.clone().expand([states]),f32::NAN);
+    flows.initial_negative=flows.initial_negative.mask_fill(bad.clone().expand([states]),f32::NAN);
+    flows.transition_positive=flows.transition_positive.mask_fill(bad.clone().reshape([1,1]).expand([states,states]),f32::NAN);
+    flows.transition_negative=flows.transition_negative.mask_fill(bad.reshape([1,1]).expand([states,states]),f32::NAN);flows
+}
+
+impl PreparedSharedRoot {
+    pub(crate) fn intrinsic_states(&self)->usize {self.root.shape().2}
+    /// Exact document log probability and independent Eq.(9) ascent channels.
+    ///
+    /// `informative_groups` is compiled from canonical support identities, never
+    /// rounded NLL/gradient equality. Entailed groups are removed before tracing;
+    /// all slots remain in every informative document's posterior. Reward and
+    /// penalty store LOG nonnegative coefficients of `+log P` and `-log P`;
+    /// `-inf` is exact zero, including all caller objective normalization. No clipping or
+    /// implicit averaging is performed. The returned probability keeps the
+    /// original neural AD graph; flow tensors have no AD ancestry.
+    pub fn joint_event_log_probability_and_flows(&self,gold:&JointGoldEvents,log_factors:&Tensor<1>,
+        informative_groups:&[bool],reward:&Tensor<2>,penalty:&Tensor<2>)->(Tensor<2>,LogCircuitFlows) {
+        let (nll,_,roundoff)=self.joint_event_nll_with_log_factors_and_roundoff_mask(gold,log_factors);
+        let log_probability=nll.neg();
+        let plain=self.without_autodiff();let (batch,queries,states)=plain.root.shape();
+        let shape=[batch,plain.root.documents];assert_eq!(reward.dims(),shape);assert_eq!(penalty.dims(),shape);
+        let device=plain.root.call.initial.device();let cells=batch*plain.root.documents;
+        let bad=plain.partition.high.clone().reshape(shape).is_finite().bool_not()
+            .bool_and(reward.clone().inner().not_equal_elem(f32::NEG_INFINITY).bool_or(penalty.clone().inner().not_equal_elem(f32::NEG_INFINITY))).reshape([cells]);
+        let (gold,factors)=selected_events(gold,log_factors,informative_groups,&device);
+        if gold.groups==0 {return (log_probability,checked_flows(LogCircuitFlows::zero(&device,states),bad));}
+        let mut active=vec![false;cells];
+        for &owner in gold.host_owner.iter() {
+            let owner=owner as usize;let row=owner/queries;let query=owner%queries;
+            if let Some(document)=plain.root.call.query_documents[row][query] {active[row*plain.root.documents+document]=true;}
+        }
+        let active=boolean(active,[batch,plain.root.documents,1],&device)
+            .bool_and(roundoff.inner().reshape([batch,plain.root.documents,1]).bool_not());
+        let mut trace=Trace::new(&plain);let condition=trace.conditioning_message();
+        let owners=Tensor::<1,Int>::arange(0..(batch*queries) as i64,&device);
+        let slots=trace.initial(condition,owners);let denominator=trace.root_partition(slots);
+        let events=trace.event_messages(&gold,&factors);
+        let event_owners=int(gold.host_owner.iter().map(|&owner|owner as i32).collect(),[gold.groups],&device);
+        let event_slots=trace.initial(events,event_owners.clone());let numerator_slots=trace.replace(slots,event_slots,event_owners);
+        let numerator=trace.root_partition(numerator_slots);
+        let weight=|value:&Tensor<2>|value.clone().inner().reshape([batch,plain.root.documents,1])
+            .mask_fill(active.clone().bool_not(),f32::NEG_INFINITY);
+        trace.seed(numerator,0,weight(reward));trace.seed(denominator,1,weight(reward));
+        trace.seed(numerator,1,weight(penalty));trace.seed(denominator,0,weight(penalty));
+        let impossible=trace.value(numerator).high.reshape([cells]).is_finite().bool_not()
+            .bool_and(active.reshape([cells])).bool_and(reward.clone().inner().reshape([cells]).not_equal_elem(f32::NEG_INFINITY)
+                .bool_or(penalty.clone().inner().reshape([cells]).not_equal_elem(f32::NEG_INFINITY)));
+        (log_probability,checked_flows(trace.finish(),bad.bool_or(impossible)))
+    }
+    /// Independent local union queries under the whole-document posterior.
+    /// Repeated owners are legal; every other slot retains its conditioning factor.
+    pub fn event_log_probability_and_flows(&self,gold:&JointGoldEvents,log_factors:&Tensor<1>,
+        informative_groups:&[bool],reward:&Tensor<1>,penalty:&Tensor<1>)->(Tensor<1>,LogCircuitFlows) {
+        assert_eq!(informative_groups.len(),gold.groups);
+        let (nll,_,roundoff)=self.event_nll_with_log_factors_and_roundoff_mask(gold,log_factors);
+        let log_probability=nll.neg();
+        let plain=self.without_autodiff();let device=plain.root.call.initial.device();let states=plain.root.shape().2;
+        assert_eq!(reward.dims(),[gold.groups]);assert_eq!(penalty.dims(),[gold.groups]);
+        if gold.groups==0 {return (log_probability,LogCircuitFlows::zero(&device,states));}
+        let owners=int(gold.host_owner.iter().map(|&owner|owner as i32).collect(),[gold.groups],&device);
+        let mut trace=Trace::new(&plain);let message=trace.event_messages(gold,&log_factors.clone().inner());
+        let informative=boolean(informative_groups.to_vec(),[gold.groups],&device).bool_and(roundoff.inner().bool_not());
+        let (numerator,denominator)=trace.independent_partitions(message,owners);
+        let weighted=reward.clone().inner().not_equal_elem(f32::NEG_INFINITY).bool_or(penalty.clone().inner().not_equal_elem(f32::NEG_INFINITY));
+        let bad=trace.value(denominator).high.reshape([gold.groups]).is_finite().bool_not().bool_and(weighted.clone())
+            .bool_or(trace.value(numerator).high.reshape([gold.groups]).is_finite().bool_not().bool_and(weighted).bool_and(informative.clone()));
+        let weight=|value:&Tensor<1>|value.clone().inner().mask_fill(informative.clone().bool_not(),f32::NEG_INFINITY).reshape([gold.groups,1,1]);
+        trace.seed(numerator,0,weight(reward));trace.seed(denominator,1,weight(reward));
+        trace.seed(numerator,1,weight(penalty));trace.seed(denominator,0,weight(penalty));
+        (log_probability,checked_flows(trace.finish(),bad))
+    }
+    pub(crate) fn tensor_event_flows(&self,owners:&Tensor<1,Int>,relations:&Tensor<1,Int>,roles:&[TensorEventRole;2],
+        valid:&Tensor<1,Bool>,informative:&Tensor<1,Bool>,roundoff:&Tensor<1,Bool>,no_relation:usize,reward:&Tensor<1>,penalty:&Tensor<1>)->LogCircuitFlows {
+        let plain=self.without_autodiff();let device=plain.root.call.initial.device();let states=plain.root.shape().2;let count=owners.dims()[0];
+        if count==0 {return LogCircuitFlows::zero(&device,states);}
+        assert_eq!(reward.dims(),[count]);assert_eq!(penalty.dims(),[count]);
+        let mut trace=Trace::new(&plain);let message=trace.tensor_message(owners,relations,roles,no_relation);
+        let (numerator,denominator)=trace.independent_partitions(message,owners.clone().inner());
+        let live=valid.clone().inner().bool_and(informative.clone().inner()).bool_and(roundoff.clone().inner().bool_not());
+        let weighted=reward.clone().inner().not_equal_elem(f32::NEG_INFINITY).bool_or(penalty.clone().inner().not_equal_elem(f32::NEG_INFINITY));
+        let bad=trace.value(denominator).high.reshape([count]).is_finite().bool_not().bool_and(weighted.clone()).bool_and(valid.clone().inner())
+            .bool_or(trace.value(numerator).high.reshape([count]).is_finite().bool_not().bool_and(weighted).bool_and(live.clone()));
+        let weight=|value:&Tensor<1>|value.clone().inner().mask_fill(live.clone().bool_not(),f32::NEG_INFINITY).reshape([count,1,1]);
+        trace.seed(numerator,0,weight(reward));trace.seed(denominator,1,weight(reward));
+        trace.seed(numerator,1,weight(penalty));trace.seed(denominator,0,weight(penalty));
+        checked_flows(trace.finish(),bad)
+    }
+}
+impl Trace<'_> {
+    fn independent_partitions(&mut self,message:Node,owners:Tensor<1,Int>)->(Node,Node) {
+        let (batch,queries,_)=self.prepared.root.shape();let count=owners.dims()[0];
+        let condition=self.conditioning_message();let all=Tensor::<1,Int>::arange(0..(batch*queries) as i64,&self.transition.device());
+        let slots=self.initial(condition,all);let denominator=self.root_partition(slots);
+        let denominator=self.reshape(denominator,[batch*self.prepared.root.documents,1,1]);
+        let documents=self.prepared.root.slot_document.clone().inner().select(0,owners.clone());
+        let denominator=self.select(denominator,documents);let event=self.initial(message,owners.clone());
+        let cavity=self.cavity(slots,owners);let scores=self.product(event,cavity);let numerator=self.reduce(scores,1);
+        (self.reshape(numerator,[count,1,1]),self.reshape(denominator,[count,1,1]))
+    }
+    fn tensor_message(&mut self,owners:&Tensor<1,Int>,relations:&Tensor<1,Int>,roles:&[TensorEventRole;2],no_relation:usize)->Node {
+        let prepared=self.prepared;let bank=prepared.tensor_event_bank();let (_,queries,states)=prepared.root.shape();
+        let count=owners.dims()[0];let owners=owners.clone().inner();let relations=relations.clone().inner();
+        let relation=bank.leaves[0].point(owners.clone(),relations.clone().reshape([count,1]),bank.known.clone(),bank.values.clone(),0,queries);
+        let aliases=roles[0].tokens.dims()[1];let pairs=aliases*aliases;let device=self.transition.device();
+        let alias_width=(prepared.tensor_event_tile_rows(1)/count).max(1);let mut block=self.zero(count,1);
+        for role in (0..2).rev() {
+            let options=&roles[role];let tokens=options.tokens.clone().inner();
+            let endpoint=|side|tokens.clone().slice([0..count,0..aliases,side..side+1]).reshape([count,aliases]);
+            let start=bank.leaves[1+role*2].point(owners.clone(),endpoint(0),bank.known.clone(),bank.values.clone(),1+role*2,queries);
+            let end=bank.leaves[2+role*2].point(owners.clone(),endpoint(1),bank.known.clone(),bank.values.clone(),2+role*2,queries);
+            let end_live=options.supported.clone().inner().reshape([count,aliases,aliases]).int().sum_dim(1).greater_elem(0)
+                .reshape([count,aliases,1]).expand([count,aliases,states]);
+            let end=end.mask_fill(end_live.bool_not(),f32::NEG_INFINITY);
+            if role==0 {let zero=LogValue::from_tensor(Tensor::zeros([count,1,states],&device));block=self.step(block,zero,owners.clone());}
+            let suffix=self.expand(block,[count,aliases,states]);let end=self.step(suffix,end,owners.clone());
+            let mut pieces=Vec::new();
+            for first in (0..pairs).step_by(alias_width) {
+                let last=(first+alias_width).min(pairs);let width=last-first;let pair=Tensor::<1,Int>::arange(first as i64..last as i64,&device);
+                let starts=pair.clone()/aliases as i64;let ends=pair%aliases as i64;
+                let start=start.clone().select(1,starts);let end=self.select_axis(end,1,ends);
+                let option=self.add(end,start+options.log_factors.clone().inner().slice([0..count,first..last]).reshape([count,width,1]));
+                pieces.push(self.reduce(option,1));
+            }
+            block=pieces.into_iter().reduce(|left,right|self.union(left,right)).expect("nonempty source alias domain");
+        }
+        let zero=LogValue::from_tensor(Tensor::zeros([count,1,states],&device));let positive=self.step(block,zero,owners.clone());
+        let is_empty=relations.equal_elem(no_relation as i64).reshape([count,1,1]).expand([count,1,states]);
+        let positive=self.add(positive,relation.clone().mask_fill(is_empty.clone(),f32::NEG_INFINITY));
+        let (batch,queries,_)=prepared.root.shape();let rows=batch*queries;
+        let mut empty=prepared.empty.emissions.each_ref().map(|value|value.clone().reshape([rows,states]).select(0,owners.clone()).reshape([count,1,states]));
+        let active=bank.known.clone().select(0,owners.clone()).slice([0..count,1..5]).int().sum_dim(1).greater_elem(0)
+            .reshape([count,1,1]).expand([count,1,states]);
+        empty[0]=relation.mask_fill(active.bool_or(is_empty.bool_not()),f32::NEG_INFINITY);
+        let empty=self.chain(&empty,&owners);self.union(empty,positive)
+    }
+}

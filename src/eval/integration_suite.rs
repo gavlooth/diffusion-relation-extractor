@@ -5,7 +5,8 @@ use serde_json::{Value,json};
 use crate::{RelationExtractor,RelationExtractorConfig,extract::{integration_probe::GoldRelation,ExtractionMode,Extractor}};
 use crate::train::{checkpoint_bundle::load_bundle,production_checkpoint::{read_resume,production_optimizer,OPTIMIZER_FILE},
     production_data::{ProductionExample,prepare_example},production_loop::{ProductionOptions,triplet_objective,triplet_plans},
-    production_gradient::clip_gradients};
+    production_gradient::clip_neural_gradients,
+    production_circuit_optimizer::{accumulate_circuit_flows,prepare_circuit_update,CIRCUIT_REACH_POLICY}};
 
 fn env_path(name:&str,default:&str)->PathBuf{std::env::var_os(name).map(PathBuf::from).unwrap_or_else(||default.into())}
 
@@ -135,7 +136,7 @@ fn checkpoint_training_extraction_gpu(){
     let batch=crate::train::production_recovery::batch_identity(&examples);
     for update in 0..updates{
         let time=Instant::now();let step=state.next_step+update;let mut accumulated=GradientsParams::new();
-        let mut update_nll=0.0;
+        let mut update_nll=0.0;let mut circuit_flows=None;
         burn::cubecl::cuda::reset_cuda_memory_peaks();
         for (micro,physical) in plans.iter().enumerate(){
             recovery.enter(&batch,step,physical,&examples);
@@ -144,14 +145,17 @@ fn checkpoint_training_extraction_gpu(){
             let width=objective.denoising_metrics.dims()[1];
             let metrics=objective.denoising_metrics.inner().into_data().try_to_vec_as::<f32>().unwrap();
             update_nll+=metrics.chunks_exact(width).map(|step|f64::from(step[0])).sum::<f64>();
+            let flows=objective.circuit_flows.take().expect("actual production objective supplies intrinsic logflows");
+            accumulate_circuit_flows(&mut circuit_flows,flows,model.denoiser.joint_circuit.initial_log_weights.val().dims()[0]).unwrap();
             let gradients=objective.gradients.take().expect("production objective gradients");
             recovery.accumulate_microbatch(&model,&mut accumulated,gradients);
         }
         if update==0{before_nll=update_nll;}
-        let (gradients,norm)=clip_gradients(&model,accumulated,config.train.optimizer.gradient_clip_norm);
+        let circuit_update=prepare_circuit_update(&model.denoiser.joint_circuit,circuit_flows.as_ref(),crate::config::CIRCUIT_DUAL_FLOW_ALPHA).unwrap();
+        let (gradients,norm)=clip_neural_gradients(&model,&model.denoiser.joint_circuit,accumulated,config.train.optimizer.gradient_clip_norm);
         recovery.finish_gradient_clip(&model,&gradients);
         assert!(norm.is_finite());let rate=state.learning_rate(&config.train.optimizer,step)*scale;rates.push(rate);
-        model=optimizer.step(rate,model,gradients);recovery.finish_optimizer(&model);
+        model=circuit_update.apply(optimizer.step(rate,model,gradients));recovery.finish_optimizer(&model);
         let cleanup_started=Instant::now();
         device.memory_cleanup();
         let cleanup_seconds=cleanup_started.elapsed().as_secs_f64();
@@ -172,6 +176,9 @@ fn checkpoint_training_extraction_gpu(){
     let overfit=after_nll<before_nll&&after["tp"].as_u64()>=before["tp"].as_u64();
     let report=json!({"bundle":bundle_path,"updates":updates,"learning_rate_scale":scale,"learning_rates":rates,"documents":documents,
         "model":config.model,"draws":dre_relations::triplet_head::TRIPLET_DRAWS,"freeze_encoder":config.train.freeze_encoder,
+        "intrinsic_circuit_optimizer":{"source_policy":crate::config::CIRCUIT_OPTIMIZER_POLICY,
+            "alpha":crate::config::CIRCUIT_DUAL_FLOW_ALPHA,"reach":CIRCUIT_REACH_POLICY,"momentum":false,"ema":false},
+        "learning_rate_scale_scope":"neural AdamW only; intrinsic Eq9 alpha stays fixed",
         "memory_limit_bytes":std::env::var("DRE_CUDA_MEMORY_LIMIT_BYTES").ok(),
         "before_nll":before_nll,"after_nll":after_nll,"before":before,"after":after,"memory":memory,
         "first_update_peak_bytes":first_peak,"memory_ratio":ratio,"overfit_pass":overfit,"consistency_pass":consistency,

@@ -22,9 +22,13 @@ const SOURCE_SELECTION: &str = "gpu_circuit_final_event_empty_log_odds_v5";
 const EMPTY_DEPTH: &str = "denoiser.empty_depth_bias";
 const BIAS: &str = "denoiser.step_bias";
 const FAMILIES: [&str;4] = ["scale","slope","threshold","strength"];
-const MIGRATION_FORMAT: &str = "dre-gaussian-soft-diffusion-migration-1";
+const MIGRATION_FORMAT: &str = "dre-gaussian-soft-diffusion-migration-2";
 const AVERAGE_FORMAT: &str = "dre-weight-average-1";
-const OPTIMIZER_TREATMENT: &str = "retained_ids_payloads_clocks_family_slice_zero_fresh_time_adam";
+const OPTIMIZER_TREATMENT: &str = "retained_neural_ids_payloads_clocks_family_slice_zero_fresh_time_adam_removed_intrinsic_adam";
+const INTRINSIC_PATHS: [(&str,&str);2] = [
+    ("denoiser.joint_circuit.initial_logits","denoiser.joint_circuit.initial_log_weights"),
+    ("denoiser.joint_circuit.transition_logits","denoiser.joint_circuit.transition_log_weights"),
+];
 fn weights_error(e: impl ToString) -> BundleError { BundleError::Weights(e.to_string()) }
 fn new_output(source: &Path, target: &Path) -> Result<TemporaryBundle, BundleError> {
     if target.symlink_metadata().is_ok() { return Err(invalid("output must be a new directory")); }
@@ -86,10 +90,28 @@ fn relation_endpoint_coordinates(tensor: &Tensor) -> Result<Tensor, BundleError>
         Bytes::from_bytes_vec(bytes[..count].to_vec())))
 }
 
+/// The old coordinates are logits, not log probabilities. Preserve their normalized
+/// law and ParamId deliberately; their serialized PC payload is not byte-identical.
+fn intrinsic_log_weights(tensor:&Tensor,name:&str)->Result<Tensor,BundleError> {
+    let mut values=bridge::to_data(tensor).map_err(weights_error)?.iter::<f64>().collect::<Vec<_>>();
+    let width=*tensor.shape.last().ok_or_else(||invalid("intrinsic tensor lacks a probability row"))?;
+    if width==0 || values.is_empty() || !values.len().is_multiple_of(width) || values.iter().any(|value|!value.is_finite()) {
+        return Err(invalid(format!("invalid intrinsic logits: {}",tensor.name)));
+    }
+    for row in values.chunks_mut(width) {
+        let maximum=row.iter().copied().fold(f64::NEG_INFINITY,f64::max);
+        let log_sum=row.iter().map(|value|(*value-maximum).exp()).sum::<f64>().ln();
+        for value in row { *value=(*value-maximum)-log_sum; }
+    }
+    Ok(bridge::from_data(TensorData::new(values,tensor.shape.to_vec()).convert_dtype(tensor.dtype),
+        name.into(),tensor.param_id))
+}
+
 struct ConvertedModel {
     tensors: Vec<Tensor>,
     removed: BTreeSet<u64>,
     sliced: BTreeSet<u64>,
+    intrinsic: BTreeSet<u64>,
     initialized: Vec<Tensor>,
 }
 fn migrate_model(tensors: &[Tensor], hidden: usize, expected:&[Tensor]) -> Result<ConvertedModel, BundleError> {
@@ -105,6 +127,17 @@ fn migrate_model(tensors: &[Tensor], hidden: usize, expected:&[Tensor]) -> Resul
         return Err(invalid("source already contains Gaussian time or inactive-endpoint parameters"));
     }
     let removed=BTreeSet::from([depth.param_id.unwrap()]);
+    let mut intrinsic=BTreeSet::new();
+    for (old,new) in INTRINSIC_PATHS {
+        let parameter=tensors.iter().find(|tensor|tensor.name==old)
+            .ok_or_else(||invalid(format!("native model inventory lacks intrinsic parameter {old}")))?;
+        let native=expected.iter().find(|tensor|tensor.name==new)
+            .ok_or_else(||invalid(format!("native model inventory lacks expected intrinsic parameter {new}")))?;
+        if parameter.param_id.is_none() || parameter.shape!=native.shape || parameter.dtype!=native.dtype {
+            return Err(invalid(format!("native model inventory differs for intrinsic parameter {old}")));
+        }
+        intrinsic.insert(parameter.param_id.unwrap());
+    }
     let mut sliced=BTreeSet::new();
     for field in FAMILIES {
         let name=format!("denoiser.soft_fields.{field}");
@@ -116,7 +149,9 @@ fn migrate_model(tensors: &[Tensor], hidden: usize, expected:&[Tensor]) -> Resul
     let mut output=Vec::with_capacity(tensors.len()+4);
     for tensor in tensors {
         if tensor.param_id.is_some_and(|id|removed.contains(&id)) { continue; }
-        output.push(if tensor.param_id.is_some_and(|id|sliced.contains(&id)) {
+        output.push(if let Some((_,name))=INTRINSIC_PATHS.iter().find(|(old,_)|*old==tensor.name) {
+            intrinsic_log_weights(tensor,name)?
+        } else if tensor.param_id.is_some_and(|id|sliced.contains(&id)) {
             relation_endpoint_coordinates(tensor)?
         } else { tensor.clone() });
     }
@@ -151,7 +186,7 @@ fn migrate_model(tensors: &[Tensor], hidden: usize, expected:&[Tensor]) -> Resul
                 native.name,native.shape,native.dtype,native.param_id.is_some(),tensor.shape,tensor.dtype,tensor.param_id.is_some())));
         }
     }
-    Ok(ConvertedModel {tensors:output,removed,sliced,initialized})
+    Ok(ConvertedModel {tensors:output,removed,sliced,intrinsic,initialized})
 }
 
 // Never round-trip old moments through a live optimizer: unused/partial inventories
@@ -179,7 +214,7 @@ fn migrate_optimizer(source:&Path,target:&Path,old:&[Tensor],converted:&Converte
     let mut zero_clocks=BTreeSet::new();
     for parameter in old {
         let Some(id)=parameter.param_id else {continue;};
-        if converted.removed.contains(&id) {continue;}
+        if converted.removed.contains(&id) || converted.intrinsic.contains(&id) {continue;}
         if !metadata.contains_key(&id.to_string()) {
             return Err(invalid(format!("migration requires complete serialized Adam state for {} ({id}); missing state needs an explicit proved-zero source amendment, never an inferred default",parameter.name)));
         }
@@ -196,13 +231,14 @@ fn migrate_optimizer(source:&Path,target:&Path,old:&[Tensor],converted:&Converte
     let mut output=Vec::with_capacity(tensors.len()+converted.initialized.len()*if maximum {3} else {2});
     for tensor in tensors {
         let id=tensor.param_id.expect("validated moment ID");
-        if converted.removed.contains(&id) { continue; }
+        if converted.removed.contains(&id) || converted.intrinsic.contains(&id) { continue; }
         output.push(if converted.sliced.contains(&id) { relation_endpoint_coordinates(&tensor)? } else { tensor });
     }
     let mut metadata:BTreeMap<_,_>=metadata.into_iter().filter(|(key,_)|
-        !converted.removed.contains(&key.parse::<u64>().expect("validated path ID"))).collect();
+        !key.parse::<u64>().map(|id|converted.removed.contains(&id)||converted.intrinsic.contains(&id)).expect("validated path ID")).collect();
     let mut scalars:BTreeMap<_,_>=scalars.into_iter().filter(|(key,_)|
-        !converted.removed.contains(&key.split_once('.').expect("validated scalar").0.parse::<u64>().expect("validated scalar ID"))).collect();
+        !key.split_once('.').expect("validated scalar").0.parse::<u64>()
+            .map(|id|converted.removed.contains(&id)||converted.intrinsic.contains(&id)).expect("validated scalar ID")).collect();
     for parameter in &converted.initialized {
         let id=parameter.param_id.expect("new parameter ID");
         metadata.insert(id.to_string(),parameter.name.clone());
@@ -215,7 +251,7 @@ fn migrate_optimizer(source:&Path,target:&Path,old:&[Tensor],converted:&Converte
                 .convert_dtype(parameter.dtype),format!("{id}.{field}"),Some(id)));
         }
     }
-    super::checkpoint_bundle::validate_optimizer_inventory(&converted.tensors,&output,&metadata,&scalars)?;
+    super::checkpoint_bundle::validate_native_optimizer_inventory(&converted.tensors,&output,&metadata,&scalars)?;
     write_pack(target,output,metadata,scalars)
 }
 
@@ -223,6 +259,7 @@ fn source_config(mut value:Value,manifest:&BundleManifest) -> Result<RelationExt
     if value["model"]!=SOURCE_MODEL || value["learned_output_policy"]!=crate::config::LEARNED_OUTPUT_POLICY
         || value["train"]["joint_weighting_policy"]!=SOURCE_OBJECTIVE
         || value["train"]["proposal_rng_policy"]!=SOURCE_RNG
+        || value["train"].get("circuit_optimizer_policy").is_some()
         || manifest.phase!=2 || manifest.relation_prior!="uniform" {
         return Err(invalid("Gaussian migration requires pinned native v9 with unchanged encoder geometry; native v8 needs a separate explicit capacity conversion"));
     }
@@ -249,6 +286,7 @@ fn source_config(mut value:Value,manifest:&BundleManifest) -> Result<RelationExt
     value["model"]=json!(crate::config::TRIPLET_MODEL);
     value["train"]["joint_weighting_policy"]=json!(crate::config::JOINT_WEIGHTING_POLICY);
     value["train"]["proposal_rng_policy"]=json!(crate::config::PROPOSAL_RNG_POLICY);
+    value["train"]["circuit_optimizer_policy"]=json!(crate::config::CIRCUIT_OPTIMIZER_POLICY);
     for (key,policy) in [("state_policy",crate::config::STATE_POLICY),("forward_policy",crate::config::FORWARD_POLICY),
         ("reverse_policy",crate::config::REVERSE_POLICY),("time_policy",crate::config::TIME_POLICY),
         ("completion_policy",crate::config::COMPLETION_POLICY),("candidate_selection_policy",crate::config::CANDIDATE_SELECTION_POLICY),
@@ -262,9 +300,11 @@ fn source_config(mut value:Value,manifest:&BundleManifest) -> Result<RelationExt
 fn migrate_resume(mut value:Value) -> Result<Value,BundleError> {
     serde_json::from_value::<super::production_loop::ProductionOptions>(value["recorded_options"].clone())
         .map_err(|error|invalid(format!("recorded runtime options: {error}")))?;
-    value["best_f1"]=Value::Null;
-    value["latest_f1"]=Value::Null;
-    value["selection_score_identity"]=json!(crate::config::SELECTION_POLICY);
+    if value["selection_score_identity"]!=json!(crate::config::SELECTION_POLICY) {
+        value["best_f1"]=Value::Null;
+        value["latest_f1"]=Value::Null;
+        value["selection_score_identity"]=json!(crate::config::SELECTION_POLICY);
+    }
     serde_json::from_value::<super::production_checkpoint::ResumeState>(value.clone())
         .map_err(invalid)?.validate().map_err(invalid)?;
     Ok(value)
@@ -318,6 +358,7 @@ pub fn migrate_soft_diffusion(source:&Path,target:&Path,source_commit:&str) -> R
     write_pack(&temporary.0.join(WEIGHTS_FILE),converted.tensors,metadata,scalars)?;
     write_json(&temporary.0.join(CONFIG_FILE),&config)?;
     write_json(&temporary.0.join(RESUME_FILE),&next_resume)?;
+    super::production_checkpoint::write_optimizer_inventory(&temporary.0)?;
     write_json(&temporary.0.join(SOURCE_INVENTORY_FILE),&json!({
         "caller_attested_source_commit":source_commit,"manifest_sha256":source_hash,"files":original.files,
         "model":tensor_inventory(&old)?,"optimizer":optimizer_inventory(&source.join(OPTIMIZER_FILE))?,
@@ -336,7 +377,12 @@ pub fn migrate_soft_diffusion(source:&Path,target:&Path,source_commit:&str) -> R
         "source_files":original.files,"source_model":SOURCE_MODEL,"target_model":crate::config::TRIPLET_MODEL,
         "source_inventory":SOURCE_INVENTORY_FILE,"target_inventory":TARGET_INVENTORY_FILE,
         "optimizer_treatment":OPTIMIZER_TREATMENT,"optimizer_steps":original.optimizer_steps,
-        "retained_parameters":old.iter().filter(|tensor|tensor.param_id.is_none_or(|id|!converted.removed.contains(&id)&&!converted.sliced.contains(&id)))
+        "intrinsic_optimizer":crate::config::CIRCUIT_OPTIMIZER_POLICY,
+        "intrinsic_transform":{"paths":INTRINSIC_PATHS,"operation":"f64 stable row log-softmax, rounded to source dtype",
+            "parameter_ids":"retained","represented_intrinsic_law":"preserved within source dtype rounding",
+            "pc_payload_byte_identity":false,"adam_state":"all moments, maximum moments, ranks, paths and local clocks removed",
+            "fresh_momentum_state":false},
+        "retained_parameters":old.iter().filter(|tensor|tensor.param_id.is_none_or(|id|!converted.removed.contains(&id)&&!converted.sliced.contains(&id)&&!converted.intrinsic.contains(&id)))
             .map(|tensor|tensor.name.as_str()).collect::<Vec<_>>(),
         "removed_parameters":[{"name":EMPTY_DEPTH,"parameter_ids":converted.removed}],
         "sliced_parameters":sliced,
@@ -346,11 +392,12 @@ pub fn migrate_soft_diffusion(source:&Path,target:&Path,source_commit:&str) -> R
         "initialized_parameters":tensor_inventory(&converted.initialized)?,
         "new_initialization":"ordinary burn LinearConfig initializer for time MLP; inactive_endpoint[4,H] Normal(0,0.02)",
         "new_adam_moments":0,"new_adam_local_time":0,
-        "resume_changed_fields":["best_f1","latest_f1","selection_score_identity"],
+        "resume_changed_fields":["best_f1","latest_f1","selection_score_identity"].into_iter()
+            .filter(|key|source_resume[*key]!=next_resume[*key]).collect::<Vec<_>>(),
         "previous_selection":{"best_f1":source_resume["best_f1"],"latest_f1":source_resume["latest_f1"],
             "selection_score_identity":source_resume["selection_score_identity"]},
         "config_changed_fields":["model","state_policy","forward_policy","reverse_policy","time_policy",
-            "completion_policy","candidate_selection_policy","report_policy","train.joint_weighting_policy","train.proposal_rng_policy"],
+            "completion_policy","candidate_selection_policy","report_policy","train.joint_weighting_policy","train.proposal_rng_policy","train.circuit_optimizer_policy"],
         "target_mechanism":ablation_switches(&config),
         "continuation":"warm start under new objective, not bitwise old-objective continuation; new best selection",
         "preserved_progress":"all loader/packing/recovery/RNG/consumed-token/elapsed/LR schedule/indefinite-run values"
@@ -362,10 +409,11 @@ pub fn migrate_soft_diffusion(source:&Path,target:&Path,source_commit:&str) -> R
     manifest.ablation_switches.insert("gaussian_diffusion_migration".into(),MIGRATION_FORMAT.into());
     manifest.ablation_switches.insert("optimizer_treatment".into(),OPTIMIZER_TREATMENT.into());
     update_files(&temporary.0,&mut manifest,&[CONFIG_FILE,WEIGHTS_FILE,OPTIMIZER_FILE,RESUME_FILE,
-        MIGRATION_FILE,SOURCE_INVENTORY_FILE,TARGET_INVENTORY_FILE])?;
+        MIGRATION_FILE,SOURCE_INVENTORY_FILE,TARGET_INVENTORY_FILE,super::production_checkpoint::OPTIMIZER_INVENTORY_FILE])?;
     write_json(&temporary.0.join(MANIFEST_FILE),&manifest)?;
     unchanged(source,&original,&source_hash)?;
     closed_bundle(&temporary.0)?;
+    super::checkpoint_bundle::verified_training_resume(&temporary.0,&manifest)?;
     temporary.sync()?;
     publish_new_bundle(&temporary.0,target)?;
     Ok(manifest)
@@ -380,7 +428,7 @@ pub fn average_weights(output: &Path, inputs: &[PathBuf]) -> Result<Value, Bundl
     let newest = (0..inputs.len()).max_by_key(|&i| manifests[i].optimizer_steps).unwrap();
     let configs = inputs.iter().map(|p| RelationExtractorConfig::from_bundle_value(read_json(&p.join(CONFIG_FILE))?).map_err(BundleError::Config)).collect::<Result<Vec<_>,_>>()?;
     for ((config,manifest),path) in configs.iter().zip(&manifests).zip(inputs) {
-        let resume=read_resume(path)?;
+        let resume=super::checkpoint_bundle::verified_training_resume(path,manifest)?;
         serde_json::from_value::<super::production_loop::ProductionOptions>(resume.recorded_options.clone())
             .map_err(|e| invalid(format!("native average recorded runtime options: {e}")))?;
         if resume.next_step!=manifest.optimizer_steps || resume.recorded_options["freeze_encoder"].as_bool()!=Some(config.train.freeze_encoder) {
@@ -418,14 +466,29 @@ pub fn average_weights(output: &Path, inputs: &[PathBuf]) -> Result<Value, Bundl
         let sources:Vec<_>=tables.iter().map(|t| t[index].clone()).collect();
         let dtype=tensor.dtype;
         let shape=tensor.shape.clone();
+        let intrinsic=super::checkpoint_bundle::is_intrinsic_parameter(&tensor.name);
         tensors.push(Tensor::deferred(tensor.name.clone(),dtype,shape.clone(),tensor.param_id,tensor.byte_len(),move || {
             let mut values=bridge::to_data(&sources[0])?.iter::<f64>().collect::<Vec<_>>();
             for source in &sources[1..] {
-                for (sum,value) in values.iter_mut().zip(bridge::to_data(source)?.iter::<f64>()) { *sum+=value; }
+                for (sum,value) in values.iter_mut().zip(bridge::to_data(source)?.iter::<f64>()) {
+                    if intrinsic {
+                        let maximum=(*sum).max(value);
+                        *sum=maximum+((*sum-maximum).exp()+(value-maximum).exp()).ln();
+                    } else { *sum+=value; }
+                }
             }
+            let divisor=if intrinsic {(sources.len() as f64).ln()}else{sources.len() as f64};
             for value in &mut values {
-                *value/=sources.len() as f64;
+                if intrinsic { *value-=divisor; } else { *value/=divisor; }
                 if !value.is_finite() { return Err(burn::store::burn_pack::Error::ValidationError("nonfinite mean".into())); }
+            }
+            if intrinsic {
+                let width=*shape.last().expect("validated intrinsic probability rows");
+                for row in values.chunks_mut(width) {
+                    let maximum=row.iter().copied().fold(f64::NEG_INFINITY,f64::max);
+                    let normalizer=row.iter().map(|value|(*value-maximum).exp()).sum::<f64>().ln();
+                    for value in row { *value=(*value-maximum)-normalizer; }
+                }
             }
             Ok(TensorData::new(values,shape.clone()).convert_dtype(dtype).into_bytes())
         }));
@@ -439,23 +502,28 @@ pub fn average_weights(output: &Path, inputs: &[PathBuf]) -> Result<Value, Bundl
     }
     let temporary=new_output(&inputs[newest],output)?;
     // Do not inherit any previous average's provenance under the new average's name.
-    copy_members(&inputs[newest],&temporary.0,&manifests[newest],&[WEIGHTS_FILE,OPTIMIZER_FILE,AVERAGE_FILE])?;
+    copy_members(&inputs[newest],&temporary.0,&manifests[newest],&[WEIGHTS_FILE,OPTIMIZER_FILE,AVERAGE_FILE,
+        super::production_checkpoint::OPTIMIZER_INVENTORY_FILE])?;
     write_pack(&temporary.0.join(WEIGHTS_FILE),tensors,metadata,scalars)?;
     production_optimizer(&configs[newest].train.optimizer).save(temporary.0.join(OPTIMIZER_FILE)).map_err(weights_error)?;
+    super::production_checkpoint::write_optimizer_inventory(&temporary.0)?;
     let report=json!({"format":AVERAGE_FORMAT,"inputs":inputs,"source_manifest_sha256":hashes,
         "source_files":manifests.iter().map(|m| &m.files).collect::<Vec<_>>(),
         "output":output,"newest":inputs[newest],"steps":manifests.iter().map(|m| m.optimizer_steps).collect::<Vec<_>>(),
         "tensors":reference.len(),"float_parameters":float_parameters,"float_elements":float_elements,
-        "accumulation":"f64; rounded to source dtype","optimizer_treatment":"fresh_optimizer_initialization",
+        "accumulation":"f64; neural coordinate mean, intrinsic probability mean stored as normalized log weights; rounded to source dtype",
+        "intrinsic_circuit_optimizer":crate::config::CIRCUIT_OPTIMIZER_POLICY,"optimizer_treatment":"fresh_optimizer_initialization",
         "cursor_rng_schedule":"copied unchanged from newest as initialization policy, not exact Adam resume","resume_changed_fields":[]});
     write_json(&temporary.0.join(AVERAGE_FILE),&report)?;
     let mut manifest=manifests[newest].clone();
     manifest.ablation_switches.insert("weight_average".into(),AVERAGE_FORMAT.into());
     manifest.ablation_switches.insert("optimizer_treatment".into(),"fresh_optimizer_initialization".into());
-    update_files(&temporary.0,&mut manifest,&[WEIGHTS_FILE,OPTIMIZER_FILE,AVERAGE_FILE])?;
+    update_files(&temporary.0,&mut manifest,&[WEIGHTS_FILE,OPTIMIZER_FILE,AVERAGE_FILE,
+        super::production_checkpoint::OPTIMIZER_INVENTORY_FILE])?;
     write_json(&temporary.0.join(MANIFEST_FILE),&manifest)?;
     for ((path,original),hash) in inputs.iter().zip(&manifests).zip(&hashes) { unchanged(path,original,hash)?; }
     closed_bundle(&temporary.0)?;
+    super::checkpoint_bundle::verified_training_resume(&temporary.0,&manifest)?;
     temporary.sync()?;
     publish_new_bundle(&temporary.0,output)?;
     Ok(report)

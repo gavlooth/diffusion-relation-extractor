@@ -2,7 +2,6 @@
 use burn::module::{Module,ModuleVisitor,Param};
 use burn::optim::GradientsParams;
 use burn::prelude::*;
-use crate::RelationExtractor;
 
 struct SquaredNorm<'a> { grads:&'a GradientsParams,total:Option<Tensor<1>>,scale:Option<f64> }
 impl ModuleVisitor for SquaredNorm<'_> {
@@ -41,12 +40,24 @@ impl ModuleVisitor for ScaleGradients<'_> {
         }
     }
 }
-pub fn clip_gradients(model:&RelationExtractor,mut grads:GradientsParams,max_norm:f64)
+pub fn clip_gradients(model:&impl Module,mut grads:GradientsParams,max_norm:f64)
     ->(GradientsParams,f64) {
     let norm=global_gradient_norm(model,&grads);
     if norm.is_finite()&&norm>max_norm {
         model.visit(&mut ScaleGradients{grads:&mut grads,scale:max_norm/norm});
     }
+    (grads,norm)
+}
+
+/// Preserve the historical global norm, including the signed intrinsic-logit
+/// adjoints, solely to choose neural clipping's scale. Intrinsic parameters then
+/// leave the AdamW gradient inventory entirely; Eq9 consumes unclipped channels.
+pub fn clip_neural_gradients(model:&impl Module,circuit:&dre_relations::joint_circuit::JointCircuit,
+    grads:GradientsParams,max_norm:f64)
+    ->(GradientsParams,f64) {
+    let (mut grads,norm)=clip_gradients(model,grads,max_norm);
+    grads.remove::<1>(circuit.initial_log_weights.id);
+    grads.remove::<2>(circuit.transition_log_weights.id);
     (grads,norm)
 }
 
@@ -78,4 +89,49 @@ pub fn report_nonfinite_gradients(model:&impl Module,grads:&GradientsParams) {
 #[cfg(test)]
 pub fn fixture_tokenizer_config()->std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("crates/dre-text/tests/fixtures/fixture_unigram_4099.json")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use burn::optim::AdamWConfig;
+    use dre_relations::joint_circuit::{JointCircuit,JointCircuitConfig};
+    #[derive(Module,Debug)]
+    struct Witness {circuit:JointCircuit,neural:Param<Tensor<1>>}
+
+    #[test]
+    fn intrinsic_signed_gradients_affect_neural_clip_but_never_adam_cpu(){
+        let plain=Device::ndarray();let device=plain.clone().autodiff();
+        let model=Witness{circuit:JointCircuitConfig::new(2).with_states(2).init(&device),
+            neural:Param::from_tensor(Tensor::from_floats([1.0],&device))};
+        let initial=model.circuit.initial_log_weights.id;
+        let transition=model.circuit.transition_log_weights.id;
+        let neural=model.neural.id;
+        let initial_before=model.circuit.initial_log_weights.val().inner().into_data();
+        let transition_before=model.circuit.transition_log_weights.val().inner().into_data();
+        let mut gradients=GradientsParams::new();
+        gradients.register(initial,Tensor::from_floats([3.0,0.0],&plain));
+        gradients.register(transition,Tensor::from_floats([[12.0,0.0],[0.0,0.0]],&plain));
+        gradients.register(neural,Tensor::from_floats([4.0],&plain));
+        let (gradients,norm)=clip_neural_gradients(&model,&model.circuit,gradients,1.0);
+        assert_eq!(norm,13.0);
+        assert!(gradients.get::<1>(initial).is_none());assert!(gradients.get::<2>(transition).is_none());
+        let actual=gradients.get::<1>(neural).unwrap().into_scalar::<f32>();
+        assert!((actual-4.0/13.0).abs()<1e-7);
+        let mut reference_gradients=GradientsParams::new();
+        reference_gradients.register(neural,Tensor::from_floats([4.0f32/13.0],&plain));
+        let mut optimizer=AdamWConfig::new().init();
+        let mut reference_optimizer=AdamWConfig::new().init();
+        let expected=reference_optimizer.step(0.001,model.clone(),reference_gradients);
+        let updated=optimizer.step(0.001,model,gradients);
+        assert_eq!(updated.circuit.initial_log_weights.id,initial);
+        assert_eq!(updated.circuit.transition_log_weights.id,transition);
+        assert_eq!(updated.circuit.initial_log_weights.val().inner().into_data(),initial_before);
+        assert_eq!(updated.circuit.transition_log_weights.val().inner().into_data(),transition_before);
+        assert_eq!(updated.neural.val().inner().into_data(),expected.neural.val().inner().into_data());
+        let record=burn::store::burn_pack::Reader::from_bytes(optimizer.into_bytes().unwrap()).unwrap();
+        assert!(!record.metadata().contains_key(&initial.val().to_string()));
+        assert!(!record.metadata().contains_key(&transition.val().to_string()));
+        assert!(record.metadata().contains_key(&neural.val().to_string()));
+    }
 }

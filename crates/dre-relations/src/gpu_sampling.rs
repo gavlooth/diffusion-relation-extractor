@@ -5,7 +5,7 @@
 //! tokens stay on device. No raw-span pair domain is enumerated or repaired.
 use burn::prelude::*;
 use burn::tensor::{DType,IntDType,TensorData,activation::log_softmax};
-use crate::joint_circuit::{CircuitSamples,PreparedSharedRoot,TensorEventRole};
+use crate::joint_circuit::{CircuitSamples,PreparedSharedRoot,TensorEventRole,LogCircuitFlows};
 use crate::plan::int;
 use crate::pointer::SourcePointerContext;
 
@@ -228,6 +228,39 @@ pub struct GpuSamplingSource {
     batch: usize,
     queries: usize,
     width: usize,
+}
+
+/// One original scalar-query evaluation, including its exact finite-roundoff
+/// provenance. Compute scalar-chain coefficients from `log_probability`, then
+/// request flows without reevaluating byte heads, aliases, or scalar likelihoods.
+#[derive(Debug)]
+pub struct RawTupleFlowQuery {
+    pub log_probability:Tensor<1>,
+    prepared:PreparedSharedRoot,
+    no_relation:usize,
+    tiles:Vec<RawTupleFlowTile>,
+}
+#[derive(Debug)]
+struct RawTupleFlowTile {
+    range:std::ops::Range<usize>,
+    owners:Tensor<1,Int>,
+    relations:Tensor<1,Int>,
+    roles:[TensorEventRole;2],
+    valid:Tensor<1,Bool>,
+    informative:Tensor<1,Bool>,
+    roundoff:Tensor<1,Bool>,
+}
+impl RawTupleFlowQuery {
+    /// Seeds are LOG nonnegative reward/penalty coefficients; -inf is zero.
+    pub fn circuit_flows(&self,log_reward:&Tensor<1>,log_penalty:&Tensor<1>)->LogCircuitFlows {
+        assert_eq!(log_reward.dims(),self.log_probability.dims());assert_eq!(log_penalty.dims(),self.log_probability.dims());
+        let mut flows=LogCircuitFlows::zero(&self.log_probability.clone().inner().device(),self.prepared.intrinsic_states());
+        for tile in &self.tiles {
+            flows=flows.add(self.prepared.tensor_event_flows(&tile.owners,&tile.relations,&tile.roles,&tile.valid,&tile.informative,
+                &tile.roundoff,self.no_relation,&log_reward.clone().slice([tile.range.clone()]),&log_penalty.clone().slice([tile.range.clone()])));
+        }
+        flows
+    }
 }
 
 impl GpuSamplingSource {
@@ -603,6 +636,24 @@ impl GpuSamplingSource {
         let count=owners.dims()[0];
         if count==0 {return (retain_log_probs.then(||Tensor::zeros([0],&projection.query.device())),
             retain_root_ratios.then(||Tensor::zeros([0,prepared.root_states()],&projection.query.device())));}
+        let tiles=count.div_ceil(tile_rows);let mut output=retain_log_probs.then(||Vec::with_capacity(tiles));
+        let mut roots=retain_root_ratios.then(||Vec::with_capacity(tiles));
+        self.raw_event_tiles(owners,relations,raw_spans,valid,projection,context,byte_log_weights,no_relation,tile_rows,
+            |first_record,last_record,owner,role_data| {
+                let (log_probs,root_log_ratios)=prepared.tensor_event_evaluation(owner,
+                    &relations.clone().slice([first_record..last_record]),role_data,
+                    &valid.clone().slice([first_record..last_record]),no_relation,retain_log_probs,retain_root_ratios);
+                if let (Some(output),Some(values))=(&mut output,log_probs){output.push(values);}
+                if let (Some(roots),Some(values))=(&mut roots,root_log_ratios){roots.push(values);}
+            });
+        (output.map(|values|Tensor::cat(values,0)),roots.map(|values|Tensor::cat(values,0)))
+    }
+
+    /// Reuse exactly the likelihood's canonical alias and supplied-pair metadata.
+    fn raw_event_tiles(&self,owners:&Tensor<1,Int>,relations:&Tensor<1,Int>,raw_spans:&Tensor<2,Int>,valid:&Tensor<1,Bool>,
+        projection:&GpuByteProjection,context:&SourcePointerContext,byte_log_weights:Option<&CanonicalByteEvidence>,
+        no_relation:usize,tile_rows:usize,mut consume:impl FnMut(usize,usize,&Tensor<1,Int>,&[TensorEventRole;2])) {
+        let count=owners.dims()[0];
         assert!(tile_rows>0);
         let aliases=self.max_aliases;let pairs=aliases.checked_mul(aliases).expect("source alias count fits usize");
         let device=projection.query.device();
@@ -627,8 +678,6 @@ impl GpuSamplingSource {
             projection.point_log_probs(context,point_owners,point_fields,tokens,bytes,point_live,byte_log_weights)
                 .reshape([count,4,aliases])
         };
-        let tiles=count.div_ceil(tile_rows);let mut output=retain_log_probs.then(||Vec::with_capacity(tiles));
-        let mut roots=retain_root_ratios.then(||Vec::with_capacity(tiles));
         let _contraction_phase=dre_core::profile::phase("raw_event.role_contraction",||device.clone());
         for first_record in (0..count).step_by(tile_rows) {
             let last_record=(first_record+tile_rows).min(count);let rows=last_record-first_record;
@@ -663,13 +712,32 @@ impl GpuSamplingSource {
                     .mask_fill(supported.clone().bool_not(),f32::NEG_INFINITY);
                 TensorEventRole{tokens:Tensor::stack(vec![start_tokens,end_tokens],2),log_factors:factors,supported}
             });
-            let (log_probs,root_log_ratios)=prepared.tensor_event_evaluation(&owner,
-                &relations.clone().slice([first_record..last_record]),&role_data,
-                &valid.clone().slice([first_record..last_record]),no_relation,retain_log_probs,retain_root_ratios);
-            if let (Some(output),Some(values))=(&mut output,log_probs){output.push(values);}
-            if let (Some(roots),Some(values))=(&mut roots,root_log_ratios){roots.push(values);}
+            consume(first_record,last_record,&owner,&role_data);
         }
-        (output.map(|values|Tensor::cat(values,0)),roots.map(|values|Tensor::cat(values,0)))
+    }
+
+    /// Retain the actual scalar evaluation for subsequent objective-chain seeds.
+    pub(crate) fn raw_event_query(&self,prepared:&PreparedSharedRoot,owners:&Tensor<1,Int>,
+        relations:&Tensor<1,Int>,raw_spans:&Tensor<2,Int>,valid:&Tensor<1,Bool>,projection:&GpuByteProjection,
+        context:&SourcePointerContext,byte_log_weights:Option<&CanonicalByteEvidence>,no_relation:usize,
+        informative:&Tensor<1,Bool>)->RawTupleFlowQuery {
+        let count=owners.dims()[0];let device=projection.query.device();
+        if count==0 {return RawTupleFlowQuery {log_probability:Tensor::zeros([0],&device),
+            prepared:prepared.without_autodiff(),no_relation,tiles:Vec::new()};}
+        let pairs=self.max_aliases.checked_mul(self.max_aliases).expect("source alias count fits usize");
+        let mut output=Vec::new();let mut tiles=Vec::new();
+        self.raw_event_tiles(owners,relations,raw_spans,valid,projection,context,byte_log_weights,no_relation,prepared.tensor_event_tile_rows(pairs),
+            |first,last,owner,roles| {
+                let relations=relations.clone().slice([first..last]);let valid=valid.clone().slice([first..last]);
+                let (probability,_,roundoff)=prepared.tensor_event_evaluation_with_roundoff(owner,&relations,roles,&valid,no_relation,true,false);
+                output.push(probability.expect("requested log probabilities"));
+                tiles.push(RawTupleFlowTile {range:first..last,owners:owner.clone().inner(),relations:relations.inner(),
+                    roles:roles.each_ref().map(|role|TensorEventRole {tokens:role.tokens.clone().inner(),
+                        log_factors:role.log_factors.clone().inner(),supported:role.supported.clone().inner()}),
+                    valid:valid.inner(),informative:informative.clone().inner().slice([first..last]),
+                    roundoff:roundoff.expect("requested scalar roundoff mask").inner()});
+            });
+        RawTupleFlowQuery {log_probability:Tensor::cat(output,0),prepared:prepared.without_autodiff(),no_relation,tiles}
     }
 
 

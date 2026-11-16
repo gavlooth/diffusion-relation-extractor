@@ -332,7 +332,7 @@ fn supplied_inventories_change_final_triplets_with_identical_neural_scores_and_s
 #[ignore="Controlled CUDA grounded extraction comparison; requires DRE_TEST_GPU=1"]
 fn tiny_raw_document_training_step_then_shared_state_grounded_extraction_gpu(){
     use burn::module::Param;
-    use burn::optim::{GradientsParams,SgdConfig};
+    use burn::optim::GradientsParams;
     use dre_relations::joint_circuit::{JointGoldEvents,RelationDomains};
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
     let device=dre_core::gpu_device().autodiff();device.seed(113);
@@ -360,7 +360,9 @@ fn tiny_raw_document_training_step_then_shared_state_grounded_extraction_gpu(){
     let gold=JointGoldEvents::from_host(vec![0],vec![2,0,0,1,1],vec![0],vec![true;5],1,&device);
     let bytes=vec![vec![[0,3,0,4]]];
     let frame=head.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,None).unwrap();
-    let loss=frame.document_raw_event_nll(&gold,&bytes).sum();
+    let (log_probability,circuit_flows)=frame.document_raw_event_log_probability_and_flows(&gold,&bytes,
+        &Tensor::zeros([1,1],&device),&Tensor::full([1,1],f32::NEG_INFINITY,&device)).unwrap();
+    let loss=log_probability.neg().sum();
     let measured=loss.clone().inner().to_data().try_to_vec::<f32>().unwrap()[0];
     assert!(measured.is_finite()&&measured>0.0);
     let before=head.relation_head.weight.val().inner().to_data();
@@ -368,10 +370,17 @@ fn tiny_raw_document_training_step_then_shared_state_grounded_extraction_gpu(){
     let weight_gradient=gradients.get::<2>(head.relation_head.weight.id).unwrap();
     assert!(weight_gradient.to_data().try_to_vec::<f32>().unwrap().iter().all(|value|value.is_finite()));
     assert!(weight_gradient.to_data().try_to_vec::<f32>().unwrap().iter().any(|value|value.abs()>1e-6));
-    let mut optimizer=SgdConfig::new().init();
+    let optimizer_config=crate::config::OptimizerConfig::new();
+    let circuit_update=crate::train::production_circuit_optimizer::prepare_circuit_update(&head.joint_circuit,
+        Some(&circuit_flows),crate::config::CIRCUIT_DUAL_FLOW_ALPHA).unwrap();
+    let (gradients,norm)=crate::train::production_gradient::clip_neural_gradients(&head,&head.joint_circuit,
+        gradients,optimizer_config.gradient_clip_norm);
+    assert!(norm.is_finite()&&norm>0.0);
+    let mut optimizer=crate::train::production_checkpoint::production_optimizer(&optimizer_config);
     head=optimizer.step(1e-3,head,gradients);
+    circuit_update.apply_to_circuit(&mut head.joint_circuit);
     assert_ne!(head.relation_head.weight.val().inner().to_data(),before,
-        "a real raw-document backward and SGD step must change a current head parameter");
+        "a real raw-document backward and dualflow/neural AdamW step must change a current head parameter");
     drop(frame);drop(cache);drop(context);
 
     let inference=head.valid();let plain=dre_core::gpu_device();let features=features.inner();

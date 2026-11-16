@@ -223,6 +223,13 @@ fn gaussian_affine<const D:usize>(previous:Tensor<D>,mean:Tensor<D>,noise:Tensor
     (previous*a+mean*b+noise*sigma).mask_fill(legal.bool_not(),0.0)
 }
 impl FieldState {
+    /// Immutable semantic identities; absent exact conditioning allocates nothing.
+    pub fn canonical_conditioning(&self)->Option<&[[Option<usize>;5]]> {
+        self.exact.as_ref().map(|exact|exact.host.as_slice())
+    }
+    pub(crate) fn canonical_relation_supports(&self)->&Arc<Vec<Arc<Vec<usize>>>> {
+        &self.relation_supports
+    }
     pub fn hidden(plan:&SlotPlan,domains:&RelationDomains,reference:&FieldReference,labels:usize,no_relation:usize)->Result<Self,String> {
         let batch=plan.batch();let queries=plan.slots_per_row();let owners=batch*queries;let device=reference.positions.device();
         if labels==0||no_relation>=labels||[batch,queries]!=[reference.batch,reference.queries] { return Err("hidden field support shape mismatch".into()); }

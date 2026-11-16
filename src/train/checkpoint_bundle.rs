@@ -135,6 +135,7 @@ pub(crate) fn ablation_switches(config: &RelationExtractorConfig) -> BTreeMap<St
         ("candidate_selection_policy".into(), config.candidate_selection_policy.clone()),
         ("report_policy".into(), config.report_policy.clone()),
         ("selection_policy".into(), crate::config::SELECTION_POLICY.into()),
+        ("intrinsic_circuit_optimizer".into(), crate::config::CIRCUIT_OPTIMIZER_POLICY.into()),
         ("gaussian_noise".into(), dre_relations::diffusion_process::NOISE_ID.into()),
         ("grid_family".into(), dre_relations::diffusion_process::GRID_FAMILY_ID.into()),
         ("grid_solver".into(), dre_relations::diffusion_process::SOLVER_ID.into()),
@@ -197,6 +198,9 @@ pub fn save_bundle(
     let weights_path = dir.join(WEIGHTS_FILE);
     let mut store = BurnpackStore::from_file(&weights_path).overwrite(true);
     model.valid().save_into(&mut store).map_err(|error| BundleError::Weights(format!("{error:?}")))?;
+    let tensors=burn::store::burn_pack::Reader::from_file_exact(&weights_path)
+        .and_then(burn::store::burn_pack::Reader::into_tensors).map_err(|error|BundleError::Weights(error.to_string()))?;
+    validate_intrinsic_weights(&tensors)?;
 
     let model_name = tokenizer.model_file_name();
     let model_path = dir.join(&model_name);
@@ -333,11 +337,74 @@ pub(crate) fn validate_optimizer_inventory(
     Ok(())
 }
 
+pub(crate) fn is_intrinsic_parameter(name:&str)->bool {
+    matches!(name,"denoiser.joint_circuit.initial_log_weights"|"denoiser.joint_circuit.transition_log_weights")
+}
+
+/// Native PC coordinates are normalized log probabilities, never Adam parameters.
+fn validate_intrinsic_weights(model:&[burn::store::burn_pack::Tensor])->Result<(),BundleError> {
+    use burn::store::bridge;
+    let initial=model.iter().find(|tensor|tensor.name=="denoiser.joint_circuit.initial_log_weights")
+        .ok_or_else(||BundleError::Format("native model lacks intrinsic initial log weights".into()))?;
+    let transition=model.iter().find(|tensor|tensor.name=="denoiser.joint_circuit.transition_log_weights")
+        .ok_or_else(||BundleError::Format("native model lacks intrinsic transition log weights".into()))?;
+    let states=initial.shape.first().copied().unwrap_or(0);
+    if states==0 || !initial.shape.iter().copied().eq([states]) || !transition.shape.iter().copied().eq([states,states])
+        || model.iter().any(|tensor|matches!(tensor.name.as_str(),
+            "denoiser.joint_circuit.initial_logits"|"denoiser.joint_circuit.transition_logits")) {
+        return Err(BundleError::Format("native intrinsic log-weight inventory differs".into()));
+    }
+    for tensor in [initial,transition] {
+        if tensor.param_id.is_none() || tensor.dtype!=burn::tensor::DType::F32 {
+            return Err(BundleError::Format(format!("invalid native intrinsic parameter {}",tensor.name)));
+        }
+        let values=bridge::to_data(tensor).map_err(|error|BundleError::Weights(error.to_string()))?
+            .iter::<f64>().collect::<Vec<_>>();
+        for row in values.chunks(states) {
+            if row.iter().any(|value|!value.is_finite())
+                || (row.iter().map(|value|value.exp()).sum::<f64>()-1.0).abs()>2e-5 {
+                return Err(BundleError::Format(format!("intrinsic probability row is not normalized: {}",tensor.name)));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Absent neural Adam entries are allowed only as the live optimizer's explicitly
+/// recorded unused parameters; the checksummed native receipt prevents truncation.
+pub(crate) fn validate_native_optimizer_inventory(
+    model:&[burn::store::burn_pack::Tensor],
+    moments:&[burn::store::burn_pack::Tensor],
+    paths:&BTreeMap<String,String>,
+    scalars:&BTreeMap<String,burn::store::burn_pack::Scalar>,
+)->Result<(),BundleError> {
+    validate_optimizer_inventory(model,moments,paths,scalars)?;
+    validate_intrinsic_weights(model)?;
+    for parameter in model.iter().filter(|tensor|is_intrinsic_parameter(&tensor.name)) {
+        let id=parameter.param_id.expect("validated intrinsic parameter");
+        let prefix=format!("{id}.");
+        if paths.contains_key(&id.to_string()) || scalars.keys().any(|key|key.starts_with(&prefix))
+            || moments.iter().any(|tensor|tensor.param_id==Some(id)) {
+            return Err(BundleError::Format(format!("intrinsic PC parameter {} must have no Adam state",parameter.name)));
+        }
+    }
+    let maximum_ids=moments.iter().filter(|tensor|tensor.name.ends_with(".momentum.max_moment_2"))
+        .map(|tensor|tensor.param_id.expect("validated moment ID").to_string()).collect::<std::collections::BTreeSet<_>>();
+    if !maximum_ids.is_empty() {
+        for id in paths.keys() {
+            if !maximum_ids.contains(id) {
+                return Err(BundleError::Format(format!("incomplete maximum Adam moment for parameter {id}")));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Training alone requires checked optimizer/resume files and a matching global cursor.
 pub(crate) fn verified_training_resume(dir:&Path,manifest:&BundleManifest)
     -> Result<super::production_checkpoint::ResumeState,BundleError> {
     use burn::store::burn_pack::Reader;
-    use super::production_checkpoint::{OPTIMIZER_FILE,RESUME_FILE,read_resume};
+    use super::production_checkpoint::{OPTIMIZER_FILE,RESUME_FILE,OPTIMIZER_INVENTORY_FILE,read_resume};
     for required in [OPTIMIZER_FILE,RESUME_FILE] {
         if !manifest.files.iter().any(|entry|entry.file == required) {
             return Err(BundleError::Format(format!("training bundle is missing checksum for {required}")));
@@ -354,7 +421,32 @@ pub(crate) fn verified_training_resume(dir:&Path,manifest:&BundleManifest)
     let paths = optimizer.metadata().clone();
     let scalars = optimizer.scalars().clone();
     let moments = optimizer.into_tensors().map_err(|error|BundleError::Weights(error.to_string()))?;
-    validate_optimizer_inventory(&model,&moments,&paths,&scalars)?;
+    match manifest.ablation_switches.get("model").map(String::as_str) {
+        Some(identity) if identity==crate::config::TRIPLET_MODEL => {
+            if manifest.ablation_switches.get("intrinsic_circuit_optimizer").map(String::as_str)
+                !=Some(crate::config::CIRCUIT_OPTIMIZER_POLICY) {
+                return Err(BundleError::Format("native intrinsic optimizer identity differs".into()));
+            }
+            if resume.selection_score_identity.as_deref()!=Some(crate::config::SELECTION_POLICY) {
+                return Err(BundleError::Format("native selection score identity differs".into()));
+            }
+            validate_native_optimizer_inventory(&model,&moments,&paths,&scalars)?;
+            if !manifest.files.iter().any(|entry|entry.file==OPTIMIZER_INVENTORY_FILE) {
+                return Err(BundleError::Format("native training bundle lacks checksummed optimizer inventory".into()));
+            }
+            let receipt_path=dir.join(OPTIMIZER_INVENTORY_FILE);
+            let receipt:serde_json::Value=serde_json::from_slice(&std::fs::read(&receipt_path).map_err(io(&receipt_path))?)
+                .map_err(|error|BundleError::Json(receipt_path,error.to_string()))?;
+            let optimizer_sha256=&manifest.files.iter().find(|entry|entry.file==OPTIMIZER_FILE)
+                .expect("validated optimizer member").sha256;
+            if receipt!=super::production_checkpoint::optimizer_inventory_receipt(&model,&paths,&scalars,optimizer_sha256)? {
+                return Err(BundleError::Format("native mixed optimizer inventory differs from its checksummed receipt".into()));
+            }
+        },
+        Some("multilingual_semantic_relation_soft_diffusion_z16_v9") =>
+            validate_optimizer_inventory(&model,&moments,&paths,&scalars)?,
+        _ => return Err(BundleError::Format("unsupported optimizer ABI; historical v9 is admitted only as an explicit migration source".into())),
+    }
     Ok(resume)
 }
 
@@ -418,6 +510,14 @@ pub fn load_bundle(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
         }
     }
     let (tokenizer_files,tokenizer) = load_bundle_tokenizer(dir,&config,&manifest)?;
+    if manifest.files.iter().any(|entry|matches!(entry.file.as_str(),
+        super::production_checkpoint::OPTIMIZER_FILE|super::production_checkpoint::RESUME_FILE)) {
+        verified_training_resume(dir,&manifest)?;
+    } else {
+        let tensors=burn::store::burn_pack::Reader::from_file_exact(dir.join(WEIGHTS_FILE))
+            .and_then(burn::store::burn_pack::Reader::into_tensors).map_err(|error|BundleError::Weights(error.to_string()))?;
+        validate_intrinsic_weights(&tensors)?;
+    }
 
     let mut model = config.init(device).map_err(|error| BundleError::Config(error.to_string()))?;
     let weights_path = dir.join(WEIGHTS_FILE);

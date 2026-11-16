@@ -72,7 +72,8 @@ fn optimizer_training_resume_requires_checked_members_and_matching_cursor() {
     std::fs::write(root.join(RESUME_FILE),serde_json::to_vec(&resume).unwrap()).unwrap();
     for name in [CONFIG_FILE,TOKENIZER_CONFIG_FILE] { std::fs::write(root.join(name),b"{}").unwrap(); }
     let mut manifest = BundleManifest {format:BUNDLE_FORMAT.into(),phase:2,optimizer_steps:11,
-        relation_prior:"uniform".into(),ablation_switches:BTreeMap::new(),files:Vec::new()};
+        relation_prior:"uniform".into(),ablation_switches:BTreeMap::from([
+            ("model".into(),"multilingual_semantic_relation_soft_diffusion_z16_v9".into())]),files:Vec::new()};
     for name in [CONFIG_FILE,WEIGHTS_FILE,TOKENIZER_CONFIG_FILE,OPTIMIZER_FILE,RESUME_FILE] {
         manifest.files.push(FileChecksum{file:name.into(),sha256:checksum(&root.join(name)).unwrap()});
     }

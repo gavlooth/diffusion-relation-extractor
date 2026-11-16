@@ -101,6 +101,7 @@ pub(super) fn denoising_report(values: &[f64; JOINT_METRIC_VALUES]) -> Value {
 
 pub(crate) struct JointObjective {
     pub total:Tensor<1>,pub denoising_metrics:Tensor<2>,pub gradients:Option<GradientsParams>,
+    pub circuit_flows:Option<dre_relations::joint_circuit::LogCircuitFlows>,
     pub tokens:usize,pub slots:usize,pub byte_classes:usize,
     pub timing:dre_core::profile::PhaseMeasurement,pub denoising_wall_seconds:[f64;JOINT_METRIC_PASSES],
     #[cfg(test)]
@@ -112,7 +113,7 @@ impl JointObjective {
     pub(super) fn zero(device:&Device,tokens:usize)->Self {
         Self {total:Tensor::zeros([1],device),
             denoising_metrics:Tensor::zeros([JOINT_METRIC_PASSES,JOINT_METRIC_WIDTH],device),
-            gradients:None,tokens,slots:0,byte_classes:0,
+            gradients:None,circuit_flows:None,tokens,slots:0,byte_classes:0,
             timing:Default::default(),denoising_wall_seconds:[0.0;JOINT_METRIC_PASSES],
             #[cfg(test)]
             source_adjoints:None,

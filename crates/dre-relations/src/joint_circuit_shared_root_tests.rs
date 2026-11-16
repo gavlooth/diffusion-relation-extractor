@@ -122,7 +122,7 @@ fn shared_root_fp64_gradients_cpu() {
     let grad2 = |v: &Tensor<2>| v.grad(&gradients).map(|g| host(&g)).unwrap_or_else(|| vec![0.0; v.dims().iter().product()]);
     let mut actual = grad2(&model.relation_projection.weight.val());
     for endpoint in &model.endpoints { actual.extend(grad2(&endpoint.weight.val())); }
-    actual.extend(grad1(&model.initial_logits.val())); actual.extend(grad2(&model.transition_logits.val()));
+    actual.extend(grad1(&model.initial_log_weights.val())); actual.extend(grad2(&model.transition_log_weights.val()));
     for gate in &model.gates { actual.extend(grad2(&gate.weight.val())); actual.extend(grad1(&gate.bias.as_ref().unwrap().val())); }
     for i in 0..theta.len() {
         let mut plus = theta.clone(); plus[i] += 1e-5; let mut minus = theta.clone(); minus[i] -= 1e-5;
@@ -181,8 +181,8 @@ fn shared_root_zero_residual_none_parity_and_gradients_cpu() {
             for (a,b) in a.into_iter().zip(b) { close(a,b,3e-6); } }}; }
         parity!(model.relation_projection.weight.val(),old_model.relation_projection.weight.val());
         parity!(relations,old_relations);
-        parity!(model.initial_logits.val(),old_model.initial_logits.val());
-        parity!(model.transition_logits.val(),old_model.transition_logits.val());
+        parity!(model.initial_log_weights.val(),old_model.initial_log_weights.val());
+        parity!(model.transition_log_weights.val(),old_model.transition_log_weights.val());
         for (a,b) in model.endpoints.iter().zip(&old_model.endpoints) { parity!(a.weight.val(),b.weight.val()); }
         for (a,b) in model.gates.iter().zip(&old_model.gates) {
             parity!(a.weight.val(),b.weight.val()); parity!(a.bias.as_ref().unwrap().val(),b.bias.as_ref().unwrap().val());

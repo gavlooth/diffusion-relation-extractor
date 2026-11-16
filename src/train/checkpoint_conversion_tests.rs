@@ -27,6 +27,31 @@ fn same_tensor(left:&Tensor,right:&Tensor) {
     assert_eq!(left.dtype,right.dtype);assert_eq!(left.shape,right.shape);
     assert_eq!(&left.to_bytes().unwrap()[..],&right.to_bytes().unwrap()[..]);
 }
+fn same_migrated_parameter(parameter:&Tensor,new:&BTreeMap<String,Tensor>) {
+    if let Some((_,name))=INTRINSIC_PATHS.iter().find(|(old,_)|*old==parameter.name) {
+        let converted=&new[*name];
+        assert_eq!(parameter.param_id,converted.param_id);
+        assert_eq!(parameter.shape,converted.shape);
+        let width=*parameter.shape.last().unwrap();
+        let old=bridge::to_data(parameter).unwrap().iter::<f64>().collect::<Vec<_>>();
+        let actual=bridge::to_data(converted).unwrap().iter::<f64>().collect::<Vec<_>>();
+        for (source,target) in old.chunks(width).zip(actual.chunks(width)) {
+            let maximum=source.iter().copied().fold(f64::NEG_INFINITY,f64::max);
+            let sum=source.iter().map(|value|(value-maximum).exp()).sum::<f64>();
+            assert!((target.iter().map(|value|value.exp()).sum::<f64>()-1.0).abs()<2e-6);
+            for (logit,log_weight) in source.iter().zip(target) {
+                assert!(((logit-maximum).exp()/sum-log_weight.exp()).abs()<2e-6);
+            }
+        }
+        assert_ne!(&parameter.to_bytes().unwrap()[..],&converted.to_bytes().unwrap()[..]);
+    } else if parameter.name.starts_with("denoiser.soft_fields.") {
+        same_tensor(&relation_endpoint_coordinates(parameter).unwrap(),&new[&parameter.name]);
+    } else {same_tensor(parameter,&new[&parameter.name]);}
+}
+fn owned_tensor(tensor:Tensor)->Tensor {
+    Tensor::new(tensor.name.clone(),tensor.dtype,tensor.shape.to_vec(),tensor.param_id,
+        Bytes::from_bytes_vec(tensor.to_bytes().unwrap().to_vec()))
+}
 pub(crate) fn source_resume(step:usize)->Value {
     json!({"version":1,"next_step":step,"total_steps":200000,"elapsed_seconds":12345.25,
         "consumed_tokens":9007199254740993u64,"rng_seed":18446744073709551557u64,
@@ -48,6 +73,7 @@ pub(crate) fn old_config(current:&RelationExtractorConfig)->Value {
     value["model"]=json!(SOURCE_MODEL);
     value["train"]["joint_weighting_policy"]=json!(SOURCE_OBJECTIVE);
     value["train"]["proposal_rng_policy"]=json!(SOURCE_RNG);
+    value["train"].as_object_mut().unwrap().remove("circuit_optimizer_policy");
     for key in ["state_policy","forward_policy","reverse_policy","time_policy","completion_policy",
         "candidate_selection_policy","report_policy"] { value.as_object_mut().unwrap().remove(key); }
     value
@@ -111,26 +137,31 @@ fn conversion_preserves_payloads_all_adam_moments_local_times_and_full_width_pro
         assert_eq!(old_pack.metadata(),new_pack.metadata());assert_eq!(old_pack.scalars(),new_pack.scalars());
         assert!(!new.contains_key(EMPTY_DEPTH));
         let depth_id=old[EMPTY_DEPTH].param_id.unwrap();
+        let intrinsic_ids:BTreeSet<_>=INTRINSIC_PATHS.iter().map(|(name,_)|old[*name].param_id.unwrap()).collect();
         let family_ids:BTreeSet<_>=old.values().filter(|parameter|parameter.name.starts_with("denoiser.soft_fields."))
             .filter_map(|parameter|parameter.param_id).collect();
         for (name,parameter) in &old {
             if name==EMPTY_DEPTH { continue; }
-            if name.starts_with("denoiser.soft_fields.") { same_tensor(&relation_endpoint_coordinates(parameter).unwrap(),&new[name]); }
-            else { same_tensor(parameter,&new[name]); }
+            same_migrated_parameter(parameter,&new);
         }
         let old_adam=table(&source.join(OPTIMIZER_FILE));let new_adam=table(&target.join(OPTIMIZER_FILE));
         for (name,moment) in &old_adam {
             let id=moment.param_id.unwrap();
-            if id==depth_id { assert!(!new_adam.contains_key(name));continue; }
+            if id==depth_id || intrinsic_ids.contains(&id) { assert!(!new_adam.contains_key(name));continue; }
             if family_ids.contains(&id) { same_tensor(&relation_endpoint_coordinates(moment).unwrap(),&new_adam[name]); }
             else { same_tensor(moment,&new_adam[name]); }
         }
         let old_state=Reader::from_file_exact(source.join(OPTIMIZER_FILE)).unwrap();
         let new_state=Reader::from_file_exact(target.join(OPTIMIZER_FILE)).unwrap();
-        let depth_prefix=format!("{depth_id}.");
-        for (name,value) in old_state.scalars() { if !name.starts_with(&depth_prefix) { assert_eq!(new_state.scalars()[name],*value); } }
-        assert!(!new_state.metadata().contains_key(&depth_id.to_string()));
-        assert!(!new_state.scalars().keys().any(|key|key.starts_with(&depth_prefix)));
+        let removed_ids=intrinsic_ids.iter().copied().chain([depth_id]).collect::<BTreeSet<_>>();
+        for (name,value) in old_state.scalars() {
+            let id=name.split_once('.').unwrap().0.parse::<u64>().unwrap();
+            if !removed_ids.contains(&id) { assert_eq!(new_state.scalars()[name],*value); }
+        }
+        for id in &removed_ids {
+            assert!(!new_state.metadata().contains_key(&id.to_string()));
+            assert!(!new_state.scalars().keys().any(|key|key.starts_with(&format!("{id}."))));
+        }
         let old_ids:BTreeSet<_>=old.values().filter_map(|tensor|tensor.param_id).collect();
         for (name,shape) in [("time_input.weight",vec![15,64]),("time_input.bias",vec![64]),
             ("time_output.weight",vec![64,1024]),("time_output.bias",vec![1024]),("inactive_endpoint",vec![4,512])] {
@@ -150,6 +181,12 @@ fn conversion_preserves_payloads_all_adam_moments_local_times_and_full_width_pro
         let report=read_json(&target.join(MIGRATION_FILE)).unwrap();
         assert_eq!(report["caller_attested_source_commit"],SOURCE_COMMIT);assert_eq!(report["previous_selection"]["best_f1"],0.3);
         assert_eq!(report["initialized_parameters"].as_array().unwrap().len(),5);
+        assert_eq!(report["intrinsic_optimizer"],crate::config::CIRCUIT_OPTIMIZER_POLICY);
+        assert_eq!(report["intrinsic_transform"]["pc_payload_byte_identity"],false);
+        assert_eq!(report["intrinsic_transform"]["fresh_momentum_state"],false);
+        assert_eq!(manifest.ablation_switches["intrinsic_circuit_optimizer"],crate::config::CIRCUIT_OPTIMIZER_POLICY);
+        let native=super::super::checkpoint_bundle::load_bundle(&target,&Device::ndarray()).unwrap();
+        assert_eq!(super::super::checkpoint_bundle::verified_training_resume(&target,&native.manifest).unwrap().next_step,6480);
         let original_resume=read_json(&source.join(RESUME_FILE)).unwrap();
         assert_eq!(read_json(&target.join(SOURCE_INVENTORY_FILE)).unwrap()["resume"],original_resume);
         assert_eq!(std::fs::read(target.join("soft_diffusion_migration.json")).unwrap(),std::fs::read(source.join("soft_diffusion_migration.json")).unwrap());
@@ -205,6 +242,37 @@ fn family_slices_retain_bits_for_every_supported_dtype() {
     }
 }
 
+#[test]
+fn intrinsic_conversion_uses_normalized_log_probability_coordinates_and_retains_ids() {
+    let source=bridge::from_data(TensorData::new(vec![1000.0_f32,999.0,-1000.0,-999.0],[2,2]),
+        INTRINSIC_PATHS[1].0.into(),Some(41));
+    let target=intrinsic_log_weights(&source,INTRINSIC_PATHS[1].1).unwrap();
+    assert_eq!(target.param_id,Some(41));
+    let values=bridge::to_data(&target).unwrap().iter::<f64>().collect::<Vec<_>>();
+    for row in values.chunks(2) {
+        assert!((row.iter().map(|value|value.exp()).sum::<f64>()-1.0).abs()<1e-6);
+    }
+    assert!((values[0]-values[1]-1.0).abs()<1e-6);
+    assert!((values[2]-values[3]+1.0).abs()<1e-6);
+    let invalid=bridge::from_data(TensorData::new(vec![f32::INFINITY,0.0,0.0,0.0],[2,2]),
+        source.name,source.param_id);
+    assert!(intrinsic_log_weights(&invalid,INTRINSIC_PATHS[1].1).is_err());
+}
+
+#[test]
+fn selection_migration_resets_only_an_obsolete_identity_and_preserves_progress() {
+    let old=source_resume(9007199254740993usize);
+    let migrated=migrate_resume(old.clone()).unwrap();
+    for (key,value) in old.as_object().unwrap() {
+        if !["best_f1","latest_f1","selection_score_identity"].contains(&key.as_str()) {
+            assert_eq!(&migrated[key],value);
+        }
+    }
+    let mut current=old;
+    current["selection_score_identity"]=json!(crate::config::SELECTION_POLICY);
+    assert_eq!(migrate_resume(current.clone()).unwrap(),current);
+}
+
 /// Inject only historical serialization differences into a genuine current module snapshot.
 /// This is a test fixture, not a native loader or a historical inference implementation.
 pub(crate) fn inject_native_v9_tensors(current:&[Tensor])->Vec<Tensor> {
@@ -212,7 +280,13 @@ pub(crate) fn inject_native_v9_tensors(current:&[Tensor])->Vec<Tensor> {
     for parameter in current {
         if parameter.name.starts_with("denoiser.time_input.")||parameter.name.starts_with("denoiser.time_output.")
             ||parameter.name=="denoiser.inactive_endpoint" { continue; }
-        if parameter.name.starts_with("denoiser.soft_fields.") {
+        if let Some((old,_))=INTRINSIC_PATHS.iter().find(|(_,new)|*new==parameter.name) {
+            let width=*parameter.shape.last().unwrap();
+            let values=bridge::to_data(parameter).unwrap().iter::<f64>().enumerate()
+                .map(|(index,value)|value+3.0+(index/width) as f64*0.125).collect::<Vec<_>>();
+            output.push(bridge::from_data(TensorData::new(values,parameter.shape.to_vec())
+                .convert_dtype(parameter.dtype),(*old).into(),parameter.param_id));
+        } else if parameter.name.starts_with("denoiser.soft_fields.") {
             assert!(shape_is(parameter,&[2]));
             let mut bytes=parameter.to_bytes().unwrap().to_vec();
             let third=TensorData::new(vec![-0.25_f32],[1]).convert_dtype(parameter.dtype).into_bytes();bytes.extend_from_slice(&third);
@@ -228,6 +302,9 @@ fn write_native_v9_optimizer(path:&Path,old:&[Tensor],optimizer:&ModuleOptimizer
     let mut paths=reader.metadata().clone();let mut scalars=reader.scalars().clone();let moments=reader.into_tensors().unwrap();
     let parameters:BTreeMap<_,_>=old.iter().filter_map(|tensor|tensor.param_id.map(|id|(id,tensor))).collect();
     paths.retain(|id,_|parameters.contains_key(&id.parse::<u64>().unwrap()));
+    for (id,path) in &mut paths {
+        if let Some(parameter)=parameters.get(&id.parse::<u64>().unwrap()) {*path=parameter.name.clone();}
+    }
     scalars.retain(|key,_|parameters.contains_key(&key.split_once('.').unwrap().0.parse::<u64>().unwrap()));
     let maximum=moments.iter().any(|moment|moment.name.ends_with(".momentum.max_moment_2"));
     let mut old_moments=Vec::new();
@@ -300,10 +377,17 @@ fn tiny(device:&Device)->Tiny {
         .with_hidden(8).with_heads(1).with_head_dim(8).with_graph_hidden(16).with_circuit_states(2).with_slot_chunk(2).init(device)}
 }
 fn step_all_parameters(model:Tiny,optimizer:&mut ModuleOptimizer)->Tiny {
-    struct Loss(Vec<DeviceTensor<1>>);
-    impl ModuleVisitor for Loss { fn visit_float<const D:usize>(&mut self,parameter:&Param<DeviceTensor<D>>) { self.0.push(parameter.val().square().sum()); } }
-    let mut loss=Loss(Vec::new());model.visit(&mut loss);
-    let gradients=GradientsParams::from_grads(DeviceTensor::cat(loss.0,0).sum().backward(),&model);
+    struct Loss {terms:Vec<DeviceTensor<1>>,intrinsic:BTreeSet<u64>}
+    impl ModuleVisitor for Loss {
+        fn visit_float<const D:usize>(&mut self,parameter:&Param<DeviceTensor<D>>) {
+            if !self.intrinsic.contains(&parameter.id.val()) {self.terms.push(parameter.val().square().sum());}
+        }
+    }
+    let mut loss=Loss {terms:Vec::new(),intrinsic:BTreeSet::from([
+        model.denoiser.joint_circuit.initial_log_weights.id.val(),
+        model.denoiser.joint_circuit.transition_log_weights.id.val()])};
+    model.visit(&mut loss);
+    let gradients=GradientsParams::from_grads(DeviceTensor::cat(loss.terms,0).sum().backward(),&model);
     optimizer.step(0.001,model,gradients)
 }
 
@@ -374,6 +458,61 @@ fn immutable_read_only_sources_convert_and_native_averages_keep_fresh_optimizer(
 }
 
 #[test]
+fn native_mixed_inventory_rejects_entire_neural_deletion_partial_state_and_pc_adam() {
+    use super::super::checkpoint_bundle::{verified_bundle_manifest,verified_training_resume};
+    use super::super::production_checkpoint::OPTIMIZER_INVENTORY_FILE;
+    let root=Root::new();let source=root.0.join("source");let target=root.0.join("native");
+    fixture(&source,3,false);
+    let original=migrate_soft_diffusion(&source,&target,SOURCE_COMMIT).unwrap();
+    let original_bytes=std::fs::read(target.join(OPTIMIZER_FILE)).unwrap();
+    let weights=table(&target.join(WEIGHTS_FILE));
+    let neural=weights[BIAS].param_id.unwrap();
+    let pc=weights[INTRINSIC_PATHS[0].1].param_id.unwrap();
+    let reader=Reader::from_bytes(original_bytes.clone()).unwrap();
+    let paths=reader.metadata().clone();let scalars=reader.scalars().clone();
+    let moments=reader.into_tensors().unwrap().into_iter().map(owned_tensor).collect::<Vec<_>>();
+    let publish=|manifest:&mut BundleManifest| {
+        update_files(&target,manifest,&[OPTIMIZER_FILE]).unwrap();
+        write_json(&target.join(MANIFEST_FILE),manifest).unwrap();
+        verified_bundle_manifest(&target).unwrap()
+    };
+    let mut manifest=original.clone();
+    let neural_key=neural.to_string();let neural_prefix=format!("{neural}.");
+    let absent_paths=paths.iter().filter(|(id,_)|*id!=&neural_key)
+        .map(|(id,path)|(id.clone(),path.clone())).collect();
+    let absent_scalars=scalars.iter().filter(|(key,_)|!key.starts_with(&neural_prefix))
+        .map(|(key,value)|(key.clone(),*value)).collect();
+    let absent_moments=moments.iter().filter(|tensor|tensor.param_id!=Some(neural)).cloned().collect();
+    write_pack(&target.join(OPTIMIZER_FILE),absent_moments,absent_paths,absent_scalars).unwrap();
+    let error=verified_training_resume(&target,&publish(&mut manifest)).unwrap_err().to_string();
+    assert!(error.contains("checksummed receipt"),"{error}");
+    assert!(super::super::checkpoint_bundle::load_bundle(&target,&Device::ndarray()).is_err());
+
+    let missing_moment=format!("{neural}.momentum.moment_2");
+    let partial=moments.iter().filter(|tensor|tensor.name!=missing_moment).cloned().collect();
+    write_pack(&target.join(OPTIMIZER_FILE),partial,paths.clone(),scalars.clone()).unwrap();
+    assert!(verified_training_resume(&target,&publish(&mut manifest)).unwrap_err().to_string().contains("incomplete state"));
+
+    let mut pc_paths=paths.clone();let mut pc_scalars=scalars.clone();let mut pc_moments=moments;
+    pc_paths.insert(pc.to_string(),INTRINSIC_PATHS[0].1.into());
+    pc_scalars.insert(format!("{pc}.__rank"),Scalar::from(1usize));
+    pc_scalars.insert(format!("{pc}.momentum.time"),Scalar::from(0usize));
+    for field in ["momentum.moment_1","momentum.moment_2"] {
+        pc_moments.push(bridge::from_data(TensorData::new(vec![0.0_f32;64],[64]),format!("{pc}.{field}"),Some(pc)));
+    }
+    write_pack(&target.join(OPTIMIZER_FILE),pc_moments,pc_paths,pc_scalars).unwrap();
+    assert!(verified_training_resume(&target,&publish(&mut manifest)).unwrap_err().to_string().contains("must have no Adam state"));
+
+    std::fs::write(target.join(OPTIMIZER_FILE),original_bytes).unwrap();
+    manifest=original.clone();
+    manifest.ablation_switches.insert("intrinsic_circuit_optimizer".into(),"old_adam".into());
+    assert!(verified_training_resume(&target,&publish(&mut manifest)).unwrap_err().to_string().contains("optimizer identity"));
+    manifest=original;
+    manifest.files.retain(|entry|entry.file!=OPTIMIZER_INVENTORY_FILE);
+    assert!(verified_training_resume(&target,&publish(&mut manifest)).unwrap_err().to_string().contains("checksummed optimizer inventory"));
+}
+
+#[test]
 fn truncated_native_model_inventory_is_rejected_before_publication() {
     let root=Root::new();let source=root.0.join("source");let target=root.0.join("target");
     let mut manifest=fixture(&source,3,false);
@@ -434,8 +573,7 @@ fn frozen_historical_native_v9_bundle_converts_and_strictly_loads() {
     let old=table(&source.join(WEIGHTS_FILE));let new=table(&target.join(WEIGHTS_FILE));
     for (name,parameter) in &old {
         if name==EMPTY_DEPTH {continue;}
-        if name.starts_with("denoiser.soft_fields.") {same_tensor(&relation_endpoint_coordinates(parameter).unwrap(),&new[name]);}
-        else {same_tensor(parameter,&new[name]);}
+        same_migrated_parameter(parameter,&new);
     }
     let loaded=native.model.collect(None,None,false);
     assert_eq!(loaded.len(),new.len());
@@ -463,4 +601,42 @@ fn serialized_zero_clock_rejects_nonzero_adam_moments() {
     let error=migrate_optimizer(&source,&target,&old,&converted).unwrap_err().to_string();
     assert!(error.contains("zero-clock Adam state has nonzero moments"),"{error}");
     assert!(!target.exists());
+}
+
+#[test]
+fn native_intrinsic_inventory_requires_normalized_log_rows() {
+    let model=tiny(&Device::ndarray());
+    let mut tensors=model.collect(None,None,false);
+    super::super::checkpoint_bundle::validate_native_optimizer_inventory(
+        &tensors,&[],&BTreeMap::new(),&BTreeMap::new()).unwrap();
+    let initial=tensors.iter_mut().find(|tensor|tensor.name==INTRINSIC_PATHS[0].1).unwrap();
+    *initial=bridge::from_data(TensorData::new(vec![0.0_f32;2],[2]),initial.name.clone(),initial.param_id);
+    let error=super::super::checkpoint_bundle::validate_native_optimizer_inventory(
+        &tensors,&[],&BTreeMap::new(),&BTreeMap::new()).unwrap_err().to_string();
+    assert!(error.contains("not normalized"),"{error}");
+}
+
+#[test]
+fn fresh_native_save_records_unused_neural_adam_without_fabricating_state() {
+    let root=Root::new();
+    let (tokenizer,loaded)=TokenizerFiles::read(&super::super::production_gradient::fixture_tokenizer_config()).unwrap();
+    let config=RelationExtractorConfig::for_tokenizer(crate::config::TextConfig::new(
+        tokenizer.model_file_name(),loaded.model_sha256_hex(),loaded.vocab_size()),crate::config::OntologyConfig::synthetic());
+    let model=config.init(&Device::ndarray().autodiff()).unwrap();
+    let optimizer=production_optimizer(&config.train.optimizer);
+    let mut state=migrate_resume(source_resume(0)).unwrap();
+    state["consumed_tokens"]=json!(0);state["elapsed_seconds"]=json!(0.0);
+    state["loader"]=Value::Null;state["tensor_transfer"]=Value::Null;
+    let resume=serde_json::from_value(state).unwrap();
+    super::super::production_checkpoint::save_production_bundle(
+        &root.0,"latest",&model,&config,&tokenizer,&optimizer,&resume).unwrap();
+    let target=root.0.join("latest");
+    let native=super::super::checkpoint_bundle::load_bundle(&target,&Device::ndarray()).unwrap();
+    assert_eq!(super::super::checkpoint_bundle::verified_training_resume(&target,&native.manifest).unwrap().next_step,0);
+    let reader=Reader::from_file_exact(target.join(OPTIMIZER_FILE)).unwrap();
+    assert!(reader.metadata().is_empty());assert!(reader.scalars().is_empty());
+    assert!(reader.into_tensors().unwrap().is_empty());
+    let receipt=read_json(&target.join(super::super::production_checkpoint::OPTIMIZER_INVENTORY_FILE)).unwrap();
+    assert!(receipt["parameters"].as_array().unwrap().iter().all(|parameter|
+        parameter["optimizer"]=="unused_neural_no_adam"||parameter["optimizer"]=="intrinsic_eq9_no_state"));
 }

@@ -512,7 +512,7 @@ fn duplicate_content_features_preserve_circuit_state_and_other_losses_gpu() {
         let (entity,_,_,_)=terminal_auxiliaries(&model,&context,&step,&inventory,1);
         let losses=Tensor::cat(vec![positive,empty,coverage_loss(&step,&documents,&gold,&assignments,1),
             evidence_loss(&model,&config,&cache,&context,&step,&documents,&gold,&assignments,1),entity,
-            partial_negative_tuple_loss(&step,&pool,&partial),source_false_tuple_loss(&step,&pool,&truth,&partial,1)],0).to_data();
+            partial_negative_tuple_loss(&step,&pool,&partial,None).unwrap(),source_false_tuple_loss(&step,&pool,&truth,&partial,1,None).unwrap()],0).to_data();
         let reference=FieldReference::new(&plan,&context).unwrap();
         let mut state=FieldState::hidden(&plan,&domains,&reference,2,0).unwrap();
         model.denoiser.reverse_state(&step,&mut state,&reference,&[TRAINING_TIMES-1;2],&[vec![91]],&[0,1],5101,45).unwrap();
@@ -914,6 +914,12 @@ fn actual_production_rollout_streaming_matches_retained_full_objective_gpu(){
     let streamed_source=streaming.source_adjoints.take().unwrap().map(host);
     let streamed_relation=host(streaming.relation_adjoint.take().unwrap());
     let gradients=streaming.gradients.take().unwrap();
+    let streamed_flows=streaming.circuit_flows.take().expect("attached production circuit flows");
+    assert_intrinsic_flow_gradient(&streamed_flows,
+        host(gradients.get::<1>(model.denoiser.joint_circuit.initial_log_weights.id).unwrap()),
+        host(gradients.get::<2>(model.denoiser.joint_circuit.transition_log_weights.id).unwrap()));
+    let streamed_channels=[streamed_flows.initial_positive,streamed_flows.initial_negative,
+        streamed_flows.transition_positive.flatten::<1>(0,1),streamed_flows.transition_negative.flatten::<1>(0,1)].map(host);
     let mut streamed_parameters=HostGradients{gradients:&gradients,values:BTreeMap::new()};
     model.visit(&mut streamed_parameters);let streamed_parameters=streamed_parameters.values;
     drop(gradients);drop(streaming);device.sync().unwrap();
@@ -934,6 +940,17 @@ fn actual_production_rollout_streaming_matches_retained_full_objective_gpu(){
         assert!((a-b).abs()<5e-5*(1.0+b.abs()),"streamed definition VJP {a} != {b}");
     }
     let gradients=retained.gradients.take().unwrap();
+    let retained_flows=retained.circuit_flows.take().expect("retained production circuit flows");
+    assert_intrinsic_flow_gradient(&retained_flows,
+        host(gradients.get::<1>(model.denoiser.joint_circuit.initial_log_weights.id).unwrap()),
+        host(gradients.get::<2>(model.denoiser.joint_circuit.transition_log_weights.id).unwrap()));
+    for (actual,expected) in streamed_channels.into_iter().zip([retained_flows.initial_positive,
+        retained_flows.initial_negative,retained_flows.transition_positive.flatten::<1>(0,1),
+        retained_flows.transition_negative.flatten::<1>(0,1)].map(host)) {
+        for (a,b) in actual.into_iter().zip(expected) {
+            assert!(a==b||(a-b).abs()<5e-5*(1.0+b.abs()),"streamed flow {a} != {b}");
+        }
+    }
     let mut retained_parameters=HostGradients{gradients:&gradients,values:BTreeMap::new()};
     model.visit(&mut retained_parameters);
     for (id,actual) in streamed_parameters{
@@ -1122,11 +1139,15 @@ fn uploaded_source_truth_matches_native_judgements_and_partial_complement_gpu(){
     events.values=Tensor::cat(vec![events.values,tuple_table(&[[usize::MAX/4,usize::MAX/4+1,0,1,1]],&device)],0);
     events.weights=Tensor::cat(vec![events.weights,Tensor::full([1],99.0,&device)],0);
     events.group_count+=1;
-    let actual_loss=partial_negative_tuple_loss(&step,&pool,&events);
+    let mut flows=LogCircuitFlows::zero(&step.hidden.clone().inner().device(),step.circuit.shape().2);
+    let actual_loss=partial_negative_tuple_loss(&step,&pool,&events,Some(&mut flows)).unwrap();
     let actual=host(actual_loss.clone())[0];
     let actual_gradient=actual_loss.backward();
     let actual_source=host(source.grad(&actual_gradient).expect("selected source gradient"));
     let actual_relation=host(head.joint_circuit.relation_projection.weight.val().grad(&actual_gradient).expect("selected relation gradient"));
+    assert_intrinsic_flow_gradient(&flows,
+        host(head.joint_circuit.initial_log_weights.val().grad(&actual_gradient).unwrap()),
+        host(head.joint_circuit.transition_log_weights.val().grad(&actual_gradient).unwrap()));
     // Rebuild an independent attached graph for the mathematical alias-union
     // oracle; a second backward must not reuse the consumed step tape.
     let reference_source=source.clone().detach().require_grad();
@@ -1151,7 +1172,7 @@ fn uploaded_source_truth_matches_native_judgements_and_partial_complement_gpu(){
         }
     }
     let matched=partial_negative_events(&context,&documents,&rated,&[vec![1]],&[1],2,1);
-    let empty_loss=partial_negative_tuple_loss(&step,&pool,&matched);
+    let empty_loss=partial_negative_tuple_loss(&step,&pool,&matched,None).unwrap();
     assert!(!empty_loss.is_tracked(),"empty selection builds no zero-contribution graph");
     assert_eq!(host(empty_loss),vec![0.0]);
     for source in ["webred","redocred","klue","redfm","sredfm"] {
@@ -1249,9 +1270,9 @@ fn audited_webred_negative_only_predicate_supervises_tuple_complement_gpu() {
     let cache = head.prepare(source.clone(), source, &layout);
     let step = hidden_step(&head,&plan,&cache,&context,
         &relation_vectors(config.ontology.labels.len(),4,&device),&domains,config.no_relation_label());
-    assert_eq!(host(source_false_tuple_loss(&step,&pool,&truth,&negatives,1)),vec![0.0],
+    assert_eq!(host(source_false_tuple_loss(&step,&pool,&truth,&negatives,1,None).unwrap()),vec![0.0],
         "explicit negative-only tuple events are not charged twice");
-    let tuple_loss = partial_negative_tuple_loss(&step, &pool, &negatives);
+    let tuple_loss = partial_negative_tuple_loss(&step, &pool, &negatives,None).unwrap();
     let value = host(tuple_loss)[0];
     assert!(value.is_finite() && value > 0.0, "retained rated-only predicates must contribute their tuple complement loss");
 }
@@ -1299,7 +1320,7 @@ fn checked_training_negatives_penalize_only_the_exact_assertion_gpu() {
     let cache = head.prepare(source.clone(), source, &layout);
     let step = hidden_step(&head,&plan,&cache,&context,
         &relation_vectors(config.ontology.labels.len(),4,&device),&domains,config.no_relation_label());
-    let tuple_loss = host(partial_negative_tuple_loss(&step, &pool, &negatives))[0];
+    let tuple_loss = host(partial_negative_tuple_loss(&step, &pool, &negatives,None).unwrap())[0];
     assert!(tuple_loss.is_finite() && tuple_loss > 0.0);
 }
 
@@ -1852,7 +1873,8 @@ fn source_boundary_mask_trains_exact_complement_without_unknown_or_duplicate_tar
     assert_eq!(partial.group_count,0);
     assert_eq!(source_false_masks(&pool,&truth[0]).0.to_data().try_to_vec_as::<bool>().unwrap(),
         vec![false,true,false,false,false,true,false,false]);
-    let loss=source_false_tuple_loss(&step,&pool,&truth,&partial,1);
+    let mut flows=LogCircuitFlows::zero(&step.hidden.clone().inner().device(),step.circuit.shape().2);
+    let loss=source_false_tuple_loss(&step,&pool,&truth,&partial,1,Some(&mut flows)).unwrap();
     let value=host(loss.clone().inner())[0];
     assert!(value.is_finite()&&value>0.0,"legal source-false event has nonzero complement loss: {value}");
     let valid_before=pool.valid.clone().int().sum().to_data();
@@ -1860,8 +1882,12 @@ fn source_boundary_mask_trains_exact_complement_without_unknown_or_duplicate_tar
         byte_offsets:pool.byte_offsets.clone(),raw_spans:pool.raw_spans.clone(),valid:pool.valid.clone(),
         rejection_reasons:Tensor::zeros(pool.valid.dims(),&device)});
     assert_eq!(pool.valid.clone().int().sum().to_data(),valid_before,"duplicate proposals never add targets");
-    assert!((host(source_false_tuple_loss(&step,&pool,&truth,&partial,1).inner())[0]-value).abs()<2e-6);
+    let repeated=host(source_false_tuple_loss(&step,&pool,&truth,&partial,1,None).unwrap())[0];
+    assert_eq!(repeated,value,"duplicate proposals never change negative weighting");
     let gradients=loss.backward();
+    assert_intrinsic_flow_gradient(&flows,
+        host(head.joint_circuit.initial_log_weights.val().grad(&gradients).unwrap()),
+        host(head.joint_circuit.transition_log_weights.val().grad(&gradients).unwrap()));
     let actual_source=host(source.grad(&gradients).expect("boundary loss source gradient"));
     let actual_relation=host(head.joint_circuit.relation_projection.weight.val().grad(&gradients).unwrap());
     assert!(actual_source.iter().any(|value|value.abs()>1e-10));
@@ -1978,7 +2004,7 @@ fn batched_source_false_matches_reference_with_explicit_groups_padding_and_gradi
         assert_eq!(partial.document_groups.len(),3);assert_eq!(partial.document_groups[0].len(),1);
         assert!(partial.document_groups[1].is_empty()&&partial.document_groups[2].is_empty());
         let loss=if reference{source_false_tuple_loss_reference(&step,&pool,&truth,&partial,7)}
-            else{source_false_tuple_loss(&step,&pool,&truth,&partial,7)};
+            else{source_false_tuple_loss(&step,&pool,&truth,&partial,7,None).unwrap()};
         let value=host(loss.clone().inner())[0];let gradients=loss.backward();
         let source_gradient=host(source.grad(&gradients).expect("source false source adjoint"));
         let parameters=GradientsParams::from_grads(gradients,&head);
@@ -2012,3 +2038,77 @@ fn batched_source_false_matches_reference_with_explicit_groups_padding_and_gradi
 
 #[path="production_diffusion_smoke_tests.rs"]
 mod native_diffusion_smoke;
+
+fn assert_intrinsic_flow_gradient(flows:&LogCircuitFlows,initial:Vec<f32>,transition:Vec<f32>) {
+    for (actual,expected) in [
+        (host(flows.initial_negative.clone().exp()-flows.initial_positive.clone().exp()),initial),
+        (host(flows.transition_negative.clone().exp()-flows.transition_positive.clone().exp()),transition),
+    ] {
+        assert_eq!(actual.len(),expected.len());
+        for (a,e) in actual.into_iter().zip(expected) {
+            assert!(a.is_finite()&&e.is_finite());
+            assert!((a-e).abs()<8e-4*(1.0+e.abs()),"intrinsic flow derivative {a} != {e}");
+        }
+    }
+}
+
+#[test]
+fn complement_flow_log_seed_matches_piecewise_loss_and_retains_rare_events() {
+    let device=Device::ndarray();
+    let values=vec![1e-5f32,0.2,std::f32::consts::LN_2,1.0,16.0f32.ln(),3.0,50.0,200.0,f32::INFINITY];
+    let actual=tuple_complement_log_kappa(Tensor::from_data(TensorData::new(values.clone(),[values.len()]),&device))
+        .to_data().try_to_vec::<f32>().unwrap();
+    for (x,actual) in values.into_iter().zip(actual) {
+        let x=x as f64;
+        let expected=if x.is_infinite() {f64::NEG_INFINITY}
+            else if (-x).exp()<=1.0/16.0 {
+                let p=(-x).exp();-x+(1..=7).map(|k|p.powi(k)).sum::<f64>().ln_1p()
+            } else {-x.exp_m1().ln()};
+        assert!(actual as f64==expected||(actual as f64-expected).abs()<2e-5*(1.0+expected.abs()),
+            "log kappa({x}): {actual} != {expected}");
+    }
+}
+
+#[test]
+fn complement_flow_seed_matches_existing_scalar_autodiff() {
+    let device=Device::ndarray().autodiff();
+    let values=vec![0.01f32,0.2,1.0,2.9,5.0,10.0];
+    let input=Tensor::from_data(TensorData::new(values.clone(),[values.len()]),&device).require_grad();
+    let expected=tuple_complement_log_kappa(input.clone().inner()).exp().neg()
+        .to_data().try_to_vec::<f32>().unwrap();
+    let gradients=tuple_complement_nll(input.clone()).sum().backward();
+    let actual=input.grad(&gradients).unwrap().to_data().try_to_vec::<f32>().unwrap();
+    for (a,e) in actual.into_iter().zip(expected) {
+        assert!((a-e).abs()<2e-5*e.abs().max(1e-8),"complement seed {a} != {e}");
+    }
+}
+
+#[test]
+fn source_false_flow_seeds_preserve_present_group_and_logical_document_means() {
+    let device=Device::ndarray();
+    let counts=Tensor::from_data(TensorData::new(vec![2.0f32,1.0,0.0,3.0,0.0,0.0],[3,2]),&device);
+    let present=counts.clone().greater_elem(0.0).float().sum_dim(1).clamp_min(1.0);
+    let groups=Tensor::<1,Int>::from_data(TensorData::new(vec![0i32,0,1,3,3,3],[6]),&device);
+    let actual=source_false_log_weights(&counts,&present,&groups,7).exp()
+        .to_data().try_to_vec::<f32>().unwrap();
+    for (a,e) in actual.into_iter().zip([1.0/28.0,1.0/28.0,1.0/14.0,1.0/21.0,1.0/21.0,1.0/21.0]) {
+        assert!((a-e).abs()<1e-7,"source-false flow weight {a} != {e}");
+    }
+}
+
+#[test]
+fn branch_flow_seeds_preserve_k_and_ignore_padding() {
+    let device=Device::ndarray();
+    let document=|example,row,document|Document{example,row,document,first_token:0,queries:0..1};
+    let documents=[document(4,0,1),document(1,1,0)];
+    let draws=[TrainingDraw{direct:true,target:11,seed:12},TrainingDraw{direct:false,target:3,seed:5}];
+    let [direct,own]=branch_flow_log_weights(&documents,&draws,2,3,7,&device);
+    let direct=direct.to_data().try_to_vec::<f32>().unwrap();
+    let own=own.to_data().try_to_vec::<f32>().unwrap();
+    for index in 0..6 {
+        assert!(if index==1 {(direct[index]-(24.0f32/7.0).ln()).abs()<1e-6}
+            else {direct[index]==f32::NEG_INFINITY});
+        assert!(if index==3 {(own[index]-(2.0f32/7.0).ln()).abs()<1e-6}
+            else {own[index]==f32::NEG_INFINITY});
+    }
+}

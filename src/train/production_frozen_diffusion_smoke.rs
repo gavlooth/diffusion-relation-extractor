@@ -26,7 +26,7 @@ fn adam_clocks(path:&Path)->BTreeMap<u64,usize>{
         .map(|id|(id.parse().unwrap(),usize::try_from(*value).unwrap()))).collect()
 }
 
-fn assert_saved_probe_weights(converted:&Path,updated:&Path,fresh:&BTreeMap<String,u64>,retained:u64){
+fn assert_saved_probe_weights(converted:&Path,updated:&Path,fresh:&BTreeMap<String,u64>,retained:u64,intrinsic:[burn::module::ParamId;2]){
     let before=Reader::from_file_exact(converted.join(WEIGHTS_FILE)).unwrap().into_tensors().unwrap();
     let after=Reader::from_file_exact(updated.join(WEIGHTS_FILE)).unwrap().into_tensors().unwrap();
     for parameter in &after {
@@ -34,7 +34,9 @@ fn assert_saved_probe_weights(converted:&Path,updated:&Path,fresh:&BTreeMap<Stri
             "saved model tensor {} is finite",parameter.name);
     }
     for (name,id) in std::iter::once(("denoiser.relation_head.weight",retained))
-        .chain(fresh.iter().map(|(name,&id)|(name.as_str(),id))){
+        .chain(fresh.iter().map(|(name,&id)|(name.as_str(),id)))
+        .chain([("denoiser.joint_circuit.initial_log_weights",intrinsic[0].val()),
+            ("denoiser.joint_circuit.transition_log_weights",intrinsic[1].val())]){
         let previous=before.iter().find(|tensor|tensor.name==name).expect("converted parameter payload");
         let updated=after.iter().find(|tensor|tensor.name==name).expect("updated parameter payload");
         assert_eq!(previous.param_id,Some(id),"{name} converted parameter identity");
@@ -236,6 +238,13 @@ fn gaussian_diffusion_authentic_frozen_v9_resume_extract_smoke_gpu(){
     assert_eq!(metrics[DenoisingMetric::KnownTargets as usize],slots as f32);
     assert_eq!(metrics[DenoisingMetric::TotalDraws as usize],(40*slots) as f32);
     let gradients=objective.gradients.take().expect("real streaming production backward");
+    let flows=objective.circuit_flows.take().expect("authentic production objective supplies exact intrinsic logflows");
+    let circuit=&bundle.model.denoiser.joint_circuit;
+    let intrinsic_ids=[circuit.initial_log_weights.id,circuit.transition_log_weights.id];
+    let initial_before=host(circuit.initial_log_weights.val().inner());
+    let transition_before=host(circuit.transition_log_weights.val().inner());
+    let circuit_update=crate::train::production_circuit_optimizer::prepare_circuit_update(circuit,Some(&flows),
+        crate::config::CIRCUIT_DUAL_FLOW_ALPHA).expect("authentic pre-update Eq9 validation");
     assert_nonzero_gradient(&gradients,&bundle.model.denoiser.relation_head.weight,"authentic relation projection");
     if !bundle.config.train.freeze_encoder{
         assert_nonzero_gradient(&gradients,&bundle.model.encoder.embedding.table.weight,"authentic 131072-vocabulary encoder");
@@ -245,13 +254,20 @@ fn gaussian_diffusion_authentic_frozen_v9_resume_extract_smoke_gpu(){
     assert_nonzero_gradient(&gradients,&bundle.model.denoiser.time_output.weight,"fresh time output weight");
     assert_nonzero_gradient(&gradients,bundle.model.denoiser.time_output.bias.as_ref().unwrap(),"fresh time output bias");
     assert_nonzero_gradient(&gradients,&bundle.model.denoiser.inactive_endpoint,"fresh inactive endpoint");
-    let active=gradient_ids(&bundle.model,&gradients);
     let retained=bundle.model.denoiser.relation_head.weight.id.val();
-    for id in fresh.values(){assert!(active.contains(id));assert_eq!(before_clocks[id],0);}
-    let (gradients,norm)=crate::train::production_gradient::clip_gradients(&bundle.model,gradients,bundle.config.train.optimizer.gradient_clip_norm);
+    let (gradients,norm)=crate::train::production_gradient::clip_neural_gradients(&bundle.model,&bundle.model.denoiser.joint_circuit,
+        gradients,bundle.config.train.optimizer.gradient_clip_norm);
     assert!(norm.is_finite()&&norm>0.0);
+    let active=gradient_ids(&bundle.model,&gradients);
+    assert!(!active.contains(&intrinsic_ids[0].val())&&!active.contains(&intrinsic_ids[1].val()));
+    for id in fresh.values(){assert!(active.contains(id));assert_eq!(before_clocks[id],0);}
     let learning_rate=bundle.config.train.optimizer.learning_rate_at(resume.next_step,resume.total_steps);
-    let model=optimizer.step(learning_rate,bundle.model,gradients);device.sync().unwrap();
+    let model=optimizer.step(learning_rate,bundle.model,gradients);
+    assert_eq!(host(model.denoiser.joint_circuit.initial_log_weights.val().inner()),initial_before);
+    assert_eq!(host(model.denoiser.joint_circuit.transition_log_weights.val().inner()),transition_before);
+    let model=circuit_update.apply(model);device.sync().unwrap();
+    assert_ne!(host(model.denoiser.joint_circuit.initial_log_weights.val().inner()),initial_before);
+    assert_ne!(host(model.denoiser.joint_circuit.transition_log_weights.val().inner()),transition_before);
     let update_seconds=update_started.elapsed().as_secs_f64();
     let mut probe_resume=resume.clone();probe_resume.next_step+=1;
     probe_resume.tensor_transfer=Some(json!({"format":"authentic-frozen-runtime-probe-v1","deployment_candidate":false,
@@ -261,10 +277,11 @@ fn gaussian_diffusion_authentic_frozen_v9_resume_extract_smoke_gpu(){
     let updated_root=output.path.join("probe-updated");
     production_checkpoint::save_production_bundle(&updated_root,"latest",&model,&bundle.config,&bundle.tokenizer_files,&optimizer,&probe_resume).unwrap();
     let updated=updated_root.join("latest");let after_clocks=adam_clocks(&updated.join(OPTIMIZER_FILE));
+    assert_no_intrinsic_adam(&updated.join(OPTIMIZER_FILE),intrinsic_ids);
     assert_eq!(before_clocks.len(),after_clocks.len());
     for (&id,&clock) in &before_clocks{assert_eq!(after_clocks[&id],clock+usize::from(active.contains(&id)),"actual retained/local Adam clock {id}");}
     for id in fresh.values(){assert_eq!(after_clocks[id],1);}
-    assert_saved_probe_weights(&converted,&updated,&fresh,retained);
+    assert_saved_probe_weights(&converted,&updated,&fresh,retained,intrinsic_ids);
     drop(model);drop(optimizer);device.sync().unwrap();
     let optimizer_roundtrip=output.path.join("probe-optimizer-roundtrip.bpk");
     let reloaded_optimizer=production_checkpoint::production_optimizer(&bundle.config.train.optimizer)
@@ -272,6 +289,7 @@ fn gaussian_diffusion_authentic_frozen_v9_resume_extract_smoke_gpu(){
     reloaded_optimizer.save(&optimizer_roundtrip).expect("save reloaded optimizer without another update");
     drop(reloaded_optimizer);
     assert_saved_adam_roundtrip(&updated.join(OPTIMIZER_FILE),&optimizer_roundtrip,&fresh);
+    assert_no_intrinsic_adam(&optimizer_roundtrip,intrinsic_ids);
     let mut extractor=crate::extract::Extractor::from_bundle(&updated).expect("strict native reload of probe-only updated weights");
     let saved=checkpoint_bundle::verified_training_resume(&updated,extractor.manifest.as_ref().unwrap()).unwrap();
     assert_eq!(serde_json::to_value(&saved).unwrap(),serde_json::to_value(&probe_resume).unwrap());
@@ -314,13 +332,17 @@ fn gaussian_diffusion_authentic_frozen_v9_resume_extract_smoke_gpu(){
         "actual_native_geometry":{"encoder_width":640,"head_width":512,"encoder_blocks":20,"vocabulary":131072,"relations":638},
         "production_cursor_preserved_in_converted_bundle":true,"production_cursor_replay":false,
         "probe_gradient_updates":1,"saved_source_step":old_resume.next_step,"probe_only_step":probe_resume.next_step,
+        "intrinsic_circuit_optimizer":{"source_policy":crate::config::CIRCUIT_OPTIMIZER_POLICY,
+            "alpha":crate::config::CIRCUIT_DUAL_FLOW_ALPHA,
+            "reach":crate::train::production_circuit_optimizer::CIRCUIT_REACH_POLICY,"momentum":false,"ema":false},
+        "saved_intrinsic_parameters_changed":true,"intrinsic_adam_absent_before_and_after_roundtrip":true,
         "learning_rate_from_saved_schedule":learning_rate,"gradient_norm":norm,"fresh_parameter_ids":fresh,
         "all_adam_clocks_follow_actual_gradient_presence":true,"native_predicate_definition":definition,
         "saved_relation_and_all_fresh_parameters_changed":true,"all_saved_model_and_optimizer_tensors_finite":true,
         "fresh_adam_moments_nonzero":true,"optimizer_reload_roundtrip_exact":true,"optimizer_roundtrip":optimizer_roundtrip,
         "metrics":denoising_values_report(&metrics),"final_circuit_probe":final_probe,
         "gold_likelihood":gold,"step_readouts":extraction.step_readouts,"extraction":extractor.report(&source_bytes,&extraction),
-        "seconds":{"conversion":conversion_seconds,"objective_gradient_adam_probe_including_diagnostics":update_seconds,
+        "seconds":{"conversion":conversion_seconds,"objective_gradient_dualflow_neural_adamw_probe_including_diagnostics":update_seconds,
             "extraction_with_gold_and_fixed_probes":extraction_seconds},"options":options});
     std::fs::write(output.path.join("report.json"),serde_json::to_vec_pretty(&report).unwrap()).unwrap();
     eprintln!("{}",json!({"kind":"authentic_frozen_v9_gpu_probe","deployment_candidate":false,

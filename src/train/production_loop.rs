@@ -19,7 +19,8 @@ use crate::eval::production_validation::SELECTION_SCORE_IDENTITY;
 use super::checkpoint_bundle::{TOKENIZER_CONFIG_FILE,TokenizerFiles,load_bundle};
 use super::production_checkpoint::{OPTIMIZER_FILE,ResumeState,cleanup_incomplete_bundles,production_optimizer,save_production_bundle};
 use super::production_data::{Loader,LoaderConfig,LoaderState,ProductionExample,fixed_validation};
-use super::production_gradient::clip_gradients;
+use super::production_gradient::clip_neural_gradients;
+use super::production_circuit_optimizer::{accumulate_circuit_flows,prepare_circuit_update,CIRCUIT_REACH_POLICY};
 use super::production_memory::{MINIMUM_RESERVE_BYTES,MemoryGuard,memory_snapshot};
 use super::production_packing::{PACKING_POLICY,MicrobatchLimits,PlannedMicrobatch,plan_query_microbatches};
 pub use source_training::checked_training_negatives::CheckedTrainingNegativeInput;
@@ -323,6 +324,11 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
     log(&mut metrics,json!({"kind":"start","options":options,"step":state.next_step,"model":config.model,
         "validation_identity":state.validation_identity,"query_count":"next_power_of_two(max(256,ceil(T/2)))",
         "loaded_checked_negative_assertions":checked_negative_count,
+        "intrinsic_circuit_optimizer":{"source_policy":crate::config::CIRCUIT_OPTIMIZER_POLICY,
+            "alpha":crate::config::CIRCUIT_DUAL_FLOW_ALPHA,"reach":CIRCUIT_REACH_POLICY,
+            "initial_reach":1,"transition_uses":4,"momentum":false,"ema":false,
+            "flow_normalization":"objective logical documents; physical microbatches summed without further averaging",
+            "neural_optimizer":"unchanged AdamW; global clip retains intrinsic signed-logit norm contribution only"},
         "candidate_selection_policy":crate::config::CANDIDATE_SELECTION_POLICY,
         "selection_score_identity":state.selection_score_identity,
         "local_attention_radius":dre_attention::LOCAL_ATTENTION_RADIUS,"local_attention_policy":crate::config::LOCAL_ATTENTION_POLICY,
@@ -355,8 +361,9 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
             |index|triplet_slot_count(&examples[index]),plan_query_microbatches)?;
         drop(planning_phase);
         let mut retried=state.failed_batch.is_some();
-        let (grads,norm,loss,denoising_values,tokens,slots)=loop{
-            let mut accumulated=GradientsParams::new();let mut loss=0.0;let mut tokens=0;let mut slots=0;
+        let (grads,circuit_update,norm,loss,denoising_values,tokens,slots)=loop{
+            let mut accumulated=GradientsParams::new();let mut circuit_flows=None;
+            let mut loss=0.0;let mut tokens=0;let mut slots=0;
             let mut denoising_values=[0.0f64;JOINT_METRIC_VALUES];let mut objective_failure=None;
             for (micro,physical) in plans.iter().enumerate(){
                 let _micro_context=profile::phase_scope(Some(micro),None);
@@ -373,6 +380,12 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                         let values=host(objective.denoising_metrics.inner().reshape([JOINT_METRIC_VALUES]));
                         for (sum,values) in denoising_values.chunks_exact_mut(JOINT_METRIC_WIDTH).zip(values.chunks_exact(JOINT_METRIC_WIDTH)) {
                             accumulate_denoising_metrics(sum,values);
+                        }
+                        if let Some(flows)=objective.circuit_flows.take(){
+                            let states=model.denoiser.joint_circuit.initial_log_weights.val().dims()[0];
+                            if let Err(error)=accumulate_circuit_flows(&mut circuit_flows,flows,states){
+                                objective_failure=Some(error);recovery.leave();break;
+                            }
                         }
                         if let Some(grads)=objective.gradients.take(){
                             let _phase=profile::phase("microbatch.finish_gradients",||device.clone());
@@ -397,11 +410,14 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                 check_phase_log(&phase_log)?;
             }
             let (grads,norm)={let _phase=profile::phase("gradient_norm_clip",||device.clone());
-                let (grads,norm)=clip_gradients(&model,accumulated,config.train.optimizer.gradient_clip_norm);
+                let (grads,norm)=clip_neural_gradients(&model,&model.denoiser.joint_circuit,accumulated,config.train.optimizer.gradient_clip_norm);
                 recovery.finish_gradient_clip(&model,&grads);
                 (grads,norm)};
             if objective_failure.is_none()&&norm.is_finite()&&loss.is_finite(){
-                break(grads,norm,loss,denoising_values,tokens,slots);
+                match prepare_circuit_update(&model.denoiser.joint_circuit,circuit_flows.as_ref(),crate::config::CIRCUIT_DUAL_FLOW_ALPHA){
+                    Ok(circuit_update)=>break(grads,circuit_update,norm,loss,denoising_values,tokens,slots),
+                    Err(error)=>objective_failure=Some(error),
+                }
             }
             eprintln!("nonfinite_update step={step} loss={loss} gradient_norm={norm} objective_failure={objective_failure:?}");
             super::production_gradient::report_nonfinite_gradients(&model,&grads);
@@ -414,7 +430,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         };
         let rate=state.learning_rate(&config.train.optimizer,step);
         {let _phase=profile::phase("optimizer",||device.clone());
-            model=optimizer.step(rate,model,grads);recovery.finish_optimizer(&model);}
+            model=circuit_update.apply(optimizer.step(rate,model,grads));recovery.finish_optimizer(&model);}
         // Return unused backing pages; model parameters and Adam moments remain live.
         device.memory_cleanup();
         state.next_step+=1;state.consumed_tokens+=tokens as u64;state.failed_batch=None;
@@ -426,6 +442,9 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         log(&mut metrics,json!({"kind":"step","step":state.next_step,"loss":loss,"gradient_norm":norm,"learning_rate":rate,
             "tokens":tokens,"slots":slots,"consumed_tokens":state.consumed_tokens,"seconds":update_seconds,
             "logical_documents":examples.len(),"physical_microbatches":plans.len(),"optimizer_step":true,
+            "intrinsic_circuit_optimizer":{"source_policy":crate::config::CIRCUIT_OPTIMIZER_POLICY,
+                "alpha":crate::config::CIRCUIT_DUAL_FLOW_ALPHA,"reach":CIRCUIT_REACH_POLICY,
+                "initial_reach":1,"transition_uses":4,"momentum":false,"ema":false},
             "documents_per_second":examples.len() as f64/update_seconds,"tokens_per_second":tokens as f64/update_seconds,
             "timing_boundary":"loader through completed optimizer parameter buffers, unused-page cleanup and loader snapshot; excludes validation/checkpoint and step diagnostic readbacks",
             "denoising":denoising_report(&denoising_values),"memory":memory_snapshot(),"cuda_memory":cuda_memory,
