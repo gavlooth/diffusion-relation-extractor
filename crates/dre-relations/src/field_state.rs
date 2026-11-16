@@ -263,6 +263,23 @@ impl FieldState {
         }
         state.transition(assignments,reference,times,keys,seed,purpose,true)?; Ok(state)
     }
+    /// Validate reverse destinations before drawing a clean sample. Padded owners
+    /// are ignored, as in `bridge`; equal real-owner times require no sampling.
+    pub(crate) fn reverse_is_noop(&self,reference:&FieldReference,destinations:&[usize])->Result<bool,String> {
+        let [batch,queries,_]=self.relation.dims();
+        if destinations.len()!=self.times.len()
+            ||[batch,queries,self.reference.maximum]!=[reference.batch,reference.queries,reference.maximum] {
+            return Err("Gaussian state transition shape mismatch".into());
+        }
+        let mut unchanged=true;
+        for (owner,&destination) in destinations.iter().enumerate() {
+            if reference.owner_document(owner).is_none() {continue;}
+            let source=self.times[owner];
+            if destination>STEPS||destination>source {return Err("reverse destination exceeds current time".into());}
+            unchanged&=destination==source;
+        }
+        Ok(unchanged)
+    }
     /// Equal destinations freeze every tensor entry of the owner's master state.
     /// A sampled EMPTY ignores arbitrary endpoint aliases and maps to four inactive values.
     pub fn bridge(&mut self,assignments:&[Option<FieldAssignment>],reference:&FieldReference,destinations:&[usize],
@@ -576,14 +593,46 @@ mod tests {
         let device=Device::ndarray();let (plan,domains,reference,assignments)=fixture(&device,false);
         let keys=vec![vec![17],vec![29]];let times=[3,8,5,STEPS];
         let mut state=FieldState::corrupt(&plan,&domains,&reference,5,4,&assignments,&times,&keys,11,7).unwrap();
+        let assert_revisable=|state:&FieldState| {
+            let relation=values(state.relation.clone());let endpoints=values(state.endpoint_z());
+            for owner in 0..3 {
+                assert!(state.times[owner]>0);
+                assert!(state.relation_supports[owner].iter().filter(|&&value|relation[owner*5+value]>0.0).count()>=2,
+                    "an unsupplied relation retains multiple positive legal probabilities");
+                let n=reference.endpoint_support_size(owner);
+                for field in 0..4 {
+                    let start=(owner*4+field)*reference.maximum_support();
+                    assert!(endpoints[start..start+n].iter().filter(|&&value|value>0.0).count()>=2,
+                        "an unsupplied endpoint retains multiple positive legal probabilities");
+                }
+            }
+        };
+        let snapshot=|state:&FieldState| {
+            let mut tensors=vec![state.relation.clone().to_data(),state.byte.clone().to_data(),state.time_features.clone().to_data(),
+                state.relation_y.clone().to_data(),state.endpoint_y.clone().to_data(),state.relation_log.clone().to_data(),
+                state.endpoint_log.clone().to_data(),state.relation_legal.clone().to_data(),state.relation_counts.clone().to_data(),
+                state.progress.clone().to_data(),state.clean.clone().to_data()];
+            tensors.extend(state.token.iter().map(|value|value.clone().to_data()));
+            (state.times.clone(),tensors)
+        };
+        assert_revisable(&state);
+        assert!(state.reverse_is_noop(&reference,&times).unwrap());
+        assert!(state.reverse_is_noop(&reference,&[3,8,5,usize::MAX]).unwrap(),"padded owners do not require a reverse transition");
+        assert!(state.reverse_is_noop(&reference,&times[..3]).is_err());
+        assert!(state.reverse_is_noop(&reference,&[4,8,5,STEPS]).is_err());
+        assert!(state.reverse_is_noop(&reference,&[3,STEPS+1,5,STEPS]).is_err());
         let (permuted,pdomains,pref,passignments)=fixture(&device,true);
         let other=FieldState::corrupt(&permuted,&pdomains,&pref,5,4,&passignments,&[8,3,5,STEPS],&keys,11,7).unwrap();
         let a=values(state.endpoint_y());let b=values(other.endpoint_y());let width=4*reference.maximum_support();
         close(&a[..width],&b[width..2*width],0.0);close(&a[width..2*width],&b[..width],0.0);
-        let before=state.endpoint_y().to_data();
+        let before=snapshot(&state);
+        let mut without_noop=state.clone();
         state.bridge(&[None,None,None,None],&reference,&times,&[],91,91).unwrap();
-        assert_eq!(state.endpoint_y().to_data(),before);
+        assert_eq!(snapshot(&state),before,"equal times freeze every master and derived state tensor");
         state.bridge(&assignments,&reference,&[3,7,5,STEPS],&keys,13,8).unwrap();
+        without_noop.bridge(&assignments,&reference,&[3,7,5,STEPS],&keys,13,8).unwrap();
+        assert_eq!(snapshot(&state),snapshot(&without_noop),"a no-op cannot alter later Gaussian draws");
+        assert_revisable(&state);
         close(&values(state.endpoint_y())[..width],&a[..width],0.0);
         let logs=values(state.endpoint_log_z());let master=values(state.endpoint_y());
         for owner in 0..3 {let n=reference.endpoint_support_size(owner);let time=state.noise_indices()[owner];let row=schedule(n).unwrap().rows[time];
@@ -898,7 +947,10 @@ mod tests {
             close(&values(actual.endpoint_log_z()),&values(expected.endpoint_log_z()),8e-6);
         }
     }
-    #[test] fn gaussian_direct_and_bridge_match_cpu_oracle_on_cube_cpu() {device_parity(&Device::cpu());}
+    #[test] fn gaussian_direct_and_bridge_match_cpu_oracle_on_cube_cpu() {
+        device_parity(&Device::cpu());
+        crate::triplet_head::tests::reverse_state_noop(&Device::cpu());
+    }
     #[test]
     #[ignore="GPU backend; requires DRE_TEST_GPU=1"]
     fn gaussian_direct_and_bridge_match_cpu_oracle_on_gpu() {

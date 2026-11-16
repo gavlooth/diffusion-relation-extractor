@@ -415,15 +415,17 @@ fn native_inventory_rejects_extra_tensors_wrong_shapes_and_wrong_dtypes() {
 }
 
 #[test]
-#[ignore = "Requires the immutable historical native-v9 bundle and independently matched frozen manifest receipt"]
+#[ignore = "Requires an actual GPU, immutable historical native-v9 bundle and independently matched frozen manifest receipt"]
 fn frozen_historical_native_v9_bundle_converts_and_strictly_loads() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device();
     let source=PathBuf::from(std::env::var_os("DRE_FROZEN_V9_BUNDLE").expect("explicit immutable historical bundle"));
     let expected=std::env::var("DRE_FROZEN_V9_MANIFEST_SHA256").expect("independently matched frozen receipt manifest hash");
     let before=checksum(&source.join(MANIFEST_FILE)).unwrap();assert_eq!(before,expected);
     let original=closed_bundle(&source).unwrap();
     let root=Root::new();let target=root.0.join("gaussian");
     migrate_soft_diffusion(&source,&target,SOURCE_COMMIT).unwrap();
-    let native=super::super::checkpoint_bundle::load_bundle(&target,&Device::ndarray()).unwrap();
+    let native=super::super::checkpoint_bundle::load_bundle(&target,&device).unwrap();
     assert_eq!(native.config.model,crate::config::TRIPLET_MODEL);
     let resume=super::super::checkpoint_bundle::verified_training_resume(&target,&native.manifest).unwrap();
     assert_eq!(resume.next_step,original.optimizer_steps);
@@ -435,9 +437,12 @@ fn frozen_historical_native_v9_bundle_converts_and_strictly_loads() {
         if name.starts_with("denoiser.soft_fields.") {same_tensor(&relation_endpoint_coordinates(parameter).unwrap(),&new[name]);}
         else {same_tensor(parameter,&new[name]);}
     }
+    let loaded=native.model.collect(None,None,false);
+    assert_eq!(loaded.len(),new.len());
+    for parameter in &loaded {same_tensor(parameter,&new[&parameter.name]);}
     assert_eq!(closed_bundle(&source).unwrap(),original);
     assert_eq!(checksum(&source.join(MANIFEST_FILE)).unwrap(),before);
-    println!("FROZEN_NATIVE_V9 manifest_sha256={before} optimizer_steps={} strict_native_load=true",original.optimizer_steps);
+    println!("FROZEN_NATIVE_V9 manifest_sha256={before} optimizer_steps={} strict_native_load=true readback_tensors={} device={device:?}",original.optimizer_steps,loaded.len());
 }
 
 #[test]

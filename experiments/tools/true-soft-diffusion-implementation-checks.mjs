@@ -1,8 +1,8 @@
 #!/usr/bin/env bun
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { resolve, dirname } from 'node:path';
+import { lstat, mkdir, readFile, realpath, writeFile } from 'node:fs/promises';
+import { isAbsolute, relative, resolve, dirname } from 'node:path';
 
 const root = resolve(import.meta.dir, '../..');
 const args = process.argv.slice(2);
@@ -30,11 +30,54 @@ const start = first === undefined ? 0 : plan[tier].findIndex(([, name]) => name 
 if (start < 0) throw new Error('Unknown registered starting check');
 const checks = plan[tier].slice(start, end).filter(([, name]) => selected === undefined || name === selected);
 if (!checks.length) throw new Error('No registered check selected');
-const target = process.env.CARGO_TARGET_DIR ?? '/home/heefoo/build-targets/diffusion-relation-extractor';
-const logs = resolve(root, `.agents/${entry}-logs`);
+const backend = args.includes('--backend') ? args[args.indexOf('--backend') + 1] : 'vulkan';
+if (!['cuda', 'vulkan'].includes(backend)) throw new Error('Use --backend cuda|vulkan');
+const requestedArtifacts = args.includes('--artifacts') ? args[args.indexOf('--artifacts') + 1] : resolve(root, 'experiments/results');
+if (!requestedArtifacts || !isAbsolute(requestedArtifacts)) throw new Error('--artifacts must be an absolute directory');
+await mkdir(requestedArtifacts, { recursive: true });
+const artifactRoot = await realpath(requestedArtifacts);
+function inside(directory, path) {
+  const rel = relative(directory, path);
+  return rel !== '' && rel !== '..' && !rel.startsWith('../') && !isAbsolute(rel);
+}
+async function artifactPath(path) {
+  const candidate = resolve(artifactRoot, path);
+  if (!inside(artifactRoot, candidate)) throw new Error(`Path must stay inside --artifacts: ${path}`);
+  // Resolve the existing parent and any existing leaf so symlinks cannot escape the artifact root.
+  const parent = await realpath(dirname(candidate));
+  if (parent !== artifactRoot && !inside(artifactRoot, parent)) throw new Error(`Artifact parent escapes --artifacts: ${path}`);
+  try {
+    await lstat(candidate);
+    const existing = await realpath(candidate);
+    if (!inside(artifactRoot, existing)) throw new Error(`Artifact escapes --artifacts: ${path}`);
+    return existing;
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    // Reject dangling symlinks rather than following them on a subsequent write.
+    try { await lstat(candidate); throw new Error(`Dangling artifact path: ${path}`); }
+    catch (missing) { if (missing.code !== 'ENOENT') throw missing; }
+    return resolve(parent, candidate.slice(dirname(candidate).length + 1));
+  }
+}
+const target = resolve(process.env.CARGO_TARGET_DIR ?? resolve(artifactRoot, 'target'));
+let targetAncestor = target;
+for (;;) {
+  try { await lstat(targetAncestor); break; }
+  catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    const parent = dirname(targetAncestor);
+    if (parent === targetAncestor) throw error;
+    targetAncestor = parent;
+  }
+}
+const canonicalTarget = resolve(await realpath(targetAncestor), relative(targetAncestor, target));
+const canonicalRoot = await realpath(root);
+if (artifactRoot !== canonicalRoot && !inside(canonicalRoot, artifactRoot) &&
+    (canonicalTarget === canonicalRoot || inside(canonicalRoot, canonicalTarget)))
+  throw new Error('External artifacts require CARGO_TARGET_DIR outside the source checkout');
+const logs = await artifactPath('logs');
 await mkdir(logs, { recursive: true });
-const resultPath = resolve(root, args.includes('--results') ? args[args.indexOf('--results') + 1] : `experiments/results/${entry}-implementation-checks.json`);
-if (!resultPath.startsWith(resolve(root, 'experiments/results') + '/')) throw new Error('Result file must stay in this worktree results directory');
+const resultPath = await artifactPath(args.includes('--results') ? args[args.indexOf('--results') + 1] : `${entry}-implementation-checks.json`);
 let results;
 try { results = JSON.parse(await readFile(resultPath, 'utf8')); }
 catch (error) { if (error.code !== 'ENOENT') throw error; results = { entry: plan.entry, attempts: [], overall: 'NOT_RUN' }; }
@@ -58,7 +101,7 @@ async function requirePriorAdmission() {
   if (entry !== 'H035') return;
   const priorPlanPath = resolve(root, 'experiments/results/H034-check-plan.json');
   const priorPlan = JSON.parse(await readFile(priorPlanPath, 'utf8'));
-  const prior = JSON.parse(await readFile(resolve(root, 'experiments/results/H034-implementation-checks.json'), 'utf8'));
+  const prior = JSON.parse(await readFile(await artifactPath('H034-implementation-checks.json'), 'utf8'));
   const admission = prior.admission;
   if (prior.overall !== 'PASS' || !admission || admission.planSha256 !== await hash(priorPlanPath))
     throw new Error('H035 requires complete, compatible H034 admission before compilation or device execution');
@@ -69,9 +112,10 @@ async function requirePriorAdmission() {
   for (const requiredTier of ['cpu', 'device', 'native']) {
     for (const [pkg, name] of priorPlan[requiredTier]) {
       const accepted = admission.checks?.find(row => row.tier === requiredTier && row.package === pkg && row.name === name);
-      if (accepted?.resultsPath && accepted.resultsSha256 !== await hash(resolve(root, accepted.resultsPath)))
+      const evidencePath = accepted?.resultsPath ? await artifactPath(accepted.resultsPath) : undefined;
+      if (evidencePath && accepted.resultsSha256 !== await hash(evidencePath))
         throw new Error(`Required evidence file changed: ${name}`);
-      const evidence = accepted?.resultsPath ? JSON.parse(await readFile(resolve(root, accepted.resultsPath), 'utf8')) : prior;
+      const evidence = evidencePath ? JSON.parse(await readFile(evidencePath, 'utf8')) : prior;
       const attempt = evidence.attempts[accepted?.attemptIndex];
       const referencePlan = accepted?.planSha256 ?? admission.planSha256;
       if (![admission.planSha256, ...(priorPlan.compatible_prior_plan_sha256 ?? [])].includes(referencePlan))
@@ -81,12 +125,14 @@ async function requirePriorAdmission() {
           attempt.counts?.ignored !== 0 || attempt.planSha256 !== referencePlan ||
           attempt.executableSha256 !== accepted.executableSha256 || !accepted.compatibility)
         throw new Error(`H034 required check lacks compatible exact-execution evidence: ${name}`);
+      if (requiredTier !== 'cpu' && (attempt.backend !== 'cuda' || attempt.cudaCoreFeature !== true))
+        throw new Error(`H034 required check lacks CUDA execution evidence: ${name}`);
     }
   }
   for (const name of ['migrate_soft_diffusion', 'prod_train', 'extract']) {
     const executable = admission.executables?.find(row => row.name === name);
     if (executable?.status !== 'PASS' || !executable.command || !executable.evidence ||
-        executable.evidenceSha256 !== await hash(resolve(root, executable.evidence)) ||
+        executable.evidenceSha256 !== await hash(await artifactPath(executable.evidence)) ||
         executable.binarySha256 !== await hash(executable.binary))
       throw new Error(`H034 actual executable evidence is absent or changed: ${name}`);
   }
@@ -108,44 +154,66 @@ async function run(command, environment, deadlineSeconds) {
   clearTimeout(timer);
   return { command, code, stdout, stderr, timedOut };
 }
+async function smokeOutput(variable) {
+  const requested = process.env[variable];
+  if (!requested || !isAbsolute(requested)) throw new Error(`${variable} must name a new absolute smoke output`);
+  const smoke = await artifactPath('smoke');
+  await mkdir(smoke, { recursive: true });
+  const destination = await artifactPath(requested);
+  if (!inside(smoke, destination)) throw new Error(`${variable} must stay inside --artifacts/smoke`);
+  return destination;
+}
+async function frozenSource() {
+  const configured = process.env.DRE_FROZEN_V9_BUNDLE ??
+    (backend === 'cuda' ? plan.authentic_source?.remote_immutable_path : plan.authentic_source?.path);
+  if (!configured) throw new Error(`No ${backend} frozen source configured in plan or DRE_FROZEN_V9_BUNDLE`);
+  const source = resolve(root, configured);
+  if (await hash(resolve(source, 'manifest.json')) !== plan.authentic_source.manifest_sha256)
+    throw new Error('Frozen source manifest hash does not match the registered source');
+  return source;
+}
 const prepared = new Map();
 let failed = false;
 for (const [pkg, name] of checks) {
   const started = performance.now();
-  const record = { tier, package: pkg, name, status: 'FAIL', timestamp: new Date().toISOString(), sources: {} };
+  const record = { tier, package: pkg, name, backend, cudaCoreFeature: null, status: 'FAIL', timestamp: new Date().toISOString(), sources: {} };
   for (const source of sources) record.sources[source] = await hash(resolve(root, source));
   record.planSha256 = await hash(planPath);
   try {
     if (!prepared.has(pkg)) {
-      const compile = await run(['cargo', 'test', '-p', pkg, '--lib', '--no-run', '--message-format=json'], {});
+      const packages = backend === 'cuda' ? [...new Set(['diffusion-relation-extractor', pkg])] : [pkg];
+      const command = ['cargo', 'test', ...packages.flatMap(name => ['-p', name]),
+        ...(backend === 'cuda' ? ['--release', '--features', 'cuda'] : []), '--lib', '--no-run', '--message-format=json'];
+      const compile = await run(command, {});
       record.compile = compile;
       if (compile.code) throw new Error(`Test executable compilation failed (${compile.code})`);
-      const artifacts = compile.stdout.split('\n').flatMap(line => {
-        try { const row = JSON.parse(line); return row.reason === 'compiler-artifact' && row.profile?.test && row.executable ? [row.executable] : []; }
+      const rows = compile.stdout.split('\n').flatMap(line => {
+        try { const row = JSON.parse(line); return row.reason === 'compiler-artifact' ? [row] : []; }
         catch { return []; }
       });
-      if (artifacts.length !== 1) throw new Error(`Expected one test executable, found ${artifacts.length}`);
-      const executable = artifacts[0];
+      const coreArtifacts = rows.filter(row => row.target?.name === 'dre_core' && row.target?.kind?.includes('lib'));
+      const cudaCoreFeature = coreArtifacts.some(row => row.features?.includes('cuda'));
+      record.cudaCoreFeature = cudaCoreFeature;
+      if (backend === 'cuda' && !cudaCoreFeature)
+        throw new Error('CUDA test requires observed dre_core compiler artifact with cuda feature');
+      const artifacts = rows.filter(row => row.target?.name === pkg.replaceAll('-', '_') && row.profile?.test && row.executable);
+      if (artifacts.length !== 1) throw new Error(`Expected one ${pkg} test executable, found ${artifacts.length}`);
+      const executable = artifacts[0].executable;
       const listing = await run([executable, '--list', '--format=terse'], {});
       if (listing.code) throw new Error('Test inventory listing failed');
-      prepared.set(pkg, { executable, listing: listing.stdout, sha256: await hash(executable) });
+      prepared.set(pkg, { executable, listing: listing.stdout, sha256: await hash(executable), cudaCoreFeature });
     }
     const binary = prepared.get(pkg);
+    record.cudaCoreFeature = binary.cudaCoreFeature;
     const matches = binary.listing.split('\n').filter(line => line.endsWith(': test'))
       .map(line => line.slice(0, -6)).filter(full => full === name || full.endsWith(`::${name}`));
     if (matches.length !== 1) throw new Error(`Expected one registered test named ${name}, found ${matches.length}`);
     record.executable = binary.executable; record.executableSha256 = binary.sha256; record.fullName = matches[0];
     const environment = tier === 'cpu' ? {} : { DRE_TEST_GPU: '1' };
-    if (tier === 'native') {
-      if (!process.env.DRE_SMOKE_OUTPUT) throw new Error('Native smoke requires a new absolute DRE_SMOKE_OUTPUT path');
-      environment.DRE_SMOKE_OUTPUT = resolve(process.env.DRE_SMOKE_OUTPUT);
-      environment.DRE_FROZEN_V9_BUNDLE = resolve(root, plan.authentic_source.path);
-      environment.DRE_FROZEN_V9_MANIFEST_SHA256 = plan.authentic_source.manifest_sha256;
-    }
-    if (tier === 'authentic') {
-      if (!process.env.DRE_FROZEN_GPU_OUTPUT) throw new Error('Authentic smoke requires a new absolute DRE_FROZEN_GPU_OUTPUT path');
-      environment.DRE_FROZEN_GPU_OUTPUT = resolve(process.env.DRE_FROZEN_GPU_OUTPUT);
-      environment.DRE_FROZEN_V9_BUNDLE = resolve(root, plan.authentic_source.path);
+    if (tier === 'native' || tier === 'authentic') {
+      const variable = tier === 'native' ? 'DRE_SMOKE_OUTPUT' : 'DRE_FROZEN_GPU_OUTPUT';
+      environment[variable] = await smokeOutput(variable);
+      environment.DRE_FROZEN_V9_BUNDLE = await frozenSource();
       environment.DRE_FROZEN_V9_MANIFEST_SHA256 = plan.authentic_source.manifest_sha256;
     }
     record.environment = environment;

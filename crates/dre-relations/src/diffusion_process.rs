@@ -11,6 +11,8 @@ pub struct ScheduleRow { pub a: f64, pub variance: f64 }
 impl ScheduleRow { pub fn sigma(self) -> f64 { self.variance.sqrt() } }
 #[derive(Debug)]
 pub struct Schedule { pub support: usize, pub steps: usize, pub rows: Vec<ScheduleRow> }
+/// Analytic reverse mean: `a * previous_state + b * clean_centered_value`.
+/// Thus `a` is the previous-state coefficient and `b` is the clean coefficient.
 #[derive(Debug, Clone, Copy)]
 pub struct Bridge { pub a: f64, pub b: f64, pub variance: f64 }
 impl Schedule {

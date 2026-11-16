@@ -1,6 +1,19 @@
 # Restore soft-masked diffusion in the relation head
 
-## Learned per-depth EMPTY unary (2026-11-13, H022)
+## Current implementation contract — H033 Gaussian full-joint K12
+
+The current contract is the [true soft diffusion design](docs/true_soft_diffusion_design.md) and binding [D1–D10 sources](docs/references/soft_diffusion.md). Free fields start at information-free erasure, retain centered Gaussian master coordinates/full legal log distributions, and receive actual time conditioning. Eleven unrestricted whole-document clean-joint draws with analytic bridges precede the twelfth call's discrete reconstruction. Positive output proposals are separate:160 per slot,13 on calls1–8 and14 on9–12; matching retains40 independent proposals. No η damping, marginal-as-state recurrence, four-depth EMPTY calibration or15% all-hidden/shown-sharpness corruption law remains current.
+
+Uniform `j=1..12` and equal direct/own branches give direct `2[K·NLL(X|S_j)+log r(X)]` on a frozen canonical completion or separate detached-own-prefix `2·NLL(B|S_j^own)`, averaged by logical document with valid auxiliaries. Unknown partial labels remain integrated, never EMPTY. The old weight1/count-normalized objective and depth RNG below are historical, not instructions for the new process.
+
+Current model `multilingual_semantic_relation_gaussian_soft_diffusion_z16_v10` converts explicitly from the verified frozen source `multilingual_semantic_relation_soft_diffusion_z16_v9`. Encoder640/head512 and unrelated capacity remain unchanged. Current objective is `document_proper_clean_ce_k_completion_entropy_half_direct_own_v6`, RNG is `document_occurrence_logical_slot_semantic_field_noise_purpose_v4`, and candidate selection is `gpu_final_canonical_event_empty_log_odds_total160_v6`; retained learned-output policy `text_conditioned_relation_definition_projection_v9` is not the model version. [SPEC](docs/SPEC.md#checkpoint-boundary) lists exact state/schedule/finite-noise identities, including portable open23-bit/f32 Box–Muller-v2 rather than H033's finite32-bit/f64 reference oracle.
+
+This summary records implementation scope only: it asserts no current CUDA pass, deployment, runtime improvement or quality benefit. Historical authorizations, service receipts, checkpoints, source pins, paper references, must requirements and H016/H022 verdicts below remain preserved. The dated pre-2026-11-15 plans and their “current” statements are superseded provenance, not alternate execution paths or fresh authorization; required verification and later owner decisions remain in the final design/reference contract.
+
+
+## Historical learned per-depth EMPTY unary (2026-11-13, H022)
+
+**Historical status only:** the following receipt describes the superseded H022/K4 deployment, not current Gaussian modelv10 deployment or verification.
 
 **Current status — deployed by explicit owner direction, 2026-11-13; quality benefit unproven.** The owner said “why the fuck the short comparison is statisticaly significant ? if iis sound and passes tests, fucking deploy it”. The separate authorization `experiments/owner-overrides/H022-learned-empty-depth-bias-20261113.json` in the experiment-tools worktree supersedes production non-adoption only; H022 remains KILLED/inconclusive with its original evidence and criterion unchanged. No further statistical gate, build, experiment, evaluation or training probe was run, and D1–D10 are unchanged.
 
@@ -29,7 +42,7 @@ Before the owner-directed cutover, original production was restored after each m
 
 Costs include control1035.09s+treatment841.143s for24 total trial updates, six preserved evaluations,629.58s CPU CLI/settings preflight,1632.88s production build, and a canceled604.60s wrong-absolute-build-path cache miss. Native/CUDA helper links cost49.69s/16.60s. Harness failures were a prerequisite helper API mismatch, terminal live-checksum capture racing finish publication, a newer admission requirement for absent placement telemetry, and an offline diagnostics hierarchy mismatch. Paid control and all six raw reports were preserved; no training/evaluation reruns or extra build followed these corrections. Reuse the stable absolute build cwd, capture immutable copies before verifying, and use the actual deployed logger/report schema rather than assumed fields.
 
-## Current implementation — abstention, feedback, proposals and update cost (2026-11-12)
+## Historical implementation — abstention, feedback, proposals and update cost (2026-11-12)
 
 **Request:** the owner approved proceeding with all four workstreams: (1) diagnose endpoint feedback, (2) evaluate circuit-probability abstention, (3) evaluate proposals, (4) profile then reduce update cost without changing mathematics. D1–D10 remain binding. Item 2b is **not approved**: partial unknowns remain unknown, never EMPTY. Model ideas require committed registration, independent different-model review, cheapest-tier survival and the existing runner/decide protocol before implementation or GPU evaluation.
 
@@ -170,7 +183,7 @@ Sequence: Step 0 and item 4 start together. Item 2a is decided from Step 0's row
 
 **Done means:** judged-only precision/recall, distinct facts, unjudged slots and paired first/last F1 plus fixed-target gold likelihood are reported; 2a is adopted or dropped by the registered curve (2b remains unapproved); item 1 is adopted or dropped on its admitted comparison; proposals are measured before changing draws; update phases are re-measured on the same batch. Adopted changes require conversion/documentation and exact reload/cursor/RNG/optimizer proof before continuing production. No-change and failed-idea verdicts are valid outcomes.
 
-## Current plan — address the implementation review (2026-11-11)
+## Historical plan — address the implementation review (2026-11-11)
 
 **Request:** address every finding from the eyeballed review of `67b24468..e5ef6c1f`. Implementation, verification and the subsequently owner-authorized production continuation below are complete; original restoration history remains dated. This is mandated implementation, not a new experiment or a reopening of H016. Production continuation used the live step3417 checkpoint, never the raw2074 verification input.
 
@@ -305,6 +318,8 @@ Files: `src/train/production_triplet.rs`, existing negative-loss tests, diffusio
 - Exercise explicit conversion plus real forward/backward/optimizer/save/reload on the final integrated version. Compare retained tensor/moment payloads, changed parameter initialization, data position and next-batch corruption/depth choices. Preserve immutable input bundles.
 - Complete a production-shaped update and proposed/provided extraction. Report any unresolved time/memory limitation as incomplete verification, not as a successful production check. No automatic series of long retries or training run.
 - On a fixed labeled diagnostic cohort, show first/last gold likelihood and TP/FP/FN/F1 side by side, matched by document and checkpoint. Include fixed-target reveal, confident-error revision and cross-slot perturbation. Pair-bootstrap document differences where the cohort supports it; do not confuse document uncertainty with seed/checkpoint uncertainty.
+**Superseded budget note:** the following K1/2/4 observations and K4 default belong only to the historical mechanism. Current H033 uses a retrained K12 grid; none of these earlier checks verifies it.
+
 - Report K=1/2/4 costs/outcomes only where actually exercised. K4 remains default; K1/2/4 modal-budget behavior was tested, but no three-budget native quality comparison was run. Neither tiny fixtures nor the adverse native54 result is an automatic implementation gate.
 
 **Complete means:** R1–R11 each has an implemented repair or an explicit evidence-backed retain decision; later prefix exposure and active default communication work; exact constraints and normalized circuit-only output remain; migration/resume are explicit; real Spark verification covers changed behavior at production packing; obsolete current paths are removed; affected documents and the local report are updated and source changes committed. No claim of improved quality follows merely from finishing these implementation steps.
@@ -614,7 +629,7 @@ Soft masking and Codpula remain the defining references. Other papers are option
 
 # Correct dataset labels and continue sustained training
 
-## Current state (2026-11-09)
+## Historical state (2026-11-09)
 
 **Component bottleneck search (2026-11-11).** Validation F1 has been flat at about 35% (single readings 28–42%) for 840 updates of run-1823b while training losses fell about 8%, so more of the same training is not the next step. Goal: find which part limits quality — the encoder body, the H2 span prior, the circuit's proposal factors (relation leaf, subject start, conditional span pointers, draw budget, recurrence), the final scorer MLP, EMPTY abstention or document selection — before changing any of them. Each step measures a component's recoverable gold triples; only the top-ranked component gets a ledger idea.
 
@@ -711,7 +726,7 @@ H013 completed control inference but failed while reading its tuple sidecar beca
 **Judging rules.** `experiments/README.md`, "Rules for judging training changes": F1 is not monotone; one checkpoint is one sample; same baseline procedure in both arms; one standard for gains and losses; component signals first; adaptation windows; kill only on a real failure; high cost is attacked regardless. The conditional-span architecture, H006 and swap negatives were not tested fairly under these rules. The conditional architecture's pool coverage gain (gold pairs never generated 55 → 39–44 on native-54) is its clean signal, and its 2× training cost is a defect to fix in any case.
 
 
-## Decision and current state
+## Historical decision and state
 
 Retain model `multilingual_semantic_relation_triplet_diffusion_z16_v6`, learned-output policy `text_conditioned_relation_definition_projection_v9` and **97,911,539 parameters**. The shared definition projection and biased semantic head already exist; this correction adds or fits no learned tensors. The **2569→2048→512→1** scorer, cached **1536→2048** local input, exact endpoint reuse and native public evidence **H512** remain unchanged.
 
@@ -738,7 +753,7 @@ The current ontology is `audited-directed-637-v2`: **637 non-EMPTY canonical dir
 
 See [relation data](docs/relations_data.md#production-training-loader), [design](docs/triplet_diffusion_design.md) and [SPEC](docs/SPEC.md) for the contracts, and the [sole dataset converter](README.md#checkpoint-boundary-and-dataset-label-conversion) for usage.
 
-## Deployment results
+## Historical deployment results
 
 Deployed on **2026-11-03**, preserving saved update **947**, and resumed joint training at **21:48:51 UTC**. The encoder remains unfrozen, training continues indefinitely, the inherited learning-rate schedule is unchanged and validation remains every 24 updates. No extra validation was requested; the next normal validation is **960**. There is no corrected-label F1 measurement yet.
 
@@ -834,7 +849,7 @@ Historically, normal `eval_interval=24` was restored after validation 938. The l
 
 The shared encoder processes isolated packed definitions once per physical batch/extraction call. Mean pooling and RMS0.02 normalization precede the existing learned bias-free `[H,H]` projection, initialized as identity on fresh models; there is no post-projection normalization. Every circuit/scorer/feedback/duplicate consumer uses the resulting vectors. A separate encoder or learned relation-ID table is not introduced. The encoder freeze setting also freezes this definition projection. Historical fit/definition/cache/width measurements do not establish the dataset correction's quality or runtime.
 
-## Completed implementation
+## Historical completed implementation
 
 ### Canonical identity and native schema boundaries
 
@@ -891,7 +906,7 @@ The shared encoder processes isolated packed definitions once per physical batch
 
 The corrected endpoint-cache build took **390.713s** after an explicit `Tensor<2,Int>` rank fix. These five gates certify endpoint reuse, not extraction quality; selected-width deployment evidence is recorded separately below.
 
-## Completed real-pool capacity comparison
+## Historical completed real-pool capacity comparison
 
 Same trained checkpoint 922 and real native retained records across variants; two warmups followed by three synchronized measured repetitions per shape. Total is the warmed median of cache + forward + all source/weight backward. Component timing columns report the cache/forward/backward phases and need not sum to the median total. Source/definition encoding and ten-round pool capture are excluded from timing. Cache work includes spans, exact endpoints/role projections, pairs, slots, relations and documents—not just the last matmul or precomputed caches.
 
@@ -918,6 +933,8 @@ Each pool is one document/batch with 530 relations including EMPTY; cache unique
 Memory is the maximum reset **allocator-backing** high-water mark across measured repetitions, including preexisting baseline and reusable reserve. It is not live-used bytes, incremental scorer bytes, external process/device memory or physical whole-training peak. Encoding and capture operations are outside the **timed** window; their retained allocations can still contribute to the backing baseline. No full-training fit or quality gain follows. Probe wall execution was 640.646s. Evidence: `.agents/endpoint-scorer-20261103/capacity-summary.json`. These results replace the invalid 1.3× claim; 3500 was measured and **not selected**, not promised for later deployment.
 
 The historical 3500-minus-2048 scorer cost is **0.420454s small / 0.520309s medium / 2.467285s long** per captured pool. Multiple pools per update accumulate the difference; these numbers establish neither whole-update slowdown nor doubling of minutes-long updates. 2048 is conservative, not an established superior overall return. 3500 is now retained **only as a historical measured comparison**, not the future larger candidate.
+
+**Superseded recommendation:** the following scorer-width/training recommendation belongs to the historical scorer-backed model; current Gaussian modelv10 has no scalar final scorer.
 
 **Current recommendation: correct dataset labels/definitions and continue sustained joint training at 2048→512→1, with no further head/width experiments.** Historical validation 938 did not establish quality recovery. Earlier 4096→1024→512→1 discussion was hypothetical/unmeasured and is not authorized; no capacity conversion is retained. Historical 3500 costs establish neither its fit nor a controlled whole-update speed claim.
 
@@ -974,10 +991,10 @@ That earlier migration preserved **662 unchanged model tensors and 1,324 Adam mo
 
 Both real CUDA CLI smokes passed against migrated checkpoint852 on the same 21-token source. Supplied extraction with four classes completed in **49.452s**; native SREDFM extraction with 401 allowed classes completed in **81.846s**, encoding all 530 configured definitions. Both executed all ten rounds and passed source/label invariant checks. Fresh semantic projections emitted 220 and 255 relations respectively; this establishes execution, not accuracy. These end-to-end wall times neither isolate definition-encoding cost nor establish production training throughput.
 
-## Production continuation policy and historical semantic updates
+## Historical production continuation policy and semantic updates
 
 One integration owner controls builds, CUDA windows, checkpoint artifacts, services and final proof updates. Do not run parallel independent GPU verification or replay broad historical suites. Preserve original checkpoints and historical best weights; do not automatically roll back source or saved progress on a performance or quality miss.
 
 The earlier semantic run resumed from852 and reached saved858 at **15:52:47 UTC on 2026-11-03**. Six real updates853–858 completed with finite losses/gradients, an unfrozen encoder and advancing model/Adam payloads. Update times were155.355,324.872,121.699,168.820,181.248 and341.635seconds for2,6,3,5,5 and7physical microbatches respectively; each contained7,791–8,189source tokens. These are actual loader-through-optimizer wall times, excluding validation/checkpoint work, not a controlled speed comparison. Definition encoding adds work, but its isolated cost and peak memory were not measured.
 
-The narrow/wide/pair-context sources and historical best remain immutable. Continue the corrected dataset run without changing model/scorer/learning rate, resetting metrics or rewinding progress. Current deployment and saved-update evidence belongs only in [Deployment results](#deployment-results); the previous fit and all width experiments above are historical.
+The narrow/wide/pair-context sources and historical best remain immutable. Continue the corrected dataset run without changing model/scorer/learning rate, resetting metrics or rewinding progress. Current deployment and saved-update evidence belongs only in [Deployment results](#historical-deployment-results); the previous fit and all width experiments above are historical.

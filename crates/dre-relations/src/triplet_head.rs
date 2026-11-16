@@ -845,8 +845,10 @@ impl TripletDenoiser {
 
 impl TripletDenoiser {
     /// The same unrestricted joint draw and analytic bridge serve every caller.
+    /// Equal current destinations are an exact no-op and draw no semantic randomness.
     pub fn reverse_state(&self,step:&TripletStep,state:&mut FieldState,reference:&FieldReference,
         destinations:&[usize],keys:&[Vec<u64>],logical_ids:&[usize],seed:u64,purpose:usize)->Result<(),String>{
+        if state.reverse_is_noop(reference,destinations)? {return Ok(());}
         let assignments=step.sample_clean(reference,keys,logical_ids,seed,purpose)?;
         state.bridge(&assignments,reference,destinations,keys,seed,purpose+1024)
     }
@@ -938,4 +940,4 @@ impl TripletDenoiser {
 
 #[cfg(test)]
 #[path = "triplet_head_tests.rs"]
-mod tests;
+pub(crate) mod tests;

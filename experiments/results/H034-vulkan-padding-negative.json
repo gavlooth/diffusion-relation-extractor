@@ -1,0 +1,63 @@
+{
+  "entry": "H034-true-soft-diffusion-implementation",
+  "status": "WGPU_BACKEND_DEFECT_NOT_DIFFUSION_DEFERRED_TO_CUDA",
+  "owner_decision": "READ FROM A SOURCE: owner2026-11-16 says realtargetremoteSparkGB10CUDA, no vendor/cubecl-wgpu patch inthistask; finishboundedtraceonlytorecordevidence, no paddingisolationclaimuntilCUDApass. All19currentdevicecases(notstale18)and2nativecasesmustexecuteSparkCUDAbeforedeployment,onegracefulpausewindowafterbuildoutsideGPUlock.",
+  "original_failure": {
+    "name": "gpu_padded_shared_step_preserves_valid_outputs_and_finite_leaf_gradients",
+    "actual_hidden": [
+      -1.3737127,
+      -0.3359946,
+      -1.2051295,
+      -0.74001384
+    ],
+    "expected_hidden": [
+      -1.2913425,
+      -0.5765537,
+      -1.0047424,
+      -0.9952188
+    ],
+    "actual_loss": 8.767481,
+    "padded_loss": 9.045652,
+    "results": "H034-device-checks.json",
+    "log": ".agents/H034-v2-device-admission.log"
+  },
+  "measured_isolation": "MEASURED: samefailurewith/withoutbackward; validpositions/timefeatures/timeMLP/identity/visibility/query/projectionquery/masksidentical; firstsource-bankrowcorrupted. MinimalParamreplacementpoisonsnewfrom_datafirstscalar-1to.1; no-param/rawdrop/trackedrawdrop/initialized-paramdropcomparisonscorrect. Readbackavoidsitbutisnotafix.",
+  "source_diagnosis": "READ FROM A SOURCE: actualAutodiffFullinheritsdefaultfrom_datahostupload; old.1stagingcopycanremainwhiletasks_count0submitreturnsandwrite_mappedonlypollssubmittedwork. pending_write_countisignored,soareusedmappedrangecanbewrittenbeforeanolderqueuedcopy. Per-streamcounteralonewouldnotproveallsharedqueuecases. Ownerclassifiesasvendoredwgpubackenddefectoutsidethistask.",
+  "baseline_scope": "READ FROM A SOURCE: immutablee5afc725hasthesamefixturehelperandtestbody; noverifiedcheapbaselineexecutablewasavailableandnonebuilt. NoMEASUREDoldtestpass/failclaim.",
+  "cleanup": "READ FROM A SOURCE: alltemporaryhead/probe/Fusion/WGPUtracecodewasremoved,editreturnedexactpriorhead0177/tests0AC6/Fusion7913/WGPU2C6F snapshots. No permanentvendorpatch. Alloriginalassertions/tolerancesremain.",
+  "trace": [
+    {
+      "phase": "none",
+      "seconds": 0.24923121599998557,
+      "code": 0,
+      "lines": [
+        "DRE_WGPU_WRITE_TRACE stage=before_submit tasks_count=0 pending_write_count=0 buffer=Buffer { inner: Core(CoreBuffer { context: ContextWgpuCore { type: \"Native\" }, id: BufferId(0,1), error_sink: Mutex { data: ErrorSink } }), map_context: Mutex { data: MapContext { mapped_range: None, sub_ranges: [] } }, size: 8388608, usage: BufferUsages(COPY_SRC | COPY_DST | STORAGE | INDIRECT) } offset=0 size=16 host_ptr=true data_len=16 first_f32=-1.0",
+        "DRE_WGPU_WRITE_TRACE stage=after_submit tasks_count=0 pending_write_count=0 buffer=Buffer { inner: Core(CoreBuffer { context: ContextWgpuCore { type: \"Native\" }, id: BufferId(0,1), error_sink: Mutex { data: ErrorSink } }), map_context: Mutex { data: MapContext { mapped_range: None, sub_ranges: [] } }, size: 8388608, usage: BufferUsages(COPY_SRC | COPY_DST | STORAGE | INDIRECT) } offset=0 size=16 host_ptr=true data_len=16 first_f32=-1.0",
+        "DRE_WGPU_WRITE_TRACE stage=mapped_accept tasks_count=0 pending_write_count=0 buffer=Buffer { inner: Core(CoreBuffer { context: ContextWgpuCore { type: \"Native\" }, id: BufferId(0,1), error_sink: Mutex { data: ErrorSink } }), map_context: Mutex { data: MapContext { mapped_range: None, sub_ranges: [] } }, size: 8388608, usage: BufferUsages(COPY_SRC | COPY_DST | STORAGE | INDIRECT) } offset=0 size=16 host_ptr=true data_len=16 first_f32=-1.0",
+        "DRE_WGPU_WRITE_TRACE stage=before_submit tasks_count=0 pending_write_count=0 buffer=Buffer { inner: Core(CoreBuffer { context: ContextWgpuCore { type: \"Native\" }, id: BufferId(0,1), error_sink: Mutex { data: ErrorSink } }), map_context: Mutex { data: MapContext { mapped_range: None, sub_ranges: [] } }, size: 8388608, usage: BufferUsages(COPY_SRC | COPY_DST | STORAGE | INDIRECT) } offset=128 size=16 host_ptr=true data_len=16 first_f32=-0.61886793",
+        "DRE_WGPU_WRITE_TRACE stage=after_submit tasks_count=0 pending_write_count=0 buffer=Buffer { inner: Core(CoreBuffer { context: ContextWgpuCore { type: \"Native\" }, id: BufferId(0,1), error_sink: Mutex { data: ErrorSink } }), map_context: Mutex { data: MapContext { mapped_range: None, sub_ranges: [] } }, size: 8388608, usage: BufferUsages(COPY_SRC | COPY_DST | STORAGE | INDIRECT) } offset=128 size=16 host_ptr=true data_len=16 first_f32=-0.61886793",
+        "DRE_WGPU_WRITE_TRACE stage=mapped_accept tasks_count=0 pending_write_count=0 buffer=Buffer { inner: Core(CoreBuffer { context: ContextWgpuCore { type: \"Native\" }, id: BufferId(0,1), error_sink: Mutex { data: ErrorSink } }), map_context: Mutex { data: MapContext { mapped_range: None, sub_ranges: [] } }, size: 8388608, usage: BufferUsages(COPY_SRC | COPY_DST | STORAGE | INDIRECT) } offset=128 size=16 host_ptr=true data_len=16 first_f32=-0.61886793",
+        "DISCARDED_PRODUCER none projected=[1.2877843, -0.55032027, -0.22916728, 0.48744208] source=[-1.0, 0.2, 1.0, -0.3]"
+      ]
+    },
+    {
+      "phase": "param",
+      "seconds": 0.2000809869999939,
+      "code": 0,
+      "lines": [
+        "DRE_WGPU_WRITE_TRACE stage=before_submit tasks_count=0 pending_write_count=0 buffer=Buffer { inner: Core(CoreBuffer { context: ContextWgpuCore { type: \"Native\" }, id: BufferId(2,1), error_sink: Mutex { data: ErrorSink } }), map_context: Mutex { data: MapContext { mapped_range: None, sub_ranges: [] } }, size: 64, usage: BufferUsages(COPY_SRC | COPY_DST | STORAGE | INDIRECT) } offset=0 size=4 host_ptr=true data_len=4 first_f32=0.1",
+        "DRE_WGPU_WRITE_TRACE stage=after_submit tasks_count=0 pending_write_count=0 buffer=Buffer { inner: Core(CoreBuffer { context: ContextWgpuCore { type: \"Native\" }, id: BufferId(2,1), error_sink: Mutex { data: ErrorSink } }), map_context: Mutex { data: MapContext { mapped_range: None, sub_ranges: [] } }, size: 64, usage: BufferUsages(COPY_SRC | COPY_DST | STORAGE | INDIRECT) } offset=0 size=4 host_ptr=true data_len=4 first_f32=0.1",
+        "DRE_WGPU_WRITE_TRACE stage=mapped_reject_busy tasks_count=0 pending_write_count=0 buffer=Buffer { inner: Core(CoreBuffer { context: ContextWgpuCore { type: \"Native\" }, id: BufferId(2,1), error_sink: Mutex { data: ErrorSink } }), map_context: Mutex { data: MapContext { mapped_range: None, sub_ranges: [] } }, size: 64, usage: BufferUsages(COPY_SRC | COPY_DST | STORAGE | INDIRECT) } offset=0 size=4 host_ptr=true data_len=4 first_f32=0.1",
+        "DRE_WGPU_WRITE_TRACE stage=queue_enqueue tasks_count=0 pending_write_count=1 buffer=Buffer { inner: Core(CoreBuffer { context: ContextWgpuCore { type: \"Native\" }, id: BufferId(2,1), error_sink: Mutex { data: ErrorSink } }), map_context: Mutex { data: MapContext { mapped_range: None, sub_ranges: [] } }, size: 64, usage: BufferUsages(COPY_SRC | COPY_DST | STORAGE | INDIRECT) } offset=0 size=4 host_ptr=true data_len=4 first_f32=0.1",
+        "DRE_WGPU_WRITE_TRACE stage=before_submit tasks_count=0 pending_write_count=1 buffer=Buffer { inner: Core(CoreBuffer { context: ContextWgpuCore { type: \"Native\" }, id: BufferId(2,1), error_sink: Mutex { data: ErrorSink } }), map_context: Mutex { data: MapContext { mapped_range: None, sub_ranges: [] } }, size: 64, usage: BufferUsages(COPY_SRC | COPY_DST | STORAGE | INDIRECT) } offset=0 size=16 host_ptr=true data_len=16 first_f32=-1.0",
+        "DRE_WGPU_WRITE_TRACE stage=after_submit tasks_count=0 pending_write_count=1 buffer=Buffer { inner: Core(CoreBuffer { context: ContextWgpuCore { type: \"Native\" }, id: BufferId(2,1), error_sink: Mutex { data: ErrorSink } }), map_context: Mutex { data: MapContext { mapped_range: None, sub_ranges: [] } }, size: 64, usage: BufferUsages(COPY_SRC | COPY_DST | STORAGE | INDIRECT) } offset=0 size=16 host_ptr=true data_len=16 first_f32=-1.0",
+        "DRE_WGPU_WRITE_TRACE stage=mapped_accept tasks_count=0 pending_write_count=1 buffer=Buffer { inner: Core(CoreBuffer { context: ContextWgpuCore { type: \"Native\" }, id: BufferId(2,1), error_sink: Mutex { data: ErrorSink } }), map_context: Mutex { data: MapContext { mapped_range: None, sub_ranges: [] } }, size: 64, usage: BufferUsages(COPY_SRC | COPY_DST | STORAGE | INDIRECT) } offset=0 size=16 host_ptr=true data_len=16 first_f32=-1.0",
+        "DRE_WGPU_WRITE_TRACE stage=before_submit tasks_count=0 pending_write_count=1 buffer=Buffer { inner: Core(CoreBuffer { context: ContextWgpuCore { type: \"Native\" }, id: BufferId(4,1), error_sink: Mutex { data: ErrorSink } }), map_context: Mutex { data: MapContext { mapped_range: None, sub_ranges: [] } }, size: 64, usage: BufferUsages(COPY_SRC | COPY_DST | STORAGE | INDIRECT) } offset=0 size=16 host_ptr=true data_len=16 first_f32=-0.61886793",
+        "DRE_WGPU_WRITE_TRACE stage=after_submit tasks_count=0 pending_write_count=1 buffer=Buffer { inner: Core(CoreBuffer { context: ContextWgpuCore { type: \"Native\" }, id: BufferId(4,1), error_sink: Mutex { data: ErrorSink } }), map_context: Mutex { data: MapContext { mapped_range: None, sub_ranges: [] } }, size: 64, usage: BufferUsages(COPY_SRC | COPY_DST | STORAGE | INDIRECT) } offset=0 size=16 host_ptr=true data_len=16 first_f32=-0.61886793",
+        "DRE_WGPU_WRITE_TRACE stage=mapped_accept tasks_count=0 pending_write_count=1 buffer=Buffer { inner: Core(CoreBuffer { context: ContextWgpuCore { type: \"Native\" }, id: BufferId(4,1), error_sink: Mutex { data: ErrorSink } }), map_context: Mutex { data: MapContext { mapped_range: None, sub_ranges: [] } }, size: 64, usage: BufferUsages(COPY_SRC | COPY_DST | STORAGE | INDIRECT) } offset=0 size=16 host_ptr=true data_len=16 first_f32=-0.61886793",
+        "DISCARDED_PRODUCER param projected=[0.6070296, -0.004456438, -0.22916728, 0.48744208] source=[0.1, 0.2, 1.0, -0.3]"
+      ]
+    }
+  ],
+  "remaining": "READ FROM A SOURCE: no paddingisolationproofuntilCUDAcasepasses. Vulkanpassesarefastfeedbackonly,neverCUDA/native/modelacceptance. H034/H035CUDAamendmentandindependentcriticmustprecedethemodel/devicewindow."
+}

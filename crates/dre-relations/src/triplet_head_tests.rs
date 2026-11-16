@@ -128,6 +128,46 @@ fn final_score_current_logp(device:&Device) {
     close_named("circuit-only output",&values(&unchanged.score_candidate_pool(&pool).scores),&b,5e-5);
     assert_eq!(pool.materialize().unwrap(),records,"rescoring cannot change proposal identities");
 }
+pub(crate) fn reverse_state_noop(device:&Device) {
+    let (head,_layout,plan,cache,context,_)=fixture(device);
+    let (_,reference,mut state)=hidden_state(&plan,&context,3,2);
+    let step=biased_step(&head,&plan,&cache,&context,0);
+    let keys=[vec![917]];let ids=[0,1];
+    let snapshot=|state:&FieldState| {
+        let mut tensors=vec![state.relation.clone().to_data(),state.byte.clone().to_data(),state.time_features.clone().to_data(),
+            state.relation_y().to_data(),state.endpoint_y().to_data(),state.relation_log_z().to_data(),
+            state.endpoint_log_z().to_data(),state.confidence().to_data(),state.entropy().to_data(),state.exact_mask().to_data()];
+        tensors.extend(state.token.iter().map(|value|value.clone().to_data()));
+        (state.noise_indices(),state.field_times(),tensors)
+    };
+    let draw=step.sample_clean(&reference,&keys,&ids,917,23).unwrap();
+    let before=snapshot(&state);let mut without_noop=state.clone();
+    // Missing sampling identities and an overflowing sampling purpose prove the
+    // equal-time branch never enters sample_clean or constructs a bridge stream.
+    head.reverse_state(&step,&mut state,&reference,&[TRIPLET_STEPS;2],&[],&[],917,usize::MAX).unwrap();
+    assert_eq!(snapshot(&state),before,"reverse_state at current times is exactly inert");
+    assert_eq!(head.reverse_state(&step,&mut state,&reference,&[TRIPLET_STEPS],&[],&[],917,23).unwrap_err(),
+        "Gaussian state transition shape mismatch");
+    assert_eq!(head.reverse_state(&step,&mut state,&reference,&[TRIPLET_STEPS+1,TRIPLET_STEPS],&[],&[],917,23).unwrap_err(),
+        "reverse destination exceeds current time");
+    let future=step.sample_clean(&reference,&keys,&ids,917,23).unwrap();
+    for (owner,(before,after)) in draw.iter().zip(&future).enumerate() {
+        match (before,after) {
+            (Some(before),Some(after))=>{
+                assert_eq!(before.relation,after.relation,"no-op preserves the future semantic relation draw");
+                assert_eq!(before.endpoints,after.endpoints,"no-op preserves the future semantic endpoint draw for owner {owner}");
+            }
+            (None,None)=>{},
+            _=>panic!("no-op changes whether an owner has a semantic draw"),
+        }
+    }
+    head.reverse_state(&step,&mut state,&reference,&[TRIPLET_STEPS-1;2],&keys,&ids,917,23).unwrap();
+    head.reverse_state(&step,&mut without_noop,&reference,&[TRIPLET_STEPS-1;2],&keys,&ids,917,23).unwrap();
+    assert_eq!(snapshot(&state),snapshot(&without_noop),"no-op preserves the entire future reverse step");
+    assert_eq!(head.reverse_state(&step,&mut state,&reference,&[TRIPLET_STEPS;2],&[],&[],917,23).unwrap_err(),
+        "reverse destination exceeds current time");
+}
+
 fn shared_state_hidden_revision_and_supplied(device:&Device) {
     let (head,_layout,plan,cache,context,_)=fixture(device);
     let (domains,reference,hidden)=hidden_state(&plan,&context,3,2);

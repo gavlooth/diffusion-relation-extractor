@@ -27,6 +27,8 @@ All source-local attention, including hybrid relay-local reads and the H2 prior,
 
 The pinned source already has the 20-block width640 encoder and head width512, with ten attention heads of width64, ten wavelet groups of width64, SwiGLU1536 at blocks5/10/17 and3072 at block20. Token lookup width256, four streams, sixteen relays and Kron internals remain. Both raw640-wide banks use the existing residual map `h_head=h_raw[:512]+h_raw[512:] @ encoder_bank_projection.weight[128,512]`; unrelated encoder geometry and learned payloads are preserved. The old four EMPTY-depth biases are removed by this diffusion change.
 
+The current H033 implementation identity is model `multilingual_semantic_relation_gaussian_soft_diffusion_z16_v10`, not the frozen source's `multilingual_semantic_relation_soft_diffusion_z16_v9`. Both use encoder640/head512; model version10 is a diffusion-process cutover, not capacity growth. Its objective is `document_proper_clean_ce_k_completion_entropy_half_direct_own_v6`, random-key policy is `document_occurrence_logical_slot_semantic_field_noise_purpose_v4`, and candidate selection is `gpu_final_canonical_event_empty_log_odds_total160_v6`. The retained learned-output policy remains `text_conditioned_relation_definition_projection_v9`; that policy suffix is not the model version. Exact state/schedule/finite-noise identities are listed in [SPEC](docs/SPEC.md#checkpoint-boundary).
+
 ### Text-conditioned relations
 
 The audited training inventory `audited-directed-637-v2` has **637 non-EMPTY canonical directed identities plus EMPTY**, mapped from **1,078 non-EMPTY native aliases**, including rated-negative-only predicates. Canonical IDs identify directed predicates, not source namespaces. Only reviewed equivalent predicates share an identity; source-native P17/P450 exceptions and the 29 KLUE relations remain distinct.
@@ -130,7 +132,7 @@ Native validation with `eval_modes --modes proposed` skips the supplied-gold-ent
 
 The previously measured Spark CUDA behavior and native54 F1/log-likelihood belong to the prior K4 mechanism, not this diffusion implementation. See [cost and verification evidence](docs/benchmarks/triplet_head_cost.md) for historical cohort identities and limitations. No new runtime or quality result is asserted here.
 
-### Production continuation (2026-11-12)
+### Historical production continuation (2026-11-12)
 
 The USER unit `dre-shared-scorer-20261101.service` now runs pinned commit `2c239a690442e714852c529cf22d211c74ed825c` from `/home/christos/dre-scratch/triplet-runs/soft-diffusion-20261112-2c239a69/source`, with the sibling `bin/prod_train` and mutable `run/`. Initialization is the separate immutable `initial-bundle/`, converted from the **live** `dataset-labels-20261103/run-1823b/latest` saved at step3417, not the raw2074 verification copy.
 
@@ -152,7 +154,9 @@ systemctl --user start dre-shared-scorer-20261101.service
 
 The following v8→v9 capacity-conversion details are historical. True-diffusion conversion instead validates actual source identity and tensor shapes, writes a new destination, preserves compatible model/Adam/cursor state and resets incomparable selection scores; it is a warm start under a new objective, not exact old-objective continuation.
 
-Native loading is strict: model `multilingual_semantic_relation_soft_diffusion_z16_v9`, learned-output policy `text_conditioned_relation_definition_projection_v9`, objective `document_corrupted_gold_detached_prefix_denoising_v5`, RNG `document_occurrence_step_slot_sample_corruption_depth_v3` and selection `gpu_circuit_final_event_empty_log_odds_v5`. The head policy was already v9 in the width512 v8 model and does not change with encoder growth.
+The native-loading sentence and capacity-converter command below describe only that historical v9 source. They do not load or create current Gaussian modelv10; current conversion verifies the frozen sourcev9 and writes a separate modelv10 destination without widening encoder640/head512.
+
+Historical v9 native loading was strict: model `multilingual_semantic_relation_soft_diffusion_z16_v9`, learned-output policy `text_conditioned_relation_definition_projection_v9`, objective `document_corrupted_gold_detached_prefix_denoising_v5`, RNG `document_occurrence_step_slot_sample_corruption_depth_v3` and selection `gpu_circuit_final_event_empty_log_odds_v5`. The head policy was already v9 in the width512 v8 model and did not change with encoder growth.
 
 The explicit capacity converter writes a separate bundle outside the immutable native v8 source:
 
@@ -205,7 +209,7 @@ The historical corrected CUDA build took **390.713s** after an explicit rank fix
 | Medium: 550 tokens / 36,881 | 0.892300s / 1,652 MiB | **1.471638s / 2,200 MiB** | 1.991947s / 2,748 MiB |
 | Long: 2,188 tokens / 93,361 | 2.660473s / 7,132 MiB | **3.513375s / 8,497 MiB** | 5.980660s / 11,428 MiB |
 
-Cells show synchronized warmed median total seconds / maximum reset allocator-backing MiB, with two warmups/three measured repetitions per shape on checkpoint 922 records. Total includes cache/forward/all source-and-weight backward, excluding encoding/ten-round capture. Backing includes baseline/reserve, not live/incremental bytes or whole-training physical peak. [PLAN](PLAN.md#completed-real-pool-capacity-comparison) gives component timings/counts; evidence is `.agents/endpoint-scorer-20261103/capacity-summary.json`. The blanket 1.3× claim was invalid. Historical 3500-minus-2048 cost was **0.420454s / 0.520309s / 2.467285s** per small/medium/long pool; accumulation establishes no whole-update slowdown or superior overall return from 2048. The earlier 4096 discussion was unmeasured and is not a current recommendation. No further head/width experiments are authorized.
+Cells show synchronized warmed median total seconds / maximum reset allocator-backing MiB, with two warmups/three measured repetitions per shape on checkpoint 922 records. Total includes cache/forward/all source-and-weight backward, excluding encoding/ten-round capture. Backing includes baseline/reserve, not live/incremental bytes or whole-training physical peak. [PLAN](PLAN.md#historical-completed-real-pool-capacity-comparison) gives component timings/counts; evidence is `.agents/endpoint-scorer-20261103/capacity-summary.json`. The blanket 1.3× claim was invalid. Historical 3500-minus-2048 cost was **0.420454s / 0.520309s / 2.467285s** per small/medium/long pool; accumulation establishes no whole-update slowdown or superior overall return from 2048. The earlier 4096 discussion was unmeasured and is not a current recommendation. No further head/width experiments are authorized.
 
 Historical selected-width admission used immutable checkpoint922 under `endpoint-scorer-20261103/preserved-pair-scorer`, resuming2048 training at19:49:16UTC on2026-11-03. Migration preserved664 model tensors/1,328 Adam moments, exact retained state, four fresh resized IDs and byte-identical resume. CUDA conversion12.783s, options export2.993s, CLI52.779s, H4/H512 gate20.965s and selected native/replay15.664s passed. Saved923/924 took317.090094/286.473029s for8,156/8,113tokens and2/5microbatches; all four resized parameters learned with stable IDs/both moments. These are historical width results, not relation-recovery quality. That run later reached validation936 and stopped cleanly at937. Variable batches/restart costs establish no controlled runtime delta.
 

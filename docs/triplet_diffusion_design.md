@@ -9,6 +9,8 @@ Use true soft diffusion over annotation fields of immutable source text with the
 
 Free fields use centered Gaussian coordinates and full-support canonical log-simplex observations. Twelve time-conditioned calls start at information-free erasure; each nonfinal call draws a whole-document circuit assignment and samples the analytic bridge, while the final circuit supplies discrete reconstruction and output scores. Direct corrupted-completion NLL with canonical completion entropy is the bound term; detached own-prefix observed-event likelihood is a separate addition. Unknown partial labels remain integrated.
 
+This is the H033 Gaussian full-joint K12 process, not K4 marginal damping repeated twelve times. The current model identity is `multilingual_semantic_relation_gaussian_soft_diffusion_z16_v10`; the verified frozen conversion source is `multilingual_semantic_relation_soft_diffusion_z16_v9`. Both retain encoder640/head512. The objective is `document_proper_clean_ce_k_completion_entropy_half_direct_own_v6`, random-key policy is `document_occurrence_logical_slot_semantic_field_noise_purpose_v4`, and candidate selection is `gpu_final_canonical_event_empty_log_odds_total160_v6`. Learned-output policy `text_conditioned_relation_definition_projection_v9` remains unchanged and does not identify the model version. See [SPEC's identity table](SPEC.md#checkpoint-boundary) for the state, schedule and finite Box–Muller-v2 identities; H033's finite32-bit/f64 numerical oracle is not the portable open23-bit/f32 device RNG.
+
 Historical measurements and transfer evidence retain their original policies and are not acceptance results for the new process. The failed H016 graph signature is not erased by implementing the owner-required communication path.
 
 The retained source encoder uses fixed `dre_attention::LOCAL_ATTENTION_RADIUS=24`, up to49 same-document local keys plus16 relay keys at hybrid reads, ten heads of width64, rotary4096 and the existing width640/512 residual bank map. Radius24's historical change was not output-equivalent to radius128; historical rescores must retain that distinction.
@@ -325,9 +327,11 @@ Archived allocation/readback failures remain evidence, not permission to repeat 
 
 Conversion preserves compatible source/encoder/graph/circuit/pointer/auxiliary tensors, IDs, moments and clocks; slices retained gate coordinates and their moments, removes EMPTY-depth entries, initializes new parameters with zero moments and clock zero, and preserves full-width cursor/RNG/schedule. Selection values reset under the new identity and retain provenance. Source and destination must differ; source bytes remain unchanged.
 
+The supported process boundary is verified frozen sourcev9→current Gaussian modelv10, with encoder640/head512 unchanged; historical depth-only or capacity-growth commands below are provenance, not a second migration/runtime path.
+
 ### Separate dataset-label conversion
 
-`migrate_dataset_labels` remains a filesystem/metadata operation for the audited inventory, not an architecture compatibility reader. It updates ontology/output-schema metadata and `resume.loader.labels`, preserving other resume values and compatible model/Adam/tokenizer payloads. Unsafe or existing destinations, malformed/checksum-mismatched sources and incompatible identities reject. Its output-only options export preserves full-width values through native serialization. Historical v6 metadata-only conversions and their measurements below do not substitute for v7 architecture conversion or authorize deployment.
+`migrate_dataset_labels` remains a filesystem/metadata operation for the audited inventory, not an architecture compatibility reader. It updates ontology/output-schema metadata and `resume.loader.labels`, preserving other resume values and compatible model/Adam/tokenizer payloads. Unsafe or existing destinations, malformed/checksum-mismatched sources and incompatible identities reject. Its output-only options export preserves full-width values through native serialization. Historical v6 metadata-only conversions and their measurements below do not substitute for current Gaussian modelv10 architecture conversion or authorize deployment.
 
 ### Historical transfer evidence
 
@@ -380,7 +384,7 @@ Training records distinguish branch, actual field times, completion entropy, pre
 
 ## 11. Cost reporting boundary
 
-Only executed, shape/policy-pinned measurements establish cost. Count all detached matching/corruption work, attached pass and auxiliary/backward work; count source/definition encoding, graph edges, proposals, event evaluation and document selection in extraction. Report warm/cold timing and measured allocator/live/device-memory boundaries separately. Historical scorer tables and old ten-round costs are not v7 throughput or quality.
+Only executed, shape/policy-pinned measurements establish cost. Count all detached matching/corruption work, attached pass and auxiliary/backward work; count source/definition encoding, graph edges, proposals, event evaluation and document selection in extraction. Report warm/cold timing and measured allocator/live/device-memory boundaries separately. Historical scorer tables and old ten-round costs are not current Gaussian modelv10 throughput or quality.
 
 ## 12. Historical continuous-evidence CPU acceptance
 

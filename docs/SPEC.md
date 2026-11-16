@@ -44,6 +44,28 @@ Tuple complements preserve exact boundaries: `P=0` gives loss0 and `P=1` gives p
 
 Native loading requires the new model, state, schedule, objective, RNG, output and reporting identities and the exact grid solver identity/hash. Conversion is explicit and writes a new immutable-source destination; preserve compatible parameter and Adam payloads and cursor/schedule, remove obsolete EMPTY-depth entries, initialize new coordinates and reset incomparable selection values with provenance. This is a warm start under a new objective, not bitwise continuation.
 
+The current implementation is H033 Gaussian full-joint K12, modelv10. The verified frozen input is sourcev9, not an alternate native model; both retain encoder640/head512. The retained learned-output policy's v9 suffix is independent of the model version.
+
+| Identity | Current value |
+|---|---|
+| Model | `multilingual_semantic_relation_gaussian_soft_diffusion_z16_v10` |
+| Learned output | `text_conditioned_relation_definition_projection_v9` |
+| Objective | `document_proper_clean_ce_k_completion_entropy_half_direct_own_v6` |
+| Random keys | `document_occurrence_logical_slot_semantic_field_noise_purpose_v4` |
+| Candidate selection | `gpu_final_canonical_event_empty_log_odds_total160_v6` |
+| State | `canonical_raw_boundary_none_inactive_centered_y_log_simplex_v1` |
+| Forward | `support_calibrated_gaussian_markov_terminal_erasure_v1` |
+| Reverse | `whole_document_clean_joint_gaussian_bridge_mixture_v1` |
+| Time | `five_semantic_fields_j_a_sigma_silu15_64_2h_v1` |
+| Completion | `frozen_hidden_canonical_joint_completion_with_entropy_v1` |
+| Reporting | `actual_noise_calls_fixed_document_targets_first_last_v1` |
+| Validation selection | `gaussian_diffusion_native_validation_micro_f1_v2` |
+| Grid family | `unit-scale-map-excess-linear-v1` |
+| Grid solver | `normal-cdf-cephes-simpson64-check128-bisect48-f64-v1` |
+| Finite Gaussian noise | `indexed-mix32-open23-f32-box-muller-atanh8-signed-angle-ordered-center-v2` |
+
+The portable finite-noise implementation uses exact open23-bit midpoint uniforms and f32 Box–Muller-v2 with sign-preserving near-one logarithm, signed cosine angle and ordered legal-coordinate centering. H033's finite32-bit/f64 oracle remains historical reference evidence, not this device RNG identity; neither is an exact real Gaussian. The analytic process/objective is unchanged. This identity table asserts no CUDA pass, deployment or quality result.
+
 Adam beta values must be finite in `[0,1)` and epsilon finite and positive, including after the FP32 conversion used by the optimizer. Weight decay is finite and nonnegative (also after FP32 conversion); gradient clip norm and learning rate are finite and positive; the final learning-rate fraction is in `[0,1]`. Zero warmup and a zero final rate remain supported. The deployed `.9`, `.999`, `1e-8` beta/epsilon values remain valid.
 
 Native training resume requires checksummed optimizer/resume members and a resume cursor equal to the manifest update count. Serialized Adam entries must match model ID, path, shape and dtype and contain rank, local clock and moments; conversion rejects missing or partial required source state.
@@ -59,7 +81,7 @@ Encoder source/relay attention uses ten heads of width64; rotary4096 and mixed-p
 
 The pinned source already uses encoder width640, head width512 and the shared bias-free `encoder_bank_projection.weight[128,512]`, mapping each raw bank as `h_raw[:512]+h_raw[512:] @ W`. Preserve that established geometry and unrelated learned payloads; this diffusion change removes the old EMPTY-depth biases rather than expanding the encoder.
 
-### Capacity migration algebra
+### Historical v8→v9 capacity migration algebra
 
 Let `p(x)=[x,0_128]` and `c=sqrt(512/640)`. Then `mean640(p(x)²)=c² mean512(x²)`. For RMSNorm, `epsilon'=c² epsilon` and retained `gamma'=c gamma` give `R'(p(x))=p(R(x))`, including zero inputs. The oHC controller instead divides by `RMS(flat)+epsilon`: map stream row `s*512+j` to `s*640+j`, scale its retained projection row by `c`, and use gate epsilon `c epsilon`. The orthogonal stream mix and residual write then commute with prefix padding.
 
