@@ -89,17 +89,17 @@ impl TripletStep {
             bytes:float(bytes,[batch,queries,1,4],&device),events:float(events,[owners],&device),byte_unions:float(byte_unions,[owners],&device)})
     }
 
-    /// Expand only partial supplied-inventory events. Unknown source endpoints
-    /// are otherwise integrated by the circuit, never enumerated or set to EMPTY.
+    /// Close observed raw boundaries under every legal token/byte alias.
+    /// Partial supplied-inventory events additionally enumerate inventory completions;
+    /// other unknown endpoints stay integrated, and positive NONE stays distinct.
     pub(super) fn canonical_raw_events(&self,gold:&JointGoldEvents,bytes:&[Vec<[usize;4]>])
         ->Result<(JointGoldEvents,Vec<Vec<[usize;4]>>),String> {
         if bytes.len()!=gold.queries().len() {return Err("byte alternatives differ from token events".into());}
-        let partial=(0..gold.groups).any(|group| {
-            let known=&gold.known_fields()[group*5+1..group*5+5];
-            known.iter().any(|&known|known)&&!known.iter().all(|&known|known)
-        });
-        let Some(supplied)=self.supplied_spans.as_ref().filter(|_|partial) else {return Ok((gold.clone(),bytes.to_vec()));};
+        if !(0..gold.groups).any(|group|gold.known_fields()[group*5+1..group*5+5].iter().any(|&known|known)) {
+            return Ok((gold.clone(),bytes.to_vec()));
+        }
         let [batch,queries,_]=self.hidden.dims();let mut known=gold.known_fields().to_vec();let mut rows=EventRows::new();
+        let mut observed=BTreeSet::new();
         for (event,alternatives) in bytes.iter().enumerate() {
             let group=gold.alternative_groups()[event] as usize;let owner=gold.queries()[event] as usize;
             if owner>=batch*queries {return Err("observed event owner is outside source slots".into());}
@@ -108,27 +108,52 @@ impl TripletStep {
             let mask=&gold.known_fields()[group*5..group*5+5];
             let tuple:[i64;5]=gold.coordinates()[event*5..event*5+5].try_into().unwrap();
             let endpoint_known=mask[1..].iter().any(|&known|known);
-            if !endpoint_known||mask[1..].iter().all(|&known|known) {
+            if !endpoint_known {
                 rows.entry((group,owner,tuple)).or_default().extend(alternatives.iter().copied());continue;
             }
-            if mask[0]&&tuple[0] as usize==self.no_relation {continue;}
-            known[group*5+1..group*5+5].fill(true);
-            let inventory=&supplied.spans[row][document];
-            for &subject in inventory {for &object in inventory {
-                let tokens=[subject[0],subject[1],object[0],object[1]];
-                let selected=[subject[2],subject[3],object[2],object[3]];
-                let matches=alternatives.iter().any(|bytes|(0..4).all(|field| {
-                    if !mask[field+1] {return true;}
-                    let target=PointerEndpoint {token:tuple[field+1] as usize,byte_offset:bytes[field]};
-                    let actual=PointerEndpoint {token:tokens[field],byte_offset:selected[field]};
-                    self.context.legal(row,query,target)&&self.context.raw_offset(row,target)==self.context.raw_offset(row,actual)
-                        &&target.token!=self.context.none
-                }));
-                if matches {
-                    let tuple=[tuple[0],tokens[0] as i64,tokens[1] as i64,tokens[2] as i64,tokens[3] as i64];
-                    rows.entry((group,owner,tuple)).or_default().insert(selected);
-                }
-            }}
+            if let Some(supplied)=self.supplied_spans.as_ref().filter(|_|!mask[1..].iter().all(|&known|known)) {
+                if mask[0]&&tuple[0] as usize==self.no_relation {continue;}
+                known[group*5+1..group*5+5].fill(true);
+                let inventory=&supplied.spans[row][document];
+                for &subject in inventory {for &object in inventory {
+                    let tokens=[subject[0],subject[1],object[0],object[1]];
+                    let selected=[subject[2],subject[3],object[2],object[3]];
+                    let matches=alternatives.iter().any(|bytes|(0..4).all(|field| {
+                        if !mask[field+1] {return true;}
+                        let target=PointerEndpoint {token:tuple[field+1] as usize,byte_offset:bytes[field]};
+                        let actual=PointerEndpoint {token:tokens[field],byte_offset:selected[field]};
+                        self.context.legal(row,query,target)&&self.context.raw_offset(row,target)==self.context.raw_offset(row,actual)
+                            &&target.token!=self.context.none
+                    }));
+                    if matches {
+                        let tuple=[tuple[0],tokens[0] as i64,tokens[1] as i64,tokens[2] as i64,tokens[3] as i64];
+                        rows.entry((group,owner,tuple)).or_default().insert(selected);
+                    }
+                }}
+                continue;
+            }
+            for bytes in alternatives {
+                let aliases:[Vec<PointerEndpoint>;4]=std::array::from_fn(|field| {
+                    let endpoint=PointerEndpoint {token:tuple[field+1] as usize,byte_offset:if mask[field+1]{bytes[field]}else{0}};
+                    if mask[field+1]&&self.context.legal(row,query,endpoint) {
+                        if let Some(raw)=self.context.raw_offset(row,endpoint) {
+                            return self.context.endpoints(row,document,raw);
+                        }
+                    }
+                    vec![endpoint]
+                });
+                // Already-closed events and overlapping byte unions must not
+                // expand (or count) one canonical assignment more than once.
+                let identity:[PointerEndpoint;4]=std::array::from_fn(|field|aliases[field][0]);
+                if !observed.insert((group,owner,tuple[0],identity)) {continue;}
+                // Endpoints are annotation fields, not an emitted-span proposal:
+                // retain reversed/incoherent pairs and the separate NONE class.
+                for &ss in &aliases[0] {for &se in &aliases[1] {for &os in &aliases[2] {for &oe in &aliases[3] {
+                    let endpoints=[ss,se,os,oe];
+                    let tuple=[tuple[0],ss.token as i64,se.token as i64,os.token as i64,oe.token as i64];
+                    rows.entry((group,owner,tuple)).or_default().insert(endpoints.map(|endpoint|endpoint.byte_offset));
+                }}}}
+            }
         }
         let mut present=vec![false;gold.groups];
         for &(group,_,_) in rows.keys(){present[group]=true;}
@@ -331,6 +356,48 @@ mod tests {
     #[test]
     fn canonical_completion_point_mass_has_zero_alias_entropy_cube_cpu() {
         let (step,reference,keys,logical_ids)=fixture(false);
+        // Metadata-only coverage reuses this case's existing circuit fixture;
+        // it adds no head, circuit preparation, sampler, or required test case.
+        let device=step.hidden.device();let mut metadata=step.clone();
+        let plan=SlotPlan::queries(&DocumentLayout::one_document_per_row(&[2],2),&[vec![2]]).unwrap();
+        metadata.context=SourcePointerContext::new(&plan,Tensor::zeros([1,2,2],&device),
+            &[crate::pointer::SourcePointerDocument {row:0,document:0,first_token:0,text:"aéx",token_offsets:&[(0,3),(3,4)]}],
+            Tensor::zeros([2],&device)).unwrap();
+        metadata.no_relation=2;
+        let observed=JointGoldEvents::from_host(vec![0],vec![0,0,0,1,1],vec![0],vec![true;5],1,&device);
+        let (closed,closed_bytes)=metadata.canonical_raw_events(&observed,&[vec![[0,3,0,1]]]).unwrap();
+        let actual: BTreeMap<Vec<i64>,Vec<[usize;4]>>=closed.coordinates().chunks_exact(5).map(|tuple|tuple.to_vec())
+            .zip(closed_bytes.iter().cloned()).collect();
+        let expected: BTreeMap<Vec<i64>,Vec<[usize;4]>>=[
+            (vec![0,0,0,0,1],vec![[0,3,3,1]]),(vec![0,0,0,1,1],vec![[0,3,0,1]]),
+            (vec![0,0,1,0,1],vec![[0,0,3,1]]),(vec![0,0,1,1,1],vec![[0,0,0,1]]),
+        ].into_iter().collect();
+        assert_eq!(closed.queries(),&[0;4]);assert_eq!(actual,expected,"both raw3 fields keep every independent alias");
+        let (again,again_bytes)=metadata.canonical_raw_events(&closed,&closed_bytes).unwrap();
+        assert_eq!(again.coordinates(),closed.coordinates());assert_eq!(again.alternative_groups(),closed.alternative_groups());
+        assert_eq!(again.known_fields(),closed.known_fields());assert_eq!(again_bytes,closed_bytes);
+        let duplicate=JointGoldEvents::from_host(vec![0,0],vec![0,0,0,1,1,0,0,1,0,1],vec![0,0],vec![true;5],1,&device);
+        let (again,again_bytes)=metadata.canonical_raw_events(&duplicate,
+            &[vec![[0,3,0,1],[0,3,0,1]],vec![[0,0,3,1]]]).unwrap();
+        assert_eq!(again.coordinates(),closed.coordinates());assert_eq!(again_bytes,closed_bytes,
+            "overlapping and repeated encoding alternatives do not duplicate canonical mass");
+        let partial=JointGoldEvents::from_host(vec![0,0],vec![0,0,0,1,1,1,1,1,0,0],vec![0,0],
+            vec![false,false,true,false,false],1,&device);
+        let (partial,partial_bytes)=metadata.canonical_raw_events(&partial,
+            &[vec![[0,3,0,1],[3,3,1,0]],vec![[3,0,3,1]]]).unwrap();
+        assert_eq!(partial.coordinates(),&[0,0,0,0,0,0,0,1,0,0]);
+        assert_eq!(partial.known_fields(),&[false,false,true,false,false]);
+        assert_eq!(partial_bytes,vec![vec![[0,3,0,0]],vec![[0;4]]],
+            "unknown relation, tokens, and bytes stay unconditioned before union deduplication");
+        let none=metadata.context.none as i64;
+        let incoherent=JointGoldEvents::from_host(vec![0],vec![0,1,0,none,none],vec![0],vec![true;5],1,&device);
+        let (incoherent_closed,incoherent_bytes)=metadata.canonical_raw_events(&incoherent,&[vec![[1,0,0,0]]]).unwrap();
+        assert_eq!(incoherent_closed.coordinates(),incoherent.coordinates(),"reversed positive fields are not output proposals");
+        assert_eq!(incoherent_bytes,vec![vec![[1,0,0,0]]],"positive NONE remains a singleton byte-zero class");
+        let empty=JointGoldEvents::from_host(vec![0],vec![2,0,0,0,0],vec![0],vec![true,false,false,false,false],1,&device);
+        let (empty_closed,empty_bytes)=metadata.canonical_raw_events(&empty,&[vec![]]).unwrap();
+        assert_eq!(empty_closed.coordinates(),empty.coordinates());assert_eq!(empty_closed.known_fields(),empty.known_fields());
+        assert_eq!(empty_bytes,vec![Vec::<[usize;4]>::new()],"EMPTY integrates its endpoints");
         let target=Some(FieldAssignment {relation:1,endpoints:[PointerEndpoint {token:0,byte_offset:0};4]});
         let (gold,bytes)=step.complete_raw_events(&[target.clone(),target],&reference).unwrap();
         assert_eq!(gold.queries().len(),32,"all sixteen endpoint encodings per slot remain in the event");

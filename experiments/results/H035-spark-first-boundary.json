@@ -1,0 +1,432 @@
+{
+  "observed": "2026-11-16T11:25:53.442Z",
+  "kind": "gracefully_saved_original_v9_boundary",
+  "path": "/home/christos/dre-scratch/triplet-runs/soft-diffusion-20261114-defect-fixes-e5afc725/run/latest",
+  "next_step": 7602,
+  "consumed_tokens": 61366352,
+  "rng_seed": 20261015,
+  "selection_score_identity": "native_validation_redfm_redocred_micro_f1_v1",
+  "files": {
+    "manifest.json": "e71767add22906b5bdc29721e2af6d73544c491e0ceb8a8c6e0c7c019d29aed8",
+    "config.json": "df395e6212faad4a6edca80e24afc7175ab7089d601156e87bede4e6ca585abe",
+    "model.bpk": "1ce2dd7400bfe402be7ef33255b8486571df9b79e84d5c7edac191b78585f56d",
+    "tokenizer.model": "84b3a1e92342bfc6792fed0b2caa601a6039765c7ac345ab80171e6381b24907",
+    "tokenizer.json": "6cd22e9e501757bcfb93749184f6e699661554207805ebe25e8072567b681cc6",
+    "optimizer.bpk": "864defd71215d5c3bf6781f77aa35f6dfe9e68d9bc039165944e9d80375d0961",
+    "resume.json": "b4d6cc689aa962ef46dbcc342a2bcbc742e69b7f27a9c2b0de66bce718ff4c35",
+    "tensor_transfer.json": "574051dc70988dc627403131f0b1e2e378af60836180825a105089f315c10c5c"
+  },
+  "baseline": {
+    "updates": 20,
+    "steps": [
+      7583,
+      7584,
+      7585,
+      7586,
+      7587,
+      7588,
+      7589,
+      7590,
+      7591,
+      7592,
+      7593,
+      7594,
+      7595,
+      7596,
+      7597,
+      7598,
+      7599,
+      7600,
+      7601,
+      7602
+    ],
+    "median_seconds": 63.494509142,
+    "min_seconds": 47.251064314,
+    "max_seconds": 167.250535428,
+    "rows": [
+      {
+        "step": 7583,
+        "seconds": 51.419026698,
+        "tokens": 7806,
+        "loss": 3.9377483129501343,
+        "gradient_norm": 42.028858261411436,
+        "memory": {
+          "available_bytes": 113963859968,
+          "process_peak_rss_bytes": 1495719936,
+          "process_rss_bytes": 1305686016,
+          "system_total_bytes": 130663235584
+        },
+        "cuda_memory": {
+          "committed_bytes": 4194679808,
+          "peak_committed_bytes": 79452375552,
+          "peak_reserved_bytes": 79452375552,
+          "reserved_bytes": 4194679808
+        }
+      },
+      {
+        "step": 7584,
+        "seconds": 93.848347998,
+        "tokens": 8152,
+        "loss": 1.0293707996606827,
+        "gradient_norm": 9.329954852846413,
+        "memory": {
+          "available_bytes": 112847618048,
+          "process_peak_rss_bytes": 1495719936,
+          "process_rss_bytes": 1305714688,
+          "system_total_bytes": 130663235584
+        },
+        "cuda_memory": {
+          "committed_bytes": 5249547264,
+          "peak_committed_bytes": 79452375552,
+          "peak_reserved_bytes": 79452375552,
+          "reserved_bytes": 5249547264
+        }
+      },
+      {
+        "step": 7585,
+        "seconds": 158.450922633,
+        "tokens": 8153,
+        "loss": 0.5776246171444654,
+        "gradient_norm": 5.885387895451891,
+        "memory": {
+          "available_bytes": 112613228544,
+          "process_peak_rss_bytes": 1542828032,
+          "process_rss_bytes": 1401921536,
+          "system_total_bytes": 130663235584
+        },
+        "cuda_memory": {
+          "committed_bytes": 5249547264,
+          "peak_committed_bytes": 79452375552,
+          "peak_reserved_bytes": 79452375552,
+          "reserved_bytes": 5249547264
+        }
+      },
+      {
+        "step": 7586,
+        "seconds": 98.976867194,
+        "tokens": 8172,
+        "loss": 0.8130681589245796,
+        "gradient_norm": 10.91936345072117,
+        "memory": {
+          "available_bytes": 113542270976,
+          "process_peak_rss_bytes": 1542828032,
+          "process_rss_bytes": 1401925632,
+          "system_total_bytes": 130663235584
+        },
+        "cuda_memory": {
+          "committed_bytes": 5249547264,
+          "peak_committed_bytes": 79452375552,
+          "peak_reserved_bytes": 79452375552,
+          "reserved_bytes": 5249547264
+        }
+      },
+      {
+        "step": 7587,
+        "seconds": 70.637438524,
+        "tokens": 8109,
+        "loss": 1.5446102768182755,
+        "gradient_norm": 14.864686612271875,
+        "memory": {
+          "available_bytes": 113575559168,
+          "process_peak_rss_bytes": 1542828032,
+          "process_rss_bytes": 1401929728,
+          "system_total_bytes": 130663235584
+        },
+        "cuda_memory": {
+          "committed_bytes": 5249547264,
+          "peak_committed_bytes": 79452375552,
+          "peak_reserved_bytes": 79452375552,
+          "reserved_bytes": 5249547264
+        }
+      },
+      {
+        "step": 7588,
+        "seconds": 54.004158667,
+        "tokens": 8157,
+        "loss": 1.7591949552297592,
+        "gradient_norm": 13.493670639928455,
+        "memory": {
+          "available_bytes": 113591861248,
+          "process_peak_rss_bytes": 1542828032,
+          "process_rss_bytes": 1401929728,
+          "system_total_bytes": 130663235584
+        },
+        "cuda_memory": {
+          "committed_bytes": 5257935872,
+          "peak_committed_bytes": 79452375552,
+          "peak_reserved_bytes": 79452375552,
+          "reserved_bytes": 5257935872
+        }
+      },
+      {
+        "step": 7589,
+        "seconds": 53.658208441,
+        "tokens": 7967,
+        "loss": 1.8258242905139923,
+        "gradient_norm": 19.286832375384297,
+        "memory": {
+          "available_bytes": 114997190656,
+          "process_peak_rss_bytes": 1542828032,
+          "process_rss_bytes": 1401954304,
+          "system_total_bytes": 130663235584
+        },
+        "cuda_memory": {
+          "committed_bytes": 4194679808,
+          "peak_committed_bytes": 79452375552,
+          "peak_reserved_bytes": 79452375552,
+          "reserved_bytes": 4194679808
+        }
+      },
+      {
+        "step": 7590,
+        "seconds": 56.35157976,
+        "tokens": 7803,
+        "loss": 2.534142017364502,
+        "gradient_norm": 14.400691418472869,
+        "memory": {
+          "available_bytes": 114835808256,
+          "process_peak_rss_bytes": 1542828032,
+          "process_rss_bytes": 1295024128,
+          "system_total_bytes": 130663235584
+        },
+        "cuda_memory": {
+          "committed_bytes": 4194679808,
+          "peak_committed_bytes": 79452375552,
+          "peak_reserved_bytes": 79452375552,
+          "reserved_bytes": 4194679808
+        }
+      },
+      {
+        "step": 7591,
+        "seconds": 110.964258684,
+        "tokens": 8171,
+        "loss": 0.6548047438263893,
+        "gradient_norm": 6.141946820201841,
+        "memory": {
+          "available_bytes": 113840136192,
+          "process_peak_rss_bytes": 1542828032,
+          "process_rss_bytes": 1295032320,
+          "system_total_bytes": 130663235584
+        },
+        "cuda_memory": {
+          "committed_bytes": 5257935872,
+          "peak_committed_bytes": 79452375552,
+          "peak_reserved_bytes": 79452375552,
+          "reserved_bytes": 5257935872
+        }
+      },
+      {
+        "step": 7592,
+        "seconds": 53.835025566,
+        "tokens": 7944,
+        "loss": 3.962715208530426,
+        "gradient_norm": 20.463078442543857,
+        "memory": {
+          "available_bytes": 115305934848,
+          "process_peak_rss_bytes": 1542828032,
+          "process_rss_bytes": 1299640320,
+          "system_total_bytes": 130663235584
+        },
+        "cuda_memory": {
+          "committed_bytes": 4194679808,
+          "peak_committed_bytes": 79452375552,
+          "peak_reserved_bytes": 79452375552,
+          "reserved_bytes": 4194679808
+        }
+      },
+      {
+        "step": 7593,
+        "seconds": 165.75267409,
+        "tokens": 8149,
+        "loss": 0.6156826987862587,
+        "gradient_norm": 4.614247168473173,
+        "memory": {
+          "available_bytes": 113421082624,
+          "process_peak_rss_bytes": 1542828032,
+          "process_rss_bytes": 1299677184,
+          "system_total_bytes": 130663235584
+        },
+        "cuda_memory": {
+          "committed_bytes": 5249547264,
+          "peak_committed_bytes": 79452375552,
+          "peak_reserved_bytes": 79452375552,
+          "reserved_bytes": 5249547264
+        }
+      },
+      {
+        "step": 7594,
+        "seconds": 47.251064314,
+        "tokens": 7898,
+        "loss": 3.5366909503936768,
+        "gradient_norm": 39.2291103098595,
+        "memory": {
+          "available_bytes": 113564647424,
+          "process_peak_rss_bytes": 1542828032,
+          "process_rss_bytes": 1299689472,
+          "system_total_bytes": 130663235584
+        },
+        "cuda_memory": {
+          "committed_bytes": 5249547264,
+          "peak_committed_bytes": 79452375552,
+          "peak_reserved_bytes": 79452375552,
+          "reserved_bytes": 5249547264
+        }
+      },
+      {
+        "step": 7595,
+        "seconds": 109.401676726,
+        "tokens": 8133,
+        "loss": 0.6179412566125393,
+        "gradient_norm": 8.308374284536844,
+        "memory": {
+          "available_bytes": 113725779968,
+          "process_peak_rss_bytes": 1542828032,
+          "process_rss_bytes": 1300721664,
+          "system_total_bytes": 130663235584
+        },
+        "cuda_memory": {
+          "committed_bytes": 5249547264,
+          "peak_committed_bytes": 79452375552,
+          "peak_reserved_bytes": 79452375552,
+          "reserved_bytes": 5249547264
+        }
+      },
+      {
+        "step": 7596,
+        "seconds": 53.629618685,
+        "tokens": 8028,
+        "loss": 2.7467970848083496,
+        "gradient_norm": 18.186886701697755,
+        "memory": {
+          "available_bytes": 115152736256,
+          "process_peak_rss_bytes": 1542828032,
+          "process_rss_bytes": 1300746240,
+          "system_total_bytes": 130663235584
+        },
+        "cuda_memory": {
+          "committed_bytes": 4194679808,
+          "peak_committed_bytes": 79452375552,
+          "peak_reserved_bytes": 79452375552,
+          "reserved_bytes": 4194679808
+        }
+      },
+      {
+        "step": 7597,
+        "seconds": 72.0185276,
+        "tokens": 8190,
+        "loss": 1.2823003828525543,
+        "gradient_norm": 15.205387586165234,
+        "memory": {
+          "available_bytes": 113742667776,
+          "process_peak_rss_bytes": 1542828032,
+          "process_rss_bytes": 1300746240,
+          "system_total_bytes": 130663235584
+        },
+        "cuda_memory": {
+          "committed_bytes": 5249547264,
+          "peak_committed_bytes": 79452375552,
+          "peak_reserved_bytes": 79452375552,
+          "reserved_bytes": 5249547264
+        }
+      },
+      {
+        "step": 7598,
+        "seconds": 50.779341459,
+        "tokens": 7982,
+        "loss": 4.803176045417786,
+        "gradient_norm": 30.428733738262302,
+        "memory": {
+          "available_bytes": 114088312832,
+          "process_peak_rss_bytes": 1542828032,
+          "process_rss_bytes": 1300840448,
+          "system_total_bytes": 130663235584
+        },
+        "cuda_memory": {
+          "committed_bytes": 5249547264,
+          "peak_committed_bytes": 79452375552,
+          "peak_reserved_bytes": 79452375552,
+          "reserved_bytes": 5249547264
+        }
+      },
+      {
+        "step": 7599,
+        "seconds": 167.250535428,
+        "tokens": 8190,
+        "loss": 0.5024789040908217,
+        "gradient_norm": 3.7130317641095694,
+        "memory": {
+          "available_bytes": 114937782272,
+          "process_peak_rss_bytes": 1542828032,
+          "process_rss_bytes": 1304727552,
+          "system_total_bytes": 130663235584
+        },
+        "cuda_memory": {
+          "committed_bytes": 5249547264,
+          "peak_committed_bytes": 79452375552,
+          "peak_reserved_bytes": 79452375552,
+          "reserved_bytes": 5249547264
+        }
+      },
+      {
+        "step": 7600,
+        "seconds": 109.330911983,
+        "tokens": 8096,
+        "loss": 0.651251629460603,
+        "gradient_norm": 5.740995571446401,
+        "memory": {
+          "available_bytes": 115676307456,
+          "process_peak_rss_bytes": 1542828032,
+          "process_rss_bytes": 1304993792,
+          "system_total_bytes": 130663235584
+        },
+        "cuda_memory": {
+          "committed_bytes": 5249547264,
+          "peak_committed_bytes": 79452375552,
+          "peak_reserved_bytes": 79452375552,
+          "reserved_bytes": 5249547264
+        }
+      },
+      {
+        "step": 7601,
+        "seconds": 48.135498718,
+        "tokens": 7990,
+        "loss": 4.270667612552643,
+        "gradient_norm": 24.226810654565895,
+        "memory": {
+          "available_bytes": 117076754432,
+          "process_peak_rss_bytes": 1542828032,
+          "process_rss_bytes": 1305006080,
+          "system_total_bytes": 130663235584
+        },
+        "cuda_memory": {
+          "committed_bytes": 4194679808,
+          "peak_committed_bytes": 79452375552,
+          "peak_reserved_bytes": 79452375552,
+          "reserved_bytes": 4194679808
+        }
+      },
+      {
+        "step": 7602,
+        "seconds": 50.81766651,
+        "tokens": 8011,
+        "loss": 1.4632257521152496,
+        "gradient_norm": 5.120656661898731,
+        "memory": {
+          "available_bytes": 117056020480,
+          "process_peak_rss_bytes": 1542828032,
+          "process_rss_bytes": 1290371072,
+          "system_total_bytes": 130663235584
+        },
+        "cuda_memory": {
+          "committed_bytes": 4194679808,
+          "peak_committed_bytes": 79452375552,
+          "peak_reserved_bytes": 79452375552,
+          "reserved_bytes": 4194679808
+        }
+      }
+    ],
+    "interpretation": "Descriptive last20old updates, different batches and JIT state from new smoke; not a causal speed comparison."
+  },
+  "rollback_base": "e5afc7259774b98fc3ed97a436cdef8b3bdb2d5d",
+  "rollback": "Commit differential only; original checkpoint remains unchanged, no backup created."
+}
