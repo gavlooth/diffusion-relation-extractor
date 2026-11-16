@@ -8,7 +8,7 @@ function priorHash(path){if(!priorHashes.has(path))priorHashes.set(path,hash(pat
 async function committed(root,commit,path){const p=Bun.spawn(['git','-C',root,'show',`${commit}:${path}`],{stdout:'pipe',stderr:'pipe'});const [text,error,code]=await Promise.all([new Response(p.stdout).text(),new Response(p.stderr).text(),p.exited]);if(code)throw Error(error);return text;}
 function between(text,start,end){const a=text.indexOf(start);if(a<0)throw Error('Missing exact scenario opener');const b=text.indexOf(end,a+start.length);if(b<0)throw Error('Missing exact scenario closer');return text.slice(a+start.length,b);}
 function withoutCudaWriters(text){
- for(const[name,end]of [['scatter_kernel','\n#[cube]\nfn read_pair'],['cavity_kernel','\n#[cube]\nfn expected'],['input_kernel','\n#[cube(launch,address_type="dynamic")]\nfn edge_kernel'],['edge_kernel','\nfn dispatch(']]){
+ for(const[name,end]of [['group_kernel','\n#[cube(launch,address_type="dynamic")]\nfn scatter_kernel'],['scatter_kernel','\n#[cube]\nfn read_pair'],['cavity_kernel','\n#[cube]\nfn expected'],['input_kernel','\n#[cube(launch,address_type="dynamic")]\nfn edge_kernel'],['edge_kernel','\nfn dispatch(']]){
   const start=text.indexOf(`fn ${name}(`),stop=text.indexOf(end,start);if(start<0||stop<0)throw Error('Missing CUDA writer boundary '+name);
   text=text.slice(0,start)+`fn ${name}<CUDA writer>`+text.slice(stop);
  }return text;

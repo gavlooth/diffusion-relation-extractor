@@ -92,11 +92,12 @@ fn log_add_scalar(a:f32,b:f32)->f32 {
 fn group_kernel(groups:&View<i32>,heads:&mut View<i32>,next:&mut View<i32>) {
     let group=ABSOLUTE_POS as usize;
     if group<heads.shape(0) {
-        let mut previous=i32::cast_from(-1i32);heads[group*heads.stride(0)]=-1;
+        let head_at=group*heads.stride(0);let next_stride=next.stride(0);
+        let mut previous=i32::cast_from(-1i32);heads[head_at]=-1;
         for row in 0..groups.shape(0) {
             if groups[row*groups.stride(0)]==i32::cast_from(group) {
-                if previous<0 {heads[group*heads.stride(0)]=i32::cast_from(row);}else{next[usize::cast_from(previous)*next.stride(0)]=i32::cast_from(row);}
-                next[row*next.stride(0)]=-1;previous=i32::cast_from(row);
+                if previous<0 {heads[head_at]=i32::cast_from(row);}else{next[usize::cast_from(previous)*next_stride]=i32::cast_from(row);}
+                next[row*next_stride]=-1;previous=i32::cast_from(row);
             }
         }
     }
@@ -108,7 +109,7 @@ fn scatter_kernel(values:&View<f32>,heads:&View<i32>,next:&View<i32>,out:&mut Vi
         let width=out.shape(1);let group=linear/width;let column=linear%width;
         let mut row=heads[group*heads.stride(0)];let mut total=f32::cast_from(f32::NEG_INFINITY);
         while row>=0 {let r=usize::cast_from(row);total=log_add_scalar(total,values[r*values.stride(0)+column*values.stride(1)]);row=next[r*next.stride(0)];}
-        out[group*out.stride(0)+column*out.stride(1)]=total;
+        let at=group*out.stride(0)+column*out.stride(1);out[at]=total;
     }
 }
 #[cube]
@@ -130,7 +131,7 @@ fn cavity_kernel(values:&View<f32>,owners:&View<i32>,heads:&View<i32>,next:&View
             }
             row=next[r*next.stride(0)];
         }
-        out[slot*out.stride(0)+column*out.stride(1)]=total;
+        let at=slot*out.stride(0)+column*out.stride(1);out[at]=total;
     }
 }
 #[cube]
@@ -162,7 +163,7 @@ fn input_kernel(message:&View<f32>,emission:&View<f32>,owners:&View<i32>,transit
         let choice=(linear/states)%choices;let row=linear/(states*choices);
         let owner=usize::cast_from(owners[row*owners.stride(0)]);let mut total=f32::cast_from(f32::NEG_INFINITY);
         for source in 0..states {total=log_add_scalar(total,expected(message,emission,transition,transition_low,normalizer,normalizer_low,output,adjoint,row,choice,owner,source,target));}
-        input[row*input.stride(0)+choice*input.stride(1)+target*input.stride(2)]=total;
+        let at=row*input.stride(0)+choice*input.stride(1)+target*input.stride(2);input[at]=total;
     }
 }
 #[cube(launch,address_type="dynamic")]
@@ -179,7 +180,7 @@ fn edge_kernel(message:&View<f32>,emission:&View<f32>,heads:&View<i32>,next:&Vie
         }
         // CUDA may pitch short rows (including K2). A logical flat index is
         // not a physical destination address.
-        counts[owner*counts.stride(0)+source*counts.stride(1)+target*counts.stride(2)]=total;
+        let at=owner*counts.stride(0)+source*counts.stride(1)+target*counts.stride(2);counts[at]=total;
     }
 }
 fn dispatch(client:&Client,elements:usize)->CubeCount {
