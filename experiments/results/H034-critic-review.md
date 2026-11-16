@@ -20,3 +20,9 @@
 **READ FROM A SOURCE — final admission:** Approved for prospective local correctness admission only, not implementation PASS. The final independent review inspected the revised plan, runner and repaired fixtures and confirmed31 CPU,16 device and2 native cases (49 named tests), plus required public executable smokes. It accepted exact execution counts, independent canonical enumeration, direct/own updates, fixed final candidates, authentic-versus-synthetic provenance and numerical scope. It ran no checks.
 
 **READ FROM A SOURCE — retained conditions:** Execute CPU before device and native cases. All49 cases and public historical conversion, one additional CLI update and twelve-call CLI extraction must pass before overall admission. Passes from superseded source/plan/binary identities cannot be mixed without checking compatibility. Finite statistical false failures and non-universal arithmetic remain explicit; Vulkan proves neither CUDA execution nor performance. Compiler failures are retained engineering findings, not numerical evidence or approval of the implementation.
+
+## 2026-11-16 single sampler backend amendment
+
+**READ FROM A SOURCE:** The earlier31CPU/16device/2native admission is historical. Owner capped further operation diagnostics after three sampler timeouts, then directed a prospective single-check Vulkan amendment with identical counts/seeds/FP64 oracle/tolerances and independent reapproval. `H034-sampler-backend-amendment.md` and numeric diagnostic receipts retain the negative attempts, tiny successes, corrected profile reading and unresolved post-repair cause. No CPU incompatibility or runtime PASS is inferred.
+
+**READ FROM A SOURCE:** Proposed current inventory is30CPU/17device/2native, still49, with only the moved sampler allowed first as the owner-directed exception. All other CPU cases, full canonical entropy and actual native/public/authentic runtime gates remain. Reapproval is pending before amended device execution.

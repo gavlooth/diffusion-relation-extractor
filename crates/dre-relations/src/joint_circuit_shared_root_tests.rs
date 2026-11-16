@@ -306,28 +306,27 @@ fn shared_root_binary_full_joint_distribution_and_draws_cpu() {
 
 #[test]
 fn shared_root_document_reduction_preserves_compensated_residual_cpu() {
-    let device=Device::ndarray().autodiff();let model=make_model(&parameters(),&device);
-    let (_,context,inputs)=two_slots(&model,&device);
-    let plan=SlotPlan::queries(&DocumentLayout::packed(vec![vec![2]],2),&[vec![3]]).unwrap();
-    let context=context.for_plan(&plan).unwrap();
-    let repeat=|v:Tensor<3>|Tensor::cat(vec![v.clone(),v.clone(),v],1);
-    let call=model.call(repeat(inputs.hidden),repeat(inputs.relation),&inputs.tokens.map(repeat),
-        &model.endpoint_tables(&context),&relation_vectors(&model,3),&full_relation_domain(&context,3),&Tensor::ones([1,3],&device),&CircuitEvidence::empty(1,3,&device));
-    let root=call.with_document_root(Tensor::zeros([1,1,1],&device),Tensor::zeros([1,3,1,2],&device));
+    let device=Device::cpu().autodiff();
+    let documents=vec![std::sync::Arc::new(vec![Some(0);3])];
+    let plan=super::super::document_sum::DocumentSumPlan::new(&documents,3,1,&device);
+    let missing=boolean(vec![false;3],[1,3,1],&device);
+    let reduce=|slots:LogValue<3>|plan.sum(slots,&missing);
     let high=tensor(&[1.0e8,1.0,-1.0e8],[1,3,1],&device);
-    let sum=root.document_sum(LogValue::from_tensor(high.clone()));
+    let sum=reduce(LogValue::from_tensor(high.clone()));
     close(host_log(&sum)[0],1.0,0.0);
     let gradients=sum.value().sum().backward();
     assert_eq!(host(&high.grad(&gradients).unwrap()),vec![1.0;3]);
     for order in [[0,2,1],[1,0,2],[2,1,0]] {
         let slots=high.clone().select(1,int(order.to_vec(),[3],&device));
-        close(host_log(&root.document_sum(LogValue::from_tensor(slots)))[0],1.0,0.0);
+        close(host_log(&reduce(LogValue::from_tensor(slots)))[0],1.0,0.0);
     }
 }
 
 #[test]
-fn shared_root_union_sampler_fixed_root_matches_exact_alternative_law_cpu() {
-    let device=Device::cpu().autodiff();
+#[ignore="Registered local Vulkan shared-root sampler check; requires DRE_TEST_GPU=1"]
+fn shared_root_union_sampler_fixed_root_matches_exact_alternative_law_gpu() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device().autodiff();
     let model=make_model(&parameters(),&device);
     let rows=1024;
     let call=batched_two_slots(&model,rows,&device);

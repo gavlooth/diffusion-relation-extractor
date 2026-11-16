@@ -5,6 +5,7 @@
   "finite_rng":{"law":"open23-bit midpoint uniforms from mix32 counter hash; ordered f32 Box-Muller and legal-coordinate centering","uniform_endpoints":["2^-24","1-2^-24"],"deterministic_parity_tolerance":"2e-6*(1+abs(expected)); bitwise identical enabled coordinates under padding/disabled rows","statistical_fixtures":"fixed stream(7,11,3,2,12,4,9),20000 normals: abs(mean)<.04, abs(variance-1)<.06; projector fixture12000 streams: abs(mean)<.035, abs(covariance-P)<.045. These are conservative roughly5-to6-standard-error finite diagnostics, not universal RNG proofs."},
   "canonical_entropy_fixture":{"test":"canonical_completion_full_conditional_law_entropy_and_histogram_cube_cpu","definition":"READ FROM A SOURCE: independent FP64 raw encoding and2^5 local path sums,2 shared roots,136 positive conditional canonical outcomes, overlapping aliases, EMPTY/NONE and an unobserved second slot.","arithmetic":"abs(logr-logr_oracle)<8e-5*(1+abs(logr_oracle)); abs(total-1)<8e-5; abs(Elogr-Elogr_oracle)<8e-5","sampling":"2048 document draws; jointTV<.17, unknown-slotTV<.09, abs(empiricalElogr-Elogr_oracle)<.12; fixed seed0x51a7932d. JointTV tolerance exceeds the Cauchy-Schwarz expectation estimate .5*sqrt(136/2048)=.129 and is a finite diagnostic, not exact confidence coverage."},
   "test_tolerances":"READ FROM A SOURCE: remaining deterministic normalization/VJP/bridge/gradient assertions are fixed in the committed named test bodies before execution; their source hashes and observed residuals/logs are retained. No H033 JavaScript error threshold is transplanted to device transcendental arithmetic.",
+  "backend_amendment":{"date":"2026-11-16","owner_instruction":"READ FROM A SOURCE: after at most two further diagnostic cycles of at most10minutes each, move only this one unresolved sampler check to local Vulkan with identical counts/seeds/FP64 oracle/tolerances, obtain independent reapproval and run it once; then continue all remaining gates.","old_name":"shared_root_union_sampler_fixed_root_matches_exact_alternative_law_cpu","new_name":"shared_root_union_sampler_fixed_root_matches_exact_alternative_law_gpu","only_change":"READ FROM A SOURCE: generic GPU device constructor plus explicit ignored device-test admission/name.1024 documents, seed0x12345678, uniforms, fixed root, GOLD alternatives, weights0.3/0.9, independent FP64 RootOracle, exact selected-alternative checks and0.05 unknown-slot frequency tolerances unchanged.","rationale":"MEASURED: full CubeCPU attempts timed out3600/900/600seconds; two tiny cycles completed without reproducing a post-repair hotspot. CPU emulation cannot provide a usable full-size admission result here. READ FROM A SOURCE: production is a GPU target; actual local Vulkan executes the production generic kernel against the same independent CPU oracle. GUESS: unresolved CubeCPU graph/runtime behavior caused the stall; no intrinsic unsupported-kernel or mathematical correctness claim is inferred.","negative_evidence":["H034-implementation-checks.json","H034-post-reduction-checks.json","H034-sampler-diagnostic-cycles.json"],"unchanged_requirements":"READ FROM A SOURCE:30 other CPU cases,16 other device cases,2 native cases and all actual public executables still required; total49 named checks. Only this replacement device case may run before remaining CPU cases, once independently approved."},
   "cpu":[
     ["dre-relations","calibrated_grid_and_bridge_composition"],
     ["dre-relations","midpoint_uniforms_are_open_without_clamping"],
@@ -16,7 +17,6 @@
     ["dre-relations","supplied_fields_are_exact_and_empty_reconstruction_ignores_endpoint_aliases"],
     ["dre-relations","gaussian_direct_and_bridge_match_cpu_oracle_on_cube_cpu"],
     ["dre-relations","canonical_byte_evidence_normalization_and_vjp_cube_cpu"],
-    ["dre-relations","shared_root_union_sampler_fixed_root_matches_exact_alternative_law_cpu"],
     ["dre-relations","shared_root_completion_updates_root_from_observed_slot_cpu"],
     ["dre-relations","canonical_alias_completion_entropy_integrates_incoherent_encodings_cpu"],
     ["dre-relations","unrestricted_completion_keeps_none_incoherent_and_empty_cpu"],
@@ -39,6 +39,7 @@
     ["diffusion-relation-extractor","family_slices_retain_bits_for_every_supported_dtype"]
   ],
   "device":[
+    ["dre-relations","shared_root_union_sampler_fixed_root_matches_exact_alternative_law_gpu"],
     ["dre-relations","centered_gpu_rng_matches_finite_cpu_oracle"],
     ["dre-relations","gaussian_direct_and_bridge_match_cpu_oracle_on_gpu"],
     ["dre-relations","byte_evidence_common_offset_and_vjp_gpu"],

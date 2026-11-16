@@ -1,0 +1,36 @@
+{
+  "entry":"H034-true-soft-diffusion-implementation",
+  "owner_limit":"READ FROM A SOURCE: at most two further operation-level cycles, each at most600seconds; no whole sampler fixture retry",
+  "cycles":[{
+    "cycle":1,
+    "started_utc":"2026-11-16T00:46:06.796870+00:00",
+    "compile_and_probe_seconds":378.4890790869831,
+    "compile_and_setup_seconds":375.8049101769866,
+    "individual_phase_deadline_seconds":60,
+    "backend":"CubeCPU autodiff",
+    "probe":"single document, three queries; forced readbacks between model/source/leaf/root/sum/backward operations",
+    "execution":"MEASURED: probe exited normally with all phases complete in1.35s; no acceptance fixture execution",
+    "selected_phase_milliseconds":{"model":9.5,"source_and_for_plan":50.2,"repeat":39.4,"endpoint_tables":53.1,"local_normalizers":[73.1,15.2,1.30,1.12,0.75],"model_call":709.4,"with_root":98.6,"document_sum":87.3,"backward":209.0},
+    "executable_sha256":"12344acbfd1bd81a1d7073558804552bb7bcb9056cf245f4df4559e6fed1485b",
+    "profile":{"opt_level":"1","debug_assertions":true,"overflow_checks":true,"debuginfo":"line-tables-only"},
+    "confounders":"READ FROM A SOURCE: forced synchronization/prewarming changes the combined Fusion graph. Neither intrinsic CPU incompatibility nor a cold whole-model hotspot was observed. Initial compilation used wrong default target and failed sentencepiece CMake permission before any probe; retry used shared target. No sudo/settings changes in this cycle.",
+    "cleanup":{"temporary_probe_removed":true,"children_remaining":false,"parent_old_residual_fixture_CubeCPU_change_preserved":true},
+    "receipts":[".agents/H034-cycle1-three-query.json",".agents/H034-cycle1-three-query-gdb.log",".agents/H034-cycle1-stop.json"]
+  },{
+    "cycle":2,
+    "started_utc":"2026-11-16T00:56:05.259248+00:00",
+    "compile_and_probe_seconds":10.726341086992761,
+    "compile_seconds":7.447311001975322,
+    "individual_phase_deadline_seconds":60,
+    "backend":"CubeCPU autodiff",
+    "probe":"single document, three queries; original cold queued source/model/root/document_sum with no intervening prewarm readback",
+    "execution":"MEASURED: exited normally in1.95s; no post-repair hotspot reproduced; no acceptance retry",
+    "executable_sha256":"14e0f27e77d0152dd940511d95293f46adc8abcf5b86925a07c42ad81ea46de0",
+    "profile":{"opt_level":"1","debug_assertions":true,"overflow_checks":true,"debuginfo":"line-tables-only"},
+    "cleanup":{"temporary_probe_removed":true,"children_remaining":false,"third_cycle_started":false,"production_math_changed":false},
+    "receipts":[".agents/H034-cycle2-cold-three-query.json",".agents/H034-cycle2-stop.json"]
+  }],
+  "profile_correction":"MEASURED: parent initially misread an opt2 dependency compiler artifact as the test executable profile. Actual accepted ee5f artifact at logline827 and both probes explicitly report opt1/test=true. Current manifest inherits dev1, dependencies2; PWD/absolute manifest/shared target/lock identity verified, profile environment overrides unset. No profile mismatch is evidence of a failure.",
+  "next_step":"READ FROM A SOURCE: both allowed cycles complete; no third cycle/CPU whole-fixture retry. Follow owner instruction with prospective reviewed amendment of only this sampler check to actual local Vulkan and identical counts/seeds/FP64 oracle/tolerances. This is device-path verification, not a diagnosed CPU kernel fix.",
+  "deployment":"BLOCKED; phase probes never replace unchanged sampler law/entropy/state/native/executable gates"
+}
