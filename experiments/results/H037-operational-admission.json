@@ -1,0 +1,706 @@
+{
+  "entry": "H037-dual-flow-runtime",
+  "result": "PASS",
+  "kind": "dedicated_implementation_operational_admission",
+  "quality_verdict": false,
+  "recorded_at": "2026-11-16T21:08:09.999Z",
+  "build_commit": "2270f0056bef1647c4bf3e44ff3b65af4dcca40b",
+  "build_receipt_sha256": "f8caf676e2e70aa55f11e75dd1290539a3aa7d69bc71339fc3a6e2d22c108487",
+  "registration_commit": "caa330a",
+  "operational_eligibility": {
+    "amendment_path": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/artifacts-dual-flow/H037-native-eligibility-amendment.json",
+    "amendment_sha256": "80c8275976ffe1a462a058d6dc16efd1f527d343e241a3f1a558601915c686ed",
+    "review_sha256": "fc26d7fdc04ca7e604008b2c74e2943fad2f04e0ad7591e8fbbbc24f75f1b884",
+    "inventory_sha256": "29425f442fd99e99797a03d7fc25e32145859cb919dcd4d5b39365e348347135",
+    "validator_sha256": "0ec4546f177beb6ac07b1a2376a258379798b7b01465a77a57d94b7b33b18026",
+    "baseline_report_sha256": "3374d7c0d0d3bd6852ceb74a08add3be0334555fc52a1ed524abb252f652fabb"
+  },
+  "deployment_override": {
+    "instruction": "deploy it",
+    "subsequent_priority": "then why aren't you doing it yet ?",
+    "recorded_at": "2026-11-16T21:07:59.849Z",
+    "quality_evaluation": "CANCELLED_BY_EXPLICIT_DEPLOYMENT_INSTRUCTION",
+    "scope": "Deploy already migrated/trained source7923 candidate immediately after completed CUDA conformance, actual strict update/saved resume/extract. No new validation loop. Historical harmful paired F1 remains disclosed.",
+    "step_budget": 12
+  },
+  "required_cases": {
+    "cpu": 30,
+    "device_cuda": 13,
+    "native_cuda": 2,
+    "authentic_cuda": 1
+  },
+  "checks": [
+    {
+      "tier": "cpu",
+      "package": "dre-relations",
+      "name": "intrinsic_dual_flow_logcounts_retain_exp_minus1000_cpu",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "09a2dcc649a3db2baff98456179242f93be44a23",
+      "execution_build_receipt_sha256": "b82a99cc05dc99a87ad6b5db9bd529bfab9bab133f454ca19e2a1b66d46ec0f8",
+      "execution_executable_sha256": "c28eb936f3536bebf84d5fe4aa30c375466c56d442d5be10d3c9c024d63c4709"
+    },
+    {
+      "tier": "cpu",
+      "package": "dre-relations",
+      "name": "intrinsic_dual_flow_original_roundoff_mask_matches_scalar_derivative_cpu",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "09a2dcc649a3db2baff98456179242f93be44a23",
+      "execution_build_receipt_sha256": "b82a99cc05dc99a87ad6b5db9bd529bfab9bab133f454ca19e2a1b66d46ec0f8",
+      "execution_executable_sha256": "c28eb936f3536bebf84d5fe4aa30c375466c56d442d5be10d3c9c024d63c4709"
+    },
+    {
+      "tier": "cpu",
+      "package": "diffusion-relation-extractor",
+      "name": "eq9_matches_independent_positive_weight_ratio_cpu",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "09a2dcc649a3db2baff98456179242f93be44a23",
+      "execution_build_receipt_sha256": "b82a99cc05dc99a87ad6b5db9bd529bfab9bab133f454ca19e2a1b66d46ec0f8",
+      "execution_executable_sha256": "91e79ea765315ebca966c5f6d2f1ee0ed302f9f6480b957f4566cd946c28039e"
+    },
+    {
+      "tier": "cpu",
+      "package": "diffusion-relation-extractor",
+      "name": "equal_signed_gradient_does_not_make_dual_channels_equivalent_cpu",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "09a2dcc649a3db2baff98456179242f93be44a23",
+      "execution_build_receipt_sha256": "b82a99cc05dc99a87ad6b5db9bd529bfab9bab133f454ca19e2a1b66d46ec0f8",
+      "execution_executable_sha256": "91e79ea765315ebca966c5f6d2f1ee0ed302f9f6480b957f4566cd946c28039e"
+    },
+    {
+      "tier": "cpu",
+      "package": "diffusion-relation-extractor",
+      "name": "alpha_zero_and_zero_flow_are_bit_exact_noops_cpu",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "09a2dcc649a3db2baff98456179242f93be44a23",
+      "execution_build_receipt_sha256": "b82a99cc05dc99a87ad6b5db9bd529bfab9bab133f454ca19e2a1b66d46ec0f8",
+      "execution_executable_sha256": "91e79ea765315ebca966c5f6d2f1ee0ed302f9f6480b957f4566cd946c28039e"
+    },
+    {
+      "tier": "cpu",
+      "package": "diffusion-relation-extractor",
+      "name": "logspace_preserves_underflowed_weights_and_tiny_reach_cpu",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "09a2dcc649a3db2baff98456179242f93be44a23",
+      "execution_build_receipt_sha256": "b82a99cc05dc99a87ad6b5db9bd529bfab9bab133f454ca19e2a1b66d46ec0f8",
+      "execution_executable_sha256": "91e79ea765315ebca966c5f6d2f1ee0ed302f9f6480b957f4566cd946c28039e"
+    },
+    {
+      "tier": "cpu",
+      "package": "diffusion-relation-extractor",
+      "name": "finite_logflows_below_probability_range_still_change_eq9_cpu",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "09a2dcc649a3db2baff98456179242f93be44a23",
+      "execution_build_receipt_sha256": "b82a99cc05dc99a87ad6b5db9bd529bfab9bab133f454ca19e2a1b66d46ec0f8",
+      "execution_executable_sha256": "91e79ea765315ebca966c5f6d2f1ee0ed302f9f6480b957f4566cd946c28039e"
+    },
+    {
+      "tier": "cpu",
+      "package": "diffusion-relation-extractor",
+      "name": "four_use_contextual_normalizer_oracle_has_exact_paper_update_cpu",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "09a2dcc649a3db2baff98456179242f93be44a23",
+      "execution_build_receipt_sha256": "b82a99cc05dc99a87ad6b5db9bd529bfab9bab133f454ca19e2a1b66d46ec0f8",
+      "execution_executable_sha256": "91e79ea765315ebca966c5f6d2f1ee0ed302f9f6480b957f4566cd946c28039e"
+    },
+    {
+      "tier": "cpu",
+      "package": "diffusion-relation-extractor",
+      "name": "tied_reach_sums_all_four_preupdate_base_chain_uses_cpu",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "09a2dcc649a3db2baff98456179242f93be44a23",
+      "execution_build_receipt_sha256": "b82a99cc05dc99a87ad6b5db9bd529bfab9bab133f454ca19e2a1b66d46ec0f8",
+      "execution_executable_sha256": "91e79ea765315ebca966c5f6d2f1ee0ed302f9f6480b957f4566cd946c28039e"
+    },
+    {
+      "tier": "cpu",
+      "package": "diffusion-relation-extractor",
+      "name": "unreachable_rows_stay_exact_and_nonzero_flow_is_rejected_cpu",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "09a2dcc649a3db2baff98456179242f93be44a23",
+      "execution_build_receipt_sha256": "b82a99cc05dc99a87ad6b5db9bd529bfab9bab133f454ca19e2a1b66d46ec0f8",
+      "execution_executable_sha256": "91e79ea765315ebca966c5f6d2f1ee0ed302f9f6480b957f4566cd946c28039e"
+    },
+    {
+      "tier": "cpu",
+      "package": "diffusion-relation-extractor",
+      "name": "physical_microbatch_flows_add_without_an_extra_average_cpu",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "09a2dcc649a3db2baff98456179242f93be44a23",
+      "execution_build_receipt_sha256": "b82a99cc05dc99a87ad6b5db9bd529bfab9bab133f454ca19e2a1b66d46ec0f8",
+      "execution_executable_sha256": "91e79ea765315ebca966c5f6d2f1ee0ed302f9f6480b957f4566cd946c28039e"
+    },
+    {
+      "tier": "cpu",
+      "package": "diffusion-relation-extractor",
+      "name": "invalid_logflow_representations_are_rejected_without_a_candidate_cpu",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "09a2dcc649a3db2baff98456179242f93be44a23",
+      "execution_build_receipt_sha256": "b82a99cc05dc99a87ad6b5db9bd529bfab9bab133f454ca19e2a1b66d46ec0f8",
+      "execution_executable_sha256": "91e79ea765315ebca966c5f6d2f1ee0ed302f9f6480b957f4566cd946c28039e"
+    },
+    {
+      "tier": "cpu",
+      "package": "diffusion-relation-extractor",
+      "name": "failed_transition_preparation_never_applies_partial_initial_update_cpu",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "09a2dcc649a3db2baff98456179242f93be44a23",
+      "execution_build_receipt_sha256": "b82a99cc05dc99a87ad6b5db9bd529bfab9bab133f454ca19e2a1b66d46ec0f8",
+      "execution_executable_sha256": "91e79ea765315ebca966c5f6d2f1ee0ed302f9f6480b957f4566cd946c28039e"
+    },
+    {
+      "tier": "cpu",
+      "package": "diffusion-relation-extractor",
+      "name": "replacement_keeps_parameter_identity_and_autodiff_context_cpu",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "09a2dcc649a3db2baff98456179242f93be44a23",
+      "execution_build_receipt_sha256": "b82a99cc05dc99a87ad6b5db9bd529bfab9bab133f454ca19e2a1b66d46ec0f8",
+      "execution_executable_sha256": "91e79ea765315ebca966c5f6d2f1ee0ed302f9f6480b957f4566cd946c28039e"
+    },
+    {
+      "tier": "cpu",
+      "package": "diffusion-relation-extractor",
+      "name": "intrinsic_signed_gradients_affect_neural_clip_but_never_adam_cpu",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "09a2dcc649a3db2baff98456179242f93be44a23",
+      "execution_build_receipt_sha256": "b82a99cc05dc99a87ad6b5db9bd529bfab9bab133f454ca19e2a1b66d46ec0f8",
+      "execution_executable_sha256": "91e79ea765315ebca966c5f6d2f1ee0ed302f9f6480b957f4566cd946c28039e"
+    },
+    {
+      "tier": "cpu",
+      "package": "diffusion-relation-extractor",
+      "name": "complement_flow_log_seed_matches_piecewise_loss_and_retains_rare_events",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "09a2dcc649a3db2baff98456179242f93be44a23",
+      "execution_build_receipt_sha256": "b82a99cc05dc99a87ad6b5db9bd529bfab9bab133f454ca19e2a1b66d46ec0f8",
+      "execution_executable_sha256": "91e79ea765315ebca966c5f6d2f1ee0ed302f9f6480b957f4566cd946c28039e"
+    },
+    {
+      "tier": "cpu",
+      "package": "diffusion-relation-extractor",
+      "name": "complement_flow_seed_matches_existing_scalar_autodiff",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "09a2dcc649a3db2baff98456179242f93be44a23",
+      "execution_build_receipt_sha256": "b82a99cc05dc99a87ad6b5db9bd529bfab9bab133f454ca19e2a1b66d46ec0f8",
+      "execution_executable_sha256": "91e79ea765315ebca966c5f6d2f1ee0ed302f9f6480b957f4566cd946c28039e"
+    },
+    {
+      "tier": "cpu",
+      "package": "diffusion-relation-extractor",
+      "name": "source_false_flow_seeds_preserve_present_group_and_logical_document_means",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "09a2dcc649a3db2baff98456179242f93be44a23",
+      "execution_build_receipt_sha256": "b82a99cc05dc99a87ad6b5db9bd529bfab9bab133f454ca19e2a1b66d46ec0f8",
+      "execution_executable_sha256": "91e79ea765315ebca966c5f6d2f1ee0ed302f9f6480b957f4566cd946c28039e"
+    },
+    {
+      "tier": "cpu",
+      "package": "diffusion-relation-extractor",
+      "name": "branch_flow_seeds_preserve_k_and_ignore_padding",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "09a2dcc649a3db2baff98456179242f93be44a23",
+      "execution_build_receipt_sha256": "b82a99cc05dc99a87ad6b5db9bd529bfab9bab133f454ca19e2a1b66d46ec0f8",
+      "execution_executable_sha256": "91e79ea765315ebca966c5f6d2f1ee0ed302f9f6480b957f4566cd946c28039e"
+    },
+    {
+      "tier": "cpu",
+      "package": "diffusion-relation-extractor",
+      "name": "conversion_preserves_payloads_all_adam_moments_local_times_and_full_width_progress",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "9ddc54cef31bbfecb06989f70bb83b0778cb7723",
+      "execution_build_receipt_sha256": "b292219ebfc9931ddc114ba9d0dc171e746415dbf6b72c46d69b41ec6d92e371",
+      "execution_executable_sha256": "fae4b55d0b11ca91c54103273563605d8cc4dd8011227af9cab02527cc2819b2"
+    },
+    {
+      "tier": "cpu",
+      "package": "diffusion-relation-extractor",
+      "name": "conversion_preserves_payloads_maximum_adam_moments_local_times_and_full_width_progress",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "9ddc54cef31bbfecb06989f70bb83b0778cb7723",
+      "execution_build_receipt_sha256": "b292219ebfc9931ddc114ba9d0dc171e746415dbf6b72c46d69b41ec6d92e371",
+      "execution_executable_sha256": "fae4b55d0b11ca91c54103273563605d8cc4dd8011227af9cab02527cc2819b2"
+    },
+    {
+      "tier": "cpu",
+      "package": "diffusion-relation-extractor",
+      "name": "conversion_rejects_wrong_pin_identity_and_partial_optimizer_without_publishing",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "9ddc54cef31bbfecb06989f70bb83b0778cb7723",
+      "execution_build_receipt_sha256": "b292219ebfc9931ddc114ba9d0dc171e746415dbf6b72c46d69b41ec6d92e371",
+      "execution_executable_sha256": "fae4b55d0b11ca91c54103273563605d8cc4dd8011227af9cab02527cc2819b2"
+    },
+    {
+      "tier": "cpu",
+      "package": "diffusion-relation-extractor",
+      "name": "intrinsic_conversion_uses_normalized_log_probability_coordinates_and_retains_ids",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "9ddc54cef31bbfecb06989f70bb83b0778cb7723",
+      "execution_build_receipt_sha256": "b292219ebfc9931ddc114ba9d0dc171e746415dbf6b72c46d69b41ec6d92e371",
+      "execution_executable_sha256": "fae4b55d0b11ca91c54103273563605d8cc4dd8011227af9cab02527cc2819b2"
+    },
+    {
+      "tier": "cpu",
+      "package": "diffusion-relation-extractor",
+      "name": "selection_migration_resets_only_an_obsolete_identity_and_preserves_progress",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "9ddc54cef31bbfecb06989f70bb83b0778cb7723",
+      "execution_build_receipt_sha256": "b292219ebfc9931ddc114ba9d0dc171e746415dbf6b72c46d69b41ec6d92e371",
+      "execution_executable_sha256": "fae4b55d0b11ca91c54103273563605d8cc4dd8011227af9cab02527cc2819b2"
+    },
+    {
+      "tier": "cpu",
+      "package": "diffusion-relation-extractor",
+      "name": "native_mixed_inventory_rejects_entire_neural_deletion_partial_state_and_pc_adam",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "9ddc54cef31bbfecb06989f70bb83b0778cb7723",
+      "execution_build_receipt_sha256": "b292219ebfc9931ddc114ba9d0dc171e746415dbf6b72c46d69b41ec6d92e371",
+      "execution_executable_sha256": "fae4b55d0b11ca91c54103273563605d8cc4dd8011227af9cab02527cc2819b2"
+    },
+    {
+      "tier": "cpu",
+      "package": "diffusion-relation-extractor",
+      "name": "truncated_native_model_inventory_is_rejected_before_publication",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "9ddc54cef31bbfecb06989f70bb83b0778cb7723",
+      "execution_build_receipt_sha256": "b292219ebfc9931ddc114ba9d0dc171e746415dbf6b72c46d69b41ec6d92e371",
+      "execution_executable_sha256": "fae4b55d0b11ca91c54103273563605d8cc4dd8011227af9cab02527cc2819b2"
+    },
+    {
+      "tier": "cpu",
+      "package": "diffusion-relation-extractor",
+      "name": "native_inventory_rejects_extra_tensors_wrong_shapes_and_wrong_dtypes",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "9ddc54cef31bbfecb06989f70bb83b0778cb7723",
+      "execution_build_receipt_sha256": "b292219ebfc9931ddc114ba9d0dc171e746415dbf6b72c46d69b41ec6d92e371",
+      "execution_executable_sha256": "fae4b55d0b11ca91c54103273563605d8cc4dd8011227af9cab02527cc2819b2"
+    },
+    {
+      "tier": "cpu",
+      "package": "diffusion-relation-extractor",
+      "name": "serialized_zero_clock_rejects_nonzero_adam_moments",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "9ddc54cef31bbfecb06989f70bb83b0778cb7723",
+      "execution_build_receipt_sha256": "b292219ebfc9931ddc114ba9d0dc171e746415dbf6b72c46d69b41ec6d92e371",
+      "execution_executable_sha256": "fae4b55d0b11ca91c54103273563605d8cc4dd8011227af9cab02527cc2819b2"
+    },
+    {
+      "tier": "cpu",
+      "package": "diffusion-relation-extractor",
+      "name": "native_intrinsic_inventory_requires_normalized_log_rows",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "9ddc54cef31bbfecb06989f70bb83b0778cb7723",
+      "execution_build_receipt_sha256": "b292219ebfc9931ddc114ba9d0dc171e746415dbf6b72c46d69b41ec6d92e371",
+      "execution_executable_sha256": "fae4b55d0b11ca91c54103273563605d8cc4dd8011227af9cab02527cc2819b2"
+    },
+    {
+      "tier": "cpu",
+      "package": "diffusion-relation-extractor",
+      "name": "fresh_native_save_records_unused_neural_adam_without_fabricating_state",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "9ddc54cef31bbfecb06989f70bb83b0778cb7723",
+      "execution_build_receipt_sha256": "b292219ebfc9931ddc114ba9d0dc171e746415dbf6b72c46d69b41ec6d92e371",
+      "execution_executable_sha256": "fae4b55d0b11ca91c54103273563605d8cc4dd8011227af9cab02527cc2819b2"
+    },
+    {
+      "tier": "device",
+      "package": "dre-relations",
+      "name": "intrinsic_dual_flow_fp64_channels_root_gates_four_uses_cuda",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "378537b8c93626dfad66eee9a54221fc5aa828f0",
+      "execution_build_receipt_sha256": "6788c84b8861624e93a9d58b2eefe7495b8fa1ebf2e92c9614299586f43480d0",
+      "execution_executable_sha256": "232dc9e947c31f7db9e5855816ff38294be16f067b0c5dfadbf1e82f98f9016c"
+    },
+    {
+      "tier": "device",
+      "package": "dre-relations",
+      "name": "intrinsic_dual_flow_logcounts_retain_exp_minus1000_cuda",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "378537b8c93626dfad66eee9a54221fc5aa828f0",
+      "execution_build_receipt_sha256": "6788c84b8861624e93a9d58b2eefe7495b8fa1ebf2e92c9614299586f43480d0",
+      "execution_executable_sha256": "232dc9e947c31f7db9e5855816ff38294be16f067b0c5dfadbf1e82f98f9016c"
+    },
+    {
+      "tier": "device",
+      "package": "dre-relations",
+      "name": "intrinsic_dual_flow_fp64_supplied_choices_empty_and_reused_suffix_cuda",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "378537b8c93626dfad66eee9a54221fc5aa828f0",
+      "execution_build_receipt_sha256": "6788c84b8861624e93a9d58b2eefe7495b8fa1ebf2e92c9614299586f43480d0",
+      "execution_executable_sha256": "232dc9e947c31f7db9e5855816ff38294be16f067b0c5dfadbf1e82f98f9016c"
+    },
+    {
+      "tier": "device",
+      "package": "dre-relations",
+      "name": "intrinsic_dual_flow_document_aliases_supplied_empty_and_identity_cuda",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "74997ca17c81fad4352438d9579b46c7ebdd741d",
+      "execution_build_receipt_sha256": "cb4fdbe85957678682631cd56c0213a4a6d268728f5d1c37cefd7ae075c2ce89",
+      "execution_executable_sha256": "0e73fb7e5e8aee186be5156a8d2d5831253bc1092f6db957d09150db2147df6c"
+    },
+    {
+      "tier": "device",
+      "package": "dre-relations",
+      "name": "intrinsic_dual_flow_original_scalar_roundoff_zeroes_both_channels_cuda",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "74997ca17c81fad4352438d9579b46c7ebdd741d",
+      "execution_build_receipt_sha256": "cb4fdbe85957678682631cd56c0213a4a6d268728f5d1c37cefd7ae075c2ce89",
+      "execution_executable_sha256": "0e73fb7e5e8aee186be5156a8d2d5831253bc1092f6db957d09150db2147df6c"
+    },
+    {
+      "tier": "device",
+      "package": "dre-relations",
+      "name": "intrinsic_dual_flow_raw_alias_supplied_domain_identity_and_neural_cuda",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "74997ca17c81fad4352438d9579b46c7ebdd741d",
+      "execution_build_receipt_sha256": "cb4fdbe85957678682631cd56c0213a4a6d268728f5d1c37cefd7ae075c2ce89",
+      "execution_executable_sha256": "0e73fb7e5e8aee186be5156a8d2d5831253bc1092f6db957d09150db2147df6c"
+    },
+    {
+      "tier": "device",
+      "package": "dre-relations",
+      "name": "shared_root_fp64_oracle_gpu",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "2270f0056bef1647c4bf3e44ff3b65af4dcca40b",
+      "execution_build_receipt_sha256": "f8caf676e2e70aa55f11e75dd1290539a3aa7d69bc71339fc3a6e2d22c108487",
+      "execution_executable_sha256": "310b6ae152d916b7f97ace26a82eaaa4b18839f02b7b8beeef48ba9feb51b092"
+    },
+    {
+      "tier": "device",
+      "package": "dre-relations",
+      "name": "shared_root_supplied_span_fp64_oracle_gpu",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "2270f0056bef1647c4bf3e44ff3b65af4dcca40b",
+      "execution_build_receipt_sha256": "f8caf676e2e70aa55f11e75dd1290539a3aa7d69bc71339fc3a6e2d22c108487",
+      "execution_executable_sha256": "310b6ae152d916b7f97ace26a82eaaa4b18839f02b7b8beeef48ba9feb51b092"
+    },
+    {
+      "tier": "device",
+      "package": "dre-relations",
+      "name": "shared_root_positive_only_mixed_evidence_fp64_gpu",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "2270f0056bef1647c4bf3e44ff3b65af4dcca40b",
+      "execution_build_receipt_sha256": "f8caf676e2e70aa55f11e75dd1290539a3aa7d69bc71339fc3a6e2d22c108487",
+      "execution_executable_sha256": "310b6ae152d916b7f97ace26a82eaaa4b18839f02b7b8beeef48ba9feb51b092"
+    },
+    {
+      "tier": "device",
+      "package": "dre-relations",
+      "name": "joint_circuit_fused_s64_consumers_fp64_messages_events_padding_and_empty_cuda",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "2270f0056bef1647c4bf3e44ff3b65af4dcca40b",
+      "execution_build_receipt_sha256": "f8caf676e2e70aa55f11e75dd1290539a3aa7d69bc71339fc3a6e2d22c108487",
+      "execution_executable_sha256": "310b6ae152d916b7f97ace26a82eaaa4b18839f02b7b8beeef48ba9feb51b092"
+    },
+    {
+      "tier": "device",
+      "package": "diffusion-relation-extractor",
+      "name": "actual_production_rollout_streaming_matches_retained_full_objective_gpu",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "2270f0056bef1647c4bf3e44ff3b65af4dcca40b",
+      "execution_build_receipt_sha256": "f8caf676e2e70aa55f11e75dd1290539a3aa7d69bc71339fc3a6e2d22c108487",
+      "execution_executable_sha256": "6e3c4cd1b7c1969c9b36c61bc0053af518d92eea4a38158aa98473dda831dd2d"
+    },
+    {
+      "tier": "device",
+      "package": "diffusion-relation-extractor",
+      "name": "uploaded_source_truth_matches_native_judgements_and_partial_complement_gpu",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "2270f0056bef1647c4bf3e44ff3b65af4dcca40b",
+      "execution_build_receipt_sha256": "f8caf676e2e70aa55f11e75dd1290539a3aa7d69bc71339fc3a6e2d22c108487",
+      "execution_executable_sha256": "6e3c4cd1b7c1969c9b36c61bc0053af518d92eea4a38158aa98473dda831dd2d"
+    },
+    {
+      "tier": "device",
+      "package": "diffusion-relation-extractor",
+      "name": "source_boundary_mask_trains_exact_complement_without_unknown_or_duplicate_targets_gpu",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "2270f0056bef1647c4bf3e44ff3b65af4dcca40b",
+      "execution_build_receipt_sha256": "f8caf676e2e70aa55f11e75dd1290539a3aa7d69bc71339fc3a6e2d22c108487",
+      "execution_executable_sha256": "6e3c4cd1b7c1969c9b36c61bc0053af518d92eea4a38158aa98473dda831dd2d"
+    },
+    {
+      "tier": "native",
+      "package": "diffusion-relation-extractor",
+      "name": "frozen_historical_native_v9_bundle_converts_and_strictly_loads",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "2270f0056bef1647c4bf3e44ff3b65af4dcca40b",
+      "execution_build_receipt_sha256": "f8caf676e2e70aa55f11e75dd1290539a3aa7d69bc71339fc3a6e2d22c108487",
+      "execution_executable_sha256": "6e3c4cd1b7c1969c9b36c61bc0053af518d92eea4a38158aa98473dda831dd2d"
+    },
+    {
+      "tier": "native",
+      "package": "diffusion-relation-extractor",
+      "name": "gaussian_diffusion_native_conversion_train_extract_smoke_gpu",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "2270f0056bef1647c4bf3e44ff3b65af4dcca40b",
+      "execution_build_receipt_sha256": "f8caf676e2e70aa55f11e75dd1290539a3aa7d69bc71339fc3a6e2d22c108487",
+      "execution_executable_sha256": "6e3c4cd1b7c1969c9b36c61bc0053af518d92eea4a38158aa98473dda831dd2d"
+    },
+    {
+      "tier": "authentic",
+      "package": "diffusion-relation-extractor",
+      "name": "gaussian_diffusion_authentic_frozen_v9_resume_extract_smoke_gpu",
+      "status": "PASS",
+      "counts": {
+        "passed": 1,
+        "failed": 0,
+        "ignored": 0
+      },
+      "execution_commit": "2270f0056bef1647c4bf3e44ff3b65af4dcca40b",
+      "execution_build_receipt_sha256": "f8caf676e2e70aa55f11e75dd1290539a3aa7d69bc71339fc3a6e2d22c108487",
+      "execution_executable_sha256": "6e3c4cd1b7c1969c9b36c61bc0053af518d92eea4a38158aa98473dda831dd2d"
+    }
+  ],
+  "public_receipt": {
+    "path": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/artifacts-dual-flow/H037-executable-checks.json",
+    "sha256": "c117a7e6b92d6795fe59862eee2e5938a1ad62347776850e1ebb657afe498124"
+  },
+  "current_cli": {
+    "path": "/home/christos/dre-scratch/gaussian-cuda-build-20261116/artifacts-dual-flow/H037-latest-production-cli.json",
+    "sha256": "9200beeea4cb484b594ec38b781537d1ef8d475e5119867f06d46045c9e38ecd"
+  },
+  "original_checkpoint": {
+    "path": "/home/christos/dre-scratch/triplet-runs/soft-diffusion-20261114-defect-fixes-e5afc725/run/latest",
+    "next_step": 7923,
+    "manifest_sha256": "bf34cc606bab7789a395de59d1d7d437b0b7927790e8ec2a5268fdbaf6e09f75",
+    "unchanged": true
+  },
+  "candidate": {
+    "path": "/home/christos/dre-scratch/triplet-runs/gaussian-soft-diffusion-20261116-2270f00-source7923-20261116T204301Z/run/latest",
+    "next_step": 7925,
+    "model_sha256": "f152c84ce73a82930d6dcf9c29f10a15a50e4e9b5fe0852b69c4693628d36814",
+    "manifest_sha256": "c36fe3e7269cc6da433090edfaf0fcff181b3ab28f4125cbac1c8a313123a8a3"
+  },
+  "native54": {
+    "status": "CANCELLED_BY_EXPLICIT_DEPLOYMENT_INSTRUCTION",
+    "model_sha256": "f152c84ce73a82930d6dcf9c29f10a15a50e4e9b5fe0852b69c4693628d36814",
+    "quality_verdict": false,
+    "evidence_for_current_candidate": false,
+    "interpretation": "Current native54 was stopped for immediate deployment after actual migration/update/saved-resume/extract passed. Historical harmful paired results remain recorded; no current validation PASS is asserted."
+  },
+  "interpretation": "Boolean completed conformance/continuation admission with explicit immediate-deployment override, not decide.mjs qualitySURVIVES. Current native54 cancelled, not PASS. Historical proposed54/provided42+12 skipped results remain negative quality evidence; modes are not treatment/control."
+}
