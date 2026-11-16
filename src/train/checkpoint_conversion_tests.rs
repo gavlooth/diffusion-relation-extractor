@@ -468,7 +468,7 @@ fn native_mixed_inventory_rejects_entire_neural_deletion_partial_state_and_pc_ad
     let weights=table(&target.join(WEIGHTS_FILE));
     let neural=weights[BIAS].param_id.unwrap();
     let pc=weights[INTRINSIC_PATHS[0].1].param_id.unwrap();
-    let reader=Reader::from_bytes(original_bytes.clone()).unwrap();
+    let reader=Reader::from_bytes(Bytes::from_bytes_vec(original_bytes.clone())).unwrap();
     let paths=reader.metadata().clone();let scalars=reader.scalars().clone();
     let moments=reader.into_tensors().unwrap().into_iter().map(owned_tensor).collect::<Vec<_>>();
     let publish=|manifest:&mut BundleManifest| {

@@ -1,0 +1,14 @@
+{
+  "entry":"H037",
+  "source_commit":"50c03c16573fe39845f0f76b2076510d0e4e4cc2",
+  "status":"RELEASE_CLI_PASS_TEST_COMPILE_FAIL",
+  "host":"dgx-christos",
+  "log":"/home/christos/dre-scratch/gaussian-cuda-build-20261116/dual-flow-approved-build.log",
+  "whole_command_seconds":328.11,
+  "test_compile_wall_seconds":289.69,
+  "exit_code":101,
+  "test_errors":13,
+  "cause":"Four Tensor::from_floats values passed to generic GradientsParams::register lacked explicit tensor ranks (12 repeated E0284 diagnostics), and a new inventory test passed Vec<u8> to Reader::from_bytes instead of Burn Bytes.",
+  "repair":"Specify ranks1/2/1/1 and reuse existing Bytes::from_bytes_vec adapter. No mathematical expression, assertion, tolerance, case inventory or model code changed.",
+  "runtime_evidence":"No H037case/device/model execution; no GPUwindow or production change. Successful fullbuildreceipt not emitted because testcompilefailed."
+}
