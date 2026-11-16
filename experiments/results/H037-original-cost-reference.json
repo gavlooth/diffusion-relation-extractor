@@ -1,0 +1,578 @@
+{
+  "entry": "H037-dual-flow-runtime",
+  "evidence_label": "MEASURED",
+  "kind": "existing_original_production_cost_reference",
+  "quality_verdict": false,
+  "source": "dgx-christos:/home/christos/dre-scratch/triplet-runs/soft-diffusion-20261114-defect-fixes-e5afc725/run/metrics.jsonl",
+  "source_rows_sha256": "297cca449f91a7997e6c77196d4196b8aebd87fae7dbc28f22ca39b5627cae43",
+  "hardware": "Spark GB10 CUDA",
+  "mechanism": "Original four-call circuit-AdamW production run before new intrinsic dual-flow cutover",
+  "n": 20,
+  "first_step": 7809,
+  "last_step": 7828,
+  "step_seconds": {
+    "median": 51.4656404485,
+    "mean": 63.353423125749984,
+    "min": 33.940540693,
+    "max": 121.550670959
+  },
+  "total_tokens": 161954,
+  "total_logical_documents": 1416,
+  "seconds_per_token": 0.007823631787513738,
+  "seconds_per_document": 0.8948223605331919,
+  "last_memory": {
+    "available_bytes": 110290038784,
+    "process_peak_rss_bytes": 1506238464,
+    "process_rss_bytes": 1245118464,
+    "system_total_bytes": 130663235584
+  },
+  "last_cuda_memory": {
+    "committed_bytes": 7342505472,
+    "peak_committed_bytes": 79544433664,
+    "peak_reserved_bytes": 79544433664,
+    "reserved_bytes": 7342505472
+  },
+  "interpretation": "Existing recorded training rows, not a new benchmark or paired comparison. Input/support sizes and objective differ from the new first updates. CUDA memory values are allocator-reported reserved/committed/lifetimepeak bytes, not an invented nvidia-smi physical-use reading. Report new costs separately before any ratio; no quality conclusion.",
+  "rows": [
+    {
+      "step": 7809,
+      "seconds": 106.851602188,
+      "tokens": 8188,
+      "logical_documents": 188,
+      "tokens_per_second": 76.6296417866868,
+      "documents_per_second": 1.7594495183069272,
+      "memory": {
+        "available_bytes": 112842661888,
+        "process_peak_rss_bytes": 1506238464,
+        "process_rss_bytes": 1244643328,
+        "system_total_bytes": 130663235584
+      },
+      "cuda_memory": {
+        "committed_bytes": 7342504960,
+        "peak_committed_bytes": 79544433664,
+        "peak_reserved_bytes": 79544433664,
+        "reserved_bytes": 7342504960
+      },
+      "phase_timing": {
+        "readbacks": {
+          "calls": 109,
+          "seconds": 3.496573461000253
+        },
+        "wall_seconds": 106.851511068
+      }
+    },
+    {
+      "step": 7810,
+      "seconds": 82.702220743,
+      "tokens": 8145,
+      "logical_documents": 89,
+      "tokens_per_second": 98.48586805559755,
+      "documents_per_second": 1.0761500622404152,
+      "memory": {
+        "available_bytes": 113894514688,
+        "process_peak_rss_bytes": 1506238464,
+        "process_rss_bytes": 1246367744,
+        "system_total_bytes": 130663235584
+      },
+      "cuda_memory": {
+        "committed_bytes": 7342504960,
+        "peak_committed_bytes": 79544433664,
+        "peak_reserved_bytes": 79544433664,
+        "reserved_bytes": 7342504960
+      },
+      "phase_timing": {
+        "readbacks": {
+          "calls": 188,
+          "seconds": 2.376844066999979
+        },
+        "wall_seconds": 82.702115367
+      }
+    },
+    {
+      "step": 7811,
+      "seconds": 44.351800185,
+      "tokens": 8142,
+      "logical_documents": 36,
+      "tokens_per_second": 183.57766688247446,
+      "documents_per_second": 0.8116919685297324,
+      "memory": {
+        "available_bytes": 114880823296,
+        "process_peak_rss_bytes": 1506238464,
+        "process_rss_bytes": 1266790400,
+        "system_total_bytes": 130663235584
+      },
+      "cuda_memory": {
+        "committed_bytes": 6287637504,
+        "peak_committed_bytes": 79544433664,
+        "peak_reserved_bytes": 79544433664,
+        "reserved_bytes": 6287637504
+      },
+      "phase_timing": {
+        "readbacks": {
+          "calls": 325,
+          "seconds": 1.226829365999265
+        },
+        "wall_seconds": 44.351724233
+      }
+    },
+    {
+      "step": 7812,
+      "seconds": 33.940540693,
+      "tokens": 7926,
+      "logical_documents": 23,
+      "tokens_per_second": 233.52603812922408,
+      "documents_per_second": 0.6776556746116772,
+      "memory": {
+        "available_bytes": 115032600576,
+        "process_peak_rss_bytes": 1506238464,
+        "process_rss_bytes": 1268088832,
+        "system_total_bytes": 130663235584
+      },
+      "cuda_memory": {
+        "committed_bytes": 6287637504,
+        "peak_committed_bytes": 79544433664,
+        "peak_reserved_bytes": 79544433664,
+        "reserved_bytes": 6287637504
+      },
+      "phase_timing": {
+        "readbacks": {
+          "calls": 323,
+          "seconds": 1.182933743999854
+        },
+        "wall_seconds": 33.940479157
+      }
+    },
+    {
+      "step": 7813,
+      "seconds": 42.5540053,
+      "tokens": 7995,
+      "logical_documents": 35,
+      "tokens_per_second": 187.87890690045103,
+      "documents_per_second": 0.8224842703584473,
+      "memory": {
+        "available_bytes": 114489413632,
+        "process_peak_rss_bytes": 1506238464,
+        "process_rss_bytes": 1268092928,
+        "system_total_bytes": 130663235584
+      },
+      "cuda_memory": {
+        "committed_bytes": 6287637504,
+        "peak_committed_bytes": 79544433664,
+        "peak_reserved_bytes": 79544433664,
+        "reserved_bytes": 6287637504
+      },
+      "phase_timing": {
+        "readbacks": {
+          "calls": 257,
+          "seconds": 1.2213801759999683
+        },
+        "wall_seconds": 42.55388698
+      }
+    },
+    {
+      "step": 7814,
+      "seconds": 48.074385491,
+      "tokens": 8063,
+      "logical_documents": 51,
+      "tokens_per_second": 167.71925252189595,
+      "documents_per_second": 1.0608559938753186,
+      "memory": {
+        "available_bytes": 113421119488,
+        "process_peak_rss_bytes": 1506238464,
+        "process_rss_bytes": 1268097024,
+        "system_total_bytes": 130663235584
+      },
+      "cuda_memory": {
+        "committed_bytes": 7342505472,
+        "peak_committed_bytes": 79544433664,
+        "peak_reserved_bytes": 79544433664,
+        "reserved_bytes": 7342505472
+      },
+      "phase_timing": {
+        "readbacks": {
+          "calls": 55,
+          "seconds": 1.3506438599999342
+        },
+        "wall_seconds": 48.074288995
+      }
+    },
+    {
+      "step": 7815,
+      "seconds": 82.483927678,
+      "tokens": 8190,
+      "logical_documents": 93,
+      "tokens_per_second": 99.29207095923034,
+      "documents_per_second": 1.1274923808557291,
+      "memory": {
+        "available_bytes": 113479180288,
+        "process_peak_rss_bytes": 1506238464,
+        "process_rss_bytes": 1269448704,
+        "system_total_bytes": 130663235584
+      },
+      "cuda_memory": {
+        "committed_bytes": 7342505472,
+        "peak_committed_bytes": 79544433664,
+        "peak_reserved_bytes": 79544433664,
+        "reserved_bytes": 7342505472
+      },
+      "phase_timing": {
+        "readbacks": {
+          "calls": 217,
+          "seconds": 2.831066837999913
+        },
+        "wall_seconds": 82.483833406
+      }
+    },
+    {
+      "step": 7816,
+      "seconds": 113.399597653,
+      "tokens": 8171,
+      "logical_documents": 191,
+      "tokens_per_second": 72.05492937464435,
+      "documents_per_second": 1.6843093269559504,
+      "memory": {
+        "available_bytes": 113397780480,
+        "process_peak_rss_bytes": 1506238464,
+        "process_rss_bytes": 1269800960,
+        "system_total_bytes": 130663235584
+      },
+      "cuda_memory": {
+        "committed_bytes": 7342504960,
+        "peak_committed_bytes": 79544433664,
+        "peak_reserved_bytes": 79544433664,
+        "reserved_bytes": 7342504960
+      },
+      "phase_timing": {
+        "readbacks": {
+          "calls": 221,
+          "seconds": 4.145776061999868
+        },
+        "wall_seconds": 113.399495989
+      }
+    },
+    {
+      "step": 7817,
+      "seconds": 81.418068056,
+      "tokens": 8156,
+      "logical_documents": 91,
+      "tokens_per_second": 100.1743248733222,
+      "documents_per_second": 1.1176880288710545,
+      "memory": {
+        "available_bytes": 113412845568,
+        "process_peak_rss_bytes": 1506238464,
+        "process_rss_bytes": 1271615488,
+        "system_total_bytes": 130663235584
+      },
+      "cuda_memory": {
+        "committed_bytes": 7342504960,
+        "peak_committed_bytes": 79544433664,
+        "peak_reserved_bytes": 79544433664,
+        "reserved_bytes": 7342504960
+      },
+      "phase_timing": {
+        "readbacks": {
+          "calls": 200,
+          "seconds": 2.664066781000372
+        },
+        "wall_seconds": 81.417962712
+      }
+    },
+    {
+      "step": 7818,
+      "seconds": 36.430398611,
+      "tokens": 8008,
+      "logical_documents": 10,
+      "tokens_per_second": 219.81642543933128,
+      "documents_per_second": 0.2744960357634007,
+      "memory": {
+        "available_bytes": 114220843008,
+        "process_peak_rss_bytes": 1506238464,
+        "process_rss_bytes": 1271615488,
+        "system_total_bytes": 130663235584
+      },
+      "cuda_memory": {
+        "committed_bytes": 6287637504,
+        "peak_committed_bytes": 79544433664,
+        "peak_reserved_bytes": 79544433664,
+        "reserved_bytes": 6287637504
+      },
+      "phase_timing": {
+        "readbacks": {
+          "calls": 76,
+          "seconds": 1.1113779060000297
+        },
+        "wall_seconds": 36.430293219
+      }
+    },
+    {
+      "step": 7819,
+      "seconds": 36.13540179,
+      "tokens": 8067,
+      "logical_documents": 23,
+      "tokens_per_second": 223.24367795551774,
+      "documents_per_second": 0.6364949290909766,
+      "memory": {
+        "available_bytes": 114839052288,
+        "process_peak_rss_bytes": 1506238464,
+        "process_rss_bytes": 1271619584,
+        "system_total_bytes": 130663235584
+      },
+      "cuda_memory": {
+        "committed_bytes": 6287637504,
+        "peak_committed_bytes": 79544433664,
+        "peak_reserved_bytes": 79544433664,
+        "reserved_bytes": 6287637504
+      },
+      "phase_timing": {
+        "readbacks": {
+          "calls": 157,
+          "seconds": 0.9136814490003076
+        },
+        "wall_seconds": 36.135299534
+      }
+    },
+    {
+      "step": 7820,
+      "seconds": 51.032528561,
+      "tokens": 8016,
+      "logical_documents": 51,
+      "tokens_per_second": 157.0762849898442,
+      "documents_per_second": 0.9993625916270028,
+      "memory": {
+        "available_bytes": 113635667968,
+        "process_peak_rss_bytes": 1506238464,
+        "process_rss_bytes": 1272107008,
+        "system_total_bytes": 130663235584
+      },
+      "cuda_memory": {
+        "committed_bytes": 7342505472,
+        "peak_committed_bytes": 79544433664,
+        "peak_reserved_bytes": 79544433664,
+        "reserved_bytes": 7342505472
+      },
+      "phase_timing": {
+        "readbacks": {
+          "calls": 109,
+          "seconds": 1.576268888000186
+        },
+        "wall_seconds": 51.032417041
+      }
+    },
+    {
+      "step": 7821,
+      "seconds": 121.550670959,
+      "tokens": 8190,
+      "logical_documents": 198,
+      "tokens_per_second": 67.37930720894623,
+      "documents_per_second": 1.6289502841723265,
+      "memory": {
+        "available_bytes": 113701830656,
+        "process_peak_rss_bytes": 1506238464,
+        "process_rss_bytes": 1274220544,
+        "system_total_bytes": 130663235584
+      },
+      "cuda_memory": {
+        "committed_bytes": 7342504960,
+        "peak_committed_bytes": 79544433664,
+        "peak_reserved_bytes": 79544433664,
+        "reserved_bytes": 7342504960
+      },
+      "phase_timing": {
+        "readbacks": {
+          "calls": 261,
+          "seconds": 4.5066763589999255
+        },
+        "wall_seconds": 121.550501663
+      }
+    },
+    {
+      "step": 7822,
+      "seconds": 35.323272464,
+      "tokens": 8189,
+      "logical_documents": 20,
+      "tokens_per_second": 231.83016263133283,
+      "documents_per_second": 0.5661989562372275,
+      "memory": {
+        "available_bytes": 114747842560,
+        "process_peak_rss_bytes": 1506238464,
+        "process_rss_bytes": 1274220544,
+        "system_total_bytes": 130663235584
+      },
+      "cuda_memory": {
+        "committed_bytes": 6287637504,
+        "peak_committed_bytes": 79544433664,
+        "peak_reserved_bytes": 79544433664,
+        "reserved_bytes": 6287637504
+      },
+      "phase_timing": {
+        "readbacks": {
+          "calls": 153,
+          "seconds": 0.9544401359999029
+        },
+        "wall_seconds": 35.323157248
+      }
+    },
+    {
+      "step": 7823,
+      "seconds": 36.473724826,
+      "tokens": 8011,
+      "logical_documents": 28,
+      "tokens_per_second": 219.6375620591792,
+      "documents_per_second": 0.7676759128269901,
+      "memory": {
+        "available_bytes": 114072817664,
+        "process_peak_rss_bytes": 1506238464,
+        "process_rss_bytes": 1274241024,
+        "system_total_bytes": 130663235584
+      },
+      "cuda_memory": {
+        "committed_bytes": 7342504960,
+        "peak_committed_bytes": 79544433664,
+        "peak_reserved_bytes": 79544433664,
+        "reserved_bytes": 7342504960
+      },
+      "phase_timing": {
+        "readbacks": {
+          "calls": 47,
+          "seconds": 0.7464248909999469
+        },
+        "wall_seconds": 36.473574794
+      }
+    },
+    {
+      "step": 7824,
+      "seconds": 77.269316864,
+      "tokens": 8150,
+      "logical_documents": 90,
+      "tokens_per_second": 105.47524335364105,
+      "documents_per_second": 1.1647572885678152,
+      "memory": {
+        "available_bytes": 113899982848,
+        "process_peak_rss_bytes": 1506238464,
+        "process_rss_bytes": 1275379712,
+        "system_total_bytes": 130663235584
+      },
+      "cuda_memory": {
+        "committed_bytes": 7350893568,
+        "peak_committed_bytes": 79544433664,
+        "peak_reserved_bytes": 79544433664,
+        "reserved_bytes": 7350893568
+      },
+      "phase_timing": {
+        "readbacks": {
+          "calls": 193,
+          "seconds": 2.7819393809999156
+        },
+        "wall_seconds": 77.26922312
+      }
+    },
+    {
+      "step": 7825,
+      "seconds": 51.898752336,
+      "tokens": 8159,
+      "logical_documents": 37,
+      "tokens_per_second": 157.20994499400408,
+      "documents_per_second": 0.7129265798232811,
+      "memory": {
+        "available_bytes": 112630575104,
+        "process_peak_rss_bytes": 1506238464,
+        "process_rss_bytes": 1360977920,
+        "system_total_bytes": 130663235584
+      },
+      "cuda_memory": {
+        "committed_bytes": 7350893568,
+        "peak_committed_bytes": 79544433664,
+        "peak_reserved_bytes": 79544433664,
+        "reserved_bytes": 7350893568
+      },
+      "phase_timing": {
+        "readbacks": {
+          "calls": 88,
+          "seconds": 1.824493332999964
+        },
+        "wall_seconds": 51.898671248
+      }
+    },
+    {
+      "step": 7826,
+      "seconds": 54.250325582,
+      "tokens": 8008,
+      "logical_documents": 19,
+      "tokens_per_second": 147.61201733058383,
+      "documents_per_second": 0.35022831284728934,
+      "memory": {
+        "available_bytes": 113851072512,
+        "process_peak_rss_bytes": 1506238464,
+        "process_rss_bytes": 1360986112,
+        "system_total_bytes": 130663235584
+      },
+      "cuda_memory": {
+        "committed_bytes": 6287637504,
+        "peak_committed_bytes": 79544433664,
+        "peak_reserved_bytes": 79544433664,
+        "reserved_bytes": 6287637504
+      },
+      "phase_timing": {
+        "readbacks": {
+          "calls": 257,
+          "seconds": 1.5722238460004405
+        },
+        "wall_seconds": 54.250242047
+      }
+    },
+    {
+      "step": 7827,
+      "seconds": 81.918094506,
+      "tokens": 8113,
+      "logical_documents": 92,
+      "tokens_per_second": 99.03794819599682,
+      "documents_per_second": 1.1230729981550238,
+      "memory": {
+        "available_bytes": 112054812672,
+        "process_peak_rss_bytes": 1506238464,
+        "process_rss_bytes": 1245106176,
+        "system_total_bytes": 130663235584
+      },
+      "cuda_memory": {
+        "committed_bytes": 7350893568,
+        "peak_committed_bytes": 79544433664,
+        "peak_reserved_bytes": 79544433664,
+        "reserved_bytes": 7350893568
+      },
+      "phase_timing": {
+        "readbacks": {
+          "calls": 91,
+          "seconds": 2.6577232129998265
+        },
+        "wall_seconds": 81.918017994
+      }
+    },
+    {
+      "step": 7828,
+      "seconds": 49.009828029,
+      "tokens": 8067,
+      "logical_documents": 51,
+      "tokens_per_second": 164.59963897907602,
+      "documents_per_second": 1.0406076097598707,
+      "memory": {
+        "available_bytes": 110290038784,
+        "process_peak_rss_bytes": 1506238464,
+        "process_rss_bytes": 1245118464,
+        "system_total_bytes": 130663235584
+      },
+      "cuda_memory": {
+        "committed_bytes": 7342505472,
+        "peak_committed_bytes": 79544433664,
+        "peak_reserved_bytes": 79544433664,
+        "reserved_bytes": 7342505472
+      },
+      "phase_timing": {
+        "readbacks": {
+          "calls": 52,
+          "seconds": 1.675939774000085
+        },
+        "wall_seconds": 49.009728669
+      }
+    }
+  ]
+}
