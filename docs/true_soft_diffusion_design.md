@@ -568,3 +568,53 @@ No indefinite-policy transition or cursor reset is needed; strict resume checks 
 These are implementation repairs, not a new objective, RNG, gradient, K12, optimizer law,
 quality experiment or step-budget decision. Deployment and profiling receipts follow below.
 
+### Actual deployment and GPU profile
+
+Runtime `44398b1` built on Spark CUDA and switched the existing service on2026-11-17.
+The relayed deploy-now instruction cancelled the pre-planned test compilation (exit143);
+focused regressions are added but **not run**, not passed. A JS config-retirement attempt
+caused an initial strict-load refusal before GPU acquisition. The single supported retirement
+mechanism is now the native Rust tool (`d0e27ab`); it canonicalized latest8073 and best7992
+without losing tensors, resume bytes or clocks. The trainer binary was not rebuilt merely
+to attribute this separate one-time tool. Actual continuation saved8074 with finite
+loss14518.5215/gradient36628.3003 in278.966s, then profiling operated only on a copy of8075.
+
+The bounded three-update Nsight capture (`cuda,nvtx,osrt`, no unsupported CPU sampling)
+completed normally under a1200s TERM/45s KILL escalation deadline. The production manifest
+remained unchanged during the pause; the pre-restart trainer inventory was empty. Production
+restarted16:02:53CET and actually saved8076 with finite loss16882.8422/gradient21457.1051,
+75.560s/37documents/8173tokens, PID3437588 active/NRestarts0. Both saved indefinite flags
+remain true and total_steps stays10000. Exact receipts are in
+`../experiments/results/production-review-profile-20261117.json`; raw trace/SQLite and Bun
+analysis remain under remote `gaussian-review-fixes-20261117/profile`.
+
+Traced updates8076/77/78 took110.742/186.920/73.196s for37/89/9documents. Across their
+370.858s update windows the GPU was busy215.456s (58.1%) and idle155.401s (41.9%);
+189 idle gaps exceeded100ms, largest1.479s. There were1,728,788 kernel launches,14,362
+event synchronizations,42,013 device allocations and42,012 frees. Traced driver time
+was108.747s in launch calls,29.894s synchronizing,28.010s allocating/freeing and25.036s
+loading2514modules. These host times overlap and must not be summed. The23,865 GPU
+copies consumed only0.254s: transfer bandwidth is not the main cost. Matmul accounts
+for52.150s (~24% of kernel time); elementwise/masks44.684s, reductions27.858s,
+gather/scatter11.791s and other custom kernels78.692s make up the rest.
+
+Largest individual kernels were `edge_kernel_b2112f33`8.232s,
+`select_assign_kernel_f_f32_i_i32_f1fd76da`8.182s and `forward_kernel_0518d59c`6.486s:
+there is no single giant kernel explaining the update. Attached denoising occupied157.316s
+of host wall (including nested clean-target56.319s/source-false46.650s/head-backward39.443s),
+while encoder backward occupied74.175s with63.367s GPU overlap. Nested phase totals are
+not additive, and overlap is temporal rather than a causal launch attribution.
+
+Instrumentation matters: the copied-input8076 update took110.742s traced versus75.560s
+in the restored ordinary service, with identical loss/gradient norm (~46.6% profiling
+overhead). The preceding ten old-source updates had median61.763s and range48.810–288.130s;
+the new-source observations were278.966s then75.560s on different batches. This is not a
+controlled source speedup or an uninstrumented steady-state timing decomposition.
+
+[INFERENCE] Best next cost targets, not implemented or measured gains: fuse/batch exact
+tiny operations to reduce dispatches (estimated10–20% update-time reduction); optimize
+encoder backward without changing gradients (5–10%, assuming25–50% phase improvement);
+reuse bounded device scratch buffers while retaining the memory guard (2–5%). Estimates
+overlap, are not additive and are sensitive to profiler overhead. No objective, RNG,
+gradients, K12, optimizer law or quality verdict changes follow from this profile.
+
