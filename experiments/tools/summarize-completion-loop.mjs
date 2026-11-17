@@ -1,0 +1,42 @@
+#!/usr/bin/env bun
+import {readFile,writeFile} from 'node:fs/promises';
+import {createHash} from 'node:crypto';
+const [directory,output]=process.argv.slice(2);if(!directory||!output)throw Error('Usage: summarize-completion-loop.mjs RAW_DIRECTORY RESULT.json');
+const read=async name=>JSON.parse(await readFile(directory+'/'+name,'utf8'));
+const pre=await read('pre.json'),current=await read('current.json'),restored=await read('restored.json');
+if(!restored.training_resumed||restored.service_active!=='active')throw Error('Production restoration was not verified');
+if(pre.cohort_sha256!==current.cohort_sha256||pre.batches.length!==10||current.batches.length!==10)throw Error('Fixed ten-batch cohort mismatch');
+const before=await read('production-before.json'),after=await read('production-after.json');if(JSON.stringify(before)!==JSON.stringify(after))throw Error('Production checkpoint bytes changed');
+const mean=xs=>xs.reduce((a,b)=>a+b,0)/xs.length;
+function percentile(xs,p){const values=[...xs].sort((a,b)=>a-b),index=p*(values.length-1),left=Math.floor(index);return values[left]+(values[Math.ceil(index)]-values[left])*(index-left);}
+function rng(seed){let value=seed>>>0;return()=>{value+=0x6D2B79F5;let x=value;x=Math.imul(x^(x>>>15),x|1);x^=x+Math.imul(x^(x>>>7),x|61);return ((x^(x>>>14))>>>0)/4294967296;};}
+function summary(xs){if(xs.some(x=>!Number.isFinite(x)))throw Error('Nonfinite metric');const random=rng(20261117),samples=[];
+ for(let repeat=0;repeat<20000;repeat++){let total=0;for(let i=0;i<xs.length;i++)total+=xs[Math.floor(random()*xs.length)];samples.push(total/xs.length);}
+ return {mean:mean(xs),sd:Math.sqrt(xs.reduce((s,x)=>s+(x-mean(xs))**2,0)/(xs.length-1)),ci95:[percentile(samples,.025),percentile(samples,.975)],min:Math.min(...xs),max:Math.max(...xs)};}
+function metrics(batch,group){const component=batch.components.find(x=>x.component===group);if(!component)throw Error('Missing component');const docs=component.documents;
+ if(docs.some(x=>x.entropy_is_tracked!==false))throw Error('Entropy unexpectedly tracked');
+ const sum=field=>docs.reduce((s,x)=>s+x[field],0),slots=sum(group+'_slots');
+ if(!slots)throw Error('No '+group+' control slots');
+ const ce=sum(group+'_ce_objective')*batch.documents/slots,entropy=sum(group+'_entropy_objective')*batch.documents/slots;
+ return {slots,ce_per_slot:ce,entropy_term_per_slot:entropy,net_per_slot:ce+entropy,q_entropy_per_slot:sum(group+'_q_entropy_nats')/slots,
+ empty_share:sum(group+'_empty_mass')/slots,relation_share:sum(group+'_relation_mass')/slots,
+ ce_gradient_l2:component.ce_gradient.l2,entropy_gradient_l2:component.entropy_gradient.l2,
+ observed_ce_per_gold_slot:sum('observed_ce_unweighted')/sum('gold_slots'),direct_documents:docs.filter(x=>x.direct).length,
+ ce_document_mean:sum(group+'_ce_objective'),entropy_document_mean:sum(group+'_entropy_objective')};}
+const tables={unknown:{},gold:{}};const paired=[];
+for(let i=0;i<pre.batches.length;i++){
+ const a=pre.batches[i],b=current.batches[i];if(a.batch_sha256!==b.batch_sha256||a.documents!==b.documents||a.tokens!==b.tokens)throw Error('Batch identity mismatch '+i);
+ paired.push({batch:i,native_batch_index:a.native_batch_index,documents:a.documents,tokens:a.tokens,batch_sha256:a.batch_sha256,
+  pre:{unknown:metrics(a,'unknown'),gold:metrics(a,'gold')},current:{unknown:metrics(b,'unknown'),gold:metrics(b,'gold')}});
+}
+for(const group of ['unknown','gold'])for(const metric of Object.keys(paired[0].pre[group])){
+ const a=paired.map(x=>x.pre[group][metric]),b=paired.map(x=>x.current[group][metric]);tables[group][metric]={pre:summary(a),current:summary(b),paired_change:summary(b.map((x,i)=>x-a[i]))};}
+const fingerprint=async name=>createHash('sha256').update(await readFile(directory+'/'+name)).digest('hex');
+const result={kind:'read-only completion-target diagnostic',date:'2026-11-17',checkpoints:{pre:{step:pre.checkpoint_step,model_sha256:pre.model_sha256,manifest_sha256:pre.manifest_sha256},current:{step:current.checkpoint_step,model_sha256:current.model_sha256,manifest_sha256:current.manifest_sha256}},
+ cohort_sha256:pre.cohort_sha256,batches:paired,summary:tables,uncertainty:{method:'paired percentile bootstrap over the same ten training batches, 20000 resamples, seed20261117',summary:'unweighted mean of batch per-slot rates and logical-batch gradient norms',limitations:'Batch and one-completion-draw variation only, not checkpoint or training-seed uncertainty. Shape-selected batches are not an unbiased training-stream sample.'},
+ semantics:{ce:'K12 direct-completion CE, importance weight2/direct documents; gold also includes own observed CE. Per-slot values undo only the logical-document mean and divide by all group slots in the batch.',entropy:'Signed production log q term, direct importance weight2, no K multiplier. Net equals CE plus signed entropy.',q_entropy:'Unbiased one-draw Monte Carlo joint conditional entropy. Chain order: completed labelled-slot event then all unlabelled slots conditional on it. Per-slot entropy is joint entropy divided by slot count, not sum of independent slot entropies.',empty_share:'Exact unlabelled relation EMPTY marginal conditional on all observed gold events, integrating shared document root. Gold relation labels are fixed by the supplied event.',gradient:'L2 of accumulated unclipped CE adjoints for model.denoiser only; encoder/source prior/definition projection excluded. Entropy is untracked in actual production: exact zero adjoints, not a norm estimated from a backward call.'},
+ verdict:{entropy_reward_outweighs_ce_current:false,entropy_reward_outweighs_ce_pre:false,explanation:'No. The completion entropy term is detached and contributes exactly zero relation-head gradient at both checkpoints. A self-training effect through detached completion targets is separate; changes in q entropy and EMPTY mass are measured here, not proof of a causal training loop.'},
+ safety:{no_gradient_update:true,no_optimizer_constructed:pre.no_optimizer_constructed&&current.no_optimizer_constructed,production_checkpoint_bytes_unchanged:true,restoration:restored},
+ raw:{remote_directory:directory,pre_sha256:await fingerprint('pre.json'),current_sha256:await fingerprint('current.json'),production_before_sha256:await fingerprint('production-before.json'),production_after_sha256:await fingerprint('production-after.json')}};
+await writeFile(output,JSON.stringify(result,null,2)+'\n',{flag:'wx'});
+for(const group of ['unknown','gold']){console.log(group);for(const metric of ['ce_per_slot','entropy_term_per_slot','net_per_slot','q_entropy_per_slot','empty_share','ce_gradient_l2','entropy_gradient_l2']){const row=tables[group][metric];console.log(metric,JSON.stringify({pre:row.pre,current:row.current,paired_change:row.paired_change}));}}
