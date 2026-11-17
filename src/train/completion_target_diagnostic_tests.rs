@@ -1,6 +1,7 @@
 //! H042 read-only CUDA comparison. No optimizer, parameter update or production checkpoint write.
 use super::*;
 use dre_relations::triplet_head::{TripletStep,TripletSourceCache};
+use dre_relations::pointer::PointerEndpoint;
 use crate::train::checkpoint_bundle::{checksum,verified_bundle_manifest,verified_training_resume,load_bundle};
 use crate::train::production_data::prepare_example;
 use serde_json::{Value,json};
@@ -48,7 +49,7 @@ fn prepare(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
     let input=Tensor::<2,Int>::from_data(TensorData::new(ids,[physical.placement.len(),physical.tokens]),device);
     let encoded=model.encode(&input,&layout);let relations=model.encode_prepared_relations(inventory);
     let counts=physical.placement.iter().map(|row|row.iter().map(|&index|triplet_slot_count(&examples[index])).collect()).collect::<Vec<Vec<_>>>();
-    let plan=SlotPlan::queries(&layout.host,&counts)?.with_slot_padding(physical.slots_per_row);
+    let plan=SlotPlan::queries(&layout.host,&counts).map_err(|e|e.to_string())?.with_slot_padding(physical.slots_per_row);
     let mut documents=Vec::new();
     for (row,indices) in physical.placement.iter().enumerate(){let(mut first_token,mut first_query)=(0,0);
         for (document,&example) in indices.iter().enumerate(){let count=counts[row][document];documents.push(Document{example,row,document,first_token,queries:first_query..first_query+count});
