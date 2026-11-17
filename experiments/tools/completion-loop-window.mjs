@@ -44,7 +44,8 @@ async function main(){const mode=process.argv[2];
    build_source:(await readFile(root+'/build-source','utf8')).trim(),build_log_sha256:await sha(root+'/build.log'),
    source_sha256:await sha(root+'/source/src/train/completion_loop_diagnostic_tests.rs'),
    gpu:(await command(['nvidia-smi','--query-gpu=name,driver_version,memory.total','--format=csv,noheader'])).text,
-   environment:Object.fromEntries(Object.entries(env).filter(([key])=>/^(BURN_|DRE_|CUDA_|CUBECL_|RUST_)/.test(key)))});
+   environment:Object.fromEntries(Object.entries({...env,DRE_COMPLETION_DIAGNOSTIC_MODE:'measure',
+    DRE_COMPLETION_DIAGNOSTIC_COHORT:root+'/cohort-shaped.json'}).filter(([key])=>/^(BURN_|DRE_|CUDA_|CUBECL_|RUST_)/.test(key)))});
   console.log('GPU_WINDOW_READY',new Date().toISOString());
   await arm('measure',root+'/pre',root+'/pre.json');await arm('measure',root+'/current',root+'/current.json');
   const after=await productionHashes();await save(root+'/production-after.json',after);if(JSON.stringify(before)!==JSON.stringify(after))throw Error('Production checkpoint bytes changed during diagnostic');return;
