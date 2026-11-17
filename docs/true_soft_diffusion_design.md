@@ -537,3 +537,30 @@ With finite nonnegative channels and positive reach/weights the update is positi
 
 **READ FROM A SOURCE — receipts, remaining risk and rollback:** `experiments/results/H040-whole-update-deployment.json` records the exact activation, full proof paths, saved cursor, phase observations and existing-quality comparison. The actual normal validation record is preserved byte-for-byte as remote `artifacts-integrated/normal-native54-7992.json`, SHA256 `4dd0c0d2afc32708103048415fe726ae752f7045d3df0fce201001463e749da2`, from production metrics line87. The historical CUDA700 originating writer remains unidentified; one clean synthetic sanitizer case and this successful full normal validation do not prove its universal repair. Training continues indefinitely with unchanged cadence. Rollback is only the Git differential `e5afc7259774b98fc3ed97a436cdef8b3bdb2d5d..209765ecb641764d878a846989cc7a1e92983125`: revert, rebuild and use the existing unchanged pre-migration checkpoint if needed; no old-unit/configuration copy, extra rollback bundle, flag or dormant implementation.
 
+## 22. Production review corrections — 2026-11-17
+
+Canonical support cardinality is used only to prove a query redundant. An unrepresentable
+cardinality now remains informative instead of aborting training; zero/singleton supports
+remain exact. Alternatives are indexed once by group in original row order, removing the
+group-by-all-alternatives rescan without changing likelihoods or flows.
+
+A stop observed after an update exits directly to the final durable save, before validation,
+including evaluation boundaries. Endpoint diagnostic ranks include the legal NONE outcome.
+Likelihood bootstrap resamples with zero targets are unavailable, not zero differences;
+their omission and actual valid sample counts are explicit. Output duplicate-removal counts
+come from the production selector, including raw duplicates and selected learned conflicts.
+
+Unused pointer/EMPTY loss weights are removed and rejected by native config loading.
+For existing stopped v11 bundles, run
+`bun experiments/tools/retire-unused-loss-weights.mjs /absolute/run/latest`
+(and `/absolute/run/best` when present) before using the new executable. The tool verifies
+all checksums, requires both retired weights to equal one, removes only those settings,
+and updates config/manifest checksums without touching tensors, resume bytes or clocks.
+Historical v9 import performs the same unit-only retirement during its existing conversion.
+
+The actual remote options, recorded resume options and loader config already have
+`train_indefinitely=true`, no exhausted shards, and `steps=total_steps=10000`.
+No indefinite-policy transition or cursor reset is needed; strict resume checks remain.
+These are implementation repairs, not a new objective, RNG, gradient, K12, optimizer law,
+quality experiment or step-budget decision. Deployment and profiling receipts follow below.
+

@@ -126,13 +126,18 @@ pub(super) fn report<'a>(documents:impl IntoIterator<Item=&'a DiffusionDocument>
             for _ in 0..groups.len(){for document in groups[rng.random_range(0..groups.len())]{
                 for (index,step) in [first,last].into_iter().enumerate(){pair[index].add(document.steps.iter().find(|s|s.step==step).expect("paired cluster"));}
             }}
-            for ((draw,last),first) in draws.iter_mut().zip(pair[1].metrics()).zip(pair[0].metrics()){draw.push(last-first);}
+            for (index,((draw,last),first)) in draws.iter_mut().zip(pair[1].metrics()).zip(pair[0].metrics()).enumerate(){
+                // A resample containing no targets has no likelihood difference.
+                if index<3||pair.iter().all(|step|step.fixed_target_gold_targets>0&&step.gold_likelihood_unavailable_documents==0){
+                    draw.push(last-first);
+                }
+            }
         }
         let mut differences=BTreeMap::new();
         for (((name,mut values),last),first) in ["judged_only_precision","recall","f1","fixed_target_gold_log_p"].into_iter().zip(draws).zip(b.metrics()).zip(a.metrics()){
             values.sort_by(f64::total_cmp);
-            let available=name!="fixed_target_gold_log_p"||(a.fixed_target_gold_targets>0&&b.fixed_target_gold_targets>0&&a.gold_likelihood_unavailable_documents==0&&b.gold_likelihood_unavailable_documents==0);
-            differences.insert(name,if available{json!({"last_minus_first":last-first,"ci95":[percentile(&values,0.025),percentile(&values,0.975)]})}else{Value::Null});
+            let available=!values.is_empty()&&(name!="fixed_target_gold_log_p"||(a.fixed_target_gold_targets>0&&b.fixed_target_gold_targets>0&&a.gold_likelihood_unavailable_documents==0&&b.gold_likelihood_unavailable_documents==0));
+            differences.insert(name,if available{json!({"last_minus_first":last-first,"ci95":[percentile(&values,0.025),percentile(&values,0.975)],"bootstrap_samples":values.len()})}else{Value::Null});
         }
         json!({"first_step":first,"last_step":last,"canonical_document_clusters":groups.len(),"differences":differences})
     });
@@ -158,5 +163,12 @@ mod tests{
         let mut unavailable=document.clone();unavailable.steps[1].gold_likelihood_unavailable_documents=1;
         assert!(report([&unavailable],100,42)["paired_first_last"]["differences"]["fixed_target_gold_log_p"].is_null());
         assert!(report(std::iter::empty(),100,42)["paired_first_last"].is_null());
+        let mut empty=document.clone();empty.record_sha256="zero-target".into();
+        for step in &mut empty.steps {step.fixed_target_gold_targets=0;step.fixed_target_gold_log_p_sum=0.0;}
+        let mixed=report([&document,&empty],100,42);
+        let likelihood=&mixed["paired_first_last"]["differences"]["fixed_target_gold_log_p"];
+        assert_eq!(likelihood["ci95"],json!([1.0,1.0]));
+        assert!(likelihood["bootstrap_samples"].as_u64().unwrap()<100);
+        assert!(report([&empty],100,42)["paired_first_last"]["differences"]["fixed_target_gold_log_p"].is_null());
     }
 }

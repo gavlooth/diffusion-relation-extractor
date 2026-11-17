@@ -22,7 +22,7 @@ fn project(source:&SourceText,decisions:Vec<FinalDecision>,groups:Vec<usize>,lin
     let emitted=(0..inventory.facts.len()).map(|i|selection.chosen.contains(&Some(i))).collect::<Vec<_>>();
     let reps=(0..inventory.facts.len()).map(|i|if emitted[i]{i}else{duplicates.iter().find_map(|&(a,b)|
         if a==i&&emitted[b]{Some(b)}else if b==i&&emitted[a]{Some(a)}else{None}).unwrap_or(i)}).collect::<Vec<_>>();
-    inventory.diagnostics.duplicate_removed=reps.iter().enumerate().filter(|(i,rep)|*i!=**rep).count() as u64;
+    inventory.diagnostics.duplicate_removed=selection.duplicate_removed;
     let (output,reports)=terminal::output("fixture",source,&labels,&inventory,&groups,&reps,&emitted,&selection.repaired,None).unwrap();
     (output,reports,inventory)
 }
@@ -81,6 +81,7 @@ fn terminal_duplicate_facts_keep_maximum_slot_odds_and_its_probability_cpu(){
         &vec![vec![0,1];inventory.facts.len()],&[],SolverLimits::default(),|_|Ok(true)).unwrap();
     let selection=choose(&inventory);
     assert_eq!(selection.chosen,vec![None,Some(1)],"odds 4 beat odds 2 despite a lower event probability");
+    assert_eq!(selection.duplicate_removed,1);
     let chosen=inventory.facts[selection.chosen[1].unwrap()].clone();
     let selected=terminal::inventory(&source,vec![FinalDecision::Fact(chosen)],&labels,&[0,1,2],0);
     let (output,reports)=terminal::output("winning-slot",&source,&labels,&selected,&[0,1],&[0],&[true],&[false],None).unwrap();
@@ -90,6 +91,7 @@ fn terminal_duplicate_facts_keep_maximum_slot_odds_and_its_probability_cpu(){
     assert_eq!(choose(&inventory).chosen,selection.chosen,"repetition cannot add probability or change the winning slot");
     for fact in &mut inventory.facts{fact.score=0.01f32.ln();}
     assert_eq!(choose(&inventory).chosen,vec![None,None],"repeated losing events cannot outvote EMPTY");
+    assert_eq!(choose(&inventory).duplicate_removed,0,"losing to EMPTY is not duplicate removal");
 }
 
 #[test]

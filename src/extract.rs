@@ -425,6 +425,7 @@ impl Extractor {
         output.constraints=crate::guidance::output_constraints(&[crate::guidance::DocumentConstraintReport{row:0,document:0,report:constraint_report}]);
         let mut diagnostics=inventory.diagnostics;
         diagnostics.hard_repaired=repaired_queries.len() as u64;
+        diagnostics.duplicate_removed=selection.duplicate_removed;
         let report_slot_indices=inventory.facts.iter().map(|fact|fact.query).collect();
         Ok((Extraction{output,step_checks,slots:reports,
             #[cfg(test)]

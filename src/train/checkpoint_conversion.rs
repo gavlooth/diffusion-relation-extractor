@@ -287,6 +287,11 @@ fn source_config(mut value:Value,manifest:&BundleManifest) -> Result<RelationExt
     value["train"]["joint_weighting_policy"]=json!(crate::config::JOINT_WEIGHTING_POLICY);
     value["train"]["proposal_rng_policy"]=json!(crate::config::PROPOSAL_RNG_POLICY);
     value["train"]["circuit_optimizer_policy"]=json!(crate::config::CIRCUIT_OPTIMIZER_POLICY);
+    for key in ["pointer_loss_weight","empty_loss_weight"] {
+        if let Some(weight)=value["train"].as_object_mut().expect("validated training config").remove(key) {
+            if weight.as_f64()!=Some(1.0) {return Err(invalid(format!("cannot retire non-unit {key}")));}
+        }
+    }
     for (key,policy) in [("state_policy",crate::config::STATE_POLICY),("forward_policy",crate::config::FORWARD_POLICY),
         ("reverse_policy",crate::config::REVERSE_POLICY),("time_policy",crate::config::TIME_POLICY),
         ("completion_policy",crate::config::COMPLETION_POLICY),("candidate_selection_policy",crate::config::CANDIDATE_SELECTION_POLICY),

@@ -124,7 +124,7 @@ fn factor_log_p(prefix_nll: &[f32]) -> [f32; 5] {
 
 /// Every legal value of endpoint `field` (1..=4) appended to each gold prefix projection.
 fn endpoint_candidates<'a>(owner: usize, alternatives: &'a [RawAlternative], field: usize,
-    points: &'a [(usize, Vec<PointerEndpoint>)]) -> impl Iterator<Item=EventSpec> + 'a {
+    points: &'a [(Option<usize>, Vec<PointerEndpoint>)]) -> impl Iterator<Item=EventSpec> + 'a {
     let prefix = RawEvents::projected_alternatives(alternatives, prefix_known(field)).collect::<Vec<_>>();
     let known = prefix_known(field + 1);
     points.iter().map(move |(_, encodings)| {
@@ -159,8 +159,8 @@ struct PreparedTargets {
     document: Document,
     targets: Vec<GoldTriplet>,
     inventory: MatchingInventory,
-    /// Every legal raw byte of the document with its token/offset encodings.
-    points: Vec<(usize, Vec<PointerEndpoint>)>,
+    /// Every legal raw byte and NONE, with their token/offset encodings.
+    points: Vec<(Option<usize>, Vec<PointerEndpoint>)>,
     /// Per target and endpoint field, the raw bytes of all gold alternatives.
     gold_points: Vec<[BTreeSet<usize>; 4]>,
     events: Option<AssignedEvents>,
@@ -199,7 +199,9 @@ impl<'a> GoldLikelihoodRun<'a> {
                         token: alternative.tokens[field + 1], byte_offset: alternative.bytes[field],
                     }).expect("gold alternatives are grounded source endpoints")).collect())).collect();
                 let inventory = matching_inventory(context, std::slice::from_ref(&document), std::slice::from_ref(&targets), slots);
-                Some(PreparedTargets { document, targets, inventory, points: points.into_iter().collect(), gold_points, events: None })
+                let mut points=points.into_iter().map(|(raw,encodings)|(Some(raw),encodings)).collect::<Vec<_>>();
+                points.push((None,vec![PointerEndpoint{token:context.none,byte_offset:0}]));
+                Some(PreparedTargets { document, targets, inventory, points, gold_points, events: None })
             }
         };
         result.seconds += started.elapsed().as_secs_f64();
@@ -337,7 +339,7 @@ impl<'a> GoldLikelihoodRun<'a> {
                 for field in 1..=4 {
                     let gold = &prepared.gold_points[index][field - 1];
                     (rank[field], support[field]) = gold_rank(candidates.by_ref().take(points.len()).zip(points)
-                        .map(|(log_p, (raw, _))| (log_p, gold.contains(raw))));
+                        .map(|(log_p, (raw, _))| (log_p, raw.is_some_and(|raw|gold.contains(&raw)))));
                 }
                 (rank, support)
             });
@@ -406,11 +408,12 @@ mod tests {
             RawAlternative { tokens: [3, 4, 4, 5, 6], bytes: [0, 2, 0, 2] },
         ];
         let points = vec![
-            (10, vec![PointerEndpoint { token: 2, byte_offset: 3 }, PointerEndpoint { token: 3, byte_offset: 0 }]),
-            (12, vec![PointerEndpoint { token: 3, byte_offset: 2 }]),
+            (Some(10), vec![PointerEndpoint { token: 2, byte_offset: 3 }, PointerEndpoint { token: 3, byte_offset: 0 }]),
+            (Some(12), vec![PointerEndpoint { token: 3, byte_offset: 2 }]),
+            (None, vec![PointerEndpoint { token: 9, byte_offset: 0 }]),
         ];
         let start = endpoint_candidates(7, &alternatives, 1, &points).collect::<Vec<_>>();
-        assert_eq!(start.len(), 2);
+        assert_eq!(start.len(), 3);
         assert_eq!(start[0].0, 7);
         assert_eq!(start[0].2, prefix_known(2));
         assert_eq!(start[0].1.iter().map(|candidate| (candidate.tokens, candidate.bytes.clone())).collect::<Vec<_>>(),
@@ -420,5 +423,10 @@ mod tests {
         assert_eq!(end[1].1.iter().map(|candidate| (candidate.tokens, candidate.bytes.clone())).collect::<Vec<_>>(),
             vec![([3, 1, 3, 0, 0], vec![[0, 2, 0, 0]]), ([3, 4, 3, 0, 0], vec![[0, 2, 0, 0]])],
             "each gold subject start keeps its own byte alternatives");
+        assert!(start[2].1.iter().all(|candidate|candidate.tokens[1]==9&&candidate.bytes==vec![[0;4]]));
+        let gold:BTreeSet<_>=[10].into();
+        assert_eq!(gold_rank([-2.0,-3.0,-1.0].into_iter().zip(&points)
+            .map(|(logp,(raw,_))|(logp,raw.is_some_and(|raw|gold.contains(&raw))))),(Some(2),3),
+            "legal NONE outranks gold and belongs in the support");
     }
 }

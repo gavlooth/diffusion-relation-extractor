@@ -99,8 +99,6 @@ pub struct GuidanceConfig {
 pub struct TrainConfig {
     #[config(default = "OptimizerConfig::new()")]pub optimizer:OptimizerConfig,
     #[config(default = "CIRCUIT_OPTIMIZER_POLICY.to_string()")]pub circuit_optimizer_policy:String,
-    #[config(default = 1.0)]pub pointer_loss_weight:f64,
-    #[config(default = 1.0)]pub empty_loss_weight:f64,
     #[config(default = 0.1)]pub evidence_loss_weight:f64,
     #[config(default = 0.1)]pub span_coverage_loss_weight:f64,
     #[config(default = 0.1)]pub alias_loss_weight:f64,
@@ -213,10 +211,7 @@ impl RelationExtractorConfig {
         if !optimizer.final_learning_rate_fraction.is_finite() || !(0.0..=1.0).contains(&optimizer.final_learning_rate_fraction) {
             return Err(ConfigError::Train("final learning rate fraction must be finite and in [0,1]".into()));
         }
-        if !self.train.pointer_loss_weight.is_finite() || !(0.0..=1.0).contains(&self.train.pointer_loss_weight) {
-            return Err(ConfigError::Train("pointer loss weight must be finite and in [0,1]".into()));
-        }
-        for (name,weight) in [("empty",self.train.empty_loss_weight),("evidence",self.train.evidence_loss_weight),
+        for (name,weight) in [("evidence",self.train.evidence_loss_weight),
             ("span coverage",self.train.span_coverage_loss_weight),
             ("aliases",self.train.alias_loss_weight),("duplicates",self.train.duplicate_loss_weight)] {
             if !weight.is_finite()||weight<0.0{return Err(ConfigError::Train(format!("{name} loss weight must be finite and nonnegative")));}
@@ -253,22 +248,11 @@ mod validation_tests {
     }
 
     #[test]
-    fn pointer_weight_accepts_only_convex_conditional_loss_weights() {
-        let mut config = config();
-        for weight in [0.0, 0.25, 1.0] {
-            config.train.pointer_loss_weight = weight;
-            config.validate().unwrap();
-        }
-        for weight in [-f64::EPSILON, 1.0 + f64::EPSILON, 2.0, f64::NAN, f64::INFINITY] {
-            config.train.pointer_loss_weight = weight;
-            assert!(config.validate().unwrap_err().to_string().contains("pointer loss weight"));
-        }
-        // The audit's normalized event table gives a negative conditional loss at w=2.
-        let token = -(0.1_f64).ln();
-        let raw = -(0.9_f64).ln();
-        assert!(-token + 2.0 * raw < 0.0);
-        for weight in [0.0, 0.25, 1.0] {
-            assert!((1.0 - weight) * token + weight * raw >= 0.0);
+    fn unused_loss_weights_are_rejected_in_native_configuration() {
+        for key in ["pointer_loss_weight","empty_loss_weight"] {
+            let mut value=serde_json::to_value(config()).unwrap();
+            value["train"][key]=serde_json::json!(1.0);
+            assert!(RelationExtractorConfig::from_bundle_value(value).unwrap_err().contains("undeclared fields"));
         }
     }
 

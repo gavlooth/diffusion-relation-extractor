@@ -7,6 +7,28 @@ pub(super) struct Selection {
     pub chosen:Vec<Option<usize>>,
     pub repaired:Vec<bool>,
     pub components:Vec<ComponentReport>,
+    pub duplicate_removed:u64,
+}
+
+fn duplicate_removals(inventory:&Inventory,empty:&[f32],legal:&[bool],chosen:&[Option<usize>],duplicates:&[(usize,usize)])->u64{
+    let mut selected=vec![false;inventory.facts.len()];
+    let mut raw=std::collections::BTreeSet::new();
+    for &index in chosen.iter().flatten(){
+        selected[index]=true;let fact=&inventory.facts[index];
+        raw.insert((fact.subject,fact.relation,fact.object));
+    }
+    let mut removed=vec![false;chosen.len()];
+    let mut mark=|index:usize|{
+        let fact=&inventory.facts[index];
+        if legal[index]&&chosen[fact.query].is_none()&&fact.score>empty[fact.query]{removed[fact.query]=true;}
+    };
+    for (index,fact) in inventory.facts.iter().enumerate(){
+        if !selected[index]&&raw.contains(&(fact.subject,fact.relation,fact.object)){mark(index);}
+    }
+    for &(a,b) in duplicates{
+        if selected[a]{mark(b);}if selected[b]{mark(a);}
+    }
+    removed.into_iter().filter(|&value|value).count() as u64
 }
 
 /// Entity-sharing components conservatively include every possible ontology interaction.
@@ -35,6 +57,7 @@ where F:FnMut(&[usize])->Result<bool,ExtractError> {
     }
     let mut eligible=vec![false;n];
     for index in winners.into_values(){eligible[index]=true;}
+    let original_legal=legal;
     let legal=eligible;
     let mut domains=vec![Vec::new();q];
     for (i,fact) in inventory.facts.iter().enumerate(){if legal[i]{domains[fact.query].push(i);}}
@@ -65,7 +88,8 @@ where F:FnMut(&[usize])->Result<bool,ExtractError> {
         .filter(|&i|inventory.facts[i].score>empty[owner])).collect::<Vec<_>>();
     if valid(&independent)? {
         let components=grouped.into_values().map(|slots|ComponentReport{slots,status:ComponentStatus::Exact,assignments:1}).collect();
-        return Ok(Selection{chosen:independent,repaired:vec![false;n],components});
+        let duplicate_removed=duplicate_removals(inventory,empty,original_legal,&independent,duplicates);
+        return Ok(Selection{chosen:independent,repaired:vec![false;n],components,duplicate_removed});
     }
     for owners in grouped.into_values() {
         let count=owners.iter().try_fold(1usize,|count,&owner|count.checked_mul(domains[owner].len()+1));
@@ -116,5 +140,6 @@ where F:FnMut(&[usize])->Result<bool,ExtractError> {
     if !valid(&chosen)?{return Err(ExtractError::Output("candidate projection violated a mandatory hard rule".into()));}
     let repaired=inventory.facts.iter().enumerate().map(|(i,fact)|legal[i]&&chosen[fact.query]!=Some(i)
         &&fact.score>chosen[fact.query].map_or(empty[fact.query],|j|inventory.facts[j].score)).collect();
-    Ok(Selection{chosen,repaired,components})
+    let duplicate_removed=duplicate_removals(inventory,empty,original_legal,&chosen,duplicates);
+    Ok(Selection{chosen,repaired,components,duplicate_removed})
 }
