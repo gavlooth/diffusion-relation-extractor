@@ -5034,6 +5034,79 @@ mod tests {
         }
 
         #[test]
+        fn shared_root_relation_only_readout_matches_full_readout_vjp_cpu() {
+            let device=Device::ndarray().autodiff();
+            for conditioned in [false,true] {
+                let mut reference:Option<(Vec<f64>,Vec<(String,Vec<f64>)>)>=None;
+                for relation_only in [false,true] {
+                    // Every backward owns a fresh model, source and root-gate graph.
+                    let model=make_model(&parameters(),&device);
+                    let (call,context,inputs)=two_slots(&model,&device);
+                    let weights=root_weights(&device);
+                    let pi=tensor(&PI,[1,1,3],&device);
+                    let delta=tensor(&DELTA,[1,2,3,2],&device);
+                    let root=call.with_document_root(pi.clone(),delta.clone()).weighted(&weights,0);
+                    let evidence=if conditioned {
+                        CircuitEvidence::from_host(vec![0;10],
+                            vec![false,true,false,false,false,false,false,false,false,false],1,2,&device)
+                    } else {CircuitEvidence::empty(1,2,&device)};
+                    let prepared=root.prepared(&evidence);
+                    let probabilities=if relation_only {
+                        prepared.conditional_relation_log_marginal()
+                    } else {prepared.conditional_log_marginals(false).0}.exp();
+                    let values=host(&probabilities);
+                    // Unequal slot/label cotangents make this nonconstant; a sum
+                    // of normalized marginals would hide all relevant VJPs.
+                    let objective=(probabilities*tensor(&[0.2,-0.5,0.9,-0.7,0.3,1.1],[1,2,3],&device)).sum();
+                    let gradients=objective.backward();
+                    let mut derivatives=Vec::<(String,Vec<f64>)>::new();
+                    macro_rules! record {
+                        ($name:expr,$value:expr) => {{
+                            let value=$value;
+                            derivatives.push(($name.to_string(),host(&value.grad(&gradients)
+                                .expect("participating relation-readout adjoint"))));
+                        }};
+                    }
+                    record!("initial",model.initial_log_weights.val());
+                    record!("transition",model.transition_log_weights.val());
+                    record!("relation leaf",model.relation_projection.weight.val());
+                    for (field,endpoint) in model.endpoints.iter().enumerate() {
+                        record!(format!("endpoint leaf {field}"),endpoint.weight.val());
+                    }
+                    for (gate,parameter) in model.gates.iter().enumerate() {
+                        record!(format!("local gate {gate} weight"),parameter.weight.val());
+                        record!(format!("local gate {gate} bias"),parameter.bias.as_ref().unwrap().val());
+                    }
+                    record!("source context",context.values);
+                    record!("hidden context",inputs.hidden);
+                    record!("relation definitions",inputs.definitions);
+                    record!("relation logits",inputs.relation);
+                    for (field,input) in inputs.tokens.into_iter().enumerate() {
+                        record!(format!("endpoint logits {field}"),input);
+                    }
+                    record!("document root logits",pi);
+                    record!("slot root gates",delta);
+                    for (field,weight) in weights.into_iter().enumerate() {
+                        record!(format!("soft evidence {field}"),weight.unwrap());
+                    }
+                    assert!(derivatives.iter().filter(|(name,_)|
+                        name=="initial"||name=="transition"||name=="document root logits"||name=="slot root gates")
+                        .all(|(_,values)|values.iter().any(|value|value.abs()>1e-7)),
+                        "nonconstant shared-root objective exercises intrinsic and root-gate adjoints");
+                    if let Some((expected,expected_derivatives))=&reference {
+                        for (&actual,&expected) in values.iter().zip(expected) {close(actual,expected,2e-5);}
+                        assert_eq!(derivatives.len(),expected_derivatives.len());
+                        for ((name,actual),(expected_name,expected)) in derivatives.iter().zip(expected_derivatives) {
+                            assert_eq!(name,expected_name);
+                            assert_eq!(actual.len(),expected.len());
+                            for (&actual,&expected) in actual.iter().zip(expected) {close(actual,expected,2e-5);}
+                        }
+                    } else {reference=Some((values,derivatives));}
+                }
+            }
+        }
+
+        #[test]
         fn shared_root_cached_event_ratios_recover_coupled_positive_empty_values_and_gradients_cpu(){
             let device=Device::ndarray().autodiff();
             for split_empty in [false,true]{

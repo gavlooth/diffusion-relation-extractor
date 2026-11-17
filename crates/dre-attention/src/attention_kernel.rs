@@ -220,7 +220,8 @@ fn backward_correction_kernel<F: Float>(o: &CubeTensorView<F>, grad: &CubeTensor
         correction += f32::cast_from(grad[go + dim * grad.stride(3)]) * f32::cast_from(o[oo + dim * o.stride(3)]);
         dim += 1usize;
     }
-    delta[b * delta.stride(0) + head * delta.stride(1) + query * delta.stride(2)] = correction;
+    let output_offset = b * delta.stride(0) + head * delta.stride(1) + query * delta.stride(2);
+    delta[output_offset] = correction;
 }
 
 #[cube(launch)]
