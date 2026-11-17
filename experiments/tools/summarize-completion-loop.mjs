@@ -40,7 +40,12 @@ for(const group of ['unknown','gold'])for(const metric of Object.keys(paired[0].
   not_applicable_batches:paired.filter(x=>!eligible.includes(x)).map(x=>({batch:x.batch,reason:'no slots in this annotation group; forward/backward retained, per-slot rate undefined'}))};}
 const fingerprint=async name=>createHash('sha256').update(await readFile(directory+'/'+name)).digest('hex');
 if(await fingerprint('cohort-shaped.json')!==pre.cohort_sha256)throw Error('Frozen projected cohort bytes changed');
+const spread=tables.unknown.q_entropy_per_slot.paired_change;
 const result={kind:'read-only completion-target diagnostic',date:'2026-11-17',checkpoints:{pre:{step:pre.checkpoint_step,model_sha256:pre.model_sha256,manifest_sha256:pre.manifest_sha256},current:{step:current.checkpoint_step,model_sha256:current.model_sha256,manifest_sha256:current.manifest_sha256}},
+ targets_spread:spread.ci95[0]>0,
+ spread_evidence:{criterion:'Current minus pre unknown marginal entropy per slot has a paired95% batch-bootstrap interval entirely above zero; this demonstrates broader detached targets, not a causal training loop.',
+  entropy_change:spread,empty_share_change:tables.unknown.empty_share.paired_change,
+  relation_share_change:tables.unknown.relation_share.paired_change,ce_gradient_change:tables.unknown.ce_gradient_l2.paired_change},
  cohort_sha256:pre.cohort_sha256,batches:paired,summary:tables,uncertainty:{method:'paired percentile bootstrap over the same ten training batches, 20000 resamples, seed20261117',summary:'unweighted mean of batch per-slot rates and logical-batch gradient norms',limitations:'Batch and one-completion-draw variation only, not checkpoint or training-seed uncertainty. Shape-selected batches are not an unbiased training-stream sample.'},
  cohort_selection:{description:cohort.selection,native_selection_sha256:cohort.native_selection_sha256,
   shapes:cohort.batches.map(({records,...shape})=>shape)},
