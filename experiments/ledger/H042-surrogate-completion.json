@@ -1,7 +1,7 @@
 {
   "id": "H042-surrogate-completion",
   "created": "2026-11-17T00:00:00Z",
-  "status": "running",
+  "status": "killed",
   "claim": "GUESS: selecting frozen canonical completions against an estimate of the actual K12 direct clean-CE surrogate, while conditioning on genuine checked-negative evidence, lowers the current checkpoint's fresh-noise direct variational expression without a clear gold-slot CE regression; pre-onset is a non-regression comparison.",
   "mechanism": "docs/true_soft_diffusion_design.md section6.4: M4 accepted whole-document candidates from exact q_N=P_current(X|H,B,N); deduplicate canonical assignments, average independent selecting K*CE occurrence scores for each distinct x, then r_U(x) proportional to exp(-mean_score_x) over distinct support. No proposal correction or duplicate-multiplicity weight. This exactly minimizes the estimated restricted-support surrogate plus entropy, not true global C. Freeze support/scores/weights/exact canonical log r; attached scoring uses independent noise. Preserve all free-field clean CE, half-branch/K factors, intrinsic flows, own-exposure and D1-D10. q_N uses genuine checked false facts, exact shared-root complement normalization and uncapped exact rejection, never missing labels as negatives.",
   "signature": [
@@ -103,5 +103,31 @@
   ],
   "decision_rule": {"command":"bun experiments/tools/runner.mjs --batch /home/christos/dre-scratch/H042-surrogate-completion/batch.json --service-owned-by-caller", "notes":"Runner invokes decide.mjs on genuine completed reports and never restarts deliberately paused production. Arithmetic, positive spread evidence and BOTH computed SURVIVES verdicts, recorded in this ledger with completed report identities, precede implementation/deployment/restart; personal interpretation is not a verdict. The owner gave restart go only under those conditions, after full implementation and Spark verification, from protected best7992 into a new output directory. Otherwise keep production stopped. Current fresh effect indistinguishable from noise, clear gold-CE regression or pre-onset clear regression stops this M4 implementation, not surrogate-directed completion generally. No seed/pool/metric/tolerance tuning after exposure. Survival is not adapted-quality evidence."},
   "review": {"status":"approved","notes":"Independent different-model CriticH042 reviews applied prospectively; Main directed proceeding after required revisions. Restricted-support Gibbs replaces unexecuted SNIS; common-q diagnostics, current fresh improvement/pre non-regression, strict negative provenance, support information cost and signed diagnostics with replicate averaging/frozen98-record cohort. Existing paired bootstrap gates retained without point-delta gates or invented minimum effects. MeasureCompletionLoop spread prerequisite remains mandatory for GPU execution and production implementation; Main separately authorized diagnostic-only compilation while awaiting it. Record: experiments/results/H042-critic-review.json."},
-  "decision": null
+  "decision": {
+    "verdict": "KILLED",
+    "computed_by": "experiments/tools/decide.mjs",
+    "test_index": 0,
+    "decided_at": "2026-11-17T21:34:38.458Z",
+    "registered_entry_commit": "8f4b5afcf8c1d5915f6001f68c25be28491a941f",
+    "registered_entry_sha256": "e09a29bb73e9d706c67ae4181d19d8ca4c9c8cef8933301e78ef8ab1c25c2c9c",
+    "decision_path": "/home/christos/dre-scratch/experiments/H042-surrogate-completion/test-0/decision.json",
+    "decision_sha256": "b20785a073ff63a3b56f8472f67f8b2754afce7508499cdfbf70904c180a423f",
+    "completed_evidence": "experiments/results/H042-cheap.json",
+    "reports": {
+      "control": "/home/christos/dre-scratch/experiments/H042-surrogate-completion/test-0/control/report.json",
+      "treatment": "/home/christos/dre-scratch/experiments/H042-surrogate-completion/test-0/treatment/report.json"
+    },
+    "report_sha256": {
+      "control": "3bbb9ee5832e2569469d85ff8e76f3c265c206a31a3ea914682155a826aca3f4",
+      "treatment": "ce51ebbe0ef42e6aaa2b04917a663be5158ce4488e53644909e78f8cfbf11e05"
+    },
+    "n_documents": 98,
+    "direct_bound": {"control":12659.292194988351,"treatment":13812.731892204158,"delta":1153.4396972158065,"ci95":[926.5254642905832,1430.712442253651],"signature_passed":false},
+    "gold_ce": {"control":19.77447700395952,"treatment":19.771872229579948,"delta":-0.0026047743795736267,"ci95":[-0.009393271512300938,0.003313501509873346],"guardrail_failed":false},
+    "uncertainty": "2000 paired canonical-document percentile bootstrap resamples, seed20261106; pool/fresh replicates averaged within each document. Does not cover checkpoint or training-seed robustness.",
+    "pairing": {"ordered_documents":98,"batch_order":[1,0],"document_draws":784,"candidate_stream_comparisons":3136,"branch_time_gaussian_equal":true,"ordered_stream_tuple_sha256":"516f0144db9f71cd9e2e3115033e368a758cc9a22eab490981461e3d0a247b2f"},
+    "pre_onset": {"run":false,"reason":"Registered requires_survival[0] was not met; no retry or relaxed gate."},
+    "disposition": "Reject this M4 implementation, not surrogate-directed completion generally. No production mechanism, deployment, restart or new validation. Production stays stopped; protected best7992 remains and latest8160 is unchanged.",
+    "criteria_changed": false
+  }
 }
