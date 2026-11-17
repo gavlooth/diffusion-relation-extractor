@@ -11,6 +11,9 @@ const strings = (value) => Array.isArray(value) && value.every(text);
 
 export function parseMetric(metric) {
   if (METRICS.has(metric)) return { kind: metric };
+  if (["completion:direct_bound", "completion:gold_ce", "completion:latent_surprisal"].includes(metric)) {
+    return { kind: "completion", field: metric.slice(11) };
+  }
   if (typeof metric === "string" && /^stage:[a-z][a-z0-9_]*$/.test(metric)) {
     return { kind: "stage", field: metric.slice(6) };
   }
@@ -140,6 +143,18 @@ export function validateEntry(entry) {
         errors.push(`${path}.differs must be an array of unique model, evaluator, or settings categories`);
       }
       if (test.signature !== undefined || test.guardrails !== undefined) validateCriteria(criteriaForTest(entry, test), dedicated, errors, `${path}.`, true);
+      const completion = Object.values(criteriaForTest(entry, test)).some(criteria => Array.isArray(criteria)
+        && criteria.some(criterion => typeof criterion?.metric === "string" && criterion.metric.startsWith("completion:")));
+      if (completion) {
+        if (!object(test.completion_laws) || !text(test.completion_laws.control) || !text(test.completion_laws.treatment)) {
+          errors.push(`${path}.completion_laws must pin both diagnostic laws`);
+        }
+        if (!Number.isSafeInteger(test.cohort_document_count) || test.cohort_document_count < 1) {
+          errors.push(`${path}.cohort_document_count must freeze the diagnostic cardinality`);
+        }
+      } else if (test.completion_laws !== undefined || test.cohort_document_count !== undefined) {
+        errors.push(`${path} completion report settings require completion metrics`);
+      }
       if (test.model_policy_fields !== undefined && (!strings(test.model_policy_fields)
         || test.model_policy_fields.some((field) => !["candidate_selection_policy", "posterior_policy_sha256"].includes(field))
         || new Set(test.model_policy_fields).size !== test.model_policy_fields.length

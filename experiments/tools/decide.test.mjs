@@ -593,3 +593,93 @@ test("model references require an explicitly registered earlier fixed-checkpoint
   spec.tests[1].treatment.model_from_test.test = 0; spec.tests[1].requires_survival = {};
   expect(validateEntry(spec).join(" ")).toContain("explicitly required earlier test");
 });
+
+describe("completion diagnostic decisions", () => {
+  function registration(count = 2) {
+    const value = entry([{ metric: "completion:direct_bound", direction: "down", min_effect: 0 }],
+      [{ metric: "completion:gold_ce", direction: "not_up", tolerance: 0 }]);
+    Object.assign(value.tests[0], { completion_laws: { control: "original", treatment: "restricted-gibbs" }, cohort_document_count: count });
+    return value;
+  }
+  function diagnosticRow(id, values, occurrence = id) {
+    return { id, source: "redfm", language: "en", record_sha256: `record-${id}`, occurrence,
+      matching_sha256: `matching-${id}`, gold_event_sha256: `gold-${id}`,
+      replicates: values.map((value, i) => ({ pool: Math.floor(i / 2), fresh: i % 2,
+        measurements: { direct_bound: value, gold_ce: 2 } })) };
+  }
+  function diagnostic(rows, law) {
+    return { format: "dre-completion-diagnostic-1", evaluator_sha256: "evaluator", model_sha256: "model",
+      cohort: { sha256: "cohort", document_count: rows.length }, completion_law: law,
+      completion_replicates: { pools: 2, fresh_scores: 2 }, completion: { documents: rows } };
+  }
+  function pair() {
+    return [diagnostic([diagnosticRow("a", [-5, 7, -5, 7]), diagnosticRow("b", [1, 1, 1, 1])], "original"),
+      diagnostic([diagnosticRow("a", [-6, 6, -6, 6]), diagnosticRow("b", [0, 0, 0, 0])], "restricted-gibbs")];
+  }
+  test("accepts signed values and averages replicates before document bootstrap", () => {
+    const result = decide(registration(), ...pair());
+    expect(result.verdict).toBe("SURVIVES");
+    expect(result.n_documents).toBe(2);
+    expect(result.signature[0].control).toBe(1);
+    expect(result.signature[0].treatment).toBe(0);
+    expect(result.signature[0].ci95).toEqual([-1, -1]);
+    expect(result.guardrails[0].failed).toBe(false);
+  });
+  test("repeated occurrences retain equal canonical-document weighting", () => {
+    const control = diagnostic([diagnosticRow("a", [100, 100, 100, 100], "a-1"),
+      diagnosticRow("a", [100, 100, 100, 100], "a-2"), diagnosticRow("b", [0, 0, 0, 0])], "original");
+    const treatment = structuredClone(control);
+    treatment.completion_law = "restricted-gibbs";
+    for (const row of treatment.completion.documents) if (row.id === "a") {
+      for (const replicate of row.replicates) replicate.measurements.direct_bound = 99;
+    }
+    const result = decide(registration(3), control, treatment);
+    expect(result.n_documents).toBe(2);
+    expect(result.signature[0].control).toBe(50);
+    expect(result.signature[0].treatment).toBe(49.5);
+  });
+  test("refuses missing or nonfinite measurements", () => {
+    for (const invalid of [undefined, NaN, Infinity, -Infinity]) {
+      const [control, treatment] = pair();
+      treatment.completion.documents[0].replicates[0].measurements.direct_bound = invalid;
+      expect(() => decide(registration(), control, treatment)).toThrow("nonfinite completion");
+    }
+  });
+  test("refuses missing, duplicate or out-of-range replicates", () => {
+    for (const change of [
+      row => row.replicates.pop(),
+      row => row.replicates[1].fresh = 0,
+      row => row.replicates[1].pool = 2,
+    ]) {
+      const [control, treatment] = pair();
+      change(treatment.completion.documents[0]);
+      expect(() => decide(registration(), control, treatment)).toThrow(/replicate/);
+    }
+  });
+  test("requires the frozen count and identical targets and settings", () => {
+    for (const change of [
+      treatment => treatment.cohort.document_count++,
+      treatment => treatment.completion.documents[0].gold_event_sha256 = "changed",
+      treatment => treatment.completion.documents[0].matching_sha256 = "changed",
+      treatment => treatment.completion.documents[0].occurrence = "changed",
+      treatment => treatment.completion_law = "different",
+      treatment => treatment.completion_replicates.fresh_scores = 1,
+    ]) {
+      const [control, treatment] = pair();
+      change(treatment);
+      expect(() => decide(registration(), control, treatment)).toThrow();
+    }
+  });
+  test("requires explicit laws/cardinality and refuses extraction metric mixing", () => {
+    const value = registration();
+    delete value.tests[0].cohort_document_count;
+    expect(validateEntry(value).join(" ")).toContain("cohort_document_count");
+    value.tests[0].cohort_document_count = 2;
+    delete value.tests[0].completion_laws;
+    expect(validateEntry(value).join(" ")).toContain("completion_laws");
+    value.tests[0].completion_laws = { control: "original", treatment: "restricted-gibbs" };
+    value.guardrails.push({ metric: "f1", direction: "not_down", tolerance: 0 });
+    expect(() => decide(value, ...pair())).toThrow("cannot be mixed");
+    expect(() => parseMetric("completion:invented")).toThrow("Unknown metric");
+  });
+});

@@ -15,6 +15,50 @@ function identity(row, includeHash = true) {
   return JSON.stringify(fields.map((field) => row[field]));
 }
 
+function indexCompletionReport(report, label, test, fields) {
+  if (report?.format !== "dre-completion-diagnostic-1" || !Array.isArray(report.completion?.documents)) {
+    throw new Error(`${label}: missing completion diagnostic documents`);
+  }
+  const rows = report.completion.documents;
+  if (rows.length !== test.cohort_document_count || report.cohort.document_count !== rows.length) {
+    throw new Error(`${label}: completion cohort cardinality differs from registration`);
+  }
+  const { pools, fresh_scores } = report.completion_replicates ?? {};
+  if (!Number.isSafeInteger(pools) || pools < 1 || !Number.isSafeInteger(fresh_scores) || fresh_scores < 1) {
+    throw new Error(`${label}: completion replicate counts must be positive integers`);
+  }
+  const documents = new Map();
+  for (const row of rows) {
+    const key = identity(row);
+    if (!Array.isArray(row.replicates) || row.replicates.length !== pools * fresh_scores
+      || typeof row.matching_sha256 !== "string" || !row.matching_sha256
+      || typeof row.gold_event_sha256 !== "string" || !row.gold_event_sha256
+      || typeof row.occurrence !== "string" || !row.occurrence) {
+      throw new Error(`${label}: incomplete completion replicate or fixed-target identity`);
+    }
+    const indices = new Set();
+    const mean = Object.fromEntries(fields.map(field => [field, 0]));
+    for (const replicate of row.replicates) {
+      const { pool, fresh } = replicate;
+      if (!Number.isSafeInteger(pool) || pool < 0 || pool >= pools
+        || !Number.isSafeInteger(fresh) || fresh < 0 || fresh >= fresh_scores
+        || indices.has(`${pool}:${fresh}`)) throw new Error(`${label}: invalid or repeated completion replicate`);
+      indices.add(`${pool}:${fresh}`);
+      for (const field of fields) {
+        const value = replicate.measurements?.[field];
+        if (!Number.isFinite(value)) throw new Error(`${label}: missing or nonfinite completion ${field}`);
+        mean[field] += value / row.replicates.length;
+      }
+    }
+    if (!documents.has(key)) documents.set(key, { source: row.source, counts: [], stages: [], targets: [] });
+    const document = documents.get(key);
+    if (document.targets.some(target => target[0] === row.occurrence)) throw new Error(`${label}: repeated completion occurrence`);
+    document.counts.push(mean);
+    document.targets.push([row.occurrence, row.matching_sha256, row.gold_event_sha256]);
+  }
+  return documents;
+}
+
 function indexReport(report, label, needStages) {
   const mode = report?.modes?.proposed_entities;
   if (!Array.isArray(mode?.documents)) throw new Error(`${label}: missing modes.proposed_entities.documents`);
@@ -57,6 +101,9 @@ export function reportIdentity(report) {
 function assertComparableReports(test, control, treatment) {
   const differs = new Set(test.differs ?? []);
   for (const [arm, report] of [["control", control], ["treatment", treatment]]) {
+    if (test.completion_laws && report.completion_law !== test.completion_laws[arm]) {
+      throw new Error(`${arm} completion law differs from registration`);
+    }
     const identity = reportIdentity(report);
     for (const field of test.model_policy_fields ?? []) if (typeof report[field] !== "string" || !report[field].trim()) throw new Error(`Both reports require ${field}`);
     for (const [field, expected] of Object.entries(test.report_identities?.[arm] ?? {})) {
@@ -84,7 +131,9 @@ function assertComparableReports(test, control, treatment) {
     };
     // Compare recorded configuration, not outputs, checkpoint locations or
     // checkpoint manifests (which legitimately change after training).
-    const outputs = new Set(["model_sha256", "evaluator_sha256", "bundle", "manifest", "cohort", "modes", "latency", "timing", ...(test.model_policy_fields ?? []), ...(legacy ? ["version"] : [])]);
+    const outputs = new Set(["model_sha256", "evaluator_sha256", "bundle", "manifest", "cohort", "modes", "latency", "timing",
+      ...(test.completion_laws ? ["completion", "completion_law"] : []),
+      ...(test.model_policy_fields ?? []), ...(legacy ? ["version"] : [])]);
     const fields = new Set([...Object.keys(control), ...Object.keys(treatment)]);
     const changed = [...fields].filter((field) => !outputs.has(field) && !isDeepStrictEqual(setting(control, field), setting(treatment, field)));
     for (const field of ["threads", "document_execution"]) {
@@ -108,6 +157,11 @@ function assertSameDocuments(control, treatment) {
     const overlap = [...control.keys()].some((key) => treatment.has(key));
     throw new Error(`Report document-key multisets differ${overlap ? "" : " (no overlapping documents)"}: control=${controlRows} rows/${control.size} keys, treatment=${treatmentRows} rows/${treatment.size} keys, missing_from_treatment=${missingTreatmentRows}, missing_from_control=${missingControlRows}`);
   }
+  for (const [key, document] of control) {
+    if (document.targets && !isDeepStrictEqual([...document.targets].sort(), [...treatment.get(key).targets].sort())) {
+      throw new Error("Completion fixed gold event, matching or occurrence identities differ");
+    }
+  }
   if (control.size === 0) throw new Error("Reports have no overlapping documents");
 }
 
@@ -118,6 +172,10 @@ function count(row, field) {
 }
 
 function components(document, metric) {
+  if (metric.kind === "completion") {
+    // Repeated occurrences and pool/fresh draws never become extra bootstrap units.
+    return [document.counts.reduce((total, row) => total + row[metric.field], 0) / document.counts.length, 1];
+  }
   let numerator = 0;
   let denominator = 0;
   const stageMetric = metric.kind === "stage" || metric.kind === "width";
@@ -215,9 +273,16 @@ export function decide(entry, controlReport, treatmentReport, { testIndex = 0 } 
   if (typeof cohort !== "string" || !cohort || typeof treatmentReport?.cohort?.sha256 !== "string") throw new Error("Both reports require cohort.sha256");
   if (cohort !== treatmentReport.cohort.sha256) throw new Error("Report cohorts differ (cohort.sha256)");
   assertComparableReports(entry.tests[testIndex], controlReport, treatmentReport);
-  const needStages = [...criteria.signature, ...criteria.guardrails].some(({ metric }) => ["stage", "width"].includes(parseMetric(metric).kind));
-  const control = indexReport(controlReport, "control", needStages);
-  const treatment = indexReport(treatmentReport, "treatment", needStages);
+  const metrics = [...criteria.signature, ...criteria.guardrails].map(({ metric }) => parseMetric(metric));
+  const completionFields = [...new Set(metrics.filter(metric => metric.kind === "completion").map(metric => metric.field))];
+  if (completionFields.length && metrics.some(metric => metric.kind !== "completion")) {
+    throw new Error("Completion diagnostics cannot be mixed with extraction metrics");
+  }
+  const needStages = metrics.some(metric => ["stage", "width"].includes(metric.kind));
+  const index = (report, label) => completionFields.length
+    ? indexCompletionReport(report, label, entry.tests[testIndex], completionFields) : indexReport(report, label, needStages);
+  const control = index(controlReport, "control");
+  const treatment = index(treatmentReport, "treatment");
   assertSameDocuments(control, treatment);
   // Sorting makes the fixed-seed computation independent of report row order.
   const keys = [...control.keys()].sort();
