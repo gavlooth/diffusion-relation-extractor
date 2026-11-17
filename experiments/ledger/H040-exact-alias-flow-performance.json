@@ -1,7 +1,7 @@
 {
   "id":"H040-exact-alias-flow-performance",
   "created":"2026-11-17",
-  "status":"registered",
+  "status":"registered_owner_amended",
   "pipeline":"dedicated",
   "scope":"Owner-required, performance-equivalent implementation repair; no model/optimizer/objective/support/K12/RNG/data policy change and no quality-improvement hypothesis. H038/H039 belong to cancelled step-budget work and are not imported or reused.",
   "claim":"GUESS to test: replacing disjoint alias-union reverse Select/scatter/logadd fan-in with one partition-indexed posterior preserves every forward value, both independent nonnegative flow channels, all neural adjoints and native optimizer/cursor continuation, while reducing same-workload warmed production-update wall time.",
@@ -17,5 +17,6 @@
   "decision_rule":{"result":"PASS/FAIL per registered equivalence/performance requirement, then deployed-and-observed only after real current native continuation","notes":"This dedicated implementation/performance record is not decide.mjs qualitySURVIVES. If quality-report tooling cannot represent these numeric identities and paired update timers, record that limitation and raw per-requirement results; no invented quality verdict. Any correctness failure prevents deployment. A real same-workload gain is judged with measured memory/startup/engineering cost, no self-chosen nonzero speed threshold."},
   "operations":"Build outside GPU lock with current training running. Preserve an instrumented-baseline executable and its exact commit/hash as benchmark evidence only; no production old strategy/feature/fallback. Candidate remains one implementation. One grouped clean-boundary CUDA window, shared runner/GPU locks, matching timers drained/restored, unconditional current-service restoration before actuation on failure/interruption. Pause deadline240minutes, no automatic inflation or dropping repeats. After admitted gain, deploy committed candidate from then-current live checkpoint and observe finite actual update/save/timers. Rollback only commit differential; no rollback bundle/unit/config copies.",
   "review":{"status":"approved","record":"experiments/results/H040-critic-review.json","scope":"prospective registration only; no execution evidence","date":"2026-11-17"},
+  "execution_override":{"date":"2026-11-17","record":"experiments/results/H040-owner-scope-amendment.json","superseded":["signature.paired_native_update_log_time_ratio","tests.representative_operation_microbenchmark","tests.same_workload_warmed_native_performance"],"status":"SUPERSEDED_BY_OWNER_NOT_RUN_NOT_PASSED","current":"Only the existing single baseline and single candidate native verification; unchanged full saved correctness comparison, provisional instrumented timing only, then safe current-checkpoint deployment/resume. No reruns, extra full updates/build cycles, timing significance or quality gate. Alias is one component; all demonstrated whole-update bottlenecks are inspected in parallel from existing evidence, with subsequent nonconflicting fixes consolidated."},
   "decision":null
 }

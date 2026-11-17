@@ -1,0 +1,15 @@
+{
+  "experiment":"H040-exact-alias-flow-performance",
+  "date":"2026-11-17",
+  "kind":"explicit owner direction superseding prospective execution requirements; not a passed timing criterion",
+  "owner_quotes":["you are being unsensibly, what if the comparisons fail, we can not cycle throught that","please do tackle every bottleneck at once not \"next one\""],
+  "execution_procedure_attribution":"Implementation directions following those owner requests, not additional verbatim owner conditions.",
+  "current_execution":"Finish the one already-running baseline verification and one candidate verification from identical frozen native7973. Compare every saved gradient, four separate flows, model/Adam payload, clock, inventory and data/RNG/cursor identity offline. No reruns or additional full updates/build cycles. Preserve first mismatch and restore current6a service immediately if any correctness check fails.",
+  "superseded_requirements":[{"requirement":"warmup1 plus measured3 per arm and positive paired-bootstrap timing interval","status":"SUPERSEDED_BY_OWNER_NOT_RUN","interpretation":"Not passed. No warmed native speed proof or statistical performance verdict is supplied."},{"requirement":"max/median operation microbenchmark,20 operations","status":"SUPERSEDED_BY_OWNER_NOT_RUN","interpretation":"No microbenchmark or input-derived timing cases will run."}],
+  "retained_requirements":"All existing numerical oracles/tolerances, full inventories and identities, native strict restore/update/save, positive normalized PC weights, K12/objective/support/gradients/clocks/data, exact source provenance and unconditional restoration remain unchanged.",
+  "admission":"If full saved correctness agrees and observed instrumented timing supports the repair, deploy exact committed candidate from held live7985 and observe one real finite update/save. Instrumented timings are provisional, not matched warmed proof. If there is no observed gain, restore safe production without keeping it paused to manufacture significance. No native54/quality gate or improvement claim.",
+  "whole_update_scope":"Alias partition is one component, not a complete solution. Independent read-only whole-update slices inspect neural attached/backward, host construction/fusion/allocations, device math/indexing/launches and input/optimizer/checkpoint using existing profiles/phase records. Integrate nonconflicting evidence-backed fixes together after this comparison and safe resume/deployment; no per-slice full-run loops or extra current benchmark.",
+  "source":{"baseline":"79c39f69c02fc895f35265200318b2414dbd322a","candidate":"6b52effe0efc689a59e410d04116b26af8fd0ae2","held_live_cursor":7985,"frozen_diagnostic_cursor":7973},
+  "review":"Original independent mathematical/source reviews retained for unchanged implementation and numerical checks. No additional review or experiment requested under this explicit execution direction.",
+  "quality_verdict":null
+}
