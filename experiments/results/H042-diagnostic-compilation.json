@@ -46,5 +46,31 @@
     "model_or_gpu_execution": false,
     "scope": "Actual Spark CUDA release libtest linkage, after FuseTinyKernels declared the compile-safe handoff. This source predates the approved nongating diversity extension, which needs its own completed compilation."
   },
+  "spark_diversity_no_run_build": {
+    "status": "PASS",
+    "source": "d25473939a9a4a64c29f35ad13e6741f08ba6efd",
+    "command": "cargo test --locked --release --features cuda -j3 -p diffusion-relation-extractor --lib --no-run --message-format=json",
+    "target": "/home/christos/dre-scratch/H042-surrogate-completion/target",
+    "seconds_cargo": 70,
+    "seconds_whole_call": 106.11,
+    "executable": "/home/christos/dre-scratch/H042-surrogate-completion/diagnostic-d2547393",
+    "executable_sha256": "e5cb4e7a491031f47979efdf5d2ddd03cdb44f5c4f9c463c29058abbbc85de97",
+    "executable_pin": "Independent read-only cp -a --reflink=auto copy outside mutable Cargo target; source/copy SHA256 match.",
+    "build_artifacts": "/home/christos/dre-scratch/H042-surrogate-completion/build-diversity-artifacts.jsonl",
+    "build_log": "/home/christos/dre-scratch/H042-surrogate-completion/build-diversity.log",
+    "model_or_gpu_execution": false,
+    "scope": "Actual Spark CUDA release libtest linkage including the independently reviewed nongating collision-diversity estimator. Runtime/cohort identity and runner batch are prepared; positive spread evidence is still required before execution."
+  },
+  "runner_preflight": {
+    "status": "PASS",
+    "source": "d25473939a9a4a64c29f35ad13e6741f08ba6efd",
+    "command": "bun experiments/tools/runner.mjs --batch /home/christos/dre-scratch/H042-surrogate-completion/batch.json --dry-run --service-owned-by-caller",
+    "seconds": 24.41,
+    "rolling_used_minutes": 150.383,
+    "requested_minutes": 30,
+    "daily_cap_minutes": 240,
+    "service_action": "Require inactive; never stop/start; record no pause",
+    "gpu_or_model_execution": false
+  },
   "prerequisite": "No H042 GPU execution or production implementation until MeasureCompletionLoop demonstrates target spread. Production remains deliberately stopped; restart requires owner authorization."
 }
