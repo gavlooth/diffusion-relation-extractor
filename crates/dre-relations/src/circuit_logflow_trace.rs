@@ -24,6 +24,7 @@ enum Op {
     Select(Node,usize,Tensor<1,Int>),
     Replace(Node,Node,Tensor<1,Int>),
     Cat(Vec<Node>),
+    AliasUnion(Node,Tensor<1,Int>),
     Document(Node),
     Cavity(Node,Tensor<1,Int>),
     Step(Node,LogValue<3>,Tensor<1,Int>),
@@ -73,6 +74,33 @@ impl<'a> Trace<'a> {
     }
     fn cat(&mut self,nodes:Vec<Node>)->Node {
         self.push(LogValue::cat(nodes.iter().map(|&node|self.value(node)).collect(),0),Op::Cat(nodes))
+    }
+    /// Keep the original stable Select/LogValue::logsumexp/Cat forward tree.
+    /// Only the pullback is partition-aware: each alias has exactly one group.
+    fn alias_union(&mut self,node:Node,gold:&JointGoldEvents)->Node {
+        let [rows,width,states]=self.value(node).dims();
+        let mut sizes=vec![0usize;gold.groups];
+        for &group in gold.host_group.iter() {sizes[group as usize]+=1;}
+        // The existing CSR permutation is stable within each group. Count its
+        // slice boundaries in one host pass, without downloading device offsets.
+        let indices=gold.alias_indices.clone().inner();let input=self.value(node);
+        let mut values=Vec::with_capacity(gold.groups);let mut first=0;
+        for &size in &sizes {
+            values.push(input.clone().select(0,indices.clone().slice([first..first+size])).logsumexp(0));
+            first+=size;
+        }
+        let elements=2*rows as u64*width as u64*states as u64;
+        // Structural dense alias-parent cell totals across BOTH independent
+        // channels: neither GPU time nor a measured allocation/peak-memory count.
+        dre_core::profile::phase_counts("circuit.logflow.alias_partition",&[
+            ("alias_rows",rows as u64),("groups",gold.groups as u64),("width",width as u64),("states",states as u64),
+            ("root_states",self.prepared.root.root_states() as u64),
+            ("group_rows_min",sizes.iter().copied().min().unwrap_or(0) as u64),
+            ("group_rows_max",sizes.iter().copied().max().unwrap_or(0) as u64),("channels",2),
+            ("old_reverse_scatter_elements",elements*gold.groups as u64),
+            ("old_reverse_logadd_elements",elements*gold.groups.saturating_sub(1) as u64),
+            ("partition_reverse_parent_elements",elements)]);
+        self.push(LogValue::cat(values,0),Op::AliasUnion(node,gold.group.clone().inner()))
     }
     fn document(&mut self,node:Node)->Node {
         let root=self.prepared.root.without_autodiff();let value=self.value(node);
@@ -141,8 +169,7 @@ impl<'a> Trace<'a> {
         ((input-output.mask_fill(absent.clone(),0.0)).value()+adjoint.expand(dims))
             .mask_fill(absent.expand(dims),f32::NEG_INFINITY)
     }
-    fn finish(mut self)->LogCircuitFlows {
-        for index in (0..self.entries.len()).rev() {
+    fn reverse_entry(&mut self,index:usize) {
             for channel in 0..2 {
                 let Some(adjoint)=self.entries[index].adjoint[channel].take() else {continue;};
                 let output=self.value(index);
@@ -163,6 +190,11 @@ impl<'a> Trace<'a> {
                     Op::Reduce(parent)=> {
                         let parent=*parent;let input=self.value(parent);
                         self.accumulate(parent,channel,Self::posterior(input,output,adjoint));
+                    },
+                    Op::AliasUnion(parent,groups)=> {
+                        let (parent,groups)=(*parent,groups.clone());
+                        let output=output.select(0,groups.clone());let adjoint=adjoint.select(0,groups);
+                        self.accumulate(parent,channel,Self::posterior(self.value(parent),output,adjoint));
                     },
                     Op::Expand(parent)=> {
                         let parent=*parent;let dims=self.value(parent).dims();let mut gradient=adjoint;
@@ -217,7 +249,9 @@ impl<'a> Trace<'a> {
                     },
                 }
             }
-        }
+    }
+    fn finish(mut self)->LogCircuitFlows {
+        for index in (0..self.entries.len()).rev() {self.reverse_entry(index);}
         self.result
     }
     fn chain(&mut self,emissions:&[LogValue<3>;5],owners:&Tensor<1,Int>)->Node {
@@ -255,7 +289,7 @@ impl<'a> Trace<'a> {
         }else {let mut local=local;local[0]=flatten(branch[1].clone());self.chain(&local,&owners)};
         self.union(empty,positive)
     }
-    fn event_messages(&mut self,gold:&JointGoldEvents,log_factors:&Tensor<1>)->Node {
+    fn event_alternatives(&mut self,gold:&JointGoldEvents,log_factors:&Tensor<1>)->Node {
         let prepared=self.prepared;let call=&prepared.root.call;let (batch,queries,states)=call.shape();let rows=batch*queries;
         let event=call.prepare_events(gold,&prepared.local.evidence);let bank=prepared.tensor_event_bank();
         let branch=prepared.spans.as_ref().map(|spans|&spans.relation).or(prepared.relation.as_ref());
@@ -307,16 +341,11 @@ impl<'a> Trace<'a> {
                 .expand([n,1,states]).mask_fill(event.invalid.clone().inner().slice([first..last]).reshape([n,1,1]).expand([n,1,states]),f32::NEG_INFINITY));
             pieces.push(self.add(message,constant));
         }
-        let alternatives=self.cat(pieces);
-        // CSR reduction without an AD probability conversion. Select/reduce
-        // nodes preserve the alias union's individual log responsibilities.
-        let mut groups=Vec::with_capacity(gold.groups);
-        for group in 0..gold.groups {
-            let indices=int(gold.host_group.iter().enumerate().filter_map(|(i,&g)|(g as usize==group).then_some(i as i32)).collect::<Vec<_>>(),
-                [gold.host_group.iter().filter(|&&g|g as usize==group).count()],&self.transition.device());
-            let selected=self.select(alternatives,indices);groups.push(self.reduce(selected,0));
-        }
-        self.cat(groups)
+        self.cat(pieces)
+    }
+    fn event_messages(&mut self,gold:&JointGoldEvents,log_factors:&Tensor<1>)->Node {
+        let alternatives=self.event_alternatives(gold,log_factors);
+        self.alias_union(alternatives,gold)
     }
     fn root_partition(&mut self,slots:Node)->Node {
         let (batch,queries,_)=self.prepared.root.shape();let branches=self.prepared.root.root_states();
