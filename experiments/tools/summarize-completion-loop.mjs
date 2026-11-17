@@ -52,7 +52,9 @@ const result={kind:'read-only completion-target diagnostic',date:'2026-11-17',ch
   {outcome:'Initial hard-linked-target build stopped; isolated reflink target substituted. Production executable matched its deployment SHA256.',record:'experiments/results/completion-loop-20261117-build-integrity.json'},
   {outcome:'Diagnostic native-label adapter failed before any objective; replaced with the production native_label_indices function.',
    pre_log_sha256:await fingerprint('failed-native-label-adapter/pre.log'),final_service_state:await read('failed-native-label-adapter/restored.json')},
-  {outcome:'Corrected executable initially refused an existing H041 runner.lock before GPU work; no overlapping process was launched.'}],
+  {outcome:'Corrected executable initially refused an existing H041 runner.lock before GPU work; no overlapping process was launched.'},
+  {outcome:'Initial20-minute baseline process timed out after nine complete batches. Partial files preserved; all ten batches rerun with the unchanged executable after the current arm.',
+   pre_log_sha256:await fingerprint('failed-initial-time-limit/pre.log'),final_service_state:await read('failed-initial-time-limit/restored.json')}],
  raw:{remote_directory:directory,pre_sha256:await fingerprint('pre.json'),current_sha256:await fingerprint('current.json'),production_before_sha256:await fingerprint('production-before.json'),production_after_sha256:await fingerprint('production-after.json'),runtime_sha256:await fingerprint('runtime.json')}};
 await writeFile(output,JSON.stringify(result,null,2)+'\n',{flag:'wx'});
 for(const group of ['unknown','gold']){console.log(group);for(const metric of ['ce_per_slot','entropy_term_per_slot','net_per_slot','q_entropy_per_slot','empty_share','ce_gradient_l2','entropy_gradient_l2']){const row=tables[group][metric];console.log(metric,JSON.stringify({pre:row.pre,current:row.current,paired_change:row.paired_change}));}}

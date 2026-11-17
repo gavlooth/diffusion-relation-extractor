@@ -31,7 +31,7 @@ async function copyBundle(source,target){await mkdir(target);for(const entry of 
  const manifest=await json(join(target,'manifest.json'));for(const entry of manifest.files){if(await sha(join(target,entry.file))!==entry.sha256)throw Error('Copied checkpoint checksum differs: '+entry.file);}}
 async function productionHashes(){const result={};for(const name of ['best','latest'])for(const file of (await readdir(join(production,name))).sort())result[name+'/'+file]=await sha(join(production,name,file));return result;}
 async function arm(mode,input,output){const executable=(await readFile(root+'/executable','utf8')).trim();
- await command(['timeout','--foreground','--signal=TERM','--kill-after=30','1200','taskset','-c','5-9,15-19',executable,'--ignored','--exact',test,'--nocapture','--test-threads=1'],
+ await command(['timeout','--foreground','--signal=TERM','--kill-after=30',input===root+'/current'?'3600':'2700','taskset','-c','5-9,15-19',executable,'--ignored','--exact',test,'--nocapture','--test-threads=1'],
  {log:output.replace(/\.json$/,'.log'),extraEnv:{DRE_COMPLETION_DIAGNOSTIC_MODE:mode,DRE_COMPLETION_DIAGNOSTIC_INPUT:input,
   DRE_COMPLETION_DIAGNOSTIC_OUTPUT:output,DRE_COMPLETION_DIAGNOSTIC_COHORT:root+(mode==='prepare'?'/cohort.json':'/cohort-shaped.json')}});}
 async function main(){const mode=process.argv[2];
@@ -43,11 +43,13 @@ async function main(){const mode=process.argv[2];
   await save(root+'/runtime.json',{started:new Date().toISOString(),executable,executable_sha256:await sha(executable),
    build_source:(await readFile(root+'/build-source','utf8')).trim(),build_log_sha256:await sha(root+'/build.log'),
    source_sha256:await sha(root+'/source/src/train/completion_loop_diagnostic_tests.rs'),
+   arm_order:['current','pre'],arm_limits_seconds:{current:3600,pre:2700},
    gpu:(await command(['nvidia-smi','--query-gpu=name,driver_version,memory.total','--format=csv,noheader'])).text,
    environment:Object.fromEntries(Object.entries({...env,DRE_COMPLETION_DIAGNOSTIC_MODE:'measure',
     DRE_COMPLETION_DIAGNOSTIC_COHORT:root+'/cohort-shaped.json'}).filter(([key])=>/^(BURN_|DRE_|CUDA_|CUBECL_|RUST_)/.test(key)))});
   console.log('GPU_WINDOW_READY',new Date().toISOString());
-  await arm('measure',root+'/pre',root+'/pre.json');await arm('measure',root+'/current',root+'/current.json');
+  await arm('measure',root+'/current',root+'/current.json');console.log('CURRENT_ARM_SAVED',new Date().toISOString());
+  await arm('measure',root+'/pre',root+'/pre.json');console.log('BASELINE_ARM_SAVED',new Date().toISOString());
   const after=await productionHashes();await save(root+'/production-after.json',after);if(JSON.stringify(before)!==JSON.stringify(after))throw Error('Production checkpoint bytes changed during diagnostic');return;
  }
  if(mode!=='run')throw Error('Use prepare or run');
