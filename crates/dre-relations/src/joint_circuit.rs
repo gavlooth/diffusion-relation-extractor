@@ -2994,9 +2994,11 @@ mod tests {
         })).collect();
         (root.without_autodiff(),context.without_autodiff(),plan,probabilities)
     }
+    #[cfg(feature="cuda")]
     #[test]
-    fn relation_only_readout_matches_full_shared_root_readout() {
-        let device=Device::ndarray();
+    fn relation_only_readout_matches_full_shared_root_readout_cuda() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+        let device=dre_core::gpu_device();
         let (root,_,_,_)=canonical_completion_fixture(2,&device);
         for known in [false,true] {
             let mut evidence=CircuitEvidence::empty(2,2,&device);
@@ -5033,9 +5035,11 @@ mod tests {
             assert!(host(&prepared.event_nll(&empty)).is_empty());
         }
 
+        #[cfg(feature="cuda")]
         #[test]
-        fn shared_root_relation_only_readout_matches_full_readout_vjp_cpu() {
-            let device=Device::ndarray().autodiff();
+        fn shared_root_relation_only_readout_matches_full_readout_vjp_cuda() {
+            assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+            let device=dre_core::gpu_device().autodiff();
             for conditioned in [false,true] {
                 let mut reference:Option<(Vec<f64>,Vec<(String,Vec<f64>)>)>=None;
                 for relation_only in [false,true] {
