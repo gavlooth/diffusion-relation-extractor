@@ -11,7 +11,8 @@ const strings = (value) => Array.isArray(value) && value.every(text);
 
 export function parseMetric(metric) {
   if (METRICS.has(metric)) return { kind: metric };
-  if (["completion:direct_bound", "completion:gold_ce", "completion:latent_surprisal", "completion:latent_disagreement"].includes(metric)) {
+  if (["completion:direct_bound", "completion:gold_ce", "completion:latent_surprisal", "completion:latent_disagreement",
+    "completion:unknown_empty_share", "completion:unknown_entropy"].includes(metric)) {
     return { kind: "completion", field: metric.slice(11) };
   }
   if (typeof metric === "string" && /^stage:[a-z][a-z0-9_]*$/.test(metric)) {
@@ -152,7 +153,11 @@ export function validateEntry(entry) {
         if (!Number.isSafeInteger(test.cohort_document_count) || test.cohort_document_count < 1) {
           errors.push(`${path}.cohort_document_count must freeze the diagnostic cardinality`);
         }
-      } else if (test.completion_laws !== undefined || test.cohort_document_count !== undefined) {
+        if (test.completion_matching !== undefined && (test.completion_matching !== "per_checkpoint"
+          || ![test.control, test.treatment].some(action => action?.kind === "train_probe"))) {
+          errors.push(`${path}.completion_matching must be per_checkpoint and needs a train_probe arm`);
+        }
+      } else if (test.completion_laws !== undefined || test.cohort_document_count !== undefined || test.completion_matching !== undefined) {
         errors.push(`${path} completion report settings require completion metrics`);
       }
       if (test.diagnostics !== undefined) {
