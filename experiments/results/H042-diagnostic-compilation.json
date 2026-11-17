@@ -1,0 +1,28 @@
+{
+  "id": "H042-surrogate-completion",
+  "kind": "diagnostic-only compilation, not model execution",
+  "source_after_repair": "75511b5",
+  "local_typecheck": {
+    "command": "CARGO_TARGET_DIR=/home/heefoo/build-targets/H042-cuda-diagnostic-check cargo check --locked --features cuda --lib --tests -j4",
+    "isolated_target": true,
+    "model_or_gpu_execution": false,
+    "first_attempt": {"status":"FAIL","seconds":208.38,"errors":["missing PointerEndpoint import at two uses","PlanError needs explicit String conversion"],"log":".agents/H042-cuda-diagnostic-typecheck.log","sha256":"6986a86a86d011c62ee61534bbe70ed74836dc871abb67085de35af92b610449"},
+    "repaired_attempt": {"status":"PASS","seconds":4.57,"log":".agents/H042-cuda-diagnostic-typecheck-repaired.log","sha256":"b4763bb1d1fe5d45cd815d57651033972c34c6abcc1927069ca2dcf739ed62f3"},
+    "scope": "Rust host typechecking of CUDA-feature library/tests on local x86; no test executable linked or run, no numerical or Spark runtime evidence. Compile repairs do not change diagnostic mathematics."
+  },
+  "spark_no_run_build": {
+    "status": "CANCELLED_FOR_QUIET_H041_TIMING",
+    "actual_source": "2a36637d1ac65b3d010d232581fea4a57c3938f5",
+    "source_directory": "/home/christos/dre-scratch/H042-surrogate-completion/source-7ed4fd0",
+    "target": "/home/christos/dre-scratch/H042-surrogate-completion/target",
+    "cache_copy": "cp -a --reflink=auto; no hard links to source cache",
+    "cargo_pid": 3693377,
+    "launched_utc": "2026-11-17T18:18:14.940Z",
+    "sigstop_completed_no_later_than_utc": "2026-11-17T18:23:43.417Z",
+    "cancelled_utc": "2026-11-17T19:06:33.828Z",
+    "cancelled_processes": [3693377,3695498,3695541,3695679,3695971,3696219],
+    "overlap_record": "/home/christos/dre-scratch/H042-surrogate-completion/compile-overlap.json",
+    "scope": "CPU compilation only, no test/model execution; stopped at Main's request so H041 timing can run quietly. Overlap timestamps sent to FuseTinyKernels. Latest approved source still needs actual Spark compile/link after the lock-free handoff."
+  },
+  "prerequisite": "No H042 GPU execution or production implementation until MeasureCompletionLoop demonstrates target spread. Production remains deliberately stopped; restart requires owner authorization."
+}
