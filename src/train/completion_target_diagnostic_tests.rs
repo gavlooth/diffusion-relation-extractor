@@ -176,6 +176,8 @@ fn evaluate(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[
             let means=groups.values().map(|members|members.iter().map(|&r|TRAINING_TIMES as f64*selecting[r].complete[i]).sum::<f64>()/members.len() as f64).collect::<Vec<_>>();let z=lse(means.iter().map(|x|-x));let width=groups.len();
             for(members,mean)in groups.values().zip(means){let log= -mean-z;for &rank in members{weights[i][rank]=log.exp()/members.len() as f64;logs[i][rank]=log;uniform[i][rank]=1.0/(width*members.len()) as f64;uniform_log[i][rank]= -(width as f64).ln();}}
             counts.push(width);}
+        let selected=(0..p.documents.len()).map(|i|{let d=&p.documents[i];let u=dre_relations::triplet::indexed_uniform(stream(pool,0,5,0,0),p.keys[d.row][d.document],0,0,0,204) as f64;
+            let mut mass=0.0;let mut last=None;for rank in 0..CANDIDATES{if weights[i][rank]>0.0{last=Some(rank);}mass+=weights[i][rank];if u<mass{return rank;}}last.expect("normalized finite support has positive mass")}).collect::<Vec<_>>();
         for fresh in 0..FRESH{let baseline=score(model,config,p,&original,pool,CANDIDATES,3,fresh)?;let mut scores=Vec::new();for(rank,c)in candidates.iter().enumerate(){scores.push(score(model,config,p,c,pool,rank,4,fresh)?);}
             for i in 0..p.documents.len(){let bound=(0..CANDIDATES).map(|r|weights[i][r]*(TRAINING_TIMES as f64*scores[r].complete[i]+logs[i][r])).sum::<f64>();
                 let gold=(0..CANDIDATES).map(|r|weights[i][r]*scores[r].gold[i]).sum::<f64>();let latent=(0..CANDIDATES).map(|r|weights[i][r]*candidates[r].latent[i]).sum::<f64>();
@@ -187,6 +189,9 @@ fn evaluate(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[
                     "unknown_positive_slots":original.positive[i],"stream":baseline.streams[i],"head_seconds":baseline.seconds});
                 let row=json!({"pool":pool,"fresh":fresh,"measurements":{"direct_bound":bound,"gold_ce":gold,"latent_surprisal":latent},"same_pool_uniform_bound":uniform_bound,"selecting_expression":select,
                     "unknown_positive_slots":unknown_positive,"entropy":entropy,"distinct_candidates":counts[i],"duplicate_occurrences":CANDIDATES-counts[i],"proposal_count":proposal_counts[i],"accepted_count":CANDIDATES,
+                    "effective_sample_size":1.0/(0..CANDIDATES).map(|r|weights[i][r]*logs[i][r].exp()).sum::<f64>(),
+                    "sampled_direct_bound":TRAINING_TIMES as f64*scores[selected[i]].complete[i]+logs[i][selected[i]],"selected_occurrence":selected[i],
+                    "canonical_candidate_sha256":candidates.iter().map(|c|digest(&c.identity[i])).collect::<Vec<_>>(),
                     "weights":weights[i],"canonical_log_r":logs[i],"candidate_q_log_probability":candidates.iter().map(|c|c.log_q[i]+p.log_pb[i]-p.log_z[i]).collect::<Vec<_>>(),
                     "selecting_streams":selecting.iter().map(|s|s.streams[i].clone()).collect::<Vec<_>>(),"fresh_streams":scores.iter().map(|s|s.streams[i].clone()).collect::<Vec<_>>(),"head_seconds":scores.iter().map(|s|s.seconds).sum::<f64>()});
                 control[i]["replicates"].as_array_mut().unwrap().push(baseline_row);treatment[i]["replicates"].as_array_mut().unwrap().push(row);
@@ -203,7 +208,12 @@ fn native_surrogate_completion_diagnostic()->Result<(),String>{
     let manifest=verified_bundle_manifest(&input).map_err(|e|e.to_string())?;let resume=verified_training_resume(&input,&manifest).map_err(|e|e.to_string())?;
     let before=checksum(&input.join("model.bpk")).map_err(|e|e.to_string())?;let cohort_value:Value=read_json(&cohort)?;
     let mut indices=cohort_value["batches"].as_array().ok_or("missing fixed batches")?.iter().enumerate().map(|(i,b)|Ok((i,b["records"].as_array().ok_or("missing fixed records")?.len()))).collect::<Result<Vec<_>,String>>()?;
-    indices.sort_by_key(|&(i,n)|(n,i));let chosen=[indices.last().ok_or("empty cohort")?.0,indices[0].0];if chosen[0]==chosen[1]{return Err("two distinct fixed batches required".into());}
+    indices.sort_by_key(|&(i,n)|(n,i));let maximum=indices.last().ok_or("empty cohort")?.1;
+    let chosen=[indices.iter().find(|&&(_,n)|n==maximum).unwrap().0,indices[0].0];if chosen[0]==chosen[1]{return Err("two distinct fixed batches required".into());}
+    let mut stream_seeds=BTreeSet::new();
+    for pool in 0..POOLS{for rank in 0..CANDIDATES{if !stream_seeds.insert(stream(pool,rank,2,0,0)){return Err("selecting stream collision".into());}
+        for fresh in 0..FRESH{if !stream_seeds.insert(stream(pool,rank,4,fresh,0)){return Err("fresh stream collision".into());}}}
+        for fresh in 0..FRESH{if !stream_seeds.insert(stream(pool,CANDIDATES,3,fresh,0)){return Err("control stream collision".into());}}}
     let device=dre_core::gpu_device();let bundle=load_bundle(&input,&device).map_err(|e|e.to_string())?;let model=bundle.model;let config=bundle.config;
     let options:ProductionOptions=serde_json::from_value(resume.recorded_options.clone()).map_err(|e|e.to_string())?;
     let mut checked=options.checked_training_negatives.as_ref().map(|x|super::super::checked_training_negatives::CheckedTrainingNegatives::load(x,&config)).transpose()?;
@@ -221,7 +231,10 @@ fn native_surrogate_completion_diagnostic()->Result<(),String>{
     if checksum(&input.join("model.bpk")).map_err(|e|e.to_string())?!=before{return Err("diagnostic input weights changed".into());}
     let header=json!({"format":"dre-completion-diagnostic-1","model_sha256":before,"evaluator_sha256":checksum(&std::env::current_exe().map_err(|e|e.to_string())?).map_err(|e|e.to_string())?,
         "cohort":{"sha256":checksum(&cohort).map_err(|e|e.to_string())?,"document_count":control.len()},"completion_replicates":{"pools":POOLS,"fresh_scores":FRESH},
-        "checkpoint_step":resume.next_step,"chosen_batches":chosen,"candidate_count":CANDIDATES,"seed":SEED,"no_optimizer_constructed":true,"input_weights_unchanged":true});
+        "checkpoint_step":resume.next_step,"chosen_batches":chosen,"candidate_count":CANDIDATES,"seed":SEED,"stream_seed_inventory":stream_seeds.iter().map(u64::to_string).collect::<Vec<_>>(),
+        "cuda_memory":crate::train::production_memory::cuda_memory_snapshot(),"host_memory":crate::train::production_memory::memory_snapshot(),
+        "checked_negative_input":options.checked_training_negatives,
+        "no_optimizer_constructed":true,"input_weights_unchanged":true});
     for(law,rows)in [("original_hidden_conditioned_v1",control),("restricted_support_m4_checked_negative_v1",treatment)]{let mut report=header.clone();report["completion_law"]=json!(law);report["completion"]=json!({"documents":rows});report["timing"]=json!({"seconds":start.elapsed().as_secs_f64()});save(&output.with_extension(format!("{law}.json")),&report)?;}
     Ok(())
 }

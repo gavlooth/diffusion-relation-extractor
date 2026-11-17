@@ -16,10 +16,16 @@ const runtime=await json(root+'/runtime.json'),approval=await json(root+'/spread
 if(approval.targets_spread!==true||await sha(approval.path)!==approval.sha256)throw Error('Missing unchanged positive target-spread evidence');
 if(await sha(runtime.executable)!==runtime.executable_sha256)throw Error('Diagnostic executable bytes changed');
 const cohort=await json(runtime.cohort);const sorted=cohort.batches.map((batch,index)=>({index,count:batch.records.length})).sort((a,b)=>a.count-b.count||a.index-b.index);
-const chosen=[sorted.at(-1),sorted[0]];const count=chosen.reduce((n,x)=>n+x.count,0);
+const chosen=[sorted.find(x=>x.count===sorted.at(-1).count),sorted[0]];const count=chosen.reduce((n,x)=>n+x.count,0);
 if(documents!==count||runtime.cohort_document_count!==count||await sha(runtime.cohort)!==runtime.cohort_sha256)throw Error('Frozen cohort/cardinality changed');
 const reservation=await json('/home/christos/dre-scratch/experiments/runner.lock');
 if(!Number.isSafeInteger(reservation.pid)||!await Bun.file('/proc/'+reservation.pid+'/stat').exists())throw Error('Live runner reservation required');
+const leasePath=root+'/lease-'+reservation.pid+'.json';
+if(!await Bun.file(leasePath).exists())await Bun.write(leasePath,JSON.stringify({started:Date.now(),reservation})+'\n');
+const lease=await json(leasePath);
+if(lease.reservation.start!==reservation.start||lease.reservation.batch!==reservation.batch)throw Error('GPU lease identity differs');
+const remaining=Math.floor((lease.started+1800000-Date.now())/1000);
+if(remaining<=0)throw Error('Registered30-minute diagnostic lease exhausted; evidence incomplete');
 const active=Bun.spawn(['systemctl','--user','is-active','--quiet','dre-shared-scorer-20261101.service'],{stdout:'ignore',stderr:'ignore'});
 if(await active.exited===0)throw Error('Owner-paused production must remain stopped');
 const identity={model_sha256:await sha(bundle+'/model.bpk'),manifest_sha256:await sha(bundle+'/manifest.json'),cohort_sha256:runtime.cohort_sha256,evaluator_sha256:runtime.executable_sha256};
@@ -28,7 +34,7 @@ const laws={control:'original_hidden_conditioned_v1',treatment:'restricted_suppo
 const cached=prefix+'.'+laws[arm]+'.json';
 if(!await Bun.file(cached).exists()){
  await mkdir(root,{recursive:true});
- const child=Bun.spawn(['flock','-w','0','/tmp/dre-gpu.lock','timeout','--foreground','--signal=TERM','--kill-after=30','1800','taskset','-c','5-9,15-19',runtime.executable,
+ const child=Bun.spawn(['flock','-w','0','/tmp/dre-gpu.lock','timeout','--foreground','--signal=TERM','--kill-after=30',String(remaining),'taskset','-c','5-9,15-19',runtime.executable,
   '--ignored','--exact','train::production_loop::source_training::triplet::completion_target_diagnostic_tests::native_surrogate_completion_diagnostic','--nocapture','--test-threads=1'],
   {stdout:Bun.file(prefix+'.log'),stderr:'inherit',env:{...process.env,BURN_DEVICE:'cuda',DRE_H042_RUN:'1',DRE_H042_INPUT:bundle,DRE_H042_COHORT:runtime.cohort,DRE_H042_OUTPUT:prefix}});
  const code=await child.exited;if(code!==0)throw Error('H042 CUDA diagnostic exited '+code+'; production remains stopped');
