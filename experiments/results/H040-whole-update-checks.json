@@ -1,0 +1,16 @@
+{
+  "experiment":"H040-exact-alias-flow-performance",
+  "date":"2026-11-17",
+  "kind":"focused_exact_implementation_correctness",
+  "runtime_source_commit":"71c096e88bc1baf0d7ce61ea0c4c4990c0901289",
+  "result":"PASS_3_CPU_18_SPARK_CUDA_ACTUAL_CURRENT_SERVICE_CONTINUATION_PENDING",
+  "counts":{"cpu_passed":3,"cuda_passed":18,"ignored":0},
+  "evidence_root":"/home/christos/dre-scratch/gaussian-whole-update-20261117/artifacts-integrated",
+  "retained_evidence":["checks.json","checks-before-relations-amendment.json","remaining-six-checks.json","source-vjp-equal-mask.json","matched-mask-build-receipt.json"],
+  "backend_history":{"label":"MEASURED","cpu_prerequisite_failure":"The first relation-only CPU fixture reached unsupported custom domain_leaf before numerical assertions. Both readout fixtures use actual CUDA, with unchanged assertions/oracles/tolerances. The three completed CPU proofs were retained, not rerun."},
+  "memory_diagnostic":{"label":"MEASURED","case":"event_reduce_captured_scale_strided_tiles_untracked_cuda","seconds":1.4021599979999997,"sanitizer_errors":0,"interpretation":"One legal synthetic captured-scale CUDA case passed. This is not reproduction or proof of repair of the historical asynchronous CUDA700 writer, which remains unidentified."},
+  "gradient_comparison":{"label":"MEASURED plus READ FROM A SOURCE","original_failure":"FINAL source VJP0.024409108 versus0.022846326; identical failure on frozen pre-package79c39f69c02fc895f35265200318b2414dbd322a executable e684a4cebe03334d7ce8b4a338cd18e6476bc8dbab022da9872bed5e885b9ede.","source":"crates/dre-relations/src/learned_output.rs:24-34; same_entity.rs:288-294,434,497-513; src/train/production_triplet_tests.rs original fixture seeded once before consecutive executions.","cause":"The two compared executions consumed different active auxiliary dropout masks. SameEntityLinker depends on FINAL source only; their conditional losses and VJPs are different random functions.","repair":"Replay the same device seed immediately inside each test execution after model materialization. Keep dropout enabled, the complete objective, retained oracle and every original1e-3 assertion. Production RNG and gradients are unchanged.","proof_source_commit":"6e11e9a03d1d1ccd543cb55535a9de1d69c5a243","seconds":26.89492946,"inventories":[2,3],"forward_input_and_loss_differing_bits":0,"maximum_final_source_vjp_absolute_error":0.00000023841858,"maximum_early_source_vjp_absolute_error":0.000000029802322,"maximum_head_route_absolute_error":0.000000059604645,"maximum_prior_route_absolute_error":0.00000008940697,"component_sum_error":0,"model_gradient_defect_attribution":"RETRACTED: unmatched stochastic comparison, not a demonstrated missing model gradient.","temporary_probes":"Removed after the matched-mask proof; no diagnostic tensor retention or zero-probe additions remain in production source."},
+  "native_continuation":{"status":"PENDING_ACTUAL_INDEFINITE_SERVICE","source_checkpoint":7991,"policy":"One integrated activation from the existing durable native bundle. No extra model replay, migration, old/new comparison or quality evaluation."},
+  "performance_verdict":"UNMEASURED_FOR_CONSOLIDATED_PACKAGE; original warmed-repeat criterion superseded, not passed.",
+  "quality_verdict":null
+}

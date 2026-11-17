@@ -1647,44 +1647,14 @@ fn semantic_streamed_pair_context_and_definition_adjoints_real_production_rollou
         for (&a,&b) in adjoint.iter().zip(&oracle){
             assert!(a.is_finite()&&b.is_finite());assert!((a-b).abs()<1e-3*(1.0+b.abs()));
         }
-        for ((name,actual),(other,expected)) in streaming.source_forward.iter().zip(&retained.source_forward) {
-            assert_eq!(name,other);
-            let actual=host(actual.clone());let expected=host(expected.clone());
-            assert_eq!(actual.len(),expected.len());
-            let error=actual.iter().zip(&expected).map(|(&a,&b)|(a-b).abs()).fold(0.0f32,f32::max);
-            let bits=actual.iter().zip(&expected).filter(|(a,b)|a.to_bits()!=b.to_bits()).count();
-            eprintln!("source forward count={count} name={name} max_error={error} differing_bits={bits}");
-        }
-        let route_values=|routes:&[Tensor<3>;2]|routes.each_ref().map(|value|host(value.clone()));
-        let streamed_routes=route_values(streaming.final_source_routes.as_ref().unwrap());
-        let retained_routes=route_values(retained.final_source_routes.as_ref().unwrap());
-        for route in 0..2 {
-            let actual=&streamed_routes[route];let expected=&retained_routes[route];
-            let error=actual.iter().zip(expected).map(|(&a,&b)|(a-b).abs()).fold(0.0f32,f32::max);
-            eprintln!("source route count={count} route={route} max_error={error} index6={}/{} index382={}/{}",
-                actual[6],expected[6],actual[382],expected[382]);
-        }
-        for (name,adjoints,routes) in [("streaming",streaming.source_adjoints.as_ref().unwrap(),&streamed_routes),
-            ("retained",retained.source_adjoints.as_ref().unwrap(),&retained_routes)] {
-            let total=host(adjoints[1].clone());
-            let error=total.iter().zip(routes[0].iter().zip(&routes[1]))
-                .map(|(&total,(&head,&prior))|(total-(head+prior)).abs()).fold(0.0f32,f32::max);
-            eprintln!("source sum count={count} path={name} max_error={error}");
-        }
         let source=streaming.source_adjoints.take().expect("streamed local-context source adjoints");
         let source_oracle=retained.source_adjoints.take().expect("retained local-context source oracle");
-        let source_pairs=source.into_iter().zip(source_oracle)
-            .map(|(actual,expected)|(host(actual),host(expected))).collect::<Vec<_>>();
-        for (bank,(actual,expected)) in source_pairs.iter().enumerate() {
-            let worst=actual.iter().zip(expected).enumerate()
-                .map(|(index,(&a,&b))|(index,(a-b).abs()))
-                .max_by(|left,right|left.1.total_cmp(&right.1)).unwrap();
-            eprintln!("source VJP count={count} bank={bank} max_index={} actual={} expected={} max_error={}",
-                worst.0,actual[worst.0],expected[worst.0],worst.1);
+        for (actual,expected) in source.into_iter().zip(source_oracle){
+            let actual=host(actual);let expected=host(expected);
             assert!(actual.iter().any(|value|value.abs()>1e-9));
-            for (index,(&a,&b)) in actual.iter().zip(expected).enumerate(){
+            for (&a,&b) in actual.iter().zip(&expected){
                 assert!(a.is_finite()&&b.is_finite());
-                assert!((a-b).abs()<1e-3*(1.0+b.abs()),"attached local-context source VJP count={count} bank={bank} index={index}: {a} != {b}");
+                assert!((a-b).abs()<1e-3*(1.0+b.abs()),"attached local-context source VJP: {a} != {b}");
             }
         }
         let actual=streaming.gradients.take().unwrap();let expected=retained.gradients.take().unwrap();

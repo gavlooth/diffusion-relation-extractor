@@ -852,15 +852,6 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     let device = &encoded.h_final.device();
     let streaming = lifecycle.streaming();
     let mut result = JointObjective::zero(device, tokens);
-    #[cfg(test)]
-    {
-        for (name,value) in [("encoded_early",encoded.h_early.clone()),("encoded_final",encoded.h_final.clone())] {
-            let count=value.dims().into_iter().product::<usize>();
-            result.source_forward.push((name,value.inner().reshape([count])));
-        }
-        let count=encoded_relations.dims().into_iter().product::<usize>();
-        result.source_forward.push(("relations",encoded_relations.clone().inner().reshape([count])));
-    }
     let mut documents = Vec::new();
     for (row, indices) in physical.placement.iter().enumerate() {
         let mut query_counts = vec![0; indices.len()];
@@ -908,25 +899,12 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     // Their attached graph survives only for one final output-adjoint surrogate backward.
     let prior_source = if streaming { encoded.h_final.clone().detach() } else { encoded.h_final.clone() };
     let prior_source = if train_source && streaming { prior_source.require_grad() } else { prior_source };
-    #[cfg(test)]
-    let prior_source_probe=(!streaming&&train_source).then(||Tensor::zeros(prior_source.dims(),device).require_grad());
-    #[cfg(test)]
-    let prior_source=match &prior_source_probe {Some(probe)=>prior_source+probe.clone(),None=>prior_source};
     let (source_prior,token_priors)={
         let _phase=profile::phase("source_prior",||device.clone());
         let source_prior=model.prepare_source_prior(prior_source.clone(),&layout);
         let token_priors=model.source_token_priors(&source_prior,&layout);
         (source_prior,token_priors)
     };
-    #[cfg(test)]
-    {
-        let value=source_prior.cache.source.clone();let count=value.dims().into_iter().product::<usize>();
-        result.source_forward.push(("prior_cache_source",value.inner().reshape([count])));
-        for (name,value) in ["token_prior0","token_prior1","token_prior2","token_prior3"].into_iter().zip(&token_priors) {
-            let count=value.dims().into_iter().product::<usize>();
-            result.source_forward.push((name,value.clone().inner().reshape([count])));
-        }
-    }
     let mut token_prior_adjoint: [Option<Tensor<2>>; 4] = std::array::from_fn(|_| None);
     let mut h2_source_adjoint: Option<Tensor<3>> = None;
     let normalization_documents=examples.len().max(1);
@@ -1019,8 +997,6 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     }
     let state=state.detached_for(device.is_autodiff());let reference=reference.detached_for(device.is_autodiff());
     drop(first);drop(detached_cache);drop(detached);
-    #[cfg(test)]
-    let final_head_probe=(!streaming&&train_source).then(||Tensor::zeros(encoded.h_final.dims(),device).require_grad());
     {
         let pass_index=0;
         let _pass_context=profile::phase_scope(None,Some(1));
@@ -1028,8 +1004,6 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         let prepare_phase=profile::phase("denoising_pass.prepare",||device.clone());
         let early = if streaming { encoded.h_early.clone().detach() } else { encoded.h_early.clone() };
         let final_ = if streaming { encoded.h_final.clone().detach() } else { encoded.h_final.clone() };
-        #[cfg(test)]
-        let final_=match &final_head_probe {Some(probe)=>final_+probe.clone(),None=>final_};
         let early = if train_source && streaming { early.require_grad() } else { early };
         let final_ = if train_source && streaming { final_.require_grad() } else { final_ };
         let relations=if streaming {encoded_relations.clone().detach()}else{encoded_relations.clone()};
@@ -1049,11 +1023,6 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         drop(prepare_phase);
         let step={let _phase=profile::phase("denoising_pass.head",||device.clone());
             model.denoiser.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,None)?};
-        #[cfg(test)]
-        {
-            let count=step.hidden.dims().into_iter().product::<usize>();
-            result.source_forward.push(("head_hidden",step.hidden.clone().inner().reshape([count])));
-        }
         let (complete_ce,observed_ce)={
             let _phase=profile::phase("denoising_pass.clean_target",||device.clone());
             if collect_circuit_flows {
@@ -1114,14 +1083,6 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         // duplicate bases and evidence's circuit-logP feature are already detached.
         // Their original neural losses remain attached, but add no intrinsic flow.
         let loss=nll.clone()+negative.clone()+coverage.clone()+entity.clone()+duplicate.clone()+evidence.clone();
-        #[cfg(test)]
-        {
-            for (name,value) in [("complete_ce",complete_ce.clone()),("observed_ce",observed_ce.clone())] {
-                let count=value.dims().into_iter().product::<usize>();
-                result.source_forward.push((name,value.inner().reshape([count])));
-            }
-            result.source_forward.push(("attached_loss",loss.clone().inner()));
-        }
         let metrics_phase=profile::phase("step.metrics_readback",||device.clone());
         let document_values=batch*capacity;
         let values=host(Tensor::cat(vec![loss.clone().inner(),nll.clone().inner(),coverage.clone().inner(),
@@ -1200,10 +1161,6 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
                 relation_adjoint=relations.grad(&gradients).map(|gradient|gradient.detach());
                 early_adjoint=early.grad(&gradients).map(|gradient|gradient.detach());
                 final_adjoint=final_.grad(&gradients).map(|gradient|gradient.detach());
-                #[cfg(test)]
-                {result.final_source_routes=Some([
-                    final_adjoint.clone().unwrap_or_else(||Tensor::zeros(final_.dims(),device)),
-                    Tensor::zeros(final_.dims(),device)]);}
             }
             accumulator.accumulate(model, GradientsParams::from_grads(gradients, model));
         }
@@ -1232,8 +1189,6 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
             let gradients = surrogate.backward();
             if train_source {
                 if let Some(gradient) = prior_source.grad(&gradients) {
-                    #[cfg(test)]
-                    if let Some(routes)=result.final_source_routes.as_mut(){routes[1]=gradient.clone().detach();}
                     final_adjoint=Some(match final_adjoint.take(){
                         Some(previous)=>previous+gradient.detach(),None=>gradient.detach(),
                     });
@@ -1277,11 +1232,6 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
             let gradients = loss.backward();
             if train_source {
                 result.relation_adjoint=relation_probe.as_ref().and_then(|probe|probe.grad(&gradients)).map(|value|value.detach());
-                result.final_source_routes=Some([
-                    final_head_probe.as_ref().and_then(|probe|probe.grad(&gradients)).map(|gradient|gradient.detach())
-                        .unwrap_or_else(||Tensor::zeros(encoded.h_final.dims(),device)),
-                    prior_source_probe.as_ref().and_then(|probe|probe.grad(&gradients)).map(|gradient|gradient.detach())
-                        .unwrap_or_else(||Tensor::zeros(encoded.h_final.dims(),device))]);
                 result.source_adjoints = match (encoded.h_early.grad(&gradients), encoded.h_final.grad(&gradients)) {
                     (Some(early), Some(final_)) => Some([early.detach(), final_.detach()]),
                     _ => None,

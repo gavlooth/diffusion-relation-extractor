@@ -107,10 +107,6 @@ pub(crate) struct JointObjective {
     #[cfg(test)]
     pub source_adjoints:Option<[Tensor<3>;2]>,
     #[cfg(test)]
-    pub final_source_routes:Option<[Tensor<3>;2]>,
-    #[cfg(test)]
-    pub source_forward:Vec<(&'static str,Tensor<1>)>,
-    #[cfg(test)]
     pub relation_adjoint:Option<Tensor<2>>,
 }
 impl JointObjective {
@@ -121,10 +117,6 @@ impl JointObjective {
             timing:Default::default(),denoising_wall_seconds:[0.0;JOINT_METRIC_PASSES],
             #[cfg(test)]
             source_adjoints:None,
-            #[cfg(test)]
-            final_source_routes:None,
-            #[cfg(test)]
-            source_forward:Vec::new(),
             #[cfg(test)]
             relation_adjoint:None}
     }
