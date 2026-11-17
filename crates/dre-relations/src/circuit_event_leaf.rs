@@ -50,7 +50,7 @@ trait EventLeafOps: Backend {
 }
 #[cube]
 fn legal(coordinates: &View<i32>, known: &View<i32>, values: &View<i32>,
-    owner: usize, event: usize, alias: usize, #[comptime] field: usize, #[comptime] classes: usize) -> bool {
+    owner: usize, event: usize, alias: usize, #[comptime] field: usize, classes: usize) -> bool {
     let coordinate = coordinates[event * coordinates.stride(0) + alias * coordinates.stride(1)];
     let fixed = known[owner * known.stride(0) + field * known.stride(1)] != 0i32;
     let value = values[owner * values.stride(0) + field * values.stride(1)];
@@ -60,8 +60,12 @@ fn legal(coordinates: &View<i32>, known: &View<i32>, values: &View<i32>,
 fn forward_kernel(potential: &View<f32>, evidence: &View<f32>, table: &View<f32>,
     maximum: &View<f32>, normalizer: &View<f32>, offset: &View<f32>,
     owners: &View<i32>, coordinates: &View<i32>, known: &View<i32>, values: &View<i32>, output: &mut View<f32>,
-    #[comptime] field: usize, #[comptime] queries: usize, #[comptime] classes: usize,
-    #[comptime] rows: usize, #[comptime] positions: usize, #[comptime] has_evidence: bool) {
+    #[comptime] field: usize, queries_arg: InputScalar, classes_arg: InputScalar,
+    rows_arg: InputScalar, positions_arg: InputScalar, #[comptime] has_evidence: bool) {
+    let queries=usize::cast_from(queries_arg.get::<u64>());
+    let classes=usize::cast_from(classes_arg.get::<u64>());
+    let rows=usize::cast_from(rows_arg.get::<u64>());
+    let positions=usize::cast_from(positions_arg.get::<u64>());
     let index = ABSOLUTE_POS as usize;
     let states = table.shape(1);
     let aliases = coordinates.shape(1);
@@ -82,7 +86,7 @@ fn forward_kernel(potential: &View<f32>, evidence: &View<f32>, table: &View<f32>
             high = combined.high;
             low = combined.low;
         }
-        let row = if comptime!(rows == 1) { usize::cast_from(0u32) } else { owner / queries };
+        let row = if rows == 1 { usize::cast_from(0u32) } else { owner / queries };
         let weight = table[(row * positions + coordinate) * table.stride(0) + state * table.stride(1)];
         let weighted = add_pair(LogPair { high, low }, LogPair { high: weight, low: 0.0f32 });
         let centered = add_pair(weighted, LogPair { high: -maximum[owner * maximum.stride(0) + state * maximum.stride(1)], low: 0.0f32 });
@@ -102,7 +106,8 @@ fn forward_kernel(potential: &View<f32>, evidence: &View<f32>, table: &View<f32>
 // indices in every list; masked aliases are never linked or read by the VJP.
 #[cube(launch, address_type = "dynamic")]
 fn groups_kernel(owners: &View<i32>, coordinates: &View<i32>, known: &View<i32>, values: &View<i32>,
-    heads: &mut View<i32>, next: &mut View<i32>, #[comptime] field: usize, #[comptime] classes: usize) {
+    heads: &mut View<i32>, next: &mut View<i32>, #[comptime] field: usize) {
+    let classes=heads.shape(1);
     let owner = ABSOLUTE_POS as usize;
     if owner >= heads.shape(0) { terminate!(); }
     for coordinate in 0..classes {
@@ -140,8 +145,8 @@ fn next_point(next: &View<i32>, point: usize) -> i32 {
     next[(point / next.shape(1)) * next.stride(0) + (point % next.shape(1)) * next.stride(1)]
 }
 #[cube(launch, address_type = "dynamic")]
-fn potential_backward_kernel(heads: &View<i32>, next: &View<i32>, grad: &View<f32>, output: &mut View<f32>,
-    #[comptime] classes: usize) {
+fn potential_backward_kernel(heads: &View<i32>, next: &View<i32>, grad: &View<f32>, output: &mut View<f32>) {
+    let classes=heads.shape(1);
     let index = ABSOLUTE_POS as usize;
     if index >= heads.shape(0) * classes { terminate!(); }
     let owner = index / classes;
@@ -158,7 +163,11 @@ fn potential_backward_kernel(heads: &View<i32>, next: &View<i32>, grad: &View<f3
 }
 #[cube(launch, address_type = "dynamic")]
 fn table_backward_kernel(heads: &View<i32>, next: &View<i32>, grad: &View<f32>, output: &mut View<f32>,
-    #[comptime] queries: usize, #[comptime] classes: usize, #[comptime] rows: usize, #[comptime] positions: usize) {
+    queries_arg: InputScalar, rows_arg: InputScalar, positions_arg: InputScalar) {
+    let queries=usize::cast_from(queries_arg.get::<u64>());
+    let rows=usize::cast_from(rows_arg.get::<u64>());
+    let positions=usize::cast_from(positions_arg.get::<u64>());
+    let classes=heads.shape(1);
     let index = ABSOLUTE_POS as usize;
     let states = output.shape(1);
     if index >= output.shape(0) * states { terminate!(); }
@@ -167,8 +176,8 @@ fn table_backward_kernel(heads: &View<i32>, next: &View<i32>, grad: &View<f32>, 
     let row = index / (states * positions);
     let mut total = 0.0f32;
     if coordinate < classes {
-        let first = if comptime!(rows == 1) { usize::cast_from(0u32) } else { row * queries };
-        let last = if comptime!(rows == 1) { heads.shape(0) } else { first + queries };
+        let first = if rows == 1 { usize::cast_from(0u32) } else { row * queries };
+        let last = if rows == 1 { heads.shape(0) } else { first + queries };
         for owner in first..last {
             let mut point = heads[owner * heads.stride(0) + coordinate * heads.stride(1)];
             while point >= 0i32 {
@@ -182,8 +191,8 @@ fn table_backward_kernel(heads: &View<i32>, next: &View<i32>, grad: &View<f32>, 
     output[at] = total;
 }
 #[cube(launch, address_type = "dynamic")]
-fn normalizer_backward_kernel(heads: &View<i32>, next: &View<i32>, grad: &View<f32>, output: &mut View<f32>,
-    #[comptime] classes: usize) {
+fn normalizer_backward_kernel(heads: &View<i32>, next: &View<i32>, grad: &View<f32>, output: &mut View<f32>) {
+    let classes=heads.shape(1);
     let index = ABSOLUTE_POS as usize;
     let states = output.shape(1);
     if index >= output.shape(0) * states { terminate!(); }
@@ -200,6 +209,10 @@ fn normalizer_backward_kernel(heads: &View<i32>, next: &View<i32>, grad: &View<f
     }
     let at = owner * output.stride(0) + state * output.stride(1);
     output[at] = total;
+}
+// Document lengths/packing are launch metadata, not new kernel identities.
+fn dimension(value:usize)->InputScalar {
+    InputScalar::new(value as u64,cubecl::ir::UIntKind::U64)
 }
 fn dispatch(client: &Client, elements: usize) -> CubeCount {
     let blocks = elements.div_ceil(128);
@@ -224,7 +237,7 @@ impl EventLeafOps for CubeBackend {
                 potential.into_tensor_arg(), evidence.into_tensor_arg(), table.into_tensor_arg(), maximum.into_tensor_arg(),
                 normalizer.into_tensor_arg(), offset.into_tensor_arg(), owners.into_tensor_arg(), coordinates.into_tensor_arg(),
                 known.into_tensor_arg(), values.into_tensor_arg(), output.clone().into_tensor_arg(),
-                field, queries, classes, rows, positions, has_evidence);
+                field, dimension(queries), dimension(classes), dimension(rows), dimension(positions), has_evidence);
         }
         output
     }
@@ -243,22 +256,22 @@ impl EventLeafOps for CubeBackend {
             groups_kernel::launch(&client, dispatch(&client, owner_count), CubeDim::new_1d(128),
                 circuit_address_type([&owners, &coordinates, &known, &values, &heads, &next]),
                 owners.into_tensor_arg(), coordinates.into_tensor_arg(), known.into_tensor_arg(), values.into_tensor_arg(),
-                heads.clone().into_tensor_arg(), next.clone().into_tensor_arg(), field, classes);
+                heads.clone().into_tensor_arg(), next.clone().into_tensor_arg(), field);
         }
         if potential_grad && dp.shape().num_elements() > 0 {
             potential_backward_kernel::launch(&client, dispatch(&client, dp.shape().num_elements()), CubeDim::new_1d(128),
                 circuit_address_type([&heads, &next, &grad, &dp]), heads.clone().into_tensor_arg(), next.clone().into_tensor_arg(),
-                grad.clone().into_tensor_arg(), dp.clone().into_tensor_arg(), classes);
+                grad.clone().into_tensor_arg(), dp.clone().into_tensor_arg());
         }
         if table_grad && dt.shape().num_elements() > 0 {
             table_backward_kernel::launch(&client, dispatch(&client, dt.shape().num_elements()), CubeDim::new_1d(128),
                 circuit_address_type([&heads, &next, &grad, &dt]), heads.clone().into_tensor_arg(), next.clone().into_tensor_arg(),
-                grad.clone().into_tensor_arg(), dt.clone().into_tensor_arg(), queries, classes, rows, positions);
+                grad.clone().into_tensor_arg(), dt.clone().into_tensor_arg(), dimension(queries), dimension(rows), dimension(positions));
         }
         if normalizer_grad && dn.shape().num_elements() > 0 {
             normalizer_backward_kernel::launch(&client, dispatch(&client, dn.shape().num_elements()), CubeDim::new_1d(128),
                 circuit_address_type([&heads, &next, &grad, &dn]), heads.into_tensor_arg(), next.into_tensor_arg(),
-                grad.into_tensor_arg(), dn.clone().into_tensor_arg(), classes);
+                grad.into_tensor_arg(), dn.clone().into_tensor_arg());
         }
         (dp, dt, dn)
     }

@@ -27,15 +27,16 @@ trait EventReduceOps:Backend {
     fn event_reduce_backward(high:FloatTensor<Self>,low:FloatTensor<Self>,groups:IntTensor<Self>,stats:FloatTensor<Self>,gradient:FloatTensor<Self>,width:usize)->FloatTensor<Self>;
 }
 #[cube(launch,address_type="dynamic")]
-fn forward_kernel(high:&View<f32>,low:&View<f32>,indices:&View<i32>,offsets:&View<i32>,output:&mut View<f32>,stats:&mut View<f32>,#[comptime] width:usize) {
+fn forward_kernel(high:&View<f32>,low:&View<f32>,indices:&View<i32>,offsets:&View<i32>,output:&mut View<f32>,stats:&mut View<f32>,width_arg:InputScalar,#[comptime] indexed:bool) {
+    let width=usize::cast_from(width_arg.get::<u64>());
     let index=ABSOLUTE_POS as usize;let states=high.shape(1);let groups=output.shape(0);
     if index>=groups*states{terminate!();}
     let state=index%states;let group=index/states;
-    let first=if comptime!(width==0){usize::cast_from(offsets[group*offsets.stride(0)])}else{group*width};
-    let last=if comptime!(width==0){usize::cast_from(offsets[(group+1)*offsets.stride(0)])}else{first+width};
+    let first=if comptime!(indexed){usize::cast_from(offsets[group*offsets.stride(0)])}else{group*width};
+    let last=if comptime!(indexed){usize::cast_from(offsets[(group+1)*offsets.stride(0)])}else{first+width};
     let mut maximum=f32::cast_from(f32::NEG_INFINITY);let mut residual=0.0f32;
     for item in first..last {
-        let row=if comptime!(width==0){usize::cast_from(indices[item*indices.stride(0)])}else{item};
+        let row=if comptime!(indexed){usize::cast_from(indices[item*indices.stride(0)])}else{item};
         let h=high[row*high.stride(0)+state*high.stride(1)];
         let l=low[row*low.stride(0)+state*low.stride(1)];
         if h.is_nan()||l.is_nan()||h>maximum||(h==maximum&&l>residual) {
@@ -46,7 +47,7 @@ fn forward_kernel(high:&View<f32>,low:&View<f32>,indices:&View<i32>,offsets:&Vie
     let mut result_high=f32::cast_from(f32::NEG_INFINITY);let mut result_low=0.0f32;
     if maximum!=f32::NEG_INFINITY {
         for item in first..last {
-            let row=if comptime!(width==0){usize::cast_from(indices[item*indices.stride(0)])}else{item};
+            let row=if comptime!(indexed){usize::cast_from(indices[item*indices.stride(0)])}else{item};
             sum+=((high[row*high.stride(0)+state*high.stride(1)]-maximum)
                 +(low[row*low.stride(0)+state*low.stride(1)]-residual)).exp();
         }
@@ -60,11 +61,12 @@ fn forward_kernel(high:&View<f32>,low:&View<f32>,indices:&View<i32>,offsets:&Vie
     stats[at]=maximum;stats[at+stride]=residual;stats[at+2*stride]=inverse;
 }
 #[cube(launch,address_type="dynamic")]
-fn backward_kernel(high:&View<f32>,low:&View<f32>,groups:&View<i32>,stats:&View<f32>,gradient:&View<f32>,output:&mut View<f32>,#[comptime] width:usize) {
+fn backward_kernel(high:&View<f32>,low:&View<f32>,groups:&View<i32>,stats:&View<f32>,gradient:&View<f32>,output:&mut View<f32>,width_arg:InputScalar,#[comptime] indexed:bool) {
+    let width=usize::cast_from(width_arg.get::<u64>());
     let index=ABSOLUTE_POS as usize;let states=high.shape(1);
     if index>=high.shape(0)*states{terminate!();}
     let row=index/states;let state=index%states;
-    let group=if comptime!(width==0){usize::cast_from(groups[row*groups.stride(0)])}else{row/width};
+    let group=if comptime!(indexed){usize::cast_from(groups[row*groups.stride(0)])}else{row/width};
     let at=group*stats.stride(0)+state*stats.stride(1);let maximum=stats[at];let mut value=0.0f32;
     if maximum!=f32::NEG_INFINITY {
         let residual=stats[at+stats.stride(2)];let inverse=stats[at+2*stats.stride(2)];
@@ -88,7 +90,7 @@ impl EventReduceOps for CubeBackend {
             forward_kernel::launch(&client,dispatch(&client,g*k),CubeDim::new_1d(128),
                 circuit_address_type([&high,&low,&indices,&offsets,&result,&stats]),
                 high.into_tensor_arg(),low.into_tensor_arg(),indices.into_tensor_arg(),offsets.into_tensor_arg(),
-                result.clone().into_tensor_arg(),stats.clone().into_tensor_arg(),width);
+                result.clone().into_tensor_arg(),stats.clone().into_tensor_arg(),InputScalar::new(width as u64,cubecl::ir::UIntKind::U64),width==0);
         }
         (result,stats)
     }
@@ -97,7 +99,8 @@ impl EventReduceOps for CubeBackend {
         if high.shape().num_elements()>0 {
             backward_kernel::launch(&client,dispatch(&client,high.shape().num_elements()),CubeDim::new_1d(128),
                 circuit_address_type([&high,&low,&groups,&stats,&gradient,&result]),high.into_tensor_arg(),low.into_tensor_arg(),
-                groups.into_tensor_arg(),stats.into_tensor_arg(),gradient.into_tensor_arg(),result.clone().into_tensor_arg(),width);
+                groups.into_tensor_arg(),stats.into_tensor_arg(),gradient.into_tensor_arg(),result.clone().into_tensor_arg(),
+                InputScalar::new(width as u64,cubecl::ir::UIntKind::U64),width==0);
         }
         result
     }
