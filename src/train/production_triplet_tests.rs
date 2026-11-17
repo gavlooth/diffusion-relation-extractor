@@ -1645,6 +1645,29 @@ fn semantic_streamed_pair_context_and_definition_adjoints_real_production_rollou
         for (&a,&b) in adjoint.iter().zip(&oracle){
             assert!(a.is_finite()&&b.is_finite());assert!((a-b).abs()<1e-3*(1.0+b.abs()));
         }
+        for ((name,actual),(other,expected)) in streaming.source_forward.iter().zip(&retained.source_forward) {
+            assert_eq!(name,other);
+            let actual=host(actual.clone());let expected=host(expected.clone());
+            assert_eq!(actual.len(),expected.len());
+            let error=actual.iter().zip(&expected).map(|(&a,&b)|(a-b).abs()).fold(0.0f32,f32::max);
+            let bits=actual.iter().zip(&expected).filter(|(a,b)|a.to_bits()!=b.to_bits()).count();
+            eprintln!("source forward count={count} name={name} max_error={error} differing_bits={bits}");
+        }
+        let route_values=|objective:&JointObjective|objective.final_source_routes.as_ref().unwrap().each_ref()
+            .map(|value|host(value.clone()));
+        let streamed_routes=route_values(&streaming);let retained_routes=route_values(&retained);
+        for route in 0..2 {
+            let actual=&streamed_routes[route];let expected=&retained_routes[route];
+            let error=actual.iter().zip(expected).map(|(&a,&b)|(a-b).abs()).fold(0.0f32,f32::max);
+            eprintln!("source route count={count} route={route} max_error={error} index6={}/{} index382={}/{}",
+                actual[6],expected[6],actual[382],expected[382]);
+        }
+        for (name,objective,routes) in [("streaming",&streaming,&streamed_routes),("retained",&retained,&retained_routes)] {
+            let total=host(objective.source_adjoints.as_ref().unwrap()[1].clone());
+            let error=total.iter().zip(routes[0].iter().zip(&routes[1]))
+                .map(|(&total,(&head,&prior))|(total-(head+prior)).abs()).fold(0.0f32,f32::max);
+            eprintln!("source sum count={count} path={name} max_error={error}");
+        }
         let source=streaming.source_adjoints.take().expect("streamed local-context source adjoints");
         let source_oracle=retained.source_adjoints.take().expect("retained local-context source oracle");
         let source_pairs=source.into_iter().zip(source_oracle)
