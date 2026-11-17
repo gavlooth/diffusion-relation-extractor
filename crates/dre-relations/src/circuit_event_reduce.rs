@@ -200,4 +200,61 @@ mod tests {
         assert_eq!(reduce(LogValue::from_tensor(Tensor::zeros([0,states],&device)),indices,offsets,
             crate::plan::int(vec![],[0],&device)).dims(),[0,states]);
     }
+    #[test]
+    #[ignore="Captured-scale CUDA memory diagnostic; requires DRE_TEST_GPU=1"]
+    fn event_reduce_captured_scale_strided_tiles_untracked_cuda() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+        let device=dre_core::gpu_device();
+        // These are observed ordinary-event cardinalities, not a reconstruction
+        // of the absent failing-document shape or the originating CUDA writer.
+        for (count,rows,tiles) in [(19_885usize,65_530usize,32usize),(3_419,18_524,10)] {
+            let states=64usize;
+            let groups=(0..rows).map(|row|(row%count) as i32).collect::<Vec<_>>();
+            let mut expected=vec![0.0f64;count*states];
+            let mut pieces=Vec::new();
+            for first in (0..rows).step_by(2048) {
+                let last=(first+2048).min(rows);
+                let mut values=Vec::with_capacity((last-first)*states*2);
+                for row in first..last {for state in 0..states {
+                    let group=groups[row] as usize;
+                    let high=if group%101==0 {f32::NEG_INFINITY}else{-((row%17+state%5) as f32)*0.25};
+                    let low=(row%3) as f32*0.0625;
+                    values.extend([high,low]);
+                    expected[group*states+state]+=((high+0.125) as f64+(low+0.125) as f64).exp();
+                }}
+                // A real device producer followed by component-strided views,
+                // matching the score/cat/reduce shape pattern rather than a
+                // contiguous substitute for the interleaved high/low storage.
+                let packed=Tensor::<3>::from_data(TensorData::new(values,[last-first,states,2]),&device)+0.125;
+                pieces.push(LogValue::new(
+                    packed.clone().slice([0..last-first,0..states,0..1]).reshape([last-first,states]),
+                    packed.slice([0..last-first,0..states,1..2]).reshape([last-first,states])));
+            }
+            assert_eq!(pieces.len(),tiles);
+            let scores=LogValue::cat(pieces,0);
+            let (indices,offsets)=host_layout(&groups,count,&device);
+            let output=reduce(scores,indices,offsets,crate::plan::int(groups,[rows],&device));
+            // The plain forward intentionally discards its unused stats output.
+            // An independent allocation/read asks the runtime to respect all
+            // outstanding producers before any storage can be reused.
+            let scratch=Tensor::<3>::from_data(
+                TensorData::new(vec![0.375f32;count*states*3],[count,states,3]),&device);
+            let scratch_values=scratch.to_data().try_to_vec_as::<f32>().unwrap();
+            assert!(scratch_values.iter().all(|value|*value==0.375));
+            let high=output.high.to_data().try_to_vec_as::<f32>().unwrap();
+            let low=output.low.to_data().try_to_vec_as::<f32>().unwrap();
+            for index in 0..expected.len() {
+                if expected[index]==0.0 {
+                    assert_eq!(high[index],f32::NEG_INFINITY);
+                    assert_eq!(low[index],0.0);
+                } else {
+                    let actual=high[index] as f64+low[index] as f64;
+                    let reference=expected[index].ln();
+                    assert!((actual-reference).abs()<2e-5,
+                        "group/state {index}: {actual} != {reference}");
+                }
+            }
+            println!("CAPTURED_SCALE_MEMORY_DIAGNOSTIC groups={count} alternatives={rows} states={states} tiles={tiles}; synthetic legal layouts, not an exact crash replay");
+        }
+    }
 }
