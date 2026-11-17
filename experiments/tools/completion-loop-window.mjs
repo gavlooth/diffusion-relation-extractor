@@ -15,9 +15,10 @@ const env={...process.env,PATH:'/home/christos/.bun/bin:/home/christos/.cargo/bi
  CUDA_CACHE_MAXSIZE:'8589934592',CUDA_CACHE_PATH:'/home/christos/dre-scratch/cubecl/cuda-driver-v8-ce5733ab24576ef9ab4ab702b7ab0420072f41f5',CUBECL_ENVIRONMENT:'triplet-exact-output-20261031-radius24',DRE_COMPLETION_DIAGNOSTIC_COHORT:root+'/cohort.json'};
 let child;
 async function command(args,{log,extraEnv={},allowFailure=false,group=false}={}){
- const output=log?Bun.file(log):'pipe';
+ const file=log?await open(log,'w'):null,output=file?.fd??'pipe';
  child=Bun.spawn(args,{env:{...env,...extraEnv},stdout:output,stderr:log?output:'pipe',detached:group});
  const proc=child;const text=log?'':await new Response(proc.stdout).text();const error=log?'':await new Response(proc.stderr).text();const code=await proc.exited;
+ if(file)await file.close();
  if(child===proc)child=undefined;if(code&&!allowFailure)throw Error(`${args.join(' ')} exited ${code}: ${error}`);return {code,text:text.trim(),error};
 }
 const system=(...args)=>command(['systemctl','--user',...args]);
@@ -40,7 +41,7 @@ async function main(){const mode=process.argv[2];
   await copyBundle(production+'/latest',root+'/current');const before=await productionHashes();await save(root+'/production-before.json',before);
   const executable=(await readFile(root+'/executable','utf8')).trim();
   await save(root+'/runtime.json',{started:new Date().toISOString(),executable,executable_sha256:await sha(executable),
-   build_source:'4a76762f7fd2660429e2bf1d9831103cc1d70981',build_log_sha256:await sha(root+'/build.log'),
+   build_source:(await readFile(root+'/build-source','utf8')).trim(),build_log_sha256:await sha(root+'/build.log'),
    source_sha256:await sha(root+'/source/src/train/completion_loop_diagnostic_tests.rs'),
    gpu:(await command(['nvidia-smi','--query-gpu=name,driver_version,memory.total','--format=csv,noheader'])).text,
    environment:Object.fromEntries(Object.entries(env).filter(([key])=>/^(BURN_|DRE_|CUDA_|CUBECL_|RUST_)/.test(key)))});

@@ -110,16 +110,16 @@ pub(super) fn loss(step:&dre_relations::triplet_head::TripletStep,complete:Tenso
     })
 }
 
-struct Norm<'a>{grads:&'a GradientsParams,seen:BTreeSet<u64>,sums:Vec<Tensor<1>>,present:usize}
+struct Norm<'a>{grads:&'a GradientsParams,seen:BTreeSet<u64>,present:usize}
 impl ModuleVisitor for Norm<'_> {
     fn visit_float<const D:usize>(&mut self,p:&Param<Tensor<D>>) {
-        if self.seen.insert(p.id.val()) {if let Some(g)=self.grads.get::<D>(p.id) {self.present+=1;self.sums.push(g.powf_scalar(2.0).sum());}}
+        if self.seen.insert(p.id.val())&&self.grads.get::<D>(p.id).is_some() {self.present+=1;}
     }
 }
 fn gradient_norm(model:&RelationExtractor,grads:&GradientsParams)->Value {
-    let mut norm=Norm{grads,seen:BTreeSet::new(),sums:Vec::new(),present:0};model.denoiser.visit(&mut norm);
-    let squared=if norm.sums.is_empty(){0.0}else{f64::from(host(Tensor::cat(norm.sums,0).sum())[0])};
-    json!({"l2":squared.sqrt(),"parameters_with_adjoint":norm.present,"parameter_tensors":norm.seen.len(),
+    let mut norm=Norm{grads,seen:BTreeSet::new(),present:0};model.denoiser.visit(&mut norm);
+    let l2=crate::train::production_gradient::global_gradient_norm(&model.denoiser,grads);
+    json!({"l2":l2,"parameters_with_adjoint":norm.present,"parameter_tensors":norm.seen.len(),
         "scope":"all model.denoiser parameters, including intrinsic circuit logits; excludes encoder, source prior and definition projection"})
 }
 fn path(key:&str)->Result<PathBuf,String>{std::env::var(format!("DRE_COMPLETION_DIAGNOSTIC_{key}")).map(PathBuf::from).map_err(|e|e.to_string())}

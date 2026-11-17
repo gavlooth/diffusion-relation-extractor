@@ -12,14 +12,14 @@ function percentile(xs,p){const values=[...xs].sort((a,b)=>a-b),index=p*(values.
 function rng(seed){let value=seed>>>0;return()=>{value+=0x6D2B79F5;let x=value;x=Math.imul(x^(x>>>15),x|1);x^=x+Math.imul(x^(x>>>7),x|61);return ((x^(x>>>14))>>>0)/4294967296;};}
 function summary(xs){if(xs.some(x=>!Number.isFinite(x)))throw Error('Nonfinite metric');const random=rng(20261117),samples=[];
  for(let repeat=0;repeat<20000;repeat++){let total=0;for(let i=0;i<xs.length;i++)total+=xs[Math.floor(random()*xs.length)];samples.push(total/xs.length);}
- return {mean:mean(xs),sd:Math.sqrt(xs.reduce((s,x)=>s+(x-mean(xs))**2,0)/(xs.length-1)),ci95:[percentile(samples,.025),percentile(samples,.975)],min:Math.min(...xs),max:Math.max(...xs)};}
+ return {batches:xs.length,mean:mean(xs),sd:Math.sqrt(xs.reduce((s,x)=>s+(x-mean(xs))**2,0)/(xs.length-1)),ci95:[percentile(samples,.025),percentile(samples,.975)],min:Math.min(...xs),max:Math.max(...xs)};}
 function metrics(batch,group){const component=batch.components.find(x=>x.component===group);if(!component)throw Error('Missing component');const docs=component.documents;
  if(docs.some(x=>x.entropy_is_tracked!==false))throw Error('Entropy unexpectedly tracked');
  const sum=field=>docs.reduce((s,x)=>s+x[field],0),slots=sum(group+'_slots');
- if(!slots)throw Error('No '+group+' control slots');
- const ce=sum(group+'_ce_objective')*batch.documents/slots,entropy=sum(group+'_entropy_objective')*batch.documents/slots;
- return {slots,ce_per_slot:ce,entropy_term_per_slot:entropy,net_per_slot:ce+entropy,q_entropy_per_slot:sum(group+'_q_entropy_nats')/slots,
- empty_share:sum(group+'_empty_mass')/slots,relation_share:sum(group+'_relation_mass')/slots,
+ const rate=value=>slots?value/slots:null;
+ const ce=rate(sum(group+'_ce_objective')*batch.documents),entropy=rate(sum(group+'_entropy_objective')*batch.documents);
+ return {slots,ce_per_slot:ce,entropy_term_per_slot:entropy,net_per_slot:slots?ce+entropy:null,q_entropy_per_slot:rate(sum(group+'_q_entropy_nats')),
+ empty_share:rate(sum(group+'_empty_mass')),relation_share:rate(sum(group+'_relation_mass')),
  ce_gradient_l2:component.ce_gradient.l2,entropy_gradient_l2:component.entropy_gradient.l2,
  observed_ce_per_gold_slot:sum('observed_ce_unweighted')/sum('gold_slots'),direct_documents:docs.filter(x=>x.direct).length,
  ce_document_mean:sum(group+'_ce_objective'),entropy_document_mean:sum(group+'_entropy_objective')};}
@@ -30,7 +30,11 @@ for(let i=0;i<pre.batches.length;i++){
   pre:{unknown:metrics(a,'unknown'),gold:metrics(a,'gold')},current:{unknown:metrics(b,'unknown'),gold:metrics(b,'gold')}});
 }
 for(const group of ['unknown','gold'])for(const metric of Object.keys(paired[0].pre[group])){
- const a=paired.map(x=>x.pre[group][metric]),b=paired.map(x=>x.current[group][metric]);tables[group][metric]={pre:summary(a),current:summary(b),paired_change:summary(b.map((x,i)=>x-a[i]))};}
+ const eligible=paired.filter(x=>x.pre[group][metric]!==null&&x.current[group][metric]!==null);
+ if(eligible.length<2)throw Error('Fewer than two paired batches for '+group+'/'+metric);
+ const a=eligible.map(x=>x.pre[group][metric]),b=eligible.map(x=>x.current[group][metric]);
+ tables[group][metric]={pre:summary(a),current:summary(b),paired_change:summary(b.map((x,i)=>x-a[i])),
+  not_applicable_batches:paired.filter(x=>!eligible.includes(x)).map(x=>({batch:x.batch,reason:'no slots in this annotation group; forward/backward retained, per-slot rate undefined'}))};}
 const fingerprint=async name=>createHash('sha256').update(await readFile(directory+'/'+name)).digest('hex');
 const result={kind:'read-only completion-target diagnostic',date:'2026-11-17',checkpoints:{pre:{step:pre.checkpoint_step,model_sha256:pre.model_sha256,manifest_sha256:pre.manifest_sha256},current:{step:current.checkpoint_step,model_sha256:current.model_sha256,manifest_sha256:current.manifest_sha256}},
  cohort_sha256:pre.cohort_sha256,batches:paired,summary:tables,uncertainty:{method:'paired percentile bootstrap over the same ten training batches, 20000 resamples, seed20261117',summary:'unweighted mean of batch per-slot rates and logical-batch gradient norms',limitations:'Batch and one-completion-draw variation only, not checkpoint or training-seed uncertainty. Shape-selected batches are not an unbiased training-stream sample.'},
