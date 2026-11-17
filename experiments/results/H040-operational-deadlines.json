@@ -1,0 +1,13 @@
+{
+  "experiment":"H040-exact-alias-flow-performance",
+  "kind":"prospective operational details, before all device execution",
+  "date":"2026-11-17",
+  "baseline_source":"79c39f69c02fc895f35265200318b2414dbd322a",
+  "candidate_source":"51ecd11cb3e76ce71bec7a05e478d1fe1c3716de",
+  "observed_input_context":{"native_source_cursor":7973,"existing_next_update":7974,"seconds":1866.05849831,"tokens":8183,"logical_documents":192,"physical_microbatches":6,"interpretation":"Actual production workload context, not operation-fixture runtime or candidate speed evidence."},
+  "limits_seconds":{"whole_operation_fixture":1800,"other_focused_cuda":600,"native_verification_per_arm":3600,"native_timed_per_arm":7200,"file_comparison":600,"absolute_window":14400},
+  "operation_fixture":"Two actual-native-counter-derived shapes, two warmups plus three measured repetitions per arm:20 total operations. Inputs/oracles/counts/tolerances unchanged. Initial draft runner's unexecuted600second guess replaced prospectively for this whole fixture only.",
+  "critic":{"decision":"approved","scope":"pre-execution operational adjustment only","requirements":"Every individual timeout is capped by the absolute240minute window. Timeout/incomplete repeats means inconclusive/no deployment, never omission/retry/automatic extension. Unconditional current-service restoration remains required."},
+  "build_history":"Original499a00d baseline failed five test-harness API diagnostics before device use; the same three-line public API repair is committed independently on unchanged-math baseline and partition candidate. Failed logs retained. No production math changed by this harness repair.",
+  "quality_verdict":null
+}
