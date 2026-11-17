@@ -1,0 +1,36 @@
+{
+  "experiment": "H040-exact-alias-flow-performance",
+  "kind": "pure_fp64_math_not_model_runtime",
+  "cases": [
+    {
+      "name": "singletons",
+      "aliases": 3,
+      "groups": 3,
+      "channels": 2,
+      "width": 2,
+      "passed": true
+    },
+    {
+      "name": "interleaved_unequal",
+      "aliases": 6,
+      "groups": 3,
+      "channels": 2,
+      "width": 2,
+      "passed": true
+    },
+    {
+      "name": "absent_support",
+      "aliases": 4,
+      "groups": 2,
+      "channels": 2,
+      "width": 2,
+      "passed": true
+    }
+  ],
+  "cells": 52,
+  "max_absolute_error": 0,
+  "invalid_partitions_rejected": 4,
+  "tolerance": 1e-12,
+  "analytic_probability_tolerance": 2e-13,
+  "reason": "FP64 epsilon times small reduction lengths; identical finite arithmetic and exact log-zero fan-in. Four independent intrinsic flows still require CUDA tests."
+}

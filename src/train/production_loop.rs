@@ -409,8 +409,13 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                 }
                 check_phase_log(&phase_log)?;
             }
+            #[cfg(all(test,feature="cuda"))]
+            production_update_replay_tests::observe_before_clip(&model,&accumulated,circuit_flows.as_ref(),
+                step,&hash,&examples,&plans)?;
             let (grads,norm)={let _phase=profile::phase("gradient_norm_clip",||device.clone());
                 let (grads,norm)=clip_neural_gradients(&model,&model.denoiser.joint_circuit,accumulated,config.train.optimizer.gradient_clip_norm);
+                #[cfg(all(test,feature="cuda"))]
+                production_update_replay_tests::observe_after_clip(&model,&grads,norm,config.train.optimizer.gradient_clip_norm)?;
                 recovery.finish_gradient_clip(&model,&grads);
                 (grads,norm)};
             if objective_failure.is_none()&&norm.is_finite()&&loss.is_finite(){
@@ -479,7 +484,11 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         }
     }
     state.elapsed_seconds=elapsed_before+started.elapsed().as_secs_f64();state.loader=loader_snapshot(&loader,&bundled_tokenizer)?;
+    #[cfg(all(test,feature="cuda"))]
+    let replay_save_phase=profile::phase("replay.final_native_save",||device.clone());
     save_production_bundle(&options.output,"latest",&model,&config,&tokenizer_files,&optimizer,&state).map_err(|e|e.to_string())?;
+    #[cfg(all(test,feature="cuda"))]
+    drop(replay_save_phase);
     log(&mut metrics,json!({"kind":"finish","step":state.next_step,"consumed_tokens":state.consumed_tokens,"best_f1":state.best_f1,
         "selection_score":state.latest_f1,"selection_score_identity":state.selection_score_identity,
         "memory_guard":memory_guard.checkpoint_requested(),"elapsed_seconds":state.elapsed_seconds}))?;
@@ -595,6 +604,10 @@ mod source_training;
 pub(crate) use source_training::{gold_likelihood,triplet_objective,triplet_plans};
 use source_training::{triplet_slot_count,JOINT_METRIC_WIDTH,JOINT_METRIC_VALUES,denoising_report,
     denoising_values_report,accumulate_denoising_metrics};
+
+#[cfg(all(test,feature="cuda"))]
+#[path="production_update_replay_tests.rs"]
+mod production_update_replay_tests;
 
 #[cfg(test)]
 mod phase_telemetry_tests {
