@@ -48,7 +48,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap,BTreeSet};
 use std::io::{BufRead,BufReader};
 use burn::store::{bridge,burn_pack::Reader};
-use dre_relations::circuit_logflow::LogCircuitFlows;
+use dre_relations::joint_circuit::LogCircuitFlows;
 use sha2::{Digest,Sha256};
 use super::super::checkpoint_bundle::{checksum,verified_bundle_manifest,verified_training_resume,
     is_intrinsic_parameter,MANIFEST_FILE,WEIGHTS_FILE};
@@ -169,7 +169,7 @@ fn parameter_identities(bundle:&Path)->Result<BTreeMap<u64,ParameterIdentity>,St
     let mut result=BTreeMap::new();
     for tensor in tensors {
         if let Some(id)=tensor.param_id {
-            require(result.insert(id,ParameterIdentity{name:tensor.name,shape:tensor.shape}).is_none(),"duplicate native parameter ID")?;
+            require(result.insert(id,ParameterIdentity{name:tensor.name,shape:tensor.shape.to_vec()}).is_none(),"duplicate native parameter ID")?;
         }
     }
     Ok(result)
@@ -627,7 +627,7 @@ fn compare_pack(reference:&Path,candidate:&Path,file:&str,stats:&mut NumericComp
             format!("{file} tensor name/ID/shape/dtype differs: {}",a.name))?;
         if matches!(a.dtype,burn::tensor::DType::F32|burn::tensor::DType::F16|burn::tensor::DType::BF16){
             let a_data=bridge::to_data(a).map_err(|e|e.to_string())?;let b_data=bridge::to_data(b).map_err(|e|e.to_string())?;
-            require(a_data.shape==b_data.shape&&a_data.shape==a.shape,format!("{file}.{} payload shape differs",a.name))?;
+            require(a_data.shape()==b_data.shape()&&a_data.shape()==&a.shape,format!("{file}.{} payload shape differs",a.name))?;
             let location=format!("{file}.{}",a.name);
             for (index,(a,b)) in a_data.iter::<f32>().zip(b_data.iter::<f32>()).enumerate(){
                 stats.value(f64::from(a),f64::from(b),&location,index as u64,TENSOR_TOLERANCE,true,false);
