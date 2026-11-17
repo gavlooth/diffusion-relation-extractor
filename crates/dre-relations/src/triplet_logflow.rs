@@ -11,9 +11,9 @@ impl AxisSupport {
 }
 enum RoleSupport {Independent([AxisSupport;2]),Inventory(BTreeSet<[usize;2]>)}
 impl RoleSupport {
-    fn count(&self)->Result<usize,String> {match self {
-        Self::Independent(axes)=>axes[0].count.checked_mul(axes[1].count).ok_or_else(||"canonical projected support cardinality overflow".into()),
-        Self::Inventory(pairs)=>Ok(pairs.len()),
+    fn count(&self)->Option<usize> {match self {
+        Self::Independent(axes)=>axes[0].count.checked_mul(axes[1].count),
+        Self::Inventory(pairs)=>Some(pairs.len()),
     }}
     fn contains(&self,pair:[usize;2])->bool {match self {
         Self::Independent(axes)=>axes[0].contains(pair[0])&&axes[1].contains(pair[1]),Self::Inventory(pairs)=>pairs.contains(&pair),
@@ -25,14 +25,24 @@ impl RoleSupport {
 }
 struct Support {empty:bool,relations:BTreeSet<usize>,roles:[RoleSupport;2]}
 impl Support {
-    fn positive_count(&self)->Result<usize,String> {
-        self.relations.len().checked_mul(self.roles[0].count()?).and_then(|n|n.checked_mul(self.roles[1].count().ok()?))
-            .ok_or_else(||"canonical event support cardinality overflow".into())
+    // Overflow means strictly more events than any materialized union can contain,
+    // not an invalid support. Keep zero and singleton tests exact.
+    fn positive_count(&self)->Option<usize> {
+        let counts=[Some(self.relations.len()),self.roles[0].count(),self.roles[1].count()];
+        if counts.contains(&Some(0)) {return Some(0);}
+        counts.into_iter().try_fold(1usize,|n,count|n.checked_mul(count?))
     }
     fn contains(&self,value:[usize;5])->bool {
         self.relations.contains(&value[0])&&self.roles[0].contains([value[1],value[2]])&&self.roles[1].contains([value[3],value[4]])
     }
 }
+/// Index each alternative once, preserving its original order within its group.
+fn alternative_rows(groups:usize,ids:&[i64])->Vec<Vec<usize>> {
+    let mut rows=vec![Vec::new();groups];
+    for (row,&group) in ids.iter().enumerate() {rows[group as usize].push(row);}
+    rows
+}
+
 impl TripletStep {
     fn flow_support(&self,owner:usize,known:[bool;5])->Result<Support,String> {
         let reference=self.flow_reference.as_ref().ok_or("raw flow query requires canonical field reference metadata")?;
@@ -72,10 +82,10 @@ impl TripletStep {
         if gold.groups==0 {return Ok(Vec::new());}
         let reference=self.flow_reference.as_ref().ok_or("raw flow query requires canonical field reference metadata")?;
         let mut informative=Vec::with_capacity(gold.groups);
-        for group in 0..gold.groups {
-            let rows=gold.alternative_groups().iter().enumerate().filter_map(|(row,&id)|(id as usize==group).then_some(row)).collect::<Vec<_>>();
+        let grouped=alternative_rows(gold.groups,gold.alternative_groups());
+        for (group,rows) in grouped.into_iter().enumerate() {
             let owner=gold.queries()[rows[0]] as usize;let known:[bool;5]=gold.known_fields()[group*5..group*5+5].try_into().unwrap();
-            let support=self.flow_support(owner,known)?;let count=support.positive_count()?;
+            let support=self.flow_support(owner,known)?;let count=support.positive_count();
             let empty_covered=!support.empty||(!known[1..].iter().any(|&known|known)&&rows.iter().any(|&row|!known[0]||gold.coordinates()[row*5] as usize==self.no_relation));
             let mut covered=BTreeSet::new();
             for row in rows {
@@ -92,7 +102,7 @@ impl TripletStep {
                 if known[1..].iter().any(|&known|known) {for &byte in &bytes[row] {insert(byte);}}
                 else {insert([0;4]);}
             }
-            informative.push(!(empty_covered&&covered.len()==count));
+            informative.push(!(empty_covered&&Some(covered.len())==count));
         }
         Ok(informative)
     }
@@ -132,9 +142,9 @@ impl TripletStep {
         let mut empty_identity=Vec::with_capacity(owner_count);let mut unique=Vec::<i64>::with_capacity(owner_count*5);
         for owner in 0..owner_count {
             if self.context.slot_documents[owner/queries][owner%queries].is_none() {empty_identity.push(false);unique.extend([-1;5]);continue;}
-            let support=self.flow_support(owner,[true;5])?;let positive=support.positive_count()?;
-            empty_identity.push(support.empty&&positive==0);
-            let singleton=if !support.empty&&positive==1 {
+            let support=self.flow_support(owner,[true;5])?;let positive=support.positive_count();
+            empty_identity.push(support.empty&&positive==Some(0));
+            let singleton=if !support.empty&&positive==Some(1) {
                 let relation=*support.relations.first().unwrap();let subject=support.roles[0].singleton().unwrap();let object=support.roles[1].singleton().unwrap();
                 let endpoints=[subject[0],subject[1],object[0],object[1]];
                 let mut value=[-1i64;5];value[0]=relation as i64;let mut valid=true;
@@ -157,5 +167,37 @@ impl TripletStep {
         let informative=empty.bool_or(positive).bool_not();
         Ok(sampling.raw_event_query(self.prepared(),&safe,relations,raw_spans,&valid,self.byte_projection(),&self.context,
             self.byte_log_evidence.as_ref(),self.no_relation,&informative))
+    }
+}
+
+#[cfg(test)]
+mod support_tests {
+    use super::*;
+    #[test]
+    fn large_canonical_support_is_informative_without_cardinality_overflow() {
+        let role=||RoleSupport::Independent([AxisSupport{fixed:None,count:21000};2]);
+        let mut support=Support{empty:true,relations:(0..96).collect(),roles:[role(),role()]};
+        assert_eq!(support.positive_count(),None);
+        assert!(support.contains([95,20999,20999,20999,20999]));
+        assert_ne!(support.positive_count(),Some(1));
+        support.relations.clear();
+        assert_eq!(support.positive_count(),Some(0));
+        let role=||RoleSupport::Independent([AxisSupport{fixed:Some(7),count:1};2]);
+        support=Support{empty:false,relations:[3].into(),roles:[role(),role()]};
+        assert_eq!(support.positive_count(),Some(1));
+    }
+    #[test]
+    fn linear_group_index_matches_rescan_with_interleaved_alternatives() {
+        let ids=(0..65530).map(|row|((row*17)%19885) as i64).collect::<Vec<_>>();
+        let grouped=alternative_rows(19885,&ids);
+        for group in [0,1,17,19884] {
+            assert_eq!(grouped[group],ids.iter().enumerate()
+                .filter_map(|(row,&id)|(id as usize==group).then_some(row)).collect::<Vec<_>>());
+        }
+        assert_eq!(grouped.iter().map(Vec::len).sum::<usize>(),ids.len());
+        for (group,rows) in grouped.iter().enumerate() {
+            assert!(rows.windows(2).all(|pair|pair[0]<pair[1]));
+            assert!(rows.iter().all(|&row|ids[row] as usize==group));
+        }
     }
 }
