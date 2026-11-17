@@ -1,11 +1,50 @@
 #!/usr/bin/env bun
 // H042 fixed-checkpoint adapter for runner.mjs; never starts production.
-import {readFile,copyFile,mkdir} from 'node:fs/promises';
+import {readFile,copyFile,mkdir,open,rename} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
+import {dirname} from 'node:path';
 const root='/home/christos/dre-scratch/H042-surrogate-completion';
 const cohortSha='297a2f6ea1b6e63de9bf96932b135a249ce87cf51c1c32ffac9e4592eb131947';
 const json=async path=>JSON.parse(await readFile(path,'utf8'));
 const sha=async path=>{const hash=createHash('sha256');for await(const chunk of Bun.file(path).stream())hash.update(chunk);return hash.digest('hex');};
+async function saveAtomic(path,value){
+ if(await Bun.file(path).exists())throw Error('Refusing to replace saved diagnostic evidence: '+path);
+ const temporary=path+'.tmp-'+process.pid,file=await open(temporary,'wx');
+ try{await file.writeFile(JSON.stringify(value)+'\n');await file.sync();}finally{await file.close();}
+ await rename(temporary,path);
+ const directory=await open(dirname(path),'r');try{await directory.sync();}finally{await directory.close();}
+}
+async function collectBatches(child,prefix,chosen,identity,checkpointStep,started){
+ const sink=Bun.file(prefix+'.log').writer(),decoder=new TextDecoder(),states=new Map(chosen.map(item=>[item.index,{expected:item.count,count:0,micros:new Set()}]));
+ let pending='',previousEnd=started,completed=0;
+ try{
+  for await(const chunk of child.stdout){
+   sink.write(chunk);await sink.flush();pending+=decoder.decode(chunk,{stream:true});
+   let newline;
+   while((newline=pending.indexOf('\n'))>=0){
+    const line=pending.slice(0,newline);pending=pending.slice(newline+1);
+    const match=/^H042_SCORED checkpoint=(\d+) batch=(\d+) micro=(\d+) documents=(\d+)$/.exec(line);
+    if(!match)continue;
+    const [,step,batch,micro,documents]=match.map(Number),state=states.get(batch);
+    if(step!==checkpointStep||!state||state.micros.has(micro))throw Error('Unexpected completed diagnostic microbatch');
+    state.micros.add(micro);state.count+=documents;
+    if(state.count>state.expected)throw Error('Completed diagnostic batch exceeds frozen cardinality');
+    if(state.count!==state.expected)continue;
+    const ended=Date.now(),seconds=(ended-previousEnd)/1000;previousEnd=ended;
+    const text=await readFile(prefix+'.progress.jsonl','utf8'),lastNewline=text.lastIndexOf('\n');
+    const rows=text.slice(0,lastNewline).split('\n').filter(row=>row.includes('"kind":"completed_microbatch"')).map(JSON.parse).filter(row=>row.batch===batch);
+    const control=rows.flatMap(row=>row.control),treatment=rows.flatMap(row=>row.treatment);
+    if(control.length!==state.expected||treatment.length!==state.expected)throw Error('Durable batch evidence is incomplete');
+    const path=prefix+'.batch-'+batch+'.json',summary={role,batch,checkpoint_step:step,documents:state.count,seconds,
+     wall_scope:completed===0?'Native process start through first batch completion, including checkpoint load and CUDA warmup':'Previous batch completion through this batch completion',
+     report:path,hard_cap_seconds:7200,...identity};
+    await saveAtomic(path,{format:'dre-completion-batch-1',...summary,control,treatment});
+    if(completed===0)await saveAtomic(root+'/first-batch-'+role+'.json',summary);
+    completed++;console.log('H042_BATCH_COMPLETE '+JSON.stringify(summary));
+   }
+  }
+ }finally{await sink.end();}
+}
 const values=new Map();const args=process.argv.slice(2);
 for(let i=0;i<args.length;i+=2){if(!args[i]?.startsWith('--')||!args[i+1]||values.has(args[i]))throw Error('Expected unique --key value arguments');values.set(args[i],args[i+1]);}
 const required=name=>{const value=values.get(name);if(!value)throw Error('Missing '+name);return value;};
@@ -22,12 +61,12 @@ if(documents!==98||count!==98||runtime.cohort_document_count!==98||runtime.cohor
 const resume=await json(bundle+'/resume.json');if(role==='pre'&&resume.next_step!==7992)throw Error('Pre-onset checkpoint is not7992');
 const reservation=await json('/home/christos/dre-scratch/experiments/runner.lock');
 if(!Number.isSafeInteger(reservation.pid)||!await Bun.file('/proc/'+reservation.pid+'/stat').exists())throw Error('Live runner reservation required');
-const leasePath=root+'/lease-'+reservation.pid+'.json';
+const leasePath=root+'/lease-'+reservation.pid+'-'+role+'.json';
 if(!await Bun.file(leasePath).exists())await Bun.write(leasePath,JSON.stringify({started:Date.now(),reservation})+'\n');
 const lease=await json(leasePath);
 if(lease.reservation.start!==reservation.start||lease.reservation.batch!==reservation.batch)throw Error('GPU lease identity differs');
-const remaining=Math.floor((lease.started+1800000-Date.now())/1000)-30;
-if(remaining<=0)throw Error('Registered30-minute diagnostic lease exhausted, including termination allowance; evidence incomplete');
+const remaining=Math.floor((lease.started+7200000-Date.now())/1000)-30;
+if(remaining<=0)throw Error('Checkpoint diagnostic120-minute hard cap exhausted, including termination allowance; evidence incomplete');
 const active=Bun.spawn(['systemctl','--user','is-active','--quiet','dre-shared-scorer-20261101.service'],{stdout:'ignore',stderr:'ignore'});
 if(await active.exited===0)throw Error('Owner-paused production must remain stopped');
 const identity={model_sha256:await sha(bundle+'/model.bpk'),manifest_sha256:await sha(bundle+'/manifest.json'),cohort_sha256:runtime.cohort_sha256,evaluator_sha256:runtime.executable_sha256};
@@ -35,12 +74,14 @@ const prefix=root+'/cache-'+role+'-'+createHash('sha256').update(JSON.stringify(
 const laws={control:'original_hidden_conditioned_v1',treatment:'restricted_support_m4_checked_negative_v1'};
 const cached=prefix+'.'+laws[arm]+'.json';
 if(!await Bun.file(cached).exists()){
- if(await Bun.file(prefix+'.progress.jsonl').exists())throw Error('Prior incomplete diagnostic evidence exists; no automatic retry');
+ if(await Bun.file(prefix+'.progress.jsonl').exists()||await Bun.file(prefix+'.log').exists())throw Error('Prior incomplete diagnostic evidence exists; no automatic retry');
  await mkdir(root,{recursive:true});
+ const started=Date.now();
  const child=Bun.spawn(['flock','-w','0','/tmp/dre-gpu.lock','timeout','--foreground','--signal=TERM','--kill-after=30',String(remaining),'taskset','-c','5-9,15-19',runtime.executable,
   '--ignored','--exact','train::production_loop::source_training::triplet::completion_target_diagnostic_tests::native_surrogate_completion_diagnostic','--nocapture','--test-threads=1'],
-  {stdout:Bun.file(prefix+'.log'),stderr:'inherit',env:{...process.env,BURN_DEVICE:'cuda',DRE_H042_RUN:'1',DRE_H042_ROLE:role,DRE_H042_INPUT:bundle,DRE_H042_COHORT:runtime.cohort,DRE_H042_OUTPUT:prefix}});
- const code=await child.exited;if(code!==0)throw Error('H042 CUDA diagnostic exited '+code+'; production remains stopped');
+  {stdout:'pipe',stderr:'inherit',env:{...process.env,BURN_DEVICE:'cuda',DRE_H042_RUN:'1',DRE_H042_ROLE:role,DRE_H042_INPUT:bundle,DRE_H042_COHORT:runtime.cohort,DRE_H042_OUTPUT:prefix}});
+ const [code]=await Promise.all([child.exited,collectBatches(child,prefix,chosen,identity,resume.next_step,started).catch(error=>{child.kill();throw error;})]);
+ if(code!==0)throw Error('H042 CUDA diagnostic exited '+code+'; production remains stopped');
 }
 const report=await json(cached);
 if(report.model_sha256!==identity.model_sha256||report.evaluator_sha256!==identity.evaluator_sha256||report.cohort.sha256!==identity.cohort_sha256||report.cohort.document_count!==count||report.completion_law!==laws[arm])throw Error('Cached diagnostic identities differ');
