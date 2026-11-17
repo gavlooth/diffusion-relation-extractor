@@ -1,0 +1,43 @@
+{
+  "scope": "Completed update windows; CUDA calls containing same-thread captured OSRT stacks only",
+  "limit": "These are partial nested OSRT stack associations, not CUDA callchains or coverage of all original builder sites. Full CUDA-call duration is associated with its selected captured stack; no extrapolation to uncovered calls.",
+  "coverage": [
+    {
+      "api": "cuEventSynchronize",
+      "calls": 14362,
+      "covered_calls": 0,
+      "host_seconds": 29.89411796800017,
+      "covered_host_seconds": 0
+    },
+    {
+      "api": "cuModuleLoadDataEx",
+      "calls": 2514,
+      "covered_calls": 2502,
+      "host_seconds": 25.03639105600001,
+      "covered_host_seconds": 25.02928796800001
+    },
+    {
+      "api": "cuLaunchKernel",
+      "calls": 1728788,
+      "covered_calls": 0,
+      "host_seconds": 108.74740502397101,
+      "covered_host_seconds": 0
+    }
+  ],
+  "by_count": [
+    {
+      "name": "cuModuleLoadDataEx / No captured model/backend Rust frame",
+      "calls": 2502,
+      "host_seconds": 25.02928796800001,
+      "representative_rust_frames": []
+    }
+  ],
+  "by_host_time": [
+    {
+      "name": "cuModuleLoadDataEx / No captured model/backend Rust frame",
+      "calls": 2502,
+      "host_seconds": 25.02928796800001,
+      "representative_rust_frames": []
+    }
+  ]
+}
