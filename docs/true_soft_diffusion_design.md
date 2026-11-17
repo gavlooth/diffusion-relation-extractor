@@ -201,6 +201,42 @@ The first variational gap is \(\mathrm{KL}(r\Vert p_\theta(X\mid B,C))\) for B. 
 
 **PROVEN — limit of naive partial-event loss:** In general, replacing complete NLL by \(-\log P_\theta(B\mid S_j)\) and omitting completion entropy is NOT the derived full-state diffusion bound: components corresponding to different unknown clean values have different bridges. The partial CPU fixture exhibits the missing-component issue. Keep the observed-event NLL as an additional own-exposure term only. Arbitrary missing labels do not identify the complete clean data law without further assumptions or complete-data evidence.
 
+### 6.4 Proposed H042 completion update — not implemented or admitted
+
+The owner selected surrogate-directed completion together with genuine checked-negative conditioning. This replaces automatic refresh from the current all-hidden conditional; it does not replace complete clean CE, remove free fields, assign missing labels EMPTY, change K12 or change the separate own-exposure objective. The measurement of pre-onset versus current target spread must finish first. If it finds no spread, stop this proposal before implementation and report that result.
+
+Write \(N=\bigcap_s\{X_s\notin F_s\}\), where \(F_s\) contains only distinct canonical facts genuinely checked false for this source document. Missing pairs, missing relations and unlabelled slots add nothing to \(F_s\). Positive NONE and incoherent positive endpoint assignments retain their existing clean support; EMPTY remains one canonical outcome. Close forbidden raw-boundary aliases before computing masses, and reject a genuine positive/negative contradiction rather than subtracting overlapping events twice.
+
+For a detached all-hidden circuit with shared root \(z\), let \(b_s(z)=P(B_s\mid z,H)\). An unconstrained slot has \(b_s=1\); an exhaustive spare slot has the existing EMPTY event. Let \(f_s(z)=P(B_s\cap F_s\mid z,H)\), evaluating a disjoint canonical union. Then
+\[
+ Z_{BN}=\sum_z P(z\mid H)\prod_s[b_s(z)-f_s(z)],\qquad
+ q_N(X)=\mathbf1_{B\cap N}(X)P(X\mid H)/Z_{BN}.
+\]
+Root/event ratios from the existing exact circuit queries supply these factors; stable log differences and compensated document sums are required. A nonpositive or nonfinite normalizer is an error, not a new negative label. Exact document rejection from \(P(X\mid H,B)\), accepting only \(N\), samples this law without inventing a fieldwise factorization. Expected proposals per accepted document are \(P(B\mid H)/Z_{BN}\); report the acceptance rate. This first implementation uses exact rejection, not a capped retry followed by a different law.
+
+The direct surrogate is \(C_\theta(X)=\sum_{j=1}^{12}E_{q_j(\cdot\mid X)}[-\log P_\theta(X\mid S_j)]\). Its unrestricted optimum is
+\[
+ r^*(X)=\mathbf1_{B\cap N}(X)e^{-C_{\bar\theta}(X)}
+ /\sum_{Y\in B\cap N}e^{-C_{\bar\theta}(Y)}.
+\]
+The proposed tractable approximation draws M=4 whole-document candidates independently from \(q_N\). Score each with one independently drawn uniform noise time and Gaussian state, \(\widehat C_i=12[-\log P_{\bar\theta}(X_i\mid S_{j_i})]\). This is unbiased for C before exponentiation; exponentiation introduces bias, so neither an exact E-step nor monotone improvement of C is asserted. The cheapest comparison must evaluate with fresh times/noise, never reuse these selecting scores.
+
+For the realized candidate pool and score draws \(U\), use log weights \(a_i=-\widehat C_i-\log q_N(X_i)\), normalize them by logsumexp and merge duplicate **canonical whole-document assignments**:
+\[
+ r_U(x)=\frac{\sum_{i:X_i=x}e^{a_i}}{\sum_i e^{a_i}},
+ \qquad \log r_U(x)=\operatorname{LSE}_{i:X_i=x}a_i-\operatorname{LSE}_ia_i.
+\]
+Sample one canonical completion from this law. Using a selected occurrence's log weight without merging duplicates would be wrong. All pool draws, selecting scores, probabilities and the selected clean assignment are detached and frozen during the attached update. The old q entropy is not the new entropy. Do not differentiate either entropy or selection weights.
+
+For every realized U this is a normalized completion law supported inside \(B\cap N\subseteq B\subseteq A\). Applying §6.3 conditionally on U and averaging preserves the direct upper inequality with \(E_{r_U}[C_\theta(X)+\log r_U(X)]\). Draw the attached branch/time/corruption independently of U; retain the existing half-branch factor, K multiplier, full canonical complete event, every free-field CE and intrinsic flow coefficient. The own-prefix branch uses the selected clean completion as its seed but retains its separately defined observed-event loss. No monotonicity of the auxiliary or own-exposure objectives follows.
+
+The pool entropy is at most log4; therefore a smaller reported \(-\log r_U\) alone is **not evidence of reduced latent spread**. Measure selected completions' unknown-slot surprisal under the original frozen exact \(q_N\), separating sampled gold alternatives, plus unknown positive-slot frequency. Across independent pools retain canonical duplicate counts, effective sample size and selecting-versus-fresh loss differences. Use paired canonical-document uncertainty and separately show checkpoint/batch variability; a document interval does not cover checkpoint uncertainty. Require a lower fresh direct expression, lower latent surprisal and no adverse gold-slot CE before implementation admission.
+
+Cost arithmetic, not a timing forecast: source encoding and matching are reused; four sequential detached head/circuit scoring passes and four accepted conditional draws are added per physical training microbatch, with no extra backward pass or encoder forward. Independent attached corruption replaces the score state, which is discarded immediately. Store only M canonical assignment/event tables and scalar weights, not M dense Gaussian states or M circuit graphs. Assignment storage is O(MQ) and alias-event storage is O(MA); root complement tables are O(QZ+FZ), where F counts checked-negative canonical events and Z=16 in production. At the configured padded-slot cap8192, M4 integer assignments with one relation and eight token/byte integers take at most2,359,296 bytes at64 bits per integer, excluding Vec/event metadata and aliases. One additional state-sized f32 scratch array costs the §10 formula: at the deliberately hypothetical Q2048,R638,n16000 it is529,514,496 bytes, not a measured production batch. Peak device memory should remain one sequential detached score pass plus the retained source caches, but exact live/backing peaks and wall time require Spark measurement. Rejection cost depends on genuine negative mass; the cheap tier must report it before accepting this design.
+
+Operational order: the initial GPU window is read-only diagnostic only and must restore the unchanged production binary/configuration. H041 deploys first. Only a surviving, independently reviewed H042 may then be implemented on that actual deployed source and deployed once, resuming the latest checkpoint with unchanged data/cursor/cadence. Observe a finite update and durable save; the next validations must still show first-step and last-step F1 together.
+
+
 ## 7. Exact training algorithm, one attached pass
 
 **PROVEN — objective definition:** Each optimizer update averages documents, not target-count-weighted events. The required direct term is \(F_{\bar\theta}(\theta)=\mathbb E_{r_{\bar\theta},j,q_j}[K(-\log P_\theta(X\mid S_j))+\log r_{\bar\theta}(X)]\). It upper-bounds observed-data negative log likelihood in expectation as above. The gradient treats r and the sampled state as fixed. The optional-in-mathematics but required-by-D4 own-exposure term is separately identified and does not replace or halve F.

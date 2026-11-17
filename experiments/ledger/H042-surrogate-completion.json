@@ -1,0 +1,62 @@
+{
+  "id": "H042-surrogate-completion",
+  "created": "2026-11-17T00:00:00Z",
+  "status": "registered",
+  "claim": "GUESS: selecting frozen canonical completions against an estimate of the actual K12 direct clean-CE surrogate, while conditioning on genuine checked-negative evidence, lowers the fresh-noise direct variational expression and latent-target surprisal without worsening gold-slot CE.",
+  "mechanism": "docs/true_soft_diffusion_design.md section6.4: M4 independent accepted whole-document draws from exact q_N=P_current(X|H,B,N), one unbiased uniform-time K*complete-CE score per candidate, self-normalized exp(-score-log q_N) weights, canonical duplicate merging and exact finite-pool log r. Selecting state/noise and all target law values are detached. Attached scoring uses independent times/noise. Preserve every free-field clean CE, half-branch/K factors, intrinsic flows, own-exposure and all D1-D10. q_N uses only genuinely checked false facts, exact shared-root complement normalization and uncapped exact rejection, never missing labels as negatives.",
+  "signature": [
+    {"metric":"completion:direct_bound","direction":"down","min_effect":0},
+    {"metric":"completion:latent_surprisal","direction":"down","min_effect":0}
+  ],
+  "guardrails": [
+    {"metric":"completion:gold_ce","direction":"not_up","tolerance":0}
+  ],
+  "confounders": [
+    "The prerequisite MeasureCompletionLoop must demonstrate current detached targets spread relative to the pre-onset checkpoint. If it does not, do not build this mechanism or run this entry; stop and report.",
+    "Finite-pool entropy is capped by log4, so a smaller -log r_U is not itself the latent-spread signature. Latent surprisal is selected unknown completion surprisal under the frozen original q_N, conditional on its sampled canonical gold values; also report unknown positive-slot frequency and independent-pool diversity.",
+    "One unbiased noisy score inside exp(-score) is not an unbiased approximation to exp(-C). Report selecting/fresh differences and effective sample size. Fresh evaluation uses independent indexed streams, never selecting noise. There is no monotone E-step theorem.",
+    "The conditional-on-pool completion law, not the marginal mixture over all random pools, supplies log r in the direct inequality. Merge all occurrences of an identical canonical document before computing selected log r.",
+    "Document bootstrap covers canonical document sampling only. Report the two checkpoints separately and paired batch variability. Two checkpoints cannot establish adapted quality or explain the historical recall collapse.",
+    "Unknown partial labels remain unknown. Forbid only genuine checked negatives and refuse contradictory evidence or undefined normalizers. Keep raw aliases, EMPTY versus positive NONE, incoherent positive support and shared-root dependence.",
+    "The existing runner/decide tools need an explicit completion-diagnostic report/metric surface; do not encode synthetic extraction counts, pretend diagnostics are F1, or modify old verdict semantics.",
+    "Gold-slot CE is evaluated on the same fixed observed canonical gold event at the fixed matching, not the chosen alternative or a shrinking target. Higher finite-pool entropy need not improve quality.",
+    "Four added detached head passes may be too costly. Report sequential live/backing memory, head/total seconds and negative-conditioning acceptance rate, not a made-up end-to-end slowdown.",
+    "Initial GPU execution is diagnostic-only with no optimizer updates or production writes. Acquire runner.lock and GPU lock, safely restore the unchanged production binary/configuration, and verify resumed training. H041 deploys before any full H042 change; that later source must be based on H041's actual deployed commit."
+  ],
+  "diagnostic_plan": {
+    "seed": 20261117,
+    "candidates": 4,
+    "independent_pools": 4,
+    "selecting_scores_per_candidate": 1,
+    "fresh_scores_per_candidate": 2,
+    "cohort": "/home/christos/dre-scratch/completion-loop-20261117/cohort.json",
+    "batch_selection": "Freeze the first largest and first smallest batch in the existing label/cursor-selected ten-batch cohort, before any H042 result. Use the same two batches and original record hashes at both checkpoints; never replace a failing or slow record.",
+    "control": "Original exact frozen P_current(X|H,B), evaluated with its own canonical log q, all original free-field targets and independent fresh noise.",
+    "treatment": "M4 q_N finite-pool law from section6.4, evaluated by exact expectation over its merged candidate weights with independent fresh noise. Report sampled-law estimator too, but the lower-variance exact pool expectation is primary.",
+    "latent_surprisal": "For the selected canonical gold assignment G, compute -log q_N(X_unknown|G) exactly from complete and G-plus-N canonical document masses. Average across independent pools, not entropy of four occurrences. Control uses the corresponding original q without N.",
+    "required_math_checks": "Before GPU, independent Bun finite-enumeration checks for shared-root B,N normalizer, canonical alias union, duplicate-merged r/log r, entropy, conditional-on-pool inequality and fresh-versus-selecting stream identities. This is arithmetic only, not a quality verdict.",
+    "resource_stop": "No production change in this comparison; total planned GPU pause30 minutes. On resource/time failure restore production and retain incomplete evidence, never silently trim the cohort, draw count or fresh evaluations. Build outside the pause."
+  },
+  "tests": [
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 15,
+      "purpose": "Latest frozen checkpoint, same fixed train-only batches, no optimizer update. Conditional pool expectation and paired document bootstrap on fresh direct expression, latent surprisal and gold CE.",
+      "control": {"kind":"fixed_checkpoint","bundle":"/home/christos/dre-scratch/completion-loop-20261117/current","eval":"/home/christos/dre-scratch/H042-surrogate-completion/completion-diagnostic.mjs","documents":128,"args":["--law","control","--checkpoint-role","current"]},
+      "treatment": {"kind":"fixed_checkpoint","bundle":"/home/christos/dre-scratch/completion-loop-20261117/current","eval":"/home/christos/dre-scratch/H042-surrogate-completion/completion-diagnostic.mjs","documents":128,"args":["--law","treatment","--checkpoint-role","current"]}
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 15,
+      "requires_survival": [0],
+      "purpose": "Pre-onset saved next_step7992, exactly the same records/matching procedure and budgets. It must also lower fresh direct expression and latent surprisal without an adverse gold CE; separate checkpoint result, not a pooled checkpoint-independent interval.",
+      "control": {"kind":"fixed_checkpoint","bundle":"/home/christos/dre-scratch/completion-loop-20261117/pre","eval":"/home/christos/dre-scratch/H042-surrogate-completion/completion-diagnostic.mjs","documents":128,"args":["--law","control","--checkpoint-role","pre"]},
+      "treatment": {"kind":"fixed_checkpoint","bundle":"/home/christos/dre-scratch/completion-loop-20261117/pre","eval":"/home/christos/dre-scratch/H042-surrogate-completion/completion-diagnostic.mjs","documents":128,"args":["--law","treatment","--checkpoint-role","pre"]}
+    }
+  ],
+  "decision_rule": {"command":"bun experiments/tools/runner.mjs --batch /home/christos/dre-scratch/H042-surrogate-completion/batch.json", "notes":"Runner invokes decide.mjs on genuine completion-diagnostic reports with explicit metric support. Required arithmetic checks and both SURVIVES verdicts precede implementation admission. A failed or indistinguishable primary signature stops this entry; no seed, pool, metric or tolerance tuning after exposure. Survival admits implementation only, not an adapted quality benefit."},
+  "review": {"status":"pending","notes":"Independent different-model falsification-critic review requested through Main before any calculation or GPU comparison."},
+  "decision": null
+}
