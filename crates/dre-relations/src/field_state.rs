@@ -168,23 +168,21 @@ impl FieldReference {
     pub fn logical_slot(&self,owner:usize)->Option<usize> { self.owners.get(owner)?.map(|slot|slot.logical_id) }
     pub fn endpoint_legal_mask(&self)->Tensor<3,Bool> { self.legal.clone() }
     fn document(&self,owner:usize)->&DocumentReference { &self.documents[self.owner_documents[owner]] }
-    fn project(&self,probabilities:Tensor<4>)->(Tensor<4>,Tensor<4>) {
-        let device=probabilities.device();let owners=self.batch*self.queries;
-        let probabilities=probabilities.reshape([owners,4,self.maximum]);
-        let mut token=Tensor::<3>::zeros([owners,4,self.width],&device);
-        let mut byte=Tensor::<3>::zeros([owners,4,self.classes],&device);
+    fn project(&self,probabilities:Tensor<3>)->(Tensor<3>,Tensor<3>) {
+        let device=probabilities.device(); let owners=self.batch*self.queries;
+        let probabilities=probabilities.reshape([owners,self.maximum]);
+        let mut token=Tensor::<2>::zeros([owners,self.width],&device);
+        let mut byte=Tensor::<2>::zeros([owners,self.classes],&device);
         for document in self.documents.iter() {
-            let count=document.owners.dims()[0];if count==0 {continue;}
-            let weights=if device.is_autodiff() {document.weights.clone().inner().autodiff().detach()}else{document.weights.clone().inner()};
-            let aliases=document.canonical.dims()[0];
-            let mass=probabilities.clone().select(0,document.owners.clone()).select(2,document.canonical.clone())
-                *weights.reshape([1,1,aliases]);
-            let tokens=Tensor::<3>::zeros([count,4,self.width],&device).select_assign(2,document.tokens.clone(),mass.clone(),IndexingUpdateOp::Add);
-            let bytes=Tensor::<3>::zeros([count,4,self.classes],&device).select_assign(2,document.bytes.clone(),mass,IndexingUpdateOp::Add);
+            let count=document.owners.dims()[0]; if count==0 { continue; }
+            let weights=if device.is_autodiff() { document.weights.clone().inner().autodiff().detach() } else { document.weights.clone().inner() };
+            let mass=probabilities.clone().select(0,document.owners.clone()).select(1,document.canonical.clone())*weights;
+            let tokens=Tensor::<2>::zeros([count,self.width],&device).select_assign(1,document.tokens.clone(),mass.clone(),IndexingUpdateOp::Add);
+            let bytes=Tensor::<2>::zeros([count,self.classes],&device).select_assign(1,document.bytes.clone(),mass,IndexingUpdateOp::Add);
             token=token.select_assign(0,document.owners.clone(),tokens,IndexingUpdateOp::Assign);
             byte=byte.select_assign(0,document.owners.clone(),bytes,IndexingUpdateOp::Assign);
         }
-        (token.reshape([self.batch,self.queries,4,self.width]),byte.reshape([self.batch,self.queries,4,self.classes]))
+        (token.reshape([self.batch,self.queries,self.width]),byte.reshape([self.batch,self.queries,self.classes]))
     }
 }
 
@@ -420,10 +418,12 @@ impl FieldState {
             self.endpoint_log.clone().mask_fill(endpoint_exempt,0.0).is_finite().all().reshape([1])],0).all().into_scalar::<bool>();
         if !finite { return Err("nonfinite Gaussian annotation state; no redraw, clamp, or support deletion is permitted".into()); }
         self.relation=self.relation_log.clone().exp();
-        let (tokens,bytes)=self.reference.project(self.endpoint_z());
-        self.token=std::array::from_fn(|field|tokens.clone().slice([0..batch,0..queries,field..field+1,0..self.reference.width])
-            .reshape([batch,queries,self.reference.width]));
-        self.byte=bytes;Ok(())
+        let probabilities=self.endpoint_z();let mut tokens=Vec::with_capacity(4);let mut bytes=Vec::with_capacity(4);
+        for field in 0..4 {
+            let probabilities=probabilities.clone().slice([0..batch,0..queries,field..field+1,0..maximum]).reshape([batch,queries,maximum]);
+            let (token,byte)=self.reference.project(probabilities);tokens.push(token);bytes.push(byte.unsqueeze_dim::<4>(2));
+        }
+        self.token=tokens.try_into().unwrap();self.byte=Tensor::cat(bytes,2);Ok(())
     }
     fn apply_points(&mut self,values:Tensor<3,Int>,mask:Tensor<3,Bool>) {
         let [batch,queries,labels]=self.relation_y.dims();let maximum=self.reference.maximum;let device=self.relation_y.device();
@@ -589,47 +589,13 @@ mod tests {
     }
     #[cfg(feature="cuda")]
     #[test]
-    #[ignore="Spark CUDA batched projection/mask oracle; requires DRE_TEST_GPU=1"]
-    fn batched_projection_aliases_padding_gradients_and_cached_masks_cuda() {
+    #[ignore="Spark CUDA cached immutable mask oracle; requires DRE_TEST_GPU=1"]
+    fn cached_support_complements_preserve_supplied_and_time_masks_cuda() {
         assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
         let device=dre_core::gpu_device().autodiff();
         for permuted in [false,true] {
             let (plan,domains,reference,assignments)=fixture(&device,permuted);
-            let [batch,queries,maximum]=reference.legal.dims();let owners=batch*queries;
-            let shape=[batch,queries,4,maximum];
-            let data=(0..owners*4*maximum).map(|i|(i%13) as f32*0.03125).collect::<Vec<_>>();
-            let input=float(data.clone(),shape,&device).require_grad();
-            let oracle=float(data,shape,&device).require_grad();
-            let legacy=|probabilities:Tensor<4>| {
-                let mut tokens=Vec::new();let mut bytes=Vec::new();
-                for field in 0..4 {
-                    let probabilities=probabilities.clone().slice([0..batch,0..queries,field..field+1,0..maximum]).reshape([owners,maximum]);
-                    let mut token=Tensor::<2>::zeros([owners,reference.width],&device);
-                    let mut byte=Tensor::<2>::zeros([owners,reference.classes],&device);
-                    for document in reference.documents.iter() {
-                        let count=document.owners.dims()[0];if count==0 {continue;}
-                        let weights=document.weights.clone().inner().autodiff().detach();
-                        let mass=probabilities.clone().select(0,document.owners.clone()).select(1,document.canonical.clone())*weights;
-                        let t=Tensor::<2>::zeros([count,reference.width],&device).select_assign(1,document.tokens.clone(),mass.clone(),IndexingUpdateOp::Add);
-                        let b=Tensor::<2>::zeros([count,reference.classes],&device).select_assign(1,document.bytes.clone(),mass,IndexingUpdateOp::Add);
-                        token=token.select_assign(0,document.owners.clone(),t,IndexingUpdateOp::Assign);
-                        byte=byte.select_assign(0,document.owners.clone(),b,IndexingUpdateOp::Assign);
-                    }
-                    tokens.push(token.reshape([batch,queries,1,reference.width]));
-                    bytes.push(byte.reshape([batch,queries,1,reference.classes]));
-                }
-                (Tensor::cat(tokens,2),Tensor::cat(bytes,2))
-            };
-            let (token,byte)=reference.project(input.clone());let (expected_token,expected_byte)=legacy(oracle.clone());
-            close(&values(token.clone()),&values(expected_token.clone()),1e-6);
-            close(&values(byte.clone()),&values(expected_byte.clone()),1e-6);
-            let objective=|token:Tensor<4>,byte:Tensor<4>| {
-                let tw=float((0..owners*4*reference.width).map(|i|i as f32*0.015625).collect(),token.dims(),&device);
-                let bw=float((0..owners*4*reference.classes).map(|i|(i%7) as f32*0.125).collect(),byte.dims(),&device);
-                (token*tw).sum()+(byte*bw).sum()
-            };
-            let actual=objective(token,byte).backward();let expected=objective(expected_token,expected_byte).backward();
-            close(&values(input.grad(&actual).unwrap()),&values(oracle.grad(&expected).unwrap()),1e-6);
+            let owners=plan.batch()*plan.slots_per_row();
             let mut state=FieldState::hidden(&plan,&domains,&reference,5,4).unwrap();
             let check=|state:&FieldState| {
                 assert_eq!(state.relation_illegal.to_data(),state.relation_legal.clone().bool_not().to_data());
