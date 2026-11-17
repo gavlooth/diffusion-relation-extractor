@@ -5,7 +5,8 @@
 //! targets. Contextual initial/root normalization is algebraically fused into
 //! `rho`; each transition occurrence crosses exactly one Eq.(11) RowNorm.
 use super::*;
-use crate::circuit_logflow::{cavity_reverse,logadd,logsum,reverse,scatter};
+use crate::circuit_logflow::{LogFlowGroups,cavity_reverse,logadd,logsum,reverse,scatter};
+use std::sync::Arc;
 #[path="circuit_logflow_api.rs"]
 mod api;
 #[cfg(test)]
@@ -27,7 +28,7 @@ enum Op {
     AliasUnion(Node,Tensor<1,Int>),
     Document(Node),
     Cavity(Node,Tensor<1,Int>),
-    Step(Node,LogValue<3>,Tensor<1,Int>),
+    Step(Node,LogValue<3>,Arc<LogFlowGroups>),
     Initial(Node,Tensor<1,Int>),
 }
 struct Entry { value:LogValue<3>,op:Op,adjoint:[Option<Tensor<3>>;2] }
@@ -36,13 +37,16 @@ struct Trace<'a> {
     entries:Vec<Entry>,
     transition:LogValue<3>,
     normalizer:LogValue<3>,
+    transition_log_probability:Tensor<3>,
     result:LogCircuitFlows,
 }
 impl<'a> Trace<'a> {
     fn new(prepared:&'a PreparedSharedRoot)->Self {
         let states=prepared.root.shape().2;let bank=prepared.tensor_event_bank();
-        Self {prepared,entries:Vec::new(),transition:bank.transition.clone().inner(),
-            normalizer:bank.transition_normalizer.clone().inner(),
+        let transition=bank.transition.clone().inner();
+        let normalizer=bank.transition_normalizer.clone().inner();
+        let transition_log_probability=(transition.clone()-normalizer.clone()).value();
+        Self {prepared,entries:Vec::new(),transition,normalizer,transition_log_probability,
             result:LogCircuitFlows::zero(&prepared.root.call.initial.high.clone().inner().device(),states)}
     }
     fn push(&mut self,value:LogValue<3>,op:Op)->Node {
@@ -114,8 +118,11 @@ impl<'a> Trace<'a> {
         let value=self.prepared.cavity.clone().inner().reshape([batch*queries,branches,1]).select(0,owners.clone());
         self.push(value.reshape([count,branches,1]),Op::Cavity(node,owners))
     }
-    fn step(&mut self,node:Node,emission:LogValue<3>,owner:Tensor<1,Int>)->Node {
-        let emission=emission.inner();let owner=owner.inner();
+    fn owner_groups(&self,owners:&Tensor<1,Int>)->Arc<LogFlowGroups> {
+        Arc::new(LogFlowGroups::new(owners.clone().inner(),self.transition.dims()[0]))
+    }
+    fn step(&mut self,node:Node,emission:LogValue<3>,groups:Arc<LogFlowGroups>)->Node {
+        let emission=emission.inner();let owner=groups.owners();
         #[cfg(any(test,feature="cpu-oracle"))]
         let cpu=self.transition.device()==Device::ndarray();
         #[cfg(not(any(test,feature="cpu-oracle")))]
@@ -130,7 +137,7 @@ impl<'a> Trace<'a> {
                 LogValue::new(transition.high.expand([rows,width,states,states]),transition.low.expand([rows,width,states,states])),
                 LogValue::new(normalizer.high.expand([rows,width,states,1]),normalizer.low.expand([rows,width,states,1])),true)
         }else {indexed_message_step_split(message,emission.clone(),owner.clone(),self.transition.clone(),self.normalizer.clone())};
-        self.push(output,Op::Step(node,emission,owner))
+        self.push(output,Op::Step(node,emission,groups))
     }
     fn initial(&mut self,node:Node,owners:Tensor<1,Int>)->Node {
         let rho=self.prepared.tensor_event_bank().rho.clone().inner().select(0,owners.clone());
@@ -152,8 +159,7 @@ impl<'a> Trace<'a> {
     }
     fn target_transition(&mut self,channel:usize,direct:Tensor<3>) {
         let states=self.prepared.root.shape().2;
-        let norm=(self.transition.clone()-self.normalizer.clone()).value();
-        let denominator=logsum(direct.clone(),2)+norm;
+        let denominator=logsum(direct.clone(),2)+self.transition_log_probability.clone();
         let direct=logsum(direct,0).reshape([states,states]);
         let denominator=logsum(denominator,0).reshape([states,states]);
         if channel==0 {
@@ -233,9 +239,9 @@ impl<'a> Trace<'a> {
                             .mask_fill(root.call.missing.clone().reshape([batch*queries,1,1]).expand([batch*queries,branches,1]),f32::NEG_INFINITY);
                         self.accumulate(parent,channel,gradient);
                     },
-                    Op::Step(parent,emission,owners)=> {
-                        let (parent,emission,owners)=(*parent,emission.clone(),owners.clone());
-                        let (input,counts)=reverse(self.value(parent),emission,owners,self.transition.clone(),self.normalizer.clone(),output,adjoint);
+                    Op::Step(parent,emission,groups)=> {
+                        let (parent,emission,groups)=(*parent,emission.clone(),Arc::clone(groups));
+                        let (input,counts)=reverse(self.value(parent),emission,&groups,self.transition.clone(),self.normalizer.clone(),output,adjoint);
                         self.target_transition(channel,counts);self.accumulate(parent,channel,input);
                     },
                     Op::Initial(parent,owners)=> {
@@ -256,22 +262,24 @@ impl<'a> Trace<'a> {
     }
     fn chain(&mut self,emissions:&[LogValue<3>;5],owners:&Tensor<1,Int>)->Node {
         let [rows,width,_]=emissions[0].dims();let mut node=self.zero(rows,width);
-        for field in (1..5).rev() {node=self.step(node,emissions[field].clone(),owners.clone());}
+        let groups=self.owner_groups(owners);
+        for field in (1..5).rev() {node=self.step(node,emissions[field].clone(),Arc::clone(&groups));}
         self.add(node,emissions[0].clone())
     }
     fn supplied(&mut self,starts:&[LogValue<3>;2],ends:&[LogValue<3>;2],weights:&[Tensor<2>;2],owners:&Tensor<1,Int>)->Node {
         let rows=owners.dims()[0];let states=self.prepared.root.shape().2;let mut block=self.zero(rows,1);
+        let groups=self.owner_groups(owners);
         for role in (0..2).rev() {
-            if role==0 {let zero=LogValue::from_tensor(Tensor::zeros([rows,1,states],&self.transition.device()));block=self.step(block,zero,owners.clone());}
+            if role==0 {let zero=LogValue::from_tensor(Tensor::zeros([rows,1,states],&self.transition.device()));block=self.step(block,zero,Arc::clone(&groups));}
             let width=starts[role].dims()[1];
             if width==0 {block=self.constant(LogValue::from_tensor(Tensor::full([rows,1,states],f32::NEG_INFINITY,&self.transition.device())));continue;}
             block=self.expand(block,[rows,width,states]);
-            block=self.step(block,ends[role].clone(),owners.clone());
+            block=self.step(block,ends[role].clone(),Arc::clone(&groups));
             block=self.add(block,starts[role].clone()+weights[role].clone().reshape([rows,width,1]));
             block=self.reduce(block,1);
         }
         let zero=LogValue::from_tensor(Tensor::zeros([rows,1,states],&self.transition.device()));
-        self.step(block,zero,owners.clone())
+        self.step(block,zero,groups)
     }
     fn conditioning_message(&mut self)->Node {
         let prepared=self.prepared;let (batch,queries,states)=prepared.root.shape();let rows=batch*queries;
@@ -323,7 +331,8 @@ impl<'a> Trace<'a> {
                 let weights=std::array::from_fn(|role|spans[role].factors.clone().inner().select(0,owners.clone()));
                 self.supplied(&starts,&ends,&weights,&owners)
             }else {
-                let mut node=self.zero(n,1);for field in (1..5).rev() {node=self.step(node,emission(field),owners.clone());}node
+                let groups=self.owner_groups(&owners);
+                let mut node=self.zero(n,1);for field in (1..5).rev() {node=self.step(node,emission(field),Arc::clone(&groups));}node
             };
             let message=if let Some(branch)=branch {
                 let known=event.fields[0].unknown.clone().inner().slice([first..last]).bool_not().reshape([n,1,1]).expand([n,1,states]);

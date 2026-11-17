@@ -396,12 +396,15 @@ fn branch_objective(complete_ce: Tensor<2>, observed_ce: Tensor<2>, log_r: Tenso
 }
 
 /// Log coefficients retain the logical-document mean and exact branch/K factors.
-/// Absent and opposite-branch cells are exact zero flow, represented by -infinity.
+/// A whole absent branch is structural log-zero, without allocating its tensor.
 fn branch_flow_log_weights(documents:&[Document],draws:&[TrainingDraw],batch:usize,capacity:usize,
-    logical_documents:usize,device:&Device)->[Tensor<2>;2] {
-    [branch_weights(documents,draws,batch,capacity,logical_documents,true,device).log()
-        +(dre_relations::triplet_head::TRIPLET_STEPS as f64).ln(),
-        branch_weights(documents,draws,batch,capacity,logical_documents,false,device).log()]
+    logical_documents:usize,device:&Device)->[Option<Tensor<2>>;2] {
+    [true,false].map(|direct|{
+        documents.iter().zip(draws).any(|(_,draw)|draw.direct==direct).then(||{
+            let weights=branch_weights(documents,draws,batch,capacity,logical_documents,direct,device).log();
+            if direct {weights+(dre_relations::triplet_head::TRIPLET_STEPS as f64).ln()}else{weights}
+        })
+    })
 }
 
 fn canonical_clean_targets(state: &FieldState, reference: &FieldReference,
@@ -818,7 +821,7 @@ fn matching(step: &dre_relations::triplet_head::TripletStep,
 #[allow(clippy::too_many_arguments)]
 pub(super) fn objective(model: &RelationExtractor, config: &RelationExtractorConfig,
     examples: &[ProductionExample], physical: &PlannedMicrobatch, step: usize, rng_seed: u64,
-    occurrence_offset: usize, pad: u32, tokenizer:&dre_text::SentencePieceTokenizer,
+    occurrence_offset: usize, pad: u32, relation_inventory:&crate::model::PreparedRelationInventory,
     device: &Device) -> Result<JointObjective, String> {
     let objective_phase=profile::phase("objective",||device.clone());
     for &index in physical.placement.iter().flatten() {
@@ -829,7 +832,7 @@ pub(super) fn objective(model: &RelationExtractor, config: &RelationExtractorCon
         [physical.placement.len(), physical.tokens]), device);
     let encoded={let _phase=profile::phase("encoder",||device.clone());model.encode(&input,&layout)};
     let relations={let _phase=profile::phase("relation_encoder",||device.clone());
-        model.encode_relations(tokenizer,&config.ontology.relations,device)?};
+        model.encode_prepared_relations(relation_inventory)};
     let counts = physical.placement.iter().map(|row| row.iter().map(|&index|
         triplet_slot_count(&examples[index])).collect::<Vec<_>>()).collect::<Vec<_>>();
     let plan = SlotPlan::queries(&layout.host, &counts).map_err(|error| error.to_string())?
@@ -1020,29 +1023,33 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         drop(prepare_phase);
         let step={let _phase=profile::phase("denoising_pass.head",||device.clone());
             model.denoiser.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,None)?};
-        let (complete_ce,observed_ce,positive_ce)={
+        let (complete_ce,observed_ce)={
             let _phase=profile::phase("denoising_pass.clean_target",||device.clone());
             if collect_circuit_flows {
                 let [batch,_,_]=step.hidden.dims();let capacity=step.circuit.documents();
                 let flow_device=step.hidden.clone().inner().device();
                 let [direct,own]=branch_flow_log_weights(&documents,&training_draws,batch,capacity,
                     normalization_documents,&flow_device);
-                let zero=Tensor::full([batch,capacity],f32::NEG_INFINITY,&flow_device);
                 let (complete_logp,complete_flows)=step.document_raw_event_log_probability_and_flows(
-                    &completion.complete_events,&completion.byte_alternatives,&direct,&zero)?;
+                    &completion.complete_events,&completion.byte_alternatives,direct.as_ref(),None)?;
                 let (observed_ce,observed_flows)=if observed.group_count==0 {
                     (document_raw_nll(&step,observed),LogCircuitFlows::zero(&flow_device,step.circuit.shape().2))
                 } else {
                     let (logp,flows)=step.document_raw_event_log_probability_and_flows(
-                        &observed.tensors(device),&observed.bytes,&own,&zero)?;
+                        &observed.tensors(device),&observed.bytes,own.as_ref(),None)?;
                     (logp.neg(),flows)
                 };
                 circuit_flows=Some(complete_flows.add(observed_flows));
-                (complete_logp.neg(),observed_ce,document_raw_nll(&step,&events.positive))
+                (complete_logp.neg(),observed_ce)
             } else {
                 (step.document_raw_event_nll(&completion.complete_events,&completion.byte_alternatives),
-                    document_raw_nll(&step,observed),document_raw_nll(&step,&events.positive))
+                    document_raw_nll(&step,observed))
             }
+        };
+        // Positive-only CE is a diagnostic, never an extra attached objective.
+        // Partial sources already queried this identical event as `observed`.
+        let positive_ce=if events.with_empty.is_none() {observed_ce.clone().detach()}else{
+            document_raw_nll(&step.without_autodiff(),&events.positive)
         };
         let [batch,capacity]=complete_ce.dims();
         let log_r=if device.is_autodiff() {
@@ -1338,7 +1345,9 @@ fn terminal_auxiliaries(model: &RelationExtractor, context: &SourcePointerContex
     let mut entity_loss = Tensor::zeros([1], &device);
     let mut duplicate_loss = Tensor::zeros([1], &device);
     let (mut counts, mut positive) = ([0; 2], [0; 2]);
-    let relation_probabilities = duplicate_relation_probabilities(step);
+    let relation_probabilities=inventory.iter()
+        .any(|document|document.duplicate_targets.weights.iter().any(|&weight|weight>0.0))
+        .then(||duplicate_relation_probabilities(step));
     for document in inventory {
         let entity = model.same_entity_linker.training_loss(context.h_final.clone(), &document.links,
             None, &document.link_targets);
@@ -1350,7 +1359,7 @@ fn terminal_auxiliaries(model: &RelationExtractor, context: &SourcePointerContex
             .filter(|&(&label, &weight)| label > 0.0 && weight > 0.0).count();
         if !targets.weights.iter().any(|&weight| weight > 0.0) { continue; }
         let base = detached_duplicate_base(context.h_final.clone(), step.hidden.clone(),
-            &document.rows, duplicate_relation_rows(&relation_probabilities, &document.rows),step.relations.clone());
+            &document.rows, duplicate_relation_rows(relation_probabilities.as_ref().expect("positive duplicate weight"), &document.rows),step.relations.clone());
         let duplicate = model.duplicate_fact_detector.loss(base, document.left.clone(), document.right.clone(),
             document.geometry.clone(), targets);
         duplicate_loss = duplicate_loss + duplicate / known_documents.max(1) as f64;
@@ -1360,7 +1369,7 @@ fn terminal_auxiliaries(model: &RelationExtractor, context: &SourcePointerContex
 
 fn duplicate_relation_probabilities(step: &dre_relations::triplet_head::TripletStep) -> Tensor<3> {
     step.prepared_decisions()
-        .conditional_log_marginals(false).0.exp().detach()
+        .conditional_relation_log_marginal().exp().detach()
 }
 
 fn duplicate_relation_rows(probabilities: &Tensor<3>, rows: &[DuplicateRow]) -> Tensor<2> {
@@ -1503,8 +1512,7 @@ fn partial_negative_tuple_loss(step: &dre_relations::triplet_head::TripletStep,
         let query=step.selected_raw_tuple_query(sampling,&owners,&relations,&raw_spans)?;
         let nll=query.log_probability.clone().neg();
         let log_penalty=tuple_complement_log_kappa(nll.clone().inner())+weights.clone().inner().log();
-        let zero=Tensor::full([selected.count],f32::NEG_INFINITY,&log_penalty.device());
-        *flows=flows.clone().add(query.circuit_flows(&zero,&log_penalty));
+        *flows=flows.clone().add(query.circuit_flows(None,Some(&log_penalty)));
         nll
     } else {
         step.selected_raw_tuple_nll(sampling,&owners,&relations,&raw_spans)
@@ -1574,8 +1582,7 @@ fn source_false_tuple_loss(step:&dre_relations::TripletStep,pool:&dre_relations:
             let nll=query.log_probability.clone().neg();
             let log_penalty=tuple_complement_log_kappa(nll.clone().inner())
                 +source_false_log_weights(&counts,&present,&groups,logical_documents);
-            let zero=Tensor::full([n],f32::NEG_INFINITY,&log_penalty.device());
-            *flows=flows.clone().add(query.circuit_flows(&zero,&log_penalty));
+            *flows=flows.clone().add(query.circuit_flows(None,Some(&log_penalty)));
             nll
         } else {
             step.selected_raw_tuple_nll(sampling,&owners,&relations,&raw_spans)

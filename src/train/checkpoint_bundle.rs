@@ -182,6 +182,17 @@ pub fn save_bundle(
     tokenizer: &TokenizerFiles,
     state: BundleState,
 ) -> Result<BundleManifest, BundleError> {
+    save_bundle_with_inventory(dir,model,config,tokenizer,state).map(|(manifest,_)|manifest)
+}
+
+/// Retain the just-written pack's tensor handles for the production inventory.
+pub(crate) fn save_bundle_with_inventory(
+    dir: &Path,
+    model: &RelationExtractor,
+    config: &RelationExtractorConfig,
+    tokenizer: &TokenizerFiles,
+    state: BundleState,
+) -> Result<(BundleManifest,Vec<burn::store::burn_pack::Tensor>),BundleError> {
     std::fs::create_dir_all(dir).map_err(io(dir))?;
     // A calibration belongs to exact weight bytes, never to a reused directory name.
     for name in ["calibration.json", "calibration_report.json"] {
@@ -224,7 +235,7 @@ pub fn save_bundle(
     let manifest_path = dir.join(MANIFEST_FILE);
     let json = serde_json::to_string_pretty(&manifest).expect("manifest serializes");
     std::fs::write(&manifest_path, json).map_err(io(&manifest_path))?;
-    Ok(manifest)
+    Ok((manifest,tensors))
 }
 
 /// A loaded bundle.
@@ -236,6 +247,7 @@ pub struct Bundle {
     pub tokenizer: SentencePieceTokenizer,
     pub tokenizer_files: TokenizerFiles,
     pub manifest: BundleManifest,
+    pub(crate) validated_resume: Option<super::production_checkpoint::ResumeState>,
 }
 
 /// Verify recorded files before any configuration or model is loaded.
@@ -510,19 +522,20 @@ pub fn load_bundle(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
         }
     }
     let (tokenizer_files,tokenizer) = load_bundle_tokenizer(dir,&config,&manifest)?;
-    if manifest.files.iter().any(|entry|matches!(entry.file.as_str(),
+    let validated_resume=if manifest.files.iter().any(|entry|matches!(entry.file.as_str(),
         super::production_checkpoint::OPTIMIZER_FILE|super::production_checkpoint::RESUME_FILE)) {
-        verified_training_resume(dir,&manifest)?;
+        Some(verified_training_resume(dir,&manifest)?)
     } else {
         let tensors=burn::store::burn_pack::Reader::from_file_exact(dir.join(WEIGHTS_FILE))
             .and_then(burn::store::burn_pack::Reader::into_tensors).map_err(|error|BundleError::Weights(error.to_string()))?;
         validate_intrinsic_weights(&tensors)?;
-    }
+        None
+    };
 
     let mut model = config.init(device).map_err(|error| BundleError::Config(error.to_string()))?;
     let weights_path = dir.join(WEIGHTS_FILE);
     load_native_weights(&mut model, &weights_path)?;
-    Ok(Bundle { dir: dir.to_owned(), config, model, tokenizer, tokenizer_files, manifest })
+    Ok(Bundle { dir: dir.to_owned(), config, model, tokenizer, tokenizer_files, manifest, validated_resume })
 }
 
 #[cfg(test)]

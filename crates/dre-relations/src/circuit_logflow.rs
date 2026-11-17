@@ -59,7 +59,11 @@ use crate::circuit_log_fused::circuit_address_type;
 fn scatter_meta(values:&TensorSpec,_group:&TensorSpec,count:&usize)->TensorSpec {
     TensorSpec::new(Shape::new([*count,values.shape[1]]),DType::F32)
 }
-fn reverse_meta(message:&TensorSpec,_emission:&TensorSpec,_owner:&TensorSpec,
+fn groups_meta(owner:&TensorSpec,count:&usize)->(TensorSpec,TensorSpec) {
+    (TensorSpec::new(Shape::new([*count]),DType::I32),
+        TensorSpec::new(owner.shape.clone(),DType::I32))
+}
+fn reverse_meta(message:&TensorSpec,_emission:&TensorSpec,_owner:&TensorSpec,_heads:&TensorSpec,_next:&TensorSpec,
     transition:&TensorSpec,_transition_low:&TensorSpec,_normalizer:&TensorSpec,_normalizer_low:&TensorSpec,
     _output:&TensorSpec,_adjoint:&TensorSpec)->(TensorSpec,TensorSpec) {
     (TensorSpec::new(Shape::new([message.shape[0],message.shape[1],message.shape[2]]),DType::F32),transition.clone())
@@ -69,10 +73,12 @@ fn cavity_meta(values:&TensorSpec,_owners:&TensorSpec,_groups:&TensorSpec,slots:
 }
 #[backend_extension(Cube,Fusion)]
 trait LogFlowOps:Backend {
+    #[fusion(meta=groups_meta)]
+    fn logflow_groups(owner:IntTensor<Self>,count:usize)->(IntTensor<Self>,IntTensor<Self>);
     #[fusion(meta=scatter_meta)]
     fn logflow_scatter(values:FloatTensor<Self>,group:IntTensor<Self>,count:usize)->FloatTensor<Self>;
     #[fusion(meta=reverse_meta)]
-    fn logflow_reverse(message:FloatTensor<Self>,emission:FloatTensor<Self>,owner:IntTensor<Self>,
+    fn logflow_reverse(message:FloatTensor<Self>,emission:FloatTensor<Self>,owner:IntTensor<Self>,heads:IntTensor<Self>,next:IntTensor<Self>,
         transition:FloatTensor<Self>,transition_low:FloatTensor<Self>,normalizer:FloatTensor<Self>,normalizer_low:FloatTensor<Self>,
         output:FloatTensor<Self>,adjoint:FloatTensor<Self>)->(FloatTensor<Self>,FloatTensor<Self>);
     #[fusion(meta=cavity_meta)]
@@ -199,6 +205,7 @@ fn grouped(groups:CubeTensor,count:usize)->(CubeTensor,CubeTensor) {
     (heads,next)
 }
 impl LogFlowOps for CubeBackend {
+    fn logflow_groups(owner:CubeTensor,count:usize)->(CubeTensor,CubeTensor) {grouped(owner,count)}
     fn logflow_scatter(values:CubeTensor,group:CubeTensor,count:usize)->CubeTensor {
         let output=Self::float_empty(Shape::new([count,values.shape()[1]]),&values.device,DType::F32.into());
         let (heads,next)=grouped(group,count);let elements=output.shape().num_elements();
@@ -214,8 +221,9 @@ impl LogFlowOps for CubeBackend {
             next.into_tensor_arg(),slots.into_tensor_arg(),output.clone().into_tensor_arg());}
         output
     }
-    fn logflow_reverse(message:CubeTensor,emission:CubeTensor,owner:CubeTensor,transition:CubeTensor,transition_low:CubeTensor,
-        normalizer:CubeTensor,normalizer_low:CubeTensor,output:CubeTensor,adjoint:CubeTensor)->(CubeTensor,CubeTensor) {
+    fn logflow_reverse(message:CubeTensor,emission:CubeTensor,owner:CubeTensor,heads:CubeTensor,next:CubeTensor,
+        transition:CubeTensor,transition_low:CubeTensor,normalizer:CubeTensor,normalizer_low:CubeTensor,
+        output:CubeTensor,adjoint:CubeTensor)->(CubeTensor,CubeTensor) {
         let shape=message.shape();let input=Self::float_empty(Shape::new([shape[0],shape[1],shape[2]]),&message.device,DType::F32.into());
         let counts=Self::float_empty(transition.shape(),&message.device,DType::F32.into());let client=message.client.clone();
         let elements=input.shape().num_elements();
@@ -223,13 +231,34 @@ impl LogFlowOps for CubeBackend {
             circuit_address_type([&message,&emission,&owner,&transition,&transition_low,&normalizer,&normalizer_low,&output,&adjoint,&input]),
             message.clone().into_tensor_arg(),emission.clone().into_tensor_arg(),owner.clone().into_tensor_arg(),transition.clone().into_tensor_arg(),transition_low.clone().into_tensor_arg(),
             normalizer.clone().into_tensor_arg(),normalizer_low.clone().into_tensor_arg(),output.clone().into_tensor_arg(),adjoint.clone().into_tensor_arg(),input.clone().into_tensor_arg());}
-        let (heads,next)=grouped(owner,transition.shape()[0]);let elements=counts.shape().num_elements();
+        let elements=counts.shape().num_elements();
         if elements>0 {edge_kernel::launch(&client,dispatch(&client,elements),CubeDim::new_1d(128),
             circuit_address_type([&message,&emission,&heads,&next,&transition,&transition_low,&normalizer,&normalizer_low,&output,&adjoint,&counts]),
             message.into_tensor_arg(),emission.into_tensor_arg(),heads.into_tensor_arg(),next.into_tensor_arg(),transition.into_tensor_arg(),transition_low.into_tensor_arg(),
             normalizer.into_tensor_arg(),normalizer_low.into_tensor_arg(),output.into_tensor_arg(),adjoint.into_tensor_arg(),counts.clone().into_tensor_arg());}
         (input,counts)
     }
+}
+
+/// Stable metadata for one explicitly shared owner map. The caller shares this
+/// value across its chain edges/channels, never by comparing tensor contents.
+#[derive(Debug,Clone)]
+pub(crate) struct LogFlowGroups {
+    owner:Tensor<1,Int>,
+    count:usize,
+    gpu:Option<(Tensor<1,Int>,Tensor<1,Int>)>,
+}
+impl LogFlowGroups {
+    pub(crate) fn new(owner:Tensor<1,Int>,count:usize)->Self {
+        assert!(count<=i32::MAX as usize&&owner.dims()[0]<=i32::MAX as usize,"logflow owner indices fit i32");
+        let owner=owner.inner().cast(IntDType::I32);
+        // The NdArray reference uses tensor reductions, not linked GPU lists.
+        #[cfg(any(test,feature="cpu-oracle"))]
+        if owner.device()==Device::ndarray() {return Self {owner,count,gpu:None};}
+        let (heads,next)=<burn::backend::Dispatch as LogFlowOps>::logflow_groups(owner.clone().into_dispatch(),count);
+        Self {owner,count,gpu:Some((Tensor::from_dispatch(heads),Tensor::from_dispatch(next)))}
+    }
+    pub(crate) fn owners(&self)->Tensor<1,Int> {self.owner.clone()}
 }
 pub(crate) fn scatter(values:Tensor<2>,groups:Tensor<1,Int>,count:usize)->Tensor<2> {
     #[cfg(any(test,feature="cpu-oracle"))]
@@ -243,8 +272,11 @@ pub(crate) fn scatter(values:Tensor<2>,groups:Tensor<1,Int>,count:usize)->Tensor
     }
     Tensor::from_dispatch(<burn::backend::Dispatch as LogFlowOps>::logflow_scatter(values.into_dispatch(),groups.cast(IntDType::I32).into_dispatch(),count))
 }
-pub(crate) fn reverse(message:LogValue<3>,emission:LogValue<3>,owner:Tensor<1,Int>,transition:LogValue<3>,normalizer:LogValue<3>,
+pub(crate) fn reverse(message:LogValue<3>,emission:LogValue<3>,groups:&LogFlowGroups,transition:LogValue<3>,normalizer:LogValue<3>,
     output:LogValue<3>,adjoint:Tensor<3>)->(Tensor<3>,Tensor<3>) {
+    assert_eq!(groups.count,transition.dims()[0],"logflow group bank shape");
+    assert_eq!(groups.owner.dims()[0],message.dims()[0],"logflow group row shape");
+    let owner=groups.owners();
     #[cfg(any(test,feature="cpu-oracle"))]
     if message.device()==Device::ndarray() {
         let [rows,choices,states]=message.dims();let owners=transition.dims()[0];
@@ -260,7 +292,9 @@ pub(crate) fn reverse(message:LogValue<3>,emission:LogValue<3>,owner:Tensor<1,In
         let edges=logsum(scores,1).reshape([rows,states*states]);
         return (input,scatter(edges,owner,owners).reshape([owners,states,states]));
     }
-    let (input,edges)=<burn::backend::Dispatch as LogFlowOps>::logflow_reverse(message.packed().into_dispatch(),emission.packed().into_dispatch(),owner.cast(IntDType::I32).into_dispatch(),
+    let (heads,next)=groups.gpu.as_ref().expect("GPU logflow groups are prepared with the owner map");
+    let (input,edges)=<burn::backend::Dispatch as LogFlowOps>::logflow_reverse(message.packed().into_dispatch(),emission.packed().into_dispatch(),
+        owner.into_dispatch(),heads.clone().into_dispatch(),next.clone().into_dispatch(),
         transition.high.into_dispatch(),transition.low.into_dispatch(),normalizer.high.into_dispatch(),normalizer.low.into_dispatch(),output.packed().into_dispatch(),adjoint.into_dispatch());
     (Tensor::from_dispatch(input),Tensor::from_dispatch(edges))
 }
@@ -279,4 +313,41 @@ pub(crate) fn cavity_reverse(values:Tensor<2>,owners:Tensor<1,Int>,slots:Tensor<
     }
     Tensor::from_dispatch(<burn::backend::Dispatch as LogFlowOps>::logflow_cavity(values.into_dispatch(),owners.cast(IntDType::I32).into_dispatch(),
         groups.cast(IntDType::I32).into_dispatch(),slots.cast(IntDType::I32).into_dispatch(),documents))
+}
+
+#[cfg(all(test,feature="cuda"))]
+mod group_tests {
+    use super::*;
+    use burn::tensor::{Slice,TensorData};
+
+    #[test]
+    #[ignore="CUDA stable owner metadata; requires DRE_TEST_GPU=1"]
+    fn logflow_shared_owner_groups_keep_stable_strided_lists_cuda() {
+        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+        let device=dre_core::gpu_device();
+        let owner=Tensor::<1,Int>::from_data(
+            TensorData::new(vec![2i32,-9,0,-9,2,-9,3,-9,0,-9],[10]),&device)
+            .slice([Slice::new(0,Some(10),2)]);
+        let groups=LogFlowGroups::new(owner,4);
+        let (heads,next)=groups.gpu.as_ref().unwrap();
+        assert_eq!(heads.to_data().try_to_vec_as::<i32>().unwrap(),vec![1,-1,0,3]);
+        assert_eq!(next.to_data().try_to_vec_as::<i32>().unwrap(),vec![2,4,-1,-1,-1]);
+        let message=LogValue::from_tensor(Tensor::zeros([5,1,2],&device));
+        let transition=LogValue::from_tensor(Tensor::zeros([4,2,2],&device));
+        let normalizer=LogValue::from_tensor(Tensor::full([4,2,1],2.0f32.ln(),&device));
+        // The same prepared links remain immutable across four edges and two
+        // channels. Empty owner 1 must retain exact zero mass throughout.
+        for _edge in 0..4 {for _channel in 0..2 {
+            let (input,counts)=reverse(message.clone(),message.clone(),&groups,transition.clone(),
+                normalizer.clone(),message.clone(),Tensor::zeros([5,1,2],&device));
+            assert!(input.to_data().try_to_vec_as::<f32>().unwrap().iter().all(|x|x.abs()<1e-6));
+            let actual=counts.to_data().try_to_vec_as::<f32>().unwrap();
+            for (owner,&rows) in [2usize,0,2,1].iter().enumerate() {for value in &actual[owner*4..owner*4+4] {
+                if rows==0 {assert_eq!(*value,f32::NEG_INFINITY);}
+                else {assert!((*value-(rows as f32/2.0).ln()).abs()<1e-6);}
+            }}
+        }}
+        assert_eq!(heads.to_data().try_to_vec_as::<i32>().unwrap(),vec![1,-1,0,3]);
+        assert_eq!(next.to_data().try_to_vec_as::<i32>().unwrap(),vec![2,4,-1,-1,-1]);
+    }
 }

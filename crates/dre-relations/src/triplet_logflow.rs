@@ -97,17 +97,17 @@ impl TripletStep {
         Ok(informative)
     }
     /// The unchanged attached raw-document log likelihood and canonical Eq.(9)
-    /// channels. Seeds are LOG nonnegative coefficients; -infinity is exact zero.
+    /// channels. Seeds are LOG nonnegative coefficients; None is host-proven zero.
     /// Identity groups are compiled away using immutable support, never NLL bits.
     pub fn document_raw_event_log_probability_and_flows(&self,gold:&JointGoldEvents,byte_alternatives:&[Vec<[usize;4]>],
-        log_reward:&Tensor<2>,log_penalty:&Tensor<2>)->Result<(Tensor<2>,LogCircuitFlows),String> {
+        log_reward:Option<&Tensor<2>>,log_penalty:Option<&Tensor<2>>)->Result<(Tensor<2>,LogCircuitFlows),String> {
         let (gold,bytes)=self.canonical_raw_events(gold,byte_alternatives)?;
         let informative=self.informative_raw_groups(&gold,&bytes)?;let factors=self.raw_log_factors(&gold,&bytes);
         Ok(self.prepared().joint_event_log_probability_and_flows(&gold,&factors,&informative,log_reward,log_penalty))
     }
     /// Independent raw union queries retain the complete shared-root posterior.
     pub fn raw_event_log_probability_and_flows(&self,gold:&JointGoldEvents,byte_alternatives:&[Vec<[usize;4]>],
-        log_reward:&Tensor<1>,log_penalty:&Tensor<1>)->Result<(Tensor<1>,LogCircuitFlows),String> {
+        log_reward:Option<&Tensor<1>>,log_penalty:Option<&Tensor<1>>)->Result<(Tensor<1>,LogCircuitFlows),String> {
         let (gold,bytes)=self.canonical_raw_events(gold,byte_alternatives)?;
         let informative=self.informative_raw_groups(&gold,&bytes)?;let factors=self.raw_log_factors(&gold,&bytes);
         Ok(self.prepared().event_log_probability_and_flows(&gold,&factors,&informative,log_reward,log_penalty))
@@ -115,7 +115,7 @@ impl TripletStep {
     /// Complete compact GPU raw tuples use the likelihood's exact alias metadata.
     /// No candidate tensor is downloaded to decide semantic identity.
     pub fn selected_raw_tuple_log_probability_and_flows(&self,sampling:&GpuSamplingSource,owners:&Tensor<1,Int>,
-        relations:&Tensor<1,Int>,raw_spans:&Tensor<2,Int>,log_reward:&Tensor<1>,log_penalty:&Tensor<1>)
+        relations:&Tensor<1,Int>,raw_spans:&Tensor<2,Int>,log_reward:Option<&Tensor<1>>,log_penalty:Option<&Tensor<1>>)
         ->Result<(Tensor<1>,LogCircuitFlows),String> {
         let query=self.selected_raw_tuple_query(sampling,owners,relations,raw_spans)?;
         let flows=query.circuit_flows(log_reward,log_penalty);Ok((query.log_probability,flows))

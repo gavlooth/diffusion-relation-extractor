@@ -258,7 +258,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
     let mut selection_policy_transition=None;
     let (config,mut model,tokenizer_files,tokenizer,mut state)=if latest.exists(){
         let bundle=load_bundle(&latest,&device).map_err(|e|e.to_string())?;
-        let mut state=super::checkpoint_bundle::verified_training_resume(&latest,&bundle.manifest).map_err(|e|e.to_string())?;
+        let mut state=bundle.validated_resume.ok_or("native training bundle lacks validated resume state")?;
         let previous_output=state.recorded_options.get("output").and_then(Value::as_str)
             .map(PathBuf::from).ok_or("saved experiment lacks its original output location")?;
         apply_resume_options(&mut state,options)?;
@@ -360,6 +360,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
             recovery.journal().batches.get(&hash),
             |index|triplet_slot_count(&examples[index]),plan_query_microbatches)?;
         drop(planning_phase);
+        let relation_inventory=model.prepare_relation_inventory(&tokenizer,&config.ontology.relations,&device)?;
         let mut retried=state.failed_batch.is_some();
         let (grads,circuit_update,norm,loss,denoising_values,tokens,slots)=loop{
             let mut accumulated=GradientsParams::new();let mut circuit_flows=None;
@@ -369,7 +370,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                 let _micro_context=profile::phase_scope(Some(micro),None);
                 let micro_phase=profile::phase("microbatch",||device.clone());
                 recovery.enter(&hash,step,physical,&examples);device.seed(seed(state.rng_seed,step,micro));
-                match triplet_objective(&model,&config,&examples,physical,step,state.rng_seed,0,pad,&tokenizer,&device){
+                match triplet_objective(&model,&config,&examples,physical,step,state.rng_seed,0,pad,&relation_inventory,&device){
                     Ok(mut objective)=>{
                         write_phase_value(&phase_log,json!({"kind":"microbatch_objective_complete","step":step,"microbatch":micro,
                             "attempt":usize::from(retried)+1,"timing":objective.timing,"denoising_wall_seconds":objective.denoising_wall_seconds,
@@ -566,8 +567,9 @@ pub fn profile_microbatch(options:&ProductionOptions,batch:usize)->Result<Value,
             "batch":batch,"shape":{"batch":batch,"tokens":768,"queries":512},"documents":identities,
             "checkpoint":latest,"profile_phase_sync":options.profile_phase_sync,
             "optimizer_loaded":false,"optimizer_step":false,"checkpoint_write":false,"validation":false}))?;
+        let relation_inventory=model.prepare_relation_inventory(&bundle.tokenizer,&config.ontology.relations,&device)?;
         device.seed(seed(options.seed,0,0));
-        let mut objective=triplet_objective(&model,&config,&examples,&physical,0,options.seed,0,pad,&bundle.tokenizer,&device)?;
+        let mut objective=triplet_objective(&model,&config,&examples,&physical,0,options.seed,0,pad,&relation_inventory,&device)?;
         let loss=f64::from(host(objective.total.inner())[0]);
         let values=host(objective.denoising_metrics.inner().reshape([JOINT_METRIC_VALUES]));
         let denoising_values:[f64;JOINT_METRIC_VALUES]=std::array::from_fn(|index|f64::from(values[index]));

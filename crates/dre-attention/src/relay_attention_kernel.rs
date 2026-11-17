@@ -131,7 +131,7 @@ fn relay_forward_kernel<F: Float, I: Int>(
 }
 
 #[cube(launch)]
-fn relay_query_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &CubeTensorView<F>, v: &CubeTensorView<F>, rk: &CubeTensorView<F>, rv: &CubeTensorView<F>, doc_id: &CubeTensorView<I>, doc_start: &CubeTensorView<I>, doc_end: &CubeTensorView<I>, o: &CubeTensorView<F>, normalization: &CubeTensorView<f32>, grad: &CubeTensorView<F>, dq: &mut CubeTensorView<F>, #[define(F, I)] _types: [ElemType; 2]) {
+fn relay_query_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &CubeTensorView<F>, v: &CubeTensorView<F>, rk: &CubeTensorView<F>, rv: &CubeTensorView<F>, doc_id: &CubeTensorView<I>, doc_start: &CubeTensorView<I>, doc_end: &CubeTensorView<I>, delta: &CubeTensorView<f32>, normalization: &CubeTensorView<f32>, grad: &CubeTensorView<F>, dq: &mut CubeTensorView<F>, #[define(F, I)] _types: [ElemType; 2]) {
     let heads = q.shape(1); let tokens = q.shape(2); let tiles = (tokens + 31usize) / 32usize; let cube = CUBE_POS as usize;
     let groups = q.shape(0) * heads * tiles;
     if cube >= groups { terminate!(); }
@@ -140,8 +140,8 @@ fn relay_query_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &Cube
         let doc = u32::cast_from(doc_id[b * doc_id.stride(0) + query * doc_id.stride(1)]) as usize; let start = I::cast_from(doc_start[b * doc_start.stride(0) + query * doc_start.stride(1)]); let end = I::cast_from(doc_end[b * doc_end.stride(0) + query * doc_end.stride(1)]);
         let row = (b * heads + head) * tokens + query; let go = b * grad.stride(0) + head * grad.stride(1) + query * grad.stride(2); let qo = b * q.stride(0) + head * q.stride(1) + query * q.stride(2);
         let normalization_offset = b * normalization.stride(0) + head * normalization.stride(1) + query * normalization.stride(2);
-        let mut correction = f32::cast_from(0.0_f32); let mut d = 0usize; while d < 64usize { correction += f32::cast_from(grad[go + d * grad.stride(3)]) * f32::cast_from(o[row * 64usize + d]); d += 1usize; }
-        let mut accum = Array::<f32>::new(64usize); d = 0usize; while d < 64usize { accum[d] = f32::cast_from(0.0_f32); d += 1usize; }
+        let correction = delta[b * delta.stride(0) + head * delta.stride(1) + query * delta.stride(2)];
+        let mut accum = Array::<f32>::new(64usize); let mut d = 0usize; while d < 64usize { accum[d] = f32::cast_from(0.0_f32); d += 1usize; }
         if end >= start {
             let lo = if query > LOCAL_ATTENTION_RADIUS { query - LOCAL_ATTENTION_RADIUS } else { 0usize }; let hi = if query + LOCAL_ATTENTION_RADIUS < tokens { query + LOCAL_ATTENTION_RADIUS } else { tokens - 1usize }; let mut key = lo;
             while key <= hi {
@@ -167,7 +167,7 @@ fn relay_query_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, k: &Cube
 }
 
 #[cube(launch)]
-fn relay_key_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, o: &CubeTensorView<F>, grad: &CubeTensorView<F>, rk: &CubeTensorView<F>, rv: &CubeTensorView<F>, doc_row: &CubeTensorView<I>, relay_start: &CubeTensorView<I>, relay_end: &CubeTensorView<I>, normalization: &CubeTensorView<f32>, drk: &mut CubeTensorView<F>, drv: &mut CubeTensorView<F>, #[define(F, I)] _types: [ElemType; 2]) {
+fn relay_key_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, delta: &CubeTensorView<f32>, grad: &CubeTensorView<F>, rk: &CubeTensorView<F>, rv: &CubeTensorView<F>, doc_row: &CubeTensorView<I>, relay_start: &CubeTensorView<I>, relay_end: &CubeTensorView<I>, normalization: &CubeTensorView<f32>, drk: &mut CubeTensorView<F>, drv: &mut CubeTensorView<F>, #[define(F, I)] _types: [ElemType; 2]) {
     let heads = q.shape(1); let tokens = q.shape(2); let group = CUBE_POS as usize;
     let groups = rk.shape(0) * heads * 16usize;
     if group >= groups { terminate!(); }
@@ -184,15 +184,13 @@ fn relay_key_backward_kernel<F: Float, I: Int>(q: &CubeTensorView<F>, o: &CubeTe
     while query <= end {
         if query < tokens {
             let qbase = row * q.stride(0) + head * q.stride(1) + query * q.stride(2);
-            let outrow = (row * heads + head) * tokens + query;
             let normalization_offset = row * normalization.stride(0) + head * normalization.stride(1) + query * normalization.stride(2);
-            let go = outrow * 64usize;
             let grad_base = row * grad.stride(0) + head * grad.stride(1) + query * grad.stride(2);
-            let mut dot = f32::cast_from(0.0_f32); let mut correction = f32::cast_from(0.0_f32); let mut gv = f32::cast_from(0.0_f32);
+            let mut dot = f32::cast_from(0.0_f32); let mut gv = f32::cast_from(0.0_f32);
+            let correction = delta[row * delta.stride(0) + head * delta.stride(1) + query * delta.stride(2)];
             let mut d = 0usize;
             while d < 64usize {
                 dot += f32::cast_from(q[qbase + d * q.stride(3)]) * f32::cast_from(rk[kb + d * rk.stride(3)]);
-                correction += f32::cast_from(grad[grad_base + d * grad.stride(3)]) * f32::cast_from(o[go + d]);
                 gv += f32::cast_from(grad[grad_base + d * grad.stride(3)]) * f32::cast_from(rv[vb + d * rv.stride(3)]);
                 d += 1usize;
             }
@@ -243,6 +241,7 @@ fn relay_backward_cube(
     let dv = CubeBackend::float_zeros(v.shape(), &device, dtype.into());
     let drk = CubeBackend::float_zeros(rk.shape(), &device, dtype.into());
     let drv = CubeBackend::float_zeros(rv.shape(), &device, dtype.into());
+    let delta = super::attention_kernel::backward_correction_cube(&o, &grad);
     let groups = batch * heads * tokens.div_ceil(32);
     let count = super::attention_kernel::attention_cube_count(&client, groups); let dim = CubeDim::new_1d(32);
     let types = [dtype_to_storage_type(dtype), dtype_to_storage_type(int_dtype)];
@@ -250,16 +249,16 @@ fn relay_backward_cube(
         &client, count.clone(), dim,
         q.clone().into_tensor_arg(), k.clone().into_tensor_arg(), v.clone().into_tensor_arg(), rk.clone().into_tensor_arg(), rv.clone().into_tensor_arg(),
         ids.clone().into_tensor_arg(), starts.clone().into_tensor_arg(), ends.clone().into_tensor_arg(),
-        o.clone().into_tensor_arg(), normalization.clone().into_tensor_arg(), grad.clone().into_tensor_arg(), dq.clone().into_tensor_arg(), types,
+        delta.clone().into_tensor_arg(), normalization.clone().into_tensor_arg(), grad.clone().into_tensor_arg(), dq.clone().into_tensor_arg(), types,
     );
     super::attention_kernel::key_backward_kernel::launch(
         &client, count, dim,
         q.clone().into_tensor_arg(), k.into_tensor_arg(), v.into_tensor_arg(), starts.into_tensor_arg(), ends.into_tensor_arg(),
-        o.clone().into_tensor_arg(), normalization.clone().into_tensor_arg(), grad.clone().into_tensor_arg(), dk.clone().into_tensor_arg(), dv.clone().into_tensor_arg(), types,
+        delta.clone().into_tensor_arg(), normalization.clone().into_tensor_arg(), grad.clone().into_tensor_arg(), dk.clone().into_tensor_arg(), dv.clone().into_tensor_arg(), types,
     );
     relay_key_backward_kernel::launch(
         &client, super::attention_kernel::attention_cube_count(&client, documents * heads * 16), dim,
-        q.into_tensor_arg(), o.into_tensor_arg(), grad.into_tensor_arg(), rk.into_tensor_arg(), rv.into_tensor_arg(),
+        q.into_tensor_arg(), delta.into_tensor_arg(), grad.into_tensor_arg(), rk.into_tensor_arg(), rv.into_tensor_arg(),
         rows.into_tensor_arg(), relay_starts.into_tensor_arg(), relay_ends.into_tensor_arg(), normalization.into_tensor_arg(),
         drk.clone().into_tensor_arg(), drv.clone().into_tensor_arg(), types,
     );

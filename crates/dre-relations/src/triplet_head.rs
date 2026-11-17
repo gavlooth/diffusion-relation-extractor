@@ -119,13 +119,23 @@ pub struct TripletDenoiser {
 }
 
 #[derive(Debug,Clone)]
+struct EvidenceSourceCache {
+    document_values:Tensor<2>,
+    start_keys:Tensor<3>,
+    end_keys:Tensor<3>,
+}
+
+#[derive(Debug,Clone)]
 pub struct TripletSourceCache {
     pub early_bank:SourceBank,pub final_bank:SourceBank,
-    pub document_values:Tensor<2>,pub document_offsets:Vec<usize>,pub evidence_start_keys:Tensor<3>,pub evidence_end_keys:Tensor<3>,
+    document_offsets:Vec<usize>,
     pub token_priors:Option<[Tensor<2>;4]>,
     pub span_prior:Option<(crate::span_prior::SpanPrior,crate::span_prior::SpanPriorCache)>,
     byte_source:OnceLock<Tensor<3>>,
     source_h_final:Tensor<3>,
+    document_lengths:Vec<Vec<usize>>,
+    source_missing:Tensor<3,Bool>,
+    evidence:OnceLock<EvidenceSourceCache>,
     source_prefix:OnceLock<SourcePrefix>,
     sampling:OnceLock<Arc<GpuSamplingSource>>,
 }
@@ -195,22 +205,41 @@ impl TripletDenoiser {
         let missing=layout.valid.clone().lower_elem(0.5);
         let early=h_early.mask_fill(missing.clone(),0.0);
         let final_=h_final.mask_fill(missing.clone(),0.0);
-        let mut document_means=Vec::new();let mut document_offsets=Vec::new();
-        for (row,lengths) in layout.host.documents_per_row().iter().enumerate() {
-            document_offsets.push(document_means.len());let mut first=0;
-            for &length in lengths {document_means.push(final_.clone().slice([row..row+1,first..first+length]).mean_dim(1).reshape([1,self.hidden]));first+=length;}
-        }
-        let document_values=project(&self.evidence_source,Tensor::cat(document_means,0),self.mixed);
+        let mut documents=0;
+        let document_offsets=layout.host.documents_per_row().iter().map(|lengths|{
+            let offset=documents;documents+=lengths.len();offset
+        }).collect();
         TripletSourceCache {
             early_bank:self.sparse_global_attention_1.project_bank(early),
             final_bank:self.sparse_global_attention_2.project_bank(final_.clone()),
-            document_values,document_offsets,
-            source_h_final:final_.clone(),source_prefix:OnceLock::new(),
-            evidence_start_keys:project(&self.evidence_start_key,final_.clone(),self.mixed).mask_fill(missing.clone(),0.0),
-            evidence_end_keys:project(&self.evidence_end_key,final_,self.mixed).mask_fill(missing,0.0),
+            document_offsets,document_lengths:layout.host.documents_per_row().to_vec(),
+            source_h_final:final_,source_missing:missing,evidence:OnceLock::new(),source_prefix:OnceLock::new(),
             token_priors:None,span_prior:None,byte_source:OnceLock::new(),sampling:OnceLock::new(),
         }
     }
+    /// Matching and reverse prefixes never consume evidence features. Keep their
+    /// source projections off those paths and preserve the original mean order.
+    fn evidence_source_cache<'a>(&self,cache:&'a TripletSourceCache)->&'a EvidenceSourceCache {
+        cache.evidence.get_or_init(|| {
+            let mut means=Vec::new();
+            for (row,lengths) in cache.document_lengths.iter().enumerate() {
+                let mut first=0;
+                for &length in lengths {
+                    means.push(cache.source_h_final.clone().slice([row..row+1,first..first+length])
+                        .mean_dim(1).reshape([1,self.hidden]));
+                    first+=length;
+                }
+            }
+            EvidenceSourceCache {
+                document_values:project(&self.evidence_source,Tensor::cat(means,0),self.mixed),
+                start_keys:project(&self.evidence_start_key,cache.source_h_final.clone(),self.mixed)
+                    .mask_fill(cache.source_missing.clone(),0.0),
+                end_keys:project(&self.evidence_end_key,cache.source_h_final.clone(),self.mixed)
+                    .mask_fill(cache.source_missing.clone(),0.0),
+            }
+        })
+    }
+
     /// Real tokens use owning-document coordinates; NONE is the fixed coordinate 1.
     fn token_coordinates<const N:usize>(context:&SourcePointerContext,row:usize,query:usize,tokens:[usize;N])->[f32;N]{
         let range=context.slot_documents[row][query].map(|document|context.document_ranges[row][document]);
@@ -339,7 +368,7 @@ impl TripletDenoiser {
         let subject=span.clone().slice([0..n,0..1]).reshape([n,h]);let object=span.slice([0..n,1..2]).reshape([n,h]);
         let relation=step.relations.clone().select(0,int(relations,[n],&device));
         let slot=slots.clone().reshape([batch*queries,h]).select(0,int(owners,[n],&device));
-        let source=cache.document_values.clone().select(0,int(source_indices,[n],&device));
+        let source=self.evidence_source_cache(cache).document_values.clone().select(0,int(source_indices,[n],&device));
         let logp=step.candidate_log_probs(records).reshape([n,1]);
         let possible=logp.clone().not_equal_elem(f32::NEG_INFINITY);
         self.tuple_features(Tensor::cat(vec![subject,relation,object,slot,source,float(geometry,[n,8],&device),
@@ -947,8 +976,9 @@ impl TripletDenoiser {
                 context.products.scores(query.cast(burn::tensor::DType::BF16),keys.cast(burn::tensor::DType::BF16)).cast(burn::tensor::DType::F32)
             } else { context.products.scores(query,keys) }
         };
-        let start=(score(project(&self.evidence_start_query,feature.clone(),self.mixed),cache.evidence_start_keys.clone())/(h as f64).sqrt()).mask_fill(outside.clone(),f32::NEG_INFINITY);
-        let end=(score(project(&self.evidence_end_query,feature,self.mixed),cache.evidence_end_keys.clone())/(h as f64).sqrt()).mask_fill(outside,f32::NEG_INFINITY);
+        let source=self.evidence_source_cache(cache);
+        let start=(score(project(&self.evidence_start_query,feature.clone(),self.mixed),source.start_keys.clone())/(h as f64).sqrt()).mask_fill(outside.clone(),f32::NEG_INFINITY);
+        let end=(score(project(&self.evidence_end_query,feature,self.mixed),source.end_keys.clone())/(h as f64).sqrt()).mask_fill(outside,f32::NEG_INFINITY);
         (start,end)
     }
 }

@@ -61,8 +61,9 @@ fn production_update(model:RelationExtractor,config:&RelationExtractorConfig,exa
     assert_eq!(slots,dre_relations::triplet_head::TripletDenoiserConfig::query_count(example.tokenized.len()));
     let physical=PlannedMicrobatch{placement:vec![vec![0]],tokens:example.tokenized.len(),
         slots_per_row:slots,oversized_document:false};
+    let relation_inventory=model.prepare_relation_inventory(tokenizer,&config.ontology.relations,device).unwrap();
     let mut objective=crate::train::production_loop::triplet_objective(&model,config,
-        std::slice::from_ref(example),&physical,update,seed,0,tokenizer.special_id("<pad>").unwrap(),tokenizer,device)
+        std::slice::from_ref(example),&physical,update,seed,0,tokenizer.special_id("<pad>").unwrap(),&relation_inventory,device)
         .expect("real native production objective and streaming encoder backward");
     let total=host(objective.total.inner())[0];
     assert!(total.is_finite());

@@ -130,7 +130,8 @@ fn rare_counts(device:&Device) {
     let message=LogValue::from_tensor(Tensor::zeros([1,1,2],device));let emission=message.clone();
     let transition=LogValue::from_tensor(tensor(vec![0.0,-1000.0,-1000.0,0.0],[1,2,2],device));
     let normalizer=LogValue::from_tensor(Tensor::zeros([1,2,1],device));let output=message.clone();
-    let (input,edges)=reverse(message,emission,int(vec![0],[1],device),transition,normalizer,output,Tensor::zeros([1,1,2],device));
+    let groups=LogFlowGroups::new(int(vec![0],[1],device),1);
+    let (input,edges)=reverse(message,emission,&groups,transition,normalizer,output,Tensor::zeros([1,1,2],device));
     for (actual,expected) in host(&edges).into_iter().zip([0.0,-1000.0,-1000.0,0.0]) {assert!((actual-expected).abs()<1e-5);}
     assert!(host(&input).iter().all(|x|x.abs()<1e-5));
     let zero=LogCircuitFlows::zero(device,2);let mixed=zero.clone().add(zero).scaled(0.0);
@@ -161,7 +162,7 @@ fn intrinsic_dual_flow_document_aliases_supplied_empty_and_identity_cuda() {
         let gold=JointGoldEvents::from_host(vec![0,0,0,1],vec![1,0,0,0,0,1,9,8,7,6,0,0,0,0,0,1,0,0,0,0],
             vec![0,0,0,1],vec![true,false,false,false,false,true,false,false,false,false],2,&device);
         let factors=Tensor::zeros([gold.queries().len()],&device);
-        let (logp,flows)=f.prepared.joint_event_log_probability_and_flows(&gold,&factors,&[true,true],&reward,&zero);
+        let (logp,flows)=f.prepared.joint_event_log_probability_and_flows(&gold,&factors,&[true,true],Some(&reward),Some(&zero));
         compare_frozen_normalizer_channels(&root,&f.prepared,&gold,&factors,&flows);
         let gradients=logp.clone().sum().backward();
         assert!(host(&logp).iter().all(|x|x.is_finite()));
@@ -170,11 +171,11 @@ fn intrinsic_dual_flow_document_aliases_supplied_empty_and_identity_cuda() {
         }
         // Neural leaves/root/gates remain on the original signed AD graph.
         assert!(root.document_logits.grad(&gradients).is_some());assert!(root.delta.grad(&gradients).is_some());
-        let (_,identity)=f.prepared.joint_event_log_probability_and_flows(&gold,&factors,&[false,false],&reward,&zero);
+        let (_,identity)=f.prepared.joint_event_log_probability_and_flows(&gold,&factors,&[false,false],Some(&reward),Some(&zero));
         assert!(host(&identity.initial_positive).into_iter().chain(host(&identity.initial_negative))
             .chain(host(&identity.transition_positive)).chain(host(&identity.transition_negative)).all(|x|x==f64::NEG_INFINITY));
         let empty=JointGoldEvents::from_host(vec![],vec![],vec![],vec![],0,&device);
-        let (_,eventless)=f.prepared.joint_event_log_probability_and_flows(&empty,&Tensor::zeros([0],&device),&[],&reward,&zero);
+        let (_,eventless)=f.prepared.joint_event_log_probability_and_flows(&empty,&Tensor::zeros([0],&device),&[],Some(&reward),Some(&zero));
         assert!(host(&eventless.transition_positive).iter().all(|x|*x==f64::NEG_INFINITY));
     }
 }
@@ -285,12 +286,12 @@ fn intrinsic_dual_flow_original_scalar_roundoff_zeroes_both_channels_cuda() {
     let reward=Tensor::zeros([1,1],&device);let penalty=Tensor::full([1,1],f32::NEG_INFINITY,&device);
     // The explicit informative flag isolates numeric clamp routing from the
     // separate semantic-identity compiler. The factor nudges raw NLL below zero.
-    let (logp,flows)=f.prepared.joint_event_log_probability_and_flows(&gold,&factors,&[true],&reward,&penalty);
+    let (logp,flows)=f.prepared.joint_event_log_probability_and_flows(&gold,&factors,&[true],Some(&reward),Some(&penalty));
     assert_eq!(host(&logp),vec![0.0]);
     assert!(host(&flows.initial_positive).into_iter().chain(host(&flows.initial_negative))
         .chain(host(&flows.transition_positive)).chain(host(&flows.transition_negative)).all(|x|x==f64::NEG_INFINITY));
     let (_,independent)=f.prepared.event_log_probability_and_flows(&gold,&factors,&[true],
-        &reward.reshape([1]),&penalty.reshape([1]));
+        Some(&reward.reshape([1])),Some(&penalty.reshape([1])));
     assert!(host(&independent.initial_positive).into_iter().chain(host(&independent.initial_negative))
         .chain(host(&independent.transition_positive)).chain(host(&independent.transition_negative)).all(|x|x==f64::NEG_INFINITY));
 }
@@ -459,15 +460,15 @@ fn intrinsic_alias_partition_all_four_flows_context_supplied_empty_cuda() {
         }}
         let gold=interleaved_event_gold(false,&device);let factors=Tensor::full([gold.queries().len()],f32::NEG_INFINITY,&device);
         let zero=Tensor::full([1,1],f32::NEG_INFINITY,&device);let active=Tensor::zeros([1,1],&device);
-        let (logp,inactive)=prepared.joint_event_log_probability_and_flows(&gold,&factors,&[true,true],&zero,&zero);
+        let (logp,inactive)=prepared.joint_event_log_probability_and_flows(&gold,&factors,&[true,true],Some(&zero),Some(&zero));
         assert_eq!(host(&logp),vec![f64::NEG_INFINITY]);
         assert!(flow_values(&inactive).iter().flatten().all(|&value|value==f64::NEG_INFINITY));
-        let (_,impossible)=prepared.joint_event_log_probability_and_flows(&gold,&factors,&[true,true],&active,&zero);
+        let (_,impossible)=prepared.joint_event_log_probability_and_flows(&gold,&factors,&[true,true],Some(&active),Some(&zero));
         assert!(flow_values(&impossible).iter().flatten().all(|value|value.is_nan()));
         let weights=Tensor::full([gold.groups],f32::NEG_INFINITY,&device);
-        let (_,inactive)=prepared.event_log_probability_and_flows(&gold,&factors,&[true,true],&weights,&weights);
+        let (_,inactive)=prepared.event_log_probability_and_flows(&gold,&factors,&[true,true],Some(&weights),Some(&weights));
         assert!(flow_values(&inactive).iter().flatten().all(|&value|value==f64::NEG_INFINITY));
-        let (_,impossible)=prepared.event_log_probability_and_flows(&gold,&factors,&[true,true],&Tensor::zeros([gold.groups],&device),&weights);
+        let (_,impossible)=prepared.event_log_probability_and_flows(&gold,&factors,&[true,true],Some(&Tensor::zeros([gold.groups],&device)),Some(&weights));
         assert!(flow_values(&impossible).iter().flatten().all(|value|value.is_nan()));
     }}
 }
@@ -635,4 +636,48 @@ fn intrinsic_alias_partition_operation_microbenchmark_cuda() {
         eprintln!("{}",serde_json::json!({"kind":"alias_partition_microbenchmark","metadata":metadata,
             "old_seconds":old_seconds,"partition_seconds":candidate_seconds}));
     }
+}
+
+#[cfg(feature="cuda")]
+#[test]
+#[ignore="Spark CUDA absent coefficient/full dual-channel equivalence; requires DRE_TEST_GPU=1"]
+fn intrinsic_optional_flow_seeds_preserve_channels_scalar_and_invalid_weighted_events_cuda() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device().autodiff();let f=fixture(&device);
+    let gold=interleaved_event_gold(false,&device);
+    let factors=Tensor::zeros([gold.queries().len()],&device);
+    let informative=vec![true;gold.groups];
+    let zero=Tensor::full([1,1],f32::NEG_INFINITY,&device);
+    let active=Tensor::zeros([1,1],&device);
+    for (reward_present,penalty_present) in [(true,false),(false,true),(false,false),(true,true)] {
+        let reward=if reward_present {&active}else{&zero};
+        let penalty=if penalty_present {&active}else{&zero};
+        let (expected,reference)=f.prepared.joint_event_log_probability_and_flows(
+            &gold,&factors,&informative,Some(reward),Some(penalty));
+        let (actual,optimized)=f.prepared.joint_event_log_probability_and_flows(
+            &gold,&factors,&informative,reward_present.then_some(reward),penalty_present.then_some(penalty));
+        assert_log_values(&host(&actual),&host(&expected),|_|1e-5);
+        for (actual,expected) in flow_values(&optimized).iter().zip(flow_values(&reference)) {
+            assert_log_values(actual,&expected,|value|5e-5*(1.0+value.abs()));
+        }
+        let reward=if reward_present {Tensor::zeros([gold.groups],&device)}else{Tensor::full([gold.groups],f32::NEG_INFINITY,&device)};
+        let penalty=if penalty_present {Tensor::zeros([gold.groups],&device)}else{Tensor::full([gold.groups],f32::NEG_INFINITY,&device)};
+        let (_,reference)=f.prepared.event_log_probability_and_flows(&gold,&factors,&informative,Some(&reward),Some(&penalty));
+        let (_,optimized)=f.prepared.event_log_probability_and_flows(&gold,&factors,&informative,
+            reward_present.then_some(&reward),penalty_present.then_some(&penalty));
+        for (actual,expected) in flow_values(&optimized).iter().zip(flow_values(&reference)) {
+            assert_log_values(actual,&expected,|value|5e-5*(1.0+value.abs()));
+        }
+    }
+    let impossible=Tensor::full([gold.queries().len()],f32::NEG_INFINITY,&device);
+    for (reward,penalty) in [(Some(&active),None),(None,Some(&active))] {
+        let (_,flows)=f.prepared.joint_event_log_probability_and_flows(&gold,&impossible,&informative,reward,penalty);
+        assert!(flow_values(&flows).iter().flatten().all(|value|value.is_nan()));
+    }
+    let (_,flows)=f.prepared.joint_event_log_probability_and_flows(&gold,&impossible,&informative,None,None);
+    assert!(flow_values(&flows).iter().flatten().all(|&value|value==f64::NEG_INFINITY));
+    // Optional coefficient metadata never detaches or replaces the scalar.
+    let (scalar,_)=f.prepared.joint_event_log_probability_and_flows(&gold,&factors,&informative,None,None);
+    let gradients=scalar.sum().backward();
+    assert!(f.prepared.root.document_logits.grad(&gradients).is_some());
 }

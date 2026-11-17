@@ -132,8 +132,8 @@ pub(crate) fn triplet_plans(examples:&[ProductionExample],limits:&MicrobatchLimi
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn triplet_objective(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[ProductionExample],
     physical:&PlannedMicrobatch,step:usize,rng_seed:u64,occurrence_offset:usize,pad:u32,
-    tokenizer:&dre_text::SentencePieceTokenizer,device:&Device)->Result<JointObjective,String> {
-    triplet::objective(model,config,examples,physical,step,rng_seed,occurrence_offset,pad,tokenizer,device)
+    relation_inventory:&crate::model::PreparedRelationInventory,device:&Device)->Result<JointObjective,String> {
+    triplet::objective(model,config,examples,physical,step,rng_seed,occurrence_offset,pad,relation_inventory,device)
 }
 
 #[cfg(test)]

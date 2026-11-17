@@ -22,6 +22,15 @@ pub struct RelationExtractor {
     pub duplicate_fact_detector:DuplicateFactDetector,
     pub same_entity_linker:SameEntityLinker,
 }
+
+/// Immutable tokenization, packing and pooling selectors shared by an update's
+/// relation-encoder calls. No learned value or neural graph is cached here.
+pub struct PreparedRelationInventory {
+    input:Tensor<2,Int>,
+    layout:BatchLayout,
+    owners:Tensor<1,Int>,
+    counts:Tensor<2>,
+}
 #[derive(Debug,Serialize)]
 pub struct ParameterInventory {
     pub encoder:usize,pub encoder_bank_projection:usize,pub relation_definition_projection:usize,pub denoiser:usize,pub joint_circuit:usize,
@@ -69,12 +78,10 @@ impl RelationExtractor {
         };
         EncoderOutput {h_early:map(raw.h_early),h_final:map(raw.h_final),relays_final:raw.relays_final}
     }
-    /// Encode the current ordered inventory once, using the source encoder's weights.
-    /// IDs and native namespaces never enter the text; each definition is an isolated document.
-    /// Every relation consumer receives definition vectors projected after RMS normalization.
-    /// With `freeze_encoder=true`, training freezes both projections together with the encoder.
-    pub fn encode_relations(&self,tokenizer:&dre_text::SentencePieceTokenizer,
-        definitions:&[crate::ontology::RelationDefinition],device:&Device)->Result<Tensor<2>,String> {
+    /// Prepare the ordered definition inventory independently of encoder values
+    /// and RNG. Training shares this metadata, not neural passes or their VJPs.
+    pub fn prepare_relation_inventory(&self,tokenizer:&dre_text::SentencePieceTokenizer,
+        definitions:&[crate::ontology::RelationDefinition],device:&Device)->Result<PreparedRelationInventory,String> {
         if definitions.is_empty(){return Err("relation definitions must not be empty".into());}
         let pad=tokenizer.special_id("<pad>").ok_or("tokenizer has no <pad>")?;
         let sequences=definitions.iter().map(|definition|{
@@ -114,17 +121,27 @@ impl RelationExtractor {
         }
         let layout=BatchLayout::new(dre_core::DocumentLayout::packed(lengths,tokens),device);
         let input=Tensor::<2,Int>::from_data(TensorData::new(ids,[rows,tokens]),device);
-        let encoded=self.encode(&input,&layout);
-        let hidden=encoded.h_final.dims()[2];
         let owners=Tensor::<1,Int>::from_data(TensorData::new(owners,[rows*tokens]),device);
-        let sums=Tensor::<2>::zeros([inventory,hidden],device).select_assign(0,owners,
-            (encoded.h_final*layout.valid).reshape([rows*tokens,hidden]),IndexingUpdateOp::Add);
         let counts=Tensor::<2>::from_data(TensorData::new(sequences.iter().map(|s|s.len() as f32).collect::<Vec<_>>(),[inventory,1]),device);
-        let pooled=sums/counts;
-        // Match the retired learned label rows' Normal(0,0.02) scale before the
-        // shared learned projection. Both operations stay attached to the encoder.
+        Ok(PreparedRelationInventory {input,layout,owners,counts})
+    }
+    /// Run the unchanged neural pass for this physical microbatch, retaining its
+    /// original encoder RNG position and gradient-accumulation order.
+    pub fn encode_prepared_relations(&self,inventory:&PreparedRelationInventory)->Tensor<2> {
+        let encoded=self.encode(&inventory.input,&inventory.layout);
+        let [rows,tokens,hidden]=encoded.h_final.dims();
+        let count=inventory.counts.dims()[0];
+        let sums=Tensor::<2>::zeros([count,hidden],&inventory.input.device()).select_assign(0,inventory.owners.clone(),
+            (encoded.h_final*inventory.layout.valid.clone()).reshape([rows*tokens,hidden]),IndexingUpdateOp::Add);
+        let pooled=sums/inventory.counts.clone();
         let rms=pooled.clone().square().mean_dim(1).clamp_min(1e-12).sqrt();
-        Ok(self.relation_definition_projection.forward(pooled/rms*0.02))
+        self.relation_definition_projection.forward(pooled/rms*0.02)
+    }
+    /// Single-call consumers use the same prepared-inventory implementation.
+    pub fn encode_relations(&self,tokenizer:&dre_text::SentencePieceTokenizer,
+        definitions:&[crate::ontology::RelationDefinition],device:&Device)->Result<Tensor<2>,String> {
+        let inventory=self.prepare_relation_inventory(tokenizer,definitions,device)?;
+        Ok(self.encode_prepared_relations(&inventory))
     }
     pub fn prepare_source_prior(&self,h_final:Tensor<3>,layout:&BatchLayout)->SpanPriorOutput {
         self.mention_head.forward(h_final,layout)

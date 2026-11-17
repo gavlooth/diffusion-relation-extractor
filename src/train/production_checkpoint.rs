@@ -9,7 +9,7 @@ use burn::optim::{AdamW, AdamWConfig, ModuleOptimizer, Optimizer};
 use burn::tensor::{Device, Tensor};
 use serde::{Deserialize, Serialize};
 use crate::{RelationExtractor, RelationExtractorConfig};
-use super::checkpoint_bundle::{BundleError, BundleState, FileChecksum, TokenizerFiles, MANIFEST_FILE, checksum, save_bundle};
+use super::checkpoint_bundle::{BundleError, BundleState, FileChecksum, TokenizerFiles, MANIFEST_FILE, checksum, save_bundle_with_inventory};
 
 pub const RESUME_FILE: &str = "resume.json";
 pub const OPTIMIZER_FILE: &str = "optimizer.bpk";
@@ -158,10 +158,13 @@ pub fn save_production_bundle(root: &Path, name: &str, model: &RelationExtractor
     std::fs::create_dir_all(root).map_err(|e| error(root, e))?;
     let temp = root.join(format!(".{name}.tmp"));
     if temp.exists() { std::fs::remove_dir_all(&temp).map_err(|e| error(&temp, e))?; }
-    let mut manifest = save_bundle(&temp, model, config, tokenizer,
+    let (mut manifest,weights) = save_bundle_with_inventory(&temp, model, config, tokenizer,
         BundleState { phase: 2, optimizer_steps: resume.next_step })?;
     manifest.files.extend(write_training_state(&temp, optimizer, resume)?);
-    manifest.files.push(write_optimizer_inventory(&temp)?);
+    let optimizer_sha256=&manifest.files.iter().find(|entry|entry.file==OPTIMIZER_FILE)
+        .expect("saved optimizer checksum").sha256;
+    let inventory=write_optimizer_inventory_with_weights(&temp,&weights,optimizer_sha256)?;
+    manifest.files.push(inventory);
     manifest.ablation_switches.insert("source_query_formula".into(), "next_power_of_two(max(256,ceil(tokens/2)))".into());
     manifest.ablation_switches.insert("selection_metric".into(), crate::config::SELECTION_POLICY.into());
     manifest.ablation_switches.insert("candidate_selection_policy".into(), crate::config::CANDIDATE_SELECTION_POLICY.into());
@@ -221,16 +224,24 @@ pub(crate) fn optimizer_inventory_receipt(
 
 pub(crate) fn write_optimizer_inventory(dir:&Path)->Result<FileChecksum,BundleError> {
     use burn::store::burn_pack::Reader;
-    use super::checkpoint_bundle::{WEIGHTS_FILE,validate_native_optimizer_inventory};
+    use super::checkpoint_bundle::WEIGHTS_FILE;
     let weights=Reader::from_file_exact(dir.join(WEIGHTS_FILE))
         .and_then(Reader::into_tensors).map_err(|error|BundleError::Weights(error.to_string()))?;
+    write_optimizer_inventory_with_weights(dir,&weights,&checksum(&dir.join(OPTIMIZER_FILE))?)
+}
+
+fn write_optimizer_inventory_with_weights(
+    dir:&Path,weights:&[burn::store::burn_pack::Tensor],optimizer_sha256:&str,
+)->Result<FileChecksum,BundleError> {
+    use burn::store::burn_pack::Reader;
+    use super::checkpoint_bundle::validate_native_optimizer_inventory;
     let optimizer=Reader::from_file_exact(dir.join(OPTIMIZER_FILE))
         .map_err(|error|BundleError::Weights(error.to_string()))?;
     let paths=optimizer.metadata().clone();
     let scalars=optimizer.scalars().clone();
     let moments=optimizer.into_tensors().map_err(|error|BundleError::Weights(error.to_string()))?;
-    validate_native_optimizer_inventory(&weights,&moments,&paths,&scalars)?;
-    let receipt=optimizer_inventory_receipt(&weights,&paths,&scalars,&checksum(&dir.join(OPTIMIZER_FILE))?)?;
+    validate_native_optimizer_inventory(weights,&moments,&paths,&scalars)?;
+    let receipt=optimizer_inventory_receipt(weights,&paths,&scalars,optimizer_sha256)?;
     let path=dir.join(OPTIMIZER_INVENTORY_FILE);
     std::fs::write(&path,serde_json::to_vec_pretty(&receipt)
         .map_err(|error|BundleError::Json(path.clone(),error.to_string()))?).map_err(|e|error(&path,e))?;

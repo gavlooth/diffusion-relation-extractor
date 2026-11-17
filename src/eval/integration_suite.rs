@@ -23,9 +23,10 @@ fn corpus(tokenizer:&dre_text::SentencePieceTokenizer,config:&RelationExtractorC
 fn nll(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[ProductionExample],options:&ProductionOptions,
     tokenizer:&dre_text::SentencePieceTokenizer,step:usize,rng_seed:u64,device:&Device)->f64{
     let mut nll=0.0;let pad=tokenizer.special_id("<pad>").unwrap();
+    let relation_inventory=model.prepare_relation_inventory(tokenizer,&config.ontology.relations,device).unwrap();
     for (micro,physical) in triplet_plans(examples,&options.packing_limits(config)).unwrap().iter().enumerate(){
         device.seed(crate::train::production_loop::seed(rng_seed,step,micro));
-        let objective=triplet_objective(model,config,examples,physical,step,rng_seed,0,pad,tokenizer,device).unwrap();
+        let objective=triplet_objective(model,config,examples,physical,step,rng_seed,0,pad,&relation_inventory,device).unwrap();
         let width=objective.denoising_metrics.dims()[1];
         let values=objective.denoising_metrics.inner().into_data().try_to_vec_as::<f32>().unwrap();
         nll+=values.chunks_exact(width).map(|step|f64::from(step[0])).sum::<f64>();
@@ -138,10 +139,11 @@ fn checkpoint_training_extraction_gpu(){
         let time=Instant::now();let step=state.next_step+update;let mut accumulated=GradientsParams::new();
         let mut update_nll=0.0;let mut circuit_flows=None;
         burn::cubecl::cuda::reset_cuda_memory_peaks();
+        let relation_inventory=model.prepare_relation_inventory(&bundle.tokenizer,&config.ontology.relations,&device).unwrap();
         for (micro,physical) in plans.iter().enumerate(){
             recovery.enter(&batch,step,physical,&examples);
             device.seed(crate::train::production_loop::seed(state.rng_seed,step,micro));
-            let mut objective=triplet_objective(&model,&config,&examples,physical,step,state.rng_seed,0,pad,&bundle.tokenizer,&device).unwrap();
+            let mut objective=triplet_objective(&model,&config,&examples,physical,step,state.rng_seed,0,pad,&relation_inventory,&device).unwrap();
             let width=objective.denoising_metrics.dims()[1];
             let metrics=objective.denoising_metrics.inner().into_data().try_to_vec_as::<f32>().unwrap();
             update_nll+=metrics.chunks_exact(width).map(|step|f64::from(step[0])).sum::<f64>();

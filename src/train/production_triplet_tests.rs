@@ -1548,9 +1548,16 @@ fn semantic_definition_encoder_dynamic_inventory_gpu(){
     definitions.push(crate::ontology::RelationDefinition::new("unseen:headquarters".into(),
         "Headquarters location".into(),"The subject organization has its headquarters in the object location.".into()));
     let mut alias=definitions[1].clone();alias.id="another-native-alias".into();definitions.push(alias);
-    let vectors=model.encode_relations(&tokenizer,&definitions,&device).unwrap();
+    let relation_inventory=model.prepare_relation_inventory(&tokenizer,&definitions,&device).unwrap();
+    let vectors=model.encode_prepared_relations(&relation_inventory);
     assert_eq!(vectors.dims(),[4,64]);
     let values=host(vectors.clone().inner());
+    for repeated in [model.encode_prepared_relations(&relation_inventory),
+        model.encode_relations(&tokenizer,&definitions,&device).unwrap()] {
+        for (&actual,&expected) in host(repeated.inner()).iter().zip(&values) {
+            assert!((actual-expected).abs()<1e-6,"immutable metadata reuse preserves each neural pass");
+        }
+    }
     for row in values.chunks_exact(64){
         assert!(row.iter().all(|value|value.is_finite()));
         let rms=(row.iter().map(|value|value*value).sum::<f32>()/64.0).sqrt();
@@ -2103,12 +2110,19 @@ fn branch_flow_seeds_preserve_k_and_ignore_padding() {
     let documents=[document(4,0,1),document(1,1,0)];
     let draws=[TrainingDraw{direct:true,target:11,seed:12},TrainingDraw{direct:false,target:3,seed:5}];
     let [direct,own]=branch_flow_log_weights(&documents,&draws,2,3,7,&device);
-    let direct=direct.to_data().try_to_vec::<f32>().unwrap();
-    let own=own.to_data().try_to_vec::<f32>().unwrap();
+    let direct=direct.unwrap().to_data().try_to_vec::<f32>().unwrap();
+    let own=own.unwrap().to_data().try_to_vec::<f32>().unwrap();
     for index in 0..6 {
         assert!(if index==1 {(direct[index]-(24.0f32/7.0).ln()).abs()<1e-6}
             else {direct[index]==f32::NEG_INFINITY});
         assert!(if index==3 {(own[index]-(2.0f32/7.0).ln()).abs()<1e-6}
             else {own[index]==f32::NEG_INFINITY});
     }
+    for direct in [true,false] {
+        let draws=[TrainingDraw{direct,target:3,seed:5};2];
+        let weights=branch_flow_log_weights(&documents,&draws,2,3,7,&device);
+        assert_eq!(weights[0].is_some(),direct);
+        assert_eq!(weights[1].is_some(),!direct);
+    }
+    assert!(branch_flow_log_weights(&[],&[],2,3,7,&device).iter().all(Option::is_none));
 }

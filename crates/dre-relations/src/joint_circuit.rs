@@ -1898,6 +1898,47 @@ impl PreparedSharedRoot {
         call.initial = (self.rho.clone() + cavity).logsumexp(2).reshape([batch, queries, states]).normalized(2);
         call
     }
+    /// Exact relation marginal using the shared-root cavity and cached backward
+    /// messages, without constructing any endpoint marginal or forward chain.
+    pub fn conditional_relation_log_marginal(&self)->Tensor<3> {
+        if let Some(readout)=self.branch_readout.get() {return readout.relation.clone();}
+        let (batch,queries,_)=self.root.call.shape();
+        let classes=self.root.call.leaves[0].log_potential.dims()[2];
+        if batch*queries==0 {return Tensor::zeros([batch,queries,classes],&self.root.call.initial.device());}
+        let call=self.effective_call();
+        let evidence=&self.local.evidence;
+        let branch=self.spans.as_ref().map(|spans|&spans.relation).or(self.relation.as_ref());
+        let (mut relation,undefined)=if let Some(branch)=branch {
+            let nr=self.root.no_relation.or_else(||self.root.supplied.as_ref().map(|supplied|supplied.no_relation))
+                .expect("branch relation readout declares EMPTY");
+            let positive_backward=self.spans.as_ref().map_or_else(||self.local.backward[0].clone(),
+                |spans|spans.positive_backward.clone());
+            let empty_mass=(call.initial.clone()+branch[0].clone()+self.empty.backward[0].clone()).logsumexp(2);
+            let positive_mass=(call.initial.clone()+branch[1].clone()+positive_backward.clone()).logsumexp(2);
+            let total=log_add(empty_mass.clone(),positive_mass.clone());
+            let undefined=total.high.clone().is_finite().bool_not();
+            let total=total.mask_fill(undefined.clone(),0.0);
+            let empty_weight=empty_mass-total.clone();
+            let positive_weight=positive_mass-total;
+            let nr_mask=call.leaves[0].coordinates.clone().expand([batch,queries,classes]).equal_elem(nr as i64);
+            let positive_relation=LogValue::from_tensor(call.marginal_using(0,
+                call.initial.clone()+positive_backward,false).mask_fill(nr_mask.clone(),f32::NEG_INFINITY))
+                .normalized(2)+positive_weight;
+            (positive_relation.value().mask_where(nr_mask,empty_weight.value().expand([batch,queries,classes])),undefined)
+        } else {
+            let weights=call.initial.clone()+self.local.backward[0].clone();
+            let mass=(weights.clone()+self.local.emissions[0].clone()).logsumexp(2);
+            (call.marginal_using(0,weights,false),mass.high.is_finite().bool_not())
+        };
+        let dims=relation.dims();
+        let known=evidence.known.clone().slice([0..batch,0..queries,0..1]).expand(dims);
+        let value=evidence.values.clone().slice([0..batch,0..queries,0..1]).expand(dims);
+        let unequal=call.leaves[0].coordinates.clone().expand(dims).equal(value).bool_not();
+        let fixed=Tensor::zeros(dims,&call.initial.device()).mask_fill(unequal,f32::NEG_INFINITY);
+        relation=relation.mask_where(known,fixed);
+        relation.mask_fill(undefined.bool_or(call.missing).expand(dims),f32::NEG_INFINITY)
+    }
+
 
     /// Leave-one-slot root messages supply the initial local mixture; all local
     /// backward tables are reused. Self-exclusion concerns hard field evidence.
@@ -2953,6 +2994,25 @@ mod tests {
         })).collect();
         (root.without_autodiff(),context.without_autodiff(),plan,probabilities)
     }
+    #[test]
+    fn relation_only_readout_matches_full_shared_root_readout() {
+        let device=Device::ndarray();
+        let (root,_,_,_)=canonical_completion_fixture(2,&device);
+        for known in [false,true] {
+            let mut evidence=CircuitEvidence::empty(2,2,&device);
+            if known {
+                evidence.values=int(vec![1,0,0,0,0,0,0,0,0,0].repeat(2),[2,2,5],&device);
+                evidence.known=boolean(vec![true,false,false,false,false,false,false,false,false,false].repeat(2),[2,2,5],&device);
+            }
+            let prepared=root.prepared(&evidence);
+            assert!(prepared.branch_readout.get().is_none());
+            let actual=host(&prepared.conditional_relation_log_marginal());
+            assert!(prepared.branch_readout.get().is_none(),"relation-only query must not build endpoint readouts");
+            let expected=host(&prepared.conditional_log_marginals(false).0);
+            for (actual,expected) in actual.into_iter().zip(expected) {close(actual,expected,2e-5);}
+        }
+    }
+
 
     const HIDDEN: [f64; 2] = [0.4, -0.6];
     const SOURCE: [[f64; 2]; 3] = [[0.2, -0.8], [0.7, 0.3], [-0.4, 0.5]];

@@ -227,9 +227,10 @@ fn gaussian_diffusion_authentic_frozen_v9_resume_extract_smoke_gpu(){
     let slots=triplet_slot_count(&example);
     let physical=PlannedMicrobatch{placement:vec![vec![0]],tokens:example.tokenized.len(),slots_per_row:slots,oversized_document:false};
     let update_started=std::time::Instant::now();
+    let relation_inventory=bundle.model.prepare_relation_inventory(&bundle.tokenizer,&bundle.config.ontology.relations,&device).unwrap();
     let mut objective=crate::train::production_loop::triplet_objective(&bundle.model,&bundle.config,
         std::slice::from_ref(&example),&physical,resume.next_step,resume.rng_seed,occurrence,
-        bundle.tokenizer.special_id("<pad>").unwrap(),&bundle.tokenizer,&device).unwrap();
+        bundle.tokenizer.special_id("<pad>").unwrap(),&relation_inventory,&device).unwrap();
     assert!(host(objective.total.inner())[0].is_finite());assert_eq!(objective.slots,slots);
     let metrics=host(objective.denoising_metrics.inner().reshape([JOINT_METRIC_VALUES]));
     assert!(metrics.iter().all(|value|value.is_finite()));

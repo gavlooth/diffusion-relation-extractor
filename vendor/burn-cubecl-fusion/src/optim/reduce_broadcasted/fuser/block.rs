@@ -43,21 +43,22 @@ pub enum ReduceBroadcastedStatus {
 }
 
 /// The [ReduceBlockFuser] capacity to accept an [OperationIr].
-#[derive(Clone, Copy, Debug)]
+///
+/// Successful analyses own the already-fused trial so committing cannot replay fusion.
 pub enum ReduceBlockFusionAnalysis {
-    /// The operation can be fused; call [ReduceBlockFuser::fuse()].
-    Accept,
+    /// The operation was fused into this block's trial.
+    Accept(ReduceFuser),
     /// The operation cannot be fused; the optimization should close.
     Refuse,
-    /// The operation can be fused, but requires a new block.
-    NewBlockRequired,
+    /// The operation was fused into a compatible new block's trial.
+    NewBlockRequired(ReduceFuser),
 }
 
 impl ReduceBlockFuser {
     /// Creates a new block.
     pub fn new(fuser: ReduceFuser) -> Self {
         Self {
-            fuser: fuser.clone(),
+            fuser,
             ops: Vec::new(),
             kind: ReduceBlockKind::Elemwise,
         }
@@ -81,7 +82,7 @@ impl ReduceBlockFuser {
         let after = fuser_try.len();
 
         if after > before {
-            return ReduceBlockFusionAnalysis::Accept;
+            return ReduceBlockFusionAnalysis::Accept(fuser_try);
         }
 
         // Can't create a new block if the previous one was not a reduction.
@@ -122,7 +123,7 @@ impl ReduceBlockFuser {
                     },
                 ) => {
                     if shape_id == &shape_input_id && axis_init == &axis {
-                        ReduceBlockFusionAnalysis::NewBlockRequired
+                        ReduceBlockFusionAnalysis::NewBlockRequired(fuser_try)
                     } else {
                         ReduceBlockFusionAnalysis::Refuse
                     }
@@ -135,7 +136,7 @@ impl ReduceBlockFuser {
                     },
                 ) => {
                     if &shape_id == shape_init {
-                        ReduceBlockFusionAnalysis::NewBlockRequired
+                        ReduceBlockFusionAnalysis::NewBlockRequired(fuser_try)
                     } else {
                         ReduceBlockFusionAnalysis::Refuse
                     }
@@ -147,13 +148,8 @@ impl ReduceBlockFuser {
         ReduceBlockFusionAnalysis::Refuse
     }
 
-    /// Fuses an operation within this block.
-    ///
-    /// # Warning
-    ///
-    /// Ensure [Self::analyze()] is called before this function to confirm the operation is accepted.
-    pub fn fuse(&mut self, op: &OperationIr) {
-        self.fuser.fuse(op);
+    /// Records an operation already present in the accepted fuser, without replaying fusion.
+    pub(super) fn record_accepted(&mut self, op: &OperationIr) {
         self.ops.push(op.clone());
 
         // Update the kind if a reduction is introduced to an elementwise block.

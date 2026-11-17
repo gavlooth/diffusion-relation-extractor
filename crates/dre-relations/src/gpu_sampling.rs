@@ -252,12 +252,16 @@ struct RawTupleFlowTile {
 }
 impl RawTupleFlowQuery {
     /// Seeds are LOG nonnegative reward/penalty coefficients; -inf is zero.
-    pub fn circuit_flows(&self,log_reward:&Tensor<1>,log_penalty:&Tensor<1>)->LogCircuitFlows {
-        assert_eq!(log_reward.dims(),self.log_probability.dims());assert_eq!(log_penalty.dims(),self.log_probability.dims());
+    /// `None` requires a host-proven identically zero coefficient.
+    pub fn circuit_flows(&self,log_reward:Option<&Tensor<1>>,log_penalty:Option<&Tensor<1>>)->LogCircuitFlows {
+        for value in [log_reward,log_penalty].into_iter().flatten() {assert_eq!(value.dims(),self.log_probability.dims());}
         let mut flows=LogCircuitFlows::zero(&self.log_probability.clone().inner().device(),self.prepared.intrinsic_states());
+        if log_reward.is_none()&&log_penalty.is_none() {return flows;}
         for tile in &self.tiles {
+            let reward=log_reward.map(|value|value.clone().slice([tile.range.clone()]));
+            let penalty=log_penalty.map(|value|value.clone().slice([tile.range.clone()]));
             flows=flows.add(self.prepared.tensor_event_flows(&tile.owners,&tile.relations,&tile.roles,&tile.valid,&tile.informative,
-                &tile.roundoff,self.no_relation,&log_reward.clone().slice([tile.range.clone()]),&log_penalty.clone().slice([tile.range.clone()])));
+                &tile.roundoff,self.no_relation,reward.as_ref(),penalty.as_ref()));
         }
         flows
     }

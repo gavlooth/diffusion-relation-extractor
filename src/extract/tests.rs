@@ -376,7 +376,7 @@ fn tiny_raw_document_training_step_then_shared_state_grounded_extraction_gpu(){
     let bytes=vec![vec![[0,3,0,4]]];
     let frame=head.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,None).unwrap();
     let (log_probability,circuit_flows)=frame.document_raw_event_log_probability_and_flows(&gold,&bytes,
-        &Tensor::zeros([1,1],&device),&Tensor::full([1,1],f32::NEG_INFINITY,&device)).unwrap();
+        Some(&Tensor::zeros([1,1],&device)),None).unwrap();
     let loss=log_probability.neg().sum();
     let measured=loss.clone().inner().to_data().try_to_vec::<f32>().unwrap()[0];
     assert!(measured.is_finite()&&measured>0.0);
