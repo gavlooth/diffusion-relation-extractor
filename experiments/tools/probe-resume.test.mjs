@@ -3,7 +3,7 @@ import { mkdtemp, mkdir, rm, readFile, appendFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
-import { guardResumeErrors, parseTrainingJSON, requireNoProbeRecovery, verifiedProbeBundle, verifiedGuardExit, verifiedProbeContinuation, trainProbeSegments } from './probe-resume.mjs';
+import { guardResumeErrors, parseTrainingJSON, requireNoProbeRecovery, snapshotErrors, verifiedProbeBundle, verifiedGuardExit, verifiedProbeContinuation, trainProbeSegments } from './probe-resume.mjs';
 import { GPU_ENV } from './runner.mjs';
 
 const roots = [];
@@ -110,6 +110,21 @@ test('stops after fifteen verified resumes, never launching a sixteenth restart'
   await expect(trainProbeSegments({ ...f, action: { prod_train: '/trainer', guard_resumes: { max_restarts: 15 } }, target: 99, optionsPath: '/options', context, environment })).rejects.toThrow('limit exhausted');
   expect(calls).toBe(16); expect((await Bun.file(join(f.directory, 'guard-resumes.json')).json()).length).toBe(15);
 });
+test('snapshot steps are increasing and exclude guard resumes', () => {
+  expect(snapshotErrors({ kind: 'train_probe', snapshot_steps: [3, 4] })).toEqual([]);
+  for (const action of [{ kind: 'report', snapshot_steps: [3] }, { kind: 'train_probe', snapshot_steps: [4, 3] },
+    { kind: 'train_probe', snapshot_steps: [] }, { kind: 'train_probe', snapshot_steps: [3], guard_resumes: { max_restarts: 1 } }])
+    expect(snapshotErrors(action).length).toBeGreaterThan(0);
+});
+test('stops at each snapshot step with --stop-at-step, keeps a verified copy and resumes to the target', async () => {
+  const f = await fixture(); await f.writeBundle(f.initial); await Bun.write(join(f.probe, 'metrics.jsonl'), '');
+  const stops = [];
+  const context = { check() {}, async command(args) { stops.push(Number(args.at(-1))); expect(args.slice(0, 4)).toEqual(['/trainer', '--config', '/options', '--stop-at-step']);
+    await f.advance(false, Number(args.at(-1))); return { code: 0, signal: null }; } };
+  await trainProbeSegments({ ...f, action: { kind: 'train_probe', prod_train: '/trainer', snapshot_steps: [3, 4] }, target: 5, optionsPath: '/options', context, environment });
+  expect(stops).toEqual([3, 4, 5]);
+  for (const step of [3, 4]) expect((await verifiedProbeBundle(join(f.probe, `snapshot-${step}`))).state.next_step).toBe(step);
+});
 test('stops at the exact target reached during a guard exit instead of launching another process', async () => {
   const f = await fixture(); await f.writeBundle(f.initial); let calls = 0;
   const context = { check() {}, async command() { calls++; await f.advance(); return { code: 1, signal: null }; } };
@@ -118,7 +133,7 @@ test('stops at the exact target reached during a guard exit instead of launching
 });
 test('continuation requires the pinned unfinished action, finish, timing and complete bundle', async () => {
   const f = await fixture(); const previousAction = { kind: 'train_probe', prod_train: '/trainer', train_memory_limit_bytes: 90000000000 };
-  const timing = join(f.directory, 'prior-timing.json'); await Bun.write(timing, json({ code: 1, signal: null, killed: false, command: ['/trainer', '--config', join(f.directory, 'options.json')], gpu_environment: environment }));
+  const timing = join(f.directory, 'prior-timing.json'); await Bun.write(timing, json({ code: 1, signal: null, killed: false, command: ['/trainer', '--config', join(f.directory, 'options.json'), '--stop-at-step', '10'], gpu_environment: environment }));
   const prior = { directory: f.probe, manifest_sha256: digest(await readFile(join(f.latest, 'manifest.json'))), previous_action_sha256: 'a'.repeat(64), finish_sha256: digest((await Bun.file(join(f.probe, 'metrics.jsonl')).text()).trimEnd().split('\n').at(-1)), timing, timing_sha256: digest(await readFile(timing)) };
   const action = { ...previousAction, guard_resumes: { max_restarts: 15, continuation: prior } }, previous = { hash: prior.previous_action_sha256, action: previousAction, completed: false };
   await Bun.write(join(f.directory, 'action.json'), json(previous));

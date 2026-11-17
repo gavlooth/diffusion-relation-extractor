@@ -716,7 +716,7 @@ describe("completion diagnostic decisions", () => {
   test("per-checkpoint matching pairs trained endpoints on gold event and occurrence only", () => {
     const spec = registration();
     spec.tests[0].completion_matching = "per_checkpoint";
-    expect(validateEntry(spec).join(" ")).toContain("needs a train_probe arm");
+    expect(validateEntry(spec).join(" ")).toContain("needs a train_probe test or arm");
     spec.tests[0].kind = "train_probe";
     spec.tests[0].treatment = { kind: "train_probe", bundle: "/start", prod_train: "/prod_train", options: "/options.json",
       option_overrides: {}, updates: 72, eval: "/eval", documents: 2, eval_args: [] };

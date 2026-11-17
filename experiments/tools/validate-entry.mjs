@@ -24,7 +24,7 @@ export function parseMetric(metric) {
   throw new Error(`Unknown metric: ${String(metric)}`);
 }
 
-import { guardResumeErrors } from "./probe-resume.mjs";
+import { guardResumeErrors, snapshotErrors } from "./probe-resume.mjs";
 
 function validateAction(action, path, errors) {
   if (!object(action)) {
@@ -43,7 +43,7 @@ function validateAction(action, path, errors) {
   if (action.train_memory_limit_bytes !== undefined && (action.kind !== "train_probe"
     || !Number.isSafeInteger(action.train_memory_limit_bytes) || action.train_memory_limit_bytes < 1
     || action.train_memory_limit_bytes > 90000000000)) errors.push(`${path}.train_memory_limit_bytes requires a train_probe integer in 1..90000000000`);
-  errors.push(...guardResumeErrors(action).map(error => `${path}.${error}`));
+  errors.push(...[...guardResumeErrors(action), ...snapshotErrors(action)].map(error => `${path}.${error}`));
   if (action.sha256 !== undefined && (action.kind !== "report" || !/^[a-f0-9]{64}$/.test(action.sha256))) errors.push(`${path}.sha256 must be a report SHA256`);
   if (action.model_from_test !== undefined && (action.kind !== "fixed_checkpoint" || !object(action.model_from_test)
     || !Number.isSafeInteger(action.model_from_test.test) || action.model_from_test.test < 0
@@ -154,8 +154,8 @@ export function validateEntry(entry) {
           errors.push(`${path}.cohort_document_count must freeze the diagnostic cardinality`);
         }
         if (test.completion_matching !== undefined && (test.completion_matching !== "per_checkpoint"
-          || ![test.control, test.treatment].some(action => action?.kind === "train_probe"))) {
-          errors.push(`${path}.completion_matching must be per_checkpoint and needs a train_probe arm`);
+          || (test.kind !== "train_probe" && ![test.control, test.treatment].some(action => action?.kind === "train_probe")))) {
+          errors.push(`${path}.completion_matching must be per_checkpoint and needs a train_probe test or arm`);
         }
       } else if (test.completion_laws !== undefined || test.cohort_document_count !== undefined || test.completion_matching !== undefined) {
         errors.push(`${path} completion report settings require completion metrics`);

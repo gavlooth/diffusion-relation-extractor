@@ -7,7 +7,7 @@ import { spawn } from 'node:child_process';
 import { isDeepStrictEqual } from 'node:util';
 import { createReadStream } from 'node:fs';
 import { reportIdentity } from './decide.mjs';
-import { guardResumeErrors, parseTrainingJSON, requireNoProbeRecovery, trainProbeSegments, verifiedProbeBundle, verifiedProbeContinuation } from './probe-resume.mjs';
+import { guardResumeErrors, parseTrainingJSON, requireNoProbeRecovery, snapshotErrors, trainProbeSegments, verifiedProbeBundle, verifiedProbeContinuation } from './probe-resume.mjs';
 
 export const ROOT = '/home/christos/dre-scratch/experiments';
 export const SERVICE = 'dre-shared-scorer-20261101.service';
@@ -134,7 +134,7 @@ function validateAction(action) {
   const absolute = (key) => { if (typeof action[key] !== 'string' || !isAbsolute(action[key])) fail(`${action.kind}.${key} must be an absolute path`); };
   if (action.train_memory_limit_bytes !== undefined && (action.kind !== 'train_probe'
     || !positiveInteger(action.train_memory_limit_bytes) || action.train_memory_limit_bytes > 90000000000)) fail('train_memory_limit_bytes requires a train_probe integer in 1..90000000000');
-  const guardErrors = guardResumeErrors(action); if (guardErrors.length) fail(guardErrors.join('; '));
+  const guardErrors = [...guardResumeErrors(action), ...snapshotErrors(action)]; if (guardErrors.length) fail(guardErrors.join('; '));
   if (action.kind === 'report') { absolute('path'); return; }
   absolute('bundle'); absolute('eval');
   if (!positiveInteger(action.documents)) fail(`${action.kind}.documents must be a positive integer`);
@@ -442,7 +442,7 @@ function showPlan(plan) {
       if (arm.reuse) console.log(`  ${arm.arm}: reuse ${arm.reuse} -> ${arm.report}`);
       else {
         console.log(`  ${arm.arm}: action SHA256 ${arm.hash}`);
-        if (arm.action.kind === 'train_probe') console.log(`  ${arm.action.guard_resumes?.continuation ? `Continue pinned ${arm.action.guard_resumes.continuation.directory}` : `Copy ${arm.action.bundle} to a fresh probe-*/latest`}; preserve model/data/RNG/LR/options; SIGTERM at ${arm.action.paired_resume ? `paired endpoint ${arm.action.paired_resume}` : `saved start+${arm.action.updates}`}; ${arm.action.guard_resumes ? `verify guard exits1/75 and allow at most${arm.action.guard_resumes.max_restarts} exact checkpoint resumes` : 'no guard resumes'}; wait up to ${STOP_TIMEOUT / 60_000} min, SIGKILL and fail on timeout`);
+        if (arm.action.kind === 'train_probe') console.log(`  ${arm.action.guard_resumes?.continuation ? `Continue pinned ${arm.action.guard_resumes.continuation.directory}` : `Copy ${arm.action.bundle} to a fresh probe-*/latest`}; preserve model/data/RNG/LR/options; --stop-at-step ${arm.action.paired_resume ? `paired endpoint ${arm.action.paired_resume}` : `saved start+${arm.action.updates}`}${arm.action.snapshot_steps ? `, first stopping at ${arm.action.snapshot_steps.join(', ')} to keep probe-*/snapshot-STEP` : ''}; ${arm.action.guard_resumes ? `verify guard exits1/75 and allow at most${arm.action.guard_resumes.max_restarts} exact checkpoint resumes` : 'no guard resumes'}; wait up to ${STOP_TIMEOUT / 60_000} min after SIGTERM, SIGKILL and fail on timeout`);
         for (const command of arm.commands) console.log(`  ${Object.entries(command[0] === arm.action.prod_train ? trainingEnvironment(arm.action) : evaluationEnvironment(arm.action)).map(([key, value]) => `${key}=${value}`).join(' ')} ${command.map(value => JSON.stringify(value)).join(' ')}`);
       }
     }
@@ -538,7 +538,8 @@ export async function preflight(plan) {
         await stat(action.prod_train);
         if (action.prod_train_sha256 !== undefined && await fileHash(action.prod_train) !== action.prod_train_sha256) fail('Trainer differs from registered SHA256');
         const resume = await readJSON(join(action.bundle, 'resume.json'));
-        probeTarget(resume, action, test.fresh_pair ? undefined : action.paired_resume === undefined ? undefined : await readJSON(action.paired_resume));
+        const target = probeTarget(resume, action, test.fresh_pair ? undefined : action.paired_resume === undefined ? undefined : await readJSON(action.paired_resume));
+        if ((action.snapshot_steps ?? []).some(step => step <= resume.next_step || step >= target)) fail('snapshot_steps must lie strictly between the probe start and target');
         const options = await readFile(action.options, 'utf8');
         probeOptions(options, action.option_overrides ?? {}, '/probe');
         if (!resume.recorded_options) fail('Checkpoint lacks recorded_options');

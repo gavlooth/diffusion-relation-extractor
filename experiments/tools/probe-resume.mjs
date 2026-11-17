@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { createReadStream } from 'node:fs';
 import { readFile, realpath, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join } from 'node:path';
@@ -30,6 +31,28 @@ export function guardResumeErrors(action) {
     || !['directory', 'timing'].every(key => typeof prior[key] === 'string' && isAbsolute(prior[key]))
     || !['manifest_sha256', 'previous_action_sha256', 'finish_sha256', 'timing_sha256'].every(key => /^[a-f0-9]{64}$/.test(prior[key] ?? ''))) return ['guard_resumes.continuation requires absolute directory/timing and pinned manifest, prior action, finish and timing SHA256s'];
   return [];
+}
+
+// Registered intermediate saves: the probe stops exactly at each step, keeps a reflinked copy and resumes.
+export function snapshotErrors(action) {
+  const steps = action.snapshot_steps;
+  if (steps === undefined) return [];
+  if (action.kind !== 'train_probe' || action.guard_resumes !== undefined || !Array.isArray(steps) || !steps.length
+    || steps.some((step, i) => !Number.isSafeInteger(step) || step < 1 || (i && step <= steps[i - 1]))) return ['snapshot_steps requires a train_probe without guard_resumes and increasing positive steps'];
+  return [];
+}
+
+export function segmentStop(action, current, target) {
+  return (action.snapshot_steps ?? []).find(step => step > current && step < target) ?? target;
+}
+
+export async function keepSnapshot(probe, step) {
+  const destination = join(probe, `snapshot-${step}`);
+  const copied = spawnSync('cp', ['-a', '--reflink=auto', join(probe, 'latest'), destination], { stdio: 'pipe' });
+  if (copied.status !== 0) fail(`Snapshot copy failed: ${copied.stderr}`);
+  const { state } = await verifiedProbeBundle(destination);
+  if (state.next_step !== step) fail(`Snapshot ${destination} is at ${state.next_step}, expected ${step}`);
+  return destination;
 }
 
 export async function verifiedProbeBundle(directory, expectedManifest) {
@@ -115,7 +138,7 @@ export async function verifiedProbeContinuation(action, directory, initial, targ
   if (previous.hash !== prior.previous_action_sha256 || previous.completed !== false || !isDeepStrictEqual(previous.action, unchanged)) fail('Continuation prior action differs');
   if (await sha256(prior.timing) !== prior.timing_sha256) fail('Continuation timing pin differs');
   const timing = await readJSON(prior.timing);
-  if (!isDeepStrictEqual(timing.command, [action.prod_train, '--config', join(directory, 'options.json')])
+  if (!isDeepStrictEqual(timing.command, [action.prod_train, '--config', join(directory, 'options.json'), '--stop-at-step', String(target)])
     || timing.killed || !isDeepStrictEqual(timing.gpu_environment, environment)) fail('Continuation command/environment differs');
   await verifiedProbeBundle(join(prior.directory, 'latest'), prior.manifest_sha256);
   const all = records(await readFile(join(prior.directory, 'metrics.jsonl')));
@@ -138,20 +161,27 @@ export async function trainProbeSegments({ action, probe, directory, initial, ta
       if (before.next_step !== target) fail('Probe checkpoint overshot paired target');
       return;
     }
+    const stop = segmentStop(action, before.next_step, target);
     const offset = policy ? (await stat(join(probe, 'metrics.jsonl')).catch(error => { if (error.code === 'ENOENT') return { size: 0 }; throw error; })).size : 0;
-    const result = await context.command([action.prod_train, '--config', optionsPath], {
+    // The trainer stops itself after saving `stop`; the monitor only guards against a missed stop.
+    const result = await context.command([action.prod_train, '--config', optionsPath, '--stop-at-step', String(stop)], {
       directory, name: attempt ? `train-resume-${attempt}` : 'train', gpu: true,
       gpuEnvironment: environment, allowFailure: policy !== undefined,
       monitor: async () => {
         const current = await requireNoProbeRecovery(probe, initial);
-        return current.next_step >= target;
+        return current.next_step >= stop;
       },
     });
     await requireNoProbeRecovery(probe, initial);
     if (!policy) {
       const rows = records(await readFile(join(probe, 'metrics.jsonl')));
       if (rows.some(row => row.value.memory_guard === true)) fail('Probe refuses a new memory guard event');
-      return;
+      if (stop === target) return;
+      const saved = await readJSON(join(probe, 'latest', 'resume.json'));
+      if (saved.next_step !== stop) fail(`Probe segment saved ${saved.next_step}, expected snapshot step ${stop}`);
+      await keepSnapshot(probe, stop);
+      attempt++;
+      continue;
     }
     if (result.code === 0 && result.signal === null) return;
     const exit = await verifiedGuardExit({ result, probe, offset, beforeStep: before.next_step, target, initial, options });
