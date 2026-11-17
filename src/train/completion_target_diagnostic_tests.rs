@@ -127,7 +127,7 @@ fn complete_events(p:&Prepared,assignments:&[Option<FieldAssignment>],only_obser
         events.push(owner,&alternatives,false);
     }Ok(events)
 }
-struct Candidate {assignments:Vec<Option<FieldAssignment>>,events:RawEvents,log_q:Vec<f64>,latent:Vec<f64>,identity:Vec<Vec<usize>>,positive:Vec<usize>}
+struct Candidate {assignments:Vec<Option<FieldAssignment>>,events:RawEvents,log_q:Vec<f64>,latent:Vec<f64>,identity:Vec<Vec<usize>>,unknown_sha256:Vec<String>,positive:Vec<usize>}
 #[derive(Serialize)]
 struct DrawCost {pending_document_proposals:Vec<usize>,physical_microbatch_draws:usize,seconds:f64}
 fn candidate(p:&Prepared,pool:usize,rank:usize,condition:bool,no_relation:usize)->Result<(Candidate,DrawCost),String>{
@@ -144,16 +144,16 @@ fn candidate(p:&Prepared,pool:usize,rank:usize,condition:bool,no_relation:usize)
     }
     let events=complete_events(p,&assignments,false,no_relation)?;let gold=complete_events(p,&assignments,true,no_relation)?;
     let complete=host(document_raw_nll(&p.first,&events));let gold=host(document_raw_nll(&p.first,&gold));let capacity=p.first.circuit.documents();
-    let mut log_q=Vec::new();let mut latent=Vec::new();let mut identity=Vec::new();let mut positive=Vec::new();
-    for (i,d) in p.documents.iter().enumerate(){let pos=d.row*capacity+d.document;let mut key=Vec::new();let mut count=0;
-        for query in d.queries.clone(){let owner=d.row*p.plan.slots_per_row()+query;let a=assignments[owner].as_ref().unwrap();key.push(a.relation);
-            if a.relation!=no_relation{for &endpoint in &a.endpoints{key.push(p.reference.canonical_index(owner,endpoint).ok_or("missing canonical key")?);}
-                if !p.observed.owners.contains(&(owner as i64)){count+=1;}}}
+    let mut log_q=Vec::new();let mut latent=Vec::new();let mut identity=Vec::new();let mut unknown_sha256=Vec::new();let mut positive=Vec::new();
+    for (i,d) in p.documents.iter().enumerate(){let pos=d.row*capacity+d.document;let mut key=Vec::new();let mut unknown_key=Vec::new();let mut count=0;
+        for query in d.queries.clone(){let owner=d.row*p.plan.slots_per_row()+query;let a=assignments[owner].as_ref().unwrap();let start=key.len();key.push(a.relation);
+            if a.relation!=no_relation{for &endpoint in &a.endpoints{key.push(p.reference.canonical_index(owner,endpoint).ok_or("missing canonical key")?);}}
+            if !p.observed.owners.contains(&(owner as i64)){unknown_key.extend_from_slice(&key[start..]);if a.relation!=no_relation{count+=1;}}}
         let q= -f64::from(complete[pos])-p.log_pb[i];let h=f64::from(complete[pos]-gold[pos]);
         if !q.is_finite()||!h.is_finite(){return Err("nonfinite canonical completion likelihood".into());}
-        log_q.push(q);latent.push(h);identity.push(key);positive.push(count);
+        log_q.push(q);latent.push(h);identity.push(key);unknown_sha256.push(digest(&unknown_key));positive.push(count);
     }
-    Ok((Candidate{assignments,events,log_q,latent,identity,positive},DrawCost{pending_document_proposals:attempts,physical_microbatch_draws:attempt,seconds:started.elapsed().as_secs_f64()}))
+    Ok((Candidate{assignments,events,log_q,latent,identity,unknown_sha256,positive},DrawCost{pending_document_proposals:attempts,physical_microbatch_draws:attempt,seconds:started.elapsed().as_secs_f64()}))
 }
 struct Score {complete:Vec<f64>,gold:Vec<f64>,streams:Vec<Value>,seconds:f64}
 fn score(model:&RelationExtractor,config:&RelationExtractorConfig,p:&Prepared,c:&Candidate,pool:usize,rank:usize,phase:usize,replicate:usize)->Result<Score,String>{
@@ -166,6 +166,23 @@ fn score(model:&RelationExtractor,config:&RelationExtractorConfig,p:&Prepared,c:
     let select=|values:Vec<f32>|p.documents.iter().map(|d|f64::from(values[d.row*capacity+d.document])).collect::<Vec<_>>();
     let complete=select(complete);let gold=select(gold);if complete.iter().chain(&gold).any(|x|!x.is_finite()){return Err("nonfinite fresh canonical score".into());}
     Ok(Score{complete,gold,streams,seconds:start.elapsed().as_secs_f64()})
+}
+
+fn unknown_disagreement(row:&Value)->Result<f64,String>{
+    let mut identities:[Option<&str>;POOLS]=[None;POOLS];
+    for replicate in row["replicates"].as_array().ok_or("missing document replicates")?{
+        let pool=replicate["pool"].as_u64().ok_or("missing replicate pool")? as usize;
+        let key=replicate["unknown_assignment_sha256"].as_str().ok_or("missing unknown assignment identity")?;
+        let identity=identities.get_mut(pool).ok_or("unknown assignment pool outside registration")?;
+        if identity.is_some_and(|previous|previous!=key){return Err("unknown assignment changed between fresh scores".into());}
+        *identity=Some(key);
+    }
+    let mut different=0;
+    for a in 0..POOLS{let left=identities[a].ok_or("missing independent unknown assignment")?;
+        for right in identities.iter().skip(a+1){if left!=right.ok_or("missing independent unknown assignment")?{different+=1;}}}
+    let diversity=different as f64/(POOLS*(POOLS-1)/2) as f64;
+    if row["unknown_slots"].as_u64()==Some(0)&&diversity!=0.0{return Err("gold alternatives entered unknown assignment identity".into());}
+    Ok(diversity)
 }
 
 fn evaluate(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[ProductionExample],p:&Prepared,batch:usize,micro:usize)->Result<(Vec<Value>,Vec<Value>,Vec<Value>),String>{
@@ -196,12 +213,12 @@ fn evaluate(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[
                 let select=(0..CANDIDATES).map(|r|weights[i][r]*(TRAINING_TIMES as f64*selecting[r].complete[i]+logs[i][r])).sum::<f64>();
                 let entropy= -(0..CANDIDATES).map(|r|weights[i][r]*logs[i][r]).sum::<f64>();
                 let baseline_row=json!({"pool":pool,"fresh":fresh,"measurements":{"direct_bound":TRAINING_TIMES as f64*baseline.complete[i]+original.log_q[i],"gold_ce":baseline.gold[i],"latent_surprisal":original.latent[i]},
-                    "unknown_positive_slots":original.positive[i],"stream":baseline.streams[i]});
+                    "unknown_positive_slots":original.positive[i],"unknown_assignment_sha256":original.unknown_sha256[i],"stream":baseline.streams[i]});
                 let row=json!({"pool":pool,"fresh":fresh,"measurements":{"direct_bound":bound,"gold_ce":gold,"latent_surprisal":latent},"same_pool_uniform_bound":uniform_bound,"selecting_expression":select,
                     "unknown_positive_slots":unknown_positive,"entropy":entropy,"distinct_candidates":counts[i],"duplicate_occurrences":CANDIDATES-counts[i],"pending_document_proposals":proposal_counts[i],"accepted_count":CANDIDATES,
                     "effective_sample_size":1.0/(0..CANDIDATES).map(|r|weights[i][r]*logs[i][r].exp()).sum::<f64>(),
                     "sampled_direct_bound":TRAINING_TIMES as f64*scores[selected[i]].complete[i]+logs[i][selected[i]],"selected_occurrence":selected[i],
-                    "canonical_candidate_sha256":candidates.iter().map(|c|digest(&c.identity[i])).collect::<Vec<_>>(),
+                    "canonical_candidate_sha256":candidates.iter().map(|c|digest(&c.identity[i])).collect::<Vec<_>>(),"unknown_assignment_sha256":candidates[selected[i]].unknown_sha256[i],
                     "weights":weights[i],"canonical_log_r":logs[i],"candidate_q_log_probability":candidates.iter().map(|c|c.log_q[i]+p.log_pb[i]-p.log_z[i]).collect::<Vec<_>>(),
                     "selecting_streams":selecting.iter().map(|s|s.streams[i].clone()).collect::<Vec<_>>(),"fresh_streams":scores.iter().map(|s|s.streams[i].clone()).collect::<Vec<_>>()});
                 control[i]["replicates"].as_array_mut().unwrap().push(baseline_row);treatment[i]["replicates"].as_array_mut().unwrap().push(row);
@@ -215,7 +232,10 @@ fn evaluate(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[
             "control_completion":control_draw_cost,"treatment_completions":draw_costs,
             "selecting_head_seconds":selecting.iter().map(|s|s.seconds).collect::<Vec<_>>(),"control_fresh_head_seconds":control_fresh_seconds,"treatment_fresh_head_seconds":treatment_fresh_seconds});
         journal(&costs)?;timings.push(costs);
-    }Ok((control,treatment,timings))
+    }
+    for row in control.iter_mut().chain(treatment.iter_mut()){let diversity=unknown_disagreement(row)?;
+        for replicate in row["replicates"].as_array_mut().unwrap(){replicate["measurements"]["latent_disagreement"]=json!(diversity);}}
+    Ok((control,treatment,timings))
 }
 
 #[test]
@@ -259,7 +279,7 @@ fn native_surrogate_completion_diagnostic()->Result<(),String>{
     }
     if checksum(&input.join("model.bpk")).map_err(|e|e.to_string())?!=before{return Err("diagnostic input weights changed".into());}
     let header=json!({"format":"dre-completion-diagnostic-1","model_sha256":before,"evaluator_sha256":checksum(&std::env::current_exe().map_err(|e|e.to_string())?).map_err(|e|e.to_string())?,
-        "cohort":{"sha256":checksum(&cohort).map_err(|e|e.to_string())?,"document_count":control.len()},"completion_replicates":{"pools":POOLS,"fresh_scores":FRESH},
+        "cohort":{"sha256":checksum(&cohort).map_err(|e|e.to_string())?,"document_count":control.len(),"documents_without_unknown_slots":control.iter().filter(|row|row["unknown_slots"].as_u64()==Some(0)).count()},"completion_replicates":{"pools":POOLS,"fresh_scores":FRESH},
         "checkpoint_step":resume.next_step,"chosen_batches":chosen,"candidate_count":CANDIDATES,"seed":SEED,"stream_seed_inventory":stream_seeds.iter().map(u64::to_string).collect::<Vec<_>>(),
         "cuda_memory":crate::train::production_memory::cuda_memory_snapshot(),"host_memory":crate::train::production_memory::memory_snapshot(),
         "memory_scope":"Global allocator peaks cover the complete combined diagnostic process, not treatment-only incremental memory",

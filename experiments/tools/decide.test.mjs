@@ -684,15 +684,18 @@ describe("completion diagnostic decisions", () => {
   });
   test("diagnostic intervals never become directional verdict gates", () => {
     const spec = registration();
-    spec.tests[0].diagnostics = ["completion:latent_surprisal"];
+    spec.tests[0].diagnostics = ["completion:latent_surprisal", "completion:latent_disagreement"];
     const [control, treatment] = pair();
-    for (const row of control.completion.documents) for (const replicate of row.replicates) replicate.measurements.latent_surprisal = 1.5;
-    for (const row of treatment.completion.documents) for (const replicate of row.replicates) replicate.measurements.latent_surprisal = 2;
+    for (const row of control.completion.documents) for (const replicate of row.replicates) Object.assign(replicate.measurements, { latent_surprisal: 1.5, latent_disagreement: .25 });
+    for (const row of treatment.completion.documents) for (const replicate of row.replicates) Object.assign(replicate.measurements, { latent_surprisal: 2, latent_disagreement: .75 });
     const result = decide(spec, control, treatment);
     expect(result.verdict).toBe("SURVIVES");
     expect(result.diagnostics[0].point_estimate).toBe(.5);
     expect(result.diagnostics[0].ci95).toEqual([.5, .5]);
     expect(result.diagnostics[0].passed).toBeUndefined();
+    expect(result.diagnostics[1].point_estimate).toBe(.5);
+    expect(result.diagnostics[1].ci95).toEqual([.5, .5]);
+    expect(result.diagnostics[1].passed).toBeUndefined();
     spec.tests[0].diagnostics = ["f1"];
     expect(validateEntry(spec).join(" ")).toContain("diagnostics requires completion metrics");
   });

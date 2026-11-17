@@ -89,6 +89,12 @@ export function checkSurrogateCompletionArithmetic() {
   const f = r => sum(r.map((p, i) => p * (fresh[i] + Math.log(p))));
   const information = sum(laws.map(r => sum(r.map((p, i) => p * Math.log(p / mean[i]))))) / laws.length;
   close(sum(laws.map(f)) / laws.length, f(mean) + information, 'random support information cost');
+
+  // One unknown assignment from each independent pool, not each fresh score.
+  const disagreement = keys => sum(keys.flatMap((left, i) => keys.slice(i + 1).map(right => Number(left !== right)))) / (keys.length * (keys.length - 1) / 2);
+  close(disagreement(['EMPTY', 'EMPTY', 'A', 'A']), 2 / 3, 'six dependent pair indicators averaged within document');
+  close(disagreement(['[]', '[]', '[]', '[]']), 0, 'no unknown slots have zero collision diversity');
+  close(disagreement(['EMPTY', 'A', 'positive-NONE', 'B']), 1, 'all distinct unknown assignments');
   return {canonicalOutcomes: joint.size, acceptedOutcomes: qn.size, pb, zbn, predictedAcceptance: zbn / pb,
     expectedProposalsForFour: 4 * pb / zbn, duplicateOccurrences: occurrences.length - rows.length,
     entropy, estimatedOptimum: optimum, directedFresh, uniformFresh, conditionalExpression: expression, kl, information};

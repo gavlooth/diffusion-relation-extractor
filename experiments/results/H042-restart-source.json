@@ -1,0 +1,33 @@
+{
+  "id": "H042-surrogate-completion",
+  "time": "2026-11-17T20:01:09.178Z",
+  "source": "/home/christos/dre-scratch/triplet-runs/gaussian-soft-diffusion-20261116-2270f00-source7923-20261116T204301Z/run/best",
+  "destination": "/home/christos/dre-scratch/completion-restart-20261117/best-7992",
+  "next_step": 7992,
+  "manifest_sha256": "c8267d8c28d7dd90c3ab279c4ae1c1b7191bc6692d8992aa442cf45073f34466",
+  "source_and_copy_manifest_bytes_match": true,
+  "all_manifest_members_verified": true,
+  "protected_read_only": true,
+  "copy_command": "cp -a --reflink=auto",
+  "remote_receipt": "/home/christos/dre-scratch/completion-restart-20261117/best-7992-copy-receipt.json",
+  "files": [
+    {"file":"config.json","sha256":"6a8bab45c940a15e9b56a6a60c2e913770cc395a83b9b5fd6b3e2b3b061555ec","bytes":1317434},
+    {"file":"model.bpk","sha256":"dda688251158cd6bcd9e553d5cfc5891231bfb10c32f3f143fc054b45c2b8c48","bytes":453813508},
+    {"file":"tokenizer.model","sha256":"84b3a1e92342bfc6792fed0b2caa601a6039765c7ac345ab80171e6381b24907","bytes":2682509},
+    {"file":"tokenizer.json","sha256":"6cd22e9e501757bcfb93749184f6e699661554207805ebe25e8072567b681cc6","bytes":1172},
+    {"file":"optimizer.bpk","sha256":"1ba5fef7739e25f685246b92ec09a3e51adee6bedba3625b3ccc6d098baa5745","bytes":907674896},
+    {"file":"resume.json","sha256":"42582ebb4b9274031d3b4c91176f13644608ee56ddc1fd45f1ae5cac4f673b9f","bytes":572270},
+    {"file":"tensor_transfer.json","sha256":"574051dc70988dc627403131f0b1e2e378af60836180825a105089f315c10c5c","bytes":305589},
+    {"file":"optimizer_inventory.json","sha256":"fcded976196aedf9067e821a6a5fa056f82198a61f795314b89a53701267cc09","bytes":289733}
+  ],
+  "latest_path": "/home/christos/dre-scratch/triplet-runs/gaussian-soft-diffusion-20261116-2270f00-source7923-20261116T204301Z/run/latest",
+  "latest_manifest_sha256": "890bbd021730c35f84f43cdfc0b361092b539f923f9d865be39bf49975612858",
+  "latest_written": false,
+  "restart_authorized": false,
+  "restart_requirements": [
+    "Use this full best7992 checkpoint, not latest8160, through supported resume/import; never hand-edit checkpoint metadata.",
+    "Use a new output directory; keep original best and latest8160 untouched.",
+    "After owner authorization, verify first update7993 with the expected learning rate and loader/data cursor, then the first consistent durable save.",
+    "Include H041 only after its repaired full saved-file comparison PASSED and its verdict is recorded; otherwise H042 uses44398b1."
+  ]
+}
