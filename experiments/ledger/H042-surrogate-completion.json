@@ -41,6 +41,19 @@
     "required_math_checks": "Before GPU, independently check shared-root B,N normalization, canonical alias union, duplicate grouping and score averaging, normalized restricted-support Gibbs weights/log probabilities, entropy, minimization of the estimated restricted surrogate, conditional-support upper inequality and selecting-versus-fresh stream separation.",
     "resource_stop": "Owner's2026-11-17 latest instruction replaces the earlier30-minute total lease and requested cost extrapolation with a generous120-minute hard cap per checkpoint run (the single run produces both arms). Release locks immediately when done. Current checkpoint first; pre7992 only after survival. Persist completed batch data atomically in addition to the existing per-fresh/microbatch journal and final per-checkpoint reports. Report the first completed batch's measured wall time, including checkpoint load/CUDA warmup, and append that operational cost to this entry without changing signature/kill rules. Compute exact acceptance before rejection; report expected4/a and observed proposals. On resource/time failure leave production deliberately stopped and preserve incomplete evidence, not statistical falsification. No acceptance cutoff, capped fallback, silent cohort trimming, rebuild or extra GPU calls."
   },
+  "prerequisite_result": {
+    "targets_spread": true,
+    "path": "/home/christos/dre-scratch/completion-loop-20261117/result.json",
+    "sha256": "133d0b4a1a8fd795bc58482d6e6980be6d84023ee2f552f22f866fe354eaf4f2",
+    "checkpoint_steps": {"pre":7992,"current":8160},
+    "paired_batches": 10,
+    "unknown_marginal_entropy_change_nats_per_slot": {"mean":3.909849256117069,"ci95":[3.5139129787534555,4.392672173717467]},
+    "unknown_empty_share_change": {"mean":-0.9070682064956956,"ci95":[-0.9186246544172345,-0.8932067798897221]},
+    "uncertainty": "Paired percentile bootstrap over ten shape-selected training batches,20000 resamples, seed20261117; batch/one-draw variation, not checkpoint/training-seed robustness.",
+    "interpretation": "Broader detached targets are demonstrated. Completion entropy gradient is zero at both checkpoints; this is not an entropy-gradient reward or proof of a causal training loop.",
+    "gpu_handoff_utc": "2026-11-17T21:16:36Z",
+    "hash_verified_before_H042_execution": true
+  },
   "tests": [
     {
       "tier": 2,
