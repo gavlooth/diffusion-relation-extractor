@@ -107,7 +107,7 @@ impl PreparedSharedRoot {
     }
 }
 impl Trace<'_> {
-    fn independent_partitions(&mut self,message:Node,owners:Tensor<1,Int>)->(Node,Node) {
+    pub(super) fn independent_partitions(&mut self,message:Node,owners:Tensor<1,Int>)->(Node,Node) {
         let (batch,queries,_)=self.prepared.root.shape();let count=owners.dims()[0];
         let condition=self.conditioning_message();let all=Tensor::<1,Int>::arange(0..(batch*queries) as i64,&self.transition.device());
         let slots=self.initial(condition,all);let denominator=self.root_partition(slots);
