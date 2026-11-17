@@ -948,6 +948,8 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         first.complete_conditioned(&observed.tensors(&detached_context.values.device()), &observed.bytes,
             &reference, &document_keys, &logical_ids, rng_seed, 43)?
     };
+    #[cfg(all(test,feature="cuda"))]
+    completion_loop_diagnostic_tests::completion(&first,&completion,observed,&documents,&plan,config)?;
     let training_draws=training_draws(&documents,&document_keys,rng_seed,step);
     let seed_times=owner_times(&plan,&documents,&training_draws);
     let mut state=FieldState::corrupt(&plan,&domains,&reference,encoded_relations.dims()[0],
@@ -1083,6 +1085,9 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         // duplicate bases and evidence's circuit-logP feature are already detached.
         // Their original neural losses remain attached, but add no intrinsic flow.
         let loss=nll.clone()+negative.clone()+coverage.clone()+entity.clone()+duplicate.clone()+evidence.clone();
+        #[cfg(all(test,feature="cuda"))]
+        let loss=completion_loop_diagnostic_tests::loss(&step,complete_ce.clone(),observed_ce.clone(),log_r.clone(),
+            &documents,&training_draws,normalization_documents).unwrap_or(loss);
         let metrics_phase=profile::phase("step.metrics_readback",||device.clone());
         let document_values=batch*capacity;
         let values=host(Tensor::cat(vec![loss.clone().inner(),nll.clone().inner(),coverage.clone().inner(),
@@ -1444,6 +1449,10 @@ pub(crate) mod gold_likelihood;
 #[cfg(test)]
 #[path = "production_triplet_tests.rs"]
 mod tests;
+
+#[cfg(all(test,feature="cuda"))]
+#[path = "completion_loop_diagnostic_tests.rs"]
+mod completion_loop_diagnostic_tests;
 
 /// Source-rated wrong tuples are contracted from immutable source events. Only
 /// tuples actually retained on an unmatched owner contribute; unknowns never do.

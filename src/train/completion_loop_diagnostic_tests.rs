@@ -1,0 +1,199 @@
+//! Read-only production completion/gradient attribution. No optimizer is constructed.
+//! DRE_COMPLETION_DIAGNOSTIC_MODE=prepare|measure, _INPUT, _COHORT, _OUTPUT.
+//! Prepare selects six largest and four smallest batches by document count from
+//! the next 32 native training batches of the input cursor, before model execution.
+use super::*;
+use std::cell::RefCell;
+use std::path::{Path,PathBuf};
+use burn::module::{Module,ModuleVisitor,Param};
+use burn::optim::{GradientsAccumulator,GradientsParams};
+use serde_json::{Value,json};
+use crate::train::checkpoint_bundle::{checksum,verified_bundle_manifest,verified_training_resume,load_bundle};
+use crate::train::production_data::{Loader,LoaderState,prepare_example};
+
+#[derive(Default)]
+struct Capture { component:usize,gold:Option<RawEvents>,rows:Vec<Value> }
+thread_local! {static CAPTURE:RefCell<Option<Capture>>=const{RefCell::new(None)};}
+
+fn selected_gold(completion:&dre_relations::triplet_head::CleanCompletion,observed:&RawEvents)->RawEvents {
+    let known=observed.owners.iter().copied().collect::<BTreeSet<_>>();
+    let events=&completion.complete_events;let mut result=RawEvents::default();let mut groups=BTreeMap::new();
+    for (index,&owner) in events.queries().iter().enumerate() {
+        if !known.contains(&owner) {continue;}
+        let old=events.alternative_groups()[index] as usize;
+        let group=*groups.entry(old).or_insert_with(||{let id=result.group_count;result.group_count+=1;
+            result.known.extend_from_slice(&events.known_fields()[old*5..old*5+5]);id});
+        result.owners.push(owner);result.groups.push(group as i64);
+        result.values.extend_from_slice(&events.coordinates()[index*5..index*5+5]);
+        result.bytes.push(completion.byte_alternatives[index].clone());
+    }
+    result
+}
+fn lse(values:&[f64])->f64 {let max=values.iter().copied().fold(f64::NEG_INFINITY,f64::max);
+    if max==f64::NEG_INFINITY {return max;} max+values.iter().map(|x|(x-max).exp()).sum::<f64>().ln()}
+
+pub(super) fn completion(first:&dre_relations::triplet_head::TripletStep,
+    completion:&dre_relations::triplet_head::CleanCompletion,observed:&RawEvents,
+    documents:&[Document],plan:&SlotPlan,config:&RelationExtractorConfig)->Result<(),String> {
+    if !CAPTURE.with(|c|c.borrow().is_some()) {return Ok(());}
+    let gold=selected_gold(completion,observed);let device=first.hidden.device();
+    let observed_nll=host(document_raw_nll(first,observed));let gold_nll=host(document_raw_nll(first,&gold));
+    let log_q=host(completion.log_probability.clone());
+    let root=first.prepared().root_log_posterior();let [_,capacity,branches]=root.dims();let root=host(root);
+    let ratios=host(first.raw_event_root_log_ratios(&observed.tensors(&device),&observed.bytes));
+    let known=observed.owners.iter().copied().collect::<BTreeSet<_>>();
+    let group_owner=observed.groups.iter().zip(&observed.owners).map(|(&g,&q)|(g,q)).collect::<BTreeMap<_,_>>();
+    let mut empty=RawEvents::default();let mut unknown_owners=Vec::new();
+    for document in documents {for query in document.queries.clone() {
+        let owner=document.row*plan.slots_per_row()+query;
+        if !known.contains(&(owner as i64)) {
+            empty.push(owner,&[RawAlternative {tokens:[config.no_relation_label(),0,0,0,0],bytes:[0;4]}],true);
+            unknown_owners.push(owner);
+        }
+    }}
+    let empty_ratios=host(first.raw_event_root_log_ratios(&empty.tensors(&device),&empty.bytes));
+    let empty_lookup=unknown_owners.iter().enumerate().map(|(i,&owner)|(owner,i)).collect::<BTreeMap<_,_>>();
+    let mut rows=Vec::new();
+    for document in documents {
+        let pos=document.row*capacity+document.document;
+        let mut posterior=root[pos*branches..(pos+1)*branches].iter().map(|&x|f64::from(x)).collect::<Vec<_>>();
+        for (&group,&owner) in &group_owner {
+            let query=owner as usize%plan.slots_per_row();
+            if owner as usize/plan.slots_per_row()==document.row&&document.queries.contains(&query) {
+                for z in 0..branches {posterior[z]+=f64::from(ratios[group as usize*branches+z]);}
+            }
+        }
+        let normalizer=lse(&posterior);for x in &mut posterior {*x-=normalizer;}
+        let (mut unknown,mut labelled,mut empty_mass,mut gold_empty,mut sampled_empty)=(0usize,0usize,0.0,0usize,0usize);
+        for query in document.queries.clone() {
+            let owner=document.row*plan.slots_per_row()+query;
+            let is_empty=completion.assignments[owner].as_ref().ok_or("missing completion assignment")?.relation==config.no_relation_label();
+            if let Some(&index)=empty_lookup.get(&owner) {
+                unknown+=1;sampled_empty+=usize::from(is_empty);
+                empty_mass+=lse(&(0..branches).map(|z|posterior[z]+f64::from(empty_ratios[index*branches+z])).collect::<Vec<_>>()).exp();
+            } else {labelled+=1;gold_empty+=usize::from(is_empty);}
+        }
+        let gold_entropy=f64::from(gold_nll[pos]-observed_nll[pos]);
+        rows.push(json!({"example":document.example,"unknown_slots":unknown,"gold_slots":labelled,
+            "unknown_q_entropy_nats":-f64::from(log_q[pos])-gold_entropy,"gold_q_entropy_nats":gold_entropy,
+            "whole_q_entropy_nats":-f64::from(log_q[pos]),"unknown_empty_mass":empty_mass,
+            "unknown_relation_mass":unknown as f64-empty_mass,"unknown_sampled_empty":sampled_empty,
+            "gold_empty_mass":gold_empty,"gold_relation_mass":labelled-gold_empty}));
+    }
+    CAPTURE.with(|slot|{let mut slot=slot.borrow_mut();let c=slot.as_mut().unwrap();c.gold=Some(gold);c.rows=rows;});
+    Ok(())
+}
+
+pub(super) fn loss(step:&dre_relations::triplet_head::TripletStep,complete:Tensor<2>,observed:Tensor<2>,log_q:Tensor<2>,
+    documents:&[Document],draws:&[TrainingDraw],normalization:usize)->Option<Tensor<1>> {
+    CAPTURE.with(|slot| {
+        let mut slot=slot.borrow_mut();let capture=slot.as_mut()?;
+        let gold=document_raw_nll(step,capture.gold.as_ref().expect("completion captured"));
+        let [batch,capacity]=complete.dims();let device=complete.device();
+        let direct=branch_weights(documents,draws,batch,capacity,normalization,true,&device);
+        let own=branch_weights(documents,draws,batch,capacity,normalization,false,&device);
+        let unknown_ce=(complete-gold.clone())*dre_relations::triplet_head::TRIPLET_STEPS as f64*direct.clone();
+        let gold_ce=gold*dre_relations::triplet_head::TRIPLET_STEPS as f64*direct.clone()+observed.clone()*own;
+        let observed_ce=host(observed.clone().inner());
+        let u=host(unknown_ce.clone().inner());let g=host(gold_ce.clone().inner());
+        let entropy=log_q.detach()*direct;
+        for (index,(document,draw)) in documents.iter().zip(draws).enumerate() {
+            let position=document.row*capacity+document.document;let row=&mut capture.rows[index];
+            row["direct"]=json!(draw.direct);row["target_time"]=json!(draw.target);row["seed_time"]=json!(draw.seed);
+            row["unknown_ce_objective"]=json!(u[position]);row["gold_ce_objective"]=json!(g[position]);
+            row["observed_ce_unweighted"]=json!(observed_ce[position]);
+            let weight=if draw.direct {2.0/normalization as f64}else{0.0};
+            for group in ["unknown","gold"] {row[format!("{group}_entropy_objective")]=json!(-row[format!("{group}_q_entropy_nats")].as_f64().unwrap()*weight);}
+            row["entropy_is_tracked"]=json!(entropy.is_tracked());
+        }
+        Some(if capture.component==0 {unknown_ce.sum()} else {gold_ce.sum()})
+    })
+}
+
+struct Norm<'a>{grads:&'a GradientsParams,seen:BTreeSet<u64>,sums:Vec<Tensor<1>>,present:usize}
+impl ModuleVisitor for Norm<'_> {
+    fn visit_float<const D:usize>(&mut self,p:&Param<Tensor<D>>) {
+        if self.seen.insert(p.id.val()) {if let Some(g)=self.grads.get::<D>(p.id) {self.present+=1;self.sums.push(g.powf_scalar(2.0).sum());}}
+    }
+}
+fn gradient_norm(model:&RelationExtractor,grads:&GradientsParams)->Value {
+    let mut norm=Norm{grads,seen:BTreeSet::new(),sums:Vec::new(),present:0};model.denoiser.visit(&mut norm);
+    let squared=if norm.sums.is_empty(){0.0}else{f64::from(host(Tensor::cat(norm.sums,0).sum())[0])};
+    json!({"l2":squared.sqrt(),"parameters_with_adjoint":norm.present,"parameter_tensors":norm.seen.len(),
+        "scope":"all model.denoiser parameters, including intrinsic circuit logits; excludes encoder, source prior and definition projection"})
+}
+fn path(key:&str)->Result<PathBuf,String>{std::env::var(format!("DRE_COMPLETION_DIAGNOSTIC_{key}")).map(PathBuf::from).map_err(|e|e.to_string())}
+fn json_read<T:serde::de::DeserializeOwned>(path:&Path)->Result<T,String>{serde_json::from_reader(std::fs::File::open(path).map_err(|e|e.to_string())?).map_err(|e|e.to_string())}
+fn json_write(path:&Path,value:&Value)->Result<(),String>{use std::io::Write;
+    let mut f=std::fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(|e|e.to_string())?;
+    f.write_all(serde_json::to_string_pretty(value).map_err(|e|e.to_string())?.as_bytes()).and_then(|_|f.sync_all()).map_err(|e|e.to_string())}
+
+#[test]
+#[ignore="Read-only native CUDA completion attribution; explicit prepare/measure environment required"]
+fn native_completion_loop_diagnostic()->Result<(),String>{
+    let input=path("INPUT")?;let cohort=path("COHORT")?;let output=path("OUTPUT")?;
+    let manifest=verified_bundle_manifest(&input).map_err(|e|e.to_string())?;
+    let resume=verified_training_resume(&input,&manifest).map_err(|e|e.to_string())?;
+    let before=checksum(&input.join("model.bpk")).map_err(|e|e.to_string())?;
+    let config:RelationExtractorConfig=json_read(&input.join("config.json"))?;
+    let mode=std::env::var("DRE_COMPLETION_DIAGNOSTIC_MODE").map_err(|e|e.to_string())?;
+    if mode=="prepare" {
+        let saved:LoaderState=serde_json::from_value(resume.loader.clone()).map_err(|e|e.to_string())?;
+        let mut loader=Loader::restore(saved.config.clone(),&config.ontology,saved)?;let mut batches=Vec::new();
+        for index in 0..32 {let examples=loader.next_batch()?;if examples.is_empty(){return Err("training stream exhausted".into());}
+            batches.push((index,examples));}
+        let mut order=(0..batches.len()).collect::<Vec<_>>();order.sort_by_key(|&i|(batches[i].1.len(),i));
+        let mut selected=order[..4].iter().chain(order[order.len()-6..].iter()).copied().collect::<Vec<_>>();selected.sort_unstable();
+        let rows=selected.into_iter().map(|i|json!({"native_batch_index":batches[i].0,"documents":batches[i].1.len(),
+            "tokens":batches[i].1.iter().map(|x|x.tokenized.len()).sum::<usize>(),
+            "records":batches[i].1.iter().map(|x|&x.record).collect::<Vec<_>>() })).collect::<Vec<_>>();
+        json_write(&cohort,&json!({"format":"dre-completion-loop-cohort-1","input":input,"step":resume.next_step,
+            "selection":"first32 native batches; six largest and four smallest document counts, index tie break, model outputs not inspected","batches":rows}))?;
+        return Ok(());
+    }
+    if mode!="measure" {return Err("mode must be prepare or measure".into());}
+    let mut config=config;config.train.freeze_encoder=true;
+    let cohort_value:Value=json_read(&cohort)?;
+    let device=dre_core::gpu_device().autodiff();let bundle=load_bundle(&input,&device).map_err(|e|e.to_string())?;
+    let mut model=bundle.model;
+    // These leaves are outside the requested relation-head norm. Detach only their
+    // upstream graphs; their numerical forward outputs are unchanged.
+    model.encoder=model.encoder.set_require_grad(false);model.encoder_bank_projection=model.encoder_bank_projection.set_require_grad(false);
+    model.relation_definition_projection=model.relation_definition_projection.set_require_grad(false);
+    let options:ProductionOptions=serde_json::from_value(resume.recorded_options.clone()).map_err(|e|e.to_string())?;
+    let pad=bundle.tokenizer.special_id("<pad>").ok_or("missing pad")?;
+    let labels=config.ontology.labels.iter().enumerate().map(|(i,s)|(s.clone(),i)).collect::<BTreeMap<_,_>>();
+    let inventory=model.prepare_relation_inventory(&bundle.tokenizer,&config.ontology.relations,&device)?;
+    let mut results=Vec::new();
+    for (batch_index,batch) in cohort_value["batches"].as_array().ok_or("missing batches")?.iter().enumerate() {
+        let records:Vec<crate::data::Record>=serde_json::from_value(batch["records"].clone()).map_err(|e|e.to_string())?;
+        let examples=records.into_iter().map(|record|{if record.split!="train" {return Err("non-training diagnostic record".into());}
+            prepare_example(record,&bundle.tokenizer,&labels,config.train.max_document_tokens)?.ok_or("overlength fixed record".into())}).collect::<Result<Vec<_>,String>>()?;
+        let plans=triplet_plans(&examples,&options.packing_limits(&config))?;
+        let mut components=Vec::new();
+        for component in 0..2 {
+            let mut accumulator=GradientsAccumulator::<RelationExtractor>::new();let mut rows=Vec::new();
+            for (micro,physical) in plans.iter().enumerate() {
+                CAPTURE.with(|slot|*slot.borrow_mut()=Some(Capture{component,..Default::default()}));
+                device.seed(seed(resume.rng_seed,8000+batch_index,micro));
+                let objective=objective(&model,&config,&examples,physical,8000+batch_index,resume.rng_seed,0,pad,&inventory,&device)?;
+                let capture=CAPTURE.with(|slot|slot.borrow_mut().take().unwrap());rows.extend(capture.rows);
+                accumulator.accumulate(&model,objective.gradients.ok_or("missing CE adjoints")?);
+            }
+            let grads=accumulator.grads();let norm=gradient_norm(&model,&grads);
+            let value=json!({"component":if component==0{"unknown"}else{"gold"},"ce_gradient":norm,
+                "entropy_gradient":{"l2":0.0,"parameters_with_adjoint":0,"reason":"production completion log_r is detached; tensor is untracked, no backward path exists"},"documents":rows});
+            println!("COMPLETION_DIAGNOSTIC checkpoint={} batch={} component={} gradient={}",resume.next_step,batch_index,component,norm);
+            components.push(value);
+        }
+        results.push(json!({"batch":batch_index,"native_batch_index":batch["native_batch_index"],"documents":examples.len(),
+            "tokens":batch["tokens"],"batch_sha256":crate::train::production_recovery::batch_identity(&examples),"components":components}));
+        json_write(&output.with_extension(format!("batch-{batch_index}.json")),results.last().unwrap())?;
+    }
+    let after=checksum(&input.join("model.bpk")).map_err(|e|e.to_string())?;if before!=after{return Err("input weights changed".into());}
+    json_write(&output,&json!({"format":"dre-completion-loop-attribution-1","input":input,"checkpoint_step":resume.next_step,
+        "model_sha256":before,"manifest_sha256":checksum(&input.join("manifest.json")).map_err(|e|e.to_string())?,
+        "cohort_sha256":checksum(&cohort).map_err(|e|e.to_string())?,"fixed_draw_steps":"8000 + batch index for both checkpoints",
+        "no_optimizer_constructed":true,"input_weights_unchanged":true,"batches":results}))?;
+    Ok(())
+}
