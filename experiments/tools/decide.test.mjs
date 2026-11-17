@@ -713,4 +713,25 @@ describe("completion diagnostic decisions", () => {
     spec.tests[0].diagnostics = ["f1"];
     expect(validateEntry(spec).join(" ")).toContain("diagnostics requires completion metrics");
   });
+  test("per-checkpoint matching pairs trained endpoints on gold event and occurrence only", () => {
+    const spec = registration();
+    spec.tests[0].completion_matching = "per_checkpoint";
+    expect(validateEntry(spec).join(" ")).toContain("needs a train_probe arm");
+    spec.tests[0].kind = "train_probe";
+    spec.tests[0].treatment = { kind: "train_probe", bundle: "/start", prod_train: "/prod_train", options: "/options.json",
+      option_overrides: {}, updates: 72, eval: "/eval", documents: 2, eval_args: [] };
+    expect(validateEntry(spec)).toEqual([]);
+    for (const metric of ["completion:unknown_empty_share", "completion:unknown_entropy"]) expect(parseMetric(metric).kind).toBe("completion");
+    const [control, treatment] = pair();
+    treatment.model_sha256 = "trained";
+    treatment.completion.documents[0].matching_sha256 = "recomputed";
+    expect(decide(spec, control, treatment).verdict).toBe("SURVIVES");
+    treatment.completion.documents[0].gold_event_sha256 = "changed";
+    expect(() => decide(spec, control, treatment)).toThrow("fixed gold event");
+    delete spec.tests[0].completion_matching;
+    treatment.completion.documents[0].gold_event_sha256 = "gold-a";
+    expect(() => decide(spec, control, treatment)).toThrow("fixed gold event");
+    spec.tests[0].completion_matching = "anything";
+    expect(validateEntry(spec).join(" ")).toContain("completion_matching must be per_checkpoint");
+  });
 });

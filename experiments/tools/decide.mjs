@@ -54,7 +54,9 @@ function indexCompletionReport(report, label, test, fields) {
     const document = documents.get(key);
     if (document.targets.some(target => target[0] === row.occurrence)) throw new Error(`${label}: repeated completion occurrence`);
     document.counts.push(mean);
-    document.targets.push([row.occurrence, row.matching_sha256, row.gold_event_sha256]);
+    // Trained checkpoints recompute matching; their pairing keeps the fixed gold event and occurrence only.
+    document.targets.push(test.completion_matching === "per_checkpoint"
+      ? [row.occurrence, row.gold_event_sha256] : [row.occurrence, row.matching_sha256, row.gold_event_sha256]);
   }
   return documents;
 }
