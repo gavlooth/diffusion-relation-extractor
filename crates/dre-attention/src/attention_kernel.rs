@@ -520,8 +520,9 @@ mod correction_tests {
                 d += 1usize;
             }
             let out = b * expected.stride(0) + head * expected.stride(1) + query * expected.stride(2);
+            let relay_out = out + expected.stride(3);
             expected[out] = source;
-            expected[out + expected.stride(3)] = relay;
+            expected[relay_out] = relay;
         }
     }
 
