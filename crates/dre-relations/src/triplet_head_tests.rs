@@ -1062,12 +1062,14 @@ fn intrinsic_dual_flow_raw_alias_supplied_domain_identity_and_neural_cuda() {
     let query=step.selected_raw_tuple_query(step.sampling_source.as_ref(),&int(vec![1],[1],&device),
         &int(vec![0],[1],&device),&raw).unwrap();
     let reward_flat=reward.clone().reshape([1]);let penalty_flat=penalty.clone().reshape([1]);
-    let reference=query.circuit_flows(Some(&reward_flat),Some(&penalty_flat));
+    let reference_flows=query.circuit_flows(Some(&reward_flat),Some(&penalty_flat));
     let optimized=query.circuit_flows(Some(&reward_flat),None);
     for (actual,expected) in [
-        (optimized.initial_positive,reference.initial_positive),(optimized.initial_negative,reference.initial_negative),
-        (optimized.transition_positive,reference.transition_positive),(optimized.transition_negative,reference.transition_negative)] {
-        close(&values(&actual),&values(&expected),2e-4);
+        (values(&optimized.initial_positive),values(&reference_flows.initial_positive)),
+        (values(&optimized.initial_negative),values(&reference_flows.initial_negative)),
+        (values(&optimized.transition_positive),values(&reference_flows.transition_positive)),
+        (values(&optimized.transition_negative),values(&reference_flows.transition_negative))] {
+        close(&actual,&expected,2e-4);
     }
     // Removing an entailed group never removes its slot from the shared root.
     let informative=JointGoldEvents::from_host(vec![1],vec![1,0,0,0,0],vec![0],vec![true,false,false,false,false],1,&device);
