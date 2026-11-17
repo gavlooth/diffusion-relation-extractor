@@ -161,6 +161,19 @@ fn write_phase_value(state:&SharedPhaseLog,value:impl Serialize)->Result<(),Stri
     serde_json::to_writer(&mut state.file,&value).map_err(|error|error.to_string())?;
     state.file.write_all(b"\n").and_then(|_|state.file.flush()).map_err(|error|error.to_string())
 }
+// None exits to the final durable save before any validation work.
+fn post_update_validation(stopping:bool,throughput_only:bool,last:bool,step:usize,interval:usize)->Option<bool>{
+    if stopping {None}else{Some(!throughput_only&&(last||step%interval==0))}
+}
+#[cfg(test)]
+#[test]
+fn stop_at_evaluation_boundary_saves_without_validation(){
+    assert_eq!(post_update_validation(true,false,false,24,24),None);
+    assert_eq!(post_update_validation(true,false,true,10000,24),None);
+    assert_eq!(post_update_validation(false,false,false,24,24),Some(true));
+    assert_eq!(post_update_validation(false,false,false,25,24),Some(false));
+}
+
 fn same_experiment_options(saved:&Value,options:&ProductionOptions)->Result<bool,String>{
     let mut saved=saved.clone();let mut requested=serde_json::to_value(options).map_err(|error|error.to_string())?;
     // Artifact location, runtime diagnostics and validation cadence do not change model/data/RNG or LR schedule.
@@ -463,7 +476,8 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
             "h2_endpoint_prior_strengths":host(Tensor::cat(model.mention_head.endpoint_prior_strengths()
                 .into_iter().map(|value|value.inner()).collect(),0))}))?;
         let last=!options.train_indefinitely&&state.next_step==state.total_steps;
-        if !options.throughput_only&&(last||state.next_step%options.eval_interval==0){
+        let Some(validate)=post_update_validation(STOP.load(Ordering::Relaxed),options.throughput_only,last,state.next_step,options.eval_interval)else{break;};
+        if validate{
             let _phase=profile::phase("validation",||device.clone());
             plain.seed(seed(state.rng_seed,state.next_step,usize::MAX));
             let report=validation(&model.valid(),&config,&heldout,&tokenizer_files,&plain)?;
