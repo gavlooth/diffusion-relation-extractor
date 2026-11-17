@@ -28,6 +28,6 @@
     "Use this full best7992 checkpoint, not latest8160, through supported resume/import; never hand-edit checkpoint metadata.",
     "Use a new output directory; keep original best and latest8160 untouched.",
     "After owner authorization, verify first update7993 with the expected learning rate and loader/data cursor, then the first consistent durable save.",
-    "Include H041 only after its repaired full saved-file comparison PASSED and its verdict is recorded; otherwise H042 uses44398b1."
+    "H041 failed and is excluded; use44398b1 plus H042 only for source/build/deployment, without any H041 commit."
   ]
 }

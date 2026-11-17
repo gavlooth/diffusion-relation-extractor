@@ -3,6 +3,7 @@
 import {readFile,copyFile,mkdir,open,rename} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {dirname} from 'node:path';
+import {spawn} from 'node:child_process';
 const root='/home/christos/dre-scratch/H042-surrogate-completion';
 const cohortSha='297a2f6ea1b6e63de9bf96932b135a249ce87cf51c1c32ffac9e4592eb131947';
 const json=async path=>JSON.parse(await readFile(path,'utf8'));
@@ -15,7 +16,7 @@ async function saveAtomic(path,value){
  const directory=await open(dirname(path),'r');try{await directory.sync();}finally{await directory.close();}
 }
 async function collectBatches(child,prefix,chosen,identity,checkpointStep,started){
- const sink=Bun.file(prefix+'.log').writer(),decoder=new TextDecoder(),states=new Map(chosen.map(item=>[item.index,{expected:item.count,count:0,micros:new Set()}]));
+ const sink=Bun.file(prefix+'.log').writer(),decoder=new TextDecoder(),states=new Map(chosen.map(item=>[item.index,{expected:item.count,count:0,micros:new Map()}]));
  let pending='',previousEnd=started,completed=0;
  try{
   for await(const chunk of child.stdout){
@@ -23,16 +24,18 @@ async function collectBatches(child,prefix,chosen,identity,checkpointStep,starte
    let newline;
    while((newline=pending.indexOf('\n'))>=0){
     const line=pending.slice(0,newline);pending=pending.slice(newline+1);
-    const match=/^H042_SCORED checkpoint=(\d+) batch=(\d+) micro=(\d+) documents=(\d+)$/.exec(line);
+    const match=/\bH042_SCORED checkpoint=(\d+) batch=(\d+) micro=(\d+) documents=(\d+)\b/.exec(line);
     if(!match)continue;
     const [,step,batch,micro,documents]=match.map(Number),state=states.get(batch);
     if(step!==checkpointStep||!state||state.micros.has(micro))throw Error('Unexpected completed diagnostic microbatch');
-    state.micros.add(micro);state.count+=documents;
+    state.micros.set(micro,documents);state.count+=documents;
     if(state.count>state.expected)throw Error('Completed diagnostic batch exceeds frozen cardinality');
     if(state.count!==state.expected)continue;
     const ended=Date.now(),seconds=(ended-previousEnd)/1000;previousEnd=ended;
     const text=await readFile(prefix+'.progress.jsonl','utf8'),lastNewline=text.lastIndexOf('\n');
-    const rows=text.slice(0,lastNewline).split('\n').filter(row=>row.includes('"kind":"completed_microbatch"')).map(JSON.parse).filter(row=>row.batch===batch);
+    const rows=text.slice(0,lastNewline).split('\n').filter(row=>row.includes('"kind":"completed_microbatch"')).map(row=>JSON.parse(row)).filter(row=>row.batch===batch);
+    const journalMicros=new Set(rows.map(row=>row.microbatch));
+    if(journalMicros.size!==rows.length||rows.length!==state.micros.size||rows.some(row=>state.micros.get(row.microbatch)!==row.control.length||row.control.length!==row.treatment.length))throw Error('Stdout and durable microbatch identities differ');
     const control=rows.flatMap(row=>row.control),treatment=rows.flatMap(row=>row.treatment);
     if(control.length!==state.expected||treatment.length!==state.expected)throw Error('Durable batch evidence is incomplete');
     const path=prefix+'.batch-'+batch+'.json',summary={role,batch,checkpoint_step:step,documents:state.count,seconds,
@@ -43,8 +46,31 @@ async function collectBatches(child,prefix,chosen,identity,checkpointStep,starte
     completed++;console.log('H042_BATCH_COMPLETE '+JSON.stringify(summary));
    }
   }
+  if(completed!==chosen.length||[...states.values()].some(state=>state.count!==state.expected))throw Error('Native output omitted a completed batch receipt; preserve journal without inventing timing');
  }finally{await sink.end();}
 }
+async function runDiagnostic(args,environment,prefix,chosen,identity,checkpointStep){
+ const child=spawn(args[0],args.slice(1),{detached:true,stdio:['ignore','pipe','inherit'],env:environment});
+ let closed=false,termination=null;
+ const exited=new Promise((resolve,reject)=>{child.once('error',reject);child.once('close',(code,signal)=>{closed=true;resolve({code,signal});});});
+ const send=signal=>{try{process.kill(-child.pid,signal);}catch(error){if(error.code!=='ESRCH')throw error;}};
+ const terminate=()=>termination??=(async()=>{
+  if(closed||!child.pid)return;
+  send('SIGTERM');
+  let escalationError=null;
+  const timer=setTimeout(()=>{try{send('SIGKILL');}catch(error){escalationError=error;}},30000);
+  try{await exited;}finally{clearTimeout(timer);}
+  if(escalationError)throw escalationError;
+ })();
+ const handlers=Object.fromEntries(['SIGINT','SIGTERM','SIGHUP'].map(signal=>[signal,()=>{void terminate().catch(error=>{console.error(error);process.exitCode=1;});}]));
+ for(const [signal,handler]of Object.entries(handlers))process.on(signal,handler);
+ try{
+  const [result]=await Promise.all([exited,collectBatches(child,prefix,chosen,identity,checkpointStep,Date.now())]);
+  if(result.code!==0)throw Error('H042 CUDA diagnostic exited '+JSON.stringify(result)+'; production remains stopped');
+ }catch(error){await terminate();throw error;}
+ finally{for(const [signal,handler]of Object.entries(handlers))process.off(signal,handler);}
+}
+
 const values=new Map();const args=process.argv.slice(2);
 for(let i=0;i<args.length;i+=2){if(!args[i]?.startsWith('--')||!args[i+1]||values.has(args[i]))throw Error('Expected unique --key value arguments');values.set(args[i],args[i+1]);}
 const required=name=>{const value=values.get(name);if(!value)throw Error('Missing '+name);return value;};
@@ -65,8 +91,6 @@ const leasePath=root+'/lease-'+reservation.pid+'-'+role+'.json';
 if(!await Bun.file(leasePath).exists())await Bun.write(leasePath,JSON.stringify({started:Date.now(),reservation})+'\n');
 const lease=await json(leasePath);
 if(lease.reservation.start!==reservation.start||lease.reservation.batch!==reservation.batch)throw Error('GPU lease identity differs');
-const remaining=Math.floor((lease.started+7200000-Date.now())/1000)-30;
-if(remaining<=0)throw Error('Checkpoint diagnostic120-minute hard cap exhausted, including termination allowance; evidence incomplete');
 const active=Bun.spawn(['systemctl','--user','is-active','--quiet','dre-shared-scorer-20261101.service'],{stdout:'ignore',stderr:'ignore'});
 if(await active.exited===0)throw Error('Owner-paused production must remain stopped');
 const identity={model_sha256:await sha(bundle+'/model.bpk'),manifest_sha256:await sha(bundle+'/manifest.json'),cohort_sha256:runtime.cohort_sha256,evaluator_sha256:runtime.executable_sha256};
@@ -76,12 +100,12 @@ const cached=prefix+'.'+laws[arm]+'.json';
 if(!await Bun.file(cached).exists()){
  if(await Bun.file(prefix+'.progress.jsonl').exists()||await Bun.file(prefix+'.log').exists())throw Error('Prior incomplete diagnostic evidence exists; no automatic retry');
  await mkdir(root,{recursive:true});
- const started=Date.now();
- const child=Bun.spawn(['flock','-w','0','/tmp/dre-gpu.lock','timeout','--foreground','--signal=TERM','--kill-after=30',String(remaining),'taskset','-c','5-9,15-19',runtime.executable,
+ const remaining=Math.floor((lease.started+7200000-Date.now())/1000)-30;
+ if(remaining<=0)throw Error('Checkpoint diagnostic120-minute hard cap exhausted, including termination allowance; evidence incomplete');
+ await runDiagnostic(['flock','--no-fork','-w','0','/tmp/dre-gpu.lock','timeout','--foreground','--signal=TERM','--kill-after=30',String(remaining),'taskset','-c','5-9,15-19',runtime.executable,
   '--ignored','--exact','train::production_loop::source_training::triplet::completion_target_diagnostic_tests::native_surrogate_completion_diagnostic','--nocapture','--test-threads=1'],
-  {stdout:'pipe',stderr:'inherit',env:{...process.env,BURN_DEVICE:'cuda',DRE_H042_RUN:'1',DRE_H042_ROLE:role,DRE_H042_INPUT:bundle,DRE_H042_COHORT:runtime.cohort,DRE_H042_OUTPUT:prefix}});
- const [code]=await Promise.all([child.exited,collectBatches(child,prefix,chosen,identity,resume.next_step,started).catch(error=>{child.kill();throw error;})]);
- if(code!==0)throw Error('H042 CUDA diagnostic exited '+code+'; production remains stopped');
+  {...process.env,BURN_DEVICE:'cuda',DRE_H042_RUN:'1',DRE_H042_ROLE:role,DRE_H042_INPUT:bundle,DRE_H042_COHORT:runtime.cohort,DRE_H042_OUTPUT:prefix},
+  prefix,chosen,identity,resume.next_step);
 }
 const report=await json(cached);
 if(report.model_sha256!==identity.model_sha256||report.evaluator_sha256!==identity.evaluator_sha256||report.cohort.sha256!==identity.cohort_sha256||report.cohort.document_count!==count||report.completion_law!==laws[arm])throw Error('Cached diagnostic identities differ');
