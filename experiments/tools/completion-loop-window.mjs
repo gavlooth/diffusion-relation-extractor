@@ -33,7 +33,6 @@ async function productionHashes(){const result={};for(const name of ['best','lat
 async function arm(mode,input,output){const executable=(await readFile(root+'/executable','utf8')).trim();
  await command(['timeout','--foreground','--signal=TERM','--kill-after=30','1200','taskset','-c','5-9,15-19',executable,'--ignored','--exact',test,'--nocapture','--test-threads=1'],
  {log:output.replace(/\.json$/,'.log'),extraEnv:{DRE_COMPLETION_DIAGNOSTIC_MODE:mode,DRE_COMPLETION_DIAGNOSTIC_INPUT:input,DRE_COMPLETION_DIAGNOSTIC_OUTPUT:output}});}
-async function lastStep(){const lines=(await readFile(production+'/metrics.jsonl','utf8')).trim().split('\n');for(let i=lines.length-1;i>=0;i--){const row=JSON.parse(lines[i]);if(row.kind==='step')return row.step;}return -1;}
 async function main(){const mode=process.argv[2];
  if(mode==='prepare'){await copyBundle(production+'/best',root+'/pre');await arm('prepare',root+'/pre',root+'/prepare.json');const cohort=await json(root+'/cohort.json');console.log(JSON.stringify({selection:cohort.selection,batches:cohort.batches.map(({records,...rest})=>rest)},null,2));return;}
  if(mode==='--locked'){
@@ -50,25 +49,24 @@ async function main(){const mode=process.argv[2];
   const after=await productionHashes();await save(root+'/production-after.json',after);if(JSON.stringify(before)!==JSON.stringify(after))throw Error('Production checkpoint bytes changed during diagnostic');return;
  }
  if(mode!=='run')throw Error('Use prepare or run');
- if(await active(service)!=='active')throw Error('Production is not active before window');
+ const initialService=await active(service);if(!['inactive','failed'].includes(initialService))throw Error('Owner-paused production must already be stopped');
  const timerStates=await Promise.all(timers.map(active));const reservation=await open(lock,'wx');
  await reservation.writeFile(JSON.stringify({pid:process.pid,entry:'completion-loop-read-only-20261117',started:new Date().toISOString()}));await reservation.close();
- let stopped=false,savedStep;let originalError;
+ let savedStep;let originalError;
  try{
   await system('stop',...timers);await system('stop','dre-soft-diffusion-heartbeat-20261112.service');
   const deadline=Date.now()+900000;while(!['inactive','failed'].includes(await active('dre-soft-diffusion-scheduled40-20261112.service'))){if(Date.now()>deadline)throw Error('Existing scheduled diagnostic did not finish');await Bun.sleep(2000);}
   if(await Bun.file(marker).exists())throw Error('Another production pause marker exists');
-  console.log('GRACEFUL_STOP',new Date().toISOString());stopped=true;await system('stop',service);savedStep=(await json(production+'/latest/resume.json')).next_step;
+  savedStep=(await json(production+'/latest/resume.json')).next_step;
   await command(['flock','-w','300','/tmp/dre-gpu.lock',process.execPath,import.meta.path,'--locked'],{log:root+'/gpu-window.log',group:true});
  }catch(error){originalError=error;}
  finally{
-  if(stopped){await system('start',service);let resumed=false,step=-1;const deadline=Date.now()+900000;
-   while(Date.now()<deadline){if(await active(service)!=='active')break;step=await lastStep();if(step>savedStep){resumed=true;break;}await Bun.sleep(5000);}
-   const pid=Number((await system('show',service,'--property=MainPID','--value')).text);
-   await save(root+'/restored.json',{time:new Date().toISOString(),service_active:await active(service),main_pid:pid,saved_step:savedStep,observed_training_step:step,training_resumed:resumed,gpu_processes:(await command(['nvidia-smi','--query-compute-apps=pid,process_name','--format=csv,noheader'])).text});
-   if(!resumed)originalError??=Error('Production did not record a new training step after restore');
-  }
-  for(let i=0;i<timers.length;i++)if(timerStates[i]==='active')await system('start',timers[i]);
+  const finalService=await active(service),gpu=(await command(['nvidia-smi','--query-compute-apps=pid,process_name','--format=csv,noheader'])).text;
+  await save(root+'/restored.json',{time:new Date().toISOString(),owner_decision:'keep production deliberately paused; do not restart',
+   service_before:initialService,service_active:finalService,saved_step:savedStep,training_resumed:false,production_paused_by_owner:true,
+   production_state_matches_owner_decision:['inactive','failed'].includes(finalService),timer_states_before:timerStates,
+   timer_states_after:await Promise.all(timers.map(active)),gpu_processes:gpu});
+  if(!['inactive','failed'].includes(finalService)||gpu)originalError??=Error('Owner-paused production or exclusive GPU state changed');
   if((await json(lock)).pid!==process.pid)throw Error('Runner reservation owner changed');await unlink(lock);
  }
  if(originalError)throw originalError;console.log('DIAGNOSTIC_WINDOW_DONE',new Date().toISOString());

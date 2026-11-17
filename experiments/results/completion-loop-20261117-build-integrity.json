@@ -1,0 +1,16 @@
+{
+  "date": "2026-11-17",
+  "initial_build": "Stopped before GPU use. Its target directory had been copied with cp -al, sharing cache-file inodes with the production build tree. This copy method was unsafe and was replaced.",
+  "stopped_diagnostic_processes": [3564695, 3623846],
+  "production_binary": "/home/christos/dre-scratch/gaussian-review-fixes-20261117/target/release/prod_train",
+  "deployment_receipt": "/home/christos/dre-scratch/triplet-runs/gaussian-soft-diffusion-20261116-2270f00-source7923-20261116T204301Z/deployment.json",
+  "expected_sha256": "1d9231efca5656d2f943156ff173533f495284dab5af6493233160a093db6f9b",
+  "observed_sha256": "1d9231efca5656d2f943156ff173533f495284dab5af6493233160a093db6f9b",
+  "matches_deployment_receipt": true,
+  "service_active_after_stop_and_check": true,
+  "production_was_not_paused": true,
+  "isolated_target_copy": "cp -a --reflink=auto",
+  "isolated_cargo_lock": {"inode": 32387614, "links": 1},
+  "production_cargo_lock_inode": 32279317,
+  "limits": "The production executable was checked, not every cache file in its build directory. No diagnostic process has written a production checkpoint. The stopped build log remains on the training host."
+}

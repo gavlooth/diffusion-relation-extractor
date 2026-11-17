@@ -4,7 +4,7 @@ import {createHash} from 'node:crypto';
 const [directory,output]=process.argv.slice(2);if(!directory||!output)throw Error('Usage: summarize-completion-loop.mjs RAW_DIRECTORY RESULT.json');
 const read=async name=>JSON.parse(await readFile(directory+'/'+name,'utf8'));
 const pre=await read('pre.json'),current=await read('current.json'),restored=await read('restored.json'),runtime=await read('runtime.json');
-if(!restored.training_resumed||restored.service_active!=='active')throw Error('Production restoration was not verified');
+if(!restored.production_paused_by_owner||!restored.production_state_matches_owner_decision||restored.gpu_processes)throw Error('Owner-paused production and exclusive GPU state were not verified');
 if(pre.cohort_sha256!==current.cohort_sha256||pre.batches.length!==10||current.batches.length!==10)throw Error('Fixed ten-batch cohort mismatch');
 const before=await read('production-before.json'),after=await read('production-after.json');if(JSON.stringify(before)!==JSON.stringify(after))throw Error('Production checkpoint bytes changed');
 const mean=xs=>xs.reduce((a,b)=>a+b,0)/xs.length;
