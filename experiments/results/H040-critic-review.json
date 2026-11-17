@@ -1,0 +1,11 @@
+{
+  "experiment":"H040-exact-alias-flow-performance",
+  "date":"2026-11-17",
+  "kind":"prospective independent technical review, not implementation or deployment admission",
+  "initial_decision":"revise",
+  "technical_points":["Structural G*A reduction does not establish native speedup or attribution; host group scans also change.","Native alias-parent width is1 before root expansion; root_states is separate. Width16 illustration is non-native and non-admissive.","Align primary estimator to log(baseline/candidate), paired percentile bootstrap seed20261106/2000; report process/order bias and unresolved drift as inconclusive.","Keep full native gradients, four independent channels, optimizer clocks, data/journal/cursor identities. Exact matching negative-infinity log-zero is legal; NaN/positive-infinity fail.","Counters/microbench/Amdahl do not override failed native timing; actual reverse execution must be shown.","Final source snapshots must freshly hash training shards outside measured update timing, not trust saved SHA plus current length."],
+  "repairs":"Registration updated before checks; operation report corrected. Native comparator now aligns estimator/bootstrap/order and fresh final shard hashing. No checks or builds performed by reviewers.",
+  "final_decision":"approved",
+  "approval_scope":"current prospective registration only; numerical correctness and native gain remain unexecuted prerequisites",
+  "source_review":"No concrete alias-flow defect found in completed source inspection; full implementation/runtime equivalence not yet proven. Independent build provenance remains necessary."
+}
