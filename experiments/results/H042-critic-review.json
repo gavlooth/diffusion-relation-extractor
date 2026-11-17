@@ -1,0 +1,28 @@
+{
+  "id": "H042-surrogate-completion",
+  "date": "2026-11-17",
+  "reviewer": "CriticH042, independent falsification-critic arranged by Main using a different model; exact model identity not exposed in returned review",
+  "initial_registration_commit": "7761db8",
+  "initial_verdict": "REVISE",
+  "followup_verdict": "REVISE; prefer restricted-support formulation prospectively",
+  "execution_authorization": "Main directed proceeding once the required replacements were applied; the MeasureCompletionLoop target-spread prerequisite remains mandatory.",
+  "initial_review": [
+    "For every frozen pool, normalized canonical r_U supported inside B intersect N preserves the upper inequality. Duplicate-merged log r is correct; original q_N or occurrence log weight is not the new log r.",
+    "E_U F(r_U)=F(E_U r_U)+I(X;U). Finite-pool entropy is at most log4. Failure rejects this M4 implementation, not surrogate-directed completion generally.",
+    "Fresh evaluation was specified but not implemented. Require actual independent RNG index tuples, model hashes and evaluator/cohort identity; selecting-noise reuse would be optimistically biased.",
+    "Exact shared-root B,N normalization and document rejection are valid only for genuine explicit checked-negative or rated-false facts. Do not reuse exhaustive/boundary/output source_false_masks. Retain canonical forbidden facts/provenance, alias closure, contradiction errors, P(B), Z_BN and predicted versus observed acceptance.",
+    "Treatment q_N surprisal and control q surprisal are not comparable: conditioning alone subtracts a nonpositive term. Use the same original q in both arms and keep spread diagnostic only. Current checkpoint must lower fresh bound beyond bootstrap uncertainty with no clear gold-CE regression; pre-onset tests non-regression only.",
+    "Add an explicit completion diagnostic report surface with signed finite per-document values, equal document weighting and pool/fresh replicates averaged before bootstrap. Preserve fixed gold-union/matching identity. Freeze actual cohort cardinality before execution; do not fabricate extraction counts."
+  ],
+  "followup_review": [
+    "On distinct canonical support S, average all independent selecting scores belonging to each x. r_S(x)=exp(-mean_score_x)/sum_y exp(-mean_score_y) uniquely minimizes the estimated restricted surrogate plus entropy. Neither proposal correction nor duplicate multiplicity belongs in this normalization.",
+    "Exact means optimization of the estimated restricted objective only. Occurrence score averages are unbiased for C conditional on candidates, but nonlinear selection does not guarantee true fresh improvement. Freeze all support/scores/weights/log probabilities.",
+    "A selecting-score win over uniform support is algebra. Compare uniform distinct-support and Gibbs laws using the same already planned fresh scores; no additional GPU evaluations.",
+    "Whole-document acceptance a=Z_BN/P(B) can be poor. Compute it per document before rejection; four accepted candidates cost4/a proposals in expectation. Exceeding the30-minute allowance is incomplete/infeasible evidence, not a statistical falsification. No invented cutoff, capped fallback or silent trimming.",
+    "A root-adjusted exact sampler would use P(z|B,N) proportional to P(z|H) product_s(b_s-f_s), then slot B_s minus F_s conditionals. It needs its own prospective derivation/checks, never emergency substitution after rejection trouble."
+  ],
+  "applied": "Design section6.4 and ledger now use restricted-support Gibbs, common-q spread diagnostics, current improvement/pre non-regression, provenance/acceptance reporting, conditional-support information cost and explicit signed diagnostics. The draft128 action cardinality must still be replaced by the actual frozen cohort before execution.",
+  "threshold_decision": "Retained min_effect0 and tolerance0 ONLY with existing measured95% paired-bootstrap gates. These are not zero point-delta gates or invented minimum effects. No new arithmetic or statistical thresholds were adopted from the critic; fresh replicate and document intervals supply uncertainty.",
+  "reviewer_actions": "Read-only review. No tests, builds, GPU work or edits by reviewer.",
+  "evidence": ["agent://CriticH042", "history://CriticH042", "docs/true_soft_diffusion_design.md#6.4", "experiments/ledger/H042-surrogate-completion.json"]
+}

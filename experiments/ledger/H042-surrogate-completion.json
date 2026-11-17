@@ -2,22 +2,21 @@
   "id": "H042-surrogate-completion",
   "created": "2026-11-17T00:00:00Z",
   "status": "registered",
-  "claim": "GUESS: selecting frozen canonical completions against an estimate of the actual K12 direct clean-CE surrogate, while conditioning on genuine checked-negative evidence, lowers the fresh-noise direct variational expression and latent-target surprisal without worsening gold-slot CE.",
-  "mechanism": "docs/true_soft_diffusion_design.md section6.4: M4 independent accepted whole-document draws from exact q_N=P_current(X|H,B,N), one unbiased uniform-time K*complete-CE score per candidate, self-normalized exp(-score-log q_N) weights, canonical duplicate merging and exact finite-pool log r. Selecting state/noise and all target law values are detached. Attached scoring uses independent times/noise. Preserve every free-field clean CE, half-branch/K factors, intrinsic flows, own-exposure and all D1-D10. q_N uses only genuinely checked false facts, exact shared-root complement normalization and uncapped exact rejection, never missing labels as negatives.",
+  "claim": "GUESS: selecting frozen canonical completions against an estimate of the actual K12 direct clean-CE surrogate, while conditioning on genuine checked-negative evidence, lowers the current checkpoint's fresh-noise direct variational expression without a clear gold-slot CE regression; pre-onset is a non-regression comparison.",
+  "mechanism": "docs/true_soft_diffusion_design.md section6.4: M4 accepted whole-document candidates from exact q_N=P_current(X|H,B,N); deduplicate canonical assignments, average independent selecting K*CE occurrence scores for each distinct x, then r_U(x) proportional to exp(-mean_score_x) over distinct support. No proposal correction or duplicate-multiplicity weight. This exactly minimizes the estimated restricted-support surrogate plus entropy, not true global C. Freeze support/scores/weights/exact canonical log r; attached scoring uses independent noise. Preserve all free-field clean CE, half-branch/K factors, intrinsic flows, own-exposure and D1-D10. q_N uses genuine checked false facts, exact shared-root complement normalization and uncapped exact rejection, never missing labels as negatives.",
   "signature": [
-    {"metric":"completion:direct_bound","direction":"down","min_effect":0},
-    {"metric":"completion:latent_surprisal","direction":"down","min_effect":0}
+    {"metric":"completion:direct_bound","direction":"down","min_effect":0}
   ],
   "guardrails": [
     {"metric":"completion:gold_ce","direction":"not_up","tolerance":0}
   ],
   "confounders": [
     "The prerequisite MeasureCompletionLoop must demonstrate current detached targets spread relative to the pre-onset checkpoint. If it does not, do not build this mechanism or run this entry; stop and report.",
-    "Finite-pool entropy is capped by log4, so a smaller -log r_U is not itself the latent-spread signature. Latent surprisal is selected unknown completion surprisal under the frozen original q_N, conditional on its sampled canonical gold values; also report unknown positive-slot frequency and independent-pool diversity.",
+    "Finite-pool entropy is capped by log4, so a smaller -log r_U is not itself reduced latent spread. Report common-original-q conditional unknown surprisal, unknown positive-slot frequency and independent-pool diversity as diagnostics only. A working surrogate selection can increase surprisal under old q.",
     "One unbiased noisy score inside exp(-score) is not an unbiased approximation to exp(-C). Report selecting/fresh differences and effective sample size. Fresh evaluation uses independent indexed streams, never selecting noise. There is no monotone E-step theorem.",
-    "The conditional-on-pool completion law, not the marginal mixture over all random pools, supplies log r in the direct inequality. Merge all occurrences of an identical canonical document before computing selected log r.",
+    "The conditional-on-pool completion law, not the marginal mixture over random pools, supplies log r in the direct inequality. Merge identical canonical documents. E_U F(r_U)=F(E_U r_U)+I(X;U): a failed M4 implementation does not falsify surrogate-directed completion generally.",
     "Document bootstrap covers canonical document sampling only. Report the two checkpoints separately and paired batch variability. Two checkpoints cannot establish adapted quality or explain the historical recall collapse.",
-    "Unknown partial labels remain unknown. Forbid only genuine checked negatives and refuse contradictory evidence or undefined normalizers. Keep raw aliases, EMPTY versus positive NONE, incoherent positive support and shared-root dependence.",
+    "Unknown partial labels remain unknown. Forbid only explicit checked-negative or source-rated-false facts with exact provenance, never exhaustive/boundary/output source_false_masks rules. Report canonical forbidden facts, alias closure, contradictions, P(B), Z_BN, predicted acceptance and actual proposal/accept counts.",
     "The existing runner/decide tools need an explicit completion-diagnostic report/metric surface; do not encode synthetic extraction counts, pretend diagnostics are F1, or modify old verdict semantics.",
     "Gold-slot CE is evaluated on the same fixed observed canonical gold event at the fixed matching, not the chosen alternative or a shrinking target. Higher finite-pool entropy need not improve quality.",
     "Four added detached head passes may be too costly. Report sequential live/backing memory, head/total seconds and negative-conditioning acceptance rate, not a made-up end-to-end slowdown.",
@@ -32,17 +31,20 @@
     "cohort": "/home/christos/dre-scratch/completion-loop-20261117/cohort.json",
     "batch_selection": "Freeze the first largest and first smallest batch in the existing label/cursor-selected ten-batch cohort, before any H042 result. Use the same two batches and original record hashes at both checkpoints; never replace a failing or slow record.",
     "control": "Original exact frozen P_current(X|H,B), evaluated with its own canonical log q, all original free-field targets and independent fresh noise.",
-    "treatment": "M4 q_N finite-pool law from section6.4, evaluated by exact expectation over its merged candidate weights with independent fresh noise. Report sampled-law estimator too, but the lower-variance exact pool expectation is primary.",
-    "latent_surprisal": "For the selected canonical gold assignment G, compute -log q_N(X_unknown|G) exactly from complete and G-plus-N canonical document masses. Average across independent pools, not entropy of four occurrences. Control uses the corresponding original q without N.",
-    "required_math_checks": "Before GPU, independent Bun finite-enumeration checks for shared-root B,N normalizer, canonical alias union, duplicate-merged r/log r, entropy, conditional-on-pool inequality and fresh-versus-selecting stream identities. This is arithmetic only, not a quality verdict.",
-    "resource_stop": "No production change in this comparison; total planned GPU pause30 minutes. On resource/time failure restore production and retain incomplete evidence, never silently trim the cohort, draw count or fresh evaluations. Build outside the pause."
+    "treatment": "Draw four independent accepted canonical documents from q_N. Deduplicate into support S. For each distinct x, average all independently drawn selecting K*CE scores belonging to its occurrences. Set r_S(x)=exp(-mean_score_x)/sum_y_in_S exp(-mean_score_y), with no proposal-probability correction or multiplicity factor. Freeze S, scores, weights and exact canonical log r_S. Evaluate weighted pool expectation with independent fresh times/noise; report sampled-law estimator secondarily.",
+    "latent_surprisal": "Diagnostic only: in BOTH arms use the SAME original q=P_current(X|H,B). For sampled canonical gold assignment G, compute -log q(X_unknown|G) from complete and G canonical document masses. Average independent pools within each document; do not substitute q_N for treatment or use four-occurrence entropy.",
+    "same_pool_control": "Using already collected fresh scores, compare restricted Gibbs against uniform DISTINCT canonical-support weights, with correct canonical log probability in each. No extra GPU work; separates selection from negative conditioning and finite support. A selecting-score victory is algebra, not evidence of fresh improvement.",
+    "report_contract": "Explicit completion-diagnostic reports: signed finite per-canonical-document measurements; equal document weighting; pool/fresh replicates averaged before bootstrap; exact fixed gold-event/matching identities, model/evaluator/cohort hashes and RNG index tuples; unknown-slot/positive/duplicate/diversity/batch/source/resource counts. Refuse missing/nonfinite values and changed settings except declared completion law. Freeze actual selected cohort count before execution, replacing draft action counts, without trimming records.",
+    "uncertainty_policy": "Keep min_effect0 and tolerance0 with the existing paired95% bootstrap gates, whose measured interval sets the uncertainty. These are not point-delta gates or a self-chosen minimum effect. Do not adopt extra zero-delta gates; no numeric margins are derived before measurement.",
+    "required_math_checks": "Before GPU, independently check shared-root B,N normalization, canonical alias union, duplicate grouping and score averaging, normalized restricted-support Gibbs weights/log probabilities, entropy, minimization of the estimated restricted surrogate, conditional-support upper inequality and selecting-versus-fresh stream separation.",
+    "resource_stop": "No production change; total planned GPU pause30 minutes. Compute exact acceptance per document before rejection; report expected4/a proposals and measured proposals. On resource/time failure restore production and retain incomplete/infeasible evidence, not statistical falsification. No invented acceptance cutoff, capped fallback or silent cohort/draw trimming. Build outside pause."
   },
   "tests": [
     {
       "tier": 2,
       "kind": "fixed_checkpoint",
       "cost_minutes": 15,
-      "purpose": "Latest frozen checkpoint, same fixed train-only batches, no optimizer update. Conditional pool expectation and paired document bootstrap on fresh direct expression, latent surprisal and gold CE.",
+      "purpose": "Current frozen checkpoint, identical frozen records and matching in both arms, no optimizer updates. Compare document-mean fresh direct variational expressions with exact merged-pool weights and independent evaluation noise. Gold CE scores the identical fixed observed canonical gold-union event. Average pool/fresh replicates within each document before paired canonical-document bootstrap. Report common-q latent surprisal, unknown positive frequency, diversity and same-pool uniform versus directed fresh expressions as diagnostics only.",
       "control": {"kind":"fixed_checkpoint","bundle":"/home/christos/dre-scratch/completion-loop-20261117/current","eval":"/home/christos/dre-scratch/H042-surrogate-completion/completion-diagnostic.mjs","documents":128,"args":["--law","control","--checkpoint-role","current"]},
       "treatment": {"kind":"fixed_checkpoint","bundle":"/home/christos/dre-scratch/completion-loop-20261117/current","eval":"/home/christos/dre-scratch/H042-surrogate-completion/completion-diagnostic.mjs","documents":128,"args":["--law","treatment","--checkpoint-role","current"]}
     },
@@ -51,12 +53,17 @@
       "kind": "fixed_checkpoint",
       "cost_minutes": 15,
       "requires_survival": [0],
-      "purpose": "Pre-onset saved next_step7992, exactly the same records/matching procedure and budgets. It must also lower fresh direct expression and latent surprisal without an adverse gold CE; separate checkpoint result, not a pooled checkpoint-independent interval.",
+      "purpose": "Pre-onset frozen next_step7992, identical records, matching and budgets. Test non-regression of fresh direct expression and fixed-observed-event gold CE; strict improvement is not required. Report this checkpoint separately and retain all diagnostic decompositions.",
+      "signature": [],
+      "guardrails": [
+        {"metric":"completion:direct_bound","direction":"not_up","tolerance":0},
+        {"metric":"completion:gold_ce","direction":"not_up","tolerance":0}
+      ],
       "control": {"kind":"fixed_checkpoint","bundle":"/home/christos/dre-scratch/completion-loop-20261117/pre","eval":"/home/christos/dre-scratch/H042-surrogate-completion/completion-diagnostic.mjs","documents":128,"args":["--law","control","--checkpoint-role","pre"]},
       "treatment": {"kind":"fixed_checkpoint","bundle":"/home/christos/dre-scratch/completion-loop-20261117/pre","eval":"/home/christos/dre-scratch/H042-surrogate-completion/completion-diagnostic.mjs","documents":128,"args":["--law","treatment","--checkpoint-role","pre"]}
     }
   ],
-  "decision_rule": {"command":"bun experiments/tools/runner.mjs --batch /home/christos/dre-scratch/H042-surrogate-completion/batch.json", "notes":"Runner invokes decide.mjs on genuine completion-diagnostic reports with explicit metric support. Required arithmetic checks and both SURVIVES verdicts precede implementation admission. A failed or indistinguishable primary signature stops this entry; no seed, pool, metric or tolerance tuning after exposure. Survival admits implementation only, not an adapted quality benefit."},
-  "review": {"status":"pending","notes":"Independent different-model falsification-critic review requested through Main before any calculation or GPU comparison."},
+  "decision_rule": {"command":"bun experiments/tools/runner.mjs --batch /home/christos/dre-scratch/H042-surrogate-completion/batch.json", "notes":"Runner invokes decide.mjs on genuine completion-diagnostic reports with explicit metric support. Required arithmetic checks and both SURVIVES verdicts precede implementation admission. A current-checkpoint bound effect indistinguishable from noise, clear gold-CE regression or pre-onset clear regression stops this M4 implementation, not surrogate-directed completion generally. No seed, pool, metric or tolerance tuning after exposure. Survival admits implementation only, not an adapted quality benefit."},
+  "review": {"status":"approved","notes":"Independent different-model CriticH042 initial and follow-up reviews applied prospectively; Main directed proceeding once applied. Restricted-support Gibbs replaces unexecuted SNIS; common-q spread diagnostics are not gates; current fresh improvement/pre non-regression; strict negative provenance; support information cost; signed diagnostic report surface with replicate averaging/frozen counts. Existing paired bootstrap uncertainty gates retained without extra point-delta gates or invented minimum effect. Cohort cardinality remains to be frozen before execution; MeasureCompletionLoop prerequisite remains mandatory. Record: experiments/results/H042-critic-review.json."},
   "decision": null
 }
