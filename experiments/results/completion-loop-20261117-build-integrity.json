@@ -12,5 +12,6 @@
   "isolated_target_copy": "cp -a --reflink=auto",
   "isolated_cargo_lock": {"inode": 32387614, "links": 1},
   "production_cargo_lock_inode": 32279317,
+  "unsafe_shared_target_removed": true,
   "limits": "The production executable was checked, not every cache file in its build directory. No diagnostic process has written a production checkpoint. The stopped build log remains on the training host."
 }

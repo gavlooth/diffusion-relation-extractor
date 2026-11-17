@@ -1,0 +1,3511 @@
+{
+  "kind": "read-only completion-target diagnostic",
+  "date": "2026-11-17",
+  "checkpoints": {
+    "pre": {
+      "step": 7992,
+      "model_sha256": "dda688251158cd6bcd9e553d5cfc5891231bfb10c32f3f143fc054b45c2b8c48",
+      "manifest_sha256": "c8267d8c28d7dd90c3ab279c4ae1c1b7191bc6692d8992aa442cf45073f34466"
+    },
+    "current": {
+      "step": 8160,
+      "model_sha256": "9d13864e0e5ebc368e6e02b9ebf2419f4d029dc26aecf66415a885b380ea5ce5",
+      "manifest_sha256": "890bbd021730c35f84f43cdfc0b361092b539f923f9d865be39bf49975612858"
+    }
+  },
+  "normalization": {
+    "comparison": "All ten identical batch/document pairs retained; normalize within each batch before averaging batches equally. Raw sums and document counts are preserved.",
+    "document_sums": "q_entropy_document_sum is the sum of actual per-document marginal surprisals. Per-document values divide by that batch document count. Objective document sums undo only the existing logical-document mean.",
+    "production_telemetry": "Deployed production_loop.rs361-386 passes the full accumulated examples vector to every physical microbatch. production_triplet.rs910/1130-1136 divides completion_entropy/CE by that logical count; production_query.rs66 reports unchanged values. Those logged scalar fields are already logical-document means."
+  },
+  "targets_spread": true,
+  "spread_evidence": {
+    "criterion": "Current minus pre unknown marginal entropy per slot has a paired95% batch-bootstrap interval entirely above zero; this demonstrates broader detached targets, not a causal training loop.",
+    "entropy_change": {
+      "batches": 10,
+      "mean": 3.909849256117069,
+      "sd": 0.7503375145137329,
+      "ci95": [
+        3.5139129787534555,
+        4.392672173717467
+      ],
+      "min": 3.321067945813977,
+      "max": 5.556060341346006
+    },
+    "empty_share_change": {
+      "batches": 10,
+      "mean": -0.9070682064956956,
+      "sd": 0.021779508107436823,
+      "ci95": [
+        -0.9186246544172345,
+        -0.8932067798897221
+      ],
+      "min": -0.9321817318338641,
+      "max": -0.8583485613900117
+    },
+    "relation_share_change": {
+      "batches": 10,
+      "mean": 0.9070682064956956,
+      "sd": 0.021779508107436788,
+      "ci95": [
+        0.8932067798897219,
+        0.9186246544172343
+      ],
+      "min": 0.8583485613900117,
+      "max": 0.9321817318338643
+    },
+    "ce_gradient_change": {
+      "batches": 10,
+      "mean": 6857.159806025893,
+      "sd": 9625.36992320971,
+      "ci95": [
+        2553.753399757325,
+        13377.985813999821
+      ],
+      "min": 1577.1812636444336,
+      "max": 32670.534135128008
+    }
+  },
+  "cohort_sha256": "297a2f6ea1b6e63de9bf96932b135a249ce87cf51c1c32ffac9e4592eb131947",
+  "batches": [
+    {
+      "batch": 0,
+      "native_batch_index": 3,
+      "documents": 8,
+      "tokens": 8182,
+      "batch_sha256": "b874c0ccf50a7a561650145a1aeb95754b00319f27876dbc15a38b91b49059f7",
+      "pre": {
+        "unknown": {
+          "slots": 6108,
+          "slots_per_document": 763.5,
+          "ce_per_slot": 8.133431085512852,
+          "entropy_term_per_slot": -0.7376024886995027,
+          "net_per_slot": 7.395828596813349,
+          "q_entropy_per_slot": 0.9100925268186958,
+          "q_chain_entropy_per_slot": 0.9100925268186958,
+          "q_entropy_document_sum": 5558.845153808594,
+          "q_entropy_per_document": 694.8556442260742,
+          "q_chain_entropy_document_sum": 5558.845153808594,
+          "q_chain_entropy_per_document": 694.8556442260742,
+          "whole_q_entropy_document_sum": 5558.845153808594,
+          "whole_q_entropy_per_document": 694.8556442260742,
+          "empty_share": 0.9190197896296525,
+          "relation_share": 0.08098021037034743,
+          "ce_gradient_l2": 3103.6876453663954,
+          "entropy_gradient_l2": 0,
+          "observed_ce_per_gold_slot": 8.423453768094381,
+          "observed_ce_document_sum": 303.2443356513977,
+          "observed_ce_per_document": 37.90554195642471,
+          "direct_documents": 3,
+          "ce_document_mean": 6209.8746337890625,
+          "entropy_document_mean": -563.1595001220703,
+          "net_document_mean": 5646.715133666992,
+          "ce_document_sum": 49678.9970703125,
+          "entropy_document_sum": -4505.2760009765625,
+          "net_document_sum": 45173.72106933594
+        },
+        "gold": {
+          "slots": 36,
+          "slots_per_document": 4.5,
+          "ce_per_slot": 141.66909029748706,
+          "entropy_term_per_slot": 0,
+          "net_per_slot": 141.66909029748706,
+          "q_entropy_per_slot": 0,
+          "q_chain_entropy_per_slot": 0,
+          "q_entropy_document_sum": 0,
+          "q_entropy_per_document": 0,
+          "q_chain_entropy_document_sum": 0,
+          "q_chain_entropy_per_document": 0,
+          "whole_q_entropy_document_sum": 5558.845153808594,
+          "whole_q_entropy_per_document": 694.8556442260742,
+          "empty_share": 0,
+          "relation_share": 1,
+          "ce_gradient_l2": 1428.0953662133352,
+          "entropy_gradient_l2": 0,
+          "observed_ce_per_gold_slot": 8.423453768094381,
+          "observed_ce_document_sum": 303.2443356513977,
+          "observed_ce_per_document": 37.90554195642471,
+          "direct_documents": 3,
+          "ce_document_mean": 637.5109063386917,
+          "entropy_document_mean": 0,
+          "net_document_mean": 637.5109063386917,
+          "ce_document_sum": 5100.087250709534,
+          "entropy_document_sum": 0,
+          "net_document_sum": 5100.087250709534
+        }
+      },
+      "current": {
+        "unknown": {
+          "slots": 6108,
+          "slots_per_document": 763.5,
+          "ce_per_slot": 49.13126355803864,
+          "entropy_term_per_slot": -4.3433363838920265,
+          "net_per_slot": 44.78792717414662,
+          "q_entropy_per_slot": 6.466152868164702,
+          "q_chain_entropy_per_slot": 6.466152868164702,
+          "q_entropy_document_sum": 39495.26171875,
+          "q_entropy_per_document": 4936.90771484375,
+          "q_chain_entropy_document_sum": 39495.26171875,
+          "q_chain_entropy_per_document": 4936.90771484375,
+          "whole_q_entropy_document_sum": 39495.26171875,
+          "whole_q_entropy_per_document": 4936.90771484375,
+          "empty_share": 0.004733139590978576,
+          "relation_share": 0.9952668604090213,
+          "ce_gradient_l2": 35774.2217804944,
+          "entropy_gradient_l2": 0,
+          "observed_ce_per_gold_slot": 16.90370061662462,
+          "observed_ce_document_sum": 608.5332221984863,
+          "observed_ce_per_document": 76.06665277481079,
+          "direct_documents": 3,
+          "ce_document_mean": 37511.7197265625,
+          "entropy_document_mean": -3316.1373291015625,
+          "net_document_mean": 34195.58239746094,
+          "ce_document_sum": 300093.7578125,
+          "entropy_document_sum": -26529.0986328125,
+          "net_document_sum": 273564.6591796875
+        },
+        "gold": {
+          "slots": 36,
+          "slots_per_document": 4.5,
+          "ce_per_slot": 251.56832101609973,
+          "entropy_term_per_slot": 0,
+          "net_per_slot": 251.56832101609973,
+          "q_entropy_per_slot": 0,
+          "q_chain_entropy_per_slot": 0,
+          "q_entropy_document_sum": 0,
+          "q_entropy_per_document": 0,
+          "q_chain_entropy_document_sum": 0,
+          "q_chain_entropy_per_document": 0,
+          "whole_q_entropy_document_sum": 39495.26171875,
+          "whole_q_entropy_per_document": 4936.90771484375,
+          "empty_share": 0,
+          "relation_share": 1,
+          "ce_gradient_l2": 3073.565681744901,
+          "entropy_gradient_l2": 0,
+          "observed_ce_per_gold_slot": 16.90370061662462,
+          "observed_ce_document_sum": 608.5332221984863,
+          "observed_ce_per_document": 76.06665277481079,
+          "direct_documents": 3,
+          "ce_document_mean": 1132.0574445724487,
+          "entropy_document_mean": 0,
+          "net_document_mean": 1132.0574445724487,
+          "ce_document_sum": 9056.45955657959,
+          "entropy_document_sum": 0,
+          "net_document_sum": 9056.45955657959
+        }
+      }
+    },
+    {
+      "batch": 1,
+      "native_batch_index": 4,
+      "documents": 90,
+      "tokens": null,
+      "batch_sha256": "efe77d3463efec4b50dcdb168c0ac2a765575bdf3c2806ee8835fd3dcdbf8f58",
+      "pre": {
+        "unknown": {
+          "slots": 22856,
+          "slots_per_document": 253.95555555555555,
+          "ce_per_slot": 1.9823819603994266,
+          "entropy_term_per_slot": -0.1959859432677368,
+          "net_per_slot": 1.7863960171316897,
+          "q_entropy_per_slot": 0.1612801771726046,
+          "q_chain_entropy_per_slot": 0.1612801771726046,
+          "q_entropy_document_sum": 3686.2197294570506,
+          "q_entropy_per_document": 40.95799699396723,
+          "q_chain_entropy_document_sum": 3686.2197294570506,
+          "q_chain_entropy_per_document": 40.95799699396723,
+          "whole_q_entropy_document_sum": 3686.3283205367625,
+          "whole_q_entropy_per_document": 40.95920356151958,
+          "empty_share": 0.9723237832018948,
+          "relation_share": 0.027676216798105016,
+          "ce_gradient_l2": 487.9664275080817,
+          "entropy_gradient_l2": 0,
+          "observed_ce_per_gold_slot": 2.396231467339575,
+          "observed_ce_document_sum": 440.90658999048173,
+          "observed_ce_per_document": 4.8989621110053525,
+          "direct_documents": 48,
+          "ce_document_mean": 503.43691207654774,
+          "entropy_document_mean": -49.77171910363769,
+          "net_document_mean": 453.66519297291006,
+          "ce_document_sum": 45309.3220868893,
+          "entropy_document_sum": -4479.454719327392,
+          "net_document_sum": 40829.86736756191
+        },
+        "gold": {
+          "slots": 184,
+          "slots_per_document": 2.0444444444444443,
+          "ce_per_slot": 35.81425448673658,
+          "entropy_term_per_slot": 0,
+          "net_per_slot": 35.81425448673658,
+          "q_entropy_per_slot": 0.0005901689114777938,
+          "q_chain_entropy_per_slot": 0.0005901689114777938,
+          "q_entropy_document_sum": 0.10859107971191406,
+          "q_entropy_per_document": 0.0012065675523546006,
+          "q_chain_entropy_document_sum": 0.10859107971191406,
+          "q_chain_entropy_per_document": 0.0012065675523546006,
+          "whole_q_entropy_document_sum": 3686.3283205367625,
+          "whole_q_entropy_per_document": 40.95920356151958,
+          "empty_share": 0,
+          "relation_share": 1,
+          "ce_gradient_l2": 217.3007528461418,
+          "entropy_gradient_l2": 0,
+          "observed_ce_per_gold_slot": 2.396231467339575,
+          "observed_ce_document_sum": 440.90658999048173,
+          "observed_ce_per_document": 4.8989621110053525,
+          "direct_documents": 48,
+          "ce_document_mean": 73.22025361732813,
+          "entropy_document_mean": 0,
+          "net_document_mean": 73.22025361732813,
+          "ce_document_sum": 6589.822825559531,
+          "entropy_document_sum": 0,
+          "net_document_sum": 6589.822825559531
+        }
+      },
+      "current": {
+        "unknown": {
+          "slots": 22856,
+          "slots_per_document": 253.95555555555555,
+          "ce_per_slot": 40.5975651766063,
+          "entropy_term_per_slot": -3.7379409635154617,
+          "net_per_slot": 36.85962421309084,
+          "q_entropy_per_slot": 3.5213921733531746,
+          "q_chain_entropy_per_slot": 3.5213921722891786,
+          "q_entropy_document_sum": 80484.93951416016,
+          "q_entropy_per_document": 894.2771057128906,
+          "q_chain_entropy_document_sum": 80484.93948984146,
+          "q_chain_entropy_per_document": 894.2771054426829,
+          "whole_q_entropy_document_sum": 80485.24401855469,
+          "whole_q_entropy_per_document": 894.2804890950521,
+          "empty_share": 0.06690775508159588,
+          "relation_share": 0.9330922449184038,
+          "ce_gradient_l2": 3183.9586994808838,
+          "entropy_gradient_l2": 0,
+          "observed_ce_per_gold_slot": 7.642610752874094,
+          "observed_ce_document_sum": 1406.2403785288334,
+          "observed_ce_per_document": 15.624893094764815,
+          "direct_documents": 48,
+          "ce_document_mean": 10309.97721862793,
+          "entropy_document_mean": -949.2708740234376,
+          "net_document_mean": 9360.706344604492,
+          "ce_document_sum": 927897.9496765137,
+          "entropy_document_sum": -85434.37866210939,
+          "net_document_sum": 842463.5710144043
+        },
+        "gold": {
+          "slots": 184,
+          "slots_per_document": 2.0444444444444443,
+          "ce_per_slot": 115.09866058870735,
+          "entropy_term_per_slot": 0,
+          "net_per_slot": 115.09866058870735,
+          "q_entropy_per_slot": 0.0016550473544908607,
+          "q_chain_entropy_per_slot": 0.0016550473544908607,
+          "q_entropy_document_sum": 0.30452871322631836,
+          "q_entropy_per_document": 0.0033836523691813153,
+          "q_chain_entropy_document_sum": 0.30452871322631836,
+          "q_chain_entropy_per_document": 0.0033836523691813153,
+          "whole_q_entropy_document_sum": 80485.24401855469,
+          "whole_q_entropy_per_document": 894.2804890950521,
+          "empty_share": 0,
+          "relation_share": 1,
+          "ce_gradient_l2": 963.6213921971637,
+          "entropy_gradient_l2": 0,
+          "observed_ce_per_gold_slot": 7.642610752874094,
+          "observed_ce_document_sum": 1406.2403785288334,
+          "observed_ce_per_document": 15.624893094764815,
+          "direct_documents": 48,
+          "ce_document_mean": 235.31281720357947,
+          "entropy_document_mean": 0,
+          "net_document_mean": 235.31281720357947,
+          "ce_document_sum": 21178.153548322152,
+          "entropy_document_sum": 0,
+          "net_document_sum": 21178.153548322152
+        }
+      }
+    },
+    {
+      "batch": 2,
+      "native_batch_index": 10,
+      "documents": 90,
+      "tokens": null,
+      "batch_sha256": "d936cced0284fcd7da7c85c6b0999306f5ba9d385df6c3a9e35cd0407f8c8566",
+      "pre": {
+        "unknown": {
+          "slots": 22895,
+          "slots_per_document": 254.38888888888889,
+          "ce_per_slot": 1.617470065711445,
+          "entropy_term_per_slot": -0.16152876629452428,
+          "net_per_slot": 1.4559412994169207,
+          "q_entropy_per_slot": 0.16045486393207076,
+          "q_chain_entropy_per_slot": 0.16045486390083005,
+          "q_entropy_document_sum": 3673.61410972476,
+          "q_entropy_per_document": 40.817934552497334,
+          "q_chain_entropy_document_sum": 3673.6141090095043,
+          "q_chain_entropy_per_document": 40.81793454455005,
+          "whole_q_entropy_document_sum": 3673.698211401701,
+          "whole_q_entropy_per_document": 40.81886901557446,
+          "empty_share": 0.9744739578553523,
+          "relation_share": 0.025526042144647675,
+          "ce_gradient_l2": 566.8899805076819,
+          "entropy_gradient_l2": 0,
+          "observed_ce_per_gold_slot": 2.591242735653088,
+          "observed_ce_document_sum": 375.73019666969776,
+          "observed_ce_per_document": 4.174779962996642,
+          "direct_documents": 43,
+          "ce_document_mean": 411.46641282737255,
+          "entropy_document_mean": -41.09112338125704,
+          "net_document_mean": 370.3752894461155,
+          "ce_document_sum": 37031.97715446353,
+          "entropy_document_sum": -3698.201104313134,
+          "net_document_sum": 33333.776050150394
+        },
+        "gold": {
+          "slots": 145,
+          "slots_per_document": 1.6111111111111112,
+          "ce_per_slot": 27.354306359935936,
+          "entropy_term_per_slot": -0.0011065417322619208,
+          "net_per_slot": 27.353199818203674,
+          "q_entropy_per_slot": 0.0005800164979079674,
+          "q_chain_entropy_per_slot": 0.0005800164979079674,
+          "q_entropy_document_sum": 0.08410239219665527,
+          "q_entropy_per_document": 0.0009344710244072809,
+          "q_chain_entropy_document_sum": 0.08410239219665527,
+          "q_chain_entropy_per_document": 0.0009344710244072809,
+          "whole_q_entropy_document_sum": 3673.698211401701,
+          "whole_q_entropy_per_document": 40.81886901557446,
+          "empty_share": 0,
+          "relation_share": 1,
+          "ce_gradient_l2": 133.4529484617144,
+          "entropy_gradient_l2": 0,
+          "observed_ce_per_gold_slot": 2.591242735653088,
+          "observed_ce_document_sum": 375.73019666969776,
+          "observed_ce_per_document": 4.174779962996642,
+          "direct_documents": 43,
+          "ce_document_mean": 44.07082691323012,
+          "entropy_document_mean": -0.0017827616797553168,
+          "net_document_mean": 44.069044151550365,
+          "ce_document_sum": 3966.374422190711,
+          "entropy_document_sum": -0.16044855117797852,
+          "net_document_sum": 3966.213973639533
+        }
+      },
+      "current": {
+        "unknown": {
+          "slots": 22895,
+          "slots_per_document": 254.38888888888889,
+          "ce_per_slot": 37.81902307067591,
+          "entropy_term_per_slot": -3.368285236079559,
+          "net_per_slot": 34.45073783459635,
+          "q_entropy_per_slot": 3.6512262694672692,
+          "q_chain_entropy_per_slot": 3.651226269800503,
+          "q_entropy_document_sum": 83594.82543945312,
+          "q_entropy_per_document": 928.8313937717014,
+          "q_chain_entropy_document_sum": 83594.82544708252,
+          "q_chain_entropy_per_document": 928.8313938564725,
+          "whole_q_entropy_document_sum": 83595.0947265625,
+          "whole_q_entropy_per_document": 928.8343858506944,
+          "empty_share": 0.05877518801358634,
+          "relation_share": 0.9412248119864135,
+          "ce_gradient_l2": 2144.0712441521155,
+          "entropy_gradient_l2": 0,
+          "observed_ce_per_gold_slot": 7.801498716298876,
+          "observed_ce_document_sum": 1131.217313863337,
+          "observed_ce_per_document": 12.569081265148188,
+          "direct_documents": 43,
+          "ce_document_mean": 9620.7392578125,
+          "entropy_document_mean": -856.8543386671279,
+          "net_document_mean": 8763.884919145372,
+          "ce_document_sum": 865866.533203125,
+          "entropy_document_sum": -77116.8904800415,
+          "net_document_sum": 788749.6427230835
+        },
+        "gold": {
+          "slots": 145,
+          "slots_per_document": 1.6111111111111112,
+          "ce_per_slot": 81.47030924074352,
+          "entropy_term_per_slot": -1.5784954202586207e-7,
+          "net_per_slot": 81.47030908289398,
+          "q_entropy_per_slot": 0.0018570998619342673,
+          "q_chain_entropy_per_slot": 0.0018570998619342673,
+          "q_entropy_document_sum": 0.26927947998046875,
+          "q_entropy_per_document": 0.0029919942220052085,
+          "q_chain_entropy_document_sum": 0.26927947998046875,
+          "q_chain_entropy_per_document": 0.0029919942220052085,
+          "whole_q_entropy_document_sum": 83595.0947265625,
+          "whole_q_entropy_per_document": 928.8343858506944,
+          "empty_share": 0,
+          "relation_share": 1,
+          "ce_gradient_l2": 501.84083009456293,
+          "entropy_gradient_l2": 0,
+          "observed_ce_per_gold_slot": 7.801498716298876,
+          "observed_ce_document_sum": 1131.217313863337,
+          "observed_ce_per_document": 12.569081265148188,
+          "direct_documents": 43,
+          "ce_document_mean": 131.2577204434201,
+          "entropy_document_mean": -2.5431315104166666e-7,
+          "net_document_mean": 131.25772018910695,
+          "ce_document_sum": 11813.19483990781,
+          "entropy_document_sum": -0.00002288818359375,
+          "net_document_sum": 11813.194817019625
+        }
+      }
+    },
+    {
+      "batch": 3,
+      "native_batch_index": 12,
+      "documents": 15,
+      "tokens": 8151,
+      "batch_sha256": "fbc3408a727feb02dc8b8902097f9bf0f2d6a4704387eb2205ff55ca37ec8696",
+      "pre": {
+        "unknown": {
+          "slots": 5074,
+          "slots_per_document": 338.26666666666665,
+          "ce_per_slot": 11.604721285857973,
+          "entropy_term_per_slot": -1.1619646661056982,
+          "net_per_slot": 10.442756619752275,
+          "q_entropy_per_slot": 0.6974820447898447,
+          "q_chain_entropy_per_slot": 0.6974820447898447,
+          "q_entropy_document_sum": 3539.023895263672,
+          "q_entropy_per_document": 235.93492635091147,
+          "q_chain_entropy_document_sum": 3539.023895263672,
+          "q_chain_entropy_per_document": 235.93492635091147,
+          "whole_q_entropy_document_sum": 3563.5670623779297,
+          "whole_q_entropy_per_document": 237.57113749186198,
+          "empty_share": 0.9211036489767727,
+          "relation_share": 0.07889635102322733,
+          "ce_gradient_l2": 2540.9220767272654,
+          "entropy_gradient_l2": 0,
+          "observed_ce_per_gold_slot": 0.45489172704935255,
+          "observed_ce_document_sum": 1185.4478406906128,
+          "observed_ce_per_document": 79.02985604604085,
+          "direct_documents": 12,
+          "ce_document_mean": 3925.4903869628906,
+          "entropy_document_mean": -393.0539143880208,
+          "net_document_mean": 3532.4364725748696,
+          "ce_document_sum": 58882.35580444336,
+          "entropy_document_sum": -5895.8087158203125,
+          "net_document_sum": 52986.54708862305
+        },
+        "gold": {
+          "slots": 2606,
+          "slots_per_document": 173.73333333333332,
+          "ce_per_slot": 8.14247364368424,
+          "entropy_term_per_slot": -0.01797573180356029,
+          "net_per_slot": 8.124497911880681,
+          "q_entropy_per_slot": 0.009417945937934694,
+          "q_chain_entropy_per_slot": 0.009417945937934694,
+          "q_entropy_document_sum": 24.543167114257812,
+          "q_entropy_per_document": 1.636211140950521,
+          "q_chain_entropy_document_sum": 24.543167114257812,
+          "q_chain_entropy_per_document": 1.636211140950521,
+          "whole_q_entropy_document_sum": 3563.5670623779297,
+          "whole_q_entropy_per_document": 237.57113749186198,
+          "empty_share": 0.9067536454336147,
+          "relation_share": 0.09324635456638526,
+          "ce_gradient_l2": 1845.248425009489,
+          "entropy_gradient_l2": 0,
+          "observed_ce_per_gold_slot": 0.45489172704935255,
+          "observed_ce_document_sum": 1185.4478406906128,
+          "observed_ce_per_document": 79.02985604604085,
+          "direct_documents": 12,
+          "ce_document_mean": 1414.6190876960754,
+          "entropy_document_mean": -3.1229838053385413,
+          "net_document_mean": 1411.496103890737,
+          "ce_document_sum": 21219.28631544113,
+          "entropy_document_sum": -46.84475708007812,
+          "net_document_sum": 21172.441558361053
+        }
+      },
+      "current": {
+        "unknown": {
+          "slots": 5074,
+          "slots_per_document": 338.26666666666665,
+          "ce_per_slot": 84.01549186300564,
+          "entropy_term_per_slot": -8.15634353751971,
+          "net_per_slot": 75.85914832548593,
+          "q_entropy_per_slot": 5.045695772873965,
+          "q_chain_entropy_per_slot": 5.045695772873965,
+          "q_entropy_document_sum": 25601.8603515625,
+          "q_entropy_per_document": 1706.7906901041667,
+          "q_chain_entropy_document_sum": 25601.8603515625,
+          "q_chain_entropy_per_document": 1706.7906901041667,
+          "whole_q_entropy_document_sum": 25618.007446289062,
+          "whole_q_entropy_per_document": 1707.8671630859376,
+          "empty_share": 0.0025123361607902843,
+          "relation_share": 0.9974876638392097,
+          "ce_gradient_l2": 13038.413400410343,
+          "entropy_gradient_l2": 0,
+          "observed_ce_per_gold_slot": 0.4977005411822889,
+          "observed_ce_document_sum": 1297.007610321045,
+          "observed_ce_per_document": 86.467174021403,
+          "direct_documents": 12,
+          "ce_document_mean": 28419.640380859375,
+          "entropy_document_mean": -2759.0191406250005,
+          "net_document_mean": 25660.621240234374,
+          "ce_document_sum": 426294.6057128906,
+          "entropy_document_sum": -41385.28710937501,
+          "net_document_sum": 384909.3186035156
+        },
+        "gold": {
+          "slots": 2606,
+          "slots_per_document": 173.73333333333332,
+          "ce_per_slot": 8.581975082754632,
+          "entropy_term_per_slot": -0.012179289061750526,
+          "net_per_slot": 8.569795793692881,
+          "q_entropy_per_slot": 0.006196122304897352,
+          "q_chain_entropy_per_slot": 0.006196122304897352,
+          "q_entropy_document_sum": 16.1470947265625,
+          "q_entropy_per_document": 1.0764729817708334,
+          "q_chain_entropy_document_sum": 16.1470947265625,
+          "q_chain_entropy_per_document": 1.0764729817708334,
+          "whole_q_entropy_document_sum": 25618.007446289062,
+          "whole_q_entropy_per_document": 1707.8671630859376,
+          "empty_share": 0.9067536454336147,
+          "relation_share": 0.09324635456638526,
+          "ce_gradient_l2": 2787.2098055223614,
+          "entropy_gradient_l2": 0,
+          "observed_ce_per_gold_slot": 0.4977005411822889,
+          "observed_ce_document_sum": 1297.007610321045,
+          "observed_ce_per_document": 86.467174021403,
+          "direct_documents": 12,
+          "ce_document_mean": 1490.9751377105713,
+          "entropy_document_mean": -2.115948486328125,
+          "net_document_mean": 1488.8591892242432,
+          "ce_document_sum": 22364.62706565857,
+          "entropy_document_sum": -31.73922729492187,
+          "net_document_sum": 22332.887838363647
+        }
+      }
+    },
+    {
+      "batch": 4,
+      "native_batch_index": 15,
+      "documents": 90,
+      "tokens": null,
+      "batch_sha256": "8445a4da5e0452e0e5ea371e270de2d30b3186d9b1ee66a481593f0c7b2fadde",
+      "pre": {
+        "unknown": {
+          "slots": 22873,
+          "slots_per_document": 254.14444444444445,
+          "ce_per_slot": 1.9973483055522832,
+          "entropy_term_per_slot": -0.18565036286545983,
+          "net_per_slot": 1.8116979426868234,
+          "q_entropy_per_slot": 0.21212561280385467,
+          "q_chain_entropy_per_slot": 0.21212561313740927,
+          "q_entropy_document_sum": 4851.949141662568,
+          "q_entropy_per_document": 53.91054601847298,
+          "q_chain_entropy_document_sum": 4851.949149291962,
+          "q_chain_entropy_per_document": 53.91054610324402,
+          "whole_q_entropy_document_sum": 4851.967627685517,
+          "whole_q_entropy_per_document": 53.91075141872797,
+          "empty_share": 0.9708247403265202,
+          "relation_share": 0.029175259673479902,
+          "ce_gradient_l2": 290.8485027681937,
+          "entropy_gradient_l2": 0,
+          "observed_ce_per_gold_slot": 2.2755779191450087,
+          "observed_ce_document_sum": 380.02151249721646,
+          "observed_ce_per_document": 4.222461249969072,
+          "direct_documents": 36,
+          "ce_document_mean": 507.6149754766375,
+          "entropy_document_mean": -47.18200833135181,
+          "net_document_mean": 460.43296714528566,
+          "ce_document_sum": 45685.34779289737,
+          "entropy_document_sum": -4246.380749821663,
+          "net_document_sum": 41438.96704307571
+        },
+        "gold": {
+          "slots": 167,
+          "slots_per_document": 1.8555555555555556,
+          "ce_per_slot": 21.9473378570307,
+          "entropy_term_per_slot": -0.0002212981264034431,
+          "net_per_slot": 21.947116558904295,
+          "q_entropy_per_slot": 0.00011064906320172156,
+          "q_chain_entropy_per_slot": 0.00011064906320172156,
+          "q_entropy_document_sum": 0.0184783935546875,
+          "q_entropy_per_document": 0.00020531548394097222,
+          "q_chain_entropy_document_sum": 0.0184783935546875,
+          "q_chain_entropy_per_document": 0.00020531548394097222,
+          "whole_q_entropy_document_sum": 4851.967627685517,
+          "whole_q_entropy_per_document": 53.91075141872797,
+          "empty_share": 0,
+          "relation_share": 1,
+          "ce_gradient_l2": 138.8159753054381,
+          "entropy_gradient_l2": 0,
+          "observed_ce_per_gold_slot": 2.2755779191450087,
+          "observed_ce_document_sum": 380.02151249721646,
+          "observed_ce_per_document": 4.222461249969072,
+          "direct_documents": 36,
+          "ce_document_mean": 40.72450469026808,
+          "entropy_document_mean": -0.00041063096788194445,
+          "net_document_mean": 40.72409405930019,
+          "ce_document_sum": 3665.205422124127,
+          "entropy_document_sum": -0.036956787109375,
+          "net_document_sum": 3665.168465337017
+        }
+      },
+      "current": {
+        "unknown": {
+          "slots": 22873,
+          "slots_per_document": 254.14444444444445,
+          "ce_per_slot": 32.01870766298108,
+          "entropy_term_per_slot": -2.845683234971994,
+          "net_per_slot": 29.173024428009086,
+          "q_entropy_per_slot": 3.579700896086714,
+          "q_chain_entropy_per_slot": 3.5797008882064865,
+          "q_entropy_document_sum": 81878.4985961914,
+          "q_entropy_per_document": 909.7610955132378,
+          "q_chain_entropy_document_sum": 81878.49841594696,
+          "q_chain_entropy_per_document": 909.7610935105217,
+          "whole_q_entropy_document_sum": 81878.50616455078,
+          "whole_q_entropy_per_document": 909.7611796061198,
+          "empty_share": 0.052053832051308827,
+          "relation_share": 0.9479461679486909,
+          "ce_gradient_l2": 1923.0241158134238,
+          "entropy_gradient_l2": 0,
+          "observed_ce_per_gold_slot": 9.462888528888454,
+          "observed_ce_document_sum": 1580.3023843243718,
+          "observed_ce_per_document": 17.558915381381908,
+          "direct_documents": 36,
+          "ce_document_mean": 8137.376670837402,
+          "entropy_document_mean": -723.2145848168269,
+          "net_document_mean": 7414.162086020576,
+          "ce_document_sum": 732363.9003753662,
+          "entropy_document_sum": -65089.31263351442,
+          "net_document_sum": 667274.5877418518
+        },
+        "gold": {
+          "slots": 167,
+          "slots_per_document": 1.8555555555555556,
+          "ce_per_slot": 90.86569021642765,
+          "entropy_term_per_slot": -0.00008764666711498879,
+          "net_per_slot": 90.86560256976054,
+          "q_entropy_per_slot": 0.00004639882527425617,
+          "q_chain_entropy_per_slot": 0.00004639882527425617,
+          "q_entropy_document_sum": 0.007748603820800781,
+          "q_entropy_per_document": 0.00008609559800889756,
+          "q_chain_entropy_document_sum": 0.007748603820800781,
+          "q_chain_entropy_per_document": 0.00008609559800889756,
+          "whole_q_entropy_document_sum": 81878.50616455078,
+          "whole_q_entropy_per_document": 909.7611796061198,
+          "empty_share": 0,
+          "relation_share": 1,
+          "ce_gradient_l2": 582.6292238636851,
+          "entropy_gradient_l2": 0,
+          "observed_ce_per_gold_slot": 9.462888528888454,
+          "observed_ce_document_sum": 1580.3023843243718,
+          "observed_ce_per_document": 17.558915381381908,
+          "direct_documents": 36,
+          "ce_document_mean": 168.60633629048243,
+          "entropy_document_mean": -0.00016263326009114586,
+          "net_document_mean": 168.60617365722234,
+          "ce_document_sum": 15174.570266143419,
+          "entropy_document_sum": -0.014636993408203127,
+          "net_document_sum": 15174.55562915001
+        }
+      }
+    },
+    {
+      "batch": 5,
+      "native_batch_index": 18,
+      "documents": 13,
+      "tokens": 7872,
+      "batch_sha256": "969978b2bdc58c77e976545fdc0200e89f6be37225238ddaf62329259f762689",
+      "pre": {
+        "unknown": {
+          "slots": 3534,
+          "slots_per_document": 271.84615384615387,
+          "ce_per_slot": 9.6681165365965,
+          "entropy_term_per_slot": -0.8563086310550192,
+          "net_per_slot": 8.811807905541482,
+          "q_entropy_per_slot": 0.9972364580017332,
+          "q_chain_entropy_per_slot": 0.9972364580017332,
+          "q_entropy_document_sum": 3524.233642578125,
+          "q_entropy_per_document": 271.0948955829327,
+          "q_chain_entropy_document_sum": 3524.233642578125,
+          "q_chain_entropy_per_document": 271.0948955829327,
+          "whole_q_entropy_document_sum": 3556.7868423461914,
+          "whole_q_entropy_per_document": 273.59898787278394,
+          "empty_share": 0.891240256540666,
+          "relation_share": 0.10875974345933401,
+          "ce_gradient_l2": 1631.94960093748,
+          "entropy_gradient_l2": 0,
+          "observed_ce_per_gold_slot": 0.24771898560140324,
+          "observed_ce_document_sum": 646.5465524196625,
+          "observed_ce_per_document": 49.734350186127884,
+          "direct_documents": 8,
+          "ce_document_mean": 2628.2402954101562,
+          "entropy_document_mean": -232.78420785757214,
+          "net_document_mean": 2395.456087552584,
+          "ce_document_sum": 34167.12384033203,
+          "entropy_document_sum": -3026.194702148438,
+          "net_document_sum": 31140.929138183594
+        },
+        "gold": {
+          "slots": 2610,
+          "slots_per_document": 200.76923076923077,
+          "ce_per_slot": 3.8453562494210356,
+          "entropy_term_per_slot": -0.017279128736006347,
+          "net_per_slot": 3.828077120685029,
+          "q_entropy_per_slot": 0.012472490332592493,
+          "q_chain_entropy_per_slot": 0.012472490332592493,
+          "q_entropy_document_sum": 32.553199768066406,
+          "q_entropy_per_document": 2.504092289851262,
+          "q_chain_entropy_document_sum": 32.553199768066406,
+          "q_chain_entropy_per_document": 2.504092289851262,
+          "whole_q_entropy_document_sum": 3556.7868423461914,
+          "whole_q_entropy_per_document": 273.59898787278394,
+          "empty_share": 0.9363984674329502,
+          "relation_share": 0.06360153256704981,
+          "ce_gradient_l2": 1448.8749083340495,
+          "entropy_gradient_l2": 0,
+          "observed_ce_per_gold_slot": 0.24771898560140324,
+          "observed_ce_document_sum": 646.5465524196625,
+          "observed_ce_per_document": 49.734350186127884,
+          "direct_documents": 8,
+          "ce_document_mean": 772.0292162299156,
+          "entropy_document_mean": -3.469117384690505,
+          "net_document_mean": 768.5600988452251,
+          "ce_document_sum": 10036.379810988903,
+          "entropy_document_sum": -45.09852600097656,
+          "net_document_sum": 9991.281284987926
+        }
+      },
+      "current": {
+        "unknown": {
+          "slots": 3534,
+          "slots_per_document": 271.84615384615387,
+          "ce_per_slot": 60.95434895004333,
+          "entropy_term_per_slot": -5.380421731859259,
+          "net_per_slot": 55.573927218184075,
+          "q_entropy_per_slot": 5.764376698069203,
+          "q_chain_entropy_per_slot": 5.764376698069203,
+          "q_entropy_document_sum": 20371.307250976562,
+          "q_entropy_per_document": 1567.0236346905049,
+          "q_chain_entropy_document_sum": 20371.307250976562,
+          "q_chain_entropy_per_document": 1567.0236346905049,
+          "whole_q_entropy_document_sum": 20394.823623657227,
+          "whole_q_entropy_per_document": 1568.8325864351714,
+          "empty_share": 0.0031477681101166294,
+          "relation_share": 0.9968522318898835,
+          "ce_gradient_l2": 10686.12932731024,
+          "entropy_gradient_l2": 0,
+          "observed_ce_per_gold_slot": 0.29344030572993546,
+          "observed_ce_document_sum": 765.8791979551315,
+          "observed_ce_per_document": 58.913784458087044,
+          "direct_documents": 8,
+          "ce_document_mean": 16570.205322265625,
+          "entropy_document_mean": -1462.6469538762017,
+          "net_document_mean": 15107.558368389424,
+          "ce_document_sum": 215412.66918945312,
+          "entropy_document_sum": -19014.41040039062,
+          "net_document_sum": 196398.2587890625
+        },
+        "gold": {
+          "slots": 2610,
+          "slots_per_document": 200.76923076923077,
+          "ce_per_slot": 4.328360959333707,
+          "entropy_term_per_slot": -0.012779405381944447,
+          "net_per_slot": 4.315581553951763,
+          "q_entropy_per_slot": 0.009010104475350215,
+          "q_chain_entropy_per_slot": 0.009010104475350215,
+          "q_entropy_document_sum": 23.516372680664062,
+          "q_entropy_per_document": 1.8089517446664662,
+          "q_chain_entropy_document_sum": 23.516372680664062,
+          "q_chain_entropy_per_document": 1.8089517446664662,
+          "whole_q_entropy_document_sum": 20394.823623657227,
+          "whole_q_entropy_per_document": 1568.8325864351714,
+          "empty_share": 0.9363984674329502,
+          "relation_share": 0.06360153256704981,
+          "ce_gradient_l2": 1812.6394429119102,
+          "entropy_gradient_l2": 0,
+          "observed_ce_per_gold_slot": 0.29344030572993546,
+          "observed_ce_document_sum": 765.8791979551315,
+          "observed_ce_per_document": 58.913784458087044,
+          "direct_documents": 8,
+          "ce_document_mean": 869.001700296998,
+          "entropy_document_mean": -2.565711388221154,
+          "net_document_mean": 866.4359889087768,
+          "ce_document_sum": 11297.022103860974,
+          "entropy_document_sum": -33.35424804687501,
+          "net_document_sum": 11263.6678558141
+        }
+      }
+    },
+    {
+      "batch": 6,
+      "native_batch_index": 20,
+      "documents": 90,
+      "tokens": null,
+      "batch_sha256": "13f699166349ca60d91e992ed5e59e986be7b982eeb69e4ac34fc9df57f60a34",
+      "pre": {
+        "unknown": {
+          "slots": 22908,
+          "slots_per_document": 254.53333333333333,
+          "ce_per_slot": 1.6471448731440377,
+          "entropy_term_per_slot": -0.15464507418297463,
+          "net_per_slot": 1.492499798961063,
+          "q_entropy_per_slot": 0.20284337097018182,
+          "q_chain_entropy_per_slot": 0.20284337124078086,
+          "q_entropy_document_sum": 4646.735942184925,
+          "q_entropy_per_document": 51.63039935761028,
+          "q_chain_entropy_document_sum": 4646.735948383808,
+          "q_chain_entropy_per_document": 51.630399426486754,
+          "whole_q_entropy_document_sum": 4648.2574608922005,
+          "whole_q_entropy_per_document": 51.64730512102445,
+          "empty_share": 0.9723171413000646,
+          "relation_share": 0.027682858699935704,
+          "ce_gradient_l2": 477.7936760517033,
+          "entropy_gradient_l2": 0,
+          "observed_ce_per_gold_slot": 2.597693487550273,
+          "observed_ce_document_sum": 342.89554035663605,
+          "observed_ce_per_document": 3.809950448407067,
+          "direct_documents": 43,
+          "ce_document_mean": 419.2532750442624,
+          "entropy_document_mean": -39.362326215373145,
+          "net_document_mean": 379.89094882888924,
+          "ce_document_sum": 37732.79475398362,
+          "entropy_document_sum": -3542.609359383583,
+          "net_document_sum": 34190.185394600034
+        },
+        "gold": {
+          "slots": 132,
+          "slots_per_document": 1.4666666666666666,
+          "ce_per_slot": 35.91818862335376,
+          "entropy_term_per_slot": 0,
+          "net_per_slot": 35.91818862335376,
+          "q_entropy_per_slot": 0.011526609912063137,
+          "q_chain_entropy_per_slot": 0.011526609912063137,
+          "q_entropy_document_sum": 1.521512508392334,
+          "q_entropy_per_document": 0.0169056945376926,
+          "q_chain_entropy_document_sum": 1.521512508392334,
+          "q_chain_entropy_per_document": 0.0169056945376926,
+          "whole_q_entropy_document_sum": 4648.2574608922005,
+          "whole_q_entropy_per_document": 51.64730512102445,
+          "empty_share": 0,
+          "relation_share": 1,
+          "ce_gradient_l2": 153.0496689701582,
+          "entropy_gradient_l2": 0,
+          "observed_ce_per_gold_slot": 2.597693487550273,
+          "observed_ce_document_sum": 342.89554035663605,
+          "observed_ce_per_document": 3.809950448407067,
+          "direct_documents": 43,
+          "ce_document_mean": 52.68000998091884,
+          "entropy_document_mean": 0,
+          "net_document_mean": 52.68000998091884,
+          "ce_document_sum": 4741.200898282696,
+          "entropy_document_sum": 0,
+          "net_document_sum": 4741.200898282696
+        }
+      },
+      "current": {
+        "unknown": {
+          "slots": 22908,
+          "slots_per_document": 254.53333333333333,
+          "ce_per_slot": 39.4821886069616,
+          "entropy_term_per_slot": -3.5495275807501403,
+          "net_per_slot": 35.93266102621146,
+          "q_entropy_per_slot": 3.723437219176468,
+          "q_chain_entropy_per_slot": 3.723437224088882,
+          "q_entropy_document_sum": 85296.49981689453,
+          "q_entropy_per_document": 947.7388868543837,
+          "q_chain_entropy_document_sum": 85296.4999294281,
+          "q_chain_entropy_per_document": 947.7388881047567,
+          "whole_q_entropy_document_sum": 85296.5435180664,
+          "whole_q_entropy_per_document": 947.7393724229601,
+          "empty_share": 0.04697879916026465,
+          "relation_share": 0.953021200839735,
+          "ce_gradient_l2": 2347.601967966461,
+          "entropy_gradient_l2": 0,
+          "observed_ce_per_gold_slot": 9.001810390840877,
+          "observed_ce_document_sum": 1188.2389715909958,
+          "observed_ce_per_document": 13.202655239899952,
+          "direct_documents": 43,
+          "ce_document_mean": 10049.533073425293,
+          "entropy_document_mean": -903.4730868869358,
+          "net_document_mean": 9146.059986538357,
+          "ce_document_sum": 904457.9766082764,
+          "entropy_document_sum": -81312.57781982422,
+          "net_document_sum": 823145.3987884521
+        },
+        "gold": {
+          "slots": 132,
+          "slots_per_document": 1.4666666666666666,
+          "ce_per_slot": 121.02248051521283,
+          "entropy_term_per_slot": 0,
+          "net_per_slot": 121.02248051521283,
+          "q_entropy_per_slot": 0.0003302169568610914,
+          "q_chain_entropy_per_slot": 0.0003302169568610914,
+          "q_entropy_document_sum": 0.04358863830566406,
+          "q_entropy_per_document": 0.00048431820339626735,
+          "q_chain_entropy_document_sum": 0.04358863830566406,
+          "q_chain_entropy_per_document": 0.00048431820339626735,
+          "whole_q_entropy_document_sum": 85296.5435180664,
+          "whole_q_entropy_per_document": 947.7393724229601,
+          "empty_share": 0,
+          "relation_share": 1,
+          "ce_gradient_l2": 647.6922012036273,
+          "entropy_gradient_l2": 0,
+          "observed_ce_per_gold_slot": 9.001810390840877,
+          "observed_ce_document_sum": 1188.2389715909958,
+          "observed_ce_per_document": 13.202655239899952,
+          "direct_documents": 43,
+          "ce_document_mean": 177.49963808897883,
+          "entropy_document_mean": 0,
+          "net_document_mean": 177.49963808897883,
+          "ce_document_sum": 15974.967428008094,
+          "entropy_document_sum": 0,
+          "net_document_sum": 15974.967428008094
+        }
+      }
+    },
+    {
+      "batch": 7,
+      "native_batch_index": 21,
+      "documents": 90,
+      "tokens": null,
+      "batch_sha256": "0c1aa50c5faf622f1c2e1b89e4b3d8d81017a14b4f9ea71a2ad48ccb6f8ed1be",
+      "pre": {
+        "unknown": {
+          "slots": 22828,
+          "slots_per_document": 253.64444444444445,
+          "ce_per_slot": 2.47304073779119,
+          "entropy_term_per_slot": -0.23694746078708265,
+          "net_per_slot": 2.2360932770041075,
+          "q_entropy_per_slot": 0.2564046122257756,
+          "q_chain_entropy_per_slot": 0.2564046117662339,
+          "q_entropy_document_sum": 5853.204487890005,
+          "q_entropy_per_document": 65.03560542100006,
+          "q_chain_entropy_document_sum": 5853.204477399588,
+          "q_chain_entropy_per_document": 65.03560530443987,
+          "whole_q_entropy_document_sum": 5853.21587857604,
+          "whole_q_entropy_per_document": 65.03573198417823,
+          "empty_share": 0.9615501345310763,
+          "relation_share": 0.03844986546892397,
+          "ce_gradient_l2": 496.11375648635266,
+          "entropy_gradient_l2": 0,
+          "observed_ce_per_gold_slot": 2.875050174230534,
+          "observed_ce_document_sum": 609.5106369368732,
+          "observed_ce_per_document": 6.7723404104097025,
+          "direct_documents": 43,
+          "ce_document_mean": 627.2730440255255,
+          "entropy_document_mean": -60.10040705386136,
+          "net_document_mean": 567.1726369716641,
+          "ce_document_sum": 56454.57396229729,
+          "entropy_document_sum": -5409.036634847523,
+          "net_document_sum": 51045.53732744977
+        },
+        "gold": {
+          "slots": 212,
+          "slots_per_document": 2.3555555555555556,
+          "ce_per_slot": 36.94303412111213,
+          "entropy_term_per_slot": -0.000009320816903744103,
+          "net_per_slot": 36.94302480029523,
+          "q_entropy_per_slot": 0.00005377913421055056,
+          "q_chain_entropy_per_slot": 0.00005377913421055056,
+          "q_entropy_document_sum": 0.011401176452636719,
+          "q_entropy_per_document": 0.00012667973836263022,
+          "q_chain_entropy_document_sum": 0.011401176452636719,
+          "q_chain_entropy_per_document": 0.00012667973836263022,
+          "whole_q_entropy_document_sum": 5853.21587857604,
+          "whole_q_entropy_per_document": 65.03573198417823,
+          "empty_share": 0,
+          "relation_share": 1,
+          "ce_gradient_l2": 244.0336410594859,
+          "entropy_gradient_l2": 0,
+          "observed_ce_per_gold_slot": 2.875050174230534,
+          "observed_ce_document_sum": 609.5106369368732,
+          "observed_ce_per_document": 6.7723404104097025,
+          "direct_documents": 43,
+          "ce_document_mean": 87.02136926306412,
+          "entropy_document_mean": -0.000021955702039930555,
+          "net_document_mean": 87.02134730736208,
+          "ce_document_sum": 7831.9232336757705,
+          "entropy_document_sum": -0.00197601318359375,
+          "net_document_sum": 7831.921257662587
+        }
+      },
+      "current": {
+        "unknown": {
+          "slots": 22828,
+          "slots_per_document": 253.64444444444445,
+          "ce_per_slot": 39.77838618838476,
+          "entropy_term_per_slot": -3.6230483163315923,
+          "net_per_slot": 36.15533787205317,
+          "q_entropy_per_slot": 3.7705219937891514,
+          "q_chain_entropy_per_slot": 3.770521989632388,
+          "q_entropy_document_sum": 86073.47607421875,
+          "q_entropy_per_document": 956.3719563802083,
+          "q_chain_entropy_document_sum": 86073.47597932816,
+          "q_chain_entropy_per_document": 956.3719553258684,
+          "whole_q_entropy_document_sum": 86073.67797851562,
+          "whole_q_entropy_per_document": 956.3741997612847,
+          "empty_share": 0.02936840269721218,
+          "relation_share": 0.9706315973027883,
+          "ce_gradient_l2": 2870.41477839005,
+          "entropy_gradient_l2": 0,
+          "observed_ce_per_gold_slot": 8.037560997003654,
+          "observed_ce_document_sum": 1703.9629313647747,
+          "observed_ce_per_document": 18.932921459608608,
+          "direct_documents": 43,
+          "ce_document_mean": 10089.566665649414,
+          "entropy_document_mean": -918.9660773913065,
+          "net_document_mean": 9170.600588258108,
+          "ce_document_sum": 908060.9999084473,
+          "entropy_document_sum": -82706.94696521759,
+          "net_document_sum": 825354.0529432298
+        },
+        "gold": {
+          "slots": 212,
+          "slots_per_document": 2.3555555555555556,
+          "ce_per_slot": 100.453051404966,
+          "entropy_term_per_slot": -0.00190559873041117,
+          "net_per_slot": 100.45114580623559,
+          "q_entropy_per_slot": 0.0009528263559881247,
+          "q_chain_entropy_per_slot": 0.0009528263559881247,
+          "q_entropy_document_sum": 0.20199918746948242,
+          "q_entropy_per_document": 0.0022444354163275826,
+          "q_chain_entropy_document_sum": 0.20199918746948242,
+          "q_chain_entropy_per_document": 0.0022444354163275826,
+          "whole_q_entropy_document_sum": 86073.67797851562,
+          "whole_q_entropy_per_document": 956.3741997612847,
+          "empty_share": 0,
+          "relation_share": 1,
+          "ce_gradient_l2": 818.9894687967605,
+          "entropy_gradient_l2": 0,
+          "observed_ce_per_gold_slot": 8.037560997003654,
+          "observed_ce_document_sum": 1703.9629313647747,
+          "observed_ce_per_document": 18.932921459608608,
+          "direct_documents": 43,
+          "ce_document_mean": 236.62274330947548,
+          "entropy_document_mean": -0.004488743676079644,
+          "net_document_mean": 236.6182545657994,
+          "ce_document_sum": 21296.046897852793,
+          "entropy_document_sum": -0.403986930847168,
+          "net_document_sum": 21295.642910921946
+        }
+      }
+    },
+    {
+      "batch": 8,
+      "native_batch_index": 28,
+      "documents": 16,
+      "tokens": 7801,
+      "batch_sha256": "d6de2dca67f4a528e6c5100029ba2df4ccf588f689b4b3f6bf24f2ff97078f57",
+      "pre": {
+        "unknown": {
+          "slots": 1761,
+          "slots_per_document": 110.0625,
+          "ce_per_slot": 7.210291449283078,
+          "entropy_term_per_slot": -0.6817833522989424,
+          "net_per_slot": 6.528508096984136,
+          "q_entropy_per_slot": 1.3296681739334895,
+          "q_chain_entropy_per_slot": 1.3296681739334895,
+          "q_entropy_document_sum": 2341.545654296875,
+          "q_entropy_per_document": 146.3466033935547,
+          "q_chain_entropy_document_sum": 2341.545654296875,
+          "q_chain_entropy_per_document": 146.3466033935547,
+          "whole_q_entropy_document_sum": 2380.244354248047,
+          "whole_q_entropy_per_document": 148.76527214050293,
+          "empty_share": 0.8627054373280642,
+          "relation_share": 0.13729456267193585,
+          "ce_gradient_l2": 924.8379925695094,
+          "entropy_gradient_l2": 0,
+          "observed_ce_per_gold_slot": 0.7566397176820154,
+          "observed_ce_document_sum": 1766.753740787506,
+          "observed_ce_per_document": 110.42210879921913,
+          "direct_documents": 8,
+          "ce_document_mean": 793.5827026367188,
+          "entropy_document_mean": -75.03878021240234,
+          "net_document_mean": 718.5439224243164,
+          "ce_document_sum": 12697.3232421875,
+          "entropy_document_sum": -1200.6204833984375,
+          "net_document_sum": 11496.702758789062
+        },
+        "gold": {
+          "slots": 2335,
+          "slots_per_document": 145.9375,
+          "ce_per_slot": 13.839349810010106,
+          "entropy_term_per_slot": -0.024907408230309822,
+          "net_per_slot": 13.814442401779795,
+          "q_entropy_per_slot": 0.016573319036904444,
+          "q_chain_entropy_per_slot": 0.016573319036904444,
+          "q_entropy_document_sum": 38.698699951171875,
+          "q_entropy_per_document": 2.418668746948242,
+          "q_chain_entropy_document_sum": 38.698699951171875,
+          "q_chain_entropy_per_document": 2.418668746948242,
+          "whole_q_entropy_document_sum": 2380.244354248047,
+          "whole_q_entropy_per_document": 148.76527214050293,
+          "empty_share": 0.878372591006424,
+          "relation_share": 0.12162740899357602,
+          "ce_gradient_l2": 3547.4545803998676,
+          "entropy_gradient_l2": 0,
+          "observed_ce_per_gold_slot": 0.7566397176820154,
+          "observed_ce_document_sum": 1766.753740787506,
+          "observed_ce_per_document": 110.42210879921913,
+          "direct_documents": 8,
+          "ce_document_mean": 2019.6801128983498,
+          "entropy_document_mean": -3.63492488861084,
+          "net_document_mean": 2016.045188009739,
+          "ce_document_sum": 32314.881806373596,
+          "entropy_document_sum": -58.15879821777344,
+          "net_document_sum": 32256.723008155823
+        }
+      },
+      "current": {
+        "unknown": {
+          "slots": 1761,
+          "slots_per_document": 110.0625,
+          "ce_per_slot": 31.7528359685548,
+          "entropy_term_per_slot": -2.931046424705423,
+          "net_per_slot": 28.821789543849377,
+          "q_entropy_per_slot": 5.182508565024311,
+          "q_chain_entropy_per_slot": 5.182508565024311,
+          "q_entropy_document_sum": 9126.397583007812,
+          "q_entropy_per_document": 570.3998489379883,
+          "q_chain_entropy_document_sum": 9126.397583007812,
+          "q_chain_entropy_per_document": 570.3998489379883,
+          "whole_q_entropy_document_sum": 9147.348960876465,
+          "whole_q_entropy_per_document": 571.709310054779,
+          "empty_share": 0.0043568759380524956,
+          "relation_share": 0.9956431240619475,
+          "ce_gradient_l2": 5389.332982846764,
+          "entropy_gradient_l2": 0,
+          "observed_ce_per_gold_slot": 0.7229586288811564,
+          "observed_ce_document_sum": 1688.1083984375,
+          "observed_ce_per_document": 105.50677490234375,
+          "direct_documents": 8,
+          "ce_document_mean": 3494.7965087890625,
+          "entropy_document_mean": -322.5982971191406,
+          "net_document_mean": 3172.198211669922,
+          "ce_document_sum": 55916.744140625,
+          "entropy_document_sum": -5161.57275390625,
+          "net_document_sum": 50755.17138671875
+        },
+        "gold": {
+          "slots": 2335,
+          "slots_per_document": 145.9375,
+          "ce_per_slot": 12.924790268434448,
+          "entropy_term_per_slot": -0.015228173462175455,
+          "net_per_slot": 12.909562094972273,
+          "q_entropy_per_slot": 0.008972752834540618,
+          "q_chain_entropy_per_slot": 0.008972752834540618,
+          "q_entropy_document_sum": 20.951377868652344,
+          "q_entropy_per_document": 1.3094611167907715,
+          "q_chain_entropy_document_sum": 20.951377868652344,
+          "q_chain_entropy_per_document": 1.3094611167907715,
+          "whole_q_entropy_document_sum": 9147.348960876465,
+          "whole_q_entropy_per_document": 571.709310054779,
+          "empty_share": 0.878372591006424,
+          "relation_share": 0.12162740899357602,
+          "ce_gradient_l2": 3900.4335656436965,
+          "entropy_gradient_l2": 0,
+          "observed_ce_per_gold_slot": 0.7229586288811564,
+          "observed_ce_document_sum": 1688.1083984375,
+          "observed_ce_per_document": 105.50677490234375,
+          "direct_documents": 8,
+          "ce_document_mean": 1886.211579799652,
+          "entropy_document_mean": -2.2223615646362305,
+          "net_document_mean": 1883.9892182350159,
+          "ce_document_sum": 30179.385276794434,
+          "entropy_document_sum": -35.55778503417969,
+          "net_document_sum": 30143.827491760254
+        }
+      }
+    },
+    {
+      "batch": 9,
+      "native_batch_index": 29,
+      "documents": 90,
+      "tokens": null,
+      "batch_sha256": "6076353f793691aad65b3dcfcae7fc64cdc8b40e0a3042360be9afec0c09dff0",
+      "pre": {
+        "unknown": {
+          "slots": 22886,
+          "slots_per_document": 254.2888888888889,
+          "ce_per_slot": 1.7655832212361386,
+          "entropy_term_per_slot": -0.162844999517943,
+          "net_per_slot": 1.6027382217181956,
+          "q_entropy_per_slot": 0.18962986545241217,
+          "q_chain_entropy_per_slot": 0.18962986566076537,
+          "q_entropy_document_sum": 4339.869100743905,
+          "q_entropy_per_document": 48.22076778604339,
+          "q_chain_entropy_document_sum": 4339.869105512276,
+          "q_chain_entropy_per_document": 48.22076783902529,
+          "whole_q_entropy_document_sum": 4340.052580052987,
+          "whole_q_entropy_per_document": 48.222806445033186,
+          "empty_share": 0.9744207727166798,
+          "relation_share": 0.02557922728332052,
+          "ce_gradient_l2": 276.72340658137324,
+          "entropy_gradient_l2": 0,
+          "observed_ce_per_gold_slot": 2.783925225317188,
+          "observed_ce_document_sum": 428.72448469884694,
+          "observed_ce_per_document": 4.763605385542744,
+          "direct_documents": 35,
+          "ce_document_mean": 448.968195569003,
+          "entropy_document_mean": -41.40967398852937,
+          "net_document_mean": 407.5585215804736,
+          "ce_document_sum": 40407.13760121027,
+          "entropy_document_sum": -3726.8706589676435,
+          "net_document_sum": 36680.266942242626
+        },
+        "gold": {
+          "slots": 154,
+          "slots_per_document": 1.711111111111111,
+          "ce_per_slot": 30.7324904191471,
+          "entropy_term_per_slot": -0.0007101901165850751,
+          "net_per_slot": 30.731780229030516,
+          "q_entropy_per_slot": 0.0011913931214964234,
+          "q_chain_entropy_per_slot": 0.0011913931214964234,
+          "q_entropy_document_sum": 0.18347454071044922,
+          "q_entropy_per_document": 0.00203860600789388,
+          "q_chain_entropy_document_sum": 0.18347454071044922,
+          "q_chain_entropy_per_document": 0.00203860600789388,
+          "whole_q_entropy_document_sum": 4340.052580052987,
+          "whole_q_entropy_per_document": 48.222806445033186,
+          "empty_share": 0,
+          "relation_share": 1,
+          "ce_gradient_l2": 160.96519179235614,
+          "entropy_gradient_l2": 0,
+          "observed_ce_per_gold_slot": 2.783925225317188,
+          "observed_ce_document_sum": 428.72448469884694,
+          "observed_ce_per_document": 4.763605385542744,
+          "direct_documents": 35,
+          "ce_document_mean": 52.58670582831837,
+          "entropy_document_mean": -0.0012152141994900174,
+          "net_document_mean": 52.58549061411888,
+          "ce_document_sum": 4732.8035245486535,
+          "entropy_document_sum": -0.10936927795410156,
+          "net_document_sum": 4732.694155270699
+        }
+      },
+      "current": {
+        "unknown": {
+          "slots": 22886,
+          "slots_per_document": 254.2888888888889,
+          "ce_per_slot": 29.70093418832406,
+          "entropy_term_per_slot": -2.7389023190849797,
+          "net_per_slot": 26.96203186923908,
+          "q_entropy_per_slot": 3.510697811266389,
+          "q_chain_entropy_per_slot": 3.510697809516222,
+          "q_entropy_document_sum": 80345.83010864258,
+          "q_entropy_per_document": 892.7314456515842,
+          "q_chain_entropy_document_sum": 80345.83006858826,
+          "q_chain_entropy_per_document": 892.7314452065361,
+          "whole_q_entropy_document_sum": 80345.83303833008,
+          "whole_q_entropy_per_document": 892.7314782036675,
+          "empty_share": 0.08046350064587941,
+          "relation_share": 0.9195364993541203,
+          "ce_gradient_l2": 2012.1628288982977,
+          "entropy_gradient_l2": 0,
+          "observed_ce_per_gold_slot": 9.386123915384342,
+          "observed_ce_document_sum": 1445.4630829691887,
+          "observed_ce_per_document": 16.060700921879874,
+          "direct_documents": 35,
+          "ce_document_mean": 7552.6175537109375,
+          "entropy_document_mean": -696.4724274953205,
+          "net_document_mean": 6856.145126215617,
+          "ce_document_sum": 679735.5798339844,
+          "entropy_document_sum": -62682.51847457884,
+          "net_document_sum": 617053.0613594055
+        },
+        "gold": {
+          "slots": 154,
+          "slots_per_document": 1.711111111111111,
+          "ce_per_slot": 101.2267238870505,
+          "entropy_term_per_slot": -0.000038568075601156656,
+          "net_per_slot": 101.2266853189749,
+          "q_entropy_per_slot": 0.000019284037800578328,
+          "q_chain_entropy_per_slot": 0.000019284037800578328,
+          "q_entropy_document_sum": 0.0029697418212890625,
+          "q_entropy_per_document": 0.00003299713134765625,
+          "q_chain_entropy_document_sum": 0.0029697418212890625,
+          "q_chain_entropy_per_document": 0.00003299713134765625,
+          "whole_q_entropy_document_sum": 80345.83303833008,
+          "whole_q_entropy_per_document": 892.7314782036675,
+          "empty_share": 0,
+          "relation_share": 1,
+          "ce_gradient_l2": 633.6877188331805,
+          "entropy_gradient_l2": 0,
+          "observed_ce_per_gold_slot": 9.386123915384342,
+          "observed_ce_document_sum": 1445.4630829691887,
+          "observed_ce_per_document": 16.060700921879874,
+          "direct_documents": 35,
+          "ce_document_mean": 173.21017198450863,
+          "entropy_document_mean": -0.0000659942626953125,
+          "net_document_mean": 173.21010599024595,
+          "ce_document_sum": 15588.915478605777,
+          "entropy_document_sum": -0.005939483642578125,
+          "net_document_sum": 15588.909539122136
+        }
+      }
+    }
+  ],
+  "summary": {
+    "unknown": {
+      "slots": {
+        "pre": {
+          "batches": 10,
+          "mean": 15372.3,
+          "sd": 9746.693331586872,
+          "ci95": [
+            9530.087500000001,
+            21083.8075
+          ],
+          "min": 1761,
+          "max": 22908
+        },
+        "current": {
+          "batches": 10,
+          "mean": 15372.3,
+          "sd": 9746.693331586872,
+          "ci95": [
+            9530.087500000001,
+            21083.8075
+          ],
+          "min": 1761,
+          "max": 22908
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 0,
+          "sd": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "min": 0,
+          "max": 0
+        },
+        "not_applicable_batches": []
+      },
+      "slots_per_document": {
+        "pre": {
+          "batches": 10,
+          "mean": 300.8630876068376,
+          "sd": 171.8419134033313,
+          "ci95": [
+            222.96392521367525,
+            417.02905982905986
+          ],
+          "min": 110.0625,
+          "max": 763.5
+        },
+        "current": {
+          "batches": 10,
+          "mean": 300.8630876068376,
+          "sd": 171.8419134033313,
+          "ci95": [
+            222.96392521367525,
+            417.02905982905986
+          ],
+          "min": 110.0625,
+          "max": 763.5
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 0,
+          "sd": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "min": 0,
+          "max": 0
+        },
+        "not_applicable_batches": []
+      },
+      "ce_per_slot": {
+        "pre": {
+          "batches": 10,
+          "mean": 4.809952952108492,
+          "sd": 3.907376389146951,
+          "ci95": [
+            2.584601347152021,
+            7.182047221376042
+          ],
+          "min": 1.617470065711445,
+          "max": 11.604721285857973
+        },
+        "current": {
+          "batches": 10,
+          "mean": 44.52507452335761,
+          "sd": 16.660944777666284,
+          "ci95": [
+            36.085829644705214,
+            55.272214806856255
+          ],
+          "min": 29.70093418832406,
+          "max": 84.01549186300564
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 39.715121571249114,
+          "sd": 13.70473265830253,
+          "ci95": [
+            32.694410183180224,
+            48.55559491049923
+          ],
+          "min": 24.542544519271722,
+          "max": 72.41077057714766
+        },
+        "not_applicable_batches": []
+      },
+      "entropy_term_per_slot": {
+        "pre": {
+          "batches": 10,
+          "mean": -0.4535261745074884,
+          "sd": 0.3713336624195009,
+          "ci95": [
+            -0.681337175715211,
+            -0.24273495739079626
+          ],
+          "min": -1.1619646661056982,
+          "max": -0.15464507418297463
+        },
+        "current": {
+          "batches": 10,
+          "mean": -4.067453572871014,
+          "sd": 1.637456311277991,
+          "ci95": [
+            -5.144072738616251,
+            -3.269273328786634
+          ],
+          "min": -8.15634353751971,
+          "max": -2.7389023190849797
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": -3.6139273983635256,
+          "sd": 1.348917627203416,
+          "ci95": [
+            -4.499204421345831,
+            -2.9529345229661383
+          ],
+          "min": -6.994378871414012,
+          "max": -2.249263072406481
+        },
+        "not_applicable_batches": []
+      },
+      "net_per_slot": {
+        "pre": {
+          "batches": 10,
+          "mean": 4.356426777601004,
+          "sd": 3.537480964016435,
+          "ci95": [
+            2.342040570676235,
+            6.505053880179848
+          ],
+          "min": 1.4559412994169207,
+          "max": 10.442756619752275
+        },
+        "current": {
+          "batches": 10,
+          "mean": 40.4576209504866,
+          "sd": 15.03108316786902,
+          "ci95": [
+            32.81361234944262,
+            50.14601820598332
+          ],
+          "min": 26.96203186923908,
+          "max": 75.85914832548593
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 36.1011941728856,
+          "sd": 12.36195367555512,
+          "ci95": [
+            29.73899682655437,
+            44.06049989380506
+          ],
+          "min": 22.29328144686524,
+          "max": 65.41639170573366
+        },
+        "not_applicable_batches": []
+      },
+      "q_entropy_per_slot": {
+        "pre": {
+          "batches": 10,
+          "mean": 0.5117217706100663,
+          "sd": 0.4343908237285745,
+          "ci95": [
+            0.2718837612676412,
+            0.7811597341692383
+          ],
+          "min": 0.16045486393207076,
+          "max": 1.3296681739334895
+        },
+        "current": {
+          "batches": 10,
+          "mean": 4.421571026727134,
+          "sd": 1.0957211534170177,
+          "ci95": [
+            3.8042734008789516,
+            5.099642796432123
+          ],
+          "min": 3.510697811266389,
+          "max": 6.466152868164702
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 3.909849256117069,
+          "sd": 0.7503375145137329,
+          "ci95": [
+            3.5139129787534555,
+            4.392672173717467
+          ],
+          "min": 3.321067945813977,
+          "max": 5.556060341346006
+        },
+        "not_applicable_batches": []
+      },
+      "q_chain_entropy_per_slot": {
+        "pre": {
+          "batches": 10,
+          "mean": 0.5117217706422388,
+          "sd": 0.43439082369728677,
+          "ci95": [
+            0.27188376133805164,
+            0.7811597342135668
+          ],
+          "min": 0.16045486390083005,
+          "max": 1.3296681739334895
+        },
+        "current": {
+          "batches": 10,
+          "mean": 4.421571025766585,
+          "sd": 1.0957211542491563,
+          "ci95": [
+            3.804273399296952,
+            5.099642795975691
+          ],
+          "min": 3.510697809516222,
+          "max": 6.466152868164702
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 3.9098492551243447,
+          "sd": 0.7503375153571596,
+          "ci95": [
+            3.5139129765047823,
+            4.392672174155905
+          ],
+          "min": 3.3210679438554567,
+          "max": 5.556060341346006
+        },
+        "not_applicable_batches": []
+      },
+      "q_entropy_document_sum": {
+        "pre": {
+          "batches": 10,
+          "mean": 4201.524085761048,
+          "sd": 1059.9869213517327,
+          "ci95": [
+            3568.958033479997,
+            4823.343277234481
+          ],
+          "min": 2341.545654296875,
+          "max": 5853.204487890005
+        },
+        "current": {
+          "batches": 10,
+          "mean": 59226.889645385745,
+          "sd": 31525.94190074071,
+          "ci95": [
+            40029.06053985596,
+            77081.15350631713
+          ],
+          "min": 9126.397583007812,
+          "max": 86073.47607421875
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 55025.3655596247,
+          "sd": 30957.881556041462,
+          "ci95": [
+            36219.002187549275,
+            72636.75878313332
+          ],
+          "min": 6784.8519287109375,
+          "max": 80649.7638747096
+        },
+        "not_applicable_batches": []
+      },
+      "q_entropy_per_document": {
+        "pre": {
+          "batches": 10,
+          "mean": 164.88053196830643,
+          "sd": 204.67158168000498,
+          "ci95": [
+            68.27234512218776,
+            303.6786082093166
+          ],
+          "min": 40.817934552497334,
+          "max": 694.8556442260742
+        },
+        "current": {
+          "batches": 10,
+          "mean": 1431.0833772460414,
+          "sd": 1277.4569042170797,
+          "ci95": [
+            889.2999018775092,
+            2281.743769101069
+          ],
+          "min": 570.3998489379883,
+          "max": 4936.90771484375
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 1266.2028452777354,
+          "sd": 1082.428812679513,
+          "ci95": [
+            817.1883698686032,
+            1987.3532376286907
+          ],
+          "min": 424.0532455444336,
+          "max": 4242.052070617676
+        },
+        "not_applicable_batches": []
+      },
+      "q_chain_entropy_document_sum": {
+        "pre": {
+          "batches": 10,
+          "mean": 4201.524086500145,
+          "sd": 1059.9869204536733,
+          "ci95": [
+            3568.958033815571,
+            4823.343277317332
+          ],
+          "min": 2341.545654296875,
+          "max": 5853.204477399588
+        },
+        "current": {
+          "batches": 10,
+          "mean": 59226.889623451236,
+          "sd": 31525.941883564134,
+          "ci95": [
+            40029.060523351436,
+            77081.15348146915
+          ],
+          "min": 9126.397583007812,
+          "max": 86073.47597932816
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 55025.36553695109,
+          "sd": 30957.88153882345,
+          "ci95": [
+            36219.002171179454,
+            72636.75874782354
+          ],
+          "min": 6784.8519287109375,
+          "max": 80649.76398104429
+        },
+        "not_applicable_batches": []
+      },
+      "q_chain_entropy_per_document": {
+        "pre": {
+          "batches": 10,
+          "mean": 164.88053197651863,
+          "sd": 204.67158167416133,
+          "ci95": [
+            68.27234514398319,
+            303.67860821143586
+          ],
+          "min": 40.81793454455005,
+          "max": 694.8556442260742
+        },
+        "current": {
+          "batches": 10,
+          "mean": 1431.083377002325,
+          "sd": 1277.4569043286097,
+          "ci95": [
+            889.2999009969104,
+            2281.7437690077277
+          ],
+          "min": 570.3998489379883,
+          "max": 4936.90771484375
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 1266.2028450258063,
+          "sd": 1082.4288127880545,
+          "ci95": [
+            817.1883691232007,
+            1987.3532376157102
+          ],
+          "min": 424.0532455444336,
+          "max": 4242.052070617676
+        },
+        "not_applicable_batches": []
+      },
+      "whole_q_entropy_document_sum": {
+        "pre": {
+          "batches": 10,
+          "mean": 4211.296349192597,
+          "sd": 1048.546661368796,
+          "ci95": [
+            3586.0055248245135,
+            4826.3474010677855
+          ],
+          "min": 2380.244354248047,
+          "max": 5853.21587857604
+        },
+        "current": {
+          "batches": 10,
+          "mean": 59233.034119415286,
+          "sd": 31517.178595867208,
+          "ci95": [
+            40042.96745223999,
+            77082.92494983673
+          ],
+          "min": 9147.348960876465,
+          "max": 86073.67797851562
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 55021.73777022269,
+          "sd": 30963.084801145822,
+          "ci95": [
+            36211.97410277049,
+            72635.64248016625
+          ],
+          "min": 6767.104606628418,
+          "max": 80648.2860571742
+        },
+        "not_applicable_batches": []
+      },
+      "whole_q_entropy_per_document": {
+        "pre": {
+          "batches": 10,
+          "mean": 165.5385709277281,
+          "sd": 204.85617571554076,
+          "ci95": [
+            68.55912293778526,
+            304.2654327479915
+          ],
+          "min": 40.81886901557446,
+          "max": 694.8556442260742
+        },
+        "current": {
+          "batches": 10,
+          "mean": 1431.5037879359418,
+          "sd": 1277.4058624138777,
+          "ci95": [
+            889.5632096034685,
+            2282.393144189513
+          ],
+          "min": 571.709310054779,
+          "max": 4936.90771484375
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 1265.9652170082136,
+          "sd": 1082.5113539986714,
+          "ci95": [
+            816.8500583023565,
+            1987.2244587394507
+          ],
+          "min": 422.9440379142761,
+          "max": 4242.052070617676
+        },
+        "not_applicable_batches": []
+      },
+      "empty_share": {
+        "pre": {
+          "batches": 10,
+          "mean": 0.9419979662406742,
+          "sd": 0.04080621613931506,
+          "ci95": [
+            0.9163483627133634,
+            0.964304872067039
+          ],
+          "min": 0.8627054373280642,
+          "max": 0.9744739578553523
+        },
+        "current": {
+          "batches": 10,
+          "mean": 0.03492975974497853,
+          "sd": 0.02989125016529935,
+          "ci95": [
+            0.017883295443779767,
+            0.05258683545564572
+          ],
+          "min": 0.0025123361607902843,
+          "max": 0.08046350064587941
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": -0.9070682064956956,
+          "sd": 0.021779508107436823,
+          "ci95": [
+            -0.9186246544172345,
+            -0.8932067798897221
+          ],
+          "min": -0.9321817318338641,
+          "max": -0.8583485613900117
+        },
+        "not_applicable_batches": []
+      },
+      "relation_share": {
+        "pre": {
+          "batches": 10,
+          "mean": 0.05800203375932574,
+          "sd": 0.04080621613931498,
+          "ci95": [
+            0.03569512793296127,
+            0.08365163728663673
+          ],
+          "min": 0.025526042144647675,
+          "max": 0.13729456267193585
+        },
+        "current": {
+          "batches": 10,
+          "mean": 0.9650702402550214,
+          "sd": 0.029891250165299504,
+          "ci95": [
+            0.9474131645443541,
+            0.9821167045562201
+          ],
+          "min": 0.9195364993541203,
+          "max": 0.9974876638392097
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 0.9070682064956956,
+          "sd": 0.021779508107436788,
+          "ci95": [
+            0.8932067798897219,
+            0.9186246544172343
+          ],
+          "min": 0.8583485613900117,
+          "max": 0.9321817318338643
+        },
+        "not_applicable_batches": []
+      },
+      "ce_gradient_l2": {
+        "pre": {
+          "batches": 10,
+          "mean": 1079.773306550404,
+          "sd": 1007.9518679563125,
+          "ci95": [
+            537.3448542106071,
+            1721.617773291598
+          ],
+          "min": 276.72340658137324,
+          "max": 3103.6876453663954
+        },
+        "current": {
+          "batches": 10,
+          "mean": 7936.9331125763,
+          "sd": 10537.32169831963,
+          "ci95": [
+            3100.2168532527726,
+            15075.066229115831
+          ],
+          "min": 1923.0241158134238,
+          "max": 35774.2217804944
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 6857.159806025893,
+          "sd": 9625.36992320971,
+          "ci95": [
+            2553.753399757325,
+            13377.985813999821
+          ],
+          "min": 1577.1812636444336,
+          "max": 32670.534135128008
+        },
+        "not_applicable_batches": []
+      },
+      "entropy_gradient_l2": {
+        "pre": {
+          "batches": 10,
+          "mean": 0,
+          "sd": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "min": 0,
+          "max": 0
+        },
+        "current": {
+          "batches": 10,
+          "mean": 0,
+          "sd": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "min": 0,
+          "max": 0
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 0,
+          "sd": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "min": 0,
+          "max": 0
+        },
+        "not_applicable_batches": []
+      },
+      "observed_ce_per_gold_slot": {
+        "pre": {
+          "batches": 10,
+          "mean": 2.5402425207662818,
+          "sd": 2.3013505992901315,
+          "ci95": [
+            1.3887639457519625,
+            4.07661372317059
+          ],
+          "min": 0.24771898560140324,
+          "max": 8.423453768094381
+        },
+        "current": {
+          "batches": 10,
+          "mean": 6.97502933937083,
+          "sd": 5.192245005830158,
+          "ci95": [
+            3.8271627226249785,
+            10.144958887987823
+          ],
+          "min": 0.29344030572993546,
+          "max": 16.90370061662462
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 4.4347868186045485,
+          "sd": 3.211580753713439,
+          "ci95": [
+            2.446765956871631,
+            6.242586671291788
+          ],
+          "min": -0.03368108880085907,
+          "max": 8.480246848530237
+        },
+        "not_applicable_batches": []
+      },
+      "observed_ce_document_sum": {
+        "pre": {
+          "batches": 10,
+          "mean": 647.9781430698931,
+          "sd": 470.31922962968383,
+          "ci95": [
+            412.6394568160176,
+            959.9809300934428
+          ],
+          "min": 303.2443356513977,
+          "max": 1766.753740787506
+        },
+        "current": {
+          "batches": 10,
+          "mean": 1281.4953491553665,
+          "sd": 369.05349266096334,
+          "ci95": [
+            1051.3233520136214,
+            1484.72398076212
+          ],
+          "min": 608.5332221984863,
+          "max": 1703.9629313647747
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 633.5172060854733,
+          "sd": 471.65485851949416,
+          "ci95": [
+            351.5904450865416,
+            902.3450895059946
+          ],
+          "min": -78.6453423500061,
+          "max": 1200.2808718271554
+        },
+        "not_applicable_batches": []
+      },
+      "observed_ce_per_document": {
+        "pre": {
+          "batches": 10,
+          "mean": 30.57339565561432,
+          "sd": 38.21590824724813,
+          "ci95": [
+            9.614342374046066,
+            54.91390118988208
+          ],
+          "min": 3.809950448407067,
+          "max": 110.42210879921913
+        },
+        "current": {
+          "batches": 10,
+          "mean": 42.09035535193279,
+          "sd": 35.97898706573033,
+          "ci95": [
+            22.02914039105922,
+            64.18248750052722
+          ],
+          "min": 12.569081265148188,
+          "max": 105.50677490234375
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 11.516959696318477,
+          "sd": 10.64946995496274,
+          "ci95": [
+            5.886435402930393,
+            18.633225641154105
+          ],
+          "min": -4.9153338968753815,
+          "max": 38.16111081838608
+        },
+        "not_applicable_batches": []
+      },
+      "direct_documents": {
+        "pre": {
+          "batches": 10,
+          "mean": 27.9,
+          "sd": 17.854037825283854,
+          "ci95": [
+            17.2,
+            38.2
+          ],
+          "min": 3,
+          "max": 48
+        },
+        "current": {
+          "batches": 10,
+          "mean": 27.9,
+          "sd": 17.854037825283854,
+          "ci95": [
+            17.2,
+            38.2
+          ],
+          "min": 3,
+          "max": 48
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 0,
+          "sd": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "min": 0,
+          "max": 0
+        },
+        "not_applicable_batches": []
+      },
+      "ce_document_mean": {
+        "pre": {
+          "batches": 10,
+          "mean": 1647.5200833818176,
+          "sd": 1994.9229327379949,
+          "ci95": [
+            570.2127146963961,
+            2949.0378600917375
+          ],
+          "min": 411.46641282737255,
+          "max": 6209.8746337890625
+        },
+        "current": {
+          "batches": 10,
+          "mean": 14175.617237854003,
+          "sd": 10630.223150922116,
+          "ci95": [
+            8702.819163513184,
+            21014.4710868454
+          ],
+          "min": 3494.7965087890625,
+          "max": 37511.7197265625
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 12528.097154472187,
+          "sd": 8716.797183719513,
+          "ci95": [
+            7985.073690711301,
+            18119.811782661713
+          ],
+          "min": 2701.2138061523438,
+          "max": 31301.845092773438
+        },
+        "not_applicable_batches": []
+      },
+      "entropy_document_mean": {
+        "pre": {
+          "batches": 10,
+          "mean": -154.2953660654076,
+          "sd": 184.58866203623705,
+          "ci95": [
+            -273.8744956830778,
+            -54.29084642098018
+          ],
+          "min": -563.1595001220703,
+          "max": -39.362326215373145
+        },
+        "current": {
+          "batches": 10,
+          "mean": -1290.865311000286,
+          "sd": 971.4374608671812,
+          "ci95": [
+            -1914.6576258495918,
+            -786.5919523396678
+          ],
+          "min": -3316.1373291015625,
+          "max": -322.5982971191406
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": -1136.5699449348783,
+          "sd": 794.2604753820539,
+          "ci95": [
+            -1641.626808987991,
+            -721.2099738777512
+          ],
+          "min": -2752.977828979492,
+          "max": -247.55951690673828
+        },
+        "not_applicable_batches": []
+      },
+      "net_document_mean": {
+        "pre": {
+          "batches": 10,
+          "mean": 1493.22471731641,
+          "sd": 1810.706070588241,
+          "ci95": [
+            515.8123860437311,
+            2674.5980876188924
+          ],
+          "min": 370.3752894461155,
+          "max": 5646.715133666992
+        },
+        "current": {
+          "batches": 10,
+          "mean": 12884.751926853718,
+          "sd": 9661.455682368254,
+          "ci95": [
+            7917.085601380932,
+            19095.106366750395
+          ],
+          "min": 3172.198211669922,
+          "max": 34195.58239746094
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 11391.527209537307,
+          "sd": 7924.877294656543,
+          "ci95": [
+            7264.559044828694,
+            16467.70944709113
+          ],
+          "min": 2453.6542892456055,
+          "max": 28548.867263793945
+        },
+        "not_applicable_batches": []
+      },
+      "ce_document_sum": {
+        "pre": {
+          "batches": 10,
+          "mean": 41804.695330901675,
+          "sd": 13091.540611187329,
+          "ci95": [
+            33567.934492624765,
+            48936.099856226254
+          ],
+          "min": 12697.3232421875,
+          "max": 58882.35580444336
+        },
+        "current": {
+          "batches": 10,
+          "mean": 601610.0716461182,
+          "sd": 325525.5036954316,
+          "ci95": [
+            404791.65806526184,
+            784432.9787662886
+          ],
+          "min": 55916.744140625,
+          "max": 927897.9496765137
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 559805.3763152165,
+          "sd": 319937.55126177537,
+          "ci95": [
+            366784.3747465926,
+            740247.1912662196
+          ],
+          "min": 43219.4208984375,
+          "max": 882588.6275896244
+        },
+        "not_applicable_batches": []
+      },
+      "entropy_document_sum": {
+        "pre": {
+          "batches": 10,
+          "mean": -3973.0453129004686,
+          "sd": 1302.8943999706305,
+          "ci95": [
+            -4698.996752752951,
+            -3173.0531993164223
+          ],
+          "min": -5895.8087158203125,
+          "max": -1200.6204833984375
+        },
+        "current": {
+          "batches": 10,
+          "mean": -54643.29939317703,
+          "sd": 29457.619270859883,
+          "ci95": [
+            -71208.66565418243,
+            -36812.890858495244
+          ],
+          "min": -85434.37866210939,
+          "max": -5161.57275390625
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": -50670.254080276565,
+          "sd": 28840.340004243484,
+          "ci95": [
+            -66956.05201146945,
+            -33265.83941586722
+          ],
+          "min": -80954.923942782,
+          "max": -3960.9522705078125
+        },
+        "not_applicable_batches": []
+      },
+      "net_document_sum": {
+        "pre": {
+          "batches": 10,
+          "mean": 37831.65001800121,
+          "sd": 11800.64868567168,
+          "ci95": [
+            30400.604688408086,
+            44241.88058724
+          ],
+          "min": 11496.702758789062,
+          "max": 52986.54708862305
+        },
+        "current": {
+          "batches": 10,
+          "mean": 546966.7722529412,
+          "sd": 296099.2802549334,
+          "ci95": [
+            368054.0619819832,
+            713285.6362035512
+          ],
+          "min": 50755.17138671875,
+          "max": 842463.5710144043
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 509135.12223493995,
+          "sd": 291123.7173945819,
+          "ci95": [
+            333515.72363127396,
+            673197.2353980282
+          ],
+          "min": 39258.46862792969,
+          "max": 801633.7036468424
+        },
+        "not_applicable_batches": []
+      }
+    },
+    "gold": {
+      "slots": {
+        "pre": {
+          "batches": 10,
+          "mean": 858.1,
+          "sd": 1148.0589851280872,
+          "ci95": [
+            163.49,
+            1577.5
+          ],
+          "min": 36,
+          "max": 2610
+        },
+        "current": {
+          "batches": 10,
+          "mean": 858.1,
+          "sd": 1148.0589851280872,
+          "ci95": [
+            163.49,
+            1577.5
+          ],
+          "min": 36,
+          "max": 2610
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 0,
+          "sd": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "min": 0,
+          "max": 0
+        },
+        "not_applicable_batches": []
+      },
+      "slots_per_document": {
+        "pre": {
+          "batches": 10,
+          "mean": 53.59845085470086,
+          "sd": 83.73401397920775,
+          "ci95": [
+            2.5077777777777777,
+            105.08912393162393
+          ],
+          "min": 1.4666666666666666,
+          "max": 200.76923076923077
+        },
+        "current": {
+          "batches": 10,
+          "mean": 53.59845085470086,
+          "sd": 83.73401397920775,
+          "ci95": [
+            2.5077777777777777,
+            105.08912393162393
+          ],
+          "min": 1.4666666666666666,
+          "max": 200.76923076923077
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 0,
+          "sd": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "min": 0,
+          "max": 0
+        },
+        "not_applicable_batches": []
+      },
+      "ce_per_slot": {
+        "pre": {
+          "batches": 10,
+          "mean": 35.62058818679186,
+          "sd": 39.11021025282034,
+          "ci95": [
+            18.098238184590947,
+            61.72380289130111
+          ],
+          "min": 3.8453562494210356,
+          "max": 141.66909029748706
+        },
+        "current": {
+          "batches": 10,
+          "mean": 88.75403631797303,
+          "sd": 72.9528449609522,
+          "ci95": [
+            48.17642069198098,
+            134.54274564714586
+          ],
+          "min": 4.328360959333707,
+          "max": 251.56832101609973
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 53.13344813118117,
+          "sd": 39.52139862063858,
+          "ci95": [
+            28.924703784461542,
+            75.75701484708897
+          ],
+          "min": -0.9145595415756578,
+          "max": 109.89923071861267
+        },
+        "not_applicable_batches": []
+      },
+      "entropy_term_per_slot": {
+        "pre": {
+          "batches": 10,
+          "mean": -0.0062209619562030635,
+          "sd": 0.009757324293065217,
+          "ci95": [
+            -0.012283787245615385,
+            -0.0004297134042666464
+          ],
+          "min": -0.024907408230309822,
+          "max": 0
+        },
+        "current": {
+          "batches": 10,
+          "mean": -0.004221883922853977,
+          "sd": 0.006402629567089306,
+          "ci95": [
+            -0.008282266568775244,
+            -0.0005755679965918718
+          ],
+          "min": -0.015228173462175455,
+          "max": 0
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 0.001999078033349087,
+          "sd": 0.0035411801028022902,
+          "ci95": [
+            0.00011217633522047366,
+            0.004281213462489343
+          ],
+          "min": -0.001896277913507426,
+          "max": 0.009679234768134367
+        },
+        "not_applicable_batches": []
+      },
+      "net_per_slot": {
+        "pre": {
+          "batches": 10,
+          "mean": 35.61436722483566,
+          "sd": 39.11475998549529,
+          "ci95": [
+            18.087908646121885,
+            61.719478354234774
+          ],
+          "min": 3.828077120685029,
+          "max": 141.66909029748706
+        },
+        "current": {
+          "batches": 10,
+          "mean": 88.74981443405018,
+          "sd": 72.95769925245433,
+          "ci95": [
+            48.16831177894744,
+            134.53990742240384
+          ],
+          "min": 4.315581553951763,
+          "max": 251.56832101609973
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 53.13544720921452,
+          "sd": 39.51838956788724,
+          "ci95": [
+            28.928120539842322,
+            75.75809652262157
+          ],
+          "min": -0.904880306807522,
+          "max": 109.89923071861267
+        },
+        "not_applicable_batches": []
+      },
+      "q_entropy_per_slot": {
+        "pre": {
+          "batches": 10,
+          "mean": 0.005251637194778921,
+          "sd": 0.00648177530513948,
+          "ci95": [
+            0.0015746030452679618,
+            0.009198718065625607
+          ],
+          "min": 0,
+          "max": 0.016573319036904444
+        },
+        "current": {
+          "batches": 10,
+          "mean": 0.002903985300713737,
+          "sd": 0.0036962495873412472,
+          "ci95": [
+            0.0008854752999582674,
+            0.005208963350813022
+          ],
+          "min": 0,
+          "max": 0.009010104475350215
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": -0.0023476518940651865,
+          "sd": 0.004154416026815759,
+          "ci95": [
+            -0.005012787222353735,
+            -0.00014935442523588568
+          ],
+          "min": -0.011196392955202045,
+          "max": 0.0012770833640263
+        },
+        "not_applicable_batches": []
+      },
+      "q_chain_entropy_per_slot": {
+        "pre": {
+          "batches": 10,
+          "mean": 0.005251637194778921,
+          "sd": 0.00648177530513948,
+          "ci95": [
+            0.0015746030452679618,
+            0.009198718065625607
+          ],
+          "min": 0,
+          "max": 0.016573319036904444
+        },
+        "current": {
+          "batches": 10,
+          "mean": 0.002903985300713737,
+          "sd": 0.0036962495873412472,
+          "ci95": [
+            0.0008854752999582674,
+            0.005208963350813022
+          ],
+          "min": 0,
+          "max": 0.009010104475350215
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": -0.0023476518940651865,
+          "sd": 0.004154416026815759,
+          "ci95": [
+            -0.005012787222353735,
+            -0.00014935442523588568
+          ],
+          "min": -0.011196392955202045,
+          "max": 0.0012770833640263
+        },
+        "not_applicable_batches": []
+      },
+      "q_entropy_document_sum": {
+        "pre": {
+          "batches": 10,
+          "mean": 9.772262692451477,
+          "sd": 15.659800139348905,
+          "ci95": [
+            0.48916966676712037,
+            19.78613441765308
+          ],
+          "min": 0,
+          "max": 38.698699951171875
+        },
+        "current": {
+          "batches": 10,
+          "mean": 6.144495964050293,
+          "sd": 9.862208463028567,
+          "ci95": [
+            0.15851182341575626,
+            12.404291794300077
+          ],
+          "min": 0,
+          "max": 23.516372680664062
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": -3.627766728401184,
+          "sd": 6.126851356295138,
+          "ci95": [
+            -7.793602733612061,
+            -0.36560280323028566
+          ],
+          "min": -17.74732208251953,
+          "max": 0.1959376335144043
+        },
+        "not_applicable_batches": []
+      },
+      "q_entropy_per_document": {
+        "pre": {
+          "batches": 10,
+          "mean": 0.6580389512094678,
+          "sd": 1.0784640999487587,
+          "ci95": [
+            0.005435218519634672,
+            1.3208506261181627
+          ],
+          "min": 0,
+          "max": 2.504092289851262
+        },
+        "current": {
+          "batches": 10,
+          "mean": 0.42041093361683385,
+          "sd": 0.6974844531954418,
+          "ci95": [
+            0.0017612424823972913,
+            0.8623729282811157
+          ],
+          "min": 0,
+          "max": 1.8089517446664662
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": -0.23762801759263388,
+          "sd": 0.4031108422177262,
+          "ci95": [
+            -0.5006555251081785,
+            -0.004062253369225397
+          ],
+          "min": -1.1092076301574707,
+          "max": 0.002177084816826715
+        },
+        "not_applicable_batches": []
+      },
+      "q_chain_entropy_document_sum": {
+        "pre": {
+          "batches": 10,
+          "mean": 9.772262692451477,
+          "sd": 15.659800139348905,
+          "ci95": [
+            0.48916966676712037,
+            19.78613441765308
+          ],
+          "min": 0,
+          "max": 38.698699951171875
+        },
+        "current": {
+          "batches": 10,
+          "mean": 6.144495964050293,
+          "sd": 9.862208463028567,
+          "ci95": [
+            0.15851182341575626,
+            12.404291794300077
+          ],
+          "min": 0,
+          "max": 23.516372680664062
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": -3.627766728401184,
+          "sd": 6.126851356295138,
+          "ci95": [
+            -7.793602733612061,
+            -0.36560280323028566
+          ],
+          "min": -17.74732208251953,
+          "max": 0.1959376335144043
+        },
+        "not_applicable_batches": []
+      },
+      "q_chain_entropy_per_document": {
+        "pre": {
+          "batches": 10,
+          "mean": 0.6580389512094678,
+          "sd": 1.0784640999487587,
+          "ci95": [
+            0.005435218519634672,
+            1.3208506261181627
+          ],
+          "min": 0,
+          "max": 2.504092289851262
+        },
+        "current": {
+          "batches": 10,
+          "mean": 0.42041093361683385,
+          "sd": 0.6974844531954418,
+          "ci95": [
+            0.0017612424823972913,
+            0.8623729282811157
+          ],
+          "min": 0,
+          "max": 1.8089517446664662
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": -0.23762801759263388,
+          "sd": 0.4031108422177262,
+          "ci95": [
+            -0.5006555251081785,
+            -0.004062253369225397
+          ],
+          "min": -1.1092076301574707,
+          "max": 0.002177084816826715
+        },
+        "not_applicable_batches": []
+      },
+      "whole_q_entropy_document_sum": {
+        "pre": {
+          "batches": 10,
+          "mean": 4211.296349192597,
+          "sd": 1048.546661368796,
+          "ci95": [
+            3586.0055248245135,
+            4826.3474010677855
+          ],
+          "min": 2380.244354248047,
+          "max": 5853.21587857604
+        },
+        "current": {
+          "batches": 10,
+          "mean": 59233.034119415286,
+          "sd": 31517.178595867208,
+          "ci95": [
+            40042.96745223999,
+            77082.92494983673
+          ],
+          "min": 9147.348960876465,
+          "max": 86073.67797851562
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 55021.73777022269,
+          "sd": 30963.084801145822,
+          "ci95": [
+            36211.97410277049,
+            72635.64248016625
+          ],
+          "min": 6767.104606628418,
+          "max": 80648.2860571742
+        },
+        "not_applicable_batches": []
+      },
+      "whole_q_entropy_per_document": {
+        "pre": {
+          "batches": 10,
+          "mean": 165.5385709277281,
+          "sd": 204.85617571554076,
+          "ci95": [
+            68.55912293778526,
+            304.2654327479915
+          ],
+          "min": 40.81886901557446,
+          "max": 694.8556442260742
+        },
+        "current": {
+          "batches": 10,
+          "mean": 1431.5037879359418,
+          "sd": 1277.4058624138777,
+          "ci95": [
+            889.5632096034685,
+            2282.393144189513
+          ],
+          "min": 571.709310054779,
+          "max": 4936.90771484375
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 1265.9652170082136,
+          "sd": 1082.5113539986714,
+          "ci95": [
+            816.8500583023565,
+            1987.2244587394507
+          ],
+          "min": 422.9440379142761,
+          "max": 4242.052070617676
+        },
+        "not_applicable_batches": []
+      },
+      "empty_share": {
+        "pre": {
+          "batches": 10,
+          "mean": 0.2721524703872989,
+          "sd": 0.4384205237199871,
+          "ci95": [
+            0,
+            0.5443049407745978
+          ],
+          "min": 0,
+          "max": 0.9363984674329502
+        },
+        "current": {
+          "batches": 10,
+          "mean": 0.2721524703872989,
+          "sd": 0.4384205237199871,
+          "ci95": [
+            0,
+            0.5443049407745978
+          ],
+          "min": 0,
+          "max": 0.9363984674329502
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 0,
+          "sd": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "min": 0,
+          "max": 0
+        },
+        "not_applicable_batches": []
+      },
+      "relation_share": {
+        "pre": {
+          "batches": 10,
+          "mean": 0.7278475296127012,
+          "sd": 0.4384205237199871,
+          "ci95": [
+            0.45569505922540215,
+            1
+          ],
+          "min": 0.06360153256704981,
+          "max": 1
+        },
+        "current": {
+          "batches": 10,
+          "mean": 0.7278475296127012,
+          "sd": 0.4384205237199871,
+          "ci95": [
+            0.45569505922540215,
+            1
+          ],
+          "min": 0.06360153256704981,
+          "max": 1
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 0,
+          "sd": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "min": 0,
+          "max": 0
+        },
+        "not_applicable_batches": []
+      },
+      "ce_gradient_l2": {
+        "pre": {
+          "batches": 10,
+          "mean": 931.7291458392035,
+          "sd": 1137.251277163372,
+          "ci95": [
+            317.24579008655394,
+            1653.3367396756491
+          ],
+          "min": 133.4529484617144,
+          "max": 3547.4545803998676
+        },
+        "current": {
+          "batches": 10,
+          "mean": 1572.2309330811847,
+          "sd": 1247.5292676093222,
+          "ci95": [
+            894.3613033268091,
+            2344.8238370915215
+          ],
+          "min": 501.84083009456293,
+          "max": 3900.4335656436965
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 640.5017872419813,
+          "sd": 399.6864828946546,
+          "ci95": [
+            445.9456776517929,
+            905.5156489807172
+          ],
+          "min": 352.9789852438289,
+          "max": 1645.470315531566
+        },
+        "not_applicable_batches": []
+      },
+      "entropy_gradient_l2": {
+        "pre": {
+          "batches": 10,
+          "mean": 0,
+          "sd": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "min": 0,
+          "max": 0
+        },
+        "current": {
+          "batches": 10,
+          "mean": 0,
+          "sd": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "min": 0,
+          "max": 0
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 0,
+          "sd": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "min": 0,
+          "max": 0
+        },
+        "not_applicable_batches": []
+      },
+      "observed_ce_per_gold_slot": {
+        "pre": {
+          "batches": 10,
+          "mean": 2.5402425207662818,
+          "sd": 2.3013505992901315,
+          "ci95": [
+            1.3887639457519625,
+            4.07661372317059
+          ],
+          "min": 0.24771898560140324,
+          "max": 8.423453768094381
+        },
+        "current": {
+          "batches": 10,
+          "mean": 6.97502933937083,
+          "sd": 5.192245005830158,
+          "ci95": [
+            3.8271627226249785,
+            10.144958887987823
+          ],
+          "min": 0.29344030572993546,
+          "max": 16.90370061662462
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 4.4347868186045485,
+          "sd": 3.211580753713439,
+          "ci95": [
+            2.446765956871631,
+            6.242586671291788
+          ],
+          "min": -0.03368108880085907,
+          "max": 8.480246848530237
+        },
+        "not_applicable_batches": []
+      },
+      "observed_ce_document_sum": {
+        "pre": {
+          "batches": 10,
+          "mean": 647.9781430698931,
+          "sd": 470.31922962968383,
+          "ci95": [
+            412.6394568160176,
+            959.9809300934428
+          ],
+          "min": 303.2443356513977,
+          "max": 1766.753740787506
+        },
+        "current": {
+          "batches": 10,
+          "mean": 1281.4953491553665,
+          "sd": 369.05349266096334,
+          "ci95": [
+            1051.3233520136214,
+            1484.72398076212
+          ],
+          "min": 608.5332221984863,
+          "max": 1703.9629313647747
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 633.5172060854733,
+          "sd": 471.65485851949416,
+          "ci95": [
+            351.5904450865416,
+            902.3450895059946
+          ],
+          "min": -78.6453423500061,
+          "max": 1200.2808718271554
+        },
+        "not_applicable_batches": []
+      },
+      "observed_ce_per_document": {
+        "pre": {
+          "batches": 10,
+          "mean": 30.57339565561432,
+          "sd": 38.21590824724813,
+          "ci95": [
+            9.614342374046066,
+            54.91390118988208
+          ],
+          "min": 3.809950448407067,
+          "max": 110.42210879921913
+        },
+        "current": {
+          "batches": 10,
+          "mean": 42.09035535193279,
+          "sd": 35.97898706573033,
+          "ci95": [
+            22.02914039105922,
+            64.18248750052722
+          ],
+          "min": 12.569081265148188,
+          "max": 105.50677490234375
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 11.516959696318477,
+          "sd": 10.64946995496274,
+          "ci95": [
+            5.886435402930393,
+            18.633225641154105
+          ],
+          "min": -4.9153338968753815,
+          "max": 38.16111081838608
+        },
+        "not_applicable_batches": []
+      },
+      "direct_documents": {
+        "pre": {
+          "batches": 10,
+          "mean": 27.9,
+          "sd": 17.854037825283854,
+          "ci95": [
+            17.2,
+            38.2
+          ],
+          "min": 3,
+          "max": 48
+        },
+        "current": {
+          "batches": 10,
+          "mean": 27.9,
+          "sd": 17.854037825283854,
+          "ci95": [
+            17.2,
+            38.2
+          ],
+          "min": 3,
+          "max": 48
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 0,
+          "sd": 0,
+          "ci95": [
+            0,
+            0
+          ],
+          "min": 0,
+          "max": 0
+        },
+        "not_applicable_batches": []
+      },
+      "ce_document_mean": {
+        "pre": {
+          "batches": 10,
+          "mean": 519.414299345616,
+          "sd": 699.7513238345864,
+          "ci95": [
+            135.2224995044878,
+            974.5000894542725
+          ],
+          "min": 40.72450469026808,
+          "max": 2019.6801128983498
+        },
+        "current": {
+          "batches": 10,
+          "mean": 650.0755289700115,
+          "sd": 650.6461813648064,
+          "ci95": [
+            290.9535966399999,
+            1055.4697550150909
+          ],
+          "min": 131.2577204434201,
+          "max": 1886.211579799652
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 130.6612296243955,
+          "sd": 152.6216510302713,
+          "ci95": [
+            45.48412922501666,
+            230.8030145199422
+          ],
+          "min": -133.46853309869766,
+          "max": 494.546538233757
+        },
+        "not_applicable_batches": []
+      },
+      "entropy_document_mean": {
+        "pre": {
+          "batches": 10,
+          "mean": -1.0230456641189054,
+          "sd": 1.6510691061104383,
+          "ci95": [
+            -2.0622075558442337,
+            -0.0007152453528510248
+          ],
+          "min": -3.63492488861084,
+          "max": 0
+        },
+        "current": {
+          "batches": 10,
+          "mean": -0.6908739064697527,
+          "sd": 1.1168386176879068,
+          "ci95": [
+            -1.3914587951562345,
+            -0.001353273391723633
+          ],
+          "min": -2.565711388221154,
+          "max": 0
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 0.3321717576491527,
+          "sd": 0.5499738800230787,
+          "ci95": [
+            0.00043090078565809453,
+            0.6751045451337454
+          ],
+          "min": -0.004466787974039714,
+          "max": 1.4125633239746094
+        },
+        "not_applicable_batches": []
+      },
+      "net_document_mean": {
+        "pre": {
+          "batches": 10,
+          "mean": 518.3912536814971,
+          "sd": 698.3030370429005,
+          "ci95": [
+            134.87498501445907,
+            972.7147892913232
+          ],
+          "min": 40.72409405930019,
+          "max": 2016.045188009739
+        },
+        "current": {
+          "batches": 10,
+          "mean": 649.3846550635418,
+          "sd": 649.7779921471497,
+          "ci95": [
+            290.9522561718581,
+            1054.2142547370393
+          ],
+          "min": 131.25772018910695,
+          "max": 1883.9892182350159
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 130.99340138204462,
+          "sd": 152.2885583876906,
+          "ci95": [
+            46.058607660308276,
+            230.9706439031883
+          ],
+          "min": -132.05596977472305,
+          "max": 494.546538233757
+        },
+        "not_applicable_batches": []
+      },
+      "ce_document_sum": {
+        "pre": {
+          "batches": 10,
+          "mean": 10019.796550989466,
+          "sd": 9405.053823186552,
+          "ci95": [
+            5341.436320167908,
+            16248.188886298922
+          ],
+          "min": 3665.205422124127,
+          "max": 32314.881806373596
+        },
+        "current": {
+          "batches": 10,
+          "mean": 17392.334246173363,
+          "sd": 6374.863211471558,
+          "ci95": [
+            13839.516338973597,
+            21264.180462031803
+          ],
+          "min": 9056.45955657959,
+          "max": 30179.385276794434
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 7372.537695183896,
+          "sd": 5885.612375494,
+          "ci95": [
+            3786.180353069711,
+            10750.930300255686
+          ],
+          "min": -2135.4965295791626,
+          "max": 14588.330722762621
+        },
+        "not_applicable_batches": []
+      },
+      "entropy_document_sum": {
+        "pre": {
+          "batches": 10,
+          "mean": -15.041083192825317,
+          "sd": 24.37770238566914,
+          "ci95": [
+            -30.22202115058899,
+            -0.06437208175659223
+          ],
+          "min": -58.15879821777344,
+          "max": 0
+        },
+        "current": {
+          "batches": 10,
+          "mean": -10.10758466720581,
+          "sd": 16.202781878775674,
+          "ci95": [
+            -20.2923526763916,
+            -0.12179460525512698
+          ],
+          "min": -35.55778503417969,
+          "max": 0
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 4.933498525619505,
+          "sd": 8.391234578232538,
+          "ci95": [
+            0.03878107070922852,
+            10.268745446205136
+          ],
+          "min": -0.4020109176635743,
+          "max": 22.60101318359375
+        },
+        "not_applicable_batches": []
+      },
+      "net_document_sum": {
+        "pre": {
+          "batches": 10,
+          "mean": 10004.75546779664,
+          "sd": 9383.556428912894,
+          "ci95": [
+            5339.056199791168,
+            16213.892334439553
+          ],
+          "min": 3665.168465337017,
+          "max": 32256.723008155823
+        },
+        "current": {
+          "batches": 10,
+          "mean": 17382.226661506156,
+          "sd": 6367.721039900557,
+          "ci95": [
+            13830.189390871643,
+            21246.090705201255
+          ],
+          "min": 9056.45955657959,
+          "max": 30143.827491760254
+        },
+        "paired_change": {
+          "batches": 10,
+          "mean": 7377.471193709515,
+          "sd": 5878.38997686656,
+          "ci95": [
+            3796.000628109384,
+            10752.403724966329
+          ],
+          "min": -2112.895516395569,
+          "max": 14588.330722762621
+        },
+        "not_applicable_batches": []
+      }
+    }
+  },
+  "uncertainty": {
+    "method": "paired percentile bootstrap over the same ten training batches, 20000 resamples, seed20261117",
+    "summary": "Equal weight to all ten batch pairs after within-batch document/slot normalization; gradient norms are logical-batch norms. Raw sums remain available separately.",
+    "limitations": "Batch and one-completion-draw variation only, not checkpoint or training-seed uncertainty. Shape-selected batches are not an unbiased training-stream sample."
+  },
+  "cohort_selection": {
+    "description": "first32 native batches; six largest and four smallest document counts, index tie break, model outputs not inspected; take the first90 records of each selected large batch, retain the four small heavy batches in full. This is a fixed diagnostic grouping of training records, not an exact native update replay.",
+    "native_selection_sha256": "705706ea25daf6860ade8eab2b7e374261c5f248df46d87752e81bf6ed5e536b",
+    "shapes": [
+      {
+        "documents": 8,
+        "native_batch_index": 3,
+        "tokens": 8182,
+        "native_documents": 8,
+        "native_tokens": 8182,
+        "token_count_note": null
+      },
+      {
+        "documents": 90,
+        "native_batch_index": 4,
+        "tokens": null,
+        "native_documents": 184,
+        "native_tokens": 8186,
+        "token_count_note": "Selected-prefix token count was not exported by native CPU preparation; not estimated."
+      },
+      {
+        "documents": 90,
+        "native_batch_index": 10,
+        "tokens": null,
+        "native_documents": 191,
+        "native_tokens": 8187,
+        "token_count_note": "Selected-prefix token count was not exported by native CPU preparation; not estimated."
+      },
+      {
+        "documents": 15,
+        "native_batch_index": 12,
+        "tokens": 8151,
+        "native_documents": 15,
+        "native_tokens": 8151,
+        "token_count_note": null
+      },
+      {
+        "documents": 90,
+        "native_batch_index": 15,
+        "tokens": null,
+        "native_documents": 193,
+        "native_tokens": 8150,
+        "token_count_note": "Selected-prefix token count was not exported by native CPU preparation; not estimated."
+      },
+      {
+        "documents": 13,
+        "native_batch_index": 18,
+        "tokens": 7872,
+        "native_documents": 13,
+        "native_tokens": 7872,
+        "token_count_note": null
+      },
+      {
+        "documents": 90,
+        "native_batch_index": 20,
+        "tokens": null,
+        "native_documents": 188,
+        "native_tokens": 8140,
+        "token_count_note": "Selected-prefix token count was not exported by native CPU preparation; not estimated."
+      },
+      {
+        "documents": 90,
+        "native_batch_index": 21,
+        "tokens": null,
+        "native_documents": 92,
+        "native_tokens": 8183,
+        "token_count_note": "Selected-prefix token count was not exported by native CPU preparation; not estimated."
+      },
+      {
+        "documents": 16,
+        "native_batch_index": 28,
+        "tokens": 7801,
+        "native_documents": 16,
+        "native_tokens": 7801,
+        "token_count_note": null
+      },
+      {
+        "documents": 90,
+        "native_batch_index": 29,
+        "tokens": null,
+        "native_documents": 185,
+        "native_tokens": 8174,
+        "token_count_note": "Selected-prefix token count was not exported by native CPU preparation; not estimated."
+      }
+    ]
+  },
+  "semantics": {
+    "ce": "K12 direct-completion CE, importance weight2/direct documents; gold also includes own observed CE. Per-slot values undo only the logical-document mean and divide by all group slots in the batch.",
+    "entropy": "Signed production log q term, direct importance weight2, no K multiplier. CE/entropy attribution uses the chain order completed labelled slots first, then unlabelled slots conditional on them. Net equals CE plus signed entropy.",
+    "q_entropy": "Unbiased one-draw Monte Carlo marginal entropy H(U|B) or H(G|B), integrating the other group. B is the observed gold union event. q_chain_entropy_per_slot separately records the additive chain attribution; marginal entropies need not add because the circuit couples the groups. Divide joint group entropy by its slot count, not a sum of independent slot entropies.",
+    "empty_share": "Exact unlabelled relation EMPTY marginal conditional on all observed gold events, integrating shared document root. Gold relation labels are fixed by the supplied event.",
+    "gradient": "L2 of accumulated unclipped CE adjoints for model.denoiser only; encoder/source prior/definition projection excluded. Entropy is untracked in actual production: exact zero adjoints, not a norm estimated from a backward call."
+  },
+  "verdict": {
+    "entropy_reward_outweighs_ce_current": false,
+    "entropy_reward_outweighs_ce_pre": false,
+    "explanation": "No. The completion entropy term is detached and contributes exactly zero relation-head gradient at both checkpoints. A self-training effect through detached completion targets is separate; changes in q entropy and EMPTY mass are measured here, not proof of a causal training loop."
+  },
+  "safety": {
+    "no_gradient_update": true,
+    "no_optimizer_constructed": true,
+    "production_checkpoint_bytes_unchanged": true,
+    "restoration": {
+      "time": "2026-11-17T21:16:36.447Z",
+      "owner_decision": "keep production deliberately paused; do not restart",
+      "service_before": "inactive",
+      "service_active": "inactive",
+      "saved_step": 8160,
+      "training_resumed": false,
+      "production_paused_by_owner": true,
+      "production_state_matches_owner_decision": true,
+      "timer_states_before": [
+        "inactive",
+        "inactive"
+      ],
+      "timer_states_after": [
+        "inactive",
+        "inactive"
+      ],
+      "gpu_processes": ""
+    }
+  },
+  "runtime": {
+    "started": "2026-11-17T20:17:03.304Z",
+    "executable": "/home/christos/dre-scratch/completion-loop-20261117/target/release/deps/diffusion_relation_extractor-152f5b0d7cc55bac",
+    "executable_sha256": "f8e309ffd44d0f4722fb3f19394e4c96021cf9bf0ab1ffef3f7c5cd7f0cbee3a",
+    "build_source": "d72fe97b636048fcb0487f263a4915cc2e93f3d6",
+    "build_log_sha256": "10aa3ff24be67b079b79a910bb6426b54c030ac479fc4150a8091f095058b867",
+    "source_sha256": "d16e32217171345e36226c20b2da4b40a41a56a3e9bed550dd39dce05ce85b73",
+    "arm_order": [
+      "current",
+      "pre"
+    ],
+    "arm_limits_seconds": {
+      "current": 3600,
+      "pre": 2700
+    },
+    "gpu": "NVIDIA GB10, 580.178.04, [N/A]",
+    "environment": {
+      "BURN_DEVICE": "cuda",
+      "RUST_BACKTRACE": "1",
+      "RUST_MIN_STACK": "16777216",
+      "DRE_CUDA_MEMORY_LIMIT_BYTES": "80000000000",
+      "DRE_CUDA_MEMORY_RESERVE_BYTES": "27000000000",
+      "CUDA_CACHE_MAXSIZE": "8589934592",
+      "CUDA_CACHE_PATH": "/home/christos/dre-scratch/cubecl/cuda-driver-v8-ce5733ab24576ef9ab4ab702b7ab0420072f41f5",
+      "CUBECL_ENVIRONMENT": "triplet-exact-output-20261031-radius24",
+      "DRE_COMPLETION_DIAGNOSTIC_COHORT": "/home/christos/dre-scratch/completion-loop-20261117/cohort-shaped.json",
+      "DRE_COMPLETION_DIAGNOSTIC_MODE": "measure"
+    }
+  },
+  "prior_attempts": [
+    {
+      "outcome": "Initial hard-linked-target build stopped; isolated reflink target substituted. Production executable matched its deployment SHA256.",
+      "record": "experiments/results/completion-loop-20261117-build-integrity.json"
+    },
+    {
+      "outcome": "Diagnostic native-label adapter failed before any objective; replaced with the production native_label_indices function.",
+      "pre_log_sha256": "3085754467565173d22db816465a44351065be18a5d0033b9f26ed46a5e32eaf",
+      "final_service_state": {
+        "time": "2026-11-17T18:08:47.780Z",
+        "owner_decision": "keep production deliberately paused; do not restart",
+        "service_before": "inactive",
+        "service_active": "inactive",
+        "saved_step": 8160,
+        "training_resumed": false,
+        "production_paused_by_owner": true,
+        "production_state_matches_owner_decision": true,
+        "timer_states_before": [
+          "active",
+          "active"
+        ],
+        "timer_states_after": [
+          "inactive",
+          "inactive"
+        ],
+        "gpu_processes": ""
+      }
+    },
+    {
+      "outcome": "Corrected executable initially refused an existing H041 runner.lock before GPU work; no overlapping process was launched."
+    },
+    {
+      "outcome": "Initial20-minute baseline process timed out after nine complete batches. Partial files preserved; all ten batches rerun with the unchanged executable after the current arm.",
+      "pre_log_sha256": "5c21f9890b1c6712c0a1dfa3f2684e58e737542163e7edce242fa6af50fbb98f",
+      "final_service_state": {
+        "time": "2026-11-17T20:07:38.434Z",
+        "owner_decision": "keep production deliberately paused; do not restart",
+        "service_before": "inactive",
+        "service_active": "inactive",
+        "saved_step": 8160,
+        "training_resumed": false,
+        "production_paused_by_owner": true,
+        "production_state_matches_owner_decision": true,
+        "timer_states_before": [
+          "inactive",
+          "inactive"
+        ],
+        "timer_states_after": [
+          "inactive",
+          "inactive"
+        ],
+        "gpu_processes": ""
+      }
+    }
+  ],
+  "raw": {
+    "remote_directory": "/home/christos/dre-scratch/completion-loop-20261117",
+    "pre_sha256": "6ab19f9b478f250635d6c5417ca4ce114de4bcc2af832b02f62292ecc6789c38",
+    "current_sha256": "7397c2da5470255cf749544a11a91deb2899b6190e00f599edc71b5a31564203",
+    "production_before_sha256": "ad50240c29e0df4d6f9376a85ed2ba4230a78240ec750c79cdd38596379fa3ef",
+    "production_after_sha256": "ad50240c29e0df4d6f9376a85ed2ba4230a78240ec750c79cdd38596379fa3ef",
+    "runtime_sha256": "da1632217c416e54ece4599017aaf8f469d62853bf386849fe7837589a634c9c"
+  }
+}
