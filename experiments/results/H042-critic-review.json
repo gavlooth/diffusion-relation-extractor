@@ -21,8 +21,19 @@
     "Whole-document acceptance a=Z_BN/P(B) can be poor. Compute it per document before rejection; four accepted candidates cost4/a proposals in expectation. Exceeding the30-minute allowance is incomplete/infeasible evidence, not a statistical falsification. No invented cutoff, capped fallback or silent trimming.",
     "A root-adjusted exact sampler would use P(z|B,N) proportional to P(z|H) product_s(b_s-f_s), then slot B_s minus F_s conditionals. It needs its own prospective derivation/checks, never emergency substitution after rejection trouble."
   ],
-  "applied": "Design section6.4 and ledger now use restricted-support Gibbs, common-q spread diagnostics, current improvement/pre non-regression, provenance/acceptance reporting, conditional-support information cost and explicit signed diagnostics. The draft128 action cardinality must still be replaced by the actual frozen cohort before execution.",
+  "applied": "Design section6.4 and ledger use restricted-support Gibbs, common-q spread diagnostics, current improvement/pre non-regression, provenance/acceptance reporting, conditional-support information cost and explicit signed diagnostics. Frozen cohort is98 records in shaped batches1/0, SHA256297a2f6ea1b6e63de9bf96932b135a249ce87cf51c1c32ffac9e4592eb131947; both tests now pin that hash in report_identities.",
   "threshold_decision": "Retained min_effect0 and tolerance0 ONLY with existing measured95% paired-bootstrap gates. These are not zero point-delta gates or invented minimum effects. No new arithmetic or statistical thresholds were adopted from the critic; fresh replicate and document intervals supply uncertainty.",
+  "code_review": {
+    "verdict": "REVISE; core mathematics correct by inspection",
+    "accepted": "Canonical duplicate averaging, no proposal/multiplicity bias, exact canonical log r, fresh selecting/evaluation phase separation with collision checks, common-original-q latent surprisal, fixed positive-union gold CE, replicate averaging, genuine negative provenance, root normalization and exact rejection were accepted by inspection.",
+    "required_repairs": [
+      "Pin the registered cohort hash rather than mutable runtime self-consistency, and enforce pre-onset7992 at bundle/report load.",
+      "Enforce the shared30-minute total GPU lease including termination, not1800 seconds independently per checkpoint.",
+      "Persist exact normalizers before rejection, proposal progress on each retry and completed evaluations incrementally; timeout remains incomplete evidence.",
+      "Record completion/rejection, selecting and fresh timings once per physical microbatch/pool, not copied per document; distinguish pending-document attempts from full physical draws and label whole-process memory peaks."
+    ],
+    "response": "Repairs applied before any H042 GPU execution: constant and report-identity cohort pins; pre-role7992 checks; shared runner-PID lease with30-second termination allowance; durable JSONL normalizer/proposal/fresh/microbatch progress; once-per-pool cost records including selecting passes and explicit whole-process memory labeling. CPU-only compilation is paused during H041 timing at Main's instruction."
+  },
   "reviewer_actions": "Read-only review. No tests, builds, GPU work or edits by reviewer.",
   "evidence": ["agent://CriticH042", "history://CriticH042", "docs/true_soft_diffusion_design.md#6.4", "experiments/ledger/H042-surrogate-completion.json"]
 }

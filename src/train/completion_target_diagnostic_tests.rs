@@ -17,6 +17,9 @@ fn read_json<T:serde::de::DeserializeOwned>(path:&Path)->Result<T,String>{serde_
 fn save(path:&Path,value:&Value)->Result<(),String>{use std::io::Write;let mut file=std::fs::OpenOptions::new().create_new(true).write(true).open(path).map_err(|e|e.to_string())?;
     file.write_all(serde_json::to_string_pretty(value).map_err(|e|e.to_string())?.as_bytes()).and_then(|_|file.sync_all()).map_err(|e|e.to_string())}
 fn env_path(name:&str)->Result<PathBuf,String>{std::env::var(format!("DRE_H042_{name}")).map(PathBuf::from).map_err(|e|e.to_string())}
+const COHORT_SHA:&str="297a2f6ea1b6e63de9bf96932b135a249ce87cf51c1c32ffac9e4592eb131947";
+fn journal(value:&Value)->Result<(),String>{use std::io::Write;let mut file=std::fs::OpenOptions::new().append(true).open(env_path("OUTPUT")?.with_extension("progress.jsonl")).map_err(|e|e.to_string())?;
+    serde_json::to_writer(&mut file,value).map_err(|e|e.to_string())?;file.write_all(b"\n").and_then(|_|file.sync_data()).map_err(|e|e.to_string())}
 fn lse(values:impl Iterator<Item=f64>+Clone)->f64 {host_log_union(values)}
 fn stream(pool:usize,candidate:usize,phase:usize,replicate:usize,attempt:usize)->u64 {
     let mut hash=Sha256::new();for x in [SEED,pool as u64,candidate as u64,phase as u64,replicate as u64,attempt as u64]{hash.update(x.to_le_bytes());}
@@ -124,8 +127,10 @@ fn complete_events(p:&Prepared,assignments:&[Option<FieldAssignment>],only_obser
     }Ok(events)
 }
 struct Candidate {assignments:Vec<Option<FieldAssignment>>,events:RawEvents,log_q:Vec<f64>,latent:Vec<f64>,identity:Vec<Vec<usize>>,positive:Vec<usize>}
-fn candidate(p:&Prepared,pool:usize,rank:usize,condition:bool,no_relation:usize)->Result<(Candidate,Vec<usize>),String>{
-    let mut assignments=vec![None;p.plan.batch()*p.plan.slots_per_row()];let mut pending=vec![true;p.documents.len()];let mut attempts=vec![0;p.documents.len()];let mut attempt=0;
+#[derive(Serialize)]
+struct DrawCost {pending_document_proposals:Vec<usize>,physical_microbatch_draws:usize,seconds:f64}
+fn candidate(p:&Prepared,pool:usize,rank:usize,condition:bool,no_relation:usize)->Result<(Candidate,DrawCost),String>{
+    let started=Instant::now();let mut assignments=vec![None;p.plan.batch()*p.plan.slots_per_row()];let mut pending=vec![true;p.documents.len()];let mut attempts=vec![0;p.documents.len()];let mut attempt=0;
     while pending.iter().any(|&x|x){let draw=p.first.complete_conditioned(&p.observed.tensors(&p.context.values.device()),&p.observed.bytes,&p.reference,&p.keys,&p.ids,
             stream(pool,rank,if condition{1}else{0},0,attempt),203)?;attempt+=1;
         for (i,d) in p.documents.iter().enumerate(){if !pending[i]{continue;}attempts[i]+=1;let mut allowed=true;
@@ -133,6 +138,8 @@ fn candidate(p:&Prepared,pool:usize,rank:usize,condition:bool,no_relation:usize)
                 if a.relation!=no_relation {let raw=a.endpoints.map(|e|p.context.raw_offset(d.row,e));if raw.iter().all(Option::is_some){let tuple=[raw[0].unwrap(),raw[1].unwrap(),raw[2].unwrap(),raw[3].unwrap(),a.relation];if p.forbidden[i].contains(&tuple){allowed=false;break;}}}}}
             if allowed{for query in d.queries.clone(){let owner=d.row*p.plan.slots_per_row()+query;assignments[owner]=draw.assignments[owner].clone();}pending[i]=false;}
         }
+        journal(&json!({"kind":"proposal","physical_sha256":digest(&p.keys),"pool":pool,"candidate":rank,"conditioned":condition,
+            "physical_microbatch_draws":attempt,"pending_document_proposals":&attempts,"pending_documents":&pending}))?;
     }
     let events=complete_events(p,&assignments,false,no_relation)?;let gold=complete_events(p,&assignments,true,no_relation)?;
     let complete=host(document_raw_nll(&p.first,&events));let gold=host(document_raw_nll(&p.first,&gold));let capacity=p.first.circuit.documents();
@@ -145,7 +152,7 @@ fn candidate(p:&Prepared,pool:usize,rank:usize,condition:bool,no_relation:usize)
         if !q.is_finite()||!h.is_finite(){return Err("nonfinite canonical completion likelihood".into());}
         log_q.push(q);latent.push(h);identity.push(key);positive.push(count);
     }
-    Ok((Candidate{assignments,events,log_q,latent,identity,positive},attempts))
+    Ok((Candidate{assignments,events,log_q,latent,identity,positive},DrawCost{pending_document_proposals:attempts,physical_microbatch_draws:attempt,seconds:started.elapsed().as_secs_f64()}))
 }
 struct Score {complete:Vec<f64>,gold:Vec<f64>,streams:Vec<Value>,seconds:f64}
 fn score(model:&RelationExtractor,config:&RelationExtractorConfig,p:&Prepared,c:&Candidate,pool:usize,rank:usize,phase:usize,replicate:usize)->Result<Score,String>{
@@ -160,16 +167,16 @@ fn score(model:&RelationExtractor,config:&RelationExtractorConfig,p:&Prepared,c:
     Ok(Score{complete,gold,streams,seconds:start.elapsed().as_secs_f64()})
 }
 
-fn evaluate(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[ProductionExample],p:&Prepared,batch:usize,micro:usize)->Result<(Vec<Value>,Vec<Value>),String>{
-    let mut control=Vec::new();let mut treatment=Vec::new();
+fn evaluate(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[ProductionExample],p:&Prepared,batch:usize,micro:usize)->Result<(Vec<Value>,Vec<Value>,Vec<Value>),String>{
+    let mut control=Vec::new();let mut treatment=Vec::new();let mut timings=Vec::new();
     for (i,d) in p.documents.iter().enumerate(){let record=&examples[d.example].record;let unknown=d.queries.clone().filter(|query|!p.observed.owners.contains(&((d.row*p.plan.slots_per_row()+query) as i64))).count();
         let row=json!({"source":record.source,"language":record.language,"id":record.id,"record_sha256":record.sha256(),"occurrence":format!("{batch}:{micro}:{}",d.example),
             "matching_sha256":digest(&p.matching[i]),"gold_event_sha256":digest(&(p.gold.owners.clone(),p.gold.values.clone(),p.gold.groups.clone(),p.gold.bytes.clone())),
             "unknown_slots":unknown,"negative_evidence":p.evidence[i],"replicates":[]});control.push(row.clone());treatment.push(row);}
     for pool in 0..POOLS{
-        let (original,_)=candidate(p,pool,CANDIDATES,false,config.no_relation_label())?;
-        let mut candidates=Vec::new();let mut selecting=Vec::new();let mut proposal_counts=vec![0;p.documents.len()];
-        for rank in 0..CANDIDATES{let(c,attempts)=candidate(p,pool,rank,true,config.no_relation_label())?;for(i,n)in attempts.into_iter().enumerate(){proposal_counts[i]+=n;}
+        let (original,control_draw_cost)=candidate(p,pool,CANDIDATES,false,config.no_relation_label())?;
+        let mut candidates=Vec::new();let mut selecting=Vec::new();let mut proposal_counts=vec![0;p.documents.len()];let mut draw_costs=Vec::new();
+        for rank in 0..CANDIDATES{let(c,cost)=candidate(p,pool,rank,true,config.no_relation_label())?;for(i,&n)in cost.pending_document_proposals.iter().enumerate(){proposal_counts[i]+=n;}draw_costs.push(cost);
             selecting.push(score(model,config,p,&c,pool,rank,2,0)?);candidates.push(c);}
         let mut weights=vec![vec![0.0;CANDIDATES];p.documents.len()];let mut logs=weights.clone();let mut uniform=weights.clone();let mut uniform_log=weights.clone();let mut counts=Vec::new();
         for i in 0..p.documents.len(){let mut groups=BTreeMap::<Vec<usize>,Vec<usize>>::new();for(rank,c)in candidates.iter().enumerate(){groups.entry(c.identity[i].clone()).or_default().push(rank);}
@@ -178,7 +185,9 @@ fn evaluate(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[
             counts.push(width);}
         let selected=(0..p.documents.len()).map(|i|{let d=&p.documents[i];let u=dre_relations::triplet::indexed_uniform(stream(pool,0,5,0,0),p.keys[d.row][d.document],0,0,0,204) as f64;
             let mut mass=0.0;let mut last=None;for rank in 0..CANDIDATES{if weights[i][rank]>0.0{last=Some(rank);}mass+=weights[i][rank];if u<mass{return rank;}}last.expect("normalized finite support has positive mass")}).collect::<Vec<_>>();
+        let mut control_fresh_seconds=Vec::new();let mut treatment_fresh_seconds=Vec::new();
         for fresh in 0..FRESH{let baseline=score(model,config,p,&original,pool,CANDIDATES,3,fresh)?;let mut scores=Vec::new();for(rank,c)in candidates.iter().enumerate(){scores.push(score(model,config,p,c,pool,rank,4,fresh)?);}
+            control_fresh_seconds.push(baseline.seconds);treatment_fresh_seconds.push(scores.iter().map(|s|s.seconds).sum::<f64>());
             for i in 0..p.documents.len(){let bound=(0..CANDIDATES).map(|r|weights[i][r]*(TRAINING_TIMES as f64*scores[r].complete[i]+logs[i][r])).sum::<f64>();
                 let gold=(0..CANDIDATES).map(|r|weights[i][r]*scores[r].gold[i]).sum::<f64>();let latent=(0..CANDIDATES).map(|r|weights[i][r]*candidates[r].latent[i]).sum::<f64>();
                 let uniform_bound=(0..CANDIDATES).map(|r|uniform[i][r]*(TRAINING_TIMES as f64*scores[r].complete[i]+uniform_log[i][r])).sum::<f64>();
@@ -186,18 +195,26 @@ fn evaluate(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[
                 let select=(0..CANDIDATES).map(|r|weights[i][r]*(TRAINING_TIMES as f64*selecting[r].complete[i]+logs[i][r])).sum::<f64>();
                 let entropy= -(0..CANDIDATES).map(|r|weights[i][r]*logs[i][r]).sum::<f64>();
                 let baseline_row=json!({"pool":pool,"fresh":fresh,"measurements":{"direct_bound":TRAINING_TIMES as f64*baseline.complete[i]+original.log_q[i],"gold_ce":baseline.gold[i],"latent_surprisal":original.latent[i]},
-                    "unknown_positive_slots":original.positive[i],"stream":baseline.streams[i],"head_seconds":baseline.seconds});
+                    "unknown_positive_slots":original.positive[i],"stream":baseline.streams[i]});
                 let row=json!({"pool":pool,"fresh":fresh,"measurements":{"direct_bound":bound,"gold_ce":gold,"latent_surprisal":latent},"same_pool_uniform_bound":uniform_bound,"selecting_expression":select,
-                    "unknown_positive_slots":unknown_positive,"entropy":entropy,"distinct_candidates":counts[i],"duplicate_occurrences":CANDIDATES-counts[i],"proposal_count":proposal_counts[i],"accepted_count":CANDIDATES,
+                    "unknown_positive_slots":unknown_positive,"entropy":entropy,"distinct_candidates":counts[i],"duplicate_occurrences":CANDIDATES-counts[i],"pending_document_proposals":proposal_counts[i],"accepted_count":CANDIDATES,
                     "effective_sample_size":1.0/(0..CANDIDATES).map(|r|weights[i][r]*logs[i][r].exp()).sum::<f64>(),
                     "sampled_direct_bound":TRAINING_TIMES as f64*scores[selected[i]].complete[i]+logs[i][selected[i]],"selected_occurrence":selected[i],
                     "canonical_candidate_sha256":candidates.iter().map(|c|digest(&c.identity[i])).collect::<Vec<_>>(),
                     "weights":weights[i],"canonical_log_r":logs[i],"candidate_q_log_probability":candidates.iter().map(|c|c.log_q[i]+p.log_pb[i]-p.log_z[i]).collect::<Vec<_>>(),
-                    "selecting_streams":selecting.iter().map(|s|s.streams[i].clone()).collect::<Vec<_>>(),"fresh_streams":scores.iter().map(|s|s.streams[i].clone()).collect::<Vec<_>>(),"head_seconds":scores.iter().map(|s|s.seconds).sum::<f64>()});
+                    "selecting_streams":selecting.iter().map(|s|s.streams[i].clone()).collect::<Vec<_>>(),"fresh_streams":scores.iter().map(|s|s.streams[i].clone()).collect::<Vec<_>>()});
                 control[i]["replicates"].as_array_mut().unwrap().push(baseline_row);treatment[i]["replicates"].as_array_mut().unwrap().push(row);
             }
+            journal(&json!({"kind":"completed_fresh","physical_sha256":digest(&p.keys),"pool":pool,"fresh":fresh,
+                "control":control.iter().map(|row|row["replicates"].as_array().unwrap().last().unwrap()).collect::<Vec<_>>(),
+                "treatment":treatment.iter().map(|row|row["replicates"].as_array().unwrap().last().unwrap()).collect::<Vec<_>>()}))?;
         }
-    }Ok((control,treatment))
+        let costs=json!({"kind":"pool_cost","batch":batch,"microbatch":micro,"pool":pool,"physical_sha256":digest(&p.keys),"documents":p.documents.len(),
+            "scope":"Each timing is one whole physical-microbatch operation, recorded once; head scores include corruption, circuit and canonical CE readbacks. Draw work includes already accepted documents on later retries.",
+            "control_completion":control_draw_cost,"treatment_completions":draw_costs,
+            "selecting_head_seconds":selecting.iter().map(|s|s.seconds).collect::<Vec<_>>(),"control_fresh_head_seconds":control_fresh_seconds,"treatment_fresh_head_seconds":treatment_fresh_seconds});
+        journal(&costs)?;timings.push(costs);
+    }Ok((control,treatment,timings))
 }
 
 #[test]
@@ -206,6 +223,11 @@ fn native_surrogate_completion_diagnostic()->Result<(),String>{
     if std::env::var("DRE_H042_RUN").as_deref()!=Ok("1"){return Err("explicit H042 GPU admission required".into());}
     let input=env_path("INPUT")?;let cohort=env_path("COHORT")?;let output=env_path("OUTPUT")?;
     let manifest=verified_bundle_manifest(&input).map_err(|e|e.to_string())?;let resume=verified_training_resume(&input,&manifest).map_err(|e|e.to_string())?;
+    if checksum(&cohort).map_err(|e|e.to_string())?!=COHORT_SHA{return Err("cohort differs from registered hash".into());}
+    let role=std::env::var("DRE_H042_ROLE").map_err(|e|e.to_string())?;
+    if !matches!(role.as_str(),"current"|"pre")||(role=="pre"&&resume.next_step!=7992){return Err("checkpoint role differs from frozen pre-onset7992".into());}
+    std::fs::OpenOptions::new().write(true).create_new(true).open(output.with_extension("progress.jsonl")).map_err(|e|e.to_string())?;
+    journal(&json!({"kind":"start","input":input,"checkpoint_step":resume.next_step,"cohort_sha256":COHORT_SHA,"role":role}))?;
     let before=checksum(&input.join("model.bpk")).map_err(|e|e.to_string())?;let cohort_value:Value=read_json(&cohort)?;
     let mut indices=cohort_value["batches"].as_array().ok_or("missing fixed batches")?.iter().enumerate().map(|(i,b)|Ok((i,b["records"].as_array().ok_or("missing fixed records")?.len()))).collect::<Result<Vec<_>,String>>()?;
     indices.sort_by_key(|&(i,n)|(n,i));let maximum=indices.last().ok_or("empty cohort")?.1;
@@ -218,14 +240,20 @@ fn native_surrogate_completion_diagnostic()->Result<(),String>{
     let options:ProductionOptions=serde_json::from_value(resume.recorded_options.clone()).map_err(|e|e.to_string())?;
     let mut checked=options.checked_training_negatives.as_ref().map(|x|super::super::checked_training_negatives::CheckedTrainingNegatives::load(x,&config)).transpose()?;
     let pad=bundle.tokenizer.special_id("<pad>").ok_or("missing pad")?;let inventory=model.prepare_relation_inventory(&bundle.tokenizer,&config.ontology.relations,&device)?;
-    let(mut control,mut treatment)=(Vec::new(),Vec::new());let start=Instant::now();
+    let(mut control,mut treatment,mut costs)=(Vec::new(),Vec::new(),Vec::new());let start=Instant::now();
     for batch in chosen{let records:Vec<crate::data::Record>=serde_json::from_value(cohort_value["batches"][batch]["records"].clone()).map_err(|e|e.to_string())?;
         let mut examples=Vec::new();for record in records{if record.split!="train"{return Err("H042 diagnostic requires training records".into());}
             let labels=crate::schema_domain::schema_label_indices(&config,&record.source)?;
             let mut example=prepare_example(record,&bundle.tokenizer,&labels,config.train.max_document_tokens)?.ok_or("fixed record exceeds native capacity")?;
             if let Some(checked)=&mut checked{checked.attach(&mut example,&config)?;}examples.push(example);}
         let plans=triplet_plans(&examples,&options.packing_limits(&config))?;
-        for(micro,physical)in plans.iter().enumerate(){let p=prepare(&model,&config,&examples,physical,batch,pad,&inventory,&device)?;let(a,b)=evaluate(&model,&config,&examples,&p,batch,micro)?;control.extend(a);treatment.extend(b);
+        for(micro,physical)in plans.iter().enumerate(){let prepared_at=Instant::now();let p=prepare(&model,&config,&examples,physical,batch,pad,&inventory,&device)?;
+            let preparation=json!({"kind":"normalizers","batch":batch,"microbatch":micro,"physical_sha256":digest(&p.keys),"preparation_seconds":prepared_at.elapsed().as_secs_f64(),
+                "scope":"source encoding, matching and exact B,N normalizers, before any rejection draw","evidence":p.evidence,
+                "documents":p.documents.iter().map(|d|json!({"id":examples[d.example].record.id,"record_sha256":examples[d.example].record.sha256()})).collect::<Vec<_>>()});
+            journal(&preparation)?;costs.push(preparation);let(a,b,pool_costs)=evaluate(&model,&config,&examples,&p,batch,micro)?;
+            journal(&json!({"kind":"completed_microbatch","batch":batch,"microbatch":micro,"control":&a,"treatment":&b}))?;
+            control.extend(a);treatment.extend(b);costs.extend(pool_costs);
             println!("H042_SCORED checkpoint={} batch={} micro={} documents={}",resume.next_step,batch,micro,p.documents.len());}
     }
     if checksum(&input.join("model.bpk")).map_err(|e|e.to_string())?!=before{return Err("diagnostic input weights changed".into());}
@@ -233,8 +261,9 @@ fn native_surrogate_completion_diagnostic()->Result<(),String>{
         "cohort":{"sha256":checksum(&cohort).map_err(|e|e.to_string())?,"document_count":control.len()},"completion_replicates":{"pools":POOLS,"fresh_scores":FRESH},
         "checkpoint_step":resume.next_step,"chosen_batches":chosen,"candidate_count":CANDIDATES,"seed":SEED,"stream_seed_inventory":stream_seeds.iter().map(u64::to_string).collect::<Vec<_>>(),
         "cuda_memory":crate::train::production_memory::cuda_memory_snapshot(),"host_memory":crate::train::production_memory::memory_snapshot(),
+        "memory_scope":"Global allocator peaks cover the complete combined diagnostic process, not treatment-only incremental memory",
         "checked_negative_input":options.checked_training_negatives,
         "no_optimizer_constructed":true,"input_weights_unchanged":true});
-    for(law,rows)in [("original_hidden_conditioned_v1",control),("restricted_support_m4_checked_negative_v1",treatment)]{let mut report=header.clone();report["completion_law"]=json!(law);report["completion"]=json!({"documents":rows});report["timing"]=json!({"seconds":start.elapsed().as_secs_f64()});save(&output.with_extension(format!("{law}.json")),&report)?;}
+    for(law,rows)in [("original_hidden_conditioned_v1",control),("restricted_support_m4_checked_negative_v1",treatment)]{let mut report=header.clone();report["completion_law"]=json!(law);report["completion"]=json!({"documents":rows});report["timing"]=json!({"combined_diagnostic_seconds":start.elapsed().as_secs_f64(),"physical_operations":&costs});save(&output.with_extension(format!("{law}.json")),&report)?;}
     Ok(())
 }

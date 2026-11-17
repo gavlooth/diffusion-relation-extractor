@@ -46,6 +46,7 @@
       "cost_minutes": 15,
       "completion_laws": {"control":"original_hidden_conditioned_v1","treatment":"restricted_support_m4_checked_negative_v1"},
       "cohort_document_count": 98,
+      "report_identities": {"control":{"cohort_sha256":"297a2f6ea1b6e63de9bf96932b135a249ce87cf51c1c32ffac9e4592eb131947"},"treatment":{"cohort_sha256":"297a2f6ea1b6e63de9bf96932b135a249ce87cf51c1c32ffac9e4592eb131947"}},
       "purpose": "Current frozen checkpoint, identical frozen records and matching in both arms, no optimizer updates. Compare document-mean fresh direct variational expressions with exact merged-pool weights and independent evaluation noise. Gold CE scores the identical fixed observed canonical gold-union event. Average pool/fresh replicates within each document before paired canonical-document bootstrap. Report common-q latent surprisal, unknown positive frequency, diversity and same-pool uniform versus directed fresh expressions as diagnostics only.",
       "control": {"kind":"fixed_checkpoint","bundle":"/home/christos/dre-scratch/completion-loop-20261117/current","eval":"/home/christos/dre-scratch/H042-surrogate-completion/completion-diagnostic.mjs","documents":98,"args":["--law","control","--checkpoint-role","current"]},
       "treatment": {"kind":"fixed_checkpoint","bundle":"/home/christos/dre-scratch/completion-loop-20261117/current","eval":"/home/christos/dre-scratch/H042-surrogate-completion/completion-diagnostic.mjs","documents":98,"args":["--law","treatment","--checkpoint-role","current"]}
@@ -56,6 +57,7 @@
       "cost_minutes": 15,
       "completion_laws": {"control":"original_hidden_conditioned_v1","treatment":"restricted_support_m4_checked_negative_v1"},
       "cohort_document_count": 98,
+      "report_identities": {"control":{"cohort_sha256":"297a2f6ea1b6e63de9bf96932b135a249ce87cf51c1c32ffac9e4592eb131947"},"treatment":{"cohort_sha256":"297a2f6ea1b6e63de9bf96932b135a249ce87cf51c1c32ffac9e4592eb131947"}},
       "requires_survival": [0],
       "purpose": "Pre-onset frozen next_step7992, identical records, matching and budgets. Test non-regression of fresh direct expression and fixed-observed-event gold CE; strict improvement is not required. Report this checkpoint separately and retain all diagnostic decompositions.",
       "signature": [],
