@@ -159,7 +159,7 @@ struct Score {complete:Vec<f64>,gold:Vec<f64>,streams:Vec<Value>,seconds:f64}
 fn score(model:&RelationExtractor,config:&RelationExtractorConfig,p:&Prepared,c:&Candidate,pool:usize,rank:usize,phase:usize,replicate:usize)->Result<Score,String>{
     let start=Instant::now();let seed=stream(pool,rank,phase,replicate,0);let mut times=vec![TRAINING_TIMES;p.ids.len()];let mut streams=Vec::new();
     for d in &p.documents{let key=p.keys[d.row][d.document];let j=time(seed,key);let mut slots=Vec::new();for query in d.queries.clone(){let owner=d.row*p.plan.slots_per_row()+query;times[owner]=j;slots.push(p.ids[owner]);}
-        streams.push(json!({"seed":seed.to_string(),"document_key":key.to_string(),"pool":pool,"candidate":rank,"phase":phase,"replicate":replicate,"time_purpose":201,"gaussian_purpose":202,"j":j,"logical_slots":slots}));}
+        streams.push(json!({"seed":seed.to_string(),"document_key":key.to_string(),"pool":pool,"candidate":rank,"phase":phase,"replicate":replicate,"branch":"direct","time_purpose":201,"gaussian_purpose":202,"j":j,"logical_slots":slots}));}
     let state=FieldState::corrupt(&p.plan,&p.domains,&p.reference,p.relations.dims()[0],config.no_relation_label(),&c.assignments,&times,&p.keys,seed,202)?;
     let step=model.denoiser.step(&p.plan,&p.plan.tensors(&p.context.values.device()),&p.cache,&p.context,&p.relations,&p.domains,&state,&p.reference,None)?;
     let complete=host(document_raw_nll(&step,&c.events));let gold=host(document_raw_nll(&step,&p.gold));let capacity=step.circuit.documents();
@@ -204,7 +204,8 @@ fn evaluate(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[
         let selected=(0..p.documents.len()).map(|i|{let d=&p.documents[i];let u=dre_relations::triplet::indexed_uniform(stream(pool,0,5,0,0),p.keys[d.row][d.document],0,0,0,204) as f64;
             let mut mass=0.0;let mut last=None;for rank in 0..CANDIDATES{if weights[i][rank]>0.0{last=Some(rank);}mass+=weights[i][rank];if u<mass{return rank;}}last.expect("normalized finite support has positive mass")}).collect::<Vec<_>>();
         let mut control_fresh_seconds=Vec::new();let mut treatment_fresh_seconds=Vec::new();
-        for fresh in 0..FRESH{let baseline=score(model,config,p,&original,pool,CANDIDATES,3,fresh)?;let mut scores=Vec::new();for(rank,c)in candidates.iter().enumerate(){scores.push(score(model,config,p,c,pool,rank,4,fresh)?);}
+        for fresh in 0..FRESH{let baseline=score(model,config,p,&original,pool,CANDIDATES,3,fresh)?;let mut scores=Vec::new();for c in &candidates{scores.push(score(model,config,p,c,pool,CANDIDATES,3,fresh)?);}
+            if scores.iter().any(|score|score.streams!=baseline.streams){return Err("paired direct/time/Gaussian evaluation streams differ".into());}
             control_fresh_seconds.push(baseline.seconds);treatment_fresh_seconds.push(scores.iter().map(|s|s.seconds).sum::<f64>());
             for i in 0..p.documents.len(){let bound=(0..CANDIDATES).map(|r|weights[i][r]*(TRAINING_TIMES as f64*scores[r].complete[i]+logs[i][r])).sum::<f64>();
                 let gold=(0..CANDIDATES).map(|r|weights[i][r]*scores[r].gold[i]).sum::<f64>();let latent=(0..CANDIDATES).map(|r|weights[i][r]*candidates[r].latent[i]).sum::<f64>();
@@ -254,9 +255,8 @@ fn native_surrogate_completion_diagnostic()->Result<(),String>{
     indices.sort_by_key(|&(i,n)|(n,i));let maximum=indices.last().ok_or("empty cohort")?.1;
     let chosen=[indices.iter().find(|&&(_,n)|n==maximum).unwrap().0,indices[0].0];if chosen[0]==chosen[1]{return Err("two distinct fixed batches required".into());}
     let mut stream_seeds=BTreeSet::new();
-    for pool in 0..POOLS{for rank in 0..CANDIDATES{if !stream_seeds.insert(stream(pool,rank,2,0,0)){return Err("selecting stream collision".into());}
-        for fresh in 0..FRESH{if !stream_seeds.insert(stream(pool,rank,4,fresh,0)){return Err("fresh stream collision".into());}}}
-        for fresh in 0..FRESH{if !stream_seeds.insert(stream(pool,CANDIDATES,3,fresh,0)){return Err("control stream collision".into());}}}
+    for pool in 0..POOLS{for rank in 0..CANDIDATES{if !stream_seeds.insert(stream(pool,rank,2,0,0)){return Err("selecting stream collision".into());}}
+        for fresh in 0..FRESH{if !stream_seeds.insert(stream(pool,CANDIDATES,3,fresh,0)){return Err("paired evaluation stream collides with selecting or another fresh draw".into());}}}
     let device=dre_core::gpu_device();let bundle=load_bundle(&input,&device).map_err(|e|e.to_string())?;let model=bundle.model;let config=bundle.config;
     let options:ProductionOptions=serde_json::from_value(resume.recorded_options.clone()).map_err(|e|e.to_string())?;
     let mut checked=options.checked_training_negatives.as_ref().map(|x|super::super::checked_training_negatives::CheckedTrainingNegatives::load(x,&config)).transpose()?;
@@ -281,6 +281,7 @@ fn native_surrogate_completion_diagnostic()->Result<(),String>{
     let header=json!({"format":"dre-completion-diagnostic-1","model_sha256":before,"evaluator_sha256":checksum(&std::env::current_exe().map_err(|e|e.to_string())?).map_err(|e|e.to_string())?,
         "cohort":{"sha256":checksum(&cohort).map_err(|e|e.to_string())?,"document_count":control.len(),"documents_without_unknown_slots":control.iter().filter(|row|row["unknown_slots"].as_u64()==Some(0)).count()},"completion_replicates":{"pools":POOLS,"fresh_scores":FRESH},
         "checkpoint_step":resume.next_step,"chosen_batches":chosen,"candidate_count":CANDIDATES,"seed":SEED,"stream_seed_inventory":stream_seeds.iter().map(u64::to_string).collect::<Vec<_>>(),
+        "evaluation_coupling":"paired_direct_time_gaussian_v1",
         "cuda_memory":crate::train::production_memory::cuda_memory_snapshot(),"host_memory":crate::train::production_memory::memory_snapshot(),
         "memory_scope":"Global allocator peaks cover the complete combined diagnostic process, not treatment-only incremental memory",
         "checked_negative_input":options.checked_training_negatives,

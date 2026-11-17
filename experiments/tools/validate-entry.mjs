@@ -135,7 +135,7 @@ export function validateEntry(entry) {
         if (!object(test.report_identities) || Object.keys(test.report_identities).some((arm) => !["control", "treatment"].includes(arm))) errors.push(`${path}.report_identities must contain control/treatment identity objects`);
         else for (const [arm, identities] of Object.entries(test.report_identities)) {
           if (!object(identities) || !Object.keys(identities).length || Object.entries(identities).some(([field, value]) =>
-            !["evaluator_sha256", "model_sha256", "cohort_sha256", "candidate_selection_policy", "posterior_policy_sha256"].includes(field) || !text(value))) errors.push(`${path}.report_identities.${arm} contains an invalid or empty identity`);
+            !["evaluator_sha256", "model_sha256", "cohort_sha256", "candidate_selection_policy", "posterior_policy_sha256", "evaluation_coupling"].includes(field) || !text(value))) errors.push(`${path}.report_identities.${arm} contains an invalid or empty identity`);
         }
       }
       if (!nonnegative(test.cost_minutes)) errors.push(`${path}.cost_minutes must be a finite nonnegative number`);

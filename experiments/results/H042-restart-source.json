@@ -24,10 +24,11 @@
   "latest_manifest_sha256": "890bbd021730c35f84f43cdfc0b361092b539f923f9d865be39bf49975612858",
   "latest_written": false,
   "restart_authorized": false,
+  "restart_condition": "Owner's2026-11-17 later go applies only after positive spread evidence and BOTH registered cheap-test SURVIVES verdicts; then H042 alone may restart without another answer. Otherwise production stays stopped.",
   "restart_requirements": [
     "Use this full best7992 checkpoint, not latest8160, through supported resume/import; never hand-edit checkpoint metadata.",
     "Use a new output directory; keep original best and latest8160 untouched.",
     "After owner authorization, verify first update7993 with the expected learning rate and loader/data cursor, then the first consistent durable save.",
-    "H041 failed and is excluded; use44398b1 plus H042 only for source/build/deployment, without any H041 commit."
+    "Exclude unadmitted H041 runtime changes; approved60ab81e is runtime-equivalent to44398b1 and may supply tests/evidence/native config-retirement support for H042."
   ]
 }

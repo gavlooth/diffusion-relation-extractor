@@ -682,6 +682,20 @@ describe("completion diagnostic decisions", () => {
     expect(() => decide(value, ...pair())).toThrow("cannot be mixed");
     expect(() => parseMetric("completion:invented")).toThrow("Unknown metric");
   });
+  test("requires the registered paired corruption identity in both reports", () => {
+    const spec = registration();
+    spec.tests[0].report_identities = {
+      control: { evaluation_coupling: "paired_direct_time_gaussian_v1" },
+      treatment: { evaluation_coupling: "paired_direct_time_gaussian_v1" },
+    };
+    const [control, treatment] = pair();
+    expect(validateEntry(spec)).toEqual([]);
+    expect(() => decide(spec, control, treatment)).toThrow("control report evaluation_coupling does not match registered identity");
+    control.evaluation_coupling = treatment.evaluation_coupling = "paired_direct_time_gaussian_v1";
+    expect(decide(spec, control, treatment).verdict).toBe("SURVIVES");
+    treatment.evaluation_coupling = "independent_noise";
+    expect(() => decide(spec, control, treatment)).toThrow("treatment report evaluation_coupling does not match registered identity");
+  });
   test("diagnostic intervals never become directional verdict gates", () => {
     const spec = registration();
     spec.tests[0].diagnostics = ["completion:latent_surprisal", "completion:latent_disagreement"];

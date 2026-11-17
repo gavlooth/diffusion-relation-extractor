@@ -34,6 +34,8 @@
   },
   "spark_approved_no_run_build": {
     "status": "PASS",
+    "execution_excluded": true,
+    "exclusion_reason": "Contains unadmitted H041 runtime source; owner requires approved pre-H041 baseline.",
     "source": "d72fe97b636048fcb0487f263a4915cc2e93f3d6",
     "command": "cargo test --locked --release --features cuda -j3 -p diffusion-relation-extractor --lib --no-run --message-format=json",
     "target": "/home/christos/dre-scratch/H042-surrogate-completion/target",
@@ -48,6 +50,8 @@
   },
   "spark_diversity_no_run_build": {
     "status": "PASS",
+    "execution_excluded": true,
+    "exclusion_reason": "Contains unadmitted H041 runtime source and predates paired control/treatment evaluation streams.",
     "source": "d25473939a9a4a64c29f35ad13e6741f08ba6efd",
     "command": "cargo test --locked --release --features cuda -j3 -p diffusion-relation-extractor --lib --no-run --message-format=json",
     "target": "/home/christos/dre-scratch/H042-surrogate-completion/target",
@@ -72,5 +76,20 @@
     "service_action": "Require inactive; never stop/start; record no pause",
     "gpu_or_model_execution": false
   },
+  "approved_baseline_transition": {
+    "plain_production_source": "366fc66e4388d06412ba6ac97a5f89ef032279bf",
+    "plain_production_parent": "44398b1d513a8e1af908433a965830a32c117cb9",
+    "host_typecheck": {"status":"FAIL","seconds":65.90,"artifact":"artifact://2147","raw_output":"artifact://2146","error":"Pre-existing src/extract/tests.rs:529 Selection initializer missing duplicate_removed; no H042 type error reported."},
+    "spark_attempt": {"status":"STOPPED_BEFORE_LINK","cargo_pid":3842149,"launched_utc":"2026-11-17T20:49:07Z","owned_pids_killed":[3842149],"supervisor_exit":255},
+    "repair": "Did not re-fix the existing test: owner selected60ab81e containing b2914de instead.",
+    "approved_source": "5b1449c4cd94b81faa34db51601072e9c528ad0f",
+    "approved_parent": "60ab81e44f05f02fb0cc564569272945162e3a26",
+    "parent_changes_since_production": ["b2914de: existing Selection test initializer repair","d0e27ab: native config-retirement CLI, script/tests/docs","ed5f780: profile evidence/docs","60ab81e: experiment registration/ranking script"],
+    "runtime_scope": "No changed production training/head/kernel source in the approved baseline;5b1449c4 adds only H042 scorer/module hook with prospective paired corruption.",
+    "cache": "Independent target-production-base seeded by cp -a --reflink=auto from measurement's CUDA libtest target. Its source wasd72fe97, not a baseline match; no retained baseline-only target exists, so Cargo rebuilds changed workspace crates. No hard links.",
+    "spark_launch": {"cargo_pid":3848030,"utc":"2026-11-17T20:59:10Z","target":"/home/christos/dre-scratch/H042-surrogate-completion/target-production-base","log":"/home/christos/dre-scratch/H042-surrogate-completion/build-approved-baseline.log"}
+  },
+  "approved_baseline_host_check": {"status":"PASS","source":"5b1449c4cd94b81faa34db51601072e9c528ad0f","seconds":5.26,"artifact":"artifact://2167","raw_output":"artifact://2166","model_or_gpu_execution":false},
+  "paired_identity_decision_tests": {"status":"PASS","tests":45,"failures":0,"assertions":294,"seconds":0.092},
   "prerequisite": "No H042 GPU execution or production implementation until MeasureCompletionLoop demonstrates target spread. Production remains deliberately stopped; restart requires owner authorization."
 }

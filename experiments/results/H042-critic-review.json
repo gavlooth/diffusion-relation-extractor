@@ -50,6 +50,19 @@
     ],
     "gpu_cost": "No extra calls; uses the already selected completion outside the fresh-evaluation loop."
   },
+  "operational_adapter_review": {
+    "initial_verdict": "REVISE at98aac019: enforce prefix-tolerant complete receipts, terminate/reap the whole owned process group, compute remaining lease after hashing.",
+    "verdict": "APPROVED after read-only inspection atc5f340a407be84c9aa6767f59de14b7d69889b74; no remaining concrete blocker identified.",
+    "scope": "Adapter repairs only. Native executable's actual source/binary identity and all existing scientific prerequisites remain required."
+  },
+  "paired_corruption_review": {
+    "verdict": "APPROVED prospectively by read-only inspection at5b1449c4cd94b81faa34db51601072e9c528ad0f",
+    "coupling": "Baseline and every candidate share pool/rank4/phase3/fresh arguments, direct branch, document/logical-slot keys and time/Gaussian purposes. Runtime compares actual stream tuples. FieldState Gaussian noise is indexed independently of the clean assignment; different completions change means, not noise.",
+    "validity": "Conditional on frozen support/weights, E_epsilon sum_x r(x) C_hat(x;epsilon)=sum_x r(x)C(x). Candidate independence is unnecessary; independence from selecting phase2 remains essential.",
+    "scaling": "Direct expectation K*CE+log r is evaluated, not a sampled half-probability production branch; no additional factor2.",
+    "uncertainty": "Correlated candidates are not four independent fresh replicates. Existing within-document averaging remains appropriate; common noise may reduce or increase difference variance.",
+    "prerequisite": "Record paired_direct_time_gaussian_v1 prospectively and the actual approved-baseline executable identity before GPU exposure; all original gates remain unchanged."
+  },
   "reviewer_actions": "Read-only review. No tests, builds, GPU work or edits by reviewer.",
   "evidence": ["agent://CriticH042", "history://CriticH042", "docs/true_soft_diffusion_design.md#6.4", "experiments/ledger/H042-surrogate-completion.json"]
 }
