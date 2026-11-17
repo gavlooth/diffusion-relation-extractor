@@ -1,0 +1,11 @@
+{
+  "experiment":"H041-exact-launch-batching",
+  "reviewer":"CriticH041",
+  "date":"2026-11-17",
+  "initial_verdict":"REVISE",
+  "scope":"Prospective registration review; no candidate execution evidence",
+  "required_changes":["Mathematical equivalence within unchanged criteria, not bitwise equality; stable CSR does not preserve the original parallel sum tree.","Existing one-warmup/three-measured-restore harness, raw times and fixed-order/cache-drift limitations; unresolved drift is inconclusive.","Launch/module/mask diagnostics must separate warmup from warmed updates; repeated identical shapes hide the compilation penalty.","Pin immediate pre-H041 baseline and candidate source/executable identities plus matched affinity/memory/cache settings.","Cache only immutable support/source complements; retain dynamic exact-field/time masks, projection alias multiplicity and gradients."],
+  "disposition":"All replacement signature/guardrail/test fields adopted verbatim. Main directed committing the clarified entry and proceeding without extra experiment loops.",
+  "model_identity":"Not exposed in returned agent verdict; no identity invented.",
+  "limits":"One saved batch cannot prove universal equivalence. No quality scoring artifact or existing falsification was identified. Historical mixed-batch profile motivates work but is not a controlled speed result."
+}
