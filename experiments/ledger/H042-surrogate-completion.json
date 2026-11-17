@@ -1,7 +1,7 @@
 {
   "id": "H042-surrogate-completion",
   "created": "2026-11-17T00:00:00Z",
-  "status": "registered",
+  "status": "running",
   "claim": "GUESS: selecting frozen canonical completions against an estimate of the actual K12 direct clean-CE surrogate, while conditioning on genuine checked-negative evidence, lowers the current checkpoint's fresh-noise direct variational expression without a clear gold-slot CE regression; pre-onset is a non-regression comparison.",
   "mechanism": "docs/true_soft_diffusion_design.md section6.4: M4 accepted whole-document candidates from exact q_N=P_current(X|H,B,N); deduplicate canonical assignments, average independent selecting K*CE occurrence scores for each distinct x, then r_U(x) proportional to exp(-mean_score_x) over distinct support. No proposal correction or duplicate-multiplicity weight. This exactly minimizes the estimated restricted-support surrogate plus entropy, not true global C. Freeze support/scores/weights/exact canonical log r; attached scoring uses independent noise. Preserve all free-field clean CE, half-branch/K factors, intrinsic flows, own-exposure and D1-D10. q_N uses genuine checked false facts, exact shared-root complement normalization and uncapped exact rejection, never missing labels as negatives.",
   "signature": [
@@ -54,6 +54,21 @@
     "gpu_handoff_utc": "2026-11-17T21:16:36Z",
     "hash_verified_before_H042_execution": true
   },
+  "observed_costs": [
+    {
+      "checkpoint_role": "current",
+      "checkpoint_step": 8160,
+      "processed_batch_ordinal": 0,
+      "cohort_batch_index": 1,
+      "documents": 90,
+      "seconds": 393.494,
+      "scope": "Native process start through first batch completion, including checkpoint load and CUDA warmup",
+      "hard_cap_seconds": 7200,
+      "batch_report": "/home/christos/dre-scratch/H042-surrogate-completion/cache-current-c896b145e09c5dac37eefcb74e959b692dc2729ab745a6436eee25fdf79160b6.batch-1.json",
+      "evaluator_sha256": "d1072157638345fb4a4dfa427e3cdb26c7f2da5b3b3f06d9ba592feabfdb7632",
+      "criteria_changed": false
+    }
+  ],
   "tests": [
     {
       "tier": 2,
