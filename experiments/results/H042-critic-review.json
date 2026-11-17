@@ -24,7 +24,9 @@
   "applied": "Design section6.4 and ledger use restricted-support Gibbs, common-q spread diagnostics, current improvement/pre non-regression, provenance/acceptance reporting, conditional-support information cost and explicit signed diagnostics. Frozen cohort is98 records in shaped batches1/0, SHA256297a2f6ea1b6e63de9bf96932b135a249ce87cf51c1c32ffac9e4592eb131947; both tests now pin that hash in report_identities.",
   "threshold_decision": "Retained min_effect0 and tolerance0 ONLY with existing measured95% paired-bootstrap gates. These are not zero point-delta gates or invented minimum effects. No new arithmetic or statistical thresholds were adopted from the critic; fresh replicate and document intervals supply uncertainty.",
   "code_review": {
-    "verdict": "REVISE; core mathematics correct by inspection",
+    "verdict": "APPROVED after repairs; no remaining concrete blocker identified at5cd9fce",
+    "approved_commit": "5cd9fcea6f11fe957425bad276125bf9a68cadcc",
+    "approval_scope": "Registered diagnostic only, conditional on existing spread prerequisite, required arithmetic checks and successful compilation. Not production implementation, deployment or demonstrated benefit.",
     "accepted": "Canonical duplicate averaging, no proposal/multiplicity bias, exact canonical log r, fresh selecting/evaluation phase separation with collision checks, common-original-q latent surprisal, fixed positive-union gold CE, replicate averaging, genuine negative provenance, root normalization and exact rejection were accepted by inspection.",
     "required_repairs": [
       "Pin the registered cohort hash rather than mutable runtime self-consistency, and enforce pre-onset7992 at bundle/report load.",
