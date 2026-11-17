@@ -37,8 +37,10 @@
     "response": "Repairs applied before any H042 GPU execution: constant and report-identity cohort pins; pre-role7992 checks; shared runner-PID lease with30-second termination allowance; durable JSONL normalizer/proposal/fresh/microbatch progress; once-per-pool cost records including selecting passes and explicit whole-process memory labeling. CPU-only compilation is paused during H041 timing at Main's instruction."
   },
   "collision_diversity_review": {
-    "verdict": "APPROVED as a nongating diagnostic before any H042 GPU result",
+    "verdict": "APPROVED prospectively and APPROVED after read-only code inspection atd25473939a9a4a64c29f35ad13e6741f08ba6efd",
     "estimator": "For four independent pool-selected UNKNOWN-only assignments, average the six pairwise inequality indicators within each document. Unbiased for1-sum_u p_unknown(u)^2 conditional on document/checkpoint/matching; treatment measures marginal mixture over random supports and selecting scores.",
+    "approved_commit": "d25473939a9a4a64c29f35ad13e6741f08ba6efd",
+    "code_review": "All five conditions met: fresh replicates must retain one identity per pool; canonical unknown slices exclude observed owners; six comparisons form one repeated document statistic; diagnostics do not enter verdict reasons; limitations and zero-unknown count are explicit. No additional blocker or experiment requested. Approval excludes unrelated restart/deployment changes.",
     "conditions": [
       "Exactly one selected assignment per independent pool, not one per fresh evaluation.",
       "Preserve unknown slot order, EMPTY, positive NONE and raw-boundary identity; exclude sampled gold alternatives. Empty unknown tuples have diversity0; report the number of such documents.",
