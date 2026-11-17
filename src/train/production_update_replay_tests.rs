@@ -586,7 +586,7 @@ fn validate_adjoint_inventory(output:&Path)->Result<(),String>{
         let parameter=if channel.starts_with("initial_"){"denoiser.joint_circuit.initial_log_weights"}
             else if channel.starts_with("transition_"){"denoiser.joint_circuit.transition_log_weights"}else{return Err("unknown flow channel".into());};
         let parameter=parameters.iter().find(|entry|entry["path"]==parameter).ok_or("native intrinsic parameter missing")?;
-        exact(&tensor["shape"],&parameter["shape"],"complete accumulated logflow shape")?;
+        exact(&tensor["shape"],&parameter["shape"]["dims"],"complete accumulated logflow shape")?;
         require(tensor["present"]==true,"accumulated flow channel was omitted")?;
     }
     Ok(())
