@@ -91,5 +91,30 @@
   },
   "approved_baseline_host_check": {"status":"PASS","source":"5b1449c4cd94b81faa34db51601072e9c528ad0f","seconds":5.26,"artifact":"artifact://2167","raw_output":"artifact://2166","model_or_gpu_execution":false},
   "paired_identity_decision_tests": {"status":"PASS","tests":45,"failures":0,"assertions":294,"seconds":0.092},
+  "spark_approved_baseline_no_run_build": {
+    "status": "PASS",
+    "source": "5b1449c4cd94b81faa34db51601072e9c528ad0f",
+    "parent": "60ab81e44f05f02fb0cc564569272945162e3a26",
+    "seconds_cargo": 1521,
+    "target": "/home/christos/dre-scratch/H042-surrogate-completion/target-production-base",
+    "build_log": "/home/christos/dre-scratch/H042-surrogate-completion/build-approved-baseline.log",
+    "build_artifacts": "/home/christos/dre-scratch/H042-surrogate-completion/build-approved-baseline-artifacts.jsonl",
+    "executable": "/home/christos/dre-scratch/H042-surrogate-completion/diagnostic-5b1449c4",
+    "executable_sha256": "d1072157638345fb4a4dfa427e3cdb26c7f2da5b3b3f06d9ba592feabfdb7632",
+    "receipt": "/home/christos/dre-scratch/H042-surrogate-completion/diagnostic-5b1449c4-receipt.json",
+    "pinning": "Independent read-only cp -a --reflink=auto copy outside mutable Cargo target; original/copy SHA256 matched before publishing runtime.json.",
+    "evaluation_coupling": "paired_direct_time_gaussian_v1",
+    "scope": "Actual approved-baseline Spark CUDA release libtest linkage, no H041 runtime source. This no-run build performed no model/GPU execution; actual cheap comparison starts separately."
+  },
+  "cheap_test_start": {
+    "runner_pid": 3909701,
+    "utc": "2026-11-17T21:25:39Z",
+    "registration_commit": "8f4b5afcf8c1d5915f6001f68c25be28491a941f",
+    "service_owned_by_caller": true,
+    "checkpoint_order": [8160,7992],
+    "pre_requires_current_survival": true,
+    "hard_cap_seconds_per_checkpoint": 7200,
+    "signature_or_kill_rule_changed": false
+  },
   "prerequisite": "No H042 GPU execution or production implementation until MeasureCompletionLoop demonstrates target spread. Production remains deliberately stopped; restart requires owner authorization."
 }
