@@ -574,7 +574,7 @@ fn validate_adjoint_inventory(output:&Path)->Result<(),String>{
             require(seen.insert(id),"duplicate adjoint parameter")?;
             let parameter=expected.get(&id).ok_or("adjoint parameter is not native")?;
             exact(&tensor["name"],&parameter["path"],"adjoint native parameter name")?;
-            exact(&tensor["shape"],&parameter["shape"],"adjoint native shape")?;
+            exact(&tensor["shape"],&parameter["shape"]["dims"],"adjoint native shape")?;
             let intrinsic=is_intrinsic_parameter(tensor["name"].as_str().ok_or("adjoint name missing")?);
             require(tensor["intrinsic_norm_contributor"]==intrinsic,"adjoint intrinsic/neural identity missing")?;
             if stem=="clipped-adjoints"&&intrinsic{require(tensor["present"]==false,"intrinsic parameter leaked into clipped neural Adam adjoints")?;}
