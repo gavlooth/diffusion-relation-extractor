@@ -526,7 +526,7 @@ fn circuit_marginal_roundoff_is_counted_without_renormalizing_or_hiding_errors_c
 fn selected_step_event_probabilities_use_the_existing_roundoff_guard_cpu(){
     let source=SourceText::new("A B");
     let mut inventory=terminal::inventory(&source,vec![fact(0,(0,1),(2,3),1,0.5)],&labels(),&[0,1,2],0);
-    let selected=selection::Selection{chosen:vec![Some(0)],repaired:vec![false],components:Vec::new()};
+    let selected=selection::Selection{chosen:vec![Some(0)],repaired:vec![false],components:Vec::new(),duplicate_removed:0};
     let tolerance=dre_relations::triplet::PROBABILITY_ROUNDOFF_TOLERANCE;
     inventory.facts[0].score=(1.0+tolerance*0.5).ln() as f32;
     let (candidates,clamps)=selected_candidates(&inventory,&selected).unwrap();
