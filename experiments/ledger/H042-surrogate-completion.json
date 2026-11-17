@@ -20,7 +20,7 @@
     "The existing runner/decide tools need an explicit completion-diagnostic report/metric surface; do not encode synthetic extraction counts, pretend diagnostics are F1, or modify old verdict semantics.",
     "Gold-slot CE is evaluated on the same fixed observed canonical gold event at the fixed matching, not the chosen alternative or a shrinking target. Higher finite-pool entropy need not improve quality.",
     "Four added detached head passes may be too costly. Report sequential live/backing memory, head/total seconds and negative-conditioning acceptance rate, not a made-up end-to-end slowdown.",
-    "Owner deliberately paused production on2026-11-17 and forbids automatic restart after GPU windows. Diagnostic execution makes no optimizer update, production-binary/config change or checkpoint write. Acquire runner.lock and GPU lock; use --service-owned-by-caller and leave the service stopped, including on failure. If H042 is not ready after measurement, H041 runs first; full H042 builds on its actual deployed source. Owner decides restart once the completion fix is ready."
+    "Owner deliberately paused production on2026-11-17; no automatic restart after GPU windows. Diagnostics make no update or production binary/config/checkpoint write. Acquire runner/GPU locks; use --service-owned-by-caller and leave service stopped, including on failure. If H042 is not ready after measurement, H041 runs first, stops at verified source/binaries and sends its admitted commit. Full H042 builds on that commit. H042 owns one combined H041+H042 deployment and finite-update/durable-save observation only after owner-authorized restart."
   ],
   "diagnostic_plan": {
     "seed": 20261117,
