@@ -1612,6 +1612,8 @@ fn semantic_streamed_pair_context_and_definition_adjoints_real_production_rollou
     let physical=PlannedMicrobatch{placement:vec![vec![0]],tokens:examples[0].tokenized.len(),
         slots_per_row:2,oversized_document:false};
     let execute=|config:&RelationExtractorConfig,lifecycle:GradientLifecycle|{
+        // Keep training dropout enabled, but replay identical draws for the two VJPs.
+        device.seed(5399);
         let (ids,layout,tokens)=physical_input_data(&examples,&physical,pad,true,&device);
         let input=Tensor::<2,Int>::from_data(TensorData::new(ids,[1,physical.tokens]),&device);
         // Execute the real shared source encoder, then isolate the definition
