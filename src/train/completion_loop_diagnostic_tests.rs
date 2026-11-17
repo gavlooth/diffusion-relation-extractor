@@ -162,7 +162,7 @@ fn native_completion_loop_diagnostic()->Result<(),String>{
     model.relation_definition_projection=model.relation_definition_projection.set_require_grad(false);
     let options:ProductionOptions=serde_json::from_value(resume.recorded_options.clone()).map_err(|e|e.to_string())?;
     let pad=bundle.tokenizer.special_id("<pad>").ok_or("missing pad")?;
-    let labels=config.ontology.labels.iter().enumerate().map(|(i,s)|(s.clone(),i)).collect::<BTreeMap<_,_>>();
+    let labels=crate::schema_domain::native_label_indices(&config.ontology)?;
     let inventory=model.prepare_relation_inventory(&bundle.tokenizer,&config.ontology.relations,&device)?;
     let mut results=Vec::new();
     for (batch_index,batch) in cohort_value["batches"].as_array().ok_or("missing batches")?.iter().enumerate() {
