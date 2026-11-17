@@ -32,7 +32,8 @@ async function copyBundle(source,target){await mkdir(target);for(const entry of 
 async function productionHashes(){const result={};for(const name of ['best','latest'])for(const file of (await readdir(join(production,name))).sort())result[name+'/'+file]=await sha(join(production,name,file));return result;}
 async function arm(mode,input,output){const executable=(await readFile(root+'/executable','utf8')).trim();
  await command(['timeout','--foreground','--signal=TERM','--kill-after=30','1200','taskset','-c','5-9,15-19',executable,'--ignored','--exact',test,'--nocapture','--test-threads=1'],
- {log:output.replace(/\.json$/,'.log'),extraEnv:{DRE_COMPLETION_DIAGNOSTIC_MODE:mode,DRE_COMPLETION_DIAGNOSTIC_INPUT:input,DRE_COMPLETION_DIAGNOSTIC_OUTPUT:output}});}
+ {log:output.replace(/\.json$/,'.log'),extraEnv:{DRE_COMPLETION_DIAGNOSTIC_MODE:mode,DRE_COMPLETION_DIAGNOSTIC_INPUT:input,
+  DRE_COMPLETION_DIAGNOSTIC_OUTPUT:output,DRE_COMPLETION_DIAGNOSTIC_COHORT:root+(mode==='prepare'?'/cohort.json':'/cohort-shaped.json')}});}
 async function main(){const mode=process.argv[2];
  if(mode==='prepare'){await copyBundle(production+'/best',root+'/pre');await arm('prepare',root+'/pre',root+'/prepare.json');const cohort=await json(root+'/cohort.json');console.log(JSON.stringify({selection:cohort.selection,batches:cohort.batches.map(({records,...rest})=>rest)},null,2));return;}
  if(mode==='--locked'){
