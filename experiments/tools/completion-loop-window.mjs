@@ -38,6 +38,12 @@ async function main(){const mode=process.argv[2];
  if(mode==='--locked'){
   if((await command(['nvidia-smi','--query-compute-apps=pid','--format=csv,noheader'])).text)throw Error('GPU process remains after production stop');
   await copyBundle(production+'/latest',root+'/current');const before=await productionHashes();await save(root+'/production-before.json',before);
+  const executable=(await readFile(root+'/executable','utf8')).trim();
+  await save(root+'/runtime.json',{started:new Date().toISOString(),executable,executable_sha256:await sha(executable),
+   build_source:'4a76762f7fd2660429e2bf1d9831103cc1d70981',build_log_sha256:await sha(root+'/build.log'),
+   source_sha256:await sha(root+'/source/src/train/completion_loop_diagnostic_tests.rs'),
+   gpu:(await command(['nvidia-smi','--query-gpu=name,driver_version,memory.total','--format=csv,noheader'])).text,
+   environment:Object.fromEntries(Object.entries(env).filter(([key])=>/^(BURN_|DRE_|CUDA_|CUBECL_|RUST_)/.test(key)))});
   console.log('GPU_WINDOW_READY',new Date().toISOString());
   await arm('measure',root+'/pre',root+'/pre.json');await arm('measure',root+'/current',root+'/current.json');
   const after=await productionHashes();await save(root+'/production-after.json',after);if(JSON.stringify(before)!==JSON.stringify(after))throw Error('Production checkpoint bytes changed during diagnostic');return;
