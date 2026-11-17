@@ -552,10 +552,14 @@ come from the production selector, including raw duplicates and selected learned
 
 Unused pointer/EMPTY loss weights are removed and rejected by native config loading.
 For existing stopped v11 bundles, run
-`bun experiments/tools/retire-unused-loss-weights.mjs /absolute/run/latest`
-(and `/absolute/run/best` when present) before using the new executable. The tool verifies
-all checksums, requires both retired weights to equal one, removes only those settings,
-and updates config/manifest checksums without touching tensors, resume bytes or clocks.
+`retire_unused_loss_weights /absolute/run/latest`
+(and `/absolute/run/best` when present) before using the new executable. Build this small
+Rust binary with the same CUDA feature set as the trainer. It verifies all checksums,
+requires any retired settings to equal one, and serializes through the actual native config
+type. This preserves Rust's integral-f64 representation (for example `1.0`, not JSON integer
+`1`), which strict native loading distinguishes. It also completes an already-retired config
+whose numeric spelling needs canonicalization, rejecting unknown fields or changed values.
+Only config/manifest bytes change; tensors, resume bytes and clocks remain untouched.
 Historical v9 import performs the same unit-only retirement during its existing conversion.
 
 The actual remote options, recorded resume options and loader config already have
