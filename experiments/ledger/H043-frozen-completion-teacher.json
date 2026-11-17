@@ -1,0 +1,151 @@
+{
+  "id": "H043-frozen-completion-teacher",
+  "created": "2026-11-17T23:30:00Z",
+  "status": "registered",
+  "claim": "GUESS: the unlabelled-slot collapse between updates 7992 and 8160 is driven by the completion targets following the model being trained. Drawing the latent completions from a teacher frozen at the 7992 weights, with everything else unchanged, keeps the trained model's unlabelled-slot EMPTY mass higher and its unlabelled-slot entropy lower than unchanged training after the same 72 updates on the same data, without raising gold-slot CE.",
+  "mechanism": "Production rollout (src/train/production_triplet.rs at 60ab81e, lines 916-955) runs one detached all-hidden step of the CURRENT model (`first`), uses it for matching, and then samples the latent completion r(X)=P_current(X|H,B) from the same `first` (triplet_completion.rs complete_conditioned). That sample is corrupted and becomes the clean target of the direct branch, so the model's own all-hidden guesses on unlabelled slots become its next targets. Treatment changes only the completion step: a second detached all-hidden step is run by a teacher model loaded once from a copy of the 7992 bundle (its own encoder pass, relation encodings, pointer context and circuit), and complete_conditioned is called on the teacher's step with the unchanged observed event B. The teacher never receives gradients or optimizer state. Matching, the gold event B, corruption law, K12 direct loss with its half-branch factor, log r (now the teacher's exact canonical log probability), own-prefix detached reverse calls from the current model, auxiliary losses, intrinsic circuit flows, optimizer, data order and RNG streams are unchanged. D-properties: touches D4 (what the latent part of the clean target is) and D6 (states built from that target); both are kept: every free field of a whole sampled document is still corrupted and denoised, the detached first pass from the current model still feeds the own-prefix branch, and training and extraction share the same state interface. D1, D2, D3, D5, D7, D8, D9, D10 are not touched. The bound stays valid: true_soft_diffusion_design.md section 6.3 holds for ANY normalized completion law supported inside B; the teacher conditional P_7992(X|H,B) is normalized, supported inside B, and its log r is computed exactly by the teacher, so E_r[C_theta(X)+log r(X)] still bounds -log p_theta(B). Only the documented refresh rule (r from the current weights before each update) changes; no property is weakened and no Approved-deviations entry is needed.",
+  "mechanism_b_not_registered": "The assignment offered a second arm: a term holding the average relation mass on unlabelled slots near the Re-DocRED exhaustive rate. It is not registered. (1) As an added loss it needs an attached all-hidden pass of the head per microbatch, because the attached passes run on corrupted states (only j=K documents see H), so it adds a forward and backward head pass; (2) it would directly optimize the quantity this entry measures on documents that are themselves training records, so its signature would be close to circular; (3) it sits outside the variational bound and pulls every document toward one global rate, which can suppress real positives in dense documents. The better-derived version keeps the bound: an exponentially tilted completion law r_lambda(X) proportional to P(X|H,B) exp(-lambda * positives on unlabelled slots), lambda solved per document so the expected rate does not exceed the Re-DocRED rate (posterior regularization). It is normalized and supported inside B, but needs a per-slot EMPTY factor inside the shared-root partition and conditional sampler (joint_circuit.rs sample_event / event_root_scores) plus a per-document root solve. It is the next entry if this one fails to stop the drift.",
+  "signature": [
+    {"metric": "completion:unknown_empty_share", "direction": "up", "min_effect": 0},
+    {"metric": "completion:unknown_entropy", "direction": "down", "min_effect": 0}
+  ],
+  "guardrails": [
+    {"metric": "completion:gold_ce", "direction": "not_up", "tolerance": 0}
+  ],
+  "measurement": {
+    "cohort": "/home/christos/dre-scratch/completion-loop-20261117/cohort-shaped.json, SHA256 297a2f6ea1b6e63de9bf96932b135a249ce87cf51c1c32ffac9e4592eb131947: the frozen 10-batch, 592-document cohort of the completion-loop measurement. 573 documents have at least one unlabelled slot; that count is fixed by slot structure (slots minus gold facts) and was identical at 7992 and 8160. Only those 573 enter the comparison.",
+    "instrument": "Unchanged existing measurement executable /home/christos/dre-scratch/completion-loop-20261117/target/release/deps/diffusion_relation_extractor-152f5b0d7cc55bac (SHA256 f8e309ffd44d0f4722fb3f19394e4c96021cf9bf0ab1ffef3f7c5cd7f0cbee3a), test native_completion_loop_diagnostic, DRE_COMPLETION_DIAGNOSTIC_MODE=measure, fixed draw steps 8000+batch index. It loads the measured bundle and computes that bundle's OWN all-hidden circuit, so treatment checkpoints are measured on the trained model, not the teacher. No rebuild. Per-batch files are written as each batch finishes.",
+    "per_document_metrics": {
+      "completion:unknown_empty_share": "exact conditional EMPTY mass summed over unlabelled slots (shared root integrated, all observed gold events applied) divided by the number of unlabelled slots",
+      "completion:unknown_entropy": "one-draw Monte Carlo marginal entropy of the unlabelled-slot group, H(U|B), divided by the number of unlabelled slots (nats per slot)",
+      "completion:gold_ce": "component-0 gold_ce_objective times the batch document count: K12 direct gold-slot CE plus own observed CE at the fixed draws, undoing only the logical-document mean"
+    },
+    "report": "experiments/tools/drift-cohort-eval.mjs converts the instrument output to dre-completion-diagnostic-1 reports (pools 1, fresh_scores 1, record identity = SHA256 of the canonical cohort record JSON). Matching is recomputed by each checkpoint, so tests declare completion_matching per_checkpoint: decide.mjs then pairs documents on record and occurrence identity and does not require equal matching digests. Unlabelled-slot counts must still be equal per document.",
+    "checkpoints": "Each arm trains 72 updates from a copy of best-7992 (next_step 7992 -> 8064). The probe keeps copies of latest at 8016 and 8040. The cohort is measured at 8040 (+48) and 8064 (+72); only +72 enters decide.mjs, +48 is reported as the trajectory point. The 7992 measurement is the existing completion-loop pre.json (raw SHA256 6ab19f9b478f250635d6c5417ca4ce114de4bcc2af832b02f62292ecc6789c38), converted without GPU work.",
+    "validation": "eval_interval 72 so production validation (54 documents, twelve calls) runs exactly once per arm, at 8064. Report step-1 and step-12 F1 and paired first/last gold log probability side by side for both arms (D9). One checkpoint is one sample (README rules 1-2): F1 is reported, never used to kill or keep.",
+    "choice_of_n": "Production telemetry on the same batches: logged completion entropy per document on 90-document batches was 13-21 at 8001-8004, 109-144 at 8040-8045 and 600-1000 at 8054-8069, then stayed near 1000 to 8160. +48 is the visible onset, +72 is past it. 72 updates cost 7766 s in production (mean 108 s, max 279 s).",
+    "noise": "Bootstrap over 573 canonical documents (decide.mjs, 2000 resamples) covers document sampling and the one-draw entropy estimate. EMPTY mass is exact given the checkpoint. Run-to-run training noise is measured descriptively by comparing the control's logged per-update completion entropy and loss with production's own 7992->8064 log on identical batches. At 7992 the document-mean EMPTY share is 0.967 and at 8160 0.053, so a reproduced collapse is far outside document-sampling noise."
+  },
+  "confounders": [
+    "Control first (Main's order): if test 0 does not show the collapse after 72 updates, test 1 and test 2 are skipped and the result is reported; no treatment run.",
+    "The frozen teacher anchors completions at 7992 forever. If it works it may also keep 7992's errors; deployment would need a decision between a frozen and a slowly refreshed teacher, which is a separate entry.",
+    "The cohort documents are training records consumed during the first 32 probe updates in both arms. Both arms see them equally; the measure is about drift of the trained model on training documents, not held-out quality.",
+    "The measurement executable was built from d72fe97 and contains the failed H041 kernel batching. It is the same instrument for every checkpoint (7992, 8160 and all probe endpoints); the treatment training binary is built from 60ab81e without H041.",
+    "GPU training is not bit-deterministic. Both arms share data order, RNG keys and LR schedule, but tiny numeric differences can change discrete matching/draws. The control's agreement with production's own log is reported to size this.",
+    "Gold-slot CE depends on each checkpoint's matching; it is a guardrail on the same gold facts, not on fixed slot assignments.",
+    "Treatment cost: one extra encoder forward, relation encoding and detached all-hidden head step per physical microbatch, plus about 454 MB of teacher weights. Measured seconds per update and peak CUDA memory are reported for both arms on identical batches.",
+    "Production stays stopped (owner pause at 8160). Probes never write the pin, the production run directory or production binaries; the runner runs with --service-owned-by-caller and never starts or stops the service."
+  ],
+  "tests": [
+    {
+      "tier": 3,
+      "kind": "train_probe",
+      "cost_minutes": 210,
+      "completion_laws": {"control": "original_hidden_conditioned_v1", "treatment": "original_hidden_conditioned_v1"},
+      "completion_matching": "per_checkpoint",
+      "cohort_document_count": 573,
+      "purpose": "Does unchanged training reproduce the collapse from 7992? Control = the existing 7992 cohort measurement; treatment = the deployed production binary trained 72 updates from a copy of best-7992. Predicted: EMPTY share falls and entropy rises. KILLED means the collapse did not reproduce within 72 updates; then nothing else runs.",
+      "signature": [
+        {"metric": "completion:unknown_empty_share", "direction": "down", "min_effect": 0},
+        {"metric": "completion:unknown_entropy", "direction": "up", "min_effect": 0}
+      ],
+      "guardrails": [],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H043-frozen-completion-teacher/baseline-7992/report.json"
+      },
+      "treatment": {
+        "kind": "train_probe",
+        "bundle": "/home/christos/dre-scratch/experiments/H043-frozen-completion-teacher/start-7992",
+        "prod_train": "/home/christos/dre-scratch/gaussian-review-fixes-20261117/target/release/prod_train",
+        "prod_train_sha256": "1d9231efca5656d2f943156ff173533f495284dab5af6493233160a093db6f9b",
+        "bundle_manifest_sha256": "c8267d8c28d7dd90c3ab279c4ae1c1b7191bc6692d8992aa442cf45073f34466",
+        "options": "/home/christos/dre-scratch/triplet-runs/gaussian-soft-diffusion-20261116-2270f00-source7923-20261116T204301Z/options.json",
+        "option_overrides": {"eval_interval": 72},
+        "updates": 72,
+        "snapshot_steps": [8016, 8040],
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-cohort-eval.mjs",
+        "documents": 573,
+        "eval_args": ["--law", "original_hidden_conditioned_v1", "--trajectory", "8040"]
+      }
+    },
+    {
+      "tier": 3,
+      "kind": "train_probe",
+      "cost_minutes": 240,
+      "requires_survival": [0],
+      "completion_laws": {"control": "original_hidden_conditioned_v1", "treatment": "frozen_teacher_7992_v1"},
+      "completion_matching": "per_checkpoint",
+      "cohort_document_count": 573,
+      "purpose": "Main comparison at +72 on identical data: unchanged training (reused report of test 0's probe) versus training with completions from the frozen 7992 teacher. Signature: higher unlabelled EMPTY share and lower unlabelled entropy. Guardrail: gold-slot CE not higher.",
+      "control": {
+        "kind": "train_probe",
+        "bundle": "/home/christos/dre-scratch/experiments/H043-frozen-completion-teacher/start-7992",
+        "prod_train": "/home/christos/dre-scratch/gaussian-review-fixes-20261117/target/release/prod_train",
+        "prod_train_sha256": "1d9231efca5656d2f943156ff173533f495284dab5af6493233160a093db6f9b",
+        "bundle_manifest_sha256": "c8267d8c28d7dd90c3ab279c4ae1c1b7191bc6692d8992aa442cf45073f34466",
+        "options": "/home/christos/dre-scratch/triplet-runs/gaussian-soft-diffusion-20261116-2270f00-source7923-20261116T204301Z/options.json",
+        "option_overrides": {"eval_interval": 72},
+        "updates": 72,
+        "snapshot_steps": [8016, 8040],
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-cohort-eval.mjs",
+        "documents": 573,
+        "eval_args": ["--law", "original_hidden_conditioned_v1", "--trajectory", "8040"]
+      },
+      "treatment": {
+        "kind": "train_probe",
+        "bundle": "/home/christos/dre-scratch/experiments/H043-frozen-completion-teacher/start-7992",
+        "prod_train": "/home/christos/dre-scratch/experiments/H043-frozen-completion-teacher/build/target/release/prod_train",
+        "bundle_manifest_sha256": "c8267d8c28d7dd90c3ab279c4ae1c1b7191bc6692d8992aa442cf45073f34466",
+        "options": "/home/christos/dre-scratch/triplet-runs/gaussian-soft-diffusion-20261116-2270f00-source7923-20261116T204301Z/options.json",
+        "option_overrides": {"eval_interval": 72},
+        "updates": 72,
+        "snapshot_steps": [8016, 8040],
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-cohort-eval.mjs",
+        "documents": 573,
+        "eval_args": ["--law", "frozen_teacher_7992_v1", "--trajectory", "8040"]
+      }
+    },
+    {
+      "tier": 3,
+      "kind": "train_probe",
+      "cost_minutes": 0,
+      "requires_survival": [1],
+      "completion_laws": {"control": "original_hidden_conditioned_v1", "treatment": "frozen_teacher_7992_v1"},
+      "completion_matching": "per_checkpoint",
+      "cohort_document_count": 573,
+      "purpose": "Stop versus slow: treatment at +72 (reused report) against the 7992 measurement. A failed guardrail means the teacher slows the drift but does not stop it; it does not undo test 1's verdict. No new GPU work.",
+      "signature": [],
+      "guardrails": [
+        {"metric": "completion:unknown_empty_share", "direction": "not_down", "tolerance": 0},
+        {"metric": "completion:unknown_entropy", "direction": "not_up", "tolerance": 0}
+      ],
+      "control": {
+        "kind": "report",
+        "path": "/home/christos/dre-scratch/experiments/H043-frozen-completion-teacher/baseline-7992/report.json"
+      },
+      "treatment": {
+        "kind": "train_probe",
+        "bundle": "/home/christos/dre-scratch/experiments/H043-frozen-completion-teacher/start-7992",
+        "prod_train": "/home/christos/dre-scratch/experiments/H043-frozen-completion-teacher/build/target/release/prod_train",
+        "bundle_manifest_sha256": "c8267d8c28d7dd90c3ab279c4ae1c1b7191bc6692d8992aa442cf45073f34466",
+        "options": "/home/christos/dre-scratch/triplet-runs/gaussian-soft-diffusion-20261116-2270f00-source7923-20261116T204301Z/options.json",
+        "option_overrides": {"eval_interval": 72},
+        "updates": 72,
+        "snapshot_steps": [8016, 8040],
+        "eval": "/home/christos/dre-scratch/experiments/repo/experiments/tools/drift-cohort-eval.mjs",
+        "documents": 573,
+        "eval_args": ["--law", "frozen_teacher_7992_v1", "--trajectory", "8040"]
+      }
+    }
+  ],
+  "operations": {
+    "start_bundle": "cp -a --reflink=auto of the read-only pin /home/christos/dre-scratch/completion-restart-20261117/best-7992 to start-7992 and, separately, teacher-7992; every manifest member re-hashed after copying. The runner copies start-7992 again into each probe, so start-7992 is never written.",
+    "teacher": "Treatment binary reads the teacher bundle from DRE_COMPLETION_TEACHER=/home/christos/dre-scratch/experiments/H043-frozen-completion-teacher/teacher-7992 and refuses to train without it; it checks the teacher manifest and records the teacher model SHA256 in the start metrics. The control binary ignores the variable.",
+    "build": "Treatment source: branch h043-frozen-completion-teacher from 60ab81e (no H041), built in an isolated target seeded with cp -a --reflink=auto from the production target; its prod_train SHA256 is pinned in this entry before execution.",
+    "runner": "runner.mjs gains two things, with tests: train_probe passes --stop-at-step to prod_train (supported by both binaries) instead of racing a SIGTERM against the next update, and registered snapshot_steps stop the probe at those steps, copy latest to snapshot-STEP with cp --reflink=auto and resume. Execution: bun runner.mjs --batch with --service-owned-by-caller, holding runner.lock and /tmp/dre-gpu.lock, environment as the service unit (RUST_MIN_STACK, RUST_BACKTRACE, DRE_CUDA_BUDGET_DIAGNOSTICS, DRE_VALIDATION_DOCUMENT_WORKERS=1, CUBECL_PTX_FAILURE_DIR, taskset 5-9,15-19). Test 0 runs alone first; the rest only after its verdict.",
+    "time_limits": "Per arm: training 72 updates measured at 7766 s in production -> 4.5 h limit; validation 345 s -> 15 min; each cohort measurement measured 29-30 min -> 60 min. The whole test-0 batch runs under a 7 h limit and test 1 under 8 h; a limit sends SIGTERM, the trainer saves latest after the current update, and per-update metrics and per-batch measurement files remain."
+  },
+  "review": {"status": "pending", "notes": ""},
+  "decision": null
+}
