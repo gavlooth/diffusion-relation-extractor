@@ -64,6 +64,18 @@
     }
   },
   "verification_receipt_float_values": 811,
-  "planned_full_comparison_values": 1903435614,
-  "full_comparison_status": "pending_fully_shape_fixed_file_reader"
+  "expected_full_comparison_values": 1903435614,
+  "completed_full_comparison_values": 1903435614,
+  "full_comparison_status": "FAIL_ONE_METRICS_GRADIENT_NORM_SCALAR",
+  "completed_sections": [
+    {"section":"parameter poststates, verification plus four timed replays","compared_values":567108500,"violations":0},
+    {"section":"Adam poststates, verification plus four timed replays","compared_values":1134175400,"violations":0},
+    {"section":"preclip adjoints","compared_values":101071748,"violations":0},
+    {"section":"clipped neural adjoints","compared_values":101067588,"violations":0},
+    {"section":"all four accumulated logflow channels","compared_values":8320,"violations":0},
+    {"section":"receipt metric components and after-clip scalars","compared_values":4058,"violations":1}
+  ],
+  "not_run": [],
+  "structural_error": null,
+  "final_report":"experiments/results/H041-native-comparison-final.json"
 }

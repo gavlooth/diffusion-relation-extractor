@@ -15,5 +15,41 @@
   "review":{"status":"approved","record":"experiments/results/H041-critic-review.json","clarifications":"Independent CriticH041 initial REVISE requirements adopted verbatim; Main explicitly directed proceeding after this committed amendment. Reviewer model identity is not exposed in the returned verdict."},
   "scope_amendment":{"date":"2026-11-17","approved_by":"Main","decision":"Remove four-field projection batching; retain original per-field projection. Combining four fields crosses vendored select_assign owner-count dispatch thresholds and can change chunked/wide reduction arithmetic. Alias-group batching, mask hoisting and dynamic leaf/reduce kernels remain. No candidate device result existed before this amendment."},
   "owner_operational_override":{"date":"2026-11-17","authority":"Main relaying the owner's deliberate production pause","decision":"Leave production stopped after all GPU work. Stop at verified source/binaries: do not install units or deployment receipts and do not switch the production binary. Record the verdict and hand the admitted H041 commit to CompletionTargetFix, which builds on top for one combined deployment only when the owner authorizes restart.","supersedes":"The earlier standalone H041 deploy/finite-update/durable-save plan and automatic production restoration. Shared runner/GPU locks and exact process cleanup remain mandatory."},
-  "decision":null
+  "decision":{
+    "verdict":"FAIL",
+    "authority":"Unchanged actual-native replay comparator; no tolerance change, GPU rerun or reinterpretation of the registered result",
+    "native_numeric_equivalence":false,
+    "structural_error":null,
+    "compared_values":1903435614,
+    "violations":1,
+    "failure":{"replay":"timed measured-2","metric":"metrics.gradient_norm","reference":10763.192091568375,"candidate":10763.192463205329,"absolute_error":0.00037163695378694683,"allowed_absolute_error":0.00002},
+    "baseline_self_difference":{"finding":"The baseline's own saved verification, warmup, measured-1 and measured-3 norms equal every candidate norm; baseline measured-2 differs from those baseline repeats by the same amount","difference":0.00037163695378694683,"f32_squared_sums":[115846304,115846312],"effect_on_verdict":"None: H041 remains FAIL; this finding does not authorize a changed criterion or a new entry for the same mechanism"},
+    "completed":"Every scalar component, all pre/postclip adjoints, all four flow channels, five parameter/Adam poststate pairs and all exact continuation/identity checks; no comparison section was skipped",
+    "comparisons":"experiments/results/H041-native-comparison-final.json",
+    "section_counts":"experiments/results/H041-comparison-section-counts.json",
+    "saved_file_diagnostics":"experiments/results/H041-saved-file-failure-analysis.json",
+    "norm_arithmetic":{
+      "boundary":"Pre-clip logical accumulated gradients, including intrinsic adjoints",
+      "computation":"Square and reduce each gradient in GPU f32, add those f32 sums in module visit order, download one f32 squared sum, convert to f64 and take sqrt; this is not an f64 norm accumulation",
+      "clipping":"maximum_norm=1; divide in f64, then convert the scalar multiplier to the tensor's f32 storage type. Remove intrinsic adjoints from neural Adam after scaling; intrinsic logflows remain unclipped",
+      "measured_2_f64_scale":{"baseline":0.0000929092402599946,"candidate":0.00009290923705197736},
+      "measured_2_f32_multiplier":{"baseline":0.00009290924208471552,"candidate":0.0000929092348087579},
+      "sources":["src/train/production_gradient.rs:8-13,25-33,43-61","src/train/production_loop.rs:426-434,461","vendor/burn-cubecl/src/ops/tensor.rs:125-128","cubecl-core::frontend::scalar::InputScalar::new: F32 uses write::<f32>"]
+    },
+    "saved_file_maxima":{
+      "preclip_gradient":{"tensor":"encoder.backbone.stages.14.operator.Lngram.tables.1.weight","index":1596890,"absolute_error":0.0000133514404296875,"allowed_absolute_error":0.000606867790222168},
+      "closest_gradient":{"tensor":"encoder.backbone.stages.14.operator.Lngram.tables.0.weight","index":56113,"absolute_error":0.0000057220458984375,"allowed_absolute_error":0.00005179152488708496,"bound_fraction":0.1104822827849269},
+      "clipped_gradient":{"tensor":"encoder.backbone.stages.14.operator.Lngram.tables.0.weight","index":84242,"absolute_error":1.1641532182693481e-9,"allowed_absolute_error":0.00005003714701451827},
+      "post_update_parameter_all_five_pairs":{"tensor":"denoiser.joint_circuit.transition_log_weights","index":185,"absolute_error":9.5367431640625e-7,"allowed_absolute_error":0.0002546671867370606},
+      "other_scalar":{"metric":"metrics.denoising.denoising_pass.negative_tuple_complement_loss","absolute_error":1.3969838619232178e-9,"allowed_absolute_error":0.00002,"other_scalars_within_tenfold_bound":0}
+    },
+    "raw_report_experiment_label":"H040 is inherited from the reused diagnostic harness; the pinned arm identities and H041 paths define this comparison",
+    "paired_measurements":"experiments/results/H041-paired-measurements.json",
+    "profile_launches_per_verification_update":{"baseline":1079261,"candidate":772315,"reduction":0.2844038652374171},
+    "same_input_measured_mean_seconds":{"baseline":233.68939651633332,"candidate":211.43599356333334,"reduction":0.09522641285713884},
+    "performance_interpretation":"Descriptive fixed-order three-repeat same-batch measurements only. Warmup/drift and temporal confounds remain unresolved; cold verification module-load host time also has baseline-only CPU-build overlap",
+    "decide_mjs":{"status":"REFUSED","record":"experiments/results/H041-decide-refusal.json","quality_or_survival_verdict":null,"policy":"Tool unchanged; preserve schema refusal, do not fabricate per-document quality rows or alter the registration after observing results"},
+    "deployment":"NOT_ADMITTED_NOT_INSTALLED_OWNER_HELD_STOP",
+    "superseding_operational_direction":"Main requires H042 to deploy alone on44398b1, without H041. No H041 handoff as admitted, no standalone deployment, no service/timer restart, no GPU rerun, no new same-mechanism entry"
+  }
 }

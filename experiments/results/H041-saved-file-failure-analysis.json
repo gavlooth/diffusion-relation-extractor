@@ -1,0 +1,375 @@
+{
+  "policy": "Saved-file diagnostics only; the original comparator FAIL and all tolerances remain unchanged",
+  "sections": [
+    {
+      "kind": "scalar_components",
+      "compared_float_values": 4058,
+      "largest_other_error": {
+        "location": "verification.verification.metrics.denoising.denoising_pass.negative_tuple_complement_loss",
+        "reference": 0.01791923027485609,
+        "candidate": 0.01791922887787223,
+        "absolute_error": 1.3969838619232178e-9,
+        "allowed_absolute_error": 0.00002,
+        "bound_fraction": 0.00006984919309616089
+      },
+      "other_scalars_within_tenfold_bound": [],
+      "baseline_self_norm_range": {
+        "minimum": 10763.192091568375,
+        "maximum": 10763.192463205329,
+        "difference": 0.00037163695378694683,
+        "bit_identical": false
+      },
+      "gradient_norm": [
+        {
+          "mode": "verification",
+          "label": "verification",
+          "reference": 10763.192463205329,
+          "candidate": 10763.192463205329,
+          "absolute_error": 0,
+          "reference_f32_squared_sum": 115846312,
+          "candidate_f32_squared_sum": 115846312,
+          "reference_f64_clip_scale": 0.00009290923705197736,
+          "candidate_f64_clip_scale": 0.00009290923705197736,
+          "reference_f32_clip_multiplier": 0.0000929092348087579,
+          "candidate_f32_clip_multiplier": 0.0000929092348087579
+        },
+        {
+          "mode": "timed",
+          "label": "warmup-0",
+          "reference": 10763.192463205329,
+          "candidate": 10763.192463205329,
+          "absolute_error": 0,
+          "reference_f32_squared_sum": 115846312,
+          "candidate_f32_squared_sum": 115846312,
+          "reference_f64_clip_scale": 0.00009290923705197736,
+          "candidate_f64_clip_scale": 0.00009290923705197736,
+          "reference_f32_clip_multiplier": 0.0000929092348087579,
+          "candidate_f32_clip_multiplier": 0.0000929092348087579
+        },
+        {
+          "mode": "timed",
+          "label": "measured-1",
+          "reference": 10763.192463205329,
+          "candidate": 10763.192463205329,
+          "absolute_error": 0,
+          "reference_f32_squared_sum": 115846312,
+          "candidate_f32_squared_sum": 115846312,
+          "reference_f64_clip_scale": 0.00009290923705197736,
+          "candidate_f64_clip_scale": 0.00009290923705197736,
+          "reference_f32_clip_multiplier": 0.0000929092348087579,
+          "candidate_f32_clip_multiplier": 0.0000929092348087579
+        },
+        {
+          "mode": "timed",
+          "label": "measured-2",
+          "reference": 10763.192091568375,
+          "candidate": 10763.192463205329,
+          "absolute_error": 0.00037163695378694683,
+          "reference_f32_squared_sum": 115846304,
+          "candidate_f32_squared_sum": 115846312,
+          "reference_f64_clip_scale": 0.0000929092402599946,
+          "candidate_f64_clip_scale": 0.00009290923705197736,
+          "reference_f32_clip_multiplier": 0.00009290924208471552,
+          "candidate_f32_clip_multiplier": 0.0000929092348087579
+        },
+        {
+          "mode": "timed",
+          "label": "measured-3",
+          "reference": 10763.192463205329,
+          "candidate": 10763.192463205329,
+          "absolute_error": 0,
+          "reference_f32_squared_sum": 115846312,
+          "candidate_f32_squared_sum": 115846312,
+          "reference_f64_clip_scale": 0.00009290923705197736,
+          "candidate_f64_clip_scale": 0.00009290923705197736,
+          "reference_f32_clip_multiplier": 0.0000929092348087579,
+          "candidate_f32_clip_multiplier": 0.0000929092348087579
+        }
+      ]
+    },
+    {
+      "kind": "preclip-adjoints",
+      "compared_values": 101071748,
+      "largest_absolute_error": {
+        "tensor": "encoder.backbone.stages.14.operator.Lngram.tables.1.weight",
+        "index": 1596890,
+        "reference": -11.13735580444336,
+        "candidate": -11.13734245300293,
+        "absolute_error": 0.0000133514404296875,
+        "allowed_absolute_error": 0.000606867790222168,
+        "bound_fraction": 0.022000575157893415
+      },
+      "largest_bound_fraction": {
+        "tensor": "encoder.backbone.stages.14.operator.Lngram.tables.0.weight",
+        "index": 56113,
+        "reference": -0.03583049774169922,
+        "candidate": -0.03582477569580078,
+        "absolute_error": 0.0000057220458984375,
+        "allowed_absolute_error": 0.00005179152488708496,
+        "bound_fraction": 0.1104822827849269
+      }
+    },
+    {
+      "kind": "clipped-adjoints",
+      "compared_values": 101067588,
+      "largest_absolute_error": {
+        "tensor": "encoder.backbone.stages.14.operator.Lngram.tables.0.weight",
+        "index": 84242,
+        "reference": 0.0007429402903653681,
+        "candidate": 0.0007429414545185864,
+        "absolute_error": 1.1641532182693481e-9,
+        "allowed_absolute_error": 0.00005003714701451827,
+        "bound_fraction": 0.000023265779280572677
+      },
+      "largest_bound_fraction": {
+        "tensor": "encoder.backbone.stages.14.operator.Lngram.tables.0.weight",
+        "index": 84242,
+        "reference": 0.0007429402903653681,
+        "candidate": 0.0007429414545185864,
+        "absolute_error": 1.1641532182693481e-9,
+        "allowed_absolute_error": 0.00005003714701451827,
+        "bound_fraction": 0.000023265779280572677
+      }
+    },
+    {
+      "kind": "post-update-parameters",
+      "mode": "verification",
+      "label": "verification",
+      "compared_values": 113421700,
+      "largest_absolute_error": {
+        "tensor": "denoiser.joint_circuit.transition_log_weights",
+        "index": 185,
+        "reference": -4.093343734741211,
+        "candidate": -4.093344688415527,
+        "absolute_error": 9.5367431640625e-7,
+        "allowed_absolute_error": 0.0002546671867370606,
+        "bound_fraction": 0.003744786788691792
+      },
+      "largest_bound_fraction": {
+        "tensor": "denoiser.joint_circuit.transition_log_weights",
+        "index": 3993,
+        "reference": -4.029428958892822,
+        "candidate": -4.029428005218506,
+        "absolute_error": 9.5367431640625e-7,
+        "allowed_absolute_error": 0.00025147144794464114,
+        "bound_fraction": 0.0037923761293814622
+      }
+    },
+    {
+      "kind": "post-update-parameters",
+      "mode": "timed",
+      "label": "warmup-0",
+      "compared_values": 113421700,
+      "largest_absolute_error": {
+        "tensor": "denoiser.joint_circuit.transition_log_weights",
+        "index": 185,
+        "reference": -4.093343734741211,
+        "candidate": -4.093344688415527,
+        "absolute_error": 9.5367431640625e-7,
+        "allowed_absolute_error": 0.0002546671867370606,
+        "bound_fraction": 0.003744786788691792
+      },
+      "largest_bound_fraction": {
+        "tensor": "denoiser.joint_circuit.transition_log_weights",
+        "index": 3993,
+        "reference": -4.029428958892822,
+        "candidate": -4.029428005218506,
+        "absolute_error": 9.5367431640625e-7,
+        "allowed_absolute_error": 0.00025147144794464114,
+        "bound_fraction": 0.0037923761293814622
+      }
+    },
+    {
+      "kind": "post-update-parameters",
+      "mode": "timed",
+      "label": "measured-1",
+      "compared_values": 113421700,
+      "largest_absolute_error": {
+        "tensor": "denoiser.joint_circuit.transition_log_weights",
+        "index": 185,
+        "reference": -4.093343734741211,
+        "candidate": -4.093344688415527,
+        "absolute_error": 9.5367431640625e-7,
+        "allowed_absolute_error": 0.0002546671867370606,
+        "bound_fraction": 0.003744786788691792
+      },
+      "largest_bound_fraction": {
+        "tensor": "denoiser.joint_circuit.transition_log_weights",
+        "index": 3993,
+        "reference": -4.029428958892822,
+        "candidate": -4.029428005218506,
+        "absolute_error": 9.5367431640625e-7,
+        "allowed_absolute_error": 0.00025147144794464114,
+        "bound_fraction": 0.0037923761293814622
+      }
+    },
+    {
+      "kind": "post-update-parameters",
+      "mode": "timed",
+      "label": "measured-2",
+      "compared_values": 113421700,
+      "largest_absolute_error": {
+        "tensor": "denoiser.joint_circuit.transition_log_weights",
+        "index": 185,
+        "reference": -4.093343734741211,
+        "candidate": -4.093344688415527,
+        "absolute_error": 9.5367431640625e-7,
+        "allowed_absolute_error": 0.0002546671867370606,
+        "bound_fraction": 0.003744786788691792
+      },
+      "largest_bound_fraction": {
+        "tensor": "denoiser.joint_circuit.transition_log_weights",
+        "index": 3993,
+        "reference": -4.029428958892822,
+        "candidate": -4.029428005218506,
+        "absolute_error": 9.5367431640625e-7,
+        "allowed_absolute_error": 0.00025147144794464114,
+        "bound_fraction": 0.0037923761293814622
+      }
+    },
+    {
+      "kind": "post-update-parameters",
+      "mode": "timed",
+      "label": "measured-3",
+      "compared_values": 113421700,
+      "largest_absolute_error": {
+        "tensor": "denoiser.joint_circuit.transition_log_weights",
+        "index": 185,
+        "reference": -4.093343734741211,
+        "candidate": -4.093344688415527,
+        "absolute_error": 9.5367431640625e-7,
+        "allowed_absolute_error": 0.0002546671867370606,
+        "bound_fraction": 0.003744786788691792
+      },
+      "largest_bound_fraction": {
+        "tensor": "denoiser.joint_circuit.transition_log_weights",
+        "index": 3993,
+        "reference": -4.029428958892822,
+        "candidate": -4.029428005218506,
+        "absolute_error": 9.5367431640625e-7,
+        "allowed_absolute_error": 0.00025147144794464114,
+        "bound_fraction": 0.0037923761293814622
+      }
+    }
+  ],
+  "gradient_norm": [
+    {
+      "mode": "verification",
+      "label": "verification",
+      "reference": 10763.192463205329,
+      "candidate": 10763.192463205329,
+      "absolute_error": 0,
+      "reference_f32_squared_sum": 115846312,
+      "candidate_f32_squared_sum": 115846312,
+      "reference_f64_clip_scale": 0.00009290923705197736,
+      "candidate_f64_clip_scale": 0.00009290923705197736,
+      "reference_f32_clip_multiplier": 0.0000929092348087579,
+      "candidate_f32_clip_multiplier": 0.0000929092348087579
+    },
+    {
+      "mode": "timed",
+      "label": "warmup-0",
+      "reference": 10763.192463205329,
+      "candidate": 10763.192463205329,
+      "absolute_error": 0,
+      "reference_f32_squared_sum": 115846312,
+      "candidate_f32_squared_sum": 115846312,
+      "reference_f64_clip_scale": 0.00009290923705197736,
+      "candidate_f64_clip_scale": 0.00009290923705197736,
+      "reference_f32_clip_multiplier": 0.0000929092348087579,
+      "candidate_f32_clip_multiplier": 0.0000929092348087579
+    },
+    {
+      "mode": "timed",
+      "label": "measured-1",
+      "reference": 10763.192463205329,
+      "candidate": 10763.192463205329,
+      "absolute_error": 0,
+      "reference_f32_squared_sum": 115846312,
+      "candidate_f32_squared_sum": 115846312,
+      "reference_f64_clip_scale": 0.00009290923705197736,
+      "candidate_f64_clip_scale": 0.00009290923705197736,
+      "reference_f32_clip_multiplier": 0.0000929092348087579,
+      "candidate_f32_clip_multiplier": 0.0000929092348087579
+    },
+    {
+      "mode": "timed",
+      "label": "measured-2",
+      "reference": 10763.192091568375,
+      "candidate": 10763.192463205329,
+      "absolute_error": 0.00037163695378694683,
+      "reference_f32_squared_sum": 115846304,
+      "candidate_f32_squared_sum": 115846312,
+      "reference_f64_clip_scale": 0.0000929092402599946,
+      "candidate_f64_clip_scale": 0.00009290923705197736,
+      "reference_f32_clip_multiplier": 0.00009290924208471552,
+      "candidate_f32_clip_multiplier": 0.0000929092348087579
+    },
+    {
+      "mode": "timed",
+      "label": "measured-3",
+      "reference": 10763.192463205329,
+      "candidate": 10763.192463205329,
+      "absolute_error": 0,
+      "reference_f32_squared_sum": 115846312,
+      "candidate_f32_squared_sum": 115846312,
+      "reference_f64_clip_scale": 0.00009290923705197736,
+      "candidate_f64_clip_scale": 0.00009290923705197736,
+      "reference_f32_clip_multiplier": 0.0000929092348087579,
+      "candidate_f32_clip_multiplier": 0.0000929092348087579
+    }
+  ],
+  "scalar_components": {
+    "compared_float_values": 4058,
+    "largest_other_error": {
+      "location": "verification.verification.metrics.denoising.denoising_pass.negative_tuple_complement_loss",
+      "reference": 0.01791923027485609,
+      "candidate": 0.01791922887787223,
+      "absolute_error": 1.3969838619232178e-9,
+      "allowed_absolute_error": 0.00002,
+      "bound_fraction": 0.00006984919309616089
+    },
+    "other_scalars_within_tenfold_bound": []
+  },
+  "clipping": {
+    "maximum_norm": 1,
+    "verification_reference": {
+      "adjoints": {
+        "archive": "/home/christos/dre-scratch/h041-exact-launch-20261117/baseline-verification/verification/clipped-adjoints.f32le",
+        "bytes": 404270352,
+        "index": "/home/christos/dre-scratch/h041-exact-launch-20261117/baseline-verification/verification/clipped-adjoints.json",
+        "sha256": "7683c4f344853db262178cd84b24834dac97b64c7a5dd00852bd1f90e2aae405"
+      },
+      "gradient_norm": 10763.192463205329,
+      "intrinsic_adam_adjoints_removed": true,
+      "intrinsic_logflow_channels_unclipped": true,
+      "maximum_norm": 1,
+      "neural_scale": 0.00009290923705197736
+    },
+    "verification_candidate": {
+      "adjoints": {
+        "archive": "/home/christos/dre-scratch/h041-exact-launch-20261117/candidate-verification/verification/clipped-adjoints.f32le",
+        "bytes": 404270352,
+        "index": "/home/christos/dre-scratch/h041-exact-launch-20261117/candidate-verification/verification/clipped-adjoints.json",
+        "sha256": "028f6973e24af0a3c1763ab8fcf9388811c8259b410dc10e0fc76fae6b480e1b"
+      },
+      "gradient_norm": 10763.192463205329,
+      "intrinsic_adam_adjoints_removed": true,
+      "intrinsic_logflow_channels_unclipped": true,
+      "maximum_norm": 1,
+      "neural_scale": 0.00009290923705197736
+    }
+  },
+  "baseline_self_norm_range": {
+    "minimum": 10763.192091568375,
+    "maximum": 10763.192463205329,
+    "difference": 0.00037163695378694683,
+    "bit_identical": false
+  },
+  "candidate_self_norm_range": {
+    "minimum": 10763.192463205329,
+    "maximum": 10763.192463205329,
+    "difference": 0
+  },
+  "analysis_source_sha256": "389e8ee521e37587ac4ad4085501480e87162e6718442a668def25cc20b857cb"
+}

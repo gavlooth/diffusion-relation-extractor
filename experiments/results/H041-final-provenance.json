@@ -1,0 +1,64 @@
+{
+  "experiment": "H041-exact-launch-batching",
+  "captured_at": "2026-11-17T20:42:05.338Z",
+  "comparator_source": "22733f6aa1ac64906fb5aa098b5883c8058c4aad",
+  "comparator_binary_identity": "83b701efb329aef1ba5e61e2a305153611143ee1bff17ca3167fcf9005b81983  /home/christos/dre-scratch/h041-exact-launch-20261117/file-comparator-tests-fully-shape-fixed",
+  "comparator_local_repairs": [
+    "232e0ea68b4a8d92b4386dcfdd32686771eb00b7",
+    "df55e14133eea4a2bad7e3a57a72544e133ad529"
+  ],
+  "comparator_start": "2026-11-17T21:20:24+01:00",
+  "comparator_build_end": "2026-11-17T21:24:46+01:00",
+  "comparator_end": "2026-11-17T21:40:56+01:00",
+  "build_wall": "Elapsed (wall clock) time (h:mm:ss or m:ss): 4:21.46",
+  "gradient_norm_by_saved_replay": [
+    {
+      "mode": "verification",
+      "label": "verification",
+      "baseline_gradient_norm": 10763.192463205329,
+      "candidate_gradient_norm": 10763.192463205329,
+      "absolute_error": 0,
+      "absolute_tolerance": 0.00002,
+      "passed": true
+    },
+    {
+      "mode": "timed",
+      "label": "warmup-0",
+      "baseline_gradient_norm": 10763.192463205329,
+      "candidate_gradient_norm": 10763.192463205329,
+      "absolute_error": 0,
+      "absolute_tolerance": 0.00002,
+      "passed": true
+    },
+    {
+      "mode": "timed",
+      "label": "measured-1",
+      "baseline_gradient_norm": 10763.192463205329,
+      "candidate_gradient_norm": 10763.192463205329,
+      "absolute_error": 0,
+      "absolute_tolerance": 0.00002,
+      "passed": true
+    },
+    {
+      "mode": "timed",
+      "label": "measured-2",
+      "baseline_gradient_norm": 10763.192091568375,
+      "candidate_gradient_norm": 10763.192463205329,
+      "absolute_error": 0.00037163695378694683,
+      "absolute_tolerance": 0.00002,
+      "passed": false
+    },
+    {
+      "mode": "timed",
+      "label": "measured-3",
+      "baseline_gradient_norm": 10763.192463205329,
+      "candidate_gradient_norm": 10763.192463205329,
+      "absolute_error": 0,
+      "absolute_tolerance": 0.00002,
+      "passed": true
+    }
+  ],
+  "production_state": "MainPID=0\nNRestarts=0\nActiveState=inactive",
+  "decide_tool_sha256": "6cf8e8933b7887b50c475f798f24df5967ef097df23934808a53220ad22d52e2",
+  "policy": "Every saved replay compared; one strict scalar norm violation forbids admission. No new GPU execution, tolerance change, deployment or service restart."
+}
