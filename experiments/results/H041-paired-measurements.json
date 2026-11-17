@@ -1,0 +1,192 @@
+{
+  "experiment": "H041-exact-launch-batching",
+  "arms": {
+    "baseline": {
+      "source": "60ab81e44f05f02fb0cc564569272945162e3a26",
+      "manifest_sha256": "4796e03fa38c9e8017779b76a5c1ae27b2fda5c7e5eecaf3724e185a69094671",
+      "source_unchanged": true,
+      "warmup_seconds": 283.62361408,
+      "measured": [
+        {
+          "label": "measured-1",
+          "seconds": 227.525855217,
+          "loss": 12637.137573242188,
+          "gradient_norm": 10763.192463205329,
+          "call_start": 1794941630.0206146,
+          "call_end": 1794942000.827521
+        },
+        {
+          "label": "measured-2",
+          "seconds": 232.634851944,
+          "loss": 12637.137573242188,
+          "gradient_norm": 10763.192091568375,
+          "call_start": 1794942014.815495,
+          "call_end": 1794942384.8898456
+        },
+        {
+          "label": "measured-3",
+          "seconds": 240.907482388,
+          "loss": 12637.137573242188,
+          "gradient_norm": 10763.192463205329,
+          "call_start": 1794942398.9564087,
+          "call_end": 1794942776.757874
+        }
+      ],
+      "mean_update_seconds": 233.68939651633332,
+      "profile": {
+        "boundary": "One cold verification-instrumented update, not warmed timing",
+        "launches": 1079261,
+        "mask_calls": 425330,
+        "mask_gpu_seconds": 30.538194624000017,
+        "cuda_api": [
+          {
+            "name": "cuLaunchKernel",
+            "calls": 1079261,
+            "host_seconds": 47.08260087999973,
+            "gpu_seconds": 0
+          },
+          {
+            "name": "cuEventSynchronize",
+            "calls": 24933,
+            "host_seconds": 40.0171420800002,
+            "gpu_seconds": 0
+          },
+          {
+            "name": "cuModuleLoadDataEx",
+            "calls": 2339,
+            "host_seconds": 47.836759248000014,
+            "gpu_seconds": 0
+          }
+        ]
+      },
+      "compile_overlap": {
+        "timed_calls": [],
+        "verification_calls": [
+          "verification"
+        ]
+      },
+      "workload": {
+        "documents": 89,
+        "tokens": 8118,
+        "microbatches": 4
+      }
+    },
+    "candidate": {
+      "source": "e13a216541d57af1b07124c9372c346692b489b5",
+      "manifest_sha256": "4796e03fa38c9e8017779b76a5c1ae27b2fda5c7e5eecaf3724e185a69094671",
+      "source_unchanged": true,
+      "warmup_seconds": 261.688398301,
+      "measured": [
+        {
+          "label": "measured-1",
+          "seconds": 205.531038113,
+          "loss": 12637.137573242188,
+          "gradient_norm": 10763.192463205329,
+          "call_start": 1794943443.5320473,
+          "call_end": 1794943787.3971379
+        },
+        {
+          "label": "measured-2",
+          "seconds": 219.976368399,
+          "loss": 12637.137573242188,
+          "gradient_norm": 10763.192463205329,
+          "call_start": 1794943801.371015,
+          "call_end": 1794944158.0648148
+        },
+        {
+          "label": "measured-3",
+          "seconds": 208.800574178,
+          "loss": 12637.137573242188,
+          "gradient_norm": 10763.192463205329,
+          "call_start": 1794944172.0581632,
+          "call_end": 1794944519.2686543
+        }
+      ],
+      "mean_update_seconds": 211.43599356333334,
+      "profile": {
+        "boundary": "One cold verification-instrumented update, not warmed timing",
+        "launches": 772315,
+        "mask_calls": 342652,
+        "mask_gpu_seconds": 29.13999728000029,
+        "cuda_api": [
+          {
+            "name": "cuLaunchKernel",
+            "calls": 772315,
+            "host_seconds": 43.997188591999944,
+            "gpu_seconds": 0
+          },
+          {
+            "name": "cuEventSynchronize",
+            "calls": 2829,
+            "host_seconds": 6.027620064000017,
+            "gpu_seconds": 0
+          },
+          {
+            "name": "cuModuleLoadDataEx",
+            "calls": 1712,
+            "host_seconds": 10.345759152,
+            "gpu_seconds": 0
+          }
+        ]
+      },
+      "compile_overlap": {
+        "timed_calls": [],
+        "verification_calls": []
+      },
+      "workload": {
+        "documents": 89,
+        "tokens": 8118,
+        "microbatches": 4
+      }
+    }
+  },
+  "mean_time_reduction": 0.09522641285713884,
+  "launch_reduction": 0.2844038652374171,
+  "compile_overlap_record": {
+    "cargo_pid": 3693377,
+    "cargo_process_start_unix": 1794939494.94,
+    "cargo_process_start_utc": "2026-11-17T18:18:14.940Z",
+    "pause_completed_no_later_than_unix": 1794939823.4179456,
+    "pause_completed_no_later_than_utc": "2026-11-17T18:23:43.417Z",
+    "pause_boundary": "creation of record immediately after SIGSTOP delivery to cargo and each matching rustc; signals issued during the preceding3.30s SSH command",
+    "clk_tck": 100,
+    "stopped_processes": [
+      {
+        "pid": 3693377,
+        "program": "cargo",
+        "cwd": "/home/christos/dre-scratch/H042-surrogate-completion/source-7ed4fd0"
+      },
+      {
+        "pid": 3695498,
+        "program": "rustc",
+        "cwd": "/home/christos/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/burn-ndarray-0.22.1"
+      },
+      {
+        "pid": 3695541,
+        "program": "rustc",
+        "cwd": "/home/christos/dre-scratch/H042-surrogate-completion/source-7ed4fd0"
+      },
+      {
+        "pid": 3695679,
+        "program": "rustc",
+        "cwd": "/home/christos/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/burn-dispatch-0.22.1"
+      },
+      {
+        "pid": 3695971,
+        "program": "rustc",
+        "cwd": "/home/christos/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/burn-tensor-0.22.1"
+      },
+      {
+        "pid": 3696219,
+        "program": "rustc",
+        "cwd": "/home/christos/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/burn-linalg-0.22.1"
+      }
+    ]
+  },
+  "limits": [
+    "Fixed arm order; three repeats are conditional same-batch evidence, not universal speedup.",
+    "CUDA counter traces are cold verification-instrumented runs. The H042 CPU build overlaps baseline verification only, not either timed session; module-load host time is correspondingly confounded.",
+    "Counter epoch normalized with nsys export --ts-normalize=true; initial unaligned zero counts were invalid and discarded."
+  ],
+  "deployment": "NOT_INSTALLED_OWNER_HELD_STOP"
+}

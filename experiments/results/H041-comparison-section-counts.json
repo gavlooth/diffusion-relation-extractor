@@ -1,0 +1,69 @@
+{
+  "experiment": "H041-exact-launch-batching",
+  "source": "Saved native inventories; no model execution",
+  "partial_runs": [
+    {
+      "report": "compare/comparison.json",
+      "completed_numeric_values": 340257591,
+      "completed": [
+        "verification receipt metric components",
+        "verification parameter and Adam native BPK values"
+      ],
+      "failed_reader": "exact identity mismatch: adjoint native shape",
+      "not_run": [
+        "preclip adjoint numeric comparison",
+        "postclip adjoint numeric comparison",
+        "four accumulated logflow numeric comparisons",
+        "four timed native poststate comparisons",
+        "paired timing analysis"
+      ]
+    },
+    {
+      "report": "compare-shape-fixed/comparison.json",
+      "completed_numeric_values": 340257591,
+      "completed": [
+        "verification receipt metric components",
+        "verification parameter and Adam native BPK values",
+        "full baseline preclip/postclip adjoint inventory checks"
+      ],
+      "failed_reader": "exact identity mismatch: complete accumulated logflow shape",
+      "not_run": [
+        "preclip adjoint numeric comparison",
+        "postclip adjoint numeric comparison",
+        "four accumulated logflow numeric comparisons",
+        "four timed native poststate comparisons",
+        "paired timing analysis"
+      ]
+    }
+  ],
+  "per_replay_native_float_values": {
+    "parameters": {
+      "tensors": 662,
+      "float_values": 113421700
+    },
+    "adam": {
+      "tensors": 1320,
+      "float_values": 226835080
+    }
+  },
+  "verification_archive_float_values": {
+    "preclip-adjoints": {
+      "tensors": 662,
+      "present_tensors": 641,
+      "float_values": 101071748
+    },
+    "clipped-adjoints": {
+      "tensors": 662,
+      "present_tensors": 639,
+      "float_values": 101067588
+    },
+    "accumulated-logflows": {
+      "tensors": 4,
+      "present_tensors": 4,
+      "float_values": 8320
+    }
+  },
+  "verification_receipt_float_values": 811,
+  "planned_full_comparison_values": 1903435614,
+  "full_comparison_status": "pending_fully_shape_fixed_file_reader"
+}

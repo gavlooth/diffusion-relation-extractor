@@ -1,0 +1,6 @@
+{
+  "status": "REFUSED",
+  "exit_code": 1,
+  "output": "dedicated pipeline needs decision_rule.command\ncreated must be an ISO-8601 timestamp\nsignature[0].direction must be up or down\nsignature[0].min_effect must be a finite nonnegative number\nsignature[1].direction must be up or down\nsignature[1].min_effect must be a finite nonnegative number\nsignature[2].direction must be up or down\nsignature[2].min_effect must be a finite nonnegative number\nguardrails[0] must be an object\nguardrails[1] must be an object\nguardrails[2] must be an object\nguardrails[3] must be an object\nguardrails[4] must be an object\ntests[0].kind is not recognized\ntests[0].cost_minutes must be a finite nonnegative number\ntests[0].command must be a nonempty dedicated command\ntests[1].kind is not recognized\ntests[1].cost_minutes must be a finite nonnegative number\ntests[1].command must be a nonempty dedicated command\ntests[2].kind is not recognized\ntests[2].cost_minutes must be a finite nonnegative number\ntests[2].command must be a nonempty dedicated command\nreview.notes must be a string\n",
+  "policy": "Unchanged decision tool; no fabricated quality rows or schema/tolerance relaxation"
+}

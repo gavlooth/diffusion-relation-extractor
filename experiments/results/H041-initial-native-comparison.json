@@ -1,0 +1,78 @@
+{
+  "cleanup_policy": "only diagnostic repeat/latest copies, only after successful equivalence evidence is durable",
+  "experiment": "H040",
+  "format": "dre-actual-native-update-comparison-1",
+  "loss_component_absolute_tolerance": 0.00002,
+  "numeric": {
+    "compared_values": 340257591,
+    "first_nonfinite": null,
+    "max_absolute_error": 9.5367431640625e-7,
+    "max_scaled_error": 1.8961880646907312e-7,
+    "violations": 0,
+    "worst_absolute_tensor": {
+      "absolute_error": 9.5367431640625e-7,
+      "allowed_absolute_error": 0.0002546671867370606,
+      "candidate": -4.093344688415527,
+      "index": 185,
+      "reference": -4.093343734741211,
+      "tensor": "model.bpk.denoiser.joint_circuit.transition_log_weights"
+    },
+    "worst_tensor": {
+      "absolute_error": 9.5367431640625e-7,
+      "allowed_absolute_error": 0.00025147144794464114,
+      "candidate": -4.029428005218506,
+      "index": 3993,
+      "reference": -4.029428958892822,
+      "scaled_error": 1.8961880646907312e-7,
+      "tensor": "model.bpk.denoiser.joint_circuit.transition_log_weights"
+    }
+  },
+  "numeric_equivalence": false,
+  "paired_fixed_three_timings": null,
+  "quality_verdict": null,
+  "sources": [
+    {
+      "executable_sha256": "2d470717ad1aa7061a0397287f2031cb6719c973dc397ddbf138c224386210f5",
+      "input_receipt_sha256": "96e5c2864f511e3f38d2be8e2910e06401bf827a9e656b77aabed04211b8d633",
+      "manifest_sha256": "4796e03fa38c9e8017779b76a5c1ae27b2fda5c7e5eecaf3724e185a69094671",
+      "mode": "verification",
+      "root": "/home/christos/dre-scratch/h041-exact-launch-20261117/baseline-verification",
+      "session_receipt_sha256": "45753591aacb4ccdcab8cfcb32a324d78328ad6e45f784af476df4b69b4cd6ea",
+      "source": "60ab81e44f05f02fb0cc564569272945162e3a26",
+      "source_unchanged": true
+    },
+    {
+      "executable_sha256": "f463d6177872db74039e3a942789d827945250a907a63046e40175b66e458ae9",
+      "input_receipt_sha256": "ef96234c9423b04f532e4651bd18a19b42d1f7c95c76163e9cc5213ec0b7f996",
+      "manifest_sha256": "4796e03fa38c9e8017779b76a5c1ae27b2fda5c7e5eecaf3724e185a69094671",
+      "mode": "verification",
+      "root": "/home/christos/dre-scratch/h041-exact-launch-20261117/candidate-verification",
+      "session_receipt_sha256": "ea89a1270f9ddf2cf357e43f99327c316ab1fb157e1648d49fb7320dce37729f",
+      "source": "e13a216541d57af1b07124c9372c346692b489b5",
+      "source_unchanged": true
+    },
+    {
+      "executable_sha256": "2d470717ad1aa7061a0397287f2031cb6719c973dc397ddbf138c224386210f5",
+      "input_receipt_sha256": "91504ebb3e55446f0bc9ecd19c5160a609fc1bbaaaad80d31df3c811453d1f70",
+      "manifest_sha256": "4796e03fa38c9e8017779b76a5c1ae27b2fda5c7e5eecaf3724e185a69094671",
+      "mode": "timed",
+      "root": "/home/christos/dre-scratch/h041-exact-launch-20261117/baseline-timed",
+      "session_receipt_sha256": "6ab2aac42b0c65119287bc01e1fb347e0ce0d85fd6c8bcfd334c80db7b7f44f6",
+      "source": "60ab81e44f05f02fb0cc564569272945162e3a26",
+      "source_unchanged": true
+    },
+    {
+      "executable_sha256": "f463d6177872db74039e3a942789d827945250a907a63046e40175b66e458ae9",
+      "input_receipt_sha256": "34e6583a7b6276496500373a2b18f52b3d0a85f17a3a90c8a868ce78f1a642ca",
+      "manifest_sha256": "4796e03fa38c9e8017779b76a5c1ae27b2fda5c7e5eecaf3724e185a69094671",
+      "mode": "timed",
+      "root": "/home/christos/dre-scratch/h041-exact-launch-20261117/candidate-timed",
+      "session_receipt_sha256": "a78def93e442bc6789948c9b0a5d2be1c37031f404b873809be62b1c7f0e5ad3",
+      "source": "e13a216541d57af1b07124c9372c346692b489b5",
+      "source_unchanged": true
+    }
+  ],
+  "structural_error": "exact identity mismatch: adjoint native shape",
+  "tensor_rule": "abs(candidate-reference)<=5e-5*(1+abs(reference)); matching -inf logflow zero masses equal; NaN fails",
+  "test": "train::production_loop::production_update_replay_tests::compare_actual_native_production_update_replays_cpu_files"
+}

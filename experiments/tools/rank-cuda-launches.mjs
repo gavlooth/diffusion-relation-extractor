@@ -1,4 +1,5 @@
 // Usage: bun rank-cuda-launches.mjs TRACE.sqlite PHASES.jsonl OUTPUT.json
+// Export SQLite with nsys --ts-normalize=true so API and phase clocks are UTC.
 // CUDA correlations give exact kernel/API counts and times. Phase attribution is
 // host enqueue scope, not a sampled Rust backtrace or an additive GPU critical path.
 import {Database} from 'bun:sqlite';
