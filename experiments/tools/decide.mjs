@@ -273,7 +273,8 @@ export function decide(entry, controlReport, treatmentReport, { testIndex = 0 } 
   if (typeof cohort !== "string" || !cohort || typeof treatmentReport?.cohort?.sha256 !== "string") throw new Error("Both reports require cohort.sha256");
   if (cohort !== treatmentReport.cohort.sha256) throw new Error("Report cohorts differ (cohort.sha256)");
   assertComparableReports(entry.tests[testIndex], controlReport, treatmentReport);
-  const metrics = [...criteria.signature, ...criteria.guardrails].map(({ metric }) => parseMetric(metric));
+  const metrics = [...criteria.signature, ...criteria.guardrails,
+    ...(entry.tests[testIndex].diagnostics ?? []).map(metric => ({ metric }))].map(({ metric }) => parseMetric(metric));
   const completionFields = [...new Set(metrics.filter(metric => metric.kind === "completion").map(metric => metric.field))];
   if (completionFields.length && metrics.some(metric => metric.kind !== "completion")) {
     throw new Error("Completion diagnostics cannot be mixed with extraction metrics");
@@ -318,6 +319,8 @@ export function decide(entry, controlReport, treatmentReport, { testIndex = 0 } 
     bootstrap: { resamples: BOOTSTRAP_RESAMPLES, seed: BOOTSTRAP_SEED, confidence: 0.95, unit: "canonical_document", interval: "percentile", zero_denominator: 0 },
     signature,
     guardrails,
+    ...(entry.tests[testIndex].diagnostics?.length ? { diagnostics: entry.tests[testIndex].diagnostics.map(metric =>
+      estimate({ metric, direction: "diagnostic_only" }, control, treatment, keys)) } : {}),
   };
 }
 

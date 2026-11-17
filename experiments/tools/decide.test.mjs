@@ -682,4 +682,18 @@ describe("completion diagnostic decisions", () => {
     expect(() => decide(value, ...pair())).toThrow("cannot be mixed");
     expect(() => parseMetric("completion:invented")).toThrow("Unknown metric");
   });
+  test("diagnostic intervals never become directional verdict gates", () => {
+    const spec = registration();
+    spec.tests[0].diagnostics = ["completion:latent_surprisal"];
+    const [control, treatment] = pair();
+    for (const row of control.completion.documents) for (const replicate of row.replicates) replicate.measurements.latent_surprisal = 1.5;
+    for (const row of treatment.completion.documents) for (const replicate of row.replicates) replicate.measurements.latent_surprisal = 2;
+    const result = decide(spec, control, treatment);
+    expect(result.verdict).toBe("SURVIVES");
+    expect(result.diagnostics[0].point_estimate).toBe(.5);
+    expect(result.diagnostics[0].ci95).toEqual([.5, .5]);
+    expect(result.diagnostics[0].passed).toBeUndefined();
+    spec.tests[0].diagnostics = ["f1"];
+    expect(validateEntry(spec).join(" ")).toContain("diagnostics requires completion metrics");
+  });
 });

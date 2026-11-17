@@ -155,6 +155,14 @@ export function validateEntry(entry) {
       } else if (test.completion_laws !== undefined || test.cohort_document_count !== undefined) {
         errors.push(`${path} completion report settings require completion metrics`);
       }
+      if (test.diagnostics !== undefined) {
+        if (!completion || !Array.isArray(test.diagnostics) || !test.diagnostics.length) {
+          errors.push(`${path}.diagnostics requires nonempty completion diagnostic metrics`);
+        } else for (const metric of test.diagnostics) {
+          try { if (parseMetric(metric).kind !== "completion") errors.push(`${path}.diagnostics requires completion metrics`); }
+          catch (error) { errors.push(`${path}.diagnostics: ${error.message}`); }
+        }
+      }
       if (test.model_policy_fields !== undefined && (!strings(test.model_policy_fields)
         || test.model_policy_fields.some((field) => !["candidate_selection_policy", "posterior_policy_sha256"].includes(field))
         || new Set(test.model_policy_fields).size !== test.model_policy_fields.length
