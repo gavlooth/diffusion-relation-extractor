@@ -1454,6 +1454,10 @@ mod tests;
 #[path = "completion_loop_diagnostic_tests.rs"]
 mod completion_loop_diagnostic_tests;
 
+#[cfg(all(test,feature="cuda"))]
+#[path = "completion_target_diagnostic_tests.rs"]
+mod completion_target_diagnostic_tests;
+
 /// Source-rated wrong tuples are contracted from immutable source events. Only
 /// tuples actually retained on an unmatched owner contribute; unknowns never do.
 struct PartialNegativeEvents {
