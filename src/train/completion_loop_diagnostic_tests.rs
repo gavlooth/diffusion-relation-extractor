@@ -15,11 +15,11 @@ use crate::train::production_data::{Loader,LoaderState,prepare_example};
 struct Capture { component:usize,gold:Option<RawEvents>,rows:Vec<Value> }
 thread_local! {static CAPTURE:RefCell<Option<Capture>>=const{RefCell::new(None)};}
 
-fn selected_gold(completion:&dre_relations::triplet_head::CleanCompletion,observed:&RawEvents)->RawEvents {
+fn completed_partition(completion:&dre_relations::triplet_head::CleanCompletion,observed:&RawEvents,labelled:bool)->RawEvents {
     let known=observed.owners.iter().copied().collect::<BTreeSet<_>>();
-    let events=&completion.complete_events;let mut result=RawEvents::default();let mut groups=BTreeMap::new();
+    let events=&completion.complete_events;let mut result=if labelled {RawEvents::default()} else {observed.clone()};let mut groups=BTreeMap::new();
     for (index,&owner) in events.queries().iter().enumerate() {
-        if !known.contains(&owner) {continue;}
+        if known.contains(&owner)!=labelled {continue;}
         let old=events.alternative_groups()[index] as usize;
         let group=*groups.entry(old).or_insert_with(||{let id=result.group_count;result.group_count+=1;
             result.known.extend_from_slice(&events.known_fields()[old*5..old*5+5]);id});
@@ -36,8 +36,11 @@ pub(super) fn completion(first:&dre_relations::triplet_head::TripletStep,
     completion:&dre_relations::triplet_head::CleanCompletion,observed:&RawEvents,
     documents:&[Document],plan:&SlotPlan,config:&RelationExtractorConfig)->Result<(),String> {
     if !CAPTURE.with(|c|c.borrow().is_some()) {return Ok(());}
-    let gold=selected_gold(completion,observed);let device=first.hidden.device();
+    let gold=completed_partition(completion,observed,true);let device=first.hidden.device();
     let observed_nll=host(document_raw_nll(first,observed));let gold_nll=host(document_raw_nll(first,&gold));
+    // Integrate the labelled-slot alternatives instead of conditioning on their
+    // sampled completion when measuring the unlabelled distribution's own entropy.
+    let unknown_marginal_nll=host(document_raw_nll(first,&completed_partition(completion,observed,false)));
     let log_q=host(completion.log_probability.clone());
     let root=first.prepared().root_log_posterior();let [_,capacity,branches]=root.dims();let root=host(root);
     let ratios=host(first.raw_event_root_log_ratios(&observed.tensors(&device),&observed.bytes));
@@ -76,6 +79,7 @@ pub(super) fn completion(first:&dre_relations::triplet_head::TripletStep,
         let gold_entropy=f64::from(gold_nll[pos]-observed_nll[pos]);
         rows.push(json!({"example":document.example,"unknown_slots":unknown,"gold_slots":labelled,
             "unknown_q_entropy_nats":-f64::from(log_q[pos])-gold_entropy,"gold_q_entropy_nats":gold_entropy,
+            "unknown_q_marginal_entropy_nats":f64::from(unknown_marginal_nll[pos]-observed_nll[pos]),
             "whole_q_entropy_nats":-f64::from(log_q[pos]),"unknown_empty_mass":empty_mass,
             "unknown_relation_mass":unknown as f64-empty_mass,"unknown_sampled_empty":sampled_empty,
             "gold_empty_mass":gold_empty,"gold_relation_mass":labelled-gold_empty}));
