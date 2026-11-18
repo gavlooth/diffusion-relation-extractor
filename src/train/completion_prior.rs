@@ -63,6 +63,10 @@ impl CompletionPriorUpdate {
     }
 }
 
+/// One document's predicted fact count: NB(mean, alpha), its variance and one quantile.
+#[derive(Debug,Clone,Copy,PartialEq,Serialize)]
+pub struct CountPrediction {pub mean:f64,pub variance:f64,pub alpha:f64,pub quantile:usize,pub probability:f64}
+
 #[derive(Debug,Clone,PartialEq,Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CompletionPrior {
@@ -200,6 +204,15 @@ impl CompletionPrior {
             log_mu+=p[w_mu+j]*value;log_alpha+=p[w_alpha+j]*value;
         }
         Ok(Forward {input,hidden,slope,log_mu,log_alpha})
+    }
+    /// Reusable per-document count prediction (H047; also the slot-count input for SparseSlots):
+    /// NB mean, variance mu + alpha mu^2, and the nearest-rank quantile at `probability`.
+    pub fn count(&self,features:&[f32],tokens:usize,probability:f64)->Result<CountPrediction,String> {
+        if !(0.0..1.0).contains(&probability) {return Err(format!("count quantile {probability} outside [0, 1)"));}
+        let (mu,alpha)=self.predict(features,tokens)?;
+        let (mut cumulative,mut quantile)=(0.0,0usize);
+        while {cumulative+=nb_log_pmf(quantile,mu,alpha).exp();cumulative<probability} {quantile+=1;}
+        Ok(CountPrediction {mean:mu,variance:mu+alpha*mu*mu,alpha,quantile,probability})
     }
     /// Predicted (mu, alpha) of the document's fact count.
     pub fn predict(&self,features:&[f32],tokens:usize)->Result<(f64,f64),String> {
