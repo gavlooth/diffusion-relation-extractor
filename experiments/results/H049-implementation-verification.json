@@ -269,15 +269,34 @@
       "test_listing_env": "CUDA_VISIBLE_DEVICES empty; --list only",
       "cuda_executed": false
     },
-    "rerun": {
-      "state": "PREPARED, NOT RUN: waits for Main's approval of the pause",
-      "script": "/home/christos/dre-scratch/experiments/H049-diffused-slot-count/h049-cuda-chain.sh (= experiments/tools/h049-cuda-chain.sh)",
+    "rerun_527c631": {
+      "result": "PASS: all four CUDA cases, tolerances unchanged (1e-4 CUDA vs CPU, 2e-5 packing, 8e-4 flows)",
+      "host": "dgx-spark",
+      "script": "/home/christos/dre-scratch/experiments/H049-diffused-slot-count/h049-cuda-chain.sh (= experiments/tools/h049-cuda-chain.sh at cb5c9e5)",
       "command": "H049_GPU_CHAIN=approved bash /home/christos/dre-scratch/experiments/H049-diffused-slot-count/h049-cuda-chain.sh /home/christos/dre-scratch/experiments/H049-diffused-slot-count/cuda-correctness-rerun-20261118",
-      "cases": "all four, limits 10/20/15/15 min",
-      "gates": "runner.lock absent and production active (waits up to 60 min, then exits untouched)",
-      "restart_confirmation": "step-line baseline counted after the service stopped; needs more step lines and a newest step unix_time later than the stop",
-      "simulated": "Stubbed systemctl/nvidia-smi/tests on the workstation: failure exit, TERM during tests and a foreign runner.lock all behaved as designed",
-      "estimate_minutes": "INFERENCE from the a110ae9 run (13.6 min pause, restart confirmed 3.6 min later): about 15-20 min pause plus about 4 min restart confirmation; hard ceiling 60 min tests plus 60 min confirmation"
+      "status": "/home/christos/dre-scratch/experiments/H049-diffused-slot-count/cuda-correctness-rerun-20261118/status",
+      "status_sha256": "af89017760c9042e0458027f7fa50214ac4e55cde40e06dcdbdc4bc83c3b0a83",
+      "chain_pid": 1139934,
+      "source_binary_revision": "527c631a5aae130b82aa9d09f3ad1276163f6d7f",
+      "main_binary": "/home/christos/dre-scratch/experiments/H049-diffused-slot-count/build/target/release/deps/diffusion_relation_extractor-3fec6df689bbebcd",
+      "main_binary_sha256": "37fdc5557a1ecbf913685f27b5b5c7aadc111ba12a7ec6d4345e50e95833867a",
+      "relations_binary": "/home/christos/dre-scratch/experiments/H049-diffused-slot-count/build/target/release/deps/dre_relations-9ce8da04799223fb",
+      "relations_binary_sha256": "5617a2869dbeb1b7186ae00dfe6549380e191f4e9b6982eed1b9aa967f071769",
+      "hashes_recorded_before_stop": "2026-11-18T16:47:23+01:00",
+      "stopped_at": "2026-11-18T16:47:34+01:00",
+      "tests_seconds": 853,
+      "cases": [
+        {"name": "counted::tests::reverse_calls_open_and_close_slots_from_the_count_state_gpu", "result": "PASS", "rc": 0, "seconds": 28},
+        {"name": "train::production_loop::source_training::triplet::tests::count_objective_ignores_packing_and_matches_cpu_gpu", "result": "PASS", "rc": 0, "seconds": 590, "max_rss_kib": 3387184},
+        {"name": "train::production_loop::source_training::triplet::tests::count_tuple_auxiliary_matches_extraction_and_gradient_gpu", "result": "PASS", "rc": 0, "seconds": 226, "max_rss_kib": 1060816},
+        {"name": "triplet_head::triplet_completion::tests::canonical_completion_conditional_histogram_and_sampled_log_r_gpu", "result": "PASS", "rc": 0, "seconds": 9, "max_rss_kib": 342076}
+      ],
+      "budget_minutes": 14.4667,
+      "lock_released": "2026-11-18T17:01:49+01:00",
+      "restart_confirmed_at": "2026-11-18T17:05:22+01:00",
+      "production_step_lines": "100->101, newest step unix_time 1795017901.7748616 later than the stop 1795016854",
+      "gpu_memory": "nvidia-smi memory.used reports [N/A] on this unified-memory host; no per-process allocator peak was measured",
+      "registered_tests": "NOT_RUN by this chain"
     },
     "old_test_build": {
       "source": "dd199b0 + predecessor worktree diff 4b33dfd4c6b5b50fe0ecb61ac4f4cc45bc92991bdc51aec6f0f7e61c472c2eaf",
