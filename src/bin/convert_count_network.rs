@@ -9,7 +9,7 @@
 //! config default (-0.95, experiments/results/emit-cutoff-sweep-20261118.json).
 use std::{fs::{self,File,OpenOptions},io::{Read,Write},path::Path};
 use diffusion_relation_extractor::RelationExtractorConfig;
-use diffusion_relation_extractor::train::count_network::{COUNT_NETWORK_FILE,CountNetwork};
+use diffusion_relation_extractor::train::count_network::{COUNT_NETWORK_FILE,CountNetwork,feature_width};
 use serde_json::{Value,json};
 use sha2::{Digest,Sha256};
 
@@ -44,7 +44,7 @@ fn run(root:&Path,seed:u64,emit_offset:f64)->Result<(),Box<dyn std::error::Error
     if guidance.contains_key("emit_log_odds_offset"){return Err("bundle config already has an emit offset".into());}
     guidance.insert("emit_log_odds_offset".into(),json!(emit_offset));
     let config=RelationExtractorConfig::from_bundle_json(&config_value.to_string()).map_err(std::io::Error::other)?;
-    let mut network=CountNetwork::initial(config.encoder.embedding.d_model,dre_relations::triplet_head::DOCUMENT_STATES,seed);
+    let mut network=CountNetwork::initial(feature_width(&config),dre_relations::triplet_head::DOCUMENT_STATES,seed);
     network.provenance=json!({"initialization":network.provenance,"source_manifest_sha256":format!("{:x}",Sha256::digest(&original)),
         "source_optimizer_steps":manifest["optimizer_steps"],"removed_member":names.contains(COMPLETION_PRIOR_FILE).then_some(COMPLETION_PRIOR_FILE),
         "emit_log_odds_offset":emit_offset});
@@ -69,7 +69,7 @@ fn run(root:&Path,seed:u64,emit_offset:f64)->Result<(),Box<dyn std::error::Error
     // weights (on the CPU backend, no GPU) and a count network matching the encoder width and roots.
     let bundle=diffusion_relation_extractor::load_bundle(root,&burn::prelude::Device::ndarray())?;
     let loaded=CountNetwork::load(root)?;
-    if loaded.input_width!=bundle.config.encoder.embedding.d_model||loaded.roots!=dre_relations::triplet_head::DOCUMENT_STATES
+    if loaded.input_width!=feature_width(&bundle.config)||loaded.roots!=dre_relations::triplet_head::DOCUMENT_STATES
         ||bundle.config.guidance.emit_log_odds_offset!=emit_offset {
         return Err("converted bundle does not load with its count network and emit offset".into());
     }

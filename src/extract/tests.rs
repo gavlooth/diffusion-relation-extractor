@@ -866,7 +866,7 @@ fn supplied_text_ontologies_change_count_and_permute_on_identical_weights_gpu(){
             .with_width_embedding(3).with_heads(1).with_head_dim(H).with_feedforward_hidden(2*H).with_span_chunk(3).init(&device),
         duplicate_fact_detector:dre_relations::DuplicateFactDetector::new(H,&device),
         same_entity_linker:dre_relations::SameEntityLinkerConfig::new().with_source_hidden(H).init(&device)};
-    let network=crate::train::count_network::CountNetwork::initial(config.encoder.embedding.d_model,dre_relations::triplet_head::DOCUMENT_STATES,1);
+    let network=crate::train::count_network::CountNetwork::initial(crate::train::count_network::feature_width(&config),dre_relations::triplet_head::DOCUMENT_STATES,1);
     let mut extractor=Extractor::new(config,model,tokenizer,network,device.clone()).unwrap();
     extractor.capture_diagnostics=true;
     extractor.record_step_readouts=true;

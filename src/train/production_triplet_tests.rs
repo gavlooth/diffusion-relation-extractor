@@ -194,7 +194,7 @@ fn shared_span_native_validation_is_proposed_only_gpu(){
     model.denoiser.relation_head.weight=model.denoiser.relation_head.weight.clone()
         .map(|value|Tensor::zeros(value.dims(),&device));
     let (tokenizer,_)=dre_text::SentencePieceTokenizer::load(&crate::fixture_tokenizer_config()).unwrap();
-    let network=crate::train::count_network::CountNetwork::initial(config.encoder.embedding.d_model,dre_relations::triplet_head::DOCUMENT_STATES,1);
+    let network=crate::train::count_network::CountNetwork::initial(crate::train::count_network::feature_width(&config),dre_relations::triplet_head::DOCUMENT_STATES,1);
     let report=crate::eval::production_validation::extraction_validation(&model,&config,&network,&[example.clone()],
         tokenizer,&device).expect("native validation evaluates only proposed entities");
     assert_eq!(report["selection_eligible"],true);
@@ -689,7 +689,7 @@ fn execute_rollout(model:&RelationExtractor,config:&RelationExtractorConfig,exam
     let (tokenizer,_)=dre_text::SentencePieceTokenizer::load(&crate::fixture_tokenizer_config()).unwrap();
     let relations=model.encode_relations(&tokenizer,&config.ontology.relations,device).unwrap();
     device.seed(5017);
-    let network=crate::train::count_network::CountNetwork::initial(config.encoder.embedding.d_model,dre_relations::triplet_head::DOCUMENT_STATES,5017);
+    let network=crate::train::count_network::CountNetwork::initial(crate::train::count_network::feature_width(&config),dre_relations::triplet_head::DOCUMENT_STATES,5017);
     rollout(model,config,examples,&physical,0,5017,0,layout,encoded,relations,tokens,&network,lifecycle).unwrap()
 }
 #[cfg(feature="cuda")]
@@ -1221,7 +1221,7 @@ fn gpu_sampled_pool_real_rollout_and_extraction() {
     let input = Tensor::<2, Int>::from_data(TensorData::new(ids, [1, physical.tokens]), &device);
     let encoded = model.encode(&input, &layout);
     let relations=model.encode_relations(&tokenizer,&config.ontology.relations,&device).unwrap();
-    let network=crate::train::count_network::CountNetwork::initial(config.encoder.embedding.d_model,dre_relations::triplet_head::DOCUMENT_STATES,5183);
+    let network=crate::train::count_network::CountNetwork::initial(crate::train::count_network::feature_width(&config),dre_relations::triplet_head::DOCUMENT_STATES,5183);
     let mut result = rollout(&model, &config, &examples, &physical, 0, 5183, 0,
         layout, encoded, relations, tokens, &network, GradientLifecycle::Streaming).unwrap();
     let total = host(result.total.inner())[0];
@@ -1400,7 +1400,7 @@ fn semantic_streamed_pair_context_and_definition_adjoints_real_production_rollou
             relays_final:encoded.relays_final.detach(),
         };
         let relations=model.encode_relations(&tokenizer,&config.ontology.relations,&device).unwrap();
-        let network=crate::train::count_network::CountNetwork::initial(config.encoder.embedding.d_model,dre_relations::triplet_head::DOCUMENT_STATES,5399);
+        let network=crate::train::count_network::CountNetwork::initial(crate::train::count_network::feature_width(&config),dre_relations::triplet_head::DOCUMENT_STATES,5399);
         rollout(&model,config,&examples,&physical,0,5399,0,layout,encoded,relations,tokens,&network,lifecycle).unwrap()
     };
     for count in [2,3]{

@@ -242,7 +242,7 @@ impl Extractor {
         config.ontology.validate_definitions().map_err(ExtractError::Output)?;
         crate::schema_domain::validate_schemas(&config).map_err(ExtractError::Output)?;
         let ontology=config.ontology.ontology().map_err(|e|ExtractError::Output(e.to_string()))?;
-        if count_network.input_width!=config.encoder.embedding.d_model||count_network.roots!=dre_relations::triplet_head::DOCUMENT_STATES {
+        if count_network.input_width!=crate::train::count_network::feature_width(&config)||count_network.roots!=dre_relations::triplet_head::DOCUMENT_STATES {
             return Err(ExtractError::Output("count network widths differ from the encoder and document root".into()));
         }
         Ok(Self{config,model:model.valid(),tokenizer,ontology,manifest:None,entity_facts:None,

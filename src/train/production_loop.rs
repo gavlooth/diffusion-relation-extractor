@@ -307,14 +307,14 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
             validation_identity:String::new(),validation_per_shard:options.validation_per_shard,
             recorded_options:serde_json::to_value(options).map_err(|e|e.to_string())?,tensor_transfer:None,
             nonfinite_gradient_retries:0,nonfinite_gradient_failures:0,failed_batch:None};
-        let network=CountNetwork::initial(config.encoder.embedding.d_model,dre_relations::triplet_head::DOCUMENT_STATES,options.seed);
+        let network=CountNetwork::initial(crate::train::count_network::feature_width(&config),dre_relations::triplet_head::DOCUMENT_STATES,options.seed);
         (config,model,files,tokenizer,state,network)
     };
     drop(load_phase);
     config.validate().map_err(|e|e.to_string())?;
-    if count_network.input_width!=config.encoder.embedding.d_model||count_network.roots!=dre_relations::triplet_head::DOCUMENT_STATES {
+    if count_network.input_width!=crate::train::count_network::feature_width(&config)||count_network.roots!=dre_relations::triplet_head::DOCUMENT_STATES {
         return Err(format!("count network reads {} features over {} roots; the model has {} and {}",count_network.input_width,
-            count_network.roots,config.encoder.embedding.d_model,dre_relations::triplet_head::DOCUMENT_STATES));
+            count_network.roots,crate::train::count_network::feature_width(&config),dre_relations::triplet_head::DOCUMENT_STATES));
     }
     let mut checked_negatives=options.checked_training_negatives.as_ref()
         .map(|input|CheckedTrainingNegatives::load(input,&config)).transpose()?;

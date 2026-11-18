@@ -28,6 +28,10 @@ pub const WEIGHT_DECAY:f64=1e-4;
 const LOG_ALPHA_RANGE:(f64,f64)=(-10.0,5.0);
 const BETA:(f64,f64)=(0.9,0.999);
 
+/// Width of the count features: `RelationExtractor::encode` maps `h_final` to the denoiser width
+/// through the residual head map, so the raw encoder width `embedding.d_model` is wrong (H047 2cdef55).
+pub fn feature_width(config:&crate::RelationExtractorConfig)->usize {config.denoiser.hidden}
+
 #[derive(Debug,Clone,PartialEq,Serialize,Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CountNetwork {

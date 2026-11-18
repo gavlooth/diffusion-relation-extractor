@@ -231,7 +231,7 @@ fn gaussian_diffusion_authentic_frozen_v9_resume_extract_smoke_gpu(){
     let mut objective=crate::train::production_loop::triplet_objective(&bundle.model,&bundle.config,
         std::slice::from_ref(&example),&physical,resume.next_step,resume.rng_seed,occurrence,
         bundle.tokenizer.special_id("<pad>").unwrap(),&relation_inventory,
-        &crate::train::count_network::CountNetwork::initial(bundle.config.encoder.embedding.d_model,dre_relations::triplet_head::DOCUMENT_STATES,resume.rng_seed),&device).unwrap();
+        &crate::train::count_network::CountNetwork::initial(crate::train::count_network::feature_width(&bundle.config),dre_relations::triplet_head::DOCUMENT_STATES,resume.rng_seed),&device).unwrap();
     assert!(host(objective.total.inner())[0].is_finite());assert_eq!(objective.slots,slots);
     let metrics=host(objective.denoising_metrics.inner().reshape([JOINT_METRIC_VALUES]));
     assert!(metrics.iter().all(|value|value.is_finite()));
@@ -278,7 +278,7 @@ fn gaussian_diffusion_authentic_frozen_v9_resume_extract_smoke_gpu(){
         "previous_tensor_transfer":probe_resume.tensor_transfer.take()}));
     let updated_root=output.path.join("probe-updated");
     production_checkpoint::save_production_bundle(&updated_root,"latest",&model,&bundle.config,&bundle.tokenizer_files,&optimizer,
-        &crate::train::count_network::CountNetwork::initial(bundle.config.encoder.embedding.d_model,dre_relations::triplet_head::DOCUMENT_STATES,resume.rng_seed),&probe_resume).unwrap();
+        &crate::train::count_network::CountNetwork::initial(crate::train::count_network::feature_width(&bundle.config),dre_relations::triplet_head::DOCUMENT_STATES,resume.rng_seed),&probe_resume).unwrap();
     let updated=updated_root.join("latest");let after_clocks=adam_clocks(&updated.join(OPTIMIZER_FILE));
     assert_no_intrinsic_adam(&updated.join(OPTIMIZER_FILE),intrinsic_ids);
     assert_eq!(before_clocks.len(),after_clocks.len());
@@ -350,4 +350,50 @@ fn gaussian_diffusion_authentic_frozen_v9_resume_extract_smoke_gpu(){
     std::fs::write(output.path.join("report.json"),serde_json::to_vec_pretty(&report).unwrap()).unwrap();
     eprintln!("{}",json!({"kind":"authentic_frozen_v9_gpu_probe","deployment_candidate":false,
         "source_manifest_sha256":expected,"output":output.path,"probe_gradient_updates":1,"reverse_calls":TRAINING_TIMES}));
+}
+
+/// The converted H049 bundle with its own config and count network: one real document through
+/// one training objective and one 12-call extraction, so any width mismatch between the count
+/// network and the model shows up before a GPU pause.
+#[test]
+#[ignore="Converted H049 bundle CPU check; needs DRE_H049_BUNDLE and DRE_H049_RECORDS (prepared JSONL)"]
+fn converted_count_bundle_trains_and_extracts_one_real_document_cube_cpu(){
+    let source=PathBuf::from(std::env::var_os("DRE_H049_BUNDLE").expect("converted H049 bundle"));
+    let records=std::fs::read_to_string(std::env::var_os("DRE_H049_RECORDS").expect("prepared records")).unwrap();
+    let plain=Device::cpu();let device=plain.clone().autodiff();
+    let started=std::time::Instant::now();
+    let bundle=checkpoint_bundle::load_bundle(&source,&device).expect("strict converted bundle load");
+    bundle.config.validate().unwrap();
+    let network=crate::train::count_network::CountNetwork::load(&source).unwrap();
+    assert_eq!(network.input_width,crate::train::count_network::feature_width(&bundle.config));
+    let resume=checkpoint_bundle::verified_training_resume(&source,&bundle.manifest).unwrap();
+    let load_seconds=started.elapsed().as_secs_f64();
+    // The shortest of the first 64 records that keeps a gold fact after preparation.
+    let example=records.lines().take(64).filter_map(|line|{
+        let record:Record=serde_json::from_str(line).unwrap();
+        let labels=crate::schema_domain::schema_label_indices(&bundle.config,&record.source).unwrap();
+        crate::train::production_data::prepare_example(record,&bundle.tokenizer,&labels,bundle.config.train.max_document_tokens).unwrap()
+    }).filter(|example|!example.gold.is_empty()).min_by_key(|example|example.tokenized.len()).expect("a real document with gold facts");
+    let (occurrence,_)=finite_probe_occurrence(&example,&resume);
+    let slots=triplet_slot_count(&example);
+    let physical=PlannedMicrobatch{placement:vec![vec![0]],tokens:example.tokenized.len(),slots_per_row:slots,oversized_document:false};
+    let objective_started=std::time::Instant::now();
+    let relation_inventory=bundle.model.prepare_relation_inventory(&bundle.tokenizer,&bundle.config.ontology.relations,&device).unwrap();
+    let objective=crate::train::production_loop::triplet_objective(&bundle.model,&bundle.config,
+        std::slice::from_ref(&example),&physical,resume.next_step,resume.rng_seed,occurrence,
+        bundle.tokenizer.special_id("<pad>").unwrap(),&relation_inventory,&network,&device)
+        .expect("training objective with the converted count network");
+    let total=host(objective.total.clone().inner())[0];
+    assert!(total.is_finite());
+    let objective_seconds=objective_started.elapsed().as_secs_f64();
+    drop(objective);drop(relation_inventory);
+    let extractor=crate::extract::Extractor::new(bundle.config,bundle.model.valid(),bundle.tokenizer,network,plain.clone())
+        .expect("extractor accepts the converted count network");
+    let extraction_started=std::time::Instant::now();
+    let definitions=extractor.model.encode_relations(&extractor.tokenizer,&extractor.config.ontology.relations,&plain).unwrap();
+    let (extraction,_)=extractor.extract_with_gold_likelihood(&example,&definitions,None,crate::extract::ExtractionMode::ProposedEntities,None).unwrap();
+    assert_eq!(extraction.refinement.steps.len(),TRAINING_TIMES);
+    eprintln!("{}",json!({"kind":"h049_converted_bundle_cpu_check","bundle":source,"document":example.record.id,
+        "tokens":example.tokenized.len(),"gold_facts":example.gold.len(),"slots":slots,"objective_total":total,
+        "seconds":{"load":load_seconds,"objective":objective_seconds,"extraction":extraction_started.elapsed().as_secs_f64()}}));
 }
