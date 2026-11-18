@@ -444,7 +444,8 @@ mod tests {
 
         let step=|step:usize,factor_rank:Option<[Option<u32>;5]>|GoldFactorStep{step,best_slot:0,joint_log_p:-5.0,
             factor_log_p:[-1.0;5],factor_rank,factor_support:factor_rank.map(|_|[3;5]),training_slot:0,
-            training_joint_log_p:-5.0,training_factor_log_p:[-1.0;5]};
+            training_joint_log_p:-5.0,training_factor_log_p:[-1.0;5],training_slot_empty_log_p:-0.5,
+            rematched_slot:Some(0),rematched_joint_log_p:Some(-5.0),rematched_factor_log_p:Some([-1.0;5])};
         let likelihood=DocumentGoldLikelihood{unavailable:None,seconds:0.5,projection:Vec::new(),training_assignment:vec![0],joint_nll:vec![0.25;TRIPLET_STEPS],
             positive_nll:vec![0.2;TRIPLET_STEPS],conditional_empty_nll:vec![0.05;TRIPLET_STEPS],
             fixed_events:None,fixed_event_sha256_by_step:Vec::new(),

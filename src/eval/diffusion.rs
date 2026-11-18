@@ -4,7 +4,7 @@ use rand::{Rng,SeedableRng,rngs::StdRng};
 use serde::{Deserialize,Serialize};
 use serde_json::{Value,json};
 use crate::{RelationExtractorConfig,extract::Extraction,train::production_data::ProductionExample};
-use crate::train::production_loop::gold_likelihood::DocumentGoldLikelihood;
+use crate::train::production_loop::gold_likelihood::{DocumentGoldLikelihood,GoldFactorStep};
 use super::modes::{exact_entity_matches,percentile};
 
 #[derive(Debug,Clone,Serialize,Deserialize)]
@@ -22,26 +22,62 @@ pub(super) struct OutputStep {
     pub right_slots:u64,pub wrong_slots:u64,pub mixed_slots:u64,pub unjudged_slots:u64,
     pub counts:[u64;3],pub fixed_target_gold_log_p_sum:f64,pub fixed_target_gold_targets:u64,
     pub gold_likelihood_unavailable_documents:u64,
+    /// The same gold facts at training's one-to-one matching re-run on this step's frame.
+    pub rematched_gold_log_p_sum:f64,pub rematched_gold_targets:u64,
+    pub rematched_gold_likelihood_unavailable_documents:u64,
+    /// Gold facts whose re-matched slot differs from their step-one slot.
+    pub rematched_moved_targets:u64,
 }
+/// Mean gold log-probability at the step-one slots, then at each step's re-matched slots.
+const GOLD_LOG_P:[&str;2]=["fixed_target_gold_log_p","rematched_gold_log_p"];
 impl OutputStep {
     fn add(&mut self,other:&Self){
         macro_rules! sum {($($field:ident),*)=>{$(self.$field+=other.$field;)*}}
         sum!(documents,slots,emitted_slots,distinct_raw_facts,right_slots,wrong_slots,mixed_slots,unjudged_slots,
-            fixed_target_gold_log_p_sum,fixed_target_gold_targets,gold_likelihood_unavailable_documents);
+            fixed_target_gold_log_p_sum,fixed_target_gold_targets,gold_likelihood_unavailable_documents,
+            rematched_gold_log_p_sum,rematched_gold_targets,rematched_gold_likelihood_unavailable_documents,
+            rematched_moved_targets);
         for (a,b) in self.counts.iter_mut().zip(other.counts){*a+=b;}
     }
-    fn metrics(&self)->[f64;4]{
+    /// Both gold log-probability means in `GOLD_LOG_P` order; `None` without targets or with an unavailable document.
+    fn gold_log_p(&self)->[Option<f64>;2]{
+        let mean=|sum:f64,targets:u64,unavailable:u64|(targets>0&&unavailable==0).then(||sum/targets as f64);
+        [mean(self.fixed_target_gold_log_p_sum,self.fixed_target_gold_targets,self.gold_likelihood_unavailable_documents),
+            mean(self.rematched_gold_log_p_sum,self.rematched_gold_targets,self.rematched_gold_likelihood_unavailable_documents)]
+    }
+    fn metrics(&self)->[Option<f64>;5]{
         let [tp,fp,missed]=self.counts;
-        let ratio=|n:u64,d:u64|if d==0{0.0}else{n as f64/d as f64};
-        [ratio(tp,tp+fp),ratio(tp,tp+missed),ratio(2*tp,2*tp+fp+missed),
-            self.fixed_target_gold_log_p_sum/self.fixed_target_gold_targets.max(1) as f64]
+        let ratio=|n:u64,d:u64|Some(if d==0{0.0}else{n as f64/d as f64});
+        let [fixed,rematched]=self.gold_log_p();
+        [ratio(tp,tp+fp),ratio(tp,tp+missed),ratio(2*tp,2*tp+fp+missed),fixed,rematched]
     }
     fn report(&self)->Value{
-        let [precision,recall,f1,gold_log_p]=self.metrics();
+        let [precision,recall,f1,fixed,rematched]=self.metrics();
         json!({"step":self.step,"counts":self,"judged_only_precision":precision,"recall":recall,"f1":f1,
-            "fixed_target_gold_log_p":(self.fixed_target_gold_targets>0&&self.gold_likelihood_unavailable_documents==0).then_some(gold_log_p),
+            "fixed_target_gold_log_p":fixed,"rematched_gold_log_p":rematched,
             "emitted_facts_per_document":self.emitted_slots as f64/self.documents.max(1) as f64,
             "distinct_raw_facts_per_document":self.distinct_raw_facts as f64/self.documents.max(1) as f64})
+    }
+    /// One document's gold likelihood at this step: summed at the step-one slots and, separately,
+    /// at this step's re-matched slots. A nonfinite or missing value makes that sum unavailable.
+    fn add_gold_likelihood(&mut self,likelihood:Option<&DocumentGoldLikelihood>){
+        let steps=likelihood.filter(|l|l.unavailable.is_none()).and_then(|l|l.triples.iter()
+            .map(|triple|triple.steps.iter().find(|s|s.step==self.step)).collect::<Option<Vec<_>>>());
+        let sum=|value:fn(&GoldFactorStep)->Option<f32>|steps.as_ref().and_then(|steps|steps.iter()
+            .map(|step|value(step).map(f64::from).filter(|value|value.is_finite())).sum::<Option<f64>>());
+        let targets=steps.as_ref().map_or(0,|steps|steps.len() as u64);
+        match sum(|step|Some(step.training_joint_log_p)){
+            Some(total)=>{self.fixed_target_gold_targets=targets;self.fixed_target_gold_log_p_sum=total;}
+            None=>self.gold_likelihood_unavailable_documents=1,
+        }
+        match sum(|step|step.rematched_joint_log_p){
+            Some(total)=>{
+                self.rematched_gold_targets=targets;self.rematched_gold_log_p_sum=total;
+                self.rematched_moved_targets=steps.iter().flatten()
+                    .filter(|step|step.rematched_slot!=Some(step.training_slot)).count() as u64;
+            }
+            None=>self.rematched_gold_likelihood_unavailable_documents=1,
+        }
     }
 }
 #[derive(Debug,Clone,Default,Serialize,Deserialize)]
@@ -91,60 +127,91 @@ impl DiffusionDocument {
             }
             summary.distinct_raw_facts=raw.len() as u64;
             summary.counts=[predicted.intersection(&gold).count() as u64,predicted.difference(&gold).count() as u64,gold.difference(&predicted).count() as u64];
-            let measured=likelihood.filter(|l|l.unavailable.is_none()).and_then(|l|l.triples.iter().map(|triple|
-                triple.steps.iter().find(|s|s.step==readout.step).map(|s|f64::from(s.training_joint_log_p)))
-                .collect::<Option<Vec<_>>>());
-            if let Some(values)=measured.filter(|values|values.iter().all(|v|v.is_finite())){
-                summary.fixed_target_gold_targets=values.len() as u64;
-                summary.fixed_target_gold_log_p_sum=values.iter().sum();
-            }else{summary.gold_likelihood_unavailable_documents=1;}
+            summary.add_gold_likelihood(likelihood);
             result.steps.push(summary);
         }
         result
     }
 }
 
-pub(super) fn report<'a>(documents:impl IntoIterator<Item=&'a DiffusionDocument>,samples:usize,seed:u64)->Value{
-    let documents=documents.into_iter().collect::<Vec<_>>();
-    let mut totals=BTreeMap::<usize,OutputStep>::new();
-    let mut sources=BTreeMap::<&str,BTreeMap<usize,OutputStep>>::new();
+/// Documents with steps, grouped by canonical document hash.
+fn clusters<'a>(documents:impl IntoIterator<Item=&'a DiffusionDocument>)->Vec<Vec<&'a DiffusionDocument>>{
     let mut clusters=BTreeMap::<&str,Vec<&DiffusionDocument>>::new();
-    for document in &documents{
-        if document.steps.is_empty(){continue;}
+    for document in documents.into_iter().filter(|document|!document.steps.is_empty()){
         clusters.entry(&document.record_sha256).or_default().push(document);
+    }
+    clusters.into_values().collect()
+}
+
+/// Per-step totals; both gold log-probabilities carry canonical-document bootstrap intervals.
+fn step_table(clusters:&[Vec<&DiffusionDocument>],samples:usize,seed:u64)->Vec<Value>{
+    let add=|totals:&mut BTreeMap<usize,OutputStep>,document:&DiffusionDocument|for step in &document.steps{
+        totals.entry(step.step).or_insert_with(||OutputStep{step:step.step,..Default::default()}).add(step);
+    };
+    let mut totals=BTreeMap::new();
+    for document in clusters.iter().flatten(){add(&mut totals,document);}
+    let mut draws=totals.keys().map(|&step|(step,[Vec::with_capacity(samples),Vec::with_capacity(samples)])).collect::<BTreeMap<_,_>>();
+    let mut rng=StdRng::seed_from_u64(seed);
+    for _ in 0..samples{
+        let mut sample=BTreeMap::new();
+        for _ in 0..clusters.len(){for document in &clusters[rng.random_range(0..clusters.len())]{add(&mut sample,document);}}
+        for (step,total) in &sample{
+            for (draw,value) in draws.get_mut(step).expect("resampled steps are observed").iter_mut().zip(total.gold_log_p()){
+                draw.extend(value);
+            }
+        }
+    }
+    totals.values().map(|total|{
+        let mut row=total.report();
+        let step_draws=draws.remove(&total.step).expect("every observed step has draws");
+        for ((name,value),mut values) in GOLD_LOG_P.into_iter().zip(total.gold_log_p()).zip(step_draws){
+            values.sort_by(f64::total_cmp);
+            row[format!("{name}_ci95")]=if value.is_some()&&!values.is_empty()
+                {json!([percentile(&values,0.025),percentile(&values,0.975)])}else{Value::Null};
+        }
+        row
+    }).collect()
+}
+
+pub(super) fn report<'a>(documents:impl IntoIterator<Item=&'a DiffusionDocument>,samples:usize,seed:u64)->Value{
+    let clusters=clusters(documents);
+    let mut totals=BTreeMap::<usize,OutputStep>::new();
+    let mut sources=BTreeMap::<&str,Vec<&DiffusionDocument>>::new();
+    for document in clusters.iter().flatten(){
+        sources.entry(&document.source).or_default().push(document);
         for step in &document.steps{
             totals.entry(step.step).or_insert_with(||OutputStep{step:step.step,..Default::default()}).add(step);
-            sources.entry(&document.source).or_default().entry(step.step)
-                .or_insert_with(||OutputStep{step:step.step,..Default::default()}).add(step);
         }
     }
     let paired=totals.first_key_value().zip(totals.last_key_value()).filter(|((first,_),(last,_))|first!=last).map(|((&first,a),(&last,b))|{
-        let groups=clusters.values().filter(|docs|docs.iter().all(|d|d.steps.iter().any(|s|s.step==first)&&d.steps.iter().any(|s|s.step==last))).collect::<Vec<_>>();
-        let mut rng=StdRng::seed_from_u64(seed);let mut draws:[Vec<f64>;4]=std::array::from_fn(|_|Vec::with_capacity(samples));
+        let groups=clusters.iter().filter(|docs|docs.iter().all(|d|d.steps.iter().any(|s|s.step==first)&&d.steps.iter().any(|s|s.step==last))).collect::<Vec<_>>();
+        let mut rng=StdRng::seed_from_u64(seed);let mut draws:[Vec<f64>;5]=std::array::from_fn(|_|Vec::with_capacity(samples));
         for _ in 0..samples{
             let mut pair=[OutputStep::default(),OutputStep::default()];
             for _ in 0..groups.len(){for document in groups[rng.random_range(0..groups.len())]{
                 for (index,step) in [first,last].into_iter().enumerate(){pair[index].add(document.steps.iter().find(|s|s.step==step).expect("paired cluster"));}
             }}
-            for (index,((draw,last),first)) in draws.iter_mut().zip(pair[1].metrics()).zip(pair[0].metrics()).enumerate(){
-                // A resample containing no targets has no likelihood difference.
-                if index<3||pair.iter().all(|step|step.fixed_target_gold_targets>0&&step.gold_likelihood_unavailable_documents==0){
-                    draw.push(last-first);
-                }
+            // A resample containing no targets has no likelihood difference.
+            for (draw,(last,first)) in draws.iter_mut().zip(pair[1].metrics().into_iter().zip(pair[0].metrics())){
+                if let (Some(last),Some(first))=(last,first){draw.push(last-first);}
             }
         }
         let mut differences=BTreeMap::new();
-        for (((name,mut values),last),first) in ["judged_only_precision","recall","f1","fixed_target_gold_log_p"].into_iter().zip(draws).zip(b.metrics()).zip(a.metrics()){
+        let names=["judged_only_precision","recall","f1"].into_iter().chain(GOLD_LOG_P);
+        for ((name,mut values),(last,first)) in names.zip(draws).zip(b.metrics().into_iter().zip(a.metrics())){
             values.sort_by(f64::total_cmp);
-            let available=!values.is_empty()&&(name!="fixed_target_gold_log_p"||(a.fixed_target_gold_targets>0&&b.fixed_target_gold_targets>0&&a.gold_likelihood_unavailable_documents==0&&b.gold_likelihood_unavailable_documents==0));
-            differences.insert(name,if available{json!({"last_minus_first":last-first,"ci95":[percentile(&values,0.025),percentile(&values,0.975)],"bootstrap_samples":values.len()})}else{Value::Null});
+            differences.insert(name,match (last,first){
+                (Some(last),Some(first)) if !values.is_empty()=>json!({"last_minus_first":last-first,
+                    "ci95":[percentile(&values,0.025),percentile(&values,0.975)],"bootstrap_samples":values.len()}),
+                _=>Value::Null,
+            });
         }
         json!({"first_step":first,"last_step":last,"canonical_document_clusters":groups.len(),"differences":differences})
     });
-    json!({"per_step":totals.values().map(OutputStep::report).collect::<Vec<_>>(),
-        "by_source":sources.into_iter().map(|(source,steps)|(source,steps.values().map(OutputStep::report).collect::<Vec<_>>())).collect::<BTreeMap<_,_>>(),
-        "paired_first_last":paired,"bootstrap":{"samples":samples,"seed":seed,"unit":"canonical document hash clusters; paired first/last draws"},
-        "semantics":"slot outputs and distinct raw facts are separate; judged triples deduplicated per document; unknown endpoints/pairs remain unjudged even on ReDocRED; precision is judged-only, never annotation-complete; fixed target is the complete gold alternative event at the slot assigned on step one, unchanged across steps; bootstrap covers documents, not checkpoint uncertainty"})
+    json!({"per_step":step_table(&clusters,samples,seed),
+        "by_source":sources.into_iter().map(|(source,documents)|(source,step_table(&self::clusters(documents),samples,seed))).collect::<BTreeMap<_,_>>(),
+        "paired_first_last":paired,"bootstrap":{"samples":samples,"seed":seed,"unit":"canonical document hash clusters; paired first/last draws; per-step gold log-probability intervals resample the same clusters"},
+        "semantics":"slot outputs and distinct raw facts are separate; judged triples deduplicated per document; unknown endpoints/pairs remain unjudged even on ReDocRED; precision is judged-only, never annotation-complete; fixed target is the complete gold alternative event at the slot assigned on step one, unchanged across steps (fixed_target_gold_log_p); rematched_gold_log_p scores the same gold facts at training's one-to-one matching re-run on each step's frame, so a fact whose probability moves to another slot is not counted as lost, and rematched_moved_targets counts facts whose re-matched slot differs from the step-one slot; bootstrap covers documents, not checkpoint uncertainty"})
 }
 
 #[cfg(test)]
@@ -170,5 +237,40 @@ mod tests{
         assert_eq!(likelihood["ci95"],json!([1.0,1.0]));
         assert!(likelihood["bootstrap_samples"].as_u64().unwrap()<100);
         assert!(report([&empty],100,42)["paired_first_last"]["differences"]["fixed_target_gold_log_p"].is_null());
+    }
+
+    #[test]
+    fn per_step_report_puts_rematched_gold_beside_step_one_slots_with_intervals_cpu(){
+        use crate::train::production_loop::gold_likelihood::GoldTripleLikelihood;
+        let fact=|step:usize,training:f32,rematched_slot:Option<usize>,rematched:f32|GoldFactorStep{step,best_slot:0,
+            joint_log_p:rematched,factor_log_p:[0.0;5],factor_rank:None,factor_support:None,training_slot:0,
+            training_joint_log_p:training,training_factor_log_p:[0.0;5],training_slot_empty_log_p:-0.1,
+            rematched_slot,rematched_joint_log_p:rematched_slot.map(|_|rematched),rematched_factor_log_p:rematched_slot.map(|_|[0.0;5])};
+        // The first fact's probability moves from its step-one slot 0 to slot 2; the second stays in slot 1.
+        let mut likelihood=DocumentGoldLikelihood{training_assignment:vec![0,1],triples:vec![
+            GoldTripleLikelihood{triple:[0,1,2],steps:vec![fact(1,-1.0,Some(0),-1.0),fact(12,-6.0,Some(2),-1.0)]},
+            GoldTripleLikelihood{triple:[1,2,2],steps:vec![fact(1,-2.0,Some(0),-2.0),fact(12,-2.0,Some(0),-2.0)]}],..Default::default()};
+        likelihood.triples[1].steps.iter_mut().for_each(|step|{step.training_slot=1;step.rematched_slot=Some(1);});
+        let steps=[1,12].map(|step|{let mut row=OutputStep{step,documents:1,..Default::default()};row.add_gold_likelihood(Some(&likelihood));row});
+        assert_eq!(steps.each_ref().map(|row|(row.fixed_target_gold_log_p_sum,row.rematched_gold_log_p_sum,row.rematched_moved_targets)),
+            [(-3.0,-3.0,0),(-8.0,-3.0,1)]);
+        let document=DiffusionDocument{record_sha256:"moved".into(),source:"redocred".into(),rows:Vec::new(),steps:steps.to_vec()};
+        let other=DiffusionDocument{record_sha256:"other".into(),..document.clone()};
+        let result=report([&document,&other],50,7);
+        let differences=&result["paired_first_last"]["differences"];
+        assert_eq!(differences["fixed_target_gold_log_p"]["last_minus_first"],-2.5,"step-one slots report the move as a loss");
+        assert_eq!(differences["rematched_gold_log_p"]["last_minus_first"],0.0,"re-matched slots keep the moved fact");
+        assert_eq!(differences["rematched_gold_log_p"]["ci95"],json!([0.0,0.0]));
+        for table in [&result["per_step"],&result["by_source"]["redocred"]]{
+            let last=&table[1];
+            assert_eq!((last["fixed_target_gold_log_p"].as_f64(),last["rematched_gold_log_p"].as_f64()),(Some(-4.0),Some(-1.5)));
+            assert_eq!((last["fixed_target_gold_log_p_ci95"].clone(),last["rematched_gold_log_p_ci95"].clone()),(json!([-4.0,-4.0]),json!([-1.5,-1.5])));
+            assert_eq!(last["counts"]["rematched_moved_targets"],2);
+        }
+        // A step without a finite re-matching leaves only the re-matched number unavailable.
+        likelihood.triples[0].steps[1].rematched_slot=None;likelihood.triples[0].steps[1].rematched_joint_log_p=None;
+        let mut row=OutputStep{step:12,..Default::default()};row.add_gold_likelihood(Some(&likelihood));
+        assert_eq!(row.gold_log_p(),[Some(-4.0),None]);
+        assert_eq!((row.rematched_gold_likelihood_unavailable_documents,row.gold_likelihood_unavailable_documents),(1,0));
     }
 }
