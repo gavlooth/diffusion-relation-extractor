@@ -18,20 +18,24 @@ pub(super) enum DenoisingMetric {
     SameEntityLoss, DuplicateLoss, EvidenceLoss, QueryRows, DetachedPasses,
     ProbabilityClamps, DirectDocuments, OwnDocuments, CompletionEntropy,
     CompleteCe, ObservedCe, DirectBound, OwnObservedLoss, PositiveObservedCe,
-    EmptyObservedCe, UnknownCompletionCe, PositiveTargets, EmptyTargets,
+    EmptyObservedCe, CompleteMinusObservedCe, PositiveTargets, EmptyTargets,
     UnknownSlots, PartialNegativeLoss, SourceFalseLoss, RequestedPrefixCalls,
     ExecutedPrefixCalls, NonfiniteFailures, SeedConfidentWrongFields,
     AttachedStateConfidentWrongFields, PrefixConfidentErrorRecoveries,
     PrefixConfidentErrorsRemaining, Count,
 }
-
+/// Logged per-update sums divided by logical documents. `completion_entropy` is the sampled
+/// whole-document -log r of the one completion actually drawn per document (both branches), not a
+/// per-slot or exact entropy. `complete_minus_observed_ce` is complete_ce - observed_ce on both
+/// branches: it includes the cost of naming one gold mention alternative, so it is nonzero even
+/// for documents without unlabelled slots.
 const METRIC_NAMES: [&str; DenoisingMetric::Count as usize] = [
     "main_objective", "known_targets", "invalid_draws", "total_draws", "coverage_loss",
     "negative_tuple_complement_loss", "same_entity_loss", "duplicate_loss", "evidence_loss",
     "executed_query_rows", "detached_passes", "draw_probability_roundoff_clamps",
     "direct_documents", "own_documents", "completion_entropy", "complete_ce", "observed_ce",
     "direct_bound", "own_observed_loss", "positive_observed_ce", "conditional_empty_observed_ce",
-    "unknown_completion_ce", "positive_targets", "empty_targets", "unknown_slots",
+    "complete_minus_observed_ce", "positive_targets", "empty_targets", "unknown_slots",
     "explicit_partial_negative_loss", "source_false_loss", "requested_prefix_calls",
     "executed_prefix_calls", "nonfinite_failures", "seed_confident_wrong_fields",
     "attached_state_confident_wrong_fields", "prefix_confident_error_recoveries",

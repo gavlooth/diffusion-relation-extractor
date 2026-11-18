@@ -1140,7 +1140,7 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
                 (M::OwnDocuments,(!draw.direct) as u8 as f32),(M::CompletionEntropy,-log_r*weight),
                 (M::CompleteCe,complete*weight),(M::ObservedCe,observed*weight),
                 (M::PositiveObservedCe,positive*weight),(M::EmptyObservedCe,(observed-positive)*weight),
-                (M::UnknownCompletionCe,(complete-observed)*weight),
+                (M::CompleteMinusObservedCe,(complete-observed)*weight),
                 (M::PositiveTargets,gold[index].len() as f32),(M::EmptyTargets,events.empty_counts[index] as f32),
                 (M::UnknownSlots,(document.queries.len()-gold[index].len()-events.empty_counts[index]) as f32),
                 (M::RequestedPrefixCalls,draw.prefix() as f32),(M::ExecutedPrefixCalls,executed_prefix[index] as f32)] {
