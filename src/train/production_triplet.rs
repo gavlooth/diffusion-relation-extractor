@@ -777,8 +777,9 @@ fn confident_errors(state: &FieldState, sets: &SlotSets, documents: &[Document],
     }
     let (targets, valid) = canonical_clean_targets(state, &sets.reference, &assignments, no_relation)?;
     let (wrong, correct) = state_error_flags(state, &targets, &valid);
-    let flags = |value: Tensor<2, Bool>| value.inner().into_data().to_vec::<bool>().map_err(|error| format!("confident error flags: {error:?}"));
-    let (wrong, correct) = (flags(wrong)?, flags(correct)?);
+    // Bool storage differs by backend (u8 on CUDA), so read the flags back as floats.
+    let flags = |value: Tensor<2, Bool>| host(value.float().inner()).into_iter().map(|flag| flag > 0.5).collect::<Vec<bool>>();
+    let (wrong, correct) = (flags(wrong), flags(correct));
     let mut result = BTreeMap::new();
     for document in documents {
         for (slot, owner) in sets.document_owners(document.row, document.document).enumerate() {
