@@ -63,7 +63,8 @@ fn production_update(model:RelationExtractor,config:&RelationExtractorConfig,exa
         slots_per_row:slots,oversized_document:false};
     let relation_inventory=model.prepare_relation_inventory(tokenizer,&config.ontology.relations,device).unwrap();
     let mut objective=crate::train::production_loop::triplet_objective(&model,config,
-        std::slice::from_ref(example),&physical,update,seed,0,tokenizer.special_id("<pad>").unwrap(),&relation_inventory,device)
+        std::slice::from_ref(example),&physical,update,seed,0,tokenizer.special_id("<pad>").unwrap(),&relation_inventory,
+        &crate::train::completion_prior::CompletionPrior::initial(config.encoder.embedding.d_model,seed),device)
         .expect("real native production objective and streaming encoder backward");
     let total=host(objective.total.inner())[0];
     assert!(total.is_finite());
@@ -250,7 +251,8 @@ fn gaussian_diffusion_native_conversion_train_extract_smoke_gpu(){
     let intrinsic_ids=[model.denoiser.joint_circuit.initial_log_weights.id,model.denoiser.joint_circuit.transition_log_weights.id];
     let resume=resume_state(&example,&config,&production_options,&loader);
     let native_root=root.path.join("native");
-    production_checkpoint::save_production_bundle(&native_root,"latest",&model,&config,&tokenizer_files,&optimizer,&resume).unwrap();
+    production_checkpoint::save_production_bundle(&native_root,"latest",&model,&config,&tokenizer_files,&optimizer,
+        &crate::train::completion_prior::CompletionPrior::initial(config.encoder.embedding.d_model,1),&resume).unwrap();
     assert_no_intrinsic_adam(&native_root.join("latest").join(OPTIMIZER_FILE),intrinsic_ids);
     drop(model);drop(optimizer);device.sync().unwrap();
     let bundle=checkpoint_bundle::load_bundle(&native_root.join("latest"),&device).expect("strict complete native model load");
@@ -290,7 +292,7 @@ fn gaussian_diffusion_native_conversion_train_extract_smoke_gpu(){
     next_resume.loader=serde_json::to_value(loader.snapshot()).unwrap();drop(loader);
     let trained_root=root.path.join("trained");
     production_checkpoint::save_production_bundle(&trained_root,"latest",&model,&bundle.config,
-        &bundle.tokenizer_files,&optimizer,&next_resume).unwrap();
+        &bundle.tokenizer_files,&optimizer,&crate::train::completion_prior::CompletionPrior::initial(bundle.config.encoder.embedding.d_model,1),&next_resume).unwrap();
     let trained_dir=trained_root.join("latest");
     assert_next_adam(&trained_dir.join(OPTIMIZER_FILE),&fresh,retained);
     assert_no_intrinsic_adam(&trained_dir.join(OPTIMIZER_FILE),intrinsic_ids);

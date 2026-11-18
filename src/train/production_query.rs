@@ -108,6 +108,8 @@ pub(crate) struct JointObjective {
     pub circuit_flows:Option<dre_relations::joint_circuit::LogCircuitFlows>,
     pub tokens:usize,pub slots:usize,pub byte_classes:usize,
     pub timing:dre_core::profile::PhaseMeasurement,pub denoising_wall_seconds:[f64;JOINT_METRIC_PASSES],
+    /// H047 exhaustive count examples and unlabelled-slot brake summary of this microbatch.
+    pub completion_prior:crate::train::completion_prior::CompletionPriorUpdate,
     #[cfg(test)]
     pub source_adjoints:Option<[Tensor<3>;2]>,
     #[cfg(test)]
@@ -118,7 +120,7 @@ impl JointObjective {
         Self {total:Tensor::zeros([1],device),
             denoising_metrics:Tensor::zeros([JOINT_METRIC_PASSES,JOINT_METRIC_WIDTH],device),
             gradients:None,circuit_flows:None,tokens,slots:0,byte_classes:0,
-            timing:Default::default(),denoising_wall_seconds:[0.0;JOINT_METRIC_PASSES],
+            timing:Default::default(),denoising_wall_seconds:[0.0;JOINT_METRIC_PASSES],completion_prior:Default::default(),
             #[cfg(test)]
             source_adjoints:None,
             #[cfg(test)]
@@ -136,8 +138,9 @@ pub(crate) fn triplet_plans(examples:&[ProductionExample],limits:&MicrobatchLimi
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn triplet_objective(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[ProductionExample],
     physical:&PlannedMicrobatch,step:usize,rng_seed:u64,occurrence_offset:usize,pad:u32,
-    relation_inventory:&crate::model::PreparedRelationInventory,device:&Device)->Result<JointObjective,String> {
-    triplet::objective(model,config,examples,physical,step,rng_seed,occurrence_offset,pad,relation_inventory,device)
+    relation_inventory:&crate::model::PreparedRelationInventory,prior:&crate::train::completion_prior::CompletionPrior,
+    device:&Device)->Result<JointObjective,String> {
+    triplet::objective(model,config,examples,physical,step,rng_seed,occurrence_offset,pad,relation_inventory,prior,device)
 }
 
 #[cfg(test)]

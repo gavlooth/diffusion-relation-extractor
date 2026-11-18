@@ -5,7 +5,7 @@ use serde_json::{Value,json};
 use crate::{RelationExtractor,RelationExtractorConfig,extract::{integration_probe::GoldRelation,ExtractionMode,Extractor}};
 use crate::train::{checkpoint_bundle::load_bundle,production_checkpoint::{read_resume,production_optimizer,OPTIMIZER_FILE},
     production_data::{ProductionExample,prepare_example},production_loop::{ProductionOptions,triplet_objective,triplet_plans},
-    production_gradient::clip_neural_gradients,
+    production_gradient::clip_neural_gradients,completion_prior::{CompletionPrior,CompletionPriorUpdate},
     production_circuit_optimizer::{accumulate_circuit_flows,prepare_circuit_update,CIRCUIT_REACH_POLICY}};
 
 fn env_path(name:&str,default:&str)->PathBuf{std::env::var_os(name).map(PathBuf::from).unwrap_or_else(||default.into())}
@@ -21,12 +21,12 @@ fn corpus(tokenizer:&dre_text::SentencePieceTokenizer,config:&RelationExtractorC
 }
 
 fn nll(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[ProductionExample],options:&ProductionOptions,
-    tokenizer:&dre_text::SentencePieceTokenizer,step:usize,rng_seed:u64,device:&Device)->f64{
+    tokenizer:&dre_text::SentencePieceTokenizer,prior:&CompletionPrior,step:usize,rng_seed:u64,device:&Device)->f64{
     let mut nll=0.0;let pad=tokenizer.special_id("<pad>").unwrap();
     let relation_inventory=model.prepare_relation_inventory(tokenizer,&config.ontology.relations,device).unwrap();
     for (micro,physical) in triplet_plans(examples,&options.packing_limits(config)).unwrap().iter().enumerate(){
         device.seed(crate::train::production_loop::seed(rng_seed,step,micro));
-        let objective=triplet_objective(model,config,examples,physical,step,rng_seed,0,pad,&relation_inventory,device).unwrap();
+        let objective=triplet_objective(model,config,examples,physical,step,rng_seed,0,pad,&relation_inventory,prior,device).unwrap();
         let width=objective.denoising_metrics.dims()[1];
         let values=objective.denoising_metrics.inner().into_data().try_to_vec_as::<f32>().unwrap();
         nll+=values.chunks_exact(width).map(|step|f64::from(step[0])).sum::<f64>();
@@ -119,6 +119,7 @@ fn checkpoint_training_extraction_gpu(){
     let plain=dre_core::gpu_device();let device=plain.clone().autodiff();
     let bundle=load_bundle(&bundle_path,&device).unwrap();let config=bundle.config;
     let state=read_resume(&bundle_path).unwrap();let mut model=bundle.model;
+    let mut prior=CompletionPrior::load(&bundle_path).unwrap();
     model.encoder=model.encoder.set_require_grad(!config.train.freeze_encoder);
     model.encoder_bank_projection=model.encoder_bank_projection.set_require_grad(!config.train.freeze_encoder);
     model.relation_definition_projection=model.relation_definition_projection.set_require_grad(!config.train.freeze_encoder);
@@ -137,13 +138,14 @@ fn checkpoint_training_extraction_gpu(){
     let batch=crate::train::production_recovery::batch_identity(&examples);
     for update in 0..updates{
         let time=Instant::now();let step=state.next_step+update;let mut accumulated=GradientsParams::new();
-        let mut update_nll=0.0;let mut circuit_flows=None;
+        let mut update_nll=0.0;let mut circuit_flows=None;let mut prior_update=CompletionPriorUpdate::default();
         burn::cubecl::cuda::reset_cuda_memory_peaks();
         let relation_inventory=model.prepare_relation_inventory(&bundle.tokenizer,&config.ontology.relations,&device).unwrap();
         for (micro,physical) in plans.iter().enumerate(){
             recovery.enter(&batch,step,physical,&examples);
             device.seed(crate::train::production_loop::seed(state.rng_seed,step,micro));
-            let mut objective=triplet_objective(&model,&config,&examples,physical,step,state.rng_seed,0,pad,&relation_inventory,&device).unwrap();
+            let mut objective=triplet_objective(&model,&config,&examples,physical,step,state.rng_seed,0,pad,&relation_inventory,&prior,&device).unwrap();
+            prior_update.merge(std::mem::take(&mut objective.completion_prior));
             let width=objective.denoising_metrics.dims()[1];
             let metrics=objective.denoising_metrics.inner().into_data().try_to_vec_as::<f32>().unwrap();
             update_nll+=metrics.chunks_exact(width).map(|step|f64::from(step[0])).sum::<f64>();
@@ -158,6 +160,7 @@ fn checkpoint_training_extraction_gpu(){
         recovery.finish_gradient_clip(&model,&gradients);
         assert!(norm.is_finite());let rate=state.learning_rate(&config.train.optimizer,step)*scale;rates.push(rate);
         model=circuit_update.apply(optimizer.step(rate,model,gradients));recovery.finish_optimizer(&model);
+        prior.online_step(&prior_update.examples).unwrap();
         let cleanup_started=Instant::now();
         device.memory_cleanup();
         let cleanup_seconds=cleanup_started.elapsed().as_secs_f64();
@@ -168,7 +171,7 @@ fn checkpoint_training_extraction_gpu(){
             "seconds":seconds,"nll":update_nll,"gradient_norm":norm,"cleanup_seconds":cleanup_seconds}));
         eprintln!("INTEGRATION_UPDATE {}",memory.last().unwrap());
     }
-    let after_nll=nll(&model,&config,&examples,&options,&bundle.tokenizer,state.next_step,state.rng_seed,&device);
+    let after_nll=nll(&model,&config,&examples,&options,&bundle.tokenizer,&prior,state.next_step,state.rng_seed,&device);
     let after=extraction(&model,&config,&examples,&bundle.tokenizer_files.model_bytes,&plain);
     let consistency=[&before,&after].into_iter().all(|measurement|
         measurement["circuit_gold_first_slots"].as_u64().unwrap()>0

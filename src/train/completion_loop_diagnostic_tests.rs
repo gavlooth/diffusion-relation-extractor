@@ -244,6 +244,7 @@ fn native_completion_loop_diagnostic()->Result<(),String>{
     let mut config=config;config.train.freeze_encoder=true;
     let cohort_value:Value=json_read(&cohort)?;
     let device=dre_core::gpu_device().autodiff();let bundle=load_bundle(&input,&device).map_err(|e|e.to_string())?;
+    let prior=crate::train::completion_prior::CompletionPrior::load(&input)?;
     let mut model=bundle.model;
     // These leaves are outside the requested relation-head norm. Detach only their
     // upstream graphs; their numerical forward outputs are unchanged.
@@ -265,7 +266,7 @@ fn native_completion_loop_diagnostic()->Result<(),String>{
             for (micro,physical) in plans.iter().enumerate() {
                 CAPTURE.with(|slot|*slot.borrow_mut()=Some(Capture{component,..Default::default()}));
                 device.seed(seed(resume.rng_seed,8000+batch_index,micro));
-                let objective=objective(&model,&config,&examples,physical,8000+batch_index,resume.rng_seed,0,pad,&inventory,&device)?;
+                let objective=objective(&model,&config,&examples,physical,8000+batch_index,resume.rng_seed,0,pad,&inventory,&prior,&device)?;
                 let capture=CAPTURE.with(|slot|slot.borrow_mut().take().unwrap());rows.extend(capture.rows);
                 accumulator.accumulate(&model,objective.gradients.ok_or("missing CE adjoints")?);
             }
@@ -291,7 +292,8 @@ fn localisation_path(key:&str)->Result<PathBuf,String>{
     std::env::var(format!("DRE_DRIFT_LOCALISATION_{key}")).map(PathBuf::from).map_err(|e|format!("DRE_DRIFT_LOCALISATION_{key}: {e}"))}
 
 struct Loaded { model:RelationExtractor,config:RelationExtractorConfig,resume:ResumeState,
-    tokenizer:dre_text::SentencePieceTokenizer,options:ProductionOptions,identity:Value }
+    tokenizer:dre_text::SentencePieceTokenizer,options:ProductionOptions,identity:Value,
+    prior:crate::train::completion_prior::CompletionPrior }
 /// `trainable` follows production (encoder and projections train unless the bundle freezes them);
 /// otherwise their upstream graphs are detached as in the measure mode, with unchanged forward values.
 fn load_input(input:&Path,device:&Device,trainable:bool)->Result<Loaded,String>{
@@ -305,7 +307,8 @@ fn load_input(input:&Path,device:&Device,trainable:bool)->Result<Loaded,String>{
     let options:ProductionOptions=serde_json::from_value(resume.recorded_options.clone()).map_err(|e|e.to_string())?;
     let identity=json!({"bundle":input,"step":resume.next_step,"model_sha256":checksum(&input.join("model.bpk")).map_err(|e|e.to_string())?,
         "manifest_sha256":checksum(&input.join("manifest.json")).map_err(|e|e.to_string())?});
-    Ok(Loaded{model,config,resume,tokenizer:bundle.tokenizer,options,identity})
+    let prior=crate::train::completion_prior::CompletionPrior::load(input)?;
+    Ok(Loaded{model,config,resume,tokenizer:bundle.tokenizer,options,identity,prior})
 }
 fn record_examples(records:&Value,loaded:&Loaded)->Result<Vec<ProductionExample>,String>{
     let labels=crate::schema_domain::native_label_indices(&loaded.config.ontology)?;
@@ -329,7 +332,7 @@ fn forward_rows(model:&RelationExtractor,loaded:&Loaded,examples:&[ProductionExa
     for (micro,physical) in plans.iter().enumerate() {
         CAPTURE.with(|slot|*slot.borrow_mut()=Some(Capture{stop:true,fixed:fixed.map(|events|events[micro].clone()),..Default::default()}));
         device.seed(seed(loaded.resume.rng_seed,step,micro));
-        let result=objective(model,&loaded.config,examples,physical,step,loaded.resume.rng_seed,0,pad,&inventory,device);
+        let result=objective(model,&loaded.config,examples,physical,step,loaded.resume.rng_seed,0,pad,&inventory,&loaded.prior,device);
         let capture=CAPTURE.with(|slot|slot.borrow_mut().take()).ok_or("diagnostic capture lost")?;
         match result {Err(error) if error==FORWARD_ONLY=>{},Err(error)=>return Err(error),
             Ok(_)=>return Err("forward-only measurement did not stop at the completion hook".into())}
@@ -348,7 +351,7 @@ fn part_gradients(model:&RelationExtractor,loaded:&Loaded,examples:&[ProductionE
         let mut accumulator=GradientsAccumulator::<RelationExtractor>::new();let (mut flows,mut loss)=(None,0.0);
         for (micro,physical) in plans.iter().enumerate() {
             device.seed(seed(loaded.resume.rng_seed,step,micro));
-            let mut objective=objective(model,&loaded.config,examples,physical,step,loaded.resume.rng_seed,0,pad,&inventory,device)?;
+            let mut objective=objective(model,&loaded.config,examples,physical,step,loaded.resume.rng_seed,0,pad,&inventory,&loaded.prior,device)?;
             loss+=f64::from(host(objective.total.clone().inner())[0]);
             if let Some(next)=objective.circuit_flows.take() {accumulate_circuit_flows(&mut flows,next,states)?;}
             accumulator.accumulate(model,objective.gradients.take().ok_or("missing adjoints")?);

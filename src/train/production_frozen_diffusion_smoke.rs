@@ -230,7 +230,8 @@ fn gaussian_diffusion_authentic_frozen_v9_resume_extract_smoke_gpu(){
     let relation_inventory=bundle.model.prepare_relation_inventory(&bundle.tokenizer,&bundle.config.ontology.relations,&device).unwrap();
     let mut objective=crate::train::production_loop::triplet_objective(&bundle.model,&bundle.config,
         std::slice::from_ref(&example),&physical,resume.next_step,resume.rng_seed,occurrence,
-        bundle.tokenizer.special_id("<pad>").unwrap(),&relation_inventory,&device).unwrap();
+        bundle.tokenizer.special_id("<pad>").unwrap(),&relation_inventory,
+        &crate::train::completion_prior::CompletionPrior::initial(bundle.config.encoder.embedding.d_model,resume.rng_seed),&device).unwrap();
     assert!(host(objective.total.inner())[0].is_finite());assert_eq!(objective.slots,slots);
     let metrics=host(objective.denoising_metrics.inner().reshape([JOINT_METRIC_VALUES]));
     assert!(metrics.iter().all(|value|value.is_finite()));
@@ -276,7 +277,8 @@ fn gaussian_diffusion_authentic_frozen_v9_resume_extract_smoke_gpu(){
         "source_manifest_sha256":expected,"production_optimizer_step":resume.next_step,"probe_optimizer_updates":1,
         "previous_tensor_transfer":probe_resume.tensor_transfer.take()}));
     let updated_root=output.path.join("probe-updated");
-    production_checkpoint::save_production_bundle(&updated_root,"latest",&model,&bundle.config,&bundle.tokenizer_files,&optimizer,&probe_resume).unwrap();
+    production_checkpoint::save_production_bundle(&updated_root,"latest",&model,&bundle.config,&bundle.tokenizer_files,&optimizer,
+        &crate::train::completion_prior::CompletionPrior::initial(bundle.config.encoder.embedding.d_model,resume.rng_seed),&probe_resume).unwrap();
     let updated=updated_root.join("latest");let after_clocks=adam_clocks(&updated.join(OPTIMIZER_FILE));
     assert_no_intrinsic_adam(&updated.join(OPTIMIZER_FILE),intrinsic_ids);
     assert_eq!(before_clocks.len(),after_clocks.len());

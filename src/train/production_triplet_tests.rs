@@ -884,7 +884,8 @@ fn execute_rollout(model:&RelationExtractor,config:&RelationExtractorConfig,exam
     let (tokenizer,_)=dre_text::SentencePieceTokenizer::load(&crate::fixture_tokenizer_config()).unwrap();
     let relations=model.encode_relations(&tokenizer,&config.ontology.relations,device).unwrap();
     device.seed(5017);
-    rollout(model,config,examples,&physical,0,5017,0,layout,plan,encoded,relations,tokens,lifecycle).unwrap()
+    let prior=crate::train::completion_prior::CompletionPrior::initial(config.encoder.embedding.d_model,5017);
+    rollout(model,config,examples,&physical,0,5017,0,layout,plan,encoded,relations,tokens,&prior,lifecycle).unwrap()
 }
 #[cfg(feature="cuda")]
 #[test]
@@ -1448,7 +1449,8 @@ fn gpu_sampled_pool_real_rollout_and_extraction() {
     let relations=model.encode_relations(&tokenizer,&config.ontology.relations,&device).unwrap();
     let plan = SlotPlan::queries(&layout.host, &[vec![slots]]).unwrap();
     let mut result = rollout(&model, &config, &examples, &physical, 0, 5183, 0,
-        layout, plan, encoded, relations, tokens, GradientLifecycle::Streaming).unwrap();
+        layout, plan, encoded, relations, tokens,
+        &crate::train::completion_prior::CompletionPrior::initial(config.encoder.embedding.d_model,5183), GradientLifecycle::Streaming).unwrap();
     let total = host(result.total.inner())[0];
     assert!(total.is_finite(),"a sampled entropy-corrected direct term need not itself be a likelihood bound");
     let metrics = host(result.denoising_metrics.inner());
@@ -1626,7 +1628,8 @@ fn semantic_streamed_pair_context_and_definition_adjoints_real_production_rollou
         };
         let relations=model.encode_relations(&tokenizer,&config.ontology.relations,&device).unwrap();
         let plan=SlotPlan::queries(&layout.host,&[vec![2]]).unwrap();
-        rollout(&model,config,&examples,&physical,0,5399,0,layout,plan,encoded,relations,tokens,lifecycle).unwrap()
+        let prior=crate::train::completion_prior::CompletionPrior::initial(config.encoder.embedding.d_model,5399);
+        rollout(&model,config,&examples,&physical,0,5399,0,layout,plan,encoded,relations,tokens,&prior,lifecycle).unwrap()
     };
     for count in [2,3]{
         let mut config=base_config.clone();

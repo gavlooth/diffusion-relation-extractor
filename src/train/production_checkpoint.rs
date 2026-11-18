@@ -10,6 +10,7 @@ use burn::tensor::{Device, Tensor};
 use serde::{Deserialize, Serialize};
 use crate::{RelationExtractor, RelationExtractorConfig};
 use super::checkpoint_bundle::{BundleError, BundleState, FileChecksum, TokenizerFiles, MANIFEST_FILE, checksum, save_bundle_with_inventory};
+use super::completion_prior::{COMPLETION_PRIOR_FILE, CompletionPrior};
 
 pub const RESUME_FILE: &str = "resume.json";
 pub const OPTIMIZER_FILE: &str = "optimizer.bpk";
@@ -146,7 +147,7 @@ pub(crate) fn publish_new_bundle(temp: &Path, target: &Path) -> Result<(), Bundl
 
 pub fn save_production_bundle(root: &Path, name: &str, model: &RelationExtractor,
     config: &RelationExtractorConfig, tokenizer: &TokenizerFiles, optimizer: &ModuleOptimizer,
-    resume: &ResumeState) -> Result<(), BundleError> {
+    prior: &CompletionPrior, resume: &ResumeState) -> Result<(), BundleError> {
     if !matches!(name, "latest" | "best") { return Err(BundleError::Format("invalid production bundle destination".into())); }
     resume.validate().map_err(BundleError::Format)?;
     if resume.selection_score_identity.as_deref()!=Some(crate::config::SELECTION_POLICY) {
@@ -160,7 +161,7 @@ pub fn save_production_bundle(root: &Path, name: &str, model: &RelationExtractor
     if temp.exists() { std::fs::remove_dir_all(&temp).map_err(|e| error(&temp, e))?; }
     let (mut manifest,weights) = save_bundle_with_inventory(&temp, model, config, tokenizer,
         BundleState { phase: 2, optimizer_steps: resume.next_step })?;
-    manifest.files.extend(write_training_state(&temp, optimizer, resume)?);
+    manifest.files.extend(write_training_state(&temp, optimizer, prior, resume)?);
     let optimizer_sha256=&manifest.files.iter().find(|entry|entry.file==OPTIMIZER_FILE)
         .expect("saved optimizer checksum").sha256;
     let inventory=write_optimizer_inventory_with_weights(&temp,&weights,optimizer_sha256)?;
@@ -180,14 +181,15 @@ pub fn save_production_bundle(root: &Path, name: &str, model: &RelationExtractor
     commit(&temp, &root.join(name))
 }
 
-fn write_training_state(temp: &Path, optimizer: &ModuleOptimizer, resume: &ResumeState) -> Result<Vec<FileChecksum>, BundleError> {
+fn write_training_state(temp: &Path, optimizer: &ModuleOptimizer, prior: &CompletionPrior, resume: &ResumeState) -> Result<Vec<FileChecksum>, BundleError> {
     resume.validate().map_err(BundleError::Format)?;
     optimizer.save(temp.join(OPTIMIZER_FILE)).map_err(|e| BundleError::Weights(format!("optimizer: {e:?}")))?;
     let path = temp.join(RESUME_FILE);
     std::fs::write(&path, serde_json::to_vec_pretty(resume).map_err(|e| BundleError::Json(path.clone(), e.to_string()))?)
         .map_err(|e| error(&path, e))?;
+    prior.write(temp).map_err(BundleError::Format)?;
     let mut files = Vec::new();
-    for name in [OPTIMIZER_FILE, RESUME_FILE] {
+    for name in [OPTIMIZER_FILE, RESUME_FILE, COMPLETION_PRIOR_FILE] {
         files.push(FileChecksum { file: name.into(), sha256: checksum(&temp.join(name))? });
     }
     if let Some(transfer) = &resume.tensor_transfer {
@@ -276,9 +278,11 @@ mod tests {
             loader:json!({"next_sequence":9}),validation_identity:"fixed".into(),validation_per_shard:1,
             recorded_options:json!({"steps":10}),tensor_transfer:Some(transfer.clone()),nonfinite_gradient_retries:0,
             nonfinite_gradient_failures:0,failed_batch:None};
-        let files = write_training_state(&root,&optimizer,&state).unwrap();
+        let prior = CompletionPrior::initial(3,5);
+        let files = write_training_state(&root,&optimizer,&prior,&state).unwrap();
         for file in &files {assert_eq!(file.sha256,checksum(&root.join(&file.file)).unwrap());}
-        assert_eq!(files.len(),3);
+        assert_eq!(files.len(),4);
+        assert_eq!(CompletionPrior::load(&root).unwrap(),prior);
         let restored = read_resume(&root).unwrap();
         assert_eq!(serde_json::to_value(&restored).unwrap(),serde_json::to_value(&state).unwrap());
         assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(root.join(TRANSFER_FILE)).unwrap()).unwrap(),transfer);

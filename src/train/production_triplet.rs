@@ -9,6 +9,7 @@ use dre_relations::triplet::match_triplet_costs;
 use dre_relations::triplet::{RawSpan, TripletCandidate, TripletValue};
 use dre_relations::field_state::{FieldAssignment,FieldReference,FieldState};
 use crate::extract::DuplicateRow;
+use crate::train::completion_prior::{CompletionPrior,CompletionPriorUpdate,CountExample,pooled_document_features,released_positive_facts};
 
 
 #[derive(Clone, Copy)]
@@ -182,6 +183,38 @@ fn match_complete_costs(costs: &[Vec<f64>]) -> Result<Vec<usize>, String> {
 /// Only exhaustive inventories establish that every spare latent slot is EMPTY.
 /// A rated pair in a partial source is not an exhaustive negative document inventory.
 fn unmatched_empty_known(source: &str) -> bool { source == "redocred" }
+
+/// H047 count brake. Exhaustive documents yield count examples for the prior (never tilted:
+/// they have no unlabelled slot). Every partial document's unlabelled slots are capped at the
+/// prior's expected missing facts E[N - L | N >= L]; `None` when no document is above its cap,
+/// so the untilted step samples. The prior reads only detached pooled encoder output.
+fn completion_count_brake(first:&dre_relations::TripletStep,observed:&RawEvents,documents:&[Document],
+    examples:&[ProductionExample],h_final:&Tensor<3>,prior:&CompletionPrior,device:&Device)
+    ->Result<(Option<dre_relations::TripletStep>,CompletionPriorUpdate),String> {
+    let started=std::time::Instant::now();
+    let mut rows=vec![Vec::new();h_final.dims()[0]];
+    for document in documents {rows[document.row].push((document.first_token,examples[document.example].tokenized.len()));}
+    let features=pooled_document_features(h_final,&rows)?;
+    let mut update=CompletionPriorUpdate::default();let mut caps=BTreeMap::new();
+    for (document,features) in documents.iter().zip(features) {
+        let example=&examples[document.example];let tokens=example.tokenized.len();
+        let released=released_positive_facts(&example.record);
+        if unmatched_empty_known(&example.record.source) {update.examples.push(CountExample {features,tokens,facts:released});}
+        else {caps.insert((document.row,document.document),prior.missing_facts(&features,tokens,released)?);}
+    }
+    let sampler=if caps.is_empty() {None} else {
+        let tilt=first.unknown_count_tilt(&observed.tensors(device),&observed.bytes,&caps)?;
+        for document in &tilt.documents {
+            update.documents+=1;update.cap_positives+=document.cap_positives;
+            update.untilted_positives+=document.untilted_positives;update.tilted_positives+=document.tilted_positives;
+            update.braked+=usize::from(document.empty_log_weight>0.0);
+            if document.clamped {update.clamped+=1;update.clamped_achieved_positives+=document.tilted_positives;}
+        }
+        (update.braked>0).then(||first.with_relation_log_weights(tilt.weights))
+    };
+    update.seconds=started.elapsed().as_secs_f64();
+    Ok((sampler,update))
+}
 
 struct AssignedEvents {
     positive: RawEvents,
@@ -822,7 +855,7 @@ fn matching(step: &dre_relations::triplet_head::TripletStep,
 pub(super) fn objective(model: &RelationExtractor, config: &RelationExtractorConfig,
     examples: &[ProductionExample], physical: &PlannedMicrobatch, step: usize, rng_seed: u64,
     occurrence_offset: usize, pad: u32, relation_inventory:&crate::model::PreparedRelationInventory,
-    device: &Device) -> Result<JointObjective, String> {
+    prior: &CompletionPrior, device: &Device) -> Result<JointObjective, String> {
     let objective_phase=profile::phase("objective",||device.clone());
     for &index in physical.placement.iter().flatten() {
         crate::schema_domain::example_domain(config, &examples[index])?;
@@ -838,7 +871,7 @@ pub(super) fn objective(model: &RelationExtractor, config: &RelationExtractorCon
     let plan = SlotPlan::queries(&layout.host, &counts).map_err(|error| error.to_string())?
         .with_slot_padding(physical.slots_per_row);
     let mut result=rollout(model, config, examples, physical, step, rng_seed, occurrence_offset,
-        layout, plan, encoded, relations, tokens, GradientLifecycle::Streaming)?;
+        layout, plan, encoded, relations, tokens, prior, GradientLifecycle::Streaming)?;
     if let Some(timer)=objective_phase {result.timing=timer.finish();}
     Ok(result)
 }
@@ -848,7 +881,7 @@ pub(super) fn objective(model: &RelationExtractor, config: &RelationExtractorCon
 fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples: &[ProductionExample],
     physical: &PlannedMicrobatch, step: usize, rng_seed: u64, occurrence_offset: usize,
     layout: BatchLayout, plan: SlotPlan, encoded: dre_encoder::EncoderOutput, encoded_relations:Tensor<2>, tokens: usize,
-    lifecycle: GradientLifecycle) -> Result<JointObjective, String> {
+    prior: &CompletionPrior, lifecycle: GradientLifecycle) -> Result<JointObjective, String> {
     let device = &encoded.h_final.device();
     let streaming = lifecycle.streaming();
     let mut result = JointObjective::zero(device, tokens);
@@ -943,11 +976,18 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     let negative_events=partial_negative_events(&detached_context,&documents,&truth,&assignment,&events.positive_normalizers,plan.slots_per_row(),normalization_documents);
     let auxiliary_inventory=source_auxiliary_inventory(examples,config,&documents,&detached_context,&gold,&assignment)?;
     let observed = events.with_empty.as_ref().unwrap_or(&events.positive);
+    let (sampler,prior_update)={
+        let _phase=profile::phase("completion_prior",||device.clone());
+        completion_count_brake(&first,observed,&documents,examples,&encoded.h_final.clone().inner(),prior,
+            &detached_context.values.device())?
+    };
+    result.completion_prior=prior_update;
     let completion = {
         let _phase=profile::phase("training_completion",||device.clone());
-        first.complete_conditioned(&observed.tensors(&detached_context.values.device()), &observed.bytes,
+        sampler.as_ref().unwrap_or(&first).complete_conditioned(&observed.tensors(&detached_context.values.device()), &observed.bytes,
             &reference, &document_keys, &logical_ids, rng_seed, 43)?
     };
+    drop(sampler);
     #[cfg(all(test,feature="cuda"))]
     completion_loop_diagnostic_tests::completion(&first,&completion,observed,&documents,&plan,config)?;
     let training_draws=training_draws(&documents,&document_keys,rng_seed,step);
