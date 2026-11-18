@@ -65,7 +65,7 @@ impl RefinementDiagnostics {
             "steps":self.steps,"semantics":"twelve_gaussian_soft_observation_steps;analytic_joint_posterior_bridge;actual_field_times;all_unsupplied_fields_revisable;diffused_slot_count_with_births_and_removals",
             "probability_clamps":self.steps.iter().map(|step|step.probability_clamps).sum::<u64>(),
             "candidate_selection":crate::config::CANDIDATE_SELECTION_POLICY,
-            "candidate_score":"exact_slot_circuit_event_log_probability;selection_uses_max_slot_log_odds_against_empty;never_sum_duplicates",
+            "candidate_score":"exact_slot_circuit_event_log_probability;selection_uses_max_slot_log_odds_against_empty_above_configured_emit_offset;never_sum_duplicates",
             "relation_confidence":"complete_raw_tuple_event_probability;uncalibrated;not_fact_correctness"})
     }
 }

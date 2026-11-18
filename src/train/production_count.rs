@@ -14,6 +14,9 @@ use dre_relations::count_node::CountPosterior;
 use dre_relations::joint_circuit::CountFlowSeeds;
 use crate::counted::{DocumentCount,SlotSets};
 use crate::train::count_network::{CountNetwork,CountUpdate};
+#[path="production_count_tuples.rs"]
+mod tuples;
+pub(super) use tuples::TupleScorer;
 
 /// One document of the attached pass.
 pub(super) struct CountTerm {

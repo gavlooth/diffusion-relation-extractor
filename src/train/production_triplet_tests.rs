@@ -1,8 +1,20 @@
 //! GPU regressions of the actual production rollout and CPU independent FP64 event arithmetic.
 use super::*;
-use burn::module::{ModuleMapper,ModuleVisitor,Param};
+use burn::module::{ModuleVisitor,Param};
 use dre_relations::triplet::{RawSpan,TripletValue};
 use dre_relations::triplet_head::{TripletDenoiser,TripletDenoiserConfig};
+
+fn test_count_scorer<'a>(step:&'a dre_relations::TripletStep,plan:&SlotPlan,context:&'a SourcePointerContext)->count::TupleScorer<'a>{
+    let reference=FieldReference::new(plan,context).unwrap();
+    let ids=(0..plan.batch()*plan.slots_per_row()).map(|owner|reference.logical_slot(owner).unwrap_or(0)).collect::<Vec<_>>();
+    let slots=step.count_slots(&reference,&ids).unwrap();
+    let roots=step.prepared().root_states();
+    let inputs=slots.iter().map(|row|row.iter().map(|slots|{
+        let capacity=slots.owners.len();let log=-((capacity+1) as f64).ln();
+        slots.inputs(vec![vec![log;capacity+1];roots],vec![0.0;capacity+1]).unwrap()
+    }).collect()).collect();
+    count::TupleScorer::new(step,context,inputs,&reference,&ids)
+}
 
 #[test]
 fn indexed_training_draws_cover_all_times_and_ignore_packing_cpu(){
@@ -472,10 +484,12 @@ fn duplicate_content_features_preserve_circuit_state_and_other_losses_gpu() {
         let (entity,_,_,_)=terminal_auxiliaries(&model,&context,&step,&inventory,1);
         let losses=Tensor::cat(vec![coverage_loss(&step,&documents,&gold,&assignments,1),
             evidence_loss(&model,&config,&cache,&context,&step,&documents,&gold,&assignments,1),entity,
-            partial_negative_tuple_loss(&step,&pool,&partial,None).unwrap(),source_false_tuple_loss(&step,&pool,&truth,&partial,1,None).unwrap()],0).to_data();
+            partial_negative_tuple_loss(&test_count_scorer(&step,&plan,&context),&pool,&partial,None).unwrap(),
+            source_false_tuple_loss(&test_count_scorer(&step,&plan,&context),&pool,&truth,&partial,1,None).unwrap()],0).to_data();
         let reference=FieldReference::new(&plan,&context).unwrap();
         let mut state=FieldState::hidden(&plan,&domains,&reference,2,0).unwrap();
-        model.denoiser.reverse_state(&step,&mut state,&reference,&[TRAINING_TIMES-1;2],&[vec![91]],&[0,1],5101,45).unwrap();
+        let clean=step.sample_clean_counted(&reference,&[vec![(0,2)]],&[vec![91]],&[0,1],5101,45).unwrap();
+        state.bridge(&clean,&reference,&[TRAINING_TIMES-1;2],&[vec![91]],5101,1069).unwrap();
         (scores.clone(),scores[0]-scores[1],losses,state)
     };
     let (scores,odds,losses,state)=snapshot();
@@ -612,12 +626,6 @@ fn tuple_complement_is_stable_near_one_and_does_not_force_empty_gpu(){
     assert!(gradients[1].abs()>gradients[2].abs(),"a rival nonempty tuple must remain available, not be relabeled EMPTY");
 }
 
-struct ZeroParameters;
-impl ModuleMapper for ZeroParameters{
-    fn map_float<const D:usize>(&mut self,param:Param<Tensor<D>>)->Param<Tensor<D>>{
-        param.map(|value|Tensor::zeros(value.dims(),&value.device()))
-    }
-}
 #[cfg(feature="cuda")]
 #[test]
 #[ignore="Controlled CUDA shared-root gradient; requires DRE_TEST_GPU=1"]
@@ -938,7 +946,7 @@ fn uploaded_source_truth_matches_native_judgements_and_partial_complement_gpu(){
     events.weights=Tensor::cat(vec![events.weights,Tensor::full([1],99.0,&device)],0);
     events.group_count+=1;
     let mut flows=LogCircuitFlows::zero(&step.hidden.clone().inner().device(),step.circuit.shape().2);
-    let actual_loss=partial_negative_tuple_loss(&step,&pool,&events,Some(&mut flows)).unwrap();
+    let actual_loss=partial_negative_tuple_loss(&test_count_scorer(&step,&plan,&context),&pool,&events,Some(&mut flows)).unwrap();
     let actual=host(actual_loss.clone())[0];
     let actual_gradient=actual_loss.backward();
     let actual_source=host(source.grad(&actual_gradient).expect("selected source gradient"));
@@ -955,7 +963,11 @@ fn uploaded_source_truth_matches_native_judgements_and_partial_complement_gpu(){
     let reference_step=hidden_step(&head,&plan,&reference_cache,&reference_context,&relation_vectors(3,4,&device),&domains,0);
     let mut reference=RawEvents::default();
     reference.push(1,&raw_alternatives(&reference_context,(b.start,b.end),(a.start,a.end),1),false);
-    let expected_loss=tuple_complement_nll(reference_step.raw_event_nll(&reference.tensors(&device),&reference.bytes));
+    let scorer=test_count_scorer(&reference_step,&plan,&reference_context);
+    let expected_loss=tuple_complement_nll(scorer.query(
+        &Tensor::<1,Int>::from_data(TensorData::new(vec![1i32],[1]),&device),
+        &Tensor::<1,Int>::from_data(TensorData::new(vec![1i32],[1]),&device),
+        &tuple_table(&[[b.start,b.end,a.start,a.end,1]],&device).slice([0..1,0..4])).unwrap().nll);
     let expected=host(expected_loss.clone())[0];
     assert!(actual.is_finite()&&actual>0.0);assert!((actual-expected).abs()<5e-5*expected+1e-7);
     let expected_gradient=expected_loss.backward();
@@ -970,7 +982,7 @@ fn uploaded_source_truth_matches_native_judgements_and_partial_complement_gpu(){
         }
     }
     let matched=partial_negative_events(&context,&documents,&rated,&[vec![1]],&[1],2,1);
-    let empty_loss=partial_negative_tuple_loss(&step,&pool,&matched,None).unwrap();
+    let empty_loss=partial_negative_tuple_loss(&test_count_scorer(&step,&plan,&context),&pool,&matched,None).unwrap();
     assert!(!empty_loss.is_tracked(),"empty selection builds no zero-contribution graph");
     assert_eq!(host(empty_loss),vec![0.0]);
     for source in ["webred","redocred","klue","redfm","sredfm"] {
@@ -1064,9 +1076,9 @@ fn audited_webred_negative_only_predicate_supervises_tuple_complement_gpu() {
     let cache = head.prepare(source.clone(), source, &layout);
     let step = hidden_step(&head,&plan,&cache,&context,
         &relation_vectors(config.ontology.labels.len(),4,&device),&domains,config.no_relation_label());
-    assert_eq!(host(source_false_tuple_loss(&step,&pool,&truth,&negatives,1,None).unwrap()),vec![0.0],
+    assert_eq!(host(source_false_tuple_loss(&test_count_scorer(&step,&plan,&context),&pool,&truth,&negatives,1,None).unwrap()),vec![0.0],
         "explicit negative-only tuple events are not charged twice");
-    let tuple_loss = partial_negative_tuple_loss(&step, &pool, &negatives,None).unwrap();
+    let tuple_loss = partial_negative_tuple_loss(&test_count_scorer(&step,&plan,&context), &pool, &negatives,None).unwrap();
     let value = host(tuple_loss)[0];
     assert!(value.is_finite() && value > 0.0, "retained rated-only predicates must contribute their tuple complement loss");
 }
@@ -1114,7 +1126,7 @@ fn checked_training_negatives_penalize_only_the_exact_assertion_gpu() {
     let cache = head.prepare(source.clone(), source, &layout);
     let step = hidden_step(&head,&plan,&cache,&context,
         &relation_vectors(config.ontology.labels.len(),4,&device),&domains,config.no_relation_label());
-    let tuple_loss = host(partial_negative_tuple_loss(&step, &pool, &negatives,None).unwrap())[0];
+    let tuple_loss = host(partial_negative_tuple_loss(&test_count_scorer(&step,&plan,&context), &pool, &negatives,None).unwrap())[0];
     assert!(tuple_loss.is_finite() && tuple_loss > 0.0);
 }
 
@@ -1466,7 +1478,7 @@ fn matching_inventory_unites_aliases_and_matches_direct_circuit_roots_gpu(){
     aliases.extend(raw_alternatives(&context,(1,2),(0,1),1));
     aliases.push(aliases[0].clone());
     let gold=[vec![GoldTriplet{label:1,alternatives:aliases,evidence:vec![]}]];
-    let (example,config)=rollout_fixture();let examples=[example];
+    let (example,_)=rollout_fixture();let examples=[example];
     let pool=dre_relations::triplet_head::GpuCandidatePool::new(&plan,0,&device);
     let before=pool.coordinates.to_data();
     let inventory=matching_inventory(&context,&documents,&gold,2);
@@ -1542,7 +1554,7 @@ fn source_boundary_mask_trains_exact_complement_without_unknown_or_duplicate_tar
     assert_eq!(source_false_masks(&pool,&truth[0]).0.to_data().try_to_vec_as::<bool>().unwrap(),
         vec![false,true,false,false,false,true,false,false]);
     let mut flows=LogCircuitFlows::zero(&step.hidden.clone().inner().device(),step.circuit.shape().2);
-    let loss=source_false_tuple_loss(&step,&pool,&truth,&partial,1,Some(&mut flows)).unwrap();
+    let loss=source_false_tuple_loss(&test_count_scorer(&step,&plan,&context),&pool,&truth,&partial,1,Some(&mut flows)).unwrap();
     let value=host(loss.clone().inner())[0];
     assert!(value.is_finite()&&value>0.0,"legal source-false event has nonzero complement loss: {value}");
     let valid_before=pool.valid.clone().int().sum().to_data();
@@ -1550,7 +1562,7 @@ fn source_boundary_mask_trains_exact_complement_without_unknown_or_duplicate_tar
         byte_offsets:pool.byte_offsets.clone(),raw_spans:pool.raw_spans.clone(),valid:pool.valid.clone(),
         rejection_reasons:Tensor::zeros(pool.valid.dims(),&device)});
     assert_eq!(pool.valid.clone().int().sum().to_data(),valid_before,"duplicate proposals never add targets");
-    let repeated=host(source_false_tuple_loss(&step,&pool,&truth,&partial,1,None).unwrap())[0];
+    let repeated=host(source_false_tuple_loss(&test_count_scorer(&step,&plan,&context),&pool,&truth,&partial,1,None).unwrap())[0];
     assert_eq!(repeated,value,"duplicate proposals never change negative weighting");
     let gradients=loss.backward();
     assert_intrinsic_flow_gradient(&flows,
@@ -1564,7 +1576,11 @@ fn source_boundary_mask_trains_exact_complement_without_unknown_or_duplicate_tar
     let mut events=RawEvents::default();
     let aliases=raw_alternatives(&context,(wrong.start,wrong.end),(b.start,b.end),1);
     for owner in 0..2{events.push(owner,&aliases,false);}
-    let expected=tuple_complement_nll(step.raw_event_nll(&events.tensors(&device),&events.bytes)).mean();
+    let scorer=test_count_scorer(&step,&plan,&context);
+    let expected=tuple_complement_nll(scorer.query(
+        &Tensor::<1,Int>::from_data(TensorData::new(vec![0i32,1],[2]),&device),
+        &Tensor::<1,Int>::ones([2],&device),
+        &tuple_table(&[[wrong.start,wrong.end,b.start,b.end,1];2],&device).slice([0..2,0..4])).unwrap().nll).mean();
     assert!((host(expected.clone().inner())[0]-value).abs()<3e-5);
     let gradients=expected.backward();
     for (actual,expected) in [
@@ -1580,8 +1596,9 @@ fn source_boundary_mask_trains_exact_complement_without_unknown_or_duplicate_tar
 
 /// Frozen per-document reduction/exclusion order from the pre-batching implementation.
 #[cfg(feature="cuda")]
-fn source_false_tuple_loss_reference(step:&dre_relations::TripletStep,pool:&dre_relations::triplet_head::GpuCandidatePool,
+fn source_false_tuple_loss_reference(scorer:&count::TupleScorer<'_>,pool:&dre_relations::triplet_head::GpuCandidatePool,
     truth:&[SourceTruth],partial:&PartialNegativeEvents,logical_documents:usize)->Tensor<1>{
+    let step=scorer.step;
     let device=step.hidden.device();let width=pool.capacity();
     let explicit=Tensor::cat(vec![partial.owners.clone().cast(burn::tensor::IntDType::I64).reshape([partial.group_count,1]),
         partial.values.clone()],1);
@@ -1598,7 +1615,7 @@ fn source_false_tuple_loss_reference(step:&dre_relations::TripletStep,pool:&dre_
         let indices=selected.indices;let n=selected.count;
         let rows=values.select(0,indices.clone());let owners=owners.select(0,indices.clone());
         let relations=rows.clone().slice([0..n,4..5]).reshape([n]).cast(burn::tensor::IntDType::I32);
-        let losses=tuple_complement_nll(step.selected_raw_tuple_nll(pool.sampling_source_for_step(step),&owners,&relations,&rows.slice([0..n,0..4])));
+        let losses=tuple_complement_nll(scorer.query(&owners,&relations,&rows.slice([0..n,0..4])).unwrap().nll);
         let real=real.reshape([count]).select(0,indices);let other=real.clone().bool_not();
         let real_count=real.clone().float().sum();let other_count=other.clone().float().sum();
         let groups=real_count.clone().greater_elem(0.0).float()+other_count.clone().greater_elem(0.0).float();
@@ -1671,8 +1688,9 @@ fn batched_source_false_matches_reference_with_explicit_groups_padding_and_gradi
         let partial=partial_negative_events(&context,&documents,&truth,&[vec![0],vec![0],Vec::new()],&[2,3,1],slots,7);
         assert_eq!(partial.document_groups.len(),3);assert_eq!(partial.document_groups[0].len(),1);
         assert!(partial.document_groups[1].is_empty()&&partial.document_groups[2].is_empty());
-        let loss=if reference{source_false_tuple_loss_reference(&step,&pool,&truth,&partial,7)}
-            else{source_false_tuple_loss(&step,&pool,&truth,&partial,7,None).unwrap()};
+        let scorer=test_count_scorer(&step,&plan,&context);
+        let loss=if reference{source_false_tuple_loss_reference(&scorer,&pool,&truth,&partial,7)}
+            else{source_false_tuple_loss(&scorer,&pool,&truth,&partial,7,None).unwrap()};
         let value=host(loss.clone().inner())[0];let gradients=loss.backward();
         let source_gradient=host(source.grad(&gradients).expect("source false source adjoint"));
         let parameters=GradientsParams::from_grads(gradients,&head);
@@ -1761,5 +1779,222 @@ fn source_false_flow_seeds_preserve_present_group_and_logical_document_means() {
         .to_data().try_to_vec::<f32>().unwrap();
     for (a,e) in actual.into_iter().zip([1.0/28.0,1.0/28.0,1.0/14.0,1.0/21.0,1.0/21.0,1.0/21.0]) {
         assert!((a-e).abs()<1e-7,"source-false flow weight {a} != {e}");
+    }
+}
+
+/// One H049 attached pass of two documents (A direct, B own branch) on `packed` (one row) or
+/// separate rows; separate rows have different slot-set sizes, so row 1 carries padding owners.
+fn count_objective_case(head:&TripletDenoiser,device:&Device,packed:bool)->CountCase{
+    const WIDTH:usize=4;
+    let token=|document:usize,position:usize|(0..WIDTH).map(move|k|((document*7+position*3+k) as f32*0.41).sin());
+    let (layout,source,documents)=if packed {
+        (DocumentLayout::packed(vec![vec![2,2]],4),
+            (0..2).flat_map(|d|(0..2).flat_map(move|p|token(d,p))).collect::<Vec<_>>(),vec![(0,0,0),(0,1,2)])
+    } else {
+        (DocumentLayout::packed(vec![vec![2],vec![2]],2),
+            (0..2).flat_map(|d|(0..2).flat_map(move|p|token(d,p))).collect::<Vec<_>>(),vec![(0,0,0),(1,0,0)])
+    };
+    let layout=BatchLayout::new(layout,device);
+    let rows=layout.host.batch();let tokens=if packed {4} else {2};
+    let source=Tensor::<3>::from_data(TensorData::new(source,[rows,tokens,WIDTH]),device);
+    let texts=["ab","cd"];
+    let pointer_documents=documents.iter().zip(texts).map(|(&(row,document,first_token),text)|SourcePointerDocument{
+        row,document,first_token,text,token_offsets:&[(0,1),(1,2)]}).collect::<Vec<_>>();
+    let source_plan=SlotPlan::queries(&layout.host,&(0..rows).map(|row|documents.iter().filter(|d|d.0==row).map(|_|1).collect()).collect::<Vec<_>>()).unwrap();
+    let context=SourcePointerContext::new_padded(&source_plan,source,&pointer_documents,head.pointer_head.none.val(),4).unwrap();
+    let set_source=SetSource{layout:&layout.host,source:&context,allowed:documents.iter().map(|&(row,document,_)|(row,document,vec![0,1])).collect(),
+        labels:2,no_relation:0,device:device.clone()};
+    // A: clean count 2 at time 5 (direct); B: one gold fact, count state at time 8 (own branch).
+    let keys=[101u64,202];let clean=[2usize,1];let times=[5usize,8];
+    let mut counts=(0..rows).map(|_|Vec::new()).collect::<Vec<Vec<DocumentCount>>>();
+    for (index,&(row,_,_)) in documents.iter().enumerate() {
+        let mut count=DocumentCount::hidden(3,vec![0.3*(index as f32+1.0);WIDTH],2,keys[index]).unwrap();
+        count.state=count.state.corrupt(clean[index],times[index],&mut CountRandom::new(keys[index],9,COUNT_CORRUPTION_PURPOSE,times[index])).unwrap();
+        counts[row].push(count);
+    }
+    let sizes=documents.iter().enumerate().fold((0..rows).map(|_|Vec::new()).collect::<Vec<Vec<SetSize>>>(),|mut sizes,(index,&(row,document,_))|{
+        let size=SetSize::of(&counts[row][document].state);sizes[row].push(SetSize{size:size.size.max(clean[index]),..size});sizes});
+    let sets=set_source.sets(sizes).unwrap();
+    let state=sets.hidden_state(&set_source).unwrap();
+    let relations=relation_vectors(2,WIDTH,device);
+    let cache=head.prepare(context.h_final.clone(),context.h_final.clone(),&layout);
+    let step=head.step(&sets.plan,&sets.slots,&cache,&sets.context,&relations,&sets.domains,&state,&sets.reference,None).unwrap();
+    let fact=|row:usize,document:usize,subject:(usize,usize),object:(usize,usize)|{
+        let mut alternatives=BTreeSet::new();
+        for s in sets.context.span_endpoints(row,document,subject.0,subject.1){for o in sets.context.span_endpoints(row,document,object.0,object.1){
+            let fields=[s[0],s[1],o[0],o[1]];
+            alternatives.insert(alternative([1,fields[0].token,fields[1].token,fields[2].token,fields[3].token],fields.map(|field|field.byte_offset)));
+        }}
+        alternatives.into_iter().collect::<Vec<_>>()
+    };
+    let assignment=|alternative:&RawAlternative|FieldAssignment{relation:1,endpoints:std::array::from_fn(|field|
+        dre_relations::PointerEndpoint{token:alternative.tokens[field+1],byte_offset:alternative.bytes[field]})};
+    let (a,b)=(documents[0],documents[1]);
+    let a_gold=fact(a.0,a.1,(0,1),(1,2));let b_gold=fact(b.0,b.1,(0,1),(1,2));
+    let mut gold=RawEvents::default();
+    gold.push(sets.owner(a.0,a.1,0).unwrap(),&a_gold,false);gold.push(sets.owner(b.0,b.1,0).unwrap(),&b_gold,false);
+    let mut direct=vec![None;sets.owners()];
+    direct[sets.owner(a.0,a.1,0).unwrap()]=Some(assignment(&a_gold[0]));
+    direct[sets.owner(a.0,a.1,1).unwrap()]=Some(assignment(&fact(a.0,a.1,(1,2),(0,1))[0]));
+    let (complete,complete_bytes)=step.positive_raw_events(&direct,&sets.reference).unwrap();
+    let terms=[count::CountTerm{row:a.0,document:a.1,direct:Some(2),facts:1,exhaustive:true,log_r:-0.3},
+        count::CountTerm{row:b.0,document:b.1,direct:None,facts:1,exhaustive:false,log_r:0.0}];
+    let network=CountNetwork::initial(WIDTH,step.prepared().root_states(),5);
+    let mut update=crate::train::count_network::CountUpdate::default();
+    let objective=count::count_objective(&step,&sets,&terms,&counts,&network,(&complete,&complete_bytes),
+        (&gold.tensors(device),&gold.bytes),2,true,&mut update).unwrap();
+    let loss=host(objective.loss.clone().inner())[0];
+    let gradients=objective.loss.backward();
+    let root=host(head.root_output.weight.val().grad(&gradients).expect("root output is attached"));
+    assert_intrinsic_flow_gradient(objective.flows.as_ref().unwrap(),
+        host(head.joint_circuit.initial_log_weights.val().grad(&gradients).unwrap()),
+        host(head.joint_circuit.transition_log_weights.val().grad(&gradients).unwrap()));
+    (objective.values,objective.direct_bound,objective.own_loss,loss,update.gradient,root)
+}
+
+type CountCase=(Vec<count::CountValues>,f64,f64,f32,Vec<f64>,Vec<f32>);
+fn assert_same_count_case(a:&CountCase,b:&CountCase,tolerance:f64,what:&str){
+    let close=|x:f64,y:f64,name:&str|assert!((x-y).abs()<=tolerance*(1.0+x.abs().max(y.abs())),"{what}, {name}: {x} vs {y}");
+    assert_eq!(a.0.len(),2);assert_eq!(b.0.len(),2);
+    for (index,(p,s)) in a.0.iter().zip(&b.0).enumerate() {
+        close(p.observed,s.observed,&format!("document {index} observed NLL"));
+        close(p.positive,s.positive,&format!("document {index} C >= L NLL"));
+        if index==0 {close(p.complete,s.complete,"direct document NLL");} else {assert!(p.complete.is_nan()&&s.complete.is_nan());}
+    }
+    close(a.1,b.1,"direct bound");close(a.2,b.2,"own-branch loss");
+    close(f64::from(a.3),f64::from(b.3),"attached loss value");
+    assert_eq!(a.4.len(),b.4.len());
+    for (p,s) in a.4.iter().zip(&b.4) {close(*p,*s,"count network gradient");}
+    assert_eq!(a.5.len(),b.5.len());
+    for (p,s) in a.5.iter().zip(&b.5) {close(f64::from(*p),f64::from(*s),"shared root gradient");}
+}
+fn count_objective_head(device:&Device)->TripletDenoiser{
+    device.seed(1511);
+    TripletDenoiserConfig::new().with_hidden(4).with_heads(1).with_head_dim(4)
+        .with_graph_hidden(4).with_circuit_states(2).with_slot_chunk(2).init(device)
+}
+/// Packed and separate rows give the same per-document values and gradients; returns the packed case.
+fn count_objective_packing(head:&TripletDenoiser,device:&Device)->CountCase{
+    let packed=count_objective_case(head,device,true);
+    let separate=count_objective_case(head,device,false);
+    assert_same_count_case(&packed,&separate,2e-5,"packed vs separate rows");
+    assert!(packed.0.iter().all(|values|values.observed.is_finite()&&values.observed>0.0));
+    let value=f64::from(packed.3);let objective=packed.1+packed.2;
+    assert!((value-objective).abs()<=2e-5*(1.0+objective.abs()),"attached loss value {value} is the weighted objective {objective}");
+    assert!(packed.4.iter().any(|value|value.abs()>1e-9),"the count network receives the observed-event gradient");
+    assert!(packed.5.iter().any(|value|value.abs()>1e-9),"shared parameters receive the surrogate gradient");
+    packed
+}
+
+#[test]
+fn count_objective_ignores_packing_and_padded_rows_cube_cpu(){
+    let device=Device::cpu().autodiff();
+    count_objective_packing(&count_objective_head(&device),&device);
+}
+
+#[test]
+fn count_objective_shared_gradient_matches_finite_difference_cube_cpu(){
+    let device=Device::cpu().autodiff();let head=count_objective_head(&device);
+    let actual=count_objective_case(&head,&device,true);
+    let index=(0..actual.5.len()).max_by(|&a,&b|actual.5[a].abs().total_cmp(&actual.5[b].abs())).unwrap();
+    let epsilon=0.01f32;let shape=head.root_output.weight.val().dims();
+    let evaluate=|shift:f32|{
+        let mut changed=head.clone();let mut values=host(head.root_output.weight.val().inner());
+        values[index]+=shift;
+        changed.root_output.weight=Param::from_tensor(Tensor::from_data(TensorData::new(values,shape),&device).require_grad());
+        let case=count_objective_case(&changed,&device,true);case.1+case.2
+    };
+    let finite=(evaluate(epsilon)-evaluate(-epsilon))/(2.0*f64::from(epsilon));
+    let derivative=f64::from(actual.5[index]);
+    assert!((finite-derivative).abs()<3e-3*(1.0+finite.abs()),"shared count objective derivative {derivative} != finite difference {finite}");
+}
+
+fn count_tuple_case(head:&TripletDenoiser,device:&Device)->(f32,Vec<f32>){
+    let layout=BatchLayout::new(DocumentLayout::packed(vec![vec![2]],2),device);
+    let plan=SlotPlan::queries(&layout.host,&[vec![2]]).unwrap();
+    let context=SourcePointerContext::new(&plan,Tensor::from_data(TensorData::new(
+        (0..8).map(|i|(i as f32*0.31).sin()).collect::<Vec<_>>(),[1,2,4]),device),
+        &[SourcePointerDocument{row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]}],
+        head.pointer_head.none.val()).unwrap();
+    let domains=dre_relations::joint_circuit::RelationDomains::all(&plan,2,0,device);
+    let cache=head.prepare(context.h_final.clone(),context.h_final.clone(),&layout);
+    let reference=FieldReference::new(&plan,&context).unwrap();
+    let clean=vec![Some(FieldAssignment{relation:1,endpoints:[
+        dre_relations::PointerEndpoint{token:0,byte_offset:0},dre_relations::PointerEndpoint{token:0,byte_offset:1},
+        dre_relations::PointerEndpoint{token:1,byte_offset:0},dre_relations::PointerEndpoint{token:1,byte_offset:1}]});2];
+    let state=FieldState::corrupt(&plan,&domains,&reference,2,0,&clean,&[6;2],&[vec![77]],11,5).unwrap();
+    let step=head.step(&plan,&plan.tensors(device),&cache,&context,&relation_vectors(2,4,device),&domains,&state,&reference,None).unwrap();
+    let scorer=test_count_scorer(&step,&plan,&context);
+    let owners=Tensor::<1,Int>::from_data(TensorData::new(vec![0i32,1],[2]),device);
+    let relations=Tensor::<1,Int>::ones([2],device);
+    let spans=tuple_table(&[[0,1,1,2,1];2],device).slice([0..2,0..4]);
+    let query=scorer.query(&owners,&relations,&spans).unwrap();
+    let posteriors=scorer.inputs.iter().map(|row|row.iter().map(|input|
+        input.posterior(&CountEvent::unconstrained(input.capacity()))).collect()).collect::<Vec<_>>();
+    let view=step.count_view(&posteriors,&reference,&[0,1]).unwrap();
+    let candidates=gold_candidates(&context,&Document{example:0,row:0,document:0,first_token:0,queries:0..2},
+        &GoldTriplet{label:1,alternatives:raw_alternatives(&context,(0,1),(1,2),1),evidence:vec![]});
+    let extraction=host(view.candidate_log_probs(&[(0,candidates[0]),(1,candidates[0])]).inner());
+    for (auxiliary,extraction) in host(query.nll.clone().inner()).into_iter().zip(extraction){
+        assert!((auxiliary+extraction).abs()<3e-5*(1.0+auxiliary.abs()),"auxiliary and extraction count scores differ");
+    }
+    let penalty=tuple_complement_log_kappa(query.nll.clone().inner());
+    let flows=query.circuit_flows(&penalty).unwrap();
+    let rare=query.circuit_flows(&(penalty.clone()-1000.0)).unwrap();
+    for (ordinary,rare) in [
+        (flows.initial_positive.clone(),rare.initial_positive),(flows.initial_negative.clone(),rare.initial_negative),
+    ]{
+        for (ordinary,rare) in host(ordinary).into_iter().zip(host(rare)){
+            assert!(ordinary.is_finite()&&rare.is_finite(),"both intrinsic flow channels retain finite rare seeds");
+            assert!((rare-ordinary+1000.0).abs()<5e-4,"rare channel lost log-space scale");
+        }
+    }
+    let loss=tuple_complement_nll(query.nll.clone()).sum();let value=host(loss.clone().inner())[0];
+    let gradients=loss.backward();
+    assert_intrinsic_flow_gradient(&flows,
+        host(head.joint_circuit.initial_log_weights.val().grad(&gradients).unwrap()),
+        host(head.joint_circuit.transition_log_weights.val().grad(&gradients).unwrap()));
+    (value,host(head.root_output.weight.val().grad(&gradients).unwrap()))
+}
+
+#[test]
+fn count_tuple_auxiliary_matches_extraction_and_gradient_cube_cpu(){
+    let device=Device::cpu().autodiff();let head=count_objective_head(&device);
+    let (value,gradient)=count_tuple_case(&head,&device);assert!(value.is_finite()&&value>0.0);
+    let index=(0..gradient.len()).max_by(|&a,&b|gradient[a].abs().total_cmp(&gradient[b].abs())).unwrap();
+    let epsilon=0.01f32;let shape=head.root_output.weight.val().dims();
+    let evaluate=|shift:f32|{
+        let mut changed=head.clone();let mut values=host(head.root_output.weight.val().inner());values[index]+=shift;
+        changed.root_output.weight=Param::from_tensor(Tensor::from_data(TensorData::new(values,shape),&device).require_grad());
+        count_tuple_case(&changed,&device).0
+    };
+    let finite=(evaluate(epsilon)-evaluate(-epsilon))/(2.0*epsilon);
+    assert!((finite-gradient[index]).abs()<2e-3*(1.0+finite.abs()),"count auxiliary derivative {} != {finite}",gradient[index]);
+}
+
+#[cfg(feature="cuda")]
+#[test]
+#[ignore="H049 CUDA count objective: packing invariance and parity with the cube CPU backend; requires DRE_TEST_GPU=1"]
+fn count_objective_ignores_packing_and_matches_cpu_gpu(){
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let cpu=Device::cpu().autodiff();let head=count_objective_head(&cpu);
+    let gpu=dre_core::gpu_device().autodiff();
+    let expected=count_objective_packing(&head,&cpu);
+    let actual=count_objective_packing(&head.clone().to_device(&gpu),&gpu);
+    assert_same_count_case(&actual,&expected,1e-4,"CUDA vs cube CPU");
+}
+
+#[cfg(feature="cuda")]
+#[test]
+#[ignore="H049 CUDA auxiliary score, shared gradients and count-node flows; requires DRE_TEST_GPU=1"]
+fn count_tuple_auxiliary_matches_extraction_and_gradient_gpu(){
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let cpu=Device::cpu().autodiff();let head=count_objective_head(&cpu);
+    let expected=count_tuple_case(&head,&cpu);
+    let gpu=dre_core::gpu_device().autodiff();
+    let actual=count_tuple_case(&head.to_device(&gpu),&gpu);
+    assert!((actual.0-expected.0).abs()<1e-4*(1.0+expected.0.abs()));
+    for (actual,expected) in actual.1.into_iter().zip(expected.1){
+        assert!((actual-expected).abs()<1e-4*(1.0+expected.abs()));
     }
 }

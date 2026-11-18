@@ -128,7 +128,7 @@ fn final_score_current_logp(device:&Device) {
     close_named("circuit-only output",&values(&unchanged.score_candidate_pool(&pool).scores),&b,5e-5);
     assert_eq!(pool.materialize().unwrap(),records,"rescoring cannot change proposal identities");
 }
-pub(crate) fn reverse_state_noop(device:&Device) {
+pub(crate) fn counted_draw_and_bridge_noop(device:&Device) {
     let (head,_layout,plan,cache,context,_)=fixture(device);
     let (_,reference,mut state)=hidden_state(&plan,&context,3,2);
     let step=biased_step(&head,&plan,&cache,&context,0);
@@ -140,17 +140,16 @@ pub(crate) fn reverse_state_noop(device:&Device) {
         tensors.extend(state.token.iter().map(|value|value.clone().to_data()));
         (state.noise_indices(),state.field_times(),tensors)
     };
-    let draw=step.sample_clean(&reference,&keys,&ids,917,23).unwrap();
+    let draw=step.sample_clean_counted(&reference,&[vec![(0,2)]],&keys,&ids,917,23).unwrap();
     let before=snapshot(&state);let mut without_noop=state.clone();
-    // Missing sampling identities and an overflowing sampling purpose prove the
-    // equal-time branch never enters sample_clean or constructs a bridge stream.
-    head.reverse_state(&step,&mut state,&reference,&[TRIPLET_STEPS;2],&[],&[],917,usize::MAX).unwrap();
-    assert_eq!(snapshot(&state),before,"reverse_state at current times is exactly inert");
-    assert_eq!(head.reverse_state(&step,&mut state,&reference,&[TRIPLET_STEPS],&[],&[],917,23).unwrap_err(),
+    // Equal-time bridges neither need a clean assignment nor a random-stream key.
+    state.bridge(&[None,None],&reference,&[TRIPLET_STEPS;2],&[],917,usize::MAX).unwrap();
+    assert_eq!(snapshot(&state),before,"bridge at current times is exactly inert");
+    assert_eq!(state.bridge(&[None,None],&reference,&[TRIPLET_STEPS],&[],917,23).unwrap_err(),
         "Gaussian state transition shape mismatch");
-    assert_eq!(head.reverse_state(&step,&mut state,&reference,&[TRIPLET_STEPS+1,TRIPLET_STEPS],&[],&[],917,23).unwrap_err(),
+    assert_eq!(state.bridge(&[None,None],&reference,&[TRIPLET_STEPS+1,TRIPLET_STEPS],&[],917,23).unwrap_err(),
         "reverse destination exceeds current time");
-    let future=step.sample_clean(&reference,&keys,&ids,917,23).unwrap();
+    let future=step.sample_clean_counted(&reference,&[vec![(0,2)]],&keys,&ids,917,23).unwrap();
     for (owner,(before,after)) in draw.iter().zip(&future).enumerate() {
         match (before,after) {
             (Some(before),Some(after))=>{
@@ -161,10 +160,10 @@ pub(crate) fn reverse_state_noop(device:&Device) {
             _=>panic!("no-op changes whether an owner has a semantic draw"),
         }
     }
-    head.reverse_state(&step,&mut state,&reference,&[TRIPLET_STEPS-1;2],&keys,&ids,917,23).unwrap();
-    head.reverse_state(&step,&mut without_noop,&reference,&[TRIPLET_STEPS-1;2],&keys,&ids,917,23).unwrap();
-    assert_eq!(snapshot(&state),snapshot(&without_noop),"no-op preserves the entire future reverse step");
-    assert_eq!(head.reverse_state(&step,&mut state,&reference,&[TRIPLET_STEPS;2],&[],&[],917,23).unwrap_err(),
+    state.bridge(&draw,&reference,&[TRIPLET_STEPS-1;2],&keys,917,1047).unwrap();
+    without_noop.bridge(&draw,&reference,&[TRIPLET_STEPS-1;2],&keys,917,1047).unwrap();
+    assert_eq!(snapshot(&state),snapshot(&without_noop),"no-op preserves the entire future bridge");
+    assert_eq!(state.bridge(&[None,None],&reference,&[TRIPLET_STEPS;2],&[],917,23).unwrap_err(),
         "reverse destination exceeds current time");
 }
 
@@ -190,7 +189,8 @@ fn shared_state_hidden_revision_and_supplied(device:&Device) {
         let gold=JointGoldEvents::from_host(vec![0],vec![0,0,0,1,1],vec![0],vec![true;5],1,device);
         close_named("exact supplied canonical event",&values(&step.raw_event_nll(&gold,&[vec![[0,3,0,1]]])),&[0.0],5e-5);
         assert!(values(&step.visibility)[..5].iter().all(|v|*v==1.0));
-        head.reverse_state(&step,&mut supplied,&reference,&[time-1;2],&keys,&ids,917,17).unwrap();
+        let clean=step.sample_clean_counted(&reference,&[vec![(0,2)]],&keys,&ids,917,17).unwrap();
+        supplied.bridge(&clean,&reference,&[time-1;2],&keys,917,1041).unwrap();
         check_state(&supplied);
         close(&values(&supplied.relation.clone().slice([0..1,0..1,0..3])),&[1.0,0.0,0.0],1e-6);
         assert_eq!(supplied.field_times()[0],[0;5]);
@@ -205,10 +205,11 @@ fn shared_state_hidden_revision_and_supplied(device:&Device) {
         let destination=TRIPLET_STEPS-index-1;
         if destination>0 {
             let previous=values(&state.endpoint_y());
-            head.reverse_state(&step,&mut state,&reference,&[destination;2],&keys,&ids,917,23).unwrap();
+            let clean=step.sample_clean_counted(&reference,&[vec![(0,2)]],&keys,&ids,917,23).unwrap();
+            state.bridge(&clean,&reference,&[destination;2],&keys,917,1047).unwrap();
             assert_ne!(previous,values(&state.endpoint_y()),"free finite fields remain revisable");
         } else {
-            let clean=step.sample_clean(&reference,&keys,&ids,917,23).unwrap();
+            let clean=step.sample_clean_counted(&reference,&[vec![(0,2)]],&keys,&ids,917,23).unwrap();
             state.bridge(&clean,&reference,&[0;2],&keys,917,1047).unwrap();
             let relations=state.relation.clone().argmax(2).to_data().try_to_vec_as::<i32>().unwrap();
             let endpoints=state.endpoint_z().argmax(3).reshape([1,2,4]).to_data().try_to_vec_as::<i32>().unwrap();
@@ -249,7 +250,7 @@ fn shared_state_exact_legal_support(device:&Device) {
     let relation=values(&relation.exp().slice([0..1,0..1,0..3]));
     assert_eq!(relation[1],0.0);assert!(relation[0]>0.0&&relation[2]>0.0);
     assert!(values(&tokens[0].clone().exp()).iter().all(|v|*v>0.0),"positive NONE remains a supported circuit outcome");
-    let assignments=step.sample_clean(&reference,&[vec![17]],&[0,1],13,9).unwrap();
+    let assignments=step.sample_clean_counted(&reference,&[vec![(0,2)]],&[vec![17]],&[0,1],13,9).unwrap();
     let state=FieldState::corrupt(&plan,&domains,&reference,3,2,&assignments,&[5;2],&[vec![17]],13,11).unwrap();
     check_state(&state);
     assert_eq!(values(&state.relation)[1],0.0);
@@ -741,7 +742,7 @@ fn exact_support() {
     let token_end=values(&tokens[1].clone().exp().slice([0..1,0..1,0..3]));
     assert!(token_end[0]>0.0&&token_end[1]>0.0&&token_end[2]==0.0,"supplied raw boundary permits every token alias");
     for seed in 0..8 {
-        let sampled=step.sample_clean(&reference,&[vec![17]],&[0,1],seed,19).unwrap();
+        let sampled=step.sample_clean_counted(&reference,&[vec![(0,2)]],&[vec![17]],&[0,1],seed,19).unwrap();
         let sampled=sampled[0].as_ref().unwrap();assert_eq!(sampled.relation,assignment.relation);
         for field in 0..4 {assert_eq!(reference.canonical_index(0,sampled.endpoints[field]),reference.canonical_index(0,assignment.endpoints[field]));}
     }
@@ -837,13 +838,13 @@ fn gpu_supplied_overlapping_spans_reject_reversed_only_inventory() {
     let ordered=vec![vec![vec![[0,0,0,2],[0,1,0,2],[1,1,0,2]]]];
     let step=head.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,Some(&ordered)).unwrap();
     let keys=[vec![17]];let logical_ids=[0,1];
-    let before=step.sample_clean(&reference,&keys,&logical_ids,13,7).unwrap();
+    let before=step.sample_clean_counted(&reference,&[vec![(0,2)]],&keys,&logical_ids,13,7).unwrap();
     let source=GpuSamplingSource::new(&context,Some(&ordered)).unwrap();
     let checked=source.from_endpoints(int(vec![0,0,1,0,1, 0,1,0,1,0, 0,0,1,0,1, 0,1,0,1,0],[2,2,5],&device),
         int(vec![0,2,0,2, 0,2,0,2, 0,2,0,2, 0,2,0,2],[2,2,4],&device),
         boolean(vec![true;4],[2,2],&device),&context);
     assert_eq!(checked.valid.to_data().try_to_vec_as::<bool>().unwrap(),vec![true,false,true,false]);
-    let after=step.sample_clean(&reference,&keys,&logical_ids,13,7).unwrap();
+    let after=step.sample_clean_counted(&reference,&[vec![(0,2)]],&keys,&logical_ids,13,7).unwrap();
     let mut before_update=state.clone();before_update.bridge(&before,&reference,&[TRIPLET_STEPS-1;2],&keys,13,9).unwrap();
     let mut after_update=state.clone();after_update.bridge(&after,&reference,&[TRIPLET_STEPS-1;2],&keys,13,9).unwrap();
     close_named("proposal validation leaves soft relation updates unchanged",

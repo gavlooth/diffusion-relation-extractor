@@ -227,14 +227,15 @@ impl LossDocument {
                 .filter(|&(s,o)|rated.contains(&(s,o))&&record.relation_judgement(s,o,native).is_some())
                 .map(|(s,o)|[s,o,fact.relation]).collect::<Vec<_>>()
         }).collect::<Vec<_>>();
-        // Independent per-slot winner: best legal fact versus the slot's scored EMPTY.
+        // Independent per-slot winner: best legal fact against the slot's scored EMPTY and the emit offset.
         let slots=pool.empty_scores.len();
+        let offset=config.guidance.emit_log_odds_offset as f32;
         let empty=|query:usize|{let e=pool.empty_scores[query];if e.is_nan(){f32::NEG_INFINITY}else{e}};
         let mut best:Vec<Option<usize>>=vec![None;slots];
         for (index,fact) in pool.facts.iter().enumerate().filter(|(_,fact)|fact.legal) {
             if best[fact.query].map_or(true,|current|fact.score>pool.facts[current].score){best[fact.query]=Some(index);}
         }
-        let winner=|query:usize|best[query].filter(|&index|pool.facts[index].score>empty(query));
+        let winner=|query:usize|best[query].filter(|&index|pool.facts[index].score>empty(query)+offset);
         let mut stages=LossStages{documents:1,slots:slots as u64,pool_facts:pool.facts.len() as u64,
             pool_legal_facts:pool.facts.iter().filter(|fact|fact.legal).count() as u64,
             slots_preferring_fact:(0..slots).filter(|&q|winner(q).is_some()).count() as u64,

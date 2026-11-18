@@ -23,7 +23,7 @@ pub(crate) const COUNT_DRAW_PURPOSE:usize=1;
 pub(crate) const COUNT_BRIDGE_PURPOSE:usize=2;
 pub(crate) const COUNT_CORRUPTION_PURPOSE:usize=3;
 pub(crate) const COUNT_COMPLETION_PURPOSE:usize=4;
-/// Offset of the slot bridge's noise purpose from the clean draw's, as in `reverse_state`.
+/// Offset of the slot bridge's noise purpose from the clean draw's.
 const BRIDGE_PURPOSE_OFFSET:usize=1024;
 
 /// One document's slot set: logical slots 0..size, the first `materialised` with a state.
@@ -221,3 +221,7 @@ pub(crate) fn reverse_call(frame:&TripletStep,sets:&SlotSets,state:&FieldState,p
     debug_assert!(next_state.noise_indices().iter().zip(&current).all(|(after,before)|after<=before));
     Ok((next,next_state,next_pool,moves))
 }
+
+#[cfg(test)]
+#[path="counted_tests.rs"]
+mod tests;

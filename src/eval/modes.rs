@@ -707,6 +707,7 @@ pub fn evaluate(options:&Options)->Result<Evaluation,String> {
         "model_sha256":manifest.files.iter().find(|f|f.file==WEIGHTS_FILE).map(|f|&f.sha256),
         "posterior_policy_sha256":extractor.config.posterior_policy_sha256(),
         "candidate_selection_policy":crate::config::CANDIDATE_SELECTION_POLICY,
+        "emit_log_odds_offset":extractor.config.guidance.emit_log_odds_offset,
         "diagnostic_soft_evidence":evidence_ablation,
         "diagnostic_oracle_gold_proposals":options.oracle_gold_proposals,
         "local_attention_radius":dre_attention::LOCAL_ATTENTION_RADIUS,"local_attention_policy":crate::config::LOCAL_ATTENTION_POLICY,

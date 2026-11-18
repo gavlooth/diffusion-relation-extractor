@@ -1094,13 +1094,18 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         };
         circuit_flows=objective.flows.clone();
         let nll=objective.loss.clone();
+        let auxiliary_scorer=count::TupleScorer::new(&step,&context,count_inputs(&step,&sets,&counts,network)?,
+            &sets.reference,&sets.logical_ids);
+        let posteriors=auxiliary_scorer.inputs.iter().map(|row|row.iter().map(|input|
+            input.posterior(&CountEvent::unconstrained(input.capacity()))).collect()).collect::<Vec<_>>();
+        let auxiliary_view=step.count_view(&posteriors,&sets.reference,&sets.logical_ids)?;
         let partial_negative={
             let _phase=profile::phase("denoising_pass.partial_negative",||device.clone());
-            partial_negative_tuple_loss(&step,&pool,&negative_events,circuit_flows.as_mut())?
+            partial_negative_tuple_loss(&auxiliary_scorer,&pool,&negative_events,circuit_flows.as_mut())?
         };
         let source_negative={
             let _phase=profile::phase("denoising_pass.source_false",||device.clone());
-            source_false_tuple_loss(&step,&pool,&truth,&negative_events,normalization_documents,circuit_flows.as_mut())?
+            source_false_tuple_loss(&auxiliary_scorer,&pool,&truth,&negative_events,normalization_documents,circuit_flows.as_mut())?
         };
         let negative=partial_negative.clone()+source_negative.clone();
         let coverage={
@@ -1108,10 +1113,10 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
             coverage_loss(&step,&attached_documents,&gold,&assignment,normalization_documents)*config.train.span_coverage_loss_weight
         };
         let evidence={let _phase=profile::phase("step.evidence_loss",||device.clone());
-            evidence_loss(model,config,&cache,&context,&step,&attached_documents,&gold,
+            evidence_loss(model,config,&cache,&context,&auxiliary_view,&attached_documents,&gold,
                 &assignment,normalization_documents)}*config.train.evidence_loss_weight;
         let (entity,duplicate,_,_)={let _phase=profile::phase("step.terminal_losses",||device.clone());
-            terminal_auxiliaries(model, &context, &step,
+            terminal_auxiliaries(model, &context, &auxiliary_view,
                 &auxiliary_inventory, normalization_documents)};
         let entity = entity * config.train.alias_loss_weight;
         let duplicate = duplicate * config.train.duplicate_loss_weight;
@@ -1516,9 +1521,10 @@ fn partial_negative_events(context: &SourcePointerContext, documents: &[Document
         values: tuple_table(&values, &device), weights: Tensor::from_data(TensorData::new(weights, [count]), &device) }
 }
 
-fn partial_negative_tuple_loss(step: &dre_relations::triplet_head::TripletStep,
+fn partial_negative_tuple_loss(scorer: &count::TupleScorer<'_>,
     pool: &dre_relations::triplet_head::GpuCandidatePool, supervision: &PartialNegativeEvents,
     flows:Option<&mut LogCircuitFlows>) -> Result<Tensor<1>,String> {
+    let step=scorer.step;
     let count = supervision.group_count;
     if count == 0 { return Ok(Tensor::zeros([1], &step.hidden.device())); }
     let width = pool.valid.dims()[1];
@@ -1538,17 +1544,13 @@ fn partial_negative_tuple_loss(step: &dre_relations::triplet_head::TripletStep,
     let raw_spans=values.clone().slice([0..selected.count,0..4]);
     let relations=values.slice([0..selected.count,4..5]).reshape([selected.count]).cast(burn::tensor::IntDType::I32);
     let owners=supervision.owners.clone().select(0,indices.clone());
-    let sampling=pool.sampling_source_for_step(step);
+    let query=scorer.query(&owners,&relations,&raw_spans)?;
     let weights=supervision.weights.clone().select(0,indices);
-    let nll=if let Some(flows)=flows {
-        let query=step.selected_raw_tuple_query(sampling,&owners,&relations,&raw_spans)?;
-        let nll=query.log_probability.clone().neg();
+    let nll=query.nll.clone();
+    if let Some(flows)=flows {
         let log_penalty=tuple_complement_log_kappa(nll.clone().inner())+weights.clone().inner().log();
-        *flows=flows.clone().add(query.circuit_flows(None,Some(&log_penalty)));
-        nll
-    } else {
-        step.selected_raw_tuple_nll(sampling,&owners,&relations,&raw_spans)
-    };
+        *flows=flows.clone().add(query.circuit_flows(&log_penalty)?);
+    }
     Ok((tuple_complement_nll(nll)*weights).sum())
 }
 
@@ -1556,9 +1558,10 @@ fn partial_negative_tuple_loss(step: &dre_relations::triplet_head::TripletStep,
 /// Targets are now exact circuit complements; partial unknowns stay unscored.
 /// Pool raw facts are unique per owner. Exclude explicit partial-negative
 /// groups here so their likelihood is not charged twice.
-fn source_false_tuple_loss(step:&dre_relations::TripletStep,pool:&dre_relations::triplet_head::GpuCandidatePool,
+fn source_false_tuple_loss(scorer:&count::TupleScorer<'_>,pool:&dre_relations::triplet_head::GpuCandidatePool,
     truth:&[SourceTruth],partial:&PartialNegativeEvents,logical_documents:usize,
     flows:Option<&mut LogCircuitFlows>)->Result<Tensor<1>,String>{
+    let step=scorer.step;
     let device=step.hidden.device();let width=pool.capacity();
     if truth.is_empty(){return Ok(Tensor::zeros([1],&device));}
     let explicit=Tensor::cat(vec![partial.owners.clone().cast(burn::tensor::IntDType::I64).reshape([partial.group_count,1]),
@@ -1608,17 +1611,14 @@ fn source_false_tuple_loss(step:&dre_relations::TripletStep,pool:&dre_relations:
     let present=counts.clone().greater_elem(0.0).float().sum_dim(1).clamp_min(1.0);
     let nll={
         let _phase=profile::phase("source_false.event_evaluation",||device.clone());
-        let sampling=pool.sampling_source_for_step(step);
+        let query=scorer.query(&owners,&relations,&raw_spans)?;
+        let nll=query.nll.clone();
         if let Some(flows)=flows {
-            let query=step.selected_raw_tuple_query(sampling,&owners,&relations,&raw_spans)?;
-            let nll=query.log_probability.clone().neg();
             let log_penalty=tuple_complement_log_kappa(nll.clone().inner())
                 +source_false_log_weights(&counts,&present,&groups,logical_documents);
-            *flows=flows.clone().add(query.circuit_flows(None,Some(&log_penalty)));
-            nll
-        } else {
-            step.selected_raw_tuple_nll(sampling,&owners,&relations,&raw_spans)
+            *flows=flows.clone().add(query.circuit_flows(&log_penalty)?);
         }
+        nll
     };
     let losses=tuple_complement_nll(nll);
     let _phase=profile::phase("source_false.document_reduction",||device.clone());

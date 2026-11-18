@@ -3,6 +3,10 @@
 //! the count evidence strength is zero, so the count state has no effect until training moves
 //! it. The neural weights, optimizer and resume state are unchanged; H047's completion prior,
 //! which the count node replaces, is removed from the bundle.
+//!
+//! The bundle config gains `guidance.emit_log_odds_offset`, given explicitly: 0 keeps the source
+//! bundle's selection rule (emit when log P(tuple) > log P(EMPTY)); the measured value is the
+//! config default (-0.95, experiments/results/emit-cutoff-sweep-20261118.json).
 use std::{fs::{self,File,OpenOptions},io::{Read,Write},path::Path};
 use diffusion_relation_extractor::RelationExtractorConfig;
 use diffusion_relation_extractor::train::count_network::{COUNT_NETWORK_FILE,CountNetwork};
@@ -10,6 +14,7 @@ use serde_json::{Value,json};
 use sha2::{Digest,Sha256};
 
 const COMPLETION_PRIOR_FILE:&str="completion_prior.json";
+const CONFIG_FILE:&str="config.json";
 
 fn hash(path:&Path)->Result<String,Box<dyn std::error::Error>>{
     let mut file=File::open(path)?;let mut digest=Sha256::new();let mut buffer=[0u8;65536];
@@ -17,7 +22,12 @@ fn hash(path:&Path)->Result<String,Box<dyn std::error::Error>>{
     Ok(format!("{:x}",digest.finalize()))
 }
 
-fn run(root:&Path,seed:u64)->Result<(),Box<dyn std::error::Error>>{
+fn write_new(path:&Path,bytes:&[u8])->Result<(),Box<dyn std::error::Error>>{
+    let mut file=OpenOptions::new().write(true).create_new(true).open(path)?;file.write_all(bytes)?;file.sync_all()?;Ok(())
+}
+
+fn run(root:&Path,seed:u64,emit_offset:f64)->Result<(),Box<dyn std::error::Error>>{
+    if !emit_offset.is_finite(){return Err("the emit log-odds offset must be finite".into());}
     let manifest_path=root.join("manifest.json");let original=fs::read(&manifest_path)?;
     let mut manifest:Value=serde_json::from_slice(&original)?;
     if manifest["format"]!="dre-triplet-checkpoint-bundle-1"{return Err("unexpected bundle format".into());}
@@ -28,33 +38,50 @@ fn run(root:&Path,seed:u64)->Result<(),Box<dyn std::error::Error>>{
         if row["sha256"]!=hash(&root.join(name))?{return Err(format!("checksum differs: {name}").into());}
     }
     if names.contains(COUNT_NETWORK_FILE)||root.join(COUNT_NETWORK_FILE).exists(){return Err("bundle already has a count network".into());}
-    let config=RelationExtractorConfig::from_bundle_json(&fs::read_to_string(root.join("config.json"))?).map_err(std::io::Error::other)?;
-    config.validate()?;
+    if !names.contains(CONFIG_FILE){return Err("bundle inventory has no config".into());}
+    let mut config_value:Value=serde_json::from_slice(&fs::read(root.join(CONFIG_FILE))?)?;
+    let guidance=config_value.get_mut("guidance").and_then(Value::as_object_mut).ok_or("bundle config has no guidance section")?;
+    if guidance.contains_key("emit_log_odds_offset"){return Err("bundle config already has an emit offset".into());}
+    guidance.insert("emit_log_odds_offset".into(),json!(emit_offset));
+    let config=RelationExtractorConfig::from_bundle_json(&config_value.to_string()).map_err(std::io::Error::other)?;
     let mut network=CountNetwork::initial(config.encoder.embedding.d_model,dre_relations::triplet_head::DOCUMENT_STATES,seed);
     network.provenance=json!({"initialization":network.provenance,"source_manifest_sha256":format!("{:x}",Sha256::digest(&original)),
-        "source_optimizer_steps":manifest["optimizer_steps"],"removed_member":names.contains(COMPLETION_PRIOR_FILE).then_some(COMPLETION_PRIOR_FILE)});
+        "source_optimizer_steps":manifest["optimizer_steps"],"removed_member":names.contains(COMPLETION_PRIOR_FILE).then_some(COMPLETION_PRIOR_FILE),
+        "emit_log_odds_offset":emit_offset});
     network.validate()?;
     let staging=root.join(format!(".count-network-{}",std::process::id()));fs::create_dir(&staging)?;
     network.write(&staging)?;
+    let mut config_bytes=serde_json::to_vec_pretty(&config_value)?;config_bytes.push(b'\n');
+    write_new(&staging.join(CONFIG_FILE),&config_bytes)?;
     let files=manifest["files"].as_array_mut().unwrap();
     files.retain(|row|row["file"]!=COMPLETION_PRIOR_FILE);
+    for row in files.iter_mut(){if row["file"]==CONFIG_FILE{row["sha256"]=json!(hash(&staging.join(CONFIG_FILE))?);}}
     files.push(json!({"file":COUNT_NETWORK_FILE,"sha256":hash(&staging.join(COUNT_NETWORK_FILE))?}));
     let mut manifest_bytes=serde_json::to_vec_pretty(&manifest)?;manifest_bytes.push(b'\n');
-    let manifest_temp=staging.join("manifest.json");
-    {let mut file=OpenOptions::new().write(true).create_new(true).open(&manifest_temp)?;file.write_all(&manifest_bytes)?;file.sync_all()?;}
+    write_new(&staging.join("manifest.json"),&manifest_bytes)?;
     File::open(staging.join(COUNT_NETWORK_FILE))?.sync_all()?;
     if fs::read(&manifest_path)?!=original{return Err("checkpoint writer changed the manifest".into());}
     fs::rename(staging.join(COUNT_NETWORK_FILE),root.join(COUNT_NETWORK_FILE))?;
-    fs::rename(&manifest_temp,&manifest_path)?;
-    if root.join(COMPLETION_PRIOR_FILE).exists(){fs::remove_file(root.join(COMPLETION_PRIOR_FILE))?;}
+    fs::rename(staging.join(CONFIG_FILE),root.join(CONFIG_FILE))?;
+    fs::rename(staging.join("manifest.json"),&manifest_path)?;
     fs::remove_dir(&staging)?;File::open(root)?.sync_all()?;
+    // The converted bundle loads as training and extraction load it: verified members, strict config,
+    // weights (on the CPU backend, no GPU) and a count network matching the encoder width and roots.
+    let bundle=diffusion_relation_extractor::load_bundle(root,&burn::prelude::Device::ndarray())?;
+    let loaded=CountNetwork::load(root)?;
+    if loaded.input_width!=bundle.config.encoder.embedding.d_model||loaded.roots!=dre_relations::triplet_head::DOCUMENT_STATES
+        ||bundle.config.guidance.emit_log_odds_offset!=emit_offset {
+        return Err("converted bundle does not load with its count network and emit offset".into());
+    }
     println!("{}",json!({"bundle":root,"optimizer_steps":manifest["optimizer_steps"],"count_network_sha256":hash(&root.join(COUNT_NETWORK_FILE))?,
-        "manifest_sha256":hash(&manifest_path)?}));
+        "emit_log_odds_offset":emit_offset,"config_sha256":hash(&root.join(CONFIG_FILE))?,"manifest_sha256":hash(&manifest_path)?,
+        "loaded":{"model_parameters_on":"cpu","count_network_roots":loaded.roots,"count_network_input_width":loaded.input_width}}));
     Ok(())
 }
 
 fn main()->Result<(),Box<dyn std::error::Error>>{
     let mut args=std::env::args().skip(1);
-    let (Some(root),Some(seed),None)=(args.next(),args.next(),args.next()) else {return Err("usage: convert_count_network STOPPED_BUNDLE SEED".into());};
-    run(Path::new(&root),seed.parse()?)
+    let (Some(root),Some(seed),Some(offset),None)=(args.next(),args.next(),args.next(),args.next())
+        else {return Err("usage: convert_count_network STOPPED_BUNDLE SEED EMIT_LOG_ODDS_OFFSET".into());};
+    run(Path::new(&root),seed.parse()?,offset.parse()?)
 }

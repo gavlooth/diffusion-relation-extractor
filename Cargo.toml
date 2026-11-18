@@ -91,7 +91,8 @@ unicode-script = "=0.5.8"
 sha2 = "=0.10.9"
 
 [dev-dependencies]
-burn = { workspace = true, features = ["ndarray"] }
+# `cpu`: the cube CPU backend runs the circuit's custom operations in host tests (NdArray does not).
+burn = { workspace = true, features = ["ndarray", "cpu"] }
 burn-fusion = { version = "=0.22.1", features = ["test-util"] }
 cubecl-common = { version = "=0.11.1", features = ["channel-stats"] }
 # Root ndarray model tests need these implementations inside encoder dependencies.

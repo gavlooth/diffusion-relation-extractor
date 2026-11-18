@@ -297,23 +297,6 @@ impl FieldState {
         }
         state.transition(assignments,reference,times,keys,seed,purpose,true)?; Ok(state)
     }
-    /// Validate reverse destinations before drawing a clean sample. Padded owners
-    /// are ignored, as in `bridge`; equal real-owner times require no sampling.
-    pub(crate) fn reverse_is_noop(&self,reference:&FieldReference,destinations:&[usize])->Result<bool,String> {
-        let [batch,queries,_]=self.relation.dims();
-        if destinations.len()!=self.times.len()
-            ||[batch,queries,self.reference.maximum]!=[reference.batch,reference.queries,reference.maximum] {
-            return Err("Gaussian state transition shape mismatch".into());
-        }
-        let mut unchanged=true;
-        for (owner,&destination) in destinations.iter().enumerate() {
-            if reference.owner_document(owner).is_none() {continue;}
-            let source=self.times[owner];
-            if destination>STEPS||destination>source {return Err("reverse destination exceeds current time".into());}
-            unchanged&=destination==source;
-        }
-        Ok(unchanged)
-    }
     /// Equal destinations freeze every tensor entry of the owner's master state.
     /// A sampled EMPTY ignores arbitrary endpoint aliases and maps to four inactive values.
     pub fn bridge(&mut self,assignments:&[Option<FieldAssignment>],reference:&FieldReference,destinations:&[usize],
@@ -682,11 +665,11 @@ mod tests {
             (state.times.clone(),tensors)
         };
         assert_revisable(&state);
-        assert!(state.reverse_is_noop(&reference,&times).unwrap());
-        assert!(state.reverse_is_noop(&reference,&[3,8,5,usize::MAX]).unwrap(),"padded owners do not require a reverse transition");
-        assert!(state.reverse_is_noop(&reference,&times[..3]).is_err());
-        assert!(state.reverse_is_noop(&reference,&[4,8,5,STEPS]).is_err());
-        assert!(state.reverse_is_noop(&reference,&[3,STEPS+1,5,STEPS]).is_err());
+        state.bridge(&[None,None,None,None],&reference,&times,&[],0,0).unwrap();
+        state.bridge(&[None,None,None,None],&reference,&[3,8,5,usize::MAX],&[],0,0).unwrap();
+        assert!(state.bridge(&[None,None,None,None],&reference,&times[..3],&[],0,0).is_err());
+        assert!(state.bridge(&[None,None,None,None],&reference,&[4,8,5,STEPS],&[],0,0).is_err());
+        assert!(state.bridge(&[None,None,None,None],&reference,&[3,STEPS+1,5,STEPS],&[],0,0).is_err());
         let (permuted,pdomains,pref,passignments)=fixture(&device,true);
         let other=FieldState::corrupt(&permuted,&pdomains,&pref,5,4,&passignments,&[8,3,5,STEPS],&keys,11,7).unwrap();
         let a=values(state.endpoint_y());let b=values(other.endpoint_y());let width=4*reference.maximum_support();
@@ -1015,7 +998,7 @@ mod tests {
     }
     #[test] fn gaussian_direct_and_bridge_match_cpu_oracle_on_cube_cpu() {
         device_parity(&Device::cpu());
-        crate::triplet_head::tests::reverse_state_noop(&Device::cpu());
+        crate::triplet_head::tests::counted_draw_and_bridge_noop(&Device::cpu());
     }
     #[test]
     #[ignore="GPU backend; requires DRE_TEST_GPU=1"]

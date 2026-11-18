@@ -318,8 +318,10 @@ fn supplied_inventories_change_final_triplets_with_identical_neural_scores_and_s
             let frame=head.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,Some(&supplied)).unwrap();
             scores.push((frame.relation_logits.clone().to_data(),frame.token_logits.clone().map(|tensor|tensor.to_data())));
             head.propose(&frame,&context,&mut pool,&[vec![419]],&[0,1],71,step,step+1==TRIPLET_STEPS).unwrap();
-            if step+1<TRIPLET_STEPS{head.reverse_state(&frame,&mut state,&reference,&vec![TRIPLET_STEPS-step-1;2],
-                &[vec![419]],&[0,1],71,step).unwrap();}
+            if step+1<TRIPLET_STEPS{
+                let clean=frame.sample_clean_counted(&reference,&[vec![(0,2)]],&[vec![419]],&[0,1],71,step).unwrap();
+                state.bridge(&clean,&reference,&[TRIPLET_STEPS-step-1;2],&[vec![419]],71,step+1024).unwrap();
+            }
         }
         let records=pool.materialize().unwrap();
         for &(_,candidate) in &records {
@@ -423,8 +425,10 @@ fn tiny_raw_document_training_step_then_shared_state_grounded_extraction_gpu(){
         if step+1==TRIPLET_STEPS {
             let scores=frame.score_candidate_pool(&pool);
             terminal=Some((frame,scores));
-        }else{inference.reverse_state(&frame,&mut state,&reference,&vec![TRIPLET_STEPS-step-1;2],
-            &[vec![1019]],&[0,1],29,step).unwrap();}
+        }else{
+            let clean=frame.sample_clean_counted(&reference,&[vec![(0,2)]],&[vec![1019]],&[0,1],29,step).unwrap();
+            state.bridge(&clean,&reference,&[TRIPLET_STEPS-step-1;2],&[vec![1019]],29,step+1024).unwrap();
+        }
     }
     let (frame,scores)=terminal.unwrap();
     let records=pool.materialize_scored(&scores).unwrap();

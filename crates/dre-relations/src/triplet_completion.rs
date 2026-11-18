@@ -5,14 +5,6 @@ use crate::gpu_sampling::GpuJointSample;
 use burn::tensor::{IndexingUpdateOp,activation::log_softmax};
 use std::collections::{BTreeMap,BTreeSet};
 
-#[derive(Debug,Clone)]
-pub struct CleanCompletion {
-    pub assignments:Vec<Option<FieldAssignment>>,
-    pub complete_events:JointGoldEvents,
-    pub byte_alternatives:Vec<Vec<[usize;4]>>,
-    /// Canonical log P(X | B), with root and all encoding aliases integrated.
-    pub log_probability:Tensor<2>,
-}
 
 type EventRows=BTreeMap<(usize,usize,[i64;5]),BTreeSet<[usize;4]>>;
 
@@ -42,14 +34,9 @@ fn mix(mut value:u64)->u64 {
 fn time_identity(times:&[usize;5])->usize {
     times.iter().fold(0x636c65616e74696du64,|key,&time|mix(key^time as u64)) as usize
 }
-/// Document-root identity of a set of (logical slot, field times) owners, in any order.
-fn root_identity(mut identities:Vec<(usize,[usize;5])>)->u64 {
-    identities.sort_unstable_by_key(|(slot,_)|*slot);
-    identities.into_iter().fold(0x646f63726f6f7431u64,|hash,(slot,times)|mix(mix(hash^slot as u64)^time_identity(&times) as u64))
-}
 
 pub(super) struct CleanUniforms {
-    documents:Tensor<2>,pub(super) slots:Tensor<3>,pub(super) bytes:Tensor<4>,pub(super) events:Tensor<1>,pub(super) byte_unions:Tensor<1>,
+    pub(super) slots:Tensor<3>,pub(super) bytes:Tensor<4>,pub(super) events:Tensor<1>,pub(super) byte_unions:Tensor<1>,
 }
 
 impl TripletStep {
@@ -59,13 +46,11 @@ impl TripletStep {
         if keys.len()!=batch||logical_ids.len()!=owners||self.noise_indices.len()!=owners {
             return Err("clean draw source/slot identity shape mismatch".into());
         }
-        let documents=self.context.document_ranges.iter().map(|row|row.len()).max().unwrap_or(0).max(1);
-        let mut roots_uniform=vec![0.0;batch*documents];let mut slots=vec![0.0;owners*5];
+        let mut slots=vec![0.0;owners*5];
         let mut bytes=vec![0.0;owners*4];let mut events=vec![0.0;owners];let mut byte_unions=events.clone();
         for row in 0..batch {
             if keys[row].len()!=self.context.document_ranges[row].len() {return Err("clean draw document keys differ from source".into());}
             for (document,&key) in keys[row].iter().enumerate() {
-                let mut identities=Vec::new();
                 for query in 0..queries {
                     let owner=row*queries+query;
                     if reference.owner_document(owner)!=self.context.slot_documents[row][query].map(|doc|(row,doc)) {
@@ -74,7 +59,6 @@ impl TripletStep {
                     if self.context.slot_documents[row][query]!=Some(document) {continue;}
                     if reference.logical_slot(owner)!=Some(logical_ids[owner]) {return Err("clean draw logical slot differs from reference".into());}
                     let times=self.noise_indices[owner];let identity=time_identity(&times);
-                    identities.push((logical_ids[owner],times));
                     for field in 0..5 {
                         slots[owner*5+field]=indexed_uniform(seed,key,purpose,logical_ids[owner],times[field],field+1);
                     }
@@ -84,10 +68,9 @@ impl TripletStep {
                     events[owner]=indexed_uniform(seed,key,purpose,logical_ids[owner],identity,16);
                     byte_unions[owner]=indexed_uniform(seed,key,purpose,logical_ids[owner],identity,17);
                 }
-                roots_uniform[row*documents+document]=indexed_uniform(seed,key,purpose,0,root_identity(identities) as usize,0);
             }
         }
-        Ok(CleanUniforms {documents:float(roots_uniform,[batch,documents],&device),slots:float(slots,[batch,queries,5],&device),
+        Ok(CleanUniforms {slots:float(slots,[batch,queries,5],&device),
             bytes:float(bytes,[batch,queries,1,4],&device),events:float(events,[owners],&device),byte_unions:float(byte_unions,[owners],&device)})
     }
 
@@ -283,45 +266,50 @@ impl TripletStep {
         assemble_events(rows,known,groups,None,&self.hidden.device())
     }
 
-    pub fn sample_clean(&self,reference:&FieldReference,keys:&[Vec<u64>],logical_ids:&[usize],seed:u64,purpose:usize)
-        ->Result<Vec<Option<FieldAssignment>>,String> {
-        let own=self.read_only_own();let uniforms=own.clean_uniforms(reference,keys,logical_ids,seed,purpose)?;
-        let sample=own.sampling_source.sample_joint(own.prepared(),own.byte_projection(),&own.context,own.byte_log_evidence.as_ref(),
-            &uniforms.documents,&uniforms.slots,&uniforms.bytes,own.no_relation);
-        own.clean_assignments(sample,reference)
-    }
-
-    pub fn complete_conditioned(&self,gold:&JointGoldEvents,bytes:&[Vec<[usize;4]>],reference:&FieldReference,
-        keys:&[Vec<u64>],logical_ids:&[usize],seed:u64,purpose:usize)->Result<CleanCompletion,String> {
-        let own=self.read_only_own();let (gold,bytes)=own.canonical_raw_events(gold,bytes)?;
-        let factors=own.raw_log_factors(&gold,&bytes);let prepared=own.prepared();
-        let observed_nll=prepared.joint_event_nll_with_log_factors(&gold,&factors);
-        let values=dre_core::profile::host_readback("completion_observed_nll",||observed_nll.to_data().try_to_vec_as::<f32>())
-            .map_err(|error|format!("completion event likelihood: {error:?}"))?;
-        if values.iter().any(|value|!value.is_finite()) {return Err("observed document event has zero or nonfinite conditional probability".into());}
-        let uniforms=own.clean_uniforms(reference,keys,logical_ids,seed,purpose)?;
-        let (draws,selected)=prepared.sample_event(&gold,&factors,&uniforms.documents,&uniforms.slots,&uniforms.events);
-        let mut sample=own.sampling_source.sample_joint_bytes(&draws,own.byte_projection(),&own.context,
-            &uniforms.bytes,own.byte_log_evidence.as_ref(),own.no_relation);
-        let (bytes,valid)=own.conditional_byte_union(&gold,&bytes,selected,sample.bytes,uniforms.byte_unions)?;
-        let [batch,queries,_]=sample.valid.dims();sample.bytes=bytes;sample.valid=sample.valid.bool_and(valid.reshape([batch,queries,1]));
-        let assignments=own.clean_assignments(sample,reference)?;
-        let (complete_events,byte_alternatives)=own.complete_raw_events(&assignments,reference)?;
-        let complete_nll=prepared.joint_event_nll_with_log_factors(&complete_events,&own.raw_log_factors(&complete_events,&byte_alternatives));
-        let log_probability=observed_nll-complete_nll;
-        let values=dre_core::profile::host_readback("completion_canonical_log_probability",||log_probability.to_data().try_to_vec_as::<f32>())
-            .map_err(|error|format!("canonical completion probability: {error:?}"))?;
-        if values.iter().any(|value|!value.is_finite()||*value>crate::joint_circuit::EVENT_NLL_ROUNDOFF_TOLERANCE as f32) {
-            return Err("canonical completion probability is nonfinite or exceeds one".into());
-        }
-        Ok(CleanCompletion {assignments,complete_events,byte_alternatives,log_probability})
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use dre_core::DocumentLayout;
+    use crate::count_node::{CountEvent,CountInputs};
+
+    struct TestCompletion{assignments:Vec<Option<FieldAssignment>>,log_probability:Tensor<2>}
+    fn count_inputs(step:&TripletStep,reference:&FieldReference,ids:&[usize])->Vec<CountInputs>{
+        step.count_slots(reference,ids).unwrap().into_iter().map(|mut row|{
+            let slots=row.remove(0);
+            slots.inputs(vec![vec![0.2f64.ln(),0.5f64.ln(),0.3f64.ln()],
+                vec![0.4f64.ln(),0.15f64.ln(),0.45f64.ln()]],vec![0.0;3]).unwrap()
+        }).collect()
+    }
+    fn event_laws(step:&TripletStep,inputs:&[CountInputs],gold:&JointGoldEvents,bytes:&[Vec<[usize;4]>],
+        exact:Option<&[usize]>)->Vec<CountEvent>{
+        let roots=inputs[0].roots();let queries=step.hidden.dims()[1];
+        let factors=step.count_raw_event_factors(gold,bytes).inner().to_data().try_to_vec_as::<f32>().unwrap();
+        let mut prefix=vec![Vec::new();inputs.len()];
+        for (group,&owner) in gold.group_owners().iter().enumerate(){
+            let row=owner as usize/queries;assert_eq!(prefix[row].len(),owner as usize%queries);
+            prefix[row].push(factors[group*roots..(group+1)*roots].iter().map(|&value|f64::from(value)).collect());
+        }
+        prefix.into_iter().enumerate().map(|(row,prefix)|CountEvent{
+            min:exact.map_or(prefix.len(),|counts|counts[row]),max:exact.map_or(2,|counts|counts[row]),prefix}).collect()
+    }
+    fn counted_completion(step:&TripletStep,gold:&JointGoldEvents,bytes:&[Vec<[usize;4]>],reference:&FieldReference,
+        keys:&[Vec<u64>],ids:&[usize],seed:u64,purpose:usize)->Result<TestCompletion,String>{
+        let inputs=count_inputs(step,reference,ids);let laws=event_laws(step,&inputs,gold,bytes,None);
+        let choices=inputs.iter().zip(&laws).enumerate().map(|(row,(input,event))|{
+            use crate::count_field::CountRandom;
+            input.posterior(event).draw(CountRandom::new(keys[row][0],seed,purpose,TRIPLET_STEPS).uniform())
+                .map(|choice|vec![choice]).ok_or_else(||"observed count event has zero mass".to_string())
+        }).collect::<Result<Vec<_>,_>>()?;
+        let assignments=step.complete_counted(gold,bytes,reference,&choices,keys,ids,seed,purpose)?;
+        let (full,full_bytes)=step.positive_raw_events(&assignments,reference)?;
+        let counts=choices.iter().map(|row|row[0].1).collect::<Vec<_>>();
+        let complete=event_laws(step,&inputs,&full,&full_bytes,Some(&counts));
+        let logs=inputs.iter().zip(complete).zip(laws).map(|((input,full),observed)|
+            (input.event_log_probability(&full)-input.event_log_probability(&observed)) as f32).collect::<Vec<_>>();
+        Ok(TestCompletion{assignments,log_probability:float(logs,[inputs.len(),1],&step.hidden.device())})
+    }
 
     fn fixture(supplied:bool)->(TripletStep,FieldReference,Vec<Vec<u64>>,Vec<usize>) {
         let device=Device::cpu();
@@ -404,7 +392,7 @@ mod tests {
         let target=Some(FieldAssignment {relation:1,endpoints:[PointerEndpoint {token:0,byte_offset:0};4]});
         let (gold,bytes)=step.complete_raw_events(&[target.clone(),target],&reference).unwrap();
         assert_eq!(gold.queries().len(),32,"all sixteen endpoint encodings per slot remain in the event");
-        let completion=step.complete_conditioned(&gold,&bytes,&reference,&keys,&logical_ids,7,43).unwrap();
+        let completion=counted_completion(&step,&gold,&bytes,&reference,&keys,&logical_ids,7,43).unwrap();
         let log=completion.log_probability.to_data().try_to_vec_as::<f32>().unwrap();
         assert!(log.iter().all(|value|value.abs()<1e-5),"canonical completion entropy is zero, not encoding entropy: {log:?}");
         for (owner,assignment) in completion.assignments.iter().enumerate() {
@@ -422,13 +410,15 @@ mod tests {
             rows.entry((0,0,tuple)).or_default().extend([[0,1,0,1],[1,2,1,2]]);
         }
         let (gold,bytes)=assemble_events(rows,vec![true;5],1,None,&device).unwrap();
-        let completion=step.complete_conditioned(&gold,&bytes,&reference,&keys,&logical_ids,17,43).unwrap();
+        let completion=counted_completion(&step,&gold,&bytes,&reference,&keys,&logical_ids,17,43).unwrap();
         let first=completion.assignments[0].as_ref().unwrap();
         let raw=first.endpoints.map(|endpoint|step.context.raw_offset(0,endpoint).unwrap());
         assert!([[0,1,0,1],[1,2,1,2]].contains(&raw),"correlated byte alternatives must not factorize: {raw:?}");
         let unknown=completion.assignments[1].as_ref().unwrap();
-        let mut expected=-2.0f64.ln()-3.0f64.ln();
-        if unknown.relation!=0 {for &endpoint in &unknown.endpoints {
+        let mut expected=-2.0f64.ln();
+        // Given the symmetric root-marginal count law, C=1 has mass .325/.7.
+        expected+=if unknown.relation==0 {(0.325f64/0.7).ln()}else{(0.375f64/0.7).ln()};
+        if unknown.relation!=0 {expected-=2.0f64.ln();for &endpoint in &unknown.endpoints {
             expected+=if endpoint.token==step.context.none {(1.0f64/3.0).ln()}else{(2.0f64/9.0).ln()};
         }}
         let actual=completion.log_probability.to_data().try_to_vec_as::<f32>().unwrap()[0] as f64;
@@ -441,7 +431,7 @@ mod tests {
         // The observed address is an alias of the inventory's token-zero start.
         let gold=JointGoldEvents::from_host(vec![0],vec![0,1,0,0,0],vec![0],
             vec![false,true,false,false,false],1,&device);
-        let completion=step.complete_conditioned(&gold,&[vec![[0;4]]],&reference,&keys,&logical_ids,31,43).unwrap();
+        let completion=counted_completion(&step,&gold,&[vec![[0;4]]],&reference,&keys,&logical_ids,31,43).unwrap();
         let assignment=completion.assignments[0].as_ref().unwrap();
         assert_ne!(assignment.relation,0,"an observed active endpoint excludes canonical EMPTY");
         assert_eq!(step.context.raw_offset(0,assignment.endpoints[0]),Some(0));
@@ -460,7 +450,7 @@ mod tests {
             float(values,[1,2,3],&device)
         }));
         step.circuit=step.circuit.weighted(&weights,0);
-        let assignments=step.sample_clean(&reference,&keys,&logical_ids,57,45).unwrap();
+        let assignments=step.sample_clean_counted(&reference,&[vec![(0,1)]],&keys,&logical_ids,57,45).unwrap();
         let positive=assignments[0].as_ref().unwrap();assert_eq!(positive.relation,1);
         assert_eq!(positive.endpoints.map(|endpoint|endpoint.token),targets);
         assert_eq!(positive.endpoints[0].byte_offset,0);
@@ -476,7 +466,7 @@ mod tests {
         let (expanded,bytes)=step.canonical_raw_events(&gold,&[vec![[0;4]]]).unwrap();
         let nll=step.prepared().joint_event_nll_with_log_factors(&expanded,&step.raw_log_factors(&expanded,&bytes));
         assert_eq!(nll.to_data().try_to_vec_as::<f32>().unwrap(),vec![f32::INFINITY]);
-        assert!(step.complete_conditioned(&gold,&[vec![[0;4]]],&reference,&keys,&logical_ids,61,43).is_err());
+        assert!(counted_completion(&step,&gold,&[vec![[0;4]]],&reference,&keys,&logical_ids,61,43).is_err());
     }
 
     fn oracle_fixture(rows:usize,device:&Device)->(TripletStep,FieldReference,Vec<Vec<u64>>,Vec<usize>,Vec<f64>) {
@@ -531,11 +521,14 @@ mod tests {
         let observed_mass: f64=oracle.iter().enumerate().filter(|(index,_)|observed(index/17)).map(|(_,p)|p).sum();
         let expected:Vec<_>=oracle.iter().enumerate().map(|(index,&p)|if observed(index/17){p/observed_mass}else{0.0}).collect();
         let (gold,bytes)=observed_boundary_event(pairs.len(),&device);
-        let observed_nll=step.prepared().joint_event_nll_with_log_factors(&gold,&step.raw_log_factors(&gold,&bytes));
+        let inputs=count_inputs(&step,&reference,&(0..pairs.len()*2).map(|owner|owner%2).collect::<Vec<_>>());
+        let observed_laws=event_laws(&step,&inputs,&gold,&bytes,None);
         let assignments=pairs.iter().flat_map(|&(left,right)|[binary_assignment(left),binary_assignment(right)]).collect::<Vec<_>>();
-        let (full,full_bytes)=step.complete_raw_events(&assignments,&reference).unwrap();
-        let full_nll=step.prepared().joint_event_nll_with_log_factors(&full,&step.raw_log_factors(&full,&full_bytes));
-        let logs=(observed_nll-full_nll).to_data().try_to_vec_as::<f32>().unwrap();
+        let (full,full_bytes)=step.positive_raw_events(&assignments,&reference).unwrap();
+        let counts=pairs.iter().map(|&(_,right)|if right==0 {1}else{2}).collect::<Vec<_>>();
+        let complete=event_laws(&step,&inputs,&full,&full_bytes,Some(&counts));
+        let logs=inputs.iter().zip(&complete).zip(&observed_laws).map(|((input,full),observed)|
+            input.event_log_probability(full)-input.event_log_probability(observed)).collect::<Vec<_>>();
         let mut actual_total=0.0;let mut actual_log_mean=0.0;let mut expected_log_mean=0.0;
         let mut checked=0;
         for left in 0..17 {if observed(left) {for right in 0..17 {
@@ -558,12 +551,18 @@ mod tests {
         assert!(root_effect>1e-3,"observing slot zero must change the unknown slot through the shared root");
         println!("CANONICAL_LAW cases={checked} total={actual_total:.12} expected_log_r={expected_log_mean:.12} actual_log_r={actual_log_mean:.12} root_effect={root_effect:.12}");
     }
+    #[test]
+    fn count_completion_conditional_histogram_and_sampled_log_r_cube_cpu(){
+        conditional_histogram(&Device::cpu());
+    }
 
     #[test]
     #[ignore="Actual Vulkan/CUDA sampling admission; requires DRE_TEST_GPU=1"]
     fn canonical_completion_conditional_histogram_and_sampled_log_r_gpu() {
         assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
-        let device=dre_core::gpu_device();
+        conditional_histogram(&dre_core::gpu_device());
+    }
+    fn conditional_histogram(device:&Device){
         let draws=2048;
         let (sample_step,sample_reference,keys,logical_ids,oracle)=oracle_fixture(draws,&device);
         let observed=|left:usize|left>0&&(left-1)&1==0;
@@ -573,7 +572,7 @@ mod tests {
         let expected_log_mean=expected.iter().filter(|&&p|p>0.0).map(|&p|p*p.ln()).sum::<f64>();
         let expected_right:Vec<f64>=(0..17).map(|right|(0..17).map(|left|expected[left*17+right]).sum()).collect();
         let (sample_gold,sample_bytes)=observed_boundary_event(draws,&sample_step.hidden.device());
-        let completion=sample_step.complete_conditioned(&sample_gold,&sample_bytes,&sample_reference,
+        let completion=counted_completion(&sample_step,&sample_gold,&sample_bytes,&sample_reference,
             &keys,&logical_ids,0x51a7_932d,43).unwrap();
         let logs=completion.log_probability.to_data().try_to_vec_as::<f32>().unwrap();
         let mut counts=[0usize;17*17];let mut right_counts=[0usize;17];let mut empirical_log_mean=0.0;

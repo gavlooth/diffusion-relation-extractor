@@ -94,6 +94,11 @@ pub struct GuidanceConfig {
     #[config(default = 10)]pub max_component_slots:usize,
     #[config(default = 65_536)]pub max_assignments:usize,
     #[config(default = "Some(65_536)")]pub max_total_assignments:Option<usize>,
+    /// A slot emits its best legal tuple when log P(tuple) - log P(EMPTY) exceeds this offset.
+    /// Measured, not set by hand: -0.95 (P(fact) >= 0.28) was fixed on the 4-call checkpoints by the
+    /// half-best-F1 rule and confirmed on the 12-call a945044 step 8063 reports,
+    /// experiments/results/emit-cutoff-sweep-20261118.json (commits 01d8920, 0626c0f).
+    #[config(default = -0.95)]pub emit_log_odds_offset:f64,
 }
 #[derive(Config,Debug)]
 pub struct TrainConfig {
@@ -216,6 +221,7 @@ impl RelationExtractorConfig {
             ("aliases",self.train.alias_loss_weight),("duplicates",self.train.duplicate_loss_weight)] {
             if !weight.is_finite()||weight<0.0{return Err(ConfigError::Train(format!("{name} loss weight must be finite and nonnegative")));}
         }
+        if !self.guidance.emit_log_odds_offset.is_finite(){return Err(ConfigError::Train("emit log-odds offset must be finite".into()));}
         crate::schema_domain::validate_schemas(self).map_err(ConfigError::Ontology)?;
         Ok(())
     }

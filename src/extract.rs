@@ -780,7 +780,10 @@ impl Extractor {
         }else{None};
         let active_entities=(0..2*empty.len()).map(|i|unknown(format!("mention_{i}"))).collect::<Vec<_>>();
         let provided_identity=(0..entities.len()).collect::<Vec<_>>();
-        let selection=selection::select(inventory,empty,&legal,&keys,&[],limits,|selected|{
+        // A slot emits a tuple when its log odds against EMPTY exceed the configured offset.
+        let offset=self.config.guidance.emit_log_odds_offset as f32;
+        let emit_threshold=empty.iter().map(|&logp|logp+offset).collect::<Vec<_>>();
+        let selection=selection::select(inventory,&emit_threshold,&legal,&keys,&[],limits,|selected|{
             let mut exact=BTreeSet::new();
             for &i in selected{let fact=&inventory.facts[i];
                 if !exact.insert((fact.subject,fact.relation,fact.object)){return Ok(false);}

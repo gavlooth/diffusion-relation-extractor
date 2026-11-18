@@ -3141,9 +3141,9 @@ mod tests {
     include!("joint_circuit_relation_domain_tests.rs");
     include!("joint_circuit_numerics_tests.rs");
 
-    /// Actual binary-relation circuit and independent FP64 root/path pushforward.
+    /// Actual binary-relation circuit and independent FP64 count/root/path pushforward.
     /// The two source tokens overlap at their only raw boundary; token NONE
-    /// remains a distinct positive value, and EMPTY integrates every endpoint.
+    /// remains a distinct positive value, and C determines the positive prefix.
     pub(crate) fn canonical_completion_fixture(rows:usize,device:&Device)
         ->(SharedRootCircuit,SourcePointerContext,SlotPlan,Vec<f64>) {
         let tracked=device.clone().autodiff();
@@ -3186,7 +3186,16 @@ mod tests {
         let prior=softmax(&pi);
         let probabilities=(0..17).flat_map(|left|(0..17).map({
             let canonical=&canonical;let prior=&prior;
-            move |right|(0..2).map(|z|prior[z]*canonical[0][z][left]*canonical[1][z][right]).sum()
+            move |right|(0..2).map(|z|{
+                let kappa=[[0.2,0.5,0.3],[0.4,0.15,0.45]];
+                match (left>0,right>0){
+                    (false,false)=>prior[z]*kappa[z][0],
+                    (true,false)=>prior[z]*kappa[z][1]*canonical[0][z][left]/(1.0-canonical[0][z][0]),
+                    (true,true)=>prior[z]*kappa[z][2]*canonical[0][z][left]*canonical[1][z][right]
+                        /((1.0-canonical[0][z][0])*(1.0-canonical[1][z][0])),
+                    (false,true)=>0.0,
+                }
+            }).sum()
         })).collect();
         (root.without_autodiff(),context.without_autodiff(),plan,probabilities)
     }

@@ -199,7 +199,7 @@ impl TripletStep {
         let tensor=|values:Vec<f32>,shape:[usize;3]|Tensor::<3>::from_data(TensorData::new(values,shape),&device).inner();
         let view=prepared.with_count(tensor(positive,[batch,queries,roots]),tensor(empty,[batch,queries,roots]),
             tensor(document_roots,[batch,documents,roots]));
-        let mut step=own.clone();let view=Arc::new(view);
+        let mut step=self.clone();let view=Arc::new(view);
         step.prepared=OnceLock::from(view.clone());step.decisions=OnceLock::from(view);
         Ok(step)
     }
