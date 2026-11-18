@@ -1,9 +1,11 @@
-//! Read-only production completion/gradient attribution. No optimizer is constructed.
+//! Read-only production completion/gradient attribution and drift localisation.
 //! DRE_COMPLETION_DIAGNOSTIC_MODE=prepare|measure, _INPUT, _COHORT, _OUTPUT.
 //! Prepare selects six largest and four smallest batches by document count from
 //! the next 32 native training batches of the input cursor, before model execution.
+//! DRE_DRIFT_LOCALISATION_MODE=swap|update|clipnorm (see native_drift_localisation_diagnostic)
+//! never writes a bundle; in-memory updates are measured and dropped.
 use super::*;
-use std::cell::RefCell;
+use std::cell::{Cell,RefCell};
 use std::path::{Path,PathBuf};
 use burn::module::{Module,ModuleVisitor,Param};
 use burn::optim::{GradientsAccumulator,GradientsParams};
@@ -11,9 +13,13 @@ use serde_json::{Value,json};
 use crate::train::checkpoint_bundle::{checksum,verified_bundle_manifest,verified_training_resume,load_bundle};
 use crate::train::production_data::{Loader,LoaderState,prepare_example};
 
+/// `stop` turns the rollout into a forward-only measurement that ends after the completion hook:
+/// rows describe the model's own all-hidden circuit conditioned on `fixed` (another model's matched
+/// event) or, without it, on its own matched event, which is returned in `own`.
 #[derive(Default)]
-struct Capture { component:usize,gold:Option<RawEvents>,rows:Vec<Value> }
+struct Capture { component:usize,gold:Option<RawEvents>,rows:Vec<Value>,stop:bool,fixed:Option<RawEvents>,own:Option<RawEvents> }
 thread_local! {static CAPTURE:RefCell<Option<Capture>>=const{RefCell::new(None)};}
+const FORWARD_ONLY:&str="drift localisation: forward-only measurement complete";
 
 fn completed_partition(completion:&dre_relations::triplet_head::CleanCompletion,observed:&RawEvents,labelled:bool)->RawEvents {
     let known=observed.owners.iter().copied().collect::<BTreeSet<_>>();
@@ -96,6 +102,16 @@ pub(super) fn completion(first:&dre_relations::triplet_head::TripletStep,
     completion:&dre_relations::triplet_head::CleanCompletion,observed:&RawEvents,
     documents:&[Document],plan:&SlotPlan,config:&RelationExtractorConfig)->Result<(),String> {
     if !CAPTURE.with(|c|c.borrow().is_some()) {return Ok(());}
+    if CAPTURE.with(|c|c.borrow().as_ref().is_some_and(|c|c.stop)) {
+        let fixed=CAPTURE.with(|c|c.borrow_mut().as_mut().unwrap().fixed.take());
+        let event=fixed.as_ref().unwrap_or(observed);
+        let rows=documents.iter().zip(event_documents(first,event,documents,plan,config)?).map(|(document,event)|json!({
+            "example":document.example,"unknown_slots":event.unknown,"gold_slots":event.labelled,
+            "unknown_empty_mass":event.empty_mass,"unknown_prior_empty_mass":event.prior_empty_mass,
+            "gold_event_sha256":event.gold_event_sha256,"matching_sha256":event.matching_sha256})).collect();
+        CAPTURE.with(|slot|{let mut slot=slot.borrow_mut();let c=slot.as_mut().unwrap();c.rows=rows;c.own=Some(observed.clone());});
+        return Err(FORWARD_ONLY.into());
+    }
     let gold=completed_partition(completion,observed,true);
     let observed_nll=host(document_raw_nll(first,observed));let gold_nll=host(document_raw_nll(first,&gold));
     // Integrate the labelled-slot alternatives instead of conditioning on their
@@ -150,6 +166,37 @@ pub(super) fn loss(step:&dre_relations::triplet_head::TripletStep,complete:Tenso
         }
         Some(if capture.component==0 {unknown_ce.sum()} else {gold_ce.sum()})
     })
+}
+
+/// One part of the production objective with its own intrinsic flows: the direct branch (K12
+/// complete CE and its flows), the own branch (observed CE and its flows), explicit negatives
+/// (partial-negative and source-false complements and their flows) or the remaining auxiliaries
+/// (coverage, entity, duplicate, evidence; no intrinsic flow). `All` is the production update.
+#[derive(Clone,Copy,PartialEq,Eq,Debug)]
+enum Part { All,Direct,Own,Negative,Auxiliary }
+impl Part {
+    const ALL:[Part;5]=[Part::All,Part::Direct,Part::Own,Part::Negative,Part::Auxiliary];
+    fn name(self)->&'static str {match self {Part::All=>"all",Part::Direct=>"direct",Part::Own=>"own",Part::Negative=>"negative",Part::Auxiliary=>"auxiliary"}}
+}
+thread_local! {static PART:Cell<Option<Part>>=const{Cell::new(None)};}
+
+pub(super) fn part_flows(complete:LogCircuitFlows,observed:LogCircuitFlows,zero:impl Fn()->LogCircuitFlows)
+    ->(LogCircuitFlows,LogCircuitFlows) {
+    match PART.with(Cell::get) {
+        None|Some(Part::All)=>(complete,observed),
+        Some(Part::Direct)=>(complete,zero()),
+        Some(Part::Own)=>(zero(),observed),
+        Some(Part::Negative|Part::Auxiliary)=>(zero(),zero()),
+    }
+}
+/// Negative-loss evaluation adds its flows in place; parts without negatives restore the earlier flows.
+pub(super) fn part_negative_flows(flows:&mut Option<LogCircuitFlows>,before:Option<LogCircuitFlows>) {
+    if matches!(PART.with(Cell::get),Some(Part::Direct|Part::Own|Part::Auxiliary)) {*flows=before;}
+}
+pub(super) fn part_loss(direct:Tensor<1>,own:Tensor<1>,negative:Tensor<1>,auxiliary:Tensor<1>)->Option<Tensor<1>> {
+    match PART.with(Cell::get)? {
+        Part::All=>None,Part::Direct=>Some(direct),Part::Own=>Some(own),Part::Negative=>Some(negative),Part::Auxiliary=>Some(auxiliary),
+    }
 }
 
 struct Norm<'a>{grads:&'a GradientsParams,seen:BTreeSet<u64>,present:usize}
@@ -238,4 +285,241 @@ fn native_completion_loop_diagnostic()->Result<(),String>{
         "cohort_sha256":checksum(&cohort).map_err(|e|e.to_string())?,"fixed_draw_steps":"8000 + batch index for both checkpoints",
         "no_optimizer_constructed":true,"input_weights_unchanged":true,"batches":results}))?;
     Ok(())
+}
+
+fn localisation_path(key:&str)->Result<PathBuf,String>{
+    std::env::var(format!("DRE_DRIFT_LOCALISATION_{key}")).map(PathBuf::from).map_err(|e|format!("DRE_DRIFT_LOCALISATION_{key}: {e}"))}
+
+struct Loaded { model:RelationExtractor,config:RelationExtractorConfig,resume:ResumeState,
+    tokenizer:dre_text::SentencePieceTokenizer,options:ProductionOptions,identity:Value }
+/// `trainable` follows production (encoder and projections train unless the bundle freezes them);
+/// otherwise their upstream graphs are detached as in the measure mode, with unchanged forward values.
+fn load_input(input:&Path,device:&Device,trainable:bool)->Result<Loaded,String>{
+    let manifest=verified_bundle_manifest(input).map_err(|e|e.to_string())?;
+    let resume=verified_training_resume(input,&manifest).map_err(|e|e.to_string())?;
+    let bundle=load_bundle(input,device).map_err(|e|e.to_string())?;
+    let (mut config,mut model)=(bundle.config,bundle.model);
+    let train=trainable&&!config.train.freeze_encoder;config.train.freeze_encoder=!train;
+    model.encoder=model.encoder.set_require_grad(train);model.encoder_bank_projection=model.encoder_bank_projection.set_require_grad(train);
+    model.relation_definition_projection=model.relation_definition_projection.set_require_grad(train);
+    let options:ProductionOptions=serde_json::from_value(resume.recorded_options.clone()).map_err(|e|e.to_string())?;
+    let identity=json!({"bundle":input,"step":resume.next_step,"model_sha256":checksum(&input.join("model.bpk")).map_err(|e|e.to_string())?,
+        "manifest_sha256":checksum(&input.join("manifest.json")).map_err(|e|e.to_string())?});
+    Ok(Loaded{model,config,resume,tokenizer:bundle.tokenizer,options,identity})
+}
+fn record_examples(records:&Value,loaded:&Loaded)->Result<Vec<ProductionExample>,String>{
+    let labels=crate::schema_domain::native_label_indices(&loaded.config.ontology)?;
+    let records:Vec<crate::data::Record>=serde_json::from_value(records.clone()).map_err(|e|e.to_string())?;
+    records.into_iter().map(|record|{if record.split!="train" {return Err("non-training diagnostic record".into());}
+        prepare_example(record,&loaded.tokenizer,&labels,loaded.config.train.max_document_tokens)?.ok_or("overlength fixed record".into())}).collect()
+}
+/// Cohort batches as (batch index, native index, examples, plans); measured at draw step 8000 + batch index.
+fn cohort_batches(cohort:&Value,loaded:&Loaded)->Result<Vec<(usize,Value,Vec<ProductionExample>,Vec<PlannedMicrobatch>)>,String>{
+    cohort["batches"].as_array().ok_or("missing batches")?.iter().enumerate().map(|(index,batch)|{
+        let examples=record_examples(&batch["records"],loaded)?;let plans=triplet_plans(&examples,&loaded.options.packing_limits(&loaded.config))?;
+        Ok((index,batch["native_batch_index"].clone(),examples,plans))}).collect()
+}
+/// Forward-only rows of `model`'s all-hidden circuit per document, conditioned on `fixed` (one
+/// matched event per microbatch) or on the model's own matched event, which is returned.
+fn forward_rows(model:&RelationExtractor,loaded:&Loaded,examples:&[ProductionExample],plans:&[PlannedMicrobatch],
+    step:usize,device:&Device,fixed:Option<&[RawEvents]>)->Result<(Vec<Value>,Vec<RawEvents>),String>{
+    let pad=loaded.tokenizer.special_id("<pad>").ok_or("missing pad")?;
+    let inventory=model.prepare_relation_inventory(&loaded.tokenizer,&loaded.config.ontology.relations,device)?;
+    let (mut rows,mut own)=(Vec::new(),Vec::new());
+    for (micro,physical) in plans.iter().enumerate() {
+        CAPTURE.with(|slot|*slot.borrow_mut()=Some(Capture{stop:true,fixed:fixed.map(|events|events[micro].clone()),..Default::default()}));
+        device.seed(seed(loaded.resume.rng_seed,step,micro));
+        let result=objective(model,&loaded.config,examples,physical,step,loaded.resume.rng_seed,0,pad,&inventory,device);
+        let capture=CAPTURE.with(|slot|slot.borrow_mut().take()).ok_or("diagnostic capture lost")?;
+        match result {Err(error) if error==FORWARD_ONLY=>{},Err(error)=>return Err(error),
+            Ok(_)=>return Err("forward-only measurement did not stop at the completion hook".into())}
+        rows.extend(capture.rows);own.push(capture.own.ok_or("missing matched event")?);
+    }
+    Ok((rows,own))
+}
+/// Production objective restricted to `part`, accumulated over microbatches like an update.
+fn part_gradients(model:&RelationExtractor,loaded:&Loaded,examples:&[ProductionExample],plans:&[PlannedMicrobatch],
+    step:usize,device:&Device,part:Part)->Result<(GradientsParams,Option<LogCircuitFlows>,f64),String>{
+    let pad=loaded.tokenizer.special_id("<pad>").ok_or("missing pad")?;
+    let inventory=model.prepare_relation_inventory(&loaded.tokenizer,&loaded.config.ontology.relations,device)?;
+    let states=model.denoiser.joint_circuit.initial_log_weights.val().dims()[0];
+    PART.with(|slot|slot.set(Some(part)));
+    let result=(||{
+        let mut accumulator=GradientsAccumulator::<RelationExtractor>::new();let (mut flows,mut loss)=(None,0.0);
+        for (micro,physical) in plans.iter().enumerate() {
+            device.seed(seed(loaded.resume.rng_seed,step,micro));
+            let mut objective=objective(model,&loaded.config,examples,physical,step,loaded.resume.rng_seed,0,pad,&inventory,device)?;
+            loss+=f64::from(host(objective.total.clone().inner())[0]);
+            if let Some(next)=objective.circuit_flows.take() {accumulate_circuit_flows(&mut flows,next,states)?;}
+            accumulator.accumulate(model,objective.gradients.take().ok_or("missing adjoints")?);
+        }
+        Ok::<_,String>((accumulator.grads(),flows,loss))
+    })();
+    PART.with(|slot|slot.set(None));
+    result
+}
+/// Global clip norm as production computes it (all parameters, signed intrinsic adjoints included)
+/// against the norm of the neural gradients alone; the gradients are returned unchanged.
+fn clip_norms(model:&RelationExtractor,grads:&mut GradientsParams,clip:f64)->Value{
+    use crate::train::production_gradient::global_gradient_norm;
+    let circuit=&model.denoiser.joint_circuit;let (initial,transition)=(circuit.initial_log_weights.id,circuit.transition_log_weights.id);
+    let global=global_gradient_norm(model,grads);
+    let mut intrinsic=GradientsParams::new();
+    if let Some(value)=grads.remove::<1>(initial) {intrinsic.register(initial,value);}
+    if let Some(value)=grads.remove::<2>(transition) {intrinsic.register(transition,value);}
+    let neural=global_gradient_norm(model,grads);let intrinsic_l2=global_gradient_norm(circuit,&intrinsic);
+    if let Some(value)=intrinsic.remove::<1>(initial) {grads.register(initial,value);}
+    if let Some(value)=intrinsic.remove::<2>(transition) {grads.register(transition,value);}
+    json!({"global_l2":global,"neural_l2":neural,"intrinsic_l2":intrinsic_l2,"clip_norm":clip,"global_over_neural":global/neural,
+        "neural_scale_production":(clip/global).min(1.0),"neural_scale_without_intrinsic":(clip/neural).min(1.0)})
+}
+fn flow_summary(flows:Option<&LogCircuitFlows>)->Value{
+    let Some(flows)=flows else {return Value::Null;};
+    let total=|values:Vec<f32>|lse(&values.into_iter().map(f64::from).collect::<Vec<_>>());
+    json!({"log_total":{"initial_positive":total(host(flows.initial_positive.clone().inner())),"initial_negative":total(host(flows.initial_negative.clone().inner())),
+        "transition_positive":total(host(flows.transition_positive.clone().inner())),"transition_negative":total(host(flows.transition_negative.clone().inner()))}})
+}
+fn with_tables(neural:&RelationExtractor,tables:&RelationExtractor)->RelationExtractor{
+    let mut model=neural.clone();
+    model.denoiser.joint_circuit.initial_log_weights=tables.denoiser.joint_circuit.initial_log_weights.clone();
+    model.denoiser.joint_circuit.transition_log_weights=tables.denoiser.joint_circuit.transition_log_weights.clone();
+    model
+}
+/// Probability-space movement of the intrinsic tables (total variation of the initial distribution
+/// and of each transition row).
+fn table_movement(before:&RelationExtractor,after:&RelationExtractor)->Value{
+    let tv=|a:&[f32],b:&[f32]|0.5*a.iter().zip(b).map(|(x,y)|(f64::from(*x).exp()-f64::from(*y).exp()).abs()).sum::<f64>();
+    let (old,new)=(&before.denoiser.joint_circuit,&after.denoiser.joint_circuit);
+    let (i0,i1)=(host(old.initial_log_weights.val().inner()),host(new.initial_log_weights.val().inner()));
+    let (t0,t1)=(host(old.transition_log_weights.val().inner()),host(new.transition_log_weights.val().inner()));
+    let states=i0.len();let rows=(0..states).map(|r|tv(&t0[r*states..(r+1)*states],&t1[r*states..(r+1)*states])).collect::<Vec<_>>();
+    json!({"initial_total_variation":tv(&i0,&i1),"transition_row_total_variation_max":rows.iter().copied().fold(0.0,f64::max),
+        "transition_row_total_variation_mean":rows.iter().sum::<f64>()/states as f64})
+}
+
+/// Drift localisation (plan steps 2, 2b and 5). Never writes a bundle or optimizer state.
+/// swap: early (INPUT) and late (LATE) checkpoints and both hybrids that exchange only the intrinsic
+///   initial/transition log weights, measured forward-only on the COHORT, all conditioned on the
+///   early model's own matched event per microbatch, with and without that event.
+/// update-batch: CPU only; the next native batch from INPUT's loader cursor and its slot counts.
+/// update: at INPUT, the production update on that batch split into parts; each part's neural-only
+///   AdamW step (saved moments, production clip) and intrinsic-only Eq. 9 step are applied in
+///   memory and measured forward-only with INPUT's matched event, on the batch and (part `all`) the cohort.
+/// clipnorm: production-objective gradients on every cohort batch; clip norm with and without intrinsic adjoints.
+#[test]
+#[ignore="Read-only native CUDA drift localisation; explicit DRE_DRIFT_LOCALISATION_* environment required"]
+fn native_drift_localisation_diagnostic()->Result<(),String>{
+    let mode=std::env::var("DRE_DRIFT_LOCALISATION_MODE").map_err(|e|e.to_string())?;
+    let input=localisation_path("INPUT")?;let output=localisation_path("OUTPUT")?;
+    let started=Instant::now();
+    if mode=="update-batch" {
+        let manifest=verified_bundle_manifest(&input).map_err(|e|e.to_string())?;
+        let resume=verified_training_resume(&input,&manifest).map_err(|e|e.to_string())?;
+        let config:RelationExtractorConfig=json_read(&input.join("config.json"))?;
+        let saved:LoaderState=serde_json::from_value(resume.loader.clone()).map_err(|e|e.to_string())?;
+        let examples=Loader::restore(saved.config.clone(),&config.ontology,saved)?.next_batch()?;
+        let counts=examples.iter().map(|example|{let gold=gold_identities(example,&config)?.len();let slots=triplet_slot_count(example);
+            let unknown=if unmatched_empty_known(&example.record.source) {0} else {slots.saturating_sub(gold)};
+            Ok(json!({"source":example.record.source,"slots":slots,"gold":gold,"expected_unknown_slots":unknown}))}).collect::<Result<Vec<_>,String>>()?;
+        let documents=counts.iter().filter(|row|row["expected_unknown_slots"].as_u64()>Some(0)).count();
+        return json_write(&output,&json!({"format":"dre-drift-localisation-update-batch-1","input":input,"step":resume.next_step,
+            "batch_sha256":crate::train::production_recovery::batch_identity(&examples),"documents":examples.len(),
+            "documents_with_unlabelled_slots":documents,"counts":counts,"records":examples.iter().map(|x|&x.record).collect::<Vec<_>>()}));
+    }
+    let cohort_path=localisation_path("COHORT")?;let cohort:Value=json_read(&cohort_path)?;
+    let device=dre_core::gpu_device().autodiff();
+    let before=checksum(&input.join("model.bpk")).map_err(|e|e.to_string())?;
+    let mut result=json!({"format":format!("dre-drift-localisation-{mode}-1"),"cohort_sha256":checksum(&cohort_path).map_err(|e|e.to_string())?,
+        "cohort_draw_steps":"8000 + cohort batch index","bundles_written":false});
+    match mode.as_str() {
+        "swap"=>{
+            let late_path=localisation_path("LATE")?;
+            if json_read::<Value>(&input.join("config.json"))?!=json_read::<Value>(&late_path.join("config.json"))? {return Err("checkpoint configurations differ".into());}
+            let early=load_input(&input,&device,false)?;let late=load_input(&late_path,&device,false)?;
+            let circuit=&early.model.denoiser.joint_circuit;
+            result["swapped"]=json!({"parameters":["denoiser.joint_circuit.initial_log_weights","denoiser.joint_circuit.transition_log_weights"],
+                "floats":circuit.initial_log_weights.val().dims().iter().product::<usize>()+circuit.transition_log_weights.val().dims().iter().product::<usize>()});
+            result["early"]=early.identity.clone();result["late"]=late.identity.clone();
+            let models=[("late",late.model.clone()),("early-neural+late-tables",with_tables(&early.model,&late.model)),
+                ("late-neural+early-tables",with_tables(&late.model,&early.model))];
+            let mut batches=Vec::new();
+            for (index,native,examples,plans) in cohort_batches(&cohort,&early)? {
+                let batch_started=Instant::now();
+                let (rows,fixed)=forward_rows(&early.model,&early,&examples,&plans,8000+index,&device,None)?;
+                let mut arms=serde_json::Map::new();arms.insert("early".into(),json!(rows));
+                for (name,model) in &models {arms.insert((*name).into(),json!(forward_rows(model,&early,&examples,&plans,8000+index,&device,Some(&fixed))?.0));}
+                let batch=json!({"batch":index,"native_batch_index":native,"documents":examples.len(),
+                    "batch_sha256":crate::train::production_recovery::batch_identity(&examples),"seconds":batch_started.elapsed().as_secs_f64(),"arms":arms});
+                json_write(&output.with_extension(format!("batch-{index}.json")),&batch)?;
+                println!("DRIFT_LOCALISATION swap batch={index} seconds={}",batch_started.elapsed().as_secs_f64());batches.push(batch);
+            }
+            result["fixed_event"]=json!("early model's own matched event per cohort microbatch; every arm is conditioned on it (unknown_empty_mass) and also scored with it removed (unknown_prior_empty_mass)");
+            result["batches"]=json!(batches);
+        },
+        "update"=>{
+            let loaded=load_input(&input,&device,true)?;result["input"]=loaded.identity.clone();
+            if loaded.options.checked_training_negatives.is_some() {return Err("checked training negatives are not reproduced by this diagnostic".into());}
+            let saved:LoaderState=serde_json::from_value(loaded.resume.loader.clone()).map_err(|e|e.to_string())?;
+            let examples=Loader::restore(saved.config.clone(),&loaded.config.ontology,saved)?.next_batch()?;
+            let expected:Value=json_read(&localisation_path("UPDATE_BATCH")?)?;
+            if expected["batch_sha256"]!=json!(crate::train::production_recovery::batch_identity(&examples)) {return Err("update batch differs from the prepared update-batch file".into());}
+            let plans=triplet_plans(&examples,&loaded.options.packing_limits(&loaded.config))?;
+            let step=loaded.resume.next_step;let rate=loaded.resume.learning_rate(&loaded.config.train.optimizer,step);
+            let clip=loaded.config.train.optimizer.gradient_clip_norm;let cohort=cohort_batches(&cohort,&loaded)?;
+            result["update"]=json!({"step":step,"learning_rate":rate,"clip_norm":clip,"documents":examples.len(),"physical_microbatches":plans.len(),
+                "batch_sha256":expected["batch_sha256"],"alpha":crate::config::CIRCUIT_DUAL_FLOW_ALPHA});
+            let measure=|model:&RelationExtractor,fixed:&[RawEvents],cohort_fixed:Option<&[Vec<RawEvents>]>|->Result<Value,String>{
+                let batch=forward_rows(model,&loaded,&examples,&plans,step,&device,Some(fixed))?.0;
+                let Some(cohort_fixed)=cohort_fixed else {return Ok(json!({"update_batch":batch}));};
+                let rows=cohort.iter().zip(cohort_fixed).map(|((index,_,examples,plans),fixed)|
+                    Ok(json!(forward_rows(model,&loaded,examples,plans,8000+index,&device,Some(fixed))?.0))).collect::<Result<Vec<_>,String>>()?;
+                Ok(json!({"update_batch":batch,"cohort":rows}))
+            };
+            let (batch_rows,fixed)=forward_rows(&loaded.model,&loaded,&examples,&plans,step,&device,None)?;
+            let mut cohort_rows=Vec::new();let mut cohort_fixed=Vec::new();
+            for (index,_,examples,plans) in &cohort {let (rows,own)=forward_rows(&loaded.model,&loaded,examples,plans,8000+index,&device,None)?;cohort_rows.push(json!(rows));cohort_fixed.push(own);}
+            let baseline=json!({"update_batch":batch_rows,"cohort":cohort_rows});
+            json_write(&output.with_extension("baseline.json"),&baseline)?;result["baseline"]=baseline;
+            let mut parts=serde_json::Map::new();
+            for part in Part::ALL {
+                let part_started=Instant::now();
+                let (mut grads,flows,loss)=part_gradients(&loaded.model,&loaded,&examples,&plans,step,&device,part)?;
+                let norms=clip_norms(&loaded.model,&mut grads,clip);
+                let (neural_grads,_)=clip_neural_gradients(&loaded.model,&loaded.model.denoiser.joint_circuit,grads,clip);
+                let mut optimizer=production_optimizer(&loaded.config.train.optimizer).load(input.join(OPTIMIZER_FILE)).map_err(|e|format!("optimizer load: {e:?}"))?;
+                let neural=optimizer.step(rate,loaded.model.clone(),neural_grads);drop(optimizer);
+                let cohort_fixed=(part==Part::All).then_some(cohort_fixed.as_slice());
+                let mut value=json!({"part":part.name(),"objective":loss,"norms":norms,"flows":flow_summary(flows.as_ref()),
+                    "neural_only":measure(&neural,&fixed,cohort_fixed)?});
+                drop(neural);
+                if part!=Part::Auxiliary {
+                    let update=prepare_circuit_update(&loaded.model.denoiser.joint_circuit,flows.as_ref(),crate::config::CIRCUIT_DUAL_FLOW_ALPHA)?;
+                    let intrinsic=update.apply(loaded.model.clone());
+                    value["intrinsic_only"]=measure(&intrinsic,&fixed,cohort_fixed)?;value["table_movement"]=table_movement(&loaded.model,&intrinsic);
+                }
+                value["seconds"]=json!(part_started.elapsed().as_secs_f64());
+                json_write(&output.with_extension(format!("part-{}.json",part.name())),&value)?;
+                println!("DRIFT_LOCALISATION update part={} seconds={} norms={}",part.name(),part_started.elapsed().as_secs_f64(),value["norms"]);
+                parts.insert(part.name().into(),value);
+            }
+            result["parts"]=Value::Object(parts);
+        },
+        "clipnorm"=>{
+            let loaded=load_input(&input,&device,true)?;result["input"]=loaded.identity.clone();
+            let clip=loaded.config.train.optimizer.gradient_clip_norm;let mut batches=Vec::new();
+            for (index,native,examples,plans) in cohort_batches(&cohort,&loaded)? {
+                let batch_started=Instant::now();
+                let (mut grads,_,loss)=part_gradients(&loaded.model,&loaded,&examples,&plans,8000+index,&device,Part::All)?;
+                let batch=json!({"batch":index,"native_batch_index":native,"documents":examples.len(),"objective":loss,
+                    "norms":clip_norms(&loaded.model,&mut grads,clip),"seconds":batch_started.elapsed().as_secs_f64()});
+                json_write(&output.with_extension(format!("batch-{index}.json")),&batch)?;
+                println!("DRIFT_LOCALISATION clipnorm batch={index} norms={}",batch["norms"]);batches.push(batch);
+            }
+            result["batches"]=json!(batches);
+        },
+        _=>return Err("DRE_DRIFT_LOCALISATION_MODE must be swap, update-batch, update or clipnorm".into()),
+    }
+    if checksum(&input.join("model.bpk")).map_err(|e|e.to_string())?!=before {return Err("input weights changed".into());}
+    result["seconds"]=json!(started.elapsed().as_secs_f64());
+    json_write(&output,&result)
 }

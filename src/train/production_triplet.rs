@@ -1041,6 +1041,9 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
                         &observed.tensors(device),&observed.bytes,own.as_ref(),None)?;
                     (logp.neg(),flows)
                 };
+                #[cfg(all(test,feature="cuda"))]
+                let (complete_flows,observed_flows)=completion_loop_diagnostic_tests::part_flows(complete_flows,observed_flows,
+                    ||LogCircuitFlows::zero(&flow_device,step.circuit.shape().2));
                 circuit_flows=Some(complete_flows.add(observed_flows));
                 (complete_logp.neg(),observed_ce)
             } else {
@@ -1060,6 +1063,8 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         let [direct_bound,own_loss]=branch_objective(complete_ce.clone(),observed_ce.clone(),log_r.clone(),
             &documents,&training_draws,normalization_documents);
         let nll=direct_bound.clone()+own_loss.clone();
+        #[cfg(all(test,feature="cuda"))]
+        let flows_before_negatives=circuit_flows.clone();
         let partial_negative={
             let _phase=profile::phase("denoising_pass.partial_negative",||device.clone());
             partial_negative_tuple_loss(&step,&pool,&negative_events,circuit_flows.as_mut())?
@@ -1068,6 +1073,8 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
             let _phase=profile::phase("denoising_pass.source_false",||device.clone());
             source_false_tuple_loss(&step,&pool,&truth,&negative_events,normalization_documents,circuit_flows.as_mut())?
         };
+        #[cfg(all(test,feature="cuda"))]
+        completion_loop_diagnostic_tests::part_negative_flows(&mut circuit_flows,flows_before_negatives);
         let negative=partial_negative.clone()+source_negative.clone();
         let coverage={
             let _phase=profile::phase("denoising_pass.coverage",||device.clone());
@@ -1085,6 +1092,9 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         // duplicate bases and evidence's circuit-logP feature are already detached.
         // Their original neural losses remain attached, but add no intrinsic flow.
         let loss=nll.clone()+negative.clone()+coverage.clone()+entity.clone()+duplicate.clone()+evidence.clone();
+        #[cfg(all(test,feature="cuda"))]
+        let loss=completion_loop_diagnostic_tests::part_loss(direct_bound.clone(),own_loss.clone(),negative.clone(),
+            coverage.clone()+entity.clone()+duplicate.clone()+evidence.clone()).unwrap_or(loss);
         #[cfg(all(test,feature="cuda"))]
         let loss=completion_loop_diagnostic_tests::loss(&step,complete_ce.clone(),observed_ce.clone(),log_r.clone(),
             &documents,&training_draws,normalization_documents).unwrap_or(loss);
