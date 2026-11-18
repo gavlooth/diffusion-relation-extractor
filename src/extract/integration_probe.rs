@@ -1,6 +1,7 @@
 //! Test-only exact event measurements on the actual final extraction circuit.
 use super::*;
 use dre_relations::triplet::{RawSpan,TripletCandidate,TripletValue};
+use dre_relations::field_state::FieldReference;
 use dre_relations::joint_circuit::JointGoldEvents;
 use serde::Serialize;
 

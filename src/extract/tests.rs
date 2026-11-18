@@ -1,5 +1,6 @@
 use super::*;
 use terminal::{FinalDecision,FinalFact};
+use dre_relations::field_state::{FieldReference,FieldState};
 fn labels()->Vec<String>{vec!["NO_RELATION".into(),"redfm:R".into(),"redfm:S".into()]}
 fn fact(query:usize,subject:(usize,usize),object:(usize,usize),relation:usize,p:f32)->FinalDecision{
     FinalDecision::Fact(FinalFact{query,subject,object,relation,probability:Some(p),score:p,tokens:[0;4],distribution:vec![0.1,0.6,0.3].into(),
@@ -861,7 +862,8 @@ fn supplied_text_ontologies_change_count_and_permute_on_identical_weights_gpu(){
             .with_width_embedding(3).with_heads(1).with_head_dim(H).with_feedforward_hidden(2*H).with_span_chunk(3).init(&device),
         duplicate_fact_detector:dre_relations::DuplicateFactDetector::new(H,&device),
         same_entity_linker:dre_relations::SameEntityLinkerConfig::new().with_source_hidden(H).init(&device)};
-    let mut extractor=Extractor::new(config,model,tokenizer,device.clone()).unwrap();
+    let network=crate::train::count_network::CountNetwork::initial(config.encoder.embedding.d_model,dre_relations::triplet_head::DOCUMENT_STATES,1);
+    let mut extractor=Extractor::new(config,model,tokenizer,network,device.clone()).unwrap();
     extractor.capture_diagnostics=true;
     extractor.record_step_readouts=true;
     let before=extractor.model.parameter_inventory().total;

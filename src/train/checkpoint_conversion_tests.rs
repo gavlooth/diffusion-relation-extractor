@@ -637,7 +637,7 @@ fn fresh_native_save_records_unused_neural_adam_without_fabricating_state() {
     let resume=serde_json::from_value(state).unwrap();
     super::super::production_checkpoint::save_production_bundle(
         &root.0,"latest",&model,&config,&tokenizer,&optimizer,
-        &crate::train::completion_prior::CompletionPrior::initial(config.encoder.embedding.d_model,1),&resume).unwrap();
+        &crate::train::count_network::CountNetwork::initial(config.encoder.embedding.d_model,dre_relations::triplet_head::DOCUMENT_STATES,1),&resume).unwrap();
     let target=root.0.join("latest");
     let native=super::super::checkpoint_bundle::load_bundle(&target,&Device::ndarray()).unwrap();
     assert_eq!(super::super::checkpoint_bundle::verified_training_resume(&target,&native.manifest).unwrap().next_step,0);

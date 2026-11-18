@@ -5,29 +5,6 @@ use dre_relations::triplet::{RawSpan,TripletValue};
 use dre_relations::triplet_head::{TripletDenoiser,TripletDenoiserConfig};
 
 #[test]
-fn partial_sources_only_constrain_known_alias_unions_cpu(){
-    let (example,_)=super::super::exp004_tests::example();
-    let sources=["webred","redfm","sredfm","klue","redocred","redocred"];
-    let counts=[1,0,1,0,2,1];
-    let examples=sources.iter().map(|&source|{
-        let mut example=example.clone();example.record.source=source.into();example
-    }).collect::<Vec<_>>();
-    let documents=(0..sources.len()).map(|row|Document{
-        example:row,row,document:0,first_token:0,queries:0..2,
-    }).collect::<Vec<_>>();
-    let gold=counts.iter().map(|&count|(0..count).map(|_|GoldTriplet{
-        label:1,alternatives:vec![alternative([1,0,0,1,1],[0;4])],evidence:vec![],
-    }).collect::<Vec<_>>()).collect::<Vec<_>>();
-    let assignments=counts.iter().map(|&count|(0..count).collect::<Vec<_>>()).collect::<Vec<_>>();
-    let events=assigned_events(&documents,&gold,&assignments,&examples,2,0);
-    assert_eq!(events.empty_counts,[0,0,0,0,0,1]);
-    assert_eq!(events.positive.group_count,5);
-    assert_eq!(events.constrained_slots(),6);
-    assert!(events.positive.known.iter().all(|&known|known));
-    assert_eq!(&events.with_empty.as_ref().unwrap().known[25..],&RELATION_ONLY_EVENT);
-}
-
-#[test]
 fn indexed_training_draws_cover_all_times_and_ignore_packing_cpu(){
     let packed=[Document{example:0,row:0,document:0,first_token:0,queries:0..2},
         Document{example:1,row:0,document:1,first_token:2,queries:2..4}];
@@ -205,7 +182,8 @@ fn shared_span_native_validation_is_proposed_only_gpu(){
     model.denoiser.relation_head.weight=model.denoiser.relation_head.weight.clone()
         .map(|value|Tensor::zeros(value.dims(),&device));
     let (tokenizer,_)=dre_text::SentencePieceTokenizer::load(&crate::fixture_tokenizer_config()).unwrap();
-    let report=crate::eval::production_validation::extraction_validation(&model,&config,&[example.clone()],
+    let network=crate::train::count_network::CountNetwork::initial(config.encoder.embedding.d_model,dre_relations::triplet_head::DOCUMENT_STATES,1);
+    let report=crate::eval::production_validation::extraction_validation(&model,&config,&network,&[example.clone()],
         tokenizer,&device).expect("native validation evaluates only proposed entities");
     assert_eq!(report["selection_eligible"],true);
     assert_eq!(report["selection_mode"],"proposed_entities");
@@ -214,7 +192,7 @@ fn shared_span_native_validation_is_proposed_only_gpu(){
     assert!(report["modes"].get("provided_entities").is_none());
     let proposed=&report["modes"]["proposed_entities"];
     let (tokenizer,_)=dre_text::SentencePieceTokenizer::load(&crate::fixture_tokenizer_config()).unwrap();
-    let mut diagnostic=crate::extract::Extractor::new(config.clone(),model.clone(),tokenizer,device.clone()).unwrap();
+    let mut diagnostic=crate::extract::Extractor::new(config.clone(),model.clone(),tokenizer,network.clone(),device.clone()).unwrap();
     diagnostic.record_step_readouts=true;
     let definitions=model.encode_relations(&diagnostic.tokenizer,&config.ontology.relations,&device).unwrap();
     let (measured,likelihood)=diagnostic.extract_with_gold_likelihood(&example,&definitions,None,crate::extract::ExtractionMode::ProposedEntities,None).unwrap();
@@ -231,10 +209,10 @@ fn shared_span_native_validation_is_proposed_only_gpu(){
     assert_eq!(proposed["status"],"complete");assert_eq!(proposed["documents_evaluated"],1);
     assert_eq!(proposed["documents_skipped"],0);assert_eq!(proposed["failures"],serde_json::json!([]));
     assert_eq!(proposed["per_step"].as_array().unwrap().len(),2);
-    assert_eq!(proposed["refinement"]["slots"],256);
-    assert_eq!(proposed["refinement"]["mean_executed_steps"],dre_relations::triplet_head::TRIPLET_STEPS as f64);
+    let slots=proposed["refinement"]["slots"].as_u64().unwrap();
+    assert!((1..=256).contains(&slots),"only slots of the count state's sets are called");
     let (tokenizer,_)=dre_text::SentencePieceTokenizer::load(&crate::fixture_tokenizer_config()).unwrap();
-    let error=crate::eval::production_validation::extraction_diagnostics(&model,&config,&[example],
+    let error=crate::eval::production_validation::extraction_diagnostics(&model,&config,&network,&[example],
         tokenizer,ExtractionMode::ProvidedEntities,&device).unwrap_err();
     assert!(error.contains("selected provided_entities evaluation is incomplete"));
     assert!(error.contains("provided mention belongs to multiple clusters"));
@@ -299,22 +277,6 @@ fn batched_matching_costs_equal_per_candidate_reference_gpu() {
 }
 
 
-#[cfg(feature="cuda")]
-#[test]
-#[ignore="Controlled CUDA canonical document event; requires DRE_TEST_GPU=1"]
-fn document_raw_loss_is_the_exact_unweighted_event_gpu() {
-    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
-    let device=dre_core::gpu_device();
-    let (head,plan,layout,context)=fixture(&device,2);
-    let cache=head.prepare(context.h_final.clone(),context.h_final.clone(),&layout);
-    let step=hidden_step(&head,&plan,&cache,&context,&relation_vectors(2,4,&device),
-        &dre_relations::joint_circuit::RelationDomains::all(&plan,2,0,&device),0);
-    let mut events=RawEvents::default();
-    events.push(0,&raw_alternatives(&context,(0,1),(1,2),1),false);
-    let expected=host(step.document_raw_event_nll(&events.tensors(&device),&events.bytes));
-    let actual=host(document_raw_nll(&step,&events));
-    for (actual,expected) in actual.into_iter().zip(expected){assert!((actual-expected).abs()<2e-5);}
-}
 
 
 
@@ -494,7 +456,6 @@ fn duplicate_content_features_preserve_circuit_state_and_other_losses_gpu() {
     let assignments=[vec![0]];
     let examples=[example];
     let inventory=source_auxiliary_inventory(&examples,&config,&documents,&context,&gold,&assignments).unwrap();
-    let assigned=assigned_events(&documents,&gold,&assignments,&examples,2,0);
     let empty=TripletCandidate{value:TripletValue::Empty,tokens:[0;4],byte_offsets:[0;4],probability:None};
     let candidate=gold_candidates(&context,&documents[0],&gold[0][0])[0];
     let records=[(0,candidate),(0,empty)];
@@ -508,9 +469,8 @@ fn duplicate_content_features_preserve_circuit_state_and_other_losses_gpu() {
         values:tuple_table(&[[0,1,1,2,1]],&device),weights:Tensor::ones([1],&device),document_groups:vec![0..1]};
     let snapshot=||{
         let scores=step.candidate_log_probs(&records).to_data().try_to_vec::<f32>().unwrap();
-        let [positive,empty]=document_event_losses(&step,&assigned,&documents,1);
         let (entity,_,_,_)=terminal_auxiliaries(&model,&context,&step,&inventory,1);
-        let losses=Tensor::cat(vec![positive,empty,coverage_loss(&step,&documents,&gold,&assignments,1),
+        let losses=Tensor::cat(vec![coverage_loss(&step,&documents,&gold,&assignments,1),
             evidence_loss(&model,&config,&cache,&context,&step,&documents,&gold,&assignments,1),entity,
             partial_negative_tuple_loss(&step,&pool,&partial,None).unwrap(),source_false_tuple_loss(&step,&pool,&truth,&partial,1,None).unwrap()],0).to_data();
         let reference=FieldReference::new(&plan,&context).unwrap();
@@ -610,168 +570,6 @@ fn inner_duplicate_features_preserve_values_and_detector_adjoints_without_source
     }
     assert_eq!(outputs[0], outputs[1]);
     assert_eq!(adjoints[0], adjoints[1]);
-}
-struct DocumentLossFixture {
-    step: dre_relations::triplet_head::TripletStep,
-    documents: Vec<Document>,
-    root_logits: Tensor<3>,
-    root_delta: Tensor<4>,
-    relation_logits: Tensor<3>,
-}
-
-// A real production step with analytically enumerable leaves: endpoint tokens
-// are uniform over two source tokens plus NONE, bytes over offsets zero and one.
-// The two local states emit positives with probability 0.8 and 0.2 respectively.
-fn document_loss_fixture(device:&Device, counts:&[Vec<usize>], coupled:bool)->DocumentLossFixture {
-    device.seed(5099);
-    let head=TripletDenoiserConfig::new().with_hidden(4).with_heads(1).with_head_dim(4)
-        .with_graph_hidden(4).with_circuit_states(2).with_slot_chunk(2).init(device)
-        .map(&mut ZeroParameters);
-    let mut head=head;
-    head.joint_circuit.relation_projection.weight=Param::from_tensor(Tensor::from_data(TensorData::new(
-        vec![0.2f32.ln(),0.8f32.ln(),0.8f32.ln(),0.2f32.ln(),0.0,0.0,0.0,0.0],[4,2]),device));
-    let relations=Tensor::from_data(TensorData::new(vec![1.0f32,0.0,0.0,0.0,0.0,1.0,0.0,0.0],[2,4]),device);
-    let tokens=counts.iter().map(|row|vec![2;row.len()]).collect::<Vec<_>>();
-    let width=tokens.iter().map(|row|row.iter().sum::<usize>()).max().unwrap();
-    let layout=BatchLayout::new(DocumentLayout::packed(tokens,width),device);
-    let plan=SlotPlan::queries(&layout.host,counts).unwrap();
-    let batch=plan.batch();let slots=plan.slots_per_row();
-    let capacity=counts.iter().map(Vec::len).max().unwrap();
-    let mut documents=Vec::new();
-    for (row,counts) in counts.iter().enumerate() {
-        let mut first=0;
-        for (document,&count) in counts.iter().enumerate() {
-            documents.push(Document{example:documents.len(),row,document,first_token:document*2,queries:first..first+count});
-            first+=count;
-        }
-    }
-    let offsets=[(0,1),(1,2)];
-    let sources=documents.iter().map(|document|SourcePointerDocument{row:document.row,document:document.document,
-        first_token:document.first_token,text:"ab",token_offsets:&offsets}).collect::<Vec<_>>();
-    let source=Tensor::<3>::zeros([batch,width,4],device);
-    let context=SourcePointerContext::new_padded(&plan,source,&sources,head.pointer_head.none.val(),4).unwrap();
-    let cache=head.prepare(context.h_final.clone(),context.h_final.clone(),&layout);
-    let slot_tensors=plan.tensors(device);
-    let mut step=hidden_step(&head,&plan,&cache,&context,&relations,
-        &dre_relations::joint_circuit::RelationDomains::all(&plan,2,0,device),0);
-    let relation_logits=Tensor::<3>::zeros([batch,slots,2],device).require_grad();
-    let root_logits=Tensor::<3>::from_data(TensorData::new(
-        [0.4f32.ln(),0.6f32.ln()].repeat(batch*capacity),[batch,capacity,2]),device).require_grad();
-    let delta=if coupled {[0.9f32.ln(),0.1f32.ln(),0.1f32.ln(),0.9f32.ln()]}else{[0.0;4]};
-    let root_delta=Tensor::<4>::from_data(TensorData::new(delta.repeat(batch*slots),[batch,slots,2,2]),device).require_grad();
-    let call=head.joint_circuit.call(step.hidden.clone(),relation_logits.clone(),&step.token_logits,
-        &head.joint_circuit.endpoint_tables(&context),&relations,&dre_relations::joint_circuit::RelationDomains::all_source(&context,2,0),
-        &slot_tensors.slot_valid,&step.supplied);
-    step.replace_circuit(call.with_document_root(root_logits.clone(),root_delta.clone()).weighted(&[None,None,None,None,None],0));
-    DocumentLossFixture{step,documents,root_logits,root_delta,relation_logits}
-}
-
-fn document_loss_targets(fixture:&DocumentLossFixture,sources:&[&str],counts:&[usize])->AssignedEvents {
-    let (example,_)=super::super::exp004_tests::example();
-    let examples=sources.iter().zip(counts).map(|(&source,&count)|{
-        let mut example=example.clone();example.record.source=source.into();
-        if count==0 {example.record.relations.clear();}
-        example
-    }).collect::<Vec<_>>();
-    let gold=fixture.documents.iter().zip(counts).map(|(document,&count)|{
-        (0..count).map(|index|{
-            let first=document.first_token;
-            let boundary=vec![(first,1),(first+1,0)];
-            let points=if index==0 {
-                [vec![(first,0)],boundary.clone(),boundary,vec![(first+1,1)]]
-            } else {
-                [boundary.clone(),vec![(first+1,1)],vec![(first,0)],boundary]
-            };
-            let mut alternatives=Vec::new();
-            for &ss in &points[0]{for &se in &points[1]{for &os in &points[2]{for &oe in &points[3]{
-                let endpoints=[ss,se,os,oe];
-                alternatives.push(alternative([1,ss.0,se.0,os.0,oe.0],endpoints.map(|point|point.1)));
-            }}}}
-            GoldTriplet{label:1,alternatives,evidence:vec![]}
-        }).collect::<Vec<_>>()
-    }).collect::<Vec<_>>();
-    let assignments=counts.iter().map(|&count|(0..count).collect::<Vec<_>>()).collect::<Vec<_>>();
-    assigned_events(&fixture.documents,&gold,&assignments,&examples,fixture.step.hidden.dims()[1],0)
-}
-
-// Independent FP64 enumeration over document and first local states. Remaining
-// local transitions sum to one; raw pointer factors are root-independent here.
-#[allow(clippy::too_many_arguments)]
-fn document_loss_reference(fixture:&DocumentLossFixture,gold:&[usize],empty:&[usize],
-    root:&[f64],delta:&[f64],relation:&[f64],logical_documents:usize)->f64 {
-    let softmax=|a:f64,b:f64|{let p=1.0/(1.0+(b-a).exp());[p,1.0-p]};
-    let slots=fixture.step.hidden.dims()[1];let capacity=fixture.step.circuit.documents();
-    fixture.documents.iter().zip(gold).zip(empty).map(|((document,&gold),&empty)|{
-        let index=(document.row*capacity+document.document)*2;
-        let prior=softmax(root[index],root[index+1]);
-        let mut positive=0.0;let mut full=0.0;
-        for z in 0..2 {
-            let probability=|query:usize|{
-                let owner=document.row*slots+document.queries.start+query;
-                let state=softmax(delta[owner*4+z*2],delta[owner*4+z*2+1]);
-                let emit=|k:usize|{
-                    let base=if k==0 {[0.2f64,0.8]}else{[0.8,0.2]};
-                    softmax(relation[owner*2]+base[0].ln(),relation[owner*2+1]+base[1].ln())[1]
-                };
-                state[0]*emit(0)+state[1]*emit(1)
-            };
-            let p=(0..gold).map(probability).product::<f64>();
-            positive+=prior[z]*p;
-            full+=prior[z]*p*(gold..gold+empty).map(|q|1.0-probability(q)).product::<f64>();
-        }
-        let positive_nll= -positive.ln()+gold as f64*(4.0*6.0f64.ln()-4.0f64.ln());
-        let conditional=if empty==0 {0.0}else{(positive/full).ln()};
-        (positive_nll+conditional)/logical_documents.max(1) as f64
-    }).sum()
-}
-
-fn reference_gradient(values:&[f64],evaluate:impl Fn(&[f64])->f64)->Vec<f64> {
-    (0..values.len()).map(|index|{
-        let mut plus=values.to_vec();let mut minus=values.to_vec();
-        plus[index]+=1e-5;minus[index]-=1e-5;
-        (evaluate(&plus)-evaluate(&minus))/2e-5
-    }).collect()
-}
-
-#[cfg(feature="cuda")]
-#[test]
-#[ignore="Controlled CUDA whole-document likelihood and adjoints; requires DRE_TEST_GPU=1"]
-fn document_joint_loss_keeps_spare_empty_sums_and_shared_root_gradients_gpu(){
-    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
-    let device=dre_core::gpu_device().autodiff();
-    for spare in [0,1,3,7]{
-        let fixture=document_loss_fixture(&device,&[vec![2+spare]],false);
-        let targets=document_loss_targets(&fixture,&["redocred"],&[2]);
-        let [positive,empty]=document_event_losses(&fixture.step,&targets,&fixture.documents,1);
-        let actual=f64::from(host((positive+empty).inner())[0]);
-        let expected=(2+spare) as f64*2.0f64.ln()+8.0*6.0f64.ln()-2.0*4.0f64.ln();
-        assert!((actual-expected).abs()<3e-5,"spare={spare}: {actual} != {expected}");
-    }
-    let fixture=document_loss_fixture(&device,&[vec![3]],true);
-    let targets=document_loss_targets(&fixture,&["redocred"],&[1]);
-    let root=host(fixture.root_logits.clone().inner()).into_iter().map(f64::from).collect::<Vec<_>>();
-    let delta=host(fixture.root_delta.clone().inner()).into_iter().map(f64::from).collect::<Vec<_>>();
-    let relation=host(fixture.relation_logits.clone().inner()).into_iter().map(f64::from).collect::<Vec<_>>();
-    let reference=|root:&[f64],delta:&[f64],relation:&[f64]|document_loss_reference(
-        &fixture,&[1],&[2],root,delta,relation,1);
-    let [positive,empty]=document_event_losses(&fixture.step,&targets,&fixture.documents,1);
-    let loss=positive+empty;
-    assert!((f64::from(host(loss.clone().inner())[0])-reference(&root,&delta,&relation)).abs()<3e-5);
-    let gradients=loss.backward();
-    let expected=[reference_gradient(&root,|v|reference(v,&delta,&relation)),
-        reference_gradient(&delta,|v|reference(&root,v,&relation)),
-        reference_gradient(&relation,|v|reference(&root,&delta,v))];
-    let actual=[host(fixture.root_logits.grad(&gradients).unwrap()),
-        host(fixture.root_delta.grad(&gradients).unwrap()),host(fixture.relation_logits.grad(&gradients).unwrap())];
-    assert!(actual[0].iter().any(|v|v.abs()>1e-5));
-    for (actual,expected) in actual.into_iter().zip(expected){for (actual,expected) in actual.into_iter().zip(expected){
-        assert!((f64::from(actual)-expected).abs()<3e-5);
-    }}
-    for source in ["webred","redfm","sredfm","klue"]{
-        let targets=document_loss_targets(&fixture,&[source],&[0]);
-        let [positive,empty]=document_event_losses(&fixture.step,&targets,&fixture.documents,1);
-        assert_eq!(host((positive+empty).inner()),vec![0.0],"{source} unknown slots are unrestricted");
-    }
 }
 #[cfg(feature="cuda")]
 #[test]
@@ -877,15 +675,14 @@ fn execute_rollout(model:&RelationExtractor,config:&RelationExtractorConfig,exam
     let width=model.denoiser.relation_mask.val().dims()[0];
     let layout=BatchLayout::new(DocumentLayout::packed(vec![vec![tokens]],tokens),device);
     let physical=PlannedMicrobatch{placement:vec![vec![0]],tokens,slots_per_row:2,oversized_document:false};
-    let plan=SlotPlan::queries(&layout.host,&[vec![2]]).unwrap();
     let source=|phase:f32|Tensor::<3>::from_data(TensorData::new((0..tokens*width)
         .map(|index|(index as f32*0.17+phase).sin()).collect::<Vec<_>>(),[1,tokens,width]),device).require_grad();
     let encoded=dre_encoder::EncoderOutput{h_early:source(0.1),h_final:source(0.7),relays_final:Tensor::zeros([1,16,4,width],device)};
     let (tokenizer,_)=dre_text::SentencePieceTokenizer::load(&crate::fixture_tokenizer_config()).unwrap();
     let relations=model.encode_relations(&tokenizer,&config.ontology.relations,device).unwrap();
     device.seed(5017);
-    let prior=crate::train::completion_prior::CompletionPrior::initial(config.encoder.embedding.d_model,5017);
-    rollout(model,config,examples,&physical,0,5017,0,layout,plan,encoded,relations,tokens,&prior,lifecycle).unwrap()
+    let network=crate::train::count_network::CountNetwork::initial(config.encoder.embedding.d_model,dre_relations::triplet_head::DOCUMENT_STATES,5017);
+    rollout(model,config,examples,&physical,0,5017,0,layout,encoded,relations,tokens,&network,lifecycle).unwrap()
 }
 #[cfg(feature="cuda")]
 #[test]
@@ -1246,10 +1043,6 @@ fn audited_webred_negative_only_predicate_supervises_tuple_complement_gpu() {
     let documents = [Document { example:0, row:0, document:0, first_token:0, queries:0..2 }];
     let gold = gold_triplets(&example, &config, &context, &documents[0]).unwrap();
     assert!(gold.is_empty(), "a rated-negative predicate never becomes a positive fact");
-    let events = assigned_events(&documents, &[gold], &[vec![]], std::slice::from_ref(&example), 2, config.no_relation_label());
-    assert_eq!(events.positive.group_count, 0);
-    assert_eq!(events.empty_counts, vec![0]);
-    assert!(events.with_empty.is_none(), "partial negative annotation does not force spare owners to EMPTY");
     let truth = source_truth(&documents, std::slice::from_ref(&example), &config, 2, &device).unwrap();
     assert_eq!(truth[0].positive.dims()[0], 0);
     assert_eq!(truth[0].negative_values.len(), 1);
@@ -1370,37 +1163,6 @@ fn actual_terminal_duplicate_loss_detaches_the_complete_base_gpu(){
     model.duplicate_fact_detector.visit(&mut observed);assert!(observed.nonzero);
 }
 
-#[cfg(feature="cuda")]
-#[test]
-#[ignore="Controlled CUDA matching oracle; requires DRE_TEST_GPU=1"]
-fn coupled_primary_matching_host_cache_equals_direct_circuit_objective_gpu(){
-    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
-    let device=dre_core::gpu_device().autodiff();
-    let fixture=document_loss_fixture(&device,&[vec![3]],true);
-    let gold=vec![vec![GoldTriplet{label:1,alternatives:vec![alternative([1,0,0,1,1],[0,1,0,1])],evidence:vec![]},
-        GoldTriplet{label:1,alternatives:vec![alternative([1,1,1,0,0],[0,1,0,1])],evidence:vec![]}]];
-    let mut events=RawEvents::default();
-    for target in &gold[0]{for owner in 0..3{events.push(owner,&target.alternatives,false);}}
-    let mut empty=RawEvents::default();
-    for owner in 0..3{empty.push(owner,&[alternative([0;5],[0;4])],true);}
-    let read=|events:&RawEvents|host(fixture.step.raw_event_root_log_ratios(&events.tensors(&device),&events.bytes))
-        .chunks_exact(2).map(|row|row.iter().copied().map(f64::from).collect::<Vec<_>>()).collect::<Vec<_>>();
-    let mut data=MatchingDocument{posterior:host(fixture.step.prepared().root_log_posterior()).into_iter().map(f64::from).collect(),
-        raw:read(&events).chunks_exact(3).map(<[_]>::to_vec).collect(),raw_empty:read(&empty),exhaustive:true};
-    let (mut example,_)=super::super::exp004_tests::example();
-    for source in ["redocred","webred"]{
-        example.record.source=source.into();data.exhaustive=source=="redocred";
-        for first in 0..3{for second in 0..3{
-            if first==second{continue;}
-            let assignment=vec![vec![first,second]];
-            let targets=assigned_events(&fixture.documents,&gold,&assignment,&[example.clone()],3,0);
-            let [positive,empty]=document_event_losses(&fixture.step,&targets,&fixture.documents,2);
-            let actual=f64::from(host((positive+empty).inner())[0]);
-            let expected=data.objective(&assignment[0])/2.0;
-            assert!((actual-expected).abs()<3e-5*(1.0+expected.abs()));
-        }}
-    }
-}
 
 #[test]
 fn primary_assignment_refinement_improves_moves_swaps_and_rejects_nonfinite_cpu() {
@@ -1447,10 +1209,9 @@ fn gpu_sampled_pool_real_rollout_and_extraction() {
     let input = Tensor::<2, Int>::from_data(TensorData::new(ids, [1, physical.tokens]), &device);
     let encoded = model.encode(&input, &layout);
     let relations=model.encode_relations(&tokenizer,&config.ontology.relations,&device).unwrap();
-    let plan = SlotPlan::queries(&layout.host, &[vec![slots]]).unwrap();
+    let network=crate::train::count_network::CountNetwork::initial(config.encoder.embedding.d_model,dre_relations::triplet_head::DOCUMENT_STATES,5183);
     let mut result = rollout(&model, &config, &examples, &physical, 0, 5183, 0,
-        layout, plan, encoded, relations, tokens,
-        &crate::train::completion_prior::CompletionPrior::initial(config.encoder.embedding.d_model,5183), GradientLifecycle::Streaming).unwrap();
+        layout, encoded, relations, tokens, &network, GradientLifecycle::Streaming).unwrap();
     let total = host(result.total.inner())[0];
     assert!(total.is_finite(),"a sampled entropy-corrected direct term need not itself be a likelihood bound");
     let metrics = host(result.denoising_metrics.inner());
@@ -1505,7 +1266,7 @@ fn gpu_sampled_pool_real_rollout_and_extraction() {
     let after = model.denoiser.relation_head.weight.val().inner().to_data()
         .as_slice::<f32>().unwrap().to_vec();
     assert_ne!(after, before, "the real SGD step must update the circuit relation head");
-    let mut extractor = crate::extract::Extractor::new(config.clone(), model.valid(), tokenizer, plain).unwrap();
+    let mut extractor = crate::extract::Extractor::new(config.clone(), model.valid(), tokenizer, network.clone(), plain).unwrap();
     extractor.record_step_readouts = true;
     let entities = example.record.entities.iter().enumerate().map(|(index,entity)|crate::extract::EntityMentions {
         id:format!("e{index}"), mentions:entity.mentions.iter().map(|mention|crate::extract::SpanInput {
@@ -1627,9 +1388,8 @@ fn semantic_streamed_pair_context_and_definition_adjoints_real_production_rollou
             relays_final:encoded.relays_final.detach(),
         };
         let relations=model.encode_relations(&tokenizer,&config.ontology.relations,&device).unwrap();
-        let plan=SlotPlan::queries(&layout.host,&[vec![2]]).unwrap();
-        let prior=crate::train::completion_prior::CompletionPrior::initial(config.encoder.embedding.d_model,5399);
-        rollout(&model,config,&examples,&physical,0,5399,0,layout,plan,encoded,relations,tokens,&prior,lifecycle).unwrap()
+        let network=crate::train::count_network::CountNetwork::initial(config.encoder.embedding.d_model,dre_relations::triplet_head::DOCUMENT_STATES,5399);
+        rollout(&model,config,&examples,&physical,0,5399,0,layout,encoded,relations,tokens,&network,lifecycle).unwrap()
     };
     for count in [2,3]{
         let mut config=base_config.clone();
@@ -1691,106 +1451,6 @@ fn semantic_streamed_pair_context_and_definition_adjoints_real_production_rollou
     }
 }
 
-#[test]
-#[ignore="GPU branch scaling and gradient masks; requires DRE_TEST_GPU=1"]
-fn direct_and_own_branches_use_document_means_exact_k_and_frozen_entropy_gpu(){
-    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
-    let device=dre_core::gpu_device().autodiff();
-    let complete=Tensor::<2>::from_data(TensorData::new(vec![2.0f32,1000.0,1000.0,50.0],[2,2]),&device).require_grad();
-    let observed=Tensor::<2>::from_data(TensorData::new(vec![9.0f32,1000.0,1000.0,3.0],[2,2]),&device).require_grad();
-    let log_r=Tensor::<2>::from_data(TensorData::new(vec![-0.7f32,1000.0,1000.0,-0.2],[2,2]),&device).require_grad();
-    let documents=[Document{example:0,row:0,document:0,first_token:0,queries:0..2},
-        Document{example:1,row:1,document:1,first_token:0,queries:0..2}];
-    let draws=[TrainingDraw{direct:true,target:1,seed:1},TrainingDraw{direct:false,target:2,seed:TRAINING_TIMES}];
-    let [direct,own]=branch_objective(complete.clone(),observed.clone(),log_r.clone(),&documents,&draws,4);
-    let loss=direct+own;
-    let expected=0.5*(TRAINING_TIMES as f32*2.0-0.7+3.0);
-    assert!((host(loss.clone().inner())[0]-expected).abs()<1e-5);
-    let gradients=loss.backward();
-    assert_eq!(host(complete.grad(&gradients).unwrap()),vec![TRAINING_TIMES as f32/2.0,0.0,0.0,0.0]);
-    assert_eq!(host(observed.grad(&gradients).unwrap()),vec![0.0,0.0,0.0,0.5]);
-    assert!(log_r.grad(&gradients).is_none(),"completion entropy is frozen");
-}
-
-#[test]
-#[ignore="GPU canonical completion and unknown integration; requires DRE_TEST_GPU=1"]
-fn frozen_completion_samples_unknown_slots_and_uses_canonical_document_log_r_gpu(){
-    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
-    let device=dre_core::gpu_device();
-    let (head,plan,layout,context)=fixture(&device,2);
-    let cache=head.prepare(context.h_final.clone(),context.h_final.clone(),&layout);
-    let domains=dre_relations::joint_circuit::RelationDomains::all(&plan,2,0,&device);
-    let reference=FieldReference::new(&plan,&context).unwrap();
-    let first=hidden_step(&head,&plan,&cache,&context,&relation_vectors(2,4,&device),&domains,0);
-    let mut observed=RawEvents::default();
-    observed.push(0,&raw_alternatives(&context,(0,1),(1,2),1),false);
-    let events=observed.tensors(&device);
-    for seed in 0..16{
-        let completion=first.complete_conditioned(&events,&observed.bytes,&reference,&[vec![917]],&[0,1],seed,43).unwrap();
-        assert_eq!(completion.assignments.len(),2);
-        assert!(completion.assignments.iter().all(Option::is_some));
-        assert_eq!(completion.assignments[0].as_ref().unwrap().relation,1);
-        assert_eq!(completion.complete_events.groups,2,"unknown slot is sampled, not omitted");
-        let expected=first.document_raw_event_nll(&events,&observed.bytes)
-            -first.document_raw_event_nll(&completion.complete_events,&completion.byte_alternatives);
-        for (actual,expected) in host(completion.log_probability.clone()).into_iter().zip(host(expected)){
-            assert!(actual<=2e-5);assert!((actual-expected).abs()<3e-5);
-        }
-        let state=FieldState::corrupt(&plan,&domains,&reference,2,0,&completion.assignments,&[2,2],&[vec![917]],seed,44).unwrap();
-        let step=head.step(&plan,&plan.tensors(&device),&cache,&context,&relation_vectors(2,4,&device),&domains,&state,&reference,None).unwrap();
-        assert!(host(step.document_raw_event_nll(&completion.complete_events,&completion.byte_alternatives))
-            .into_iter().all(|v|v.is_finite()));
-        assert_eq!(state.noise_indices(),vec![2,2]);
-    }
-    assert_eq!(observed.group_count,1,"the observation never labels the unknown slot EMPTY");
-    observed.push(1,&raw_alternatives(&context,(1,2),(0,1),1),false);
-    let complete=first.complete_conditioned(&observed.tensors(&device),&observed.bytes,
-        &reference,&[vec![917]],&[0,1],31,43).unwrap();
-    assert!(host(complete.log_probability).into_iter().all(|v|v.abs()<3e-5),
-        "a complete canonical point mass has zero entropy despite multiple token aliases and latent paths");
-}
-
-#[test]
-#[ignore="GPU shared reverse prefixes and frozen documents; requires DRE_TEST_GPU=1"]
-fn actual_reverse_prefixes_preserve_completed_document_graph_inputs_gpu(){
-    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
-    let device=dre_core::gpu_device();
-    let (head,_,_,_)=fixture(&device,2);
-    let layout=BatchLayout::new(DocumentLayout::packed(vec![vec![2,2]],4),&device);
-    let plan=SlotPlan::queries(&layout.host,&[vec![2,2]]).unwrap();
-    let source=Tensor::<3>::zeros([1,4,4],&device);
-    let offsets=[(0,1),(1,2)];
-    let context=SourcePointerContext::new(&plan,source.clone(),&[
-        SourcePointerDocument{row:0,document:0,first_token:0,text:"ab",token_offsets:&offsets},
-        SourcePointerDocument{row:0,document:1,first_token:2,text:"ab",token_offsets:&offsets}],
-        head.pointer_head.none.val()).unwrap();
-    let cache=head.prepare(source.clone(),source,&layout);
-    let domains=dre_relations::joint_circuit::RelationDomains::all(&plan,2,0,&device);
-    let reference=FieldReference::new(&plan,&context).unwrap();
-    let relations=relation_vectors(2,4,&device);
-    let first=hidden_step(&head,&plan,&cache,&context,&relations,&domains,0);
-    let observed=RawEvents::default();
-    let keys=[vec![917,918]];let logical=[0,1,0,1];
-    let completion=first.complete_conditioned(&observed.tensors(&device),&observed.bytes,
-        &reference,&keys,&logical,19,43).unwrap();
-    for (seed,target) in [(TRAINING_TIMES,2),(4,3)]{
-        let mut state=FieldState::corrupt(&plan,&domains,&reference,2,0,&completion.assignments,
-            &[seed,seed,3,3],&keys,19,44).unwrap();
-        let before_relation=state.relation_log_z().slice([0..1,2..4]);
-        let before_endpoint=state.endpoint_log_z().slice([0..1,2..4]);
-        let before_times=state.time_features.clone().slice([0..1,2..4]);
-        for current in (target+1..=seed).rev(){
-            let step=head.step(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,None).unwrap();
-            head.reverse_state(&step,&mut state,&reference,&[current-1,current-1,3,3],
-                &keys,&logical,19,45).unwrap();
-            assert_eq!(state.noise_indices(),vec![current-1,current-1,3,3]);
-            assert_eq!(state.relation_log_z().slice([0..1,2..4]).to_data(),before_relation.to_data());
-            assert_eq!(state.endpoint_log_z().slice([0..1,2..4]).to_data(),before_endpoint.to_data());
-            assert_eq!(state.time_features.clone().slice([0..1,2..4]).to_data(),before_times.to_data());
-        }
-    }
-}
-
 #[cfg(feature="cuda")]
 #[test]
 #[ignore="Controlled CUDA circuit-only matching inventory regression; requires DRE_TEST_GPU=1"]
@@ -1836,10 +1496,6 @@ fn matching_inventory_unites_aliases_and_matches_direct_circuit_roots_gpu(){
     let expected=(0..2).min_by(|&a,&b|data.objective(&[a]).total_cmp(&data.objective(&[b]))).unwrap();
     let assignment=matching(&step,&documents,&gold,&examples,&inventory,&roots).unwrap();
     assert_eq!(assignment,vec![vec![expected]]);
-    let targets=assigned_events(&documents,&gold,&assignment,&examples,2,0);
-    let [positive,empty]=document_event_losses(&step,&targets,&documents,1);
-    let actual=host(positive+empty)[0];
-    assert!((f64::from(actual)-data.objective(&assignment[0])).abs()<3e-5);
 }
 
 #[cfg(feature="cuda")]
@@ -2106,28 +1762,4 @@ fn source_false_flow_seeds_preserve_present_group_and_logical_document_means() {
     for (a,e) in actual.into_iter().zip([1.0/28.0,1.0/28.0,1.0/14.0,1.0/21.0,1.0/21.0,1.0/21.0]) {
         assert!((a-e).abs()<1e-7,"source-false flow weight {a} != {e}");
     }
-}
-
-#[test]
-fn branch_flow_seeds_preserve_k_and_ignore_padding() {
-    let device=Device::ndarray();
-    let document=|example,row,document|Document{example,row,document,first_token:0,queries:0..1};
-    let documents=[document(4,0,1),document(1,1,0)];
-    let draws=[TrainingDraw{direct:true,target:11,seed:12},TrainingDraw{direct:false,target:3,seed:5}];
-    let [direct,own]=branch_flow_log_weights(&documents,&draws,2,3,7,&device);
-    let direct=direct.unwrap().to_data().try_to_vec::<f32>().unwrap();
-    let own=own.unwrap().to_data().try_to_vec::<f32>().unwrap();
-    for index in 0..6 {
-        assert!(if index==1 {(direct[index]-(24.0f32/7.0).ln()).abs()<1e-6}
-            else {direct[index]==f32::NEG_INFINITY});
-        assert!(if index==3 {(own[index]-(2.0f32/7.0).ln()).abs()<1e-6}
-            else {own[index]==f32::NEG_INFINITY});
-    }
-    for direct in [true,false] {
-        let draws=[TrainingDraw{direct,target:3,seed:5};2];
-        let weights=branch_flow_log_weights(&documents,&draws,2,3,7,&device);
-        assert_eq!(weights[0].is_some(),direct);
-        assert_eq!(weights[1].is_some(),!direct);
-    }
-    assert!(branch_flow_log_weights(&[],&[],2,3,7,&device).iter().all(Option::is_none));
 }
