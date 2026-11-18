@@ -76,7 +76,9 @@ export function documentRows(raw, cohort) {
         gold_ce: row.gold_ce_objective * records.length,
       };
       if (Object.values(measurements).some(value => !Number.isFinite(value))) fail(`Nonfinite measurement in batch ${index} example ${row.example}`);
-      rows.push({ ...base, gold_event_sha256: sha256(JSON.stringify([record_sha256, row.gold_slots, row.unknown_slots])), measurements });
+      for (const field of ['gold_event_sha256', 'matching_sha256']) if (!/^[a-f0-9]{64}$/.test(row[field] ?? '')) fail(`Batch ${index} example ${row.example} lacks the instrument ${field}`);
+      rows.push({ ...base, gold_event_sha256: sha256(JSON.stringify([record_sha256, row.gold_event_sha256, row.unknown_slots])),
+        matching_sha256: row.matching_sha256, measurements });
     }
   });
   return rows;
@@ -86,7 +88,7 @@ const SEMANTICS = {
   unknown_empty_share: 'Exact conditional EMPTY mass summed over unlabelled slots (shared root integrated, all observed gold events applied) divided by the number of unlabelled slots; the measured model\'s own all-hidden circuit.',
   unknown_entropy: 'One-draw Monte Carlo marginal entropy H(U|B) of the unlabelled-slot group divided by the number of unlabelled slots (nats per slot).',
   gold_ce: 'Instrument component-0 gold_ce_objective times the batch document count: K12 direct gold-slot CE plus own observed CE at fixed draws 8000+batch.',
-  matching: 'Matching is recomputed by each measured checkpoint; matching_sha256 names the checkpoint, not a fixed assignment. gold_event_sha256 binds record, gold-slot and unlabelled-slot counts.',
+  matching: 'Matching is recomputed by each measured checkpoint; matching_sha256 hashes each window checkpoint\'s instrument digest of which slot holds which observed event. gold_event_sha256 binds the record, the instrument digest of the observed gold fact identities (relation, known fields, source byte alternatives; slot-independent) and the unlabelled-slot count, so it must agree across window checkpoints and paired reports.',
   window: 'A multi-checkpoint report averages each document\'s measurements over the listed checkpoints with equal weight.',
 };
 
@@ -97,21 +99,21 @@ export function buildReport({ checkpoints, documents, law, evaluator, cohortSha 
     if (included.length !== documents) fail(`Checkpoint ${checkpoint.step} has ${included.length} measured documents, registered ${documents}`);
     for (const row of included) {
       const prior = byOccurrence.get(row.occurrence);
-      if (!prior) byOccurrence.set(row.occurrence, { row, values: [row.measurements] });
+      if (!prior) byOccurrence.set(row.occurrence, { row, values: [row.measurements], matchings: [row.matching_sha256] });
       else {
         if (prior.row.gold_event_sha256 !== row.gold_event_sha256) fail(`Document ${row.occurrence} changed between window checkpoints`);
-        prior.values.push(row.measurements);
+        prior.values.push(row.measurements);prior.matchings.push(row.matching_sha256);
       }
     }
   }
-  const rows = [...byOccurrence.values()].map(({ row, values }) => {
+  const rows = [...byOccurrence.values()].map(({ row, values, matchings }) => {
     if (values.length !== checkpoints.length) fail(`Document ${row.occurrence} is missing from a window checkpoint`);
     const measurements = Object.fromEntries(Object.keys(values[0]).map(key =>
       [key, values.reduce((sum, value) => sum + value[key], 0) / values.length]));
     return { source: row.source, language: row.language, id: row.id, record_sha256: row.record_sha256,
       occurrence: row.occurrence, batch: row.batch, native_batch_index: row.native_batch_index,
       unknown_slots: row.unknown_slots, gold_slots: row.gold_slots,
-      matching_sha256: `per-checkpoint:${checkpoints.map(item => item.model_sha256).join(',')}`,
+      matching_sha256: sha256(JSON.stringify(matchings)),
       gold_event_sha256: row.gold_event_sha256, replicates: [{ pool: 0, fresh: 0, measurements }] };
   });
   return { format: 'dre-completion-diagnostic-1', evaluator_sha256: evaluator, model_sha256: checkpoints.at(-1).model_sha256,

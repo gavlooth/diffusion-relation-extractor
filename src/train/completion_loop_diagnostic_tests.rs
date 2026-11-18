@@ -31,21 +31,29 @@ fn completed_partition(completion:&dre_relations::triplet_head::CleanCompletion,
 }
 fn lse(values:&[f64])->f64 {let max=values.iter().copied().fold(f64::NEG_INFINITY,f64::max);
     if max==f64::NEG_INFINITY {return max;} max+values.iter().map(|x|(x-max).exp()).sum::<f64>().ln()}
+fn sha256_json(value:&Value)->String {use sha2::{Digest,Sha256};
+    format!("{:x}",Sha256::digest(serde_json::to_vec(value).expect("serializable digest input")))}
 
-pub(super) fn completion(first:&dre_relations::triplet_head::TripletStep,
-    completion:&dre_relations::triplet_head::CleanCompletion,observed:&RawEvents,
-    documents:&[Document],plan:&SlotPlan,config:&RelationExtractorConfig)->Result<(),String> {
-    if !CAPTURE.with(|c|c.borrow().is_some()) {return Ok(());}
-    let gold=completed_partition(completion,observed,true);let device=first.hidden.device();
-    let observed_nll=host(document_raw_nll(first,observed));let gold_nll=host(document_raw_nll(first,&gold));
-    // Integrate the labelled-slot alternatives instead of conditioning on their
-    // sampled completion when measuring the unlabelled distribution's own entropy.
-    let unknown_marginal_nll=host(document_raw_nll(first,&completed_partition(completion,observed,false)));
-    let log_q=host(completion.log_probability.clone());
+/// One document's unlabelled slots (no owner in the conditioning event).
+struct EventDocument { position:usize,unknown:usize,labelled:usize,empty_mass:f64,prior_empty_mass:f64,
+    gold_event_sha256:String,matching_sha256:String }
+
+/// Exact EMPTY mass summed over each document's unlabelled slots: per-root EMPTY probabilities
+/// mixed by the document root posterior after all of the document's observed events
+/// (`empty_mass`) and by the root prior alone (`prior_empty_mass`, the event removed).
+/// `gold_event_sha256` binds the observed fact identities (relation, known fields and source byte
+/// alternatives) independent of slot positions; `matching_sha256` also binds which slot holds each.
+fn event_documents(first:&dre_relations::triplet_head::TripletStep,observed:&RawEvents,documents:&[Document],
+    plan:&SlotPlan,config:&RelationExtractorConfig)->Result<Vec<EventDocument>,String> {
+    let device=first.hidden.device();
     let root=first.prepared().root_log_posterior();let [_,capacity,branches]=root.dims();let root=host(root);
     let ratios=host(first.raw_event_root_log_ratios(&observed.tensors(&device),&observed.bytes));
     let known=observed.owners.iter().copied().collect::<BTreeSet<_>>();
-    let group_owner=observed.groups.iter().zip(&observed.owners).map(|(&g,&q)|(g,q)).collect::<BTreeMap<_,_>>();
+    let mut groups=BTreeMap::<i64,(i64,Vec<Value>)>::new();
+    for (index,(&group,&owner)) in observed.groups.iter().zip(&observed.owners).enumerate() {
+        let mut bytes=observed.bytes[index].clone();bytes.sort_unstable();
+        groups.entry(group).or_insert_with(||(owner,Vec::new())).1.push(json!([observed.values[index*5],bytes]));
+    }
     let mut empty=RawEvents::default();let mut unknown_owners=Vec::new();
     for document in documents {for query in document.queries.clone() {
         let owner=document.row*plan.slots_per_row()+query;
@@ -56,28 +64,58 @@ pub(super) fn completion(first:&dre_relations::triplet_head::TripletStep,
     }}
     let empty_ratios=host(first.raw_event_root_log_ratios(&empty.tensors(&device),&empty.bytes));
     let empty_lookup=unknown_owners.iter().enumerate().map(|(i,&owner)|(owner,i)).collect::<BTreeMap<_,_>>();
-    let mut rows=Vec::new();
+    let normalized=|mut values:Vec<f64>|{let normalizer=lse(&values);for x in &mut values {*x-=normalizer;}values};
+    let mut result=Vec::with_capacity(documents.len());
     for document in documents {
-        let pos=document.row*capacity+document.document;
-        let mut posterior=root[pos*branches..(pos+1)*branches].iter().map(|&x|f64::from(x)).collect::<Vec<_>>();
-        for (&group,&owner) in &group_owner {
-            let query=owner as usize%plan.slots_per_row();
-            if owner as usize/plan.slots_per_row()==document.row&&document.queries.contains(&query) {
-                for z in 0..branches {posterior[z]+=f64::from(ratios[group as usize*branches+z]);}
-            }
+        let position=document.row*capacity+document.document;
+        let prior=root[position*branches..(position+1)*branches].iter().map(|&x|f64::from(x)).collect::<Vec<_>>();
+        let mut posterior=prior.clone();let (mut facts,mut slots)=(Vec::new(),Vec::new());
+        for (&group,(owner,alternatives)) in &groups {
+            let query=*owner as usize%plan.slots_per_row();
+            if *owner as usize/plan.slots_per_row()!=document.row||!document.queries.contains(&query) {continue;}
+            for z in 0..branches {posterior[z]+=f64::from(ratios[group as usize*branches+z]);}
+            let mut alternatives=alternatives.clone();alternatives.sort_by_cached_key(Value::to_string);
+            let fact=json!([&observed.known[group as usize*5..group as usize*5+5],alternatives]);
+            slots.push(json!([query-document.queries.start,fact]));facts.push(fact);
         }
-        let normalizer=lse(&posterior);for x in &mut posterior {*x-=normalizer;}
-        let (mut unknown,mut labelled,mut empty_mass,mut gold_empty,mut sampled_empty)=(0usize,0usize,0.0,0usize,0usize);
+        let (posterior,prior)=(normalized(posterior),normalized(prior));
+        let (mut unknown,mut empty_mass,mut prior_empty_mass)=(0usize,0.0,0.0);
+        for query in document.queries.clone() {
+            let Some(&index)=empty_lookup.get(&(document.row*plan.slots_per_row()+query)) else {continue;};
+            let mass=|log:&[f64]|lse(&(0..branches).map(|z|log[z]+f64::from(empty_ratios[index*branches+z])).collect::<Vec<_>>()).exp();
+            unknown+=1;empty_mass+=mass(&posterior);prior_empty_mass+=mass(&prior);
+        }
+        facts.sort_by_cached_key(Value::to_string);slots.sort_by_cached_key(Value::to_string);
+        result.push(EventDocument {position,unknown,labelled:document.queries.len()-unknown,empty_mass,prior_empty_mass,
+            gold_event_sha256:sha256_json(&json!(facts)),matching_sha256:sha256_json(&json!(slots))});
+    }
+    Ok(result)
+}
+
+pub(super) fn completion(first:&dre_relations::triplet_head::TripletStep,
+    completion:&dre_relations::triplet_head::CleanCompletion,observed:&RawEvents,
+    documents:&[Document],plan:&SlotPlan,config:&RelationExtractorConfig)->Result<(),String> {
+    if !CAPTURE.with(|c|c.borrow().is_some()) {return Ok(());}
+    let gold=completed_partition(completion,observed,true);
+    let observed_nll=host(document_raw_nll(first,observed));let gold_nll=host(document_raw_nll(first,&gold));
+    // Integrate the labelled-slot alternatives instead of conditioning on their
+    // sampled completion when measuring the unlabelled distribution's own entropy.
+    let unknown_marginal_nll=host(document_raw_nll(first,&completed_partition(completion,observed,false)));
+    let log_q=host(completion.log_probability.clone());
+    let known=observed.owners.iter().copied().collect::<BTreeSet<_>>();
+    let mut rows=Vec::new();
+    for (document,event) in documents.iter().zip(event_documents(first,observed,documents,plan,config)?) {
+        let pos=event.position;let (mut gold_empty,mut sampled_empty)=(0usize,0usize);
         for query in document.queries.clone() {
             let owner=document.row*plan.slots_per_row()+query;
             let is_empty=completion.assignments[owner].as_ref().ok_or("missing completion assignment")?.relation==config.no_relation_label();
-            if let Some(&index)=empty_lookup.get(&owner) {
-                unknown+=1;sampled_empty+=usize::from(is_empty);
-                empty_mass+=lse(&(0..branches).map(|z|posterior[z]+f64::from(empty_ratios[index*branches+z])).collect::<Vec<_>>()).exp();
-            } else {labelled+=1;gold_empty+=usize::from(is_empty);}
+            if known.contains(&(owner as i64)) {gold_empty+=usize::from(is_empty);} else {sampled_empty+=usize::from(is_empty);}
         }
+        let (unknown,labelled,empty_mass)=(event.unknown,event.labelled,event.empty_mass);
         let gold_entropy=f64::from(gold_nll[pos]-observed_nll[pos]);
         rows.push(json!({"example":document.example,"unknown_slots":unknown,"gold_slots":labelled,
+            "gold_event_sha256":event.gold_event_sha256,"matching_sha256":event.matching_sha256,
+            "unknown_prior_empty_mass":event.prior_empty_mass,
             "unknown_q_entropy_nats":-f64::from(log_q[pos])-gold_entropy,"gold_q_entropy_nats":gold_entropy,
             "unknown_q_marginal_entropy_nats":f64::from(unknown_marginal_nll[pos]-observed_nll[pos]),
             "whole_q_entropy_nats":-f64::from(log_q[pos]),"unknown_empty_mass":empty_mass,
