@@ -513,27 +513,36 @@ mod tests {
     #[test]
     fn canonical_completion_full_conditional_law_and_entropy_cube_cpu() {
         let observed=|left:usize|left>0&&(left-1)&1==0;
-        let pairs=(0..17).filter(|&left|observed(left))
-            .flat_map(|left|(0..17).map(move|right|(left,right))).collect::<Vec<_>>();
         let device=Device::cpu();
-        let (step,reference,_,_,oracle)=oracle_fixture(pairs.len(),&device);
+        let (step,reference,_,ids,oracle)=oracle_fixture(1,&device);
         assert!((oracle.iter().sum::<f64>()-1.0).abs()<1e-12);
         let observed_mass: f64=oracle.iter().enumerate().filter(|(index,_)|observed(index/17)).map(|(_,p)|p).sum();
         let expected:Vec<_>=oracle.iter().enumerate().map(|(index,&p)|if observed(index/17){p/observed_mass}else{0.0}).collect();
-        let (gold,bytes)=observed_boundary_event(pairs.len(),&device);
-        let inputs=count_inputs(&step,&reference,&(0..pairs.len()*2).map(|owner|owner%2).collect::<Vec<_>>());
+        let (gold,bytes)=observed_boundary_event(1,&device);
+        let inputs=count_inputs(&step,&reference,&ids);let input=&inputs[0];
         let observed_laws=event_laws(&step,&inputs,&gold,&bytes,None);
-        let assignments=pairs.iter().flat_map(|&(left,right)|[binary_assignment(left),binary_assignment(right)]).collect::<Vec<_>>();
-        let (full,full_bytes)=step.positive_raw_events(&assignments,&reference).unwrap();
-        let counts=pairs.iter().map(|&(_,right)|if right==0 {1}else{2}).collect::<Vec<_>>();
-        let complete=event_laws(&step,&inputs,&full,&full_bytes,Some(&counts));
-        let logs=inputs.iter().zip(&complete).zip(&observed_laws).map(|((input,full),observed)|
-            input.event_log_probability(full)-input.event_log_probability(observed)).collect::<Vec<_>>();
+        // Query each distinct positive slot value once on one identical document,
+        // rather than constructing 136 duplicate circuit rows. All 136 joint
+        // outcomes, entropy and normalisation assertions below are unchanged.
+        let mut owners=Vec::new();let mut values=Vec::new();
+        for owner in 0..2{for code in 1..17{
+            let assignment=binary_assignment(code).unwrap();owners.push(owner as i64);
+            values.extend([1,assignment.endpoints[0].token as i64,assignment.endpoints[1].token as i64,
+                assignment.endpoints[2].token as i64,assignment.endpoints[3].token as i64]);
+        }}
+        let full=JointGoldEvents::from_host(owners,values,(0..32).collect(),vec![true;32*5],32,&device);
+        let factors=step.count_raw_event_factors(&full,&vec![vec![[0;4]];32]).inner().to_data().try_to_vec_as::<f32>().unwrap();
+        let roots=input.roots();
+        let factor=|slot:usize,code:usize|factors[(slot*16+code-1)*roots..(slot*16+code)*roots]
+            .iter().map(|&value|f64::from(value)).collect::<Vec<_>>();
         let mut actual_total=0.0;let mut actual_log_mean=0.0;let mut expected_log_mean=0.0;
         let mut checked=0;
         for left in 0..17 {if observed(left) {for right in 0..17 {
             let probability=expected[left*17+right];assert!(probability>0.0);
-            let log=logs[checked] as f64;
+            let count=if right==0{1}else{2};let mut prefix=vec![factor(0,left)];
+            if right>0{prefix.push(factor(1,right));}
+            let log=input.event_log_probability(&CountEvent{min:count,max:count,prefix})
+                -input.event_log_probability(&observed_laws[0]);
             assert!((log-probability.ln()).abs()<8e-5*(1.0+probability.ln().abs()),
                 "canonical conditional ({left},{right}): {log} != {}",probability.ln());
             checked+=1;

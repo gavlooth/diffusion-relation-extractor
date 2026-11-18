@@ -12,6 +12,8 @@ export LD_LIBRARY_PATH=/usr/local/lib:/usr/lib/aarch64-linux-gnu:/usr/local/cuda
 # The build writes hashes after both binaries and CUDA tests finish; never use stale artifacts.
 (cd "$R" && sha256sum -c executables.sha256) > "$O/provenance.log"
 cp "$R/source-commit" "$O/source-commit"
+[[ $(head -n 1 "$R/build3.status") == "source=$(cat "$R/source-commit")" && $(tail -n 1 "$R/build3.status") == complete ]]
+(cd "$R/source" && sha256sum -c "$R/source-files.sha256") > "$O/source-provenance.log"
 main= relations=
 while read -r package executable; do
   case $package in diffusion_relation_extractor) main=$executable;; dre_relations) relations=$executable;; esac

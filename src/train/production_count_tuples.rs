@@ -36,7 +36,10 @@ impl<'a> TupleScorer<'a> {
         for row in rows.chunks_exact(6) {
             let owner=usize::try_from(row[0]).map_err(|_|"negative count tuple owner")?;
             let (batch,document,slot)=self.locations.get(owner).copied().flatten().ok_or("count tuple addresses padding")?;
-            let coordinates=row[2..].iter().map(|&value|usize::try_from(value).map_err(|_|"negative raw boundary")).collect::<Result<Vec<_>,_>>()?;
+            let mut coordinates=[0;4];
+            for (target,&value) in coordinates.iter_mut().zip(&row[2..]){
+                *target=usize::try_from(value).map_err(|_|"negative raw boundary")?;
+            }
             let subjects=self.context.span_endpoints(batch,document,coordinates[0],coordinates[1]);
             let objects=self.context.span_endpoints(batch,document,coordinates[2],coordinates[3]);
             let mut alternatives=Vec::with_capacity(subjects.len()*objects.len());

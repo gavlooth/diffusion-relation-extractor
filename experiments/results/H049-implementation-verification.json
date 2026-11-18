@@ -1,0 +1,117 @@
+{
+  "experiment": "H049-diffused-slot-count",
+  "recorded": "2026-11-18",
+  "scope": "CPU-only takeover evidence; no GPU run or quality claim",
+  "enumeration_cpu": {
+    "case": "triplet_head::triplet_completion::tests::canonical_completion_full_conditional_law_and_entropy_cube_cpu",
+    "outcome": "PASS",
+    "joint_outcomes_checked": 136,
+    "conditional_mass": 0.999999960783,
+    "expected_log_r": -3.740198820275,
+    "actual_log_r": -3.740198663823,
+    "root_effect": 0.131767729223,
+    "runtime_seconds": 168.04,
+    "compile_and_run_seconds": 331.92,
+    "fixture_change": "Query all 32 distinct positive slot events once on one identical document, then retain every original joint-outcome, normalization and entropy assertion. No outcomes or tolerances removed.",
+    "prior_attempt": "Original 136-duplicate-row fixture exceeded the 1200-second overall deadline before this case completed; not passed.",
+    "log": "/home/heefoo/.cache/h049-check/count-sol-enumeration.log"
+  },
+  "inherited": {
+    "source": "dd199b0 plus uncommitted predecessor edits; no exact test-source manifest recorded",
+    "logs": "/home/heefoo/.cache/h049-check/test-*.log",
+    "main": {
+      "passed": 177,
+      "failed": 4,
+      "ignored": 16,
+      "failed_tests": [
+        "eval::modes::tests::canonical_model_ids_never_replace_native_referee_labels_cpu",
+        "eval::modes::tests::exp004_selected_fact_spans_ignore_bad_groups_and_preserve_unknown_alias_semantics",
+        "eval::modes::tests::source_label_scores_preserve_partial_silver_klue_and_exhaustive_redocred_cpu",
+        "eval::modes::tests::webred_final_step_and_diagnostic_scores_judge_only_the_converted_candidate_cpu"
+      ],
+      "error": "src/eval/diffusion.rs:55: missing actual diffusion call; [] != [1..12]",
+      "classification": "HEAD fixture/contract incompatibility: unchanged rated_fixture/exp004 fixtures omit required K12 traces; assertion predates H049 (44398b1 source history). Source inspection, not a historical rerun."
+    },
+    "relations": {
+      "failed_tests": [
+        "joint_circuit::tests::joint_circuit_anti_aligned_rare_union_preserves_responsibility_gradients_cpu",
+        "joint_circuit::tests::joint_circuit_dense_fp64_normalization_partial_events_and_conditionals_cpu",
+        "joint_circuit::tests::joint_circuit_direct_nll_stop_gradient_and_fp64_finite_differences_cpu",
+        "joint_circuit::tests::joint_circuit_empty_support_invalid_evidence_and_impossible_gold_cpu",
+        "joint_circuit::tests::joint_circuit_eq11_row_sensitive_homogeneous_transition_cpu",
+        "joint_circuit::tests::joint_circuit_every_observed_potential_and_chosen_endpoint_readout_has_zero_gradient_cpu",
+        "joint_circuit::tests::joint_circuit_explicit_uniform_sampler_and_absolute_candidate_dependence_cpu",
+        "joint_circuit::tests::joint_circuit_fused_s64_consumers_fp64_messages_events_padding_and_empty_cpu",
+        "joint_circuit::tests::joint_circuit_independent_leaf_limit_is_union_nll_not_zero_cpu",
+        "joint_circuit::tests::joint_circuit_internal_rare_paths_preserve_conditional_odds_samples_and_gradients_cpu",
+        "joint_circuit::tests::joint_circuit_invalid_event_owner_fails_before_gather - should panic",
+        "joint_circuit::tests::joint_circuit_known_gold_coordinates_fail_before_gather - should panic",
+        "joint_circuit::tests::joint_circuit_known_gold_in_another_packed_document_fails_before_gather - should panic",
+        "joint_circuit::tests::joint_circuit_observed_endpoint_sampling_matches_general_zero_mass_and_padding_cpu",
+        "joint_circuit::tests::joint_circuit_padding_and_unknown_rows_have_exact_zero_gradients_cpu",
+        "joint_circuit::tests::joint_circuit_projected_semantic_relations_handle_all_axes_cpu",
+        "joint_circuit::tests::joint_circuit_rare_conditioning_marginals_union_nll_gradients_and_samples_cpu",
+        "joint_circuit::tests::joint_circuit_raw_combination_preserves_legal_and_cross_potential_differences_cpu",
+        "joint_circuit::tests::joint_circuit_self_excluded_readouts_restore_own_gradient_and_mask_other_evidence_cpu",
+        "joint_circuit::tests::joint_circuit_singleton_support_and_none_have_unit_mass_cpu",
+        "joint_circuit::tests::joint_circuit_unrestricted_dynamic_range_gradients_union_and_zero_mass_cpu",
+        "joint_circuit::tests::joint_circuit_weighted_groups_views_gradients_and_packed_domains_cpu",
+        "joint_circuit::tests::schema_domain_masks_actual_joint_nll_gradients_and_exact_samples",
+        "joint_circuit::tests::semantic_relation_domains_dynamic_inventory_fp64_cpu",
+        "joint_circuit::tests::shared_root_tests::shared_root_binary_full_joint_distribution_and_draws_cpu",
+        "joint_circuit::tests::shared_root_tests::shared_root_cached_event_ratios_allow_repeated_owner_assignment_options_cpu",
+        "joint_circuit::tests::shared_root_tests::shared_root_cached_event_ratios_recover_coupled_positive_empty_values_and_gradients_cpu"
+      ],
+      "error": "Backend not supported for custom op domain_leaf",
+      "classification": "NdArray custom-op support limitation at unchanged circuit_leaf_domain dispatch; not an H049 correctness pass",
+      "incomplete_case": "joint_circuit::tests::shared_root_tests::shared_root_cuda_admission_body_cpu",
+      "incomplete_reason": "predecessor terminated stalled case; no completed suite verdict asserted"
+    }
+  },
+  "focused_count_run": {
+    "command": "cargo test --locked --lib count_ -- --test-threads=1",
+    "overall": "INCOMPLETE: 900 second overall deadline",
+    "completed_count_cases": [
+      "counted::tests::reverse_calls_open_and_close_slots_from_the_count_state_cube_cpu",
+      "train::count_network::tests::count_network_gradient_matches_finite_differences_cpu",
+      "train::count_network::tests::initial_network_is_h047_law_for_every_root_and_tau_zero_cpu",
+      "train::production_loop::source_training::triplet::tests::count_objective_ignores_packing_and_padded_rows_cube_cpu",
+      "train::production_loop::source_training::triplet::tests::count_objective_shared_gradient_matches_finite_difference_cube_cpu"
+    ],
+    "incomplete_case": "train::production_loop::source_training::triplet::tests::count_tuple_auxiliary_matches_extraction_and_gradient_cube_cpu",
+    "log": "/home/heefoo/.cache/h049-check/count-sol-main.log"
+  },
+  "conversion": {
+    "source_manifest_sha256": "c8267d8c28d7dd90c3ab279c4ae1c1b7191bc6692d8992aa442cf45073f34466",
+    "source_manifest_unchanged": true,
+    "source_and_copy": "H043/start-7992 -> H049/start-7992 (cp -a --reflink=auto, not hard links)",
+    "converter_sha256": "1222814821b5f278c015522f531923cfa206b4e9ba22cdc8a64ae5c46efe22e5",
+    "converter_source_sha256": "8793466990f18fc25ee2cf7b71958b90cef0ef2f058a65c75d5f9568cedafe4a",
+    "seed": 20261118,
+    "emit_log_odds_offset": 0,
+    "optimizer_steps": 7992,
+    "loaded": {
+      "model_parameters_on": "cpu",
+      "count_network_input_width": 640,
+      "count_network_roots": 16
+    },
+    "elapsed_seconds": 16.22,
+    "max_rss_kib": 559012,
+    "manifest_sha256": "b92ed91eedb79d5779f9d7b2a9103761b9d98cfeefeb20c06c9ddb0d5f963aeb",
+    "count_network_sha256": "78d798248c4d54379643377f4a33a5abbf563ba10c3fe7e1f73a46dd5f6ad225",
+    "resources": "Spark H049/conversion-resources.txt",
+    "memory_scope": "conversion RSS only, NOT training/Q-packing CUDA memory"
+  },
+  "cuda": {
+    "executed": false,
+    "script": "experiments/tools/h049-cuda-correctness.sh",
+    "syntax_checked": true,
+    "old_test_build": {
+      "source": "dd199b0 + predecessor worktree diff 4b33dfd4c6b5b50fe0ecb61ac4f4cc45bc92991bdc51aec6f0f7e61c472c2eaf",
+      "compile_only_rc": 0,
+      "seconds": 1878
+    },
+    "packing_memory": "UNMEASURED: Q reservation unchanged; operator runner records global GPU memory samples but not a per-process allocator peak",
+    "quality": "UNMEASURED: paired first/last F1 and fixed-target likelihood still required under the registered experiment"
+  }
+}

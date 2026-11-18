@@ -39,6 +39,8 @@ pub(super) struct CountObjective {
     pub loss:Tensor<1>,
     pub direct_bound:f64,pub own_loss:f64,
     pub values:Vec<CountValues>,
+    /// Reused by tuple auxiliaries at this same attached state, without another host readback.
+    pub inputs:Vec<Vec<CountInputs>>,
     pub flows:Option<dre_relations::joint_circuit::LogCircuitFlows>,
 }
 
@@ -174,5 +176,5 @@ pub(super) fn count_objective(step:&dre_relations::TripletStep,sets:&SlotSets,te
         Some(step.count_flows(&seeds,&[(complete_tensors,complete_bytes,event_seeds(&complete_seeds,complete_rows.len())),
             (gold_tensors,gold_bytes,event_seeds(&gold_seeds,gold_rows.len()))])?)
     } else {None};
-    Ok(CountObjective {loss,direct_bound,own_loss,values,flows})
+    Ok(CountObjective {loss,direct_bound,own_loss,values,inputs,flows})
 }

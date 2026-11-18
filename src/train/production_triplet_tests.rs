@@ -1837,8 +1837,8 @@ fn count_objective_case(head:&TripletDenoiser,device:&Device,packed:bool)->Count
     direct[sets.owner(a.0,a.1,0).unwrap()]=Some(assignment(&a_gold[0]));
     direct[sets.owner(a.0,a.1,1).unwrap()]=Some(assignment(&fact(a.0,a.1,(1,2),(0,1))[0]));
     let (complete,complete_bytes)=step.positive_raw_events(&direct,&sets.reference).unwrap();
-    let terms=[count::CountTerm{row:a.0,document:a.1,direct:Some(2),facts:1,exhaustive:true,log_r:-0.3},
-        count::CountTerm{row:b.0,document:b.1,direct:None,facts:1,exhaustive:false,log_r:0.0}];
+    let terms=[count::CountTerm{row:a.0,document:a.1,direct:Some(2),facts:1,exhaustive:false,log_r:-0.3},
+        count::CountTerm{row:b.0,document:b.1,direct:None,facts:1,exhaustive:true,log_r:0.0}];
     let network=CountNetwork::initial(WIDTH,step.prepared().root_states(),5);
     let mut update=crate::train::count_network::CountUpdate::default();
     let objective=count::count_objective(&step,&sets,&terms,&counts,&network,(&complete,&complete_bytes),

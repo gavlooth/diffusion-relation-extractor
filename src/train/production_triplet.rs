@@ -1094,7 +1094,7 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         };
         circuit_flows=objective.flows.clone();
         let nll=objective.loss.clone();
-        let auxiliary_scorer=count::TupleScorer::new(&step,&context,count_inputs(&step,&sets,&counts,network)?,
+        let auxiliary_scorer=count::TupleScorer::new(&step,&context,objective.inputs,
             &sets.reference,&sets.logical_ids);
         let posteriors=auxiliary_scorer.inputs.iter().map(|row|row.iter().map(|input|
             input.posterior(&CountEvent::unconstrained(input.capacity()))).collect()).collect::<Vec<_>>();
