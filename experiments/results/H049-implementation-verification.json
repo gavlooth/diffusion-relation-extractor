@@ -224,26 +224,60 @@
     "memory_scope": "conversion RSS only, NOT training/Q-packing CUDA memory"
   },
   "cuda": {
-    "executed": false,
+    "executed": true,
     "script": "experiments/tools/h049-cuda-correctness.sh",
     "syntax_checked": true,
-    "scheduled_chain": {
-      "state": "ARMED, NOT EXECUTED at recording time",
+    "chained_run_a110ae9": {
       "host": "dgx-spark",
-      "pid": 822446,
-      "armed_at": "2026-11-18T12:40:17+01:00",
-      "script": "/home/christos/dre-scratch/experiments/H049-diffused-slot-count/h049-cuda-chain.sh",
+      "script": "/home/christos/dre-scratch/experiments/H049-diffused-slot-count/h049-cuda-chain.sh.a110ae9",
       "status": "/home/christos/dre-scratch/experiments/H049-diffused-slot-count/cuda-correctness-chained-20261118/status",
       "source_binary_revision": "a110ae96beffc2cf7a88d749f741e4665dc65c36",
       "main_binary_sha256": "5aa14ee899904a0aaf5aec01f993c01d38ff900be501c6165f19ae9231bf4078",
       "relations_binary_sha256": "5617a2869dbeb1b7186ae00dfe6549380e191f4e9b6982eed1b9aa967f071769",
-      "gates": "H047 pause-b.status done AND runner.lock absent AND production active with a new step line since arming",
-      "per_test_limit_minutes": [10, 20, 15, 15],
-      "estimate_minutes": "INFERENCE: 20-40 for checks; hard test ceiling 60 plus termination grace; restart confirmation at most 60",
-      "recovery": "One EXIT/TERM/INT cleanup, flag guarded; only its own lock and test process group; no service touch before lock ownership; production restart followed by a new step confirmation",
-      "signal_limit": "SIGKILL and host loss cannot execute a shell trap.",
-      "registered_tests": "NOT_RUN: Main must inspect CUDA result before window reports or H043 control evaluations",
-      "operator_source": "Updated launcher copied beside the chain, outside the immutable a110ae9 build/source tree."
+      "stopped_at": "2026-11-18T15:30:20+01:00",
+      "restart_confirmed_at": "2026-11-18T15:47:28+01:00",
+      "budget_minutes": 13.6333,
+      "tests_seconds": 798,
+      "cases": [
+        {"name": "counted::tests::reverse_calls_open_and_close_slots_from_the_count_state_gpu", "result": "PASS", "seconds": 24},
+        {"name": "train::production_loop::source_training::triplet::tests::count_objective_ignores_packing_and_matches_cpu_gpu", "result": "FAIL", "rc": 101, "seconds": 520,
+          "panic": "production_triplet_tests.rs:1848 expect 'root output is attached': gradient of the GPU head's root_output.weight is None"},
+        {"name": "train::production_loop::source_training::triplet::tests::count_tuple_auxiliary_matches_extraction_and_gradient_gpu", "result": "FAIL", "rc": 101, "seconds": 246,
+          "panic": "production_triplet_tests.rs:1955 unwrap on None: gradient of the GPU head's joint_circuit.initial_log_weights"},
+        {"name": "triplet_head::triplet_completion::tests::canonical_completion_conditional_histogram_and_sampled_log_r_gpu", "result": "PASS", "seconds": 8}
+      ],
+      "failure_cause": "TEST DEFECT, no CPU/GPU number compared: both tests moved the CPU head with Module::to_device, which under autodiff makes every parameter a tracked ToDevice node (not a leaf); backward discards its adjoint, so grad() is None at the first GPU gradient lookup",
+      "cause_reproduced_on_cpu": "throwaway CPU test (removed): to_device gradient present=false, fork gradient present=true; /home/heefoo/.cache/h049-check/count-cuda-fix-fork.log",
+      "production_step_lines": "75->76"
+    },
+    "fix": {
+      "commit": "527c631a5aae130b82aa9d09f3ad1276163f6d7f",
+      "change": "Both GPU tests move the head with Module::fork (move, detach, re-mark leaves); tolerances unchanged",
+      "local_cuda_feature_check": "cargo check --locked --features cuda --lib --tests rc=0"
+    },
+    "release_cuda_compile_527c631": {
+      "source_commit": "527c631a5aae130b82aa9d09f3ad1276163f6d7f",
+      "source_sync": "rsync -rlc --delete of git archive; 5 files differed from a110ae9 snapshot; a110ae9 receipts kept with .a110ae9 suffix",
+      "bins_rc": 0,
+      "bins_seconds": 2,
+      "test_no_run_rc": 0,
+      "test_no_run_seconds": 226,
+      "main_test_sha256": "37fdc5557a1ecbf913685f27b5b5c7aadc111ba12a7ec6d4345e50e95833867a",
+      "relations_test_sha256": "5617a2869dbeb1b7186ae00dfe6549380e191f4e9b6982eed1b9aa967f071769",
+      "release_bins_unchanged": true,
+      "all_four_prepared_gpu_case_names_listed": true,
+      "test_listing_env": "CUDA_VISIBLE_DEVICES empty; --list only",
+      "cuda_executed": false
+    },
+    "rerun": {
+      "state": "PREPARED, NOT RUN: waits for Main's approval of the pause",
+      "script": "/home/christos/dre-scratch/experiments/H049-diffused-slot-count/h049-cuda-chain.sh (= experiments/tools/h049-cuda-chain.sh)",
+      "command": "H049_GPU_CHAIN=approved bash /home/christos/dre-scratch/experiments/H049-diffused-slot-count/h049-cuda-chain.sh /home/christos/dre-scratch/experiments/H049-diffused-slot-count/cuda-correctness-rerun-20261118",
+      "cases": "all four, limits 10/20/15/15 min",
+      "gates": "runner.lock absent and production active (waits up to 60 min, then exits untouched)",
+      "restart_confirmation": "step-line baseline counted after the service stopped; needs more step lines and a newest step unix_time later than the stop",
+      "simulated": "Stubbed systemctl/nvidia-smi/tests on the workstation: failure exit, TERM during tests and a foreign runner.lock all behaved as designed",
+      "estimate_minutes": "INFERENCE from the a110ae9 run (13.6 min pause, restart confirmed 3.6 min later): about 15-20 min pause plus about 4 min restart confirmation; hard ceiling 60 min tests plus 60 min confirmation"
     },
     "old_test_build": {
       "source": "dd199b0 + predecessor worktree diff 4b33dfd4c6b5b50fe0ecb61ac4f4cc45bc92991bdc51aec6f0f7e61c472c2eaf",
