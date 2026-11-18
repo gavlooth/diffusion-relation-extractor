@@ -1980,7 +1980,9 @@ fn count_objective_ignores_packing_and_matches_cpu_gpu(){
     let cpu=Device::cpu().autodiff();let head=count_objective_head(&cpu);
     let gpu=dre_core::gpu_device().autodiff();
     let expected=count_objective_packing(&head,&cpu);
-    let actual=count_objective_packing(&head.clone().to_device(&gpu),&gpu);
+    // `fork`, not `to_device`: moved parameters must be new autodiff leaves, or the CUDA graph
+    // drops their adjoints after backward and every gradient lookup returns None.
+    let actual=count_objective_packing(&head.clone().fork(&gpu),&gpu);
     assert_same_count_case(&actual,&expected,1e-4,"CUDA vs cube CPU");
 }
 
@@ -1992,7 +1994,7 @@ fn count_tuple_auxiliary_matches_extraction_and_gradient_gpu(){
     let cpu=Device::cpu().autodiff();let head=count_objective_head(&cpu);
     let expected=count_tuple_case(&head,&cpu);
     let gpu=dre_core::gpu_device().autodiff();
-    let actual=count_tuple_case(&head.to_device(&gpu),&gpu);
+    let actual=count_tuple_case(&head.fork(&gpu),&gpu);
     assert!((actual.0-expected.0).abs()<1e-4*(1.0+expected.0.abs()));
     for (actual,expected) in actual.1.into_iter().zip(expected.1){
         assert!((actual-expected).abs()<1e-4*(1.0+expected.abs()));
