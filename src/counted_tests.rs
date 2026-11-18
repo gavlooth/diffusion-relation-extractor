@@ -115,3 +115,35 @@ fn reverse_calls_case(device:&Device) {
     }
     assert_eq!(queries,sets.plan.slots_per_row());
 }
+
+/// Phase-2 rows join hidden at H and leave the readout of the existing slots unchanged, so the count
+/// drawn on the call-one frame and the observed event measured again on the extended frame (training's
+/// log r) agree in exact arithmetic; only the batch shape, hence float rounding, differs.
+#[test]
+fn phase_two_rows_leave_the_prefix_readout_at_h_unchanged_cube_cpu() {
+    let device=Device::cpu();
+    let (head,layout,context)=fixture(&device);
+    let relations=relation_vectors(&device);
+    let source=SetSource{layout:&layout.host,source:&context,allowed:vec![(0,0,vec![0,1]),(1,0,vec![0,1])],
+        labels:LABELS,no_relation:NO_RELATION,device:device.clone()};
+    let mut cache=head.prepare(context.h_final.clone(),context.h_final.clone(),&layout);
+    let counts=[101u64,202].map(|key|DocumentCount::hidden(CAPACITY,vec![0.25;WIDTH],2,key).unwrap());
+    let sets=source.sets(counts.iter().map(|count|vec![SetSize::of(&count.state)]).collect()).unwrap();
+    let state=sets.hidden_state(&source).unwrap();
+    let pool=GpuCandidatePool::new(&sets.plan,NO_RELATION,&device);
+    let step=|sets:&SlotSets,state:&FieldState,cache:&dre_relations::TripletSourceCache|head.step(&sets.plan,&sets.slots,cache,
+        &sets.context,&relations,&sets.domains,state,&sets.reference,None).unwrap();
+    let slot_zero=|sets:&SlotSets,frame:&TripletStep|{
+        let [_,queries,width]=frame.hidden.dims();let owner=sets.owner(0,0,0).unwrap();
+        let values=frame.hidden.to_data().try_to_vec_as::<f32>().unwrap();
+        assert_eq!(owner/queries,0);values[owner*width..(owner+1)*width].to_vec()
+    };
+    let before=slot_zero(&sets,&step(&sets,&state,&cache));
+    let sizes=extended_sizes(&sets,&[vec![CAPACITY],vec![0]]).expect("document 0 grows to the drawn count");
+    let (extended,extended_state,_)=sets.moved(&source,sizes,&state,&pool).unwrap();
+    cache.reset_slot_metadata();
+    assert!(sets.sizes[0][0].size<CAPACITY&&extended.sizes[0][0]==SetSize{size:CAPACITY,..sets.sizes[0][0]},"only rows above the set join");
+    let after=slot_zero(&extended,&step(&extended,&extended_state,&cache));
+    let change=before.iter().zip(&after).map(|(a,b)|(a-b).abs()).fold(0.0f32,f32::max);
+    assert!(change<=1e-6,"slot 0 at H moved when phase-2 rows joined: max change {change}");
+}

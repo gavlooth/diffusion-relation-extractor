@@ -458,6 +458,9 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
             save_production_bundle(&options.output,"latest",&model,&config,&tokenizer_files,&optimizer,&count_network,&state).map_err(|e|e.to_string())?;
             if retried||!options.retry_nonfinite_gradient_once{return Err(format!("{} {reason}",super::production_checkpoint::NONFINITE_GRADIENT_RETRY_EXHAUSTED));}
             state.nonfinite_gradient_retries+=1;retried=true;
+            // The retry starts from the same memory as a first try: drop the failed attempt's buffers and
+            // return its unused pages, as after every completed update.
+            drop((grads,circuit_flows));device.memory_cleanup();
         };
         let rate=state.learning_rate(&config.train.optimizer,step);
         {let _phase=profile::phase("optimizer",||device.clone());

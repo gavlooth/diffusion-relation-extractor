@@ -918,27 +918,38 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     // Canonical completion through the count node at H: (z, C) from π κ 1[C>=L] Π p_i(B_i | z, H, pos),
     // then the slots given z; log r uses the same law.
     let completion_phase=profile::phase("training_completion",||device.clone());
-    let inputs=count_inputs(&first,&sets,&counts,network)?;
     let roots=first.prepared().root_states();
-    let events=prefix_events(&sets);
-    let factors=if events.group_count==0 {Vec::new()} else {
-        host_rows(host(first.count_raw_event_factors(&events.tensors(device),&events.bytes).inner()),roots)};
+    // The count-node inputs and the observed event B (gold prefix factors) of each document on one frame.
+    let observe=|frame:&dre_relations::triplet_head::TripletStep,sets:&SlotSets|
+        ->Result<(Vec<Vec<_>>,Vec<ObservedCount>),String>{
+        let inputs=count_inputs(frame,sets,&counts,network)?;
+        let events=prefix_events(sets);
+        let factors=if events.group_count==0 {Vec::new()} else {
+            host_rows(host(frame.count_raw_event_factors(&events.tensors(device),&events.bytes).inner()),roots)};
+        let mut group=0;
+        let observed=documents.iter().enumerate().map(|(index,document)|{
+            let prefix=factors[group..group+gold[index].len()].to_vec();group+=gold[index].len();
+            ObservedCount::new(inputs[document.row][document.document].capacity(),prefix,exhaustive[index])
+        }).collect();
+        Ok((inputs,observed))
+    };
+    let (inputs,observed)=observe(&first,&sets)?;
     let mut choices=physical.placement.iter().map(|row|vec![(0,0);row.len()]).collect::<Vec<_>>();
-    let mut observed_mass=vec![0.0;documents.len()];let mut group=0;
     for (index,document) in documents.iter().enumerate() {
-        let inputs=&inputs[document.row][document.document];
-        let prefix=factors[group..group+gold[index].len()].to_vec();group+=gold[index].len();
-        let observed=ObservedCount::new(inputs.capacity(),prefix,exhaustive[index]);
-        let posterior=inputs.posterior(&observed.exact);observed_mass[index]=posterior.log_mass;
+        let posterior=inputs[document.row][document.document].posterior(&observed[index].exact);
         let count=&counts[document.row][document.document];
         let uniform=CountRandom::new(count.key,rng_seed,COUNT_COMPLETION_PURPOSE,count.state.time()).uniform();
         choices[document.row][document.document]=posterior.draw(uniform).ok_or("the observed count event has no mass at H")?;
     }
     let minimum=choices.iter().map(|row|row.iter().map(|&(_,count)|count).collect::<Vec<_>>()).collect::<Vec<_>>();
-    if let Some(sizes)=extended_sizes(&sets,&minimum) {
+    // Phase-2 rows join hidden and leave the existing readouts unchanged in exact arithmetic, but the
+    // extended batch shape changes float rounding: B is measured again on the frame that completes X,
+    // so log r compares both on one frame.
+    let (inputs,observed)=if let Some(sizes)=extended_sizes(&sets,&minimum) {
         (sets,state,pool)=sets.moved(&set_source,sizes,&state,&pool)?;
         detached_cache.reset_slot_metadata();first=detached_step(&sets,&state,&detached_cache)?;detached_passes+=1;
-    }
+        observe(&first,&sets)?
+    } else {(inputs,observed)};
     let events=prefix_events(&sets);
     let completed=first.complete_counted(&events.tensors(device),&events.bytes,&sets.reference,&choices,&document_keys,&sets.logical_ids,rng_seed,43)?;
     let (complete,complete_bytes)=first.positive_raw_events(&completed,&sets.reference)?;
@@ -952,10 +963,15 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         let owners=(0..count).map(|slot|sets.owner(document.row,document.document,slot).expect("completed slots are present")).collect::<Vec<_>>();
         let prefix=owners.iter().map(|&owner|complete_group[owner].map(|group|complete_factors[group].clone())
             .ok_or("completed slot below C is not positive")).collect::<Result<Vec<_>,_>>()?;
-        let law=inputs[document.row][document.document].posterior(&CountEvent{min:count,max:count,prefix});
-        let value=law.log_mass-observed_mass[index];
+        let inputs=&inputs[document.row][document.document];
+        let law=inputs.posterior(&CountEvent{min:count,max:count,prefix});
+        let observed_mass=inputs.posterior(&observed[index].exact).log_mass;
+        let value=law.log_mass-observed_mass;
         if !value.is_finite()||value>dre_relations::joint_circuit::EVENT_NLL_ROUNDOFF_TOLERANCE {
-            return Err("non-finite triplet objective: canonical completion probability is nonfinite or exceeds one".into());
+            return Err(format!("non-finite triplet objective: canonical completion probability is nonfinite or exceeds one \
+                (log P(X|H)-log P(B|H)={value:e}, log P(X|H)={}, log P(B|H)={observed_mass}, L={}, C={count}, M={}, slots={}, exhaustive={})",
+                law.log_mass,gold[index].len(),counts[document.row][document.document].state.materialised(),
+                sets.sizes[document.row][document.document].size,exhaustive[index]));
         }
         log_r.push(value);result.count.completion_count+=count as f64;
         clean.push(owners.iter().map(|&owner|completed[owner].clone().ok_or("completed slot has no clean value")).collect::<Result<Vec<_>,_>>()?);
