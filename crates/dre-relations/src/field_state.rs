@@ -38,7 +38,6 @@ pub struct FieldReference {
     graph_edges: Tensor<1, Int>,
     inactive_indices: Tensor<3, Int>,
     legal: Tensor<3, Bool>,
-    illegal: Tensor<3, Bool>,
     counts: Tensor<3>,
     batch: usize,
     queries: usize,
@@ -128,12 +127,10 @@ impl FieldReference {
         let inactive_indices=owner_documents.iter().map(|&document|(documents[document].aliases.len()-1) as i32).collect();
         drop(host_phase);
         dre_core::profile::phase_values("field_reference_shape",&[batch as f32,queries as f32,document_edges as f32,padding_edges as f32]);
-        let legal=boolean(legal,[batch,queries,maximum],&device);
-        let illegal=legal.clone().bool_not();
         Ok(Self { documents:Arc::new(documents),owner_documents:Arc::new(owner_documents),owners:Arc::new(owners),
             positions:float(positions,[batch,queries,hidden],&device),graph_offsets:int(offsets,[batch*queries+1],&device),
             graph_edges:int(edges,[edge_count],&device),inactive_indices:int(inactive_indices,[batch,queries,1],&device),
-            legal,illegal,counts:float(counts,[batch,queries,1],&device),
+            legal:boolean(legal,[batch,queries,maximum],&device),counts:float(counts,[batch,queries,1],&device),
             batch,queries,width,classes,maximum })
     }
     pub fn positions(&self)->Tensor<3> { self.positions.clone() }
@@ -206,7 +203,6 @@ pub struct FieldState {
     relation_log:Tensor<3>,
     endpoint_log:Tensor<4>,
     relation_legal:Tensor<3,Bool>,
-    relation_illegal:Tensor<3,Bool>,
     relation_counts:Tensor<3>,
     relation_supports:Arc<Vec<Arc<Vec<usize>>>>,
     grids:Arc<BTreeMap<usize,Arc<Schedule>>>,
@@ -223,8 +219,8 @@ fn convert4(value:Tensor<4>,autodiff:bool)->Tensor<4> {
     if autodiff { value.inner().autodiff().detach() } else { value.inner().detach() }
 }
 fn gaussian_affine<const D:usize>(previous:Tensor<D>,mean:Tensor<D>,noise:Tensor<D>,
-    a:Tensor<D>,b:Tensor<D>,sigma:Tensor<D>,illegal:Tensor<D,Bool>)->Tensor<D> {
-    (previous*a+mean*b+noise*sigma).mask_fill(illegal,0.0)
+    a:Tensor<D>,b:Tensor<D>,sigma:Tensor<D>,legal:Tensor<D,Bool>)->Tensor<D> {
+    (previous*a+mean*b+noise*sigma).mask_fill(legal.bool_not(),0.0)
 }
 impl FieldState {
     /// Immutable semantic identities; absent exact conditioning allocates nothing.
@@ -253,15 +249,13 @@ impl FieldState {
             supports.push(support);
         }
         let maximum=reference.maximum;
-        let relation_legal=boolean(legal,[batch,queries,labels],&device);
-        let relation_illegal=relation_legal.clone().bool_not();
         let mut result=Self { relation:Tensor::zeros([batch,queries,labels],&device),
             token:std::array::from_fn(|_|Tensor::zeros([batch,queries,reference.width],&device)),
             byte:Tensor::zeros([batch,queries,4,reference.classes],&device),
             time_features:Tensor::zeros([batch,queries,15],&device),no_relation,
             relation_y:Tensor::zeros([batch,queries,labels],&device),endpoint_y:Tensor::zeros([batch,queries,4,maximum],&device),
             relation_log:Tensor::zeros([batch,queries,labels],&device),endpoint_log:Tensor::zeros([batch,queries,4,maximum],&device),
-            relation_legal,relation_illegal,relation_counts:float(counts,[batch,queries,1],&device),
+            relation_legal:boolean(legal,[batch,queries,labels],&device),relation_counts:float(counts,[batch,queries,1],&device),
             relation_supports:Arc::new(supports),grids:Arc::new(grids),reference:reference.clone(),
             times:vec![STEPS;owners],progress:Tensor::zeros([batch,queries,5],&device),
             clean:int(vec![0;owners*5],[batch,queries,5],&device),exact:None };
@@ -356,17 +350,17 @@ impl FieldState {
         let rv=Tensor::<1,Int>::arange(0..labels as i64,&device).reshape([1,1,labels]);
         let ev=Tensor::<1,Int>::arange(0..maximum as i64,&device).reshape([1,1,1,maximum]);
         let relation_mean=(rv.equal(selected.clone().slice([0..batch,0..queries,0..1])).float()-self.relation_counts.clone().recip())
-            .mask_fill(self.relation_illegal.clone(),0.0);
+            .mask_fill(self.relation_legal.clone().bool_not(),0.0);
         let endpoint_mean=(ev.equal(selected.clone().slice([0..batch,0..queries,1..5]).unsqueeze_dim::<4>(3)).float()
-            -self.reference.counts.clone().recip().unsqueeze_dim::<4>(2)).mask_fill(self.endpoint_illegal_mask(),0.0);
+            -self.reference.counts.clone().recip().unsqueeze_dim::<4>(2)).mask_fill(endpoint_legal.clone().bool_not(),0.0);
         let r=parameters.clone().slice([0..owners,0..1,0..3]).reshape([batch,queries,3]);
         let e=parameters.slice([0..owners,1..5,0..3]).reshape([batch,queries,4,3]);
         let rp=|coordinate|r.clone().slice([0..batch,0..queries,coordinate..coordinate+1]);
         let ep=|coordinate|e.clone().slice([0..batch,0..queries,0..4,coordinate..coordinate+1]);
         let relation=gaussian_affine(self.relation_y.clone(),relation_mean,relation_noise,
-            rp(0),rp(1),rp(2),self.relation_illegal.clone());
+            rp(0),rp(1),rp(2),self.relation_legal.clone());
         let endpoint=gaussian_affine(self.endpoint_y.clone(),endpoint_mean,endpoint_noise,
-            ep(0),ep(1),ep(2),self.endpoint_illegal_mask());
+            ep(0),ep(1),ep(2),endpoint_legal);
         self.relation_y=self.relation_y.clone().mask_where(changed_mask.clone().expand([batch,queries,labels]),relation);
         self.endpoint_y=self.endpoint_y.clone().mask_where(changed_mask.clone().unsqueeze_dim::<4>(2).expand([batch,queries,4,maximum]),endpoint);
         self.clean=self.clean.clone().mask_where(changed_mask.expand([batch,queries,5]),selected);
@@ -398,17 +392,17 @@ impl FieldState {
         self.progress=float(progress,[batch,queries,5],&device);
         let coefficients=float(coefficients,[batch,queries,5],&device);
         self.relation_log=log_softmax((self.relation_y.clone()*coefficients.clone().slice([0..batch,0..queries,0..1]))
-            .mask_fill(self.relation_illegal.clone(),f32::NEG_INFINITY),2);
+            .mask_fill(self.relation_legal.clone().bool_not(),f32::NEG_INFINITY),2);
         self.endpoint_log=log_softmax((self.endpoint_y.clone()*coefficients.slice([0..batch,0..queries,1..5]).unsqueeze_dim::<4>(3))
-            .mask_fill(self.endpoint_illegal_mask(),f32::NEG_INFINITY),3);
+            .mask_fill(self.endpoint_legal_mask().bool_not(),f32::NEG_INFINITY),3);
         if self.times.contains(&0) {
             let at_clean=boolean(self.times.iter().map(|&time|time==0).collect(),[batch,queries,1],&device);
             self.apply_points(self.clean.clone(),at_clean.expand([batch,queries,5]));
         }
         if let Some(exact)=&self.exact { self.apply_points(exact.canonical.clone(),exact.mask.clone()); }
-        let relation_exempt=self.relation_illegal.clone().bool_or(
+        let relation_exempt=self.relation_legal.clone().bool_not().bool_or(
             self.exact_mask().slice([0..batch,0..queries,0..1]).bool_or(boolean(self.times.iter().map(|&time|time==0).collect(),[batch,queries,1],&device)).expand([batch,queries,labels]));
-        let endpoint_exempt=self.endpoint_illegal_mask().bool_or(
+        let endpoint_exempt=self.endpoint_legal_mask().bool_not().bool_or(
             self.exact_mask().slice([0..batch,0..queries,1..5]).unsqueeze_dim::<4>(3)
                 .bool_or(boolean(self.times.iter().map(|&time|time==0).collect(),[batch,queries,1,1],&device)).expand([batch,queries,4,maximum]));
         let finite=Tensor::cat(vec![
@@ -435,8 +429,8 @@ impl FieldState {
         let em=mask.slice([0..batch,0..queries,1..5]).unsqueeze_dim::<4>(3).expand([batch,queries,4,maximum]);
         self.relation_log=self.relation_log.clone().mask_where(rm.clone(),Tensor::zeros([batch,queries,labels],&device).mask_fill(relation.clone().bool_not(),f32::NEG_INFINITY));
         self.endpoint_log=self.endpoint_log.clone().mask_where(em.clone(),Tensor::zeros([batch,queries,4,maximum],&device).mask_fill(endpoint.clone().bool_not(),f32::NEG_INFINITY));
-        self.relation_y=self.relation_y.clone().mask_where(rm,(relation.float()-self.relation_counts.clone().recip()).mask_fill(self.relation_illegal.clone(),0.0));
-        self.endpoint_y=self.endpoint_y.clone().mask_where(em,(endpoint.float()-self.reference.counts.clone().recip().unsqueeze_dim::<4>(2)).mask_fill(self.endpoint_illegal_mask(),0.0));
+        self.relation_y=self.relation_y.clone().mask_where(rm,(relation.float()-self.relation_counts.clone().recip()).mask_fill(self.relation_legal.clone().bool_not(),0.0));
+        self.endpoint_y=self.endpoint_y.clone().mask_where(em,(endpoint.float()-self.reference.counts.clone().recip().unsqueeze_dim::<4>(2)).mask_fill(self.endpoint_legal_mask().bool_not(),0.0));
     }
     pub fn with_supplied(mut self,constraints:&[Option<FieldConstraint>],reference:&FieldReference,domains:&RelationDomains)->Result<Self,String> {
         let [batch,queries,labels]=self.relation.dims();let owners=batch*queries;
@@ -489,9 +483,6 @@ impl FieldState {
     pub fn endpoint_z(&self)->Tensor<4> { self.endpoint_log.clone().exp() }
     pub fn endpoint_legal_mask(&self)->Tensor<4,Bool> {
         self.reference.legal.clone().unsqueeze_dim::<4>(2).expand([self.reference.batch,self.reference.queries,4,self.reference.maximum])
-    }
-    fn endpoint_illegal_mask(&self)->Tensor<4,Bool> {
-        self.reference.illegal.clone().unsqueeze_dim::<4>(2).expand([self.reference.batch,self.reference.queries,4,self.reference.maximum])
     }
     pub fn endpoint_inactive(&self,field:usize)->Tensor<3> {
         assert!(field<4);let [batch,queries,_,maximum]=self.endpoint_log.dims();
@@ -587,28 +578,6 @@ mod tests {
             else {assert_eq!(a,b);}
         }
     }
-    #[cfg(feature="cuda")]
-    #[test]
-    #[ignore="Spark CUDA cached immutable mask oracle; requires DRE_TEST_GPU=1"]
-    fn cached_support_complements_preserve_supplied_and_time_masks_cuda() {
-        assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
-        let device=dre_core::gpu_device().autodiff();
-        for permuted in [false,true] {
-            let (plan,domains,reference,assignments)=fixture(&device,permuted);
-            let owners=plan.batch()*plan.slots_per_row();
-            let mut state=FieldState::hidden(&plan,&domains,&reference,5,4).unwrap();
-            let check=|state:&FieldState| {
-                assert_eq!(state.relation_illegal.to_data(),state.relation_legal.clone().bool_not().to_data());
-                assert_eq!(state.endpoint_illegal_mask().to_data(),state.endpoint_legal_mask().bool_not().to_data());
-            };
-            check(&state);
-            let mut constraints=vec![None;owners];
-            constraints[0]=Some(FieldConstraint{values:assignments[0].clone().unwrap(),known:[false,true,false,false,false]});
-            state=state.with_supplied(&constraints,&reference,&domains).unwrap();check(&state);
-            state.bridge(&assignments,&reference,&[4,7,3,STEPS],&[vec![17],vec![29]],11,7).unwrap();check(&state);
-        }
-    }
-
     #[test]
     fn canonical_support_deduplicates_aliases_and_keeps_none_inactive_distinct() {
         let device=Device::ndarray();let (plan,domains,reference,_)=fixture(&device,false);
@@ -871,10 +840,10 @@ mod tests {
             // native Gaussian-function allowance is permitted in this check.
             actual=gaussian_affine(actual,float(step.mean.clone(),shape,device),float(step.noise.clone(),shape,device),
                 float(step.a.clone(),scalar_shape,device),float(step.b.clone(),scalar_shape,device),
-                float(step.sigma.clone(),scalar_shape,device),boolean(legal.clone(),shape,device).bool_not());
+                float(step.sigma.clone(),scalar_shape,device),boolean(legal.clone(),shape,device));
             expected=gaussian_affine(expected,float(step.mean.clone(),shape,&cpu),float(step.noise.clone(),shape,&cpu),
                 float(step.a.clone(),scalar_shape,&cpu),float(step.b.clone(),scalar_shape,&cpu),
-                float(step.sigma.clone(),scalar_shape,&cpu),boolean(legal.clone(),shape,&cpu).bool_not());
+                float(step.sigma.clone(),scalar_shape,&cpu),boolean(legal.clone(),shape,&cpu));
             let gpu_values=values(actual.clone());let cpu_values=values(expected.clone());
             let mut maximum_difference=0.0f64;
             for index in 0..size {
