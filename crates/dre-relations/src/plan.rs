@@ -34,7 +34,7 @@ pub struct GoldRelation {pub row:usize,pub document:usize,pub subject:usize,pub 
 pub struct Entity {pub mentions:Vec<TokenSpan>,pub entity_type:Option<usize>,pub confidence:f32}
 impl Entity {pub fn provided(mentions:Vec<TokenSpan>)->Self{Self{mentions,entity_type:None,confidence:1.0}}}
 #[derive(Debug,Clone,Copy,PartialEq,Eq,Hash)]pub struct Slot {pub row:usize,pub document:usize,pub logical_id:usize}
-#[derive(Debug,Clone,PartialEq,Eq)]pub enum PlanError {RowCount{expected:usize,found:usize},DocumentCount{row:usize,expected:usize,found:usize},EmptyDocument{row:usize,document:usize}}
+#[derive(Debug,Clone,PartialEq,Eq)]pub enum PlanError {RowCount{expected:usize,found:usize},DocumentCount{row:usize,expected:usize,found:usize},EmptyDocument{row:usize,document:usize},DuplicateLogicalId{row:usize,document:usize}}
 impl fmt::Display for PlanError {fn fmt(&self,f:&mut fmt::Formatter<'_>)->fmt::Result{write!(f,"invalid tuple slot plan: {self:?}")}}
 impl std::error::Error for PlanError {}
 pub fn query_axis_bucket(queries:usize)->usize{if queries==0{0}else{queries.max(64).checked_next_power_of_two().expect("query axis fits usize")}}
@@ -42,14 +42,20 @@ pub fn query_axis_bucket(queries:usize)->usize{if queries==0{0}else{queries.max(
 pub struct SlotPlan {batch:usize,tokens:usize,slots_per_row:usize,rows:Vec<Vec<Slot>>,document_ranges:Vec<Vec<(usize,usize)>>}
 impl SlotPlan {
     pub fn queries(layout:&DocumentLayout,counts:&[Vec<usize>])->Result<Self,PlanError>{
-        let lengths=layout.documents_per_row();if counts.len()!=lengths.len(){return Err(PlanError::RowCount{expected:lengths.len(),found:counts.len()});}
+        Self::logical(layout,&counts.iter().map(|row|row.iter().map(|&count|(0..count).collect()).collect()).collect::<Vec<Vec<Vec<usize>>>>())
+    }
+    /// Slots with the given logical IDs per document, in that physical order. IDs key the
+    /// slot's position features and RNG streams, so a slot keeps them when others open or close.
+    pub fn logical(layout:&DocumentLayout,ids:&[Vec<Vec<usize>>])->Result<Self,PlanError>{
+        let lengths=layout.documents_per_row();if ids.len()!=lengths.len(){return Err(PlanError::RowCount{expected:lengths.len(),found:ids.len()});}
         let mut rows=Vec::with_capacity(lengths.len());let mut ranges=Vec::with_capacity(lengths.len());
-        for (row,(documents,counts)) in lengths.iter().zip(counts).enumerate(){
-            if documents.len()!=counts.len(){return Err(PlanError::DocumentCount{row,expected:documents.len(),found:counts.len()});}
+        for (row,(documents,ids)) in lengths.iter().zip(ids).enumerate(){
+            if documents.len()!=ids.len(){return Err(PlanError::DocumentCount{row,expected:documents.len(),found:ids.len()});}
             let mut position=0;let mut slots=Vec::new();let mut row_ranges=Vec::new();
-            for (document,(&tokens,&count)) in documents.iter().zip(counts).enumerate(){
+            for (document,(&tokens,ids)) in documents.iter().zip(ids).enumerate(){
                 if tokens==0{return Err(PlanError::EmptyDocument{row,document});}
-                row_ranges.push((position,position+tokens-1));position+=tokens;slots.extend((0..count).map(|logical_id|Slot{row,document,logical_id}));
+                if ids.iter().collect::<std::collections::BTreeSet<_>>().len()!=ids.len(){return Err(PlanError::DuplicateLogicalId{row,document});}
+                row_ranges.push((position,position+tokens-1));position+=tokens;slots.extend(ids.iter().map(|&logical_id|Slot{row,document,logical_id}));
             }rows.push(slots);ranges.push(row_ranges);
         }
         Ok(Self{batch:layout.batch(),tokens:layout.tokens(),slots_per_row:rows.iter().map(Vec::len).max().unwrap_or(0),rows,document_ranges:ranges})

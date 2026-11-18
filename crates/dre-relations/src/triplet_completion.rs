@@ -42,20 +42,30 @@ fn mix(mut value:u64)->u64 {
 fn time_identity(times:&[usize;5])->usize {
     times.iter().fold(0x636c65616e74696du64,|key,&time|mix(key^time as u64)) as usize
 }
+/// Document-root identity of a set of (logical slot, field times) owners, in any order.
+fn root_identity(mut identities:Vec<(usize,[usize;5])>)->u64 {
+    identities.sort_unstable_by_key(|(slot,_)|*slot);
+    identities.into_iter().fold(0x646f63726f6f7431u64,|hash,(slot,times)|mix(mix(hash^slot as u64)^time_identity(&times) as u64))
+}
+/// The root identity the full layout of `slots` IDs has when every field is at `time`, so a
+/// scheduled subset draws the same document root as the full layout at that call (H048).
+pub fn full_layout_root_identity(slots:usize,time:usize)->u64 {
+    root_identity((0..slots).map(|slot|(slot,[time;5])).collect())
+}
 
 struct CleanUniforms {
     documents:Tensor<2>,slots:Tensor<3>,bytes:Tensor<4>,events:Tensor<1>,byte_unions:Tensor<1>,
 }
 
 impl TripletStep {
-    fn clean_uniforms(&self,reference:&FieldReference,keys:&[Vec<u64>],logical_ids:&[usize],seed:u64,purpose:usize)
-        ->Result<CleanUniforms,String> {
+    fn clean_uniforms(&self,reference:&FieldReference,keys:&[Vec<u64>],logical_ids:&[usize],seed:u64,purpose:usize,
+        roots:Option<&[Vec<u64>]>)->Result<CleanUniforms,String> {
         let [batch,queries,_]=self.hidden.dims();let owners=batch*queries;let device=self.hidden.device();
         if keys.len()!=batch||logical_ids.len()!=owners||self.noise_indices.len()!=owners {
             return Err("clean draw source/slot identity shape mismatch".into());
         }
         let documents=self.context.document_ranges.iter().map(|row|row.len()).max().unwrap_or(0).max(1);
-        let mut roots=vec![0.0;batch*documents];let mut slots=vec![0.0;owners*5];
+        let mut roots_uniform=vec![0.0;batch*documents];let mut slots=vec![0.0;owners*5];
         let mut bytes=vec![0.0;owners*4];let mut events=vec![0.0;owners];let mut byte_unions=events.clone();
         for row in 0..batch {
             if keys[row].len()!=self.context.document_ranges[row].len() {return Err("clean draw document keys differ from source".into());}
@@ -79,13 +89,14 @@ impl TripletStep {
                     events[owner]=indexed_uniform(seed,key,purpose,logical_ids[owner],identity,16);
                     byte_unions[owner]=indexed_uniform(seed,key,purpose,logical_ids[owner],identity,17);
                 }
-                identities.sort_unstable_by_key(|(slot,_)|*slot);
-                let identity=identities.into_iter().fold(0x646f63726f6f7431u64,|hash,(slot,times)|
-                    mix(mix(hash^slot as u64)^time_identity(&times) as u64));
-                roots[row*documents+document]=indexed_uniform(seed,key,purpose,0,identity as usize,0);
+                let identity=match roots {
+                    Some(roots)=>*roots.get(row).and_then(|row|row.get(document)).ok_or("clean draw root identity missing for a document")?,
+                    None=>root_identity(identities),
+                };
+                roots_uniform[row*documents+document]=indexed_uniform(seed,key,purpose,0,identity as usize,0);
             }
         }
-        Ok(CleanUniforms {documents:float(roots,[batch,documents],&device),slots:float(slots,[batch,queries,5],&device),
+        Ok(CleanUniforms {documents:float(roots_uniform,[batch,documents],&device),slots:float(slots,[batch,queries,5],&device),
             bytes:float(bytes,[batch,queries,1,4],&device),events:float(events,[owners],&device),byte_unions:float(byte_unions,[owners],&device)})
     }
 
@@ -283,7 +294,13 @@ impl TripletStep {
 
     pub fn sample_clean(&self,reference:&FieldReference,keys:&[Vec<u64>],logical_ids:&[usize],seed:u64,purpose:usize)
         ->Result<Vec<Option<FieldAssignment>>,String> {
-        let own=self.read_only_own();let uniforms=own.clean_uniforms(reference,keys,logical_ids,seed,purpose)?;
+        self.sample_clean_rooted(reference,keys,logical_ids,seed,purpose,None)
+    }
+    /// `roots[row][document]` replaces the document-root identity hashed from the current owners
+    /// (H048: a scheduled slot set keys its root by the full layout, `full_layout_root_identity`).
+    pub fn sample_clean_rooted(&self,reference:&FieldReference,keys:&[Vec<u64>],logical_ids:&[usize],seed:u64,purpose:usize,
+        roots:Option<&[Vec<u64>]>)->Result<Vec<Option<FieldAssignment>>,String> {
+        let own=self.read_only_own();let uniforms=own.clean_uniforms(reference,keys,logical_ids,seed,purpose,roots)?;
         let sample=own.sampling_source.sample_joint(own.prepared(),own.byte_projection(),&own.context,own.byte_log_evidence.as_ref(),
             &uniforms.documents,&uniforms.slots,&uniforms.bytes,own.no_relation);
         own.clean_assignments(sample,reference)
@@ -297,7 +314,7 @@ impl TripletStep {
         let values=dre_core::profile::host_readback("completion_observed_nll",||observed_nll.to_data().try_to_vec_as::<f32>())
             .map_err(|error|format!("completion event likelihood: {error:?}"))?;
         if values.iter().any(|value|!value.is_finite()) {return Err("observed document event has zero or nonfinite conditional probability".into());}
-        let uniforms=own.clean_uniforms(reference,keys,logical_ids,seed,purpose)?;
+        let uniforms=own.clean_uniforms(reference,keys,logical_ids,seed,purpose,None)?;
         let (draws,selected)=prepared.sample_event(&gold,&factors,&uniforms.documents,&uniforms.slots,&uniforms.events);
         let mut sample=own.sampling_source.sample_joint_bytes(&draws,own.byte_projection(),&own.context,
             &uniforms.bytes,own.byte_log_evidence.as_ref(),own.no_relation);

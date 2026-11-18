@@ -471,6 +471,38 @@ impl FieldState {
             mask:boolean(mask,[batch,queries,5],&device),host});
         self.refresh()?;Ok(self)
     }
+    /// The same documents' master state on another set of their slots. `rows[owner]` names the
+    /// owner of `self` whose state (soft values, clean draw and time) continues at `owner` of
+    /// `target`; `None` keeps `target`'s own state, normally all-hidden. A carried slot keeps its
+    /// logical ID, so its noise streams and position features do not change with the set.
+    pub fn carried(&self,mut target:Self,rows:&[Option<usize>])->Result<Self,String> {
+        let [batch,queries,labels]=target.relation_y.dims();let owners=batch*queries;
+        let [old_batch,old_queries,old_labels]=self.relation_y.dims();let old_owners=old_batch*old_queries;
+        let maximum=target.reference.maximum;
+        if rows.len()!=owners||labels!=old_labels||maximum!=self.reference.maximum||self.no_relation!=target.no_relation {
+            return Err("carried state shape mismatch".into());
+        }
+        if self.exact.is_some()||target.exact.is_some() { return Err("supplied slot fields cannot move between slot sets".into()); }
+        for (owner,row) in rows.iter().enumerate() { if let Some(old)=*row {
+            if old>=old_owners||self.reference.logical_slot(old).is_none()
+                ||self.reference.logical_slot(old)!=target.reference.logical_slot(owner)
+                ||self.reference.owner_documents[old]!=target.reference.owner_documents[owner] {
+                return Err("a carried slot keeps its document and logical ID".into());
+            }
+            if self.relation_supports[old]!=target.relation_supports[owner] { return Err("a carried slot keeps its relation support".into()); }
+            target.times[owner]=self.times[old];
+        }}
+        let device=target.relation_y.device();
+        let index=int(rows.iter().map(|row|row.unwrap_or(0) as i32).collect(),[owners],&device);
+        let carried=boolean(rows.iter().map(Option::is_some).collect(),[batch,queries,1],&device);
+        target.relation_y=target.relation_y.clone().mask_where(carried.clone().expand([batch,queries,labels]),
+            self.relation_y.clone().reshape([old_owners,labels]).select(0,index.clone()).reshape([batch,queries,labels]));
+        target.endpoint_y=target.endpoint_y.clone().mask_where(carried.clone().unsqueeze_dim::<4>(2).expand([batch,queries,4,maximum]),
+            self.endpoint_y.clone().reshape([old_owners,4*maximum]).select(0,index.clone()).reshape([batch,queries,4,maximum]));
+        target.clean=target.clean.clone().mask_where(carried.expand([batch,queries,5]),
+            self.clean.clone().reshape([old_owners,5]).select(0,index).reshape([batch,queries,5]));
+        target.refresh()?;Ok(target)
+    }
     pub fn noise_indices(&self)->Vec<usize> { self.times.clone() }
     pub fn field_times(&self)->Vec<[usize;5]> {
         self.times.iter().enumerate().map(|(owner,&time)|std::array::from_fn(|field|

@@ -26,7 +26,7 @@ use pair_context::SourcePrefix;
 mod triplet_completion;
 #[path = "triplet_logflow.rs"]
 mod triplet_logflow;
-pub use triplet_completion::CleanCompletion;
+pub use triplet_completion::{CleanCompletion,full_layout_root_identity};
 
 pub const TRIPLET_STEPS: usize = crate::diffusion_process::STEPS;
 pub const TRIPLET_DRAWS: usize = 40;
@@ -143,6 +143,8 @@ impl TripletSourceCache {
     fn source_prefix(&self,context:&SourcePointerContext)->&SourcePrefix {
         self.source_prefix.get_or_init(||SourcePrefix::new(self.source_h_final.clone(),context.document_ranges.iter().map(|ranges|ranges.as_slice())))
     }
+    /// The sampling index is per slot owner; a new slot set (H048) builds its own.
+    pub fn reset_slot_metadata(&mut self) { self.sampling=OnceLock::new(); }
 }
 #[derive(Debug,Clone)]
 pub struct StepFeedback {
@@ -890,11 +892,20 @@ impl TripletDenoiser {
 impl TripletDenoiser {
     /// The same unrestricted joint draw and analytic bridge serve every caller.
     /// Equal current destinations are an exact no-op and draw no semantic randomness.
+    /// Returns, per owner, whether the clean draw was a positive (non-EMPTY) relation;
+    /// all false for a no-op and for padding.
     pub fn reverse_state(&self,step:&TripletStep,state:&mut FieldState,reference:&FieldReference,
-        destinations:&[usize],keys:&[Vec<u64>],logical_ids:&[usize],seed:u64,purpose:usize)->Result<(),String>{
-        if state.reverse_is_noop(reference,destinations)? {return Ok(());}
-        let assignments=step.sample_clean(reference,keys,logical_ids,seed,purpose)?;
-        state.bridge(&assignments,reference,destinations,keys,seed,purpose+1024)
+        destinations:&[usize],keys:&[Vec<u64>],logical_ids:&[usize],seed:u64,purpose:usize)->Result<Vec<bool>,String>{
+        self.reverse_state_rooted(step,state,reference,destinations,keys,logical_ids,seed,purpose,None)
+    }
+    /// `reverse_state` with each document's root identity given (H048 scheduled slot sets).
+    #[allow(clippy::too_many_arguments)]
+    pub fn reverse_state_rooted(&self,step:&TripletStep,state:&mut FieldState,reference:&FieldReference,
+        destinations:&[usize],keys:&[Vec<u64>],logical_ids:&[usize],seed:u64,purpose:usize,roots:Option<&[Vec<u64>]>)->Result<Vec<bool>,String>{
+        if state.reverse_is_noop(reference,destinations)? {return Ok(vec![false;destinations.len()]);}
+        let assignments=step.sample_clean_rooted(reference,keys,logical_ids,seed,purpose,roots)?;
+        state.bridge(&assignments,reference,destinations,keys,seed,purpose+1024)?;
+        Ok(assignments.iter().map(|assignment|assignment.as_ref().is_some_and(|assignment|assignment.relation!=state.no_relation)).collect())
     }
 }
 

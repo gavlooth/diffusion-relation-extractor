@@ -175,6 +175,21 @@ impl SourcePointerContext {
         Ok(context)
     }
 
+    /// The same source context for another slot set of the same documents (H048 opening and
+    /// closing). Source values, legality and byte metadata are reused; only slot rows change.
+    pub fn with_plan(&self,plan:&SlotPlan)->Result<Self,String>{
+        let [b,t,_]=self.h_final.dims();
+        if (b,t)!=(plan.batch(),plan.tokens())||(0..b).any(|row|(0..plan.documents_in_row(row))
+            .any(|document|self.document_ranges[row].get(document)!=Some(&plan.document_range(row,document)))) {
+            return Err("a slot set must keep the context's documents".into());
+        }
+        let mut context=self.clone();
+        let (outside,prior,slot_documents,query_missing)=Self::slot_tensors(plan,&self.h_final.device());
+        context.products=Self::products(&slot_documents,&self.document_ranges,self.none,&self.values);
+        (context.outside,context.prior,context.slot_documents,context.query_missing)=(outside,prior,slot_documents,query_missing);
+        Ok(context)
+    }
+
     fn products(
         documents: &std::sync::Arc<Vec<std::sync::Arc<Vec<Option<usize>>>>>,
         ranges: &std::sync::Arc<Vec<std::sync::Arc<Vec<(usize, usize)>>>>,
