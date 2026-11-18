@@ -24,6 +24,11 @@ pub struct StepStatistics {
     /// First/final circuit observations. Missing retained tuples contribute zero
     /// to the best-tuple sum; these are event probabilities, not correctness.
     pub measured_circuit_slots:u64,pub positive_mass_sum:f64,pub best_retained_tuple_probability_sum:f64,
+    /// H049 count (design §23): slots carrying a state at this call (M), slots computed only
+    /// for the clean draw (phase 2), the drawn count C*, its posterior mean, and the slots born
+    /// and removed by this call's bridge.
+    pub materialised_slots:u64,pub phase_two_slots:u64,pub count_draw:u64,pub count_mean:f64,
+    pub births:u64,pub removals:u64,
 }
 #[derive(Clone,Debug,Default,Serialize,Deserialize)]
 pub struct RefinementDiagnostics {
@@ -48,13 +53,16 @@ impl RefinementDiagnostics {
                 step.measured_circuit_slots+=incoming.measured_circuit_slots;
                 step.positive_mass_sum+=incoming.positive_mass_sum;
                 step.best_retained_tuple_probability_sum+=incoming.best_retained_tuple_probability_sum;
+                step.materialised_slots+=incoming.materialised_slots;step.phase_two_slots+=incoming.phase_two_slots;
+                step.count_draw+=incoming.count_draw;step.count_mean+=incoming.count_mean;
+                step.births+=incoming.births;step.removals+=incoming.removals;
             }else{self.steps.push(incoming.clone());}
         }
         self.steps.sort_by_key(|step|step.step);
     }
     pub fn report(&self)->Value{
         json!({"slots":self.slots,"mean_executed_steps":(self.slots>0).then(||self.executed_step_sum as f64/self.slots as f64),
-            "steps":self.steps,"semantics":"twelve_gaussian_soft_observation_steps;analytic_joint_posterior_bridge;actual_field_times;all_unsupplied_fields_revisable",
+            "steps":self.steps,"semantics":"twelve_gaussian_soft_observation_steps;analytic_joint_posterior_bridge;actual_field_times;all_unsupplied_fields_revisable;diffused_slot_count_with_births_and_removals",
             "probability_clamps":self.steps.iter().map(|step|step.probability_clamps).sum::<u64>(),
             "candidate_selection":crate::config::CANDIDATE_SELECTION_POLICY,
             "candidate_score":"exact_slot_circuit_event_log_probability;selection_uses_max_slot_log_odds_against_empty;never_sum_duplicates",

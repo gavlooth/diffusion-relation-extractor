@@ -1,7 +1,7 @@
 //! H049 count node on a denoiser step (design §23): host readback of the count node's slot
 //! inputs and the clean draw given each document's jointly drawn (root, count).
 use super::*;
-use crate::count_node::CountInputs;
+use crate::count_node::{CountInputs,CountPosterior};
 use crate::field_state::FieldAssignment;
 
 /// One document's count-node slot inputs, materialised slots in logical order.
@@ -96,5 +96,42 @@ impl TripletStep {
         sample.tokens=sample.tokens.slice_assign([0..batch,0..queries,0..1,0..1],relation);
         sample.valid=sample.valid.bool_or(above.reshape([batch,queries,1]));
         own.clean_assignments(sample,reference)
+    }
+
+    /// Readout view of this step under the count node (design §23, D8): candidate scores,
+    /// EMPTY probabilities, relation marginals and proposal roots all use P(z, C | s).
+    /// `posteriors[row][document]` is each document's unconstrained count-node law.
+    pub fn count_view(&self,posteriors:&[Vec<CountPosterior>],reference:&FieldReference,logical_ids:&[usize])->Result<TripletStep,String> {
+        let own=self.read_only_own();let prepared=own.prepared();
+        let [batch,queries,_]=self.hidden.dims();let roots=prepared.root_states();
+        let documents=self.context.document_ranges.iter().map(|row|row.len()).max().unwrap_or(0).max(1);
+        if posteriors.len()!=batch||posteriors.iter().zip(self.context.document_ranges.iter()).any(|(row,ranges)|row.len()!=ranges.len())
+            ||posteriors.iter().flatten().any(|posterior|posterior.probability.len()!=roots) {
+            return Err("count view needs one root-count law per document".into());
+        }
+        let log=|p:f64|if p>0.0 {p.ln() as f32} else {f32::NEG_INFINITY};
+        let mut positive=vec![f32::NEG_INFINITY;batch*queries*roots];let mut empty=positive.clone();
+        let mut document_roots=vec![f32::NEG_INFINITY;batch*documents*roots];
+        let tails=posteriors.iter().map(|row|row.iter().map(|posterior|{
+            let slots=posterior.probability[0].len();(posterior.positive_roots(slots),posterior.roots())
+        }).collect::<Vec<_>>()).collect::<Vec<_>>();
+        for (row,list) in tails.iter().enumerate() {for (document,(_,marginal)) in list.iter().enumerate() {
+            for z in 0..roots {document_roots[(row*documents+document)*roots+z]=log(marginal[z]);}
+        }}
+        for owner in 0..batch*queries {
+            let Some((row,document))=reference.owner_document(owner) else {continue;};
+            let (tail,marginal)=&tails[row][document];let slot=logical_ids[owner];
+            if slot>=tail.len() {return Err("count view slot exceeds the count support".into());}
+            for z in 0..roots {
+                positive[owner*roots+z]=log(tail[slot][z]);empty[owner*roots+z]=log((marginal[z]-tail[slot][z]).max(0.0));
+            }
+        }
+        let device=self.hidden.device();
+        let tensor=|values:Vec<f32>,shape:[usize;3]|Tensor::<3>::from_data(TensorData::new(values,shape),&device).inner();
+        let view=prepared.with_count(tensor(positive,[batch,queries,roots]),tensor(empty,[batch,queries,roots]),
+            tensor(document_roots,[batch,documents,roots]));
+        let mut step=own.clone();let view=Arc::new(view);
+        step.prepared=OnceLock::from(view.clone());step.decisions=OnceLock::from(view);
+        Ok(step)
     }
 }

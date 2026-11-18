@@ -623,6 +623,20 @@ pub struct PreparedSharedRoot {
     spans: Option<SpanMessages>,
     branch_readout: std::sync::OnceLock<BranchReadout>,
     tensor_events: std::sync::OnceLock<TensorEventBank>,
+    /// H049 count view: slot branch weights from the count node; `None` is the product root.
+    count: Option<CountBranch>,
+}
+
+/// H049 count view (design §23). With the count node, slot i is positive with root z with
+/// probability ω_i(z) = P(z, C > i) and EMPTY with probability ε_i(z) = P(z, C ≤ i); the
+/// positive cavity is `log ω - pos mass`, the EMPTY cavity `log ε - EMPTY mass`, the partition 0.
+#[derive(Debug, Clone)]
+struct CountBranch {
+    /// `[B,Q,1]` log P(C ≤ i) and log P(C > i).
+    empty: LogValue<3>,
+    positive: LogValue<3>,
+    /// `[B,Q,Z]`.
+    empty_cavity: LogValue<3>,
 }
 
 #[derive(Debug, Clone)]
@@ -690,6 +704,8 @@ struct TensorEventBank {
     rho: LogValue<3>,
     cavity: LogValue<2>,
     denominator: LogValue<2>,
+    /// H049 count view: cavity of EMPTY records.
+    empty_cavity: Option<LogValue<2>>,
 }
 
 impl TensorEventBank {
@@ -701,7 +717,7 @@ impl TensorEventBank {
             known:self.known.clone().inner(),values:self.values.clone().inner(),transition:self.transition.clone().inner(),
             transition_normalizer:self.transition_normalizer.clone().inner(),slot_mass:self.slot_mass.clone().inner(),
             empty_backward:self.empty_backward.clone().inner(),rho:self.rho.clone().inner(),cavity:self.cavity.clone().inner(),
-            denominator:self.denominator.clone().inner()}
+            denominator:self.denominator.clone().inner(),empty_cavity:self.empty_cavity.clone().map(LogValue::inner)}
     }
 }
 
@@ -1697,7 +1713,7 @@ impl SharedRootCircuit {
                 cavity: LogValue::from_tensor(Tensor::zeros([batch, queries, branches], &device)),
                 offsets: LogValue::from_tensor(Tensor::zeros([batch, self.documents, 1], &device)),
                 conditioning_offsets: std::array::from_fn(|_| Tensor::zeros([batch, queries, 1], &device)),
-                spans: None, branch_readout: std::sync::OnceLock::new(), tensor_events: std::sync::OnceLock::new() };
+                spans: None, branch_readout: std::sync::OnceLock::new(), tensor_events: std::sync::OnceLock::new(), count: None };
         }
         let (emissions, offsets) = self.call.scaled_emissions_using(&evidence, false);
         let backward = self.call.backward_messages_using(&emissions, false);
@@ -1764,7 +1780,7 @@ impl SharedRootCircuit {
         for field in &offsets { offset = offset + field.clone(); }
         PreparedSharedRoot { root: self.clone(), local, empty, relation, rho, slot_mass, root_scores, partition, root_prior:prior, cavity,
             offsets: self.document_sum(offset), conditioning_offsets: offsets, spans, branch_readout: std::sync::OnceLock::new(),
-            tensor_events: std::sync::OnceLock::new() }
+            tensor_events: std::sync::OnceLock::new(), count: None }
     }
 
     /// One simultaneous event per supervised slot; all absent/unknown slots are
@@ -1804,7 +1820,9 @@ impl PreparedSharedRoot {
             partition:self.partition.clone().inner(),root_prior:self.root_prior.clone().inner(),cavity:self.cavity.clone().inner(),
             offsets:self.offsets.clone().inner(),conditioning_offsets:self.conditioning_offsets.each_ref().map(|value|value.clone().inner()),
             spans:self.spans.as_ref().map(SpanMessages::without_autodiff),branch_readout:std::sync::OnceLock::new(),
-            tensor_events:self.tensor_events.get().map(|bank|std::sync::OnceLock::from(bank.without_autodiff())).unwrap_or_default()}
+            tensor_events:self.tensor_events.get().map(|bank|std::sync::OnceLock::from(bank.without_autodiff())).unwrap_or_default(),
+            count:self.count.as_ref().map(|count|CountBranch {empty:count.empty.clone().inner(),positive:count.positive.clone().inner(),
+                empty_cavity:count.empty_cavity.clone().inner()})}
     }
 
     /// Simultaneous document events against this immutable conditioning set.
@@ -1850,6 +1868,16 @@ impl PreparedSharedRoot {
     /// log π(z) per document, `[B,D,Z]` (normalised document-root logits).
     pub fn root_log_prior(&self)->Tensor<3> { self.root_prior.clone().value() }
 
+    /// Per slot and root, `[B,Q,Z]`: the positive and the EMPTY branch's scaled masses with evidence.
+    fn count_branch_masses(&self)->(LogValue<3>,LogValue<3>) {
+        let (batch,queries,states)=self.root.call.shape();let branches=self.root.document_logits.dims()[2];
+        let relation=self.split_relation_messages(self.count_no_relation());
+        let positive_backward=self.spans.as_ref().map_or_else(||self.local.backward[0].clone(),|s|s.positive_backward.clone());
+        let mass=|message:LogValue<3>|(self.rho.clone()+message.reshape([batch,queries,1,states])).logsumexp(3)
+            .reshape([batch,queries,branches]);
+        (mass(relation[1].clone()+positive_backward),mass(relation[0].clone()+self.empty.backward[0].clone()))
+    }
+
     /// H049 count-node inputs (design §23) per slot and root, `[B,Q,Z]` each, on the slot's
     /// common scale: `positive` = log Σ_{x≠EMPTY} p(x | z, R≠EMPTY) L(x), the chain conditioned
     /// on a positive relation, and `empty` = log of the EMPTY branch's evidence given z and
@@ -1857,13 +1885,33 @@ impl PreparedSharedRoot {
     pub fn count_slot_masses(&self)->(Tensor<3>,Tensor<3>) {
         let (batch,queries,states)=self.root.call.shape();let branches=self.root.document_logits.dims()[2];
         let no_relation=self.count_no_relation();
-        let relation=self.spans.as_ref().map(|s|s.relation.clone()).or_else(||self.relation.clone())
-            .expect("the count node needs split EMPTY/positive relation messages");
-        let positive_backward=self.spans.as_ref().map_or_else(||self.local.backward[0].clone(),|s|s.positive_backward.clone());
+        let (positive,empty)=self.count_branch_masses();
         let mass=|message:LogValue<3>|(self.rho.clone()+message.reshape([batch,queries,1,states])).logsumexp(3)
             .reshape([batch,queries,branches]);
-        (log_ratio(mass(relation[1].clone()+positive_backward),mass(self.base_relation_mass(no_relation,false))),
-            log_ratio(mass(relation[0].clone()+self.empty.backward[0].clone()),mass(self.base_relation_mass(no_relation,true))))
+        (log_ratio(positive,mass(self.base_relation_mass(no_relation,false))),
+            log_ratio(empty,mass(self.base_relation_mass(no_relation,true))))
+    }
+
+    /// H049 count view of this preparation (design §23), for readouts only: slot i is positive
+    /// with root z with log probability `positive_roots` = log P(z, C > i | s) and EMPTY with
+    /// `empty_roots` = log P(z, C ≤ i | s), both `[B,Q,Z]` from the count node; `document_roots`
+    /// `[B,D,Z]` is the count node's root marginal. Every event, marginal and root draw of the
+    /// view uses these weights; nothing is attached.
+    pub fn with_count(&self,positive_roots:Tensor<3>,empty_roots:Tensor<3>,document_roots:Tensor<3>)->Self {
+        let plain=self.without_autodiff();
+        let (batch,queries,_)=plain.root.call.shape();
+        let (positive_mass,empty_mass)=plain.count_branch_masses();
+        let cavity=|roots:Tensor<3>,mass:LogValue<3>|LogValue::from_tensor(log_ratio(LogValue::from_tensor(roots),mass));
+        let total=|roots:&Tensor<3>|LogValue::from_tensor(roots.clone()).logsumexp(2).reshape([batch,queries,1]);
+        let count=CountBranch {empty:total(&empty_roots),positive:total(&positive_roots),empty_cavity:cavity(empty_roots,empty_mass)};
+        let device=plain.root.call.initial.device();
+        Self {cavity:cavity(positive_roots,positive_mass),root_scores:LogValue::from_tensor(document_roots),
+            partition:LogValue::from_tensor(Tensor::zeros([batch,plain.root.documents,1],&device)),
+            branch_readout:std::sync::OnceLock::new(),tensor_events:std::sync::OnceLock::new(),count:Some(count),..plain}
+    }
+    /// log P(slot EMPTY) and log P(slot positive) from the count view, `[B,Q,1]` each.
+    fn count_branch_weights(&self)->Option<(LogValue<3>,LogValue<3>)> {
+        self.count.as_ref().map(|count|(count.empty.clone(),count.positive.clone()))
     }
 
     /// Per-group, per-root positive event mass divided by the owner's evidence-free positive
@@ -1970,8 +2018,9 @@ impl PreparedSharedRoot {
             let total=log_add(empty_mass.clone(),positive_mass.clone());
             let undefined=total.high.clone().is_finite().bool_not();
             let total=total.mask_fill(undefined.clone(),0.0);
-            let empty_weight=empty_mass-total.clone();
-            let positive_weight=positive_mass-total;
+            let (empty_weight,positive_weight)=match self.count_branch_weights() {
+                Some(weights)=>weights,None=>(empty_mass-total.clone(),positive_mass-total),
+            };
             let nr_mask=call.leaves[0].coordinates.clone().expand([batch,queries,classes]).equal_elem(nr as i64);
             let positive_relation=LogValue::from_tensor(call.marginal_using(0,
                 call.initial.clone()+positive_backward,false).mask_fill(nr_mask.clone(),f32::NEG_INFINITY))
@@ -2105,8 +2154,11 @@ impl PreparedSharedRoot {
         let total = log_add(empty_mass.clone(), positive_mass.clone());
         let undefined = total.high.clone().is_finite().bool_not();
         let total = total.mask_fill(undefined.clone(), 0.0);
-        let empty_weight = empty_mass - total.clone();
-        let positive_weight = positive_mass - total.clone();
+        // The count view replaces the product-root branch split by P(C <= i) and P(C > i).
+        let (empty_weight, positive_weight, span_offset) = match self.count_branch_weights() {
+            Some((empty, positive)) => (empty, positive.clone(), positive_mass.clone() - positive),
+            None => (empty_mass - total.clone(), positive_mass - total.clone(), total.clone()),
+        };
         let classes = call.leaves[0].log_potential.dims()[2];
         let nr_mask = call.leaves[0].coordinates.clone().expand([batch, queries, classes]).equal_elem(nr as i64);
         let positive_relation = LogValue::from_tensor(call.marginal_using(0,
@@ -2147,7 +2199,7 @@ impl PreparedSharedRoot {
                 let choices=spans.start[role].dims()[1];
                 let mass=if choices==0 {Tensor::zeros([owners,0],&call.initial.device())}else {
                     (crate::circuit_event_reduce::axis(forward.clone().reshape([owners,1,states])
-                        +spans.option_backward[role].clone(),2)-total.clone().reshape([owners,1,1]))
+                        +spans.option_backward[role].clone(),2)-span_offset.clone().reshape([owners,1,1]))
                         .value().reshape([owners,choices])
                 };
                 span_readout.push(if choices == 0 {
@@ -2353,7 +2405,16 @@ impl PreparedSharedRoot {
         let owner = int(gold.host_owner.iter().map(|&q| q as i32).collect(), [gold.groups], &self.root.call.initial.device());
         let message=message.reshape([gold.groups,1,states]);
         let rho = self.rho.clone().reshape([batch * queries, branches, states]).select(0, owner.clone());
-        let cavity = self.cavity.clone().reshape([batch * queries, branches]).select(0, owner.clone());
+        let mut cavity = self.cavity.clone().reshape([batch * queries, branches]).select(0, owner.clone());
+        if let Some(count) = &self.count {
+            // Count view: an EMPTY event's root weight is P(z, C <= i), not the positive branch's.
+            let mut empty_group = vec![false; gold.groups];
+            for (row, &group) in gold.host_group.iter().enumerate() {
+                if gold.host_values[row * CIRCUIT_FIELDS] == self.count_no_relation() as i64 { empty_group[group as usize] = true; }
+            }
+            let empty_group = boolean(empty_group, [gold.groups, 1], &self.root.call.initial.device()).expand([gold.groups, branches]);
+            cavity = cavity.mask_where(empty_group, count.empty_cavity.clone().reshape([batch * queries, branches]).select(0, owner.clone()));
+        }
         let root_mass=crate::circuit_event_reduce::axis(rho+message,2).reshape([gold.groups,branches,1]);
         let numerator=crate::circuit_event_reduce::axis(root_mass+cavity.reshape([gold.groups,branches,1]),1).reshape([gold.groups,1]);
         let denominator=self.tensor_event_bank().denominator.clone().select(0,owner);
@@ -2396,6 +2457,7 @@ impl PreparedSharedRoot {
                 cavity: self.cavity.clone().reshape([owners, branches]),
                 slot_mass:self.slot_mass.clone().reshape([owners,branches]),
                 denominator: self.root.slot_values(self.partition.clone()).reshape([owners, 1]),
+                empty_cavity: self.count.as_ref().map(|count|count.empty_cavity.clone().reshape([owners, branches])),
             }
         })
     }
@@ -2494,7 +2556,11 @@ impl PreparedSharedRoot {
         });
         let mut roundoff=None;
         let log_probs=retain_log_probs.then(|| {
-            let cavity=bank.cavity.clone().select(0,owners.clone());
+            let mut cavity=bank.cavity.clone().select(0,owners.clone());
+            if let Some(empty_cavity)=&bank.empty_cavity {
+                let empty=relations.clone().equal_elem(no_relation as i64).reshape([count,1]).expand([count,branches]);
+                cavity=cavity.mask_where(empty,empty_cavity.clone().select(0,owners.clone()));
+            }
             let numerator=crate::circuit_event_reduce::axis((root_mass+cavity).reshape([count,branches,1]),1).reshape([count,1]);
             let denominator=bank.denominator.clone().select(0,owners.clone());
             let undefined=denominator.high.clone().is_finite().bool_not();
