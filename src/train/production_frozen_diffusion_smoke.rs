@@ -377,6 +377,7 @@ fn converted_count_bundle_trains_and_extracts_one_real_document_cube_cpu(){
     let (occurrence,_)=finite_probe_occurrence(&example,&resume);
     let slots=triplet_slot_count(&example);
     let physical=PlannedMicrobatch{placement:vec![vec![0]],tokens:example.tokenized.len(),slots_per_row:slots,oversized_document:false};
+    eprintln!("{}",json!({"phase":"loaded","seconds":load_seconds,"document":example.record.id,"tokens":example.tokenized.len(),"slots":slots}));
     let objective_started=std::time::Instant::now();
     let relation_inventory=bundle.model.prepare_relation_inventory(&bundle.tokenizer,&bundle.config.ontology.relations,&device).unwrap();
     let objective=crate::train::production_loop::triplet_objective(&bundle.model,&bundle.config,
@@ -386,6 +387,7 @@ fn converted_count_bundle_trains_and_extracts_one_real_document_cube_cpu(){
     let total=host(objective.total.clone().inner())[0];
     assert!(total.is_finite());
     let objective_seconds=objective_started.elapsed().as_secs_f64();
+    eprintln!("{}",json!({"phase":"objective","seconds":objective_seconds,"total":total}));
     drop(objective);drop(relation_inventory);
     let extractor=crate::extract::Extractor::new(bundle.config,bundle.model.valid(),bundle.tokenizer,network,plain.clone())
         .expect("extractor accepts the converted count network");
