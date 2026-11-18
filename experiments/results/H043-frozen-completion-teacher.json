@@ -1,0 +1,361 @@
+{
+  "id": "H043-frozen-completion-teacher",
+  "computed_by": "experiments/tools/decide.mjs (verdicts copied unchanged from the host decision files)",
+  "tests": [
+    {
+      "test_index": 0,
+      "verdict": "SURVIVES",
+      "reasons": [
+        "all predicted signatures pass and no guardrail fails"
+      ],
+      "decided_at": "2026-11-18T01:18:16.163Z",
+      "decision_path": "/home/christos/dre-scratch/experiments/H043-frozen-completion-teacher/test-0/decision.json",
+      "decision_sha256": "2e5daeba473f458b515ee39e99f8b72d05a4ca99e33e9bc0ce486a082967ed1e",
+      "n_documents": 573,
+      "signature": [
+        {
+          "metric": "completion:unknown_empty_share",
+          "direction": "down",
+          "control": 0.96660291599239,
+          "treatment": 0.6084978716228917,
+          "point_estimate": -0.3581050443694983,
+          "ci95": [
+            -0.3759938985353445,
+            -0.33971475400027984
+          ],
+          "passed": true
+        }
+      ],
+      "guardrails": [],
+      "diagnostics": [
+        {
+          "metric": "completion:unknown_entropy",
+          "control": 0.24417730108811622,
+          "treatment": 2.239773815738095,
+          "point_estimate": 1.9955965146499786,
+          "ci95": [
+            1.886605218039972,
+            2.1042567568525348
+          ]
+        }
+      ],
+      "reports": {
+        "control": "/home/christos/dre-scratch/experiments/H043-frozen-completion-teacher/test-0/control/report.json",
+        "treatment": "/home/christos/dre-scratch/experiments/H043-frozen-completion-teacher/test-0/treatment/report.json"
+      },
+      "report_inventory": {
+        "control": {
+          "sha256": "4384c393e1ec3baaf2e4a37e1ccd4b8c399f721a518fe5ca40133c079e93f935",
+          "evaluator_sha256": "855d0aa048a9ca8f22bb0ac1d1186e9e2540a7ec3475c027214d77db7ab83ea1",
+          "model_sha256": "dda688251158cd6bcd9e553d5cfc5891231bfb10c32f3f143fc054b45c2b8c48",
+          "cohort_sha256": "297a2f6ea1b6e63de9bf96932b135a249ce87cf51c1c32ffac9e4592eb131947"
+        },
+        "treatment": {
+          "sha256": "826e6845734ab00c7081709d5f438026cc4a9b4b6591755cea251d44bd4343ef",
+          "evaluator_sha256": "855d0aa048a9ca8f22bb0ac1d1186e9e2540a7ec3475c027214d77db7ab83ea1",
+          "model_sha256": "faa24bf11fe160d686bd058b9bc1912d42f354a9f455f890ca8649a23e5deb0f",
+          "cohort_sha256": "297a2f6ea1b6e63de9bf96932b135a249ce87cf51c1c32ffac9e4592eb131947"
+        }
+      },
+      "entry_commit": "e613c7c5e58db9f90211e7d22975388e80d59947",
+      "entry_sha256": "2581ce5f9b7fcddc91deaf01bd10300a413c34d4b38c79fc0a40d812615d3e0b"
+    },
+    {
+      "test_index": 1,
+      "verdict": "SURVIVES",
+      "reasons": [
+        "all predicted signatures pass and no guardrail fails"
+      ],
+      "decided_at": "2026-11-18T04:44:28.376Z",
+      "decision_path": "/home/christos/dre-scratch/experiments/H043-frozen-completion-teacher/test-1/decision.json",
+      "decision_sha256": "d94093134a03775eafedf0750ea09ca1f17b039cf17b4f587ba8f2cc981569ee",
+      "n_documents": 573,
+      "signature": [
+        {
+          "metric": "completion:unknown_empty_share",
+          "direction": "up",
+          "control": 0.6084978716228917,
+          "treatment": 0.9653300058720109,
+          "point_estimate": 0.3568321342491192,
+          "ci95": [
+            0.33854737062877943,
+            0.3747121643122421
+          ],
+          "passed": true
+        }
+      ],
+      "guardrails": [
+        {
+          "metric": "completion:gold_ce",
+          "direction": "not_up",
+          "control": 157.96379942395032,
+          "treatment": 77.7979577733117,
+          "point_estimate": -80.16584165063863,
+          "ci95": [
+            -97.58766826421774,
+            -63.42214155401832
+          ],
+          "failed": false
+        }
+      ],
+      "diagnostics": [
+        {
+          "metric": "completion:unknown_entropy",
+          "control": 2.239773815738095,
+          "treatment": 0.24594895974261907,
+          "point_estimate": -1.9938248559954759,
+          "ci95": [
+            -2.103848693086035,
+            -1.8852553140032382
+          ]
+        }
+      ],
+      "reports": {
+        "control": "/home/christos/dre-scratch/experiments/H043-frozen-completion-teacher/test-1/control/report.json",
+        "treatment": "/home/christos/dre-scratch/experiments/H043-frozen-completion-teacher/test-1/treatment/report.json"
+      },
+      "report_inventory": {
+        "control": {
+          "sha256": "826e6845734ab00c7081709d5f438026cc4a9b4b6591755cea251d44bd4343ef",
+          "evaluator_sha256": "855d0aa048a9ca8f22bb0ac1d1186e9e2540a7ec3475c027214d77db7ab83ea1",
+          "model_sha256": "faa24bf11fe160d686bd058b9bc1912d42f354a9f455f890ca8649a23e5deb0f",
+          "cohort_sha256": "297a2f6ea1b6e63de9bf96932b135a249ce87cf51c1c32ffac9e4592eb131947"
+        },
+        "treatment": {
+          "sha256": "8d994a054e8fdb9a6e0eb3e8e99f2b7e21eb46e0add28f698b7e05c9ef8a043a",
+          "evaluator_sha256": "855d0aa048a9ca8f22bb0ac1d1186e9e2540a7ec3475c027214d77db7ab83ea1",
+          "model_sha256": "cb4aa710fbb23c0f1a078ba529dd6bf9ff655def1145de5700bbdbb1258d5a93",
+          "cohort_sha256": "297a2f6ea1b6e63de9bf96932b135a249ce87cf51c1c32ffac9e4592eb131947"
+        }
+      },
+      "entry_commit": "e613c7c5e58db9f90211e7d22975388e80d59947",
+      "entry_sha256": "2581ce5f9b7fcddc91deaf01bd10300a413c34d4b38c79fc0a40d812615d3e0b"
+    },
+    {
+      "test_index": 2,
+      "verdict": "KILLED",
+      "reasons": [
+        "guardrails[0] completion:unknown_empty_share: adverse effect exceeds tolerance and 95% CI excludes zero"
+      ],
+      "decided_at": "2026-11-18T04:44:47.455Z",
+      "decision_path": "/home/christos/dre-scratch/experiments/H043-frozen-completion-teacher/test-2/decision.json",
+      "decision_sha256": "ab8aebcb548345103d7b68a5ab252e4dc81da30d8424e8cea323976a295ed37a",
+      "n_documents": 573,
+      "signature": [],
+      "guardrails": [
+        {
+          "metric": "completion:unknown_empty_share",
+          "direction": "not_down",
+          "control": 0.96660291599239,
+          "treatment": 0.9655806686877314,
+          "point_estimate": -0.0010222473046586078,
+          "ci95": [
+            -0.0016394669180898797,
+            -0.00044462887151718337
+          ],
+          "failed": true
+        }
+      ],
+      "diagnostics": [
+        {
+          "metric": "completion:unknown_entropy",
+          "control": 0.24417730108811622,
+          "treatment": 0.24411564346231873,
+          "point_estimate": -0.0000616576257974899,
+          "ci95": [
+            -0.005381594728005435,
+            0.005324382185676634
+          ]
+        }
+      ],
+      "reports": {
+        "control": "/home/christos/dre-scratch/experiments/H043-frozen-completion-teacher/test-2/control/report.json",
+        "treatment": "/home/christos/dre-scratch/experiments/H043-frozen-completion-teacher/test-2/treatment/report.json"
+      },
+      "report_inventory": {
+        "control": {
+          "sha256": "4384c393e1ec3baaf2e4a37e1ccd4b8c399f721a518fe5ca40133c079e93f935",
+          "evaluator_sha256": "855d0aa048a9ca8f22bb0ac1d1186e9e2540a7ec3475c027214d77db7ab83ea1",
+          "model_sha256": "dda688251158cd6bcd9e553d5cfc5891231bfb10c32f3f143fc054b45c2b8c48",
+          "cohort_sha256": "297a2f6ea1b6e63de9bf96932b135a249ce87cf51c1c32ffac9e4592eb131947"
+        },
+        "treatment": {
+          "sha256": "7c79d3aed8e7fbb300b3c39c5fc947cee232f342b92a0f8660400dcaca5fcf42",
+          "evaluator_sha256": "855d0aa048a9ca8f22bb0ac1d1186e9e2540a7ec3475c027214d77db7ab83ea1",
+          "model_sha256": "cb4aa710fbb23c0f1a078ba529dd6bf9ff655def1145de5700bbdbb1258d5a93",
+          "cohort_sha256": "297a2f6ea1b6e63de9bf96932b135a249ce87cf51c1c32ffac9e4592eb131947"
+        }
+      },
+      "entry_commit": "e613c7c5e58db9f90211e7d22975388e80d59947",
+      "entry_sha256": "2581ce5f9b7fcddc91deaf01bd10300a413c34d4b38c79fc0a40d812615d3e0b"
+    }
+  ],
+  "validation_8064": {
+    "control_unchanged_code": {
+      "step": 8064,
+      "documents": 54,
+      "step_1": {
+        "f1": 0.1597444089456869,
+        "recall": 0.08710801393728224,
+        "judged_only_precision": 0.9615384615384616,
+        "fixed_target_gold_log_p": -13.943610008423077,
+        "emitted_facts_per_document": 235.88888888888889
+      },
+      "step_12": {
+        "f1": 0.1875,
+        "recall": 0.10452961672473868,
+        "judged_only_precision": 0.9090909090909091,
+        "fixed_target_gold_log_p": -15.83686533856501,
+        "emitted_facts_per_document": 256
+      },
+      "paired_last_minus_first": {
+        "f1": {
+          "bootstrap_samples": 2000,
+          "ci95": [
+            -0.023806225618979375,
+            0.06918795736197025
+          ],
+          "last_minus_first": 0.027755591054313106
+        },
+        "fixed_target_gold_log_p": {
+          "bootstrap_samples": 2000,
+          "ci95": [
+            -2.4710542159638322,
+            -1.2753505577348527
+          ],
+          "last_minus_first": -1.8932553301419333
+        },
+        "judged_only_precision": {
+          "bootstrap_samples": 2000,
+          "ci95": [
+            -0.1004273504273504,
+            0
+          ],
+          "last_minus_first": -0.0524475524475525
+        },
+        "recall": {
+          "bootstrap_samples": 2000,
+          "ci95": [
+            -0.014089537223340049,
+            0.04335097101041369
+          ],
+          "last_minus_first": 0.01742160278745644
+        }
+      },
+      "canonical_document_clusters": 53
+    },
+    "treatment_frozen_teacher": {
+      "step": 8064,
+      "documents": 54,
+      "step_1": {
+        "f1": 0.17665615141955837,
+        "recall": 0.0975609756097561,
+        "judged_only_precision": 0.9333333333333333,
+        "fixed_target_gold_log_p": -8.364171380637934,
+        "emitted_facts_per_document": 3.7037037037037037
+      },
+      "step_12": {
+        "f1": 0.2824858757062147,
+        "recall": 0.17421602787456447,
+        "judged_only_precision": 0.746268656716418,
+        "fixed_target_gold_log_p": -9.185129522683443,
+        "emitted_facts_per_document": 13.055555555555555
+      },
+      "paired_last_minus_first": {
+        "f1": {
+          "bootstrap_samples": 2000,
+          "ci95": [
+            0.051862015527234316,
+            0.1640797091306061
+          ],
+          "last_minus_first": 0.10582972428665632
+        },
+        "fixed_target_gold_log_p": {
+          "bootstrap_samples": 2000,
+          "ci95": [
+            -1.1544997237433972,
+            -0.3994466149299061
+          ],
+          "last_minus_first": -0.8209581420455088
+        },
+        "judged_only_precision": {
+          "bootstrap_samples": 2000,
+          "ci95": [
+            -0.2850410284058487,
+            0
+          ],
+          "last_minus_first": -0.1870646766169154
+        },
+        "recall": {
+          "bootstrap_samples": 2000,
+          "ci95": [
+            0.03725791295180033,
+            0.12030741747986987
+          ],
+          "last_minus_first": 0.07665505226480837
+        }
+      },
+      "canonical_document_clusters": 53
+    }
+  },
+  "cost": {
+    "control_unchanged_code": {
+      "updates": 72,
+      "seconds_total": 7731.289748806001,
+      "seconds_mean": 107.37902428897223,
+      "seconds_max": 326.343048029,
+      "cuda_peak_bytes_max": 79602603520,
+      "first_update": {
+        "step": 7993,
+        "seconds": 326.343048029,
+        "loss": 528.7693796157837,
+        "completion_entropy": 56.2590606212616,
+        "cuda_peak_bytes": 71502531072
+      },
+      "completion_entropy_by_step": {
+        "7993": 56.2590606212616,
+        "8001": 12.817904710769653,
+        "8016": 166.19001388549805,
+        "8040": 112.71894454956055,
+        "8050": 532.5308990478516,
+        "8054": 810.426212310791,
+        "8064": 1258.8247680664062
+      }
+    },
+    "treatment_frozen_teacher": {
+      "updates": 72,
+      "seconds_total": 9082.272576798998,
+      "seconds_mean": 126.14267467776386,
+      "seconds_max": 284.724602845,
+      "cuda_peak_bytes_max": 79782543360,
+      "first_update": {
+        "step": 7993,
+        "seconds": 259.427325285,
+        "loss": 528.769341468811,
+        "completion_entropy": 56.41040229797363,
+        "cuda_peak_bytes": 79782269440
+      },
+      "completion_entropy_by_step": {
+        "7993": 56.41040229797363,
+        "8001": 55.65579652786255,
+        "8016": 159.39596557617188,
+        "8040": 60.835835456848145,
+        "8050": 54.74877738952637,
+        "8054": 65.91893124580383,
+        "8064": 191.38935089111328
+      }
+    },
+    "treatment_over_control_seconds_mean": 1.1747422321355423
+  },
+  "first_update_loss_check": {
+    "control": 528.7693796157837,
+    "treatment": 528.769341468811
+  },
+  "treatment_binary": {
+    "source": "a945044e2e4abb2c874e56baa8e790a4c1eca00d",
+    "prod_train_sha256": "27134a50cbcbf024c562a933322db2fdfec217df8062e64c4bab88d61d44e962"
+  },
+  "disposition": "Tests 0 and 1 SURVIVE, test 2 KILLED, all computed by decide.mjs with the registered zero thresholds. Unchanged code from 7992 reproduces the unlabelled-slot EMPTY fall (window mean 96.66% -> 60.85%). The frozen 7992 teacher keeps the trained student near 7992 over the same window (96.53% vs 60.85%) and halves fixed-gold CE (157.96 -> 77.80), so relative attenuation is established. The stronger conclusion that a frozen teacher stops drift is falsified: at the 8064 endpoint the student's EMPTY share is still below 7992 by 0.10 points, 95% CI [-0.16, -0.04]. No production mechanism, deployment, restart or retry follows from this entry; production stays stopped at 8160 and the pinned best-7992 copy is unchanged. Validation numbers are one checkpoint per arm (README rules 1-2) and are reported, not used to keep or kill.",
+  "criteria_changed": false,
+  "uncertainty": "2000 paired canonical-document percentile bootstrap resamples, seed 20261106, 573 documents; covers documents and the one-draw entropy estimate, not training-run variance (one run per arm)."
+}
