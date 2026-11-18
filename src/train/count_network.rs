@@ -178,6 +178,49 @@ impl CountNetwork {
     }
 }
 
+/// One update's count-network gradient and the count raw evidence of H049 (design §23,
+/// ledger "raw_evidence"): observed-event losses by inventory kind, materialised and drawn
+/// counts, births, removals and slot-calls of training's reverse calls.
+#[derive(Debug,Clone,Default)]
+pub struct CountUpdate {
+    /// Gradient of the update's loss in the count network's parameters (empty until a document adds to it).
+    pub gradient:Vec<f64>,
+    pub documents:usize,
+    pub exhaustive_documents:usize,pub partial_documents:usize,
+    /// Σ -log P(B | s_j) at the attached state, unweighted, by inventory kind.
+    pub exhaustive_observed_nll:f64,pub partial_observed_nll:f64,
+    /// Σ over documents of M at the attached state and of the completion's clean count C.
+    pub materialised:f64,pub completion_count:f64,
+    /// Training's own-branch reverse calls: calls, births, removals, slot-calls (detached rows).
+    pub reverse_calls:usize,pub births:usize,pub removals:usize,pub slot_calls:usize,
+    pub seconds:f64,
+}
+impl CountUpdate {
+    pub fn merge(&mut self,other:Self) {
+        if self.gradient.is_empty() {self.gradient=other.gradient;}
+        else if !other.gradient.is_empty() {for (sum,value) in self.gradient.iter_mut().zip(other.gradient) {*sum+=value;}}
+        self.documents+=other.documents;self.exhaustive_documents+=other.exhaustive_documents;self.partial_documents+=other.partial_documents;
+        self.exhaustive_observed_nll+=other.exhaustive_observed_nll;self.partial_observed_nll+=other.partial_observed_nll;
+        self.materialised+=other.materialised;self.completion_count+=other.completion_count;
+        self.reverse_calls+=other.reverse_calls;self.births+=other.births;self.removals+=other.removals;
+        self.slot_calls+=other.slot_calls;self.seconds+=other.seconds;
+    }
+    /// Apply the accumulated gradient once per update.
+    pub fn apply(&self,network:&mut CountNetwork)->Result<(),String> {
+        if self.gradient.is_empty() {return Ok(());}
+        network.step(&self.gradient,self.documents)
+    }
+    pub fn report(&self,network:&CountNetwork)->Value {
+        let mean=|sum:f64,count:usize|(count>0).then(||sum/count as f64);
+        json!({"documents":self.documents,"exhaustive_documents":self.exhaustive_documents,"partial_documents":self.partial_documents,
+            "exhaustive_observed_nll_mean":mean(self.exhaustive_observed_nll,self.exhaustive_documents),
+            "partial_observed_nll_mean":mean(self.partial_observed_nll,self.partial_documents),
+            "materialised_mean":mean(self.materialised,self.documents),"completion_count_mean":mean(self.completion_count,self.documents),
+            "reverse_calls":self.reverse_calls,"births":self.births,"removals":self.removals,"slot_calls":self.slot_calls,
+            "tau":network.tau(),"network_updates":network.updates,"network_documents":network.documents,"seconds":self.seconds})
+    }
+}
+
 /// Mean of the detached encoder output over each document's tokens. `rows[row]` lists
 /// `(first_token, tokens)` per document in packing order; returns one vector per document
 /// in that order. One host upload of averaging weights, one batched matmul, one readback.

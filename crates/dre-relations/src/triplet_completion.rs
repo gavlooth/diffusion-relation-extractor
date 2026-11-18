@@ -47,19 +47,14 @@ fn root_identity(mut identities:Vec<(usize,[usize;5])>)->u64 {
     identities.sort_unstable_by_key(|(slot,_)|*slot);
     identities.into_iter().fold(0x646f63726f6f7431u64,|hash,(slot,times)|mix(mix(hash^slot as u64)^time_identity(&times) as u64))
 }
-/// The root identity the full layout of `slots` IDs has when every field is at `time`, so a
-/// scheduled subset draws the same document root as the full layout at that call (H048).
-pub fn full_layout_root_identity(slots:usize,time:usize)->u64 {
-    root_identity((0..slots).map(|slot|(slot,[time;5])).collect())
-}
 
 pub(super) struct CleanUniforms {
-    documents:Tensor<2>,pub(super) slots:Tensor<3>,pub(super) bytes:Tensor<4>,events:Tensor<1>,byte_unions:Tensor<1>,
+    documents:Tensor<2>,pub(super) slots:Tensor<3>,pub(super) bytes:Tensor<4>,pub(super) events:Tensor<1>,pub(super) byte_unions:Tensor<1>,
 }
 
 impl TripletStep {
-    pub(super) fn clean_uniforms(&self,reference:&FieldReference,keys:&[Vec<u64>],logical_ids:&[usize],seed:u64,purpose:usize,
-        roots:Option<&[Vec<u64>]>)->Result<CleanUniforms,String> {
+    pub(super) fn clean_uniforms(&self,reference:&FieldReference,keys:&[Vec<u64>],logical_ids:&[usize],seed:u64,purpose:usize)
+        ->Result<CleanUniforms,String> {
         let [batch,queries,_]=self.hidden.dims();let owners=batch*queries;let device=self.hidden.device();
         if keys.len()!=batch||logical_ids.len()!=owners||self.noise_indices.len()!=owners {
             return Err("clean draw source/slot identity shape mismatch".into());
@@ -89,11 +84,7 @@ impl TripletStep {
                     events[owner]=indexed_uniform(seed,key,purpose,logical_ids[owner],identity,16);
                     byte_unions[owner]=indexed_uniform(seed,key,purpose,logical_ids[owner],identity,17);
                 }
-                let identity=match roots {
-                    Some(roots)=>*roots.get(row).and_then(|row|row.get(document)).ok_or("clean draw root identity missing for a document")?,
-                    None=>root_identity(identities),
-                };
-                roots_uniform[row*documents+document]=indexed_uniform(seed,key,purpose,0,identity as usize,0);
+                roots_uniform[row*documents+document]=indexed_uniform(seed,key,purpose,0,root_identity(identities) as usize,0);
             }
         }
         Ok(CleanUniforms {documents:float(roots_uniform,[batch,documents],&device),slots:float(slots,[batch,queries,5],&device),
@@ -180,7 +171,7 @@ impl TripletStep {
         assemble_events(rows,known,gold.groups,Some(gold.group_weight.clone()),&self.hidden.device())
     }
 
-    fn conditional_byte_union(&self,gold:&JointGoldEvents,alternatives:&[Vec<[usize;4]>],selected:Tensor<1,Int>,
+    pub(super) fn conditional_byte_union(&self,gold:&JointGoldEvents,alternatives:&[Vec<[usize;4]>],selected:Tensor<1,Int>,
         bytes:Tensor<3,Int>,uniforms:Tensor<1>)->Result<(Tensor<3,Int>,Tensor<1,Bool>),String> {
         let [batch,queries,_]=self.hidden.dims();let owners=batch*queries;let device=self.hidden.device();
         let count=gold.queries().len();
@@ -269,7 +260,7 @@ impl TripletStep {
         Ok(assignments)
     }
 
-    fn complete_raw_events(&self,assignments:&[Option<FieldAssignment>],reference:&FieldReference)
+    pub(super) fn complete_raw_events(&self,assignments:&[Option<FieldAssignment>],reference:&FieldReference)
         ->Result<(JointGoldEvents,Vec<Vec<[usize;4]>>),String> {
         let mut rows=EventRows::new();let mut known=Vec::new();let mut groups=0;
         for (owner,assignment) in assignments.iter().enumerate() {
@@ -294,13 +285,7 @@ impl TripletStep {
 
     pub fn sample_clean(&self,reference:&FieldReference,keys:&[Vec<u64>],logical_ids:&[usize],seed:u64,purpose:usize)
         ->Result<Vec<Option<FieldAssignment>>,String> {
-        self.sample_clean_rooted(reference,keys,logical_ids,seed,purpose,None)
-    }
-    /// `roots[row][document]` replaces the document-root identity hashed from the current owners
-    /// (H048: a scheduled slot set keys its root by the full layout, `full_layout_root_identity`).
-    pub fn sample_clean_rooted(&self,reference:&FieldReference,keys:&[Vec<u64>],logical_ids:&[usize],seed:u64,purpose:usize,
-        roots:Option<&[Vec<u64>]>)->Result<Vec<Option<FieldAssignment>>,String> {
-        let own=self.read_only_own();let uniforms=own.clean_uniforms(reference,keys,logical_ids,seed,purpose,roots)?;
+        let own=self.read_only_own();let uniforms=own.clean_uniforms(reference,keys,logical_ids,seed,purpose)?;
         let sample=own.sampling_source.sample_joint(own.prepared(),own.byte_projection(),&own.context,own.byte_log_evidence.as_ref(),
             &uniforms.documents,&uniforms.slots,&uniforms.bytes,own.no_relation);
         own.clean_assignments(sample,reference)
@@ -314,7 +299,7 @@ impl TripletStep {
         let values=dre_core::profile::host_readback("completion_observed_nll",||observed_nll.to_data().try_to_vec_as::<f32>())
             .map_err(|error|format!("completion event likelihood: {error:?}"))?;
         if values.iter().any(|value|!value.is_finite()) {return Err("observed document event has zero or nonfinite conditional probability".into());}
-        let uniforms=own.clean_uniforms(reference,keys,logical_ids,seed,purpose,None)?;
+        let uniforms=own.clean_uniforms(reference,keys,logical_ids,seed,purpose)?;
         let (draws,selected)=prepared.sample_event(&gold,&factors,&uniforms.documents,&uniforms.slots,&uniforms.events);
         let mut sample=own.sampling_source.sample_joint_bytes(&draws,own.byte_projection(),&own.context,
             &uniforms.bytes,own.byte_log_evidence.as_ref(),own.no_relation);
@@ -330,151 +315,6 @@ impl TripletStep {
             return Err("canonical completion probability is nonfinite or exceeds one".into());
         }
         Ok(CleanCompletion {assignments,complete_events,byte_alternatives,log_probability})
-    }
-}
-
-/// Largest EMPTY log weight. Beyond e^30 the f32 leaf potentials cannot resolve a further
-/// change; documents whose cap is below the count reachable here stop at the limit and are
-/// reported as clamped with their achieved count.
-pub const UNKNOWN_TILT_LIMIT:f64=30.0;
-
-/// One document's exact expected-count brake on its unlabelled slots (H047).
-#[derive(Debug,Clone,PartialEq)]
-pub struct UnknownCountDocument {
-    pub row:usize,pub document:usize,pub unknown_slots:usize,
-    /// Expected positive (non-EMPTY) unlabelled slots under P(X | H, C, B), before the tilt.
-    pub untilted_positives:f64,
-    /// Largest admitted expected number of positive unlabelled slots.
-    pub cap_positives:f64,
-    /// Log weight (>= 0) multiplying each unlabelled slot's EMPTY value.
-    pub empty_log_weight:f64,
-    /// Expected positive unlabelled slots under the tilted law.
-    pub tilted_positives:f64,
-    pub clamped:bool,
-}
-
-/// Per-document dual solution and the relation-leaf log weights that realize it.
-#[derive(Debug,Clone)]
-pub struct UnknownCountTilt {
-    pub documents:Vec<UnknownCountDocument>,
-    /// `[B,Q,R]`: `empty_log_weight` at (unlabelled slot, EMPTY), zero elsewhere.
-    pub weights:Tensor<3>,
-}
-
-fn log_add(a:f64,b:f64)->f64 {
-    let high=a.max(b);if high==f64::NEG_INFINITY {return high;}
-    high+((a-high).exp()+(b-high).exp()).ln()
-}
-/// log(1 - e^x) for x <= 0.
-fn log_one_minus_exp(x:f64)->f64 {
-    if x>=0.0 {f64::NEG_INFINITY} else if x> -std::f64::consts::LN_2 {(-x.exp_m1()).ln()} else {(-x.exp()).ln_1p()}
-}
-
-/// Expected positive unlabelled slots when each slot's EMPTY value is weighted by e^λ.
-/// `root` holds log P(z | H, C) + log P(B | z) for every shared-root state z (unnormalized);
-/// `empty` holds log P(X_s = EMPTY | z, H, C) row-major `[slot][z]`. Given the root, slots are
-/// independent, so the tilt multiplies each slot's root-conditional mass by
-/// 1 - e_s(z) + e^λ e_s(z) and reweights the root accordingly.
-pub fn tilted_unknown_positives(root:&[f64],empty:&[f64],lambda:f64)->f64 {
-    let states=root.len();assert!(states>0&&empty.len()%states==0,"root-conditional EMPTY table matches the root");
-    let mut scores=root.to_vec();let mut positives=vec![0.0;states];
-    for slot in empty.chunks_exact(states) {
-        for z in 0..states {
-            let mass=log_add(log_one_minus_exp(slot[z]),lambda+slot[z]);
-            scores[z]+=mass;positives[z]+=(log_one_minus_exp(slot[z])-mass).exp();
-        }
-    }
-    let high=scores.iter().copied().fold(f64::NEG_INFINITY,f64::max);
-    if high==f64::NEG_INFINITY {return f64::NAN;}
-    let weights=scores.iter().map(|score|(score-high).exp()).collect::<Vec<_>>();
-    let total:f64=weights.iter().sum();
-    weights.iter().zip(&positives).map(|(weight,positives)|weight*positives).sum::<f64>()/total
-}
-
-/// The expected positive count is minus the derivative of a log partition in λ, so it falls
-/// monotonically in λ. One-sided I-projection onto {E[#positive] <= cap}: λ = 0 when the
-/// untilted law already meets the cap, otherwise bisection finds the unique λ in (0, limit]
-/// that meets it, or the limit (clamped) when even e^limit leaves more positives.
-pub fn solve_unknown_empty_log_weight(root:&[f64],empty:&[f64],cap:f64)->Result<(f64,f64,bool),String> {
-    if !cap.is_finite()||cap<0.0 {return Err(format!("unlabelled positive cap {cap} is not a nonnegative count"));}
-    let at=|lambda|tilted_unknown_positives(root,empty,lambda);
-    let (untilted,limit)=(at(0.0),at(UNKNOWN_TILT_LIMIT));
-    if !untilted.is_finite()||!limit.is_finite() {return Err("undefined root posterior for the unlabelled-slot tilt".into());}
-    if untilted<=cap {return Ok((0.0,untilted,false));}
-    if limit>cap {return Ok((UNKNOWN_TILT_LIMIT,limit,true));}
-    let (mut left,mut right)=(0.0,UNKNOWN_TILT_LIMIT);
-    for _ in 0..200 {
-        let middle=0.5*(left+right);
-        if at(middle)>cap {left=middle;} else {right=middle;}
-        if right-left<1e-12 {break;}
-    }
-    let lambda=0.5*(left+right);Ok((lambda,at(lambda),false))
-}
-
-impl TripletStep {
-    /// Exact expected-count brake on the unlabelled slots (H047). `caps` maps (row, document)
-    /// to the largest admitted expected number of positive unlabelled slots; documents absent
-    /// from `caps`, without unlabelled slots or already below their cap keep weight zero. The
-    /// root posterior conditions on the observed event B, so the returned law is
-    /// P(X | H, C, B) e^{λ #EMPTY(U)} normalized, with λ >= 0 per document.
-    pub fn unknown_count_tilt(&self,gold:&JointGoldEvents,bytes:&[Vec<[usize;4]>],
-        caps:&BTreeMap<(usize,usize),f64>)->Result<UnknownCountTilt,String> {
-        let own=self.read_only_own();let device=own.hidden.device();
-        let [batch,queries,_]=own.hidden.dims();let classes=own.relation_logits.dims()[2];
-        let mut owner_groups=BTreeMap::<usize,usize>::new();
-        for (event,&owner) in gold.queries().iter().enumerate() {
-            let group=gold.alternative_groups()[event] as usize;
-            if *owner_groups.entry(owner as usize).or_insert(group)!=group {return Err("one slot owns several observed groups".into());}
-        }
-        let mut unknown=BTreeMap::<(usize,usize),Vec<usize>>::new();
-        for row in 0..batch {for query in 0..queries {
-            let Some(document)=own.context.slot_documents[row][query] else {continue;};
-            let owner=row*queries+query;
-            if caps.contains_key(&(row,document))&&!owner_groups.contains_key(&owner) {unknown.entry((row,document)).or_default().push(owner);}
-        }}
-        let owners=unknown.values().flatten().copied().collect::<Vec<_>>();
-        let mut weights=vec![0.0f32;batch*queries*classes];
-        if owners.is_empty() {
-            return Ok(UnknownCountTilt {documents:Vec::new(),weights:Tensor::from_data(TensorData::new(weights,[batch,queries,classes]),&device)});
-        }
-        let read=|tensor:Tensor<2>,name|dre_core::profile::host_readback(name,||tensor.to_data().try_to_vec_as::<f32>())
-            .map_err(|error|format!("unlabelled tilt {name}: {error:?}"));
-        let empty_events=JointGoldEvents::from_host(owners.iter().map(|&owner|owner as i64).collect(),
-            owners.iter().flat_map(|_|[own.no_relation as i64,0,0,0,0]).collect(),(0..owners.len() as i64).collect(),
-            [true,false,false,false,false].repeat(owners.len()),owners.len(),&device);
-        let empty=read(own.raw_event_root_log_ratios(&empty_events,&vec![vec![[0;4]];owners.len()]),"empty_root_ratios")?;
-        let observed=if gold.groups==0 {Vec::new()} else {read(own.raw_event_root_log_ratios(gold,bytes),"observed_root_ratios")?};
-        let posterior=own.prepared().root_log_posterior();let [_,capacity,states]=posterior.dims();
-        let posterior=read(posterior.reshape([batch*capacity,states]),"root_posterior")?;
-        let mut documents=Vec::with_capacity(unknown.len());let mut index=0;
-        for (&(row,document),slots) in &unknown {
-            let position=row*capacity+document;
-            let mut root=posterior[position*states..(position+1)*states].iter().map(|&x|f64::from(x)).collect::<Vec<_>>();
-            for (&owner,&group) in &owner_groups {
-                if owner/queries!=row||own.context.slot_documents[row][owner%queries]!=Some(document) {continue;}
-                for z in 0..states {root[z]+=f64::from(observed[group*states+z]);}
-            }
-            let table=empty[index*states..(index+slots.len())*states].iter().map(|&x|f64::from(x).min(0.0)).collect::<Vec<_>>();
-            index+=slots.len();
-            let cap=caps[&(row,document)];
-            let untilted=tilted_unknown_positives(&root,&table,0.0);
-            let (lambda,tilted,clamped)=solve_unknown_empty_log_weight(&root,&table,cap)?;
-            for &owner in slots {weights[owner*classes+own.no_relation]=lambda as f32;}
-            documents.push(UnknownCountDocument {row,document,unknown_slots:slots.len(),untilted_positives:untilted,
-                cap_positives:cap,empty_log_weight:lambda,tilted_positives:tilted,clamped});
-        }
-        Ok(UnknownCountTilt {documents,weights:Tensor::from_data(TensorData::new(weights,[batch,queries,classes]),&device)})
-    }
-
-    /// The same detached step with its relation leaf multiplied by `weights` (log scale).
-    /// Endpoint and initial-state messages are reused; relation emissions, slot masses and
-    /// the document partition are rebuilt, so every query and draw uses the tilted law.
-    pub fn with_relation_log_weights(&self,weights:Tensor<3>)->TripletStep {
-        let own=self.read_only_own();let mut tilted=own.clone();
-        let circuit=own.circuit.weighted(&[Some(weights),None,None,None,None],own.no_relation);
-        let prepared=circuit.prepared_relation_fork(own.prepared());
-        tilted.circuit=circuit;tilted.prepared=OnceLock::from(Arc::new(prepared));
-        tilted
     }
 }
 
@@ -717,91 +557,6 @@ mod tests {
         }).fold(0.0f64,f64::max);
         assert!(root_effect>1e-3,"observing slot zero must change the unknown slot through the shared root");
         println!("CANONICAL_LAW cases={checked} total={actual_total:.12} expected_log_r={expected_log_mean:.12} actual_log_r={actual_log_mean:.12} root_effect={root_effect:.12}");
-    }
-
-    #[test]
-    fn unknown_count_tilt_matches_exact_tilted_conditional_cube_cpu() {
-        let observed=|left:usize|left>0&&(left-1)&1==0;
-        let pairs=(0..17).filter(|&left|observed(left))
-            .flat_map(|left|(0..17).map(move|right|(left,right))).collect::<Vec<_>>();
-        let device=Device::cpu();
-        let (step,reference,keys,logical_ids,oracle)=oracle_fixture(pairs.len(),&device);
-        let mass:f64=oracle.iter().enumerate().filter(|(index,_)|observed(index/17)).map(|(_,p)|p).sum();
-        let conditional:Vec<_>=oracle.iter().enumerate().map(|(index,&p)|if observed(index/17){p/mass}else{0.0}).collect();
-        let untilted:f64=conditional.iter().enumerate().filter(|(index,_)|index%17!=0).map(|(_,p)|p).sum();
-        let (gold,bytes)=observed_boundary_event(pairs.len(),&device);
-        let assignments=pairs.iter().flat_map(|&(left,right)|[binary_assignment(left),binary_assignment(right)]).collect::<Vec<_>>();
-        // One cap below the untilted count (brake) and one above it (law unchanged, λ = 0).
-        for cap in [untilted/3.0,untilted+(1.0-untilted)/2.0] {
-            let caps=(0..pairs.len()).map(|row|((row,0),cap)).collect::<BTreeMap<_,_>>();
-            let tilt=step.unknown_count_tilt(&gold,&bytes,&caps).unwrap();
-            assert_eq!(tilt.documents.len(),pairs.len());
-            let lambda=tilt.documents[0].empty_log_weight;
-            for document in &tilt.documents {
-                assert_eq!(document.unknown_slots,1);assert!(!document.clamped);
-                assert!((document.untilted_positives-untilted).abs()<1e-4,"untilted {} != {untilted}",document.untilted_positives);
-                assert!((document.tilted_positives-cap.min(document.untilted_positives)).abs()<1e-9);
-                assert!((document.empty_log_weight-lambda).abs()<1e-3);
-            }
-            assert_eq!(lambda==0.0,cap>=untilted,"the brake acts only above the cap");
-            let weight=|right:usize|if right==0 {lambda.exp()} else {1.0};
-            let normalizer:f64=conditional.iter().enumerate().map(|(index,&p)|p*weight(index%17)).sum();
-            let expected:Vec<_>=conditional.iter().enumerate().map(|(index,&p)|p*weight(index%17)/normalizer).collect();
-            let oracle_positives:f64=expected.iter().enumerate().filter(|(index,_)|index%17!=0).map(|(_,p)|p).sum();
-            assert!((oracle_positives-cap.min(untilted)).abs()<1e-4,"solver root model {cap} differs from the exact tilted law {oracle_positives}");
-            let tilted=step.with_relation_log_weights(tilt.weights.clone());
-            let observed_nll=tilted.prepared().joint_event_nll_with_log_factors(&gold,&tilted.raw_log_factors(&gold,&bytes));
-            let (full,full_bytes)=tilted.complete_raw_events(&assignments,&reference).unwrap();
-            let full_nll=tilted.prepared().joint_event_nll_with_log_factors(&full,&tilted.raw_log_factors(&full,&full_bytes));
-            let logs=(observed_nll-full_nll).to_data().try_to_vec_as::<f32>().unwrap();
-            let mut total=0.0;
-            for (row,&(left,right)) in pairs.iter().enumerate() {
-                let probability=expected[left*17+right];let log=f64::from(logs[row]);
-                assert!((log-probability.ln()).abs()<8e-5*(1.0+probability.ln().abs()),
-                    "tilted conditional ({left},{right}): {log} != {}",probability.ln());
-                total+=log.exp();
-            }
-            assert!((total-1.0).abs()<8e-5,"tilted canonical mass {total}");
-            let completion=tilted.complete_conditioned(&gold,&bytes,&reference,&keys,&logical_ids,0x51a7,43).unwrap();
-            let sampled=completion.log_probability.to_data().try_to_vec_as::<f32>().unwrap();
-            for row in 0..pairs.len() {
-                let left=binary_code(completion.assignments[row*2].as_ref().unwrap());
-                let right=binary_code(completion.assignments[row*2+1].as_ref().unwrap());
-                assert!(observed(left));let probability=expected[left*17+right];
-                assert!((f64::from(sampled[row])-probability.ln()).abs()<8e-5*(1.0+probability.ln().abs()),
-                    "sampled tilted log r differs from the exact tilted law");
-            }
-            println!("UNKNOWN_TILT cap={cap:.9} untilted={untilted:.9} lambda={lambda:.9} oracle={oracle_positives:.9}");
-        }
-    }
-
-    #[test]
-    fn unknown_count_solver_is_monotone_and_matches_enumeration_cpu() {
-        // Two root states, three slots with distinct root-conditional EMPTY probabilities.
-        let root=[0.3f64.ln(),0.7f64.ln()];
-        let empty=[[0.9,0.2],[0.5,0.6],[0.99,0.7]];
-        let table=empty.iter().flat_map(|slot|slot.map(f64::ln)).collect::<Vec<_>>();
-        for lambda in [-3.0,-0.5,0.0,0.7,4.0] {
-            let (mut numerator,mut denominator)=(0.0,0.0);
-            for z in 0..2 {for code in 0..8usize {
-                let mut weight=root[z].exp();let mut positives=0.0;
-                for (slot,probabilities) in empty.iter().enumerate() {
-                    if code>>slot&1==1 {weight*=probabilities[z]*f64::exp(lambda);} else {weight*=1.0-probabilities[z];positives+=1.0;}
-                }
-                numerator+=weight*positives;denominator+=weight;
-            }}
-            let actual=tilted_unknown_positives(&root,&table,lambda);
-            assert!((actual-numerator/denominator).abs()<1e-12,"lambda {lambda}: {actual} != {}",numerator/denominator);
-        }
-        let mut previous=f64::INFINITY;
-        for step in -60..=60 {let value=tilted_unknown_positives(&root,&table,f64::from(step)*0.5);assert!(value<=previous+1e-15);previous=value;}
-        let (lambda,achieved,clamped)=solve_unknown_empty_log_weight(&root,&table,0.4).unwrap();
-        assert!(!clamped&&(achieved-0.4).abs()<1e-9&&lambda>0.0);
-        let untilted=tilted_unknown_positives(&root,&table,0.0);
-        assert_eq!(solve_unknown_empty_log_weight(&root,&table,untilted+0.5).unwrap(),(0.0,untilted,false),"below the cap the law is unchanged");
-        let (lambda,achieved,clamped)=solve_unknown_empty_log_weight(&root,&table,0.0).unwrap();
-        assert!(clamped&&lambda==UNKNOWN_TILT_LIMIT&&achieved>0.0,"a zero cap stops at the limit with its achieved count reported");
-        assert!(solve_unknown_empty_log_weight(&root,&table,-1.0).is_err());
     }
 
     #[test]

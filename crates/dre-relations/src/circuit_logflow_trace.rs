@@ -9,6 +9,7 @@ use crate::circuit_logflow::{LogFlowGroups,cavity_reverse,logadd,logsum,reverse,
 use std::sync::Arc;
 #[path="circuit_logflow_api.rs"]
 mod api;
+pub use api::CountFlowSeeds;
 #[cfg(test)]
 #[path="circuit_logflow_tests.rs"]
 mod tests;
@@ -282,12 +283,19 @@ impl<'a> Trace<'a> {
         self.step(block,zero,groups)
     }
     fn conditioning_message(&mut self)->Node {
+        if let Some((empty,positive))=self.branch_messages() {return self.union(empty,positive);}
+        let prepared=self.prepared;let (batch,queries,states)=prepared.root.shape();let rows=batch*queries;
+        let owners=Tensor::<1,Int>::arange(0..rows as i64,&self.transition.device());
+        let local=prepared.local.emissions.each_ref().map(|value|value.clone().inner().reshape([rows,1,states]));
+        self.chain(&local,&owners)
+    }
+    /// Per-owner EMPTY and positive branch chains with evidence, `None` without a branch split.
+    fn branch_messages(&mut self)->Option<(Node,Node)> {
         let prepared=self.prepared;let (batch,queries,states)=prepared.root.shape();let rows=batch*queries;
         let owners=Tensor::<1,Int>::arange(0..rows as i64,&self.transition.device());
         let flatten=|value:LogValue<3>|value.inner().reshape([rows,1,states]);
+        let branch=prepared.spans.as_ref().map(|spans|&spans.relation).or(prepared.relation.as_ref())?;
         let local=prepared.local.emissions.each_ref().map(|value|flatten(value.clone()));
-        let branch=prepared.spans.as_ref().map(|spans|&spans.relation).or(prepared.relation.as_ref());
-        let Some(branch)=branch else {return self.chain(&local,&owners);};
         let mut empty=prepared.empty.emissions.each_ref().map(|value|flatten(value.clone()));
         empty[0]=flatten(branch[0].clone());let empty=self.chain(&empty,&owners);
         let positive=if let Some(spans)=&prepared.spans {
@@ -295,7 +303,7 @@ impl<'a> Trace<'a> {
             let weights=spans.weights.each_ref().map(|value|value.clone().inner());
             let node=self.supplied(&starts,&ends,&weights,&owners);self.add(node,flatten(branch[1].clone()))
         }else {let mut local=local;local[0]=flatten(branch[1].clone());self.chain(&local,&owners)};
-        self.union(empty,positive)
+        Some((empty,positive))
     }
     fn event_alternatives(&mut self,gold:&JointGoldEvents,log_factors:&Tensor<1>)->Node {
         let prepared=self.prepared;let call=&prepared.root.call;let (batch,queries,states)=call.shape();let rows=batch*queries;

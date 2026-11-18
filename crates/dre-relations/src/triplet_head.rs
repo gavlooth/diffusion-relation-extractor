@@ -29,7 +29,7 @@ mod triplet_logflow;
 #[path = "triplet_count.rs"]
 mod triplet_count;
 pub use triplet_count::CountSlots;
-pub use triplet_completion::{CleanCompletion,full_layout_root_identity};
+pub use triplet_completion::CleanCompletion;
 
 pub const TRIPLET_STEPS: usize = crate::diffusion_process::STEPS;
 pub const TRIPLET_DRAWS: usize = 40;
@@ -898,20 +898,11 @@ impl TripletDenoiser {
 impl TripletDenoiser {
     /// The same unrestricted joint draw and analytic bridge serve every caller.
     /// Equal current destinations are an exact no-op and draw no semantic randomness.
-    /// Returns, per owner, whether the clean draw was a positive (non-EMPTY) relation;
-    /// all false for a no-op and for padding.
     pub fn reverse_state(&self,step:&TripletStep,state:&mut FieldState,reference:&FieldReference,
-        destinations:&[usize],keys:&[Vec<u64>],logical_ids:&[usize],seed:u64,purpose:usize)->Result<Vec<bool>,String>{
-        self.reverse_state_rooted(step,state,reference,destinations,keys,logical_ids,seed,purpose,None)
-    }
-    /// `reverse_state` with each document's root identity given (H048 scheduled slot sets).
-    #[allow(clippy::too_many_arguments)]
-    pub fn reverse_state_rooted(&self,step:&TripletStep,state:&mut FieldState,reference:&FieldReference,
-        destinations:&[usize],keys:&[Vec<u64>],logical_ids:&[usize],seed:u64,purpose:usize,roots:Option<&[Vec<u64>]>)->Result<Vec<bool>,String>{
-        if state.reverse_is_noop(reference,destinations)? {return Ok(vec![false;destinations.len()]);}
-        let assignments=step.sample_clean_rooted(reference,keys,logical_ids,seed,purpose,roots)?;
-        state.bridge(&assignments,reference,destinations,keys,seed,purpose+1024)?;
-        Ok(assignments.iter().map(|assignment|assignment.as_ref().is_some_and(|assignment|assignment.relation!=state.no_relation)).collect())
+        destinations:&[usize],keys:&[Vec<u64>],logical_ids:&[usize],seed:u64,purpose:usize)->Result<(),String>{
+        if state.reverse_is_noop(reference,destinations)? {return Ok(());}
+        let assignments=step.sample_clean(reference,keys,logical_ids,seed,purpose)?;
+        state.bridge(&assignments,reference,destinations,keys,seed,purpose+1024)
     }
 }
 

@@ -156,31 +156,35 @@ fn event_nll(step: &TripletStep, specs: impl IntoIterator<Item=EventSpec>) -> Te
 }
 
 struct PreparedTargets {
-    document: Document,
     targets: Vec<GoldTriplet>,
-    inventory: MatchingInventory,
+    /// Per target, every grounded raw value of its gold alternatives.
+    values: Vec<BTreeSet<TripletValue>>,
     /// Every legal raw byte and NONE, with their token/offset encodings.
     points: Vec<(Option<usize>, Vec<PointerEndpoint>)>,
     /// Per target and endpoint field, the raw bytes of all gold alternatives.
     gold_points: Vec<[BTreeSet<usize>; 4]>,
-    events: Option<AssignedEvents>,
+    /// Exhaustive inventories observe the exact count; partial ones only C >= L.
+    exhaustive: bool,
+    /// The gold-prefix event fixed at call one: event i is slot i's matched gold fact.
+    events: Option<RawEvents>,
 }
 
-/// Teacher-forced gold likelihood of one proposed-mode extraction, measured step by step.
+/// Teacher-forced gold likelihood of one extraction under the count node (design §23),
+/// measured call by call. Gold facts take the prefix slots 0..L-1 (matched at call one), and
+/// the observed event is B = {C = L or C >= L, slot i in its gold event for i < L}.
 pub(crate) struct GoldLikelihoodRun<'a> {
-    config: &'a RelationExtractorConfig,
     example: &'a ProductionExample,
-    slots: usize,
     targets: Option<PreparedTargets>,
     result: DocumentGoldLikelihood,
 }
 
 impl<'a> GoldLikelihoodRun<'a> {
-    /// Forms training's gold targets on the extraction's single-document source context.
-    pub(crate) fn new(config: &'a RelationExtractorConfig, example: &'a ProductionExample,
-        context: &SourcePointerContext, slots: usize) -> Self {
+    /// Forms training's gold targets on the extraction's single-document source context;
+    /// `capacity` is the layout's slot capacity Q.
+    pub(crate) fn new(config: &RelationExtractorConfig, example: &'a ProductionExample,
+        context: &SourcePointerContext, capacity: usize) -> Self {
         let started = Instant::now();
-        let document = Document { example: 0, row: 0, document: 0, first_token: 0, queries: 0..slots };
+        let document = Document { example: 0, row: 0, document: 0, first_token: 0, queries: 0..capacity };
         let mut result = DocumentGoldLikelihood::default();
         let targets = match gold_triplets(example, config, context, &document) {
             Err(error) => { result.unavailable = Some(error); None }
@@ -198,21 +202,32 @@ impl<'a> GoldLikelihoodRun<'a> {
                     .map(|alternative| context.raw_offset(0, PointerEndpoint {
                         token: alternative.tokens[field + 1], byte_offset: alternative.bytes[field],
                     }).expect("gold alternatives are grounded source endpoints")).collect())).collect();
-                let inventory = matching_inventory(context, std::slice::from_ref(&document), std::slice::from_ref(&targets), slots);
+                let values = targets.iter().map(|target| gold_candidates(context, &document, target).into_iter()
+                    .map(|candidate| candidate.value).collect()).collect();
                 let mut points=points.into_iter().map(|(raw,encodings)|(Some(raw),encodings)).collect::<Vec<_>>();
                 points.push((None,vec![PointerEndpoint{token:context.none,byte_offset:0}]));
-                Some(PreparedTargets { document, targets, inventory, points, gold_points, events: None })
+                Some(PreparedTargets { targets, values, points, gold_points,
+                    exhaustive: unmatched_empty_known(&example.record.source), events: None })
             }
         };
         result.seconds += started.elapsed().as_secs_f64();
-        Self { config, example, slots, targets, result }
+        Self { example, targets, result }
     }
 
-    /// Measure one actual extraction step. Step one also fixes training's circuit assignment
-    /// from the same step-one frame and retained-pool source that training matches against.
-    pub(crate) fn measure(&mut self, step_number: usize, step: &TripletStep, pool: &GpuCandidatePool) {
+    /// Slots a call's diagnostic set needs: the gold prefix 0..L.
+    pub(crate) fn prefix_slots(&self) -> usize { self.targets.as_ref().map_or(0, |prepared| prepared.targets.len()) }
+
+    /// Diagnostic-only work done by the caller for this measurement (a larger slot set).
+    pub(crate) fn add_seconds(&mut self, seconds: f64) { self.result.seconds += seconds; }
+
+    /// Measure one actual extraction call on a slot set holding at least the gold prefix:
+    /// `frame` and its count `view` (same materialised slots as the call), the set's `pool`
+    /// and `context`, and the call's count-node `inputs`. Call one also fixes the prefix
+    /// matching from the same frame and retained-pool source that training matches against.
+    pub(crate) fn measure(&mut self, step_number: usize, frame: &TripletStep, view: &TripletStep, pool: &GpuCandidatePool,
+        context: &SourcePointerContext, inputs: &CountInputs) {
         let started = Instant::now();
-        if let Err(error) = self.measure_step(step_number, step, pool) {
+        if let Err(error) = self.measure_step(step_number, frame, view, pool, context, inputs) {
             self.result.unavailable = Some(error);
             self.targets = None;
         }
@@ -220,7 +235,7 @@ impl<'a> GoldLikelihoodRun<'a> {
     }
 
     /// Attribute fixed gold losses in inference order without adding gold proposals.
-    pub(crate) fn measure_projection(&mut self,step:usize,_frame:&TripletStep,pool:&GpuCandidatePool,
+    pub(crate) fn measure_projection(&mut self,step:usize,pool:&GpuCandidatePool,
         records:&[(usize,TripletCandidate,f32)],empty:&[f32],chosen:&[Option<TripletCandidate>]){
         let started=Instant::now();
         let Some(prepared)=self.targets.as_ref()else{return};
@@ -230,9 +245,7 @@ impl<'a> GoldLikelihoodRun<'a> {
         };
         let mut best_by_owner=vec![f32::NEG_INFINITY;empty.len()];
         for (owner,_,logp) in records{if *logp>best_by_owner[*owner]{best_by_owner[*owner]=*logp;}}
-        for (target,triple) in self.result.triples.iter().enumerate(){
-            let values=prepared.inventory.documents[0].positive[target].iter().flatten()
-                .map(|&index|prepared.inventory.records[index].1.value).collect::<BTreeSet<_>>();
+        for (values,triple) in prepared.values.iter().zip(&self.result.triples){
             let present=proposals.iter().any(|(_,candidate)|values.contains(&candidate.value));
             let best=records.iter().filter(|(_,candidate,_)|values.contains(&candidate.value))
                 .map(|(owner,_,logp)|(*logp-empty[*owner],*logp))
@@ -249,9 +262,9 @@ impl<'a> GoldLikelihoodRun<'a> {
                 best_slot_log_odds:best.map(|(odds,_)|odds).filter(|odds|odds.is_finite()),
                 loss_reason:if selected{None}else if values.is_empty(){Some("not_representable")}else if !present{Some("proposal_missing")}
                     else if !beats_empty{Some("does_not_beat_empty")}
-                    else if !selected&&!slot_best{Some("another_positive_tuple_ranks_higher")}
-                    else if !selected&&!unopposed{Some("positive_tuple_tie_or_final_selection")}
-                    else if !selected{Some("duplicate_or_ontology_selection")}else{None},
+                    else if !slot_best{Some("another_positive_tuple_ranks_higher")}
+                    else if !unopposed{Some("positive_tuple_tie_or_final_selection")}
+                    else{Some("duplicate_or_ontology_selection")},
             });
         }
         self.result.seconds+=started.elapsed().as_secs_f64();
@@ -259,25 +272,28 @@ impl<'a> GoldLikelihoodRun<'a> {
 
     pub(crate) fn finish(self) -> DocumentGoldLikelihood { self.result }
 
-    fn measure_step(&mut self, step_number: usize, step: &TripletStep, pool: &GpuCandidatePool) -> Result<(), String> {
+    fn measure_step(&mut self, step_number: usize, frame: &TripletStep, view: &TripletStep, pool: &GpuCandidatePool,
+        context: &SourcePointerContext, inputs: &CountInputs) -> Result<(), String> {
         let Some(prepared) = self.targets.as_mut() else { return Ok(()) };
-        let documents = std::slice::from_ref(&prepared.document);
-        let examples = std::slice::from_ref(self.example);
-        let gold = std::slice::from_ref(&prepared.targets);
-        let roots = (!prepared.targets.is_empty())
-            .then(|| step.candidate_root_log_ratios(pool, &prepared.inventory.records));
+        let gold = prepared.targets.len();
+        let slots = frame.hidden.dims()[1];
+        if slots < gold || frame.hidden.dims()[0] != 1 { return Err("the diagnostic slot set must hold the gold prefix of one document".into()); }
+        let device = frame.hidden.device();
         if step_number == 1 {
-            let assignment = match &roots {
-                None => Vec::new(),
-                Some(roots) => matching(step,documents,gold,examples,&prepared.inventory,roots)?.remove(0),
+            let assignment = if gold == 0 { Vec::new() } else {
+                let document = Document { example: 0, row: 0, document: 0, first_token: 0, queries: 0..gold };
+                let inventory = matching_inventory(context, std::slice::from_ref(&document), std::slice::from_ref(&prepared.targets), slots);
+                let roots = frame.candidate_root_log_ratios(pool, &inventory.records);
+                matching(frame, std::slice::from_ref(&document), std::slice::from_ref(&prepared.targets),
+                    std::slice::from_ref(self.example), &inventory, &roots)?.remove(0)
             };
-            prepared.events = Some(assigned_events(documents, gold, std::slice::from_ref(&assignment), examples,
-                self.slots, self.config.no_relation_label()));
+            let mut events = RawEvents::default();
+            push_prefix_events(&mut events, &prepared.targets, &assignment, |slot| slot);
+            prepared.events = Some(events);
             self.result.training_assignment = assignment;
         }
-        let events = prepared.events.as_ref().ok_or("gold likelihood must start at step one")?;
-        let fixed = events.with_empty.as_ref().unwrap_or(&events.positive);
-        let value = serde_json::to_value(fixed).expect("canonical observed event serializes");
+        let events = prepared.events.as_ref().ok_or("gold likelihood must start at call one")?;
+        let value = serde_json::json!({"prefix_events": events, "count": if prepared.exhaustive {"exactly_prefix"} else {"at_least_prefix"}});
         let bytes = serde_json::to_vec(&value).expect("canonical observed event serializes");
         let digest = dre_text::source::sha256_hex(&dre_text::source::sha256(&bytes));
         if let Some(previous) = self.result.fixed_events.as_ref() {
@@ -286,33 +302,27 @@ impl<'a> GoldLikelihoodRun<'a> {
             self.result.fixed_events = Some(value);
         }
         self.result.fixed_event_sha256_by_step.push(digest);
-        let [positive_nll,empty_nll] = document_event_losses(step,events,documents,1);
-        let joint_nll=positive_nll.clone()+empty_nll.clone();
-        let Some(roots) = roots else {
-            let values=host(Tensor::cat(vec![joint_nll,positive_nll,empty_nll],0));
-            self.result.joint_nll.push(values[0]);
-            self.result.positive_nll.push(values[1]);
-            self.result.conditional_empty_nll.push(values[2]);
-            return Ok(());
+        let prefix = if gold == 0 { Vec::new() } else {
+            host_rows(host(frame.count_raw_event_factors(&events.tensors(&device), &events.bytes)), inputs.roots())
         };
-        let posterior = step.prepared().root_log_posterior();
-        let branches = posterior.dims()[2];
-        let records = prepared.inventory.records.len();
-        let packed = host(Tensor::cat(vec![joint_nll,positive_nll,empty_nll,posterior.reshape([branches]), roots.reshape([records * branches])], 0));
-        self.result.joint_nll.push(packed[0]);
-        self.result.positive_nll.push(packed[1]);self.result.conditional_empty_nll.push(packed[2]);
-        let posterior = packed[3..3 + branches].iter().map(|&value| f64::from(value)).collect::<Vec<_>>();
-        let (positive, _) = matching_raw_roots(&prepared.inventory, &packed[3 + branches..], branches);
-        let slots = self.slots;
-        let joint = |target: usize, slot: usize| host_log_union(posterior.iter().zip(&positive[target * slots + slot])
-            .map(|(root, event)| root + event));
-        let best = (0..prepared.targets.len()).map(|target| (0..slots)
-            .max_by(|&a, &b| joint(target, a).total_cmp(&joint(target, b)).then(b.cmp(&a)))
-            .expect("documents have slots")).collect::<Vec<_>>();
+        let observed = ObservedCount::new(inputs.capacity(), prefix, prepared.exhaustive);
+        let positive = -inputs.event_log_probability(&observed.partial);
+        let joint = -inputs.event_log_probability(&observed.exact);
+        self.result.joint_nll.push(joint as f32);
+        self.result.positive_nll.push(positive as f32);
+        self.result.conditional_empty_nll.push((joint - positive) as f32);
+        if gold == 0 { return Ok(()); }
+
+        // Under the count node, slot i holds a tuple with probability Σ_z P(z, C > i) q_i(t | z):
+        // the count view's single-slot event. The best slot maximises it (lowest slot on ties).
+        let complete = host(event_nll(view, prepared.targets.iter().flat_map(|target| (0..slots).map(move |slot|
+            (slot, RawEvents::projected_alternatives(&target.alternatives, COMPLETE_EVENT).collect(), COMPLETE_EVENT)))));
+        let best = complete.chunks_exact(slots).map(|row| (0..slots)
+            .min_by(|&a, &b| row[a].total_cmp(&row[b]).then(a.cmp(&b))).expect("documents have slots")).collect::<Vec<_>>();
 
         // Nested gold-prefix events at the best and the training slot, then rank candidates.
         let ranked = RANKED_STEPS.contains(&step_number);
-        let relations = step.relation_logits.dims()[2];
+        let relations = view.relation_logits.dims()[2];
         let assignment = &self.result.training_assignment;
         let prefix_specs = prepared.targets.iter().zip(&best).zip(assignment).flat_map(|((target, &slot), &training)|
             [slot, training].into_iter().flat_map(move |owner| (1..=5).map(move |fields| {
@@ -325,9 +335,9 @@ impl<'a> GoldLikelihoodRun<'a> {
                 tokens: [relation, 0, 0, 0, 0], bytes: Vec::new(),
             }], RELATION_ONLY_EVENT)).chain((1..=4).flat_map(move |field|
                 endpoint_candidates(slot, &target.alternatives, field, points))));
-        let nll = host(event_nll(step, prefix_specs.chain(rank_specs)));
+        let nll = host(event_nll(view, prefix_specs.chain(rank_specs)));
 
-        let (prefix, candidates) = nll.split_at(prepared.targets.len() * 10);
+        let (prefix, candidates) = nll.split_at(gold * 10);
         let mut candidates = candidates.iter().map(|&value| -value);
         for (index, target) in prepared.targets.iter().enumerate() {
             let prefix = &prefix[index * 10..index * 10 + 10];

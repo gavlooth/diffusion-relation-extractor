@@ -187,23 +187,23 @@ impl GpuCandidatePool {
             valid:boolean(active,[owners,1],device),feature_tokens:Tensor::zeros([owners,1,4],device),
             feature_bytes:Tensor::<3,Int>::zeros([owners,1,4],device).cast(burn::tensor::IntDType::I64),no_relation,sampling:OnceLock::new() }
     }
-    /// The pool on another set of the same document's slots: `rows[owner]` names the owner
-    /// whose retained proposals continue; `None` starts with only the EMPTY row, like `new`.
+    /// The pool on another set of the same documents' slots: `rows[owner]` names the owner
+    /// whose retained proposals continue; `None` starts the owner as `new` does (only the EMPTY
+    /// row for a real slot, nothing for a padding owner).
     pub fn carried(&self,plan:&SlotPlan,rows:&[Option<usize>])->Self {
         let owners=plan.batch()*plan.slots_per_row();assert_eq!(rows.len(),owners);
-        assert_eq!(plan.slot_count(),owners,"carried pools have no padding owners");
         let [old,capacity]=self.valid.dims();let device=self.valid.device();
-        let index=int(rows.iter().map(|row|row.map_or(old,|row|{assert!(row<old);row}) as i32).collect(),[owners],&device);
-        let pad=|row:Tensor<3,Int>|if capacity==1 {row} else {
-            Tensor::cat(vec![row.clone(),row.zeros_like().repeat_dim(1,capacity-1)],1)};
-        let rows3=|current:&Tensor<3,Int>,fresh:Tensor<3,Int>|Tensor::cat(vec![current.clone(),pad(fresh)],0).select(0,index.clone());
-        let first=|tensor:Tensor<3,Int>|tensor.slice([0..1]);
-        let valid=Tensor::cat(vec![self.valid.clone(),boolean((0..capacity).map(|column|column==0).collect(),[1,capacity],&device)],0)
-            .select(0,index.clone());
+        let index=int(rows.iter().enumerate().map(|(owner,row)|row.map_or(old+owner,|row|{assert!(row<old);row}) as i32).collect(),[owners],&device);
         let blank=Self::new(plan,self.no_relation,&device);
-        Self {coordinates:rows3(&self.coordinates,first(blank.coordinates)),byte_offsets:rows3(&self.byte_offsets,first(blank.byte_offsets)),
-            raw_spans:rows3(&self.raw_spans,first(blank.raw_spans)),valid,
-            feature_tokens:rows3(&self.feature_tokens,first(blank.feature_tokens)),feature_bytes:rows3(&self.feature_bytes,first(blank.feature_bytes)),
+        let pad=|fresh:Tensor<3,Int>|if capacity==1 {fresh} else {
+            Tensor::cat(vec![fresh.clone(),fresh.slice([0..owners,0..1]).zeros_like().repeat_dim(1,capacity-1)],1)};
+        let rows3=|current:&Tensor<3,Int>,fresh:Tensor<3,Int>|Tensor::cat(vec![current.clone(),pad(fresh)],0).select(0,index.clone());
+        let fresh_valid=if capacity==1 {blank.valid.clone()} else {
+            Tensor::cat(vec![blank.valid.clone(),boolean(vec![false;owners*(capacity-1)],[owners,capacity-1],&device)],1)};
+        let valid=Tensor::cat(vec![self.valid.clone(),fresh_valid],0).select(0,index.clone());
+        Self {coordinates:rows3(&self.coordinates,blank.coordinates),byte_offsets:rows3(&self.byte_offsets,blank.byte_offsets),
+            raw_spans:rows3(&self.raw_spans,blank.raw_spans),valid,
+            feature_tokens:rows3(&self.feature_tokens,blank.feature_tokens),feature_bytes:rows3(&self.feature_bytes,blank.feature_bytes),
             no_relation:self.no_relation,sampling:OnceLock::new()}
     }
     pub fn capacity(&self)->usize { self.valid.dims()[1] }

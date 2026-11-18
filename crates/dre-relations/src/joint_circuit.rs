@@ -22,6 +22,7 @@ mod document_sum;
 #[path="circuit_logflow_trace.rs"]
 mod logflow_trace;
 pub use crate::circuit_logflow::LogCircuitFlows;
+pub use logflow_trace::CountFlowSeeds;
 
 use burn::module::Param;
 use burn::nn::{Initializer, Linear, LinearConfig};
@@ -215,6 +216,8 @@ impl JointGoldEvents {
     pub fn coordinates(&self) -> &[i64] { &self.host_values }
     pub fn alternative_groups(&self) -> &[i64] { &self.host_group }
     pub fn known_fields(&self) -> &[bool] { &self.host_known }
+    /// Owner of every event group.
+    pub fn group_owners(&self) -> &[i64] { &self.host_owner }
 
     pub fn from_host(query: Vec<i64>, values: Vec<i64>, group: Vec<i64>, known: Vec<bool>,
         groups: usize, device: &Device) -> Self {
@@ -2584,7 +2587,7 @@ impl PreparedSharedRoot {
                 &document_uniforms.clone().inner(),&slot_uniforms.clone().inner(),&event_uniforms.clone().inner());
         }
         let root=&self.root;
-        let (batch,queries,states)=root.call.shape();
+        let (batch,queries,_)=root.call.shape();
         let owners=batch*queries;
         let branches=root.document_logits.dims()[2];
         let device=root.call.initial.device();
@@ -2607,8 +2610,53 @@ impl PreparedSharedRoot {
             .reshape([batch*root.documents,1,branches]);
         let (z,root_valid)=categorical(&root_scores,document_uniforms.clone().inner().reshape([batch*root.documents,1,1]));
         let z=z.reshape([batch*root.documents,1]).select(0,root.slot_document.clone()).reshape([owners,1,1]);
-        let mut valid=root_valid.reshape([batch*root.documents,1]).select(0,root.slot_document.clone())
+        let valid=root_valid.reshape([batch*root.documents,1]).select(0,root.slot_document.clone())
             .reshape([owners,1,1]).bool_and(root.call.missing.clone().inner().reshape([owners,1,1]).bool_not());
+        self.sample_event_at(gold,single,alternatives,z,valid,slot_uniforms,event_uniforms)
+    }
+
+    /// `sample_event` with each document's root given, `roots[row * documents + document]`
+    /// (H049: drawn jointly with the count by the count node). Owners without an event draw
+    /// from their root-conditional leaf.
+    pub fn sample_event_given_roots(&self,gold:&JointGoldEvents,log_factors:&Tensor<1>,roots:&[usize],
+        slot_uniforms:&Tensor<3>,event_uniforms:&Tensor<1>)->(CircuitSamples,Tensor<1,Int>) {
+        if self.root.call.initial.device().is_autodiff() {
+            return self.without_autodiff().sample_event_given_roots(gold,&log_factors.clone().inner(),roots,
+                &slot_uniforms.clone().inner(),&event_uniforms.clone().inner());
+        }
+        let root=&self.root;
+        let (batch,queries,_)=root.call.shape();
+        let owners=batch*queries;
+        let device=root.call.initial.device();
+        assert_eq!(roots.len(),batch*root.documents);
+        assert!(roots.iter().all(|&z|z<root.document_logits.dims()[2]));
+        assert_eq!(slot_uniforms.dims(),[batch,queries,CIRCUIT_FIELDS]);
+        assert_eq!(event_uniforms.dims(),[owners]);
+        let count=gold.host_query.len();
+        assert_eq!(log_factors.dims(),[count]);
+        assert!(gold.groups>0,"an evented draw needs at least one event");
+        let z=int(roots.iter().map(|&z|z as i32).collect(),[batch*root.documents],&device)
+            .select(0,root.slot_document.clone()).reshape([owners,1,1]);
+        let valid=root.call.missing.clone().inner().reshape([owners,1,1]).bool_not();
+        let known:Vec<bool>=gold.host_group.iter().flat_map(|&group|
+            gold.host_known[group as usize*CIRCUIT_FIELDS..(group as usize+1)*CIRCUIT_FIELDS].iter().copied()).collect();
+        let single=JointGoldEvents::from_host(gold.host_query.as_ref().clone(),gold.host_values.as_ref().clone(),
+            (0..count as i64).collect(),known,count,&device);
+        let alternatives=self.event_messages(&single,log_factors);
+        self.sample_event_at(gold,single,alternatives,z,valid,slot_uniforms,event_uniforms)
+    }
+
+    /// One alternative per evented owner given its root `z` `[owners,1,1]`, then the local draw
+    /// conditioned on it; `valid` `[owners,1,1]` marks drawable owners.
+    #[allow(clippy::too_many_arguments)]
+    fn sample_event_at(&self,gold:&JointGoldEvents,single:JointGoldEvents,alternatives:LogValue<2>,z:Tensor<3,Int>,
+        mut valid:Tensor<3,Bool>,slot_uniforms:&Tensor<3>,event_uniforms:&Tensor<1>)->(CircuitSamples,Tensor<1,Int>) {
+        let root=&self.root;
+        let (batch,queries,states)=root.call.shape();
+        let owners=batch*queries;
+        let branches=root.document_logits.dims()[2];
+        let device=root.call.initial.device();
+        let count=gold.host_query.len();
         let owner=gold.query.clone();
         let alternative_mass=crate::circuit_event_reduce::axis(
             self.rho.clone().reshape([owners,branches,states]).select(0,owner.clone())

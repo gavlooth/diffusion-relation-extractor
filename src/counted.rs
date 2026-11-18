@@ -1,0 +1,223 @@
+//! H049 diffused slot count on slot sets (docs/true_soft_diffusion_design.md §23), shared by
+//! extraction and training's own branch so both use the same births and removals (D6).
+//!
+//! Every document keeps a count field (`CountState`). Its slot set is the logical prefix
+//! 0..size: the first M = M(c_j) slots carry a state, the others are hidden at H. Rows above M
+//! are either phase-2 rows (computed so the clean draw has slots below C*) or the single
+//! placeholder that gives a document with M = 0 its root prior. Physical owner order inside a
+//! row is document order, then logical slot. Padding owners exist when rows differ in size.
+use burn::prelude::*;
+use dre_core::DocumentLayout;
+use dre_relations::{SlotPlan,SlotTensors,SourcePointerContext};
+use dre_relations::count_field::{CountLaw,CountRandom,CountState};
+use dre_relations::count_node::{CountEvent,CountInputs,CountPosterior};
+use dre_relations::field_state::{FieldAssignment,FieldReference,FieldState};
+use dre_relations::joint_circuit::RelationDomains;
+use dre_relations::pointer::PointerEndpoint;
+use dre_relations::triplet_head::{GpuCandidatePool,TripletStep};
+use crate::train::count_network::{CountInput,CountNetwork};
+use std::sync::Arc;
+
+/// Keyed host streams of the count field (`CountRandom` purposes).
+pub(crate) const COUNT_DRAW_PURPOSE:usize=1;
+pub(crate) const COUNT_BRIDGE_PURPOSE:usize=2;
+pub(crate) const COUNT_CORRUPTION_PURPOSE:usize=3;
+pub(crate) const COUNT_COMPLETION_PURPOSE:usize=4;
+/// Offset of the slot bridge's noise purpose from the clean draw's, as in `reverse_state`.
+const BRIDGE_PURPOSE_OFFSET:usize=1024;
+
+/// One document's slot set: logical slots 0..size, the first `materialised` with a state.
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub(crate) struct SetSize {pub size:usize,pub materialised:usize}
+impl SetSize {
+    /// The set a count state asks for: its materialised prefix, at least one row.
+    pub(crate) fn of(count:&CountState)->Self {let materialised=count.materialised();Self {size:materialised.max(1),materialised}}
+}
+
+/// What every slot set of one batch is built from.
+pub(crate) struct SetSource<'a> {
+    pub layout:&'a DocumentLayout,
+    /// Source context of the batch; its own slot rows are replaced.
+    pub source:&'a SourcePointerContext,
+    /// Legal relation labels per `(row, document)`.
+    pub allowed:Vec<(usize,usize,Vec<usize>)>,
+    pub labels:usize,
+    pub no_relation:usize,
+    pub device:Device,
+}
+
+pub(crate) struct SlotSets {
+    pub plan:SlotPlan,pub slots:SlotTensors,pub context:SourcePointerContext,pub domains:RelationDomains,
+    pub reference:FieldReference,pub logical_ids:Vec<usize>,
+    /// `[row][document]`.
+    pub sizes:Vec<Vec<SetSize>>,
+    /// First owner of every document, `[row][document]`.
+    first:Vec<Vec<usize>>,
+}
+
+impl SetSource<'_> {
+    pub(crate) fn sets(&self,sizes:Vec<Vec<SetSize>>)->Result<SlotSets,String> {
+        if sizes.iter().flatten().any(|size|size.size==0||size.materialised>size.size) {
+            return Err("a slot set needs at least one slot and contains its materialised prefix".into());
+        }
+        let ids=sizes.iter().map(|row|row.iter().map(|size|(0..size.size).collect()).collect()).collect::<Vec<Vec<Vec<usize>>>>();
+        let plan=SlotPlan::logical(self.layout,&ids).map_err(|error|format!("{error:?}"))?;
+        let context=self.source.with_plan(&plan)?;
+        let domains=RelationDomains::new(&plan,&self.allowed,self.labels,self.no_relation,&self.device)?;
+        let queries=plan.slots_per_row();
+        let mut first=Vec::with_capacity(sizes.len());let mut flags=vec![false;plan.batch()*queries];
+        let mut logical_ids=vec![0;plan.batch()*queries];
+        for (row,documents) in sizes.iter().enumerate() {
+            let mut offset=0;let mut starts=Vec::with_capacity(documents.len());
+            for size in documents {
+                starts.push(row*queries+offset);
+                for slot in 0..size.size {
+                    flags[row*queries+offset+slot]=slot<size.materialised;logical_ids[row*queries+offset+slot]=slot;
+                }
+                offset+=size.size;
+            }
+            first.push(starts);
+        }
+        let reference=FieldReference::new(&plan,&context)?.with_materialised(flags)?;
+        Ok(SlotSets {slots:plan.tensors(&self.device),plan,context,domains,reference,logical_ids,sizes,first})
+    }
+}
+
+impl SlotSets {
+    pub(crate) fn owner(&self,row:usize,document:usize,slot:usize)->Option<usize> {
+        (slot<self.sizes[row][document].size).then(||self.first[row][document]+slot)
+    }
+    pub(crate) fn owners(&self)->usize {self.plan.batch()*self.plan.slots_per_row()}
+    /// Owners of one document in logical order.
+    pub(crate) fn document_owners(&self,row:usize,document:usize)->std::ops::Range<usize> {
+        self.first[row][document]..self.first[row][document]+self.sizes[row][document].size
+    }
+    fn documents(&self)->impl Iterator<Item=(usize,usize)>+'_ {
+        self.sizes.iter().enumerate().flat_map(|(row,documents)|(0..documents.len()).map(move |document|(row,document)))
+    }
+    /// Owners of `previous` whose state continues here: slots materialised in both sets.
+    pub(crate) fn state_rows(&self,previous:&Self)->Vec<Option<usize>> {
+        let mut rows=vec![None;self.owners()];
+        for (row,document) in self.documents() {
+            let kept=self.sizes[row][document].materialised.min(previous.sizes[row][document].materialised);
+            for slot in 0..kept {rows[self.first[row][document]+slot]=previous.owner(row,document,slot);}
+        }
+        rows
+    }
+    /// Owners of `previous` whose proposals continue here: slots present in both sets.
+    pub(crate) fn pool_rows(&self,previous:&Self)->Vec<Option<usize>> {
+        let mut rows=vec![None;self.owners()];
+        for (row,document) in self.documents() {
+            for slot in 0..self.sizes[row][document].size {rows[self.first[row][document]+slot]=previous.owner(row,document,slot);}
+        }
+        rows
+    }
+    pub(crate) fn hidden_state(&self,source:&SetSource<'_>)->Result<FieldState,String> {
+        FieldState::hidden(&self.plan,&self.domains,&self.reference,source.labels,source.no_relation)
+    }
+    /// This batch on `sizes`, carrying the state of slots materialised in both and the
+    /// proposals of slots present in both. Newly present rows start all-hidden at H.
+    pub(crate) fn moved(&self,source:&SetSource<'_>,sizes:Vec<Vec<SetSize>>,state:&FieldState,pool:&GpuCandidatePool)
+        ->Result<(Self,FieldState,GpuCandidatePool),String> {
+        let next=source.sets(sizes)?;
+        let state=state.carried(next.hidden_state(source)?,&next.state_rows(self))?;
+        let pool=pool.carried(&next.plan,&next.pool_rows(self));
+        Ok((next,state,pool))
+    }
+}
+
+/// One document's count field and the detached inputs of its count network.
+#[derive(Debug,Clone)]
+pub(crate) struct DocumentCount {pub state:CountState,pub features:Vec<f32>,pub tokens:usize,pub key:u64}
+impl DocumentCount {
+    pub(crate) fn hidden(capacity:usize,features:Vec<f32>,tokens:usize,key:u64)->Result<Self,String> {
+        Ok(Self {state:CountState::hidden(capacity,Arc::new(CountLaw::prior(capacity,tokens)))?,features,tokens,key})
+    }
+    pub(crate) fn input(&self)->CountInput<'_> {CountInput {features:&self.features,tokens:self.tokens,summary:self.state.summary()}}
+}
+
+/// Count-node inputs of every document at this call: slot masses read from `frame` on `sets`,
+/// κ from the count network and count evidence τ log Z_c. `[row][document]`.
+pub(crate) fn count_inputs(frame:&TripletStep,sets:&SlotSets,counts:&[Vec<DocumentCount>],network:&CountNetwork)
+    ->Result<Vec<Vec<CountInputs>>,String> {
+    let slots=frame.count_slots(&sets.reference,&sets.logical_ids)?;
+    if slots.len()!=counts.len()||slots.iter().zip(counts).any(|(a,b)|a.len()!=b.len()) {return Err("count inputs need one count field per document".into());}
+    slots.iter().zip(counts).map(|(row,counts)|row.iter().zip(counts).map(|(slots,count)|{
+        if slots.positive.len()!=count.state.materialised() {return Err("count readout differs from the count state's materialised slots".into());}
+        let kappa=network.kappa(&count.input(),count.state.capacity())?;
+        let evidence=count.state.soft_log().into_iter().map(|value|network.tau()*value).collect();
+        slots.inputs(kappa,evidence)
+    }).collect()).collect()
+}
+
+/// The unconstrained count-node law of every document and its draw `(z, C*)`, keyed by the
+/// document and the count's current time.
+pub(crate) fn count_draws(inputs:&[Vec<CountInputs>],counts:&[Vec<DocumentCount>],seed:u64)
+    ->Result<(Vec<Vec<CountPosterior>>,Vec<Vec<(usize,usize)>>),String> {
+    let mut posteriors=Vec::with_capacity(inputs.len());let mut draws=Vec::with_capacity(inputs.len());
+    for (row,counts) in inputs.iter().zip(counts) {
+        let mut row_posteriors=Vec::with_capacity(row.len());let mut row_draws=Vec::with_capacity(row.len());
+        for (inputs,count) in row.iter().zip(counts) {
+            let posterior=inputs.posterior(&CountEvent::unconstrained(inputs.capacity()));
+            let uniform=CountRandom::new(count.key,seed,COUNT_DRAW_PURPOSE,count.state.time()).uniform();
+            row_draws.push(posterior.draw(uniform).ok_or("the count node has no mass")?);
+            row_posteriors.push(posterior);
+        }
+        posteriors.push(row_posteriors);draws.push(row_draws);
+    }
+    Ok((posteriors,draws))
+}
+
+/// Sizes that also hold slots `0..minimum` (phase 2), or `None` when every set already does.
+pub(crate) fn extended_sizes(sets:&SlotSets,minimum:&[Vec<usize>])->Option<Vec<Vec<SetSize>>> {
+    let sizes=sets.sizes.iter().zip(minimum).map(|(row,minimum)|row.iter().zip(minimum)
+        .map(|(size,&minimum)|SetSize {size:size.size.max(minimum),..*size}).collect::<Vec<_>>()).collect::<Vec<_>>();
+    (sizes!=sets.sizes).then_some(sizes)
+}
+
+/// Births and removals of one reverse call, per document.
+#[derive(Debug,Clone,Copy,Default,PartialEq,Eq)]
+pub(crate) struct Moves {pub births:usize,pub removals:usize}
+
+/// Reverse one call (design §23, "exact reverse posterior"): draw the clean document given each
+/// moving document's `(z, C*)` from `frame`, bridge the count to the next time, rebuild the
+/// slot sets on the new materialised prefix and bridge every materialised slot to that time.
+/// Survivors continue their state; newborns bridge from H (their forward marginal); removed
+/// slots lose state and proposals. `choices[row][document] = None` keeps a document unchanged.
+/// `purpose` keys the slot draws and bridge noise (with field times); count streams are keyed by time.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn reverse_call(frame:&TripletStep,sets:&SlotSets,state:&FieldState,pool:&GpuCandidatePool,
+    counts:&mut [Vec<DocumentCount>],choices:&[Vec<Option<(usize,usize)>>],keys:&[Vec<u64>],seed:u64,purpose:usize,
+    source:&SetSource<'_>)->Result<(SlotSets,FieldState,GpuCandidatePool,Vec<Vec<Moves>>),String> {
+    let draws=choices.iter().map(|row|row.iter().map(|choice|choice.unwrap_or((0,0))).collect()).collect::<Vec<Vec<_>>>();
+    let assignments=frame.sample_clean_counted(&sets.reference,&draws,keys,&sets.logical_ids,seed,purpose)?;
+    let mut sizes=sets.sizes.clone();let mut moves=vec![Vec::new();sets.sizes.len()];let mut times=vec![Vec::new();sets.sizes.len()];
+    for (row,documents) in choices.iter().enumerate() {for (document,choice) in documents.iter().enumerate() {
+        let count=&mut counts[row][document];let time=count.state.time();
+        let Some((_,drawn))=*choice else {moves[row].push(Moves::default());times[row].push(None);continue;};
+        if time==0 {return Err("a clean count cannot move further".into());}
+        count.state.bridge(drawn,time-1,&mut CountRandom::new(count.key,seed,COUNT_BRIDGE_PURPOSE,time))?;
+        let (before,after)=(sets.sizes[row][document].materialised,count.state.materialised());
+        moves[row].push(Moves {births:after.saturating_sub(before),removals:before.saturating_sub(after)});
+        sizes[row][document]=SetSize::of(&count.state);times[row].push(Some(time-1));
+    }}
+    let (next,mut next_state,next_pool)=sets.moved(source,sizes,state,pool)?;
+    let current=next_state.noise_indices();
+    let mut destinations=current.clone();let mut clean=vec![None;next.owners()];
+    let empty=FieldAssignment {relation:source.no_relation,endpoints:[PointerEndpoint {token:0,byte_offset:0};4]};
+    for (row,documents) in times.iter().enumerate() {for (document,time) in documents.iter().enumerate() {
+        let Some(time)=*time else {continue;};
+        for slot in 0..next.sizes[row][document].materialised {
+            let owner=next.owner(row,document,slot).expect("materialised slot is present");
+            destinations[owner]=time;
+            clean[owner]=Some(match sets.owner(row,document,slot) {
+                Some(previous)=>assignments[previous].clone().ok_or("clean draw missing for a present slot")?,
+                // Not in this call, so at or above C*: EMPTY.
+                None=>empty.clone(),
+            });
+        }
+    }}
+    next_state.bridge(&clean,&next.reference,&destinations,keys,seed,purpose+BRIDGE_PURPOSE_OFFSET)?;
+    debug_assert!(next_state.noise_indices().iter().zip(&current).all(|(after,before)|after<=before));
+    Ok((next,next_state,next_pool,moves))
+}

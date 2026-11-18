@@ -36,24 +36,28 @@ fn step_readouts_for_scope<'a>(native_validation:bool,mut splits:impl Iterator<I
 }
 
 pub fn extraction_validation(model:&RelationExtractor, config:&RelationExtractorConfig,
+    count_network:&crate::train::count_network::CountNetwork,
     examples:&[ProductionExample], tokenizer:SentencePieceTokenizer,
     device:&Device) -> Result<Value,String> {
-    extraction_evaluation(model,config,examples,tokenizer,ExtractionMode::ProposedEntities,device,true)
+    extraction_evaluation(model,config,count_network,examples,tokenizer,ExtractionMode::ProposedEntities,device,true)
 }
 /// Preselected checked side reports can have non-validation provenance. They never produce
 /// per-step gold curves or selection-eligible metrics, and use the same document worker control.
 pub fn extraction_diagnostics(model:&RelationExtractor,config:&RelationExtractorConfig,
+    count_network:&crate::train::count_network::CountNetwork,
     examples:&[ProductionExample],tokenizer:SentencePieceTokenizer,selection_mode:ExtractionMode,
     device:&Device)->Result<Value,String>{
-    extraction_evaluation(model,config,examples,tokenizer,selection_mode,device,false)
+    extraction_evaluation(model,config,count_network,examples,tokenizer,selection_mode,device,false)
 }
+#[allow(clippy::too_many_arguments)]
 fn extraction_evaluation(model:&RelationExtractor,config:&RelationExtractorConfig,
+    count_network:&crate::train::count_network::CountNetwork,
     examples:&[ProductionExample],tokenizer:SentencePieceTokenizer,selection_mode:ExtractionMode,
     device:&Device,native_validation:bool)->Result<Value,String>{
     let step_readouts=step_readouts_for_scope(native_validation,examples.iter().map(|example|example.record.split.as_str()))?;
     let started=Instant::now();
     let workers=validation_document_workers()?;
-    let mut extractor=Extractor::new(config.clone(),model.clone(),tokenizer,device.clone()).map_err(|e|e.to_string())?;
+    let mut extractor=Extractor::new(config.clone(),model.clone(),tokenizer,count_network.clone(),device.clone()).map_err(|e|e.to_string())?;
     extractor.record_step_readouts=step_readouts;
     let report=evaluate_mode(&extractor,examples,selection_mode,workers,device)?;
     assemble_report(report,selection_mode,examples.len(),config.posterior_policy_sha256(),started.elapsed().as_secs_f64(),workers,native_validation)

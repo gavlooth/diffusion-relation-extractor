@@ -12,7 +12,8 @@ use dre_core::{BatchLayout,DocumentLayout,gpu_device};
 use dre_relations::{SourcePointerContext,SlotPlan};
 use dre_relations::triplet::{TripletCandidate,TripletValue,probability_with_roundoff};
 use dre_relations::triplet_head::{TripletDenoiserConfig,TripletStep,TRIPLET_STEPS};
-use dre_relations::field_state::{FieldReference,FieldState};
+use crate::counted::{DocumentCount,SetSize,SetSource,count_draws,count_inputs,extended_sizes,reverse_call};
+use crate::train::count_network::{CountNetwork,pooled_document_features};
 use dre_relations::triplet_head::{GpuCandidatePool,GpuPoolScores};
 use dre_relations::same_entity::{LinkMention,PreparedLinkMentions};
 use dre_relations::duplicate_fact::{FactLocation,duplicate_geometry};
@@ -123,6 +124,8 @@ pub struct Extractor {
     pub config:RelationExtractorConfig,pub model:RelationExtractor,pub tokenizer:SentencePieceTokenizer,pub ontology:Ontology,
     pub manifest:Option<BundleManifest>,pub entity_facts:Option<Vec<dre_relations::factor_constraints::EntityFacts>>,
     pub capture_diagnostics:bool,pub record_step_readouts:bool,pub output_schema:Option<String>,device:Device,
+    /// H049 count network of the bundle (κ and the count evidence strength).
+    pub count_network:CountNetwork,
     pub(crate) oracle_gold_proposals:bool,
     #[cfg(test)]
     pub(crate) diagnostic_gold:Vec<integration_probe::GoldRelation>,
@@ -230,15 +233,20 @@ impl<'a> PreparedExtractionOntology<'a> {
 impl Extractor {
     pub fn from_bundle(dir:&Path)->Result<Self,ExtractError>{
         let device=gpu_device();let bundle=load_bundle(dir,&device).map_err(ExtractError::Bundle)?;
-        let mut extractor=Self::new(bundle.config,bundle.model.valid(),bundle.tokenizer,device)?;
+        let count_network=CountNetwork::load(dir).map_err(ExtractError::Output)?;
+        let mut extractor=Self::new(bundle.config,bundle.model.valid(),bundle.tokenizer,count_network,device)?;
         extractor.manifest=Some(bundle.manifest);Ok(extractor)
     }
-    pub fn new(config:RelationExtractorConfig,model:RelationExtractor,tokenizer:SentencePieceTokenizer,device:Device)->Result<Self,ExtractError>{
+    pub fn new(config:RelationExtractorConfig,model:RelationExtractor,tokenizer:SentencePieceTokenizer,count_network:CountNetwork,
+        device:Device)->Result<Self,ExtractError>{
         config.ontology.validate_definitions().map_err(ExtractError::Output)?;
         crate::schema_domain::validate_schemas(&config).map_err(ExtractError::Output)?;
         let ontology=config.ontology.ontology().map_err(|e|ExtractError::Output(e.to_string()))?;
+        if count_network.input_width!=config.encoder.embedding.d_model||count_network.roots!=dre_relations::triplet_head::DOCUMENT_STATES {
+            return Err(ExtractError::Output("count network widths differ from the encoder and document root".into()));
+        }
         Ok(Self{config,model:model.valid(),tokenizer,ontology,manifest:None,entity_facts:None,
-            capture_diagnostics:false,record_step_readouts:false,output_schema:None,device,oracle_gold_proposals:false,
+            capture_diagnostics:false,record_step_readouts:false,output_schema:None,device,count_network,oracle_gold_proposals:false,
             #[cfg(test)]
             diagnostic_gold:Vec::new()})
     }
@@ -301,77 +309,123 @@ impl Extractor {
         let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[t],t),&self.device);
         let encoded=self.model.encode(&input_ids,&layout);
         let prior=self.model.prepare_source_prior(encoded.h_final.clone(),&layout);
-        let q=TripletDenoiserConfig::query_count(t);
-        let plan=SlotPlan::queries(&layout.host,&[vec![q]]).map_err(|e|ExtractError::Output(e.to_string()))?;
-        let slots=plan.tensors(&self.device);
+        // H049 (design §23): Q is the layout capacity, the support of the count field. Each call's
+        // slot set is the count state's materialised prefix (phase 2 adds slots up to C*).
+        let capacity=TripletDenoiserConfig::query_count(t);
+        let source_plan=SlotPlan::queries(&layout.host,&[vec![1]]).map_err(|e|ExtractError::Output(e.to_string()))?;
         let offsets:Vec<_>=tokenized.tokens().iter().map(|token|(token.raw.start(),token.raw.end())).collect();
         let docs=[dre_relations::pointer::SourcePointerDocument{row:0,document:0,first_token:0,text:source.as_str(),token_offsets:&offsets}];
-        let context=SourcePointerContext::new(&plan,encoded.h_final.clone(),&docs,self.model.denoiser.pointer_head.none.val()).map_err(ExtractError::Output)?;
-        let supplied=provided.map(|entities|supplied_span_coordinates(&context,entities)).transpose()?;
-        let domains=dre_relations::joint_circuit::RelationDomains::new(&plan,&[(0,0,ontology.allowed.clone())],
-            ontology.labels.len(),ontology.no_relation,&self.device).map_err(ExtractError::Output)?;
+        let source_context=SourcePointerContext::new(&source_plan,encoded.h_final.clone(),&docs,self.model.denoiser.pointer_head.none.val()).map_err(ExtractError::Output)?;
+        let supplied=provided.map(|entities|supplied_span_coordinates(&source_context,entities)).transpose()?;
         let mut cache=self.model.denoiser.prepare(encoded.h_early,encoded.h_final.clone(),&layout);
         cache.token_priors=Some(self.model.source_token_priors(&prior,&layout));
         cache.span_prior=Some((self.model.mention_head.clone(),prior.cache));
-        let reference=FieldReference::new(&plan,&context).map_err(ExtractError::Output)?;
-        let mut state=FieldState::hidden(&plan,&domains,&reference,ontology.labels.len(),ontology.no_relation).map_err(ExtractError::Output)?;
-        let mut candidate_pool=GpuCandidatePool::new(&plan,ontology.no_relation,&self.device);
-        let logical_ids=(0..q).collect::<Vec<_>>();
         let mut identity=id.as_bytes().to_vec();identity.extend_from_slice(&snapshot);identity.extend_from_slice(ontology.identity.as_bytes());
         let identity=sha256(&identity);let document_key=u64::from_le_bytes(identity[..8].try_into().expect("eight hash bytes"));
         let document_keys=vec![vec![document_key]];
+        let seed=self.config.train.sampling_seed;
+        let features=pooled_document_features(&encoded.h_final,&[vec![(0,t)]]).map_err(ExtractError::Output)?.remove(0);
+        let mut counts=vec![vec![DocumentCount::hidden(capacity,features,t,document_key).map_err(ExtractError::Output)?]];
+        let set_source=SetSource{layout:&layout.host,source:&source_context,allowed:vec![(0,0,ontology.allowed.clone())],
+            labels:ontology.labels.len(),no_relation:ontology.no_relation,device:self.device.clone()};
+        let mut sets=set_source.sets(vec![vec![SetSize::of(&counts[0][0].state)]]).map_err(ExtractError::Output)?;
+        let mut state=sets.hidden_state(&set_source).map_err(ExtractError::Output)?;
+        let mut candidate_pool=GpuCandidatePool::new(&sets.plan,ontology.no_relation,&self.device);
         let mut step_checks=Vec::with_capacity(TRIPLET_STEPS);let mut readouts=Vec::new();
         let mut diffusion_times=Vec::with_capacity(TRIPLET_STEPS);
-        let mut refinement=RefinementDiagnostics{slots:q as u64,..Default::default()};
+        let mut refinement=RefinementDiagnostics::default();
+        let mut slot_calls=vec![0usize;capacity];
         let mut terminal=None;
-        let mut gold_likelihood=gold.map(|example|GoldLikelihoodRun::new(&self.config,example,&context,plan.slots_per_row()));
-        let oracle=if self.oracle_gold_proposals{
-            Some(oracle::OracleInventory::new(gold.ok_or_else(||ExtractError::Output("gold oracle requires a validation example".into()))?,
-                &self.config,&context,q)?)
-        }else{None};
+        let mut gold_likelihood=gold.map(|example|GoldLikelihoodRun::new(&self.config,example,&source_context,capacity));
         for step in 0..TRIPLET_STEPS {
+            let last=step+1==TRIPLET_STEPS;
             diffusion_times.push(state.field_times());
-            let frame=self.model.denoiser.step(&plan,&slots,&cache,&context,relations,&domains,&state,&reference,supplied.as_deref()).map_err(ExtractError::Output)?;
-            let feedback=self.model.denoiser.propose(&frame,&context,&mut candidate_pool,&document_keys,&logical_ids,
-                self.config.train.sampling_seed,step,step+1==TRIPLET_STEPS).map_err(ExtractError::Output)?;
+            let mut frame=self.model.denoiser.step(&sets.plan,&sets.slots,&cache,&sets.context,relations,&sets.domains,&state,&sets.reference,
+                supplied.as_deref()).map_err(ExtractError::Output)?;
+            let materialised=sets.sizes[0][0].materialised;
+            let inputs=count_inputs(&frame,&sets,&counts,&self.count_network).map_err(ExtractError::Output)?;
+            let (posteriors,draws)=count_draws(&inputs,&counts,seed).map_err(ExtractError::Output)?;
+            let drawn=draws[0][0].1;
+            // Phase 2: slots M..C* join this call without a state; materialised slots do not read them.
+            if let Some(sizes)=extended_sizes(&sets,&[vec![drawn]]) {
+                (sets,state,candidate_pool)=sets.moved(&set_source,sizes,&state,&candidate_pool).map_err(ExtractError::Output)?;
+                cache.reset_slot_metadata();
+                frame=self.model.denoiser.step(&sets.plan,&sets.slots,&cache,&sets.context,relations,&sets.domains,&state,&sets.reference,
+                    supplied.as_deref()).map_err(ExtractError::Output)?;
+            }
+            let q=sets.owners();
+            let view=frame.count_view(&posteriors,&sets.reference,&sets.logical_ids).map_err(ExtractError::Output)?;
+            let feedback=self.model.denoiser.propose(&view,&sets.context,&mut candidate_pool,&document_keys,&sets.logical_ids,
+                seed,step,last).map_err(ExtractError::Output)?;
             let check=StepCheck{step:step+1,source_unchanged:sha256(raw)==snapshot&&source.matches(raw),
                 input_ids_unchanged:tokenized.ids()==frozen_ids.as_slice()};
             if !check.source_unchanged||!check.input_ids_unchanged{return Err(ExtractError::SourceChanged{step:step+1,check});}
             step_checks.push(check);refinement.executed_step_sum+=q as u64;
-            let counts=Tensor::cat(vec![feedback.invalid_draws,feedback.rejection_counts,
+            for &slot in &sets.logical_ids {slot_calls[slot]+=1;}
+            let feedback_counts=Tensor::cat(vec![feedback.invalid_draws,feedback.rejection_counts,
                 feedback.valid_unique_candidates,feedback.valid_modal_proposals],0)
                 .to_data().try_to_vec_as::<i64>().map_err(|error|ExtractError::Output(error.to_string()))?;
+            let count_mean=posteriors[0][0].counts().iter().enumerate().map(|(count,p)|count as f64*p).sum();
             refinement.steps.push(StepStatistics{step:step+1,executed_slots:q as u64,
-                invalid_draws:counts[0] as u64,total_draws:feedback.total_draws as u64,
-                unsupported_token_byte_draws:counts[1] as u64,invalid_raw_span_draws:counts[2] as u64,
-                supplied_inventory_draws:counts[3] as u64,unavailable_positive_draws:counts[4] as u64,
-                valid_unique_slot_candidates:counts[5] as u64,modal_attempts:feedback.modal_attempts as u64,
-                valid_modal_proposals:counts[6] as u64,probability_clamps:feedback.probability_clamps as u64,
+                invalid_draws:feedback_counts[0] as u64,total_draws:feedback.total_draws as u64,
+                unsupported_token_byte_draws:feedback_counts[1] as u64,invalid_raw_span_draws:feedback_counts[2] as u64,
+                supplied_inventory_draws:feedback_counts[3] as u64,unavailable_positive_draws:feedback_counts[4] as u64,
+                valid_unique_slot_candidates:feedback_counts[5] as u64,modal_attempts:feedback.modal_attempts as u64,
+                valid_modal_proposals:feedback_counts[6] as u64,probability_clamps:feedback.probability_clamps as u64,
+                materialised_slots:materialised as u64,phase_two_slots:(q-materialised) as u64,count_draw:drawn as u64,count_mean,
                 ..Default::default()});
             // After the step's draw readback, so its wall time contains only this measurement.
-            if let Some(run)=gold_likelihood.as_mut(){run.measure(step+1,&frame,&candidate_pool);}
-            if step+1<TRIPLET_STEPS&&(self.record_step_readouts||gold.is_some()) {
-                let scores=frame.score_candidate_pool(&candidate_pool);
-                let (inventory,empty,clamps,_)=frame_inventory(&source,&frame,&candidate_pool,&scores,ontology,None)?;
-                let (selection,_)=self.project_final(&source,&offsets,&encoded.h_final,&frame,&inventory,&empty,provided,facts,&ontology.solver,
+            if let Some(run)=gold_likelihood.as_mut(){
+                if run.prefix_slots()>q {
+                    // Diagnostic only: the gold prefix needs slots this call does not compute.
+                    let started=std::time::Instant::now();
+                    let sizes=vec![vec![SetSize{size:run.prefix_slots(),materialised}]];
+                    let (diagnostic,diagnostic_state,diagnostic_pool)=sets.moved(&set_source,sizes,&state,&candidate_pool).map_err(ExtractError::Output)?;
+                    cache.reset_slot_metadata();
+                    let diagnostic_frame=self.model.denoiser.step(&diagnostic.plan,&diagnostic.slots,&cache,&diagnostic.context,relations,
+                        &diagnostic.domains,&diagnostic_state,&diagnostic.reference,supplied.as_deref()).map_err(ExtractError::Output)?;
+                    let diagnostic_view=diagnostic_frame.count_view(&posteriors,&diagnostic.reference,&diagnostic.logical_ids).map_err(ExtractError::Output)?;
+                    run.add_seconds(started.elapsed().as_secs_f64());
+                    run.measure(step+1,&diagnostic_frame,&diagnostic_view,&diagnostic_pool,&diagnostic.context,&inputs[0][0]);
+                    cache.reset_slot_metadata();
+                }else{run.measure(step+1,&frame,&view,&candidate_pool,&sets.context,&inputs[0][0]);}
+            }
+            if !last&&(self.record_step_readouts||gold.is_some()) {
+                let scores=view.score_candidate_pool(&candidate_pool);
+                let (inventory,empty,clamps,_)=frame_inventory(&source,&view,&candidate_pool,&scores,ontology,None)?;
+                let (selection,_)=self.project_final(&source,&offsets,&encoded.h_final,&view,&inventory,&empty,provided,facts,&ontology.solver,
                     &mut EntityLinkCache::default(),&mut DuplicateCache::default())?;
                 let (chosen,probability_clamps)=selected_candidates(&inventory,&selection)?;
                 record_circuit_statistics(refinement.steps.last_mut().expect("current step"),&inventory,&empty);
-                if let Some(run)=gold_likelihood.as_mut(){run.measure_projection(step+1,&frame,&candidate_pool,
+                if let Some(run)=gold_likelihood.as_mut(){run.measure_projection(step+1,&candidate_pool,
                     &inventory.facts.iter().map(|fact|(fact.query,fact.candidate(),fact.score)).collect::<Vec<_>>(),&empty,&chosen);}
                 readouts.push(step_readout(step+1,&chosen,&empty,&ontology.labels));
                 refinement.steps.last_mut().expect("current step").probability_clamps+=clamps+probability_clamps;
             }
-            if step+1==TRIPLET_STEPS {
-                let scores=frame.score_candidate_pool(&candidate_pool);
-                terminal=Some((frame,scores));
-            }else{self.model.denoiser.reverse_state(&frame,&mut state,&reference,&vec![TRIPLET_STEPS-step-1;q],
-                &document_keys,&logical_ids,self.config.train.sampling_seed,step).map_err(ExtractError::Output)?;}
+            if last {
+                // D8: the final circuit with its count node scores facts and EMPTY.
+                let scores=view.score_candidate_pool(&candidate_pool);
+                terminal=Some((view,scores));
+            }else{
+                let (next,next_state,next_pool,moves)=reverse_call(&frame,&sets,&state,&candidate_pool,&mut counts,
+                    &[vec![Some(draws[0][0])]],&document_keys,seed,step,&set_source).map_err(ExtractError::Output)?;
+                let statistics=refinement.steps.last_mut().expect("current step");
+                statistics.births=moves[0][0].births as u64;statistics.removals=moves[0][0].removals as u64;
+                (sets,state,candidate_pool)=(next,next_state,next_pool);
+                cache.reset_slot_metadata();
+            }
         }
+        let q=sets.owners();
+        refinement.slots=slot_calls.iter().filter(|&&calls|calls>0).count() as u64;
+        let context=&sets.context;
+        let oracle=if self.oracle_gold_proposals{
+            Some(oracle::OracleInventory::new(gold.ok_or_else(||ExtractError::Output("gold oracle requires a validation example".into()))?,
+                &self.config,context,q)?)
+        }else{None};
         let (frame,scores)=terminal.expect("all denoising steps");
         #[cfg(test)]
         let integration_probe=if !self.diagnostic_gold.is_empty(){
-            Some(integration_probe::measure(&frame,&candidate_pool,&scores,&self.diagnostic_gold,&context,&reference,ontology.no_relation)?)
+            Some(integration_probe::measure(&frame,&candidate_pool,&scores,&self.diagnostic_gold,context,&sets.reference,ontology.no_relation)?)
         }else{None};
         let labels=&ontology.labels;
         let (pool,empty,marginal_clamps,oracle_diagnostics)=frame_inventory(&source,&frame,&candidate_pool,&scores,ontology,oracle.as_ref())?;
@@ -385,7 +439,7 @@ impl Extractor {
         let (mut chosen,probability_clamps)=selected_candidates(&pool,&selection)?;
         refinement.steps.last_mut().expect("last step").probability_clamps+=probability_clamps;
         record_circuit_statistics(refinement.steps.last_mut().expect("last step"),&pool,&empty);
-        if let Some(run)=gold_likelihood.as_mut(){run.measure_projection(TRIPLET_STEPS,&frame,&candidate_pool,
+        if let Some(run)=gold_likelihood.as_mut(){run.measure_projection(TRIPLET_STEPS,&candidate_pool,
             &pool.facts.iter().map(|fact|(fact.query,fact.candidate(),fact.score)).collect::<Vec<_>>(),&empty,&chosen);}
         for index in &selection.chosen{
             let Some(index)=index else{decisions.push(FinalDecision::Empty);continue;};
@@ -401,7 +455,7 @@ impl Extractor {
             fact.probability=chosen[fact.query].and_then(|candidate|candidate.probability).map(|probability|probability as f32);
         }}
         if self.record_step_readouts||gold.is_some() {readouts.push(step_readout(TRIPLET_STEPS,&chosen,&empty,labels));}
-        let (evidence_start,evidence_end)=self.model.denoiser.evidence_for_candidates(&cache,&context,&frame,&chosen,ontology.no_relation);
+        let (evidence_start,evidence_end)=self.model.denoiser.evidence_for_candidates(&cache,context,&frame,&chosen,ontology.no_relation);
         let starts=evidence_start.argmax(2).to_data().try_to_vec_as::<i32>().map_err(|e|ExtractError::Output(e.to_string()))?;
         let ends=evidence_end.argmax(2).to_data().try_to_vec_as::<i32>().map_err(|e|ExtractError::Output(e.to_string()))?;
         for decision in &mut decisions {if let FinalDecision::Fact(fact)=decision {let query=fact.query;
@@ -430,7 +484,8 @@ impl Extractor {
         Ok((Extraction{output,step_checks,slots:reports,
             #[cfg(test)]
             integration_probe,
-            input_ids:frozen_ids,mode,average_refinement_steps:TRIPLET_STEPS as f64,slot_steps:vec![TRIPLET_STEPS;q],output_diagnostics:diagnostics,
+            input_ids:frozen_ids,mode,average_refinement_steps:refinement.executed_step_sum as f64/refinement.slots.max(1) as f64,
+            slot_steps:sets.logical_ids.iter().map(|&slot|slot_calls[slot]).collect(),output_diagnostics:diagnostics,
             diagnostics:self.capture_diagnostics.then(||ExtractionDiagnostics{same_entity_links,duplicate_links,mention_groups:groups,
                 duplicate_representatives:representatives.iter().map(|&index|Some(inventory.facts[index].query)).collect(),
                 hard_repaired_queries:repaired_queries.into_iter().collect(),report_slot_indices,
@@ -519,7 +574,8 @@ fn record_circuit_statistics(statistics:&mut StepStatistics,inventory:&Inventory
 /// Both diagnostic and final decoding read the same exact current-step measure.
 fn frame_inventory(source:&SourceText,frame:&TripletStep,pool:&GpuCandidatePool,scores:&GpuPoolScores,
     ontology:&PreparedExtractionOntology<'_>,oracle:Option<&oracle::OracleInventory>)->Result<(Inventory,Vec<f32>,u64,Option<serde_json::Value>),ExtractError>{
-    let (relation,_)=frame.circuit.prepared(&frame.supplied).conditional_log_marginals(false);
+    // The step's prepared measure: under the count view, relation marginals use P(z, C | s).
+    let (relation,_)=frame.prepared().conditional_log_marginals(false);
     let (relation,clamps)=bounded_probability_readout(relation.exp().to_data().try_to_vec_as::<f32>()
         .map_err(|error|ExtractError::Output(error.to_string()))?)?;
     let distributions=relation.chunks_exact(ontology.labels.len()).map(std::sync::Arc::<[f32]>::from).collect::<Vec<_>>();

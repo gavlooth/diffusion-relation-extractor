@@ -125,6 +125,49 @@ impl PreparedSharedRoot {
         checked_flows(trace.finish(),bad)
     }
 }
+
+/// LOG nonnegative coefficients `[owners, Z, 1]` of per-slot, per-root log masses in the H049
+/// count node's objective (design §23); index 0 seeds the positive channel (terms of +log P),
+/// index 1 the negative channel (terms of -log P). `positive` and `empty` are the branches
+/// with evidence; `base_positive` and `base_empty` the evidence-free relation-leaf masses that
+/// normalise them. `None` is an identically zero coefficient.
+pub struct CountFlowSeeds {
+    pub positive:[Option<Tensor<3>>;2],
+    pub empty:[Option<Tensor<3>>;2],
+    pub base_positive:[Option<Tensor<3>>;2],
+    pub base_empty:[Option<Tensor<3>>;2],
+}
+
+impl PreparedSharedRoot {
+    /// Independent Eq.(9) channels of the count node's objective: every per-slot, per-root
+    /// mass node of the count inputs is seeded with its coefficient, and every event group
+    /// `[groups, Z, 1]` likewise. Root and count responsibilities are host inputs folded into
+    /// the coefficients; only the slot chains and their intrinsic weights are traced.
+    pub fn count_flows(&self,seeds:&CountFlowSeeds,events:&[(JointGoldEvents,Tensor<1>,[Option<Tensor<3>>;2])])->LogCircuitFlows {
+        let plain=self.without_autodiff();let (batch,queries,states)=plain.root.shape();let rows=batch*queries;
+        let device=plain.root.call.initial.device();
+        let no_relation=plain.count_no_relation();
+        let mut trace=Trace::new(&plain);
+        let owners=Tensor::<1,Int>::arange(0..rows as i64,&device);
+        let (empty,positive)=trace.branch_messages().expect("the count node needs the EMPTY/positive branch split");
+        let flatten=|value:LogValue<3>|value.inner().reshape([rows,1,states]);
+        let base_positive=trace.constant(flatten(plain.base_relation_mass(no_relation,false)));
+        let base_empty=trace.constant(flatten(plain.base_relation_mass(no_relation,true)));
+        for (node,seeds) in [(positive,&seeds.positive),(empty,&seeds.empty),(base_positive,&seeds.base_positive),(base_empty,&seeds.base_empty)] {
+            if seeds.iter().all(Option::is_none) {continue;}
+            let mass=trace.initial(node,owners.clone());
+            for (channel,seed) in seeds.iter().enumerate() {if let Some(seed)=seed {trace.seed(mass,channel,seed.clone());}}
+        }
+        for (gold,factors,seeds) in events {
+            if gold.groups==0||seeds.iter().all(Option::is_none) {continue;}
+            let message=trace.event_messages(gold,&factors.clone().inner());
+            let event_owners=int(gold.host_owner.iter().map(|&owner|owner as i32).collect(),[gold.groups],&device);
+            let mass=trace.initial(message,event_owners);
+            for (channel,seed) in seeds.iter().enumerate() {if let Some(seed)=seed {trace.seed(mass,channel,seed.clone());}}
+        }
+        trace.finish()
+    }
+}
 impl Trace<'_> {
     pub(super) fn independent_partitions(&mut self,message:Node,owners:Tensor<1,Int>)->(Node,Node) {
         let (batch,queries,_)=self.prepared.root.shape();let count=owners.dims()[0];

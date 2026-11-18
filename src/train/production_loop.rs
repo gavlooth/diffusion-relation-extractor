@@ -25,7 +25,7 @@ use super::production_memory::{MINIMUM_RESERVE_BYTES,MemoryGuard,memory_snapshot
 use super::production_packing::{PACKING_POLICY,MicrobatchLimits,PlannedMicrobatch,plan_query_microbatches};
 pub use source_training::checked_training_negatives::CheckedTrainingNegativeInput;
 use source_training::checked_training_negatives::CheckedTrainingNegatives;
-use super::completion_prior::{COMPLETION_PRIOR_FILE,CompletionPrior,CompletionPriorUpdate};
+use super::count_network::{COUNT_NETWORK_FILE,CountNetwork,CountUpdate};
 
 static STOP:AtomicBool=AtomicBool::new(false);
 unsafe extern "C" {fn signal(number:i32,handler:extern "C" fn(i32))->usize;}
@@ -249,10 +249,10 @@ fn reset_selection_for_policy(state:&mut ResumeState,previous_policy:Option<&str
 fn loader_snapshot(loader:&Loader,path:&Path)->Result<Value,String> {
     let mut snapshot=loader.snapshot();snapshot.config.tokenizer_config=path.to_owned();serde_json::to_value(snapshot).map_err(|e|e.to_string())
 }
-fn validation(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[ProductionExample],
+fn validation(model:&RelationExtractor,config:&RelationExtractorConfig,network:&CountNetwork,examples:&[ProductionExample],
     tokenizer:&TokenizerFiles,device:&Device)->Result<Value,String> {
     let tokenizer=dre_text::SentencePieceTokenizer::from_model_bytes(&tokenizer.model_bytes).map_err(|e|e.to_string())?;
-    crate::eval::production_validation::extraction_validation(model,config,examples,tokenizer,device)
+    crate::eval::production_validation::extraction_validation(model,config,network,examples,tokenizer,device)
 }
 pub fn production_train(options:&ProductionOptions,stop_at_step:Option<usize>)->Result<(),String>{production_train_with_device(options,stop_at_step,gpu_device)}
 
@@ -270,7 +270,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
     let mut loader_config=options.loader_config();
     let load_phase=profile::phase("load_bundle",||device.clone());
     let mut selection_policy_transition=None;
-    let (config,mut model,tokenizer_files,tokenizer,mut state,mut completion_prior)=if latest.exists(){
+    let (config,mut model,tokenizer_files,tokenizer,mut state,mut count_network)=if latest.exists(){
         let bundle=load_bundle(&latest,&device).map_err(|e|e.to_string())?;
         let mut state=bundle.validated_resume.ok_or("native training bundle lacks validated resume state")?;
         let previous_output=state.recorded_options.get("output").and_then(Value::as_str)
@@ -283,11 +283,11 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         if !state.loader.is_null(){let mut saved:LoaderState=serde_json::from_value(state.loader).map_err(|e|e.to_string())?;
             relocate_loader_state(&mut saved,&loader_config,&previous_output,&options.output)?;
             state.loader=serde_json::to_value(saved).map_err(|e|e.to_string())?;}
-        if !bundle.manifest.files.iter().any(|entry|entry.file==COMPLETION_PRIOR_FILE) {
-            return Err(format!("training bundle lacks {COMPLETION_PRIOR_FILE}; add it with fit_completion_prior (H047)"));
+        if !bundle.manifest.files.iter().any(|entry|entry.file==COUNT_NETWORK_FILE) {
+            return Err(format!("training bundle lacks {COUNT_NETWORK_FILE}; convert it with convert_count_network (H049)"));
         }
-        let prior=CompletionPrior::load(&latest)?;
-        (bundle.config,bundle.model,bundle.tokenizer_files,bundle.tokenizer,state,prior)
+        let network=CountNetwork::load(&latest)?;
+        (bundle.config,bundle.model,bundle.tokenizer_files,bundle.tokenizer,state,network)
     }else{
         let (files,tokenizer)=TokenizerFiles::read(&options.tokenizer).map_err(|e|e.to_string())?;
         if !options.trial&&tokenizer.vocab_size()!=131072{return Err("production requires the 131072-piece tokenizer; fixture models are trial-only".into());}
@@ -307,13 +307,14 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
             validation_identity:String::new(),validation_per_shard:options.validation_per_shard,
             recorded_options:serde_json::to_value(options).map_err(|e|e.to_string())?,tensor_transfer:None,
             nonfinite_gradient_retries:0,nonfinite_gradient_failures:0,failed_batch:None};
-        let prior=CompletionPrior::initial(config.encoder.embedding.d_model,options.seed);
-        (config,model,files,tokenizer,state,prior)
+        let network=CountNetwork::initial(config.encoder.embedding.d_model,dre_relations::triplet_head::DOCUMENT_STATES,options.seed);
+        (config,model,files,tokenizer,state,network)
     };
     drop(load_phase);
     config.validate().map_err(|e|e.to_string())?;
-    if completion_prior.input_width!=config.encoder.embedding.d_model {
-        return Err(format!("completion prior reads {} features, encoder emits {}",completion_prior.input_width,config.encoder.embedding.d_model));
+    if count_network.input_width!=config.encoder.embedding.d_model||count_network.roots!=dre_relations::triplet_head::DOCUMENT_STATES {
+        return Err(format!("count network reads {} features over {} roots; the model has {} and {}",count_network.input_width,
+            count_network.roots,config.encoder.embedding.d_model,dre_relations::triplet_head::DOCUMENT_STATES));
     }
     let mut checked_negatives=options.checked_training_negatives.as_ref()
         .map(|input|CheckedTrainingNegatives::load(input,&config)).transpose()?;
@@ -342,7 +343,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
     let mut metrics=OpenOptions::new().create(true).append(true).open(options.output.join("metrics.jsonl")).map_err(|e|e.to_string())?;
     let bundled_tokenizer=latest.join(TOKENIZER_CONFIG_FILE);
     state.loader=loader_snapshot(&loader,&bundled_tokenizer)?;
-    if !latest.exists(){save_production_bundle(&options.output,"latest",&model,&config,&tokenizer_files,&optimizer,&completion_prior,&state).map_err(|e|e.to_string())?;}
+    if !latest.exists(){save_production_bundle(&options.output,"latest",&model,&config,&tokenizer_files,&optimizer,&count_network,&state).map_err(|e|e.to_string())?;}
     log(&mut metrics,json!({"kind":"start","options":options,"step":state.next_step,"model":config.model,
         "validation_identity":state.validation_identity,"query_count":"next_power_of_two(max(256,ceil(T/2)))",
         "loaded_checked_negative_assertions":checked_negative_count,
@@ -384,16 +385,16 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         drop(planning_phase);
         let relation_inventory=model.prepare_relation_inventory(&tokenizer,&config.ontology.relations,&device)?;
         let mut retried=state.failed_batch.is_some();
-        let (grads,circuit_update,norm,loss,denoising_values,tokens,slots,prior_update)=loop{
+        let (grads,circuit_update,norm,loss,denoising_values,tokens,slots,count_update)=loop{
             let mut accumulated=GradientsParams::new();let mut circuit_flows=None;
             let mut loss=0.0;let mut tokens=0;let mut slots=0;
-            let mut prior_update=CompletionPriorUpdate::default();
+            let mut count_update=CountUpdate::default();
             let mut denoising_values=[0.0f64;JOINT_METRIC_VALUES];let mut objective_failure=None;
             for (micro,physical) in plans.iter().enumerate(){
                 let _micro_context=profile::phase_scope(Some(micro),None);
                 let micro_phase=profile::phase("microbatch",||device.clone());
                 recovery.enter(&hash,step,physical,&examples);device.seed(seed(state.rng_seed,step,micro));
-                match triplet_objective(&model,&config,&examples,physical,step,state.rng_seed,0,pad,&relation_inventory,&completion_prior,&device){
+                match triplet_objective(&model,&config,&examples,physical,step,state.rng_seed,0,pad,&relation_inventory,&count_network,&device){
                     Ok(mut objective)=>{
                         write_phase_value(&phase_log,json!({"kind":"microbatch_objective_complete","step":step,"microbatch":micro,
                             "attempt":usize::from(retried)+1,"timing":objective.timing,"denoising_wall_seconds":objective.denoising_wall_seconds,
@@ -405,7 +406,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                         for (sum,values) in denoising_values.chunks_exact_mut(JOINT_METRIC_WIDTH).zip(values.chunks_exact(JOINT_METRIC_WIDTH)) {
                             accumulate_denoising_metrics(sum,values);
                         }
-                        prior_update.merge(std::mem::take(&mut objective.completion_prior));
+                        count_update.merge(std::mem::take(&mut objective.count));
                         if let Some(flows)=objective.circuit_flows.take(){
                             let states=model.denoiser.joint_circuit.initial_log_weights.val().dims()[0];
                             if let Err(error)=accumulate_circuit_flows(&mut circuit_flows,flows,states){
@@ -445,7 +446,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                 (grads,norm)};
             if objective_failure.is_none()&&norm.is_finite()&&loss.is_finite(){
                 match prepare_circuit_update(&model.denoiser.joint_circuit,circuit_flows.as_ref(),crate::config::CIRCUIT_DUAL_FLOW_ALPHA){
-                    Ok(circuit_update)=>break(grads,circuit_update,norm,loss,denoising_values,tokens,slots,prior_update),
+                    Ok(circuit_update)=>break(grads,circuit_update,norm,loss,denoising_values,tokens,slots,count_update),
                     Err(error)=>objective_failure=Some(error),
                 }
             }
@@ -454,15 +455,15 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
             state.nonfinite_gradient_failures+=1;
             let reason=objective_failure.unwrap_or_else(||format!("non-finite triplet update loss={loss} gradient_norm={norm}"));
             state.failed_batch=Some(hash.clone());state.loader=serde_json::to_value(&before).map_err(|e|e.to_string())?;
-            save_production_bundle(&options.output,"latest",&model,&config,&tokenizer_files,&optimizer,&completion_prior,&state).map_err(|e|e.to_string())?;
+            save_production_bundle(&options.output,"latest",&model,&config,&tokenizer_files,&optimizer,&count_network,&state).map_err(|e|e.to_string())?;
             if retried||!options.retry_nonfinite_gradient_once{return Err(format!("{} {reason}",super::production_checkpoint::NONFINITE_GRADIENT_RETRY_EXHAUSTED));}
             state.nonfinite_gradient_retries+=1;retried=true;
         };
         let rate=state.learning_rate(&config.train.optimizer,step);
         {let _phase=profile::phase("optimizer",||device.clone());
             model=circuit_update.apply(optimizer.step(rate,model,grads));recovery.finish_optimizer(&model);}
-        // H047: the count prior learns only from this update's exhaustive documents, after the update.
-        let prior_nll={let _phase=profile::phase("completion_prior.online",||device.clone());completion_prior.online_step(&prior_update.examples)?};
+        // H049: count-specific parameters step on this update's observed-event gradient only.
+        {let _phase=profile::phase("count_network.step",||device.clone());count_update.apply(&mut count_network)?;}
         // Return unused backing pages; model parameters and Adam moments remain live.
         device.memory_cleanup();
         state.next_step+=1;state.consumed_tokens+=tokens as u64;state.failed_batch=None;
@@ -480,7 +481,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
             "documents_per_second":examples.len() as f64/update_seconds,"tokens_per_second":tokens as f64/update_seconds,
             "timing_boundary":"loader through completed optimizer parameter buffers, unused-page cleanup and loader snapshot; excludes validation/checkpoint and step diagnostic readbacks",
             "denoising":denoising_report(&denoising_values),"memory":memory_snapshot(),"cuda_memory":cuda_memory,
-            "completion_prior":prior_update.report(prior_nll,&completion_prior),
+            "count":count_update.report(&count_network),
             "soft_field_parameters":{"scale_raw":host(model.denoiser.soft_fields.scale.val().inner()),
                 "slope_raw":host(model.denoiser.soft_fields.slope.val().inner()),
                 "threshold":host(model.denoiser.soft_fields.threshold.val().inner()),
@@ -494,28 +495,28 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         if validate{
             let _phase=profile::phase("validation",||device.clone());
             plain.seed(seed(state.rng_seed,state.next_step,usize::MAX));
-            let report=validation(&model.valid(),&config,&heldout,&tokenizer_files,&plain)?;
+            let report=validation(&model.valid(),&config,&count_network,&heldout,&tokenizer_files,&plain)?;
             let selection_score=report["selection_score"].as_f64().ok_or("validation report lacks numeric selection_score")?;
             let best=state.record_selection(selection_score);
             log(&mut metrics,json!({"kind":"validation","step":state.next_step,"selection_score":selection_score,"report":report}))?;
             if options.checked_diagnostics&&!checked.is_empty(){
                 let tokenizer=dre_text::SentencePieceTokenizer::from_model_bytes(&tokenizer_files.model_bytes).map_err(|error|error.to_string())?;
-                let report=crate::eval::production_validation::extraction_diagnostics(&model.valid(),&config,&checked,
+                let report=crate::eval::production_validation::extraction_diagnostics(&model.valid(),&config,&count_network,&checked,
                     tokenizer,crate::extract::ExtractionMode::ProposedEntities,&plain)?;
                 log(&mut metrics,json!({"kind":"checked_diagnostics","step":state.next_step,"report":report}))?;
             }
-            if best{save_production_bundle(&options.output,"best",&model,&config,&tokenizer_files,&optimizer,&completion_prior,&state).map_err(|e|e.to_string())?;}
+            if best{save_production_bundle(&options.output,"best",&model,&config,&tokenizer_files,&optimizer,&count_network,&state).map_err(|e|e.to_string())?;}
         }
         if last||checkpoint.elapsed().as_secs_f64()>=options.checkpoint_minutes*60.0
             ||options.checkpoint_steps.is_some_and(|interval|state.next_step%interval==0){
             let _phase=profile::phase("checkpoint.latest",||device.clone());
-            save_production_bundle(&options.output,"latest",&model,&config,&tokenizer_files,&optimizer,&completion_prior,&state).map_err(|e|e.to_string())?;checkpoint=Instant::now();
+            save_production_bundle(&options.output,"latest",&model,&config,&tokenizer_files,&optimizer,&count_network,&state).map_err(|e|e.to_string())?;checkpoint=Instant::now();
         }
     }
     state.elapsed_seconds=elapsed_before+started.elapsed().as_secs_f64();state.loader=loader_snapshot(&loader,&bundled_tokenizer)?;
     #[cfg(all(test,feature="cuda"))]
     let replay_save_phase=profile::phase("replay.final_native_save",||device.clone());
-    save_production_bundle(&options.output,"latest",&model,&config,&tokenizer_files,&optimizer,&completion_prior,&state).map_err(|e|e.to_string())?;
+    save_production_bundle(&options.output,"latest",&model,&config,&tokenizer_files,&optimizer,&count_network,&state).map_err(|e|e.to_string())?;
     #[cfg(all(test,feature="cuda"))]
     drop(replay_save_phase);
     log(&mut metrics,json!({"kind":"finish","step":state.next_step,"consumed_tokens":state.consumed_tokens,"best_f1":state.best_f1,
@@ -549,7 +550,7 @@ pub fn profile_microbatch(options:&ProductionOptions,batch:usize)->Result<Value,
         let latest=options.output.join("latest");
         let bundle={let _phase=profile::phase("load_bundle",||device.clone());
             load_bundle(&latest,&device).map_err(|error|error.to_string())?};
-        let config=bundle.config;let mut model=bundle.model;let completion_prior=CompletionPrior::load(&latest)?;
+        let config=bundle.config;let mut model=bundle.model;let count_network=CountNetwork::load(&latest)?;
         if !config.train.freeze_encoder{return Err("profiling checkpoint must declare a frozen encoder".into());}
         model.encoder=model.encoder.set_require_grad(false);
         model.encoder_bank_projection=model.encoder_bank_projection.set_require_grad(false);
@@ -597,7 +598,7 @@ pub fn profile_microbatch(options:&ProductionOptions,batch:usize)->Result<Value,
             "optimizer_loaded":false,"optimizer_step":false,"checkpoint_write":false,"validation":false}))?;
         let relation_inventory=model.prepare_relation_inventory(&bundle.tokenizer,&config.ontology.relations,&device)?;
         device.seed(seed(options.seed,0,0));
-        let mut objective=triplet_objective(&model,&config,&examples,&physical,0,options.seed,0,pad,&relation_inventory,&completion_prior,&device)?;
+        let mut objective=triplet_objective(&model,&config,&examples,&physical,0,options.seed,0,pad,&relation_inventory,&count_network,&device)?;
         let loss=f64::from(host(objective.total.inner())[0]);
         let values=host(objective.denoising_metrics.inner().reshape([JOINT_METRIC_VALUES]));
         let denoising_values:[f64;JOINT_METRIC_VALUES]=std::array::from_fn(|index|f64::from(values[index]));

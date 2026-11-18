@@ -67,6 +67,45 @@ impl TripletStep {
     #[allow(clippy::too_many_arguments)]
     pub fn sample_clean_counted(&self,reference:&FieldReference,choices:&[Vec<(usize,usize)>],keys:&[Vec<u64>],
         logical_ids:&[usize],seed:u64,purpose:usize)->Result<Vec<Option<FieldAssignment>>,String> {
+        self.counted_draw(reference,choices,None,keys,logical_ids,seed,purpose)
+    }
+
+    /// H049 canonical completion r(X) = P(X | H, B) (design §23, partial documents): given each
+    /// document's (z, C) drawn from w(z, C) ∝ π_z κ_z(C) 1[C ≥ L] Π_{i<L} p_i(B_i | z, H, pos), every
+    /// evented (gold-prefix) slot draws from its event-restricted positive leaf given z, the other
+    /// slots below C from root z's positive leaves, and slots at or above C are EMPTY.
+    #[allow(clippy::too_many_arguments)]
+    pub fn complete_counted(&self,gold:&JointGoldEvents,bytes:&[Vec<[usize;4]>],reference:&FieldReference,
+        choices:&[Vec<(usize,usize)>],keys:&[Vec<u64>],logical_ids:&[usize],seed:u64,purpose:usize)
+        ->Result<Vec<Option<FieldAssignment>>,String> {
+        self.counted_draw(reference,choices,Some((gold,bytes)),keys,logical_ids,seed,purpose)
+    }
+
+    /// Complete raw events (every legal alias) of the positive assignments, one group per
+    /// positive owner in owner order; EMPTY and absent owners have none.
+    pub fn positive_raw_events(&self,assignments:&[Option<FieldAssignment>],reference:&FieldReference)
+        ->Result<(JointGoldEvents,Vec<Vec<[usize;4]>>),String> {
+        let positive=assignments.iter().map(|assignment|assignment.clone().filter(|assignment|assignment.relation!=self.no_relation)).collect::<Vec<_>>();
+        self.read_only_own().complete_raw_events(&positive,reference)
+    }
+
+    /// Count-node Eq.(9) flows (design §23): `seeds` cover the per-slot masses, `events` are raw
+    /// event sets with their `[groups, Z, 1]` seeds per channel.
+    #[allow(clippy::type_complexity)]
+    pub fn count_flows(&self,seeds:&crate::joint_circuit::CountFlowSeeds,
+        events:&[(&JointGoldEvents,&[Vec<[usize;4]>],[Option<Tensor<3>>;2])])->Result<crate::joint_circuit::LogCircuitFlows,String> {
+        let own=self.read_only_own();
+        let events=events.iter().map(|(gold,bytes,seeds)|{
+            let (gold,bytes)=own.canonical_raw_events(gold,bytes)?;
+            let factors=own.raw_log_factors(&gold,&bytes);
+            Ok((gold,factors,seeds.clone()))
+        }).collect::<Result<Vec<_>,String>>()?;
+        Ok(own.prepared().count_flows(seeds,&events))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn counted_draw(&self,reference:&FieldReference,choices:&[Vec<(usize,usize)>],gold:Option<(&JointGoldEvents,&[Vec<[usize;4]>])>,
+        keys:&[Vec<u64>],logical_ids:&[usize],seed:u64,purpose:usize)->Result<Vec<Option<FieldAssignment>>,String> {
         let own=self.read_only_own();
         let [batch,queries,_]=self.hidden.dims();
         let documents=self.context.document_ranges.iter().map(|row|row.len()).max().unwrap_or(0).max(1);
@@ -84,10 +123,40 @@ impl TripletStep {
         for (row,list) in choices.iter().enumerate() {for (document,&(_,count)) in list.iter().enumerate() {
             if present[row*documents+document]!=count {return Err(format!("count draw {count} needs slots 0..{count} in the call"));}
         }}
-        let uniforms=own.clean_uniforms(reference,keys,logical_ids,seed,purpose,None)?;
-        let draws=own.prepared().sample_positive_given_roots(&roots,&uniforms.slots,own.no_relation);
+        let uniforms=own.clean_uniforms(reference,keys,logical_ids,seed,purpose)?;
+        let prepared=own.prepared();
+        let mut draws=prepared.sample_positive_given_roots(&roots,&uniforms.slots,own.no_relation);
+        let evented=match gold {
+            Some((gold,bytes)) if gold.groups>0=>{
+                let (gold,bytes)=own.canonical_raw_events(gold,bytes)?;
+                let factors=own.raw_log_factors(&gold,&bytes);
+                let (event_draws,selected)=prepared.sample_event_given_roots(&gold,&factors,&roots,&uniforms.slots,&uniforms.events);
+                let mut owners=vec![false;batch*queries];
+                for &owner in gold.queries() {owners[owner as usize]=true;}
+                for (owner,&evented) in owners.iter().enumerate() {
+                    if evented&&reference.owner_document(owner).is_none_or(|(row,document)|logical_ids[owner]>=choices[row][document].1) {
+                        return Err("a gold event lies outside its document's drawn count".into());
+                    }
+                }
+                let device=draws.valid.device();
+                let mask=boolean(owners,[batch,queries,1],&device);
+                let dims=draws.values.dims();
+                draws.values=draws.values.mask_where(mask.clone().unsqueeze_dim::<4>(3).expand(dims),event_draws.values);
+                draws.valid=draws.valid.mask_where(mask.clone(),event_draws.valid);
+                draws.supplied_span_indices=match (draws.supplied_span_indices,event_draws.supplied_span_indices) {
+                    (Some(positive),Some(event))=>Some(positive.mask_where(mask.unsqueeze_dim::<4>(3).expand(event.dims()),event)),
+                    (positive,_)=>positive,
+                };
+                Some((gold,bytes,selected))
+            }
+            _=>None,
+        };
         let mut sample=own.sampling_source.sample_joint_bytes(&draws,own.byte_projection(),&own.context,&uniforms.bytes,
             own.byte_log_evidence.as_ref(),own.no_relation);
+        if let Some((gold,bytes,selected))=evented {
+            let (bytes,valid)=own.conditional_byte_union(&gold,&bytes,selected,sample.bytes,uniforms.byte_unions)?;
+            sample.bytes=bytes;sample.valid=sample.valid.bool_and(valid.reshape([batch,queries,1]));
+        }
         // Slots at or above the count are EMPTY whatever their positive draw was.
         let above=(0..batch*queries).map(|owner|reference.owner_document(owner)
             .is_none_or(|(row,document)|logical_ids[owner]>=choices[row][document].1)).collect::<Vec<_>>();
@@ -133,5 +202,15 @@ impl TripletStep {
         let mut step=own.clone();let view=Arc::new(view);
         step.prepared=OnceLock::from(view.clone());step.decisions=OnceLock::from(view);
         Ok(step)
+    }
+
+    /// The count node's slot factor of each raw event group, `[groups,Z]` in group order: the
+    /// positive event mass given root z divided by the owner's evidence-free positive mass, so a
+    /// materialised slot carries its evidence and an unmaterialised one its bare positive leaf
+    /// probability (design §23). Attached when this step is.
+    pub fn count_raw_event_factors(&self,gold:&JointGoldEvents,byte_alternatives:&[Vec<[usize;4]>])->Tensor<2> {
+        let (gold,bytes)=self.canonical_raw_events(gold,byte_alternatives).expect("valid canonical count event metadata");
+        let factors=self.raw_log_factors(&gold,&bytes);
+        self.prepared().count_event_factors(&gold,&factors)
     }
 }
