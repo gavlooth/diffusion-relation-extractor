@@ -9,6 +9,7 @@
 //! of a partially annotated document with L released facts (see
 //! `TripletStep::unknown_count_tilt`). Extraction and validation never read it.
 use burn::prelude::*;
+use dre_relations::count_field::{COUNT_PRIOR_FIT,nb_log_pmf,nb_log_pmf_gradient};
 use serde::{Deserialize,Serialize};
 use serde_json::{Value,json};
 use std::path::Path;
@@ -16,11 +17,7 @@ use std::path::Path;
 pub const COMPLETION_PRIOR_FILE:&str="completion_prior.json";
 pub const COMPLETION_PRIOR_FORMAT:&str="dre-completion-prior-1";
 pub const HIDDEN:usize=32;
-/// Feature-free NB fit on all 3001 Re-DocRED training documents at the production token
-/// count (experiments/results/H047-counts.json): log E[N] = a + b log T and log alpha.
-/// Bootstrap 95%: a 0.460..1.224, b 0.373..0.508, log alpha -1.463..-1.325.
-pub const REDOCRED_LOG_TOKEN_FIT:[f64;3]=[0.8338127756355762,0.44150233268737793,-1.3934786615071288];
-/// Mean log token count of those documents; centres the MLP's token input only.
+/// Mean log token count of the Re-DocRED fitting documents; centres the MLP's token input only.
 pub const REDOCRED_LOG_TOKEN_CENTER:f64=5.649764588269023;
 /// Optimizer settings are guesses (H047 names them), not measured optima.
 pub const WARM_LEARNING_RATE:f64=1e-2;
@@ -92,32 +89,12 @@ pub fn released_positive_facts(record:&crate::data::Record)->usize {
         .collect::<std::collections::BTreeSet<_>>().len()
 }
 
-pub fn lgamma(x:f64)->f64 {
-    const G:[f64;9]=[0.99999999999980993,676.5203681218851,-1259.1392167224028,771.32342877765313,
-        -176.61502916214059,12.507343278686905,-0.13857109526572012,9.9843695780195716e-6,1.5056327351493116e-7];
-    if x<0.5 {return (std::f64::consts::PI/(std::f64::consts::PI*x).sin().abs()).ln()-lgamma(1.0-x);}
-    let x=x-1.0;let t=x+7.5;
-    let a=G[0]+(1..9).map(|i|G[i]/(x+i as f64)).sum::<f64>();
-    0.5*(2.0*std::f64::consts::PI).ln()+(x+0.5)*t.ln()-t+a.ln()
-}
-pub fn digamma(mut x:f64)->f64 {
-    let mut result=0.0;
-    while x<6.0 {result-=1.0/x;x+=1.0;}
-    let f=1.0/(x*x);
-    result+x.ln()-0.5/x-f*(1.0/12.0-f*(1.0/120.0-f*(1.0/252.0-f*(1.0/240.0-f/132.0))))
-}
-pub fn nb_log_pmf(n:usize,mu:f64,alpha:f64)->f64 {
-    let (n,r)=(n as f64,1.0/alpha);
-    lgamma(n+r)-lgamma(r)-lgamma(n+1.0)+r*(r/(r+mu)).ln()+n*(mu/(r+mu)).ln()
-}
 /// Negative log likelihood and its derivatives in log mu and log alpha.
 pub fn nb_nll(n:usize,log_mu:f64,log_alpha:f64)->(f64,f64,f64) {
     let clamped=log_alpha.clamp(LOG_ALPHA_RANGE.0,LOG_ALPHA_RANGE.1);
-    let (mu,alpha)=(log_mu.exp(),clamped.exp());let (count,r)=(n as f64,1.0/alpha);
-    let d_log_mu=count-(count+r)*mu/(r+mu);
-    let d_r=digamma(count+r)-digamma(r)+(r/(r+mu)).ln()+1.0-(count+r)/(r+mu);
-    let d_log_alpha=if clamped==log_alpha {-r*d_r} else {0.0};
-    (-nb_log_pmf(n,mu,alpha),-d_log_mu,-d_log_alpha)
+    let (mu,alpha)=(log_mu.exp(),clamped.exp());
+    let (d_log_mu,d_log_alpha)=nb_log_pmf_gradient(n,mu,alpha);
+    (-nb_log_pmf(n,mu,alpha),-d_log_mu,if clamped==log_alpha {-d_log_alpha} else {0.0})
 }
 /// E[N - L | N >= L] under NB(mu, alpha); strictly positive for finite parameters.
 pub fn expected_excess(lower:usize,mu:f64,alpha:f64)->f64 {
@@ -153,7 +130,7 @@ impl CompletionPrior {
             let (u,v)=(unit(&mut state),unit(&mut state));
             *weight=scale*(-2.0*u.ln()).sqrt()*(2.0*std::f64::consts::PI*v).cos();
         }
-        let tail=parameters.len()-3;parameters[tail..].copy_from_slice(&REDOCRED_LOG_TOKEN_FIT);
+        let tail=parameters.len()-3;parameters[tail..].copy_from_slice(&COUNT_PRIOR_FIT);
         let count=parameters.len();
         Self {format:COMPLETION_PRIOR_FORMAT.into(),input_width,hidden:HIDDEN,feature_mean:vec![0.0;input_width],
             feature_scale:vec![1.0;input_width],parameters,adam_first:vec![0.0;count],adam_second:vec![0.0;count],
@@ -354,7 +331,7 @@ mod tests {
     fn initial_prior_equals_feature_free_fit_and_gradients_check_cpu() {
         let prior=CompletionPrior::initial(4,7);
         let (mu,alpha)=prior.predict(&[0.3,-1.0,2.0,0.5],296).unwrap();
-        let [a,b,c]=REDOCRED_LOG_TOKEN_FIT;
+        let [a,b,c]=COUNT_PRIOR_FIT;
         assert!((mu-(a+b*296f64.ln()).exp()).abs()<1e-9&&(alpha-c.exp()).abs()<1e-12);
         let mut prior=prior;let tail=prior.parameters.len()-3;let (_,w_mu,w_alpha)=prior.offsets();
         for j in 0..HIDDEN {prior.parameters[w_mu+j]=0.01*(j as f64-15.0);prior.parameters[w_alpha+j]=0.005*(7.0-j as f64);}

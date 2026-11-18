@@ -26,6 +26,9 @@ use pair_context::SourcePrefix;
 mod triplet_completion;
 #[path = "triplet_logflow.rs"]
 mod triplet_logflow;
+#[path = "triplet_count.rs"]
+mod triplet_count;
+pub use triplet_count::CountSlots;
 pub use triplet_completion::{CleanCompletion,full_layout_root_identity};
 
 pub const TRIPLET_STEPS: usize = crate::diffusion_process::STEPS;
@@ -376,14 +379,17 @@ impl TripletDenoiser {
         self.tuple_features(Tensor::cat(vec![subject,relation,object,slot,source,float(geometry,[n,8],&device),
             logp.mask_fill(possible.clone().bool_not(),0.0)],1),pair_context).mask_fill(possible.bool_not(),0.0)
     }
-    fn root_summaries(plan:&SlotPlan,hidden:&Tensor<3>)->(Tensor<3>,Tensor<3>){
+    /// Document summaries average the slots that carry a state (all real slots unless the
+    /// H049 phase-2 reference names the materialised ones), so unmaterialised rows never move the root.
+    fn root_summaries(plan:&SlotPlan,hidden:&Tensor<3>,materialised:Option<&[bool]>)->(Tensor<3>,Tensor<3>){
         let [batch,queries,h]=hidden.dims();let device=hidden.device();
         let documents=(0..batch).map(|row|plan.documents_in_row(row)).max().unwrap_or(0);
         let mut summaries=Vec::new();let mut per_slot=Vec::with_capacity(batch*queries);
         for row in 0..batch{
             let mut row_summary=Vec::new();
             for document in 0..documents{
-                let ids:Vec<i32>=plan.rows()[row].iter().enumerate().filter(|(_,slot)|slot.document==document).map(|(query,_)|query as i32).collect();
+                let ids:Vec<i32>=plan.rows()[row].iter().enumerate().filter(|(query,slot)|slot.document==document
+                    &&materialised.is_none_or(|flags|flags[row*queries+query])).map(|(query,_)|query as i32).collect();
                 let summary=if ids.is_empty(){Tensor::zeros([1,1,h],&device)}else{
                     let count=ids.len();hidden.clone().slice([row..row+1]).select(1,int(ids,[count],&device)).mean_dim(1)};
                 row_summary.push(summary);
@@ -414,7 +420,7 @@ impl TripletDenoiser {
 
     fn from_query(&self,plan:&SlotPlan,slots:&SlotTensors,cache:&TripletSourceCache,context:&SourcePointerContext,
         relations:&Tensor<2>,domains:&RelationDomains,query:Tensor<3>,no_relation:usize,interaction:Option<Tensor<1>>,
-        time_hidden:Option<Tensor<3>>,supplied_spans:Option<&[Vec<Vec<[usize;4]>>]>)->Result<TripletStep,String>{
+        time_hidden:Option<Tensor<3>>,supplied_spans:Option<&[Vec<Vec<[usize;4]>>]>,materialised:Option<&[bool]>)->Result<TripletStep,String>{
         let (batch,queries,h)=(plan.batch(),plan.slots_per_row(),self.hidden);let device=context.values.device();
         let labels=relations.dims()[0];let invalid=slots.slot_valid.clone().lower_elem(0.5).unsqueeze_dim::<3>(2);
         let ranges:Vec<_>=(0..queries).step_by(self.slot_chunk).map(|start|start..(start+self.slot_chunk).min(queries)).collect();
@@ -436,7 +442,7 @@ impl TripletDenoiser {
         let supplied=CircuitEvidence {values:Tensor::zeros([batch,queries,5],&device),known:boolean(vec![false;batch*queries*5],[batch,queries,5],&device)};
         let tables=self.joint_circuit.endpoint_tables(context);
         let call=self.joint_circuit.call(hidden.clone(),relation_logits.clone(),&pointer.token,&tables,relations,domains,&slots.slot_valid,&supplied);
-        let (summary,slot_summary)=Self::root_summaries(plan,&hidden);
+        let (summary,slot_summary)=Self::root_summaries(plan,&hidden,materialised);
         let delta=self.root_delta(hidden.clone(),slot_summary);
         let circuit=call.with_document_root(self.root_prior.forward(summary),delta);
         let source_projection=||context.values.clone().reshape([batch*(context.none+1),h])
@@ -493,7 +499,7 @@ impl TripletDenoiser {
             .mask_fill(slots.slot_valid.clone().lower_elem(0.5).unsqueeze_dim::<3>(2),0.0);
         let document_slots=reference.slots(slots);
         let mut step=self.from_query(plan,&document_slots,cache,context,relations,domains,query,state.no_relation,
-            Some(self.graph_interaction.val()),Some(time.slice([0..batch,0..queries,h..2*h])),supplied_spans)?;
+            Some(self.graph_interaction.val()),Some(time.slice([0..batch,0..queries,h..2*h])),supplied_spans,reference.materialised())?;
         // Exact supplied components are conditioned once, never added again as soft evidence.
         let strengths=(self.soft_fields.strengths(batch,queries)*visibility).mask_fill(state.exact_mask(),0.0);
         let exact=state.exact_indices();

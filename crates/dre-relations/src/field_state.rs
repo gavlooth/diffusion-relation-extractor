@@ -44,6 +44,8 @@ pub struct FieldReference {
     width: usize,
     classes: usize,
     maximum: usize,
+    /// H049 phase-2 calls: slots that carry a state. `None`: every real slot does.
+    materialised: Option<Arc<Vec<bool>>>,
 }
 impl FieldReference {
     /// Keep the symmetric, nonempty document-local source graph unchanged.
@@ -131,8 +133,33 @@ impl FieldReference {
             positions:float(positions,[batch,queries,hidden],&device),graph_offsets:int(offsets,[batch*queries+1],&device),
             graph_edges:int(edges,[edge_count],&device),inactive_indices:int(inactive_indices,[batch,queries,1],&device),
             legal:boolean(legal,[batch,queries,maximum],&device),counts:float(counts,[batch,queries,1],&device),
-            batch,queries,width,classes,maximum })
+            batch,queries,width,classes,maximum,materialised:None })
     }
+    /// H049 (design §23): unmaterialised slots read the materialised slots of their document
+    /// and themselves; materialised slots read materialised slots only, so their outputs equal
+    /// a call without the unmaterialised rows. Unmaterialised rows must hold the hidden state.
+    pub fn with_materialised(&self,materialised:Vec<bool>)->Result<Self,String> {
+        let owners=self.batch*self.queries;
+        if materialised.len()!=owners {return Err("materialised flags need one entry per owner".into());}
+        let device=self.graph_offsets.device();
+        let mut offsets=Vec::with_capacity(owners+1);let mut edges=Vec::new();offsets.push(0);
+        for owner in 0..owners {
+            match self.owners[owner] {
+                Some(slot)=>{
+                    let row=owner/self.queries;
+                    edges.extend((row*self.queries..(row+1)*self.queries).filter(|&other|materialised[other]
+                        &&self.owners[other].is_some_and(|peer|peer.document==slot.document)).map(|other|other as i32));
+                    if !materialised[owner] {edges.push(owner as i32);}
+                }
+                None=>edges.push(owner as i32),
+            }
+            offsets.push(edges.len() as i32);
+        }
+        let count=edges.len();
+        Ok(Self {graph_offsets:int(offsets,[owners+1],&device),graph_edges:int(edges,[count],&device),
+            materialised:Some(Arc::new(materialised)),..self.clone()})
+    }
+    pub fn materialised(&self)->Option<&[bool]> { self.materialised.as_deref().map(Vec::as_slice) }
     pub fn positions(&self)->Tensor<3> { self.positions.clone() }
     pub fn detached_for(&self,autodiff:bool)->Self {
         let mut result=self.clone();

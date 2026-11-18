@@ -790,6 +790,12 @@ fn log_add(left: LogValue<3>, right: LogValue<3>) -> LogValue<3> {
         right.reshape([batch*queries,1,states])],1),1).reshape([batch,queries,states])
 }
 
+/// log(numerator / denominator) with an impossible side giving -infinity, never NaN.
+fn log_ratio<const D: usize>(numerator: LogValue<D>, denominator: LogValue<D>) -> Tensor<D> {
+    let impossible=numerator.high.clone().equal_elem(f32::NEG_INFINITY).bool_or(denominator.high.clone().equal_elem(f32::NEG_INFINITY));
+    (numerator.mask_fill(impossible.clone(),0.0)-denominator.mask_fill(impossible.clone(),0.0)).value().mask_fill(impossible,f32::NEG_INFINITY)
+}
+
 
 
 
@@ -1829,6 +1835,52 @@ impl PreparedSharedRoot {
             .value().mask_fill(impossible,f32::NEG_INFINITY)
     }
 
+    /// Evidence-free relation-leaf mass per Codpula state, `[B,Q,S]`: log Σ p0(r | s) over
+    /// EMPTY alone (`empty`) or over every positive relation.
+    fn base_relation_mass(&self,no_relation:usize,empty:bool)->LogValue<3> {
+        let leaf=&self.root.call.leaves[0];let [batch,queries,classes]=leaf.log_potential.dims();
+        let is_empty=leaf.coordinates.clone().expand([batch,queries,classes]).equal_elem(no_relation as i64);
+        let excluded=if empty {is_empty.bool_not()} else {is_empty};
+        let mask=Tensor::zeros([batch,queries,classes],&leaf.log_potential.device()).mask_fill(excluded,f32::NEG_INFINITY);
+        LogValue::from_tensor(Leaf {evidence_log_weights:None,..leaf.clone()}.weigh(mask).log_total_mass)
+    }
+    fn count_no_relation(&self)->usize {
+        self.root.no_relation.or_else(||self.root.supplied.as_ref().map(|s|s.no_relation)).expect("the count node needs the EMPTY relation")
+    }
+    /// log π(z) per document, `[B,D,Z]` (normalised document-root logits).
+    pub fn root_log_prior(&self)->Tensor<3> { self.root_prior.clone().value() }
+
+    /// H049 count-node inputs (design §23) per slot and root, `[B,Q,Z]` each, on the slot's
+    /// common scale: `positive` = log Σ_{x≠EMPTY} p(x | z, R≠EMPTY) L(x), the chain conditioned
+    /// on a positive relation, and `empty` = log of the EMPTY branch's evidence given z and
+    /// R = EMPTY. Both stay attached to the neural graph.
+    pub fn count_slot_masses(&self)->(Tensor<3>,Tensor<3>) {
+        let (batch,queries,states)=self.root.call.shape();let branches=self.root.document_logits.dims()[2];
+        let no_relation=self.count_no_relation();
+        let relation=self.spans.as_ref().map(|s|s.relation.clone()).or_else(||self.relation.clone())
+            .expect("the count node needs split EMPTY/positive relation messages");
+        let positive_backward=self.spans.as_ref().map_or_else(||self.local.backward[0].clone(),|s|s.positive_backward.clone());
+        let mass=|message:LogValue<3>|(self.rho.clone()+message.reshape([batch,queries,1,states])).logsumexp(3)
+            .reshape([batch,queries,branches]);
+        (log_ratio(mass(relation[1].clone()+positive_backward),mass(self.base_relation_mass(no_relation,false))),
+            log_ratio(mass(relation[0].clone()+self.empty.backward[0].clone()),mass(self.base_relation_mass(no_relation,true))))
+    }
+
+    /// Per-group, per-root positive event mass divided by the owner's evidence-free positive
+    /// mass, `[groups,Z]`: the count node's prefix factor for a matched gold slot.
+    pub fn count_event_factors(&self,gold:&JointGoldEvents,log_factors:&Tensor<1>)->Tensor<2> {
+        let (batch,queries,states)=self.root.call.shape();
+        let branches=self.root.document_logits.dims()[2];let device=self.root.call.initial.device();
+        if gold.groups==0{return Tensor::zeros([0,branches],&device);}
+        let owner=int(gold.host_owner.iter().map(|&owner|owner as i32).collect(),[gold.groups],&device);
+        let rho=self.rho.clone().reshape([batch*queries,branches,states]).select(0,owner.clone());
+        let events=self.event_messages(gold,log_factors);
+        let mass=crate::circuit_event_reduce::axis(rho.clone()+events.reshape([gold.groups,1,states]),2).reshape([gold.groups,branches]);
+        let base=self.base_relation_mass(self.count_no_relation(),false).reshape([batch*queries,states]).select(0,owner);
+        let normalizer=crate::circuit_event_reduce::axis(rho+base.reshape([gold.groups,1,states]),2).reshape([gold.groups,branches]);
+        log_ratio(mass,normalizer)
+    }
+
     /// Document NLL reusing local messages, root normalization and cavities.
     pub fn joint_event_nll_with_log_factors_and_roundoff(&self,gold:&JointGoldEvents,
         log_factors:&Tensor<1>)->(Tensor<2>,Tensor<1,Int>) {
@@ -2637,15 +2689,7 @@ impl PreparedSharedRoot {
             return CircuitSamples { values: int(Vec::new(), [batch, queries, samples, CIRCUIT_FIELDS], &device),
                 valid: boolean(Vec::new(), [batch, queries, samples], &device), supplied_span_indices: None };
         }
-        let relation = self.spans.as_ref().map(|s| s.relation.clone()).or_else(|| self.relation.clone())
-            .unwrap_or_else(|| {
-                let leaf = &call.leaves[0];
-                let unknown = self.local.evidence.known.clone().slice([0..batch, 0..queries, 0..1]).bool_not();
-                let value = self.local.evidence.values.clone().slice([0..batch, 0..queries, 0..1]);
-                let unused = unknown.bool_or(outside_axis(&value, leaf.log_potential.dims()[2]));
-                let offset = score_offset(&leaf.unnormalized_emission(value.mask_fill(unused.clone(), 0), unused, false), 2);
-                SharedRootCircuit::relation_emissions(call, no_relation, &self.local.evidence, &self.local.emissions, &offset)
-            });
+        let relation = self.split_relation_messages(no_relation);
         let root_scores = self.root_log_posterior().inner().reshape([batch * documents, 1, branches])
             .expand([batch * documents, samples, branches]);
         let shifts = Tensor::<1, Int>::arange(0..samples as i64, &device).float().inner()
@@ -2667,6 +2711,44 @@ impl PreparedSharedRoot {
         self.sample_branched(rho, valid, uniform, samples, relation, no_relation, true)
     }
 
+    /// EMPTY/positive relation messages, built from the leaf when the call has no split.
+    fn split_relation_messages(&self, no_relation: usize) -> [LogValue<3>; 2] {
+        let call = &self.root.call;
+        let (batch, queries, _) = call.shape();
+        self.spans.as_ref().map(|s| s.relation.clone()).or_else(|| self.relation.clone())
+            .unwrap_or_else(|| {
+                let leaf = &call.leaves[0];
+                let unknown = self.local.evidence.known.clone().slice([0..batch, 0..queries, 0..1]).bool_not();
+                let value = self.local.evidence.values.clone().slice([0..batch, 0..queries, 0..1]);
+                let unused = unknown.bool_or(outside_axis(&value, leaf.log_potential.dims()[2]));
+                let offset = score_offset(&leaf.unnormalized_emission(value.mask_fill(unused.clone(), 0), unused, false), 2);
+                SharedRootCircuit::relation_emissions(call, no_relation, &self.local.evidence, &self.local.emissions, &offset)
+            })
+    }
+
+    /// H049: one positive draw per slot given its document's root, as drawn jointly with the
+    /// count by the count node. `roots[row * documents + document]`; absent documents are ignored.
+    pub fn sample_positive_given_roots(&self, roots: &[usize], slot_uniforms: &Tensor<3>, no_relation: usize) -> CircuitSamples {
+        let call = &self.root.call;
+        let (batch, queries, states) = call.shape();
+        let (documents, branches) = (self.root.documents, self.root.document_logits.dims()[2]);
+        let device = call.initial.device();
+        assert_eq!(roots.len(), batch * documents);
+        assert!(roots.iter().all(|&z| z < branches));
+        assert_eq!(slot_uniforms.dims(), [batch, queries, CIRCUIT_FIELDS]);
+        if batch * queries == 0 {
+            return CircuitSamples { values: int(Vec::new(), [batch, queries, 1, CIRCUIT_FIELDS], &device),
+                valid: boolean(Vec::new(), [batch, queries, 1], &device), supplied_span_indices: None };
+        }
+        let z = int(roots.iter().map(|&z| z as i32).collect(), [batch * documents], &device.clone())
+            .inner().select(0, self.root.slot_document.clone().inner()).reshape([batch * queries, 1, 1]);
+        let valid = call.missing.clone().inner().reshape([batch * queries, 1, 1]).bool_not();
+        let rho = self.rho.clone().inner().reshape([batch * queries, branches, states]);
+        let gather = |part: Tensor<3>| part.gather(1, z.clone().expand([batch * queries, 1, states]));
+        let rho = LogValue::new(gather(rho.high), gather(rho.low));
+        let uniform = slot_uniforms.clone().inner().reshape([batch * queries, 1, CIRCUIT_FIELDS]);
+        self.sample_branched(rho, valid, uniform, 1, self.split_relation_messages(no_relation), no_relation, true)
+    }
 
     fn sample_branched(&self, rho: LogValue<3>, mut valid: Tensor<3, Bool>, uniforms: Tensor<3>,
         samples: usize, mut relation: [LogValue<3>; 2], no_relation: usize, positive_only: bool) -> CircuitSamples {

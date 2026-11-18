@@ -19,6 +19,8 @@ pub mod duplicate_fact;
 pub mod factor_constraints;
 pub mod field_state;
 pub mod diffusion_process;
+pub mod count_field;
+pub mod count_node;
 mod gpu_diffusion_noise;
 pub mod graph;
 mod graph_attention;

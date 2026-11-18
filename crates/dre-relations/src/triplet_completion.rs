@@ -53,12 +53,12 @@ pub fn full_layout_root_identity(slots:usize,time:usize)->u64 {
     root_identity((0..slots).map(|slot|(slot,[time;5])).collect())
 }
 
-struct CleanUniforms {
-    documents:Tensor<2>,slots:Tensor<3>,bytes:Tensor<4>,events:Tensor<1>,byte_unions:Tensor<1>,
+pub(super) struct CleanUniforms {
+    documents:Tensor<2>,pub(super) slots:Tensor<3>,pub(super) bytes:Tensor<4>,events:Tensor<1>,byte_unions:Tensor<1>,
 }
 
 impl TripletStep {
-    fn clean_uniforms(&self,reference:&FieldReference,keys:&[Vec<u64>],logical_ids:&[usize],seed:u64,purpose:usize,
+    pub(super) fn clean_uniforms(&self,reference:&FieldReference,keys:&[Vec<u64>],logical_ids:&[usize],seed:u64,purpose:usize,
         roots:Option<&[Vec<u64>]>)->Result<CleanUniforms,String> {
         let [batch,queries,_]=self.hidden.dims();let owners=batch*queries;let device=self.hidden.device();
         if keys.len()!=batch||logical_ids.len()!=owners||self.noise_indices.len()!=owners {
@@ -245,7 +245,7 @@ impl TripletStep {
         Ok((bytes.reshape([owners,4]).mask_where(mask,values).reshape([owners,1,4]),unsupported.bool_not()))
     }
 
-    fn clean_assignments(&self,sample:GpuJointSample,reference:&FieldReference)->Result<Vec<Option<FieldAssignment>>,String> {
+    pub(super) fn clean_assignments(&self,sample:GpuJointSample,reference:&FieldReference)->Result<Vec<Option<FieldAssignment>>,String> {
         let [batch,queries,_,_]=sample.tokens.dims();let owners=batch*queries;
         let valid=dre_core::profile::host_readback("clean_assignment_valid",||sample.valid.to_data().try_to_vec_as::<bool>()).map_err(|error|format!("clean draw validity: {error:?}"))?;
         let tokens=dre_core::profile::host_readback("clean_assignment_tokens",||sample.tokens.to_data().try_to_vec_as::<i64>()).map_err(|error|format!("clean draw tokens: {error:?}"))?;

@@ -485,7 +485,7 @@ fn gpu_hidden_step_matches_masked_self_graph_reference() {
         +project(&head.evidence_end_field,head.evidence_end_mask.val().reshape([1,1,h]),head.mixed);
     let query=head.query_norm.forward(identity+relation+subject+object+evidence+head.step_bias.val().reshape([1,1,h]))
         .mask_fill(slots.slot_valid.clone().lower_elem(0.5).unsqueeze_dim::<3>(2),0.0);
-    let mut masked=head.from_query(&plan,&slots,&cache,&context,&definitions,&domains,query,2,None,None,None).unwrap();
+    let mut masked=head.from_query(&plan,&slots,&cache,&context,&definitions,&domains,query,2,None,None,None,None).unwrap();
     masked.replace_circuit(masked.circuit.clone());
     let shared_hidden=values(&shared.hidden);let masked_hidden=values(&masked.hidden);
     let shared_relation=shared.prepared().conditional_log_marginals(false).0.exp();
