@@ -385,7 +385,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         drop(planning_phase);
         let relation_inventory=model.prepare_relation_inventory(&tokenizer,&config.ontology.relations,&device)?;
         let mut retried=state.failed_batch.is_some();
-        let (grads,circuit_update,norm,loss,denoising_values,tokens,slots,count_update)=loop{
+        let (grads,circuit_update,norm,group_norms,loss,denoising_values,tokens,slots,count_update)=loop{
             let mut accumulated=GradientsParams::new();let mut circuit_flows=None;
             let mut loss=0.0;let mut tokens=0;let mut slots=0;
             let mut count_update=CountUpdate::default();
@@ -438,15 +438,16 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
             #[cfg(all(test,feature="cuda"))]
             production_update_replay_tests::observe_before_clip(&model,&accumulated,circuit_flows.as_ref(),
                 step,&hash,&examples,&plans)?;
-            let (grads,norm)={let _phase=profile::phase("gradient_norm_clip",||device.clone());
+            let (grads,norm,group_norms)={let _phase=profile::phase("gradient_norm_clip",||device.clone());
+                let group_norms=super::production_gradient::group_gradient_norms(&model,&accumulated);
                 let (grads,norm)=clip_neural_gradients(&model,&model.denoiser.joint_circuit,accumulated,config.train.optimizer.gradient_clip_norm);
                 #[cfg(all(test,feature="cuda"))]
                 production_update_replay_tests::observe_after_clip(&model,&grads,norm,config.train.optimizer.gradient_clip_norm)?;
                 recovery.finish_gradient_clip(&model,&grads);
-                (grads,norm)};
+                (grads,norm,group_norms)};
             if objective_failure.is_none()&&norm.is_finite()&&loss.is_finite(){
                 match prepare_circuit_update(&model.denoiser.joint_circuit,circuit_flows.as_ref(),crate::config::CIRCUIT_DUAL_FLOW_ALPHA){
-                    Ok(circuit_update)=>break(grads,circuit_update,norm,loss,denoising_values,tokens,slots,count_update),
+                    Ok(circuit_update)=>break(grads,circuit_update,norm,group_norms,loss,denoising_values,tokens,slots,count_update),
                     Err(error)=>objective_failure=Some(error),
                 }
             }
@@ -475,7 +476,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         check_phase_log(&phase_log)?;
         let update_seconds=step_started.elapsed().as_secs_f64();
         let cuda_memory=super::production_memory::cuda_memory_snapshot();
-        log(&mut metrics,json!({"kind":"step","step":state.next_step,"loss":loss,"gradient_norm":norm,"learning_rate":rate,
+        log(&mut metrics,json!({"kind":"step","step":state.next_step,"loss":loss,"gradient_norm":norm,"gradient_group_norms":group_norms,"learning_rate":rate,
             "tokens":tokens,"slots":slots,"consumed_tokens":state.consumed_tokens,"seconds":update_seconds,
             "logical_documents":examples.len(),"physical_microbatches":plans.len(),"optimizer_step":true,
             "intrinsic_circuit_optimizer":{"source_policy":crate::config::CIRCUIT_OPTIMIZER_POLICY,

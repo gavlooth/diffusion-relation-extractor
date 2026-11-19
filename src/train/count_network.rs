@@ -2,26 +2,30 @@
 //!
 //! A small MLP reads the detached mean encoder output, the token count and a detached
 //! summary of the document's count state, and gives every document root z a negative
-//! binomial NB(μ_z, α_z) truncated to 0..=Q. It also holds the count evidence strength τ:
-//! log L_c(C) = τ log Z_c(C). These are the count-specific parameters. They live on the
-//! host in f64 with their own Adam and receive gradient only from analytically
-//! marginalised observed events, -log P(B | s), through the count node's responsibilities
-//! (`dre_relations::count_node::CountInputs::event_gradient`), and only on documents whose
-//! count is observed (exhaustive sources); a sampled completion never enters their gradient,
-//! and an update without such a document leaves them and their Adam state unchanged.
-//! Initialisation: every root at H047's feature-free Re-DocRED law, hidden contributions zero,
-//! and τ = 1. log Z_c(C) = (a_j/σ_j²)·y_j(C) − log-sum-exp, and the forward density
-//! log q_j(c_j | C) differs from it by a term that does not depend on C (every centred clean
-//! vector has the same norm), so τ = 1 makes L_c exactly the likelihood of the count
-//! observation. This fixes that one factor; it does not make the learned joint posterior
-//! calibrated. τ stays learned.
+//! binomial NB(μ_z, α_z) truncated to 0..=Q. These are the only count-specific parameters.
+//! They live on the host in f64 with their own Adam and receive gradient only from
+//! analytically marginalised observed events, -log P(B | s), through the count node's
+//! responsibilities (`dre_relations::count_node::CountInputs::event_gradient`), and only on
+//! documents whose count is observed (exhaustive sources); a sampled completion never enters
+//! their gradient, and an update without such a document leaves them and their Adam state
+//! unchanged. Initialisation: every root at H047's feature-free Re-DocRED law, hidden
+//! contributions zero.
+//!
+//! The count evidence is not learned: log L_c(C) = log Z_c(C) exactly (H050). log Z_c(C) =
+//! (a_j/σ_j²)·y_j(C) − log-sum-exp, and the forward density log q_j(c_j | C) differs from it
+//! by a term that does not depend on C (every centred clean vector has the same norm), so
+//! L_c is the likelihood of the count observation. This fixes that one factor; it does not
+//! make the learned joint posterior calibrated. Format 1 networks carried a learned strength
+//! τ; `convert_count_network --migrate` drops it.
 use dre_relations::count_field::{COUNT_PRIOR_FIT,CountLaw,nb_log_pmf_gradient};
 use serde::{Deserialize,Serialize};
 use serde_json::{Value,json};
 use std::path::Path;
 
 pub const COUNT_NETWORK_FILE:&str="count_network.json";
-pub const COUNT_NETWORK_FORMAT:&str="dre-count-network-1";
+pub const COUNT_NETWORK_FORMAT:&str="dre-count-network-2";
+/// Format 1 appended a learned count evidence strength τ to the parameters (H049).
+pub const COUNT_NETWORK_FORMAT_TAU:&str="dre-count-network-1";
 pub const HIDDEN:usize=32;
 /// Detached count-state summary width (`CountState::summary`).
 pub const SUMMARY:usize=3;
@@ -48,7 +52,7 @@ pub struct CountNetwork {
     pub feature_mean:Vec<f64>,
     pub feature_scale:Vec<f64>,
     /// W1 `[hidden, width]`, b1 `[hidden]`, W_mu `[roots, hidden]`, W_alpha `[roots, hidden]`,
-    /// a, b, c `[roots]` each (log μ_z = a_z + b_z log T + W_mu h, log α_z = c_z + W_alpha h), τ.
+    /// a, b, c `[roots]` each (log μ_z = a_z + b_z log T + W_mu h, log α_z = c_z + W_alpha h).
     pub parameters:Vec<f64>,
     pub adam_first:Vec<f64>,
     pub adam_second:Vec<f64>,
@@ -73,7 +77,7 @@ fn unit(state:&mut u64)->f64 {((splitmix(state)>>11) as f64+0.5)/(1u64<<53) as f
 
 impl CountNetwork {
     pub fn initial(input_width:usize,roots:usize,seed:u64)->Self {
-        let width=input_width+1+SUMMARY;let count=HIDDEN*width+HIDDEN+2*roots*HIDDEN+3*roots+1;
+        let width=input_width+1+SUMMARY;let count=HIDDEN*width+HIDDEN+2*roots*HIDDEN+3*roots;
         let mut parameters=vec![0.0;count];let mut state=seed;let scale=(1.0/width as f64).sqrt();
         for weight in &mut parameters[..HIDDEN*width] {
             let (u,v)=(unit(&mut state),unit(&mut state));
@@ -82,22 +86,34 @@ impl CountNetwork {
         let mut network=Self {format:COUNT_NETWORK_FORMAT.into(),input_width,hidden:HIDDEN,roots,
             feature_mean:vec![0.0;input_width],feature_scale:vec![1.0;input_width],parameters,
             adam_first:vec![0.0;count],adam_second:vec![0.0;count],adam_steps:0,updates:0,documents:0,
-            provenance:json!({"initialization":"every root at H047's feature-free Re-DocRED NB fit, hidden contributions zero, tau one (exact count observation likelihood)","seed":seed.to_string()})};
-        let (a,b,c,tau)=network.tail();
+            provenance:json!({"initialization":"every root at H047's feature-free Re-DocRED NB fit, hidden contributions zero; count evidence is the exact count observation likelihood","seed":seed.to_string()})};
+        let (a,b,c)=network.tail();
         for z in 0..roots {network.parameters[a+z]=COUNT_PRIOR_FIT[0];network.parameters[b+z]=COUNT_PRIOR_FIT[1];network.parameters[c+z]=COUNT_PRIOR_FIT[2];}
-        network.parameters[tau]=1.0;
         network
     }
     fn width(&self)->usize {self.input_width+1+SUMMARY}
+    fn parameter_count(&self)->usize {self.hidden*self.width()+self.hidden+2*self.roots*self.hidden+3*self.roots}
     /// Starts of b1, W_mu and W_alpha.
     fn offsets(&self)->(usize,usize,usize) {let b1=self.hidden*self.width();(b1,b1+self.hidden,b1+self.hidden+self.roots*self.hidden)}
-    /// Starts of a, b, c and τ.
-    fn tail(&self)->(usize,usize,usize,usize) {
-        let a=self.offsets().2+self.roots*self.hidden;(a,a+self.roots,a+2*self.roots,a+3*self.roots)
+    /// Starts of a, b and c.
+    fn tail(&self)->(usize,usize,usize) {
+        let a=self.offsets().2+self.roots*self.hidden;(a,a+self.roots,a+2*self.roots)
     }
-    pub fn tau(&self)->f64 {self.parameters[self.tail().3]}
+    /// Format 1 (H049) to the current format: the learned count evidence strength τ, the last
+    /// parameter, and its Adam moments are dropped; κ, its Adam state and counters are kept.
+    /// Returns the dropped τ.
+    pub fn migrate_learned_tau(mut self)->Result<(Self,f64),String> {
+        if self.format!=COUNT_NETWORK_FORMAT_TAU {return Err(format!("count network format {} is not {COUNT_NETWORK_FORMAT_TAU}",self.format));}
+        let count=self.parameter_count();
+        if self.parameters.len()!=count+1||self.adam_first.len()!=count+1||self.adam_second.len()!=count+1 {
+            return Err("format 1 count network parameter shapes differ from its declared widths".into());
+        }
+        let tau=self.parameters.pop().expect("checked length");self.adam_first.pop();self.adam_second.pop();
+        self.format=COUNT_NETWORK_FORMAT.into();
+        self.validate()?;Ok((self,tau))
+    }
     pub fn validate(&self)->Result<(),String> {
-        let count=self.hidden*self.width()+self.hidden+2*self.roots*self.hidden+3*self.roots+1;
+        let count=self.parameter_count();
         if self.format!=COUNT_NETWORK_FORMAT {return Err(format!("count network format {} is not {COUNT_NETWORK_FORMAT}",self.format));}
         if self.roots==0||self.parameters.len()!=count||self.adam_first.len()!=count||self.adam_second.len()!=count
             ||self.feature_mean.len()!=self.input_width||self.feature_scale.len()!=self.input_width {
@@ -125,7 +141,7 @@ impl CountNetwork {
             .map(|((&v,&mean),&scale)|(f64::from(v)-mean)/scale).collect::<Vec<_>>();
         x.push(log_tokens-LOG_TOKEN_CENTER);x.extend_from_slice(&input.summary);
         if x.iter().any(|v|!v.is_finite()) {return Err("count network input is nonfinite".into());}
-        let (b1,w_mu,w_alpha)=self.offsets();let (a,b,c,_)=self.tail();let width=self.width();let p=&self.parameters;
+        let (b1,w_mu,w_alpha)=self.offsets();let (a,b,c)=self.tail();let width=self.width();let p=&self.parameters;
         let mut hidden=vec![0.0;self.hidden];let mut slope=vec![0.0;self.hidden];
         for j in 0..self.hidden {
             let pre=p[b1+j]+(0..width).map(|i|p[j*width+i]*x[i]).sum::<f64>();
@@ -143,13 +159,13 @@ impl CountNetwork {
         Ok((0..self.roots).map(|z|CountLaw::negative_binomial(capacity,f.log_mu[z].exp(),Self::alpha(f.log_alpha[z])).logs().to_vec()).collect())
     }
     /// Add `weight` times the parameter gradient of an objective whose gradient in log κ_z(C)
-    /// is `d_kappa` and in τ is `d_tau`. Truncation renormalisation is differentiated exactly.
-    pub fn accumulate(&self,input:&CountInput<'_>,capacity:usize,d_kappa:&[Vec<f64>],d_tau:f64,weight:f64,
+    /// is `d_kappa`. Truncation renormalisation is differentiated exactly.
+    pub fn accumulate(&self,input:&CountInput<'_>,capacity:usize,d_kappa:&[Vec<f64>],weight:f64,
         gradient:&mut [f64])->Result<(),String> {
         if gradient.len()!=self.parameters.len()||d_kappa.len()!=self.roots||d_kappa.iter().any(|row|row.len()!=capacity+1) {
             return Err("count network gradient shapes differ".into());
         }
-        let f=self.forward(input)?;let (b1,w_mu,w_alpha)=self.offsets();let (a,b,c,tau)=self.tail();let width=self.width();
+        let f=self.forward(input)?;let (b1,w_mu,w_alpha)=self.offsets();let (a,b,c)=self.tail();let width=self.width();
         let log_tokens=(input.tokens as f64).ln();let mut hidden_gradient=vec![0.0;self.hidden];
         for z in 0..self.roots {
             let (mu,alpha)=(f.log_mu[z].exp(),Self::alpha(f.log_alpha[z]));
@@ -170,14 +186,13 @@ impl CountNetwork {
             let pre=hidden_gradient[j]*f.slope[j];gradient[b1+j]+=pre;
             for i in 0..width {gradient[j*width+i]+=pre*f.input[i];}
         }
-        gradient[tau]+=weight*d_tau;
         Ok(())
     }
     /// One AdamW step (decay on weight matrices only) on an update's accumulated gradient.
     pub fn step(&mut self,gradient:&[f64],documents:usize)->Result<(),String> {
         if gradient.len()!=self.parameters.len()||gradient.iter().any(|g|!g.is_finite()) {return Err("count network gradient is invalid".into());}
         self.adam_steps+=1;let t=self.adam_steps as i32;
-        let (b1,w_mu,_)=self.offsets();let (a,_,_,_)=self.tail();let (c1,c2)=(1.0-BETA.0.powi(t),1.0-BETA.1.powi(t));
+        let (b1,w_mu,_)=self.offsets();let (a,_,_)=self.tail();let (c1,c2)=(1.0-BETA.0.powi(t),1.0-BETA.1.powi(t));
         for (index,&g) in gradient.iter().enumerate() {
             self.adam_first[index]=BETA.0*self.adam_first[index]+(1.0-BETA.0)*g;
             self.adam_second[index]=BETA.1*self.adam_second[index]+(1.0-BETA.1)*g*g;
@@ -202,6 +217,9 @@ pub struct CountUpdate {
     pub exhaustive_observed_nll:f64,pub partial_observed_nll:f64,
     /// Σ over documents of M at the attached state and of the completion's clean count C.
     pub materialised:f64,pub completion_count:f64,
+    /// Direct-branch complete-document loss -log P(X | s_j), unweighted, per kind [exhaustive, partial]:
+    /// documents, sum and per-document maximum, so a gradient blow-up can be traced to its documents.
+    pub complete_documents:[usize;2],pub complete_nll:[f64;2],pub complete_nll_max:[f64;2],
     /// Training's own-branch reverse calls: calls, births, removals, slot-calls (detached rows).
     pub reverse_calls:usize,pub births:usize,pub removals:usize,pub slot_calls:usize,
     pub seconds:f64,
@@ -213,6 +231,10 @@ impl CountUpdate {
         self.documents+=other.documents;self.exhaustive_documents+=other.exhaustive_documents;self.partial_documents+=other.partial_documents;
         self.exhaustive_observed_nll+=other.exhaustive_observed_nll;self.partial_observed_nll+=other.partial_observed_nll;
         self.materialised+=other.materialised;self.completion_count+=other.completion_count;
+        for kind in 0..2 {
+            self.complete_documents[kind]+=other.complete_documents[kind];self.complete_nll[kind]+=other.complete_nll[kind];
+            self.complete_nll_max[kind]=self.complete_nll_max[kind].max(other.complete_nll_max[kind]);
+        }
         self.reverse_calls+=other.reverse_calls;self.births+=other.births;self.removals+=other.removals;
         self.slot_calls+=other.slot_calls;self.seconds+=other.seconds;
     }
@@ -228,8 +250,12 @@ impl CountUpdate {
             "exhaustive_observed_nll_mean":mean(self.exhaustive_observed_nll,self.exhaustive_documents),
             "partial_observed_nll_mean":mean(self.partial_observed_nll,self.partial_documents),
             "materialised_mean":mean(self.materialised,self.documents),"completion_count_mean":mean(self.completion_count,self.documents),
+            "complete_nll":{"exhaustive":{"documents":self.complete_documents[0],"mean":mean(self.complete_nll[0],self.complete_documents[0]),
+                    "max":(self.complete_documents[0]>0).then_some(self.complete_nll_max[0])},
+                "partial":{"documents":self.complete_documents[1],"mean":mean(self.complete_nll[1],self.complete_documents[1]),
+                    "max":(self.complete_documents[1]>0).then_some(self.complete_nll_max[1])}},
             "reverse_calls":self.reverse_calls,"births":self.births,"removals":self.removals,"slot_calls":self.slot_calls,
-            "tau":network.tau(),"network_updates":network.updates,"network_documents":network.documents,"seconds":self.seconds})
+            "network_updates":network.updates,"network_documents":network.documents,"seconds":self.seconds})
     }
 }
 
@@ -266,26 +292,39 @@ mod tests {
     fn input(features:&[f32])->CountInput<'_> {CountInput {features,tokens:296,summary:[0.5,1.2,2.0]}}
 
     #[test]
-    fn initial_network_is_h047_law_for_every_root_and_tau_one_cpu() {
+    fn initial_network_is_h047_law_for_every_root_cpu() {
         let network=CountNetwork::initial(4,3,7);
         let kappa=network.kappa(&input(&[0.3,-1.0,2.0,0.5]),256).unwrap();
         let [a,b,c]=COUNT_PRIOR_FIT;let expected=CountLaw::negative_binomial(256,(a+b*296f64.ln()).exp(),c.exp());
         for row in &kappa {for (x,y) in row.iter().zip(expected.logs()) {assert!((x-y).abs()<1e-12);}}
-        assert_eq!(network.tau(),1.0);network.validate().unwrap();
+        network.validate().unwrap();
     }
 
-    /// τ = 1 makes the count evidence the forward likelihood of the count observation: on a
-    /// corrupted clean count, τ·log Z_c(C) − log q_j(c_j | C) does not depend on C.
+    /// The count evidence log Z_c(C) is the forward likelihood of the count observation: on a
+    /// corrupted clean count, log Z_c(C) − log q_j(c_j | C) does not depend on C.
     #[test]
-    fn tau_one_count_evidence_is_the_observation_likelihood_cpu() {
+    fn count_evidence_is_the_observation_likelihood_cpu() {
         use dre_relations::count_field::{CountRandom,CountState};
-        let network=CountNetwork::initial(2,1,3);
         let law=std::sync::Arc::new(CountLaw::negative_binomial(9,6.0,0.3));
         for (time,clean) in [(1usize,4usize),(5,0),(11,9)] {
             let state=CountState::hidden(9,law.clone()).unwrap().corrupt(clean,time,&mut CountRandom::new(17,3,5,time)).unwrap();
-            let offsets=state.soft_log().iter().enumerate().map(|(c,l)|network.tau()*l-state.log_marginal(c)).collect::<Vec<_>>();
+            let offsets=state.soft_log().iter().enumerate().map(|(c,l)|l-state.log_marginal(c)).collect::<Vec<_>>();
             for offset in &offsets {assert!((offset-offsets[0]).abs()<1e-9,"time {time}: {offset} vs {}",offsets[0]);}
         }
+    }
+
+    /// Migrating a format 1 network drops τ and its moments and keeps κ, its Adam state and counters.
+    #[test]
+    fn format_one_migration_drops_tau_and_keeps_kappa_cpu() {
+        let mut network=CountNetwork::initial(3,2,11);
+        CountUpdate {gradient:vec![0.01;network.parameters.len()],exhaustive_documents:1,documents:3,..Default::default()}
+            .apply(&mut network).unwrap();
+        let mut old=network.clone();old.format=COUNT_NETWORK_FORMAT_TAU.into();
+        old.parameters.push(0.037);old.adam_first.push(0.5);old.adam_second.push(0.25);
+        assert!(old.validate().is_err());
+        let (migrated,tau)=old.migrate_learned_tau().unwrap();
+        assert_eq!(tau,0.037);assert_eq!(migrated,network);
+        assert!(network.migrate_learned_tau().is_err());
     }
 
     /// An update whose documents are all partial adds no count gradient: parameters, Adam
@@ -311,20 +350,18 @@ mod tests {
         let mut network=CountNetwork::initial(3,2,11);
         let (_,w_mu,w_alpha)=network.offsets();
         for (index,value) in network.parameters.iter_mut().enumerate() {if index>=w_mu&&index<w_alpha+2*HIDDEN {*value=0.05*((index%7) as f64-3.0);}}
-        let tau_index=network.tail().3;network.parameters[tau_index]=0.4;
         let features=[0.2f32,-0.4,0.9];let capacity=5;
         let soft=[-2.0,-1.0,-1.5,-2.5,-1.2,-3.0];
         let slots=vec![vec![-0.2,-0.5],vec![-0.7,-0.1]];
         let objective=|network:&CountNetwork|{
             let inputs=CountInputs {root:vec![0.6f64.ln(),0.4f64.ln()],kappa:network.kappa(&input(&features),capacity).unwrap(),
-                count_evidence:soft.iter().map(|l|network.tau()*l).collect(),positive:slots.clone(),empty:vec![vec![-0.3;2],vec![-0.9;2]]};
+                count_evidence:soft.to_vec(),positive:slots.clone(),empty:vec![vec![-0.3;2],vec![-0.9;2]]};
             let event=CountEvent {min:1,max:capacity,prefix:vec![vec![-0.4,-1.3]]};
             (-inputs.event_log_probability(&event),inputs.event_gradient(&event))
         };
         let (_,gradient)=objective(&network);
-        let d_tau=gradient.count_evidence.iter().zip(soft).map(|(g,l)|g*l).sum::<f64>();
         let mut analytic=vec![0.0;network.parameters.len()];
-        network.accumulate(&input(&features),capacity,&gradient.kappa,d_tau,1.0,&mut analytic).unwrap();
+        network.accumulate(&input(&features),capacity,&gradient.kappa,1.0,&mut analytic).unwrap();
         let h=1e-6;let mut worst:f64=0.0;
         for index in 0..network.parameters.len() {
             let mut up=network.clone();up.parameters[index]+=h;let mut down=network.clone();down.parameters[index]-=h;

@@ -1854,9 +1854,8 @@ fn count_objective_case(head:&TripletDenoiser,device:&Device,packed:bool,b_exhau
         let inputs=&objective.inputs[term.row][term.document];let count=&counts[term.row][term.document];
         let event=ObservedCount::new(inputs.capacity(),vec![factors[index].clone()],true).exact;
         let gradient=inputs.event_gradient(&event);
-        let d_tau=gradient.count_evidence.iter().zip(count.state.soft_log()).map(|(g,l)|g*l).sum::<f64>();
         if expected.is_empty() {expected=vec![0.0;network.parameters.len()];}
-        network.accumulate(&count.input(),inputs.capacity(),&gradient.kappa,d_tau,1.0,&mut expected).unwrap();
+        network.accumulate(&count.input(),inputs.capacity(),&gradient.kappa,1.0,&mut expected).unwrap();
     }
     assert_eq!(update.gradient.len(),expected.len(),"count gradient exists exactly when an exhaustive document is present");
     for (actual,expected) in update.gradient.iter().zip(&expected) {
