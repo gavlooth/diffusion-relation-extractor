@@ -9,7 +9,7 @@ use burn::prelude::*;
 use dre_relations::joint_circuit::{JointCircuit,LogCircuitFlows};
 use crate::RelationExtractor;
 
-pub const CIRCUIT_REACH_POLICY:&str="base_chain_d0_initial_d_next_dW_tied_rho_sum_d0_through_d3";
+pub const CIRCUIT_REACH_POLICY:&str="base_chain_d0_initial_d_next_dW_tied_rho_sum_d0_through_d3_times_channel_chain_weight";
 
 fn any(value:Tensor<1,Bool>)->bool {
     dre_core::profile::host_readback("circuit_optimizer.validity",||value.into_scalar::<bool>())
@@ -51,7 +51,7 @@ fn logsum(value:Tensor<2>,dim:usize)->Tensor<2> {
     (value-maximum.clone()).exp().sum_dim(dim).log()+maximum
 }
 
-/// Base-chain top-down activation, not an evidence/context posterior. The tied
+/// Base-chain top-down activation of one chain, not an evidence/context posterior. The tied
 /// transition's parent reach is the SUM of its four uses (not their average).
 fn transition_log_reach(initial:Tensor<1>,transition:&Tensor<2>)->Tensor<1> {
     let states=initial.dims()[0];
@@ -129,11 +129,18 @@ pub fn prepare_circuit_update(circuit:&JointCircuit,flows:Option<&LogCircuitFlow
     let states=initial.dims()[0];
     validate_circuit_flows(flows,states)?;
     if any(invalid_log(&initial).bool_or(invalid_log(&transition))){return Err("non-finite intrinsic circuit log weights".into());}
-    let reach=transition_log_reach(initial.clone(),&transition);
+    // Eq.(9)'s preconditioner is the reach of the chains the channels sum. Every chain enters the
+    // initial row of both channels once with its objective coefficient c_o (Σ_k F_a^± = 2Σ_o c_o),
+    // so the weighted chain count is C = (ΣF_a^+ + ΣF_a^-)/4 and the reach of the rows is C times
+    // one chain's base reach. With one chain's reach alone, αF/(ρω) grows with K, the slot count
+    // and every coefficient, and α becomes a jump to the channel ratio instead of a step.
+    let chains=logsum(logadd(flows.initial_positive.clone().inner(),flows.initial_negative.clone().inner())
+        .reshape([1,states]),1)-4.0f64.ln();
+    let reach=transition_log_reach(initial.clone(),&transition).reshape([states,1])+chains.clone();
     let initial=update_rows(initial.reshape([1,states]),flows.initial_positive.clone().inner().reshape([1,states]),
-        flows.initial_negative.clone().inner().reshape([1,states]),Tensor::zeros([1,1],&reach.device()),alpha)?.reshape([states]);
+        flows.initial_negative.clone().inner().reshape([1,states]),chains,alpha)?.reshape([states]);
     let transition=update_rows(transition,flows.transition_positive.clone().inner(),flows.transition_negative.clone().inner(),
-        reach.reshape([states,1]),alpha)?;
+        reach,alpha)?;
     if alpha==0.0{return Ok(CircuitUpdate{initial:None,transition:None});}
     Ok(CircuitUpdate{initial:Some(initial),transition:Some(transition)})
 }
@@ -204,6 +211,32 @@ mod tests {
         let actual=update_rows(tensor(&[0.25f32.ln();4],[1,4]),flow(&[11.0/8.0,11.0/8.0,1.0/8.0,1.0/8.0]),
             flow(&[9.0/8.0,9.0/8.0,3.0/8.0,3.0/8.0]),tensor(&[0.0],[1,1]),CIRCUIT_ALPHA).unwrap();
         close(&host(actual.exp()),&[2193.0/8404.0,2193.0/8404.0,2009.0/8404.0,2009.0/8404.0],2e-7);
+    }
+
+    /// The step of one unit-weight chain is the paper's update with one chain's base reach, and the
+    /// same per-chain channels summed over 1440 chains (as K=12 times 120 slots) give the same step.
+    #[test]
+    fn eq9_step_does_not_grow_with_the_chain_weight_of_the_channels_cpu(){
+        let device=Device::ndarray();
+        let circuit=dre_relations::joint_circuit::JointCircuitConfig::new(2).with_states(2).init(&device);
+        let (initial,transition)=(circuit.initial_log_weights.val().inner(),circuit.transition_log_weights.val().inner());
+        let mut unit=LogCircuitFlows::zero(&device,2);
+        unit.initial_positive=flow(&[1.2,0.8]).reshape([2]);unit.initial_negative=flow(&[0.9,1.1]).reshape([2]);
+        unit.transition_positive=flow(&[1.0,0.5,0.2,0.3]).reshape([2,2]);
+        unit.transition_negative=flow(&[0.8,0.7,0.25,0.25]).reshape([2,2]);
+        let one=prepare_circuit_update(&circuit,Some(&unit),CIRCUIT_ALPHA).unwrap();
+        let reach=transition_log_reach(initial.clone(),&transition).reshape([2,1]);
+        let paper=|value:Tensor<2>|host(value).iter().map(|&x|x as f64).collect::<Vec<_>>();
+        close(&host(one.transition.clone().unwrap()),&paper(update_rows(transition,unit.transition_positive.clone(),
+            unit.transition_negative.clone(),reach,CIRCUIT_ALPHA).unwrap()),1e-6);
+        close(&host(one.initial.clone().unwrap()),&paper(update_rows(initial.reshape([1,2]),unit.initial_positive.clone().reshape([1,2]),
+            unit.initial_negative.clone().reshape([1,2]),tensor(&[0.0],[1,1]),CIRCUIT_ALPHA).unwrap()),1e-6);
+        let weight=1440.0f32.ln();
+        let many=LogCircuitFlows {initial_positive:unit.initial_positive.clone()+weight,initial_negative:unit.initial_negative.clone()+weight,
+            transition_positive:unit.transition_positive.clone()+weight,transition_negative:unit.transition_negative.clone()+weight};
+        let scaled=prepare_circuit_update(&circuit,Some(&many),CIRCUIT_ALPHA).unwrap();
+        close(&host(scaled.transition.unwrap()),&paper(one.transition.unwrap().reshape([1,4])),1e-5);
+        close(&host(scaled.initial.unwrap()),&paper(one.initial.unwrap().reshape([1,2])),1e-5);
     }
 
     #[test]

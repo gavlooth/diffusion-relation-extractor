@@ -103,12 +103,13 @@ fn production_update(model:RelationExtractor,config:&RelationExtractorConfig,exa
     assert_eq!(model.denoiser.joint_circuit.initial_log_weights.id,intrinsic_ids[0]);
     assert_eq!(model.denoiser.joint_circuit.transition_log_weights.id,intrinsic_ids[1]);
     // On this one-slot document of a fresh model the positive and negative initial flows agree to
-    // f32 roundoff, so the update may be below one ulp; check it against Eq9 itself (reach 1 for the
-    // initial distribution) instead of requiring a change.
+    // f32 roundoff, so the update may be below one ulp; check it against Eq9 itself (the initial
+    // row's reach is the channels' chain weight C = (ΣF_a^+ + ΣF_a^-)/4) instead of requiring a change.
     let alpha=crate::config::CIRCUIT_DUAL_FLOW_ALPHA;
     let (plus,minus)=(host(flows.initial_positive.clone().inner()),host(flows.initial_negative.clone().inner()));
+    let chains=plus.iter().chain(&minus).map(|&value|f64::from(value).exp()).sum::<f64>()/4.0;
     let raw=initial_before.iter().zip(&plus).zip(&minus).map(|((&w,&p),&m)|{let w=f64::from(w).exp();
-        w*(1.0+alpha*f64::from(p).exp()/w)/(1.0+alpha*f64::from(m).exp()/w)}).collect::<Vec<_>>();
+        w*(1.0+alpha*f64::from(p).exp()/(chains*w))/(1.0+alpha*f64::from(m).exp()/(chains*w))}).collect::<Vec<_>>();
     let total=raw.iter().sum::<f64>();
     let initial_after=host(model.denoiser.joint_circuit.initial_log_weights.val().inner());
     for (&after,&raw) in initial_after.iter().zip(&raw) {
