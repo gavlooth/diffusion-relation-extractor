@@ -167,7 +167,7 @@ impl RelationExtractorConfig {
     pub(crate) fn from_bundle_value(value:serde_json::Value)->Result<Self,String> {
         if value.get("model").and_then(serde_json::Value::as_str)!=Some(TRIPLET_MODEL)
             ||value.get("learned_output_policy").and_then(serde_json::Value::as_str)!=Some(LEARNED_OUTPUT_POLICY) {
-            return Err("native loading requires the current Gaussian soft-diffusion model; old bundles require explicit migration".into());
+            return Err("native loading requires the current soft-masked diffusion model; old bundles require explicit migration".into());
         }
         if value.get("local_attention_radius").and_then(serde_json::Value::as_u64)!=Some(dre_attention::LOCAL_ATTENTION_RADIUS as u64) {
             return Err("native loading requires the explicit fixed radius24 identity".into());
