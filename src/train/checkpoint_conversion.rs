@@ -550,8 +550,10 @@ pub fn convert_to_current(source:&Path,target:&Path)->Result<Value,BundleError> 
         if original.files.iter().any(|file|file.file==member) { return Err(invalid(format!("source is not in the stored pre-count form: it has {member}"))); }
     }
     let mut value=read_json(&source.join(CONFIG_FILE))?;
+    if value["model"]!=crate::config::PREVIOUS_TRIPLET_MODEL { return Err(invalid(format!("source model is not {}",crate::config::PREVIOUS_TRIPLET_MODEL))); }
     let source_objective=value["train"]["joint_weighting_policy"].clone();
     let source_selection=value["candidate_selection_policy"].as_str().map(str::to_owned);
+    value["model"]=json!(crate::config::TRIPLET_MODEL);
     value["train"]["joint_weighting_policy"]=json!(crate::config::JOINT_WEIGHTING_POLICY);
     value["candidate_selection_policy"]=json!(crate::config::CANDIDATE_SELECTION_POLICY);
     let readout=crate::config::GuidanceConfig::new();
@@ -565,6 +567,7 @@ pub fn convert_to_current(source:&Path,target:&Path)->Result<Value,BundleError> 
     let config=RelationExtractorConfig::from_bundle_value(value).map_err(BundleError::Config)?;
     for (key,expected) in ablation_switches(&config) {
         let expected=match key.as_str() {
+            "model"=>crate::config::PREVIOUS_TRIPLET_MODEL.into(),
             "joint_weighting_policy"=>source_objective.to_string(),
             "candidate_selection_policy"=>source_selection.clone().ok_or_else(||invalid("source config has no candidate selection policy"))?,
             _=>expected,

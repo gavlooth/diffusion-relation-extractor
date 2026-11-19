@@ -4,13 +4,13 @@ import { isDeepStrictEqual } from "node:util";
 // Identities serialized by src/config.rs and checkpoint_bundle::ablation_switches.
 // A twelve-row historical report is not evidence of the current mechanism.
 const currentMechanism = {
-  model: "multilingual_semantic_relation_gaussian_soft_diffusion_z16_v11",
+  model: "multilingual_semantic_relation_gaussian_soft_diffusion_z16_v12",
   state_policy: "canonical_raw_boundary_none_inactive_centered_y_log_simplex_v1",
   forward_policy: "support_calibrated_gaussian_markov_terminal_erasure_v1",
   reverse_policy: "whole_document_clean_joint_gaussian_bridge_mixture_v1",
   time_policy: "five_semantic_fields_j_a_sigma_silu15_64_2h_v1",
   completion_policy: "frozen_hidden_canonical_joint_completion_with_entropy_v1",
-  candidate_selection_policy: "gpu_final_canonical_event_empty_log_odds_total160_v6",
+  candidate_selection_policy: "inclusion_probability_trajectory_mean_union_candidates_total160_v7",
   report_policy: "actual_noise_calls_fixed_document_targets_first_last_v1",
 };
 const identityFields = ["source", "language", "id"];

@@ -694,11 +694,13 @@ fn current_conversion_keeps_every_other_state_and_loads_strictly() {
     let mut config_value=read_json(&source.join(CONFIG_FILE)).unwrap();
     config_value["train"]["joint_weighting_policy"]=json!(SOURCE_OBJECTIVE_V6);
     config_value["candidate_selection_policy"]=json!(SOURCE_SELECTION_V6);
+    config_value["model"]=json!(crate::config::PREVIOUS_TRIPLET_MODEL);
     let guidance=config_value["guidance"].as_object_mut().unwrap();
     assert!(guidance.remove("inclusion_threshold").is_some()&&guidance.remove("readout_trajectories").is_some());
     write_json(&source.join(CONFIG_FILE),&config_value).unwrap();
     manifest.ablation_switches.insert("joint_weighting_policy".into(),json!(SOURCE_OBJECTIVE_V6).to_string());
     manifest.ablation_switches.insert("candidate_selection_policy".into(),SOURCE_SELECTION_V6.into());
+    manifest.ablation_switches.insert("model".into(),crate::config::PREVIOUS_TRIPLET_MODEL.into());
     let count_file=crate::train::count_network::COUNT_NETWORK_FILE;
     std::fs::remove_file(source.join(count_file)).unwrap();manifest.files.retain(|file|file.file!=count_file);
     update_files(&source,&mut manifest,&[CONFIG_FILE,WEIGHTS_FILE,OPTIMIZER_FILE,super::super::production_checkpoint::OPTIMIZER_INVENTORY_FILE]).unwrap();

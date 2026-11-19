@@ -9,7 +9,7 @@ Use true soft diffusion over annotation fields of immutable source text with the
 
 Free fields use centered Gaussian coordinates and full-support canonical log-simplex observations. Twelve time-conditioned calls start at information-free erasure; each nonfinal call draws a whole-document circuit assignment and samples the analytic bridge, while the final circuit supplies discrete reconstruction and output scores. Direct corrupted-completion NLL with canonical completion entropy is the bound term; detached own-prefix observed-event likelihood is a separate addition. Unknown partial labels remain integrated.
 
-This is the H033 Gaussian full-joint K12 process, not K4 marginal damping repeated twelve times. H036's current model identity is `multilingual_semantic_relation_gaussian_soft_diffusion_z16_v11`; verified frozen conversion source is `multilingual_semantic_relation_soft_diffusion_z16_v9`. Both retain encoder640/head512. Only intrinsic initial/transition weights change optimizer to exact Eq.(9), alpha0.05/base-chain reach/no momentum; neural generators stay AdamW. The objective `document_proper_clean_ce_k_completion_entropy_half_direct_own_v6`, random keys `document_occurrence_logical_slot_semantic_field_noise_purpose_v4`, candidate selection `gpu_final_canonical_event_empty_log_odds_total160_v6` and learned-output policy `text_conditioned_relation_definition_projection_v9` remain unchanged. [SPEC](SPEC.md#checkpoint-boundary) records current identities; H033's finite32-bit/f64 oracle is not the portable open23-bit/f32 device RNG. No optimizer quality improvement is inferred.
+This is the H033 Gaussian full-joint K12 process, not K4 marginal damping repeated twelve times. The current model identity is `multilingual_semantic_relation_gaussian_soft_diffusion_z16_v12` (2026-11-19: exact Gaussian evidence, self-conditioning projections, count network; earlier v11, frozen source `multilingual_semantic_relation_soft_diffusion_z16_v9`). All retain encoder640/head512. Only intrinsic initial/transition weights use exact Eq.(9), alpha0.05/base-chain reach/no momentum; neural generators stay AdamW. The objective is `document_k_complete_or_observed_ce_completion_entropy_one_lag_self_conditioning_v7`, random keys `document_occurrence_logical_slot_semantic_field_noise_purpose_v4`, candidate selection `inclusion_probability_trajectory_mean_union_candidates_total160_v7` and learned-output policy `text_conditioned_relation_definition_projection_v9`. [SPEC](SPEC.md#checkpoint-boundary) records current identities; H033's finite32-bit/f64 oracle is not the portable open23-bit/f32 device RNG. No optimizer quality improvement is inferred.
 
 Historical measurements and transfer evidence retain their original policies and are not acceptance results for the new process. The failed H016 graph signature is not erased by implementing the owner-required communication path.
 
@@ -252,12 +252,11 @@ The exact scorer and EMPTY log odds for a fixed raw event, soft-state updates, d
 
 ## 4. Corrupted-state supervision and gradients
 
-### Matching and known targets
+### Gold slots and known targets
 
-An all-hidden detached pass supplies initial circuit gold-to-slot matching and candidate/negative inventory. Hungarian initialization plus deterministic improving moves/swaps retains the existing sparse alternate-slot search, not a globally optimal permutation claim. Source length alone sets capacity; gold overflow is an error. Exact aliases form coherent union events without double-counting equivalent byte encodings.
+Gold facts take the prefix slots in a fixed source order (true_soft_diffusion_design §24.1); no model read enters the assignment. An all-hidden detached pass supplies only the candidate/negative inventory of the auxiliaries. Source length alone sets capacity; gold overflow is an error. Exact aliases form coherent union events without double-counting equivalent byte encodings.
 
-
-Draw a frozen canonical whole-document completion conditioned on the fixed observed event, and calculate its canonical `log r(X)`. Uniformly sample time `j=1..12`. The equal-probability direct branch contributes `2[K·NLL(X|S_j)+log r(X)]`; the own-exposure branch contributes the separate detached-prefix observed-event loss `2·NLL(B|S_j^own)`. Their expectation is the direct bound term plus own exposure, not a halved bound. Average by logical document; unknown partial fields are integrated, and only justified exhaustive spare slots are EMPTY.
+Uniformly sample time `j=1..12`. An exhaustive document draws a frozen canonical completion over its gold alternatives with its canonical `log r(X)` and contributes `K·NLL(X|S_j)+log r(X)`; a partial document draws nothing, shows only its labelled slots and contributes the observed-event term `K·NLL(B|S_j)` (§24.2 there). Half of the documents read the previous call's marginals from a detached call at `S_{j+1}` (one-lag self-conditioning). Average by logical document; unknown partial fields are integrated, and only justified exhaustive spare slots are EMPTY.
 
 ### Auxiliary targets and lifetime
 
@@ -380,7 +379,7 @@ Useful refinement, real-data graph benefit, calibration, pool gold coverage and 
 | Link/duplicate threshold0.5; existing component/assignment budgets | Separate trained binary relations and reported selector work limits |
 | Native optimizer/loader options and random keys | Explicit saved protocol; strict resume, not learned posterior scales |
 
-Training records distinguish branch, actual field times, completion entropy, prefix lengths, visibility and independent losses from validation calls and optimizer updates. Event logP, normalized probability and inclusion probability remain distinct.
+Training records distinguish actual field times, self-conditioned documents, completion entropy (exhaustive documents), complete and observed losses and independent losses from validation calls and optimizer updates. Event logP, normalized probability and inclusion probability remain distinct.
 
 ## 11. Cost reporting boundary
 

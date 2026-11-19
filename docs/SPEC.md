@@ -31,7 +31,7 @@ Evaluate the whole pool under the final circuit. Slot candidate scores are exact
 ## Corrupted-state training
 
 
-Match the observed event once from the detached all-hidden circuit. Sample a whole-document canonical completion from its frozen conditional law and retain its canonical log probability; unknown partial labels are integrated, not treated as EMPTY. Uniformly sample time `j=1..K` and use the direct branch loss `2[K·NLL(X|S_j)+log r(X)]` or the separate detached own-prefix observed-event loss `2·NLL(B|S_j^own)` with equal probability. One attached pass scores the selected branch; average by logical document and retain separately valid auxiliary objectives. The direct term, including completion entropy, is the declared bound contribution; own exposure is an additional term, not a replacement.
+Gold facts take the prefix slots in a fixed source order; no model read enters the assignment. Uniformly sample time `j=1..K`. On an exhaustive document draw one canonical completion over its gold alternatives (count fixed at `L`) from the frozen conditional law, keep `log r(X)`, corrupt the whole document including its count directly to `S_j` and score `K·NLL(X|S_j)+log r(X)`. On a partial document draw nothing: only its `L` labelled slots carry a state, the count stays at H, and the loss is the observed-event term `K·NLL(B|S_j)` (design §24.2). On half of the documents the attached pass also reads, as a separate query input, the detached count-view marginals of extraction's call at `S_{j+1}` (one-lag self-conditioning, design §7); on partial documents only the labelled slots read them. One attached pass is averaged by logical document with coefficient `K/N`; auxiliary objectives are separate.
 
 Pointer, negative, coverage, evidence, alias and duplicate objectives retain their own valid masks and coefficients; they are separate from the direct bound.
 
@@ -48,9 +48,9 @@ The current implementation is H033 Gaussian full-joint K12 plus H036 intrinsic d
 
 | Identity | Current value |
 |---|---|
-| Model | `multilingual_semantic_relation_gaussian_soft_diffusion_z16_v11` |
+| Model | `multilingual_semantic_relation_gaussian_soft_diffusion_z16_v12` |
 | Learned output | `text_conditioned_relation_definition_projection_v9` |
-| Objective | `document_proper_clean_ce_k_completion_entropy_half_direct_own_v6` |
+| Objective | `document_k_complete_or_observed_ce_completion_entropy_one_lag_self_conditioning_v7` |
 | Random keys | `document_occurrence_logical_slot_semantic_field_noise_purpose_v4` |
 | Candidate selection | `inclusion_probability_trajectory_mean_union_candidates_total160_v7` |
 | State | `canonical_raw_boundary_none_inactive_centered_y_log_simplex_v1` |

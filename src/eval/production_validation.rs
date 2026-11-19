@@ -194,7 +194,7 @@ fn assemble_report(primary:Value,selection_mode:ExtractionMode,documents:usize,p
         "selected_posterior_policy_sha256":policy,
         "candidate_selection_policy":crate::config::CANDIDATE_SELECTION_POLICY,
         "local_attention_radius":dre_attention::LOCAL_ATTENTION_RADIUS,"local_attention_policy":crate::config::LOCAL_ATTENTION_POLICY,
-        "semantics":"soft_state_diffusion_final_circuit_gpu; sampled_complete_tuple_pool; exact_event_vs_empty_log_odds; revisable_soft_field_states; greatest_slot_duplicate_scores; final_inventory_and_document_selection; strict_exact_alias_triples; rated_pair_scoring_only; unknown_pairs_not_negatives"});
+        "semantics":"soft_state_diffusion_final_circuit_gpu; sampled_complete_tuple_pool; inclusion_probability_trajectory_mean_over_union_candidates; revisable_soft_field_states; final_inventory_and_document_selection; strict_exact_alias_triples; rated_pair_scoring_only; unknown_pairs_not_negatives"});
     let mut modes=Map::new();
     modes.insert(selected.into(),primary);
     report["modes"]=Value::Object(modes);

@@ -353,7 +353,7 @@ impl Extractor {
             let sets=set_source.sets(vec![vec![SetSize::of(&counts[0][0].state)]]).map_err(ExtractError::Output)?;
             let state=sets.hidden_state(&set_source).map_err(ExtractError::Output)?;
             let pool=GpuCandidatePool::new(&sets.plan,ontology.no_relation,&self.device);
-            Ok(Chain{keys:vec![vec![key]],counts,sets,state,pool,previous:None})
+            Ok(Chain{keys:vec![vec![key]],counts,sets,state,pool,previous:None,dropped:Vec::new()})
         }).collect::<Result<Vec<_>,ExtractError>>()?;
         let mut step_checks=Vec::with_capacity(TRIPLET_STEPS);let mut readouts=Vec::new();
         let mut diffusion_times=Vec::with_capacity(TRIPLET_STEPS);
@@ -396,8 +396,10 @@ impl Extractor {
                 let view=frame.count_view(&posteriors,&chain.sets.reference,&chain.sets.logical_ids).map_err(ExtractError::Output)?;
                 let feedback=self.model.denoiser.propose(&view,&chain.sets.context,&mut chain.pool,&chain.keys,&chain.sets.logical_ids,
                     seed,step,last).map_err(ExtractError::Output)?;
-                refinement.executed_step_sum+=q as u64;
+                // Executed slot-steps and `refinement.slots` both describe trajectory 0's chain, so
+                // their ratio is the refinement depth per slot, independent of R and of readout extensions.
                 if trajectory==0 {
+                    refinement.executed_step_sum+=q as u64;
                     let check=StepCheck{step:step+1,source_unchanged:sha256(raw)==snapshot&&source.matches(raw),
                         input_ids_unchanged:tokenized.ids()==frozen_ids.as_slice()};
                     if !check.source_unchanged||!check.input_ids_unchanged{return Err(ExtractError::SourceChanged{step:step+1,check});}
@@ -475,7 +477,6 @@ impl Extractor {
                     cache.reset_slot_metadata();
                     let frame=self.model.denoiser.step_with(&sets.plan,&sets.slots,&cache,&sets.context,relations,&sets.domains,&state,&sets.reference,
                         supplied.as_deref(),chain.previous.as_ref().map(|call|call.on(&sets)).as_ref()).map_err(ExtractError::Output)?;
-                    refinement.executed_step_sum+=sets.owners() as u64;
                     let inputs=count_inputs(&frame,&sets,&chain.counts,&self.count_network).map_err(ExtractError::Output)?
                         .remove(0).remove(0);
                     Some((sets,frame,inputs))
@@ -512,6 +513,11 @@ impl Extractor {
             for (trajectory,(chain,call)) in chains.iter_mut().zip(calls).enumerate() {
                 let (next,next_state,next_pool,moves)=reverse_call(&call.frame,&chain.sets,&chain.state,&chain.pool,&mut chain.counts,
                     &[vec![Some(call.draw)]],&chain.keys,seed,step,&set_source).map_err(ExtractError::Output)?;
+                // The candidate union holds everything proposed so far (§24.3): facts proposed on slots
+                // this bridge removes stay candidates as facts, not as slot rows.
+                if moves[0][0].removals>0 {
+                    chain.dropped.extend(chain.pool.materialize().map_err(ExtractError::Output)?.into_iter().map(|(_,candidate)|candidate));
+                }
                 if trajectory==0 {
                     let statistics=refinement.steps.last_mut().expect("current step");
                     statistics.births=moves[0][0].births as u64;statistics.removals=moves[0][0].removals as u64;
@@ -632,8 +638,10 @@ fn supplied_span_coordinates(context:&SourcePointerContext,entities:&[EntityMent
 }
 
 /// One reverse trajectory of the extraction (design §24.3) with its previous call's marginals
-/// (self-conditioning input, design §7; none before the first call).
-struct Chain {keys:Vec<Vec<u64>>,counts:Vec<Vec<DocumentCount>>,sets:SlotSets,state:FieldState,pool:GpuCandidatePool,previous:Option<PreviousCall>}
+/// (self-conditioning input, design §7; none before the first call) and the facts proposed on
+/// slots a bridge has since removed (still candidates of the union).
+struct Chain {keys:Vec<Vec<u64>>,counts:Vec<Vec<DocumentCount>>,sets:SlotSets,state:FieldState,pool:GpuCandidatePool,previous:Option<PreviousCall>,
+    dropped:Vec<TripletCandidate>}
 
 /// One trajectory's call: its circuit, count-node inputs and law, the drawn (root, count), when
 /// the call's slots did not cover the count law the readout extension, and the marginals the
@@ -708,9 +716,10 @@ impl Extractor {
             if (s,o)<(entry.0,entry.1) {*entry=(s,o,candidate);}
         };
         let mut proposed_values=BTreeSet::new();
-        for chain in chains {for (_,candidate) in chain.pool.materialize().map_err(ExtractError::Output)? {
-            proposed_values.insert(candidate.value);insert(&mut candidates,candidate);
-        }}
+        for chain in chains {
+            let current=chain.pool.materialize().map_err(ExtractError::Output)?.into_iter().map(|(_,candidate)|candidate);
+            for candidate in current.chain(chain.dropped.iter().copied()) {proposed_values.insert(candidate.value);insert(&mut candidates,candidate);}
+        }
         let proposed=candidates.len();
         if let Some(oracle)=oracle {for candidate in oracle.candidates() {insert(&mut candidates,candidate);}}
         let oracle=oracle.map(|oracle|oracle.report(proposed,candidates.len()));

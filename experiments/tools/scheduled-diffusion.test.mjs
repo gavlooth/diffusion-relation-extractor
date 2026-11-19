@@ -20,7 +20,7 @@ const state = () => ({ version: 1, anchor_step: 6960, next_boundary: 7200,
   models: [sha("historical-model")], outcome: "success", last_boundary: 6960, preserved_field: "untouched" });
 const manifest = () => ({ format: "dre-triplet-checkpoint-bundle-1", phase: 2, optimizer_steps: 7203,
   files: [{ file: "model.bpk", sha256: model }], ablation_switches: {
-    model: "multilingual_semantic_relation_gaussian_soft_diffusion_z16_v11", reverse_transitions: "12",
+    model: "multilingual_semantic_relation_gaussian_soft_diffusion_z16_v12", reverse_transitions: "12",
     report_policy: "actual_noise_calls_fixed_document_targets_first_last_v1",
   } });
 

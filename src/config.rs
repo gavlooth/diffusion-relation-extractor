@@ -6,7 +6,11 @@ use dre_relations::triplet_head::TripletDenoiserConfig;
 use dre_text::{Ontology,OverlayError};
 pub const SYNTHETIC_LABELS:[&str;5]=["NO_RELATION","FOUNDED","BORN_IN","WORKS_FOR","LOCATED_IN"];
 pub const NO_RELATION:&str="NO_RELATION";
-pub const TRIPLET_MODEL:&str="multilingual_semantic_relation_gaussian_soft_diffusion_z16_v11";
+/// v12 (2026-11-19): exact Gaussian evidence without the learned strength and gate, the
+/// self-conditioning projections and the count network; v11 bundles convert with `convert_bundle`.
+pub const TRIPLET_MODEL:&str="multilingual_semantic_relation_gaussian_soft_diffusion_z16_v12";
+/// The model id of the stored pre-count form that `convert_bundle current` reads.
+pub const PREVIOUS_TRIPLET_MODEL:&str="multilingual_semantic_relation_gaussian_soft_diffusion_z16_v11";
 pub const LEARNED_OUTPUT_POLICY:&str="text_conditioned_relation_definition_projection_v9";
 pub const MIXER_POLICY:&str="kron_hola_bidirectional_clean_source_v1";
 pub const JOINT_WEIGHTING_POLICY:&str="document_k_complete_or_observed_ce_completion_entropy_one_lag_self_conditioning_v7";
