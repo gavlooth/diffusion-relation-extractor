@@ -20,6 +20,9 @@ fn set<const D:usize>(parameter:&mut Param<Tensor<D>>,value:Tensor<D>) {
     *parameter=parameter.clone().map(|_|if device.is_autodiff(){value.detach().require_grad()}else{value});
 }
 fn fixture(device:&Device)->(TripletDenoiser,BatchLayout,SlotPlan,TripletSourceCache,SourcePointerContext,Tensor<3>) {
+    fixture_text(device,"aéx",&[(0,3),(3,4)])
+}
+fn fixture_text(device:&Device,text:&str,token_offsets:&[(usize,usize)])->(TripletDenoiser,BatchLayout,SlotPlan,TripletSourceCache,SourcePointerContext,Tensor<3>) {
     let head=TripletDenoiserConfig::new().with_hidden(2).with_heads(1).with_head_dim(2).with_graph_hidden(4)
         .with_circuit_states(2).with_slot_chunk(2).init(device);
     let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[2],2),device);
@@ -27,7 +30,7 @@ fn fixture(device:&Device)->(TripletDenoiser,BatchLayout,SlotPlan,TripletSourceC
     let features=float(vec![-1.0,0.2,1.0,-0.3],[1,2,2],device);
     let features=if device.is_autodiff(){features.require_grad()}else{features};
     let context=SourcePointerContext::new(&plan,features.clone(),&[
-        crate::pointer::SourcePointerDocument{row:0,document:0,first_token:0,text:"aéx",token_offsets:&[(0,3),(3,4)]}
+        crate::pointer::SourcePointerDocument{row:0,document:0,first_token:0,text,token_offsets}
     ],head.pointer_head.none.val()).unwrap();
     let cache=head.prepare(features.clone(),features.clone(),&layout);
     (head,layout,plan,cache,context,features)
@@ -280,7 +283,6 @@ fn circuit_likelihood_gradients(device:&Device) {
         ("visibility scale",head.soft_fields.scale.val().grad(&gradients).map(|g|values(&g))),
         ("visibility slope",head.soft_fields.slope.val().grad(&gradients).map(|g|values(&g))),
         ("visibility threshold",head.soft_fields.threshold.val().grad(&gradients).map(|g|values(&g))),
-        ("evidence strength",head.soft_fields.strength.val().grad(&gradients).map(|g|values(&g))),
         ("inactive endpoint embedding",head.inactive_endpoint.val().grad(&gradients).map(|g|values(&g))),
         ("runtime relations",definitions.grad(&gradients).map(|g|values(&g))),
         ("relation compatibility",head.relation_head.weight.val().grad(&gradients).map(|g|values(&g))),
@@ -290,10 +292,129 @@ fn circuit_likelihood_gradients(device:&Device) {
         let data=gradient.unwrap_or_else(||panic!("missing {name} gradient"));
         assert!(data.iter().all(|v|v.is_finite()),"{name}");
         assert!(data.iter().any(|v|v.abs()>1e-12),"{name} must affect circuit likelihood");
-        if name.starts_with("visibility")||name=="evidence strength" {
+        if name.starts_with("visibility") {
             assert!(data.iter().all(|v|v.abs()>1e-12),"each field family must learn: {name}");
         }
     }
+}
+/// Source-only potentials: the query and time paths stop reading the state, so every step builds
+/// the circuit of the hidden state and only the exact Gaussian tilt differs between states.
+fn source_only(head:&mut TripletDenoiser,device:&Device) {
+    set(&mut head.soft_fields.scale,Tensor::full([2],-1.0e4,device));
+    let zeros=Tensor::zeros(head.time_output.weight.val().dims(),device);set(&mut head.time_output.weight,zeros);
+    let bias=head.time_output.bias.as_mut().expect("time output bias");
+    let zeros=Tensor::zeros(bias.val().dims(),device);set(bias,zeros);
+}
+fn log_sum_exp(values:&[f64])->f64 {
+    let top=values.iter().copied().fold(f64::NEG_INFINITY,f64::max);top+values.iter().map(|v|(v-top).exp()).sum::<f64>().ln()
+}
+/// The exact evidence is Bayes' rule. With source-only potentials the circuit's law of slot 0 at
+/// a state corrupted at time j (slot 1 hidden) equals the enumerated prior P(x | H) times the
+/// Gaussian likelihood Π_f Z_f(x_f), normalised over all 513 canonical outcomes (EMPTY, and two
+/// relations times four endpoint values per field: boundaries 0, 1, 2 and NONE of the two-token
+/// text "ab"), at j = K (no evidence), a middle level and j = 1, for a positive and an EMPTY clean
+/// slot. Boundary 1 has two raw spellings (end of token 0, start of token 1); the canonical events
+/// sum them.
+fn exact_evidence_is_the_bayes_posterior(device:&Device) {
+    let (mut head,_layout,plan,cache,context,_)=fixture_text(device,"ab",&[(0,1),(1,2)]);source_only(&mut head,device);
+    let (domains,reference,hidden)=hidden_state(&plan,&context,3,2);
+    let definitions=relation_vectors(3,device);
+    let run=|state:&FieldState|head.step(&plan,&plan.tensors(device),&cache,&context,&definitions,&domains,state,&reference,None).unwrap();
+    let ends=[(0usize,0usize),(0,1),(1,1),(context.none,0)];
+    let values_per_field=ends.len();
+    let mut outcomes=vec![(2usize,[0usize;4])];
+    for relation in 0..2 {for code in 0..values_per_field.pow(4) {
+        outcomes.push((relation,std::array::from_fn(|field|code/values_per_field.pow(field as u32)%values_per_field)));
+    }}
+    let groups=outcomes.len();
+    let (mut coordinates,mut known,mut bytes)=(Vec::new(),Vec::new(),Vec::new());
+    for &(relation,index) in &outcomes {
+        let empty=relation==2;coordinates.push(relation as i64);
+        for field in 0..4 {coordinates.push(if empty {0} else {ends[index[field]].0 as i64});}
+        known.push(true);known.extend([!empty;4]);
+        bytes.push(vec![std::array::from_fn::<usize,4,_>(|field|if empty {0} else {ends[index[field]].1})]);
+    }
+    let gold=JointGoldEvents::from_host(vec![0;groups],coordinates,(0..groups as i64).collect(),known,groups,device);
+    let law=|step:&TripletStep|values(&step.raw_event_nll(&gold,&bytes)).iter().map(|nll|-(*nll as f64)).collect::<Vec<_>>();
+    let prior=law(&run(&hidden));
+    assert!((log_sum_exp(&prior)).abs()<1e-4,"the enumeration covers every canonical outcome of slot 0");
+    let canonical=|index:usize|if index==values_per_field-1 {reference.none_index(0)} else {
+        reference.canonical_index(0,PointerEndpoint{token:ends[index].0,byte_offset:ends[index].1}).unwrap()};
+    let maximum=reference.maximum_support();
+    let point=|token,byte_offset|PointerEndpoint{token,byte_offset};
+    let endpoints=[point(0,0),point(1,0),point(0,1),point(1,1)];
+    for (relation,time) in [(0usize,TRIPLET_STEPS),(0,TRIPLET_STEPS/2),(0,1),(2,1)] {
+        let clean=FieldAssignment{relation,endpoints};
+        let state=FieldState::corrupt(&plan,&domains,&reference,3,2,&[Some(clean),None],&[time,TRIPLET_STEPS],&[vec![17]],13,time).unwrap();
+        let relation_log=values(&state.relation_log_z());let endpoint_log=values(&state.endpoint_log_z());
+        let bayes=outcomes.iter().zip(&prior).map(|(&(r,index),&p)|{
+            let fields:[usize;4]=std::array::from_fn(|field|if r==2 {reference.inactive_index(0)} else {canonical(index[field])});
+            p+relation_log[r] as f64+(0..4).map(|field|endpoint_log[field*maximum+fields[field]] as f64).sum::<f64>()
+        }).collect::<Vec<_>>();
+        let normaliser=log_sum_exp(&bayes);
+        let posterior=law(&run(&state));
+        assert!(log_sum_exp(&posterior).abs()<1e-4,"posterior normalisation at j={time}");
+        for (index,(&actual,&expected)) in posterior.iter().zip(&bayes).enumerate() {
+            let expected=expected-normaliser;
+            if expected>-16.0 {assert!((actual-expected).abs()<2e-3,"j={time} clean={relation} outcome {:?}: {actual} != {expected}",outcomes[index]);}
+            else {assert!(actual< -12.0,"j={time} outcome {:?}: {actual} for Bayes {expected}",outcomes[index]);}
+        }
+        if time==TRIPLET_STEPS {close_named("no evidence at H",&posterior.iter().map(|&v|v as f32).collect::<Vec<_>>(),
+            &prior.iter().map(|&v|v as f32).collect::<Vec<_>>(),1e-5);}
+    }
+}
+/// Low noise in f32: at j=1 on a 403-value endpoint support the exact tilt spans tens of nats;
+/// the weighted circuit, its event likelihoods, readouts and a joint clean draw stay finite.
+fn exact_evidence_low_noise_is_finite(device:&Device) {
+    let head=TripletDenoiserConfig::new().with_hidden(2).with_heads(1).with_head_dim(2).with_graph_hidden(4)
+        .with_circuit_states(2).with_slot_chunk(2).init(device);
+    let tokens=100;let text="abcd".repeat(tokens);
+    let offsets=(0..tokens).map(|token|(4*token,4*token+4)).collect::<Vec<_>>();
+    let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[tokens],tokens),device);
+    let plan=SlotPlan::queries(&layout.host,&[vec![2]]).unwrap();
+    let features=float((0..tokens*2).map(|i|((i*5%11) as f32-5.0)/5.0).collect(),[1,tokens,2],device);
+    let context=SourcePointerContext::new(&plan,features.clone(),&[crate::pointer::SourcePointerDocument{
+        row:0,document:0,first_token:0,text:&text,token_offsets:&offsets}],head.pointer_head.none.val()).unwrap();
+    let cache=head.prepare(features.clone(),features,&layout);
+    let (domains,reference,_)=hidden_state(&plan,&context,3,2);
+    assert_eq!(reference.endpoint_support_size(0),403,"401 boundaries, NONE and inactive");
+    let point=|token,byte_offset|PointerEndpoint{token,byte_offset};
+    let clean=FieldAssignment{relation:0,endpoints:[point(3,0),point(7,2),point(50,1),point(51,4)]};
+    let empty=FieldAssignment{relation:2,endpoints:[point(0,0);4]};
+    let keys=[vec![29]];
+    let state=FieldState::corrupt(&plan,&domains,&reference,3,2,&[Some(clean),Some(empty)],&[1,1],&keys,5,3).unwrap();
+    let (relation,endpoint)=state.exact_log_likelihood();
+    let spread=values(&endpoint).iter().chain(&values(&relation)).filter(|v|v.is_finite()).fold(0f32,|top,v|top.max(v.abs()));
+    assert!(spread>20.0,"j=1 evidence spans tens of nats: {spread}");
+    let step=head.step(&plan,&plan.tensors(device),&cache,&context,&relation_vectors(3,device),&domains,&state,&reference,None).unwrap();
+    let gold=JointGoldEvents::from_host(vec![0,1],vec![0,3,7,50,51,2,0,0,0,0],vec![0,1],
+        [true;5].into_iter().chain([true,false,false,false,false]).collect(),2,device);
+    let nll=values(&step.raw_event_nll(&gold,&[vec![[0,2,1,4]],vec![[0;4]]]));
+    assert!(nll.iter().all(|v|v.is_finite()&&*v>=-1e-4),"finite event likelihoods: {nll:?}");
+    let (relation,tokens)=step.prepared().conditional_log_marginals(false);
+    for readout in std::iter::once(relation).chain(tokens) {
+        assert!(values(&readout).iter().all(|v|!v.is_nan()&&*v<=1e-4),"normalised readouts without NaN");
+    }
+    assert!(values(&step.prepared().root_log_posterior()).iter().all(|v|v.is_finite()));
+    let draw=step.sample_clean_counted(&reference,&[vec![(0,1)]],&keys,&[0,1],5,9).unwrap();
+    assert!(draw.iter().all(Option::is_some),"one joint clean draw per slot");
+}
+#[test]
+fn exact_state_evidence_is_bayes_cube_cpu() {
+    exact_evidence_is_the_bayes_posterior(&Device::cpu());
+}
+#[test]
+fn exact_state_evidence_is_finite_at_low_noise_cube_cpu() {
+    exact_evidence_low_noise_is_finite(&Device::cpu());
+}
+#[cfg(feature="cuda")]
+#[test]
+#[ignore="Spark CUDA form of the two exact-evidence tests; requires DRE_TEST_GPU=1"]
+fn exact_state_evidence_is_bayes_and_finite_at_low_noise_cuda() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device();
+    exact_evidence_is_the_bayes_posterior(&device);
+    exact_evidence_low_noise_is_finite(&device);
 }
 fn graph_messages_respect_documents(device:&Device) {
     let mut head=TripletDenoiserConfig::new().with_hidden(4).with_heads(1).with_head_dim(4)

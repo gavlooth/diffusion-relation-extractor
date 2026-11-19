@@ -330,7 +330,7 @@ mod tests {
         let projection=GpuByteProjection::new(&byte_queries,&context);
         let sampling_source=Arc::new(GpuSamplingSource::new(&context,supplied.then_some(spans.as_slice())).unwrap());
         let mut step=TripletStep {circuit,supplied:supplied_evidence,relations,hidden,relation_logits,token_logits,byte_queries,
-            evidence_strengths:Tensor::zeros([1,2,5],&device),visibility:Tensor::zeros([1,2,5],&device),
+            visibility:Tensor::zeros([1,2,5],&device),
             context:context.clone(),byte_log_evidence:None,sampling_source,noise_indices:vec![[TRIPLET_STEPS;5];2],
             canonical_supplied:None,flow_reference:None,flow_relation_supports:None,
             byte_source:projection.source.clone(),byte_projection:OnceLock::from(Arc::new(projection)),supplied_spans:None,
@@ -477,7 +477,7 @@ mod tests {
             circuit,supplied:CircuitEvidence::empty(rows,2,device),relations:Tensor::zeros([2,2],device),
             hidden:Tensor::zeros([rows,2,2],device),relation_logits:Tensor::zeros([rows,2,2],device),
             token_logits:std::array::from_fn(|_|Tensor::zeros([rows,2,3],device)),byte_queries,
-            evidence_strengths:Tensor::zeros([rows,2,5],device),visibility:Tensor::zeros([rows,2,5],device),
+            visibility:Tensor::zeros([rows,2,5],device),
             context:context.clone(),byte_log_evidence:None,
             sampling_source:Arc::new(GpuSamplingSource::new(&context,None).unwrap()),noise_indices:vec![[TRIPLET_STEPS;5];rows*2],
             canonical_supplied:None,flow_reference:None,flow_relation_supports:None,

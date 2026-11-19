@@ -531,6 +531,27 @@ impl FieldState {
         self.endpoint_log.clone().slice([0..batch,0..queries,field..field+1,0..maximum]).reshape([batch,queries,maximum])
             .gather(2,self.reference.inactive_indices.clone()).exp()
     }
+    /// Exact log likelihood factors of the state's Gaussian observations (design §7).
+    /// Given the clean document the fields are corrupted independently and every centred
+    /// clean vector has the same norm, so log q_j(Y_f | x) = (a_j/σ_j²)·Y_f(x) + c(Y_f)
+    /// = log Z_f(x) + c'(Y_f): log Z is the exact likelihood up to a value-independent constant,
+    /// zero information at H (Z uniform) and sharpening with the schedule.
+    ///
+    /// Relation `[B,Q,R]`: log Z_R − max log Z_R, zero at H and 0 at illegal values (the
+    /// relation domain excludes them). Endpoints `[B,Q,4,N]` are applied only to positive
+    /// relations, so each is taken relative to ⊥: log Z_f(v) − log Z_f(⊥). Dividing every
+    /// outcome by Π_f Z_f(⊥) leaves EMPTY with its relation factor alone, which is the exact
+    /// likelihood ratio. A point mass (supplied field) has Z_f(⊥)=0 and keeps log Z: a hard
+    /// condition applied once.
+    pub fn exact_log_likelihood(&self)->(Tensor<3>,Tensor<4>) {
+        let relation=(self.relation_log.clone()-self.relation_log.clone().max_dim(2))
+            .mask_fill(self.relation_legal.clone().bool_not(),0.0);
+        let [batch,queries,_,_]=self.endpoint_log.dims();
+        let index=self.reference.inactive_indices.clone().unsqueeze_dim::<4>(2).expand([batch,queries,4,1]);
+        let inactive=self.endpoint_log.clone().gather(3,index);
+        let reference=inactive.clone().mask_fill(inactive.is_inf(),0.0);
+        (relation,self.endpoint_log.clone()-reference)
+    }
     /// Relation EMPTY probability, distinct from each endpoint's inactive probability.
     pub fn inactive(&self)->Tensor<3> {
         let [batch,queries,_]=self.relation.dims();self.relation.clone().slice([0..batch,0..queries,self.no_relation..self.no_relation+1])
@@ -565,15 +586,13 @@ pub struct SoftFieldParameters {
     pub scale:Param<Tensor<1>>,
     pub slope:Param<Tensor<1>>,
     pub threshold:Param<Tensor<1>>,
-    pub strength:Param<Tensor<1>>,
 }
 fn softplus(raw:Tensor<1>)->Tensor<1> { (raw.clone().abs().neg().exp()+1.0).log()+raw.clamp_min(0.0) }
 impl SoftFieldParameters {
     pub fn new(device:&Device)->Self {
         Self { scale:Initializer::Constant {value:9.0f64.ln()}.init([2],device),
             slope:Initializer::Constant {value:8.0f64.exp_m1().ln()}.init([2],device),
-            threshold:Initializer::Constant {value:0.0}.init([2],device),
-            strength:Initializer::Constant {value:3.0f64.exp_m1().ln()}.init([2],device) }
+            threshold:Initializer::Constant {value:0.0}.init([2],device) }
     }
     fn families(values:Tensor<1>,batch:usize,queries:usize)->Tensor<3> {
         Tensor::cat(vec![values.clone().slice([0..1]).reshape([1,1,1]).expand([batch,queries,1]),
@@ -586,7 +605,6 @@ impl SoftFieldParameters {
                 *(state.confidence()-Self::families(sigmoid(self.threshold.val()),batch,queries)));
         rho.mask_fill(state.exact_mask(),1.0)
     }
-    pub fn strengths(&self,batch:usize,queries:usize)->Tensor<3> { Self::families(softplus(self.strength.val()),batch,queries) }
 }
 
 #[cfg(test)]
@@ -1004,5 +1022,84 @@ mod tests {
     #[ignore="GPU backend; requires DRE_TEST_GPU=1"]
     fn gaussian_direct_and_bridge_match_cpu_oracle_on_gpu() {
         assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));device_parity(&dre_core::gpu_device());
+    }
+    /// Design §5.1 reversal with the exact evidence of `exact_log_likelihood`: an exact denoiser
+    /// (a four-outcome data law times the state likelihood, enumerated on the host) run through
+    /// the twelve Gaussian bridges must return the forward joint law of (X, S_1). Two forward
+    /// identities are checked: the clean marginal, and §4.2's calibration of S_1 under the
+    /// uniform prior, P(argmax Z_f(S_1) != X_f) = (1-1/n)/K for every field. The former learned
+    /// tilt at its measured values (κ 0.51/0.40, visibility 0.25) is the negative control: its
+    /// final draw ignores S_1, so the second identity fails.
+    #[test]
+    fn exact_state_likelihood_reverses_the_forward_law_cpu() {
+        let device=Device::ndarray();let slots=256;let repeats=10;
+        let layout=DocumentLayout::one_document_per_row(&[2],2);
+        let plan=SlotPlan::queries(&layout,&[vec![slots]]).unwrap();
+        let context=SourcePointerContext::new(&plan,Tensor::zeros([1,2,1],&device),&[
+            SourcePointerDocument {row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]},
+        ],Tensor::zeros([1],&device)).unwrap();
+        let reference=FieldReference::new(&plan,&context).unwrap();
+        let domains=RelationDomains::all(&plan,3,2,&device);
+        let point=|token,byte_offset|PointerEndpoint {token,byte_offset};let none=point(context.none,0);
+        let law=[(0.35,FieldAssignment {relation:2,endpoints:[point(0,0);4]}),
+            (0.30,FieldAssignment {relation:0,endpoints:[point(0,0),point(0,1),point(0,1),point(1,1)]}),
+            (0.20,FieldAssignment {relation:0,endpoints:[point(1,0),point(1,1),point(0,0),none]}),
+            (0.15,FieldAssignment {relation:1,endpoints:[point(0,0),point(1,1),none,point(0,1)]})];
+        let support=reference.endpoint_support_size(0);let maximum=reference.maximum_support();
+        assert_eq!(support,5,"three boundaries, NONE and inactive");
+        let canonical=law.iter().map(|(_,x)|if x.relation==2 {[2,reference.inactive_index(0),reference.inactive_index(0),
+            reference.inactive_index(0),reference.inactive_index(0)]} else {
+            let e=|field:usize|reference.canonical_index(0,x.endpoints[field]).unwrap();[x.relation,e(0),e(1),e(2),e(3)]}).collect::<Vec<_>>();
+        type Tilt<'a>=&'a dyn Fn(&FieldState)->(Vec<f32>,Vec<f32>);
+        let run=|tilt:Tilt<'_>|{
+            let mut counts=[0usize;4];let mut errors=[0usize;5];
+            for repeat in 0..repeats {
+                let keys=vec![vec![1000+repeat as u64]];
+                let mut state=FieldState::hidden(&plan,&domains,&reference,3,2).unwrap();
+                for call in 0..STEPS {
+                    let time=STEPS-call;let (relation,endpoint)=tilt(&state);
+                    let draws=(0..slots).map(|owner|{
+                        let logs=canonical.iter().zip(&law).map(|(x,(p,_))|{
+                            let mut log=f64::ln(*p)+relation[owner*3+x[0]] as f64;
+                            if x[0]!=2 {for field in 0..4 {log+=endpoint[(owner*4+field)*maximum+x[field+1]] as f64;}}
+                            log
+                        }).collect::<Vec<_>>();
+                        let top=logs.iter().copied().fold(f64::NEG_INFINITY,f64::max);
+                        let weights=logs.iter().map(|log|(log-top).exp()).collect::<Vec<_>>();
+                        let mut u=crate::triplet::indexed_uniform(7,keys[0][0],time,owner,0,0) as f64*weights.iter().sum::<f64>();
+                        weights.iter().position(|w|{u-=w;u<0.0}).unwrap_or(weights.len()-1)
+                    }).collect::<Vec<_>>();
+                    if time>1 {
+                        let assignments=draws.iter().map(|&draw|Some(law[draw].1.clone())).collect::<Vec<_>>();
+                        state.bridge(&assignments,&reference,&vec![time-1;slots],&keys,11,repeat).unwrap();
+                        continue;
+                    }
+                    let relation=values(state.relation_log_z());let endpoint=values(state.endpoint_log_z());
+                    let argmax=|row:&[f32]|row.iter().enumerate().fold(0,|best,(index,&value)|if value>row[best]{index}else{best});
+                    for (owner,&draw) in draws.iter().enumerate() {
+                        counts[draw]+=1;let x=canonical[draw];
+                        errors[0]+=usize::from(argmax(&relation[owner*3..owner*3+3])!=x[0]);
+                        for field in 0..4 {let start=(owner*4+field)*maximum;
+                            errors[field+1]+=usize::from(argmax(&endpoint[start..start+support])!=x[field+1]);}
+                    }
+                }
+            }
+            (counts,errors)
+        };
+        let total=(slots*repeats) as f64;
+        let deviation=|count:usize,p:f64|(count as f64/total-p)/(p*(1.0-p)/total).sqrt();
+        let error_rate=|n:usize|(1.0-1.0/n as f64)/STEPS as f64;
+        let (counts,errors)=run(&|state|{let (r,e)=state.exact_log_likelihood();(values(r),values(e))});
+        for (count,(p,_)) in counts.iter().zip(&law) {assert!(deviation(*count,*p).abs()<4.5,"clean law {counts:?}");}
+        for (field,&error) in errors.iter().enumerate() {
+            let p=error_rate(if field==0 {3} else {support});
+            assert!(deviation(error,p).abs()<4.5,"field {field}: S_1 MAP errors {errors:?} against forward {p}");
+        }
+        let (_,learned)=run(&|state|{
+            let relation=values(state.relation.clone().sub_scalar(1.0).mul_scalar(0.51*0.25));
+            let inactive=Tensor::cat((0..4).map(|field|state.endpoint_inactive(field).unsqueeze_dim::<4>(2)).collect(),2);
+            (relation,values((state.endpoint_z()-inactive).mul_scalar(0.40*0.25)))
+        });
+        assert!(deviation(learned[0],error_rate(3))>10.0,"the former tilt ignores S_1: {learned:?}");
     }
 }

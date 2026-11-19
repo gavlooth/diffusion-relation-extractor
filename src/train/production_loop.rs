@@ -496,7 +496,6 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
             "soft_field_parameters":{"scale_raw":host(model.denoiser.soft_fields.scale.val().inner()),
                 "slope_raw":host(model.denoiser.soft_fields.slope.val().inner()),
                 "threshold":host(model.denoiser.soft_fields.threshold.val().inner()),
-                "strength_raw":host(model.denoiser.soft_fields.strength.val().inner()),
                 "graph_interaction":host(model.denoiser.graph_interaction.val().inner())},
             "phase_timing":update_timing,
             "h2_endpoint_prior_strengths":host(Tensor::cat(model.mention_head.endpoint_prior_strengths()
@@ -954,7 +953,6 @@ mod phase_telemetry_tests {
         assert_eq!(records[1]["kind"],"phase_values");
         assert_eq!(records[1]["metrics"]["known_targets"],json!(1.0));
         assert_eq!(records[1]["metrics"]["field_visibility"].as_array().unwrap().len(),5);
-        assert_eq!(records[1]["metrics"]["evidence_strengths"].as_array().unwrap().len(),5);
         assert_eq!(records[1]["metrics"]["field_time_inputs"].as_array().unwrap().len(),5);
         assert_eq!(records[1]["session_id"],begin["session_id"]);
         let measurement=timer.finish();

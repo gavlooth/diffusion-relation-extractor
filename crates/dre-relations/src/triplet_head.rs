@@ -95,6 +95,7 @@ impl TripletDenoiserConfig {
             root_output:LinearConfig::new(h,self.circuit_states).with_initializer(Initializer::Zeros).init(device),
             root_prior:LinearConfig::new(h,DOCUMENT_STATES).with_initializer(Initializer::Zeros).init(device),
             hidden:h,states:self.circuit_states,slot_chunk:self.slot_chunk,mixed:self.precision==Precision::Bf16Mixed,
+            relation_state_evidence:true,endpoint_state_evidence:true,
         }
     }
 }
@@ -118,6 +119,9 @@ pub struct TripletDenoiser {
     pub pair_context_input:Linear,
     pub root_input:Linear,pub root_output:Linear,pub root_prior:Linear,
     hidden:usize,states:usize,slot_chunk:usize,mixed:bool,
+    /// Diagnostic ablation only (`eval_modes --soft-evidence`): false removes the exact state
+    /// evidence of free relation / endpoint fields; supplied fields stay hard conditions.
+    pub relation_state_evidence:bool,pub endpoint_state_evidence:bool,
 }
 
 #[derive(Debug,Clone)]
@@ -168,7 +172,6 @@ pub struct TripletStep {
     /// Runtime semantic inventory, including EMPTY, in this call's relation order.
     pub relations:Tensor<2>,
     pub hidden:Tensor<3>,pub relation_logits:Tensor<3>,pub token_logits:[Tensor<3>;4],pub byte_queries:[Tensor<3>;4],
-    pub evidence_strengths:Tensor<3>,
     pub visibility:Tensor<3>,
     context:SourcePointerContext,byte_log_evidence:Option<CanonicalByteEvidence>,
     sampling_source:Arc<GpuSamplingSource>,
@@ -191,7 +194,6 @@ impl Clone for TripletStep{
         // Never carry the original step's prepared messages into that clone.
         Self{circuit:self.circuit.clone(),supplied:self.supplied.clone(),hidden:self.hidden.clone(),relations:self.relations.clone(),
             relation_logits:self.relation_logits.clone(),token_logits:self.token_logits.clone(),byte_queries:self.byte_queries.clone(),
-            evidence_strengths:self.evidence_strengths.clone(),
             visibility:self.visibility.clone(),context:self.context.clone(),
             byte_log_evidence:self.byte_log_evidence.clone(),supplied_spans:self.supplied_spans.clone(),no_relation:self.no_relation,
             sampling_source:self.sampling_source.clone(),
@@ -452,7 +454,7 @@ impl TripletDenoiser {
             let _=cache.sampling.set(Arc::new(GpuSamplingSource::new(context,supplied_spans)?));
         }
         Ok(TripletStep{circuit,supplied,hidden,relations:relations.clone(),relation_logits,token_logits:pointer.token,byte_queries:pointer.byte_queries,
-            evidence_strengths:Tensor::zeros([batch,queries,5],&device),visibility:Tensor::zeros([batch,queries,5],&device),context:context.clone(),byte_log_evidence:None,
+            visibility:Tensor::zeros([batch,queries,5],&device),context:context.clone(),byte_log_evidence:None,
             sampling_source:cache.sampling.get().expect("initialized source metadata").clone(),
             noise_indices:vec![[TRIPLET_STEPS;5];batch*queries],
             canonical_supplied:None,flow_reference:None,flow_relation_supports:None,
@@ -499,28 +501,27 @@ impl TripletDenoiser {
         let document_slots=reference.slots(slots);
         let mut step=self.from_query(plan,&document_slots,cache,context,relations,domains,query,state.no_relation,
             Some(self.graph_interaction.val()),Some(time.slice([0..batch,0..queries,h..2*h])),supplied_spans,reference.materialised())?;
-        // Exact supplied components are conditioned once, never added again as soft evidence.
-        let strengths=(self.soft_fields.strengths(batch,queries)*visibility).mask_fill(state.exact_mask(),0.0);
+        // Exact Gaussian evidence (design §7, `FieldState::exact_log_likelihood`): with the
+        // per-field likelihood log Z_f(x) + const, P(X | S_j) ∝ P(X | source)·Π_f Z_f(X_f), so the
+        // fresh circuit is tilted once by log Z, with no learned strength or visibility gate.
+        // Supplied fields are point masses and therefore hard conditions applied once.
         let exact=state.exact_indices();
-        let owners=batch*queries;let width=context.none+1;let maximum=state.endpoint_z().dims()[3];
-        let inactive=Tensor::cat((0..4).map(|field|state.endpoint_inactive(field).unsqueeze_dim::<4>(2)).collect(),2);
-        let mut pair_weights=(state.endpoint_z()-inactive)
-            *strengths.clone().slice([0..batch,0..queries,1..5]).reshape([batch,queries,4,1]);
-        let exact_endpoints=state.exact_mask().slice([0..batch,0..queries,1..5]).reshape([batch,queries,4,1])
-            .expand([batch,queries,4,maximum]);
-        pair_weights=pair_weights.mask_where(exact_endpoints,state.endpoint_log_z());
+        let owners=batch*queries;let width=context.none+1;let maximum=state.endpoint_log_z().dims()[3];
+        let free=state.exact_mask().bool_not();
+        let (mut relation_weights,pair_weights)=state.exact_log_likelihood();
+        let pair_weights=if self.endpoint_state_evidence {pair_weights} else {
+            pair_weights.mask_fill(free.clone().slice([0..batch,0..queries,1..5]).unsqueeze_dim::<4>(3).expand([batch,queries,4,maximum]),0.0)};
         let byte_weights=step.sampling_source.canonical_byte_evidence(pair_weights.reshape([owners,4,maximum]));
         let projection=step.byte_projection();
         let effective=gpu_byte_evidence::integrate(projection.query.clone(),projection.source.clone(),
             byte_weights.log_weights.clone().permute([1,0,2]),byte_weights.source_aliases.clone(),byte_weights.owner_ranges.clone(),
             context.byte_outside.clone().float(),context.outside.clone().float().reshape([owners,width]));
         step.byte_log_evidence=Some(byte_weights);
-        let mut relation_weights=(state.relation.clone()-1.0)*strengths.slice([0..batch,0..queries,0..1]);
-        if let Some(indices)=&exact{
-            let selected=indices.clone().slice([0..batch,0..queries,0..1]);let labels=relations.dims()[0];
-            let values=Tensor::<1,Int>::arange(0..labels as i64,&device).reshape([1,1,labels]);
-            let hard=Tensor::zeros([batch,queries,labels],&device).mask_fill(values.not_equal(selected.clone()),f32::NEG_INFINITY);
-            relation_weights=relation_weights.mask_where(selected.greater_equal_elem(0).expand([batch,queries,labels]),hard);
+        let labels=relation_weights.dims()[2];
+        if !self.relation_state_evidence {
+            relation_weights=relation_weights.mask_fill(free.slice([0..batch,0..queries,0..1]).expand([batch,queries,labels]),0.0);
+        }
+        if exact.is_some(){
             let active_endpoint=state.exact_mask().slice([0..batch,0..queries,1..5]).any_dim(2);
             let empty=relation_weights.clone().slice([0..batch,0..queries,state.no_relation..state.no_relation+1])
                 .mask_fill(active_endpoint,f32::NEG_INFINITY);
@@ -532,8 +533,7 @@ impl TripletDenoiser {
             weights[field+1]=Some(effective.clone().slice([field..field+1,0..owners,0..width]).reshape([batch,queries,width]));
         }
         step.circuit=step.circuit.weighted(&weights,state.no_relation);
-        step.evidence_strengths=self.soft_fields.strengths(batch,queries);
-        step.visibility=self.soft_fields.visibility(state);
+        step.visibility=visibility;
         step.noise_indices=state.field_times();
         step.canonical_supplied=state.canonical_conditioning().map(|fields|Arc::new(fields.to_vec()));
         step.flow_reference=Some(reference.clone());
@@ -598,7 +598,7 @@ impl TripletStep {
         let projection=self.byte_projection();
         Self{circuit:self.circuit.without_autodiff(),supplied:CircuitEvidence{values:self.supplied.values.clone().inner(),known:self.supplied.known.clone().inner()},
             hidden:self.hidden.clone().inner(),relations:self.relations.clone().inner(),relation_logits:self.relation_logits.clone().inner(),token_logits:self.token_logits.clone().map(Tensor::inner),
-            byte_queries:self.byte_queries.clone().map(Tensor::inner),evidence_strengths:self.evidence_strengths.clone().inner(),
+            byte_queries:self.byte_queries.clone().map(Tensor::inner),
             visibility:self.visibility.clone().inner(),
             context:self.context.without_autodiff(),byte_log_evidence:self.byte_log_evidence.as_ref().map(CanonicalByteEvidence::without_autodiff),
             sampling_source:self.sampling_source.clone(),

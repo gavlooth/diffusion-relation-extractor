@@ -486,28 +486,16 @@ pub(super) fn report_mode_coverage(report:&mut Value,evaluated:usize,failures:Ve
     object.insert("metric_scope".into(),"successfully evaluated documents only; skips never count as zero-score documents".into());
 }
 
-/// H018 attribution only. Hard supplied evidence is constructed independently in `TripletDenoiser::step`.
+/// Mechanism attribution only: remove the exact Gaussian state evidence of free fields
+/// (all, or endpoints only). Supplied fields remain hard conditions in `TripletDenoiser::step`.
 fn apply_soft_evidence_ablation(extractor:&mut Extractor,mode:&str)->Result<Value,String>{
-    use burn::prelude::{Tensor,TensorData};
     if !matches!(mode,"full"|"relation-only"|"none"){return Err("soft evidence must be full, relation-only or none".into());}
-    let parameter=&extractor.model.denoiser.soft_fields.strength;
-    let before=parameter.val().to_data().try_to_vec_as::<f32>().map_err(|e|e.to_string())?;
-    if before.len()!=2{return Err("soft strength family shape changed".into());}
-    let mut after=before.clone();
-    for (family,value) in after.iter_mut().enumerate(){
-        if mode=="none"||(mode=="relation-only"&&family>0){*value=-1000.0;}
-    }
-    if mode!="full"{
-        extractor.model.denoiser.soft_fields.strength=burn::module::Param::initialized(parameter.id,
-            Tensor::from_data(TensorData::new(after.clone(),[2]),&parameter.val().device()));
-    }
-    let effective=extractor.model.denoiser.soft_fields.strengths(1,1).to_data().try_to_vec_as::<f32>().map_err(|e|e.to_string())?;
-    if effective.len()!=5||effective.iter().any(|v|!v.is_finite())
-        ||effective.iter().enumerate().any(|(field,&value)|(mode=="none"||(mode=="relation-only"&&field>0))&&value!=0.0){
-        return Err("soft evidence ablation did not produce exact finite zero strengths on the execution device".into());
-    }
-    Ok(json!({"mode":mode,"raw_before":before,"raw_after":after,"effective_five_fields":effective,
-        "exact_zero_checked_on_execution_device":true,"on_disk_weights_unchanged":true,"hard_supplied_evidence":"unchanged independent exact constraints"}))
+    let denoiser=&mut extractor.model.denoiser;
+    denoiser.relation_state_evidence=mode!="none";
+    denoiser.endpoint_state_evidence=mode=="full";
+    Ok(json!({"mode":mode,"evidence":"exact_gaussian_log_z_tilt",
+        "free_relation_evidence":denoiser.relation_state_evidence,"free_endpoint_evidence":denoiser.endpoint_state_evidence,
+        "on_disk_weights_unchanged":true,"hard_supplied_evidence":"unchanged independent exact constraints"}))
 }
 
 fn proposed_documents(report:&Value)->Result<&[Value],String>{

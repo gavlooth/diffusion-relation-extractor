@@ -21,7 +21,8 @@ const SOURCE_STATE: &str = "revisable_legal_pair_centered_soft_fields_v4";
 const SOURCE_SELECTION: &str = "gpu_circuit_final_event_empty_log_odds_v5";
 const EMPTY_DEPTH: &str = "denoiser.empty_depth_bias";
 const BIAS: &str = "denoiser.step_bias";
-const FAMILIES: [&str;4] = ["scale","slope","threshold","strength"];
+const FAMILIES: [&str;3] = ["scale","slope","threshold"];
+pub(crate) const STRENGTH: &str = "denoiser.soft_fields.strength";
 const MIGRATION_FORMAT: &str = "dre-gaussian-soft-diffusion-migration-2";
 const AVERAGE_FORMAT: &str = "dre-weight-average-1";
 const OPTIMIZER_TREATMENT: &str = "retained_neural_ids_payloads_clocks_family_slice_zero_fresh_time_adam_removed_intrinsic_adam";
@@ -126,7 +127,11 @@ fn migrate_model(tensors: &[Tensor], hidden: usize, expected:&[Tensor]) -> Resul
         || tensor.name.starts_with("denoiser.time_output.") || tensor.name=="denoiser.inactive_endpoint") {
         return Err(invalid("source already contains Gaussian time or inactive-endpoint parameters"));
     }
-    let removed=BTreeSet::from([depth.param_id.unwrap()]);
+    // The learned evidence strength is replaced by the exact Gaussian likelihood (design §7).
+    let strength=tensors.iter().find(|tensor|tensor.name==STRENGTH)
+        .ok_or_else(||invalid("native v9 source lacks the evidence strength family"))?;
+    if !shape_is(strength,&[3]) || strength.param_id.is_none() { return Err(invalid("invalid native v9 evidence strength family")); }
+    let removed=BTreeSet::from([depth.param_id.unwrap(),strength.param_id.unwrap()]);
     let mut intrinsic=BTreeSet::new();
     for (old,new) in INTRINSIC_PATHS {
         let parameter=tensors.iter().find(|tensor|tensor.name==old)
@@ -389,9 +394,10 @@ pub fn migrate_soft_diffusion(source:&Path,target:&Path,source_commit:&str) -> R
             "fresh_momentum_state":false},
         "retained_parameters":old.iter().filter(|tensor|tensor.param_id.is_none_or(|id|!converted.removed.contains(&id)&&!converted.sliced.contains(&id)&&!converted.intrinsic.contains(&id)))
             .map(|tensor|tensor.name.as_str()).collect::<Vec<_>>(),
-        "removed_parameters":[{"name":EMPTY_DEPTH,"parameter_ids":converted.removed}],
+        "removed_parameters":old.iter().filter(|tensor|tensor.param_id.is_some_and(|id|converted.removed.contains(&id)))
+            .map(|tensor|json!({"name":tensor.name,"parameter_id":tensor.param_id})).collect::<Vec<_>>(),
+        "removed_strength_reason":"the learned evidence strength is replaced by the exact Gaussian state likelihood",
         "sliced_parameters":sliced,
-        "strength_coordinates":"raw relation/endpoint coordinates and moments retained; native effective strength is softplus(raw), not historical 9*sigmoid(raw)",
         "threshold_coordinates":"raw relation/endpoint coordinates and moments retained; native effective threshold is sigmoid(raw), historical threshold was raw directly",
         "functional_parity":"not asserted; Gaussian process, time/endpoint inputs, threshold and strength parameterizations intentionally differ",
         "initialized_parameters":tensor_inventory(&converted.initialized)?,
@@ -531,6 +537,75 @@ pub fn average_weights(output: &Path, inputs: &[PathBuf]) -> Result<Value, Bundl
     super::checkpoint_bundle::verified_training_resume(&temporary.0,&manifest)?;
     temporary.sync()?;
     publish_new_bundle(&temporary.0,output)?;
+    Ok(report)
+}
+
+pub const STRENGTH_RETIREMENT_FILE: &str = "evidence_strength_retirement.json";
+const STRENGTH_RETIREMENT_FORMAT: &str = "dre-exact-gaussian-evidence-retirement-1";
+
+/// Copy a stopped native bundle to a new directory without the learned evidence strength and
+/// its Adam state: the exact Gaussian state likelihood replaces it (design §7). Every other
+/// weight, moment, local clock, resume value and member is copied byte-for-byte; the source is
+/// unchanged. The output must load strictly into the current model.
+pub fn retire_evidence_strength(source:&Path,target:&Path)->Result<Value,BundleError> {
+    let original=closed_bundle(source)?;
+    let source_hash=checksum(&source.join(MANIFEST_FILE))?;
+    if original.files.iter().any(|file|file.file==STRENGTH_RETIREMENT_FILE) { return Err(invalid("source already retired its evidence strength")); }
+    let config=RelationExtractorConfig::from_bundle_value(read_json(&source.join(CONFIG_FILE))?).map_err(BundleError::Config)?;
+    for (key,expected) in ablation_switches(&config) {
+        if original.ablation_switches.get(&key)!=Some(&expected) { return Err(invalid(format!("source manifest/config policy differs: {key}"))); }
+    }
+    let resume=super::checkpoint_bundle::verified_training_resume(source,&original)?;
+    let reader=Reader::from_file_exact(source.join(WEIGHTS_FILE)).map_err(weights_error)?;
+    let (metadata,scalars)=(reader.metadata().clone(),reader.scalars().clone());
+    let old=reader.into_tensors().map_err(weights_error)?;
+    parameter_map(&old)?;
+    let strength=old.iter().find(|tensor|tensor.name==STRENGTH).ok_or_else(||invalid("source has no evidence strength"))?;
+    let id=strength.param_id.filter(|_|shape_is(strength,&[2])).ok_or_else(||invalid("invalid evidence strength family"))?;
+    let raw=bridge::to_data(strength).map_err(weights_error)?.iter::<f64>().collect::<Vec<_>>();
+    let tensors=old.iter().filter(|tensor|tensor.name!=STRENGTH).cloned().collect::<Vec<_>>();
+    let expected=config.init(&burn::prelude::Device::ndarray()).map_err(|error|BundleError::Config(error.to_string()))?
+        .collect(None,None,false);
+    if tensors.len()!=expected.len() { return Err(invalid(format!("retired inventory has {} tensors, the current model {}",tensors.len(),expected.len()))); }
+    for native in &expected {
+        let tensor=tensors.iter().find(|tensor|tensor.name==native.name).ok_or_else(||invalid(format!("retired inventory lacks {}",native.name)))?;
+        if tensor.shape!=native.shape || tensor.dtype!=native.dtype || tensor.param_id.is_some()!=native.param_id.is_some() {
+            return Err(invalid(format!("retired inventory differs from the current model for {}",native.name)));
+        }
+    }
+    let optimizer=Reader::from_file_exact(source.join(OPTIMIZER_FILE)).map_err(weights_error)?;
+    let (paths,moment_scalars)=(optimizer.metadata().clone(),optimizer.scalars().clone());
+    let moments=optimizer.into_tensors().map_err(weights_error)?;
+    super::checkpoint_bundle::validate_optimizer_inventory(&old,&moments,&paths,&moment_scalars)?;
+    let key=id.to_string();
+    let clock=moment_scalars.get(&format!("{key}.momentum.time")).map(|value|usize::try_from(*value).map_err(invalid)).transpose()?;
+    let moments=moments.into_iter().filter(|moment|moment.param_id!=Some(id)).collect::<Vec<_>>();
+    let paths=paths.into_iter().filter(|(path,_)|*path!=key).collect::<BTreeMap<_,_>>();
+    let moment_scalars=moment_scalars.into_iter().filter(|(name,_)|name.split_once('.').is_none_or(|(prefix,_)|prefix!=key)).collect::<BTreeMap<_,_>>();
+    super::checkpoint_bundle::validate_native_optimizer_inventory(&tensors,&moments,&paths,&moment_scalars)?;
+    let temporary=new_output(source,target)?;
+    copy_members(source,&temporary.0,&original,&[WEIGHTS_FILE,OPTIMIZER_FILE,super::production_checkpoint::OPTIMIZER_INVENTORY_FILE])?;
+    write_pack(&temporary.0.join(WEIGHTS_FILE),tensors,metadata,scalars)?;
+    write_pack(&temporary.0.join(OPTIMIZER_FILE),moments,paths,moment_scalars)?;
+    super::production_checkpoint::write_optimizer_inventory(&temporary.0)?;
+    let softplus=|value:f64|value.max(0.0)+(-value.abs()).exp().ln_1p();
+    let report=json!({"format":STRENGTH_RETIREMENT_FORMAT,"source_manifest_sha256":source_hash,"source_files":original.files,
+        "optimizer_steps":original.optimizer_steps,"resume_next_step":resume.next_step,
+        "removed_parameter":{"name":STRENGTH,"parameter_id":id,"raw":raw,
+            "effective_relation_endpoint":raw.iter().map(|&value|softplus(value)).collect::<Vec<_>>(),"adam_local_time":clock},
+        "replacement":"exact Gaussian state likelihood: relation log Z_R - max log Z_R; positive-branch endpoints log Z_f(v) - log Z_f(inactive); no learned strength",
+        "preservation":"every other weight, Adam moment, local clock, resume value and bundle member copied unchanged; source unchanged",
+        "functional_parity":"not asserted: the circuit evidence changes from a learned tilt of a few tenths of a nat to the exact likelihood"});
+    write_json(&temporary.0.join(STRENGTH_RETIREMENT_FILE),&report)?;
+    let mut manifest=original.clone();
+    manifest.ablation_switches.insert("state_evidence".into(),STRENGTH_RETIREMENT_FORMAT.into());
+    update_files(&temporary.0,&mut manifest,&[WEIGHTS_FILE,OPTIMIZER_FILE,super::production_checkpoint::OPTIMIZER_INVENTORY_FILE,STRENGTH_RETIREMENT_FILE])?;
+    write_json(&temporary.0.join(MANIFEST_FILE),&manifest)?;
+    unchanged(source,&original,&source_hash)?;
+    closed_bundle(&temporary.0)?;
+    super::checkpoint_bundle::verified_training_resume(&temporary.0,&manifest)?;
+    temporary.sync()?;
+    publish_new_bundle(&temporary.0,target)?;
     Ok(report)
 }
 

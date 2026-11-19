@@ -44,7 +44,7 @@ const METRIC_NAMES: [&str; DenoisingMetric::Count as usize] = [
     "prefix_confident_errors_remaining",
 ];
 pub(super) const METRIC_FIELD_START: usize = DenoisingMetric::Count as usize;
-pub(super) const METRIC_TIME_START: usize = METRIC_FIELD_START + 3 * 5;
+pub(super) const METRIC_TIME_START: usize = METRIC_FIELD_START + 2 * 5;
 pub(super) const METRIC_TRAJECTORY_START: usize = METRIC_TIME_START + 5 * 3;
 pub(super) const METRIC_TIME_LOSS_START: usize = METRIC_TRAJECTORY_START + 4 * TRAINING_TIMES * TRAINING_TIMES;
 pub(super) const METRIC_TIME_LOSS_FIELDS: usize = 7;
@@ -72,7 +72,7 @@ pub(super) fn denoising_values_report<T: Copy + Into<f64>>(v: &[T]) -> Value {
         report.insert((*name).into(), json!(Into::<f64>::into(v[index])));
     }
     let rows = Into::<f64>::into(v[DenoisingMetric::QueryRows as usize]).max(1.0);
-    for (field, name) in ["evidence_strengths", "field_visibility", "field_entropy"].into_iter().enumerate() {
+    for (field, name) in ["field_visibility", "field_entropy"].into_iter().enumerate() {
         report.insert(name.into(), json!((0..5).map(|f|
             Into::<f64>::into(v[METRIC_FIELD_START + field * 5 + f]) / rows).collect::<Vec<_>>()));
     }

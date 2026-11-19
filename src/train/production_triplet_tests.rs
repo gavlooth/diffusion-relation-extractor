@@ -48,8 +48,8 @@ fn dynamic_noise_metrics_preserve_additive_document_counts_cpu(){
     let mut second=first.clone();
     first[DenoisingMetric::QueryRows as usize]=2.0;
     second[DenoisingMetric::QueryRows as usize]=1.0;
-    first[METRIC_FIELD_START+5]=1.0;
-    second[METRIC_FIELD_START+5]=0.5;
+    first[METRIC_FIELD_START]=1.0;
+    second[METRIC_FIELD_START]=0.5;
     let index=trajectory_metric_index(false,0,TRAINING_TIMES,1);
     first[index]=1.0;second[index]=2.0;
     let mut sum=vec![0.0;JOINT_METRIC_WIDTH];
@@ -369,25 +369,17 @@ fn batched_coverage_matches_per_target_values_and_all_parameter_adjoints_gpu() {
 #[cfg(feature="cuda")]
 #[test]
 #[ignore="Controlled CUDA step metrics; requires DRE_TEST_GPU=1"]
-fn packed_evidence_strength_and_visibility_means_match_direct_downloads_gpu() {
+fn packed_visibility_means_match_direct_downloads_gpu() {
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
     let device = dre_core::gpu_device();
     let (head, plan, layout, context) = fixture(&device, 2);
     let cache = head.prepare(context.h_final.clone(), context.h_final.clone(), &layout);
     let mut step = hidden_step(&head,&plan,&cache,&context,&relation_vectors(2,4,&device),
         &dre_relations::joint_circuit::RelationDomains::all(&plan,2,0,&device),0);
-    let values = |shift| Tensor::from_data(TensorData::new(
-        (0..10).map(|index| (index as f32 - shift) / 7.0).collect::<Vec<_>>(), [1, 2, 5]), &device);
-    step.evidence_strengths = values(3.0);
-    step.visibility = values(-1.0);
+    step.visibility = Tensor::from_data(TensorData::new(
+        (0..10).map(|index| (index as f32 + 1.0) / 7.0).collect::<Vec<_>>(), [1, 2, 5]), &device);
     let valid = Tensor::from_data(TensorData::new(vec![1.0f32, 0.0], [1, 2, 1]), &device);
-    let before = dre_core::profile::host_readback_counts();
-    let mut expected = Vec::new();
-    for tensor in [step.evidence_strengths.clone(),step.visibility.clone()] {
-        let fields = tensor.dims()[2];
-        expected.extend(host((tensor.inner() * valid.clone()).sum_dim(0).sum_dim(1).reshape([fields])));
-    }
-    assert_eq!(dre_core::profile::host_readback_counts().since(before).calls, 3);
+    let expected = host((step.visibility.clone().inner() * valid.clone()).sum_dim(0).sum_dim(1).reshape([5]));
     let before = dre_core::profile::host_readback_counts();
     let actual = feedback_metric_means(&step, valid, 1);
     assert_eq!(dre_core::profile::host_readback_counts().since(before).calls, 1);

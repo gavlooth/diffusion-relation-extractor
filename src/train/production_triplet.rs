@@ -221,13 +221,9 @@ fn host_rows(values: Vec<f32>, width: usize) -> Vec<Vec<f64>> {
 
 fn feedback_metric_means(step: &dre_relations::triplet_head::TripletStep,
     valid: Tensor<3>, slot_count: usize) -> Vec<f32> {
-    let mut means = Vec::with_capacity(2);
-    for tensor in [step.evidence_strengths.clone(),step.visibility.clone()] {
-        let fields = tensor.dims()[2];
-        means.push((tensor.inner() * valid.clone()).sum_dim(0).sum_dim(1).reshape([fields])
-            / slot_count.max(1) as f64);
-    }
-    host(Tensor::cat(means, 0))
+    let fields = step.visibility.dims()[2];
+    host((step.visibility.clone().inner() * valid).sum_dim(0).sum_dim(1).reshape([fields])
+        / slot_count.max(1) as f64)
 }
 
 
@@ -1189,7 +1185,7 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         for (index,value) in means.into_iter().enumerate() {
             metric[METRIC_FIELD_START+index]=value*query_rows as f32;
         }
-        metric[METRIC_FIELD_START+10..METRIC_FIELD_START+15].copy_from_slice(
+        metric[METRIC_FIELD_START+5..METRIC_FIELD_START+10].copy_from_slice(
             &host((state.entropy().inner()*valid.clone()).sum_dim(0).sum_dim(1).reshape([5])));
         for (field,value) in [M::SeedConfidentWrongFields,M::AttachedStateConfidentWrongFields,
             M::PrefixConfidentErrorRecoveries,M::PrefixConfidentErrorsRemaining].into_iter().zip(&error_metrics) {
