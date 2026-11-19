@@ -2,6 +2,8 @@
 //!
 //! Gold targets, frozen first-step matching and canonical observed-event probabilities are shared
 //! with training. These are fixed-event likelihood diagnostics, not noisy direct-bound estimates.
+//! Beside the frozen step-one slots, every step also re-runs training's one-to-one matching on its
+//! own frame, so a gold fact whose probability moves to another slot is not counted as lost.
 //! Nothing here samples or changes extraction state or output.
 use super::*;
 use std::time::Instant;
@@ -37,6 +39,15 @@ pub(crate) struct GoldFactorStep {
     /// Natural log-probability of the same complete gold-alternative event, not a per-factor mean.
     pub training_joint_log_p: f32,
     pub training_factor_log_p: [f32; 5],
+    /// Log-probability of EMPTY as the relation at `training_slot`.
+    pub training_slot_empty_log_p: f32,
+    /// Slot from training's one-to-one matching re-run on this step's frame. Slots are
+    /// interchangeable, so a fact whose probability moves to another slot keeps it here.
+    /// `None` when that matching has no finite objective at this step.
+    pub rematched_slot: Option<usize>,
+    /// The same complete gold-alternative event at `rematched_slot`.
+    pub rematched_joint_log_p: Option<f32>,
+    pub rematched_factor_log_p: Option<[f32; 5]>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -159,6 +170,17 @@ fn event_nll(step: &TripletStep, specs: impl IntoIterator<Item=EventSpec>) -> Te
     Tensor::cat(pieces, 0)
 }
 
+/// Training's one-to-one matching of the gold facts onto the prefix slots 0..L-1 of this call's frame.
+fn prefix_matching(frame: &TripletStep, pool: &GpuCandidatePool, context: &SourcePointerContext,
+    example: &ProductionExample, targets: &Vec<GoldTriplet>, slots: usize) -> Result<Vec<usize>, String> {
+    if targets.is_empty() { return Ok(Vec::new()); }
+    let document = Document { example: 0, row: 0, document: 0, first_token: 0, queries: 0..targets.len() };
+    let inventory = matching_inventory(context, std::slice::from_ref(&document), std::slice::from_ref(targets), slots);
+    let roots = frame.candidate_root_log_ratios(pool, &inventory.records);
+    Ok(matching(frame, std::slice::from_ref(&document), std::slice::from_ref(targets),
+        std::slice::from_ref(example), &inventory, &roots)?.remove(0))
+}
+
 struct PreparedTargets {
     targets: Vec<GoldTriplet>,
     /// Per target, every grounded raw value of its gold alternatives.
@@ -182,6 +204,7 @@ pub(crate) struct GoldLikelihoodRun<'a> {
     result: DocumentGoldLikelihood,
     /// The extraction's emit offset (log odds against EMPTY), so projection losses match selection.
     emit_offset: f32,
+    no_relation: usize,
 }
 
 impl<'a> GoldLikelihoodRun<'a> {
@@ -217,7 +240,8 @@ impl<'a> GoldLikelihoodRun<'a> {
             }
         };
         result.seconds += started.elapsed().as_secs_f64();
-        Self { example, targets, result, emit_offset: config.guidance.emit_log_odds_offset as f32 }
+        Self { example, targets, result, emit_offset: config.guidance.emit_log_odds_offset as f32,
+            no_relation: config.no_relation_label() }
     }
 
     /// Slots a call's diagnostic set needs: the gold prefix 0..L.
@@ -229,7 +253,8 @@ impl<'a> GoldLikelihoodRun<'a> {
     /// Measure one actual extraction call on a slot set holding at least the gold prefix:
     /// `frame` and its count `view` (same materialised slots as the call), the set's `pool`
     /// and `context`, and the call's count-node `inputs`. Call one also fixes the prefix
-    /// matching from the same frame and retained-pool source that training matches against.
+    /// matching from the same frame and retained-pool source that training matches against;
+    /// every later call re-runs that matching on its own frame for the re-matched number.
     pub(crate) fn measure(&mut self, step_number: usize, frame: &TripletStep, view: &TripletStep, pool: &GpuCandidatePool,
         context: &SourcePointerContext, inputs: &CountInputs) {
         let started = Instant::now();
@@ -286,13 +311,7 @@ impl<'a> GoldLikelihoodRun<'a> {
         if slots < gold || frame.hidden.dims()[0] != 1 { return Err("the diagnostic slot set must hold the gold prefix of one document".into()); }
         let device = frame.hidden.device();
         if step_number == 1 {
-            let assignment = if gold == 0 { Vec::new() } else {
-                let document = Document { example: 0, row: 0, document: 0, first_token: 0, queries: 0..gold };
-                let inventory = matching_inventory(context, std::slice::from_ref(&document), std::slice::from_ref(&prepared.targets), slots);
-                let roots = frame.candidate_root_log_ratios(pool, &inventory.records);
-                matching(frame, std::slice::from_ref(&document), std::slice::from_ref(&prepared.targets),
-                    std::slice::from_ref(self.example), &inventory, &roots)?.remove(0)
-            };
+            let assignment = prefix_matching(frame, pool, context, self.example, &prepared.targets, slots)?;
             let mut events = RawEvents::default();
             push_prefix_events(&mut events, &prepared.targets, &assignment, |slot| slot);
             prepared.events = Some(events);
@@ -325,16 +344,25 @@ impl<'a> GoldLikelihoodRun<'a> {
             (slot, RawEvents::projected_alternatives(&target.alternatives, COMPLETE_EVENT).collect(), COMPLETE_EVENT)))));
         let best = complete.chunks_exact(slots).map(|row| (0..slots)
             .min_by(|&a, &b| row[a].total_cmp(&row[b]).then(a.cmp(&b))).expect("documents have slots")).collect::<Vec<_>>();
+        // The same prefix matching re-run on this call's frame; at call one it is the fixed assignment.
+        let rematched = if step_number == 1 { Some(self.result.training_assignment.clone()) }
+            else { prefix_matching(frame, pool, context, self.example, &prepared.targets, slots).ok() };
 
-        // Nested gold-prefix events at the best and the training slot, then rank candidates.
+        // Nested gold-prefix events at the best, the training and the re-matched slot, and EMPTY
+        // at the training slot; then rank candidates.
         let ranked = RANKED_STEPS.contains(&step_number);
         let relations = view.relation_logits.dims()[2];
+        let empty = self.no_relation;
         let assignment = &self.result.training_assignment;
-        let prefix_specs = prepared.targets.iter().zip(&best).zip(assignment).flat_map(|((target, &slot), &training)|
-            [slot, training].into_iter().flat_map(move |owner| (1..=5).map(move |fields| {
+        let scored = rematched.as_deref().unwrap_or(assignment);
+        let prefix_specs = prepared.targets.iter().zip(&best).zip(assignment).zip(scored)
+            .flat_map(|(((target, &slot), &training), &rematched)|
+            [slot, training, rematched].into_iter().flat_map(move |owner| (1..=5).map(move |fields| {
                 let known = prefix_known(fields);
                 (owner, RawEvents::projected_alternatives(&target.alternatives, known).collect(), known)
-            })));
+            })).chain(std::iter::once((training, vec![CanonicalRawAlternative {
+                tokens: [empty, 0, 0, 0, 0], bytes: Vec::new(),
+            }], RELATION_ONLY_EVENT))));
         let points = &prepared.points;
         let rank_specs = prepared.targets.iter().zip(&best).filter(|_| ranked).flat_map(|(target, &slot)|
             (0..relations).map(move |relation| (slot, vec![CanonicalRawAlternative {
@@ -343,10 +371,11 @@ impl<'a> GoldLikelihoodRun<'a> {
                 endpoint_candidates(slot, &target.alternatives, field, points))));
         let nll = host(event_nll(view, prefix_specs.chain(rank_specs)));
 
-        let (prefix, candidates) = nll.split_at(gold * 10);
+        const PER_TARGET: usize = 16;
+        let (prefix, candidates) = nll.split_at(gold * PER_TARGET);
         let mut candidates = candidates.iter().map(|&value| -value);
         for (index, target) in prepared.targets.iter().enumerate() {
-            let prefix = &prefix[index * 10..index * 10 + 10];
+            let prefix = &prefix[index * PER_TARGET..(index + 1) * PER_TARGET];
             let ranks = ranked.then(|| {
                 let mut rank = [None; 5];
                 let mut support = [0; 5];
@@ -359,12 +388,17 @@ impl<'a> GoldLikelihoodRun<'a> {
                 }
                 (rank, support)
             });
+            let rematched_slot = rematched.as_ref().map(|slots| slots[index]);
             self.result.triples[index].steps.push(GoldFactorStep {
                 step: step_number, best_slot: best[index],
                 joint_log_p: -prefix[4], factor_log_p: factor_log_p(&prefix[..5]),
                 factor_rank: ranks.map(|(rank, _)| rank), factor_support: ranks.map(|(_, support)| support),
                 training_slot: assignment[index],
-                training_joint_log_p: -prefix[9], training_factor_log_p: factor_log_p(&prefix[5..]),
+                training_joint_log_p: -prefix[9], training_factor_log_p: factor_log_p(&prefix[5..10]),
+                training_slot_empty_log_p: -prefix[15],
+                rematched_slot,
+                rematched_joint_log_p: rematched_slot.map(|_| -prefix[14]),
+                rematched_factor_log_p: rematched_slot.map(|_| factor_log_p(&prefix[10..15])),
             });
         }
         Ok(())
@@ -444,5 +478,60 @@ mod tests {
         assert_eq!(gold_rank([-2.0,-3.0,-1.0].into_iter().zip(&points)
             .map(|(logp,(raw,_))|(logp,raw.is_some_and(|raw|gold.contains(&raw))))),(Some(2),3),
             "legal NONE outranks gold and belongs in the support");
+    }
+
+    /// One root branch over the gold prefix slots: `probability[target][slot]` and the EMPTY probability of every slot.
+    fn frame<const SLOTS: usize>(probability: &[[f64; SLOTS]], empty: f64, exhaustive: bool) -> MatchingDocument {
+        MatchingDocument { posterior: vec![0.0],
+            raw: probability.iter().map(|row| row.iter().map(|value| vec![value.ln()]).collect()).collect(),
+            raw_empty: vec![vec![empty.ln()]; SLOTS], exhaustive }
+    }
+
+    /// Summed gold log-probability at the given slots, as D9 sums `training_joint_log_p`.
+    fn summed(document: &MatchingDocument, slots: &[usize]) -> f64 {
+        slots.iter().enumerate().map(|(target, &slot)| document.event_log_p(target, slot)).sum()
+    }
+
+    fn one_to_one(slots: &[usize]) -> bool { slots.iter().collect::<BTreeSet<_>>().len() == slots.len() }
+
+    #[test]
+    fn relocated_gold_falls_at_step_one_slots_but_not_when_rematched_cpu() {
+        for exhaustive in [false, true] {
+            let first = frame(&[[0.6, 0.01], [0.01, 0.5]], 0.3, exhaustive);
+            // The two facts' probabilities trade prefix slots.
+            let moved = frame(&[[0.01, 0.6], [0.5, 0.01]], 0.3, exhaustive);
+            let training = first.assign().expect("finite call-one matching");
+            assert_eq!(training, [0, 1]);
+            let rematched = moved.assign().expect("finite re-matching");
+            assert_eq!(rematched, [1, 0]);
+            assert!(one_to_one(&rematched));
+            let fall = summed(&moved, &training) - summed(&first, &training);
+            assert!(fall < -6.0, "the call-one-slot number reports the move as lost probability: {fall}");
+            let change = summed(&moved, &rematched) - summed(&first, &training);
+            assert!(change.abs() < 1e-12, "the re-matched number keeps the moved facts: {change}");
+            assert_eq!(rematched.iter().zip(&training).filter(|(a, b)| a != b).count(), 2, "both facts changed slot");
+        }
+    }
+
+    #[test]
+    fn unmoved_gold_gives_equal_step_one_slot_and_rematched_numbers_cpu() {
+        let training = frame(&[[0.6, 0.01], [0.01, 0.5]], 0.3, true).assign().unwrap();
+        let later = frame(&[[0.4, 0.01], [0.01, 0.45]], 0.3, true);
+        let rematched = later.assign().unwrap();
+        assert_eq!(rematched, training);
+        assert_eq!(summed(&later, &rematched), summed(&later, &training));
+    }
+
+    #[test]
+    fn rematched_gold_facts_never_share_a_slot_cpu() {
+        // Both facts are most probable in slot 1; the re-matched assignment gives them distinct slots.
+        let crowded = frame(&[[0.2, 0.7], [0.05, 0.6]], 0.3, false);
+        let best = (0..2).map(|target| (0..2).max_by(|&a, &b|
+            crowded.event_log_p(target, a).total_cmp(&crowded.event_log_p(target, b))).unwrap()).collect::<Vec<_>>();
+        assert_eq!(best, [1, 1]);
+        let rematched = crowded.assign().unwrap();
+        assert!(one_to_one(&rematched));
+        assert_eq!(rematched, [0, 1], "the joint optimum 0.2·0.6 beats 0.7·0.05");
+        assert!(summed(&crowded, &rematched) < summed(&crowded, &best), "sharing a slot would overstate the gold");
     }
 }

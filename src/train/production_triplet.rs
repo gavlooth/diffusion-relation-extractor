@@ -680,6 +680,11 @@ struct MatchingDocument {
 }
 
 impl MatchingDocument {
+    /// Complete gold-event log-probability of `target` at `query`, mixed over root branches.
+    fn event_log_p(&self, target: usize, query: usize) -> f64 {
+        host_log_union(self.posterior.iter().zip(&self.raw[target][query]).map(|(&a, &b)| a + b))
+    }
+
     fn objective(&self, assignment: &[usize]) -> f64 {
         let mut matched = vec![false; self.raw_empty.len()];
         for &query in assignment { matched[query] = true; }
@@ -692,6 +697,15 @@ impl MatchingDocument {
             } else { 0.0 };
             posterior + positive + empty
         }))
+    }
+
+    /// One-to-one gold-to-slot assignment for the coupled primary objective.
+    fn assign(&self) -> Result<Vec<usize>, String> {
+        let costs = (0..self.raw.len()).map(|target| (0..self.raw_empty.len())
+            .map(|query| -self.event_log_p(target, query)).collect::<Vec<_>>()).collect::<Vec<_>>();
+        let initial = match_complete_costs(&costs)?;
+        if !self.objective(&initial).is_finite() { return Err("non-finite coupled primary matching objective".into()); }
+        Ok(improve_assignment(&costs, initial, |assignment| self.objective(assignment)))
     }
 }
 
@@ -723,13 +737,7 @@ fn matching(step: &dre_relations::triplet_head::TripletStep,
         };
         first = end;
         first_empty = end_empty;
-        let costs = (0..targets.len()).map(|target| (0..count).map(|query|
-            -host_log_union(data.posterior.iter().zip(&data.raw[target][query])
-                .map(|(&a, &b)| a + b))).collect::<Vec<_>>()).collect::<Vec<_>>();
-        let initial = match_complete_costs(&costs)?;
-        let objective = |assignment: &[usize]| data.objective(assignment);
-        if !objective(&initial).is_finite() { return Err("non-finite coupled primary matching objective".into()); }
-        Ok(improve_assignment(&costs, initial, objective))
+        data.assign()
     }).collect()
 }
 
