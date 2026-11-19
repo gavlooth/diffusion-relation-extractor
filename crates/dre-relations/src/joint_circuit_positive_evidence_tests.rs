@@ -51,10 +51,9 @@ fn positive_evidence_oracle_case(device: &Device) {
     let events = [vec![([1,0,0,0,0],[true,false,false,false,false])],
         vec![([1,0,0,1,1],[true;5]),([2,1,1,0,0],[true;5])]];
     for supplied in [false,true] {
-        let root = if supplied { root.with_supplied_spans(Some(SuppliedSpans {
-            spans:vec![vec![supplied_inventory()]],no_relation:0,
-            role_log_factors:std::array::from_fn(|role|tensor(&[BRANCH_SPAN_WEIGHTS[role].map(f64::ln),BRANCH_SPAN_WEIGHTS[role].map(f64::ln)].concat(),[1,2,2],device)),
-        })) } else { root.clone() };
+        let root = if supplied { root.with_supplied_spans(Some(SuppliedSpans::without_byte_evidence(vec![vec![supplied_inventory()]],
+            std::array::from_fn(|role|tensor(&[BRANCH_SPAN_WEIGHTS[role].map(f64::ln),BRANCH_SPAN_WEIGHTS[role].map(f64::ln)].concat(),[1,2,2],device)),0)))
+        } else { root.clone() };
         let prepared=root.prepared(&empty);
         let denominator=branch_mass(&oracle,&[vec![],vec![]],&BRANCH_WEIGHTS,[None,None],supplied);
         close(host(&prepared.log_evidence())[0].exp(),denominator,1e-5);
@@ -296,10 +295,8 @@ fn shared_root_large_table_offset_fixed_uniform_relation_endpoints_cpu() {
             let factors=[None,Some(Tensor::zeros([1,1,3],&device)),None,None,None];
             let mut root=binary_document(&call,&device).weighted(&factors,0);
             if supplied {
-                root=root.with_supplied_spans(Some(SuppliedSpans {
-                    spans:vec![vec![supplied_inventory()]],no_relation:0,
-                    role_log_factors:std::array::from_fn(|_|Tensor::zeros([1,1,2],&device)),
-                }));
+                root=root.with_supplied_spans(Some(SuppliedSpans::without_byte_evidence(vec![vec![supplied_inventory()]],
+                    std::array::from_fn(|_|Tensor::zeros([1,1,2],&device)),0)));
             }
             let conditioning=match relation {
                 Some(value)=>evidence([value,0,0,0,0],[true,false,false,false,false],&device),
@@ -323,10 +320,8 @@ fn shared_root_supplied_span_large_factor_offset_fixed_uniform_cpu() {
     let mut draws=Vec::new();
     for offset in [0.0,1.0e8] {
         let (_,call,_,_)=binary_leaf_call(neural,[0.0;5],&device);
-        let root=binary_document(&call,&device).with_supplied_spans(Some(SuppliedSpans {
-            spans:vec![vec![supplied_inventory()]],no_relation:0,
-            role_log_factors:std::array::from_fn(|_|tensor(&[offset;2],[1,1,2],&device)),
-        }));
+        let root=binary_document(&call,&device).with_supplied_spans(Some(SuppliedSpans::without_byte_evidence(vec![vec![supplied_inventory()]],
+            std::array::from_fn(|_|tensor(&[offset;2],[1,1,2],&device)),0)));
         let conditioning=evidence([1,0,0,0,0],[true,false,false,false,false],&device);
         let draw=root.prepared(&conditioning).sample_stratified(&tensor(&[0.37],[1,1],&device),
             &tensor(&[0.7;5],[1,1,5],&device),1);
@@ -349,10 +344,8 @@ fn shared_root_supplied_span_backward_offset_fixed_uniform_relation_cpu() {
         for offset in [0.0,1.0e8] {
             let mut neural=[[0.0;2];5];neural[0]=[-offset,0.0];
             let (_,call,_,_)=binary_leaf_call(neural,[0.0;5],&device);
-            let root=binary_document(&call,&device).with_supplied_spans(Some(SuppliedSpans {
-                spans:vec![vec![supplied_inventory()]],no_relation:0,
-                role_log_factors:[tensor(&[-offset;2],[1,1,2],&device),Tensor::zeros([1,1,2],&device)],
-            }));
+            let root=binary_document(&call,&device).with_supplied_spans(Some(SuppliedSpans::without_byte_evidence(vec![vec![supplied_inventory()]],
+                [tensor(&[-offset;2],[1,1,2],&device),Tensor::zeros([1,1,2],&device)],0)));
             let prepared=root.prepared(&CircuitEvidence::empty(1,1,&device));
             let draw=prepared.sample_stratified(&tensor(&[0.37],[1,1],&device),
                 &tensor(&[uniform,0.3,0.4,0.3,0.4],[1,1,5],&device),1);

@@ -607,7 +607,7 @@ impl TripletStep {
             flow_relation_supports:self.flow_relation_supports.clone(),
             byte_source:self.byte_source.clone().inner(),byte_projection:OnceLock::from(Arc::new(GpuByteProjection {
                 query:projection.query.clone().inner(),source:projection.source.clone().inner()})),
-            supplied_spans:self.supplied_spans.as_ref().map(|spans|SuppliedSpans{spans:spans.spans.clone(),role_log_factors:spans.role_log_factors.clone().map(Tensor::inner),no_relation:spans.no_relation}),
+            supplied_spans:self.supplied_spans.as_ref().map(|spans|spans.map(Tensor::inner)),
             no_relation:self.no_relation,prepared:OnceLock::from(decisions.clone()),
             decisions:OnceLock::from(decisions),read_only:OnceLock::new()}
     }
@@ -633,8 +633,7 @@ impl TripletStep {
             }
         }
         let points:Vec<_>=points.into_iter().collect();let lookup:std::collections::BTreeMap<_,_>=points.iter().enumerate().map(|(index,&point)|(point,index as i32)).collect();
-        let probabilities=self.raw_byte_point_log_probs(&points);
-        let roles=std::array::from_fn(|role|{
+        let roles=|probabilities:Tensor<1>|->[Tensor<3>;2] {std::array::from_fn(|role|{
             let selected:Vec<_>=slots.iter().filter(|(r,_,_,_)|*r==role).collect();let n=selected.len();
             let result=Tensor::full([batch*queries*maximum],f32::NEG_INFINITY,&device);
             if n==0{return result.reshape([batch,queries,maximum]);}
@@ -642,19 +641,25 @@ impl TripletStep {
             let b=int(selected.iter().map(|(_,_,_,b)|lookup[b]).collect(),[n],&device);
             result.select_assign(0,int(selected.iter().map(|(_,index,_,_)|*index as i32).collect(),[n],&device),
                 probabilities.clone().select(0,a)+probabilities.clone().select(0,b),IndexingUpdateOp::Assign).reshape([batch,queries,maximum])
-        });
-        Ok(SuppliedSpans{spans,role_log_factors:roles,no_relation})
+        })};
+        let role_log_factors=roles(self.raw_byte_point_log_probs(&points));
+        let base_role_log_factors=roles(self.byte_point_log_probs(&points,None));
+        Ok(SuppliedSpans{spans,role_log_factors,base_role_log_factors,no_relation})
     }
     /// Host event identities use the same full-inventory conditioning dedup and
     /// grouped byte adjoints as compact GPU records.
     fn raw_byte_point_log_probs(&self,points:&[[usize;4]])->Tensor<1> {
+        self.byte_point_log_probs(points,self.byte_log_evidence.as_ref())
+    }
+    /// Conditional byte log probabilities of exact points given `evidence` (None: the base law).
+    fn byte_point_log_probs(&self,points:&[[usize;4]],evidence:Option<&CanonicalByteEvidence>)->Tensor<1> {
         let [batch,queries,_]=self.hidden.dims();let device=self.hidden.device();let count=points.len();
         if count==0{return Tensor::zeros([0],&device);}
         let width=self.context.none+1;let classes=self.context.byte_classes;
         assert!(points.iter().all(|point|point[0]<4&&point[1]<batch*queries&&point[2]<width&&point[3]<classes));
         let column=|field|int(points.iter().map(|point|point[field] as i32).collect(),[count],&device);
         self.byte_projection().point_log_probs(&self.context,column(1),column(0),column(2),column(3),
-            Tensor::<1,Int>::ones([count],&device).not_equal_elem(0),self.byte_log_evidence.as_ref())
+            Tensor::<1,Int>::ones([count],&device).not_equal_elem(0),evidence)
     }
 
     /// Byte factors for physical token/byte encodings, without canonical alias closure.

@@ -334,8 +334,8 @@ fn gpu_supplied_overlapping_alias_inventory_keeps_exact_canonical_law() {
     let root=call.with_document_root(Tensor::zeros([1,1,2],&device),Tensor::zeros([1,1,2,2],&device));
     for aliases in [all_aliases,vec![[1,0,0,2]]] {
         let inventory=vec![vec![aliases]];
-        let supplied=root.with_supplied_spans(Some(SuppliedSpans{spans:inventory.clone(),no_relation:0,
-            role_log_factors:std::array::from_fn(|_|Tensor::full([1,1,inventory[0][0].len()],(1.0f64/9.0).ln(),&device))}));
+        let supplied=root.with_supplied_spans(Some(SuppliedSpans::without_byte_evidence(inventory.clone(),
+            std::array::from_fn(|_|Tensor::full([1,1,inventory[0][0].len()],(1.0f64/9.0).ln(),&device)),0)));
         let prepared=supplied.prepared(&evidence);
         let source=GpuSamplingSource::new(&context,Some(&inventory)).unwrap();
         let raw=Tensor::<2,Int>::from_data(TensorData::new(vec![0i64,2,0,2],[1,4]),(&device,DType::I64));

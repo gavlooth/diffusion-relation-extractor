@@ -105,20 +105,21 @@ impl TupleQuery<'_> {
         for (group,(&(row,document,target),law)) in self.targets.iter().zip(&self.laws).enumerate(){
             let input=&self.scorer.inputs[row][document];let weight=weights[group];
             if weight==f64::NEG_INFINITY{continue;}
-            let add=|cell:&mut f64,responsibility:f64|{
-                if responsibility>0.0{*cell=dre_relations::count_field::log_sum_exp([*cell,weight+responsibility.ln()]);}
-            };
+            // `log_responsibility` is a log tail mass from the count node's own log-sum-exp.
+            let add=|cell:&mut f64,log_responsibility:f64|{*cell=log_add(*cell,weight+log_responsibility);};
             let all=input.posterior(&CountEvent::unconstrained(input.capacity()));let this=input.posterior(law);
-            let (ar,tr)=(all.roots(),this.roots());let (at,tt)=(all.positive_roots(input.materialised()),this.positive_roots(input.materialised()));
-            for i in 0..input.materialised(){let owner=self.scorer.owners[row][document][i]*roots;
+            let materialised=input.materialised();
+            let (at,ae)=(all.log_positive_roots(materialised),all.log_empty_roots(materialised));
+            let (tr,tt,te)=(this.log_roots(),this.log_positive_roots(materialised),this.log_empty_roots(materialised));
+            for i in 0..materialised{let owner=self.scorer.owners[row][document][i]*roots;
                 for z in 0..roots{
                     // Complement penalty is -log P(tuple): numerator is channel 1,
                     // denominator channel 0; base masses have opposite channels.
-                    add(&mut slots[0][0][owner+z],at[i][z]);add(&mut slots[1][0][owner+z],ar[z]-at[i][z]);
-                    add(&mut slots[2][1][owner+z],at[i][z]);add(&mut slots[3][1][owner+z],ar[z]-at[i][z]);
+                    add(&mut slots[0][0][owner+z],at[i][z]);add(&mut slots[1][0][owner+z],ae[i][z]);
+                    add(&mut slots[2][1][owner+z],at[i][z]);add(&mut slots[3][1][owner+z],ae[i][z]);
                     if i!=target{
                         add(&mut slots[0][1][owner+z],tt[i][z]);add(&mut slots[2][0][owner+z],tt[i][z]);
-                        add(&mut slots[1][1][owner+z],tr[z]-tt[i][z]);add(&mut slots[3][0][owner+z],tr[z]-tt[i][z]);
+                        add(&mut slots[1][1][owner+z],te[i][z]);add(&mut slots[3][0][owner+z],te[i][z]);
                     }
                 }
             }

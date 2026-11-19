@@ -1,10 +1,12 @@
 //! Count node at the document root (H049, docs/true_soft_diffusion_design.md §23).
 //!
 //! P(X | s) ∝ Σ_z π(z) κ_z(C) L_c(C) Π_{i<C} p⁺_i(x_i | z) L_i(x_i) Π_{C≤i<M} L_i(EMPTY).
-//! Slot i's positive leaf is its Codpula chain conditioned on R ≠ EMPTY. The caller supplies,
-//! per materialised slot and root, `positive` = log Σ_{x≠EMPTY} p⁺_i(x|z) L_i(x) and
-//! `empty` = log L_i(EMPTY) on one common per-slot scale (the per-slot offset is the same in
-//! every (z, C) term and cancels). Unmaterialised slots (i ≥ M) contribute one.
+//! Slot i's positive leaf is its Codpula chain conditioned on R ≠ EMPTY and normalised on the
+//! slot's legal inventory. The caller supplies, per materialised slot and root, `positive` =
+//! log Σ_{x≠EMPTY} p⁺_i(x|z) L_i(x) and `empty` = log L_i(EMPTY) on one common per-slot scale
+//! (the per-slot offset is the same in every (z, C) term and cancels). An unmaterialised slot
+//! (i ≥ M) carries no evidence, so its factor is the mass of its normalised leaf: one when a
+//! legal positive assignment exists, zero when none does (then C = 0).
 //!
 //! Everything here is host f64: one document costs O(Z (M + Q)).
 use crate::count_field::log_sum_exp;
@@ -22,6 +24,9 @@ pub struct CountInputs {
     pub positive: Vec<Vec<f64>>,
     /// `[M][Z]` EMPTY masses of materialised slots.
     pub empty: Vec<Vec<f64>>,
+    /// log factor of an unmaterialised slot: 0 when the document has a legal positive
+    /// assignment, -infinity when it has none.
+    pub unmaterialised: f64,
 }
 
 /// An observed event: C in `min..=max`, and the first `prefix.len()` slots restricted to
@@ -33,9 +38,12 @@ impl CountEvent {
     pub fn unconstrained(capacity: usize) -> Self { Self { min: 0, max: capacity, prefix: Vec::new() } }
 }
 
-/// Normalised joint law over (z, C) for one event, with its log normaliser.
+/// Normalised joint law over (z, C) for one event, with its log normaliser. The law is kept
+/// in the log domain: every tail below is accumulated from these logs directly, so a rare
+/// tail such as P(C ≤ i) = e^-45 next to P(C > i) ≈ 1 keeps its exact log value, and -∞ means
+/// structurally impossible (every (z, C) term in it has an impossible input), never underflow.
 #[derive(Debug, Clone, PartialEq)]
-pub struct CountPosterior { pub log_mass: f64, pub probability: Vec<Vec<f64>> }
+pub struct CountPosterior { pub log_mass: f64, pub log_probability: Vec<Vec<f64>> }
 
 impl CountInputs {
     pub fn roots(&self) -> usize { self.root.len() }
@@ -52,6 +60,9 @@ impl CountInputs {
             .chain(self.positive.iter().flatten()).chain(self.empty.iter().flatten()).any(|v| v.is_nan() || *v == f64::INFINITY) {
             return Err("count node inputs must be finite log masses or -infinity".into());
         }
+        if self.unmaterialised != 0.0 && self.unmaterialised != f64::NEG_INFINITY {
+            return Err("an unmaterialised slot's factor is one or zero".into());
+        }
         Ok(())
     }
     /// log w(z, C) under `event`; -infinity outside it. `[Z][Q+1]`.
@@ -61,7 +72,7 @@ impl CountInputs {
             // prefix[k] = Σ_{i<k} slot factor; empty_suffix[k] = Σ_{k≤i<M} EMPTY factor.
             let mut prefix = vec![0.0; capacity + 2];
             for i in 0..=capacity {
-                let factor = if i < gold { event.prefix[i][z] } else if i < materialised { self.positive[i][z] } else { 0.0 };
+                let factor = if i < gold { event.prefix[i][z] } else if i < materialised { self.positive[i][z] } else { self.unmaterialised };
                 prefix[i + 1] = prefix[i] + factor;
             }
             let mut suffix = vec![0.0; materialised + 1];
@@ -75,9 +86,9 @@ impl CountInputs {
     pub fn posterior(&self, event: &CountEvent) -> CountPosterior {
         let weights = self.log_weights(event);
         let log_mass = log_sum_exp(weights.iter().flatten().copied());
-        let probability = weights.iter().map(|row| row.iter().map(|w|
-            if log_mass == f64::NEG_INFINITY { 0.0 } else { (w - log_mass).exp() }).collect()).collect();
-        CountPosterior { log_mass, probability }
+        let log_probability = weights.iter().map(|row| row.iter().map(|w|
+            if log_mass == f64::NEG_INFINITY { f64::NEG_INFINITY } else { w - log_mass }).collect()).collect();
+        CountPosterior { log_mass, log_probability }
     }
     /// log P(B | s) = log mass(B) - log mass(all).
     pub fn event_log_probability(&self, event: &CountEvent) -> f64 {
@@ -85,35 +96,61 @@ impl CountInputs {
     }
 }
 
+/// log(e^a + e^b) without allocation; -∞ when both are.
+pub fn log_add(a: f64, b: f64) -> f64 {
+    let maximum = a.max(b);
+    if maximum == f64::NEG_INFINITY { maximum } else { maximum + (-(a - b).abs()).exp().ln_1p() }
+}
+fn exp_rows(rows: Vec<Vec<f64>>) -> Vec<Vec<f64>> { rows.into_iter().map(|row| row.into_iter().map(f64::exp).collect()).collect() }
+
 impl CountPosterior {
+    /// P(z, C | B), `[Z][Q+1]`.
+    pub fn probability(&self) -> Vec<Vec<f64>> { exp_rows(self.log_probability.clone()) }
+    /// log P(z | B).
+    pub fn log_roots(&self) -> Vec<f64> { self.log_probability.iter().map(|row| log_sum_exp(row.iter().copied())).collect() }
     /// Root marginal P(z | B).
-    pub fn roots(&self) -> Vec<f64> { self.probability.iter().map(|row| row.iter().sum()).collect() }
+    pub fn roots(&self) -> Vec<f64> { self.log_roots().into_iter().map(f64::exp).collect() }
     /// Count marginal P(C | B).
     pub fn counts(&self) -> Vec<f64> {
-        (0..self.probability[0].len()).map(|c| self.probability.iter().map(|row| row[c]).sum()).collect()
+        (0..self.log_probability[0].len()).map(|c| log_sum_exp(self.log_probability.iter().map(|row| row[c])).exp()).collect()
     }
-    /// ω_i(z) = P(z, C > i | B) for slots `0..slots`: the root weight of slot i being positive.
-    pub fn positive_roots(&self, slots: usize) -> Vec<Vec<f64>> {
-        let roots = self.probability.len();
-        let mut tail = vec![vec![0.0; roots]; slots];
-        for (z, row) in self.probability.iter().enumerate() {
-            let mut above = 0.0; // Σ_{C > i}
+    /// log ω_i(z) = log P(z, C > i | B) for slots `0..slots`, by suffix log-sum-exp over C.
+    pub fn log_positive_roots(&self, slots: usize) -> Vec<Vec<f64>> {
+        let mut tail = vec![vec![f64::NEG_INFINITY; self.log_probability.len()]; slots];
+        for (z, row) in self.log_probability.iter().enumerate() {
+            let mut above = f64::NEG_INFINITY; // log Σ_{C > i}
             for i in (0..row.len()).rev() {
                 if i < slots { tail[i][z] = above; }
-                above += row[i];
+                above = log_add(above, row[i]);
             }
         }
         tail
     }
+    /// log P(z, C ≤ i | B) for slots `0..slots` (slot i is EMPTY), by prefix log-sum-exp over C.
+    pub fn log_empty_roots(&self, slots: usize) -> Vec<Vec<f64>> {
+        let mut tail = vec![vec![f64::NEG_INFINITY; self.log_probability.len()]; slots];
+        for (z, row) in self.log_probability.iter().enumerate() {
+            let mut below = f64::NEG_INFINITY; // log Σ_{C ≤ i}
+            for (i, cell) in tail.iter_mut().enumerate() {
+                below = log_add(below, row.get(i).copied().unwrap_or(f64::NEG_INFINITY));
+                cell[z] = below;
+            }
+        }
+        tail
+    }
+    /// ω_i(z) = P(z, C > i | B): the root weight of slot i being positive.
+    pub fn positive_roots(&self, slots: usize) -> Vec<Vec<f64>> { exp_rows(self.log_positive_roots(slots)) }
+    /// P(z, C ≤ i | B): the root weight of slot i being EMPTY.
+    pub fn empty_roots(&self, slots: usize) -> Vec<Vec<f64>> { exp_rows(self.log_empty_roots(slots)) }
     /// Draw (z, C) by inverse CDF in (z-major, C-minor) order. `uniform` in [0, 1).
     pub fn draw(&self, uniform: f64) -> Option<(usize, usize)> {
         let mut remaining = uniform;
         let mut last = None;
-        for (z, row) in self.probability.iter().enumerate() {
-            for (count, &p) in row.iter().enumerate() {
-                if p <= 0.0 { continue; }
+        for (z, row) in self.log_probability.iter().enumerate() {
+            for (count, &log_p) in row.iter().enumerate() {
+                if log_p == f64::NEG_INFINITY { continue; }
                 last = Some((z, count));
-                remaining -= p;
+                remaining -= log_p.exp();
                 if remaining < 0.0 { return last; }
             }
         }
@@ -138,17 +175,17 @@ impl CountInputs {
         let observed = self.posterior(event);
         let all = self.posterior(&CountEvent::unconstrained(self.capacity()));
         let (roots, support, materialised, gold) = (self.roots(), self.count_evidence.len(), self.materialised(), event.prefix.len());
+        let (observed_probability, all_probability) = (observed.probability(), all.probability());
         let difference: Vec<Vec<f64>> = (0..roots).map(|z| (0..support)
-            .map(|c| all.probability[z][c] - observed.probability[z][c]).collect()).collect();
-        let tail = |posterior: &CountPosterior, slots: usize| posterior.positive_roots(slots);
-        let (observed_tail, all_tail) = (tail(&observed, materialised.max(gold)), tail(&all, materialised.max(gold)));
+            .map(|c| all_probability[z][c] - observed_probability[z][c]).collect()).collect();
+        // Both tails come from their own log-sum-exp, never as the root marginal minus the other.
+        let (observed_positive, all_positive) = (observed.positive_roots(materialised), all.positive_roots(materialised));
+        let (observed_empty, all_empty) = (observed.empty_roots(materialised), all.empty_roots(materialised));
         let positive = (0..materialised).map(|i| (0..roots).map(|z|
-            all_tail[i][z] - if i < gold { 0.0 } else { observed_tail[i][z] }).collect()).collect();
-        // EMPTY at slot i iff C <= i: P(z, C <= i) = P(z) - ω_i(z).
-        let (observed_roots, all_roots) = (observed.roots(), all.roots());
-        let empty = (0..materialised).map(|i| (0..roots).map(|z|
-            (all_roots[z] - all_tail[i][z]) - (observed_roots[z] - observed_tail[i][z])).collect()).collect();
+            all_positive[i][z] - if i < gold { 0.0 } else { observed_positive[i][z] }).collect()).collect();
+        let empty = (0..materialised).map(|i| (0..roots).map(|z| all_empty[i][z] - observed_empty[i][z]).collect()).collect();
         // A gold slot is positive for every feasible C, so its factor enters with P(z | B).
+        let (observed_roots, all_roots) = (observed.roots(), all.roots());
         let prefix = (0..gold).map(|_| (0..roots).map(|z| -observed_roots[z]).collect()).collect();
         CountGradient {
             root: (0..roots).map(|z| all_roots[z] - observed_roots[z]).collect(),

@@ -549,8 +549,10 @@ pub struct PreparedCircuit<'a> {
 #[derive(Debug, Clone)]
 pub struct SuppliedSpans {
     pub spans: Vec<Vec<Vec<[usize; 4]>>>,
-    /// Attached conditional byte probabilities, `[B,Q,Smax]` for each role.
+    /// Attached conditional byte probabilities given the byte evidence, `[B,Q,Smax]` for each role.
     pub role_log_factors: [Tensor<3>; 2],
+    /// The same conditional byte probabilities without byte evidence (the base law).
+    pub base_role_log_factors: [Tensor<3>; 2],
     pub no_relation: usize,
 }
 
@@ -560,8 +562,19 @@ struct SpanInputs<'a> {
     no_relation:usize,
 }
 impl SuppliedSpans {
+    /// An inventory whose byte factors carry no byte evidence: they are their own base law.
+    pub fn without_byte_evidence(spans:Vec<Vec<Vec<[usize;4]>>>,role_log_factors:[Tensor<3>;2],no_relation:usize)->Self {
+        Self {spans,base_role_log_factors:role_log_factors.clone(),role_log_factors,no_relation}
+    }
     fn inputs(&self)->SpanInputs<'_> {
         SpanInputs {spans:&self.spans,role_log_factors:&self.role_log_factors,no_relation:self.no_relation}
+    }
+    fn base_inputs(&self)->SpanInputs<'_> {
+        SpanInputs {spans:&self.spans,role_log_factors:&self.base_role_log_factors,no_relation:self.no_relation}
+    }
+    pub(crate) fn map(&self,f:impl Fn(Tensor<3>)->Tensor<3>)->Self {
+        Self {spans:self.spans.clone(),role_log_factors:self.role_log_factors.clone().map(&f),
+            base_role_log_factors:self.base_role_log_factors.clone().map(&f),no_relation:self.no_relation}
     }
 }
 
@@ -1025,6 +1038,17 @@ impl CircuitCall {
             transitions:self.transitions.each_ref().map(plain),transition_normalizers:self.transition_normalizers.each_ref().map(plain),
             missing:self.missing.clone().inner(),query_documents:self.query_documents.clone(),
             document_ranges:self.document_ranges.clone(),none:self.none,
+        }
+    }
+    /// The same call with every leaf's value evidence removed: the base law p0.
+    fn without_evidence(&self)->Self {
+        Self {
+            leaves:self.leaves.each_ref().map(|leaf|{
+                let (_,_,log_total_mass)=local_normalizer(LogValue::from_tensor(leaf.log_potential.clone()),
+                    leaf.table.log_weights.clone(),&leaf.domain.gpu);
+                Leaf {log_total_mass,evidence_log_weights:None,..leaf.clone()}
+            }),
+            ..self.clone()
         }
     }
 
@@ -1491,8 +1515,7 @@ impl SharedRootCircuit {
             slot_document: self.slot_document.clone(), document_present: self.document_present.clone(),
             document_sum_plan:self.document_sum_plan.clone(),
             empty_call: self.empty_call.as_ref().map(CircuitCall::detach), no_relation: self.no_relation,
-            supplied: self.supplied.as_ref().map(|s| SuppliedSpans { spans: s.spans.clone(),
-                role_log_factors: s.role_log_factors.clone().map(|x| x.detach()), no_relation: s.no_relation }) }
+            supplied: self.supplied.as_ref().map(|s| s.map(|x| x.detach())) }
     }
     /// Plain-backend own readout; unlike `detach`, no autodiff dispatch remains.
     pub fn without_autodiff(&self)->Self {
@@ -1500,9 +1523,7 @@ impl SharedRootCircuit {
             delta:self.delta.clone().inner(),documents:self.documents,slot_document:self.slot_document.clone().inner(),
             document_present:self.document_present.clone().inner(),empty_call:self.empty_call.as_ref().map(CircuitCall::without_autodiff),
             document_sum_plan:self.document_sum_plan.clone(),
-            no_relation:self.no_relation,supplied:self.supplied.as_ref().map(|supplied|SuppliedSpans {
-                spans:supplied.spans.clone(),role_log_factors:supplied.role_log_factors.clone().map(Tensor::inner),no_relation:supplied.no_relation,
-            })}
+            no_relation:self.no_relation,supplied:self.supplied.as_ref().map(|supplied|supplied.map(Tensor::inner))}
     }
 
     pub fn with_supplied_spans(&self, supplied: Option<SuppliedSpans>) -> Self {
@@ -1512,7 +1533,7 @@ impl SharedRootCircuit {
             assert!(s.no_relation < self.call.leaves[0].log_potential.dims()[2]);
             if let Some(no_relation) = self.no_relation { assert_eq!(s.no_relation, no_relation); }
             let width = s.role_log_factors[0].dims()[2];
-            for role in &s.role_log_factors { assert_eq!(role.dims(), [batch, queries, width]); }
+            for role in s.role_log_factors.iter().chain(&s.base_role_log_factors) { assert_eq!(role.dims(), [batch, queries, width]); }
             for (row, docs) in s.spans.iter().enumerate() {
                 assert_eq!(docs.len(), self.call.document_ranges[row].len());
                 for (doc, spans) in docs.iter().enumerate() {
@@ -1868,6 +1889,23 @@ impl PreparedSharedRoot {
     fn count_no_relation(&self)->usize {
         self.root.no_relation.or_else(||self.root.supplied.as_ref().map(|s|s.no_relation)).expect("the count node needs the EMPTY relation")
     }
+    /// Evidence-free positive mass on the slot's legal inventory per Codpula state, `[B,Q,S]`:
+    /// log Σ_{x≠EMPTY legal} p0(x | s). Without a supplied inventory every endpoint chain is legal
+    /// and this is the positive relation mass. With one, the endpoint chain is restricted to the
+    /// supplied spans, so dividing by it normalises each positive leaf on its legal inventory
+    /// before evidence: a materialised slot at H then has factor one, as an unmaterialised slot
+    /// does, and a slot with no legal positive assignment has mass zero.
+    fn base_positive_mass(&self)->LogValue<3> {
+        let relation=self.base_relation_mass(self.count_no_relation(),false);
+        let Some(supplied)=&self.root.supplied else {return relation;};
+        let call=self.root.call.without_evidence();
+        let (batch,queries,_)=call.shape();let device=call.initial.device();
+        let free=CircuitEvidence {values:Tensor::<3,Int>::zeros([batch,queries,CIRCUIT_FIELDS],&device),
+            known:boolean(vec![false;batch*queries*CIRCUIT_FIELDS],[batch,queries,CIRCUIT_FIELDS],&device)};
+        let offsets=std::array::from_fn(|_|Tensor::zeros([batch,queries,1],&device));
+        let spans=SharedRootCircuit::span_messages(&call,supplied.base_inputs(),&free,&self.local.emissions,&self.empty.backward,&offsets);
+        relation+spans.positive_backward
+    }
     /// log π(z) per document, `[B,D,Z]` (normalised document-root logits).
     pub fn root_log_prior(&self)->Tensor<3> { self.root_prior.clone().value() }
 
@@ -1891,7 +1929,7 @@ impl PreparedSharedRoot {
         let (positive,empty)=self.count_branch_masses();
         let mass=|message:LogValue<3>|(self.rho.clone()+message.reshape([batch,queries,1,states])).logsumexp(3)
             .reshape([batch,queries,branches]);
-        (log_ratio(positive,mass(self.base_relation_mass(no_relation,false))),
+        (log_ratio(positive,mass(self.base_positive_mass())),
             log_ratio(empty,mass(self.base_relation_mass(no_relation,true))))
     }
 
@@ -1927,7 +1965,7 @@ impl PreparedSharedRoot {
         let rho=self.rho.clone().reshape([batch*queries,branches,states]).select(0,owner.clone());
         let events=self.event_messages(gold,log_factors);
         let mass=crate::circuit_event_reduce::axis(rho.clone()+events.reshape([gold.groups,1,states]),2).reshape([gold.groups,branches]);
-        let base=self.base_relation_mass(self.count_no_relation(),false).reshape([batch*queries,states]).select(0,owner);
+        let base=self.base_positive_mass().reshape([batch*queries,states]).select(0,owner);
         let normalizer=crate::circuit_event_reduce::axis(rho+base.reshape([gold.groups,1,states]),2).reshape([gold.groups,branches]);
         log_ratio(mass,normalizer)
     }
@@ -5011,9 +5049,8 @@ mod tests {
                 // Preserve the positive/EMPTY endpoint-likelihood split.
                 root=root.weighted(&weights,0);
                 if mode==2 {
-                    root=root.with_supplied_spans(Some(SuppliedSpans {
-                        spans:vec![vec![inventory.clone()],vec![inventory]],role_log_factors:role_factors.clone(),no_relation:0,
-                    }));
+                    root=root.with_supplied_spans(Some(SuppliedSpans::without_byte_evidence(
+                        vec![vec![inventory.clone()],vec![inventory]],role_factors.clone(),0)));
                 }
             }
             let mut conditioning_values=vec![0;20];
@@ -5127,8 +5164,8 @@ mod tests {
                 let mut own=base.weighted(&own_weights,0);
                 let mut root=own.relation_fork(&base,weights[0].clone());
                 if supplied {
-                    let inventory=SuppliedSpans {spans:vec![vec![supplied_inventory()]],no_relation:0,
-                        role_log_factors:std::array::from_fn(|role|tensor(&BRANCH_SPAN_WEIGHTS[role].map(f64::ln).repeat(2),[1,2,2],&device))};
+                    let inventory=SuppliedSpans::without_byte_evidence(vec![vec![supplied_inventory()]],
+                        std::array::from_fn(|role|tensor(&BRANCH_SPAN_WEIGHTS[role].map(f64::ln).repeat(2),[1,2,2],&device)),0);
                     own=own.with_supplied_spans(Some(inventory.clone()));root=root.with_supplied_spans(Some(inventory));
                 }
                 let oracle=RootOracle::new(&theta,&DELTA,&PI);
@@ -5444,10 +5481,8 @@ mod positive_proposal_gpu_smoke {
         let doc_u = Tensor::full([1,1], 0.17, &device);
         let slot_u = Tensor::full([1,2,5], 0.23, &device);
         for supplied in [false,true] {
-            let root = if supplied { root.with_supplied_spans(Some(SuppliedSpans {
-                spans:vec![vec![vec![[0,0,0,1],[1,1,0,1]]]], no_relation:0,
-                role_log_factors:std::array::from_fn(|_|Tensor::zeros([1,2,2], &device)),
-            })) } else { root.clone() };
+            let root = if supplied { root.with_supplied_spans(Some(SuppliedSpans::without_byte_evidence(
+                vec![vec![vec![[0,0,0,1],[1,1,0,1]]]],std::array::from_fn(|_|Tensor::zeros([1,2,2], &device)),0))) } else { root.clone() };
             let prepared = root.prepared(&evidence);
             let ordinary = prepared.sample_stratified(&doc_u, &slot_u, 16);
             assert!(ordinary.values.to_data().try_to_vec_as::<i32>().unwrap().chunks_exact(5).all(|tuple|tuple[0]==0));

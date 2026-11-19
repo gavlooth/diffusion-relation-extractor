@@ -581,6 +581,7 @@ fn frame_inventory(source:&SourceText,frame:&TripletStep,pool:&GpuCandidatePool,
     let (relation,clamps)=bounded_probability_readout(relation.exp().to_data().try_to_vec_as::<f32>()
         .map_err(|error|ExtractError::Output(error.to_string()))?)?;
     let distributions=relation.chunks_exact(ontology.labels.len()).map(std::sync::Arc::<[f32]>::from).collect::<Vec<_>>();
+    // NaN marks an owner without an EMPTY record; an impossible EMPTY is kept at -∞.
     let mut empty=vec![f32::NAN;frame.hidden.dims()[1]];
     let mut decisions=pool.materialize_scored(scores).map_err(ExtractError::Output)?.into_iter()
         .filter_map(|(query,candidate,score)|match candidate.value {

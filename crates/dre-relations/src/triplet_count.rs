@@ -14,11 +14,14 @@ pub struct CountSlots {
     pub empty:Vec<Vec<f64>>,
     /// Owner index of each materialised slot.
     pub owners:Vec<usize>,
+    /// log factor of an unmaterialised slot (`CountInputs::unmaterialised`).
+    pub unmaterialised:f64,
 }
 impl CountSlots {
     /// Count-node inputs with this document's count law and count evidence.
     pub fn inputs(&self,kappa:Vec<Vec<f64>>,count_evidence:Vec<f64>)->Result<CountInputs,String> {
-        let inputs=CountInputs {root:self.root.clone(),kappa,count_evidence,positive:self.positive.clone(),empty:self.empty.clone()};
+        let inputs=CountInputs {root:self.root.clone(),kappa,count_evidence,positive:self.positive.clone(),empty:self.empty.clone(),
+            unmaterialised:self.unmaterialised};
         inputs.validate()?;Ok(inputs)
     }
 }
@@ -38,9 +41,12 @@ impl TripletStep {
         let roots=prepared.root_states();
         let (positive,empty,prior)=(host("count_positive",positive)?,host("count_empty",empty)?,host("count_root_prior",prepared.root_log_prior())?);
         let documents=self.context.document_ranges.iter().map(|row|row.len()).max().unwrap_or(0).max(1);
+        // A supplied inventory with no span leaves no legal positive assignment: C = 0.
+        let legal=|row:usize,document:usize|own.supplied_spans.as_ref().is_none_or(|supplied|!supplied.spans[row][document].is_empty());
         let mut result=(0..batch).map(|row|(0..self.context.document_ranges[row].len()).map(|document|CountSlots {
             root:prior[(row*documents+document)*roots..(row*documents+document+1)*roots].iter().map(|&v|f64::from(v)).collect(),
-            positive:Vec::new(),empty:Vec::new(),owners:Vec::new()}).collect::<Vec<_>>()).collect::<Vec<_>>();
+            positive:Vec::new(),empty:Vec::new(),owners:Vec::new(),
+            unmaterialised:if legal(row,document) {0.0} else {f64::NEG_INFINITY}}).collect::<Vec<_>>()).collect::<Vec<_>>();
         let mut slots=vec![Vec::new();batch*documents];
         for owner in 0..owners {
             let Some((row,document))=reference.owner_document(owner) else {continue;};
@@ -175,25 +181,25 @@ impl TripletStep {
         let [batch,queries,_]=self.hidden.dims();let roots=prepared.root_states();
         let documents=self.context.document_ranges.iter().map(|row|row.len()).max().unwrap_or(0).max(1);
         if posteriors.len()!=batch||posteriors.iter().zip(self.context.document_ranges.iter()).any(|(row,ranges)|row.len()!=ranges.len())
-            ||posteriors.iter().flatten().any(|posterior|posterior.probability.len()!=roots) {
+            ||posteriors.iter().flatten().any(|posterior|posterior.log_probability.len()!=roots) {
             return Err("count view needs one root-count law per document".into());
         }
-        let log=|p:f64|if p>0.0 {p.ln() as f32} else {f32::NEG_INFINITY};
+        // Both slot tails are accumulated in the log domain: a finite EMPTY log mass stays finite
+        // however close P(z, C > i) is to P(z), and -∞ is a structurally impossible EMPTY.
         let mut positive=vec![f32::NEG_INFINITY;batch*queries*roots];let mut empty=positive.clone();
         let mut document_roots=vec![f32::NEG_INFINITY;batch*documents*roots];
         let tails=posteriors.iter().map(|row|row.iter().map(|posterior|{
-            let slots=posterior.probability[0].len();(posterior.positive_roots(slots),posterior.roots())
+            let slots=posterior.log_probability[0].len();
+            (posterior.log_positive_roots(slots),posterior.log_empty_roots(slots),posterior.log_roots())
         }).collect::<Vec<_>>()).collect::<Vec<_>>();
-        for (row,list) in tails.iter().enumerate() {for (document,(_,marginal)) in list.iter().enumerate() {
-            for z in 0..roots {document_roots[(row*documents+document)*roots+z]=log(marginal[z]);}
+        for (row,list) in tails.iter().enumerate() {for (document,(_,_,marginal)) in list.iter().enumerate() {
+            for z in 0..roots {document_roots[(row*documents+document)*roots+z]=marginal[z] as f32;}
         }}
         for owner in 0..batch*queries {
             let Some((row,document))=reference.owner_document(owner) else {continue;};
-            let (tail,marginal)=&tails[row][document];let slot=logical_ids[owner];
-            if slot>=tail.len() {return Err("count view slot exceeds the count support".into());}
-            for z in 0..roots {
-                positive[owner*roots+z]=log(tail[slot][z]);empty[owner*roots+z]=log((marginal[z]-tail[slot][z]).max(0.0));
-            }
+            let (above,below,_)=&tails[row][document];let slot=logical_ids[owner];
+            if slot>=above.len() {return Err("count view slot exceeds the count support".into());}
+            for z in 0..roots {positive[owner*roots+z]=above[slot][z] as f32;empty[owner*roots+z]=below[slot][z] as f32;}
         }
         let device=self.hidden.device();
         let tensor=|values:Vec<f32>,shape:[usize;3]|Tensor::<3>::from_data(TensorData::new(values,shape),&device).inner();

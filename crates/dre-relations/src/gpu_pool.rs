@@ -284,6 +284,8 @@ impl GpuCandidatePool {
     pub fn materialize(&self)->Result<Vec<(usize,TripletCandidate)>,String> {
         self.compact().materialize(self.no_relation)
     }
+    /// Scored records. A fact at -∞ cannot be emitted and is dropped; an owner's EMPTY record is
+    /// always kept, at -∞ when EMPTY is structurally impossible for that slot.
     pub fn materialize_scored(&self,scores:&GpuPoolScores)->Result<Vec<(usize,TripletCandidate,f32)>,String> {
         assert_eq!(scores.scores.dims(),[scores.records.count]);
         let count=scores.records.count;
@@ -292,7 +294,7 @@ impl GpuCandidatePool {
             scores.scores.clone().inner(),scores.valid.clone().int().float().inner()],0).to_data().try_to_vec_as::<f32>())
             .map_err(|error|format!("{error:?}"))?;
         Ok(scores.records.materialize(self.no_relation)?.into_iter().enumerate()
-            .filter(|(index,_)|energies[count+index]!=0.0)
+            .filter(|(index,(_,candidate))|energies[count+index]!=0.0||matches!(candidate.value,TripletValue::Empty))
             .map(|(index,(owner,candidate))|(owner,candidate,energies[index])).collect())
     }
 }

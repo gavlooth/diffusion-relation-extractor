@@ -64,12 +64,13 @@ impl ModuleVisitor for ScaleGradients<'_> {
         }
     }
 }
+/// Scale clipping applies to a gradient of pre-clip norm `norm`: one within `max_norm`.
+pub fn clip_scale(norm:f64,max_norm:f64)->f64 { if norm.is_finite()&&norm>max_norm {max_norm/norm} else {1.0} }
 pub fn clip_gradients(model:&impl Module,mut grads:GradientsParams,max_norm:f64)
     ->(GradientsParams,f64) {
     let norm=global_gradient_norm(model,&grads);
-    if norm.is_finite()&&norm>max_norm {
-        model.visit(&mut ScaleGradients{grads:&mut grads,scale:max_norm/norm});
-    }
+    let scale=clip_scale(norm,max_norm);
+    if scale<1.0 {model.visit(&mut ScaleGradients{grads:&mut grads,scale});}
     (grads,norm)
 }
 

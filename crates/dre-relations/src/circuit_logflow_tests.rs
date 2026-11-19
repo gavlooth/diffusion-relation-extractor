@@ -151,8 +151,8 @@ fn intrinsic_dual_flow_logcounts_retain_exp_minus1000_cuda() {
 #[ignore="Spark CUDA exact canonical aliases/supplied/EMPTY; requires DRE_TEST_GPU=1"]
 fn intrinsic_dual_flow_document_aliases_supplied_empty_and_identity_cuda() {
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));let device=dre_core::gpu_device().autodiff();
-    let inventory=SuppliedSpans {spans:vec![vec![vec![[0,0,0,1],[1,1,0,1]]]],
-        role_log_factors:std::array::from_fn(|role|tensor(vec![-0.2-role as f64*0.1,-0.7,-0.4,-0.3],[1,Q,2],&device)),no_relation:0};
+    let inventory=SuppliedSpans::without_byte_evidence(vec![vec![vec![[0,0,0,1],[1,1,0,1]]]],
+        std::array::from_fn(|role|tensor(vec![-0.2-role as f64*0.1,-0.7,-0.4,-0.3],[1,Q,2],&device)),0);
     let zero=Tensor::full([1,1],f32::NEG_INFINITY,&device);let reward=Tensor::zeros([1,1],&device);
     for supplied in [false,true] {
         let mut f=fixture(&device);let root=f.prepared.root.clone().weighted(&[None,None,None,None,None],0);
@@ -437,8 +437,8 @@ fn intrinsic_alias_partition_all_four_flows_context_supplied_empty_cuda() {
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));let device=dre_core::gpu_device();
     for supplied in [false,true] {for contextual in [false,true] {
         let f=fixture(&device);
-        let inventory=SuppliedSpans {spans:vec![vec![vec![[0,0,0,1],[1,1,0,1]]]],
-            role_log_factors:std::array::from_fn(|role|tensor(vec![-0.2-role as f64*0.1,-0.7,-0.4,-0.3],[1,Q,2],&device)),no_relation:0};
+        let inventory=SuppliedSpans::without_byte_evidence(vec![vec![vec![[0,0,0,1],[1,1,0,1]]]],
+            std::array::from_fn(|role|tensor(vec![-0.2-role as f64*0.1,-0.7,-0.4,-0.3],[1,Q,2],&device)),0);
         let root=f.prepared.root.clone().weighted(&[None,None,None,None,None],0).with_supplied_spans(supplied.then_some(inventory));
         let evidence=if contextual {CircuitEvidence::from_host(vec![0;Q*5],
             vec![false,true,false,false,false,false,false,false,false,false],1,Q,&device)}else{CircuitEvidence::empty(1,Q,&device)};

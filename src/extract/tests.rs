@@ -601,6 +601,27 @@ fn duplicate_edges_do_not_transitively_ban_compatible_outputs_cpu(){
     assert_eq!(selected.chosen,vec![Some(0),None,Some(2)],"A-B and B-C duplicate edges do not imply A-C");
 }
 
+/// An EMPTY at e^-45 or at an exact -∞ (structurally impossible) is a score like any other; only a
+/// missing EMPTY record (NaN) is rejected. Both the independent and the exact component paths.
+#[test]
+fn rare_and_impossible_empty_are_scores_and_missing_empty_is_rejected_cpu(){
+    use dre_relations::factor_constraints::SolverLimits;
+    let source=SourceText::new("A B C D");
+    let mut inventory=terminal::inventory(&source,vec![fact(0,(0,1),(2,3),1,0.8),fact(1,(0,1),(4,5),1,0.9)],&labels(),&[0,1,2],0);
+    inventory.facts[0].score=-60.0;inventory.facts[1].score=-40.0;
+    let choose=|empty:[f32;2],feasible:bool|selection::select(&inventory,&empty,&[true;2],&[vec![0],vec![0]],&[],
+        SolverLimits::default(),|selected|Ok(feasible||selected.len()<2));
+    // Independent path: an e^-45 EMPTY beats a fact at e^-60 and loses to one at e^-40.
+    assert_eq!(choose([-45.0,-45.0],true).unwrap().chosen,vec![None,Some(1)]);
+    // An impossible EMPTY makes the slot's best fact win, however rare.
+    assert_eq!(choose([f32::NEG_INFINITY,-45.0],true).unwrap().chosen,vec![Some(0),Some(1)]);
+    // Exact component path (both facts together infeasible): the finite assignment wins.
+    assert_eq!(choose([f32::NEG_INFINITY,-45.0],false).unwrap().chosen,vec![Some(0),None]);
+    // No finite assignment at all is an error, not a silent EMPTY.
+    assert!(choose([f32::NEG_INFINITY,f32::NEG_INFINITY],false).is_err());
+    assert!(choose([f32::NAN,0.0],true).is_err(),"a missing EMPTY record is not a score");
+}
+
 #[test]
 fn candidate_projection_realistic_query_pool_keeps_all_owner_alternatives_cpu(){
     use dre_relations::factor_constraints::{SolverLimits,ComponentStatus};

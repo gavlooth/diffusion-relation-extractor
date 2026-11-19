@@ -355,7 +355,7 @@ mod tests {
         let slots=vec![vec![-0.2,-0.5],vec![-0.7,-0.1]];
         let objective=|network:&CountNetwork|{
             let inputs=CountInputs {root:vec![0.6f64.ln(),0.4f64.ln()],kappa:network.kappa(&input(&features),capacity).unwrap(),
-                count_evidence:soft.to_vec(),positive:slots.clone(),empty:vec![vec![-0.3;2],vec![-0.9;2]]};
+                count_evidence:soft.to_vec(),positive:slots.clone(),empty:vec![vec![-0.3;2],vec![-0.9;2]],unmaterialised:0.0};
             let event=CountEvent {min:1,max:capacity,prefix:vec![vec![-0.4,-1.3]]};
             (-inputs.event_log_probability(&event),inputs.event_gradient(&event))
         };

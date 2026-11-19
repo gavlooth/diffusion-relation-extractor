@@ -147,6 +147,9 @@ impl PreparedSharedRoot {
         let plain=self.without_autodiff();let (batch,queries,states)=plain.root.shape();let rows=batch*queries;
         let device=plain.root.call.initial.device();
         let no_relation=plain.count_no_relation();
+        // Training has no supplied inventory; with one, the legal positive base mass would carry
+        // transition flows that this constant node does not trace.
+        assert!(plain.root.supplied.is_none(),"count flows are defined without a supplied span inventory");
         let mut trace=Trace::new(&plain);
         let owners=Tensor::<1,Int>::arange(0..rows as i64,&device);
         let (empty,positive)=trace.branch_messages().expect("the count node needs the EMPTY/positive branch split");

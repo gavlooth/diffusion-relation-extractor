@@ -16,7 +16,7 @@
 //! parameter or optimizer state (H050). The circuit's intrinsic weights receive the same
 //! objective's Eq.(9) flows: complete-event flows where J is scored, observed-event flows elsewhere.
 use super::*;
-use dre_relations::count_node::CountPosterior;
+use dre_relations::count_node::log_add;
 use dre_relations::joint_circuit::CountFlowSeeds;
 use crate::counted::{DocumentCount,SlotSets};
 use crate::train::count_network::{CountNetwork,CountUpdate};
@@ -54,11 +54,15 @@ pub(super) struct CountObjective {
 
 fn rows(values:Vec<f32>,width:usize)->Vec<Vec<f64>> {host_rows(values,width)}
 
-/// Log coefficient tensor `[n, Z, 1]`; zero coefficients are -infinity. `None` when all are zero.
+/// Log coefficient tensor `[n, Z, 1]` from accumulated log coefficients (-∞ is a zero
+/// coefficient). `None` when all are zero.
 fn seed(values:&[f64],shape:[usize;3],device:&Device)->Option<Tensor<3>> {
-    values.iter().any(|&value|value>0.0).then(||Tensor::<3>::from_data(TensorData::new(
-        values.iter().map(|&value|if value>0.0 {value.ln() as f32} else {f32::NEG_INFINITY}).collect::<Vec<_>>(),shape),device))
+    values.iter().any(|&value|value>f64::NEG_INFINITY).then(||Tensor::<3>::from_data(TensorData::new(
+        values.iter().map(|&value|value as f32).collect::<Vec<_>>(),shape),device))
 }
+
+/// cell ← log(e^cell + weight · e^log_value), with `log_weight` = log weight.
+fn accumulate(cell:&mut f64,log_weight:f64,log_value:f64) {*cell=log_add(*cell,log_weight+log_value);}
 
 /// Σ coefficient · input over finite inputs (an impossible input has zero coefficient).
 fn linear<const D:usize>(input:Tensor<D>,coefficients:Vec<f32>,device:&Device)->Tensor<1> {
@@ -90,11 +94,12 @@ pub(super) fn count_objective(step:&dre_relations::TripletStep,sets:&SlotSets,te
     let mut positive=vec![0.0f32;owners*roots];let mut empty=positive.clone();
     let mut root=vec![0.0f32;batch*documents*roots];
     let mut complete_coefficients=vec![0.0f32;complete_rows.len()*roots];let mut gold_coefficients=vec![0.0f32;gold_rows.len()*roots];
-    // Flow coefficients per channel: positive mass, EMPTY mass, base positive, base EMPTY; events.
-    let mut slot_seeds=[[vec![0.0f64;owners*roots],vec![0.0;owners*roots]],[vec![0.0;owners*roots],vec![0.0;owners*roots]],
-        [vec![0.0;owners*roots],vec![0.0;owners*roots]],[vec![0.0;owners*roots],vec![0.0;owners*roots]]];
-    let mut complete_seeds=[vec![0.0f64;complete_rows.len()*roots],vec![0.0;complete_rows.len()*roots]];
-    let mut gold_seeds=[vec![0.0f64;gold_rows.len()*roots],vec![0.0;gold_rows.len()*roots]];
+    // Flow coefficients per channel, accumulated as logs so a rare tail keeps its exact value:
+    // positive mass, EMPTY mass, base positive, base EMPTY; events.
+    let none=||vec![f64::NEG_INFINITY;owners*roots];
+    let mut slot_seeds=[[none(),none()],[none(),none()],[none(),none()],[none(),none()]];
+    let mut complete_seeds=[vec![f64::NEG_INFINITY;complete_rows.len()*roots],vec![f64::NEG_INFINITY;complete_rows.len()*roots]];
+    let mut gold_seeds=[vec![f64::NEG_INFINITY;gold_rows.len()*roots],vec![f64::NEG_INFINITY;gold_rows.len()*roots]];
     let observed_documents=terms.iter().any(|term|term.exhaustive);
     if observed_documents&&update.gradient.is_empty() {update.gradient=vec![0.0;network.parameters.len()];}
     let steps=dre_relations::triplet_head::TRIPLET_STEPS as f64;let share=2.0/logical_documents.max(1) as f64;
@@ -151,25 +156,28 @@ pub(super) fn count_objective(step:&dre_relations::TripletStep,sets:&SlotSets,te
         }
         if flows {
             let all=inputs.posterior(&CountEvent::unconstrained(inputs.capacity()));let this=inputs.posterior(&event);
-            let tails=|posterior:&CountPosterior|posterior.positive_roots(materialised.max(event.prefix.len()));
-            let (this_roots,this_tail,all_roots,all_tail)=(this.roots(),tails(&this),all.roots(),tails(&all));
-            let prefix=event.prefix.len();
+            let (this_roots,this_positive,this_empty)=(this.log_roots(),this.log_positive_roots(materialised),this.log_empty_roots(materialised));
+            let (all_positive,all_empty)=(all.log_positive_roots(materialised),all.log_empty_roots(materialised));
+            let (prefix,log_weight)=(event.prefix.len(),weight.ln());
             for slot in 0..prefix {
                 let (at,group)=(owner(slot)?*roots,map[owner(slot)?].expect("prefix group exists"));
                 for z in 0..roots {
-                    seeds[0][group*roots+z]+=weight*this_roots[z];slot_seeds[2][1][at+z]+=weight*this_roots[z];
+                    accumulate(&mut seeds[0][group*roots+z],log_weight,this_roots[z]);
+                    accumulate(&mut slot_seeds[2][1][at+z],log_weight,this_roots[z]);
                 }
             }
             for slot in 0..materialised {
                 let at=owner(slot)?*roots;
                 for z in 0..roots {
-                    let (all_positive,all_empty)=(all_tail[slot][z],all_roots[z]-all_tail[slot][z]);
-                    slot_seeds[0][1][at+z]+=weight*all_positive;slot_seeds[1][1][at+z]+=weight*all_empty;
-                    slot_seeds[2][0][at+z]+=weight*all_positive;slot_seeds[3][0][at+z]+=weight*all_empty;
+                    accumulate(&mut slot_seeds[0][1][at+z],log_weight,all_positive[slot][z]);
+                    accumulate(&mut slot_seeds[1][1][at+z],log_weight,all_empty[slot][z]);
+                    accumulate(&mut slot_seeds[2][0][at+z],log_weight,all_positive[slot][z]);
+                    accumulate(&mut slot_seeds[3][0][at+z],log_weight,all_empty[slot][z]);
                     if slot>=prefix {
-                        let (this_positive,this_empty)=(this_tail[slot][z],this_roots[z]-this_tail[slot][z]);
-                        slot_seeds[0][0][at+z]+=weight*this_positive;slot_seeds[1][0][at+z]+=weight*this_empty;
-                        slot_seeds[2][1][at+z]+=weight*this_positive;slot_seeds[3][1][at+z]+=weight*this_empty;
+                        accumulate(&mut slot_seeds[0][0][at+z],log_weight,this_positive[slot][z]);
+                        accumulate(&mut slot_seeds[1][0][at+z],log_weight,this_empty[slot][z]);
+                        accumulate(&mut slot_seeds[2][1][at+z],log_weight,this_positive[slot][z]);
+                        accumulate(&mut slot_seeds[3][1][at+z],log_weight,this_empty[slot][z]);
                     }
                 }
             }

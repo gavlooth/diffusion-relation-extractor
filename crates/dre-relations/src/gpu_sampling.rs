@@ -929,10 +929,8 @@ mod tests {
         let other_empty = JointGoldEvents::from_host(vec![1],vec![0;5],vec![0],vec![true,false,false,false,false],1,&device);
         let records = Tensor::<2,Int>::from_data(TensorData::new(vec![0i64,2,0,2,0,0,0,0],[2,4]),(&device,DType::I64));
         for supplied_mode in [false,true] {
-            let root = if supplied_mode { root.with_supplied_spans(Some(SuppliedSpans {
-                spans:inventory.clone(),no_relation:0,
-                role_log_factors:std::array::from_fn(|_|Tensor::full([1,2,2],0.25f64.ln(),&device)),
-            })) } else { root.clone() };
+            let root = if supplied_mode { root.with_supplied_spans(Some(SuppliedSpans::without_byte_evidence(inventory.clone(),
+                std::array::from_fn(|_|Tensor::full([1,2,2],0.25f64.ln(),&device)),0))) } else { root.clone() };
             let prepared = root.prepared(&evidence);
             let source = GpuSamplingSource::new(&context,supplied_mode.then_some(inventory.as_slice())).unwrap();
             let expected = if supplied_mode { prepared.event_nll(&gold) } else {

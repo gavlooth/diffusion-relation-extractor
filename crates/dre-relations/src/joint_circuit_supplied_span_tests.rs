@@ -6,7 +6,7 @@ fn supplied_root(call: &CircuitCall, device: &Device, inventory: Vec<[usize; 4]>
         tensor(&(0..2).flat_map(|_| values[..width].iter().map(|x| x.ln())).collect::<Vec<_>>(), [1, 2, width], device)
     });
     call.with_document_root(tensor(&PI,[1,1,3],device),tensor(&DELTA,[1,2,3,2],device))
-        .with_supplied_spans(Some(SuppliedSpans { spans:vec![vec![inventory]],role_log_factors,no_relation:0 }))
+        .with_supplied_spans(Some(SuppliedSpans::without_byte_evidence(vec![vec![inventory]],role_log_factors,0)))
 }
 fn supplied_mass(oracle:&RootOracle,events:&[Vec<([usize;5],[bool;5])>;2],inventory:&[[usize;4]],factors:&[Vec<f64>;2])->f64 {
     oracle.prior.iter().enumerate().map(|(z,prior)| prior*(0..2).map(|q| {
@@ -71,8 +71,8 @@ fn supplied_oracle_case(device:&Device) {
     // mass even when the inventory is nonempty.
     let single=call.slot_view(0,0..1);
     let old=single.with_document_root(tensor(&PI,[1,1,3],device),tensor(&DELTA[..6],[1,1,3,2],device));
-    let constrained=old.with_supplied_spans(Some(SuppliedSpans {spans:vec![vec![inventory]],
-        role_log_factors:std::array::from_fn(|role|tensor(&factors[role],[1,1,2],device)),no_relation:0}));
+    let constrained=old.with_supplied_spans(Some(SuppliedSpans::without_byte_evidence(vec![vec![inventory]],
+        std::array::from_fn(|role|tensor(&factors[role],[1,1,2],device)),0)));
     let nr=evidence([0;5],[true,false,false,false,false],device);
     close(host(&old.prepared(&nr).log_evidence())[0],host(&constrained.prepared(&nr).log_evidence())[0],2e-6);
     let none=old.with_supplied_spans(None);
@@ -99,7 +99,7 @@ fn shared_root_supplied_span_uneven_batch_separation_permutation_cpu(){
     let pi=tensor(&[PI,PI,PI].concat(),[3,1,3],&device);let delta=tensor(&[DELTA,DELTA,DELTA].concat(),[3,2,3,2],&device);
     let role_factors=std::array::from_fn(|role|{let base=if role==0 {[0.6f64.ln(),0.4f64.ln()]}else{[0.7f64.ln(),0.2f64.ln()]};
         tensor(&[base,base,[base[0],100.0],[base[0],100.0],[100.0,100.0],[100.0,100.0]].concat(),[3,2,2],&device)});
-    let supplied=SuppliedSpans {spans:inventories.iter().map(|s|vec![s.clone()]).collect(),role_log_factors:role_factors,no_relation:0};
+    let supplied=SuppliedSpans::without_byte_evidence(inventories.iter().map(|s|vec![s.clone()]).collect(),role_factors,0);
     let root=packed.with_document_root(pi.clone(),delta.clone()).with_supplied_spans(Some(supplied.clone()));
     let empty=CircuitEvidence::empty(3,2,&device);let p=root.prepared(&empty);let fields=p.conditional_log_marginals(false);
     let du=tensor(&[0.19,0.47,0.83],[3,1],&device);let u=tensor(&(0..30).map(|i|((i*17+3)%97) as f64/97.0).collect::<Vec<_>>(),[3,2,5],&device);
@@ -110,7 +110,7 @@ fn shared_root_supplied_span_uneven_batch_separation_permutation_cpu(){
     let event=p.event_nll(&nr_gold(3));
     for row in 0..3 {
         let width=inventories[row].len();let one=calls[row].with_document_root(pi.clone().slice([row..row+1]),delta.clone().slice([row..row+1]))
-            .with_supplied_spans(Some(SuppliedSpans {spans:vec![vec![inventories[row].clone()]],role_log_factors:supplied.role_log_factors.clone().map(|x|x.slice([row..row+1,0..2,0..width])),no_relation:0}));
+            .with_supplied_spans(Some(SuppliedSpans::without_byte_evidence(vec![vec![inventories[row].clone()]],supplied.role_log_factors.clone().map(|x|x.slice([row..row+1,0..2,0..width])),0)));
         let e=CircuitEvidence::empty(1,2,&device);let op=one.prepared(&e);let f=op.conditional_log_marginals(false);
         close(host(&p.log_evidence())[row],host(&op.log_evidence())[0],2e-6);
         for (a,b) in host(&p.root_log_posterior().slice([row..row+1])).into_iter().zip(host(&op.root_log_posterior())){close(a,b,2e-6);}
@@ -126,8 +126,8 @@ fn shared_root_supplied_span_uneven_batch_separation_permutation_cpu(){
     let permutation=int(vec![2,0,1],[3],&device);
     let permuted=CircuitCall::cat_rows(&[calls[2].clone(),calls[0].clone(),calls[1].clone()])
         .with_document_root(pi.select(0,permutation.clone()),delta.select(0,permutation.clone()))
-        .with_supplied_spans(Some(SuppliedSpans {spans:vec![supplied.spans[2].clone(),supplied.spans[0].clone(),supplied.spans[1].clone()],
-            role_log_factors:supplied.role_log_factors.map(|x|x.select(0,permutation.clone())),no_relation:0}));
+        .with_supplied_spans(Some(SuppliedSpans::without_byte_evidence(vec![supplied.spans[2].clone(),supplied.spans[0].clone(),supplied.spans[1].clone()],
+            supplied.role_log_factors.map(|x|x.select(0,permutation.clone())),0)));
     let pp=permuted.prepared(&empty);let pd=pp.sample_stratified(&du.select(0,permutation.clone()),&u.select(0,permutation.clone()),16);
     assert_eq!(host_int(&pd.values),host_int(&draws.values.select(0,permutation.clone())));
     for (a,b) in host(&pp.log_evidence()).into_iter().zip(host(&p.log_evidence().select(0,permutation.clone()))){close(a,b,2e-6);}

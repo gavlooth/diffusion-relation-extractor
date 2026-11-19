@@ -37,10 +37,12 @@ pub(super) fn select<F>(inventory:&Inventory,empty:&[f32],legal:&[bool],
     keys:&[Vec<usize>],duplicates:&[(usize,usize)],limits:SolverLimits,mut feasible:F)
     ->Result<Selection,ExtractError>
 where F:FnMut(&[usize])->Result<bool,ExtractError> {
+    // An EMPTY at -∞ is exact: EMPTY is structurally impossible for that slot. NaN (a missing
+    // EMPTY record) and +∞ are not scores; retained facts are finite.
     let q=empty.len();let n=inventory.facts.len();
-    if legal.len()!=n||keys.len()!=n||empty.iter().any(|score|!score.is_finite())
+    if legal.len()!=n||keys.len()!=n||empty.iter().any(|score|score.is_nan()||*score==f32::INFINITY)
         ||inventory.facts.iter().any(|fact|fact.query>=q||!fact.score.is_finite()) {
-        return Err(ExtractError::Output("candidate selection shape or nonfinite score".into()));
+        return Err(ExtractError::Output("candidate selection shape, missing EMPTY or nonfinite score".into()));
     }
     // A repeated fact is one event, never independent evidence. Keep the legal
     // slot with greatest odds against its own EMPTY and preserve that slot's logP.
