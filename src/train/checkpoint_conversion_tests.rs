@@ -631,16 +631,18 @@ fn fresh_native_save_records_unused_neural_adam_without_fabricating_state() {
         parameter["optimizer"]=="unused_neural_no_adam"||parameter["optimizer"]=="intrinsic_eq9_no_state"));
 }
 
-/// A native bundle saved before the exact evidence and self-conditioning (as 7992: learned evidence
-/// strength and confidence gate with trained Adam state, no self-conditioning projections, the
-/// half direct/own objective, a format-1 count network with its learned strength τ) converts into a
-/// new bundle that loads strictly: the four families and their Adam state are gone, the
-/// projections are zero with zero moments and a zero local clock, τ and its moments are gone with κ
-/// kept, the objective identity is the current one, every other weight, moment, clock and member
-/// is unchanged, the source is unchanged, and a second conversion is refused.
+/// A native bundle in its stored pre-count form (as H043 start-7992: no count network, learned
+/// evidence strength and confidence gate with trained Adam state, no self-conditioning projections,
+/// the half direct/own objective, the slot log-odds selection and no readout settings) converts in
+/// one path into a new bundle that loads strictly: the count network is at the feature-free count
+/// law, the four families and their Adam state are gone, the projections are zero with zero
+/// moments and a zero local clock, both identities are current with the readout's threshold and
+/// trajectory count, every other weight, moment, clock and member is unchanged, the source is
+/// unchanged, and a second conversion is refused.
 #[test]
 fn current_conversion_keeps_every_other_state_and_loads_strictly() {
     const SOURCE_OBJECTIVE_V6:&str="document_proper_clean_ce_k_completion_entropy_half_direct_own_v6";
+    const SOURCE_SELECTION_V6:&str="gpu_final_canonical_event_empty_log_odds_total160_v6";
     let root=Root::new();
     let (tokenizer,loaded)=TokenizerFiles::read(&super::super::production_gradient::fixture_tokenizer_config()).unwrap();
     let config=RelationExtractorConfig::for_tokenizer(crate::config::TextConfig::new(
@@ -687,16 +689,19 @@ fn current_conversion_keeps_every_other_state_and_loads_strictly() {
     }
     write_pack(&source.join(OPTIMIZER_FILE),moments,paths,moment_scalars).unwrap();
     super::super::production_checkpoint::write_optimizer_inventory(&source).unwrap();
+    // The stored pre-count config: old identities and no readout settings (the field set before
+    // §24.3), and no count network member.
     let mut config_value=read_json(&source.join(CONFIG_FILE)).unwrap();
     config_value["train"]["joint_weighting_policy"]=json!(SOURCE_OBJECTIVE_V6);
+    config_value["candidate_selection_policy"]=json!(SOURCE_SELECTION_V6);
+    let guidance=config_value["guidance"].as_object_mut().unwrap();
+    assert!(guidance.remove("inclusion_threshold").is_some()&&guidance.remove("readout_trajectories").is_some());
     write_json(&source.join(CONFIG_FILE),&config_value).unwrap();
     manifest.ablation_switches.insert("joint_weighting_policy".into(),json!(SOURCE_OBJECTIVE_V6).to_string());
+    manifest.ablation_switches.insert("candidate_selection_policy".into(),SOURCE_SELECTION_V6.into());
     let count_file=crate::train::count_network::COUNT_NETWORK_FILE;
-    let kappa=crate::train::count_network::CountNetwork::load(&source).unwrap();
-    let mut format_one=kappa.clone();format_one.format=crate::train::count_network::COUNT_NETWORK_FORMAT_TAU.into();
-    format_one.parameters.push(0.75);format_one.adam_first.push(0.1);format_one.adam_second.push(0.2);
-    std::fs::write(source.join(count_file),serde_json::to_vec(&format_one).unwrap()).unwrap();
-    update_files(&source,&mut manifest,&[CONFIG_FILE,WEIGHTS_FILE,OPTIMIZER_FILE,super::super::production_checkpoint::OPTIMIZER_INVENTORY_FILE,count_file]).unwrap();
+    std::fs::remove_file(source.join(count_file)).unwrap();manifest.files.retain(|file|file.file!=count_file);
+    update_files(&source,&mut manifest,&[CONFIG_FILE,WEIGHTS_FILE,OPTIMIZER_FILE,super::super::production_checkpoint::OPTIMIZER_INVENTORY_FILE]).unwrap();
     write_json(&source.join(MANIFEST_FILE),&manifest).unwrap();
     assert!(super::super::checkpoint_bundle::load_bundle(&source,&Device::ndarray()).is_err(),"the pre-change bundle does not load into the current model");
     let source_hash=checksum(&source.join(MANIFEST_FILE)).unwrap();
@@ -706,13 +711,20 @@ fn current_conversion_keeps_every_other_state_and_loads_strictly() {
     assert_eq!(removed.len(),4);assert!(removed.iter().all(|parameter|parameter["adam_local_time"]==json!(3)));
     assert_eq!(report["added_parameters"].as_array().unwrap().len(),3);
     assert_eq!(report["objective"]["source"],json!(SOURCE_OBJECTIVE_V6));
-    assert_eq!(report["count_network_dropped_tau"],json!(0.75));
-    let migrated=crate::train::count_network::CountNetwork::load(&target).unwrap();
-    assert_eq!((&migrated.parameters,&migrated.adam_first,&migrated.adam_second),(&kappa.parameters,&kappa.adam_first,&kappa.adam_second));
+    assert_eq!(report["candidate_selection"]["source"],json!(SOURCE_SELECTION_V6));
+    assert_eq!((&report["candidate_selection"]["inclusion_threshold"],&report["candidate_selection"]["readout_trajectories"]),(&json!(0.5),&json!(4)));
+    let resume=super::super::checkpoint_bundle::verified_training_resume(&source,&manifest).unwrap();
+    let counts=crate::train::count_network::CountNetwork::load(&target).unwrap();
+    let initial=crate::train::count_network::CountNetwork::initial(crate::train::count_network::feature_width(&config),
+        dre_relations::triplet_head::DOCUMENT_STATES,resume.rng_seed);
+    assert_eq!((&counts.parameters,&counts.adam_first,&counts.adam_second,counts.updates),(&initial.parameters,&initial.adam_first,&initial.adam_second,0));
     assert_eq!(checksum(&source.join(MANIFEST_FILE)).unwrap(),source_hash);
     let native=super::super::checkpoint_bundle::load_bundle(&target,&Device::ndarray()).unwrap();
     assert_eq!(native.config.train.joint_weighting_policy,crate::config::JOINT_WEIGHTING_POLICY);
     assert_eq!(native.manifest.ablation_switches["joint_weighting_policy"],json!(crate::config::JOINT_WEIGHTING_POLICY).to_string());
+    assert_eq!(native.config.candidate_selection_policy,crate::config::CANDIDATE_SELECTION_POLICY);
+    assert_eq!(native.manifest.ablation_switches["candidate_selection_policy"],crate::config::CANDIDATE_SELECTION_POLICY);
+    assert_eq!((native.config.guidance.inclusion_threshold,native.config.guidance.readout_trajectories),(0.5,4));
     assert_eq!(super::super::checkpoint_bundle::verified_training_resume(&target,&native.manifest).unwrap().next_step,3);
     let (old,new)=(table(&source.join(WEIGHTS_FILE)),table(&target.join(WEIGHTS_FILE)));
     assert_eq!(new.len()+1,old.len(),"four families out, three projections in");

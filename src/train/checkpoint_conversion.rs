@@ -533,23 +533,35 @@ pub fn average_weights(output: &Path, inputs: &[PathBuf]) -> Result<Value, Bundl
 pub const EXACT_SELF_CONDITIONING_FILE: &str = "exact_self_conditioning_conversion.json";
 const EXACT_SELF_CONDITIONING_FORMAT: &str = "dre-exact-evidence-known-gate-self-conditioning-1";
 
-/// Copy a stopped native bundle to a new directory in the current model (design §7): drop the
-/// learned evidence strength and the learned confidence gate with their Adam state (the exact
-/// Gaussian observation factor and the known noise level replace them), add the zero-initialised
-/// self-conditioning projections with zero Adam state and a zero local clock, drop a format-1
-/// count network's learned count evidence strength τ with its moments, and record the
-/// self-conditioning objective identity. Every other weight, moment, local clock, resume value and
-/// member is copied byte-for-byte; the source is unchanged. The output must load strictly.
+/// Copy a stopped native bundle in its stored pre-count form (as H043 start-7992: no count network,
+/// learned evidence strength and confidence gate, the half direct/own objective and the slot
+/// log-odds selection) to a new directory in the current model, the one conversion path: add the
+/// count network at H047's feature-free count law (design §23; hidden weights keyed by the resume
+/// RNG seed), drop the learned evidence strength and the learned confidence gate with their Adam
+/// state (the exact Gaussian observation factor and the known noise level replace them, §7), add
+/// the zero-initialised self-conditioning projections with zero Adam state and a zero local clock,
+/// and set the objective and readout identities with the readout's threshold and trajectory count
+/// (§24.3). Every other weight, moment, local clock, resume value and member is copied
+/// byte-for-byte; the source is unchanged. The output must load strictly.
 pub fn convert_to_current(source:&Path,target:&Path)->Result<Value,BundleError> {
     let original=closed_bundle(source)?;
     let source_hash=checksum(&source.join(MANIFEST_FILE))?;
-    if original.files.iter().any(|file|file.file==EXACT_SELF_CONDITIONING_FILE) { return Err(invalid("source is already converted")); }
+    for member in [EXACT_SELF_CONDITIONING_FILE,super::count_network::COUNT_NETWORK_FILE,"completion_prior.json"] {
+        if original.files.iter().any(|file|file.file==member) { return Err(invalid(format!("source is not in the stored pre-count form: it has {member}"))); }
+    }
     let mut value=read_json(&source.join(CONFIG_FILE))?;
     let source_objective=value["train"]["joint_weighting_policy"].clone();
     let source_selection=value["candidate_selection_policy"].as_str().map(str::to_owned);
     value["train"]["joint_weighting_policy"]=json!(crate::config::JOINT_WEIGHTING_POLICY);
     value["candidate_selection_policy"]=json!(crate::config::CANDIDATE_SELECTION_POLICY);
-    let removed_offset=value["guidance"].as_object_mut().ok_or_else(||invalid("source config has no guidance section"))?.remove("emit_log_odds_offset");
+    let readout=crate::config::GuidanceConfig::new();
+    let guidance=value["guidance"].as_object_mut().ok_or_else(||invalid("source config has no guidance section"))?;
+    let removed_offset=guidance.remove("emit_log_odds_offset");
+    for key in ["inclusion_threshold","readout_trajectories"] {
+        if guidance.contains_key(key) { return Err(invalid(format!("source config already declares guidance.{key}"))); }
+    }
+    guidance.insert("inclusion_threshold".into(),json!(readout.inclusion_threshold));
+    guidance.insert("readout_trajectories".into(),json!(readout.readout_trajectories));
     let config=RelationExtractorConfig::from_bundle_value(value).map_err(BundleError::Config)?;
     for (key,expected) in ablation_switches(&config) {
         let expected=match key.as_str() {
@@ -617,17 +629,10 @@ pub fn convert_to_current(source:&Path,target:&Path)->Result<Value,BundleError> 
     super::checkpoint_bundle::validate_native_optimizer_inventory(&tensors,&moments,&paths,&moment_scalars)?;
     let temporary=new_output(source,target)?;
     copy_members(source,&temporary.0,&original,&[CONFIG_FILE,WEIGHTS_FILE,OPTIMIZER_FILE,super::production_checkpoint::OPTIMIZER_INVENTORY_FILE])?;
-    let counts=temporary.0.join(super::count_network::COUNT_NETWORK_FILE);
-    if !original.files.iter().any(|file|file.file==super::count_network::COUNT_NETWORK_FILE) {
-        return Err(invalid("source has no count network; run convert_bundle add-count-network first"));
-    }
-    let network:super::count_network::CountNetwork=serde_json::from_slice(&std::fs::read(&counts).map_err(|e|io(&counts,e))?)
-        .map_err(|e|invalid(format!("count network: {e}")))?;
-    let dropped_tau=if network.format==super::count_network::COUNT_NETWORK_FORMAT_TAU {
-        let (mut network,tau)=network.migrate_learned_tau().map_err(invalid)?;
-        network.provenance=json!({"previous":network.provenance,"dropped_learned_count_evidence_strength":tau});
-        network.write(&temporary.0).map_err(invalid)?;Some(tau)
-    } else {network.validate().map_err(invalid)?;None};
+    let mut network=super::count_network::CountNetwork::initial(super::count_network::feature_width(&config),
+        dre_relations::triplet_head::DOCUMENT_STATES,resume.rng_seed);
+    network.provenance=json!({"initialization":network.provenance,"source_manifest_sha256":source_hash,"source_optimizer_steps":original.optimizer_steps});
+    network.validate().map_err(invalid)?;network.write(&temporary.0).map_err(invalid)?;
     write_json(&temporary.0.join(CONFIG_FILE),&config)?;
     write_pack(&temporary.0.join(WEIGHTS_FILE),tensors,metadata,scalars)?;
     write_pack(&temporary.0.join(OPTIMIZER_FILE),moments,paths,moment_scalars)?;
@@ -637,9 +642,11 @@ pub fn convert_to_current(source:&Path,target:&Path)->Result<Value,BundleError> 
         "removed_parameters":removed.iter().zip(&clocks).map(|((id,(name,raw)),clock)|
             json!({"name":name,"parameter_id":id,"raw_relation_endpoint":raw,"adam_local_time":clock})).collect::<Vec<_>>(),
         "added_parameters":tensor_inventory(&added)?,"added_adam":"zero moments, zero local clock",
-        "count_network_dropped_tau":dropped_tau,
+        "count_network":{"initialization":network.provenance,"input_width":network.input_width,"roots":network.roots},
         "objective":{"source":source_objective,"target":crate::config::JOINT_WEIGHTING_POLICY},
-        "candidate_selection":{"source":source_selection,"target":crate::config::CANDIDATE_SELECTION_POLICY,"removed_emit_log_odds_offset":removed_offset},
+        "candidate_selection":{"source":source_selection,"target":crate::config::CANDIDATE_SELECTION_POLICY,"removed_emit_log_odds_offset":removed_offset,
+            "inclusion_threshold":readout.inclusion_threshold,"readout_trajectories":readout.readout_trajectories,
+            "readout_values_source":"current config defaults (design §24.3): 0.5 is the Bayes decision for per-fact 0/1 loss, 4 trajectories chosen from cost; neither is a measured optimum"},
         "replacement":"state evidence: exact Gaussian factor, relation log Z_R - max log Z_R, positive-branch endpoints log Z_f(v) - log Z_f(inactive); query gate: (K-j)/K; previous call's marginals through zero-initialised projections; readout: inclusion probability averaged over reverse trajectories",
         "preservation":"every other weight, Adam moment, local clock, resume value and bundle member copied unchanged; source unchanged",
         "functional_parity":"not asserted: the circuit evidence changes from a learned tilt of a few tenths of a nat to the exact likelihood and the query gate from a learned confidence gate to the noise level"});

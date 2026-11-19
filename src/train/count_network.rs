@@ -15,8 +15,7 @@
 //! (a_j/σ_j²)·y_j(C) − log-sum-exp, and the forward density log q_j(c_j | C) differs from it
 //! by a term that does not depend on C (every centred clean vector has the same norm), so
 //! L_c is the likelihood of the count observation. This fixes that one factor; it does not
-//! make the learned joint posterior calibrated. Format 1 networks carried a learned strength
-//! τ; `convert_bundle current` drops it.
+//! make the learned joint posterior calibrated.
 use dre_relations::count_field::{COUNT_PRIOR_FIT,CountLaw,nb_log_pmf_gradient};
 use serde::{Deserialize,Serialize};
 use serde_json::{Value,json};
@@ -24,8 +23,6 @@ use std::path::Path;
 
 pub const COUNT_NETWORK_FILE:&str="count_network.json";
 pub const COUNT_NETWORK_FORMAT:&str="dre-count-network-2";
-/// Format 1 appended a learned count evidence strength τ to the parameters (H049).
-pub const COUNT_NETWORK_FORMAT_TAU:&str="dre-count-network-1";
 pub const HIDDEN:usize=32;
 /// Detached count-state summary width (`CountState::summary`).
 pub const SUMMARY:usize=3;
@@ -98,19 +95,6 @@ impl CountNetwork {
     /// Starts of a, b and c.
     fn tail(&self)->(usize,usize,usize) {
         let a=self.offsets().2+self.roots*self.hidden;(a,a+self.roots,a+2*self.roots)
-    }
-    /// Format 1 (H049) to the current format: the learned count evidence strength τ, the last
-    /// parameter, and its Adam moments are dropped; κ, its Adam state and counters are kept.
-    /// Returns the dropped τ.
-    pub fn migrate_learned_tau(mut self)->Result<(Self,f64),String> {
-        if self.format!=COUNT_NETWORK_FORMAT_TAU {return Err(format!("count network format {} is not {COUNT_NETWORK_FORMAT_TAU}",self.format));}
-        let count=self.parameter_count();
-        if self.parameters.len()!=count+1||self.adam_first.len()!=count+1||self.adam_second.len()!=count+1 {
-            return Err("format 1 count network parameter shapes differ from its declared widths".into());
-        }
-        let tau=self.parameters.pop().expect("checked length");self.adam_first.pop();self.adam_second.pop();
-        self.format=COUNT_NETWORK_FORMAT.into();
-        self.validate()?;Ok((self,tau))
     }
     pub fn validate(&self)->Result<(),String> {
         let count=self.parameter_count();
@@ -312,20 +296,6 @@ mod tests {
             let offsets=state.soft_log().iter().enumerate().map(|(c,l)|l-state.log_marginal(c)).collect::<Vec<_>>();
             for offset in &offsets {assert!((offset-offsets[0]).abs()<1e-9,"time {time}: {offset} vs {}",offsets[0]);}
         }
-    }
-
-    /// Migrating a format 1 network drops τ and its moments and keeps κ, its Adam state and counters.
-    #[test]
-    fn format_one_migration_drops_tau_and_keeps_kappa_cpu() {
-        let mut network=CountNetwork::initial(3,2,11);
-        CountUpdate {gradient:vec![0.01;network.parameters.len()],exhaustive_documents:1,documents:3,..Default::default()}
-            .apply(&mut network).unwrap();
-        let mut old=network.clone();old.format=COUNT_NETWORK_FORMAT_TAU.into();
-        old.parameters.push(0.037);old.adam_first.push(0.5);old.adam_second.push(0.25);
-        assert!(old.validate().is_err());
-        let (migrated,tau)=old.migrate_learned_tau().unwrap();
-        assert_eq!(tau,0.037);assert_eq!(migrated,network);
-        assert!(network.migrate_learned_tau().is_err());
     }
 
     /// An update whose documents are all partial adds no count gradient: parameters, Adam

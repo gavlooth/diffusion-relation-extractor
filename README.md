@@ -152,7 +152,7 @@ systemctl --user start dre-shared-scorer-20261101.service
 
 ### Checkpoint conversion
 
-One converter binary, `convert_bundle`, brings a stopped bundle to the current model: `convert_bundle add-count-network BUNDLE SEED` adds the H049 count network in place, and `convert_bundle current BUNDLE NEW_DIR` writes a new bundle with the exact Gaussian evidence, self-conditioning projections and the inclusion-probability readout (design §7, §24.3). The historical v6–v9 capacity, empty-depth, dataset-label and loss-weight converters are removed; their records in `experiments/` describe earlier migrations and do not apply to the current model.
+One converter binary, one path: `convert_bundle current BUNDLE NEW_DIR` takes a stopped bundle in its stored pre-count form (H043 start-7992) to the current model in a new directory: count network at the feature-free count law, exact Gaussian evidence, zero self-conditioning projections, current objective and inclusion-probability readout (design §7, §23, §24.3). The historical v6–v9 capacity, empty-depth, dataset-label and loss-weight converters are removed; their records in `experiments/` describe earlier migrations and do not apply to the current model.
 
 
 ### Training and native resume

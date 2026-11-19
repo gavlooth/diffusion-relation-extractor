@@ -284,7 +284,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
             relocate_loader_state(&mut saved,&loader_config,&previous_output,&options.output)?;
             state.loader=serde_json::to_value(saved).map_err(|e|e.to_string())?;}
         if !bundle.manifest.files.iter().any(|entry|entry.file==COUNT_NETWORK_FILE) {
-            return Err(format!("training bundle lacks {COUNT_NETWORK_FILE}; convert it with convert_bundle add-count-network (H049)"));
+            return Err(format!("training bundle lacks {COUNT_NETWORK_FILE}; convert it with convert_bundle current"));
         }
         let network=CountNetwork::load(&latest)?;
         (bundle.config,bundle.model,bundle.tokenizer_files,bundle.tokenizer,state,network)
