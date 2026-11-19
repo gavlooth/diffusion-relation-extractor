@@ -10,9 +10,11 @@ use std::{collections::{BTreeMap,BTreeSet},fmt,path::Path};
 use burn::prelude::*;
 use dre_core::{BatchLayout,DocumentLayout,gpu_device};
 use dre_relations::{SourcePointerContext,SlotPlan};
+use dre_relations::count_field::CountRandom;
+use dre_relations::field_state::{FieldAssignment,FieldState};
 use dre_relations::triplet::{TripletCandidate,TripletValue,probability_with_roundoff};
 use dre_relations::triplet_head::{TripletDenoiserConfig,TripletStep,TRIPLET_STEPS};
-use crate::counted::{DocumentCount,PreviousCall,SetSize,SetSource,count_draws,count_inputs,extended_sizes,reverse_call};
+use crate::counted::{DocumentCount,PreviousCall,SetSize,SetSource,SlotSets,count_draws,count_inputs,extended_sizes,reverse_call};
 use crate::train::count_network::{CountNetwork,pooled_document_features};
 use dre_relations::triplet_head::{GpuCandidatePool,GpuPoolScores};
 use dre_relations::same_entity::{LinkMention,PreparedLinkMentions};
@@ -23,7 +25,7 @@ use serde::{Deserialize,Serialize};
 use crate::{config::RelationExtractorConfig,model::RelationExtractor,text::TokenizedSource};
 use crate::train::checkpoint_bundle::{BundleError,BundleManifest,load_bundle};
 use crate::train::production_data::ProductionExample;
-use crate::train::production_loop::gold_likelihood::{DocumentGoldLikelihood,GoldLikelihoodRun};
+use crate::train::production_loop::gold_likelihood::{DocumentGoldLikelihood,GoldLikelihoodRun,StateStatistics};
 mod steps;
 mod terminal;
 mod selection;
@@ -34,6 +36,17 @@ pub use count_score::DocumentCountScore;
 pub use steps::{RefinementDiagnostics,StepReadout,StepFact,StepStatistics};
 use terminal::{FinalDecision,FinalFact,Inventory};
 #[cfg(test)] mod tests;
+
+/// Keyed streams of the D6 sampler comparison's forward state (count and slot noise).
+const SAMPLER_FORWARD_PURPOSE:usize=77;
+
+/// Statistics of one call's state for the D6 sampler comparison, single-document sets only.
+fn state_statistics(state:&FieldState,sets:&SlotSets,no_relation:usize,count_mean:f64)->Result<StateStatistics,ExtractError> {
+    let materialised=sets.sizes[0][0].materialised;
+    let map=state.relation_log_z().argmax(2).to_data().try_to_vec_as::<i64>().map_err(|error|ExtractError::Output(error.to_string()))?;
+    let map_positive=(0..materialised).filter(|&slot|sets.owner(0,0,slot).is_some_and(|owner|map[owner]!=no_relation as i64)).count();
+    Ok(StateStatistics{materialised,map_positive,count_mean})
+}
 
 #[derive(Debug,Clone,Copy,PartialEq,Eq,Serialize,Deserialize)]
 #[serde(rename_all="snake_case")]
@@ -395,6 +408,36 @@ impl Extractor {
                     run.measure(step+1,&diagnostic_frame,&diagnostic_view,&diagnostic_pool,&diagnostic.context,&inputs[0][0]);
                     cache.reset_slot_metadata();
                 }else{run.measure(step+1,&frame,&view,&candidate_pool,&sets.context,&inputs[0][0]);}
+                // D6 sampler comparison, no gradient, exhaustive documents: the chain's state against
+                // a forward corruption of the gold document at this call's noise level (zero
+                // self-conditioning input), and the recovery of that gold document from it.
+                if let Some(clean)=run.sampler_clean() {
+                    let started=std::time::Instant::now();let time=TRIPLET_STEPS-step;
+                    let chain=state_statistics(&state,&sets,ontology.no_relation,count_mean)?;
+                    let mut forward=vec![vec![DocumentCount::hidden(capacity,counts[0][0].features.clone(),t,document_key).map_err(ExtractError::Output)?]];
+                    let count=&mut forward[0][0];
+                    count.state=count.state.corrupt(clean.len(),time,&mut CountRandom::new(document_key,seed,SAMPLER_FORWARD_PURPOSE,time))
+                        .map_err(ExtractError::Output)?;
+                    let materialised=count.state.materialised();
+                    let forward_sets=set_source.sets(vec![vec![SetSize{size:materialised.max(clean.len()).max(1),materialised}]]).map_err(ExtractError::Output)?;
+                    let empty=FieldAssignment{relation:ontology.no_relation,endpoints:[dre_relations::PointerEndpoint{token:0,byte_offset:0};4]};
+                    let (mut assignments,mut times)=(vec![None;forward_sets.owners()],vec![TRIPLET_STEPS;forward_sets.owners()]);
+                    for slot in 0..materialised {
+                        let owner=forward_sets.owner(0,0,slot).expect("materialised slot is present");
+                        assignments[owner]=Some(clean.get(slot).cloned().unwrap_or_else(||empty.clone()));times[owner]=time;
+                    }
+                    let forward_state=FieldState::corrupt(&forward_sets.plan,&forward_sets.domains,&forward_sets.reference,ontology.labels.len(),
+                        ontology.no_relation,&assignments,&times,&document_keys,seed,SAMPLER_FORWARD_PURPOSE).map_err(ExtractError::Output)?;
+                    cache.reset_slot_metadata();
+                    let forward_frame=self.model.denoiser.step(&forward_sets.plan,&forward_sets.slots,&cache,&forward_sets.context,relations,
+                        &forward_sets.domains,&forward_state,&forward_sets.reference,supplied.as_deref()).map_err(ExtractError::Output)?;
+                    let forward_inputs=count_inputs(&forward_frame,&forward_sets,&forward,&self.count_network).map_err(ExtractError::Output)?;
+                    let (forward_posteriors,_)=count_draws(&forward_inputs,&forward,seed).map_err(ExtractError::Output)?;
+                    let forward_mean=forward_posteriors[0][0].counts().iter().enumerate().map(|(count,p)|count as f64*p).sum();
+                    let forward_statistics=state_statistics(&forward_state,&forward_sets,ontology.no_relation,forward_mean)?;
+                    run.measure_sampler(chain,forward_statistics,&forward_frame,&forward_inputs[0][0]);
+                    run.add_seconds(started.elapsed().as_secs_f64());cache.reset_slot_metadata();
+                }
             }
             if !last&&(self.record_step_readouts||gold.is_some()) {
                 let scores=view.score_candidate_pool(&candidate_pool);

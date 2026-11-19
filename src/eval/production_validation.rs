@@ -231,6 +231,7 @@ mod tests {
                 rematched_slot:Some(if step==final_step{1}else{3}),rematched_joint_log_p:Some(-4.0),
                 rematched_factor_log_p:Some([-0.5,-0.5,-1.0,-1.0,-1.0]),
             }).collect()}],
+            sampler:Vec::new(),
             projection:vec![GoldProjectionStep{step:final_step,triple:[4,1,7],legal_representable:true,
                 valid_proposal_present:false,beats_empty:false,best_positive_in_some_slot:false,
                 no_non_gold_tie_in_some_best_slot:false,selected:false,best_exact_tuple_probability:None,

@@ -94,7 +94,25 @@ pub(crate) struct DocumentGoldLikelihood {
     /// One digest per actual call, computed from the exact event passed to the circuit.
     pub fixed_event_sha256_by_step: Vec<String>,
     pub projection:Vec<GoldProjectionStep>,
+    /// D6 sampler comparison, exhaustive documents only, one entry per call (no gradient).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sampler: Vec<SamplerStep>,
 }
+
+/// Statistics of one state that have the same expectation over documents for the reverse chain's
+/// state and a forward corruption of the data at the same noise level when the model's law equals
+/// the data law: the count state's materialised slots, the slots whose state MAP relation is not
+/// EMPTY, and the denoiser's expected count E[C | S].
+#[derive(Debug, Clone, Copy, Serialize)]
+pub(crate) struct StateStatistics {pub materialised: usize, pub map_positive: usize, pub count_mean: f64}
+
+/// One call of the D6 sampler comparison (design §7): the chain's state against a forward
+/// corruption q_j(. | X) of the exhaustive gold document X at the same noise level, read with the
+/// zero self-conditioning input, and the recovery -log P(X | S_j) of that same X, the document
+/// that generated the forward state. It tests whether the chain's states follow the forward
+/// marginals; it does not attribute a difference to training on the chain's own states.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub(crate) struct SamplerStep {pub chain: StateStatistics, pub forward: StateStatistics, pub forward_recovery_nll: f32}
 
 /// A slot's best tuple counts when its log odds against EMPTY exceed the extraction's emit `offset`.
 fn positive_gold_slot_rank(records:impl IntoIterator<Item=(usize,bool,f32)>,empty:&[f32],best:&[f32],offset:f32)->(bool,bool){
@@ -310,6 +328,37 @@ impl<'a> GoldLikelihoodRun<'a> {
             });
         }
         self.result.seconds+=started.elapsed().as_secs_f64();
+    }
+
+    /// The clean document of the D6 sampler comparison, exhaustive documents only: gold fact i on
+    /// slot i (training's prefix order) at its first source alternative, EMPTY above L.
+    pub(crate) fn sampler_clean(&self) -> Option<Vec<FieldAssignment>> {
+        let prepared = self.targets.as_ref().filter(|prepared| prepared.exhaustive)?;
+        Some(prepared.targets.iter().map(|target| {
+            let alternative = &target.alternatives[0];
+            FieldAssignment { relation: target.label, endpoints: std::array::from_fn(|field|
+                PointerEndpoint { token: alternative.tokens[field + 1], byte_offset: alternative.bytes[field] }) }
+        }).collect())
+    }
+
+    /// Record one call of the sampler comparison. `frame` and `inputs` are the denoiser at the
+    /// forward state of `sampler_clean`, whose prefix slots 0..L it holds; the recovery scores that
+    /// same clean document: each gold fact's first alternative on its slot and the count exactly L.
+    pub(crate) fn measure_sampler(&mut self, chain: StateStatistics, forward: StateStatistics,
+        frame: &TripletStep, inputs: &CountInputs) {
+        let started = Instant::now();
+        let Some(prepared) = self.targets.as_ref().filter(|prepared| prepared.exhaustive) else { return };
+        let mut events = RawEvents::default();
+        for (slot, target) in prepared.targets.iter().enumerate() {
+            events.push_canonical(slot, RawEvents::projected_alternatives(&target.alternatives[..1], COMPLETE_EVENT), COMPLETE_EVENT);
+        }
+        let prefix = if events.group_count == 0 { Vec::new() } else {
+            host_rows(host(frame.count_raw_event_factors(&events.tensors(&frame.hidden.device()), &events.bytes)), inputs.roots())
+        };
+        let gold = prefix.len();
+        let recovery = -inputs.event_log_probability(&CountEvent { min: gold, max: gold, prefix });
+        self.result.sampler.push(SamplerStep { chain, forward, forward_recovery_nll: recovery as f32 });
+        self.result.seconds += started.elapsed().as_secs_f64();
     }
 
     pub(crate) fn finish(self) -> DocumentGoldLikelihood { self.result }
