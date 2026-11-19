@@ -34,6 +34,9 @@ pub struct FieldReference {
     positions: Tensor<3>,
     graph_offsets: Tensor<1, Int>,
     graph_edges: Tensor<1, Int>,
+    /// Transpose of `graph_*`: the queries that read each key.
+    graph_reverse_offsets: Tensor<1, Int>,
+    graph_reverse_edges: Tensor<1, Int>,
     inactive_indices: Tensor<3, Int>,
     legal: Tensor<3, Bool>,
     counts: Tensor<3>,
@@ -127,15 +130,18 @@ impl FieldReference {
         let inactive_indices=owner_documents.iter().map(|&document|(documents[document].aliases.len()-1) as i32).collect();
         drop(host_phase);
         dre_core::profile::phase_values("field_reference_shape",&[batch as f32,queries as f32,document_edges as f32,padding_edges as f32]);
+        // Complete-document rows and private self edges: the graph is its own transpose.
+        let (graph_offsets,graph_edges)=(int(offsets,[batch*queries+1],&device),int(edges,[edge_count],&device));
         Ok(Self { documents:Arc::new(documents),owner_documents:Arc::new(owner_documents),owners:Arc::new(owners),
-            positions:float(positions,[batch,queries,hidden],&device),graph_offsets:int(offsets,[batch*queries+1],&device),
-            graph_edges:int(edges,[edge_count],&device),inactive_indices:int(inactive_indices,[batch,queries,1],&device),
+            positions:float(positions,[batch,queries,hidden],&device),graph_reverse_offsets:graph_offsets.clone(),
+            graph_reverse_edges:graph_edges.clone(),graph_offsets,graph_edges,inactive_indices:int(inactive_indices,[batch,queries,1],&device),
             legal:boolean(legal,[batch,queries,maximum],&device),counts:float(counts,[batch,queries,1],&device),
             batch,queries,width,classes,maximum,materialised:None })
     }
     /// H049 (design §23): unmaterialised slots read the materialised slots of their document
     /// and themselves; materialised slots read materialised slots only, so their outputs equal
     /// a call without the unmaterialised rows. Unmaterialised rows must hold the hidden state.
+    /// The graph is not symmetric, so its transpose is built for the key/value backward.
     pub fn with_materialised(&self,materialised:Vec<bool>)->Result<Self,String> {
         let owners=self.batch*self.queries;
         if materialised.len()!=owners {return Err("materialised flags need one entry per owner".into());}
@@ -154,7 +160,17 @@ impl FieldReference {
             offsets.push(edges.len() as i32);
         }
         let count=edges.len();
+        let mut reverse_offsets=vec![0i32;owners+1];
+        for &key in &edges {reverse_offsets[key as usize+1]+=1;}
+        for owner in 0..owners {reverse_offsets[owner+1]+=reverse_offsets[owner];}
+        let mut next=reverse_offsets[..owners].to_vec();let mut reverse_edges=vec![0i32;count];
+        for query in 0..owners {
+            for &key in &edges[offsets[query] as usize..offsets[query+1] as usize] {
+                reverse_edges[next[key as usize] as usize]=query as i32;next[key as usize]+=1;
+            }
+        }
         Ok(Self {graph_offsets:int(offsets,[owners+1],&device),graph_edges:int(edges,[count],&device),
+            graph_reverse_offsets:int(reverse_offsets,[owners+1],&device),graph_reverse_edges:int(reverse_edges,[count],&device),
             materialised:Some(Arc::new(materialised)),..self.clone()})
     }
     pub fn materialised(&self)->Option<&[bool]> { self.materialised.as_deref().map(Vec::as_slice) }
@@ -166,7 +182,8 @@ impl FieldReference {
         result
     }
     pub fn slots(&self,slots:&SlotTensors)->SlotTensors {
-        SlotTensors { graph_offsets:self.graph_offsets.clone(),graph_edges:self.graph_edges.clone(),..slots.clone() }
+        SlotTensors { graph_offsets:self.graph_offsets.clone(),graph_edges:self.graph_edges.clone(),
+            graph_reverse_offsets:self.graph_reverse_offsets.clone(),graph_reverse_edges:self.graph_reverse_edges.clone(),..slots.clone() }
     }
     pub fn legal_pairs(&self,owner:usize)->&[PointerEndpoint] { &self.document(owner).pairs }
     pub fn boundaries(&self,owner:usize)->&[usize] { &self.document(owner).boundaries }

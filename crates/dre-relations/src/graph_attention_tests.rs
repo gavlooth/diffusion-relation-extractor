@@ -31,7 +31,7 @@ fn plan() -> SlotPlan {
         .permute_slots(&[vec![3, 0, 4, 2, 1], vec![0]]).unwrap()
 }
 
-fn production_slots(plan: &SlotPlan, device: &Device) -> SlotTensors {
+fn production_slots(plan: &SlotPlan, materialised: Option<&[bool]>, device: &Device) -> SlotTensors {
     let mut texts = Vec::new();
     let mut offsets = Vec::new();
     let mut locations = Vec::new();
@@ -51,18 +51,22 @@ fn production_slots(plan: &SlotPlan, device: &Device) -> SlotTensors {
         plan, Tensor::zeros([plan.batch(), plan.tokens(), 1], device),
         &documents, Tensor::zeros([1], device),
     ).unwrap();
-    FieldReference::new(plan, &context).unwrap().slots(&plan.tensors(device))
+    let reference = FieldReference::new(plan, &context).unwrap();
+    let reference = match materialised { Some(flags) => reference.with_materialised(flags.to_vec()).unwrap(), None => reference };
+    reference.slots(&plan.tensors(device))
 }
 
 // Independent dense support: do not read the production CSR or repeat its range
 // construction. Interleaved real slots share their document; padding is private.
-fn dense_support(plan: &SlotPlan) -> Vec<bool> {
+// With H049 phase-2 flags a real query reads the materialised slots of its document
+// and itself: materialised slots never read unmaterialised ones (an asymmetric graph).
+fn dense_support(plan: &SlotPlan, materialised: Option<&[bool]>) -> Vec<bool> {
     let queries = plan.slots_per_row();
     let slots = plan.batch() * queries;
     (0..slots).flat_map(|query| (0..slots).map(move |key| {
         if query / queries != key / queries { return false; }
         match (plan.slot(query / queries, query % queries), plan.slot(key / queries, key % queries)) {
-            (Some(a), Some(b)) => a.document == b.document,
+            (Some(a), Some(b)) => a.document == b.document && (query == key || materialised.is_none_or(|flags| flags[key])),
             (None, None) => query == key,
             _ => false,
         }
@@ -262,11 +266,14 @@ fn graph_csr_values_and_all_qkv_adjoints_match_dense_f64_cuda() {
     assert_eq!(base, Device::cuda(0));
     let device = base.autodiff();
     let plan = plan();
-    let slots = production_slots(&plan, &device);
-    let support = dense_support(&plan);
+    // Alternate physical slots carry a state, so every multi-slot document has both kinds.
+    let flags = (0..plan.batch() * plan.slots_per_row()).map(|slot| slot % 2 == 0).collect::<Vec<_>>();
     let elements = plan.batch() * plan.slots_per_row() * HEADS * WIDTH;
     let upstream = (0..elements).map(|i| ((i * 7 + 3) % 23) as f32 / 16.0 - 11.0 / 16.0).collect::<Vec<_>>();
-    for equal_logits in [false, true] {
+    // Complete-document graph, then the asymmetric H049 phase-2 graph.
+    for (materialised, equal_logits) in [None, Some(flags.as_slice())].into_iter().flat_map(|flags| [(flags, false), (flags, true)]) {
+        let slots = production_slots(&plan, materialised, &device);
+        let support = dense_support(&plan, materialised);
         let inputs: [Vec<f32>; 3] = std::array::from_fn(|field| (0..elements).map(|i| {
             if equal_logits && field < 2 { 4096.0 }
             else { (((i * 13 + field * 37 + 5) as f64 * 0.017).sin() * 0.75) as f32 }
@@ -283,7 +290,7 @@ fn graph_csr_values_and_all_qkv_adjoints_match_dense_f64_cuda() {
         for strided in [false, true] {
             let operands: [(Tensor<3>, Tensor<3>); 3] = std::array::from_fn(|field| operand(&inputs[field], strided, &device));
             let output = entity_graph_attention(operands[0].1.clone(), operands[1].1.clone(), operands[2].1.clone(), &slots);
-            let label = format!("equal_logits={equal_logits}, strided={strided}");
+            let label = format!("materialised={}, equal_logits={equal_logits}, strided={strided}", materialised.is_some());
             compare(&output.to_data().try_to_vec_as::<f32>().unwrap(), &reference.output, &reference.output_error, &format!("output {label}"));
             let weights = Tensor::from_data(TensorData::new(upstream.clone(), output.dims()), &device);
             let grads = (output * weights).sum().backward();

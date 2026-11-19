@@ -1,8 +1,12 @@
-//! Production FP32 attention over complete same-document CSR rows and private padding self edges.
+//! Production FP32 attention over CSR rows: complete same-document rows, H049 phase-2 rows (an
+//! unmaterialised slot reads the materialised slots and itself, a materialised slot only the
+//! materialised ones) and private padding self edges.
 //! Each hardware plane handles one slot/head, with lanes sharing channel reductions and retaining only their own channels.
 //! Backward recomputes probabilities without gathered keys/values or edge-by-channel activations.
+//! The query adjoint walks a slot's own CSR row (the keys it reads); the key/value adjoint walks
+//! the reverse CSR row (the queries that read it), so an asymmetric graph gets the exact VJP.
 //! Normalization state is `[slots,heads,2]`: separate FP32 maximum and shifted total, never rounded LSE.
-//! CPU unit tests use the existing dense masked-attention oracle with the same complete CSR edge set.
+//! CPU unit tests use the existing dense masked-attention oracle with the same CSR edge set.
 //! Ignored CUDA tests compare the CSR kernels with independent dense f64 values and analytic Q/K/V adjoints.
 use burn::backend::{Backend, AutodiffBackend, TensorMetadata, backend_extension,
     autodiff::{Autodiff, checkpoint::{base::Checkpointer, strategy::CheckpointStrategy}, grads::Gradients, ops::{Backward, Ops, OpsKind}},
@@ -13,19 +17,26 @@ use burn::prelude::Shape;
 use cubecl::frontend::{Array, Tensor as View};
 use cubecl::features::Plane as PlaneFeature;
 
-fn forward_meta(q: &TensorSpec, _k: &TensorSpec, _v: &TensorSpec, _offsets: &TensorSpec, _edges: &TensorSpec) -> (TensorSpec, TensorSpec) {
+fn forward_meta(q: &TensorSpec, _k: &TensorSpec, _v: &TensorSpec, _offsets: &TensorSpec, _edges: &TensorSpec,
+    _reverse_offsets: &TensorSpec, _reverse_edges: &TensorSpec) -> (TensorSpec, TensorSpec) {
     (q.clone(), TensorSpec::new(Shape::new([q.shape[0], q.shape[1], 2]), burn::tensor::DType::F32))
 }
 fn backward_meta(q: &TensorSpec, k: &TensorSpec, v: &TensorSpec, _offsets: &TensorSpec, _edges: &TensorSpec,
+    _reverse_offsets: &TensorSpec, _reverse_edges: &TensorSpec,
     _output: &TensorSpec, _normalization: &TensorSpec, _grad: &TensorSpec) -> (TensorSpec, TensorSpec, TensorSpec) {
     (q.clone(), k.clone(), v.clone())
 }
+/// `offsets`/`edges`: the keys each query reads; `reverse_offsets`/`reverse_edges`: the
+/// transpose, the queries that read each key (read by the key/value adjoint only).
 #[backend_extension(Cube, Autodiff, Fusion)]
 pub(crate) trait EntityGraphOps: Backend {
     #[fusion(meta = forward_meta)]
-    fn entity_graph_forward(q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>, offsets: IntTensor<Self>, edges: IntTensor<Self>) -> (FloatTensor<Self>, FloatTensor<Self>);
+    fn entity_graph_forward(q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>, offsets: IntTensor<Self>, edges: IntTensor<Self>,
+        reverse_offsets: IntTensor<Self>, reverse_edges: IntTensor<Self>) -> (FloatTensor<Self>, FloatTensor<Self>);
     #[fusion(meta = backward_meta)]
-    fn entity_graph_backward(q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>, offsets: IntTensor<Self>, edges: IntTensor<Self>, output: FloatTensor<Self>, normalization: FloatTensor<Self>, grad: FloatTensor<Self>) -> (FloatTensor<Self>, FloatTensor<Self>, FloatTensor<Self>);
+    fn entity_graph_backward(q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>, offsets: IntTensor<Self>, edges: IntTensor<Self>,
+        reverse_offsets: IntTensor<Self>, reverse_edges: IntTensor<Self>,
+        output: FloatTensor<Self>, normalization: FloatTensor<Self>, grad: FloatTensor<Self>) -> (FloatTensor<Self>, FloatTensor<Self>, FloatTensor<Self>);
 }
 
 #[cube(launch)]
@@ -184,7 +195,7 @@ fn graph_query_backward_kernel<I: Int>(q: &View<f32>, k: &View<f32>, v: &View<f3
 }
 
 #[cube(launch)]
-fn graph_key_value_backward_kernel<I: Int>(q: &View<f32>, k: &View<f32>, v: &View<f32>, offsets: &View<I>, edges: &View<I>,
+fn graph_key_value_backward_kernel<I: Int>(q: &View<f32>, k: &View<f32>, v: &View<f32>, reverse_offsets: &View<I>, reverse_edges: &View<I>,
     delta: &View<f32>, normalization: &View<f32>, grad: &View<f32>, dk: &mut View<f32>, dv: &mut View<f32>,
     #[comptime] width: usize, #[comptime] lane_width: usize, #[define(I)] _types: ElemType) {
     let row = CUBE_POS as usize * CUBE_DIM_Y as usize + UNIT_POS_Y as usize;
@@ -216,12 +227,11 @@ fn graph_key_value_backward_kernel<I: Int>(q: &View<f32>, k: &View<f32>, v: &Vie
         }
     }
     let scale = 1.0_f32 / f32::cast_from(width).sqrt();
-    // Outgoing neighbors must equal incoming queries, including edge multiplicity.
-    // The complete-document graph is duplicate-free and symmetric; padding is private self.
-    let mut edge = u32::cast_from(offsets[slot]) as usize;
-    let end = u32::cast_from(offsets[slot + 1usize]) as usize;
+    // Every query that reads this key, with its multiplicity: the reverse CSR row.
+    let mut edge = u32::cast_from(reverse_offsets[slot]) as usize;
+    let end = u32::cast_from(reverse_offsets[slot + 1usize]) as usize;
     while edge < end {
-        let other = u32::cast_from(edges[edge]) as usize;
+        let other = u32::cast_from(reverse_edges[edge]) as usize;
         let qb = other * q.stride(0) + head * q.stride(1);
         let gb = other * grad.stride(0) + head * grad.stride(1);
         let mut dot = f32::cast_from(0.0_f32);
@@ -288,7 +298,8 @@ fn dispatch(client: &Client, rows: usize, rows_per_cube: u32) -> CubeCount {
     CubeCount::Static(x as u32, y as u32, 1)
 }
 impl EntityGraphOps for CubeBackend {
-    fn entity_graph_forward(q: CubeTensor, k: CubeTensor, v: CubeTensor, offsets: CubeTensor, edges: CubeTensor) -> (CubeTensor, CubeTensor) {
+    fn entity_graph_forward(q: CubeTensor, k: CubeTensor, v: CubeTensor, offsets: CubeTensor, edges: CubeTensor,
+        _reverse_offsets: CubeTensor, _reverse_edges: CubeTensor) -> (CubeTensor, CubeTensor) {
         let [slots, heads, width] = q.shape().dims::<3>();
         let device = q.device.clone();
         let output = CubeBackend::float_empty(q.shape(), &device, burn::tensor::DType::F32.into());
@@ -305,7 +316,9 @@ impl EntityGraphOps for CubeBackend {
         }
         (output, normalization)
     }
-    fn entity_graph_backward(q: CubeTensor, k: CubeTensor, v: CubeTensor, offsets: CubeTensor, edges: CubeTensor, output: CubeTensor, normalization: CubeTensor, grad: CubeTensor) -> (CubeTensor, CubeTensor, CubeTensor) {
+    fn entity_graph_backward(q: CubeTensor, k: CubeTensor, v: CubeTensor, offsets: CubeTensor, edges: CubeTensor,
+        reverse_offsets: CubeTensor, reverse_edges: CubeTensor,
+        output: CubeTensor, normalization: CubeTensor, grad: CubeTensor) -> (CubeTensor, CubeTensor, CubeTensor) {
         let [slots, heads, width] = q.shape().dims::<3>();
         let device = q.device.clone();
         let dq = CubeBackend::float_empty(q.shape(), &device, burn::tensor::DType::F32.into());
@@ -320,10 +333,10 @@ impl EntityGraphOps for CubeBackend {
             let count = dispatch(&client, slots * heads, cube_dim.y);
             let types = dtype_to_storage_type(offsets.dtype);
             graph_query_backward_kernel::launch(&client, count.clone(), cube_dim,
-                q.clone().into_tensor_arg(), k.clone().into_tensor_arg(), v.clone().into_tensor_arg(), offsets.clone().into_tensor_arg(), edges.clone().into_tensor_arg(),
+                q.clone().into_tensor_arg(), k.clone().into_tensor_arg(), v.clone().into_tensor_arg(), offsets.into_tensor_arg(), edges.into_tensor_arg(),
                 output.into_tensor_arg(), normalization.clone().into_tensor_arg(), grad.clone().into_tensor_arg(), dq.clone().into_tensor_arg(), delta.clone().into_tensor_arg(), width, lane_width, types);
             graph_key_value_backward_kernel::launch(&client, count, cube_dim,
-                q.into_tensor_arg(), k.into_tensor_arg(), v.into_tensor_arg(), offsets.into_tensor_arg(), edges.into_tensor_arg(),
+                q.into_tensor_arg(), k.into_tensor_arg(), v.into_tensor_arg(), reverse_offsets.into_tensor_arg(), reverse_edges.into_tensor_arg(),
                 delta.into_tensor_arg(), normalization.into_tensor_arg(), grad.into_tensor_arg(), dk.clone().into_tensor_arg(), dv.clone().into_tensor_arg(), width, lane_width, types);
         }
         (dq, dk, dv)
@@ -333,18 +346,20 @@ impl EntityGraphOps for CubeBackend {
 struct BackwardState<B: Backend> {
     q: B::FloatTensorPrimitive, k: B::FloatTensorPrimitive, v: B::FloatTensorPrimitive,
     offsets: B::IntTensorPrimitive, edges: B::IntTensorPrimitive,
+    reverse_offsets: B::IntTensorPrimitive, reverse_edges: B::IntTensorPrimitive,
     output: B::FloatTensorPrimitive, normalization: B::FloatTensorPrimitive,
 }
 impl<B: Backend + EntityGraphOps, C: CheckpointStrategy> EntityGraphOps for Autodiff<B, C> {
-    fn entity_graph_forward(q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>, offsets: IntTensor<Self>, edges: IntTensor<Self>) -> (FloatTensor<Self>, FloatTensor<Self>) {
+    fn entity_graph_forward(q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>, offsets: IntTensor<Self>, edges: IntTensor<Self>,
+        reverse_offsets: IntTensor<Self>, reverse_edges: IntTensor<Self>) -> (FloatTensor<Self>, FloatTensor<Self>) {
         #[derive(Debug)] struct GraphBackward;
         impl<B: Backend + EntityGraphOps> Backward<B, 3> for GraphBackward {
             type State = BackwardState<B>;
             fn backward(self, ops: Ops<Self::State, 3>, grads: &mut Gradients, _checkpointer: &mut Checkpointer) {
                 let [nq, nk, nv] = ops.parents;
                 let grad = grads.consume::<B>(&ops.node);
-                let BackwardState { q, k, v, offsets, edges, output, normalization } = ops.state;
-                let (dq, dk, dv) = B::entity_graph_backward(q, k, v, offsets, edges, output, normalization, grad);
+                let BackwardState { q, k, v, offsets, edges, reverse_offsets, reverse_edges, output, normalization } = ops.state;
+                let (dq, dk, dv) = B::entity_graph_backward(q, k, v, offsets, edges, reverse_offsets, reverse_edges, output, normalization, grad);
                 if let Some(n) = nq { grads.register::<B>(n.id, dq); }
                 if let Some(n) = nk { grads.register::<B>(n.id, dk); }
                 if let Some(n) = nv { grads.register::<B>(n.id, dv); }
@@ -352,15 +367,19 @@ impl<B: Backend + EntityGraphOps, C: CheckpointStrategy> EntityGraphOps for Auto
         }
         let nodes = [q.node(), k.node(), v.node()];
         let (q, k, v) = (q.into_primitive(), k.into_primitive(), v.into_primitive());
-        let (output, normalization) = B::entity_graph_forward(q.clone(), k.clone(), v.clone(), offsets.clone(), edges.clone());
-        let state = BackwardState { q, k, v, offsets, edges, output: output.clone(), normalization: normalization.clone() };
+        let (output, normalization) = B::entity_graph_forward(q.clone(), k.clone(), v.clone(), offsets.clone(), edges.clone(),
+            reverse_offsets.clone(), reverse_edges.clone());
+        let state = BackwardState { q, k, v, offsets, edges, reverse_offsets, reverse_edges, output: output.clone(), normalization: normalization.clone() };
         match GraphBackward.prepare::<C>(nodes).compute_bound().stateful() {
             OpsKind::Tracked(prep) => (prep.finish(state, output), <Self as AutodiffBackend>::from_inner(normalization)),
             OpsKind::UnTracked(prep) => (prep.finish(output), <Self as AutodiffBackend>::from_inner(normalization)),
         }
     }
-    fn entity_graph_backward(q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>, offsets: IntTensor<Self>, edges: IntTensor<Self>, output: FloatTensor<Self>, normalization: FloatTensor<Self>, grad: FloatTensor<Self>) -> (FloatTensor<Self>, FloatTensor<Self>, FloatTensor<Self>) {
-        let (dq, dk, dv) = B::entity_graph_backward(Self::inner(q), Self::inner(k), Self::inner(v), offsets, edges, Self::inner(output), Self::inner(normalization), Self::inner(grad));
+    fn entity_graph_backward(q: FloatTensor<Self>, k: FloatTensor<Self>, v: FloatTensor<Self>, offsets: IntTensor<Self>, edges: IntTensor<Self>,
+        reverse_offsets: IntTensor<Self>, reverse_edges: IntTensor<Self>,
+        output: FloatTensor<Self>, normalization: FloatTensor<Self>, grad: FloatTensor<Self>) -> (FloatTensor<Self>, FloatTensor<Self>, FloatTensor<Self>) {
+        let (dq, dk, dv) = B::entity_graph_backward(Self::inner(q), Self::inner(k), Self::inner(v), offsets, edges, reverse_offsets, reverse_edges,
+            Self::inner(output), Self::inner(normalization), Self::inner(grad));
         (Self::from_inner(dq), Self::from_inner(dk), Self::from_inner(dv))
     }
 }
@@ -372,10 +391,12 @@ pub(crate) fn entity_graph_attention(q: burn::Tensor<3>, k: burn::Tensor<3>, v: 
     assert_eq!(k.dims(), q.dims());
     assert_eq!(v.dims(), q.dims());
     assert_eq!(slots.graph_offsets.dims(), [n + 1]);
+    assert_eq!(slots.graph_reverse_offsets.dims(), [n + 1]);
+    assert_eq!(slots.graph_reverse_edges.dims(), slots.graph_edges.dims());
     for tensor in [&q, &k, &v] {
         assert_eq!(tensor.dtype(), burn::tensor::DType::F32, "entity graph reductions require FP32");
     }
-    // CPU unit tests retain the complete graph through the existing exact masked-attention oracle.
+    // CPU unit tests read the graph through the existing exact masked-attention oracle.
     // Production execution continues through fused CSR attention without a dense adjacency allocation.
     #[cfg(any(test,feature="cpu-oracle"))]
     if q.clone().inner().device()==burn::tensor::Device::ndarray() {
@@ -399,7 +420,8 @@ pub(crate) fn entity_graph_attention(q: burn::Tensor<3>, k: burn::Tensor<3>, v: 
     }
     let (output, _) = <burn::backend::Dispatch as EntityGraphOps>::entity_graph_forward(
         q.into_dispatch(), k.into_dispatch(), v.into_dispatch(),
-        slots.graph_offsets.clone().into_dispatch(), slots.graph_edges.clone().into_dispatch());
+        slots.graph_offsets.clone().into_dispatch(), slots.graph_edges.clone().into_dispatch(),
+        slots.graph_reverse_offsets.clone().into_dispatch(), slots.graph_reverse_edges.clone().into_dispatch());
     burn::Tensor::from_dispatch(output)
 }
 
