@@ -17,7 +17,7 @@ pub(super) enum DenoisingMetric {
     Objective, KnownTargets, InvalidDraws, TotalDraws, CoverageLoss, NegativeLoss,
     SameEntityLoss, DuplicateLoss, EvidenceLoss, QueryRows, DetachedPasses,
     ProbabilityClamps, DirectDocuments, OwnDocuments, CompletionEntropy,
-    CompleteCe, ObservedCe, DirectBound, OwnObservedLoss, PositiveObservedCe,
+    CompleteCe, ObservedCe, DirectCompleteLoss, DirectObservedLoss, OwnObservedLoss, PositiveObservedCe,
     EmptyObservedCe, CompleteMinusObservedCe, PositiveTargets, EmptyTargets,
     UnknownSlots, PartialNegativeLoss, SourceFalseLoss, RequestedPrefixCalls,
     ExecutedPrefixCalls, NonfiniteFailures, SeedConfidentWrongFields,
@@ -25,16 +25,18 @@ pub(super) enum DenoisingMetric {
     PrefixConfidentErrorsRemaining, Count,
 }
 /// Logged per-update sums divided by logical documents. `completion_entropy` is the sampled
-/// whole-document -log r of the one completion actually drawn per document (both branches), not a
-/// per-slot or exact entropy. `complete_minus_observed_ce` is complete_ce - observed_ce on both
-/// branches: it includes the cost of naming one gold mention alternative, so it is nonzero even
-/// for documents without unlabelled slots.
+/// whole-document -log r of the one completion actually drawn per direct-branch document, not a
+/// per-slot or exact entropy. `complete_ce` and `complete_minus_observed_ce` cover only the
+/// direct-branch documents whose complete document is scored (exhaustive sources, H051); the
+/// difference includes the cost of naming one gold mention alternative. `direct_complete_loss`
+/// is 2(K*complete CE + log r) on those documents and `direct_observed_loss` is 2K*observed CE on
+/// direct-branch partial documents; their sum is the direct-branch loss.
 const METRIC_NAMES: [&str; DenoisingMetric::Count as usize] = [
     "main_objective", "known_targets", "invalid_draws", "total_draws", "coverage_loss",
     "negative_tuple_complement_loss", "same_entity_loss", "duplicate_loss", "evidence_loss",
     "executed_query_rows", "detached_passes", "draw_probability_roundoff_clamps",
     "direct_documents", "own_documents", "completion_entropy", "complete_ce", "observed_ce",
-    "direct_bound", "own_observed_loss", "positive_observed_ce", "conditional_empty_observed_ce",
+    "direct_complete_loss", "direct_observed_loss", "own_observed_loss", "positive_observed_ce", "conditional_empty_observed_ce",
     "complete_minus_observed_ce", "positive_targets", "empty_targets", "unknown_slots",
     "explicit_partial_negative_loss", "source_false_loss", "requested_prefix_calls",
     "executed_prefix_calls", "nonfinite_failures", "seed_confident_wrong_fields",
@@ -89,13 +91,13 @@ pub(super) fn denoising_values_report<T: Copy + Into<f64>>(v: &[T]) -> Value {
 
 pub(super) fn denoising_report(values: &[f64; JOINT_METRIC_VALUES]) -> Value {
     json!({"denoising_pass": denoising_values_report(values),
-        "main_objective_semantics": "document mean; direct Bernoulli half: 2*(K*complete canonical document CE + frozen log r); own Bernoulli half: 2*observed canonical document CE; not an exact ELBO",
+        "main_objective_semantics": "document mean; direct Bernoulli half: 2*(K*complete canonical document CE + frozen log r) on exhaustive documents and 2*K*observed canonical event CE on partial documents (H051 observed-event surrogate, not the section 6 bound); own Bernoulli half: 2*observed canonical document CE; not an exact ELBO",
         "completion_semantics": "detached all-hidden whole-document circuit conditioned jointly on fixed matched B; canonical aliases and shared root summed; unknown slots sampled, not asserted as EMPTY",
         "field_components": ["R", "SS", "SE", "OS", "OE"],
         "field_time_coordinates": ["j/K", "a", "sigma"],
         "training_passes": "one detached all-hidden matching/completion call, 40 matching proposals; sampled actual reverse prefix; exactly one attached denoiser pass",
         "trajectory_axes": ["branch DIRECT/OWN", "origin H/CORRUPTED", "seed noise 1..K", "target noise 1..K"],
-        "loss_by_branch_noise_fields": ["documents", "complete_ce", "observed_ce", "direct_complete_ce", "direct_log_r", "direct_bound", "own_observed_loss"],
+        "loss_by_branch_noise_fields": ["documents", "complete_ce", "observed_ce", "direct_complete_ce", "direct_log_r", "direct_observed_ce", "own_observed_loss"],
         "attribution_semantics": "positive and conditional EMPTY CE decompose observed CE; complete CE minus observed CE is latent-completion CE, not a gold assertion; no target-count normalization",
         "auxiliary_semantics": "checked-negative weight1; coverage, evidence, same-entity and duplicate retain separate configured coefficients and independent masks; all outside the direct bound",
         "confident_error_semantics": "confidence >0.9 in the Gaussian state; compare seed and attached-input canonical MAP with the same latent completion; prefix recovery is not an assertion of unknown gold",

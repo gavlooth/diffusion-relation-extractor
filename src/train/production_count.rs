@@ -1,17 +1,20 @@
 //! H049 count-node objective of the attached pass (docs/true_soft_diffusion_design.md §23).
 //!
 //! Per document the count node's law is evaluated on the host in f64 from the attached step's
-//! slot masses, root prior and event factors. The loss is
-//!   direct branch: (K/N) [J(shared, sg(count); X) + O(sg(shared), count; B) - sg(O)] + log r(X)/N,
-//!   own branch:    (1/N) O(shared, count; B),
-//! with J = -log P(X | s_j) and O = -log P(B | s_j) (N logical documents, K steps; each branch
-//! is drawn with probability 1/2, hence the factor 2 below). Shared parameters receive the exact
-//! gradient through a linear surrogate in the attached count inputs on both branches and every
-//! document. Count-specific parameters receive O's analytically marginalised gradient (no sampled
-//! completion enters it) only on documents whose count is observed (exhaustive sources); a
-//! partial document's lower limit C >= L truncates its completion and changes no count-specific
-//! parameter or optimizer state (H050). The loss value is unchanged. The circuit's intrinsic
-//! weights receive the same objective's Eq.(9) flows.
+//! slot masses, root prior and event factors. With J = -log P(X | s_j), O = -log P(B | s_j),
+//! N logical documents and K steps (each branch is drawn with probability 1/2, hence the 2):
+//!   direct branch, exhaustive document: (2K/N) [J(shared, sg(count); X) + O(sg(shared), count; B) - sg(O)] + (2/N) log r(X),
+//!   direct branch, partial document:    (2K/N) O(shared, sg(count); B),
+//!   own branch:                         (2/N) O(shared, count on exhaustive documents only; B).
+//! On a partial document the direct term is the observed-event surrogate of H051 (approved D4
+//! deviation, 2026-11-19): the corrupted state still comes from the sampled completion X, but the
+//! unlabelled slots and the gold alternatives are summed out exactly, and log r is not part of it.
+//! It is not the §6 bound. Shared parameters receive the exact gradient through a linear surrogate
+//! in the attached count inputs. Count-specific parameters receive O's analytically marginalised
+//! gradient (no sampled completion enters it) only on documents whose count is observed
+//! (exhaustive sources); a partial document's lower limit C >= L changes no count-specific
+//! parameter or optimizer state (H050). The circuit's intrinsic weights receive the same
+//! objective's Eq.(9) flows: complete-event flows where J is scored, observed-event flows elsewhere.
 use super::*;
 use dre_relations::count_node::CountPosterior;
 use dre_relations::joint_circuit::CountFlowSeeds;
@@ -24,23 +27,25 @@ pub(super) use tuples::TupleScorer;
 /// One document of the attached pass.
 pub(super) struct CountTerm {
     pub row:usize,pub document:usize,
-    /// Direct branch: the clean count C of the completed document X.
-    pub direct:Option<usize>,
+    /// Drawn branch: direct (weight K) or own (weight 1).
+    pub direct:bool,
+    /// Direct branch on an exhaustive document: the completed document's clean count C and log r(X).
+    /// Every other document scores its observed event B (H051).
+    pub complete:Option<(usize,f64)>,
     /// Matched gold facts L (prefix slots 0..L).
     pub facts:usize,
     pub exhaustive:bool,
-    /// log r(X) of the canonical completion (direct branch).
-    pub log_r:f64,
 }
 
-/// Host values of one document at the attached state (natural logarithms).
+/// Host values of one document at the attached state (natural logarithms). `complete` is NaN
+/// where J is not scored.
 #[derive(Clone,Copy,Debug)]
-pub(super) struct CountValues {pub complete:f64,pub observed:f64,pub positive:f64,pub log_r:f64}
+pub(super) struct CountValues {pub complete:f64,pub observed:f64,pub positive:f64}
 
 pub(super) struct CountObjective {
     /// Value-correct attached loss: its value is the weighted objective, its gradient the shared one.
     pub loss:Tensor<1>,
-    pub direct_bound:f64,pub own_loss:f64,
+    pub direct_loss:f64,pub own_loss:f64,
     pub values:Vec<CountValues>,
     /// Reused by tuple auxiliaries at this same attached state, without another host readback.
     pub inputs:Vec<Vec<CountInputs>>,
@@ -93,7 +98,7 @@ pub(super) fn count_objective(step:&dre_relations::TripletStep,sets:&SlotSets,te
     let observed_documents=terms.iter().any(|term|term.exhaustive);
     if observed_documents&&update.gradient.is_empty() {update.gradient=vec![0.0;network.parameters.len()];}
     let steps=dre_relations::triplet_head::TRIPLET_STEPS as f64;let share=2.0/logical_documents.max(1) as f64;
-    let (mut direct_bound,mut own_loss)=(0.0,0.0);let mut values=Vec::with_capacity(terms.len());
+    let (mut direct_loss,mut own_loss)=(0.0,0.0);let mut values=Vec::with_capacity(terms.len());
     for term in terms {
         let inputs=&inputs[term.row][term.document];let count=&counts[term.row][term.document];
         let materialised=inputs.materialised();
@@ -106,7 +111,7 @@ pub(super) fn count_objective(step:&dre_relations::TripletStep,sets:&SlotSets,te
         let positive_nll=-inputs.event_log_probability(&observed.partial);
         if !observed_nll.is_finite() {return Err("non-finite triplet objective: observed count event has zero probability".into());}
         // Count-specific parameters: O's marginalised gradient, only where the count is observed.
-        let weight=share*if term.direct.is_some() {steps} else {1.0};
+        let weight=share*if term.direct {steps} else {1.0};
         if term.exhaustive {
             let observed_gradient=inputs.event_gradient(&observed.exact);
             let soft=count.state.soft_log();
@@ -116,17 +121,21 @@ pub(super) fn count_objective(step:&dre_relations::TripletStep,sets:&SlotSets,te
         update.documents+=1;update.materialised+=materialised as f64;
         if term.exhaustive {update.exhaustive_documents+=1;update.exhaustive_observed_nll+=observed_nll;}
         else {update.partial_documents+=1;update.partial_observed_nll+=observed_nll;}
-        // Shared parameters and intrinsic flows: J on the direct branch, O on the own branch.
-        let (event,uses_complete,complete_nll)=match term.direct {
-            Some(clean)=>{
+        // Shared parameters and intrinsic flows: J where the complete document is scored, else O.
+        let (event,uses_complete,complete_nll)=match term.complete {
+            Some((clean,log_r))=>{
+                if !(term.direct&&term.exhaustive) {return Err("complete direct target on an own-branch or partial document".into());}
                 let event=CountEvent {min:clean,max:clean,prefix:prefix(&complete_group,&complete_rows,clean)?};
                 let nll=-inputs.event_log_probability(&event);
                 if !nll.is_finite() {return Err("non-finite triplet objective: completed document has zero probability".into());}
-                direct_bound+=weight*nll+share*term.log_r;(event,true,nll)
+                direct_loss+=weight*nll+share*log_r;(event,true,nll)
             }
-            None=>{own_loss+=weight*observed_nll;(observed.exact.clone(),false,f64::NAN)}
+            None=>{
+                if term.direct {direct_loss+=weight*observed_nll;} else {own_loss+=weight*observed_nll;}
+                (observed.exact.clone(),false,f64::NAN)
+            }
         };
-        values.push(CountValues {complete:complete_nll,observed:observed_nll,positive:positive_nll,log_r:term.log_r});
+        values.push(CountValues {complete:complete_nll,observed:observed_nll,positive:positive_nll});
         let gradient=inputs.event_gradient(&event);
         let (map,coefficients,seeds)=if uses_complete {(&complete_group,&mut complete_coefficients,&mut complete_seeds)}
             else {(&gold_group,&mut gold_coefficients,&mut gold_seeds)};
@@ -172,7 +181,7 @@ pub(super) fn count_objective(step:&dre_relations::TripletStep,sets:&SlotSets,te
         +attribution("count.root",linear(prepared.root_log_prior(),root,&device));
     if let Some(factors)=complete_factors {surrogate=surrogate+attribution("count.complete",linear(factors,complete_coefficients,&device));}
     if let Some(factors)=gold_factors {surrogate=surrogate+attribution("count.gold",linear(factors,gold_coefficients,&device));}
-    let value=Tensor::<1>::from_data(TensorData::new(vec![(direct_bound+own_loss) as f32],[1]),&device);
+    let value=Tensor::<1>::from_data(TensorData::new(vec![(direct_loss+own_loss) as f32],[1]),&device);
     let loss=surrogate.clone()-surrogate.detach()+value;
     let flows=if flows {
         let shape=[owners,roots,1];
@@ -183,5 +192,5 @@ pub(super) fn count_objective(step:&dre_relations::TripletStep,sets:&SlotSets,te
         Some(step.count_flows(&seeds,&[(complete_tensors,complete_bytes,event_seeds(&complete_seeds,complete_rows.len())),
             (gold_tensors,gold_bytes,event_seeds(&gold_seeds,gold_rows.len()))])?)
     } else {None};
-    Ok(CountObjective {loss,direct_bound,own_loss,values,inputs,flows})
+    Ok(CountObjective {loss,direct_loss,own_loss,values,inputs,flows})
 }

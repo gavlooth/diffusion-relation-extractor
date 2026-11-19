@@ -1,5 +1,6 @@
-//! Frozen canonical completion with direct diffusion-bound and own-exposure objectives.
-//! Source-specific unknown labels are integrated, never asserted as EMPTY.
+//! Frozen canonical completion with direct and own-exposure objectives: the direct branch scores the
+//! diffusion-bound term on exhaustive documents and the observed-event surrogate on partial ones
+//! (H051). Source-specific unknown labels are integrated, never asserted as EMPTY.
 use super::*;
 use burn::tensor::Bool;
 use std::collections::{BTreeMap, BTreeSet};
@@ -996,13 +997,16 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     drop(completion_phase);
     // Product-form corruption at each document's seed time: the count field, then slots below M(c_s).
     let training_draws=training_draws(&documents,&document_keys,rng_seed,step);
+    // H051: the direct branch scores the complete document X only where the count is observed
+    // (exhaustive sources); on partial documents it scores the observed event B at the same state.
+    let complete_target=training_draws.iter().zip(&exhaustive).map(|(draw,&exhaustive)|draw.direct&&exhaustive).collect::<Vec<_>>();
     let mut seed_sizes=sets.sizes.clone();
     for (index,(document,draw)) in documents.iter().zip(&training_draws).enumerate() {
         let count=&mut counts[document.row][document.document];
         let clean_count=clean[index].len();
         count.state=count.state.corrupt(clean_count,draw.seed,&mut CountRandom::new(count.key,rng_seed,COUNT_CORRUPTION_PURPOSE,draw.seed))?;
         let size=SetSize::of(&count.state);
-        seed_sizes[document.row][document.document]=if draw.direct {SetSize{size:size.size.max(clean_count),..size}} else {size};
+        seed_sizes[document.row][document.document]=if complete_target[index] {SetSize{size:size.size.max(clean_count),..size}} else {size};
     }
     let seed_sets=set_source.sets(seed_sizes)?;
     let empty_value=FieldAssignment{relation:no_relation,endpoints:[dre_relations::PointerEndpoint{token:0,byte_offset:0};4]};
@@ -1046,10 +1050,11 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         }}
         (sets,state,pool)=(next,next_state,next_pool);detached_cache.reset_slot_metadata();detached_passes+=1;
     }
-    // The attached set holds every slot its loss reads: 0..max(M, C) direct, 0..max(M, L) own.
-    let minimum=documents.iter().zip(&training_draws).zip(&clean).zip(&gold).fold(
-        physical.placement.iter().map(|row|vec![0;row.len()]).collect::<Vec<_>>(),|mut minimum,(((document,draw),clean),gold)|{
-            minimum[document.row][document.document]=if draw.direct {clean.len()} else {gold.len()};minimum});
+    // The attached set holds every slot its loss reads: 0..max(M, C) where the complete document is
+    // scored, 0..max(M, L) where the observed event is.
+    let minimum=documents.iter().zip(&complete_target).zip(&clean).zip(&gold).fold(
+        physical.placement.iter().map(|row|vec![0;row.len()]).collect::<Vec<_>>(),|mut minimum,(((document,&complete),clean),gold)|{
+            minimum[document.row][document.document]=if complete {clean.len()} else {gold.len()};minimum});
     if let Some(sizes)=extended_sizes(&sets,&minimum) {(sets,state,pool)=sets.moved(&set_source,sizes,&state,&pool)?;}
     let attached_documents=set_documents(&documents,&sets);
     let attached_errors=confident_errors(&state,&sets,&documents,&clean,no_relation)?;
@@ -1080,10 +1085,11 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     let negative_events=partial_negative_events(&sets.context,&attached_documents,&truth,&assignment,&positive_normalizers,queries,normalization_documents);
     let auxiliary_inventory=source_auxiliary_inventory(examples,config,&attached_documents,&sets.context,&gold,&assignment)?;
     let terms=documents.iter().zip(&training_draws).enumerate().map(|(index,(document,draw))|CountTerm{
-        row:document.row,document:document.document,direct:draw.direct.then_some(clean[index].len()),
-        facts:gold[index].len(),exhaustive:exhaustive[index],log_r:if draw.direct {log_r[index]} else {0.0}}).collect::<Vec<_>>();
+        row:document.row,document:document.document,direct:draw.direct,
+        complete:complete_target[index].then_some((clean[index].len(),log_r[index])),
+        facts:gold[index].len(),exhaustive:exhaustive[index]}).collect::<Vec<_>>();
     let mut direct_clean=vec![None;sets.owners()];
-    for ((document,draw),clean) in documents.iter().zip(&training_draws).zip(&clean) {if draw.direct {
+    for ((document,&complete),clean) in documents.iter().zip(&complete_target).zip(&clean) {if complete {
         for (slot,value) in clean.iter().enumerate() {direct_clean[sets.owner(document.row,document.document,slot).expect("clean slots are present")]=Some(value.clone());}
     }}
     let gold_events=prefix_events(&sets);
@@ -1175,7 +1181,7 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
             (M::DuplicateLoss,values[5]),(M::EvidenceLoss,values[6]),(M::QueryRows,query_rows as f32),
             (M::DetachedPasses,detached_passes as f32),(M::ProbabilityClamps,draws.probability_clamps as f32),
             (M::PartialNegativeLoss,values[8]),(M::SourceFalseLoss,values[9]),
-            (M::DirectBound,objective.direct_bound as f32),(M::OwnObservedLoss,objective.own_loss as f32)] {
+            (M::OwnObservedLoss,objective.own_loss as f32)] {
             metric[field as usize]=value;
         }
         let valid=sets.slots.slot_valid.clone().inner().unsqueeze_dim::<3>(2);
@@ -1195,26 +1201,32 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         }}
         for (index,(document,draw)) in attached_documents.iter().zip(&training_draws).enumerate() {
             let values=objective.values[index];
-            let (complete,observed,positive,log_r)=(if draw.direct {values.complete as f32} else {0.0},values.observed as f32,
-                values.positive as f32,values.log_r as f32);
+            let complete_document=complete_target[index];
+            let (complete,observed,positive)=(if complete_document {values.complete as f32} else {0.0},values.observed as f32,
+                values.positive as f32);
+            // The completion entropy is logged for every direct document; log r enters the loss only with J.
+            let log_r=if draw.direct {log_r[index] as f32} else {0.0};
             let weight=1.0/normalization_documents as f32;
-            let direct_ce=if draw.direct {2.0*TRAINING_TIMES as f32*complete*weight}else{0.0};
-            let direct_entropy=if draw.direct {2.0*log_r*weight}else{0.0};
+            let steps=TRAINING_TIMES as f32;
+            let direct_ce=if complete_document {2.0*steps*complete*weight}else{0.0};
+            let direct_entropy=if complete_document {2.0*log_r*weight}else{0.0};
+            let direct_observed=if draw.direct&&!complete_document {2.0*steps*observed*weight}else{0.0};
             let own=if draw.direct {0.0}else{2.0*observed*weight};
             let slots=document.queries.len();let facts=gold[index].len();
             let (empty_targets,unknown)=if exhaustive[index] {(slots-facts,0)} else {(0,slots-facts)};
             for (field,value) in [(M::DirectDocuments,draw.direct as u8 as f32),
                 (M::OwnDocuments,(!draw.direct) as u8 as f32),(M::CompletionEntropy,-log_r*weight),
                 (M::CompleteCe,complete*weight),(M::ObservedCe,observed*weight),
+                (M::DirectCompleteLoss,direct_ce+direct_entropy),(M::DirectObservedLoss,direct_observed),
                 (M::PositiveObservedCe,positive*weight),(M::EmptyObservedCe,(observed-positive)*weight),
-                (M::CompleteMinusObservedCe,if draw.direct {(complete-observed)*weight} else {0.0}),
+                (M::CompleteMinusObservedCe,if complete_document {(complete-observed)*weight} else {0.0}),
                 (M::PositiveTargets,facts as f32),(M::EmptyTargets,empty_targets as f32),(M::UnknownSlots,unknown as f32),
                 (M::RequestedPrefixCalls,draw.prefix() as f32),(M::ExecutedPrefixCalls,executed_prefix[index] as f32)] {
                 metric[field as usize]+=value;
             }
             metric[trajectory_metric_index(draw.direct,draw.origin(),draw.seed,draw.target)]+=1.0;
             for (field,value) in [1.0,complete*weight,observed*weight,direct_ce,direct_entropy,
-                direct_ce+direct_entropy,own].into_iter().enumerate() {
+                direct_observed,own].into_iter().enumerate() {
                 metric[time_loss_metric_index(draw.direct,draw.target,field)]+=value;
             }
         }
