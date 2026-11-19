@@ -35,5 +35,20 @@
     "options_sha256": "4666e032be00cc638be7944c3c231550ee4662c02d78b80eef3236f54787fa54"
   },
   "stop_conditions": "non-finite values, out-of-memory, or Main's word",
+  "restart": {
+    "reason": "run-1 updates 7993-7997 ran the graph key/value backward that walked a slot's own CSR row instead of the queries that read it; on the asymmetric H049 phase-2 graph (with_materialised) unmaterialised slots received unbounded spurious key/value adjoints. Batch 2 (update 7994) at the converted 7992 weights: 472,993 before, 8,690 with 9aba8ba. run-1 is kept and not continued.",
+    "directory": "/home/christos/dre-scratch/experiments/diffusion-basis/run-2",
+    "started": "2026-11-19T16:01:32Z",
+    "start": "converted-7992 (same start manifest)",
+    "binaries": {
+      "source_commit": "9aba8ba7b434ef19e076d4abf507a09ba581fd8f",
+      "prod_train_sha256": "bf59fb398220e2187d28be52940fe5e22ab29c7bacb0b6da1855386876d474b9",
+      "eval_modes_sha256": "c42f71584c16b6969a253f7f4a85fcf79ddaca773d0d6ac5413eae9594a85d7a",
+      "count_score_sha256": "4d56a7dac2d4be049a4e45d96aa8e8668d85f6be354ac7a8509933d54535001a"
+    },
+    "driver": "run-2/train-run.sh (the scheduled-scoring driver, 24-update segments); score lists empty until a native54 validation costs under about 45 minutes (first two documents at 7992 took 212 s and 142 s)",
+    "options": "run-1 options with output = run-2 and profile_phase_sync = true (phase seconds include their GPU work)",
+    "options_sha256": "63108b3db48cb44f08cd5c1596af6f18c52ad0b66d18bf917ba7b3fe0704ba8a"
+  },
   "signature": "Integrator2; binaries, start and scoring schedule RunStart"
 }
