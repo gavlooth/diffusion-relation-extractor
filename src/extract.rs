@@ -125,7 +125,7 @@ impl std::error::Error for ExtractError {}
 pub struct Extractor {
     pub config:RelationExtractorConfig,pub model:RelationExtractor,pub tokenizer:SentencePieceTokenizer,pub ontology:Ontology,
     pub manifest:Option<BundleManifest>,pub entity_facts:Option<Vec<dre_relations::factor_constraints::EntityFacts>>,
-    pub capture_diagnostics:bool,pub record_step_readouts:bool,pub output_schema:Option<String>,device:Device,
+    pub capture_diagnostics:bool,pub record_step_readouts:bool,pub output_schema:Option<String>,pub(crate) device:Device,
     /// H049 count network of the bundle (κ and the count evidence strength).
     pub count_network:CountNetwork,
     pub(crate) oracle_gold_proposals:bool,
