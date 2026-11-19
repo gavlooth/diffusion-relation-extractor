@@ -103,7 +103,8 @@ fn production_update(model:RelationExtractor,config:&RelationExtractorConfig,exa
     assert_eq!(model.denoiser.joint_circuit.initial_log_weights.id,intrinsic_ids[0]);
     assert_eq!(model.denoiser.joint_circuit.transition_log_weights.id,intrinsic_ids[1]);
     assert_ne!(host(model.denoiser.joint_circuit.initial_log_weights.val().inner()),initial_before,
-        "the actual Eq9 update changes initial probabilities");
+        "the actual Eq9 update changes initial probabilities; initial log flows + {:?} - {:?}",
+        host(flows.initial_positive.clone().inner()),host(flows.initial_negative.clone().inner()));
     assert_ne!(host(model.denoiser.joint_circuit.transition_log_weights.val().inner()),transition_before,
         "the actual Eq9 update changes the four-use tied transition");
     (model,values)

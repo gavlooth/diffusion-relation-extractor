@@ -722,17 +722,19 @@ fn partial_documents_do_not_depend_on_completion_draws(device:Device){
     let tokens=example.tokenized.len();
     let width=model.denoiser.relation_mask.val().dims()[0];
     let (tokenizer,_)=dre_text::SentencePieceTokenizer::load(&crate::fixture_tokenizer_config()).unwrap();
-    let relations=model.encode_relations(&tokenizer,&config.ontology.relations,&device).unwrap();
     let network=crate::train::count_network::CountNetwork::initial(width,dre_relations::triplet_head::DOCUMENT_STATES,5017);
     let physical=PlannedMicrobatch{placement:vec![vec![0]],tokens,slots_per_row:2,oversized_document:false};
     let labelled=gold_identities(&example,&config).unwrap().len() as f32;
     let examples=[example];
+    // Each rollout runs its own backward, so each encodes its relation definitions and starts from one device seed.
     let run=|update:usize,completion:u64|{
+        let relations=model.encode_relations(&tokenizer,&config.ontology.relations,&device).unwrap();
+        device.seed(5017);
         let layout=BatchLayout::new(DocumentLayout::packed(vec![vec![tokens]],tokens),&device);
         let source=|phase:f32|Tensor::<3>::from_data(TensorData::new((0..tokens*width)
             .map(|index|(index as f32*0.17+phase).sin()).collect::<Vec<_>>(),[1,tokens,width]),&device).require_grad();
         let encoded=dre_encoder::EncoderOutput{h_early:source(0.1),h_final:source(0.7),relays_final:Tensor::zeros([1,16,4,width],&device)};
-        let result=rollout(&model,&config,&examples,&physical,update,5017,completion,0,layout,encoded,relations.clone(),tokens,&network,
+        let result=rollout(&model,&config,&examples,&physical,update,5017,completion,0,layout,encoded,relations,tokens,&network,
             GradientLifecycle::Streaming).unwrap();
         assert_eq!(result.count.completion_count,0.0,"a partial document draws no completion");
         let metrics=host(result.denoising_metrics.clone().inner());

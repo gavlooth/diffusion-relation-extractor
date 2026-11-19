@@ -73,6 +73,7 @@ pub(super) fn read_facts(readout:&CircuitReadout,facts:&[FactEvent])->Result<Vec
     let mut flush=|owners:&mut Vec<i64>,values:&mut Vec<i64>,groups:&mut Vec<i64>,known:&mut Vec<bool>,bytes:&mut Vec<Vec<[usize;4]>>,group_count:&mut usize|
         ->Result<(),String> {
         if *group_count==0 {return Ok(());}
+        let _phase=dre_core::profile::component("extract_readout_contraction",||device.clone());
         let events=JointGoldEvents::from_host(std::mem::take(owners),std::mem::take(values),std::mem::take(groups),
             std::mem::take(known),*group_count,&device);
         let rows=readout.frame.count_raw_event_factors(&events,bytes).to_data().try_to_vec_as::<f32>().map_err(|error|format!("{error:?}"))?;
@@ -94,6 +95,7 @@ pub(super) fn read_facts(readout:&CircuitReadout,facts:&[FactEvent])->Result<Vec
     flush(&mut owners,&mut values,&mut groups,&mut known,&mut bytes,&mut group_count)?;
     if factors.len()!=facts.len()*slots*roots {return Err("fact readout factors have the wrong shape".into());}
     let materialised=readout.inputs.materialised();
+    let _phase=dre_core::profile::component("extract_readout_inclusion",||device.clone());
     let tails=readout.posterior.log_positive_roots(slots);
     Ok(factors.chunks_exact(slots*roots).map(|fact|{
         // log p_i(g | z): the slot factor against the slot's positive factor.

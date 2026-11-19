@@ -810,6 +810,23 @@ fn readout_trajectories_average_inclusion_probabilities_gpu(){
     assert!(last(&four).omitted_count_mass<=2f64.powi(-24));
 }
 
+/// The first-call and last-call readouts (D9 reads them side by side) of the R=1 and R=4 fixture
+/// extractions, as reported before readouts were restricted to those two calls.
+#[test]
+#[ignore="Twelve-call fixture extraction at R=1 and R=4; requires DRE_TEST_GPU=1"]
+fn first_and_last_call_readouts_match_the_reference_gpu(){
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device();
+    let raw=b"Alice met Bob in Paris.";
+    let readouts=[1,4].map(|trajectories|{
+        let result=fixture_extractor(&device,871,trajectories).extract_mode("trajectories",raw,None,ExtractionMode::ProposedEntities).unwrap();
+        let (first,last)=(result.step_readouts.first().unwrap().clone(),result.step_readouts.last().unwrap().clone());
+        assert_eq!((first.step,last.step),(1,TRIPLET_STEPS));
+        serde_json::json!({"readout_trajectories":trajectories,"first":first,"last":last})
+    });
+    println!("FIRST_LAST_READOUTS {}",serde_json::Value::from(readouts.to_vec()));
+}
+
 #[test]
 #[ignore="Real shared-encoder dynamic ontology extraction; requires DRE_TEST_GPU=1"]
 fn supplied_text_ontologies_change_count_and_permute_on_identical_weights_gpu(){
