@@ -700,7 +700,9 @@ fn rollout_values(model:&RelationExtractor,result:&JointObjective)->Vec<f32>{
 
 /// Design §24.2: on a partial document no tensor that reaches the model depends on a completion
 /// draw. Changing only the completion stream leaves the loss, every logged metric and every
-/// parameter gradient bit-identical, over all four training updates' time draws.
+/// parameter gradient bit-identical, over all four training updates' time draws. With the
+/// previous pass's marginals on (self-conditioned updates) the attached pass holds exactly the
+/// labelled slots, as without them: the first pass's count draw never sizes a partial document.
 #[test]
 fn partial_documents_do_not_depend_on_completion_draws_cube_cpu(){
     let device=Device::cpu().autodiff();
@@ -714,6 +716,7 @@ fn partial_documents_do_not_depend_on_completion_draws_cube_cpu(){
     let relations=model.encode_relations(&tokenizer,&config.ontology.relations,&device).unwrap();
     let network=crate::train::count_network::CountNetwork::initial(width,dre_relations::triplet_head::DOCUMENT_STATES,5017);
     let physical=PlannedMicrobatch{placement:vec![vec![0]],tokens,slots_per_row:2,oversized_document:false};
+    let labelled=gold_identities(&example,&config).unwrap().len() as f32;
     let examples=[example];
     let run=|update:usize,completion:u64|{
         let layout=BatchLayout::new(DocumentLayout::packed(vec![vec![tokens]],tokens),&device);
@@ -723,13 +726,20 @@ fn partial_documents_do_not_depend_on_completion_draws_cube_cpu(){
         let result=rollout(&model,&config,&examples,&physical,update,5017,completion,0,layout,encoded,relations.clone(),tokens,&network,
             GradientLifecycle::Streaming).unwrap();
         assert_eq!(result.count.completion_count,0.0,"a partial document draws no completion");
-        rollout_values(&model,&result)
+        let metrics=host(result.denoising_metrics.clone().inner().flatten::<1>(0,1));
+        ((metrics[DenoisingMetric::SelfConditionedDocuments as usize],metrics[DenoisingMetric::QueryRows as usize]),rollout_values(&model,&result))
     };
+    let (mut conditioned_rows,mut plain_rows)=(Vec::new(),Vec::new());
     for update in 0..4 {
-        let values=run(update,5017);
+        let ((conditioned,rows),values)=run(update,5017);
         assert!(values.iter().all(|value|value.is_finite()));
-        assert_eq!(values,run(update,99),"update {update}: a completion draw reached the model");
+        assert!(rows>=labelled,"update {update}: the attached pass holds the labelled slots");
+        if conditioned>0.0 {conditioned_rows.push(rows);} else {plain_rows.push(rows);}
+        assert_eq!(values,run(update,99).1,"update {update}: a completion draw reached the model");
     }
+    assert!(!conditioned_rows.is_empty()&&!plain_rows.is_empty(),"the four updates include updates with and without the previous marginals");
+    assert!(conditioned_rows.iter().chain(&plain_rows).all(|&rows|rows==plain_rows[0]),
+        "the attached pass's set does not depend on the self-conditioning pass's count draw: {conditioned_rows:?} versus {plain_rows:?}");
 }
 #[cfg(feature="cuda")]
 #[test]

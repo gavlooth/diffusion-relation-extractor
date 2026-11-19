@@ -986,15 +986,17 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         &pair_assignments,&pair_times,&document_keys,rng_seed,44)?;
     pool=pool.carried(&pair_sets.plan,&pair_sets.pool_rows(&sets));sets=pair_sets;detached_cache.reset_slot_metadata();
     drop(first);
-    // The detached pass at S_{j+1} is extraction's call there with the zero input: phase two extends
-    // the set to the drawn count and the count view's marginals are the next pass's input.
+    // The detached pass at S_{j+1} is extraction's call there with the zero input: on exhaustive
+    // documents phase two extends the set to the drawn count, and the count view's marginals are the
+    // next pass's input. A partial document's count is unobserved (§24.2): its set stays at its
+    // labelled slots and its drawn count (keyed by its document, batched with the others) is unused.
     let previous=if training_draws.iter().any(|draw|draw.self_conditioned) {
         let _phase=profile::phase("training_self_condition_step",||device.clone());
         let mut frame=detached_step(&sets,&state,&detached_cache)?;detached_passes+=1;
         let inputs=count_inputs(&frame,&sets,&counts,network)?;
         let (posteriors,draws)=count_draws(&inputs,&counts,rng_seed)?;
         let mut minimum=physical.placement.iter().map(|row|vec![0;row.len()]).collect::<Vec<_>>();
-        for (document,draw) in documents.iter().zip(&training_draws) {if draw.self_conditioned {
+        for ((document,draw),&exhaustive) in documents.iter().zip(&training_draws).zip(&exhaustive) {if draw.self_conditioned&&exhaustive {
             minimum[document.row][document.document]=draws[document.row][document.document].1;
         }}
         if let Some(sizes)=extended_sizes(&sets,&minimum) {
