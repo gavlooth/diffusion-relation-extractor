@@ -9,7 +9,7 @@ use super::*;
 use dre_relations::count_field::{CountLaw,CountRandom};
 use dre_relations::count_node::CountEvent;
 use dre_relations::field_state::{FieldAssignment,FieldState};
-use crate::counted::{COUNT_CORRUPTION_PURPOSE,SlotSets};
+use crate::counted::{COUNT_CORRUPTION_PURPOSE,SlotSets,count_inputs};
 use crate::train::production_loop::gold_likelihood::canonical_gold_prefix;
 
 /// Purpose of the keyed slot corruption noise (training's direct corruption uses the same).

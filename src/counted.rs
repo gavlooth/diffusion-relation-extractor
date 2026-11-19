@@ -168,22 +168,32 @@ pub(crate) fn count_inputs(frame:&TripletStep,sets:&SlotSets,counts:&[Vec<Docume
     }).collect()).collect()
 }
 
-/// The unconstrained count-node law of every document and its draw `(z, C*)`, keyed by the
-/// document and the count's current time.
-pub(crate) fn count_draws(inputs:&[Vec<CountInputs>],counts:&[Vec<DocumentCount>],seed:u64)
-    ->Result<(Vec<Vec<CountPosterior>>,Vec<Vec<(usize,usize)>>),String> {
-    let mut posteriors=Vec::with_capacity(inputs.len());let mut draws=Vec::with_capacity(inputs.len());
-    for (row,counts) in inputs.iter().zip(counts) {
-        let mut row_posteriors=Vec::with_capacity(row.len());let mut row_draws=Vec::with_capacity(row.len());
-        for (inputs,count) in row.iter().zip(counts) {
-            let posterior=inputs.posterior(&CountEvent::unconstrained(inputs.capacity()));
-            let uniform=CountRandom::new(count.key,seed,COUNT_DRAW_PURPOSE,count.state.time()).uniform();
-            row_draws.push(posterior.draw(uniform).ok_or("the count node has no mass")?);
-            row_posteriors.push(posterior);
-        }
-        posteriors.push(row_posteriors);draws.push(row_draws);
+/// A circuit with the count node read on that same frame: every document's inputs and its
+/// unconstrained law P(z, C | s). Phase-two rows change the batch shape, hence float rounding, so
+/// whatever combines the count law with the frame's slot factors (the count view, the inclusion
+/// readout, the gold diagnostics) takes all three from one `CountedFrame`.
+pub(crate) struct CountedFrame {pub frame:TripletStep,pub inputs:Vec<Vec<CountInputs>>,pub posteriors:Vec<Vec<CountPosterior>>}
+impl CountedFrame {
+    pub(crate) fn new(frame:TripletStep,sets:&SlotSets,counts:&[Vec<DocumentCount>],network:&CountNetwork)->Result<Self,String> {
+        let inputs=count_inputs(&frame,sets,counts,network)?;
+        let posteriors=inputs.iter().map(|row|row.iter().map(|inputs|inputs.posterior(&CountEvent::unconstrained(inputs.capacity()))).collect())
+            .collect();
+        Ok(Self{frame,inputs,posteriors})
     }
-    Ok((posteriors,draws))
+    /// The frame conditioned on its own count law (`TripletStep::count_view`).
+    pub(crate) fn view(&self,sets:&SlotSets)->Result<TripletStep,String> {
+        self.frame.count_view(&self.posteriors,&sets.reference,&sets.logical_ids)
+    }
+}
+
+/// Every document's draw `(z, C*)` from its unconstrained law, keyed by the document and the
+/// count's current time.
+pub(crate) fn count_draws(posteriors:&[Vec<CountPosterior>],counts:&[Vec<DocumentCount>],seed:u64)
+    ->Result<Vec<Vec<(usize,usize)>>,String> {
+    posteriors.iter().zip(counts).map(|(row,counts)|row.iter().zip(counts).map(|(posterior,count)|{
+        let uniform=CountRandom::new(count.key,seed,COUNT_DRAW_PURPOSE,count.state.time()).uniform();
+        posterior.draw(uniform).ok_or_else(||"the count node has no mass".to_string())
+    }).collect()).collect()
 }
 
 /// Sizes that also hold slots `0..minimum` (phase 2), or `None` when every set already does.

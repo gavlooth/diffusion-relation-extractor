@@ -57,13 +57,13 @@ fn reverse_calls_case(device:&Device) {
     let mut network=None;
     let mut totals=[Moves::default();2];
     for call in 0..TRIPLET_STEPS {
-        let mut frame=step(&sets,&state,&cache);
-        let network=network.get_or_insert_with(||CountNetwork::initial(WIDTH,frame.prepared().root_states(),5));
+        let first=step(&sets,&state,&cache);
+        let network=network.get_or_insert_with(||CountNetwork::initial(WIDTH,first.prepared().root_states(),5));
         // The count node's law on a padded batch (row sizes differ), then forced counts so that
         // document 0 alternates between every slot and none; at the last call it keeps two.
-        let inputs=count_inputs(&frame,&sets,&counts,network).unwrap();
-        let (posteriors,draws)=count_draws(&inputs,&counts,seed).unwrap();
-        for (row,posterior) in posteriors.iter().enumerate() {
+        let mut counted=CountedFrame::new(first,&sets,&counts,network).unwrap();
+        let draws=count_draws(&counted.posteriors,&counts,seed).unwrap();
+        for (row,posterior) in counted.posteriors.iter().enumerate() {
             let mass=posterior[0].counts();
             assert_eq!(mass.len(),CAPACITY+1);
             assert!((mass.iter().sum::<f64>()-1.0).abs()<1e-9,"row {row}: count law sums to one");
@@ -74,14 +74,15 @@ fn reverse_calls_case(device:&Device) {
         let minimum=forced.iter().map(|&count|vec![count]).collect::<Vec<_>>();
         if let Some(sizes)=extended_sizes(&sets,&minimum) {
             (sets,state,pool)=sets.moved(&source,sizes,&state,&pool).unwrap();
-            cache.reset_slot_metadata();frame=step(&sets,&state,&cache);
+            cache.reset_slot_metadata();counted=CountedFrame::new(step(&sets,&state,&cache),&sets,&counts,network).unwrap();
         }
+        let frame=&counted.frame;
         for row in 0..2 {assert!(sets.sizes[row][0].size>=forced[row],"phase 2 holds every slot below C*");}
         let before=sets.sizes.clone();let times=counts.iter().map(|row|row[0].state.time()).collect::<Vec<_>>();
         // m̂ as training's detached pass and extraction both build it: the count view's circuit
         // marginals, carried to the next slot set by logical slot.
-        let previous=PreviousCall::new(frame.count_view(&posteriors,&sets.reference,&sets.logical_ids).unwrap().self_condition(),&sets);
-        let (next,next_state,next_pool,moves)=reverse_call(&frame,&sets,&state,&pool,&mut counts,&choices,&keys,seed,call,&source).unwrap();
+        let previous=PreviousCall::new(counted.view(&sets).unwrap().self_condition(),&sets);
+        let (next,next_state,next_pool,moves)=reverse_call(frame,&sets,&state,&pool,&mut counts,&choices,&keys,seed,call,&source).unwrap();
         let values=|tensor:Tensor<3>|tensor.to_data().try_to_vec_as::<f32>().unwrap();
         let (read,carried)=(values(previous.condition.relation.clone()),values(previous.on(&next).relation));
         for row in 0..2 {for slot in 0..next.sizes[row][0].size {
@@ -158,4 +159,41 @@ fn phase_two_rows_leave_the_prefix_readout_at_h_unchanged_cube_cpu() {
     let after=slot_zero(&extended,&step(&extended,&extended_state,&cache));
     let change=before.iter().zip(&after).map(|(a,b)|(a-b).abs()).fold(0.0f32,f32::max);
     assert!(change<=1e-6,"slot 0 at H moved when phase-2 rows joined: max change {change}");
+}
+
+/// After phase two a call's count inputs and law are read on the extended frame it reads slot
+/// factors from (review Medium 5), and that law equals the call-one law up to float rounding.
+#[test]
+fn phase_two_reads_the_count_law_on_the_extended_frame_cube_cpu() {
+    let device=Device::cpu();
+    let (head,layout,context)=fixture(&device);
+    let relations=relation_vectors(&device);
+    let source=SetSource{layout:&layout.host,source:&context,allowed:vec![(0,0,vec![0,1]),(1,0,vec![0,1])],
+        labels:LABELS,no_relation:NO_RELATION,device:device.clone()};
+    let mut cache=head.prepare(context.h_final.clone(),context.h_final.clone(),&layout);
+    let counts=[101u64,202].map(|key|vec![DocumentCount::hidden(CAPACITY,vec![0.25;WIDTH],2,key).unwrap()]).to_vec();
+    let sets=source.sets(counts.iter().map(|row|vec![SetSize::of(&row[0].state)]).collect()).unwrap();
+    let state=sets.hidden_state(&source).unwrap();
+    let pool=GpuCandidatePool::new(&sets.plan,NO_RELATION,&device);
+    let step=|sets:&SlotSets,state:&FieldState,cache:&dre_relations::TripletSourceCache|head.step(&sets.plan,&sets.slots,cache,
+        &sets.context,&relations,&sets.domains,state,&sets.reference,None).unwrap();
+    let frame=step(&sets,&state,&cache);
+    let network=CountNetwork::initial(WIDTH,frame.prepared().root_states(),5);
+    let first=CountedFrame::new(frame,&sets,&counts,&network).unwrap();
+    let sizes=extended_sizes(&sets,&[vec![CAPACITY],vec![0]]).expect("document 0 grows to the drawn count");
+    let (extended,extended_state,_)=sets.moved(&source,sizes,&state,&pool).unwrap();
+    cache.reset_slot_metadata();
+    let frame=step(&extended,&extended_state,&cache);
+    let expected=count_inputs(&frame,&extended,&counts,&network).unwrap();
+    let counted=CountedFrame::new(frame,&extended,&counts,&network).unwrap();
+    assert_eq!(counted.inputs,expected,"the inputs are the extended frame's");
+    for row in 0..2 {
+        let inputs=&counted.inputs[row][0];
+        assert_eq!(counted.posteriors[row][0],inputs.posterior(&CountEvent::unconstrained(inputs.capacity())),"the law is the extended inputs' law");
+        for (a,b) in counted.posteriors[row][0].counts().iter().zip(first.posteriors[row][0].counts()) {
+            assert!((a-b).abs()<=1e-6,"row {row}: phase-two rows moved the count law: {a} against {b}");
+        }
+    }
+    let view=counted.view(&extended).unwrap();
+    assert_eq!(view.hidden.dims()[1],counted.frame.hidden.dims()[1],"the view is the extended frame's");
 }

@@ -14,9 +14,8 @@ use dre_relations::count_field::CountRandom;
 use dre_relations::field_state::{FieldAssignment,FieldState};
 use dre_relations::triplet::{TripletCandidate,TripletValue,probability_with_roundoff};
 use dre_relations::triplet_head::{TripletDenoiserConfig,TripletStep,TRIPLET_STEPS};
-use crate::counted::{DocumentCount,PreviousCall,SetSize,SetSource,SlotSets,count_draws,count_inputs,extended_sizes,reverse_call};
+use crate::counted::{CountedFrame,DocumentCount,PreviousCall,SetSize,SetSource,SlotSets,count_draws,extended_sizes,reverse_call};
 use crate::train::count_network::{CountNetwork,pooled_document_features};
-use dre_relations::count_node::{CountInputs,CountPosterior};
 use dre_relations::triplet_head::GpuCandidatePool;
 use dre_relations::same_entity::{LinkMention,PreparedLinkMentions};
 use dre_relations::duplicate_fact::{FactLocation,duplicate_geometry};
@@ -377,23 +376,26 @@ impl Extractor {
                 cache.reset_slot_metadata();
                 // S1 self-conditioning (design §7): each call reads its own trajectory's previous call's
                 // circuit marginals as a separate query input; call one reads none.
-                let mut frame=self.model.denoiser.step_with(&chain.sets.plan,&chain.sets.slots,&cache,&chain.sets.context,relations,&chain.sets.domains,
+                let frame=self.model.denoiser.step_with(&chain.sets.plan,&chain.sets.slots,&cache,&chain.sets.context,relations,&chain.sets.domains,
                     &chain.state,&chain.sets.reference,supplied.as_deref(),chain.previous.as_ref().map(|call|call.on(&chain.sets)).as_ref())
                     .map_err(ExtractError::Output)?;
                 let materialised=chain.sets.sizes[0][0].materialised;
-                let inputs=count_inputs(&frame,&chain.sets,&chain.counts,&self.count_network).map_err(ExtractError::Output)?;
-                let (posteriors,draws)=count_draws(&inputs,&chain.counts,seed).map_err(ExtractError::Output)?;
+                let mut counted=CountedFrame::new(frame,&chain.sets,&chain.counts,&self.count_network).map_err(ExtractError::Output)?;
+                let draws=count_draws(&counted.posteriors,&chain.counts,seed).map_err(ExtractError::Output)?;
                 let drawn=draws[0][0].1;
                 // Phase 2: slots M..C* join this call without a state; materialised slots do not read them.
+                // The count law is read again on the extended frame, so the call's view, readout and
+                // diagnostics combine it with slot factors of one frame.
                 if let Some(sizes)=extended_sizes(&chain.sets,&[vec![drawn]]) {
                     (chain.sets,chain.state,chain.pool)=chain.sets.moved(&set_source,sizes,&chain.state,&chain.pool).map_err(ExtractError::Output)?;
                     cache.reset_slot_metadata();
-                    frame=self.model.denoiser.step_with(&chain.sets.plan,&chain.sets.slots,&cache,&chain.sets.context,relations,&chain.sets.domains,
+                    let frame=self.model.denoiser.step_with(&chain.sets.plan,&chain.sets.slots,&cache,&chain.sets.context,relations,&chain.sets.domains,
                         &chain.state,&chain.sets.reference,supplied.as_deref(),chain.previous.as_ref().map(|call|call.on(&chain.sets)).as_ref())
                         .map_err(ExtractError::Output)?;
+                    counted=CountedFrame::new(frame,&chain.sets,&chain.counts,&self.count_network).map_err(ExtractError::Output)?;
                 }
                 let q=chain.sets.owners();
-                let view=frame.count_view(&posteriors,&chain.sets.reference,&chain.sets.logical_ids).map_err(ExtractError::Output)?;
+                let view=counted.view(&chain.sets).map_err(ExtractError::Output)?;
                 let feedback=self.model.denoiser.propose(&view,&chain.sets.context,&mut chain.pool,&chain.keys,&chain.sets.logical_ids,
                     seed,step,last).map_err(ExtractError::Output)?;
                 // Executed slot-steps and `refinement.slots` both describe trajectory 0's chain, so
@@ -408,7 +410,7 @@ impl Extractor {
                     let feedback_counts=Tensor::cat(vec![feedback.invalid_draws,feedback.rejection_counts,
                         feedback.valid_unique_candidates,feedback.valid_modal_proposals],0)
                         .to_data().try_to_vec_as::<i64>().map_err(|error|ExtractError::Output(error.to_string()))?;
-                    let count_mean=posteriors[0][0].counts().iter().enumerate().map(|(count,p)|count as f64*p).sum();
+                    let count_mean=counted.posteriors[0][0].counts().iter().enumerate().map(|(count,p)|count as f64*p).sum();
                     refinement.steps.push(StepStatistics{step:step+1,executed_slots:q as u64,
                         invalid_draws:feedback_counts[0] as u64,total_draws:feedback.total_draws as u64,
                         unsupported_token_byte_draws:feedback_counts[1] as u64,invalid_raw_span_draws:feedback_counts[2] as u64,
@@ -428,10 +430,11 @@ impl Extractor {
                             let diagnostic_frame=self.model.denoiser.step_with(&diagnostic.plan,&diagnostic.slots,&cache,&diagnostic.context,relations,
                                 &diagnostic.domains,&diagnostic_state,&diagnostic.reference,supplied.as_deref(),
                                 chain.previous.as_ref().map(|call|call.on(&diagnostic)).as_ref()).map_err(ExtractError::Output)?;
-                            let diagnostic_view=diagnostic_frame.count_view(&posteriors,&diagnostic.reference,&diagnostic.logical_ids).map_err(ExtractError::Output)?;
+                            let measured=CountedFrame::new(diagnostic_frame,&diagnostic,&chain.counts,&self.count_network).map_err(ExtractError::Output)?;
+                            let diagnostic_view=measured.view(&diagnostic).map_err(ExtractError::Output)?;
                             run.add_seconds(started.elapsed().as_secs_f64());
-                            run.measure(step+1,&diagnostic_frame,&diagnostic_view,&diagnostic_pool,&diagnostic.context,&inputs[0][0]);
-                        }else{run.measure(step+1,&frame,&view,&chain.pool,&chain.sets.context,&inputs[0][0]);}
+                            run.measure(step+1,&measured.frame,&diagnostic_view,&diagnostic_pool,&diagnostic.context,&measured.inputs[0][0]);
+                        }else{run.measure(step+1,&counted.frame,&view,&chain.pool,&chain.sets.context,&counted.inputs[0][0]);}
                         // D6 sampler comparison, no gradient, exhaustive documents: the chain's state against
                         // a forward corruption of the gold document at this call's noise level (zero
                         // self-conditioning input), and the recovery of that gold document from it.
@@ -455,11 +458,10 @@ impl Extractor {
                             cache.reset_slot_metadata();
                             let forward_frame=self.model.denoiser.step(&forward_sets.plan,&forward_sets.slots,&cache,&forward_sets.context,relations,
                                 &forward_sets.domains,&forward_state,&forward_sets.reference,supplied.as_deref()).map_err(ExtractError::Output)?;
-                            let forward_inputs=count_inputs(&forward_frame,&forward_sets,&forward,&self.count_network).map_err(ExtractError::Output)?;
-                            let (forward_posteriors,_)=count_draws(&forward_inputs,&forward,seed).map_err(ExtractError::Output)?;
-                            let forward_mean=forward_posteriors[0][0].counts().iter().enumerate().map(|(count,p)|count as f64*p).sum();
+                            let forward_counted=CountedFrame::new(forward_frame,&forward_sets,&forward,&self.count_network).map_err(ExtractError::Output)?;
+                            let forward_mean=forward_counted.posteriors[0][0].counts().iter().enumerate().map(|(count,p)|count as f64*p).sum();
                             let forward_statistics=state_statistics(&forward_state,&forward_sets,ontology.no_relation,forward_mean)?;
-                            run.measure_sampler(chain_statistics,forward_statistics,&forward_frame,&forward_inputs[0][0]);
+                            run.measure_sampler(chain_statistics,forward_statistics,&forward_counted.frame,&forward_counted.inputs[0][0]);
                             run.add_seconds(started.elapsed().as_secs_f64());
                         }
                     }
@@ -467,30 +469,27 @@ impl Extractor {
                 refinement.steps.last_mut().expect("current step").sampled_positive_slots+=drawn as u64;
                 // The readout's slots cover the count law (design §24.3): extend this call's set while
                 // P(C > S | s) exceeds the f32 roundoff of a reported probability.
-                let posterior=posteriors.into_iter().next().and_then(|row|row.into_iter().next()).expect("one document");
-                let inputs=inputs.into_iter().next().and_then(|row|row.into_iter().next()).expect("one document");
                 let size=chain.sets.sizes[0][0];
-                let covering=dre_relations::fact_inclusion::covering_slots(&posterior,size.size,inclusion::log_omitted_tolerance());
+                let covering=dre_relations::fact_inclusion::covering_slots(&counted.posteriors[0][0],size.size,inclusion::log_omitted_tolerance());
                 let extended=if read&&covering>size.size {
                     let (sets,state,_)=chain.sets.moved(&set_source,vec![vec![SetSize{size:covering,..size}]],&chain.state,&chain.pool)
                         .map_err(ExtractError::Output)?;
                     cache.reset_slot_metadata();
                     let frame=self.model.denoiser.step_with(&sets.plan,&sets.slots,&cache,&sets.context,relations,&sets.domains,&state,&sets.reference,
                         supplied.as_deref(),chain.previous.as_ref().map(|call|call.on(&sets)).as_ref()).map_err(ExtractError::Output)?;
-                    let inputs=count_inputs(&frame,&sets,&chain.counts,&self.count_network).map_err(ExtractError::Output)?
-                        .remove(0).remove(0);
-                    Some((sets,frame,inputs))
+                    let counted=CountedFrame::new(frame,&sets,&chain.counts,&self.count_network).map_err(ExtractError::Output)?;
+                    Some((sets,counted))
                 }else{None};
                 let previous=(!last).then(||PreviousCall::new(view.self_condition(),&chain.sets));
-                calls.push(Call{frame,inputs,posterior,draw:draws[0][0],extended,previous});
+                calls.push(Call{counted,draw:draws[0][0],extended,previous});
             }
             if read {
                 let call=self.read_call(&source,&chains,&calls,ontology,provided,oracle.as_ref().filter(|_|last))?;
                 let statistics=refinement.steps.last_mut().expect("current step");
                 call.record(statistics);
                 if last {terminal=Some(call);} else {
-                    let (frame,_)=calls[0].reporting(&chains[0]);
-                    let (selection,_)=self.project_final(&source,&offsets,&encoded.h_final,frame,&call.inventory,threshold,provided,facts,
+                    let (counted,_)=calls[0].reporting(&chains[0]);
+                    let (selection,_)=self.project_final(&source,&offsets,&encoded.h_final,&counted.frame,&call.inventory,threshold,provided,facts,
                         &ontology.solver,&mut EntityLinkCache::default(),&mut DuplicateCache::default())?;
                     let selected=selection.chosen;
                     if let Some(run)=gold_likelihood.as_mut(){run.measure_projection(step+1,&call.proposed_values,&call.scored(),&selected,threshold);}
@@ -501,8 +500,7 @@ impl Extractor {
                 #[cfg(test)]
                 if !self.diagnostic_gold.is_empty(){
                     let (call,chain)=(&calls[0],&chains[0]);
-                    let view=call.frame.count_view(&[vec![call.posterior.clone()]],&chain.sets.reference,&chain.sets.logical_ids)
-                        .map_err(ExtractError::Output)?;
+                    let view=call.counted.view(&chain.sets).map_err(ExtractError::Output)?;
                     let scores=view.score_candidate_pool(&chain.pool);
                     integration_probe=Some(integration_probe::measure(&view,&chain.pool,&scores,&self.diagnostic_gold,
                         &chains[0].sets.context,&chains[0].sets.reference,ontology.no_relation)?);
@@ -511,7 +509,7 @@ impl Extractor {
                 break;
             }
             for (trajectory,(chain,call)) in chains.iter_mut().zip(calls).enumerate() {
-                let (next,next_state,next_pool,moves)=reverse_call(&call.frame,&chain.sets,&chain.state,&chain.pool,&mut chain.counts,
+                let (next,next_state,next_pool,moves)=reverse_call(&call.counted.frame,&chain.sets,&chain.state,&chain.pool,&mut chain.counts,
                     &[vec![Some(call.draw)]],&chain.keys,seed,step,&set_source).map_err(ExtractError::Output)?;
                 // The candidate union holds everything proposed so far (§24.3): facts proposed on slots
                 // this bridge removes stay candidates as facts, not as slot rows.
@@ -529,7 +527,8 @@ impl Extractor {
         let call=terminal.expect("all denoising steps");
         let calls=terminal_calls.expect("the last call's frames");
         refinement.oracle=call.oracle.clone();
-        let (frame,reporting)=calls[0].reporting(&chains[0]);
+        let (counted,reporting)=calls[0].reporting(&chains[0]);
+        let frame=&counted.frame;
         let context=&reporting.context;
         let labels=&ontology.labels;
         let pool=&call.inventory;
@@ -643,20 +642,18 @@ fn supplied_span_coordinates(context:&SourcePointerContext,entities:&[EntityMent
 struct Chain {keys:Vec<Vec<u64>>,counts:Vec<Vec<DocumentCount>>,sets:SlotSets,state:FieldState,pool:GpuCandidatePool,previous:Option<PreviousCall>,
     dropped:Vec<TripletCandidate>}
 
-/// One trajectory's call: its circuit, count-node inputs and law, the drawn (root, count), when
-/// the call's slots did not cover the count law the readout extension, and the marginals the
-/// next call reads (none at the last call).
-struct Call {frame:TripletStep,inputs:CountInputs,posterior:CountPosterior,draw:(usize,usize),
-    extended:Option<(SlotSets,TripletStep,CountInputs)>,previous:Option<PreviousCall>}
+/// One trajectory's call: its circuit with the count law read on it, the drawn (root, count), when
+/// the call's slots did not cover the count law the readout extension, and the marginals the next
+/// call reads (none at the last call).
+struct Call {counted:CountedFrame,draw:(usize,usize),extended:Option<(SlotSets,CountedFrame)>,previous:Option<PreviousCall>}
 impl Call {
-    /// The readout circuit and its slot set.
-    fn reporting<'a>(&'a self,chain:&'a Chain)->(&'a TripletStep,&'a SlotSets) {
-        match &self.extended {Some((sets,frame,_))=>(frame,sets),None=>(&self.frame,&chain.sets)}
+    /// The readout circuit, with its count law, and its slot set.
+    fn reporting<'a>(&'a self,chain:&'a Chain)->(&'a CountedFrame,&'a SlotSets) {
+        match &self.extended {Some((sets,counted))=>(counted,sets),None=>(&self.counted,&chain.sets)}
     }
     fn readout<'a>(&'a self,chain:&'a Chain)->inclusion::CircuitReadout<'a> {
-        let (frame,sets)=self.reporting(chain);
-        let inputs=self.extended.as_ref().map_or(&self.inputs,|(_,_,inputs)|inputs);
-        inclusion::CircuitReadout{frame,inputs,posterior:&self.posterior,
+        let (counted,sets)=self.reporting(chain);
+        inclusion::CircuitReadout{frame:&counted.frame,inputs:&counted.inputs[0][0],posterior:&counted.posteriors[0][0],
             owners:(0..sets.sizes[0][0].size).map(|slot|sets.owner(0,0,slot).expect("readout slot is present")).collect()}
     }
 }
@@ -735,8 +732,8 @@ impl Extractor {
             .collect::<Result<Vec<_>,_>>().map_err(ExtractError::Output)?;
         let (means,variance)=inclusion::average(&readouts);
         let reporting=calls[0].readout(&chains[0]);
-        let (frame,sets)=calls[0].reporting(&chains[0]);
-        let view=frame.count_view(&[vec![calls[0].posterior.clone()]],&sets.reference,&sets.logical_ids).map_err(ExtractError::Output)?;
+        let (counted,sets)=calls[0].reporting(&chains[0]);
+        let view=counted.view(sets).map_err(ExtractError::Output)?;
         let (relation,_)=view.prepared().conditional_log_marginals(false);
         let (relation,_)=bounded_probability_readout(relation.exp().to_data().try_to_vec_as::<f32>()
             .map_err(|error|ExtractError::Output(error.to_string()))?)?;
@@ -749,7 +746,7 @@ impl Extractor {
                 evidence:Vec::new(),byte_offsets:candidate.byte_offsets}
         }).collect();
         let slots=reporting.owners.len();
-        let positive_mass=calls[0].posterior.log_positive_roots(slots).iter()
+        let positive_mass=reporting.posterior.log_positive_roots(slots).iter()
             .map(|row|dre_relations::count_field::log_sum_exp(row.iter().copied()).exp()).sum();
         let omitted=readouts.iter().flatten().map(|readout|readout.log_omitted).fold(f64::NEG_INFINITY,f64::max).exp();
         Ok(CallReadout{inventory:terminal::inventory(source,decisions,&ontology.labels,&ontology.allowed,ontology.no_relation),

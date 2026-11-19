@@ -11,7 +11,7 @@ use dre_relations::triplet::{RawSpan, TripletCandidate, TripletValue};
 use dre_relations::field_state::{FieldAssignment,FieldReference,FieldState};
 use crate::extract::DuplicateRow;
 use crate::train::count_network::{CountNetwork,pooled_document_features};
-use crate::counted::{COUNT_COMPLETION_PURPOSE,COUNT_CORRUPTION_PURPOSE,DocumentCount,PreviousCall,SetSize,SetSource,SlotSets,
+use crate::counted::{COUNT_COMPLETION_PURPOSE,COUNT_CORRUPTION_PURPOSE,CountedFrame,DocumentCount,PreviousCall,SetSize,SetSource,SlotSets,
     CleanTarget,bridge_call,count_draws,count_inputs,extended_sizes};
 use dre_relations::count_field::CountRandom;
 use dre_relations::count_node::{CountEvent,CountInputs};
@@ -1005,19 +1005,20 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     // labelled slots and its drawn count (keyed by its document, batched with the others) is unused.
     let previous=if training_draws.iter().any(|draw|draw.self_conditioned) {
         let _phase=profile::phase("training_self_condition_step",||device.clone());
-        let mut frame=detached_step(&sets,&state,&detached_cache)?;detached_passes+=1;
-        let inputs=count_inputs(&frame,&sets,&counts,network)?;
-        let (posteriors,draws)=count_draws(&inputs,&counts,rng_seed)?;
+        let mut counted=CountedFrame::new(detached_step(&sets,&state,&detached_cache)?,&sets,&counts,network)?;detached_passes+=1;
+        let draws=count_draws(&counted.posteriors,&counts,rng_seed)?;
         let mut minimum=physical.placement.iter().map(|row|vec![0;row.len()]).collect::<Vec<_>>();
         for ((document,draw),&exhaustive) in documents.iter().zip(&training_draws).zip(&exhaustive) {if draw.self_conditioned&&exhaustive {
             minimum[document.row][document.document]=draws[document.row][document.document].1;
         }}
+        // As in extraction, the count law is read again on the extended frame its view combines it with.
         if let Some(sizes)=extended_sizes(&sets,&minimum) {
             (sets,state,pool)=sets.moved(&set_source,sizes,&state,&pool)?;
-            detached_cache.reset_slot_metadata();frame=detached_step(&sets,&state,&detached_cache)?;detached_passes+=1;
+            detached_cache.reset_slot_metadata();
+            counted=CountedFrame::new(detached_step(&sets,&state,&detached_cache)?,&sets,&counts,network)?;detached_passes+=1;
         }
         result.count.slot_calls+=sets.plan.slot_count();
-        let view=frame.count_view(&posteriors,&sets.reference,&sets.logical_ids)?;
+        let view=counted.view(&sets)?;
         Some(PreviousCall::new(view.self_condition(),&sets))
     } else {None};
     // The bridge reads the clean value of every slot below C, so those slots must be present.
