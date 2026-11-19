@@ -85,6 +85,9 @@ impl TripletStep {
         }
         let [batch,queries,_]=self.hidden.dims();let mut known=gold.known_fields().to_vec();let mut rows=EventRows::new();
         let mut observed=BTreeSet::new();
+        // Every legal alias of one raw offset; the lookup scans the row's tokens, and an event set
+        // repeats few raw offsets over many owners and alternatives.
+        let mut aliases_at=BTreeMap::<(usize,usize,usize),Vec<PointerEndpoint>>::new();
         for (event,alternatives) in bytes.iter().enumerate() {
             let group=gold.alternative_groups()[event] as usize;let owner=gold.queries()[event] as usize;
             if owner>=batch*queries {return Err("observed event owner is outside source slots".into());}
@@ -122,7 +125,7 @@ impl TripletStep {
                     let endpoint=PointerEndpoint {token:tuple[field+1] as usize,byte_offset:if mask[field+1]{bytes[field]}else{0}};
                     if mask[field+1]&&self.context.legal(row,query,endpoint) {
                         if let Some(raw)=self.context.raw_offset(row,endpoint) {
-                            return self.context.endpoints(row,document,raw);
+                            return aliases_at.entry((row,document,raw)).or_insert_with(||self.context.endpoints(row,document,raw)).clone();
                         }
                     }
                     vec![endpoint]

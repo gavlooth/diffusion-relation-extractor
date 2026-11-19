@@ -13,8 +13,9 @@ use dre_relations::fact_inclusion::{log_inclusion,log_mean_probability};
 use dre_relations::joint_circuit::JointGoldEvents;
 use dre_relations::triplet_head::TripletStep;
 
-/// Alternative rows per event contraction (the indexed contraction keeps about 0.5 KiB per row).
-const EVENT_ROWS_PER_CALL:usize=65536;
+/// Alternative rows per event contraction, contracted as one tile: one launch sequence per call
+/// instead of one per 2048 rows (the values do not depend on the tile).
+const EVENT_ROWS_PER_CALL:usize=262144;
 const CIRCUIT_FIELDS:usize=5;
 
 /// Counts above the computed slots are omitted only while their mass stays below the f32 unit
@@ -76,7 +77,8 @@ pub(super) fn read_facts(readout:&CircuitReadout,facts:&[FactEvent])->Result<Vec
         let _phase=dre_core::profile::component("extract_readout_contraction",||device.clone());
         let events=JointGoldEvents::from_host(std::mem::take(owners),std::mem::take(values),std::mem::take(groups),
             std::mem::take(known),*group_count,&device);
-        let rows=readout.frame.count_raw_event_factors(&events,bytes).to_data().try_to_vec_as::<f32>().map_err(|error|format!("{error:?}"))?;
+        let rows=readout.frame.count_raw_event_factors_tiled(&events,bytes,EVENT_ROWS_PER_CALL).to_data().try_to_vec_as::<f32>()
+            .map_err(|error|format!("{error:?}"))?;
         factors.extend(rows.into_iter().map(f64::from));
         bytes.clear();*group_count=0;Ok(())
     };

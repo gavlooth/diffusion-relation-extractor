@@ -131,7 +131,7 @@ fn supplied_count_factor_case(device: &Device) {
     let mut total = [f64::NEG_INFINITY; 2];
     for relation in [1i64, 2] {
         let event = JointGoldEvents::from_host(vec![0], vec![relation, 0, 0, 0, 0], vec![0], vec![true; 5], 1, device);
-        let values = host(&strict.count_event_factors(&event, &Tensor::zeros([1], device)));
+        let values = host(&strict.count_event_factors(&event, &Tensor::zeros([1], device), crate::joint_circuit::EVENT_TILE_ROWS));
         for z in 0..2 { total[z] = crate::count_node::log_add(total[z], values[z]); }
     }
     for value in total { close(value, 0.0, 3e-5); }

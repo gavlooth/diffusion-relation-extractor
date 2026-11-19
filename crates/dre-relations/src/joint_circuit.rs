@@ -39,6 +39,8 @@ use crate::pointer::SourcePointerContext;
 pub const CIRCUIT_FIELDS: usize = 5;
 /// Only negative NLLs within this numerical window may become probability one.
 pub const EVENT_NLL_ROUNDOFF_TOLERANCE: f64 = 1.0e-5;
+/// Alternative rows per indexed event contraction tile in training and likelihood terms.
+pub const EVENT_TILE_ROWS: usize = 2048;
 
 fn nll_roundoff_with_mask<const D: usize>(value: Tensor<D>) -> (Tensor<D>, Tensor<1, Int>, Tensor<D, Bool>) {
     let roundoff = value.clone().inner().lower_elem(0.0)
@@ -1956,14 +1958,16 @@ impl PreparedSharedRoot {
     }
 
     /// Per-group, per-root positive event mass divided by the owner's evidence-free positive
-    /// mass, `[groups,Z]`: the count node's prefix factor for a matched gold slot.
-    pub fn count_event_factors(&self,gold:&JointGoldEvents,log_factors:&Tensor<1>)->Tensor<2> {
+    /// mass, `[groups,Z]`: the count node's prefix factor for a matched gold slot. Alternatives are
+    /// contracted in tiles of at most `row_limit` rows; every row is contracted on its own, so the
+    /// tile only bounds transient memory and the number of kernel launches.
+    pub fn count_event_factors(&self,gold:&JointGoldEvents,log_factors:&Tensor<1>,row_limit:usize)->Tensor<2> {
         let (batch,queries,states)=self.root.call.shape();
         let branches=self.root.document_logits.dims()[2];let device=self.root.call.initial.device();
         if gold.groups==0{return Tensor::zeros([0,branches],&device);}
         let owner=int(gold.host_owner.iter().map(|&owner|owner as i32).collect(),[gold.groups],&device);
         let rho=self.rho.clone().reshape([batch*queries,branches,states]).select(0,owner.clone());
-        let events=self.event_messages(gold,log_factors);
+        let events=self.event_messages_tiled(gold,log_factors,row_limit);
         let mass=crate::circuit_event_reduce::axis(rho.clone()+events.reshape([gold.groups,1,states]),2).reshape([gold.groups,branches]);
         let base=self.base_positive_mass().reshape([batch*queries,states]).select(0,owner);
         let normalizer=crate::circuit_event_reduce::axis(rho+base.reshape([gold.groups,1,states]),2).reshape([gold.groups,branches]);
@@ -2297,7 +2301,7 @@ impl PreparedSharedRoot {
     /// One indexed contraction for complete, partial and supplied-span events.
     /// Only live alternative rows enter the kernels; owner banks remain shared.
     fn event_messages(&self,gold:&JointGoldEvents,log_factors:&Tensor<1>)->LogValue<2> {
-        self.event_messages_tiled(gold,log_factors,2048)
+        self.event_messages_tiled(gold,log_factors,EVENT_TILE_ROWS)
     }
 
     fn event_messages_tiled(&self,gold:&JointGoldEvents,log_factors:&Tensor<1>,row_limit:usize)->LogValue<2> {
