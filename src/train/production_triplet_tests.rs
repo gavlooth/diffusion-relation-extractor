@@ -67,6 +67,10 @@ fn dynamic_noise_metrics_preserve_additive_document_counts_cpu(){
 }
 
 fn alternative(tokens:[usize;5],bytes:[usize;4])->RawAlternative{RawAlternative{tokens,bytes}}
+/// `count` labelled facts on the prefix; only their number matters to the negative inventory.
+fn labelled(count:usize)->Vec<GoldTriplet>{
+    vec![GoldTriplet{label:1,alternatives:vec![alternative([1,0,0,0,0],[0;4])],evidence:Vec::new()};count]
+}
 fn relation_vectors(count:usize,hidden:usize,device:&Device)->Tensor<2>{
     Tensor::from_data(TensorData::new((0..count*hidden).map(|index|
         ((index+1) as f32*0.37).sin()).collect::<Vec<_>>(),[count,hidden]),device)
@@ -422,7 +426,7 @@ fn duplicate_raw_aliases_share_training_and_extraction_features_cpu() {
         let candidates=gold_candidates(&context,&document,&target);
         retained.push(candidates[0].tokens);
         let inventory=source_auxiliary_inventory(std::slice::from_ref(&example),&config,std::slice::from_ref(&document),
-            &context,&[vec![target]],&[vec![0]]).unwrap();
+            &context,&[vec![target]]).unwrap();
         let extraction=crate::extract::extraction_duplicate_rows(&dre_text::SourceText::new("ab"),&offsets,
             candidates.iter().map(|candidate|{
                 let TripletValue::Fact{subject,object,..}=candidate.value else{unreachable!()};
@@ -938,7 +942,7 @@ fn uploaded_source_truth_matches_native_judgements_and_partial_complement_gpu(){
     let rated=source_truth(&documents,&[example.clone()],&config,2,&device).unwrap();
     assert_eq!(source_false_masks(&pool,&rated[0]).0.to_data().try_to_vec_as::<bool>().unwrap(),
         vec![false,false,false,false,false,false,true,false,false,false]);
-    let mut events=partial_negative_events(&context,&documents,&rated,&[vec![0]],&[1],2,1);
+    let mut events=partial_negative_events(&context,&documents,&rated,&[labelled(1)],2,1);
     // Unretained impossible coordinates must never reach an event evaluator.
     // This row is deliberately outside every source/byte address domain.
     events.owners=Tensor::cat(vec![events.owners,Tensor::<1,Int>::ones([1],&device)],0);
@@ -981,7 +985,7 @@ fn uploaded_source_truth_matches_native_judgements_and_partial_complement_gpu(){
             assert!((a-e).abs()<5e-4*(1.0+e.abs()),"{name}: {a} != {e}");
         }
     }
-    let matched=partial_negative_events(&context,&documents,&rated,&[vec![1]],&[1],2,1);
+    let matched=partial_negative_events(&context,&documents,&rated,&[labelled(2)],2,1);
     let empty_loss=partial_negative_tuple_loss(&test_count_scorer(&step,&plan,&context),&pool,&matched,None).unwrap();
     assert!(!empty_loss.is_tracked(),"empty selection builds no zero-contribution graph");
     assert_eq!(host(empty_loss),vec![0.0]);
@@ -1070,7 +1074,7 @@ fn audited_webred_negative_only_predicate_supervises_tuple_complement_gpu() {
     ]);
     assert_eq!(source_false_masks(&pool, &truth[0]).0.to_data().try_to_vec_as::<bool>().unwrap(),
         vec![false, true, false, false, false, true, false, false]);
-    let negatives = partial_negative_events(&context, &documents, &truth, &[vec![]], &[1], 2, 1);
+    let negatives = partial_negative_events(&context, &documents, &truth, &[labelled(0)], 2, 1);
     assert_eq!(negatives.group_count, 2, "each unmatched owner retains only the rated false tuple");
     let domains = crate::schema_domain::relation_domains(&config, &plan, &[(0, 0, "webred")], &device).unwrap();
     let cache = head.prepare(source.clone(), source, &layout);
@@ -1120,7 +1124,7 @@ fn checked_training_negatives_penalize_only_the_exact_assertion_gpu() {
     let after = source_truth(&documents, std::slice::from_ref(&example), &config, 2, &device).unwrap();
     assert_eq!(source_false_masks(&pool, &after[0]).0.to_data().try_to_vec_as::<bool>().unwrap(),
         vec![false,false,true,false,false,false,true,false]);
-    let negatives = partial_negative_events(&context, &documents, &after, &[vec![0]], &[1], 2, 1);
+    let negatives = partial_negative_events(&context, &documents, &after, &[labelled(1)], 2, 1);
     assert_eq!(negatives.group_count, 1);
     let domains = crate::schema_domain::relation_domains(&config, &plan, &[(0,0,"redfm")], &device).unwrap();
     let cache = head.prepare(source.clone(), source, &layout);
@@ -1183,6 +1187,78 @@ fn primary_assignment_refinement_improves_moves_swaps_and_rejects_nonfinite_cpu(
         [0, 1] => 4.0, [1, 0] => 2.0, [1, 2] => 0.0, [2, 1] => f64::NAN, _ => 5.0,
     };
     assert_eq!(improve_assignment(&costs, vec![0, 1], objective), vec![1, 2]);
+}
+
+/// Review finding 6 fixture: "Alice founded Acme. Bob." with a fourth entity whose first mention
+/// equals Bob's, and five facts given in `order` (indices into the annotation list below).
+fn source_order_example(order:&[usize])->(ProductionExample,RelationExtractorConfig){
+    let (mut example,config)=super::super::exp004_tests::example();
+    let span=|start:usize,end:usize|crate::data::Span{start,end,text:example.record.text[start..end].to_owned(),annotation_surfaceform:None};
+    let mut extra=example.record.entities[2].clone();
+    extra.id=3;extra.mentions=vec![span(21,23),span(20,23)];
+    example.record.entities.push(extra);
+    let template=example.record.relations[0].clone();
+    let pairs=[(2,0),(0,1),(3,1),(1,2),(2,1)];
+    example.record.relations=order.iter().map(|&index|crate::data::Relation{subject:pairs[index].0,object:pairs[index].1,..template.clone()}).collect();
+    (example,config)
+}
+
+/// The example's source context on `rows` packed copies of it, with hidden values shifted by `phase`.
+fn source_order_context(example:&ProductionExample,copies:usize,phase:f32,device:&Device)->(SourcePointerContext,usize){
+    let head=fixture(device,2).0;
+    let tokens=example.tokenized.len();
+    let offsets=example.tokenized.tokens().iter().map(|token|(token.raw.start(),token.raw.end())).collect::<Vec<_>>();
+    let layout=BatchLayout::new(DocumentLayout::packed(vec![vec![tokens;copies]],tokens*copies),device);
+    let plan=SlotPlan::queries(&layout.host,&[vec![1;copies]]).unwrap();
+    let source=Tensor::<3>::from_data(TensorData::new((0..tokens*copies*4).map(|index|(index as f32*0.23+phase).sin()).collect::<Vec<_>>(),
+        [1,tokens*copies,4]),device);
+    let documents=(0..copies).map(|document|SourcePointerDocument{row:0,document,first_token:document*tokens,
+        text:&example.record.text,token_offsets:&offsets}).collect::<Vec<_>>();
+    let classes=dre_relations::source_byte_bucket(offsets.iter().map(|&(start,end)|end-start+1).max().unwrap());
+    (SourcePointerContext::new_padded(&plan,source,&documents,head.pointer_head.none.val(),classes).unwrap(),tokens)
+}
+
+/// Raw (subject, object) byte spans of every alternative of each gold fact, in prefix order.
+fn source_order_spans(example:&ProductionExample,config:&RelationExtractorConfig,context:&SourcePointerContext,
+    document:usize,first_token:usize)->Vec<(usize,BTreeSet<[usize;4]>)>{
+    let document=Document{example:0,row:0,document,first_token,queries:0..triplet_slot_count(example)};
+    gold_triplets(example,config,context,&document).unwrap().into_iter().map(|target|(target.label,target.alternatives.iter().map(|alternative|
+        std::array::from_fn(|field|context.raw_offset(0,dre_relations::PointerEndpoint{token:alternative.tokens[field+1],
+            byte_offset:alternative.bytes[field]}).unwrap())).collect())).collect()
+}
+
+#[test]
+fn gold_facts_take_the_prefix_in_source_order_cpu(){
+    let device=Device::cpu();
+    let (example,config)=source_order_example(&[0,1,2,3,4]);
+    let label=gold_identities(&example,&config).unwrap()[0][2];
+    // Subject first mention, object first mention, predicate; entity 3 ties Bob (entity 2) on its
+    // first mention (20,23) and loses on its complete mention list [(20,23),(21,23)] > [(20,23)].
+    let expected=[[0,1,label],[1,2,label],[2,0,label],[2,1,label],[3,1,label]];
+    for order in [[0,1,2,3,4],[4,3,2,1,0],[2,4,0,3,1],[3,0,4,1,2]] {
+        let (permuted,_)=source_order_example(&order);
+        assert_eq!(gold_identities(&permuted,&config).unwrap(),expected,"annotation order {order:?} changed the source order");
+    }
+    // The order and each slot's alias event read only the source: other hidden values (weights)
+    // and another packing position give the same raw facts on the same prefix slots.
+    let (single,_)=source_order_context(&example,1,0.0,&device);
+    let (shifted,_)=source_order_context(&example,1,1.3,&device);
+    let (packed,tokens)=source_order_context(&example,2,0.0,&device);
+    let reference=source_order_spans(&example,&config,&single,0,0);
+    assert_eq!(source_order_spans(&example,&config,&shifted,0,0),reference);
+    assert_eq!(source_order_spans(&example,&config,&packed,1,tokens),reference);
+    // Every slot keeps its complete alias event: all grounded subject mentions times all grounded
+    // object mentions.
+    for ((_,spans),[subject,object,_]) in reference.iter().zip(expected) {
+        let grounded=|entity:usize|example.record.entities[entity].mentions.iter()
+            .filter(|mention|!single.span_endpoints(0,0,mention.start,mention.end).is_empty())
+            .map(|mention|(mention.start,mention.end)).collect::<Vec<_>>();
+        let pairs=grounded(subject).into_iter().flat_map(|s|grounded(object).into_iter().map(move|o|[s.0,s.1,o.0,o.1]))
+            .collect::<BTreeSet<_>>();
+        assert!(!pairs.is_empty());
+        assert_eq!(spans,&pairs,"fact ({subject},{object}) lost a mention alternative");
+    }
+    assert!(reference[4].1.len()>=reference[3].1.len(),"entity 3's extra mention adds its own alternatives");
 }
 
 

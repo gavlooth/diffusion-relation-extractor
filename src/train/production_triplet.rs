@@ -128,17 +128,31 @@ impl RawEvents {
     }
 }
 
-/// Distinct positive gold identities `[subject entity, object entity, label]` in annotation order.
+/// Distinct positive gold identities `[subject entity, object entity, label]` in the fixed source
+/// order of the gold facts (review finding 6): first subject mention, first object mention (byte
+/// start, then end), the native predicate ID, then the complete sorted mention lists and the entity
+/// indices as the final tie-break. The order reads only the record, never model weights or packing.
+/// Gold fact i takes prefix slot i. On a partial document the labelled facts are one ordered
+/// subsequence of the complete sorted set with unknown gaps, not its prefix.
 fn gold_identities(example: &ProductionExample, config: &RelationExtractorConfig) -> Result<Vec<[usize; 3]>, String> {
+    let record = &example.record;
+    let mentions = |entity: usize| record.entities.get(entity).map(|entity| {
+        let mut spans = entity.mentions.iter().map(|mention| (mention.start, mention.end)).collect::<Vec<_>>();
+        spans.sort_unstable(); spans
+    }).filter(|spans| !spans.is_empty())
+        .ok_or_else(|| format!("gold endpoint outside entity inventory or without a mention in {}", record.id));
     let mut identities = BTreeSet::new();
     let mut ordered = Vec::new();
-    for relation in &example.record.relations {
+    for relation in &record.relations {
         let label = crate::schema_domain::native_label_index(config,&example.output_schema,&relation.label)
-            .map_err(|error|format!("{} in {}",error,example.record.id))?;
+            .map_err(|error|format!("{} in {}",error,record.id))?;
         if label == config.no_relation_label() || !identities.insert((relation.subject, relation.object, label)) { continue; }
-        ordered.push([relation.subject, relation.object, label]);
+        let (subject, object) = (mentions(relation.subject)?, mentions(relation.object)?);
+        ordered.push(((subject[0], object[0], relation.label.as_str(), subject, object, relation.subject, relation.object),
+            [relation.subject, relation.object, label]));
     }
-    Ok(ordered)
+    ordered.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    Ok(ordered.into_iter().map(|(_, identity)| identity).collect())
 }
 
 fn gold_triplets(example: &ProductionExample, config: &RelationExtractorConfig,
@@ -192,12 +206,10 @@ fn match_complete_costs(costs: &[Vec<f64>]) -> Result<Vec<usize>, String> {
 /// A rated pair in a partial source is not an exhaustive negative document inventory.
 fn unmatched_empty_known(source: &str) -> bool { source == "redocred" }
 
-/// H049 (design §23): gold facts on the prefix. Event i is the fact matched to slot i, at
-/// `owner(i)`; `assignment[target]` is the fact's prefix slot (a permutation of 0..L).
-fn push_prefix_events(events: &mut RawEvents, gold: &[GoldTriplet], assignment: &[usize], owner: impl Fn(usize) -> usize) {
-    let mut by_slot = vec![usize::MAX; gold.len()];
-    for (target, &slot) in assignment.iter().enumerate() { by_slot[slot] = target; }
-    for (slot, &target) in by_slot.iter().enumerate() { events.push(owner(slot), &gold[target].alternatives, false); }
+/// H049 (design §23): gold facts on the prefix in source order; event i is gold fact i on prefix
+/// slot i, at `owner(i)`.
+fn push_prefix_events(events: &mut RawEvents, gold: &[GoldTriplet], owner: impl Fn(usize) -> usize) {
+    for (slot, target) in gold.iter().enumerate() { events.push(owner(slot), &target.alternatives, false); }
 }
 
 /// One document's observed count events: `partial` = {C >= L, slot i in gold event i for i < L};
@@ -360,17 +372,17 @@ fn state_error_flags(state: &FieldState, targets: &Tensor<2,Int>, valid: &Tensor
 }
 
 fn coverage_loss(step: &dre_relations::triplet_head::TripletStep, documents: &[Document],
-    gold: &[Vec<GoldTriplet>], assignment: &[Vec<usize>], known_documents: usize) -> Tensor<1> {
+    gold: &[Vec<GoldTriplet>], known_documents: usize) -> Tensor<1> {
     use burn::tensor::activation::log_softmax;
     let device = step.hidden.device();
     let [batch, slots, classes] = step.token_logits[0].dims();
     let mut owners = Vec::new();
     let mut targets = Vec::new();
     let mut ranges = Vec::new();
-    for ((document, document_targets), queries) in documents.iter().zip(gold).zip(assignment) {
+    for (document, document_targets) in documents.iter().zip(gold) {
         if document_targets.is_empty() { continue; }
         let first = targets.len();
-        for (target, &query) in document_targets.iter().zip(queries) {
+        for (query, target) in document_targets.iter().enumerate() {
             owners.push((document.row * slots + document.queries.start + query) as i32);
             targets.push(target);
         }
@@ -909,26 +921,20 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     let mut sets=set_source.sets(sizes)?;
     let mut state=sets.hidden_state(&set_source)?;
     let mut first={
-        let _phase=profile::phase("detached_matching_step",||device.clone());
+        let _phase=profile::phase("detached_hidden_step",||device.clone());
         detached_step(&sets,&state,&detached_cache)?
     };
+    // The source-false and explicit partial-negative auxiliaries score these retained proposals;
+    // gold-to-slot assignment no longer reads them (gold facts take the prefix in source order).
     let mut pool=dre_relations::triplet_head::GpuCandidatePool::new(&sets.plan,no_relation,&encoded.h_final.clone().inner().device());
     let draws={
-        let _phase=profile::phase("matching_proposals",||device.clone());
+        let _phase=profile::phase("auxiliary_proposals",||device.clone());
         detached.denoiser.propose_with_draws(&first,&sets.context,&mut pool,&document_keys,&sets.logical_ids,rng_seed,0,false,40)?
-    };
-    // Gold facts take the prefix slots 0..L; the matching is frozen before completion and corruption.
-    let prefix_documents=set_documents(&documents,&sets).into_iter().zip(&gold)
-        .map(|(document,gold)|Document{queries:document.queries.start..document.queries.start+gold.len(),..document}).collect::<Vec<_>>();
-    let assignment=if gold.iter().all(Vec::is_empty){gold.iter().map(|_|Vec::new()).collect()}else{
-        let inventory=matching_inventory(&sets.context,&prefix_documents,&gold,sets.plan.slots_per_row());
-        let roots=first.candidate_root_log_ratios(&pool,&inventory.records);
-        matching(&first,&prefix_documents,&gold,examples,&inventory,&roots)?
     };
     let prefix_events=|sets:&SlotSets|{
         let mut events=RawEvents::default();
-        for ((document,gold),assignment) in documents.iter().zip(&gold).zip(&assignment) {
-            push_prefix_events(&mut events,gold,assignment,|slot|sets.owner(document.row,document.document,slot).expect("prefix slots are present"));
+        for (document,gold) in documents.iter().zip(&gold) {
+            push_prefix_events(&mut events,gold,|slot|sets.owner(document.row,document.document,slot).expect("prefix slots are present"));
         }
         events
     };
@@ -1081,9 +1087,8 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         profile::phase_values("training_document_draw",&identity);
     }
     let truth = source_truth(&attached_documents, examples, config, queries, device)?;
-    let positive_normalizers=gold.iter().map(|gold|gold.len().max(1)).collect::<Vec<_>>();
-    let negative_events=partial_negative_events(&sets.context,&attached_documents,&truth,&assignment,&positive_normalizers,queries,normalization_documents);
-    let auxiliary_inventory=source_auxiliary_inventory(examples,config,&attached_documents,&sets.context,&gold,&assignment)?;
+    let negative_events=partial_negative_events(&sets.context,&attached_documents,&truth,&gold,queries,normalization_documents);
+    let auxiliary_inventory=source_auxiliary_inventory(examples,config,&attached_documents,&sets.context,&gold)?;
     let terms=documents.iter().zip(&training_draws).enumerate().map(|(index,(document,draw))|CountTerm{
         row:document.row,document:document.document,direct:draw.direct,
         complete:complete_target[index].then_some((clean[index].len(),log_r[index])),
@@ -1150,11 +1155,11 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         let negative=partial_negative.clone()+source_negative.clone();
         let coverage={
             let _phase=profile::phase("denoising_pass.coverage",||device.clone());
-            attribution("coverage",coverage_loss(&step,&attached_documents,&gold,&assignment,normalization_documents)*config.train.span_coverage_loss_weight)
+            attribution("coverage",coverage_loss(&step,&attached_documents,&gold,normalization_documents)*config.train.span_coverage_loss_weight)
         };
         let evidence=attribution("evidence",{let _phase=profile::phase("step.evidence_loss",||device.clone());
             evidence_loss(model,config,&cache,&context,&auxiliary_view,&attached_documents,&gold,
-                &assignment,normalization_documents)}*config.train.evidence_loss_weight);
+                normalization_documents)}*config.train.evidence_loss_weight);
         let (entity,duplicate,_,_)={let _phase=profile::phase("step.terminal_losses",||device.clone());
             terminal_auxiliaries(model, &context, &auxiliary_view,
                 &auxiliary_inventory, normalization_documents)};
@@ -1365,12 +1370,11 @@ struct AuxiliaryDocument {
 }
 
 fn source_auxiliary_inventory(examples: &[ProductionExample], config: &RelationExtractorConfig,
-    documents: &[Document], context: &SourcePointerContext, gold: &[Vec<GoldTriplet>],
-    assignments: &[Vec<usize>]) -> Result<Vec<AuxiliaryDocument>, String> {
+    documents: &[Document], context: &SourcePointerContext, gold: &[Vec<GoldTriplet>]) -> Result<Vec<AuxiliaryDocument>, String> {
     use dre_relations::same_entity::{LinkBatch, link_targets};
     use dre_relations::duplicate_fact::{FactLocation, GoldTriple, duplicate_geometry, duplicate_targets};
     let device = context.h_final.device();
-    documents.iter().zip(gold).zip(assignments).map(|((document, targets), assignment)| {
+    documents.iter().zip(gold).map(|(document, targets)| {
         let example = &examples[document.example];
         let mentions = example.record.entities.iter().flat_map(|entity| entity.mentions.iter()
             .map(|mention| (mention.start, mention.end))).collect();
@@ -1378,7 +1382,7 @@ fn source_auxiliary_inventory(examples: &[ProductionExample], config: &RelationE
         let links = LinkBatch::within_documents(mentions).map_err(|error| error.to_string())?;
         let link_targets = link_targets(&links, &identities);
         let (mut rows, mut locations, mut identities) = (Vec::new(), Vec::new(), Vec::new());
-        for (target, &local) in targets.iter().zip(assignment) {
+        for (local, target) in targets.iter().enumerate() {
             let aliases = gold_candidates(context, document, target);
             let Some(first) = aliases.first() else { continue; };
             let TripletValue::Fact { subject: anchor_subject, object: anchor_object, .. } = first.value else { unreachable!() };
@@ -1479,15 +1483,15 @@ fn detached_duplicate_base(source: Tensor<3>, hidden: Tensor<3>,
 fn evidence_loss(model: &RelationExtractor, config: &RelationExtractorConfig,
     cache: &dre_relations::triplet_head::TripletSourceCache, context: &SourcePointerContext,
     step: &dre_relations::triplet_head::TripletStep, documents: &[Document],
-    gold: &[Vec<GoldTriplet>], assignment: &[Vec<usize>], known_documents: usize) -> Tensor<1> {
+    gold: &[Vec<GoldTriplet>], known_documents: usize) -> Tensor<1> {
     use dre_relations::triplet::{TripletCandidate, TripletValue, RawSpan};
     use dre_relations::pointer::PointerEndpoint;
     use burn::tensor::activation::log_softmax;
     let [batch, slots, _] = step.hidden.dims();
     let device = step.hidden.device();
     let mut candidates = vec![None; batch * slots];
-    for ((document, targets), queries) in documents.iter().zip(gold).zip(assignment) {
-        for (target, &query) in targets.iter().zip(queries) {
+    for (document, targets) in documents.iter().zip(gold) {
+        for (query, target) in targets.iter().enumerate() {
             if target.evidence.is_empty() { continue; }
             let alternative = &target.alternatives[0];
             let endpoints: [PointerEndpoint; 4] = std::array::from_fn(|field| PointerEndpoint {
@@ -1504,10 +1508,10 @@ fn evidence_loss(model: &RelationExtractor, config: &RelationExtractorConfig,
     let (start, end) = model.denoiser.evidence_for_candidates(cache, context, step, &candidates, config.no_relation_label());
     let (start, end) = (log_softmax(start, 2), log_softmax(end, 2));
     let mut loss = Tensor::zeros([1], &device);
-    for ((document, targets), queries) in documents.iter().zip(gold).zip(assignment) {
+    for (document, targets) in documents.iter().zip(gold) {
         let count = targets.iter().filter(|target| !target.evidence.is_empty()).count();
         if count == 0 { continue; }
-        for (target, &query) in targets.iter().zip(queries) {
+        for (query, target) in targets.iter().enumerate() {
             if target.evidence.is_empty() { continue; }
             let query = document.queries.start + query;
             let alternatives = target.evidence.iter().map(|&(a,b)| {
@@ -1539,21 +1543,22 @@ struct PartialNegativeEvents {
     document_groups:Vec<std::ops::Range<usize>>,
 }
 
+/// Explicit partial-source negatives on every slot above the gold prefix 0..L.
 fn partial_negative_events(context: &SourcePointerContext, documents: &[Document], truth: &[SourceTruth],
-    assignments: &[Vec<usize>], normalizers: &[usize], slots: usize, logical_documents: usize) -> PartialNegativeEvents {
+    gold: &[Vec<GoldTriplet>], slots: usize, logical_documents: usize) -> PartialNegativeEvents {
     let device = context.h_final.device();
     let (mut owners, mut values, mut weights) = (Vec::new(), Vec::new(), Vec::new());
     let mut document_groups=Vec::with_capacity(documents.len());
-    for (((document, truth), assignment), &normalizer) in documents.iter().zip(truth).zip(assignments).zip(normalizers) {
+    for ((document, truth), gold) in documents.iter().zip(truth).zip(gold) {
         let first=owners.len();
         if truth.exhaustive {document_groups.push(first..first);continue;}
-        let matched = assignment.iter().copied().collect::<BTreeSet<_>>();
+        let normalizer = gold.len().max(1);
         for tuple in &truth.negative_values {
             let subjects = context.span_endpoints(document.row, document.document, tuple[0], tuple[1]);
             let objects = context.span_endpoints(document.row, document.document, tuple[2], tuple[3]);
             if subjects.is_empty() || objects.is_empty() { continue; }
             for (local, query) in document.queries.clone().enumerate() {
-                if matched.contains(&local) { continue; }
+                if local < gold.len() { continue; }
                 let owner = document.row * slots + query;
                 owners.push(owner as i64); values.push(*tuple);
                 weights.push((1.0 / (normalizer * logical_documents.max(1)) as f64) as f32);

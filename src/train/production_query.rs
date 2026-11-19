@@ -92,10 +92,10 @@ pub(super) fn denoising_values_report<T: Copy + Into<f64>>(v: &[T]) -> Value {
 pub(super) fn denoising_report(values: &[f64; JOINT_METRIC_VALUES]) -> Value {
     json!({"denoising_pass": denoising_values_report(values),
         "main_objective_semantics": "document mean; direct Bernoulli half: 2*(K*complete canonical document CE + frozen log r) on exhaustive documents and 2*K*observed canonical event CE on partial documents (H051 observed-event surrogate, not the section 6 bound); own Bernoulli half: 2*observed canonical document CE; not an exact ELBO",
-        "completion_semantics": "detached all-hidden whole-document circuit conditioned jointly on fixed matched B; canonical aliases and shared root summed; unknown slots sampled, not asserted as EMPTY",
+        "completion_semantics": "detached all-hidden whole-document circuit conditioned jointly on B with gold facts on the prefix in fixed source order; canonical aliases and shared root summed; unknown slots sampled, not asserted as EMPTY",
         "field_components": ["R", "SS", "SE", "OS", "OE"],
         "field_time_coordinates": ["j/K", "a", "sigma"],
-        "training_passes": "one detached all-hidden matching/completion call, 40 matching proposals; sampled actual reverse prefix; exactly one attached denoiser pass",
+        "training_passes": "one detached all-hidden completion call with 40 auxiliary proposals per slot (no gold matching); sampled actual reverse prefix; exactly one attached denoiser pass",
         "trajectory_axes": ["branch DIRECT/OWN", "origin H/CORRUPTED", "seed noise 1..K", "target noise 1..K"],
         "loss_by_branch_noise_fields": ["documents", "complete_ce", "observed_ce", "direct_complete_ce", "direct_log_r", "direct_observed_ce", "own_observed_loss"],
         "attribution_semantics": "positive and conditional EMPTY CE decompose observed CE; complete CE minus observed CE is latent-completion CE, not a gold assertion; no target-count normalization",
