@@ -434,7 +434,8 @@ pub(crate) fn verified_training_resume(dir:&Path,manifest:&BundleManifest)
     let scalars = optimizer.scalars().clone();
     let moments = optimizer.into_tensors().map_err(|error|BundleError::Weights(error.to_string()))?;
     match manifest.ablation_switches.get("model").map(String::as_str) {
-        Some(identity) if identity==crate::config::TRIPLET_MODEL => {
+        // v11 has the same native optimizer ABI; it is read only as `convert_bundle current`'s source.
+        Some(identity) if identity==crate::config::TRIPLET_MODEL||identity==crate::config::PREVIOUS_TRIPLET_MODEL => {
             if manifest.ablation_switches.get("intrinsic_circuit_optimizer").map(String::as_str)
                 !=Some(crate::config::CIRCUIT_OPTIMIZER_POLICY) {
                 return Err(BundleError::Format("native intrinsic optimizer identity differs".into()));
