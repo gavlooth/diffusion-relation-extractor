@@ -215,19 +215,21 @@ impl TripletStep {
     /// materialised slot carries its evidence and an unmaterialised one its bare positive leaf
     /// probability (design §23). Attached when this step is.
     pub fn count_raw_event_factors(&self,gold:&JointGoldEvents,byte_alternatives:&[Vec<[usize;4]>])->Tensor<2> {
-        self.count_raw_event_factors_tiled(gold,byte_alternatives,crate::joint_circuit::EVENT_TILE_ROWS)
-    }
-    /// `count_raw_event_factors` contracted in tiles of at most `row_limit` alternative rows; the
-    /// values do not depend on the tile.
-    pub fn count_raw_event_factors_tiled(&self,gold:&JointGoldEvents,byte_alternatives:&[Vec<[usize;4]>],row_limit:usize)->Tensor<2> {
-        let phase=|name:&'static str|dre_core::profile::component(name,||self.hidden.device());
-        let canonical=phase("count_factors_canonical_events");
+        let canonical=dre_core::profile::component("count_factors_canonical_events",||self.hidden.device());
         let (gold,bytes)=self.canonical_raw_events(gold,byte_alternatives).expect("valid canonical count event metadata");
         drop(canonical);
+        self.count_canonical_event_factors(&gold,&bytes,crate::joint_circuit::EVENT_TILE_ROWS)
+    }
+    /// `count_raw_event_factors` of complete events that already list every legal token/byte alias
+    /// of their raw spans, group by group in token order with sorted byte alternatives (the alias
+    /// closure is the identity on them, so it is not recomputed), contracted in tiles of at most
+    /// `row_limit` alternative rows; the values do not depend on the tile.
+    pub fn count_canonical_event_factors(&self,gold:&JointGoldEvents,byte_alternatives:&[Vec<[usize;4]>],row_limit:usize)->Tensor<2> {
+        let phase=|name:&'static str|dre_core::profile::component(name,||self.hidden.device());
         let raw=phase("count_factors_raw_log_factors");
-        let factors=self.raw_log_factors(&gold,&bytes);
+        let factors=self.raw_log_factors(gold,byte_alternatives);
         drop(raw);
         let _contraction=phase("count_factors_contraction");
-        self.prepared().count_event_factors(&gold,&factors,row_limit)
+        self.prepared().count_event_factors(gold,&factors,row_limit)
     }
 }

@@ -24,7 +24,9 @@ const CIRCUIT_FIELDS:usize=5;
 pub(super) fn log_omitted_tolerance()->f64 {-24.0*std::f64::consts::LN_2}
 
 /// One canonical fact's disjoint alternatives as complete raw events: every token encoding with
-/// its byte alternatives, for every subject mention times every object mention.
+/// its byte alternatives, for every subject mention times every object mention. The rows are the
+/// whole legal alias closure of the fact's raw spans in token order with sorted bytes, so the
+/// circuit reads them without closing them again (`count_canonical_event_factors`).
 #[derive(Debug,Clone,PartialEq)]
 pub(super) struct FactEvent {rows:Vec<([usize;CIRCUIT_FIELDS],Vec<[usize;4]>)>}
 
@@ -77,7 +79,7 @@ pub(super) fn read_facts(readout:&CircuitReadout,facts:&[FactEvent])->Result<Vec
         let _phase=dre_core::profile::component("extract_readout_contraction",||device.clone());
         let events=JointGoldEvents::from_host(std::mem::take(owners),std::mem::take(values),std::mem::take(groups),
             std::mem::take(known),*group_count,&device);
-        let rows=readout.frame.count_raw_event_factors_tiled(&events,bytes,EVENT_ROWS_PER_CALL).to_data().try_to_vec_as::<f32>()
+        let rows=readout.frame.count_canonical_event_factors(&events,bytes,EVENT_ROWS_PER_CALL).to_data().try_to_vec_as::<f32>()
             .map_err(|error|format!("{error:?}"))?;
         factors.extend(rows.into_iter().map(f64::from));
         bytes.clear();*group_count=0;Ok(())
