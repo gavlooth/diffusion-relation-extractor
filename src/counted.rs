@@ -340,6 +340,10 @@ pub(crate) fn reverse_call(counted:&CountedFrame,sets:&SlotSets,state:&MaskedSta
             None=>SetSize{size:size.size,rows:size.size},
         };
         reveal.trimmed=sizes[row][document].size<size.size;
+        // Fields newly revealed above the new upper limit are implied EMPTY and leave the set with their slots.
+        if let Some(upper)=upper {
+            reveal.revealed-=newly.iter().filter(|&&(r,d,owner,_,_)|(r,d)==(row,document)&&sets.logical_ids[owner]>upper).count();
+        }
         if let Some((slot,fields))=first {beyond.push((row,document,slot,fields));}
     }
     // δ of the newly revealed fields, read on the same circuit with every chosen field revealed.

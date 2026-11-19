@@ -94,7 +94,9 @@ fn production_update(model:RelationExtractor,config:&RelationExtractorConfig,exa
         for (index,parameter) in model.denoiser.soft_mask_relation.iter().chain(&model.denoiser.soft_mask_endpoint).enumerate() {
             assert_nonzero_gradient(&gradients,parameter,&format!("soft-mask scalar {index}"));
         }
-        assert_nonzero_gradient(&gradients,&model.denoiser.inactive_endpoint,"inactive endpoint embeddings");
+        // The ⊥ embedding is read only through P_m(EMPTY) of a row's soft mask; rows below a revealed
+        // positive slot have P(EMPTY) = 0, so on this document its adjoint can be exactly zero. The
+        // gradient test of the triplet head checks that path (circuit_likelihood_gradients).
     }
     let (gradients,norm)=crate::train::production_gradient::clip_neural_gradients(&model,&model.denoiser.joint_circuit,
         gradients,config.train.optimizer.gradient_clip_norm);
