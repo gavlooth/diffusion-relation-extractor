@@ -105,7 +105,7 @@ impl RefinementDiagnostics {
     }
     pub fn report(&self)->Value{
         json!({"slots":self.slots,"mean_executed_steps":(self.slots>0).then(||self.executed_step_sum as f64/self.slots as f64),
-            "steps":self.steps,"semantics":"twelve_soft_masked_calls;joint_circuit_draw;bernoulli_one_over_j_reveals;previous_call_soft_mask_full_support;count_limits_from_revealed_relations",
+            "steps":self.steps,"semantics":"twelve_soft_masked_calls;joint_circuit_draw;bernoulli_one_over_j_reveal_count;top_n_by_exact_leave_one_out_or_marginal_with_remasking;previous_call_soft_mask_full_support;count_limits_from_revealed_relations;dependence_score_diagnostic_only",
             "probability_clamps":self.steps.iter().map(|step|step.probability_clamps).sum::<u64>(),
             "candidate_selection":crate::config::CANDIDATE_SELECTION_POLICY,
             "candidate_score":"inclusion_probability_of_the_canonical_fact_anywhere_in_the_document_under_the_call_circuit_and_count_node;mean_over_independent_trajectories_in_probability_space;top_k_of_largest_expected_f1_under_the_count_law;candidates_are_the_union_over_calls_and_trajectories",
