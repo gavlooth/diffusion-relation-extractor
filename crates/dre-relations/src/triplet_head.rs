@@ -488,7 +488,8 @@ impl TripletDenoiser {
         let device=context.values.device();let no_relation=state.no_relation;
         let revealed=state.revealed_mask().float();
         let column=|value:&Tensor<3>,field:usize|value.clone().slice([0..batch,0..queries,field..field+1]);
-        let mask=state.soft_mask();
+        // Detached values on this step's device kind (a first pass may run without autodiff).
+        let mask=state.soft_mask().map(|mask|mask.for_device(device.is_autodiff()));let mask=mask.as_ref();
         let (lambda,present)=match mask {
             Some(mask)=>{
                 if mask.relation.dims()!=[batch,queries,labels]||mask.byte.dims()!=[batch,queries,4,classes]
