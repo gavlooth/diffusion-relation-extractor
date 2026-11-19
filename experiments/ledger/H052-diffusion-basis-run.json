@@ -21,17 +21,19 @@
     "next_step": 7992
   },
   "binaries": {
-    "source_commit": "8dd8ad902a8945c3a5ab0a3e2c535af5c4ff5cd1",
-    "prod_train_sha256": "b69db07f473a249a25800bf74a694907493138ab155fe160dd5bd54bb1af8003",
-    "eval_modes_sha256": "f9e1a9399e137da363f0f0596c73322bb09138f1b417045ba669c4771e72c916",
-    "count_score_sha256": "f6725977f27623dd747f4edbb7ce1c52488ff415b9be1e45b654696cfeebab31"
+    "source_commit": "c83c67e9646c512e2267f8bdc6b9a603d4bee4ff",
+    "prod_train_sha256": "272ff0644c9b434d20d480030678c15fb789a1e3713af85fb42e15b3be1fafad",
+    "eval_modes_sha256": "728630af5d5994fe4f895ea9c65db093f4abd26971791ab7e8466656a0700145",
+    "count_score_sha256": "e3020a3cb1caeb8e3c7d6bda9aeae57152110843fcd0c6eb1b566a0e513675f0",
+    "replaced": "the 8dd8ad9 pins (prod_train b69db07f…, eval_modes f9e1a939…, count_score f6725977…) were never run; they are kept in run-1/bin-8dd8ad9"
   },
   "run": {
     "directory": "/home/christos/dre-scratch/experiments/diffusion-basis/run-1",
-    "driver": "/home/christos/dre-scratch/experiments/diffusion-basis/train-run.sh (flock on runner.lock, 24-update segments, snapshot per segment scored on native54 with first/last call readouts and count_score on 497 exhaustive documents, STOP file)",
+    "started": "2026-11-19T13:50:25Z",
+    "driver": "/home/christos/dre-scratch/experiments/diffusion-basis/train-run.sh (flock on runner.lock, 24-update segments, snapshot kept per segment, STOP file). Started with per-segment scoring off; at the 8016 boundary the driver is restarted with scheduled scoring: after every segment it scores the kept snapshots whose steps are listed in run-1/score-native54 (eval_modes native54, first/last call readouts) and run-1/score-count (count_score, 497 exhaustive documents). By Main's decision: native54 at 7992 (the converted start, snapshot-7992), 8016, 8040, 8064; count_score at 7992 and 8064; later cadence set from the measured minutes per validation.",
     "options": "H049 test-0/treatment/options.json (learning rate 2e-4, warmup 212, batch 128 documents / 8192 tokens, seed 20261015) with output = run directory and eval_interval 1000000 (the driver's native54 scoring replaces in-training validation)",
     "options_sha256": "4666e032be00cc638be7944c3c231550ee4662c02d78b80eef3236f54787fa54"
   },
   "stop_conditions": "non-finite values, out-of-memory, or Main's word",
-  "signature": "Integrator2"
+  "signature": "Integrator2; binaries, start and scoring schedule RunStart"
 }
