@@ -1,14 +1,18 @@
 use super::*;
-use terminal::{FinalDecision,FinalFact};
+use terminal::FinalFact;
 use dre_relations::field_state::{FieldReference,FieldState};
 fn labels()->Vec<String>{vec!["NO_RELATION".into(),"redfm:R".into(),"redfm:S".into()]}
-fn fact(query:usize,subject:(usize,usize),object:(usize,usize),relation:usize,p:f32)->FinalDecision{
-    FinalDecision::Fact(FinalFact{query,subject,object,relation,probability:Some(p),score:p,tokens:[0;4],distribution:vec![0.1,0.6,0.3].into(),
-        evidence:Vec::new(),byte_offsets:[0;4]})
+fn fact(query:usize,subject:(usize,usize),object:(usize,usize),relation:usize,p:f32)->FinalFact{
+    FinalFact{query,subject,object,relation,probability:Some(p),score:p,tokens:[0;4],distribution:vec![0.1,0.6,0.3].into(),
+        evidence:Vec::new(),byte_offsets:[0;4]}
 }
-fn project(source:&SourceText,decisions:Vec<FinalDecision>,groups:Vec<usize>,links:&[(usize,usize,f32)])
+/// A feasibility rule that forbids choosing both facts of any listed pair.
+fn forbid(pairs:&[(usize,usize)])->impl FnMut(&[usize])->Result<bool,ExtractError>+'_ {
+    move|selected|Ok(!pairs.iter().any(|(a,b)|selected.contains(a)&&selected.contains(b)))
+}
+fn project(source:&SourceText,decisions:Vec<FinalFact>,groups:Vec<usize>,links:&[(usize,usize,f32)])
     ->(ExtractionOutput,Vec<SlotReport>,terminal::Inventory){
-    let labels=labels();let mut inventory=terminal::inventory(source,decisions,&labels,&[0,1,2],0);
+    let labels=labels();let inventory=terminal::inventory(source,decisions,&labels,&[0,1,2],0);
     assert_eq!(groups.len(),inventory.mentions.len());
     let mut duplicates=Vec::new();
     for a in 0..inventory.facts.len(){for b in a+1..inventory.facts.len(){
@@ -16,15 +20,13 @@ fn project(source:&SourceText,decisions:Vec<FinalDecision>,groups:Vec<usize>,lin
         let same=x.relation==y.relation&&(0..2).all(|role|groups[inventory.endpoints[a][role]]==groups[inventory.endpoints[b][role]]);
         if same&&((x.subject,x.object)==(y.subject,y.object)||links.iter().any(|&(i,j,p)|p>=0.5&&((a==i&&b==j)||(a==j&&b==i)))){duplicates.push((a,b));}
     }}
-    let q=inventory.facts.iter().map(|fact|fact.query+1).max().unwrap_or(0);
     let keys=inventory.endpoints.iter().map(|ends|ends.iter().map(|&i|groups[i]).collect()).collect::<Vec<_>>();
-    let selection=selection::select(&inventory,&vec![0.0;q],&vec![true;inventory.facts.len()],&keys,&duplicates,
-        dre_relations::factor_constraints::SolverLimits::default(),|_|Ok(true)).unwrap();
-    let emitted=(0..inventory.facts.len()).map(|i|selection.chosen.contains(&Some(i))).collect::<Vec<_>>();
+    let selection=selection::select(&inventory,0.0,&vec![true;inventory.facts.len()],&keys,
+        dre_relations::factor_constraints::SolverLimits::default(),forbid(&duplicates)).unwrap();
+    let emitted=selection.chosen;
     let reps=(0..inventory.facts.len()).map(|i|if emitted[i]{i}else{duplicates.iter().find_map(|&(a,b)|
         if a==i&&emitted[b]{Some(b)}else if b==i&&emitted[a]{Some(a)}else{None}).unwrap_or(i)}).collect::<Vec<_>>();
-    inventory.diagnostics.duplicate_removed=selection.duplicate_removed;
-    let (output,reports)=terminal::output("fixture",source,&labels,&inventory,&groups,&reps,&emitted,&selection.repaired,None).unwrap();
+    let (output,reports)=terminal::output("fixture",source,&labels,&inventory,&groups,&reps,&emitted,None).unwrap();
     (output,reports,inventory)
 }
 
@@ -70,48 +72,43 @@ fn terminal_aliases_never_rewrite_selected_source_spans_cpu(){
     let mut bad=output.clone();bad.relations[1].subject_span=ByteSpan::new(5,8).unwrap();
     assert!(verify_grounding(&bad,&source).is_err());
 }
+/// Without a binding constraint each fact is its own Bayes decision: emitted exactly when its
+/// inclusion probability exceeds the threshold (strictly), with no slot or EMPTY competition.
 #[test]
-fn terminal_duplicate_facts_keep_maximum_slot_odds_and_its_probability_cpu(){
+fn each_fact_is_emitted_exactly_above_the_inclusion_threshold_cpu(){
     use dre_relations::factor_constraints::SolverLimits;
-    let source=SourceText::new("A B C");let labels=labels();
-    let decisions=vec![fact(0,(0,1),(2,3),1,0.6),fact(1,(0,1),(2,3),1,0.2)];
-    let mut inventory=terminal::inventory(&source,decisions,&labels,&[0,1,2],0);
-    inventory.facts[0].score=0.6f32.ln();inventory.facts[1].score=0.2f32.ln();
-    let empty=[0.3f32.ln(),0.05f32.ln()];
-    let choose=|inventory:&Inventory|selection::select(inventory,&empty,&vec![true;inventory.facts.len()],
-        &vec![vec![0,1];inventory.facts.len()],&[],SolverLimits::default(),|_|Ok(true)).unwrap();
-    let selection=choose(&inventory);
-    assert_eq!(selection.chosen,vec![None,Some(1)],"odds 4 beat odds 2 despite a lower event probability");
-    assert_eq!(selection.duplicate_removed,1);
-    let chosen=inventory.facts[selection.chosen[1].unwrap()].clone();
-    let selected=terminal::inventory(&source,vec![FinalDecision::Fact(chosen)],&labels,&[0,1,2],0);
-    let (output,reports)=terminal::output("winning-slot",&source,&labels,&selected,&[0,1],&[0],&[true],&[false],None).unwrap();
-    assert_eq!(output.relations[0].raw_score,Some(0.2));
-    assert_eq!(reports[0].candidate_score,0.2f32.ln());
-    inventory.facts.extend(std::iter::repeat_n(inventory.facts[0].clone(),8));
-    assert_eq!(choose(&inventory).chosen,selection.chosen,"repetition cannot add probability or change the winning slot");
-    for fact in &mut inventory.facts{fact.score=0.01f32.ln();}
-    assert_eq!(choose(&inventory).chosen,vec![None,None],"repeated losing events cannot outvote EMPTY");
-    assert_eq!(choose(&inventory).duplicate_removed,0,"losing to EMPTY is not duplicate removal");
+    let source=SourceText::new("A B C D");let labels=labels();
+    let inventory=terminal::inventory(&source,vec![fact(0,(0,1),(2,3),1,0.6),fact(0,(0,1),(4,5),1,0.5),
+        fact(0,(0,1),(6,7),1,0.51),fact(1,(2,3),(4,5),2,0.05)],&labels,&[0,1,2],0);
+    let choose=|threshold:f32|selection::select(&inventory,threshold,&[true;4],&vec![vec![0];4],SolverLimits::default(),|_|Ok(true)).unwrap();
+    let selection=choose(0.5);
+    assert_eq!(selection.chosen,vec![true,false,true,false],"facts sharing a slot are not alternatives of one another");
+    assert_eq!(selection.repaired,vec![false;4]);
+    assert_eq!(selection.components.iter().map(|component|component.assignments).sum::<usize>(),1,
+        "a feasible independent decision needs a single feasibility check");
+    assert_eq!(choose(0.01).chosen,vec![true;4]);
+    let chosen=inventory.facts[0].clone();
+    let selected=terminal::inventory(&source,vec![chosen],&labels,&[0,1,2],0);
+    let (output,reports)=terminal::output("inclusion",&source,&labels,&selected,&[0,1],&[0],&[true],None).unwrap();
+    assert_eq!((output.relations[0].raw_score,reports[0].fact_probability),(Some(0.6),0.6),"the public score is the inclusion probability");
+    assert!(selection::select(&inventory,f32::NAN,&[true;4],&vec![vec![0];4],SolverLimits::default(),|_|Ok(true)).is_err());
+    let mut broken=terminal::inventory(&source,vec![fact(0,(0,1),(2,3),1,0.6)],&labels,&[0,1,2],0);
+    broken.facts[0].score=f32::NAN;
+    assert!(selection::select(&broken,0.5,&[true],&[vec![0]],SolverLimits::default(),|_|Ok(true)).is_err(),"a nonfinite score is not a decision");
 }
 
 #[test]
-fn circuit_positive_mass_does_not_substitute_for_the_best_exact_tuple_cpu(){
-    let source=SourceText::new("A B C");let labels=labels();
-    let mut inventory=terminal::inventory(&source,vec![fact(0,(0,1),(2,3),1,0.2),
-        fact(0,(0,1),(4,5),1,0.2)],&labels,&[0,1,2],0);
-    for fact in &mut inventory.facts{fact.score=0.2f32.ln();}
-    let mut statistics=StepStatistics::default();
-    record_circuit_statistics(&mut statistics,&inventory,&[0.4f32.ln(),0.8f32.ln()]);
-    assert_eq!(statistics.measured_circuit_slots,2);
-    assert!((statistics.positive_mass_sum-0.8).abs()<1e-6);
-    assert!((statistics.best_retained_tuple_probability_sum-0.2).abs()<1e-6,
-        "count the greatest exact tuple once per slot; unpooled slots have no retained tuple");
+fn call_statistics_add_the_inclusion_readout_across_documents_cpu(){
+    let statistics=StepStatistics{step:1,measured_circuit_slots:3,positive_mass_sum:1.5,inclusion_probability_sum:0.75,
+        inclusion_trajectory_variance:0.01,distinct_valid_facts:4,sampled_positive_slots:8,omitted_count_mass:1e-9,..Default::default()};
     let mut total=RefinementDiagnostics::default();
     total.add(&RefinementDiagnostics{steps:vec![statistics.clone()],..Default::default()});
-    total.add(&RefinementDiagnostics{steps:vec![statistics],..Default::default()});
-    assert_eq!(total.steps[0].measured_circuit_slots,4);
-    assert!((total.steps[0].positive_mass_sum-1.6).abs()<1e-6);
+    total.add(&RefinementDiagnostics{steps:vec![StepStatistics{omitted_count_mass:3e-9,..statistics}],..Default::default()});
+    let step=&total.steps[0];
+    assert_eq!((step.measured_circuit_slots,step.distinct_valid_facts,step.sampled_positive_slots),(6,8,16));
+    assert!((step.positive_mass_sum-3.0).abs()<1e-12&&(step.inclusion_probability_sum-1.5).abs()<1e-12);
+    assert!((step.inclusion_trajectory_variance-0.02).abs()<1e-12);
+    assert_eq!(step.omitted_count_mass,3e-9,"the omitted count mass reports its largest value, a bound, not a sum");
 }
 
 #[test]
@@ -190,9 +187,9 @@ fn terminal_learned_duplicate_representative_keeps_its_own_bytes_and_label_cpu()
     assert_eq!(actual,expected,"the stronger duplicate keeps its own bytes, while a different relation remains independent");
 }
 #[test]
-fn terminal_empty_incoherent_utf8_and_foreign_schema_decisions_are_not_fabricated_cpu(){
+fn terminal_incoherent_utf8_and_foreign_schema_decisions_are_not_fabricated_cpu(){
     let source=SourceText::new("李🙂 Bob");let labels=labels();
-    let inventory=terminal::inventory(&source,vec![FinalDecision::Empty,
+    let inventory=terminal::inventory(&source,vec![
         fact(2,(1,3),(8,11),1,0.5), // starts inside a UTF-8 codepoint
         fact(3,(3,3),(8,11),1,0.5), // empty
         fact(4,(7,3),(8,11),1,0.5), // backwards
@@ -200,12 +197,11 @@ fn terminal_empty_incoherent_utf8_and_foreign_schema_decisions_are_not_fabricate
         fact(6,(0,3),(8,11),2,0.5), // foreign requested schema
         fact(7,(0,3),(8,11),0,0.5)],&labels,&[0,1],0);
     assert!(inventory.facts.is_empty());assert!(inventory.mentions.is_empty());
-    assert_eq!(inventory.diagnostics.retained_no_relation,1);
     assert_eq!(inventory.diagnostics.boundary_no_answer,6);
-    let (output,reports)=terminal::output("fixture",&source,&labels,&inventory,&[],&[],&[],&[],None).unwrap();
+    let (output,reports)=terminal::output("fixture",&source,&labels,&inventory,&[],&[],&[],None).unwrap();
     assert!(output.entities.is_empty()&&output.relations.is_empty()&&reports.is_empty());
-    let (_,_,empty)=project(&source,vec![FinalDecision::Empty],Vec::new(),&[]);
-    assert!(empty.mentions.is_empty(),"EMPTY does not invent endpoint offsets");
+    let (_,_,empty)=project(&source,Vec::new(),Vec::new(),&[]);
+    assert!(empty.mentions.is_empty(),"no candidate fact invents endpoint offsets");
 }
 #[test]
 fn terminal_multibyte_in_token_repeated_spans_remain_byte_exact_cpu(){
@@ -229,9 +225,9 @@ fn terminal_inventory_has_no_32_entity_cap_cpu(){
 fn terminal_discarded_constraints_do_not_emit_isolated_entities_cpu(){
     let source=SourceText::new("Alice Bob");let labels=labels();
     let inventory=terminal::inventory(&source,vec![fact(0,(0,5),(6,9),1,0.5)],&labels,&[0,1,2],0);
-    let (output,reports)=terminal::output("fixture",&source,&labels,&inventory,&[0,1],&[0],&[false],&[true],None).unwrap();
+    let (output,reports)=terminal::output("fixture",&source,&labels,&inventory,&[0,1],&[0],&[false],None).unwrap();
     assert!(output.entities.is_empty()&&output.relations.is_empty());
-    assert_eq!(reports.len(),1);assert!(reports[0].hard_constraint_repair);
+    assert_eq!(reports.len(),1);assert!(!reports[0].emitted);
 }
 #[test]
 fn terminal_public_json_round_trip_scores_native_exact_selected_spans_cpu(){
@@ -435,10 +431,10 @@ fn tiny_raw_document_training_step_then_shared_state_grounded_extraction_gpu(){
     let exact=frame.candidate_log_probs(&records.iter().map(|&(query,candidate,_)|(query,candidate)).collect::<Vec<_>>())
         .to_data().try_to_vec_as::<f32>().unwrap();
     for ((_,_,score),logp) in records.iter().zip(exact){assert!((*score-logp).abs()<2e-5,"pool scores are current circuit logP, including EMPTY");}
-    let mut chosen=vec![None;2];let mut energies=vec![f32::NEG_INFINITY;2];
+    // Test scaffolding: each slot's most probable positive proposal is carried to the terminal.
+    let mut chosen=vec![None;2];let mut best=vec![f32::NEG_INFINITY;2];
     for &(query,candidate,score) in &records {
-        if candidate.value==TripletValue::Empty {energies[query]=score;continue;}
-        if score>energies[query] {energies[query]=score;chosen[query]=Some(candidate);}
+        if candidate.value!=TripletValue::Empty&&score>best[query] {best[query]=score;chosen[query]=Some(candidate);}
     }
     let mut selected=chosen.iter().enumerate().filter_map(|(query,candidate)|candidate.map(|candidate|(query,candidate))).collect::<Vec<_>>();
     frame.candidate_probabilities(&mut selected).unwrap();
@@ -449,24 +445,23 @@ fn tiny_raw_document_training_step_then_shared_state_grounded_extraction_gpu(){
     let evidence_start=start.argmax(2).to_data().try_to_vec_as::<i32>().unwrap();
     let evidence_end=end.argmax(2).to_data().try_to_vec_as::<i32>().unwrap();
     let labels=labels();
-    let decisions=chosen.iter().enumerate().map(|(query,candidate)|{
-        let Some(candidate)=candidate else{return FinalDecision::Empty;};
-        match candidate.value {
-            TripletValue::Empty=>FinalDecision::Empty,
-            TripletValue::Fact{subject,relation,object}=>FinalDecision::Fact(FinalFact{
-                query,subject:(subject.start,subject.end),object:(object.start,object.end),relation,
-                probability:candidate.probability.map(|probability|probability as f32),score:energies[query],tokens:candidate.tokens,distribution:std::sync::Arc::from(&distribution[query*3..(query+1)*3]),
-                evidence:if evidence_start[query]>=0&&evidence_end[query]>=evidence_start[query]&&(evidence_end[query] as usize)<offsets.len(){
-                    vec![ByteSpan::new(offsets[evidence_start[query] as usize].0,offsets[evidence_end[query] as usize].1).unwrap()]
-                }else{Vec::new()},byte_offsets:candidate.byte_offsets}),
-        }
+    let decisions=chosen.iter().enumerate().filter_map(|(query,candidate)|{
+        let TripletValue::Fact{subject,relation,object}=candidate.as_ref()?.value else {return None};
+        let candidate=candidate.as_ref()?;
+        let probability=candidate.probability.map(|probability|probability as f32);
+        Some(FinalFact{
+            query,subject:(subject.start,subject.end),object:(object.start,object.end),relation,
+            probability,score:probability.unwrap_or(0.0),tokens:candidate.tokens,distribution:std::sync::Arc::from(&distribution[query*3..(query+1)*3]),
+            evidence:if evidence_start[query]>=0&&evidence_end[query]>=evidence_start[query]&&(evidence_end[query] as usize)<offsets.len(){
+                vec![ByteSpan::new(offsets[evidence_start[query] as usize].0,offsets[evidence_end[query] as usize].1).unwrap()]
+            }else{Vec::new()},byte_offsets:candidate.byte_offsets})
     }).collect();
     let inventory=terminal::inventory(&source_text,decisions,&labels,&[0,1,2],0);
-    assert!(inventory.facts.len()<=2,"EMPTY remains an ordinary legal final choice");
+    assert!(inventory.facts.len()<=2,"one carried fact per slot");
     let groups:Vec<_>=(0..inventory.mentions.len()).collect();
     let emitted=vec![true;inventory.facts.len()];
     let representatives=(0..inventory.facts.len()).collect::<Vec<_>>();
-    let (output,reports)=terminal::output("trained-fixture",&source_text,&labels,&inventory,&groups,&representatives,&emitted,&vec![false;inventory.facts.len()],None).unwrap();
+    let (output,reports)=terminal::output("trained-fixture",&source_text,&labels,&inventory,&groups,&representatives,&emitted,None).unwrap();
     let expected: BTreeSet<_>=output.relations.iter().flat_map(|relation|[relation.subject_span,relation.object_span]).collect();
     let actual: BTreeSet<_>=output.entities.iter().flat_map(|entity|entity.mentions.iter().flatten().copied()).collect();
     assert_eq!(actual,expected,"the emitted entity inventory is derived only from surviving final endpoints");
@@ -528,48 +523,32 @@ fn circuit_marginal_roundoff_is_counted_without_renormalizing_or_hiding_errors_c
 }
 
 #[test]
-fn selected_step_event_probabilities_use_the_existing_roundoff_guard_cpu(){
-    let source=SourceText::new("A B");
-    let mut inventory=terminal::inventory(&source,vec![fact(0,(0,1),(2,3),1,0.5)],&labels(),&[0,1,2],0);
-    let selected=selection::Selection{chosen:vec![Some(0)],repaired:vec![false],components:Vec::new(),duplicate_removed:0};
-    let tolerance=dre_relations::triplet::PROBABILITY_ROUNDOFF_TOLERANCE;
-    inventory.facts[0].score=(1.0+tolerance*0.5).ln() as f32;
-    let (candidates,clamps)=selected_candidates(&inventory,&selected).unwrap();
-    assert_eq!(candidates[0].unwrap().probability,Some(1.0));assert_eq!(clamps,1);
-    for score in [(1.0+2.0*tolerance).ln() as f32,f32::NAN]{
-        inventory.facts[0].score=score;
-        assert!(selected_candidates(&inventory,&selected).is_err());
-    }
-}
-
-#[test]
-fn candidate_projection_rescues_nonempty_runner_up_from_ontology_conflict_cpu(){
+fn constraint_conflict_keeps_every_compatible_fact_above_the_threshold_cpu(){
     use dre_relations::factor_constraints::{ConstraintSlot,EntityFacts,TypeProvenance,SolverLimits,OntologyConstraints,ComponentStatus};
     let labels=vec!["NO_RELATION".into(),"webred:P375".into(),"redfm:S".into()];
     let solver=OntologyConstraints::compile_many(&crate::guidance::builtin_constraint_specs(),&labels,0).unwrap();
     let source=SourceText::new("A B C D");
-    let mut inventory=terminal::inventory(&source,vec![fact(0,(0,1),(2,3),1,0.01),
-        fact(1,(0,1),(4,5),1,0.99),fact(1,(6,7),(4,5),1,0.02)],&labels,&[0,1,2],0);
-    inventory.facts[0].score=10.0;inventory.facts[1].score=9.0;inventory.facts[2].score=8.0;
+    let inventory=terminal::inventory(&source,vec![fact(0,(0,1),(2,3),1,0.9),
+        fact(1,(0,1),(4,5),1,0.8),fact(1,(6,7),(4,5),1,0.7)],&labels,&[0,1,2],0);
     let entities=(0..inventory.mentions.len()).map(|i|EntityFacts{id:i.to_string(),canonical_id:None,types:Vec::new(),
         provenance:TypeProvenance::Unknown,types_complete:false}).collect::<Vec<_>>();
     let keys=inventory.endpoints.iter().map(|ends|ends.to_vec()).collect::<Vec<_>>();
     for max_component_slots in [10,1] {
-        let selection=selection::select(&inventory,&[0.0,0.0],&[true;3],&keys,&[],
+        let selection=selection::select(&inventory,0.5,&[true;3],&keys,
             SolverLimits{max_component_slots,max_assignments:100,max_total_assignments:100},|selected|{
                 let slots=selected.iter().map(|&i|ConstraintSlot{subject:inventory.endpoints[i][0],object:inventory.endpoints[i][1]}).collect::<Vec<_>>();
                 let labels=selected.iter().map(|&i|inventory.facts[i].relation).collect::<Vec<_>>();
                 solver.validate_assignments(&slots,&entities,&[0,1,2,3],&labels).map_err(ExtractError::Output)
             }).unwrap();
-        assert_eq!(selection.chosen,vec![Some(0),Some(2)],
-            "a conflicting best candidate must not erase its compatible nonempty runner-up");
+        assert_eq!(selection.chosen,vec![true,false,true],
+            "the conflicting weaker fact is left out; a compatible fact above the threshold stays");
         assert_eq!(selection.components[0].status,if max_component_slots==10{ComponentStatus::Exact}else{ComponentStatus::FallbackSizeLimit});
-        assert!(selection.repaired[1]);
+        assert_eq!(selection.repaired,vec![false,true,false]);
     }
 }
 
 #[test]
-fn trusted_unary_legality_precedes_shared_score_and_empty_competition_cpu(){
+fn trusted_unary_legality_precedes_the_threshold_cpu(){
     use dre_relations::factor_constraints::{ConstraintSlot,EntityFacts,TypeProvenance,SolverLimits,OntologyConstraints};
     let labels=labels();
     let spec=OntologyConstraints::from_json(r#"{"version":1,"namespace":"redfm","rules":[
@@ -577,132 +556,81 @@ fn trusted_unary_legality_precedes_shared_score_and_empty_competition_cpu(){
     ]}"#).unwrap();
     let solver=spec.compile(&labels,0).unwrap();
     let source=SourceText::new("A B C");
-    let mut inventory=terminal::inventory(&source,vec![fact(0,(0,1),(2,3),1,0.99),fact(0,(4,5),(2,3),1,0.01)],&labels,&[0,1,2],0);
-    inventory.facts[0].score=100.0;inventory.facts[1].score=2.0;
+    let inventory=terminal::inventory(&source,vec![fact(0,(0,1),(2,3),1,0.99),fact(0,(4,5),(2,3),1,0.6)],&labels,&[0,1,2],0);
     let entities=["org","person","person"].into_iter().enumerate().map(|(i,t)|EntityFacts{id:i.to_string(),
         canonical_id:None,types:vec![t.into()],provenance:TypeProvenance::Provided,types_complete:true}).collect::<Vec<_>>();
     let slots=inventory.endpoints.iter().map(|ends|ConstraintSlot{subject:ends[0],object:ends[1]}).collect::<Vec<_>>();
     let allowed=solver.allowed_positive_labels(&slots,&entities).unwrap();
     let legal=allowed.iter().enumerate().map(|(i,row)|row[inventory.facts[i].relation]).collect::<Vec<_>>();
     assert_eq!(legal,vec![false,true]);
-    let choose=|empty|selection::select(&inventory,&[empty],&legal,&[vec![0],vec![0]],&[],SolverLimits::default(),|_|Ok(true)).unwrap();
-    assert_eq!(choose(0.0).chosen,vec![Some(1)],"legal runner-up wins despite illegal best score");
-    assert_eq!(choose(3.0).chosen,vec![None],"EMPTY uses the same shared scoring scale");
+    let choose=|threshold|selection::select(&inventory,threshold,&legal,&[vec![0],vec![0]],SolverLimits::default(),|_|Ok(true)).unwrap();
+    assert_eq!(choose(0.5).chosen,vec![false,true],"an illegal fact is never emitted, however probable");
+    assert_eq!(choose(0.7).chosen,vec![false,false]);
 }
 
 #[test]
 fn duplicate_edges_do_not_transitively_ban_compatible_outputs_cpu(){
-    use dre_relations::factor_constraints::SolverLimits;
+    use dre_relations::factor_constraints::{ComponentStatus,SolverLimits};
     let source=SourceText::new("A B C D");
     let inventory=terminal::inventory(&source,vec![fact(0,(0,1),(2,3),1,0.8),fact(1,(0,1),(4,5),1,0.9),
         fact(2,(0,1),(6,7),1,0.8)],&labels(),&[0,1,2],0);
-    let selected=selection::select(&inventory,&[0.0;3],&[true;3],&[vec![0],vec![0],vec![0]],&[(0,1),(1,2)],
-        SolverLimits::default(),|_|Ok(true)).unwrap();
-    assert_eq!(selected.chosen,vec![Some(0),None,Some(2)],"A-B and B-C duplicate edges do not imply A-C");
+    let selected=selection::select(&inventory,0.5,&[true;3],&[vec![0],vec![0],vec![0]],
+        SolverLimits::default(),forbid(&[(0,1),(1,2)])).unwrap();
+    assert_eq!(selected.chosen,vec![true,false,true],"A-B and B-C duplicate edges do not imply A-C; 0.3+0.3 beats 0.4");
+    assert_eq!((&selected.components[0].status,selected.components[0].assignments),(&ComponentStatus::Exact,8));
 }
 
-/// An EMPTY at e^-45 or at an exact -∞ (structurally impossible) is a score like any other; only a
-/// missing EMPTY record (NaN) is rejected. Both the independent and the exact component paths.
+/// A large conflicted component falls back to adding facts in order of value: the feasibility
+/// rule sees each candidate once, never every subset.
 #[test]
-fn rare_and_impossible_empty_are_scores_and_missing_empty_is_rejected_cpu(){
-    use dre_relations::factor_constraints::SolverLimits;
-    let source=SourceText::new("A B C D");
-    let mut inventory=terminal::inventory(&source,vec![fact(0,(0,1),(2,3),1,0.8),fact(1,(0,1),(4,5),1,0.9)],&labels(),&[0,1,2],0);
-    inventory.facts[0].score=-60.0;inventory.facts[1].score=-40.0;
-    let choose=|empty:[f32;2],feasible:bool|selection::select(&inventory,&empty,&[true;2],&[vec![0],vec![0]],&[],
-        SolverLimits::default(),|selected|Ok(feasible||selected.len()<2));
-    // Independent path: an e^-45 EMPTY beats a fact at e^-60 and loses to one at e^-40.
-    assert_eq!(choose([-45.0,-45.0],true).unwrap().chosen,vec![None,Some(1)]);
-    // An impossible EMPTY makes the slot's best fact win, however rare.
-    assert_eq!(choose([f32::NEG_INFINITY,-45.0],true).unwrap().chosen,vec![Some(0),Some(1)]);
-    // Exact component path (both facts together infeasible): the finite assignment wins.
-    assert_eq!(choose([f32::NEG_INFINITY,-45.0],false).unwrap().chosen,vec![Some(0),None]);
-    // No finite assignment at all is an error, not a silent EMPTY.
-    assert!(choose([f32::NEG_INFINITY,f32::NEG_INFINITY],false).is_err());
-    assert!(choose([f32::NAN,0.0],true).is_err(),"a missing EMPTY record is not a score");
-}
-
-#[test]
-fn candidate_projection_realistic_query_pool_keeps_all_owner_alternatives_cpu(){
+fn large_component_fallback_checks_each_fact_once_cpu(){
     use dre_relations::factor_constraints::{SolverLimits,ComponentStatus};
-    let q=512;let alternatives=161;let source=SourceText::new(&"x".repeat(2*(q+alternatives)));
-    let decisions=(0..q).flat_map(|query|(0..alternatives).map(move |choice|
-        fact(query,(2*query,2*query+1),(2*(q+choice),2*(q+choice)+1),1,0.5))).collect();
-    let mut inventory=terminal::inventory(&source,decisions,&labels(),&[0,1,2],0);
-    for fact in &mut inventory.facts{fact.score=1.0+fact.object.0 as f32/10_000.0;}
-    assert_eq!(inventory.facts.len(),q*alternatives);
-    let mut max_active=0;let mut trials=0;
-    let selected=selection::select(&inventory,&vec![0.0;q],&vec![true;q*alternatives],
-        &vec![vec![0];q*alternatives],&[],SolverLimits{max_component_slots:10,max_assignments:1024,max_total_assignments:1024},|active|{
-            trials+=1;max_active=max_active.max(active.len());Ok(true)
+    let n=2000;let source=SourceText::new(&"x".repeat(2*n+2));
+    let decisions=(0..n).map(|i|fact(i%7,(2*n,2*n+1),(2*i,2*i+1),1,0.6+(i as f32)/10_000.0)).collect();
+    let inventory=terminal::inventory(&source,decisions,&labels(),&[0,1,2],0);
+    let best=(0..n).max_by(|&a,&b|inventory.facts[a].score.total_cmp(&inventory.facts[b].score)).unwrap();
+    let runner_up=(0..n).filter(|&i|i!=best).max_by(|&a,&b|inventory.facts[a].score.total_cmp(&inventory.facts[b].score)).unwrap();
+    let mut trials=0;
+    let selected=selection::select(&inventory,0.5,&vec![true;n],&vec![vec![0];n],
+        SolverLimits{max_component_slots:10,max_assignments:1<<20,max_total_assignments:1<<20},|active|{
+            trials+=1;Ok(!(active.contains(&best)&&active.contains(&runner_up)))
         }).unwrap();
-    assert_eq!(max_active,q,"host feasibility sees at most one tuple per owner, never the full pool");
-    assert_eq!(selected.chosen.iter().flatten().count(),q);
-    assert!(selected.chosen.iter().flatten().all(|&i|inventory.facts[i].object.0==2*(q+alternatives-1)));
-    assert_eq!(selected.components[0].status,ComponentStatus::Exact);
-    assert_eq!(trials,1,"a feasible independent maximizer proves global optimality in one active-assignment check");
-    assert_eq!(selected.components[0].assignments,1);
-    trials=0;
-    let conflict=selection::select(&inventory,&vec![0.0;q],&vec![true;q*alternatives],&vec![vec![0];q*alternatives],&[],
-        SolverLimits{max_component_slots:10,max_assignments:1024,max_total_assignments:1024},|active|{
-            trials+=1;
-            let winning=active.iter().filter(|&&i|inventory.facts[i].query<2
-                &&inventory.facts[i].object.0==2*(q+alternatives-1)).count();
-            Ok(winning<2)
-        }).unwrap();
-    assert_eq!(conflict.chosen.iter().flatten().count(),q,"a conflict rescues the runner-up rather than deleting an output");
-    let runner_up=&inventory.facts[conflict.chosen[1].unwrap()];
-    assert_eq!(runner_up.object.0,2*(q+alternatives-2));
-    assert_eq!(conflict.components[0].status,ComponentStatus::FallbackSizeLimit);
-    assert!(trials<=q+4,"conflict repair uses one greedy sweep and only genuinely improving revisits, not Q*C full assignments");
+    assert_eq!(selected.chosen.iter().filter(|&&chosen|chosen).count(),n-1);
+    assert!(selected.chosen[best]&&!selected.chosen[runner_up],"the more probable of two conflicting facts stays");
+    assert_eq!(selected.components[0].status,ComponentStatus::FallbackSizeLimit);
+    assert_eq!(trials,1+n+1,"one independent check, one check per fact, one final check");
 }
 
 #[test]
 fn shared_candidate_choice_preserves_provided_alias_ids_and_exact_evidence_cpu(){
     use dre_relations::factor_constraints::SolverLimits;
     let source=SourceText::new("Acme Bob ACME");let labels=labels();
-    let mut pool=terminal::inventory(&source,vec![fact(0,(0,4),(5,8),1,0.99),fact(1,(9,13),(5,8),1,0.01)],&labels,&[0,1,2],0);
-    pool.facts[0].score=1.0;pool.facts[1].score=2.0;
+    let mut pool=terminal::inventory(&source,vec![fact(0,(0,4),(5,8),1,0.6),fact(1,(9,13),(5,8),1,0.7)],&labels,&[0,1,2],0);
     pool.facts[1].evidence=vec![ByteSpan::new(5,13).unwrap()];
-    let selected=selection::select(&pool,&[0.0;2],&[true;2],&[vec![0,1],vec![0,1]],&[(0,1)],
-        SolverLimits::default(),|_|Ok(true)).unwrap();
-    let decisions=selected.chosen.into_iter().flatten().map(|i|FinalDecision::Fact(pool.facts[i].clone())).collect();
+    let selected=selection::select(&pool,0.5,&[true;2],&[vec![0,1],vec![0,1]],SolverLimits::default(),forbid(&[(0,1)])).unwrap();
+    let decisions=(0..2).filter(|&i|selected.chosen[i]).map(|i|pool.facts[i].clone()).collect();
     let inventory=terminal::inventory(&source,decisions,&labels,&[0,1,2],0);
     let supplied=vec![EntityMentions{id:"organisation".into(),mentions:vec![
         SpanInput{start_byte:0,end_byte:4},SpanInput{start_byte:9,end_byte:13}]},
         EntityMentions{id:"person".into(),mentions:vec![SpanInput{start_byte:5,end_byte:8}]}];
-    let (output,reports)=terminal::output("provided",&source,&labels,&inventory,&[1,0],&[0],&[true],&[false],Some(&supplied)).unwrap();
+    let (output,_)=terminal::output("provided",&source,&labels,&inventory,&[1,0],&[0],&[true],Some(&supplied)).unwrap();
     assert_eq!(output.relations.len(),1);let relation=&output.relations[0];
     assert_eq!(relation.subject_entity_id,"organisation");assert_eq!(relation.object_entity_id,"person");
     assert_eq!(relation.subject_span,ByteSpan::new(9,13).unwrap(),"the selected alias is never rewritten to the first provided mention");
     assert_eq!(relation.evidence,vec![ByteSpan::new(5,13).unwrap()]);
-    assert_eq!(relation.raw_score,Some(0.01),"public raw_score remains the raw circuit probability");
-    assert_eq!(reports[0].candidate_score,2.0,"slot logP stays separate from the public probability readout");
+    assert_eq!(relation.raw_score,Some(0.7),"public raw_score is the inclusion probability");
     verify_grounding(&output,&source).unwrap();
 }
 
 #[test]
-fn exact_conflict_assignment_ties_prefer_empty_then_raw_tuple_per_owner_cpu(){
+fn exact_conflict_ties_use_raw_fact_identity_not_storage_order_cpu(){
     use dre_relations::factor_constraints::SolverLimits;
     let source=SourceText::new("A B C D E F");
-    let mut inventory=terminal::inventory(&source,vec![fact(0,(0,1),(2,3),1,0.5),
-        fact(1,(4,5),(6,7),1,0.5),fact(2,(8,9),(10,11),1,0.5)],&labels(),&[0,1,2],0);
-    for (fact,score) in inventory.facts.iter_mut().zip([0.0,2.0,1.0]){fact.score=score;}
-    let chosen=selection::select(&inventory,&[0.0;3],&[true;3],&vec![vec![0];3],&[(1,2)],
-        SolverLimits::default(),|_|Ok(true)).unwrap();
-    assert_eq!(chosen.chosen,vec![None,Some(1),None],
-        "a complete optimal assignment must not emit an unrelated positive tied with EMPTY");
-    let mut inventory=terminal::inventory(&source,vec![fact(0,(0,1),(2,3),1,0.5),
-        fact(0,(4,5),(6,7),1,0.5),fact(1,(8,9),(10,11),1,0.5)],&labels(),&[0,1,2],0);
+    let mut inventory=terminal::inventory(&source,vec![fact(0,(0,1),(2,3),1,0.75),fact(1,(4,5),(6,7),1,0.75)],&labels(),&[0,1,2],0);
+    let choose=|inventory:&Inventory|selection::select(inventory,0.5,&[true;2],&vec![vec![0];2],SolverLimits::default(),forbid(&[(0,1)])).unwrap();
+    assert_eq!(choose(&inventory).chosen,vec![true,false]);
     inventory.facts.swap(0,1);
-    inventory.facts[0].score=2.0;inventory.facts[1].score=2.0;inventory.facts[2].score=3.0;
-    let chosen=selection::select(&inventory,&[0.0;2],&[true;3],&vec![vec![0];3],&[(0,2),(1,2)],
-        SolverLimits::default(),|_|Ok(true)).unwrap();
-    assert_eq!(chosen.chosen,vec![None,Some(2)]);
-    inventory.facts[2].score=1.0;
-    let chosen=selection::select(&inventory,&[0.0;2],&[true;3],&vec![vec![0];3],&[(0,2),(1,2)],
-        SolverLimits::default(),|_|Ok(true)).unwrap();
-    assert_eq!(chosen.chosen,vec![Some(1),None],"equal positive choices use raw tuple identity, not storage order");
+    assert_eq!(choose(&inventory).chosen,vec![false,true],"equal values keep the smaller raw fact, wherever it is stored");
 }
 
 #[test]
@@ -743,56 +671,6 @@ fn terminal_lazy_link_cache_scores_only_new_selected_edges_gpu(){
     assert_eq!(links.len(),1);
     assert!(links[0].2<0.5);
 }
-
-#[test]
-#[ignore="Controlled GPU lazy selection comparison; requires DRE_TEST_GPU=1"]
-fn terminal_lazy_link_selection_matches_complete_pair_oracle_gpu(){
-    use burn::module::Param;
-    use dre_relations::same_entity::SameEntityLinkerConfig;
-    use dre_relations::factor_constraints::SolverLimits;
-    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
-    let device=dre_core::gpu_device();
-    let mut linker=SameEntityLinkerConfig::new().with_source_hidden(4).init(&device);
-    linker.output.weight=Param::from_tensor(Tensor::zeros(linker.output.weight.val().dims(),&device));
-    linker.output.bias=Some(Param::from_tensor(Tensor::full([1],-2.0,&device)));
-    let source=SourceText::new(&"x ".repeat(36));
-    let mut decisions=Vec::new();
-    for query in 0..2{for choice in 0..8{
-        let (s,o)=if choice==0{(0,1)}else{(2+query*16+2*(choice-1),3+query*16+2*(choice-1))};
-        decisions.push(fact(query,(2*s,2*s+1),(2*o,2*o+1),1,0.5));
-    }}
-    let mut inventory=terminal::inventory(&source,decisions,&labels(),&[0,1,2],0);
-    for fact in &mut inventory.facts{
-        fact.score=if fact.subject==(0,1){10.0-fact.query as f32}else{8.0-(fact.subject.0 as f32)/100.0};
-    }
-    let offsets=(0..36).map(|i|(2*i,2*i+1)).collect::<Vec<_>>();
-    let mentions=final_link_mentions(&source,&offsets,&inventory.mentions).unwrap();
-    let prepared=linker.prepare_mentions(Tensor::full([1,36,4],0.2,&device),&mentions,None);
-    let indices=inventory.mentions.iter().copied().enumerate().map(|(i,span)|(span,i)).collect::<BTreeMap<_,_>>();
-    let mut complete=EntityLinkCache::default();
-    Extractor::prepare_link_cache(&linker,&inventory.mentions,&indices,Some(&prepared),&mut complete).unwrap();
-    for max_component_slots in [10,1] {
-        let choose=|cache:&mut EntityLinkCache|{
-            selection::select(&inventory,&[0.0;2],&vec![true;inventory.facts.len()],&vec![vec![0];inventory.facts.len()],&[],
-                SolverLimits{max_component_slots,max_assignments:1024,max_total_assignments:1024},|selected|{
-                    let mut exact=BTreeSet::new();
-                    for &i in selected{let fact=&inventory.facts[i];if !exact.insert((fact.subject,fact.relation,fact.object)){return Ok(false);}}
-                    let spans=selected.iter().flat_map(|&i|[inventory.facts[i].subject,inventory.facts[i].object]).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
-                    Extractor::prepare_link_cache(&linker,&spans,&indices,Some(&prepared),cache)?;
-                    let (groups,_)=Extractor::link_final(&spans,None,cache,false)?;
-                    assert_eq!(groups.len(),spans.len());
-                    Ok(true)
-                }).unwrap()
-        };
-        let expected=choose(&mut complete);
-        let mut lazy=EntityLinkCache::default();let actual=choose(&mut lazy);
-        assert_eq!(actual.chosen,expected.chosen,"exact and fallback choices preserve every legal runner-up");
-        assert_eq!(actual.repaired,expected.repaired);
-        assert_eq!(actual.chosen.iter().flatten().count(),2);
-        assert!(lazy.probabilities.len()<complete.probabilities.len(),"unqueried alternatives never enter learned pair work");
-    }
-}
-
 
 fn supplied_ontology(definitions:Vec<crate::ontology::RelationDefinition>)->crate::config::OntologyConfig {
     crate::config::OntologyConfig::new(definitions.iter().map(|definition|definition.id.clone()).collect(),"NO_RELATION".into(),definitions)
@@ -857,40 +735,89 @@ fn native_preparation_preserves_aliases_and_scopes_constraints_cpu(){
     assert!(PreparedExtractionOntology::native(&config,"first").is_err());
 }
 
-#[test]
-#[ignore="Real shared-encoder dynamic ontology extraction; requires DRE_TEST_GPU=1"]
-fn supplied_text_ontologies_change_count_and_permute_on_identical_weights_gpu(){
+/// A complete extractor on `device` with 64-wide heads (the local attention kernel's width),
+/// freshly initialised from `seed`, with captured diagnostics and recorded call readouts.
+fn fixture_extractor(device:&Device,seed:u64,readout_trajectories:usize)->Extractor{
     use burn::module::Param;
-    use crate::ontology::{RelationDefinition,empty_definition};
     use dre_encoder::{Encoder,EncoderConfig,FactorizedEmbeddingConfig,Backbone15,BackboneStage,StageOperator};
-    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
     const H:usize=64;
     const E:usize=H+1;
-    let device=dre_core::gpu_device();device.seed(871);
+    device.seed(seed);
     let (tokenizer,_)=SentencePieceTokenizer::load(&crate::fixture_tokenizer_config()).unwrap();
-    let config=RelationExtractorConfig::for_tokenizer(crate::TextConfig::new("fixture.model".into(),
+    let mut config=RelationExtractorConfig::for_tokenizer(crate::TextConfig::new("fixture.model".into(),
         tokenizer.model_sha256_hex(),tokenizer.vocab_size()),crate::config::OntologyConfig::synthetic());
+    config.guidance.readout_trajectories=readout_trajectories;
+    // The count network reads the head's pooled features, H wide here.
+    config.denoiser.hidden=H;
     let base=EncoderConfig::new();
     let encoder=Encoder{embedding:FactorizedEmbeddingConfig::new().with_vocab_size(tokenizer.vocab_size())
-        .with_embedding_dim(H).with_d_model(E).init(&device),stream_init:base.stream_init.with_d_model(E).init(&device),
+        .with_embedding_dim(H).with_d_model(E).init(device),stream_init:base.stream_init.with_d_model(E).init(device),
         backbone:Backbone15{stages:(0..15).map(|_|BackboneStage{
-            ohc:base.backbone.ohc.clone().with_d_model(E).init(&device),
-            operator:StageOperator::SwiGlu(base.backbone.swiglu.clone().with_d_model(E).with_d_ff(2*H).init(&device))}).collect(),
-            early_readout:base.backbone.readout.clone().with_d_model(E).init(&device),
-            final_readout:base.backbone.readout.clone().with_d_model(E).init(&device),
-            relay_init:base.backbone.relay_init.clone().with_d_model(E).init(&device)},max_tokens:4096};
+            ohc:base.backbone.ohc.clone().with_d_model(E).init(device),
+            operator:StageOperator::SwiGlu(base.backbone.swiglu.clone().with_d_model(E).with_d_ff(2*H).init(device))}).collect(),
+            early_readout:base.backbone.readout.clone().with_d_model(E).init(device),
+            final_readout:base.backbone.readout.clone().with_d_model(E).init(device),
+            relay_init:base.backbone.relay_init.clone().with_d_model(E).init(device)},max_tokens:4096};
     let model=RelationExtractor{encoder,denoiser:TripletDenoiserConfig::new().with_hidden(H).with_heads(1).with_head_dim(H)
-        .with_graph_hidden(2*H).with_circuit_states(2).with_slot_chunk(2).init(&device),
-        encoder_bank_projection:burn::nn::LinearConfig::new(E-H,H).with_bias(false).init(&device),
-        relation_definition_projection:burn::nn::Linear {weight:Param::from_tensor(Tensor::eye(H,&device)),bias:None},
+        .with_graph_hidden(2*H).with_circuit_states(2).with_slot_chunk(2).init(device),
+        encoder_bank_projection:burn::nn::LinearConfig::new(E-H,H).with_bias(false).init(device),
+        relation_definition_projection:burn::nn::Linear {weight:Param::from_tensor(Tensor::eye(H,device)),bias:None},
         mention_head:dre_relations::span_prior::SpanPriorConfig::new(2).with_source_hidden(H).with_scorer_width(2*H)
-            .with_width_embedding(3).with_heads(1).with_head_dim(H).with_feedforward_hidden(2*H).with_span_chunk(3).init(&device),
-        duplicate_fact_detector:dre_relations::DuplicateFactDetector::new(H,&device),
-        same_entity_linker:dre_relations::SameEntityLinkerConfig::new().with_source_hidden(H).init(&device)};
+            .with_width_embedding(3).with_heads(1).with_head_dim(H).with_feedforward_hidden(2*H).with_span_chunk(3).init(device),
+        duplicate_fact_detector:dre_relations::DuplicateFactDetector::new(H,device),
+        same_entity_linker:dre_relations::SameEntityLinkerConfig::new().with_source_hidden(H).init(device)};
     let network=crate::train::count_network::CountNetwork::initial(crate::train::count_network::feature_width(&config),dre_relations::triplet_head::DOCUMENT_STATES,1);
     let mut extractor=Extractor::new(config,model,tokenizer,network,device.clone()).unwrap();
     extractor.capture_diagnostics=true;
     extractor.record_step_readouts=true;
+    extractor
+}
+
+/// Design §24.3: the readout averages R independent trajectories in probability space. Trajectory 0
+/// keeps the single-trajectory key, so with R = 1 its inclusion probability p0 is observed alone;
+/// with R = 4 every shared fact's reported mean m satisfies 4m − p0 ∈ [0, 3] (the other three
+/// trajectories' probabilities), which a mean of log probabilities would violate when p0 is large.
+#[test]
+#[ignore="Twelve-call extraction over a 256-slot layout; on the CPU backend one R=1 extraction ran past 48 minutes. Requires DRE_TEST_GPU=1"]
+fn readout_trajectories_average_inclusion_probabilities_gpu(){
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device();
+    let raw=b"Alice met Bob in Paris.";
+    let run=|trajectories:usize|{
+        let extractor=fixture_extractor(&device,871,trajectories);
+        let started=std::time::Instant::now();
+        let result=extractor.extract_mode("trajectories",raw,None,ExtractionMode::ProposedEntities).unwrap();
+        let seconds=started.elapsed().as_secs_f64();
+        eprintln!("{{\"kind\":\"readout_trajectory_cost\",\"readout_trajectories\":{trajectories},\"seconds_per_document\":{seconds},\"device\":\"gpu\"}}");
+        result
+    };
+    let (one,four)=(run(1),run(4));
+    let scores=|result:&Extraction|result.diagnostics.as_ref().unwrap().retained_candidates.facts.iter()
+        .map(|fact|((fact.subject,fact.relation,fact.object),f64::from(fact.score))).collect::<BTreeMap<_,_>>();
+    let (alone,mean)=(scores(&one),scores(&four));
+    let shared=alone.iter().filter_map(|(key,&p0)|mean.get(key).map(|&m|(p0,m))).collect::<Vec<_>>();
+    assert!(!shared.is_empty(),"the fixture must propose a fact in both runs");
+    for (p0,m) in shared {
+        let others=4.0*m-p0;
+        assert!((-1e-5..=3.0+1e-5).contains(&others),"trajectory 0 alone {p0}, mean of four {m}");
+    }
+    let last=|result:&Extraction|result.refinement.steps.last().unwrap().clone();
+    assert_eq!(last(&one).inclusion_trajectory_variance,0.0,"one trajectory has no Monte Carlo variance");
+    assert!(last(&four).inclusion_trajectory_variance>=0.0);
+    assert!(last(&four).sampled_positive_slots>=last(&one).sampled_positive_slots);
+    assert_eq!(one.refinement.steps.iter().map(|step|step.count_draw).collect::<Vec<_>>(),
+        four.refinement.steps.iter().map(|step|step.count_draw).collect::<Vec<_>>(),"trajectory 0 is the same chain in both runs");
+    assert!(last(&four).omitted_count_mass<=2f64.powi(-24));
+}
+
+#[test]
+#[ignore="Real shared-encoder dynamic ontology extraction; requires DRE_TEST_GPU=1"]
+fn supplied_text_ontologies_change_count_and_permute_on_identical_weights_gpu(){
+    use crate::ontology::{RelationDefinition,empty_definition};
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    const H:usize=64;
+    let device=dre_core::gpu_device();
+    let extractor=fixture_extractor(&device,871,1);
     let before=extractor.model.parameter_inventory().total;
     let advises=RelationDefinition::new("user:advises".into(),"Advises".into(),"The subject gives advice to the object.".into());
     let owns=RelationDefinition::new("user:owns".into(),"Owns".into(),"The subject owns the object.".into());
@@ -929,13 +856,13 @@ fn supplied_text_ontologies_change_count_and_permute_on_identical_weights_gpu(){
         for slot in &result.slots {
             assert_eq!(slot.distribution.len(),ontology.relations.len());
             assert!(ontology.labels.contains(&slot.predicate_id));
-            assert!(slot.candidate_score.is_finite()&&slot.fact_probability.is_finite());
+            assert!((0.0..=1.0).contains(&slot.fact_probability));
         }
         let retained=&result.diagnostics.as_ref().unwrap().retained_candidates;
         retained_positive+=retained.facts.len();
         assert!(retained.facts.iter().all(|fact|fact.relation<ontology.labels.len()&&fact.relation!=ontology.no_relation_index().unwrap()
-            &&fact.score.is_finite()));
-        assert!(retained.empty_scores.iter().all(|score|score.is_finite()));
+            &&(0.0..=1.0).contains(&fact.score)));
+        assert_eq!(retained.chosen.len(),retained.facts.len());
         verify_grounding(&result.output,&source).unwrap();
     }
     assert!(retained_positive>0,"exercise complete positive tuples and final circuit, not only EMPTY");

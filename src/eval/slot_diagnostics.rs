@@ -14,7 +14,6 @@ pub(super) struct SelectedCandidateDiagnostics {
     pub total_queries:u64,
     pub selected_candidates:u64,
     pub unscored_candidates:u64,
-    pub retained_no_relation:u64,
 }
 impl SelectedCandidateDiagnostics {
     pub fn from_extraction(example:&ProductionExample,extraction:&Extraction,config:&crate::RelationExtractorConfig)->Self{
@@ -24,7 +23,6 @@ impl SelectedCandidateDiagnostics {
         let rated:HashSet<_>=example.candidate_pairs.iter().copied().collect();
         let bank=HashMap::new();
         let mut result=Self{documents:1,total_queries:extraction.output_diagnostics.queries,
-            retained_no_relation:extraction.output_diagnostics.retained_no_relation,
             fact_probabilities:Vec::with_capacity(extraction.slots.len()),..Default::default()};
         let mut predicted=HashSet::new();
         // Count the selected tuple after document conflicts, not independent winners
@@ -51,7 +49,6 @@ impl SelectedCandidateDiagnostics {
     pub fn add(&mut self,other:&Self){
         self.documents+=other.documents;self.total_queries+=other.total_queries;
         self.selected_candidates+=other.selected_candidates;self.unscored_candidates+=other.unscored_candidates;
-        self.retained_no_relation+=other.retained_no_relation;
         for (total,value) in self.selected_counts.iter_mut().zip(other.selected_counts){*total+=value;}
         self.fact_probabilities.extend_from_slice(&other.fact_probabilities);
     }
@@ -63,16 +60,16 @@ impl SelectedCandidateDiagnostics {
         let count=values.len();let [tp,fp,fn_]=self.selected_counts;
         let ratio=|n:u64,d:u64|if d==0{0.0}else{n as f64/d as f64};
         json!({"diagnostic_only":true,"documents":self.documents,
-            "selected_complete_tuple_probability":{"count":count,"mean":(count>0).then(||values.iter().sum::<f64>()/count as f64),
+            "selected_fact_inclusion_probability":{"count":count,"mean":(count>0).then(||values.iter().sum::<f64>()/count as f64),
                 "p50":(count>0).then(||percentile(&values,0.5)),"p90":(count>0).then(||percentile(&values,0.9)),
                 "p99":(count>0).then(||percentile(&values,0.99)),
                 "fraction_above_0_5":(count>0).then(||values.iter().filter(|&&p|p>0.5).count() as f64/count as f64)},
             "selected_candidate_gate":{"tp":tp,"fp":fp,"fn_":fn_,"precision":ratio(tp,tp+fp),"recall":ratio(tp,tp+fn_),
                 "f1":ratio(2*tp,2*tp+fp+fn_),"total_queries":self.total_queries,
-                "selected_candidates":self.selected_candidates,"unscored_candidates":self.unscored_candidates,"retained_no_relation":self.retained_no_relation,
-                "rule":"document-selected complete tuple after shared-score EMPTY, duplicate and hard-constraint competition; EMPTY has no endpoint record",
+                "selected_candidates":self.selected_candidates,"unscored_candidates":self.unscored_candidates,
+                "rule":"document-selected facts: trajectory-mean inclusion probability above the threshold, then duplicate and hard-constraint selection",
                 "scoring":"strict selected-byte aliases; source-rated labels only; unknown outputs unscored, never false positives; triples deduplicated"},
-            "scope":"selected raw-tuple circuit event mass, not shared MLP energy or calibrated fact correctness; no additional forwards or device readbacks"})
+            "scope":"selected facts' inclusion probabilities under the model, not calibrated fact correctness; no additional forwards or device readbacks"})
     }
 }
 
@@ -84,13 +81,13 @@ mod tests{
         let mut total=SelectedCandidateDiagnostics{documents:1,fact_probabilities:vec![0.0],total_queries:1,..Default::default()};
         total.add(&SelectedCandidateDiagnostics{documents:1,fact_probabilities:vec![1.0;9],total_queries:9,..Default::default()});
         let report=total.report();
-        assert_eq!(report["selected_complete_tuple_probability"]["count"],10);
-        assert_eq!(report["selected_complete_tuple_probability"]["mean"],0.9);
-        assert_eq!(report["selected_complete_tuple_probability"]["p50"],1.0);
-        assert_eq!(report["selected_complete_tuple_probability"]["p90"],1.0);
-        assert_eq!(report["selected_complete_tuple_probability"]["p99"],1.0);
-        assert_eq!(report["selected_complete_tuple_probability"]["fraction_above_0_5"],0.9);
-        assert!(SelectedCandidateDiagnostics{documents:1,..Default::default()}.report()["selected_complete_tuple_probability"]["mean"].is_null());
+        assert_eq!(report["selected_fact_inclusion_probability"]["count"],10);
+        assert_eq!(report["selected_fact_inclusion_probability"]["mean"],0.9);
+        assert_eq!(report["selected_fact_inclusion_probability"]["p50"],1.0);
+        assert_eq!(report["selected_fact_inclusion_probability"]["p90"],1.0);
+        assert_eq!(report["selected_fact_inclusion_probability"]["p99"],1.0);
+        assert_eq!(report["selected_fact_inclusion_probability"]["fraction_above_0_5"],0.9);
+        assert!(SelectedCandidateDiagnostics{documents:1,..Default::default()}.report()["selected_fact_inclusion_probability"]["mean"].is_null());
         assert!(SelectedCandidateDiagnostics::default().report().is_null());
     }
 }

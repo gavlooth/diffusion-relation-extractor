@@ -10,6 +10,8 @@ H016's disposable synthetic training/report runner (`prepare-soft-diffusion-synt
 
 On 2026-11-15 the owner said “ok implement the diffusion”, authorizing the [true soft diffusion design](../docs/true_soft_diffusion_design.md), not deployment or long training. The selected K12 Gaussian process uses one whole-document circuit draw per bridge, direct clean-joint NLL with canonical completion entropy and a separate detached own-prefix term. The pinned starting architecture already has width640 encoder and width512 head. This exception neither changes H016 nor establishes runtime, quality or cost improvement; D1–D10 remain binding.
 
+On 2026-11-19 the owner suspended reverting until the architecture is stabilised (“if F1 is not improving treat it as a pathology, not as something to be reverted”, [Owner decisions](../docs/references/soft_diffusion.md#owner-decisions)): a flat or lower F1 after a diffusion-basis correction is diagnosed and fixed forward, the correction is neither reverted nor given a kill verdict, and its results are still reported in full (first and last call, with uncertainty and cost).
+
 Future experiments still follow the cycle below. An owner-required implementation exception does not mark a killed result `SURVIVES`, change the decision tool, revive H016 or authorize optional enhancements.
 
 

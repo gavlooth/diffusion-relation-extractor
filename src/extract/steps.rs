@@ -2,11 +2,13 @@
 use dre_text::ByteSpan;
 use serde::{Deserialize,Serialize};
 use serde_json::{Value,json};
+/// One emitted fact of a recorded call: `fact_probability` is its inclusion probability averaged
+/// over the trajectories (design §24.3); `query` is its most likely slot in trajectory 0.
 #[derive(Clone,Debug,Serialize,PartialEq)]
 pub struct StepFact {
     pub query:usize,pub subject_span:Option<ByteSpan>,pub object_span:Option<ByteSpan>,
     pub predicate_id:String,pub emitted:bool,
-    pub fact_probability:f64,pub empty_probability:f64,
+    pub fact_probability:f64,
 }
 /// Recorded steps use their current exact circuit and the same projection;
 /// samples are proposals, never commitments of predicted annotation fields.
@@ -21,12 +23,21 @@ pub struct StepStatistics {
     /// Cumulative distinct positive (slot, raw tuple) events, not independent facts.
     pub valid_unique_slot_candidates:u64,
     pub modal_attempts:u64,pub valid_modal_proposals:u64,
-    /// First/final circuit observations. Missing retained tuples contribute zero
-    /// to the best-tuple sum; these are event probabilities, not correctness.
-    pub measured_circuit_slots:u64,pub positive_mass_sum:f64,pub best_retained_tuple_probability_sum:f64,
+    /// Recorded-call readout (design §24.3), trajectory 0's slots and count law: the slots read
+    /// and Σ_i P(C > i | s). These are event probabilities, not correctness.
+    pub measured_circuit_slots:u64,pub positive_mass_sum:f64,
+    /// Σ over the candidate facts of their trajectory-mean inclusion probability, and the mean over
+    /// facts of its Monte Carlo variance (sample variance across trajectories over their number).
+    pub inclusion_probability_sum:f64,pub inclusion_trajectory_variance:f64,
+    /// Distinct legal facts proposed so far by all trajectories (the candidate union, oracle rows
+    /// excluded) and the drawn counts C* summed over trajectories: their ratio is the valid unique
+    /// facts per sampled positive slot.
+    pub distinct_valid_facts:u64,pub sampled_positive_slots:u64,
+    /// Largest P(C > S | s) over trajectories: count mass beyond the slots read, at most 2^-24.
+    pub omitted_count_mass:f64,
     /// H049 count (design §23): slots carrying a state at this call (M), slots computed only
     /// for the clean draw (phase 2), the drawn count C*, its posterior mean, and the slots born
-    /// and removed by this call's bridge.
+    /// and removed by this call's bridge (trajectory 0).
     pub materialised_slots:u64,pub phase_two_slots:u64,pub count_draw:u64,pub count_mean:f64,
     pub births:u64,pub removals:u64,
 }
@@ -52,7 +63,11 @@ impl RefinementDiagnostics {
                 step.modal_attempts+=incoming.modal_attempts;step.valid_modal_proposals+=incoming.valid_modal_proposals;
                 step.measured_circuit_slots+=incoming.measured_circuit_slots;
                 step.positive_mass_sum+=incoming.positive_mass_sum;
-                step.best_retained_tuple_probability_sum+=incoming.best_retained_tuple_probability_sum;
+                step.inclusion_probability_sum+=incoming.inclusion_probability_sum;
+                step.inclusion_trajectory_variance+=incoming.inclusion_trajectory_variance;
+                step.distinct_valid_facts+=incoming.distinct_valid_facts;
+                step.sampled_positive_slots+=incoming.sampled_positive_slots;
+                step.omitted_count_mass=step.omitted_count_mass.max(incoming.omitted_count_mass);
                 step.materialised_slots+=incoming.materialised_slots;step.phase_two_slots+=incoming.phase_two_slots;
                 step.count_draw+=incoming.count_draw;step.count_mean+=incoming.count_mean;
                 step.births+=incoming.births;step.removals+=incoming.removals;
@@ -65,7 +80,8 @@ impl RefinementDiagnostics {
             "steps":self.steps,"semantics":"twelve_gaussian_soft_observation_steps;analytic_joint_posterior_bridge;actual_field_times;all_unsupplied_fields_revisable;diffused_slot_count_with_births_and_removals",
             "probability_clamps":self.steps.iter().map(|step|step.probability_clamps).sum::<u64>(),
             "candidate_selection":crate::config::CANDIDATE_SELECTION_POLICY,
-            "candidate_score":"exact_slot_circuit_event_log_probability;selection_uses_max_slot_log_odds_against_empty_above_configured_emit_offset;never_sum_duplicates",
-            "relation_confidence":"complete_raw_tuple_event_probability;uncalibrated;not_fact_correctness"})
+            "candidate_score":"inclusion_probability_of_the_canonical_fact_anywhere_in_the_document_under_the_call_circuit_and_count_node;mean_over_independent_trajectories_in_probability_space;emitted_above_configured_inclusion_threshold;candidates_are_the_union_over_calls_and_trajectories",
+            "inclusion_trajectory_variance":"summed_over_documents;divide_by_documents_for_the_mean_per_document",
+            "relation_confidence":"inclusion_probability_under_the_model;uncalibrated;not_fact_correctness"})
     }
 }

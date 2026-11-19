@@ -58,18 +58,19 @@ pub(crate) struct GoldTripleLikelihood {
     pub steps: Vec<GoldFactorStep>,
 }
 
+/// One gold triple against one recorded call's readout (design §24.3), in inference order.
 #[derive(Debug,Clone,Serialize)]
 pub(crate) struct GoldProjectionStep {
     pub step:usize,
     pub triple:[usize;3],
     pub legal_representable:bool,
+    /// Some trajectory's sampled pool proposed one of the triple's raw alternatives.
     pub valid_proposal_present:bool,
-    pub beats_empty:bool,
-    pub best_positive_in_some_slot:bool,
-    pub no_non_gold_tie_in_some_best_slot:bool,
+    /// Largest trajectory-mean inclusion probability among the candidate facts that are
+    /// alternatives of the triple; `None` when no candidate is.
+    pub inclusion_probability:Option<f32>,
+    pub above_threshold:bool,
     pub selected:bool,
-    pub best_exact_tuple_probability:Option<f32>,
-    pub best_slot_log_odds:Option<f32>,
     pub loss_reason:Option<&'static str>,
 }
 
@@ -94,32 +95,6 @@ pub(crate) struct DocumentGoldLikelihood {
     /// One digest per actual call, computed from the exact event passed to the circuit.
     pub fixed_event_sha256_by_step: Vec<String>,
     pub projection:Vec<GoldProjectionStep>,
-}
-
-/// A slot's best tuple counts when its log odds against EMPTY exceed the extraction's emit `offset`.
-fn positive_gold_slot_rank(records:impl IntoIterator<Item=(usize,bool,f32)>,empty:&[f32],best:&[f32],offset:f32)->(bool,bool){
-    let mut top=vec![0_u8;empty.len()];
-    for (owner,gold,logp) in records{
-        if logp==best[owner]&&logp>empty[owner]+offset{top[owner]|=if gold{1}else{2};}
-    }
-    (top.iter().any(|value|value&1!=0),top.contains(&1))
-}
-
-#[cfg(test)]
-mod projection_tests{
-    use super::positive_gold_slot_rank;
-    #[test]
-    fn gold_positive_competition_and_alias_ties_are_not_final_projection_loss(){
-        assert_eq!(positive_gold_slot_rank([(0,true,-2.0),(0,false,-1.0)],&[-3.0],&[-1.0],0.0),(false,false));
-        assert_eq!(positive_gold_slot_rank([(0,true,-1.0),(0,false,-1.0)],&[-3.0],&[-1.0],0.0),(true,false));
-        assert_eq!(positive_gold_slot_rank([(0,true,-1.0),(0,true,-1.0)],&[-3.0],&[-1.0],0.0),(true,true));
-        assert_eq!(positive_gold_slot_rank([(0,true,-1.0)],&[-0.5],&[-1.0],0.0),(false,false));
-        // The emit offset moves the EMPTY comparison exactly as selection does.
-        assert_eq!(positive_gold_slot_rank([(0,true,-1.0)],&[-0.5],&[-1.0],-0.95),(true,true));
-        assert_eq!(positive_gold_slot_rank([(0,true,-1.0)],&[-3.0],&[-1.0],2.5),(false,false));
-        assert_eq!(positive_gold_slot_rank([(0,true,-2.0),(0,false,-1.0),(1,true,-0.5)],
-            &[-3.0,-1.0],&[-1.0,-0.5],0.0),(true,true));
-    }
 }
 
 /// Rank of the most probable gold value among values with nonzero probability: one plus the
@@ -204,8 +179,6 @@ pub(crate) struct GoldLikelihoodRun<'a> {
     example: &'a ProductionExample,
     targets: Option<PreparedTargets>,
     result: DocumentGoldLikelihood,
-    /// The extraction's emit offset (log odds against EMPTY), so projection losses match selection.
-    emit_offset: f32,
     no_relation: usize,
 }
 
@@ -251,8 +224,7 @@ impl<'a> GoldLikelihoodRun<'a> {
             }
         };
         result.seconds += started.elapsed().as_secs_f64();
-        Self { example, targets, result, emit_offset: config.guidance.emit_log_odds_offset as f32,
-            no_relation: config.no_relation_label() }
+        Self { example, targets, result, no_relation: config.no_relation_label() }
     }
 
     /// Slots a call's diagnostic set needs: the gold prefix 0..L.
@@ -276,36 +248,25 @@ impl<'a> GoldLikelihoodRun<'a> {
         self.result.seconds += started.elapsed().as_secs_f64();
     }
 
-    /// Attribute fixed gold losses in inference order without adding gold proposals.
-    pub(crate) fn measure_projection(&mut self,step:usize,pool:&GpuCandidatePool,
-        records:&[(usize,TripletCandidate,f32)],empty:&[f32],chosen:&[Option<TripletCandidate>]){
+    /// Attribute fixed gold losses in inference order without adding gold proposals. `proposed`
+    /// holds every raw tuple sampled so far by any trajectory; `facts` are the call's candidate
+    /// facts with their trajectory-mean inclusion probability, `selected` the emitted ones.
+    pub(crate) fn measure_projection(&mut self,step:usize,proposed:&BTreeSet<TripletValue>,
+        facts:&[(TripletValue,f32)],selected:&[bool],threshold:f32){
         let started=Instant::now();
         let Some(prepared)=self.targets.as_ref()else{return};
-        let proposals=match pool.materialize(){
-            Ok(proposals)=>proposals,
-            Err(error)=>{self.result.unavailable=Some(error);return;}
-        };
-        let mut best_by_owner=vec![f32::NEG_INFINITY;empty.len()];
-        for (owner,_,logp) in records{if *logp>best_by_owner[*owner]{best_by_owner[*owner]=*logp;}}
         for (values,triple) in prepared.values.iter().zip(&self.result.triples){
-            let present=proposals.iter().any(|(_,candidate)|values.contains(&candidate.value));
-            let best=records.iter().filter(|(_,candidate,_)|values.contains(&candidate.value))
-                .map(|(owner,_,logp)|(*logp-empty[*owner],*logp))
-                .max_by(|a,b|a.0.total_cmp(&b.0));
-            let beats_empty=records.iter().any(|(owner,candidate,logp)|values.contains(&candidate.value)&&*logp>empty[*owner]+self.emit_offset);
-            let selected=chosen.iter().flatten().any(|candidate|values.contains(&candidate.value));
-            let (slot_best,unopposed)=positive_gold_slot_rank(records.iter().map(|(owner,candidate,logp)|
-                (*owner,values.contains(&candidate.value),*logp)),empty,&best_by_owner,self.emit_offset);
+            let present=values.iter().any(|value|proposed.contains(value));
+            let inclusion=facts.iter().filter(|(value,_)|values.contains(value)).map(|&(_,probability)|probability)
+                .fold(None,|best:Option<f32>,probability|Some(best.map_or(probability,|best|best.max(probability))));
+            let above=inclusion.is_some_and(|probability|probability>threshold);
+            let chosen=facts.iter().zip(selected).any(|((value,_),&chosen)|chosen&&values.contains(value));
             self.result.projection.push(GoldProjectionStep{
                 step,triple:triple.triple,legal_representable:!values.is_empty(),
-                valid_proposal_present:present,beats_empty,selected,
-                best_positive_in_some_slot:slot_best,no_non_gold_tie_in_some_best_slot:unopposed,
-                best_exact_tuple_probability:best.map(|(_,logp)|logp.exp()),
-                best_slot_log_odds:best.map(|(odds,_)|odds).filter(|odds|odds.is_finite()),
-                loss_reason:if selected{None}else if values.is_empty(){Some("not_representable")}else if !present{Some("proposal_missing")}
-                    else if !beats_empty{Some("does_not_beat_empty")}
-                    else if !slot_best{Some("another_positive_tuple_ranks_higher")}
-                    else if !unopposed{Some("positive_tuple_tie_or_final_selection")}
+                valid_proposal_present:present,inclusion_probability:inclusion,above_threshold:above,selected:chosen,
+                loss_reason:if chosen{None}else if values.is_empty(){Some("not_representable")}else if !present{Some("proposal_missing")}
+                    else if inclusion.is_none(){Some("not_a_legal_candidate")}
+                    else if !above{Some("below_threshold")}
                     else{Some("duplicate_or_ontology_selection")},
             });
         }

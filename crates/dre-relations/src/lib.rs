@@ -21,6 +21,7 @@ pub mod field_state;
 pub mod diffusion_process;
 pub mod count_field;
 pub mod count_node;
+pub mod fact_inclusion;
 mod gpu_diffusion_noise;
 pub mod graph;
 mod graph_attention;

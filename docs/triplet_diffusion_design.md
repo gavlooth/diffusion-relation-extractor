@@ -281,13 +281,13 @@ Extraction starts free fields at erasure and runs K=12 actual circuit calls. Eac
 
 At the last step add each slot's tuple of marginal modes only if legal and coherent. Its exact event is scored like every sample; it is not necessarily the joint MAP. Final candidates are all evaluated under the last circuit, never their stale discovery-step probabilities. Full likelihood support is larger than this sampled/modal inventory, so proposal coverage still limits output.
 
-For slot q and fact c, define `a_q(c)=log P_K(c|q)−log P_K(EMPTY|q)`. A fact's ranking value is `max_q a_q(c)` and its reported probability is `P_K(c|q*)` at the winning slot. Nothing is summed across repeated proposals or slots. `SlotReport.candidate_score` and retained pool scores are exact slot event logP; selector inputs derive the EMPTY-relative quantities. `raw_score` is the winning normalized circuit event probability, not calibrated correctness, log odds or a document-union probability.
+Each candidate fact (the union of legal proposals over calls and the independent trajectories) is read out by its inclusion probability \(1-\sum_{z,C}P(z,C\mid s)\prod_{i<C}[1-p_i(g\mid z,s)]\) under the final circuit with its count node, averaged over the trajectories in probability space, and emitted above `inclusion_threshold` ([true_soft_diffusion_design.md §24.3](true_soft_diffusion_design.md)). Nothing is summed across repeated proposals. `raw_score` is that inclusion probability under the model, not calibrated correctness.
 
 Filter raw/source/schema legality before candidate competition. Preserve supplied-span factors inside the circuit, not independent endpoint masks or post-hoc replacement. Supplied observations stay exact and do not assert relation existence; empty supplied support admits only EMPTY. Incoherent positives are invalid, not relabeled EMPTY.
 
 The low-level supplied-span circuit also accepts a zero-width rank axis. It selects no endpoint leaves and constructs empty rank-weight/readout tensors without zero-dimension broadcasts or reshapes, returning absent positive support through the same remaining contraction. Every nonempty rank axis keeps the previous leaf-selection, weight and readout path unchanged. Current `TripletDenoiser::prepare_supplied_spans` allocates at least one padding rank even for empty inventories; production training passes no supplied inventory, so this zero-width case is presently reachable through direct circuit callers, including the numerical regression, not those production entry points.
 
-Document selection retains all legal runner-ups, source-grounded endpoints, exact/learned duplicate checks and deterministic EMPTY/raw-identity ties. Feasible independent winners can prove an optimum over the available candidates; conflict resolution uses the existing component/assignment budgets and reports approximation when exhausted. This is not full-source MAP or a quality guarantee. SameEntity pair preparation is lazy for actual trials, and alias connectivity uses only selected mentions, so an unselected mention cannot connect output entities. Cached GPU lexical/span features and duplicate results do not invent new tuples.
+Document selection keeps every compatible legal fact above the threshold, source-grounded endpoints, exact/learned duplicate checks and deterministic raw-identity ties. A feasible independent decision proves an optimum over the available candidates; conflict resolution uses the existing component/assignment budgets and reports approximation when exhausted. This is not full-source MAP or a quality guarantee. SameEntity pair preparation is lazy for actual trials, and alias connectivity uses only selected mentions, so an unselected mention cannot connect output entities. Cached GPU lexical/span features and duplicate results do not invent new tuples.
 
 Derive entities only from selected relation endpoints; isolated entities are not emitted. Aliases cannot change a selected fact's own grounding. Project tuple-conditioned public evidence only for selected candidates and keep it out of fact scoring/state feedback.
 
@@ -346,7 +346,7 @@ These checks are requirements, not assertions of new executions:
 1. Verify centered direct/bridge moments and composition, canonical alias normalization, whole-document correlated sampling and completion entropy against independent references.
 2. Verify full-support state, positive NONE versus inactive, supplied constraints, finite evidence, shared actual time inputs, graph isolation and cross-slot response.
 3. Verify one attached direct or own branch with correct weighting and unknown integration; retain valid auxiliary and encoder gradients.
-4. Verify twelve actual calls, 160 output proposal draws and capacity162, final circuit event/EMPTY scoring and paired fixed-target first/last reports.
+4. Verify twelve actual calls, 160 output proposal draws and capacity162, the final inclusion-probability readout averaged over trajectories and paired fixed-target first/last reports.
 5. Verify strict new identities and immutable-source migration with preserved compatible payloads, optimizer moments/clocks and cursor, initialized state and selection reset.
 6. Verify dynamic relation inventories, definitions, schema aliases, packing and public evidence without a separate final scorer.
 7. Real-checkpoint [integration checks](integration_suite.md) exercise actual source/gold/negative objectives, extraction, optimizer updates, settings parity and allocator growth. D9/D10 measurements report first/last quality and likelihood, fixed-target reveal/recovery/interaction and actual cost separately from correctness.
@@ -380,7 +380,7 @@ Useful refinement, real-data graph benefit, calibration, pool gold coverage and 
 | Link/duplicate threshold0.5; existing component/assignment budgets | Separate trained binary relations and reported selector work limits |
 | Native optimizer/loader options and random keys | Explicit saved protocol; strict resume, not learned posterior scales |
 
-Training records distinguish branch, actual field times, completion entropy, prefix lengths, visibility and independent losses from validation calls and optimizer updates. Event logP, normalized probability and EMPTY-relative rank remain distinct.
+Training records distinguish branch, actual field times, completion entropy, prefix lengths, visibility and independent losses from validation calls and optimizer updates. Event logP, normalized probability and inclusion probability remain distinct.
 
 ## 11. Cost reporting boundary
 

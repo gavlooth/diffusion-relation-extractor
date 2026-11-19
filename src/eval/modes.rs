@@ -112,10 +112,9 @@ pub struct Counts {
     pub span_matched: u64, pub span_gold: u64, pub decoded_spans: u64,
     pub pair_covered: u64, pub pair_gold: u64,
     pub missing_span:u64,pub wrong_boundary_or_no_answer:u64,pub wrong_relation:u64,
-    pub query_slots:u64,pub boundary_no_answer:u64,pub fact_rejected:u64,pub duplicate_removed:u64,pub hard_repaired:u64,
+    pub query_slots:u64,pub boundary_no_answer:u64,pub hard_repaired:u64,
     pub emitted_positive_slots: u64, pub unscored_positive_slots: u64,
     pub tokens: u64,
-    pub retained_no_relation:u64,
 }
 impl Counts {
     pub(super) fn add(&mut self, c: &Self) {
@@ -124,8 +123,7 @@ impl Counts {
         self.pair_covered+=c.pair_covered; self.pair_gold+=c.pair_gold;
         self.missing_span+=c.missing_span;self.wrong_boundary_or_no_answer+=c.wrong_boundary_or_no_answer;
         self.wrong_relation+=c.wrong_relation;self.query_slots+=c.query_slots;self.boundary_no_answer+=c.boundary_no_answer;
-        self.fact_rejected+=c.fact_rejected;self.duplicate_removed+=c.duplicate_removed;self.hard_repaired+=c.hard_repaired;
-        self.retained_no_relation+=c.retained_no_relation;
+        self.hard_repaired+=c.hard_repaired;
         self.emitted_positive_slots+=c.emitted_positive_slots; self.unscored_positive_slots+=c.unscored_positive_slots;
         self.tokens+=c.tokens;
     }
@@ -301,9 +299,7 @@ fn missed_bucket(covered:bool,endpoints_decoded:bool)->usize {
 pub(super) fn score(example:&ProductionExample,extraction:&Extraction,config:&crate::RelationExtractorConfig,provided:bool)->Counts {
     let decisions=extraction.output_diagnostics;
     let mut c=Counts{tokens:example.tokenized.len() as u64,query_slots:decisions.queries,
-        boundary_no_answer:decisions.boundary_no_answer,fact_rejected:decisions.fact_rejected,
-        duplicate_removed:decisions.duplicate_removed,hard_repaired:decisions.hard_repaired,
-        retained_no_relation:decisions.retained_no_relation,..Default::default()};
+        boundary_no_answer:decisions.boundary_no_answer,hard_repaired:decisions.hard_repaired,..Default::default()};
     let gold_spans:BTreeSet<_>=example.record.entities.iter().flat_map(|e|e.mentions.iter().map(|m|(m.start,m.end))).collect();
     let spans:BTreeSet<_>=extraction.output.entities.iter().flat_map(|e|
         std::iter::once((e.span.start(),e.span.end())).chain(e.mentions.iter().flatten().map(|m|(m.start(),m.end())))).collect();
@@ -707,7 +703,8 @@ pub fn evaluate(options:&Options)->Result<Evaluation,String> {
         "model_sha256":manifest.files.iter().find(|f|f.file==WEIGHTS_FILE).map(|f|&f.sha256),
         "posterior_policy_sha256":extractor.config.posterior_policy_sha256(),
         "candidate_selection_policy":crate::config::CANDIDATE_SELECTION_POLICY,
-        "emit_log_odds_offset":extractor.config.guidance.emit_log_odds_offset,
+        "inclusion_threshold":extractor.config.guidance.inclusion_threshold,
+        "readout_trajectories":extractor.config.guidance.readout_trajectories,
         "diagnostic_soft_evidence":evidence_ablation,
         "diagnostic_oracle_gold_proposals":options.oracle_gold_proposals,
         "local_attention_radius":dre_attention::LOCAL_ATTENTION_RADIUS,"local_attention_policy":crate::config::LOCAL_ATTENTION_POLICY,
@@ -723,7 +720,7 @@ pub fn evaluate(options:&Options)->Result<Evaluation,String> {
             "precision_limit":"unscored_positive_slots counts outputs on unknown/unmapped endpoints, NOT false positives; annotation-complete precision is not established",
             "pair_coverage":"unique positive gold ordered entity pairs; any exact raw mention alternative suffices for each endpoint",
             "error_buckets":"false-negative triples partition: missing decoded span; endpoints in inventory but not selected together by any final tuple; otherwise wrong relation or terminal duplicate/hard projection",
-            "output_counters":"final exact circuit event logP versus own EMPTY; greatest-slot log odds for duplicate facts; legality then candidate-aware duplicate/document selection; reported solver-budget approximation; winning-slot probabilities are not calibrated document probabilities",
+            "output_counters":"each candidate fact (union of the facts proposed by any trajectory) read by its inclusion probability under the final circuit and count node, averaged over the trajectories, against the inclusion threshold; legality then candidate-aware duplicate/document selection; reported solver-budget approximation; inclusion probabilities are under the model, not calibrated",
             "span_recall":"unique exact raw gold mentions in the output entity inventory, including aliases; not coverage of every query; provided inputs are diagnostic only",
             "calibration":"not fitted or applied; configured label decisions and guidance unchanged"}});
     if let Some(path)=options.trajectory_reference.as_ref().or(options.first_step_reference.as_ref()){
@@ -882,12 +879,12 @@ mod tests {
         let slots:Vec<_>=[(0,1,1),(0,1,2),(1,0,1)].into_iter().map(|(s,o,label)|SlotReport{
             subject_entity_id:format!("e{s}"),object_entity_id:format!("e{o}"),
             subject_span:spans[s],object_span:spans[o],predicate_id:config.ontology.labels[label].clone(),
-            emitted:true,fact_probability:0.9,duplicate_representative:None,hard_constraint_repair:false,
-            raw_score:0.5,candidate_score:0.0,distribution:vec![0.1,0.8,0.1],byte_offsets:[0;4],
+            emitted:true,fact_probability:0.9,duplicate_representative:None,
+            raw_score:0.5,distribution:vec![0.1,0.8,0.1],byte_offsets:[0;4],
         }).collect();
         let step=StepReadout{step:10,mentions:Vec::new(),facts:slots.iter().enumerate().map(|(query,slot)|StepFact{
             query,subject_span:Some(slot.subject_span),object_span:Some(slot.object_span),
-            predicate_id:slot.predicate_id.clone(),emitted:true,fact_probability:0.0,empty_probability:0.0,
+            predicate_id:slot.predicate_id.clone(),emitted:true,fact_probability:0.0,
         }).collect()};
         let extraction=Extraction{
             integration_probe:None,
@@ -1184,8 +1181,8 @@ mod tests {
         let slot=|s:&str,o:&str,label:&str|{
             let span=|id:&str|if id=="span_0"||id=="e0"{ByteSpan::new(14,18).unwrap()}else{ByteSpan::new(9,12).unwrap()};
             SlotReport{subject_entity_id:s.into(),object_entity_id:o.into(),subject_span:span(s),object_span:span(o),
-                predicate_id:label.into(),emitted:true,fact_probability:0.9,duplicate_representative:None,hard_constraint_repair:false,
-                raw_score:0.5,candidate_score:0.0,distribution:vec![0.5,0.5],byte_offsets:[0;4]}
+                predicate_id:label.into(),emitted:true,fact_probability:0.9,duplicate_representative:None,
+                raw_score:0.5,distribution:vec![0.5,0.5],byte_offsets:[0;4]}
         };
         let mut extraction=Extraction {
             integration_probe:None,
@@ -1202,13 +1199,13 @@ mod tests {
         assert_eq!((c.emitted_positive_slots,c.unscored_positive_slots),(3,1));
         let mut selected_extraction=extraction.clone();
         for slot in &mut selected_extraction.slots{
-            slot.distribution=vec![0.1,0.9];slot.emitted=false;slot.fact_probability=0.0;slot.hard_constraint_repair=true;
+            slot.distribution=vec![0.1,0.9];slot.emitted=false;slot.fact_probability=0.0;
         }
         let unchanged_slots=selected_extraction.slots.clone();let unchanged_output=serde_json::to_value(&selected_extraction.output).unwrap();
         let selected=super::super::slot_diagnostics::SelectedCandidateDiagnostics::from_extraction(&example,&selected_extraction,&config);
         assert_eq!(selected.selected_counts,[0,0,1],"rejected candidates do not count as selected predictions");
         assert_eq!((selected.total_queries,selected.selected_candidates,selected.unscored_candidates),(4,0,0));
-        assert_eq!(selected.report()["selected_complete_tuple_probability"]["count"],0);
+        assert_eq!(selected.report()["selected_fact_inclusion_probability"]["count"],0);
         assert_eq!(selected_extraction.slots,unchanged_slots);assert_eq!(serde_json::to_value(&selected_extraction.output).unwrap(),unchanged_output);
         selected_extraction.slots[0].emitted=true;selected_extraction.slots[0].fact_probability=0.25;
         selected_extraction.slots[0].distribution=vec![0.9,0.1];
@@ -1219,7 +1216,7 @@ mod tests {
         extraction.step_readouts=vec![crate::extract::StepReadout{step:10,
             facts:extraction.slots.iter().map(|slot|crate::extract::StepFact{query:0,subject_span:Some(slot.subject_span),
                 object_span:Some(slot.object_span),predicate_id:slot.predicate_id.clone(),emitted:slot.emitted,
-                fact_probability:0.0,empty_probability:0.0}).collect(),mentions:Vec::new()}];
+                fact_probability:0.0}).collect(),mentions:Vec::new()}];
         assert_eq!(step_counts(&example,&extraction,&config),vec![(10,[c.tp,c.fp,c.fn_])],
             "final step metrics use the same rated exact selected-span triples as the primary score");
         let rows=super::super::diffusion::DiffusionDocument::from_extraction(&example,&extraction,&config,None);

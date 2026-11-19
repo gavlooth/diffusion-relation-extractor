@@ -156,14 +156,14 @@ fn assert_final_probe(extraction:&crate::extract::Extraction,example:&Production
         +f64::from(alias.canonical_logp).exp()<=1.0+2e-5);
     let diagnostics=extraction.diagnostics.as_ref().unwrap();
     assert_eq!(diagnostics.report_slot_indices.len(),extraction.slots.len());
-    for (slot,&query) in extraction.slots.iter().zip(&diagnostics.report_slot_indices){
-        let chosen=diagnostics.retained_candidates.chosen[query].expect("reported slot selects a fact");
-        let fact=&diagnostics.retained_candidates.facts[chosen];
-        let value=TripletValue::Fact{subject:RawSpan{start:fact.subject[0],end:fact.subject[1]},relation:fact.relation,
-            object:RawSpan{start:fact.object[0],end:fact.object[1]}};
-        let index=probe.records.iter().position(|(owner,candidate)|*owner==query&&candidate.value==value).unwrap();
-        let logp=probe.logp[index];assert!((slot.candidate_score-logp).abs()<1e-4*(1.0+logp.abs()));
-        assert!((slot.fact_probability-logp.exp()).abs()<2e-5);assert_eq!(slot.raw_score,slot.fact_probability);
+    let retained=&diagnostics.retained_candidates;
+    for slot in &extraction.slots {
+        let span=|span:dre_text::ByteSpan|[span.start(),span.end()];
+        let fact=retained.facts.iter().zip(&retained.chosen)
+            .find(|(fact,chosen)|**chosen&&fact.subject==span(slot.subject_span)&&fact.object==span(slot.object_span))
+            .expect("every reported fact was chosen from the candidate union").0;
+        assert!(fact.score>retained.threshold,"emitted facts lie above the inclusion threshold");
+        assert_eq!((slot.fact_probability,slot.raw_score),(fact.score,fact.score),"the public score is the inclusion probability");
     }
     json!({"fixed_gold_owners":gold_owners.len(),"fixed_empty_owners":empty_owners.len(),
         "fixed_events":fixed,"independent_alias_union_logp":sum,"retained_rows":probe.scores.len()})

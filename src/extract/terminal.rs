@@ -12,9 +12,10 @@ pub(super) struct FinalFact {
     pub subject: (usize, usize),
     pub object: (usize, usize),
     pub relation: usize,
-    /// Uncontracted proposals have no probability; public exports require one.
+    /// Inclusion probability averaged over the trajectories (design §24.3); `probability` holds
+    /// the same value for the public export.
     pub probability: Option<f32>,
-    /// Exact slot event logP; ranking compares it with that slot's EMPTY logP.
+    /// The selection score, the same inclusion probability, compared with the inclusion threshold.
     pub score: f32,
     pub tokens: [usize; 4],
     pub distribution: std::sync::Arc<[f32]>,
@@ -31,11 +32,6 @@ impl FinalFact {
     }
 }
 
-/// EMPTY has no endpoint record; positive decisions retain their exact source
-/// spans and are checked against source/schema legality by the inventory.
-#[derive(Clone, Debug)]
-pub(super) enum FinalDecision { Empty, Fact(FinalFact) }
-
 pub(super) struct Inventory {
     pub facts: Vec<FinalFact>,
     pub mentions: Vec<(usize,usize)>,
@@ -43,15 +39,13 @@ pub(super) struct Inventory {
     pub diagnostics: OutputDiagnostics,
 }
 
-pub(super) fn inventory(source: &SourceText, decisions: Vec<FinalDecision>, labels: &[String],
+/// Positive facts retain their exact source spans and are checked against source/schema
+/// legality here; `queries` counts the facts offered.
+pub(super) fn inventory(source: &SourceText, offered: Vec<FinalFact>, labels: &[String],
     allowed: &[usize], no_relation: usize) -> Inventory {
-    let mut diagnostics=OutputDiagnostics {queries:decisions.len() as u64,..Default::default()};
+    let mut diagnostics=OutputDiagnostics {queries:offered.len() as u64,..Default::default()};
     let mut facts=Vec::new();
-    for decision in decisions {
-        let fact=match decision {
-            FinalDecision::Empty=>{diagnostics.retained_no_relation+=1;continue;},
-            FinalDecision::Fact(fact)=>fact,
-        };
+    for fact in offered {
         let valid_span=|span:(usize,usize)|ByteSpan::new(span.0,span.1).ok()
             .is_some_and(|span|span.start()<span.end()&&source.check_span(span).is_ok());
         if fact.relation==no_relation||fact.relation>=labels.len()||!allowed.contains(&fact.relation)
@@ -74,10 +68,10 @@ pub(super) fn inventory(source: &SourceText, decisions: Vec<FinalDecision>, labe
 
 
 pub(super) fn output(source_id:&str,source:&SourceText,labels:&[String],inventory:&Inventory,
-    groups:&[usize],representatives:&[usize],emitted:&[bool],repaired:&[bool],
+    groups:&[usize],representatives:&[usize],emitted:&[bool],
     supplied:Option<&[super::EntityMentions]>) -> Result<(ExtractionOutput,Vec<SlotReport>),ExtractError> {
     if groups.len()!=inventory.mentions.len()||representatives.len()!=inventory.facts.len()
-        ||emitted.len()!=inventory.facts.len()||repaired.len()!=inventory.facts.len() {
+        ||emitted.len()!=inventory.facts.len() {
         return Err(ExtractError::Output("terminal projection dimensions disagree".into()));
     }
     // Include endpoints of surviving final tuples only; aliases of a discarded
@@ -116,11 +110,11 @@ pub(super) fn output(source_id:&str,source:&SourceText,labels:&[String],inventor
         }
         reports.push(SlotReport {subject_entity_id:subject.clone(),object_entity_id:object.clone(),subject_span,object_span,
             predicate_id:labels[fact.relation].clone(),emitted:emitted[index],fact_probability:probability,
-            duplicate_representative:Some(inventory.facts[representatives[index]].query),hard_constraint_repair:repaired[index],
-            raw_score:probability,candidate_score:fact.score,distribution:fact.distribution.to_vec(),byte_offsets:fact.byte_offsets});
+            duplicate_representative:Some(inventory.facts[representatives[index]].query),
+            raw_score:probability,distribution:fact.distribution.to_vec(),byte_offsets:fact.byte_offsets});
     }
     let output=ExtractionOutput {source_id:source_id.into(),source_text_unchanged:true,
-        calibration_status:"uncalibrated_complete_triplet_event".into(),entities,relations,constraints:Vec::new()};
+        calibration_status:"uncalibrated_fact_inclusion_probability".into(),entities,relations,constraints:Vec::new()};
     super::verify_grounding(&output,source)?;
     Ok((output,reports))
 }
