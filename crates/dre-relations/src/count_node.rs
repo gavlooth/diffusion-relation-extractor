@@ -1,6 +1,9 @@
-//! Count node at the document root (H049, docs/true_soft_diffusion_design.md §23).
+//! Count node at the document root (H049, docs/true_soft_diffusion_design.md §23; soft-masked
+//! form docs/soft_masked_diffusion_design.md §B6, §A9).
 //!
-//! P(X | s) ∝ Σ_z π(z) κ_z(C) L_c(C) Π_{i<C} p⁺_i(x_i | z) L_i(x_i) Π_{C≤i<M} L_i(EMPTY).
+//! P(X | s) ∝ Σ_z π(z) κ_z(C) L_c(C) Π_{i<C} p⁺_i(x_i | z) L_i(x_i) Π_{C≤i<M} L_i(EMPTY), with
+//! L_c the count limits of the revealed relation fields (`limit_evidence`) and L_i a slot's
+//! revealed fields as indicators.
 //! Slot i's positive leaf is its Codpula chain conditioned on R ≠ EMPTY and normalised on the
 //! slot's legal inventory. The caller supplies, per materialised slot and root, `positive` =
 //! log Σ_{x≠EMPTY} p⁺_i(x|z) L_i(x) and `empty` = log L_i(EMPTY) on one common per-slot scale
@@ -11,6 +14,12 @@
 //! Everything here is host f64: one document costs O(Z (M + Q)).
 use crate::count_field::log_sum_exp;
 
+/// The count evidence of revealed fields `[Q+1]` (design §A9): log 1 on `lower..=upper`
+/// (`upper` clamped to the capacity, `None` = no revealed EMPTY), -∞ elsewhere.
+pub fn limit_evidence(capacity:usize,lower:usize,upper:Option<usize>)->Vec<f64> {
+    let upper=upper.map_or(capacity,|upper|upper.min(capacity));
+    (0..=capacity).map(|count|if (lower..=upper).contains(&count) {0.0} else {f64::NEG_INFINITY}).collect()
+}
 /// One document's count-node inputs. Slot vectors are in logical (prefix) order.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CountInputs {
@@ -18,7 +27,7 @@ pub struct CountInputs {
     pub root: Vec<f64>,
     /// log κ_z(C), `[Z][Q+1]`, normalised over C for every root.
     pub kappa: Vec<Vec<f64>>,
-    /// log L_c(C) from the count state, `[Q+1]`.
+    /// log L_c(C), `[Q+1]`: the revealed fields' count limits (`limit_evidence`).
     pub count_evidence: Vec<f64>,
     /// `[M][Z]` positive masses of materialised slots.
     pub positive: Vec<Vec<f64>>,
