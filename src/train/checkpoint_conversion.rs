@@ -21,11 +21,16 @@ const SOURCE_STATE: &str = "revisable_legal_pair_centered_soft_fields_v4";
 const SOURCE_SELECTION: &str = "gpu_circuit_final_event_empty_log_odds_v5";
 const EMPTY_DEPTH: &str = "denoiser.empty_depth_bias";
 const BIAS: &str = "denoiser.step_bias";
-const FAMILIES: [&str;3] = ["scale","slope","threshold"];
-pub(crate) const STRENGTH: &str = "denoiser.soft_fields.strength";
+/// Parameters the current model no longer has: the learned evidence strength (replaced by the
+/// exact Gaussian factor) and the learned confidence gate (replaced by the known noise level).
+pub(crate) const RETIRED: [&str;4] = ["denoiser.soft_fields.strength","denoiser.soft_fields.scale",
+    "denoiser.soft_fields.slope","denoiser.soft_fields.threshold"];
+/// Self-conditioning projections the current model adds, zero-initialised (design §7).
+pub(crate) const SELF_CONDITIONING: [&str;3] = ["denoiser.previous_relation.weight",
+    "denoiser.previous_subject.weight","denoiser.previous_object.weight"];
 const MIGRATION_FORMAT: &str = "dre-gaussian-soft-diffusion-migration-2";
 const AVERAGE_FORMAT: &str = "dre-weight-average-1";
-const OPTIMIZER_TREATMENT: &str = "retained_neural_ids_payloads_clocks_family_slice_zero_fresh_time_adam_removed_intrinsic_adam";
+const OPTIMIZER_TREATMENT: &str = "retained_neural_ids_payloads_clocks_zero_fresh_time_adam_removed_intrinsic_adam";
 const INTRINSIC_PATHS: [(&str,&str);2] = [
     ("denoiser.joint_circuit.initial_logits","denoiser.joint_circuit.initial_log_weights"),
     ("denoiser.joint_circuit.transition_logits","denoiser.joint_circuit.transition_log_weights"),
@@ -82,14 +87,6 @@ fn parameter_map(tensors: &[Tensor]) -> Result<BTreeMap<u64, &Tensor>, BundleErr
     if !tensors.iter().any(|t| t.name.starts_with("encoder.") && t.param_id.is_some()) { return Err(invalid("model lacks encoder parameters")); }
     Ok(ids)
 }
-/// Slice serialized coordinates, not decoded/re-encoded floats: retained bits stay exact.
-fn relation_endpoint_coordinates(tensor: &Tensor) -> Result<Tensor, BundleError> {
-    if !shape_is(tensor,&[3]) { return Err(invalid(format!("expected three source family coordinates: {}",tensor.name))); }
-    let bytes=tensor.to_bytes().map_err(weights_error)?;
-    let count=tensor.byte_len()/3*2;
-    Ok(Tensor::new(tensor.name.clone(),tensor.dtype,vec![2],tensor.param_id,
-        Bytes::from_bytes_vec(bytes[..count].to_vec())))
-}
 
 /// The old coordinates are logits, not log probabilities. Preserve their normalized
 /// law and ParamId deliberately; their serialized PC payload is not byte-identical.
@@ -111,7 +108,6 @@ fn intrinsic_log_weights(tensor:&Tensor,name:&str)->Result<Tensor,BundleError> {
 struct ConvertedModel {
     tensors: Vec<Tensor>,
     removed: BTreeSet<u64>,
-    sliced: BTreeSet<u64>,
     intrinsic: BTreeSet<u64>,
     initialized: Vec<Tensor>,
 }
@@ -127,11 +123,15 @@ fn migrate_model(tensors: &[Tensor], hidden: usize, expected:&[Tensor]) -> Resul
         || tensor.name.starts_with("denoiser.time_output.") || tensor.name=="denoiser.inactive_endpoint") {
         return Err(invalid("source already contains Gaussian time or inactive-endpoint parameters"));
     }
-    // The learned evidence strength is replaced by the exact Gaussian likelihood (design §7).
-    let strength=tensors.iter().find(|tensor|tensor.name==STRENGTH)
-        .ok_or_else(||invalid("native v9 source lacks the evidence strength family"))?;
-    if !shape_is(strength,&[3]) || strength.param_id.is_none() { return Err(invalid("invalid native v9 evidence strength family")); }
-    let removed=BTreeSet::from([depth.param_id.unwrap(),strength.param_id.unwrap()]);
+    // The learned evidence strength and confidence gate are replaced by the exact Gaussian factor
+    // and the known noise level (design §7).
+    let mut removed=BTreeSet::from([depth.param_id.unwrap()]);
+    for name in RETIRED {
+        let tensor=tensors.iter().find(|tensor|tensor.name==name)
+            .ok_or_else(||invalid(format!("native v9 source lacks family tensor {name}")))?;
+        if !shape_is(tensor,&[3]) || tensor.param_id.is_none() { return Err(invalid(format!("invalid native v9 family tensor {name}"))); }
+        removed.insert(tensor.param_id.unwrap());
+    }
     let mut intrinsic=BTreeSet::new();
     for (old,new) in INTRINSIC_PATHS {
         let parameter=tensors.iter().find(|tensor|tensor.name==old)
@@ -143,28 +143,18 @@ fn migrate_model(tensors: &[Tensor], hidden: usize, expected:&[Tensor]) -> Resul
         }
         intrinsic.insert(parameter.param_id.unwrap());
     }
-    let mut sliced=BTreeSet::new();
-    for field in FAMILIES {
-        let name=format!("denoiser.soft_fields.{field}");
-        let tensor=tensors.iter().find(|tensor|tensor.name==name)
-            .ok_or_else(||invalid(format!("source lacks family tensor {name}")))?;
-        if !shape_is(tensor,&[3]) || tensor.param_id.is_none() { return Err(invalid(format!("invalid source family tensor {name}"))); }
-        sliced.insert(tensor.param_id.unwrap());
-    }
     let mut output=Vec::with_capacity(tensors.len()+4);
     for tensor in tensors {
         if tensor.param_id.is_some_and(|id|removed.contains(&id)) { continue; }
         output.push(if let Some((_,name))=INTRINSIC_PATHS.iter().find(|(old,_)|*old==tensor.name) {
             intrinsic_log_weights(tensor,name)?
-        } else if tensor.param_id.is_some_and(|id|sliced.contains(&id)) {
-            relation_endpoint_coordinates(tensor)?
         } else { tensor.clone() });
     }
     // Use the same ordinary LinearConfig initializer as the denoiser, on the offline
     // conversion device. All production diffusion operations remain device operations.
     let device=burn::prelude::Device::ndarray();
     let mut used: BTreeSet<_>=parameters.keys().copied().collect();
-    let mut initialized=Vec::with_capacity(5);
+    let mut initialized=Vec::with_capacity(8);
     for (name,input,output) in [("time_input",15,64),("time_output",64,2*hidden)] {
         let layer=burn::nn::LinearConfig::new(input,output).init(&device);
         let mut add=|suffix:&str,data:TensorData| {
@@ -179,6 +169,11 @@ fn migrate_model(tensors: &[Tensor], hidden: usize, expected:&[Tensor]) -> Resul
     let id=loop {let id=ParamId::new().val();if used.insert(id) {break id;}};
     initialized.push(bridge::from_data(inactive.val().into_data().convert_dtype(bias.dtype),
         "denoiser.inactive_endpoint".into(),Some(id)));
+    for name in SELF_CONDITIONING {
+        let id=loop {let id=ParamId::new().val();if used.insert(id) {break id;}};
+        initialized.push(bridge::from_data(TensorData::new(vec![0.0_f32;hidden*hidden],[hidden,hidden]).convert_dtype(bias.dtype),
+            name.into(),Some(id)));
+    }
     output.extend(initialized.iter().cloned());
     let actual:BTreeMap<_,_>=output.iter().map(|tensor|(tensor.name.as_str(),tensor)).collect();
     if actual.len()!=expected.len() {
@@ -191,7 +186,7 @@ fn migrate_model(tensors: &[Tensor], hidden: usize, expected:&[Tensor]) -> Resul
                 native.name,native.shape,native.dtype,native.param_id.is_some(),tensor.shape,tensor.dtype,tensor.param_id.is_some())));
         }
     }
-    Ok(ConvertedModel {tensors:output,removed,sliced,intrinsic,initialized})
+    Ok(ConvertedModel {tensors:output,removed,intrinsic,initialized})
 }
 
 // Never round-trip old moments through a live optimizer: unused/partial inventories
@@ -237,7 +232,7 @@ fn migrate_optimizer(source:&Path,target:&Path,old:&[Tensor],converted:&Converte
     for tensor in tensors {
         let id=tensor.param_id.expect("validated moment ID");
         if converted.removed.contains(&id) || converted.intrinsic.contains(&id) { continue; }
-        output.push(if converted.sliced.contains(&id) { relation_endpoint_coordinates(&tensor)? } else { tensor });
+        output.push(tensor);
     }
     let mut metadata:BTreeMap<_,_>=metadata.into_iter().filter(|(key,_)|
         !key.parse::<u64>().map(|id|converted.removed.contains(&id)||converted.intrinsic.contains(&id)).expect("validated path ID")).collect();
@@ -378,9 +373,6 @@ pub fn migrate_soft_diffusion(source:&Path,target:&Path,source_commit:&str) -> R
         "model":target_model_inventory,
         "optimizer":optimizer_inventory(&temporary.0.join(OPTIMIZER_FILE))?,"resume":next_resume
     }))?;
-    let sliced=old.iter().filter(|tensor|tensor.param_id.is_some_and(|id|converted.sliced.contains(&id)))
-        .map(|tensor|json!({"name":tensor.name,"parameter_id":tensor.param_id,"retained_coordinates":[0,1],
-            "removed_coordinates":[2],"families":["relation","endpoint"],"local_adam_time":"retained"})).collect::<Vec<_>>();
     write_json(&temporary.0.join(MIGRATION_FILE),&json!({
         "format":MIGRATION_FORMAT,"caller_attested_source_commit":source_commit,"source_manifest_sha256":source_hash,
         "source_code_provenance":"caller attestation; converter verifies bundle hashes and native inventory, not source-code origin",
@@ -392,16 +384,14 @@ pub fn migrate_soft_diffusion(source:&Path,target:&Path,source_commit:&str) -> R
             "parameter_ids":"retained","represented_intrinsic_law":"preserved within source dtype rounding",
             "pc_payload_byte_identity":false,"adam_state":"all moments, maximum moments, ranks, paths and local clocks removed",
             "fresh_momentum_state":false},
-        "retained_parameters":old.iter().filter(|tensor|tensor.param_id.is_none_or(|id|!converted.removed.contains(&id)&&!converted.sliced.contains(&id)&&!converted.intrinsic.contains(&id)))
+        "retained_parameters":old.iter().filter(|tensor|tensor.param_id.is_none_or(|id|!converted.removed.contains(&id)&&!converted.intrinsic.contains(&id)))
             .map(|tensor|tensor.name.as_str()).collect::<Vec<_>>(),
         "removed_parameters":old.iter().filter(|tensor|tensor.param_id.is_some_and(|id|converted.removed.contains(&id)))
             .map(|tensor|json!({"name":tensor.name,"parameter_id":tensor.param_id})).collect::<Vec<_>>(),
-        "removed_strength_reason":"the learned evidence strength is replaced by the exact Gaussian state likelihood",
-        "sliced_parameters":sliced,
-        "threshold_coordinates":"raw relation/endpoint coordinates and moments retained; native effective threshold is sigmoid(raw), historical threshold was raw directly",
-        "functional_parity":"not asserted; Gaussian process, time/endpoint inputs, threshold and strength parameterizations intentionally differ",
+        "removed_reason":"the learned evidence strength is replaced by the exact Gaussian observation factor and the learned confidence gate by the known noise level (K-j)/K",
+        "functional_parity":"not asserted; Gaussian process, time/endpoint inputs, state evidence and query gate intentionally differ",
         "initialized_parameters":tensor_inventory(&converted.initialized)?,
-        "new_initialization":"ordinary burn LinearConfig initializer for time MLP; inactive_endpoint[4,H] Normal(0,0.02)",
+        "new_initialization":"ordinary burn LinearConfig initializer for time MLP; inactive_endpoint[4,H] Normal(0,0.02); self-conditioning projections zero",
         "new_adam_moments":0,"new_adam_local_time":0,
         "resume_changed_fields":(["best_f1","latest_f1","selection_score_identity"].into_iter()
             .filter(|key|source_resume[*key]!=next_resume[*key]).collect::<Vec<_>>()),
@@ -540,66 +530,117 @@ pub fn average_weights(output: &Path, inputs: &[PathBuf]) -> Result<Value, Bundl
     Ok(report)
 }
 
-pub const STRENGTH_RETIREMENT_FILE: &str = "evidence_strength_retirement.json";
-const STRENGTH_RETIREMENT_FORMAT: &str = "dre-exact-gaussian-evidence-retirement-1";
+pub const EXACT_SELF_CONDITIONING_FILE: &str = "exact_self_conditioning_conversion.json";
+const EXACT_SELF_CONDITIONING_FORMAT: &str = "dre-exact-evidence-known-gate-self-conditioning-1";
 
-/// Copy a stopped native bundle to a new directory without the learned evidence strength and
-/// its Adam state: the exact Gaussian state likelihood replaces it (design §7). Every other
-/// weight, moment, local clock, resume value and member is copied byte-for-byte; the source is
-/// unchanged. The output must load strictly into the current model.
-pub fn retire_evidence_strength(source:&Path,target:&Path)->Result<Value,BundleError> {
+/// Copy a stopped native bundle to a new directory in the current model (design §7): drop the
+/// learned evidence strength and the learned confidence gate with their Adam state (the exact
+/// Gaussian observation factor and the known noise level replace them), add the zero-initialised
+/// self-conditioning projections with zero Adam state and a zero local clock, drop a format-1
+/// count network's learned count evidence strength τ with its moments, and record the
+/// self-conditioning objective identity. Every other weight, moment, local clock, resume value and
+/// member is copied byte-for-byte; the source is unchanged. The output must load strictly.
+pub fn convert_to_current(source:&Path,target:&Path)->Result<Value,BundleError> {
     let original=closed_bundle(source)?;
     let source_hash=checksum(&source.join(MANIFEST_FILE))?;
-    if original.files.iter().any(|file|file.file==STRENGTH_RETIREMENT_FILE) { return Err(invalid("source already retired its evidence strength")); }
-    let config=RelationExtractorConfig::from_bundle_value(read_json(&source.join(CONFIG_FILE))?).map_err(BundleError::Config)?;
+    if original.files.iter().any(|file|file.file==EXACT_SELF_CONDITIONING_FILE) { return Err(invalid("source is already converted")); }
+    let mut value=read_json(&source.join(CONFIG_FILE))?;
+    let source_objective=value["train"]["joint_weighting_policy"].clone();
+    value["train"]["joint_weighting_policy"]=json!(crate::config::JOINT_WEIGHTING_POLICY);
+    let config=RelationExtractorConfig::from_bundle_value(value).map_err(BundleError::Config)?;
     for (key,expected) in ablation_switches(&config) {
+        let expected=if key=="joint_weighting_policy" {source_objective.to_string()} else {expected};
         if original.ablation_switches.get(&key)!=Some(&expected) { return Err(invalid(format!("source manifest/config policy differs: {key}"))); }
     }
     let resume=super::checkpoint_bundle::verified_training_resume(source,&original)?;
     let reader=Reader::from_file_exact(source.join(WEIGHTS_FILE)).map_err(weights_error)?;
     let (metadata,scalars)=(reader.metadata().clone(),reader.scalars().clone());
     let old=reader.into_tensors().map_err(weights_error)?;
-    parameter_map(&old)?;
-    let strength=old.iter().find(|tensor|tensor.name==STRENGTH).ok_or_else(||invalid("source has no evidence strength"))?;
-    let id=strength.param_id.filter(|_|shape_is(strength,&[2])).ok_or_else(||invalid("invalid evidence strength family"))?;
-    let raw=bridge::to_data(strength).map_err(weights_error)?.iter::<f64>().collect::<Vec<_>>();
-    let tensors=old.iter().filter(|tensor|tensor.name!=STRENGTH).cloned().collect::<Vec<_>>();
+    let parameters=parameter_map(&old)?;
+    let mut removed=BTreeMap::new();
+    for name in RETIRED {
+        let tensor=old.iter().find(|tensor|tensor.name==name).ok_or_else(||invalid(format!("source has no {name}")))?;
+        let id=tensor.param_id.filter(|_|shape_is(tensor,&[2])).ok_or_else(||invalid(format!("invalid family {name}")))?;
+        removed.insert(id,(name,bridge::to_data(tensor).map_err(weights_error)?.iter::<f64>().collect::<Vec<_>>()));
+    }
     let expected=config.init(&burn::prelude::Device::ndarray()).map_err(|error|BundleError::Config(error.to_string()))?
         .collect(None,None,false);
-    if tensors.len()!=expected.len() { return Err(invalid(format!("retired inventory has {} tensors, the current model {}",tensors.len(),expected.len()))); }
+    let mut tensors=old.iter().filter(|tensor|!RETIRED.contains(&tensor.name.as_str())).cloned().collect::<Vec<_>>();
+    if tensors.iter().any(|tensor|SELF_CONDITIONING.contains(&tensor.name.as_str())) { return Err(invalid("source already has self-conditioning projections")); }
+    let mut used:BTreeSet<_>=parameters.keys().copied().collect();
+    let mut added=Vec::with_capacity(SELF_CONDITIONING.len());
+    for name in SELF_CONDITIONING {
+        let native=expected.iter().find(|tensor|tensor.name==name).ok_or_else(||invalid(format!("current model lacks {name}")))?;
+        let id=loop {let id=ParamId::new().val();if used.insert(id) {break id;}};
+        let zero=TensorData::new(vec![0.0_f32;native.shape.iter().product()],native.shape.to_vec()).convert_dtype(native.dtype);
+        added.push(bridge::from_data(zero,name.into(),Some(id)));
+    }
+    tensors.extend(added.iter().cloned());
+    if tensors.len()!=expected.len() { return Err(invalid(format!("converted inventory has {} tensors, the current model {}",tensors.len(),expected.len()))); }
     for native in &expected {
-        let tensor=tensors.iter().find(|tensor|tensor.name==native.name).ok_or_else(||invalid(format!("retired inventory lacks {}",native.name)))?;
+        let tensor=tensors.iter().find(|tensor|tensor.name==native.name).ok_or_else(||invalid(format!("converted inventory lacks {}",native.name)))?;
         if tensor.shape!=native.shape || tensor.dtype!=native.dtype || tensor.param_id.is_some()!=native.param_id.is_some() {
-            return Err(invalid(format!("retired inventory differs from the current model for {}",native.name)));
+            return Err(invalid(format!("converted inventory differs from the current model for {}",native.name)));
         }
     }
     let optimizer=Reader::from_file_exact(source.join(OPTIMIZER_FILE)).map_err(weights_error)?;
     let (paths,moment_scalars)=(optimizer.metadata().clone(),optimizer.scalars().clone());
     let moments=optimizer.into_tensors().map_err(weights_error)?;
     super::checkpoint_bundle::validate_optimizer_inventory(&old,&moments,&paths,&moment_scalars)?;
-    let key=id.to_string();
-    let clock=moment_scalars.get(&format!("{key}.momentum.time")).map(|value|usize::try_from(*value).map_err(invalid)).transpose()?;
-    let moments=moments.into_iter().filter(|moment|moment.param_id!=Some(id)).collect::<Vec<_>>();
-    let paths=paths.into_iter().filter(|(path,_)|*path!=key).collect::<BTreeMap<_,_>>();
-    let moment_scalars=moment_scalars.into_iter().filter(|(name,_)|name.split_once('.').is_none_or(|(prefix,_)|prefix!=key)).collect::<BTreeMap<_,_>>();
+    let maximum=moments.iter().any(|moment|moment.name.ends_with(".momentum.max_moment_2"));
+    let retired=|id:u64|removed.contains_key(&id);
+    let clocks=removed.keys().map(|id|moment_scalars.get(&format!("{id}.momentum.time")).map(|value|usize::try_from(*value).map_err(invalid)).transpose())
+        .collect::<Result<Vec<_>,_>>()?;
+    let mut moments=moments.into_iter().filter(|moment|!moment.param_id.is_some_and(retired)).collect::<Vec<_>>();
+    let mut paths=paths.into_iter().filter(|(path,_)|!path.parse::<u64>().is_ok_and(retired)).collect::<BTreeMap<_,_>>();
+    let mut moment_scalars=moment_scalars.into_iter().filter(|(name,_)|!name.split_once('.').is_some_and(|(prefix,_)|prefix.parse::<u64>().is_ok_and(retired)))
+        .collect::<BTreeMap<_,_>>();
+    for parameter in &added {
+        let id=parameter.param_id.expect("new parameter ID");
+        paths.insert(id.to_string(),parameter.name.clone());
+        moment_scalars.insert(format!("{id}.__rank"),Scalar::from(parameter.shape.len()));
+        moment_scalars.insert(format!("{id}.momentum.time"),Scalar::from(0usize));
+        for field in ["momentum.moment_1","momentum.moment_2","momentum.max_moment_2"] {
+            if field=="momentum.max_moment_2" && !maximum { continue; }
+            let shape=parameter.shape.to_vec();
+            moments.push(bridge::from_data(TensorData::new(vec![0.0_f32;shape.iter().product()],shape)
+                .convert_dtype(parameter.dtype),format!("{id}.{field}"),Some(id)));
+        }
+    }
     super::checkpoint_bundle::validate_native_optimizer_inventory(&tensors,&moments,&paths,&moment_scalars)?;
     let temporary=new_output(source,target)?;
-    copy_members(source,&temporary.0,&original,&[WEIGHTS_FILE,OPTIMIZER_FILE,super::production_checkpoint::OPTIMIZER_INVENTORY_FILE])?;
+    copy_members(source,&temporary.0,&original,&[CONFIG_FILE,WEIGHTS_FILE,OPTIMIZER_FILE,super::production_checkpoint::OPTIMIZER_INVENTORY_FILE])?;
+    let counts=temporary.0.join(super::count_network::COUNT_NETWORK_FILE);
+    if !original.files.iter().any(|file|file.file==super::count_network::COUNT_NETWORK_FILE) {
+        return Err(invalid("source has no count network; run convert_bundle add-count-network first"));
+    }
+    let network:super::count_network::CountNetwork=serde_json::from_slice(&std::fs::read(&counts).map_err(|e|io(&counts,e))?)
+        .map_err(|e|invalid(format!("count network: {e}")))?;
+    let dropped_tau=if network.format==super::count_network::COUNT_NETWORK_FORMAT_TAU {
+        let (mut network,tau)=network.migrate_learned_tau().map_err(invalid)?;
+        network.provenance=json!({"previous":network.provenance,"dropped_learned_count_evidence_strength":tau});
+        network.write(&temporary.0).map_err(invalid)?;Some(tau)
+    } else {network.validate().map_err(invalid)?;None};
+    write_json(&temporary.0.join(CONFIG_FILE),&config)?;
     write_pack(&temporary.0.join(WEIGHTS_FILE),tensors,metadata,scalars)?;
     write_pack(&temporary.0.join(OPTIMIZER_FILE),moments,paths,moment_scalars)?;
     super::production_checkpoint::write_optimizer_inventory(&temporary.0)?;
-    let softplus=|value:f64|value.max(0.0)+(-value.abs()).exp().ln_1p();
-    let report=json!({"format":STRENGTH_RETIREMENT_FORMAT,"source_manifest_sha256":source_hash,"source_files":original.files,
+    let report=json!({"format":EXACT_SELF_CONDITIONING_FORMAT,"source_manifest_sha256":source_hash,"source_files":original.files,
         "optimizer_steps":original.optimizer_steps,"resume_next_step":resume.next_step,
-        "removed_parameter":{"name":STRENGTH,"parameter_id":id,"raw":raw,
-            "effective_relation_endpoint":raw.iter().map(|&value|softplus(value)).collect::<Vec<_>>(),"adam_local_time":clock},
-        "replacement":"exact Gaussian state likelihood: relation log Z_R - max log Z_R; positive-branch endpoints log Z_f(v) - log Z_f(inactive); no learned strength",
+        "removed_parameters":removed.iter().zip(&clocks).map(|((id,(name,raw)),clock)|
+            json!({"name":name,"parameter_id":id,"raw_relation_endpoint":raw,"adam_local_time":clock})).collect::<Vec<_>>(),
+        "added_parameters":tensor_inventory(&added)?,"added_adam":"zero moments, zero local clock",
+        "count_network_dropped_tau":dropped_tau,
+        "objective":{"source":source_objective,"target":crate::config::JOINT_WEIGHTING_POLICY},
+        "replacement":"state evidence: exact Gaussian factor, relation log Z_R - max log Z_R, positive-branch endpoints log Z_f(v) - log Z_f(inactive); query gate: (K-j)/K; previous call's marginals through zero-initialised projections",
         "preservation":"every other weight, Adam moment, local clock, resume value and bundle member copied unchanged; source unchanged",
-        "functional_parity":"not asserted: the circuit evidence changes from a learned tilt of a few tenths of a nat to the exact likelihood"});
-    write_json(&temporary.0.join(STRENGTH_RETIREMENT_FILE),&report)?;
+        "functional_parity":"not asserted: the circuit evidence changes from a learned tilt of a few tenths of a nat to the exact likelihood and the query gate from a learned confidence gate to the noise level"});
+    write_json(&temporary.0.join(EXACT_SELF_CONDITIONING_FILE),&report)?;
     let mut manifest=original.clone();
-    manifest.ablation_switches.insert("state_evidence".into(),STRENGTH_RETIREMENT_FORMAT.into());
-    update_files(&temporary.0,&mut manifest,&[WEIGHTS_FILE,OPTIMIZER_FILE,super::production_checkpoint::OPTIMIZER_INVENTORY_FILE,STRENGTH_RETIREMENT_FILE])?;
+    manifest.ablation_switches.extend(ablation_switches(&config));
+    manifest.ablation_switches.insert("exact_self_conditioning_conversion".into(),EXACT_SELF_CONDITIONING_FORMAT.into());
+    update_files(&temporary.0,&mut manifest,&[CONFIG_FILE,WEIGHTS_FILE,OPTIMIZER_FILE,super::production_checkpoint::OPTIMIZER_INVENTORY_FILE,
+        super::count_network::COUNT_NETWORK_FILE,EXACT_SELF_CONDITIONING_FILE])?;
     write_json(&temporary.0.join(MANIFEST_FILE),&manifest)?;
     unchanged(source,&original,&source_hash)?;
     closed_bundle(&temporary.0)?;

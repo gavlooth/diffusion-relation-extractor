@@ -1,18 +1,21 @@
-//! H049 (docs/true_soft_diffusion_design.md §23): add the count network to a stopped native
-//! bundle, in place. Every document root starts at H047's feature-free Re-DocRED count law and
-//! the count evidence is the exact likelihood of the count observation (H050). The
-//! neural weights, optimizer and resume state are unchanged; H047's completion prior,
-//! which the count node replaces, is removed from the bundle.
+//! The one checkpoint converter for stopped native bundles.
 //!
-//! The bundle config gains `guidance.emit_log_odds_offset`, given explicitly: 0 keeps the source
-//! bundle's selection rule (emit when log P(tuple) > log P(EMPTY)); the measured value is the
-//! config default (-0.95, experiments/results/emit-cutoff-sweep-20261118.json).
+//! `add-count-network BUNDLE SEED EMIT_LOG_ODDS_OFFSET` (H049, docs/true_soft_diffusion_design.md
+//! §23): add the count network to a bundle without one, in place. Every document root starts at
+//! H047's feature-free Re-DocRED count law and the count evidence is the exact likelihood of the
+//! count observation (H050). The neural weights, optimizer and resume state are unchanged; H047's
+//! completion prior, which the count node replaces, is removed from the bundle. The bundle config
+//! gains `guidance.emit_log_odds_offset`, given explicitly: 0 keeps the source bundle's selection
+//! rule (emit when log P(tuple) > log P(EMPTY)); the measured value is the config default (-0.95,
+//! experiments/results/emit-cutoff-sweep-20261118.json).
 //!
-//! `--migrate BUNDLE` rewrites an H049 format-1 count network in place to the current format: its
-//! learned count evidence strength is dropped (recorded in provenance); κ, its Adam state and
-//! counters, the weights, optimizer and resume state are unchanged.
+//! `current BUNDLE NEW_DIR` (design §7): copy a bundle that has a count network into the current
+//! model. The learned evidence strength and confidence gate are dropped with their Adam state, the
+//! zero-initialised self-conditioning projections are added, and a format-1 count network loses
+//! its learned count evidence strength τ. The source is unchanged; the output must load strictly.
 use std::{fs::{self,File,OpenOptions},io::{Read,Write},path::Path};
 use diffusion_relation_extractor::RelationExtractorConfig;
+use diffusion_relation_extractor::train::checkpoint_conversion::convert_to_current;
 use diffusion_relation_extractor::train::count_network::{COUNT_NETWORK_FILE,CountNetwork,feature_width};
 use serde_json::{Value,json};
 use sha2::{Digest,Sha256};
@@ -90,38 +93,22 @@ fn run(root:&Path,seed:u64,emit_offset:f64)->Result<(),Box<dyn std::error::Error
     Ok(())
 }
 
-fn migrate(root:&Path)->Result<(),Box<dyn std::error::Error>>{
-    let manifest_path=root.join("manifest.json");
-    let (original,mut manifest,names)=verified_manifest(root)?;
-    if !names.contains(COUNT_NETWORK_FILE){return Err("bundle has no count network to migrate".into());}
-    let old_sha=hash(&root.join(COUNT_NETWORK_FILE))?;
-    let old:CountNetwork=serde_json::from_slice(&fs::read(root.join(COUNT_NETWORK_FILE))?)?;
-    let (mut network,tau)=old.migrate_learned_tau()?;
-    network.provenance=json!({"previous":network.provenance,"migrated_from":{"count_network_sha256":old_sha,
-        "manifest_sha256":format!("{:x}",Sha256::digest(&original)),"dropped_learned_count_evidence_strength":tau}});
-    let staging=root.join(format!(".count-network-{}",std::process::id()));fs::create_dir(&staging)?;
-    network.write(&staging)?;File::open(staging.join(COUNT_NETWORK_FILE))?.sync_all()?;
-    for row in manifest["files"].as_array_mut().unwrap().iter_mut(){
-        if row["file"]==COUNT_NETWORK_FILE{row["sha256"]=json!(hash(&staging.join(COUNT_NETWORK_FILE))?);}
-    }
-    let mut manifest_bytes=serde_json::to_vec_pretty(&manifest)?;manifest_bytes.push(b'\n');
-    write_new(&staging.join("manifest.json"),&manifest_bytes)?;
-    if fs::read(&manifest_path)?!=original{return Err("checkpoint writer changed the manifest".into());}
-    fs::rename(staging.join(COUNT_NETWORK_FILE),root.join(COUNT_NETWORK_FILE))?;
-    fs::rename(staging.join("manifest.json"),&manifest_path)?;
-    fs::remove_dir(&staging)?;File::open(root)?.sync_all()?;
-    let loaded=CountNetwork::load(root)?;
-    verified_manifest(root)?;
-    println!("{}",json!({"bundle":root,"migrated":true,"dropped_tau":tau,"count_network_sha256":hash(&root.join(COUNT_NETWORK_FILE))?,
-        "manifest_sha256":hash(&manifest_path)?,"network_updates":loaded.updates}));
-    Ok(())
-}
-
 fn main()->Result<(),Box<dyn std::error::Error>>{
     let args=std::env::args().skip(1).collect::<Vec<_>>();
-    match args.as_slice() {
-        [flag,root] if flag=="--migrate"=>migrate(Path::new(root)),
-        [root,seed,offset]=>run(Path::new(root),seed.parse()?,offset.parse()?),
-        _=>Err("usage: convert_count_network STOPPED_BUNDLE SEED EMIT_LOG_ODDS_OFFSET | convert_count_network --migrate BUNDLE".into()),
+    match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["add-count-network",root,seed,offset]=>run(Path::new(root),seed.parse()?,offset.parse()?),
+        ["current",source,target]=>{
+            let report=convert_to_current(Path::new(source),Path::new(target))?;
+            // The output loads as training and extraction load it (CPU backend, no GPU).
+            let bundle=diffusion_relation_extractor::load_bundle(Path::new(target),&burn::prelude::Device::ndarray())?;
+            let network=CountNetwork::load(Path::new(target))?;
+            if network.input_width!=feature_width(&bundle.config)||network.roots!=dre_relations::triplet_head::DOCUMENT_STATES {
+                return Err("converted bundle's count network does not match the model".into());
+            }
+            println!("{}",json!({"source":source,"output":target,"source_modified":false,"report":report,
+                "loaded":{"model_parameters_on":"cpu","count_network_roots":network.roots,"count_network_input_width":network.input_width}}));
+            Ok(())
+        }
+        _=>Err("usage: convert_bundle add-count-network STOPPED_BUNDLE SEED EMIT_LOG_ODDS_OFFSET | convert_bundle current STOPPED_BUNDLE NEW_DIR".into()),
     }
 }

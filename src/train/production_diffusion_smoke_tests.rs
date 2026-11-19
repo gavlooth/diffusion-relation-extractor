@@ -36,14 +36,13 @@ impl Drop for SmokeRoot {
 
 fn source_path(root:&Path,name:&str)->String{root.join(name).to_string_lossy().into_owned()}
 
-fn direct_then_own_seed(example:&ProductionExample)->u64 {
+fn zero_then_self_conditioned_seed(example:&ProductionExample)->u64 {
     let document=Document{example:0,row:0,document:0,first_token:0,queries:0..triplet_slot_count(example)};
     (1..1024).find(|&seed|(0..2).all(|update|{
         let key=source_key(example,update,0,seed);
         let draw=training_draws(std::slice::from_ref(&document),&[vec![key]],seed,update)[0];
-        (2..TRAINING_TIMES).contains(&draw.target)
-            &&if update==0{draw.direct}else{!draw.direct&&draw.prefix()==1}
-    })).expect("one replay seed selects direct corruption followed by a real one-call own prefix")
+        (2..TRAINING_TIMES).contains(&draw.target)&&draw.self_conditioned==(update==1)
+    })).expect("one replay seed selects the zero input followed by a self-conditioned forward pair")
 }
 
 fn assert_nonzero_gradient<const D:usize>(gradients:&GradientsParams,parameter:&Param<Tensor<D>>,name:&str){
@@ -70,14 +69,9 @@ fn production_update(model:RelationExtractor,config:&RelationExtractorConfig,exa
     assert!(total.is_finite());
     let values=host(objective.denoising_metrics.inner().reshape([JOINT_METRIC_VALUES]));
     assert!(values.iter().all(|v|v.is_finite()));
-    assert_eq!(values[DenoisingMetric::DirectDocuments as usize],if update==0{1.0}else{0.0});
-    assert_eq!(values[DenoisingMetric::OwnDocuments as usize],if update==0{0.0}else{1.0});
-    if update==1 {
-        assert_eq!(values[DenoisingMetric::RequestedPrefixCalls as usize],1.0);
-        assert_eq!(values[DenoisingMetric::ExecutedPrefixCalls as usize],1.0);
-        assert_eq!(values[DenoisingMetric::DetachedPasses as usize],2.0);
-        assert!(values[DenoisingMetric::OwnObservedLoss as usize]>0.0);
-    }
+    assert_eq!(values[DenoisingMetric::SelfConditionedDocuments as usize],if update==0{0.0}else{1.0});
+    // The completion call, then on the self-conditioned update the detached pass at S_{j+1}.
+    assert!(values[DenoisingMetric::DetachedPasses as usize]>=if update==0{1.0}else{2.0});
     assert_eq!(values[DenoisingMetric::KnownTargets as usize],slots as f32);
     assert_eq!(values[DenoisingMetric::TotalDraws as usize],(40*slots) as f32);
     assert_eq!(objective.slots,slots);
@@ -212,7 +206,7 @@ fn gaussian_diffusion_native_conversion_train_extract_smoke_gpu(){
     std::fs::write(tokenizer_root.join(&tokenizer_config.model_file),&tokenizer_files.model_bytes).unwrap();
     let tokenizer_path=tokenizer_root.join("tokenizer.json");
     std::fs::write(&tokenizer_path,tokenizer_config.to_json()).unwrap();
-    let seed=direct_then_own_seed(&example);
+    let seed=zero_then_self_conditioned_seed(&example);
     let production_options=ProductionOptions{
         prepared_root:root.path.join("prepared"),checked_root:root.path.join("checked"),tokenizer:tokenizer_path,
         output:root.path.join("native"),steps:100,training_tokens:1_000_000,batch_documents:1,batch_tokens:0,

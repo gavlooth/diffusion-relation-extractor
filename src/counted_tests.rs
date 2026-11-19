@@ -78,7 +78,19 @@ fn reverse_calls_case(device:&Device) {
         }
         for row in 0..2 {assert!(sets.sizes[row][0].size>=forced[row],"phase 2 holds every slot below C*");}
         let before=sets.sizes.clone();let times=counts.iter().map(|row|row[0].state.time()).collect::<Vec<_>>();
+        // m̂ as training's detached pass and extraction both build it: the count view's circuit
+        // marginals, carried to the next slot set by logical slot.
+        let previous=PreviousCall::new(frame.count_view(&posteriors,&sets.reference,&sets.logical_ids).unwrap().self_condition(),&sets);
         let (next,next_state,next_pool,moves)=reverse_call(&frame,&sets,&state,&pool,&mut counts,&choices,&keys,seed,call,&source).unwrap();
+        let values=|tensor:Tensor<3>|tensor.to_data().try_to_vec_as::<f32>().unwrap();
+        let (read,carried)=(values(previous.condition.relation.clone()),values(previous.on(&next).relation));
+        for row in 0..2 {for slot in 0..next.sizes[row][0].size {
+            let got=&carried[next.owner(row,0,slot).unwrap()*LABELS..][..LABELS];
+            if slot<before[row][0].size {
+                assert_eq!(got,&read[sets.owner(row,0,slot).unwrap()*LABELS..][..LABELS],"a surviving slot reads its own marginals");
+                assert!((got.iter().sum::<f32>()-1.0).abs()<1e-5,"relation marginals including EMPTY sum to one");
+            } else {assert!(got.iter().all(|value|*value==0.0),"a newborn slot reads the zero input");}
+        }}
         let noise=next_state.noise_indices();
         for row in 0..2 {
             let count=&counts[row][0].state;

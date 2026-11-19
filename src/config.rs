@@ -9,7 +9,7 @@ pub const NO_RELATION:&str="NO_RELATION";
 pub const TRIPLET_MODEL:&str="multilingual_semantic_relation_gaussian_soft_diffusion_z16_v11";
 pub const LEARNED_OUTPUT_POLICY:&str="text_conditioned_relation_definition_projection_v9";
 pub const MIXER_POLICY:&str="kron_hola_bidirectional_clean_source_v1";
-pub const JOINT_WEIGHTING_POLICY:&str="document_proper_clean_ce_k_completion_entropy_half_direct_own_v6";
+pub const JOINT_WEIGHTING_POLICY:&str="document_k_complete_or_observed_ce_completion_entropy_one_lag_self_conditioning_v7";
 pub const CIRCUIT_POLICY:&str="codpula_weighted_shared_document_z16_v1";
 pub const CIRCUIT_OPTIMIZER_POLICY:&str="codpula_eq9_base_td_reach_alpha005_no_momentum_neural_adamw_v1";
 /// Eq.(9) alpha, not PyJuice's interpolation coefficient; a starting choice, not an extraction optimum.

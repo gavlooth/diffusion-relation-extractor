@@ -44,8 +44,6 @@ fn same_migrated_parameter(parameter:&Tensor,new:&BTreeMap<String,Tensor>) {
             }
         }
         assert_ne!(&parameter.to_bytes().unwrap()[..],&converted.to_bytes().unwrap()[..]);
-    } else if parameter.name.starts_with("denoiser.soft_fields.") {
-        same_tensor(&relation_endpoint_coordinates(parameter).unwrap(),&new[&parameter.name]);
     } else {same_tensor(parameter,&new[&parameter.name]);}
 }
 fn owned_tensor(tensor:Tensor)->Tensor {
@@ -133,25 +131,22 @@ fn conversion_preserves_payloads_case(maximum:bool) {
         let old_pack=Reader::from_file_exact(source.join(WEIGHTS_FILE)).unwrap();
         let new_pack=Reader::from_file_exact(target.join(WEIGHTS_FILE)).unwrap();
         assert_eq!(old_pack.metadata(),new_pack.metadata());assert_eq!(old_pack.scalars(),new_pack.scalars());
-        assert!(!new.contains_key(EMPTY_DEPTH)&&!new.contains_key(STRENGTH));
-        let depth_id=old[EMPTY_DEPTH].param_id.unwrap();let strength_id=old[STRENGTH].param_id.unwrap();
+        assert!(!new.contains_key(EMPTY_DEPTH)&&RETIRED.iter().all(|name|!new.contains_key(*name)));
         let intrinsic_ids:BTreeSet<_>=INTRINSIC_PATHS.iter().map(|(name,_)|old[*name].param_id.unwrap()).collect();
-        let family_ids:BTreeSet<_>=old.values().filter(|parameter|parameter.name.starts_with("denoiser.soft_fields.")&&parameter.name!=STRENGTH)
-            .filter_map(|parameter|parameter.param_id).collect();
+        let dropped:BTreeSet<_>=std::iter::once(EMPTY_DEPTH).chain(RETIRED).map(|name|old[name].param_id.unwrap()).collect();
         for (name,parameter) in &old {
-            if name==EMPTY_DEPTH||name==STRENGTH { continue; }
+            if name==EMPTY_DEPTH||RETIRED.contains(&name.as_str()) { continue; }
             same_migrated_parameter(parameter,&new);
         }
         let old_adam=table(&source.join(OPTIMIZER_FILE));let new_adam=table(&target.join(OPTIMIZER_FILE));
         for (name,moment) in &old_adam {
             let id=moment.param_id.unwrap();
-            if id==depth_id || id==strength_id || intrinsic_ids.contains(&id) { assert!(!new_adam.contains_key(name));continue; }
-            if family_ids.contains(&id) { same_tensor(&relation_endpoint_coordinates(moment).unwrap(),&new_adam[name]); }
-            else { same_tensor(moment,&new_adam[name]); }
+            if dropped.contains(&id) || intrinsic_ids.contains(&id) { assert!(!new_adam.contains_key(name));continue; }
+            same_tensor(moment,&new_adam[name]);
         }
         let old_state=Reader::from_file_exact(source.join(OPTIMIZER_FILE)).unwrap();
         let new_state=Reader::from_file_exact(target.join(OPTIMIZER_FILE)).unwrap();
-        let removed_ids=intrinsic_ids.iter().copied().chain([depth_id,strength_id]).collect::<BTreeSet<_>>();
+        let removed_ids=intrinsic_ids.iter().chain(&dropped).copied().collect::<BTreeSet<_>>();
         for (name,value) in old_state.scalars() {
             let id=name.split_once('.').unwrap().0.parse::<u64>().unwrap();
             if !removed_ids.contains(&id) { assert_eq!(new_state.scalars()[name],*value); }
@@ -162,9 +157,11 @@ fn conversion_preserves_payloads_case(maximum:bool) {
         }
         let old_ids:BTreeSet<_>=old.values().filter_map(|tensor|tensor.param_id).collect();
         for (name,shape) in [("time_input.weight",vec![15,64]),("time_input.bias",vec![64]),
-            ("time_output.weight",vec![64,1024]),("time_output.bias",vec![1024]),("inactive_endpoint",vec![4,512])] {
+            ("time_output.weight",vec![64,1024]),("time_output.bias",vec![1024]),("inactive_endpoint",vec![4,512]),
+            ("previous_relation.weight",vec![512,512]),("previous_subject.weight",vec![512,512]),("previous_object.weight",vec![512,512])] {
             let parameter=&new[&format!("denoiser.{name}")];let id=parameter.param_id.unwrap();
             assert_eq!(parameter.shape.to_vec(),shape);assert!(!old_ids.contains(&id));
+            if name.starts_with("previous_") { assert!(bridge::to_data(parameter).unwrap().iter::<f32>().all(|value|value==0.0)); }
             assert_eq!(usize::try_from(new_state.scalars()[&format!("{id}.momentum.time")]).unwrap(),0);
             assert_eq!(usize::try_from(new_state.scalars()[&format!("{id}.__rank")]).unwrap(),shape.len());
             for field in ["momentum.moment_1","momentum.moment_2","momentum.max_moment_2"] {
@@ -178,7 +175,7 @@ fn conversion_preserves_payloads_case(maximum:bool) {
         assert_eq!(read_json(&target.join(RESUME_FILE)).unwrap(),expected);
         let report=read_json(&target.join(MIGRATION_FILE)).unwrap();
         assert_eq!(report["caller_attested_source_commit"],SOURCE_COMMIT);assert_eq!(report["previous_selection"]["best_f1"],0.3);
-        assert_eq!(report["initialized_parameters"].as_array().unwrap().len(),5);
+        assert_eq!(report["initialized_parameters"].as_array().unwrap().len(),8);
         assert_eq!(report["intrinsic_optimizer"],crate::config::CIRCUIT_OPTIMIZER_POLICY);
         assert_eq!(report["intrinsic_transform"]["pc_payload_byte_identity"],false);
         assert_eq!(report["intrinsic_transform"]["fresh_momentum_state"],false);
@@ -241,15 +238,6 @@ fn conversion_rejects_wrong_pin_identity_and_partial_optimizer_without_publishin
 }
 
 #[test]
-fn family_slices_retain_bits_for_every_supported_dtype() {
-    for dtype in [DType::F32,DType::F16,DType::BF16] {
-        let parameter=bridge::from_data(TensorData::new(vec![0.25_f32,1.5,-2.75],[3]).convert_dtype(dtype),"family".into(),Some(11));
-        let sliced=relation_endpoint_coordinates(&parameter).unwrap();assert_eq!(sliced.dtype,dtype);assert!(shape_is(&sliced,&[2]));
-        let bytes=parameter.to_bytes().unwrap();assert_eq!(&sliced.to_bytes().unwrap()[..],&bytes[..bytes.len()/3*2]);
-    }
-}
-
-#[test]
 fn intrinsic_conversion_uses_normalized_log_probability_coordinates_and_retains_ids() {
     let source=bridge::from_data(TensorData::new(vec![1000.0_f32,999.0,-1000.0,-999.0],[2,2]),
         INTRINSIC_PATHS[1].0.into(),Some(41));
@@ -285,22 +273,19 @@ fn selection_migration_resets_only_an_obsolete_identity_and_preserves_progress()
 pub(crate) fn inject_native_v9_tensors(current:&[Tensor])->Vec<Tensor> {
     let mut output=Vec::new();let mut used:BTreeSet<_>=current.iter().filter_map(|tensor|tensor.param_id).collect();
     for parameter in current {
+        // Native v9 had neither the Gaussian time inputs, the inactive endpoint nor self-conditioning.
         if parameter.name.starts_with("denoiser.time_input.")||parameter.name.starts_with("denoiser.time_output.")
-            ||parameter.name=="denoiser.inactive_endpoint" { continue; }
+            ||parameter.name=="denoiser.inactive_endpoint"||SELF_CONDITIONING.contains(&parameter.name.as_str()) { continue; }
         if let Some((old,_))=INTRINSIC_PATHS.iter().find(|(_,new)|*new==parameter.name) {
             let width=*parameter.shape.last().unwrap();
             let values=bridge::to_data(parameter).unwrap().iter::<f64>().enumerate()
                 .map(|(index,value)|value+3.0+(index/width) as f64*0.125).collect::<Vec<_>>();
             output.push(bridge::from_data(TensorData::new(values,parameter.shape.to_vec())
                 .convert_dtype(parameter.dtype),(*old).into(),parameter.param_id));
-        } else if parameter.name.starts_with("denoiser.soft_fields.") {
-            assert!(shape_is(parameter,&[2]));
-            let mut bytes=parameter.to_bytes().unwrap().to_vec();
-            let third=TensorData::new(vec![-0.25_f32],[1]).convert_dtype(parameter.dtype).into_bytes();bytes.extend_from_slice(&third);
-            output.push(Tensor::new(parameter.name.clone(),parameter.dtype,vec![3],parameter.param_id,Bytes::from_bytes_vec(bytes)));
         } else { output.push(parameter.clone()); }
     }
-    for (name,shape,offset) in [(EMPTY_DEPTH,4,0.25),(STRENGTH,3,0.5)] {
+    // Native v9 had the empty-depth bias and three-coordinate evidence strength and gate families.
+    for (name,shape,offset) in std::iter::once((EMPTY_DEPTH,4,0.25)).chain(RETIRED.into_iter().zip([0.5,1.0,1.5,-0.25]).map(|(name,offset)|(name,3,offset))) {
         let id=loop {let id=ParamId::new().val();if used.insert(id) {break id;}};
         output.push(tensor(name,id,vec![shape],offset));
     }
@@ -320,13 +305,7 @@ fn write_native_v9_optimizer(path:&Path,old:&[Tensor],optimizer:&ModuleOptimizer
     let mut old_moments=Vec::new();
     for moment in moments {
         let Some(parameter)=parameters.get(&moment.param_id.unwrap()) else {continue;};
-        if parameter.shape==moment.shape {old_moments.push(moment);} else {
-            assert!(shape_is(&moment,&[2])&&shape_is(parameter,&[3]));
-            let mut bytes=moment.to_bytes().unwrap().to_vec();
-            let third=TensorData::new(vec![0.0_f32],[1]).convert_dtype(moment.dtype).into_bytes();
-            bytes.extend_from_slice(&third);
-            old_moments.push(Tensor::new(moment.name,moment.dtype,vec![3],moment.param_id,Bytes::from_bytes_vec(bytes)));
-        }
+        assert_eq!(parameter.shape,moment.shape);old_moments.push(moment);
     }
     // This helper receives a live, freshly constructed fixture optimizer, not a
     // serialized historical optimizer. Its absent entries never received a gradient.
@@ -582,7 +561,7 @@ fn frozen_historical_native_v9_bundle_converts_and_strictly_loads() {
     assert_eq!(resume.best_f1,None);assert_eq!(resume.latest_f1,None);
     let old=table(&source.join(WEIGHTS_FILE));let new=table(&target.join(WEIGHTS_FILE));
     for (name,parameter) in &old {
-        if name==EMPTY_DEPTH||name==STRENGTH {continue;}
+        if name==EMPTY_DEPTH||RETIRED.contains(&name.as_str()) {continue;}
         same_migrated_parameter(parameter,&new);
     }
     let loaded=native.model.collect(None,None,false);
@@ -652,11 +631,16 @@ fn fresh_native_save_records_unused_neural_adam_without_fabricating_state() {
         parameter["optimizer"]=="unused_neural_no_adam"||parameter["optimizer"]=="intrinsic_eq9_no_state"));
 }
 
-/// A native bundle saved before the exact evidence (with the learned strength and its Adam state)
-/// retires the strength into a new bundle that loads strictly; every other weight, moment, clock
-/// and member is unchanged, the source is unchanged, and a second retirement is refused.
+/// A native bundle saved before the exact evidence and self-conditioning (as 7992: learned evidence
+/// strength and confidence gate with trained Adam state, no self-conditioning projections, the
+/// half direct/own objective, a format-1 count network with its learned strength τ) converts into a
+/// new bundle that loads strictly: the four families and their Adam state are gone, the
+/// projections are zero with zero moments and a zero local clock, τ and its moments are gone with κ
+/// kept, the objective identity is the current one, every other weight, moment, clock and member
+/// is unchanged, the source is unchanged, and a second conversion is refused.
 #[test]
-fn evidence_strength_retirement_keeps_every_other_state_and_loads_strictly() {
+fn current_conversion_keeps_every_other_state_and_loads_strictly() {
+    const SOURCE_OBJECTIVE_V6:&str="document_proper_clean_ce_k_completion_entropy_half_direct_own_v6";
     let root=Root::new();
     let (tokenizer,loaded)=TokenizerFiles::read(&super::super::production_gradient::fixture_tokenizer_config()).unwrap();
     let config=RelationExtractorConfig::for_tokenizer(crate::config::TextConfig::new(
@@ -673,52 +657,99 @@ fn evidence_strength_retirement_keeps_every_other_state_and_loads_strictly() {
     super::super::production_checkpoint::save_production_bundle(&root.0,"latest",&model,&config,&tokenizer,&optimizer,
         &crate::train::count_network::CountNetwork::initial(crate::train::count_network::feature_width(&config),dre_relations::triplet_head::DOCUMENT_STATES,1),
         &serde_json::from_value(state).unwrap()).unwrap();
-    // The pre-change inventory: the same bundle plus the strength family and its trained Adam state.
+    // The pre-change inventory: the same bundle without the projections, plus the four families
+    // with trained Adam state, under the old objective identity.
     let source=root.0.join("latest");let mut manifest=closed_bundle(&source).unwrap();
     let reader=Reader::from_file_exact(source.join(WEIGHTS_FILE)).unwrap();
     let (metadata,scalars)=(reader.metadata().clone(),reader.scalars().clone());let mut weights=reader.into_tensors().unwrap();
+    let projection_ids:BTreeSet<_>=weights.iter().filter(|tensor|SELF_CONDITIONING.contains(&tensor.name.as_str()))
+        .map(|tensor|tensor.param_id.unwrap()).collect();
+    assert_eq!(projection_ids.len(),3);
+    weights.retain(|tensor|!SELF_CONDITIONING.contains(&tensor.name.as_str()));
     let mut used:BTreeSet<_>=weights.iter().filter_map(|tensor|tensor.param_id).collect();
-    let id=loop {let id=ParamId::new().val();if used.insert(id) {break id;}};
-    weights.push(tensor(STRENGTH,id,vec![2],-0.5));
+    let ids=RETIRED.map(|_|loop {let id=ParamId::new().val();if used.insert(id) {break id;}});
+    for ((name,id),offset) in RETIRED.iter().zip(ids).zip([-0.5,2.0,1.0,0.25]) {weights.push(tensor(name,id,vec![2],offset));}
     write_pack(&source.join(WEIGHTS_FILE),weights,metadata,scalars).unwrap();
     let reader=Reader::from_file_exact(source.join(OPTIMIZER_FILE)).unwrap();
     let (mut paths,mut moment_scalars)=(reader.metadata().clone(),reader.scalars().clone());let mut moments=reader.into_tensors().unwrap();
     let maximum=moments.iter().any(|moment|moment.name.ends_with(".momentum.max_moment_2"));
-    paths.insert(id.to_string(),STRENGTH.into());
-    moment_scalars.insert(format!("{id}.__rank"),Scalar::from(1usize));moment_scalars.insert(format!("{id}.momentum.time"),Scalar::from(3usize));
-    for (field,offset) in [("momentum.moment_1",0.25),("momentum.moment_2",0.5),("momentum.max_moment_2",0.5)] {
-        if field=="momentum.max_moment_2"&&!maximum {continue;}
-        moments.push(tensor(&format!("{id}.{field}"),id,vec![2],offset));
+    let projection=|id:u64|projection_ids.contains(&id);
+    moments.retain(|moment|!moment.param_id.is_some_and(projection));
+    paths.retain(|path,_|!path.parse::<u64>().is_ok_and(projection));
+    moment_scalars.retain(|name,_|!name.split_once('.').is_some_and(|(prefix,_)|prefix.parse::<u64>().is_ok_and(projection)));
+    for (name,id) in RETIRED.iter().zip(ids) {
+        paths.insert(id.to_string(),(*name).into());
+        moment_scalars.insert(format!("{id}.__rank"),Scalar::from(1usize));moment_scalars.insert(format!("{id}.momentum.time"),Scalar::from(3usize));
+        for (field,offset) in [("momentum.moment_1",0.25),("momentum.moment_2",0.5),("momentum.max_moment_2",0.5)] {
+            if field=="momentum.max_moment_2"&&!maximum {continue;}
+            moments.push(tensor(&format!("{id}.{field}"),id,vec![2],offset));
+        }
     }
     write_pack(&source.join(OPTIMIZER_FILE),moments,paths,moment_scalars).unwrap();
     super::super::production_checkpoint::write_optimizer_inventory(&source).unwrap();
-    update_files(&source,&mut manifest,&[WEIGHTS_FILE,OPTIMIZER_FILE,super::super::production_checkpoint::OPTIMIZER_INVENTORY_FILE]).unwrap();
+    let mut config_value=read_json(&source.join(CONFIG_FILE)).unwrap();
+    config_value["train"]["joint_weighting_policy"]=json!(SOURCE_OBJECTIVE_V6);
+    write_json(&source.join(CONFIG_FILE),&config_value).unwrap();
+    manifest.ablation_switches.insert("joint_weighting_policy".into(),json!(SOURCE_OBJECTIVE_V6).to_string());
+    let count_file=crate::train::count_network::COUNT_NETWORK_FILE;
+    let kappa=crate::train::count_network::CountNetwork::load(&source).unwrap();
+    let mut format_one=kappa.clone();format_one.format=crate::train::count_network::COUNT_NETWORK_FORMAT_TAU.into();
+    format_one.parameters.push(0.75);format_one.adam_first.push(0.1);format_one.adam_second.push(0.2);
+    std::fs::write(source.join(count_file),serde_json::to_vec(&format_one).unwrap()).unwrap();
+    update_files(&source,&mut manifest,&[CONFIG_FILE,WEIGHTS_FILE,OPTIMIZER_FILE,super::super::production_checkpoint::OPTIMIZER_INVENTORY_FILE,count_file]).unwrap();
     write_json(&source.join(MANIFEST_FILE),&manifest).unwrap();
     assert!(super::super::checkpoint_bundle::load_bundle(&source,&Device::ndarray()).is_err(),"the pre-change bundle does not load into the current model");
     let source_hash=checksum(&source.join(MANIFEST_FILE)).unwrap();
-    let target=root.0.join("retired");
-    let report=retire_evidence_strength(&source,&target).unwrap();
-    assert_eq!(report["removed_parameter"]["name"],json!(STRENGTH));assert_eq!(report["removed_parameter"]["adam_local_time"],json!(3));
+    let target=root.0.join("converted");
+    let report=convert_to_current(&source,&target).unwrap();
+    let removed=report["removed_parameters"].as_array().unwrap();
+    assert_eq!(removed.len(),4);assert!(removed.iter().all(|parameter|parameter["adam_local_time"]==json!(3)));
+    assert_eq!(report["added_parameters"].as_array().unwrap().len(),3);
+    assert_eq!(report["objective"]["source"],json!(SOURCE_OBJECTIVE_V6));
+    assert_eq!(report["count_network_dropped_tau"],json!(0.75));
+    let migrated=crate::train::count_network::CountNetwork::load(&target).unwrap();
+    assert_eq!((&migrated.parameters,&migrated.adam_first,&migrated.adam_second),(&kappa.parameters,&kappa.adam_first,&kappa.adam_second));
     assert_eq!(checksum(&source.join(MANIFEST_FILE)).unwrap(),source_hash);
     let native=super::super::checkpoint_bundle::load_bundle(&target,&Device::ndarray()).unwrap();
+    assert_eq!(native.config.train.joint_weighting_policy,crate::config::JOINT_WEIGHTING_POLICY);
+    assert_eq!(native.manifest.ablation_switches["joint_weighting_policy"],json!(crate::config::JOINT_WEIGHTING_POLICY).to_string());
     assert_eq!(super::super::checkpoint_bundle::verified_training_resume(&target,&native.manifest).unwrap().next_step,3);
     let (old,new)=(table(&source.join(WEIGHTS_FILE)),table(&target.join(WEIGHTS_FILE)));
-    assert_eq!(new.len()+1,old.len());assert!(!new.contains_key(STRENGTH));
-    for (name,tensor) in &new {same_tensor(&old[name],tensor);}
+    assert_eq!(new.len()+1,old.len(),"four families out, three projections in");
+    let old_ids:BTreeSet<_>=old.values().filter_map(|tensor|tensor.param_id).collect();
+    for (name,tensor) in &new {
+        if SELF_CONDITIONING.contains(&name.as_str()) {
+            assert!(!old.contains_key(name)&&!old_ids.contains(&tensor.param_id.unwrap()));
+            assert!(bridge::to_data(tensor).unwrap().iter::<f32>().all(|value|value==0.0),"{name} starts at zero");
+        } else {same_tensor(&old[name],tensor);}
+    }
+    assert!(RETIRED.iter().all(|name|!new.contains_key(*name)));
     let (old_state,new_state)=(Reader::from_file_exact(source.join(OPTIMIZER_FILE)).unwrap(),Reader::from_file_exact(target.join(OPTIMIZER_FILE)).unwrap());
-    assert!(!new_state.metadata().contains_key(&id.to_string()));
+    for id in ids {
+        assert!(!new_state.metadata().contains_key(&id.to_string()));
+        assert!(!new_state.scalars().keys().any(|key|key.starts_with(&format!("{id}."))));
+    }
     for (name,value) in old_state.scalars() {
-        if name.starts_with(&format!("{id}.")) {assert!(!new_state.scalars().contains_key(name));} else {assert_eq!(new_state.scalars()[name],*value);}
+        if !ids.iter().any(|id|name.starts_with(&format!("{id}."))) {assert_eq!(new_state.scalars()[name],*value);}
     }
     let (old_adam,new_adam)=(table(&source.join(OPTIMIZER_FILE)),table(&target.join(OPTIMIZER_FILE)));
-    assert!(!new_adam.is_empty());
     for (name,moment) in &old_adam {
-        if moment.param_id==Some(id) {assert!(!new_adam.contains_key(name));} else {same_tensor(moment,&new_adam[name]);}
+        if ids.contains(&moment.param_id.unwrap()) {assert!(!new_adam.contains_key(name));} else {same_tensor(moment,&new_adam[name]);}
+    }
+    for name in SELF_CONDITIONING {
+        let id=new[name].param_id.unwrap();
+        assert_eq!(new_state.metadata()[&id.to_string()],name);
+        assert_eq!(usize::try_from(new_state.scalars()[&format!("{id}.momentum.time")]).unwrap(),0);
+        for field in ["momentum.moment_1","momentum.moment_2","momentum.max_moment_2"] {
+            let key=format!("{id}.{field}");
+            if field=="momentum.max_moment_2"&&!maximum {assert!(!new_adam.contains_key(&key));continue;}
+            assert!(bridge::to_data(&new_adam[&key]).unwrap().iter::<f32>().all(|value|value==0.0));
+        }
     }
     for file in &manifest.files {
-        if ![WEIGHTS_FILE,OPTIMIZER_FILE,super::super::production_checkpoint::OPTIMIZER_INVENTORY_FILE].contains(&file.file.as_str()) {
+        if ![CONFIG_FILE,WEIGHTS_FILE,OPTIMIZER_FILE,super::super::production_checkpoint::OPTIMIZER_INVENTORY_FILE,count_file].contains(&file.file.as_str()) {
             assert_eq!(checksum(&target.join(&file.file)).unwrap(),file.sha256,"{} copied unchanged",file.file);
         }
     }
-    assert!(retire_evidence_strength(&target,&root.0.join("again")).is_err());
+    assert!(convert_to_current(&target,&root.0.join("again")).is_err());
 }

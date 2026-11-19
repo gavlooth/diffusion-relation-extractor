@@ -1,9 +1,7 @@
 //! Centered Gaussian annotation state on canonical source-boundary supports.
 use std::{collections::BTreeMap, sync::Arc};
-use burn::module::Param;
-use burn::nn::Initializer;
 use burn::prelude::*;
-use burn::tensor::{IndexingUpdateOp, activation::{log_softmax, sigmoid}};
+use burn::tensor::{IndexingUpdateOp, activation::log_softmax};
 use crate::diffusion_process::{Schedule, STEPS, schedule};
 use crate::joint_circuit::RelationDomains;
 use crate::plan::{Slot, SlotPlan, SlotTensors, boolean, float, int};
@@ -556,10 +554,6 @@ impl FieldState {
     pub fn inactive(&self)->Tensor<3> {
         let [batch,queries,_]=self.relation.dims();self.relation.clone().slice([0..batch,0..queries,self.no_relation..self.no_relation+1])
     }
-    pub fn confidence(&self)->Tensor<3> {
-        let [batch,queries,_,_]=self.endpoint_log.dims();
-        Tensor::cat(vec![self.relation_log.clone().max_dim(2).exp(),self.endpoint_log.clone().max_dim(3).exp().reshape([batch,queries,4])],2)
-    }
     pub fn entropy(&self)->Tensor<3> {
         let [batch,queries,_,_]=self.endpoint_log.dims();
         let relation=(self.relation_log.clone().exp()*self.relation_log.clone().mask_fill(self.relation_log.clone().is_inf(),0.0)).sum_dim(2).neg();
@@ -570,6 +564,10 @@ impl FieldState {
     pub fn exact_mask(&self)->Tensor<3,Bool> {
         self.exact.as_ref().map_or_else(||Tensor::full(self.progress.dims(),false,&self.relation.device()),|exact|exact.mask.clone())
     }
+    /// D3 mixing weight of the denoiser query at the known noise level: (K − j_f)/K, the schedule's
+    /// normalised MAP accuracy (design §7). 0 at H, 1 for supplied fields. (Z, j) already carry
+    /// everything the state says, so no learned confidence gate.
+    pub fn visibility(&self)->Tensor<3> { self.progress.clone().mask_fill(self.exact_mask(),1.0) }
     pub fn detached_for(&self,autodiff:bool)->Self {
         let mut result=self.clone();
         result.relation=convert3(self.relation.clone(),autodiff);result.token=self.token.clone().map(|x|convert3(x,autodiff));
@@ -578,32 +576,6 @@ impl FieldState {
         result.endpoint_log=convert4(self.endpoint_log.clone(),autodiff);result.time_features=convert3(self.time_features.clone(),autodiff);
         result.progress=convert3(self.progress.clone(),autodiff);result.relation_counts=convert3(self.relation_counts.clone(),autodiff);
         result.reference=self.reference.detached_for(autodiff);result
-    }
-}
-
-#[derive(Module,Debug)]
-pub struct SoftFieldParameters {
-    pub scale:Param<Tensor<1>>,
-    pub slope:Param<Tensor<1>>,
-    pub threshold:Param<Tensor<1>>,
-}
-fn softplus(raw:Tensor<1>)->Tensor<1> { (raw.clone().abs().neg().exp()+1.0).log()+raw.clamp_min(0.0) }
-impl SoftFieldParameters {
-    pub fn new(device:&Device)->Self {
-        Self { scale:Initializer::Constant {value:9.0f64.ln()}.init([2],device),
-            slope:Initializer::Constant {value:8.0f64.exp_m1().ln()}.init([2],device),
-            threshold:Initializer::Constant {value:0.0}.init([2],device) }
-    }
-    fn families(values:Tensor<1>,batch:usize,queries:usize)->Tensor<3> {
-        Tensor::cat(vec![values.clone().slice([0..1]).reshape([1,1,1]).expand([batch,queries,1]),
-            values.slice([1..2]).reshape([1,1,1]).expand([batch,queries,4])],2)
-    }
-    pub fn visibility(&self,state:&FieldState)->Tensor<3> {
-        let [batch,queries,_]=state.relation.dims();
-        let rho=state.progress.clone()*Self::families(sigmoid(self.scale.val()),batch,queries)
-            *sigmoid(Self::families(softplus(self.slope.val()),batch,queries)
-                *(state.confidence()-Self::families(sigmoid(self.threshold.val()),batch,queries)));
-        rho.mask_fill(state.exact_mask(),1.0)
     }
 }
 
@@ -653,7 +625,7 @@ mod tests {
             close(&sums[..3],&[1.0;3],1e-6);
         }
         assert_eq!(hidden.time_features.dims(),[2,2,15]);
-        assert_eq!(SoftFieldParameters::new(&device).visibility(&hidden).to_data().try_to_vec_as::<f32>().unwrap(),vec![0.0;20]);
+        assert_eq!(hidden.visibility().to_data().try_to_vec_as::<f32>().unwrap(),vec![0.0;20]);
     }
     #[test]
     fn corruption_and_bridges_follow_logical_slots_and_freeze_completed_owners() {
@@ -720,7 +692,7 @@ mod tests {
         assert_eq!(state.field_times()[0],[STEPS,0,STEPS,STEPS,STEPS]);
         assert_eq!(state.field_times()[1],[STEPS;5]);
         close(&values(state.time_features.clone())[3..6],&[0.0,1.0,0.0],0.0);
-        assert_eq!(values(SoftFieldParameters::new(&device).visibility(&state))[1],1.0);
+        assert_eq!(values(state.visibility())[1],1.0);
         assert_eq!(values(state.entropy())[1],0.0);
         let mut contradictory=constraint;contradictory.known[0]=true;contradictory.values.relation=4;
         assert!(state.clone().with_supplied(&[Some(contradictory),None,None,None],&reference,&domains).is_err());
@@ -1101,5 +1073,51 @@ mod tests {
             (relation,values((state.endpoint_z()-inactive).mul_scalar(0.40*0.25)))
         });
         assert!(deviation(learned[0],error_rate(3))>10.0,"the former tilt ignores S_1: {learned:?}");
+    }
+    /// Design §7, the local inequality of the self-conditioning surrogate: for any fixed previous
+    /// input m̂, a normalised denoiser P(X | S_j, m̂) gives KL(q(S_{j-1} | S_j, X) || Σ_z P(z | S_j, m̂)
+    /// q(S_{j-1} | S_j, z)) <= -log P(X | S_j, m̂), and also <= Σ_z P(z | S_j, m̂) D_{Xz} (convexity).
+    /// Host f64 on one slot (relation support 3, endpoint support 5), Monte Carlo over S_{j-1} with
+    /// exact Gaussian log ratios. It does not prove the trajectory bound of the recursive extractor.
+    #[test]
+    fn self_conditioned_denoiser_keeps_the_direct_bound_cpu() {
+        let supports=[3usize,5,5,5,5];
+        let outcomes:[[usize;5];4]=[[2,4,4,4,4],[0,0,1,1,2],[0,1,2,0,3],[1,0,2,3,1]];let law=[0.35,0.30,0.20,0.15];
+        let clean=1;let samples=20000;
+        let mut counter=0usize;
+        let mut normal=|key:u64|{counter+=1;let u=(crate::triplet::indexed_uniform(5,key,counter,0,0,0) as f64).max(1e-12);
+            let v=crate::triplet::indexed_uniform(5,key,counter,0,0,1) as f64;(-2.0*u.ln()).sqrt()*(std::f64::consts::TAU*v).cos()};
+        let centred=|values:Vec<f64>|{let mean=values.iter().sum::<f64>()/values.len() as f64;values.into_iter().map(|v|v-mean).collect::<Vec<_>>()};
+        let mean=|n:usize,x:usize|(0..n).map(|v|if v==x {1.0-1.0/n as f64} else {-1.0/n as f64}).collect::<Vec<_>>();
+        for (time,previous) in [(2usize,[0.7,0.1,0.1,0.1]),(6,[0.05,0.05,0.85,0.05]),(STEPS,[0.25;4])] {
+            // S_j ~ q_j(. | X); the likelihood of each outcome is Π_f Z_f, as in `exact_log_likelihood`.
+            let state=supports.iter().enumerate().map(|(field,&n)|{let row=schedule(n).unwrap().rows[time];
+                let noise=centred((0..n).map(|_|normal(field as u64)).collect());
+                mean(n,outcomes[clean][field]).iter().zip(noise).map(|(m,e)|row.a*m+row.sigma()*e).collect::<Vec<_>>()}).collect::<Vec<_>>();
+            let likelihood=|x:&[usize;5]|supports.iter().enumerate().map(|(field,&n)|{let row=schedule(n).unwrap().rows[time];
+                if time==STEPS {0.0} else {row.a/row.variance*state[field][x[field]]}}).sum::<f64>();
+            let logs=outcomes.iter().zip(law).zip(previous).map(|((x,p),m):((&[usize;5],f64),f64)|p.ln()+likelihood(x)+(0.2+m).ln()).collect::<Vec<_>>();
+            let top=logs.iter().copied().fold(f64::NEG_INFINITY,f64::max);let total=logs.iter().map(|l|(l-top).exp()).sum::<f64>();
+            let posterior=logs.iter().map(|l|(l-top).exp()/total).collect::<Vec<_>>();
+            let bridges=supports.iter().map(|&n|schedule(n).unwrap().bridge(time,time-1).unwrap()).collect::<Vec<_>>();
+            let (mut sum,mut square)=(0.0,0.0);
+            for sample in 0..samples {
+                let next=supports.iter().enumerate().map(|(field,&n)|{let bridge=bridges[field];
+                    let noise=centred((0..n).map(|_|normal(100+sample as u64)).collect());
+                    (0..n).map(|v|bridge.a*state[field][v]+bridge.b*mean(n,outcomes[clean][field])[v]+bridge.variance.sqrt()*noise[v]).collect::<Vec<_>>()}).collect::<Vec<_>>();
+                let ratio=|z:&[usize;5]|supports.iter().enumerate().map(|(field,&n)|{let bridge=bridges[field];
+                    let distance=|x:usize|(0..n).map(|v|{let m=bridge.a*state[field][v]+bridge.b*mean(n,x)[v];(next[field][v]-m).powi(2)}).sum::<f64>();
+                    -(distance(z[field])-distance(outcomes[clean][field]))/(2.0*bridge.variance)}).sum::<f64>();
+                let value=-outcomes.iter().zip(&posterior).map(|(z,p)|p*ratio(z).exp()).sum::<f64>().ln();
+                sum+=value;square+=value*value;
+            }
+            let kl=sum/samples as f64;let error=((square/samples as f64-kl*kl)/samples as f64).sqrt();
+            let nll=-posterior[clean].ln();
+            let convex=outcomes.iter().zip(&posterior).map(|(z,p)|p*(0..5).filter(|&f|z[f]!=outcomes[clean][f])
+                .map(|f|bridges[f].b*bridges[f].b/bridges[f].variance).sum::<f64>()).sum::<f64>();
+            assert!(kl> -4.5*error,"j={time}: KL estimate {kl} below zero");
+            assert!(kl<=nll+4.5*error,"j={time}: KL {kl} exceeds -log P(X | S_j, m̂) = {nll}");
+            assert!(kl<=convex+4.5*error,"j={time}: KL {kl} exceeds the convex bound {convex}");
+        }
     }
 }

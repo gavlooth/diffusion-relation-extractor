@@ -1,5 +1,5 @@
 //! H049 diffused slot count on slot sets (docs/true_soft_diffusion_design.md §23), shared by
-//! extraction and training's own branch so both use the same births and removals (D6).
+//! extraction's reverse calls and training's forward pairs so both use the same births and removals (D6).
 //!
 //! Every document keeps a count field (`CountState`). Its slot set is the logical prefix
 //! 0..size: the first M = M(c_j) slots carry a state, the others are hidden at H. Rows above M
@@ -14,7 +14,7 @@ use dre_relations::count_node::{CountEvent,CountInputs,CountPosterior};
 use dre_relations::field_state::{FieldAssignment,FieldReference,FieldState};
 use dre_relations::joint_circuit::RelationDomains;
 use dre_relations::pointer::PointerEndpoint;
-use dre_relations::triplet_head::{GpuCandidatePool,TripletStep};
+use dre_relations::triplet_head::{GpuCandidatePool,SelfCondition,TripletStep};
 use crate::train::count_network::{CountInput,CountNetwork};
 use std::sync::Arc;
 
@@ -126,6 +126,23 @@ impl SlotSets {
     }
 }
 
+/// The previous call's circuit marginals (design §7, S1 self-conditioning) with the slot sets
+/// they were read on. Any later set reads them by logical slot; slots the previous call did not
+/// compute read the zero input.
+pub(crate) struct PreviousCall {condition:SelfCondition,sizes:Vec<Vec<SetSize>>,first:Vec<Vec<usize>>}
+impl PreviousCall {
+    pub(crate) fn new(condition:SelfCondition,sets:&SlotSets)->Self {
+        Self {condition,sizes:sets.sizes.clone(),first:sets.first.clone()}
+    }
+    pub(crate) fn on(&self,sets:&SlotSets)->SelfCondition {
+        let mut rows=vec![None;sets.owners()];
+        for (row,document) in sets.documents() {for slot in 0..sets.sizes[row][document].size {
+            rows[sets.first[row][document]+slot]=(slot<self.sizes[row][document].size).then(||self.first[row][document]+slot);
+        }}
+        self.condition.carried(&rows,sets.plan.batch(),sets.plan.slots_per_row())
+    }
+}
+
 /// One document's count field and the detached inputs of its count network.
 #[derive(Debug,Clone)]
 pub(crate) struct DocumentCount {pub state:CountState,pub features:Vec<f32>,pub tokens:usize,pub key:u64}
@@ -181,22 +198,46 @@ pub(crate) fn extended_sizes(sets:&SlotSets,minimum:&[Vec<usize>])->Option<Vec<V
 pub(crate) struct Moves {pub births:usize,pub removals:usize}
 
 /// Reverse one call (design §23, "exact reverse posterior"): draw the clean document given each
-/// moving document's `(z, C*)` from `frame`, bridge the count to the next time, rebuild the
-/// slot sets on the new materialised prefix and bridge every materialised slot to that time.
-/// Survivors continue their state; newborns bridge from H (their forward marginal); removed
-/// slots lose state and proposals. `choices[row][document] = None` keeps a document unchanged.
-/// `purpose` keys the slot draws and bridge noise (with field times); count streams are keyed by time.
+/// moving document's `(z, C*)` from `frame`, then `bridge_call` toward it. `choices[row][document]
+/// = None` keeps a document unchanged. `purpose` keys the slot draws and bridge noise (with field
+/// times); count streams are keyed by time.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn reverse_call(frame:&TripletStep,sets:&SlotSets,state:&FieldState,pool:&GpuCandidatePool,
     counts:&mut [Vec<DocumentCount>],choices:&[Vec<Option<(usize,usize)>>],keys:&[Vec<u64>],seed:u64,purpose:usize,
     source:&SetSource<'_>)->Result<(SlotSets,FieldState,GpuCandidatePool,Vec<Vec<Moves>>),String> {
     let draws=choices.iter().map(|row|row.iter().map(|choice|choice.unwrap_or((0,0))).collect()).collect::<Vec<Vec<_>>>();
     let assignments=frame.sample_clean_counted(&sets.reference,&draws,keys,&sets.logical_ids,seed,purpose)?;
+    let targets=choices.iter().enumerate().map(|(row,documents)|documents.iter().enumerate().map(|(document,choice)|
+        choice.map(|(_,count)|CleanTarget{count:Some(count),time:counts[row][document].state.time().saturating_sub(1)})).collect())
+        .collect::<Vec<Vec<_>>>();
+    bridge_call(sets,state,pool,counts,&targets,&assignments,keys,seed,purpose,source)
+}
+
+/// Where one document of `bridge_call` moves: its slots bridge to noise index `time`; with a clean
+/// count the count field bridges there too (one step) and the slot set follows its materialised
+/// prefix, without one the count and the slot set stay as they are.
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub(crate) struct CleanTarget {pub count:Option<usize>,pub time:usize}
+
+/// One Gaussian reverse transition toward a given clean document: bridge each moving document's
+/// count (where it has one) to the next time toward its clean count, rebuild the slot sets on the
+/// new materialised prefix and bridge every materialised slot toward its clean value.
+/// `assignments` holds the clean value of every materialised owner of `sets` (EMPTY at or above
+/// the clean count); slots outside `sets` are at or above it, hence EMPTY. Survivors continue
+/// their state; newborns bridge from H (their forward marginal); removed slots lose state and
+/// proposals. With the model's clean draw this is the reverse call; with the true clean document
+/// it draws S_{j-1} from q(S_{j-1} | S_j, X), so (S_j, S_{j-1}) is a forward pair.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn bridge_call(sets:&SlotSets,state:&FieldState,pool:&GpuCandidatePool,counts:&mut [Vec<DocumentCount>],
+    targets:&[Vec<Option<CleanTarget>>],assignments:&[Option<FieldAssignment>],keys:&[Vec<u64>],seed:u64,purpose:usize,
+    source:&SetSource<'_>)->Result<(SlotSets,FieldState,GpuCandidatePool,Vec<Vec<Moves>>),String> {
+    if assignments.len()!=sets.owners() {return Err("bridge call needs one clean value per owner".into());}
     let mut sizes=sets.sizes.clone();let mut moves=vec![Vec::new();sets.sizes.len()];let mut times=vec![Vec::new();sets.sizes.len()];
-    for (row,documents) in choices.iter().enumerate() {for (document,choice) in documents.iter().enumerate() {
+    for (row,documents) in targets.iter().enumerate() {for (document,target) in documents.iter().enumerate() {
         let count=&mut counts[row][document];let time=count.state.time();
-        let Some((_,drawn))=*choice else {moves[row].push(Moves::default());times[row].push(None);continue;};
-        if time==0 {return Err("a clean count cannot move further".into());}
+        let Some(target)=*target else {moves[row].push(Moves::default());times[row].push(None);continue;};
+        let Some(drawn)=target.count else {moves[row].push(Moves::default());times[row].push(Some(target.time));continue;};
+        if time==0||target.time+1!=time {return Err("a count bridge moves one step toward the clean count".into());}
         count.state.bridge(drawn,time-1,&mut CountRandom::new(count.key,seed,COUNT_BRIDGE_PURPOSE,time))?;
         let (before,after)=(sets.sizes[row][document].materialised,count.state.materialised());
         moves[row].push(Moves {births:after.saturating_sub(before),removals:before.saturating_sub(after)});

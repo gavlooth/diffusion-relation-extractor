@@ -23,23 +23,22 @@ fn indexed_training_draws_cover_all_times_and_ignore_packing_cpu(){
     let separate=[Document{example:0,row:0,document:0,first_token:0,queries:0..2},
         Document{example:1,row:1,document:0,first_token:0,queries:0..2}];
     let mut times=[[0usize;TRAINING_TIMES];2];
-    let mut seeds=BTreeSet::new();
     for update in 0..4096{
         let a=training_draws(&packed,&[vec![101,202]],8219,update);
         let b=training_draws(&separate,&[vec![101],vec![202]],8219,update);
         assert_eq!(a,b);
         for draw in a{
             assert!((1..=TRAINING_TIMES).contains(&draw.target));
-            if draw.direct||draw.target==TRAINING_TIMES{assert_eq!(draw.seed,draw.target);}
-            else{assert!((draw.target+1..=TRAINING_TIMES).contains(&draw.seed));}
-            times[usize::from(!draw.direct)][draw.target-1]+=1;
-            if !draw.direct{seeds.insert((draw.target,draw.seed));}
+            assert!(!(draw.self_conditioned&&draw.target==TRAINING_TIMES),"no previous pass above H");
+            times[usize::from(draw.self_conditioned)][draw.target-1]+=1;
         }
     }
-    assert!(times.iter().flatten().all(|&count|count>0));
-    for target in 1..TRAINING_TIMES{for seed in target+1..=TRAINING_TIMES{
-        assert!(seeds.contains(&(target,seed)),"target {target}, seed {seed}");
-    }}
+    assert!(times[0].iter().all(|&count|count>0));
+    assert!(times[1][..TRAINING_TIMES-1].iter().all(|&count|count>0));
+    // About half of the documents below H read the previous pass.
+    let below=(0..TRAINING_TIMES-1).map(|time|times[0][time]+times[1][time]).sum::<usize>() as f64;
+    let kept=times[1].iter().sum::<usize>() as f64;
+    assert!((kept/below-0.5).abs()<0.05,"self-conditioned share {}",kept/below);
 }
 
 #[test]
@@ -50,20 +49,21 @@ fn dynamic_noise_metrics_preserve_additive_document_counts_cpu(){
     second[DenoisingMetric::QueryRows as usize]=1.0;
     first[METRIC_FIELD_START]=1.0;
     second[METRIC_FIELD_START]=0.5;
-    let index=trajectory_metric_index(false,0,TRAINING_TIMES,1);
+    let index=time_loss_metric_index(TRAINING_TIMES,1);
     first[index]=1.0;second[index]=2.0;
     let mut sum=vec![0.0;JOINT_METRIC_WIDTH];
     accumulate_denoising_metrics(&mut sum,&first);
     accumulate_denoising_metrics(&mut sum,&second);
     let report=denoising_values_report(&sum);
     assert_eq!(report["field_visibility"][0],json!(0.5));
-    assert_eq!(report["trajectory_documents"][1][0][TRAINING_TIMES-1][0],json!(3.0));
+    assert_eq!(report["loss_by_noise"][TRAINING_TIMES-1][1],json!(3.0));
     assert_eq!(report["field_time_inputs"].as_array().unwrap().len(),5);
-    assert_eq!(report["loss_by_branch_noise"][0].as_array().unwrap().len(),TRAINING_TIMES);
+    assert_eq!(report["loss_by_noise"].as_array().unwrap().len(),TRAINING_TIMES);
     let mut indices=BTreeSet::new();
-    for direct in [true,false]{for origin in 0..2{for seed in 1..=TRAINING_TIMES{for target in 1..=TRAINING_TIMES{
-        assert!(indices.insert(trajectory_metric_index(direct,origin,seed,target)));
-    }}}}
+    for target in 1..=TRAINING_TIMES{for field in 0..METRIC_TIME_LOSS_FIELDS{
+        assert!(indices.insert(time_loss_metric_index(target,field)));
+    }}
+    assert_eq!(indices.last().copied(),Some(JOINT_METRIC_WIDTH-1));
 }
 
 fn alternative(tokens:[usize;5],bytes:[usize;4])->RawAlternative{RawAlternative{tokens,bytes}}
@@ -324,13 +324,12 @@ fn batched_coverage_matches_per_target_values_and_all_parameter_adjoints_gpu() {
             alternatives: raw_alternatives(&context, subject, object, 1), evidence: vec![] };
         let gold = [vec![target((0, 1), (1, 2)), target((1, 2), (0, 1))], vec![],
             vec![target((0, 1), (1, 2))]];
-        let assignments = [vec![0, 1], vec![], vec![0]];
         let loss = if previous {
             let mut loss = Tensor::zeros([1], &device);
-            for ((document, targets), queries) in documents.iter().zip(&gold).zip(&assignments) {
+            for (document, targets) in documents.iter().zip(&gold) {
                 if targets.is_empty() { continue; }
                 let mut value = Tensor::zeros([1], &device);
-                for (target, &query) in targets.iter().zip(queries) {
+                for (query, target) in targets.iter().enumerate() {
                     for field in 0..4 {
                         let values = target.alternatives.iter().map(|event| event.tokens[field + 1] as i32)
                             .collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
@@ -346,15 +345,14 @@ fn batched_coverage_matches_per_target_values_and_all_parameter_adjoints_gpu() {
             }
             loss
         } else {
-            coverage_loss(&step, &documents, &gold, &assignments, 3)
+            coverage_loss(&step, &documents, &gold, 3)
         };
         outputs.push(host(loss.clone().inner()));
         let gradients = GradientsParams::from_grads(loss.backward(), &head);
         let mut collect = Collect { gradients: &gradients, values: Vec::new() };
         head.visit(&mut collect);
         adjoints.push(collect.values);
-        assert_eq!(host(coverage_loss(&step, &documents, &[vec![], vec![], vec![]],
-            &[vec![], vec![], vec![]], 3).inner()), vec![0.0]);
+        assert_eq!(host(coverage_loss(&step, &documents, &[vec![], vec![], vec![]], 3).inner()), vec![0.0]);
     }
     // Only independent target/field sums and zero-padded alias reductions are
     // regrouped; finite FP32 reduction order can differ by a few ulps.
@@ -461,9 +459,8 @@ fn duplicate_content_features_preserve_circuit_state_and_other_losses_gpu() {
     let documents=[Document{example:0,row:0,document:0,first_token:0,queries:0..2}];
     let mut gold=vec![gold_triplets(&example,&config,&context,&documents[0]).unwrap()];
     gold[0][0].evidence=vec![(0,1)];
-    let assignments=[vec![0]];
     let examples=[example];
-    let inventory=source_auxiliary_inventory(&examples,&config,&documents,&context,&gold,&assignments).unwrap();
+    let inventory=source_auxiliary_inventory(&examples,&config,&documents,&context,&gold).unwrap();
     let empty=TripletCandidate{value:TripletValue::Empty,tokens:[0;4],byte_offsets:[0;4],probability:None};
     let candidate=gold_candidates(&context,&documents[0],&gold[0][0])[0];
     let records=[(0,candidate),(0,empty)];
@@ -478,8 +475,8 @@ fn duplicate_content_features_preserve_circuit_state_and_other_losses_gpu() {
     let snapshot=||{
         let scores=step.candidate_log_probs(&records).to_data().try_to_vec::<f32>().unwrap();
         let (entity,_,_,_)=terminal_auxiliaries(&model,&context,&step,&inventory,1);
-        let losses=Tensor::cat(vec![coverage_loss(&step,&documents,&gold,&assignments,1),
-            evidence_loss(&model,&config,&cache,&context,&step,&documents,&gold,&assignments,1),entity,
+        let losses=Tensor::cat(vec![coverage_loss(&step,&documents,&gold,1),
+            evidence_loss(&model,&config,&cache,&context,&step,&documents,&gold,1),entity,
             partial_negative_tuple_loss(&test_count_scorer(&step,&plan,&context),&pool,&partial,None).unwrap(),
             source_false_tuple_loss(&test_count_scorer(&step,&plan,&context),&pool,&truth,&partial,1,None).unwrap()],0).to_data();
         let reference=FieldReference::new(&plan,&context).unwrap();
@@ -1192,7 +1189,7 @@ fn actual_terminal_duplicate_loss_detaches_the_complete_base_gpu(){
     let step=hidden_step(&model.denoiser,&plan,&cache,&context,&relation_vectors(2,4,&device),&domains,0);
     let documents=[Document{example:0,row:0,document:0,first_token:0,queries:0..2}];
     let targets=[gold_triplets(&example,&config,&context,&documents[0]).unwrap()];
-    let inventory=source_auxiliary_inventory(&[example],&config,&documents,&context,&targets,&[vec![0,1]]).unwrap();
+    let inventory=source_auxiliary_inventory(&[example],&config,&documents,&context,&targets).unwrap();
     let (_,duplicate,counts,positive)=terminal_auxiliaries(&model,&context,&step,&inventory,1);
     assert!(positive[0]>0&&positive[0]<counts[0],"source facts retain both duplicate and safe distinct-fact labels");
     assert!(counts[0]>0);
@@ -1345,7 +1342,7 @@ fn gpu_sampled_pool_real_rollout_and_extraction() {
         assert!(pass.iter().all(|value|value.is_finite()));
         assert_eq!(pass[DenoisingMetric::TotalDraws as usize],(slots*40) as f32);
         assert!(pass[DenoisingMetric::Objective as usize].is_finite());
-        assert_eq!(pass[DenoisingMetric::DirectDocuments as usize]+pass[DenoisingMetric::OwnDocuments as usize],1.0);
+        assert!([0.0,1.0].contains(&pass[DenoisingMetric::SelfConditionedDocuments as usize]),"one document reads the previous pass or the zero input");
     }
     for adjoint in result.source_adjoints.take().expect("freeze=false source adjoints") {
         let values = host(adjoint);
@@ -1565,7 +1562,7 @@ fn semantic_streamed_pair_context_and_definition_adjoints_real_production_rollou
         assert_eq!(metrics.len(), JOINT_METRIC_VALUES);
         for row in metrics.chunks_exact(JOINT_METRIC_WIDTH){
             assert!(row[DenoisingMetric::Objective as usize].is_finite());
-            assert_eq!(row[DenoisingMetric::DirectDocuments as usize]+row[DenoisingMetric::OwnDocuments as usize],1.0);
+            assert!([0.0,1.0].contains(&row[DenoisingMetric::SelfConditionedDocuments as usize]));
         }
         config.train.freeze_encoder=true;
         let mut frozen=execute(&config,GradientLifecycle::Streaming);
@@ -1662,7 +1659,9 @@ fn source_boundary_mask_trains_exact_complement_without_unknown_or_duplicate_tar
         TripletValue::Fact{subject:a,relation:2,object:b},
     ]);
     let truth=source_truth(&documents,std::slice::from_ref(&example),&config,2,&device).unwrap();
-    let partial=partial_negative_events(&context,&documents,&truth,&[vec![0]],&[1],2,1);
+    // Only the labelled count L reaches the partial negatives: slots 0..L hold the gold prefix.
+    let labelled=||GoldTriplet{label:1,alternatives:Vec::new(),evidence:Vec::new()};
+    let partial=partial_negative_events(&context,&documents,&truth,&[vec![labelled()]],2,1);
     assert_eq!(partial.group_count,0);
     assert_eq!(source_false_masks(&pool,&truth[0]).0.to_data().try_to_vec_as::<bool>().unwrap(),
         vec![false,true,false,false,false,true,false,false]);
@@ -1798,7 +1797,8 @@ fn batched_source_false_matches_reference_with_explicit_groups_padding_and_gradi
         let width=pool.capacity();let mut valid=vec![true;plan.batch()*slots*width];valid[width+3]=false;
         pool.valid=Tensor::from_data(TensorData::new(valid,[plan.batch()*slots,width]),&device);
         let truth=source_truth(&documents,&examples,&config,slots,&device).unwrap();
-        let partial=partial_negative_events(&context,&documents,&truth,&[vec![0],vec![0],Vec::new()],&[2,3,1],slots,7);
+        let labelled=||GoldTriplet{label:1,alternatives:Vec::new(),evidence:Vec::new()};
+        let partial=partial_negative_events(&context,&documents,&truth,&[vec![labelled()],vec![labelled()],Vec::new()],slots,7);
         assert_eq!(partial.document_groups.len(),3);assert_eq!(partial.document_groups[0].len(),1);
         assert!(partial.document_groups[1].is_empty()&&partial.document_groups[2].is_empty());
         let scorer=test_count_scorer(&step,&plan,&context);
@@ -1895,16 +1895,15 @@ fn source_false_flow_seeds_preserve_present_group_and_logical_document_means() {
     }
 }
 
-/// Sources of the two documents of the count-objective fixture. A (clean count 2, time 5) is drawn
-/// on the direct branch; B (one gold fact, time 8) on the own branch when exhaustive and on the
-/// direct term when partial (partial documents have no own branch, design §24.2). An exhaustive A
-/// has two gold facts and its complete document is scored with log r = `LOG_R`; a partial A has one
-/// gold fact. A partial document keeps its count at H and materialises exactly its labelled slots,
-/// corrupted at its time from their first alternative. A's first gold slot carries two alternatives.
+/// Sources of the two documents of the count-objective fixture: A (clean count 2, time 5) and B
+/// (one gold fact, time 8), one attached time each and no branch. An exhaustive A has two gold
+/// facts and its complete document is scored with log r = `LOG_R`; a partial A has one gold fact.
+/// A partial document keeps its count at H and materialises exactly its labelled slots, corrupted
+/// at its time from their first alternative. A's first gold slot carries two alternatives.
 #[derive(Clone,Copy,Debug)]
 struct CountRoles {a_exhaustive:bool,b_exhaustive:bool}
-const PARTIAL_DIRECT:CountRoles=CountRoles{a_exhaustive:false,b_exhaustive:true};
-const EXHAUSTIVE_DIRECT:CountRoles=CountRoles{a_exhaustive:true,b_exhaustive:false};
+const PARTIAL_A:CountRoles=CountRoles{a_exhaustive:false,b_exhaustive:true};
+const EXHAUSTIVE_A:CountRoles=CountRoles{a_exhaustive:true,b_exhaustive:false};
 const LOG_R:f64=-0.3;
 
 /// -log P(B | s) by enumeration: every count in `min..=max` and every combination of the gold
@@ -1922,10 +1921,10 @@ fn enumerated_observed_nll(inputs:&CountInputs,alternatives:&[Vec<Vec<f64>>],min
 
 /// One H049 attached pass of documents A and B (`CountRoles`) on `packed` (one row) or separate
 /// rows; separate rows have different slot-set sizes, so row 1 carries padding owners. Checks each
-/// document's observed NLL against the enumeration, the direct and own loss values against the
-/// objective (partial documents: K/N times the observed NLL at the projected state), the count
-/// network's gradient against the enumerated observed-event gradient of the exhaustive documents
-/// alone (H050), and the intrinsic flows against autodiff.
+/// document's observed NLL against the enumeration, the denoising loss value against the
+/// self-conditioning objective (K/N per document, 1/N log r), the count network's gradient against
+/// the enumerated observed-event gradient of the exhaustive documents alone (H050), and the
+/// intrinsic flows against autodiff.
 fn count_objective_case(head:&TripletDenoiser,device:&Device,packed:bool,roles:CountRoles)->CountCase{
     const WIDTH:usize=4;
     let token=|document:usize,position:usize|(0..WIDTH).map(move|k|((document*7+position*3+k) as f32*0.41).sin());
@@ -1998,22 +1997,21 @@ fn count_objective_case(head:&TripletDenoiser,device:&Device,packed:bool,roles:C
     let state=FieldState::corrupt(&sets.plan,&sets.domains,&sets.reference,2,0,&shown,&shown_times,&shown_keys,9,44).unwrap();
     let step=head.step(&sets.plan,&sets.slots,&cache,&sets.context,&relations,&sets.domains,&state,&sets.reference,None).unwrap();
     // X of an exhaustive A: the first alternative of each gold slot (C = L).
-    let mut direct=vec![None;sets.owners()];
+    let mut complete_clean=vec![None;sets.owners()];
     if roles.a_exhaustive {
-        for (slot,alternatives) in gold_slots[0].iter().enumerate() {direct[sets.owner(a.0,a.1,slot).unwrap()]=Some(assignment(&alternatives[0]));}
+        for (slot,alternatives) in gold_slots[0].iter().enumerate() {complete_clean[sets.owner(a.0,a.1,slot).unwrap()]=Some(assignment(&alternatives[0]));}
     }
-    let (complete,complete_bytes)=step.positive_raw_events(&direct,&sets.reference).unwrap();
-    let terms=[count::CountTerm{row:a.0,document:a.1,direct:true,complete:roles.a_exhaustive.then_some((clean[0],LOG_R)),
+    let (complete,complete_bytes)=step.positive_raw_events(&complete_clean,&sets.reference).unwrap();
+    let terms=[count::CountTerm{row:a.0,document:a.1,complete:roles.a_exhaustive.then_some((clean[0],LOG_R)),
             facts:facts[0],exhaustive:exhaustive[0]},
-        count::CountTerm{row:b.0,document:b.1,direct:!exhaustive[1],complete:None,facts:facts[1],exhaustive:exhaustive[1]}];
+        count::CountTerm{row:b.0,document:b.1,complete:None,facts:facts[1],exhaustive:exhaustive[1]}];
     let network=CountNetwork::initial(WIDTH,step.prepared().root_states(),5);
     let mut update=crate::train::count_network::CountUpdate::default();
     let gold_tensors=gold.tensors(device);
     let objective=count::count_objective(&step,&sets,&terms,&counts,&network,(&complete,&complete_bytes),
         (&gold_tensors,&gold.bytes),2,true,&mut update).unwrap();
-    // Enumerated reference (share 2/N = 1 on exhaustive, 1/N = 1/2 on partial documents):
-    // single-alternative event factors scored one by one.
-    // Raw alternatives that name the same canonical source value are one event, scored once.
+    // Enumerated reference (N = 2: share 1/N, weight K/N): single-alternative event factors scored
+    // one by one. Raw alternatives that name the same canonical source value are one event, scored once.
     let roots=step.prepared().root_states();let steps=TRAINING_TIMES as f64;
     let factor=|row:usize,document:usize,slot:usize,alternative:&RawAlternative|{
         let mut events=RawEvents::default();events.push(sets.owner(row,document,slot).unwrap(),std::slice::from_ref(alternative),false);
@@ -2026,7 +2024,7 @@ fn count_objective_case(head:&TripletDenoiser,device:&Device,packed:bool,roles:C
         (alternative.tokens[0],fields)
     };
     let union=host_rows(host(step.count_raw_event_factors(&gold_tensors,&gold.bytes).inner()),roots);
-    let (mut expected,mut direct_loss,mut own_loss,mut group)=(Vec::new(),0.0,0.0,0);
+    let (mut expected,mut denoising_loss,mut group)=(Vec::new(),0.0,0);let share=0.5;
     for (index,term) in terms.iter().enumerate() {
         let inputs=&objective.inputs[term.row][term.document];let count=&counts[term.row][term.document];
         let alternatives=gold_slots[index].iter().enumerate().map(|(slot,alternatives)|{
@@ -2043,17 +2041,17 @@ fn count_objective_case(head:&TripletDenoiser,device:&Device,packed:bool,roles:C
             assert_eq!(inputs.materialised(),term.facts,"a partial document materialises exactly its labelled slots");
             assert!(inputs.count_evidence.iter().all(|&value|value==inputs.count_evidence[0]),"a partial document's count has no observation");
         }
-        let weight=(if term.exhaustive {1.0} else {0.5})*(if term.direct {steps} else {1.0});
+        let weight=steps*share;
         match term.complete {
             Some((clean,log_r))=>{
                 let prefix=alternatives.iter().map(|slot|slot[0].clone()).collect::<Vec<_>>();
                 let complete=-inputs.event_log_probability(&CountEvent{min:clean,max:clean,prefix});
                 assert!((values.complete-complete).abs()<=1e-5*(1.0+complete.abs()),"{roles:?}: complete NLL {} != {complete}",values.complete);
-                direct_loss+=weight*complete+log_r;
+                denoising_loss+=weight*complete+share*log_r;
             }
             None=>{
                 assert!(values.complete.is_nan(),"{roles:?} document {index}: complete NLL scored without a complete target");
-                if term.direct {direct_loss+=weight*observed;} else {own_loss+=weight*observed;}
+                denoising_loss+=weight*observed;
             }
         }
         if term.exhaustive {
@@ -2063,7 +2061,7 @@ fn count_objective_case(head:&TripletDenoiser,device:&Device,packed:bool,roles:C
         }
     }
     let close=|actual:f64,expected:f64,what:&str|assert!((actual-expected).abs()<=1e-5*(1.0+expected.abs()),"{roles:?}: {what} {actual} != {expected}");
-    close(objective.direct_loss,direct_loss,"direct-branch loss");close(objective.own_loss,own_loss,"own-branch loss");
+    close(objective.denoising_loss,denoising_loss,"denoising loss");
     assert_eq!(update.gradient.len(),expected.len(),"count gradient exists exactly when an exhaustive document is present");
     for (actual,expected) in update.gradient.iter().zip(&expected) {
         assert!((actual-expected).abs()<=1e-9*(1.0+expected.abs()),"count gradient {actual} != exhaustive enumeration {expected}");
@@ -2077,10 +2075,10 @@ fn count_objective_case(head:&TripletDenoiser,device:&Device,packed:bool,roles:C
     assert_intrinsic_flow_gradient(objective.flows.as_ref().unwrap(),
         host(head.joint_circuit.initial_log_weights.val().grad(&gradients).unwrap()),
         host(head.joint_circuit.transition_log_weights.val().grad(&gradients).unwrap()));
-    (objective.values,objective.direct_loss,objective.own_loss,loss,update.gradient,shared)
+    (objective.values,objective.denoising_loss,loss,update.gradient,shared)
 }
 
-type CountCase=(Vec<count::CountValues>,f64,f64,f32,Vec<f64>,Vec<f32>);
+type CountCase=(Vec<count::CountValues>,f64,f32,Vec<f64>,Vec<f32>);
 fn assert_same_count_case(a:&CountCase,b:&CountCase,tolerance:f64,what:&str){
     let close=|x:f64,y:f64,name:&str|assert!((x-y).abs()<=tolerance*(1.0+x.abs().max(y.abs())),"{what}, {name}: {x} vs {y}");
     assert_eq!(a.0.len(),2);assert_eq!(b.0.len(),2);
@@ -2090,30 +2088,30 @@ fn assert_same_count_case(a:&CountCase,b:&CountCase,tolerance:f64,what:&str){
         assert_eq!(p.complete.is_nan(),s.complete.is_nan(),"{what}: document {index} complete NLL scored in one case only");
         if !p.complete.is_nan() {close(p.complete,s.complete,"complete NLL");}
     }
-    close(a.1,b.1,"direct-branch loss");close(a.2,b.2,"own-branch loss");
-    close(f64::from(a.3),f64::from(b.3),"attached loss value");
+    close(a.1,b.1,"denoising loss");
+    close(f64::from(a.2),f64::from(b.2),"attached loss value");
+    assert_eq!(a.3.len(),b.3.len());
+    for (p,s) in a.3.iter().zip(&b.3) {close(*p,*s,"count network gradient");}
     assert_eq!(a.4.len(),b.4.len());
-    for (p,s) in a.4.iter().zip(&b.4) {close(*p,*s,"count network gradient");}
-    assert_eq!(a.5.len(),b.5.len());
-    for (p,s) in a.5.iter().zip(&b.5) {close(f64::from(*p),f64::from(*s),"shared pointer-query gradient");}
+    for (p,s) in a.4.iter().zip(&b.4) {close(f64::from(*p),f64::from(*s),"shared pointer-query gradient");}
 }
 fn count_objective_head(device:&Device)->TripletDenoiser{
     device.seed(1511);
     TripletDenoiserConfig::new().with_hidden(4).with_heads(1).with_head_dim(4)
         .with_graph_hidden(4).with_circuit_states(2).with_slot_chunk(2).init(device)
 }
-/// Packed and separate rows give the same per-document values and gradients, with the direct
-/// document partial and exhaustive in turn; returns the packed cases.
+/// Packed and separate rows give the same per-document values and gradients, with document A
+/// partial and exhaustive in turn; returns the packed cases.
 fn count_objective_packing(head:&TripletDenoiser,device:&Device)->Vec<CountCase>{
-    [PARTIAL_DIRECT,EXHAUSTIVE_DIRECT].into_iter().map(|roles|{
+    [PARTIAL_A,EXHAUSTIVE_A].into_iter().map(|roles|{
         let packed=count_objective_case(head,device,true,roles);
         let separate=count_objective_case(head,device,false,roles);
         assert_same_count_case(&packed,&separate,2e-5,&format!("{roles:?}, packed vs separate rows"));
         assert!(packed.0.iter().all(|values|values.observed.is_finite()&&values.observed>0.0));
-        let value=f64::from(packed.3);let objective=packed.1+packed.2;
+        let value=f64::from(packed.2);let objective=packed.1;
         assert!((value-objective).abs()<=2e-5*(1.0+objective.abs()),"attached loss value {value} is the weighted objective {objective}");
-        assert!(packed.4.iter().any(|value|value.abs()>1e-9),"the count network receives the observed-event gradient");
-        assert!(packed.5.iter().any(|value|value.abs()>1e-9),"shared parameters receive the surrogate gradient");
+        assert!(packed.3.iter().any(|value|value.abs()>1e-9),"the count network receives the observed-event gradient");
+        assert!(packed.4.iter().any(|value|value.abs()>1e-9),"shared parameters receive the surrogate gradient");
         packed
     }).collect()
 }
@@ -2130,40 +2128,40 @@ fn count_objective_ignores_packing_and_padded_rows_cube_cpu(){
 fn count_objective_partial_documents_leave_count_network_untouched_cube_cpu(){
     let device=Device::cpu().autodiff();
     let case=count_objective_case(&count_objective_head(&device),&device,true,CountRoles{a_exhaustive:false,b_exhaustive:false});
-    assert!(case.4.is_empty(),"partial documents gave the count network a gradient");
-    let value=f64::from(case.3);let objective=case.1+case.2;
+    assert!(case.3.is_empty(),"partial documents gave the count network a gradient");
+    let value=f64::from(case.2);let objective=case.1;
     assert!((value-objective).abs()<=2e-5*(1.0+objective.abs()),"attached loss value {value} is the weighted objective {objective}");
-    assert!(case.5.iter().any(|value|value.abs()>1e-9),"shared parameters still receive the surrogate gradient");
+    assert!(case.4.iter().any(|value|value.abs()>1e-9),"shared parameters still receive the surrogate gradient");
 }
 
 /// The shared-parameter gradient of the attached loss is the derivative of the objective's value.
 fn assert_count_objective_finite_difference(roles:CountRoles){
     let device=Device::cpu().autodiff();let head=count_objective_head(&device);
     let actual=count_objective_case(&head,&device,true,roles);
-    let index=(0..actual.5.len()).max_by(|&a,&b|actual.5[a].abs().total_cmp(&actual.5[b].abs())).unwrap();
-    assert!(actual.5[index].abs()>1e-6,"{roles:?}: the probed shared parameter has a gradient");
+    let index=(0..actual.4.len()).max_by(|&a,&b|actual.4[a].abs().total_cmp(&actual.4[b].abs())).unwrap();
+    assert!(actual.4[index].abs()>1e-6,"{roles:?}: the probed shared parameter has a gradient");
     let epsilon=0.01f32;let shape=head.pointer_head.subject_start_query.weight.val().dims();
     let evaluate=|shift:f32|{
         let mut changed=head.clone();let mut values=host(head.pointer_head.subject_start_query.weight.val().inner());
         values[index]+=shift;
         changed.pointer_head.subject_start_query.weight=Param::from_tensor(Tensor::from_data(TensorData::new(values,shape),&device).require_grad());
-        let case=count_objective_case(&changed,&device,true,roles);case.1+case.2
+        let case=count_objective_case(&changed,&device,true,roles);case.1
     };
     let finite=(evaluate(epsilon)-evaluate(-epsilon))/(2.0*f64::from(epsilon));
-    let derivative=f64::from(actual.5[index]);
+    let derivative=f64::from(actual.4[index]);
     assert!((finite-derivative).abs()<3e-3*(1.0+finite.abs()),"{roles:?}: shared count objective derivative {derivative} != finite difference {finite}");
 }
 
-/// H051: on a partial document the direct branch is 2K times the observed-event NLL.
+/// H051: on a partial document the denoising term is K/N times the observed-event NLL.
 #[test]
-fn count_objective_partial_direct_observed_event_gradient_matches_finite_difference_cube_cpu(){
-    assert_count_objective_finite_difference(PARTIAL_DIRECT);
+fn count_objective_partial_observed_event_gradient_matches_finite_difference_cube_cpu(){
+    assert_count_objective_finite_difference(PARTIAL_A);
 }
 
-/// An exhaustive document keeps the complete-document direct term 2(K J + log r).
+/// An exhaustive document keeps the complete-document term (K J + log r)/N.
 #[test]
-fn count_objective_exhaustive_direct_complete_gradient_matches_finite_difference_cube_cpu(){
-    assert_count_objective_finite_difference(EXHAUSTIVE_DIRECT);
+fn count_objective_exhaustive_complete_gradient_matches_finite_difference_cube_cpu(){
+    assert_count_objective_finite_difference(EXHAUSTIVE_A);
 }
 
 fn count_tuple_case(head:&TripletDenoiser,device:&Device)->(f32,Vec<f32>){

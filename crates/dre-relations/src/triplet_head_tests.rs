@@ -87,7 +87,7 @@ fn check_state(state:&FieldState) {
         }
     }
     assert!(!state.relation.is_tracked()&&!state.byte.is_tracked());
-    assert_eq!(state.confidence().dims(),[batch,queries,5]);
+    assert_eq!(state.visibility().dims(),[batch,queries,5]);
     assert_eq!(state.entropy().dims(),[batch,queries,5]);
     assert_eq!(state.time_features.dims(),[batch,queries,15]);
 }
@@ -139,7 +139,7 @@ pub(crate) fn counted_draw_and_bridge_noop(device:&Device) {
     let snapshot=|state:&FieldState| {
         let mut tensors=vec![state.relation.clone().to_data(),state.byte.clone().to_data(),state.time_features.clone().to_data(),
             state.relation_y().to_data(),state.endpoint_y().to_data(),state.relation_log_z().to_data(),
-            state.endpoint_log_z().to_data(),state.confidence().to_data(),state.entropy().to_data(),state.exact_mask().to_data()];
+            state.endpoint_log_z().to_data(),state.visibility().to_data(),state.entropy().to_data(),state.exact_mask().to_data()];
         tensors.extend(state.token.iter().map(|value|value.clone().to_data()));
         (state.noise_indices(),state.field_times(),tensors)
     };
@@ -174,7 +174,7 @@ fn shared_state_hidden_revision_and_supplied(device:&Device) {
     let (head,_layout,plan,cache,context,_)=fixture(device);
     let (domains,reference,hidden)=hidden_state(&plan,&context,3,2);
     check_state(&hidden);
-    assert!(values(&head.soft_fields.visibility(&hidden)).iter().all(|v|*v==0.0));
+    assert!(values(&hidden.visibility()).iter().all(|v|*v==0.0));
     assert_ne!(values(&hidden.endpoint_inactive(0))[0],values(&hidden.inactive())[0]);
     let run=|state:&FieldState|head.step(&plan,&plan.tensors(device),&cache,&context,&relation_vectors(3,device),&domains,state,&reference,None).unwrap();
     let base=run(&hidden);let mut ignored=hidden.clone();
@@ -280,9 +280,6 @@ fn circuit_likelihood_gradients(device:&Device) {
     assert!(values(&loss).iter().all(|v|v.is_finite()));
     let gradients=loss.backward();
     for (name,gradient) in [
-        ("visibility scale",head.soft_fields.scale.val().grad(&gradients).map(|g|values(&g))),
-        ("visibility slope",head.soft_fields.slope.val().grad(&gradients).map(|g|values(&g))),
-        ("visibility threshold",head.soft_fields.threshold.val().grad(&gradients).map(|g|values(&g))),
         ("inactive endpoint embedding",head.inactive_endpoint.val().grad(&gradients).map(|g|values(&g))),
         ("runtime relations",definitions.grad(&gradients).map(|g|values(&g))),
         ("relation compatibility",head.relation_head.weight.val().grad(&gradients).map(|g|values(&g))),
@@ -292,15 +289,14 @@ fn circuit_likelihood_gradients(device:&Device) {
         let data=gradient.unwrap_or_else(||panic!("missing {name} gradient"));
         assert!(data.iter().all(|v|v.is_finite()),"{name}");
         assert!(data.iter().any(|v|v.abs()>1e-12),"{name} must affect circuit likelihood");
-        if name.starts_with("visibility") {
-            assert!(data.iter().all(|v|v.abs()>1e-12),"each field family must learn: {name}");
-        }
     }
 }
-/// Source-only potentials: the query and time paths stop reading the state, so every step builds
-/// the circuit of the hidden state and only the exact Gaussian tilt differs between states.
+/// Source-only potentials: the query's state, mask and time paths are zeroed, so every step builds
+/// the circuit of the hidden state and only the exact Gaussian factor differs between states.
 fn source_only(head:&mut TripletDenoiser,device:&Device) {
-    set(&mut head.soft_fields.scale,Tensor::full([2],-1.0e4,device));
+    for linear in [&mut head.relation_field,&mut head.subject_field,&mut head.object_field] {
+        let zeros=Tensor::zeros(linear.weight.val().dims(),device);set(&mut linear.weight,zeros);
+    }
     let zeros=Tensor::zeros(head.time_output.weight.val().dims(),device);set(&mut head.time_output.weight,zeros);
     let bias=head.time_output.bias.as_mut().expect("time output bias");
     let zeros=Tensor::zeros(bias.val().dims(),device);set(bias,zeros);
@@ -416,6 +412,38 @@ fn exact_state_evidence_is_bayes_and_finite_at_low_noise_cuda() {
     exact_evidence_is_the_bayes_posterior(&device);
     exact_evidence_low_noise_is_finite(&device);
 }
+/// S1 self-conditioning (design §7): a fresh model ignores any previous-call input; at any
+/// weights the zero input is exactly the model without self-conditioning; trained projections
+/// read the input through the query only. The input is the call's normalised circuit law:
+/// relation probabilities sum to one and each endpoint's positive token masses to 1 - P(EMPTY).
+fn self_conditioning_input(device:&Device) {
+    let (mut head,_layout,plan,cache,context,_)=fixture(device);
+    let (domains,reference,hidden)=hidden_state(&plan,&context,3,2);
+    let definitions=relation_vectors(3,device);
+    let run=|head:&TripletDenoiser,previous:Option<&SelfCondition>|head.step_with(&plan,&plan.tensors(device),&cache,&context,
+        &definitions,&domains,&hidden,&reference,None,previous).unwrap();
+    let base=run(&head,None);let input=base.self_condition();
+    let relation=values(&input.relation);let empty=[relation[2],relation[5]];
+    for owner in 0..2 {
+        close(&[relation[owner*3..owner*3+3].iter().sum()],&[1.0],1e-5);
+        for field in 0..4 {let width=input.token[field].dims()[2];
+            close(&[values(&input.token[field])[owner*width..(owner+1)*width].iter().sum::<f32>()+empty[owner]],&[1.0],1e-5);}
+    }
+    close_named("fresh projections ignore the input",&values(&run(&head,Some(&input)).hidden),&values(&base.hidden),0.0);
+    for linear in [&mut head.previous_relation,&mut head.previous_subject,&mut head.previous_object] {
+        let weight=Tensor::full(linear.weight.val().dims(),0.5,device);set(&mut linear.weight,weight);
+    }
+    let without=run(&head,None);
+    close_named("unchanged without an input",&values(&without.hidden),&values(&base.hidden),0.0);
+    close_named("the zero input is the model without self-conditioning",&values(&run(&head,Some(&input.kept(&[false,false]))).hidden),
+        &values(&without.hidden),0.0);
+    let read=run(&head,Some(&input));
+    assert_ne!(values(&read.hidden),values(&without.hidden),"trained projections read the previous call");
+    let carried=input.carried(&[Some(1),None],1,2);
+    close(&values(&carried.relation)[..3],&relation[3..6],0.0);assert!(values(&carried.relation)[3..].iter().all(|v|*v==0.0));
+}
+#[test]
+fn self_conditioning_input_cube_cpu() {self_conditioning_input(&Device::cpu());}
 fn graph_messages_respect_documents(device:&Device) {
     let mut head=TripletDenoiserConfig::new().with_hidden(4).with_heads(1).with_head_dim(4)
         .with_graph_hidden(4).with_circuit_states(2).with_slot_chunk(2).init(device);

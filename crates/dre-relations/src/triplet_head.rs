@@ -7,7 +7,7 @@ use burn::prelude::*;
 use burn::tensor::activation::silu;
 use dre_core::{BatchLayout,Precision,project};
 use crate::graph::{GraphMixer, GraphMixerConfig};
-use crate::field_state::{FieldReference, FieldState, SoftFieldParameters};
+use crate::field_state::{FieldReference, FieldState};
 use crate::joint_circuit::{CircuitEvidence, JointCircuit, JointCircuitConfig, JointGoldEvents, PreparedSharedRoot, RelationDomains, SharedRootCircuit, SuppliedSpans};
 use crate::plan::{SlotPlan, SlotTensors, float, int, boolean};
 use crate::pointer::{PointerEndpoint, PointerHead, SourcePointerContext};
@@ -57,6 +57,7 @@ impl TripletDenoiserConfig {
         let h=self.hidden;
         let square=||LinearConfig::new(h,h).init(device);
         let field=||LinearConfig::new(h,h).with_bias(false).init(device);
+        let zero_field=||LinearConfig::new(h,h).with_bias(false).with_initializer(Initializer::Zeros).init(device);
         let embedding=Initializer::Normal {mean:0.0,std:0.02};
         let sparse=SparseGlobalAttentionConfig::new().with_hidden(h).with_heads(self.heads).with_head_dim(self.head_dim);
         let step_bias = Initializer::Normal {mean:0.0,std:0.02}.init([h],device);
@@ -66,7 +67,8 @@ impl TripletDenoiserConfig {
             inactive_endpoint:embedding.init([4,h],device),
             evidence_start_mask:embedding.init([h],device), evidence_end_mask:embedding.init([h],device),
             relation_field:field(),subject_field:field(),object_field:field(), evidence_start_field:field(),evidence_end_field:field(),
-            step_bias, soft_fields:SoftFieldParameters::new(device),
+            previous_relation:zero_field(),previous_subject:zero_field(),previous_object:zero_field(),
+            step_bias,
             time_input:LinearConfig::new(15,64).init(device),time_output:LinearConfig::new(64,2*h).init(device),
             graph_interaction:Initializer::Constant { value:0.1 }.init([1],device), query_norm:RmsNormConfig::new(h).init(device),
             sparse_global_attention_1:SparseGlobalAttention1::new(&sparse,device),
@@ -107,9 +109,12 @@ pub struct TripletDenoiser {
     pub inactive_endpoint:Param<Tensor<2>>,
     pub evidence_start_mask:Param<Tensor<1>>,pub evidence_end_mask:Param<Tensor<1>>,
     pub relation_field:Linear,pub subject_field:Linear,pub object_field:Linear,
+    /// S1 self-conditioning (design §7): projections of the previous call's circuit marginals,
+    /// zero at initialisation so the zero input and a fresh model reproduce the model without them.
+    pub previous_relation:Linear,pub previous_subject:Linear,pub previous_object:Linear,
     pub evidence_start_field:Linear,pub evidence_end_field:Linear,
     pub query_norm:RmsNorm,
-    pub step_bias:Param<Tensor<1>>,pub soft_fields:SoftFieldParameters,pub graph_interaction:Param<Tensor<1>>,
+    pub step_bias:Param<Tensor<1>>,pub graph_interaction:Param<Tensor<1>>,
     pub time_input:Linear,pub time_output:Linear,
     pub sparse_global_attention_1:SparseGlobalAttention1,pub graph:GraphMixer,pub sparse_global_attention_2:SparseGlobalAttention2,
     pub head_norm:RmsNorm,pub relation_head:Linear,pub evidence_start_query:Linear,pub evidence_end_query:Linear,
@@ -466,13 +471,24 @@ impl TripletDenoiser {
     pub fn step(&self,plan:&SlotPlan,slots:&SlotTensors,cache:&TripletSourceCache,context:&SourcePointerContext,
         relations:&Tensor<2>,domains:&RelationDomains,state:&FieldState,reference:&FieldReference,
         supplied_spans:Option<&[Vec<Vec<[usize;4]>>]>)->Result<TripletStep,String>{
+        self.step_with(plan,slots,cache,context,relations,domains,state,reference,supplied_spans,None)
+    }
+
+    /// `step` with S1 self-conditioning: `previous` holds the previous call's circuit marginals
+    /// (`TripletStep::self_condition`), read only by the denoiser query, never as the state or as
+    /// circuit evidence. `None` and all-zero rows are the same zero input.
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_with(&self,plan:&SlotPlan,slots:&SlotTensors,cache:&TripletSourceCache,context:&SourcePointerContext,
+        relations:&Tensor<2>,domains:&RelationDomains,state:&FieldState,reference:&FieldReference,
+        supplied_spans:Option<&[Vec<Vec<[usize;4]>>]>,previous:Option<&SelfCondition>)->Result<TripletStep,String>{
         let (batch,queries,h)=(plan.batch(),plan.slots_per_row(),self.hidden);
         if state.relation.dims()!=[batch,queries,relations.dims()[0]]||relations.dims()[1]!=h
             ||state.no_relation>=relations.dims()[0]||state.byte.dims()!=[batch,queries,4,context.byte_classes]
             ||state.token.iter().any(|field|field.dims()!=[batch,queries,context.none+1]){
             return Err("soft state/source/inventory shape mismatch".into());
         }
-        let visibility=self.soft_fields.visibility(state);
+        // D3 mixing weight at the known noise level (design §7): (K - j_f)/K, 1 for supplied fields.
+        let visibility=state.visibility();
         let field_visibility=|field|visibility.clone().slice([0..batch,0..queries,field..field+1]);
         let identity=self.source_query_position.forward(reference.positions())+self.source_query.val().reshape([1,1,h]);
         let relation_rho=field_visibility(0);
@@ -495,8 +511,23 @@ impl TripletDenoiser {
         let evidence=project(&self.evidence_start_field,self.evidence_start_mask.val().reshape([1,1,h]),self.mixed)
             +project(&self.evidence_end_field,self.evidence_end_mask.val().reshape([1,1,h]),self.mixed);
         let time=self.time_output.forward(silu(self.time_input.forward(state.time_features.clone())));
-        let query=self.query_norm.forward(identity+relation+subject+object+evidence+self.step_bias.val().reshape([1,1,h])
-            +time.clone().slice([0..batch,0..queries,0..h]))
+        let previous=previous.map(|marginals|{
+            if marginals.relation.dims()!=state.relation.dims()||marginals.byte.dims()!=state.byte.dims()
+                ||marginals.token.iter().any(|field|field.dims()!=[batch,queries,context.none+1]) {
+                return Err("self-conditioning marginals differ from the slot set".to_string());
+            }
+            let empty=marginals.relation.clone().slice([0..batch,0..queries,state.no_relation..state.no_relation+1]);
+            let endpoint=|field:usize|context.products.expected(marginals.token[field].clone(),context.values.clone())
+                +empty.clone()*self.inactive_endpoint.val().slice([field..field+1]).reshape([1,1,h])
+                +marginals.byte.clone().slice([0..batch,0..queries,field..field+1,0..context.byte_classes])
+                    .reshape([batch,queries,context.byte_classes]).matmul(context.offset_features.clone().unsqueeze_dim::<3>(0));
+            Ok(project(&self.previous_relation,marginals.relation.clone().matmul(relations.clone().unsqueeze_dim::<3>(0)),self.mixed)
+                +project(&self.previous_subject,(endpoint(0)+endpoint(1))*0.5,self.mixed)
+                +project(&self.previous_object,(endpoint(2)+endpoint(3))*0.5,self.mixed))
+        }).transpose()?;
+        let query=identity+relation+subject+object+evidence+self.step_bias.val().reshape([1,1,h])+time.clone().slice([0..batch,0..queries,0..h]);
+        let query=match previous {Some(previous)=>query+previous,None=>query};
+        let query=self.query_norm.forward(query)
             .mask_fill(slots.slot_valid.clone().lower_elem(0.5).unsqueeze_dim::<3>(2),0.0);
         let document_slots=reference.slots(slots);
         let mut step=self.from_query(plan,&document_slots,cache,context,relations,domains,query,state.no_relation,
@@ -546,8 +577,51 @@ impl TripletDenoiser {
     }
 }
 
+/// The previous call's circuit marginals for S1 self-conditioning (design §7): relation
+/// probabilities `[B,Q,R]` including EMPTY (which stands for every endpoint's ⊥), and the
+/// positive-branch joint masses of the four endpoints' tokens `[B,Q,T+1]` and bytes `[B,Q,4,C]`.
+/// Detached values; a zero row is the zero input. Training and extraction build it with the
+/// same `TripletStep::self_condition`.
+#[derive(Debug,Clone)]
+pub struct SelfCondition {pub relation:Tensor<3>,pub token:[Tensor<3>;4],pub byte:Tensor<4>}
+impl SelfCondition {
+    /// The rows of another slot set: `rows[owner]` names the owner of `self` read there; `None`
+    /// reads the zero input.
+    pub fn carried(&self,rows:&[Option<usize>],batch:usize,queries:usize)->Self {
+        assert_eq!(rows.len(),batch*queries,"one row per owner of the slot set");
+        let device=self.relation.device();
+        let [old_batch,old_queries,labels]=self.relation.dims();let old=old_batch*old_queries;
+        let width=self.token[0].dims()[2];let classes=self.byte.dims()[3];
+        let index=int(rows.iter().map(|row|row.unwrap_or(0) as i32).collect(),[rows.len()],&device);
+        let keep=float(rows.iter().map(|row|if row.is_some() {1.0} else {0.0}).collect(),[rows.len(),1],&device);
+        let take=|value:Tensor<2>|value.select(0,index.clone())*keep.clone();
+        Self {relation:take(self.relation.clone().reshape([old,labels])).reshape([batch,queries,labels]),
+            token:self.token.clone().map(|token|take(token.reshape([old,width])).reshape([batch,queries,width])),
+            byte:take(self.byte.clone().reshape([old,4*classes])).reshape([batch,queries,4,classes])}
+    }
+    /// The zero input for every owner whose flag is false.
+    pub fn kept(&self,keep:&[bool])->Self {
+        let [batch,queries,_]=self.relation.dims();
+        self.carried(&keep.iter().enumerate().map(|(owner,&kept)|kept.then_some(owner)).collect::<Vec<_>>(),batch,queries)
+    }
+    /// The same values on this device kind, never on a gradient path.
+    pub fn for_device(&self,autodiff:bool)->Self {
+        fn lift<const D:usize>(value:Tensor<D>,autodiff:bool)->Tensor<D> {
+            if autodiff {value.inner().autodiff().detach()} else {value.inner()}
+        }
+        Self {relation:lift(self.relation.clone(),autodiff),token:self.token.clone().map(|token|lift(token,autodiff)),
+            byte:lift(self.byte.clone(),autodiff)}
+    }
+}
 
 impl TripletStep {
+    /// This call's circuit marginals (its count view's, where one is used) as the next call's
+    /// self-conditioning input: detached, with undefined rows (padding) read as zero.
+    pub fn self_condition(&self)->SelfCondition {
+        let (relation,token,byte)=self.marginals();
+        fn finite<const D:usize>(value:Tensor<D>)->Tensor<D> {let value=value.inner();value.clone().mask_fill(value.is_finite().bool_not(),0.0)}
+        SelfCondition {relation:finite(relation),token:token.map(finite),byte:finite(byte)}
+    }
     /// Detached marginal diagnostics for modal proposals, never the diffusion state.
     fn marginals(&self)->(Tensor<3>,[Tensor<3>;4],Tensor<4>){
         let sampling=self.read_only_own();let prepared=sampling.prepared();

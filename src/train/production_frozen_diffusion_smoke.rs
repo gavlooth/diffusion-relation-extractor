@@ -121,8 +121,8 @@ fn finite_probe_occurrence(example:&ProductionExample,resume:&ResumeState)->(usi
     (0..4096).find_map(|occurrence|{
         let key=source_key(example,resume.next_step,occurrence,resume.rng_seed);
         let draw=training_draws(std::slice::from_ref(&document),&[vec![key]],resume.rng_seed,resume.next_step)[0];
-        (draw.direct&&(2..TRAINING_TIMES).contains(&draw.target)).then_some((occurrence,draw))
-    }).expect("a finite direct diagnostic occurrence under the unchanged saved RNG seed")
+        (!draw.self_conditioned&&(2..TRAINING_TIMES).contains(&draw.target)).then_some((occurrence,draw))
+    }).expect("a finite zero-input diagnostic occurrence under the unchanged saved RNG seed")
 }
 
 fn assert_final_probe(extraction:&crate::extract::Extraction,example:&ProductionExample,relation:usize)->Value{
@@ -235,8 +235,7 @@ fn gaussian_diffusion_authentic_frozen_v9_resume_extract_smoke_gpu(){
     assert!(host(objective.total.inner())[0].is_finite());assert_eq!(objective.slots,slots);
     let metrics=host(objective.denoising_metrics.inner().reshape([JOINT_METRIC_VALUES]));
     assert!(metrics.iter().all(|value|value.is_finite()));
-    assert_eq!(metrics[DenoisingMetric::DirectDocuments as usize],1.0);
-    assert_eq!(metrics[DenoisingMetric::OwnDocuments as usize],0.0);
+    assert_eq!(metrics[DenoisingMetric::SelfConditionedDocuments as usize],0.0);
     assert_eq!(metrics[DenoisingMetric::KnownTargets as usize],slots as f32);
     assert_eq!(metrics[DenoisingMetric::TotalDraws as usize],(40*slots) as f32);
     let gradients=objective.gradients.take().expect("real streaming production backward");

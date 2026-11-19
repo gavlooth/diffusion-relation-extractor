@@ -12,7 +12,7 @@ use dre_core::{BatchLayout,DocumentLayout,gpu_device};
 use dre_relations::{SourcePointerContext,SlotPlan};
 use dre_relations::triplet::{TripletCandidate,TripletValue,probability_with_roundoff};
 use dre_relations::triplet_head::{TripletDenoiserConfig,TripletStep,TRIPLET_STEPS};
-use crate::counted::{DocumentCount,SetSize,SetSource,count_draws,count_inputs,extended_sizes,reverse_call};
+use crate::counted::{DocumentCount,PreviousCall,SetSize,SetSource,count_draws,count_inputs,extended_sizes,reverse_call};
 use crate::train::count_network::{CountNetwork,pooled_document_features};
 use dre_relations::triplet_head::{GpuCandidatePool,GpuPoolScores};
 use dre_relations::same_entity::{LinkMention,PreparedLinkMentions};
@@ -339,11 +339,14 @@ impl Extractor {
         let mut slot_calls=vec![0usize;capacity];
         let mut terminal=None;
         let mut gold_likelihood=gold.map(|example|GoldLikelihoodRun::new(&self.config,example,&source_context,capacity));
+        // S1 self-conditioning (design §7): each call reads the previous call's circuit marginals as
+        // a separate query input; call one reads none. Never the state, never circuit evidence.
+        let mut previous:Option<PreviousCall>=None;
         for step in 0..TRIPLET_STEPS {
             let last=step+1==TRIPLET_STEPS;
             diffusion_times.push(state.field_times());
-            let mut frame=self.model.denoiser.step(&sets.plan,&sets.slots,&cache,&sets.context,relations,&sets.domains,&state,&sets.reference,
-                supplied.as_deref()).map_err(ExtractError::Output)?;
+            let mut frame=self.model.denoiser.step_with(&sets.plan,&sets.slots,&cache,&sets.context,relations,&sets.domains,&state,&sets.reference,
+                supplied.as_deref(),previous.as_ref().map(|call|call.on(&sets)).as_ref()).map_err(ExtractError::Output)?;
             let materialised=sets.sizes[0][0].materialised;
             let inputs=count_inputs(&frame,&sets,&counts,&self.count_network).map_err(ExtractError::Output)?;
             let (posteriors,draws)=count_draws(&inputs,&counts,seed).map_err(ExtractError::Output)?;
@@ -352,8 +355,8 @@ impl Extractor {
             if let Some(sizes)=extended_sizes(&sets,&[vec![drawn]]) {
                 (sets,state,candidate_pool)=sets.moved(&set_source,sizes,&state,&candidate_pool).map_err(ExtractError::Output)?;
                 cache.reset_slot_metadata();
-                frame=self.model.denoiser.step(&sets.plan,&sets.slots,&cache,&sets.context,relations,&sets.domains,&state,&sets.reference,
-                    supplied.as_deref()).map_err(ExtractError::Output)?;
+                frame=self.model.denoiser.step_with(&sets.plan,&sets.slots,&cache,&sets.context,relations,&sets.domains,&state,&sets.reference,
+                    supplied.as_deref(),previous.as_ref().map(|call|call.on(&sets)).as_ref()).map_err(ExtractError::Output)?;
             }
             let q=sets.owners();
             let view=frame.count_view(&posteriors,&sets.reference,&sets.logical_ids).map_err(ExtractError::Output)?;
@@ -384,8 +387,9 @@ impl Extractor {
                     let sizes=vec![vec![SetSize{size:run.prefix_slots(),materialised}]];
                     let (diagnostic,diagnostic_state,diagnostic_pool)=sets.moved(&set_source,sizes,&state,&candidate_pool).map_err(ExtractError::Output)?;
                     cache.reset_slot_metadata();
-                    let diagnostic_frame=self.model.denoiser.step(&diagnostic.plan,&diagnostic.slots,&cache,&diagnostic.context,relations,
-                        &diagnostic.domains,&diagnostic_state,&diagnostic.reference,supplied.as_deref()).map_err(ExtractError::Output)?;
+                    let diagnostic_frame=self.model.denoiser.step_with(&diagnostic.plan,&diagnostic.slots,&cache,&diagnostic.context,relations,
+                        &diagnostic.domains,&diagnostic_state,&diagnostic.reference,supplied.as_deref(),
+                        previous.as_ref().map(|call|call.on(&diagnostic)).as_ref()).map_err(ExtractError::Output)?;
                     let diagnostic_view=diagnostic_frame.count_view(&posteriors,&diagnostic.reference,&diagnostic.logical_ids).map_err(ExtractError::Output)?;
                     run.add_seconds(started.elapsed().as_secs_f64());
                     run.measure(step+1,&diagnostic_frame,&diagnostic_view,&diagnostic_pool,&diagnostic.context,&inputs[0][0]);
@@ -409,11 +413,12 @@ impl Extractor {
                 let scores=view.score_candidate_pool(&candidate_pool);
                 terminal=Some((view,scores));
             }else{
+                let call=PreviousCall::new(view.self_condition(),&sets);
                 let (next,next_state,next_pool,moves)=reverse_call(&frame,&sets,&state,&candidate_pool,&mut counts,
                     &[vec![Some(draws[0][0])]],&document_keys,seed,step,&set_source).map_err(ExtractError::Output)?;
                 let statistics=refinement.steps.last_mut().expect("current step");
                 statistics.births=moves[0][0].births as u64;statistics.removals=moves[0][0].removals as u64;
-                (sets,state,candidate_pool)=(next,next_state,next_pool);
+                (sets,state,candidate_pool)=(next,next_state,next_pool);previous=Some(call);
                 cache.reset_slot_metadata();
             }
         }

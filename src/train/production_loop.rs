@@ -284,7 +284,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
             relocate_loader_state(&mut saved,&loader_config,&previous_output,&options.output)?;
             state.loader=serde_json::to_value(saved).map_err(|e|e.to_string())?;}
         if !bundle.manifest.files.iter().any(|entry|entry.file==COUNT_NETWORK_FILE) {
-            return Err(format!("training bundle lacks {COUNT_NETWORK_FILE}; convert it with convert_count_network (H049)"));
+            return Err(format!("training bundle lacks {COUNT_NETWORK_FILE}; convert it with convert_bundle add-count-network (H049)"));
         }
         let network=CountNetwork::load(&latest)?;
         (bundle.config,bundle.model,bundle.tokenizer_files,bundle.tokenizer,state,network)
@@ -493,10 +493,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
             "timing_boundary":"loader through completed optimizer parameter buffers, unused-page cleanup and loader snapshot; excludes validation/checkpoint and step diagnostic readbacks",
             "denoising":denoising_report(&denoising_values),"memory":memory_snapshot(),"cuda_memory":cuda_memory,
             "count":count_update.report(&count_network),
-            "soft_field_parameters":{"scale_raw":host(model.denoiser.soft_fields.scale.val().inner()),
-                "slope_raw":host(model.denoiser.soft_fields.slope.val().inner()),
-                "threshold":host(model.denoiser.soft_fields.threshold.val().inner()),
-                "graph_interaction":host(model.denoiser.graph_interaction.val().inner())},
+            "graph_interaction":host(model.denoiser.graph_interaction.val().inner()),
             "phase_timing":update_timing,
             "h2_endpoint_prior_strengths":host(Tensor::cat(model.mention_head.endpoint_prior_strengths()
                 .into_iter().map(|value|value.inner()).collect(),0))}))?;

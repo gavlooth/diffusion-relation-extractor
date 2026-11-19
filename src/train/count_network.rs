@@ -16,7 +16,7 @@
 //! by a term that does not depend on C (every centred clean vector has the same norm), so
 //! L_c is the likelihood of the count observation. This fixes that one factor; it does not
 //! make the learned joint posterior calibrated. Format 1 networks carried a learned strength
-//! τ; `convert_count_network --migrate` drops it.
+//! τ; `convert_bundle current` drops it.
 use dre_relations::count_field::{COUNT_PRIOR_FIT,CountLaw,nb_log_pmf_gradient};
 use serde::{Deserialize,Serialize};
 use serde_json::{Value,json};
@@ -220,8 +220,9 @@ pub struct CountUpdate {
     /// Direct-branch complete-document loss -log P(X | s_j), unweighted, per kind [exhaustive, partial]:
     /// documents, sum and per-document maximum, so a gradient blow-up can be traced to its documents.
     pub complete_documents:[usize;2],pub complete_nll:[f64;2],pub complete_nll_max:[f64;2],
-    /// Training's own-branch reverse calls: calls, births, removals, slot-calls (detached rows).
-    pub reverse_calls:usize,pub births:usize,pub removals:usize,pub slot_calls:usize,
+    /// Training's forward pairs (S_{j+1} -> S_j bridged toward X): pairs, births, removals, and the
+    /// self-conditioning pass's slot-calls (detached rows).
+    pub forward_pairs:usize,pub births:usize,pub removals:usize,pub slot_calls:usize,
     pub seconds:f64,
 }
 impl CountUpdate {
@@ -235,7 +236,7 @@ impl CountUpdate {
             self.complete_documents[kind]+=other.complete_documents[kind];self.complete_nll[kind]+=other.complete_nll[kind];
             self.complete_nll_max[kind]=self.complete_nll_max[kind].max(other.complete_nll_max[kind]);
         }
-        self.reverse_calls+=other.reverse_calls;self.births+=other.births;self.removals+=other.removals;
+        self.forward_pairs+=other.forward_pairs;self.births+=other.births;self.removals+=other.removals;
         self.slot_calls+=other.slot_calls;self.seconds+=other.seconds;
     }
     /// Apply the accumulated gradient once per update; without an exhaustive document there is
@@ -254,7 +255,7 @@ impl CountUpdate {
                     "max":(self.complete_documents[0]>0).then_some(self.complete_nll_max[0])},
                 "partial":{"documents":self.complete_documents[1],"mean":mean(self.complete_nll[1],self.complete_documents[1]),
                     "max":(self.complete_documents[1]>0).then_some(self.complete_nll_max[1])}},
-            "reverse_calls":self.reverse_calls,"births":self.births,"removals":self.removals,"slot_calls":self.slot_calls,
+            "forward_pairs":self.forward_pairs,"births":self.births,"removals":self.removals,"slot_calls":self.slot_calls,
             "network_updates":network.updates,"network_documents":network.documents,"seconds":self.seconds})
     }
 }
