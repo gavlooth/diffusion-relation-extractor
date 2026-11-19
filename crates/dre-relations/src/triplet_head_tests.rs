@@ -153,8 +153,11 @@ fn shared_state_exact_legal_support(device:&Device) {
     let relation=values(&relation.exp().slice([0..1,0..1,0..3]));
     assert_eq!(relation[1],0.0);assert!(relation[0]>0.0&&relation[2]>0.0);
     assert!(values(&tokens[0].clone().exp()).iter().all(|v|*v>0.0),"positive NONE remains a supported circuit outcome");
-    let assignments=step.sample_clean_counted(&reference,&[vec![(0,2)]],&[vec![17]],&[0,1],13,9).unwrap();
-    let state=MaskedState::revealed(&plan,&domains,&reference,3,2,&assignments,&[[true,false,true,false,false];2]).unwrap();
+    // Relation 0 and the subject end (token 0, byte 1) revealed on both slots: the valid candidate
+    // below agrees with them, the invalid one does not.
+    let revealed=FieldAssignment{relation:0,endpoints:[PointerEndpoint{token:0,byte_offset:0},PointerEndpoint{token:0,byte_offset:1},
+        PointerEndpoint{token:1,byte_offset:0},PointerEndpoint{token:1,byte_offset:1}]};
+    let state=MaskedState::revealed(&plan,&domains,&reference,3,2,&[Some(revealed.clone()),Some(revealed)],&[[true,false,true,false,false];2]).unwrap();
     let step=head.step(&plan,&plan.tensors(device),&cache,&context,&relation_vectors(3,device),&domains,&state,&reference,None).unwrap();
     assert_eq!(values(&step.prepared().conditional_log_marginals(false).0.exp())[1],0.0);
     let spans=vec![vec![vec![[0,0,0,1],[1,1,0,1]]]];
@@ -752,7 +755,9 @@ fn exact_support() {
     close_named("forced exact event probability",&values(&step.raw_event_nll(&gold,&[vec![[0,3,0,1]]]).neg().exp()),&[1.0],5.0e-5);
     let (relations,tokens)=step.prepared().conditional_log_marginals(false);
     close_named("forced relation",&values(&relations.exp().slice([0..1,0..1,0..3])),&[1.0,0.0,0.0],5e-5);
-    let bytes=step.positive_byte_marginals(&tokens,None);
+    // Byte marginals are detached decision feedback: read them on the step's read-only copy.
+    let sampling=step.read_only_own();
+    let bytes=sampling.positive_byte_marginals(&sampling.prepared().conditional_log_marginals(false).1,None);
     let end=values(&bytes.slice([0..1,0..1,1..2,0..4]));
     close_named("canonical boundary sums both byte aliases",&[end[0]+end[3],end[1],end[2]],&[1.0,0.0,0.0],5e-5);
     let token_end=values(&tokens[1].clone().exp().slice([0..1,0..1,0..3]));
