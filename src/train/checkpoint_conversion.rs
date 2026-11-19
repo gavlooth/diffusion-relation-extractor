@@ -192,23 +192,27 @@ pub fn average_weights(output: &Path, inputs: &[PathBuf]) -> Result<Value, Bundl
 pub const EXACT_SELF_CONDITIONING_FILE: &str = "exact_self_conditioning_conversion.json";
 const EXACT_SELF_CONDITIONING_FORMAT: &str = "dre-exact-evidence-known-gate-self-conditioning-1";
 
-/// Copy a stopped native bundle in its stored pre-count form (as H043 start-7992: no count network,
-/// learned evidence strength and confidence gate, the half direct/own objective and the slot
-/// log-odds selection) to a new directory in the current model, the one conversion path: add the
+/// Copy a stopped native bundle to a new directory in the current model. Two stored forms are
+/// read. A current-model bundle written before the expected-F1 decision (selection identity
+/// `PREVIOUS_CANDIDATE_SELECTION_POLICY` with `guidance.inclusion_threshold`) has the threshold
+/// dropped and the current selection identity written (`convert_selection`). A bundle in its stored
+/// pre-count form (as H043 start-7992: no count network, learned evidence strength and confidence
+/// gate, the half direct/own objective and the slot log-odds selection) is converted in full: add the
 /// count network at H047's feature-free count law (design §23; hidden weights keyed by the resume
 /// RNG seed), drop the learned evidence strength and the learned confidence gate with their Adam
 /// state (the exact Gaussian observation factor and the known noise level replace them, §7), add
 /// the zero-initialised self-conditioning projections with zero Adam state and a zero local clock,
-/// and set the objective and readout identities with the readout's threshold and trajectory count
-/// (§24.3). Every other weight, moment, local clock, resume value and member is copied
-/// byte-for-byte; the source is unchanged. The output must load strictly.
+/// and set the objective and readout identities with the readout's trajectory count (§24.3).
+/// Every other weight, moment, local clock, resume value and member is copied byte-for-byte; the
+/// source is unchanged. The output must load strictly.
 pub fn convert_to_current(source:&Path,target:&Path)->Result<Value,BundleError> {
     let original=closed_bundle(source)?;
     let source_hash=checksum(&source.join(MANIFEST_FILE))?;
+    let mut value=read_json(&source.join(CONFIG_FILE))?;
+    if value["model"]==crate::config::TRIPLET_MODEL { return convert_selection(source,target,&original,&source_hash,value); }
     for member in [EXACT_SELF_CONDITIONING_FILE,super::count_network::COUNT_NETWORK_FILE,"completion_prior.json"] {
         if original.files.iter().any(|file|file.file==member) { return Err(invalid(format!("source is not in the stored pre-count form: it has {member}"))); }
     }
-    let mut value=read_json(&source.join(CONFIG_FILE))?;
     if value["model"]!=crate::config::PREVIOUS_TRIPLET_MODEL { return Err(invalid(format!("source model is not {}",crate::config::PREVIOUS_TRIPLET_MODEL))); }
     let source_objective=value["train"]["joint_weighting_policy"].clone();
     let source_selection=value["candidate_selection_policy"].as_str().map(str::to_owned);
@@ -218,10 +222,7 @@ pub fn convert_to_current(source:&Path,target:&Path)->Result<Value,BundleError> 
     let readout=crate::config::GuidanceConfig::new();
     let guidance=value["guidance"].as_object_mut().ok_or_else(||invalid("source config has no guidance section"))?;
     let removed_offset=guidance.remove("emit_log_odds_offset");
-    for key in ["inclusion_threshold","readout_trajectories"] {
-        if guidance.contains_key(key) { return Err(invalid(format!("source config already declares guidance.{key}"))); }
-    }
-    guidance.insert("inclusion_threshold".into(),json!(readout.inclusion_threshold));
+    if guidance.contains_key("readout_trajectories") { return Err(invalid("source config already declares guidance.readout_trajectories")); }
     guidance.insert("readout_trajectories".into(),json!(readout.readout_trajectories));
     let config=RelationExtractorConfig::from_bundle_value(value).map_err(BundleError::Config)?;
     for (key,expected) in ablation_switches(&config) {
@@ -307,8 +308,8 @@ pub fn convert_to_current(source:&Path,target:&Path)->Result<Value,BundleError> 
         "count_network":{"initialization":network.provenance,"input_width":network.input_width,"roots":network.roots},
         "objective":{"source":source_objective,"target":crate::config::JOINT_WEIGHTING_POLICY},
         "candidate_selection":{"source":source_selection,"target":crate::config::CANDIDATE_SELECTION_POLICY,"removed_emit_log_odds_offset":removed_offset,
-            "inclusion_threshold":readout.inclusion_threshold,"readout_trajectories":readout.readout_trajectories,
-            "readout_values_source":"current config defaults (design §24.3): 0.5 is the Bayes decision for per-fact 0/1 loss, 4 trajectories chosen from cost; neither is a measured optimum"},
+            "readout_trajectories":readout.readout_trajectories,
+            "readout_values_source":"current config default (design §24.3): 4 trajectories chosen from cost, not a measured optimum; the output size is the expected-F1 decision, no configured threshold"},
         "replacement":"state evidence: exact Gaussian factor, relation log Z_R - max log Z_R, positive-branch endpoints log Z_f(v) - log Z_f(inactive); query gate: (K-j)/K; previous call's marginals through zero-initialised projections; readout: inclusion probability averaged over reverse trajectories",
         "preservation":"every other weight, Adam moment, local clock, resume value and bundle member copied unchanged; source unchanged",
         "functional_parity":"not asserted: the circuit evidence changes from a learned tilt of a few tenths of a nat to the exact likelihood and the query gate from a learned confidence gate to the noise level"});
@@ -325,6 +326,48 @@ pub fn convert_to_current(source:&Path,target:&Path)->Result<Value,BundleError> 
     temporary.sync()?;
     publish_new_bundle(&temporary.0,target)?;
     Ok(report)
+}
+
+/// A current-model bundle written before the expected-F1 decision: drop
+/// `guidance.inclusion_threshold`, write the current selection identity to the config and the
+/// manifest, and clear the resume state's best and latest validation F1, which were measured under
+/// the threshold rule (training clears them on every selection identity change; it reads the
+/// previous identity from the manifest, which now holds the current one). Every other member is
+/// copied byte-for-byte (weights, optimizer, count network, every other resume value).
+fn convert_selection(source:&Path,target:&Path,original:&BundleManifest,source_hash:&str,mut value:Value)->Result<Value,BundleError> {
+    use super::production_checkpoint::RESUME_FILE;
+    let source_selection=value["candidate_selection_policy"].clone();
+    if source_selection!=crate::config::PREVIOUS_CANDIDATE_SELECTION_POLICY {
+        return Err(invalid(format!("source selection identity is not {}",crate::config::PREVIOUS_CANDIDATE_SELECTION_POLICY)));
+    }
+    value["candidate_selection_policy"]=json!(crate::config::CANDIDATE_SELECTION_POLICY);
+    let guidance=value["guidance"].as_object_mut().ok_or_else(||invalid("source config has no guidance section"))?;
+    let removed=guidance.remove("inclusion_threshold").ok_or_else(||invalid("source config has no guidance.inclusion_threshold"))?;
+    let config=RelationExtractorConfig::from_bundle_value(value).map_err(BundleError::Config)?;
+    for (key,expected) in ablation_switches(&config) {
+        let expected=if key=="candidate_selection_policy" {crate::config::PREVIOUS_CANDIDATE_SELECTION_POLICY.into()} else {expected};
+        if original.ablation_switches.get(&key)!=Some(&expected) { return Err(invalid(format!("source manifest/config policy differs: {key}"))); }
+    }
+    let mut resume=read_json(&source.join(RESUME_FILE))?;
+    let (best,latest)=(resume["best_f1"].take(),resume["latest_f1"].take());
+    let temporary=new_output(source,target)?;
+    copy_members(source,&temporary.0,original,&[CONFIG_FILE,RESUME_FILE])?;
+    write_json(&temporary.0.join(CONFIG_FILE),&config)?;
+    write_json(&temporary.0.join(RESUME_FILE),&resume)?;
+    let mut manifest=original.clone();
+    manifest.ablation_switches.extend(ablation_switches(&config));
+    update_files(&temporary.0,&mut manifest,&[CONFIG_FILE,RESUME_FILE])?;
+    write_json(&temporary.0.join(MANIFEST_FILE),&manifest)?;
+    unchanged(source,original,source_hash)?;
+    closed_bundle(&temporary.0)?;
+    super::checkpoint_bundle::verified_training_resume(&temporary.0,&manifest)?;
+    temporary.sync()?;
+    publish_new_bundle(&temporary.0,target)?;
+    Ok(json!({"source_manifest_sha256":source_hash,"optimizer_steps":original.optimizer_steps,
+        "candidate_selection":{"source":source_selection,"target":crate::config::CANDIDATE_SELECTION_POLICY,"removed_inclusion_threshold":removed,
+            "selection_reset":{"previous_best_f1":best,"previous_latest_f1":latest}},
+        "replacement":"output: the top k of the candidates by inclusion probability with the k of largest expected F1 under the count law (design §24.3), not the fixed inclusion threshold",
+        "preservation":"every other config and resume value and every other bundle member copied unchanged; source unchanged"}))
 }
 
 #[cfg(test)]

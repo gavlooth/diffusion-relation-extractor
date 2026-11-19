@@ -218,8 +218,8 @@ fn fresh_native_save_records_unused_neural_adam_without_fabricating_state() {
 /// the half direct/own objective, the slot log-odds selection and no readout settings) converts in
 /// one path into a new bundle that loads strictly: the count network is at the feature-free count
 /// law, the four families and their Adam state are gone, the projections are zero with zero
-/// moments and a zero local clock, both identities are current with the readout's threshold and
-/// trajectory count, every other weight, moment, clock and member is unchanged, the source is
+/// moments and a zero local clock, both identities are current with the readout's trajectory
+/// count and no threshold, every other weight, moment, clock and member is unchanged, the source is
 /// unchanged, and a second conversion is refused.
 #[test]
 fn current_conversion_keeps_every_other_state_and_loads_strictly() {
@@ -265,7 +265,7 @@ fn current_conversion_keeps_every_other_state_and_loads_strictly() {
     config_value["candidate_selection_policy"]=json!(SOURCE_SELECTION_V6);
     config_value["model"]=json!(crate::config::PREVIOUS_TRIPLET_MODEL);
     let guidance=config_value["guidance"].as_object_mut().unwrap();
-    assert!(guidance.remove("inclusion_threshold").is_some()&&guidance.remove("readout_trajectories").is_some());
+    assert!(guidance.remove("readout_trajectories").is_some()&&!guidance.contains_key("inclusion_threshold"));
     write_json(&source.join(CONFIG_FILE),&config_value).unwrap();
     manifest.ablation_switches.insert("joint_weighting_policy".into(),json!(SOURCE_OBJECTIVE_V6).to_string());
     manifest.ablation_switches.insert("candidate_selection_policy".into(),SOURCE_SELECTION_V6.into());
@@ -283,7 +283,8 @@ fn current_conversion_keeps_every_other_state_and_loads_strictly() {
     assert_eq!(report["added_parameters"].as_array().unwrap().len(),3);
     assert_eq!(report["objective"]["source"],json!(SOURCE_OBJECTIVE_V6));
     assert_eq!(report["candidate_selection"]["source"],json!(SOURCE_SELECTION_V6));
-    assert_eq!((&report["candidate_selection"]["inclusion_threshold"],&report["candidate_selection"]["readout_trajectories"]),(&json!(0.5),&json!(4)));
+    assert_eq!(&report["candidate_selection"]["readout_trajectories"],&json!(4));
+    assert!(report["candidate_selection"].get("inclusion_threshold").is_none());
     let resume=super::super::checkpoint_bundle::verified_training_resume(&source,&manifest).unwrap();
     let counts=crate::train::count_network::CountNetwork::load(&target).unwrap();
     let initial=crate::train::count_network::CountNetwork::initial(crate::train::count_network::feature_width(&config),
@@ -295,7 +296,7 @@ fn current_conversion_keeps_every_other_state_and_loads_strictly() {
     assert_eq!(native.manifest.ablation_switches["joint_weighting_policy"],json!(crate::config::JOINT_WEIGHTING_POLICY).to_string());
     assert_eq!(native.config.candidate_selection_policy,crate::config::CANDIDATE_SELECTION_POLICY);
     assert_eq!(native.manifest.ablation_switches["candidate_selection_policy"],crate::config::CANDIDATE_SELECTION_POLICY);
-    assert_eq!((native.config.guidance.inclusion_threshold,native.config.guidance.readout_trajectories),(0.5,4));
+    assert_eq!(native.config.guidance.readout_trajectories,4);
     assert_eq!(super::super::checkpoint_bundle::verified_training_resume(&target,&native.manifest).unwrap().next_step,3);
     let (old,new)=(table(&source.join(WEIGHTS_FILE)),table(&target.join(WEIGHTS_FILE)));
     assert_eq!(new.len()+1,old.len(),"four families out, three projections in");
@@ -333,6 +334,46 @@ fn current_conversion_keeps_every_other_state_and_loads_strictly() {
         if ![CONFIG_FILE,WEIGHTS_FILE,OPTIMIZER_FILE,super::super::production_checkpoint::OPTIMIZER_INVENTORY_FILE,count_file].contains(&file.file.as_str()) {
             assert_eq!(checksum(&target.join(&file.file)).unwrap(),file.sha256,"{} copied unchanged",file.file);
         }
+    }
+    assert!(convert_to_current(&target,&root.0.join("again")).is_err());
+}
+
+/// A current-model bundle written before the expected-F1 decision (selection identity v7 with
+/// `guidance.inclusion_threshold`) does not load; the converter drops the threshold, writes the
+/// current selection identity to config and manifest, clears the best and latest validation F1
+/// measured under the threshold, copies every other member unchanged, and refuses a second conversion.
+#[test]
+fn selection_conversion_drops_the_inclusion_threshold_and_keeps_every_other_member() {
+    let root=Root::new();
+    let source=native_bundle(&root.0,3);
+    let mut manifest=closed_bundle(&source).unwrap();
+    let mut config_value=read_json(&source.join(CONFIG_FILE)).unwrap();
+    let current=config_value.clone();
+    config_value["candidate_selection_policy"]=json!(crate::config::PREVIOUS_CANDIDATE_SELECTION_POLICY);
+    config_value["guidance"].as_object_mut().unwrap().insert("inclusion_threshold".into(),json!(0.5));
+    write_json(&source.join(CONFIG_FILE),&config_value).unwrap();
+    manifest.ablation_switches.insert("candidate_selection_policy".into(),crate::config::PREVIOUS_CANDIDATE_SELECTION_POLICY.into());
+    let mut resume=read_json(&source.join(RESUME_FILE)).unwrap();
+    (resume["best_f1"],resume["latest_f1"])=(json!(0.3),json!(0.2));
+    write_json(&source.join(RESUME_FILE),&resume).unwrap();
+    update_files(&source,&mut manifest,&[CONFIG_FILE,RESUME_FILE]).unwrap();
+    write_json(&source.join(MANIFEST_FILE),&manifest).unwrap();
+    assert!(super::super::checkpoint_bundle::load_bundle(&source,&Device::ndarray()).is_err(),"the threshold bundle does not load into the current model");
+    let source_hash=checksum(&source.join(MANIFEST_FILE)).unwrap();
+    let target=root.0.join("converted");
+    let report=convert_to_current(&source,&target).unwrap();
+    assert_eq!(report["candidate_selection"]["removed_inclusion_threshold"],json!(0.5));
+    assert_eq!(report["candidate_selection"]["source"],json!(crate::config::PREVIOUS_CANDIDATE_SELECTION_POLICY));
+    assert_eq!(report["candidate_selection"]["selection_reset"],json!({"previous_best_f1":0.3,"previous_latest_f1":0.2}));
+    (resume["best_f1"],resume["latest_f1"])=(Value::Null,Value::Null);
+    assert_eq!(read_json(&target.join(RESUME_FILE)).unwrap(),resume,"only the selection scores of the threshold rule are cleared");
+    assert_eq!(checksum(&source.join(MANIFEST_FILE)).unwrap(),source_hash,"the source is unchanged");
+    assert_eq!(read_json(&target.join(CONFIG_FILE)).unwrap(),current,"the config is the current one: no threshold, the current identity");
+    let native=super::super::checkpoint_bundle::load_bundle(&target,&Device::ndarray()).unwrap();
+    assert_eq!(native.config.candidate_selection_policy,crate::config::CANDIDATE_SELECTION_POLICY);
+    assert_eq!(native.manifest.ablation_switches["candidate_selection_policy"],crate::config::CANDIDATE_SELECTION_POLICY);
+    for file in manifest.files.iter().filter(|file|file.file!=CONFIG_FILE&&file.file!=RESUME_FILE) {
+        assert_eq!(checksum(&target.join(&file.file)).unwrap(),file.sha256,"{} copied unchanged",file.file);
     }
     assert!(convert_to_current(&target,&root.0.join("again")).is_err());
 }

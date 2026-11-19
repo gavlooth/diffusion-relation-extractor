@@ -67,7 +67,7 @@ impl SelectedCandidateDiagnostics {
             "selected_candidate_gate":{"tp":tp,"fp":fp,"fn_":fn_,"precision":ratio(tp,tp+fp),"recall":ratio(tp,tp+fn_),
                 "f1":ratio(2*tp,2*tp+fp+fn_),"total_queries":self.total_queries,
                 "selected_candidates":self.selected_candidates,"unscored_candidates":self.unscored_candidates,
-                "rule":"document-selected facts: trajectory-mean inclusion probability above the threshold, then duplicate and hard-constraint selection",
+                "rule":"document-selected facts: the legal facts by trajectory-mean inclusion probability, cut at the size of largest expected F1 under the count law, then duplicate and hard-constraint selection",
                 "scoring":"strict selected-byte aliases; source-rated labels only; unknown outputs unscored, never false positives; triples deduplicated"},
             "scope":"selected facts' inclusion probabilities under the model, not calibrated fact correctness; no additional forwards or device readbacks"})
     }

@@ -233,7 +233,7 @@ mod tests {
             }).collect()}],
             sampler:Vec::new(),
             projection:vec![GoldProjectionStep{step:final_step,triple:[4,1,7],legal_representable:true,
-                valid_proposal_present:false,inclusion_probability:None,above_threshold:false,selected:false,
+                valid_proposal_present:false,inclusion_probability:None,decided:false,selected:false,
                 loss_reason:Some("proposal_missing")}]};
         let expected=serde_json::to_value(&likelihood).unwrap();
         let mut measured=step_document(Counts{tp:1,..Default::default()},vec![(1,[0,0,1]),(final_step,[1,0,0])]);

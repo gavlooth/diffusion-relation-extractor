@@ -322,10 +322,10 @@ fn gaussian_diffusion_native_train_resume_extract_smoke_gpu(){
     let retained=&diagnostics.retained_candidates;
     for slot in &extraction.slots {
         let span=|span:dre_text::ByteSpan|[span.start(),span.end()];
-        let fact=retained.facts.iter().zip(&retained.chosen)
-            .find(|(fact,chosen)|**chosen&&fact.subject==span(slot.subject_span)&&fact.object==span(slot.object_span))
+        let (index,fact)=retained.facts.iter().enumerate().zip(&retained.chosen)
+            .find(|((_,fact),chosen)|**chosen&&fact.subject==span(slot.subject_span)&&fact.object==span(slot.object_span))
             .expect("every reported fact was chosen from the candidate union").0;
-        assert!(fact.score>retained.threshold,"emitted facts lie above the inclusion threshold");
+        assert!(retained.decided[index],"emitted facts lie in the expected-F1 top k");
         assert_eq!((slot.fact_probability,slot.raw_score),(fact.score,fact.score),"the public score is the inclusion probability");
     }
     crate::extract::verify_grounding(&extraction.output,&dre_text::SourceText::new(&example.record.text)).unwrap();

@@ -69,7 +69,9 @@ pub(crate) struct GoldProjectionStep {
     /// Largest trajectory-mean inclusion probability among the candidate facts that are
     /// alternatives of the triple; `None` when no candidate is.
     pub inclusion_probability:Option<f32>,
-    pub above_threshold:bool,
+    /// One of the triple's candidates is in the call's expected-F1 top k (design §24.3); an
+    /// ontology-illegal candidate never is.
+    pub decided:bool,
     pub selected:bool,
     pub loss_reason:Option<&'static str>,
 }
@@ -268,23 +270,24 @@ impl<'a> GoldLikelihoodRun<'a> {
 
     /// Attribute fixed gold losses in inference order without adding gold proposals. `proposed`
     /// holds every raw tuple sampled so far by any trajectory; `facts` are the call's candidate
-    /// facts with their trajectory-mean inclusion probability, `selected` the emitted ones.
+    /// facts with their trajectory-mean inclusion probability, `selected` the emitted ones and
+    /// `decided` those in the expected-F1 top k before document constraints.
     pub(crate) fn measure_projection(&mut self,step:usize,proposed:&BTreeSet<TripletValue>,
-        facts:&[(TripletValue,f32)],selected:&[bool],threshold:f32){
+        facts:&[(TripletValue,f32)],selected:&[bool],decided:&[bool]){
         let started=Instant::now();
         let Some(prepared)=self.targets.as_ref()else{return};
         for (values,triple) in prepared.values.iter().zip(&self.result.triples){
             let present=values.iter().any(|value|proposed.contains(value));
             let inclusion=facts.iter().filter(|(value,_)|values.contains(value)).map(|&(_,probability)|probability)
                 .fold(None,|best:Option<f32>,probability|Some(best.map_or(probability,|best|best.max(probability))));
-            let above=inclusion.is_some_and(|probability|probability>threshold);
-            let chosen=facts.iter().zip(selected).any(|((value,_),&chosen)|chosen&&values.contains(value));
+            let holds=|flags:&[bool]|facts.iter().zip(flags).any(|((value,_),&flag)|flag&&values.contains(value));
+            let (in_top,chosen)=(holds(decided),holds(selected));
             self.result.projection.push(GoldProjectionStep{
                 step,triple:triple.triple,legal_representable:!values.is_empty(),
-                valid_proposal_present:present,inclusion_probability:inclusion,above_threshold:above,selected:chosen,
+                valid_proposal_present:present,inclusion_probability:inclusion,decided:in_top,selected:chosen,
                 loss_reason:if chosen{None}else if values.is_empty(){Some("not_representable")}else if !present{Some("proposal_missing")}
                     else if inclusion.is_none(){Some("not_a_legal_candidate")}
-                    else if !above{Some("below_threshold")}
+                    else if !in_top{Some("outside_expected_f1_top_k")}
                     else{Some("duplicate_or_ontology_selection")},
             });
         }

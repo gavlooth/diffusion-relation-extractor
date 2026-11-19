@@ -2,18 +2,21 @@
 use dre_text::ByteSpan;
 use serde::{Deserialize,Serialize};
 use serde_json::{Value,json};
-/// One emitted fact of a recorded call: `fact_probability` is its inclusion probability averaged
-/// over the trajectories (design §24.3); `query` is its most likely slot in trajectory 0.
+/// One legal candidate fact of a recorded call: `fact_probability` is its inclusion probability
+/// averaged over the trajectories (design §24.3); `query` is its most likely slot in trajectory 0;
+/// `emitted` says whether the call's decision and constraints output it.
 #[derive(Clone,Debug,Serialize,PartialEq)]
 pub struct StepFact {
     pub query:usize,pub subject_span:Option<ByteSpan>,pub object_span:Option<ByteSpan>,
     pub predicate_id:String,pub emitted:bool,
     pub fact_probability:f64,
 }
-/// Recorded steps use their current exact circuit and the same projection;
-/// samples are proposals, never commitments of predicted annotation fields.
+/// Recorded steps use their current exact circuit and the same projection; samples are proposals,
+/// never commitments of predicted annotation fields. `chosen_size` is the expected-F1 output size
+/// before document constraints and `expected_f1` its expected F1 under the model; `mentions` are
+/// the emitted facts' spans.
 #[derive(Clone,Debug,Serialize,PartialEq)]
-pub struct StepReadout {pub step:usize,pub facts:Vec<StepFact>,pub mentions:Vec<ByteSpan>}
+pub struct StepReadout {pub step:usize,pub facts:Vec<StepFact>,pub mentions:Vec<ByteSpan>,pub chosen_size:usize,pub expected_f1:f64}
 #[derive(Clone,Debug,Default,Serialize,Deserialize)]
 pub struct StepStatistics {
     pub step:usize,pub executed_slots:u64,
@@ -80,7 +83,7 @@ impl RefinementDiagnostics {
             "steps":self.steps,"semantics":"twelve_gaussian_soft_observation_steps;analytic_joint_posterior_bridge;actual_field_times;all_unsupplied_fields_revisable;diffused_slot_count_with_births_and_removals",
             "probability_clamps":self.steps.iter().map(|step|step.probability_clamps).sum::<u64>(),
             "candidate_selection":crate::config::CANDIDATE_SELECTION_POLICY,
-            "candidate_score":"inclusion_probability_of_the_canonical_fact_anywhere_in_the_document_under_the_call_circuit_and_count_node;mean_over_independent_trajectories_in_probability_space;emitted_above_configured_inclusion_threshold;candidates_are_the_union_over_calls_and_trajectories",
+            "candidate_score":"inclusion_probability_of_the_canonical_fact_anywhere_in_the_document_under_the_call_circuit_and_count_node;mean_over_independent_trajectories_in_probability_space;top_k_of_largest_expected_f1_under_the_count_law;candidates_are_the_union_over_calls_and_trajectories",
             "inclusion_trajectory_variance":"summed_over_documents;divide_by_documents_for_the_mean_per_document",
             "relation_confidence":"inclusion_probability_under_the_model;uncalibrated;not_fact_correctness"})
     }

@@ -693,7 +693,6 @@ pub fn evaluate(options:&Options)->Result<Evaluation,String> {
         "model_sha256":manifest.files.iter().find(|f|f.file==WEIGHTS_FILE).map(|f|&f.sha256),
         "posterior_policy_sha256":extractor.config.posterior_policy_sha256(),
         "candidate_selection_policy":crate::config::CANDIDATE_SELECTION_POLICY,
-        "inclusion_threshold":extractor.config.guidance.inclusion_threshold,
         "readout_trajectories":extractor.config.guidance.readout_trajectories,
         "diagnostic_soft_evidence":evidence_ablation,
         "diagnostic_oracle_gold_proposals":options.oracle_gold_proposals,
@@ -710,7 +709,7 @@ pub fn evaluate(options:&Options)->Result<Evaluation,String> {
             "precision_limit":"unscored_positive_slots counts outputs on unknown/unmapped endpoints, NOT false positives; annotation-complete precision is not established",
             "pair_coverage":"unique positive gold ordered entity pairs; any exact raw mention alternative suffices for each endpoint",
             "error_buckets":"false-negative triples partition: missing decoded span; endpoints in inventory but not selected together by any final tuple; otherwise wrong relation or terminal duplicate/hard projection",
-            "output_counters":"each candidate fact (union of the facts proposed by any trajectory) read by its inclusion probability under the final circuit and count node, averaged over the trajectories, against the inclusion threshold; legality then candidate-aware duplicate/document selection; reported solver-budget approximation; inclusion probabilities are under the model, not calibrated",
+            "output_counters":"each candidate fact (union of the facts proposed by any trajectory) read by its inclusion probability under the final circuit and count node, averaged over the trajectories; the legal facts in that order are cut at the size of largest expected F1 under the count law (design §24.3); then candidate-aware duplicate/document selection; reported solver-budget approximation; inclusion probabilities are under the model, not calibrated",
             "span_recall":"unique exact raw gold mentions in the output entity inventory, including aliases; not coverage of every query; provided inputs are diagnostic only",
             "calibration":"not fitted or applied; configured label decisions and guidance unchanged"}});
     if let Some(path)=options.trajectory_reference.as_ref().or(options.first_step_reference.as_ref()){
@@ -871,7 +870,7 @@ mod tests {
         let step=StepReadout{step:10,mentions:Vec::new(),facts:slots.iter().enumerate().map(|(query,slot)|StepFact{
             query,subject_span:Some(slot.subject_span),object_span:Some(slot.object_span),
             predicate_id:slot.predicate_id.clone(),emitted:true,fact_probability:0.0,
-        }).collect()};
+        }).collect(),chosen_size:3,expected_f1:0.5};
         let extraction=Extraction{
             integration_probe:None,
             diffusion_times:Vec::new(),
@@ -1202,7 +1201,7 @@ mod tests {
         extraction.step_readouts=vec![crate::extract::StepReadout{step:10,
             facts:extraction.slots.iter().map(|slot|crate::extract::StepFact{query:0,subject_span:Some(slot.subject_span),
                 object_span:Some(slot.object_span),predicate_id:slot.predicate_id.clone(),emitted:slot.emitted,
-                fact_probability:0.0}).collect(),mentions:Vec::new()}];
+                fact_probability:0.0}).collect(),mentions:Vec::new(),chosen_size:3,expected_f1:0.5}];
         assert_eq!(step_counts(&example,&extraction,&config),vec![(10,[c.tp,c.fp,c.fn_])],
             "final step metrics use the same rated exact selected-span triples as the primary score");
         let rows=super::super::diffusion::DiffusionDocument::from_extraction(&example,&extraction,&config,None);
