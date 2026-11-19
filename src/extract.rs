@@ -595,9 +595,7 @@ impl Extractor {
     fn counted_call(&self,cache:&mut TripletSourceCache,relations:&Tensor<2>,sets:&SlotSets,state:&MaskedState,counts:&[Vec<DocumentCount>],
         supplied:Option<&[Vec<Vec<[usize;4]>>]>)->Result<CountedFrame,ExtractError> {
         cache.reset_slot_metadata();
-        let frame=self.model.denoiser.step(&sets.plan,&sets.slots,cache,&sets.context,relations,&sets.domains,state,&sets.reference,supplied)
-            .map_err(ExtractError::Output)?;
-        CountedFrame::new(frame,sets,state,counts,&self.count_network).map_err(ExtractError::Output)
+        CountedFrame::pass(&self.model.denoiser,cache,relations,sets,state,counts,&self.count_network,supplied).map_err(ExtractError::Output)
     }
     pub fn report<'a>(&self,raw:&[u8],extraction:&'a Extraction)->ExtractionReport<'a>{
         ExtractionReport{source_sha256:dre_text::source::sha256_hex(&sha256(raw)),token_count:extraction.input_ids.len(),

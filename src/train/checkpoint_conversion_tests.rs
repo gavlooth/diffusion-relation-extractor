@@ -400,8 +400,8 @@ fn pre_count_conversion_goes_through_one_path_and_loads_strictly() {
     let (source,gaussian)=stored_gaussian(&root.0);
     let projections:BTreeSet<_>=table(&source.join(WEIGHTS_FILE)).values().filter(|tensor|SELF_CONDITIONING.contains(&tensor.name.as_str()))
         .map(|tensor|tensor.param_id.unwrap()).collect();
-    let pre_count=swap_families(&source,&|name|SELF_CONDITIONING.contains(&name),&PRE_COUNT_FAMILIES.map(|name|(name,vec![2])));
     let mut manifest=closed_bundle(&source).unwrap();
+    let pre_count=swap_families(&source,&|name|SELF_CONDITIONING.contains(&name),&PRE_COUNT_FAMILIES.map(|name|(name,vec![2])));
     let mut value=read_json(&source.join(CONFIG_FILE)).unwrap();
     value["model"]=json!(PRE_COUNT_MODEL);value["train"]["joint_weighting_policy"]=json!(PRE_COUNT_OBJECTIVE);
     value["candidate_selection_policy"]=json!(PRE_COUNT_SELECTION);

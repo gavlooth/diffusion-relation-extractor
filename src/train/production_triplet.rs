@@ -1001,7 +1001,7 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     }}
     let soft_mask=if soft_keep.contains(&true) {
         let _phase=profile::phase("training_first_pass",||device.clone());
-        let frame=CountedFrame::new(detached_step(&sets,&state,&detached_cache)?,&sets,&state,&counts,network)?;detached_passes+=1;
+        let frame=CountedFrame::pass(&detached.denoiser,&detached_cache,&relations_detached,&sets,&state,&counts,network,None)?;detached_passes+=1;
         Some(frame.soft_mask(&sets)?.kept(&soft_keep))
     } else {None};
     let soft_entropy=soft_mask.as_ref().map(|mask|host(mask.entropy.clone().inner()));

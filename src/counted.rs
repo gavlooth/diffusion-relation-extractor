@@ -16,7 +16,7 @@ use dre_relations::count_node::{CountEvent,CountInputs,CountPosterior,limit_evid
 use dre_relations::field_state::{FieldReference,MaskedState};
 use dre_relations::joint_circuit::RelationDomains;
 use dre_relations::triplet::indexed_uniform;
-use dre_relations::triplet_head::{GpuCandidatePool,SoftMask,TRIPLET_STEPS,TripletStep};
+use dre_relations::triplet_head::{GpuCandidatePool,SoftMask,TRIPLET_STEPS,TripletDenoiser,TripletSourceCache,TripletStep};
 use crate::train::count_network::{CountInput,CountNetwork,SUMMARY};
 
 /// Keyed host stream of the count draw (`CountRandom` purpose).
@@ -166,6 +166,15 @@ pub(crate) fn count_inputs(frame:&TripletStep,sets:&SlotSets,state:&MaskedState,
 /// readout, the soft mask, the gold diagnostics) takes all three from one `CountedFrame`.
 pub(crate) struct CountedFrame {pub frame:TripletStep,pub inputs:Vec<Vec<CountInputs>>,pub posteriors:Vec<Vec<CountPosterior>>}
 impl CountedFrame {
+    /// One denoiser and circuit pass at `state` with each document's count law (design §B4 step 1).
+    /// Training's detached first pass and every extraction call build their frame here, so both read
+    /// the soft mask (`soft_mask`) as one function of the state (design §D5 T4).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn pass(denoiser:&TripletDenoiser,cache:&TripletSourceCache,relations:&Tensor<2>,sets:&SlotSets,state:&MaskedState,
+        counts:&[Vec<DocumentCount>],network:&CountNetwork,supplied:Option<&[Vec<Vec<[usize;4]>>]>)->Result<Self,String> {
+        let frame=denoiser.step(&sets.plan,&sets.slots,cache,&sets.context,relations,&sets.domains,state,&sets.reference,supplied)?;
+        Self::new(frame,sets,state,counts,network)
+    }
     pub(crate) fn new(frame:TripletStep,sets:&SlotSets,state:&MaskedState,counts:&[Vec<DocumentCount>],network:&CountNetwork)->Result<Self,String> {
         let inputs=count_inputs(&frame,sets,state,counts,network)?;
         let posteriors=inputs.iter().map(|row|row.iter().map(|inputs|inputs.posterior(&CountEvent::unconstrained(inputs.capacity()))).collect())

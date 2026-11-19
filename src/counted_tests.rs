@@ -43,6 +43,102 @@ fn reveal_marks_follow_the_masked_schedule_rate() {
     }
 }
 
+/// T2 (design §D5): K reverse calls with the exact denoiser of a toy law and no re-masking draw the
+/// toy law, the count included. Three slots, each a relation (EMPTY, r₁, r₂) and an endpoint (⊥,
+/// NONE, a token); the C positive slots are the prefix and the others are EMPTY with ⊥. Each call
+/// draws X̂ from the law given the revealed fields and reveals, with X̂'s values, the hidden fields
+/// `reveal_mark` marks; the last call reveals every field left.
+#[test]
+fn reverse_calls_with_the_exact_denoiser_draw_the_toy_law_and_count() {
+    const SLOTS:usize=3;const DRAW_CHANNEL:usize=0x4452_4157;
+    type Document=[[usize;2];SLOTS];
+    let mut documents=Vec::<Document>::new();
+    for count in 0..=SLOTS {for code in 0..4usize.pow(count as u32) {
+        documents.push(std::array::from_fn(|slot|if slot<count {let pair=code/4usize.pow(slot as u32)%4;[1+pair%2,1+pair/2]} else {[0,0]}));
+    }}
+    let raw=(0..documents.len()).map(|index|0.2+((index as u64*7919+104_729)%97) as f64/97.0).collect::<Vec<_>>();
+    let total:f64=raw.iter().sum();let law=raw.iter().map(|value|value/total).collect::<Vec<_>>();
+    let count=|document:&Document|document.iter().take_while(|slot|slot[0]!=0).count();
+    let (seed,samples)=(23u64,20_000usize);
+    let mut histogram=vec![0usize;documents.len()];
+    for key in 0..samples as u64 {
+        let mut state=[[None::<usize>;2];SLOTS];
+        for call in 0..TRIPLET_STEPS {
+            let agree=|document:&Document|(0..SLOTS).all(|slot|(0..2).all(|field|state[slot][field].is_none_or(|value|value==document[slot][field])));
+            let mass=documents.iter().zip(&law).map(|(document,p)|if agree(document) {*p} else {0.0}).collect::<Vec<_>>();
+            let mut target=f64::from(indexed_uniform(seed,key,call,0,0,DRAW_CHANNEL))*mass.iter().sum::<f64>();
+            let drawn=mass.iter().position(|&p|{target-=p;p>0.0&&target<0.0})
+                .unwrap_or_else(||mass.iter().rposition(|&p|p>0.0).expect("the revealed fields are possible"));
+            for slot in 0..SLOTS {for field in 0..2 {
+                if state[slot][field].is_none()&&reveal_mark(seed,key,call,slot,field) {state[slot][field]=Some(documents[drawn][slot][field]);}
+            }}
+        }
+        let complete:Document=std::array::from_fn(|slot|std::array::from_fn(|field|state[slot][field].expect("the last call reveals every field")));
+        histogram[documents.iter().position(|document|*document==complete).expect("the reverse ends on a possible document")]+=1;
+    }
+    let z=|observed:usize,p:f64|(observed as f64-samples as f64*p)/(samples as f64*p*(1.0-p)).sqrt();
+    let worst=histogram.iter().zip(&law).map(|(&observed,&p)|z(observed,p).abs()).fold(0.0,f64::max);
+    assert!(worst<4.0,"documents: worst |z| {worst}");
+    for c in 0..=SLOTS {
+        let p:f64=documents.iter().zip(&law).filter(|(document,_)|count(document)==c).map(|(_,p)|p).sum();
+        let observed:usize=documents.iter().zip(&histogram).filter(|(document,_)|count(document)==c).map(|(_,n)|n).sum();
+        assert!(z(observed,p).abs()<4.0,"count {c}: {observed} draws against probability {p}");
+    }
+}
+
+/// T4 (design §D5): training's first pass and an extraction call read the soft mask through one
+/// function (`CountedFrame::pass`, then `CountedFrame::soft_mask`). One x_j built the training way
+/// (a complete document with reveal flags) and the extraction way (field reveals into the hidden
+/// state) is the same state, and its soft mask, as training keeps it for its second pass and as
+/// extraction carries it to the next call, agrees bit for bit.
+#[test]
+fn training_first_pass_and_extraction_read_one_soft_mask_cube_cpu() {
+    let device=Device::cpu();
+    let (head,layout,context)=fixture(&device);
+    let relations=relation_vectors(&device);
+    let source=SetSource{layout:&layout.host,source:&context,allowed:vec![(0,0,vec![0,1]),(1,0,vec![0,1])],
+        labels:LABELS,no_relation:NO_RELATION,device:device.clone()};
+    let mut cache=head.prepare(context.h_final.clone(),context.h_final.clone(),&layout);
+    let keys=vec![vec![101u64],vec![202u64]];let seed=17;
+    let counts=keys.iter().map(|row|vec![DocumentCount::new(CAPACITY,vec![0.25;WIDTH],2,row[0])]).collect::<Vec<_>>();
+    let sets=source.sets(vec![vec![SetSize{size:CAPACITY,rows:0}];2]).unwrap();
+    let hidden=sets.hidden_state(&source).unwrap();
+    let frame=head.step(&sets.plan,&sets.slots,&cache,&sets.context,&relations,&sets.domains,&hidden,&sets.reference,None).unwrap();
+    let network=CountNetwork::initial(WIDTH,frame.prepared().root_states(),5);
+    let counted=CountedFrame::new(frame,&sets,&hidden,&counts,&network).unwrap();
+    // A complete document with two positive slots from the all-hidden circuit stands for the gold.
+    let draws=count_draws(&counted.posteriors,&counts,seed,0).unwrap().iter().map(|row|vec![(row[0].0,2)]).collect::<Vec<_>>();
+    let clean=counted.frame.sample_clean_counted(&sets.reference,&draws,&keys,&sets.logical_ids,seed,0).unwrap();
+    let reveal=(0..sets.owners()).map(|owner|std::array::from_fn(|field|clean[owner].is_some()&&(sets.logical_ids[owner]+field)%2==0))
+        .collect::<Vec<[bool;5]>>();
+    let training=MaskedState::revealed(&sets.plan,&sets.domains,&sets.reference,LABELS,NO_RELATION,&clean,&reveal).unwrap();
+    let mut extraction=hidden.clone();
+    for (owner,assignment) in clean.iter().enumerate() {if let Some(assignment)=assignment {
+        let values=extraction.canonical_assignment(owner,assignment).unwrap();
+        for field in (0..5).filter(|&field|reveal[owner][field]) {extraction.reveal(owner,field,values[field]).unwrap();}
+    }}
+    assert!(training.revealed_indices().iter().flatten().any(Option::is_some),"x_j reveals fields");
+    assert_eq!(training.revealed_indices(),extraction.revealed_indices(),"one x_j both ways");
+    assert_eq!(training.rows(),extraction.rows());
+    let pool=GpuCandidatePool::new(&sets.plan,NO_RELATION,&device);
+    let (training_sets,training,_)=sets.on_state_rows(&source,&training,&pool).unwrap();
+    let (extraction_sets,extraction,_)=sets.on_state_rows(&source,&extraction,&pool).unwrap();
+    assert_eq!(training_sets.sizes,extraction_sets.sizes);
+    let mut soft_mask=|sets:&SlotSets,state:&MaskedState|{cache.reset_slot_metadata();
+        CountedFrame::pass(&head,&cache,&relations,sets,state,&counts,&network,None).unwrap().soft_mask(sets).unwrap()};
+    let keep=training.rows().to_vec();
+    assert!(keep.contains(&true),"x_j has rows");
+    let first=soft_mask(&training_sets,&training).kept(&keep);
+    let carried=extraction_sets.carried_soft_mask(&soft_mask(&extraction_sets,&extraction),&extraction_sets).kept(&keep);
+    let bits=|mask:&SoftMask|{
+        let mut values=[mask.relation.clone().reshape([-1]),mask.entropy.clone().reshape([-1]),mask.byte.clone().reshape([-1])].to_vec();
+        values.extend(mask.token.iter().map(|token|token.clone().reshape([-1])));
+        values.into_iter().flat_map(|value|value.to_data().try_to_vec_as::<f32>().unwrap()).map(f32::to_bits).collect::<Vec<_>>()
+    };
+    assert_eq!(first.present,carried.present);
+    assert_eq!(bits(&first),bits(&carried),"training's first pass and extraction's call give one soft mask");
+}
+
 #[test]
 fn reverse_calls_reveal_possible_states_and_end_complete_cube_cpu() {reverse_calls_case(&Device::cpu());}
 
