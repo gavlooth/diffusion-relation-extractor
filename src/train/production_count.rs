@@ -2,13 +2,14 @@
 //!
 //! Per document the count node's law is evaluated on the host in f64 from the attached step's
 //! slot masses, root prior and event factors. With J = -log P(X | s_j), O = -log P(B | s_j),
-//! N logical documents and K steps (each branch is drawn with probability 1/2, hence the 2):
+//! N logical documents and K steps. An exhaustive document draws its branch with probability 1/2,
+//! hence the 2; a partial document always takes the direct term (design §24.2), hence no 2:
 //!   direct branch, exhaustive document: (2K/N) [J(shared, sg(count); X) + O(sg(shared), count; B) - sg(O)] + (2/N) log r(X),
-//!   direct branch, partial document:    (2K/N) O(shared, sg(count); B),
-//!   own branch:                         (2/N) O(shared, count on exhaustive documents only; B).
-//! On a partial document the direct term is the observed-event surrogate of H051 (approved D4
-//! deviation, 2026-11-19): the corrupted state still comes from the sampled completion X, but the
-//! unlabelled slots and the gold alternatives are summed out exactly, and log r is not part of it.
+//!   partial document:                   (K/N) O(shared, sg(count); B),
+//!   own branch, exhaustive document:    (2/N) O(shared, count; B).
+//! On a partial document the term is the projected observed-event task (approved D4/D6 deviation,
+//! 2026-11-19, design §24.2): only the labelled slots carry a state, the count is unobserved, the
+//! unlabelled slots and the gold alternatives are summed out exactly, and no completion enters.
 //! It is not the §6 bound. Shared parameters receive the exact gradient through a linear surrogate
 //! in the attached count inputs. Count-specific parameters receive O's analytically marginalised
 //! gradient (no sampled completion enters it) only on documents whose count is observed
@@ -27,10 +28,10 @@ pub(super) use tuples::TupleScorer;
 /// One document of the attached pass.
 pub(super) struct CountTerm {
     pub row:usize,pub document:usize,
-    /// Drawn branch: direct (weight K) or own (weight 1).
+    /// Drawn branch: direct (weight K) or own (weight 1). Always direct on a partial document.
     pub direct:bool,
     /// Direct branch on an exhaustive document: the completed document's clean count C and log r(X).
-    /// Every other document scores its observed event B (H051).
+    /// Every other document scores its observed event B.
     pub complete:Option<(usize,f64)>,
     /// Matched gold facts L (prefix slots 0..L).
     pub facts:usize,
@@ -102,7 +103,7 @@ pub(super) fn count_objective(step:&dre_relations::TripletStep,sets:&SlotSets,te
     let mut gold_seeds=[vec![f64::NEG_INFINITY;gold_rows.len()*roots],vec![f64::NEG_INFINITY;gold_rows.len()*roots]];
     let observed_documents=terms.iter().any(|term|term.exhaustive);
     if observed_documents&&update.gradient.is_empty() {update.gradient=vec![0.0;network.parameters.len()];}
-    let steps=dre_relations::triplet_head::TRIPLET_STEPS as f64;let share=2.0/logical_documents.max(1) as f64;
+    let steps=dre_relations::triplet_head::TRIPLET_STEPS as f64;
     let (mut direct_loss,mut own_loss)=(0.0,0.0);let mut values=Vec::with_capacity(terms.len());
     for term in terms {
         let inputs=&inputs[term.row][term.document];let count=&counts[term.row][term.document];
@@ -115,6 +116,9 @@ pub(super) fn count_objective(step:&dre_relations::TripletStep,sets:&SlotSets,te
         let observed_nll=-inputs.event_log_probability(&observed.exact);
         let positive_nll=-inputs.event_log_probability(&observed.partial);
         if !observed_nll.is_finite() {return Err("non-finite triplet objective: observed count event has zero probability".into());}
+        if !(term.exhaustive||term.direct) {return Err("a partial document takes the direct term only".into());}
+        // 1/P(branch): exhaustive documents draw their branch with probability 1/2, partial ones are direct.
+        let share=(if term.exhaustive {2.0} else {1.0})/logical_documents.max(1) as f64;
         // Count-specific parameters: O's marginalised gradient, only where the count is observed.
         let weight=share*if term.direct {steps} else {1.0};
         if term.exhaustive {

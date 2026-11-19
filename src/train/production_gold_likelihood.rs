@@ -1,9 +1,10 @@
 //! Validation-only teacher-forced gold likelihood on one extracted document's actual step frames.
 //!
-//! Gold targets, frozen first-step matching and canonical observed-event probabilities are shared
-//! with training. These are fixed-event likelihood diagnostics, not noisy direct-bound estimates.
-//! Beside the frozen step-one slots, every step also re-runs training's one-to-one matching on its
-//! own frame, so a gold fact whose probability moves to another slot is not counted as lost.
+//! Gold targets, their fixed source order on the prefix slots and canonical observed-event
+//! probabilities are shared with training. These are fixed-event likelihood diagnostics, not noisy
+//! direct-bound estimates. Beside the fixed source-order slots, every step also runs a one-to-one
+//! gold-to-slot matching on its own frame (diagnostic only), so a gold fact whose probability moves
+//! to another slot is not counted as lost.
 //! Nothing here samples or changes extraction state or output.
 use super::*;
 use std::time::Instant;
@@ -34,14 +35,14 @@ pub(crate) struct GoldFactorStep {
     /// First and last steps only: number of values with nonzero probability.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub factor_support: Option<[u32; 5]>,
-    /// Slot fixed by training's step-one circuit matching.
+    /// Slot fixed by training's source order: gold fact i on prefix slot i.
     pub training_slot: usize,
     /// Natural log-probability of the same complete gold-alternative event, not a per-factor mean.
     pub training_joint_log_p: f32,
     pub training_factor_log_p: [f32; 5],
     /// Log-probability of EMPTY as the relation at `training_slot`.
     pub training_slot_empty_log_p: f32,
-    /// Slot from training's one-to-one matching re-run on this step's frame. Slots are
+    /// Slot from the one-to-one matching run on this step's frame (diagnostic). Slots are
     /// interchangeable, so a fact whose probability moves to another slot keeps it here.
     /// `None` when that matching has no finite objective at this step.
     pub rematched_slot: Option<usize>,
@@ -79,7 +80,7 @@ pub(crate) struct DocumentGoldLikelihood {
     pub unavailable: Option<String>,
     /// Wall time spent here; it is excluded from the document's extraction latency.
     pub seconds: f64,
-    /// Training's step-one circuit assignment, one slot per entry of `triples`.
+    /// Training's fixed source order, one slot per entry of `triples` (gold fact i on slot i).
     pub training_assignment: Vec<usize>,
     /// Fixed matched observed-event document CE, without time or branch weighting.
     pub joint_nll: Vec<f32>,
@@ -170,7 +171,8 @@ fn event_nll(step: &TripletStep, specs: impl IntoIterator<Item=EventSpec>) -> Te
     Tensor::cat(pieces, 0)
 }
 
-/// Training's one-to-one matching of the gold facts onto the prefix slots 0..L-1 of this call's frame.
+/// One-to-one matching of the gold facts onto the prefix slots 0..L-1 of this call's frame
+/// (diagnostic only; training uses the fixed source order).
 fn prefix_matching(frame: &TripletStep, pool: &GpuCandidatePool, context: &SourcePointerContext,
     example: &ProductionExample, targets: &Vec<GoldTriplet>, slots: usize) -> Result<Vec<usize>, String> {
     if targets.is_empty() { return Ok(Vec::new()); }
@@ -196,7 +198,7 @@ struct PreparedTargets {
 }
 
 /// Teacher-forced gold likelihood of one extraction under the count node (design §23),
-/// measured call by call. Gold facts take the prefix slots 0..L-1 (matched at call one), and
+/// measured call by call. Gold facts take the prefix slots 0..L-1 in source order, and
 /// the observed event is B = {C = L or C >= L, slot i in its gold event for i < L}.
 pub(crate) struct GoldLikelihoodRun<'a> {
     example: &'a ProductionExample,
@@ -213,11 +215,7 @@ pub(crate) struct GoldLikelihoodRun<'a> {
 pub(crate) fn canonical_gold_prefix(config: &RelationExtractorConfig, example: &ProductionExample,
     context: &SourcePointerContext, capacity: usize) -> Result<Vec<FieldAssignment>, String> {
     let document = Document { example: 0, row: 0, document: 0, first_token: 0, queries: 0..capacity };
-    Ok(gold_triplets(example, config, context, &document)?.iter().map(|target| {
-        let alternative = &target.alternatives[0];
-        FieldAssignment { relation: target.label, endpoints: std::array::from_fn(|field|
-            PointerEndpoint { token: alternative.tokens[field + 1], byte_offset: alternative.bytes[field] }) }
-    }).collect())
+    Ok(gold_triplets(example, config, context, &document)?.iter().map(GoldTriplet::representative).collect())
 }
 
 impl<'a> GoldLikelihoodRun<'a> {
@@ -265,9 +263,9 @@ impl<'a> GoldLikelihoodRun<'a> {
 
     /// Measure one actual extraction call on a slot set holding at least the gold prefix:
     /// `frame` and its count `view` (same materialised slots as the call), the set's `pool`
-    /// and `context`, and the call's count-node `inputs`. Call one also fixes the prefix
-    /// matching from the same frame and retained-pool source that training matches against;
-    /// every later call re-runs that matching on its own frame for the re-matched number.
+    /// and `context`, and the call's count-node `inputs`. Call one fixes the observed event on
+    /// the source-order prefix; every call also runs the one-to-one matching on its own frame
+    /// for the re-matched number.
     pub(crate) fn measure(&mut self, step_number: usize, frame: &TripletStep, view: &TripletStep, pool: &GpuCandidatePool,
         context: &SourcePointerContext, inputs: &CountInputs) {
         let started = Instant::now();
@@ -324,11 +322,10 @@ impl<'a> GoldLikelihoodRun<'a> {
         if slots < gold || frame.hidden.dims()[0] != 1 { return Err("the diagnostic slot set must hold the gold prefix of one document".into()); }
         let device = frame.hidden.device();
         if step_number == 1 {
-            let assignment = prefix_matching(frame, pool, context, self.example, &prepared.targets, slots)?;
             let mut events = RawEvents::default();
-            push_prefix_events(&mut events, &prepared.targets, &assignment, |slot| slot);
+            push_prefix_events(&mut events, &prepared.targets, |slot| slot);
             prepared.events = Some(events);
-            self.result.training_assignment = assignment;
+            self.result.training_assignment = (0..gold).collect();
         }
         let events = prepared.events.as_ref().ok_or("gold likelihood must start at call one")?;
         let value = serde_json::json!({"prefix_events": events, "count": if prepared.exhaustive {"exactly_prefix"} else {"at_least_prefix"}});
@@ -357,9 +354,8 @@ impl<'a> GoldLikelihoodRun<'a> {
             (slot, RawEvents::projected_alternatives(&target.alternatives, COMPLETE_EVENT).collect(), COMPLETE_EVENT)))));
         let best = complete.chunks_exact(slots).map(|row| (0..slots)
             .min_by(|&a, &b| row[a].total_cmp(&row[b]).then(a.cmp(&b))).expect("documents have slots")).collect::<Vec<_>>();
-        // The same prefix matching re-run on this call's frame; at call one it is the fixed assignment.
-        let rematched = if step_number == 1 { Some(self.result.training_assignment.clone()) }
-            else { prefix_matching(frame, pool, context, self.example, &prepared.targets, slots).ok() };
+        // One-to-one matching re-run on this call's own frame, a diagnostic beside the fixed source order.
+        let rematched = prefix_matching(frame, pool, context, self.example, &prepared.targets, slots).ok();
 
         // Nested gold-prefix events at the best, the training and the re-matched slot, and EMPTY
         // at the training slot; then rank candidates.

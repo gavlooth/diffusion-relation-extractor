@@ -67,6 +67,10 @@ fn dynamic_noise_metrics_preserve_additive_document_counts_cpu(){
 }
 
 fn alternative(tokens:[usize;5],bytes:[usize;4])->RawAlternative{RawAlternative{tokens,bytes}}
+/// `count` labelled facts on the prefix; only their number matters to the negative inventory.
+fn labelled(count:usize)->Vec<GoldTriplet>{
+    vec![GoldTriplet{label:1,alternatives:vec![alternative([1,0,0,0,0],[0;4])],evidence:Vec::new()};count]
+}
 fn relation_vectors(count:usize,hidden:usize,device:&Device)->Tensor<2>{
     Tensor::from_data(TensorData::new((0..count*hidden).map(|index|
         ((index+1) as f32*0.37).sin()).collect::<Vec<_>>(),[count,hidden]),device)
@@ -414,7 +418,7 @@ fn duplicate_raw_aliases_share_training_and_extraction_features_cpu() {
         let candidates=gold_candidates(&context,&document,&target);
         retained.push(candidates[0].tokens);
         let inventory=source_auxiliary_inventory(std::slice::from_ref(&example),&config,std::slice::from_ref(&document),
-            &context,&[vec![target]],&[vec![0]]).unwrap();
+            &context,&[vec![target]]).unwrap();
         let extraction=crate::extract::extraction_duplicate_rows(&dre_text::SourceText::new("ab"),&offsets,
             candidates.iter().map(|candidate|{
                 let TripletValue::Fact{subject,object,..}=candidate.value else{unreachable!()};
@@ -682,7 +686,52 @@ fn execute_rollout(model:&RelationExtractor,config:&RelationExtractorConfig,exam
     let relations=model.encode_relations(&tokenizer,&config.ontology.relations,device).unwrap();
     device.seed(5017);
     let network=crate::train::count_network::CountNetwork::initial(crate::train::count_network::feature_width(&config),dre_relations::triplet_head::DOCUMENT_STATES,5017);
-    rollout(model,config,examples,&physical,0,5017,0,layout,encoded,relations,tokens,&network,lifecycle).unwrap()
+    rollout(model,config,examples,&physical,0,5017,5017,0,layout,encoded,relations,tokens,&network,lifecycle).unwrap()
+}
+
+/// Every value the attached pass produces: loss, metrics and all parameter gradients.
+fn rollout_values(model:&RelationExtractor,result:&JointObjective)->Vec<f32>{
+    struct Collect<'a>{gradients:&'a GradientsParams,values:Vec<f32>}
+    impl ModuleVisitor for Collect<'_>{fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>){
+        if let Some(gradient)=self.gradients.get::<D>(param.id){self.values.extend(host(gradient.flatten::<1>(0,D-1)));}
+    }}
+    let mut collect=Collect{gradients:result.gradients.as_ref().expect("attached gradients"),values:host(result.total.clone().inner())};
+    collect.values.extend(host(result.denoising_metrics.clone().inner().flatten::<1>(0,1)));
+    model.visit(&mut collect);
+    collect.values
+}
+
+/// Design §24.2: on a partial document no tensor that reaches the model depends on a completion
+/// draw. Changing only the completion stream leaves the loss, every logged metric and every
+/// parameter gradient bit-identical, over all four training updates' time draws.
+#[test]
+fn partial_documents_do_not_depend_on_completion_draws_cube_cpu(){
+    let device=Device::cpu().autodiff();
+    let (mut example,config)=rollout_fixture();
+    example.record.source="redfm".into();
+    let model=tiny_model(&config,&device);
+    let tokens=example.tokenized.len();
+    let width=model.denoiser.relation_mask.val().dims()[0];
+    let (tokenizer,_)=dre_text::SentencePieceTokenizer::load(&crate::fixture_tokenizer_config()).unwrap();
+    let relations=model.encode_relations(&tokenizer,&config.ontology.relations,&device).unwrap();
+    let network=crate::train::count_network::CountNetwork::initial(crate::train::count_network::feature_width(&config),dre_relations::triplet_head::DOCUMENT_STATES,5017);
+    let physical=PlannedMicrobatch{placement:vec![vec![0]],tokens,slots_per_row:2,oversized_document:false};
+    let examples=[example];
+    let run=|update:usize,completion:u64|{
+        let layout=BatchLayout::new(DocumentLayout::packed(vec![vec![tokens]],tokens),&device);
+        let source=|phase:f32|Tensor::<3>::from_data(TensorData::new((0..tokens*width)
+            .map(|index|(index as f32*0.17+phase).sin()).collect::<Vec<_>>(),[1,tokens,width]),&device).require_grad();
+        let encoded=dre_encoder::EncoderOutput{h_early:source(0.1),h_final:source(0.7),relays_final:Tensor::zeros([1,16,4,width],&device)};
+        let result=rollout(&model,&config,&examples,&physical,update,5017,completion,0,layout,encoded,relations.clone(),tokens,&network,
+            GradientLifecycle::Streaming).unwrap();
+        assert_eq!(result.count.completion_count,0.0,"a partial document draws no completion");
+        rollout_values(&model,&result)
+    };
+    for update in 0..4 {
+        let values=run(update,5017);
+        assert!(values.iter().all(|value|value.is_finite()));
+        assert_eq!(values,run(update,99),"update {update}: a completion draw reached the model");
+    }
 }
 #[cfg(feature="cuda")]
 #[test]
@@ -930,7 +979,7 @@ fn uploaded_source_truth_matches_native_judgements_and_partial_complement_gpu(){
     let rated=source_truth(&documents,&[example.clone()],&config,2,&device).unwrap();
     assert_eq!(source_false_masks(&pool,&rated[0]).0.to_data().try_to_vec_as::<bool>().unwrap(),
         vec![false,false,false,false,false,false,true,false,false,false]);
-    let mut events=partial_negative_events(&context,&documents,&rated,&[vec![0]],&[1],2,1);
+    let mut events=partial_negative_events(&context,&documents,&rated,&[labelled(1)],2,1);
     // Unretained impossible coordinates must never reach an event evaluator.
     // This row is deliberately outside every source/byte address domain.
     events.owners=Tensor::cat(vec![events.owners,Tensor::<1,Int>::ones([1],&device)],0);
@@ -973,7 +1022,7 @@ fn uploaded_source_truth_matches_native_judgements_and_partial_complement_gpu(){
             assert!((a-e).abs()<5e-4*(1.0+e.abs()),"{name}: {a} != {e}");
         }
     }
-    let matched=partial_negative_events(&context,&documents,&rated,&[vec![1]],&[1],2,1);
+    let matched=partial_negative_events(&context,&documents,&rated,&[labelled(2)],2,1);
     let empty_loss=partial_negative_tuple_loss(&test_count_scorer(&step,&plan,&context),&pool,&matched,None).unwrap();
     assert!(!empty_loss.is_tracked(),"empty selection builds no zero-contribution graph");
     assert_eq!(host(empty_loss),vec![0.0]);
@@ -1062,7 +1111,7 @@ fn audited_webred_negative_only_predicate_supervises_tuple_complement_gpu() {
     ]);
     assert_eq!(source_false_masks(&pool, &truth[0]).0.to_data().try_to_vec_as::<bool>().unwrap(),
         vec![false, true, false, false, false, true, false, false]);
-    let negatives = partial_negative_events(&context, &documents, &truth, &[vec![]], &[1], 2, 1);
+    let negatives = partial_negative_events(&context, &documents, &truth, &[labelled(0)], 2, 1);
     assert_eq!(negatives.group_count, 2, "each unmatched owner retains only the rated false tuple");
     let domains = crate::schema_domain::relation_domains(&config, &plan, &[(0, 0, "webred")], &device).unwrap();
     let cache = head.prepare(source.clone(), source, &layout);
@@ -1112,7 +1161,7 @@ fn checked_training_negatives_penalize_only_the_exact_assertion_gpu() {
     let after = source_truth(&documents, std::slice::from_ref(&example), &config, 2, &device).unwrap();
     assert_eq!(source_false_masks(&pool, &after[0]).0.to_data().try_to_vec_as::<bool>().unwrap(),
         vec![false,false,true,false,false,false,true,false]);
-    let negatives = partial_negative_events(&context, &documents, &after, &[vec![0]], &[1], 2, 1);
+    let negatives = partial_negative_events(&context, &documents, &after, &[labelled(1)], 2, 1);
     assert_eq!(negatives.group_count, 1);
     let domains = crate::schema_domain::relation_domains(&config, &plan, &[(0,0,"redfm")], &device).unwrap();
     let cache = head.prepare(source.clone(), source, &layout);
@@ -1177,6 +1226,78 @@ fn primary_assignment_refinement_improves_moves_swaps_and_rejects_nonfinite_cpu(
     assert_eq!(improve_assignment(&costs, vec![0, 1], objective), vec![1, 2]);
 }
 
+/// Review finding 6 fixture: "Alice founded Acme. Bob." with a fourth entity whose first mention
+/// equals Bob's, and five facts given in `order` (indices into the annotation list below).
+fn source_order_example(order:&[usize])->(ProductionExample,RelationExtractorConfig){
+    let (mut example,config)=super::super::exp004_tests::example();
+    let span=|start:usize,end:usize|crate::data::Span{start,end,text:example.record.text[start..end].to_owned(),annotation_surfaceform:None};
+    let mut extra=example.record.entities[2].clone();
+    extra.id=3;extra.mentions=vec![span(21,23),span(20,23)];
+    example.record.entities.push(extra);
+    let template=example.record.relations[0].clone();
+    let pairs=[(2,0),(0,1),(3,1),(1,2),(2,1)];
+    example.record.relations=order.iter().map(|&index|crate::data::Relation{subject:pairs[index].0,object:pairs[index].1,..template.clone()}).collect();
+    (example,config)
+}
+
+/// The example's source context on `rows` packed copies of it, with hidden values shifted by `phase`.
+fn source_order_context(example:&ProductionExample,copies:usize,phase:f32,device:&Device)->(SourcePointerContext,usize){
+    let head=fixture(device,2).0;
+    let tokens=example.tokenized.len();
+    let offsets=example.tokenized.tokens().iter().map(|token|(token.raw.start(),token.raw.end())).collect::<Vec<_>>();
+    let layout=BatchLayout::new(DocumentLayout::packed(vec![vec![tokens;copies]],tokens*copies),device);
+    let plan=SlotPlan::queries(&layout.host,&[vec![1;copies]]).unwrap();
+    let source=Tensor::<3>::from_data(TensorData::new((0..tokens*copies*4).map(|index|(index as f32*0.23+phase).sin()).collect::<Vec<_>>(),
+        [1,tokens*copies,4]),device);
+    let documents=(0..copies).map(|document|SourcePointerDocument{row:0,document,first_token:document*tokens,
+        text:&example.record.text,token_offsets:&offsets}).collect::<Vec<_>>();
+    let classes=dre_relations::source_byte_bucket(offsets.iter().map(|&(start,end)|end-start+1).max().unwrap());
+    (SourcePointerContext::new_padded(&plan,source,&documents,head.pointer_head.none.val(),classes).unwrap(),tokens)
+}
+
+/// Raw (subject, object) byte spans of every alternative of each gold fact, in prefix order.
+fn source_order_spans(example:&ProductionExample,config:&RelationExtractorConfig,context:&SourcePointerContext,
+    document:usize,first_token:usize)->Vec<(usize,BTreeSet<[usize;4]>)>{
+    let document=Document{example:0,row:0,document,first_token,queries:0..triplet_slot_count(example)};
+    gold_triplets(example,config,context,&document).unwrap().into_iter().map(|target|(target.label,target.alternatives.iter().map(|alternative|
+        std::array::from_fn(|field|context.raw_offset(0,dre_relations::PointerEndpoint{token:alternative.tokens[field+1],
+            byte_offset:alternative.bytes[field]}).unwrap())).collect())).collect()
+}
+
+#[test]
+fn gold_facts_take_the_prefix_in_source_order_cpu(){
+    let device=Device::cpu();
+    let (example,config)=source_order_example(&[0,1,2,3,4]);
+    let label=gold_identities(&example,&config).unwrap()[0][2];
+    // Subject first mention, object first mention, predicate; entity 3 ties Bob (entity 2) on its
+    // first mention (20,23) and loses on its complete mention list [(20,23),(21,23)] > [(20,23)].
+    let expected=[[0,1,label],[1,2,label],[2,0,label],[2,1,label],[3,1,label]];
+    for order in [[0,1,2,3,4],[4,3,2,1,0],[2,4,0,3,1],[3,0,4,1,2]] {
+        let (permuted,_)=source_order_example(&order);
+        assert_eq!(gold_identities(&permuted,&config).unwrap(),expected,"annotation order {order:?} changed the source order");
+    }
+    // The order and each slot's alias event read only the source: other hidden values (weights)
+    // and another packing position give the same raw facts on the same prefix slots.
+    let (single,_)=source_order_context(&example,1,0.0,&device);
+    let (shifted,_)=source_order_context(&example,1,1.3,&device);
+    let (packed,tokens)=source_order_context(&example,2,0.0,&device);
+    let reference=source_order_spans(&example,&config,&single,0,0);
+    assert_eq!(source_order_spans(&example,&config,&shifted,0,0),reference);
+    assert_eq!(source_order_spans(&example,&config,&packed,1,tokens),reference);
+    // Every slot keeps its complete alias event: all grounded subject mentions times all grounded
+    // object mentions.
+    for ((_,spans),[subject,object,_]) in reference.iter().zip(expected) {
+        let grounded=|entity:usize|example.record.entities[entity].mentions.iter()
+            .filter(|mention|!single.span_endpoints(0,0,mention.start,mention.end).is_empty())
+            .map(|mention|(mention.start,mention.end)).collect::<Vec<_>>();
+        let pairs=grounded(subject).into_iter().flat_map(|s|grounded(object).into_iter().map(move|o|[s.0,s.1,o.0,o.1]))
+            .collect::<BTreeSet<_>>();
+        assert!(!pairs.is_empty());
+        assert_eq!(spans,&pairs,"fact ({subject},{object}) lost a mention alternative");
+    }
+    assert!(reference[4].1.len()>=reference[3].1.len(),"entity 3's extra mention adds its own alternatives");
+}
+
 
 #[test]
 #[ignore = "Controlled GPU smoke; requires DRE_TEST_GPU=1"]
@@ -1214,7 +1335,7 @@ fn gpu_sampled_pool_real_rollout_and_extraction() {
     let encoded = model.encode(&input, &layout);
     let relations=model.encode_relations(&tokenizer,&config.ontology.relations,&device).unwrap();
     let network=crate::train::count_network::CountNetwork::initial(crate::train::count_network::feature_width(&config),dre_relations::triplet_head::DOCUMENT_STATES,5183);
-    let mut result = rollout(&model, &config, &examples, &physical, 0, 5183, 0,
+    let mut result = rollout(&model, &config, &examples, &physical, 0, 5183, 5183, 0,
         layout, encoded, relations, tokens, &network, GradientLifecycle::Streaming).unwrap();
     let total = host(result.total.inner())[0];
     assert!(total.is_finite(),"a sampled entropy-corrected direct term need not itself be a likelihood bound");
@@ -1393,7 +1514,7 @@ fn semantic_streamed_pair_context_and_definition_adjoints_real_production_rollou
         };
         let relations=model.encode_relations(&tokenizer,&config.ontology.relations,&device).unwrap();
         let network=crate::train::count_network::CountNetwork::initial(crate::train::count_network::feature_width(&config),dre_relations::triplet_head::DOCUMENT_STATES,5399);
-        rollout(&model,config,&examples,&physical,0,5399,0,layout,encoded,relations,tokens,&network,lifecycle).unwrap()
+        rollout(&model,config,&examples,&physical,0,5399,5399,0,layout,encoded,relations,tokens,&network,lifecycle).unwrap()
     };
     for count in [2,3]{
         let mut config=base_config.clone();
@@ -1775,9 +1896,11 @@ fn source_false_flow_seeds_preserve_present_group_and_logical_document_means() {
 }
 
 /// Sources of the two documents of the count-objective fixture. A (clean count 2, time 5) is drawn
-/// on the direct branch and B (one gold fact, time 8) on the own branch. An exhaustive A has two
-/// gold facts and its complete document is scored with log r = `LOG_R`; a partial A has one gold
-/// fact and its observed event is scored (H051). A's first gold slot carries two alternatives.
+/// on the direct branch; B (one gold fact, time 8) on the own branch when exhaustive and on the
+/// direct term when partial (partial documents have no own branch, design §24.2). An exhaustive A
+/// has two gold facts and its complete document is scored with log r = `LOG_R`; a partial A has one
+/// gold fact. A partial document keeps its count at H and materialises exactly its labelled slots,
+/// corrupted at its time from their first alternative. A's first gold slot carries two alternatives.
 #[derive(Clone,Copy,Debug)]
 struct CountRoles {a_exhaustive:bool,b_exhaustive:bool}
 const PARTIAL_DIRECT:CountRoles=CountRoles{a_exhaustive:false,b_exhaustive:true};
@@ -1800,8 +1923,9 @@ fn enumerated_observed_nll(inputs:&CountInputs,alternatives:&[Vec<Vec<f64>>],min
 /// One H049 attached pass of documents A and B (`CountRoles`) on `packed` (one row) or separate
 /// rows; separate rows have different slot-set sizes, so row 1 carries padding owners. Checks each
 /// document's observed NLL against the enumeration, the direct and own loss values against the
-/// H051 objective, the count network's gradient against the enumerated observed-event gradient
-/// of the exhaustive documents alone (H050), and the intrinsic flows against autodiff.
+/// objective (partial documents: K/N times the observed NLL at the projected state), the count
+/// network's gradient against the enumerated observed-event gradient of the exhaustive documents
+/// alone (H050), and the intrinsic flows against autodiff.
 fn count_objective_case(head:&TripletDenoiser,device:&Device,packed:bool,roles:CountRoles)->CountCase{
     const WIDTH:usize=4;
     let token=|document:usize,position:usize|(0..WIDTH).map(move|k|((document*7+position*3+k) as f32*0.41).sin());
@@ -1827,18 +1951,21 @@ fn count_objective_case(head:&TripletDenoiser,device:&Device,packed:bool,roles:C
     let mut counts=(0..rows).map(|_|Vec::new()).collect::<Vec<Vec<DocumentCount>>>();
     for (index,&(row,_,_)) in documents.iter().enumerate() {
         let mut count=DocumentCount::hidden(3,vec![0.3*(index as f32+1.0);WIDTH],2,keys[index]).unwrap();
-        count.state=count.state.corrupt(clean[index],times[index],&mut CountRandom::new(keys[index],9,COUNT_CORRUPTION_PURPOSE,times[index])).unwrap();
+        if exhaustive[index] {
+            count.state=count.state.corrupt(clean[index],times[index],&mut CountRandom::new(keys[index],9,COUNT_CORRUPTION_PURPOSE,times[index])).unwrap();
+        }
         counts[row].push(count);
     }
-    // As in production, the attached set reaches C only where the complete document is scored.
+    // As in production, the attached set reaches C only where the complete document is scored; a
+    // partial document materialises exactly its L labelled slots with its count at H.
     let scored=[if roles.a_exhaustive {clean[0]} else {facts[0]},facts[1]];
     let sizes=documents.iter().enumerate().fold((0..rows).map(|_|Vec::new()).collect::<Vec<Vec<SetSize>>>(),|mut sizes,(index,&(row,document,_))|{
-        let size=SetSize::of(&counts[row][document].state);sizes[row].push(SetSize{size:size.size.max(scored[index]),..size});sizes});
+        let size=SetSize::of(&counts[row][document].state);
+        sizes[row].push(if exhaustive[index] {SetSize{size:size.size.max(scored[index]),..size}}
+            else {SetSize{size:size.size.max(facts[index]),materialised:facts[index]}});sizes});
     let sets=set_source.sets(sizes).unwrap();
-    let state=sets.hidden_state(&set_source).unwrap();
     let relations=relation_vectors(2,WIDTH,device);
     let cache=head.prepare(context.h_final.clone(),context.h_final.clone(),&layout);
-    let step=head.step(&sets.plan,&sets.slots,&cache,&sets.context,&relations,&sets.domains,&state,&sets.reference,None).unwrap();
     let fact=|row:usize,document:usize,subject:(usize,usize),object:(usize,usize)|{
         let mut alternatives=BTreeSet::new();
         for s in sets.context.span_endpoints(row,document,subject.0,subject.1){for o in sets.context.span_endpoints(row,document,object.0,object.1){
@@ -1858,6 +1985,18 @@ fn count_objective_case(head:&TripletDenoiser,device:&Device,packed:bool,roles:C
     for (&(row,document,_),slots) in documents.iter().zip(&gold_slots) {
         for (slot,alternatives) in slots.iter().enumerate() {gold.push(sets.owner(row,document,slot).unwrap(),alternatives,false);}
     }
+    // The shown state: a partial document's labelled slots at its time; every other slot at H.
+    let mut shown=vec![None;sets.owners()];let mut shown_times=vec![TRAINING_TIMES;sets.owners()];
+    let mut shown_keys=(0..rows).map(|_|Vec::new()).collect::<Vec<Vec<u64>>>();
+    for (index,(&(row,document,_),slots)) in documents.iter().zip(&gold_slots).enumerate() {
+        shown_keys[row].push(keys[index]);
+        if exhaustive[index] {continue;}
+        for (slot,alternatives) in slots.iter().enumerate() {
+            let owner=sets.owner(row,document,slot).unwrap();shown[owner]=Some(assignment(&alternatives[0]));shown_times[owner]=times[index];
+        }
+    }
+    let state=FieldState::corrupt(&sets.plan,&sets.domains,&sets.reference,2,0,&shown,&shown_times,&shown_keys,9,44).unwrap();
+    let step=head.step(&sets.plan,&sets.slots,&cache,&sets.context,&relations,&sets.domains,&state,&sets.reference,None).unwrap();
     // X of an exhaustive A: the first alternative of each gold slot (C = L).
     let mut direct=vec![None;sets.owners()];
     if roles.a_exhaustive {
@@ -1866,13 +2005,14 @@ fn count_objective_case(head:&TripletDenoiser,device:&Device,packed:bool,roles:C
     let (complete,complete_bytes)=step.positive_raw_events(&direct,&sets.reference).unwrap();
     let terms=[count::CountTerm{row:a.0,document:a.1,direct:true,complete:roles.a_exhaustive.then_some((clean[0],LOG_R)),
             facts:facts[0],exhaustive:exhaustive[0]},
-        count::CountTerm{row:b.0,document:b.1,direct:false,complete:None,facts:facts[1],exhaustive:exhaustive[1]}];
+        count::CountTerm{row:b.0,document:b.1,direct:!exhaustive[1],complete:None,facts:facts[1],exhaustive:exhaustive[1]}];
     let network=CountNetwork::initial(WIDTH,step.prepared().root_states(),5);
     let mut update=crate::train::count_network::CountUpdate::default();
     let gold_tensors=gold.tensors(device);
     let objective=count::count_objective(&step,&sets,&terms,&counts,&network,(&complete,&complete_bytes),
         (&gold_tensors,&gold.bytes),2,true,&mut update).unwrap();
-    // Enumerated reference (share 2/N = 1): single-alternative event factors scored one by one.
+    // Enumerated reference (share 2/N = 1 on exhaustive, 1/N = 1/2 on partial documents):
+    // single-alternative event factors scored one by one.
     // Raw alternatives that name the same canonical source value are one event, scored once.
     let roots=step.prepared().root_states();let steps=TRAINING_TIMES as f64;
     let factor=|row:usize,document:usize,slot:usize,alternative:&RawAlternative|{
@@ -1899,7 +2039,11 @@ fn count_objective_case(head:&TripletDenoiser,device:&Device,packed:bool,roles:C
         let observed=enumerated_observed_nll(inputs,&alternatives,event.min,event.max);
         let values=objective.values[index];
         assert!((values.observed-observed).abs()<=1e-5*(1.0+observed.abs()),"{roles:?} document {index}: observed NLL {} != enumeration {observed}",values.observed);
-        let weight=if term.direct {steps} else {1.0};
+        if !term.exhaustive {
+            assert_eq!(inputs.materialised(),term.facts,"a partial document materialises exactly its labelled slots");
+            assert!(inputs.count_evidence.iter().all(|&value|value==inputs.count_evidence[0]),"a partial document's count has no observation");
+        }
+        let weight=(if term.exhaustive {1.0} else {0.5})*(if term.direct {steps} else {1.0});
         match term.complete {
             Some((clean,log_r))=>{
                 let prefix=alternatives.iter().map(|slot|slot[0].clone()).collect::<Vec<_>>();
