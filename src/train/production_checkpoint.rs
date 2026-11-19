@@ -41,14 +41,15 @@ impl Optimizer for SoftMaskAdamW {
     }
     fn to_device<const D: usize>(state: Self::State<D>, device: &Device) -> Self::State<D> { AdamW::to_device(state, device) }
 }
+/// The seven soft-mask parameters of the denoiser (S1 Eq.(3) scalars and the soft-evidence strengths).
+static SOFT_MASK: LazyLock<ParamGroup> = LazyLock::new(|| ParamGroup::from_regex(
+    r"^denoiser\.(soft_mask_relation\.[0-2]|soft_mask_endpoint\.[0-2]|soft_evidence)$"
+).expect("soft-mask parameter paths"));
 /// Install parameter groups before loading moments, so a native resume preserves every clock.
 pub fn production_optimizer(config: &crate::config::OptimizerConfig) -> ModuleOptimizer {
     let adam = AdamWConfig::new().with_beta_1(config.beta_1 as f32).with_beta_2(config.beta_2 as f32)
         .with_epsilon(config.epsilon as f32).with_weight_decay(config.weight_decay as f32);
     let optimizer = adam.init();
-    static SOFT_MASK: LazyLock<ParamGroup> = LazyLock::new(|| ParamGroup::from_regex(
-        r"^denoiser\.(soft_mask_relation\.[0-2]|soft_mask_endpoint\.[0-2]|soft_evidence)$"
-    ).expect("soft-mask parameter paths"));
     let optimizer = optimizer.with_group((*SOFT_MASK).clone(), SoftMaskAdamW(adam.clone().with_weight_decay(0.0).build(),
         config.soft_mask_learning_rate / config.learning_rate), None);
     if !config.lngram_tables_reference_rule { return optimizer; }
@@ -270,6 +271,31 @@ fn write_optimizer_inventory_with_weights(
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The soft-mask group holds exactly the denoiser's six λ scalars and two-entry κ.
+    #[test]
+    fn soft_mask_group_holds_exactly_the_soft_mask_parameters_cpu() {
+        use burn::module::{Module, ModuleVisitor, Param};
+        struct Paths {path: Vec<String>, matched: Vec<String>, total: usize}
+        impl ModuleVisitor for Paths {
+            fn enter_module(&mut self, name: &str, _: &str) { self.path.push(name.to_string()); }
+            fn exit_module(&mut self, _: &str, _: &str) { self.path.pop(); }
+            fn visit_float<const D: usize>(&mut self, param: &Param<Tensor<D>>) {
+                self.total += 1;
+                let path = self.path.join(".");
+                if SOFT_MASK.matches(&param.id, Some(&path)) { self.matched.push(path); }
+            }
+        }
+        let device = Device::ndarray();
+        let denoiser = dre_relations::triplet_head::TripletDenoiserConfig::new().with_hidden(4).with_heads(1).with_head_dim(4)
+            .with_graph_hidden(4).with_circuit_states(2).with_slot_chunk(2).init(&device);
+        let mut paths = Paths {path: vec!["denoiser".into()], matched: Vec::new(), total: 0};
+        denoiser.visit(&mut paths);
+        paths.matched.sort();
+        assert_eq!(paths.matched, ["denoiser.soft_evidence", "denoiser.soft_mask_endpoint.0", "denoiser.soft_mask_endpoint.1",
+            "denoiser.soft_mask_endpoint.2", "denoiser.soft_mask_relation.0", "denoiser.soft_mask_relation.1",
+            "denoiser.soft_mask_relation.2"]);
+        assert!(paths.total > 7);
+    }
     use burn::nn::LinearConfig;
     use burn::optim::GradientsParams;
     use serde_json::json;
