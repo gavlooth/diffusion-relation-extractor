@@ -15,34 +15,40 @@ pub(super) const TRAINING_TIMES: usize = dre_relations::triplet_head::TRIPLET_ST
 pub(super) enum DenoisingMetric {
     Objective, KnownTargets, InvalidDraws, TotalDraws, CoverageLoss, NegativeLoss,
     SameEntityLoss, DuplicateLoss, EvidenceLoss, QueryRows, DetachedPasses,
-    ProbabilityClamps, SelfConditionedDocuments, CompletionEntropy,
-    CompleteCe, ObservedCe, CompleteLoss, ObservedLoss, PositiveObservedCe,
-    EmptyObservedCe, CompleteMinusObservedCe, PositiveTargets, EmptyTargets,
-    UnknownSlots, PartialNegativeLoss, SourceFalseLoss, Count,
+    ProbabilityClamps, SoftMaskedDocuments, CompletionEntropy, StepCe, StepLoss,
+    ExhaustiveStepCe, PartialStepCe, NoiseIndex, StepFields, RevealedFields, TargetFields,
+    Rows, PositiveTargets, EmptyTargets, UnknownSlots, PartialNegativeLoss, SourceFalseLoss,
+    Microbatches, SoftEvidenceRelation, SoftEvidenceEndpoint, Count,
 }
-/// Logged per-update sums divided by logical documents. `completion_entropy` is the sampled
-/// whole-document -log r of the one completion actually drawn per exhaustive document (partial
-/// documents draw none), not a per-slot or exact entropy. `complete_ce` and
-/// `complete_minus_observed_ce` cover the documents whose complete document is scored (exhaustive
-/// sources); the difference includes the cost of naming one gold mention alternative.
-/// `complete_loss` is K*complete CE + log r on those documents and `observed_loss` is K*observed
-/// CE on partial documents (design §24.2); their sum is the denoising loss.
-/// `self_conditioned_documents` counts documents whose attached pass read the previous pass's
-/// marginals (the others read the zero input).
+/// Logged per-update sums. Document terms are divided by logical documents; counts are plain
+/// sums. `completion_entropy` is the sampled -log r of the one alias completion drawn per
+/// document (labelled slots only on partial documents), not an exact entropy. `step_ce` is the
+/// step's event NLL -log P(x_0,R_j | x_j, m) and `step_loss` is K times it; their split by
+/// inventory kind is `exhaustive_step_ce`/`partial_step_ce`. `noise_index` sums the drawn j;
+/// `step_fields` counts the fields revealed by the step (R_j), `revealed_fields` the gold fields
+/// revealed in x_j and `target_fields` every gold field put through the masked process.
+/// `soft_masked_documents` counts documents whose attached pass read a first pass's soft mask
+/// (the others read no soft input). `soft_evidence_*` are the learned soft-evidence strengths κ
+/// summed over microbatches (divide by `microbatches`).
 const METRIC_NAMES: [&str; DenoisingMetric::Count as usize] = [
     "main_objective", "known_targets", "invalid_draws", "total_draws", "coverage_loss",
     "negative_tuple_complement_loss", "same_entity_loss", "duplicate_loss", "evidence_loss",
     "executed_query_rows", "detached_passes", "draw_probability_roundoff_clamps",
-    "self_conditioned_documents", "completion_entropy", "complete_ce", "observed_ce",
-    "complete_loss", "observed_loss", "positive_observed_ce", "conditional_empty_observed_ce",
-    "complete_minus_observed_ce", "positive_targets", "empty_targets", "unknown_slots",
-    "explicit_partial_negative_loss", "source_false_loss",
+    "soft_masked_documents", "completion_entropy", "step_ce", "step_loss",
+    "exhaustive_step_ce", "partial_step_ce", "noise_index", "step_fields", "revealed_fields",
+    "target_fields", "rows", "positive_targets", "empty_targets", "unknown_slots",
+    "explicit_partial_negative_loss", "source_false_loss", "microbatches",
+    "soft_evidence_relation", "soft_evidence_endpoint",
 ];
+/// Per field R, SS, SE, OS, OE: revealed fields of the attached rows, soft-masked hidden fields,
+/// and over those the sums of the soft-mask strength λ and of the soft mask's entropy.
 pub(super) const METRIC_FIELD_START: usize = DenoisingMetric::Count as usize;
-pub(super) const METRIC_TIME_START: usize = METRIC_FIELD_START + 2 * 5;
-pub(super) const METRIC_TIME_LOSS_START: usize = METRIC_TIME_START + 5 * 3;
-pub(super) const METRIC_TIME_LOSS_FIELDS: usize = 7;
+pub(super) const METRIC_FIELD_BLOCKS: usize = 4;
+pub(super) const METRIC_TIME_LOSS_START: usize = METRIC_FIELD_START + METRIC_FIELD_BLOCKS * 5;
+pub(super) const METRIC_TIME_LOSS_FIELDS: usize = 6;
 pub(super) const JOINT_METRIC_WIDTH: usize = METRIC_TIME_LOSS_START + TRAINING_TIMES * METRIC_TIME_LOSS_FIELDS;
+
+pub(super) fn field_metric_index(block: usize, field: usize) -> usize { METRIC_FIELD_START + block * 5 + field }
 
 pub(super) fn time_loss_metric_index(target: usize, field: usize) -> usize {
     METRIC_TIME_LOSS_START + (target - 1) * METRIC_TIME_LOSS_FIELDS + field
@@ -54,34 +60,43 @@ pub(super) fn accumulate_denoising_metrics(sum: &mut [f64], values: &[f32]) {
 }
 
 pub(super) fn denoising_values_report<T: Copy + Into<f64>>(v: &[T]) -> Value {
+    let value = |index: usize| Into::<f64>::into(v[index]);
     let mut report = serde_json::Map::new();
     for (index, name) in METRIC_NAMES.iter().enumerate() {
-        report.insert((*name).into(), json!(Into::<f64>::into(v[index])));
+        report.insert((*name).into(), json!(value(index)));
     }
-    let rows = Into::<f64>::into(v[DenoisingMetric::QueryRows as usize]).max(1.0);
-    for (field, name) in ["field_visibility", "field_entropy"].into_iter().enumerate() {
-        report.insert(name.into(), json!((0..5).map(|f|
-            Into::<f64>::into(v[METRIC_FIELD_START + field * 5 + f]) / rows).collect::<Vec<_>>()));
+    let rows = value(DenoisingMetric::QueryRows as usize).max(1.0);
+    let ratio = |sum: f64, count: f64| (count > 0.0).then(|| sum / count);
+    report.insert("field_revealed_fraction".into(), json!((0..5).map(|f| value(field_metric_index(0, f)) / rows).collect::<Vec<_>>()));
+    report.insert("field_soft_masked_fraction".into(), json!((0..5).map(|f| value(field_metric_index(1, f)) / rows).collect::<Vec<_>>()));
+    for (block, name) in [(2, "field_soft_mask_strength"), (3, "field_soft_mask_entropy")] {
+        report.insert(name.into(), json!((0..5).map(|f| ratio(value(field_metric_index(block, f)), value(field_metric_index(1, f)))).collect::<Vec<_>>()));
+        let family = |fields: std::ops::Range<usize>| ratio(fields.clone().map(|f| value(field_metric_index(block, f))).sum(),
+            fields.map(|f| value(field_metric_index(1, f))).sum());
+        report.insert(format!("{name}_by_family"), json!({"relation": family(0..1), "endpoint": family(1..5)}));
     }
-    report.insert("field_time_inputs".into(), json!((0..5).map(|field| (0..3).map(|coordinate|
-        Into::<f64>::into(v[METRIC_TIME_START + field * 3 + coordinate]) / rows).collect::<Vec<_>>()).collect::<Vec<_>>()));
+    let microbatches = value(DenoisingMetric::Microbatches as usize);
+    report.insert("soft_evidence_strength".into(), json!({
+        "relation": ratio(value(DenoisingMetric::SoftEvidenceRelation as usize), microbatches),
+        "endpoint": ratio(value(DenoisingMetric::SoftEvidenceEndpoint as usize), microbatches)}));
+    let documents = (1..=TRAINING_TIMES).map(|target| value(time_loss_metric_index(target, 0))).sum::<f64>();
+    report.insert("soft_masked_share".into(), json!(ratio(value(DenoisingMetric::SoftMaskedDocuments as usize), documents)));
+    report.insert("noise_index_mean".into(), json!(ratio(value(DenoisingMetric::NoiseIndex as usize), documents)));
     report.insert("loss_by_noise".into(), json!((1..=TRAINING_TIMES).map(|target| (0..METRIC_TIME_LOSS_FIELDS).map(|field|
-        Into::<f64>::into(v[time_loss_metric_index(target, field)])).collect::<Vec<_>>()).collect::<Vec<_>>()));
+        value(time_loss_metric_index(target, field))).collect::<Vec<_>>()).collect::<Vec<_>>()));
     Value::Object(report)
 }
 
 pub(super) fn denoising_report(values: &[f64; JOINT_METRIC_WIDTH]) -> Value {
     json!({"denoising_pass": denoising_values_report(values),
-        "main_objective_semantics": "document mean self-conditioning surrogate (design section 7): K*complete canonical document CE + frozen log r on exhaustive documents and K*observed canonical event CE at the projected state on partial documents (labelled slots only, count unobserved; design section 24.2, not the section 6 bound), at one forward state per document; the local inequality is proven, the trajectory bound of the recursive extractor is not",
-        "completion_semantics": "exhaustive documents only: detached all-hidden whole-document circuit conditioned jointly on B with gold facts on the prefix in fixed source order and C = L; canonical aliases and shared root summed; partial documents draw no completion",
+        "main_objective_semantics": "document mean of the masked step bound (soft_masked_diffusion_design.md B3, B5): K * -log P(x_0,R_j | x_j, m) + log r per document at one drawn time j, R_j the gold fields revealed by the step j -> j-1, revealed fields of x_j as exact evidence, every other hidden field summed by the circuit; partial documents put only their labelled slots through the masked process, unlabelled slots stay hidden throughout",
+        "completion_semantics": "both document kinds: one canonical alias per labelled gold slot from the detached all-hidden circuit conditioned on the gold event (exhaustive C = L, partial C >= L); unlabelled slots are never completed",
         "field_components": ["R", "SS", "SE", "OS", "OE"],
-        "field_time_coordinates": ["j/K", "a", "sigma"],
-        "training_passes": "one detached all-hidden completion call with 40 auxiliary proposals per slot (no gold matching); one detached self-conditioning pass at S_{j+1} (with extraction's phase-two extension) when some document reads the previous pass; exactly one attached denoiser pass at S_j",
-        "loss_by_noise_fields": ["documents", "self_conditioned_documents", "complete_ce", "observed_ce", "complete_loss_ce", "complete_loss_log_r", "observed_loss"],
-        "attribution_semantics": "positive and conditional EMPTY CE decompose observed CE; complete CE minus observed CE is latent-completion CE, not a gold assertion; no target-count normalization",
+        "training_passes": "one detached all-hidden call with 40 auxiliary proposals per slot; with probability soft_mask_probability (j < K) one detached first pass at x_j whose count-view marginals give the soft mask of the hidden fields of the rows; exactly one attached denoiser pass at x_j",
+        "loss_by_noise_fields": ["documents", "soft_masked_documents", "step_ce", "step_loss", "completion_log_r", "step_fields"],
         "auxiliary_semantics": "checked-negative weight1; coverage, evidence, same-entity and duplicate retain separate configured coefficients and independent masks; all outside the denoising loss",
-        "training_document_draw_values": "four little-endian u16 document-key chunks, target j, self-conditioning flag; then each real logical slot id and its ordered 15 actual field-time inputs",
-        "rng_identity": "document occurrence key, logical slot, semantic field, actual noise index and purpose; no physical padding identity"})
+        "training_document_draw_values": "four little-endian u16 document-key chunks, drawn j, soft-mask flag, then each real logical slot id and its five reveal times",
+        "rng_identity": "document occurrence key, logical slot, semantic field and purpose; no physical padding identity"})
 }
 
 pub(crate) struct JointObjective {

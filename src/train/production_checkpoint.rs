@@ -29,11 +29,28 @@ impl Optimizer for LngramTableAdamW {
     }
     fn to_device<const D: usize>(state: Self::State<D>, device: &Device) -> Self::State<D> { AdamW::to_device(state, device) }
 }
+/// The soft-mask scalars and soft-evidence strengths (S1 App. B.1): their own peak rate on the
+/// shared warmup and cosine schedule, no weight decay.
+#[derive(Clone)]
+struct SoftMaskAdamW(AdamW, f64);
+impl Optimizer for SoftMaskAdamW {
+    type State<const D: usize> = <AdamW as Optimizer>::State<D>;
+    fn step<const D: usize>(&self, lr: f64, tensor: Tensor<D>, grad: Tensor<D>,
+        state: Option<Self::State<D>>) -> (Tensor<D>, Option<Self::State<D>>) {
+        self.0.step(lr * self.1, tensor, grad, state)
+    }
+    fn to_device<const D: usize>(state: Self::State<D>, device: &Device) -> Self::State<D> { AdamW::to_device(state, device) }
+}
 /// Install parameter groups before loading moments, so a native resume preserves every clock.
 pub fn production_optimizer(config: &crate::config::OptimizerConfig) -> ModuleOptimizer {
     let adam = AdamWConfig::new().with_beta_1(config.beta_1 as f32).with_beta_2(config.beta_2 as f32)
         .with_epsilon(config.epsilon as f32).with_weight_decay(config.weight_decay as f32);
     let optimizer = adam.init();
+    static SOFT_MASK: LazyLock<ParamGroup> = LazyLock::new(|| ParamGroup::from_regex(
+        r"^denoiser\.(soft_mask_relation\.[0-2]|soft_mask_endpoint\.[0-2]|soft_evidence)$"
+    ).expect("soft-mask parameter paths"));
+    let optimizer = optimizer.with_group((*SOFT_MASK).clone(), SoftMaskAdamW(adam.clone().with_weight_decay(0.0).build(),
+        config.soft_mask_learning_rate / config.learning_rate), None);
     if !config.lngram_tables_reference_rule { return optimizer; }
     static TABLES: LazyLock<ParamGroup> = LazyLock::new(|| ParamGroup::from_regex(
         r"^encoder\.backbone\.stages\.[0-9]+\.operator\.Lngram\.tables\.[0-9]+\.weight$"

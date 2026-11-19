@@ -14,7 +14,7 @@ impl SmokeRoot {
         let requested=std::env::var_os("DRE_SMOKE_OUTPUT");
         let retain=requested.is_some();
         let path=requested.map(PathBuf::from).unwrap_or_else(||std::env::temp_dir().join(format!(
-            "dre-native-gaussian-smoke-{}-{}",std::process::id(),
+            "dre-native-soft-masked-smoke-{}-{}",std::process::id(),
             std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos())));
         std::fs::create_dir(&path).expect("smoke bundle root must be a new directory");
         let path=std::fs::canonicalize(path).unwrap();
@@ -27,13 +27,18 @@ impl Drop for SmokeRoot {
 
 fn source_path(root:&Path,name:&str)->String{root.join(name).to_string_lossy().into_owned()}
 
-fn zero_then_self_conditioned_seed(example:&ProductionExample)->u64 {
+/// A seed whose first update reads no soft input and whose second reads the first pass's soft
+/// mask on a state with at least one row (so the soft-mask scalars are on the gradient path).
+fn plain_then_soft_masked_seed(example:&ProductionExample,config:&RelationExtractorConfig)->u64 {
     let document=Document{example:0,row:0,document:0,first_token:0,queries:0..triplet_slot_count(example)};
-    (1..1024).find(|&seed|(0..2).all(|update|{
+    let facts=gold_identities(example,config).unwrap().len();
+    (1..4096).find(|&seed|(0..2).all(|update|{
         let key=source_key(example,update,0,seed);
-        let draw=training_draws(std::slice::from_ref(&document),&[vec![key]],seed,update)[0];
-        (2..TRAINING_TIMES).contains(&draw.target)&&draw.self_conditioned==(update==1)
-    })).expect("one replay seed selects the zero input followed by a self-conditioned forward pair")
+        let draw=training_draws(std::slice::from_ref(&document),&[vec![key]],seed,config.train.soft_mask_probability)[0];
+        let masked=MaskedDocument::draw(|slot,field|uniform_step(seed,key,slot,field,REVEAL_PURPOSE,TRAINING_TIMES),
+            facts,true,triplet_slot_count(example),draw.target);
+        (2..TRAINING_TIMES).contains(&draw.target)&&draw.soft_mask==(update==1)&&(update==0||masked.rows()>0)
+    })).expect("one replay seed selects a plain update followed by a soft-masked one")
 }
 
 fn assert_nonzero_gradient<const D:usize>(gradients:&GradientsParams,parameter:&Param<Tensor<D>>,name:&str){
@@ -60,9 +65,9 @@ fn production_update(model:RelationExtractor,config:&RelationExtractorConfig,exa
     assert!(total.is_finite());
     let values=host(objective.denoising_metrics.inner());
     assert!(values.iter().all(|v|v.is_finite()));
-    assert_eq!(values[DenoisingMetric::SelfConditionedDocuments as usize],if update==0{0.0}else{1.0});
-    // The completion call, then on the self-conditioned update the detached pass at S_{j+1}.
-    assert!(values[DenoisingMetric::DetachedPasses as usize]>=if update==0{1.0}else{2.0});
+    assert_eq!(values[DenoisingMetric::SoftMaskedDocuments as usize],if update==0{0.0}else{1.0});
+    // The all-hidden completion call, then on the soft-masked update the first pass at x_j.
+    assert_eq!(values[DenoisingMetric::DetachedPasses as usize],if update==0{1.0}else{2.0});
     // One known target per gold fact (0e6274d); call one draws 40 proposals per slot of its set,
     // which holds at least the gold prefix.
     let gold=gold_identities(example,config).unwrap().len();
@@ -83,10 +88,9 @@ fn production_update(model:RelationExtractor,config:&RelationExtractorConfig,exa
     assert_nonzero_gradient(&gradients,&model.denoiser.relation_head.weight,"relation circuit projection");
     assert_nonzero_gradient(&gradients,&model.encoder.embedding.table.weight,"640-wide source and definition encoder");
     if require_fresh_gradients {
-        assert_nonzero_gradient(&gradients,&model.denoiser.time_input.weight,"time input weight");
-        assert_nonzero_gradient(&gradients,model.denoiser.time_input.bias.as_ref().unwrap(),"time input bias");
-        assert_nonzero_gradient(&gradients,&model.denoiser.time_output.weight,"time output weight");
-        assert_nonzero_gradient(&gradients,model.denoiser.time_output.bias.as_ref().unwrap(),"time output bias");
+        for (index,parameter) in model.denoiser.soft_mask_relation.iter().chain(&model.denoiser.soft_mask_endpoint).enumerate() {
+            assert_nonzero_gradient(&gradients,parameter,&format!("soft-mask scalar {index}"));
+        }
         assert_nonzero_gradient(&gradients,&model.denoiser.inactive_endpoint,"inactive endpoint embeddings");
     }
     let (gradients,norm)=crate::train::production_gradient::clip_neural_gradients(&model,&model.denoiser.joint_circuit,
@@ -146,7 +150,7 @@ fn assert_no_intrinsic_adam(path:&Path,ids:[burn::module::ParamId;2]){
 
 #[test]
 #[ignore="Full native GPU smoke; requires DRE_TEST_GPU=1"]
-fn gaussian_diffusion_native_train_resume_extract_smoke_gpu(){
+fn soft_masked_diffusion_native_train_resume_extract_smoke_gpu(){
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
     assert_eq!(TRAINING_TIMES,12);
     let root=SmokeRoot::new();let plain=dre_core::gpu_device();let device=plain.clone().autodiff();
@@ -178,7 +182,7 @@ fn gaussian_diffusion_native_train_resume_extract_smoke_gpu(){
     std::fs::write(tokenizer_root.join(&tokenizer_config.model_file),&tokenizer_files.model_bytes).unwrap();
     let tokenizer_path=tokenizer_root.join("tokenizer.json");
     std::fs::write(&tokenizer_path,tokenizer_config.to_json()).unwrap();
-    let seed=zero_then_self_conditioned_seed(&example);
+    let seed=plain_then_soft_masked_seed(&example,&config);
     let production_options=ProductionOptions{
         prepared_root:root.path.join("prepared"),checked_root:root.path.join("checked"),tokenizer:tokenizer_path,
         output:root.path.join("native"),steps:100,training_tokens:1_000_000,batch_documents:1,batch_tokens:0,
@@ -188,7 +192,7 @@ fn gaussian_diffusion_native_train_resume_extract_smoke_gpu(){
         warmup_steps:config.train.optimizer.warmup_steps,freeze_encoder:false,trial:true,throughput_only:true,
         ..Default::default()
     };
-    let mut cli_training_options=production_options.clone();cli_training_options.output=root.path.join("cli-gaussian");
+    let mut cli_training_options=production_options.clone();cli_training_options.output=root.path.join("cli-soft-masked");
     std::fs::create_dir(&cli_training_options.output).unwrap();
     std::fs::write(root.path.join("train-options.json"),serde_json::to_vec_pretty(&cli_training_options).unwrap()).unwrap();
     let mut loader=Loader::new(production_options.loader_config(),&config.ontology).unwrap();
@@ -200,7 +204,7 @@ fn gaussian_diffusion_native_train_resume_extract_smoke_gpu(){
         "native_architecture":{"encoder_width":640,"head_width":512,"encoder_blocks":20},
         "train_cli":["--config",source_path(&root.path,"train-options.json"),"--stop-at-step","2"],
         "training_options":cli_training_options,
-        "extract_cli":["--bundle",source_path(&root.path,"cli-gaussian/latest"),"--schema",example.output_schema,
+        "extract_cli":["--bundle",source_path(&root.path,"cli-soft-masked/latest"),"--schema",example.output_schema,
             "--mode","proposed_entities","--input",source_path(&root.path,"document.txt"),"--source-id",example.record.id,
             "--report",source_path(&root.path,"cli-extract-report.json")]});
     std::fs::write(root.path.join("options.json"),serde_json::to_vec_pretty(&options).unwrap()).unwrap();
