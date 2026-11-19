@@ -1,6 +1,17 @@
 use super::*;
 use terminal::FinalFact;
-use dre_relations::field_state::{FieldReference,FieldState};
+use dre_relations::field_state::{FieldAssignment,FieldReference,MaskedState};
+/// One masked reverse step on a fixed slot set (owner = logical slot): each hidden field is
+/// revealed with probability 1/j and its value in `clean` (design §B4 step 3).
+fn reveal_step(state:&mut MaskedState,clean:&[Option<FieldAssignment>],key:u64,seed:u64,step:usize) {
+    for (owner,assignment) in clean.iter().enumerate() {
+        let Some(assignment)=assignment else {continue};
+        let values=state.canonical_assignment(owner,assignment).unwrap();
+        for (field,&value) in values.iter().enumerate() {
+            if state.revealed_indices()[owner][field].is_none()&&crate::counted::reveal_mark(seed,key,step,owner,field) {state.reveal(owner,field,value).unwrap();}
+        }
+    }
+}
 fn labels()->Vec<String>{vec!["NO_RELATION".into(),"redfm:R".into(),"redfm:S".into()]}
 /// The count at which the fixtures' facts hold their inclusion probability, under a count law
 /// certain of it: E[F1] of the top k is 2 Σ p / (k + COUNT), so every fact above about Σ p / COUNT
@@ -144,7 +155,7 @@ fn current_circuit_reorders_retained_facts_and_empty_without_a_scorer_gpu(){
     let cache=head.prepare(features.clone(),features,&layout);
     let reference=FieldReference::new(&plan,&context).unwrap();
     let domains=RelationDomains::all(&plan,3,0,&device);
-    let state=FieldState::hidden(&plan,&domains,&reference,3,0).unwrap();
+    let state=MaskedState::hidden(&plan,&domains,&reference,3,0).unwrap();
     let relations=Tensor::<2>::zeros([3,4],&device);
     let supplied=vec![vec![vec![[0,0,0,1]]]];
     let frame=head.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,Some(&supplied)).unwrap();
@@ -283,7 +294,6 @@ fn terminal_public_json_round_trip_scores_native_exact_selected_spans_cpu(){
         report.subject_span=wire.subject_span;report.object_span=wire.object_span;report}).collect();
     let extraction=Extraction{output,step_checks:Vec::new(),slots,input_ids:Vec::new(),
         integration_probe:None,
-        diffusion_times:Vec::new(),
         mode:ExtractionMode::ProposedEntities,average_refinement_steps:TRIPLET_STEPS as f64,slot_steps:vec![TRIPLET_STEPS],output_diagnostics:inventory.diagnostics,
         diagnostics:None,refinement:Default::default(),step_readouts:Vec::new()};
     assert_eq!(crate::eval::modes::extraction_counts(&example,&extraction,&config),[1,0,0]);
@@ -322,7 +332,7 @@ fn supplied_inventories_change_final_triplets_with_identical_neural_scores_and_s
     let run=|inventory:&[EntityMentions]|{
         let supplied=supplied_span_coordinates(&context,inventory).unwrap();
         let reference=FieldReference::new(&plan,&context).unwrap();
-        let mut state=FieldState::hidden(&plan,&domains,&reference,3,0).unwrap();
+        let mut state=MaskedState::hidden(&plan,&domains,&reference,3,0).unwrap();
         let mut pool=GpuCandidatePool::new(&plan,0,&device);
         let mut scores=Vec::new();
         for step in 0..TRIPLET_STEPS {
@@ -331,7 +341,7 @@ fn supplied_inventories_change_final_triplets_with_identical_neural_scores_and_s
             head.propose(&frame,&context,&mut pool,&[vec![419]],&[0,1],71,step,step+1==TRIPLET_STEPS).unwrap();
             if step+1<TRIPLET_STEPS{
                 let clean=frame.sample_clean_counted(&reference,&[vec![(0,2)]],&[vec![419]],&[0,1],71,step).unwrap();
-                state.bridge(&clean,&reference,&[TRIPLET_STEPS-step-1;2],&[vec![419]],71,step+1024).unwrap();
+                reveal_step(&mut state,&clean,419,71,step);
             }
         }
         let records=pool.materialize().unwrap();
@@ -349,7 +359,7 @@ fn supplied_inventories_change_final_triplets_with_identical_neural_scores_and_s
         chosen_c.iter().map(|(_,candidate)|candidate.value).collect::<Vec<_>>());
     let supplied=supplied_span_coordinates(&context,&[]).unwrap();
     let reference=FieldReference::new(&plan,&context).unwrap();
-    let state=FieldState::hidden(&plan,&domains,&reference,3,0).unwrap();
+    let state=MaskedState::hidden(&plan,&domains,&reference,3,0).unwrap();
     let mut pool=GpuCandidatePool::new(&plan,0,&device);
     let frame=head.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,Some(&supplied)).unwrap();
     let feedback=head.propose(&frame,&context,&mut pool,&[vec![419]],&[0,1],71,TRIPLET_STEPS-1,true).unwrap();
@@ -385,7 +395,7 @@ fn tiny_raw_document_training_step_then_shared_state_grounded_extraction_gpu(){
     let cache=head.prepare(features.clone(),features.clone(),&layout);
     let domains=RelationDomains::all(&plan,3,0,&device);
     let reference=FieldReference::new(&plan,&context).unwrap();
-    let state=FieldState::hidden(&plan,&domains,&reference,3,0).unwrap();
+    let state=MaskedState::hidden(&plan,&domains,&reference,3,0).unwrap();
     // Query 1 is unknown and integrated out of this document event. Gold is
     // used only in the loss, never as a recurrent input or supplied inventory.
     let gold=JointGoldEvents::from_host(vec![0],vec![2,0,0,1,1],vec![0],vec![true;5],1,&device);
@@ -425,7 +435,7 @@ fn tiny_raw_document_training_step_then_shared_state_grounded_extraction_gpu(){
         EntityMentions{id:"object".into(),mentions:vec![SpanInput{start_byte:4,end_byte:8}]}];
     let supplied=supplied_span_coordinates(&context,&entities).unwrap();
     let reference=FieldReference::new(&plan,&context).unwrap();
-    let mut state=FieldState::hidden(&plan,&domains,&reference,3,0).unwrap();
+    let mut state=MaskedState::hidden(&plan,&domains,&reference,3,0).unwrap();
     let mut pool=GpuCandidatePool::new(&plan,0,&plain);
     let mut terminal=None;
     for step in 0..TRIPLET_STEPS {
@@ -438,7 +448,7 @@ fn tiny_raw_document_training_step_then_shared_state_grounded_extraction_gpu(){
             terminal=Some((frame,scores));
         }else{
             let clean=frame.sample_clean_counted(&reference,&[vec![(0,2)]],&[vec![1019]],&[0,1],29,step).unwrap();
-            state.bridge(&clean,&reference,&[TRIPLET_STEPS-step-1;2],&[vec![1019]],29,step+1024).unwrap();
+            reveal_step(&mut state,&clean,1019,29,step);
         }
     }
     let (frame,scores)=terminal.unwrap();

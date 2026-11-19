@@ -1,21 +1,24 @@
 //! Source-anchored whole-triplet extraction.
 //!
-//! Encode immutable source bytes once and reverse twelve Gaussian annotation-noise levels along
-//! `readout_trajectories` independent trajectories. Circuit samples remain revisable proposals;
-//! the output reads each proposed fact by its inclusion probability under the final circuit with
-//! its count node, averaged over the trajectories, and emits the top k with the k of largest
-//! expected F1 (design §24.3), the same rule at every recorded call.
+//! Encode immutable source bytes once and run the soft-masked reverse process
+//! (docs/soft_masked_diffusion_design.md §B4) for twelve calls along `readout_trajectories`
+//! independent trajectories. Every call starts from its trajectory's state (revealed fields, and
+//! hidden fields seen through the previous call's soft mask), draws one document jointly from the
+//! circuit, reveals hidden fields at the masked schedule's rate with their drawn values and gives
+//! the next call its circuit marginals as the soft mask. Circuit samples are proposals; the output
+//! reads each proposed fact by its inclusion probability under the call's circuit with its count
+//! node, averaged over the trajectories, and emits the top k with the k of largest expected F1
+//! (design §24.3), the same rule at every recorded call.
 //! Native schemas and supplied per-call ontologies encode relation names and definitions
 //! with the source encoder once; all steps and terminal consumers share those vectors.
 use std::{collections::{BTreeMap,BTreeSet},fmt,path::Path};
 use burn::prelude::*;
 use dre_core::{BatchLayout,DocumentLayout,gpu_device};
 use dre_relations::{SourcePointerContext,SlotPlan};
-use dre_relations::count_field::CountRandom;
-use dre_relations::field_state::{FieldAssignment,FieldState};
+use dre_relations::field_state::MaskedState;
 use dre_relations::triplet::{TripletCandidate,TripletValue,probability_with_roundoff};
-use dre_relations::triplet_head::{TripletDenoiserConfig,TripletStep,TRIPLET_STEPS};
-use crate::counted::{CountedFrame,DocumentCount,PreviousCall,SetSize,SetSource,SlotSets,count_draws,extended_sizes,reverse_call};
+use dre_relations::triplet_head::{TripletDenoiserConfig,TripletSourceCache,TripletStep,TRIPLET_STEPS};
+use crate::counted::{CountedFrame,DocumentCount,SetSize,SetSource,SlotSets,count_draws,extended_sizes,reverse_call};
 use crate::train::count_network::{CountNetwork,pooled_document_features};
 use dre_relations::triplet_head::GpuCandidatePool;
 use dre_relations::same_entity::{LinkMention,PreparedLinkMentions};
@@ -26,7 +29,7 @@ use serde::{Deserialize,Serialize};
 use crate::{config::RelationExtractorConfig,model::RelationExtractor,text::TokenizedSource};
 use crate::train::checkpoint_bundle::{BundleError,BundleManifest,load_bundle};
 use crate::train::production_data::ProductionExample;
-use crate::train::production_loop::gold_likelihood::{DocumentGoldLikelihood,GoldLikelihoodRun,StateStatistics};
+use crate::train::production_loop::gold_likelihood::{DocumentGoldLikelihood,GoldLikelihoodRun};
 mod steps;
 mod terminal;
 mod selection;
@@ -36,20 +39,9 @@ mod count_score;
 mod inclusion;
 pub use count_score::DocumentCountScore;
 #[cfg(test)] pub(crate) mod integration_probe;
-pub use steps::{RefinementDiagnostics,StepReadout,StepFact,StepStatistics};
+pub use steps::{RefinementDiagnostics,SoftMaskFamily,SoftMaskStatistics,StepReadout,StepFact,StepStatistics};
 use terminal::{FinalFact,Inventory};
 #[cfg(test)] mod tests;
-
-/// Keyed streams of the D6 sampler comparison's forward state (count and slot noise).
-const SAMPLER_FORWARD_PURPOSE:usize=77;
-
-/// Statistics of one call's state for the D6 sampler comparison, single-document sets only.
-fn state_statistics(state:&FieldState,sets:&SlotSets,no_relation:usize,count_mean:f64)->Result<StateStatistics,ExtractError> {
-    let materialised=sets.sizes[0][0].materialised;
-    let map=state.relation_log_z().argmax(2).to_data().try_to_vec_as::<i64>().map_err(|error|ExtractError::Output(error.to_string()))?;
-    let map_positive=(0..materialised).filter(|&slot|sets.owner(0,0,slot).is_some_and(|owner|map[owner]!=no_relation as i64)).count();
-    Ok(StateStatistics{materialised,map_positive,count_mean})
-}
 
 #[derive(Debug,Clone,Copy,PartialEq,Eq,Serialize,Deserialize)]
 #[serde(rename_all="snake_case")]
@@ -78,7 +70,6 @@ pub struct Extraction {
     pub input_ids:Vec<u32>,pub mode:ExtractionMode,
     pub average_refinement_steps:f64,pub slot_steps:Vec<usize>,pub output_diagnostics:OutputDiagnostics,
     pub diagnostics:Option<ExtractionDiagnostics>,pub refinement:RefinementDiagnostics,pub step_readouts:Vec<StepReadout>,
-    pub diffusion_times:Vec<Vec<[usize;5]>>,
     #[cfg(test)]
     pub(crate) integration_probe:Option<integration_probe::Probe>,
 }
@@ -122,7 +113,7 @@ pub struct ExtractionReport<'a> {
     pub slots:&'a [SlotReport],pub mode:ExtractionMode,pub average_refinement_steps:f64,pub slot_steps:&'a [usize],
     pub calibration_status:&'a str,pub output_diagnostics:OutputDiagnostics,pub refinement:serde_json::Value,
     #[serde(skip_serializing_if="Option::is_none")]pub learned_heads:Option<&'a ExtractionDiagnostics>,
-    pub call_readouts:&'a [StepReadout],pub diffusion_times:&'a [Vec<[usize;5]>],
+    pub call_readouts:&'a [StepReadout],
 }
 #[derive(Debug)]
 pub enum ExtractError {
@@ -331,8 +322,8 @@ impl Extractor {
         let encode_phase=phase("extract_encode");
         let encoded=self.model.encode(&input_ids,&layout);
         let prior=self.model.prepare_source_prior(encoded.h_final.clone(),&layout);
-        // H049 (design §23): Q is the layout capacity, the support of the count field. Each call's
-        // slot set is the count state's materialised prefix (phase 2 adds slots up to C*).
+        // Q is the layout capacity, the support of the count node (design §B6). Each call's slot set
+        // holds the slots up to the count's upper limit; phase 2 adds slots up to C*.
         let capacity=TripletDenoiserConfig::query_count(t);
         let source_plan=SlotPlan::queries(&layout.host,&[vec![1]]).map_err(|e|ExtractError::Output(e.to_string()))?;
         let offsets:Vec<_>=tokenized.tokens().iter().map(|token|(token.raw.start(),token.raw.end())).collect();
@@ -350,19 +341,18 @@ impl Extractor {
         let set_source=SetSource{layout:&layout.host,source:&source_context,allowed:vec![(0,0,ontology.allowed.clone())],
             labels:ontology.labels.len(),no_relation:ontology.no_relation,device:self.device.clone()};
         // Independent reverse trajectories (design §24.3), keyed by the document and their index;
-        // trajectory 0 keeps the document key of a single-trajectory extraction.
+        // trajectory 0 keeps the document key of a single-trajectory extraction. Call one sees every
+        // field hidden without a soft mask: one placeholder slot and no rows.
         let mut chains=(0..self.config.guidance.readout_trajectories).map(|trajectory|{
             let mut bytes=identity.to_vec();if trajectory>0 {bytes.extend_from_slice(&(trajectory as u64).to_le_bytes());}
             let key=u64::from_le_bytes(sha256(&bytes)[..8].try_into().expect("eight hash bytes"));
             let key=if trajectory==0 {u64::from_le_bytes(identity[..8].try_into().expect("eight hash bytes"))} else {key};
-            let counts=vec![vec![DocumentCount::hidden(capacity,features.clone(),t,key).map_err(ExtractError::Output)?]];
-            let sets=set_source.sets(vec![vec![SetSize::of(&counts[0][0].state)]]).map_err(ExtractError::Output)?;
+            let sets=set_source.sets(vec![vec![SetSize{size:1,rows:0}]]).map_err(ExtractError::Output)?;
             let state=sets.hidden_state(&set_source).map_err(ExtractError::Output)?;
             let pool=GpuCandidatePool::new(&sets.plan,ontology.no_relation,&self.device);
-            Ok(Chain{keys:vec![vec![key]],counts,sets,state,pool,previous:None,dropped:Vec::new()})
+            Ok(Chain{keys:vec![vec![key]],counts:vec![vec![DocumentCount::new(capacity,features.clone(),t,key)]],sets,state,pool,dropped:Vec::new()})
         }).collect::<Result<Vec<_>,ExtractError>>()?;
         let mut step_checks=Vec::with_capacity(TRIPLET_STEPS);let mut readouts=Vec::new();
-        let mut diffusion_times=Vec::with_capacity(TRIPLET_STEPS);
         let mut refinement=RefinementDiagnostics::default();
         let mut slot_calls=vec![0usize;capacity];
         let mut terminal=None;let mut terminal_calls=None;
@@ -373,38 +363,30 @@ impl Extractor {
             Some(oracle::OracleInventory::new(gold.ok_or_else(||ExtractError::Output("gold oracle requires a validation example".into()))?,
                 &self.config,&source_context)?)
         }else{None};
+        let supplied=supplied.as_deref();
         for step in 0..TRIPLET_STEPS {
             let last=step+1==TRIPLET_STEPS;
             // A call's fact readout (and its readout extension) is computed where it is reported: the
             // last call, and the first call when readouts are recorded (D9 compares the two). The
             // reverse step reads neither, so the chain does not depend on which calls are read.
             let read=last||(step==0&&(self.record_step_readouts||gold.is_some()));
-            diffusion_times.push(chains[0].state.field_times());
             let mut calls=Vec::with_capacity(chains.len());
             for (trajectory,chain) in chains.iter_mut().enumerate() {
                 let call_phase=phase("extract_call_forward");
-                cache.reset_slot_metadata();
-                // S1 self-conditioning (design §7): each call reads its own trajectory's previous call's
-                // circuit marginals as a separate query input; call one reads none.
-                let frame=self.model.denoiser.step_with(&chain.sets.plan,&chain.sets.slots,&cache,&chain.sets.context,relations,&chain.sets.domains,
-                    &chain.state,&chain.sets.reference,supplied.as_deref(),chain.previous.as_ref().map(|call|call.on(&chain.sets)).as_ref())
-                    .map_err(ExtractError::Output)?;
-                let materialised=chain.sets.sizes[0][0].materialised;
-                let mut counted=CountedFrame::new(frame,&chain.sets,&chain.counts,&self.count_network).map_err(ExtractError::Output)?;
-                let draws=count_draws(&counted.posteriors,&chain.counts,seed).map_err(ExtractError::Output)?;
+                // One pass at the trajectory's state: revealed fields as hard evidence, hidden fields
+                // through the previous call's soft mask (none at call one), design §B4 step 1.
+                let rows=chain.sets.sizes[0][0].rows;
+                let mut counted=self.counted_call(&mut cache,relations,&chain.sets,&chain.state,&chain.counts,supplied)?;
+                let draws=count_draws(&counted.posteriors,&chain.counts,seed,step).map_err(ExtractError::Output)?;
                 drop(call_phase);
                 let drawn=draws[0][0].1;
-                // Phase 2: slots M..C* join this call without a state; materialised slots do not read them.
-                // The count law is read again on the extended frame, so the call's view, readout and
-                // diagnostics combine it with slot factors of one frame.
+                // Phase 2: slots up to C* join this call without a row. The count law is read again on
+                // the extended frame, so the call's view, readout, joint draw and diagnostics combine it
+                // with slot factors of one frame.
                 if let Some(sizes)=extended_sizes(&chain.sets,&[vec![drawn]]) {
                     let _phase=phase("extract_phase_two_forward");
                     (chain.sets,chain.state,chain.pool)=chain.sets.moved(&set_source,sizes,&chain.state,&chain.pool).map_err(ExtractError::Output)?;
-                    cache.reset_slot_metadata();
-                    let frame=self.model.denoiser.step_with(&chain.sets.plan,&chain.sets.slots,&cache,&chain.sets.context,relations,&chain.sets.domains,
-                        &chain.state,&chain.sets.reference,supplied.as_deref(),chain.previous.as_ref().map(|call|call.on(&chain.sets)).as_ref())
-                        .map_err(ExtractError::Output)?;
-                    counted=CountedFrame::new(frame,&chain.sets,&chain.counts,&self.count_network).map_err(ExtractError::Output)?;
+                    counted=self.counted_call(&mut cache,relations,&chain.sets,&chain.state,&chain.counts,supplied)?;
                 }
                 let q=chain.sets.owners();
                 let view=counted.view(&chain.sets).map_err(ExtractError::Output)?;
@@ -425,61 +407,48 @@ impl Extractor {
                         feedback.valid_unique_candidates,feedback.valid_modal_proposals],0)
                         .to_data().try_to_vec_as::<i64>().map_err(|error|ExtractError::Output(error.to_string()))?;
                     let count_mean=counted.posteriors[0][0].counts().iter().enumerate().map(|(count,p)|count as f64*p).sum();
+                    let (lower,upper)=chain.state.count_limits(0,0);
+                    let revealed=chain.state.revealed_indices().iter().flatten().filter(|value|value.is_some()).count();
+                    let soft=soft_mask_statistics(&counted.frame,&chain.state)?;
                     refinement.steps.push(StepStatistics{step:step+1,executed_slots:q as u64,
                         invalid_draws:feedback_counts[0] as u64,total_draws:feedback.total_draws as u64,
                         unsupported_token_byte_draws:feedback_counts[1] as u64,invalid_raw_span_draws:feedback_counts[2] as u64,
                         supplied_inventory_draws:feedback_counts[3] as u64,unavailable_positive_draws:feedback_counts[4] as u64,
                         valid_unique_slot_candidates:feedback_counts[5] as u64,modal_attempts:feedback.modal_attempts as u64,
                         valid_modal_proposals:feedback_counts[6] as u64,probability_clamps:feedback.probability_clamps as u64,
-                        materialised_slots:materialised as u64,phase_two_slots:(q-materialised) as u64,count_draw:drawn as u64,count_mean,
-                        ..Default::default()});
+                        rows:rows as u64,phase_two_slots:(q-rows) as u64,count_draw:drawn as u64,count_mean,
+                        revealed_fields:revealed as u64,count_lower:lower as u64,count_upper:upper.unwrap_or(capacity) as u64,
+                        soft_mask:soft,..Default::default()});
                     // After the step's draw readback, so its wall time contains only this measurement.
                     if let Some(run)=gold_likelihood.as_mut(){
-                        if run.prefix_slots()>q {
-                            // Diagnostic only: the gold prefix needs slots this call does not compute.
-                            let _phase=phase("extract_gold_diagnostic_forward");
-                            let started=std::time::Instant::now();
-                            let sizes=vec![vec![SetSize{size:run.prefix_slots(),materialised}]];
-                            let (diagnostic,diagnostic_state,diagnostic_pool)=chain.sets.moved(&set_source,sizes,&chain.state,&chain.pool).map_err(ExtractError::Output)?;
-                            cache.reset_slot_metadata();
-                            let diagnostic_frame=self.model.denoiser.step_with(&diagnostic.plan,&diagnostic.slots,&cache,&diagnostic.context,relations,
-                                &diagnostic.domains,&diagnostic_state,&diagnostic.reference,supplied.as_deref(),
-                                chain.previous.as_ref().map(|call|call.on(&diagnostic)).as_ref()).map_err(ExtractError::Output)?;
-                            let measured=CountedFrame::new(diagnostic_frame,&diagnostic,&chain.counts,&self.count_network).map_err(ExtractError::Output)?;
-                            let diagnostic_view=measured.view(&diagnostic).map_err(ExtractError::Output)?;
-                            run.add_seconds(started.elapsed().as_secs_f64());
-                            run.measure(step+1,&measured.frame,&diagnostic_view,&diagnostic_pool,&diagnostic.context,&measured.inputs[0][0]);
-                        }else{let _phase=phase("extract_gold_diagnostic");run.measure(step+1,&counted.frame,&view,&chain.pool,&chain.sets.context,&counted.inputs[0][0]);}
-                        // D6 sampler comparison, no gradient, exhaustive documents: the chain's state against
-                        // a forward corruption of the gold document at this call's noise level (zero
-                        // self-conditioning input), and the recovery of that gold document from it.
-                        if let Some(clean)=run.sampler_clean() {
-                            let _phase=phase("extract_d6_forward");
-                            let started=std::time::Instant::now();let time=TRIPLET_STEPS-step;let document_key=chain.keys[0][0];
-                            let chain_statistics=state_statistics(&chain.state,&chain.sets,ontology.no_relation,count_mean)?;
-                            let mut forward=vec![vec![DocumentCount::hidden(capacity,chain.counts[0][0].features.clone(),t,document_key).map_err(ExtractError::Output)?]];
-                            let count=&mut forward[0][0];
-                            count.state=count.state.corrupt(clean.len(),time,&mut CountRandom::new(document_key,seed,SAMPLER_FORWARD_PURPOSE,time))
-                                .map_err(ExtractError::Output)?;
-                            let materialised=count.state.materialised();
-                            let forward_sets=set_source.sets(vec![vec![SetSize{size:materialised.max(clean.len()).max(1),materialised}]]).map_err(ExtractError::Output)?;
-                            let empty=FieldAssignment{relation:ontology.no_relation,endpoints:[dre_relations::PointerEndpoint{token:0,byte_offset:0};4]};
-                            let (mut assignments,mut times)=(vec![None;forward_sets.owners()],vec![TRIPLET_STEPS;forward_sets.owners()]);
-                            for slot in 0..materialised {
-                                let owner=forward_sets.owner(0,0,slot).expect("materialised slot is present");
-                                assignments[owner]=Some(clean.get(slot).cloned().unwrap_or_else(||empty.clone()));times[owner]=time;
-                            }
-                            let forward_state=FieldState::corrupt(&forward_sets.plan,&forward_sets.domains,&forward_sets.reference,ontology.labels.len(),
-                                ontology.no_relation,&assignments,&times,&chain.keys,seed,SAMPLER_FORWARD_PURPOSE).map_err(ExtractError::Output)?;
-                            cache.reset_slot_metadata();
-                            let forward_frame=self.model.denoiser.step(&forward_sets.plan,&forward_sets.slots,&cache,&forward_sets.context,relations,
-                                &forward_sets.domains,&forward_state,&forward_sets.reference,supplied.as_deref()).map_err(ExtractError::Output)?;
-                            let forward_counted=CountedFrame::new(forward_frame,&forward_sets,&forward,&self.count_network).map_err(ExtractError::Output)?;
-                            let forward_mean=forward_counted.posteriors[0][0].counts().iter().enumerate().map(|(count,p)|count as f64*p).sum();
-                            let forward_statistics=state_statistics(&forward_state,&forward_sets,ontology.no_relation,forward_mean)?;
-                            run.measure_sampler(chain_statistics,forward_statistics,&forward_counted.frame,&forward_counted.inputs[0][0]);
-                            run.add_seconds(started.elapsed().as_secs_f64());
+                        let _phase=phase("extract_gold_diagnostic");
+                        let started=std::time::Instant::now();
+                        // Diagnostic only: the gold prefix may need slots this call does not compute.
+                        let prefix=(run.prefix_slots()>q).then(||chain.sets.moved(&set_source,vec![vec![SetSize{size:run.prefix_slots(),rows}]],
+                            &chain.state,&chain.pool)).transpose().map_err(ExtractError::Output)?;
+                        let (sets,state,pool)=match &prefix {Some((sets,state,pool))=>(sets,state,pool),None=>(&chain.sets,&chain.state,&chain.pool)};
+                        let measured_prefix;
+                        let measured=match prefix {
+                            Some(_)=>{measured_prefix=self.counted_call(&mut cache,relations,sets,state,&chain.counts,supplied)?;&measured_prefix},
+                            None=>&counted,
+                        };
+                        let measured_view=measured.view(sets).map_err(ExtractError::Output)?;
+                        run.measure(step+1,&measured.frame,&measured_view,pool,&sets.context,&measured.inputs[0][0]);
+                        // D9 (design §B7): at the last call, the gold likelihood under training's two-pass
+                        // rule (the soft mask of a first pass at the same state) beside the one-pass value.
+                        if last {
+                            let plain=match state.soft_mask() {
+                                Some(mask)=>state.clone().with_soft_mask(mask.kept(&vec![false;mask.present.len()])),
+                                None=>state.clone(),
+                            };
+                            let (first_sets,plain,_)=sets.on_state_rows(&set_source,&plain,pool).map_err(ExtractError::Output)?;
+                            let first=self.counted_call(&mut cache,relations,&first_sets,&plain,&chain.counts,supplied)?;
+                            let second=plain.with_soft_mask(first.soft_mask(&first_sets).map_err(ExtractError::Output)?);
+                            let (second_sets,second,_)=first_sets.on_state_rows(&set_source,&second,pool).map_err(ExtractError::Output)?;
+                            let second=self.counted_call(&mut cache,relations,&second_sets,&second,&chain.counts,supplied)?;
+                            run.measure_two_pass(&second.frame,&second.inputs[0][0]);
                         }
+                        run.add_seconds(started.elapsed().as_secs_f64());
                     }
                 }
                 refinement.steps.last_mut().expect("current step").sampled_positive_slots+=drawn as u64;
@@ -491,14 +460,10 @@ impl Extractor {
                     let _phase=phase("extract_readout_extension_forward");
                     let (sets,state,_)=chain.sets.moved(&set_source,vec![vec![SetSize{size:covering,..size}]],&chain.state,&chain.pool)
                         .map_err(ExtractError::Output)?;
-                    cache.reset_slot_metadata();
-                    let frame=self.model.denoiser.step_with(&sets.plan,&sets.slots,&cache,&sets.context,relations,&sets.domains,&state,&sets.reference,
-                        supplied.as_deref(),chain.previous.as_ref().map(|call|call.on(&sets)).as_ref()).map_err(ExtractError::Output)?;
-                    let counted=CountedFrame::new(frame,&sets,&chain.counts,&self.count_network).map_err(ExtractError::Output)?;
+                    let counted=self.counted_call(&mut cache,relations,&sets,&state,&chain.counts,supplied)?;
                     Some((sets,counted))
                 }else{None};
-                let previous=(!last).then(||PreviousCall::new(view.self_condition(),&chain.sets));
-                calls.push(Call{counted,draw:draws[0][0],extended,previous});
+                calls.push(Call{counted,draw:draws[0][0],extended});
             }
             if read {
                 let read_phase=phase("extract_read_call");
@@ -527,20 +492,19 @@ impl Extractor {
                 terminal_calls=Some(calls);
                 break;
             }
+            // Design §B4 steps 2, 3 and 5: one joint draw, Bernoulli(1/j) reveals with its values, and
+            // this call's circuit marginals as the next soft mask.
             for (trajectory,(chain,call)) in chains.iter_mut().zip(calls).enumerate() {
                 let _phase=phase("extract_reverse_call");
-                let (next,next_state,next_pool,moves)=reverse_call(&call.counted.frame,&chain.sets,&chain.state,&chain.pool,&mut chain.counts,
-                    &[vec![Some(call.draw)]],&chain.keys,seed,step,&set_source).map_err(ExtractError::Output)?;
+                let (sets,state,pool,reveals)=reverse_call(&call.counted,&chain.sets,&chain.state,&chain.pool,&chain.counts,&[vec![call.draw]],
+                    &chain.keys,seed,step,&set_source).map_err(ExtractError::Output)?;
                 // The candidate union holds everything proposed so far (§24.3): facts proposed on slots
-                // this bridge removes stay candidates as facts, not as slot rows.
-                if moves[0][0].removals>0 {
+                // above a new count limit stay candidates as facts, not as slot rows.
+                if reveals[0][0].trimmed {
                     chain.dropped.extend(chain.pool.materialize().map_err(ExtractError::Output)?.into_iter().map(|(_,candidate)|candidate));
                 }
-                if trajectory==0 {
-                    let statistics=refinement.steps.last_mut().expect("current step");
-                    statistics.births=moves[0][0].births as u64;statistics.removals=moves[0][0].removals as u64;
-                }
-                (chain.sets,chain.state,chain.pool,chain.previous)=(next,next_state,next_pool,call.previous);
+                if trajectory==0 {refinement.steps.last_mut().expect("current step").newly_revealed=reveals[0][0].revealed as u64;}
+                (chain.sets,chain.state,chain.pool)=(sets,state,pool);
             }
         }
         refinement.slots=slot_calls.iter().filter(|&&calls|calls>0).count() as u64;
@@ -618,7 +582,15 @@ impl Extractor {
                     }).collect(),
                     decided:selection.decided,expected_f1:selection.decision.expected_f1,chosen:selected,
                 }}),
-            refinement,step_readouts:readouts,diffusion_times},gold_likelihood.map(GoldLikelihoodRun::finish)))
+            refinement,step_readouts:readouts},gold_likelihood.map(GoldLikelihoodRun::finish)))
+    }
+    /// One denoiser and circuit pass at `state` on `sets` with the count node read on it.
+    fn counted_call(&self,cache:&mut TripletSourceCache,relations:&Tensor<2>,sets:&SlotSets,state:&MaskedState,counts:&[Vec<DocumentCount>],
+        supplied:Option<&[Vec<Vec<[usize;4]>>]>)->Result<CountedFrame,ExtractError> {
+        cache.reset_slot_metadata();
+        let frame=self.model.denoiser.step(&sets.plan,&sets.slots,cache,&sets.context,relations,&sets.domains,state,&sets.reference,supplied)
+            .map_err(ExtractError::Output)?;
+        CountedFrame::new(frame,sets,state,counts,&self.count_network).map_err(ExtractError::Output)
     }
     pub fn report<'a>(&self,raw:&[u8],extraction:&'a Extraction)->ExtractionReport<'a>{
         ExtractionReport{source_sha256:dre_text::source::sha256_hex(&sha256(raw)),token_count:extraction.input_ids.len(),
@@ -626,7 +598,7 @@ impl Extractor {
             average_refinement_steps:extraction.average_refinement_steps,slot_steps:&extraction.slot_steps,
             calibration_status:&extraction.output.calibration_status,output_diagnostics:extraction.output_diagnostics,
             refinement:extraction.refinement.report(),learned_heads:extraction.diagnostics.as_ref(),
-            call_readouts:&extraction.step_readouts,diffusion_times:&extraction.diffusion_times}
+            call_readouts:&extraction.step_readouts}
     }
 }
 
@@ -658,16 +630,35 @@ fn supplied_span_coordinates(context:&SourcePointerContext,entities:&[EntityMent
     Ok(vec![vec![spans.into_iter().collect()]])
 }
 
-/// One reverse trajectory of the extraction (design §24.3) with its previous call's marginals
-/// (self-conditioning input, design §7; none before the first call) and the facts proposed on
-/// slots a bridge has since removed (still candidates of the union).
-struct Chain {keys:Vec<Vec<u64>>,counts:Vec<Vec<DocumentCount>>,sets:SlotSets,state:FieldState,pool:GpuCandidatePool,previous:Option<PreviousCall>,
+/// The soft-mask strength λ and the soft mask's entropy of every hidden field with a soft mask at
+/// one call (design §B1), summed per family over trajectory 0's slots: the D9 trace of whether the
+/// graded inputs sharpen as fields are revealed.
+fn soft_mask_statistics(frame:&TripletStep,state:&MaskedState)->Result<SoftMaskStatistics,ExtractError> {
+    let (Some(strength),Some(mask))=(frame.soft_mask_strength.as_ref(),state.soft_mask()) else {return Ok(SoftMaskStatistics::default());};
+    let host=|value:Tensor<3>|value.inner().to_data().try_to_vec_as::<f32>().map_err(|error|ExtractError::Output(error.to_string()));
+    let (strength,entropy)=(host(strength.clone())?,host(mask.entropy.clone())?);
+    let mut statistics=SoftMaskStatistics::default();
+    for (owner,&present) in mask.present.iter().enumerate() {
+        if !present {continue;}
+        for field in 0..5 {
+            if state.revealed_indices()[owner][field].or(state.supplied_indices()[owner][field]).is_some() {continue;}
+            let (lambda,entropy)=(f64::from(strength[owner*5+field]),f64::from(entropy[owner*5+field]));
+            let family=if field==0 {&mut statistics.relation} else {&mut statistics.endpoint};
+            family.fields+=1;family.strength_sum+=lambda;family.entropy_sum+=entropy;
+        }
+    }
+    Ok(statistics)
+}
+
+/// One reverse trajectory of the extraction (design §24.3): its state (revealed fields and the
+/// previous call's soft mask) and the facts proposed on slots that have since left its slot set
+/// (still candidates of the union).
+struct Chain {keys:Vec<Vec<u64>>,counts:Vec<Vec<DocumentCount>>,sets:SlotSets,state:MaskedState,pool:GpuCandidatePool,
     dropped:Vec<TripletCandidate>}
 
-/// One trajectory's call: its circuit with the count law read on it, the drawn (root, count), when
-/// the call's slots did not cover the count law the readout extension, and the marginals the next
-/// call reads (none at the last call).
-struct Call {counted:CountedFrame,draw:(usize,usize),extended:Option<(SlotSets,CountedFrame)>,previous:Option<PreviousCall>}
+/// One trajectory's call: its circuit with the count law read on it, the drawn (root, count), and
+/// when the call's slots did not cover the count law the readout extension.
+struct Call {counted:CountedFrame,draw:(usize,usize),extended:Option<(SlotSets,CountedFrame)>}
 impl Call {
     /// The readout circuit, with its count law, and its slot set.
     fn reporting<'a>(&'a self,chain:&'a Chain)->(&'a CountedFrame,&'a SlotSets) {

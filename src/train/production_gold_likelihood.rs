@@ -97,25 +97,12 @@ pub(crate) struct DocumentGoldLikelihood {
     /// One digest per actual call, computed from the exact event passed to the circuit.
     pub fixed_event_sha256_by_step: Vec<String>,
     pub projection:Vec<GoldProjectionStep>,
-    /// D6 sampler comparison, exhaustive documents only, one entry per call (no gradient).
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub sampler: Vec<SamplerStep>,
+    /// D9 (design §B7): the last call's `joint_nll` with the soft mask of a first pass at the same
+    /// state (training's two-pass rule) instead of the previous call's; beside `joint_nll`'s last
+    /// entry it measures the one-pass/two-pass mismatch of design §0 item 5.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub two_pass_last_joint_nll: Option<f32>,
 }
-
-/// Statistics of one state that have the same expectation over documents for the reverse chain's
-/// state and a forward corruption of the data at the same noise level when the model's law equals
-/// the data law: the count state's materialised slots, the slots whose state MAP relation is not
-/// EMPTY, and the denoiser's expected count E[C | S].
-#[derive(Debug, Clone, Copy, Serialize)]
-pub(crate) struct StateStatistics {pub materialised: usize, pub map_positive: usize, pub count_mean: f64}
-
-/// One call of the D6 sampler comparison (design §7): the chain's state against a forward
-/// corruption q_j(. | X) of the exhaustive gold document X at the same noise level, read with the
-/// zero self-conditioning input, and the recovery -log P(X | S_j) of that same X, the document
-/// that generated the forward state. It tests whether the chain's states follow the forward
-/// marginals; it does not attribute a difference to training on the chain's own states.
-#[derive(Debug, Clone, Copy, Serialize)]
-pub(crate) struct SamplerStep {pub chain: StateStatistics, pub forward: StateStatistics, pub forward_recovery_nll: f32}
 
 /// Rank of the most probable gold value among values with nonzero probability: one plus the
 /// number of strictly more probable non-gold values. `None` when every gold value has zero
@@ -294,34 +281,17 @@ impl<'a> GoldLikelihoodRun<'a> {
         self.result.seconds+=started.elapsed().as_secs_f64();
     }
 
-    /// The clean document of the D6 sampler comparison, exhaustive documents only: gold fact i on
-    /// slot i (training's prefix order) at its first source alternative, EMPTY above L.
-    pub(crate) fn sampler_clean(&self) -> Option<Vec<FieldAssignment>> {
-        let prepared = self.targets.as_ref().filter(|prepared| prepared.exhaustive)?;
-        Some(prepared.targets.iter().map(|target| {
-            let alternative = &target.alternatives[0];
-            FieldAssignment { relation: target.label, endpoints: std::array::from_fn(|field|
-                PointerEndpoint { token: alternative.tokens[field + 1], byte_offset: alternative.bytes[field] }) }
-        }).collect())
-    }
-
-    /// Record one call of the sampler comparison. `frame` and `inputs` are the denoiser at the
-    /// forward state of `sampler_clean`, whose prefix slots 0..L it holds; the recovery scores that
-    /// same clean document: each gold fact's first alternative on its slot and the count exactly L.
-    pub(crate) fn measure_sampler(&mut self, chain: StateStatistics, forward: StateStatistics,
-        frame: &TripletStep, inputs: &CountInputs) {
+    /// Record the last call's fixed-event joint NLL on the two-pass frame (design §B7): `frame` and
+    /// `inputs` read the call's state with the soft mask of a first pass at that state, on a set
+    /// holding at least the gold prefix. Needs the observed event fixed at call one.
+    pub(crate) fn measure_two_pass(&mut self, frame: &TripletStep, inputs: &CountInputs) {
         let started = Instant::now();
-        let Some(prepared) = self.targets.as_ref().filter(|prepared| prepared.exhaustive) else { return };
-        let mut events = RawEvents::default();
-        for (slot, target) in prepared.targets.iter().enumerate() {
-            events.push_canonical(slot, RawEvents::projected_alternatives(&target.alternatives[..1], COMPLETE_EVENT), COMPLETE_EVENT);
-        }
-        let prefix = if events.group_count == 0 { Vec::new() } else {
+        let Some(prepared) = self.targets.as_ref() else { return };
+        let Some(events) = prepared.events.as_ref() else { return };
+        let prefix = if prepared.targets.is_empty() { Vec::new() } else {
             host_rows(host(frame.count_raw_event_factors(&events.tensors(&frame.hidden.device()), &events.bytes)), inputs.roots())
         };
-        let gold = prefix.len();
-        let recovery = -inputs.event_log_probability(&CountEvent { min: gold, max: gold, prefix });
-        self.result.sampler.push(SamplerStep { chain, forward, forward_recovery_nll: recovery as f32 });
+        self.result.two_pass_last_joint_nll = Some(-inputs.event_log_probability(&gold_event(inputs.capacity(), prefix, prepared.exhaustive)) as f32);
         self.result.seconds += started.elapsed().as_secs_f64();
     }
 
@@ -353,9 +323,9 @@ impl<'a> GoldLikelihoodRun<'a> {
         let prefix = if gold == 0 { Vec::new() } else {
             host_rows(host(frame.count_raw_event_factors(&events.tensors(&device), &events.bytes)), inputs.roots())
         };
-        let observed = ObservedCount::new(inputs.capacity(), prefix, prepared.exhaustive);
-        let positive = -inputs.event_log_probability(&observed.partial);
-        let joint = -inputs.event_log_probability(&observed.exact);
+        let partial = CountEvent { min: prefix.len(), max: inputs.capacity(), prefix: prefix.clone() };
+        let positive = -inputs.event_log_probability(&partial);
+        let joint = -inputs.event_log_probability(&gold_event(inputs.capacity(), prefix, prepared.exhaustive));
         self.result.joint_nll.push(joint as f32);
         self.result.positive_nll.push(positive as f32);
         self.result.conditional_empty_nll.push((joint - positive) as f32);

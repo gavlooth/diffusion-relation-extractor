@@ -139,7 +139,6 @@ impl DiffusionDocument {
         assert_eq!(extraction.step_readouts.iter().map(|row|row.step).collect::<Vec<_>>(),[1,dre_relations::triplet_head::TRIPLET_STEPS],
             "missing first-call or last-call diffusion readout");
         assert_eq!(extraction.refinement.steps.iter().map(|row|row.step).collect::<Vec<_>>(),expected,"missing per-call diffusion statistics");
-        assert_eq!(extraction.diffusion_times.len(),expected.len(),"missing actual field-time trace");
         let record=&example.record;
         let gold=example.gold.iter().filter(|g|g.label!=config.no_relation_label())
             .map(|g|[g.subject,g.object,g.label]).collect::<BTreeSet<_>>();
