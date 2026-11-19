@@ -173,8 +173,10 @@ fn circuit_likelihood_gradients(device:&Device) {
     let device=device.clone().autodiff();
     let (head,_layout,plan,cache,context,features)=fixture(&device);
     let (domains,reference,_)=hidden_state(&plan,&context,3,2);
+    // Slot 1 stays hidden: a revealed positive field excludes EMPTY, and the ⊥ embedding enters a
+    // hidden field's input only through the soft mask's P_m(EMPTY).
     let state=MaskedState::revealed(&plan,&domains,&reference,3,2,
-        &[Some(assignment(1)),Some(assignment(0))],&[[false,true,false,false,false],[true,false,false,false,false]]).unwrap();
+        &[Some(assignment(1)),Some(assignment(0))],&[[false,true,false,false,false],[false;5]]).unwrap();
     let definitions=relation_vectors(3,&device);
     // Two-pass soft mask (design §B3): a detached first pass at the same state.
     let first=head.step(&plan,&plan.tensors(&device),&cache,&context,&definitions,&domains,&state,&reference,None).unwrap();
