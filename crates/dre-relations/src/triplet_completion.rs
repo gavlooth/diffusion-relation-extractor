@@ -240,25 +240,36 @@ impl TripletStep {
 
     pub(super) fn complete_raw_events(&self,assignments:&[Option<FieldAssignment>],reference:&FieldReference)
         ->Result<(JointGoldEvents,Vec<Vec<[usize;4]>>),String> {
-        let mut rows=EventRows::new();let mut known=Vec::new();let mut groups=0;
-        for (owner,assignment) in assignments.iter().enumerate() {
-            let Some(assignment)=assignment else {continue;};let group=groups;groups+=1;
-            if assignment.relation==self.no_relation {
-                known.extend([true,false,false,false,false]);
-                rows.entry((group,owner,[self.no_relation as i64,0,0,0,0])).or_default().insert([0;4]);continue;
+        let fields=assignments.iter().enumerate().filter_map(|(owner,assignment)|assignment.as_ref().map(|assignment|{
+            let mut values=[Some(assignment.relation),None,None,None,None];
+            if assignment.relation!=self.no_relation {
+                for field in 0..4 {
+                    values[field+1]=Some(reference.canonical_index(owner,assignment.endpoints[field]).ok_or("completion endpoint outside canonical support")?);
+                }
             }
-            known.extend([true;5]);
-            let indices:Vec<_>=assignment.endpoints.iter().map(|&endpoint|reference.canonical_index(owner,endpoint)
-                .ok_or_else(||"completion endpoint outside canonical support".to_string())).collect::<Result<_,_>>()?;
-            let aliases:[&[PointerEndpoint];4]=std::array::from_fn(|field|reference.aliases(owner,indices[field]));
-            if aliases.iter().any(|aliases|aliases.is_empty()) {return Err("active completion endpoint has no source alias".into());}
+            Ok((owner,values))
+        })).collect::<Result<Vec<_>,String>>()?;
+        self.canonical_events(&fields,reference)
+    }
+
+    /// One event group per `(owner, canonical values)` entry in order: the known fields at their
+    /// canonical values, every legal token/byte alias of each known boundary listed, so the alias
+    /// closure is the identity on them. Unknown fields are integrated; ⊥ is not a known value.
+    pub(super) fn canonical_events(&self,fields:&[(usize,[Option<usize>;5])],reference:&FieldReference)
+        ->Result<(JointGoldEvents,Vec<Vec<[usize;4]>>),String> {
+        let mut rows=EventRows::new();let mut known=Vec::with_capacity(fields.len()*5);
+        let unknown=[PointerEndpoint {token:0,byte_offset:0}];
+        for (group,&(owner,values)) in fields.iter().enumerate() {
+            known.extend(values.map(|value|value.is_some()));
+            let aliases:[&[PointerEndpoint];4]=std::array::from_fn(|field|values[field+1].map_or(&unknown[..],|index|reference.aliases(owner,index)));
+            if aliases.iter().any(|aliases|aliases.is_empty()) {return Err("known endpoint has no source alias".into());}
             for &ss in aliases[0] {for &se in aliases[1] {for &os in aliases[2] {for &oe in aliases[3] {
                 let endpoints=[ss,se,os,oe];
-                let tuple=[assignment.relation as i64,ss.token as i64,se.token as i64,os.token as i64,oe.token as i64];
+                let tuple=[values[0].unwrap_or(0) as i64,ss.token as i64,se.token as i64,os.token as i64,oe.token as i64];
                 rows.entry((group,owner,tuple)).or_default().insert(endpoints.map(|endpoint|endpoint.byte_offset));
             }}}}
         }
-        assemble_events(rows,known,groups,None,&self.hidden.device())
+        assemble_events(rows,known,fields.len(),None,&self.hidden.device())
     }
 
 }
@@ -327,7 +338,7 @@ mod tests {
         let mut step=TripletStep {circuit,supplied:supplied_evidence,relations,hidden,relation_logits,token_logits,byte_queries,
             revealed:Tensor::zeros([1,2,5],&device),soft_mask_strength:None,
             context:context.clone(),byte_log_evidence:None,sampling_source,
-            conditioning:None,flow_reference:None,flow_relation_supports:None,
+            conditioning:None,unweighted:None,unary:None,flow_reference:None,flow_relation_supports:None,
             byte_source:projection.source.clone(),byte_projection:OnceLock::from(Arc::new(projection)),supplied_spans:None,
             no_relation:0,prepared:OnceLock::new(),decisions:OnceLock::new(),read_only:OnceLock::new()};
         if supplied {
@@ -475,7 +486,7 @@ mod tests {
             revealed:Tensor::zeros([rows,2,5],device),soft_mask_strength:None,
             context:context.clone(),byte_log_evidence:None,
             sampling_source:Arc::new(GpuSamplingSource::new(&context,None).unwrap()),
-            conditioning:None,flow_reference:None,flow_relation_supports:None,
+            conditioning:None,unweighted:None,unary:None,flow_reference:None,flow_relation_supports:None,
             byte_source:projection.source.clone(),byte_projection:OnceLock::from(Arc::new(projection)),supplied_spans:None,
             no_relation:0,prepared:OnceLock::new(),decisions:OnceLock::new(),read_only:OnceLock::new(),
         };

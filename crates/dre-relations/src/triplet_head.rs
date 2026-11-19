@@ -186,6 +186,9 @@ pub struct TripletStep {
     context:SourcePointerContext,byte_log_evidence:Option<CanonicalByteEvidence>,
     sampling_source:Arc<GpuSamplingSource>,
     conditioning:Option<Arc<Vec<[Option<usize>;5]>>>,
+    /// The call's circuit before any field weight, and the WP6 unary weights `[R, 4 × T+1]`
+    /// it adds on hidden fields: the leave-one-out queries re-weight it without hard evidence.
+    unweighted:Option<SharedRootCircuit>,unary:Option<[Tensor<3>;5]>,
     flow_reference:Option<FieldReference>,
     flow_relation_supports:Option<Arc<Vec<Arc<Vec<usize>>>>>,
     byte_source:Tensor<3>,
@@ -206,7 +209,7 @@ impl Clone for TripletStep{
             revealed:self.revealed.clone(),soft_mask_strength:self.soft_mask_strength.clone(),context:self.context.clone(),
             byte_log_evidence:self.byte_log_evidence.clone(),supplied_spans:self.supplied_spans.clone(),no_relation:self.no_relation,
             sampling_source:self.sampling_source.clone(),
-            conditioning:self.conditioning.clone(),flow_reference:self.flow_reference.clone(),
+            conditioning:self.conditioning.clone(),unweighted:self.unweighted.clone(),unary:self.unary.clone(),flow_reference:self.flow_reference.clone(),
             flow_relation_supports:self.flow_relation_supports.clone(),
             byte_source:self.byte_source.clone(),byte_projection:OnceLock::new(),
             prepared:OnceLock::new(),decisions:OnceLock::new(),read_only:OnceLock::new()}
@@ -463,7 +466,7 @@ impl TripletDenoiser {
         Ok(TripletStep{circuit,supplied,hidden,relations:relations.clone(),relation_logits,token_logits:pointer.token,byte_queries:pointer.byte_queries,
             revealed:Tensor::zeros([batch,queries,5],&device),soft_mask_strength:None,context:context.clone(),byte_log_evidence:None,
             sampling_source:cache.sampling.get().expect("initialized source metadata").clone(),
-            conditioning:None,flow_reference:None,flow_relation_supports:None,
+            conditioning:None,unweighted:None,unary:None,flow_reference:None,flow_relation_supports:None,
             byte_source,byte_projection:OnceLock::new(),supplied_spans:None,no_relation,
             prepared:OnceLock::new(),decisions:OnceLock::new(),read_only:OnceLock::new()})
     }
@@ -547,7 +550,7 @@ impl TripletDenoiser {
         // WP6 (design §B2.3): log u_f(v) = κ log m_f(v) on hidden fields with a soft mask; the
         // circuit renormalizes. Endpoint tokens are taken relative to ⊥ (whose mass is P_m(EMPTY)),
         // so EMPTY carries the four endpoints' ⊥ factors. κ = 0 is the circuit without it.
-        if let (Some(mask),Some(present))=(mask,present) {
+        let unary=if let (Some(mask),Some(present))=(mask,present) {
             let kappa=self.soft_evidence.val();
             let (relation_kappa,endpoint_kappa)=(kappa.clone().slice([0..1]).reshape([1,1,1]),kappa.slice([1..2]).reshape([1,1,1]));
             let log=|value:Tensor<3>|value.clamp_min(1e-30).log();
@@ -555,15 +558,20 @@ impl TripletDenoiser {
             let log_empty=log(column(&mask.relation,no_relation));
             let empty=Tensor::<1,Int>::arange(0..labels as i64,&device).reshape([1,1,labels]).equal_elem(no_relation as i64).float();
             let bottoms=free.clone().slice([0..batch,0..queries,1..5]).sum_dim(2);
-            relation_weights=relation_weights+log(mask.relation.clone())*relation_kappa*column(&free,0)
-                +empty*(log_empty.clone()*endpoint_kappa.clone()*bottoms);
-            for (field,weights) in endpoint_weights.iter_mut().enumerate() {
-                *weights=weights.clone()+(log(mask.token[field].clone())-log_empty.clone())*endpoint_kappa.clone()*column(&free,field+1);
-            }
+            let relation=log(mask.relation.clone())*relation_kappa*column(&free,0)+empty*(log_empty.clone()*endpoint_kappa.clone()*bottoms);
+            let endpoint:[Tensor<3>;4]=std::array::from_fn(|field|
+                (log(mask.token[field].clone())-log_empty.clone())*endpoint_kappa.clone()*column(&free,field+1));
+            let [subject_start,subject_end,object_start,object_end]=endpoint;
+            Some([relation,subject_start,subject_end,object_start,object_end])
+        } else {None};
+        if let Some(unary)=&unary {
+            relation_weights=relation_weights+unary[0].clone();
+            for (field,weights) in endpoint_weights.iter_mut().enumerate() {*weights=weights.clone()+unary[field+1].clone();}
         }
         let mut weights=std::array::from_fn(|_|None);
         weights[0]=Some(relation_weights);
         for (field,endpoint) in endpoint_weights.into_iter().enumerate() {weights[field+1]=Some(endpoint);}
+        step.unweighted=Some(step.circuit.clone());step.unary=unary;
         step.circuit=step.circuit.weighted(&weights,no_relation);
         step.revealed=revealed;step.soft_mask_strength=lambda;
         step.conditioning=state.canonical_conditioning().map(|fields|Arc::new(fields.to_vec()));
@@ -695,7 +703,9 @@ impl TripletStep {
             revealed:self.revealed.clone().inner(),soft_mask_strength:self.soft_mask_strength.clone().map(Tensor::inner),
             context:self.context.without_autodiff(),byte_log_evidence:self.byte_log_evidence.as_ref().map(CanonicalByteEvidence::without_autodiff),
             sampling_source:self.sampling_source.clone(),
-            conditioning:self.conditioning.clone(),flow_reference:self.flow_reference.as_ref().map(|reference|reference.detached_for(false)),
+            conditioning:self.conditioning.clone(),unweighted:self.unweighted.as_ref().map(SharedRootCircuit::without_autodiff),
+            unary:self.unary.clone().map(|unary|unary.map(Tensor::inner)),
+            flow_reference:self.flow_reference.as_ref().map(|reference|reference.detached_for(false)),
             flow_relation_supports:self.flow_relation_supports.clone(),
             byte_source:self.byte_source.clone().inner(),byte_projection:OnceLock::from(Arc::new(GpuByteProjection {
                 query:projection.query.clone().inner(),source:projection.source.clone().inner()})),
