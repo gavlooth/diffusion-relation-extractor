@@ -455,7 +455,8 @@ fn tiny_raw_document_training_step_then_shared_state_grounded_extraction_gpu(){
     let records=pool.materialize_scored(&scores).unwrap();
     let exact=frame.candidate_log_probs(&records.iter().map(|&(query,candidate,_)|(query,candidate)).collect::<Vec<_>>())
         .to_data().try_to_vec_as::<f32>().unwrap();
-    for ((_,_,score),logp) in records.iter().zip(exact){assert!((*score-logp).abs()<2e-5,"pool scores are current circuit logP, including EMPTY");}
+    // A proposal of an earlier call that contradicts a later revealed field is impossible: both are −∞.
+    for ((_,_,score),logp) in records.iter().zip(exact){assert!(*score==logp||(*score-logp).abs()<2e-5,"pool scores are current circuit logP, including EMPTY: {score} against {logp}");}
     // Test scaffolding: each slot's most probable positive proposal is carried to the terminal.
     let mut chosen=vec![None;2];let mut best=vec![f32::NEG_INFINITY;2];
     for &(query,candidate,score) in &records {

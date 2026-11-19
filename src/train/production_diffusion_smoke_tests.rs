@@ -28,7 +28,9 @@ impl Drop for SmokeRoot {
 fn source_path(root:&Path,name:&str)->String{root.join(name).to_string_lossy().into_owned()}
 
 /// A seed whose first update reads no soft input and whose second reads the first pass's soft
-/// mask on a state with at least one row (so the soft-mask scalars are on the gradient path).
+/// mask on a state with at least one row (so the soft-mask scalars are on the gradient path). Both
+/// steps score a relation field: a relation revealed in x_j is hard evidence, so a step that scores
+/// only endpoints of revealed relations gives the relation projection an exact zero adjoint.
 fn plain_then_soft_masked_seed(example:&ProductionExample,config:&RelationExtractorConfig)->u64 {
     let document=Document{example:0,row:0,document:0,first_token:0,queries:0..triplet_slot_count(example)};
     let facts=gold_identities(example,config).unwrap().len();
@@ -38,6 +40,7 @@ fn plain_then_soft_masked_seed(example:&ProductionExample,config:&RelationExtrac
         let masked=MaskedDocument::draw(|slot,field|uniform_step(seed,key,slot,field,REVEAL_PURPOSE,TRAINING_TIMES),
             facts,true,triplet_slot_count(example),draw.target);
         (2..TRAINING_TIMES).contains(&draw.target)&&draw.soft_mask==(update==1)&&(update==0||masked.rows()>0)
+            &&masked.step.iter().any(|fields|fields[0])
     })).expect("one replay seed selects a plain update followed by a soft-masked one")
 }
 
