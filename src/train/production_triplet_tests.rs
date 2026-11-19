@@ -1478,7 +1478,7 @@ fn gpu_sampled_pool_real_rollout_and_extraction() {
         assert!(pass.iter().all(|value|value.is_finite()));
         assert_eq!(pass[DenoisingMetric::TotalDraws as usize],(slots*40) as f32);
         assert!(pass[DenoisingMetric::Objective as usize].is_finite());
-        assert!([0.0,1.0].contains(&pass[DenoisingMetric::SelfConditionedDocuments as usize]),"one document reads the previous pass or the zero input");
+        assert!([0.0,1.0].contains(&pass[DenoisingMetric::SoftMaskedDocuments as usize]),"one document reads the first pass's soft mask or none");
     }
     for adjoint in result.source_adjoints.take().expect("freeze=false source adjoints") {
         let values = host(adjoint);
@@ -1698,7 +1698,7 @@ fn semantic_streamed_pair_context_and_definition_adjoints_real_production_rollou
         assert_eq!(metrics.len(), JOINT_METRIC_WIDTH);
         for row in metrics.chunks_exact(JOINT_METRIC_WIDTH){
             assert!(row[DenoisingMetric::Objective as usize].is_finite());
-            assert!([0.0,1.0].contains(&row[DenoisingMetric::SelfConditionedDocuments as usize]));
+            assert!([0.0,1.0].contains(&row[DenoisingMetric::SoftMaskedDocuments as usize]));
         }
         config.train.freeze_encoder=true;
         let mut frozen=execute(&config,GradientLifecycle::Streaming);
@@ -2185,10 +2185,10 @@ fn count_objective_packing(head:&TripletDenoiser,device:&Device)->Vec<CountCase>
         let packed=count_objective_case(head,device,true,roles);
         let separate=count_objective_case(head,device,false,roles);
         assert_same_count_case(&packed,&separate,2e-5,&format!("{roles:?}, packed vs separate rows"));
-        assert!(packed.0.iter().all(|values|values.observed.is_finite()&&values.observed>0.0));
+        assert!(packed.0.iter().all(|values|values.step.is_finite()&&values.step>0.0));
         let value=f64::from(packed.2);let objective=packed.1;
         assert!((value-objective).abs()<=2e-5*(1.0+objective.abs()),"attached loss value {value} is the weighted objective {objective}");
-        assert!(packed.3.iter().any(|value|value.abs()>1e-9),"the count network receives the observed-event gradient");
+        assert!(packed.3.iter().any(|value|value.abs()>1e-9),"the count network receives the exhaustive step event's gradient");
         assert!(packed.4.iter().any(|value|value.abs()>1e-9),"shared parameters receive the surrogate gradient");
         packed
     }).collect()
@@ -2230,13 +2230,13 @@ fn assert_count_objective_finite_difference(roles:CountRoles){
     assert!((finite-derivative).abs()<3e-3*(1.0+finite.abs()),"{roles:?}: shared count objective derivative {derivative} != finite difference {finite}");
 }
 
-/// H051: on a partial document the denoising term is K/N times the observed-event NLL.
+/// On a partial document the denoising term is K/N times the step's event NLL of its labelled slots.
 #[test]
 fn count_objective_partial_observed_event_gradient_matches_finite_difference_cube_cpu(){
     assert_count_objective_finite_difference(PARTIAL_A);
 }
 
-/// An exhaustive document keeps the complete-document term (K J + log r)/N.
+/// An exhaustive document's step event includes its EMPTY slots (C <= the first EMPTY reveal).
 #[test]
 fn count_objective_exhaustive_complete_gradient_matches_finite_difference_cube_cpu(){
     assert_count_objective_finite_difference(EXHAUSTIVE_A);
@@ -2255,7 +2255,7 @@ fn count_tuple_case(head:&TripletDenoiser,device:&Device)->(f32,Vec<f32>){
     let clean=vec![Some(FieldAssignment{relation:1,endpoints:[
         dre_relations::PointerEndpoint{token:0,byte_offset:0},dre_relations::PointerEndpoint{token:0,byte_offset:1},
         dre_relations::PointerEndpoint{token:1,byte_offset:0},dre_relations::PointerEndpoint{token:1,byte_offset:1}]});2];
-    let state=FieldState::corrupt(&plan,&domains,&reference,2,0,&clean,&[6;2],&[vec![77]],11,5).unwrap();
+    let state=MaskedState::revealed(&plan,&domains,&reference,2,0,&clean,&[[true,false,true,false,false];2]).unwrap();
     let step=head.step(&plan,&plan.tensors(device),&cache,&context,&relation_vectors(2,4,device),&domains,&state,&reference,None).unwrap();
     let scorer=test_count_scorer(&step,&plan,&context);
     let owners=Tensor::<1,Int>::from_data(TensorData::new(vec![0i32,1],[2]),device);

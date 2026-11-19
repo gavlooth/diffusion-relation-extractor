@@ -980,7 +980,7 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     let mut sizes=physical.placement.iter().map(|row|Vec::with_capacity(row.len())).collect::<Vec<Vec<SetSize>>>();
     for (document,masked) in documents.iter().zip(&masked) {sizes[document.row].push(SetSize{size:masked.size(),rows:masked.rows()});}
     let next=set_source.sets(sizes)?;
-    pool=pool.carried(&next.plan,&next.pool_rows(&sets));sets=next;detached_cache.reset_slot_metadata();
+    pool=pool.carried(&next.plan,&next.carried_rows(&sets));sets=next;detached_cache.reset_slot_metadata();
     let empty_value=FieldAssignment{relation:no_relation,endpoints:[dre_relations::PointerEndpoint{token:0,byte_offset:0};4]};
     let mut assignments=vec![None;sets.owners()];let mut reveal=vec![[false;5];sets.owners()];
     for ((document,masked),clean) in documents.iter().zip(&masked).zip(&clean) {
