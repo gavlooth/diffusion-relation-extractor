@@ -466,7 +466,7 @@ impl TripletDenoiser {
     pub fn step(&self,plan:&SlotPlan,slots:&SlotTensors,cache:&TripletSourceCache,context:&SourcePointerContext,
         relations:&Tensor<2>,domains:&RelationDomains,state:&FieldState,reference:&FieldReference,
         supplied_spans:Option<&[Vec<Vec<[usize;4]>>]>)->Result<TripletStep,String>{
-        let (batch,queries,h)=(plan.batch(),plan.slots_per_row(),self.hidden);let device=context.values.device();
+        let (batch,queries,h)=(plan.batch(),plan.slots_per_row(),self.hidden);
         if state.relation.dims()!=[batch,queries,relations.dims()[0]]||relations.dims()[1]!=h
             ||state.no_relation>=relations.dims()[0]||state.byte.dims()!=[batch,queries,4,context.byte_classes]
             ||state.token.iter().any(|field|field.dims()!=[batch,queries,context.none+1]){
