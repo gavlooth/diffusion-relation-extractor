@@ -746,6 +746,19 @@ pub(super) fn objective(model: &RelationExtractor, config: &RelationExtractorCon
     Ok(result)
 }
 
+/// Slot owners whose attached query reads the previous pass's marginals (design §7, §24.2), from
+/// per document (self-conditioned, labelled slots of a partial document or None when exhaustive,
+/// owners in logical slot order): every slot of a self-conditioned exhaustive document, only slots
+/// 0..L-1 of a self-conditioned partial one, so its unlabelled rows stay information-free.
+fn self_conditioned_slots(owners:usize,documents:impl IntoIterator<Item=(bool,Option<usize>,std::ops::Range<usize>)>)->Vec<bool> {
+    let mut keep=vec![false;owners];
+    for (conditioned,labelled,document) in documents {
+        if !conditioned {continue;}
+        for (slot,owner) in document.enumerate() {keep[owner]=labelled.is_none_or(|labelled|slot<labelled);}
+    }
+    keep
+}
+
 /// Documents with their queries on `sets` (physical rows of each document's slot set).
 fn set_documents(documents: &[Document], sets: &SlotSets) -> Vec<Document> {
     let queries = sets.plan.slots_per_row();
@@ -1034,12 +1047,12 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
             minimum[document.row][document.document]=if complete {clean.len()} else {gold.len()};minimum});
     if let Some(sizes)=extended_sizes(&sets,&minimum) {(sets,state,pool)=sets.moved(&set_source,sizes,&state,&pool)?;}
     let attached_documents=set_documents(&documents,&sets);
-    // The attached pass reads the previous pass's marginals on half of the documents, by logical slot.
+    // The attached pass reads the previous pass's marginals on half of the documents, by logical
+    // slot; on a partial document only its labelled slots (§24.2).
     let self_condition=previous.as_ref().map(|call|{
-        let mut keep=vec![false;sets.owners()];
-        for (document,draw) in documents.iter().zip(&training_draws) {if draw.self_conditioned {
-            for owner in sets.document_owners(document.row,document.document) {keep[owner]=true;}
-        }}
+        let keep=self_conditioned_slots(sets.owners(),documents.iter().zip(&training_draws).zip(&exhaustive).zip(&gold)
+            .map(|(((document,draw),&exhaustive),gold)|(draw.self_conditioned,(!exhaustive).then_some(gold.len()),
+                sets.document_owners(document.row,document.document))));
         call.on(&sets).kept(&keep).for_device(device.is_autodiff())
     });
     let time_inputs=host(state.time_features.clone().inner());

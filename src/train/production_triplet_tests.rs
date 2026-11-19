@@ -741,6 +741,15 @@ fn partial_documents_do_not_depend_on_completion_draws_cube_cpu(){
     assert!(conditioned_rows.iter().chain(&plain_rows).all(|&rows|rows==plain_rows[0]),
         "the attached pass's set does not depend on the self-conditioning pass's count draw: {conditioned_rows:?} versus {plain_rows:?}");
 }
+/// Design §7, §24.2: the previous pass's marginals reach every slot of a self-conditioned
+/// exhaustive document but only the labelled slots 0..L-1 of a partial one; rows L.. and documents
+/// without the coin get the zero input (`SelfCondition::kept`).
+#[test]
+fn self_conditioning_reaches_only_labelled_slots_of_partial_documents_cpu(){
+    let keep=self_conditioned_slots(9,[(true,None,0..3),(true,Some(2),3..7),(false,Some(1),7..9)]);
+    assert_eq!(keep,[true,true,true,true,true,false,false,false,false]);
+    assert_eq!(self_conditioned_slots(2,[(true,Some(0),0..2)]),[false,false]);
+}
 #[cfg(feature="cuda")]
 #[test]
 #[ignore="Controlled CUDA streaming/retained gradient oracle; requires DRE_TEST_GPU=1"]
