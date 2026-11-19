@@ -15,8 +15,10 @@ pub(super) struct FinalFact {
     /// Inclusion probability averaged over the trajectories (design §24.3); `probability` holds
     /// the same value for the public export.
     pub probability: Option<f32>,
-    /// The selection score, the same inclusion probability, compared with the inclusion threshold.
+    /// The ranking score, the same inclusion probability (design §24.3).
     pub score: f32,
+    /// P(fact ∈ X, C = c) by count c, averaged over the trajectories: the expected-F1 decision's input.
+    pub count_joint: std::sync::Arc<[f64]>,
     pub tokens: [usize; 4],
     pub distribution: std::sync::Arc<[f32]>,
     pub evidence: Vec<ByteSpan>,

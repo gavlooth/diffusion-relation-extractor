@@ -3,7 +3,8 @@
 //! Encode immutable source bytes once and reverse twelve Gaussian annotation-noise levels along
 //! `readout_trajectories` independent trajectories. Circuit samples remain revisable proposals;
 //! the output reads each proposed fact by its inclusion probability under the final circuit with
-//! its count node, averaged over the trajectories (design §24.3), the same rule at every recorded call.
+//! its count node, averaged over the trajectories, and emits the top k with the k of largest
+//! expected F1 (design §24.3), the same rule at every recorded call.
 //! Native schemas and supplied per-call ontologies encode relation names and definitions
 //! with the source encoder once; all steps and terminal consumers share those vectors.
 use std::{collections::{BTreeMap,BTreeSet},fmt,path::Path};
@@ -29,6 +30,7 @@ use crate::train::production_loop::gold_likelihood::{DocumentGoldLikelihood,Gold
 mod steps;
 mod terminal;
 mod selection;
+mod decision;
 mod oracle;
 mod count_score;
 mod inclusion;
@@ -92,13 +94,15 @@ pub struct ExtractionDiagnostics {
     pub retained_candidates:RetainedCandidateDiagnostics,
 }
 /// Host-only view of the complete source/schema-valid candidate union of the final readout.
-/// `chosen[i]` says whether `facts[i]` was emitted; `legal` is unary ontology legality, not a claim
-/// of joint document feasibility.
+/// `chosen[i]` says whether `facts[i]` was emitted, `decided[i]` whether it is in the expected-F1
+/// top k before document constraints; `legal` is unary ontology legality, not a claim of joint
+/// document feasibility.
 #[derive(Debug,Clone,Serialize)]
 pub struct RetainedCandidateDiagnostics {
     pub facts:Vec<RetainedFactDiagnostic>,
-    /// The inclusion-probability decision threshold.
-    pub threshold:f32,
+    pub decided:Vec<bool>,
+    /// Expected F1 of the top k under the model (design §24.3).
+    pub expected_f1:f64,
     pub chosen:Vec<bool>,
 }
 #[derive(Debug,Clone,Serialize)]
@@ -369,7 +373,6 @@ impl Extractor {
             Some(oracle::OracleInventory::new(gold.ok_or_else(||ExtractError::Output("gold oracle requires a validation example".into()))?,
                 &self.config,&source_context)?)
         }else{None};
-        let threshold=self.config.guidance.inclusion_threshold as f32;
         for step in 0..TRIPLET_STEPS {
             let last=step+1==TRIPLET_STEPS;
             // A call's fact readout (and its readout extension) is computed where it is reported: the
@@ -506,11 +509,10 @@ impl Extractor {
                 if last {terminal=Some(call);} else {
                     let _phase=phase("extract_call_projection");
                     let (counted,_)=calls[0].reporting(&chains[0]);
-                    let (selection,_)=self.project_final(&source,&offsets,&encoded.h_final,&counted.frame,&call.inventory,threshold,provided,facts,
+                    let (selection,legal)=self.project_final(&source,&offsets,&encoded.h_final,&counted.frame,&call.inventory,&call.count_law,provided,facts,
                         &ontology.solver,&mut EntityLinkCache::default(),&mut DuplicateCache::default())?;
-                    let selected=selection.chosen;
-                    if let Some(run)=gold_likelihood.as_mut(){run.measure_projection(step+1,&call.proposed_values,&call.scored(),&selected,threshold);}
-                    readouts.push(step_readout(step+1,&call.inventory.facts,&selected,&ontology.labels));
+                    if let Some(run)=gold_likelihood.as_mut(){run.measure_projection(step+1,&call.proposed_values,&call.scored(),&selection.chosen,&selection.decided);}
+                    readouts.push(step_readout(step+1,&call.inventory.facts,&selection,&legal,&ontology.labels));
                 }
             }
             if last {
@@ -553,11 +555,11 @@ impl Extractor {
         let mut link_cache=EntityLinkCache::default();
         let final_phase=phase("extract_final_projection_and_evidence");
         let mut duplicate_cache=DuplicateCache::default();
-        let (selection,legal)=self.project_final(&source,&offsets,&encoded.h_final,frame,pool,threshold,provided,facts,&ontology.solver,
+        let (selection,legal)=self.project_final(&source,&offsets,&encoded.h_final,frame,pool,&call.count_law,provided,facts,&ontology.solver,
             &mut link_cache,&mut duplicate_cache)?;
         let selected=selection.chosen.clone();
-        if let Some(run)=gold_likelihood.as_mut(){run.measure_projection(TRIPLET_STEPS,&call.proposed_values,&call.scored(),&selected,threshold);}
-        if self.record_step_readouts||gold.is_some() {readouts.push(step_readout(TRIPLET_STEPS,&pool.facts,&selected,labels));}
+        if let Some(run)=gold_likelihood.as_mut(){run.measure_projection(TRIPLET_STEPS,&call.proposed_values,&call.scored(),&selected,&selection.decided);}
+        if self.record_step_readouts||gold.is_some() {readouts.push(step_readout(TRIPLET_STEPS,&pool.facts,&selection,&legal,labels));}
         let mut decisions=pool.facts.iter().zip(&selected).filter(|(_,chosen)|**chosen)
             .map(|(fact,_)|fact.clone()).collect::<Vec<_>>();
         // Evidence spans read each emitted fact at its most likely slot of trajectory 0's final
@@ -614,7 +616,7 @@ impl Extractor {
                         query:fact.query,subject:[fact.subject.0,fact.subject.1],relation:fact.relation,
                         object:[fact.object.0,fact.object.1],score:fact.score,legal,
                     }).collect(),
-                    threshold,chosen:selected,
+                    decided:selection.decided,expected_f1:selection.decision.expected_f1,chosen:selected,
                 }}),
             refinement,step_readouts:readouts,diffusion_times},gold_likelihood.map(GoldLikelihoodRun::finish)))
     }
@@ -681,6 +683,8 @@ impl Call {
 /// One call's fact readout over all trajectories.
 struct CallReadout {
     inventory:Inventory,
+    /// The count law P(C = c), averaged over the trajectories (the decision's P(no fact) and |T|).
+    count_law:Vec<f64>,
     slots:u64,positive_mass:f64,inclusion_sum:f64,variance:f64,omitted:f64,proposed:u64,
     /// Every raw tuple sampled so far by any trajectory (the gold-projection diagnostic).
     proposed_values:BTreeSet<TripletValue>,
@@ -698,12 +702,15 @@ impl CallReadout {
     }
 }
 
-fn step_readout(step:usize,facts:&[FinalFact],selected:&[bool],labels:&[String])->StepReadout {
-    let facts:Vec<_>=facts.iter().zip(selected).filter(|(_,chosen)|**chosen).map(|(fact,_)|StepFact{query:fact.query,
+/// Every legal candidate of a recorded call with its inclusion probability and whether it was
+/// emitted (the calibration table reads the unemitted ones too), with the expected-F1 decision.
+fn step_readout(step:usize,facts:&[FinalFact],selection:&selection::Selection,legal:&[bool],labels:&[String])->StepReadout {
+    let facts:Vec<_>=facts.iter().zip(&selection.chosen).zip(legal).filter(|(_,legal)|**legal).map(|((fact,&emitted),_)|StepFact{query:fact.query,
         subject_span:ByteSpan::new(fact.subject.0,fact.subject.1).ok(),object_span:ByteSpan::new(fact.object.0,fact.object.1).ok(),
-        predicate_id:labels[fact.relation].clone(),emitted:true,fact_probability:f64::from(fact.score)}).collect();
-    let mentions=facts.iter().flat_map(|fact|[fact.subject_span,fact.object_span]).flatten().collect::<BTreeSet<_>>().into_iter().collect();
-    StepReadout{step,facts,mentions}
+        predicate_id:labels[fact.relation].clone(),emitted,fact_probability:f64::from(fact.score)}).collect();
+    let mentions=facts.iter().filter(|fact|fact.emitted).flat_map(|fact|[fact.subject_span,fact.object_span]).flatten()
+        .collect::<BTreeSet<_>>().into_iter().collect();
+    StepReadout{step,facts,mentions,chosen_size:selection.decision.size,expected_f1:selection.decision.expected_f1}
 }
 
 /// The evaluated fact of a candidate: its raw spans, or its entities when entities are provided.
@@ -712,8 +719,9 @@ type FactKey=([usize;2],usize,[usize;2]);
 impl Extractor {
     /// Fact readout of one call (design §24.3): candidates are the union of the legal facts proposed
     /// so far by every trajectory (plus the diagnostic gold oracle at the final call); each is read
-    /// out by its inclusion probability under every trajectory's circuit, averaged in probability
-    /// space. Trajectory 0's circuit supplies each fact's most likely slot and relation marginal.
+    /// out by its inclusion probability and its joint probability with each count under every
+    /// trajectory's circuit, averaged in probability space, as is the count law. Trajectory 0's
+    /// circuit supplies each fact's most likely slot and relation marginal.
     fn read_call(&self,source:&SourceText,chains:&[Chain],calls:&[Call],ontology:&PreparedExtractionOntology<'_>,
         provided:Option<&[EntityMentions]>,oracle:Option<&oracle::OracleInventory>)->Result<CallReadout,ExtractError>{
         let entity_of=provided.map(|entities|entities.iter().enumerate().flat_map(|(index,entity)|entity.mentions.iter()
@@ -750,7 +758,13 @@ impl Extractor {
             .filter(|(_,event)|!event.is_empty()).unzip();
         let readouts=chains.iter().zip(calls).map(|(chain,call)|inclusion::read_facts(&call.readout(chain),&events))
             .collect::<Result<Vec<_>,_>>().map_err(ExtractError::Output)?;
-        let (means,variance)=inclusion::average(&readouts);
+        let (means,joints,variance)=inclusion::average(&readouts);
+        let mut count_law=Vec::new();
+        for (chain,call) in chains.iter().zip(calls) {
+            let counts=call.readout(chain).posterior.counts();
+            if count_law.len()<counts.len() {count_law.resize(counts.len(),0.0);}
+            for (total,p) in count_law.iter_mut().zip(counts) {*total+=p/chains.len() as f64;}
+        }
         let reporting=calls[0].readout(&chains[0]);
         let (counted,sets)=calls[0].reporting(&chains[0]);
         let view=counted.view(sets).map_err(ExtractError::Output)?;
@@ -758,18 +772,18 @@ impl Extractor {
         let (relation,_)=bounded_probability_readout(relation.exp().to_data().try_to_vec_as::<f32>()
             .map_err(|error|ExtractError::Output(error.to_string()))?)?;
         let distributions=relation.chunks_exact(ontology.labels.len()).map(std::sync::Arc::<[f32]>::from).collect::<Vec<_>>();
-        let decisions=keys.iter().zip(&means).zip(&readouts[0]).map(|(((_,candidate),&mean),readout)|{
+        let decisions=keys.iter().zip(&means).zip(joints).zip(&readouts[0]).map(|((((_,candidate),&mean),joint),readout)|{
             let TripletValue::Fact{subject,relation,object}=candidate.value else {unreachable!("candidates are facts")};
             let query=reporting.owners[readout.slot];
             FinalFact{query,subject:(subject.start,subject.end),object:(object.start,object.end),relation,
-                probability:Some(mean as f32),score:mean as f32,tokens:candidate.tokens,distribution:distributions[query].clone(),
-                evidence:Vec::new(),byte_offsets:candidate.byte_offsets}
+                probability:Some(mean as f32),score:mean as f32,count_joint:joint.into(),tokens:candidate.tokens,
+                distribution:distributions[query].clone(),evidence:Vec::new(),byte_offsets:candidate.byte_offsets}
         }).collect();
         let slots=reporting.owners.len();
         let positive_mass=reporting.posterior.log_positive_roots(slots).iter()
             .map(|row|dre_relations::count_field::log_sum_exp(row.iter().copied()).exp()).sum();
         let omitted=readouts.iter().flatten().map(|readout|readout.log_omitted).fold(f64::NEG_INFINITY,f64::max).exp();
-        Ok(CallReadout{inventory:terminal::inventory(source,decisions,&ontology.labels,&ontology.allowed,ontology.no_relation),
+        Ok(CallReadout{inventory:terminal::inventory(source,decisions,&ontology.labels,&ontology.allowed,ontology.no_relation),count_law,
             slots:slots as u64,positive_mass,inclusion_sum:means.iter().sum(),variance,omitted,proposed:proposed as u64,proposed_values,oracle})
     }
 }
@@ -924,11 +938,10 @@ impl Extractor {
         Ok(links)
     }
     /// Ontology/document constraints, learned linking and the duplicate rule over the candidate
-    /// facts. Each fact is its own choice: emitted or not, its circuit inclusion probability against
-    /// `threshold` (the per-fact Bayes decision when constraints do not bind; within a constrained
-    /// component the feasible set maximising Σ (probability − threshold) is chosen).
+    /// facts, which are ranked by inclusion probability and cut at the size of largest expected F1
+    /// under `count_law` and their joint probabilities by count (design §24.3; `selection::select`).
     fn project_final(&self,source:&SourceText,offsets:&[(usize,usize)],features:&Tensor<3>,frame:&TripletStep,
-        inventory:&Inventory,threshold:f32,provided:Option<&[EntityMentions]>,
+        inventory:&Inventory,count_law:&[f64],provided:Option<&[EntityMentions]>,
         supplied_facts:Option<&[dre_relations::factor_constraints::EntityFacts]>,
         solver:&dre_relations::factor_constraints::ConstraintSolver,
         link_cache:&mut EntityLinkCache,duplicate_cache:&mut DuplicateCache)->Result<(selection::Selection,Vec<bool>),ExtractError>{
@@ -963,7 +976,7 @@ impl Extractor {
         }else{None};
         let active_entities=(0..2*inventory.facts.len()).map(|i|unknown(format!("mention_{i}"))).collect::<Vec<_>>();
         let provided_identity=(0..entities.len()).collect::<Vec<_>>();
-        let selection=selection::select(inventory,threshold,&legal,&keys,limits,|selected|{
+        let selection=selection::select(inventory,count_law,&legal,&keys,limits,|selected|{
             let mut exact=BTreeSet::new();
             for &i in selected{let fact=&inventory.facts[i];
                 if !exact.insert((fact.subject,fact.relation,fact.object)){return Ok(false);}

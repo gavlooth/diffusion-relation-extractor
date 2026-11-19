@@ -3,9 +3,10 @@
 //! A canonical fact g is read out by the probability that it occurs anywhere in the document under
 //! one call's circuit with its count node,
 //!   P(g ∈ X | s) = 1 − Σ_{z,C} P(z, C | s) Π_{i<C} [1 − p_i(g | z, s)],
-//! summing g's disjoint alternatives inside each slot's event, and that probability is averaged
-//! over the independent reverse trajectories before any log, ranking or threshold. The circuit
-//! decides (D8); there is no learned scorer.
+//! summing g's disjoint alternatives inside each slot's event, and by its joint probability with
+//! each count, P(g ∈ X, C | s), which the expected-F1 decision reads. Both are averaged over the
+//! independent reverse trajectories before any log, ranking or decision. The circuit decides (D8);
+//! there is no learned scorer.
 use std::collections::{BTreeMap,BTreeSet};
 use dre_relations::SourcePointerContext;
 use dre_relations::count_node::{CountInputs,CountPosterior};
@@ -54,9 +55,11 @@ pub(super) struct CircuitReadout<'a> {
 }
 
 /// One fact under one trajectory's circuit.
-#[derive(Debug,Clone,Copy,PartialEq)]
+#[derive(Debug,Clone,PartialEq)]
 pub(super) struct FactReadout {
     pub log_inclusion:f64,
+    /// log P(g ∈ X, C = c | s) for every count c of the count law's support.
+    pub log_joint:Vec<f64>,
     /// log P(C > S | s): counts beyond the computed slots, an upper bound on the omitted probability.
     pub log_omitted:f64,
     /// The slot most likely to hold the fact, log Σ_z P(z, C > i | s) p_i(g | z, s) maximal.
@@ -111,25 +114,31 @@ pub(super) fn read_facts(readout:&CircuitReadout,facts:&[FactEvent])->Result<Vec
         let inclusion=log_inclusion(&readout.posterior,&slot_log_p);
         let slot=(0..slots).map(|slot|(slot,dre_relations::count_field::log_sum_exp((0..roots).map(|z|tails[slot][z]+slot_log_p[slot][z]))))
             .fold((0,f64::NEG_INFINITY),|best,(slot,value)|if value>best.1 {(slot,value)} else {best}).0;
-        FactReadout {log_inclusion:inclusion.log_probability,log_omitted:inclusion.log_omitted,slot}
+        FactReadout {log_inclusion:inclusion.log_probability,log_joint:inclusion.log_joint,log_omitted:inclusion.log_omitted,slot}
     }).collect())
 }
 
-/// The trajectory mean of each fact's inclusion probability (probability space), with the mean
-/// over facts of its Monte Carlo variance across trajectories divided by their number.
-pub(super) fn average(trajectories:&[Vec<FactReadout>])->(Vec<f64>,f64) {
+/// The trajectory means (probability space) of each fact's inclusion probability and of its joint
+/// probability with each count, with the mean over facts of the inclusion probability's Monte
+/// Carlo variance across trajectories divided by their number.
+pub(super) fn average(trajectories:&[Vec<FactReadout>])->(Vec<f64>,Vec<Vec<f64>>,f64) {
     let facts=trajectories.first().map_or(0,Vec::len);
     let count=trajectories.len() as f64;
     let mut variance=0.0;
-    let means=(0..facts).map(|fact|{
+    let (means,joints)=(0..facts).map(|fact|{
         let logs=trajectories.iter().map(|readouts|readouts[fact].log_inclusion).collect::<Vec<_>>();
         let mean=log_mean_probability(&logs).exp();
         if trajectories.len()>1 {
             variance+=logs.iter().map(|value|(value.exp()-mean).powi(2)).sum::<f64>()/(count-1.0)/count;
         }
-        mean
-    }).collect();
-    (means,if facts==0 {0.0} else {variance/facts as f64})
+        let support=trajectories.iter().map(|readouts|readouts[fact].log_joint.len()).max().unwrap_or(0);
+        let mut joint=vec![0.0;support];
+        for readouts in trajectories {
+            for (total,value) in joint.iter_mut().zip(&readouts[fact].log_joint) {*total+=value.exp()/count;}
+        }
+        (mean,joint)
+    }).unzip();
+    (means,joints,if facts==0 {0.0} else {variance/facts as f64})
 }
 
 #[cfg(test)]
@@ -137,9 +146,10 @@ mod tests {
     use super::*;
     #[test]
     fn trajectory_means_are_probabilities_with_monte_carlo_variance_cpu() {
-        let readout=|p:f64|FactReadout {log_inclusion:p.ln(),log_omitted:f64::NEG_INFINITY,slot:0};
-        let (means,variance)=average(&[vec![readout(0.9),readout(0.2)],vec![readout(0.1),readout(0.2)]]);
+        let readout=|p:f64|FactReadout {log_inclusion:p.ln(),log_joint:vec![f64::NEG_INFINITY,p.ln()],log_omitted:f64::NEG_INFINITY,slot:0};
+        let (means,joints,variance)=average(&[vec![readout(0.9),readout(0.2)],vec![readout(0.1),readout(0.2)]]);
         assert!((means[0]-0.5).abs()<1e-15&&(means[1]-0.2).abs()<1e-15);
+        assert!(joints[0][0]==0.0&&(joints[0][1]-0.5).abs()<1e-15,"the joint by count is averaged in probability space too");
         // Fact 0: sample variance 0.32 over two trajectories gives 0.16; fact 1 none.
         assert!((variance-0.08).abs()<1e-12,"{variance}");
     }

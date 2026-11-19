@@ -19,7 +19,12 @@ pub const CIRCUIT_OPTIMIZER_POLICY:&str="codpula_eq9_base_td_reach_alpha005_no_m
 /// Eq.(9) alpha, not PyJuice's interpolation coefficient; a starting choice, not an extraction optimum.
 pub const CIRCUIT_DUAL_FLOW_ALPHA:f64=0.05;
 pub const PROPOSAL_RNG_POLICY:&str="document_occurrence_logical_slot_semantic_field_noise_purpose_v4";
-pub const CANDIDATE_SELECTION_POLICY:&str="inclusion_probability_trajectory_mean_union_candidates_total160_v7";
+/// The output is the top k of the candidates by inclusion probability with the k of largest
+/// expected F1 under the count law (design §24.3); v7 emitted above a fixed inclusion threshold.
+pub const CANDIDATE_SELECTION_POLICY:&str="inclusion_probability_trajectory_mean_union_candidates_expected_f1_top_k_total160_v8";
+/// The identity of current-model bundles written before the expected-F1 decision, which
+/// `convert_bundle current` reads (their `guidance.inclusion_threshold` is dropped).
+pub const PREVIOUS_CANDIDATE_SELECTION_POLICY:&str="inclusion_probability_trajectory_mean_union_candidates_total160_v7";
 pub const STATE_POLICY:&str="canonical_raw_boundary_none_inactive_centered_y_log_simplex_v1";
 pub const FORWARD_POLICY:&str="support_calibrated_gaussian_markov_terminal_erasure_v1";
 pub const REVERSE_POLICY:&str="whole_document_clean_joint_gaussian_bridge_mixture_v1";
@@ -98,11 +103,6 @@ pub struct GuidanceConfig {
     #[config(default = 10)]pub max_component_slots:usize,
     #[config(default = 65_536)]pub max_assignments:usize,
     #[config(default = "Some(65_536)")]pub max_total_assignments:Option<usize>,
-    /// A candidate fact is emitted when its inclusion probability P(fact ∈ X | final state),
-    /// averaged over the reverse trajectories, exceeds this value (design §24.3). 0.5 is the Bayes
-    /// decision for per-fact 0/1 loss; it is a starting value to be re-measured on validation, not a
-    /// measured optimum. The old slot log-odds offset (-0.95) does not carry over.
-    #[config(default = 0.5)]pub inclusion_threshold:f64,
     /// Independent reverse trajectories averaged by the readout; each costs one twelve-call chain
     /// (the encoder runs once). Chosen from that cost, to be re-set from the measured variance of
     /// the averaged inclusion probabilities (`inclusion_trajectory_variance` in the call statistics).
@@ -228,9 +228,6 @@ impl RelationExtractorConfig {
             ("span coverage",self.train.span_coverage_loss_weight),
             ("aliases",self.train.alias_loss_weight),("duplicates",self.train.duplicate_loss_weight)] {
             if !weight.is_finite()||weight<0.0{return Err(ConfigError::Train(format!("{name} loss weight must be finite and nonnegative")));}
-        }
-        if !(self.guidance.inclusion_threshold>0.0&&self.guidance.inclusion_threshold<1.0){
-            return Err(ConfigError::Train("inclusion threshold must lie strictly between 0 and 1".into()));
         }
         if self.guidance.readout_trajectories==0{return Err(ConfigError::Train("the readout needs at least one trajectory".into()));}
         crate::schema_domain::validate_schemas(self).map_err(ConfigError::Ontology)?;

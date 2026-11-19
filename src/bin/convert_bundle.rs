@@ -1,9 +1,11 @@
 //! The one checkpoint converter: `convert_bundle current STOPPED_BUNDLE NEW_DIR` copies a stopped
-//! native bundle in its stored pre-count form (as H043 start-7992) into the current model in a new
-//! directory (`checkpoint_conversion::convert_to_current`: count network at the feature-free count
-//! law, exact Gaussian evidence without the learned strength and confidence gate, zero
-//! self-conditioning projections, current objective and inclusion-probability readout). The source
-//! is unchanged; the output is loaded here as training and extraction load it.
+//! native bundle into the current model in a new directory (`checkpoint_conversion::convert_to_current`).
+//! A bundle in its stored pre-count form (as H043 start-7992) gets the count network at the
+//! feature-free count law, exact Gaussian evidence without the learned strength and confidence
+//! gate, zero self-conditioning projections, the current objective and the inclusion-probability
+//! readout; a current-model bundle written under the fixed inclusion threshold has the threshold
+//! dropped and the expected-F1 readout identity written. The source is unchanged; the output is
+//! loaded here as training and extraction load it.
 use std::path::Path;
 use diffusion_relation_extractor::train::checkpoint_conversion::convert_to_current;
 use diffusion_relation_extractor::train::count_network::{CountNetwork,feature_width};

@@ -1,8 +1,8 @@
 //! Diagnostic-only accounting of where each gold triple is lost after decoding: absent from the
-//! candidate union, below the inclusion threshold, removed by document selection, or lost after
+//! candidate union, outside the expected-F1 top k, removed by document selection, or lost after
 //! selection. Reads the extractor's captured candidate union with each fact's inclusion
-//! probability (design §24.3) and the proposed-mode teacher-forced gold likelihood measured on
-//! the same extraction steps; never changes selection or the primary metric.
+//! probability and the decision (design §24.3) and the proposed-mode teacher-forced gold likelihood
+//! measured on the same extraction steps; never changes selection or the primary metric.
 use std::collections::{BTreeMap,HashMap,HashSet};
 use serde::Serialize;
 use serde_json::{Value,json};
@@ -25,14 +25,14 @@ pub(super) struct LossStages {
     pub pair_not_in_pool:u64,
     pub relation_not_in_pool:u64,
     pub only_illegal_in_pool:u64,
-    pub below_threshold:u64,
+    pub outside_top_k:u64,
     pub removed_by_document_selection:u64,
     pub lost_after_selection:u64,
     pub gold_mentions:u64,
     pub gold_mentions_in_pool:u64,
     pub pool_facts:u64,
     pub pool_legal_facts:u64,
-    pub legal_facts_above_threshold:u64,
+    pub decided_facts:u64,
     pub chosen_facts:u64,
     /// Step-ten teacher-forced gold likelihood at each triple's best slot. With the unavailable
     /// count, the worst-factor counters partition `gold`, and so do the joint-probability decades.
@@ -57,9 +57,9 @@ pub(super) struct LossStages {
 impl LossStages {
     fn add(&mut self,other:&Self){
         macro_rules! sum{($($field:ident),*)=>{$(self.$field+=other.$field;)*}}
-        sum!(documents,gold,output,pair_not_in_pool,relation_not_in_pool,only_illegal_in_pool,below_threshold,
+        sum!(documents,gold,output,pair_not_in_pool,relation_not_in_pool,only_illegal_in_pool,outside_top_k,
             removed_by_document_selection,lost_after_selection,gold_mentions,gold_mentions_in_pool,
-            pool_facts,pool_legal_facts,legal_facts_above_threshold,chosen_facts,
+            pool_facts,pool_legal_facts,decided_facts,chosen_facts,
             gold_likelihood_unavailable,gold_all_factors_rank_one,gold_worst_factor_relation,gold_worst_factor_subject_start,
             gold_worst_factor_subject_end,gold_worst_factor_object_start,gold_worst_factor_object_end,
             gold_joint_p_ge_1e_1,gold_joint_p_ge_1e_2,gold_joint_p_ge_1e_3,gold_joint_p_ge_1e_4,gold_joint_p_ge_1e_5,
@@ -112,8 +112,8 @@ fn joint_probability_decade(log_p:f32)->usize {
     (1..=6).find(|&decade|f64::from(log_p)>=-(decade as f64)*std::f64::consts::LN_10).map_or(6,|decade|decade-1)
 }
 
-/// One legal candidate fact for offline inclusion-threshold sweeps: its trajectory-mean inclusion
-/// probability and the source-rated triples it resolves to (empty when unrated or unmatched).
+/// One legal candidate fact for offline calibration and decision sweeps: its trajectory-mean
+/// inclusion probability and the source-rated triples it resolves to (empty when unrated or unmatched).
 #[derive(Debug,Clone,Serialize)]
 pub(super) struct SweepFact {
     pub probability:f32,
@@ -160,11 +160,11 @@ impl LossDocument {
                 .filter(|&(s,o)|rated.contains(&(s,o))&&record.relation_judgement(s,o,native).is_some())
                 .map(|(s,o)|[s,o,fact.relation]).collect::<Vec<_>>()
         }).collect::<Vec<_>>();
-        // The per-fact decision without document constraints: inclusion probability above the threshold.
-        let above=|index:usize|pool.facts[index].legal&&pool.facts[index].score>pool.threshold;
+        // The decision without document constraints: the expected-F1 top k of the legal facts.
+        let decided=|index:usize|pool.decided[index];
         let mut stages=LossStages{documents:1,pool_facts:pool.facts.len() as u64,
             pool_legal_facts:pool.facts.iter().filter(|fact|fact.legal).count() as u64,
-            legal_facts_above_threshold:(0..pool.facts.len()).filter(|&index|above(index)).count() as u64,
+            decided_facts:pool.decided.iter().filter(|&&decided|decided).count() as u64,
             chosen_facts:pool.chosen.iter().filter(|&&chosen|chosen).count() as u64,..Default::default()};
         for fact in &pool.facts {
             stages.pool_endpoint_widths[width_bucket(fact.subject[1]-fact.subject[0])]+=1;
@@ -191,12 +191,12 @@ impl LossDocument {
                 continue;
             }
             if !holders.iter().any(|&i|pool.facts[i].legal){stages.only_illegal_in_pool+=1;continue;}
-            if !holders.iter().any(|&i|above(i)){stages.below_threshold+=1;continue;}
+            if !holders.iter().any(|&i|decided(i)){stages.outside_top_k+=1;continue;}
             if holders.iter().any(|&i|pool.chosen[i]){stages.lost_after_selection+=1;}
             else{stages.removed_by_document_selection+=1;}
         }
         assert_eq!(stages.output+stages.pair_not_in_pool+stages.relation_not_in_pool+stages.only_illegal_in_pool
-            +stages.below_threshold+stages.removed_by_document_selection+stages.lost_after_selection,
+            +stages.outside_top_k+stages.removed_by_document_selection+stages.lost_after_selection,
             stages.gold,"loss stages must partition gold triples");
         // Step-ten likelihood at the best slot, for every triple whose ranks were measured.
         let measured=gold_likelihood.iter().flat_map(|likelihood|&likelihood.triples).filter_map(|triple|triple.steps.iter()
@@ -249,9 +249,9 @@ pub(super) fn report(documents:&[LossDocument])->Value {
         "by_source":joint_nll.iter().map(|(source,rows)|(*source,step_means(&rows.iter().collect::<Vec<_>>()))).collect::<BTreeMap<_,_>>()});
     json!({"diagnostic_only":true,
         "semantics":{"pool":"the final readout's candidate union: legal facts proposed by any trajectory through the final call, each with its trajectory-mean inclusion probability (design §24.3)",
-            "decision":"per fact, inclusion probability above the configured inclusion threshold; ignores document constraints",
-            "stages":"output; pair_not_in_pool (no candidate with exact gold subject and object mentions); relation_not_in_pool (pair present, never with gold relation); only_illegal_in_pool; below_threshold (every legal gold candidate's inclusion probability is at or below the threshold); removed_by_document_selection (a gold candidate above the threshold, but not chosen under ontology/document constraints, linking or the duplicate rule); lost_after_selection",
-            "sweep_facts":"every legal candidate with its inclusion probability and source-rated triples, for offline threshold sweeps; empty rated means unrated or unmatched endpoints",
+            "decision":"the legal facts ranked by inclusion probability, cut at the size of largest expected F1 under the count law (design §24.3); ignores document constraints",
+            "stages":"output; pair_not_in_pool (no candidate with exact gold subject and object mentions); relation_not_in_pool (pair present, never with gold relation); only_illegal_in_pool; outside_top_k (no legal gold candidate is in the expected-F1 top k); removed_by_document_selection (a gold candidate in the top k, but not chosen under ontology/document constraints, linking or the duplicate rule); lost_after_selection",
+            "sweep_facts":"every legal candidate with its inclusion probability and source-rated triples, for offline calibration and decision sweeps; empty rated means unrated or unmatched endpoints",
             "gold_likelihood":"proposed mode only; gold is queried without changing proposals or state. Each actual extraction circuit of trajectory 0 scores the disjoint union of exact subject/object mention token/byte events with document root, local states and other slots integrated out. Other gold triples are not conditioned on. Chain-rule factors in order R,SS,SE,OS,OE use nested gold-prefix event ratios and sum to joint_log_p. best_slot maximizes the complete gold event; training_slot is the fixed source-order prefix slot. First/final factor ranks count non-gold values strictly above the best gold value given the same gold prefix; support counts nonzero-probability values. Relation support is the full legal inventory including EMPTY, endpoint support every raw source byte summed over legal pointer encodings. Null rank means zero gold support; null log probability means zero support or an undefined ratio after zero prefix support",
             "gold_likelihood_counters":"final step at the best slot. gold_worst_factor_* counts the largest rank (first zero-probability factor, earlier factor on ties); gold_all_factors_rank_one when all factors rank one. gold_joint_p_ge_1e_k partitions probability decades; below1e-6 includes zero. unavailable includes every provided-mode gold triple",
             "validation_joint_nll":"per document, weight1 clean known-target joint likelihood on each actual extraction circuit with the fixed source-order assignment: positive document-event NLL plus conditional EMPTY document-event NLL under exhaustive labels, with document-mean weighting and no target-count normalization. One logical document has weight1. No scheduled gold-relation intervention or 1/K step weighting. Training draws forward states and attaches one denoising pass. Means are over documents. The chain's state is evidence about its own clean draw, not about this gold, so this number can fall along a correct sampler",
@@ -315,7 +315,9 @@ mod tests {
             average_refinement_steps:10.0,slot_steps:Vec::new(),output_diagnostics:OutputDiagnostics{queries:1,..Default::default()},
             diagnostics:Some(ExtractionDiagnostics{same_entity_links:Vec::new(),duplicate_links:Vec::new(),mention_groups:Vec::new(),
                 duplicate_representatives:Vec::new(),hard_repaired_queries:Vec::new(),report_slot_indices:Vec::new(),
-                retained_candidates:RetainedCandidateDiagnostics{facts,threshold:0.5,chosen}}),
+                // The decision's top k holds the legal facts above 0.5 in these fixtures.
+                retained_candidates:RetainedCandidateDiagnostics{decided:facts.iter().map(|fact|fact.legal&&fact.score>0.5).collect(),
+                    expected_f1:0.5,facts,chosen}}),
             refinement:Default::default(),step_readouts:Vec::new(),
         }
     }
@@ -328,10 +330,10 @@ mod tests {
         let stage=|facts:Vec<RetainedFactDiagnostic>,chosen:Vec<bool>|
             LossDocument::from_extraction(&example,&extraction(facts,chosen),&config,None).stages;
         let below=stage(vec![fact(0,[0,5],1,[10,13],0.4),fact(1,[19,26],1,[10,13],0.9)],vec![false,true]);
-        assert_eq!((below.gold,below.below_threshold,below.legal_facts_above_threshold,below.chosen_facts),(1,1,1,1));
+        assert_eq!((below.gold,below.outside_top_k,below.decided_facts,below.chosen_facts),(1,1,1,1));
         assert_eq!(below.gold_likelihood_unavailable,1,"no measurement leaves every gold triple unavailable");
         let removed=stage(vec![fact(0,[0,5],1,[10,13],0.7)],vec![false]);
-        assert_eq!(removed.removed_by_document_selection,1,"above the threshold but not chosen");
+        assert_eq!(removed.removed_by_document_selection,1,"in the top k but not chosen");
         let lost=stage(vec![fact(0,[0,5],1,[10,13],0.7)],vec![true]);
         assert_eq!(lost.lost_after_selection,1,"chosen, but not in the strict metric's final output");
         let wrong=stage(vec![fact(0,[0,5],2,[10,13],0.7)],vec![true]);
@@ -360,7 +362,7 @@ mod tests {
         assert_eq!(measured.sweep_facts.iter().map(|fact|(fact.probability,fact.rated.clone())).collect::<Vec<_>>(),vec![(0.4,vec![gold])]);
         let report=report(&[measured,unmeasured]);
         assert_eq!(report["overall"]["gold_likelihood_unavailable"],1);
-        assert_eq!(report["overall"]["below_threshold"],2);
+        assert_eq!(report["overall"]["outside_top_k"],2);
         assert_eq!(report["validation_joint_nll"]["overall"]["documents"],1);
         assert_eq!(report["validation_joint_nll"]["overall"]["steps"][9],0.25);
         assert_eq!(report["sampler_comparison"]["overall"]["documents"],1);

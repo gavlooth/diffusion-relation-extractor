@@ -1,34 +1,44 @@
-//! Constrained fact choice (design §24.3): every candidate fact is emitted or not. Without a binding
-//! constraint a fact is emitted exactly when its inclusion probability exceeds the threshold, the
-//! per-fact Bayes decision; within a constrained component the feasible set maximising
-//! Σ (probability − threshold) is chosen.
+//! Constrained fact choice (design §24.3): the legal candidates in order of inclusion probability
+//! (raw fact identity on ties), the top k with the k that maximises expected F1 (`decision`).
+//! Without a binding constraint the output is exactly that top k. Within a constrained component
+//! the feasible subset of its top-k facts maximising Σ (probability − F*/2) is chosen, F* the
+//! expected F1 of the top k: F*/2 is the inclusion probability at which adding a fact leaves the
+//! ratio 2 Σ p / (|S| + E[C]) unchanged.
 use std::collections::BTreeMap;
 use dre_relations::factor_constraints::{ComponentReport,ComponentStatus,SolverLimits};
-use super::{ExtractError,terminal::Inventory};
+use super::{ExtractError,decision::{Decision,decide},terminal::Inventory};
 
 pub(super) struct Selection {
     pub chosen:Vec<bool>,
-    /// Legal facts above the threshold left out by a hard constraint, linking or the duplicate rule.
+    /// The expected-F1 top k (before constraints), and its size and expected F1.
+    pub decided:Vec<bool>,
+    pub decision:Decision,
+    /// Facts of the top k left out by a hard constraint, linking or the duplicate rule.
     pub repaired:Vec<bool>,
     /// Components over fact indices (`ComponentReport::slots` holds facts here).
     pub components:Vec<ComponentReport>,
 }
 
+/// `count_law` is the trajectory-mean P(C = c); each fact carries its P(g ∈ X, C = c).
 /// `keys[i]` are fact i's entity keys: facts sharing a key form one component, which conservatively
 /// holds every possible ontology interaction. `feasible` checks a complete chosen set of facts;
 /// every rule only forbids, so a subset of a feasible set is feasible.
-pub(super) fn select<F>(inventory:&Inventory,threshold:f32,legal:&[bool],keys:&[Vec<usize>],limits:SolverLimits,mut feasible:F)
+pub(super) fn select<F>(inventory:&Inventory,count_law:&[f64],legal:&[bool],keys:&[Vec<usize>],limits:SolverLimits,mut feasible:F)
     ->Result<Selection,ExtractError>
 where F:FnMut(&[usize])->Result<bool,ExtractError> {
     let n=inventory.facts.len();
-    if legal.len()!=n||keys.len()!=n||!threshold.is_finite()||inventory.facts.iter().any(|fact|!fact.score.is_finite()) {
-        return Err(ExtractError::Output("candidate selection shape, threshold or nonfinite score".into()));
+    if legal.len()!=n||keys.len()!=n||count_law.iter().any(|p|!p.is_finite()||*p<0.0)
+        ||inventory.facts.iter().any(|fact|!fact.score.is_finite()||fact.count_joint.iter().any(|p|!p.is_finite()||*p<0.0)) {
+        return Err(ExtractError::Output("candidate selection shape, count law or nonfinite score".into()));
     }
-    let gain=|i:usize|f64::from(inventory.facts[i].score)-f64::from(threshold);
     let raw_key=|i:usize|{let fact=&inventory.facts[i];(fact.subject,fact.relation,fact.object)};
-    // Only legal facts above the threshold can raise the objective; most valuable first.
-    let mut eligible=(0..n).filter(|&i|legal[i]&&gain(i)>0.0).collect::<Vec<_>>();
-    eligible.sort_by(|&a,&b|gain(b).total_cmp(&gain(a)).then_with(||raw_key(a).cmp(&raw_key(b))));
+    let mut eligible=(0..n).filter(|&i|legal[i]).collect::<Vec<_>>();
+    eligible.sort_by(|&a,&b|inventory.facts[b].score.total_cmp(&inventory.facts[a].score).then_with(||raw_key(a).cmp(&raw_key(b))));
+    let decision=decide(count_law,&eligible.iter().map(|&i|&*inventory.facts[i].count_joint).collect::<Vec<_>>());
+    eligible.truncate(decision.size);
+    let mut decided=vec![false;n];
+    for &i in &eligible {decided[i]=true;}
+    let gain=|i:usize|f64::from(inventory.facts[i].score)-decision.expected_f1/2.0;
     let mut parent:Vec<_>=(0..n).collect();
     fn root(parent:&mut [usize],mut i:usize)->usize{while parent[i]!=i{parent[i]=parent[parent[i]];i=parent[i];}i}
     let mut by_key=BTreeMap::new();
@@ -47,7 +57,7 @@ where F:FnMut(&[usize])->Result<bool,ExtractError> {
     for &i in &eligible {chosen[i]=true;}
     if valid(&chosen)? {
         let components=grouped.into_values().map(|slots|ComponentReport{slots,status:ComponentStatus::Exact,assignments:1}).collect();
-        return Ok(Selection{chosen,repaired:vec![false;n],components});
+        return Ok(Selection{chosen,decided,decision,repaired:vec![false;n],components});
     }
     chosen.fill(false);
     let mut components=Vec::new();let mut remaining=limits.max_total_assignments;
@@ -87,6 +97,6 @@ where F:FnMut(&[usize])->Result<bool,ExtractError> {
         components.push(ComponentReport{slots:facts,status,assignments});
     }
     if !valid(&chosen)?{return Err(ExtractError::Output("candidate projection violated a mandatory hard rule".into()));}
-    let repaired=(0..n).map(|i|legal[i]&&gain(i)>0.0&&!chosen[i]).collect();
-    Ok(Selection{chosen,repaired,components})
+    let repaired=(0..n).map(|i|decided[i]&&!chosen[i]).collect();
+    Ok(Selection{chosen,decided,decision,repaired,components})
 }

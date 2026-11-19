@@ -2,10 +2,17 @@ use super::*;
 use terminal::FinalFact;
 use dre_relations::field_state::{FieldReference,FieldState};
 fn labels()->Vec<String>{vec!["NO_RELATION".into(),"redfm:R".into(),"redfm:S".into()]}
-fn fact(query:usize,subject:(usize,usize),object:(usize,usize),relation:usize,p:f32)->FinalFact{
-    FinalFact{query,subject,object,relation,probability:Some(p),score:p,tokens:[0;4],distribution:vec![0.1,0.6,0.3].into(),
-        evidence:Vec::new(),byte_offsets:[0;4]}
+/// The count at which the fixtures' facts hold their inclusion probability, under a count law
+/// certain of it: E[F1] of the top k is 2 Σ p / (k + COUNT), so every fact above about Σ p / COUNT
+/// is in the expected-F1 top k.
+const COUNT:usize=100;
+fn certain(count:usize)->Vec<f64>{let mut law=vec![0.0;count+1];law[count]=1.0;law}
+fn fact_at(count:usize,query:usize,subject:(usize,usize),object:(usize,usize),relation:usize,p:f32)->FinalFact{
+    let mut joint=vec![0.0;count+1];joint[count]=f64::from(p);
+    FinalFact{query,subject,object,relation,probability:Some(p),score:p,count_joint:joint.into(),tokens:[0;4],
+        distribution:vec![0.1,0.6,0.3].into(),evidence:Vec::new(),byte_offsets:[0;4]}
 }
+fn fact(query:usize,subject:(usize,usize),object:(usize,usize),relation:usize,p:f32)->FinalFact{fact_at(COUNT,query,subject,object,relation,p)}
 /// A feasibility rule that forbids choosing both facts of any listed pair.
 fn forbid(pairs:&[(usize,usize)])->impl FnMut(&[usize])->Result<bool,ExtractError>+'_ {
     move|selected|Ok(!pairs.iter().any(|(a,b)|selected.contains(a)&&selected.contains(b)))
@@ -21,7 +28,7 @@ fn project(source:&SourceText,decisions:Vec<FinalFact>,groups:Vec<usize>,links:&
         if same&&((x.subject,x.object)==(y.subject,y.object)||links.iter().any(|&(i,j,p)|p>=0.5&&((a==i&&b==j)||(a==j&&b==i)))){duplicates.push((a,b));}
     }}
     let keys=inventory.endpoints.iter().map(|ends|ends.iter().map(|&i|groups[i]).collect()).collect::<Vec<_>>();
-    let selection=selection::select(&inventory,0.0,&vec![true;inventory.facts.len()],&keys,
+    let selection=selection::select(&inventory,&certain(COUNT),&vec![true;inventory.facts.len()],&keys,
         dre_relations::factor_constraints::SolverLimits::default(),forbid(&duplicates)).unwrap();
     let emitted=selection.chosen;
     let reps=(0..inventory.facts.len()).map(|i|if emitted[i]{i}else{duplicates.iter().find_map(|&(a,b)|
@@ -72,29 +79,37 @@ fn terminal_aliases_never_rewrite_selected_source_spans_cpu(){
     let mut bad=output.clone();bad.relations[1].subject_span=ByteSpan::new(5,8).unwrap();
     assert!(verify_grounding(&bad,&source).is_err());
 }
-/// Without a binding constraint each fact is its own Bayes decision: emitted exactly when its
-/// inclusion probability exceeds the threshold (strictly), with no slot or EMPTY competition.
+/// Without a binding constraint the output is the top k of the legal facts by inclusion
+/// probability with the k of largest expected F1, with no slot or EMPTY competition; a probably
+/// empty document outputs nothing.
 #[test]
-fn each_fact_is_emitted_exactly_above_the_inclusion_threshold_cpu(){
+fn the_output_is_the_top_k_of_largest_expected_f1_cpu(){
     use dre_relations::factor_constraints::SolverLimits;
     let source=SourceText::new("A B C D");let labels=labels();
-    let inventory=terminal::inventory(&source,vec![fact(0,(0,1),(2,3),1,0.6),fact(0,(0,1),(4,5),1,0.5),
-        fact(0,(0,1),(6,7),1,0.51),fact(1,(2,3),(4,5),2,0.05)],&labels,&[0,1,2],0);
-    let choose=|threshold:f32|selection::select(&inventory,threshold,&[true;4],&vec![vec![0];4],SolverLimits::default(),|_|Ok(true)).unwrap();
-    let selection=choose(0.5);
-    assert_eq!(selection.chosen,vec![true,false,true,false],"facts sharing a slot are not alternatives of one another");
+    let facts=|count:usize,p:[f32;4]|terminal::inventory(&source,vec![fact_at(count,0,(0,1),(2,3),1,p[0]),fact_at(count,0,(0,1),(4,5),1,p[1]),
+        fact_at(count,0,(0,1),(6,7),1,p[2]),fact_at(count,1,(2,3),(4,5),2,p[3])],&labels,&[0,1,2],0);
+    let choose=|inventory:&Inventory,law:&[f64]|selection::select(inventory,law,&[true;4],&vec![vec![0];4],SolverLimits::default(),|_|Ok(true)).unwrap();
+    // Ten facts expected: E[F1] of the top k is 0.109, 0.185, 0.248, 0.237 for k = 1..4.
+    let inventory=facts(10,[0.6,0.5,0.51,0.05]);
+    let selection=choose(&inventory,&certain(10));
+    assert_eq!(selection.chosen,vec![true,true,true,false],"facts sharing a slot are not alternatives of one another");
+    assert_eq!((selection.decision.size,selection.decided.clone()),(3,vec![true,true,true,false]));
+    assert!((selection.decision.expected_f1-2.0*(0.6+0.51+0.5)/13.0).abs()<1e-7);
     assert_eq!(selection.repaired,vec![false;4]);
     assert_eq!(selection.components.iter().map(|component|component.assignments).sum::<usize>(),1,
         "a feasible independent decision needs a single feasibility check");
-    assert_eq!(choose(0.01).chosen,vec![true;4]);
+    // Probably empty: one fact expected with probability 0.1, each candidate holds 0.02 of it.
+    let empty=choose(&facts(1,[0.02;4]),&[0.9,0.1]);
+    assert_eq!((empty.chosen,empty.decision.size),(vec![false;4],0));
+    assert!((empty.decision.expected_f1-0.9).abs()<1e-12,"the empty output scores P(no fact)");
     let chosen=inventory.facts[0].clone();
     let selected=terminal::inventory(&source,vec![chosen],&labels,&[0,1,2],0);
     let (output,reports)=terminal::output("inclusion",&source,&labels,&selected,&[0,1],&[0],&[true],None).unwrap();
     assert_eq!((output.relations[0].raw_score,reports[0].fact_probability),(Some(0.6),0.6),"the public score is the inclusion probability");
-    assert!(selection::select(&inventory,f32::NAN,&[true;4],&vec![vec![0];4],SolverLimits::default(),|_|Ok(true)).is_err());
+    assert!(selection::select(&inventory,&[f64::NAN;11],&[true;4],&vec![vec![0];4],SolverLimits::default(),|_|Ok(true)).is_err());
     let mut broken=terminal::inventory(&source,vec![fact(0,(0,1),(2,3),1,0.6)],&labels,&[0,1,2],0);
     broken.facts[0].score=f32::NAN;
-    assert!(selection::select(&broken,0.5,&[true],&[vec![0]],SolverLimits::default(),|_|Ok(true)).is_err(),"a nonfinite score is not a decision");
+    assert!(selection::select(&broken,&certain(COUNT),&[true],&[vec![0]],SolverLimits::default(),|_|Ok(true)).is_err(),"a nonfinite score is not a decision");
 }
 
 #[test]
@@ -451,7 +466,7 @@ fn tiny_raw_document_training_step_then_shared_state_grounded_extraction_gpu(){
         let probability=candidate.probability.map(|probability|probability as f32);
         Some(FinalFact{
             query,subject:(subject.start,subject.end),object:(object.start,object.end),relation,
-            probability,score:probability.unwrap_or(0.0),tokens:candidate.tokens,distribution:std::sync::Arc::from(&distribution[query*3..(query+1)*3]),
+            probability,score:probability.unwrap_or(0.0),count_joint:Vec::new().into(),tokens:candidate.tokens,distribution:std::sync::Arc::from(&distribution[query*3..(query+1)*3]),
             evidence:if evidence_start[query]>=0&&evidence_end[query]>=evidence_start[query]&&(evidence_end[query] as usize)<offsets.len(){
                 vec![ByteSpan::new(offsets[evidence_start[query] as usize].0,offsets[evidence_end[query] as usize].1).unwrap()]
             }else{Vec::new()},byte_offsets:candidate.byte_offsets})
@@ -523,7 +538,7 @@ fn circuit_marginal_roundoff_is_counted_without_renormalizing_or_hiding_errors_c
 }
 
 #[test]
-fn constraint_conflict_keeps_every_compatible_fact_above_the_threshold_cpu(){
+fn constraint_conflict_keeps_every_compatible_fact_of_the_top_k_cpu(){
     use dre_relations::factor_constraints::{ConstraintSlot,EntityFacts,TypeProvenance,SolverLimits,OntologyConstraints,ComponentStatus};
     let labels=vec!["NO_RELATION".into(),"webred:P375".into(),"redfm:S".into()];
     let solver=OntologyConstraints::compile_many(&crate::guidance::builtin_constraint_specs(),&labels,0).unwrap();
@@ -534,21 +549,21 @@ fn constraint_conflict_keeps_every_compatible_fact_above_the_threshold_cpu(){
         provenance:TypeProvenance::Unknown,types_complete:false}).collect::<Vec<_>>();
     let keys=inventory.endpoints.iter().map(|ends|ends.to_vec()).collect::<Vec<_>>();
     for max_component_slots in [10,1] {
-        let selection=selection::select(&inventory,0.5,&[true;3],&keys,
+        let selection=selection::select(&inventory,&certain(COUNT),&[true;3],&keys,
             SolverLimits{max_component_slots,max_assignments:100,max_total_assignments:100},|selected|{
                 let slots=selected.iter().map(|&i|ConstraintSlot{subject:inventory.endpoints[i][0],object:inventory.endpoints[i][1]}).collect::<Vec<_>>();
                 let labels=selected.iter().map(|&i|inventory.facts[i].relation).collect::<Vec<_>>();
                 solver.validate_assignments(&slots,&entities,&[0,1,2,3],&labels).map_err(ExtractError::Output)
             }).unwrap();
         assert_eq!(selection.chosen,vec![true,false,true],
-            "the conflicting weaker fact is left out; a compatible fact above the threshold stays");
+            "the conflicting weaker fact is left out; a compatible fact of the top k stays");
         assert_eq!(selection.components[0].status,if max_component_slots==10{ComponentStatus::Exact}else{ComponentStatus::FallbackSizeLimit});
         assert_eq!(selection.repaired,vec![false,true,false]);
     }
 }
 
 #[test]
-fn trusted_unary_legality_precedes_the_threshold_cpu(){
+fn trusted_unary_legality_precedes_the_decision_cpu(){
     use dre_relations::factor_constraints::{ConstraintSlot,EntityFacts,TypeProvenance,SolverLimits,OntologyConstraints};
     let labels=labels();
     let spec=OntologyConstraints::from_json(r#"{"version":1,"namespace":"redfm","rules":[
@@ -563,9 +578,10 @@ fn trusted_unary_legality_precedes_the_threshold_cpu(){
     let allowed=solver.allowed_positive_labels(&slots,&entities).unwrap();
     let legal=allowed.iter().enumerate().map(|(i,row)|row[inventory.facts[i].relation]).collect::<Vec<_>>();
     assert_eq!(legal,vec![false,true]);
-    let choose=|threshold|selection::select(&inventory,threshold,&legal,&[vec![0],vec![0]],SolverLimits::default(),|_|Ok(true)).unwrap();
-    assert_eq!(choose(0.5).chosen,vec![false,true],"an illegal fact is never emitted, however probable");
-    assert_eq!(choose(0.7).chosen,vec![false,false]);
+    let choose=|law:&[f64]|selection::select(&inventory,law,&legal,&[vec![0],vec![0]],SolverLimits::default(),|_|Ok(true)).unwrap();
+    assert_eq!(choose(&certain(COUNT)).chosen,vec![false,true],"an illegal fact is never emitted, however probable");
+    let mut probably_empty=certain(COUNT);probably_empty[0]=0.4;probably_empty[COUNT]=0.6;
+    assert_eq!(choose(&probably_empty).chosen,vec![false,false],"P(no fact) 0.4 outweighs the expected F1 of the one legal fact");
 }
 
 #[test]
@@ -574,9 +590,9 @@ fn duplicate_edges_do_not_transitively_ban_compatible_outputs_cpu(){
     let source=SourceText::new("A B C D");
     let inventory=terminal::inventory(&source,vec![fact(0,(0,1),(2,3),1,0.8),fact(1,(0,1),(4,5),1,0.9),
         fact(2,(0,1),(6,7),1,0.8)],&labels(),&[0,1,2],0);
-    let selected=selection::select(&inventory,0.5,&[true;3],&[vec![0],vec![0],vec![0]],
+    let selected=selection::select(&inventory,&certain(COUNT),&[true;3],&[vec![0],vec![0],vec![0]],
         SolverLimits::default(),forbid(&[(0,1),(1,2)])).unwrap();
-    assert_eq!(selected.chosen,vec![true,false,true],"A-B and B-C duplicate edges do not imply A-C; 0.3+0.3 beats 0.4");
+    assert_eq!(selected.chosen,vec![true,false,true],"A-B and B-C duplicate edges do not imply A-C; two facts at 0.8 beat one at 0.9");
     assert_eq!((&selected.components[0].status,selected.components[0].assignments),(&ComponentStatus::Exact,8));
 }
 
@@ -586,12 +602,12 @@ fn duplicate_edges_do_not_transitively_ban_compatible_outputs_cpu(){
 fn large_component_fallback_checks_each_fact_once_cpu(){
     use dre_relations::factor_constraints::{SolverLimits,ComponentStatus};
     let n=2000;let source=SourceText::new(&"x".repeat(2*n+2));
-    let decisions=(0..n).map(|i|fact(i%7,(2*n,2*n+1),(2*i,2*i+1),1,0.6+(i as f32)/10_000.0)).collect();
+    let decisions=(0..n).map(|i|fact_at(n,i%7,(2*n,2*n+1),(2*i,2*i+1),1,0.6+(i as f32)/10_000.0)).collect();
     let inventory=terminal::inventory(&source,decisions,&labels(),&[0,1,2],0);
     let best=(0..n).max_by(|&a,&b|inventory.facts[a].score.total_cmp(&inventory.facts[b].score)).unwrap();
     let runner_up=(0..n).filter(|&i|i!=best).max_by(|&a,&b|inventory.facts[a].score.total_cmp(&inventory.facts[b].score)).unwrap();
     let mut trials=0;
-    let selected=selection::select(&inventory,0.5,&vec![true;n],&vec![vec![0];n],
+    let selected=selection::select(&inventory,&certain(n),&vec![true;n],&vec![vec![0];n],
         SolverLimits{max_component_slots:10,max_assignments:1<<20,max_total_assignments:1<<20},|active|{
             trials+=1;Ok(!(active.contains(&best)&&active.contains(&runner_up)))
         }).unwrap();
@@ -607,7 +623,7 @@ fn shared_candidate_choice_preserves_provided_alias_ids_and_exact_evidence_cpu()
     let source=SourceText::new("Acme Bob ACME");let labels=labels();
     let mut pool=terminal::inventory(&source,vec![fact(0,(0,4),(5,8),1,0.6),fact(1,(9,13),(5,8),1,0.7)],&labels,&[0,1,2],0);
     pool.facts[1].evidence=vec![ByteSpan::new(5,13).unwrap()];
-    let selected=selection::select(&pool,0.5,&[true;2],&[vec![0,1],vec![0,1]],SolverLimits::default(),forbid(&[(0,1)])).unwrap();
+    let selected=selection::select(&pool,&certain(COUNT),&[true;2],&[vec![0,1],vec![0,1]],SolverLimits::default(),forbid(&[(0,1)])).unwrap();
     let decisions=(0..2).filter(|&i|selected.chosen[i]).map(|i|pool.facts[i].clone()).collect();
     let inventory=terminal::inventory(&source,decisions,&labels,&[0,1,2],0);
     let supplied=vec![EntityMentions{id:"organisation".into(),mentions:vec![
@@ -627,7 +643,7 @@ fn exact_conflict_ties_use_raw_fact_identity_not_storage_order_cpu(){
     use dre_relations::factor_constraints::SolverLimits;
     let source=SourceText::new("A B C D E F");
     let mut inventory=terminal::inventory(&source,vec![fact(0,(0,1),(2,3),1,0.75),fact(1,(4,5),(6,7),1,0.75)],&labels(),&[0,1,2],0);
-    let choose=|inventory:&Inventory|selection::select(inventory,0.5,&[true;2],&vec![vec![0];2],SolverLimits::default(),forbid(&[(0,1)])).unwrap();
+    let choose=|inventory:&Inventory|selection::select(inventory,&certain(COUNT),&[true;2],&vec![vec![0];2],SolverLimits::default(),forbid(&[(0,1)])).unwrap();
     assert_eq!(choose(&inventory).chosen,vec![true,false]);
     inventory.facts.swap(0,1);
     assert_eq!(choose(&inventory).chosen,vec![false,true],"equal values keep the smaller raw fact, wherever it is stored");

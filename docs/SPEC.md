@@ -52,7 +52,7 @@ The current implementation is H033 Gaussian full-joint K12 plus H036 intrinsic d
 | Learned output | `text_conditioned_relation_definition_projection_v9` |
 | Objective | `document_k_complete_or_observed_ce_completion_entropy_one_lag_self_conditioning_v7` |
 | Random keys | `document_occurrence_logical_slot_semantic_field_noise_purpose_v4` |
-| Candidate selection | `inclusion_probability_trajectory_mean_union_candidates_total160_v7` |
+| Candidate selection | `inclusion_probability_trajectory_mean_union_candidates_expected_f1_top_k_total160_v8` |
 | State | `canonical_raw_boundary_none_inactive_centered_y_log_simplex_v1` |
 | Forward | `support_calibrated_gaussian_markov_terminal_erasure_v1` |
 | Reverse | `whole_document_clean_joint_gaussian_bridge_mixture_v1` |
@@ -128,7 +128,7 @@ Only final triplet endpoints produce entities; isolated entities are not emitted
 
 Final entity-link and duplicate checks evaluate only pairs requested by actual selection trials, retaining all candidate alternatives. Mention vectors and Unicode lexical metadata are prepared once; requested text-pair features and learned pair scores execute on GPU. Pair results and touched-fact duplicate projections are reused. Alias connectivity is recomputed on the selected induced graph, so an unselected mention cannot create a connection. Do not expand the retained inventory into all possible mention pairs before selecting outputs.
 
-Optional extraction diagnostics expose the candidate union with unary legality, each fact's trajectory-mean inclusion probability, the threshold and the chosen facts from the actual extraction path (design §24.3). Quality attribution separates proposal coverage, inclusion ranking and document projection on fixed checkpoints/cohorts. `eval_modes` loss stages and endpoint-width summaries remain diagnostics, not a separate learned scoring mechanism.
+Optional extraction diagnostics expose the candidate union with unary legality, each fact's trajectory-mean inclusion probability, the expected-F1 top k before document constraints with its expected F1, and the chosen facts from the actual extraction path (design §24.3). Quality attribution separates proposal coverage, inclusion ranking and document projection on fixed checkpoints/cohorts. `eval_modes` loss stages and endpoint-width summaries remain diagnostics, not a separate learned scoring mechanism.
 
 Gold likelihood diagnostics query actual extraction steps without adding gold to inference proposals or state. Paired first/last-step gold log-probability and F1, fixed hidden-target reveal effects, wrong-state recovery and cross-slot perturbations are required by D9. Likelihood comparisons keep the target event fixed; shrinking the target set is not evidence of better denoising. Latency and peak memory must accompany each tested step budget.
 
