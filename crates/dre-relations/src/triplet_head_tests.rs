@@ -1065,7 +1065,7 @@ fn intrinsic_dual_flow_raw_alias_supplied_domain_identity_and_neural_cuda() {
     let (impossible,flows)=none_step.document_raw_event_log_probability_and_flows(&not_empty,&[vec![]],Some(&reward),Some(&penalty)).unwrap();
     assert_eq!(values(&impossible),vec![f32::NEG_INFINITY]);
     assert!(values(&flows.initial_positive).iter().any(|x|x.is_nan()));
-    // Domain-only EMPTY entailment needs no allocated ExactFields metadata.
+    // Domain-only EMPTY entailment is not hard conditioning.
     let only_empty=RelationDomains::new(&plan,&[(0,0,vec![2])],3,2,&device).unwrap();
     let state=MaskedState::hidden(&plan,&only_empty,&reference,3,2).unwrap();
     assert!(state.canonical_conditioning().is_none());
