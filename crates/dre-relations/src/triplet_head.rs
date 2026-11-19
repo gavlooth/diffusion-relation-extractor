@@ -1,13 +1,13 @@
-//! Shared soft-state denoising and exact circuit proposal/readout operations.
-//! Each step reads revisable annotation distributions and document-local slots.
+//! Soft-masked denoising (docs/soft_masked_diffusion_design.md §B1, §B2) and exact circuit
+//! proposal/readout operations. Each step reads one masked state and document-local slots.
 use std::sync::{Arc,OnceLock};
 use burn::module::Param;
 use burn::nn::{Initializer, Linear, LinearConfig, RmsNorm, RmsNormConfig};
 use burn::prelude::*;
-use burn::tensor::activation::silu;
+use burn::tensor::activation::{sigmoid,silu,softplus};
 use dre_core::{BatchLayout,Precision,project};
 use crate::graph::{GraphMixer, GraphMixerConfig};
-use crate::field_state::{FieldReference, FieldState};
+use crate::field_state::{FieldReference, MaskedState};
 use crate::joint_circuit::{CircuitEvidence, JointCircuit, JointCircuitConfig, JointGoldEvents, PreparedSharedRoot, RelationDomains, SharedRootCircuit, SuppliedSpans};
 use crate::plan::{SlotPlan, SlotTensors, float, int, boolean};
 use crate::pointer::{PointerEndpoint, PointerHead, SourcePointerContext};
@@ -28,9 +28,12 @@ mod triplet_completion;
 mod triplet_logflow;
 #[path = "triplet_count.rs"]
 mod triplet_count;
+#[path = "leave_one_out.rs"]
+mod leave_one_out;
 pub use triplet_count::CountSlots;
 
-pub const TRIPLET_STEPS: usize = crate::diffusion_process::STEPS;
+/// K, the number of masked-diffusion calls (owner 2026-11-16).
+pub const TRIPLET_STEPS: usize = 12;
 pub const TRIPLET_DRAWS: usize = 40;
 pub const OUTPUT_DRAWS: usize = 160;
 pub const DOCUMENT_STATES: usize = 16;
@@ -57,7 +60,10 @@ impl TripletDenoiserConfig {
         let h=self.hidden;
         let square=||LinearConfig::new(h,h).init(device);
         let field=||LinearConfig::new(h,h).with_bias(false).init(device);
-        let zero_field=||LinearConfig::new(h,h).with_bias(false).with_initializer(Initializer::Zeros).init(device);
+        // S1 App. B.2 / transparency_head.py:23-27: ω_s = σ(logit 1e-6), ω_a = softplus(·) = 10/1.5,
+        // ω_b = −softplus(·) = −0.75.
+        let scalar=|value:f64|Initializer::Constant {value}.init([1],device);
+        let soft_mask=||[scalar((1e-6f64/(1.0-1e-6)).ln()),scalar(((10.0f64/1.5).exp()-1.0).ln()),scalar((0.75f64.exp()-1.0).ln())];
         let embedding=Initializer::Normal {mean:0.0,std:0.02};
         let sparse=SparseGlobalAttentionConfig::new().with_hidden(h).with_heads(self.heads).with_head_dim(self.head_dim);
         let step_bias = Initializer::Normal {mean:0.0,std:0.02}.init([h],device);
@@ -67,9 +73,8 @@ impl TripletDenoiserConfig {
             inactive_endpoint:embedding.init([4,h],device),
             evidence_start_mask:embedding.init([h],device), evidence_end_mask:embedding.init([h],device),
             relation_field:field(),subject_field:field(),object_field:field(), evidence_start_field:field(),evidence_end_field:field(),
-            previous_relation:zero_field(),previous_subject:zero_field(),previous_object:zero_field(),
+            soft_mask_relation:soft_mask(),soft_mask_endpoint:soft_mask(),soft_evidence:Initializer::Zeros.init([2],device),
             step_bias,
-            time_input:LinearConfig::new(15,64).init(device),time_output:LinearConfig::new(64,2*h).init(device),
             graph_interaction:Initializer::Constant { value:0.1 }.init([1],device), query_norm:RmsNormConfig::new(h).init(device),
             sparse_global_attention_1:SparseGlobalAttention1::new(&sparse,device),
             graph:GraphMixerConfig::new().with_hidden(h).with_heads(self.heads).with_head_dim(self.head_dim).with_graph_hidden(self.graph_hidden).with_precision(self.precision).init(device),
@@ -97,7 +102,6 @@ impl TripletDenoiserConfig {
             root_output:LinearConfig::new(h,self.circuit_states).with_initializer(Initializer::Zeros).init(device),
             root_prior:LinearConfig::new(h,DOCUMENT_STATES).with_initializer(Initializer::Zeros).init(device),
             hidden:h,states:self.circuit_states,slot_chunk:self.slot_chunk,mixed:self.precision==Precision::Bf16Mixed,
-            relation_state_evidence:true,endpoint_state_evidence:true,
         }
     }
 }
@@ -109,13 +113,14 @@ pub struct TripletDenoiser {
     pub inactive_endpoint:Param<Tensor<2>>,
     pub evidence_start_mask:Param<Tensor<1>>,pub evidence_end_mask:Param<Tensor<1>>,
     pub relation_field:Linear,pub subject_field:Linear,pub object_field:Linear,
-    /// S1 self-conditioning (design §7): projections of the previous call's circuit marginals,
-    /// zero at initialisation so the zero input and a fresh model reproduce the model without them.
-    pub previous_relation:Linear,pub previous_subject:Linear,pub previous_object:Linear,
+    /// S1 Eq.(3) soft-mask strength per family (relation, endpoint): raw (scale, steepness,
+    /// offset) with ω_s = σ(scale), ω_a = softplus(steepness), ω_b = −softplus(offset).
+    pub soft_mask_relation:[Param<Tensor<1>>;3],pub soft_mask_endpoint:[Param<Tensor<1>>;3],
+    /// Learned soft-evidence unary κ (relation, endpoint) on hidden fields (design §B2.3, WP6).
+    pub soft_evidence:Param<Tensor<1>>,
     pub evidence_start_field:Linear,pub evidence_end_field:Linear,
     pub query_norm:RmsNorm,
     pub step_bias:Param<Tensor<1>>,pub graph_interaction:Param<Tensor<1>>,
-    pub time_input:Linear,pub time_output:Linear,
     pub sparse_global_attention_1:SparseGlobalAttention1,pub graph:GraphMixer,pub sparse_global_attention_2:SparseGlobalAttention2,
     pub head_norm:RmsNorm,pub relation_head:Linear,pub evidence_start_query:Linear,pub evidence_end_query:Linear,
     pub pointer_head:PointerHead,pub joint_circuit:JointCircuit,
@@ -124,9 +129,6 @@ pub struct TripletDenoiser {
     pub pair_context_input:Linear,
     pub root_input:Linear,pub root_output:Linear,pub root_prior:Linear,
     hidden:usize,states:usize,slot_chunk:usize,mixed:bool,
-    /// Diagnostic ablation only (`eval_modes --soft-evidence`): false removes the exact state
-    /// evidence of free relation / endpoint fields; supplied fields stay hard conditions.
-    pub relation_state_evidence:bool,pub endpoint_state_evidence:bool,
 }
 
 #[derive(Debug,Clone)]
@@ -177,11 +179,13 @@ pub struct TripletStep {
     /// Runtime semantic inventory, including EMPTY, in this call's relation order.
     pub relations:Tensor<2>,
     pub hidden:Tensor<3>,pub relation_logits:Tensor<3>,pub token_logits:[Tensor<3>;4],pub byte_queries:[Tensor<3>;4],
-    pub visibility:Tensor<3>,
+    /// `[B,Q,5]`: 1 where the field is revealed or supplied.
+    pub revealed:Tensor<3>,
+    /// `[B,Q,5]` S1 strength λ the query used; zero on revealed fields and without a soft mask.
+    pub soft_mask_strength:Option<Tensor<3>>,
     context:SourcePointerContext,byte_log_evidence:Option<CanonicalByteEvidence>,
     sampling_source:Arc<GpuSamplingSource>,
-    noise_indices:Vec<[usize;5]>,
-    canonical_supplied:Option<Arc<Vec<[Option<usize>;5]>>>,
+    conditioning:Option<Arc<Vec<[Option<usize>;5]>>>,
     flow_reference:Option<FieldReference>,
     flow_relation_supports:Option<Arc<Vec<Arc<Vec<usize>>>>>,
     byte_source:Tensor<3>,
@@ -199,11 +203,10 @@ impl Clone for TripletStep{
         // Never carry the original step's prepared messages into that clone.
         Self{circuit:self.circuit.clone(),supplied:self.supplied.clone(),hidden:self.hidden.clone(),relations:self.relations.clone(),
             relation_logits:self.relation_logits.clone(),token_logits:self.token_logits.clone(),byte_queries:self.byte_queries.clone(),
-            visibility:self.visibility.clone(),context:self.context.clone(),
+            revealed:self.revealed.clone(),soft_mask_strength:self.soft_mask_strength.clone(),context:self.context.clone(),
             byte_log_evidence:self.byte_log_evidence.clone(),supplied_spans:self.supplied_spans.clone(),no_relation:self.no_relation,
             sampling_source:self.sampling_source.clone(),
-            noise_indices:self.noise_indices.clone(),
-            canonical_supplied:self.canonical_supplied.clone(),flow_reference:self.flow_reference.clone(),
+            conditioning:self.conditioning.clone(),flow_reference:self.flow_reference.clone(),
             flow_relation_supports:self.flow_relation_supports.clone(),
             byte_source:self.byte_source.clone(),byte_projection:OnceLock::new(),
             prepared:OnceLock::new(),decisions:OnceLock::new(),read_only:OnceLock::new()}
@@ -426,7 +429,7 @@ impl TripletDenoiser {
 
     fn from_query(&self,plan:&SlotPlan,slots:&SlotTensors,cache:&TripletSourceCache,context:&SourcePointerContext,
         relations:&Tensor<2>,domains:&RelationDomains,query:Tensor<3>,no_relation:usize,interaction:Option<Tensor<1>>,
-        time_hidden:Option<Tensor<3>>,supplied_spans:Option<&[Vec<Vec<[usize;4]>>]>,materialised:Option<&[bool]>)->Result<TripletStep,String>{
+        supplied_spans:Option<&[Vec<Vec<[usize;4]>>]>,materialised:Option<&[bool]>)->Result<TripletStep,String>{
         let (batch,queries,h)=(plan.batch(),plan.slots_per_row(),self.hidden);let device=context.values.device();
         let labels=relations.dims()[0];let invalid=slots.slot_valid.clone().lower_elem(0.5).unsqueeze_dim::<3>(2);
         let ranges:Vec<_>=(0..queries).step_by(self.slot_chunk).map(|start|start..(start+self.slot_chunk).min(queries)).collect();
@@ -435,7 +438,6 @@ impl TripletDenoiser {
             Some(gamma)=>self.graph.forward_with_interaction(early,slots,gamma),
             None=>self.graph.forward(early,slots),
         }.mask_fill(invalid.clone(),0.0);
-        let mixed=if let Some(time)=time_hidden{mixed+time}else{mixed};
         let hidden=Tensor::cat(ranges.iter().map(|range|self.head_norm.forward(self.sparse_global_attention_2.forward(mixed.clone().slice([0..batch,range.clone()]),&cache.final_bank,slots.outside_document(range.clone())))).collect(),1).mask_fill(invalid,0.0);
         let mut pointer=self.pointer_head.features(hidden.clone(),context,0..queries);
         if let Some(priors)=&cache.token_priors {
@@ -459,134 +461,140 @@ impl TripletDenoiser {
             let _=cache.sampling.set(Arc::new(GpuSamplingSource::new(context,supplied_spans)?));
         }
         Ok(TripletStep{circuit,supplied,hidden,relations:relations.clone(),relation_logits,token_logits:pointer.token,byte_queries:pointer.byte_queries,
-            visibility:Tensor::zeros([batch,queries,5],&device),context:context.clone(),byte_log_evidence:None,
+            revealed:Tensor::zeros([batch,queries,5],&device),soft_mask_strength:None,context:context.clone(),byte_log_evidence:None,
             sampling_source:cache.sampling.get().expect("initialized source metadata").clone(),
-            noise_indices:vec![[TRIPLET_STEPS;5];batch*queries],
-            canonical_supplied:None,flow_reference:None,flow_relation_supports:None,
+            conditioning:None,flow_reference:None,flow_relation_supports:None,
             byte_source,byte_projection:OnceLock::new(),supplied_spans:None,no_relation,
             prepared:OnceLock::new(),decisions:OnceLock::new(),read_only:OnceLock::new()})
     }
 
-    /// Read actual field noise times and the same canonical state in training and extraction.
-    pub fn step(&self,plan:&SlotPlan,slots:&SlotTensors,cache:&TripletSourceCache,context:&SourcePointerContext,
-        relations:&Tensor<2>,domains:&RelationDomains,state:&FieldState,reference:&FieldReference,
-        supplied_spans:Option<&[Vec<Vec<[usize;4]>>]>)->Result<TripletStep,String>{
-        self.step_with(plan,slots,cache,context,relations,domains,state,reference,supplied_spans,None)
-    }
-
-    /// `step` with S1 self-conditioning: `previous` holds the previous call's circuit marginals
-    /// (`TripletStep::self_condition`), read only by the denoiser query, never as the state or as
-    /// circuit evidence. `None` and all-zero rows are the same zero input.
+    /// One denoiser and circuit pass at a masked state, the same in training and extraction.
+    /// Query (design §B1): a revealed or supplied field reads its value embedding E_f(v); a
+    /// hidden field reads (1 − λ_f) E_MASK,f + λ_f Σ_v m_f(v) E_f(v) with the state's soft mask m
+    /// and λ from S1 Eq.(3); no soft mask is pure E_MASK. Circuit (§B2): revealed and supplied
+    /// fields are exact hard evidence; hidden fields carry the learned unary m_f^κ (WP6).
     #[allow(clippy::too_many_arguments)]
-    pub fn step_with(&self,plan:&SlotPlan,slots:&SlotTensors,cache:&TripletSourceCache,context:&SourcePointerContext,
-        relations:&Tensor<2>,domains:&RelationDomains,state:&FieldState,reference:&FieldReference,
-        supplied_spans:Option<&[Vec<Vec<[usize;4]>>]>,previous:Option<&SelfCondition>)->Result<TripletStep,String>{
+    pub fn step(&self,plan:&SlotPlan,slots:&SlotTensors,cache:&TripletSourceCache,context:&SourcePointerContext,
+        relations:&Tensor<2>,domains:&RelationDomains,state:&MaskedState,reference:&FieldReference,
+        supplied_spans:Option<&[Vec<Vec<[usize;4]>>]>)->Result<TripletStep,String>{
         let (batch,queries,h)=(plan.batch(),plan.slots_per_row(),self.hidden);
-        if state.relation.dims()!=[batch,queries,relations.dims()[0]]||relations.dims()[1]!=h
-            ||state.no_relation>=relations.dims()[0]||state.byte.dims()!=[batch,queries,4,context.byte_classes]
-            ||state.token.iter().any(|field|field.dims()!=[batch,queries,context.none+1]){
-            return Err("soft state/source/inventory shape mismatch".into());
+        let (labels,width,classes)=(relations.dims()[0],context.none+1,context.byte_classes);
+        if state.owners()!=batch*queries||relations.dims()[1]!=h||state.no_relation>=labels {
+            return Err("masked state/source/inventory shape mismatch".into());
         }
-        // D3 mixing weight at the known noise level (design §7): (K - j_f)/K, 1 for supplied fields.
-        let visibility=state.visibility();
-        let field_visibility=|field|visibility.clone().slice([0..batch,0..queries,field..field+1]);
+        let device=context.values.device();let no_relation=state.no_relation;
+        let revealed=state.revealed_mask().float();
+        let column=|value:&Tensor<3>,field:usize|value.clone().slice([0..batch,0..queries,field..field+1]);
+        let mask=state.soft_mask();
+        let (lambda,present)=match mask {
+            Some(mask)=>{
+                if mask.relation.dims()!=[batch,queries,labels]||mask.byte.dims()!=[batch,queries,4,classes]
+                    ||mask.token.iter().any(|token|token.dims()!=[batch,queries,width]) {
+                    return Err("soft mask differs from the slot set".into());
+                }
+                let present=float(mask.present.iter().map(|&present|if present {1.0} else {0.0}).collect(),[batch,queries,1],&device);
+                let entropy=mask.entropy.clone();
+                let lambda=Tensor::cat(vec![soft_mask_strength(&self.soft_mask_relation,entropy.clone().slice([0..batch,0..queries,0..1])),
+                    soft_mask_strength(&self.soft_mask_endpoint,entropy.slice([0..batch,0..queries,1..5]))],2);
+                (Some(lambda*present.clone()*(revealed.clone().neg()+1.0)),Some(present))
+            }
+            None=>(None,None),
+        };
+        let strength=|field:usize|lambda.as_ref().map_or_else(||Tensor::<3>::zeros([batch,queries,1],&device),|lambda|column(lambda,field));
+        let (relation_value,token_value,byte_value,inactive_value)=state.revealed_inputs();
         let identity=self.source_query_position.forward(reference.positions())+self.source_query.val().reshape([1,1,h]);
-        let relation_rho=field_visibility(0);
-        let relation=project(&self.relation_field,
-            self.relation_mask.val().reshape([1,1,h])*(relation_rho.clone().neg()+1.0)
-                +state.relation.clone().matmul(relations.clone().unsqueeze_dim::<3>(0))*relation_rho,self.mixed);
+        // A hidden field's E_MASK weight is (1 − r)(1 − λ) = 1 − r − λ, since λ = 0 where r = 1.
+        let (r,l)=(column(&revealed,0),strength(0));
+        let relation_mass=match mask {Some(mask)=>relation_value*r.clone()+mask.relation.clone()*l.clone(),None=>relation_value*r.clone()};
+        let relation=project(&self.relation_field,self.relation_mask.val().reshape([1,1,h])*((r+l).neg()+1.0)
+            +relation_mass.matmul(relations.clone().unsqueeze_dim::<3>(0)),self.mixed);
         let masks=self.pointer_head.masks.val();
         let mut endpoints=Vec::with_capacity(4);
         for field in 0..4{
-            let rho=field_visibility(field+1);
-            let expected=context.products.expected(state.token[field].clone(),context.values.clone())
-                +state.endpoint_inactive(field)*self.inactive_endpoint.val().slice([field..field+1]).reshape([1,1,h]);
-            let bytes=state.byte.clone().slice([0..batch,0..queries,field..field+1,0..context.byte_classes])
-                .reshape([batch,queries,context.byte_classes]).matmul(context.offset_features.clone().unsqueeze_dim::<3>(0));
-            endpoints.push(masks.clone().slice([field..field+1]).reshape([1,1,h])*(rho.clone().neg()+1.0)
-                +(expected+bytes)*rho);
+            let (r,l)=(column(&revealed,field+1),strength(field+1));
+            let byte=|bytes:&Tensor<4>|bytes.clone().slice([0..batch,0..queries,field..field+1,0..classes]).reshape([batch,queries,classes]);
+            let (mut token,mut bytes,mut inactive)=(token_value[field].clone()*r.clone(),byte(&byte_value)*r.clone(),column(&inactive_value,field)*r.clone());
+            if let Some(mask)=mask {
+                // ⊥ under the soft mask is EMPTY: the endpoint's inactive mass is P_m(EMPTY).
+                token=token+mask.token[field].clone()*l.clone();bytes=bytes+byte(&mask.byte)*l.clone();
+                inactive=inactive+column(&mask.relation,no_relation)*l.clone();
+            }
+            endpoints.push(masks.clone().slice([field..field+1]).reshape([1,1,h])*((r+l).neg()+1.0)
+                +context.products.expected(token,context.values.clone())
+                +inactive*self.inactive_endpoint.val().slice([field..field+1]).reshape([1,1,h])
+                +bytes.matmul(context.offset_features.clone().unsqueeze_dim::<3>(0)));
         }
         let subject=project(&self.subject_field,(endpoints[0].clone()+endpoints[1].clone())*0.5,self.mixed);
         let object=project(&self.object_field,(endpoints[2].clone()+endpoints[3].clone())*0.5,self.mixed);
         let evidence=project(&self.evidence_start_field,self.evidence_start_mask.val().reshape([1,1,h]),self.mixed)
             +project(&self.evidence_end_field,self.evidence_end_mask.val().reshape([1,1,h]),self.mixed);
-        let time=self.time_output.forward(silu(self.time_input.forward(state.time_features.clone())));
-        let previous=previous.map(|marginals|{
-            if marginals.relation.dims()!=state.relation.dims()||marginals.byte.dims()!=state.byte.dims()
-                ||marginals.token.iter().any(|field|field.dims()!=[batch,queries,context.none+1]) {
-                return Err("self-conditioning marginals differ from the slot set".to_string());
-            }
-            let empty=marginals.relation.clone().slice([0..batch,0..queries,state.no_relation..state.no_relation+1]);
-            let endpoint=|field:usize|context.products.expected(marginals.token[field].clone(),context.values.clone())
-                +empty.clone()*self.inactive_endpoint.val().slice([field..field+1]).reshape([1,1,h])
-                +marginals.byte.clone().slice([0..batch,0..queries,field..field+1,0..context.byte_classes])
-                    .reshape([batch,queries,context.byte_classes]).matmul(context.offset_features.clone().unsqueeze_dim::<3>(0));
-            Ok(project(&self.previous_relation,marginals.relation.clone().matmul(relations.clone().unsqueeze_dim::<3>(0)),self.mixed)
-                +project(&self.previous_subject,(endpoint(0)+endpoint(1))*0.5,self.mixed)
-                +project(&self.previous_object,(endpoint(2)+endpoint(3))*0.5,self.mixed))
-        }).transpose()?;
-        let query=identity+relation+subject+object+evidence+self.step_bias.val().reshape([1,1,h])+time.clone().slice([0..batch,0..queries,0..h]);
-        let query=match previous {Some(previous)=>query+previous,None=>query};
+        let query=identity+relation+subject+object+evidence+self.step_bias.val().reshape([1,1,h]);
         let query=self.query_norm.forward(query)
             .mask_fill(slots.slot_valid.clone().lower_elem(0.5).unsqueeze_dim::<3>(2),0.0);
         let document_slots=reference.slots(slots);
-        let mut step=self.from_query(plan,&document_slots,cache,context,relations,domains,query,state.no_relation,
-            Some(self.graph_interaction.val()),Some(time.slice([0..batch,0..queries,h..2*h])),supplied_spans,reference.materialised())?;
-        // Exact Gaussian evidence (design §7, `FieldState::exact_log_likelihood`): with the
-        // per-field likelihood log Z_f(x) + const, P(X | S_j) ∝ P(X | source)·Π_f Z_f(X_f), so the
-        // fresh circuit is tilted once by log Z, with no learned strength or visibility gate.
-        // Supplied fields are point masses and therefore hard conditions applied once.
-        let exact=state.exact_indices();
-        let owners=batch*queries;let width=context.none+1;let maximum=state.endpoint_log_z().dims()[3];
-        let free=state.exact_mask().bool_not();
-        let (mut relation_weights,pair_weights)=state.exact_log_likelihood();
-        let pair_weights=if self.endpoint_state_evidence {pair_weights} else {
-            pair_weights.mask_fill(free.clone().slice([0..batch,0..queries,1..5]).unsqueeze_dim::<4>(3).expand([batch,queries,4,maximum]),0.0)};
+        let mut step=self.from_query(plan,&document_slots,cache,context,relations,domains,query,no_relation,
+            Some(self.graph_interaction.val()),supplied_spans,reference.materialised())?;
+        // Revealed and supplied fields: exact indicator evidence (S2 App. F.1 Eq.(22)).
+        let owners=batch*queries;
+        let (mut relation_weights,pair_weights)=state.hard_evidence();let maximum=pair_weights.dims()[3];
         let byte_weights=step.sampling_source.canonical_byte_evidence(pair_weights.reshape([owners,4,maximum]));
         let projection=step.byte_projection();
         let effective=gpu_byte_evidence::integrate(projection.query.clone(),projection.source.clone(),
             byte_weights.log_weights.clone().permute([1,0,2]),byte_weights.source_aliases.clone(),byte_weights.owner_ranges.clone(),
             context.byte_outside.clone().float(),context.outside.clone().float().reshape([owners,width]));
         step.byte_log_evidence=Some(byte_weights);
-        let labels=relation_weights.dims()[2];
-        if !self.relation_state_evidence {
-            relation_weights=relation_weights.mask_fill(free.slice([0..batch,0..queries,0..1]).expand([batch,queries,labels]),0.0);
-        }
-        if exact.is_some(){
-            let active_endpoint=state.exact_mask().slice([0..batch,0..queries,1..5]).any_dim(2);
-            let empty=relation_weights.clone().slice([0..batch,0..queries,state.no_relation..state.no_relation+1])
-                .mask_fill(active_endpoint,f32::NEG_INFINITY);
-            relation_weights=relation_weights.slice_assign([0..batch,0..queries,state.no_relation..state.no_relation+1],empty);
+        let mut endpoint_weights:[Tensor<3>;4]=std::array::from_fn(|field|effective.clone().slice([field..field+1,0..owners,0..width]).reshape([batch,queries,width]));
+        // WP6 (design §B2.3): log u_f(v) = κ log m_f(v) on hidden fields with a soft mask; the
+        // circuit renormalizes. Endpoint tokens are taken relative to ⊥ (whose mass is P_m(EMPTY)),
+        // so EMPTY carries the four endpoints' ⊥ factors. κ = 0 is the circuit without it.
+        if let (Some(mask),Some(present))=(mask,present) {
+            let kappa=self.soft_evidence.val();
+            let (relation_kappa,endpoint_kappa)=(kappa.clone().slice([0..1]).reshape([1,1,1]),kappa.slice([1..2]).reshape([1,1,1]));
+            let log=|value:Tensor<3>|value.clamp_min(1e-30).log();
+            let free=(revealed.clone().neg()+1.0)*present;
+            let log_empty=log(column(&mask.relation,no_relation));
+            let empty=Tensor::<1,Int>::arange(0..labels as i64,&device).reshape([1,1,labels]).equal_elem(no_relation as i64).float();
+            let bottoms=free.clone().slice([0..batch,0..queries,1..5]).sum_dim(2);
+            relation_weights=relation_weights+log(mask.relation.clone())*relation_kappa*column(&free,0)
+                +empty*(log_empty.clone()*endpoint_kappa.clone()*bottoms);
+            for (field,weights) in endpoint_weights.iter_mut().enumerate() {
+                *weights=weights.clone()+(log(mask.token[field].clone())-log_empty.clone())*endpoint_kappa.clone()*column(&free,field+1);
+            }
         }
         let mut weights=std::array::from_fn(|_|None);
         weights[0]=Some(relation_weights);
-        for field in 0..4{
-            weights[field+1]=Some(effective.clone().slice([field..field+1,0..owners,0..width]).reshape([batch,queries,width]));
-        }
-        step.circuit=step.circuit.weighted(&weights,state.no_relation);
-        step.visibility=visibility;
-        step.noise_indices=state.field_times();
-        step.canonical_supplied=state.canonical_conditioning().map(|fields|Arc::new(fields.to_vec()));
+        for (field,endpoint) in endpoint_weights.into_iter().enumerate() {weights[field+1]=Some(endpoint);}
+        step.circuit=step.circuit.weighted(&weights,no_relation);
+        step.revealed=revealed;step.soft_mask_strength=lambda;
+        step.conditioning=state.canonical_conditioning().map(|fields|Arc::new(fields.to_vec()));
         step.flow_reference=Some(reference.clone());
         step.flow_relation_supports=Some(state.canonical_relation_supports().clone());
         if let Some(spans)=supplied_spans{
-            let supplied=step.prepare_supplied_spans(spans,state.no_relation)?;
+            let supplied=step.prepare_supplied_spans(spans,no_relation)?;
             step.circuit=step.circuit.with_supplied_spans(Some(supplied.clone()));step.supplied_spans=Some(supplied);
         }
         Ok(step)
     }
 }
 
-/// The previous call's circuit marginals for S1 self-conditioning (design §7): relation
-/// probabilities `[B,Q,R]` including EMPTY (which stands for every endpoint's ⊥), and the
-/// positive-branch joint masses of the four endpoints' tokens `[B,Q,T+1]` and bytes `[B,Q,4,C]`.
-/// Detached values; a zero row is the zero input. Training and extraction build it with the
-/// same `TripletStep::self_condition`.
+/// λ(H) = ω_s σ(ω_a(−H − ω_b)) of S1 Eq.(3) with ω_s = σ(scale) ∈ [0,1], ω_a = softplus ≥ 0,
+/// ω_b = −softplus ≤ 0 (S1 App. B.1), elementwise on entropies.
+pub fn soft_mask_strength(parameters:&[Param<Tensor<1>>;3],entropy:Tensor<3>)->Tensor<3> {
+    let scalar=|index:usize|parameters[index].val().reshape([1,1,1]);
+    let (scale,steepness,offset)=(sigmoid(scalar(0)),softplus(scalar(1),1.0),softplus(scalar(2),1.0).neg());
+    sigmoid((entropy.neg()-offset)*steepness)*scale
+}
+
+/// S1's soft mask (design §B1): the circuit marginals of a prediction, as relation probabilities
+/// `[B,Q,R]` including EMPTY (every endpoint's ⊥ mass), the endpoints' positive-branch token
+/// `[B,Q,T+1]` and byte `[B,Q,4,C]` masses, each field's entropy `[B,Q,5]` and the owners that
+/// carry one. Detached; training's first pass and extraction's previous call build it with the
+/// same `TripletStep::soft_mask`.
 #[derive(Debug,Clone)]
-pub struct SelfCondition {pub relation:Tensor<3>,pub token:[Tensor<3>;4],pub byte:Tensor<4>}
-impl SelfCondition {
+pub struct SoftMask {pub relation:Tensor<3>,pub token:[Tensor<3>;4],pub byte:Tensor<4>,pub entropy:Tensor<3>,pub present:Arc<Vec<bool>>}
+impl SoftMask {
     /// The rows of another slot set: `rows[owner]` names the owner of `self` read there; `None`
-    /// reads the zero input.
+    /// carries no soft mask.
     pub fn carried(&self,rows:&[Option<usize>],batch:usize,queries:usize)->Self {
         assert_eq!(rows.len(),batch*queries,"one row per owner of the slot set");
         let device=self.relation.device();
@@ -597,9 +605,11 @@ impl SelfCondition {
         let take=|value:Tensor<2>|value.select(0,index.clone())*keep.clone();
         Self {relation:take(self.relation.clone().reshape([old,labels])).reshape([batch,queries,labels]),
             token:self.token.clone().map(|token|take(token.reshape([old,width])).reshape([batch,queries,width])),
-            byte:take(self.byte.clone().reshape([old,4*classes])).reshape([batch,queries,4,classes])}
+            byte:take(self.byte.clone().reshape([old,4*classes])).reshape([batch,queries,4,classes]),
+            entropy:take(self.entropy.clone().reshape([old,5])).reshape([batch,queries,5]),
+            present:Arc::new(rows.iter().map(|row|row.is_some_and(|old|self.present[old])).collect())}
     }
-    /// The zero input for every owner whose flag is false.
+    /// No soft mask for every owner whose flag is false.
     pub fn kept(&self,keep:&[bool])->Self {
         let [batch,queries,_]=self.relation.dims();
         self.carried(&keep.iter().enumerate().map(|(owner,&kept)|kept.then_some(owner)).collect::<Vec<_>>(),batch,queries)
@@ -610,17 +620,26 @@ impl SelfCondition {
             if autodiff {value.inner().autodiff().detach()} else {value.inner()}
         }
         Self {relation:lift(self.relation.clone(),autodiff),token:self.token.clone().map(|token|lift(token,autodiff)),
-            byte:lift(self.byte.clone(),autodiff)}
+            byte:lift(self.byte.clone(),autodiff),entropy:lift(self.entropy.clone(),autodiff),present:self.present.clone()}
     }
 }
 
 impl TripletStep {
-    /// This call's circuit marginals (its count view's, where one is used) as the next call's
-    /// self-conditioning input: detached, with undefined rows (padding) read as zero.
-    pub fn self_condition(&self)->SelfCondition {
+    /// This call's circuit marginals (its count view's, where one is used) as the next soft mask:
+    /// detached, present on every real owner. Entropies are over each field's circuit support:
+    /// the relation inventory incl. EMPTY, and {⊥} ∪ source tokens incl. NONE for an endpoint
+    /// (the circuit's endpoint variable; the byte choice inside a token is not counted).
+    pub fn soft_mask(&self)->SoftMask {
         let (relation,token,byte)=self.marginals();
         fn finite<const D:usize>(value:Tensor<D>)->Tensor<D> {let value=value.inner();value.clone().mask_fill(value.is_finite().bool_not(),0.0)}
-        SelfCondition {relation:finite(relation),token:token.map(finite),byte:finite(byte)}
+        let (relation,token,byte)=(finite(relation),token.map(finite),finite(byte));
+        let [batch,queries,_]=relation.dims();
+        let entropy=|p:Tensor<3>|(p.clone()*p.clamp_min(1e-30).log()).sum_dim(2).neg();
+        let empty=relation.clone().slice([0..batch,0..queries,self.no_relation..self.no_relation+1]);
+        let mut entropies=vec![entropy(relation.clone())];
+        entropies.extend(token.iter().map(|token|entropy(Tensor::cat(vec![empty.clone(),token.clone()],2))));
+        let present=self.context.slot_documents.iter().flat_map(|row|row.iter().map(Option::is_some)).collect();
+        SoftMask {relation,token,byte,entropy:Tensor::cat(entropies,2),present:Arc::new(present)}
     }
     /// Detached marginal diagnostics for modal proposals, never the diffusion state.
     fn marginals(&self)->(Tensor<3>,[Tensor<3>;4],Tensor<4>){
@@ -673,11 +692,10 @@ impl TripletStep {
         Self{circuit:self.circuit.without_autodiff(),supplied:CircuitEvidence{values:self.supplied.values.clone().inner(),known:self.supplied.known.clone().inner()},
             hidden:self.hidden.clone().inner(),relations:self.relations.clone().inner(),relation_logits:self.relation_logits.clone().inner(),token_logits:self.token_logits.clone().map(Tensor::inner),
             byte_queries:self.byte_queries.clone().map(Tensor::inner),
-            visibility:self.visibility.clone().inner(),
+            revealed:self.revealed.clone().inner(),soft_mask_strength:self.soft_mask_strength.clone().map(Tensor::inner),
             context:self.context.without_autodiff(),byte_log_evidence:self.byte_log_evidence.as_ref().map(CanonicalByteEvidence::without_autodiff),
             sampling_source:self.sampling_source.clone(),
-            noise_indices:self.noise_indices.clone(),
-            canonical_supplied:self.canonical_supplied.clone(),flow_reference:self.flow_reference.as_ref().map(|reference|reference.detached_for(false)),
+            conditioning:self.conditioning.clone(),flow_reference:self.flow_reference.as_ref().map(|reference|reference.detached_for(false)),
             flow_relation_supports:self.flow_relation_supports.clone(),
             byte_source:self.byte_source.clone().inner(),byte_projection:OnceLock::from(Arc::new(GpuByteProjection {
                 query:projection.query.clone().inner(),source:projection.source.clone().inner()})),

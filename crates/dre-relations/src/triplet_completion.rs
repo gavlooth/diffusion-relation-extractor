@@ -26,24 +26,17 @@ fn assemble_events(rows:EventRows,known:Vec<bool>,groups:usize,weights:Option<Te
     Ok((events,bytes))
 }
 
-fn mix(mut value:u64)->u64 {
-    value=(value^(value>>30)).wrapping_mul(0xbf58476d1ce4e5b9);
-    value=(value^(value>>27)).wrapping_mul(0x94d049bb133111eb);
-    value^(value>>31)
-}
-fn time_identity(times:&[usize;5])->usize {
-    times.iter().fold(0x636c65616e74696du64,|key,&time|mix(key^time as u64)) as usize
-}
-
 pub(super) struct CleanUniforms {
     pub(super) slots:Tensor<3>,pub(super) bytes:Tensor<4>,pub(super) events:Tensor<1>,pub(super) byte_unions:Tensor<1>,
 }
 
 impl TripletStep {
+    /// Keyed by (seed, document, purpose, logical slot): a caller that draws at several calls
+    /// passes a purpose that differs per call.
     pub(super) fn clean_uniforms(&self,reference:&FieldReference,keys:&[Vec<u64>],logical_ids:&[usize],seed:u64,purpose:usize)
         ->Result<CleanUniforms,String> {
         let [batch,queries,_]=self.hidden.dims();let owners=batch*queries;let device=self.hidden.device();
-        if keys.len()!=batch||logical_ids.len()!=owners||self.noise_indices.len()!=owners {
+        if keys.len()!=batch||logical_ids.len()!=owners {
             return Err("clean draw source/slot identity shape mismatch".into());
         }
         let mut slots=vec![0.0;owners*5];
@@ -58,15 +51,14 @@ impl TripletStep {
                     }
                     if self.context.slot_documents[row][query]!=Some(document) {continue;}
                     if reference.logical_slot(owner)!=Some(logical_ids[owner]) {return Err("clean draw logical slot differs from reference".into());}
-                    let times=self.noise_indices[owner];let identity=time_identity(&times);
                     for field in 0..5 {
-                        slots[owner*5+field]=indexed_uniform(seed,key,purpose,logical_ids[owner],times[field],field+1);
+                        slots[owner*5+field]=indexed_uniform(seed,key,purpose,logical_ids[owner],0,field+1);
                     }
                     for field in 0..4 {
-                        bytes[owner*4+field]=indexed_uniform(seed,key,purpose,logical_ids[owner],times[field+1],field+8);
+                        bytes[owner*4+field]=indexed_uniform(seed,key,purpose,logical_ids[owner],0,field+8);
                     }
-                    events[owner]=indexed_uniform(seed,key,purpose,logical_ids[owner],identity,16);
-                    byte_unions[owner]=indexed_uniform(seed,key,purpose,logical_ids[owner],identity,17);
+                    events[owner]=indexed_uniform(seed,key,purpose,logical_ids[owner],0,16);
+                    byte_unions[owner]=indexed_uniform(seed,key,purpose,logical_ids[owner],0,17);
                 }
             }
         }
@@ -333,9 +325,9 @@ mod tests {
         let projection=GpuByteProjection::new(&byte_queries,&context);
         let sampling_source=Arc::new(GpuSamplingSource::new(&context,supplied.then_some(spans.as_slice())).unwrap());
         let mut step=TripletStep {circuit,supplied:supplied_evidence,relations,hidden,relation_logits,token_logits,byte_queries,
-            visibility:Tensor::zeros([1,2,5],&device),
-            context:context.clone(),byte_log_evidence:None,sampling_source,noise_indices:vec![[TRIPLET_STEPS;5];2],
-            canonical_supplied:None,flow_reference:None,flow_relation_supports:None,
+            revealed:Tensor::zeros([1,2,5],&device),soft_mask_strength:None,
+            context:context.clone(),byte_log_evidence:None,sampling_source,
+            conditioning:None,flow_reference:None,flow_relation_supports:None,
             byte_source:projection.source.clone(),byte_projection:OnceLock::from(Arc::new(projection)),supplied_spans:None,
             no_relation:0,prepared:OnceLock::new(),decisions:OnceLock::new(),read_only:OnceLock::new()};
         if supplied {
@@ -480,10 +472,10 @@ mod tests {
             circuit,supplied:CircuitEvidence::empty(rows,2,device),relations:Tensor::zeros([2,2],device),
             hidden:Tensor::zeros([rows,2,2],device),relation_logits:Tensor::zeros([rows,2,2],device),
             token_logits:std::array::from_fn(|_|Tensor::zeros([rows,2,3],device)),byte_queries,
-            visibility:Tensor::zeros([rows,2,5],device),
+            revealed:Tensor::zeros([rows,2,5],device),soft_mask_strength:None,
             context:context.clone(),byte_log_evidence:None,
-            sampling_source:Arc::new(GpuSamplingSource::new(&context,None).unwrap()),noise_indices:vec![[TRIPLET_STEPS;5];rows*2],
-            canonical_supplied:None,flow_reference:None,flow_relation_supports:None,
+            sampling_source:Arc::new(GpuSamplingSource::new(&context,None).unwrap()),
+            conditioning:None,flow_reference:None,flow_relation_supports:None,
             byte_source:projection.source.clone(),byte_projection:OnceLock::from(Arc::new(projection)),supplied_spans:None,
             no_relation:0,prepared:OnceLock::new(),decisions:OnceLock::new(),read_only:OnceLock::new(),
         };

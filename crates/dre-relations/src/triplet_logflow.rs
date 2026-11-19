@@ -50,7 +50,7 @@ impl TripletStep {
         let [_,queries,_]=self.hidden.dims();let row=owner/queries;let query=owner%queries;
         let document=self.context.slot_documents.get(row).and_then(|row|row.get(query)).copied().flatten()
             .ok_or("raw flow query addresses padding or an out-of-range owner")?;
-        let exact=self.canonical_supplied.as_ref().map_or([None;5],|exact|exact[owner]);
+        let exact=self.conditioning.as_ref().map_or([None;5],|exact|exact[owner]);
         let active=exact[1..].iter().any(Option::is_some);
         let allowed=relations[owner].iter().copied().filter(|&label|exact[0].is_none_or(|fixed|fixed==label)).collect::<Vec<_>>();
         let empty=!active&&allowed.contains(&self.no_relation);
