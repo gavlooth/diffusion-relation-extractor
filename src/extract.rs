@@ -18,7 +18,7 @@ use dre_relations::{SourcePointerContext,SlotPlan};
 use dre_relations::field_state::MaskedState;
 use dre_relations::triplet::{TripletCandidate,TripletValue,probability_with_roundoff};
 use dre_relations::triplet_head::{TripletDenoiserConfig,TripletSourceCache,TripletStep,TRIPLET_STEPS};
-use crate::counted::{CountedFrame,DocumentCount,SetSize,SetSource,SlotSets,count_draws,extended_sizes,reverse_call};
+use crate::counted::{CountedFrame,DocumentCount,Remasked,SetSize,SetSource,SlotSets,count_draws,extended_sizes,reverse_call};
 use crate::train::count_network::{CountNetwork,pooled_document_features};
 use dre_relations::triplet_head::GpuCandidatePool;
 use dre_relations::same_entity::{LinkMention,PreparedLinkMentions};
@@ -350,7 +350,8 @@ impl Extractor {
             let sets=set_source.sets(vec![vec![SetSize{size:1,rows:0}]]).map_err(ExtractError::Output)?;
             let state=sets.hidden_state(&set_source).map_err(ExtractError::Output)?;
             let pool=GpuCandidatePool::new(&sets.plan,ontology.no_relation,&self.device);
-            Ok(Chain{keys:vec![vec![key]],counts:vec![vec![DocumentCount::new(capacity,features.clone(),t,key)]],sets,state,pool,dropped:Vec::new()})
+            Ok(Chain{keys:vec![vec![key]],counts:vec![vec![DocumentCount::new(capacity,features.clone(),t,key)]],sets,state,pool,
+                dropped:Vec::new(),remasked:vec![vec![Remasked::new()]]})
         }).collect::<Result<Vec<_>,ExtractError>>()?;
         let mut step_checks=Vec::with_capacity(TRIPLET_STEPS);let mut readouts=Vec::new();
         let mut refinement=RefinementDiagnostics::default();
@@ -497,13 +498,19 @@ impl Extractor {
             for (trajectory,(chain,call)) in chains.iter_mut().zip(calls).enumerate() {
                 let _phase=phase("extract_reverse_call");
                 let (sets,state,pool,reveals)=reverse_call(&call.counted,&chain.sets,&chain.state,&chain.pool,&chain.counts,&[vec![call.draw]],
-                    &chain.keys,seed,step,&set_source).map_err(ExtractError::Output)?;
+                    &chain.keys,seed,step,&set_source,&mut chain.remasked).map_err(ExtractError::Output)?;
                 // The candidate union holds everything proposed so far (§24.3): facts proposed on slots
                 // above a new count limit stay candidates as facts, not as slot rows.
                 if reveals[0][0].trimmed {
                     chain.dropped.extend(chain.pool.materialize().map_err(ExtractError::Output)?.into_iter().map(|(_,candidate)|candidate));
                 }
-                if trajectory==0 {refinement.steps.last_mut().expect("current step").newly_revealed=reveals[0][0].revealed as u64;}
+                if trajectory==0 {
+                    let (statistics,reveal)=(refinement.steps.last_mut().expect("current step"),&reveals[0][0]);
+                    (statistics.newly_revealed,statistics.remasked,statistics.returned_changed)=
+                        (reveal.revealed as u64,reveal.remasked as u64,reveal.returned_changed as u64);
+                    (statistics.dependence_fields,statistics.dependence_sum,statistics.dependence_max)=
+                        (reveal.dependence_fields as u64,reveal.dependence_sum,reveal.dependence_max);
+                }
                 (chain.sets,chain.state,chain.pool)=(sets,state,pool);
             }
         }
@@ -654,7 +661,7 @@ fn soft_mask_statistics(frame:&TripletStep,state:&MaskedState)->Result<SoftMaskS
 /// previous call's soft mask) and the facts proposed on slots that have since left its slot set
 /// (still candidates of the union).
 struct Chain {keys:Vec<Vec<u64>>,counts:Vec<Vec<DocumentCount>>,sets:SlotSets,state:MaskedState,pool:GpuCandidatePool,
-    dropped:Vec<TripletCandidate>}
+    dropped:Vec<TripletCandidate>,remasked:Vec<Vec<Remasked>>}
 
 /// One trajectory's call: its circuit with the count law read on it, the drawn (root, count), and
 /// when the call's slots did not cover the count law the readout extension.

@@ -204,62 +204,143 @@ pub(crate) fn reveal_mark(seed:u64,key:u64,call:usize,slot:usize,field:usize)->b
     f64::from(indexed_uniform(seed,key,call,slot,field,REVEAL_CHANNEL))*((TRIPLET_STEPS-call) as f64)<1.0
 }
 
-/// What one reverse call did to one document: fields newly revealed, whether slots above the new
-/// count limit left the set (their proposals leave the slot rows), and the count limits after it.
-#[derive(Debug,Clone,Copy,PartialEq,Eq)]
-pub(crate) struct Reveals {pub revealed:usize,pub trimmed:bool,pub limits:(usize,Option<usize>)}
+/// Values of predicted fields a reverse call re-masked, by (logical slot, field), per document:
+/// a later reveal of the same field with another value counts as returned changed.
+pub(crate) type Remasked=std::collections::BTreeMap<(usize,usize),usize>;
 
-/// One reverse call (design §B4 steps 2, 3 and 5) from the call's circuit `counted` on `sets`:
-/// draw one complete document X̂ given each document's `(z, C*)` (it agrees with every revealed
-/// field), reveal each hidden unsupplied field with probability 1/j and its value in X̂, and give
-/// the next call this call's circuit marginals as its soft mask. Slots outside `sets` are at or
-/// above C*, hence EMPTY in X̂: the first of them below the count's upper limit with a marked field
-/// is revealed EMPTY (⊥ endpoints) and becomes the new upper limit; the slots above it are implied
-/// EMPTY and need no state. The next set holds every slot up to the upper limit; its rows are the
-/// slots of this call below the limit (each has a revealed field or a soft mask, §B6).
+/// What one reverse call did to one document: the Bernoulli(1/j) marks (n minus the fields
+/// already revealed), fields newly revealed, revealed fields re-masked, newly revealed fields
+/// that an earlier call had re-masked with another value, whether a slot beyond the call's set was
+/// marked, whether slots above the new count limit left the set (their proposals leave the slot
+/// rows), the count limits after the call, and the dependence score δ of the newly revealed fields
+/// of the set (S2 Eq.(12), a diagnostic only): |log P(v_f | other revealed and newly revealed
+/// fields) − log P(v_f | revealed fields)| under this call's circuit, summed and its maximum.
+#[derive(Debug,Clone,Copy,PartialEq,Default)]
+pub(crate) struct Reveals {
+    pub marked:usize,pub revealed:usize,pub remasked:usize,pub returned_changed:usize,
+    pub beyond:bool,pub trimmed:bool,pub limits:(usize,Option<usize>),
+    pub dependence_fields:usize,pub dependence_sum:f64,pub dependence_max:f64,
+}
+
+/// A field competing for one of the n revealed places of the next state (design §B4 step 4).
+#[derive(Debug,Clone,Copy)]
+enum Candidate {
+    /// A revealed predicted field, scored by its exact leave-one-out conditional.
+    Kept{owner:usize,field:usize,value:usize},
+    /// A hidden field of the call's set with its value in X̂, scored by its marginal at this call.
+    Offered{owner:usize,field:usize,value:usize},
+    /// A marked field of the first marked slot beyond the call's set (EMPTY in X̂), scored by
+    /// log P(C ≤ slot) under the call's count law.
+    Beyond{slot:usize,field:usize},
+}
+
+/// One reverse call (design §B4 steps 2–5) from the call's circuit `counted` on `sets`:
+/// 1. draw one complete document X̂ given each document's `(z, C*)`; it agrees with every
+///    revealed field;
+/// 2. mark each hidden unsupplied field with probability 1/j; n = revealed predicted fields +
+///    marked fields follows the masked schedule's law;
+/// 3. score every revealed predicted field by its exact leave-one-out conditional
+///    log P(v_f | other revealed fields, soft masks) and every hidden field of the set by the
+///    marginal log P(X̂_f | revealed fields) of its value in X̂, both from this call's circuit; the
+///    next state reveals the n highest-scoring fields with their values (old value or X̂_f) and
+///    re-masks the other revealed ones. The selected set is jointly possible: every candidate value
+///    is part of X̂. No constant beyond K and no new parameter; supplied fields are never candidates;
+/// 4. give the next call this call's circuit marginals as its soft mask.
+/// Slots outside `sets` are at or above C*, hence EMPTY in X̂: the first of them below the count's
+/// upper limit with a marked field competes with log P(C ≤ slot) and, when revealed, becomes the new
+/// upper limit; the slots above it are implied EMPTY and need no state. The next set holds every
+/// slot up to the upper limit; its rows are the slots of this call below the limit (each has a
+/// revealed field or a soft mask, §B6).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn reverse_call(counted:&CountedFrame,sets:&SlotSets,state:&MaskedState,pool:&GpuCandidatePool,counts:&[Vec<DocumentCount>],
-    draws:&[Vec<(usize,usize)>],keys:&[Vec<u64>],seed:u64,call:usize,source:&SetSource<'_>)
+    draws:&[Vec<(usize,usize)>],keys:&[Vec<u64>],seed:u64,call:usize,source:&SetSource<'_>,remasked:&mut [Vec<Remasked>])
     ->Result<(SlotSets,MaskedState,GpuCandidatePool,Vec<Vec<Reveals>>),String> {
     if call>=TRIPLET_STEPS {return Err("reverse call beyond the schedule".into());}
     let clean=counted.frame.sample_clean_counted(&sets.reference,draws,keys,&sets.logical_ids,seed,REVERSE_DRAW_PURPOSE+call)?;
     let mask=counted.soft_mask(sets)?;
     let known=|owner:usize,field:usize|state.revealed_indices()[owner][field].or(state.supplied_indices()[owner][field]).is_some();
-    let mut revealed=state.clone();
+    let mut proposals=vec![[None;5];sets.owners()];
+    for (row,document) in sets.documents() {for owner in sets.document_owners(row,document) {
+        let values=state.canonical_assignment(owner,clean[owner].as_ref().ok_or("the joint draw misses a slot of the call")?)?;
+        for (field,&value) in values.iter().enumerate() {if !known(owner,field) {proposals[owner][field]=Some(value);}}
+    }}
+    let kappa=counted.inputs.iter().map(|row|row.iter().map(|inputs|inputs.kappa.clone()).collect::<Vec<_>>()).collect::<Vec<_>>();
+    let kept=counted.frame.leave_one_out_log_probabilities(state,&sets.reference,&sets.logical_ids,&kappa)?;
+    let offered=counted.frame.proposal_log_probabilities(state,&sets.reference,&sets.logical_ids,&kappa,&proposals)?;
+    let mut next_state=state.clone();let mut newly=Vec::new();
     let mut sizes=sets.sizes.clone();let mut beyond=Vec::new();
-    let mut reveals=sets.sizes.iter().map(|row|vec![Reveals{revealed:0,trimmed:false,limits:(0,None)};row.len()]).collect::<Vec<_>>();
+    let mut reveals=sets.sizes.iter().map(|row|vec![Reveals::default();row.len()]).collect::<Vec<_>>();
     for (row,document) in sets.documents() {
         let (key,size,capacity)=(keys[row][document],sets.sizes[row][document],counts[row][document].capacity);
-        for (slot,owner) in sets.document_owners(row,document).enumerate() {
-            let assignment=clean[owner].as_ref().ok_or("the joint draw misses a slot of the call")?;
-            let values=state.canonical_assignment(owner,assignment)?;
-            for (field,&value) in values.iter().enumerate() {
-                if !known(owner,field)&&reveal_mark(seed,key,call,slot,field) {
-                    revealed.reveal(owner,field,value)?;reveals[row][document].revealed+=1;
-                }
+        let memory=&mut remasked[row][document];let reveal=&mut reveals[row][document];
+        let mut candidates=Vec::new();
+        for (slot,owner) in sets.document_owners(row,document).enumerate() {for field in 0..5 {
+            if let Some(value)=state.revealed_indices()[owner][field] {
+                let score=kept[owner][field].ok_or("leave-one-out misses a revealed field")?;
+                candidates.push((score,Candidate::Kept{owner,field,value}));
+            } else if let Some(value)=proposals[owner][field] {
+                let score=offered[owner][field].ok_or("a hidden field has no proposal score")?;
+                candidates.push((score,Candidate::Offered{owner,field,value}));
+                if reveal_mark(seed,key,call,slot,field) {reveal.marked+=1;}
             }
-        }
-        let (_,upper)=revealed.count_limits(row,document);
+        }}
+        let (_,upper)=state.count_limits(row,document);
         let limit=upper.unwrap_or(capacity).min(capacity);
-        let first=(size.size..limit).find_map(|slot|{
+        if let Some((slot,fields))=(size.size..limit).find_map(|slot|{
             let fields=(0..5).filter(|&field|reveal_mark(seed,key,call,slot,field)).collect::<Vec<_>>();
             (!fields.is_empty()).then_some((slot,fields))
-        });
+        }) {
+            let law=&counted.posteriors[row][document].log_probability;
+            let score=dre_relations::count_field::log_sum_exp(law.iter().flat_map(|counts|counts[..=slot].iter().copied()));
+            reveal.beyond=true;reveal.marked+=fields.len();
+            candidates.extend(fields.into_iter().map(|field|(score,Candidate::Beyond{slot,field})));
+        }
+        let places=state.revealed_indices()[sets.document_owners(row,document)].iter().flatten().filter(|value|value.is_some()).count()+reveal.marked;
+        // Highest score first; on ties a revealed value stays, then logical order.
+        let rank=|candidate:&Candidate|match *candidate {Candidate::Kept{..}=>0,_=>1};
+        candidates.sort_by(|(a,x),(b,y)|b.total_cmp(a).then(rank(x).cmp(&rank(y))));
+        let (chosen,dropped)=candidates.split_at(places.min(candidates.len()));
+        for &(_,candidate) in dropped {if let Candidate::Kept{owner,field,value}=candidate {
+            next_state.remask(owner,field)?;reveal.remasked+=1;
+            memory.insert((sets.logical_ids[owner],field),value);
+        }}
+        let mut first=None;
+        for &(score,candidate) in chosen {match candidate {
+            Candidate::Kept{..}=>{},
+            Candidate::Offered{owner,field,value}=>{
+                newly.push((row,document,owner,field,score));
+                next_state.reveal(owner,field,value)?;reveal.revealed+=1;
+                if memory.remove(&(sets.logical_ids[owner],field)).is_some_and(|old|old!=value) {reveal.returned_changed+=1;}
+            }
+            Candidate::Beyond{slot,field}=>first.get_or_insert((slot,Vec::new())).1.push(field),
+        }}
+        let (_,upper)=next_state.count_limits(row,document);
+        // A chosen field beyond the set above a new in-set EMPTY is implied by it: no state.
+        let first=first.filter(|(slot,_)|upper.is_none_or(|upper|*slot<upper));
         let upper=first.as_ref().map(|(slot,_)|*slot).or(upper);
         sizes[row][document]=match upper {
             Some(upper)=>SetSize{size:upper+1,rows:size.size.min(upper)},
             None=>SetSize{size:size.size,rows:size.size},
         };
-        reveals[row][document].trimmed=sizes[row][document].size<size.size;
+        reveal.trimmed=sizes[row][document].size<size.size;
         if let Some((slot,fields))=first {beyond.push((row,document,slot,fields));}
     }
-    let (next,state,pool)=sets.moved(source,sizes,&revealed,pool)?;
+    // δ of the newly revealed fields, read on the same circuit with every chosen field revealed.
+    let joint=counted.frame.leave_one_out_log_probabilities(&next_state,&sets.reference,&sets.logical_ids,&kappa)?;
+    for (row,document,owner,field,marginal) in newly {
+        let dependence=(joint[owner][field].ok_or("leave-one-out misses a newly revealed field")?-marginal).abs();
+        let reveal=&mut reveals[row][document];
+        reveal.dependence_fields+=1;reveal.dependence_sum+=dependence;reveal.dependence_max=reveal.dependence_max.max(dependence);
+    }
+    let (next,state,pool)=sets.moved(source,sizes,&next_state,pool)?;
     let mut state=state.with_soft_mask(next.carried_soft_mask(&mask,sets));
     for (row,document,slot,fields) in beyond {
         let owner=next.owner(row,document,slot).ok_or("the revealed EMPTY slot is outside the next set")?;
+        let reveal=&mut reveals[row][document];
         for field in fields {
-            state.reveal(owner,field,if field==0 {source.no_relation} else {next.reference.inactive_index(owner)})?;
-            reveals[row][document].revealed+=1;
+            let value=if field==0 {source.no_relation} else {next.reference.inactive_index(owner)};
+            state.reveal(owner,field,value)?;reveal.revealed+=1;
+            if remasked[row][document].remove(&(slot,field)).is_some_and(|old|old!=value) {reveal.returned_changed+=1;}
         }
     }
     for (row,document) in next.documents() {reveals[row][document].limits=state.count_limits(row,document);}
