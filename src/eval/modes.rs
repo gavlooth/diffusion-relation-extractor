@@ -797,46 +797,40 @@ mod tests {
         let setup_seconds=started.elapsed().as_secs_f64();
         let mut by_tokens=(0..examples.len()).collect::<Vec<_>>();
         by_tokens.sort_by_key(|&index|(examples[index].tokenized.len(),index));
-        let most_gold=(0..examples.len()).max_by_key(|&index|(examples[index].gold.len(),examples[index].tokenized.len())).unwrap();
-        let representatives=[by_tokens[examples.len()/2],*by_tokens.last().unwrap(),most_gold]
+        let representatives=[by_tokens[0],by_tokens[examples.len()/2],*by_tokens.last().unwrap()]
             .into_iter().collect::<std::collections::BTreeSet<_>>();
         let mut measurements=Vec::new();
-        for index in representatives{
-            let example=&examples[index];let mut modes=Vec::new();
-            for provided in [true,false]{
+        // The validation setting: proposed entities, every call's readout, gold diagnostics; R=1 and R=4.
+        for trajectories in [1,4]{
+            extractor.config.guidance.readout_trajectories=trajectories;
+            for &index in &representatives{
+                let example=&examples[index];
                 let started=Instant::now();
-                let entities=example.record.entities.iter().map(|entity|EntityMentions{
-                    id:format!("e{}",entity.id),mentions:entity.mentions.iter().map(|mention|SpanInput{
-                        start_byte:mention.start,end_byte:mention.end}).collect()}).collect::<Vec<_>>();
-                let mode=if provided{ExtractionMode::ProvidedEntities}else{ExtractionMode::ProposedEntities};
-                let facts=provided.then(||crate::guidance::record_facts(&example.record));
                 let (extraction,likelihood)=extractor.extract_with_gold_likelihood(example,&relations,
-                    provided.then_some(entities.as_slice()),mode,facts.as_deref()).unwrap();
-                let likelihood=Some(likelihood);
+                    None,ExtractionMode::ProposedEntities,None).unwrap();
                 dre_core::gpu_device().sync().unwrap();
                 let seconds=started.elapsed().as_secs_f64();
                 assert_eq!(extraction.step_readouts.first().unwrap().step,1);
                 assert_eq!(extraction.step_readouts.last().unwrap().step,dre_relations::triplet_head::TRIPLET_STEPS);
                 assert_eq!(extraction.refinement.steps.len(),dre_relations::triplet_head::TRIPLET_STEPS);
-                if let Some(likelihood)=likelihood.as_ref().filter(|value|value.unavailable.is_none()){
+                if likelihood.unavailable.is_none(){
                     assert_eq!(likelihood.joint_nll.len(),dre_relations::triplet_head::TRIPLET_STEPS);
                     for triple in &likelihood.triples{
                         assert_eq!(triple.steps.first().unwrap().step,1);
                         assert_eq!(triple.steps.last().unwrap().step,dre_relations::triplet_head::TRIPLET_STEPS);
                     }
                 }
-                modes.push(json!({"provided":provided,"seconds_including_gold_diagnostics":seconds,
-                    "gold_diagnostic_seconds":likelihood.as_ref().map(|value|value.seconds),
-                    "metrics":score(example,&extraction,&extractor.config,provided).metrics(),
+                measurements.push(json!({"readout_trajectories":trajectories,"index":index,"id":example.record.id,
+                    "record_sha256":example.record.sha256(),"tokens":example.tokenized.len(),"gold":example.gold.len(),
+                    "seconds_including_gold_diagnostics":seconds,"gold_diagnostic_seconds":likelihood.seconds,
+                    "metrics":score(example,&extraction,&extractor.config,false).metrics(),
                     "first":extraction.step_readouts.first(),"last":extraction.step_readouts.last(),
                     "refinement":extraction.refinement,"gold_likelihood":likelihood}));
             }
-            measurements.push(json!({"index":index,"id":example.record.id,"record_sha256":example.record.sha256(),
-                "tokens":example.tokenized.len(),"gold":example.gold.len(),"modes":modes}));
         }
         println!("NATIVE54_DOCUMENT_COST {}",json!({"bundle":bundle,
             "manifest_sha256":crate::train::checkpoint_bundle::checksum(&bundle.join(MANIFEST_FILE)).unwrap(),
-            "cohort":identity,"selection":"token median, longest token count, most gold assertions; deduplicated fixed cohort indices",
+            "cohort":identity,"selection":"shortest, median and longest token count; deduplicated fixed cohort indices",
             "setup_seconds":setup_seconds,"measurements":measurements,"seconds":started.elapsed().as_secs_f64(),
             "scope":"real checkpoint and unmodified native54 documents; not full-cohort quality or a claimed upper bound"}));
     }
