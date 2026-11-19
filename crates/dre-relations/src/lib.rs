@@ -18,6 +18,8 @@ mod circuit_sample;
 pub mod duplicate_fact;
 pub mod factor_constraints;
 pub mod field_state;
+#[cfg(test)]
+mod masked_bound_tests;
 pub mod count_field;
 pub mod count_node;
 pub mod fact_inclusion;

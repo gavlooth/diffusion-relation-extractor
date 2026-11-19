@@ -297,9 +297,19 @@ impl MaskedState {
         Ok(values)
     }
     fn value(&self,owner:usize,field:usize)->Option<usize> { self.supplied[owner][field].or(self.revealed[owner][field]) }
+    fn changed_values(&self,owner:usize,change:Option<(usize,Option<usize>)>)->[Option<usize>;5] {
+        std::array::from_fn(|field|match change {
+            Some((changed,value)) if changed==field=>value,
+            _=>self.value(owner,field),
+        })
+    }
+    /// Whether the owner's fields with `change` applied are one possible slot value.
+    pub fn possible(&self,owner:usize,change:Option<(usize,Option<usize>)>)->bool {
+        self.check_values(owner,&self.changed_values(owner,change)).is_ok()
+    }
     /// One owner's revealed and supplied values must be one possible slot value.
-    fn check_owner(&self,owner:usize)->Result<(),String> {
-        let values:[Option<usize>;5]=std::array::from_fn(|field|self.value(owner,field));
+    fn check_owner(&self,owner:usize)->Result<(),String> { self.check_values(owner,&self.changed_values(owner,None)) }
+    fn check_values(&self,owner:usize,values:&[Option<usize>;5])->Result<(),String> {
         if values.iter().all(Option::is_none) { return Ok(()); }
         if self.reference.owner_document(owner).is_none() { return Err("a padded owner has no fields".into()); }
         let inactive=self.reference.inactive_index(owner);
@@ -372,10 +382,11 @@ impl MaskedState {
         if let Some(mask)=&self.soft_mask { target.soft_mask=Some(mask.carried(rows,target.reference.batch,target.reference.queries)); }
         target.refresh();Ok(target)
     }
-    /// One owner's hard conditioning with field `without` hidden: revealed and supplied values,
-    /// a revealed ⊥ endpoint folded into relation EMPTY, and EMPTY implying every endpoint.
-    pub fn owner_conditioning(&self,owner:usize,without:Option<usize>)->[Option<usize>;5] {
-        let mut values:[Option<usize>;5]=std::array::from_fn(|field|if without==Some(field) {None} else {self.value(owner,field)});
+    /// One owner's hard conditioning with `change = (field, value)` applied (`None` hides the
+    /// field): revealed and supplied values, a revealed ⊥ endpoint folded into relation EMPTY,
+    /// and EMPTY implying every endpoint.
+    pub fn owner_conditioning(&self,owner:usize,change:Option<(usize,Option<usize>)>)->[Option<usize>;5] {
+        let mut values=self.changed_values(owner,change);
         if values[1..].iter().any(|&value|value.is_some_and(|value|value==self.reference.inactive_index(owner))) { values[0]=Some(self.no_relation); }
         if values[0]==Some(self.no_relation) { values[1..].fill(None); }
         values
@@ -555,9 +566,10 @@ mod tests {
         assert_eq!(values(state.revealed_mask().float())[..10],[1.0,1.0,0.0,1.0,0.0,0.0,0.0,0.0,0.0,0.0]);
         let (relation,token,byte,inactive)=state.revealed_inputs();
         assert_eq!(values(relation)[..10],[1.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0,0.0]);
-        // Subject start (0,0) has one alias; object start is positive NONE: its own token.
+        // Both tokens of "ab" span bytes 0..2, so boundary 0 has two aliases sharing its unit
+        // mass; object start is positive NONE: its own token.
         let width=context.none+1;
-        assert_eq!(values(token[0].clone())[..width],[1.0,0.0,0.0]);
+        assert_eq!(values(token[0].clone())[..width],[0.5,0.5,0.0]);
         assert_eq!(values(token[2].clone())[..width],[0.0,0.0,1.0]);
         assert_eq!(values(token[1].clone())[..width],[0.0;3]);
         assert!((values(byte.sum_dim(3))[..4].iter().sum::<f32>()-2.0).abs()<1e-6);
