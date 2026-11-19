@@ -222,7 +222,9 @@ fn reverse_calls_case(device:&Device) {
                 }}
                 let got=&got[owner*LABELS..][..LABELS];
                 assert_eq!(got,&read[old*LABELS..][..LABELS],"a carried slot reads this call's marginals");
-                assert!((got.iter().sum::<f32>()-1.0).abs()<1e-5,"relation marginals including EMPTY sum to one");
+                assert!((got.iter().sum::<f32>()-1.0).abs()<1e-5,"call {call} row {row} slot {slot}: relation marginals including EMPTY sum to one: \
+                    {got:?}; fields {:?}; old rows {} of {}; limits {:?}; reveals {reveal:?}",before[old],sets.sizes[row][0].rows,sets.sizes[row][0].size,
+                    state.count_limits(row,0));
             }
         }
         if call+1==TRIPLET_STEPS {

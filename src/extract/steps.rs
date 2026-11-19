@@ -91,6 +91,9 @@ impl RefinementDiagnostics {
                 step.positive_mass_sum+=incoming.positive_mass_sum;
                 step.inclusion_probability_sum+=incoming.inclusion_probability_sum;
                 step.inclusion_trajectory_variance+=incoming.inclusion_trajectory_variance;
+                step.distinct_valid_facts+=incoming.distinct_valid_facts;
+                step.sampled_positive_slots+=incoming.sampled_positive_slots;
+                step.omitted_count_mass=step.omitted_count_mass.max(incoming.omitted_count_mass);
                 step.rows+=incoming.rows;step.phase_two_slots+=incoming.phase_two_slots;
                 step.count_draw+=incoming.count_draw;step.count_mean+=incoming.count_mean;
                 step.count_lower+=incoming.count_lower;step.count_upper+=incoming.count_upper;
