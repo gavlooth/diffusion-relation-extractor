@@ -1067,7 +1067,7 @@ fn intrinsic_dual_flow_raw_alias_supplied_domain_identity_and_neural_cuda() {
     assert!(values(&flows.initial_positive).iter().any(|x|x.is_nan()));
     // Domain-only EMPTY entailment needs no allocated ExactFields metadata.
     let only_empty=RelationDomains::new(&plan,&[(0,0,vec![2])],3,2,&device).unwrap();
-    let state=FieldState::hidden(&plan,&only_empty,&reference,3,2).unwrap();
+    let state=MaskedState::hidden(&plan,&only_empty,&reference,3,2).unwrap();
     assert!(state.canonical_conditioning().is_none());
     let step=head.step(&plan,&plan.tensors(&device),&cache,&context,&relation_vectors(3,&device),&only_empty,&state,&reference,None).unwrap();
     let event=JointGoldEvents::from_host(vec![0],vec![2,0,0,0,0],vec![0],vec![true,false,false,false,false],1,&device);
