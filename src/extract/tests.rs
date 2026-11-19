@@ -811,7 +811,8 @@ fn readout_trajectories_average_inclusion_probabilities_gpu(){
 }
 
 /// The first-call and last-call readouts (D9 reads them side by side) of the R=1 and R=4 fixture
-/// extractions, as reported before readouts were restricted to those two calls.
+/// extractions equal those recorded at f76d380, when every call was read out: the reverse chain
+/// does not read the readouts, so restricting them to these two calls changes no reported value.
 #[test]
 #[ignore="Twelve-call fixture extraction at R=1 and R=4; requires DRE_TEST_GPU=1"]
 fn first_and_last_call_readouts_match_the_reference_gpu(){
@@ -822,9 +823,28 @@ fn first_and_last_call_readouts_match_the_reference_gpu(){
         let result=fixture_extractor(&device,871,trajectories).extract_mode("trajectories",raw,None,ExtractionMode::ProposedEntities).unwrap();
         let (first,last)=(result.step_readouts.first().unwrap().clone(),result.step_readouts.last().unwrap().clone());
         assert_eq!((first.step,last.step),(1,TRIPLET_STEPS));
-        serde_json::json!({"readout_trajectories":trajectories,"first":first,"last":last})
+        // The readout statistics of a call (all candidates, emitted or not) and the last call's candidates with their probabilities.
+        let read=|step:&StepStatistics|serde_json::json!([step.measured_circuit_slots,step.positive_mass_sum,step.inclusion_probability_sum,
+            step.inclusion_trajectory_variance,step.distinct_valid_facts,step.omitted_count_mass]);
+        let steps=&result.refinement.steps;
+        let candidates=result.diagnostics.as_ref().unwrap().retained_candidates.facts.iter()
+            .map(|fact|serde_json::json!([fact.subject,fact.relation,fact.object,fact.score])).collect::<Vec<_>>();
+        serde_json::json!({"readout_trajectories":trajectories,"first":first,"last":last,
+            "first_statistics":read(&steps[0]),"last_statistics":read(&steps[TRIPLET_STEPS-1]),"last_candidates":candidates})
     });
-    println!("FIRST_LAST_READOUTS {}",serde_json::Value::from(readouts.to_vec()));
+    let actual=serde_json::Value::from(readouts.to_vec());
+    println!("FIRST_LAST_READOUTS {actual}");
+    fn close(actual:&serde_json::Value,expected:&serde_json::Value)->bool {
+        use serde_json::Value::{Array,Number,Object};
+        match (actual,expected) {
+            (Number(a),Number(b))=>{let (a,b)=(a.as_f64().unwrap(),b.as_f64().unwrap());(a-b).abs()<=1e-5*a.abs().max(b.abs())+1e-15}
+            (Array(a),Array(b))=>a.len()==b.len()&&a.iter().zip(b).all(|(a,b)|close(a,b)),
+            (Object(a),Object(b))=>a.len()==b.len()&&a.iter().all(|(key,a)|b.get(key).is_some_and(|b|close(a,b))),
+            _=>actual==expected,
+        }
+    }
+    let expected:serde_json::Value=serde_json::from_str(include_str!("../../tests/fixtures/first_last_call_readouts.json")).unwrap();
+    assert!(close(&actual,&expected),"first and last call readouts differ from the every-call reference");
 }
 
 #[test]
@@ -859,8 +879,8 @@ fn supplied_text_ontologies_change_count_and_permute_on_identical_weights_gpu(){
     let mut retained_positive=0;
     for ontology in [&small,&large,&permuted] {
         let result=extractor.extract_mode_with_ontology("dynamic",raw,Some(&entities),ExtractionMode::ProvidedEntities,ontology).unwrap();
-        assert_eq!(result.step_readouts.iter().map(|readout|readout.step).collect::<Vec<_>>(),(1..=TRIPLET_STEPS).collect::<Vec<_>>(),
-            "all recorded steps use the same source, supplied spans and exact circuit projection");
+        assert_eq!(result.step_readouts.iter().map(|readout|readout.step).collect::<Vec<_>>(),[1,TRIPLET_STEPS],
+            "the first and the last call use the same source, supplied spans and exact circuit projection");
         assert_eq!(result.step_checks.len(),TRIPLET_STEPS);
         assert!(result.step_checks.iter().all(|check|check.source_unchanged&&check.input_ids_unchanged));
         assert_eq!(result.refinement.steps.len(),TRIPLET_STEPS);

@@ -372,7 +372,10 @@ impl Extractor {
         let threshold=self.config.guidance.inclusion_threshold as f32;
         for step in 0..TRIPLET_STEPS {
             let last=step+1==TRIPLET_STEPS;
-            let read=last||self.record_step_readouts||gold.is_some();
+            // A call's fact readout (and its readout extension) is computed where it is reported: the
+            // last call, and the first call when readouts are recorded (D9 compares the two). The
+            // reverse step reads neither, so the chain does not depend on which calls are read.
+            let read=last||(step==0&&(self.record_step_readouts||gold.is_some()));
             diffusion_times.push(chains[0].state.field_times());
             let mut calls=Vec::with_capacity(chains.len());
             for (trajectory,chain) in chains.iter_mut().enumerate() {

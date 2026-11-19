@@ -800,7 +800,7 @@ mod tests {
         // One median document; DRE_COMPONENT_PROFILE=1 adds the per-phase timings on stderr.
         let representatives=[by_tokens[examples.len()/2]];
         let mut measurements=Vec::new();
-        // The validation setting: proposed entities, every call's readout, gold diagnostics; R=1 and R=4.
+        // The validation setting: proposed entities, first and last call readouts, gold diagnostics; R=1 and R=4.
         for trajectories in [1,4]{
             extractor.config.guidance.readout_trajectories=trajectories;
             for &index in &representatives{

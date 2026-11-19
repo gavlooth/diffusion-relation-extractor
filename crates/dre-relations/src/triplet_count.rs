@@ -215,8 +215,14 @@ impl TripletStep {
     /// materialised slot carries its evidence and an unmaterialised one its bare positive leaf
     /// probability (design §23). Attached when this step is.
     pub fn count_raw_event_factors(&self,gold:&JointGoldEvents,byte_alternatives:&[Vec<[usize;4]>])->Tensor<2> {
+        let phase=|name:&'static str|dre_core::profile::component(name,||self.hidden.device());
+        let canonical=phase("count_factors_canonical_events");
         let (gold,bytes)=self.canonical_raw_events(gold,byte_alternatives).expect("valid canonical count event metadata");
+        drop(canonical);
+        let raw=phase("count_factors_raw_log_factors");
         let factors=self.raw_log_factors(&gold,&bytes);
+        drop(raw);
+        let _contraction=phase("count_factors_contraction");
         self.prepared().count_event_factors(&gold,&factors)
     }
 }
