@@ -6,9 +6,12 @@
 //!   own branch:    (1/N) O(shared, count; B),
 //! with J = -log P(X | s_j) and O = -log P(B | s_j) (N logical documents, K steps; each branch
 //! is drawn with probability 1/2, hence the factor 2 below). Shared parameters receive the exact
-//! gradient through a linear surrogate in the attached count inputs; count-specific parameters
-//! receive only O's analytically marginalised gradient (no sampled completion enters it);
-//! the circuit's intrinsic weights receive the same objective's Eq.(9) flows.
+//! gradient through a linear surrogate in the attached count inputs on both branches and every
+//! document. Count-specific parameters receive O's analytically marginalised gradient (no sampled
+//! completion enters it) only on documents whose count is observed (exhaustive sources); a
+//! partial document's lower limit C >= L truncates its completion and changes no count-specific
+//! parameter or optimizer state (H050). The loss value is unchanged. The circuit's intrinsic
+//! weights receive the same objective's Eq.(9) flows.
 use super::*;
 use dre_relations::count_node::CountPosterior;
 use dre_relations::joint_circuit::CountFlowSeeds;
@@ -87,7 +90,8 @@ pub(super) fn count_objective(step:&dre_relations::TripletStep,sets:&SlotSets,te
         [vec![0.0;owners*roots],vec![0.0;owners*roots]],[vec![0.0;owners*roots],vec![0.0;owners*roots]]];
     let mut complete_seeds=[vec![0.0f64;complete_rows.len()*roots],vec![0.0;complete_rows.len()*roots]];
     let mut gold_seeds=[vec![0.0f64;gold_rows.len()*roots],vec![0.0;gold_rows.len()*roots]];
-    if update.gradient.is_empty() {update.gradient=vec![0.0;network.parameters.len()];}
+    let observed_documents=terms.iter().any(|term|term.exhaustive);
+    if observed_documents&&update.gradient.is_empty() {update.gradient=vec![0.0;network.parameters.len()];}
     let steps=dre_relations::triplet_head::TRIPLET_STEPS as f64;let share=2.0/logical_documents.max(1) as f64;
     let (mut direct_bound,mut own_loss)=(0.0,0.0);let mut values=Vec::with_capacity(terms.len());
     for term in terms {
@@ -101,12 +105,14 @@ pub(super) fn count_objective(step:&dre_relations::TripletStep,sets:&SlotSets,te
         let observed_nll=-inputs.event_log_probability(&observed.exact);
         let positive_nll=-inputs.event_log_probability(&observed.partial);
         if !observed_nll.is_finite() {return Err("non-finite triplet objective: observed count event has zero probability".into());}
-        // Count-specific parameters: only O's marginalised gradient.
-        let observed_gradient=inputs.event_gradient(&observed.exact);
+        // Count-specific parameters: O's marginalised gradient, only where the count is observed.
         let weight=share*if term.direct.is_some() {steps} else {1.0};
-        let soft=count.state.soft_log();
-        let d_tau=observed_gradient.count_evidence.iter().zip(&soft).map(|(g,l)|g*l).sum::<f64>();
-        network.accumulate(&count.input(),inputs.capacity(),&observed_gradient.kappa,d_tau,weight,&mut update.gradient)?;
+        if term.exhaustive {
+            let observed_gradient=inputs.event_gradient(&observed.exact);
+            let soft=count.state.soft_log();
+            let d_tau=observed_gradient.count_evidence.iter().zip(&soft).map(|(g,l)|g*l).sum::<f64>();
+            network.accumulate(&count.input(),inputs.capacity(),&observed_gradient.kappa,d_tau,weight,&mut update.gradient)?;
+        }
         update.documents+=1;update.materialised+=materialised as f64;
         if term.exhaustive {update.exhaustive_documents+=1;update.exhaustive_observed_nll+=observed_nll;}
         else {update.partial_documents+=1;update.partial_observed_nll+=observed_nll;}
@@ -161,10 +167,11 @@ pub(super) fn count_objective(step:&dre_relations::TripletStep,sets:&SlotSets,te
     }
     let prepared=step.prepared();
     let (positive_mass,empty_mass)=prepared.count_slot_masses();
-    let mut surrogate=linear(positive_mass,positive,&device)+linear(empty_mass,empty,&device)
-        +linear(prepared.root_log_prior(),root,&device);
-    if let Some(factors)=complete_factors {surrogate=surrogate+linear(factors,complete_coefficients,&device);}
-    if let Some(factors)=gold_factors {surrogate=surrogate+linear(factors,gold_coefficients,&device);}
+    let mut surrogate=attribution("count.positive",linear(positive_mass,positive,&device))
+        +attribution("count.empty",linear(empty_mass,empty,&device))
+        +attribution("count.root",linear(prepared.root_log_prior(),root,&device));
+    if let Some(factors)=complete_factors {surrogate=surrogate+attribution("count.complete",linear(factors,complete_coefficients,&device));}
+    if let Some(factors)=gold_factors {surrogate=surrogate+attribution("count.gold",linear(factors,gold_coefficients,&device));}
     let value=Tensor::<1>::from_data(TensorData::new(vec![(direct_bound+own_loss) as f32],[1]),&device);
     let loss=surrogate.clone()-surrogate.detach()+value;
     let flows=if flows {

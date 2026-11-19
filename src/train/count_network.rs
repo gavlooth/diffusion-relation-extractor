@@ -6,9 +6,15 @@
 //! log L_c(C) = τ log Z_c(C). These are the count-specific parameters. They live on the
 //! host in f64 with their own Adam and receive gradient only from analytically
 //! marginalised observed events, -log P(B | s), through the count node's responsibilities
-//! (`dre_relations::count_node::CountInputs::event_gradient`); a sampled completion never
-//! enters their gradient. Initialisation: every root at H047's feature-free Re-DocRED law
-//! and τ = 0, so the count state has no effect until training moves it.
+//! (`dre_relations::count_node::CountInputs::event_gradient`), and only on documents whose
+//! count is observed (exhaustive sources); a sampled completion never enters their gradient,
+//! and an update without such a document leaves them and their Adam state unchanged.
+//! Initialisation: every root at H047's feature-free Re-DocRED law, hidden contributions zero,
+//! and τ = 1. log Z_c(C) = (a_j/σ_j²)·y_j(C) − log-sum-exp, and the forward density
+//! log q_j(c_j | C) differs from it by a term that does not depend on C (every centred clean
+//! vector has the same norm), so τ = 1 makes L_c exactly the likelihood of the count
+//! observation. This fixes that one factor; it does not make the learned joint posterior
+//! calibrated. τ stays learned.
 use dre_relations::count_field::{COUNT_PRIOR_FIT,CountLaw,nb_log_pmf_gradient};
 use serde::{Deserialize,Serialize};
 use serde_json::{Value,json};
@@ -76,9 +82,10 @@ impl CountNetwork {
         let mut network=Self {format:COUNT_NETWORK_FORMAT.into(),input_width,hidden:HIDDEN,roots,
             feature_mean:vec![0.0;input_width],feature_scale:vec![1.0;input_width],parameters,
             adam_first:vec![0.0;count],adam_second:vec![0.0;count],adam_steps:0,updates:0,documents:0,
-            provenance:json!({"initialization":"every root at H047's feature-free Re-DocRED NB fit, hidden contributions zero, tau zero","seed":seed.to_string()})};
-        let (a,b,c,_)=network.tail();
+            provenance:json!({"initialization":"every root at H047's feature-free Re-DocRED NB fit, hidden contributions zero, tau one (exact count observation likelihood)","seed":seed.to_string()})};
+        let (a,b,c,tau)=network.tail();
         for z in 0..roots {network.parameters[a+z]=COUNT_PRIOR_FIT[0];network.parameters[b+z]=COUNT_PRIOR_FIT[1];network.parameters[c+z]=COUNT_PRIOR_FIT[2];}
+        network.parameters[tau]=1.0;
         network
     }
     fn width(&self)->usize {self.input_width+1+SUMMARY}
@@ -209,10 +216,11 @@ impl CountUpdate {
         self.reverse_calls+=other.reverse_calls;self.births+=other.births;self.removals+=other.removals;
         self.slot_calls+=other.slot_calls;self.seconds+=other.seconds;
     }
-    /// Apply the accumulated gradient once per update.
+    /// Apply the accumulated gradient once per update; without an exhaustive document there is
+    /// no gradient and neither the parameters nor the Adam state move.
     pub fn apply(&self,network:&mut CountNetwork)->Result<(),String> {
         if self.gradient.is_empty() {return Ok(());}
-        network.step(&self.gradient,self.documents)
+        network.step(&self.gradient,self.exhaustive_documents)
     }
     pub fn report(&self,network:&CountNetwork)->Value {
         let mean=|sum:f64,count:usize|(count>0).then(||sum/count as f64);
@@ -258,12 +266,42 @@ mod tests {
     fn input(features:&[f32])->CountInput<'_> {CountInput {features,tokens:296,summary:[0.5,1.2,2.0]}}
 
     #[test]
-    fn initial_network_is_h047_law_for_every_root_and_tau_zero_cpu() {
+    fn initial_network_is_h047_law_for_every_root_and_tau_one_cpu() {
         let network=CountNetwork::initial(4,3,7);
         let kappa=network.kappa(&input(&[0.3,-1.0,2.0,0.5]),256).unwrap();
         let [a,b,c]=COUNT_PRIOR_FIT;let expected=CountLaw::negative_binomial(256,(a+b*296f64.ln()).exp(),c.exp());
         for row in &kappa {for (x,y) in row.iter().zip(expected.logs()) {assert!((x-y).abs()<1e-12);}}
-        assert_eq!(network.tau(),0.0);network.validate().unwrap();
+        assert_eq!(network.tau(),1.0);network.validate().unwrap();
+    }
+
+    /// τ = 1 makes the count evidence the forward likelihood of the count observation: on a
+    /// corrupted clean count, τ·log Z_c(C) − log q_j(c_j | C) does not depend on C.
+    #[test]
+    fn tau_one_count_evidence_is_the_observation_likelihood_cpu() {
+        use dre_relations::count_field::{CountRandom,CountState};
+        let network=CountNetwork::initial(2,1,3);
+        let law=std::sync::Arc::new(CountLaw::negative_binomial(9,6.0,0.3));
+        for (time,clean) in [(1usize,4usize),(5,0),(11,9)] {
+            let state=CountState::hidden(9,law.clone()).unwrap().corrupt(clean,time,&mut CountRandom::new(17,3,5,time)).unwrap();
+            let offsets=state.soft_log().iter().enumerate().map(|(c,l)|network.tau()*l-state.log_marginal(c)).collect::<Vec<_>>();
+            for offset in &offsets {assert!((offset-offsets[0]).abs()<1e-9,"time {time}: {offset} vs {}",offsets[0]);}
+        }
+    }
+
+    /// An update whose documents are all partial adds no count gradient: parameters, Adam
+    /// moments, step and document counters stay exactly as they were.
+    #[test]
+    fn partial_only_update_leaves_count_network_and_adam_state_unchanged_cpu() {
+        let mut network=CountNetwork::initial(3,2,11);
+        let first=CountUpdate {gradient:vec![0.01;network.parameters.len()],exhaustive_documents:1,documents:3,..Default::default()};
+        first.apply(&mut network).unwrap();
+        let before=network.clone();
+        let mut partial=CountUpdate {documents:5,partial_documents:5,..Default::default()};
+        partial.merge(CountUpdate {documents:2,partial_documents:2,..Default::default()});
+        assert!(partial.gradient.is_empty());
+        partial.apply(&mut network).unwrap();
+        assert_eq!(network,before);
+        assert_eq!((network.adam_steps,network.updates,network.documents),(1,1,1));
     }
 
     /// The count-parameter gradient of -log P(B | s) through the count node equals finite

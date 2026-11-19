@@ -1784,7 +1784,9 @@ fn source_false_flow_seeds_preserve_present_group_and_logical_document_means() {
 
 /// One H049 attached pass of two documents (A direct, B own branch) on `packed` (one row) or
 /// separate rows; separate rows have different slot-set sizes, so row 1 carries padding owners.
-fn count_objective_case(head:&TripletDenoiser,device:&Device,packed:bool)->CountCase{
+/// A is partial; B is exhaustive when `b_exhaustive`. The count network's gradient must equal the
+/// enumerated observed-event gradient of the exhaustive documents alone (H050).
+fn count_objective_case(head:&TripletDenoiser,device:&Device,packed:bool,b_exhaustive:bool)->CountCase{
     const WIDTH:usize=4;
     let token=|document:usize,position:usize|(0..WIDTH).map(move|k|((document*7+position*3+k) as f32*0.41).sin());
     let (layout,source,documents)=if packed {
@@ -1838,11 +1840,28 @@ fn count_objective_case(head:&TripletDenoiser,device:&Device,packed:bool)->Count
     direct[sets.owner(a.0,a.1,1).unwrap()]=Some(assignment(&fact(a.0,a.1,(1,2),(0,1))[0]));
     let (complete,complete_bytes)=step.positive_raw_events(&direct,&sets.reference).unwrap();
     let terms=[count::CountTerm{row:a.0,document:a.1,direct:Some(2),facts:1,exhaustive:false,log_r:-0.3},
-        count::CountTerm{row:b.0,document:b.1,direct:None,facts:1,exhaustive:true,log_r:0.0}];
+        count::CountTerm{row:b.0,document:b.1,direct:None,facts:1,exhaustive:b_exhaustive,log_r:0.0}];
     let network=CountNetwork::initial(WIDTH,step.prepared().root_states(),5);
     let mut update=crate::train::count_network::CountUpdate::default();
+    let gold_tensors=gold.tensors(device);
     let objective=count::count_objective(&step,&sets,&terms,&counts,&network,(&complete,&complete_bytes),
-        (&gold.tensors(device),&gold.bytes),2,true,&mut update).unwrap();
+        (&gold_tensors,&gold.bytes),2,true,&mut update).unwrap();
+    // Enumerated count-specific gradient of the exhaustive documents only (share 2/N = 1, own branch weight 1).
+    let roots=step.prepared().root_states();
+    let factors=host_rows(host(step.count_raw_event_factors(&gold_tensors,&gold.bytes).inner()),roots);
+    let mut expected=Vec::new();
+    for (index,term) in terms.iter().enumerate().filter(|(_,term)|term.exhaustive) {
+        let inputs=&objective.inputs[term.row][term.document];let count=&counts[term.row][term.document];
+        let event=ObservedCount::new(inputs.capacity(),vec![factors[index].clone()],true).exact;
+        let gradient=inputs.event_gradient(&event);
+        let d_tau=gradient.count_evidence.iter().zip(count.state.soft_log()).map(|(g,l)|g*l).sum::<f64>();
+        if expected.is_empty() {expected=vec![0.0;network.parameters.len()];}
+        network.accumulate(&count.input(),inputs.capacity(),&gradient.kappa,d_tau,1.0,&mut expected).unwrap();
+    }
+    assert_eq!(update.gradient.len(),expected.len(),"count gradient exists exactly when an exhaustive document is present");
+    for (actual,expected) in update.gradient.iter().zip(&expected) {
+        assert!((actual-expected).abs()<=1e-9*(1.0+expected.abs()),"count gradient {actual} != exhaustive enumeration {expected}");
+    }
     let loss=host(objective.loss.clone().inner())[0];
     let gradients=objective.loss.backward();
     let root=host(head.root_output.weight.val().grad(&gradients).expect("root output is attached"));
@@ -1875,8 +1894,8 @@ fn count_objective_head(device:&Device)->TripletDenoiser{
 }
 /// Packed and separate rows give the same per-document values and gradients; returns the packed case.
 fn count_objective_packing(head:&TripletDenoiser,device:&Device)->CountCase{
-    let packed=count_objective_case(head,device,true);
-    let separate=count_objective_case(head,device,false);
+    let packed=count_objective_case(head,device,true,true);
+    let separate=count_objective_case(head,device,false,true);
     assert_same_count_case(&packed,&separate,2e-5,"packed vs separate rows");
     assert!(packed.0.iter().all(|values|values.observed.is_finite()&&values.observed>0.0));
     let value=f64::from(packed.3);let objective=packed.1+packed.2;
@@ -1892,17 +1911,29 @@ fn count_objective_ignores_packing_and_padded_rows_cube_cpu(){
     count_objective_packing(&count_objective_head(&device),&device);
 }
 
+/// With only partial documents the count network gets no gradient at all, while the loss value
+/// stays the weighted objective and shared parameters still receive the surrogate gradient.
+#[test]
+fn count_objective_partial_documents_leave_count_network_untouched_cube_cpu(){
+    let device=Device::cpu().autodiff();
+    let case=count_objective_case(&count_objective_head(&device),&device,true,false);
+    assert!(case.4.is_empty(),"partial documents gave the count network a gradient");
+    let value=f64::from(case.3);let objective=case.1+case.2;
+    assert!((value-objective).abs()<=2e-5*(1.0+objective.abs()),"attached loss value {value} is the weighted objective {objective}");
+    assert!(case.5.iter().any(|value|value.abs()>1e-9),"shared parameters still receive the surrogate gradient");
+}
+
 #[test]
 fn count_objective_shared_gradient_matches_finite_difference_cube_cpu(){
     let device=Device::cpu().autodiff();let head=count_objective_head(&device);
-    let actual=count_objective_case(&head,&device,true);
+    let actual=count_objective_case(&head,&device,true,true);
     let index=(0..actual.5.len()).max_by(|&a,&b|actual.5[a].abs().total_cmp(&actual.5[b].abs())).unwrap();
     let epsilon=0.01f32;let shape=head.root_output.weight.val().dims();
     let evaluate=|shift:f32|{
         let mut changed=head.clone();let mut values=host(head.root_output.weight.val().inner());
         values[index]+=shift;
         changed.root_output.weight=Param::from_tensor(Tensor::from_data(TensorData::new(values,shape),&device).require_grad());
-        let case=count_objective_case(&changed,&device,true);case.1+case.2
+        let case=count_objective_case(&changed,&device,true,true);case.1+case.2
     };
     let finite=(evaluate(epsilon)-evaluate(-epsilon))/(2.0*f64::from(epsilon));
     let derivative=f64::from(actual.5[index]);

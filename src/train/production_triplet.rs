@@ -741,6 +741,15 @@ fn matching(step: &dre_relations::triplet_head::TripletStep,
     }).collect()
 }
 
+/// CUDA attribution replays (tests only) keep one named loss term's gradient and detach the
+/// rest with unchanged values; everywhere else this is the identity.
+#[cfg(all(test,feature="cuda"))]
+fn attribution(term:&str,value:Tensor<1>)->Tensor<1> {
+    if crate::train::production_loop::production_update_replay_tests::attribution_keeps(term) {value} else {value.detach()}
+}
+#[cfg(not(all(test,feature="cuda")))]
+fn attribution(_term:&str,value:Tensor<1>)->Tensor<1> {value}
+
 /// Each head graph is consumed immediately; encoder output adjoints are accumulated detached.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn objective(model: &RelationExtractor, config: &RelationExtractorConfig,
@@ -1126,25 +1135,25 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         let auxiliary_view=step.count_view(&posteriors,&sets.reference,&sets.logical_ids)?;
         let partial_negative={
             let _phase=profile::phase("denoising_pass.partial_negative",||device.clone());
-            partial_negative_tuple_loss(&auxiliary_scorer,&pool,&negative_events,circuit_flows.as_mut())?
+            attribution("partial_negative",partial_negative_tuple_loss(&auxiliary_scorer,&pool,&negative_events,circuit_flows.as_mut())?)
         };
         let source_negative={
             let _phase=profile::phase("denoising_pass.source_false",||device.clone());
-            source_false_tuple_loss(&auxiliary_scorer,&pool,&truth,&negative_events,normalization_documents,circuit_flows.as_mut())?
+            attribution("source_negative",source_false_tuple_loss(&auxiliary_scorer,&pool,&truth,&negative_events,normalization_documents,circuit_flows.as_mut())?)
         };
         let negative=partial_negative.clone()+source_negative.clone();
         let coverage={
             let _phase=profile::phase("denoising_pass.coverage",||device.clone());
-            coverage_loss(&step,&attached_documents,&gold,&assignment,normalization_documents)*config.train.span_coverage_loss_weight
+            attribution("coverage",coverage_loss(&step,&attached_documents,&gold,&assignment,normalization_documents)*config.train.span_coverage_loss_weight)
         };
-        let evidence={let _phase=profile::phase("step.evidence_loss",||device.clone());
+        let evidence=attribution("evidence",{let _phase=profile::phase("step.evidence_loss",||device.clone());
             evidence_loss(model,config,&cache,&context,&auxiliary_view,&attached_documents,&gold,
-                &assignment,normalization_documents)}*config.train.evidence_loss_weight;
+                &assignment,normalization_documents)}*config.train.evidence_loss_weight);
         let (entity,duplicate,_,_)={let _phase=profile::phase("step.terminal_losses",||device.clone());
             terminal_auxiliaries(model, &context, &auxiliary_view,
                 &auxiliary_inventory, normalization_documents)};
-        let entity = entity * config.train.alias_loss_weight;
-        let duplicate = duplicate * config.train.duplicate_loss_weight;
+        let entity = attribution("entity", entity * config.train.alias_loss_weight);
+        let duplicate = attribution("duplicate", duplicate * config.train.duplicate_loss_weight);
         // Coverage uses pre-circuit pointer logits. Entity uses source features;
         // duplicate bases and evidence's circuit-logP feature are already detached.
         // Their original neural losses remain attached, but add no intrinsic flow.

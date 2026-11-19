@@ -1,7 +1,7 @@
 //! H049 (docs/true_soft_diffusion_design.md §23): add the count network to a stopped native
 //! bundle, in place. Every document root starts at H047's feature-free Re-DocRED count law and
-//! the count evidence strength is zero, so the count state has no effect until training moves
-//! it. The neural weights, optimizer and resume state are unchanged; H047's completion prior,
+//! the count evidence strength is one, the exact likelihood of the count observation (H050). The
+//! neural weights, optimizer and resume state are unchanged; H047's completion prior,
 //! which the count node replaces, is removed from the bundle.
 //!
 //! The bundle config gains `guidance.emit_log_odds_offset`, given explicitly: 0 keeps the source

@@ -28,6 +28,8 @@ mod steps;
 mod terminal;
 mod selection;
 mod oracle;
+mod count_score;
+pub use count_score::DocumentCountScore;
 #[cfg(test)] pub(crate) mod integration_probe;
 pub use steps::{RefinementDiagnostics,StepReadout,StepFact,StepStatistics};
 use terminal::{FinalDecision,FinalFact,Inventory};
