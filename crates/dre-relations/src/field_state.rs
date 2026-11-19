@@ -372,13 +372,16 @@ impl MaskedState {
         if let Some(mask)=&self.soft_mask { target.soft_mask=Some(mask.carried(rows,target.reference.batch,target.reference.queries)); }
         target.refresh();Ok(target)
     }
+    /// One owner's hard conditioning with field `without` hidden: revealed and supplied values,
+    /// a revealed ⊥ endpoint folded into relation EMPTY, and EMPTY implying every endpoint.
+    pub fn owner_conditioning(&self,owner:usize,without:Option<usize>)->[Option<usize>;5] {
+        let mut values:[Option<usize>;5]=std::array::from_fn(|field|if without==Some(field) {None} else {self.value(owner,field)});
+        if values[1..].iter().any(|&value|value.is_some_and(|value|value==self.reference.inactive_index(owner))) { values[0]=Some(self.no_relation); }
+        if values[0]==Some(self.no_relation) { values[1..].fill(None); }
+        values
+    }
     fn refresh(&mut self) {
-        for owner in 0..self.owners() {
-            let mut values:[Option<usize>;5]=std::array::from_fn(|field|self.value(owner,field));
-            if values[1..].iter().any(|&value|value.is_some_and(|value|value==self.reference.inactive_index(owner))) { values[0]=Some(self.no_relation); }
-            if values[0]==Some(self.no_relation) { values[1..].fill(None); }
-            self.conditioning[owner]=values;
-        }
+        for owner in 0..self.owners() { self.conditioning[owner]=self.owner_conditioning(owner,None); }
         // Rows (design §B6): below the upper count limit, with a revealed field or a soft mask,
         // closed to the logical prefix 0..M the count node reads.
         let mut prefix=BTreeMap::<usize,usize>::new();
