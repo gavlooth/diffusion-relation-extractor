@@ -254,3 +254,19 @@ fn no_legal_positive_assignment_forces_zero_count_cpu() {
     inputs.unmaterialised = -1.0;
     assert!(inputs.validate().is_err(), "an unmaterialised factor is one or zero");
 }
+
+/// T8 (count part, design §A9): a revealed positive at slot i gives C > i, so P(C ≤ i) = 0; a
+/// revealed EMPTY at slot e gives C ≤ e, so every slot at or above e is EMPTY with probability one.
+#[test]
+fn revealed_count_limits_bound_the_count_cpu() {
+    assert_eq!(limit_evidence(Q, 1, Some(2)), vec![f64::NEG_INFINITY, 0.0, 0.0, f64::NEG_INFINITY]);
+    assert_eq!(limit_evidence(Q, 0, Some(7)), vec![0.0; Q + 1], "an upper limit beyond the capacity is no evidence");
+    let mut inputs = Toy::new(2).inputs();
+    inputs.count_evidence = limit_evidence(Q, 1, Some(2));
+    let posterior = inputs.posterior(&CountEvent::unconstrained(Q));
+    let counts = posterior.counts();
+    assert!(counts[0] == 0.0 && counts[3] == 0.0 && (counts[1] + counts[2] - 1.0).abs() < 1e-12, "{counts:?}");
+    let empty = posterior.log_empty_roots(Q);
+    assert!(empty[0].iter().all(|&value| value == f64::NEG_INFINITY), "slot 0 is positive");
+    assert!(log_sum_exp(empty[2].iter().copied()).abs() < 1e-12, "slot 2 is EMPTY with probability one");
+}
