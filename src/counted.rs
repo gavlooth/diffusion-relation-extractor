@@ -137,7 +137,7 @@ impl DocumentCount {
 }
 
 /// Count-node inputs of every document at this call: slot masses read from `frame` on `sets`,
-/// κ from the count network and count evidence τ log Z_c. `[row][document]`.
+/// κ from the count network and the exact count evidence log Z_c. `[row][document]`.
 pub(crate) fn count_inputs(frame:&TripletStep,sets:&SlotSets,counts:&[Vec<DocumentCount>],network:&CountNetwork)
     ->Result<Vec<Vec<CountInputs>>,String> {
     let slots=frame.count_slots(&sets.reference,&sets.logical_ids)?;
@@ -145,8 +145,7 @@ pub(crate) fn count_inputs(frame:&TripletStep,sets:&SlotSets,counts:&[Vec<Docume
     slots.iter().zip(counts).map(|(row,counts)|row.iter().zip(counts).map(|(slots,count)|{
         if slots.positive.len()!=count.state.materialised() {return Err("count readout differs from the count state's materialised slots".into());}
         let kappa=network.kappa(&count.input(),count.state.capacity())?;
-        let evidence=count.state.soft_log().into_iter().map(|value|network.tau()*value).collect();
-        slots.inputs(kappa,evidence)
+        slots.inputs(kappa,count.state.soft_log())
     }).collect()).collect()
 }
 

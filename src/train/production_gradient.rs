@@ -32,6 +32,30 @@ pub fn global_gradient_norm(model:&impl Module,grads:&GradientsParams)->f64 {
     let mut scaled=SquaredNorm{grads,total:None,scale:Some(maximum)};model.visit(&mut scaled);
     maximum*scaled.total.map_or(0.0,|total|f64::from(dre_core::profile::host_readback("gradient_norm.scaled_sum",||total.into_scalar::<f32>())).sqrt())
 }
+/// Pre-clip gradient norm of each parameter group (module path to depth two, e.g.
+/// `denoiser.graph`), intrinsic circuit adjoints included as in the global norm: one
+/// accumulated squared sum per group and one readback per update.
+pub fn group_gradient_norms(model:&impl Module,grads:&GradientsParams)->std::collections::BTreeMap<String,f64> {
+    struct Groups<'a> { grads:&'a GradientsParams,path:Vec<String>,names:Vec<String>,sums:Vec<Tensor<1>> }
+    impl ModuleVisitor for Groups<'_> {
+        fn enter_module(&mut self,name:&str,_kind:&str) { self.path.push(name.into()); }
+        fn exit_module(&mut self,_name:&str,_kind:&str) { self.path.pop(); }
+        fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {
+            let Some(grad)=self.grads.get::<D>(param.id) else {return};
+            let name=self.path.iter().take(2).cloned().collect::<Vec<_>>().join(".");
+            let squared=grad.square().sum();
+            match self.names.iter().position(|known|*known==name) {
+                Some(index)=>self.sums[index]=self.sums[index].clone()+squared,
+                None=>{self.names.push(name);self.sums.push(squared);}
+            }
+        }
+    }
+    let mut groups=Groups{grads,path:Vec::new(),names:Vec::new(),sums:Vec::new()};model.visit(&mut groups);
+    if groups.sums.is_empty() {return Default::default();}
+    let values=dre_core::profile::host_readback("gradient_norm.groups",||Tensor::cat(groups.sums,0).into_data())
+        .to_vec::<f32>().expect("group gradient norm readback");
+    groups.names.into_iter().zip(values).map(|(name,value)|(name,f64::from(value).sqrt())).collect()
+}
 struct ScaleGradients<'a> { grads:&'a mut GradientsParams,scale:f64 }
 impl ModuleVisitor for ScaleGradients<'_> {
     fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {
@@ -133,5 +157,23 @@ mod tests {
         assert!(!record.metadata().contains_key(&initial.val().to_string()));
         assert!(!record.metadata().contains_key(&transition.val().to_string()));
         assert!(record.metadata().contains_key(&neural.val().to_string()));
+    }
+
+    /// Group norms partition the global norm: the circuit group holds its intrinsic adjoints.
+    #[test]
+    fn group_gradient_norms_partition_the_global_norm_cpu(){
+        let plain=Device::ndarray();let device=plain.clone().autodiff();
+        let model=Witness{circuit:JointCircuitConfig::new(2).with_states(2).init(&device),
+            neural:Param::from_tensor(Tensor::from_floats([1.0],&device))};
+        let mut gradients=GradientsParams::new();
+        gradients.register(model.circuit.initial_log_weights.id,Tensor::<1>::from_floats([3.0,0.0],&plain));
+        gradients.register(model.circuit.transition_log_weights.id,Tensor::<2>::from_floats([[12.0,0.0],[0.0,0.0]],&plain));
+        gradients.register(model.neural.id,Tensor::<1>::from_floats([4.0],&plain));
+        let groups=group_gradient_norms(&model,&gradients);
+        let total=groups.values().map(|norm|norm*norm).sum::<f64>().sqrt();
+        assert!((total-global_gradient_norm(&model,&gradients)).abs()<1e-5,"{groups:?}");
+        let circuit=groups.iter().filter(|(name,_)|name.starts_with("circuit")).map(|(_,norm)|norm*norm).sum::<f64>();
+        assert!((circuit-153.0).abs()<1e-3,"{groups:?}");
+        assert!(groups.keys().all(|name|name.split('.').count()<=2),"{groups:?}");
     }
 }

@@ -114,9 +114,7 @@ pub(super) fn count_objective(step:&dre_relations::TripletStep,sets:&SlotSets,te
         let weight=share*if term.direct {steps} else {1.0};
         if term.exhaustive {
             let observed_gradient=inputs.event_gradient(&observed.exact);
-            let soft=count.state.soft_log();
-            let d_tau=observed_gradient.count_evidence.iter().zip(&soft).map(|(g,l)|g*l).sum::<f64>();
-            network.accumulate(&count.input(),inputs.capacity(),&observed_gradient.kappa,d_tau,weight,&mut update.gradient)?;
+            network.accumulate(&count.input(),inputs.capacity(),&observed_gradient.kappa,weight,&mut update.gradient)?;
         }
         update.documents+=1;update.materialised+=materialised as f64;
         if term.exhaustive {update.exhaustive_documents+=1;update.exhaustive_observed_nll+=observed_nll;}
@@ -128,6 +126,9 @@ pub(super) fn count_objective(step:&dre_relations::TripletStep,sets:&SlotSets,te
                 let event=CountEvent {min:clean,max:clean,prefix:prefix(&complete_group,&complete_rows,clean)?};
                 let nll=-inputs.event_log_probability(&event);
                 if !nll.is_finite() {return Err("non-finite triplet objective: completed document has zero probability".into());}
+                let kind=usize::from(!term.exhaustive);
+                update.complete_documents[kind]+=1;update.complete_nll[kind]+=nll;
+                update.complete_nll_max[kind]=update.complete_nll_max[kind].max(nll);
                 direct_loss+=weight*nll+share*log_r;(event,true,nll)
             }
             None=>{

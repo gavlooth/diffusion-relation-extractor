@@ -1922,9 +1922,8 @@ fn count_objective_case(head:&TripletDenoiser,device:&Device,packed:bool,roles:C
         }
         if term.exhaustive {
             let gradient=inputs.event_gradient(&event);
-            let d_tau=gradient.count_evidence.iter().zip(count.state.soft_log()).map(|(g,l)|g*l).sum::<f64>();
             if expected.is_empty() {expected=vec![0.0;network.parameters.len()];}
-            network.accumulate(&count.input(),inputs.capacity(),&gradient.kappa,d_tau,weight,&mut expected).unwrap();
+            network.accumulate(&count.input(),inputs.capacity(),&gradient.kappa,weight,&mut expected).unwrap();
         }
     }
     let close=|actual:f64,expected:f64,what:&str|assert!((actual-expected).abs()<=1e-5*(1.0+expected.abs()),"{roles:?}: {what} {actual} != {expected}");
