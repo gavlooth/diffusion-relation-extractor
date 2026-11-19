@@ -32,6 +32,7 @@ pub(super) struct CountTerm {
     pub complete:Option<(usize,f64)>,
     /// Matched gold facts L (prefix slots 0..L).
     pub facts:usize,
+    /// The count is observed (exhaustive source): O's gradient reaches the count network.
     pub exhaustive:bool,
 }
 
@@ -126,13 +127,10 @@ pub(super) fn count_objective(step:&dre_relations::TripletStep,sets:&SlotSets,te
         // Shared parameters and intrinsic flows: J where the complete document is scored, else O.
         let (event,uses_complete,complete_nll)=match term.complete {
             Some((clean,log_r))=>{
-                if !term.exhaustive {return Err("complete target on a partial document".into());}
                 let event=CountEvent {min:clean,max:clean,prefix:prefix(&complete_group,&complete_rows,clean)?};
                 let nll=-inputs.event_log_probability(&event);
                 if !nll.is_finite() {return Err("non-finite triplet objective: completed document has zero probability".into());}
-                let kind=usize::from(!term.exhaustive);
-                update.complete_documents[kind]+=1;update.complete_nll[kind]+=nll;
-                update.complete_nll_max[kind]=update.complete_nll_max[kind].max(nll);
+                update.complete_documents+=1;update.complete_nll+=nll;update.complete_nll_max=update.complete_nll_max.max(nll);
                 denoising_loss+=weight*nll+share*log_r;(event,true,nll)
             }
             None=>{
@@ -184,11 +182,10 @@ pub(super) fn count_objective(step:&dre_relations::TripletStep,sets:&SlotSets,te
     }
     let prepared=step.prepared();
     let (positive_mass,empty_mass)=prepared.count_slot_masses();
-    let mut surrogate=attribution("count.positive",linear(positive_mass,positive,&device))
-        +attribution("count.empty",linear(empty_mass,empty,&device))
-        +attribution("count.root",linear(prepared.root_log_prior(),root,&device));
-    if let Some(factors)=complete_factors {surrogate=surrogate+attribution("count.complete",linear(factors,complete_coefficients,&device));}
-    if let Some(factors)=gold_factors {surrogate=surrogate+attribution("count.gold",linear(factors,gold_coefficients,&device));}
+    let mut surrogate=linear(positive_mass,positive,&device)+linear(empty_mass,empty,&device)
+        +linear(prepared.root_log_prior(),root,&device);
+    if let Some(factors)=complete_factors {surrogate=surrogate+linear(factors,complete_coefficients,&device);}
+    if let Some(factors)=gold_factors {surrogate=surrogate+linear(factors,gold_coefficients,&device);}
     let value=Tensor::<1>::from_data(TensorData::new(vec![denoising_loss as f32],[1]),&device);
     let loss=surrogate.clone()-surrogate.detach()+value;
     let flows=if flows {

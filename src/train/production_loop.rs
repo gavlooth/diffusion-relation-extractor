@@ -389,7 +389,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
             let mut accumulated=GradientsParams::new();let mut circuit_flows=None;
             let mut loss=0.0;let mut tokens=0;let mut slots=0;
             let mut count_update=CountUpdate::default();
-            let mut denoising_values=[0.0f64;JOINT_METRIC_VALUES];let mut objective_failure=None;
+            let mut denoising_values=[0.0f64;JOINT_METRIC_WIDTH];let mut objective_failure=None;
             for (micro,physical) in plans.iter().enumerate(){
                 let _micro_context=profile::phase_scope(Some(micro),None);
                 let micro_phase=profile::phase("microbatch",||device.clone());
@@ -402,10 +402,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                             "logical_documents":physical.placement.iter().map(Vec::len).sum::<usize>(),
                             "shape":{"batch":physical.placement.len(),"tokens":physical.tokens,"queries":physical.slots_per_row}}))?;
                         loss+=f64::from(host(objective.total.inner())[0]);tokens+=objective.tokens;slots+=objective.slots;
-                        let values=host(objective.denoising_metrics.inner().reshape([JOINT_METRIC_VALUES]));
-                        for (sum,values) in denoising_values.chunks_exact_mut(JOINT_METRIC_WIDTH).zip(values.chunks_exact(JOINT_METRIC_WIDTH)) {
-                            accumulate_denoising_metrics(sum,values);
-                        }
+                        accumulate_denoising_metrics(&mut denoising_values,&host(objective.denoising_metrics.inner()));
                         count_update.merge(std::mem::take(&mut objective.count));
                         if let Some(flows)=objective.circuit_flows.take(){
                             let states=model.denoiser.joint_circuit.initial_log_weights.val().dims()[0];
@@ -607,8 +604,8 @@ pub fn profile_microbatch(options:&ProductionOptions,batch:usize)->Result<Value,
         device.seed(seed(options.seed,0,0));
         let mut objective=triplet_objective(&model,&config,&examples,&physical,0,options.seed,0,pad,&relation_inventory,&count_network,&device)?;
         let loss=f64::from(host(objective.total.inner())[0]);
-        let values=host(objective.denoising_metrics.inner().reshape([JOINT_METRIC_VALUES]));
-        let denoising_values:[f64;JOINT_METRIC_VALUES]=std::array::from_fn(|index|f64::from(values[index]));
+        let values=host(objective.denoising_metrics.inner());
+        let denoising_values:[f64;JOINT_METRIC_WIDTH]=std::array::from_fn(|index|f64::from(values[index]));
         let gradients=objective.gradients.take().ok_or("profiling objective produced no gradients")?;
         let gradient_norm={let _phase=profile::phase("profile.gradient_norm",||device.clone());
             super::production_gradient::global_gradient_norm(&model,&gradients)};
@@ -640,7 +637,7 @@ pub fn profile_microbatch(options:&ProductionOptions,batch:usize)->Result<Value,
 #[path="production_query.rs"]
 mod source_training;
 pub(crate) use source_training::{gold_likelihood,triplet_objective,triplet_plans};
-use source_training::{triplet_slot_count,JOINT_METRIC_WIDTH,JOINT_METRIC_VALUES,denoising_report,
+use source_training::{triplet_slot_count,JOINT_METRIC_WIDTH,denoising_report,
     denoising_values_report,accumulate_denoising_metrics};
 
 #[cfg(all(test,feature="cuda"))]

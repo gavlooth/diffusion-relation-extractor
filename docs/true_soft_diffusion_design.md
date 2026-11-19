@@ -501,7 +501,7 @@ With finite nonnegative channels and positive reach/weights the update is positi
 
 ### Native ABI, evidence and remaining admission
 
-**READ FROM A SOURCE — checkpoint ABI:** Current model is `multilingual_semantic_relation_gaussian_soft_diffusion_z16_v11` with `codpula_eq9_base_td_reach_alpha005_no_momentum_neural_adamw_v1`. Migration format `dre-gaussian-soft-diffusion-migration-2` records intentional historical-logit→normalized-log-weight transformations and retained IDs, deleted intrinsic Adam entries, and exact retained neural tensors/moments/clocks/progress. New Gaussian parameters still receive fresh IDs/zero moments/local clock0. A checksummed `optimizer_inventory.json` records every model parameter and actual neural Adam ownership; truthful entire unused-neural absence is distinct from partial/deleted recorded trained state. No circuit momentum state exists. Selection metric identityv2 remains because optimizer choice does not redefine evaluation.
+**READ FROM A SOURCE — checkpoint ABI:** Current model is `multilingual_semantic_relation_gaussian_soft_diffusion_z16_v12` with `codpula_eq9_base_td_reach_alpha005_no_momentum_neural_adamw_v1`. The one converter, `convert_bundle current`, takes a stopped v11 bundle in its stored pre-count form (§23): it adds the count network, drops the learned evidence strength and confidence gate with their Adam state, adds the zero self-conditioning projections with zero moments and local clock0, and copies every other tensor, moment, clock and progress value unchanged. The historical v9→v11 migration (format `dre-gaussian-soft-diffusion-migration-2`) and its code are removed; bundles it produced keep their receipts. A checksummed `optimizer_inventory.json` records every model parameter and actual neural Adam ownership; truthful entire unused-neural absence is distinct from partial/deleted recorded trained state. No circuit momentum state exists. Selection metric identityv2 remains because optimizer choice does not redefine evaluation.
 
 **MEASURED — cheap prerequisite, not runtime proof:** H036's independently reviewed FP64 tier passed9/9 with childexit0. Maximum individual-channel/component error was \(1.7764\times10^{-15}\), absolute-mass error \(2.2204\times10^{-16}\), signed finite-difference error \(2.6663\times10^{-10}\). The four-state hand oracle has event mass81/512, channels11/8 versus9/8 and1/8 versus3/8, and Eq.(9)alpha0.05 updated A-row entries2193/8404 and2009/8404. Coherent supplied pairs reject crossed combinations while EMPTY bypasses positive endpoint restrictions. The first run's nine mathematical passes were not overall admission: receipt hashing failed and is retained as negative evidence before the mechanical typed-array repair. See `H036-reference-checks.json` and `H036-reference-first-failure.json`.
 
@@ -635,17 +635,9 @@ Likelihood bootstrap resamples with zero targets are unavailable, not zero diffe
 their omission and actual valid sample counts are explicit. Output duplicate-removal counts
 come from the production selector, including raw duplicates and selected learned conflicts.
 
-Unused pointer/EMPTY loss weights are removed and rejected by native config loading.
-For existing stopped v11 bundles, run
-`retire_unused_loss_weights /absolute/run/latest`
-(and `/absolute/run/best` when present) before using the new executable. Build this small
-Rust binary with the same CUDA feature set as the trainer. It verifies all checksums,
-requires any retired settings to equal one, and serializes through the actual native config
-type. This preserves Rust's integral-f64 representation (for example `1.0`, not JSON integer
-`1`), which strict native loading distinguishes. It also completes an already-retired config
-whose numeric spelling needs canonicalization, rejecting unknown fields or changed values.
-Only config/manifest bytes change; tensors, resume bytes and clocks remain untouched.
-Historical v9 import performs the same unit-only retirement during its existing conversion.
+Unused pointer/EMPTY loss weights are removed and rejected by native config loading. Their
+retirement binary (`retire_unused_loss_weights`) is removed; every current bundle descends from a
+retired config.
 
 The actual remote options, recorded resume options and loader config already have
 `train_indefinitely=true`, no exhausted shards, and `steps=total_steps=10000`.

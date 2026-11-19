@@ -715,15 +715,6 @@ fn matching(step: &dre_relations::triplet_head::TripletStep,
     }).collect()
 }
 
-/// CUDA attribution replays (tests only) keep one named loss term's gradient and detach the
-/// rest with unchanged values; everywhere else this is the identity.
-#[cfg(all(test,feature="cuda"))]
-fn attribution(term:&str,value:Tensor<1>)->Tensor<1> {
-    if crate::train::production_loop::production_update_replay_tests::attribution_keeps(term) {value} else {value.detach()}
-}
-#[cfg(not(all(test,feature="cuda")))]
-fn attribution(_term:&str,value:Tensor<1>)->Tensor<1> {value}
-
 /// Each head graph is consumed immediately; encoder output adjoints are accumulated detached.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn objective(model: &RelationExtractor, config: &RelationExtractorConfig,
@@ -831,7 +822,7 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     let mut retained_loss:Option<Tensor<1>>=None;
     let collect_circuit_flows=device.is_autodiff()&&supervised;
     let mut circuit_flows:Option<LogCircuitFlows>=None;
-    let mut metric_values=vec![0.0f32;JOINT_METRIC_VALUES];
+    let mut metric_values=vec![0.0f32;JOINT_METRIC_WIDTH];
     let detached=model.valid();
     let labels=encoded_relations.dims()[0];let no_relation=config.no_relation_label();
     let source_plan=SlotPlan::queries(&layout.host,&physical.placement.iter().map(|row|vec![1;row.len()]).collect::<Vec<_>>())
@@ -966,9 +957,6 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     // field, then slots below M(c_{j+1})), a detached pass there, then S_j ~ q(S_j | S_{j+1}, X) by the
     // reverse call's Gaussian bridge toward the true X. At j = K the attached state is H itself.
     let training_draws=training_draws(&documents,&document_keys,rng_seed,step);
-    // The complete document X is scored only where the count is observed (exhaustive sources); on
-    // partial documents the observed event B is scored at the projected state (design §24.2).
-    let complete_target=exhaustive.clone();
     let pair_time=|draw:&TrainingDraw|(draw.target+1).min(TRAINING_TIMES);
     // The clean count C of an exhaustive document's X. A partial document has none: its count stays
     // at H and exactly its L labelled slots are materialised (rows up to M(H) stay present without a
@@ -1043,7 +1031,7 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     (sets,state,pool)=(next,next_state,next_pool);detached_cache.reset_slot_metadata();
     // The attached set holds every slot its loss reads: 0..max(M, C) where the complete document is
     // scored, 0..max(M, L) where the observed event is.
-    let minimum=documents.iter().zip(&complete_target).zip(&clean).zip(&gold).fold(
+    let minimum=documents.iter().zip(&exhaustive).zip(&clean).zip(&gold).fold(
         physical.placement.iter().map(|row|vec![0;row.len()]).collect::<Vec<_>>(),|mut minimum,(((document,&complete),clean),gold)|{
             minimum[document.row][document.document]=if complete {clean.len()} else {gold.len()};minimum});
     if let Some(sizes)=extended_sizes(&sets,&minimum) {(sets,state,pool)=sets.moved(&set_source,sizes,&state,&pool)?;}
@@ -1073,12 +1061,14 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     let truth = source_truth(&attached_documents, examples, config, queries, device)?;
     let negative_events=partial_negative_events(&sets.context,&attached_documents,&truth,&gold,queries,normalization_documents);
     let auxiliary_inventory=source_auxiliary_inventory(examples,config,&attached_documents,&sets.context,&gold)?;
+    // The complete document X is scored only where the count is observed (exhaustive sources); on
+    // partial documents the observed event B is scored at the projected state (design §24.2).
     let terms=documents.iter().enumerate().map(|(index,document)|CountTerm{
         row:document.row,document:document.document,
-        complete:complete_target[index].then_some((clean[index].len(),log_r[index])),
+        complete:exhaustive[index].then_some((clean[index].len(),log_r[index])),
         facts:gold[index].len(),exhaustive:exhaustive[index]}).collect::<Vec<_>>();
     let mut complete_clean=vec![None;sets.owners()];
-    for ((document,&complete),clean) in documents.iter().zip(&complete_target).zip(&clean) {if complete {
+    for ((document,&complete),clean) in documents.iter().zip(&exhaustive).zip(&clean) {if complete {
         for (slot,value) in clean.iter().enumerate() {complete_clean[sets.owner(document.row,document.document,slot).expect("clean slots are present")]=Some(value.clone());}
     }}
     let gold_events=prefix_events(&sets);
@@ -1087,7 +1077,6 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     result.count.seconds+=count_started.elapsed().as_secs_f64();
     drop(set_source);drop(detached_cache);drop(detached);
     {
-        let pass_index=0;
         let _pass_context=profile::phase_scope(None,Some(1));
         let denoising_phase=profile::phase("denoising_pass",||device.clone());
         let prepare_phase=profile::phase("denoising_pass.prepare",||device.clone());
@@ -1131,25 +1120,25 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         let auxiliary_view=step.count_view(&posteriors,&sets.reference,&sets.logical_ids)?;
         let partial_negative={
             let _phase=profile::phase("denoising_pass.partial_negative",||device.clone());
-            attribution("partial_negative",partial_negative_tuple_loss(&auxiliary_scorer,&pool,&negative_events,circuit_flows.as_mut())?)
+            partial_negative_tuple_loss(&auxiliary_scorer,&pool,&negative_events,circuit_flows.as_mut())?
         };
         let source_negative={
             let _phase=profile::phase("denoising_pass.source_false",||device.clone());
-            attribution("source_negative",source_false_tuple_loss(&auxiliary_scorer,&pool,&truth,&negative_events,normalization_documents,circuit_flows.as_mut())?)
+            source_false_tuple_loss(&auxiliary_scorer,&pool,&truth,&negative_events,normalization_documents,circuit_flows.as_mut())?
         };
         let negative=partial_negative.clone()+source_negative.clone();
         let coverage={
             let _phase=profile::phase("denoising_pass.coverage",||device.clone());
-            attribution("coverage",coverage_loss(&step,&attached_documents,&gold,normalization_documents)*config.train.span_coverage_loss_weight)
+            coverage_loss(&step,&attached_documents,&gold,normalization_documents)*config.train.span_coverage_loss_weight
         };
-        let evidence=attribution("evidence",{let _phase=profile::phase("step.evidence_loss",||device.clone());
+        let evidence={let _phase=profile::phase("step.evidence_loss",||device.clone());
             evidence_loss(model,config,&cache,&context,&auxiliary_view,&attached_documents,&gold,
-                normalization_documents)}*config.train.evidence_loss_weight);
+                normalization_documents)}*config.train.evidence_loss_weight;
         let (entity,duplicate,_,_)={let _phase=profile::phase("step.terminal_losses",||device.clone());
             terminal_auxiliaries(model, &context, &auxiliary_view,
                 &auxiliary_inventory, normalization_documents)};
-        let entity = attribution("entity", entity * config.train.alias_loss_weight);
-        let duplicate = attribution("duplicate", duplicate * config.train.duplicate_loss_weight);
+        let entity = entity * config.train.alias_loss_weight;
+        let duplicate = duplicate * config.train.duplicate_loss_weight;
         // Coverage uses pre-circuit pointer logits. Entity uses source features;
         // duplicate bases and evidence's circuit-logP feature are already detached.
         // Their original neural losses remain attached, but add no intrinsic flow.
@@ -1162,7 +1151,7 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
             return Err(format!("non-finite triplet objective at noise-conditioned attached pass: {values:?}"));
         }
         result.total = result.total + loss.clone().detach();
-        let metric = &mut metric_values[pass_index * JOINT_METRIC_WIDTH..(pass_index + 1) * JOINT_METRIC_WIDTH];
+        let metric = &mut metric_values[..];
         use DenoisingMetric as M;
         let known_targets=gold.iter().map(Vec::len).sum::<usize>();
         for (field,value) in [(M::Objective,values[1]),(M::KnownTargets,known_targets as f32),
@@ -1186,7 +1175,7 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         }}
         for (index,(document,draw)) in attached_documents.iter().zip(&training_draws).enumerate() {
             let values=objective.values[index];
-            let complete_document=complete_target[index];
+            let complete_document=exhaustive[index];
             let (complete,observed,positive)=(if complete_document {values.complete as f32} else {0.0},values.observed as f32,
                 values.positive as f32);
             // The completion entropy is logged for every exhaustive document (partial documents draw no
@@ -1230,7 +1219,7 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
             }
             accumulator.accumulate(model, GradientsParams::from_grads(gradients, model));
         }
-        if let Some(timer)=denoising_phase {result.denoising_wall_seconds[pass_index]=timer.finish().wall_seconds;}
+        if let Some(timer)=denoising_phase {result.denoising_wall_seconds=timer.finish().wall_seconds;}
         profile::phase_values("denoising_metrics",metric);
         // step/cache/context and all attached head activations die at this boundary.
     }
@@ -1307,8 +1296,7 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         }
     }
     result.circuit_flows=circuit_flows;
-    result.denoising_metrics = Tensor::from_data(TensorData::new(metric_values,
-        [JOINT_METRIC_PASSES, JOINT_METRIC_WIDTH]), device);
+    result.denoising_metrics = Tensor::from_data(TensorData::new(metric_values,[JOINT_METRIC_WIDTH]), device);
     result.slots = query_rows;
     Ok(result)
 }

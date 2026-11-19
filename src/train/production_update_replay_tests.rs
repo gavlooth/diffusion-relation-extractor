@@ -455,46 +455,6 @@ fn actual_native_production_update_replay_cuda()->Result<(),String>{
     result?;Ok(())
 }
 
-thread_local! {static ATTRIBUTION:RefCell<Option<String>>=const{RefCell::new(None)};}
-/// Attribution replays keep the gradient of one named loss term and detach every other term
-/// (values unchanged); without an active attribution every term keeps its gradient.
-pub(crate) fn attribution_keeps(term:&str)->bool {ATTRIBUTION.with(|slot|slot.borrow().as_deref().map_or(true,|kept|kept==term))}
-struct AttributionScope;
-impl AttributionScope {fn install(term:Option<&str>)->Self {ATTRIBUTION.with(|slot|*slot.borrow_mut()=term.map(str::to_owned));Self}}
-impl Drop for AttributionScope {fn drop(&mut self){ATTRIBUTION.with(|slot|*slot.borrow_mut()=None);}}
-
-/// Which loss term carries an update's global gradient norm (H050). Same input contract as
-/// `actual_native_production_update_replay_cuda`; DRE_NATIVE_REPLAY_ATTRIBUTION lists the terms
-/// (comma separated). One untimed replay with every term, then one per term keeping only that
-/// term's gradient; every replay starts from a fresh byte-identical copy of the input.
-#[test]
-#[ignore="Actual native-v11 CUDA loss-term attribution of one update; requires the replay env plus DRE_NATIVE_REPLAY_ATTRIBUTION"]
-fn actual_native_production_update_attribution_cuda()->Result<(),String>{
-    let input=absolute_existing("DRE_NATIVE_REPLAY_INPUT")?;
-    let expected_manifest=env_string("DRE_NATIVE_REPLAY_INPUT_MANIFEST_SHA256")?;
-    require(checksum(&input.join(MANIFEST_FILE)).map_err(|e|e.to_string())?==expected_manifest,"immutable input manifest SHA differs from explicit experiment input")?;
-    let terms=env_string("DRE_NATIVE_REPLAY_ATTRIBUTION")?.split(',').map(str::to_owned).collect::<Vec<_>>();
-    require(!terms.is_empty()&&terms.iter().all(|term|!term.is_empty()&&term!="all"),"attribution terms must be named")?;
-    let before=source_snapshot(&input)?;
-    let manifest=verified_bundle_manifest(&input).map_err(|e|e.to_string())?;
-    let original=verified_training_resume(&input,&manifest).map_err(|e|e.to_string())?;
-    let output=create_output(&input)?;
-    let plain=gpu_device();
-    let mut rows=Vec::new();
-    for label in std::iter::once("all".to_owned()).chain(terms) {
-        let _scope=AttributionScope::install((label!="all").then_some(label.as_str()));
-        let receipt=replay(&input,&output.join(&label),&before,&original,&plain,false,&label)?;
-        rows.push(json!({"term":label,"gradient_norm":receipt["metrics"]["gradient_norm"],"loss":receipt["metrics"]["loss"],
-            "batch_hash":receipt["native_current_batch"]["batch_hash"]}));
-        std::fs::remove_dir_all(output.join(&label).join("latest")).map_err(|e|e.to_string())?;
-    }
-    json_file(&output.join("attribution.json"),&json!({"format":"dre-update-term-attribution-1","input":input,
-        "manifest_sha256":expected_manifest,"semantics":"gradient_norm of the update with only the named term attached (all: every term); other terms detached with values unchanged",
-        "terms":rows}))?;
-    require(source_snapshot(&input)?==before,"IMMUTABLE SOURCE CHANGED")?;
-    Ok(())
-}
-
 /// CPU files only; never initializes a model, optimizer or device.
 /// Set DRE_NATIVE_REPLAY_{BASELINE,CANDIDATE}_{VERIFICATION,TIMED} to the four
 /// existing mode output directories and DRE_NATIVE_REPLAY_COMPARE_OUTPUT to a new

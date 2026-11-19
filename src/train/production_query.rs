@@ -8,7 +8,6 @@ mod head_targets;
 pub(crate) mod checked_training_negatives;
 pub(crate) use triplet::gold_likelihood;
 
-pub(super) const JOINT_METRIC_PASSES: usize = 1;
 pub(super) const TRAINING_TIMES: usize = dre_relations::triplet_head::TRIPLET_STEPS;
 
 #[repr(usize)]
@@ -19,7 +18,7 @@ pub(super) enum DenoisingMetric {
     ProbabilityClamps, SelfConditionedDocuments, CompletionEntropy,
     CompleteCe, ObservedCe, CompleteLoss, ObservedLoss, PositiveObservedCe,
     EmptyObservedCe, CompleteMinusObservedCe, PositiveTargets, EmptyTargets,
-    UnknownSlots, PartialNegativeLoss, SourceFalseLoss, NonfiniteFailures, Count,
+    UnknownSlots, PartialNegativeLoss, SourceFalseLoss, Count,
 }
 /// Logged per-update sums divided by logical documents. `completion_entropy` is the sampled
 /// whole-document -log r of the one completion actually drawn per exhaustive document (partial
@@ -37,14 +36,13 @@ const METRIC_NAMES: [&str; DenoisingMetric::Count as usize] = [
     "self_conditioned_documents", "completion_entropy", "complete_ce", "observed_ce",
     "complete_loss", "observed_loss", "positive_observed_ce", "conditional_empty_observed_ce",
     "complete_minus_observed_ce", "positive_targets", "empty_targets", "unknown_slots",
-    "explicit_partial_negative_loss", "source_false_loss", "nonfinite_failures",
+    "explicit_partial_negative_loss", "source_false_loss",
 ];
 pub(super) const METRIC_FIELD_START: usize = DenoisingMetric::Count as usize;
 pub(super) const METRIC_TIME_START: usize = METRIC_FIELD_START + 2 * 5;
 pub(super) const METRIC_TIME_LOSS_START: usize = METRIC_TIME_START + 5 * 3;
 pub(super) const METRIC_TIME_LOSS_FIELDS: usize = 7;
 pub(super) const JOINT_METRIC_WIDTH: usize = METRIC_TIME_LOSS_START + TRAINING_TIMES * METRIC_TIME_LOSS_FIELDS;
-pub(super) const JOINT_METRIC_VALUES: usize = JOINT_METRIC_PASSES * JOINT_METRIC_WIDTH;
 
 pub(super) fn time_loss_metric_index(target: usize, field: usize) -> usize {
     METRIC_TIME_LOSS_START + (target - 1) * METRIC_TIME_LOSS_FIELDS + field
@@ -72,7 +70,7 @@ pub(super) fn denoising_values_report<T: Copy + Into<f64>>(v: &[T]) -> Value {
     Value::Object(report)
 }
 
-pub(super) fn denoising_report(values: &[f64; JOINT_METRIC_VALUES]) -> Value {
+pub(super) fn denoising_report(values: &[f64; JOINT_METRIC_WIDTH]) -> Value {
     json!({"denoising_pass": denoising_values_report(values),
         "main_objective_semantics": "document mean self-conditioning surrogate (design section 7): K*complete canonical document CE + frozen log r on exhaustive documents and K*observed canonical event CE at the projected state on partial documents (labelled slots only, count unobserved; design section 24.2, not the section 6 bound), at one forward state per document; the local inequality is proven, the trajectory bound of the recursive extractor is not",
         "completion_semantics": "exhaustive documents only: detached all-hidden whole-document circuit conditioned jointly on B with gold facts on the prefix in fixed source order and C = L; canonical aliases and shared root summed; partial documents draw no completion",
@@ -87,10 +85,10 @@ pub(super) fn denoising_report(values: &[f64; JOINT_METRIC_VALUES]) -> Value {
 }
 
 pub(crate) struct JointObjective {
-    pub total:Tensor<1>,pub denoising_metrics:Tensor<2>,pub gradients:Option<GradientsParams>,
+    pub total:Tensor<1>,pub denoising_metrics:Tensor<1>,pub gradients:Option<GradientsParams>,
     pub circuit_flows:Option<dre_relations::joint_circuit::LogCircuitFlows>,
     pub tokens:usize,pub slots:usize,pub byte_classes:usize,
-    pub timing:dre_core::profile::PhaseMeasurement,pub denoising_wall_seconds:[f64;JOINT_METRIC_PASSES],
+    pub timing:dre_core::profile::PhaseMeasurement,pub denoising_wall_seconds:f64,
     /// H049 count-network gradient and count raw evidence of this microbatch.
     pub count:crate::train::count_network::CountUpdate,
     #[cfg(test)]
@@ -101,9 +99,9 @@ pub(crate) struct JointObjective {
 impl JointObjective {
     pub(super) fn zero(device:&Device,tokens:usize)->Self {
         Self {total:Tensor::zeros([1],device),
-            denoising_metrics:Tensor::zeros([JOINT_METRIC_PASSES,JOINT_METRIC_WIDTH],device),
+            denoising_metrics:Tensor::zeros([JOINT_METRIC_WIDTH],device),
             gradients:None,circuit_flows:None,tokens,slots:0,byte_classes:0,
-            timing:Default::default(),denoising_wall_seconds:[0.0;JOINT_METRIC_PASSES],count:Default::default(),
+            timing:Default::default(),denoising_wall_seconds:0.0,count:Default::default(),
             #[cfg(test)]
             source_adjoints:None,
             #[cfg(test)]

@@ -693,7 +693,7 @@ fn rollout_values(model:&RelationExtractor,result:&JointObjective)->Vec<f32>{
         if let Some(gradient)=self.gradients.get::<D>(param.id){self.values.extend(host(gradient.flatten::<1>(0,D-1)));}
     }}
     let mut collect=Collect{gradients:result.gradients.as_ref().expect("attached gradients"),values:host(result.total.clone().inner())};
-    collect.values.extend(host(result.denoising_metrics.clone().inner().flatten::<1>(0,1)));
+    collect.values.extend(host(result.denoising_metrics.clone().inner()));
     model.visit(&mut collect);
     collect.values
 }
@@ -726,7 +726,7 @@ fn partial_documents_do_not_depend_on_completion_draws_cube_cpu(){
         let result=rollout(&model,&config,&examples,&physical,update,5017,completion,0,layout,encoded,relations.clone(),tokens,&network,
             GradientLifecycle::Streaming).unwrap();
         assert_eq!(result.count.completion_count,0.0,"a partial document draws no completion");
-        let metrics=host(result.denoising_metrics.clone().inner().flatten::<1>(0,1));
+        let metrics=host(result.denoising_metrics.clone().inner());
         ((metrics[DenoisingMetric::SelfConditionedDocuments as usize],metrics[DenoisingMetric::QueryRows as usize]),rollout_values(&model,&result))
     };
     let (mut conditioned_rows,mut plain_rows)=(Vec::new(),Vec::new());
@@ -1357,7 +1357,7 @@ fn gpu_sampled_pool_real_rollout_and_extraction() {
     let total = host(result.total.inner())[0];
     assert!(total.is_finite(),"a sampled entropy-corrected direct term need not itself be a likelihood bound");
     let metrics = host(result.denoising_metrics.inner());
-    assert_eq!(metrics.len(), JOINT_METRIC_VALUES);
+    assert_eq!(metrics.len(), JOINT_METRIC_WIDTH);
     for pass in metrics.chunks_exact(JOINT_METRIC_WIDTH) {
         assert!(pass.iter().all(|value|value.is_finite()));
         assert_eq!(pass[DenoisingMetric::TotalDraws as usize],(slots*40) as f32);
@@ -1579,7 +1579,7 @@ fn semantic_streamed_pair_context_and_definition_adjoints_real_production_rollou
             }
         }
         let metrics=host(streaming.denoising_metrics.inner());
-        assert_eq!(metrics.len(), JOINT_METRIC_VALUES);
+        assert_eq!(metrics.len(), JOINT_METRIC_WIDTH);
         for row in metrics.chunks_exact(JOINT_METRIC_WIDTH){
             assert!(row[DenoisingMetric::Objective as usize].is_finite());
             assert!([0.0,1.0].contains(&row[DenoisingMetric::SelfConditionedDocuments as usize]));

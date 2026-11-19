@@ -1,21 +1,12 @@
-//! Opt-in real native-model training, checkpoint migration and twelve-call GPU extraction.
+//! Opt-in real native-model training, strict checkpoint resume and twelve-call GPU extraction.
 use super::*;
 use std::path::{Path,PathBuf};
 use burn::optim::ModuleOptimizer;
-use burn::store::{bridge,burn_pack::Reader};
-use crate::train::checkpoint_bundle::{self,TokenizerFiles,WEIGHTS_FILE,MANIFEST_FILE};
-use crate::train::checkpoint_conversion::{self,SOURCE_COMMIT};
+use burn::store::burn_pack::Reader;
+use crate::train::checkpoint_bundle::{self,TokenizerFiles};
 use crate::train::production_checkpoint::{self,ResumeState,OPTIMIZER_FILE};
 use crate::train::production_data::Loader;
 use crate::train::production_loop::ProductionOptions;
-
-const FRESH_PARAMETERS:[(&str,&[usize]);5]=[
-    ("denoiser.time_input.weight",&[15,64]),
-    ("denoiser.time_input.bias",&[64]),
-    ("denoiser.time_output.weight",&[64,1024]),
-    ("denoiser.time_output.bias",&[1024]),
-    ("denoiser.inactive_endpoint",&[4,512]),
-];
 
 struct SmokeRoot {path:PathBuf,retain:bool}
 impl SmokeRoot {
@@ -67,7 +58,7 @@ fn production_update(model:RelationExtractor,config:&RelationExtractorConfig,exa
         .expect("real native production objective and streaming encoder backward");
     let total=host(objective.total.inner())[0];
     assert!(total.is_finite());
-    let values=host(objective.denoising_metrics.inner().reshape([JOINT_METRIC_VALUES]));
+    let values=host(objective.denoising_metrics.inner());
     assert!(values.iter().all(|v|v.is_finite()));
     assert_eq!(values[DenoisingMetric::SelfConditionedDocuments as usize],if update==0{0.0}else{1.0});
     // The completion call, then on the self-conditioned update the detached pass at S_{j+1}.
@@ -127,46 +118,6 @@ fn resume_state(example:&ProductionExample,config:&RelationExtractorConfig,optio
         tensor_transfer:None,nonfinite_gradient_retries:0,nonfinite_gradient_failures:0,failed_batch:None}
 }
 
-fn fresh_optimizer_ids(source:&Path,converted:&Path)->BTreeMap<String,u64>{
-    let old_ids=Reader::from_file_exact(source.join(WEIGHTS_FILE)).unwrap().into_tensors().unwrap()
-        .into_iter().filter_map(|tensor|tensor.param_id).collect::<BTreeSet<_>>();
-    let tensors=Reader::from_file_exact(converted.join(WEIGHTS_FILE)).unwrap().into_tensors().unwrap();
-    assert!(!tensors.iter().any(|tensor|tensor.name=="denoiser.empty_depth_bias"));
-    let mut fresh=BTreeMap::new();
-    for (name,shape) in FRESH_PARAMETERS {
-        let parameter=tensors.iter().find(|tensor|tensor.name==name).unwrap();
-        assert_eq!(parameter.shape.iter().map(|&n|n as usize).collect::<Vec<_>>(),shape);
-        let id=parameter.param_id.unwrap();assert!(!old_ids.contains(&id));fresh.insert(name.to_owned(),id);
-    }
-    drop(tensors);
-    let reader=Reader::from_file_exact(converted.join(OPTIMIZER_FILE)).unwrap();
-    for (name,id) in &fresh {
-        assert_eq!(reader.metadata()[&id.to_string()],*name);
-        assert_eq!(usize::try_from(reader.scalars()[&format!("{id}.momentum.time")]).unwrap(),0);
-    }
-    let moments=reader.into_tensors().unwrap();
-    for id in fresh.values(){for suffix in ["momentum.moment_1","momentum.moment_2"]{
-        let moment=moments.iter().find(|tensor|tensor.name==format!("{id}.{suffix}")).unwrap();
-        assert!(bridge::to_data(moment).unwrap().iter::<f32>().all(|value|value==0.0));
-    }}
-    fresh
-}
-
-fn assert_next_adam(path:&Path,fresh:&BTreeMap<String,u64>,retained:u64){
-    let reader=Reader::from_file_exact(path).unwrap();
-    assert_eq!(usize::try_from(reader.scalars()[&format!("{retained}.momentum.time")]).unwrap(),2);
-    for id in fresh.values(){
-        assert_eq!(usize::try_from(reader.scalars()[&format!("{id}.momentum.time")]).unwrap(),1);
-    }
-    let moments=reader.into_tensors().unwrap();
-    for (name,id) in fresh {for suffix in ["momentum.moment_1","momentum.moment_2"]{
-        let moment=moments.iter().find(|tensor|tensor.name==format!("{id}.{suffix}")).unwrap();
-        let data=bridge::to_data(moment).unwrap();
-        assert!(data.iter::<f32>().all(|value|value.is_finite()),"{name} Adam state is finite");
-        assert!(data.iter::<f32>().any(|value|value!=0.0),"{name} Adam state comes from the real objective");
-    }}
-}
-
 fn assert_no_intrinsic_adam(path:&Path,ids:[burn::module::ParamId;2]){
     let reader=Reader::from_file_exact(path).unwrap();
     for id in ids {
@@ -178,7 +129,7 @@ fn assert_no_intrinsic_adam(path:&Path,ids:[burn::module::ParamId;2]){
 
 #[test]
 #[ignore="Full native GPU smoke; requires DRE_TEST_GPU=1"]
-fn gaussian_diffusion_native_conversion_train_extract_smoke_gpu(){
+fn gaussian_diffusion_native_train_resume_extract_smoke_gpu(){
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
     assert_eq!(TRAINING_TIMES,12);
     let root=SmokeRoot::new();let plain=dre_core::gpu_device();let device=plain.clone().autodiff();
@@ -228,10 +179,8 @@ fn gaussian_diffusion_native_conversion_train_extract_smoke_gpu(){
     let loaded=batch.remove(0);assert_eq!(loaded.tokenized.ids(),input_ids);assert_eq!(loaded.record.text.as_bytes(),source_bytes);
     let example=loaded;
     std::fs::write(root.path.join("config.json"),serde_json::to_vec_pretty(&config).unwrap()).unwrap();
-    let options=json!({"source_commit":SOURCE_COMMIT,"backend":if cfg!(feature="cuda"){"cuda"}else{"vulkan"},
+    let options=json!({"backend":if cfg!(feature="cuda"){"cuda"}else{"vulkan"},
         "native_architecture":{"encoder_width":640,"head_width":512,"encoder_blocks":20},
-        "native_v9_fixture_semantics":"complete native module after a real Gaussian-objective Eq9 intrinsic plus neural AdamW update; only historical serialization is injected, not a claim of historical training",
-        "migration_cli":["--source",source_path(&root.path,"source-v9"),"--output",source_path(&root.path,"cli-gaussian/latest"),"--source-commit",SOURCE_COMMIT],
         "train_cli":["--config",source_path(&root.path,"train-options.json"),"--stop-at-step","2"],
         "training_options":cli_training_options,
         "extract_cli":["--bundle",source_path(&root.path,"cli-gaussian/latest"),"--schema",example.output_schema,
@@ -262,37 +211,21 @@ fn gaussian_diffusion_native_conversion_train_extract_smoke_gpu(){
     assert_eq!(bundle.model.denoiser.joint_circuit.transition_log_weights.id,intrinsic_ids[1]);
     let restored=checkpoint_bundle::verified_training_resume(&bundle.dir,&bundle.manifest).unwrap();
     assert_eq!(serde_json::to_value(&restored).unwrap(),serde_json::to_value(&resume).unwrap());
-    let optimizer=production_checkpoint::production_optimizer(&config.train.optimizer).load(bundle.dir.join(OPTIMIZER_FILE)).unwrap();
-    let source=root.path.join("source-v9");let converted=root.path.join("gaussian");
-    let original=checkpoint_conversion::tests::write_native_v9_fixture(&source,&bundle.model,&bundle.config,
-        &bundle.tokenizer_files,&optimizer,&restored);
-    let source_manifest_hash=checkpoint_bundle::checksum(&source.join(MANIFEST_FILE)).unwrap();
-    assert!(checkpoint_bundle::load_bundle(&source,&plain).is_err(),"historical source is never loaded natively as Gaussian");
-    let migrated=checkpoint_conversion::migrate_soft_diffusion(&source,&converted,SOURCE_COMMIT).unwrap();
-    assert_eq!(checkpoint_bundle::checksum(&source.join(MANIFEST_FILE)).unwrap(),source_manifest_hash);
-    for file in &original.files{assert_eq!(checkpoint_bundle::checksum(&source.join(&file.file)).unwrap(),file.sha256);}
-    assert_eq!(migrated.optimizer_steps,1);
-    let fresh=fresh_optimizer_ids(&source,&converted);
-    drop(optimizer);drop(bundle);device.sync().unwrap();
-    let bundle=checkpoint_bundle::load_bundle(&converted,&device).expect("strict full converted native model load");
-    let migrated_resume=checkpoint_bundle::verified_training_resume(&converted,&bundle.manifest).unwrap();
-    assert_eq!(migrated_resume.next_step,1);assert_eq!(migrated_resume.consumed_tokens,resume.consumed_tokens);
-    assert_eq!(migrated_resume.loader,resume.loader);
+    let mut optimizer=production_checkpoint::production_optimizer(&config.train.optimizer).load(bundle.dir.join(OPTIMIZER_FILE)).unwrap();
     let retained=bundle.model.denoiser.relation_head.weight.id.val();
-    let mut optimizer=production_checkpoint::production_optimizer(&bundle.config.train.optimizer).load(converted.join(OPTIMIZER_FILE)).unwrap();
-    assert_eq!(migrated_resume.rng_seed,resume.rng_seed);
     let mut batch=loader.next_batch().unwrap();assert_eq!(batch.len(),1);
     let next_example=batch.remove(0);assert_eq!(next_example.tokenized.ids(),input_ids);
     let (model,second_metrics)=production_update(bundle.model,&bundle.config,&next_example,&bundle.tokenizer,
-        &mut optimizer,migrated_resume.rng_seed,migrated_resume.next_step,true,&device);
-    let mut next_resume=migrated_resume;
+        &mut optimizer,restored.rng_seed,restored.next_step,true,&device);
+    let mut next_resume=restored;
     next_resume.next_step=2;next_resume.consumed_tokens+=example.tokenized.len() as u64;
     next_resume.loader=serde_json::to_value(loader.snapshot()).unwrap();drop(loader);
     let trained_root=root.path.join("trained");
     production_checkpoint::save_production_bundle(&trained_root,"latest",&model,&bundle.config,
         &bundle.tokenizer_files,&optimizer,&crate::train::count_network::CountNetwork::initial(crate::train::count_network::feature_width(&bundle.config),dre_relations::triplet_head::DOCUMENT_STATES,1),&next_resume).unwrap();
     let trained_dir=trained_root.join("latest");
-    assert_next_adam(&trained_dir.join(OPTIMIZER_FILE),&fresh,retained);
+    let clock=usize::try_from(Reader::from_file_exact(trained_dir.join(OPTIMIZER_FILE)).unwrap().scalars()[&format!("{retained}.momentum.time")]).unwrap();
+    assert_eq!(clock,2,"the resumed AdamW state continues from the saved bundle");
     assert_no_intrinsic_adam(&trained_dir.join(OPTIMIZER_FILE),intrinsic_ids);
     drop(model);drop(optimizer);device.sync().unwrap();
     let mut extractor=crate::extract::Extractor::from_bundle(&trained_dir).expect("actual strict production extractor bundle load");
@@ -378,13 +311,13 @@ fn gaussian_diffusion_native_conversion_train_extract_smoke_gpu(){
     }
     crate::extract::verify_grounding(&extraction.output,&dre_text::SourceText::new(&example.record.text)).unwrap();
     let report=json!({"kind":"native_gpu_diffusion_smoke","root":root.path,"encoder_width":640,
-        "head_width":512,"encoder_blocks":20,"source_manifest_sha256":source_manifest_hash,
+        "head_width":512,"encoder_blocks":20,
         "intrinsic_circuit_optimizer":{"source_policy":crate::config::CIRCUIT_OPTIMIZER_POLICY,
             "alpha":crate::config::CIRCUIT_DUAL_FLOW_ALPHA,
             "reach":crate::train::production_circuit_optimizer::CIRCUIT_REACH_POLICY,"momentum":false,"ema":false},
         "optimizer_updates":2,"reverse_calls":TRAINING_TIMES,"first_step_gold_nll":gold.joint_nll[0],
         "last_step_gold_nll":gold.joint_nll[TRAINING_TIMES-1],"first_update":denoising_values_report(&first_metrics),
-        "converted_update":denoising_values_report(&second_metrics),"retained_fixture":root.retain,
+        "resumed_update":denoising_values_report(&second_metrics),"retained_fixture":root.retain,
         "fixed_final_gold_owners":fixed_gold_owners.len(),"fixed_final_empty_owners":empty_owners.len(),
         "fixed_final_events":fixed_events,
         "extraction":extractor.report(&source_bytes,&extraction),"step_readouts":extraction.step_readouts,
@@ -394,6 +327,3 @@ fn gaussian_diffusion_native_conversion_train_extract_smoke_gpu(){
         "encoder_width":640,"head_width":512,"optimizer_updates":2,"reverse_calls":TRAINING_TIMES,
         "report":root.path.join("report.json"),"retained_fixture":root.retain}));
 }
-
-#[path="production_frozen_diffusion_smoke.rs"]
-mod authentic_frozen;

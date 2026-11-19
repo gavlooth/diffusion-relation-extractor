@@ -199,11 +199,11 @@ pub struct CountUpdate {
     pub exhaustive_documents:usize,pub partial_documents:usize,
     /// Σ -log P(B | s_j) at the attached state, unweighted, by inventory kind.
     pub exhaustive_observed_nll:f64,pub partial_observed_nll:f64,
-    /// Σ over documents of M at the attached state and of the completion's clean count C.
+    /// Σ over documents of M at the attached state; Σ over exhaustive documents of the completion's clean count C.
     pub materialised:f64,pub completion_count:f64,
-    /// Direct-branch complete-document loss -log P(X | s_j), unweighted, per kind [exhaustive, partial]:
-    /// documents, sum and per-document maximum, so a gradient blow-up can be traced to its documents.
-    pub complete_documents:[usize;2],pub complete_nll:[f64;2],pub complete_nll_max:[f64;2],
+    /// Complete-document loss -log P(X | s_j) on exhaustive documents, unweighted: documents, sum
+    /// and per-document maximum, so a gradient blow-up can be traced to its documents.
+    pub complete_documents:usize,pub complete_nll:f64,pub complete_nll_max:f64,
     /// Training's forward pairs (S_{j+1} -> S_j bridged toward X): pairs, births, removals, and the
     /// self-conditioning pass's slot-calls (detached rows).
     pub forward_pairs:usize,pub births:usize,pub removals:usize,pub slot_calls:usize,
@@ -216,10 +216,8 @@ impl CountUpdate {
         self.documents+=other.documents;self.exhaustive_documents+=other.exhaustive_documents;self.partial_documents+=other.partial_documents;
         self.exhaustive_observed_nll+=other.exhaustive_observed_nll;self.partial_observed_nll+=other.partial_observed_nll;
         self.materialised+=other.materialised;self.completion_count+=other.completion_count;
-        for kind in 0..2 {
-            self.complete_documents[kind]+=other.complete_documents[kind];self.complete_nll[kind]+=other.complete_nll[kind];
-            self.complete_nll_max[kind]=self.complete_nll_max[kind].max(other.complete_nll_max[kind]);
-        }
+        self.complete_documents+=other.complete_documents;self.complete_nll+=other.complete_nll;
+        self.complete_nll_max=self.complete_nll_max.max(other.complete_nll_max);
         self.forward_pairs+=other.forward_pairs;self.births+=other.births;self.removals+=other.removals;
         self.slot_calls+=other.slot_calls;self.seconds+=other.seconds;
     }
@@ -234,11 +232,9 @@ impl CountUpdate {
         json!({"documents":self.documents,"exhaustive_documents":self.exhaustive_documents,"partial_documents":self.partial_documents,
             "exhaustive_observed_nll_mean":mean(self.exhaustive_observed_nll,self.exhaustive_documents),
             "partial_observed_nll_mean":mean(self.partial_observed_nll,self.partial_documents),
-            "materialised_mean":mean(self.materialised,self.documents),"completion_count_mean":mean(self.completion_count,self.documents),
-            "complete_nll":{"exhaustive":{"documents":self.complete_documents[0],"mean":mean(self.complete_nll[0],self.complete_documents[0]),
-                    "max":(self.complete_documents[0]>0).then_some(self.complete_nll_max[0])},
-                "partial":{"documents":self.complete_documents[1],"mean":mean(self.complete_nll[1],self.complete_documents[1]),
-                    "max":(self.complete_documents[1]>0).then_some(self.complete_nll_max[1])}},
+            "materialised_mean":mean(self.materialised,self.documents),"completion_count_mean":mean(self.completion_count,self.exhaustive_documents),
+            "complete_nll":{"documents":self.complete_documents,"mean":mean(self.complete_nll,self.complete_documents),
+                "max":(self.complete_documents>0).then_some(self.complete_nll_max)},
             "forward_pairs":self.forward_pairs,"births":self.births,"removals":self.removals,"slot_calls":self.slot_calls,
             "network_updates":network.updates,"network_documents":network.documents,"seconds":self.seconds})
     }
