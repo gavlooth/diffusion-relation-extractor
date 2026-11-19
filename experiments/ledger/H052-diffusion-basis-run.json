@@ -1,0 +1,37 @@
+{
+  "id": "H052-diffusion-basis-run",
+  "created": "2026-11-19T12:40:00Z",
+  "status": "implemented-by-owner-direction",
+  "owner_request": {
+    "date": "2026-11-19",
+    "owner_words": [
+      "be flexible with the current rules, until we have the basis correct",
+      "No cheap cheap checks for that implement directly the obvious problems and we can iteratevly fix them",
+      "if F1 is not improving treat it as a pathology, not as something to be reverted, remember my desicion is to hold the rule about reverting experiments until the architecture is stabilized",
+      "be vigilant that there is no regression on simplification of the code, we have to stabilize the architecture"
+    ],
+    "meaning": "Owner-directed training of the merged diffusion basis (branch diffusion-basis). Not a decide.mjs admission; no verdict is computed. A flat or lower F1 is reported for diagnosis, not reverted."
+  },
+  "mechanism": "Model z16_v12: count network at the feature-free count law, exact Gaussian state evidence, one-lag self-conditioning through zero-initialised projections (exhaustive documents extend to the drawn count; partial documents read m-hat on their labelled slots only), objective document_k_complete_or_observed_ce_completion_entropy_one_lag_self_conditioning_v7, readout inclusion_probability_trajectory_mean_union_candidates_total160_v7 (threshold 0.5, 4 trajectories; count law and slot factors read on one frame).",
+  "start": {
+    "source": "/home/christos/dre-scratch/experiments/H043-frozen-completion-teacher/start-7992 (copy converted; source unchanged)",
+    "converted": "/home/christos/dre-scratch/experiments/diffusion-basis/converted-7992",
+    "converter": "convert_bundle current, sha256 ffaf3ba3631571e832970835622ccc6810e27b8f4be67d4f20bd3c5308e9fa0a",
+    "start_manifest_sha256": "5485ca02a783796faf352da3ccfcf327963d1d765986da70450cf5ec2f078a0a",
+    "next_step": 7992
+  },
+  "binaries": {
+    "source_commit": "8dd8ad902a8945c3a5ab0a3e2c535af5c4ff5cd1",
+    "prod_train_sha256": "b69db07f473a249a25800bf74a694907493138ab155fe160dd5bd54bb1af8003",
+    "eval_modes_sha256": "f9e1a9399e137da363f0f0596c73322bb09138f1b417045ba669c4771e72c916",
+    "count_score_sha256": "f6725977f27623dd747f4edbb7ce1c52488ff415b9be1e45b654696cfeebab31"
+  },
+  "run": {
+    "directory": "/home/christos/dre-scratch/experiments/diffusion-basis/run-1",
+    "driver": "/home/christos/dre-scratch/experiments/diffusion-basis/train-run.sh (flock on runner.lock, 24-update segments, snapshot per segment scored on native54 with first/last call readouts and count_score on 497 exhaustive documents, STOP file)",
+    "options": "H049 test-0/treatment/options.json (learning rate 2e-4, warmup 212, batch 128 documents / 8192 tokens, seed 20261015) with output = run directory and eval_interval 1000000 (the driver's native54 scoring replaces in-training validation)",
+    "options_sha256": "4666e032be00cc638be7944c3c231550ee4662c02d78b80eef3236f54787fa54"
+  },
+  "stop_conditions": "non-finite values, out-of-memory, or Main's word",
+  "signature": "Integrator2"
+}
