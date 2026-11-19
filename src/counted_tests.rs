@@ -73,7 +73,7 @@ fn reverse_calls_case(device:&Device) {
         let network=network.get_or_insert_with(||CountNetwork::initial(WIDTH,frame.prepared().root_states(),5));
         CountedFrame::new(frame,sets,state,&counts,network).unwrap()
     };
-    let mut revealed_total=0;
+    let mut revealed_total=0;let mut remasked=vec![vec![Remasked::new()];2];
     for call in 0..TRIPLET_STEPS {
         let mut counted=counted_frame(&sets,&state,&mut cache);
         for (row,posterior) in counted.posteriors.iter().enumerate() {
@@ -91,7 +91,7 @@ fn reverse_calls_case(device:&Device) {
         for row in 0..2 {assert!(sets.sizes[row][0].size>=draws[row][0].1,"phase 2 holds every slot below C*");}
         let mask=counted.soft_mask(&sets).unwrap();
         let before=state.revealed_indices().to_vec();
-        let (next,next_state,next_pool,reveals)=reverse_call(&counted,&sets,&state,&pool,&counts,&draws,&keys,seed,call,&source).unwrap();
+        let (next,next_state,next_pool,reveals)=reverse_call(&counted,&sets,&state,&pool,&counts,&draws,&keys,seed,call,&source,&mut remasked).unwrap();
         let values=|tensor:Tensor<3>|tensor.to_data().try_to_vec_as::<f32>().unwrap();
         let carried=next_state.soft_mask().expect("the next call reads this call's soft mask");
         let (read,got)=(values(mask.relation.clone()),values(carried.relation.clone()));
@@ -106,13 +106,23 @@ fn reverse_calls_case(device:&Device) {
                 (0..5).filter(|&field|next_state.revealed_indices()[owner][field].is_some()&&old[field].is_none()).count()
             }).sum::<usize>();
             assert_eq!(newly,reveals[row][0].revealed,"row {row}: every new reveal is counted");
+            let count=|values:&[[Option<usize>;5]],owners:std::ops::Range<usize>|values[owners].iter().flatten().filter(|value|value.is_some()).count();
+            let reveal=reveals[row][0];
+            if !reveal.trimmed&&!reveal.beyond {
+                // T6: n = revealed + Bernoulli(1/j) marks fields are revealed after the call.
+                assert_eq!(count(next_state.revealed_indices(),next.document_owners(row,0)),
+                    count(&before,sets.document_owners(row,0))+reveal.marked,"row {row} call {call}: the revealed count follows the masked law");
+                let lost=next.document_owners(row,0).enumerate().map(|(slot,owner)|sets.owner(row,0,slot).map_or(0,|old|
+                    (0..5).filter(|&field|before[old][field].is_some()&&next_state.revealed_indices()[owner][field].is_none()).count())).sum::<usize>();
+                assert_eq!(lost,reveal.remasked,"row {row}: every re-masked field is counted");
+            }
             revealed_total+=newly;
             for slot in 0..next.sizes[row][0].size {
                 let owner=next.owner(row,0,slot).unwrap();
                 assert_eq!(next.logical_ids[owner],slot);
                 let Some(old)=sets.owner(row,0,slot) else {assert!(!carried.present[owner],"a slot new to the set has no soft mask");continue};
-                for field in 0..5 {if let Some(value)=before[old][field] {
-                    assert_eq!(next_state.revealed_indices()[owner][field],Some(value),"a revealed value is kept until re-masked");
+                for field in 0..5 {if let (Some(value),Some(now))=(before[old][field],next_state.revealed_indices()[owner][field]) {
+                    assert_eq!(now,value,"a revealed value changes only by being re-masked and drawn again");
                 }}
                 let got=&got[owner*LABELS..][..LABELS];
                 assert_eq!(got,&read[old*LABELS..][..LABELS],"a carried slot reads this call's marginals");

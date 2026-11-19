@@ -47,6 +47,10 @@ pub struct StepStatistics {
     /// fields this call's reverse step newly revealed, revealed fields it re-masked, and newly
     /// revealed fields that an earlier call had re-masked and that came back with another value.
     pub revealed_fields:u64,pub newly_revealed:u64,pub remasked:u64,pub returned_changed:u64,
+    /// Dependence score δ (S2 Eq.(12), diagnostic only) of the fields this call newly revealed in
+    /// its slot set: their count, the sum and the maximum of |log P(v | other revealed and newly
+    /// revealed fields) − log P(v | revealed fields)| under the call's circuit.
+    pub dependence_fields:u64,pub dependence_sum:f64,pub dependence_max:f64,
     /// Soft-mask strength λ and entropy of the hidden fields read through a soft mask (design §B1).
     pub soft_mask:SoftMaskStatistics,
 }
@@ -92,6 +96,8 @@ impl RefinementDiagnostics {
                 step.count_lower+=incoming.count_lower;step.count_upper+=incoming.count_upper;
                 step.revealed_fields+=incoming.revealed_fields;step.newly_revealed+=incoming.newly_revealed;step.remasked+=incoming.remasked;
                 step.returned_changed+=incoming.returned_changed;
+                step.dependence_fields+=incoming.dependence_fields;step.dependence_sum+=incoming.dependence_sum;
+                step.dependence_max=step.dependence_max.max(incoming.dependence_max);
                 step.soft_mask.add(&incoming.soft_mask);
             }else{self.steps.push(incoming.clone());}
         }
