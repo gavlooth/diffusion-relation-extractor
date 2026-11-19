@@ -176,7 +176,13 @@ fn circuit_likelihood_gradients(device:&Device) {
     // Two-pass soft mask (design §B3): a detached first pass at the same state.
     let first=head.step(&plan,&plan.tensors(&device),&cache,&context,&definitions,&domains,&state,&reference,None).unwrap();
     let state=state.with_soft_mask(first.soft_mask());
+    // A strong soft mask (ω_s ≈ 0.88, ω_a = 2, ω_b = −0.5) so every λ scalar and the ⊥ embedding
+    // (read through P_m(EMPTY)) carry gradients well above f32 noise; κ ≠ 0 for the unary.
     let mut head=head;set(&mut head.soft_evidence,float(vec![0.3,0.2],[2],&device));
+    for (index,value) in [(0,2.0f32),(1,(2.0f32.exp()-1.0).ln()),(2,(0.5f32.exp()-1.0).ln())] {
+        set(&mut head.soft_mask_relation[index],float(vec![value],[1],&device));
+        set(&mut head.soft_mask_endpoint[index],float(vec![value],[1],&device));
+    }
     let step=head.step(&plan,&plan.tensors(&device),&cache,&context,&definitions,&domains,&state,&reference,None).unwrap();
     assert!(values(step.soft_mask_strength.as_ref().unwrap()).iter().all(|v|v.is_finite()&&*v>=0.0));
     let gold=JointGoldEvents::from_host(vec![0],vec![0,0,0,1,1],vec![0],vec![true;5],1,&device);
