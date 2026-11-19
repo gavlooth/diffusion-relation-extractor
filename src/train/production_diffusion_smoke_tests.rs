@@ -69,7 +69,9 @@ fn production_update(model:RelationExtractor,config:&RelationExtractorConfig,exa
     assert_eq!(values[DenoisingMetric::KnownTargets as usize],gold as f32);
     let draws=values[DenoisingMetric::TotalDraws as usize];
     assert!(draws>=(40*gold) as f32&&draws%40.0==0.0,"total draws {draws}");
-    assert_eq!(objective.slots,slots);
+    // The attached set holds the slots its loss reads (the count state's prefix extended to the gold
+    // prefix), not the layout capacity.
+    assert!((gold.max(1)..=slots).contains(&objective.slots),"attached slots {} of capacity {slots}",objective.slots);
     let gradients=objective.gradients.take().expect("one attached production pass supplies real parameter gradients");
     let flows=objective.circuit_flows.take().expect("the real production objective supplies separate intrinsic logflow channels");
     let circuit=&model.denoiser.joint_circuit;
@@ -244,8 +246,9 @@ fn gaussian_diffusion_native_train_resume_extract_smoke_gpu(){
     assert!(extraction.step_checks.iter().all(|row|row.source_unchanged&&row.input_ids_unchanged));
     assert_eq!(extraction.input_ids,input_ids);assert_eq!(example.tokenized.ids(),input_ids);
     assert_eq!(example.record.text.as_bytes(),source_bytes);assert!(extraction.output.source_text_unchanged);
-    assert!(extraction.slot_steps.iter().all(|&steps|steps==TRAINING_TIMES));
-    assert_eq!(extraction.slot_steps.len(),triplet_slot_count(&example));
+    // Trajectory 0's final set: slots join and leave with the count state, so a slot's calls lie in 1..=12.
+    assert!(!extraction.slot_steps.is_empty()&&extraction.slot_steps.len()<=triplet_slot_count(&example));
+    assert!(extraction.slot_steps.iter().all(|&steps|(1..=TRAINING_TIMES).contains(&steps)),"{:?}",extraction.slot_steps);
     assert!(gold.unavailable.is_none(),"{:?}",gold.unavailable);
     assert_eq!(gold.joint_nll.len(),TRAINING_TIMES);assert!(gold.joint_nll.iter().all(|v|v.is_finite()));
     assert_eq!(gold.triples.len(),1);
@@ -276,8 +279,9 @@ fn gaussian_diffusion_native_train_resume_extract_smoke_gpu(){
             empty_owners.insert(*owner);
         }
     }
-    assert_eq!(fixed_gold_owners.len(),triplet_slot_count(&example));
-    assert_eq!(empty_owners.len(),triplet_slot_count(&example));
+    // Every slot of the final call's circuit scores the fixed gold and EMPTY events.
+    assert_eq!(fixed_gold_owners.len(),extraction.slot_steps.len());
+    assert_eq!(empty_owners.len(),extraction.slot_steps.len());
     let fixed_events=&probe.fixed_events;
     assert_eq!(fixed_events.positive_relation,1);
     assert!(fixed_events.empty_logp.is_finite()&&fixed_events.empty_logp<=1e-5);

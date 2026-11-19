@@ -705,7 +705,16 @@ fn rollout_values(model:&RelationExtractor,result:&JointObjective)->Vec<f32>{
 /// labelled slots, as without them: the first pass's count draw never sizes a partial document.
 #[test]
 fn partial_documents_do_not_depend_on_completion_draws_cube_cpu(){
-    let device=Device::cpu().autodiff();
+    partial_documents_do_not_depend_on_completion_draws(Device::cpu().autodiff());
+}
+#[cfg(feature="cuda")]
+#[test]
+#[ignore="CUDA form of the partial-document completion test; requires DRE_TEST_GPU=1"]
+fn partial_documents_do_not_depend_on_completion_draws_gpu(){
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    partial_documents_do_not_depend_on_completion_draws(dre_core::gpu_device().autodiff());
+}
+fn partial_documents_do_not_depend_on_completion_draws(device:Device){
     let (mut example,config)=rollout_fixture();
     example.record.source="redfm".into();
     // The local attention kernel of the span prior takes 64-wide heads only.

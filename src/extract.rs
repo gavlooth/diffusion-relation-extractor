@@ -323,6 +323,8 @@ impl Extractor {
         let frozen_ids=tokenized.ids().to_vec();
         let input_ids=Tensor::<2,Int>::from_data(TensorData::new(frozen_ids.iter().map(|&id|id as i32).collect::<Vec<_>>(),[1,t]),&self.device);
         let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[t],t),&self.device);
+        let phase=|name:&'static str|dre_core::profile::component(name,||self.device.clone());
+        let encode_phase=phase("extract_encode");
         let encoded=self.model.encode(&input_ids,&layout);
         let prior=self.model.prepare_source_prior(encoded.h_final.clone(),&layout);
         // H049 (design §23): Q is the layout capacity, the support of the count field. Each call's
@@ -340,6 +342,7 @@ impl Extractor {
         let identity=sha256(&identity);
         let seed=self.config.train.sampling_seed;
         let features=pooled_document_features(&encoded.h_final,&[vec![(0,t)]]).map_err(ExtractError::Output)?.remove(0);
+        drop(encode_phase);
         let set_source=SetSource{layout:&layout.host,source:&source_context,allowed:vec![(0,0,ontology.allowed.clone())],
             labels:ontology.labels.len(),no_relation:ontology.no_relation,device:self.device.clone()};
         // Independent reverse trajectories (design §24.3), keyed by the document and their index;
@@ -373,6 +376,7 @@ impl Extractor {
             diffusion_times.push(chains[0].state.field_times());
             let mut calls=Vec::with_capacity(chains.len());
             for (trajectory,chain) in chains.iter_mut().enumerate() {
+                let call_phase=phase("extract_call_forward");
                 cache.reset_slot_metadata();
                 // S1 self-conditioning (design §7): each call reads its own trajectory's previous call's
                 // circuit marginals as a separate query input; call one reads none.
@@ -382,11 +386,13 @@ impl Extractor {
                 let materialised=chain.sets.sizes[0][0].materialised;
                 let mut counted=CountedFrame::new(frame,&chain.sets,&chain.counts,&self.count_network).map_err(ExtractError::Output)?;
                 let draws=count_draws(&counted.posteriors,&chain.counts,seed).map_err(ExtractError::Output)?;
+                drop(call_phase);
                 let drawn=draws[0][0].1;
                 // Phase 2: slots M..C* join this call without a state; materialised slots do not read them.
                 // The count law is read again on the extended frame, so the call's view, readout and
                 // diagnostics combine it with slot factors of one frame.
                 if let Some(sizes)=extended_sizes(&chain.sets,&[vec![drawn]]) {
+                    let _phase=phase("extract_phase_two_forward");
                     (chain.sets,chain.state,chain.pool)=chain.sets.moved(&set_source,sizes,&chain.state,&chain.pool).map_err(ExtractError::Output)?;
                     cache.reset_slot_metadata();
                     let frame=self.model.denoiser.step_with(&chain.sets.plan,&chain.sets.slots,&cache,&chain.sets.context,relations,&chain.sets.domains,
@@ -396,8 +402,10 @@ impl Extractor {
                 }
                 let q=chain.sets.owners();
                 let view=counted.view(&chain.sets).map_err(ExtractError::Output)?;
+                let propose_phase=phase("extract_propose");
                 let feedback=self.model.denoiser.propose(&view,&chain.sets.context,&mut chain.pool,&chain.keys,&chain.sets.logical_ids,
                     seed,step,last).map_err(ExtractError::Output)?;
+                drop(propose_phase);
                 // Executed slot-steps and `refinement.slots` both describe trajectory 0's chain, so
                 // their ratio is the refinement depth per slot, independent of R and of readout extensions.
                 if trajectory==0 {
@@ -423,6 +431,7 @@ impl Extractor {
                     if let Some(run)=gold_likelihood.as_mut(){
                         if run.prefix_slots()>q {
                             // Diagnostic only: the gold prefix needs slots this call does not compute.
+                            let _phase=phase("extract_gold_diagnostic_forward");
                             let started=std::time::Instant::now();
                             let sizes=vec![vec![SetSize{size:run.prefix_slots(),materialised}]];
                             let (diagnostic,diagnostic_state,diagnostic_pool)=chain.sets.moved(&set_source,sizes,&chain.state,&chain.pool).map_err(ExtractError::Output)?;
@@ -434,11 +443,12 @@ impl Extractor {
                             let diagnostic_view=measured.view(&diagnostic).map_err(ExtractError::Output)?;
                             run.add_seconds(started.elapsed().as_secs_f64());
                             run.measure(step+1,&measured.frame,&diagnostic_view,&diagnostic_pool,&diagnostic.context,&measured.inputs[0][0]);
-                        }else{run.measure(step+1,&counted.frame,&view,&chain.pool,&chain.sets.context,&counted.inputs[0][0]);}
+                        }else{let _phase=phase("extract_gold_diagnostic");run.measure(step+1,&counted.frame,&view,&chain.pool,&chain.sets.context,&counted.inputs[0][0]);}
                         // D6 sampler comparison, no gradient, exhaustive documents: the chain's state against
                         // a forward corruption of the gold document at this call's noise level (zero
                         // self-conditioning input), and the recovery of that gold document from it.
                         if let Some(clean)=run.sampler_clean() {
+                            let _phase=phase("extract_d6_forward");
                             let started=std::time::Instant::now();let time=TRIPLET_STEPS-step;let document_key=chain.keys[0][0];
                             let chain_statistics=state_statistics(&chain.state,&chain.sets,ontology.no_relation,count_mean)?;
                             let mut forward=vec![vec![DocumentCount::hidden(capacity,chain.counts[0][0].features.clone(),t,document_key).map_err(ExtractError::Output)?]];
@@ -472,6 +482,7 @@ impl Extractor {
                 let size=chain.sets.sizes[0][0];
                 let covering=dre_relations::fact_inclusion::covering_slots(&counted.posteriors[0][0],size.size,inclusion::log_omitted_tolerance());
                 let extended=if read&&covering>size.size {
+                    let _phase=phase("extract_readout_extension_forward");
                     let (sets,state,_)=chain.sets.moved(&set_source,vec![vec![SetSize{size:covering,..size}]],&chain.state,&chain.pool)
                         .map_err(ExtractError::Output)?;
                     cache.reset_slot_metadata();
@@ -484,10 +495,13 @@ impl Extractor {
                 calls.push(Call{counted,draw:draws[0][0],extended,previous});
             }
             if read {
+                let read_phase=phase("extract_read_call");
                 let call=self.read_call(&source,&chains,&calls,ontology,provided,oracle.as_ref().filter(|_|last))?;
+                drop(read_phase);
                 let statistics=refinement.steps.last_mut().expect("current step");
                 call.record(statistics);
                 if last {terminal=Some(call);} else {
+                    let _phase=phase("extract_call_projection");
                     let (counted,_)=calls[0].reporting(&chains[0]);
                     let (selection,_)=self.project_final(&source,&offsets,&encoded.h_final,&counted.frame,&call.inventory,threshold,provided,facts,
                         &ontology.solver,&mut EntityLinkCache::default(),&mut DuplicateCache::default())?;
@@ -509,6 +523,7 @@ impl Extractor {
                 break;
             }
             for (trajectory,(chain,call)) in chains.iter_mut().zip(calls).enumerate() {
+                let _phase=phase("extract_reverse_call");
                 let (next,next_state,next_pool,moves)=reverse_call(&call.counted.frame,&chain.sets,&chain.state,&chain.pool,&mut chain.counts,
                     &[vec![Some(call.draw)]],&chain.keys,seed,step,&set_source).map_err(ExtractError::Output)?;
                 // The candidate union holds everything proposed so far (§24.3): facts proposed on slots
@@ -533,6 +548,7 @@ impl Extractor {
         let labels=&ontology.labels;
         let pool=&call.inventory;
         let mut link_cache=EntityLinkCache::default();
+        let final_phase=phase("extract_final_projection_and_evidence");
         let mut duplicate_cache=DuplicateCache::default();
         let (selection,legal)=self.project_final(&source,&offsets,&encoded.h_final,frame,pool,threshold,provided,facts,&ontology.solver,
             &mut link_cache,&mut duplicate_cache)?;
@@ -560,6 +576,7 @@ impl Extractor {
                 }
             }
         }
+        drop(final_phase);
         let inventory=terminal::inventory(&source,decisions,labels,&ontology.allowed,ontology.no_relation);
         let (groups,same_entity_links)=Self::link_final(&inventory.mentions,provided,&link_cache,self.capture_diagnostics)?;
         let index_of=pool.facts.iter().enumerate().map(|(index,fact)|((fact.subject,fact.relation,fact.object),index)).collect::<BTreeMap<_,_>>();

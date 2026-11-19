@@ -797,8 +797,8 @@ mod tests {
         let setup_seconds=started.elapsed().as_secs_f64();
         let mut by_tokens=(0..examples.len()).collect::<Vec<_>>();
         by_tokens.sort_by_key(|&index|(examples[index].tokenized.len(),index));
-        let representatives=[by_tokens[0],by_tokens[examples.len()/2],*by_tokens.last().unwrap()]
-            .into_iter().collect::<std::collections::BTreeSet<_>>();
+        // One median document; DRE_COMPONENT_PROFILE=1 adds the per-phase timings on stderr.
+        let representatives=[by_tokens[examples.len()/2]];
         let mut measurements=Vec::new();
         // The validation setting: proposed entities, every call's readout, gold diagnostics; R=1 and R=4.
         for trajectories in [1,4]{
@@ -830,7 +830,7 @@ mod tests {
         }
         println!("NATIVE54_DOCUMENT_COST {}",json!({"bundle":bundle,
             "manifest_sha256":crate::train::checkpoint_bundle::checksum(&bundle.join(MANIFEST_FILE)).unwrap(),
-            "cohort":identity,"selection":"shortest, median and longest token count; deduplicated fixed cohort indices",
+            "cohort":identity,"selection":"the median token count of the fixed cohort",
             "setup_seconds":setup_seconds,"measurements":measurements,"seconds":started.elapsed().as_secs_f64(),
             "scope":"real checkpoint and unmodified native54 documents; not full-cohort quality or a claimed upper bound"}));
     }
