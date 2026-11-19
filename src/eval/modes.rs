@@ -606,6 +606,7 @@ pub fn evaluate(options:&Options)->Result<Evaluation,String> {
                 provided.then_some(entities.as_slice()),mode,facts.as_deref())?;
             let gold_likelihood=Some(likelihood);
             let seconds=now.elapsed().as_secs_f64()-gold_likelihood.as_ref().map_or(0.0,|likelihood|likelihood.seconds);
+            let diagnostics_phase=dre_core::profile::component("eval_document_diagnostics",dre_core::gpu_device);
             let diffusion=super::diffusion::DiffusionDocument::from_extraction(example,&extraction,&extractor.config,gold_likelihood.as_ref());
             let (boundary_variants,missed_spans)=super::boundaries::diagnostics(example,&extraction,&extractor.config);
             let loss=super::loss_stages::LossDocument::from_extraction(example,&extraction,&extractor.config,gold_likelihood);
@@ -615,6 +616,7 @@ pub fn evaluate(options:&Options)->Result<Evaluation,String> {
                 step_counts:diffusion.steps.iter().map(|step|(step.step,step.counts)).collect(),diffusion,
                 proposed_selected_candidate_diagnostics:super::slot_diagnostics::SelectedCandidateDiagnostics::from_extraction(example,&extraction,&extractor.config),
                 refinement:extraction.refinement};
+            drop(diagnostics_phase);
             Ok((document,loss,tuples))
         };
         let (scored,failures)=mode_document_map(&pool,&examples,options.threads,mode,&evaluate_document)?;
@@ -797,8 +799,10 @@ mod tests {
         let setup_seconds=started.elapsed().as_secs_f64();
         let mut by_tokens=(0..examples.len()).collect::<Vec<_>>();
         by_tokens.sort_by_key(|&index|(examples[index].tokenized.len(),index));
-        // One median document; DRE_COMPONENT_PROFILE=1 adds the per-phase timings on stderr.
-        let representatives=[by_tokens[examples.len()/2]];
+        // The median document, or the cohort indices in DRE_NATIVE54_DOCUMENTS (comma separated, the
+        // validation's document order); DRE_COMPONENT_PROFILE=1 adds the per-phase timings on stderr.
+        let representatives=std::env::var("DRE_NATIVE54_DOCUMENTS").map_or_else(|_|vec![by_tokens[examples.len()/2]],
+            |list|list.split(',').map(|index|index.trim().parse::<usize>().expect("cohort index")).collect());
         let mut measurements=Vec::new();
         // The validation setting: proposed entities, first and last call readouts, gold diagnostics; R=1 and R=4.
         for trajectories in [1,4]{
@@ -830,7 +834,7 @@ mod tests {
         }
         println!("NATIVE54_DOCUMENT_COST {}",json!({"bundle":bundle,
             "manifest_sha256":crate::train::checkpoint_bundle::checksum(&bundle.join(MANIFEST_FILE)).unwrap(),
-            "cohort":identity,"selection":"the median token count of the fixed cohort",
+            "cohort":identity,"selection":if std::env::var_os("DRE_NATIVE54_DOCUMENTS").is_some() {"the listed cohort indices"} else {"the median token count of the fixed cohort"},
             "setup_seconds":setup_seconds,"measurements":measurements,"seconds":started.elapsed().as_secs_f64(),
             "scope":"real checkpoint and unmodified native54 documents; not full-cohort quality or a claimed upper bound"}));
     }

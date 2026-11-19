@@ -2311,6 +2311,40 @@ impl PreparedSharedRoot {
         let bank=self.tensor_event_bank();
         let branch=self.spans.as_ref().map(|spans|&spans.relation).or(self.relation.as_ref());
         let nr=self.root.no_relation.or_else(||self.root.supplied.as_ref().map(|supplied|supplied.no_relation));
+        // Without supplied spans the positive chain below the relation (fields 1..4) depends only on
+        // the row's owner and its endpoint values and known flags: rows that differ in their
+        // relation (the same endpoints read under several labels, e.g. one entity pair's candidate
+        // facts) share it, so it is contracted once per distinct key and gathered back. An invalid
+        // row's output is masked below whatever its suffix is, so the suffix ignores validity.
+        let shared_suffix=bank.spans.is_none().then(|| {
+            let mut keys=std::collections::HashMap::<(i64,[i64;CIRCUIT_FIELDS-1],[bool;CIRCUIT_FIELDS-1]),i32>::new();
+            let (mut representatives,mut inverse)=(Vec::new(),Vec::with_capacity(count));
+            for index in 0..count {
+                let group=gold.host_group[index] as usize;
+                let known:[bool;CIRCUIT_FIELDS-1]=std::array::from_fn(|field|gold.host_known[group*CIRCUIT_FIELDS+field+1]);
+                let values=std::array::from_fn(|field|if known[field] {gold.host_values[index*CIRCUIT_FIELDS+field+1]} else {-1});
+                let next=representatives.len() as i32;
+                inverse.push(*keys.entry((gold.host_query[index],values,known)).or_insert_with(||{representatives.push(index as i32);next}));
+            }
+            let unique=representatives.len();
+            let mut pieces=Vec::with_capacity(unique.div_ceil(row_limit));
+            for first in (0..unique).step_by(row_limit) {
+                let last=(first+row_limit).min(unique);let n=last-first;
+                let rows=int(representatives[first..last].to_vec(),[n],&device);
+                let owner=gold.query.clone().select(0,rows.clone());
+                let mut suffix=LogValue::from_tensor(Tensor::zeros([n,1,states],&device));
+                for field in (1..CIRCUIT_FIELDS).rev() {
+                    let unknown=prepared.fields[field].unknown.clone().select(0,rows.clone());
+                    let values=prepared.fields[field].value.clone().select(0,rows.clone()).mask_fill(unknown.clone(),-1);
+                    let selected=bank.leaves[field].point(owner.clone(),values,bank.known.clone(),bank.values.clone(),field,queries);
+                    let local=self.local.emissions[field].clone().reshape([owners,states]).select(0,owner.clone()).reshape([n,1,states]);
+                    let emission=selected.mask_where(unknown.reshape([n,1,1]).expand([n,1,states]),local);
+                    suffix=indexed_message_step_split(suffix,emission,owner.clone(),bank.transition.clone(),bank.transition_normalizer.clone());
+                }
+                pieces.push(suffix);
+            }
+            (LogValue::cat(pieces,0),inverse)
+        });
         let mut pieces=Vec::with_capacity(count.div_ceil(row_limit));
         for first in (0..count).step_by(row_limit) {
             let last=(first+row_limit).min(count);let n=last-first;
@@ -2367,9 +2401,8 @@ impl PreparedSharedRoot {
                 }
                 step(block,zero())
             }else {
-                let mut suffix=zero();
-                for field in (1..CIRCUIT_FIELDS).rev(){suffix=step(suffix,emission(field));}
-                suffix
+                let (suffix,inverse)=shared_suffix.as_ref().expect("label-free suffix without supplied spans");
+                suffix.clone().select(0,int(inverse[first..last].to_vec(),[n],&device))
             };
             let message=if let Some(branch)=branch {
                 let known=prepared.fields[0].unknown.clone().slice([first..last]).bool_not().reshape([n,1,1]).expand([n,1,states]);
