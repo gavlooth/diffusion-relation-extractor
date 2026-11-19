@@ -1,4 +1,4 @@
-//! Paired first/last circuit readouts and scalar soft-state refinement diagnostics.
+//! Paired first/last circuit readouts and per-call soft-masked state diagnostics.
 use dre_text::ByteSpan;
 use serde::{Deserialize,Serialize};
 use serde_json::{Value,json};
@@ -38,11 +38,30 @@ pub struct StepStatistics {
     pub distinct_valid_facts:u64,pub sampled_positive_slots:u64,
     /// Largest P(C > S | s) over trajectories: count mass beyond the slots read, at most 2^-24.
     pub omitted_count_mass:f64,
-    /// H049 count (design §23): slots carrying a state at this call (M), slots computed only
-    /// for the clean draw (phase 2), the drawn count C*, its posterior mean, and the slots born
-    /// and removed by this call's bridge (trajectory 0).
-    pub materialised_slots:u64,pub phase_two_slots:u64,pub count_draw:u64,pub count_mean:f64,
-    pub births:u64,pub removals:u64,
+    /// Count node (design §B6), trajectory 0: slots with a denoiser row at this call, slots computed
+    /// only for the count draw (phase 2), the drawn count C*, its posterior mean, and the count
+    /// limits of the revealed fields at the call (upper limit Q when no EMPTY is revealed).
+    pub rows:u64,pub phase_two_slots:u64,pub count_draw:u64,pub count_mean:f64,
+    pub count_lower:u64,pub count_upper:u64,
+    /// Masked state (design §B4), trajectory 0: predicted fields revealed when the call starts,
+    /// fields this call's reverse step newly revealed, revealed fields it re-masked, and newly
+    /// revealed fields that an earlier call had re-masked and that came back with another value.
+    pub revealed_fields:u64,pub newly_revealed:u64,pub remasked:u64,pub returned_changed:u64,
+    /// Soft-mask strength λ and entropy of the hidden fields read through a soft mask (design §B1).
+    pub soft_mask:SoftMaskStatistics,
+}
+/// Per family (relation; the four endpoints): hidden fields with a soft mask, and the sums of
+/// their λ and of their soft-mask entropy (divide by `fields` for the means).
+#[derive(Clone,Copy,Debug,Default,Serialize,Deserialize)]
+pub struct SoftMaskFamily {pub fields:u64,pub strength_sum:f64,pub entropy_sum:f64}
+#[derive(Clone,Copy,Debug,Default,Serialize,Deserialize)]
+pub struct SoftMaskStatistics {pub relation:SoftMaskFamily,pub endpoint:SoftMaskFamily}
+impl SoftMaskStatistics {
+    fn add(&mut self,other:&Self) {
+        for (total,family) in [(&mut self.relation,&other.relation),(&mut self.endpoint,&other.endpoint)] {
+            total.fields+=family.fields;total.strength_sum+=family.strength_sum;total.entropy_sum+=family.entropy_sum;
+        }
+    }
 }
 #[derive(Clone,Debug,Default,Serialize,Deserialize)]
 pub struct RefinementDiagnostics {
@@ -68,19 +87,19 @@ impl RefinementDiagnostics {
                 step.positive_mass_sum+=incoming.positive_mass_sum;
                 step.inclusion_probability_sum+=incoming.inclusion_probability_sum;
                 step.inclusion_trajectory_variance+=incoming.inclusion_trajectory_variance;
-                step.distinct_valid_facts+=incoming.distinct_valid_facts;
-                step.sampled_positive_slots+=incoming.sampled_positive_slots;
-                step.omitted_count_mass=step.omitted_count_mass.max(incoming.omitted_count_mass);
-                step.materialised_slots+=incoming.materialised_slots;step.phase_two_slots+=incoming.phase_two_slots;
+                step.rows+=incoming.rows;step.phase_two_slots+=incoming.phase_two_slots;
                 step.count_draw+=incoming.count_draw;step.count_mean+=incoming.count_mean;
-                step.births+=incoming.births;step.removals+=incoming.removals;
+                step.count_lower+=incoming.count_lower;step.count_upper+=incoming.count_upper;
+                step.revealed_fields+=incoming.revealed_fields;step.newly_revealed+=incoming.newly_revealed;step.remasked+=incoming.remasked;
+                step.returned_changed+=incoming.returned_changed;
+                step.soft_mask.add(&incoming.soft_mask);
             }else{self.steps.push(incoming.clone());}
         }
         self.steps.sort_by_key(|step|step.step);
     }
     pub fn report(&self)->Value{
         json!({"slots":self.slots,"mean_executed_steps":(self.slots>0).then(||self.executed_step_sum as f64/self.slots as f64),
-            "steps":self.steps,"semantics":"twelve_gaussian_soft_observation_steps;analytic_joint_posterior_bridge;actual_field_times;all_unsupplied_fields_revisable;diffused_slot_count_with_births_and_removals",
+            "steps":self.steps,"semantics":"twelve_soft_masked_calls;joint_circuit_draw;bernoulli_one_over_j_reveals;previous_call_soft_mask_full_support;count_limits_from_revealed_relations",
             "probability_clamps":self.steps.iter().map(|step|step.probability_clamps).sum::<u64>(),
             "candidate_selection":crate::config::CANDIDATE_SELECTION_POLICY,
             "candidate_score":"inclusion_probability_of_the_canonical_fact_anywhere_in_the_document_under_the_call_circuit_and_count_node;mean_over_independent_trajectories_in_probability_space;top_k_of_largest_expected_f1_under_the_count_law;candidates_are_the_union_over_calls_and_trajectories",

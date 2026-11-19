@@ -9,7 +9,7 @@ use serde_json::{Value,json};
 use dre_relations::triplet_head::TRIPLET_STEPS;
 use crate::extract::{Extraction,ExtractionMode};
 use crate::train::production_data::ProductionExample;
-use crate::train::production_loop::gold_likelihood::{DocumentGoldLikelihood,SamplerStep};
+use crate::train::production_loop::gold_likelihood::DocumentGoldLikelihood;
 use super::modes::{exact_entity_matches,native_entities,native_slot_matches};
 
 /// Byte-length buckets 1, 2–3, 4–7, … , ≥1024.
@@ -220,29 +220,25 @@ impl LossDocument {
 pub(super) fn report(documents:&[LossDocument])->Value {
     let mut by_source:BTreeMap<&str,LossStages>=BTreeMap::new();let mut overall=LossStages::default();
     let mut joint_nll:BTreeMap<&str,Vec<Vec<f32>>>=BTreeMap::new();
-    let mut sampler:BTreeMap<&str,Vec<&[SamplerStep]>>=BTreeMap::new();
+    // D9 (design §B7): the last call's joint NLL with the previous call's soft mask (one pass) and
+    // with the soft mask of a first pass at the same state (two passes), paired by document.
+    let mut two_pass:BTreeMap<&str,Vec<(f32,f32)>>=BTreeMap::new();
     for document in documents {
         overall.add(&document.stages);
         by_source.entry(document.source.as_str()).or_default().add(&document.stages);
         if let Some(likelihood)=document.gold_likelihood.as_ref().filter(|likelihood|likelihood.joint_nll.len()==TRIPLET_STEPS) {
             joint_nll.entry(document.source.as_str()).or_default().push(likelihood.joint_nll.clone());
-        }
-        if let Some(likelihood)=document.gold_likelihood.as_ref().filter(|likelihood|likelihood.sampler.len()==TRIPLET_STEPS) {
-            sampler.entry(document.source.as_str()).or_default().push(&likelihood.sampler);
+            if let Some(value)=likelihood.two_pass_last_joint_nll {
+                two_pass.entry(document.source.as_str()).or_default().push((likelihood.joint_nll[TRIPLET_STEPS-1],value));
+            }
         }
     }
-    // Per call: means over exhaustive documents of each side's statistics and of the forward recovery.
-    let sampler_means=|rows:&[&&[SamplerStep]]|{
-        let mean=|value:&dyn Fn(&SamplerStep)->f64|(0..TRIPLET_STEPS).map(|step|
-            rows.iter().map(|row|value(&row[step])).sum::<f64>()/rows.len().max(1) as f64).collect::<Vec<_>>();
-        let side=|forward:bool|{let pick=move |step:&SamplerStep|if forward {step.forward} else {step.chain};
-            json!({"materialised":mean(&|step|pick(step).materialised as f64),"map_positive":mean(&|step|pick(step).map_positive as f64),
-                "count_mean":mean(&|step|pick(step).count_mean)})};
-        json!({"documents":rows.len(),"chain":side(false),"forward":side(true),
-            "forward_recovery_nll":mean(&|step|f64::from(step.forward_recovery_nll))})
+    let pair_means=|rows:&[&(f32,f32)]|{
+        let mean=|value:&dyn Fn(&(f32,f32))->f32|rows.iter().map(|row|f64::from(value(row))).sum::<f64>()/rows.len().max(1) as f64;
+        json!({"documents":rows.len(),"one_pass":mean(&|row|row.0),"two_pass":mean(&|row|row.1)})
     };
-    let sampler_comparison=json!({"overall":sampler_means(&sampler.values().flatten().collect::<Vec<_>>()),
-        "by_source":sampler.iter().map(|(source,rows)|(*source,sampler_means(&rows.iter().collect::<Vec<_>>()))).collect::<BTreeMap<_,_>>()});
+    let two_pass_last_call=json!({"overall":pair_means(&two_pass.values().flatten().collect::<Vec<_>>()),
+        "by_source":two_pass.iter().map(|(source,rows)|(*source,pair_means(&rows.iter().collect::<Vec<_>>()))).collect::<BTreeMap<_,_>>()});
     let step_means=|rows:&[&Vec<f32>]|json!({"documents":rows.len(),"steps":(0..TRIPLET_STEPS).map(|step|
         rows.iter().map(|row|f64::from(row[step])).sum::<f64>()/rows.len().max(1) as f64).collect::<Vec<_>>()});
     let validation_joint_nll=json!({"overall":step_means(&joint_nll.values().flatten().collect::<Vec<_>>()),
@@ -254,10 +250,10 @@ pub(super) fn report(documents:&[LossDocument])->Value {
             "sweep_facts":"every legal candidate with its inclusion probability and source-rated triples, for offline calibration and decision sweeps; empty rated means unrated or unmatched endpoints",
             "gold_likelihood":"proposed mode only; gold is queried without changing proposals or state. Each actual extraction circuit of trajectory 0 scores the disjoint union of exact subject/object mention token/byte events with document root, local states and other slots integrated out. Other gold triples are not conditioned on. Chain-rule factors in order R,SS,SE,OS,OE use nested gold-prefix event ratios and sum to joint_log_p. best_slot maximizes the complete gold event; training_slot is the fixed source-order prefix slot. First/final factor ranks count non-gold values strictly above the best gold value given the same gold prefix; support counts nonzero-probability values. Relation support is the full legal inventory including EMPTY, endpoint support every raw source byte summed over legal pointer encodings. Null rank means zero gold support; null log probability means zero support or an undefined ratio after zero prefix support",
             "gold_likelihood_counters":"final step at the best slot. gold_worst_factor_* counts the largest rank (first zero-probability factor, earlier factor on ties); gold_all_factors_rank_one when all factors rank one. gold_joint_p_ge_1e_k partitions probability decades; below1e-6 includes zero. unavailable includes every provided-mode gold triple",
-            "validation_joint_nll":"per document, weight1 clean known-target joint likelihood on each actual extraction circuit with the fixed source-order assignment: positive document-event NLL plus conditional EMPTY document-event NLL under exhaustive labels, with document-mean weighting and no target-count normalization. One logical document has weight1. No scheduled gold-relation intervention or 1/K step weighting. Training draws forward states and attaches one denoising pass. Means are over documents. The chain's state is evidence about its own clean draw, not about this gold, so this number can fall along a correct sampler",
-            "sampler_comparison":"D6, no gradient, exhaustive documents, per call: the same statistics of the reverse chain's state and of a forward corruption of the gold document at the same noise level (read with the zero self-conditioning input): count-state materialised slots, slots whose state MAP relation is not EMPTY, and the denoiser's E[C|S]. Their means agree in expectation when the model's law equals the data law. forward_recovery_nll is -log P(X|S_j) of the gold document X that generated the forward state (its first source alternatives, count exactly L). Differences are not attributed to training on the chain's own states",
+            "validation_joint_nll":"per document, weight1 clean known-target joint likelihood on each actual extraction circuit with the fixed source-order assignment: positive document-event NLL plus conditional EMPTY document-event NLL under exhaustive labels, with document-mean weighting and no target-count normalization. One logical document has weight1. No 1/K step weighting. Means are over documents. The chain's state holds its own drawn values, not this gold, so this number can fall along a correct sampler",
+            "two_pass_last_call":"D9, design §B7: the last call's validation joint NLL read with the previous call's soft mask (one pass, extraction's rule) and with the soft mask of a first pass at the same state (two passes, training's rule), means over the same documents; their difference measures the mismatch of design §0 item 5",
             "widths":"endpoint byte-length buckets 1,2-3,4-7,...,>=1024; pool counts every candidate endpoint, chosen counts final document choices"},
-        "overall":overall,"by_source":by_source,"validation_joint_nll":validation_joint_nll,"sampler_comparison":sampler_comparison,
+        "overall":overall,"by_source":by_source,"validation_joint_nll":validation_joint_nll,"two_pass_last_call":two_pass_last_call,
         "gold_likelihood_seconds":documents.iter().filter_map(|document|document.gold_likelihood.as_ref()).map(|likelihood|likelihood.seconds).sum::<f64>(),
         "documents":documents})
 }
@@ -308,7 +304,6 @@ mod tests {
     fn extraction(facts:Vec<RetainedFactDiagnostic>,chosen:Vec<bool>)->Extraction {
         Extraction{
             integration_probe:None,
-            diffusion_times:Vec::new(),
             output:dre_text::ExtractionOutput{source_id:"tiny".into(),source_text_unchanged:true,calibration_status:"missing".into(),
                 entities:Vec::new(),relations:Vec::new(),constraints:Vec::new()},
             step_checks:Vec::new(),slots:Vec::new(),input_ids:Vec::new(),mode:ExtractionMode::ProposedEntities,
@@ -348,9 +343,7 @@ mod tests {
         let likelihood=DocumentGoldLikelihood{unavailable:None,seconds:0.5,projection:Vec::new(),training_assignment:vec![0],joint_nll:vec![0.25;TRIPLET_STEPS],
             positive_nll:vec![0.2;TRIPLET_STEPS],conditional_empty_nll:vec![0.05;TRIPLET_STEPS],
             fixed_events:None,fixed_event_sha256_by_step:Vec::new(),
-            sampler:(0..TRIPLET_STEPS).map(|step|{let statistics=|count:f64|crate::train::production_loop::gold_likelihood::StateStatistics{
-                materialised:3,map_positive:step%3,count_mean:count};
-                SamplerStep{chain:statistics(2.0),forward:statistics(1.5),forward_recovery_nll:0.5}}).collect(),
+            two_pass_last_joint_nll:Some(0.125),
             triples:vec![GoldTripleLikelihood{triple:gold,steps:vec![step(1,Some([Some(5);5])),step(2,None),
                 step(TRIPLET_STEPS,Some([Some(1),Some(3),Some(1),Some(3),Some(2)]))]}]};
         let unmeasured=LossDocument::from_extraction(&example,&extraction(vec![fact(0,[0,5],1,[10,13],0.4)],vec![false]),&config,None);
@@ -365,11 +358,9 @@ mod tests {
         assert_eq!(report["overall"]["outside_top_k"],2);
         assert_eq!(report["validation_joint_nll"]["overall"]["documents"],1);
         assert_eq!(report["validation_joint_nll"]["overall"]["steps"][9],0.25);
-        assert_eq!(report["sampler_comparison"]["overall"]["documents"],1);
-        assert_eq!(report["sampler_comparison"]["overall"]["chain"]["count_mean"][4],2.0);
-        assert_eq!(report["sampler_comparison"]["overall"]["forward"]["count_mean"][4],1.5);
-        assert_eq!(report["sampler_comparison"]["overall"]["forward"]["map_positive"][4],1.0);
-        assert_eq!(report["sampler_comparison"]["overall"]["forward_recovery_nll"][0],0.5);
+        assert_eq!(report["two_pass_last_call"]["overall"]["documents"],1);
+        assert_eq!(report["two_pass_last_call"]["overall"]["one_pass"],0.25);
+        assert_eq!(report["two_pass_last_call"]["overall"]["two_pass"],0.125);
         assert_eq!(report["gold_likelihood_seconds"],0.5);
     }
 }

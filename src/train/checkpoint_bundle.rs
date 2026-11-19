@@ -542,7 +542,7 @@ mod triplet_identity_tests {
     use super::*;
 
     #[test]
-    fn native_metadata_records_gaussian_process_grid_and_output_allocation() {
+    fn native_metadata_records_soft_masked_process_and_output_allocation() {
         let config = RelationExtractorConfig::for_tokenizer(
             crate::config::TextConfig::new("fixture.model".into(), "0".repeat(64), 32),
             crate::config::OntologyConfig::synthetic(),
@@ -551,15 +551,13 @@ mod triplet_identity_tests {
         assert_eq!(switches["state_policy"], crate::config::STATE_POLICY);
         assert_eq!(switches["forward_policy"], crate::config::FORWARD_POLICY);
         assert_eq!(switches["reverse_policy"], crate::config::REVERSE_POLICY);
-        assert_eq!(switches["time_policy"], crate::config::TIME_POLICY);
         assert_eq!(switches["completion_policy"], crate::config::COMPLETION_POLICY);
         assert_eq!(switches["reverse_transitions"], "12");
         assert_eq!(switches["output_total_draws"], "160");
         assert_eq!(switches["output_draws_per_call"], "[13,13,13,13,13,13,13,13,14,14,14,14]");
-        assert_eq!(switches["grid_solver_hash"], dre_relations::diffusion_process::solver_hash());
-        assert_eq!(switches["gaussian_noise"], dre_relations::diffusion_process::NOISE_ID);
         for retired in ["feedback_policy", "refinement_steps", "joint_samples", "feedback_candidates", "noise_schedule", "precision", "pack_documents",
-            "packed_row_tokens", "proposal_seed_policy", "inference_proposal_seed_policy"] {
+            "packed_row_tokens", "proposal_seed_policy", "inference_proposal_seed_policy",
+            "time_policy", "gaussian_noise", "grid_family", "grid_solver", "grid_solver_hash", "relation_grid_hash"] {
             assert!(!switches.contains_key(retired), "retired manifest switch: {retired}");
         }
         for key in ["sampling_seed", "joint_weighting_policy", "proposal_rng_policy"] {

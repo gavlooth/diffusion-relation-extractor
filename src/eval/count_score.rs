@@ -54,7 +54,7 @@ pub fn evaluate(options:&Options)->Result<[Value;3],String> {
         "format":"dre-completion-diagnostic-1","completion_law":law,"evaluator_sha256":evaluator_sha256,
         "model_sha256":model,"bundle":bundle,"cohort":cohort,
         "completion_replicates":{"pools":1,"fresh_scores":fresh},
-        "semantics":"count_nll = -log P(C = L | s) of the count node's unconstrained marginal, L the distinct positive gold facts of an exhaustive document; canonical gold prefix (training order, first alternative); keyed corruption by document and time, identical for every checkpoint; not conditioned on the count or the gold prefix",
+        "semantics":"count_nll = -log P(C = L | s) of the count node's marginal given the state's revealed fields, L the distinct positive gold facts of an exhaustive document; canonical gold prefix (training order, first alternative); keyed masked corruption by document and time (each field revealed iff its reveal time exceeds j, no soft mask), identical for every checkpoint; not conditioned on the count beyond the revealed fields' count limits",
         "completion":{"documents":documents}});
     let document=|identity:&Value,score:&DocumentCountScore,values:&[f64],extra:Value|{
         let target=json!({"count":score.count,"capacity":score.capacity});
@@ -67,7 +67,7 @@ pub fn evaluate(options:&Options)->Result<[Value;3],String> {
     };
     let model=bundle["model_sha256"].clone();
     let corrupted=rows.iter().map(|(identity,score)|document(identity,score,&score.corrupted_nll,
-        json!({"times":(1..TRIPLET_STEPS).collect::<Vec<_>>(),"materialised":score.materialised}))).collect();
+        json!({"times":(1..TRIPLET_STEPS).collect::<Vec<_>>(),"rows":score.rows}))).collect();
     let hidden=rows.iter().map(|(identity,score)|document(identity,score,&[score.hidden_nll],json!({}))).collect();
     let start=rows.iter().map(|(identity,score)|document(identity,score,&[score.start_law_nll],json!({}))).collect();
     let law_model=json!(format!("count-prior-fit:{}",digest(&json!(COUNT_PRIOR_FIT))));

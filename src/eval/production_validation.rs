@@ -231,7 +231,7 @@ mod tests {
                 rematched_slot:Some(if step==final_step{1}else{3}),rematched_joint_log_p:Some(-4.0),
                 rematched_factor_log_p:Some([-0.5,-0.5,-1.0,-1.0,-1.0]),
             }).collect()}],
-            sampler:Vec::new(),
+            two_pass_last_joint_nll:None,
             projection:vec![GoldProjectionStep{step:final_step,triple:[4,1,7],legal_representable:true,
                 valid_proposal_present:false,inclusion_probability:None,decided:false,selected:false,
                 loss_reason:Some("proposal_missing")}]};
