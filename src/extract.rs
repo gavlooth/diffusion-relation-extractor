@@ -444,7 +444,8 @@ impl Extractor {
                             };
                             let (first_sets,plain,_)=sets.on_state_rows(&set_source,&plain,pool).map_err(ExtractError::Output)?;
                             let first=self.counted_call(&mut cache,relations,&first_sets,&plain,&chain.counts,supplied)?;
-                            let second=plain.with_soft_mask(first.soft_mask(&first_sets).map_err(ExtractError::Output)?);
+                            let mask=first.soft_mask(&first_sets,&plain).map_err(ExtractError::Output)?;
+                            let second=plain.with_soft_mask(mask);
                             let (second_sets,second,_)=first_sets.on_state_rows(&set_source,&second,pool).map_err(ExtractError::Output)?;
                             let second=self.counted_call(&mut cache,relations,&second_sets,&second,&chain.counts,supplied)?;
                             run.measure_two_pass(&second.frame,&second.inputs[0][0]);

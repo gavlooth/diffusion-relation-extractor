@@ -186,8 +186,16 @@ impl CountedFrame {
         self.frame.count_view(&self.posteriors,&sets.reference,&sets.logical_ids)
     }
     /// The soft mask this call gives the next one (design §B4 step 5) and training's first pass
-    /// gives its second (§B3): the count view's circuit marginals of every slot of `sets`.
-    pub(crate) fn soft_mask(&self,sets:&SlotSets)->Result<SoftMask,String> {Ok(self.view(sets)?.soft_mask())}
+    /// gives its second (§B3): the count view's circuit marginals of every slot of `sets` below the
+    /// upper count limit of `state` (only those can get a row; a slot at or above a revealed EMPTY
+    /// is EMPTY with probability one and has no marginals of its own, §B6).
+    pub(crate) fn soft_mask(&self,sets:&SlotSets,state:&MaskedState)->Result<SoftMask,String> {
+        let mut uppers=std::collections::BTreeMap::new();
+        let keep=(0..sets.owners()).map(|owner|sets.reference.owner_document(owner).is_some_and(|document|
+            uppers.entry(document).or_insert_with(||state.count_limits(document.0,document.1).1).is_none_or(|upper|sets.logical_ids[owner]<upper)))
+            .collect::<Vec<_>>();
+        Ok(self.view(sets)?.soft_mask().kept(&keep))
+    }
 }
 
 /// Every document's draw `(z, C*)` from its unconstrained law, keyed by the document and the call.
@@ -266,7 +274,7 @@ pub(crate) fn reverse_call(counted:&CountedFrame,sets:&SlotSets,state:&MaskedSta
     ->Result<(SlotSets,MaskedState,GpuCandidatePool,Vec<Vec<Reveals>>),String> {
     if call>=TRIPLET_STEPS {return Err("reverse call beyond the schedule".into());}
     let clean=counted.frame.sample_clean_counted(&sets.reference,draws,keys,&sets.logical_ids,seed,REVERSE_DRAW_PURPOSE+call)?;
-    let mask=counted.soft_mask(sets)?;
+    let mask=counted.soft_mask(sets,state)?;
     let known=|owner:usize,field:usize|state.revealed_indices()[owner][field].or(state.supplied_indices()[owner][field]).is_some();
     let mut proposals=vec![[None;5];sets.owners()];
     for (row,document) in sets.documents() {for owner in sets.document_owners(row,document) {

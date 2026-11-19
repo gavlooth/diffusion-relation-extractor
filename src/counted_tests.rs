@@ -125,7 +125,7 @@ fn training_first_pass_and_extraction_read_one_soft_mask_cube_cpu() {
     let (extraction_sets,extraction,_)=sets.on_state_rows(&source,&extraction,&pool).unwrap();
     assert_eq!(training_sets.sizes,extraction_sets.sizes);
     let mut soft_mask=|sets:&SlotSets,state:&MaskedState|{cache.reset_slot_metadata();
-        CountedFrame::pass(&head,&cache,&relations,sets,state,&counts,&network,None).unwrap().soft_mask(sets).unwrap()};
+        CountedFrame::pass(&head,&cache,&relations,sets,state,&counts,&network,None).unwrap().soft_mask(sets,state).unwrap()};
     let keep=training.rows().to_vec();
     assert!(keep.contains(&true),"x_j has rows");
     let first=soft_mask(&training_sets,&training).kept(&keep);
@@ -185,7 +185,7 @@ fn reverse_calls_case(device:&Device) {
             counted=counted_frame(&sets,&state,&mut cache);
         }
         for row in 0..2 {assert!(sets.sizes[row][0].size>=draws[row][0].1,"phase 2 holds every slot below C*");}
-        let mask=counted.soft_mask(&sets).unwrap();
+        let mask=counted.soft_mask(&sets,&state).unwrap();
         let before=state.revealed_indices().to_vec();
         let (next,next_state,next_pool,reveals)=reverse_call(&counted,&sets,&state,&pool,&counts,&draws,&keys,seed,call,&source,&mut remasked).unwrap();
         let values=|tensor:Tensor<3>|tensor.to_data().try_to_vec_as::<f32>().unwrap();
@@ -222,9 +222,11 @@ fn reverse_calls_case(device:&Device) {
                 }}
                 let got=&got[owner*LABELS..][..LABELS];
                 assert_eq!(got,&read[old*LABELS..][..LABELS],"a carried slot reads this call's marginals");
-                assert!((got.iter().sum::<f32>()-1.0).abs()<1e-5,"call {call} row {row} slot {slot}: relation marginals including EMPTY sum to one: \
-                    {got:?}; fields {:?}; old rows {} of {}; limits {:?}; reveals {reveal:?}",before[old],sets.sizes[row][0].rows,sets.sizes[row][0].size,
-                    state.count_limits(row,0));
+                let below=state.count_limits(row,0).1.is_none_or(|upper|slot<upper);
+                assert_eq!(carried.present[owner],below,"call {call} row {row} slot {slot}: a soft mask exactly below the call's upper count limit");
+                if below {
+                    assert!((got.iter().sum::<f32>()-1.0).abs()<1e-5,"call {call} row {row} slot {slot}: relation marginals including EMPTY sum to one: {got:?}");
+                }
             }
         }
         if call+1==TRIPLET_STEPS {
