@@ -72,8 +72,12 @@ fn production_update(model:RelationExtractor,config:&RelationExtractorConfig,exa
     assert_eq!(values[DenoisingMetric::SelfConditionedDocuments as usize],if update==0{0.0}else{1.0});
     // The completion call, then on the self-conditioned update the detached pass at S_{j+1}.
     assert!(values[DenoisingMetric::DetachedPasses as usize]>=if update==0{1.0}else{2.0});
-    assert_eq!(values[DenoisingMetric::KnownTargets as usize],slots as f32);
-    assert_eq!(values[DenoisingMetric::TotalDraws as usize],(40*slots) as f32);
+    // One known target per gold fact (0e6274d); call one draws 40 proposals per slot of its set,
+    // which holds at least the gold prefix.
+    let gold=gold_identities(example,config).unwrap().len();
+    assert_eq!(values[DenoisingMetric::KnownTargets as usize],gold as f32);
+    let draws=values[DenoisingMetric::TotalDraws as usize];
+    assert!(draws>=(40*gold) as f32&&draws%40.0==0.0,"total draws {draws}");
     assert_eq!(objective.slots,slots);
     let gradients=objective.gradients.take().expect("one attached production pass supplies real parameter gradients");
     let flows=objective.circuit_flows.take().expect("the real production objective supplies separate intrinsic logflow channels");
@@ -363,16 +367,14 @@ fn gaussian_diffusion_native_conversion_train_extract_smoke_gpu(){
     }
     let diagnostics=extraction.diagnostics.as_ref().unwrap();
     assert_eq!(diagnostics.report_slot_indices.len(),extraction.slots.len());
-    for (slot,&query) in extraction.slots.iter().zip(&diagnostics.report_slot_indices){
-        let chosen=diagnostics.retained_candidates.chosen[query].expect("reported slot chose a fact");
-        let fact=&diagnostics.retained_candidates.facts[chosen];
-        let value=TripletValue::Fact{subject:RawSpan{start:fact.subject[0],end:fact.subject[1]},relation:fact.relation,
-            object:RawSpan{start:fact.object[0],end:fact.object[1]}};
-        let index=probe.records.iter().position(|(owner,candidate)|*owner==query&&candidate.value==value).unwrap();
-        let logp=probe.logp[index];
-        assert!((slot.candidate_score-logp).abs()<1e-4*(1.0+logp.abs()));
-        assert!((slot.fact_probability-logp.exp()).abs()<2e-5);
-        assert_eq!(slot.raw_score,slot.fact_probability);
+    let retained=&diagnostics.retained_candidates;
+    for slot in &extraction.slots {
+        let span=|span:dre_text::ByteSpan|[span.start(),span.end()];
+        let fact=retained.facts.iter().zip(&retained.chosen)
+            .find(|(fact,chosen)|**chosen&&fact.subject==span(slot.subject_span)&&fact.object==span(slot.object_span))
+            .expect("every reported fact was chosen from the candidate union").0;
+        assert!(fact.score>retained.threshold,"emitted facts lie above the inclusion threshold");
+        assert_eq!((slot.fact_probability,slot.raw_score),(fact.score,fact.score),"the public score is the inclusion probability");
     }
     crate::extract::verify_grounding(&extraction.output,&dre_text::SourceText::new(&example.record.text)).unwrap();
     let report=json!({"kind":"native_gpu_diffusion_smoke","root":root.path,"encoder_width":640,

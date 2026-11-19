@@ -706,12 +706,13 @@ fn partial_documents_do_not_depend_on_completion_draws_cube_cpu(){
     let device=Device::cpu().autodiff();
     let (mut example,config)=rollout_fixture();
     example.record.source="redfm".into();
-    let model=tiny_model(&config,&device);
+    // The local attention kernel of the span prior takes 64-wide heads only.
+    let model=tiny_model_with_width(&config,&device,64);
     let tokens=example.tokenized.len();
     let width=model.denoiser.relation_mask.val().dims()[0];
     let (tokenizer,_)=dre_text::SentencePieceTokenizer::load(&crate::fixture_tokenizer_config()).unwrap();
     let relations=model.encode_relations(&tokenizer,&config.ontology.relations,&device).unwrap();
-    let network=crate::train::count_network::CountNetwork::initial(crate::train::count_network::feature_width(&config),dre_relations::triplet_head::DOCUMENT_STATES,5017);
+    let network=crate::train::count_network::CountNetwork::initial(width,dre_relations::triplet_head::DOCUMENT_STATES,5017);
     let physical=PlannedMicrobatch{placement:vec![vec![0]],tokens,slots_per_row:2,oversized_document:false};
     let examples=[example];
     let run=|update:usize,completion:u64|{

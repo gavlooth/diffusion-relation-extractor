@@ -15,7 +15,7 @@ pub const CIRCUIT_OPTIMIZER_POLICY:&str="codpula_eq9_base_td_reach_alpha005_no_m
 /// Eq.(9) alpha, not PyJuice's interpolation coefficient; a starting choice, not an extraction optimum.
 pub const CIRCUIT_DUAL_FLOW_ALPHA:f64=0.05;
 pub const PROPOSAL_RNG_POLICY:&str="document_occurrence_logical_slot_semantic_field_noise_purpose_v4";
-pub const CANDIDATE_SELECTION_POLICY:&str="gpu_final_canonical_event_empty_log_odds_total160_v6";
+pub const CANDIDATE_SELECTION_POLICY:&str="inclusion_probability_trajectory_mean_union_candidates_total160_v7";
 pub const STATE_POLICY:&str="canonical_raw_boundary_none_inactive_centered_y_log_simplex_v1";
 pub const FORWARD_POLICY:&str="support_calibrated_gaussian_markov_terminal_erasure_v1";
 pub const REVERSE_POLICY:&str="whole_document_clean_joint_gaussian_bridge_mixture_v1";
@@ -52,7 +52,7 @@ impl OntologyConfig {
     pub fn from_native_labels(labels:Vec<String>)->Result<Self,String>{crate::ontology::from_native_labels(labels)}
     pub fn validate_definitions(&self)->Result<(),String>{
         if self.version.starts_with("audited-directed-")&&self.version!=crate::ontology::ONTOLOGY_VERSION {
-            return Err("obsolete audited dataset labels require migrate_dataset_labels into a new directory".into());
+            return Err("obsolete audited dataset labels: this bundle predates the current ontology and has no converter".into());
         }
         crate::ontology::validate_definitions(&self.relations,&self.no_relation)?;
         if self.labels.len()!=self.relations.len()||self.labels.iter().zip(&self.relations).any(|(id,definition)|id!=&definition.id){
@@ -94,11 +94,15 @@ pub struct GuidanceConfig {
     #[config(default = 10)]pub max_component_slots:usize,
     #[config(default = 65_536)]pub max_assignments:usize,
     #[config(default = "Some(65_536)")]pub max_total_assignments:Option<usize>,
-    /// A slot emits its best legal tuple when log P(tuple) - log P(EMPTY) exceeds this offset.
-    /// Measured, not set by hand: -0.95 (P(fact) >= 0.28) was fixed on the 4-call checkpoints by the
-    /// half-best-F1 rule and confirmed on the 12-call a945044 step 8063 reports,
-    /// experiments/results/emit-cutoff-sweep-20261118.json (commits 01d8920, 0626c0f).
-    #[config(default = -0.95)]pub emit_log_odds_offset:f64,
+    /// A candidate fact is emitted when its inclusion probability P(fact ∈ X | final state),
+    /// averaged over the reverse trajectories, exceeds this value (design §24.3). 0.5 is the Bayes
+    /// decision for per-fact 0/1 loss; it is a starting value to be re-measured on validation, not a
+    /// measured optimum. The old slot log-odds offset (-0.95) does not carry over.
+    #[config(default = 0.5)]pub inclusion_threshold:f64,
+    /// Independent reverse trajectories averaged by the readout; each costs one twelve-call chain
+    /// (the encoder runs once). Chosen from that cost, to be re-set from the measured variance of
+    /// the averaged inclusion probabilities (`inclusion_trajectory_variance` in the call statistics).
+    #[config(default = 4)]pub readout_trajectories:usize,
 }
 #[derive(Config,Debug)]
 pub struct TrainConfig {
@@ -221,7 +225,10 @@ impl RelationExtractorConfig {
             ("aliases",self.train.alias_loss_weight),("duplicates",self.train.duplicate_loss_weight)] {
             if !weight.is_finite()||weight<0.0{return Err(ConfigError::Train(format!("{name} loss weight must be finite and nonnegative")));}
         }
-        if !self.guidance.emit_log_odds_offset.is_finite(){return Err(ConfigError::Train("emit log-odds offset must be finite".into()));}
+        if !(self.guidance.inclusion_threshold>0.0&&self.guidance.inclusion_threshold<1.0){
+            return Err(ConfigError::Train("inclusion threshold must lie strictly between 0 and 1".into()));
+        }
+        if self.guidance.readout_trajectories==0{return Err(ConfigError::Train("the readout needs at least one trajectory".into()));}
         crate::schema_domain::validate_schemas(self).map_err(ConfigError::Ontology)?;
         Ok(())
     }

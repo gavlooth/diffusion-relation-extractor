@@ -8,13 +8,13 @@ The model predicts five annotation variables per slot over immutable source text
 
 - `src/model.rs`: retained shared source/definition encoder, RMS0.02 definition pooling followed by learned bias-free H→H projection, H2 source priors, denoiser and SameEntity/Duplicate modules.
 - `src/ontology.rs`, `src/schema_domain.rs`: semantic definitions, native mappings, per-document relation domains and validation.
-- `crates/dre-relations/src/field_state.rs`: `FieldReference`, `FieldState`, corruption/constraints and learned visibility/evidence parameters.
+- `crates/dre-relations/src/field_state.rs`: `FieldReference`, `FieldState`, corruption/constraints and the exact Gaussian observation likelihood of a state.
 - `crates/dre-relations/src/triplet_head.rs`, `graph.rs`, `plan.rs`: shared state-conditioned `step`, full within-document graph and exact circuit readout.
 - `joint_circuit.rs`, leaf/message kernels and `gpu_sampling.rs` in the relation crate: normalized Codpula, shared document Z16, exact raw-event queries and source-legal sampling.
 - `gpu_pool.rs`, `pair_context.rs` and span features in the relation crate: deduplicated circuit proposals and tuple features retained only for public evidence, not a final learned scorer.
-- `src/train/production_triplet.rs`: detached matching and canonical completion, direct Gaussian corruption or detached own-prefix exposure, and one attached denoising pass with separately valid auxiliary objectives.
-- `src/extract.rs`, `src/extract/selection.rs`, `src/extract/terminal.rs`: twelve shared reverse calls, final circuit event/EMPTY readout and grounded constrained output.
-- `src/bin/migrate_soft_diffusion.rs`, checkpoint conversion/bundle modules: explicit immutable-source architecture conversion, source-kind/optimizer treatment and strict native identities. Dataset-label metadata conversion remains separate.
+- `src/train/production_triplet.rs`: gold facts in fixed source-order prefix slots, direct Gaussian corruption with one-lag self-conditioning, and one attached denoising pass with separately valid auxiliary objectives; partial documents show only their labelled facts.
+- `src/extract.rs`, `src/extract/inclusion.rs`, `src/extract/selection.rs`, `src/extract/terminal.rs`: twelve reverse calls along `readout_trajectories` independent trajectories, inclusion-probability readout averaged over them, and grounded constrained output.
+- `src/bin/convert_bundle.rs`, checkpoint conversion/bundle modules: the one checkpoint converter (count network, exact evidence and self-conditioning, readout identity) with strict native identities.
 
 ## State, step and evidence
 
@@ -52,7 +52,7 @@ The current implementation is H033 Gaussian full-joint K12 plus H036 intrinsic d
 | Learned output | `text_conditioned_relation_definition_projection_v9` |
 | Objective | `document_proper_clean_ce_k_completion_entropy_half_direct_own_v6` |
 | Random keys | `document_occurrence_logical_slot_semantic_field_noise_purpose_v4` |
-| Candidate selection | `gpu_final_canonical_event_empty_log_odds_total160_v6` |
+| Candidate selection | `inclusion_probability_trajectory_mean_union_candidates_total160_v7` |
 | State | `canonical_raw_boundary_none_inactive_centered_y_log_simplex_v1` |
 | Forward | `support_calibrated_gaussian_markov_terminal_erasure_v1` |
 | Reverse | `whole_document_clean_joint_gaussian_bridge_mixture_v1` |
@@ -128,7 +128,7 @@ Only final triplet endpoints produce entities; isolated entities are not emitted
 
 Final entity-link and duplicate checks evaluate only pairs requested by actual selection trials, retaining all candidate alternatives. Mention vectors and Unicode lexical metadata are prepared once; requested text-pair features and learned pair scores execute on GPU. Pair results and touched-fact duplicate projections are reused. Alias connectivity is recomputed on the selected induced graph, so an unselected mention cannot create a connection. Do not expand the retained inventory into all possible mention pairs before selecting outputs.
 
-Optional extraction diagnostics expose retained raw tuples, unary legality, exact slot event logP, own EMPTY logP and selected pool indices from the actual extraction path. Quality attribution separates proposal coverage, circuit ranking and document projection on fixed checkpoints/cohorts. `eval_modes` loss stages and endpoint-width summaries remain diagnostics, not a separate learned scoring mechanism.
+Optional extraction diagnostics expose the candidate union with unary legality, each fact's trajectory-mean inclusion probability, the threshold and the chosen facts from the actual extraction path (design §24.3). Quality attribution separates proposal coverage, inclusion ranking and document projection on fixed checkpoints/cohorts. `eval_modes` loss stages and endpoint-width summaries remain diagnostics, not a separate learned scoring mechanism.
 
 Gold likelihood diagnostics query actual extraction steps without adding gold to inference proposals or state. Paired first/last-step gold log-probability and F1, fixed hidden-target reveal effects, wrong-state recovery and cross-slot perturbations are required by D9. Likelihood comparisons keep the target event fixed; shrinking the target set is not evidence of better denoising. Latency and peak memory must accompany each tested step budget.
 

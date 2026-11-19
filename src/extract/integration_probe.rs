@@ -2,6 +2,7 @@
 use super::*;
 use dre_relations::triplet::{RawSpan,TripletCandidate,TripletValue};
 use dre_relations::field_state::FieldReference;
+use dre_relations::triplet_head::GpuPoolScores;
 use dre_relations::joint_circuit::JointGoldEvents;
 use serde::Serialize;
 

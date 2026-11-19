@@ -546,10 +546,17 @@ pub fn convert_to_current(source:&Path,target:&Path)->Result<Value,BundleError> 
     if original.files.iter().any(|file|file.file==EXACT_SELF_CONDITIONING_FILE) { return Err(invalid("source is already converted")); }
     let mut value=read_json(&source.join(CONFIG_FILE))?;
     let source_objective=value["train"]["joint_weighting_policy"].clone();
+    let source_selection=value["candidate_selection_policy"].as_str().map(str::to_owned);
     value["train"]["joint_weighting_policy"]=json!(crate::config::JOINT_WEIGHTING_POLICY);
+    value["candidate_selection_policy"]=json!(crate::config::CANDIDATE_SELECTION_POLICY);
+    let removed_offset=value["guidance"].as_object_mut().ok_or_else(||invalid("source config has no guidance section"))?.remove("emit_log_odds_offset");
     let config=RelationExtractorConfig::from_bundle_value(value).map_err(BundleError::Config)?;
     for (key,expected) in ablation_switches(&config) {
-        let expected=if key=="joint_weighting_policy" {source_objective.to_string()} else {expected};
+        let expected=match key.as_str() {
+            "joint_weighting_policy"=>source_objective.to_string(),
+            "candidate_selection_policy"=>source_selection.clone().ok_or_else(||invalid("source config has no candidate selection policy"))?,
+            _=>expected,
+        };
         if original.ablation_switches.get(&key)!=Some(&expected) { return Err(invalid(format!("source manifest/config policy differs: {key}"))); }
     }
     let resume=super::checkpoint_bundle::verified_training_resume(source,&original)?;
@@ -632,7 +639,8 @@ pub fn convert_to_current(source:&Path,target:&Path)->Result<Value,BundleError> 
         "added_parameters":tensor_inventory(&added)?,"added_adam":"zero moments, zero local clock",
         "count_network_dropped_tau":dropped_tau,
         "objective":{"source":source_objective,"target":crate::config::JOINT_WEIGHTING_POLICY},
-        "replacement":"state evidence: exact Gaussian factor, relation log Z_R - max log Z_R, positive-branch endpoints log Z_f(v) - log Z_f(inactive); query gate: (K-j)/K; previous call's marginals through zero-initialised projections",
+        "candidate_selection":{"source":source_selection,"target":crate::config::CANDIDATE_SELECTION_POLICY,"removed_emit_log_odds_offset":removed_offset},
+        "replacement":"state evidence: exact Gaussian factor, relation log Z_R - max log Z_R, positive-branch endpoints log Z_f(v) - log Z_f(inactive); query gate: (K-j)/K; previous call's marginals through zero-initialised projections; readout: inclusion probability averaged over reverse trajectories",
         "preservation":"every other weight, Adam moment, local clock, resume value and bundle member copied unchanged; source unchanged",
         "functional_parity":"not asserted: the circuit evidence changes from a learned tilt of a few tenths of a nat to the exact likelihood and the query gate from a learned confidence gate to the noise level"});
     write_json(&temporary.0.join(EXACT_SELF_CONDITIONING_FILE),&report)?;

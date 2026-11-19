@@ -11,7 +11,8 @@ use super::modes::{exact_entity_matches,percentile};
 pub(super) struct FactRow {
     pub source:String,pub language:String,pub document:String,pub record_sha256:String,
     pub slot:usize,pub step:usize,pub subject:[usize;2],pub predicate_id:String,pub object:[usize;2],
-    pub fact_probability:f64,pub empty_probability:f64,
+    /// Inclusion probability averaged over the trajectories (design §24.3).
+    pub fact_probability:f64,
     pub judgement:String,
     /// Exact native entity triples; alias ambiguity may yield both right and wrong judgments.
     pub judged_right:Vec<[usize;3]>,pub judged_wrong:Vec<[usize;3]>,
@@ -27,6 +28,13 @@ pub(super) struct OutputStep {
     pub rematched_gold_likelihood_unavailable_documents:u64,
     /// Gold facts whose re-matched slot differs from their step-one slot.
     pub rematched_moved_targets:u64,
+    /// First and last calls only: documents measured at matched volume, the matched volume V
+    /// summed over them (per document, the smaller of the two calls' distinct emitted raw facts)
+    /// and the gold triples recovered by each call's V most probable distinct raw facts.
+    pub matched_volume_documents:u64,pub matched_volume_facts:u64,pub matched_volume_true_positives:u64,
+    /// Distinct legal facts proposed so far by all trajectories, and the drawn counts C* summed
+    /// over trajectories (`StepStatistics`).
+    pub distinct_valid_facts:u64,pub sampled_positive_slots:u64,
 }
 /// Mean gold log-probability at the step-one slots, then at each step's re-matched slots.
 const GOLD_LOG_P:[&str;2]=["fixed_target_gold_log_p","rematched_gold_log_p"];
@@ -36,7 +44,8 @@ impl OutputStep {
         sum!(documents,slots,emitted_slots,distinct_raw_facts,right_slots,wrong_slots,mixed_slots,unjudged_slots,
             fixed_target_gold_log_p_sum,fixed_target_gold_targets,gold_likelihood_unavailable_documents,
             rematched_gold_log_p_sum,rematched_gold_targets,rematched_gold_likelihood_unavailable_documents,
-            rematched_moved_targets);
+            rematched_moved_targets,matched_volume_documents,matched_volume_facts,matched_volume_true_positives,
+            distinct_valid_facts,sampled_positive_slots);
         for (a,b) in self.counts.iter_mut().zip(other.counts){*a+=b;}
     }
     /// Both gold log-probability means in `GOLD_LOG_P` order; `None` without targets or with an unavailable document.
@@ -45,18 +54,27 @@ impl OutputStep {
         [mean(self.fixed_target_gold_log_p_sum,self.fixed_target_gold_targets,self.gold_likelihood_unavailable_documents),
             mean(self.rematched_gold_log_p_sum,self.rematched_gold_targets,self.rematched_gold_likelihood_unavailable_documents)]
     }
-    fn metrics(&self)->[Option<f64>;5]{
+    /// Judged-only precision, recall, F1, both gold log-probabilities and recall at matched volume
+    /// (`None` unless every document of the step was measured at matched volume).
+    fn metrics(&self)->[Option<f64>;6]{
         let [tp,fp,missed]=self.counts;
         let ratio=|n:u64,d:u64|Some(if d==0{0.0}else{n as f64/d as f64});
         let [fixed,rematched]=self.gold_log_p();
-        [ratio(tp,tp+fp),ratio(tp,tp+missed),ratio(2*tp,2*tp+fp+missed),fixed,rematched]
+        let matched=(self.documents>0&&self.matched_volume_documents==self.documents)
+            .then(||if tp+missed==0{0.0}else{self.matched_volume_true_positives as f64/(tp+missed) as f64});
+        [ratio(tp,tp+fp),ratio(tp,tp+missed),ratio(2*tp,2*tp+fp+missed),fixed,rematched,matched]
     }
     fn report(&self)->Value{
-        let [precision,recall,f1,fixed,rematched]=self.metrics();
+        let [precision,recall,f1,fixed,rematched,matched]=self.metrics();
+        let documents=self.documents.max(1) as f64;
         json!({"step":self.step,"counts":self,"judged_only_precision":precision,"recall":recall,"f1":f1,
             "fixed_target_gold_log_p":fixed,"rematched_gold_log_p":rematched,
-            "emitted_facts_per_document":self.emitted_slots as f64/self.documents.max(1) as f64,
-            "distinct_raw_facts_per_document":self.distinct_raw_facts as f64/self.documents.max(1) as f64})
+            "matched_volume_recall":matched,"matched_volume_facts_per_document":matched.map(|_|self.matched_volume_facts as f64/documents),
+            "emitted_facts_per_document":self.emitted_slots as f64/documents,
+            "distinct_raw_facts_per_document":self.distinct_raw_facts as f64/documents,
+            "judged_emitted_facts":self.right_slots+self.wrong_slots+self.mixed_slots,"unjudged_emitted_facts":self.unjudged_slots,
+            "valid_unique_facts_per_sampled_positive_slot":(self.sampled_positive_slots>0)
+                .then(||self.distinct_valid_facts as f64/self.sampled_positive_slots as f64)})
     }
     /// One document's gold likelihood at this step: summed at the step-one slots and, separately,
     /// at this step's re-matched slots. A nonfinite or missing value makes that sum unavailable.
@@ -97,9 +115,14 @@ impl DiffusionDocument {
             .map(|g|[g.subject,g.object,g.label]).collect::<BTreeSet<_>>();
         let rated=example.candidate_pairs.iter().copied().collect::<BTreeSet<_>>();
         let mut result=Self{record_sha256:record.sha256(),source:record.source.clone(),..Default::default()};
+        // Per call: each distinct emitted raw fact with its probability and the gold triples it recovers.
+        let mut ranked=Vec::with_capacity(extraction.step_readouts.len());
         for readout in &extraction.step_readouts{
-            let mut summary=OutputStep{step:readout.step,documents:1,slots:extraction.slot_steps.len() as u64,..Default::default()};
-            let mut raw=BTreeSet::new();let mut predicted=BTreeSet::new();
+            let statistics=extraction.refinement.steps.iter().find(|row|row.step==readout.step);
+            let mut summary=OutputStep{step:readout.step,documents:1,slots:extraction.slot_steps.len() as u64,
+                distinct_valid_facts:statistics.map_or(0,|row|row.distinct_valid_facts),
+                sampled_positive_slots:statistics.map_or(0,|row|row.sampled_positive_slots),..Default::default()};
+            let mut raw=BTreeMap::<_,(f64,BTreeSet<[usize;3]>)>::new();let mut predicted=BTreeSet::new();
             for fact in readout.facts.iter().filter(|fact|fact.emitted){
                 let (Some(s),Some(o))=(fact.subject_span,fact.object_span)else{continue};
                 let label=crate::schema_domain::native_label_index(config,&example.output_schema,&fact.predicate_id)
@@ -118,21 +141,42 @@ impl DiffusionDocument {
                     (true,false)=>{summary.right_slots+=1;"right"},(false,true)=>{summary.wrong_slots+=1;"wrong"},
                     (true,true)=>{summary.mixed_slots+=1;"mixed"},(false,false)=>{summary.unjudged_slots+=1;"unjudged"},
                 };
-                summary.emitted_slots+=1;raw.insert((s.start(),s.end(),label,o.start(),o.end()));
+                let entry=raw.entry((s.start(),s.end(),label,o.start(),o.end())).or_insert((fact.fact_probability,BTreeSet::new()));
+                entry.0=entry.0.max(fact.fact_probability);entry.1.extend(right.iter().copied());
+                summary.emitted_slots+=1;
                 result.rows.push(FactRow{source:record.source.clone(),language:record.language.clone(),document:record.id.clone(),
                     record_sha256:result.record_sha256.clone(),slot:fact.query,step:readout.step,
                     subject:[s.start(),s.end()],predicate_id:fact.predicate_id.clone(),object:[o.start(),o.end()],
-                    fact_probability:fact.fact_probability,empty_probability:fact.empty_probability,judgement:judgement.into(),
+                    fact_probability:fact.fact_probability,judgement:judgement.into(),
                     judged_right:right.into_iter().collect(),judged_wrong:wrong.into_iter().collect()});
             }
             summary.distinct_raw_facts=raw.len() as u64;
             summary.counts=[predicted.intersection(&gold).count() as u64,predicted.difference(&gold).count() as u64,gold.difference(&predicted).count() as u64];
             summary.add_gold_likelihood(likelihood);
             result.steps.push(summary);
+            let mut facts=raw.into_iter().collect::<Vec<_>>();
+            facts.sort_by(|(a_key,(a,_)),(b_key,(b,_))|b.total_cmp(a).then_with(||a_key.cmp(b_key)));
+            ranked.push(facts);
+        }
+        // Recall at matched volume (D9): each of the first and last calls keeps its V most probable
+        // distinct raw facts, V the smaller of the two calls' distinct emitted facts.
+        if ranked.len()>1 {
+            let (first,last):(&RankedFacts,&RankedFacts)=(&ranked[0],&ranked[ranked.len()-1]);
+            let volume=first.len().min(last.len());
+            let recovered=|facts:&RankedFacts|facts.iter().take(volume).flat_map(|(_,(_,right))|right.iter().copied())
+                .collect::<BTreeSet<_>>().len() as u64;
+            let count=result.steps.len();
+            for (index,true_positives) in [(0,recovered(first)),(count-1,recovered(last))] {
+                let step=&mut result.steps[index];
+                (step.matched_volume_documents,step.matched_volume_facts,step.matched_volume_true_positives)=(1,volume as u64,true_positives);
+            }
         }
         result
     }
 }
+/// One call's distinct emitted raw facts `(subject, label, object)`, most probable first, each
+/// with its probability and the gold triples it recovers.
+type RankedFacts=Vec<((usize,usize,usize,usize,usize),(f64,BTreeSet<[usize;3]>))>;
 
 /// Documents with steps, grouped by canonical document hash.
 fn clusters<'a>(documents:impl IntoIterator<Item=&'a DiffusionDocument>)->Vec<Vec<&'a DiffusionDocument>>{
@@ -185,7 +229,7 @@ pub(super) fn report<'a>(documents:impl IntoIterator<Item=&'a DiffusionDocument>
     }
     let paired=totals.first_key_value().zip(totals.last_key_value()).filter(|((first,_),(last,_))|first!=last).map(|((&first,a),(&last,b))|{
         let groups=clusters.iter().filter(|docs|docs.iter().all(|d|d.steps.iter().any(|s|s.step==first)&&d.steps.iter().any(|s|s.step==last))).collect::<Vec<_>>();
-        let mut rng=StdRng::seed_from_u64(seed);let mut draws:[Vec<f64>;5]=std::array::from_fn(|_|Vec::with_capacity(samples));
+        let mut rng=StdRng::seed_from_u64(seed);let mut draws:[Vec<f64>;6]=std::array::from_fn(|_|Vec::with_capacity(samples));
         for _ in 0..samples{
             let mut pair=[OutputStep::default(),OutputStep::default()];
             for _ in 0..groups.len(){for document in groups[rng.random_range(0..groups.len())]{
@@ -197,7 +241,7 @@ pub(super) fn report<'a>(documents:impl IntoIterator<Item=&'a DiffusionDocument>
             }
         }
         let mut differences=BTreeMap::new();
-        let names=["judged_only_precision","recall","f1"].into_iter().chain(GOLD_LOG_P);
+        let names=["judged_only_precision","recall","f1"].into_iter().chain(GOLD_LOG_P).chain(["matched_volume_recall"]);
         for ((name,mut values),(last,first)) in names.zip(draws).zip(b.metrics().into_iter().zip(a.metrics())){
             values.sort_by(f64::total_cmp);
             differences.insert(name,match (last,first){
@@ -211,7 +255,7 @@ pub(super) fn report<'a>(documents:impl IntoIterator<Item=&'a DiffusionDocument>
     json!({"per_step":step_table(&clusters,samples,seed),
         "by_source":sources.into_iter().map(|(source,documents)|(source,step_table(&self::clusters(documents),samples,seed))).collect::<BTreeMap<_,_>>(),
         "paired_first_last":paired,"bootstrap":{"samples":samples,"seed":seed,"unit":"canonical document hash clusters; paired first/last draws; per-step gold log-probability intervals resample the same clusters"},
-        "semantics":"slot outputs and distinct raw facts are separate; judged triples deduplicated per document; unknown endpoints/pairs remain unjudged even on ReDocRED; precision is judged-only, never annotation-complete; fixed target is the complete gold alternative event at the slot assigned on step one, unchanged across steps (fixed_target_gold_log_p); rematched_gold_log_p scores the same gold facts at training's one-to-one matching re-run on each step's frame, so a fact whose probability moves to another slot is not counted as lost, and rematched_moved_targets counts facts whose re-matched slot differs from the step-one slot; bootstrap covers documents, not checkpoint uncertainty"})
+        "semantics":"every call reads facts by their inclusion probability under that call's circuit and count node, averaged over the independent trajectories, with the same threshold and constraints (design §24.3; D9 keeps first and last calls side by side); slot outputs and distinct raw facts are separate; judged triples deduplicated per document; judged_emitted_facts and unjudged_emitted_facts count emitted facts per source in by_source; unknown endpoints/pairs remain unjudged even on ReDocRED; precision is judged-only, never annotation-complete; matched_volume_recall compares the first and last calls at the same per-document distinct-fact volume V (the smaller of the two calls' distinct emitted raw facts, each call keeping its V most probable); valid_unique_facts_per_sampled_positive_slot divides the distinct legal facts proposed so far by all trajectories by their summed drawn counts; fixed target is the complete gold alternative event at its source-order prefix slot, unchanged across steps (fixed_target_gold_log_p); rematched_gold_log_p scores the same gold facts at a one-to-one matching re-run on each step's frame (diagnostic only; training uses the source order), so a fact whose probability moves to another slot is not counted as lost, and rematched_moved_targets counts facts whose re-matched slot differs from the source-order slot; both are single-trajectory slot quantities of trajectory 0, not the readout; bootstrap covers documents, not checkpoint uncertainty or trajectory seeds"})
 }
 
 #[cfg(test)]

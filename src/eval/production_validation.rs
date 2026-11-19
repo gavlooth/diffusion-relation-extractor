@@ -233,9 +233,8 @@ mod tests {
             }).collect()}],
             sampler:Vec::new(),
             projection:vec![GoldProjectionStep{step:final_step,triple:[4,1,7],legal_representable:true,
-                valid_proposal_present:false,beats_empty:false,best_positive_in_some_slot:false,
-                no_non_gold_tie_in_some_best_slot:false,selected:false,best_exact_tuple_probability:None,
-                best_slot_log_odds:None,loss_reason:Some("proposal_missing")}]};
+                valid_proposal_present:false,inclusion_probability:None,above_threshold:false,selected:false,
+                loss_reason:Some("proposal_missing")}]};
         let expected=serde_json::to_value(&likelihood).unwrap();
         let mut measured=step_document(Counts{tp:1,..Default::default()},vec![(1,[0,0,1]),(final_step,[1,0,0])]);
         measured.id="serialization-gold".into();measured.language="fr".into();measured.seconds=2.0;

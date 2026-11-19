@@ -10,7 +10,7 @@ Only the integration owner builds the settled caller migration. On Spark reuse `
 
 ```sh
 taskset -c 0-4,10-14 cargo build --release --features cuda \
-  --bin prod_train --bin eval_modes --bin extract --bin migrate_soft_diffusion
+  --bin prod_train --bin eval_modes --bin extract --bin convert_bundle
 taskset -c 0-4,10-14 cargo test --release --features cuda \
   -p dre-relations -p diffusion-relation-extractor --lib --no-run
 ```
@@ -19,7 +19,7 @@ Run from that source directory so `cubecl.toml` is applied. Build before pausing
 
 ## Explicit current inputs
 
-There is no safe current checkpoint/options default. Supply a current v8 raw bundle with compatible Adam and saved options. Native v7 bundles require `migrate_soft_diffusion --source OLD --output NEW --source-kind empty-depth-bias`; all old parameters, Adam moments/clocks and resume bytes remain exact, while only the four depth unaries and their moments start at0. A v6 bundle needs explicit separate-output architecture conversion. Native resume never resets learned gamma or moments. Averaged initialization has explicitly fresh optimizer state.
+There is no safe current checkpoint/options default. Supply a current bundle with compatible Adam and saved options; an older stopped bundle goes through `convert_bundle` (README, Checkpoint conversion). Native resume never resets learned gamma or moments. Averaged initialization has explicitly fresh optimizer state.
 
 ```sh
 bun scripts/integration_suite.mjs \

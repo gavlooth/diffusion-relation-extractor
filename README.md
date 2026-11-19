@@ -65,7 +65,7 @@ Full multi-identity provided diagnostics are not part of this change. Local chec
 
 ### Terminal output
 
-Final inference filters source/schema legality and selects compatible retained circuit candidates against EMPTY under document constraints. Legal alternatives remain available when another conflicts; exact and learned SameEntity/Duplicate checks do not invent labels or spans. A fact competes using its maximum final event-versus-EMPTY log odds across slots, not a sum of repeated proposals. Deterministic ties prefer EMPTY, then raw identity. Solver limits and approximation are reported; exactness is over the available pool, not the full source tuple domain. Public `raw_score` is the winning slot's circuit event probability, not calibrated correctness; diagnostic `candidate_score` is slot event logP, not a separate energy. Tuple-conditioned evidence is separate from state feedback.
+Final inference reads every candidate fact (the union of the legal facts proposed by any of the `readout_trajectories` independent reverse trajectories) by its inclusion probability: the probability that the canonical fact occurs anywhere in the document under the final circuit with its count node, averaged over the trajectories in probability space ([design §24.3](docs/true_soft_diffusion_design.md)). A fact is emitted when that probability exceeds `inclusion_threshold` (0.5, to be re-measured), subject to source/schema legality and document constraints; when constraints bind, the feasible set with the largest summed margin over the threshold is chosen. Exact and learned SameEntity/Duplicate checks do not invent labels or spans; repeated proposals do not add probability; ties keep the smaller raw fact. Solver limits and approximation are reported; exactness is over the available candidates, not the full source tuple domain. Public `raw_score` and `fact_probability` are the inclusion probability under the model, not calibrated correctness. Tuple-conditioned evidence is separate from state feedback.
 
 Training and proposed extraction build SameEntity mentions from the same raw-span overlap convention, not from a pointer's interchangeable token-edge representation. A nonempty token cover must overlap the mention strictly; all normalization-overlapping covers are included. Empty byte-fallback covers inside the mention (including its start, excluding its end) are included as part of the character's token sequence. Thus `b` at `[1,2)` in `ab` with covers `[(0,1),(1,2)]` uses token interval `[1,2)`, never the preceding token.
 
@@ -150,24 +150,9 @@ systemctl --user daemon-reload
 systemctl --user start dre-shared-scorer-20261101.service
 ```
 
-### Historical checkpoint boundary and dataset label conversion
+### Checkpoint conversion
 
-The following v8→v9 capacity-conversion details are historical. True-diffusion conversion instead validates actual source identity and tensor shapes, writes a new destination, preserves compatible model/Adam/cursor state and resets incomparable selection scores; it is a warm start under a new objective, not exact old-objective continuation.
-
-The native-loading sentence and capacity-converter command below describe only that historical v9 source. They do not load or create current Gaussian modelv10; current conversion verifies the frozen sourcev9 and writes a separate modelv10 destination without widening encoder640/head512.
-
-Historical v9 native loading was strict: model `multilingual_semantic_relation_soft_diffusion_z16_v9`, learned-output policy `text_conditioned_relation_definition_projection_v9`, objective `document_corrupted_gold_detached_prefix_denoising_v5`, RNG `document_occurrence_step_slot_sample_corruption_depth_v3` and selection `gpu_circuit_final_event_empty_log_odds_v5`. The head policy was already v9 in the width512 v8 model and did not change with encoder growth.
-
-The explicit capacity converter writes a separate bundle outside the immutable native v8 source:
-
-```sh
-cargo run --release --features cuda --bin migrate_soft_diffusion -- \
-  --source V8_BUNDLE --output NEW_V9_BUNDLE --source-kind capacity-growth
-```
-
-Old encoder submatrices retain their coordinates, except the declared normalization/gate rescaling and wavelet band-major scatter. Unchanged tensors, the learned head/EMPTY biases, IDs, loader/RNG/schedule and raw resume remain exact. Scaled coordinates carry covector Adam moments `m/c`, `v/c²`; added coordinates have zero moments with inherited tensor clocks, while the new residual-bank parameter starts at clock0. This preserves the initial function in real arithmetic, not bit-identical CUDA reductions or future AdamW trajectories. Native payload/reload and small actual-CUDA checks are separate from quality. Historical v6/v7 converters and their evidence describe earlier migrations; they are not width640 continuation instructions.
-
-The separate dataset-label metadata converter, `migrate_dataset_labels`, changes audited ontology/output-schema metadata and `resume.loader.labels` in a new bundle, preserving compatible learned payloads and every other resume value. It is not an architecture compatibility reader or a replacement for `migrate_soft_diffusion`. Historical v6 dataset-conversion commands and measurements do not authorize continuation of this new model.
+One converter binary, `convert_bundle`, brings a stopped bundle to the current model: `convert_bundle add-count-network BUNDLE SEED` adds the H049 count network in place, and `convert_bundle current BUNDLE NEW_DIR` writes a new bundle with the exact Gaussian evidence, self-conditioning projections and the inclusion-probability readout (design §7, §24.3). The historical v6–v9 capacity, empty-depth, dataset-label and loss-weight converters are removed; their records in `experiments/` describe earlier migrations and do not apply to the current model.
 
 
 ### Training and native resume
