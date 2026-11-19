@@ -25,12 +25,13 @@ pub(super) enum DenoisingMetric {
     PrefixConfidentErrorsRemaining, Count,
 }
 /// Logged per-update sums divided by logical documents. `completion_entropy` is the sampled
-/// whole-document -log r of the one completion actually drawn per direct-branch document, not a
-/// per-slot or exact entropy. `complete_ce` and `complete_minus_observed_ce` cover only the
-/// direct-branch documents whose complete document is scored (exhaustive sources, H051); the
-/// difference includes the cost of naming one gold mention alternative. `direct_complete_loss`
-/// is 2(K*complete CE + log r) on those documents and `direct_observed_loss` is 2K*observed CE on
-/// direct-branch partial documents; their sum is the direct-branch loss.
+/// whole-document -log r of the one completion actually drawn per direct-branch exhaustive document
+/// (partial documents draw none), not a per-slot or exact entropy. `complete_ce` and
+/// `complete_minus_observed_ce` cover only the direct-branch documents whose complete document is
+/// scored (exhaustive sources); the difference includes the cost of naming one gold mention
+/// alternative. `direct_complete_loss` is 2(K*complete CE + log r) on those documents and
+/// `direct_observed_loss` is K*observed CE on partial documents (always direct, design §24.2);
+/// their sum is the direct-branch loss.
 const METRIC_NAMES: [&str; DenoisingMetric::Count as usize] = [
     "main_objective", "known_targets", "invalid_draws", "total_draws", "coverage_loss",
     "negative_tuple_complement_loss", "same_entity_loss", "duplicate_loss", "evidence_loss",
@@ -91,8 +92,8 @@ pub(super) fn denoising_values_report<T: Copy + Into<f64>>(v: &[T]) -> Value {
 
 pub(super) fn denoising_report(values: &[f64; JOINT_METRIC_VALUES]) -> Value {
     json!({"denoising_pass": denoising_values_report(values),
-        "main_objective_semantics": "document mean; direct Bernoulli half: 2*(K*complete canonical document CE + frozen log r) on exhaustive documents and 2*K*observed canonical event CE on partial documents (H051 observed-event surrogate, not the section 6 bound); own Bernoulli half: 2*observed canonical document CE; not an exact ELBO",
-        "completion_semantics": "detached all-hidden whole-document circuit conditioned jointly on B with gold facts on the prefix in fixed source order; canonical aliases and shared root summed; unknown slots sampled, not asserted as EMPTY",
+        "main_objective_semantics": "document mean; exhaustive documents: direct Bernoulli half 2*(K*complete canonical document CE + frozen log r), own Bernoulli half 2*observed canonical document CE; partial documents: always direct, K*observed canonical event CE at the projected state (labelled slots only, count unobserved; design section 24.2, not the section 6 bound); not an exact ELBO",
+        "completion_semantics": "exhaustive documents only: detached all-hidden whole-document circuit conditioned jointly on B with gold facts on the prefix in fixed source order and C = L; canonical aliases and shared root summed; partial documents draw no completion",
         "field_components": ["R", "SS", "SE", "OS", "OE"],
         "field_time_coordinates": ["j/K", "a", "sigma"],
         "training_passes": "one detached all-hidden completion call with 40 auxiliary proposals per slot (no gold matching); sampled actual reverse prefix; exactly one attached denoiser pass",

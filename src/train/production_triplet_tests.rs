@@ -694,7 +694,52 @@ fn execute_rollout(model:&RelationExtractor,config:&RelationExtractorConfig,exam
     let relations=model.encode_relations(&tokenizer,&config.ontology.relations,device).unwrap();
     device.seed(5017);
     let network=crate::train::count_network::CountNetwork::initial(crate::train::count_network::feature_width(&config),dre_relations::triplet_head::DOCUMENT_STATES,5017);
-    rollout(model,config,examples,&physical,0,5017,0,layout,encoded,relations,tokens,&network,lifecycle).unwrap()
+    rollout(model,config,examples,&physical,0,5017,5017,0,layout,encoded,relations,tokens,&network,lifecycle).unwrap()
+}
+
+/// Every value the attached pass produces: loss, metrics and all parameter gradients.
+fn rollout_values(model:&RelationExtractor,result:&JointObjective)->Vec<f32>{
+    struct Collect<'a>{gradients:&'a GradientsParams,values:Vec<f32>}
+    impl ModuleVisitor for Collect<'_>{fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>){
+        if let Some(gradient)=self.gradients.get::<D>(param.id){self.values.extend(host(gradient.flatten::<1>(0,D-1)));}
+    }}
+    let mut collect=Collect{gradients:result.gradients.as_ref().expect("attached gradients"),values:host(result.total.clone().inner())};
+    collect.values.extend(host(result.denoising_metrics.clone().inner().flatten::<1>(0,1)));
+    model.visit(&mut collect);
+    collect.values
+}
+
+/// Design §24.2: on a partial document no tensor that reaches the model depends on a completion
+/// draw. Changing only the completion stream leaves the loss, every logged metric and every
+/// parameter gradient bit-identical, over all four training updates' time draws.
+#[test]
+fn partial_documents_do_not_depend_on_completion_draws_cube_cpu(){
+    let device=Device::cpu().autodiff();
+    let (mut example,config)=rollout_fixture();
+    example.record.source="redfm".into();
+    let model=tiny_model(&config,&device);
+    let tokens=example.tokenized.len();
+    let width=model.denoiser.relation_mask.val().dims()[0];
+    let (tokenizer,_)=dre_text::SentencePieceTokenizer::load(&crate::fixture_tokenizer_config()).unwrap();
+    let relations=model.encode_relations(&tokenizer,&config.ontology.relations,&device).unwrap();
+    let network=crate::train::count_network::CountNetwork::initial(crate::train::count_network::feature_width(&config),dre_relations::triplet_head::DOCUMENT_STATES,5017);
+    let physical=PlannedMicrobatch{placement:vec![vec![0]],tokens,slots_per_row:2,oversized_document:false};
+    let examples=[example];
+    let run=|update:usize,completion:u64|{
+        let layout=BatchLayout::new(DocumentLayout::packed(vec![vec![tokens]],tokens),&device);
+        let source=|phase:f32|Tensor::<3>::from_data(TensorData::new((0..tokens*width)
+            .map(|index|(index as f32*0.17+phase).sin()).collect::<Vec<_>>(),[1,tokens,width]),&device).require_grad();
+        let encoded=dre_encoder::EncoderOutput{h_early:source(0.1),h_final:source(0.7),relays_final:Tensor::zeros([1,16,4,width],&device)};
+        let result=rollout(&model,&config,&examples,&physical,update,5017,completion,0,layout,encoded,relations.clone(),tokens,&network,
+            GradientLifecycle::Streaming).unwrap();
+        assert_eq!(result.count.completion_count,0.0,"a partial document draws no completion");
+        rollout_values(&model,&result)
+    };
+    for update in 0..4 {
+        let values=run(update,5017);
+        assert!(values.iter().all(|value|value.is_finite()));
+        assert_eq!(values,run(update,99),"update {update}: a completion draw reached the model");
+    }
 }
 #[cfg(feature="cuda")]
 #[test]
@@ -1298,7 +1343,7 @@ fn gpu_sampled_pool_real_rollout_and_extraction() {
     let encoded = model.encode(&input, &layout);
     let relations=model.encode_relations(&tokenizer,&config.ontology.relations,&device).unwrap();
     let network=crate::train::count_network::CountNetwork::initial(crate::train::count_network::feature_width(&config),dre_relations::triplet_head::DOCUMENT_STATES,5183);
-    let mut result = rollout(&model, &config, &examples, &physical, 0, 5183, 0,
+    let mut result = rollout(&model, &config, &examples, &physical, 0, 5183, 5183, 0,
         layout, encoded, relations, tokens, &network, GradientLifecycle::Streaming).unwrap();
     let total = host(result.total.inner())[0];
     assert!(total.is_finite(),"a sampled entropy-corrected direct term need not itself be a likelihood bound");
@@ -1477,7 +1522,7 @@ fn semantic_streamed_pair_context_and_definition_adjoints_real_production_rollou
         };
         let relations=model.encode_relations(&tokenizer,&config.ontology.relations,&device).unwrap();
         let network=crate::train::count_network::CountNetwork::initial(crate::train::count_network::feature_width(&config),dre_relations::triplet_head::DOCUMENT_STATES,5399);
-        rollout(&model,config,&examples,&physical,0,5399,0,layout,encoded,relations,tokens,&network,lifecycle).unwrap()
+        rollout(&model,config,&examples,&physical,0,5399,5399,0,layout,encoded,relations,tokens,&network,lifecycle).unwrap()
     };
     for count in [2,3]{
         let mut config=base_config.clone();
@@ -1859,9 +1904,11 @@ fn source_false_flow_seeds_preserve_present_group_and_logical_document_means() {
 }
 
 /// Sources of the two documents of the count-objective fixture. A (clean count 2, time 5) is drawn
-/// on the direct branch and B (one gold fact, time 8) on the own branch. An exhaustive A has two
-/// gold facts and its complete document is scored with log r = `LOG_R`; a partial A has one gold
-/// fact and its observed event is scored (H051). A's first gold slot carries two alternatives.
+/// on the direct branch; B (one gold fact, time 8) on the own branch when exhaustive and on the
+/// direct term when partial (partial documents have no own branch, design §24.2). An exhaustive A
+/// has two gold facts and its complete document is scored with log r = `LOG_R`; a partial A has one
+/// gold fact. A partial document keeps its count at H and materialises exactly its labelled slots,
+/// corrupted at its time from their first alternative. A's first gold slot carries two alternatives.
 #[derive(Clone,Copy,Debug)]
 struct CountRoles {a_exhaustive:bool,b_exhaustive:bool}
 const PARTIAL_DIRECT:CountRoles=CountRoles{a_exhaustive:false,b_exhaustive:true};
@@ -1884,8 +1931,9 @@ fn enumerated_observed_nll(inputs:&CountInputs,alternatives:&[Vec<Vec<f64>>],min
 /// One H049 attached pass of documents A and B (`CountRoles`) on `packed` (one row) or separate
 /// rows; separate rows have different slot-set sizes, so row 1 carries padding owners. Checks each
 /// document's observed NLL against the enumeration, the direct and own loss values against the
-/// H051 objective, the count network's gradient against the enumerated observed-event gradient
-/// of the exhaustive documents alone (H050), and the intrinsic flows against autodiff.
+/// objective (partial documents: K/N times the observed NLL at the projected state), the count
+/// network's gradient against the enumerated observed-event gradient of the exhaustive documents
+/// alone (H050), and the intrinsic flows against autodiff.
 fn count_objective_case(head:&TripletDenoiser,device:&Device,packed:bool,roles:CountRoles)->CountCase{
     const WIDTH:usize=4;
     let token=|document:usize,position:usize|(0..WIDTH).map(move|k|((document*7+position*3+k) as f32*0.41).sin());
@@ -1911,18 +1959,21 @@ fn count_objective_case(head:&TripletDenoiser,device:&Device,packed:bool,roles:C
     let mut counts=(0..rows).map(|_|Vec::new()).collect::<Vec<Vec<DocumentCount>>>();
     for (index,&(row,_,_)) in documents.iter().enumerate() {
         let mut count=DocumentCount::hidden(3,vec![0.3*(index as f32+1.0);WIDTH],2,keys[index]).unwrap();
-        count.state=count.state.corrupt(clean[index],times[index],&mut CountRandom::new(keys[index],9,COUNT_CORRUPTION_PURPOSE,times[index])).unwrap();
+        if exhaustive[index] {
+            count.state=count.state.corrupt(clean[index],times[index],&mut CountRandom::new(keys[index],9,COUNT_CORRUPTION_PURPOSE,times[index])).unwrap();
+        }
         counts[row].push(count);
     }
-    // As in production, the attached set reaches C only where the complete document is scored.
+    // As in production, the attached set reaches C only where the complete document is scored; a
+    // partial document materialises exactly its L labelled slots with its count at H.
     let scored=[if roles.a_exhaustive {clean[0]} else {facts[0]},facts[1]];
     let sizes=documents.iter().enumerate().fold((0..rows).map(|_|Vec::new()).collect::<Vec<Vec<SetSize>>>(),|mut sizes,(index,&(row,document,_))|{
-        let size=SetSize::of(&counts[row][document].state);sizes[row].push(SetSize{size:size.size.max(scored[index]),..size});sizes});
+        let size=SetSize::of(&counts[row][document].state);
+        sizes[row].push(if exhaustive[index] {SetSize{size:size.size.max(scored[index]),..size}}
+            else {SetSize{size:size.size.max(facts[index]),materialised:facts[index]}});sizes});
     let sets=set_source.sets(sizes).unwrap();
-    let state=sets.hidden_state(&set_source).unwrap();
     let relations=relation_vectors(2,WIDTH,device);
     let cache=head.prepare(context.h_final.clone(),context.h_final.clone(),&layout);
-    let step=head.step(&sets.plan,&sets.slots,&cache,&sets.context,&relations,&sets.domains,&state,&sets.reference,None).unwrap();
     let fact=|row:usize,document:usize,subject:(usize,usize),object:(usize,usize)|{
         let mut alternatives=BTreeSet::new();
         for s in sets.context.span_endpoints(row,document,subject.0,subject.1){for o in sets.context.span_endpoints(row,document,object.0,object.1){
@@ -1942,6 +1993,18 @@ fn count_objective_case(head:&TripletDenoiser,device:&Device,packed:bool,roles:C
     for (&(row,document,_),slots) in documents.iter().zip(&gold_slots) {
         for (slot,alternatives) in slots.iter().enumerate() {gold.push(sets.owner(row,document,slot).unwrap(),alternatives,false);}
     }
+    // The shown state: a partial document's labelled slots at its time; every other slot at H.
+    let mut shown=vec![None;sets.owners()];let mut shown_times=vec![TRAINING_TIMES;sets.owners()];
+    let mut shown_keys=(0..rows).map(|_|Vec::new()).collect::<Vec<Vec<u64>>>();
+    for (index,(&(row,document,_),slots)) in documents.iter().zip(&gold_slots).enumerate() {
+        shown_keys[row].push(keys[index]);
+        if exhaustive[index] {continue;}
+        for (slot,alternatives) in slots.iter().enumerate() {
+            let owner=sets.owner(row,document,slot).unwrap();shown[owner]=Some(assignment(&alternatives[0]));shown_times[owner]=times[index];
+        }
+    }
+    let state=FieldState::corrupt(&sets.plan,&sets.domains,&sets.reference,2,0,&shown,&shown_times,&shown_keys,9,44).unwrap();
+    let step=head.step(&sets.plan,&sets.slots,&cache,&sets.context,&relations,&sets.domains,&state,&sets.reference,None).unwrap();
     // X of an exhaustive A: the first alternative of each gold slot (C = L).
     let mut direct=vec![None;sets.owners()];
     if roles.a_exhaustive {
@@ -1950,13 +2013,14 @@ fn count_objective_case(head:&TripletDenoiser,device:&Device,packed:bool,roles:C
     let (complete,complete_bytes)=step.positive_raw_events(&direct,&sets.reference).unwrap();
     let terms=[count::CountTerm{row:a.0,document:a.1,direct:true,complete:roles.a_exhaustive.then_some((clean[0],LOG_R)),
             facts:facts[0],exhaustive:exhaustive[0]},
-        count::CountTerm{row:b.0,document:b.1,direct:false,complete:None,facts:facts[1],exhaustive:exhaustive[1]}];
+        count::CountTerm{row:b.0,document:b.1,direct:!exhaustive[1],complete:None,facts:facts[1],exhaustive:exhaustive[1]}];
     let network=CountNetwork::initial(WIDTH,step.prepared().root_states(),5);
     let mut update=crate::train::count_network::CountUpdate::default();
     let gold_tensors=gold.tensors(device);
     let objective=count::count_objective(&step,&sets,&terms,&counts,&network,(&complete,&complete_bytes),
         (&gold_tensors,&gold.bytes),2,true,&mut update).unwrap();
-    // Enumerated reference (share 2/N = 1): single-alternative event factors scored one by one.
+    // Enumerated reference (share 2/N = 1 on exhaustive, 1/N = 1/2 on partial documents):
+    // single-alternative event factors scored one by one.
     // Raw alternatives that name the same canonical source value are one event, scored once.
     let roots=step.prepared().root_states();let steps=TRAINING_TIMES as f64;
     let factor=|row:usize,document:usize,slot:usize,alternative:&RawAlternative|{
@@ -1983,7 +2047,11 @@ fn count_objective_case(head:&TripletDenoiser,device:&Device,packed:bool,roles:C
         let observed=enumerated_observed_nll(inputs,&alternatives,event.min,event.max);
         let values=objective.values[index];
         assert!((values.observed-observed).abs()<=1e-5*(1.0+observed.abs()),"{roles:?} document {index}: observed NLL {} != enumeration {observed}",values.observed);
-        let weight=if term.direct {steps} else {1.0};
+        if !term.exhaustive {
+            assert_eq!(inputs.materialised(),term.facts,"a partial document materialises exactly its labelled slots");
+            assert!(inputs.count_evidence.iter().all(|&value|value==inputs.count_evidence[0]),"a partial document's count has no observation");
+        }
+        let weight=(if term.exhaustive {1.0} else {0.5})*(if term.direct {steps} else {1.0});
         match term.complete {
             Some((clean,log_r))=>{
                 let prefix=alternatives.iter().map(|slot|slot[0].clone()).collect::<Vec<_>>();

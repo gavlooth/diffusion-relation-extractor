@@ -215,11 +215,7 @@ pub(crate) struct GoldLikelihoodRun<'a> {
 pub(crate) fn canonical_gold_prefix(config: &RelationExtractorConfig, example: &ProductionExample,
     context: &SourcePointerContext, capacity: usize) -> Result<Vec<FieldAssignment>, String> {
     let document = Document { example: 0, row: 0, document: 0, first_token: 0, queries: 0..capacity };
-    Ok(gold_triplets(example, config, context, &document)?.iter().map(|target| {
-        let alternative = &target.alternatives[0];
-        FieldAssignment { relation: target.label, endpoints: std::array::from_fn(|field|
-            PointerEndpoint { token: alternative.tokens[field + 1], byte_offset: alternative.bytes[field] }) }
-    }).collect())
+    Ok(gold_triplets(example, config, context, &document)?.iter().map(GoldTriplet::representative).collect())
 }
 
 impl<'a> GoldLikelihoodRun<'a> {

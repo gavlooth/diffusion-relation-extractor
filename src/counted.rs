@@ -137,13 +137,15 @@ impl DocumentCount {
 }
 
 /// Count-node inputs of every document at this call: slot masses read from `frame` on `sets`,
-/// κ from the count network and the exact count evidence log Z_c. `[row][document]`.
+/// κ from the count network and the exact count evidence log Z_c. `[row][document]`. The slots read
+/// are the set's materialised prefix: M(c_j) of the count state, or the labelled prefix of a
+/// partial training document whose count is unobserved (design §24.2).
 pub(crate) fn count_inputs(frame:&TripletStep,sets:&SlotSets,counts:&[Vec<DocumentCount>],network:&CountNetwork)
     ->Result<Vec<Vec<CountInputs>>,String> {
     let slots=frame.count_slots(&sets.reference,&sets.logical_ids)?;
     if slots.len()!=counts.len()||slots.iter().zip(counts).any(|(a,b)|a.len()!=b.len()) {return Err("count inputs need one count field per document".into());}
-    slots.iter().zip(counts).map(|(row,counts)|row.iter().zip(counts).map(|(slots,count)|{
-        if slots.positive.len()!=count.state.materialised() {return Err("count readout differs from the count state's materialised slots".into());}
+    slots.iter().zip(counts).zip(&sets.sizes).map(|((row,counts),sizes)|row.iter().zip(counts).zip(sizes).map(|((slots,count),size)|{
+        if slots.positive.len()!=size.materialised {return Err("count readout differs from the set's materialised slots".into());}
         let kappa=network.kappa(&count.input(),count.state.capacity())?;
         slots.inputs(kappa,count.state.soft_log())
     }).collect()).collect()
