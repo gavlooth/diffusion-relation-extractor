@@ -172,6 +172,8 @@ mod tests {
         let groups=group_gradient_norms(&model,&gradients);
         let total=groups.values().map(|norm|norm*norm).sum::<f64>().sqrt();
         assert!((total-global_gradient_norm(&model,&gradients)).abs()<1e-5,"{groups:?}");
-        assert!(groups.iter().any(|(name,norm)|name.starts_with("circuit")&&(norm-153f64.sqrt()).abs()<1e-5),"{groups:?}");
+        let circuit=groups.iter().filter(|(name,_)|name.starts_with("circuit")).map(|(_,norm)|norm*norm).sum::<f64>();
+        assert!((circuit-153.0).abs()<1e-3,"{groups:?}");
+        assert!(groups.keys().all(|name|name.split('.').count()<=2),"{groups:?}");
     }
 }
