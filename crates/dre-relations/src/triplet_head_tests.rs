@@ -630,6 +630,17 @@ fn gpu_sampled_pool_smoke() {
     soft_byte_evidence_gradients(&device);
 }
 
+/// GPU form of T4, T5, T7, T8 and the λ/κ gradients (design §D5).
+#[test]
+#[ignore="GPU backend; requires DRE_TEST_GPU=1"]
+fn gpu_soft_mask_input_conditional_scores_and_gradients() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
+    let device=dre_core::gpu_device();device.seed(731);
+    soft_mask_input(&device);
+    conditional_scores(&device);
+    circuit_likelihood_gradients(&device);
+}
+
 #[test]
 #[ignore="GPU backend; requires DRE_TEST_GPU=1"]
 fn gpu_soft_byte_evidence_smoke() {
