@@ -151,7 +151,7 @@ pub fn save_production_bundle(root: &Path, name: &str, model: &RelationExtractor
     if !matches!(name, "latest" | "best") { return Err(BundleError::Format("invalid production bundle destination".into())); }
     resume.validate().map_err(BundleError::Format)?;
     if resume.selection_score_identity.as_deref()!=Some(crate::config::SELECTION_POLICY) {
-        return Err(BundleError::Format("Gaussian training bundles require the new selection identity; previous best/latest values are provenance only".into()));
+        return Err(BundleError::Format("training bundles require the current selection identity; previous best/latest values are provenance only".into()));
     }
     if name == "best" && resume.best_f1.is_none() {
         return Err(BundleError::Format("best requires triplet extraction validation selection".into()));

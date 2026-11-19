@@ -213,167 +213,216 @@ fn fresh_native_save_records_unused_neural_adam_without_fabricating_state() {
         parameter["optimizer"]=="unused_neural_no_adam"||parameter["optimizer"]=="intrinsic_eq9_no_state"));
 }
 
-/// A native bundle in its stored pre-count form (as H043 start-7992: no count network, learned
-/// evidence strength and confidence gate with trained Adam state, no self-conditioning projections,
-/// the half direct/own objective, the slot log-odds selection and no readout settings) converts in
-/// one path into a new bundle that loads strictly: the count network is at the feature-free count
-/// law, the four families and their Adam state are gone, the projections are zero with zero
-/// moments and a zero local clock, both identities are current with the readout's trajectory
-/// count and no threshold, every other weight, moment, clock and member is unchanged, the source is
-/// unchanged, and a second conversion is refused.
-#[test]
-fn current_conversion_keeps_every_other_state_and_loads_strictly() {
-    const SOURCE_OBJECTIVE_V6:&str="document_proper_clean_ce_k_completion_entropy_half_direct_own_v6";
-    const SOURCE_SELECTION_V6:&str="gpu_final_canonical_event_empty_log_odds_total160_v6";
-    let root=Root::new();
-    let (_,config)=fixture_config();
-    let source=native_bundle(&root.0,3);
-    // The pre-change inventory: the same bundle without the projections, plus the four families
-    // with trained Adam state, under the old objective identity.
-    let mut manifest=closed_bundle(&source).unwrap();
+const GAUSSIAN_IDENTITIES:[(&str,&str);5]=[("state_policy","canonical_raw_boundary_none_inactive_centered_y_log_simplex_v1"),
+    ("forward_policy","support_calibrated_gaussian_markov_terminal_erasure_v1"),("reverse_policy","whole_document_clean_joint_gaussian_bridge_mixture_v1"),
+    ("completion_policy","frozen_hidden_canonical_joint_completion_with_entropy_v1"),("report_policy","actual_noise_calls_fixed_document_targets_first_last_v1")];
+const GAUSSIAN_TIME:&str="five_semantic_fields_j_a_sigma_silu15_64_2h_v1";
+const GAUSSIAN_OBJECTIVE:&str="document_k_complete_or_observed_ce_completion_entropy_one_lag_self_conditioning_v7";
+const PRE_COUNT_OBJECTIVE:&str="document_proper_clean_ce_k_completion_entropy_half_direct_own_v6";
+const PRE_COUNT_SELECTION:&str="gpu_final_canonical_event_empty_log_odds_total160_v6";
+
+/// Replace the parameters `remove` names (with their Adam state) by `add`, each with trained Adam
+/// state at local clock 3, and rewrite the optimizer receipt. Returns the new parameter IDs.
+fn swap_families(source:&Path,remove:&dyn Fn(&str)->bool,add:&[(&str,Vec<usize>)])->Vec<u64> {
     let reader=Reader::from_file_exact(source.join(WEIGHTS_FILE)).unwrap();
-    let (metadata,scalars)=(reader.metadata().clone(),reader.scalars().clone());let mut weights=reader.into_tensors().unwrap();
-    let projection_ids:BTreeSet<_>=weights.iter().filter(|tensor|SELF_CONDITIONING.contains(&tensor.name.as_str()))
-        .map(|tensor|tensor.param_id.unwrap()).collect();
-    assert_eq!(projection_ids.len(),3);
-    weights.retain(|tensor|!SELF_CONDITIONING.contains(&tensor.name.as_str()));
-    let mut used:BTreeSet<_>=weights.iter().filter_map(|tensor|tensor.param_id).collect();
-    let ids=RETIRED.map(|_|loop {let id=ParamId::new().val();if used.insert(id) {break id;}});
-    for ((name,id),offset) in RETIRED.iter().zip(ids).zip([-0.5,2.0,1.0,0.25]) {weights.push(tensor(name,id,vec![2],offset));}
+    let (metadata,scalars)=(reader.metadata().clone(),reader.scalars().clone());
+    let mut weights=reader.into_tensors().unwrap().into_iter().map(owned_tensor).collect::<Vec<_>>();
+    let gone:BTreeSet<_>=weights.iter().filter(|tensor|remove(&tensor.name)).filter_map(|tensor|tensor.param_id).collect();
+    weights.retain(|tensor|!remove(&tensor.name));
+    let mut used:BTreeSet<_>=weights.iter().filter_map(|tensor|tensor.param_id).chain(gone.iter().copied()).collect();
+    let ids=add.iter().map(|_|loop {let id=ParamId::new().val();if used.insert(id) {break id;}}).collect::<Vec<_>>();
+    for (((name,shape),id),offset) in add.iter().zip(&ids).zip(0..) {weights.push(tensor(name,*id,shape.clone(),offset as f32*0.5-1.0));}
     write_pack(&source.join(WEIGHTS_FILE),weights,metadata,scalars).unwrap();
     let reader=Reader::from_file_exact(source.join(OPTIMIZER_FILE)).unwrap();
-    let (mut paths,mut moment_scalars)=(reader.metadata().clone(),reader.scalars().clone());let mut moments=reader.into_tensors().unwrap();
+    let (mut paths,mut moment_scalars)=(reader.metadata().clone(),reader.scalars().clone());
+    let mut moments=reader.into_tensors().unwrap().into_iter().map(owned_tensor).collect::<Vec<_>>();
     let maximum=moments.iter().any(|moment|moment.name.ends_with(".momentum.max_moment_2"));
-    let projection=|id:u64|projection_ids.contains(&id);
-    moments.retain(|moment|!moment.param_id.is_some_and(projection));
-    paths.retain(|path,_|!path.parse::<u64>().is_ok_and(projection));
-    moment_scalars.retain(|name,_|!name.split_once('.').is_some_and(|(prefix,_)|prefix.parse::<u64>().is_ok_and(projection)));
-    for (name,id) in RETIRED.iter().zip(ids) {
+    let removed=|id:u64|gone.contains(&id);
+    moments.retain(|moment|!moment.param_id.is_some_and(removed));
+    paths.retain(|path,_|!path.parse::<u64>().is_ok_and(removed));
+    moment_scalars.retain(|name,_|!name.split_once('.').is_some_and(|(prefix,_)|prefix.parse::<u64>().is_ok_and(removed)));
+    for ((name,shape),&id) in add.iter().zip(&ids) {
         paths.insert(id.to_string(),(*name).into());
-        moment_scalars.insert(format!("{id}.__rank"),Scalar::from(1usize));moment_scalars.insert(format!("{id}.momentum.time"),Scalar::from(3usize));
+        moment_scalars.insert(format!("{id}.__rank"),Scalar::from(shape.len()));moment_scalars.insert(format!("{id}.momentum.time"),Scalar::from(3usize));
         for (field,offset) in [("momentum.moment_1",0.25),("momentum.moment_2",0.5),("momentum.max_moment_2",0.5)] {
             if field=="momentum.max_moment_2"&&!maximum {continue;}
-            moments.push(tensor(&format!("{id}.{field}"),id,vec![2],offset));
+            moments.push(tensor(&format!("{id}.{field}"),id,shape.clone(),offset));
         }
     }
     write_pack(&source.join(OPTIMIZER_FILE),moments,paths,moment_scalars).unwrap();
-    super::super::production_checkpoint::write_optimizer_inventory(&source).unwrap();
-    // The stored pre-count config: old identities and no readout settings (the field set before
-    // §24.3), and no count network member.
-    let mut config_value=read_json(&source.join(CONFIG_FILE)).unwrap();
-    config_value["train"]["joint_weighting_policy"]=json!(SOURCE_OBJECTIVE_V6);
-    config_value["candidate_selection_policy"]=json!(SOURCE_SELECTION_V6);
-    config_value["model"]=json!(crate::config::PREVIOUS_TRIPLET_MODEL);
-    let guidance=config_value["guidance"].as_object_mut().unwrap();
-    assert!(guidance.remove("readout_trajectories").is_some()&&!guidance.contains_key("inclusion_threshold"));
-    write_json(&source.join(CONFIG_FILE),&config_value).unwrap();
-    manifest.ablation_switches.insert("joint_weighting_policy".into(),json!(SOURCE_OBJECTIVE_V6).to_string());
-    manifest.ablation_switches.insert("candidate_selection_policy".into(),SOURCE_SELECTION_V6.into());
-    manifest.ablation_switches.insert("model".into(),crate::config::PREVIOUS_TRIPLET_MODEL.into());
-    let count_file=crate::train::count_network::COUNT_NETWORK_FILE;
-    std::fs::remove_file(source.join(count_file)).unwrap();manifest.files.retain(|file|file.file!=count_file);
-    update_files(&source,&mut manifest,&[CONFIG_FILE,WEIGHTS_FILE,OPTIMIZER_FILE,super::super::production_checkpoint::OPTIMIZER_INVENTORY_FILE]).unwrap();
+    super::super::production_checkpoint::write_optimizer_inventory(source).unwrap();
+    ids
+}
+
+/// A native bundle in the stored Gaussian form (the diffusion-basis runs): the noise-level input
+/// and the self-conditioning projections with trained Adam state instead of the soft-mask scalars,
+/// the Gaussian identities and config keys, the Gaussian validation score identity with best and
+/// latest F1, and a trained count network in the previous format. Returns the bundle and the IDs
+/// of the Gaussian-only parameters.
+fn stored_gaussian(root:&Path)->(PathBuf,Vec<u64>) {
+    use super::super::count_network::{COUNT_NETWORK_FILE,CountNetwork};
+    use super::super::production_checkpoint::OPTIMIZER_INVENTORY_FILE;
+    let (_,config)=fixture_config();let h=config.denoiser.hidden;
+    let source=native_bundle(root,3);
+    let mut manifest=closed_bundle(&source).unwrap();
+    let families=[(TIME_FAMILIES[0],vec![15,64]),(TIME_FAMILIES[1],vec![64]),(TIME_FAMILIES[2],vec![64,2*h]),(TIME_FAMILIES[3],vec![2*h])]
+        .into_iter().chain(SELF_CONDITIONING.iter().map(|name|(*name,vec![h,h]))).collect::<Vec<_>>();
+    let ids=swap_families(&source,&|name|NEW_FAMILIES.iter().any(|prefix|name.starts_with(prefix)),&families);
+    let mut value=read_json(&source.join(CONFIG_FILE)).unwrap();
+    value["model"]=json!(GAUSSIAN_MODEL);manifest.ablation_switches.insert("model".into(),GAUSSIAN_MODEL.into());
+    for (key,identity) in GAUSSIAN_IDENTITIES {value[key]=json!(identity);manifest.ablation_switches.insert(key.into(),identity.into());}
+    value["time_policy"]=json!(GAUSSIAN_TIME);
+    value["train"]["joint_weighting_policy"]=json!(GAUSSIAN_OBJECTIVE);
+    assert!(value["train"].as_object_mut().unwrap().remove("soft_mask_probability").is_some()
+        &&value["train"]["optimizer"].as_object_mut().unwrap().remove("soft_mask_learning_rate").is_some());
+    write_json(&source.join(CONFIG_FILE),&value).unwrap();
+    manifest.ablation_switches.insert("joint_weighting_policy".into(),json!(GAUSSIAN_OBJECTIVE).to_string());
+    manifest.ablation_switches.insert("selection_policy".into(),STORED_SELECTION_SCORE.into());
+    for key in STORED_SWITCHES {manifest.ablation_switches.insert(key.into(),if key=="time_policy" {GAUSSIAN_TIME.into()} else {format!("stored {key}")});}
+    let mut resume=read_json(&source.join(RESUME_FILE)).unwrap();
+    (resume["best_f1"],resume["latest_f1"],resume["selection_score_identity"])=(json!(0.3),json!(0.2),json!(STORED_SELECTION_SCORE));
+    resume["consumed_tokens"]=json!(123456789u64);
+    write_json(&source.join(RESUME_FILE),&resume).unwrap();
+    let mut network=CountNetwork::load(&source).unwrap();
+    for (index,((parameter,first),second)) in network.parameters.iter_mut().zip(&mut network.adam_first).zip(&mut network.adam_second).enumerate() {
+        *parameter+=0.001*(index%13) as f64+0.002;*first=0.01*(index%5) as f64+0.01;*second=0.02*(index%3) as f64+0.02;
+    }
+    (network.adam_steps,network.updates,network.format)=(7,7,STORED_COUNT_NETWORK_FORMAT.into());
+    write_json(&source.join(COUNT_NETWORK_FILE),&serde_json::to_value(&network).unwrap()).unwrap();
+    update_files(&source,&mut manifest,&[CONFIG_FILE,RESUME_FILE,COUNT_NETWORK_FILE,WEIGHTS_FILE,OPTIMIZER_FILE,OPTIMIZER_INVENTORY_FILE]).unwrap();
     write_json(&source.join(MANIFEST_FILE),&manifest).unwrap();
-    assert!(super::super::checkpoint_bundle::load_bundle(&source,&Device::ndarray()).is_err(),"the pre-change bundle does not load into the current model");
+    assert!(super::super::checkpoint_bundle::load_bundle(&source,&Device::ndarray()).is_err(),"the stored form does not load into the current model");
+    (source,ids)
+}
+
+/// T9 on any stored form: identities current, Gaussian keys and switches gone, removed parameters
+/// and their Adam state gone, the new families at the current initialisation with zero Adam state
+/// and a zero local clock, every other tensor, moment, clock, resume value and member unchanged,
+/// the source unchanged, a strict load, and a second conversion refused.
+fn check_conversion(root:&Path,source:&Path,removed:&[u64])->(PathBuf,Value) {
+    use super::super::count_network::COUNT_NETWORK_FILE;
+    use super::super::production_checkpoint::OPTIMIZER_INVENTORY_FILE;
+    let manifest=closed_bundle(source).unwrap();
     let source_hash=checksum(&source.join(MANIFEST_FILE)).unwrap();
-    let target=root.0.join("converted");
-    let report=convert_to_current(&source,&target).unwrap();
-    let removed=report["removed_parameters"].as_array().unwrap();
-    assert_eq!(removed.len(),4);assert!(removed.iter().all(|parameter|parameter["adam_local_time"]==json!(3)));
-    assert_eq!(report["added_parameters"].as_array().unwrap().len(),3);
-    assert_eq!(report["objective"]["source"],json!(SOURCE_OBJECTIVE_V6));
-    assert_eq!(report["candidate_selection"]["source"],json!(SOURCE_SELECTION_V6));
-    assert_eq!(&report["candidate_selection"]["readout_trajectories"],&json!(4));
-    assert!(report["candidate_selection"].get("inclusion_threshold").is_none());
-    let resume=super::super::checkpoint_bundle::verified_training_resume(&source,&manifest).unwrap();
-    let counts=crate::train::count_network::CountNetwork::load(&target).unwrap();
-    let initial=crate::train::count_network::CountNetwork::initial(crate::train::count_network::feature_width(&config),
-        dre_relations::triplet_head::DOCUMENT_STATES,resume.rng_seed);
-    assert_eq!((&counts.parameters,&counts.adam_first,&counts.adam_second,counts.updates),(&initial.parameters,&initial.adam_first,&initial.adam_second,0));
-    assert_eq!(checksum(&source.join(MANIFEST_FILE)).unwrap(),source_hash);
+    let target=root.join("converted");
+    let report=convert_to_current(source,&target).unwrap();
+    assert_eq!(checksum(&source.join(MANIFEST_FILE)).unwrap(),source_hash,"the source is unchanged");
     let native=super::super::checkpoint_bundle::load_bundle(&target,&Device::ndarray()).unwrap();
+    assert_eq!(native.config.model,crate::config::TRIPLET_MODEL);
     assert_eq!(native.config.train.joint_weighting_policy,crate::config::JOINT_WEIGHTING_POLICY);
-    assert_eq!(native.manifest.ablation_switches["joint_weighting_policy"],json!(crate::config::JOINT_WEIGHTING_POLICY).to_string());
-    assert_eq!(native.config.candidate_selection_policy,crate::config::CANDIDATE_SELECTION_POLICY);
-    assert_eq!(native.manifest.ablation_switches["candidate_selection_policy"],crate::config::CANDIDATE_SELECTION_POLICY);
-    assert_eq!(native.config.guidance.readout_trajectories,4);
+    assert!(STORED_SWITCHES.iter().all(|key|!native.manifest.ablation_switches.contains_key(*key)));
+    assert!(!read_json(&target.join(CONFIG_FILE)).unwrap().as_object().unwrap().contains_key("time_policy"));
     assert_eq!(super::super::checkpoint_bundle::verified_training_resume(&target,&native.manifest).unwrap().next_step,3);
+    let (mut old_resume,mut new_resume)=(read_json(&source.join(RESUME_FILE)).unwrap(),read_json(&target.join(RESUME_FILE)).unwrap());
+    assert_eq!((&new_resume["best_f1"],&new_resume["latest_f1"]),(&Value::Null,&Value::Null));
+    assert_eq!(new_resume["selection_score_identity"],json!(crate::config::SELECTION_POLICY));
+    assert_eq!(report["selection_reset"]["previous_best_f1"],json!(0.3));
+    for key in ["best_f1","latest_f1","selection_score_identity"] {old_resume[key]=Value::Null;new_resume[key]=Value::Null;}
+    assert_eq!(old_resume,new_resume,"cursor, consumed tokens and schedule are kept");
     let (old,new)=(table(&source.join(WEIGHTS_FILE)),table(&target.join(WEIGHTS_FILE)));
-    assert_eq!(new.len()+1,old.len(),"four families out, three projections in");
     let old_ids:BTreeSet<_>=old.values().filter_map(|tensor|tensor.param_id).collect();
+    let (_,config)=fixture_config();
+    let initial=config.init(&Device::ndarray()).unwrap().collect(None,None,false).into_iter().map(|tensor|(tensor.name.clone(),tensor))
+        .collect::<BTreeMap<_,_>>();
+    let mut added=Vec::new();
     for (name,tensor) in &new {
-        if SELF_CONDITIONING.contains(&name.as_str()) {
+        if NEW_FAMILIES.iter().any(|prefix|name.starts_with(prefix)) {
             assert!(!old.contains_key(name)&&!old_ids.contains(&tensor.param_id.unwrap()));
-            assert!(bridge::to_data(tensor).unwrap().iter::<f32>().all(|value|value==0.0),"{name} starts at zero");
+            assert_eq!(&tensor.to_bytes().unwrap()[..],&initial[name].to_bytes().unwrap()[..],"{name} at its initialisation");
+            added.push(tensor.param_id.unwrap());
         } else {same_tensor(&old[name],tensor);}
     }
-    assert!(RETIRED.iter().all(|name|!new.contains_key(*name)));
+    assert!(!added.is_empty(),"the soft-mask scalars are added");
+    assert_eq!(report["initialized_parameters"].as_array().unwrap().len(),added.len());
+    assert_eq!(new.len()+removed.len(),old.len()+added.len());
+    let removed_report=report["removed_parameters"].as_array().unwrap();
+    assert_eq!(removed_report.iter().map(|parameter|parameter["parameter_id"].as_u64().unwrap()).collect::<BTreeSet<_>>(),
+        removed.iter().copied().collect::<BTreeSet<_>>());
+    assert!(removed_report.iter().all(|parameter|parameter["adam_local_time"]==json!(3)));
     let (old_state,new_state)=(Reader::from_file_exact(source.join(OPTIMIZER_FILE)).unwrap(),Reader::from_file_exact(target.join(OPTIMIZER_FILE)).unwrap());
-    for id in ids {
+    for id in removed {
         assert!(!new_state.metadata().contains_key(&id.to_string()));
         assert!(!new_state.scalars().keys().any(|key|key.starts_with(&format!("{id}."))));
     }
     for (name,value) in old_state.scalars() {
-        if !ids.iter().any(|id|name.starts_with(&format!("{id}."))) {assert_eq!(new_state.scalars()[name],*value);}
+        if !removed.iter().any(|id|name.starts_with(&format!("{id}."))) {assert_eq!(new_state.scalars()[name],*value);}
     }
     let (old_adam,new_adam)=(table(&source.join(OPTIMIZER_FILE)),table(&target.join(OPTIMIZER_FILE)));
     for (name,moment) in &old_adam {
-        if ids.contains(&moment.param_id.unwrap()) {assert!(!new_adam.contains_key(name));} else {same_tensor(moment,&new_adam[name]);}
+        if removed.contains(&moment.param_id.unwrap()) {assert!(!new_adam.contains_key(name));} else {same_tensor(moment,&new_adam[name]);}
     }
-    for name in SELF_CONDITIONING {
-        let id=new[name].param_id.unwrap();
-        assert_eq!(new_state.metadata()[&id.to_string()],name);
+    for id in &added {
         assert_eq!(usize::try_from(new_state.scalars()[&format!("{id}.momentum.time")]).unwrap(),0);
-        for field in ["momentum.moment_1","momentum.moment_2","momentum.max_moment_2"] {
-            let key=format!("{id}.{field}");
-            if field=="momentum.max_moment_2"&&!maximum {assert!(!new_adam.contains_key(&key));continue;}
-            assert!(bridge::to_data(&new_adam[&key]).unwrap().iter::<f32>().all(|value|value==0.0));
+        for (name,moment) in new_adam.iter().filter(|(_,moment)|moment.param_id==Some(*id)) {
+            assert!(bridge::to_data(moment).unwrap().iter::<f32>().all(|value|value==0.0),"{name} starts at zero");
         }
     }
     for file in &manifest.files {
-        if ![CONFIG_FILE,WEIGHTS_FILE,OPTIMIZER_FILE,super::super::production_checkpoint::OPTIMIZER_INVENTORY_FILE,count_file].contains(&file.file.as_str()) {
+        if ![CONFIG_FILE,WEIGHTS_FILE,OPTIMIZER_FILE,OPTIMIZER_INVENTORY_FILE,RESUME_FILE,COUNT_NETWORK_FILE].contains(&file.file.as_str()) {
             assert_eq!(checksum(&target.join(&file.file)).unwrap(),file.sha256,"{} copied unchanged",file.file);
         }
     }
-    assert!(convert_to_current(&target,&root.0.join("again")).is_err());
+    assert!(convert_to_current(&target,&root.join("again")).is_err(),"a converted bundle is not a stored form");
+    (target,report)
 }
 
-/// A current-model bundle written before the expected-F1 decision (selection identity v7 with
-/// `guidance.inclusion_threshold`) does not load; the converter drops the threshold, writes the
-/// current selection identity to config and manifest, clears the best and latest validation F1
-/// measured under the threshold, copies every other member unchanged, and refuses a second conversion.
+/// T9, Gaussian form: the count network keeps every value except its summary columns and their
+/// moments, which are zero; the config loses `time_policy` and gains the soft-mask settings.
 #[test]
-fn selection_conversion_drops_the_inclusion_threshold_and_keeps_every_other_member() {
+fn gaussian_conversion_keeps_every_other_state_and_loads_strictly() {
+    use super::super::count_network::{COUNT_NETWORK_FILE,COUNT_NETWORK_FORMAT,CountNetwork,SUMMARY};
     let root=Root::new();
-    let source=native_bundle(&root.0,3);
-    let mut manifest=closed_bundle(&source).unwrap();
-    let mut config_value=read_json(&source.join(CONFIG_FILE)).unwrap();
-    let current=config_value.clone();
-    config_value["candidate_selection_policy"]=json!(crate::config::PREVIOUS_CANDIDATE_SELECTION_POLICY);
-    config_value["guidance"].as_object_mut().unwrap().insert("inclusion_threshold".into(),json!(0.5));
-    write_json(&source.join(CONFIG_FILE),&config_value).unwrap();
-    manifest.ablation_switches.insert("candidate_selection_policy".into(),crate::config::PREVIOUS_CANDIDATE_SELECTION_POLICY.into());
-    let mut resume=read_json(&source.join(RESUME_FILE)).unwrap();
-    (resume["best_f1"],resume["latest_f1"])=(json!(0.3),json!(0.2));
-    write_json(&source.join(RESUME_FILE),&resume).unwrap();
-    update_files(&source,&mut manifest,&[CONFIG_FILE,RESUME_FILE]).unwrap();
-    write_json(&source.join(MANIFEST_FILE),&manifest).unwrap();
-    assert!(super::super::checkpoint_bundle::load_bundle(&source,&Device::ndarray()).is_err(),"the threshold bundle does not load into the current model");
-    let source_hash=checksum(&source.join(MANIFEST_FILE)).unwrap();
-    let target=root.0.join("converted");
-    let report=convert_to_current(&source,&target).unwrap();
-    assert_eq!(report["candidate_selection"]["removed_inclusion_threshold"],json!(0.5));
-    assert_eq!(report["candidate_selection"]["source"],json!(crate::config::PREVIOUS_CANDIDATE_SELECTION_POLICY));
-    assert_eq!(report["candidate_selection"]["selection_reset"],json!({"previous_best_f1":0.3,"previous_latest_f1":0.2}));
-    (resume["best_f1"],resume["latest_f1"])=(Value::Null,Value::Null);
-    assert_eq!(read_json(&target.join(RESUME_FILE)).unwrap(),resume,"only the selection scores of the threshold rule are cleared");
-    assert_eq!(checksum(&source.join(MANIFEST_FILE)).unwrap(),source_hash,"the source is unchanged");
-    assert_eq!(read_json(&target.join(CONFIG_FILE)).unwrap(),current,"the config is the current one: no threshold, the current identity");
-    let native=super::super::checkpoint_bundle::load_bundle(&target,&Device::ndarray()).unwrap();
-    assert_eq!(native.config.candidate_selection_policy,crate::config::CANDIDATE_SELECTION_POLICY);
-    assert_eq!(native.manifest.ablation_switches["candidate_selection_policy"],crate::config::CANDIDATE_SELECTION_POLICY);
-    for file in manifest.files.iter().filter(|file|file.file!=CONFIG_FILE&&file.file!=RESUME_FILE) {
-        assert_eq!(checksum(&target.join(&file.file)).unwrap(),file.sha256,"{} copied unchanged",file.file);
+    let (source,removed)=stored_gaussian(&root.0);
+    let (target,report)=check_conversion(&root.0,&source,&removed);
+    assert_eq!(report["config"]["removed_keys"],json!({"time_policy":GAUSSIAN_TIME}));
+    let added=report["config"]["added_keys"].as_object().unwrap();
+    assert!(added.contains_key("train.soft_mask_probability")&&added.contains_key("train.optimizer.soft_mask_learning_rate"));
+    let mut old:CountNetwork={let mut value=read_json(&source.join(COUNT_NETWORK_FILE)).unwrap();value["format"]=json!(COUNT_NETWORK_FORMAT);
+        serde_json::from_value(value).unwrap()};
+    let new=CountNetwork::load(&target).unwrap();
+    let width=new.input_width+1+SUMMARY;
+    for values in [&mut old.parameters,&mut old.adam_first,&mut old.adam_second] {
+        for row in 0..new.hidden {for column in new.input_width+1..width {assert_ne!(values[row*width+column],0.0);values[row*width+column]=0.0;}}
     }
-    assert!(convert_to_current(&target,&root.0.join("again")).is_err());
+    assert_eq!((&new.parameters,&new.adam_first,&new.adam_second,new.adam_steps,new.updates),
+        (&old.parameters,&old.adam_first,&old.adam_second,7,7),"only the summary columns change");
+}
+
+/// T9, pre-count form (as H043 start-7992): the pre-count step (learned evidence strength and
+/// confidence gate out, count network at the feature-free law, objective and readout identities
+/// with the readout's trajectory count, the slot log-odds offset dropped) and the Gaussian step in
+/// one path.
+#[test]
+fn pre_count_conversion_goes_through_one_path_and_loads_strictly() {
+    use super::super::count_network::{COUNT_NETWORK_FILE,CountNetwork,feature_width};
+    use super::super::production_checkpoint::OPTIMIZER_INVENTORY_FILE;
+    let root=Root::new();
+    let (source,gaussian)=stored_gaussian(&root.0);
+    let projections:BTreeSet<_>=table(&source.join(WEIGHTS_FILE)).values().filter(|tensor|SELF_CONDITIONING.contains(&tensor.name.as_str()))
+        .map(|tensor|tensor.param_id.unwrap()).collect();
+    let pre_count=swap_families(&source,&|name|SELF_CONDITIONING.contains(&name),&PRE_COUNT_FAMILIES.map(|name|(name,vec![2])));
+    let mut manifest=closed_bundle(&source).unwrap();
+    let mut value=read_json(&source.join(CONFIG_FILE)).unwrap();
+    value["model"]=json!(PRE_COUNT_MODEL);value["train"]["joint_weighting_policy"]=json!(PRE_COUNT_OBJECTIVE);
+    value["candidate_selection_policy"]=json!(PRE_COUNT_SELECTION);
+    let guidance=value["guidance"].as_object_mut().unwrap();
+    assert!(guidance.remove("readout_trajectories").is_some());guidance.insert("emit_log_odds_offset".into(),json!(0.0));
+    write_json(&source.join(CONFIG_FILE),&value).unwrap();
+    manifest.ablation_switches.insert("model".into(),PRE_COUNT_MODEL.into());
+    manifest.ablation_switches.insert("joint_weighting_policy".into(),json!(PRE_COUNT_OBJECTIVE).to_string());
+    manifest.ablation_switches.insert("candidate_selection_policy".into(),PRE_COUNT_SELECTION.into());
+    std::fs::remove_file(source.join(COUNT_NETWORK_FILE)).unwrap();manifest.files.retain(|file|file.file!=COUNT_NETWORK_FILE);
+    update_files(&source,&mut manifest,&[CONFIG_FILE,WEIGHTS_FILE,OPTIMIZER_FILE,OPTIMIZER_INVENTORY_FILE]).unwrap();
+    write_json(&source.join(MANIFEST_FILE),&manifest).unwrap();
+    let removed=gaussian.into_iter().filter(|id|!projections.contains(id)).chain(pre_count).collect::<Vec<_>>();
+    assert_eq!(removed.len(),8,"four noise-level and four pre-count families");
+    let (target,report)=check_conversion(&root.0,&source,&removed);
+    assert_eq!(report["config"]["identities"]["candidate_selection_policy"]["source"],json!(PRE_COUNT_SELECTION));
+    assert_eq!(report["config"]["removed_keys"]["guidance.emit_log_odds_offset"],json!(0.0));
+    assert_eq!(report["config"]["added_keys"]["guidance.readout_trajectories"],json!(4));
+    let (_,config)=fixture_config();
+    let resume=super::super::checkpoint_bundle::verified_training_resume(&source,&manifest).unwrap();
+    let counts=CountNetwork::load(&target).unwrap();
+    let initial=CountNetwork::initial(feature_width(&config),dre_relations::triplet_head::DOCUMENT_STATES,resume.rng_seed);
+    assert_eq!((&counts.parameters,&counts.adam_first,&counts.adam_second,counts.updates),(&initial.parameters,&initial.adam_first,&initial.adam_second,0));
 }

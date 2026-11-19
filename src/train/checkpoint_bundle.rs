@@ -130,18 +130,11 @@ pub(crate) fn ablation_switches(config: &RelationExtractorConfig) -> BTreeMap<St
         ("state_policy".into(), config.state_policy.clone()),
         ("forward_policy".into(), config.forward_policy.clone()),
         ("reverse_policy".into(), config.reverse_policy.clone()),
-        ("time_policy".into(), config.time_policy.clone()),
         ("completion_policy".into(), config.completion_policy.clone()),
         ("candidate_selection_policy".into(), config.candidate_selection_policy.clone()),
         ("report_policy".into(), config.report_policy.clone()),
         ("selection_policy".into(), crate::config::SELECTION_POLICY.into()),
         ("intrinsic_circuit_optimizer".into(), crate::config::CIRCUIT_OPTIMIZER_POLICY.into()),
-        ("gaussian_noise".into(), dre_relations::diffusion_process::NOISE_ID.into()),
-        ("grid_family".into(), dre_relations::diffusion_process::GRID_FAMILY_ID.into()),
-        ("grid_solver".into(), dre_relations::diffusion_process::SOLVER_ID.into()),
-        ("grid_solver_hash".into(), dre_relations::diffusion_process::solver_hash()),
-        ("relation_grid_hash".into(), dre_relations::diffusion_process::schedule(config.ontology.labels.len())
-            .expect("validated relation support").hash()),
         ("output_total_draws".into(), "160".into()),
         ("output_draws_per_call".into(), serde_json::to_string(&(0..dre_relations::triplet_head::TRIPLET_STEPS)
             .map(|call| 160/dre_relations::triplet_head::TRIPLET_STEPS
@@ -433,14 +426,19 @@ pub(crate) fn verified_training_resume(dir:&Path,manifest:&BundleManifest)
     let paths = optimizer.metadata().clone();
     let scalars = optimizer.scalars().clone();
     let moments = optimizer.into_tensors().map_err(|error|BundleError::Weights(error.to_string()))?;
-    match manifest.ablation_switches.get("model").map(String::as_str) {
-        // v11 has the same native optimizer ABI; it is read only as `convert_bundle current`'s source.
-        Some(identity) if identity==crate::config::TRIPLET_MODEL||identity==crate::config::PREVIOUS_TRIPLET_MODEL => {
+    let model_identity=manifest.ablation_switches.get("model").map(String::as_str);
+    // The stored Gaussian forms have the same native optimizer ABI under their own validation
+    // score identity; they are read only as `convert_bundle current`'s source.
+    let stored=model_identity.is_some_and(|identity|[super::checkpoint_conversion::GAUSSIAN_MODEL,
+        super::checkpoint_conversion::PRE_COUNT_MODEL].contains(&identity));
+    match model_identity {
+        Some(identity) if identity==crate::config::TRIPLET_MODEL||stored => {
             if manifest.ablation_switches.get("intrinsic_circuit_optimizer").map(String::as_str)
                 !=Some(crate::config::CIRCUIT_OPTIMIZER_POLICY) {
                 return Err(BundleError::Format("native intrinsic optimizer identity differs".into()));
             }
-            if resume.selection_score_identity.as_deref()!=Some(crate::config::SELECTION_POLICY) {
+            let selection=if stored {super::checkpoint_conversion::STORED_SELECTION_SCORE} else {crate::config::SELECTION_POLICY};
+            if resume.selection_score_identity.as_deref()!=Some(selection) {
                 return Err(BundleError::Format("native selection score identity differs".into()));
             }
             validate_native_optimizer_inventory(&model,&moments,&paths,&scalars)?;
@@ -507,7 +505,7 @@ pub fn load_bundle(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
     let model_identity=manifest.ablation_switches.get("model").map(String::as_str);
     let policy=manifest.ablation_switches.get("learned_output_policy").map(String::as_str);
     if model_identity!=Some(crate::config::TRIPLET_MODEL) || policy!=Some(crate::config::LEARNED_OUTPUT_POLICY) {
-        return Err(BundleError::Format("native checkpoint requires the current Gaussian soft-diffusion identity; migrate old bundles explicitly".into()));
+        return Err(BundleError::Format("native checkpoint requires the current soft-masked diffusion identity; convert stored bundles with convert_bundle current".into()));
     }
     let config_path = dir.join(CONFIG_FILE);
     let config_text=std::fs::read_to_string(&config_path).map_err(io(&config_path))?;
