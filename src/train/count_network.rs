@@ -1,30 +1,31 @@
-//! H049 count network κ_θ(C | z, s): the count node's per-root law (design §23).
+//! Count network κ_θ(C | z, s): the count node's per-root law (design §23 of
+//! `true_soft_diffusion_design.md`, kept by `soft_masked_diffusion_design.md` §B6).
 //!
 //! A small MLP reads the detached mean encoder output, the token count and a detached
-//! summary of the document's count state, and gives every document root z a negative
-//! binomial NB(μ_z, α_z) truncated to 0..=Q. These are the only count-specific parameters.
-//! They live on the host in f64 with their own Adam and receive gradient only from
-//! analytically marginalised observed events, -log P(B | s), through the count node's
-//! responsibilities (`dre_relations::count_node::CountInputs::event_gradient`), and only on
-//! documents whose count is observed (exhaustive sources); a sampled completion never enters
-//! their gradient, and an update without such a document leaves them and their Adam state
-//! unchanged. Initialisation: every root at H047's feature-free Re-DocRED law, hidden
+//! three-number summary of the document's masked state (`crate::counted::count_summary`:
+//! log(1 + lower count limit), log(1 + min(upper limit, Q)), fraction of relation fields revealed
+//! among the rows), and gives every document root z a negative binomial NB(μ_z, α_z) truncated
+//! to 0..=Q. These are the only count-specific parameters. They live on the host in f64 with
+//! their own Adam and receive gradient only from the analytically marginalised step event,
+//! -log P(x_0,R_j | x_j), through the count node's responsibilities
+//! (`dre_relations::count_node::CountInputs::event_gradient`), and only on documents whose count
+//! is observed (exhaustive sources); an update without such a document leaves them and their
+//! Adam state unchanged. Initialisation: every root at H047's feature-free Re-DocRED law, hidden
 //! contributions zero.
 //!
-//! The count evidence is not learned: log L_c(C) = log Z_c(C) exactly (H050). log Z_c(C) =
-//! (a_j/σ_j²)·y_j(C) − log-sum-exp, and the forward density log q_j(c_j | C) differs from it
-//! by a term that does not depend on C (every centred clean vector has the same norm), so
-//! L_c is the likelihood of the count observation. This fixes that one factor; it does not
-//! make the learned joint posterior calibrated.
+//! The count limits from revealed relation and endpoint fields enter the count node as exact
+//! indicator evidence (`count_node::limit_evidence`), never as a learned factor.
 use dre_relations::count_field::{COUNT_PRIOR_FIT,CountLaw,nb_log_pmf_gradient};
 use serde::{Deserialize,Serialize};
 use serde_json::{Value,json};
 use std::path::Path;
 
 pub const COUNT_NETWORK_FILE:&str="count_network.json";
-pub const COUNT_NETWORK_FORMAT:&str="dre-count-network-2";
+/// Format 3: the summary columns read the masked state's count limits (format 2 read the Gaussian
+/// count observation; `convert_bundle` zeroes those columns).
+pub const COUNT_NETWORK_FORMAT:&str="dre-count-network-3";
 pub const HIDDEN:usize=32;
-/// Detached count-state summary width (`CountState::summary`).
+/// Detached masked-state summary width (`crate::counted::count_summary`).
 pub const SUMMARY:usize=3;
 /// Mean log token count of H047's Re-DocRED fitting documents; centres the token input only.
 pub const LOG_TOKEN_CENTER:f64=5.649764588269023;
@@ -83,7 +84,7 @@ impl CountNetwork {
         let mut network=Self {format:COUNT_NETWORK_FORMAT.into(),input_width,hidden:HIDDEN,roots,
             feature_mean:vec![0.0;input_width],feature_scale:vec![1.0;input_width],parameters,
             adam_first:vec![0.0;count],adam_second:vec![0.0;count],adam_steps:0,updates:0,documents:0,
-            provenance:json!({"initialization":"every root at H047's feature-free Re-DocRED NB fit, hidden contributions zero; count evidence is the exact count observation likelihood","seed":seed.to_string()})};
+            provenance:json!({"initialization":"every root at H047's feature-free Re-DocRED NB fit, hidden contributions zero; count limits are exact indicator evidence","seed":seed.to_string()})};
         let (a,b,c)=network.tail();
         for z in 0..roots {network.parameters[a+z]=COUNT_PRIOR_FIT[0];network.parameters[b+z]=COUNT_PRIOR_FIT[1];network.parameters[c+z]=COUNT_PRIOR_FIT[2];}
         network
@@ -188,25 +189,21 @@ impl CountNetwork {
     }
 }
 
-/// One update's count-network gradient and the count raw evidence of H049 (design §23,
-/// ledger "raw_evidence"): observed-event losses by inventory kind, materialised and drawn
-/// counts, births, removals and slot-calls of training's reverse calls.
+/// One update's count-network gradient and the count node's training record: the step event
+/// NLL by inventory kind, rows and completion counts.
 #[derive(Debug,Clone,Default)]
 pub struct CountUpdate {
     /// Gradient of the update's loss in the count network's parameters (empty until a document adds to it).
     pub gradient:Vec<f64>,
     pub documents:usize,
     pub exhaustive_documents:usize,pub partial_documents:usize,
-    /// Σ -log P(B | s_j) at the attached state, unweighted, by inventory kind.
-    pub exhaustive_observed_nll:f64,pub partial_observed_nll:f64,
-    /// Σ over documents of M at the attached state; Σ over exhaustive documents of the completion's clean count C.
-    pub materialised:f64,pub completion_count:f64,
-    /// Complete-document loss -log P(X | s_j) on exhaustive documents, unweighted: documents, sum
-    /// and per-document maximum, so a gradient blow-up can be traced to its documents.
-    pub complete_documents:usize,pub complete_nll:f64,pub complete_nll_max:f64,
-    /// Training's forward pairs (S_{j+1} -> S_j bridged toward X): pairs, births, removals, and the
-    /// self-conditioning pass's slot-calls (detached rows).
-    pub forward_pairs:usize,pub births:usize,pub removals:usize,pub slot_calls:usize,
+    /// Documents whose drawn step reveals no field (their step term is zero).
+    pub unrevealed_documents:usize,
+    /// Σ -log P(x_0,R_j | x_j, m) at the attached state, unweighted, by inventory kind, and the
+    /// per-document maximum, so a gradient blow-up can be traced to its documents.
+    pub exhaustive_step_nll:f64,pub partial_step_nll:f64,pub step_nll_max:f64,
+    /// Σ over documents of the attached rows; Σ over exhaustive documents of the gold count C.
+    pub rows:f64,pub completion_count:f64,
     pub seconds:f64,
 }
 impl CountUpdate {
@@ -214,12 +211,10 @@ impl CountUpdate {
         if self.gradient.is_empty() {self.gradient=other.gradient;}
         else if !other.gradient.is_empty() {for (sum,value) in self.gradient.iter_mut().zip(other.gradient) {*sum+=value;}}
         self.documents+=other.documents;self.exhaustive_documents+=other.exhaustive_documents;self.partial_documents+=other.partial_documents;
-        self.exhaustive_observed_nll+=other.exhaustive_observed_nll;self.partial_observed_nll+=other.partial_observed_nll;
-        self.materialised+=other.materialised;self.completion_count+=other.completion_count;
-        self.complete_documents+=other.complete_documents;self.complete_nll+=other.complete_nll;
-        self.complete_nll_max=self.complete_nll_max.max(other.complete_nll_max);
-        self.forward_pairs+=other.forward_pairs;self.births+=other.births;self.removals+=other.removals;
-        self.slot_calls+=other.slot_calls;self.seconds+=other.seconds;
+        self.unrevealed_documents+=other.unrevealed_documents;
+        self.exhaustive_step_nll+=other.exhaustive_step_nll;self.partial_step_nll+=other.partial_step_nll;
+        self.step_nll_max=self.step_nll_max.max(other.step_nll_max);
+        self.rows+=other.rows;self.completion_count+=other.completion_count;self.seconds+=other.seconds;
     }
     /// Apply the accumulated gradient once per update; without an exhaustive document there is
     /// no gradient and neither the parameters nor the Adam state move.
@@ -229,13 +224,13 @@ impl CountUpdate {
     }
     pub fn report(&self,network:&CountNetwork)->Value {
         let mean=|sum:f64,count:usize|(count>0).then(||sum/count as f64);
+        let revealed=self.documents.saturating_sub(self.unrevealed_documents);
         json!({"documents":self.documents,"exhaustive_documents":self.exhaustive_documents,"partial_documents":self.partial_documents,
-            "exhaustive_observed_nll_mean":mean(self.exhaustive_observed_nll,self.exhaustive_documents),
-            "partial_observed_nll_mean":mean(self.partial_observed_nll,self.partial_documents),
-            "materialised_mean":mean(self.materialised,self.documents),"completion_count_mean":mean(self.completion_count,self.exhaustive_documents),
-            "complete_nll":{"documents":self.complete_documents,"mean":mean(self.complete_nll,self.complete_documents),
-                "max":(self.complete_documents>0).then_some(self.complete_nll_max)},
-            "forward_pairs":self.forward_pairs,"births":self.births,"removals":self.removals,"slot_calls":self.slot_calls,
+            "unrevealed_documents":self.unrevealed_documents,
+            "exhaustive_step_nll_sum":self.exhaustive_step_nll,"partial_step_nll_sum":self.partial_step_nll,
+            "step_nll_mean":mean(self.exhaustive_step_nll+self.partial_step_nll,revealed),
+            "step_nll_max":(revealed>0).then_some(self.step_nll_max),
+            "rows_mean":mean(self.rows,self.documents),"completion_count_mean":mean(self.completion_count,self.exhaustive_documents),
             "network_updates":network.updates,"network_documents":network.documents,"seconds":self.seconds})
     }
 }
@@ -279,19 +274,6 @@ mod tests {
         let [a,b,c]=COUNT_PRIOR_FIT;let expected=CountLaw::negative_binomial(256,(a+b*296f64.ln()).exp(),c.exp());
         for row in &kappa {for (x,y) in row.iter().zip(expected.logs()) {assert!((x-y).abs()<1e-12);}}
         network.validate().unwrap();
-    }
-
-    /// The count evidence log Z_c(C) is the forward likelihood of the count observation: on a
-    /// corrupted clean count, log Z_c(C) − log q_j(c_j | C) does not depend on C.
-    #[test]
-    fn count_evidence_is_the_observation_likelihood_cpu() {
-        use dre_relations::count_field::{CountRandom,CountState};
-        let law=std::sync::Arc::new(CountLaw::negative_binomial(9,6.0,0.3));
-        for (time,clean) in [(1usize,4usize),(5,0),(11,9)] {
-            let state=CountState::hidden(9,law.clone()).unwrap().corrupt(clean,time,&mut CountRandom::new(17,3,5,time)).unwrap();
-            let offsets=state.soft_log().iter().enumerate().map(|(c,l)|l-state.log_marginal(c)).collect::<Vec<_>>();
-            for offset in &offsets {assert!((offset-offsets[0]).abs()<1e-9,"time {time}: {offset} vs {}",offsets[0]);}
-        }
     }
 
     /// An update whose documents are all partial adds no count gradient: parameters, Adam

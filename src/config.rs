@@ -6,14 +6,15 @@ use dre_relations::triplet_head::TripletDenoiserConfig;
 use dre_text::{Ontology,OverlayError};
 pub const SYNTHETIC_LABELS:[&str;5]=["NO_RELATION","FOUNDED","BORN_IN","WORKS_FOR","LOCATED_IN"];
 pub const NO_RELATION:&str="NO_RELATION";
-/// v12 (2026-11-19): exact Gaussian evidence without the learned strength and gate, the
-/// self-conditioning projections and the count network; v11 bundles convert with `convert_bundle`.
-pub const TRIPLET_MODEL:&str="multilingual_semantic_relation_gaussian_soft_diffusion_z16_v12";
-/// The model id of the stored pre-count form that `convert_bundle current` reads.
-pub const PREVIOUS_TRIPLET_MODEL:&str="multilingual_semantic_relation_gaussian_soft_diffusion_z16_v11";
+/// v13 (2026-11-19): soft-masked diffusion (design `soft_masked_diffusion_design.md`): hidden or
+/// revealed fields, S1's soft mask of hidden fields, no time input; v12 bundles convert with
+/// `convert_bundle`.
+pub const TRIPLET_MODEL:&str="multilingual_semantic_relation_soft_masked_diffusion_z16_v13";
 pub const LEARNED_OUTPUT_POLICY:&str="text_conditioned_relation_definition_projection_v9";
 pub const MIXER_POLICY:&str="kron_hola_bidirectional_clean_source_v1";
-pub const JOINT_WEIGHTING_POLICY:&str="document_k_complete_or_observed_ce_completion_entropy_one_lag_self_conditioning_v7";
+/// K times the step's revealed-field event NLL plus the alias log r, both document kinds, the
+/// attached pass reading the soft mask of a detached first pass at the same state (design §B3, §B5).
+pub const JOINT_WEIGHTING_POLICY:&str="document_k_revealed_step_event_alias_entropy_two_pass_soft_mask_v8";
 pub const CIRCUIT_POLICY:&str="codpula_weighted_shared_document_z16_v1";
 pub const CIRCUIT_OPTIMIZER_POLICY:&str="codpula_eq9_base_td_reach_alpha005_no_momentum_neural_adamw_v1";
 /// Eq.(9) alpha, not PyJuice's interpolation coefficient; a starting choice, not an extraction optimum.
@@ -22,16 +23,12 @@ pub const PROPOSAL_RNG_POLICY:&str="document_occurrence_logical_slot_semantic_fi
 /// The output is the top k of the candidates by inclusion probability with the k of largest
 /// expected F1 under the count law (design §24.3); v7 emitted above a fixed inclusion threshold.
 pub const CANDIDATE_SELECTION_POLICY:&str="inclusion_probability_trajectory_mean_union_candidates_expected_f1_top_k_total160_v8";
-/// The identity of current-model bundles written before the expected-F1 decision, which
-/// `convert_bundle current` reads (their `guidance.inclusion_threshold` is dropped).
-pub const PREVIOUS_CANDIDATE_SELECTION_POLICY:&str="inclusion_probability_trajectory_mean_union_candidates_total160_v7";
-pub const STATE_POLICY:&str="canonical_raw_boundary_none_inactive_centered_y_log_simplex_v1";
-pub const FORWARD_POLICY:&str="support_calibrated_gaussian_markov_terminal_erasure_v1";
-pub const REVERSE_POLICY:&str="whole_document_clean_joint_gaussian_bridge_mixture_v1";
-pub const TIME_POLICY:&str="five_semantic_fields_j_a_sigma_silu15_64_2h_v1";
-pub const COMPLETION_POLICY:&str="frozen_hidden_canonical_joint_completion_with_entropy_v1";
-pub const REPORT_POLICY:&str="actual_noise_calls_fixed_document_targets_first_last_v1";
-pub const SELECTION_POLICY:&str="gaussian_diffusion_native_validation_micro_f1_v2";
+pub const STATE_POLICY:&str="canonical_raw_boundary_none_inactive_revealed_or_s1_soft_mask_full_support_v2";
+pub const FORWARD_POLICY:&str="independent_field_masking_linear_k12_v2";
+pub const REVERSE_POLICY:&str="joint_circuit_draw_bernoulli_reveal_leave_one_out_remask_v2";
+pub const COMPLETION_POLICY:&str="frozen_hidden_alias_completion_labelled_slots_v2";
+pub const REPORT_POLICY:&str="actual_calls_fixed_document_targets_first_last_two_pass_v2";
+pub const SELECTION_POLICY:&str="soft_masked_diffusion_native_validation_micro_f1_v3";
 /// Fixed execution policy, not a runtime window-size option.
 pub const LOCAL_ATTENTION_POLICY:&str="all_local_attention_fixed_radius24_v1";
 
@@ -86,6 +83,9 @@ pub struct OptimizerConfig {
     #[config(default = 1e-8)]pub epsilon:f64,
     #[config(default = 1.0)]pub gradient_clip_norm:f64,
     #[config(default = true)]pub lngram_tables_reference_rule:bool,
+    /// Peak learning rate of the six soft-mask scalars and the soft-evidence strengths (S1 App.
+    /// B.1); they follow the same warmup and cosine schedule, without weight decay.
+    #[config(default = 1e-2)]pub soft_mask_learning_rate:f64,
 }
 pub const LNGRAM_TABLE_LEARNING_RATE_MULTIPLIER:f64=5.0;
 pub const LNGRAM_TABLE_WEIGHT_DECAY:f64=0.0;
@@ -121,6 +121,9 @@ pub struct TrainConfig {
     #[config(default = "JOINT_WEIGHTING_POLICY.to_string()")]pub joint_weighting_policy:String,
     #[config(default = "PROPOSAL_RNG_POLICY.to_string()")]pub proposal_rng_policy:String,
     #[config(default = 512)]pub max_document_tokens:usize,
+    /// Probability that the attached pass reads the soft mask of a detached first pass at the
+    /// same state (S1 Algorithm 1, p_sm; design §B3); otherwise it reads no soft input.
+    #[config(default = 0.8)]pub soft_mask_probability:f64,
 }
 #[derive(Config,Debug)]
 pub struct RelationExtractorConfig {
@@ -133,7 +136,6 @@ pub struct RelationExtractorConfig {
     #[config(default = "STATE_POLICY.to_string()")]pub state_policy:String,
     #[config(default = "FORWARD_POLICY.to_string()")]pub forward_policy:String,
     #[config(default = "REVERSE_POLICY.to_string()")]pub reverse_policy:String,
-    #[config(default = "TIME_POLICY.to_string()")]pub time_policy:String,
     #[config(default = "COMPLETION_POLICY.to_string()")]pub completion_policy:String,
     #[config(default = "CANDIDATE_SELECTION_POLICY.to_string()")]pub candidate_selection_policy:String,
     #[config(default = "REPORT_POLICY.to_string()")]pub report_policy:String,
@@ -177,9 +179,6 @@ impl RelationExtractorConfig {
     pub fn posterior_policy_sha256(&self)->String {
         dre_text::source::sha256_hex(&dre_text::source::sha256(&serde_json::to_vec(&(
             self,CANDIDATE_SELECTION_POLICY,LOCAL_ATTENTION_POLICY,SELECTION_POLICY,
-            dre_relations::diffusion_process::SOLVER_ID,dre_relations::diffusion_process::GRID_FAMILY_ID,
-            dre_relations::diffusion_process::NOISE_ID,
-            dre_relations::diffusion_process::solver_hash(),
         )).expect("current posterior policy serializes")))
     }
     pub fn validate(&self)->Result<(),ConfigError> {
@@ -196,10 +195,16 @@ impl RelationExtractorConfig {
         if self.train.joint_weighting_policy!=JOINT_WEIGHTING_POLICY||self.train.proposal_rng_policy!=PROPOSAL_RNG_POLICY{return Err(ConfigError::Train("unsupported triplet objective or random identity".into()));}
         if self.train.circuit_optimizer_policy!=CIRCUIT_OPTIMIZER_POLICY{return Err(ConfigError::Train("unsupported intrinsic-circuit optimizer identity".into()));}
         if self.state_policy!=STATE_POLICY || self.forward_policy!=FORWARD_POLICY
-            || self.reverse_policy!=REVERSE_POLICY || self.time_policy!=TIME_POLICY
+            || self.reverse_policy!=REVERSE_POLICY
             || self.completion_policy!=COMPLETION_POLICY || self.candidate_selection_policy!=CANDIDATE_SELECTION_POLICY
             || self.report_policy!=REPORT_POLICY {
-            return Err(ConfigError::Train("unsupported Gaussian diffusion mechanism identity".into()));
+            return Err(ConfigError::Train("unsupported soft-masked diffusion mechanism identity".into()));
+        }
+        if !(0.0..=1.0).contains(&self.train.soft_mask_probability) {
+            return Err(ConfigError::Train("soft mask probability must be in [0,1]".into()));
+        }
+        if !self.train.optimizer.soft_mask_learning_rate.is_finite() || self.train.optimizer.soft_mask_learning_rate <= 0.0 {
+            return Err(ConfigError::Train("soft mask learning rate must be finite and positive".into()));
         }
         if self.denoiser.slot_chunk==0||self.denoiser.circuit_states==0{return Err(ConfigError::Train("positive head execution widths required".into()));}
         let optimizer = &self.train.optimizer;
@@ -250,15 +255,30 @@ mod validation_tests {
     fn native_configuration_requires_every_current_mechanism_identity() {
         let original=serde_json::to_value(config()).unwrap();
         RelationExtractorConfig::from_bundle_value(original.clone()).unwrap();
-        for key in ["state_policy","forward_policy","reverse_policy","time_policy","completion_policy",
+        for key in ["state_policy","forward_policy","reverse_policy","completion_policy",
             "candidate_selection_policy","report_policy"] {
             let mut missing=original.clone();missing.as_object_mut().unwrap().remove(key);
             assert!(RelationExtractorConfig::from_bundle_value(missing).is_err(),"{key}");
             let mut old=original.clone();old[key]=serde_json::json!("superseded");
             assert!(RelationExtractorConfig::from_bundle_value(old).is_err(),"{key}");
         }
-        let mut old=original;old["model"]=serde_json::json!("multilingual_semantic_relation_soft_diffusion_z16_v9");
+        let mut old=original.clone();old["model"]=serde_json::json!("multilingual_semantic_relation_gaussian_soft_diffusion_z16_v12");
         assert!(RelationExtractorConfig::from_bundle_value(old).is_err());
+        let mut old=original;old["time_policy"]=serde_json::json!("five_semantic_fields_j_a_sigma_silu15_64_2h_v1");
+        assert!(RelationExtractorConfig::from_bundle_value(old).unwrap_err().contains("undeclared fields"));
+    }
+
+    #[test]
+    fn soft_mask_training_settings_have_the_paper_defaults_and_domains() {
+        let mut config=config();
+        assert_eq!((config.train.soft_mask_probability,config.train.optimizer.soft_mask_learning_rate),(0.8,1e-2));
+        for probability in [-f64::EPSILON,1.0+f64::EPSILON,f64::NAN] {
+            config.train.soft_mask_probability=probability;assert!(config.validate().is_err(),"{probability}");
+        }
+        config.train.soft_mask_probability=0.8;
+        for rate in [0.0,-1.0,f64::NAN,f64::INFINITY] {
+            config.train.optimizer.soft_mask_learning_rate=rate;assert!(config.validate().is_err(),"{rate}");
+        }
     }
 
     #[test]

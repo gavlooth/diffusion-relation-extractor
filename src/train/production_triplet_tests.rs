@@ -23,46 +23,184 @@ fn indexed_training_draws_cover_all_times_and_ignore_packing_cpu(){
     let separate=[Document{example:0,row:0,document:0,first_token:0,queries:0..2},
         Document{example:1,row:1,document:0,first_token:0,queries:0..2}];
     let mut times=[[0usize;TRAINING_TIMES];2];
-    for update in 0..4096{
-        let a=training_draws(&packed,&[vec![101,202]],8219,update);
-        let b=training_draws(&separate,&[vec![101],vec![202]],8219,update);
+    for seed in 0..4096u64{
+        let a=training_draws(&packed,&[vec![101,202]],seed,0.8);
+        let b=training_draws(&separate,&[vec![101],vec![202]],seed,0.8);
         assert_eq!(a,b);
         for draw in a{
             assert!((1..=TRAINING_TIMES).contains(&draw.target));
-            assert!(!(draw.self_conditioned&&draw.target==TRAINING_TIMES),"no previous pass above H");
-            times[usize::from(draw.self_conditioned)][draw.target-1]+=1;
+            assert!(!(draw.soft_mask&&draw.target==TRAINING_TIMES),"every field is hidden at j = K: no soft input");
+            times[usize::from(draw.soft_mask)][draw.target-1]+=1;
         }
     }
-    assert!(times[0].iter().all(|&count|count>0));
-    assert!(times[1][..TRAINING_TIMES-1].iter().all(|&count|count>0));
-    // About half of the documents below H read the previous pass.
+    let total=times.iter().flatten().sum::<usize>() as f64;
+    for target in 0..TRAINING_TIMES {
+        let share=(times[0][target]+times[1][target]) as f64/total;
+        assert!((share-1.0/TRAINING_TIMES as f64).abs()<0.01,"time {} share {share}",target+1);
+    }
+    // p_sm = 0.8 of the documents below K read the first pass's soft mask.
     let below=(0..TRAINING_TIMES-1).map(|time|times[0][time]+times[1][time]).sum::<usize>() as f64;
     let kept=times[1].iter().sum::<usize>() as f64;
-    assert!((kept/below-0.5).abs()<0.05,"self-conditioned share {}",kept/below);
+    assert!((kept/below-0.8).abs()<0.03,"soft-masked share {}",kept/below);
+    assert!(training_draws(&packed,&[vec![101,202]],7,0.0).iter().all(|draw|!draw.soft_mask));
+}
+
+/// Reveal times are uniform on 1..=K, so a field is hidden at j with probability j/K, revealed by
+/// the step with probability 1/K, and the revealed sets are nested in j (design §B3).
+#[test]
+fn masked_forward_process_has_the_linear_schedule_and_nested_reveals_cpu(){
+    let steps=TRAINING_TIMES;let (facts,capacity)=(3,9);
+    let mut hidden=vec![0usize;steps+1];let mut stepped=vec![0usize;steps+1];let mut draws=0;
+    for key in 0..3000u64 {
+        let time=|slot:usize,field:usize|uniform_step(5,key,slot,field,REVEAL_PURPOSE,steps);
+        let documents=(1..=steps).map(|j|MaskedDocument::draw(time,facts,true,capacity,j)).collect::<Vec<_>>();
+        for (index,document) in documents.iter().enumerate() {
+            let j=index+1;
+            hidden[j]+=document.revealed.iter().flatten().filter(|&&value|!value).count();
+            stepped[j]+=document.step_fields();
+            if j>1 {
+                let previous=&documents[index-1];
+                for slot in 0..facts {for field in 0..5 {
+                    assert!(!document.revealed[slot][field]||previous.revealed[slot][field],"reveals are nested");
+                    assert_eq!(previous.revealed[slot][field],document.revealed[slot][field]||document.step[slot][field]);
+                }}
+            }
+            if let Some((upper,fields))=document.upper {
+                assert!(upper>=facts&&upper<capacity&&fields.contains(&true));
+                assert!(document.empty_step.is_none_or(|empty|empty>=facts&&empty<=upper));
+            }
+            assert!(document.rows()<=facts&&document.size()>=facts.max(1));
+        }
+        assert!(documents[steps-1].revealed.iter().flatten().all(|&value|!value)&&documents[steps-1].upper.is_none(),"all hidden at j = K");
+        draws+=facts*5;
+    }
+    for j in 1..=steps {
+        let (rate,step_rate)=(hidden[j] as f64/draws as f64,stepped[j] as f64/draws as f64);
+        assert!((rate-j as f64/steps as f64).abs()<0.01,"P(hidden at {j}) = {rate}");
+        assert!((step_rate-1.0/steps as f64).abs()<0.006,"P(revealed by step {j}) = {step_rate}");
+    }
+    // A partial document never reveals or holds a slot beyond its labelled facts.
+    let partial=MaskedDocument::draw(|_,_|1,2,true,5,3);
+    assert_eq!(partial.revealed.len(),2);
+    let partial=MaskedDocument::draw(|_,_|12,2,false,5,3);
+    assert!(partial.upper.is_none()&&partial.empty_step.is_none()&&partial.size()==2);
+}
+
+/// A toy count-node law with two roots, three slots and five binary positive fields (0 = EMPTY or
+/// ⊥): P(X) ∝ Σ_z π_z κ_z(C) Π_{i<C} p⁺_i(x_i | z), with every slot ≥ C EMPTY.
+struct ToyLaw {root:[f64;2],kappa:[[f64;4];2],leaf:Vec<[[f64;32];2]>}
+impl ToyLaw {
+    const SLOTS:usize=3;
+    fn new(seed:u64)->Self {
+        let mut state=seed;
+        let mut unit=||{state=state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);0.05+((state>>11) as f64/(1u64<<53) as f64)};
+        let mut normal=|values:&mut [f64]|{let sum=values.iter().sum::<f64>();for value in values.iter_mut() {*value/=sum;}};
+        let mut root=[unit(),unit()];normal(&mut root);
+        let mut kappa=[[0.0;4];2];for row in &mut kappa {for value in row.iter_mut() {*value=unit();}normal(row);}
+        let leaf=(0..Self::SLOTS).map(|_|{let mut leaf=[[0.0;32];2];for row in &mut leaf {for value in row.iter_mut() {*value=unit();}normal(row);}leaf}).collect();
+        Self{root,kappa,leaf}
+    }
+    /// Positive tuple index of field values in {1,2}.
+    fn index(values:[usize;5])->usize {values.iter().enumerate().map(|(field,&value)|(value-1)<<field).sum()}
+    fn tuple(index:usize)->[usize;5] {std::array::from_fn(|field|1+((index>>field)&1))}
+    /// log Σ p⁺_i(v | z) over positive tuples agreeing with every known field.
+    fn mass(&self,slot:usize,z:usize,known:&[Option<usize>;5])->f64 {
+        (0..32).filter(|&index|known.iter().zip(Self::tuple(index)).all(|(known,value)|known.is_none_or(|known|known==value)))
+            .map(|index|self.leaf[slot][z][index]).sum::<f64>().ln()
+    }
+    /// log P(slots 0..L = values, C in counts) by its definition.
+    fn log_probability(&self,values:&[[usize;5]],counts:std::ops::RangeInclusive<usize>)->f64 {
+        (0..2).map(|z|self.root[z]*counts.clone().map(|count|self.kappa[z][count]).sum::<f64>()
+            *values.iter().enumerate().map(|(slot,&value)|self.leaf[slot][z][Self::index(value)]).product::<f64>()).sum::<f64>().ln()
+    }
+    /// The step's event NLL through the production event mapping (`MaskedDocument::term`,
+    /// `count::step_event`) with the revealed fields of x_j as indicator evidence and the upper
+    /// count limit as count evidence, exactly as the attached step and the count node supply them.
+    fn step_nll(&self,gold:&[[usize;5]],masked:&MaskedDocument)->f64 {
+        let value=|slot:usize,field:usize|gold.get(slot).map_or(0,|values|values[field]);
+        let evidence=|slot:usize|->[Option<usize>;5] {std::array::from_fn(|field|
+            masked.revealed.get(slot).is_some_and(|fields|fields[field]).then(||value(slot,field)))};
+        let rows=masked.rows();
+        let mut count_evidence=vec![0.0;Self::SLOTS+1];
+        if let Some((upper,_))=masked.upper {for (count,value) in count_evidence.iter_mut().enumerate() {if count>upper {*value=f64::NEG_INFINITY;}}}
+        let inputs=CountInputs{root:self.root.map(f64::ln).to_vec(),kappa:self.kappa.iter().map(|row|row.map(f64::ln).to_vec()).collect(),
+            count_evidence,
+            positive:(0..rows).map(|slot|(0..2).map(|z|{let known=evidence(slot);
+                if known.iter().flatten().any(|&value|value==0) {f64::NEG_INFINITY} else {self.mass(slot,z,&known)}}).collect()).collect(),
+            empty:(0..rows).map(|slot|vec![if evidence(slot).iter().flatten().all(|&value|value==0) {0.0} else {f64::NEG_INFINITY};2]).collect(),
+            unmaterialised:0.0};
+        inputs.validate().unwrap();
+        let term=masked.term(0,0,0.0,true);
+        if term.is_empty() {return 0.0;}
+        let event=count::step_event(&term,&inputs,|slot|Some((0..2).map(|z|{
+            let mut known=evidence(slot);
+            for field in 0..5 {if masked.step[slot][field] {known[field]=Some(value(slot,field));}}
+            self.mass(slot,z,&known)}).collect())).unwrap();
+        -inputs.event_log_probability(&event)
+    }
+}
+
+/// T1 and T3 (design §D5, Rust side): with the count node as the joint law, the step terms of
+/// one reveal path sum to the document's NLL for every path (the masked bound is exact for an
+/// order-consistent model, §A2): -log p(x_0) on exhaustive documents, -log p(x_0,O) with the
+/// unlabelled slots hidden throughout on partial ones (§A6); the uniform-j, weight-K estimator
+/// is then unbiased for it.
+#[test]
+fn masked_step_terms_sum_to_the_document_nll_on_a_toy_count_law_cpu(){
+    let law=ToyLaw::new(41);
+    let documents:[&[[usize;5]];4]=[&[],&[[1,2,1,1,2]],&[[2,2,1,2,1],[1,1,2,2,2]],&[[1,2,2,1,1],[2,1,1,2,2],[1,1,1,1,2]]];
+    for steps in [4,12] {
+        for (case,gold) in documents.iter().enumerate() {
+            for exhaustive in [true,false] {
+                let facts=gold.len();
+                let expected=-law.log_probability(gold,if exhaustive {facts..=facts} else {facts..=ToyLaw::SLOTS});
+                let mut samples=Vec::new();let paths=256;
+                for key in 0..paths {
+                    let time=|slot:usize,field:usize|uniform_step(9,key,slot,field,REVEAL_PURPOSE,steps);
+                    let terms=(1..=steps).map(|j|law.step_nll(gold,&MaskedDocument::draw(time,facts,exhaustive,ToyLaw::SLOTS,j))).collect::<Vec<_>>();
+                    assert!(terms.iter().all(|&term|term.is_finite()&&term>=-1e-12),"case {case}: {terms:?}");
+                    let total=terms.iter().sum::<f64>();
+                    assert!((total-expected).abs()<1e-9,"K={steps} case {case} exhaustive={exhaustive}: Σ_j {total} vs -log p {expected}");
+                    samples.push(steps as f64*terms[uniform_step(9,key,0,0,TIME_PURPOSE,steps)-1]);
+                }
+                let mean=samples.iter().sum::<f64>()/paths as f64;
+                let error=(samples.iter().map(|value|(value-mean).powi(2)).sum::<f64>()/(paths*(paths-1)) as f64).sqrt();
+                assert!((mean-expected).abs()<=3.0*error+1e-9,"K={steps} case {case}: estimator {mean} ± {error} vs {expected}");
+            }
+        }
+    }
 }
 
 #[test]
-fn dynamic_noise_metrics_preserve_additive_document_counts_cpu(){
+fn soft_masked_metrics_preserve_additive_sums_cpu(){
     let mut first=vec![0.0f32;JOINT_METRIC_WIDTH];
     let mut second=first.clone();
     first[DenoisingMetric::QueryRows as usize]=2.0;
     second[DenoisingMetric::QueryRows as usize]=1.0;
-    first[METRIC_FIELD_START]=1.0;
-    second[METRIC_FIELD_START]=0.5;
+    first[field_metric_index(0,0)]=1.0;second[field_metric_index(0,0)]=0.5;
+    first[field_metric_index(1,1)]=2.0;second[field_metric_index(1,1)]=2.0;
+    first[field_metric_index(2,1)]=0.5;second[field_metric_index(2,1)]=1.5;
+    first[DenoisingMetric::Microbatches as usize]=1.0;second[DenoisingMetric::Microbatches as usize]=1.0;
+    first[DenoisingMetric::SoftEvidenceRelation as usize]=0.25;second[DenoisingMetric::SoftEvidenceRelation as usize]=0.25;
     let index=time_loss_metric_index(TRAINING_TIMES,1);
     first[index]=1.0;second[index]=2.0;
     let mut sum=vec![0.0;JOINT_METRIC_WIDTH];
     accumulate_denoising_metrics(&mut sum,&first);
     accumulate_denoising_metrics(&mut sum,&second);
     let report=denoising_values_report(&sum);
-    assert_eq!(report["field_visibility"][0],json!(0.5));
+    assert_eq!(report["field_revealed_fraction"][0],json!(0.5));
+    assert_eq!(report["field_soft_mask_strength"][1],json!(0.5));
+    assert_eq!(report["field_soft_mask_strength_by_family"]["endpoint"],json!(0.5));
+    assert_eq!(report["field_soft_mask_strength_by_family"]["relation"],json!(null));
+    assert_eq!(report["soft_evidence_strength"]["relation"],json!(0.25));
     assert_eq!(report["loss_by_noise"][TRAINING_TIMES-1][1],json!(3.0));
-    assert_eq!(report["field_time_inputs"].as_array().unwrap().len(),5);
     assert_eq!(report["loss_by_noise"].as_array().unwrap().len(),TRAINING_TIMES);
     let mut indices=BTreeSet::new();
     for target in 1..=TRAINING_TIMES{for field in 0..METRIC_TIME_LOSS_FIELDS{
         assert!(indices.insert(time_loss_metric_index(target,field)));
     }}
+    for block in 0..METRIC_FIELD_BLOCKS {for field in 0..5 {assert!(indices.insert(field_metric_index(block,field)));}}
+    assert_eq!(indices.first().copied(),Some(METRIC_FIELD_START));
     assert_eq!(indices.last().copied(),Some(JOINT_METRIC_WIDTH-1));
 }
 
@@ -90,7 +228,7 @@ fn hidden_step(head:&TripletDenoiser,plan:&SlotPlan,cache:&dre_relations::triple
     context:&SourcePointerContext,relations:&Tensor<2>,domains:&dre_relations::joint_circuit::RelationDomains,
     no_relation:usize)->dre_relations::triplet_head::TripletStep{
     let reference=FieldReference::new(plan,context).unwrap();
-    let state=FieldState::hidden(plan,domains,&reference,relations.dims()[0],no_relation).unwrap();
+    let state=MaskedState::hidden(plan,domains,&reference,relations.dims()[0],no_relation).unwrap();
     head.step(plan,&plan.tensors(&context.h_final.device()),cache,context,relations,domains,&state,&reference,None).unwrap()
 }
 fn raw_alternatives(context:&SourcePointerContext,subject:(usize,usize),object:(usize,usize),label:usize)->Vec<RawAlternative>{
@@ -368,26 +506,6 @@ fn batched_coverage_matches_per_target_values_and_all_parameter_adjoints_gpu() {
         }
     }
 }
-#[cfg(feature="cuda")]
-#[test]
-#[ignore="Controlled CUDA step metrics; requires DRE_TEST_GPU=1"]
-fn packed_visibility_means_match_direct_downloads_gpu() {
-    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
-    let device = dre_core::gpu_device();
-    let (head, plan, layout, context) = fixture(&device, 2);
-    let cache = head.prepare(context.h_final.clone(), context.h_final.clone(), &layout);
-    let mut step = hidden_step(&head,&plan,&cache,&context,&relation_vectors(2,4,&device),
-        &dre_relations::joint_circuit::RelationDomains::all(&plan,2,0,&device),0);
-    step.visibility = Tensor::from_data(TensorData::new(
-        (0..10).map(|index| (index as f32 + 1.0) / 7.0).collect::<Vec<_>>(), [1, 2, 5]), &device);
-    let valid = Tensor::from_data(TensorData::new(vec![1.0f32, 0.0], [1, 2, 1]), &device);
-    let expected = host((step.visibility.clone().inner() * valid.clone()).sum_dim(0).sum_dim(1).reshape([5]));
-    let before = dre_core::profile::host_readback_counts();
-    let actual = feedback_metric_means(&step, valid, 1);
-    assert_eq!(dre_core::profile::host_readback_counts().since(before).calls, 1);
-    assert_eq!(actual, expected);
-}
-
 #[test]
 fn duplicate_raw_aliases_share_training_and_extraction_features_cpu() {
     let device=Device::ndarray();
@@ -480,9 +598,8 @@ fn duplicate_content_features_preserve_circuit_state_and_other_losses_gpu() {
             partial_negative_tuple_loss(&test_count_scorer(&step,&plan,&context),&pool,&partial,None).unwrap(),
             source_false_tuple_loss(&test_count_scorer(&step,&plan,&context),&pool,&truth,&partial,1,None).unwrap()],0).to_data();
         let reference=FieldReference::new(&plan,&context).unwrap();
-        let mut state=FieldState::hidden(&plan,&domains,&reference,2,0).unwrap();
         let clean=step.sample_clean_counted(&reference,&[vec![(0,2)]],&[vec![91]],&[0,1],5101,45).unwrap();
-        state.bridge(&clean,&reference,&[TRAINING_TIMES-1;2],&[vec![91]],5101,1069).unwrap();
+        let state=MaskedState::revealed(&plan,&domains,&reference,2,0,&clean,&[[true,false,true,false,true];2]).unwrap();
         (scores.clone(),scores[0]-scores[1],losses,state)
     };
     let (scores,odds,losses,state)=snapshot();
@@ -496,9 +613,7 @@ fn duplicate_content_features_preserve_circuit_state_and_other_losses_gpu() {
     assert_eq!(scores,after_scores,"duplicate input construction cannot alter circuit event logP");
     assert_eq!(odds,after_odds,"EMPTY-relative circuit log odds stay exact");
     assert_eq!(losses,after_losses,"positive/EMPTY, coverage, evidence, linker and negative losses stay exact");
-    assert_eq!(state.relation_log_z().to_data(),after_state.relation_log_z().to_data());
-    assert_eq!(state.endpoint_log_z().to_data(),after_state.endpoint_log_z().to_data());
-    assert_eq!(state.noise_indices(),after_state.noise_indices());
+    assert_eq!(state.revealed_indices(),after_state.revealed_indices());
 }
 
 #[cfg(feature="cuda")]
@@ -698,23 +813,22 @@ fn rollout_values(model:&RelationExtractor,result:&JointObjective)->Vec<f32>{
     collect.values
 }
 
-/// Design §24.2: on a partial document no tensor that reaches the model depends on a completion
-/// draw. Changing only the completion stream leaves the loss, every logged metric and every
-/// parameter gradient bit-identical, over all four training updates' time draws. With the
-/// previous pass's marginals on (self-conditioned updates) the attached pass holds exactly the
-/// labelled slots, as without them: the first pass's count draw never sizes a partial document.
+/// Design §B5 on the CPU backend: a partial document puts only its labelled slots through the
+/// masked process. Over eight updates (both soft-masked and plain attached passes) the attached
+/// set holds exactly the labelled slots, no completion is counted as an exhaustive count, every
+/// loss, metric and gradient is finite, and a soft-masked update moves the soft-mask scalars.
 #[test]
-fn partial_documents_do_not_depend_on_completion_draws_cube_cpu(){
-    partial_documents_do_not_depend_on_completion_draws(Device::cpu().autodiff());
+fn partial_documents_train_only_their_labelled_slots_cube_cpu(){
+    partial_documents_train_only_their_labelled_slots(Device::cpu().autodiff());
 }
 #[cfg(feature="cuda")]
 #[test]
-#[ignore="CUDA form of the partial-document completion test; requires DRE_TEST_GPU=1"]
-fn partial_documents_do_not_depend_on_completion_draws_gpu(){
+#[ignore="CUDA form of the partial-document rollout test; requires DRE_TEST_GPU=1"]
+fn partial_documents_train_only_their_labelled_slots_gpu(){
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(),Ok("1"));
-    partial_documents_do_not_depend_on_completion_draws(dre_core::gpu_device().autodiff());
+    partial_documents_train_only_their_labelled_slots(dre_core::gpu_device().autodiff());
 }
-fn partial_documents_do_not_depend_on_completion_draws(device:Device){
+fn partial_documents_train_only_their_labelled_slots(device:Device){
     let (mut example,config)=rollout_fixture();
     example.record.source="redfm".into();
     // The local attention kernel of the span prior takes 64-wide heads only.
@@ -726,40 +840,31 @@ fn partial_documents_do_not_depend_on_completion_draws(device:Device){
     let physical=PlannedMicrobatch{placement:vec![vec![0]],tokens,slots_per_row:2,oversized_document:false};
     let labelled=gold_identities(&example,&config).unwrap().len() as f32;
     let examples=[example];
-    // Each rollout runs its own backward, so each encodes its relation definitions and starts from one device seed.
-    let run=|update:usize,completion:u64|{
+    let strength_gradient=|result:&JointObjective|model.denoiser.soft_mask_relation.iter().chain(&model.denoiser.soft_mask_endpoint)
+        .filter_map(|param|result.gradients.as_ref().and_then(|gradients|gradients.get::<1>(param.id)))
+        .map(|gradient|host(gradient).into_iter().map(f32::abs).sum::<f32>()).sum::<f32>();
+    let (mut soft,mut plain,mut moved)=(0,0,false);
+    for update in 0..8 {
         let relations=model.encode_relations(&tokenizer,&config.ontology.relations,&device).unwrap();
         device.seed(5017);
         let layout=BatchLayout::new(DocumentLayout::packed(vec![vec![tokens]],tokens),&device);
         let source=|phase:f32|Tensor::<3>::from_data(TensorData::new((0..tokens*width)
             .map(|index|(index as f32*0.17+phase).sin()).collect::<Vec<_>>(),[1,tokens,width]),&device).require_grad();
         let encoded=dre_encoder::EncoderOutput{h_early:source(0.1),h_final:source(0.7),relays_final:Tensor::zeros([1,16,4,width],&device)};
-        let result=rollout(&model,&config,&examples,&physical,update,5017,completion,0,layout,encoded,relations,tokens,&network,
+        let result=rollout(&model,&config,&examples,&physical,update,5017+update as u64,5017,0,layout,encoded,relations,tokens,&network,
             GradientLifecycle::Streaming).unwrap();
-        assert_eq!(result.count.completion_count,0.0,"a partial document draws no completion");
+        assert_eq!(result.count.completion_count,0.0,"the gold count of a partial document is unknown");
+        assert!(result.count.gradient.is_empty(),"a partial document never trains the count network");
         let metrics=host(result.denoising_metrics.clone().inner());
-        ((metrics[DenoisingMetric::SelfConditionedDocuments as usize],metrics[DenoisingMetric::QueryRows as usize]),rollout_values(&model,&result))
-    };
-    let (mut conditioned_rows,mut plain_rows)=(Vec::new(),Vec::new());
-    for update in 0..4 {
-        let ((conditioned,rows),values)=run(update,5017);
-        assert!(values.iter().all(|value|value.is_finite()));
-        assert!(rows>=labelled,"update {update}: the attached pass holds the labelled slots");
-        if conditioned>0.0 {conditioned_rows.push(rows);} else {plain_rows.push(rows);}
-        assert_eq!(values,run(update,99).1,"update {update}: a completion draw reached the model");
+        assert!(rollout_values(&model,&result).iter().all(|value|value.is_finite()),"update {update}");
+        assert_eq!(metrics[DenoisingMetric::QueryRows as usize],labelled.max(1.0),"update {update}: exactly the labelled slots");
+        assert_eq!(metrics[DenoisingMetric::UnknownSlots as usize],0.0);
+        if metrics[DenoisingMetric::SoftMaskedDocuments as usize]>0.0 {
+            soft+=1;moved|=strength_gradient(&result)>0.0;
+        } else {plain+=1;}
     }
-    assert!(!conditioned_rows.is_empty()&&!plain_rows.is_empty(),"the four updates include updates with and without the previous marginals");
-    assert!(conditioned_rows.iter().chain(&plain_rows).all(|&rows|rows==plain_rows[0]),
-        "the attached pass's set does not depend on the self-conditioning pass's count draw: {conditioned_rows:?} versus {plain_rows:?}");
-}
-/// Design §7, §24.2: the previous pass's marginals reach every slot of a self-conditioned
-/// exhaustive document but only the labelled slots 0..L-1 of a partial one; rows L.. and documents
-/// without the coin get the zero input (`SelfCondition::kept`).
-#[test]
-fn self_conditioning_reaches_only_labelled_slots_of_partial_documents_cpu(){
-    let keep=self_conditioned_slots(9,[(true,None,0..3),(true,Some(2),3..7),(false,Some(1),7..9)]);
-    assert_eq!(keep,[true,true,true,true,true,false,false,false,false]);
-    assert_eq!(self_conditioned_slots(2,[(true,Some(0),0..2)]),[false,false]);
+    assert!(soft>0&&plain>0,"the updates include soft-masked and plain attached passes ({soft}, {plain})");
+    assert!(moved,"a soft-masked update gives the soft-mask scalars a gradient");
 }
 #[cfg(feature="cuda")]
 #[test]
@@ -1937,27 +2042,15 @@ const PARTIAL_A:CountRoles=CountRoles{a_exhaustive:false,b_exhaustive:true};
 const EXHAUSTIVE_A:CountRoles=CountRoles{a_exhaustive:true,b_exhaustive:false};
 const LOG_R:f64=-0.3;
 
-/// -log P(B | s) by enumeration: every count in `min..=max` and every combination of the gold
-/// slots' single alternatives (`[slot][alternative]` factor rows), each scored as its own
-/// exact-count event; the events are disjoint, so their probabilities add.
-fn enumerated_observed_nll(inputs:&CountInputs,alternatives:&[Vec<Vec<f64>>],min:usize,max:usize)->f64 {
-    let mut prefixes=vec![Vec::<Vec<f64>>::new()];
-    for slot in alternatives {
-        prefixes=prefixes.iter().flat_map(|prefix|slot.iter().map(move|row|{
-            let mut next=prefix.clone();next.push(row.clone());next})).collect();
-    }
-    -(min..=max).flat_map(|count|prefixes.iter().map(move|prefix|
-        inputs.event_log_probability(&CountEvent{min:count,max:count,prefix:prefix.clone()}).exp())).sum::<f64>().ln()
-}
-
-/// One H049 attached pass of documents A and B (`CountRoles`) on `packed` (one row) or separate
-/// rows; separate rows have different slot-set sizes, so row 1 carries padding owners. Checks each
-/// document's observed NLL against the enumeration, the denoising loss value against the
-/// self-conditioning objective (K/N per document, 1/N log r), the count network's gradient against
-/// the enumerated observed-event gradient of the exhaustive documents alone (H050), and the
-/// intrinsic flows against autodiff.
+/// One attached pass of documents A and B (`CountRoles`) on `packed` (one row) or separate rows;
+/// separate rows have different slot-set sizes, so row 1 carries padding owners. Each document
+/// has a fixed masked state x_j and step R_j. Checks each document's step NLL against the same
+/// event built from one-group event factors, the denoising loss value against the masked
+/// objective (K/N per document, 1/N log r), the count network's gradient against the step
+/// event's gradient of the exhaustive documents alone (H050), and the intrinsic flows against
+/// autodiff.
 fn count_objective_case(head:&TripletDenoiser,device:&Device,packed:bool,roles:CountRoles)->CountCase{
-    const WIDTH:usize=4;
+    const WIDTH:usize=4;const CAPACITY:usize=3;
     let token=|document:usize,position:usize|(0..WIDTH).map(move|k|((document*7+position*3+k) as f32*0.41).sin());
     let (layout,source,documents)=if packed {
         (DocumentLayout::packed(vec![vec![2,2]],4),
@@ -1976,132 +2069,91 @@ fn count_objective_case(head:&TripletDenoiser,device:&Device,packed:bool,roles:C
     let context=SourcePointerContext::new_padded(&source_plan,source,&pointer_documents,head.pointer_head.none.val(),4).unwrap();
     let set_source=SetSource{layout:&layout.host,source:&context,allowed:documents.iter().map(|&(row,document,_)|(row,document,vec![0,1])).collect(),
         labels:2,no_relation:0,device:device.clone()};
-    let keys=[101u64,202];let clean=[2usize,1];let times=[5usize,8];
-    let facts=[if roles.a_exhaustive {2} else {1},1];let exhaustive=[roles.a_exhaustive,roles.b_exhaustive];
+    let keys=[101u64,202];let exhaustive=[roles.a_exhaustive,roles.b_exhaustive];
+    let (none,yes)=([false;5],true);
+    let masked=[if roles.a_exhaustive {
+            MaskedDocument{revealed:vec![[yes,false,yes,false,false],none],step:vec![[false,yes,false,false,false],[yes,false,false,yes,false]],
+                upper:None,empty_step:Some(2)}
+        } else {
+            MaskedDocument{revealed:vec![[false,yes,false,false,false]],step:vec![[yes,false,false,false,yes]],upper:None,empty_step:None}
+        },
+        MaskedDocument{revealed:vec![none],step:vec![[false,false,yes,yes,false]],
+            upper:roles.b_exhaustive.then_some((2,[yes,false,false,false,false])),empty_step:None}];
     let mut counts=(0..rows).map(|_|Vec::new()).collect::<Vec<Vec<DocumentCount>>>();
+    let mut sizes=(0..rows).map(|_|Vec::new()).collect::<Vec<Vec<SetSize>>>();
     for (index,&(row,_,_)) in documents.iter().enumerate() {
-        let mut count=DocumentCount::hidden(3,vec![0.3*(index as f32+1.0);WIDTH],2,keys[index]).unwrap();
-        if exhaustive[index] {
-            count.state=count.state.corrupt(clean[index],times[index],&mut CountRandom::new(keys[index],9,COUNT_CORRUPTION_PURPOSE,times[index])).unwrap();
-        }
-        counts[row].push(count);
+        counts[row].push(DocumentCount::new(CAPACITY,vec![0.3*(index as f32+1.0);WIDTH],2,keys[index]));
+        sizes[row].push(SetSize{size:masked[index].size(),rows:masked[index].rows()});
     }
-    // As in production, the attached set reaches C only where the complete document is scored; a
-    // partial document materialises exactly its L labelled slots with its count at H.
-    let scored=[if roles.a_exhaustive {clean[0]} else {facts[0]},facts[1]];
-    let sizes=documents.iter().enumerate().fold((0..rows).map(|_|Vec::new()).collect::<Vec<Vec<SetSize>>>(),|mut sizes,(index,&(row,document,_))|{
-        let size=SetSize::of(&counts[row][document].state);
-        sizes[row].push(if exhaustive[index] {SetSize{size:size.size.max(scored[index]),..size}}
-            else {SetSize{size:size.size.max(facts[index]),materialised:facts[index]}});sizes});
     let sets=set_source.sets(sizes).unwrap();
     let relations=relation_vectors(2,WIDTH,device);
     let cache=head.prepare(context.h_final.clone(),context.h_final.clone(),&layout);
     let fact=|row:usize,document:usize,subject:(usize,usize),object:(usize,usize)|{
-        let mut alternatives=BTreeSet::new();
-        for s in sets.context.span_endpoints(row,document,subject.0,subject.1){for o in sets.context.span_endpoints(row,document,object.0,object.1){
-            let fields=[s[0],s[1],o[0],o[1]];
-            alternatives.insert(alternative([1,fields[0].token,fields[1].token,fields[2].token,fields[3].token],fields.map(|field|field.byte_offset)));
-        }}
-        alternatives.into_iter().collect::<Vec<_>>()
+        let s=sets.context.span_endpoints(row,document,subject.0,subject.1)[0];let o=sets.context.span_endpoints(row,document,object.0,object.1)[0];
+        FieldAssignment{relation:1,endpoints:[s[0],s[1],o[0],o[1]]}
     };
-    let assignment=|alternative:&RawAlternative|FieldAssignment{relation:1,endpoints:std::array::from_fn(|field|
-        dre_relations::PointerEndpoint{token:alternative.tokens[field+1],byte_offset:alternative.bytes[field]})};
     let (a,b)=(documents[0],documents[1]);
-    // Gold alternatives per document and prefix slot.
-    let mut a_slots=vec![[fact(a.0,a.1,(0,1),(1,2)),fact(a.0,a.1,(1,2),(0,1))].concat()];
-    if roles.a_exhaustive {a_slots.push(fact(a.0,a.1,(1,2),(0,1)));}
-    let gold_slots=[a_slots,vec![fact(b.0,b.1,(0,1),(1,2))]];
-    let mut gold=RawEvents::default();
-    for (&(row,document,_),slots) in documents.iter().zip(&gold_slots) {
-        for (slot,alternatives) in slots.iter().enumerate() {gold.push(sets.owner(row,document,slot).unwrap(),alternatives,false);}
-    }
-    // The shown state: a partial document's labelled slots at its time; every other slot at H.
-    let mut shown=vec![None;sets.owners()];let mut shown_times=vec![TRAINING_TIMES;sets.owners()];
-    let mut shown_keys=(0..rows).map(|_|Vec::new()).collect::<Vec<Vec<u64>>>();
-    for (index,(&(row,document,_),slots)) in documents.iter().zip(&gold_slots).enumerate() {
-        shown_keys[row].push(keys[index]);
-        if exhaustive[index] {continue;}
-        for (slot,alternatives) in slots.iter().enumerate() {
-            let owner=sets.owner(row,document,slot).unwrap();shown[owner]=Some(assignment(&alternatives[0]));shown_times[owner]=times[index];
+    let mut a_clean=vec![fact(a.0,a.1,(0,1),(1,2))];
+    if roles.a_exhaustive {a_clean.push(fact(a.0,a.1,(1,2),(0,1)));}
+    let clean=[a_clean,vec![fact(b.0,b.1,(0,1),(1,2))]];
+    let empty=FieldAssignment{relation:0,endpoints:[dre_relations::PointerEndpoint{token:0,byte_offset:0};4]};
+    let mut assignments=vec![None;sets.owners()];let mut reveal=vec![[false;5];sets.owners()];
+    let mut events=RawEvents::default();
+    for (index,&(row,document,_)) in documents.iter().enumerate() {
+        for (slot,owner) in sets.document_owners(row,document).enumerate() {
+            if let Some(value)=clean[index].get(slot) {
+                assignments[owner]=Some(value.clone());reveal[owner]=masked[index].revealed[slot];
+                let known=masked[index].step[slot];
+                if known.contains(&true) {events.push_canonical(owner,RawEvents::projected_alternatives(&[raw_alternative(value)],known),known);}
+            } else if let Some((_,fields))=masked[index].upper.filter(|&(upper,_)|upper==slot) {
+                assignments[owner]=Some(empty.clone());reveal[owner]=fields;
+            }
         }
     }
-    let state=FieldState::corrupt(&sets.plan,&sets.domains,&sets.reference,2,0,&shown,&shown_times,&shown_keys,9,44).unwrap();
+    let state=MaskedState::revealed(&sets.plan,&sets.domains,&sets.reference,2,0,&assignments,&reveal).unwrap();
     let step=head.step(&sets.plan,&sets.slots,&cache,&sets.context,&relations,&sets.domains,&state,&sets.reference,None).unwrap();
-    // X of an exhaustive A: the first alternative of each gold slot (C = L).
-    let mut complete_clean=vec![None;sets.owners()];
-    if roles.a_exhaustive {
-        for (slot,alternatives) in gold_slots[0].iter().enumerate() {complete_clean[sets.owner(a.0,a.1,slot).unwrap()]=Some(assignment(&alternatives[0]));}
-    }
-    let (complete,complete_bytes)=step.positive_raw_events(&complete_clean,&sets.reference).unwrap();
-    let terms=[count::CountTerm{row:a.0,document:a.1,complete:roles.a_exhaustive.then_some((clean[0],LOG_R)),
-            facts:facts[0],exhaustive:exhaustive[0]},
-        count::CountTerm{row:b.0,document:b.1,complete:None,facts:facts[1],exhaustive:exhaustive[1]}];
+    let terms=documents.iter().zip(&masked).enumerate().map(|(index,(&(row,document,_),masked))|
+        masked.term(row,document,LOG_R,exhaustive[index])).collect::<Vec<_>>();
     let network=CountNetwork::initial(WIDTH,step.prepared().root_states(),5);
     let mut update=crate::train::count_network::CountUpdate::default();
-    let gold_tensors=gold.tensors(device);
-    let objective=count::count_objective(&step,&sets,&terms,&counts,&network,(&complete,&complete_bytes),
-        (&gold_tensors,&gold.bytes),2,true,&mut update).unwrap();
-    // Enumerated reference (N = 2: share 1/N, weight K/N): single-alternative event factors scored
-    // one by one. Raw alternatives that name the same canonical source value are one event, scored once.
+    let event_tensors=events.tensors(device);
+    let objective=count::count_objective(&step,&sets,&state,&terms,&counts,&network,(&event_tensors,&events.bytes),2,true,&mut update).unwrap();
+    // Reference (N = 2: share 1/N, weight K/N): the same events from one-group factor queries.
     let roots=step.prepared().root_states();let steps=TRAINING_TIMES as f64;
-    let factor=|row:usize,document:usize,slot:usize,alternative:&RawAlternative|{
-        let mut events=RawEvents::default();events.push(sets.owner(row,document,slot).unwrap(),std::slice::from_ref(alternative),false);
-        host_rows(host(step.count_raw_event_factors(&events.tensors(device),&events.bytes).inner()),roots).remove(0)
+    let factor=|row:usize,document:usize,slot:usize,index:usize|{
+        let known=masked[index].step[slot];let mut single=RawEvents::default();
+        single.push_canonical(sets.owner(row,document,slot).unwrap(),RawEvents::projected_alternatives(&[raw_alternative(&clean[index][slot])],known),known);
+        host_rows(host(step.count_raw_event_factors(&single.tensors(device),&single.bytes).inner()),roots).remove(0)
     };
-    let canonical=|row:usize,document:usize,slot:usize,alternative:&RawAlternative|{
-        let owner=sets.owner(row,document,slot).unwrap();
-        let fields:[Option<usize>;4]=std::array::from_fn(|field|sets.reference.canonical_index(owner,
-            dre_relations::PointerEndpoint{token:alternative.tokens[field+1],byte_offset:alternative.bytes[field]}));
-        (alternative.tokens[0],fields)
-    };
-    let union=host_rows(host(step.count_raw_event_factors(&gold_tensors,&gold.bytes).inner()),roots);
-    let (mut expected,mut denoising_loss,mut group)=(Vec::new(),0.0,0);let share=0.5;
+    let (mut expected,mut denoising_loss)=(Vec::new(),0.0);let share=0.5;
     for (index,term) in terms.iter().enumerate() {
         let inputs=&objective.inputs[term.row][term.document];let count=&counts[term.row][term.document];
-        let alternatives=gold_slots[index].iter().enumerate().map(|(slot,alternatives)|{
-            let mut seen=BTreeSet::new();
-            alternatives.iter().filter(|alternative|seen.insert(canonical(term.row,term.document,slot,alternative)))
-                .map(|alternative|factor(term.row,term.document,slot,alternative)).collect::<Vec<_>>()
-        }).collect::<Vec<_>>();
-        if index==0 {assert!(alternatives[0].len()>=2,"A's first gold slot has two canonical alternatives");}
-        let event=ObservedCount::new(inputs.capacity(),union[group..group+term.facts].to_vec(),term.exhaustive).exact;group+=term.facts;
-        let observed=enumerated_observed_nll(inputs,&alternatives,event.min,event.max);
-        let values=objective.values[index];
-        assert!((values.observed-observed).abs()<=1e-5*(1.0+observed.abs()),"{roles:?} document {index}: observed NLL {} != enumeration {observed}",values.observed);
-        if !term.exhaustive {
-            assert_eq!(inputs.materialised(),term.facts,"a partial document materialises exactly its labelled slots");
-            assert!(inputs.count_evidence.iter().all(|&value|value==inputs.count_evidence[0]),"a partial document's count has no observation");
-        }
+        assert_eq!(inputs.capacity(),CAPACITY);
+        assert_eq!(inputs.materialised(),masked[index].rows(),"rows are the prefix through the last revealed gold slot");
+        let event=count::step_event(term,inputs,|slot|Some(factor(term.row,term.document,slot,index))).unwrap();
+        let reference=-inputs.event_log_probability(&event);
+        let actual=objective.values[index].step;
+        assert!((actual-reference).abs()<=1e-5*(1.0+reference.abs()),"{roles:?} document {index}: step NLL {actual} != {reference}");
+        assert!(reference.is_finite()&&reference>0.0);
         let weight=steps*share;
-        match term.complete {
-            Some((clean,log_r))=>{
-                let prefix=alternatives.iter().map(|slot|slot[0].clone()).collect::<Vec<_>>();
-                let complete=-inputs.event_log_probability(&CountEvent{min:clean,max:clean,prefix});
-                assert!((values.complete-complete).abs()<=1e-5*(1.0+complete.abs()),"{roles:?}: complete NLL {} != {complete}",values.complete);
-                denoising_loss+=weight*complete+share*log_r;
-            }
-            None=>{
-                assert!(values.complete.is_nan(),"{roles:?} document {index}: complete NLL scored without a complete target");
-                denoising_loss+=weight*observed;
-            }
-        }
+        denoising_loss+=weight*reference+share*term.log_r;
         if term.exhaustive {
             let gradient=inputs.event_gradient(&event);
             if expected.is_empty() {expected=vec![0.0;network.parameters.len()];}
-            network.accumulate(&count.input(),inputs.capacity(),&gradient.kappa,weight,&mut expected).unwrap();
+            let summary=crate::counted::count_summary(&state,&sets,term.row,term.document,count.capacity);
+            let input=crate::train::count_network::CountInput{features:&count.features,tokens:count.tokens,summary};
+            network.accumulate(&input,inputs.capacity(),&gradient.kappa,weight,&mut expected).unwrap();
         }
     }
     let close=|actual:f64,expected:f64,what:&str|assert!((actual-expected).abs()<=1e-5*(1.0+expected.abs()),"{roles:?}: {what} {actual} != {expected}");
     close(objective.denoising_loss,denoising_loss,"denoising loss");
     assert_eq!(update.gradient.len(),expected.len(),"count gradient exists exactly when an exhaustive document is present");
     for (actual,expected) in update.gradient.iter().zip(&expected) {
-        assert!((actual-expected).abs()<=1e-9*(1.0+expected.abs()),"count gradient {actual} != exhaustive enumeration {expected}");
+        assert!((actual-expected).abs()<=1e-9*(1.0+expected.abs()),"count gradient {actual} != exhaustive reference {expected}");
     }
     let loss=host(objective.loss.clone().inner())[0];
     let gradients=objective.loss.backward();
-    // Probe the subject-start pointer query, which moves the gold endpoint events. In this fixture
-    // the zero-initialised root output gets no gradient from observed events alone, and the
-    // relation head hardly any (one positive relation).
+    // Probe the subject-start pointer query, which moves the gold endpoint events.
     let shared=host(head.pointer_head.subject_start_query.weight.val().grad(&gradients).expect("pointer query is attached"));
     assert_intrinsic_flow_gradient(objective.flows.as_ref().unwrap(),
         host(head.joint_circuit.initial_log_weights.val().grad(&gradients).unwrap()),
@@ -2113,12 +2165,7 @@ type CountCase=(Vec<count::CountValues>,f64,f32,Vec<f64>,Vec<f32>);
 fn assert_same_count_case(a:&CountCase,b:&CountCase,tolerance:f64,what:&str){
     let close=|x:f64,y:f64,name:&str|assert!((x-y).abs()<=tolerance*(1.0+x.abs().max(y.abs())),"{what}, {name}: {x} vs {y}");
     assert_eq!(a.0.len(),2);assert_eq!(b.0.len(),2);
-    for (index,(p,s)) in a.0.iter().zip(&b.0).enumerate() {
-        close(p.observed,s.observed,&format!("document {index} observed NLL"));
-        close(p.positive,s.positive,&format!("document {index} C >= L NLL"));
-        assert_eq!(p.complete.is_nan(),s.complete.is_nan(),"{what}: document {index} complete NLL scored in one case only");
-        if !p.complete.is_nan() {close(p.complete,s.complete,"complete NLL");}
-    }
+    for (index,(p,s)) in a.0.iter().zip(&b.0).enumerate() {close(p.step,s.step,&format!("document {index} step NLL"));}
     close(a.1,b.1,"denoising loss");
     close(f64::from(a.2),f64::from(b.2),"attached loss value");
     assert_eq!(a.3.len(),b.3.len());
