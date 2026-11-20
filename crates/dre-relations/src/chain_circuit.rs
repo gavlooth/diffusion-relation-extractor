@@ -254,10 +254,14 @@ pub struct FlowSet {
 #[derive(Debug, Clone)]
 pub struct ChainFlows { pub positive: FlowSet, pub negative: FlowSet }
 
-/// ω leaves attached to the same condition/joint recursions that produce event NLL.
-pub struct EventFlowLeaves { condition: Intrinsic, joint: Intrinsic }
+pub use crate::chain_likelihood::EventFlowLeaves;
 
-impl EventFlowLeaves {
+/// ω leaves attached to the same condition/joint recursions that produce event NLL.
+#[cfg(test)]
+pub(crate) struct AutodiffFlowLeaves { condition: Intrinsic, joint: Intrinsic }
+
+#[cfg(test)]
+impl AutodiffFlowLeaves {
     /// Eq. (9) flows from the NLL backward: condition contributes positively, joint negatively.
     pub fn extract(&self, grads: &burn::tensor::Gradients) -> ChainFlows {
         let flow_set = |intrinsic: &Intrinsic, sign: f64| {
@@ -504,6 +508,29 @@ impl ChainCall {
         })
     }
 
+    /// Slots past each document's count `[Dd,Qm,1]`.
+    pub(crate) fn padded(&self) -> Tensor<3, Bool> {
+        let (documents, slots, _) = self.dims();
+        boolean((0..documents * slots).map(|flat| flat % slots >= self.counts[flat / slots]).collect(),
+            [documents, slots, 1], &self.gates.device())
+    }
+
+    /// One field's leaf before its normaliser: the event's value weights (log ψ/γ, −∞
+    /// outside a revealed set, plus the condition's soft evidence) and the slots whose
+    /// leaf is one `[Dd,Qm,1]` (hidden without soft evidence, or padding).
+    pub(crate) fn leaf_event(&self, bank: &FieldBank, evidence: &[ChainEvidence], field: usize, padded: &Tensor<3, Bool>)
+        -> (Tensor<3>, Tensor<3, Bool>) {
+        let (documents, slots, _) = self.dims();
+        let classes = bank.potential.dims()[2];
+        let (revealed, allowed) = self.field_masks(evidence, field);
+        let revealed_values = revealed.clone().expand([documents, slots, classes]);
+        let event = bank.potential.clone().mask_fill(revealed_values.bool_and(allowed.bool_not()), f32::NEG_INFINITY);
+        match &bank.soft {
+            Some(soft) => (event + soft.clone(), padded.clone()),
+            None => (event, revealed.bool_not().bool_or(padded.clone())),
+        }
+    }
+
     /// Chain inputs of one evidence list (one per document) under the conditioning
     /// state `condition` (evidence ⊇ condition): soft evidence weighs the fields hidden
     /// in the condition, and with `masked` the ψ of fields revealed in the condition
@@ -516,19 +543,11 @@ impl ChainCall {
         for (evidence, &count) in evidence.iter().zip(&self.counts) {
             assert_eq!(evidence.fields.len(), count, "evidence covers the document's slots");
         }
-        let padded = boolean((0..documents * slots).map(|flat| flat % slots >= self.counts[flat / slots]).collect(),
-            [documents, slots, 1], &device);
+        let padded = self.padded();
         let banks = self.banks(condition, masked);
         let leaves = std::array::from_fn(|field| {
             let bank = &banks[field];
-            let classes = bank.potential.dims()[2];
-            let (revealed, allowed) = self.field_masks(evidence, field);
-            let revealed_values = revealed.clone().expand([documents, slots, classes]);
-            let mut event = bank.potential.clone().mask_fill(revealed_values.bool_and(allowed.bool_not()), f32::NEG_INFINITY);
-            let unit = match &bank.soft {
-                Some(soft) => { event = event + soft.clone(); padded.clone() }
-                None => revealed.bool_not().bool_or(padded.clone()),
-            };
+            let (event, unit) = self.leaf_event(bank, evidence, field, &padded);
             (log_product(event, bank.table.clone()) - bank.normaliser.clone()).mask_fill(unit.expand([documents, slots, states]), 0.0)
         });
         let programs = crate::chain_partial::slot_programs(self, evidence, &banks, &leaves);
@@ -544,8 +563,7 @@ impl ChainCall {
         let impossible = boolean(impossible, [documents, slots + 1], &device);
         let soft_end = match &self.virtual_evidence {
             Some(virtual_evidence) => {
-                let suffix = float((0..slots).flat_map(|slot| (0..=slots).map(move |boundary| (slot >= boundary) as u8 as f32)).collect(),
-                    [slots, slots + 1], &device);
+                let suffix = end_suffix(slots, &device);
                 virtual_evidence.end.clone().sum_dim(2).reshape([documents, slots]).mask_fill(padded.clone().reshape([documents, slots]), 0.0).matmul(suffix)
             }
             None => Tensor::zeros([documents, slots + 1], &device),
@@ -557,14 +575,16 @@ impl ChainCall {
     }
 
     /// ℓ(e) = log P(e) per document, attached to ψ, π projections, gates and soft evidence.
-    pub fn log_evidence(&self, evidence: &[ChainEvidence]) -> Tensor<1> {
+    #[cfg(test)]
+    pub(crate) fn log_evidence_autodiff(&self, evidence: &[ChainEvidence]) -> Tensor<1> {
         let intrinsic = self.intrinsic();
         forward(&self.inputs(evidence, evidence, false), &intrinsic, &self.transfer(&intrinsic), false).log_evidence
     }
 
     /// −log P(target | condition) = ℓ(condition) − ℓ(target ∧ condition) per document;
     /// ψ of fields revealed in the condition carry no gradient.
-    pub fn event_nll(&self, target: &[ChainEvidence], condition: &[ChainEvidence]) -> Tensor<1> {
+    #[cfg(test)]
+    pub(crate) fn event_nll_autodiff(&self, target: &[ChainEvidence], condition: &[ChainEvidence]) -> Tensor<1> {
         assert_eq!(target.len(), condition.len());
         let joint: Vec<ChainEvidence> = target.iter().zip(condition).map(|(t, c)| conjunction(t, c)).collect();
         let intrinsic = self.intrinsic();
@@ -576,8 +596,9 @@ impl ChainCall {
 
     /// Conditional event NLL with detached ω leaves for Eq. (9), sharing both forward
     /// recursions with its later gradient extraction.
-    pub fn event_nll_with_flows(&self, target: &[ChainEvidence], condition: &[ChainEvidence])
-        -> (Tensor<1>, EventFlowLeaves) {
+    #[cfg(test)]
+    pub(crate) fn event_nll_with_flows_autodiff(&self, target: &[ChainEvidence], condition: &[ChainEvidence])
+        -> (Tensor<1>, AutodiffFlowLeaves) {
         assert_eq!(target.len(), condition.len());
         let joint: Vec<ChainEvidence> = target.iter().zip(condition).map(|(t, c)| conjunction(t, c)).collect();
         let tracked = |base: Intrinsic| {
@@ -595,11 +616,12 @@ impl ChainCall {
             &self.transfer(&condition_intrinsic), false).log_evidence;
         let joint_log = forward(&self.inputs(&joint, condition, true), &joint_intrinsic,
             &self.transfer(&joint_intrinsic), false).log_evidence;
-        (condition_log - joint_log, EventFlowLeaves { condition: condition_intrinsic, joint: joint_intrinsic })
+        (condition_log - joint_log, AutodiffFlowLeaves { condition: condition_intrinsic, joint: joint_intrinsic })
     }
 
     /// The same call with every tensor detached and on the autodiff backend, so a
     /// pass differentiates only what it marks (ω for flows).
+    #[cfg(test)]
     pub(crate) fn lifted(&self) -> Self { self.moved(true) }
 
     /// The same call with every tensor detached and off the autodiff backend.
@@ -626,6 +648,7 @@ impl ChainCall {
 
     /// Eq. (9) flows of one evidence: ∂ Σ_d w_d ℓ_d / ∂ log ω with the local
     /// normalisers held, i.e. the expected edge counts of each intrinsic parameter.
+    #[cfg(test)]
     fn flow_set(&self, evidence: &[ChainEvidence], condition: &[ChainEvidence], weights: &[f64]) -> FlowSet {
         let lifted = self.lifted();
         let base = lifted.intrinsic();
@@ -654,9 +677,15 @@ impl ChainCall {
 
     /// F⁺ from target ∧ condition and F⁻ from the condition (S2 Algorithm 2), each
     /// summed over documents with `weights`.
-    pub fn flows(&self, target: &[ChainEvidence], condition: &[ChainEvidence], weights: &[f64]) -> ChainFlows {
+    #[cfg(test)]
+    pub(crate) fn flows_autodiff(&self, target: &[ChainEvidence], condition: &[ChainEvidence], weights: &[f64]) -> ChainFlows {
         assert_eq!(weights.len(), self.documents.len());
         let joint: Vec<ChainEvidence> = target.iter().zip(condition).map(|(t, c)| conjunction(t, c)).collect();
         ChainFlows { positive: self.flow_set(&joint, condition, weights), negative: self.flow_set(condition, condition, weights) }
     }
+}
+
+/// The END factor's suffix sums `[Q,Q+1]`: boundary c collects the slots c..Q.
+pub(crate) fn end_suffix(slots: usize, device: &Device) -> Tensor<2> {
+    float((0..slots).flat_map(|slot| (0..=slots).map(move |boundary| (slot >= boundary) as u8 as f32)).collect(), [slots, slots + 1], device)
 }

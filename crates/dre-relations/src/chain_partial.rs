@@ -5,16 +5,11 @@
 //! The labelled facts A₁ < … < A_L as an ordered subsequence: the counter recursion
 //! (match: M(A_{k+1}) to k + 1; gap: M(F) − M(A_{k+1}) − M(𝒩) at k) as one program for
 //! every slot, its exact log P(E) from the forward messages, and one exact posterior draw
-use crate::chain_kernels::{Gated, Layout, Links, Segment, SlotProgram, Transfer, combine, program_rows, renormalise, weigh};
+use crate::chain_kernels::{Gated, Layout, Leaf, Links, Segment, SlotProgram, Transfer, combine, program_rows, renormalise, weigh};
 use burn::prelude::*;
 
 use crate::chain_circuit::*;
 use crate::plan::{boolean, float, int};
-
-/// One leaf of a segment entry: the field leaf of a document's slot as the evidence
-/// gives it, or the leaf of one value g_z(v) (with soft evidence where hidden).
-#[derive(Debug, Clone, Copy)]
-enum Leaf { Plain(usize), Value(usize, usize) }
 
 fn allowed(evidence: &ChainEvidence, slot: usize, field: usize, value: usize) -> bool {
     match &evidence.fields[slot][field] { FieldEvidence::Values(values) => values.contains(&value), FieldEvidence::Hidden => true }
@@ -161,6 +156,7 @@ impl<'a> Rows<'a> {
                     let specs: Vec<(usize, Leaf)> = self.specs[segment].iter().map(|&(slot, pair)| (slot, pair[side])).collect();
                     leaf_rows(self.banks, self.leaves, fields[side], &specs)
                 }).collect(),
+                specs: (0..count).map(|side| self.specs[segment].iter().map(|&(slot, pair)| (slot, pair[side])).collect()).collect(),
             }
         });
         SlotProgram { sources: self.sources, gates: self.gates, segments, targets: self.targets, outputs }
@@ -537,7 +533,7 @@ impl ChainCall {
                 }
             }
             let program = rows.program(owners.len());
-            let (y, s) = program_rows(&program, x1.clone(), Tensor::zeros([count], &device), &job_transfer);
+            let (y, s) = program_rows(&program, x1.clone(), Tensor::zeros([count], &device), &job_transfer, None);
             let (y, s) = (host(y), host(s));
             let weights: Vec<f64> = owners.iter().enumerate().map(|(r, &j)| y[r * states + jobs[j].1.end].ln() + s[r]).collect();
             let mut first = 0;

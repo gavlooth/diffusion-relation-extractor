@@ -3,6 +3,9 @@ pub mod chain_circuit;
 pub mod relation_domains;
 mod chain_gated;
 mod chain_kernels;
+mod chain_likelihood;
+#[cfg(test)]
+mod chain_likelihood_tests;
 mod chain_queries;
 mod chain_partial;
 #[cfg(test)]

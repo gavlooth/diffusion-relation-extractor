@@ -94,3 +94,17 @@ impl<B: Backend + GatedOps, C: CheckpointStrategy> GatedOps for Autodiff<B, C> {
 pub(crate) fn gated_product(x: Tensor<3>, weights: Tensor<2>, gates: Tensor<3>, transposed: bool) -> Tensor<3> {
     Tensor::from_dispatch(<Dispatch as GatedOps>::gated_product(x.into_dispatch(), weights.into_dispatch(), gates.into_dispatch(), transposed))
 }
+
+/// From P = Σ (x/n)ᵀ β `[D,S,S]` over the transfers of one slot (x the message into the
+/// product, β the adjoint out of it): ∂/∂E_d `[D,G,G]` = Σ over each block of P ⊙ W, and
+/// with `flows` P ⊙ (E_d ⊗ 1) `[D,S,S]`, which times W is the slot's share of ∂/∂ log W.
+pub(crate) fn gated_derivatives(products: Tensor<3>, weights: Tensor<2>, gates: Tensor<3>, flows: bool) -> (Tensor<3>, Option<Tensor<3>>) {
+    let [documents, states, _] = products.dims();
+    let groups = gates.dims()[1];
+    let width = states / groups;
+    let blocks = products.reshape([documents, groups, width, groups, width]);
+    let direct = (blocks.clone() * weights.reshape([1, groups, width, groups, width])).sum_dim(4).sum_dim(2)
+        .reshape([documents, groups, groups]);
+    let transition = flows.then(|| (blocks * gates.reshape([documents, groups, 1, groups, 1])).reshape([documents, states, states]));
+    (direct, transition)
+}

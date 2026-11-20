@@ -14,7 +14,7 @@ use crate::plan::{boolean, int};
 pub(crate) struct Pass {
     pub inputs: ChainInputs,
     pub forward: Forward,
-    pub beta: Vec<(Tensor<2>, Tensor<1>)>,
+    pub beta: Vec<Vec<(Tensor<2>, Tensor<1>)>>,
 }
 
 fn host<const D: usize>(tensor: Tensor<D>) -> Vec<f64> {
@@ -91,7 +91,7 @@ impl ChainCall {
         let transfer = self.transfer(&intrinsic);
         let inputs = self.inputs(evidence, condition, false);
         let forward = forward(&inputs, &intrinsic, &transfer, true);
-        let beta = backward(&inputs, &intrinsic, &transfer);
+        let beta = backward(&inputs, &intrinsic, &transfer, &forward, None).beta;
         Pass { inputs, forward, beta }
     }
 
@@ -99,9 +99,9 @@ impl ChainCall {
     /// "running at position p in state z, all other evidence", p's own leaf removed.
     fn without_leaf(&self, pass: &Pass, field: usize) -> Tensor<3> {
         let (documents, slots, states) = self.dims();
-        let positions = |list: &Vec<(Tensor<2>, Tensor<1>)>| {
-            let messages: Vec<Tensor<2>> = (0..slots).map(|slot| list[5 * slot + field].0.clone()).collect();
-            let scales: Vec<Tensor<1>> = (0..slots).map(|slot| list[5 * slot + field].1.clone()).collect();
+        let positions = |list: &Vec<Vec<(Tensor<2>, Tensor<1>)>>| {
+            let messages: Vec<Tensor<2>> = (0..slots).map(|slot| list[slot][field].0.clone()).collect();
+            let scales: Vec<Tensor<1>> = (0..slots).map(|slot| list[slot][field].1.clone()).collect();
             (Tensor::<2>::stack::<3>(messages, 1), Tensor::<1>::stack::<2>(scales, 1))
         };
         let (alpha, alpha_scale) = positions(&pass.forward.alpha);
@@ -182,7 +182,7 @@ impl ChainCall {
         let inputs = call.inputs(condition, condition, false);
         let pass = forward(&inputs, &intrinsic, &transfer, true);
         let count_law = host(log_count_law(&inputs, &pass));
-        let alpha = host(Tensor::<2>::stack::<3>(pass.alpha.iter().map(|(x, _)| x.clone()).collect(), 1));
+        let alpha = host(Tensor::<2>::stack::<3>(pass.alpha.iter().flatten().map(|(x, _)| x.clone()).collect(), 1));
         let out = host(Tensor::<2>::stack::<3>(pass.out.iter().map(|(x, _)| x.clone()).collect(), 1));
         let leaves: Vec<Vec<f64>> = inputs.leaves.iter().map(|leaf| host(leaf.clone())).collect();
         let (mut stop_logs, mut cont_logs) = (Vec::new(), Vec::new());
