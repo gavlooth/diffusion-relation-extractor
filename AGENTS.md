@@ -17,3 +17,12 @@
 - No change may remove or weaken a listed property. If a change would, stop and tell the owner in one plain sentence what the model would stop doing (for example "training would no longer show the model partly hidden gold fields, so later steps cannot learn to use earlier ones") and which property and source it comes from. Only the owner's yes to that sentence allows it; record the date and the owner's words under "Approved deviations" in that file. Approval of a mechanism swap, a speed fix or a cleanup is not approval to lose a property.
 - Do not delete a paper reference, a pinned code commit or a "must" requirement from the documents as part of a rewrite or cleanup. Superseded text moves to the history section of the reference note.
 - Every validation table shows first-step and last-step numbers side by side (D9). Report absent or harmful refinement benefit immediately, with measured uncertainty and cost. Verify corrupted-state training, revisable soft inputs, cross-slot communication and circuit-only output separately from quality: a flat metric must not be hidden, and a single noisy checkpoint must not redefine the mechanism. Deployment decisions follow the registered experiment protocol.
+
+# Faithful first
+
+Set by the owner on 2026-11-20.
+
+- Build each mechanism as its source paper states it (S1, S2 and the other sources in `docs/references/soft_diffusion.md`). Depart from the paper only where this task makes the paper's form impossible: fields per fact instead of tokens, pointers into the source text, a set of facts of unknown size, EMPTY, partial labels, supplied entities or ontology. Mark each such departure in code and documents as a necessary adaptation and name the task fact that forces it.
+- Anything beyond a necessary adaptation is an extra adaptation. A small MLP may be added for one, sparingly, and only while the model stays a true diffusion: a forward corruption of clean fields, a matching reverse process, and an exact normalised circuit joint as the denoiser's output.
+- Do not hard-code a number that a learned parameter or a derived quantity can decide. Thresholds, counts, rates and strengths are learned, derived from measured data by a stated rule, or taken from the paper with its citation.
+- A mechanism that misbehaves is diagnosed and fixed, not removed. Until the architecture is stable, a flat or lower metric is a pathology to explain, not a reason to revert.
