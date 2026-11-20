@@ -29,9 +29,10 @@ impl Optimizer for LngramTableAdamW {
     }
     fn to_device<const D: usize>(state: Self::State<D>, device: &Device) -> Self::State<D> { AdamW::to_device(state, device) }
 }
-/// The soft-mask scalars (S1 App. B.1): the paper's constant rate, not the backbone's schedule,
-/// no weight decay. They joined the run late in its cosine decay (step 7992 of 10000), where the
-/// shared schedule left them ≈ 2.6 logits of travel in total (2026-11-20).
+/// The soft-mask path's scalars, S1's six Eq.(3) scalars and the soft-evidence strengths κ
+/// (S1 App. B.1): the paper's constant rate, not the backbone's schedule, no weight decay. They
+/// joined the run late in its cosine decay (step 7992 of 10000), where the shared schedule left
+/// them ≈ 2.6 logits of travel in total; κ has the same O(1) range (2026-11-20).
 #[derive(Clone)]
 struct SoftMaskAdamW(AdamW, f64);
 impl Optimizer for SoftMaskAdamW {
@@ -42,9 +43,9 @@ impl Optimizer for SoftMaskAdamW {
     }
     fn to_device<const D: usize>(state: Self::State<D>, device: &Device) -> Self::State<D> { AdamW::to_device(state, device) }
 }
-/// The six soft-mask parameters of the denoiser (S1 Eq.(3) scalars per family).
+/// The soft-mask parameters of the denoiser (S1 Eq.(3) scalars per family and κ).
 static SOFT_MASK: LazyLock<ParamGroup> = LazyLock::new(|| ParamGroup::from_regex(
-    r"^denoiser\.(soft_mask_relation\.[0-2]|soft_mask_endpoint\.[0-2])$"
+    r"^denoiser\.(soft_mask_relation\.[0-2]|soft_mask_endpoint\.[0-2]|soft_evidence)$"
 ).expect("soft-mask parameter paths"));
 /// Install parameter groups before loading moments, so a native resume preserves every clock.
 pub fn production_optimizer(config: &crate::config::OptimizerConfig) -> ModuleOptimizer {
@@ -272,7 +273,7 @@ fn write_optimizer_inventory_with_weights(
 #[cfg(test)]
 mod tests {
     use super::*;
-    /// The soft-mask group holds exactly the denoiser's six λ scalars.
+    /// The soft-mask group holds exactly the denoiser's six λ scalars and two-entry κ.
     #[test]
     fn soft_mask_group_holds_exactly_the_soft_mask_parameters_cpu() {
         use burn::module::{Module, ModuleVisitor, Param};
@@ -292,10 +293,10 @@ mod tests {
         let mut paths = Paths {path: vec!["denoiser".into()], matched: Vec::new(), total: 0};
         denoiser.visit(&mut paths);
         paths.matched.sort();
-        assert_eq!(paths.matched, ["denoiser.soft_mask_endpoint.0", "denoiser.soft_mask_endpoint.1",
+        assert_eq!(paths.matched, ["denoiser.soft_evidence", "denoiser.soft_mask_endpoint.0", "denoiser.soft_mask_endpoint.1",
             "denoiser.soft_mask_endpoint.2", "denoiser.soft_mask_relation.0", "denoiser.soft_mask_relation.1",
             "denoiser.soft_mask_relation.2"]);
-        assert!(paths.total > 6);
+        assert!(paths.total > 7);
     }
     use burn::nn::LinearConfig;
     use burn::optim::GradientsParams;

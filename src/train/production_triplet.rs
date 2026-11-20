@@ -1141,9 +1141,11 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         use dre_relations::triplet_head::soft_mask_scalars;
         let [relation_scale,relation_steepness,relation_centre]=soft_mask_scalars(&model.denoiser.soft_mask_relation).map(|value|host(value.inner())[0]);
         let [endpoint_scale,endpoint_steepness,endpoint_centre]=soft_mask_scalars(&model.denoiser.soft_mask_endpoint).map(|value|host(value.inner())[0]);
+        let soft_evidence=host(model.denoiser.soft_evidence.val().inner());
         for (field,value) in [(M::Microbatches,1.0),(M::SoftMaskScaleRelation,relation_scale),(M::SoftMaskSteepnessRelation,relation_steepness),
             (M::SoftMaskCentreRelation,relation_centre),(M::SoftMaskScaleEndpoint,endpoint_scale),
-            (M::SoftMaskSteepnessEndpoint,endpoint_steepness),(M::SoftMaskCentreEndpoint,endpoint_centre)] {
+            (M::SoftMaskSteepnessEndpoint,endpoint_steepness),(M::SoftMaskCentreEndpoint,endpoint_centre),
+            (M::SoftEvidenceRelation,soft_evidence[0]),(M::SoftEvidenceEndpoint,soft_evidence[1])] {
             metric[field as usize]=value;
         }
         let weight=1.0/normalization_documents as f32;

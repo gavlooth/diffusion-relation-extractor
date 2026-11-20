@@ -71,13 +71,13 @@ Initialization and optimizer (2026-11-20, from run-1 updates 7993–8016, where 
 ### B2. How the circuit gets information
 
 1. **Revealed fields → exact hard evidence.** A revealed field contributes the indicator of its canonical value to the circuit (the existing exact-conditioning path for supplied fields, `FieldState::with_supplied`, `exact_log_likelihood`, `triplet_head.rs:539–560`): relation EMPTY sends every endpoint to ⊥; a revealed positive endpoint excludes EMPTY; aliases of one raw boundary are summed once; bytes are conditioned through the existing canonical byte evidence. Revealed relations also give count evidence: EMPTY at slot e ⇒ C ≤ e (and every slot > e is EMPTY with probability one); positive at i ⇒ C > i (PROVEN §A9). READ S2 App. F.1 Eq.(22): visible tokens enter as indicators.
-2. **Previous prediction → the network producing potentials.** The soft mask (B1) is in the query; it changes the leaf potentials, the gates and the document-root/count inputs. No other path. READ S1 §3.1 (input embeddings).
-3. **No explicit unary on m in the circuit.** The 2026-11-02 form log u_f(v) = κ_f log m_f(v) on hidden fields (WP6) was built and removed on 2026-11-20 after run-1 (7993–8016):
-   - *Redundant.* q(x_0 | x_j, x_{j+1}, …) = q(x_0 | x_j) (PROVEN §A5 ii): no value of κ is required by the bound; with λ ≈ 0 the second pass was the first pass's network on the same input, so κ acted only as a free temperature on the circuit's own marginals (§A5 iii double counting).
-   - *Drift.* κ moved by a full Adam step every update (−0.0019 per update, to −0.031 relation / −0.038 endpoint at 8016) while the network moved at rate 3.8e-5, absorbing per-field over-confidence the potentials would otherwise carry.
-   - *Harmful at extraction.* A re-masked field entered the next call with an indicator m (the call's marginals had it as hard evidence); log m clamped at 1e-30 gave κ log m ≈ +2.1 nats to every other value (relation) and −2.6 nats to the old token (endpoint): returned changed/same at calls 3–11 went from 261/256 (start, κ = 0) to 555/145 (8016), re-masks at calls 3–11 from 166 to 392.
-   - *Centring error.* Endpoint tokens took κ(log m_t − log m_EMPTY) and the relation's EMPTY also took κ log m_EMPTY per free endpoint, an extra m_EMPTY^{4κ} on EMPTY relative to the product of unaries.
-   - The earlier failures (2026-10-30 to 11-11, κ found at −0.04 and ≈ 0.3, `references/soft_diffusion.md` "How the mechanism was lost", READ; the Gaussian own branch, `true_soft_diffusion_design.md` §7) are the same double counting.
+2. **Previous prediction → the network producing potentials.** The soft mask (B1) is in the query; it changes the leaf potentials, the gates and the document-root/count inputs. READ S1 §3.1 (input embeddings).
+3. **Soft evidence in the circuit (owner requirement, 2026-11-02 "evidence soft masking is essential"; kept 2026-11-20, `references/soft_diffusion.md` Owner decisions).** log u_f(v) = κ_fam λ_f log m_f(v) on every field, κ per family (relation, endpoint), λ_f the S1 Eq.(3) strength of that field (zero on revealed and supplied fields and on owners without a soft row). The circuit renormalizes.
+   - *Exact product.* The circuit's weights are the product of the per-field unaries: the relation takes κ_R λ_R log m_R(v) for every v incl. EMPTY; an endpoint token takes κ_E λ_e log m_e(t); the four endpoints' ⊥ factors (m_e(⊥) = P_m(EMPTY)) go on the relation's EMPTY entry, as hard evidence sends EMPTY to ⊥ (`soft_evidence_unary`, test `soft_evidence_is_the_product_of_field_unaries`).
+   - *Tied to λ.* Zero where the soft mask is closed (λ = 0), as the old D3 text asked. Until 2026-11-20 the term was κ log m without λ; with λ ≈ 1e-7 (§B1) the second pass was the first pass's network on the same input, so κ could act only as a temperature on the circuit's own marginals (§A5 iii) and drifted by a full Adam step per update to −0.031 / −0.038 at 8016. Tied, its gradient carries the factor λ. By §A5(ii) the population optimum is still κ = 0 whatever m is; a nonzero κ measures what the circuit gains from the guess beyond what the network propagates.
+   - *Never an indicator, zero mass neutral.* A re-masked field keeps the soft row last computed while it was hidden (§B4 step 5); before, it entered with the indicator of its old value, log m clamped at 1e-30 gave ±2.1–2.6 nats against the old value and returned changed/same at calls 3–11 went from 261/256 (start) to 555/145 (8016). A value with m_f(v) = 0 lies outside the guess's support (illegal for the slot, which the circuit excludes itself, or f32 underflow); its factor is neutral (log u = 0), no clamp constant.
+   - *Centring (fixed).* The earlier form took κ(log m_t − log m_EMPTY) on tokens and κ log m_EMPTY per endpoint on EMPTY, an extra m_EMPTY^{4κ} on EMPTY.
+   - *Rate.* κ is in the soft-mask scalar group (S1's constant 1e-2, outside the global clip, §B1): a scalar of the same input path with an O(1) range; the backbone's rate (≤ 0.08 of travel to step 10000) would freeze it. Starts at 0, signed, logged per family every update.
 
 ### B3. Forward corruption on this task
 
@@ -211,7 +211,7 @@ All in `crates/dre-relations` unless noted; WP1 lands these signatures first (wi
 
 **WP5 — Checkpoint migration** (worker C). Files: `src/train/checkpoint_conversion.rs`, `checkpoint_conversion_tests.rs`, `checkpoint_conversion/capacity.rs` (if touched), `checkpoint_bundle.rs` (drop schedule/grid hashes; new mechanism identity), `src/bin/convert_bundle.rs`, `production_checkpoint.rs`. Test T9.
 
-**WP6 — circuit unary on the soft mask.** Built, measured on run-1 and removed (2026-11-20, §B2 item 3).
+**WP6 — soft evidence in the circuit.** Owner requirement; corrected form of §B2 item 3 (2026-11-20).
 
 `config.rs` belongs to WP3; WP4/WP5 ask WP3 for any field.
 
@@ -220,7 +220,6 @@ All in `crates/dre-relations` unless noted; WP1 lands these signatures first (wi
 One converter output identity `soft_masked_v1` from two stored inputs:
 - **Gaussian run's latest** (current native bundle): delete `time_input`, `time_output`, `previous_relation`, `previous_subject`, `previous_object` and their Adam moments; drop schedule/grid hashes and the state-evidence switches from config; add the six λ scalars (S1 initialization, zero moments, clock 0); count network: keep weights, set the three summary input columns to zero and their moments to zero, bump format; keep every other tensor, moment and clock byte-for-byte; clear best/latest validation F1 (new selection identity); keep data cursor, consumed tokens and learning-rate schedule. Write a retained/removed/initialized manifest.
 - **7992** (stored pre-count form): the existing pre-count conversion first (READ §24.3 "Bundles"), then the step above. No separate path.
-- **Current model saved before 2026-11-20** (with κ): κ and its Adam state removed, every other member unchanged (`soft_evidence_removal.json`).
 Never mutate the source bundle; write a new directory (READ §9 "Saved-state migration", kept).
 
 ### D5. Tests

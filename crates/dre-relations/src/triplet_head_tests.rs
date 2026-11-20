@@ -182,8 +182,8 @@ fn circuit_likelihood_gradients(device:&Device) {
     let first=head.step(&plan,&plan.tensors(&device),&cache,&context,&definitions,&domains,&state,&reference,None).unwrap();
     let state=state.with_soft_mask(first.soft_mask());
     // A strong soft mask (ω_s ≈ 0.88, ω_a = 2, ω_b = −0.5) so every λ scalar and the ⊥ embedding
-    // (read through P_m(EMPTY)) carry gradients well above f32 noise.
-    let mut head=head;
+    // (read through P_m(EMPTY)) carry gradients well above f32 noise; κ ≠ 0 for the soft evidence.
+    let mut head=head;set(&mut head.soft_evidence,float(vec![0.3,0.2],[2],&device));
     for (index,value) in [(0,2.0f32),(1,(2.0f32.exp()-1.0).ln()),(2,(0.5f32.exp()-1.0).ln())] {
         set(&mut head.soft_mask_relation[index],float(vec![value],[1],&device));
         set(&mut head.soft_mask_endpoint[index],float(vec![value],[1],&device));
@@ -200,12 +200,35 @@ fn circuit_likelihood_gradients(device:&Device) {
         ("circuit relation projection",head.joint_circuit.relation_projection.weight.val().grad(&gradients).map(|g|values(&g))),
         ("soft-mask relation scale",head.soft_mask_relation[0].val().grad(&gradients).map(|g|values(&g))),
         ("soft-mask endpoint steepness",head.soft_mask_endpoint[1].val().grad(&gradients).map(|g|values(&g))),
+        ("soft evidence",head.soft_evidence.val().grad(&gradients).map(|g|values(&g))),
         ("source",features.grad(&gradients).map(|g|values(&g))),
     ] {
         let data=gradient.unwrap_or_else(||panic!("missing {name} gradient"));
         assert!(data.iter().all(|v|v.is_finite()),"{name}");
         assert!(data.iter().any(|v|v.abs()>1e-12),"{name} must affect circuit likelihood");
     }
+}
+/// Design §B2 item 3: the soft evidence is the exact product of per-field unaries m_f^{κλ_f}; the
+/// endpoints' ⊥ factors sit on the relation's EMPTY entry; zero mass is neutral; λ = 0 gives none.
+#[test]
+fn soft_evidence_is_the_product_of_field_unaries_cube_cpu() {
+    let device=Device::cpu();
+    let token=||float(vec![0.4,0.3,0.0],[1,1,3],&device);
+    let mask=SoftMask {relation:float(vec![0.5,0.2,0.3],[1,1,3],&device),token:std::array::from_fn(|_|token()),
+        byte:Tensor::zeros([1,1,4,1],&device),entropy:Tensor::zeros([1,1,5],&device),present:Arc::new(vec![true])};
+    let (kappa,lambda)=([0.8f64,-0.6],[0.5f64,0.25,0.25,0.25,0.25]);
+    let unary=soft_evidence_unary(&mask,float(lambda.map(|v|v as f32).to_vec(),[1,1,5],&device),
+        float(kappa.map(|v|v as f32).to_vec(),[2],&device),2);
+    let (relation,tokens)=(values(&unary[0]),values(&unary[1]));
+    let ln=|p:f64|p.ln();
+    // Positive slot (relation 0, tokens 0, 1, 0, 1) against EMPTY, from the per-field product.
+    let positive=kappa[0]*lambda[0]*ln(0.5)+kappa[1]*0.25*2.0*(ln(0.4)+ln(0.3));
+    let empty=kappa[0]*lambda[0]*ln(0.3)+kappa[1]*0.25*4.0*ln(0.3);
+    let circuit=f64::from(relation[0])+f64::from(tokens[0]+tokens[1]+tokens[0]+tokens[1])-f64::from(relation[2]);
+    assert!((circuit-(positive-empty)).abs()<1e-5,"{circuit} != {}",positive-empty);
+    assert_eq!(tokens[2],0.0,"a value without mass under m gets the neutral factor");
+    let closed=soft_evidence_unary(&mask,Tensor::zeros([1,1,5],&device),float(vec![0.8,-0.6],[2],&device),2);
+    assert!(closed.iter().all(|term|values(term).iter().all(|v|*v==0.0)),"λ = 0 carries no soft evidence");
 }
 /// T7 (design §D5): λ is S1 Eq.(3) of the soft mask's entropy, zero on revealed fields and on
 /// owners without a soft mask, at the initial scalars of each family; the soft mask covers the

@@ -19,7 +19,7 @@ pub(super) enum DenoisingMetric {
     ExhaustiveStepCe, PartialStepCe, NoiseIndex, StepFields, RevealedFields, TargetFields,
     Rows, PositiveTargets, EmptyTargets, UnknownSlots, PartialNegativeLoss, SourceFalseLoss,
     Microbatches, SoftMaskScaleRelation, SoftMaskSteepnessRelation, SoftMaskCentreRelation,
-    SoftMaskScaleEndpoint, SoftMaskSteepnessEndpoint, SoftMaskCentreEndpoint, Count,
+    SoftMaskScaleEndpoint, SoftMaskSteepnessEndpoint, SoftMaskCentreEndpoint, SoftEvidenceRelation, SoftEvidenceEndpoint, Count,
 }
 /// Logged per-update sums. Document terms are divided by logical documents; counts are plain
 /// sums. `completion_entropy` is the sampled -log r of the one alias completion drawn per
@@ -41,6 +41,7 @@ const METRIC_NAMES: [&str; DenoisingMetric::Count as usize] = [
     "explicit_partial_negative_loss", "source_false_loss", "microbatches",
     "soft_mask_scale_relation", "soft_mask_steepness_relation", "soft_mask_centre_relation",
     "soft_mask_scale_endpoint", "soft_mask_steepness_endpoint", "soft_mask_centre_endpoint",
+    "soft_evidence_relation", "soft_evidence_endpoint",
 ];
 /// Per field R, SS, SE, OS, OE: revealed fields of the attached rows, soft-masked hidden fields,
 /// and over those the sums of the soft-mask strength λ and of the soft mask's entropy.
@@ -107,6 +108,8 @@ pub(super) fn denoising_values_report<T: Copy + Into<f64>>(v: &[T]) -> Value {
     report.insert("soft_mask_parameters".into(), json!({
         "relation": {"scale": scalar(M::SoftMaskScaleRelation), "steepness": scalar(M::SoftMaskSteepnessRelation), "centre": scalar(M::SoftMaskCentreRelation)},
         "endpoint": {"scale": scalar(M::SoftMaskScaleEndpoint), "steepness": scalar(M::SoftMaskSteepnessEndpoint), "centre": scalar(M::SoftMaskCentreEndpoint)}}));
+    report.insert("soft_evidence_strength".into(), json!({
+        "relation": scalar(M::SoftEvidenceRelation), "endpoint": scalar(M::SoftEvidenceEndpoint)}));
     let histogram = |family: usize| (0..ENTROPY_BINS).map(|bin| value(METRIC_ENTROPY_START + family * ENTROPY_BINS + bin)).collect::<Vec<_>>();
     report.insert("soft_mask_entropy_bound".into(), json!({
         "relation": soft_mask_entropy_bound(&histogram(0)), "endpoint": soft_mask_entropy_bound(&histogram(1))}));

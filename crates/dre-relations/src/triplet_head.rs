@@ -82,6 +82,7 @@ impl TripletDenoiserConfig {
             evidence_start_mask:embedding.init([h],device), evidence_end_mask:embedding.init([h],device),
             relation_field:field(),subject_field:field(),object_field:field(), evidence_start_field:field(),evidence_end_field:field(),
             soft_mask_relation:soft_mask(SOFT_MASK_INITIAL[0]),soft_mask_endpoint:soft_mask(SOFT_MASK_INITIAL[1]),
+            soft_evidence:Initializer::Zeros.init([2],device),
             step_bias,
             graph_interaction:Initializer::Constant { value:0.1 }.init([1],device), query_norm:RmsNormConfig::new(h).init(device),
             sparse_global_attention_1:SparseGlobalAttention1::new(&sparse,device),
@@ -124,6 +125,8 @@ pub struct TripletDenoiser {
     /// S1 Eq.(3) soft-mask strength per family (relation, endpoint): raw (scale, steepness,
     /// offset) with ω_s = σ(scale), ω_a = softplus(steepness), ω_b = −softplus(offset).
     pub soft_mask_relation:[Param<Tensor<1>>;3],pub soft_mask_endpoint:[Param<Tensor<1>>;3],
+    /// Soft-evidence strength κ per family (relation, endpoint), design §B2 item 3 (owner requirement).
+    pub soft_evidence:Param<Tensor<1>>,
     pub evidence_start_field:Linear,pub evidence_end_field:Linear,
     pub query_norm:RmsNorm,
     pub step_bias:Param<Tensor<1>>,pub graph_interaction:Param<Tensor<1>>,
@@ -192,9 +195,9 @@ pub struct TripletStep {
     context:SourcePointerContext,byte_log_evidence:Option<CanonicalByteEvidence>,
     sampling_source:Arc<GpuSamplingSource>,
     conditioning:Option<Arc<Vec<[Option<usize>;5]>>>,
-    /// The call's circuit before any field weight: the leave-one-out queries re-weight it
-    /// without hard evidence.
-    unweighted:Option<SharedRootCircuit>,
+    /// The call's circuit before any field weight, and the soft-evidence unary `[B,Q,·]` per field
+    /// it adds on hidden fields: the leave-one-out queries re-weight it without hard evidence.
+    unweighted:Option<SharedRootCircuit>,unary:Option<[Tensor<3>;5]>,
     flow_reference:Option<FieldReference>,
     flow_relation_supports:Option<Arc<Vec<Arc<Vec<usize>>>>>,
     byte_source:Tensor<3>,
@@ -215,7 +218,7 @@ impl Clone for TripletStep{
             revealed:self.revealed.clone(),soft_mask_strength:self.soft_mask_strength.clone(),context:self.context.clone(),
             byte_log_evidence:self.byte_log_evidence.clone(),supplied_spans:self.supplied_spans.clone(),no_relation:self.no_relation,
             sampling_source:self.sampling_source.clone(),
-            conditioning:self.conditioning.clone(),unweighted:self.unweighted.clone(),flow_reference:self.flow_reference.clone(),
+            conditioning:self.conditioning.clone(),unweighted:self.unweighted.clone(),unary:self.unary.clone(),flow_reference:self.flow_reference.clone(),
             flow_relation_supports:self.flow_relation_supports.clone(),
             byte_source:self.byte_source.clone(),byte_projection:OnceLock::new(),
             prepared:OnceLock::new(),decisions:OnceLock::new(),read_only:OnceLock::new()}
@@ -472,7 +475,7 @@ impl TripletDenoiser {
         Ok(TripletStep{circuit,supplied,hidden,relations:relations.clone(),relation_logits,token_logits:pointer.token,byte_queries:pointer.byte_queries,
             revealed:Tensor::zeros([batch,queries,5],&device),soft_mask_strength:None,context:context.clone(),byte_log_evidence:None,
             sampling_source:cache.sampling.get().expect("initialized source metadata").clone(),
-            conditioning:None,unweighted:None,flow_reference:None,flow_relation_supports:None,
+            conditioning:None,unweighted:None,unary:None,flow_reference:None,flow_relation_supports:None,
             byte_source,byte_projection:OnceLock::new(),supplied_spans:None,no_relation,
             prepared:OnceLock::new(),decisions:OnceLock::new(),read_only:OnceLock::new()})
     }
@@ -546,18 +549,27 @@ impl TripletDenoiser {
             Some(self.graph_interaction.val()),supplied_spans,reference.materialised())?;
         // Revealed and supplied fields: exact indicator evidence (S2 App. F.1 Eq.(22)).
         let owners=batch*queries;
-        let (relation_weights,pair_weights)=state.hard_evidence();let maximum=pair_weights.dims()[3];
+        let (mut relation_weights,pair_weights)=state.hard_evidence();let maximum=pair_weights.dims()[3];
         let byte_weights=step.sampling_source.canonical_byte_evidence(pair_weights.reshape([owners,4,maximum]));
         let projection=step.byte_projection();
         let effective=gpu_byte_evidence::integrate(projection.query.clone(),projection.source.clone(),
             byte_weights.log_weights.clone().permute([1,0,2]),byte_weights.source_aliases.clone(),byte_weights.owner_ranges.clone(),
             context.byte_outside.clone().float(),context.outside.clone().float().reshape([owners,width]));
         step.byte_log_evidence=Some(byte_weights);
-        let endpoint_weights:[Tensor<3>;4]=std::array::from_fn(|field|effective.clone().slice([field..field+1,0..owners,0..width]).reshape([batch,queries,width]));
+        let mut endpoint_weights:[Tensor<3>;4]=std::array::from_fn(|field|effective.clone().slice([field..field+1,0..owners,0..width]).reshape([batch,queries,width]));
+        // Soft evidence (design §B2 item 3): the exact product of the per-field unaries m_f^{κλ_f}.
+        let unary=match (mask,&lambda) {
+            (Some(mask),Some(lambda))=>Some(soft_evidence_unary(mask,lambda.clone(),self.soft_evidence.val(),no_relation)),
+            _=>None,
+        };
+        if let Some(unary)=&unary {
+            relation_weights=relation_weights+unary[0].clone();
+            for (field,weights) in endpoint_weights.iter_mut().enumerate() {*weights=weights.clone()+unary[field+1].clone();}
+        }
         let mut weights=std::array::from_fn(|_|None);
         weights[0]=Some(relation_weights);
         for (field,endpoint) in endpoint_weights.into_iter().enumerate() {weights[field+1]=Some(endpoint);}
-        step.unweighted=Some(step.circuit.clone());
+        step.unweighted=Some(step.circuit.clone());step.unary=unary;
         step.circuit=step.circuit.weighted(&weights,no_relation);
         step.revealed=revealed;step.soft_mask_strength=lambda;
         step.conditioning=state.canonical_conditioning().map(|fields|Arc::new(fields.to_vec()));
@@ -569,10 +581,32 @@ impl TripletDenoiser {
         }
         Ok(step)
     }
-    /// The six S1 Eq.(3) scalars' parameter ids (relation, then endpoint).
+    /// The soft-mask path's scalars: the six S1 Eq.(3) scalars and the soft-evidence strengths.
     pub fn soft_mask_ids(&self)->Vec<burn::module::ParamId> {
-        self.soft_mask_relation.iter().chain(&self.soft_mask_endpoint).map(|parameter|parameter.id).collect()
+        self.soft_mask_relation.iter().chain(&self.soft_mask_endpoint).map(|parameter|parameter.id)
+            .chain(std::iter::once(self.soft_evidence.id)).collect()
     }
+}
+
+/// Soft evidence of design §B2 item 3: log u_f(v) = κ_fam λ_f log m_f(v) on every field, the
+/// exact product of the per-field unaries. λ is zero on revealed and supplied fields and on owners
+/// without a soft row, so the term vanishes there and wherever the soft mask is closed. An
+/// endpoint's ⊥ mass is P_m(EMPTY), and ⊥ is reached only through the relation's EMPTY value, so
+/// the four endpoints' ⊥ factors go on that entry, as hard evidence sends EMPTY to ⊥; tokens take
+/// their own log mass. A value without mass under m lies outside the guess's support and gets the
+/// neutral factor (log u = 0). Returns the relation `[B,Q,R]` and four endpoint `[B,Q,T+1]` terms.
+pub fn soft_evidence_unary(mask:&SoftMask,lambda:Tensor<3>,kappa:Tensor<1>,no_relation:usize)->[Tensor<3>;5] {
+    let [batch,queries,labels]=mask.relation.dims();
+    let column=|field:usize|lambda.clone().slice([0..batch,0..queries,field..field+1]);
+    let log=|p:Tensor<3>|{let zero=p.clone().lower_equal_elem(0.0);p.clamp_min(f32::MIN_POSITIVE).log().mask_fill(zero,0.0)};
+    let (relation_kappa,endpoint_kappa)=(kappa.clone().slice([0..1]).reshape([1,1,1]),kappa.slice([1..2]).reshape([1,1,1]));
+    let empty=log(mask.relation.clone().slice([0..batch,0..queries,no_relation..no_relation+1]));
+    let bottoms=(1..5).map(column).reduce(|a,b|a+b).expect("four endpoints");
+    let onehot=Tensor::<1,Int>::arange(0..labels as i64,&mask.relation.device()).reshape([1,1,labels]).equal_elem(no_relation as i64).float();
+    let relation=log(mask.relation.clone())*column(0)*relation_kappa+onehot*(empty*bottoms*endpoint_kappa.clone());
+    let [subject_start,subject_end,object_start,object_end]:[Tensor<3>;4]=
+        std::array::from_fn(|field|log(mask.token[field].clone())*column(field+1)*endpoint_kappa.clone());
+    [relation,subject_start,subject_end,object_start,object_end]
 }
 
 /// (ω_s, ω_a, ω_b) of S1 Eq.(3) from the raw parameters: ω_s = σ(scale) ∈ [0,1],
@@ -718,6 +752,7 @@ impl TripletStep {
             context:self.context.without_autodiff(),byte_log_evidence:self.byte_log_evidence.as_ref().map(CanonicalByteEvidence::without_autodiff),
             sampling_source:self.sampling_source.clone(),
             conditioning:self.conditioning.clone(),unweighted:self.unweighted.as_ref().map(SharedRootCircuit::without_autodiff),
+            unary:self.unary.clone().map(|unary|unary.map(Tensor::inner)),
             flow_reference:self.flow_reference.as_ref().map(|reference|reference.detached_for(false)),
             flow_relation_supports:self.flow_relation_supports.clone(),
             byte_source:self.byte_source.clone().inner(),byte_projection:OnceLock::from(Arc::new(GpuByteProjection {
