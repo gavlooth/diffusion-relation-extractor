@@ -86,6 +86,133 @@ fn reverse_calls_with_the_exact_denoiser_draw_the_toy_law_and_count() {
     }
 }
 
+/// The places rule (design §B4 step 4): `places` candidates are chosen unless they run out; a
+/// chosen EMPTY costs one place and every candidate above it leaves the ranking, including those
+/// chosen before it; a revealed field is dropped only when every place went to candidates that
+/// score at least as high, and a dropped revealed field below the EMPTY lost its place to a hidden
+/// field (a proposal or the EMPTY) that scores at least as high.
+#[test]
+fn places_are_filled_with_fields_that_stay() {
+    let place=|score:f64,slot:usize,cuts:bool,kept:bool,item:usize|Place{score,slot,cuts,kept,item};
+    // Two positives revealed (slots 0, 1), proposals at slots 0–2, EMPTY of X̂ at slot 3 and a
+    // revealed ⊥ at slot 5 above it.
+    let candidates=vec![place(-0.7,0,false,true,0),place(-2.0,1,false,true,1),place(-0.01,5,false,true,2),
+        place(-0.3,0,false,false,3),place(-1.5,2,false,false,4),place(-0.05,3,true,false,5),place(-3.0,2,false,false,6)];
+    let (chosen,cut)=fill_places(candidates.clone(),4);
+    assert_eq!(cut,Some(3));
+    assert_eq!(chosen.iter().map(|place|place.item).collect::<Vec<_>>(),vec![5,3,0,4],
+        "the ⊥ above the EMPTY gives its place back; the EMPTY costs one place");
+    let (chosen,cut)=fill_places(candidates.clone(),2);
+    assert_eq!((chosen.iter().map(|place|place.item).collect::<Vec<_>>(),cut),(vec![5,3],Some(3)));
+    let (chosen,_)=fill_places(candidates,20);
+    assert_eq!(chosen.len(),6,"the candidates run out: everything but the implied ⊥");
+    // Random cases: the count, the cut, and why a revealed field is dropped.
+    for case in 0..2_000u64 {
+        let uniform=|index:u64|f64::from(indexed_uniform(31,case,0,index as usize,0,7));
+        let size=1+(uniform(0)*12.0) as usize;
+        let cut_slot=(uniform(1)*8.0) as usize;
+        let candidates=(0..size).map(|index|{
+            let slot=(uniform(10+index as u64)*8.0) as usize;
+            let cuts=index==0;
+            place((uniform(40+index as u64)-1.0)*3.0,if cuts {cut_slot} else {slot},cuts,!cuts&&uniform(70+index as u64)<0.5,index)
+        }).collect::<Vec<_>>();
+        // n = revealed fields + marks, as in the reverse call.
+        let kept=candidates.iter().filter(|candidate|candidate.kept).count();
+        let places=kept+(uniform(2)*(size-kept) as f64) as usize;
+        let (chosen,cut)=fill_places(candidates.clone(),places);
+        let staying=candidates.iter().filter(|candidate|cut.is_none_or(|cut|candidate.slot<=cut)).count();
+        assert_eq!(chosen.len(),places.min(staying),"case {case}: places filled with fields that stay");
+        assert!(chosen.iter().all(|place|cut.is_none_or(|cut|place.slot<=cut)),"case {case}: nothing above the EMPTY");
+        assert_eq!(cut.is_some(),chosen.iter().any(|place|place.cuts),"case {case}");
+        for dropped in candidates.iter().filter(|candidate|candidate.kept&&!chosen.contains(candidate)&&cut.is_none_or(|cut|candidate.slot<=cut)) {
+            assert!(chosen.iter().any(|place|!place.kept&&place.score>=dropped.score),
+                "case {case}: a revealed field lost its place without a hidden field scoring at least as high");
+        }
+    }
+}
+
+/// T2 under the extraction's selection (design §B4 step 4, outside the bound): the toy law of T2,
+/// the exact denoiser, and at each call n = revealed + marks places filled by `fill_places` with
+/// the exact leave-one-out of revealed fields, the exact marginal of X̂'s values on slots below
+/// C*, and one EMPTY at C* scored by P(C ≤ C*). Confidence ordering is not the masked reverse, so
+/// the document law is only reported; the count law must not move towards small counts.
+#[test]
+fn exact_denoiser_with_selected_places_keeps_the_toy_count_law() {
+    const SLOTS:usize=3;const DRAW_CHANNEL:usize=0x4452_4157;
+    type Document=[[usize;2];SLOTS];
+    let mut documents=Vec::<Document>::new();
+    for count in 0..=SLOTS {for code in 0..4usize.pow(count as u32) {
+        documents.push(std::array::from_fn(|slot|if slot<count {let pair=code/4usize.pow(slot as u32)%4;[1+pair%2,1+pair/2]} else {[0,0]}));
+    }}
+    let raw=(0..documents.len()).map(|index|0.2+((index as u64*7919+104_729)%97) as f64/97.0).collect::<Vec<_>>();
+    let total:f64=raw.iter().sum();let law=raw.iter().map(|value|value/total).collect::<Vec<_>>();
+    let count=|document:&Document|document.iter().take_while(|slot|slot[0]!=0).count();
+    type State=[[Option<usize>;2];SLOTS];
+    let mass=|state:&State,extra:Option<(usize,usize,usize)>,at_most:Option<usize>|documents.iter().zip(&law).filter(|(document,_)|
+        (0..SLOTS).all(|slot|(0..2).all(|field|state[slot][field].is_none_or(|value|value==document[slot][field])))
+        &&extra.is_none_or(|(slot,field,value)|document[slot][field]==value)&&at_most.is_none_or(|limit|count(document)<=limit))
+        .map(|(_,p)|p).sum::<f64>();
+    let (seed,samples)=(23u64,20_000usize);
+    let mut histogram=vec![0usize;documents.len()];
+    for key in 0..samples as u64 {
+        let mut state:State=[[None;2];SLOTS];
+        for call in 0..TRIPLET_STEPS {
+            let upper=(0..SLOTS).find(|&slot|state[slot][0]==Some(0));
+            let all=mass(&state,None,None);
+            let weights=documents.iter().zip(&law).map(|(document,p)|if mass_agrees(&state,document) {*p} else {0.0}).collect::<Vec<_>>();
+            let mut target=f64::from(indexed_uniform(seed,key,call,0,0,DRAW_CHANNEL))*weights.iter().sum::<f64>();
+            let drawn=weights.iter().position(|&p|{target-=p;p>0.0&&target<0.0})
+                .unwrap_or_else(||weights.iter().rposition(|&p|p>0.0).expect("the revealed fields are possible"));
+            let (document,limit)=(documents[drawn],count(&documents[drawn]));
+            let set=upper.map_or(SLOTS,|upper|upper+1);
+            let mut candidates=Vec::new();let mut places=0;
+            for slot in 0..set {for field in 0..2 {
+                match state[slot][field] {
+                    Some(value)=>{
+                        let mut without=state;without[slot][field]=None;
+                        candidates.push(Place{score:(all/mass(&without,None,None)).ln(),slot,cuts:false,kept:true,item:(slot,field,value)});
+                        places+=1;
+                    }
+                    None=>{
+                        if reveal_mark(seed,key,call,slot,field) {places+=1;}
+                        if slot<limit {
+                            let value=document[slot][field];
+                            candidates.push(Place{score:(mass(&state,Some((slot,field,value)),None)/all).ln(),slot,cuts:false,kept:false,item:(slot,field,value)});
+                        }
+                    }
+                }
+            }}
+            if limit<set&&upper!=Some(limit)&&state[limit][0].is_none() {
+                candidates.push(Place{score:(mass(&state,None,Some(limit))/all).ln(),slot:limit,cuts:true,kept:false,item:(limit,0,0)});
+            }
+            let (chosen,cut)=fill_places(candidates,places);
+            let mut next:State=[[None;2];SLOTS];
+            for place in chosen {let (slot,field,value)=place.item;next[slot][field]=Some(value);}
+            if let Some(cut)=cut {for slot in cut+1..SLOTS {next[slot]=[None;2];}}
+            state=next;
+        }
+        let upper=(0..SLOTS).find(|&slot|state[slot][0]==Some(0)).unwrap_or(SLOTS);
+        let complete:Document=std::array::from_fn(|slot|if slot>=upper {[0,0]} else {
+            std::array::from_fn(|field|state[slot][field].expect("the last call reveals every field below the count"))});
+        histogram[documents.iter().position(|document|*document==complete).expect("the reverse ends on a possible document")]+=1;
+    }
+    let z=|observed:usize,p:f64|(observed as f64-samples as f64*p)/(samples as f64*p*(1.0-p)).sqrt();
+    let worst=histogram.iter().zip(&law).map(|(&observed,&p)|z(observed,p).abs()).fold(0.0,f64::max);
+    let mut counts=Vec::new();
+    for c in 0..=SLOTS {
+        let p:f64=documents.iter().zip(&law).filter(|(document,_)|count(document)==c).map(|(_,p)|p).sum();
+        let observed:usize=documents.iter().zip(&histogram).filter(|(document,_)|count(document)==c).map(|(_,n)|n).sum();
+        counts.push((c,p,observed as f64/samples as f64,z(observed,p)));
+    }
+    eprintln!("selected places: worst document |z| {worst:.2}; count (c, law, drawn, z): {counts:?}");
+    for (c,p,drawn,z) in counts {assert!(z.abs()<4.0,"count {c}: drawn {drawn} against probability {p} (z {z:.2})");}
+}
+
+/// Whether `document` agrees with every revealed field of the toy state.
+fn mass_agrees<const SLOTS:usize>(state:&[[Option<usize>;2];SLOTS],document:&[[usize;2];SLOTS])->bool {
+    (0..SLOTS).all(|slot|(0..2).all(|field|state[slot][field].is_none_or(|value|value==document[slot][field])))
+}
+
 /// T4 (design §D5): training's first pass and an extraction call read the soft mask through one
 /// function (`CountedFrame::pass`, then `CountedFrame::soft_mask`). One x_j built the training way
 /// (a complete document with reveal flags) and the extraction way (field reveals into the hidden
@@ -204,14 +331,19 @@ fn reverse_calls_case(device:&Device) {
             assert_eq!(newly,reveals[row][0].revealed,"row {row}: every new reveal is counted");
             let count=|values:&[[Option<usize>;5]],owners:std::ops::Range<usize>|values[owners].iter().flatten().filter(|value|value.is_some()).count();
             let reveal=reveals[row][0];
-            if !reveal.trimmed&&!reveal.beyond {
-                // T6: n = revealed + Bernoulli(1/j) marks fields are revealed after the call.
-                assert_eq!(count(next_state.revealed_indices(),next.document_owners(row,0)),
-                    count(&before,sets.document_owners(row,0))+reveal.marked,"row {row} call {call}: the revealed count follows the masked law");
-                let lost=next.document_owners(row,0).enumerate().map(|(slot,owner)|sets.owner(row,0,slot).map_or(0,|old|
-                    (0..5).filter(|&field|before[old][field].is_some()&&next_state.revealed_indices()[owner][field].is_none()).count())).sum::<usize>();
-                assert_eq!(lost,reveal.remasked,"row {row}: every re-masked field is counted");
-            }
+            // T6 with re-masking: n = revealed + Bernoulli(1/j) marks places, filled only with
+            // fields that stay (an EMPTY costs one place), unless the candidates run out.
+            let places=count(&before,sets.document_owners(row,0))+reveal.marked;
+            assert_eq!(count(next_state.revealed_indices(),next.document_owners(row,0))+reveal.unfilled,places,
+                "row {row} call {call}: the revealed count follows the masked law");
+            let lost=next.document_owners(row,0).enumerate().map(|(slot,owner)|sets.owner(row,0,slot).map_or(0,|old|
+                (0..5).filter(|&field|before[old][field].is_some()&&next_state.revealed_indices()[owner][field].is_none()).count())).sum::<usize>();
+            assert_eq!(lost,reveal.remasked,"row {row}: every re-masked field is counted");
+            // X̂'s EMPTY region inside the call's set offers one field: the relation of slot C*.
+            let region=(draws[row][0].1..sets.sizes[row][0].size).filter_map(|slot|next.owner(row,0,slot).map(|owner|(slot,owner)))
+                .map(|(slot,owner)|(0..5).filter(|&field|next_state.revealed_indices()[owner][field].is_some()
+                    &&sets.owner(row,0,slot).is_none_or(|old|before[old][field].is_none())).count()).sum::<usize>();
+            assert!(region<=1,"row {row} call {call}: {region} fields of X̂'s EMPTY region revealed in one call");
             revealed_total+=newly;
             for slot in 0..next.sizes[row][0].size {
                 let owner=next.owner(row,0,slot).unwrap();

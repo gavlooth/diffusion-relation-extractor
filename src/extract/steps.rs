@@ -48,9 +48,9 @@ pub struct StepStatistics {
     /// revealed fields that an earlier call had re-masked and that came back with another value.
     pub revealed_fields:u64,pub newly_revealed:u64,pub remasked:u64,pub returned_changed:u64,
     /// Of the same: newly revealed fields that came back with the value they were re-masked with;
-    /// re-masked fields that held a positive value (relation ≠ EMPTY, endpoint ≠ ⊥); chosen
-    /// reveals of EMPTY or ⊥; chosen reveals on slots above the new upper count limit (implied
-    /// EMPTY, they leave the set and are not in `newly_revealed`).
+    /// re-masked fields that held a positive value (relation ≠ EMPTY, endpoint ≠ ⊥); reveals of
+    /// EMPTY or ⊥; revealed fields left implied by the chosen EMPTY (their slots leave the set);
+    /// places of n left empty because the candidates ran out.
     #[serde(default)]
     pub returned_same:u64,
     #[serde(default)]
@@ -59,6 +59,8 @@ pub struct StepStatistics {
     pub empty_reveals:u64,
     #[serde(default)]
     pub implied_reveals:u64,
+    #[serde(default)]
+    pub unfilled_places:u64,
     /// Dependence score δ (S2 Eq.(12), diagnostic only) of the fields this call newly revealed in
     /// its slot set: their count, the sum and the maximum of |log P(v | other revealed and newly
     /// revealed fields) − log P(v | revealed fields)| under the call's circuit.
@@ -112,7 +114,7 @@ impl RefinementDiagnostics {
                 step.revealed_fields+=incoming.revealed_fields;step.newly_revealed+=incoming.newly_revealed;step.remasked+=incoming.remasked;
                 step.returned_changed+=incoming.returned_changed;step.returned_same+=incoming.returned_same;
                 step.remasked_positive+=incoming.remasked_positive;step.empty_reveals+=incoming.empty_reveals;
-                step.implied_reveals+=incoming.implied_reveals;
+                step.implied_reveals+=incoming.implied_reveals;step.unfilled_places+=incoming.unfilled_places;
                 step.dependence_fields+=incoming.dependence_fields;step.dependence_sum+=incoming.dependence_sum;
                 step.dependence_max=step.dependence_max.max(incoming.dependence_max);
                 step.soft_mask.add(&incoming.soft_mask);
@@ -122,7 +124,7 @@ impl RefinementDiagnostics {
     }
     pub fn report(&self)->Value{
         json!({"slots":self.slots,"mean_executed_steps":(self.slots>0).then(||self.executed_step_sum as f64/self.slots as f64),
-            "steps":self.steps,"semantics":"twelve_soft_masked_calls;joint_circuit_draw;bernoulli_one_over_j_reveal_count;top_n_by_exact_leave_one_out_or_marginal_with_remasking;previous_call_soft_mask_full_support;count_limits_from_revealed_relations;dependence_score_diagnostic_only",
+            "steps":self.steps,"semantics":"twelve_soft_masked_calls;joint_circuit_draw;bernoulli_one_over_j_reveal_count;top_n_by_exact_leave_one_out_or_marginal_with_remasking;one_empty_candidate_at_drawn_count;places_filled_with_fields_that_stay;previous_call_soft_mask_full_support;count_limits_from_revealed_relations;dependence_score_diagnostic_only",
             "probability_clamps":self.steps.iter().map(|step|step.probability_clamps).sum::<u64>(),
             "candidate_selection":crate::config::CANDIDATE_SELECTION_POLICY,
             "candidate_score":"inclusion_probability_of_the_canonical_fact_anywhere_in_the_document_under_the_call_circuit_and_count_node;mean_over_independent_trajectories_in_probability_space;top_k_of_largest_expected_f1_under_the_count_law;candidates_are_the_union_over_calls_and_trajectories",

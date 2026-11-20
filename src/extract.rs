@@ -509,8 +509,8 @@ impl Extractor {
                     let (statistics,reveal)=(refinement.steps.last_mut().expect("current step"),&reveals[0][0]);
                     (statistics.newly_revealed,statistics.remasked,statistics.returned_changed,statistics.returned_same)=
                         (reveal.revealed as u64,reveal.remasked as u64,reveal.returned_changed as u64,reveal.returned_same as u64);
-                    (statistics.remasked_positive,statistics.empty_reveals,statistics.implied_reveals)=
-                        (reveal.remasked_positive as u64,reveal.empty_reveals as u64,reveal.implied_reveals as u64);
+                    (statistics.remasked_positive,statistics.empty_reveals,statistics.implied_reveals,statistics.unfilled_places)=
+                        (reveal.remasked_positive as u64,reveal.empty_reveals as u64,reveal.implied_reveals as u64,reveal.unfilled as u64);
                     (statistics.dependence_fields,statistics.dependence_sum,statistics.dependence_max)=
                         (reveal.dependence_fields as u64,reveal.dependence_sum,reveal.dependence_max);
                 }
