@@ -517,9 +517,9 @@ pub(crate) fn forward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &Tr
 pub(crate) struct Derivatives {
     /// `[D,Q,S]` per field: the leaves of plain positions and of plain program entries.
     pub leaves: [Tensor<3>; 5],
-    /// Program entries of one value per field: (document, slot, value) of each row of
-    /// the `[E,S]` derivative, one list per program slot.
-    pub values: [Vec<(Vec<[usize; 3]>, Tensor<2>)>; 5],
+    /// Program entries of one value, per field: their summed derivatives in the value's
+    /// score, its log π row and the slot's normaliser.
+    pub values: [Option<ValueDerivatives>; 5],
     /// `[D,Q,G,G]` the transition gates E (through the products and the normalisers n).
     pub gates: Tensor<4>,
     /// `[D,Q,S]` stop log-gates by state at boundary i (zero at slot 0).
@@ -544,6 +544,15 @@ pub(crate) struct DocumentFlows {
     pub stop_initial: Tensor<2>,
 }
 
+/// Value entries' derivatives of one field, flat: score `[D·Q·V]`, log π rows `[D·V,S]`,
+/// normaliser rows `[D·Q,S]` (an entry's leaf is score + log π row − normaliser).
+pub(crate) struct ValueDerivatives { pub score: Tensor<1>, pub table: Tensor<2>, pub normaliser: Tensor<2> }
+
+/// What a differentiating sweep needs beyond the inputs: whether to form the flows, and
+/// the value axis of each field.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Differentiate { pub flows: bool, pub classes: [usize; 5] }
+
 /// The backward sweep's products: β per plain position (`beta[i][f]`, after field f's
 /// leaf, its own leaf excluded; plain evidence only) and the derivatives when asked.
 pub(crate) struct Backward {
@@ -557,6 +566,8 @@ struct Sweep<'a> {
     log_z: Tensor<1>,
     documents: usize,
     flows: bool,
+    classes: [usize; 5],
+    slots: usize,
     /// Current slot: Σ (x/n)ᵀ β over its transfers `[D,S,S]`, and ∂/∂n `[D,S]`.
     products: Option<Tensor<3>>,
     normaliser: Option<Tensor<2>>,
@@ -565,7 +576,7 @@ struct Sweep<'a> {
     /// Per slot (pushed last to first).
     slot_leaves: [Vec<Tensor<2>>; 5],
     slot_gates: Vec<Tensor<3>>,
-    values: [Vec<(Vec<[usize; 3]>, Tensor<2>)>; 5],
+    values: [Option<ValueDerivatives>; 5],
     /// Per boundary c ≥ 1 (pushed last to first): ∂/∂ stop and continue logs `[D,S]`.
     stop: Vec<Tensor<2>>,
     cont: Vec<Tensor<2>>,
@@ -673,14 +684,14 @@ impl Sweep<'_> {
     }
 
     /// Entry derivatives `[E,S]` of one field: plain entries into the slot's leaf
-    /// derivative, value entries kept with their (document, slot, value).
+    /// derivative, value entries into the field's score, log π and normaliser sums.
     fn entries(&mut self, slot: usize, field: usize, specs: &[(usize, Leaf)], derivative: Tensor<2>, device: &Device) {
         let (mut plain, mut plain_rows, mut values, mut value_rows) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for (row, &(at, leaf)) in specs.iter().enumerate() {
             debug_assert_eq!(at, slot);
             match leaf {
                 Leaf::Plain(d) => { plain.push(d); plain_rows.push(row); }
-                Leaf::Value(d, v) => { values.push([d, at, v]); value_rows.push(row); }
+                Leaf::Value(d, v) => { values.push((d, v)); value_rows.push(row); }
             }
         }
         let index = |list: &[usize]| crate::plan::int(list.iter().map(|&d| d as i32).collect(), [list.len()], device);
@@ -690,17 +701,32 @@ impl Sweep<'_> {
                 derivative.clone().select(0, index(&plain_rows)), burn::tensor::IndexingUpdateOp::Add);
             self.add_leaf(field, leaf);
         }
-        if !values.is_empty() { self.values[field].push((values, derivative.select(0, index(&value_rows)))); }
+        if values.is_empty() { return; }
+        let (documents, slots, classes, count) = (self.documents, self.slots, self.classes[field], values.len());
+        let derivative = derivative.select(0, index(&value_rows));
+        let sums = self.values[field].take().unwrap_or_else(|| ValueDerivatives {
+            score: Tensor::zeros([documents * slots * classes], device), table: Tensor::zeros([documents * classes, states], device),
+            normaliser: Tensor::zeros([documents * slots, states], device),
+        });
+        let add = burn::tensor::IndexingUpdateOp::Add;
+        let score_at: Vec<usize> = values.iter().map(|&(d, v)| (d * slots + slot) * classes + v).collect();
+        let table_at: Vec<usize> = values.iter().map(|&(d, v)| d * classes + v).collect();
+        let normaliser_at: Vec<usize> = values.iter().map(|&(d, _)| d * slots + slot).collect();
+        self.values[field] = Some(ValueDerivatives {
+            score: sums.score.select_assign(0, index(&score_at), derivative.clone().sum_dim(1).reshape([count]), add),
+            table: sums.table.select_assign(0, index(&table_at), derivative.clone(), add),
+            normaliser: sums.normaliser.select_assign(0, index(&normaliser_at), derivative.neg(), add),
+        });
     }
 }
 
 /// The backward sweep over the forward messages kept by `forward(.., keep = true)`.
 /// β messages run from the last boundary to the start; a program slot's adjoint is the
 /// transpose of its program (signs carried, `combine` reversed), its forward messages
-/// recomputed from the slot's input. With `derivatives = Some(flows)` the sweep forms
-/// the derivatives of log Z in every input (and the per-document ω flows with `flows`).
+/// recomputed from the slot's input. With `differentiate` the sweep forms the derivatives
+/// of log Z in every input (and the per-document ω flows when asked).
 pub(crate) fn backward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &Transfer, forward: &Forward,
-    derivatives: Option<bool>) -> Backward {
+    differentiate: Option<Differentiate>) -> Backward {
     let (documents, slots) = inputs.dims();
     let states = transfer.states;
     let device = inputs.end.device();
@@ -708,8 +734,8 @@ pub(crate) fn backward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &T
     let own = Layout::own(documents);
     let plain = inputs.programs.iter().all(Option::is_none);
     let mut beta = Vec::new();
-    let mut sweep = derivatives.map(|flows| Sweep {
-        transfer, log_z: forward.log_evidence.clone(), documents, flows, products: None, normaliser: None,
+    let mut sweep = differentiate.map(|Differentiate { flows, classes }| Sweep {
+        transfer, log_z: forward.log_evidence.clone(), documents, flows, classes, slots, products: None, normaliser: None,
         leaves: Default::default(), slot_leaves: Default::default(), slot_gates: Vec::new(), values: Default::default(),
         stop: Vec::new(), cont: Vec::new(), transition: None,
     });

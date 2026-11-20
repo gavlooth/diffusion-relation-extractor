@@ -20,8 +20,8 @@ use burn::backend::{Backend, DispatchKindConversion, DispatchTensor, backend_ext
 use burn::prelude::*;
 
 use crate::chain_circuit::*;
-use crate::chain_kernels::{DocumentFlows, backward, forward, log_product_derivative};
-use crate::plan::{float, int};
+use crate::chain_kernels::{Differentiate, DocumentFlows, backward, forward, log_product_derivative};
+use crate::plan::float;
 
 /// What a likelihood call computes: Σ_t sign_t ℓ(evidence_t | condition_t) per document.
 #[derive(Debug, Clone)]
@@ -109,31 +109,27 @@ impl ChainCall {
         let transfer = self.transfer(&intrinsic);
         let inputs = self.inputs(evidence, condition);
         let pass = forward(&inputs, &intrinsic, &transfer, true);
-        let derivatives = backward(&inputs, &intrinsic, &transfer, &pass, Some(flows)).derivatives
+        let classes = std::array::from_fn(|field| self.potentials[field].dims()[2]);
+        let derivatives = backward(&inputs, &intrinsic, &transfer, &pass, Some(Differentiate { flows, classes })).derivatives
             .expect("a sweep that differentiates");
         let banks = self.banks(condition);
         let padded = self.padded();
+        let mut values = derivatives.values;
         let field = |field: usize| {
             let bank = &banks[field];
-            let classes = bank.potential.dims()[2];
+            let classes = classes[field];
             let (event, unit) = self.leaf_event(bank, evidence, field, &padded);
             let leaf = derivatives.leaves[field].clone().mask_fill(unit.expand([documents, slots, states]), 0.0);
-            // Program entries of one value: leaf = score + log π row − normaliser.
-            let mut score = Tensor::<1>::zeros([documents * slots * classes], &device);
-            let mut table = Tensor::<2>::zeros([documents * classes, states], &device);
-            let mut normaliser = Tensor::<2>::zeros([documents * slots, states], &device);
-            for (entries, derivative) in &derivatives.values[field] {
-                let count = entries.len();
-                let at = |place: &dyn Fn(&[usize; 3]) -> usize| int(entries.iter().map(|entry| place(entry) as i32).collect(), [count], &device);
-                score = score.select_assign(0, at(&|&[d, q, v]| (d * slots + q) * classes + v), derivative.clone().sum_dim(1).reshape([count]),
-                    burn::tensor::IndexingUpdateOp::Add);
-                table = table.select_assign(0, at(&|&[d, _, v]| d * classes + v), derivative.clone(), burn::tensor::IndexingUpdateOp::Add);
-                normaliser = normaliser.select_assign(0, at(&|&[d, q, _]| d * slots + q), derivative.clone().neg(),
-                    burn::tensor::IndexingUpdateOp::Add);
-            }
             let (event_score, event_table) = log_product_derivative(event, bank.table.clone(), leaf.clone());
-            let score = score.reshape([documents, slots, classes]) + event_score;
-            let normaliser = normaliser.reshape([documents, slots, states]) - leaf;
+            let mut score = event_score;
+            let mut table = event_table;
+            let mut normaliser = leaf.neg();
+            // Program entries of one value: leaf = score + log π row − normaliser.
+            if let Some(value) = values[field].take() {
+                score = score + value.score.reshape([documents, slots, classes]);
+                table = table + value.table.reshape([documents, classes, states]);
+                normaliser = normaliser + value.normaliser.reshape([documents, slots, states]);
+            }
             // Eq. (10)'s normaliser: each value's prior share under the state posterior, subtracted.
             let (prior_score, prior_table) = log_product_derivative(bank.potential.clone(), bank.table.clone(), normaliser);
             let (fixed, _) = self.field_masks(condition, field);
@@ -141,7 +137,7 @@ impl ChainCall {
             let mut potential = score.clone() + prior_score;
             if masked { potential = potential.mask_fill(fixed.clone(), 0.0); }
             let soft = self.virtual_evidence.as_ref().map(|_| score.mask_fill(fixed, 0.0));
-            (potential, table.reshape([documents, classes, states]) + event_table + prior_table, soft)
+            (potential, table + prior_table, soft)
         };
         let fields: [(Tensor<3>, Tensor<3>, Option<Tensor<3>>); CHAIN_FIELDS] = std::array::from_fn(field);
         let virtual_evidence = self.virtual_evidence.as_ref().map(|_| {
