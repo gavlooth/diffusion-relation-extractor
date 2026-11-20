@@ -570,6 +570,10 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
             (M::ExhaustiveDocuments, f32::from(u8::from(exhaustive[index]))), (M::LabelledFacts, gold[index].len() as f32),
             (M::AbsentSets, absent[index].len() as f32), (M::NoiseTime, draw.time as f32), (M::SoftMaskedDocuments, f32::from(u8::from(draw.soft_mask))),
             (M::RevealedFields, n - hidden), (M::TargetFields, hidden)] { set(&mut metric, field, value); }
+        if exhaustive[index] {
+            for (field, value) in [(M::ExhaustiveTargetVariables, n), (M::ExhaustiveTargetNll, per_document[position]),
+                (M::ExhaustiveWeightedNll, weighted), (M::ExhaustiveByteNll, per_byte[position])] { set(&mut metric, field, value); }
+        }
         for (field, value) in [1.0, f32::from(u8::from(draw.soft_mask)), n, per_document[position], weighted].into_iter().enumerate() {
             metric[noise_metric_index(draw.time, field)] += value;
         }
