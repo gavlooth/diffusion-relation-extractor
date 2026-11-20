@@ -539,15 +539,17 @@ fn training_cost_at_1024_states_and_256_slots_gpu() {
     }
 }
 
+/// Committed device bytes after the backend's cleanup: on an autodiff device it first sweeps the
+/// graphs of dropped outputs (Burn otherwise sweeps only after a backward), then releases free pages.
 #[cfg(feature = "cuda")]
-fn committed_after_cleanup() -> u64 {
-    let client = burn::cubecl::Device::from(burn::cubecl::cuda::CudaDevice::default()).client();
-    client.memory_cleanup().expect("memory cleanup");
+fn committed_after_cleanup(device: &Device) -> u64 {
+    device.memory_cleanup();
+    device.sync().expect("device synchronisation");
     burn::cubecl::cuda::cuda_memory_usage().committed_bytes
 }
 
 #[cfg(not(feature = "cuda"))]
-fn committed_after_cleanup() -> u64 { 0 }
+fn committed_after_cleanup(_: &Device) -> u64 { 0 }
 
 /// Where event_nll's device memory goes at 1,024 states and D = 12, by measurement: the autodiff
 /// call with gradients against the same call on the plain device; peak against Q (16, 64, 256);
@@ -571,7 +573,7 @@ fn training_memory_breakdown_gpu() {
         let (target, condition) = (vec![target; documents], vec![condition; documents]);
         let joint: Vec<ChainEvidence> = target.iter().zip(&condition).map(|(t, c)| conjunction(t, c)).collect();
         let rows: Vec<usize> = call.inputs(&joint, &condition, true).programs.iter().flatten().map(|p| p.sources.len()).collect();
-        let base = committed_after_cleanup();
+        let base = committed_after_cleanup(&device);
         for pass in 0..repeats {
             reset_peak();
             let start = std::time::Instant::now();
@@ -579,9 +581,9 @@ fn training_memory_breakdown_gpu() {
             assert!(host(nll.clone().detach()).iter().all(|v| v.is_finite()));
             let seconds = start.elapsed().as_secs_f64();
             let peak = peak_bytes().0.saturating_sub(base);
-            let held = committed_after_cleanup().saturating_sub(base);
+            let held = committed_after_cleanup(&device).saturating_sub(base);
             drop(nll);
-            let after = committed_after_cleanup().saturating_sub(base);
+            let after = committed_after_cleanup(&device).saturating_sub(base);
             eprintln!("MEMORY autodiff {autodiff} Q {slots} gap {gap} absent {absent} run {pass}: {seconds:.1} s, peak {:.2} GB, \
                 held by the output {:.2} GB, after drop {:.2} GB; joint program slots {}, rows per program max {} mean {:.1}",
                 gb(peak), gb(held), gb(after), rows.len(), rows.iter().max().copied().unwrap_or(0),
