@@ -14,6 +14,8 @@ use burn::module::Param;
 use burn::nn::{Initializer, Linear, LinearConfig};
 use burn::prelude::*;
 
+use crate::chain_kernels::{ChainInputs, Intrinsic, Transfer, forward, log_product};
+use crate::plan::{boolean, float, int};
 use crate::pointer::SourcePointerContext;
 
 /// Fields of a slot in chain order.
@@ -263,62 +265,326 @@ pub struct SubsequenceDraw {
     pub alternatives: Vec<Vec<[usize; CHAIN_FIELDS]>>,
 }
 
-/// One circuit call: the leaf tables and gates of this network pass at temperature γ.
+/// Soft evidence gathered to the chain's documents: κλ log m per field value
+/// `[Dd,Qm,V_f]` and the summed EMPTY and ⊥ factors of each slot `[Dd,Qm]`.
+#[derive(Debug, Clone)]
+pub(crate) struct VirtualEvidence {
+    pub values: [Tensor<3>; CHAIN_FIELDS],
+    pub end: Tensor<2>,
+}
+
+/// One circuit call: the leaf tables and gates of this network pass at temperature γ,
+/// gathered per document (Dd documents, Qm slots, past a document's count its last
+/// slot repeated and never reached).
 #[derive(Debug, Clone)]
 pub struct ChainCall {
     pub(crate) documents: Vec<ChainDocument>,
+    /// Q_d per document.
+    pub(crate) counts: Vec<usize>,
+    /// log ψ / γ `[Dd,Qm,V_f]` in field order R, s₀, s₁, o₀, o₁.
+    pub(crate) potentials: [Tensor<3>; CHAIN_FIELDS],
+    /// log π (unnormalised, its normaliser cancels in Eq. (10)) `[Dd,V_f,S]`.
+    pub(crate) tables: [Tensor<3>; CHAIN_FIELDS],
+    /// exp of the transition log-gates `[Dd,Qm,G,G]`.
+    pub(crate) gates: Tensor<4>,
+    pub(crate) stop_gates: Tensor<3>,
+    pub(crate) initial_gates: Tensor<2>,
+    pub(crate) stop_initial_gate: Tensor<1>,
+    pub(crate) virtual_evidence: Option<VirtualEvidence>,
+    /// Stored ω, detached: log ρ, log W, stop logits.
+    pub(crate) log_initial: Tensor<1>,
+    pub(crate) log_transition: Tensor<2>,
+    pub(crate) stop: Tensor<1>,
+    pub(crate) stop_initial: Tensor<1>,
+    pub(crate) groups: usize,
+    /// Physical rows and slots per row of the head's tensors; γ of this call.
+    pub(crate) rows: usize,
+    pub(crate) queries: usize,
+    pub(crate) temperature: f32,
+}
+
+/// Repeat each group's value over its b states: `[N,G]` → `[N,S]`.
+fn by_state(gates: Tensor<2>, width: usize) -> Tensor<2> {
+    let [rows, groups] = gates.dims();
+    gates.unsqueeze_dim::<3>(2).expand([rows, groups, width]).reshape([rows, groups * width])
 }
 
 impl ChainCircuit {
     pub fn states(&self) -> usize { self.transition.dims()[0] }
 
     pub fn call(&self, encoder: &SourcePointerContext, heads: &HeadOutputs, temperature: f32) -> ChainCall {
-        let _ = (encoder, heads, temperature);
-        todo!("chain call")
+        assert!(temperature > 0.0 && temperature.is_finite());
+        let device = heads.relation_log_potential.device();
+        let [rows, queries, relations] = heads.relation_log_potential.dims();
+        let [_, positions, _] = encoder.values.dims();
+        let (states, groups) = (self.states(), self.gate_groups);
+        let width = states / groups;
+        let mut documents = Vec::new();
+        for (row, slots) in encoder.slot_documents.iter().enumerate() {
+            let mut order: Vec<(usize, Vec<usize>)> = Vec::new();
+            for (slot, document) in slots.iter().enumerate() {
+                let Some(document) = *document else { continue };
+                match order.iter_mut().find(|(id, _)| *id == document) {
+                    Some((_, list)) => list.push(slot),
+                    None => order.push((document, vec![slot])),
+                }
+            }
+            documents.extend(order.into_iter().map(|(_, slots)| ChainDocument { row, slots }));
+        }
+        let counts: Vec<usize> = documents.iter().map(|document| document.slots.len()).collect();
+        let slots = counts.iter().copied().max().unwrap_or(0);
+        let count = documents.len();
+        let index = int((0..count * slots).map(|flat| {
+            let document = &documents[flat / slots];
+            let slot = document.slots[(flat % slots).min(document.slots.len() - 1)];
+            i32::try_from(document.row * queries + slot).expect("slot index fits i32")
+        }).collect(), [count * slots], &device);
+        let gather3 = |tensor: Tensor<3>| {
+            let [_, _, columns] = tensor.dims();
+            tensor.reshape([rows * queries, columns]).select(0, index.clone()).reshape([count, slots, columns])
+        };
+        let scale = 1.0 / temperature as f64;
+        let potentials = std::array::from_fn(|field| if field == RELATION { gather3(heads.relation_log_potential.clone()) * scale }
+            else { gather3(heads.endpoint_log_potential[field - 1].clone()) * scale });
+        // Physical padding has no source token; NONE (the last position) is always legal.
+        let missing = boolean((0..rows).flat_map(|row| (0..positions).map(move |position|
+            position != encoder.none && encoder.token_offsets[row][position].is_none())).collect(),
+            [rows, positions, 1], &device);
+        let values = encoder.values.clone().mask_fill(missing.clone(), 0.0);
+        let document_rows = int(documents.iter().map(|document| document.row as i32).collect(), [count], &device);
+        let relation_table = self.relation_projection.forward(heads.relations.clone()).unsqueeze_dim::<3>(0)
+            .expand([count, relations, states]);
+        let tables = std::array::from_fn(|field| if field == RELATION { relation_table.clone() } else {
+            self.endpoint_projection[field - 1].forward(values.clone()).mask_fill(missing.clone(), f32::NEG_INFINITY)
+                .select(0, document_rows.clone())
+        });
+        let gates = heads.transition_log_gates.clone().reshape([rows * queries, groups * groups]).select(0, index.clone())
+            .reshape([count, slots, groups, groups]).exp();
+        let stop_gates = by_state(gather3(heads.stop_log_gates.clone()).reshape([count * slots, groups]), width)
+            .reshape([count, slots, states]);
+        let first = int(documents.iter().map(|document| i32::try_from(document.row * queries + document.slots[0])
+            .expect("slot index fits i32")).collect(), [count], &device);
+        let initial = heads.initial_log_gates.clone().reshape([rows * queries, groups + 1]).select(0, first);
+        let initial_gates = by_state(initial.clone().slice([0..count, 0..groups]), width);
+        let stop_initial_gate = initial.slice([0..count, groups..groups + 1]).reshape([count]);
+        let virtual_evidence = heads.virtual_evidence.as_ref().map(|factors| {
+            let missing = gather3(factors.endpoint_missing.clone()).sum_dim(2).reshape([count, slots]);
+            let empty = factors.relation_empty.clone().reshape([rows * queries, 1]).select(0, index.clone())
+                .reshape([count, slots]);
+            VirtualEvidence {
+                values: std::array::from_fn(|field| if field == RELATION { gather3(factors.relation.clone()) }
+                    else { gather3(factors.endpoints[field - 1].clone()) }),
+                end: empty + missing,
+            }
+        });
+        ChainCall { documents, counts, potentials, tables, gates, stop_gates, initial_gates, stop_initial_gate, virtual_evidence,
+            log_initial: self.initial.val().detach(), log_transition: self.transition.val().detach(),
+            stop: self.stop.val().detach(), stop_initial: self.stop_initial.val().detach(), groups,
+            rows, queries, temperature }
     }
+}
+
+/// END entered at boundary c needs slots c..count EMPTY: blocked past the count, by
+/// any revealed field at or after c (other than `except`), and by the count limits.
+pub(crate) fn end_blocked(evidence: &ChainEvidence, count: usize, boundary: usize, except: Option<FieldRef>) -> bool {
+    let revealed = evidence.fields.iter().enumerate().skip(boundary).any(|(slot, fields)| fields.iter().enumerate()
+        .any(|(field, value)| matches!(value, FieldEvidence::Values(_)) && except != Some(FieldRef { slot, field })));
+    boundary > count || revealed
+        || evidence.stopped_by.is_some_and(|slot| boundary > slot)
+        || evidence.continues_through.is_some_and(|slot| boundary <= slot)
+}
+
+/// Field-wise union of two evidences on one document: value sets intersect, count
+/// limits combine, constraints add.
+pub(crate) fn conjunction(target: &ChainEvidence, condition: &ChainEvidence) -> ChainEvidence {
+    assert_eq!(target.fields.len(), condition.fields.len(), "target and condition cover the same slots");
+    let fields = target.fields.iter().zip(&condition.fields).map(|(target, condition)| std::array::from_fn(|field|
+        match (&target[field], &condition[field]) {
+            (FieldEvidence::Hidden, other) | (other, FieldEvidence::Hidden) => other.clone(),
+            (FieldEvidence::Values(left), FieldEvidence::Values(right)) =>
+                FieldEvidence::Values(left.iter().copied().filter(|value| right.contains(value)).collect()),
+        })).collect();
+    let either = |left: Option<usize>, right: Option<usize>, pick: fn(usize, usize) -> usize|
+        match (left, right) { (Some(a), Some(b)) => Some(pick(a, b)), (a, b) => a.or(b) };
+    let gap_constraint = match (&target.gap_constraint, &condition.gap_constraint) {
+        (Some(a), Some(b)) => { assert_eq!(a, b, "one gap constraint per document"); Some(a.clone()) }
+        (a, b) => a.clone().or_else(|| b.clone()),
+    };
+    let supplied_mentions = match (&target.supplied_mentions, &condition.supplied_mentions) {
+        (Some(a), Some(b)) => { assert_eq!(a, b, "one supplied mention set per document"); Some(a.clone()) }
+        (a, b) => a.clone().or_else(|| b.clone()),
+    };
+    ChainEvidence { fields,
+        stopped_by: either(target.stopped_by, condition.stopped_by, usize::min),
+        continues_through: either(target.continues_through, condition.continues_through, usize::max),
+        absent: target.absent.iter().chain(&condition.absent).cloned().collect(),
+        gap_constraint, supplied_mentions }
 }
 
 impl ChainCall {
     pub fn documents(&self) -> &[ChainDocument] { &self.documents }
 
+    pub(crate) fn dims(&self) -> (usize, usize, usize) {
+        let [documents, slots, _] = self.potentials[0].dims();
+        (documents, slots, self.log_transition.dims()[0])
+    }
+
+    pub(crate) fn intrinsic(&self) -> Intrinsic {
+        Intrinsic::from_parameters(self.log_initial.clone(), self.log_transition.clone(), self.stop.clone(), self.stop_initial.clone())
+    }
+
+    pub(crate) fn transfer(&self, intrinsic: &Intrinsic) -> Transfer { Transfer::new(intrinsic.log_transition.clone(), self.groups) }
+
+    /// Host masks of one evidence list: per field `revealed [Dd,Qm]` and `allowed [Dd,Qm,V]`.
+    pub(crate) fn field_masks(&self, evidence: &[ChainEvidence], field: usize) -> (Tensor<3, Bool>, Tensor<3, Bool>) {
+        let (documents, slots, _) = self.dims();
+        let classes = self.potentials[field].dims()[2];
+        let device = self.gates.device();
+        let mut revealed = vec![false; documents * slots];
+        let mut allowed = vec![false; documents * slots * classes];
+        for (document, evidence) in evidence.iter().enumerate() {
+            for (slot, fields) in evidence.fields.iter().enumerate() {
+                if let FieldEvidence::Values(values) = &fields[field] {
+                    revealed[document * slots + slot] = true;
+                    for &value in values {
+                        assert!(value < classes, "field {field} value {value} outside its axis {classes}");
+                        allowed[(document * slots + slot) * classes + value] = true;
+                    }
+                }
+            }
+        }
+        (boolean(revealed, [documents, slots, 1], &device), boolean(allowed, [documents, slots, classes], &device))
+    }
+
+    /// Chain inputs of one evidence list (one per document) under the conditioning
+    /// state `condition` (evidence ⊇ condition): soft evidence weighs the fields hidden
+    /// in the condition, and with `masked` the ψ of fields revealed in the condition
+    /// carry no gradient (S2 A.1, gradients on observed evidence are masked).
+    pub(crate) fn inputs(&self, evidence: &[ChainEvidence], condition: &[ChainEvidence], masked: bool) -> ChainInputs {
+        let (documents, slots, states) = self.dims();
+        assert_eq!(evidence.len(), documents, "one evidence per chain document");
+        assert_eq!(condition.len(), documents, "one condition per chain document");
+        let device = self.gates.device();
+        for (evidence, &count) in evidence.iter().zip(&self.counts) {
+            assert_eq!(evidence.fields.len(), count, "evidence covers the document's slots");
+            assert!(evidence.absent.is_empty() && evidence.gap_constraint.is_none() && evidence.supplied_mentions.is_none(),
+                "tuple-set constraints are evaluated by the slot transfer path");
+        }
+        let padded = boolean((0..documents * slots).map(|flat| flat % slots >= self.counts[flat / slots]).collect(),
+            [documents, slots, 1], &device);
+        let leaves = std::array::from_fn(|field| {
+            let classes = self.potentials[field].dims()[2];
+            let (revealed, allowed) = self.field_masks(evidence, field);
+            let (fixed, _) = self.field_masks(condition, field);
+            let fixed_values = fixed.expand([documents, slots, classes]);
+            let mut potential = self.potentials[field].clone();
+            if masked { potential = potential.clone().mask_where(fixed_values.clone(), potential.detach()); }
+            let revealed_values = revealed.clone().expand([documents, slots, classes]);
+            let mut event = potential.clone().mask_fill(revealed_values.bool_and(allowed.bool_not()), f32::NEG_INFINITY);
+            let unit = match &self.virtual_evidence {
+                Some(virtual_evidence) => {
+                    event = event + virtual_evidence.values[field].clone().mask_fill(fixed_values, 0.0);
+                    padded.clone()
+                }
+                None => revealed.bool_not().bool_or(padded.clone()),
+            };
+            let table = self.tables[field].clone();
+            (log_product(event, table.clone()) - log_product(potential, table)).mask_fill(unit.expand([documents, slots, states]), 0.0)
+        });
+        let mut impossible = vec![false; documents * (slots + 1)];
+        let mut forced = vec![false; documents * (slots + 1)];
+        for (document, evidence) in evidence.iter().enumerate() {
+            let count = self.counts[document];
+            for boundary in 0..=slots {
+                impossible[document * (slots + 1) + boundary] = end_blocked(evidence, count, boundary, None);
+            }
+            forced[document * (slots + 1) + count] = true;
+        }
+        let impossible = boolean(impossible, [documents, slots + 1], &device);
+        let soft_end = match &self.virtual_evidence {
+            Some(virtual_evidence) => {
+                let suffix = float((0..slots).flat_map(|slot| (0..=slots).map(move |boundary| (slot >= boundary) as u8 as f32)).collect(),
+                    [slots, slots + 1], &device);
+                virtual_evidence.end.clone().mask_fill(padded.clone().reshape([documents, slots]), 0.0).matmul(suffix)
+            }
+            None => Tensor::zeros([documents, slots + 1], &device),
+        };
+        ChainInputs { leaves, end: soft_end.clone().mask_fill(impossible, f32::NEG_INFINITY), soft_end,
+            gates: self.gates.clone(), stop_gates: self.stop_gates.clone(),
+            initial_gates: self.initial_gates.clone(), stop_initial_gate: self.stop_initial_gate.clone(),
+            forced: boolean(forced, [documents, slots + 1], &device) }
+    }
+
     /// ℓ(e) = log P(e) per document, attached to ψ, π projections, gates and soft evidence.
     pub fn log_evidence(&self, evidence: &[ChainEvidence]) -> Tensor<1> {
-        let _ = evidence;
-        todo!("log evidence")
+        let intrinsic = self.intrinsic();
+        forward(&self.inputs(evidence, evidence, false), &intrinsic, &self.transfer(&intrinsic), false).log_evidence
     }
 
     /// −log P(target | condition) = ℓ(condition) − ℓ(target ∧ condition) per document;
     /// ψ of fields revealed in the condition carry no gradient.
     pub fn event_nll(&self, target: &[ChainEvidence], condition: &[ChainEvidence]) -> Tensor<1> {
-        let _ = (target, condition);
-        todo!("event nll")
+        assert_eq!(target.len(), condition.len());
+        let joint: Vec<ChainEvidence> = target.iter().zip(condition).map(|(t, c)| conjunction(t, c)).collect();
+        let intrinsic = self.intrinsic();
+        let transfer = self.transfer(&intrinsic);
+        let condition_log = forward(&self.inputs(condition, condition, true), &intrinsic, &transfer, false).log_evidence;
+        let joint_log = forward(&self.inputs(&joint, condition, true), &intrinsic, &transfer, false).log_evidence;
+        condition_log - joint_log
     }
 
+    /// The same call with every tensor detached and on the autodiff backend, so a
+    /// flow pass differentiates only ω.
+    fn lifted(&self) -> Self {
+        let lift3 = |t: &Tensor<3>| t.clone().detach().autodiff();
+        Self {
+            documents: self.documents.clone(), counts: self.counts.clone(),
+            potentials: self.potentials.each_ref().map(lift3), tables: self.tables.each_ref().map(lift3),
+            gates: self.gates.clone().detach().autodiff(), stop_gates: lift3(&self.stop_gates),
+            initial_gates: self.initial_gates.clone().detach().autodiff(),
+            stop_initial_gate: self.stop_initial_gate.clone().detach().autodiff(),
+            virtual_evidence: self.virtual_evidence.as_ref().map(|v| VirtualEvidence {
+                values: v.values.each_ref().map(lift3), end: v.end.clone().detach().autodiff() }),
+            log_initial: self.log_initial.clone().detach().autodiff(), log_transition: self.log_transition.clone().detach().autodiff(),
+            stop: self.stop.clone().detach().autodiff(), stop_initial: self.stop_initial.clone().detach().autodiff(),
+            groups: self.groups, rows: self.rows, queries: self.queries, temperature: self.temperature,
+        }
+    }
+
+    /// Eq. (9) flows of one evidence: ∂ Σ_d w_d ℓ_d / ∂ log ω with the local
+    /// normalisers held, i.e. the expected edge counts of each intrinsic parameter.
+    fn flow_set(&self, evidence: &[ChainEvidence], condition: &[ChainEvidence], weights: &[f64]) -> FlowSet {
+        let lifted = self.lifted();
+        let base = lifted.intrinsic();
+        let leaf1 = |t: Tensor<1>| t.detach().require_grad();
+        let intrinsic = Intrinsic {
+            log_transition: base.log_transition.detach().require_grad(), log_initial: leaf1(base.log_initial),
+            log_stop: leaf1(base.log_stop), log_continue: leaf1(base.log_continue),
+            log_stop_initial: leaf1(base.log_stop_initial), log_continue_initial: leaf1(base.log_continue_initial),
+            fixed: true,
+        };
+        let transfer = lifted.transfer(&intrinsic);
+        let log_evidence = forward(&lifted.inputs(evidence, condition, false), &intrinsic, &transfer, false).log_evidence;
+        let device = log_evidence.device();
+        let weights = float(weights.iter().map(|&weight| weight as f32).collect(), [weights.len()], &device);
+        let grads = (log_evidence * weights).sum().backward();
+        let states = self.dims().2;
+        let grad1 = |t: &Tensor<1>| t.grad(&grads).map(Tensor::inner).unwrap_or_else(|| Tensor::zeros(t.dims(), &device.clone().inner()));
+        FlowSet {
+            initial: grad1(&intrinsic.log_initial),
+            transition: intrinsic.log_transition.grad(&grads).map(Tensor::inner)
+                .unwrap_or_else(|| Tensor::zeros([states, states], &device.clone().inner())),
+            stop: grad1(&intrinsic.log_stop), cont: grad1(&intrinsic.log_continue),
+            stop_initial: Tensor::cat(vec![grad1(&intrinsic.log_stop_initial), grad1(&intrinsic.log_continue_initial)], 0),
+        }
+    }
+
+    /// F⁺ from target ∧ condition and F⁻ from the condition (S2 Algorithm 2), each
+    /// summed over documents with `weights`.
     pub fn flows(&self, target: &[ChainEvidence], condition: &[ChainEvidence], weights: &[f64]) -> ChainFlows {
-        let _ = (target, condition, weights);
-        todo!("flows")
-    }
-
-    pub fn marginals(&self, condition: &[ChainEvidence]) -> FieldMarginals {
-        let _ = condition;
-        todo!("marginals")
-    }
-
-    pub fn sample(&self, condition: &[ChainEvidence], uniforms: &ChainUniforms) -> ChainSample {
-        let _ = (condition, uniforms);
-        todo!("sample")
-    }
-
-    pub fn scores(&self, condition: &[ChainEvidence], proposal: &ChainSample, held: &HeldRows) -> CallScores {
-        let _ = (condition, proposal, held);
-        todo!("scores")
-    }
-
-    /// δ_i of Eq. (12) for every candidate field of each document, with the
-    /// candidates set to the proposal's values; two forward–backward passes.
-    pub fn dependence(&self, condition: &[ChainEvidence], proposal: &ChainSample, candidates: &[Vec<FieldRef>]) -> Vec<Vec<f64>> {
-        let _ = (condition, proposal, candidates);
-        todo!("dependence")
+        assert_eq!(weights.len(), self.documents.len());
+        let joint: Vec<ChainEvidence> = target.iter().zip(condition).map(|(t, c)| conjunction(t, c)).collect();
+        ChainFlows { positive: self.flow_set(&joint, condition, weights), negative: self.flow_set(condition, condition, weights) }
     }
 
     pub fn labelled_subsequence(&self, facts: &[Vec<TupleSet>], absent: &[Vec<TupleSet>], uniforms: &ChainUniforms)

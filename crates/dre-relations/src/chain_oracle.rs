@@ -1,0 +1,252 @@
+//! Host f64 reference for the chain circuit by enumeration of every fact sequence
+//! of a toy document (tests only). Independent of the device code: transitions are
+//! materialised as RowNorm(W ⊙ exp G) and every sequence's mass is a product of
+//! explicit matrices.
+use burn::prelude::*;
+use rand::{Rng, SeedableRng, rngs::StdRng};
+
+use crate::chain_circuit::{CHAIN_FIELDS, ChainCall, ChainDocument, ChainEvidence, FieldEvidence, TupleSet, VirtualEvidence};
+use crate::plan::float;
+
+pub(crate) type Tuple = [usize; CHAIN_FIELDS];
+
+/// One toy document. Weights are linear; `*_base` give the local normalisers, so a
+/// flow check can move one weight with every normaliser held.
+#[derive(Debug, Clone)]
+pub(crate) struct Toy {
+    pub slots: usize,
+    pub states: usize,
+    pub groups: usize,
+    /// log ψ/γ `[field][slot][value]`, −∞ outside the support.
+    pub potential: [Vec<Vec<f64>>; CHAIN_FIELDS],
+    /// log π `[field][value][state]`.
+    pub table: [Vec<Vec<f64>>; CHAIN_FIELDS],
+    pub initial: Vec<f64>,
+    pub transition: Vec<Vec<f64>>,
+    pub stop: Vec<f64>,
+    pub cont: Vec<f64>,
+    pub stop_initial: [f64; 2],
+    pub initial_base: Vec<f64>,
+    pub transition_base: Vec<Vec<f64>>,
+    pub stop_base: Vec<f64>,
+    pub cont_base: Vec<f64>,
+    pub stop_initial_base: [f64; 2],
+    /// log-gates `[slot][g][c]`, stop log-gates `[slot][g]`, initial `[G+1]`.
+    pub gates: Vec<Vec<Vec<f64>>>,
+    pub stop_gates: Vec<Vec<f64>>,
+    pub initial_gates: Vec<f64>,
+    /// κλ log m `[field][slot][value]` and the EMPTY/⊥ sum `[slot]`.
+    pub virtual_values: Option<[Vec<Vec<f64>>; CHAIN_FIELDS]>,
+    pub virtual_end: Option<Vec<f64>>,
+}
+
+fn normalised(values: Vec<f64>) -> Vec<f64> { let total: f64 = values.iter().sum(); values.into_iter().map(|v| v / total).collect() }
+
+impl Toy {
+    /// Relation axis `relations` with index 0 the inventory's no-relation (ψ = −∞);
+    /// endpoint axis `width`.
+    pub fn random(seed: u64, slots: usize, states: usize, groups: usize, relations: usize, width: usize, soft: bool) -> Self {
+        let mut rng = StdRng::seed_from_u64(seed);
+        let mut normal = |scale: f64| (rng.random::<f64>() * 2.0 - 1.0) * scale;
+        let potential = std::array::from_fn(|field| (0..slots).map(|_| {
+            let classes = if field == 0 { relations } else { width };
+            (0..classes).map(|v| if field == 0 && v == 0 { f64::NEG_INFINITY } else { normal(1.5) }).collect()
+        }).collect());
+        let table = std::array::from_fn(|field| {
+            let classes = if field == 0 { relations } else { width };
+            (0..classes).map(|_| (0..states).map(|_| normal(1.0)).collect()).collect()
+        });
+        let initial = normalised((0..states).map(|_| normal(0.8).exp()).collect());
+        let transition: Vec<Vec<f64>> = (0..states).map(|_| normalised((0..states).map(|_| normal(1.2).exp()).collect())).collect();
+        let stop: Vec<f64> = (0..states).map(|_| 0.15 + 0.6 * (normal(1.0) * 0.5 + 0.5)).collect();
+        let cont: Vec<f64> = stop.iter().map(|s| 1.0 - s).collect();
+        let s0 = 0.3;
+        let gates = (0..slots).map(|_| (0..groups).map(|_| (0..groups).map(|_| normal(0.9)).collect()).collect()).collect();
+        let stop_gates = (0..slots).map(|_| (0..groups).map(|_| normal(0.9)).collect()).collect();
+        let initial_gates = (0..=groups).map(|_| normal(0.7)).collect();
+        let (virtual_values, virtual_end) = if soft {
+            (Some(std::array::from_fn(|field| (0..slots).map(|_| {
+                let classes = if field == 0 { relations } else { width };
+                (0..classes).map(|v| if field == 0 && v == 0 { 0.0 } else { normal(0.6) }).collect()
+            }).collect())), Some((0..slots).map(|_| normal(0.6)).collect()))
+        } else { (None, None) };
+        Self { slots, states, groups, potential, table,
+            initial_base: initial.clone(), transition_base: transition.clone(), stop_base: stop.clone(), cont_base: cont.clone(),
+            stop_initial_base: [s0, 1.0 - s0],
+            initial, transition, stop, cont, stop_initial: [s0, 1.0 - s0],
+            gates, stop_gates, initial_gates, virtual_values, virtual_end }
+    }
+
+    pub fn group(&self, state: usize) -> usize { state / (self.states / self.groups) }
+    pub fn relations(&self) -> usize { self.potential[0][0].len() }
+    pub fn width(&self) -> usize { self.potential[1][0].len() }
+
+    /// Eq. (10) leaf g_z(v).
+    pub fn leaf(&self, slot: usize, field: usize, state: usize, value: usize) -> f64 {
+        let score = |v: usize| self.potential[field][slot][v] + self.table[field][v][state];
+        let total: f64 = (0..self.potential[field][slot].len()).map(|v| score(v).exp()).sum();
+        score(value).exp() / total
+    }
+
+    /// Gated transition W_i(z, z′) of slot i (Eq. (11)).
+    pub fn transfer(&self, slot: usize, from: usize, to: usize) -> f64 {
+        let gate = |a: usize, b: usize| self.gates[slot][self.group(a)][self.group(b)].exp();
+        let total: f64 = (0..self.states).map(|b| self.transition_base[from][b] * gate(from, b)).sum();
+        self.transition[from][to] * gate(from, to) / total
+    }
+
+    /// Gated (stop, continue) at boundary c ≥ 1 after state z; forced at the count.
+    pub fn stop_at(&self, boundary: usize, state: usize) -> (f64, f64) {
+        if boundary == self.slots { return (1.0, 0.0); }
+        let gate = self.stop_gates[boundary][self.group(state)].exp();
+        let total = self.stop_base[state] * gate + self.cont_base[state];
+        (self.stop[state] * gate / total, self.cont[state] / total)
+    }
+
+    pub fn stop_first(&self) -> (f64, f64) {
+        let gate = self.initial_gates[self.groups].exp();
+        let total = self.stop_initial_base[0] * gate + self.stop_initial_base[1];
+        (self.stop_initial[0] * gate / total, self.stop_initial[1] / total)
+    }
+
+    pub fn initial_law(&self) -> Vec<f64> {
+        let gate = |z: usize| self.initial_gates[self.group(z)].exp();
+        let total: f64 = (0..self.states).map(|z| self.initial_base[z] * gate(z)).sum();
+        (0..self.states).map(|z| self.initial[z] * gate(z) / total).collect()
+    }
+
+    /// Every positive tuple: relations with finite ψ at slot 0 (the toy's domain is
+    /// the same for every slot), every endpoint value.
+    pub fn tuples(&self) -> Vec<Tuple> {
+        let mut out = Vec::new();
+        let width = self.width();
+        for r in (0..self.relations()).filter(|&r| self.potential[0][0][r].is_finite()) {
+            for code in 0..width.pow(4) {
+                out.push([r, code % width, code / width % width, code / width.pow(2) % width, code / width.pow(3)]);
+            }
+        }
+        out
+    }
+
+    pub fn sequences(&self) -> Vec<Vec<Tuple>> {
+        let tuples = self.tuples();
+        let mut all = vec![Vec::new()];
+        let mut frontier = vec![Vec::new()];
+        for _ in 0..self.slots {
+            let mut next = Vec::new();
+            for sequence in &frontier { for tuple in &tuples { let mut s: Vec<Tuple> = sequence.clone(); s.push(*tuple); next.push(s); } }
+            all.extend(next.iter().cloned());
+            frontier = next;
+        }
+        all
+    }
+
+    /// The circuit's probability of a complete sequence (its length is the count).
+    pub fn probability(&self, sequence: &[Tuple]) -> f64 {
+        let (stop0, cont0) = self.stop_first();
+        if sequence.is_empty() { return stop0; }
+        let mut message: Vec<f64> = self.initial_law().into_iter().map(|p| p * cont0).collect();
+        for (slot, tuple) in sequence.iter().enumerate() {
+            if slot > 0 { message = self.step(slot, &message); }
+            for field in 0..CHAIN_FIELDS {
+                for z in 0..self.states { message[z] *= self.leaf(slot, field, z, tuple[field]); }
+                if field < CHAIN_FIELDS - 1 { message = self.step(slot, &message); }
+            }
+            let boundary = slot + 1;
+            if boundary == sequence.len() {
+                return (0..self.states).map(|z| message[z] * self.stop_at(boundary, z).0).sum();
+            }
+            for z in 0..self.states { message[z] *= self.stop_at(boundary, z).1; }
+        }
+        unreachable!()
+    }
+
+    fn step(&self, slot: usize, message: &[f64]) -> Vec<f64> {
+        (0..self.states).map(|to| (0..self.states).map(|from| message[from] * self.transfer(slot, from, to)).sum()).collect()
+    }
+
+    /// Soft-evidence weight of a sequence under a conditioning state: fields hidden
+    /// in the condition weigh their value; EMPTY slots weigh their EMPTY/⊥ factor.
+    pub fn soft_weight(&self, sequence: &[Tuple], condition: &ChainEvidence) -> f64 {
+        let (Some(values), Some(end)) = (&self.virtual_values, &self.virtual_end) else { return 1.0 };
+        let mut log = 0.0;
+        for slot in 0..self.slots {
+            for field in 0..CHAIN_FIELDS {
+                if condition.fields[slot][field] != FieldEvidence::Hidden { continue; }
+                if slot < sequence.len() { log += values[field][slot][sequence[slot][field]]; }
+            }
+            if slot >= sequence.len() { log += end[slot]; }
+        }
+        log.exp()
+    }
+
+    pub fn holds(set: &TupleSet, tuple: &Tuple) -> bool {
+        set.relations.contains(&tuple[0]) && set.subjects.contains(&[tuple[1], tuple[2]]) && set.objects.contains(&[tuple[3], tuple[4]])
+    }
+
+    pub fn contains(evidence: &ChainEvidence, sequence: &[Tuple]) -> bool {
+        let count = sequence.len();
+        for (slot, fields) in evidence.fields.iter().enumerate() {
+            for (field, value) in fields.iter().enumerate() {
+                if let FieldEvidence::Values(values) = value {
+                    if slot >= count || !values.contains(&sequence[slot][field]) { return false; }
+                }
+            }
+        }
+        if evidence.stopped_by.is_some_and(|slot| count > slot) { return false; }
+        if evidence.continues_through.is_some_and(|slot| count <= slot) { return false; }
+        if sequence.iter().any(|tuple| evidence.absent.iter().any(|set| Self::holds(set, tuple))) { return false; }
+        if let Some(gap) = &evidence.gap_constraint {
+            let mut previous = None;
+            for (k, &position) in gap.positions.iter().enumerate() {
+                let start = previous.map_or(0, |p: usize| p + 1);
+                if (start..position.min(count)).any(|slot| Self::holds(&gap.facts[k], &sequence[slot])) { return false; }
+                previous = Some(position);
+            }
+        }
+        if let Some(mentions) = &evidence.supplied_mentions {
+            if sequence.iter().any(|t| !mentions.contains(&[t[1], t[2]]) || !mentions.contains(&[t[3], t[4]])) { return false; }
+        }
+        true
+    }
+
+    /// log Σ_{x ∈ evidence} P(x) · soft weight under `condition`.
+    pub fn log_mass(&self, evidence: &ChainEvidence, condition: &ChainEvidence) -> f64 {
+        self.sequences().iter().filter(|s| Self::contains(evidence, s))
+            .map(|s| self.probability(s) * self.soft_weight(s, condition)).sum::<f64>().ln()
+    }
+
+    /// The device call for this toy as one document in one row.
+    pub fn call(&self, device: &Device) -> ChainCall {
+        let (slots, states, groups) = (self.slots, self.states, self.groups);
+        let width = states / groups;
+        let flat3 = |rows: &Vec<Vec<f64>>| rows.iter().flatten().map(|&v| v as f32).collect::<Vec<_>>();
+        let potentials = std::array::from_fn(|field| {
+            let classes = self.potential[field][0].len();
+            float(flat3(&self.potential[field]), [1, slots, classes], device)
+        });
+        let tables = std::array::from_fn(|field| {
+            let classes = self.table[field].len();
+            float(flat3(&self.table[field]), [1, classes, states], device)
+        });
+        let gates = float(self.gates.iter().flatten().flatten().map(|&v| v.exp() as f32).collect(), [1, slots, groups, groups], device);
+        let stop_gates = float((0..slots).flat_map(|slot| (0..states).map(move |z| self.stop_gates[slot][z / width] as f32)).collect(),
+            [1, slots, states], device);
+        let initial_gates = float((0..states).map(|z| self.initial_gates[z / width] as f32).collect(), [1, states], device);
+        let stop_initial_gate = float(vec![self.initial_gates[groups] as f32], [1], device);
+        let virtual_evidence = self.virtual_values.as_ref().map(|values| VirtualEvidence {
+            values: std::array::from_fn(|field| float(flat3(&values[field]), [1, slots, values[field][0].len()], device)),
+            end: float(self.virtual_end.as_ref().unwrap().iter().map(|&v| v as f32).collect(), [1, slots], device),
+        });
+        let logit = |p: f64| (p / (1.0 - p)).ln() as f32;
+        ChainCall {
+            documents: vec![ChainDocument { row: 0, slots: (0..slots).collect() }], counts: vec![slots],
+            potentials, tables, gates, stop_gates, initial_gates, stop_initial_gate, virtual_evidence,
+            log_initial: float(self.initial.iter().map(|p| p.ln() as f32).collect(), [states], device),
+            log_transition: float(self.transition.iter().flatten().map(|p| p.ln() as f32).collect(), [states, states], device),
+            stop: float(self.stop.iter().map(|&p| logit(p)).collect(), [states], device),
+            stop_initial: float(vec![logit(self.stop_initial[0])], [1], device),
+            groups, rows: 1, queries: slots, temperature: 1.0,
+        }
+    }
+}
