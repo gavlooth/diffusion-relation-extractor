@@ -244,11 +244,12 @@ impl ChainCall {
     }
 
     /// log P(x_p ∈ wanted(p) | other evidence) for every (document, slot) of one field,
-    /// with `potential` the ψ row used at p (current or held); the condition's soft
-    /// evidence weighs p when p is hidden there. `drop_slot_end` removes slot p's own
-    /// EMPTY factor from the stopped part when p is revealed in the condition.
+    /// with `potential` the ψ row used at p (current or held). With `revealed` p is
+    /// revealed in the condition: no soft evidence weighs p, and slot p's own EMPTY
+    /// factor leaves the stopped part. Otherwise the condition's soft evidence weighs
+    /// p, so "p hidden" carries its soft leaf Σ_v g(v) e^{u(v)}.
     fn leave_one_out(&self, pass: &Pass, evidence: &[ChainEvidence], condition: &[ChainEvidence], field: usize,
-        potential: Tensor<3>, wanted: &[Vec<Option<Vec<usize>>>], drop_slot_end: bool) -> Vec<Vec<Option<f64>>> {
+        potential: Tensor<3>, wanted: &[Vec<Option<Vec<usize>>>], revealed: bool) -> Vec<Vec<Option<f64>>> {
         let (documents, slots, _) = self.dims();
         let classes = potential.dims()[2];
         let without = self.without_leaf(pass, field);
@@ -267,14 +268,16 @@ impl ChainCall {
         let slot_end = self.virtual_evidence.as_ref().map(|v| host(v.end.clone()));
         (0..documents).map(|document| (0..slots).map(|slot| {
             let values = wanted[document].get(slot)?.as_ref()?;
-            let numerator = log_sum(values.iter().map(|&v| mass[(document * slots + slot) * classes + v]));
+            let at = |v: usize| mass[(document * slots + slot) * classes + v];
+            let numerator = log_sum(values.iter().map(|&v| at(v)));
+            let running = if revealed { running_log[document * slots + slot] } else { log_sum((0..classes).map(at)) };
             let except = Some(FieldRef { slot, field });
             let stopped = (0..=slot).filter(|&c| !end_blocked(&evidence[document], self.counts[document], c, except))
                 .map(|c| {
-                    let own = match (&slot_end, drop_slot_end) { (Some(end), true) => end[(document * slots + slot) * CHAIN_FIELDS + field], _ => 0.0 };
+                    let own = match (&slot_end, revealed) { (Some(end), true) => end[(document * slots + slot) * CHAIN_FIELDS + field], _ => 0.0 };
                     stops[document * (slots + 1) + c] + soft_end[document * (slots + 1) + c] - own
                 });
-            let denominator = log_sum(std::iter::once(running_log[document * slots + slot]).chain(stopped));
+            let denominator = log_sum(std::iter::once(running).chain(stopped));
             Some(numerator - denominator)
         }).collect()).collect()
     }
