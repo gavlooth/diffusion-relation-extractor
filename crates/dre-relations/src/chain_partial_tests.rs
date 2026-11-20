@@ -174,3 +174,60 @@ fn exhaustive_and_subsequence_alternatives_agree_when_every_slot_is_labelled() {
         assert!((p - q).abs() < 4.0 * (2.0 * p * (1.0 - p) / draws as f64).sqrt() + 0.01, "{sequence:?}: {p} vs {q}");
     }
 }
+
+/// The one-program forward with the backward draw against the former per-slot path (probes,
+/// forward draw) on random small cases, several cases in one call: equal log P(E) and the
+/// same law of the alignment and the alternatives.
+#[test]
+fn the_counter_scan_matches_the_per_slot_path_on_random_cases() {
+    use rand::{Rng, SeedableRng, rngs::StdRng};
+    let mut rng = StdRng::seed_from_u64(5);
+    let pairs = [[0, 0], [0, 1], [1, 0], [1, 1]];
+    let mut random_set = |rng: &mut StdRng| {
+        let mut pick = |all: &[usize]| { let chosen: Vec<usize> = all.iter().copied().filter(|_| rng.random::<f64>() < 0.5).collect();
+            if chosen.is_empty() { vec![all[rng.random_range(0..all.len())]] } else { chosen } };
+        let relations = pick(&[1, 2]);
+        let subjects = pick(&[0, 1, 2, 3]).into_iter().map(|i| pairs[i]).collect();
+        let objects = pick(&[0, 1, 2, 3]).into_iter().map(|i| pairs[i]).collect();
+        TupleSet { relations, subjects, objects }
+    };
+    for seed in 0..3u64 {
+        let toy = toy(200 + seed, seed % 2 == 0);
+        let (cases, copies) = (4, 150);
+        let call = toy.call_repeated(&device(), cases * copies);
+        let mut facts = Vec::new();
+        let mut absent = Vec::new();
+        let mut exhaustive = Vec::new();
+        for case in 0..cases {
+            let labelled = rng.random_range(0..=3);
+            let case_facts: Vec<TupleSet> = (0..labelled).map(|_| random_set(&mut rng)).collect();
+            let is_exhaustive = case == 0;
+            let case_absent: Vec<TupleSet> = if is_exhaustive { Vec::new() } else { (0..rng.random_range(0..=2)).map(|_| random_set(&mut rng)).collect() };
+            for _ in 0..copies { facts.push(case_facts.clone()); absent.push(case_absent.clone()); exhaustive.push(is_exhaustive); }
+        }
+        let uniforms = ChainUniforms::from_seed(17 + seed, call.documents());
+        let new = call.subsequence(&facts, &absent, &exhaustive, &uniforms);
+        let old = call.subsequence_reference(&facts, &absent, &exhaustive, &uniforms);
+        for d in 0..cases * copies {
+            let (a, b) = (new.log_probability[d], old.log_probability[d]);
+            assert!(a == b || (a - b).abs() < 2e-4, "seed {seed} document {d}: {a} vs {b}");
+            for (alternative, fact) in new.alternatives[d].iter().zip(&facts[d]) { assert!(Toy::holds(fact, alternative)); }
+            assert_eq!(new.positions[d].len(), if a.is_finite() { facts[d].len() } else { 0 });
+        }
+        for case in 0..cases {
+            let law = |draw: &SubsequenceDraw| {
+                let mut law = std::collections::BTreeMap::new();
+                for d in case * copies..(case + 1) * copies {
+                    *law.entry((draw.positions[d].clone(), draw.alternatives[d].clone())).or_insert(0.0) += 1.0 / copies as f64;
+                }
+                law
+            };
+            let (new, old) = (law(&new), law(&old));
+            for key in new.keys().chain(old.keys()) {
+                let (p, q) = (new.get(key).copied().unwrap_or(0.0), old.get(key).copied().unwrap_or(0.0));
+                let spread = (2.0 * p.max(q) * (1.0 - p.max(q)) / copies as f64).max(0.0).sqrt();
+                assert!((p - q).abs() < 4.0 * spread + 0.02, "seed {seed} case {case} {key:?}: {p} vs {q}");
+            }
+        }
+    }
+}

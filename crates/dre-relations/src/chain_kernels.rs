@@ -200,33 +200,47 @@ pub(crate) struct SlotProgram {
 }
 
 /// Multiply rows by exp(leaf) with a per-row shift carried into the scale.
-fn weigh(x: Tensor<2>, scale: Tensor<1>, leaf: Tensor<2>) -> (Tensor<2>, Tensor<1>) {
+pub(crate) fn weigh(x: Tensor<2>, scale: Tensor<1>, leaf: Tensor<2>) -> (Tensor<2>, Tensor<1>) {
     let [rows, _] = x.dims();
     let shift = finite_shift(leaf.clone().detach().max_dim(1));
     renormalise(x * (leaf - shift.clone()).exp(), scale + shift.reshape([rows]))
 }
 
-/// Σ sign · y_r into targets on a common per-target scale (the largest contributing
-/// scale, read on the host); negative roundoff is clamped to zero.
-pub(crate) fn combine(y: Tensor<2>, scale: Tensor<1>, contributions: &[(usize, usize, f32)], outputs: usize) -> (Tensor<2>, Tensor<1>) {
+/// Signed links from input rows to output rows: output t = Σ sign · input r over its links.
+#[derive(Debug, Clone)]
+pub(crate) struct Links {
+    from: Tensor<1, Int>,
+    to: Tensor<1, Int>,
+    sign: Tensor<2>,
+    count: usize,
+    pub outputs: usize,
+}
+
+impl Links {
+    pub fn new(links: &[(usize, usize, f32)], outputs: usize, device: &Device) -> Self {
+        let count = links.len();
+        let index = |pick: fn(&(usize, usize, f32)) -> usize| crate::plan::int(links.iter().map(|link| pick(link) as i32).collect(), [count], device);
+        Self { from: index(|link| link.0), to: index(|link| link.1),
+            sign: crate::plan::float(links.iter().map(|link| link.2).collect(), [count, 1], device), count, outputs }
+    }
+}
+
+/// Σ sign · y_r into the outputs on a common per-output scale (the largest contributing
+/// scale, a device maximum); negative roundoff is clamped to zero.
+pub(crate) fn combine(y: Tensor<2>, scale: Tensor<1>, links: &Links) -> (Tensor<2>, Tensor<1>) {
     let device = y.device();
     let states = y.dims()[1];
-    if contributions.is_empty() {
-        return (Tensor::zeros([outputs, states], &device), Tensor::full([outputs], f32::NEG_INFINITY, &device));
+    if links.count == 0 {
+        return (Tensor::zeros([links.outputs, states], &device), Tensor::full([links.outputs], f32::NEG_INFINITY, &device));
     }
-    let host: Vec<f32> = scale.clone().detach().into_data().convert::<f32>().try_into_vec::<f32>().expect("row scales");
-    let mut top = vec![f32::NEG_INFINITY; outputs];
-    for &(row, target, _) in contributions { top[target] = top[target].max(host[row]); }
-    let count = contributions.len();
-    let rows = crate::plan::int(contributions.iter().map(|&(row, _, _)| row as i32).collect(), [count], &device);
-    let targets = crate::plan::int(contributions.iter().map(|&(_, target, _)| target as i32).collect(), [count], &device);
-    let shift = crate::plan::float(contributions.iter().map(|&(_, target, _)| if top[target].is_finite() { top[target] } else { 0.0 })
-        .collect(), [count], &device);
-    let sign = crate::plan::float(contributions.iter().map(|&(_, _, sign)| sign).collect(), [count, 1], &device);
-    let factor = (scale.select(0, rows.clone()) - shift).exp().reshape([count, 1]) * sign;
-    let x = Tensor::<2>::zeros([outputs, states], &device)
-        .select_assign(0, targets, y.select(0, rows) * factor, burn::tensor::IndexingUpdateOp::Add).clamp_min(0.0);
-    renormalise(x, crate::plan::float(top, [outputs], &device))
+    let scale = scale.select(0, links.from.clone());
+    let top = Tensor::<1>::full([links.outputs], f32::NEG_INFINITY, &device)
+        .select_assign(0, links.to.clone(), scale.clone().detach(), burn::tensor::IndexingUpdateOp::Max);
+    let shift = finite_shift(top.clone()).select(0, links.to.clone());
+    let factor = (scale - shift).exp().reshape([links.count, 1]) * links.sign.clone();
+    let x = Tensor::<2>::zeros([links.outputs, states], &device)
+        .select_assign(0, links.to.clone(), y.select(0, links.from.clone()) * factor, burn::tensor::IndexingUpdateOp::Add).clamp_min(0.0);
+    renormalise(x, top)
 }
 
 /// Every row's message after o₁ `[rows,S]` with its scale; `entries_only` keeps the
@@ -243,8 +257,9 @@ pub(crate) fn program_rows(program: &SlotProgram, x: Tensor<2>, scale: Tensor<1>
         if k > 0 {
             (x_rows, scale_rows) = renormalise(transfer.forward(x_rows, row_gates.clone(), row_normaliser.clone()), scale_rows);
         }
-        let contributions: Vec<(usize, usize, f32)> = segment.owners.iter().enumerate().map(|(entry, &owner)| (entry, owner, 1.0)).collect();
-        if segment.owners.is_empty() { (x_rows, scale_rows) = combine(x_rows, scale_rows, &[], rows); continue; }
+        let links: Vec<(usize, usize, f32)> = segment.owners.iter().enumerate().map(|(entry, &owner)| (entry, owner, 1.0)).collect();
+        let links = Links::new(&links, rows, &device);
+        if segment.owners.is_empty() { (x_rows, scale_rows) = combine(x_rows, scale_rows, &links); continue; }
         let entries = index(&segment.owners);
         let (mut y, mut s) = weigh(x_rows.clone().select(0, entries.clone()), scale_rows.clone().select(0, entries.clone()),
             segment.leaves[0].clone());
@@ -254,7 +269,7 @@ pub(crate) fn program_rows(program: &SlotProgram, x: Tensor<2>, scale: Tensor<1>
             (y, s) = weigh(y, s, second.clone());
         }
         if entries_only && k == 2 { return (y, s); }
-        (x_rows, scale_rows) = combine(y, s, &contributions, rows);
+        (x_rows, scale_rows) = combine(y, s, &links);
     }
     (x_rows, scale_rows)
 }
@@ -267,9 +282,10 @@ pub(crate) fn slot_program(program: &SlotProgram, x: Tensor<2>, scale: Tensor<1>
         return (Tensor::zeros([program.outputs, states], &device), Tensor::full([program.outputs], f32::NEG_INFINITY, &device));
     }
     let (y, s) = program_rows(program, x, scale, transfer, gates, normaliser, false);
-    let contributions: Vec<(usize, usize, f32)> = program.targets.iter().enumerate()
+    let links: Vec<(usize, usize, f32)> = program.targets.iter().enumerate()
         .flat_map(|(row, targets)| targets.iter().map(move |&(target, sign)| (row, target, sign))).collect();
-    combine(y, s, &contributions, program.outputs)
+    let device = y.device();
+    combine(y, s, &Links::new(&links, program.outputs, &device))
 }
 
 impl ChainInputs {
