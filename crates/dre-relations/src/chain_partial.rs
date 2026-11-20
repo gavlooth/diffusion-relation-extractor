@@ -1,11 +1,18 @@
 //! Tuple-set constraints inside one slot and the partial-label likelihood (plan §A1.6,
 //! §A1.7). A slot with absent tuples 𝒩, a gap constraint or supplied mention pairs
-//! is evaluated as rows: the document's own transfer and one row per excluded set,
-//! M(F) − Σ M(X), each set factorised as relations × subject pairs × object pairs.
+//! is evaluated as rows. With excluded sets the rows partition the document's allowed
+//! tuples outside their union (relations in no set; subject pairs in no set with a set's
+//! relation; object pairs in no set with a set's relation and subject pair), so every
+//! row has nonnegative mass and no mass is a difference. M(F) − Σ M(X) needed disjoint
+//! sets (a conjunction with c revealed lists every absent set twice and subtracted the
+//! absent mass twice: r19 step 7994) and loses all relative precision in f32 where the
+//! excluded tuples carry nearly all of a state's mass.
 //! The labelled facts A₁ < … < A_L as an ordered subsequence: the counter recursion
 //! (match: M(A_{k+1}) to k + 1; gap: M(F) − M(A_{k+1}) − M(𝒩) at k) as one program for
 //! every slot, its exact log P(E) from the forward messages, and one exact posterior draw
-use crate::chain_kernels::{Gated, Layout, Leaf, Links, Segment, SlotProgram, Transfer, combine, program_rows, renormalise, weigh};
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::chain_kernels::{Gated, Layout, Leaf, Links, Segment, SlotProgram, Transfer, combine, complement_leaves, program_rows, renormalise, weigh};
 use burn::prelude::*;
 
 use crate::chain_circuit::*;
@@ -20,13 +27,16 @@ fn indices(list: &[usize], device: &Device) -> Tensor<1, Int> {
 }
 
 /// Leaf rows `[P,S]` of one field for a list of (slot, specification).
-fn leaf_rows(banks: &[FieldBank; CHAIN_FIELDS], leaves: &[Tensor<3>; CHAIN_FIELDS], field: usize, specs: &[(usize, Leaf)]) -> Tensor<2> {
+fn leaf_rows(banks: &[FieldBank; CHAIN_FIELDS], leaves: &[Tensor<3>; CHAIN_FIELDS], field: usize, specs: &[(usize, Leaf)],
+    masks: &[Vec<usize>]) -> Tensor<2> {
     let bank = &banks[field];
     let [documents, slots, classes] = bank.potential.dims();
     let states = bank.normaliser.dims()[2];
     let device = bank.potential.device();
-    let plain: Vec<usize> = specs.iter().filter_map(|&(slot, spec)| match spec { Leaf::Plain(d) => Some(d * slots + slot), Leaf::Value(..) => None }).collect();
-    let values: Vec<(usize, usize, usize)> = specs.iter().filter_map(|&(slot, spec)| match spec { Leaf::Value(d, v) => Some((d, slot, v)), Leaf::Plain(_) => None }).collect();
+    let plain: Vec<usize> = specs.iter().filter_map(|&(slot, spec)| match spec { Leaf::Plain(d) => Some(d * slots + slot), _ => None }).collect();
+    let values: Vec<(usize, usize, usize)> = specs.iter().filter_map(|&(slot, spec)| match spec { Leaf::Value(d, v) => Some((d, slot, v)), _ => None }).collect();
+    let complements: Vec<(usize, usize, &[usize])> = specs.iter()
+        .filter_map(|&(slot, spec)| match spec { Leaf::Except(d, m) => Some((d, slot, masks[m].as_slice())), _ => None }).collect();
     if specs.is_empty() { return Tensor::zeros([0, states], &device); }
     let mut parts = Vec::new();
     if !plain.is_empty() { parts.push(leaves[field].clone().reshape([documents * slots, states]).select(0, indices(&plain, &device))); }
@@ -41,10 +51,12 @@ fn leaf_rows(banks: &[FieldBank; CHAIN_FIELDS], leaves: &[Tensor<3>; CHAIN_FIELD
             .select(0, indices(&values.iter().map(|&(d, slot, _)| d * slots + slot).collect::<Vec<_>>(), &device));
         parts.push(score.reshape([count, 1]).expand([count, states]) + table - normaliser);
     }
-    let (mut next_plain, mut next_value) = (0, plain.len());
-    let order: Vec<usize> = specs.iter().map(|&(_, spec)| match spec {
-        Leaf::Plain(_) => { next_plain += 1; next_plain - 1 }
-        Leaf::Value(..) => { next_value += 1; next_value - 1 }
+    if !complements.is_empty() { parts.push(complement_leaves(bank, &complements)); }
+    let (mut next_plain, mut next_value, mut next_complement) = (0, plain.len(), plain.len() + values.len());
+    let order: Vec<usize> = specs.iter().map(|&(_, spec)| {
+        let next = match spec { Leaf::Plain(_) => &mut next_plain, Leaf::Value(..) => &mut next_value, Leaf::Except(..) => &mut next_complement };
+        *next += 1;
+        *next - 1
     }).collect();
     Tensor::cat(parts, 0).select(0, indices(&order, &device))
 }
@@ -62,7 +74,11 @@ impl SlotLeaves {
         let states = bank.normaliser.dims()[2];
         let device = bank.potential.device();
         let count = specs.len();
-        let value = |spec: &Leaf| match *spec { Leaf::Value(d, v) => (d, v), Leaf::Plain(d) => (d, 0) };
+        let value = |spec: &Leaf| match *spec {
+            Leaf::Value(d, v) => (d, v),
+            Leaf::Plain(d) => (d, 0),
+            Leaf::Except(..) => unreachable!("the counter recursion has no complement entries"),
+        };
         let plain = boolean(specs.iter().map(|spec| matches!(spec, Leaf::Plain(_))).collect(), [1, count], &device);
         let at = indices(&(0..slots).flat_map(|slot| specs.iter().map(move |spec| { let (d, v) = value(spec); (d * slots + slot) * classes + v }))
             .collect::<Vec<_>>(), &device);
@@ -72,7 +88,7 @@ impl SlotLeaves {
         let base = bank.table.clone().reshape([documents * classes, states])
             .select(0, indices(&specs.iter().map(|spec| { let (d, v) = value(spec); d * classes + v }).collect::<Vec<_>>(), &device))
             .mask_fill(plain.reshape([count, 1]).expand([count, states]), 0.0);
-        let rows = indices(&specs.iter().map(|spec| match *spec { Leaf::Value(d, _) => d, Leaf::Plain(d) => documents + d }).collect::<Vec<_>>(), &device);
+        let rows = indices(&specs.iter().map(|spec| match *spec { Leaf::Plain(d) => documents + d, _ => value(spec).0 }).collect::<Vec<_>>(), &device);
         let table = Tensor::cat(vec![bank.normaliser.clone().neg(), leaves[field].clone()], 0).swap_dims(0, 1);
         Self { score, base, rows, table }
     }
@@ -96,12 +112,13 @@ struct Rows<'a> {
     targets: Vec<Vec<(usize, f32)>>,
     owners: [Vec<usize>; 3],
     specs: [Vec<(usize, [Leaf; 2])>; 3],
+    masks: Vec<Vec<usize>>,
 }
 
 impl<'a> Rows<'a> {
     fn new(banks: &'a [FieldBank; CHAIN_FIELDS], leaves: &'a [Tensor<3>; CHAIN_FIELDS], slot: usize) -> Self {
         Self { banks, leaves, slot, sources: Vec::new(), gates: Vec::new(), targets: Vec::new(),
-            owners: Default::default(), specs: Default::default() }
+            owners: Default::default(), specs: Default::default(), masks: Vec::new() }
     }
 
     fn row(&mut self, source: usize, document: usize, targets: Vec<(usize, f32)>) -> usize {
@@ -119,14 +136,77 @@ impl<'a> Rows<'a> {
     /// The document's own slot: plain leaves, or supplied mention pairs.
     fn plain(&mut self, row: usize, document: usize, evidence: &ChainEvidence) {
         self.entry(0, row, [Leaf::Plain(document); 2]);
-        for (segment, fields) in [(1, [1, 2]), (2, [3, 4])] {
-            match &evidence.supplied_mentions {
-                Some(mentions) => for &[start, end] in mentions {
-                    if allowed(evidence, self.slot, fields[0], start) && allowed(evidence, self.slot, fields[1], end) {
-                        self.entry(segment, row, [Leaf::Value(document, start), Leaf::Value(document, end)]);
-                    }
-                },
-                None => self.entry(segment, row, [Leaf::Plain(document); 2]),
+        self.pairs_outside(1, row, document, evidence, &BTreeSet::new());
+        self.pairs_outside(2, row, document, evidence, &BTreeSet::new());
+    }
+
+    /// A complement leaf of `field` at this slot: the evidence's values outside `excluded`.
+    fn except(&mut self, document: usize, evidence: &ChainEvidence, field: usize, excluded: impl Iterator<Item = usize>) -> Leaf {
+        let mut mask: BTreeSet<usize> = excluded.collect();
+        if let FieldEvidence::Values(values) = &evidence.fields[self.slot][field] {
+            mask.extend((0..self.banks[field].potential.dims()[2]).filter(|value| !values.contains(value)));
+        }
+        self.masks.push(mask.into_iter().collect());
+        Leaf::Except(document, self.masks.len() - 1)
+    }
+
+    /// The endpoint pairs of `segment` (1 subject, 2 object) the evidence allows, outside
+    /// `excluded`: supplied mention pairs one by one; otherwise starts outside the excluded
+    /// starts with any end, then each excluded start with the ends outside its excluded ends.
+    /// With nothing excluded and no supplied mentions, the plain leaves.
+    fn pairs_outside(&mut self, segment: usize, row: usize, document: usize, evidence: &ChainEvidence, excluded: &BTreeSet<[usize; 2]>) {
+        let fields = [2 * segment - 1, 2 * segment];
+        if let Some(mentions) = &evidence.supplied_mentions {
+            for &[start, end] in mentions {
+                if !excluded.contains(&[start, end]) && allowed(evidence, self.slot, fields[0], start) && allowed(evidence, self.slot, fields[1], end) {
+                    self.entry(segment, row, [Leaf::Value(document, start), Leaf::Value(document, end)]);
+                }
+            }
+            return;
+        }
+        if excluded.is_empty() { self.entry(segment, row, [Leaf::Plain(document); 2]); return; }
+        let starts: BTreeSet<usize> = excluded.iter().map(|pair| pair[0]).collect();
+        let first = self.except(document, evidence, fields[0], starts.iter().copied());
+        self.entry(segment, row, [first, Leaf::Plain(document)]);
+        for start in starts {
+            if !allowed(evidence, self.slot, fields[0], start) { continue; }
+            let second = self.except(document, evidence, fields[1], excluded.range([start, 0]..=[start, usize::MAX]).map(|pair| pair[1]));
+            self.entry(segment, row, [Leaf::Value(document, start), second]);
+        }
+    }
+
+    /// The document's own slot outside the union of `sets` (plan §A1.7) as rows of
+    /// nonnegative mass that partition its allowed tuples: relations in no set; per relation
+    /// r of a set, subject pairs in no set with r; per (r, subject pair s), object pairs in no
+    /// set with (r, s). No mass is formed as a difference, so every message, adjoint and flow
+    /// of the slot is a sum of nonnegative terms, and overlapping sets are excluded once.
+    fn avoiding(&mut self, source: usize, document: usize, evidence: &ChainEvidence, sets: &[&TupleSet]) {
+        let mut excluded = BTreeMap::<usize, BTreeMap<[usize; 2], BTreeSet<[usize; 2]>>>::new();
+        for set in sets {
+            for &relation in &set.relations {
+                let subjects = excluded.entry(relation).or_default();
+                for &subject in &set.subjects { subjects.entry(subject).or_default().extend(set.objects.iter().copied()); }
+            }
+        }
+        let row = self.row(source, document, vec![(document, 1.0)]);
+        let relations = self.except(document, evidence, 0, excluded.keys().copied());
+        self.entry(0, row, [relations; 2]);
+        self.pairs_outside(1, row, document, evidence, &BTreeSet::new());
+        self.pairs_outside(2, row, document, evidence, &BTreeSet::new());
+        for (relation, subjects) in excluded {
+            if !allowed(evidence, self.slot, 0, relation) { continue; }
+            let row = self.row(source, document, vec![(document, 1.0)]);
+            self.entry(0, row, [Leaf::Value(document, relation); 2]);
+            self.pairs_outside(1, row, document, evidence, &subjects.keys().copied().collect());
+            self.pairs_outside(2, row, document, evidence, &BTreeSet::new());
+            for (subject, objects) in subjects {
+                let [start, end] = subject;
+                let supplied = evidence.supplied_mentions.as_ref().is_none_or(|m| m.contains(&subject));
+                if !supplied || !allowed(evidence, self.slot, 1, start) || !allowed(evidence, self.slot, 2, end) { continue; }
+                let row = self.row(source, document, vec![(document, 1.0)]);
+                self.entry(0, row, [Leaf::Value(document, relation); 2]);
+                self.entry(1, row, [Leaf::Value(document, start), Leaf::Value(document, end)]);
+                self.pairs_outside(2, row, document, evidence, &objects);
             }
         }
     }
@@ -154,12 +234,12 @@ impl<'a> Rows<'a> {
                 owners: self.owners[segment].clone(),
                 leaves: (0..count).map(|side| {
                     let specs: Vec<(usize, Leaf)> = self.specs[segment].iter().map(|&(slot, pair)| (slot, pair[side])).collect();
-                    leaf_rows(self.banks, self.leaves, fields[side], &specs)
+                    leaf_rows(self.banks, self.leaves, fields[side], &specs, &self.masks)
                 }).collect(),
                 specs: (0..count).map(|side| self.specs[segment].iter().map(|&(slot, pair)| (slot, pair[side])).collect()).collect(),
             }
         });
-        SlotProgram { sources: self.sources, gates: self.gates, segments, targets: self.targets, outputs }
+        SlotProgram { sources: self.sources, gates: self.gates, segments, targets: self.targets, outputs, masks: self.masks }
     }
 }
 
@@ -184,13 +264,17 @@ pub(crate) fn slot_programs(call: &ChainCall, evidence: &[ChainEvidence], banks:
         if !special { return None; }
         let mut rows = Rows::new(banks, leaves, slot);
         for (document, evidence) in evidence.iter().enumerate() {
-            let row = rows.row(document, document, vec![(document, 1.0)]);
-            if slot >= call.counts[document] { rows.entry(0, row, [Leaf::Plain(document); 2]);
-                rows.entry(1, row, [Leaf::Plain(document); 2]); rows.entry(2, row, [Leaf::Plain(document); 2]); continue; }
-            rows.plain(row, document, evidence);
-            for set in exclusions(evidence, slot) {
-                let row = rows.row(document, document, vec![(document, -1.0)]);
-                rows.set(row, document, evidence, set);
+            if slot >= call.counts[document] {
+                let row = rows.row(document, document, vec![(document, 1.0)]);
+                for segment in 0..3 { rows.entry(segment, row, [Leaf::Plain(document); 2]); }
+                continue;
+            }
+            let sets = exclusions(evidence, slot);
+            if sets.is_empty() {
+                let row = rows.row(document, document, vec![(document, 1.0)]);
+                rows.plain(row, document, evidence);
+            } else {
+                rows.avoiding(document, document, evidence, &sets);
             }
         }
         Some(rows.program(documents))

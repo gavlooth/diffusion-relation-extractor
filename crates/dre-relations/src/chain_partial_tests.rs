@@ -254,6 +254,104 @@ fn random_cases(device: &Device) {
     }
 }
 
+/// Excluded tuples that carry nearly all of each slot's mass (their values' ψ raised by 20,
+/// so the allowed rest is about e⁻²⁰ of the slot, below the f32 resolution of the slot's
+/// total): log P and every Eq. (9) flow match the enumeration (the flow as the gradient in
+/// log ω with every normaliser held), and no flow is negative; with disjoint absent sets and
+/// with two that overlap (the exclusion is of their union). Formed as M(F) − Σ M(X), the
+/// rest of such a slot is rounding noise: log P came out −∞ here with the disjoint sets.
+#[test]
+fn excluded_tuples_carrying_the_mass_give_exact_nonnegative_flows() { excluded_mass(&device()) }
+
+fn excluded_mass(device: &Device) {
+    let mut toy = toy(80, true);
+    for slot in 0..toy.slots {
+        toy.potential[0][slot][2] += 20.0;
+        toy.potential[1][slot][1] += 20.0;
+        toy.potential[2][slot][1] += 20.0;
+    }
+    let call = toy.call(device);
+    let all = [[0, 0], [0, 1], [1, 0], [1, 1]];
+    for second in [set(&[0], &[[1, 1], [0, 1]], &[[0, 0]]), set(&[2, 0], &[[1, 1], [0, 1]], &[[0, 0]])] {
+        let mut evidence = ChainEvidence::hidden(3);
+        evidence.absent = vec![set(&[2], &[[1, 1]], &all), second];
+        evidence.gap_constraint = Some(GapConstraint { facts: vec![set(&[1], &[[0, 1]], &[[1, 0]])], positions: vec![1] });
+        evidence.fields[1] = [FieldEvidence::Values(vec![1]), FieldEvidence::Values(vec![0]), FieldEvidence::Values(vec![1]),
+            FieldEvidence::Values(vec![1]), FieldEvidence::Values(vec![0])];
+        let expected = toy.log_mass(&evidence, &evidence);
+        let got = host(call.log_evidence(std::slice::from_ref(&evidence)))[0];
+        assert!((got - expected).abs() < 2e-4, "log P {got} vs {expected}");
+        let flows = call.flows(std::slice::from_ref(&evidence), std::slice::from_ref(&evidence), &[1.0]).negative;
+        let moved = |change: &dyn Fn(&mut Toy, f64)| {
+            let step = 1e-5;
+            let value = |sign: f64| { let mut moved = toy.clone(); change(&mut moved, (sign * step).exp()); moved.log_mass(&evidence, &evidence) };
+            (value(1.0) - value(-1.0)) / (2.0 * step)
+        };
+        let transition = host(flows.transition.reshape([toy.states * toy.states]));
+        let (initial, stop, cont, first) = (host(flows.initial), host(flows.stop), host(flows.cont), host(flows.stop_initial));
+        for value in transition.iter().chain(&initial).chain(&stop).chain(&cont).chain(&first) {
+            assert!(*value >= 0.0, "negative flow {value}");
+        }
+        let check = |got: f64, expected: f64, what: &str| assert!((got - expected).abs() < 1e-3, "{what}: {got} vs {expected}");
+        for a in 0..toy.states {
+            for b in 0..toy.states { check(transition[a * toy.states + b], moved(&|t, f| t.transition[a][b] *= f), "transition"); }
+            check(initial[a], moved(&|t, f| t.initial[a] *= f), "initial");
+            check(stop[a], moved(&|t, f| t.stop[a] *= f), "stop");
+            check(cont[a], moved(&|t, f| t.cont[a] *= f), "continue");
+        }
+        check(first[0], moved(&|t, f| t.stop_initial[0] *= f), "slot-0 stop");
+        check(first[1], moved(&|t, f| t.stop_initial[1] *= f), "slot-0 continue");
+    }
+}
+
+/// c revealed (the r19 step-7994 failure): the condition and the target both carry the absent
+/// sets and the gap constraint, so their conjunction lists every absent set twice. A tuple
+/// avoids a set listed twice as it avoids it once, so −log P(target | condition) and the flows
+/// of both recursions match enumeration, and no flow is negative. The difference form
+/// subtracted the listed sets one by one, i.e. the absent mass twice: on klue-re-v1_train_00017
+/// (56 sets listed twice) the joint's slot-0 continue flow was −5.32, and −5.32 again in f64.
+#[test]
+fn revealed_c_lists_absent_sets_twice_without_changing_the_event() { revealed_c(&device()) }
+
+fn revealed_c(device: &Device) {
+    let mut toy = toy(81, true);
+    for slot in 0..toy.slots { toy.potential[0][slot][2] += 3.0; toy.potential[1][slot][1] += 3.0; }
+    let call = toy.call(device);
+    let mut condition = ChainEvidence::hidden(3);
+    condition.absent = vec![set(&[2], &[[1, 1]], &[[0, 0], [0, 1], [1, 0], [1, 1]]), set(&[0], &[[0, 1]], &[[0, 0]])];
+    condition.gap_constraint = Some(GapConstraint { facts: vec![set(&[1], &[[0, 1]], &[[1, 0]])], positions: vec![1] });
+    let mut target = condition.clone();
+    target.fields[1] = [FieldEvidence::Values(vec![1]), FieldEvidence::Values(vec![0]), FieldEvidence::Values(vec![1]),
+        FieldEvidence::Values(vec![1]), FieldEvidence::Values(vec![0])];
+    let joint = crate::chain_circuit::conjunction(&target, &condition);
+    assert_eq!(joint.absent.len(), 4, "the conjunction lists each absent set twice");
+    let log_conditional = |toy: &Toy| toy.log_mass(&joint, &condition) - toy.log_mass(&condition, &condition);
+    let got = host(call.event_nll(std::slice::from_ref(&target), std::slice::from_ref(&condition)))[0];
+    assert!((got + log_conditional(&toy)).abs() < 2e-4, "−log P {got} vs {}", -log_conditional(&toy));
+    let flows = call.flows(std::slice::from_ref(&target), std::slice::from_ref(&condition), &[1.0]);
+    let parts = |set: &FlowSet| [host(set.transition.clone().reshape([toy.states * toy.states])), host(set.initial.clone()),
+        host(set.stop.clone()), host(set.cont.clone()), host(set.stop_initial.clone())];
+    let (positive, negative) = (parts(&flows.positive), parts(&flows.negative));
+    for value in positive.iter().chain(&negative).flatten() { assert!(*value >= 0.0, "negative flow {value}"); }
+    let moved = |change: &dyn Fn(&mut Toy, f64)| {
+        let step = 1e-5;
+        let value = |sign: f64| { let mut moved = toy.clone(); change(&mut moved, (sign * step).exp()); log_conditional(&moved) };
+        (value(1.0) - value(-1.0)) / (2.0 * step)
+    };
+    let check = |part: usize, index: usize, expected: f64, what: &str| {
+        let got = positive[part][index] - negative[part][index];
+        assert!((got - expected).abs() < 1e-3, "{what}: {got} vs {expected}");
+    };
+    for a in 0..toy.states {
+        for b in 0..toy.states { check(0, a * toy.states + b, moved(&|t, f| t.transition[a][b] *= f), "transition"); }
+        check(1, a, moved(&|t, f| t.initial[a] *= f), "initial");
+        check(2, a, moved(&|t, f| t.stop[a] *= f), "stop");
+        check(3, a, moved(&|t, f| t.cont[a] *= f), "continue");
+    }
+    check(4, 0, moved(&|t, f| t.stop_initial[0] *= f), "slot-0 stop");
+    check(4, 1, moved(&|t, f| t.stop_initial[1] *= f), "slot-0 continue");
+}
+
 /// The same enumeration checks with the call on the GPU device.
 #[test]
 #[ignore = "CUDA; requires DRE_TEST_GPU=1"]
@@ -261,6 +359,8 @@ fn partial_labels_and_exhaustive_events_match_enumeration_gpu() {
     assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
     let device = dre_core::gpu_device();
     t2(&device);
+    excluded_mass(&device);
+    revealed_c(&device);
     t3_partial(&device);
     t3_exhaustive(&device);
     agreement(&device);
