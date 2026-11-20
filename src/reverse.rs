@@ -9,14 +9,14 @@
 //! A call k = 1..K, from this call's circuit C_k (`CallLaw`):
 //! 1. x̂ ∼ C_k(hidden | revealed), one exact joint draw over the whole chain (stop included);
 //! 2. last call: every hidden field takes its value in x̂ (Algorithm 3 lines 7–8);
-//! 3. scores, each conditional on the field's slot being reached so that one ranking compares
-//!    the chain's tail with its facts (NECESSARY ADAPTATION, a set of facts of unknown size; see
-//!    `ChainCall::scores`): c_i = log C_k(x̂_i | revealed, count > j) for a hidden positive field
-//!    at slot j; for a hidden ∅ at slot j ≥ ĉ (ĉ the drawn count) the stop hazard
-//!    log C_k(count = ĉ | count ≥ ĉ, revealed), which a ∅ past ĉ inherits because it follows from
-//!    that stop with certainty. Revealed predicted fields get the held-row leave-one-out in the
-//!    same forms (owner, 2026-10-19: "Remasking (revision) is learned, not a fixed rule"):
-//!    r_f = log C_k^{(f)}(v_f | revealed ∖ f, count > slot) for a positive value, and for a
+//! 3. scores, each the log-probability of the event the commit asserts, given the revealed fields
+//!    and, for a ∅ only, that the list reached its slot (NECESSARY ADAPTATION for the ∅, a set of
+//!    facts of unknown size; see `ChainCall::scores`): c_i = log C_k(x̂_i | revealed) for a hidden
+//!    positive field, existence included; for a hidden ∅ at slot j ≥ ĉ (ĉ the drawn count) the stop
+//!    hazard log C_k(count = ĉ | count ≥ ĉ, revealed), which a ∅ past ĉ inherits because it
+//!    follows from that stop with certainty. Revealed predicted fields get the held-row
+//!    leave-one-out in the same forms (owner, 2026-10-19: "Remasking (revision) is learned, not a
+//!    fixed rule"): r_f = log C_k^{(f)}(v_f | revealed ∖ f) for a positive value, and for a
 //!    revealed ∅ at slot e the hazard log C_k(count = e | count ≥ e, revealed ∖ f): its own stop
 //!    bound leaves the condition and the next-lowest revealed ∅ still bounds. All on this call's
 //!    circuit;

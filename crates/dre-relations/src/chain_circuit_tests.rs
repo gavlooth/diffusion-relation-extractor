@@ -301,10 +301,10 @@ fn t6_confidence_held_row_leave_one_out_and_dependence_match_enumeration() {
             held: vec![flags],
         };
         let scores = call.scores(std::slice::from_ref(&condition), &proposal, &held);
-        // c_i, conditional on the field's slot being reached: a positive field at slot j given
-        // count > j; a ∅ field at slot j ≥ ĉ the stop hazard P(count = ĉ | count ≥ ĉ). Two proposals:
-        // count 2 (the ∅ of slot 2 is its own decision) and count 1 (slots 1 and 2 both follow the
-        // stop at 1).
+        // c_i: a positive field at its drawn value, existence included, P(x_i = v); a ∅ field at
+        // slot j ≥ ĉ the stop hazard P(count = ĉ | count ≥ ĉ). Two proposals: count 2 (the ∅ of
+        // slot 2 is its own decision) and count 1 (slots 1 and 2 both follow the stop at 1, and the
+        // positive fields of slot 0 pay for count > 0, which only the relation of slot 0 reveals).
         let mut first_only = ChainEvidence::hidden(3);
         first_only.fields[0][0] = values(&[1]);
         let short = ChainSample { documents: vec![DocumentSample { count: 1, facts: vec![[1, 0, 1, 1, 0]] }] };
@@ -319,19 +319,18 @@ fn t6_confidence_held_row_leave_one_out_and_dependence_match_enumeration() {
                     if condition.fields[slot][field] != FieldEvidence::Hidden { assert!(got.is_none()); continue; }
                     let p = if slot < count {
                         let v = proposal.documents[0].facts[slot][field];
-                        mass(&|s| s.len() > slot && s[slot][field] == v) / mass(&|s| s.len() > slot)
+                        mass(&|s| s.len() > slot && s[slot][field] == v)
                     } else { mass(&|s| s.len() == count) / mass(&|s| s.len() >= count) };
                     assert!((got.unwrap() - p.ln()).abs() < 2e-4, "soft {soft} c {slot} {field}: {} vs {}", got.unwrap(), p.ln());
                 }
             }
         }
-        // r_f: P(x_f ∈ E_f | rest, count > slot) on the circuit with f's ψ row held.
+        // r_f: P(x_f ∈ E_f | rest) on the circuit with f's ψ row held.
         for (slot, field, row) in [(0usize, 0usize, &held_relation[0..3]), (1, 1, &held_endpoint[2..4])] {
             let mut moved = toy.clone();
             moved.potential[field][slot] = row.to_vec();
             let mut rest = condition.clone();
             rest.fields[slot][field] = FieldEvidence::Hidden;
-            rest.continues_through = Some(rest.continues_through.map_or(slot, |s| s.max(slot)));
             let expected = moved.log_mass(&condition, &condition) - moved.log_mass(&rest, &condition);
             let got = scores.remask[0][slot][field].expect("held field scored");
             assert!((got - expected).abs() < 2e-4, "r {slot} {field}: {got} vs {expected}");

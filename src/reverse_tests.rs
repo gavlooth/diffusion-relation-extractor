@@ -74,16 +74,15 @@ impl CallLaw for Toy {
         Ok(match self.scoring {
             Scoring::Random=>(hidden.iter().map(|_|self.random.uniform()).collect(),vec![f64::INFINITY;revealed.len()]),
             Scoring::FieldOrder=>(hidden.iter().map(|f|-((f.slot*CHAIN_FIELDS+f.field) as f64)).collect(),vec![f64::INFINITY;revealed.len()]),
-            // The production scores (chain_queries `scores`, `revealed_empty`): each conditional on
-            // the field's slot being reached.
+            // The production scores (chain_queries `scores`, `revealed_empty`): a positive field by
+            // its probability given the revealed fields, a ∅ by the stop hazard.
             Scoring::Exact=>{
-                let confidence=hidden.iter().map(|&f|if f.slot<draw.count {
-                    self.log_joint(condition,draw,&[f])-self.log_count(condition,|count|count>f.slot)
-                } else {self.hazard(condition,draw.count)}).collect();
+                let confidence=hidden.iter().map(|&f|if f.slot<draw.count {self.log_joint(condition,draw,&[f])}
+                    else {self.hazard(condition,draw.count)}).collect();
                 let remask=revealed.iter().map(|&f|{
                     let mut rest=condition.clone();
                     rest.values.remove(&f);
-                    rest.continues_through=rest.values.keys().map(|g|g.slot).chain([f.slot]).max();
+                    rest.continues_through=rest.values.keys().map(|g|g.slot).max();
                     self.log_joint(&rest,draw,&[f])
                 }).collect();
                 (confidence,remask)
