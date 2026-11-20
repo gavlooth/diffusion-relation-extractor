@@ -67,6 +67,32 @@ pub struct StepStatistics {
     pub dependence_fields:u64,pub dependence_sum:f64,pub dependence_max:f64,
     /// Soft-mask strength λ and entropy of the hidden fields read through a soft mask (design §B1).
     pub soft_mask:SoftMaskStatistics,
+    /// Scores of the re-masking competition at this call (design §B4 step 4), trajectory 0.
+    #[serde(default)]
+    pub reveal_scores:RevealScores,
+}
+/// The re-masking competition's two regimes: a revealed field's leave-one-out score now (its leaf
+/// computed by a network that sees its value) beside the proposal score it had when it was
+/// revealed (same value, its leaf computed with the field masked); split by whether the field
+/// stays or is re-masked; and the proposal scores of the hidden fields that took places.
+#[derive(Clone,Copy,Debug,Default,PartialEq,Serialize,Deserialize)]
+pub struct RevealScores {
+    /// Revealed fields that stay, with a recorded reveal score: count, Σ score at reveal,
+    /// Σ leave-one-out score now, and how many score lower now than at reveal.
+    pub kept_fields:u64,pub kept_reveal_sum:f64,pub kept_now_sum:f64,pub kept_lower:u64,
+    /// The same for revealed fields this call re-masks.
+    pub remasked_fields:u64,pub remasked_reveal_sum:f64,pub remasked_now_sum:f64,pub remasked_lower:u64,
+    /// Hidden fields newly revealed by score (not forced by a mark): count and Σ proposal score.
+    pub newly_fields:u64,pub newly_sum:f64,
+}
+impl RevealScores {
+    pub(crate) fn add(&mut self,other:&Self) {
+        self.kept_fields+=other.kept_fields;self.kept_reveal_sum+=other.kept_reveal_sum;
+        self.kept_now_sum+=other.kept_now_sum;self.kept_lower+=other.kept_lower;
+        self.remasked_fields+=other.remasked_fields;self.remasked_reveal_sum+=other.remasked_reveal_sum;
+        self.remasked_now_sum+=other.remasked_now_sum;self.remasked_lower+=other.remasked_lower;
+        self.newly_fields+=other.newly_fields;self.newly_sum+=other.newly_sum;
+    }
 }
 /// Per family (relation; the four endpoints): hidden fields with a soft mask, and the sums of
 /// their λ and of their soft-mask entropy (divide by `fields` for the means).
@@ -117,7 +143,7 @@ impl RefinementDiagnostics {
                 step.implied_reveals+=incoming.implied_reveals;step.unfilled_places+=incoming.unfilled_places;
                 step.dependence_fields+=incoming.dependence_fields;step.dependence_sum+=incoming.dependence_sum;
                 step.dependence_max=step.dependence_max.max(incoming.dependence_max);
-                step.soft_mask.add(&incoming.soft_mask);
+                step.soft_mask.add(&incoming.soft_mask);step.reveal_scores.add(&incoming.reveal_scores);
             }else{self.steps.push(incoming.clone());}
         }
         self.steps.sort_by_key(|step|step.step);

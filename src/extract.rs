@@ -39,7 +39,7 @@ mod count_score;
 mod inclusion;
 pub use count_score::DocumentCountScore;
 #[cfg(test)] pub(crate) mod integration_probe;
-pub use steps::{RefinementDiagnostics,SoftMaskFamily,SoftMaskStatistics,StepReadout,StepFact,StepStatistics};
+pub use steps::{RefinementDiagnostics,RevealScores,SoftMaskFamily,SoftMaskStatistics,StepReadout,StepFact,StepStatistics};
 use terminal::{FinalFact,Inventory};
 #[cfg(test)] mod tests;
 
@@ -513,6 +513,7 @@ impl Extractor {
                         (reveal.remasked_positive as u64,reveal.empty_reveals as u64,reveal.implied_reveals as u64,reveal.unfilled as u64);
                     (statistics.dependence_fields,statistics.dependence_sum,statistics.dependence_max)=
                         (reveal.dependence_fields as u64,reveal.dependence_sum,reveal.dependence_max);
+                    statistics.reveal_scores=reveal.scores;
                 }
                 (chain.sets,chain.state,chain.pool)=(sets,state,pool);
             }

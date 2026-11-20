@@ -221,9 +221,12 @@ pub(crate) fn reveal_mark(seed:u64,key:u64,call:usize,slot:usize,field:usize)->b
     f64::from(indexed_uniform(seed,key,call,slot,field,REVEAL_CHANNEL))*((TRIPLET_STEPS-call) as f64)<1.0
 }
 
-/// Values of predicted fields a reverse call re-masked, by (logical slot, field), per document:
-/// a later reveal of the same field with another value counts as returned changed.
-pub(crate) type Remasked=std::collections::BTreeMap<(usize,usize),usize>;
+/// Per document, by (logical slot, field): values of predicted fields a reverse call re-masked (a
+/// later reveal of the same field with another value counts as returned changed), and the
+/// proposal score each revealed field had when it was revealed (the re-masking diagnostic).
+#[derive(Debug,Clone,Default)]
+pub(crate) struct Remasked {values:std::collections::BTreeMap<(usize,usize),usize>,scores:std::collections::BTreeMap<(usize,usize),f64>}
+impl Remasked {pub(crate) fn new()->Self {Self::default()}}
 
 /// What one reverse call did to one document: the Bernoulli(1/j) marks (n minus the fields
 /// already revealed), places left empty because the candidates ran out, fields newly revealed,
@@ -241,6 +244,7 @@ pub(crate) struct Reveals {
     pub remasked_positive:usize,pub empty_reveals:usize,pub implied_reveals:usize,
     pub beyond:bool,pub trimmed:bool,pub limits:(usize,Option<usize>),
     pub dependence_fields:usize,pub dependence_sum:f64,pub dependence_max:f64,
+    pub scores:crate::extract::RevealScores,
 }
 impl Reveals {
     /// Count a newly revealed field against the value an earlier call re-masked, if any.
@@ -385,19 +389,33 @@ pub(crate) fn reverse_call(counted:&CountedFrame,sets:&SlotSets,state:&MaskedSta
         let Selection{chosen,empty}=select_places(candidates,places,lower,draws[row][document].1,end,5,marked);
         reveal.unfilled=places-chosen.len()-empty.as_ref().map_or(0,|(_,fields)|fields.len());
         let empty_value=|owner:usize,field:usize|if field==0 {source.no_relation} else {sets.reference.inactive_index(owner)};
+        for candidate in &kept {
+            let Candidate::Kept{owner,field,..}=candidate.item else {unreachable!("kept candidates are revealed fields")};
+            if empty.as_ref().is_some_and(|(slot,_)|candidate.slot>*slot) {continue;}
+            let Some(&at)=memory.scores.get(&(sets.logical_ids[owner],field)) else {continue};
+            let below=u64::from(candidate.score<at);
+            if chosen.contains(candidate) {
+                reveal.scores.kept_fields+=1;reveal.scores.kept_reveal_sum+=at;reveal.scores.kept_now_sum+=candidate.score;reveal.scores.kept_lower+=below;
+            } else {
+                reveal.scores.remasked_fields+=1;reveal.scores.remasked_reveal_sum+=at;reveal.scores.remasked_now_sum+=candidate.score;
+                reveal.scores.remasked_lower+=below;
+            }
+        }
         for candidate in kept.iter().filter(|candidate|!chosen.contains(candidate)) {
             let Candidate::Kept{owner,field,value}=candidate.item else {unreachable!("kept candidates are revealed fields")};
             if empty.as_ref().is_some_and(|(slot,_)|candidate.slot>*slot) {reveal.implied_reveals+=1;continue;}
             next_state.remask(owner,field)?;reveal.remasked+=1;
             if value!=empty_value(owner,field) {reveal.remasked_positive+=1;}
-            memory.insert((sets.logical_ids[owner],field),value);
+            memory.values.insert((sets.logical_ids[owner],field),value);memory.scores.remove(&(sets.logical_ids[owner],field));
         }
         for chosen in &chosen {
             let Candidate::Offered{owner,field,value}=chosen.item else {continue};
             newly.push((row,document,owner,field,chosen.score));
             next_state.reveal(owner,field,value)?;reveal.revealed+=1;
             if value==empty_value(owner,field) {reveal.empty_reveals+=1;}
-            reveal.returned(memory.remove(&(sets.logical_ids[owner],field)),value);
+            if !(chosen.marked&&chosen.slot>=lower) {reveal.scores.newly_fields+=1;reveal.scores.newly_sum+=chosen.score;}
+            memory.scores.insert((sets.logical_ids[owner],field),chosen.score);
+            reveal.returned(memory.values.remove(&(sets.logical_ids[owner],field)),value);
         }
         // The EMPTY inside the set is revealed now; beyond it, once the next set holds its slot.
         let first=match empty {
@@ -406,7 +424,7 @@ pub(crate) fn reverse_call(counted:&CountedFrame,sets:&SlotSets,state:&MaskedSta
                 for field in fields {
                     let value=empty_value(owner,field);
                     next_state.reveal(owner,field,value)?;reveal.revealed+=1;reveal.empty_reveals+=1;
-                    reveal.returned(memory.remove(&(slot,field)),value);
+                    reveal.returned(memory.values.remove(&(slot,field)),value);memory.scores.remove(&(slot,field));
                 }
                 None
             }
@@ -441,7 +459,7 @@ pub(crate) fn reverse_call(counted:&CountedFrame,sets:&SlotSets,state:&MaskedSta
         for field in fields {
             let value=if field==0 {source.no_relation} else {next.reference.inactive_index(owner)};
             state.reveal(owner,field,value)?;reveal.revealed+=1;reveal.empty_reveals+=1;
-            reveal.returned(remasked[row][document].remove(&(slot,field)),value);
+            reveal.returned(remasked[row][document].values.remove(&(slot,field)),value);remasked[row][document].scores.remove(&(slot,field));
         }
     }
     for (row,document) in next.documents() {reveals[row][document].limits=state.count_limits(row,document);}

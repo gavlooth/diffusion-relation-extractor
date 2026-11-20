@@ -243,7 +243,8 @@ pub fn convert_to_current(source:&Path,target:&Path)->Result<Value,BundleError> 
     let source_model=value["model"].as_str().unwrap_or_default().to_owned();
     let pre_count=match source_model.as_str() {
         PRE_COUNT_MODEL=>true,GAUSSIAN_MODEL=>false,
-        other=>return Err(invalid(format!("source model {other} is not a stored form ({GAUSSIAN_MODEL} or {PRE_COUNT_MODEL})"))),
+        crate::config::TRIPLET_MODEL=>return without_soft_evidence(source,target,&original,&source_hash),
+        other=>return Err(invalid(format!("source model {other} is not a stored form ({GAUSSIAN_MODEL}, {PRE_COUNT_MODEL} or the current model with κ)"))),
     };
     if original.ablation_switches.get("model")!=Some(&source_model) { return Err(invalid("source manifest/config model differs")); }
     let has_count=original.files.iter().any(|file|file.file==COUNT_NETWORK_FILE);
@@ -405,6 +406,49 @@ pub fn convert_to_current(source:&Path,target:&Path)->Result<Value,BundleError> 
         COUNT_NETWORK_FILE,SOFT_MASKED_CONVERSION_FILE])?;
     write_json(&temporary.0.join(MANIFEST_FILE),&manifest)?;
     unchanged(source,&original,&source_hash)?;
+    closed_bundle(&temporary.0)?;
+    super::checkpoint_bundle::verified_training_resume(&temporary.0,&manifest)?;
+    temporary.sync()?;
+    publish_new_bundle(&temporary.0,target)?;
+    Ok(report)
+}
+
+/// Record of the soft-evidence removal (design §B2 item 3, 2026-11-20).
+pub const SOFT_EVIDENCE_REMOVAL_FILE: &str = "soft_evidence_removal.json";
+/// The current model as it was until 2026-11-20, with the learned soft-evidence strength κ
+/// (WP6): κ and its Adam state out, every other member unchanged. With κ ≠ 0 the circuit of the
+/// result differs from the source's by the removed unary.
+fn without_soft_evidence(source:&Path,target:&Path,original:&BundleManifest,source_hash:&str)->Result<Value,BundleError> {
+    use super::production_checkpoint::OPTIMIZER_INVENTORY_FILE;
+    const KAPPA:&str="denoiser.soft_evidence";
+    let reader=Reader::from_file_exact(source.join(WEIGHTS_FILE)).map_err(weights_error)?;
+    let (metadata,scalars)=(reader.metadata().clone(),reader.scalars().clone());
+    let old=reader.into_tensors().map_err(weights_error)?;
+    let kappa=old.iter().find(|tensor|tensor.name==KAPPA).ok_or_else(||invalid(format!("source has no {KAPPA}")))?;
+    let id=kappa.param_id.ok_or_else(||invalid(format!("{KAPPA} is not a parameter")))?;
+    let value=bridge::to_data(kappa).map_err(weights_error)?.iter::<f64>().collect::<Vec<_>>();
+    let tensors=old.iter().filter(|tensor|tensor.name!=KAPPA).cloned().collect::<Vec<_>>();
+    let optimizer=Reader::from_file_exact(source.join(OPTIMIZER_FILE)).map_err(weights_error)?;
+    let (paths,moment_scalars)=(optimizer.metadata().clone(),optimizer.scalars().clone());
+    let moments=optimizer.into_tensors().map_err(weights_error)?.into_iter().filter(|moment|moment.param_id!=Some(id)).collect::<Vec<_>>();
+    let paths=paths.into_iter().filter(|(path,_)|path.parse::<u64>().ok()!=Some(id)).collect::<BTreeMap<_,_>>();
+    let moment_scalars=moment_scalars.into_iter().filter(|(name,_)|name.split_once('.').is_none_or(|(prefix,_)|prefix.parse::<u64>().ok()!=Some(id)))
+        .collect::<BTreeMap<_,_>>();
+    super::checkpoint_bundle::validate_native_optimizer_inventory(&tensors,&moments,&paths,&moment_scalars)?;
+    let temporary=new_output(source,target)?;
+    copy_members(source,&temporary.0,original,&[WEIGHTS_FILE,OPTIMIZER_FILE,OPTIMIZER_INVENTORY_FILE])?;
+    write_pack(&temporary.0.join(WEIGHTS_FILE),tensors,metadata,scalars)?;
+    write_pack(&temporary.0.join(OPTIMIZER_FILE),moments,paths,moment_scalars)?;
+    super::production_checkpoint::write_optimizer_inventory(&temporary.0)?;
+    let report=json!({"source_manifest_sha256":source_hash,"optimizer_steps":original.optimizer_steps,
+        "removed_parameter":{"name":KAPPA,"parameter_id":id,"value":value},
+        "reason":"soft_masked_diffusion_design.md B2 item 3: redundant, drifting free temperature, pushes re-masked values away",
+        "preservation":"every other weight, Adam moment, local clock, resume value and bundle member copied unchanged; source unchanged"});
+    write_json(&temporary.0.join(SOFT_EVIDENCE_REMOVAL_FILE),&report)?;
+    let mut manifest=original.clone();
+    update_files(&temporary.0,&mut manifest,&[WEIGHTS_FILE,OPTIMIZER_FILE,OPTIMIZER_INVENTORY_FILE,SOFT_EVIDENCE_REMOVAL_FILE])?;
+    write_json(&temporary.0.join(MANIFEST_FILE),&manifest)?;
+    unchanged(source,original,source_hash)?;
     closed_bundle(&temporary.0)?;
     super::checkpoint_bundle::verified_training_resume(&temporary.0,&manifest)?;
     temporary.sync()?;
