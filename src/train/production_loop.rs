@@ -1043,3 +1043,53 @@ mod phase_telemetry_tests {
         assert!(records[3]["unix_time"].as_f64().unwrap()>0.0);
     }
 }
+
+#[cfg(test)]
+mod parameter_group_tests {
+    use super::*;
+    struct Paths {path:Vec<String>,found:Vec<(String,ParamId)>}
+    impl ModuleVisitor for Paths {
+        fn enter_module(&mut self,name:&str,_kind:&str) {self.path.push(name.into());}
+        fn exit_module(&mut self,_name:&str,_kind:&str) {self.path.pop();}
+        fn visit_float<const D:usize>(&mut self,parameter:&Param<Tensor<D>>) {self.found.push((self.path.join("."),parameter.id));}
+    }
+
+    /// T12: every parameter is in exactly one group; the soft-mask scalars, κ and the gate head
+    /// are the parameters outside the clip and keep their gradient under a clip; ω leaves AdamW;
+    /// the circuit-first phase keeps the leaf projections only; group rates warm up then hold.
+    #[test]
+    fn parameter_groups_partition_the_model_and_skip_the_clip_cpu() {
+        let (_,config)=super::source_training::exp004_tests::example();
+        let device=Device::ndarray();
+        let model=config.init(&device).unwrap();
+        let mut paths=Paths{path:Vec::new(),found:Vec::new()};model.visit(&mut paths);
+        let soft=paths.found.iter().filter(|(path,id)|SOFT_MASK.matches(id,Some(path))).map(|(_,id)|*id).collect::<Vec<_>>();
+        let gates=paths.found.iter().filter(|(path,id)|GATES.matches(id,Some(path))).map(|(_,id)|*id).collect::<Vec<_>>();
+        assert_eq!((soft.len(),gates.len()),(7,6),"six S1 scalars and κ; three gate layers with biases");
+        assert!(soft.iter().all(|id|!gates.contains(id)),"no parameter is in two groups");
+        let mut unclipped=unclipped_parameters(&model);unclipped.sort();
+        let mut expected=[soft.clone(),gates.clone()].concat();expected.sort();
+        assert_eq!(unclipped,expected);
+        let circuit=&model.denoiser.chain_circuit;
+        let mut grads=GradientsParams::new();
+        let ones=|dims:[usize;2]|Tensor::<2>::ones(dims,&device)*1e3;
+        let head=model.denoiser.relation_head.weight.val();grads.register(model.denoiser.relation_head.weight.id,ones(head.dims()));
+        let gate=model.denoiser.gate_head.stop.weight.val();grads.register(model.denoiser.gate_head.stop.weight.id,ones(gate.dims()));
+        grads.register(circuit.transition.id,ones(circuit.transition.val().dims()));
+        grads.register(model.denoiser.soft_evidence.id,Tensor::<1>::ones([2],&device));
+        let (grads,norm)=clip_neural_gradients(&model,circuit,grads,1.0,&unclipped_parameters(&model));
+        assert!(norm>1.0);
+        assert!(grads.get::<2>(circuit.transition.id).is_none(),"ω takes Eq.(9), not AdamW");
+        let host2=|id|grads.get::<2>(id).unwrap().into_data().to_vec::<f32>().unwrap();
+        assert!(host2(model.denoiser.gate_head.stop.weight.id).iter().all(|&g|g==1e3),"the gate head is outside the clip");
+        assert!(host2(model.denoiser.relation_head.weight.id).iter().all(|&g|g<1e3),"the network is clipped");
+        assert_eq!(grads.get::<1>(model.denoiser.soft_evidence.id).unwrap().into_data().to_vec::<f32>().unwrap(),vec![1.0,1.0]);
+        let kept=retain_gradients(&model,grads,&circuit_first_parameters(&model));
+        assert!(kept.get::<2>(model.denoiser.relation_head.weight.id).is_none()&&kept.get::<2>(model.denoiser.gate_head.stop.weight.id).is_none());
+        let optimizer=OptimizerConfig::new().with_warmup_steps(4);
+        assert_eq!(set_group_rates(&optimizer,0,100),[optimizer.soft_mask_learning_rate/4.0,GATE_LEARNING_RATE/4.0]);
+        assert_eq!(set_group_rates(&optimizer,50,100),[optimizer.soft_mask_learning_rate,GATE_LEARNING_RATE]);
+        let closed=closed_gates(model);
+        assert!(closed.denoiser.gate_head.transition.weight.val().into_data().to_vec::<f32>().unwrap().iter().all(|&g|g==0.0));
+    }
+}

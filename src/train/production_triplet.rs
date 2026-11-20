@@ -132,12 +132,18 @@ pub(crate) fn exhaustive_source(source: &str) -> bool { source == "redocred" }
 
 /// Whether a partial document has known false tuples: source judgements of annotated pairs or
 /// checked negatives (plan §A1.7 𝒩, decision 14).
-fn has_negatives(example: &ProductionExample, config: &RelationExtractorConfig) -> bool {
-    if exhaustive_source(&example.record.source) { return false; }
-    if example.checked_negatives.as_ref().is_some_and(|tuples| !tuples.is_empty()) { return true; }
+fn has_negatives(example: &ProductionExample, config: &RelationExtractorConfig) -> Result<bool, String> {
+    if exhaustive_source(&example.record.source) { return Ok(false); }
+    if example.checked_negatives.as_ref().is_some_and(|tuples| !tuples.is_empty()) { return Ok(true); }
     let record = &example.record;
-    record.relations.iter().any(|relation| config.ontology.labels.iter().any(|label|
-        record.relation_judgement(relation.subject, relation.object, label) == Some(false)))
+    for relation in &record.relations {
+        for label in 0..config.ontology.labels.len() {
+            if label == config.no_relation_label() || !crate::schema_domain::relation_target(config, &example.output_schema, label)? { continue; }
+            let native = crate::schema_domain::native_label(config, &example.output_schema, label)?;
+            if record.relation_judgement(relation.subject, relation.object, native) == Some(false) { return Ok(true); }
+        }
+    }
+    Ok(false)
 }
 
 /// n_d of S2 App. E for one document: the labelled facts' fields, plus END at L on an exhaustive
@@ -145,7 +151,7 @@ fn has_negatives(example: &ProductionExample, config: &RelationExtractorConfig) 
 fn target_variables(example: &ProductionExample, config: &RelationExtractorConfig) -> Result<usize, String> {
     let facts = gold_identities(example, config)?.len();
     let extra = if exhaustive_source(&example.record.source) { usize::from(facts < triplet_slot_count(example)) }
-        else { usize::from(facts > 0 || has_negatives(example, config)) };
+        else { usize::from(facts > 0 || has_negatives(example, config)?) };
     Ok(5 * facts + extra)
 }
 
@@ -361,7 +367,7 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         let positions = if exhaustive[index] { (0..facts).collect() } else { alignment.positions[position].clone() };
         let alternatives = alignment.alternatives[position].iter().zip(&gold[index]).map(|(tokens, fact)| fact.at(*tokens).cloned()
             .ok_or("the drawn alternative is not one of the fact's alternatives")).collect::<Result<Vec<_>, _>>()?;
-        let extra = if exhaustive[index] { facts < chain_slots[position] } else { facts > 0 || !absent[index].is_empty() || has_negatives(&examples[documents[index].example], config) };
+        let extra = if exhaustive[index] { facts < chain_slots[position] } else { facts > 0 || !absent[index].is_empty() || has_negatives(&examples[documents[index].example], config)? };
         let time = f64::from(indexed_uniform(rng_seed, key, 0, 0, 0, TIME_PURPOSE));
         let variables = 5 * facts + usize::from(extra);
         let hidden = (0..variables).map(|variable| f64::from(indexed_uniform(rng_seed, key, 0, variable, 0, REVEAL_PURPOSE)) < time).collect();

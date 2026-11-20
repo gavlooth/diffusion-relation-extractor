@@ -5,7 +5,7 @@ use burn::prelude::*;
 use burn::tensor::IndexingUpdateOp;
 use dre_core::BatchLayout;
 use dre_encoder::{Encoder,EncoderOutput,StageOperator};
-use dre_relations::{DuplicateFactDetector,SameEntityLinker,SameEntityLinkerConfig};
+use dre_relations::{SameEntityLinker,SameEntityLinkerConfig};
 use dre_relations::triplet_head::TripletDenoiser;
 use dre_relations::span_prior::{SpanPrior,SpanPriorOutput};
 use serde::Serialize;
@@ -19,7 +19,6 @@ pub struct RelationExtractor {
     pub relation_definition_projection:Linear,
     pub denoiser:TripletDenoiser,
     pub mention_head:SpanPrior,
-    pub duplicate_fact_detector:DuplicateFactDetector,
     pub same_entity_linker:SameEntityLinker,
 }
 
@@ -33,9 +32,9 @@ pub struct PreparedRelationInventory {
 }
 #[derive(Debug,Serialize)]
 pub struct ParameterInventory {
-    pub encoder:usize,pub encoder_bank_projection:usize,pub relation_definition_projection:usize,pub denoiser:usize,pub joint_circuit:usize,
+    pub encoder:usize,pub encoder_bank_projection:usize,pub relation_definition_projection:usize,pub denoiser:usize,pub chain_circuit:usize,
     pub span_prior:usize,
-    pub duplicate_fact_detector:usize,pub same_entity_linker:usize,pub total:usize,
+    pub same_entity_linker:usize,pub total:usize,
 }
 impl RelationExtractorConfig {
     pub fn init(&self,device:&Device)->Result<RelationExtractor,ConfigError> {
@@ -49,7 +48,6 @@ impl RelationExtractorConfig {
             },
             denoiser:self.denoiser.init(device),
             mention_head:self.span_prior.init(device),
-            duplicate_fact_detector:DuplicateFactDetector::new(self.denoiser.hidden,device),
             same_entity_linker:SameEntityLinkerConfig::new().with_source_hidden(self.denoiser.hidden).init(device),
         })
     }
@@ -57,12 +55,13 @@ impl RelationExtractorConfig {
 impl RelationExtractor {
     pub fn parameter_inventory(&self)->ParameterInventory {
         let encoder=self.encoder.num_params();let denoiser=self.denoiser.num_params();
-        let duplicate_fact_detector=self.duplicate_fact_detector.num_params();let same_entity_linker=self.same_entity_linker.num_params();
+        let same_entity_linker=self.same_entity_linker.num_params();
         let span_prior=self.mention_head.num_params();
         let relation_definition_projection=self.relation_definition_projection.num_params();
         let encoder_bank_projection=self.encoder_bank_projection.num_params();
-        ParameterInventory {encoder,encoder_bank_projection,relation_definition_projection,denoiser,span_prior,joint_circuit:self.denoiser.joint_circuit.num_params(),duplicate_fact_detector,same_entity_linker,
-            total:encoder+encoder_bank_projection+relation_definition_projection+denoiser+span_prior+duplicate_fact_detector+same_entity_linker}
+        ParameterInventory {encoder,encoder_bank_projection,relation_definition_projection,denoiser,span_prior,
+            chain_circuit:self.denoiser.chain_circuit.num_params(),same_entity_linker,
+            total:encoder+encoder_bank_projection+relation_definition_projection+denoiser+span_prior+same_entity_linker}
     }
     pub fn lngram_table_ids(&self)->Vec<ParamId> {
         self.encoder.backbone.stages.iter().filter_map(|stage|match &stage.operator{StageOperator::Lngram(lngram)=>Some(lngram),_=>None})

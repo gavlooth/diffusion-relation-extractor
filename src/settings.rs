@@ -14,7 +14,7 @@ pub fn report(bundle:&Path)->Result<Value,String>{
         .into_iter().map(|name|(name,std::env::var(name).ok())).collect::<std::collections::BTreeMap<_,_>>();
     Ok(json!({"cubecl":CubeClRuntimeConfig::get().as_ref(),"cuda_environment":environment,
         "cubecl_cache_root":CubeClRuntimeConfig::get().environment.path.root(),
-        "posterior_policy_sha256":config.posterior_policy_sha256(),"draws":dre_relations::triplet_head::TRIPLET_DRAWS,
+        "posterior_policy_sha256":config.posterior_policy_sha256(),
         "model":config.model,"learned_output_policy":config.learned_output_policy,
         "weights_sha256":manifest.files.iter().find(|file|file.file==WEIGHTS_FILE).ok_or("bundle has no model checksum")?.sha256}))
 }

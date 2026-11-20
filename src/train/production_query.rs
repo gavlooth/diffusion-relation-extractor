@@ -174,7 +174,7 @@ pub(crate) fn triplet_objective(model:&RelationExtractor,config:&RelationExtract
     triplet::objective(model,config,examples,physical,step,rng_seed,occurrence_offset,pad,relation_inventory,device)
 }
 #[cfg(test)]
-mod exp004_tests {
+pub(crate) mod exp004_tests {
     use super::*;
     /// Explicit metadata for intentionally invented test predicates, never runtime ontology inference.
     pub(super) fn refresh_schemas(config:&mut RelationExtractorConfig){
@@ -186,7 +186,7 @@ mod exp004_tests {
         }).collect();
         config.output_schemas=crate::schema_domain::schemas_for_ontology(&config.ontology).unwrap().0;
     }
-    pub(super) fn example()->(ProductionExample,RelationExtractorConfig) {
+    pub(crate) fn example()->(ProductionExample,RelationExtractorConfig) {
         let record=serde_json::from_value(json!({"id":"triplet-query-data","text":"Alice founded Acme. Bob.",
             "entities":[{"id":0,"mentions":[{"start":1,"end":4,"text":"lic"}],"entity_type":"PER","source_id":null},
                 {"id":1,"mentions":[{"start":14,"end":18,"text":"Acme"}],"entity_type":"ORG","source_id":null},
