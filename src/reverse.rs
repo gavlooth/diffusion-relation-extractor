@@ -1,0 +1,229 @@
+//! One reverse call of the extraction (plan §A4): S2 Algorithm 3 on the document chain with the
+//! owner's learned re-masking, per trajectory and per document.
+//!
+//! State: supplied fields (never candidates), revealed predicted fields with their values, and
+//! hidden fields. A revealed ∅ (EMPTY, or ⊥ at an endpoint) at slot e says the chain stopped at a
+//! boundary ≤ e: every field of the slots after e, and every hidden field of slot e, is implied ∅
+//! and takes part in nothing until that ∅ is re-masked (absorbing END, plan §A4 step 8).
+//!
+//! A call k = 1..K, from this call's circuit C_k (`CallLaw`):
+//! 1. x̂ ∼ C_k(hidden | revealed), one exact joint draw over the whole chain (stop included);
+//! 2. last call: every hidden field takes its value in x̂ (Algorithm 3 lines 7–8);
+//! 3. scores: c_i = log C_k(x̂_i | revealed) for hidden fields, and the held-row leave-one-out
+//!    r_f = log C_k^{(f)}(v_f | revealed ∖ f) for revealed predicted fields (owner, 2026-10-19:
+//!    "Remasking (revision) is learned, not a fixed rule"); both on this call's circuit;
+//! 4. width w_k = ⌈|hidden| / (K − k + 1)⌉, the uniform schedule that ends at K; the revealed
+//!    predicted and the hidden fields are ranked together by score (a revealed value first on
+//!    equal scores) and the top |revealed predicted| + w_k keep or take a place. Revealed fields
+//!    outside it are re-masked; hidden fields inside it are the candidates 𝒞;
+//! 5. dependence deferral: δ_i of Eq. (12) on C_k given the kept revealed set; the w_k candidates
+//!    of lowest δ are committed with their values in x̂, the rest stay hidden (deferred).
+//!
+//! Step 5 is a NECESSARY ADAPTATION of S2 Algorithm 3, which commits {i ∈ 𝒞 : δ_i < τ} (else
+//! argmin δ) with τ swept per budget: under the owner's rule no hand-set τ decides, so the
+//! schedule fixes how many fields a call commits and δ decides which. The paper's τ form is kept
+//! only in the tests, for comparison. What ranking cannot reproduce: when every δ is large the
+//! paper commits a single field, here the call still commits w_k; then the per-call count would
+//! have to come from a learned quantity, not from a constant.
+//! Deferral happens when re-masking opens places: 𝒞 holds w_k + (re-masked) fields, w_k commit.
+use std::collections::BTreeMap;
+use dre_relations::chain_circuit::{CHAIN_FIELDS,DocumentSample,FieldRef};
+
+/// The value of a field in a complete document: a positive coordinate, or ∅ (EMPTY / ⊥).
+#[derive(Debug,Clone,Copy,PartialEq,Eq,PartialOrd,Ord)]
+pub(crate) enum FieldValue {Empty,Value(usize)}
+
+/// A field's value in a drawn document; slots from `count` on are ∅.
+pub(crate) fn drawn_value(sample:&DocumentSample,field:FieldRef)->FieldValue {
+    if field.slot<sample.count {FieldValue::Value(sample.facts[field.slot][field.field])} else {FieldValue::Empty}
+}
+
+/// What the call's circuit answers for one document (plan §B1 `ChainCall`, one document).
+pub(crate) trait CallLaw {
+    /// x̂ ∼ C_k(· | condition), agreeing with every revealed value.
+    fn draw(&mut self,condition:&Condition)->Result<DocumentSample,String>;
+    /// c_i for each of `hidden` and r_f for each of `revealed`, in their orders.
+    fn scores(&mut self,condition:&Condition,draw:&DocumentSample,hidden:&[FieldRef],revealed:&[FieldRef])
+        ->Result<(Vec<f64>,Vec<f64>),String>;
+    /// δ_i of Eq. (12) for each candidate, given `condition` (the kept revealed set).
+    fn dependence(&mut self,condition:&Condition,draw:&DocumentSample,candidates:&[FieldRef])->Result<Vec<f64>,String>;
+}
+
+/// The conditioning event of one document in the chain's terms: positive values (supplied and
+/// revealed), the stop bound of a revealed ∅ and the last slot a positive value keeps running.
+#[derive(Debug,Clone,PartialEq,Eq,Default)]
+pub(crate) struct Condition {
+    pub values:BTreeMap<FieldRef,usize>,
+    pub stopped_by:Option<usize>,
+    pub continues_through:Option<usize>,
+}
+
+/// One document's state on one trajectory.
+#[derive(Debug,Clone,PartialEq)]
+pub(crate) struct TrajectoryState {
+    pub slots:usize,
+    pub supplied:BTreeMap<FieldRef,usize>,
+    pub revealed:BTreeMap<FieldRef,FieldValue>,
+    /// The score each revealed field had when it was committed (c_i), for the re-masking report.
+    pub committed_scores:BTreeMap<FieldRef,f64>,
+    /// The value each field had when it was last re-masked.
+    pub remasked_values:BTreeMap<FieldRef,FieldValue>,
+}
+
+impl TrajectoryState {
+    pub(crate) fn new(slots:usize,supplied:BTreeMap<FieldRef,usize>)->Self {
+        Self {slots,supplied,revealed:BTreeMap::new(),committed_scores:BTreeMap::new(),remasked_values:BTreeMap::new()}
+    }
+    fn fields(&self)->impl Iterator<Item=FieldRef> {
+        (0..self.slots).flat_map(|slot|(0..CHAIN_FIELDS).map(move |field|FieldRef{slot,field}))
+    }
+    /// The lowest slot holding a revealed ∅.
+    pub(crate) fn stop_bound(&self)->Option<usize> {
+        self.revealed.iter().filter(|(_,value)|**value==FieldValue::Empty).map(|(field,_)|field.slot).min()
+    }
+    /// Implied ∅ under `bound`: past the stop bound, or at its slot and not itself revealed there.
+    fn implied(&self,bound:Option<usize>,field:FieldRef)->bool {
+        bound.is_some_and(|bound|field.slot>bound||(field.slot==bound&&!self.revealed.contains_key(&field)))
+    }
+    /// Fields implied ∅ by the revealed ∅ of lowest slot.
+    pub(crate) fn implied_fields(&self)->usize {
+        let bound=self.stop_bound();
+        self.fields().filter(|&field|self.implied(bound,field)).count()
+    }
+    /// Revealed predicted fields that compete for places (not implied).
+    pub(crate) fn predicted(&self)->Vec<FieldRef> {
+        let bound=self.stop_bound();
+        self.revealed.keys().copied().filter(|&field|!self.implied(bound,field)).collect()
+    }
+    pub(crate) fn hidden(&self)->Vec<FieldRef> {
+        let bound=self.stop_bound();
+        self.fields().filter(|&field|!self.supplied.contains_key(&field)&&!self.revealed.contains_key(&field)&&!self.implied(bound,field)).collect()
+    }
+    pub(crate) fn condition(&self)->Condition {
+        let mut values=self.supplied.clone();
+        for field in self.predicted() {if let FieldValue::Value(value)=self.revealed[&field] {values.insert(field,value);}}
+        let continues_through=values.keys().map(|field|field.slot).max();
+        Condition {values,stopped_by:self.stop_bound(),continues_through}
+    }
+    /// The final document after the last call: its positive slots, in chain order. Every slot
+    /// before the stop bound (or the capacity) holds five positive values.
+    pub(crate) fn document(&self)->Result<Vec<[usize;CHAIN_FIELDS]>,String> {
+        let end=self.stop_bound().unwrap_or(self.slots);
+        (0..end).map(|slot|{
+            let mut fact=[0;CHAIN_FIELDS];
+            for (field,value) in fact.iter_mut().enumerate() {
+                let at=FieldRef{slot,field};
+                *value=match (self.supplied.get(&at),self.revealed.get(&at)) {
+                    (Some(&value),_)|(None,Some(&FieldValue::Value(value)))=>value,
+                    _=>return Err(format!("slot {slot} field {field} is not a positive value after the last call")),
+                };
+            }
+            Ok(fact)
+        }).collect()
+    }
+}
+
+/// What one call did to one document, for the per-call report.
+#[derive(Debug,Clone,Default,PartialEq)]
+pub(crate) struct CallReport {
+    /// Hidden fields when the call starts, the schedule's width w_k, revealed predicted fields.
+    pub hidden:usize,pub width:usize,pub revealed:usize,
+    /// Fields re-masked, of them positive values; candidates 𝒞; committed; deferred.
+    pub remasked:Vec<FieldRef>,pub remasked_positive:usize,pub candidates:usize,
+    pub committed:Vec<(FieldRef,FieldValue)>,pub deferred:usize,
+    /// Committed ∅ values; fields newly implied by them.
+    pub empty_commits:usize,pub implied:usize,
+    /// Committed fields an earlier call had re-masked: with another value, with the same one.
+    pub returned_changed:usize,pub returned_same:usize,
+    /// δ over 𝒞: sum and maximum; δ of the committed fields: sum.
+    pub dependence_sum:f64,pub dependence_max:f64,pub committed_dependence_sum:f64,
+    /// Re-masking competition: kept fields (count, Σ score at commit, Σ r_f now) and the same
+    /// for the re-masked fields; candidates' Σ c_i.
+    pub kept_fields:usize,pub kept_commit_sum:f64,pub kept_now_sum:f64,
+    pub remasked_commit_sum:f64,pub remasked_now_sum:f64,pub candidate_sum:f64,
+}
+
+/// One reverse call (`call` = 0..calls−1) on one document; `law` is this call's circuit.
+pub(crate) fn reverse_call(state:&mut TrajectoryState,law:&mut impl CallLaw,call:usize,calls:usize)->Result<CallReport,String> {
+    if call>=calls {return Err(format!("call {call} past the last of {calls}"));}
+    let hidden=state.hidden();
+    let revealed=state.predicted();
+    let mut report=CallReport {hidden:hidden.len(),revealed:revealed.len(),..CallReport::default()};
+    if hidden.is_empty() {return Ok(report);}
+    let condition=state.condition();
+    let draw=law.draw(&condition)?;
+    if let Some((field,_))=condition.values.iter().find(|&(&field,&value)|drawn_value(&draw,field)!=FieldValue::Value(value)) {
+        return Err(format!("the joint draw disagrees with the revealed value at slot {} field {}",field.slot,field.field));
+    }
+    if call+1==calls {
+        report.width=hidden.len();
+        let commits=hidden.iter().map(|&field|(field,drawn_value(&draw,field),f64::NAN)).collect::<Vec<_>>();
+        commit(state,&mut report,commits);
+        return Ok(report);
+    }
+    let (confidence,remask)=law.scores(&condition,&draw,&hidden,&revealed)?;
+    if confidence.len()!=hidden.len()||remask.len()!=revealed.len()||confidence.iter().chain(&remask).any(|score|score.is_nan()) {
+        return Err("call scores do not match the fields or are not numbers".into());
+    }
+    report.width=hidden.len().div_ceil(calls-call);
+    let places=revealed.len()+report.width;
+    // One ranking over both kinds: score descending, a revealed value first, then field order.
+    let mut ranked=revealed.iter().zip(&remask).map(|(&field,&score)|(score,true,field))
+        .chain(hidden.iter().zip(&confidence).map(|(&field,&score)|(score,false,field))).collect::<Vec<_>>();
+    ranked.sort_by(|a,b|b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
+    let (inside,outside)=ranked.split_at(places.min(ranked.len()));
+    let candidates=inside.iter().filter(|entry|!entry.1).map(|&(score,_,field)|(field,score)).collect::<Vec<_>>();
+    let now:BTreeMap<_,_>=revealed.iter().copied().zip(remask.iter().copied()).collect();
+    for &(score,is_revealed,field) in outside {
+        if !is_revealed {continue;}
+        let value=state.revealed.remove(&field).expect("revealed field");
+        report.remasked_commit_sum+=state.committed_scores.remove(&field).unwrap_or(f64::NAN);
+        report.remasked_now_sum+=score;
+        if let FieldValue::Value(_)=value {report.remasked_positive+=1;}
+        state.remasked_values.insert(field,value);
+        report.remasked.push(field);
+    }
+    for &(_,is_revealed,field) in inside {
+        if is_revealed {
+            report.kept_fields+=1;
+            report.kept_commit_sum+=state.committed_scores.get(&field).copied().unwrap_or(f64::NAN);
+            report.kept_now_sum+=now[&field];
+        }
+    }
+    report.candidates=candidates.len();
+    report.candidate_sum=candidates.iter().map(|(_,score)|score).sum();
+    let fields=candidates.iter().map(|&(field,_)|field).collect::<Vec<_>>();
+    let dependence=if fields.len()>1 {law.dependence(&state.condition(),&draw,&fields)?} else {vec![0.0;fields.len()]};
+    if dependence.len()!=fields.len()||dependence.iter().any(|value|value.is_nan()) {
+        return Err("dependence scores do not match the candidates or are not numbers".into());
+    }
+    report.dependence_sum=dependence.iter().sum();
+    report.dependence_max=dependence.iter().copied().fold(0.0,f64::max);
+    // Lowest δ first, then the higher confidence, then field order; w_k of them commit.
+    let mut order=(0..fields.len()).collect::<Vec<_>>();
+    order.sort_by(|&a,&b|dependence[a].total_cmp(&dependence[b]).then(candidates[b].1.total_cmp(&candidates[a].1)).then(fields[a].cmp(&fields[b])));
+    order.truncate(report.width);
+    report.deferred=fields.len()-order.len();
+    report.committed_dependence_sum=order.iter().map(|&i|dependence[i]).sum();
+    let commits=order.into_iter().map(|i|(fields[i],drawn_value(&draw,fields[i]),candidates[i].1)).collect::<Vec<_>>();
+    commit(state,&mut report,commits);
+    Ok(report)
+}
+
+fn commit(state:&mut TrajectoryState,report:&mut CallReport,commits:Vec<(FieldRef,FieldValue,f64)>) {
+    let implied_before=state.implied_fields();
+    for (field,value,score) in commits {
+        if let Some(old)=state.remasked_values.remove(&field) {
+            if old==value {report.returned_same+=1;} else {report.returned_changed+=1;}
+        }
+        if value==FieldValue::Empty {report.empty_commits+=1;}
+        state.revealed.insert(field,value);
+        state.committed_scores.insert(field,score);
+        report.committed.push((field,value));
+    }
+    report.implied=state.implied_fields().saturating_sub(implied_before);
+}
+
+#[cfg(test)]
+#[path="reverse_tests.rs"]
+mod tests;

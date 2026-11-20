@@ -1,0 +1,40 @@
+use super::*;
+use dre_relations::factor_constraints::SolverLimits;
+
+struct Random(u64);
+impl Random {
+    fn next(&mut self)->u64 {
+        self.0=self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z=self.0;z=(z^(z>>30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);z=(z^(z>>27)).wrapping_mul(0x94D0_49BB_1331_11EB);z^(z>>31)
+    }
+}
+
+fn members(mask:u32)->Vec<usize> {(0..32).filter(|bit|mask>>bit&1==1).collect()}
+
+/// With forbidden pairs inside components the choice equals brute force over the feasible
+/// subsets of the unconstrained output, and a feasible output is kept whole.
+#[test]
+fn constrained_choice_matches_brute_force_over_subsets_of_the_decision() {
+    let mut random=Random(21);
+    let limits=SolverLimits{max_component_slots:10,max_assignments:1<<12,max_total_assignments:1<<16};
+    for case in 0..300 {
+        let facts=2+case%6;
+        let samples=(0..2+case%7).map(|_|members((random.next() as u32)&((1<<facts)-1))).collect::<Vec<_>>();
+        let law=SizeJoint::from_samples(&samples,facts);
+        let keys=(0..facts).map(|_|vec![(random.next()%3) as usize]).collect::<Vec<_>>();
+        let forbidden=(0..facts).flat_map(|a|(a+1..facts).map(move |b|(a,b))).filter(|_|random.next()%3==0).collect::<Vec<_>>();
+        // Pairs only bind inside a component, as the rules' components promise.
+        let feasible=|set:&[usize]|->Result<bool,ExtractError> {
+            Ok(!forbidden.iter().any(|&(a,b)|keys[a]==keys[b]&&set.contains(&a)&&set.contains(&b)))
+        };
+        let legal=vec![true;facts];
+        let selection=select(&law,&legal,&keys,limits,feasible).unwrap();
+        let decided=selection.decision.chosen.iter().map(|&i|1u32<<i).sum::<u32>();
+        let best=(0..=decided).filter(|&h|h&!decided==0&&feasible(&members(h)).unwrap())
+            .map(|h|law.expected_f1(&members(h))).fold(f64::NEG_INFINITY,f64::max);
+        let chosen=(0..facts).filter(|&i|selection.chosen[i]).collect::<Vec<_>>();
+        assert!(feasible(&chosen).unwrap());
+        assert!((law.expected_f1(&chosen)-best).abs()<1e-12,"case {case}: {} against {best}",law.expected_f1(&chosen));
+        if feasible(&selection.decision.chosen).unwrap() {assert_eq!(chosen,selection.decision.chosen);}
+    }
+}
