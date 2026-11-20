@@ -317,6 +317,50 @@ fn t6_confidence_held_row_leave_one_out_and_dependence_match_enumeration() {
     }
 }
 
+/// T6 for a revealed ∅: `scores` leaves it unscored (a revealed ∅ is only a stop bound in the
+/// evidence, so it has no value set to leave out); `revealed_empty` gives its r_f = log P(slot e
+/// is ∅ | every other revealed field) with its own stop bound removed and the next-lowest
+/// revealed ∅ still bounding, on the circuit with the field's held ψ row and no soft evidence on it.
+#[test]
+fn t6_revealed_empty_leave_one_out_matches_enumeration() {
+    for soft in [false, true] {
+        let toy = toy(120, soft);
+        let device = device();
+        let call = toy.call(&device);
+        // The relation of slot 2 revealed ∅ after slots 0 and 1: the call's condition stops by 2.
+        let mut state = condition();
+        state.stopped_by = Some(2);
+        let mut flags = vec![[false; 5]; 3];
+        flags[2][0] = true;
+        let held = HeldRows {
+            relation: float(vec![0.0; 9], [1, 3, 3], &device),
+            endpoints: std::array::from_fn(|_| float(vec![0.0; 6], [1, 3, 2], &device)),
+            held: vec![flags],
+        };
+        let proposal = ChainSample { documents: vec![DocumentSample { count: 2, facts: vec![[1, 0, 1, 1, 0], [2, 1, 1, 0, 1]] }] };
+        let scores = call.scores(std::slice::from_ref(&state), &proposal, &held);
+        assert!(scores.remask[0][2][0].is_none(), "scores holds no value set for a revealed ∅");
+        // Cases: (field, every other revealed field) for the relation ∅ of slot 2 (no other bound),
+        // and for s₁ ∅ at slot 1 with a relation ∅ revealed at slot 2 that still bounds.
+        let mut later = ChainEvidence::hidden(3);
+        later.fields[0][0] = values(&[1]);
+        later.stopped_by = Some(2);
+        for (field, rest, row) in [(FieldRef { slot: 2, field: 0 }, condition(), vec![f64::NEG_INFINITY, 0.3, -0.8]),
+            (FieldRef { slot: 1, field: 2 }, later, vec![0.9, -0.2])] {
+            let got = call.revealed_empty(std::slice::from_ref(&rest), &[field])[0];
+            let mut moved = toy.clone();
+            moved.potential[field.field][field.slot] = row;
+            if let Some(values) = moved.virtual_values.as_mut() { values[field.field][field.slot].fill(0.0); }
+            if let Some(end) = moved.virtual_end.as_mut() { end[field.slot][field.field] = 0.0; }
+            let mut stopped = rest.clone();
+            stopped.stopped_by = Some(rest.stopped_by.map_or(field.slot, |bound| bound.min(field.slot)));
+            let expected = moved.log_mass(&stopped, &rest) - moved.log_mass(&rest, &rest);
+            assert!(expected.is_finite() && expected < -1e-3, "soft {soft} {field:?}: a nontrivial case ({expected})");
+            assert!((got - expected).abs() < 2e-4, "soft {soft} r {field:?}: {got} vs {expected}");
+        }
+    }
+}
+
 #[test]
 fn t9_the_state_split_keeps_the_law_and_the_gate_meaning() {
     let toy = toy(110, true);

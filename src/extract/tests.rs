@@ -95,6 +95,7 @@ impl CallLaw for RandomMarks<'_,'_> {
     fn scores(&mut self,_:&Condition,_:&DocumentSample,hidden:&[FieldRef],revealed:&[FieldRef])->Result<(Vec<f64>,Vec<f64>),String> {
         Ok((hidden.iter().map(|_|self.0.rng.random::<f64>()).collect(),vec![f64::INFINITY;revealed.len()]))
     }
+    fn revealed_empty(&mut self,_:&Condition,_:FieldRef)->Result<f64,String> {Ok(f64::INFINITY)}
     fn dependence(&mut self,_:&Condition,_:&DocumentSample,candidates:&[FieldRef])->Result<Vec<f64>,String> {Ok(vec![0.0;candidates.len()])}
 }
 
@@ -124,6 +125,8 @@ fn random_marks_against_confidence_and_dependence_at_matched_volume_gpu(){
     let no_relation=config.no_relation_label();
     // [mode][document]: (exhaustive, gold triples, pooled facts by frequency with the gold triple each recovers, emitted size)
     let mut runs:[Vec<(bool,usize,Vec<(f64,Option<[usize;3]>,bool)>)>;2]=[Vec::new(),Vec::new()];
+    // [mode][document]: emitted facts and distinct gold triples they recover, at the first and the last call.
+    let mut readouts:[Vec<[(usize,usize);2]>;2]=[Vec::new(),Vec::new()];
     let mut per_call=[Vec::new(),Vec::new()];
     for example in &examples {
         let record=&example.record;
@@ -133,8 +136,7 @@ fn random_marks_against_confidence_and_dependence_at_matched_volume_gpu(){
             let extraction=extractor.extract_mode_with_schema_and_relations(&record.id,record.text.as_bytes(),None,
                 ExtractionMode::ProposedEntities,None,&example.output_schema,&relations).unwrap();
             RANDOM_MARKS.with(|cell|cell.set(false));
-            let last=extraction.step_readouts.last().expect("the final readout");
-            let mut facts=last.facts.iter().map(|fact|{
+            let judge=|readout:&crate::extract::StepReadout|readout.facts.iter().map(|fact|{
                 let label=crate::schema_domain::native_label_index(&config,&example.output_schema,&fact.predicate_id).unwrap();
                 let recovered=fact.subject_span.zip(fact.object_span).and_then(|(s,o)|{
                     let subjects=crate::eval::modes::exact_entity_matches(record,std::iter::once((s.start(),s.end())));
@@ -143,9 +145,16 @@ fn random_marks_against_confidence_and_dependence_at_matched_volume_gpu(){
                 });
                 (fact.fact_probability,recovered,fact.emitted)
             }).collect::<Vec<_>>();
+            let emitted=|facts:&[(f64,Option<[usize;3]>,bool)]|{
+                let chosen=facts.iter().filter(|fact|fact.2).collect::<Vec<_>>();
+                (chosen.len(),chosen.iter().filter_map(|fact|fact.1).collect::<BTreeSet<_>>().len())
+            };
+            let first=judge(extraction.step_readouts.first().expect("the first readout"));
+            let mut facts=judge(extraction.step_readouts.last().expect("the final readout"));
+            readouts[mode].push([emitted(&first),emitted(&facts)]);
             facts.sort_by(|a,b|b.0.total_cmp(&a.0));
             runs[mode].push((crate::train::production_loop::exhaustive_source(&record.source),gold.len(),facts));
-            per_call[mode].push(extraction.refinement.report());
+            per_call[mode].push(serde_json::json!({"id":record.id,"gold":gold.len(),"calls":extraction.refinement.report()}));
         }
     }
     let report=|mode:usize|{
@@ -163,11 +172,22 @@ fn random_marks_against_confidence_and_dependence_at_matched_volume_gpu(){
         }
         let ratio=|n:usize,d:usize|if d==0 {0.0} else {n as f64/d as f64};
         let (recall,precision)=(ratio(recovered,gold_total),ratio(exhaustive_recovered,exhaustive_volume));
+        let call=|index:usize|{
+            let (mut emitted,mut recovered,mut exhaustive_emitted,mut exhaustive_recovered)=(0,0,0,0);
+            for ((exhaustive,_,_),readout) in runs[mode].iter().zip(&readouts[mode]) {
+                let (count,found)=readout[index];
+                emitted+=count;recovered+=found;
+                if *exhaustive {exhaustive_emitted+=count;exhaustive_recovered+=found;}
+            }
+            let (recall,precision)=(ratio(recovered,gold_total),ratio(exhaustive_recovered,exhaustive_emitted));
+            serde_json::json!({"emitted":emitted,"gold_recovered":recovered,"recall":recall,"exhaustive_emitted":exhaustive_emitted,
+                "exhaustive_precision":precision,"f1":if recall+precision>0.0 {2.0*recall*precision/(recall+precision)} else {0.0}})
+        };
         serde_json::json!({"matched_volume":{"facts":volume,"gold_recovered":recovered,"recall":recall,
             "exhaustive_facts":exhaustive_volume,"exhaustive_gold_recovered":exhaustive_recovered,"exhaustive_precision":precision,
             "f1":if recall+precision>0.0 {2.0*recall*precision/(recall+precision)} else {0.0}},
             "emitted":{"facts":emitted,"gold_recovered":emitted_recovered,"recall":ratio(emitted_recovered,gold_total)},
-            "gold_facts":gold_total,"per_document_calls":per_call[mode]})
+            "first_call":call(0),"last_call":call(1),"gold_facts":gold_total,"per_document_calls":per_call[mode]})
     };
     let summary=serde_json::json!({"kind":"reveal_comparison","documents":examples.iter().map(|example|&example.record.id).collect::<Vec<_>>(),
         "trajectories":config.guidance.readout_trajectories,"decoding_temperature":config.guidance.decoding_temperature,

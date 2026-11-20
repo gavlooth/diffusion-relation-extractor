@@ -30,13 +30,6 @@ fn matches(document:&DocumentSample,condition:&Condition)->bool {
         &&condition.continues_through.is_none_or(|slot|document.count>slot)
 }
 
-/// The condition of a set of revealed values (no supplied fields).
-fn condition_of(revealed:&BTreeMap<FieldRef,FieldValue>)->Condition {
-    let mut state=TrajectoryState::new(SLOTS,BTreeMap::new());
-    state.revealed=revealed.clone();
-    state.condition()
-}
-
 /// How a toy call scores: the exact circuit quantities, or random confidences with every
 /// revealed field kept and equal δ (random selection, no re-masking, no deferral).
 #[derive(Clone,Copy,PartialEq)]
@@ -75,12 +68,19 @@ impl CallLaw for Toy {
             Scoring::Exact=>{
                 let confidence=hidden.iter().map(|&f|self.log_joint(condition,draw,&[f])).collect();
                 let remask=revealed.iter().map(|&f|{
-                    let others=revealed.iter().filter(|&&g|g!=f).map(|&g|(g,drawn_value(draw,g))).collect();
-                    self.log_joint(&condition_of(&others),draw,&[f])
+                    let mut rest=condition.clone();
+                    rest.values.remove(&f);
+                    rest.continues_through=rest.values.keys().map(|g|g.slot).max();
+                    self.log_joint(&rest,draw,&[f])
                 }).collect();
                 (confidence,remask)
             },
         })
+    }
+    fn revealed_empty(&mut self,condition:&Condition,field:FieldRef)->Result<f64,String> {
+        if self.scoring!=Scoring::Exact {return Ok(f64::INFINITY);}
+        let documents=documents();
+        Ok(self.law(condition).into_iter().filter(|&(i,_)|documents[i].count<=field.slot).map(|(_,p)|p).sum::<f64>().ln())
     }
     fn dependence(&mut self,condition:&Condition,draw:&DocumentSample,candidates:&[FieldRef])->Result<Vec<f64>,String> {
         if self.scoring!=Scoring::Exact {return Ok(vec![0.0;candidates.len()]);}
@@ -170,14 +170,19 @@ fn reverse_law_is_the_product_of_per_call_conditionals() {
     assert!(total_variation(&exact,&joint(&law))>0.02);
 }
 
-/// A scripted call: a fixed draw, fixed scores and fixed δ.
+/// A scripted call: a fixed draw, fixed scores and fixed δ; the conditions of revealed ∅ scores
+/// are recorded.
 struct Scripted {draw:DocumentSample,confidence:BTreeMap<FieldRef,f64>,remask:BTreeMap<FieldRef,f64>,dependence:BTreeMap<FieldRef,f64>,
-    asked:Vec<Vec<FieldRef>>}
+    asked:Vec<Vec<FieldRef>>,empty_asked:Vec<(Condition,FieldRef)>}
 impl CallLaw for Scripted {
     fn draw(&mut self,_:&Condition)->Result<DocumentSample,String> {Ok(self.draw.clone())}
     fn scores(&mut self,_:&Condition,_:&DocumentSample,hidden:&[FieldRef],revealed:&[FieldRef])->Result<(Vec<f64>,Vec<f64>),String> {
         Ok((hidden.iter().map(|f|self.confidence.get(f).copied().unwrap_or(-50.0)).collect(),
             revealed.iter().map(|f|self.remask.get(f).copied().unwrap_or(0.0)).collect()))
+    }
+    fn revealed_empty(&mut self,condition:&Condition,field:FieldRef)->Result<f64,String> {
+        self.empty_asked.push((condition.clone(),field));
+        Ok(self.remask.get(&field).copied().unwrap_or(0.0))
     }
     fn dependence(&mut self,_:&Condition,_:&DocumentSample,candidates:&[FieldRef])->Result<Vec<f64>,String> {
         self.asked.push(candidates.to_vec());
@@ -195,7 +200,7 @@ fn one_call_places_remasks_defers_and_implies_the_tail() {
     for field in 0..CHAIN_FIELDS {state.revealed.insert(at(0,field),FieldValue::Value(1));}
     state.committed_scores.extend((0..CHAIN_FIELDS).map(|field|(at(0,field),-0.5)));
     let draw=DocumentSample{count:2,facts:vec![[1;5],[0,1,1,1,1]]};
-    let mut law=Scripted{draw,confidence:BTreeMap::new(),remask:BTreeMap::new(),dependence:BTreeMap::new(),asked:Vec::new()};
+    let mut law=Scripted{draw,confidence:BTreeMap::new(),remask:BTreeMap::new(),dependence:BTreeMap::new(),asked:Vec::new(),empty_asked:Vec::new()};
     // Hidden: 15 fields; calls = 4 at call 1 (0-based): w = ⌈15 / 3⌉ = 5, places = 5 + 5 = 10.
     law.remask.insert(at(0,RELATION),-9.0);
     for field in 0..CHAIN_FIELDS {law.confidence.insert(at(1,field),-1.0-field as f64*0.1);}
@@ -231,6 +236,30 @@ fn one_call_places_remasks_defers_and_implies_the_tail() {
     let mut reopened=state.clone();
     reopened.revealed.remove(&at(2,RELATION));
     assert_eq!(reopened.hidden().len(),10);
+}
+
+/// A revealed ∅ competes for its place with r_f = log C(slot is ∅ | every other revealed field):
+/// its own stop bound leaves the condition and the next-lowest revealed ∅ still bounds;
+/// re-masking it reopens the fields it implied (plan §A4 steps 5 and 8).
+#[test]
+fn a_revealed_empty_is_scored_without_its_own_bound_and_remasking_reopens_the_tail() {
+    let mut state=TrajectoryState::new(3,BTreeMap::new());
+    state.revealed.insert(at(2,RELATION),FieldValue::Empty);
+    state.revealed.insert(at(1,3),FieldValue::Empty);
+    assert_eq!((state.stop_bound(),state.predicted(),state.hidden().len()),(Some(1),vec![at(1,3)],5));
+    let draw=DocumentSample{count:1,facts:vec![[1;5]]};
+    let mut law=Scripted{draw,confidence:BTreeMap::new(),remask:BTreeMap::new(),dependence:BTreeMap::new(),asked:Vec::new(),empty_asked:Vec::new()};
+    law.remask.insert(at(1,3),-60.0);
+    let report=reverse_call(&mut state,&mut law,0,3).unwrap();
+    assert_eq!(law.empty_asked,vec![(Condition{values:BTreeMap::new(),stopped_by:Some(2),continues_through:None},at(1,3))]);
+    // w = ⌈5 / 3⌉ = 2, places = 1 + 2: three hidden fields (−50) outrank the ∅ (−60).
+    assert_eq!(report.remasked,vec![at(1,3)]);
+    assert_eq!(report.remasked_positive,0);
+    assert_eq!((report.candidates,report.committed.len(),report.deferred),(3,2,1));
+    // The bound moves to the relation ∅ of slot 2: slot 1 is hidden again.
+    assert_eq!(state.stop_bound(),Some(2));
+    assert_eq!(state.hidden().len(),3+5);
+    assert_eq!(state.remasked_values.get(&at(1,3)),Some(&FieldValue::Empty));
 }
 
 /// S2's τ form (commit {δ < τ}, else argmin δ), kept here only to compare with the schedule:

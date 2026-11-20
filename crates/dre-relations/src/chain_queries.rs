@@ -8,7 +8,7 @@ use burn::tensor::IndexingUpdateOp;
 
 use crate::chain_circuit::*;
 use crate::chain_kernels::{ChainInputs, Forward, backward, forward, log_product, safe_log};
-use crate::plan::int;
+use crate::plan::{boolean, int};
 
 /// One forward–backward pass under an evidence (soft evidence from its condition).
 pub(crate) struct Pass {
@@ -41,6 +41,13 @@ fn categorical(log_weights: &[f64], uniform: f64) -> usize {
         if uniform < cumulative { return index; }
     }
     last
+}
+
+/// log P(count = c | evidence) `[Dd,Qm+1]` from one forward pass.
+fn log_count_law(inputs: &ChainInputs, forward: &Forward) -> Tensor<2> {
+    let stops = Tensor::<1>::stack::<2>(forward.stops.clone(), 1);
+    let [documents, boundaries] = stops.dims();
+    stops + inputs.end.clone() - forward.log_evidence.clone().reshape([documents, 1]).expand([documents, boundaries])
 }
 
 impl ChainUniforms {
@@ -137,13 +144,6 @@ impl ChainCall {
             .reshape([self.rows, self.queries, classes])
     }
 
-    /// log P(count = c | evidence) `[Dd,Qm+1]`.
-    fn count_law(&self, pass: &Pass) -> Tensor<2> {
-        let stops = Tensor::<1>::stack::<2>(pass.forward.stops.clone(), 1);
-        let [documents, boundaries] = stops.dims();
-        stops + pass.inputs.end.clone() - pass.forward.log_evidence.clone().reshape([documents, 1]).expand([documents, boundaries])
-    }
-
     pub fn marginals(&self, condition: &[ChainEvidence]) -> FieldMarginals {
         let call = self.detached();
         let pass = call.pass(condition, condition);
@@ -155,7 +155,7 @@ impl ChainCall {
             let joint = call.value_mass(call.without_leaf(&pass, field), call.potentials[field].clone(), event, field);
             call.to_rows((joint - log_z.clone().reshape([documents, 1, 1]).expand([documents, slots, classes])).exp())
         };
-        let stop = call.count_law(&pass).exp();
+        let stop = log_count_law(&pass.inputs, &pass.forward).exp();
         // P(slot i EMPTY) = P(count ≤ i).
         let cumulative = crate::plan::float((0..=slots).flat_map(|c| (0..slots).map(move |i| (c <= i) as u8 as f32)).collect(),
             [slots + 1, slots], &stop.device());
@@ -174,8 +174,7 @@ impl ChainCall {
         let transfer = call.transfer(&intrinsic);
         let inputs = call.inputs(condition, condition, false);
         let pass = forward(&inputs, &intrinsic, &transfer, true);
-        let count_law = host(Tensor::<1>::stack::<2>(pass.stops.clone(), 1) + inputs.end.clone()
-            - pass.log_evidence.clone().reshape([documents, 1]).expand([documents, slots + 1]));
+        let count_law = host(log_count_law(&inputs, &pass));
         let alpha = host(Tensor::<2>::stack::<3>(pass.alpha.iter().map(|(x, _)| x.clone()).collect(), 1));
         let out = host(Tensor::<2>::stack::<3>(pass.out.iter().map(|(x, _)| x.clone()).collect(), 1));
         let leaves: Vec<Vec<f64>> = inputs.leaves.iter().map(|leaf| host(leaf.clone())).collect();
@@ -286,7 +285,7 @@ impl ChainCall {
         let call = self.detached();
         let (documents, slots, _) = call.dims();
         let pass = call.pass(condition, condition);
-        let law = host(call.count_law(&pass));
+        let law = host(log_count_law(&pass.inputs, &pass.forward));
         let log_z = host(pass.forward.log_evidence.clone());
         let mut confidence: Vec<Vec<[Option<f64>; CHAIN_FIELDS]>> = call.counts.iter().map(|&n| vec![[None; CHAIN_FIELDS]; n]).collect();
         let mut remask = confidence.clone();
@@ -328,12 +327,46 @@ impl ChainCall {
         CallScores { confidence, remask }
     }
 
+    /// r_f of a revealed ∅ (plan §A4 step 5): per document, log P(slot e is ∅ | condition) =
+    /// log P(count ≤ e | condition) for the revealed ∅ field `fields[d]` at slot e. `condition`
+    /// holds every other revealed field: the field's own stop bound is removed and the next-lowest
+    /// revealed ∅ still bounds. The field is revealed in the state, so no soft evidence weighs it
+    /// (its κλ log m row and its own ∅ factor drop out, as for a revealed positive value in
+    /// `scores`); hidden in the evidence, its leaf then sums to one in every state, so its held ψ
+    /// row and this call's row give the same value.
+    pub fn revealed_empty(&self, condition: &[ChainEvidence], fields: &[FieldRef]) -> Vec<f64> {
+        let mut call = self.detached();
+        let (documents, slots, _) = call.dims();
+        assert_eq!(fields.len(), documents, "one revealed ∅ per chain document");
+        let device = call.gates.device();
+        if let Some(virtual_evidence) = call.virtual_evidence.as_mut() {
+            let own = |field: usize| boolean((0..documents * slots)
+                .map(|flat| fields[flat / slots] == FieldRef { slot: flat % slots, field }).collect(), [documents, slots, 1], &device);
+            for field in 0..CHAIN_FIELDS {
+                let dims = virtual_evidence.values[field].dims();
+                virtual_evidence.values[field] = virtual_evidence.values[field].clone().mask_fill(own(field).expand(dims), 0.0);
+            }
+            let end = boolean((0..documents * slots * CHAIN_FIELDS).map(|flat| {
+                let (document, slot, field) = (flat / (slots * CHAIN_FIELDS), flat / CHAIN_FIELDS % slots, flat % CHAIN_FIELDS);
+                fields[document] == FieldRef { slot, field }
+            }).collect(), [documents, slots, CHAIN_FIELDS], &device);
+            virtual_evidence.end = virtual_evidence.end.clone().mask_fill(end, 0.0);
+        }
+        let intrinsic = call.intrinsic();
+        let inputs = call.inputs(condition, condition, false);
+        let law = host(log_count_law(&inputs, &forward(&inputs, &intrinsic, &call.transfer(&intrinsic), false)));
+        fields.iter().enumerate().map(|(document, field)| {
+            assert!(field.slot < call.counts[document], "the revealed ∅ lies inside the document");
+            log_sum((0..=field.slot).map(|c| law[document * (slots + 1) + c]))
+        }).collect()
+    }
+
     pub fn dependence(&self, condition: &[ChainEvidence], proposal: &ChainSample, candidates: &[Vec<FieldRef>]) -> Vec<Vec<f64>> {
         let call = self.detached();
         let documents = call.documents.len();
         assert_eq!(candidates.len(), documents);
         let base = call.pass(condition, condition);
-        let base_law = host(call.count_law(&base));
+        let base_law = host(log_count_law(&base.inputs, &base.forward));
         let base_z = host(base.forward.log_evidence.clone());
         let slots = call.dims().1;
         // e_C: every candidate fixed to its proposal value; EMPTY candidates stop the chain.

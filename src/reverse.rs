@@ -11,7 +11,9 @@
 //! 2. last call: every hidden field takes its value in x̂ (Algorithm 3 lines 7–8);
 //! 3. scores: c_i = log C_k(x̂_i | revealed) for hidden fields, and the held-row leave-one-out
 //!    r_f = log C_k^{(f)}(v_f | revealed ∖ f) for revealed predicted fields (owner, 2026-10-19:
-//!    "Remasking (revision) is learned, not a fixed rule"); both on this call's circuit;
+//!    "Remasking (revision) is learned, not a fixed rule"); both on this call's circuit. For a
+//!    revealed ∅ at slot e, r_f = log C_k(slot e is ∅ | revealed ∖ f): its own stop bound leaves
+//!    the condition and the next-lowest revealed ∅ still bounds;
 //! 4. width w_k = ⌈|hidden| / (K − k + 1)⌉, the uniform schedule that ends at K; the revealed
 //!    predicted and the hidden fields are ranked together by score (a revealed value first on
 //!    equal scores) and the top |revealed predicted| + w_k keep or take a place. Revealed fields
@@ -46,9 +48,12 @@ pub(crate) trait CallLaw {
     /// The value of `field` in the last draw `draw`: its coordinate unless the law completes
     /// coordinates to values (endpoint tokens to canonical boundaries by the byte inside the token).
     fn value(&self,draw:&DocumentSample,field:FieldRef)->FieldValue {drawn_value(draw,field)}
-    /// c_i for each of `hidden` and r_f for each of `revealed`, in their orders.
+    /// c_i for each of `hidden` and r_f for each of `revealed` (revealed positive values), in their orders.
     fn scores(&mut self,condition:&Condition,draw:&DocumentSample,hidden:&[FieldRef],revealed:&[FieldRef])
         ->Result<(Vec<f64>,Vec<f64>),String>;
+    /// r_f of the revealed ∅ `field`: log C_k(field is ∅ | condition), `condition` being every
+    /// other revealed field.
+    fn revealed_empty(&mut self,condition:&Condition,field:FieldRef)->Result<f64,String>;
     /// δ_i of Eq. (12) for each candidate, given `condition` (the kept revealed set).
     fn dependence(&mut self,condition:&Condition,draw:&DocumentSample,candidates:&[FieldRef])->Result<Vec<f64>,String>;
 }
@@ -109,6 +114,12 @@ impl TrajectoryState {
         let continues_through=values.keys().map(|field|field.slot).max();
         Condition {values,stopped_by:self.stop_bound(),continues_through}
     }
+    /// The condition of every revealed field but `field` (its leave-one-out).
+    fn condition_without(&self,field:FieldRef)->Condition {
+        let mut rest=self.clone();
+        rest.revealed.remove(&field);
+        rest.condition()
+    }
     /// The final document after the last call: its positive slots, in chain order. Every slot
     /// before the stop bound (or the capacity) holds five positive values.
     pub(crate) fn document(&self)->Result<Vec<[usize;CHAIN_FIELDS]>,String> {
@@ -165,9 +176,18 @@ pub(crate) fn reverse_call(state:&mut TrajectoryState,law:&mut impl CallLaw,call
         commit(state,&mut report,commits);
         return Ok(report);
     }
-    let (confidence,remask)=law.scores(&condition,&draw,&hidden,&revealed)?;
-    if confidence.len()!=hidden.len()||remask.len()!=revealed.len()||confidence.iter().chain(&remask).any(|score|score.is_nan()) {
-        return Err("call scores do not match the fields or are not numbers".into());
+    let positive=revealed.iter().copied().filter(|field|state.revealed[field]!=FieldValue::Empty).collect::<Vec<_>>();
+    let (confidence,positive_scores)=law.scores(&condition,&draw,&hidden,&positive)?;
+    if confidence.len()!=hidden.len()||positive_scores.len()!=positive.len() {
+        return Err("call scores do not match the fields".into());
+    }
+    let mut positive_scores=positive_scores.into_iter();
+    let remask=revealed.iter().map(|&field|match state.revealed[&field] {
+        FieldValue::Empty=>law.revealed_empty(&state.condition_without(field),field),
+        FieldValue::Value(_)=>Ok(positive_scores.next().expect("one score per revealed positive value")),
+    }).collect::<Result<Vec<_>,_>>()?;
+    if confidence.iter().chain(&remask).any(|score|score.is_nan()) {
+        return Err("call scores are not numbers".into());
     }
     report.width=hidden.len().div_ceil(calls-call);
     let places=revealed.len()+report.width;

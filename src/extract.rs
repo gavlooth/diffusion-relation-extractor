@@ -307,6 +307,9 @@ impl CallLaw for ChainLaw<'_> {
         Ok((hidden.iter().map(|&field|read(&scores.confidence,field)).collect::<Result<_,_>>()?,
             revealed.iter().map(|&field|read(&scores.remask,field)).collect::<Result<_,_>>()?))
     }
+    fn revealed_empty(&mut self,condition:&Condition,field:FieldRef)->Result<f64,String> {
+        self.step.call.revealed_empty(&[self.evidence(condition)],&[field]).pop().ok_or_else(||"no revealed ∅ score".into())
+    }
     fn dependence(&mut self,condition:&Condition,draw:&DocumentSample,candidates:&[FieldRef])->Result<Vec<f64>,String> {
         self.step.call.dependence(&[self.evidence(condition)],&Self::sample(draw),&[candidates.to_vec()]).pop()
             .ok_or_else(||"no dependence scores".into())
