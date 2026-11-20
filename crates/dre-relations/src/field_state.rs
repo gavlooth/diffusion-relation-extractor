@@ -36,9 +36,6 @@ pub struct FieldReference {
     positions: Tensor<3>,
     graph_offsets: Tensor<1, Int>,
     graph_edges: Tensor<1, Int>,
-    /// Transpose of `graph_*`: the queries that read each key.
-    graph_reverse_offsets: Tensor<1, Int>,
-    graph_reverse_edges: Tensor<1, Int>,
     inactive_indices: Tensor<3, Int>,
     legal: Tensor<3, Bool>,
     counts: Tensor<3>,
@@ -130,11 +127,11 @@ impl FieldReference {
         let inactive_indices=owner_documents.iter().map(|&document|(documents[document].aliases.len()-1) as i32).collect();
         drop(host_phase);
         dre_core::profile::phase_values("field_reference_shape",&[batch as f32,queries as f32,document_edges as f32,padding_edges as f32]);
-        // Complete-document rows and private self edges: the graph is its own transpose.
+        // Complete-document rows and private self edges: a symmetric graph.
         let (graph_offsets,graph_edges)=(int(offsets,[batch*queries+1],&device),int(edges,[edge_count],&device));
         Ok(Self { documents:Arc::new(documents),owner_documents:Arc::new(owner_documents),owners:Arc::new(owners),
-            positions:float(positions,[batch,queries,hidden],&device),graph_reverse_offsets:graph_offsets.clone(),
-            graph_reverse_edges:graph_edges.clone(),graph_offsets,graph_edges,inactive_indices:int(inactive_indices,[batch,queries,1],&device),
+            positions:float(positions,[batch,queries,hidden],&device),graph_offsets,graph_edges,
+            inactive_indices:int(inactive_indices,[batch,queries,1],&device),
             legal:boolean(legal,[batch,queries,maximum],&device),counts:float(counts,[batch,queries,1],&device),
             batch,queries,width,classes,maximum })
     }
@@ -146,8 +143,7 @@ impl FieldReference {
         result
     }
     pub fn slots(&self,slots:&SlotTensors)->SlotTensors {
-        SlotTensors { graph_offsets:self.graph_offsets.clone(),graph_edges:self.graph_edges.clone(),
-            graph_reverse_offsets:self.graph_reverse_offsets.clone(),graph_reverse_edges:self.graph_reverse_edges.clone(),..slots.clone() }
+        SlotTensors { graph_offsets:self.graph_offsets.clone(),graph_edges:self.graph_edges.clone(),..slots.clone() }
     }
     pub fn legal_pairs(&self,owner:usize)->&[PointerEndpoint] { &self.document(owner).pairs }
     pub fn boundaries(&self,owner:usize)->&[usize] { &self.document(owner).boundaries }

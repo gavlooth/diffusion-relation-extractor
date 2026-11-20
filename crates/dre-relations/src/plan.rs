@@ -86,21 +86,19 @@ impl SlotPlan {
         let offsets=int((0..=n).map(|i|i as i32).collect(),[n+1],device);let edges=int((0..n).map(|i|i as i32).collect(),[n],device);
         SlotTensors{batch:self.batch,slots_per_row:self.slots_per_row,tokens:self.tokens,
             slot_valid:float(valid,[self.batch,self.slots_per_row],device),slot_first:int(first,[self.batch,self.slots_per_row],device),slot_last:int(last,[self.batch,self.slots_per_row],device),
-            graph_reverse_offsets:offsets.clone(),graph_reverse_edges:edges.clone(),graph_offsets:offsets,graph_edges:edges}
+            graph_offsets:offsets,graph_edges:edges}
     }
 }
 /// Attention CSR rows must be nonempty and duplicate-free, stay within their physical batch
 /// row, and give padding only a private self edge. `graph_*` row i lists the keys query i reads;
-/// `graph_reverse_*` is its transpose (row i lists the queries that read key i), which the
-/// key/value backward walks; a symmetric graph is its own transpose. Keep metadata contiguous:
-/// kernels index offsets/edges flat. FieldReference constructs the head's instance.
+/// every graph is symmetric (complete same-document rows), so row i also lists the queries that
+/// read key i, which the key/value backward walks. Keep metadata contiguous: kernels index
+/// offsets/edges flat. FieldReference constructs the head's instance.
 #[derive(Debug,Clone)]
-pub struct SlotTensors {pub batch:usize,pub slots_per_row:usize,pub tokens:usize,pub slot_valid:Tensor<2>,pub slot_first:Tensor<2,Int>,pub slot_last:Tensor<2,Int>,pub graph_offsets:Tensor<1,Int>,pub graph_edges:Tensor<1,Int>,
-    pub graph_reverse_offsets:Tensor<1,Int>,pub graph_reverse_edges:Tensor<1,Int>}
+pub struct SlotTensors {pub batch:usize,pub slots_per_row:usize,pub tokens:usize,pub slot_valid:Tensor<2>,pub slot_first:Tensor<2,Int>,pub slot_last:Tensor<2,Int>,pub graph_offsets:Tensor<1,Int>,pub graph_edges:Tensor<1,Int>}
 impl SlotTensors {
     pub fn outside_document(&self,range:std::ops::Range<usize>)->Tensor<3,Bool>{document_key_mask(self.slot_first.clone().slice([0..self.batch,range.clone()]),self.slot_last.clone().slice([0..self.batch,range]),self.tokens)}
-    pub fn without_autodiff(&self)->Self{Self{batch:self.batch,slots_per_row:self.slots_per_row,tokens:self.tokens,slot_valid:self.slot_valid.clone().inner(),slot_first:self.slot_first.clone().inner(),slot_last:self.slot_last.clone().inner(),graph_offsets:self.graph_offsets.clone().inner(),graph_edges:self.graph_edges.clone().inner(),
-        graph_reverse_offsets:self.graph_reverse_offsets.clone().inner(),graph_reverse_edges:self.graph_reverse_edges.clone().inner()}}
+    pub fn without_autodiff(&self)->Self{Self{batch:self.batch,slots_per_row:self.slots_per_row,tokens:self.tokens,slot_valid:self.slot_valid.clone().inner(),slot_first:self.slot_first.clone().inner(),slot_last:self.slot_last.clone().inner(),graph_offsets:self.graph_offsets.clone().inner(),graph_edges:self.graph_edges.clone().inner()}}
 }
 pub(crate) fn document_key_mask(first:Tensor<2,Int>,last:Tensor<2,Int>,tokens:usize)->Tensor<3,Bool>{
     let [batch,queries]=first.dims();let coordinates=Tensor::<1,Int>::arange(0..tokens as i64,&first.device()).reshape([1,1,tokens]).expand([batch,queries,tokens]);
