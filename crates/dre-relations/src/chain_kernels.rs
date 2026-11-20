@@ -291,24 +291,20 @@ pub(crate) fn complement_leaves(bank: &crate::chain_circuit::FieldBank, entries:
         - bank.normaliser.clone().reshape([documents * slots, states]).select(0, crate::plan::int(at, [entries.len()], &device))
 }
 
-/// The derivatives of complement leaves with leaf derivatives `[E,S]`: in log ψ/γ (+ soft
-/// evidence) `[D,Q,V]`, in log π `[D,V,S]` and in the normaliser `[D,Q,S]`.
+/// The derivatives of complement leaves with leaf derivatives `[E,S]`: per entry in its event
+/// row (log ψ/γ + soft evidence of its document and slot) `[E,V]`, and in log π `[D,V,S]`; the
+/// normaliser's is −`derivative` at each entry's slot.
 pub(crate) fn complement_derivatives(bank: &crate::chain_circuit::FieldBank, entries: &[(usize, usize, &[usize])], derivative: Tensor<2>)
-    -> (Tensor<3>, Tensor<3>, Tensor<3>) {
-    let [documents, slots, classes] = bank.potential.dims();
+    -> (Tensor<2>, Tensor<3>) {
+    let [documents, _, classes] = bank.potential.dims();
     let states = bank.table.dims()[2];
     let device = bank.potential.device();
     let (events, flat) = complement_events(bank, entries);
     let width = events.dims()[1];
-    let add = burn::tensor::IndexingUpdateOp::Add;
-    let incoming = Tensor::<2>::zeros([documents * width, states], &device).select_assign(0, flat.clone(), derivative.clone(), add)
-        .reshape([documents, width, states]);
+    let incoming = Tensor::<2>::zeros([documents * width, states], &device)
+        .select_assign(0, flat.clone(), derivative, burn::tensor::IndexingUpdateOp::Add).reshape([documents, width, states]);
     let (event, table) = log_product_derivative(events, bank.table.clone(), incoming);
-    let at = crate::plan::int(entries.iter().map(|&(d, slot, _)| (d * slots + slot) as i32).collect(), [entries.len()], &device);
-    let event = event.reshape([documents * width, classes]).select(0, flat);
-    let score = Tensor::<2>::zeros([documents * slots, classes], &device).select_assign(0, at.clone(), event, add);
-    let normaliser = Tensor::<2>::zeros([documents * slots, states], &device).select_assign(0, at, derivative.neg(), add);
-    (score.reshape([documents, slots, classes]), table, normaliser.reshape([documents, slots, states]))
+    (event.reshape([documents * width, classes]).select(0, flat), table)
 }
 
 /// Entries of one segment of a slot: each entry belongs to a row and carries one

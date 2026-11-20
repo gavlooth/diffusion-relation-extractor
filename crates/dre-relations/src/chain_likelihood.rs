@@ -131,13 +131,29 @@ impl ChainCall {
                 table = table + value.table.reshape([documents, classes, states]);
                 normaliser = normaliser + value.normaliser.reshape([documents, slots, states]);
             }
-            // Complement entries: leaf = log Σ over their values of ψ π − normaliser.
+            // Complement entries: leaf = log Σ over their values of ψ π − normaliser. Slot by slot
+            // (the entries arrive grouped by slot): padded rows of every slot at once would hold
+            // all of a document's entries against every state.
             if let Some(complement) = complements[field].take() {
-                let entries: Vec<(usize, usize, &[usize])> = complement.entries.iter().map(|(d, slot, mask)| (*d, *slot, mask.as_slice())).collect();
-                let (complement_score, complement_table, complement_normaliser) = complement_derivatives(bank, &entries, complement.derivative);
-                score = score + complement_score;
-                table = table + complement_table;
-                normaliser = normaliser + complement_normaliser;
+                let device = bank.potential.device();
+                let (mut rows, mut start) = (Vec::new(), 0);
+                while start < complement.entries.len() {
+                    let slot = complement.entries[start].1;
+                    let end = start + complement.entries[start..].iter().take_while(|entry| entry.1 == slot).count();
+                    let entries: Vec<(usize, usize, &[usize])> = complement.entries[start..end].iter()
+                        .map(|(d, slot, mask)| (*d, *slot, mask.as_slice())).collect();
+                    let (event, entry_table) = complement_derivatives(bank, &entries, complement.derivative.clone().slice([start..end]));
+                    rows.push(event);
+                    table = table + entry_table;
+                    start = end;
+                }
+                let count = complement.entries.len();
+                let at = crate::plan::int(complement.entries.iter().map(|(d, slot, _)| (d * slots + slot) as i32).collect(), [count], &device);
+                let add = burn::tensor::IndexingUpdateOp::Add;
+                score = score + Tensor::<2>::zeros([documents * slots, classes], &device)
+                    .select_assign(0, at.clone(), Tensor::cat(rows, 0), add).reshape([documents, slots, classes]);
+                normaliser = normaliser + Tensor::<2>::zeros([documents * slots, states], &device)
+                    .select_assign(0, at, complement.derivative.neg(), add).reshape([documents, slots, states]);
             }
             // Eq. (10)'s normaliser: each value's prior share under the state posterior, subtracted.
             let (prior_score, prior_table) = log_product_derivative(bank.potential.clone(), bank.table.clone(), normaliser);
