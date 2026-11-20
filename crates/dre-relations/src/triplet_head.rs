@@ -59,8 +59,10 @@ pub struct TripletDenoiserConfig {
 /// (`transparency_head.py:23–33`, init_scale 0 through logit with eps 1e-6), which assumes
 /// ~10⁵ steps at rate 1e-2 to travel the 13.8 logits; this run has ~2,000 left (2026-11-20).
 /// ω_a = −10/LB, ω_b = LB/2 by S1 App. B.2's rule, LB the 5% quantile of −H of the first-pass
-/// soft masks; until measured on this task these are S1's GPT-2 values (LB = −1.5).
-pub const SOFT_MASK_INITIAL:[[f64;3];2]=[[0.5,10.0/1.5,-0.75],[0.5,10.0/1.5,-0.75]];
+/// soft masks, measured per family at the converted start-7992 (one-update probe at step 7993,
+/// `soft_mask_entropy_bound`, 2026-11-20): relation LB = −3.3 (50 fields), endpoint LB = −1.8
+/// (204 fields); S1's GPT-2 value was LB = −1.5.
+pub const SOFT_MASK_INITIAL:[[f64;3];2]=[[0.5,10.0/3.3,-1.65],[0.5,10.0/1.8,-0.9]];
 impl TripletDenoiserConfig {
     pub fn query_count(tokens:usize)->usize {256usize.max(tokens.div_ceil(2)).next_power_of_two()}
     pub fn init(&self, device:&Device)->TripletDenoiser {
