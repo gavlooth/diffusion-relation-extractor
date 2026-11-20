@@ -20,7 +20,7 @@ use burn::backend::{Backend, DispatchKindConversion, DispatchTensor, backend_ext
 use burn::prelude::*;
 
 use crate::chain_circuit::*;
-use crate::chain_kernels::{Differentiate, DocumentFlows, backward, forward, log_product_derivative};
+use crate::chain_kernels::{Differentiate, DocumentFlows, backward, complement_derivatives, forward, log_product_derivative};
 use crate::plan::float;
 
 /// What a likelihood call computes: Σ_t sign_t ℓ(evidence_t | condition_t) per document.
@@ -115,6 +115,7 @@ impl ChainCall {
         let banks = self.banks(condition);
         let padded = self.padded();
         let mut values = derivatives.values;
+        let mut complements = derivatives.complements;
         let field = |field: usize| {
             let bank = &banks[field];
             let classes = classes[field];
@@ -129,6 +130,14 @@ impl ChainCall {
                 score = score + value.score.reshape([documents, slots, classes]);
                 table = table + value.table.reshape([documents, classes, states]);
                 normaliser = normaliser + value.normaliser.reshape([documents, slots, states]);
+            }
+            // Complement entries: leaf = log Σ over their values of ψ π − normaliser.
+            if let Some(complement) = complements[field].take() {
+                let entries: Vec<(usize, usize, &[usize])> = complement.entries.iter().map(|(d, slot, mask)| (*d, *slot, mask.as_slice())).collect();
+                let (complement_score, complement_table, complement_normaliser) = complement_derivatives(bank, &entries, complement.derivative);
+                score = score + complement_score;
+                table = table + complement_table;
+                normaliser = normaliser + complement_normaliser;
             }
             // Eq. (10)'s normaliser: each value's prior share under the state posterior, subtracted.
             let (prior_score, prior_table) = log_product_derivative(bank.potential.clone(), bank.table.clone(), normaliser);
