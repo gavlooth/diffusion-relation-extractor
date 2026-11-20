@@ -370,7 +370,7 @@ fn differentiate<B: Backend>(inputs: Vec<FloatTensor<B>>, likelihood: &Likelihoo
         put(10, flat(d.gates, documents));
         put(11, flat(d.stop_gates, documents));
         put(12, flat(d.initial_gates, documents));
-        put(13, flat(d.stop_initial_gate.reshape([documents, 1]), documents));
+        put(13, flat(d.stop_initial_gate, documents));
         if let Some((values, end)) = d.virtual_evidence {
             for (field, values) in values.into_iter().enumerate() { put(VIRTUAL + field, flat(values, documents)); }
             put(VIRTUAL + CHAIN_FIELDS, flat(end, documents));

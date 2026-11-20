@@ -153,6 +153,26 @@ fn check(call: &ChainCall, value: &dyn Fn(&ChainCall) -> Tensor<1>, weights: &[f
     }
 }
 
+/// (target, condition) for documents of 3, 2, 1 and 2 slots.
+fn short_cases() -> Vec<(ChainEvidence, ChainEvidence)> {
+    let mut out = vec![cases().swap_remove(0)];
+    let mut condition = ChainEvidence::hidden(2);
+    condition.absent = vec![set(&[1], &[[0, 1]], &[[0, 0]])];
+    let mut target = condition.clone();
+    target.fields[0][0] = values(&[2]);
+    target.stopped_by = Some(1);
+    out.push((target, condition));
+    let mut target = ChainEvidence::hidden(1);
+    target.fields[0][1] = values(&[1]);
+    out.push((target, ChainEvidence::hidden(1)));
+    let mut condition = ChainEvidence::hidden(2);
+    condition.supplied_mentions = Some(vec![[0, 0], [1, 1]]);
+    let mut target = condition.clone();
+    target.fields[1][3] = values(&[1]);
+    out.push((target, condition));
+    out
+}
+
 #[test]
 fn likelihood_gradients_match_central_differences() {
     let (targets, conditions): (Vec<ChainEvidence>, Vec<ChainEvidence>) = cases().into_iter().unzip();
@@ -172,5 +192,12 @@ fn likelihood_gradients_match_central_differences() {
         for input in inputs(&call) {
             assert_eq!(gradient(&call, input, &with_flows), gradient(&call, input, &plain), "seed {seed} {input:?}");
         }
+        // Documents of 3, 2, 1 and 2 slots in one call: their padding slots are never reached.
+        let (short_targets, short_conditions): (Vec<ChainEvidence>, Vec<ChainEvidence>) = short_cases().into_iter().unzip();
+        let mut short = call.clone();
+        short.counts = short_targets.iter().map(|e| e.fields.len()).collect();
+        short.documents = short.counts.iter().enumerate().map(|(row, &n)| ChainDocument { row, slots: (0..n).collect() }).collect();
+        check(&short, &|call| call.event_nll(&short_targets, &short_conditions), &weights, Some(&short_conditions),
+            &format!("seed {seed} short event"));
     }
 }
