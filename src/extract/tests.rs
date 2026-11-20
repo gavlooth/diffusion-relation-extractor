@@ -154,7 +154,13 @@ fn random_marks_against_confidence_and_dependence_at_matched_volume_gpu(){
             readouts[mode].push([emitted(&first),emitted(&facts)]);
             facts.sort_by(|a,b|b.0.total_cmp(&a.0));
             runs[mode].push((crate::train::production_loop::exhaustive_source(&record.source),gold.len(),facts));
-            per_call[mode].push(serde_json::json!({"id":record.id,"gold":gold.len(),"calls":extraction.refinement.report()}));
+            let document=serde_json::json!({"id":record.id,"gold":gold.len(),"calls":extraction.refinement.report()});
+            // Each document as it finishes, so a stopped run still reports the finished ones.
+            let [first_call,last_call]=readouts[mode][readouts[mode].len()-1];
+            let name=["confidence_and_dependence","random_marks"][mode];
+            eprintln!("REVEAL_DOCUMENT {}",serde_json::json!({"mode":name,
+                "emitted_recovered":{"first_call":first_call,"last_call":last_call},"document":document}));
+            per_call[mode].push(document);
         }
     }
     let report=|mode:usize|{
