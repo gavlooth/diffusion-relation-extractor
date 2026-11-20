@@ -2,7 +2,7 @@
 use std::fs::{File,OpenOptions};
 use std::io::{BufWriter,Write};
 use std::path::{Path,PathBuf};
-use std::sync::atomic::{AtomicBool,Ordering};
+use std::sync::atomic::{AtomicBool,AtomicU64,Ordering};
 use std::sync::Arc;
 use parking_lot::Mutex;
 use dre_core::profile::{self,PhaseContext,PhaseRecord,PhaseSink};
@@ -17,15 +17,18 @@ use serde_json::{Value,json};
 use crate::{OntologyConfig,RelationExtractor,RelationExtractorConfig,TextConfig};
 use crate::eval::production_validation::SELECTION_SCORE_IDENTITY;
 use super::checkpoint_bundle::{TOKENIZER_CONFIG_FILE,TokenizerFiles,load_bundle};
-use super::production_checkpoint::{OPTIMIZER_FILE,ResumeState,cleanup_incomplete_bundles,production_optimizer,save_production_bundle};
+use super::production_checkpoint::{OPTIMIZER_FILE,ResumeState,cleanup_incomplete_bundles,save_production_bundle};
 use super::production_data::{Loader,LoaderConfig,LoaderState,ProductionExample,fixed_validation};
-use super::production_gradient::clip_neural_gradients;
-use super::production_circuit_optimizer::{accumulate_circuit_flows,prepare_circuit_update,CIRCUIT_REACH_POLICY};
+use super::production_gradient::{clip_neural_gradients,retain_gradients};
+use super::production_circuit_optimizer::{accumulate_flows,prepare_circuit_update,CircuitMomentum};
 use super::production_memory::{MINIMUM_RESERVE_BYTES,MemoryGuard,memory_snapshot};
 use super::production_packing::{PACKING_POLICY,MicrobatchLimits,PlannedMicrobatch,plan_query_microbatches};
 pub use source_training::checked_training_negatives::CheckedTrainingNegativeInput;
 use source_training::checked_training_negatives::CheckedTrainingNegatives;
-use super::count_network::{COUNT_NETWORK_FILE,CountNetwork,CountUpdate};
+use crate::config::{GATE_LEARNING_RATE,OptimizerConfig,TrainingPhase};
+use burn::module::{ParamGroup,ParamId};
+use burn::optim::{AdamW,AdamWConfig,ModuleOptimizer,Optimizer};
+use std::sync::LazyLock;
 
 static STOP:AtomicBool=AtomicBool::new(false);
 unsafe extern "C" {fn signal(number:i32,handler:extern "C" fn(i32))->usize;}
@@ -49,6 +52,9 @@ pub struct ProductionOptions {
     pub checkpoint_minutes:f64,pub checkpoint_steps:Option<usize>,pub seed:u64,pub precision:Precision,
     pub learning_rate:f64,pub warmup_steps:usize,pub memory_headroom_bytes:u64,
     pub freeze_encoder:bool,
+    /// Training phase (plan §A3.4). A resume with another phase switches it and starts a fresh
+    /// schedule at the resumed step.
+    pub phase:TrainingPhase,
     pub profile_phase_sync:bool,
     pub trial:bool,pub throughput_only:bool,pub retry_nonfinite_gradient_once:bool,
 }
@@ -62,7 +68,7 @@ impl Default for ProductionOptions {
             slot_chunk:64,validation_per_shard:2,checked_diagnostics:false,
             eval_interval:24,checkpoint_minutes:30.0,checkpoint_steps:None,seed:20261029,precision:Precision::Fp32,
             learning_rate:2e-4,warmup_steps:500,memory_headroom_bytes:MINIMUM_RESERVE_BYTES,
-            freeze_encoder:true,profile_phase_sync:false,
+            freeze_encoder:true,phase:TrainingPhase::CircuitFirst,profile_phase_sync:false,
             trial:false,throughput_only:false,retry_nonfinite_gradient_once:false}
     }
 }
@@ -101,6 +107,81 @@ fn host<const D:usize>(tensor:Tensor<D>)->Vec<f32>{
 pub(crate) fn seed(base:u64,step:usize,micro:usize)->u64 {
     let mut x=base^(step as u64).wrapping_mul(0x9e3779b97f4a7c15)^(micro as u64).wrapping_mul(0xbf58476d1ce4e5b9);
     x=(x^(x>>30)).wrapping_mul(0xbf58476d1ce4e5b9);x=(x^(x>>27)).wrapping_mul(0x94d049bb133111eb);x^(x>>31)
+}
+
+/// Rates of the parameter groups outside the network's schedule (soft-mask scalars and κ, gate
+/// head), set from the update's step before every optimizer step.
+static GROUP_RATES:[AtomicU64;2]=[AtomicU64::new(0),AtomicU64::new(0)];
+const SOFT_MASK_GROUP:usize=0;const GATE_GROUP:usize=1;
+fn set_group_rates(optimizer:&OptimizerConfig,step:usize,total_steps:usize)->[f64;2] {
+    let rates=[optimizer.constant_rate_at(optimizer.soft_mask_learning_rate,step,total_steps),
+        optimizer.constant_rate_at(GATE_LEARNING_RATE,step,total_steps)];
+    for (slot,rate) in GROUP_RATES.iter().zip(rates) {slot.store(rate.to_bits(),Ordering::Relaxed);}
+    rates
+}
+/// AdamW at its group's warm-up-then-constant rate instead of the network's schedule.
+#[derive(Clone)]
+struct GroupAdamW(AdamW,usize);
+impl Optimizer for GroupAdamW {
+    type State<const D:usize>=<AdamW as Optimizer>::State<D>;
+    fn step<const D:usize>(&self,_scheduled:f64,tensor:Tensor<D>,grad:Tensor<D>,state:Option<Self::State<D>>)->(Tensor<D>,Option<Self::State<D>>) {
+        self.0.step(f64::from_bits(GROUP_RATES[self.1].load(Ordering::Relaxed)),tensor,grad,state)
+    }
+    fn to_device<const D:usize>(state:Self::State<D>,device:&Device)->Self::State<D> {AdamW::to_device(state,device)}
+}
+#[derive(Clone)]
+struct LngramTableAdamW(AdamW);
+impl Optimizer for LngramTableAdamW {
+    type State<const D:usize>=<AdamW as Optimizer>::State<D>;
+    fn step<const D:usize>(&self,lr:f64,tensor:Tensor<D>,grad:Tensor<D>,state:Option<Self::State<D>>)->(Tensor<D>,Option<Self::State<D>>) {
+        self.0.step(lr*crate::config::LNGRAM_TABLE_LEARNING_RATE_MULTIPLIER,tensor,grad,state)
+    }
+    fn to_device<const D:usize>(state:Self::State<D>,device:&Device)->Self::State<D> {AdamW::to_device(state,device)}
+}
+/// The soft-mask path: S1's six Eq.(3) scalars and κ (S1 App. B.1: 1e-2, constant after warm-up).
+static SOFT_MASK:LazyLock<ParamGroup>=LazyLock::new(||ParamGroup::from_regex(
+    r"^denoiser\.(soft_mask_relation\.[0-2]|soft_mask_endpoint\.[0-2]|soft_evidence)$").expect("soft-mask parameter paths"));
+/// The gate head (S2 Table 5 "Router LR 10⁻³").
+static GATES:LazyLock<ParamGroup>=LazyLock::new(||ParamGroup::from_regex(r"^denoiser\.gate_head\.").expect("gate head parameter paths"));
+/// Parameter groups (plan §A3.3), installed before moments load so a native resume keeps every
+/// clock: the network's AdamW (schedule, weight decay, global clip), the soft-mask scalars and the
+/// gate head at their own rates without weight decay outside the clip, and the encoder's Lngram
+/// tables. The chain's ρ, W, s, s₀ take Eq.(9), never AdamW.
+pub(crate) fn production_optimizer(config:&OptimizerConfig)->ModuleOptimizer {
+    let adam=AdamWConfig::new().with_beta_1(config.beta_1 as f32).with_beta_2(config.beta_2 as f32)
+        .with_epsilon(config.epsilon as f32).with_weight_decay(config.weight_decay as f32);
+    let optimizer=adam.init()
+        .with_group((*SOFT_MASK).clone(),GroupAdamW(adam.clone().with_weight_decay(0.0).build(),SOFT_MASK_GROUP),None)
+        .with_group((*GATES).clone(),GroupAdamW(adam.clone().with_weight_decay(0.0).build(),GATE_GROUP),None);
+    if !config.lngram_tables_reference_rule {return optimizer;}
+    static TABLES:LazyLock<ParamGroup>=LazyLock::new(||ParamGroup::from_regex(
+        r"^encoder\.backbone\.stages\.[0-9]+\.operator\.Lngram\.tables\.[0-9]+\.weight$").expect("Lngram parameter paths"));
+    optimizer.with_group((*TABLES).clone(),LngramTableAdamW(adam.with_weight_decay(crate::config::LNGRAM_TABLE_WEIGHT_DECAY as f32).build()),None)
+}
+/// Parameters outside the global clip: the soft-mask scalars, κ and the gate head.
+fn unclipped_parameters(model:&RelationExtractor)->Vec<ParamId> {
+    let gates=&model.denoiser.gate_head;
+    let mut ids=model.denoiser.soft_mask_ids();
+    for layer in [&gates.transition,&gates.stop,&gates.initial] {
+        ids.push(layer.weight.id);ids.extend(layer.bias.as_ref().map(|bias|bias.id));
+    }
+    ids
+}
+/// The circuit-first phase (plan §A3.4) trains the leaf projections by AdamW (ω takes Eq.(9));
+/// the network and the gate head are frozen with gates at zero (S2's LLaDA rows train no router).
+fn circuit_first_parameters(model:&RelationExtractor)->Vec<ParamId> {
+    let circuit=&model.denoiser.chain_circuit;
+    std::iter::once(&circuit.relation_projection).chain(&circuit.endpoint_projection)
+        .flat_map(|layer|std::iter::once(layer.weight.id).chain(layer.bias.as_ref().map(|bias|bias.id))).collect()
+}
+fn closed_gates(mut model:RelationExtractor)->RelationExtractor {
+    let zero=|layer:&mut burn::nn::Linear|{
+        layer.weight=layer.weight.clone().map(|value|value.zeros_like());
+        if let Some(bias)=layer.bias.take() {layer.bias=Some(bias.map(|value|value.zeros_like()));}
+    };
+    let gates=&mut model.denoiser.gate_head;
+    zero(&mut gates.transition);zero(&mut gates.stop);zero(&mut gates.initial);
+    model
 }
 fn physical_input_data(examples:&[ProductionExample],physical:&PlannedMicrobatch,pad:u32,pad_document_axis:bool,device:&Device)->(Vec<i32>,BatchLayout,usize) {
     let host=DocumentLayout::packed(physical.placement.iter().map(|row|row.iter()
@@ -179,7 +260,8 @@ fn same_experiment_options(saved:&Value,options:&ProductionOptions)->Result<bool
     let mut saved=saved.clone();let mut requested=serde_json::to_value(options).map_err(|error|error.to_string())?;
     // Artifact location, runtime diagnostics and validation cadence do not change model/data/RNG or LR schedule.
     for value in [&mut saved,&mut requested]{
-        if let Some(object)=value.as_object_mut(){object.remove("profile_phase_sync");object.remove("eval_interval");object.remove("output");}
+        // The phase may change at a resume (circuit-first, then joint), with a fresh schedule.
+        if let Some(object)=value.as_object_mut(){object.remove("profile_phase_sync");object.remove("eval_interval");object.remove("output");object.remove("phase");}
     }
     Ok(saved==requested)
 }
@@ -249,10 +331,10 @@ fn reset_selection_for_policy(state:&mut ResumeState,previous_policy:Option<&str
 fn loader_snapshot(loader:&Loader,path:&Path)->Result<Value,String> {
     let mut snapshot=loader.snapshot();snapshot.config.tokenizer_config=path.to_owned();serde_json::to_value(snapshot).map_err(|e|e.to_string())
 }
-fn validation(model:&RelationExtractor,config:&RelationExtractorConfig,network:&CountNetwork,examples:&[ProductionExample],
+fn validation(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[ProductionExample],
     tokenizer:&TokenizerFiles,device:&Device)->Result<Value,String> {
     let tokenizer=dre_text::SentencePieceTokenizer::from_model_bytes(&tokenizer.model_bytes).map_err(|e|e.to_string())?;
-    crate::eval::production_validation::extraction_validation(model,config,network,examples,tokenizer,device)
+    crate::eval::production_validation::extraction_validation(model,config,examples,tokenizer,device)
 }
 pub fn production_train(options:&ProductionOptions,stop_at_step:Option<usize>)->Result<(),String>{production_train_with_device(options,stop_at_step,gpu_device)}
 
@@ -270,7 +352,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
     let mut loader_config=options.loader_config();
     let load_phase=profile::phase("load_bundle",||device.clone());
     let mut selection_policy_transition=None;
-    let (config,mut model,tokenizer_files,tokenizer,mut state,mut count_network)=if latest.exists(){
+    let (mut config,mut model,tokenizer_files,tokenizer,mut state,momentum)=if latest.exists(){
         let bundle=load_bundle(&latest,&device).map_err(|e|e.to_string())?;
         let mut state=bundle.validated_resume.ok_or("native training bundle lacks validated resume state")?;
         let previous_output=state.recorded_options.get("output").and_then(Value::as_str)
@@ -283,11 +365,9 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         if !state.loader.is_null(){let mut saved:LoaderState=serde_json::from_value(state.loader).map_err(|e|e.to_string())?;
             relocate_loader_state(&mut saved,&loader_config,&previous_output,&options.output)?;
             state.loader=serde_json::to_value(saved).map_err(|e|e.to_string())?;}
-        if !bundle.manifest.files.iter().any(|entry|entry.file==COUNT_NETWORK_FILE) {
-            return Err(format!("training bundle lacks {COUNT_NETWORK_FILE}; convert it with convert_bundle current"));
-        }
-        let network=CountNetwork::load(&latest)?;
-        (bundle.config,bundle.model,bundle.tokenizer_files,bundle.tokenizer,state,network)
+        let states=bundle.model.denoiser.chain_circuit.states();
+        let momentum=CircuitMomentum::load(&latest,states,&plain)?;
+        (bundle.config,bundle.model,bundle.tokenizer_files,bundle.tokenizer,state,momentum)
     }else{
         let (files,tokenizer)=TokenizerFiles::read(&options.tokenizer).map_err(|e|e.to_string())?;
         if !options.trial&&tokenizer.vocab_size()!=131072{return Err("production requires the 131072-piece tokenizer; fixture models are trial-only".into());}
@@ -298,7 +378,9 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         config.denoiser.slot_chunk=options.slot_chunk;config.train.optimizer.learning_rate=options.learning_rate;
         config.train.optimizer.warmup_steps=options.warmup_steps;config.train.freeze_encoder=options.freeze_encoder;
         config.train.max_document_tokens=config.encoder.max_tokens;
-        config.train.sampling_seed=options.seed;device.seed(options.seed);
+        config.train.sampling_seed=options.seed;config.train.phase=options.phase;device.seed(options.seed);
+        // The fresh chain's stop law starts at the exhaustive documents' constant hazard (plan §B4).
+        config.denoiser.mean_facts=super::production_checkpoint::mean_exhaustive_facts(&config,&options.prepared_root,&tokenizer)?.0;
         let model=config.init(&device).map_err(|e|e.to_string())?;model.visit(&mut InitializeParameters);
         let state=ResumeState{version:1,next_step:0,total_steps:options.steps,elapsed_seconds:0.0,consumed_tokens:0,
             rng_seed:options.seed,accumulation:options.accumulation,batch_documents:options.batch_documents,batch_tokens:options.batch_tokens,
@@ -307,15 +389,20 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
             validation_identity:String::new(),validation_per_shard:options.validation_per_shard,
             recorded_options:serde_json::to_value(options).map_err(|e|e.to_string())?,tensor_transfer:None,
             nonfinite_gradient_retries:0,nonfinite_gradient_failures:0,failed_batch:None};
-        let network=CountNetwork::initial(crate::train::count_network::feature_width(&config),dre_relations::triplet_head::DOCUMENT_STATES,options.seed);
-        (config,model,files,tokenizer,state,network)
+        let momentum=CircuitMomentum::zeros(model.denoiser.chain_circuit.states(),&plain);
+        (config,model,files,tokenizer,state,momentum)
     };
     drop(load_phase);
-    config.validate().map_err(|e|e.to_string())?;
-    if count_network.input_width!=crate::train::count_network::feature_width(&config)||count_network.roots!=dre_relations::triplet_head::DOCUMENT_STATES {
-        return Err(format!("count network reads {} features over {} roots; the model has {} and {}",count_network.input_width,
-            count_network.roots,crate::train::count_network::feature_width(&config),dre_relations::triplet_head::DOCUMENT_STATES));
+    let mut phase_transition=None;
+    if config.train.phase!=options.phase {
+        // Circuit-first, then joint (plan §A3.4): the new phase starts its own warm-up and schedule.
+        phase_transition=Some(json!({"previous":config.train.phase,"current":options.phase,"schedule_start":state.next_step}));
+        config.train.phase=options.phase;config.train.optimizer.schedule_start=state.next_step;
     }
+    config.validate().map_err(|e|e.to_string())?;
+    // The circuit-first phase runs with the gates at zero (S2's LLaDA rows train no router).
+    if config.train.phase==TrainingPhase::CircuitFirst {model=closed_gates(model);}
+    let mut momentum=momentum;
     let mut checked_negatives=options.checked_training_negatives.as_ref()
         .map(|input|CheckedTrainingNegatives::load(input,&config)).transpose()?;
     let checked_negative_count=checked_negatives.as_ref().map_or(0,|input|input.assertions);
@@ -343,22 +430,21 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
     let mut metrics=OpenOptions::new().create(true).append(true).open(options.output.join("metrics.jsonl")).map_err(|e|e.to_string())?;
     let bundled_tokenizer=latest.join(TOKENIZER_CONFIG_FILE);
     state.loader=loader_snapshot(&loader,&bundled_tokenizer)?;
-    if !latest.exists(){save_production_bundle(&options.output,"latest",&model,&config,&tokenizer_files,&optimizer,&count_network,&state).map_err(|e|e.to_string())?;}
+    if !latest.exists(){save_production_bundle(&options.output,"latest",&model,&config,&tokenizer_files,&optimizer,&momentum,&state).map_err(|e|e.to_string())?;}
     log(&mut metrics,json!({"kind":"start","options":options,"step":state.next_step,"model":config.model,
         "validation_identity":state.validation_identity,"query_count":"next_power_of_two(max(256,ceil(T/2)))",
-        "loaded_checked_negative_assertions":checked_negative_count,
+        "loaded_checked_negative_assertions":checked_negative_count,"phase":config.train.phase,"phase_transition":phase_transition,
+        "schedule_start":config.train.optimizer.schedule_start,
         "intrinsic_circuit_optimizer":{"source_policy":crate::config::CIRCUIT_OPTIMIZER_POLICY,
-            "alpha":crate::config::CIRCUIT_DUAL_FLOW_ALPHA,"reach":CIRCUIT_REACH_POLICY,
-            "initial_reach":1,"transition_uses":4,"momentum":false,"ema":false,
-            "flow_normalization":"objective logical documents; physical microbatches summed without further averaging",
-            "neural_optimizer":"unchanged AdamW; global clip retains intrinsic signed-logit norm contribution only"},
+            "momentum":crate::config::CIRCUIT_FLOW_MOMENTUM,"momentum_updates":momentum.updates(),"step_rows":crate::config::CIRCUIT_STEP,
+            "flow_normalization":"n_d w(t) / (sum of n_d over the update); physical microbatches summed"},
+        "parameter_groups":{"network":"AdamW, schedule, weight decay, global clip","soft_mask":"AdamW 1e-2 after warm-up, outside the clip",
+            "gate_head":"AdamW 1e-3 after warm-up, outside the clip","intrinsic":"Eq.(9)"},
         "candidate_selection_policy":crate::config::CANDIDATE_SELECTION_POLICY,
         "selection_score_identity":state.selection_score_identity,
         "local_attention_radius":dre_attention::LOCAL_ATTENTION_RADIUS,"local_attention_policy":crate::config::LOCAL_ATTENTION_POLICY,
         "selection_policy_transition":selection_policy_transition,
-        "steps":dre_relations::triplet_head::TRIPLET_STEPS,"reverse":crate::config::REVERSE_POLICY,
-        "output_draws_per_slot":dre_relations::triplet_head::OUTPUT_DRAWS,
-        "matching_draws_per_slot":dre_relations::triplet_head::TRIPLET_DRAWS,"phase_file":phase_path,
+        "steps":dre_relations::triplet_head::TRIPLET_STEPS,"reverse":crate::config::REVERSE_POLICY,"phase_file":phase_path,
         "phase_sync":options.profile_phase_sync,"readback_count_unit":"wrapped logical host download calls"}))?;
     let started=Instant::now();let elapsed_before=state.elapsed_seconds;let mut checkpoint=Instant::now();
     while (options.train_indefinitely||state.next_step<state.total_steps)
@@ -385,16 +471,16 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         drop(planning_phase);
         let relation_inventory=model.prepare_relation_inventory(&tokenizer,&config.ontology.relations,&device)?;
         let mut retried=state.failed_batch.is_some();
-        let (grads,circuit_update,norm,group_norms,neural_norm,loss,denoising_values,tokens,slots,count_update)=loop{
+        let circuit_step=config.train.optimizer.circuit_step_at(config.train.phase,step,state.total_steps);
+        let (grads,circuit_update,next_momentum,norm,group_norms,loss,denoising_values,tokens,slots)=loop{
             let mut accumulated=GradientsParams::new();let mut circuit_flows=None;
             let mut loss=0.0;let mut tokens=0;let mut slots=0;
-            let mut count_update=CountUpdate::default();
             let mut denoising_values=[0.0f64;JOINT_METRIC_WIDTH];let mut objective_failure=None;
             for (micro,physical) in plans.iter().enumerate(){
                 let _micro_context=profile::phase_scope(Some(micro),None);
                 let micro_phase=profile::phase("microbatch",||device.clone());
                 recovery.enter(&hash,step,physical,&examples);device.seed(seed(state.rng_seed,step,micro));
-                match triplet_objective(&model,&config,&examples,physical,step,state.rng_seed,0,pad,&relation_inventory,&count_network,&device){
+                match triplet_objective(&model,&config,&examples,physical,step,state.rng_seed,0,pad,&relation_inventory,&device){
                     Ok(mut objective)=>{
                         write_phase_value(&phase_log,json!({"kind":"microbatch_objective_complete","step":step,"microbatch":micro,
                             "attempt":usize::from(retried)+1,"timing":objective.timing,"denoising_wall_seconds":objective.denoising_wall_seconds,
@@ -403,10 +489,8 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                             "shape":{"batch":physical.placement.len(),"tokens":physical.tokens,"queries":physical.slots_per_row}}))?;
                         loss+=f64::from(host(objective.total.inner())[0]);tokens+=objective.tokens;slots+=objective.slots;
                         accumulate_denoising_metrics(&mut denoising_values,&host(objective.denoising_metrics.inner()));
-                        count_update.merge(std::mem::take(&mut objective.count));
                         if let Some(flows)=objective.circuit_flows.take(){
-                            let states=model.denoiser.joint_circuit.initial_log_weights.val().dims()[0];
-                            if let Err(error)=accumulate_circuit_flows(&mut circuit_flows,flows,states){
+                            if let Err(error)=accumulate_flows(&mut circuit_flows,flows,model.denoiser.chain_circuit.states()){
                                 objective_failure=Some(error);recovery.leave();break;
                             }
                         }
@@ -432,24 +516,24 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                 }
                 check_phase_log(&phase_log)?;
             }
-            #[cfg(all(test,feature="cuda"))]
-            production_update_replay_tests::observe_before_clip(&model,&accumulated,circuit_flows.as_ref(),
-                step,&hash,&examples,&plans)?;
-            let (grads,norm,group_norms,neural_norm)={let _phase=profile::phase("gradient_norm_clip",||device.clone());
+            let (grads,norm,group_norms)={let _phase=profile::phase("gradient_norm_clip",||device.clone());
+                // Per-group pre-clip norms (module path to depth two), intrinsic adjoints included.
                 let group_norms=super::production_gradient::group_gradient_norms(&model,&accumulated);
-                let (grads,norm)=clip_neural_gradients(&model,&model.denoiser.joint_circuit,accumulated,config.train.optimizer.gradient_clip_norm,
-                    &model.denoiser.soft_mask_ids());
-                // Measurement only: the pre-clip norm without the signed intrinsic adjoints (those
-                // left `grads` above), recovered from the clipped neural gradients.
-                let neural_norm=super::production_gradient::global_gradient_norm(&model,&grads)
-                    /super::production_gradient::clip_scale(norm,config.train.optimizer.gradient_clip_norm);
-                #[cfg(all(test,feature="cuda"))]
-                production_update_replay_tests::observe_after_clip(&model,&grads,norm,config.train.optimizer.gradient_clip_norm)?;
+                let accumulated=if config.train.phase==TrainingPhase::CircuitFirst {
+                    retain_gradients(&model,accumulated,&circuit_first_parameters(&model))} else {accumulated};
+                let (grads,norm)=clip_neural_gradients(&model,&model.denoiser.chain_circuit,accumulated,
+                    config.train.optimizer.gradient_clip_norm,&unclipped_parameters(&model));
                 recovery.finish_gradient_clip(&model,&grads);
-                (grads,norm,group_norms,neural_norm)};
+                (grads,norm,group_norms)};
             if objective_failure.is_none()&&norm.is_finite()&&loss.is_finite(){
-                match prepare_circuit_update(&model.denoiser.joint_circuit,circuit_flows.as_ref(),crate::config::CIRCUIT_DUAL_FLOW_ALPHA){
-                    Ok(circuit_update)=>break(grads,circuit_update,norm,group_norms,neural_norm,loss,denoising_values,tokens,slots,count_update),
+                // Eq.(9) with Anemone momentum: fold this update's flows, step with the corrected ones.
+                let prepared=circuit_flows.as_ref().map(|flows|{
+                    let (next,corrected)=momentum.fold(flows);
+                    prepare_circuit_update(&model.denoiser.chain_circuit,&corrected,circuit_step).map(|update|(update,next))
+                }).transpose();
+                match prepared {
+                    Ok(Some((update,next)))=>break(grads,Some(update),Some(next),norm,group_norms,loss,denoising_values,tokens,slots),
+                    Ok(None)=>break(grads,None,None,norm,group_norms,loss,denoising_values,tokens,slots),
                     Err(error)=>objective_failure=Some(error),
                 }
             }
@@ -458,7 +542,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
             state.nonfinite_gradient_failures+=1;
             let reason=objective_failure.unwrap_or_else(||format!("non-finite triplet update loss={loss} gradient_norm={norm}"));
             state.failed_batch=Some(hash.clone());state.loader=serde_json::to_value(&before).map_err(|e|e.to_string())?;
-            save_production_bundle(&options.output,"latest",&model,&config,&tokenizer_files,&optimizer,&count_network,&state).map_err(|e|e.to_string())?;
+            save_production_bundle(&options.output,"latest",&model,&config,&tokenizer_files,&optimizer,&momentum,&state).map_err(|e|e.to_string())?;
             if retried||!options.retry_nonfinite_gradient_once{return Err(format!("{} {reason}",super::production_checkpoint::NONFINITE_GRADIENT_RETRY_EXHAUSTED));}
             state.nonfinite_gradient_retries+=1;retried=true;
             // The retry starts from the same memory as a first try: drop the failed attempt's buffers and
@@ -466,10 +550,12 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
             drop((grads,circuit_flows));device.memory_cleanup();
         };
         let rate=state.learning_rate(&config.train.optimizer,step);
+        let group_rates=set_group_rates(&config.train.optimizer,step,state.total_steps);
         {let _phase=profile::phase("optimizer",||device.clone());
-            model=circuit_update.apply(optimizer.step(rate,model,grads));recovery.finish_optimizer(&model);}
-        // H049: count-specific parameters step on this update's observed-event gradient only.
-        {let _phase=profile::phase("count_network.step",||device.clone());count_update.apply(&mut count_network)?;}
+            model=optimizer.step(rate,model,grads);
+            if let Some(update)=circuit_update {model=update.apply(model);}
+            recovery.finish_optimizer(&model);}
+        if let Some(next)=next_momentum {momentum=next;}
         // Return unused backing pages; model parameters and Adam moments remain live.
         device.memory_cleanup();
         state.next_step+=1;state.consumed_tokens+=tokens as u64;state.failed_batch=None;
@@ -479,18 +565,18 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         let update_seconds=step_started.elapsed().as_secs_f64();
         let cuda_memory=super::production_memory::cuda_memory_snapshot();
         let clip=config.train.optimizer.gradient_clip_norm;
-        log(&mut metrics,json!({"kind":"step","step":state.next_step,"loss":loss,"gradient_norm":norm,"gradient_group_norms":group_norms,
-            "neural_gradient_norm":neural_norm,"clip_scale":super::production_gradient::clip_scale(norm,clip),
-            "clip_scale_without_intrinsic":super::production_gradient::clip_scale(neural_norm,clip),"learning_rate":rate,
+        let circuit=&model.denoiser.chain_circuit;
+        log(&mut metrics,json!({"kind":"step","step":state.next_step,"phase":config.train.phase,"loss":loss,"gradient_norm":norm,
+            "gradient_group_norms":group_norms,"clip_scale":super::production_gradient::clip_scale(norm,clip),
+            "learning_rate":rate,"soft_mask_learning_rate":group_rates[SOFT_MASK_GROUP],"gate_learning_rate":group_rates[GATE_GROUP],
+            "circuit_step":circuit_step,"circuit_momentum_updates":momentum.updates(),
+            "stop_weight":{"initial":host(burn::tensor::activation::sigmoid(circuit.stop_initial.val().inner()))[0],
+                "state_mean":host(burn::tensor::activation::sigmoid(circuit.stop.val().inner()).mean())[0]},
             "tokens":tokens,"slots":slots,"consumed_tokens":state.consumed_tokens,"seconds":update_seconds,
             "logical_documents":examples.len(),"physical_microbatches":plans.len(),"optimizer_step":true,
-            "intrinsic_circuit_optimizer":{"source_policy":crate::config::CIRCUIT_OPTIMIZER_POLICY,
-                "alpha":crate::config::CIRCUIT_DUAL_FLOW_ALPHA,"reach":CIRCUIT_REACH_POLICY,
-                "initial_reach":1,"transition_uses":4,"momentum":false,"ema":false},
             "documents_per_second":examples.len() as f64/update_seconds,"tokens_per_second":tokens as f64/update_seconds,
             "timing_boundary":"loader through completed optimizer parameter buffers, unused-page cleanup and loader snapshot; excludes validation/checkpoint and step diagnostic readbacks",
             "denoising":denoising_report(&denoising_values),"memory":memory_snapshot(),"cuda_memory":cuda_memory,
-            "count":count_update.report(&count_network),
             "graph_interaction":host(model.denoiser.graph_interaction.val().inner()),
             "phase_timing":update_timing,
             "h2_endpoint_prior_strengths":host(Tensor::cat(model.mention_head.endpoint_prior_strengths()
@@ -500,30 +586,26 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         if validate{
             let _phase=profile::phase("validation",||device.clone());
             plain.seed(seed(state.rng_seed,state.next_step,usize::MAX));
-            let report=validation(&model.valid(),&config,&count_network,&heldout,&tokenizer_files,&plain)?;
+            let report=validation(&model.valid(),&config,&heldout,&tokenizer_files,&plain)?;
             let selection_score=report["selection_score"].as_f64().ok_or("validation report lacks numeric selection_score")?;
             let best=state.record_selection(selection_score);
             log(&mut metrics,json!({"kind":"validation","step":state.next_step,"selection_score":selection_score,"report":report}))?;
             if options.checked_diagnostics&&!checked.is_empty(){
                 let tokenizer=dre_text::SentencePieceTokenizer::from_model_bytes(&tokenizer_files.model_bytes).map_err(|error|error.to_string())?;
-                let report=crate::eval::production_validation::extraction_diagnostics(&model.valid(),&config,&count_network,&checked,
+                let report=crate::eval::production_validation::extraction_diagnostics(&model.valid(),&config,&checked,
                     tokenizer,crate::extract::ExtractionMode::ProposedEntities,&plain)?;
                 log(&mut metrics,json!({"kind":"checked_diagnostics","step":state.next_step,"report":report}))?;
             }
-            if best{save_production_bundle(&options.output,"best",&model,&config,&tokenizer_files,&optimizer,&count_network,&state).map_err(|e|e.to_string())?;}
+            if best{save_production_bundle(&options.output,"best",&model,&config,&tokenizer_files,&optimizer,&momentum,&state).map_err(|e|e.to_string())?;}
         }
         if last||checkpoint.elapsed().as_secs_f64()>=options.checkpoint_minutes*60.0
             ||options.checkpoint_steps.is_some_and(|interval|state.next_step%interval==0){
             let _phase=profile::phase("checkpoint.latest",||device.clone());
-            save_production_bundle(&options.output,"latest",&model,&config,&tokenizer_files,&optimizer,&count_network,&state).map_err(|e|e.to_string())?;checkpoint=Instant::now();
+            save_production_bundle(&options.output,"latest",&model,&config,&tokenizer_files,&optimizer,&momentum,&state).map_err(|e|e.to_string())?;checkpoint=Instant::now();
         }
     }
     state.elapsed_seconds=elapsed_before+started.elapsed().as_secs_f64();state.loader=loader_snapshot(&loader,&bundled_tokenizer)?;
-    #[cfg(all(test,feature="cuda"))]
-    let replay_save_phase=profile::phase("replay.final_native_save",||device.clone());
-    save_production_bundle(&options.output,"latest",&model,&config,&tokenizer_files,&optimizer,&count_network,&state).map_err(|e|e.to_string())?;
-    #[cfg(all(test,feature="cuda"))]
-    drop(replay_save_phase);
+    save_production_bundle(&options.output,"latest",&model,&config,&tokenizer_files,&optimizer,&momentum,&state).map_err(|e|e.to_string())?;
     log(&mut metrics,json!({"kind":"finish","step":state.next_step,"consumed_tokens":state.consumed_tokens,"best_f1":state.best_f1,
         "selection_score":state.latest_f1,"selection_score_identity":state.selection_score_identity,
         "memory_guard":memory_guard.checkpoint_requested(),"elapsed_seconds":state.elapsed_seconds}))?;
@@ -555,7 +637,7 @@ pub fn profile_microbatch(options:&ProductionOptions,batch:usize)->Result<Value,
         let latest=options.output.join("latest");
         let bundle={let _phase=profile::phase("load_bundle",||device.clone());
             load_bundle(&latest,&device).map_err(|error|error.to_string())?};
-        let config=bundle.config;let mut model=bundle.model;let count_network=CountNetwork::load(&latest)?;
+        let config=bundle.config;let mut model=bundle.model;
         if !config.train.freeze_encoder{return Err("profiling checkpoint must declare a frozen encoder".into());}
         model.encoder=model.encoder.set_require_grad(false);
         model.encoder_bank_projection=model.encoder_bank_projection.set_require_grad(false);
@@ -603,7 +685,7 @@ pub fn profile_microbatch(options:&ProductionOptions,batch:usize)->Result<Value,
             "optimizer_loaded":false,"optimizer_step":false,"checkpoint_write":false,"validation":false}))?;
         let relation_inventory=model.prepare_relation_inventory(&bundle.tokenizer,&config.ontology.relations,&device)?;
         device.seed(seed(options.seed,0,0));
-        let mut objective=triplet_objective(&model,&config,&examples,&physical,0,options.seed,0,pad,&relation_inventory,&count_network,&device)?;
+        let mut objective=triplet_objective(&model,&config,&examples,&physical,0,options.seed,0,pad,&relation_inventory,&device)?;
         let loss=f64::from(host(objective.total.inner())[0]);
         let values=host(objective.denoising_metrics.inner());
         let denoising_values:[f64;JOINT_METRIC_WIDTH]=std::array::from_fn(|index|f64::from(values[index]));
@@ -640,10 +722,6 @@ mod source_training;
 pub(crate) use source_training::{gold_likelihood,triplet_objective,triplet_plans};
 use source_training::{triplet_slot_count,JOINT_METRIC_WIDTH,denoising_report,
     denoising_values_report,accumulate_denoising_metrics};
-
-#[cfg(all(test,feature="cuda"))]
-#[path="production_update_replay_tests.rs"]
-mod production_update_replay_tests;
 
 #[cfg(test)]
 mod phase_telemetry_tests {

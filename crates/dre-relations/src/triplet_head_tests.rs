@@ -192,3 +192,67 @@ fn graph_messages_respect_documents(device:&Device) {
 }
 #[test]
 fn graph_messages_respect_documents_cube_cpu() {graph_messages_respect_documents(&Device::cpu());}
+
+/// T11: the attached pass's revealed fields carry no gradient on their potentials; hidden target
+/// fields do (S2 A.1 "gradients on observed evidence are masked").
+fn revealed_potentials_get_no_gradient(device:&Device) {
+    let device=device.clone().autodiff();
+    let fixture=fixture(&device);
+    let mut state=fixture.hidden.clone();state.reveal(0,0,1).unwrap();
+    let mut heads=fixture.run(&state).heads;
+    let leaf=|value:Tensor<3>|value.detach().require_grad();
+    heads.relation_log_potential=leaf(heads.relation_log_potential);
+    heads.endpoint_log_potential=heads.endpoint_log_potential.map(leaf);
+    let call=fixture.head.chain_circuit.call(&fixture.context,&heads,1.0);
+    let condition=state.to_chain_evidence(call.documents());
+    let mut target=condition.clone();
+    target[0].fields[0][1]=crate::chain_circuit::FieldEvidence::Values(vec![0]);
+    target[0].fields[1][0]=crate::chain_circuit::FieldEvidence::Values(vec![0]);
+    let gradients=call.event_nll(&target,&condition).sum().backward();
+    let relation=values(&heads.relation_log_potential.grad(&gradients).expect("relation potential gradient"));
+    assert!(relation[..LABELS].iter().all(|&g|g==0.0),"the revealed relation of slot 0 has no gradient: {relation:?}");
+    assert!(relation[LABELS..].iter().any(|&g|g!=0.0),"the hidden target relation of slot 1 learns");
+    let subject=values(&heads.endpoint_log_potential[0].grad(&gradients).expect("endpoint potential gradient"));
+    let width=fixture.context.none+1;
+    assert!(subject[..width].iter().any(|&g|g!=0.0),"the hidden target subject start of slot 0 learns");
+}
+#[test]
+fn revealed_potentials_get_no_gradient_cube_cpu() {revealed_potentials_get_no_gradient(&Device::cpu());}
+
+/// T10: on the toy chain, E_t[n w(t)(−log p(x₀^{M_t} | x_t))] by quadrature over t and exact
+/// enumeration over masks is at least −log p(x₀) (S2 App. E Eq.(17)–(21)), for an exhaustive
+/// document (five fields and END) and a partial one (five fields and the variable c).
+#[test]
+fn eq7_bounds_the_target_likelihood_on_the_toy_chain() {
+    use crate::chain_circuit::{ChainEvidence,FieldEvidence,GapConstraint,TupleSet};
+    use crate::chain_oracle::Toy;
+    let toy=Toy::random(7,2,2,1,3,2,false);
+    let fact=[1,0,1,1,0];
+    // Each variable adds its evidence to a document's evidence.
+    type Variable=Box<dyn Fn(&mut ChainEvidence)>;
+    for exhaustive in [true,false] {
+        let mut variables=(0..5).map(|field|Box::new(move |evidence:&mut ChainEvidence|
+            evidence.fields[0][field]=FieldEvidence::Values(vec![fact[field]])) as Variable).collect::<Vec<_>>();
+        variables.push(if exhaustive {Box::new(|evidence:&mut ChainEvidence|evidence.stopped_by=Some(1))} else {
+            let negative=TupleSet {relations:vec![2],subjects:vec![[0,0]],objects:vec![[1,1]]};
+            let gap=GapConstraint {facts:vec![TupleSet {relations:vec![1],subjects:vec![[0,1]],objects:vec![[1,0]]}],positions:vec![0]};
+            Box::new(move |evidence:&mut ChainEvidence|{evidence.absent=vec![negative.clone()];evidence.gap_constraint=Some(gap.clone());})
+        });
+        let n=variables.len();
+        let evidence=|revealed:&dyn Fn(usize)->bool|{let mut evidence=ChainEvidence::hidden(2);
+            for (index,variable) in variables.iter().enumerate() { if revealed(index) {variable(&mut evidence);} }
+            evidence};
+        let hidden=ChainEvidence::hidden(2);
+        let full=toy.log_mass(&evidence(&|_|true),&hidden);
+        // Mask terms grouped by size: Σ over masks of size k of −log p(x₀^M | x₀^{¬M}).
+        let mut by_size=vec![0.0;n+1];
+        for mask in 0..1usize<<n {
+            let condition=evidence(&|index|mask>>index&1==0);
+            by_size[mask.count_ones() as usize]+=toy.log_mass(&condition,&hidden)-full;
+        }
+        let points=4000;
+        let bound=(0..points).map(|index|{let t=(index as f64+0.5)/points as f64;
+            (1..=n).map(|k|t.powi(k as i32)*(1.0-t).powi((n-k) as i32)*by_size[k]).sum::<f64>()*n as f64/t}).sum::<f64>()/points as f64;
+        assert!(full.is_finite()&&bound>=-full-1e-6,"Eq.(7) bound {bound} below −log p(x₀) {}",-full);
+    }
+}

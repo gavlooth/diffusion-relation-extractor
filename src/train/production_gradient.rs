@@ -74,21 +74,45 @@ pub fn clip_gradients(model:&impl Module,mut grads:GradientsParams,max_norm:f64)
     (grads,norm)
 }
 
-/// Preserve the historical global norm, including the signed intrinsic-logit
-/// adjoints, solely to choose neural clipping's scale. Intrinsic parameters then
-/// leave the AdamW gradient inventory entirely; Eq9 consumes unclipped channels.
-/// `unclipped` (the soft-mask scalars) stay out of the norm and keep their gradient: under
-/// Adam a scalar's step does not depend on its gradient's scale until the gradient falls to
-/// Adam's ε, which a global clip scale of 1e-3 does to these scalars (2026-11-20, run-1).
-pub fn clip_neural_gradients(model:&impl Module,circuit:&dre_relations::joint_circuit::JointCircuit,
+/// The network group's global clip (plan §A3.3): the chain's intrinsic ω (ρ, W, s, s₀) leave the
+/// AdamW inventory first, as Eq.(9) consumes their unclipped flows; `unclipped` (the soft-mask
+/// scalars, κ and the gate head) stay out of the norm and keep their gradient. Under Adam a
+/// parameter's step does not depend on its gradient's scale until the gradient falls to Adam's ε,
+/// which a global clip scale of 1e-3 does to the scalars (2026-11-20, run-1).
+pub fn clip_neural_gradients(model:&impl Module,circuit:&dre_relations::chain_circuit::ChainCircuit,
     mut grads:GradientsParams,max_norm:f64,unclipped:&[burn::module::ParamId])
     ->(GradientsParams,f64) {
-    let held=unclipped.iter().filter_map(|&id|grads.remove::<1>(id).map(|grad|(id,grad))).collect::<Vec<_>>();
+    grads.remove::<1>(circuit.initial.id);grads.remove::<2>(circuit.transition.id);
+    grads.remove::<1>(circuit.stop.id);grads.remove::<1>(circuit.stop_initial.id);
+    struct Hold<'a> { grads:&'a mut GradientsParams,ids:&'a [burn::module::ParamId],held:GradientsParams }
+    impl ModuleVisitor for Hold<'_> {
+        fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {
+            if self.ids.contains(&param.id) { if let Some(grad)=self.grads.remove::<D>(param.id) {self.held.register(param.id,grad);} }
+        }
+    }
+    let mut hold=Hold{grads:&mut grads,ids:unclipped,held:GradientsParams::new()};model.visit(&mut hold);
+    let held=hold.held;
     let (mut grads,norm)=clip_gradients(model,grads,max_norm);
-    for (id,grad) in held {grads.register(id,grad);}
-    grads.remove::<1>(circuit.initial_log_weights.id);
-    grads.remove::<2>(circuit.transition_log_weights.id);
+    struct Restore<'a> { grads:&'a mut GradientsParams,held:GradientsParams }
+    impl ModuleVisitor for Restore<'_> {
+        fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {
+            if let Some(grad)=self.held.remove::<D>(param.id) {self.grads.register(param.id,grad);}
+        }
+    }
+    model.visit(&mut Restore{grads:&mut grads,held});
     (grads,norm)
+}
+
+/// Keep only the gradients of `keep` (the circuit-first phase trains the leaf projections only).
+pub fn retain_gradients(model:&impl Module,mut grads:GradientsParams,keep:&[burn::module::ParamId])->GradientsParams {
+    struct Retain<'a> { grads:&'a mut GradientsParams,keep:&'a [burn::module::ParamId] }
+    impl ModuleVisitor for Retain<'_> {
+        fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {
+            if !self.keep.contains(&param.id) {self.grads.remove::<D>(param.id);}
+        }
+    }
+    model.visit(&mut Retain{grads:&mut grads,keep});
+    grads
 }
 
 /// Failure-only attribution; never read back parameter-sized gradient buffers.

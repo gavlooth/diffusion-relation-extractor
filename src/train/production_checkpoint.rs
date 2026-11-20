@@ -19,49 +19,6 @@ pub const OPTIMIZER_INVENTORY_FILE: &str = "optimizer_inventory.json";
 pub const NONFINITE_GRADIENT_RETRY_EXHAUSTED: &str = "nonfinite gradient retry exhausted:";
 pub const INVALID_PROBABILITY_OUTPUT: &str = "invalid probability output:";
 
-#[derive(Clone)]
-struct LngramTableAdamW(AdamW);
-impl Optimizer for LngramTableAdamW {
-    type State<const D: usize> = <AdamW as Optimizer>::State<D>;
-    fn step<const D: usize>(&self, lr: f64, tensor: Tensor<D>, grad: Tensor<D>,
-        state: Option<Self::State<D>>) -> (Tensor<D>, Option<Self::State<D>>) {
-        self.0.step(lr * crate::config::LNGRAM_TABLE_LEARNING_RATE_MULTIPLIER, tensor, grad, state)
-    }
-    fn to_device<const D: usize>(state: Self::State<D>, device: &Device) -> Self::State<D> { AdamW::to_device(state, device) }
-}
-/// The soft-mask path's scalars, S1's six Eq.(3) scalars and the soft-evidence strengths κ
-/// (S1 App. B.1): the paper's constant rate, not the backbone's schedule, no weight decay. They
-/// joined the run late in its cosine decay (step 7992 of 10000), where the shared schedule left
-/// them ≈ 2.6 logits of travel in total; κ has the same O(1) range (2026-11-20).
-#[derive(Clone)]
-struct SoftMaskAdamW(AdamW, f64);
-impl Optimizer for SoftMaskAdamW {
-    type State<const D: usize> = <AdamW as Optimizer>::State<D>;
-    fn step<const D: usize>(&self, _scheduled: f64, tensor: Tensor<D>, grad: Tensor<D>,
-        state: Option<Self::State<D>>) -> (Tensor<D>, Option<Self::State<D>>) {
-        self.0.step(self.1, tensor, grad, state)
-    }
-    fn to_device<const D: usize>(state: Self::State<D>, device: &Device) -> Self::State<D> { AdamW::to_device(state, device) }
-}
-/// The soft-mask parameters of the denoiser (S1 Eq.(3) scalars per family and κ).
-static SOFT_MASK: LazyLock<ParamGroup> = LazyLock::new(|| ParamGroup::from_regex(
-    r"^denoiser\.(soft_mask_relation\.[0-2]|soft_mask_endpoint\.[0-2]|soft_evidence)$"
-).expect("soft-mask parameter paths"));
-/// Install parameter groups before loading moments, so a native resume preserves every clock.
-pub fn production_optimizer(config: &crate::config::OptimizerConfig) -> ModuleOptimizer {
-    let adam = AdamWConfig::new().with_beta_1(config.beta_1 as f32).with_beta_2(config.beta_2 as f32)
-        .with_epsilon(config.epsilon as f32).with_weight_decay(config.weight_decay as f32);
-    let optimizer = adam.init();
-    let optimizer = optimizer.with_group((*SOFT_MASK).clone(), SoftMaskAdamW(adam.clone().with_weight_decay(0.0).build(),
-        config.soft_mask_learning_rate), None);
-    if !config.lngram_tables_reference_rule { return optimizer; }
-    static TABLES: LazyLock<ParamGroup> = LazyLock::new(|| ParamGroup::from_regex(
-        r"^encoder\.backbone\.stages\.[0-9]+\.operator\.Lngram\.tables\.[0-9]+\.weight$"
-    ).expect("Lngram parameter paths"));
-    optimizer.with_group((*TABLES).clone(),
-        LngramTableAdamW(adam.with_weight_decay(crate::config::LNGRAM_TABLE_WEIGHT_DECAY as f32).build()), None)
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ResumeState {

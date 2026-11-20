@@ -1,45 +1,40 @@
-//! The soft-masked diffusion objective (docs/soft_masked_diffusion_design.md §B3–§B6): frozen
-//! alias completion, the masked forward state x_j of one drawn time per document, S1's two-pass
-//! soft mask, and the step bound K·[-log P(x_0,R_j | x_j, m)] + log r on exhaustive and partial
-//! documents. Unlabelled slots stay hidden throughout and are never completed, drawn or scored.
+//! The training objective of the faithful head (`docs/faithful_head_plan.md` §A1.7, §A3):
+//! S2 Eq.(7) over every hidden target variable with the weight n_d·w(t), t continuous, inside S1's
+//! two passes, on one chain per document over all its slots.
+//!
+//! Per document: the labelled facts are placed at slots, and each fact's alternative chosen, by
+//! one exact draw from the all-hidden circuit's posterior of the labelled-subsequence event with
+//! the known negatives absent (plan §A1.7; exhaustive documents keep slots 0..L−1, where C = L is
+//! observed). The target variables x₀ are those facts' five fields plus END at L (exhaustive) or
+//! the variable c "every gap avoids the next labelled fact and every slot avoids the negatives"
+//! (partial). Each is hidden with probability t. A detached first pass at x_t gives the top-3 soft
+//! mask with probability p_sm (S1 Algorithm 1) and one joint draw; the query of the attached pass
+//! shows each hidden target field's own draw with probability 1 − t, while the circuit keeps the
+//! field hidden and scores its gold value (decision 19). The loss is
+//! Σ_d n_d w(t_d)(−log p(x₀^{M_t} | x_t)) / Σ_d n_d with revealed potentials gradient-masked by the
+//! chain; its Eq.(9) flows go to the intrinsic weights. Two more terms, on parameters of their
+//! own: the span prior's Bernoulli likelihood of every scored interval with the gold mentions as
+//! positives (S0 §8.1 L_span), and the same-entity linker.
 use super::*;
-use burn::tensor::Bool;
 use std::collections::{BTreeMap, BTreeSet};
-use dre_relations::joint_circuit::{JointGoldEvents,LogCircuitFlows};
-use dre_relations::pointer::{SourcePointerContext, SourcePointerDocument};
-use dre_relations::triplet::match_triplet_costs;
-use dre_relations::triplet::{RawSpan, TripletCandidate, TripletValue};
+use dre_relations::chain_circuit::{ChainEvidence,ChainUniforms,FieldEvidence,GapConstraint,TupleSet,CHAIN_FIELDS};
 use dre_relations::field_state::{FieldAssignment,FieldReference,MaskedState};
-use crate::extract::DuplicateRow;
-use crate::train::count_network::{CountNetwork,pooled_document_features};
-use crate::counted::{CountedFrame,DocumentCount,SetSize,SetSource,SlotSets,count_inputs};
-use dre_relations::count_node::{CountEvent,CountInputs};
-#[path = "production_count.rs"]
-mod count;
-use count::CountTerm;
+use dre_relations::joint_circuit::RelationDomains;
+use dre_relations::pointer::{PointerEndpoint,SourcePointerContext,SourcePointerDocument};
+use dre_relations::span_prior::SpanInterval;
+use dre_relations::triplet::indexed_uniform;
+use dre_relations::triplet_head::SoftMask;
+use dre_relations::{SlotPlan,SlotTensors};
 
-
-#[derive(Clone, Copy)]
-enum GradientLifecycle {
-    Streaming,
-    #[cfg(test)]
-    Retained,
-}
-
-impl GradientLifecycle {
-    fn streaming(self) -> bool {
-        match self {
-            Self::Streaming => true,
-            #[cfg(test)]
-            Self::Retained => false,
-        }
-    }
-}
-
-fn log_union(values: Tensor<1>) -> Tensor<1> {
-    let maximum = values.clone().max().detach();
-    (values - maximum.clone()).exp().sum().log() + maximum
-}
+/// Indexed streams (`indexed_uniform` channels).
+const TIME_PURPOSE: usize = 40;
+const SOFT_MASK_PURPOSE: usize = 41;
+const ALIGNMENT_PURPOSE: usize = 42;
+const REVEAL_PURPOSE: usize = 44;
+const OWN_DRAW_PURPOSE: usize = 45;
+const SHOW_PURPOSE: usize = 46;
+/// S2 Table 5 "Inv.-mask weighting 10⁻²": w(t) = 1/max(t, 10⁻²).
+const INVERSE_MASK_FLOOR: f64 = 1e-2;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct RawAlternative {
@@ -51,15 +46,19 @@ struct RawAlternative {
 struct GoldTriplet {
     label: usize,
     alternatives: Vec<RawAlternative>,
-    evidence: Vec<(usize, usize)>,
 }
 impl GoldTriplet {
-    /// The first alternative in source order (subject start, subject end, object start, object end
-    /// token, then byte offsets): the fixed gold value of the extraction-side gold diagnostics.
-    fn representative(&self) -> FieldAssignment {
-        let alternative = &self.alternatives[0];
-        FieldAssignment { relation: self.label, endpoints: std::array::from_fn(|field| dre_relations::PointerEndpoint {
-            token: alternative.tokens[field + 1], byte_offset: alternative.bytes[field] }) }
+    /// The fact as a chain tuple set: its relation × every subject token pair × every object
+    /// token pair (mention alternatives factorise at the s₁ → o₀ edge).
+    fn tuple_set(&self) -> TupleSet {
+        let subjects = self.alternatives.iter().map(|value| [value.tokens[1], value.tokens[2]]).collect::<BTreeSet<_>>();
+        let objects = self.alternatives.iter().map(|value| [value.tokens[3], value.tokens[4]]).collect::<BTreeSet<_>>();
+        TupleSet { relations: vec![self.label], subjects: subjects.into_iter().collect(), objects: objects.into_iter().collect() }
+    }
+    /// The raw alternative at a drawn token tuple (the first in source order); the drawn event
+    /// (tokens and these bytes) is a sub-event of the fact, so its likelihood bounds the fact's.
+    fn at(&self, tokens: [usize; CHAIN_FIELDS]) -> Option<&RawAlternative> {
+        self.alternatives.iter().find(|value| value.tokens == tokens)
     }
 }
 
@@ -69,79 +68,12 @@ struct Document {
     row: usize,
     document: usize,
     first_token: usize,
-    queries: std::ops::Range<usize>,
-}
-
-/// Canonical token events, each carrying a coherent union of conditional byte events.
-/// Different byte aliases inside one token are not lost by JointGoldEvents' token deduplication.
-#[derive(Default, Clone, Serialize)]
-struct RawEvents {
-    owners: Vec<i64>,
-    values: Vec<i64>,
-    groups: Vec<i64>,
-    known: Vec<bool>,
-    bytes: Vec<Vec<[usize; 4]>>,
-    group_count: usize,
-    byte_alias_count: usize,
-}
-
-#[derive(Clone)]
-struct CanonicalRawAlternative {
-    tokens: [usize; 5],
-    bytes: Vec<[usize; 4]>,
-}
-
-/// Field masks in circuit order R, SS, SE, OS, OE.
-const COMPLETE_EVENT: [bool; 5] = [true; 5];
-const RELATION_ONLY_EVENT: [bool; 5] = [true, false, false, false, false];
-
-impl RawEvents {
-    /// Project alternatives onto the known fields; unknown token and byte coordinates become zero.
-    /// Byte alternatives sharing one projected token tuple form one union. An event without a
-    /// known endpoint carries no byte alternative.
-    fn projected_alternatives(alternatives: &[RawAlternative], known: [bool; 5]) -> impl Iterator<Item=CanonicalRawAlternative> {
-        assert!(!alternatives.is_empty());
-        let endpoint_known = known[1..].iter().any(|&value| value);
-        let mut tokens = BTreeMap::<[usize; 5], BTreeSet<[usize; 4]>>::new();
-        for alternative in alternatives {
-            let key = std::array::from_fn(|field| if known[field] { alternative.tokens[field] } else { 0 });
-            let bytes = std::array::from_fn(|field| if known[field + 1] { alternative.bytes[field] } else { 0 });
-            tokens.entry(key).or_default().insert(bytes);
-        }
-        tokens.into_iter().map(move |(tokens, bytes)| CanonicalRawAlternative {
-            tokens, bytes: if endpoint_known { bytes.into_iter().collect() } else { Vec::new() },
-        })
-    }
-
-    fn push_canonical(&mut self, owner: usize, alternatives: impl IntoIterator<Item=CanonicalRawAlternative>, known: [bool; 5]) {
-        for alternative in alternatives {
-            self.owners.push(owner as i64);
-            self.values.extend(alternative.tokens.map(|value| value as i64));
-            self.groups.push(self.group_count as i64);
-            self.byte_alias_count += alternative.bytes.len();
-            self.bytes.push(alternative.bytes);
-        }
-        self.known.extend(known);
-        self.group_count += 1;
-    }
-
-    fn push(&mut self, owner: usize, alternatives: &[RawAlternative], empty: bool) {
-        let known = if empty { RELATION_ONLY_EVENT } else { COMPLETE_EVENT };
-        self.push_canonical(owner, Self::projected_alternatives(alternatives, known), known);
-    }
-
-    fn tensors(&self, device: &Device) -> JointGoldEvents {
-        JointGoldEvents::from_host(self.owners.clone(), self.values.clone(), self.groups.clone(),
-            self.known.clone(), self.group_count, device)
-    }
 }
 
 /// Distinct positive gold identities `[subject entity, object entity, label]` in the fixed source
-/// order of the gold facts (review finding 6): first subject mention, first object mention (byte
-/// start, then end), the native predicate ID, then the complete sorted mention lists and the entity
-/// indices as the final tie-break. The order reads only the record, never model weights or packing.
-/// Gold fact i takes prefix slot i. On a partial document the labelled facts are one ordered
-/// subsequence of the complete sorted set with unknown gaps, not its prefix.
+/// order of the gold facts (`true_soft_diffusion_design.md` §24.1): first subject mention, first
+/// object mention (byte start, then end), the native predicate ID, then the complete sorted
+/// mention lists and the entity indices. The order reads only the record.
 fn gold_identities(example: &ProductionExample, config: &RelationExtractorConfig) -> Result<Vec<[usize; 3]>, String> {
     let record = &example.record;
     let mentions = |entity: usize| record.entities.get(entity).map(|entity| {
@@ -163,20 +95,20 @@ fn gold_identities(example: &ProductionExample, config: &RelationExtractorConfig
     Ok(ordered.into_iter().map(|(_, identity)| identity).collect())
 }
 
+/// Token pairs of every legal source representation of one entity's mentions.
+fn entity_pairs(context: &SourcePointerContext, document: &Document, entity: &crate::data::Entity) -> BTreeSet<[PointerEndpoint; 2]> {
+    entity.mentions.iter().flat_map(|mention| context.span_endpoints(document.row, document.document, mention.start, mention.end)).collect()
+}
+
 fn gold_triplets(example: &ProductionExample, config: &RelationExtractorConfig,
-    context: &SourcePointerContext, document: &Document) -> Result<Vec<GoldTriplet>, String> {
+    context: &SourcePointerContext, document: &Document, slots: usize) -> Result<Vec<GoldTriplet>, String> {
     let mut gold = Vec::new();
     for [subject_entity, object_entity, label] in gold_identities(example, config)? {
-        let mut spans = [BTreeSet::new(), BTreeSet::new()];
-        for (role, entity) in [subject_entity, object_entity].into_iter().enumerate() {
-            let entity = example.record.entities.get(entity)
-                .ok_or_else(|| format!("gold endpoint outside entity inventory in {}", example.record.id))?;
-            for mention in &entity.mentions {
-                spans[role].extend(context.span_endpoints(document.row, document.document, mention.start, mention.end));
-            }
-        }
+        let entity = |index: usize| example.record.entities.get(index)
+            .ok_or_else(|| format!("gold endpoint outside entity inventory in {}", example.record.id));
+        let (subjects, objects) = (entity_pairs(context, document, entity(subject_entity)?), entity_pairs(context, document, entity(object_entity)?));
         let mut alternatives = BTreeSet::new();
-        for subject in &spans[0] { for object in &spans[1] {
+        for subject in &subjects { for object in &objects {
             let endpoints = [subject[0], subject[1], object[0], object[1]];
             alternatives.insert(RawAlternative {
                 tokens: [label, endpoints[0].token, endpoints[1].token, endpoints[2].token, endpoints[3].token],
@@ -187,102 +119,89 @@ fn gold_triplets(example: &ProductionExample, config: &RelationExtractorConfig,
             return Err(format!("gold triplet ({},{},{}) has no exact source representation in {}; refusing to drop a positive",
                 subject_entity, object_entity, label, example.record.id));
         }
-        let evidence = example.gold.iter().filter(|gold| gold.subject == subject_entity
-            && gold.object == object_entity && gold.label == label).filter_map(|gold| gold.evidence)
-            .map(|span| (document.first_token + span.start, document.first_token + span.end - 1))
-            .collect::<BTreeSet<_>>().into_iter().collect();
-        gold.push(GoldTriplet { label,
-            alternatives: alternatives.into_iter().collect(), evidence });
+        gold.push(GoldTriplet { label, alternatives: alternatives.into_iter().collect() });
     }
-    if gold.len() > document.queries.len() {
-        return Err(format!("gold triplet capacity overflow in {}: {} positives exceed {} slots",
-            example.record.id, gold.len(), document.queries.len()));
+    if gold.len() > slots {
+        return Err(format!("gold triplet capacity overflow in {}: {} positives exceed {} slots", example.record.id, gold.len(), slots));
     }
     Ok(gold)
 }
 
-fn match_complete_costs(costs: &[Vec<f64>]) -> Result<Vec<usize>, String> {
-    let slots = costs.first().map_or(0, Vec::len);
-    let matching = match_triplet_costs(costs, slots)?;
-    if !matching.unmatched_gold.is_empty() { return Err("gold triplet capacity overflow during matching".into()); }
-    let mut assignments = vec![0; costs.len()];
-    for (slot, gold) in matching.matches { assignments[gold] = slot; }
-    Ok(assignments)
+/// Only exhaustive inventories fix the document's whole fact set (C = L).
+pub(crate) fn exhaustive_source(source: &str) -> bool { source == "redocred" }
+
+/// Whether a partial document has known false tuples: source judgements of annotated pairs or
+/// checked negatives (plan §A1.7 𝒩, decision 14).
+fn has_negatives(example: &ProductionExample, config: &RelationExtractorConfig) -> bool {
+    if exhaustive_source(&example.record.source) { return false; }
+    if example.checked_negatives.as_ref().is_some_and(|tuples| !tuples.is_empty()) { return true; }
+    let record = &example.record;
+    record.relations.iter().any(|relation| config.ontology.labels.iter().any(|label|
+        record.relation_judgement(relation.subject, relation.object, label) == Some(false)))
 }
 
-/// Only exhaustive inventories establish that every spare latent slot is EMPTY.
-/// A rated pair in a partial source is not an exhaustive negative document inventory.
-fn unmatched_empty_known(source: &str) -> bool { source == "redocred" }
-
-/// H049 (design §23): gold facts on the prefix in source order; event i is gold fact i on prefix
-/// slot i, at `owner(i)`.
-fn push_prefix_events(events: &mut RawEvents, gold: &[GoldTriplet], owner: impl Fn(usize) -> usize) {
-    for (slot, target) in gold.iter().enumerate() { events.push(owner(slot), &target.alternatives, false); }
+/// n_d of S2 App. E for one document: the labelled facts' fields, plus END at L on an exhaustive
+/// document with free capacity, plus c on a partial document with labelled facts or negatives.
+fn target_variables(example: &ProductionExample, config: &RelationExtractorConfig) -> Result<usize, String> {
+    let facts = gold_identities(example, config)?.len();
+    let extra = if exhaustive_source(&example.record.source) { usize::from(facts < triplet_slot_count(example)) }
+        else { usize::from(facts > 0 || has_negatives(example, config)) };
+    Ok(5 * facts + extra)
 }
 
-/// One document's gold event B: C >= L and slot i in gold fact i's event for i < L; an
-/// exhaustive inventory also fixes C = L.
-fn gold_event(capacity: usize, prefix: Vec<Vec<f64>>, exhaustive: bool) -> CountEvent {
-    let facts = prefix.len();
-    CountEvent { min: facts, max: if exhaustive { facts } else { capacity }, prefix }
+/// Scored intervals of one document of `tokens` tokens under the span prior's width limit.
+fn scored_intervals(tokens: usize, max_width: usize) -> usize {
+    (0..tokens).map(|start| max_width.min(tokens - start)).sum()
 }
 
-/// The raw tuple of one canonical assignment (relation, then endpoint tokens and byte offsets).
-fn raw_alternative(value: &FieldAssignment) -> RawAlternative {
-    RawAlternative { tokens: [value.relation, value.endpoints[0].token, value.endpoints[1].token,
-        value.endpoints[2].token, value.endpoints[3].token], bytes: value.endpoints.map(|endpoint| endpoint.byte_offset) }
-}
-
-/// Host f32 values `[rows * width]` as f64 rows.
-fn host_rows(values: Vec<f32>, width: usize) -> Vec<Vec<f64>> {
-    values.chunks_exact(width).map(|row| row.iter().map(|&value| f64::from(value)).collect()).collect()
-}
-
-
-/// Deterministic sparse local improvement of the coupled primary assignment objective.
-/// Every target retains its current slot and tries four best other unary slots,
-/// including swaps with their occupants. This is local search, not global optimality.
-/// Scores and latent-root event terms are cached once; trials perform no device work.
-fn improve_assignment(costs: &[Vec<f64>], mut assignment: Vec<usize>,
-    objective: impl Fn(&[usize]) -> f64) -> Vec<usize> {
-    let feasible = costs.iter().map(|row| {
-        let mut slots = (0..row.len()).collect::<Vec<_>>();
-        slots.sort_by(|&a, &b| row[a].total_cmp(&row[b]).then(a.cmp(&b)));
-        slots.truncate(5);
-        slots
-    }).collect::<Vec<_>>();
-    let mut value = objective(&assignment);
-    let mut trial = assignment.clone();
-    loop {
-        let mut best = None;
-        let mut best_value = value;
-        for target in 0..assignment.len() {
-            for &slot in feasible[target].iter().filter(|&&slot| slot != assignment[target]).take(4) {
-                trial.clone_from(&assignment);
-                if let Some(other) = assignment.iter().position(|&used| used == slot) {
-                    trial[other] = assignment[target];
-                }
-                trial[target] = slot;
-                let candidate = objective(&trial);
-                if candidate.is_finite() && candidate < best_value - 1e-10 * (1.0 + best_value.abs()) {
-                    best_value = candidate;
-                    best = Some(trial.clone());
-                }
+/// Known false tuples of a partial document as chain tuple sets, never overlapping a labelled
+/// fact: source judgements of annotated entity pairs (unambiguous mentions only) as
+/// relation × subject pairs × object pairs, and checked negatives by raw span.
+fn absent_sets(example: &ProductionExample, config: &RelationExtractorConfig, context: &SourcePointerContext,
+    document: &Document, gold: &[GoldTriplet]) -> Result<Vec<TupleSet>, String> {
+    if exhaustive_source(&example.record.source) { return Ok(Vec::new()); }
+    let record = &example.record;
+    let mut owners = BTreeMap::<(usize, usize), BTreeSet<usize>>::new();
+    for (entity, value) in record.entities.iter().enumerate() {
+        for mention in &value.mentions { owners.entry((mention.start, mention.end)).or_default().insert(entity); }
+    }
+    let token_pairs = |start: usize, end: usize| context.span_endpoints(document.row, document.document, start, end)
+        .into_iter().map(|pair| [pair[0].token, pair[1].token]).collect::<BTreeSet<_>>();
+    let unambiguous = |entity: usize| record.entities[entity].mentions.iter()
+        .filter(|mention| owners[&(mention.start, mention.end)].len() == 1)
+        .flat_map(|mention| token_pairs(mention.start, mention.end)).collect::<BTreeSet<_>>();
+    let mut sets = Vec::new();
+    let pairs = record.relations.iter().map(|relation| (relation.subject, relation.object)).collect::<BTreeSet<_>>();
+    for (subject, object) in pairs {
+        for label in 0..config.ontology.labels.len() {
+            if label == config.no_relation_label() || !crate::schema_domain::relation_target(config, &example.output_schema, label)? { continue; }
+            let native = crate::schema_domain::native_label(config, &example.output_schema, label)?;
+            if record.relation_judgement(subject, object, native) != Some(false) { continue; }
+            sets.push(TupleSet { relations: vec![label], subjects: unambiguous(subject).into_iter().collect(),
+                objects: unambiguous(object).into_iter().collect() });
+        }
+    }
+    if let Some(tuples) = &example.checked_negatives {
+        let mut grouped = BTreeMap::<(usize, (usize, usize)), BTreeSet<[usize; 2]>>::new();
+        for &[subject_start, subject_end, object_start, object_end, label] in tuples.iter() {
+            grouped.entry((label, (subject_start, subject_end))).or_default().extend(token_pairs(object_start, object_end));
+        }
+        for ((label, (start, end)), objects) in grouped {
+            sets.push(TupleSet { relations: vec![label], subjects: token_pairs(start, end).into_iter().collect(), objects: objects.into_iter().collect() });
+        }
+    }
+    // 𝒩 and every labelled fact are disjoint (plan §A1.7): a negative's subject pairs that meet a
+    // fact of its relation whose object pairs it also meets are dropped.
+    for set in &mut sets {
+        for fact in gold.iter().map(GoldTriplet::tuple_set).filter(|fact| fact.relations == set.relations) {
+            if set.objects.iter().any(|pair| fact.objects.contains(pair)) {
+                set.subjects.retain(|pair| !fact.subjects.contains(pair));
             }
         }
-        let Some(improved) = best else { return assignment; };
-        assignment = improved;
-        value = best_value;
     }
+    sets.retain(|set| !set.subjects.is_empty() && !set.objects.is_empty());
+    Ok(sets)
 }
-
-fn host_log_union(values: impl Iterator<Item=f64> + Clone) -> f64 {
-    let maximum = values.clone().fold(f64::NEG_INFINITY, f64::max);
-    if !maximum.is_finite() { return maximum; }
-    maximum + values.map(|value| (value - maximum).exp()).sum::<f64>().ln()
-}
-
-
 
 fn source_key(example: &ProductionExample, step: usize, occurrence: usize, seed: u64) -> u64 {
     use sha2::{Digest, Sha256};
@@ -295,526 +214,74 @@ fn source_key(example: &ProductionExample, step: usize, occurrence: usize, seed:
     u64::from_le_bytes(hash.finalize()[..8].try_into().expect("SHA-256 prefix"))
 }
 
-/// One drawn time j per document (uniform on 1..=K, weight K) and the soft-mask coin: the
-/// attached pass reads a first pass's soft mask with probability p_sm (S1 Algorithm 1), never at
-/// j = K, where every field is hidden and extraction's first call has no soft input either.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct TrainingDraw {
-    target: usize,
+fn uniforms(seed: u64, keys: &[u64], slots: &[usize], purpose: usize) -> ChainUniforms {
+    ChainUniforms { documents: keys.iter().zip(slots).map(|(&key, &slots)| (0..ChainUniforms::per_document(slots))
+        .map(|index| f64::from(indexed_uniform(seed, key, 0, index, 0, purpose))).collect()).collect() }
+}
+
+/// The canonical boundary a drawn token shows in the query: the token's first legal offset for a
+/// start field, its last for an end field, NONE as itself.
+fn drawn_endpoint(context: &SourcePointerContext, row: usize, field: usize, token: usize) -> PointerEndpoint {
+    if token == context.none { return PointerEndpoint { token, byte_offset: 0 }; }
+    let offsets = &context.token_offsets[row][token].as_ref().expect("drawn token is a source token").valid_offsets;
+    let byte_offset = if field % 2 == 1 { offsets[0] } else { *offsets.last().expect("a token has a legal offset") };
+    PointerEndpoint { token, byte_offset }
+}
+
+/// One document's training state.
+struct DocumentDraw {
+    /// Chain positions of the labelled facts and each fact's gold tuple at its drawn alternative.
+    positions: Vec<usize>,
+    alternatives: Vec<RawAlternative>,
+    /// Hidden flags of the 5L fields, then of the extra variable (END or c) if present.
+    hidden: Vec<bool>,
+    extra: bool,
+    time: f64,
     soft_mask: bool,
 }
 
-/// Indexed streams (`dre_relations::triplet::indexed_uniform` channels).
-const TIME_PURPOSE: usize = 40;
-const SOFT_MASK_PURPOSE: usize = 41;
-const COMPLETION_PURPOSE: usize = 42;
-const COMPLETION_SLOT_PURPOSE: usize = 43;
-const REVEAL_PURPOSE: usize = 44;
+/// The full slot set of every document: logical slots 0..Q_d, one chain each.
+struct TrainingSlots { plan: SlotPlan, slots: SlotTensors, context: SourcePointerContext, domains: RelationDomains, reference: FieldReference }
 
-/// Uniform on 1..=`steps` by rejection from the 24-bit indexed uniform.
-fn uniform_step(seed: u64, key: u64, slot: usize, field: usize, purpose: usize, steps: usize) -> usize {
-    use dre_relations::triplet::indexed_uniform;
-    let range = 1usize << 24;
-    let limit = range - range % steps;
-    (0..).find_map(|sample| {
-        let value = (indexed_uniform(seed, key, slot, field, sample, purpose) * range as f32) as usize;
-        (value < limit).then_some(1 + value % steps)
-    }).expect("rejection sampling terminates")
-}
-
-/// Separate indexed streams make time and soft-mask choices independent of packing and padding.
-fn training_draws(documents: &[Document], keys: &[Vec<u64>], seed: u64, soft_mask_probability: f64) -> Vec<TrainingDraw> {
-    use dre_relations::triplet::indexed_uniform;
-    let steps = dre_relations::triplet_head::TRIPLET_STEPS;
-    documents.iter().map(|document| {
-        let key = keys[document.row][document.document];
-        let target = uniform_step(seed, key, 0, 0, TIME_PURPOSE, steps);
-        let soft_mask = target < steps && f64::from(indexed_uniform(seed, key, 0, 0, 0, SOFT_MASK_PURPOSE)) < soft_mask_probability;
-        TrainingDraw { target, soft_mask }
-    }).collect()
-}
-
-/// One document under the masked forward process at time j (design §B3): every field of the
-/// gold slots 0..facts has a reveal time u uniform on 1..=K and is revealed in x_j iff u > j and
-/// revealed by the step j -> j-1 iff u = j. On an exhaustive document the EMPTY slots above the
-/// facts are drawn lazily up to the first with a revealed field, `upper` (C <= upper is then
-/// known; every slot above it is implied EMPTY); `empty_step` is the first EMPTY slot below or at
-/// it with a field revealed by the step. A partial document's slots >= facts stay hidden.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct MaskedDocument {
-    /// x_j's revealed fields of slots 0..facts.
-    revealed: Vec<[bool; 5]>,
-    /// R_j of slots 0..facts.
-    step: Vec<[bool; 5]>,
-    /// The first EMPTY slot with a revealed field, and its revealed fields.
-    upper: Option<(usize, [bool; 5])>,
-    empty_step: Option<usize>,
-}
-impl MaskedDocument {
-    fn draw(time: impl Fn(usize, usize) -> usize, facts: usize, exhaustive: bool, capacity: usize, j: usize) -> Self {
-        let fields = |slot: usize| -> [usize; 5] { std::array::from_fn(|field| time(slot, field)) };
-        let (mut revealed, mut step) = (Vec::with_capacity(facts), Vec::with_capacity(facts));
-        for slot in 0..facts {
-            let times = fields(slot);
-            revealed.push(times.map(|u| u > j));
-            step.push(times.map(|u| u == j));
-        }
-        let (mut upper, mut empty_step) = (None, None);
-        if exhaustive {
-            for slot in facts..capacity {
-                let times = fields(slot);
-                if empty_step.is_none() && times.contains(&j) { empty_step = Some(slot); }
-                if times.iter().any(|&u| u > j) { upper = Some((slot, times.map(|u| u > j))); break; }
-            }
-        }
-        Self { revealed, step, upper, empty_step }
-    }
-    /// Rows: the logical prefix through the last gold slot with a revealed field.
-    fn rows(&self) -> usize { self.revealed.iter().rposition(|fields| fields.contains(&true)).map_or(0, |slot| slot + 1) }
-    /// Slots the attached set holds: the gold slots and the upper limit's slot.
-    fn size(&self) -> usize { self.revealed.len().max(self.upper.map_or(0, |(slot, _)| slot + 1)).max(1) }
-    fn step_fields(&self) -> usize {
-        self.step.iter().flatten().filter(|&&value| value).count()
-    }
-    fn revealed_fields(&self) -> usize { self.revealed.iter().flatten().filter(|&&value| value).count() }
-    /// The step's event in count-node terms: R_j slots of the positive prefix, and C <= empty_step.
-    fn term(&self, row: usize, document: usize, log_r: f64, exhaustive: bool) -> CountTerm {
-        let positive = self.step.iter().rposition(|fields| fields.contains(&true)).map_or(0, |slot| slot + 1);
-        CountTerm { row, document, event_slots: self.step[..positive].iter().map(|fields| fields.contains(&true)).collect(),
-            empty: self.empty_step, log_r, exhaustive }
-    }
-}
-
-fn coverage_loss(step: &dre_relations::triplet_head::TripletStep, documents: &[Document],
-    gold: &[Vec<GoldTriplet>], known_documents: usize) -> Tensor<1> {
-    use burn::tensor::activation::log_softmax;
-    let device = step.hidden.device();
-    let [batch, slots, classes] = step.token_logits[0].dims();
-    let mut owners = Vec::new();
-    let mut targets = Vec::new();
-    let mut ranges = Vec::new();
-    for (document, document_targets) in documents.iter().zip(gold) {
-        if document_targets.is_empty() { continue; }
-        let first = targets.len();
-        for (query, target) in document_targets.iter().enumerate() {
-            owners.push((document.row * slots + document.queries.start + query) as i32);
-            targets.push(target);
-        }
-        ranges.push((first..targets.len(), document_targets.len()));
-    }
-    let mut loss = Tensor::zeros([1], &device);
-    if targets.is_empty() { return loss; }
-    let count = targets.len();
-    let indices = Tensor::<1, Int>::from_data(TensorData::new(owners, [count]), &device);
-    let mut fields = Vec::with_capacity(4);
-    for field in 0..4 {
-        let mut excluded = vec![true; count * classes];
-        for (index, target) in targets.iter().enumerate() {
-            for alternative in &target.alternatives {
-                excluded[index * classes + alternative.tokens[field + 1]] = false;
-            }
-        }
-        // Gathering once avoids one full source-shaped slice adjoint per gold
-        // tuple. Repeated boundary aliases still count only once, as before.
-        let logits = step.token_logits[field].clone()
-            .reshape([batch * slots, classes]).select(0, indices.clone());
-        let values = log_softmax(logits, 1).mask_fill(Tensor::<2, Bool>::from_data(
-            TensorData::new(excluded, [count, classes]), &device), f32::NEG_INFINITY);
-        let maximum = values.clone().detach().max_dim(1);
-        fields.push((values - maximum.clone()).exp().sum_dim(1).log() + maximum);
-    }
-    let values = Tensor::cat(fields, 1);
-    for (range, targets) in ranges {
-        // FP32 regrouping is limited to independent target/field scalar sums;
-        // softmax and each boundary-alias union retain the same mathematical loss.
-        loss = loss - values.clone().slice([range]).sum()
-            / (4 * targets * known_documents.max(1)) as f64;
-    }
-    loss
-}
-
-/// Complete raw annotations used only for initial circuit matching.
-/// Alternative tokenizations of the same bytes must not multiply event mass.
-fn gold_candidates(context: &SourcePointerContext, document: &Document,
-    target: &GoldTriplet) -> Vec<TripletCandidate> {
-    use dre_relations::pointer::PointerEndpoint;
-    let mut values = BTreeMap::new();
-    for alternative in &target.alternatives {
-        let endpoints = std::array::from_fn::<_, 4, _>(|field| PointerEndpoint {
-            token: alternative.tokens[field + 1], byte_offset: alternative.bytes[field],
-        });
-        let raw = endpoints.map(|endpoint| context.raw_offset(document.row, endpoint).expect("grounded gold"));
-        let value = TripletValue::Fact {
-            subject: RawSpan { start: raw[0], end: raw[1] }, relation: target.label,
-            object: RawSpan { start: raw[2], end: raw[3] },
-        };
-        values.entry(value).or_insert(TripletCandidate {
-            value, tokens: endpoints.map(|endpoint| endpoint.token),
-            byte_offsets: alternative.bytes, probability: None,
-        });
-    }
-    values.into_values().collect()
-}
-
-struct MatchingInventoryDocument {
-    // [target][local slot] -> aliases in the packed score tensor.
-    positive: Vec<Vec<Vec<usize>>>,
-    empty: Vec<usize>,
-    // Gold-only records never contain runtime proposals or source-false tuples.
-}
-
-struct MatchingInventory {
-    records: Vec<(usize, TripletCandidate)>,
-    documents: Vec<MatchingInventoryDocument>,
-}
-
-/// All-owner raw annotation aliases used only for detached circuit assignment.
-/// These records never enter the sampled candidate pool or soft trajectory.
-fn matching_inventory(context: &SourcePointerContext, documents: &[Document],
-    gold: &[Vec<GoldTriplet>],
-    slots: usize) -> MatchingInventory {
-    let mut result = MatchingInventory { records: Vec::new(), documents: Vec::new() };
-    for (document, targets) in documents.iter().zip(gold) {
-        let mut supervised = MatchingInventoryDocument {
-            positive: vec![vec![Vec::new(); document.queries.len()]; targets.len()],
-            empty: Vec::new(),
-        };
-        let aliases = targets.iter().map(|target| gold_candidates(context, document, target)).collect::<Vec<_>>();
-        for (local, query) in document.queries.clone().enumerate() {
-            let owner = document.row * slots + query;
-            let mut records = BTreeMap::<TripletValue, usize>::new();
-            let mut insert = |candidate: TripletCandidate| {
-                *records.entry(candidate.value).or_insert_with(|| {
-                    let index = result.records.len();
-                    result.records.push((owner, candidate));
-                    index
-                })
-            };
-            supervised.empty.push(insert(TripletCandidate {
-                value: TripletValue::Empty, tokens: [0; 4], byte_offsets: [0; 4], probability: None,
-            }));
-            for (target, candidates) in aliases.iter().enumerate() {
-                supervised.positive[target][local] = candidates.iter().copied().map(&mut insert).collect();
-            }
-        }
-        result.documents.push(supervised);
-    }
-    result
-}
-
-/// Complete raw alternatives are disjoint source events, never an alias mean.
-fn matching_raw_roots(examples:&MatchingInventory,packed:&[f32],branches:usize)
-    ->(Vec<Vec<f64>>,Vec<Vec<f64>>) {
-    assert_eq!(packed.len(),examples.records.len()*branches);
-    let mut positive=Vec::new();let mut empty=Vec::new();
-    for document in &examples.documents {
-        for target in &document.positive {for indices in target {
-            positive.push((0..branches).map(|branch|
-                host_log_union(indices.iter().map(|&index|f64::from(packed[index*branches+branch])))).collect());
-        }}
-        for &index in &document.empty {
-            empty.push((0..branches).map(|branch|f64::from(packed[index*branches+branch])).collect());
-        }
-    }
-    (positive,empty)
-}
-
-
-/// Immutable source annotation tables, uploaded once. Partial sources only reject
-/// rated tuples or wrong mention edges; exhaustive ReDocRED keeps ambiguous aliases unknown.
-struct SourceTruth {
-    first_owner: usize,
-    owners: usize,
-    positive: Tensor<2, Int>,
-    negative: Tensor<2, Int>,
-    ambiguous: Tensor<2, Int>,
-    aliases: Tensor<2, Int>,
-    relation_mentions: Tensor<2, Int>,
-    allowed: Tensor<1, Bool>,
-    exhaustive: bool,
-    negative_values: Vec<[usize; 5]>,
-}
-
-fn tuple_table(values: &[[usize; 5]], device: &Device) -> Tensor<2, Int> {
-    Tensor::from_data(TensorData::new(values.iter().flatten().map(|&value| value as i64)
-        .collect::<Vec<_>>(), [values.len(), 5]), (device, burn::tensor::DType::I64))
-}
-
-fn span_table(values: impl Iterator<Item = (usize, usize)>, device: &Device) -> Tensor<2, Int> {
-    let values = values.flat_map(|(start, end)| [start as i64, end as i64]).collect::<Vec<_>>();
-    let rows = values.len() / 2;
-    Tensor::from_data(TensorData::new(values, [rows, 2]), (device, burn::tensor::DType::I64))
-}
-
-fn source_truth(documents: &[Document], examples: &[ProductionExample],
-    config: &RelationExtractorConfig, slots: usize, device: &Device) -> Result<Vec<SourceTruth>, String> {
-    documents.iter().map(|document| {
-        let example = &examples[document.example];
-        let record = &example.record;
-        let mut aliases = BTreeMap::<(usize, usize), BTreeSet<usize>>::new();
-        for (entity, value) in record.entities.iter().enumerate() {
-            for mention in &value.mentions {
-                aliases.entry((mention.start, mention.end)).or_default().insert(entity);
-            }
-        }
-        let ambiguous = aliases.iter().filter(|(_, entities)| entities.len() != 1)
-            .flat_map(|(&(start, end), _)| [start as i64, end as i64]).collect::<Vec<_>>();
-        let mut positive = BTreeSet::new();
-        let mut negative = BTreeSet::new();
-        let mut allowed = Vec::with_capacity(config.ontology.labels.len());
-        for label in 0..config.ontology.labels.len() {
-            allowed.push(label != config.no_relation_label()
-                && crate::schema_domain::relation_target(config, &example.output_schema, label)?);
-        }
-        // Only annotated directed pairs are expanded, never the source tuple domain.
-        let pairs = record.relations.iter().map(|relation| (relation.subject, relation.object))
-            .collect::<BTreeSet<_>>();
-        for (subject, object) in pairs {
-            for (label, &legal) in allowed.iter().enumerate() {
-                if !legal { continue; }
-                let native = crate::schema_domain::native_label(config,&example.output_schema,label)?;
-                let Some(value) = record.relation_judgement(subject, object, native) else { continue; };
-                // Exhaustive false values use the default mask rather than an E²R table.
-                if !value && unmatched_empty_known(&record.source) { continue; }
-                for (&subject_span, subject_ids) in &aliases {
-                    if subject_ids.len() != 1 || !subject_ids.contains(&subject) { continue; }
-                    for (&object_span, object_ids) in &aliases {
-                        if object_ids.len() != 1 || !object_ids.contains(&object) { continue; }
-                        let tuple = [subject_span.0, subject_span.1, object_span.0, object_span.1, label];
-                        if value { positive.insert(tuple); } else { negative.insert(tuple); }
-                    }
-                }
-            }
-        }
-        if let Some(tuples)=&example.checked_negatives {negative.extend(tuples.iter().copied());}
-        let positive = positive.into_iter().collect::<Vec<_>>();
-        let negative_values = negative.into_iter().collect::<Vec<_>>();
-        Ok(SourceTruth {
-            first_owner: document.row * slots + document.queries.start,
-            owners: document.queries.len(), positive: tuple_table(&positive, device),
-            negative: tuple_table(&negative_values, device),
-            ambiguous: Tensor::from_data(TensorData::new(ambiguous.clone(), [ambiguous.len() / 2, 2]), (device, burn::tensor::DType::I64)),
-            aliases: span_table(aliases.keys().copied(), device),
-            relation_mentions: span_table(super::head_targets::boundary_error_mentions(record), device),
-            allowed: Tensor::from_data(TensorData::new(allowed, [config.ontology.labels.len()]), device),
-            exhaustive: unmatched_empty_known(&record.source), negative_values,
-        })
-    }).collect()
-}
-
-/// Equality is tiled over uploaded source records; no proposal coordinates leave the GPU.
-fn table_membership<const F: usize>(values: Tensor<2, Int>, table: &Tensor<2, Int>) -> Tensor<1, Bool> {
-    let rows = values.dims()[0];
-    let count = table.dims()[0];
-    if rows == 0 || count == 0 {
-        return Tensor::<1, Int>::zeros([rows], &values.device()).equal_elem(1);
-    }
-    let mut output = Vec::new();
-    for start in (0..rows).step_by(4096) {
-        let stop = (start + 4096).min(rows);
-        let size = stop - start;
-        let values = values.clone().slice([start..stop]).reshape([size, 1, F]);
-        let mut matches = Tensor::<1, Int>::zeros([size], &values.device()).equal_elem(1);
-        for first in (0..count).step_by(32) {
-            let end = (first + 32).min(count);
-            let tile = table.clone().slice([first..end]).reshape([1, end - first, F]);
-            let equal = values.clone().equal(tile.expand([size, end - first, F]))
-                .int().sum_dim(2).equal_elem(F as i64).int().sum_dim(1).greater_elem(0).reshape([size]);
-            matches = matches.bool_or(equal);
-        }
-        output.push(matches);
-    }
-    Tensor::cat(output, 0)
-}
-
-/// Compare raw spans with positive-relation mentions in device tiles, excluding every exact alias.
-fn boundary_error_mask(values: Tensor<2, Int>, exact_alias: Tensor<1, Bool>, truth: &SourceTruth) -> Tensor<1, Bool> {
-    let rows = values.dims()[0];
-    let count = truth.relation_mentions.dims()[0];
-    if rows == 0 || count == 0 {
-        return Tensor::<1, Int>::zeros([rows], &values.device()).equal_elem(1);
-    }
-    let mut output = Vec::new();
-    for first in (0..rows).step_by(4096) {
-        let stop = (first + 4096).min(rows);
-        let size = stop - first;
-        let start = values.clone().slice([first..stop, 0..1]);
-        let end = values.clone().slice([first..stop, 1..2]);
-        let mut matches = Tensor::<1, Int>::zeros([size], &values.device()).equal_elem(1);
-        for offset in (0..count).step_by(32) {
-            let last = (offset + 32).min(count);
-            let width = last - offset;
-            let mention_start = truth.relation_mentions.clone().slice([offset..last, 0..1]).reshape([1, width]);
-            let mention_end = truth.relation_mentions.clone().slice([offset..last, 1..2]).reshape([1, width]);
-            let overlaps = start.clone().lower(mention_end.clone().expand([size, width]))
-                .bool_and(end.clone().greater(mention_start.clone().expand([size, width])))
-                .bool_and(start.clone().lower(mention_start.expand([size, width]))
-                    .bool_or(end.clone().greater(mention_end.expand([size, width]))))
-                .int().sum_dim(1).greater_elem(0).reshape([size]);
-            matches = matches.bool_or(overlaps);
-        }
-        output.push(matches.bool_and(start.lower(end).reshape([size])));
-    }
-    Tensor::cat(output, 0).bool_and(exact_alias.bool_not())
-}
-
-fn pool_values(pool: &dre_relations::triplet_head::GpuCandidatePool, truth: &SourceTruth) -> Tensor<2, Int> {
-    let end = truth.first_owner + truth.owners;
-    let width = pool.valid.dims()[1];
-    Tensor::cat(vec![
-        pool.raw_spans.clone().slice([truth.first_owner..end]).reshape([truth.owners * width, 4]),
-        pool.coordinate(0).cast(burn::tensor::IntDType::I64).slice([truth.first_owner..end]).reshape([truth.owners * width, 1]),
-    ], 1)
-}
-
-/// Return known-false rows and their exact, unambiguous real-entity subset.
-fn source_false_masks(pool: &dre_relations::triplet_head::GpuCandidatePool, truth: &SourceTruth)
-    -> (Tensor<2, Bool>, Tensor<2, Bool>) {
-    let width = pool.valid.dims()[1];
-    let rows = truth.owners * width;
-    let values = pool_values(pool, truth);
-    let positive = table_membership::<5>(values.clone(), &truth.positive);
-    let ambiguous = table_membership::<2>(values.clone().slice([0..rows, 0..2]), &truth.ambiguous)
-        .bool_or(table_membership::<2>(values.clone().slice([0..rows, 2..4]), &truth.ambiguous));
-    let subject_alias = table_membership::<2>(values.clone().slice([0..rows, 0..2]), &truth.aliases);
-    let object_alias = table_membership::<2>(values.clone().slice([0..rows, 2..4]), &truth.aliases);
-    let real_entities = subject_alias.clone().bool_and(object_alias.clone())
-        .bool_and(ambiguous.clone().bool_not()).reshape([truth.owners, width]);
-    let negative = if truth.exhaustive {
-        ambiguous.bool_not()
-    } else {
-        table_membership::<5>(values.clone(), &truth.negative)
-            .bool_or(boundary_error_mask(values.clone().slice([0..rows, 0..2]), subject_alias, truth))
-            .bool_or(boundary_error_mask(values.clone().slice([0..rows, 2..4]), object_alias, truth))
-    };
-    let relation = values.slice([0..rows, 4..5]).reshape([rows]).mask_fill(
-        pool.valid.clone().slice([truth.first_owner..truth.first_owner + truth.owners])
-            .reshape([rows]).bool_not(), 0);
-    let legal = truth.allowed.clone().select(0, relation);
-    let known_false = negative.bool_and(positive.bool_not()).bool_and(legal)
-        .reshape([truth.owners, width])
-        .bool_and(pool.valid.clone().slice([truth.first_owner..truth.first_owner + truth.owners]));
-    let real_entity_false = known_false.clone().bool_and(real_entities);
-    (known_false, real_entity_false)
-}
-
-
-struct MatchingDocument {
-    posterior: Vec<f64>,
-    raw: Vec<Vec<Vec<f64>>>,
-    raw_empty: Vec<Vec<f64>>,
-    exhaustive: bool,
-}
-
-impl MatchingDocument {
-    /// Complete gold-event log-probability of `target` at `query`, mixed over root branches.
-    fn event_log_p(&self, target: usize, query: usize) -> f64 {
-        host_log_union(self.posterior.iter().zip(&self.raw[target][query]).map(|(&a, &b)| a + b))
-    }
-
-    fn objective(&self, assignment: &[usize]) -> f64 {
-        let mut matched = vec![false; self.raw_empty.len()];
-        for &query in assignment { matched[query] = true; }
-        -host_log_union(self.posterior.iter().enumerate().map(|(branch, &posterior)| {
-            let positive = assignment.iter().enumerate()
-                .map(|(target, &query)| self.raw[target][query][branch]).sum::<f64>();
-            let empty = if self.exhaustive {
-                self.raw_empty.iter().enumerate().filter(|(query, _)| !matched[*query])
-                    .map(|(_, event)| event[branch]).sum::<f64>()
-            } else { 0.0 };
-            posterior + positive + empty
-        }))
-    }
-
-    /// One-to-one gold-to-slot assignment for the coupled primary objective.
-    fn assign(&self) -> Result<Vec<usize>, String> {
-        let costs = (0..self.raw.len()).map(|target| (0..self.raw_empty.len())
-            .map(|query| -self.event_log_p(target, query)).collect::<Vec<_>>()).collect::<Vec<_>>();
-        let initial = match_complete_costs(&costs)?;
-        if !self.objective(&initial).is_finite() { return Err("non-finite coupled primary matching objective".into()); }
-        Ok(improve_assignment(&costs, initial, |assignment| self.objective(assignment)))
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn matching(step: &dre_relations::triplet_head::TripletStep,
-    documents: &[Document], gold: &[Vec<GoldTriplet>], examples: &[ProductionExample],
-    supervision: &MatchingInventory, roots: &Tensor<2>)
-    -> Result<Vec<Vec<usize>>, String> {
-    if gold.iter().all(Vec::is_empty) { return Ok(vec![Vec::new(); documents.len()]); }
-    let step = step.without_autodiff();
-    let root_posterior = step.prepared().root_log_posterior();
-    let branches = root_posterior.dims()[2];
-    assert_eq!(roots.dims(), [supervision.records.len(), branches]);
-    let (raw, raw_empty) = matching_raw_roots(supervision, &host(roots.clone().inner()), branches);
-    let posterior = host(root_posterior);
-    let capacity = step.circuit.documents();
-    let (mut first, mut first_empty) = (0, 0);
-    documents.iter().zip(gold).map(|(document, targets)| {
-        let count = document.queries.len();
-        if targets.is_empty() { first_empty += count; return Ok(Vec::new()); }
-        let end = first + targets.len() * count;
-        let end_empty = first_empty + count;
-        let root = (document.row * capacity + document.document) * branches;
-        let data = MatchingDocument {
-            posterior: posterior[root..root + branches].iter().map(|&value| f64::from(value)).collect(),
-            raw: raw[first..end].chunks_exact(count).map(<[_]>::to_vec).collect(),
-            raw_empty: raw_empty[first_empty..end_empty].to_vec(),
-            exhaustive: unmatched_empty_known(&examples[document.example].record.source),
-        };
-        first = end;
-        first_empty = end_empty;
-        data.assign()
-    }).collect()
-}
-
-/// Each head graph is consumed immediately; encoder output adjoints are accumulated detached.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn objective(model: &RelationExtractor, config: &RelationExtractorConfig,
     examples: &[ProductionExample], physical: &PlannedMicrobatch, step: usize, rng_seed: u64,
-    occurrence_offset: usize, pad: u32, relation_inventory:&crate::model::PreparedRelationInventory,
-    network: &CountNetwork, device: &Device) -> Result<JointObjective, String> {
-    let objective_phase=profile::phase("objective",||device.clone());
+    occurrence_offset: usize, pad: u32, relation_inventory: &crate::model::PreparedRelationInventory,
+    device: &Device) -> Result<JointObjective, String> {
+    let objective_phase = profile::phase("objective", || device.clone());
     for &index in physical.placement.iter().flatten() {
         crate::schema_domain::example_domain(config, &examples[index])?;
     }
     let (ids, layout, tokens) = physical_input_data(examples, physical, pad, true, device);
-    let input = Tensor::<2, Int>::from_data(TensorData::new(ids,
-        [physical.placement.len(), physical.tokens]), device);
-    let encoded={let _phase=profile::phase("encoder",||device.clone());model.encode(&input,&layout)};
-    let relations={let _phase=profile::phase("relation_encoder",||device.clone());
-        model.encode_prepared_relations(relation_inventory)};
-    let mut result=rollout(model, config, examples, physical, step, rng_seed, rng_seed, occurrence_offset,
-        layout, encoded, relations, tokens, network, GradientLifecycle::Streaming)?;
-    if let Some(timer)=objective_phase {result.timing=timer.finish();}
+    let input = Tensor::<2, Int>::from_data(TensorData::new(ids, [physical.placement.len(), physical.tokens]), device);
+    let encoded = { let _phase = profile::phase("encoder", || device.clone()); model.encode(&input, &layout) };
+    let relations = { let _phase = profile::phase("relation_encoder", || device.clone());
+        model.encode_prepared_relations(relation_inventory) };
+    let mut result = rollout(model, config, examples, physical, step, rng_seed, occurrence_offset, layout, encoded, relations, tokens)?;
+    if let Some(timer) = objective_phase { result.timing = timer.finish(); }
     Ok(result)
 }
 
-/// Documents with their queries on `sets` (physical rows of each document's slot set).
-fn set_documents(documents: &[Document], sets: &SlotSets) -> Vec<Document> {
-    let queries = sets.plan.slots_per_row();
-    documents.iter().map(|document| {
-        let owners = sets.document_owners(document.row, document.document);
-        Document { queries: owners.start - document.row * queries..owners.end - document.row * queries, ..document.clone() }
-    }).collect()
-}
-
-/// The production rollout; the test oracle changes only graph lifetime, never any loss or transition.
-/// `completion_seed` keys the exhaustive documents' completion draws (production: `rng_seed`).
 #[allow(clippy::too_many_arguments)]
 fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples: &[ProductionExample],
-    physical: &PlannedMicrobatch, step: usize, rng_seed: u64, completion_seed: u64, occurrence_offset: usize,
-    layout: BatchLayout, encoded: dre_encoder::EncoderOutput, encoded_relations:Tensor<2>, tokens: usize,
-    network: &CountNetwork, lifecycle: GradientLifecycle) -> Result<JointObjective, String> {
+    physical: &PlannedMicrobatch, step: usize, rng_seed: u64, occurrence_offset: usize,
+    layout: BatchLayout, encoded: dre_encoder::EncoderOutput, relations: Tensor<2>, tokens: usize) -> Result<JointObjective, String> {
+    use DenoisingMetric as M;
     let device = &encoded.h_final.device();
-    let streaming = lifecycle.streaming();
     let mut result = JointObjective::zero(device, tokens);
-    let count_started = std::time::Instant::now();
+    let mut metric = vec![0.0f32; JOINT_METRIC_WIDTH];
+    let train_source = device.is_autodiff() && !config.train.freeze_encoder;
+    let (h_early, h_final, relations) = if train_source {(encoded.h_early.clone(), encoded.h_final.clone(), relations)}
+        else {(encoded.h_early.clone().detach(), encoded.h_final.clone().detach(), relations.detach())};
+    // Normalisers over the whole update (every microbatch's documents), so microbatches add.
+    let total_targets = examples.iter().map(|example| target_variables(example, config)).sum::<Result<usize, _>>()?.max(1) as f64;
+    let max_width = config.span_prior.max_width;
+    let total_intervals = examples.iter().map(|example| scored_intervals(example.tokenized.len(), max_width)).sum::<usize>().max(1) as f64;
+
     let mut documents = Vec::new();
     for (row, indices) in physical.placement.iter().enumerate() {
         let mut first_token = 0;
         for (document, &example) in indices.iter().enumerate() {
-            documents.push(Document { example, row, document, first_token, queries: 0..0 });
+            documents.push(Document { example, row, document, first_token });
             first_token += examples[example].tokenized.len();
         }
     }
@@ -824,640 +291,350 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         row: document.row, document: document.document, first_token: document.first_token,
         text: &examples[document.example].record.text, token_offsets: offsets,
     }).collect::<Vec<_>>();
-    let byte_classes = dre_relations::source_byte_bucket(offsets.iter().flatten()
-        .map(|&(start, end)| end - start + 1).max().unwrap_or(1));
-    result.byte_classes=byte_classes;
+    let byte_classes = dre_relations::source_byte_bucket(offsets.iter().flatten().map(|&(start, end)| end - start + 1).max().unwrap_or(1));
+    result.byte_classes = byte_classes;
     let allowed = documents.iter().map(|document| Ok((document.row, document.document,
         crate::schema_domain::schema_domain(config, Some(examples[document.example].output_schema.as_str()))?.labels().to_vec())))
         .collect::<Result<Vec<_>, String>>()?;
-    let mut document_keys=physical.placement.iter().map(|row|vec![0;row.len()]).collect::<Vec<_>>();
-    for document in &documents {
-        document_keys[document.row][document.document]=source_key(&examples[document.example],step,occurrence_offset+document.example,rng_seed);
-    }
-    let mut accumulator = GradientsAccumulator::<RelationExtractor>::new();
-    let train_source = device.is_autodiff() && !config.train.freeze_encoder;
-    let mut early_adjoint:Option<Tensor<3>>=None;
-    let mut final_adjoint:Option<Tensor<3>>=None;
-    let encoded_relations=if train_source {encoded_relations}else{encoded_relations.detach()};
-    // The retained oracle reads this leaf's adjoint without detaching the encoder graph.
-    #[cfg(test)]
-    let relation_probe=(!streaming&&train_source).then(||Tensor::zeros(encoded_relations.dims(),device).require_grad());
-    #[cfg(test)]
-    let encoded_relations=match &relation_probe{Some(probe)=>encoded_relations+probe.clone(),None=>encoded_relations};
-    let mut relation_adjoint:Option<Tensor<2>>=None;
-    // H2 source transforms and all-source interval priors are computed exactly once.
-    // Their attached graph survives only for one final output-adjoint surrogate backward.
-    let prior_source = if streaming { encoded.h_final.clone().detach() } else { encoded.h_final.clone() };
-    let prior_source = if train_source && streaming { prior_source.require_grad() } else { prior_source };
-    let (source_prior,token_priors)={
-        let _phase=profile::phase("source_prior",||device.clone());
-        let source_prior=model.prepare_source_prior(prior_source.clone(),&layout);
-        let token_priors=model.source_token_priors(&source_prior,&layout);
-        (source_prior,token_priors)
+    let keys = documents.iter().map(|document| source_key(&examples[document.example], step, occurrence_offset + document.example, rng_seed))
+        .collect::<Vec<_>>();
+    let labels = relations.dims()[0]; let no_relation = config.no_relation_label();
+
+    // Every document gets its full chain: logical slots 0..Q_d.
+    let training = {
+        let _phase = profile::phase("training_slots", || device.clone());
+        let ids = physical.placement.iter().map(|row| row.iter().map(|&example| (0..triplet_slot_count(&examples[example])).collect()).collect())
+            .collect::<Vec<Vec<Vec<usize>>>>();
+        let plan = SlotPlan::logical(&layout.host, &ids).map_err(|error| format!("{error:?}"))?;
+        let none = model.denoiser.pointer_head.none.val();
+        let context = SourcePointerContext::new_padded(&plan, h_final.clone(), &sources, none, byte_classes)?;
+        let domains = RelationDomains::new(&plan, &allowed, labels, no_relation, device)?;
+        let reference = FieldReference::new(&plan, &context)?;
+        TrainingSlots { slots: plan.tensors(device), plan, context, domains, reference }
     };
-    let mut token_prior_adjoint: [Option<Tensor<2>>; 4] = std::array::from_fn(|_| None);
-    let mut h2_source_adjoint: Option<Tensor<3>> = None;
-    let normalization_documents=examples.len().max(1);
-    let supervised=!documents.is_empty();
-    let mut retained_loss:Option<Tensor<1>>=None;
-    let collect_circuit_flows=device.is_autodiff()&&supervised;
-    let mut circuit_flows:Option<LogCircuitFlows>=None;
-    let mut metric_values=vec![0.0f32;JOINT_METRIC_WIDTH];
-    let detached=model.valid();
-    let labels=encoded_relations.dims()[0];let no_relation=config.no_relation_label();
-    let source_plan=SlotPlan::queries(&layout.host,&physical.placement.iter().map(|row|vec![1;row.len()]).collect::<Vec<_>>())
-        .map_err(|error|error.to_string())?;
-    let detached_context={
-        let _phase=profile::phase("pointer_support",||device.clone());
-        SourcePointerContext::new_padded(&source_plan,encoded.h_final.clone().inner(),&sources,
-            detached.denoiser.pointer_head.none.val(),byte_classes)?
+    let queries = training.plan.slots_per_row();
+    let first_owner = |document: &Document| -> usize {
+        (0..queries).find(|&slot| training.context.slot_documents[document.row][slot] == Some(document.document))
+            .map(|slot| document.row * queries + slot).expect("every document has slots")
     };
-    let set_source=SetSource{layout:&layout.host,source:&detached_context,allowed,labels,no_relation,device:device.clone()};
-    let mut detached_cache=detached.denoiser.prepare(encoded.h_early.clone().inner(),encoded.h_final.clone().inner(),&layout);
-    detached_cache.token_priors=Some(token_priors.each_ref().map(|t|t.clone().inner()));
-    detached_cache.span_prior=Some((detached.mention_head.clone(),
-        dre_relations::span_prior::SpanPriorCache::from_source(source_prior.cache.source.clone().inner(),&layout)));
-    let relations_detached=encoded_relations.clone().inner();
-    let detached_step=|sets:&SlotSets,state:&MaskedState,cache:&dre_relations::TripletSourceCache|detached.denoiser.step(&sets.plan,&sets.slots,cache,
-        &sets.context,&relations_detached,&sets.domains,state,&sets.reference,None);
-    // Count network inputs (design §B6): one per document.
-    let mut feature_rows=vec![Vec::new();physical.placement.len()];
-    for document in &documents {feature_rows[document.row].push((document.first_token,examples[document.example].tokenized.len()));}
-    let features=pooled_document_features(&encoded.h_final.clone().inner(),&feature_rows)?;
-    let mut counts=physical.placement.iter().map(|row|Vec::with_capacity(row.len())).collect::<Vec<Vec<DocumentCount>>>();
-    for (document,features) in documents.iter().zip(features) {
-        let example=&examples[document.example];
-        counts[document.row].push(DocumentCount::new(triplet_slot_count(example),features,example.tokenized.len(),
-            document_keys[document.row][document.document]));
+    let gold = documents.iter().map(|document| gold_triplets(&examples[document.example], config, &training.context, document,
+        triplet_slot_count(&examples[document.example]))).collect::<Result<Vec<_>, _>>()?;
+    let exhaustive = documents.iter().map(|document| exhaustive_source(&examples[document.example].record.source)).collect::<Vec<_>>();
+    let absent = documents.iter().zip(&gold).map(|(document, gold)| absent_sets(&examples[document.example], config,
+        &training.context, document, gold)).collect::<Result<Vec<_>, _>>()?;
+
+    // The span prior (S0 §8.1 L_span): its interval logits enter the endpoint potentials as token
+    // priors (the Eq.(10) channel) and get their own likelihood on every gold mention.
+    let source_prior = { let _phase = profile::phase("source_prior", || device.clone()); model.prepare_source_prior(h_final.clone(), &layout) };
+    let token_priors = model.source_token_priors(&source_prior, &layout);
+    let (span_loss, span_positives, unscored) = span_likelihood(&source_prior, &documents, examples, max_width);
+    let span_loss = span_loss / total_intervals;
+
+    // Detached all-hidden call: alignment and alternatives from the exact posterior (plan §A1.7).
+    let detached = model.valid();
+    let relations_detached = relations.clone().inner();
+    let detached_context = training.context.without_autodiff();
+    let mut detached_cache = detached.denoiser.prepare(h_early.clone().inner(), h_final.clone().inner(), &layout);
+    detached_cache.token_priors = Some(token_priors.each_ref().map(|prior| prior.clone().inner()));
+    let detached_step = |state: &MaskedState| detached.denoiser.step(&training.plan, &training.slots, &detached_cache, &detached_context,
+        &relations_detached, &training.domains, state, &training.reference, 1.0);
+    let hidden = MaskedState::hidden(&training.plan, &training.domains, &training.reference, labels, no_relation)?;
+    let all_hidden = { let _phase = profile::phase("detached_hidden_step", || device.clone()); detached_step(&hidden)? };
+    let chain_documents = all_hidden.call.documents().to_vec();
+    // Chain document order → our document index.
+    let order = chain_documents.iter().map(|chain| documents.iter().position(|document| document.row == chain.row
+        && training.context.slot_documents[chain.row][chain.slots[0]] == Some(document.document)).ok_or("chain document without a source document"))
+        .collect::<Result<Vec<_>, _>>()?;
+    let chain_keys = order.iter().map(|&index| keys[index]).collect::<Vec<_>>();
+    let chain_slots = chain_documents.iter().map(|chain| chain.slots.len()).collect::<Vec<_>>();
+    let facts = order.iter().map(|&index| gold[index].iter().map(GoldTriplet::tuple_set).collect()).collect::<Vec<Vec<_>>>();
+    let negatives = order.iter().map(|&index| absent[index].clone()).collect::<Vec<_>>();
+    let alignment = { let _phase = profile::phase("alignment_draw", || device.clone());
+        all_hidden.call.labelled_subsequence(&facts, &negatives, &uniforms(rng_seed, &chain_keys, &chain_slots, ALIGNMENT_PURPOSE)) };
+    drop(all_hidden);
+    let mut detached_passes = 1;
+
+    // The forward process at continuous t (S2 A.1): every target variable hidden with probability t.
+    let mut draws = Vec::with_capacity(chain_documents.len());
+    for (position, &index) in order.iter().enumerate() {
+        let key = keys[index]; let facts = gold[index].len();
+        let positions = if exhaustive[index] { (0..facts).collect() } else { alignment.positions[position].clone() };
+        let alternatives = alignment.alternatives[position].iter().zip(&gold[index]).map(|(tokens, fact)| fact.at(*tokens).cloned()
+            .ok_or("the drawn alternative is not one of the fact's alternatives")).collect::<Result<Vec<_>, _>>()?;
+        let extra = if exhaustive[index] { facts < chain_slots[position] } else { facts > 0 || !absent[index].is_empty() || has_negatives(&examples[documents[index].example], config) };
+        let time = f64::from(indexed_uniform(rng_seed, key, 0, 0, 0, TIME_PURPOSE));
+        let variables = 5 * facts + usize::from(extra);
+        let hidden = (0..variables).map(|variable| f64::from(indexed_uniform(rng_seed, key, 0, variable, 0, REVEAL_PURPOSE)) < time).collect();
+        let soft_mask = f64::from(indexed_uniform(rng_seed, key, 0, 0, 0, SOFT_MASK_PURPOSE)) < config.train.soft_mask_probability;
+        draws.push(DocumentDraw { positions, alternatives, hidden, extra, time, soft_mask });
     }
-    let gold=documents.iter().map(|document|{let example=&examples[document.example];
-        gold_triplets(example,config,&detached_context,&Document{queries:0..triplet_slot_count(example),..document.clone()})})
-        .collect::<Result<Vec<_>,_>>()?;
-    let exhaustive=documents.iter().map(|document|unmatched_empty_known(&examples[document.example].record.source)).collect::<Vec<_>>();
-    // The all-hidden call holds the gold prefix 0..L (at least one slot) and no rows.
-    let mut sizes=physical.placement.iter().map(|row|Vec::with_capacity(row.len())).collect::<Vec<Vec<SetSize>>>();
-    for (document,gold) in documents.iter().zip(&gold) {sizes[document.row].push(SetSize{size:gold.len().max(1),rows:0});}
-    let mut sets=set_source.sets(sizes)?;
-    let state=sets.hidden_state(&set_source)?;
-    let first={
-        let _phase=profile::phase("detached_hidden_step",||device.clone());
-        detached_step(&sets,&state,&detached_cache)?
-    };
-    // The source-false and explicit partial-negative auxiliaries score these retained proposals;
-    // gold-to-slot assignment no longer reads them (gold facts take the prefix in source order).
-    let mut pool=dre_relations::triplet_head::GpuCandidatePool::new(&sets.plan,no_relation,&encoded.h_final.clone().inner().device());
-    let draws={
-        let _phase=profile::phase("auxiliary_proposals",||device.clone());
-        detached.denoiser.propose_with_draws(&first,&sets.context,&mut pool,&document_keys,&sets.logical_ids,rng_seed,0,false,40)?
-    };
-    let mut detached_passes=1;
-    // Alias completion on both document kinds (design §B3, §B5): one canonical alternative per
-    // gold slot from the frozen all-hidden circuit conditioned on the gold event B, the root drawn
-    // from P(z | B) with C = L (exhaustive) or C >= L (partial); log r = log P(X_O | B) under the
-    // same law. Unlabelled slots are never completed: the choice (z, L) draws only slots 0..L.
-    let completion_phase=profile::phase("training_completion",||device.clone());
-    let roots=first.prepared().root_states();
-    let inputs=count_inputs(&first,&sets,&state,&counts,network)?;
-    let mut events=RawEvents::default();
-    for (document,gold) in documents.iter().zip(&gold) {
-        push_prefix_events(&mut events,gold,|slot|sets.owner(document.row,document.document,slot).expect("gold slots are present"));
-    }
-    let factors=if events.group_count==0 {Vec::new()} else {
-        host_rows(host(first.count_raw_event_factors(&events.tensors(device),&events.bytes).inner()),roots)};
-    let mut observed=Vec::with_capacity(documents.len());let mut group=0;
-    let mut choices=physical.placement.iter().map(|row|vec![(0,0);row.len()]).collect::<Vec<_>>();
-    for (index,document) in documents.iter().enumerate() {
-        let facts=gold[index].len();let inputs=&inputs[document.row][document.document];
-        let event=gold_event(inputs.capacity(),factors[group..group+facts].to_vec(),exhaustive[index]);group+=facts;
-        if facts>0 {
-            let uniform=f64::from(dre_relations::triplet::indexed_uniform(completion_seed,
-                document_keys[document.row][document.document],0,0,0,COMPLETION_PURPOSE));
-            let (root,_)=inputs.posterior(&event).draw(uniform).ok_or("the gold event has no mass at the all-hidden state")?;
-            choices[document.row][document.document]=(root,facts);
+    // x_t: revealed target fields at their gold values, a revealed END as EMPTY at slot L.
+    let owners = training.plan.batch() * queries;
+    let mut assignments = vec![None; owners]; let mut reveal = vec![[false; 5]; owners];
+    let empty = FieldAssignment { relation: no_relation, endpoints: [PointerEndpoint { token: 0, byte_offset: 0 }; 4] };
+    for (position, draw) in draws.iter().enumerate() {
+        let chain = &chain_documents[position];
+        for (fact, (&slot, alternative)) in draw.positions.iter().zip(&draw.alternatives).enumerate() {
+            let owner = chain.row * queries + chain.slots[slot];
+            assignments[owner] = Some(FieldAssignment { relation: alternative.tokens[0], endpoints: std::array::from_fn(|field|
+                PointerEndpoint { token: alternative.tokens[field + 1], byte_offset: alternative.bytes[field] }) });
+            for field in 0..5 { reveal[owner][field] = !draw.hidden[5 * fact + field]; }
         }
-        observed.push(event);
-    }
-    let completed=if events.group_count>0 {
-        first.complete_counted(&events.tensors(device),&events.bytes,&sets.reference,&choices,&document_keys,&sets.logical_ids,
-            completion_seed,COMPLETION_SLOT_PURPOSE)?
-    } else {vec![None;sets.owners()]};
-    let (complete,complete_bytes)=first.positive_raw_events(&completed,&sets.reference)?;
-    let complete_factors=if complete.groups==0 {Vec::new()} else {
-        host_rows(host(first.count_raw_event_factors(&complete,&complete_bytes).inner()),roots)};
-    let mut complete_group=vec![None;sets.owners()];
-    for (group,&owner) in complete.group_owners().iter().enumerate() {complete_group[owner as usize]=Some(group);}
-    let mut clean=Vec::with_capacity(documents.len());let mut log_r=Vec::with_capacity(documents.len());
-    for (index,document) in documents.iter().enumerate() {
-        let facts=gold[index].len();
-        let owners=(0..facts).map(|slot|sets.owner(document.row,document.document,slot).expect("gold slots are present")).collect::<Vec<_>>();
-        let prefix=owners.iter().map(|&owner|complete_group[owner].map(|group|complete_factors[group].clone())
-            .ok_or("completed gold slot is not positive")).collect::<Result<Vec<_>,_>>()?;
-        let inputs=&inputs[document.row][document.document];
-        let law=inputs.posterior(&CountEvent{prefix,..observed[index].clone()});
-        let observed_mass=inputs.posterior(&observed[index]).log_mass;
-        let value=law.log_mass-observed_mass;
-        if !value.is_finite()||value>dre_relations::joint_circuit::EVENT_NLL_ROUNDOFF_TOLERANCE {
-            return Err(format!("non-finite triplet objective: alias completion probability is nonfinite or exceeds one \
-                (log P(X|H)-log P(B|H)={value:e}, log P(X|H)={}, log P(B|H)={observed_mass}, L={facts}, exhaustive={})",
-                law.log_mass,exhaustive[index]));
-        }
-        log_r.push(value);
-        if exhaustive[index] {result.count.completion_count+=facts as f64;}
-        clean.push(owners.iter().map(|&owner|completed[owner].clone().ok_or("completed slot has no clean value")).collect::<Result<Vec<_>,_>>()?);
-    }
-    drop(first);drop(inputs);
-    drop(completion_phase);
-    // The masked forward process (design §B3): one time j per document and one reveal time per
-    // gold field; x_j reveals the gold values of the fields with u > j and the loss scores those
-    // with u = j. Unlabelled slots of a partial document stay hidden and carry no assignment.
-    let training_draws=training_draws(&documents,&document_keys,rng_seed,config.train.soft_mask_probability);
-    let steps=dre_relations::triplet_head::TRIPLET_STEPS;
-    let masked=documents.iter().zip(&training_draws).zip(&gold).zip(&exhaustive).map(|(((document,draw),gold),&exhaustive)|{
-        let key=document_keys[document.row][document.document];
-        MaskedDocument::draw(|slot,field|uniform_step(rng_seed,key,slot,field,REVEAL_PURPOSE,steps),gold.len(),exhaustive,
-            triplet_slot_count(&examples[document.example]),draw.target)
-    }).collect::<Vec<_>>();
-    let mut sizes=physical.placement.iter().map(|row|Vec::with_capacity(row.len())).collect::<Vec<Vec<SetSize>>>();
-    for (document,masked) in documents.iter().zip(&masked) {sizes[document.row].push(SetSize{size:masked.size(),rows:masked.rows()});}
-    let next=set_source.sets(sizes)?;
-    pool=pool.carried(&next.plan,&next.carried_rows(&sets));sets=next;detached_cache.reset_slot_metadata();
-    let empty_value=FieldAssignment{relation:no_relation,endpoints:[dre_relations::PointerEndpoint{token:0,byte_offset:0};4]};
-    let mut assignments=vec![None;sets.owners()];let mut reveal=vec![[false;5];sets.owners()];
-    for ((document,masked),clean) in documents.iter().zip(&masked).zip(&clean) {
-        for (slot,owner) in sets.document_owners(document.row,document.document).enumerate() {
-            if let Some(value)=clean.get(slot) {assignments[owner]=Some(value.clone());reveal[owner]=masked.revealed[slot];}
-            else if let Some((_,fields))=masked.upper.filter(|&(upper,_)|upper==slot) {
-                assignments[owner]=Some(empty_value.clone());reveal[owner]=fields;
-            }
+        if draw.extra && exhaustive[order[position]] && !draw.hidden[5 * draw.positions.len()] {
+            let owner = chain.row * queries + chain.slots[draw.positions.len()];
+            assignments[owner] = Some(empty.clone()); reveal[owner][0] = true;
         }
     }
-    let state=MaskedState::revealed(&sets.plan,&sets.domains,&sets.reference,labels,no_relation,&assignments,&reveal)?;
-    // S1 Algorithm 1: on the drawn documents a detached first pass at the same x_j, without soft
-    // input, gives the soft mask of the hidden fields of the rows (its count view's marginals,
-    // the function extraction uses for the next call).
-    let mut soft_keep=vec![false;sets.owners()];
-    for ((document,draw),masked) in documents.iter().zip(&training_draws).zip(&masked) {if draw.soft_mask {
-        for owner in sets.document_owners(document.row,document.document).take(masked.rows()) {soft_keep[owner]=true;}
-    }}
-    let soft_mask=if soft_keep.contains(&true) {
-        let _phase=profile::phase("training_first_pass",||device.clone());
-        let frame=CountedFrame::pass(&detached.denoiser,&detached_cache,&relations_detached,&sets,&state,&counts,network,None)?;detached_passes+=1;
-        Some(frame.soft_mask(&sets,&state)?.kept(&soft_keep))
-    } else {None};
-    let soft_entropy=soft_mask.as_ref().map(|mask|host(mask.entropy.clone().inner()));
-    let attached_documents=set_documents(&documents,&sets);
-    let queries=sets.plan.slots_per_row();
-    for ((document,draw),masked) in attached_documents.iter().zip(&training_draws).zip(&masked) {
-        let key=document_keys[document.row][document.document];
-        let mut identity=vec![(key & 0xffff) as f32,((key>>16)&0xffff) as f32,
-            ((key>>32)&0xffff) as f32,((key>>48)&0xffff) as f32,
-            draw.target as f32,draw.soft_mask as u8 as f32];
-        for (slot,(revealed,step)) in masked.revealed.iter().zip(&masked.step).enumerate() {
-            identity.push(slot as f32);
-            identity.extend((0..5).map(|field|if revealed[field] {1.0} else if step[field] {2.0} else {0.0}));
+    let state = MaskedState::revealed(&training.plan, &training.domains, &training.reference, labels, no_relation, &assignments, &reveal)?;
+    // The condition and the target of every document (chain order).
+    let mut condition = state.to_chain_evidence(&chain_documents);
+    let mut target = condition.clone();
+    for (position, draw) in draws.iter().enumerate() {
+        let index = order[position];
+        let gap = GapConstraint { facts: gold[index].iter().map(GoldTriplet::tuple_set).collect(), positions: draw.positions.clone() };
+        let (condition, target) = (&mut condition[position], &mut target[position]);
+        for (fact, (&slot, alternative)) in draw.positions.iter().zip(&draw.alternatives).enumerate() {
+            for field in 0..5 { if draw.hidden[5 * fact + field] {
+                target.fields[slot][field] = FieldEvidence::Values(vec![alternative.tokens[field]]);
+                target.continues_through = Some(target.continues_through.map_or(slot, |last| last.max(slot)));
+            }}
         }
-        profile::phase_values("training_document_draw",&identity);
-    }
-    let truth = source_truth(&attached_documents, examples, config, queries, device)?;
-    let negative_events=partial_negative_events(&sets.context,&attached_documents,&truth,&gold,queries,normalization_documents);
-    let auxiliary_inventory=source_auxiliary_inventory(examples,config,&attached_documents,&sets.context,&gold)?;
-    let terms=documents.iter().zip(&masked).enumerate()
-        .map(|(index,(document,masked))|masked.term(document.row,document.document,log_r[index],exhaustive[index])).collect::<Vec<_>>();
-    // R_j's gold values, one event group per slot with a field revealed by the step.
-    let mut step_events=RawEvents::default();
-    for ((document,masked),clean) in documents.iter().zip(&masked).zip(&clean) {
-        for (slot,(&known,value)) in masked.step.iter().zip(clean).enumerate() {
-            if !known.contains(&true) {continue;}
-            let owner=sets.owner(document.row,document.document,slot).expect("gold slots are present");
-            step_events.push_canonical(owner,RawEvents::projected_alternatives(&[raw_alternative(value)],known),known);
+        if !draw.extra { continue; }
+        let extra_hidden = draw.hidden[5 * draw.positions.len()];
+        if exhaustive[index] {
+            if extra_hidden { target.stopped_by = Some(draw.positions.len()); }
+        } else {
+            let outcome = |evidence: &mut ChainEvidence| { evidence.gap_constraint = Some(gap.clone()); evidence.absent = absent[index].clone(); };
+            if extra_hidden { outcome(target); } else { outcome(condition); outcome(target); }
         }
     }
-    let query_rows=sets.plan.slot_count();
-    let state=state.detached_for(device.is_autodiff());
-    let state=match soft_mask {Some(mask)=>state.with_soft_mask(mask.for_device(device.is_autodiff())),None=>state};
-    let reference=sets.reference.detached_for(device.is_autodiff());
-    result.count.seconds+=count_started.elapsed().as_secs_f64();
-    drop(set_source);drop(detached_cache);drop(detached);
-    {
-        let _pass_context=profile::phase_scope(None,Some(1));
-        let denoising_phase=profile::phase("denoising_pass",||device.clone());
-        let prepare_phase=profile::phase("denoising_pass.prepare",||device.clone());
-        let early = if streaming { encoded.h_early.clone().detach() } else { encoded.h_early.clone() };
-        let final_ = if streaming { encoded.h_final.clone().detach() } else { encoded.h_final.clone() };
-        let early = if train_source && streaming { early.require_grad() } else { early };
-        let final_ = if train_source && streaming { final_.require_grad() } else { final_ };
-        let relations=if streaming {encoded_relations.clone().detach()}else{encoded_relations.clone()};
-        let relations=if train_source&&streaming {relations.require_grad()}else{relations};
-        let mut cache = model.denoiser.prepare(early.clone(), final_.clone(), &layout);
-        let prior_leaves = token_priors.each_ref().map(|value| {
-            let value = if streaming { value.clone().detach() } else { value.clone() };
-            if device.is_autodiff() && streaming { value.require_grad() } else { value }
-        });
-        let h2_source = if streaming { source_prior.cache.source.clone().detach() } else { source_prior.cache.source.clone() };
-        let h2_source = if device.is_autodiff() && streaming { h2_source.require_grad() } else { h2_source };
-        cache.token_priors = Some(prior_leaves.clone());
-        cache.span_prior = Some((model.mention_head.clone(),
-            dre_relations::span_prior::SpanPriorCache::from_source(h2_source.clone(), &layout)));
-        let context=sets.context.with_source_values(final_.clone(),model.denoiser.pointer_head.none.val())?;
-        drop(detached_context);
-        drop(prepare_phase);
-        let step={let _phase=profile::phase("denoising_pass.head",||device.clone());
-            model.denoiser.step(&sets.plan,&sets.slots,&cache,&context,&relations,&sets.domains,&state,&reference,None)?};
-        let objective={
-            let _phase=profile::phase("denoising_pass.count_objective",||device.clone());
-            let started=std::time::Instant::now();
-            let objective=count::count_objective(&step,&sets,&state,&terms,&counts,network,
-                (&step_events.tensors(device),&step_events.bytes),normalization_documents,collect_circuit_flows,&mut result.count)?;
-            result.count.seconds+=started.elapsed().as_secs_f64();
-            objective
-        };
-        circuit_flows=objective.flows.clone();
-        let nll=objective.loss.clone();
-        let auxiliary_scorer=count::TupleScorer::new(&step,&context,objective.inputs,
-            &sets.reference,&sets.logical_ids);
-        let posteriors=auxiliary_scorer.inputs.iter().map(|row|row.iter().map(|input|
-            input.posterior(&CountEvent::unconstrained(input.capacity()))).collect()).collect::<Vec<_>>();
-        let auxiliary_view=step.count_view(&posteriors,&sets.reference,&sets.logical_ids)?;
-        let partial_negative={
-            let _phase=profile::phase("denoising_pass.partial_negative",||device.clone());
-            partial_negative_tuple_loss(&auxiliary_scorer,&pool,&negative_events,circuit_flows.as_mut())?
-        };
-        let source_negative={
-            let _phase=profile::phase("denoising_pass.source_false",||device.clone());
-            source_false_tuple_loss(&auxiliary_scorer,&pool,&truth,&negative_events,normalization_documents,circuit_flows.as_mut())?
-        };
-        let negative=partial_negative.clone()+source_negative.clone();
-        let coverage={
-            let _phase=profile::phase("denoising_pass.coverage",||device.clone());
-            coverage_loss(&step,&attached_documents,&gold,normalization_documents)*config.train.span_coverage_loss_weight
-        };
-        let evidence={let _phase=profile::phase("step.evidence_loss",||device.clone());
-            evidence_loss(model,config,&cache,&context,&auxiliary_view,&attached_documents,&gold,
-                normalization_documents)}*config.train.evidence_loss_weight;
-        let (entity,duplicate,_,_)={let _phase=profile::phase("step.terminal_losses",||device.clone());
-            terminal_auxiliaries(model, &context, &auxiliary_view,
-                &auxiliary_inventory, normalization_documents)};
-        let entity = entity * config.train.alias_loss_weight;
-        let duplicate = duplicate * config.train.duplicate_loss_weight;
-        // Coverage uses pre-circuit pointer logits. Entity uses source features;
-        // duplicate bases and evidence's circuit-logP feature are already detached.
-        // Their original neural losses remain attached, but add no intrinsic flow.
-        let loss=nll.clone()+negative.clone()+coverage.clone()+entity.clone()+duplicate.clone()+evidence.clone();
-        let metrics_phase=profile::phase("step.metrics_readback",||device.clone());
-        let values=host(Tensor::cat(vec![loss.clone().inner(),nll.clone().inner(),coverage.clone().inner(),
-            negative.clone().inner(),entity.clone().inner(),duplicate.clone().inner(),evidence.clone().inner(),
-            draws.invalid_draws.float().inner(),partial_negative.inner(),source_negative.inner()],0));
-        if values.iter().any(|value| !value.is_finite()) {
-            return Err(format!("non-finite triplet objective at noise-conditioned attached pass: {values:?}"));
+
+    // S1 Algorithm 1: a detached first pass at x_t gives the soft mask (coin p_sm) and the joint
+    // draw whose values the query shows at hidden target fields (decision 19).
+    let soft_documents = draws.iter().map(|draw| draw.soft_mask).collect::<Vec<_>>();
+    let mut query_state = state.clone();
+    let mut soft_entropy = None;
+    if soft_documents.contains(&true) {
+        let _phase = profile::phase("training_first_pass", || device.clone());
+        let first = detached_step(&state)?; detached_passes += 1;
+        let marginals = first.call.marginals(&condition);
+        let sample = first.call.sample(&condition, &uniforms(rng_seed, &chain_keys, &chain_slots, OWN_DRAW_PURPOSE));
+        let mut keep = vec![false; owners];
+        for (position, chain) in chain_documents.iter().enumerate() {
+            if !draws[position].soft_mask { continue; }
+            for &slot in &chain.slots { keep[chain.row * queries + slot] = true; }
         }
-        result.total = result.total + loss.clone().detach();
-        let metric = &mut metric_values[..];
-        use DenoisingMetric as M;
-        let known_targets=gold.iter().map(Vec::len).sum::<usize>();
-        for (field,value) in [(M::Objective,values[1]),(M::KnownTargets,known_targets as f32),
-            (M::InvalidDraws,values[7]),(M::TotalDraws,draws.total_draws as f32),
-            (M::CoverageLoss,values[2]),(M::NegativeLoss,values[3]),(M::SameEntityLoss,values[4]),
-            (M::DuplicateLoss,values[5]),(M::EvidenceLoss,values[6]),(M::QueryRows,query_rows as f32),
-            (M::DetachedPasses,detached_passes as f32),(M::ProbabilityClamps,draws.probability_clamps as f32),
-            (M::PartialNegativeLoss,values[8]),(M::SourceFalseLoss,values[9])] {
-            metric[field as usize]=value;
-        }
-        // Per field over the rows: revealed fields, soft-masked hidden fields and their λ and entropy.
-        let strength=step.soft_mask_strength.as_ref().map(|value|host(value.clone().inner()));
-        for (document,masked) in documents.iter().zip(&masked) {
-            for (slot,owner) in sets.document_owners(document.row,document.document).take(masked.rows()).enumerate() {
+        let mask = first.soft_mask(&marginals).kept(&keep);
+        soft_entropy = Some(host(mask.entropy.clone().inner()));
+        for (position, draw) in draws.iter().enumerate() {
+            if !draw.soft_mask { continue; }
+            let chain = &chain_documents[position]; let drawn = &sample.documents[position]; let key = chain_keys[position];
+            for (fact, (&slot, alternative)) in draw.positions.iter().zip(&draw.alternatives).enumerate() {
+                let owner = chain.row * queries + chain.slots[slot];
                 for field in 0..5 {
-                    if masked.revealed[slot][field] {metric[field_metric_index(0,field)]+=1.0;continue;}
-                    if !soft_keep[owner] {continue;}
-                    metric[field_metric_index(1,field)]+=1.0;
-                    if let Some(strength)=&strength {metric[field_metric_index(2,field)]+=strength[owner*5+field];}
-                    if let Some(entropy)=&soft_entropy {
-                        metric[field_metric_index(3,field)]+=entropy[owner*5+field];
-                        metric[entropy_bin_metric_index(usize::from(field>0),entropy[owner*5+field])]+=1.0;
+                    let variable = 5 * fact + field;
+                    if !draw.hidden[variable] || f64::from(indexed_uniform(rng_seed, key, 0, variable, 0, SHOW_PURPOSE)) >= 1.0 - draw.time { continue; }
+                    let value = if slot >= drawn.count {
+                        if field == 0 { no_relation } else { training.reference.inactive_index(owner) }
+                    } else if field == 0 { drawn.facts[slot][0] } else {
+                        let endpoint = drawn_endpoint(&training.context, chain.row, field, drawn.facts[slot][field]);
+                        let Some(value) = training.reference.canonical_index(owner, endpoint) else { continue; };
+                        value
+                    };
+                    if query_state.reveal(owner, field, value).is_ok() {
+                        metric[M::OwnDrawFields as usize] += 1.0;
+                        let wrong = slot >= drawn.count || drawn.facts[slot][field] != alternative.tokens[field];
+                        metric[M::OwnDrawWrong as usize] += f32::from(u8::from(wrong));
                     }
                 }
             }
         }
-        use dre_relations::triplet_head::soft_mask_scalars;
-        let [relation_scale,relation_steepness,relation_centre]=soft_mask_scalars(&model.denoiser.soft_mask_relation).map(|value|host(value.inner())[0]);
-        let [endpoint_scale,endpoint_steepness,endpoint_centre]=soft_mask_scalars(&model.denoiser.soft_mask_endpoint).map(|value|host(value.inner())[0]);
-        let soft_evidence=host(model.denoiser.soft_evidence.val().inner());
-        for (field,value) in [(M::Microbatches,1.0),(M::SoftMaskScaleRelation,relation_scale),(M::SoftMaskSteepnessRelation,relation_steepness),
-            (M::SoftMaskCentreRelation,relation_centre),(M::SoftMaskScaleEndpoint,endpoint_scale),
-            (M::SoftMaskSteepnessEndpoint,endpoint_steepness),(M::SoftMaskCentreEndpoint,endpoint_centre),
-            (M::SoftEvidenceRelation,soft_evidence[0]),(M::SoftEvidenceEndpoint,soft_evidence[1])] {
-            metric[field as usize]=value;
-        }
-        let weight=1.0/normalization_documents as f32;
-        let steps=TRAINING_TIMES as f32;
-        for (index,((document,draw),masked)) in attached_documents.iter().zip(&training_draws).zip(&masked).enumerate() {
-            // A step without a revealed field scores nothing (NaN marks it in the count record).
-            let step_ce=objective.values[index].step;let step_ce=if step_ce.is_nan() {0.0} else {step_ce as f32};
-            let log_r=log_r[index] as f32;
-            let soft=draw.soft_mask as u8 as f32;
-            let slots=document.queries.len();let facts=gold[index].len();
-            let (empty_targets,unknown)=if exhaustive[index] {(slots-facts,0)} else {(0,slots-facts)};
-            let step_fields=masked.step_fields() as f32;
-            for (field,value) in [(M::SoftMaskedDocuments,soft),(M::CompletionEntropy,-log_r*weight),
-                (M::StepCe,step_ce*weight),(M::StepLoss,steps*step_ce*weight),
-                (if exhaustive[index] {M::ExhaustiveStepCe} else {M::PartialStepCe},step_ce*weight),
-                (M::NoiseIndex,draw.target as f32),(M::StepFields,step_fields),
-                (M::RevealedFields,masked.revealed_fields() as f32),(M::TargetFields,(5*facts) as f32),
-                (M::Rows,masked.rows() as f32),
-                (M::PositiveTargets,facts as f32),(M::EmptyTargets,empty_targets as f32),(M::UnknownSlots,unknown as f32)] {
-                metric[field as usize]+=value;
-            }
-            for (field,value) in [1.0,soft,step_ce*weight,steps*step_ce*weight,log_r*weight,step_fields].into_iter().enumerate() {
-                metric[time_loss_metric_index(draw.target,field)]+=value;
-            }
-        }
-        drop(metrics_phase);
-        if device.is_autodiff() && supervised && loss.is_tracked() && !streaming {
-            retained_loss=Some(loss);
-        } else if device.is_autodiff() && supervised && loss.is_tracked() {
-            let _phase=profile::phase("step.backward",||device.clone());
-            let gradients = loss.backward();
-            for field in 0..4{
-                token_prior_adjoint[field]=prior_leaves[field].grad(&gradients).map(|gradient|gradient.detach());
-            }
-            h2_source_adjoint=h2_source.grad(&gradients).map(|gradient|gradient.detach());
-            if train_source{
-                relation_adjoint=relations.grad(&gradients).map(|gradient|gradient.detach());
-                early_adjoint=early.grad(&gradients).map(|gradient|gradient.detach());
-                final_adjoint=final_.grad(&gradients).map(|gradient|gradient.detach());
-            }
-            accumulator.accumulate(model, GradientsParams::from_grads(gradients, model));
-        }
-        if let Some(timer)=denoising_phase {result.denoising_wall_seconds=timer.finish().wall_seconds;}
-        profile::phase_values("denoising_metrics",metric);
-        // step/cache/context and all attached head activations die at this boundary.
+        query_state = query_state.with_soft_mask(mask);
     }
-    if device.is_autodiff() && supervised && streaming {
-        let prior_phase=profile::phase("prior.backward",||device.clone());
-        let mut prior_surrogate: Option<Tensor<1>> = None;
-        for (prior, adjoint) in token_priors.iter().zip(token_prior_adjoint) {
-            if let Some(adjoint) = adjoint {
-                let term = (prior.clone() * adjoint).sum();
-                prior_surrogate = Some(match prior_surrogate.take() {
-                    Some(previous) => previous + term, None => term,
-                });
+
+    // The attached pass.
+    let _pass = profile::phase_scope(None, Some(1));
+    let denoising_phase = profile::phase("denoising_pass", || device.clone());
+    let mut cache = model.denoiser.prepare(h_early.clone(), h_final.clone(), &layout);
+    cache.token_priors = Some(token_priors.clone());
+    let query_state = query_state.detached_for(device.is_autodiff());
+    let reference = training.reference.detached_for(device.is_autodiff());
+    let attached = { let _phase = profile::phase("denoising_pass.head", || device.clone());
+        model.denoiser.step(&training.plan, &training.slots, &cache, &training.context, &relations, &training.domains, &query_state, &reference, 1.0)? };
+    if attached.call.documents() != chain_documents.as_slice() { return Err("the attached call reads other chain documents".into()); }
+    let nll = attached.call.event_nll(&target, &condition);
+    // Byte factors of the hidden target endpoint fields: ψ(t, b) = ψ(t)·P(b | t).
+    let mut points = Vec::new(); let mut point_documents = Vec::new();
+    for (position, draw) in draws.iter().enumerate() {
+        let chain = &chain_documents[position];
+        for (fact, (&slot, alternative)) in draw.positions.iter().zip(&draw.alternatives).enumerate() {
+            let owner = chain.row * queries + chain.slots[slot];
+            for field in 1..5 {
+                if !draw.hidden[5 * fact + field] || alternative.tokens[field] == training.context.none { continue; }
+                points.push([field - 1, owner, alternative.tokens[field], alternative.bytes[field - 1]]);
+                point_documents.push(position as i32);
             }
-        }
-        if let Some(adjoint) = h2_source_adjoint {
-            let term = (source_prior.cache.source.clone() * adjoint).sum();
-            prior_surrogate = Some(match prior_surrogate.take() {
-                Some(previous) => previous + term, None => term,
-            });
-        }
-        if let Some(surrogate) = prior_surrogate.filter(|value| value.is_tracked()) {
-            let gradients = surrogate.backward();
-            if train_source {
-                if let Some(gradient) = prior_source.grad(&gradients) {
-                    final_adjoint=Some(match final_adjoint.take(){
-                        Some(previous)=>previous+gradient.detach(),None=>gradient.detach(),
-                    });
-                }
-            }
-            accumulator.accumulate(model, GradientsParams::from_grads(gradients, model));
-        }
-        drop(prior_phase);
-        let mut encoder_surrogate:Option<Tensor<1>>=None;
-        #[cfg(test)]
-        if train_source{
-            result.source_adjoints=Some([
-                early_adjoint.clone().unwrap_or_else(||Tensor::zeros(encoded.h_early.dims(),device)),
-                final_adjoint.clone().unwrap_or_else(||Tensor::zeros(encoded.h_final.dims(),device)),
-            ]);
-        }
-        for (source,adjoint) in [(encoded.h_early.clone(),early_adjoint),(encoded.h_final.clone(),final_adjoint)]{
-            if let Some(adjoint)=adjoint{
-                let term=(source*adjoint).sum();
-                encoder_surrogate=Some(match encoder_surrogate.take(){Some(previous)=>previous+term,None=>term});
-            }
-        }
-        if let Some(adjoint)=relation_adjoint{
-            #[cfg(test)]
-            {result.relation_adjoint=Some(adjoint.clone());}
-            let term=(encoded_relations.clone()*adjoint).sum();
-            encoder_surrogate=Some(match encoder_surrogate.take(){
-                Some(previous)=>previous+term,None=>term,
-            });
-        }
-        if let Some(surrogate)=encoder_surrogate.filter(|value|value.is_tracked()){
-            let _phase=profile::phase("encoder.backward",||device.clone());
-            accumulator.accumulate(model,GradientsParams::from_grads(surrogate.backward(),model));
-        }
-        result.gradients = Some(accumulator.grads());
-    }
-    #[cfg(test)]
-    if !streaming {
-        if let Some(loss) = retained_loss {
-            let _phase=profile::phase("retained_oracle.backward",||device.clone());
-            let gradients = loss.backward();
-            if train_source {
-                result.relation_adjoint=relation_probe.as_ref().and_then(|probe|probe.grad(&gradients)).map(|value|value.detach());
-                result.source_adjoints = match (encoded.h_early.grad(&gradients), encoded.h_final.grad(&gradients)) {
-                    (Some(early), Some(final_)) => Some([early.detach(), final_.detach()]),
-                    _ => None,
-                };
-            }
-            result.gradients = Some(GradientsParams::from_grads(gradients, model));
         }
     }
-    result.circuit_flows=circuit_flows;
-    result.denoising_metrics = Tensor::from_data(TensorData::new(metric_values,[JOINT_METRIC_WIDTH]), device);
-    result.slots = query_rows;
+    let byte_nll = if points.is_empty() { Tensor::zeros([chain_documents.len()], device) } else {
+        let count = points.len();
+        Tensor::zeros([chain_documents.len()], device).select_assign(0, Tensor::<1, Int>::from_data(TensorData::new(point_documents, [count]), device),
+            attached.byte_log_probs(&points).neg(), burn::tensor::IndexingUpdateOp::Add)
+    };
+    let variables = draws.iter().map(|draw| draw.hidden.len() as f64).collect::<Vec<_>>();
+    let weights = draws.iter().zip(&variables).map(|(draw, &n)| n / draw.time.max(INVERSE_MASK_FLOOR)).collect::<Vec<_>>();
+    let weight_tensor = Tensor::<1>::from_floats(weights.iter().map(|&w| w as f32).collect::<Vec<_>>().as_slice(), device);
+    let document_nll = nll + byte_nll.clone();
+    let eq7 = (document_nll.clone() * weight_tensor).sum() / total_targets;
+    if device.is_autodiff() {
+        let _phase = profile::phase("denoising_pass.flows", || device.clone());
+        result.circuit_flows = Some(attached.call.flows(&target, &condition, &weights.iter().map(|w| w / total_targets).collect::<Vec<_>>()));
+    }
+    let linker = linker_loss(model, &training.context, examples, &documents)? / examples.len().max(1) as f64;
+    let loss = eq7.clone() + span_loss.clone() + linker.clone();
+    let values = host(Tensor::cat(vec![loss.clone().inner(), eq7.inner(), span_loss.inner(), linker.inner()], 0));
+    let per_document = host(document_nll.inner()); let per_byte = host(byte_nll.inner());
+    if values.iter().chain(&per_document).any(|value| !value.is_finite()) {
+        return Err(format!("non-finite triplet objective at the attached pass: {values:?}"));
+    }
+    result.total = loss.clone().detach();
+
+    // Metrics.
+    let set = |metric: &mut Vec<f32>, field: M, value: f32| metric[field as usize] += value;
+    set(&mut metric, M::Objective, values[1]); set(&mut metric, M::SpanLoss, values[2]); set(&mut metric, M::LinkerLoss, values[3]);
+    set(&mut metric, M::SpanPositives, span_positives as f32); set(&mut metric, M::SpanUnscoredMentions, unscored as f32);
+    set(&mut metric, M::SpanIntervals, source_prior.spans.len() as f32);
+    set(&mut metric, M::DetachedPasses, detached_passes as f32); set(&mut metric, M::QueryRows, training.plan.slot_count() as f32);
+    set(&mut metric, M::Microbatches, 1.0);
+    for (position, draw) in draws.iter().enumerate() {
+        let index = order[position];
+        let n = variables[position] as f32; let weighted = (weights[position] * f64::from(per_document[position])) as f32;
+        let hidden = draw.hidden.iter().filter(|&&hidden| hidden).count() as f32;
+        for (field, value) in [(M::TargetVariables, n), (M::TargetNll, per_document[position]), (M::WeightedNll, weighted),
+            (M::ByteNll, per_byte[position]), (M::LabelledLogProbability, alignment.log_probability[position] as f32), (M::Documents, 1.0),
+            (M::ExhaustiveDocuments, f32::from(u8::from(exhaustive[index]))), (M::LabelledFacts, gold[index].len() as f32),
+            (M::AbsentSets, absent[index].len() as f32), (M::NoiseTime, draw.time as f32), (M::SoftMaskedDocuments, f32::from(u8::from(draw.soft_mask))),
+            (M::RevealedFields, n - hidden), (M::TargetFields, hidden)] { set(&mut metric, field, value); }
+        for (field, value) in [1.0, f32::from(u8::from(draw.soft_mask)), n, per_document[position], weighted].into_iter().enumerate() {
+            metric[noise_metric_index(draw.time, field)] += value;
+        }
+    }
+    let revealed = host(attached.revealed.clone().inner());
+    let strength = attached.soft_mask_strength.as_ref().map(|value| host(value.clone().inner()));
+    for owner in 0..owners {
+        if training.context.slot_documents[owner / queries][owner % queries].is_none() { continue; }
+        for field in 0..5 {
+            if revealed[owner * 5 + field] > 0.5 { metric[field_metric_index(0, field)] += 1.0; continue; }
+            let (Some(strength), Some(entropy)) = (&strength, &soft_entropy) else { continue; };
+            if strength[owner * 5 + field] <= 0.0 { continue; }
+            metric[field_metric_index(1, field)] += 1.0;
+            metric[field_metric_index(2, field)] += strength[owner * 5 + field];
+            metric[field_metric_index(3, field)] += entropy[owner * 5 + field];
+            metric[entropy_bin_metric_index(usize::from(field > 0), entropy[owner * 5 + field])] += 1.0;
+        }
+    }
+    let gates = host(attached.heads.stop_log_gates.clone().inner()); let groups = attached.heads.stop_log_gates.dims()[2];
+    let mut maximum = 0.0f32;
+    for document in &documents {
+        let first = first_owner(document);
+        for owner in first + 1..first + triplet_slot_count(&examples[document.example]) {
+            for gate in &gates[owner * groups..(owner + 1) * groups] {
+                set(&mut metric, M::StopGateSlots, 1.0); set(&mut metric, M::StopGateSum, *gate);
+                set(&mut metric, M::StopGateSquares, gate * gate); maximum = maximum.max(gate.abs());
+            }
+        }
+    }
+    set(&mut metric, M::StopGateMaximum, maximum);
+    set(&mut metric, M::TransitionGateSquares, host(attached.heads.transition_log_gates.clone().inner().powi_scalar(2).sum())[0]);
+    use dre_relations::triplet_head::soft_mask_scalars;
+    let [relation_scale, relation_steepness, relation_centre] = soft_mask_scalars(&model.denoiser.soft_mask_relation).map(|value| host(value.inner())[0]);
+    let [endpoint_scale, endpoint_steepness, endpoint_centre] = soft_mask_scalars(&model.denoiser.soft_mask_endpoint).map(|value| host(value.inner())[0]);
+    let kappa = host(model.denoiser.soft_evidence.val().inner());
+    for (field, value) in [(M::SoftMaskScaleRelation, relation_scale), (M::SoftMaskSteepnessRelation, relation_steepness),
+        (M::SoftMaskCentreRelation, relation_centre), (M::SoftMaskScaleEndpoint, endpoint_scale), (M::SoftMaskSteepnessEndpoint, endpoint_steepness),
+        (M::SoftMaskCentreEndpoint, endpoint_centre), (M::SoftEvidenceRelation, kappa[0]), (M::SoftEvidenceEndpoint, kappa[1])] {
+        set(&mut metric, field, value);
+    }
+    if device.is_autodiff() && loss.is_tracked() {
+        let _phase = profile::phase("step.backward", || device.clone());
+        result.gradients = Some(GradientsParams::from_grads(loss.backward(), model));
+    }
+    if let Some(timer) = denoising_phase { result.denoising_wall_seconds = timer.finish().wall_seconds; }
+    profile::phase_values("denoising_metrics", &metric);
+    result.denoising_metrics = Tensor::from_data(TensorData::new(metric, [JOINT_METRIC_WIDTH]), device);
+    result.slots = training.plan.slot_count();
     Ok(result)
 }
 
-
-type AuxiliaryLosses = (Tensor<1>, Tensor<1>, [usize; 2], [usize; 2]);
-fn terminal_link_mentions(record:&crate::data::Record,document:&Document,context:&SourcePointerContext,
-    mentions:BTreeSet<(usize,usize)>)
-    ->Result<(Vec<dre_relations::same_entity::LinkMention>,Vec<Option<usize>>),String>{
-    use dre_relations::same_entity::LinkMention;
-    let mut linked=Vec::with_capacity(mentions.len());let mut entity_ids=Vec::with_capacity(mentions.len());
-    if mentions.is_empty(){return Ok((linked,entity_ids));}
-    let identities=super::head_targets::linker_identities(record);
-    for span in mentions{
-        let Some(entity)=super::head_targets::entity_identity(record,std::iter::once(span)).known() else{continue;};
-        let covers=context.token_offsets[document.row].iter().flatten()
-            .filter(|token|token.document==document.document).map(|token|(token.start,token.end));
-        let mention=LinkMention::from_raw_span(document.row,document.document,document.first_token,&record.text,covers,span)
-            .ok_or_else(||format!("terminal mention {}..{} has no overlapping source token or valid raw span",span.0,span.1))?;
-        linked.push(mention);entity_ids.push(Some(identities[entity]));
-    }
-    Ok((linked,entity_ids))
-}
-
-
-/// This supervised inventory is disjoint from the sampled pool and recurrence.
-/// All annotated aliases train the linker, including safe different-entity pairs.
-/// A linear alias cover per source fact avoids an entity⁴ duplicate inventory.
-struct AuxiliaryDocument {
-    links: dre_relations::same_entity::LinkBatch,
-    link_targets: Vec<dre_relations::same_entity::LinkTarget>,
-    rows: Vec<DuplicateRow>,
-    left: Tensor<1, Int>,
-    right: Tensor<1, Int>,
-    geometry: Tensor<2>,
-    duplicate_targets: dre_relations::learned_output::KnownBinaryTargets,
-}
-
-fn source_auxiliary_inventory(examples: &[ProductionExample], config: &RelationExtractorConfig,
-    documents: &[Document], context: &SourcePointerContext, gold: &[Vec<GoldTriplet>]) -> Result<Vec<AuxiliaryDocument>, String> {
-    use dre_relations::same_entity::{LinkBatch, link_targets};
-    use dre_relations::duplicate_fact::{FactLocation, GoldTriple, duplicate_geometry, duplicate_targets};
-    let device = context.h_final.device();
-    documents.iter().zip(gold).map(|(document, targets)| {
-        let example = &examples[document.example];
-        let mentions = example.record.entities.iter().flat_map(|entity| entity.mentions.iter()
-            .map(|mention| (mention.start, mention.end))).collect();
-        let (mentions, identities) = terminal_link_mentions(&example.record, document, context, mentions)?;
-        let links = LinkBatch::within_documents(mentions).map_err(|error| error.to_string())?;
-        let link_targets = link_targets(&links, &identities);
-        let (mut rows, mut locations, mut identities) = (Vec::new(), Vec::new(), Vec::new());
-        for (local, target) in targets.iter().enumerate() {
-            let aliases = gold_candidates(context, document, target);
-            let Some(first) = aliases.first() else { continue; };
-            let TripletValue::Fact { subject: anchor_subject, object: anchor_object, .. } = first.value else { unreachable!() };
-            for candidate in aliases {
-                let TripletValue::Fact { subject, relation, object } = candidate.value else { unreachable!() };
-                if subject != anchor_subject && object != anchor_object { continue; }
-                let known = super::head_targets::fact_target(&example.record, config, &example.output_schema,
-                    relation, Some((subject.start, subject.end)), Some((object.start, object.end)), None).gold;
-                identities.push(known.map(|gold| GoldTriple { document: 0, subject: gold.subject,
-                    object: gold.object, relation: gold.label }));
-                let query = document.queries.start + local;
-                locations.push(FactLocation { document: 0, subject: (subject.start, subject.end),
-                    object: (object.start, object.end), relation, document_bytes: example.record.text.len(), source_index: query });
-                let covers=context.token_offsets[document.row].iter().flatten()
-                    .filter(|token|token.document==document.document).map(|token|(token.start,token.end));
-                rows.push(DuplicateRow::from_raw_spans(document.row,document.document,document.first_token,query,
-                    &example.record.text,covers,[(subject.start,subject.end),(object.start,object.end)])
-                    .ok_or_else(||format!("duplicate endpoint has no overlapping source token or valid raw span in {}",example.record.id))?);
+/// L_span (S0 §8.1) as the exact Bernoulli log-likelihood of the observed mention set: every
+/// interval the span prior scores is a mention (every entity mention of the record, aliases
+/// included, on every document whatever its fact labels) or not. Returns the summed NLL, the
+/// positive count and the mentions wider than the prior's width limit, which it does not score.
+fn span_likelihood(output: &dre_relations::span_prior::SpanPriorOutput, documents: &[Document],
+    examples: &[ProductionExample], max_width: usize) -> (Tensor<1>, usize, usize) {
+    let mut mentions = BTreeSet::new(); let mut unscored = 0;
+    for document in documents {
+        for entity in &examples[document.example].entities {
+            for span in entity {
+                if span.len() > max_width || span.is_empty() { unscored += 1; continue; }
+                mentions.insert(SpanInterval { row: document.row, document: document.document,
+                    token_start: document.first_token + span.start, token_end: document.first_token + span.end });
             }
         }
-        // A sparse source-supervised pair cover: every alias is compared with
-        // its fact anchor; adjacent distinct fact anchors give safe negatives.
-        let mut groups = BTreeMap::<GoldTriple, Vec<usize>>::new();
-        for (row, identity) in identities.iter().enumerate() {
-            if let Some(identity) = identity { groups.entry(*identity).or_default().push(row); }
-        }
-        let mut pairs = Vec::new();
-        let mut previous = None;
-        for group in groups.values() {
-            let anchor = group[0];
-            pairs.extend(group[1..].iter().map(|&alias| (anchor, alias)));
-            if let Some(other) = previous { pairs.push((other, anchor)); }
-            previous = Some(anchor);
-        }
-        let duplicate_targets = duplicate_targets(&identities, &pairs);
-        let indices = |right: bool| Tensor::from_data(TensorData::new(pairs.iter()
-            .map(|&(a, b)| if right { b as i32 } else { a as i32 }).collect::<Vec<_>>(), [pairs.len()]), &device);
-        Ok(AuxiliaryDocument { links, link_targets, rows, left: indices(false), right: indices(true),
-            geometry: duplicate_geometry(&locations, &pairs, &device), duplicate_targets })
-    }).collect()
-}
-
-fn terminal_auxiliaries(model: &RelationExtractor, context: &SourcePointerContext,
-    step: &dre_relations::triplet_head::TripletStep, inventory: &[AuxiliaryDocument],
-    known_documents: usize) -> AuxiliaryLosses {
-    let device = context.h_final.device();
-    let mut entity_loss = Tensor::zeros([1], &device);
-    let mut duplicate_loss = Tensor::zeros([1], &device);
-    let (mut counts, mut positive) = ([0; 2], [0; 2]);
-    let relation_probabilities=inventory.iter()
-        .any(|document|document.duplicate_targets.weights.iter().any(|&weight|weight>0.0))
-        .then(||duplicate_relation_probabilities(step));
-    for document in inventory {
-        let entity = model.same_entity_linker.training_loss(context.h_final.clone(), &document.links,
-            None, &document.link_targets);
-        counts[1] += entity.known_pairs; positive[1] += entity.positive_pairs;
-        entity_loss = entity_loss + entity.loss / known_documents.max(1) as f64;
-        let targets = &document.duplicate_targets;
-        counts[0] += targets.weights.iter().filter(|&&weight| weight > 0.0).count();
-        positive[0] += targets.labels.iter().zip(&targets.weights)
-            .filter(|&(&label, &weight)| label > 0.0 && weight > 0.0).count();
-        if !targets.weights.iter().any(|&weight| weight > 0.0) { continue; }
-        let base = detached_duplicate_base(context.h_final.clone(), step.hidden.clone(),
-            &document.rows, duplicate_relation_rows(relation_probabilities.as_ref().expect("positive duplicate weight"), &document.rows),step.relations.clone());
-        let duplicate = model.duplicate_fact_detector.loss(base, document.left.clone(), document.right.clone(),
-            document.geometry.clone(), targets);
-        duplicate_loss = duplicate_loss + duplicate / known_documents.max(1) as f64;
     }
-    (entity_loss, duplicate_loss, counts, positive)
+    let device = output.logits.device();
+    let labels = output.spans.iter().map(|span| f32::from(u8::from(mentions.contains(span)))).collect::<Vec<_>>();
+    let positives = labels.iter().filter(|&&label| label > 0.0).count();
+    let count = labels.len();
+    if count == 0 { return (Tensor::zeros([1], &device), 0, unscored); }
+    let labels = Tensor::<1>::from_floats(labels.as_slice(), &device);
+    // −[y log σ(x) + (1 − y) log σ(−x)] = softplus(x) − y·x.
+    let logits = output.logits.clone();
+    let loss = (burn::tensor::activation::softplus(logits.clone(), 1.0) - logits * labels).sum().reshape([1]);
+    (loss, positives, unscored)
 }
 
-fn duplicate_relation_probabilities(step: &dre_relations::triplet_head::TripletStep) -> Tensor<3> {
-    step.prepared_decisions()
-        .conditional_relation_log_marginal().exp().detach()
-}
-
-fn duplicate_relation_rows(probabilities: &Tensor<3>, rows: &[DuplicateRow]) -> Tensor<2> {
-    let [batch, slots, labels] = probabilities.dims();
-    let indices = Tensor::<1, Int>::from_data(TensorData::new(
-        rows.iter().map(|entry| (entry.row * slots + entry.query) as i32).collect::<Vec<_>>(),
-        [rows.len()]), &probabilities.device());
-    probabilities.clone().reshape([batch * slots, labels]).select(0, indices)
-}
-
-fn detached_duplicate_base(source: Tensor<3>, hidden: Tensor<3>,
-    rows: &[DuplicateRow], probabilities: Tensor<2>, relations:Tensor<2>) -> Tensor<2> {
-    let training = hidden.device().is_autodiff();
-    // Duplicate supervision deliberately has no source/head adjoint. Construct
-    // its features on the inner backend rather than recording then discarding
-    // the entire per-candidate pooling graph at the completed-base boundary.
-    let base = crate::extract::terminal_duplicate_base(source.inner(), hidden.inner(),
-        rows, probabilities.inner(),relations.inner());
-    if training { base.autodiff().detach() } else { base }
-}
-
-
-#[allow(clippy::too_many_arguments)]
-fn evidence_loss(model: &RelationExtractor, config: &RelationExtractorConfig,
-    cache: &dre_relations::triplet_head::TripletSourceCache, context: &SourcePointerContext,
-    step: &dre_relations::triplet_head::TripletStep, documents: &[Document],
-    gold: &[Vec<GoldTriplet>], known_documents: usize) -> Tensor<1> {
-    use dre_relations::triplet::{TripletCandidate, TripletValue, RawSpan};
-    use dre_relations::pointer::PointerEndpoint;
-    use burn::tensor::activation::log_softmax;
-    let [batch, slots, _] = step.hidden.dims();
-    let device = step.hidden.device();
-    let mut candidates = vec![None; batch * slots];
-    for (document, targets) in documents.iter().zip(gold) {
-        for (query, target) in targets.iter().enumerate() {
-            if target.evidence.is_empty() { continue; }
-            let alternative = &target.alternatives[0];
-            let endpoints: [PointerEndpoint; 4] = std::array::from_fn(|field| PointerEndpoint {
-                token: alternative.tokens[field + 1], byte_offset: alternative.bytes[field] });
-            let raw = endpoints.map(|endpoint| context.raw_offset(document.row, endpoint).expect("grounded gold"));
-            candidates[document.row * slots + document.queries.start + query] = Some(TripletCandidate {
-                value: TripletValue::Fact { subject: RawSpan { start: raw[0], end: raw[1] },
-                    relation: target.label, object: RawSpan { start: raw[2], end: raw[3] } },
-                tokens: endpoints.map(|endpoint| endpoint.token), byte_offsets: alternative.bytes, probability: None,
-            });
-        }
+fn terminal_link_mentions(record: &crate::data::Record, document: &Document, context: &SourcePointerContext,
+    mentions: BTreeSet<(usize, usize)>) -> Result<(Vec<dre_relations::same_entity::LinkMention>, Vec<Option<usize>>), String> {
+    use dre_relations::same_entity::LinkMention;
+    let mut linked = Vec::with_capacity(mentions.len()); let mut entity_ids = Vec::with_capacity(mentions.len());
+    if mentions.is_empty() { return Ok((linked, entity_ids)); }
+    let identities = super::head_targets::linker_identities(record);
+    for span in mentions {
+        let Some(entity) = super::head_targets::entity_identity(record, std::iter::once(span)).known() else { continue; };
+        let covers = context.token_offsets[document.row].iter().flatten()
+            .filter(|token| token.document == document.document).map(|token| (token.start, token.end));
+        let mention = LinkMention::from_raw_span(document.row, document.document, document.first_token, &record.text, covers, span)
+            .ok_or_else(|| format!("terminal mention {}..{} has no overlapping source token or valid raw span", span.0, span.1))?;
+        linked.push(mention); entity_ids.push(Some(identities[entity]));
     }
-    if candidates.iter().all(Option::is_none) { return Tensor::zeros([1], &device); }
-    let (start, end) = model.denoiser.evidence_for_candidates(cache, context, step, &candidates, config.no_relation_label());
-    let (start, end) = (log_softmax(start, 2), log_softmax(end, 2));
-    let mut loss = Tensor::zeros([1], &device);
-    for (document, targets) in documents.iter().zip(gold) {
-        let count = targets.iter().filter(|target| !target.evidence.is_empty()).count();
-        if count == 0 { continue; }
-        for (query, target) in targets.iter().enumerate() {
-            if target.evidence.is_empty() { continue; }
-            let query = document.queries.start + query;
-            let alternatives = target.evidence.iter().map(|&(a,b)| {
-                start.clone().slice([document.row..document.row + 1, query..query + 1, a..a + 1]).reshape([1])
-                    + end.clone().slice([document.row..document.row + 1, query..query + 1, b..b + 1]).reshape([1])
-            }).collect::<Vec<_>>();
-            loss = loss - log_union(Tensor::cat(alternatives, 0))
-                / (count * known_documents.max(1)) as f64;
-        }
+    Ok((linked, entity_ids))
+}
+
+/// The same-entity linker on its own parameters over the frozen encoder output (S0 §9 entity
+/// IDs): every annotated mention, including safe different-entity pairs.
+fn linker_loss(model: &RelationExtractor, context: &SourcePointerContext, examples: &[ProductionExample],
+    documents: &[Document]) -> Result<Tensor<1>, String> {
+    use dre_relations::same_entity::{LinkBatch, link_targets};
+    let mut loss = Tensor::zeros([1], &context.h_final.device());
+    for document in documents {
+        let record = &examples[document.example].record;
+        let mentions = record.entities.iter().flat_map(|entity| entity.mentions.iter().map(|mention| (mention.start, mention.end))).collect();
+        let (mentions, identities) = terminal_link_mentions(record, document, context, mentions)?;
+        let links = LinkBatch::within_documents(mentions).map_err(|error| error.to_string())?;
+        let targets = link_targets(&links, &identities);
+        loss = loss + model.same_entity_linker.training_loss(context.h_final.clone().detach(), &links, None, &targets).loss;
     }
-    loss
+    Ok(loss)
+}
+
+/// Extraction's report of the gold facts as an ordered subsequence (WP3 reads it).
+pub(crate) fn chain_gold(example: &ProductionExample, config: &RelationExtractorConfig, context: &SourcePointerContext,
+    row: usize, document: usize, first_token: usize) -> Result<(Vec<TupleSet>, Vec<TupleSet>), String> {
+    let document = Document { example: 0, row, document, first_token };
+    let gold = gold_triplets(example, config, context, &document, triplet_slot_count(example))?;
+    let absent = absent_sets(example, config, context, &document, &gold)?;
+    Ok((gold.iter().map(GoldTriplet::tuple_set).collect(), absent))
 }
 
 #[path = "production_gold_likelihood.rs"]
@@ -1466,192 +643,3 @@ pub(crate) mod gold_likelihood;
 #[cfg(test)]
 #[path = "production_triplet_tests.rs"]
 mod tests;
-
-/// Source-rated wrong tuples are contracted from immutable source events. Only
-/// tuples actually retained on an unmatched owner contribute; unknowns never do.
-struct PartialNegativeEvents {
-    group_count: usize,
-    owners: Tensor<1, Int>,
-    values: Tensor<2, Int>,
-    weights: Tensor<1>,
-    /// Contiguous explicit-event rows for each source document, in `truth` order.
-    document_groups:Vec<std::ops::Range<usize>>,
-}
-
-/// Explicit partial-source negatives on every slot above the gold prefix 0..L.
-fn partial_negative_events(context: &SourcePointerContext, documents: &[Document], truth: &[SourceTruth],
-    gold: &[Vec<GoldTriplet>], slots: usize, logical_documents: usize) -> PartialNegativeEvents {
-    let device = context.h_final.device();
-    let (mut owners, mut values, mut weights) = (Vec::new(), Vec::new(), Vec::new());
-    let mut document_groups=Vec::with_capacity(documents.len());
-    for ((document, truth), gold) in documents.iter().zip(truth).zip(gold) {
-        let first=owners.len();
-        if truth.exhaustive {document_groups.push(first..first);continue;}
-        let normalizer = gold.len().max(1);
-        for tuple in &truth.negative_values {
-            let subjects = context.span_endpoints(document.row, document.document, tuple[0], tuple[1]);
-            let objects = context.span_endpoints(document.row, document.document, tuple[2], tuple[3]);
-            if subjects.is_empty() || objects.is_empty() { continue; }
-            for (local, query) in document.queries.clone().enumerate() {
-                if local < gold.len() { continue; }
-                let owner = document.row * slots + query;
-                owners.push(owner as i64); values.push(*tuple);
-                weights.push((1.0 / (normalizer * logical_documents.max(1)) as f64) as f32);
-            }
-        }
-        document_groups.push(first..owners.len());
-    }
-    let count = owners.len();
-    PartialNegativeEvents { group_count: count,document_groups,
-        owners: Tensor::<1,Int>::from_data(TensorData::new(owners, [count]), &device).cast(burn::tensor::IntDType::I32),
-        values: tuple_table(&values, &device), weights: Tensor::from_data(TensorData::new(weights, [count]), &device) }
-}
-
-fn partial_negative_tuple_loss(scorer: &count::TupleScorer<'_>,
-    pool: &dre_relations::triplet_head::GpuCandidatePool, supervision: &PartialNegativeEvents,
-    flows:Option<&mut LogCircuitFlows>) -> Result<Tensor<1>,String> {
-    let step=scorer.step;
-    let count = supervision.group_count;
-    if count == 0 { return Ok(Tensor::zeros([1], &step.hidden.device())); }
-    let width = pool.valid.dims()[1];
-    let values = Tensor::cat(vec![pool.raw_spans.clone(),
-        pool.coordinate(0).cast(burn::tensor::IntDType::I64).unsqueeze_dim::<3>(2)], 2).select(0, supervision.owners.clone());
-    let retained = values.equal(supervision.values.clone().reshape([count, 1, 5]).expand([count, width, 5]))
-        .int().sum_dim(2).equal_elem(5).reshape([count, width])
-        .bool_and(pool.valid.clone().select(0, supervision.owners.clone()))
-        .int().sum_dim(1).greater_elem(0).reshape([count]);
-    // Select complete raw event groups before building byte/circuit work. The
-    // immutable source index resolves every exact token/byte alias on device.
-    let selected=dre_relations::triplet_head::CompactIndices::from_mask(retained.reshape([1,count]));
-    dre_core::profile::phase_values("partial_negative_event_groups",&[count as f32,selected.count as f32]);
-    if selected.count==0 {return Ok(Tensor::zeros([1],&step.hidden.device()));}
-    let indices=selected.indices;
-    let values=supervision.values.clone().select(0,indices.clone());
-    let raw_spans=values.clone().slice([0..selected.count,0..4]);
-    let relations=values.slice([0..selected.count,4..5]).reshape([selected.count]).cast(burn::tensor::IntDType::I32);
-    let owners=supervision.owners.clone().select(0,indices.clone());
-    let query=scorer.query(&owners,&relations,&raw_spans)?;
-    let weights=supervision.weights.clone().select(0,indices);
-    let nll=query.nll.clone();
-    if let Some(flows)=flows {
-        let log_penalty=tuple_complement_log_kappa(nll.clone().inner())+weights.clone().inner().log();
-        *flows=flows.clone().add(query.circuit_flows(&log_penalty)?);
-    }
-    Ok((tuple_complement_nll(nll)*weights).sum())
-}
-
-/// Preserve source-false masks formerly consumed only by the tuple scorer.
-/// Targets are now exact circuit complements; partial unknowns stay unscored.
-/// Pool raw facts are unique per owner. Exclude explicit partial-negative
-/// groups here so their likelihood is not charged twice.
-fn source_false_tuple_loss(scorer:&count::TupleScorer<'_>,pool:&dre_relations::triplet_head::GpuCandidatePool,
-    truth:&[SourceTruth],partial:&PartialNegativeEvents,logical_documents:usize,
-    flows:Option<&mut LogCircuitFlows>)->Result<Tensor<1>,String>{
-    let step=scorer.step;
-    let device=step.hidden.device();let width=pool.capacity();
-    if truth.is_empty(){return Ok(Tensor::zeros([1],&device));}
-    let explicit=Tensor::cat(vec![partial.owners.clone().cast(burn::tensor::IntDType::I64).reshape([partial.group_count,1]),
-        partial.values.clone()],1);
-    let mut masks=Vec::with_capacity(truth.len());let mut values=Vec::with_capacity(truth.len());
-    let mut owners=Vec::with_capacity(truth.len());let mut groups=Vec::with_capacity(truth.len());
-    for (document_id,document) in truth.iter().enumerate(){
-        let (known,real,rows)={
-            let _phase=profile::phase("source_false.membership",||device.clone());
-            let (known,real)=source_false_masks(pool,document);
-            (known,real,pool_values(pool,document))
-        };
-        let count=document.owners*width;
-        let row_owners=Tensor::<1,Int>::arange(document.first_owner as i64..(document.first_owner+document.owners) as i64,&device)
-            .reshape([document.owners,1]).expand([document.owners,width]).reshape([count]);
-        let retained={
-            let _phase=profile::phase("source_false.exclude_explicit",||device.clone());
-            // Owner keys are globally unique. Other documents' explicit events
-            // cannot match; keep the original exact comparison within this range.
-            let range=partial.document_groups[document_id].clone();
-            if range.is_empty(){known.reshape([count])}else{
-                let duplicate=table_membership::<6>(Tensor::cat(vec![
-                    row_owners.clone().cast(burn::tensor::IntDType::I64).reshape([count,1]),rows.clone()],1),
-                    &explicit.clone().slice([range,0..6]));
-                known.reshape([count]).bool_and(duplicate.bool_not())
-            }
-        };
-        masks.push(retained);values.push(rows);owners.push(row_owners);
-        groups.push(real.reshape([count]).bool_not().int().cast(burn::tensor::IntDType::I32)+(2*document_id) as i64);
-    }
-    let selected={
-        let _phase=profile::phase("source_false.compact",||device.clone());
-        let mask=Tensor::cat(masks,0);let count=mask.dims()[0];
-        dre_relations::triplet_head::CompactIndices::from_mask(mask.reshape([1,count]))
-    };
-    if selected.count==0{return Ok(Tensor::zeros([1],&device));}
-    let n=selected.count;let indices=selected.indices;
-    let rows=Tensor::cat(values,0).select(0,indices.clone());
-    let owners=Tensor::cat(owners,0).select(0,indices.clone());
-    let groups=Tensor::cat(groups,0).select(0,indices);
-    let relations=rows.clone().slice([0..n,4..5]).reshape([n]).cast(burn::tensor::IntDType::I32);
-    let raw_spans=rows.slice([0..n,0..4]);
-    // Two independent per-document groups: real entity tuples and all other
-    // source-false tuples. The same counts weight the scalar loss and log flows.
-    let shape=[2*truth.len()];
-    let counts=Tensor::zeros(shape,&device).scatter(0,groups.clone(),Tensor::ones([n],&device),burn::tensor::IndexingUpdateOp::Add).reshape([truth.len(),2]);
-    let present=counts.clone().greater_elem(0.0).float().sum_dim(1).clamp_min(1.0);
-    let nll={
-        let _phase=profile::phase("source_false.event_evaluation",||device.clone());
-        let query=scorer.query(&owners,&relations,&raw_spans)?;
-        let nll=query.nll.clone();
-        if let Some(flows)=flows {
-            let log_penalty=tuple_complement_log_kappa(nll.clone().inner())
-                +source_false_log_weights(&counts,&present,&groups,logical_documents);
-            *flows=flows.clone().add(query.circuit_flows(&log_penalty)?);
-        }
-        nll
-    };
-    let losses=tuple_complement_nll(nll);
-    let _phase=profile::phase("source_false.document_reduction",||device.clone());
-    let sums=Tensor::zeros(shape,&device).scatter(0,groups.clone(),losses,burn::tensor::IndexingUpdateOp::Add).reshape([truth.len(),2]);
-    Ok(((sums/counts.clamp_min(1.0)).sum_dim(1)/present).sum()/logical_documents.max(1) as f64)
-}
-
-/// Each present source-false group receives an equal document share, then an
-/// equal share per retained event. Empty groups never contribute selected rows.
-fn source_false_log_weights(counts:&Tensor<2>,present:&Tensor<2>,groups:&Tensor<1,Int>,
-    logical_documents:usize)->Tensor<1> {
-    let cells=counts.dims()[0]*2;
-    (counts.clone().inner().clamp_min(1.0).log()+present.clone().inner().log()
-        +(logical_documents.max(1) as f64).ln()).neg().reshape([cells]).select(0,groups.clone().inner())
-}
-
-/// Log(-d complement_nll / d tuple_nll), including the existing degree-eight
-/// rare-event polynomial. Keeping the leading -NLL avoids exp underflow in
-/// nonnegative circuit flow seeds; the attached scalar helper below is unchanged.
-fn tuple_complement_log_kappa(tuple_nll:Tensor<1>)->Tensor<1> {
-    let small=tuple_nll.clone().lower_equal_elem(std::f64::consts::LN_2);
-    let tangent=(tuple_nll.clone().mask_fill(small.clone().bool_not(),std::f64::consts::LN_2)*0.5).tanh();
-    let near=tangent.clone().neg().log1p()-tangent.log()-std::f64::consts::LN_2;
-    let log_probability=tuple_nll.mask_fill(small.clone(),std::f64::consts::LN_2).neg();
-    let probability=log_probability.clone().exp();
-    let mut tail=probability.clone();
-    for _ in 0..6 {tail=probability.clone()*(tail+1.0);}
-    let series=log_probability.clone()+tail.log1p();
-    let far=(log_probability-probability.clone().neg().log1p())
-        .mask_where(probability.lower_equal_elem(1.0/16.0),series);
-    far.mask_where(small,near)
-}
-
-fn tuple_complement_nll(tuple_nll: Tensor<1>) -> Tensor<1> {
-    // Burn lacks expm1. For small x, 1-exp(-x)=2*tanh(x/2)/(1+tanh(x/2))
-    // evaluates log1mexp without subtracting two nearly equal floating-point numbers.
-    let small = tuple_nll.clone().lower_equal_elem(std::f64::consts::LN_2);
-    let half = tuple_nll.clone().mask_fill(small.clone().bool_not(), std::f64::consts::LN_2) * 0.5;
-    let tangent = half.tanh();
-    let near = tangent.clone().log().neg() + tangent.log1p() - std::f64::consts::LN_2;
-    let probability=tuple_nll.mask_fill(small.clone(),std::f64::consts::LN_2).neg().exp();
-    // Some GPU log1p kernels evaluate log(1-p), losing representable rare
-    // event losses when 1-p steps to one. The eight-term positive series
-    // has relative truncation error below 3e-11 for p<=1/16 and keeps P=0 exact.
-    let mut series=probability.clone()/8.0+1.0/7.0;
-    for denominator in (1..7).rev(){series=probability.clone()*series+1.0/denominator as f64;}
-    let far=probability.clone().neg().log1p().neg()
-        .mask_where(probability.clone().lower_equal_elem(1.0/16.0),probability*series);
-    far.mask_where(small,near)
-}
