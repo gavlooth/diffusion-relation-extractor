@@ -120,3 +120,7 @@ fn best_by_size(law:&SizeJoint,families:&[Vec<Vec<usize>>],target:usize)->Option
     }
     table.swap_remove(target).map(|(value,mut members)|{members.sort_unstable();(value,members)})
 }
+
+#[cfg(test)]
+#[path="selection_tests.rs"]
+mod tests;
