@@ -241,7 +241,7 @@ fn t4_joint_draws_follow_the_enumerated_law() {
     let check = |event: &dyn Fn(&[Tuple]) -> bool| {
         let p: f64 = law.iter().filter(|(s, _)| event(s)).map(|(_, p)| p).sum();
         let q = sample.documents.iter().filter(|d| event(&d.facts)).count() as f64 / draws as f64;
-        assert!((p - q).abs() < 4.0 * (p * (1.0 - p) / draws as f64).sqrt() + 0.005, "{p} vs {q}");
+        assert!((p - q).abs() < 4.0 * (p * (1.0 - p) / draws as f64).max(0.0).sqrt() + 0.005, "{p} vs {q}");
     };
     for c in 0..=3 { check(&|s: &[Tuple]| s.len() == c); }
     for slot in 0..3 { for r in 1..3 { check(&|s: &[Tuple]| s.len() > slot && s[slot][0] == r); } }
@@ -309,7 +309,10 @@ fn t6_confidence_held_row_leave_one_out_and_dependence_match_enumeration() {
         for index in 0..candidates.len() {
             let l = |e: &ChainEvidence| toy.log_mass(e, &condition);
             let expected = (l(&all_but(None)) - l(&all_but(Some(index))) - l(&only(index)) + l(&condition)).abs();
-            assert!((deltas[0][index] - expected).abs() < 3e-4, "δ {index}: {} vs {expected}", deltas[0][index]);
+            let device_l = |e: &ChainEvidence| host(call.log_evidence(std::slice::from_ref(e)))[0];
+            let direct = (device_l(&all_but(None)) - device_l(&all_but(Some(index))) - device_l(&only(index)) + device_l(&condition)).abs();
+            assert!((deltas[0][index] - expected).abs() < 3e-4, "soft {soft} δ {index}: {} vs {expected} (four device ℓ without soft: {direct}) all {:?}",
+                deltas[0][index], deltas[0]);
         }
     }
 }
