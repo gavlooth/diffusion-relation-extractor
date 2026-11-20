@@ -19,6 +19,13 @@ use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 use dre_relations::chain_circuit::{ChainEvidence,ChainUniforms,FieldEvidence,GapConstraint,TupleSet,CHAIN_FIELDS};
 use dre_relations::field_state::{FieldAssignment,FieldReference,MaskedState};
+
+#[cfg(test)]
+thread_local! {
+    /// Test-only: the attached pass reads E_MASK at hidden fields while the soft evidence keeps
+    /// its strength λ (decision 3's sign measurement).
+    pub(super) static CLOSED_SOFT_INPUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 use dre_relations::joint_circuit::RelationDomains;
 use dre_relations::pointer::{PointerEndpoint,SourcePointerContext,SourcePointerDocument};
 use dre_relations::span_prior::SpanInterval;
@@ -431,6 +438,9 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
             for &slot in &chain.slots { keep[chain.row * queries + slot] = true; }
         }
         let mask = first.soft_mask(&marginals).kept(&keep);
+        // The soft-evidence sign test (decision 3): the input mixture closed, λ kept as strength.
+        #[cfg(test)]
+        let mask = if CLOSED_SOFT_INPUT.with(std::cell::Cell::get) { mask.with_input_closed() } else { mask };
         soft_entropy = Some(host(mask.entropy.clone().inner()));
         for (position, draw) in draws.iter().enumerate() {
             if !draw.soft_mask { continue; }
