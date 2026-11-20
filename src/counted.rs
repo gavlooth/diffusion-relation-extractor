@@ -229,10 +229,10 @@ pub(crate) type Remasked=std::collections::BTreeMap<(usize,usize),usize>;
 /// already revealed), places left empty because the candidates ran out, fields newly revealed,
 /// revealed fields re-masked, newly revealed fields that an earlier call had re-masked with another
 /// value (`returned_changed`) or with the same one (`returned_same`), re-masked fields that held a
-/// positive value, reveals of EMPTY or ⊥, revealed fields left implied by the chosen EMPTY (their
+/// positive value, reveals of EMPTY or ⊥, revealed fields left implied by the revealed EMPTY (their
 /// slots leave the set), whether a slot beyond the call's set was marked, whether slots above the
 /// new count limit left the set (their proposals leave the slot rows), the count limits after the
-/// call, and the dependence score δ of the newly revealed fields of the set (S2 Eq.(12), a
+/// call, and the dependence score δ of the newly revealed fields below C* (S2 Eq.(12), a
 /// diagnostic only): |log P(v_f | other revealed and newly revealed fields) − log P(v_f | revealed
 /// fields)| under this call's circuit, summed and its maximum.
 #[derive(Debug,Clone,Copy,PartialEq,Default)]
@@ -241,6 +241,16 @@ pub(crate) struct Reveals {
     pub remasked_positive:usize,pub empty_reveals:usize,pub implied_reveals:usize,
     pub beyond:bool,pub trimmed:bool,pub limits:(usize,Option<usize>),
     pub dependence_fields:usize,pub dependence_sum:f64,pub dependence_max:f64,
+}
+impl Reveals {
+    /// Count a newly revealed field against the value an earlier call re-masked, if any.
+    fn returned(&mut self,old:Option<usize>,value:usize) {
+        match old {
+            Some(old) if old!=value=>self.returned_changed+=1,
+            Some(_)=>self.returned_same+=1,
+            None=>{},
+        }
+    }
 }
 
 /// A field competing for one of the n revealed places of the next state (design §B4 step 4).
@@ -251,36 +261,43 @@ enum Candidate {
     /// A hidden field of a slot below C* (positive in X̂) with its value in X̂, scored by its
     /// marginal at this call.
     Offered{owner:usize,field:usize,value:usize},
-    /// The relation of slot C*, the lowest EMPTY slot of X̂ inside the call's set, as EMPTY,
-    /// scored by log P(C ≤ C*) under the call's count law: the one candidate of X̂'s EMPTY region
-    /// (the slots above it are implied by it, design §A9).
-    Empty{owner:usize},
-    /// A marked field of the first marked slot beyond the call's set (EMPTY in X̂), scored by
-    /// log P(C ≤ slot) under the call's count law.
-    Beyond{slot:usize,field:usize},
 }
 
-/// A candidate for the places: its score, its logical slot, and whether choosing it reveals an
-/// EMPTY that implies every slot above it.
+/// A revealed field (`kept`) or a hidden field of a slot below C* with its value in X̂: its
+/// score, its logical slot and, for a hidden field, its Bernoulli(1/j) reveal mark.
 #[derive(Debug,Clone,Copy,PartialEq)]
-pub(crate) struct Place<T> {pub score:f64,pub slot:usize,pub cuts:bool,pub kept:bool,pub item:T}
+pub(crate) struct Place<T> {pub score:f64,pub slot:usize,pub kept:bool,pub marked:bool,pub item:T}
 
-/// Fill `places` with the highest-scoring candidates that stay in the next state (design §B4
-/// step 4, §A9). On equal scores a revealed value stays, then the given order. When an EMPTY is
-/// chosen at slot e, every candidate above e is implied by it and leaves the ranking — those
-/// already chosen give their places back — and filling continues, so the EMPTY costs one place
-/// and the next state reveals `places` fields unless the candidates run out. Returns the chosen
-/// candidates and the slot of the chosen EMPTY.
-pub(crate) fn fill_places<T:Copy>(mut candidates:Vec<Place<T>>,places:usize)->(Vec<Place<T>>,Option<usize>) {
-    candidates.sort_by(|a,b|b.score.total_cmp(&a.score).then(b.kept.cmp(&a.kept)));
-    let mut chosen=Vec::with_capacity(places.min(candidates.len()));let mut cut=None::<usize>;
-    for candidate in candidates {
-        if chosen.len()==places {break;}
-        if cut.is_some_and(|cut|candidate.slot>cut) {continue;}
-        if candidate.cuts {chosen.retain(|chosen:&Place<T>|chosen.slot<=candidate.slot);cut=Some(candidate.slot);}
-        chosen.push(candidate);
+/// One document's next revealed set: the candidates that stay or are revealed, and the slot
+/// revealed EMPTY with its marked fields (it implies every slot above it).
+#[derive(Debug,Clone,PartialEq)]
+pub(crate) struct Selection<T> {pub chosen:Vec<Place<T>>,pub empty:Option<(usize,Vec<usize>)>}
+
+/// One document's next revealed set (design §B4 step 4, §A9) from `candidates` (every revealed
+/// predicted field and every hidden field of a slot below C* = `drawn`) and `places` = revealed +
+/// marked fields. The count follows the marks, as in the masked reverse: every marked candidate
+/// at or above the lower limit `lower` is revealed with its value in X̂, and the lowest slot of
+/// C*..`end` with a marked field (`marked(slot, field)` of `fields` fields; inside the set or
+/// beyond it) is revealed EMPTY with its marked fields. The revealed fields of the slot that holds
+/// the new lower limit stay, and so do those above it that the EMPTY does not imply. The places
+/// left go in score order (a revealed value first on equal scores) to the other revealed fields
+/// and the hidden fields below the new lower limit; revealed fields left out are re-masked.
+/// Confidence then never decides a count limit, so an exact denoiser keeps the count law.
+pub(crate) fn select_places<T:Copy>(candidates:Vec<Place<T>>,places:usize,lower:usize,drawn:usize,end:usize,fields:usize,
+    marked:impl Fn(usize,usize)->bool)->Selection<T> {
+    let empty=(drawn.max(lower)..end).find(|&slot|(0..fields).any(|field|marked(slot,field)))
+        .map(|slot|(slot,(0..fields).filter(|&field|marked(slot,field)).collect::<Vec<_>>()));
+    let forced=|place:&Place<T>|!place.kept&&place.marked&&place.slot>=lower;
+    let held=candidates.iter().filter(|place|forced(place)).fold(lower,|held,place|held.max(place.slot+1));
+    let (mut chosen,mut pool)=(Vec::with_capacity(places),Vec::with_capacity(candidates.len()));
+    for place in candidates {
+        if empty.as_ref().is_some_and(|(slot,_)|place.slot>*slot) {continue;}
+        if forced(&place)||(place.kept&&place.slot+1>=held) {chosen.push(place);} else if place.slot<held {pool.push(place);}
     }
-    (chosen,cut)
+    pool.sort_by(|a,b|b.score.total_cmp(&a.score).then(b.kept.cmp(&a.kept)));
+    let left=places.saturating_sub(chosen.len()+empty.as_ref().map_or(0,|(_,fields)|fields.len()));
+    chosen.extend(pool.into_iter().take(left));
+    Selection{chosen,empty}
 }
 
 /// One reverse call (design §B4 steps 2–5) from the call's circuit `counted` on `sets`:
@@ -289,19 +306,18 @@ pub(crate) fn fill_places<T:Copy>(mut candidates:Vec<Place<T>>,places:usize)->(V
 /// 2. mark each hidden unsupplied field with probability 1/j; n = revealed predicted fields +
 ///    marked fields follows the masked schedule's law;
 /// 3. candidates: every revealed predicted field, scored by its exact leave-one-out conditional
-///    log P(v_f | other revealed fields, soft masks); every hidden field of a slot below C* by the
-///    marginal log P(X̂_f | revealed fields) of its value in X̂; X̂'s EMPTY region by one candidate,
-///    the relation of slot C* as EMPTY with log P(C ≤ C*) (when C* is inside the set and not
-///    already the upper limit); all from this call's circuit. `fill_places` reveals the n
-///    highest-scoring candidates that stay (old value or X̂_f) and re-masks the other revealed
-///    ones; a chosen EMPTY implies the slots above it, which leave the set. The selected set is
-///    jointly possible: every candidate value is part of X̂. No constant beyond K and no new
-///    parameter; supplied fields are never candidates;
+///    log P(v_f | other revealed fields, soft masks), and every hidden field of a slot below C*
+///    by the marginal log P(X̂_f | revealed fields) of its value in X̂, from this call's circuit;
+///    `select_places` reveals the marked fields that move a count limit (X̂'s values below C*,
+///    EMPTY at the lowest marked slot from C*, inside the set or beyond it), keeps the revealed
+///    fields that hold the lower limit, fills the other places in score order below the new
+///    lower limit and re-masks the revealed fields left out. The selected set is jointly
+///    possible: every value is part of X̂. No constant beyond K and no new parameter; supplied
+///    fields are never candidates;
 /// 4. give the next call this call's circuit marginals as its soft mask.
-/// Slots outside `sets` are at or above C*, hence EMPTY in X̂: the first of them below the count's
-/// upper limit with a marked field competes with log P(C ≤ slot) and, when revealed, becomes the new
-/// upper limit. The next set holds every slot up to the upper limit; its rows are the slots of this
-/// call below the limit (each has a revealed field or a soft mask, §B6).
+/// A revealed EMPTY beyond the set becomes the new upper limit. The next set holds every slot up
+/// to the upper limit; its rows are the slots of this call below the limit (each has a revealed
+/// field or a soft mask, §B6).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn reverse_call(counted:&CountedFrame,sets:&SlotSets,state:&MaskedState,pool:&GpuCandidatePool,counts:&[Vec<DocumentCount>],
     draws:&[Vec<(usize,usize)>],keys:&[Vec<u64>],seed:u64,call:usize,source:&SetSource<'_>,remasked:&mut [Vec<Remasked>])
@@ -339,66 +355,59 @@ pub(crate) fn reverse_call(counted:&CountedFrame,sets:&SlotSets,state:&MaskedSta
     for (row,document) in sets.documents() {
         let (key,size,capacity)=(keys[row][document],sets.sizes[row][document],counts[row][document].capacity);
         let memory=&mut remasked[row][document];let reveal=&mut reveals[row][document];
-        let law=&counted.posteriors[row][document].log_probability;
-        let at_most=|slot:usize|dre_relations::count_field::log_sum_exp(law.iter().flat_map(|counts|counts[..=slot].iter().copied()));
         let mut candidates=Vec::new();
         for (slot,owner) in sets.document_owners(row,document).enumerate() {for field in 0..5 {
             if let Some(value)=state.revealed_indices()[owner][field] {
                 let score=scores[owner][field].ok_or("leave-one-out misses a revealed field")?;
-                candidates.push(Place{score,slot,cuts:false,kept:true,item:Candidate::Kept{owner,field,value}});
+                candidates.push(Place{score,slot,kept:true,marked:false,item:Candidate::Kept{owner,field,value}});
             } else if !known(owner,field) {
-                if reveal_mark(seed,key,call,slot,field) {reveal.marked+=1;}
+                let marked=reveal_mark(seed,key,call,slot,field);
+                if marked {reveal.marked+=1;}
                 if let Some(value)=proposals[owner][field] {
                     let score=scores[owner][field].ok_or("a hidden field has no proposal score")?;
-                    candidates.push(Place{score,slot,cuts:false,kept:false,item:Candidate::Offered{owner,field,value}});
+                    candidates.push(Place{score,slot,kept:false,marked,item:Candidate::Offered{owner,field,value}});
                 }
             }
         }}
-        // X̂'s EMPTY region inside the set: one candidate, the relation of slot C* (unless C* is
-        // already the upper limit or that relation is known).
-        let (_,upper)=state.count_limits(row,document);
-        let drawn=draws[row][document].1;
-        if let Some(owner)=sets.owner(row,document,drawn).filter(|&owner|upper!=Some(drawn)&&!known(owner,0)) {
-            candidates.push(Place{score:at_most(drawn),slot:drawn,cuts:true,kept:false,item:Candidate::Empty{owner}});
+        let (lower,upper)=state.count_limits(row,document);
+        let end=upper.unwrap_or(capacity).min(capacity);
+        // Marks of the first marked slot beyond the set count towards n.
+        if let Some(slot)=(size.size..end).find(|&slot|(0..5).any(|field|reveal_mark(seed,key,call,slot,field))) {
+            reveal.beyond=true;reveal.marked+=(0..5).filter(|&field|reveal_mark(seed,key,call,slot,field)).count();
         }
-        let limit=upper.unwrap_or(capacity).min(capacity);
-        if let Some((slot,fields))=(size.size..limit).find_map(|slot|{
-            let fields=(0..5).filter(|&field|reveal_mark(seed,key,call,slot,field)).collect::<Vec<_>>();
-            (!fields.is_empty()).then_some((slot,fields))
-        }) {
-            let score=at_most(slot);
-            reveal.beyond=true;reveal.marked+=fields.len();
-            candidates.extend(fields.into_iter().map(|field|Place{score,slot,cuts:false,kept:false,item:Candidate::Beyond{slot,field}}));
-        }
+        let marked=|slot:usize,field:usize|reveal_mark(seed,key,call,slot,field)&&sets.owner(row,document,slot).is_none_or(|owner|!known(owner,field));
         let places=state.revealed_indices()[sets.document_owners(row,document)].iter().flatten().filter(|value|value.is_some()).count()+reveal.marked;
         let kept=candidates.iter().filter(|candidate|candidate.kept).copied().collect::<Vec<_>>();
-        let (chosen,cut)=fill_places(candidates,places);
-        reveal.unfilled=places-chosen.len();
-        let empty=|owner:usize,field:usize,value:usize|value==if field==0 {source.no_relation} else {sets.reference.inactive_index(owner)};
+        let Selection{chosen,empty}=select_places(candidates,places,lower,draws[row][document].1,end,5,marked);
+        reveal.unfilled=places-chosen.len()-empty.as_ref().map_or(0,|(_,fields)|fields.len());
+        let empty_value=|owner:usize,field:usize|if field==0 {source.no_relation} else {sets.reference.inactive_index(owner)};
         for candidate in kept.iter().filter(|candidate|!chosen.contains(candidate)) {
             let Candidate::Kept{owner,field,value}=candidate.item else {unreachable!("kept candidates are revealed fields")};
-            if cut.is_some_and(|cut|candidate.slot>cut) {reveal.implied_reveals+=1;continue;}
+            if empty.as_ref().is_some_and(|(slot,_)|candidate.slot>*slot) {reveal.implied_reveals+=1;continue;}
             next_state.remask(owner,field)?;reveal.remasked+=1;
-            if !empty(owner,field,value) {reveal.remasked_positive+=1;}
+            if value!=empty_value(owner,field) {reveal.remasked_positive+=1;}
             memory.insert((sets.logical_ids[owner],field),value);
         }
-        let mut first=None;
         for chosen in &chosen {
-            let (owner,field,value)=match chosen.item {
-                Candidate::Kept{..}=>continue,
-                Candidate::Offered{owner,field,value}=>(owner,field,value),
-                Candidate::Empty{owner}=>(owner,0,source.no_relation),
-                Candidate::Beyond{slot,field}=>{first.get_or_insert((slot,Vec::new())).1.push(field);continue}
-            };
+            let Candidate::Offered{owner,field,value}=chosen.item else {continue};
             newly.push((row,document,owner,field,chosen.score));
             next_state.reveal(owner,field,value)?;reveal.revealed+=1;
-            if empty(owner,field,value) {reveal.empty_reveals+=1;}
-            match memory.remove(&(sets.logical_ids[owner],field)) {
-                Some(old) if old!=value=>reveal.returned_changed+=1,
-                Some(_)=>reveal.returned_same+=1,
-                None=>{},
-            }
+            if value==empty_value(owner,field) {reveal.empty_reveals+=1;}
+            reveal.returned(memory.remove(&(sets.logical_ids[owner],field)),value);
         }
+        // The EMPTY inside the set is revealed now; beyond it, once the next set holds its slot.
+        let first=match empty {
+            Some((slot,fields)) if slot<size.size=>{
+                let owner=sets.owner(row,document,slot).ok_or("the revealed EMPTY slot is outside the set")?;
+                for field in fields {
+                    let value=empty_value(owner,field);
+                    next_state.reveal(owner,field,value)?;reveal.revealed+=1;reveal.empty_reveals+=1;
+                    reveal.returned(memory.remove(&(slot,field)),value);
+                }
+                None
+            }
+            beyond=>beyond,
+        };
         let (_,upper)=next_state.count_limits(row,document);
         let upper=first.as_ref().map(|(slot,_)|*slot).or(upper);
         sizes[row][document]=match upper {
@@ -408,7 +417,7 @@ pub(crate) fn reverse_call(counted:&CountedFrame,sets:&SlotSets,state:&MaskedSta
         reveal.trimmed=sizes[row][document].size<size.size;
         if let Some((slot,fields))=first {beyond.push((row,document,slot,fields));}
     }
-    // δ of the newly revealed fields, read on the same circuit with every chosen field revealed.
+    // δ of the newly revealed fields below C*, read on the same circuit with every chosen field revealed.
     let dependence_phase=phase("reverse_dependence");
     let changes=newly.iter().map(|&(_,_,owner,field,_)|(owner,field,None)).collect::<Vec<_>>();
     let joint=conditional.scores(&next_state,&changes)?;
@@ -428,11 +437,7 @@ pub(crate) fn reverse_call(counted:&CountedFrame,sets:&SlotSets,state:&MaskedSta
         for field in fields {
             let value=if field==0 {source.no_relation} else {next.reference.inactive_index(owner)};
             state.reveal(owner,field,value)?;reveal.revealed+=1;reveal.empty_reveals+=1;
-            match remasked[row][document].remove(&(slot,field)) {
-                Some(old) if old!=value=>reveal.returned_changed+=1,
-                Some(_)=>reveal.returned_same+=1,
-                None=>{},
-            }
+            reveal.returned(remasked[row][document].remove(&(slot,field)),value);
         }
     }
     for (row,document) in next.documents() {reveals[row][document].limits=state.count_limits(row,document);}
