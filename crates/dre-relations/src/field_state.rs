@@ -4,7 +4,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use burn::prelude::*;
 use burn::tensor::IndexingUpdateOp;
 use crate::chain_circuit::{ChainDocument,ChainEvidence,FieldEvidence,FieldMarginals,HeldRows};
-use crate::joint_circuit::RelationDomains;
+use crate::relation_domains::RelationDomains;
 use crate::plan::{Slot, SlotPlan, SlotTensors, boolean, float, int};
 use crate::pointer::{PointerEndpoint, SourcePointerContext, position_features};
 use crate::triplet_head::{SoftMask,TripletStep};

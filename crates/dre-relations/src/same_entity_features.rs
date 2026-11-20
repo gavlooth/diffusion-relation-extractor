@@ -9,7 +9,7 @@ use burn::prelude::{Device,Int,Shape,Tensor,TensorData};
 use burn::tensor::{DType,IntDType};
 use cubecl::frontend::Tensor as View;
 use super::{LinkMention,MentionText,LINK_HOST_FEATURES};
-use crate::circuit_log_fused::circuit_address_type;
+use crate::cube_address::circuit_address_type;
 
 const WIDTH:usize=9;
 #[derive(Debug,Clone)]

@@ -381,6 +381,29 @@ pub(crate) struct PointerFeatures {
     pub byte_queries: [Tensor<3>; POINTER_FIELDS],
 }
 
+/// Byte conditionals inside an endpoint token: per-field queries `[4,B·Q,C]` and the
+/// source term `[B,T+1,C]` over the offset features.
+#[derive(Debug, Clone)]
+pub struct ByteProjection {
+    pub query: Tensor<3>,
+    pub source: Tensor<3>,
+}
+
+impl ByteProjection {
+    pub fn new(byte_queries: &[Tensor<3>; POINTER_FIELDS], context: &SourcePointerContext) -> Self {
+        let [batch, width, hidden] = context.values.dims();
+        let owners = byte_queries[0].dims()[0] * byte_queries[0].dims()[1];
+        let classes = context.byte_classes;
+        let offsets = context.offset_features.clone().transpose();
+        let scale = (hidden as f64).sqrt();
+        Self {
+            query: Tensor::cat(byte_queries.iter().map(|query| query.clone().reshape([owners, hidden])
+                .matmul(offsets.clone()) / scale).collect(), 0).reshape([POINTER_FIELDS, owners, classes]),
+            source: (context.values.clone().reshape([batch * width, hidden]).matmul(offsets) / scale).reshape([batch, width, classes]),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

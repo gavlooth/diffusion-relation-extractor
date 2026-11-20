@@ -26,7 +26,7 @@ thread_local! {
     /// its strength λ (decision 3's sign measurement).
     pub(super) static CLOSED_SOFT_INPUT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
-use dre_relations::joint_circuit::RelationDomains;
+use dre_relations::relation_domains::RelationDomains;
 use dre_relations::pointer::{PointerEndpoint,SourcePointerContext,SourcePointerDocument};
 use dre_relations::span_prior::SpanInterval;
 use dre_relations::triplet::indexed_uniform;

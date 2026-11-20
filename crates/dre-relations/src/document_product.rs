@@ -184,7 +184,7 @@ fn grid(like: &CubeTensor, count: usize) -> CubeCount {
 fn features(input: CubeTensor, queries: CubeTensor, bucket: &Bucket) -> CubeTensor {
     let output = empty(&input, [bucket.groups, bucket.queries, input.shape()[2]]);
     let client = input.client.clone(); let dtype = dtype_to_storage_type(input.dtype);
-    let address = crate::circuit_log_fused::circuit_address_type([&input, &queries, &output]);
+    let address = crate::cube_address::circuit_address_type([&input, &queries, &output]);
     pack_features::launch(&client, grid(&input, output.shape().num_elements()), CubeDim::new_1d(256), address,
         input.into_tensor_arg(), queries.into_tensor_arg(), output.clone().into_tensor_arg(), bucket.q_offset, dtype);
     output
@@ -192,7 +192,7 @@ fn features(input: CubeTensor, queries: CubeTensor, bucket: &Bucket) -> CubeTens
 fn source(input: CubeTensor, tokens: CubeTensor, rows: CubeTensor, bucket: &Bucket) -> CubeTensor {
     let output = empty(&input, [bucket.groups, bucket.tokens, input.shape()[2]]);
     let client = input.client.clone(); let dtype = dtype_to_storage_type(input.dtype);
-    let address = crate::circuit_log_fused::circuit_address_type([&input, &tokens, &rows, &output]);
+    let address = crate::cube_address::circuit_address_type([&input, &tokens, &rows, &output]);
     pack_source::launch(&client, grid(&input, output.shape().num_elements()), CubeDim::new_1d(256), address,
         input.into_tensor_arg(), tokens.into_tensor_arg(), rows.into_tensor_arg(), output.clone().into_tensor_arg(), bucket.t_offset, bucket.row_offset, dtype);
     output
@@ -200,7 +200,7 @@ fn source(input: CubeTensor, tokens: CubeTensor, rows: CubeTensor, bucket: &Buck
 fn weights(input: CubeTensor, queries: CubeTensor, tokens: CubeTensor, bucket: &Bucket) -> CubeTensor {
     let output = empty(&input, [bucket.groups, bucket.queries, bucket.tokens]);
     let client = input.client.clone(); let dtype = dtype_to_storage_type(input.dtype);
-    let address = crate::circuit_log_fused::circuit_address_type([&input, &queries, &tokens, &output]);
+    let address = crate::cube_address::circuit_address_type([&input, &queries, &tokens, &output]);
     pack_weights::launch(&client, grid(&input, output.shape().num_elements()), CubeDim::new_1d(256), address,
         input.into_tensor_arg(), queries.into_tensor_arg(), tokens.into_tensor_arg(), output.clone().into_tensor_arg(), bucket.q_offset, bucket.t_offset, dtype);
     output
@@ -219,7 +219,7 @@ impl DocumentProductOps for CubeBackend {
                 _ => unreachable!(),
             };
             let client = a.client.clone(); let dtype = dtype_to_storage_type(a.dtype);
-            let address = crate::circuit_log_fused::circuit_address_type([&packed, &queries, &tokens, &rows, &output]);
+            let address = crate::cube_address::circuit_address_type([&packed, &queries, &tokens, &rows, &output]);
             scatter_product::launch(&client, grid(&a, packed.shape().num_elements()), CubeDim::new_1d(256), address,
                 packed.into_tensor_arg(), queries.clone().into_tensor_arg(), tokens.clone().into_tensor_arg(), rows.clone().into_tensor_arg(), output.clone().into_tensor_arg(),
                 bucket.q_offset, bucket.t_offset, bucket.row_offset, spec.none, kind, dtype);
@@ -228,7 +228,7 @@ impl DocumentProductOps for CubeBackend {
             let only_none = Self::float_slice(b, &[Slice::new(0, None, 1), Slice::new(0, None, 1), Slice::new(spec.none as isize, Some((spec.none + 1) as isize), 1)]);
             let gradient = Self::float_matmul(Self::float_swap_dims(only_none, 1, 2), a.clone());
             let client = a.client.clone(); let dtype = dtype_to_storage_type(a.dtype);
-            let address = crate::circuit_log_fused::circuit_address_type([&gradient, &output]);
+            let address = crate::cube_address::circuit_address_type([&gradient, &output]);
             scatter_none::launch(&client, grid(&a, gradient.shape().num_elements()), CubeDim::new_1d(256), address, gradient.into_tensor_arg(), output.clone().into_tensor_arg(), spec.none, dtype);
         }
         output
