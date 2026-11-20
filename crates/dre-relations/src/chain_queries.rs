@@ -3,11 +3,18 @@
 //! the held-row leave-one-out r_f and the Eq. (12) dependence δ. Leave-one-out
 //! quantities for every position come from one forward–backward pass: α_p ∘ β_p is
 //! the state weight of position p with its own leaf removed (plan §A1.5).
+//!
+//! With supplied mentions (plan §A1.6) every slot is a program of one row per document whose
+//! subject and object (start, end) pairs each run over the mentions, Σ_m D(start_m) W D(end_m).
+//! A pair is then one position: its messages are the program's segment boundaries (α at the
+//! pair's entry, β after it), each mention's mass is Σ_{z,z′} α(z) g_z(start_m) W(z,z′)
+//! g_{z′}(end_m) β(z′), an endpoint's mass sums the mentions with its value, and a draw takes
+//! the mention jointly with the states around it.
 use burn::prelude::*;
 use burn::tensor::IndexingUpdateOp;
 
 use crate::chain_circuit::*;
-use crate::chain_kernels::{ChainInputs, Forward, backward, forward, log_product, safe_log};
+use crate::chain_kernels::{ChainInputs, Forward, Gated, Layout, Transfer, backward, finite_shift, forward, log_product, renormalise, safe_log};
 use crate::plan::{boolean, int};
 
 /// One forward–backward pass under an evidence (soft evidence from its condition).
@@ -15,6 +22,42 @@ pub(crate) struct Pass {
     pub inputs: ChainInputs,
     pub forward: Forward,
     pub beta: Vec<Vec<(Tensor<2>, Tensor<1>)>>,
+    pub transfer: Transfer,
+    /// The evidence's supplied mention pairs per document, `None` for plain evidence.
+    pub mentions: Option<Vec<Vec<[usize; 2]>>>,
+}
+
+/// The supplied mention pairs of each document, or `None` when no document has them.
+fn supplied(evidence: &[ChainEvidence]) -> Option<Vec<Vec<[usize; 2]>>> {
+    let with = evidence.iter().filter(|evidence| evidence.supplied_mentions.is_some()).count();
+    if with == 0 { return None; }
+    assert_eq!(with, evidence.len(), "a query takes supplied mentions on every document or on none");
+    Some(evidence.iter().map(|evidence| evidence.supplied_mentions.clone().expect("supplied mentions")).collect())
+}
+
+/// The longest mention list, the mention axis M of pair tensors.
+fn mention_width(mentions: &[Vec<[usize; 2]>]) -> usize { mentions.iter().map(Vec::len).max().unwrap_or(0).max(1) }
+
+/// The kept message of every slot at `position` `[Dd,Qm,S]` with its log scale `[Dd,Qm]`.
+fn stacked(list: &[Vec<(Tensor<2>, Tensor<1>)>], position: usize) -> (Tensor<3>, Tensor<2>) {
+    let messages: Vec<Tensor<2>> = list.iter().map(|slot| slot[position].0.clone()).collect();
+    let scales: Vec<Tensor<1>> = list.iter().map(|slot| slot[position].1.clone()).collect();
+    (Tensor::<2>::stack::<3>(messages, 1), Tensor::<1>::stack::<2>(scales, 1))
+}
+
+/// Mention masses `[Dd,Qm,M]` summed by the value of their endpoint `side` (0 start, 1 end),
+/// log `[Dd,Qm,classes]`; −∞ at values no mention has.
+fn by_value(masses: Tensor<3>, mentions: &[Vec<[usize; 2]>], side: usize, classes: usize) -> Tensor<3> {
+    let [documents, slots, width] = masses.dims();
+    let device = masses.device();
+    let shift = finite_shift(masses.clone().max_dim(2));
+    let target = int((0..documents * slots * width).map(|flat| {
+        let (document, mention) = (flat / (slots * width), flat % width);
+        (flat / width * classes + mentions[document].get(mention).map_or(0, |pair| pair[side])) as i32
+    }).collect(), [documents * slots * width], &device);
+    let weights = (masses - shift.clone().expand([documents, slots, width])).exp().reshape([documents * slots * width]);
+    let summed = Tensor::<1>::zeros([documents * slots * classes], &device).select_assign(0, target, weights, IndexingUpdateOp::Add);
+    safe_log(summed.reshape([documents, slots, classes])) + shift.expand([documents, slots, classes])
 }
 
 fn host<const D: usize>(tensor: Tensor<D>) -> Vec<f64> {
@@ -76,21 +119,96 @@ impl ChainCall {
         let inputs = self.inputs(evidence, condition);
         let forward = forward(&inputs, &intrinsic, &transfer, true);
         let beta = backward(&inputs, &intrinsic, &transfer, &forward, None).beta;
-        Pass { inputs, forward, beta }
+        Pass { inputs, forward, beta, transfer, mentions: supplied(evidence) }
     }
 
-    /// log of α_p ∘ β_p with scales, field f at every slot `[Dd,Qm,S]`: the mass of
-    /// "running at position p in state z, all other evidence", p's own leaf removed.
-    fn without_leaf(&self, pass: &Pass, field: usize) -> Tensor<3> {
+    /// log of α_p ∘ β_p with scales at kept position `position` of every slot `[Dd,Qm,S]`: the
+    /// mass of "running at position p in state z, all other evidence", p's own leaf removed.
+    fn without_leaf(&self, pass: &Pass, position: usize) -> Tensor<3> {
         let (documents, slots, states) = self.dims();
-        let positions = |list: &Vec<Vec<(Tensor<2>, Tensor<1>)>>| {
-            let messages: Vec<Tensor<2>> = (0..slots).map(|slot| list[slot][field].0.clone()).collect();
-            let scales: Vec<Tensor<1>> = (0..slots).map(|slot| list[slot][field].1.clone()).collect();
-            (Tensor::<2>::stack::<3>(messages, 1), Tensor::<1>::stack::<2>(scales, 1))
-        };
-        let (alpha, alpha_scale) = positions(&pass.forward.alpha);
-        let (beta, beta_scale) = positions(&pass.beta);
+        let (alpha, alpha_scale) = stacked(&pass.forward.alpha, position);
+        let (beta, beta_scale) = stacked(&pass.beta, position);
         safe_log(alpha) + safe_log(beta) + (alpha_scale + beta_scale).reshape([documents, slots, 1]).expand([documents, slots, states])
+    }
+
+    /// The gated transitions of every (document, slot) as one batch of Dd·Qm.
+    fn slot_gated(&self, inputs: &ChainInputs, transfer: &Transfer) -> Gated {
+        let (documents, slots, _) = self.dims();
+        let gates = inputs.gates.clone().reshape([documents * slots, self.groups, self.groups]);
+        transfer.gated(gates.clone(), transfer.normaliser(gates))
+    }
+
+    /// The message at the entry of pair segment `segment` (1 subject, 2 object), after the
+    /// transfer from the segment before, at every slot `[Dd,Qm,S]` with its log scale `[Dd,Qm]`.
+    fn pair_entry(&self, forward: &Forward, inputs: &ChainInputs, transfer: &Transfer, segment: usize) -> (Tensor<3>, Tensor<2>) {
+        let (documents, slots, states) = self.dims();
+        let (before, scale) = stacked(&forward.alpha, segment);
+        let moved = self.slot_gated(inputs, transfer).forward(before.reshape([documents * slots, states]), &Layout::own(documents * slots));
+        let (x, scale) = renormalise(moved, scale.reshape([documents * slots]));
+        (x.reshape([documents, slots, states]), scale.reshape([documents, slots]))
+    }
+
+    /// Leaf parts of endpoint `field` at each supplied mention's value: the value weights `event`
+    /// `[Dd,Qm,M]`, log π `[Dd,M,S]` and the Eq. (10) normaliser of the ψ row `potential` `[Dd,Qm,S]`.
+    fn pair_leaves(&self, mentions: &[Vec<[usize; 2]>], field: usize, potential: Tensor<3>, event: Tensor<3>) -> [Tensor<3>; 3] {
+        let (documents, slots, states) = self.dims();
+        let classes = potential.dims()[2];
+        let width = mention_width(mentions);
+        let side = (field + 1) % 2;
+        let device = self.gates.device();
+        let value = |document: usize, mention: usize| mentions[document].get(mention).map_or(0, |pair| pair[side]);
+        let at = int((0..documents * slots * width).map(|flat| value(flat / (slots * width), flat % width) as i32).collect(),
+            [documents, slots, width], &device);
+        let rows = int((0..documents * width).map(|flat| (flat / width * classes + value(flat / width, flat % width)) as i32).collect(),
+            [documents * width], &device);
+        let table = self.tables[field].clone().reshape([documents * classes, states]).select(0, rows).reshape([documents, width, states]);
+        [event.gather(2, at), table, log_product(potential, self.tables[field].clone())]
+    }
+
+    /// log Σ_{z,z′} α(z) g_z(start_m) W(z,z′) g_{z′}(end_m) β(z′) of each supplied mention m in pair
+    /// segment `segment` at every slot `[Dd,Qm,M]` (−∞ past a document's list), with α at the
+    /// pair's entry and β after it; `sides` give each endpoint's (ψ row, value weights).
+    fn mention_masses(&self, pass: &Pass, mentions: &[Vec<[usize; 2]>], segment: usize, sides: [(Tensor<3>, Tensor<3>); 2]) -> Tensor<3> {
+        let (documents, slots, states) = self.dims();
+        let width = mention_width(mentions);
+        let shape = [documents, slots, width, states];
+        let leaves: Vec<Tensor<4>> = sides.into_iter().enumerate().map(|(side, (potential, event))| {
+            let [score, table, normaliser] = self.pair_leaves(mentions, 2 * segment - 1 + side, potential, event);
+            score.reshape([documents, slots, width, 1]).expand(shape) + table.reshape([documents, 1, width, states]).expand(shape)
+                - normaliser.reshape([documents, slots, 1, states]).expand(shape)
+        }).collect();
+        let (alpha, alpha_scale) = self.pair_entry(&pass.forward, &pass.inputs, &pass.transfer, segment);
+        let (beta, beta_scale) = stacked(&pass.beta, segment);
+        let left = safe_log(alpha).reshape([documents, slots, 1, states]).expand(shape) + leaves[0].clone();
+        let left_shift = finite_shift(left.clone().max_dim(3));
+        let rows = documents * slots * width;
+        let owners: Vec<usize> = (0..rows).map(|row| row / width).collect();
+        let layout = Layout::new(&owners, documents * slots, &self.gates.device());
+        let moved = self.slot_gated(&pass.inputs, &pass.transfer).forward((left - left_shift.clone()).exp().reshape([rows, states]), &layout)
+            .reshape(shape);
+        let right = leaves[1].clone() + safe_log(beta).reshape([documents, slots, 1, states]).expand(shape);
+        let right_shift = finite_shift(right.clone().max_dim(3));
+        let mass = (safe_log((moved * (right - right_shift.clone()).exp()).sum_dim(3)) + left_shift + right_shift).reshape([documents, slots, width]);
+        let padding = boolean((0..rows).map(|flat| flat % width >= mentions[flat / (slots * width)].len()).collect(),
+            [documents, slots, width], &self.gates.device());
+        (mass + (alpha_scale + beta_scale).reshape([documents, slots, 1]).expand([documents, slots, width])).mask_fill(padding, f32::NEG_INFINITY)
+    }
+
+    /// log P(x_p = v, all other evidence) `[Dd,Qm,V]` of field f at every slot, with `potential`
+    /// the ψ row at p and `event` its value weights. With supplied mentions an endpoint's mass sums
+    /// its pair's mentions with that value, the pair's other endpoint weighed by `evidence` under
+    /// `condition`; the relation keeps its own position (kept position 0 of a pair program).
+    fn field_mass(&self, pass: &Pass, evidence: &[ChainEvidence], condition: &[ChainEvidence], field: usize,
+        potential: Tensor<3>, event: Tensor<3>) -> Tensor<3> {
+        let Some(mentions) = pass.mentions.as_ref().filter(|_| field != RELATION) else {
+            return self.value_mass(self.without_leaf(pass, field), potential, event, field);
+        };
+        let classes = potential.dims()[2];
+        let (segment, side) = ((field + 1) / 2, (field + 1) % 2);
+        let partner = if side == 0 { field + 1 } else { field - 1 };
+        let other = (self.potentials[partner].clone(), self.event_potential(self.potentials[partner].clone(), evidence, condition, partner));
+        let sides = if side == 0 { [(potential, event), other] } else { [other, (potential, event)] };
+        by_value(self.mention_masses(pass, mentions, segment, sides), mentions, side, classes)
     }
 
     /// The field's value axis with the evidence's value sets and the condition's soft
@@ -143,7 +261,7 @@ impl ChainCall {
         let mass = |field: usize| {
             let classes = call.potentials[field].dims()[2];
             let event = call.event_potential(call.potentials[field].clone(), condition, condition, field);
-            let joint = call.value_mass(call.without_leaf(&pass, field), call.potentials[field].clone(), event, field);
+            let joint = call.field_mass(&pass, condition, condition, field, call.potentials[field].clone(), event);
             call.to_rows((joint - log_z.clone().reshape([documents, 1, 1]).expand([documents, slots, classes])).exp())
         };
         let stop = log_count_law(&pass.inputs, &pass.forward).exp();
@@ -161,12 +279,17 @@ impl ChainCall {
         let call = self.without_autodiff();
         let (documents, slots, states) = call.dims();
         assert_eq!(uniforms.documents.len(), documents);
+        let mentions = supplied(condition);
         let intrinsic = call.intrinsic();
         let transfer = call.transfer(&intrinsic);
         let inputs = call.inputs(condition, condition);
         let pass = forward(&inputs, &intrinsic, &transfer, true);
         let count_law = host(log_count_law(&inputs, &pass));
+        // Kept messages per slot: five positions of a plain slot, three segment boundaries of a pair program.
+        let kept = pass.alpha[0].len();
+        assert!(pass.alpha.iter().all(|slot| slot.len() == kept), "per-position messages exist only for plain evidence and supplied mentions");
         let alpha = host(Tensor::<2>::stack::<3>(pass.alpha.iter().flatten().map(|(x, _)| x.clone()).collect(), 1));
+        let message = |document: usize, slot: usize, position: usize, z: usize| alpha[((document * slots + slot) * kept + position) * states + z];
         let out = host(Tensor::<2>::stack::<3>(pass.out.iter().map(|(x, _)| x.clone()).collect(), 1));
         let leaves: Vec<Vec<f64>> = inputs.leaves.iter().map(|leaf| host(leaf.clone())).collect();
         let (mut stop_logs, mut cont_logs) = (Vec::new(), Vec::new());
@@ -184,8 +307,35 @@ impl ChainCall {
             weights[from * states + to] * gates[((document * slots + slot) * groups + from / width) * groups + to / width]
                 / normalisers[(document * slots + slot) * states + from]
         };
-        // Backward sampling of the count and of every position's state.
+        // Supplied mentions: per pair segment its entry message `[Dd,Qm,S]` and, per endpoint, the
+        // leaf parts at the mentions' values (value weights `[Dd,Qm,M]`, log π `[Dd,M,S]`, normaliser `[Dd,Qm,S]`).
+        let mention_axis = mentions.as_deref().map_or(1, mention_width);
+        let pairs: Option<Vec<(Vec<f64>, [[Vec<f64>; 3]; 2])>> = mentions.as_ref().map(|mentions| (1..=2).map(|segment| {
+            let entry = host(call.pair_entry(&pass, &inputs, &transfer, segment).0);
+            let sides = [0, 1].map(|side| {
+                let field = 2 * segment - 1 + side;
+                let event = call.event_potential(call.potentials[field].clone(), condition, condition, field);
+                call.pair_leaves(mentions, field, call.potentials[field].clone(), event).map(host)
+            });
+            (entry, sides)
+        }).collect());
+        // (mention, state before the pair's first leaf) of pair segment `segment` given the state
+        // after its second leaf: ∝ α(z) g_z(start_m) W(z, z′) g_{z′}(end_m).
+        let pair_draw = |document: usize, slot: usize, segment: usize, next: usize, u_mention: f64, u_state: f64| -> (usize, usize) {
+            let (entry, [first, second]) = &pairs.as_ref().expect("pair draws need supplied mentions")[segment - 1];
+            let at = document * slots + slot;
+            let column: Vec<f64> = (0..states).map(|z| entry[at * states + z].ln() + gated(document, slot, z, next).ln() - first[2][at * states + z]).collect();
+            let start = |mention: usize, z: usize| column[z] + first[1][(document * mention_axis + mention) * states + z];
+            let count = mentions.as_ref().map_or(0, |mentions| mentions[document].len());
+            let weights: Vec<f64> = (0..count).map(|mention| first[0][at * mention_axis + mention] + log_sum((0..states).map(|z| start(mention, z)))
+                + second[0][at * mention_axis + mention] + second[1][(document * mention_axis + mention) * states + next]
+                - second[2][at * states + next]).collect();
+            let mention = categorical(&weights, u_mention);
+            (mention, categorical(&(0..states).map(|z| start(mention, z)).collect::<Vec<_>>(), u_state))
+        };
+        // Backward sampling of the count and, slot by slot from the last, of every position's state.
         let mut chosen = vec![vec![0usize; 5 * slots]; documents];
+        let mut picked = vec![vec![[0usize; 2]; slots]; documents];
         let mut counts = vec![0usize; documents];
         for document in 0..documents {
             let u = &uniforms.documents[document];
@@ -193,28 +343,43 @@ impl ChainCall {
             let count = categorical(&count_law[document * (slots + 1)..(document + 1) * (slots + 1)], u[0]);
             counts[document] = count;
             if count == 0 { continue; }
-            let last = 5 * count - 1;
-            let mut state = categorical(&(0..states).map(|z| out[(document * slots + count - 1) * states + z].ln()
-                + stop_logs[count - 1][document * states + z]).collect::<Vec<_>>(), u[1 + last]);
-            chosen[document][last] = state;
-            for position in (1..=last).rev() {
-                let (slot, previous) = (position / 5, position - 1);
-                let field = previous % 5;
-                let weights: Vec<f64> = (0..states).map(|z| {
-                    let mut log = alpha[(document * 5 * slots + previous) * states + z].ln()
-                        + leaves[field][(document * slots + previous / 5) * states + z]
-                        + gated(document, slot, z, state).ln();
-                    if position % 5 == 0 { log += cont_logs[slot - 1][document * states + z]; }
-                    log
-                }).collect();
-                state = categorical(&weights, u[1 + previous]);
-                chosen[document][previous] = state;
+            let after = |slot: usize, z: usize| out[(document * slots + slot) * states + z].ln();
+            let mut state = categorical(&(0..states).map(|z| after(count - 1, z) + stop_logs[count - 1][document * states + z])
+                .collect::<Vec<_>>(), u[5 * count]);
+            for slot in (0..count).rev() {
+                let position_uniform = |position: usize| u[1 + 5 * slot + position];
+                chosen[document][5 * slot + 4] = state;
+                if pairs.is_some() {
+                    let value_uniform = |field: usize| u[1 + 5 * slots + 5 * slot + field];
+                    let before = |position: usize, next: usize| -> Vec<f64> {
+                        (0..states).map(|z| message(document, slot, position, z).ln() + gated(document, slot, z, next).ln()).collect()
+                    };
+                    let (object, z3) = pair_draw(document, slot, 2, state, value_uniform(3), position_uniform(3));
+                    let z2 = categorical(&before(2, z3), position_uniform(2));
+                    let (subject, z1) = pair_draw(document, slot, 1, z2, value_uniform(1), position_uniform(1));
+                    state = categorical(&before(1, z1), position_uniform(0));
+                    [chosen[document][5 * slot + 1], chosen[document][5 * slot + 2], chosen[document][5 * slot + 3]] = [z1, z2, z3];
+                    picked[document][slot] = [subject, object];
+                } else {
+                    for position in (0..4).rev() {
+                        let weights: Vec<f64> = (0..states).map(|z| message(document, slot, position, z).ln()
+                            + leaves[position][(document * slots + slot) * states + z] + gated(document, slot, z, state).ln()).collect();
+                        state = categorical(&weights, position_uniform(position));
+                        chosen[document][5 * slot + position] = state;
+                    }
+                }
+                chosen[document][5 * slot] = state;
+                if slot > 0 {
+                    state = categorical(&(0..states).map(|z| after(slot - 1, z) + cont_logs[slot - 1][document * states + z]
+                        + gated(document, slot, z, state).ln()).collect::<Vec<_>>(), u[5 * slot]);
+                }
             }
         }
-        // Values given states: g_z(v) restricted to the evidence, with soft evidence.
+        // Values given states: g_z(v) restricted to the evidence, with soft evidence; with supplied
+        // mentions the endpoints are the drawn mentions'.
         let mut facts: Vec<Vec<[usize; CHAIN_FIELDS]>> = counts.iter().map(|&count| vec![[0; CHAIN_FIELDS]; count]).collect();
         let device = call.gates.device();
-        for field in 0..CHAIN_FIELDS {
+        for field in 0..if mentions.is_some() { 1 } else { CHAIN_FIELDS } {
             let classes = call.potentials[field].dims()[2];
             let index = int((0..documents * slots).flat_map(|flat| {
                 let z = chosen[flat / slots][5 * (flat % slots) + field] as i32;
@@ -230,29 +395,33 @@ impl ChainCall {
                 }
             }
         }
+        if let Some(mentions) = &mentions {
+            for (document, facts) in facts.iter_mut().enumerate() {
+                for (slot, fact) in facts.iter_mut().enumerate() {
+                    let [subject, object] = picked[document][slot];
+                    [fact[1], fact[2]] = mentions[document][subject];
+                    [fact[3], fact[4]] = mentions[document][object];
+                }
+            }
+        }
         ChainSample { documents: counts.into_iter().zip(facts).map(|(count, facts)| DocumentSample { count, facts }).collect() }
     }
 
     /// log P(x_p ∈ wanted(p) | other evidence) for every (document, slot) of one field,
-    /// with `potential` the ψ row used at p (current or held). With `revealed` p is
-    /// revealed in the condition: no soft evidence weighs p, and slot p's own EMPTY
-    /// factor leaves the stopped part. Otherwise the condition's soft evidence weighs
-    /// p, so "p hidden" carries its soft leaf Σ_v g(v) e^{u(v)}.
+    /// with `potential` the ψ row used at p (current or held). The running part sums p's
+    /// values. With `revealed` p is revealed in the condition: no soft evidence weighs p, and
+    /// slot p's own EMPTY factor leaves the stopped part. Otherwise the condition's soft
+    /// evidence weighs p, so "p hidden" carries its soft leaf Σ_v g(v) e^{u(v)}.
     fn leave_one_out(&self, pass: &Pass, evidence: &[ChainEvidence], condition: &[ChainEvidence], field: usize,
         potential: Tensor<3>, wanted: &[Vec<Option<Vec<usize>>>], revealed: bool) -> Vec<Vec<Option<f64>>> {
         let (documents, slots, _) = self.dims();
         let classes = potential.dims()[2];
-        let without = self.without_leaf(pass, field);
-        let running_log = host({
-            let shift = crate::chain_kernels::finite_shift(without.clone().max_dim(2));
-            safe_log((without.clone() - shift.clone()).exp().sum_dim(2)) + shift
-        });
         let mut event = potential.clone();
         if let Some(virtual_evidence) = &self.virtual_evidence {
             let (fixed, _) = self.field_masks(condition, field);
             event = event + virtual_evidence.values[field].clone().mask_fill(fixed.expand([documents, slots, classes]), 0.0);
         }
-        let mass = host(self.value_mass(without, potential, event, field));
+        let mass = host(self.field_mass(pass, evidence, condition, field, potential, event));
         let stops = host(Tensor::<1>::stack::<2>(pass.forward.stops.clone(), 1));
         let soft_end = host(pass.inputs.soft_end.clone());
         let slot_end = self.virtual_evidence.as_ref().map(|v| host(v.end.clone()));
@@ -260,7 +429,7 @@ impl ChainCall {
             let values = wanted[document].get(slot)?.as_ref()?;
             let at = |v: usize| mass[(document * slots + slot) * classes + v];
             let numerator = log_sum(values.iter().map(|&v| at(v)));
-            let running = if revealed { running_log[document * slots + slot] } else { log_sum((0..classes).map(at)) };
+            let running = log_sum((0..classes).map(at));
             let except = Some(FieldRef { slot, field });
             let stopped = (0..=slot).filter(|&c| !end_blocked(&evidence[document], self.counts[document], c, except))
                 .map(|c| {
@@ -304,15 +473,11 @@ impl ChainCall {
         }).collect();
         let mut confidence: Vec<Vec<[Option<f64>; CHAIN_FIELDS]>> = call.counts.iter().map(|&n| vec![[None; CHAIN_FIELDS]; n]).collect();
         let mut remask = confidence.clone();
-        let index = |values: &[ChainDocument]| int(values.iter().enumerate().flat_map(|(_, document)| {
-            (0..slots).map(move |k| (document.row * self.queries + document.slots[k.min(document.slots.len() - 1)]) as i32)
-        }).collect(), [documents * slots], &call.gates.device());
-        let rows = index(&call.documents);
         for field in 0..CHAIN_FIELDS {
             let _field_phase = phase("chain_scores_field", &call);
             let classes = call.potentials[field].dims()[2];
             let event = call.event_potential(call.potentials[field].clone(), condition, condition, field);
-            let mass = host(call.value_mass(call.without_leaf(&pass, field), call.potentials[field].clone(), event, field));
+            let mass = host(call.field_mass(&pass, condition, condition, field, call.potentials[field].clone(), event));
             for (document, sample) in proposal.documents.iter().enumerate() {
                 for slot in 0..call.counts[document] {
                     if condition[document].fields[slot][field] != FieldEvidence::Hidden { continue; }
@@ -331,9 +496,7 @@ impl ChainCall {
                 }).collect()).collect();
             if wanted.iter().flatten().all(Option::is_none) { continue; }
             let _held_phase = phase("chain_scores_held_leave_one_out", &call);
-            let rows_tensor = if field == RELATION { held.relation.clone() } else { held.endpoints[field - 1].clone() };
-            let potential = rows_tensor.detach().inner().reshape([self.rows * self.queries, classes]).select(0, rows.clone())
-                .reshape([documents, slots, classes]) / self.temperature as f64;
+            let potential = call.held_potential(held, field);
             let scores = call.leave_one_out(&pass, condition, condition, field, potential, &wanted, true);
             for (document, per_slot) in scores.into_iter().enumerate() {
                 for (slot, score) in per_slot.into_iter().enumerate().take(call.counts[document]) {
@@ -344,22 +507,39 @@ impl ChainCall {
         CallScores { confidence, remask }
     }
 
+    /// One field's held log ψ / γ rows gathered to the chain's documents `[Dd,Qm,V]`.
+    fn held_potential(&self, held: &HeldRows, field: usize) -> Tensor<3> {
+        let (documents, slots, _) = self.dims();
+        let classes = self.potentials[field].dims()[2];
+        let rows = int(self.documents.iter().flat_map(|document| (0..slots)
+            .map(move |k| (document.row * self.queries + document.slots[k.min(document.slots.len() - 1)]) as i32)).collect(),
+            [documents * slots], &self.gates.device());
+        let rows_tensor = if field == RELATION { held.relation.clone() } else { held.endpoints[field - 1].clone() };
+        rows_tensor.detach().inner().reshape([self.rows * self.queries, classes]).select(0, rows)
+            .reshape([documents, slots, classes]) / self.temperature as f64
+    }
+
     /// r_f of a revealed ∅ (plan §A4 step 5): per document, the stop hazard at its slot e,
-    /// log P(count = e | count ≥ e, condition), for the revealed ∅ field `fields[d]`: the same
-    /// form as a hidden ∅'s confidence in `scores` (conditional on its slot being reached), so one
-    /// ranking compares it with the other fields. `condition` holds every other revealed field: the
-    /// field's own stop bound is removed and the next-lowest revealed ∅ still bounds. The field is
-    /// revealed in the state, so no soft evidence weighs it (its κλ log m row and its own ∅ factor
-    /// drop out, as for a revealed positive value in `scores`); hidden in the evidence, its leaf
-    /// then sums to one in every state, so its held ψ row and this call's row give the same value.
-    pub fn revealed_empty(&self, condition: &[ChainEvidence], fields: &[FieldRef]) -> Vec<f64> {
+    /// log P(count = e | count ≥ e, condition), for the revealed ∅ field `fields[d]` on the circuit
+    /// with the field's held ψ row: the same form as a hidden ∅'s confidence in `scores`
+    /// (conditional on its slot being reached), so one ranking compares it with the other fields.
+    /// `condition` holds every other revealed field: the field's own stop bound is removed and the
+    /// next-lowest revealed ∅ still bounds. The field is revealed in the state, so no soft evidence
+    /// weighs it (its κλ log m row and its own ∅ factor drop out, as for a revealed positive value
+    /// in `scores`). Hidden in the evidence, its leaf sums to one in every state on a plain chain;
+    /// in a supplied-mention pair its row weighs the mentions, so the held row enters there.
+    pub fn revealed_empty(&self, condition: &[ChainEvidence], fields: &[FieldRef], held: &HeldRows) -> Vec<f64> {
         let mut call = self.without_autodiff();
         let (documents, slots, _) = call.dims();
         assert_eq!(fields.len(), documents, "one revealed ∅ per chain document");
         let device = call.gates.device();
+        let own = |field: usize| boolean((0..documents * slots)
+            .map(|flat| fields[flat / slots] == FieldRef { slot: flat % slots, field }).collect(), [documents, slots, 1], &device);
+        for field in 0..CHAIN_FIELDS {
+            let dims = call.potentials[field].dims();
+            call.potentials[field] = call.potentials[field].clone().mask_where(own(field).expand(dims), call.held_potential(held, field));
+        }
         if let Some(virtual_evidence) = call.virtual_evidence.as_mut() {
-            let own = |field: usize| boolean((0..documents * slots)
-                .map(|flat| fields[flat / slots] == FieldRef { slot: flat % slots, field }).collect(), [documents, slots, 1], &device);
             for field in 0..CHAIN_FIELDS {
                 let dims = virtual_evidence.values[field].dims();
                 virtual_evidence.values[field] = virtual_evidence.values[field].clone().mask_fill(own(field).expand(dims), 0.0);
@@ -425,8 +605,8 @@ impl ChainCall {
             }).collect();
             if wanted.iter().flatten().all(Option::is_none) { continue; }
             let scores = call.leave_one_out(&pass, &all, condition, field, call.potentials[field].clone(), &wanted, false);
-            let mass_base = host(call.value_mass(call.without_leaf(&base, field), call.potentials[field].clone(),
-                call.event_potential(call.potentials[field].clone(), condition, condition, field), field));
+            let mass_base = host(call.field_mass(&base, condition, condition, field, call.potentials[field].clone(),
+                call.event_potential(call.potentials[field].clone(), condition, condition, field)));
             for document in 0..documents {
                 for slot in 0..slots {
                     if let Some(loo) = scores[document][slot] {

@@ -334,6 +334,15 @@ pub(crate) struct SlotProgram {
     pub masks: Vec<Vec<usize>>,
 }
 
+impl SlotProgram {
+    /// One row per document, from its own input to its own output: the slot of evidence with
+    /// supplied mentions and no excluded sets, whose rows' messages are the document's.
+    pub fn rows_are_documents(&self) -> bool {
+        self.sources.iter().copied().eq(0..self.outputs) && self.gates == self.sources
+            && self.targets.iter().enumerate().all(|(row, targets)| targets.as_slice() == [(row, 1.0)])
+    }
+}
+
 /// Multiply rows by exp(leaf) with a per-row shift carried into the scale.
 pub(crate) fn weigh(x: Tensor<2>, scale: Tensor<1>, leaf: Tensor<2>) -> (Tensor<2>, Tensor<1>) {
     let [rows, _] = x.dims();
@@ -516,8 +525,10 @@ impl ChainInputs {
 
 /// Scaled forward messages, retained with `keep`. Per slot i: `entry[i]` the message
 /// before the transfer into slot i (slot 0: the start law with the slot-0 continue),
-/// `alpha[i][f]` the message before field f's leaf (plain slots; empty for a program
-/// slot), `out[i]` the message after slot i's last leaf.
+/// `alpha[i][f]` the message before field f's leaf for a plain slot; for a program slot
+/// whose rows are its documents, `alpha[i][k]` the message before segment k (before R's
+/// leaf, after R's leaf, after the subject pair), empty for other program slots; `out[i]`
+/// the message after slot i's last leaf.
 #[derive(Debug, Clone)]
 pub(crate) struct Forward {
     pub log_evidence: Tensor<1>,
@@ -554,7 +565,15 @@ pub(crate) fn forward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &Tr
         if slot > 0 { (x, scale) = renormalise(gated.forward(x, &layout), scale); }
         let mut positions = Vec::new();
         if let Some(program) = &inputs.programs[slot] {
-            (x, scale) = slot_program(program, x, scale, &gated);
+            if keep && program.rows_are_documents() {
+                let mut tape = Vec::new();
+                let (y, s) = program_rows(program, x, scale, &gated, Some(&mut tape));
+                positions = tape.into_iter().map(|segment| segment.before).collect();
+                let links = target_links(program, &y.device());
+                (x, scale) = combine(y, s, &links);
+            } else {
+                (x, scale) = slot_program(program, x, scale, &gated);
+            }
         } else {
             for field in 0..5 {
                 if keep { positions.push((x.clone(), scale.clone())); }
@@ -620,8 +639,9 @@ pub(crate) struct ComplementDerivatives { pub entries: Vec<(usize, usize, Vec<us
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Differentiate { pub flows: bool, pub classes: [usize; 5] }
 
-/// The backward sweep's products: β per plain position (`beta[i][f]`, after field f's
-/// leaf, its own leaf excluded; plain evidence only) and the derivatives when asked.
+/// The backward sweep's products: without derivatives, β per position (`beta[i][f]` after
+/// field f's leaf, its own leaf excluded; for a program slot whose rows are its documents,
+/// `beta[i][k]` after segment k), and the derivatives when asked.
 pub(crate) struct Backward {
     pub beta: Vec<Vec<(Tensor<2>, Tensor<1>)>>,
     pub derivatives: Option<Derivatives>,
@@ -703,54 +723,78 @@ impl Sweep<'_> {
             self.slot_leaves[field].push(leaf);
         }
     }
+}
 
-    /// Adjoint through one program slot from its outputs back to its input messages,
-    /// recomputing the slot's forward messages from `input`.
-    #[allow(clippy::too_many_arguments)]
-    fn program(&mut self, slot: usize, program: &SlotProgram, input: &(Tensor<2>, Tensor<1>), gated: &Gated,
-        b: Tensor<2>, s: Tensor<1>) -> (Tensor<2>, Tensor<1>) {
-        let device = b.device();
-        let states = b.dims()[1];
-        if program.sources.is_empty() { return nothing(self.documents, states, &device); }
-        let rows = program.sources.len();
-        let documents = self.documents;
+/// Adjoint through one program slot from its outputs back to its input messages, and the
+/// adjoint at each segment's output (its rows after the segment's last leaf). With `sweep` the
+/// slot's forward messages are recomputed from `input` and its derivatives formed.
+#[allow(clippy::too_many_arguments)]
+fn program_adjoint(mut sweep: Option<&mut Sweep>, slot: usize, program: &SlotProgram, input: &(Tensor<2>, Tensor<1>), gated: &Gated,
+    b: Tensor<2>, s: Tensor<1>) -> ((Tensor<2>, Tensor<1>), Vec<(Tensor<2>, Tensor<1>)>) {
+    let device = b.device();
+    let states = b.dims()[1];
+    let documents = gated.documents();
+    if program.sources.is_empty() { return (nothing(documents, states, &device), Vec::new()); }
+    let rows = program.sources.len();
+    let tape = sweep.is_some().then(|| {
         let mut tape = Vec::new();
         program_rows(program, input.0.clone(), input.1.clone(), gated, Some(&mut tape));
-        let index = |list: &[usize]| crate::plan::int(list.iter().map(|&d| d as i32).collect(), [list.len()], &device);
-        let row_owners = index(&program.gates);
-        let row_layout = Layout::new(&program.gates, documents, &device);
-        let (mut b, mut s) = combine_signed(b, s, &target_links(program, &device).transposed(rows));
-        for k in (0..3).rev() {
-            let segment = &program.segments[k];
-            let segment_tape = &tape[k];
-            if segment.owners.is_empty() {
-                (b, s) = nothing(rows, states, &device);
-            } else {
-                let owners = index(&segment.owners);
-                let entry_documents: Vec<usize> = segment.owners.iter().map(|&row| program.gates[row]).collect();
-                let entry_owners = index(&entry_documents);
-                let (mut e, mut es) = (b.clone().select(0, owners.clone()), s.clone().select(0, owners));
-                let fields = [[0, 0], [1, 2], [3, 4]][k];
-                if let (Some(leaf), Some(after)) = (segment.leaves.get(1), &segment_tape.second) {
-                    let derivative = self.posterior(after, &e, &es, Some(&entry_owners));
-                    self.entries(slot, fields[1], &segment.specs[1], &program.masks, derivative, &device);
-                    (e, es) = weigh_signed(e, es, leaf.clone());
-                    let first = segment_tape.first.as_ref().expect("entries of a segment with leaves");
-                    (e, es) = self.transfer(gated, &Layout::new(&entry_documents, documents, &device), Some(&entry_owners), first, e, es);
+        tape
+    });
+    let index = |list: &[usize]| crate::plan::int(list.iter().map(|&d| d as i32).collect(), [list.len()], &device);
+    let row_owners = index(&program.gates);
+    let row_layout = Layout::new(&program.gates, documents, &device);
+    let (mut b, mut s) = combine_signed(b, s, &target_links(program, &device).transposed(rows));
+    let mut outputs = Vec::new();
+    for k in (0..3).rev() {
+        outputs.push((b.clone(), s.clone()));
+        let segment = &program.segments[k];
+        let segment_tape = tape.as_ref().map(|tape| &tape[k]);
+        if segment.owners.is_empty() {
+            (b, s) = nothing(rows, states, &device);
+        } else {
+            let owners = index(&segment.owners);
+            let entry_documents: Vec<usize> = segment.owners.iter().map(|&row| program.gates[row]).collect();
+            let entry_owners = index(&entry_documents);
+            let entry_layout = Layout::new(&entry_documents, documents, &device);
+            let (mut e, mut es) = (b.clone().select(0, owners.clone()), s.clone().select(0, owners));
+            let fields = [[0, 0], [1, 2], [3, 4]][k];
+            if let Some(leaf) = segment.leaves.get(1) {
+                if let (Some(sweep), Some(after)) = (sweep.as_deref_mut(), segment_tape.and_then(|tape| tape.second.as_ref())) {
+                    let derivative = sweep.posterior(after, &e, &es, Some(&entry_owners));
+                    sweep.entries(slot, fields[1], &segment.specs[1], &program.masks, derivative, &device);
                 }
-                let first = segment_tape.first.as_ref().expect("entries of a segment with leaves");
-                let derivative = self.posterior(first, &e, &es, Some(&entry_owners));
-                self.entries(slot, fields[0], &segment.specs[0], &program.masks, derivative, &device);
-                (e, es) = weigh_signed(e, es, segment.leaves[0].clone());
-                let links: Vec<(usize, usize, f32)> = segment.owners.iter().enumerate().map(|(entry, &owner)| (entry, owner, 1.0)).collect();
-                (b, s) = combine_signed(e, es, &Links::new(&links, rows, &device));
+                (e, es) = weigh_signed(e, es, leaf.clone());
+                (e, es) = match (sweep.as_deref_mut(), segment_tape) {
+                    (Some(sweep), Some(tape)) => {
+                        let first = tape.first.as_ref().expect("entries of a segment with leaves");
+                        sweep.transfer(gated, &entry_layout, Some(&entry_owners), first, e, es)
+                    }
+                    _ => renormalise_signed(gated.backward(e, &entry_layout), es),
+                };
             }
-            if k > 0 { (b, s) = self.transfer(gated, &row_layout, Some(&row_owners), &segment_tape.before, b, s); }
+            if let (Some(sweep), Some(tape)) = (sweep.as_deref_mut(), segment_tape) {
+                let first = tape.first.as_ref().expect("entries of a segment with leaves");
+                let derivative = sweep.posterior(first, &e, &es, Some(&entry_owners));
+                sweep.entries(slot, fields[0], &segment.specs[0], &program.masks, derivative, &device);
+            }
+            (e, es) = weigh_signed(e, es, segment.leaves[0].clone());
+            let links: Vec<(usize, usize, f32)> = segment.owners.iter().enumerate().map(|(entry, &owner)| (entry, owner, 1.0)).collect();
+            (b, s) = combine_signed(e, es, &Links::new(&links, rows, &device));
         }
-        let links: Vec<(usize, usize, f32)> = program.sources.iter().enumerate().map(|(row, &source)| (row, source, 1.0)).collect();
-        combine_signed(b, s, &Links::new(&links, documents, &device))
+        if k > 0 {
+            (b, s) = match (sweep.as_deref_mut(), segment_tape) {
+                (Some(sweep), Some(tape)) => sweep.transfer(gated, &row_layout, Some(&row_owners), &tape.before, b, s),
+                _ => renormalise_signed(gated.backward(b, &row_layout), s),
+            };
+        }
     }
+    outputs.reverse();
+    let links: Vec<(usize, usize, f32)> = program.sources.iter().enumerate().map(|(row, &source)| (row, source, 1.0)).collect();
+    (combine_signed(b, s, &Links::new(&links, documents, &device)), outputs)
+}
 
+impl Sweep<'_> {
     /// Entry derivatives `[E,S]` of one field: plain entries into the slot's leaf
     /// derivative, value entries into the field's score, log π and normaliser sums,
     /// complement entries kept with their value lists.
@@ -803,9 +847,10 @@ impl Sweep<'_> {
 
 /// The backward sweep over the forward messages kept by `forward(.., keep = true)`.
 /// β messages run from the last boundary to the start; a program slot's adjoint is the
-/// transpose of its program (signs carried, `combine` reversed), its forward messages
-/// recomputed from the slot's input. With `differentiate` the sweep forms the derivatives
-/// of log Z in every input (and the per-document ω flows when asked).
+/// transpose of its program (signs carried, `combine` reversed). With `differentiate` the
+/// sweep recomputes a program slot's forward messages from the slot's input and forms the
+/// derivatives of log Z in every input (and the per-document ω flows when asked); without it
+/// the sweep keeps β per position (`Backward::beta`).
 pub(crate) fn backward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &Transfer, forward: &Forward,
     differentiate: Option<Differentiate>) -> Backward {
     let (documents, slots) = inputs.dims();
@@ -813,14 +858,12 @@ pub(crate) fn backward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &T
     let device = inputs.end.device();
     let gated = slot_transfers(inputs, transfer);
     let own = Layout::own(documents);
-    let plain = inputs.programs.iter().all(Option::is_none);
     let mut beta = Vec::new();
     let mut sweep = differentiate.map(|Differentiate { flows, classes }| Sweep {
         transfer, log_z: forward.log_evidence.clone(), documents, flows, classes, slots, products: None, normaliser: None,
         leaves: Default::default(), slot_leaves: Default::default(), slot_gates: Vec::new(), values: Default::default(), complements: Default::default(),
         stop: Vec::new(), cont: Vec::new(), transition: None,
     });
-    assert!(plain || sweep.is_some(), "per-position messages exist only for plain evidence");
     // Adjoint of the message before the transfer into slot + 1.
     let mut next: Option<(Tensor<2>, Tensor<1>)> = None;
     let mut start = None;
@@ -848,16 +891,20 @@ pub(crate) fn backward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &T
         let (mut b, mut s) = renormalise_signed(b, s);
         let mut positions = Vec::new();
         if let Some(program) = &inputs.programs[slot] {
-            let sweep = sweep.as_mut().expect("a program slot is only differentiated");
             let input = if slot > 0 {
                 let entry = &forward.entry[slot];
                 renormalise(current.forward(entry.0.clone(), &own), entry.1.clone())
             } else { forward.entry[0].clone() };
-            (b, s) = sweep.program(slot, program, &input, &current, b, s);
+            let outputs;
+            ((b, s), outputs) = program_adjoint(sweep.as_mut(), slot, program, &input, &current, b, s);
+            if sweep.is_none() {
+                assert!(program.rows_are_documents(), "per-position messages exist only for plain evidence and supplied mentions");
+                positions = outputs;
+            }
         } else {
             let alpha = &forward.alpha[slot];
             for field in (0..5).rev() {
-                if plain { positions.push((b.clone(), s.clone())); }
+                if sweep.is_none() { positions.push((b.clone(), s.clone())); }
                 let leaf = inputs.leaf(slot, field);
                 if let Some(sweep) = sweep.as_mut() {
                     let after = weigh(alpha[field].0.clone(), alpha[field].1.clone(), leaf.clone());

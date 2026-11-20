@@ -320,7 +320,7 @@ impl CallLaw for ChainLaw<'_> {
     }
     fn revealed_empty(&mut self,condition:&Condition,field:FieldRef)->Result<f64,String> {
         let _phase=self.phase("extract_call_revealed_empty");
-        self.step.call.revealed_empty(&[self.evidence(condition)],&[field]).pop().ok_or_else(||"no revealed ∅ score".into())
+        self.step.call.revealed_empty(&[self.evidence(condition)],&[field],self.held).pop().ok_or_else(||"no revealed ∅ score".into())
     }
     fn dependence(&mut self,condition:&Condition,draw:&DocumentSample,candidates:&[FieldRef])->Result<Vec<f64>,String> {
         let _phase=self.phase("extract_call_dependence");
