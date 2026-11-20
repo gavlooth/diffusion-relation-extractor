@@ -160,6 +160,8 @@ pub(crate) struct ChainInputs {
     pub leaves: [Tensor<3>; 5],
     /// log END factor at boundary c `[D,Q+1]`, −∞ where stopping there is impossible.
     pub end: Tensor<2>,
+    /// The soft-evidence part of `end` alone, finite everywhere.
+    pub soft_end: Tensor<2>,
     /// exp of the transition log-gates `[D,Q,G,G]`.
     pub gates: Tensor<4>,
     /// stop log-gates by state `[D,Q,S]` at the boundary before slot i.

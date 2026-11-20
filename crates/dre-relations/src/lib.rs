@@ -1,6 +1,7 @@
 //! Whole-source triplet diffusion and its single exact weighted joint circuit.
 pub mod chain_circuit;
 mod chain_kernels;
+mod chain_queries;
 #[cfg(test)]
 mod chain_oracle;
 #[cfg(test)]

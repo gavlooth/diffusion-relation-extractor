@@ -246,7 +246,7 @@ impl Toy {
             log_transition: float(self.transition.iter().flatten().map(|p| p.ln() as f32).collect(), [states, states], device),
             stop: float(self.stop.iter().map(|&p| logit(p)).collect(), [states], device),
             stop_initial: float(vec![logit(self.stop_initial[0])], [1], device),
-            groups,
+            groups, rows: 1, queries: slots, temperature: 1.0,
         }
     }
 }

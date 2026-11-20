@@ -8,15 +8,14 @@ use crate::plan::float;
 
 const TOLERANCE: f64 = 2e-4;
 
+#[allow(deprecated)]
 fn device() -> Device { Device::ndarray() }
 
-fn host(tensor: Tensor<1>) -> Vec<f64> {
-    tensor.into_data().convert::<f32>().into_vec::<f32>().unwrap().into_iter().map(f64::from).collect()
+fn host<const D: usize>(tensor: Tensor<D>) -> Vec<f64> {
+    tensor.into_data().convert::<f32>().try_into_vec::<f32>().unwrap().into_iter().map(f64::from).collect()
 }
 
-fn host2(tensor: Tensor<2>) -> Vec<f64> {
-    tensor.into_data().convert::<f32>().into_vec::<f32>().unwrap().into_iter().map(f64::from).collect()
-}
+fn host2(tensor: Tensor<2>) -> Vec<f64> { host(tensor) }
 
 /// Toy of plan §B3: 3 slots, 4 states in 2 gate groups, relations {no-relation, A, B},
 /// endpoint axis {token, NONE}.
