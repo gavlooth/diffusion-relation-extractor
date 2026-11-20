@@ -179,10 +179,12 @@ fn draw(log_weights: &[f64], uniform: f64) -> usize {
 
 impl ChainCall {
     /// The counter recursion of plan §A1.7 for every document at once, all fields
-    /// hidden. Row (d, k) = "document d, k labelled facts matched".
-    fn counter_program(&self, facts: &[Vec<TupleSet>], absent: &[Vec<TupleSet>], banks: &[FieldBank; CHAIN_FIELDS],
-        leaves: &[Tensor<3>; CHAIN_FIELDS], hidden: &[ChainEvidence], offsets: &[usize], slot: usize,
-        only: Option<(usize, usize)>) -> SlotProgram {
+    /// hidden. Row (d, k) = "document d, k labelled facts matched". An exhaustive
+    /// document has no gaps: slot k holds fact k and the chain stops at L.
+    #[allow(clippy::too_many_arguments)]
+    fn counter_program(&self, facts: &[Vec<TupleSet>], absent: &[Vec<TupleSet>], exhaustive: &[bool],
+        banks: &[FieldBank; CHAIN_FIELDS], leaves: &[Tensor<3>; CHAIN_FIELDS], hidden: &[ChainEvidence], offsets: &[usize],
+        slot: usize, only: Option<(usize, usize)>) -> SlotProgram {
         let mut rows = Rows::new(banks, leaves, slot);
         let outputs = *offsets.last().unwrap();
         for (document, facts) in facts.iter().enumerate() {
@@ -193,6 +195,13 @@ impl ChainCall {
                 if let Some((d, kk)) = only { if (d, kk) != (document, k) { continue; } }
                 // Band: k ≤ slot matched before this slot and L − k ≤ count − slot still possible.
                 if slot >= count || k > slot || labelled - k > count - slot { continue; }
+                if exhaustive[document] {
+                    if k == slot && k < labelled {
+                        let row = rows.row(source, document, vec![(source + 1, 1.0)]);
+                        rows.set(row, document, &hidden[document], &facts[k]);
+                    }
+                    continue;
+                }
                 let row = rows.row(source, document, vec![(source, 1.0)]);
                 rows.plain(row, document, &hidden[document]);
                 if k < labelled {
@@ -208,7 +217,21 @@ impl ChainCall {
         rows.program(outputs)
     }
 
+    /// Partly labelled documents (plan §A1.7): the exact log P(E) of the labelled facts
+    /// as an ordered subsequence avoiding `absent`, and one posterior draw of the
+    /// alignment and each fact's alternative.
     pub fn labelled_subsequence(&self, facts: &[Vec<TupleSet>], absent: &[Vec<TupleSet>], uniforms: &ChainUniforms)
+        -> SubsequenceDraw {
+        self.subsequence(facts, absent, &vec![false; facts.len()], uniforms)
+    }
+
+    /// Exhaustive documents (plan §A1.7): slots 0..L−1 hold the gold facts, END at L.
+    /// log P of that event and one posterior draw of each fact's alternative.
+    pub fn exhaustive_alternatives(&self, facts: &[Vec<TupleSet>], uniforms: &ChainUniforms) -> SubsequenceDraw {
+        self.subsequence(facts, &vec![Vec::new(); facts.len()], &vec![true; facts.len()], uniforms)
+    }
+
+    fn subsequence(&self, facts: &[Vec<TupleSet>], absent: &[Vec<TupleSet>], exhaustive: &[bool], uniforms: &ChainUniforms)
         -> SubsequenceDraw {
         let call = self.lifted();
         let (documents, slots, states) = call.dims();
@@ -249,7 +272,7 @@ impl ChainCall {
             if slot > 0 {
                 (x, scale) = renormalise(transfer.forward(x, gates.clone().select(0, row_index.clone()), n.clone().select(0, row_index.clone())), scale);
             }
-            let program = call.counter_program(facts, absent, &banks, &inputs.leaves, &hidden, &offsets, slot, None);
+            let program = call.counter_program(facts, absent, exhaustive, &banks, &inputs.leaves, &hidden, &offsets, slot, None);
             let (out, out_scale) = slot_program(&program, x, scale, &transfer, gates, n);
             let probe = Tensor::<2>::zeros([rows, states], &device).require_grad();
             let out = out + probe.clone();
@@ -310,7 +333,7 @@ impl ChainCall {
                 let gates = slot_gates(slot).slice([d..d + 1]);
                 let n = slot_normaliser(slot).slice([d..d + 1]);
                 if state.is_some() { x1 = transfer.forward(x1, gates.clone(), n.clone()); }
-                let mut program = call.counter_program(facts, absent, &banks, &inputs.leaves, &hidden, &offsets, slot, Some((d, k)));
+                let mut program = call.counter_program(facts, absent, exhaustive, &banks, &inputs.leaves, &hidden, &offsets, slot, Some((d, k)));
                 program.sources.iter_mut().for_each(|s| *s = 0);
                 program.gates.iter_mut().for_each(|g| *g = 0);
                 let (y, s) = slot_program(&program, x1.clone().detach(), Tensor::zeros([1], &device), &transfer, gates.clone().detach(), n.clone().detach());

@@ -72,7 +72,7 @@ fn t3_partial_labels_likelihood_and_alignment_posterior_match_enumeration() {
         for positions in &draw.positions { *seen.entry(positions.clone()).or_insert(0.0) += 1.0 / draws as f64; }
         for (positions, p) in &exact {
             let q = seen.get(positions).copied().unwrap_or(0.0);
-            assert!((p - q).abs() < 4.0 * (p * (1.0 - p) / draws as f64).sqrt() + 0.01, "{positions:?}: {p} vs {q}");
+            assert!((p - q).abs() < 4.0 * (p * (1.0 - p) / draws as f64).max(0.0).sqrt() + 0.01, "{positions:?}: {p} vs {q}");
         }
         assert!(seen.keys().all(|k| exact.contains_key(k)));
         // Each drawn alternative lies in its labelled set.
@@ -116,4 +116,27 @@ fn t5_fisher_identity_over_alignments() {
         expected += weight * g[slot * 3 + value] as f64;
     }
     assert!((expected - exact).abs() < 2e-3, "{expected} vs {exact}");
+}
+
+#[test]
+fn t3_exhaustive_documents_draw_alternatives_from_the_exact_posterior() {
+    let toy = toy(130, true);
+    let facts = vec![set(&[1, 2], &[[0, 1], [1, 1]], &[[1, 0]]), set(&[2], &[[0, 0]], &[[0, 1], [1, 1]])];
+    let hidden = ChainEvidence::hidden(3);
+    let event: Vec<(Vec<crate::chain_oracle::Tuple>, f64)> = toy.sequences().into_iter()
+        .filter(|s| s.len() == facts.len() && s.iter().zip(&facts).all(|(t, f)| Toy::holds(f, t)))
+        .map(|s| { let p = toy.probability(&s) * toy.soft_weight(&s, &hidden); (s, p) }).collect();
+    let total: f64 = event.iter().map(|(_, p)| p).sum();
+    let draws = 300;
+    let call = toy.call_repeated(&device(), draws);
+    let draw = call.exhaustive_alternatives(&vec![facts.clone(); draws], &ChainUniforms::from_seed(11, call.documents()));
+    for d in 0..draws {
+        assert!((draw.log_probability[d] - total.ln()).abs() < 2e-4);
+        assert_eq!(draw.positions[d], vec![0, 1]);
+    }
+    for (sequence, p) in &event {
+        let p = p / total;
+        let q = draw.alternatives.iter().filter(|a| a.as_slice() == sequence.as_slice()).count() as f64 / draws as f64;
+        assert!((p - q).abs() < 4.0 * (p * (1.0 - p) / draws as f64).max(0.0).sqrt() + 0.01, "{sequence:?}: {p} vs {q}");
+    }
 }

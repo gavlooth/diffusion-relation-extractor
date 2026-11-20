@@ -262,6 +262,10 @@ pub(crate) fn program_rows(program: &SlotProgram, x: Tensor<2>, scale: Tensor<1>
 /// One slot of a program: input messages at R to the outputs after o₁.
 pub(crate) fn slot_program(program: &SlotProgram, x: Tensor<2>, scale: Tensor<1>, transfer: &Transfer, gates: Tensor<3>,
     normaliser: Tensor<2>) -> (Tensor<2>, Tensor<1>) {
+    if program.sources.is_empty() {
+        let (device, states) = (x.device(), x.dims()[1]);
+        return (Tensor::zeros([program.outputs, states], &device), Tensor::full([program.outputs], f32::NEG_INFINITY, &device));
+    }
     let (y, s) = program_rows(program, x, scale, transfer, gates, normaliser, false);
     let contributions: Vec<(usize, usize, f32)> = program.targets.iter().enumerate()
         .flat_map(|(row, targets)| targets.iter().map(move |&(target, sign)| (row, target, sign))).collect();
