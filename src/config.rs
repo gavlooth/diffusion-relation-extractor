@@ -35,7 +35,7 @@ pub const CANDIDATE_SELECTION_POLICY:&str="final_committed_documents_pooled_over
 /// S1's top-3 soft mask (decision 17; S1 App. C.3, C.8), λ from the full marginal's entropy.
 pub const STATE_POLICY:&str="canonical_raw_boundary_none_revealed_or_s1_top3_soft_mask_v3";
 pub const FORWARD_POLICY:&str="independent_field_masking_continuous_t_v3";
-pub const REVERSE_POLICY:&str="chain_joint_draw_confidence_and_held_row_leave_one_out_ranking_schedule_width_lowest_delta_commits_v3";
+pub const REVERSE_POLICY:&str="chain_joint_draw_fixed_completed_blocks_active_block_confidence_and_held_row_leave_one_out_ranking_schedule_width_delta_below_threshold_commits_v4";
 pub const COMPLETION_POLICY:&str="exact_subsequence_posterior_alignment_and_alternatives_v3";
 pub const REPORT_POLICY:&str="first_call_draws_beside_final_documents_gold_subsequence_nll_v3";
 pub const SELECTION_POLICY:&str="soft_masked_diffusion_native_validation_micro_f1_v3";
@@ -151,6 +151,12 @@ pub struct GuidanceConfig {
     /// 8, 16 tokens per step are 16, 8, 4, 2 calls per block. Default: 4 tokens per step, the
     /// intermediate budget at which B.5 prefers γ = 0.1.
     #[config(default = 8)]pub block_steps:usize,
+    /// Dependence threshold τ of S2 Algorithm 3 (Eq. (12), §5): candidates with δ_i < τ commit,
+    /// else the one of lowest δ. S2 does not report τ for its Pareto operating points (A.3.4
+    /// Table 12 gives only the candidate width; its row for 4 tokens per step is "NFE 154.2,
+    /// dw = 4"); the one stated value is App. C, Figures 12 and 13, "δ = 0.05, width 16". To be
+    /// chosen by a validation sweep once a trained checkpoint exists.
+    #[config(default = 0.05)]pub dependence_threshold:f64,
 }
 #[derive(Config,Debug)]
 pub struct TrainConfig {
@@ -274,6 +280,9 @@ impl RelationExtractorConfig {
         if self.guidance.block_steps==0{return Err(ConfigError::Train("a decoding block needs at least one call".into()));}
         if !self.guidance.decoding_temperature.is_finite()||self.guidance.decoding_temperature<=0.0 {
             return Err(ConfigError::Train("decoding temperature must be finite and positive".into()));
+        }
+        if !self.guidance.dependence_threshold.is_finite()||self.guidance.dependence_threshold<=0.0 {
+            return Err(ConfigError::Train("dependence threshold must be finite and positive".into()));
         }
         crate::schema_domain::validate_schemas(self).map_err(ConfigError::Ontology)?;
         Ok(())

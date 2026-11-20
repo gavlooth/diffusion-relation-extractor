@@ -38,7 +38,7 @@ impl SoftMaskStatistics {
 pub struct StepStatistics {
     pub step:usize,
     /// Trajectories, Σ active block index, hidden fields of the active block at the call's start,
-    /// the schedule's width w_k, revealed predicted fields at the start.
+    /// the schedule's width w_k, revealed predicted fields of the active block at the start.
     pub trajectories:u64,pub block:u64,pub hidden:u64,pub width:u64,pub revealed:u64,
     /// Re-masked fields and of them positive values; candidates 𝒞; committed; deferred by δ.
     pub remasked:u64,pub remasked_positive:u64,pub candidates:u64,pub committed:u64,pub deferred:u64,
@@ -111,7 +111,7 @@ impl RefinementDiagnostics {
     }
     pub fn report(&self)->Value{
         json!({"documents":self.documents,"steps":self.steps,
-            "semantics":"blocks_of_32_chain_positions;block_steps_calls_per_block;exact_joint_chain_draw_at_decoding_temperature;confidence_and_held_row_leave_one_out_ranked_together;schedule_width_ceil_block_hidden_over_block_calls_left;lowest_dependence_candidates_commit;revealed_empty_implies_the_tail;block_last_call_commits_every_hidden_field_of_the_block;next_block_opens_unless_the_list_ended",
+            "semantics":"blocks_of_32_chain_positions;block_steps_calls_per_block;completed_blocks_fixed;exact_joint_chain_draw_at_decoding_temperature;confidence_and_held_row_leave_one_out_ranked_together_within_the_active_block;schedule_width_ceil_block_hidden_over_block_calls_left;candidates_below_dependence_threshold_commit_else_the_lowest;revealed_empty_implies_the_tail;block_last_call_commits_every_hidden_field_of_the_block;next_block_opens_unless_the_list_ended",
             "candidate_selection":crate::config::CANDIDATE_SELECTION_POLICY,
             "fact_probability":"frequency_of_the_canonical_fact_over_the_trajectories_final_documents;uncalibrated;not_fact_correctness",
             "decision":"exact_expected_f1_maximiser_over_the_pooled_final_documents_dembczynski_2011"})

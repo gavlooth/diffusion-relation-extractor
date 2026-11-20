@@ -461,8 +461,9 @@ impl Extractor {
         let trajectories=self.config.guidance.readout_trajectories;
         let (mut first_documents,mut final_documents)=(Vec::with_capacity(trajectories),Vec::with_capacity(trajectories));
         let mut chain_slots=None;
-        // Calls per block (S2 Algorithm 3's step cap); the document's last call over the trajectories.
-        let steps=self.config.guidance.block_steps;
+        // Calls per block (S2 Algorithm 3's step cap) and its dependence threshold τ; the
+        // document's last call over the trajectories.
+        let (steps,threshold)=(self.config.guidance.block_steps,self.config.guidance.dependence_threshold);
         let mut final_call=0;
         for trajectory in 0..trajectories {
             // Independent trajectories keyed by the document and their index.
@@ -493,10 +494,10 @@ impl Extractor {
                 // Test-only: the reveal by the schedule's random marks (decision 8's comparison).
                 #[cfg(test)]
                 let report=if tests::RANDOM_MARKS.with(std::cell::Cell::get) {
-                    reverse_call(&mut host,&mut tests::RandomMarks(&mut law),steps)
-                } else {reverse_call(&mut host,&mut law,steps)}.map_err(output)?;
+                    reverse_call(&mut host,&mut tests::RandomMarks(&mut law),steps,threshold)
+                } else {reverse_call(&mut host,&mut law,steps,threshold)}.map_err(output)?;
                 #[cfg(not(test))]
-                let report=reverse_call(&mut host,&mut law,steps).map_err(output)?;
+                let report=reverse_call(&mut host,&mut law,steps,threshold).map_err(output)?;
                 if call==0 {
                     // The first call's joint draw, read as a document (D9's first-call readout).
                     let drawn=(0..law.values.keys().map(|field|field.slot+1).max().unwrap_or(0)).map(|slot|

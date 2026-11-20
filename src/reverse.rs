@@ -12,9 +12,12 @@
 //! block is 6.4 slots and its edges fall inside slots (a 256-slot document is 40 blocks). The
 //! active block is the block of the first hidden field in chain order; it has at most M calls
 //! (Algorithm 3's step cap, the setting `block_steps`), counted per block. Earlier blocks are
-//! revealed context, later blocks are hidden and only marginalised. A revealed ∅ implies every
-//! later field, so once the active block holds no hidden field the next block opens only if no
-//! revealed ∅ has ended the list, and the fields after the end are never candidates.
+//! fixed revealed context (Algorithm 3 decodes "one block" given the sequence before it; A.3.2:
+//! "block causal attention is trained with completed preceding blocks"): their fields are never
+//! re-masked and a completed block never reopens. Later blocks are hidden and only marginalised.
+//! A revealed ∅ implies every later field, so once the active block holds no hidden field the
+//! next block opens only if no revealed ∅ has ended the list, and the fields after the end are
+//! never candidates. Every block therefore has at most M calls and a document at most M per block.
 //!
 //! A call k = 1..M of the active block, from this call's circuit C_k (`CallLaw`):
 //! 1. x̂ ∼ C_k(hidden | revealed), one exact joint draw over the whole chain (stop included);
@@ -26,29 +29,27 @@
 //!    facts of unknown size; see `ChainCall::scores`): c_i = log C_k(x̂_i | revealed) for a hidden
 //!    positive field, existence included; for a hidden ∅ at slot j ≥ ĉ (ĉ the drawn count) the stop
 //!    hazard log C_k(count = ĉ | count ≥ ĉ, revealed), which a ∅ past ĉ inherits because it
-//!    follows from that stop with certainty. Revealed predicted fields of every block get the
-//!    held-row leave-one-out in the same forms (owner, 2026-10-19: "Remasking (revision) is
-//!    learned, not a fixed rule"; D2: every predicted field stays revisable until the last step):
+//!    follows from that stop with certainty. Revealed predicted fields of the active block get
+//!    the held-row leave-one-out in the same forms (owner, 2026-10-19: "Remasking (revision) is
+//!    learned, not a fixed rule"; revision stays inside the active block, the 2026-11-20
+//!    approved deviation from D2 in `docs/references/soft_diffusion.md`):
 //!    r_f = log C_k^{(f)}(v_f | revealed ∖ f) for a positive value, and for a
 //!    revealed ∅ at slot e the hazard log C_k(count = e | count ≥ e, revealed ∖ f): its own stop
 //!    bound leaves the condition and the next-lowest revealed ∅ still bounds. All on this call's
 //!    circuit;
 //! 4. width w_k = ⌈|U| / (M − k + 1)⌉ over the block's hidden fields U, the uniform schedule that
-//!    completes the block at its M-th call (S2's tokens per step: 32 / M); the revealed
-//!    predicted and the block's hidden fields are ranked together by score (a revealed value first on
-//!    equal scores) and the top |revealed predicted| + w_k keep or take a place. Revealed fields
-//!    outside it are re-masked (a re-masked field of an earlier block makes that block active
-//!    again, with its remaining calls); hidden fields inside it are the candidates 𝒞;
-//! 5. dependence deferral: δ_i of Eq. (12) on C_k given the kept revealed set; the w_k candidates
-//!    of lowest δ are committed with their values in x̂, the rest stay hidden (deferred).
+//!    completes the block at its M-th call (S2's tokens per step: 32 / M), is Algorithm 3's
+//!    candidate width w; the active block's revealed predicted fields and its hidden fields are
+//!    ranked together by score (a revealed value first on equal scores) and the top
+//!    |revealed predicted| + w_k keep or take a place. Revealed fields outside it are re-masked
+//!    (a re-masked ∅ reopens the fields it implied); hidden fields inside it are the candidates 𝒞;
+//! 5. dependence deferral (Algorithm 3 lines 12–19): a single candidate commits; otherwise δ_i of
+//!    Eq. (12) on C_k given the kept revealed set, the candidates with δ_i < τ commit with their
+//!    values in x̂, and if none qualifies the one of lowest δ; the rest stay hidden (deferred) and
+//!    are reconsidered at the next call. τ is the setting `dependence_threshold`.
 //!
-//! Step 5 is a NECESSARY ADAPTATION of S2 Algorithm 3, which commits {i ∈ 𝒞 : δ_i < τ} (else
-//! argmin δ) with τ swept per budget: under the owner's rule no hand-set τ decides, so the
-//! schedule fixes how many fields a call commits and δ decides which. The paper's τ form is kept
-//! only in the tests, for comparison. What ranking cannot reproduce: when every δ is large the
-//! paper commits a single field, here the call still commits w_k; then the per-call count would
-//! have to come from a learned quantity, not from a constant.
-//! Deferral happens when re-masking opens places: 𝒞 holds w_k + (re-masked) fields, w_k commit.
+//! The form used before (the w_k candidates of lowest δ commit) is kept only in the tests, for
+//! comparison.
 use std::collections::BTreeMap;
 use dre_relations::chain_circuit::{CHAIN_FIELDS,DocumentSample,FieldRef};
 
@@ -177,7 +178,8 @@ impl TrajectoryState {
 #[derive(Debug,Clone,Default,PartialEq)]
 pub(crate) struct CallReport {
     /// The active block and its call (0-based) at this call; the block's hidden fields when the
-    /// call starts, the schedule's width w_k, revealed predicted fields.
+    /// call starts, the schedule's width w_k, the block's revealed predicted fields (every
+    /// revealed predicted field once the list is complete).
     pub block:usize,pub block_call:usize,pub hidden:usize,pub width:usize,pub revealed:usize,
     /// Fields re-masked, of them positive values; candidates 𝒞; committed; deferred.
     pub remasked:Vec<FieldRef>,pub remasked_positive:usize,pub candidates:usize,
@@ -198,11 +200,13 @@ pub(crate) struct CallReport {
 }
 
 /// One reverse call on one document; `law` is this call's circuit, `steps` the step cap M of a
-/// block. Nothing happens once no field is hidden (the list is complete).
-pub(crate) fn reverse_call(state:&mut TrajectoryState,law:&mut impl CallLaw,steps:usize)->Result<CallReport,String> {
+/// block, `threshold` the dependence threshold τ. Nothing happens once no field is hidden (the
+/// list is complete).
+pub(crate) fn reverse_call(state:&mut TrajectoryState,law:&mut impl CallLaw,steps:usize,threshold:f64)->Result<CallReport,String> {
     if steps==0 {return Err("a block needs at least one call".into());}
-    let revealed=state.predicted();
-    let Some(block)=state.active_block() else {return Ok(CallReport {revealed:revealed.len(),..CallReport::default()});};
+    let Some(block)=state.active_block() else {return Ok(CallReport {revealed:state.predicted().len(),..CallReport::default()});};
+    // Completed blocks are fixed context: only the active block's revealed fields compete.
+    let revealed=state.predicted().into_iter().filter(|&field|state.block_of(field)==block).collect::<Vec<_>>();
     let hidden=state.hidden().into_iter().filter(|&field|state.block_of(field)==block).collect::<Vec<_>>();
     let calls=state.block_calls.entry(block).or_insert(0);
     let call=*calls;
@@ -213,7 +217,7 @@ pub(crate) fn reverse_call(state:&mut TrajectoryState,law:&mut impl CallLaw,step
     if let Some((field,_))=condition.values.iter().find(|&(&field,&value)|state.supplied.get(&field).is_none()&&law.value(&draw,field)!=FieldValue::Value(value)) {
         return Err(format!("the joint draw disagrees with the revealed value at slot {} field {}",field.slot,field.field));
     }
-    // The block's last call (a block reopened by re-masking after its M calls completes at once).
+    // The block's last call (Algorithm 3 lines 8–9).
     if call+1>=steps {
         report.width=hidden.len();
         let commits=hidden.iter().map(|&field|(field,law.value(&draw,field),f64::NAN)).collect::<Vec<_>>();
@@ -273,13 +277,14 @@ pub(crate) fn reverse_call(state:&mut TrajectoryState,law:&mut impl CallLaw,step
     }
     report.dependence_sum=dependence.iter().sum();
     report.dependence_max=dependence.iter().copied().fold(0.0,f64::max);
-    // Lowest δ first, then the higher confidence, then field order; w_k of them commit.
-    let mut order=(0..fields.len()).collect::<Vec<_>>();
-    order.sort_by(|&a,&b|dependence[a].total_cmp(&dependence[b]).then(candidates[b].1.total_cmp(&candidates[a].1)).then(fields[a].cmp(&fields[b])));
-    order.truncate(report.width);
-    report.deferred=fields.len()-order.len();
-    report.committed_dependence_sum=order.iter().map(|&i|dependence[i]).sum();
-    let commits=order.into_iter().map(|i|(fields[i],law.value(&draw,fields[i]),candidates[i].1)).collect::<Vec<_>>();
+    // Lowest δ first, then the higher confidence, then field order: the fallback when no δ < τ.
+    let lowest=(0..fields.len()).min_by(|&a,&b|dependence[a].total_cmp(&dependence[b])
+        .then(candidates[b].1.total_cmp(&candidates[a].1)).then(fields[a].cmp(&fields[b])));
+    let mut chosen=(0..fields.len()).filter(|&i|dependence[i]<threshold).collect::<Vec<_>>();
+    if chosen.is_empty() {chosen.extend(lowest);}
+    report.deferred=fields.len()-chosen.len();
+    report.committed_dependence_sum=chosen.iter().map(|&i|dependence[i]).sum();
+    let commits=chosen.into_iter().map(|i|(fields[i],law.value(&draw,fields[i]),candidates[i].1)).collect::<Vec<_>>();
     commit(state,&mut report,commits);
     Ok(report)
 }

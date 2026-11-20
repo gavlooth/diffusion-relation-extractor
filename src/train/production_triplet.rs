@@ -8,9 +8,7 @@
 //! observed). The target variables x₀ are those facts' five fields plus END at L (exhaustive) or
 //! the variable c "every gap avoids the next labelled fact and every slot avoids the negatives"
 //! (partial). Each is hidden with probability t. A detached first pass at x_t gives the top-3 soft
-//! mask with probability p_sm (S1 Algorithm 1) and one joint draw; the query of the attached pass
-//! shows each hidden target field's own draw with probability 1 − t, while the circuit keeps the
-//! field hidden and scores its gold value (decision 19). The loss is
+//! mask with probability p_sm (S1 Algorithm 1). The loss is
 //! Σ_d w(t_d)(−log p(x₀^{M_t} | x_t)) / Σ_d n_d with revealed potentials gradient-masked by the
 //! chain; its Eq.(9) flows go to the intrinsic weights. Two more terms, on parameters of their
 //! own: the span prior's Bernoulli likelihood of every scored interval with the gold mentions as
@@ -38,8 +36,6 @@ const TIME_PURPOSE: usize = 40;
 const SOFT_MASK_PURPOSE: usize = 41;
 const ALIGNMENT_PURPOSE: usize = 42;
 const REVEAL_PURPOSE: usize = 44;
-const OWN_DRAW_PURPOSE: usize = 45;
-const SHOW_PURPOSE: usize = 46;
 /// S2 Table 5 "Inv.-mask weighting 10⁻²": w(t) = 1/max(t, 10⁻²).
 const INVERSE_MASK_FLOOR: f64 = 1e-2;
 
@@ -248,15 +244,6 @@ fn uniforms(seed: u64, keys: &[u64], slots: &[usize], purpose: usize) -> ChainUn
         .map(|index| f64::from(indexed_uniform(seed, key, 0, index, 0, purpose))).collect()).collect() }
 }
 
-/// The canonical boundary a drawn token shows in the query: the token's first legal offset for a
-/// start field, its last for an end field, NONE as itself.
-fn drawn_endpoint(context: &SourcePointerContext, row: usize, field: usize, token: usize) -> PointerEndpoint {
-    if token == context.none { return PointerEndpoint { token, byte_offset: 0 }; }
-    let offsets = &context.token_offsets[row][token].as_ref().expect("drawn token is a source token").valid_offsets;
-    let byte_offset = if field % 2 == 1 { offsets[0] } else { *offsets.last().expect("a token has a legal offset") };
-    PointerEndpoint { token, byte_offset }
-}
-
 /// One document's training state.
 struct DocumentDraw {
     /// Chain positions of the labelled facts and each fact's gold tuple at its drawn alternative.
@@ -292,7 +279,7 @@ pub(super) fn objective(model: &RelationExtractor, config: &RelationExtractorCon
 
 /// The chain events of a rollout, per document in chain order.
 struct RolloutEvents {
-    /// What x_t shows the first pass (soft mask and own draw): revealed values and stop bounds,
+    /// What x_t shows the first pass: revealed values and stop bounds,
     /// the evidence extraction builds for the same state (contract D6). Label knowledge (gap
     /// constraint, known negatives) is not part of the state.
     first: Vec<ChainEvidence>,
@@ -462,8 +449,7 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     let events = rollout_events(state.to_chain_evidence(&chain_documents), &draws, &chain_exhaustive, &facts, &negatives);
     let RolloutEvents { first: first_condition, condition, target } = events;
 
-    // S1 Algorithm 1: a detached first pass at x_t gives the soft mask (coin p_sm) and the joint
-    // draw whose values the query shows at hidden target fields (decision 19).
+    // S1 Algorithm 1: a detached first pass at x_t gives the soft mask (coin p_sm).
     let soft_documents = draws.iter().map(|draw| draw.soft_mask).collect::<Vec<_>>();
     let mut query_state = state.clone();
     let mut soft_entropy = None;
@@ -471,7 +457,6 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         let _phase = profile::phase("training_first_pass", || device.clone());
         let first = detached_step(&state)?; detached_passes += 1;
         let marginals = first.call.marginals(&first_condition);
-        let sample = first.call.sample(&first_condition, &uniforms(rng_seed, &chain_keys, &chain_slots, OWN_DRAW_PURPOSE));
         let mut keep = vec![false; owners];
         for (position, chain) in chain_documents.iter().enumerate() {
             if !draws[position].soft_mask { continue; }
@@ -482,29 +467,6 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         #[cfg(test)]
         let mask = if CLOSED_SOFT_INPUT.with(std::cell::Cell::get) { mask.with_input_closed() } else { mask };
         soft_entropy = Some(host(mask.entropy.clone().inner()));
-        for (position, draw) in draws.iter().enumerate() {
-            if !draw.soft_mask { continue; }
-            let chain = &chain_documents[position]; let drawn = &sample.documents[position]; let key = chain_keys[position];
-            for (fact, (&slot, alternative)) in draw.positions.iter().zip(&draw.alternatives).enumerate() {
-                let owner = chain.row * queries + chain.slots[slot];
-                for field in 0..5 {
-                    let variable = 5 * fact + field;
-                    if !draw.hidden[variable] || f64::from(indexed_uniform(rng_seed, key, 0, variable, 0, SHOW_PURPOSE)) >= 1.0 - draw.time { continue; }
-                    let value = if slot >= drawn.count {
-                        if field == 0 { no_relation } else { training.reference.inactive_index(owner) }
-                    } else if field == 0 { drawn.facts[slot][0] } else {
-                        let endpoint = drawn_endpoint(&training.context, chain.row, field, drawn.facts[slot][field]);
-                        let Some(value) = training.reference.canonical_index(owner, endpoint) else { continue; };
-                        value
-                    };
-                    if query_state.reveal(owner, field, value).is_ok() {
-                        metric[M::OwnDrawFields as usize] += 1.0;
-                        let wrong = slot >= drawn.count || drawn.facts[slot][field] != alternative.tokens[field];
-                        metric[M::OwnDrawWrong as usize] += f32::from(u8::from(wrong));
-                    }
-                }
-            }
-        }
         query_state = query_state.with_soft_mask(mask);
     }
 

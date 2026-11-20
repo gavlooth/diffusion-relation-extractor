@@ -13,7 +13,7 @@ pub(crate) use triplet::{exhaustive_source,gold_likelihood};
 pub(super) enum DenoisingMetric {
     Objective, TargetVariables, TargetNll, WeightedNll, ByteNll, SpanLoss, SpanPositives, SpanIntervals,
     SpanUnscoredMentions, LinkerLoss, LabelledLogProbability, Documents, ExhaustiveDocuments, LabelledFacts,
-    AbsentSets, NoiseTime, SoftMaskedDocuments, OwnDrawFields, OwnDrawWrong, RevealedFields, TargetFields,
+    AbsentSets, NoiseTime, SoftMaskedDocuments, RevealedFields, TargetFields,
     DetachedPasses, QueryRows, Microbatches,
     SoftMaskScaleRelation, SoftMaskSteepnessRelation, SoftMaskCentreRelation,
     SoftMaskScaleEndpoint, SoftMaskSteepnessEndpoint, SoftMaskCentreEndpoint, SoftEvidenceRelation, SoftEvidenceEndpoint,
@@ -24,8 +24,7 @@ pub(super) enum DenoisingMetric {
 /// Σ_d w(t_d)(−log p(x₀^{M_t} | x_t)) / Σ_d n_d; `target_nll` sums the unweighted per-document
 /// target NLLs (incl. the byte factors in `byte_nll`) and `weighted_nll` the w(t) weighted ones;
 /// `labelled_log_probability` sums the exact log P(labelled facts) of the all-hidden circuit per
-/// document (value only); `own_draw_*` count the hidden target fields the query showed with the
-/// first pass's own draw (decision 19) and how many of those differed from gold; `stop_gate_*` are
+/// document (value only); `stop_gate_*` are
 /// over every real slot after the first of a document and every gate group; `exhaustive_*` are
 /// `target_variables`, `target_nll`, `weighted_nll` and `byte_nll` over the exhaustive documents
 /// alone (the partial documents' share is the total minus these).
@@ -33,7 +32,7 @@ const METRIC_NAMES: [&str; DenoisingMetric::Count as usize] = [
     "objective", "target_variables", "target_nll", "weighted_nll", "byte_nll", "span_loss", "span_positives",
     "span_intervals", "span_unscored_mentions", "linker_loss", "labelled_log_probability", "documents",
     "exhaustive_documents", "labelled_facts", "absent_sets", "noise_time", "soft_masked_documents",
-    "own_draw_fields", "own_draw_wrong", "revealed_fields", "target_fields", "detached_passes", "query_rows", "microbatches",
+    "revealed_fields", "target_fields", "detached_passes", "query_rows", "microbatches",
     "soft_mask_scale_relation", "soft_mask_steepness_relation", "soft_mask_centre_relation",
     "soft_mask_scale_endpoint", "soft_mask_steepness_endpoint", "soft_mask_centre_endpoint",
     "soft_evidence_relation", "soft_evidence_endpoint",
@@ -129,7 +128,6 @@ pub(super) fn denoising_values_report<T: Copy + Into<f64>>(v: &[T]) -> Value {
     report.insert("labelled_nll_per_document".into(), json!(ratio(-value(M::LabelledLogProbability as usize), documents)));
     report.insert("noise_time_mean".into(), json!(ratio(value(M::NoiseTime as usize), documents)));
     report.insert("soft_masked_share".into(), json!(ratio(value(M::SoftMaskedDocuments as usize), documents)));
-    report.insert("own_draw_wrong_share".into(), json!(ratio(value(M::OwnDrawWrong as usize), value(M::OwnDrawFields as usize))));
     report.insert("span_loss_per_interval".into(), json!(ratio(value(M::SpanLoss as usize), microbatches)));
     let histogram = |family: usize| (0..ENTROPY_BINS).map(|bin| value(METRIC_ENTROPY_START + family * ENTROPY_BINS + bin)).collect::<Vec<_>>();
     report.insert("soft_mask_entropy_bound".into(), json!({
@@ -144,7 +142,7 @@ pub(super) fn denoising_report(values: &[f64; JOINT_METRIC_WIDTH]) -> Value {
         "objective_semantics": "S2 Eq.(7) per document: w(t)(-log p(x0^{M_t} | x_t)), w(t) = 1/max(t, 1e-2), t uniform on [0,1); x0 = every gold field and END at L on exhaustive documents, the labelled facts' fields at their drawn slots and the variable c on partial documents; batch sum divided by the sum of n_d (a per-target mean over the update)",
         "alignment_semantics": "labelled facts placed at slots and alternatives drawn from the exact all-hidden posterior of the labelled-subsequence event with absence of the known negatives (plan A1.7); exhaustive documents keep slots 0..L-1",
         "field_components": ["R", "SS", "SE", "OS", "OE"],
-        "training_passes": "one detached all-hidden call; with probability soft_mask_probability one detached first pass at x_t giving the top-3 soft mask and the own draws shown in the query; one attached pass",
+        "training_passes": "one detached all-hidden call; with probability soft_mask_probability one detached first pass at x_t giving the top-3 soft mask; one attached pass",
         "loss_by_noise_fields": ["documents", "soft_masked_documents", "target_variables", "target_nll", "weighted_nll"],
         "auxiliary_semantics": "the span prior's Bernoulli likelihood of every scored interval with the gold mentions as positives (mean per interval); the same-entity linker on its own parameters; no other loss",
         "rng_identity": "document occurrence key, logical slot, semantic field and purpose; no physical padding identity"})
