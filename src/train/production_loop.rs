@@ -1036,7 +1036,7 @@ mod phase_telemetry_tests {
             .map(|line|serde_json::from_str::<Value>(line).unwrap()).collect::<Vec<_>>();
         assert_eq!(records.len(),2);
         assert_eq!(records[1]["kind"],"phase_values");
-        assert_eq!(records[1]["metrics"]["known_targets"],json!(1.0));
+        assert_eq!(records[1]["metrics"]["target_variables"],json!(1.0));
         assert_eq!(records[1]["metrics"]["field_revealed_fraction"].as_array().unwrap().len(),5);
         assert_eq!(records[1]["metrics"]["field_soft_mask_strength"].as_array().unwrap().len(),5);
         assert_eq!(records[1]["session_id"],begin["session_id"]);
