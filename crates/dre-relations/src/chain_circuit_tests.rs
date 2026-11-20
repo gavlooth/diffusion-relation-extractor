@@ -462,11 +462,12 @@ fn cost_labels(absent: usize) -> (Vec<TupleSet>, Vec<TupleSet>) {
 }
 
 /// Training-shaped evidence on one document of `slots` slots: the cost check's labelled facts
-/// at fixed positions with the gap constraint and absent sets, relations of even facts revealed
-/// in the condition, the subject and object starts of every fact revealed in the target.
+/// at fixed positions (10, 40, 90, 150, 200 at 256 slots, scaled with the slot count) with the gap
+/// constraint and absent sets, relations of even facts revealed in the condition, the subject and
+/// object starts of every fact revealed in the target.
 fn training_evidence(slots: usize, absent: usize) -> (ChainEvidence, ChainEvidence) {
     let (facts, absent_sets) = cost_labels(absent);
-    let positions = vec![10, 40, 90, 150, 200];
+    let positions = [10, 40, 90, 150, 200].map(|position| position * slots / 256).to_vec();
     let mut condition = ChainEvidence::hidden(slots);
     condition.absent = absent_sets;
     for (k, &slot) in positions.iter().enumerate().step_by(2) { condition.fields[slot][0] = FieldEvidence::Values(facts[k].relations.clone()); }
@@ -536,6 +537,62 @@ fn training_cost_at_1024_states_and_256_slots_gpu() {
             assert!(draw.log_probability.iter().all(|p| p.is_finite()));
         });
     }
+}
+
+#[cfg(feature = "cuda")]
+fn committed_after_cleanup() -> u64 {
+    let client = burn::cubecl::Device::from(burn::cubecl::cuda::CudaDevice::default()).client();
+    client.memory_cleanup().expect("memory cleanup");
+    burn::cubecl::cuda::cuda_memory_usage().committed_bytes
+}
+
+#[cfg(not(feature = "cuda"))]
+fn committed_after_cleanup() -> u64 { 0 }
+
+/// Where event_nll's device memory goes at 1,024 states and D = 12, by measurement: the autodiff
+/// call with gradients against the same call on the plain device; peak against Q (16, 64, 256);
+/// peak against the slot programs' rows (no gap constraint and no absent set, the gap constraint
+/// alone, the gap constraint with 20 absent sets); every run after the previous one's output is
+/// dropped and the pool cleaned, and the memory the output's graph holds once the run is done.
+#[test]
+#[ignore = "CUDA memory breakdown at 1,024 states; requires DRE_TEST_GPU=1"]
+fn training_memory_breakdown_gpu() {
+    let (documents, states, width, relations) = (12, 1024, 513, 100);
+    let gb = |bytes: u64| bytes as f64 / 1e9;
+    let run = |autodiff: bool, slots: usize, gap: bool, absent: usize, repeats: usize| {
+        let device = if autodiff { gpu().autodiff() } else { gpu() };
+        let mut call = large_call(&device, documents, states, slots, width, relations);
+        if autodiff {
+            call.potentials = call.potentials.map(|p| p.require_grad());
+            call.gates = call.gates.require_grad();
+        }
+        let (mut target, mut condition) = training_evidence(slots, absent);
+        if !gap { target.gap_constraint = None; condition.gap_constraint = None; }
+        let (target, condition) = (vec![target; documents], vec![condition; documents]);
+        let joint: Vec<ChainEvidence> = target.iter().zip(&condition).map(|(t, c)| conjunction(t, c)).collect();
+        let rows: Vec<usize> = call.inputs(&joint, &condition, true).programs.iter().flatten().map(|p| p.sources.len()).collect();
+        let base = committed_after_cleanup();
+        for pass in 0..repeats {
+            reset_peak();
+            let start = std::time::Instant::now();
+            let nll = call.event_nll(&target, &condition);
+            assert!(host(nll.clone().detach()).iter().all(|v| v.is_finite()));
+            let seconds = start.elapsed().as_secs_f64();
+            let peak = peak_bytes().0.saturating_sub(base);
+            let held = committed_after_cleanup().saturating_sub(base);
+            drop(nll);
+            let after = committed_after_cleanup().saturating_sub(base);
+            eprintln!("MEMORY autodiff {autodiff} Q {slots} gap {gap} absent {absent} run {pass}: {seconds:.1} s, peak {:.2} GB, \
+                held by the output {:.2} GB, after drop {:.2} GB; joint program slots {}, rows per program max {} mean {:.1}",
+                gb(peak), gb(held), gb(after), rows.len(), rows.iter().max().copied().unwrap_or(0),
+                rows.iter().sum::<usize>() as f64 / rows.len().max(1) as f64);
+        }
+    };
+    run(true, 256, true, 20, 2);
+    run(false, 256, true, 20, 1);
+    for slots in [16, 64] { run(true, slots, true, 20, 1); }
+    run(true, 256, true, 0, 1);
+    run(true, 256, false, 0, 1);
 }
 
 #[cfg(feature = "cuda")]
