@@ -19,10 +19,12 @@ fn set(relations: &[usize], subjects: &[[usize; 2]], objects: &[[usize; 2]]) -> 
 }
 
 #[test]
-fn t2_absence_gap_and_supplied_mentions_match_enumeration() {
+fn t2_absence_gap_and_supplied_mentions_match_enumeration() { t2(&device()) }
+
+fn t2(device: &Device) {
     for soft in [false, true] {
         let toy = toy(50, soft);
-        let call = toy.call(&device());
+        let call = toy.call(device);
         let mut cases = Vec::new();
         let mut absent = ChainEvidence::hidden(3);
         absent.absent = vec![set(&[1], &[[0, 1], [1, 1]], &[[0, 0]]), set(&[2], &[[1, 0]], &[[1, 1], [0, 1]])];
@@ -50,7 +52,9 @@ fn t2_absence_gap_and_supplied_mentions_match_enumeration() {
 }
 
 #[test]
-fn t3_partial_labels_likelihood_and_alignment_posterior_match_enumeration() {
+fn t3_partial_labels_likelihood_and_alignment_posterior_match_enumeration() { t3_partial(&device()) }
+
+fn t3_partial(device: &Device) {
     let toy = toy(60, true);
     // A gap slot equal to the next labelled fact is matched once (leftmost).
     let first = set(&[1], &[[0, 1]], &[[1, 0], [1, 1]]);
@@ -61,7 +65,7 @@ fn t3_partial_labels_likelihood_and_alignment_posterior_match_enumeration() {
         let event = toy.subsequence_event(&facts, &absent);
         let total: f64 = event.iter().map(|(_, _, p)| p).sum();
         let draws = 300;
-        let call = toy.call_repeated(&device(), draws);
+        let call = toy.call_repeated(device, draws);
         let uniforms = ChainUniforms::from_seed(7, call.documents());
         let draw = call.labelled_subsequence(&vec![facts.clone(); draws], &vec![absent.clone(); draws], &uniforms);
         for d in 0..draws { assert!((draw.log_probability[d] - total.ln()).abs() < 2e-4, "{} vs {}", draw.log_probability[d], total.ln()); }
@@ -119,7 +123,9 @@ fn t5_fisher_identity_over_alignments() {
 }
 
 #[test]
-fn t3_exhaustive_documents_draw_alternatives_from_the_exact_posterior() {
+fn t3_exhaustive_documents_draw_alternatives_from_the_exact_posterior() { t3_exhaustive(&device()) }
+
+fn t3_exhaustive(device: &Device) {
     let toy = toy(130, true);
     let facts = vec![set(&[1, 2], &[[0, 1], [1, 1]], &[[1, 0]]), set(&[2], &[[0, 0]], &[[0, 1], [1, 1]])];
     let hidden = ChainEvidence::hidden(3);
@@ -128,7 +134,7 @@ fn t3_exhaustive_documents_draw_alternatives_from_the_exact_posterior() {
         .map(|s| { let p = toy.probability(&s) * toy.soft_weight(&s, &hidden); (s, p) }).collect();
     let total: f64 = event.iter().map(|(_, p)| p).sum();
     let draws = 300;
-    let call = toy.call_repeated(&device(), draws);
+    let call = toy.call_repeated(device, draws);
     let draw = call.exhaustive_alternatives(&vec![facts.clone(); draws], &ChainUniforms::from_seed(11, call.documents()));
     for d in 0..draws {
         assert!((draw.log_probability[d] - total.ln()).abs() < 2e-4);
@@ -147,12 +153,14 @@ fn t3_exhaustive_documents_draw_alternatives_from_the_exact_posterior() {
 /// the subsequence's gap rows, M(F) − M(A), are zero only up to rounding, so a draw near a
 /// boundary may differ).
 #[test]
-fn exhaustive_and_subsequence_alternatives_agree_when_every_slot_is_labelled() {
+fn exhaustive_and_subsequence_alternatives_agree_when_every_slot_is_labelled() { agreement(&device()) }
+
+fn agreement(device: &Device) {
     let toy = toy(140, true);
     let facts = vec![set(&[1, 2], &[[0, 1], [1, 1]], &[[1, 0]]), set(&[2], &[[0, 0]], &[[0, 1], [1, 1]]),
         set(&[1, 2], &[[1, 0], [0, 0]], &[[0, 1], [1, 0]])];
     let draws = 400;
-    let call = toy.call_repeated(&device(), draws);
+    let call = toy.call_repeated(device, draws);
     let uniforms = ChainUniforms::from_seed(13, call.documents());
     let exhaustive = call.exhaustive_alternatives(&vec![facts.clone(); draws], &uniforms);
     let subsequence = call.labelled_subsequence(&vec![facts.clone(); draws], &vec![Vec::new(); draws], &uniforms);
@@ -181,7 +189,9 @@ fn exhaustive_and_subsequence_alternatives_agree_when_every_slot_is_labelled() {
 /// gap row subtracts each once): facts carry relation 1 when a case has absent sets, which
 /// carry relation 2 and one distinct subject pair each.
 #[test]
-fn random_cases_in_one_call_match_enumeration() {
+fn random_cases_in_one_call_match_enumeration() { random_cases(&device()) }
+
+fn random_cases(device: &Device) {
     use rand::{Rng, SeedableRng, rngs::StdRng};
     let mut rng = StdRng::seed_from_u64(5);
     let pairs = [[0, 0], [0, 1], [1, 0], [1, 1]];
@@ -196,7 +206,7 @@ fn random_cases_in_one_call_match_enumeration() {
     for seed in 0..3u64 {
         let toy = toy(200 + seed, seed % 2 == 0);
         let (cases, copies) = (4, 150);
-        let call = toy.call_repeated(&device(), cases * copies);
+        let call = toy.call_repeated(device, cases * copies);
         let mut facts = Vec::new();
         let mut absent = Vec::new();
         let mut exhaustive = Vec::new();
@@ -242,4 +252,17 @@ fn random_cases_in_one_call_match_enumeration() {
             }
         }
     }
+}
+
+/// The same enumeration checks with the call on the GPU device.
+#[test]
+#[ignore = "CUDA; requires DRE_TEST_GPU=1"]
+fn partial_labels_and_exhaustive_events_match_enumeration_gpu() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    let device = dre_core::gpu_device();
+    t2(&device);
+    t3_partial(&device);
+    t3_exhaustive(&device);
+    agreement(&device);
+    random_cases(&device);
 }
