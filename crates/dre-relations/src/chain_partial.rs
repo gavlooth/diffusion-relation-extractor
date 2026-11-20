@@ -375,8 +375,8 @@ impl ChainCall {
         assert_eq!(exhaustive.len(), documents);
         assert!(slots > 0, "a call with slots");
         let hidden: Vec<ChainEvidence> = call.counts.iter().map(|&n| ChainEvidence::hidden(n)).collect();
-        let banks = call.banks(&hidden, false);
-        let inputs = call.inputs(&hidden, &hidden, false);
+        let banks = call.banks(&hidden);
+        let inputs = call.inputs(&hidden, &hidden);
         let intrinsic = call.intrinsic();
         let transfer = call.transfer(&intrinsic);
         let device = inputs.end.device();

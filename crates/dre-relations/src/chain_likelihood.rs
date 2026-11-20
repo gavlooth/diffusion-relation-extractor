@@ -107,11 +107,11 @@ impl ChainCall {
         let device = self.gates.device();
         let intrinsic = self.intrinsic();
         let transfer = self.transfer(&intrinsic);
-        let inputs = self.inputs(evidence, condition, false);
+        let inputs = self.inputs(evidence, condition);
         let pass = forward(&inputs, &intrinsic, &transfer, true);
         let derivatives = backward(&inputs, &intrinsic, &transfer, &pass, Some(flows)).derivatives
             .expect("a sweep that differentiates");
-        let banks = self.banks(condition, false);
+        let banks = self.banks(condition);
         let padded = self.padded();
         let field = |field: usize| {
             let bank = &banks[field];
@@ -271,7 +271,7 @@ fn evaluate<B: Backend>(inputs: Vec<FloatTensor<B>>, likelihood: &Likelihood) ->
     let call = rebuild::<B>(inputs, likelihood);
     let intrinsic = call.intrinsic();
     let transfer = call.transfer(&intrinsic);
-    let value = likelihood.terms.iter().map(|term| forward(&call.inputs(&term.evidence, &term.condition, false), &intrinsic, &transfer, false)
+    let value = likelihood.terms.iter().map(|term| forward(&call.inputs(&term.evidence, &term.condition), &intrinsic, &transfer, false)
         .log_evidence * term.sign).reduce(|a, b| a + b).expect("a term");
     primitive::<B, 1>(value)
 }

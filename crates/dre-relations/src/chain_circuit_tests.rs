@@ -572,7 +572,7 @@ fn training_memory_breakdown_gpu() {
         if !gap { target.gap_constraint = None; condition.gap_constraint = None; }
         let (target, condition) = (vec![target; documents], vec![condition; documents]);
         let joint: Vec<ChainEvidence> = target.iter().zip(&condition).map(|(t, c)| conjunction(t, c)).collect();
-        let rows: Vec<usize> = call.inputs(&joint, &condition, true).programs.iter().flatten().map(|p| p.sources.len()).collect();
+        let rows: Vec<usize> = call.inputs(&joint, &condition).programs.iter().flatten().map(|p| p.sources.len()).collect();
         let base = committed_after_cleanup(&device);
         for pass in 0..repeats {
             reset_peak();

@@ -73,7 +73,7 @@ impl ChainCall {
     pub(crate) fn pass(&self, evidence: &[ChainEvidence], condition: &[ChainEvidence]) -> Pass {
         let intrinsic = self.intrinsic();
         let transfer = self.transfer(&intrinsic);
-        let inputs = self.inputs(evidence, condition, false);
+        let inputs = self.inputs(evidence, condition);
         let forward = forward(&inputs, &intrinsic, &transfer, true);
         let beta = backward(&inputs, &intrinsic, &transfer, &forward, None).beta;
         Pass { inputs, forward, beta }
@@ -163,7 +163,7 @@ impl ChainCall {
         assert_eq!(uniforms.documents.len(), documents);
         let intrinsic = call.intrinsic();
         let transfer = call.transfer(&intrinsic);
-        let inputs = call.inputs(condition, condition, false);
+        let inputs = call.inputs(condition, condition);
         let pass = forward(&inputs, &intrinsic, &transfer, true);
         let count_law = host(log_count_law(&inputs, &pass));
         let alpha = host(Tensor::<2>::stack::<3>(pass.alpha.iter().flatten().map(|(x, _)| x.clone()).collect(), 1));
@@ -348,7 +348,7 @@ impl ChainCall {
             virtual_evidence.end = virtual_evidence.end.clone().mask_fill(end, 0.0);
         }
         let intrinsic = call.intrinsic();
-        let inputs = call.inputs(condition, condition, false);
+        let inputs = call.inputs(condition, condition);
         let law = host(log_count_law(&inputs, &forward(&inputs, &intrinsic, &call.transfer(&intrinsic), false)));
         fields.iter().enumerate().map(|(document, field)| {
             assert!(field.slot < call.counts[document], "the revealed ∅ lies inside the document");
@@ -423,6 +423,6 @@ impl ChainCall {
 
     fn log_evidence_detached(&self, evidence: &[ChainEvidence], condition: &[ChainEvidence]) -> Tensor<1> {
         let intrinsic = self.intrinsic();
-        forward(&self.inputs(evidence, condition, false), &intrinsic, &self.transfer(&intrinsic), false).log_evidence
+        forward(&self.inputs(evidence, condition), &intrinsic, &self.transfer(&intrinsic), false).log_evidence
     }
 }
