@@ -10,7 +10,7 @@ use burn::tensor::{Device, Tensor};
 use serde::{Deserialize, Serialize};
 use crate::{RelationExtractor, RelationExtractorConfig};
 use super::checkpoint_bundle::{BundleError, BundleState, FileChecksum, TokenizerFiles, MANIFEST_FILE, checksum, save_bundle_with_inventory};
-use super::count_network::{COUNT_NETWORK_FILE, CountNetwork};
+use super::production_circuit_optimizer::{CIRCUIT_MOMENTUM_FILE, CircuitMomentum};
 
 pub const RESUME_FILE: &str = "resume.json";
 pub const OPTIMIZER_FILE: &str = "optimizer.bpk";
@@ -124,7 +124,7 @@ pub(crate) fn publish_new_bundle(temp: &Path, target: &Path) -> Result<(), Bundl
 
 pub fn save_production_bundle(root: &Path, name: &str, model: &RelationExtractor,
     config: &RelationExtractorConfig, tokenizer: &TokenizerFiles, optimizer: &ModuleOptimizer,
-    network: &CountNetwork, resume: &ResumeState) -> Result<(), BundleError> {
+    momentum: &CircuitMomentum, resume: &ResumeState) -> Result<(), BundleError> {
     if !matches!(name, "latest" | "best") { return Err(BundleError::Format("invalid production bundle destination".into())); }
     resume.validate().map_err(BundleError::Format)?;
     if resume.selection_score_identity.as_deref()!=Some(crate::config::SELECTION_POLICY) {
@@ -138,7 +138,7 @@ pub fn save_production_bundle(root: &Path, name: &str, model: &RelationExtractor
     if temp.exists() { std::fs::remove_dir_all(&temp).map_err(|e| error(&temp, e))?; }
     let (mut manifest,weights) = save_bundle_with_inventory(&temp, model, config, tokenizer,
         BundleState { phase: 2, optimizer_steps: resume.next_step })?;
-    manifest.files.extend(write_training_state(&temp, optimizer, network, resume)?);
+    manifest.files.extend(write_training_state(&temp, optimizer, momentum, resume)?);
     let optimizer_sha256=&manifest.files.iter().find(|entry|entry.file==OPTIMIZER_FILE)
         .expect("saved optimizer checksum").sha256;
     let inventory=write_optimizer_inventory_with_weights(&temp,&weights,optimizer_sha256)?;
@@ -158,15 +158,15 @@ pub fn save_production_bundle(root: &Path, name: &str, model: &RelationExtractor
     commit(&temp, &root.join(name))
 }
 
-fn write_training_state(temp: &Path, optimizer: &ModuleOptimizer, network: &CountNetwork, resume: &ResumeState) -> Result<Vec<FileChecksum>, BundleError> {
+fn write_training_state(temp: &Path, optimizer: &ModuleOptimizer, momentum: &CircuitMomentum, resume: &ResumeState) -> Result<Vec<FileChecksum>, BundleError> {
     resume.validate().map_err(BundleError::Format)?;
     optimizer.save(temp.join(OPTIMIZER_FILE)).map_err(|e| BundleError::Weights(format!("optimizer: {e:?}")))?;
     let path = temp.join(RESUME_FILE);
     std::fs::write(&path, serde_json::to_vec_pretty(resume).map_err(|e| BundleError::Json(path.clone(), e.to_string()))?)
         .map_err(|e| error(&path, e))?;
-    network.write(temp).map_err(BundleError::Format)?;
+    momentum.save(temp).map_err(BundleError::Format)?;
     let mut files = Vec::new();
-    for name in [OPTIMIZER_FILE, RESUME_FILE, COUNT_NETWORK_FILE] {
+    for name in [OPTIMIZER_FILE, RESUME_FILE, CIRCUIT_MOMENTUM_FILE] {
         files.push(FileChecksum { file: name.into(), sha256: checksum(&temp.join(name))? });
     }
     if let Some(transfer) = &resume.tensor_transfer {
@@ -176,6 +176,39 @@ fn write_training_state(temp: &Path, optimizer: &ModuleOptimizer, network: &Coun
         files.push(FileChecksum { file: TRANSFER_FILE.into(), sha256: checksum(&path)? });
     }
     Ok(files)
+}
+
+/// The mean fact count C of the exhaustive training documents and their number: per document
+/// the distinct positive (subject entity, object entity, label) judgements with a label its
+/// schema targets, over every training record of an exhaustive source that fits the encoder (the
+/// documents training reads). The chain's stop weights start at the hazard 1/(1 + mean C), the
+/// maximum-likelihood constant hazard of a geometric count (plan §B4), for fresh and converted
+/// models alike.
+pub fn mean_exhaustive_facts(config:&RelationExtractorConfig,prepared_root:&Path,tokenizer:&dre_text::SentencePieceTokenizer)
+    ->Result<(f64,usize),String> {
+    use std::io::BufRead;
+    let labels=crate::schema_domain::native_label_indices(&config.ontology)?;
+    let no_relation=config.no_relation_label();
+    let (mut documents,mut facts)=(0usize,0usize);
+    for (path,source,_) in super::production_data::prepared_paths(prepared_root,"train")? {
+        if !super::production_triplet::exhaustive_source(&source) {continue;}
+        let file=File::open(&path).map_err(|e|format!("{}: {e}",path.display()))?;
+        for line in std::io::BufReader::new(file).lines() {
+            let line=line.map_err(|e|format!("{}: {e}",path.display()))?;
+            if line.trim().is_empty() {continue;}
+            let record:crate::data::Record=serde_json::from_str(&line).map_err(|e|format!("{}: {e}",path.display()))?;
+            let Some(example)=super::production_data::prepare_example(record,tokenizer,&labels,config.encoder.max_tokens)? else {continue};
+            let mut distinct=std::collections::BTreeSet::new();
+            for gold in &example.gold {
+                if gold.label!=no_relation&&crate::schema_domain::relation_target(config,&example.output_schema,gold.label)? {
+                    distinct.insert((gold.subject,gold.object,gold.label));
+                }
+            }
+            documents+=1;facts+=distinct.len();
+        }
+    }
+    if documents==0 {return Err(format!("no exhaustive training documents under {}",prepared_root.display()));}
+    Ok((facts as f64/documents as f64,documents))
 }
 
 /// An inventory receipt records the actual live Adam pack, including intentionally
@@ -270,7 +303,7 @@ mod tests {
         }
         let root = std::env::temp_dir().join(format!("dre-triplet-resume-{}-{}",std::process::id(),model.weight.id.val()));
         std::fs::create_dir(&root).unwrap();
-        let transfer = json!({"format":"dre-v10-to-triplet-tensor-transfer-1","source_optimizer_steps":9646,"copied":["encoder.weight"],"new":["denoiser.root_output.weight"]});
+        let transfer = json!({"format":"dre-v10-to-triplet-tensor-transfer-1","source_optimizer_steps":9646,"copied":["encoder.weight"],"new":["denoiser.step_bias"]});
         let state = ResumeState {version:1,next_step:3,total_steps:10,elapsed_seconds:1.5,consumed_tokens:42,
             rng_seed:71,accumulation:1,batch_documents:1,batch_tokens:0,
             packing:super::super::production_packing::MicrobatchLimits {row_tokens:256,row_slots:256,max_padded_tokens:256,
@@ -280,11 +313,11 @@ mod tests {
             loader:json!({"next_sequence":9}),validation_identity:"fixed".into(),validation_per_shard:1,
             recorded_options:json!({"steps":10}),tensor_transfer:Some(transfer.clone()),nonfinite_gradient_retries:0,
             nonfinite_gradient_failures:0,failed_batch:None};
-        let network = CountNetwork::initial(3,2,5);
-        let files = write_training_state(&root,&optimizer,&network,&state).unwrap();
+        let momentum = CircuitMomentum::zeros(4,&device);
+        let files = write_training_state(&root,&optimizer,&momentum,&state).unwrap();
         for file in &files {assert_eq!(file.sha256,checksum(&root.join(&file.file)).unwrap());}
         assert_eq!(files.len(),4);
-        assert_eq!(CountNetwork::load(&root).unwrap(),network);
+        assert!(CircuitMomentum::load(&root,&device).is_ok());
         let restored = read_resume(&root).unwrap();
         assert_eq!(serde_json::to_value(&restored).unwrap(),serde_json::to_value(&state).unwrap());
         assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(root.join(TRANSFER_FILE)).unwrap()).unwrap(),transfer);

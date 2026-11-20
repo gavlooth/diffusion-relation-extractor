@@ -135,13 +135,6 @@ pub(crate) fn ablation_switches(config: &RelationExtractorConfig) -> BTreeMap<St
         ("report_policy".into(), config.report_policy.clone()),
         ("selection_policy".into(), crate::config::SELECTION_POLICY.into()),
         ("intrinsic_circuit_optimizer".into(), crate::config::CIRCUIT_OPTIMIZER_POLICY.into()),
-        ("output_total_draws".into(), "160".into()),
-        ("output_draws_per_call".into(), serde_json::to_string(&(0..dre_relations::triplet_head::TRIPLET_STEPS)
-            .map(|call| 160/dre_relations::triplet_head::TRIPLET_STEPS
-                + usize::from(call >= dre_relations::triplet_head::TRIPLET_STEPS-160%dre_relations::triplet_head::TRIPLET_STEPS))
-            .collect::<Vec<_>>()).expect("draw allocation serializes")),
-        ("matching_proposal_draws".into(), "40".into()),
-        ("document_states".into(), dre_relations::triplet_head::DOCUMENT_STATES.to_string()),
     ].into_iter().collect();
     let value = serde_json::to_value(config).expect("current configuration serializes");
     for key in ["schema_policy", "output_schemas", "default_output_schema"] {
@@ -342,33 +335,38 @@ pub(crate) fn validate_optimizer_inventory(
     Ok(())
 }
 
-pub(crate) fn is_intrinsic_parameter(name:&str)->bool {
-    matches!(name,"denoiser.joint_circuit.initial_log_weights"|"denoiser.joint_circuit.transition_log_weights")
-}
+/// The chain's intrinsic ω (plan §A3.3): trained by Eq.(9) flows, never by Adam.
+pub(crate) const INTRINSIC_PARAMETERS:[&str;4]=["denoiser.chain_circuit.initial","denoiser.chain_circuit.transition",
+    "denoiser.chain_circuit.stop","denoiser.chain_circuit.stop_initial"];
+pub(crate) fn is_intrinsic_parameter(name:&str)->bool {INTRINSIC_PARAMETERS.contains(&name)}
 
-/// Native PC coordinates are normalized log probabilities, never Adam parameters.
+/// Native chain coordinates: log ρ `[S]` and log W `[S,S]` normalised by row, stop logits s(z)
+/// `[S]` and s₀ `[1]` finite; all f32 parameters.
 fn validate_intrinsic_weights(model:&[burn::store::burn_pack::Tensor])->Result<(),BundleError> {
     use burn::store::bridge;
-    let initial=model.iter().find(|tensor|tensor.name=="denoiser.joint_circuit.initial_log_weights")
-        .ok_or_else(||BundleError::Format("native model lacks intrinsic initial log weights".into()))?;
-    let transition=model.iter().find(|tensor|tensor.name=="denoiser.joint_circuit.transition_log_weights")
-        .ok_or_else(||BundleError::Format("native model lacks intrinsic transition log weights".into()))?;
+    let find=|name:&str|model.iter().find(|tensor|tensor.name==name)
+        .ok_or_else(||BundleError::Format(format!("native model lacks intrinsic {name}")));
+    let [initial,transition,stop,stop_initial]=INTRINSIC_PARAMETERS.map(find);
+    let (initial,transition,stop,stop_initial)=(initial?,transition?,stop?,stop_initial?);
     let states=initial.shape.first().copied().unwrap_or(0);
     if states==0 || !initial.shape.iter().copied().eq([states]) || !transition.shape.iter().copied().eq([states,states])
-        || model.iter().any(|tensor|matches!(tensor.name.as_str(),
-            "denoiser.joint_circuit.initial_logits"|"denoiser.joint_circuit.transition_logits")) {
-        return Err(BundleError::Format("native intrinsic log-weight inventory differs".into()));
+        || !stop.shape.iter().copied().eq([states]) || !stop_initial.shape.iter().copied().eq([1]) {
+        return Err(BundleError::Format("native intrinsic chain inventory differs".into()));
     }
-    for tensor in [initial,transition] {
+    for tensor in [initial,transition,stop,stop_initial] {
         if tensor.param_id.is_none() || tensor.dtype!=burn::tensor::DType::F32 {
             return Err(BundleError::Format(format!("invalid native intrinsic parameter {}",tensor.name)));
         }
         let values=bridge::to_data(tensor).map_err(|error|BundleError::Weights(error.to_string()))?
             .iter::<f64>().collect::<Vec<_>>();
-        for row in values.chunks(states) {
-            if row.iter().any(|value|!value.is_finite())
-                || (row.iter().map(|value|value.exp()).sum::<f64>()-1.0).abs()>2e-5 {
-                return Err(BundleError::Format(format!("intrinsic probability row is not normalized: {}",tensor.name)));
+        if values.iter().any(|value|!value.is_finite()) {
+            return Err(BundleError::Format(format!("intrinsic parameter is not finite: {}",tensor.name)));
+        }
+        if std::ptr::eq(tensor,initial)||std::ptr::eq(tensor,transition) {
+            for row in values.chunks(states) {
+                if (row.iter().map(|value|value.exp()).sum::<f64>()-1.0).abs()>2e-5 {
+                    return Err(BundleError::Format(format!("intrinsic probability row is not normalized: {}",tensor.name)));
+                }
             }
         }
     }
@@ -553,11 +551,10 @@ mod triplet_identity_tests {
         assert_eq!(switches["reverse_policy"], crate::config::REVERSE_POLICY);
         assert_eq!(switches["completion_policy"], crate::config::COMPLETION_POLICY);
         assert_eq!(switches["reverse_transitions"], "12");
-        assert_eq!(switches["output_total_draws"], "160");
-        assert_eq!(switches["output_draws_per_call"], "[13,13,13,13,13,13,13,13,14,14,14,14]");
         for retired in ["feedback_policy", "refinement_steps", "joint_samples", "feedback_candidates", "noise_schedule", "precision", "pack_documents",
             "packed_row_tokens", "proposal_seed_policy", "inference_proposal_seed_policy",
-            "time_policy", "gaussian_noise", "grid_family", "grid_solver", "grid_solver_hash", "relation_grid_hash"] {
+            "time_policy", "gaussian_noise", "grid_family", "grid_solver", "grid_solver_hash", "relation_grid_hash",
+            "output_total_draws", "output_draws_per_call", "matching_proposal_draws", "document_states"] {
             assert!(!switches.contains_key(retired), "retired manifest switch: {retired}");
         }
         for key in ["sampling_seed", "joint_weighting_policy", "proposal_rng_policy"] {

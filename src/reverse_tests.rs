@@ -1,0 +1,258 @@
+//! T15 (the reverse process against the model) and T16 (one call) on toy document laws that
+//! enumerate every complete document: two slots, relation ∈ {0, 1}, subject start ∈ {0, 1},
+//! the other endpoints fixed at 0, so 1 + 4 + 16 = 21 documents.
+use super::*;
+use dre_relations::chain_circuit::RELATION;
+
+struct Random(u64);
+impl Random {
+    fn next(&mut self)->u64 {
+        self.0=self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z=self.0;z=(z^(z>>30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);z=(z^(z>>27)).wrapping_mul(0x94D0_49BB_1331_11EB);z^(z>>31)
+    }
+    fn uniform(&mut self)->f64 {(self.next()>>11) as f64/(1u64<<53) as f64}
+}
+
+const SLOTS:usize=2;
+const CALLS:usize=3;
+
+fn documents()->Vec<DocumentSample> {
+    let tuples=(0..4).map(|code|[code&1,code>>1,0,0,0]).collect::<Vec<_>>();
+    let mut out=vec![DocumentSample{count:0,facts:vec![]}];
+    for a in &tuples {out.push(DocumentSample{count:1,facts:vec![*a]});}
+    for a in &tuples {for b in &tuples {out.push(DocumentSample{count:2,facts:vec![*a,*b]});}}
+    out
+}
+
+fn matches(document:&DocumentSample,condition:&Condition)->bool {
+    condition.values.iter().all(|(&field,&value)|drawn_value(document,field)==FieldValue::Value(value))
+        &&condition.stopped_by.is_none_or(|bound|document.count<=bound)
+        &&condition.continues_through.is_none_or(|slot|document.count>slot)
+}
+
+/// The condition of a set of revealed values (no supplied fields).
+fn condition_of(revealed:&BTreeMap<FieldRef,FieldValue>)->Condition {
+    let mut state=TrajectoryState::new(SLOTS,BTreeMap::new());
+    state.revealed=revealed.clone();
+    state.condition()
+}
+
+/// How a toy call scores: the exact circuit quantities, or random confidences with every
+/// revealed field kept and equal δ (random selection, no re-masking, no deferral).
+#[derive(Clone,Copy,PartialEq)]
+enum Scoring {Exact,Random,FieldOrder}
+
+/// A toy circuit: weights per document, optionally sharpened by the number of revealed values
+/// (potentials that depend on the revealed set).
+struct Toy {weights:Vec<f64>,sharpen:f64,scoring:Scoring,random:Random,revealed:usize}
+impl Toy {
+    fn law(&self,condition:&Condition)->Vec<(usize,f64)> {
+        let documents=documents();
+        let power=1.0+self.sharpen*self.revealed as f64;
+        let mass=documents.iter().enumerate().filter(|(_,d)|matches(d,condition)).map(|(i,_)|(i,self.weights[i].powf(power))).collect::<Vec<_>>();
+        let total=mass.iter().map(|(_,w)|w).sum::<f64>();
+        mass.into_iter().map(|(i,w)|(i,w/total)).collect()
+    }
+    /// log P(fields take their values in `draw` | condition).
+    fn log_joint(&self,condition:&Condition,draw:&DocumentSample,fields:&[FieldRef])->f64 {
+        let documents=documents();
+        self.law(condition).into_iter().filter(|&(i,_)|fields.iter().all(|&f|drawn_value(&documents[i],f)==drawn_value(draw,f)))
+            .map(|(_,p)|p).sum::<f64>().ln()
+    }
+}
+impl CallLaw for Toy {
+    fn draw(&mut self,condition:&Condition)->Result<DocumentSample,String> {
+        self.revealed=condition.values.len()+usize::from(condition.stopped_by.is_some());
+        let mut u=self.random.uniform();
+        let law=self.law(condition);
+        let index=law.iter().find(|&&(_,p)|{u-=p;u<0.0}).unwrap_or(law.last().ok_or("empty toy law")?).0;
+        Ok(documents()[index].clone())
+    }
+    fn scores(&mut self,condition:&Condition,draw:&DocumentSample,hidden:&[FieldRef],revealed:&[FieldRef])->Result<(Vec<f64>,Vec<f64>),String> {
+        Ok(match self.scoring {
+            Scoring::Random=>(hidden.iter().map(|_|self.random.uniform()).collect(),vec![f64::INFINITY;revealed.len()]),
+            Scoring::FieldOrder=>(hidden.iter().map(|f|-((f.slot*CHAIN_FIELDS+f.field) as f64)).collect(),vec![f64::INFINITY;revealed.len()]),
+            Scoring::Exact=>{
+                let confidence=hidden.iter().map(|&f|self.log_joint(condition,draw,&[f])).collect();
+                let remask=revealed.iter().map(|&f|{
+                    let others=revealed.iter().filter(|&&g|g!=f).map(|&g|(g,drawn_value(draw,g))).collect();
+                    self.log_joint(&condition_of(&others),draw,&[f])
+                }).collect();
+                (confidence,remask)
+            },
+        })
+    }
+    fn dependence(&mut self,condition:&Condition,draw:&DocumentSample,candidates:&[FieldRef])->Result<Vec<f64>,String> {
+        if self.scoring!=Scoring::Exact {return Ok(vec![0.0;candidates.len()]);}
+        let all=self.log_joint(condition,draw,candidates);
+        Ok(candidates.iter().map(|&i|{
+            let rest=candidates.iter().copied().filter(|&j|j!=i).collect::<Vec<_>>();
+            (all-self.log_joint(condition,draw,&rest)-self.log_joint(condition,draw,&[i])).abs()
+        }).collect())
+    }
+}
+
+fn toy(scoring:Scoring,sharpen:f64,seed:u64)->Toy {
+    let mut random=Random(seed);
+    let weights=(0..documents().len()).map(|_|0.05+random.uniform()).collect();
+    Toy {weights,sharpen,scoring,random:Random(seed^0xA5A5),revealed:0}
+}
+
+/// The output law of the K-call reverse process, by Monte Carlo over `runs` trajectories.
+fn output_law(law:&mut Toy,runs:usize)->BTreeMap<Vec<[usize;CHAIN_FIELDS]>,f64> {
+    let mut counts=BTreeMap::new();
+    for _ in 0..runs {
+        let mut state=TrajectoryState::new(SLOTS,BTreeMap::new());
+        for call in 0..CALLS {reverse_call(&mut state,law,call,CALLS).unwrap();}
+        *counts.entry(state.document().unwrap()).or_insert(0.0)+=1.0/runs as f64;
+    }
+    counts
+}
+
+fn total_variation(a:&BTreeMap<Vec<[usize;CHAIN_FIELDS]>,f64>,b:&BTreeMap<Vec<[usize;CHAIN_FIELDS]>,f64>)->f64 {
+    a.keys().chain(b.keys()).collect::<std::collections::BTreeSet<_>>().into_iter()
+        .map(|key|(a.get(key).unwrap_or(&0.0)-b.get(key).unwrap_or(&0.0)).abs()).sum::<f64>()/2.0
+}
+
+fn joint(law:&Toy)->BTreeMap<Vec<[usize;CHAIN_FIELDS]>,f64> {
+    let documents=documents();
+    law.law(&Condition::default()).into_iter().map(|(i,p)|(documents[i].facts.clone(),p)).collect()
+}
+
+/// T15: a fixed circuit, γ = 1, random selection, no re-masking: the reverse process outputs the
+/// circuit's joint at the all-hidden state. With the confidence rule, re-masking and δ ranking it
+/// differs (S2 §5); the test records by how much.
+#[test]
+fn reverse_process_outputs_the_joint_under_random_selection() {
+    let runs=200_000;
+    let mut random=toy(Scoring::Random,0.0,3);
+    let reference=joint(&random);
+    let distance=total_variation(&output_law(&mut random,runs),&reference);
+    // Sampling error: 21 cells, each within a few standard errors of √(p(1−p)/R).
+    assert!(distance<0.01,"total variation {distance} under random selection");
+    let mut exact=toy(Scoring::Exact,0.0,3);
+    let confident=total_variation(&output_law(&mut exact,runs/4),&reference);
+    eprintln!("T15 total variation to the joint: random selection {distance:.4}, confidence + re-masking + δ ranking {confident:.4}");
+    assert!(confident.is_finite());
+}
+
+/// Exact output law when the selection is fixed by the state (field order) and the circuit
+/// depends on the revealed set: the product of the per-call joint conditionals along the order.
+fn ordered_law(law:&Toy,state:&TrajectoryState,call:usize,into:&mut BTreeMap<Vec<[usize;CHAIN_FIELDS]>,f64>,mass:f64) {
+    let hidden=state.hidden();
+    if hidden.is_empty()||call==CALLS {*into.entry(state.document().unwrap()).or_insert(0.0)+=mass;return;}
+    let width=if call+1==CALLS {hidden.len()} else {hidden.len().div_ceil(CALLS-call)};
+    let chosen=&hidden[..width];
+    let condition=state.condition();
+    let documents=documents();
+    let at=Toy {weights:law.weights.clone(),sharpen:law.sharpen,scoring:law.scoring,random:Random(0),
+        revealed:condition.values.len()+usize::from(condition.stopped_by.is_some())};
+    let mut groups=BTreeMap::<Vec<FieldValue>,f64>::new();
+    for (i,p) in at.law(&condition) {
+        *groups.entry(chosen.iter().map(|&f|drawn_value(&documents[i],f)).collect()).or_insert(0.0)+=p;
+    }
+    for (values,p) in groups {
+        let mut next=state.clone();
+        for (&field,&value) in chosen.iter().zip(&values) {next.revealed.insert(field,value);}
+        ordered_law(law,&next,call+1,into,mass*p);
+    }
+}
+
+#[test]
+fn reverse_law_is_the_product_of_per_call_conditionals() {
+    let mut law=toy(Scoring::FieldOrder,0.7,5);
+    let mut exact=BTreeMap::new();
+    ordered_law(&law,&TrajectoryState::new(SLOTS,BTreeMap::new()),0,&mut exact,1.0);
+    assert!((exact.values().sum::<f64>()-1.0).abs()<1e-12);
+    let distance=total_variation(&output_law(&mut law,200_000),&exact);
+    assert!(distance<0.01,"total variation {distance}");
+    // The sharpened circuit is not the all-hidden joint: the comparison above has power.
+    assert!(total_variation(&exact,&joint(&law))>0.02);
+}
+
+/// A scripted call: a fixed draw, fixed scores and fixed δ.
+struct Scripted {draw:DocumentSample,confidence:BTreeMap<FieldRef,f64>,remask:BTreeMap<FieldRef,f64>,dependence:BTreeMap<FieldRef,f64>,
+    asked:Vec<Vec<FieldRef>>}
+impl CallLaw for Scripted {
+    fn draw(&mut self,_:&Condition)->Result<DocumentSample,String> {Ok(self.draw.clone())}
+    fn scores(&mut self,_:&Condition,_:&DocumentSample,hidden:&[FieldRef],revealed:&[FieldRef])->Result<(Vec<f64>,Vec<f64>),String> {
+        Ok((hidden.iter().map(|f|self.confidence.get(f).copied().unwrap_or(-50.0)).collect(),
+            revealed.iter().map(|f|self.remask.get(f).copied().unwrap_or(0.0)).collect()))
+    }
+    fn dependence(&mut self,_:&Condition,_:&DocumentSample,candidates:&[FieldRef])->Result<Vec<f64>,String> {
+        self.asked.push(candidates.to_vec());
+        Ok(candidates.iter().map(|f|self.dependence.get(f).copied().unwrap_or(0.0)).collect())
+    }
+}
+fn at(slot:usize,field:usize)->FieldRef {FieldRef{slot,field}}
+
+/// T16: places, re-masking with the held-row scores, deferral by δ, the implied ∅ tail and the
+/// last call committing everything.
+#[test]
+fn one_call_places_remasks_defers_and_implies_the_tail() {
+    // Four slots; slot 0 fully revealed with relation 1, its relation scored low now.
+    let mut state=TrajectoryState::new(4,BTreeMap::new());
+    for field in 0..CHAIN_FIELDS {state.revealed.insert(at(0,field),FieldValue::Value(1));}
+    state.committed_scores.extend((0..CHAIN_FIELDS).map(|field|(at(0,field),-0.5)));
+    let draw=DocumentSample{count:2,facts:vec![[1;5],[0,1,1,1,1]]};
+    let mut law=Scripted{draw,confidence:BTreeMap::new(),remask:BTreeMap::new(),dependence:BTreeMap::new(),asked:Vec::new()};
+    // Hidden: 15 fields; calls = 4 at call 1 (0-based): w = ⌈15 / 3⌉ = 5, places = 5 + 5 = 10.
+    law.remask.insert(at(0,RELATION),-9.0);
+    for field in 0..CHAIN_FIELDS {law.confidence.insert(at(1,field),-1.0-field as f64*0.1);}
+    // Slot 2's relation is ∅ in the draw (count 2) and very confident.
+    law.confidence.insert(at(2,RELATION),-0.01);
+    law.dependence.insert(at(1,4),5.0);
+    law.dependence.insert(at(1,3),4.0);
+    let report=reverse_call(&mut state,&mut law,1,4).unwrap();
+    assert_eq!((report.hidden,report.width,report.revealed),(15,5,5));
+    // Ranking: four kept revealed (0.0) > slot 2 R (−0.01) > slot 1 (−1.0 … −1.4) > slot 0 R (−9).
+    assert_eq!(report.remasked,vec![at(0,RELATION)]);
+    assert_eq!(report.remasked_positive,1);
+    assert_eq!(report.candidates,6);
+    assert_eq!(law.asked.len(),1);
+    // The two of highest δ among six candidates: one deferred (w = 5 of 6 commit).
+    assert_eq!(report.deferred,1);
+    assert!(!state.revealed.contains_key(&at(1,4)));
+    assert_eq!(state.revealed.get(&at(1,3)),Some(&FieldValue::Value(1)));
+    // EMPTY at slot 2 implies the rest of slot 2 and slot 3.
+    assert_eq!(state.revealed.get(&at(2,RELATION)),Some(&FieldValue::Empty));
+    assert_eq!(report.empty_commits,1);
+    assert_eq!(report.implied,4+5);
+    assert_eq!(state.stop_bound(),Some(2));
+    assert!(!state.revealed.contains_key(&at(0,RELATION)));
+    assert_eq!(state.remasked_values.get(&at(0,RELATION)),Some(&FieldValue::Value(1)));
+    // Last call: every hidden field takes its drawn value; the re-masked relation returns the same.
+    let report=reverse_call(&mut state,&mut law,3,4).unwrap();
+    assert_eq!(report.committed.len(),2);
+    assert_eq!(report.returned_same,1);
+    assert_eq!(state.document().unwrap(),vec![[1;5],[0,1,1,1,1]]);
+    assert!(state.hidden().is_empty());
+    // Re-masking the ∅ reopens the tail.
+    let mut reopened=state.clone();
+    reopened.revealed.remove(&at(2,RELATION));
+    assert_eq!(reopened.hidden().len(),10);
+}
+
+/// S2's τ form (commit {δ < τ}, else argmin δ), kept here only to compare with the schedule:
+/// with all δ above τ the paper commits one field where the schedule commits w_k.
+fn paper_commits(dependence:&[f64],threshold:f64)->usize {
+    let below=dependence.iter().filter(|&&d|d<threshold).count();
+    below.max(usize::from(!dependence.is_empty()))
+}
+
+#[test]
+fn schedule_count_against_the_papers_threshold_form() {
+    let mut law=toy(Scoring::Exact,0.0,9);
+    let mut state=TrajectoryState::new(SLOTS,BTreeMap::new());
+    let condition=state.condition();
+    let draw=law.draw(&condition).unwrap();
+    let hidden=state.hidden();
+    let dependence=law.dependence(&condition,&draw,&hidden).unwrap();
+    let report=reverse_call(&mut state,&mut law,0,CALLS).unwrap();
+    for threshold in [0.05,0.5,5.0] {
+        eprintln!("τ = {threshold}: paper commits {} of {} candidates; the schedule commits {}",
+            paper_commits(&dependence,threshold),hidden.len(),report.committed.len());
+    }
+    assert_eq!(paper_commits(&[3.0,4.0],1.0),1);
+    assert_eq!(report.committed.len(),report.width);
+}

@@ -1,32 +1,32 @@
-//! Source-anchored whole-triplet extraction.
+//! Source-anchored whole-triplet extraction (plan §A4).
 //!
-//! Encode immutable source bytes once and run the soft-masked reverse process
-//! (docs/soft_masked_diffusion_design.md §B4) for twelve calls along `readout_trajectories`
-//! independent trajectories. Every call starts from its trajectory's state (revealed fields, and
-//! hidden fields seen through the previous call's soft mask), draws one document jointly from the
-//! circuit, reveals hidden fields at the masked schedule's rate with their drawn values and gives
-//! the next call its circuit marginals as the soft mask. Circuit samples are proposals; the output
-//! reads each proposed fact by its inclusion probability under the call's circuit with its count
-//! node, averaged over the trajectories, and emits the top k with the k of largest expected F1
-//! (design §24.3), the same rule at every recorded call.
-//! Native schemas and supplied per-call ontologies encode relation names and definitions
-//! with the source encoder once; all steps and terminal consumers share those vectors.
+//! The source bytes are encoded once. Each of R independent trajectories runs the K = 12 reverse
+//! calls of `crate::reverse` on the document chain: one network pass at the trajectory's state,
+//! an exact joint draw at the decoding temperature (on the potentials only), confidence and
+//! held-row leave-one-out ranked together, re-masking, δ ranking of the candidates, commits; the
+//! last call commits every hidden field. A drawn endpoint token takes its boundary from the byte
+//! conditional inside the token. The output reads each trajectory's final committed document (S2:
+//! "the output is the final sequence"), pools the canonical facts over the trajectories with
+//! their trajectory frequency, and chooses the set by the exact expected-F1 maximiser over the
+//! pooled documents (`decision`); document rules and linking follow (`selection`).
+//! Native schemas and supplied per-call ontologies encode relation names and definitions with
+//! the source encoder once.
 use std::{collections::{BTreeMap,BTreeSet},fmt,path::Path};
 use burn::prelude::*;
+use rand::{Rng,SeedableRng,rngs::StdRng};
 use dre_core::{BatchLayout,DocumentLayout,gpu_device};
 use dre_relations::{SourcePointerContext,SlotPlan};
-use dre_relations::field_state::MaskedState;
-use dre_relations::triplet::{TripletCandidate,TripletValue,probability_with_roundoff};
-use dre_relations::triplet_head::{TripletDenoiserConfig,TripletSourceCache,TripletStep,TRIPLET_STEPS};
-use crate::counted::{CountedFrame,DocumentCount,Remasked,SetSize,SetSource,SlotSets,count_draws,extended_sizes,reverse_call};
-use crate::train::count_network::{CountNetwork,pooled_document_features};
-use dre_relations::triplet_head::GpuCandidatePool;
+use dre_relations::chain_circuit::{CHAIN_FIELDS,ChainEvidence,ChainSample,ChainUniforms,DocumentSample,FieldEvidence,FieldRef,HeldRows,RELATION};
+use dre_relations::field_state::{FieldReference,MaskedState};
+use dre_relations::joint_circuit::RelationDomains;
+use dre_relations::pointer::PointerEndpoint;
+use dre_relations::triplet_head::{TripletDenoiserConfig,TripletStep,TRIPLET_STEPS};
 use dre_relations::same_entity::{LinkMention,PreparedLinkMentions};
-use dre_relations::duplicate_fact::{FactLocation,duplicate_geometry};
 use dre_text::{ByteSpan,ExtractionOutput,Ontology,SentencePieceTokenizer,SourceText};
 use dre_text::source::sha256;
 use serde::{Deserialize,Serialize};
 use crate::{config::RelationExtractorConfig,model::RelationExtractor,text::TokenizedSource};
+use crate::reverse::{CallLaw,Condition,FieldValue,TrajectoryState,reverse_call};
 use crate::train::checkpoint_bundle::{BundleError,BundleManifest,load_bundle};
 use crate::train::production_data::ProductionExample;
 use crate::train::production_loop::gold_likelihood::{DocumentGoldLikelihood,GoldLikelihoodRun};
@@ -34,12 +34,9 @@ mod steps;
 mod terminal;
 mod selection;
 mod decision;
-mod oracle;
 mod count_score;
-mod inclusion;
 pub use count_score::DocumentCountScore;
-#[cfg(test)] pub(crate) mod integration_probe;
-pub use steps::{RefinementDiagnostics,RevealScores,SoftMaskFamily,SoftMaskStatistics,StepReadout,StepFact,StepStatistics};
+pub use steps::{RefinementDiagnostics,SoftMaskFamily,SoftMaskStatistics,StepReadout,StepFact,StepStatistics};
 use terminal::{FinalFact,Inventory};
 #[cfg(test)] mod tests;
 
@@ -54,63 +51,57 @@ pub struct SpanInput {pub start_byte:usize,pub end_byte:usize}
 pub struct EntityMentionsFile {pub entities:Vec<EntityMentions>}
 #[derive(Debug,Clone,Copy,PartialEq,Eq,Serialize)]
 pub struct StepCheck {pub step:usize,pub source_unchanged:bool,pub input_ids_unchanged:bool}
-/// One grounded final tuple, including nonrepresentative duplicate diagnostics.
+/// One grounded pooled fact; `fact_probability` is its frequency over the trajectories' final
+/// documents, a probability under the model's sampler, not calibrated fact correctness.
 #[derive(Debug,Clone,PartialEq,Serialize)]
 pub struct SlotReport {
     pub subject_entity_id:String,pub object_entity_id:String,pub subject_span:ByteSpan,pub object_span:ByteSpan,
-    pub predicate_id:String,pub emitted:bool,
-    /// Inclusion probability of the fact in the document, averaged over the trajectories
-    /// (design §24.3); a probability under the model, not calibrated fact correctness.
-    pub fact_probability:f32,pub duplicate_representative:Option<usize>,
-    pub raw_score:f32,pub distribution:Vec<f32>,pub byte_offsets:[usize;4],
+    pub predicate_id:String,pub emitted:bool,pub fact_probability:f32,
+    /// The chain slot that held the fact first (trajectory order).
+    pub query:usize,
 }
 #[derive(Debug,Clone)]
 pub struct Extraction {
     pub output:ExtractionOutput,pub step_checks:Vec<StepCheck>,pub slots:Vec<SlotReport>,
-    pub input_ids:Vec<u32>,pub mode:ExtractionMode,
-    pub average_refinement_steps:f64,pub slot_steps:Vec<usize>,pub output_diagnostics:OutputDiagnostics,
+    pub input_ids:Vec<u32>,pub mode:ExtractionMode,pub output_diagnostics:OutputDiagnostics,
     pub diagnostics:Option<ExtractionDiagnostics>,pub refinement:RefinementDiagnostics,pub step_readouts:Vec<StepReadout>,
-    #[cfg(test)]
-    pub(crate) integration_probe:Option<integration_probe::Probe>,
 }
+/// `queries`: chain slots per trajectory; `boundary_no_answer`: final positive slots that are no
+/// valid fact (a NONE endpoint or no exact source interval); `hard_repaired`: facts of the
+/// expected-F1 output left out by a document rule.
 #[derive(Debug,Clone,Copy,Default,Serialize)]
 pub struct OutputDiagnostics {
     pub queries:u64,pub boundary_no_answer:u64,pub hard_repaired:u64,
 }
 #[derive(Debug,Clone,Serialize)]
 pub struct ExtractionDiagnostics {
-    pub same_entity_links:Vec<(usize,usize,f32)>,pub duplicate_links:Vec<(usize,usize,f32)>,
-    pub mention_groups:Vec<usize>,pub duplicate_representatives:Vec<Option<usize>>,
-    pub hard_repaired_queries:Vec<usize>,pub report_slot_indices:Vec<usize>,
-    pub retained_candidates:RetainedCandidateDiagnostics,
+    pub same_entity_links:Vec<(usize,usize,f32)>,pub mention_groups:Vec<usize>,
+    pub hard_repaired_queries:Vec<usize>,pub retained_candidates:RetainedCandidateDiagnostics,
 }
-/// Host-only view of the complete source/schema-valid candidate union of the final readout.
-/// `chosen[i]` says whether `facts[i]` was emitted, `decided[i]` whether it is in the expected-F1
-/// top k before document constraints; `legal` is unary ontology legality, not a claim of joint
-/// document feasibility.
+/// Every valid pooled fact: `decided[i]` whether the expected-F1 output holds it, `chosen[i]`
+/// whether it was emitted; `legal` is unary ontology legality.
 #[derive(Debug,Clone,Serialize)]
 pub struct RetainedCandidateDiagnostics {
     pub facts:Vec<RetainedFactDiagnostic>,
     pub decided:Vec<bool>,
-    /// Expected F1 of the top k under the model (design §24.3).
+    /// Expected F1 of the expected-F1 output under the pooled documents.
     pub expected_f1:f64,
     pub chosen:Vec<bool>,
 }
 #[derive(Debug,Clone,Serialize)]
 pub struct RetainedFactDiagnostic {
-    /// The slot of trajectory 0's final circuit most likely to hold the fact.
     pub query:usize,
     pub subject:[usize;2],
     pub relation:usize,
     pub object:[usize;2],
-    /// Inclusion probability P(fact ∈ X | final state), averaged over the trajectories.
+    /// Trajectory frequency.
     pub score:f32,
     pub legal:bool,
 }
 #[derive(Debug,Clone,Serialize)]
 pub struct ExtractionReport<'a> {
     pub source_sha256:String,pub token_count:usize,pub refinement_steps:usize,pub step_checks:&'a [StepCheck],
-    pub slots:&'a [SlotReport],pub mode:ExtractionMode,pub average_refinement_steps:f64,pub slot_steps:&'a [usize],
+    pub slots:&'a [SlotReport],pub mode:ExtractionMode,
     pub calibration_status:&'a str,pub output_diagnostics:OutputDiagnostics,pub refinement:serde_json::Value,
     #[serde(skip_serializing_if="Option::is_none")]pub learned_heads:Option<&'a ExtractionDiagnostics>,
     pub call_readouts:&'a [StepReadout],
@@ -135,11 +126,6 @@ pub struct Extractor {
     pub config:RelationExtractorConfig,pub model:RelationExtractor,pub tokenizer:SentencePieceTokenizer,pub ontology:Ontology,
     pub manifest:Option<BundleManifest>,pub entity_facts:Option<Vec<dre_relations::factor_constraints::EntityFacts>>,
     pub capture_diagnostics:bool,pub record_step_readouts:bool,pub output_schema:Option<String>,pub(crate) device:Device,
-    /// H049 count network of the bundle (κ and the count evidence strength).
-    pub count_network:CountNetwork,
-    pub(crate) oracle_gold_proposals:bool,
-    #[cfg(test)]
-    pub(crate) diagnostic_gold:Vec<integration_probe::GoldRelation>,
 }
 #[derive(Default)]
 struct EntityLinkCache {
@@ -148,53 +134,6 @@ struct EntityLinkCache {
     /// The previous completely prepared induced graph. A trial differing by one
     /// candidate discovers only pairs incident to its newly activated mentions.
     active:BTreeSet<(usize,usize)>,
-}
-
-#[derive(Default)]
-struct DuplicateCache {
-    probabilities:BTreeMap<(usize,usize),f32>,
-    /// Immutable unary banks: adding candidates never recopies earlier rows.
-    banks:Vec<Tensor<2>>,
-    rows:BTreeMap<usize,(usize,usize)>,
-}
-
-/// Content-token pools for one directed raw fact, never its sampled pointer aliases.
-#[derive(Debug,Clone,PartialEq,Eq)]
-pub(crate) struct DuplicateRow {
-    pub(crate) row:usize,
-    pub(crate) query:usize,
-    subject:std::ops::Range<usize>,
-    object:std::ops::Range<usize>,
-}
-impl DuplicateRow {
-    pub(crate) fn from_raw_spans(row:usize,document:usize,first_token:usize,query:usize,text:&str,
-        covers:impl Iterator<Item=(usize,usize)>+Clone,spans:[(usize,usize);2])->Option<Self>{
-        let subject=LinkMention::from_raw_span(row,document,first_token,text,covers.clone(),spans[0])?;
-        let object=LinkMention::from_raw_span(row,document,first_token,text,covers,spans[1])?;
-        Some(Self{row,query,subject:subject.token_start..subject.token_end,object:object.token_start..object.token_end})
-    }
-}
-
-/// Shared source-grounded duplicate features for current training and inference.
-/// Rows use the shared raw-mention content covers, with directed subject/object pools.
-/// The exact weighted circuit relation marginal is detached input metadata.
-/// Feature construction preserves source/hidden/definition attachment; detector callers
-/// detach the completed base so duplicate BCE trains only the detector.
-pub(crate) fn terminal_duplicate_base(source:Tensor<3>,hidden:Tensor<3>,rows:&[DuplicateRow],
-    relation_probabilities:Tensor<2>,relations:Tensor<2>)->Tensor<2> {
-    let h=source.dims()[2];let device=source.device();
-    assert_eq!(relation_probabilities.dims(),[rows.len(),relations.dims()[0]]);
-    assert_eq!(relations.dims()[1],h);
-    if rows.is_empty(){return Tensor::zeros([0,4*h],&device);}
-    let semantic_relation=relation_probabilities.detach().matmul(relations);
-    let mut features=Vec::with_capacity(rows.len());
-    for (index,entry) in rows.iter().enumerate() {
-        let row=entry.row;let query=entry.query;
-        let pool=|tokens:std::ops::Range<usize>|source.clone().slice([row..row+1,tokens]).mean_dim(1).reshape([1,h]);
-        features.push(Tensor::cat(vec![hidden.clone().slice([row..row+1,query..query+1]).reshape([1,h]),
-            pool(entry.subject.clone()),pool(entry.object.clone()),semantic_relation.clone().slice([index..index+1])],1));
-    }
-    Tensor::cat(features,0)
 }
 
 /// One validated, current-call inventory shared by native schemas and supplied definitions.
@@ -241,25 +180,200 @@ impl<'a> PreparedExtractionOntology<'a> {
     }
 }
 
+/// Supplied entity mentions in the chain's token pairs (plan §A1.6) and their exact boundaries.
+struct SuppliedMentions {pairs:Vec<[usize;2]>,mentions:Vec<[PointerEndpoint;2]>}
+impl SuppliedMentions {
+    fn new(context:&SourcePointerContext,entities:&[EntityMentions])->Result<Self,ExtractError> {
+        let mut mentions=BTreeSet::new();
+        for entity in entities {for span in &entity.mentions {
+            let representations=context.span_endpoints(0,0,span.start_byte,span.end_byte);
+            if representations.is_empty(){return Err(ExtractError::Entity(format!("supplied mention {}..{} has no exact token/byte representation",span.start_byte,span.end_byte)));}
+            mentions.extend(representations);
+        }}
+        let mentions=mentions.into_iter().collect::<Vec<_>>();
+        let pairs=mentions.iter().map(|[start,end]|[start.token,end.token]).collect::<BTreeSet<_>>().into_iter().collect();
+        Ok(Self{pairs,mentions})
+    }
+}
+
+/// One call's circuit for one trajectory's document (`reverse::CallLaw` over `ChainCall`). Values
+/// are canonical: relations by index; endpoints by their canonical boundary (or NONE), completed
+/// from a drawn token by the byte inside it, drawn from this call's byte conditional; supplied
+/// mentions restrict each role's (start, end) pair to one supplied mention.
+struct ChainLaw<'a> {
+    step:&'a TripletStep,reference:&'a FieldReference,slots:&'a [usize],
+    supplied:Option<&'a SuppliedMentions>,held:&'a HeldRows,rng:&'a mut StdRng,
+    values:BTreeMap<FieldRef,usize>,
+}
+impl ChainLaw<'_> {
+    fn owner(&self,position:usize)->usize {self.slots[position]}
+    fn evidence(&self,condition:&Condition)->ChainEvidence {
+        let mut evidence=ChainEvidence::hidden(self.slots.len());
+        for (&field,&value) in &condition.values {
+            let tokens=if field.field==RELATION {vec![value]} else {
+                let mut tokens=self.reference.aliases(self.owner(field.slot),value).iter().map(|alias|alias.token).collect::<Vec<_>>();
+                tokens.sort_unstable();tokens.dedup();tokens
+            };
+            evidence.fields[field.slot][field.field]=FieldEvidence::Values(tokens);
+        }
+        evidence.stopped_by=condition.stopped_by;
+        evidence.continues_through=condition.continues_through;
+        evidence.supplied_mentions=self.supplied.map(|supplied|supplied.pairs.clone());
+        evidence
+    }
+    fn sample(draw:&DocumentSample)->ChainSample {ChainSample{documents:vec![draw.clone()]}}
+    /// Draw the boundaries of the drawn endpoint tokens: one draw per role and slot (a pair of
+    /// boundaries) among the candidates consistent with the revealed values, weighted by the byte
+    /// conditionals P(b | t) of this call.
+    fn complete(&mut self,draw:&DocumentSample,condition:&Condition)->Result<(),String> {
+        self.values.clear();
+        let none=self.step.context.none;
+        // (position, role, candidate boundary pairs as (field, token, byte) per endpoint).
+        let mut choices=Vec::new();let mut points=Vec::new();
+        for (position,fact) in draw.facts.iter().enumerate().take(draw.count) {
+            let owner=self.owner(position);
+            self.values.insert(FieldRef{slot:position,field:RELATION},fact[RELATION]);
+            for role in 0..2 {
+                let fields=[1+2*role,2+2*role];
+                let fixed=fields.map(|field|condition.values.get(&FieldRef{slot:position,field}).copied());
+                let tokens=fields.map(|field|fact[field]);
+                let candidates:Vec<[Option<PointerEndpoint>;2]>=match self.supplied {
+                    Some(supplied)=>supplied.mentions.iter().filter(|mention|mention[0].token==tokens[0]&&mention[1].token==tokens[1])
+                        .map(|mention|[Some(mention[0]),Some(mention[1])]).collect(),
+                    None=>{
+                        let options=|token:usize|->Vec<Option<PointerEndpoint>> {
+                            if token==none {vec![None]} else {
+                                self.reference.legal_pairs(owner).iter().filter(|pair|pair.token==token).map(|&pair|Some(pair)).collect()
+                            }
+                        };
+                        let (starts,ends)=(options(tokens[0]),options(tokens[1]));
+                        starts.iter().flat_map(|&start|ends.iter().map(move |&end|[start,end])).collect()
+                    },
+                };
+                let canonical=|endpoint:Option<PointerEndpoint>|match endpoint {
+                    None=>Some(self.reference.none_index(owner)),
+                    Some(endpoint)=>self.reference.canonical_index(owner,endpoint),
+                };
+                let candidates=candidates.into_iter().filter_map(|pair|{
+                    let values=[canonical(pair[0])?,canonical(pair[1])?];
+                    (0..2).all(|k|fixed[k].is_none_or(|value|value==values[k])).then_some((pair,values))
+                }).collect::<Vec<_>>();
+                if candidates.is_empty() {
+                    return Err(format!("slot {position} role {role}: the drawn tokens have no boundary consistent with the revealed values"));
+                }
+                let first=points.len();
+                for (pair,_) in &candidates {for (k,endpoint) in pair.iter().enumerate() {
+                    if let Some(endpoint)=endpoint {points.push([fields[k]-1,owner,endpoint.token,endpoint.byte_offset]);}
+                }}
+                choices.push((position,fields,candidates,first));
+            }
+        }
+        let log=if points.is_empty() {Vec::new()} else {
+            self.step.byte_log_probs(&points).inner().into_data().convert::<f64>().to_vec::<f64>().map_err(|error|format!("{error:?}"))?
+        };
+        for (position,fields,candidates,first) in choices {
+            let mut at=first;
+            let weights=candidates.iter().map(|(pair,_)|{
+                let mut weight=0.0;
+                for endpoint in pair.iter().flatten() {let _=endpoint;weight+=log[at];at+=1;}
+                weight
+            }).collect::<Vec<_>>();
+            let top=weights.iter().copied().fold(f64::NEG_INFINITY,f64::max);
+            let mass=weights.iter().map(|weight|(weight-top).exp()).collect::<Vec<_>>();
+            let mut u=self.rng.random::<f64>()*mass.iter().sum::<f64>();
+            let chosen=mass.iter().position(|&m|{u-=m;u<0.0}).unwrap_or(mass.len()-1);
+            for (k,&field) in fields.iter().enumerate() {self.values.insert(FieldRef{slot:position,field},candidates[chosen].1[k]);}
+        }
+        Ok(())
+    }
+}
+impl CallLaw for ChainLaw<'_> {
+    fn draw(&mut self,condition:&Condition)->Result<DocumentSample,String> {
+        let length=ChainUniforms::per_document(self.slots.len());
+        let uniforms=ChainUniforms{documents:vec![(0..length).map(|_|self.rng.random::<f64>()).collect()]};
+        let mut sample=self.step.call.sample(&[self.evidence(condition)],&uniforms);
+        let draw=sample.documents.pop().ok_or("the chain drew no document")?;
+        self.complete(&draw,condition)?;
+        Ok(draw)
+    }
+    fn value(&self,draw:&DocumentSample,field:FieldRef)->FieldValue {
+        if field.slot>=draw.count {return FieldValue::Empty;}
+        self.values.get(&field).map_or(FieldValue::Empty,|&value|FieldValue::Value(value))
+    }
+    fn scores(&mut self,condition:&Condition,draw:&DocumentSample,hidden:&[FieldRef],revealed:&[FieldRef])->Result<(Vec<f64>,Vec<f64>),String> {
+        let scores=self.step.call.scores(&[self.evidence(condition)],&Self::sample(draw),self.held);
+        let read=|table:&[Vec<[Option<f64>;CHAIN_FIELDS]>],field:FieldRef|table.first().and_then(|document|document.get(field.slot))
+            .and_then(|fields|fields[field.field]).ok_or_else(||format!("no call score at slot {} field {}",field.slot,field.field));
+        Ok((hidden.iter().map(|&field|read(&scores.confidence,field)).collect::<Result<_,_>>()?,
+            revealed.iter().map(|&field|read(&scores.remask,field)).collect::<Result<_,_>>()?))
+    }
+    fn dependence(&mut self,condition:&Condition,draw:&DocumentSample,candidates:&[FieldRef])->Result<Vec<f64>,String> {
+        self.step.call.dependence(&[self.evidence(condition)],&Self::sample(draw),&[candidates.to_vec()]).pop()
+            .ok_or_else(||"no dependence scores".into())
+    }
+}
+
+/// A completed document of canonical values as raw facts: (subject span, relation, object span,
+/// first slot); slots whose endpoints are not source boundaries are counted, not returned.
+fn raw_facts(document:&[[usize;CHAIN_FIELDS]],reference:&FieldReference,slots:&[usize],no_relation:usize)
+    ->(Vec<((usize,usize),usize,(usize,usize),usize)>,u64) {
+    let mut facts=Vec::new();let mut invalid=0;
+    for (position,fact) in document.iter().enumerate() {
+        let owner=slots[position];let boundaries=reference.boundaries(owner);
+        let span=|start:usize,end:usize|Some((*boundaries.get(start)?,*boundaries.get(end)?));
+        match (span(fact[1],fact[2]),span(fact[3],fact[4])) {
+            (Some(subject),Some(object)) if fact[RELATION]!=no_relation=>facts.push((subject,fact[RELATION],object,position)),
+            _=>invalid+=1,
+        }
+    }
+    (facts,invalid)
+}
+
+/// One encoded source document and its chain of Q slots (plan §A0): the slot plan, pointer
+/// context, relation domains and field reference every call reads, and the denoiser's source cache.
+struct DocumentFrame {
+    tokenized:TokenizedSource,offsets:Vec<(usize,usize)>,h_final:Tensor<3>,source_context:SourcePointerContext,
+    plan:SlotPlan,context:SourcePointerContext,domains:RelationDomains,slots:dre_relations::SlotTensors,
+    reference:FieldReference,cache:dre_relations::triplet_head::TripletSourceCache,queries:usize,
+}
+impl Extractor {
+    fn document_frame(&self,source:&SourceText,ontology:&PreparedExtractionOntology<'_>)->Result<DocumentFrame,ExtractError> {
+        let output=|error:String|ExtractError::Output(error);
+        let tokenized=TokenizedSource::new(&self.tokenizer,source.clone()).map_err(|e|ExtractError::Tokenizer(format!("{e:?}")))?;
+        if tokenized.is_empty(){return Err(ExtractError::EmptySource);}
+        let t=tokenized.len();if t>self.config.encoder.max_tokens{return Err(ExtractError::TooLong{tokens:t,max_tokens:self.config.encoder.max_tokens});}
+        let input_ids=Tensor::<2,Int>::from_data(TensorData::new(tokenized.ids().iter().map(|&id|id as i32).collect::<Vec<_>>(),[1,t]),&self.device);
+        let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[t],t),&self.device);
+        let encoded=self.model.encode(&input_ids,&layout);
+        let prior=self.model.prepare_source_prior(encoded.h_final.clone(),&layout);
+        let queries=TripletDenoiserConfig::query_count(t);
+        let source_plan=SlotPlan::queries(&layout.host,&[vec![1]]).map_err(|e|ExtractError::Output(e.to_string()))?;
+        let offsets:Vec<_>=tokenized.tokens().iter().map(|token|(token.raw.start(),token.raw.end())).collect();
+        let docs=[dre_relations::pointer::SourcePointerDocument{row:0,document:0,first_token:0,text:source.as_str(),token_offsets:&offsets}];
+        let source_context=SourcePointerContext::new(&source_plan,encoded.h_final.clone(),&docs,self.model.denoiser.pointer_head.none.val()).map_err(output)?;
+        let plan=SlotPlan::logical(&layout.host,&[vec![(0..queries).collect()]]).map_err(|error|ExtractError::Output(format!("{error:?}")))?;
+        let context=source_context.with_plan(&plan).map_err(output)?;
+        let domains=RelationDomains::new(&plan,&[(0,0,ontology.allowed.clone())],ontology.labels.len(),ontology.no_relation,&self.device).map_err(output)?;
+        let slots=plan.tensors(&self.device);
+        let reference=FieldReference::new(&plan,&context).map_err(output)?;
+        let mut cache=self.model.denoiser.prepare(encoded.h_early,encoded.h_final.clone(),&layout);
+        cache.token_priors=Some(self.model.source_token_priors(&prior,&layout));
+        Ok(DocumentFrame{tokenized,offsets,h_final:encoded.h_final,source_context,plan,context,domains,slots,reference,cache,queries})
+    }
+}
+
 impl Extractor {
     pub fn from_bundle(dir:&Path)->Result<Self,ExtractError>{
         let device=gpu_device();let bundle=load_bundle(dir,&device).map_err(ExtractError::Bundle)?;
-        let count_network=CountNetwork::load(dir).map_err(ExtractError::Output)?;
-        let mut extractor=Self::new(bundle.config,bundle.model.valid(),bundle.tokenizer,count_network,device)?;
+        let mut extractor=Self::new(bundle.config,bundle.model.valid(),bundle.tokenizer,device)?;
         extractor.manifest=Some(bundle.manifest);Ok(extractor)
     }
-    pub fn new(config:RelationExtractorConfig,model:RelationExtractor,tokenizer:SentencePieceTokenizer,count_network:CountNetwork,
-        device:Device)->Result<Self,ExtractError>{
+    pub fn new(config:RelationExtractorConfig,model:RelationExtractor,tokenizer:SentencePieceTokenizer,device:Device)->Result<Self,ExtractError>{
         config.ontology.validate_definitions().map_err(ExtractError::Output)?;
         crate::schema_domain::validate_schemas(&config).map_err(ExtractError::Output)?;
         let ontology=config.ontology.ontology().map_err(|e|ExtractError::Output(e.to_string()))?;
-        if count_network.input_width!=crate::train::count_network::feature_width(&config)||count_network.roots!=dre_relations::triplet_head::DOCUMENT_STATES {
-            return Err(ExtractError::Output("count network widths differ from the encoder and document root".into()));
-        }
         Ok(Self{config,model:model.valid(),tokenizer,ontology,manifest:None,entity_facts:None,
-            capture_diagnostics:false,record_step_readouts:false,output_schema:None,device,count_network,oracle_gold_proposals:false,
-            #[cfg(test)]
-            diagnostic_gold:Vec::new()})
+            capture_diagnostics:false,record_step_readouts:false,output_schema:None,device})
     }
     pub fn extract(&self,id:&str,raw:&[u8],entities:&[EntityMentions])->Result<Extraction,ExtractError>{
         self.extract_mode(id,raw,Some(entities),ExtractionMode::ProvidedEntities)
@@ -283,8 +397,8 @@ impl Extractor {
         let ontology=PreparedExtractionOntology::native(&self.config,output_schema)?;
         self.extract_prepared(id,raw,provided,mode,facts,&ontology,relations,None).map(|(extraction,_)|extraction)
     }
-    /// Measure fixed source-gold events on the actual frames of either entity mode.
-    /// Measurement does not change the extraction state, proposals or selected output.
+    /// Extract while measuring the gold likelihood of the example on the actual calls of
+    /// trajectory 0 (first and last, D9). Measurement does not change the extraction.
     pub(crate) fn extract_with_gold_likelihood(&self,example:&ProductionExample,relations:&Tensor<2>,
         provided:Option<&[EntityMentions]>,mode:ExtractionMode,
         facts:Option<&[dre_relations::factor_constraints::EntityFacts]>)
@@ -312,303 +426,172 @@ impl Extractor {
         let source=SourceText::from_bytes(raw).map_err(|e|ExtractError::InvalidUtf8{valid_up_to:e.valid_up_to})?;
         validate_provided(&source,provided,facts)?;
         let snapshot=sha256(raw);
-        let tokenized=TokenizedSource::new(&self.tokenizer,source.clone()).map_err(|e|ExtractError::Tokenizer(format!("{e:?}")))?;
-        if tokenized.is_empty(){return Err(ExtractError::EmptySource);}
-        let t=tokenized.len();if t>self.config.encoder.max_tokens{return Err(ExtractError::TooLong{tokens:t,max_tokens:self.config.encoder.max_tokens});}
-        let frozen_ids=tokenized.ids().to_vec();
-        let input_ids=Tensor::<2,Int>::from_data(TensorData::new(frozen_ids.iter().map(|&id|id as i32).collect::<Vec<_>>(),[1,t]),&self.device);
-        let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[t],t),&self.device);
         let phase=|name:&'static str|dre_core::profile::component(name,||self.device.clone());
+        let output=|error:String|ExtractError::Output(error);
         let encode_phase=phase("extract_encode");
-        let encoded=self.model.encode(&input_ids,&layout);
-        let prior=self.model.prepare_source_prior(encoded.h_final.clone(),&layout);
-        // Q is the layout capacity, the support of the count node (design §B6). Each call's slot set
-        // holds the slots up to the count's upper limit; phase 2 adds slots up to C*.
-        let capacity=TripletDenoiserConfig::query_count(t);
-        let source_plan=SlotPlan::queries(&layout.host,&[vec![1]]).map_err(|e|ExtractError::Output(e.to_string()))?;
-        let offsets:Vec<_>=tokenized.tokens().iter().map(|token|(token.raw.start(),token.raw.end())).collect();
-        let docs=[dre_relations::pointer::SourcePointerDocument{row:0,document:0,first_token:0,text:source.as_str(),token_offsets:&offsets}];
-        let source_context=SourcePointerContext::new(&source_plan,encoded.h_final.clone(),&docs,self.model.denoiser.pointer_head.none.val()).map_err(ExtractError::Output)?;
-        let supplied=provided.map(|entities|supplied_span_coordinates(&source_context,entities)).transpose()?;
-        let mut cache=self.model.denoiser.prepare(encoded.h_early,encoded.h_final.clone(),&layout);
-        cache.token_priors=Some(self.model.source_token_priors(&prior,&layout));
-        cache.span_prior=Some((self.model.mention_head.clone(),prior.cache));
+        let DocumentFrame{tokenized,offsets,h_final,source_context,plan,context,domains,slots,reference,cache,queries,..}=
+            self.document_frame(&source,ontology)?;
+        let frozen_ids=tokenized.ids().to_vec();
+        let labels=ontology.labels.len();
+        let supplied=provided.map(|entities|SuppliedMentions::new(&source_context,entities)).transpose()?;
         let mut identity=id.as_bytes().to_vec();identity.extend_from_slice(&snapshot);identity.extend_from_slice(ontology.identity.as_bytes());
         let identity=sha256(&identity);
         let seed=self.config.train.sampling_seed;
-        let features=pooled_document_features(&encoded.h_final,&[vec![(0,t)]]).map_err(ExtractError::Output)?.remove(0);
+        let temperature=self.config.guidance.decoding_temperature as f32;
         drop(encode_phase);
-        let set_source=SetSource{layout:&layout.host,source:&source_context,allowed:vec![(0,0,ontology.allowed.clone())],
-            labels:ontology.labels.len(),no_relation:ontology.no_relation,device:self.device.clone()};
-        // Independent reverse trajectories (design §24.3), keyed by the document and their index;
-        // trajectory 0 keeps the document key of a single-trajectory extraction. Call one sees every
-        // field hidden without a soft mask: one placeholder slot and no rows.
-        let mut chains=(0..self.config.guidance.readout_trajectories).map(|trajectory|{
-            let mut bytes=identity.to_vec();if trajectory>0 {bytes.extend_from_slice(&(trajectory as u64).to_le_bytes());}
-            let key=u64::from_le_bytes(sha256(&bytes)[..8].try_into().expect("eight hash bytes"));
-            let key=if trajectory==0 {u64::from_le_bytes(identity[..8].try_into().expect("eight hash bytes"))} else {key};
-            let sets=set_source.sets(vec![vec![SetSize{size:1,rows:0}]]).map_err(ExtractError::Output)?;
-            let state=sets.hidden_state(&set_source).map_err(ExtractError::Output)?;
-            let pool=GpuCandidatePool::new(&sets.plan,ontology.no_relation,&self.device);
-            Ok(Chain{keys:vec![vec![key]],counts:vec![vec![DocumentCount::new(capacity,features.clone(),t,key)]],sets,state,pool,
-                dropped:Vec::new(),remasked:vec![vec![Remasked::new()]]})
-        }).collect::<Result<Vec<_>,ExtractError>>()?;
-        let mut step_checks=Vec::with_capacity(TRIPLET_STEPS);let mut readouts=Vec::new();
-        let mut refinement=RefinementDiagnostics::default();
-        let mut slot_calls=vec![0usize;capacity];
-        let mut terminal=None;let mut terminal_calls=None;
-        #[cfg(test)]
-        let mut integration_probe=None;
-        let mut gold_likelihood=gold.map(|example|GoldLikelihoodRun::new(&self.config,example,&source_context,capacity));
-        let oracle=if self.oracle_gold_proposals{
-            Some(oracle::OracleInventory::new(gold.ok_or_else(||ExtractError::Output("gold oracle requires a validation example".into()))?,
-                &self.config,&source_context)?)
-        }else{None};
-        let supplied=supplied.as_deref();
-        for step in 0..TRIPLET_STEPS {
-            let last=step+1==TRIPLET_STEPS;
-            // A call's fact readout (and its readout extension) is computed where it is reported: the
-            // last call, and the first call when readouts are recorded (D9 compares the two). The
-            // reverse step reads neither, so the chain does not depend on which calls are read.
-            let read=last||(step==0&&(self.record_step_readouts||gold.is_some()));
-            let mut calls=Vec::with_capacity(chains.len());
-            for (trajectory,chain) in chains.iter_mut().enumerate() {
-                let call_phase=phase("extract_call_forward");
-                // One pass at the trajectory's state: revealed fields as hard evidence, hidden fields
-                // through the previous call's soft mask (none at call one), design §B4 step 1.
-                let rows=chain.sets.sizes[0][0].rows;
-                let mut counted=self.counted_call(&mut cache,relations,&chain.sets,&chain.state,&chain.counts,supplied)?;
-                let draws=count_draws(&counted.posteriors,&chain.counts,seed,step).map_err(ExtractError::Output)?;
-                drop(call_phase);
-                let drawn=draws[0][0].1;
-                // Phase 2: slots up to C* join this call without a row. The count law is read again on
-                // the extended frame, so the call's view, readout, joint draw and diagnostics combine it
-                // with slot factors of one frame.
-                if let Some(sizes)=extended_sizes(&chain.sets,&[vec![drawn]]) {
-                    let _phase=phase("extract_phase_two_forward");
-                    (chain.sets,chain.state,chain.pool)=chain.sets.moved(&set_source,sizes,&chain.state,&chain.pool).map_err(ExtractError::Output)?;
-                    counted=self.counted_call(&mut cache,relations,&chain.sets,&chain.state,&chain.counts,supplied)?;
+        let mut step_checks=Vec::with_capacity(TRIPLET_STEPS);
+        let mut refinement=RefinementDiagnostics{documents:1,steps:Vec::new()};
+        let mut gold_likelihood=gold.map(|example|GoldLikelihoodRun::new(&self.config,example,&plan,&context,&reference)).transpose().map_err(output)?;
+        let trajectories=self.config.guidance.readout_trajectories;
+        let (mut first_documents,mut final_documents)=(Vec::with_capacity(trajectories),Vec::with_capacity(trajectories));
+        let mut chain_slots=None;
+        for trajectory in 0..trajectories {
+            // Independent trajectories keyed by the document and their index.
+            let mut bytes=identity.to_vec();bytes.extend_from_slice(&(trajectory as u64).to_le_bytes());bytes.extend_from_slice(&seed.to_le_bytes());
+            let mut rng=StdRng::seed_from_u64(u64::from_le_bytes(sha256(&bytes)[..8].try_into().expect("eight hash bytes")));
+            let mut state=MaskedState::hidden(&plan,&domains,&reference,labels,ontology.no_relation).map_err(output)?;
+            let mut host=TrajectoryState::new(queries,BTreeMap::new());
+            for call in 0..TRIPLET_STEPS {
+                let last=call+1==TRIPLET_STEPS;
+                let call_phase=phase("extract_call");
+                let step=self.model.denoiser.step(&plan,&slots,&cache,&context,relations,&domains,&state,&reference,temperature).map_err(output)?;
+                let document=step.call.documents().first().ok_or_else(||ExtractError::Output("the call holds no document".into()))?.clone();
+                if document.slots.len()!=queries {return Err(ExtractError::Output("the chain document does not hold every slot".into()));}
+                chain_slots.get_or_insert_with(||document.slots.clone());
+                let documents=std::slice::from_ref(&document);
+                let held=match state.held_rows(documents) {
+                    Some(held)=>held,
+                    None=>HeldRows{relation:step.heads.relation_log_potential.clone(),endpoints:step.heads.endpoint_log_potential.clone(),
+                        held:vec![vec![[false;CHAIN_FIELDS];queries]]},
+                };
+                let soft=soft_mask_statistics(&step,&state)?;
+                let mut law=ChainLaw{step:&step,reference:&reference,slots:&document.slots,supplied:supplied.as_ref(),
+                    held:&held,rng:&mut rng,values:BTreeMap::new()};
+                let marginals=(!last).then(||step.call.marginals(&[law.evidence(&host.condition())]));
+                let report=reverse_call(&mut host,&mut law,call,TRIPLET_STEPS).map_err(output)?;
+                if call==0 {
+                    // The first call's joint draw, read as a document (D9's first-call readout).
+                    let drawn=(0..law.values.keys().map(|field|field.slot+1).max().unwrap_or(0)).map(|slot|
+                        std::array::from_fn(|field|law.values[&FieldRef{slot,field}])).collect::<Vec<[usize;CHAIN_FIELDS]>>();
+                    first_documents.push(drawn);
                 }
-                let q=chain.sets.owners();
-                let view=counted.view(&chain.sets).map_err(ExtractError::Output)?;
-                let propose_phase=phase("extract_propose");
-                let feedback=self.model.denoiser.propose(&view,&chain.sets.context,&mut chain.pool,&chain.keys,&chain.sets.logical_ids,
-                    seed,step,last).map_err(ExtractError::Output)?;
-                drop(propose_phase);
-                // Executed slot-steps and `refinement.slots` both describe trajectory 0's chain, so
-                // their ratio is the refinement depth per slot, independent of R and of readout extensions.
+                let drawn=law.values.keys().map(|field|field.slot+1).max().unwrap_or(0);
+                drop(law);
+                // Network state: this call's held rows and next soft mask, then the commits and
+                // re-masks of the reverse call (a re-masked field gets its held rows back).
+                if let Some(marginals)=&marginals {state.record_call(&step,marginals);}
+                for &(field,value) in &report.committed {
+                    let owner=document.slots[field.slot];
+                    let value=match value {
+                        FieldValue::Value(value)=>value,
+                        FieldValue::Empty if field.field==RELATION=>ontology.no_relation,
+                        FieldValue::Empty=>reference.inactive_index(owner),
+                    };
+                    state.reveal(owner,field.field,value).map_err(output)?;
+                }
+                for field in &report.remasked {state.remask(document.slots[field.slot],field.field).map_err(output)?;}
+                drop(call_phase);
                 if trajectory==0 {
-                    refinement.executed_step_sum+=q as u64;
-                    let check=StepCheck{step:step+1,source_unchanged:sha256(raw)==snapshot&&source.matches(raw),
+                    let check=StepCheck{step:call+1,source_unchanged:sha256(raw)==snapshot&&source.matches(raw),
                         input_ids_unchanged:tokenized.ids()==frozen_ids.as_slice()};
-                    if !check.source_unchanged||!check.input_ids_unchanged{return Err(ExtractError::SourceChanged{step:step+1,check});}
+                    if !check.source_unchanged||!check.input_ids_unchanged{return Err(ExtractError::SourceChanged{step:call+1,check});}
                     step_checks.push(check);
-                    for &slot in &chain.sets.logical_ids {slot_calls[slot]+=1;}
-                    let feedback_counts=Tensor::cat(vec![feedback.invalid_draws,feedback.rejection_counts,
-                        feedback.valid_unique_candidates,feedback.valid_modal_proposals],0)
-                        .to_data().try_to_vec_as::<i64>().map_err(|error|ExtractError::Output(error.to_string()))?;
-                    let count_mean=counted.posteriors[0][0].counts().iter().enumerate().map(|(count,p)|count as f64*p).sum();
-                    let (lower,upper)=chain.state.count_limits(0,0);
-                    let revealed=chain.state.revealed_indices().iter().flatten().filter(|value|value.is_some()).count();
-                    let soft=soft_mask_statistics(&counted.frame,&chain.state)?;
-                    refinement.steps.push(StepStatistics{step:step+1,executed_slots:q as u64,
-                        invalid_draws:feedback_counts[0] as u64,total_draws:feedback.total_draws as u64,
-                        unsupported_token_byte_draws:feedback_counts[1] as u64,invalid_raw_span_draws:feedback_counts[2] as u64,
-                        supplied_inventory_draws:feedback_counts[3] as u64,unavailable_positive_draws:feedback_counts[4] as u64,
-                        valid_unique_slot_candidates:feedback_counts[5] as u64,modal_attempts:feedback.modal_attempts as u64,
-                        valid_modal_proposals:feedback_counts[6] as u64,probability_clamps:feedback.probability_clamps as u64,
-                        rows:rows as u64,phase_two_slots:(q-rows) as u64,count_draw:drawn as u64,count_mean,
-                        revealed_fields:revealed as u64,count_lower:lower as u64,count_upper:upper.unwrap_or(capacity) as u64,
-                        soft_mask:soft,..Default::default()});
-                    // After the step's draw readback, so its wall time contains only this measurement.
-                    if let Some(run)=gold_likelihood.as_mut(){
+                    if let Some(run)=gold_likelihood.as_mut().filter(|_|call==0||last) {
                         let _phase=phase("extract_gold_diagnostic");
-                        let started=std::time::Instant::now();
-                        // Diagnostic only: the gold prefix may need slots this call does not compute.
-                        let prefix=(run.prefix_slots()>q).then(||chain.sets.moved(&set_source,vec![vec![SetSize{size:run.prefix_slots(),rows}]],
-                            &chain.state,&chain.pool)).transpose().map_err(ExtractError::Output)?;
-                        let (sets,state,pool)=match &prefix {Some((sets,state,pool))=>(sets,state,pool),None=>(&chain.sets,&chain.state,&chain.pool)};
-                        let measured_prefix;
-                        let measured=match prefix {
-                            Some(_)=>{measured_prefix=self.counted_call(&mut cache,relations,sets,state,&chain.counts,supplied)?;&measured_prefix},
-                            None=>&counted,
-                        };
-                        let measured_view=measured.view(sets).map_err(ExtractError::Output)?;
-                        run.measure(step+1,&measured.frame,&measured_view,pool,&sets.context,&measured.inputs[0][0]);
-                        // D9 (design §B7): at the last call, the gold likelihood under training's two-pass
-                        // rule (the soft mask of a first pass at the same state) beside the one-pass value.
-                        if last {
-                            let plain=match state.soft_mask() {
-                                Some(mask)=>state.clone().with_soft_mask(mask.kept(&vec![false;mask.present.len()])),
-                                None=>state.clone(),
-                            };
-                            let (first_sets,plain,_)=sets.on_state_rows(&set_source,&plain,pool).map_err(ExtractError::Output)?;
-                            let first=self.counted_call(&mut cache,relations,&first_sets,&plain,&chain.counts,supplied)?;
-                            let mask=first.soft_mask(&first_sets,&plain).map_err(ExtractError::Output)?;
-                            let second=plain.with_soft_mask(mask);
-                            let (second_sets,second,_)=first_sets.on_state_rows(&set_source,&second,pool).map_err(ExtractError::Output)?;
-                            let second=self.counted_call(&mut cache,relations,&second_sets,&second,&chain.counts,supplied)?;
-                            run.measure_two_pass(&second.frame,&second.inputs[0][0]);
-                        }
-                        run.add_seconds(started.elapsed().as_secs_f64());
+                        run.measure(call+1,&step,&state).map_err(output)?;
                     }
                 }
-                refinement.steps.last_mut().expect("current step").sampled_positive_slots+=drawn as u64;
-                // The readout's slots cover the count law (design §24.3): extend this call's set while
-                // P(C > S | s) exceeds the f32 roundoff of a reported probability.
-                let size=chain.sets.sizes[0][0];
-                let covering=dre_relations::fact_inclusion::covering_slots(&counted.posteriors[0][0],size.size,inclusion::log_omitted_tolerance());
-                let extended=if read&&covering>size.size {
-                    let _phase=phase("extract_readout_extension_forward");
-                    let (sets,state,_)=chain.sets.moved(&set_source,vec![vec![SetSize{size:covering,..size}]],&chain.state,&chain.pool)
-                        .map_err(ExtractError::Output)?;
-                    let counted=self.counted_call(&mut cache,relations,&sets,&state,&chain.counts,supplied)?;
-                    Some((sets,counted))
-                }else{None};
-                calls.push(Call{counted,draw:draws[0][0],extended});
+                if refinement.steps.len()<=call {refinement.steps.push(StepStatistics{step:call+1,..Default::default()});}
+                let statistics=&mut refinement.steps[call];
+                statistics.add_call(&report,drawn);
+                let previous=statistics.soft_mask;
+                statistics.soft_mask=SoftMaskStatistics{relation:SoftMaskFamily{fields:previous.relation.fields+soft.relation.fields,
+                    strength_sum:previous.relation.strength_sum+soft.relation.strength_sum,entropy_sum:previous.relation.entropy_sum+soft.relation.entropy_sum},
+                    endpoint:SoftMaskFamily{fields:previous.endpoint.fields+soft.endpoint.fields,
+                    strength_sum:previous.endpoint.strength_sum+soft.endpoint.strength_sum,entropy_sum:previous.endpoint.entropy_sum+soft.endpoint.entropy_sum}};
             }
-            if read {
-                let read_phase=phase("extract_read_call");
-                let call=self.read_call(&source,&chains,&calls,ontology,provided,oracle.as_ref().filter(|_|last))?;
-                drop(read_phase);
-                let statistics=refinement.steps.last_mut().expect("current step");
-                call.record(statistics);
-                if last {terminal=Some(call);} else {
-                    let _phase=phase("extract_call_projection");
-                    let (counted,_)=calls[0].reporting(&chains[0]);
-                    let (selection,legal)=self.project_final(&source,&offsets,&encoded.h_final,&counted.frame,&call.inventory,&call.count_law,provided,facts,
-                        &ontology.solver,&mut EntityLinkCache::default(),&mut DuplicateCache::default())?;
-                    if let Some(run)=gold_likelihood.as_mut(){run.measure_projection(step+1,&call.proposed_values,&call.scored(),&selection.chosen,&selection.decided);}
-                    readouts.push(step_readout(step+1,&call.inventory.facts,&selection,&legal,&ontology.labels));
-                }
-            }
-            if last {
-                #[cfg(test)]
-                if !self.diagnostic_gold.is_empty(){
-                    let (call,chain)=(&calls[0],&chains[0]);
-                    let view=call.counted.view(&chain.sets).map_err(ExtractError::Output)?;
-                    let scores=view.score_candidate_pool(&chain.pool);
-                    integration_probe=Some(integration_probe::measure(&view,&chain.pool,&scores,&self.diagnostic_gold,
-                        &chains[0].sets.context,&chains[0].sets.reference,ontology.no_relation)?);
-                }
-                terminal_calls=Some(calls);
-                break;
-            }
-            // Design §B4 steps 2, 3 and 5: one joint draw, Bernoulli(1/j) reveals with its values, and
-            // this call's circuit marginals as the next soft mask.
-            for (trajectory,(chain,call)) in chains.iter_mut().zip(calls).enumerate() {
-                let _phase=phase("extract_reverse_call");
-                let (sets,state,pool,reveals)=reverse_call(&call.counted,&chain.sets,&chain.state,&chain.pool,&chain.counts,&[vec![call.draw]],
-                    &chain.keys,seed,step,&set_source,&mut chain.remasked).map_err(ExtractError::Output)?;
-                // The candidate union holds everything proposed so far (§24.3): facts proposed on slots
-                // above a new count limit stay candidates as facts, not as slot rows.
-                if reveals[0][0].trimmed {
-                    chain.dropped.extend(chain.pool.materialize().map_err(ExtractError::Output)?.into_iter().map(|(_,candidate)|candidate));
-                }
-                if trajectory==0 {
-                    let (statistics,reveal)=(refinement.steps.last_mut().expect("current step"),&reveals[0][0]);
-                    (statistics.newly_revealed,statistics.remasked,statistics.returned_changed,statistics.returned_same)=
-                        (reveal.revealed as u64,reveal.remasked as u64,reveal.returned_changed as u64,reveal.returned_same as u64);
-                    (statistics.remasked_positive,statistics.empty_reveals,statistics.implied_reveals,statistics.unfilled_places)=
-                        (reveal.remasked_positive as u64,reveal.empty_reveals as u64,reveal.implied_reveals as u64,reveal.unfilled as u64);
-                    (statistics.dependence_fields,statistics.dependence_sum,statistics.dependence_max)=
-                        (reveal.dependence_fields as u64,reveal.dependence_sum,reveal.dependence_max);
-                    statistics.reveal_scores=reveal.scores;
-                }
-                (chain.sets,chain.state,chain.pool)=(sets,state,pool);
-            }
+            final_documents.push(host.document().map_err(output)?);
         }
-        refinement.slots=slot_calls.iter().filter(|&&calls|calls>0).count() as u64;
-        let call=terminal.expect("all denoising steps");
-        let calls=terminal_calls.expect("the last call's frames");
-        refinement.oracle=call.oracle.clone();
-        let (counted,reporting)=calls[0].reporting(&chains[0]);
-        let frame=&counted.frame;
-        let context=&reporting.context;
-        let labels=&ontology.labels;
-        let pool=&call.inventory;
+        let chain_slots=chain_slots.ok_or_else(||ExtractError::Output("no call ran".into()))?;
+        let read=self.record_step_readouts||gold.is_some();
         let mut link_cache=EntityLinkCache::default();
-        let final_phase=phase("extract_final_projection_and_evidence");
-        let mut duplicate_cache=DuplicateCache::default();
-        let (selection,legal)=self.project_final(&source,&offsets,&encoded.h_final,frame,pool,&call.count_law,provided,facts,&ontology.solver,
-            &mut link_cache,&mut duplicate_cache)?;
-        let selected=selection.chosen.clone();
-        if let Some(run)=gold_likelihood.as_mut(){run.measure_projection(TRIPLET_STEPS,&call.proposed_values,&call.scored(),&selected,&selection.decided);}
-        if self.record_step_readouts||gold.is_some() {readouts.push(step_readout(TRIPLET_STEPS,&pool.facts,&selection,&legal,labels));}
-        let mut decisions=pool.facts.iter().zip(&selected).filter(|(_,chosen)|**chosen)
-            .map(|(fact,_)|fact.clone()).collect::<Vec<_>>();
-        // Evidence spans read each emitted fact at its most likely slot of trajectory 0's final
-        // circuit; facts sharing a slot are read in successive rounds.
-        cache.reset_slot_metadata();
-        let slots=frame.hidden.dims()[1];
-        let mut pending=(0..decisions.len()).collect::<Vec<_>>();
-        while !pending.is_empty() {
-            let mut chosen=vec![None;slots];let mut round=Vec::new();
-            pending.retain(|&index|{let fact=&decisions[index];
-                if chosen[fact.query].is_some() {return true;}
-                chosen[fact.query]=Some(fact.candidate());round.push(index);false});
-            let (evidence_start,evidence_end)=self.model.denoiser.evidence_for_candidates(&cache,context,frame,&chosen,ontology.no_relation);
-            let starts=evidence_start.argmax(2).to_data().try_to_vec_as::<i32>().map_err(|e|ExtractError::Output(e.to_string()))?;
-            let ends=evidence_end.argmax(2).to_data().try_to_vec_as::<i32>().map_err(|e|ExtractError::Output(e.to_string()))?;
-            for index in round {let fact=&mut decisions[index];let query=fact.query;
-                if starts[query]>=0&&ends[query]>=starts[query]&&(ends[query] as usize)<t {
-                    fact.evidence=ByteSpan::new(offsets[starts[query] as usize].0,offsets[ends[query] as usize].1).ok().into_iter().collect();
-                }
-            }
+        let mut readouts=Vec::new();
+        if read {
+            let pooled=self.pool(&source,&reference,&chain_slots,&first_documents,ontology,provided)?;
+            let (selection,legal)=self.project(&source,&offsets,&h_final,&pooled,provided,facts,&ontology.solver,&mut link_cache)?;
+            readouts.push(step_readout(1,&pooled,&selection,&legal,&ontology.labels));
         }
-        drop(final_phase);
-        let inventory=terminal::inventory(&source,decisions,labels,&ontology.allowed,ontology.no_relation);
+        let final_phase=phase("extract_final_projection");
+        let pooled=self.pool(&source,&reference,&chain_slots,&final_documents,ontology,provided)?;
+        let (selection,legal)=self.project(&source,&offsets,&h_final,&pooled,provided,facts,&ontology.solver,&mut link_cache)?;
+        if read {readouts.push(step_readout(TRIPLET_STEPS,&pooled,&selection,&legal,&ontology.labels));}
+        let emitted_facts=pooled.inventory.facts.iter().zip(&selection.chosen).filter(|(_,chosen)|**chosen).map(|(fact,_)|fact.clone()).collect::<Vec<_>>();
+        let inventory=terminal::inventory(emitted_facts,pooled.inventory.diagnostics);
         let (groups,same_entity_links)=Self::link_final(&inventory.mentions,provided,&link_cache,self.capture_diagnostics)?;
-        let index_of=pool.facts.iter().enumerate().map(|(index,fact)|((fact.subject,fact.relation,fact.object),index)).collect::<BTreeMap<_,_>>();
-        let selected_indices=inventory.facts.iter().map(|fact|index_of[&(fact.subject,fact.relation,fact.object)]).collect::<Vec<_>>();
-        let selected_final=inventory.facts.iter().collect::<Vec<_>>();
-        let duplicate_links=self.duplicate_final(&selected_final,&inventory.endpoints,&groups,&selected_indices,&duplicate_cache.probabilities)?;
-        let representatives=(0..inventory.facts.len()).collect::<Vec<_>>();
-        let repaired_facts=selection.repaired.iter().enumerate().filter_map(|(index,&repair)|repair.then_some(index)).collect::<Vec<_>>();
         let emitted=vec![true;inventory.facts.len()];
-        let (mut output,reports)=terminal::output(id,&source,labels,&inventory,&groups,&representatives,&emitted,provided)?;
+        let (mut output,reports)=terminal::output(id,&source,&ontology.labels,&inventory,&groups,&emitted,provided)?;
+        drop(final_phase);
         let fallback=selection.components.iter().any(|component|component.status!=dre_relations::factor_constraints::ComponentStatus::Exact);
-        let constraint_report=dre_relations::factor_constraints::ConstraintReport{
-            namespace:ontology.identity.clone(),
-            fallback,components:selection.components};
+        let constraint_report=dre_relations::factor_constraints::ConstraintReport{namespace:ontology.identity.clone(),fallback,components:selection.components.clone()};
         output.constraints=crate::guidance::output_constraints(&[crate::guidance::DocumentConstraintReport{row:0,document:0,report:constraint_report}]);
+        let repaired=selection.repaired.iter().enumerate().filter_map(|(index,&repair)|repair.then_some(index)).collect::<Vec<_>>();
         let mut diagnostics=inventory.diagnostics;
-        // The slots read by trajectory 0's final readout, not the emitted facts.
-        diagnostics.queries=reporting.owners() as u64;
-        diagnostics.hard_repaired=repaired_facts.len() as u64;
-        let report_slot_indices=inventory.facts.iter().map(|fact|fact.query).collect();
-        Ok((Extraction{output,step_checks,slots:reports,
-            #[cfg(test)]
-            integration_probe,
-            input_ids:frozen_ids,mode,average_refinement_steps:refinement.executed_step_sum as f64/refinement.slots.max(1) as f64,
-            slot_steps:chains[0].sets.logical_ids.iter().map(|&slot|slot_calls[slot]).collect(),output_diagnostics:diagnostics,
-            diagnostics:self.capture_diagnostics.then(||ExtractionDiagnostics{same_entity_links,duplicate_links,mention_groups:groups,
-                duplicate_representatives:representatives.iter().map(|&index|Some(inventory.facts[index].query)).collect(),
-                hard_repaired_queries:repaired_facts.iter().map(|&index|pool.facts[index].query).collect::<BTreeSet<_>>().into_iter().collect(),
-                report_slot_indices,
+        diagnostics.queries=queries as u64;
+        diagnostics.hard_repaired=repaired.len() as u64;
+        let all=&pooled.inventory.facts;
+        Ok((Extraction{output,step_checks,slots:reports,input_ids:frozen_ids,mode,output_diagnostics:diagnostics,
+            diagnostics:self.capture_diagnostics.then(||ExtractionDiagnostics{same_entity_links,mention_groups:groups,
+                hard_repaired_queries:repaired.iter().map(|&index|all[index].query).collect::<BTreeSet<_>>().into_iter().collect(),
                 retained_candidates:RetainedCandidateDiagnostics{
-                    facts:pool.facts.iter().zip(legal).map(|(fact,legal)|RetainedFactDiagnostic{
+                    facts:all.iter().zip(&legal).map(|(fact,&legal)|RetainedFactDiagnostic{
                         query:fact.query,subject:[fact.subject.0,fact.subject.1],relation:fact.relation,
-                        object:[fact.object.0,fact.object.1],score:fact.score,legal,
+                        object:[fact.object.0,fact.object.1],score:fact.probability,legal,
                     }).collect(),
-                    decided:selection.decided,expected_f1:selection.decision.expected_f1,chosen:selected,
+                    decided:selection.decided.clone(),expected_f1:selection.decision.expected_f1,chosen:selection.chosen.clone(),
                 }}),
             refinement,step_readouts:readouts},gold_likelihood.map(GoldLikelihoodRun::finish)))
     }
-    /// One denoiser and circuit pass at `state` on `sets` with the count node read on it.
-    fn counted_call(&self,cache:&mut TripletSourceCache,relations:&Tensor<2>,sets:&SlotSets,state:&MaskedState,counts:&[Vec<DocumentCount>],
-        supplied:Option<&[Vec<Vec<[usize;4]>>]>)->Result<CountedFrame,ExtractError> {
-        cache.reset_slot_metadata();
-        CountedFrame::pass(&self.model.denoiser,cache,relations,sets,state,counts,&self.count_network,supplied).map_err(ExtractError::Output)
+    /// The documents of the trajectories pooled into canonical facts (provided mode: by entity,
+    /// proposed mode: by raw spans; the first occurrence gives the spans) with their trajectory
+    /// frequency, and each trajectory's sample of fact indices for the expected-F1 decision.
+    fn pool(&self,source:&SourceText,reference:&FieldReference,slots:&[usize],documents:&[Vec<[usize;CHAIN_FIELDS]>],
+        ontology:&PreparedExtractionOntology<'_>,provided:Option<&[EntityMentions]>)->Result<Pooled,ExtractError> {
+        let entity_of:BTreeMap<(usize,usize),usize>=provided.into_iter().flatten().enumerate().flat_map(|(index,entity)|
+            entity.mentions.iter().map(move |span|((span.start_byte,span.end_byte),index))).collect();
+        let key=|span:(usize,usize)|entity_of.get(&span).map_or((usize::MAX,span.0,span.1),|&entity|(entity,0,0));
+        let mut index=BTreeMap::new();let mut facts=Vec::<FinalFact>::new();let mut counts=Vec::<usize>::new();
+        let mut samples=Vec::with_capacity(documents.len());let mut diagnostics=OutputDiagnostics::default();
+        for document in documents {
+            let (raw,invalid)=raw_facts(document,reference,slots,ontology.no_relation);
+            diagnostics.boundary_no_answer+=invalid;
+            let mut sample=BTreeSet::new();
+            for (subject,relation,object,query) in raw {
+                let fact=FinalFact{query,subject,object,relation,probability:0.0};
+                if !terminal::valid_fact(source,&fact,&ontology.labels,&ontology.allowed,ontology.no_relation) {diagnostics.boundary_no_answer+=1;continue;}
+                let at=*index.entry((key(subject),relation,key(object))).or_insert_with(||{facts.push(fact);counts.push(0);facts.len()-1});
+                if sample.insert(at) {counts[at]+=1;}
+            }
+            samples.push(sample.into_iter().collect::<Vec<_>>());
+        }
+        for (fact,&count) in facts.iter_mut().zip(&counts) {fact.probability=(count as f64/documents.len() as f64) as f32;}
+        let law=decision::SizeJoint::from_samples(&samples,facts.len());
+        Ok(Pooled{inventory:terminal::inventory(facts,diagnostics),law})
     }
-    pub fn report<'a>(&self,raw:&[u8],extraction:&'a Extraction)->ExtractionReport<'a>{
-        ExtractionReport{source_sha256:dre_text::source::sha256_hex(&sha256(raw)),token_count:extraction.input_ids.len(),
-            refinement_steps:extraction.step_checks.len(),step_checks:&extraction.step_checks,slots:&extraction.slots,mode:extraction.mode,
-            average_refinement_steps:extraction.average_refinement_steps,slot_steps:&extraction.slot_steps,
-            calibration_status:&extraction.output.calibration_status,output_diagnostics:extraction.output_diagnostics,
-            refinement:extraction.refinement.report(),learned_heads:extraction.diagnostics.as_ref(),
-            call_readouts:&extraction.step_readouts}
-    }
+}
+
+/// Pooled canonical facts with the size joint of the trajectories' samples.
+struct Pooled {inventory:Inventory,law:decision::SizeJoint}
+
+/// Every pooled fact of a readout with its trajectory frequency and whether it was emitted.
+fn step_readout(step:usize,pooled:&Pooled,selection:&selection::Selection,legal:&[bool],labels:&[String])->StepReadout {
+    let facts=&pooled.inventory.facts;
+    let readout=facts.iter().zip(legal).zip(&selection.chosen).filter(|((_,&legal),_)|legal).map(|((fact,_),&emitted)|StepFact{
+        query:fact.query,subject_span:ByteSpan::new(fact.subject.0,fact.subject.1).ok(),object_span:ByteSpan::new(fact.object.0,fact.object.1).ok(),
+        predicate_id:labels[fact.relation].clone(),emitted,fact_probability:f64::from(fact.probability)}).collect();
+    let mentions=facts.iter().zip(&selection.chosen).filter(|(_,chosen)|**chosen)
+        .flat_map(|(fact,_)|[fact.subject,fact.object]).collect::<BTreeSet<_>>().into_iter()
+        .filter_map(|(start,end)|ByteSpan::new(start,end).ok()).collect();
+    StepReadout{step,facts:readout,mentions,chosen_size:selection.decision.chosen.len(),expected_f1:selection.decision.expected_f1}
 }
 
 fn validate_provided(source:&SourceText,provided:Option<&[EntityMentions]>,facts:Option<&[dre_relations::factor_constraints::EntityFacts]>)->Result<(),ExtractError>{
@@ -629,21 +612,10 @@ fn validate_provided(source:&SourceText,provided:Option<&[EntityMentions]>,facts
     Ok(())
 }
 
-fn supplied_span_coordinates(context:&SourcePointerContext,entities:&[EntityMentions])->Result<Vec<Vec<Vec<[usize;4]>>>,ExtractError>{
-    let mut spans=BTreeSet::new();
-    for entity in entities {for span in &entity.mentions {
-        let representations=context.span_endpoints(0,0,span.start_byte,span.end_byte);
-        if representations.is_empty(){return Err(ExtractError::Entity(format!("supplied mention {}..{} has no exact token/byte representation",span.start_byte,span.end_byte)));}
-        for [start,end] in representations {spans.insert([start.token,end.token,start.byte_offset,end.byte_offset]);}
-    }}
-    Ok(vec![vec![spans.into_iter().collect()]])
-}
-
 /// The soft-mask strength λ and the soft mask's entropy of every hidden field with a soft mask at
-/// one call (design §B1), summed per family over trajectory 0's slots: the D9 trace of whether the
-/// graded inputs sharpen as fields are revealed.
-fn soft_mask_statistics(frame:&TripletStep,state:&MaskedState)->Result<SoftMaskStatistics,ExtractError> {
-    let (Some(strength),Some(mask))=(frame.soft_mask_strength.as_ref(),state.soft_mask()) else {return Ok(SoftMaskStatistics::default());};
+/// one call (S1 Eq.(3)), summed per family: whether the graded inputs sharpen as fields are revealed.
+fn soft_mask_statistics(step:&TripletStep,state:&MaskedState)->Result<SoftMaskStatistics,ExtractError> {
+    let (Some(strength),Some(mask))=(step.soft_mask_strength.as_ref(),state.soft_mask()) else {return Ok(SoftMaskStatistics::default());};
     let host=|value:Tensor<3>|value.inner().to_data().try_to_vec_as::<f32>().map_err(|error|ExtractError::Output(error.to_string()));
     let (strength,entropy)=(host(strength.clone())?,host(mask.entropy.clone())?);
     let mut statistics=SoftMaskStatistics::default();
@@ -657,135 +629,6 @@ fn soft_mask_statistics(frame:&TripletStep,state:&MaskedState)->Result<SoftMaskS
         }
     }
     Ok(statistics)
-}
-
-/// One reverse trajectory of the extraction (design §24.3): its state (revealed fields and the
-/// previous call's soft mask) and the facts proposed on slots that have since left its slot set
-/// (still candidates of the union).
-struct Chain {keys:Vec<Vec<u64>>,counts:Vec<Vec<DocumentCount>>,sets:SlotSets,state:MaskedState,pool:GpuCandidatePool,
-    dropped:Vec<TripletCandidate>,remasked:Vec<Vec<Remasked>>}
-
-/// One trajectory's call: its circuit with the count law read on it, the drawn (root, count), and
-/// when the call's slots did not cover the count law the readout extension.
-struct Call {counted:CountedFrame,draw:(usize,usize),extended:Option<(SlotSets,CountedFrame)>}
-impl Call {
-    /// The readout circuit, with its count law, and its slot set.
-    fn reporting<'a>(&'a self,chain:&'a Chain)->(&'a CountedFrame,&'a SlotSets) {
-        match &self.extended {Some((sets,counted))=>(counted,sets),None=>(&self.counted,&chain.sets)}
-    }
-    fn readout<'a>(&'a self,chain:&'a Chain)->inclusion::CircuitReadout<'a> {
-        let (counted,sets)=self.reporting(chain);
-        inclusion::CircuitReadout{frame:&counted.frame,inputs:&counted.inputs[0][0],posterior:&counted.posteriors[0][0],
-            owners:(0..sets.sizes[0][0].size).map(|slot|sets.owner(0,0,slot).expect("readout slot is present")).collect()}
-    }
-}
-
-/// One call's fact readout over all trajectories.
-struct CallReadout {
-    inventory:Inventory,
-    /// The count law P(C = c), averaged over the trajectories (the decision's P(no fact) and |T|).
-    count_law:Vec<f64>,
-    slots:u64,positive_mass:f64,inclusion_sum:f64,variance:f64,omitted:f64,proposed:u64,
-    /// Every raw tuple sampled so far by any trajectory (the gold-projection diagnostic).
-    proposed_values:BTreeSet<TripletValue>,
-    oracle:Option<serde_json::Value>,
-}
-impl CallReadout {
-    fn record(&self,statistics:&mut StepStatistics) {
-        statistics.measured_circuit_slots=self.slots;statistics.positive_mass_sum=self.positive_mass;
-        statistics.inclusion_probability_sum=self.inclusion_sum;statistics.inclusion_trajectory_variance=self.variance;
-        statistics.distinct_valid_facts=self.proposed;statistics.omitted_count_mass=self.omitted;
-    }
-    /// Each candidate fact's raw value with its trajectory-mean inclusion probability.
-    fn scored(&self)->Vec<(TripletValue,f32)> {
-        self.inventory.facts.iter().map(|fact|(fact.candidate().value,fact.score)).collect()
-    }
-}
-
-/// Every legal candidate of a recorded call with its inclusion probability and whether it was
-/// emitted (the calibration table reads the unemitted ones too), with the expected-F1 decision.
-fn step_readout(step:usize,facts:&[FinalFact],selection:&selection::Selection,legal:&[bool],labels:&[String])->StepReadout {
-    let facts:Vec<_>=facts.iter().zip(&selection.chosen).zip(legal).filter(|(_,legal)|**legal).map(|((fact,&emitted),_)|StepFact{query:fact.query,
-        subject_span:ByteSpan::new(fact.subject.0,fact.subject.1).ok(),object_span:ByteSpan::new(fact.object.0,fact.object.1).ok(),
-        predicate_id:labels[fact.relation].clone(),emitted,fact_probability:f64::from(fact.score)}).collect();
-    let mentions=facts.iter().filter(|fact|fact.emitted).flat_map(|fact|[fact.subject_span,fact.object_span]).flatten()
-        .collect::<BTreeSet<_>>().into_iter().collect();
-    StepReadout{step,facts,mentions,chosen_size:selection.decision.size,expected_f1:selection.decision.expected_f1}
-}
-
-/// The evaluated fact of a candidate: its raw spans, or its entities when entities are provided.
-type FactKey=([usize;2],usize,[usize;2]);
-
-impl Extractor {
-    /// Fact readout of one call (design §24.3): candidates are the union of the legal facts proposed
-    /// so far by every trajectory (plus the diagnostic gold oracle at the final call); each is read
-    /// out by its inclusion probability and its joint probability with each count under every
-    /// trajectory's circuit, averaged in probability space, as is the count law. Trajectory 0's
-    /// circuit supplies each fact's most likely slot and relation marginal.
-    fn read_call(&self,source:&SourceText,chains:&[Chain],calls:&[Call],ontology:&PreparedExtractionOntology<'_>,
-        provided:Option<&[EntityMentions]>,oracle:Option<&oracle::OracleInventory>)->Result<CallReadout,ExtractError>{
-        let entity_of=provided.map(|entities|entities.iter().enumerate().flat_map(|(index,entity)|entity.mentions.iter()
-            .map(move|span|((span.start_byte,span.end_byte),index))).collect::<BTreeMap<_,_>>());
-        let valid=|span:(usize,usize)|ByteSpan::new(span.0,span.1).ok().is_some_and(|span|span.start()<span.end()&&source.check_span(span).is_ok());
-        let mut candidates=BTreeMap::<FactKey,((usize,usize),(usize,usize),TripletCandidate)>::new();
-        let insert=|candidates:&mut BTreeMap<FactKey,((usize,usize),(usize,usize),TripletCandidate)>,candidate:TripletCandidate|{
-            let TripletValue::Fact{subject,relation,object}=candidate.value else {return};
-            let (s,o)=((subject.start,subject.end),(object.start,object.end));
-            if relation==ontology.no_relation||!ontology.allowed.contains(&relation)||!valid(s)||!valid(o) {return;}
-            let key=match &entity_of {
-                Some(map)=>{let (Some(&a),Some(&b))=(map.get(&s),map.get(&o)) else {return};([a,usize::MAX],relation,[b,usize::MAX])}
-                None=>([s.0,s.1],relation,[o.0,o.1]),
-            };
-            // The representative of an entity fact is its proposed mention pair earliest in the source.
-            let entry=candidates.entry(key).or_insert((s,o,candidate));
-            if (s,o)<(entry.0,entry.1) {*entry=(s,o,candidate);}
-        };
-        let mut proposed_values=BTreeSet::new();
-        for chain in chains {
-            let current=chain.pool.materialize().map_err(ExtractError::Output)?.into_iter().map(|(_,candidate)|candidate);
-            for candidate in current.chain(chain.dropped.iter().copied()) {proposed_values.insert(candidate.value);insert(&mut candidates,candidate);}
-        }
-        let proposed=candidates.len();
-        if let Some(oracle)=oracle {for candidate in oracle.candidates() {insert(&mut candidates,candidate);}}
-        let oracle=oracle.map(|oracle|oracle.report(proposed,candidates.len()));
-        let context=&chains[0].sets.context;
-        let mentions=|key:[usize;2],span:(usize,usize)|match provided {
-            Some(entities)=>entities[key[0]].mentions.iter().map(|mention|(mention.start_byte,mention.end_byte)).collect::<Vec<_>>(),
-            None=>vec![span],
-        };
-        let (keys,events):(Vec<_>,Vec<_>)=candidates.into_iter().map(|(key,(s,o,candidate))|
-            ((key,candidate),inclusion::FactEvent::new(context,key.1,&mentions(key.0,s),&mentions(key.2,o))))
-            .filter(|(_,event)|!event.is_empty()).unzip();
-        let readouts=chains.iter().zip(calls).map(|(chain,call)|inclusion::read_facts(&call.readout(chain),&events))
-            .collect::<Result<Vec<_>,_>>().map_err(ExtractError::Output)?;
-        let (means,joints,variance)=inclusion::average(&readouts);
-        let mut count_law=Vec::new();
-        for (chain,call) in chains.iter().zip(calls) {
-            let counts=call.readout(chain).posterior.counts();
-            if count_law.len()<counts.len() {count_law.resize(counts.len(),0.0);}
-            for (total,p) in count_law.iter_mut().zip(counts) {*total+=p/chains.len() as f64;}
-        }
-        let reporting=calls[0].readout(&chains[0]);
-        let (counted,sets)=calls[0].reporting(&chains[0]);
-        let view=counted.view(sets).map_err(ExtractError::Output)?;
-        let (relation,_)=view.prepared().conditional_log_marginals(false);
-        let (relation,_)=bounded_probability_readout(relation.exp().to_data().try_to_vec_as::<f32>()
-            .map_err(|error|ExtractError::Output(error.to_string()))?)?;
-        let distributions=relation.chunks_exact(ontology.labels.len()).map(std::sync::Arc::<[f32]>::from).collect::<Vec<_>>();
-        let decisions=keys.iter().zip(&means).zip(joints).zip(&readouts[0]).map(|((((_,candidate),&mean),joint),readout)|{
-            let TripletValue::Fact{subject,relation,object}=candidate.value else {unreachable!("candidates are facts")};
-            let query=reporting.owners[readout.slot];
-            FinalFact{query,subject:(subject.start,subject.end),object:(object.start,object.end),relation,
-                probability:Some(mean as f32),score:mean as f32,count_joint:joint.into(),tokens:candidate.tokens,
-                distribution:distributions[query].clone(),evidence:Vec::new(),byte_offsets:candidate.byte_offsets}
-        }).collect();
-        let slots=reporting.owners.len();
-        let positive_mass=reporting.posterior.log_positive_roots(slots).iter()
-            .map(|row|dre_relations::count_field::log_sum_exp(row.iter().copied()).exp()).sum();
-        let omitted=readouts.iter().flatten().map(|readout|readout.log_omitted).fold(f64::NEG_INFINITY,f64::max).exp();
-        Ok(CallReadout{inventory:terminal::inventory(source,decisions,&ontology.labels,&ontology.allowed,ontology.no_relation),count_law,
-            slots:slots as u64,positive_mass,inclusion_sum:means.iter().sum(),variance,omitted,proposed:proposed as u64,proposed_values,oracle})
-    }
 }
 
 /// Every selected relation mention must belong to its referenced alias group and
@@ -809,15 +652,14 @@ pub(crate) fn final_link_mentions(source:&SourceText,offsets:&[(usize,usize)],sp
         .ok_or_else(||ExtractError::Output("endpoint has no overlapping source token or valid raw span".into()))).collect()
 }
 
-pub(crate) fn extraction_duplicate_rows(source:&SourceText,offsets:&[(usize,usize)],
-    facts:impl Iterator<Item=(usize,[(usize,usize);2])>)->Result<Vec<DuplicateRow>,ExtractError>{
-    facts.map(|(query,spans)|{
-        DuplicateRow::from_raw_spans(0,0,0,query,source.as_str(),offsets.iter().copied(),spans)
-            .ok_or_else(||ExtractError::Output("duplicate endpoint has no overlapping source token or valid raw span".into()))
-    }).collect()
-}
-
 impl Extractor {
+    pub fn report<'a>(&self,raw:&[u8],extraction:&'a Extraction)->ExtractionReport<'a>{
+        ExtractionReport{source_sha256:dre_text::source::sha256_hex(&sha256(raw)),token_count:extraction.input_ids.len(),
+            refinement_steps:extraction.step_checks.len(),step_checks:&extraction.step_checks,slots:&extraction.slots,mode:extraction.mode,
+            calibration_status:&extraction.output.calibration_status,output_diagnostics:extraction.output_diagnostics,
+            refinement:extraction.refinement.report(),learned_heads:extraction.diagnostics.as_ref(),
+            call_readouts:&extraction.step_readouts}
+    }
     /// Complete only this selected graph's missing edges. The prepared GPU unary
     /// vectors and Unicode metadata are shared by every assignment trial.
     fn prepare_link_cache(linker:&dre_relations::same_entity::SameEntityLinker,spans:&[(usize,usize)],indices:&BTreeMap<(usize,usize),usize>,
@@ -835,7 +677,9 @@ impl Extractor {
             let pairs=missing.iter().map(|&(a,b)|(indices[&a],indices[&b])).collect::<Vec<_>>();
             let probabilities=burn::tensor::activation::sigmoid(linker.score_prepared(prepared,&pairs))
                 .to_data().try_to_vec_as::<f32>().map_err(|e|ExtractError::Output(e.to_string()))?;
-            checked_probabilities(&probabilities)?;
+            if probabilities.iter().any(|p|!p.is_finite()||!(0.0..=1.0).contains(p)) {
+                return Err(ExtractError::Output("nonfinite or out-of-domain learned link probability".into()));
+            }
             for (pair,p) in missing.into_iter().zip(probabilities){
                 cache.probabilities.insert(pair,p);
                 if p>=0.5{cache.positive.entry(pair.0).or_default().push(pair.1);cache.positive.entry(pair.1).or_default().push(pair.0);}
@@ -862,90 +706,22 @@ impl Extractor {
                 if let Some(&b)=indices.get(other){if a<b{pairs.push((a,b));}}
             }
         }
-        if capture{for a in 0..spans.len(){for b in a+1..spans.len(){links.push((a,b,cache.probabilities[&(spans[a],spans[b])]));}}}
+        if capture{for a in 0..spans.len(){for b in a+1..spans.len(){
+            if let Some(&p)=cache.probabilities.get(&(spans[a],spans[b])) {links.push((a,b,p));}
+        }}}
         let components=dre_relations::connected_components(spans.len(),pairs);
         let mut ids=BTreeMap::new();
         let groups=components.into_iter().map(|component|{let next=ids.len();*ids.entry(component).or_insert(next)}).collect();
         Ok((groups,links))
     }
-    /// Prepare only duplicate pairs queried by the current induced graph, never
-    /// full-inventory component buckets. Each tuple's unary projection is cached.
-    fn prepare_duplicate_cache(&self,source:&Tensor<3>,frame:&TripletStep,inventory:&Inventory,
-        selected:&[usize],endpoints:&[[usize;2]],groups:&[usize],text:&SourceText,offsets:&[(usize,usize)],
-        cache:&mut DuplicateCache)->Result<(),ExtractError>{
-        let mut buckets=BTreeMap::<_,Vec<usize>>::new();
-        for (local,&global) in selected.iter().enumerate(){
-            let ends=endpoints[local];let fact=&inventory.facts[global];
-            buckets.entry((fact.relation,groups[ends[0]],groups[ends[1]])).or_default().push(global);
-        }
-        let mut pairs=Vec::new();
-        for bucket in buckets.into_values(){for (position,&a) in bucket.iter().enumerate(){for &b in &bucket[position+1..]{
-            let pair=if a<b{(a,b)}else{(b,a)};
-            if cache.probabilities.contains_key(&pair){continue;}
-            let x=&inventory.facts[a];let y=&inventory.facts[b];
-            if (x.subject,x.object)==(y.subject,y.object){cache.probabilities.insert(pair,1.0);}
-            else{pairs.push(pair);}
-        }}}
-        if pairs.is_empty(){return Ok(());}
-        let touched=pairs.iter().flat_map(|&(a,b)|[a,b]).collect::<BTreeSet<_>>();
-        let unseen=touched.iter().copied().filter(|i|!cache.rows.contains_key(i)).collect::<Vec<_>>();
-        if !unseen.is_empty(){
-            let rows=extraction_duplicate_rows(text,offsets,unseen.iter().map(|&index|{
-                let fact=&inventory.facts[index];(fact.query,[fact.subject,fact.object])
-            }))?;
-            let relation=Tensor::<2>::from_data(TensorData::new(unseen.iter().flat_map(|&i|inventory.facts[i].distribution.iter().copied()).collect::<Vec<_>>(),
-                [unseen.len(),frame.relations.dims()[0]]),&self.device);
-            let base=terminal_duplicate_base(source.clone(),frame.hidden.clone(),&rows,relation,frame.relations.clone()).detach();
-            let bank=cache.banks.len();
-            cache.banks.push(self.model.duplicate_fact_detector.prepare(base));
-            for (row,&global) in unseen.iter().enumerate(){cache.rows.insert(global,(bank,row));}
-        }
-        let mut bank_rows=BTreeMap::<usize,Vec<(usize,usize)>>::new();
-        for global in touched{let (bank,row)=cache.rows[&global];bank_rows.entry(bank).or_default().push((global,row));}
-        let mut encoded=Vec::with_capacity(bank_rows.len());let mut local=BTreeMap::new();let mut locations=Vec::new();
-        for (bank,rows) in bank_rows {
-            let index=Tensor::<1,Int>::from_data(TensorData::new(rows.iter().map(|&(_,row)|row as i32).collect::<Vec<_>>(),[rows.len()]),&self.device);
-            encoded.push(cache.banks[bank].clone().select(0,index));
-            for (global,_) in rows {
-                local.insert(global,locations.len());let fact=&inventory.facts[global];
-                locations.push(FactLocation{document:0,subject:fact.subject,object:fact.object,
-                    relation:fact.relation,document_bytes:text.as_str().len(),source_index:fact.query});
-            }
-        }
-        let encoded=if encoded.len()==1{encoded.pop().unwrap()}else{Tensor::cat(encoded,0)};
-        let local_pairs=pairs.iter().map(|&(a,b)|(local[&a],local[&b])).collect::<Vec<_>>();
-        let index=|role:usize|Tensor::<1,Int>::from_data(TensorData::new(local_pairs.iter()
-            .map(|pair|if role==0{pair.0 as i32}else{pair.1 as i32}).collect::<Vec<_>>(),[pairs.len()]),&self.device);
-        let probabilities=burn::tensor::activation::sigmoid(self.model.duplicate_fact_detector.forward_prepared(encoded,index(0),index(1),
-            duplicate_geometry(&locations,&local_pairs,&self.device))).to_data().try_to_vec_as::<f32>()
-            .map_err(|e|ExtractError::Output(e.to_string()))?;
-        checked_probabilities(&probabilities)?;
-        for (pair,p) in pairs.into_iter().zip(probabilities){cache.probabilities.insert(pair,p);}
-        Ok(())
-    }
-    /// Consume prepared values in exactly the original bucket and pair order.
-    fn duplicate_final(&self,facts:&[&FinalFact],endpoints:&[[usize;2]],groups:&[usize],
-        indices:&[usize],cache:&BTreeMap<(usize,usize),f32>)->Result<Vec<(usize,usize,f32)>,ExtractError>{
-        let mut links=Vec::new();let mut buckets=BTreeMap::<_,Vec<usize>>::new();
-        for (i,fact) in facts.iter().enumerate(){buckets.entry((fact.relation,groups[endpoints[i][0]],groups[endpoints[i][1]])).or_default().push(i);}
-        for bucket in buckets.into_values(){for (position,&a) in bucket.iter().enumerate(){for &b in &bucket[position+1..]{
-            let x=facts[a];let y=facts[b];
-            if (x.subject,x.object)==(y.subject,y.object){return Ok(vec![(a,b,1.0)]);}
-            let key=if indices[a]<indices[b]{(indices[a],indices[b])}else{(indices[b],indices[a])};
-            let p=*cache.get(&key).ok_or_else(||ExtractError::Output("missing prepared learned duplicate check".into()))?;
-            if p>=0.5{return Ok(vec![(a,b,p)]);}links.push((a,b,p));
-        }}}
-        Ok(links)
-    }
-    /// Ontology/document constraints, learned linking and the duplicate rule over the candidate
-    /// facts, which are ranked by inclusion probability and cut at the size of largest expected F1
-    /// under `count_law` and their joint probabilities by count (design §24.3; `selection::select`).
-    fn project_final(&self,source:&SourceText,offsets:&[(usize,usize)],features:&Tensor<3>,frame:&TripletStep,
-        inventory:&Inventory,count_law:&[f64],provided:Option<&[EntityMentions]>,
-        supplied_facts:Option<&[dre_relations::factor_constraints::EntityFacts]>,
-        solver:&dre_relations::factor_constraints::ConstraintSolver,
-        link_cache:&mut EntityLinkCache,duplicate_cache:&mut DuplicateCache)->Result<(selection::Selection,Vec<bool>),ExtractError>{
+    /// Unary ontology legality of every pooled fact and the output choice under the document
+    /// rules (`selection::select`) over the pooled samples' size joint.
+    #[allow(clippy::too_many_arguments)]
+    fn project(&self,source:&SourceText,offsets:&[(usize,usize)],features:&Tensor<3>,pooled:&Pooled,
+        provided:Option<&[EntityMentions]>,supplied_facts:Option<&[dre_relations::factor_constraints::EntityFacts]>,
+        solver:&dre_relations::factor_constraints::ConstraintSolver,link_cache:&mut EntityLinkCache)->Result<(selection::Selection,Vec<bool>),ExtractError>{
         use dre_relations::factor_constraints::{ConstraintSlot,EntityFacts,TypeProvenance,SolverLimits};
+        let inventory=&pooled.inventory;
         let unknown=|id:String|EntityFacts{id,canonical_id:None,types:Vec::new(),provenance:TypeProvenance::Unknown,types_complete:false};
         let supplied_spans:BTreeMap<_,_>=provided.into_iter().flatten().enumerate().flat_map(|(i,entity)|
             entity.mentions.iter().map(move |span|((span.start_byte,span.end_byte),i))).collect();
@@ -963,8 +739,7 @@ impl Extractor {
         let mut identities=BTreeMap::new();
         let entity_keys=entities.iter().map(|entity|{let key=entity.canonical_id.as_deref().unwrap_or(&entity.id);
             let next=identities.len();*identities.entry(key).or_insert(next)}).collect::<Vec<_>>();
-        // Unobserved aliases can connect any proposed endpoints. Preserve the
-        // conservative search components and subset-specific CPU constraints.
+        // Unobserved aliases can connect any proposed endpoints: proposed mode is one component.
         let keys=slots.iter().map(|slot|if provided.is_some()&&slot.subject<entities.len()&&slot.object<entities.len(){
             vec![entity_keys[slot.subject],entity_keys[slot.object]]}else{vec![0]}).collect::<Vec<_>>();
         let limits=SolverLimits{max_component_slots:self.config.guidance.max_component_slots,
@@ -976,11 +751,7 @@ impl Extractor {
         }else{None};
         let active_entities=(0..2*inventory.facts.len()).map(|i|unknown(format!("mention_{i}"))).collect::<Vec<_>>();
         let provided_identity=(0..entities.len()).collect::<Vec<_>>();
-        let selection=selection::select(inventory,count_law,&legal,&keys,limits,|selected|{
-            let mut exact=BTreeSet::new();
-            for &i in selected{let fact=&inventory.facts[i];
-                if !exact.insert((fact.subject,fact.relation,fact.object)){return Ok(false);}
-            }
+        let selection=selection::select(&pooled.law,&legal,&keys,limits,|selected|{
             let mentions=selected.iter().flat_map(|&i|inventory.endpoints[i]).collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>();
             let mention_indices=mentions.iter().enumerate().map(|(local,&global)|(global,local)).collect::<BTreeMap<_,_>>();
             let spans=mentions.iter().map(|&i|inventory.mentions[i]).collect::<Vec<_>>();
@@ -992,30 +763,9 @@ impl Extractor {
                 subject:if provided.is_some(){groups[ends[0]]}else{ends[0]},
                 object:if provided.is_some(){groups[ends[1]]}else{ends[1]}}).collect::<Vec<_>>();
             let labels=selected.iter().map(|&i|inventory.facts[i].relation).collect::<Vec<_>>();
-            let facts=selected.iter().map(|&i|&inventory.facts[i]).collect::<Vec<_>>();
             let entity_facts=if provided.is_some(){entities.as_slice()}else{&active_entities[..spans.len()]};
-            if !solver.validate_assignments(&active_slots,entity_facts,identity,&labels).map_err(ExtractError::Output)?{return Ok(false);}
-            self.prepare_duplicate_cache(features,frame,inventory,selected,&endpoints,&groups,source,offsets,duplicate_cache)?;
-            let duplicates=self.duplicate_final(&facts,&endpoints,&groups,selected,&duplicate_cache.probabilities)?;
-            Ok(!duplicates.iter().any(|&(_,_,p)|p>=0.5))
+            solver.validate_assignments(&active_slots,entity_facts,identity,&labels).map_err(ExtractError::Output)
         })?;
         Ok((selection,legal))
     }
-}
-fn checked_probabilities(values:&[f32])->Result<(),ExtractError>{
-    if values.iter().any(|p|!p.is_finite()||!(0.0..=1.0).contains(p)) {
-        return Err(ExtractError::Output("nonfinite or out-of-domain learned terminal probability".into()));
-    }Ok(())
-}
-
-/// Preserve the circuit readout exactly except for counted roundoff excursions
-/// outside probability bounds. This is not a distribution renormalizer.
-fn bounded_probability_readout(mut values:Vec<f32>)->Result<(Vec<f32>,u64),ExtractError>{
-    let mut clamps=0;
-    for value in &mut values {
-        let (bounded,clamped)=probability_with_roundoff(f64::from(*value))
-            .map_err(|error|ExtractError::Output(format!("circuit marginal probability: {error}")))?;
-        *value=bounded as f32;clamps+=u64::from(clamped);
-    }
-    Ok((values,clamps))
 }

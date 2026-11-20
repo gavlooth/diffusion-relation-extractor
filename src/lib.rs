@@ -1,7 +1,7 @@
 //! Source-anchored extraction with one whole-triplet diffusion model.
 pub mod config;
 pub mod data;
-pub(crate) mod counted;
+pub(crate) mod reverse;
 pub mod eval;
 pub mod extract;
 pub mod guidance;
