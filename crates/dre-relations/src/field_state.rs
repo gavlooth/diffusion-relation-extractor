@@ -1,12 +1,13 @@
-//! Soft-masked annotation state on canonical source-boundary supports
-//! (docs/soft_masked_diffusion_design.md §B1, §B2, §B6).
+//! Soft-masked annotation state on canonical source-boundary supports (plan §A2, §A4) and its
+//! chain evidence.
 use std::{collections::BTreeMap, sync::Arc};
 use burn::prelude::*;
 use burn::tensor::IndexingUpdateOp;
+use crate::chain_circuit::{ChainDocument,ChainEvidence,FieldEvidence,FieldMarginals,HeldRows};
 use crate::joint_circuit::RelationDomains;
 use crate::plan::{Slot, SlotPlan, SlotTensors, boolean, float, int};
 use crate::pointer::{PointerEndpoint, SourcePointerContext, position_features};
-use crate::triplet_head::SoftMask;
+use crate::triplet_head::{SoftMask,TripletStep};
 
 #[derive(Debug, Clone)]
 pub struct FieldAssignment { pub relation: usize, pub endpoints: [PointerEndpoint; 4] }
@@ -46,8 +47,6 @@ pub struct FieldReference {
     width: usize,
     classes: usize,
     maximum: usize,
-    /// H049 phase-2 calls: slots that carry a state. `None`: every real slot does.
-    materialised: Option<Arc<Vec<bool>>>,
 }
 impl FieldReference {
     /// Keep the symmetric, nonempty document-local source graph unchanged.
@@ -137,44 +136,8 @@ impl FieldReference {
             positions:float(positions,[batch,queries,hidden],&device),graph_reverse_offsets:graph_offsets.clone(),
             graph_reverse_edges:graph_edges.clone(),graph_offsets,graph_edges,inactive_indices:int(inactive_indices,[batch,queries,1],&device),
             legal:boolean(legal,[batch,queries,maximum],&device),counts:float(counts,[batch,queries,1],&device),
-            batch,queries,width,classes,maximum,materialised:None })
+            batch,queries,width,classes,maximum })
     }
-    /// H049 (design §23): unmaterialised slots read the materialised slots of their document
-    /// and themselves; materialised slots read materialised slots only, so their outputs equal
-    /// a call without the unmaterialised rows. Unmaterialised rows must hold the hidden state.
-    /// The graph is not symmetric, so its transpose is built for the key/value backward.
-    pub fn with_materialised(&self,materialised:Vec<bool>)->Result<Self,String> {
-        let owners=self.batch*self.queries;
-        if materialised.len()!=owners {return Err("materialised flags need one entry per owner".into());}
-        let device=self.graph_offsets.device();
-        let mut offsets=Vec::with_capacity(owners+1);let mut edges=Vec::new();offsets.push(0);
-        for owner in 0..owners {
-            match self.owners[owner] {
-                Some(slot)=>{
-                    let row=owner/self.queries;
-                    edges.extend((row*self.queries..(row+1)*self.queries).filter(|&other|materialised[other]
-                        &&self.owners[other].is_some_and(|peer|peer.document==slot.document)).map(|other|other as i32));
-                    if !materialised[owner] {edges.push(owner as i32);}
-                }
-                None=>edges.push(owner as i32),
-            }
-            offsets.push(edges.len() as i32);
-        }
-        let count=edges.len();
-        let mut reverse_offsets=vec![0i32;owners+1];
-        for &key in &edges {reverse_offsets[key as usize+1]+=1;}
-        for owner in 0..owners {reverse_offsets[owner+1]+=reverse_offsets[owner];}
-        let mut next=reverse_offsets[..owners].to_vec();let mut reverse_edges=vec![0i32;count];
-        for query in 0..owners {
-            for &key in &edges[offsets[query] as usize..offsets[query+1] as usize] {
-                reverse_edges[next[key as usize] as usize]=query as i32;next[key as usize]+=1;
-            }
-        }
-        Ok(Self {graph_offsets:int(offsets,[owners+1],&device),graph_edges:int(edges,[count],&device),
-            graph_reverse_offsets:int(reverse_offsets,[owners+1],&device),graph_reverse_edges:int(reverse_edges,[count],&device),
-            materialised:Some(Arc::new(materialised)),..self.clone()})
-    }
-    pub fn materialised(&self)->Option<&[bool]> { self.materialised.as_deref().map(Vec::as_slice) }
     pub fn positions(&self)->Tensor<3> { self.positions.clone() }
     pub fn detached_for(&self,autodiff:bool)->Self {
         let mut result=self.clone();
@@ -229,26 +192,31 @@ fn convert3(value:Tensor<3>,autodiff:bool)->Tensor<3> {
     if autodiff { value.inner().autodiff().detach() } else { value.inner().detach() }
 }
 
-/// Every field of a real slot is revealed with one canonical value or hidden (design §B1).
+/// Every field of a real slot is revealed with one canonical value or hidden (plan §A2, §A4).
 /// Supplied fields are revealed and fixed: never targets, never re-masked. Hidden fields are
 /// seen by the denoiser through the soft mask of the previous prediction; revealed fields are
-/// the circuit's exact hard evidence (§B2). Field order: R, subject start, subject end,
-/// object start, object end. Endpoint values are canonical indices of `FieldReference`
-/// (boundaries, positive NONE, then inactive ⊥); a revealed ⊥ means the slot is EMPTY.
+/// the chain's exact evidence. Field order: R, subject start, subject end, object start, object
+/// end. Endpoint values are canonical indices of `FieldReference` (boundaries, positive NONE,
+/// then inactive ⊥); a revealed EMPTY or ⊥ means the chain stopped at or before that slot.
+/// Every revealed predicted field keeps the ψ row of the last call at which it was hidden (its
+/// held row, plan §A4 step 5) and the soft-mask row of that call.
 #[derive(Debug,Clone)]
 pub struct MaskedState {
     pub no_relation:usize,
     labels:usize,
     reference:FieldReference,
     relation_supports:Arc<Vec<Arc<Vec<usize>>>>,
-    /// Predicted reveals (training: gold; extraction: model draws).
+    /// Predicted reveals (training: gold or the model's own draws; extraction: model draws).
     revealed:Vec<[Option<usize>;5]>,
     supplied:Vec<[Option<usize>;5]>,
-    /// Hard conditioning of the circuit: revealed and supplied values with a revealed ⊥
-    /// endpoint folded into relation EMPTY (EMPTY implies every endpoint is ⊥).
+    /// Revealed and supplied values with a revealed ⊥ endpoint folded into relation EMPTY
+    /// (EMPTY implies every endpoint is ⊥).
     conditioning:Vec<[Option<usize>;5]>,
-    rows:Vec<bool>,
     soft_mask:Option<SoftMask>,
+    /// Held log ψ rows `[B,Q,R]` and `[B,Q,T+1]` per endpoint, and which fields have one.
+    held_relation:Option<Tensor<3>>,
+    held_endpoints:Option<[Tensor<3>;4]>,
+    held:Vec<[bool;5]>,
 }
 
 impl MaskedState {
@@ -265,7 +233,8 @@ impl MaskedState {
             supports.push(support);
         }
         let mut state=Self {no_relation,labels,reference:reference.clone(),relation_supports:Arc::new(supports),
-            revealed:vec![[None;5];owners],supplied:vec![[None;5];owners],conditioning:vec![[None;5];owners],rows:vec![false;owners],soft_mask:None};
+            revealed:vec![[None;5];owners],supplied:vec![[None;5];owners],conditioning:vec![[None;5];owners],soft_mask:None,
+            held_relation:None,held_endpoints:None,held:vec![[false;5];owners]};
         state.refresh();Ok(state)
     }
     /// Hidden state with the fields flagged in `reveal` revealed at their canonical value in
@@ -364,24 +333,6 @@ impl MaskedState {
         }}
         self.refresh();Ok(self)
     }
-    /// The same documents' state on another set of their slots. `rows[owner]` names the owner
-    /// of `self` whose revealed values and soft mask continue at `owner` of `target`; `None`
-    /// keeps `target`'s own state. A carried slot keeps its document and logical ID.
-    pub fn carried(&self,mut target:Self,rows:&[Option<usize>])->Result<Self,String> {
-        if rows.len()!=target.owners()||self.labels!=target.labels||self.no_relation!=target.no_relation { return Err("carried state shape mismatch".into()); }
-        if self.supplied.iter().chain(&target.supplied).flatten().any(Option::is_some) { return Err("supplied slot fields cannot move between slot sets".into()); }
-        for (owner,row) in rows.iter().enumerate() { if let Some(old)=*row {
-            if old>=self.owners()||self.reference.logical_slot(old).is_none()
-                ||self.reference.logical_slot(old)!=target.reference.logical_slot(owner)
-                ||self.reference.owner_documents[old]!=target.reference.owner_documents[owner] {
-                return Err("a carried slot keeps its document and logical ID".into());
-            }
-            if self.relation_supports[old]!=target.relation_supports[owner] { return Err("a carried slot keeps its relation support".into()); }
-            target.revealed[owner]=self.revealed[old];
-        }}
-        if let Some(mask)=&self.soft_mask { target.soft_mask=Some(mask.carried(rows,target.reference.batch,target.reference.queries)); }
-        target.refresh();Ok(target)
-    }
     /// One owner's hard conditioning with `change = (field, value)` applied (`None` hides the
     /// field): revealed and supplied values, a revealed ⊥ endpoint folded into relation EMPTY,
     /// and EMPTY implying every endpoint.
@@ -393,45 +344,78 @@ impl MaskedState {
     }
     fn refresh(&mut self) {
         for owner in 0..self.owners() { self.conditioning[owner]=self.owner_conditioning(owner,None); }
-        // Rows (design §B6): below the upper count limit, with a revealed field or a soft mask,
-        // closed to the logical prefix 0..M the count node reads.
-        let mut prefix=BTreeMap::<usize,usize>::new();
-        for owner in 0..self.owners() {
-            let Some(slot)=self.reference.owners[owner] else { continue; };
-            let document=self.reference.owner_documents[owner];
-            let present=self.soft_mask.as_ref().is_some_and(|mask|mask.present[owner])||self.conditioning[owner].iter().any(Option::is_some);
-            let (_,upper)=self.count_limits(slot.row,slot.document);
-            if present&&upper.is_none_or(|upper|slot.logical_id<upper) {
-                let end=prefix.entry(document).or_insert(0);*end=(*end).max(slot.logical_id+1);
-            }
-        }
-        for owner in 0..self.owners() {
-            self.rows[owner]=self.reference.owners[owner].is_some_and(|slot|
-                prefix.get(&self.reference.owner_documents[owner]).is_some_and(|&end|slot.logical_id<end));
-        }
     }
     /// Predicted reveals per owner; supplied fields excluded.
     pub fn revealed_indices(&self)->&[[Option<usize>;5]] { &self.revealed }
     pub fn supplied_indices(&self)->&[[Option<usize>;5]] { &self.supplied }
-    /// Revealed and supplied values as the circuit conditions on them; `None` when nothing is.
-    pub fn canonical_conditioning(&self)->Option<&[[Option<usize>;5]]> {
-        self.conditioning.iter().any(|fields|fields.iter().any(Option::is_some)).then_some(self.conditioning.as_slice())
+    /// The first chain position of `document` revealed EMPTY (a revealed EMPTY relation or ⊥
+    /// endpoint): the chain stopped at or before it, so it and every later slot are ∅ (END is
+    /// absorbing, plan §A4 step 8). `None`: no such slot.
+    pub fn implied_empty_from(&self,document:&ChainDocument)->Option<usize> {
+        let queries=self.reference.queries;
+        document.slots.iter().position(|&slot|self.conditioning[document.row*queries+slot][0]==Some(self.no_relation))
     }
-    /// Count evidence of one document (design §A9): C in `lower..=upper`, with `lower` one past
-    /// the highest slot revealed positive and `upper` the lowest slot revealed EMPTY (`None`: no
-    /// such slot). Supplied fields count as revealed.
-    pub fn count_limits(&self,row:usize,document:usize)->(usize,Option<usize>) {
-        let (mut lower,mut upper)=(0,None::<usize>);
-        for owner in 0..self.owners() {
-            let Some(slot)=self.reference.owners[owner].filter(|slot|slot.row==row&&slot.document==document) else { continue; };
-            let values=&self.conditioning[owner];
-            if values[0]==Some(self.no_relation) { upper=Some(upper.map_or(slot.logical_id,|upper|upper.min(slot.logical_id))); }
-            else if values.iter().any(Option::is_some) { lower=lower.max(slot.logical_id+1); }
-        }
-        (lower,upper)
+    /// The chain evidence of every document, in `documents`' order (`ChainCall::documents()`):
+    /// revealed and supplied positive values as value sets (a raw boundary's alias tokens, NONE
+    /// at the source width), a revealed EMPTY or ⊥ as "stopped by" that slot, any revealed
+    /// positive field as "continues through" its slot. Absence and gap constraints are added by
+    /// the caller.
+    pub fn to_chain_evidence(&self,documents:&[ChainDocument])->Vec<ChainEvidence> {
+        let queries=self.reference.queries;
+        documents.iter().map(|document|{
+            let mut evidence=ChainEvidence::hidden(document.slots.len());
+            for (position,&slot) in document.slots.iter().enumerate() {
+                let owner=document.row*queries+slot;let values=&self.conditioning[owner];
+                if values[0]==Some(self.no_relation) {
+                    evidence.stopped_by=Some(evidence.stopped_by.map_or(position,|first|first.min(position)));
+                    continue;
+                }
+                for (field,value) in values.iter().enumerate() {
+                    let Some(value)=*value else { continue; };
+                    let tokens=if field==0 {vec![value]} else {
+                        let mut tokens=self.reference.aliases(owner,value).iter().map(|alias|alias.token).collect::<Vec<_>>();
+                        tokens.sort_unstable();tokens.dedup();tokens
+                    };
+                    evidence.fields[position][field]=FieldEvidence::Values(tokens);
+                    evidence.continues_through=Some(evidence.continues_through.map_or(position,|last|last.max(position)));
+                }
+            }
+            evidence
+        }).collect()
     }
-    /// Owners that get a denoiser row at this call (design §B6), a logical prefix per document.
-    pub fn rows(&self)->&[bool] { &self.rows }
+    /// Store this call's outputs (plan §A4 steps 5 and 9): every hidden field's ψ row becomes
+    /// its held row, and the next soft mask is this call's marginals with every revealed
+    /// field's row held from the call at which it was last hidden.
+    pub fn record_call(&mut self,step:&TripletStep,marginals:&FieldMarginals) {
+        let [batch,queries]=[self.reference.batch,self.reference.queries];let owners=batch*queries;
+        let device=step.hidden.device();
+        let hidden=(0..owners).map(|owner|std::array::from_fn::<bool,5,_>(|field|self.value(owner,field).is_none())).collect::<Vec<_>>();
+        let flags=|field:usize|boolean(hidden.iter().map(|fields|fields[field]).collect(),[batch,queries,1],&device);
+        let detach=|value:Tensor<3>|value.inner();
+        let relation=detach(step.heads.relation_log_potential.clone());
+        let endpoints=step.heads.endpoint_log_potential.clone().map(detach);
+        let keep=|new:Tensor<3>,old:Option<Tensor<3>>,field:usize|match old {
+            Some(old)=>old.mask_where(flags(field).inner().expand(new.dims()),new),
+            None=>new,
+        };
+        self.held_relation=Some(keep(relation,self.held_relation.take(),0));
+        let old=self.held_endpoints.take();
+        self.held_endpoints=Some(std::array::from_fn(|field|keep(endpoints[field].clone(),old.as_ref().map(|old|old[field].clone()),field+1)));
+        for (held,hidden) in self.held.iter_mut().zip(&hidden) { for field in 0..5 { held[field]|=hidden[field]; } }
+        let next=step.soft_mask(marginals);
+        let hold=hidden.iter().map(|fields|fields.map(|hidden|!hidden)).collect::<Vec<_>>();
+        self.soft_mask=Some(match &self.soft_mask {Some(previous)=>next.held(previous,&hold),None=>next});
+    }
+    /// Held ψ rows of the revealed predicted fields (never supplied ones), per document in
+    /// `documents`' order; `None` before the first recorded call.
+    pub fn held_rows(&self,documents:&[ChainDocument])->Option<HeldRows> {
+        let queries=self.reference.queries;
+        Some(HeldRows {relation:self.held_relation.clone()?,endpoints:self.held_endpoints.clone()?,
+            held:documents.iter().map(|document|document.slots.iter().map(|&slot|{
+                let owner=document.row*queries+slot;
+                std::array::from_fn(|field|self.held[owner][field]&&self.revealed[owner][field].is_some())
+            }).collect()).collect()})
+    }
     fn device(&self)->Device { self.reference.positions.device() }
     fn value_tensor(&self,values:&[[Option<usize>;5]])->(Tensor<3,Int>,Tensor<3,Bool>) {
         let [batch,queries]=[self.reference.batch,self.reference.queries];let device=self.device();
@@ -442,27 +426,6 @@ impl MaskedState {
     pub fn revealed_mask(&self)->Tensor<3,Bool> {
         let values=(0..self.owners()).map(|owner|std::array::from_fn(|field|self.value(owner,field))).collect::<Vec<_>>();
         self.value_tensor(&values).1
-    }
-    /// Exact hard evidence of the revealed and supplied fields (design §B2.1): relation
-    /// `[B,Q,R]` and canonical endpoint `[B,Q,4,N]` log weights, 0 at the revealed value and
-    /// -∞ elsewhere, 0 everywhere for hidden fields. A revealed active endpoint excludes EMPTY.
-    pub fn hard_evidence(&self)->(Tensor<3>,Tensor<4>) {
-        let [batch,queries]=[self.reference.batch,self.reference.queries];let (labels,maximum)=(self.labels,self.reference.maximum);
-        let device=self.device();
-        let (values,known)=self.value_tensor(&self.conditioning);
-        let relation_value=values.clone().slice([0..batch,0..queries,0..1]);
-        let relation_known=known.clone().slice([0..batch,0..queries,0..1]);
-        let other=Tensor::<1,Int>::arange(0..labels as i64,&device).reshape([1,1,labels]).not_equal(relation_value);
-        let relation=Tensor::<3>::zeros([batch,queries,labels],&device)
-            .mask_fill(other.bool_and(relation_known.expand([batch,queries,labels])),f32::NEG_INFINITY);
-        let active=known.clone().slice([0..batch,0..queries,1..5]).any_dim(2);
-        let empty=relation.clone().slice([0..batch,0..queries,self.no_relation..self.no_relation+1]).mask_fill(active,f32::NEG_INFINITY);
-        let relation=relation.slice_assign([0..batch,0..queries,self.no_relation..self.no_relation+1],empty);
-        let endpoint_other=Tensor::<1,Int>::arange(0..maximum as i64,&device).reshape([1,1,1,maximum])
-            .not_equal(values.slice([0..batch,0..queries,1..5]).unsqueeze_dim::<4>(3));
-        let endpoint=Tensor::<4>::zeros([batch,queries,4,maximum],&device).mask_fill(endpoint_other
-            .bool_and(known.slice([0..batch,0..queries,1..5]).unsqueeze_dim::<4>(3).expand([batch,queries,4,maximum])),f32::NEG_INFINITY);
-        (relation,endpoint)
     }
     /// Value embedding inputs of revealed and supplied fields (design §B1), zero for hidden ones:
     /// relation one-hot `[B,Q,R]`, each endpoint's token `[B,Q,T+1]` and byte `[B,Q,4,C]` mass
@@ -490,6 +453,8 @@ impl MaskedState {
         let mut result=self.clone();
         result.reference=self.reference.detached_for(autodiff);
         result.soft_mask=self.soft_mask.as_ref().map(|mask|mask.for_device(autodiff));
+        result.held_relation=self.held_relation.clone().map(|rows|convert3(rows,autodiff));
+        result.held_endpoints=self.held_endpoints.clone().map(|rows|rows.map(|rows|convert3(rows,autodiff)));
         result
     }
 }
@@ -525,34 +490,38 @@ mod tests {
         assert_eq!(reference.canonical_index(0,PointerEndpoint {token:0,byte_offset:1}),reference.canonical_index(0,PointerEndpoint {token:1,byte_offset:1}));
     }
 
-    /// T8 (state part): count limits from revealed relations and endpoints, ⊥ folded into EMPTY,
-    /// rows a prefix below the upper limit that never reads gold beyond the revealed fields.
+    /// Chain evidence: revealed positive values as alias-token sets, a revealed ⊥ folded into
+    /// EMPTY as "stopped by", any revealed positive field as "continues through"; contradictions
+    /// rejected; the gold count never enters.
     #[test]
-    fn count_limits_and_rows_follow_revealed_fields_only() {
+    fn chain_evidence_follows_revealed_fields_only() {
         let device=Device::ndarray();let (plan,domains,reference,assignments,_)=fixture(&device);
+        let documents=[ChainDocument {row:0,slots:vec![0,1]},ChainDocument {row:1,slots:vec![0]}];
         let mut state=MaskedState::hidden(&plan,&domains,&reference,5,4).unwrap();
-        assert_eq!(state.count_limits(0,0),(0,None));assert_eq!(state.rows(),[false;4]);
-        assert!(state.canonical_conditioning().is_none());
-        // Slot 1 of row 0: a revealed active endpoint means C > 1.
+        assert!(state.to_chain_evidence(&documents).iter().zip([2,1]).all(|(evidence,slots)|*evidence==ChainEvidence::hidden(slots)));
+        // Slot 1 of row 0: a revealed active endpoint (byte 1, aliases in tokens 0 and 1).
         let value=state.canonical_assignment(1,assignments[1].as_ref().unwrap()).unwrap();
         state.reveal(1,2,value[2]).unwrap();
-        assert_eq!(state.count_limits(0,0),(2,None));assert_eq!(state.rows(),[true,true,false,false]);
-        assert_eq!(state.canonical_conditioning().unwrap()[1],[None,None,Some(value[2]),None,None]);
+        let evidence=state.to_chain_evidence(&documents);
+        assert_eq!(evidence[0].continues_through,Some(1));assert_eq!(evidence[0].stopped_by,None);
+        assert_eq!(evidence[0].fields[1][2],FieldEvidence::Values(vec![0,1]));
+        assert_eq!(evidence[1],ChainEvidence::hidden(1));
         // Contradictions with the owner's revealed fields are rejected and leave it unchanged.
         assert!(state.reveal(1,0,4).is_err());assert!(state.reveal(1,1,reference.inactive_index(1)).is_err());
         assert_eq!(state.revealed_indices()[1],[None,None,Some(value[2]),None,None]);
         state.remask(1,2).unwrap();
-        // A revealed ⊥ at slot 0 is EMPTY: C ≤ 0, no rows, conditioning folds it into relation EMPTY.
+        // A revealed ⊥ at slot 0 is EMPTY: stopped by slot 0, which implies the whole tail.
         state.reveal(0,3,reference.inactive_index(0)).unwrap();
-        assert_eq!(state.count_limits(0,0),(0,Some(0)));assert_eq!(state.rows(),[false;4]);
-        assert_eq!(state.canonical_conditioning().unwrap()[0],[Some(4),None,None,None,None]);
-        let (relation,endpoint)=state.hard_evidence();
-        assert_eq!(values(relation)[..5],[f32::NEG_INFINITY,f32::NEG_INFINITY,f32::NEG_INFINITY,f32::NEG_INFINITY,0.0]);
-        assert!(values(endpoint).iter().all(|&value|value==0.0));
-        // The gold count (two facts in row 0) never enters: the same reveals give the same rows.
-        let revealed=MaskedState::revealed(&plan,&domains,&reference,5,4,&assignments,&[[false,false,true,false,false],[false;5],[false;5],[false;5]]).unwrap();
-        assert_eq!(revealed.rows(),[true,false,false,false]);assert_eq!(revealed.count_limits(0,0),(1,None));
-        assert_eq!(revealed.count_limits(1,0),(0,None));
+        let evidence=state.to_chain_evidence(&documents);
+        assert_eq!(evidence[0].stopped_by,Some(0));assert_eq!(evidence[0].continues_through,None);
+        assert_eq!(evidence[0].fields,ChainEvidence::hidden(2).fields);
+        assert_eq!(state.implied_empty_from(&documents[0]),Some(0));assert_eq!(state.implied_empty_from(&documents[1]),None);
+        // NONE is the source-width token.
+        let revealed=MaskedState::revealed(&plan,&domains,&reference,5,4,&assignments,&[[true,false,false,true,false],[false;5],[false;5],[false;5]]).unwrap();
+        let evidence=revealed.to_chain_evidence(&documents);
+        assert_eq!(evidence[0].fields[0][0],FieldEvidence::Values(vec![0]));
+        assert_eq!(evidence[0].fields[0][3],FieldEvidence::Values(vec![2]));
+        assert_eq!(evidence[0].continues_through,Some(0));
     }
 
     #[test]

@@ -29,15 +29,15 @@ pub const CIRCUIT_STEP_FLAT_FRACTION:f64=0.1;
 /// Gate head rate (S2 Table 5 "Router LR 10⁻³"), outside the global clip.
 pub const GATE_LEARNING_RATE:f64=1e-3;
 pub const PROPOSAL_RNG_POLICY:&str="document_occurrence_logical_slot_semantic_field_noise_purpose_v4";
-/// The output is the top k of the candidates by inclusion probability with the k of largest
-/// expected F1 under the count law (design §24.3); v7 emitted above a fixed inclusion threshold.
-pub const CANDIDATE_SELECTION_POLICY:&str="inclusion_probability_trajectory_mean_union_candidates_expected_f1_top_k_total160_v8";
+/// The output is each trajectory's final committed document, pooled over trajectories, with the
+/// set chosen by the exact expected-F1 maximiser from those samples (plan §A4, decision 10).
+pub const CANDIDATE_SELECTION_POLICY:&str="final_committed_documents_pooled_over_trajectories_exact_expected_f1_maximiser_v9";
 /// S1's top-3 soft mask (decision 17; S1 App. C.3, C.8), λ from the full marginal's entropy.
 pub const STATE_POLICY:&str="canonical_raw_boundary_none_revealed_or_s1_top3_soft_mask_v3";
 pub const FORWARD_POLICY:&str="independent_field_masking_continuous_t_v3";
-pub const REVERSE_POLICY:&str="joint_circuit_draw_bernoulli_reveal_leave_one_out_remask_v2";
+pub const REVERSE_POLICY:&str="chain_joint_draw_confidence_and_held_row_leave_one_out_ranking_schedule_width_lowest_delta_commits_v3";
 pub const COMPLETION_POLICY:&str="exact_subsequence_posterior_alignment_and_alternatives_v3";
-pub const REPORT_POLICY:&str="actual_calls_fixed_document_targets_first_last_two_pass_v2";
+pub const REPORT_POLICY:&str="first_call_draws_beside_final_documents_gold_subsequence_nll_v3";
 pub const SELECTION_POLICY:&str="soft_masked_diffusion_native_validation_micro_f1_v3";
 /// Fixed execution policy, not a runtime window-size option.
 pub const LOCAL_ATTENTION_POLICY:&str="all_local_attention_fixed_radius24_v1";
@@ -141,16 +141,12 @@ pub struct GuidanceConfig {
     #[config(default = 10)]pub max_component_slots:usize,
     #[config(default = 65_536)]pub max_assignments:usize,
     #[config(default = "Some(65_536)")]pub max_total_assignments:Option<usize>,
-    /// Independent reverse trajectories averaged by the readout; each costs one twelve-call chain
-    /// (the encoder runs once). Chosen from that cost, to be re-set from the measured variance of
-    /// the averaged inclusion probabilities (`inclusion_trajectory_variance` in the call statistics).
+    /// R independent trajectories run to their final documents; a fact's probability is its
+    /// trajectory frequency; R is to be set from measured decision stability.
     #[config(default = 4)]pub readout_trajectories:usize,
     /// Decoding temperature γ on the potentials only (S2 §5, B.5: 0.1 at intermediate budgets),
     /// until the validation sweep over {0.05, 0.1, 0.3, 0.5} at K = 12 sets it.
     #[config(default = 0.1)]pub decoding_temperature:f64,
-    /// τ_δ of S2 Algorithm 3 (nats); S2 gives no single value (A.3.4, Table 12), so it is unset
-    /// until the validation sweep sets it.
-    #[config(default = "None")]pub dependence_threshold:Option<f64>,
 }
 #[derive(Config,Debug)]
 pub struct TrainConfig {
@@ -273,9 +269,6 @@ impl RelationExtractorConfig {
         if self.guidance.readout_trajectories==0{return Err(ConfigError::Train("the readout needs at least one trajectory".into()));}
         if !self.guidance.decoding_temperature.is_finite()||self.guidance.decoding_temperature<=0.0 {
             return Err(ConfigError::Train("decoding temperature must be finite and positive".into()));
-        }
-        if self.guidance.dependence_threshold.is_some_and(|threshold|!threshold.is_finite()||threshold<0.0) {
-            return Err(ConfigError::Train("dependence threshold must be finite and nonnegative".into()));
         }
         crate::schema_domain::validate_schemas(self).map_err(ConfigError::Ontology)?;
         Ok(())

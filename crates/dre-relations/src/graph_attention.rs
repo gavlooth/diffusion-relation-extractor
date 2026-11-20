@@ -1,6 +1,5 @@
-//! Production FP32 attention over CSR rows: complete same-document rows, H049 phase-2 rows (an
-//! unmaterialised slot reads the materialised slots and itself, a materialised slot only the
-//! materialised ones) and private padding self edges.
+//! Production FP32 attention over CSR rows: complete same-document rows and private padding
+//! self edges.
 //! Each hardware plane handles one slot/head, with lanes sharing channel reductions and retaining only their own channels.
 //! Backward recomputes probabilities without gathered keys/values or edge-by-channel activations.
 //! The query adjoint walks a slot's own CSR row (the keys it reads); the key/value adjoint walks

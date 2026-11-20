@@ -9,6 +9,49 @@ use crate::joint_circuit::{CircuitSamples,PreparedSharedRoot,TensorEventRole,Log
 use crate::plan::int;
 use crate::pointer::SourcePointerContext;
 
+/// Device-only stable selection, shared by final scoring and likelihood groups.
+/// Offsets include the final sentinel and preserve empty owner groups.
+#[derive(Debug,Clone)]
+pub struct CompactIndices {
+    pub indices:Tensor<1,Int>,
+    pub group_offsets:Tensor<1,Int>,
+    pub count:usize,
+}
+impl CompactIndices {
+    pub fn from_mask(mask:Tensor<2,Bool>)->Self {
+        let [groups,width]=mask.dims();let allocated=groups*width;
+        let prefix=if allocated==0 {Tensor::<1,Int>::zeros([0],&mask.device()).cast(IntDType::I32)}else{
+            crate::gpu_metadata::inclusive_scan(mask.clone().reshape([allocated]).int().cast(IntDType::I32))
+        };
+        Self::from_prefix(mask,prefix)
+    }
+    /// Reuse an existing global inclusive prefix of the flattened live mask.
+    /// Callers may retain that same prefix for sorted-group inverse maps.
+    pub fn from_prefix(mask:Tensor<2,Bool>,prefix:Tensor<1,Int>)->Self {
+        let [groups,width]=mask.dims();let device=mask.device();let allocated=groups*width;
+        assert_eq!(prefix.dims(),[allocated]);
+        let count=if allocated==0 {0}else{
+            dre_core::profile::host_readback("compact_record_count",||prefix.clone().slice([allocated-1..allocated])
+                .to_data().try_to_vec_as::<i64>()).expect("GPU compact allocation count")[0] as usize
+        };
+        let prefix=prefix.cast(IntDType::I32);
+        let offsets=if allocated==0 {Tensor::<1,Int>::zeros([groups+1],&device).cast(IntDType::I32)}else{
+            let ends=prefix.clone().reshape([groups,width]).slice([0..groups,width-1..width]).reshape([groups]);
+            Tensor::cat(vec![Tensor::<1,Int>::zeros([1],&device).cast(IntDType::I32),ends],0)
+        };
+        assert!(count<=allocated,"compact count exceeds allocation");
+        dre_core::profile::phase_values("compact_record_selection",&[allocated as f32,count as f32,groups as f32]);
+        let indices=if count==0 {Tensor::<1,Int>::zeros([0],&device).cast(IntDType::I32)}else{
+            let live=mask.reshape([allocated]);
+            // Invalid prefix destinations may be -1; masked lanes are skipped
+            // before any address read/write. Live destinations are unique.
+            crate::gpu_metadata::masked_unique_scatter(prefix-1,
+                Tensor::<1,Int>::arange(0..allocated as i64,&device).cast(IntDType::I32),live,count,0)
+        };
+        Self{indices,group_offsets:offsets,count}
+    }
+}
+
 /// Planning budget for conditional-byte working arrays, independent of the
 /// circuit's alias/state tile size. Small byte alphabets batch many addresses.
 fn byte_tile_rows(classes: usize) -> usize {
@@ -146,7 +189,7 @@ impl GpuByteProjection {
             .bool_and(fields.clone().greater_equal_elem(0)).bool_and(fields.clone().lower_elem(4))
             .bool_and(tokens.clone().greater_equal_elem(0)).bool_and(tokens.clone().lower_elem(width as i64))
             .bool_and(bytes.clone().greater_equal_elem(0)).bool_and(bytes.clone().lower_elem(classes as i64));
-        let selected=crate::triplet_head::CompactIndices::from_mask(live.reshape([1,count]));
+        let selected=CompactIndices::from_mask(live.reshape([1,count]));
         let live_count=selected.count;
         dre_core::profile::phase_values("byte_point_inventory",&[count as f32,live_count as f32]);
         if live_count==0 {
@@ -171,7 +214,7 @@ impl GpuByteProjection {
                 condition.clone().slice([1..live_count]).not_equal(condition.clone().slice([0..live_count-1]))],0)
         };
         let prefix=crate::gpu_metadata::inclusive_scan(first.clone().int().cast(IntDType::I32));
-        let selected=crate::triplet_head::CompactIndices::from_prefix(first.reshape([1,live_count]),prefix.clone());
+        let selected=CompactIndices::from_prefix(first.reshape([1,live_count]),prefix.clone());
         let unique_count=selected.count;
         let keys=condition.select(0,selected.indices.clone());
         let groups=prefix-1;
