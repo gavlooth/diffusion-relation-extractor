@@ -31,6 +31,7 @@ mod triplet_count;
 #[path = "leave_one_out.rs"]
 mod leave_one_out;
 pub use triplet_count::CountSlots;
+pub use leave_one_out::{Change,ConditionalScores};
 
 /// K, the number of masked-diffusion calls (owner 2026-11-16).
 pub const TRIPLET_STEPS: usize = 12;

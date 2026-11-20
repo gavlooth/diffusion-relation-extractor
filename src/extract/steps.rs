@@ -47,6 +47,18 @@ pub struct StepStatistics {
     /// fields this call's reverse step newly revealed, revealed fields it re-masked, and newly
     /// revealed fields that an earlier call had re-masked and that came back with another value.
     pub revealed_fields:u64,pub newly_revealed:u64,pub remasked:u64,pub returned_changed:u64,
+    /// Of the same: newly revealed fields that came back with the value they were re-masked with;
+    /// re-masked fields that held a positive value (relation ≠ EMPTY, endpoint ≠ ⊥); chosen
+    /// reveals of EMPTY or ⊥; chosen reveals on slots above the new upper count limit (implied
+    /// EMPTY, they leave the set and are not in `newly_revealed`).
+    #[serde(default)]
+    pub returned_same:u64,
+    #[serde(default)]
+    pub remasked_positive:u64,
+    #[serde(default)]
+    pub empty_reveals:u64,
+    #[serde(default)]
+    pub implied_reveals:u64,
     /// Dependence score δ (S2 Eq.(12), diagnostic only) of the fields this call newly revealed in
     /// its slot set: their count, the sum and the maximum of |log P(v | other revealed and newly
     /// revealed fields) − log P(v | revealed fields)| under the call's circuit.
@@ -98,7 +110,9 @@ impl RefinementDiagnostics {
                 step.count_draw+=incoming.count_draw;step.count_mean+=incoming.count_mean;
                 step.count_lower+=incoming.count_lower;step.count_upper+=incoming.count_upper;
                 step.revealed_fields+=incoming.revealed_fields;step.newly_revealed+=incoming.newly_revealed;step.remasked+=incoming.remasked;
-                step.returned_changed+=incoming.returned_changed;
+                step.returned_changed+=incoming.returned_changed;step.returned_same+=incoming.returned_same;
+                step.remasked_positive+=incoming.remasked_positive;step.empty_reveals+=incoming.empty_reveals;
+                step.implied_reveals+=incoming.implied_reveals;
                 step.dependence_fields+=incoming.dependence_fields;step.dependence_sum+=incoming.dependence_sum;
                 step.dependence_max=step.dependence_max.max(incoming.dependence_max);
                 step.soft_mask.add(&incoming.soft_mask);

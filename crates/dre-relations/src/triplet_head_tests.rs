@@ -278,7 +278,7 @@ fn conditional_scores(device:&Device) {
     let step=run(&state);
     let scores=|step:&TripletStep,state:&MaskedState,owner:usize,field:usize,values:std::ops::Range<usize>|values.map(|value|{
         let mut proposals=vec![[None;5];2];proposals[owner][field]=Some(value);
-        step.proposal_log_probabilities(state,&reference,&ids,&kappa,&proposals).unwrap()[owner][field].unwrap()
+        step.conditional_scores(&reference,&ids,&kappa).unwrap().proposals(state,&proposals).unwrap()[owner][field].unwrap()
     }).collect::<Vec<_>>();
     let total=|scores:&[f64]|scores.iter().map(|score|score.exp()).sum::<f64>();
     let relation=scores(&step,&state,0,0,0..3);
@@ -290,7 +290,7 @@ fn conditional_scores(device:&Device) {
     assert!((total(&endpoint)-1.0).abs()<1e-4,"slot 0 object start conditional sums to one: {endpoint:?}");
     let own=scores(&step,&state,1,0,0..3);
     assert_eq!(own[2],f64::NEG_INFINITY);assert!((total(&own)-1.0).abs()<1e-4,"{own:?}");
-    let loo=step.leave_one_out_log_probabilities(&state,&reference,&ids,&kappa).unwrap();
+    let loo=step.conditional_scores(&reference,&ids,&kappa).unwrap().leave_one_out(&state).unwrap();
     assert!(loo[1][1].is_some_and(|score|score.is_finite()&&score<=1e-6));
     assert!(loo.iter().enumerate().all(|(owner,fields)|fields.iter().enumerate().all(|(field,score)|score.is_some()==(owner==1&&field==1))));
     let mut empty=hidden.with_soft_mask(first.soft_mask());
@@ -303,6 +303,98 @@ fn conditional_scores(device:&Device) {
 }
 #[test]
 fn conditional_scores_cube_cpu() {conditional_scores(&Device::cpu());}
+/// The previous form of the conditional scores: every query rebuilt the circuit without hard
+/// evidence and contracted its own partial events (`evidence_masses` before the per-call object).
+fn per_query_masses(step:&TripletStep,state:&MaskedState,reference:&FieldReference,logical_ids:&[usize],
+    kappa:&[Vec<Vec<Vec<f64>>>],changes:&[Change])->(std::collections::BTreeMap<(usize,usize),f64>,Vec<f64>) {
+    use crate::count_node::{CountEvent,CountInputs,limit_evidence};
+    let owners=state.owners();let no_relation=state.no_relation;
+    let base=step.without_hard_evidence(reference).unwrap();
+    let documents=base.count_slots(reference,logical_ids).unwrap();
+    let condition=|owner:usize,change:Option<&Change>|state.owner_conditioning(owner,
+        change.filter(|change|change.0==owner).map(|&(_,field,value)|(field,value)));
+    let possible=|&(owner,field,value):&Change|state.possible(owner,Some((field,value)));
+    let positive=|values:&[Option<usize>;5]|values[0]!=Some(no_relation)&&values.iter().any(Option::is_some);
+    let mut groups=std::collections::BTreeMap::<(usize,[Option<usize>;5]),usize>::new();
+    for owner in (0..owners).filter(|&owner|reference.owner_document(owner).is_some()) {
+        for change in std::iter::once(None).chain(changes.iter().filter(|change|change.0==owner&&possible(change)).map(Some)) {
+            let values=condition(owner,change);
+            if positive(&values) {let next=groups.len();groups.entry((owner,values)).or_insert(next);}
+        }
+    }
+    let roots=base.prepared().root_states();
+    let factors=if groups.is_empty() {Vec::new()} else {
+        let mut events=vec![(0,[None;5]);groups.len()];
+        for (&(owner,values),&group) in &groups {events[group]=(owner,values);}
+        let (gold,bytes)=base.canonical_events(&events,reference).unwrap();
+        values(&base.count_canonical_event_factors(&gold,&bytes,crate::joint_circuit::EVENT_TILE_ROWS))
+    };
+    let mass=|row:usize,document:usize,change:Option<&Change>|->f64 {
+        let slots=&documents[row][document];let kappa=&kappa[row][document];
+        let capacity=kappa[0].len()-1;
+        let (mut positive_mass,mut empty_mass)=(slots.positive.clone(),slots.empty.clone());
+        let (mut lower,mut upper)=(0,None::<usize>);
+        for owner in (0..owners).filter(|&owner|reference.owner_document(owner)==Some((row,document))) {
+            let values=condition(owner,change);let slot=logical_ids[owner];
+            if values[0]==Some(no_relation) {
+                upper=Some(upper.map_or(slot,|upper|upper.min(slot)));
+                if slot<positive_mass.len() {positive_mass[slot].fill(f64::NEG_INFINITY);}
+            } else if positive(&values) {
+                lower=lower.max(slot+1);
+                while positive_mass.len()<=slot {positive_mass.push(vec![slots.unmaterialised;roots]);empty_mass.push(vec![0.0;roots]);}
+                let group=groups[&(owner,values)];
+                positive_mass[slot]=factors[group*roots..(group+1)*roots].iter().map(|&value|f64::from(value)).collect();
+                empty_mass[slot].fill(f64::NEG_INFINITY);
+            }
+        }
+        CountInputs {root:slots.root.clone(),kappa:kappa.clone(),count_evidence:limit_evidence(capacity,lower,upper),
+            positive:positive_mass,empty:empty_mass,unmaterialised:slots.unmaterialised}.posterior(&CountEvent::unconstrained(capacity)).log_mass
+    };
+    let mut all=std::collections::BTreeMap::new();
+    for (row,list) in documents.iter().enumerate() {for document in 0..list.len() {all.insert((row,document),mass(row,document,None));}}
+    let changed=changes.iter().map(|change|{let (row,document)=reference.owner_document(change.0).unwrap();
+        if possible(change) {mass(row,document,Some(change))} else {f64::NEG_INFINITY}}).collect();
+    (all,changed)
+}
+/// One per-call `ConditionalScores` (one circuit without hard evidence, revealed and proposed
+/// fields in one contraction, factors kept for the next state's δ) gives exactly the scores of the
+/// per-query form: leave-one-out, proposals over each hidden field's support, and δ's
+/// leave-one-out after a reveal.
+fn shared_conditional_scores(device:&Device) {
+    let (head,_layout,plan,cache,context,_)=fixture(device);
+    let (domains,reference,hidden)=hidden_state(&plan,&context,3,2);
+    let definitions=relation_vectors(3,device);let ids=[0usize,1];
+    let kappa=vec![vec![vec![vec![0.2f64.ln(),0.5f64.ln(),0.3f64.ln()];DOCUMENT_STATES]]];
+    let run=|state:&MaskedState|head.step(&plan,&plan.tensors(device),&cache,&context,&definitions,&domains,state,&reference,None).unwrap();
+    let first=run(&hidden);
+    let mut state=hidden.clone().with_soft_mask(first.soft_mask());
+    let value=state.canonical_assignment(1,&assignment(0)).unwrap();
+    state.reveal(1,1,value[1]).unwrap();state.reveal(1,0,value[0]).unwrap();
+    let step=run(&state);
+    let support=reference.endpoint_support_size(0);
+    let mut changes=vec![(1,1,None),(1,0,None)];
+    for (owner,field,values) in [(0,0,3),(0,3,support),(1,2,reference.endpoint_support_size(1)),(1,4,reference.endpoint_support_size(1))] {
+        changes.extend((0..values).map(|value|(owner,field,Some(value))));
+    }
+    let mut shared=step.conditional_scores(&reference,&ids,&kappa).unwrap();
+    let scores=shared.scores(&state,&changes).unwrap();
+    let revealed=changes.iter().filter(|change|change.2.is_none()).copied().collect::<Vec<_>>();
+    let proposed=changes.iter().filter(|change|change.2.is_some()).copied().collect::<Vec<_>>();
+    let (all,kept)=per_query_masses(&step,&state,&reference,&ids,&kappa,&revealed);
+    let (_,offered)=per_query_masses(&step,&state,&reference,&ids,&kappa,&proposed);
+    let expected=kept.iter().map(|mass|all[&(0,0)]-mass).chain(offered.iter().map(|mass|mass-all[&(0,0)])).collect::<Vec<_>>();
+    assert_eq!(scores,expected,"one contraction for revealed and proposed fields");
+    assert!(scores.iter().any(|score|score.is_finite())&&scores.contains(&f64::NEG_INFINITY));
+    let mut next=state.clone();next.reveal(0,3,0).unwrap();
+    let newly=[(0,3,None)];
+    let (all,joint)=per_query_masses(&step,&next,&reference,&ids,&kappa,&next.revealed_indices().iter().enumerate()
+        .flat_map(|(owner,fields)|(0..5).filter(move |&field|fields[field].is_some()).map(move |field|(owner,field,None))).collect::<Vec<_>>());
+    let position=next.revealed_indices().iter().enumerate().flat_map(|(owner,fields)|(0..5).filter(move |&field|fields[field].is_some())
+        .map(move |field|(owner,field))).position(|change|change==(0,3)).unwrap();
+    assert_eq!(shared.scores(&next,&newly).unwrap(),vec![all[&(0,0)]-joint[position]],"δ of the newly revealed field");
+}
+#[test]
+fn shared_conditional_scores_match_the_per_query_form_cube_cpu() {shared_conditional_scores(&Device::cpu());}
 fn graph_messages_respect_documents(device:&Device) {
     let mut head=TripletDenoiserConfig::new().with_hidden(4).with_heads(1).with_head_dim(4)
         .with_graph_hidden(4).with_circuit_states(2).with_slot_chunk(2).init(device);
