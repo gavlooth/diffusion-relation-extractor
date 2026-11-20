@@ -79,3 +79,98 @@ fn provided_and_proposed_modes_run_the_reverse_process_cpu(){
     let proposed=extractor.extract_mode("doc",text.as_bytes(),None,ExtractionMode::ProposedEntities).unwrap();
     verify_grounding(&proposed.output,&SourceText::new(text)).unwrap();
 }
+
+thread_local! {
+    /// Test-only: every call reveals by the schedule's random marks instead of confidence and δ.
+    pub(super) static RANDOM_MARKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+/// The reveal by the schedule's random marks on this call's circuit (T15's random selection): the
+/// same joint draw and width w_k, uniform random confidences for the hidden fields, every revealed
+/// field kept (no re-masking), equal δ (no deferral), so w_k uniformly chosen hidden fields commit.
+pub(super) struct RandomMarks<'a,'b>(pub(super) &'a mut ChainLaw<'b>);
+impl CallLaw for RandomMarks<'_,'_> {
+    fn draw(&mut self,condition:&Condition)->Result<DocumentSample,String> {self.0.draw(condition)}
+    fn value(&self,draw:&DocumentSample,field:FieldRef)->FieldValue {self.0.value(draw,field)}
+    fn scores(&mut self,_:&Condition,_:&DocumentSample,hidden:&[FieldRef],revealed:&[FieldRef])->Result<(Vec<f64>,Vec<f64>),String> {
+        Ok((hidden.iter().map(|_|self.0.rng.random::<f64>()).collect(),vec![f64::INFINITY;revealed.len()]))
+    }
+    fn dependence(&mut self,_:&Condition,_:&DocumentSample,candidates:&[FieldRef])->Result<Vec<f64>,String> {Ok(vec![0.0;candidates.len()])}
+}
+
+/// Decision 8's comparison on a real checkpoint (plan §A4 step 7; T15 measured total variation
+/// 0.005 for random marks against 0.27 for confidence with δ ranking from the joint law of an exact
+/// denoiser): the same documents, R trajectories each, revealed by confidence with held-row
+/// re-masking and δ ranking (the extraction) and by the schedule's random marks. Both read the
+/// final documents pooled over the trajectories. At matched volume V (per document the smaller of
+/// the two emitted sizes) each keeps its V most frequent pooled facts; recall counts gold facts
+/// recovered over every document, precision only over the exhaustively judged ones. Inputs:
+/// DRE_REVEAL_BUNDLE, DRE_REVEAL_RECORDS (prepared validation JSONL), DRE_REVEAL_DOCUMENTS.
+#[test]
+fn random_marks_against_confidence_and_dependence_at_matched_volume_gpu(){
+    use std::io::BufRead;
+    let variable=|name:&str|std::env::var(name).unwrap_or_else(|_|panic!("{name} names the measured input"));
+    let mut extractor=Extractor::from_bundle(Path::new(&variable("DRE_REVEAL_BUNDLE"))).unwrap();
+    extractor.record_step_readouts=true;
+    let config=extractor.config.clone();
+    let labels=crate::schema_domain::native_label_indices(&config.ontology).unwrap();
+    let documents:usize=variable("DRE_REVEAL_DOCUMENTS").parse().unwrap();
+    let file=std::fs::File::open(variable("DRE_REVEAL_RECORDS")).unwrap();
+    let examples=std::io::BufReader::new(file).lines().map(|line|line.unwrap()).filter(|line|!line.trim().is_empty())
+        .filter_map(|line|crate::train::production_data::prepare_example(serde_json::from_str(&line).unwrap(),&extractor.tokenizer,
+            &labels,config.encoder.max_tokens).unwrap()).take(documents).collect::<Vec<_>>();
+    let relations=extractor.model.encode_relations(&extractor.tokenizer,&config.ontology.relations,&extractor.device).unwrap();
+    let no_relation=config.no_relation_label();
+    // [mode][document]: (exhaustive, gold triples, pooled facts by frequency with the gold triple each recovers, emitted size)
+    let mut runs:[Vec<(bool,usize,Vec<(f64,Option<[usize;3]>,bool)>)>;2]=[Vec::new(),Vec::new()];
+    let mut per_call=[Vec::new(),Vec::new()];
+    for example in &examples {
+        let record=&example.record;
+        let gold=example.gold.iter().filter(|g|g.label!=no_relation).map(|g|[g.subject,g.object,g.label]).collect::<BTreeSet<_>>();
+        for (mode,marks) in [false,true].into_iter().enumerate() {
+            RANDOM_MARKS.with(|cell|cell.set(marks));
+            let extraction=extractor.extract_mode_with_schema_and_relations(&record.id,record.text.as_bytes(),None,
+                ExtractionMode::ProposedEntities,None,&example.output_schema,&relations).unwrap();
+            RANDOM_MARKS.with(|cell|cell.set(false));
+            let last=extraction.step_readouts.last().expect("the final readout");
+            let mut facts=last.facts.iter().map(|fact|{
+                let label=crate::schema_domain::native_label_index(&config,&example.output_schema,&fact.predicate_id).unwrap();
+                let recovered=fact.subject_span.zip(fact.object_span).and_then(|(s,o)|{
+                    let subjects=crate::eval::modes::exact_entity_matches(record,std::iter::once((s.start(),s.end())));
+                    let objects=crate::eval::modes::exact_entity_matches(record,std::iter::once((o.start(),o.end())));
+                    subjects.iter().flat_map(|&s|objects.iter().map(move |&o|[s,o,label])).find(|triple|gold.contains(triple))
+                });
+                (fact.fact_probability,recovered,fact.emitted)
+            }).collect::<Vec<_>>();
+            facts.sort_by(|a,b|b.0.total_cmp(&a.0));
+            runs[mode].push((crate::train::production_loop::exhaustive_source(&record.source),gold.len(),facts));
+            per_call[mode].push(extraction.refinement.report());
+        }
+    }
+    let report=|mode:usize|{
+        let (mut volume,mut recovered,mut gold_total,mut exhaustive_volume,mut exhaustive_recovered)=(0usize,0usize,0usize,0usize,0usize);
+        let (mut emitted,mut emitted_recovered)=(0usize,0usize);
+        for (index,(exhaustive,gold,facts)) in runs[mode].iter().enumerate() {
+            let sizes=[0,1].map(|other|runs[other][index].2.iter().filter(|fact|fact.2).count());
+            let v=sizes[0].min(sizes[1]);
+            let found=|facts:&[(f64,Option<[usize;3]>,bool)]|facts.iter().filter_map(|fact|fact.1).collect::<BTreeSet<_>>().len();
+            let top=found(&facts[..v.min(facts.len())]);
+            volume+=v;recovered+=top;gold_total+=gold;
+            if *exhaustive {exhaustive_volume+=v;exhaustive_recovered+=top;}
+            let chosen=facts.iter().filter(|fact|fact.2).copied().collect::<Vec<_>>();
+            emitted+=chosen.len();emitted_recovered+=found(&chosen);
+        }
+        let ratio=|n:usize,d:usize|if d==0 {0.0} else {n as f64/d as f64};
+        let (recall,precision)=(ratio(recovered,gold_total),ratio(exhaustive_recovered,exhaustive_volume));
+        serde_json::json!({"matched_volume":{"facts":volume,"gold_recovered":recovered,"recall":recall,
+            "exhaustive_facts":exhaustive_volume,"exhaustive_gold_recovered":exhaustive_recovered,"exhaustive_precision":precision,
+            "f1":if recall+precision>0.0 {2.0*recall*precision/(recall+precision)} else {0.0}},
+            "emitted":{"facts":emitted,"gold_recovered":emitted_recovered,"recall":ratio(emitted_recovered,gold_total)},
+            "gold_facts":gold_total,"per_document_calls":per_call[mode]})
+    };
+    let summary=serde_json::json!({"kind":"reveal_comparison","documents":examples.iter().map(|example|&example.record.id).collect::<Vec<_>>(),
+        "trajectories":config.guidance.readout_trajectories,"decoding_temperature":config.guidance.decoding_temperature,
+        "confidence_and_dependence":report(0),"random_marks":report(1),
+        "semantics":"same checkpoint and documents; final documents pooled over the trajectories; matched volume per document = the smaller emitted size of the two; recall over every document, precision over the exhaustively judged documents only"});
+    eprintln!("{summary}");
+    assert_eq!(runs[0].len(),documents);
+}

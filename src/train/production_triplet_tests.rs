@@ -43,3 +43,76 @@ fn scored_intervals_follow_the_width_limit_cpu() {
     assert_eq!(scored_intervals(5, 2), 9);
     assert_eq!(scored_intervals(0, 28), 0);
 }
+
+/// Decision 3's sign measurement (plan §B5 step 7, §A2.5): on the same frames (document, update,
+/// seed: the same time, masks, alignment and draws), the gradient of the soft-evidence strength κ
+/// with S1's soft input open and with it closed (E_MASK at the hidden fields while λ keeps acting
+/// as the evidence strength). Gradient descent moves κ against the gradient: if κ's descent
+/// direction is negative only while the soft input is open, the guess m enters twice (as input and
+/// as circuit evidence) and κ < 0 cancels the double count. Only frames whose document drew the
+/// soft mask (coin p_sm) carry κ; the others are counted and left out. Real model and documents:
+/// DRE_SIGN_BUNDLE (a training bundle), DRE_SIGN_RECORDS (prepared JSONL), DRE_SIGN_DOCUMENTS,
+/// DRE_SIGN_UPDATES (frames per document).
+#[test]
+fn soft_evidence_strength_gradient_sign_with_the_soft_input_closed_and_open_gpu() {
+    use std::io::BufRead;
+    let variable = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} names the measured input"));
+    let plain = dre_core::gpu_device(); let device = plain.clone().autodiff();
+    let bundle = crate::train::checkpoint_bundle::load_bundle(std::path::Path::new(&variable("DRE_SIGN_BUNDLE")), &device).unwrap();
+    let (model, config, tokenizer) = (bundle.model, bundle.config, bundle.tokenizer);
+    let labels = crate::schema_domain::native_label_indices(&config.ontology).unwrap();
+    let documents: usize = variable("DRE_SIGN_DOCUMENTS").parse().unwrap();
+    let updates: usize = variable("DRE_SIGN_UPDATES").parse().unwrap();
+    let file = std::fs::File::open(variable("DRE_SIGN_RECORDS")).unwrap();
+    let examples = std::io::BufReader::new(file).lines().map(|line| line.unwrap()).filter(|line| !line.trim().is_empty())
+        .filter_map(|line| crate::train::production_data::prepare_example(serde_json::from_str(&line).unwrap(), &tokenizer, &labels,
+            config.encoder.max_tokens).unwrap())
+        .filter(|example| target_variables(example, &config).is_ok_and(|n| n > 0)).take(documents).collect::<Vec<_>>();
+    assert_eq!(examples.len(), documents, "enough scored documents");
+    let pad = tokenizer.special_id("<pad>").unwrap();
+    let inventory = model.prepare_relation_inventory(&tokenizer, &config.ontology.relations, &device).unwrap();
+    let limits = crate::train::production_loop::ProductionOptions::default().packing_limits(&config);
+    let kappa = |objective: &JointObjective| objective.gradients.as_ref().and_then(|grads| grads.get::<1>(model.denoiser.soft_evidence.id))
+        .map_or([0.0; 2], |gradient| { let values = host(gradient); [f64::from(values[0]), f64::from(values[1])] });
+    let (mut frames, mut unmasked) = (Vec::new(), 0usize);
+    let mut sums = [[0.0f64; 2]; 2];
+    let mut descent_negative = [[0usize; 2]; 2];
+    for (index, example) in examples.iter().enumerate() {
+        let single = std::slice::from_ref(example);
+        let plan = triplet_plans(single, &limits).unwrap();
+        assert_eq!(plan.len(), 1, "one document, one microbatch");
+        for update in 0..updates {
+            let mut measured = [[0.0f64; 2]; 2]; let mut soft = [0.0f32; 2];
+            for (closed, gradient) in [false, true].into_iter().zip(&mut measured) {
+                CLOSED_SOFT_INPUT.with(|cell| cell.set(closed));
+                device.seed(crate::train::production_loop::seed(config.train.sampling_seed, update, index));
+                let objective = objective(&model, &config, single, &plan[0], update, config.train.sampling_seed, 0, pad, &inventory, &device).unwrap();
+                soft[usize::from(closed)] = host(objective.denoising_metrics.clone().inner())[super::DenoisingMetric::SoftMaskedDocuments as usize];
+                *gradient = kappa(&objective);
+                assert!(gradient.iter().all(|value| value.is_finite()), "κ's gradient is finite");
+            }
+            CLOSED_SOFT_INPUT.with(|cell| cell.set(false));
+            assert_eq!(soft[0], soft[1], "both passes read the same frame");
+            if soft[0] == 0.0 { unmasked += 1; continue; }
+            for (state, gradient) in measured.iter().enumerate() {
+                for family in 0..2 {
+                    sums[state][family] += gradient[family];
+                    descent_negative[state][family] += usize::from(gradient[family] > 0.0);
+                }
+            }
+            frames.push(serde_json::json!({"document": example.record.id, "update": update,
+                "open": {"relation": measured[0][0], "endpoint": measured[0][1]},
+                "closed": {"relation": measured[1][0], "endpoint": measured[1][1]}}));
+        }
+    }
+    let measured = frames.len().max(1) as f64;
+    let summary = serde_json::json!({"kind": "soft_evidence_sign", "frames": frames.len(), "frames_without_soft_mask": unmasked,
+        "mean_gradient": {"open": {"relation": sums[0][0] / measured, "endpoint": sums[0][1] / measured},
+            "closed": {"relation": sums[1][0] / measured, "endpoint": sums[1][1] / measured}},
+        "frames_where_descent_lowers_kappa": {"open": {"relation": descent_negative[0][0], "endpoint": descent_negative[0][1]},
+            "closed": {"relation": descent_negative[1][0], "endpoint": descent_negative[1][1]}},
+        "semantics": "gradient of the objective with respect to κ (per family); descent lowers κ where the gradient is positive",
+        "per_frame": frames});
+    eprintln!("{summary}");
+    assert!(summary["frames"].as_u64().unwrap() > 0, "at least one frame drew the soft mask");
+}

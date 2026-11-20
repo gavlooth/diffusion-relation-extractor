@@ -468,6 +468,12 @@ impl Extractor {
                 let mut law=ChainLaw{step:&step,reference:&reference,slots:&document.slots,supplied:supplied.as_ref(),
                     held:&held,rng:&mut rng,values:BTreeMap::new()};
                 let marginals=(!last).then(||step.call.marginals(&[law.evidence(&host.condition())]));
+                // Test-only: the reveal by the schedule's random marks (decision 8's comparison).
+                #[cfg(test)]
+                let report=if tests::RANDOM_MARKS.with(std::cell::Cell::get) {
+                    reverse_call(&mut host,&mut tests::RandomMarks(&mut law),call,TRIPLET_STEPS)
+                } else {reverse_call(&mut host,&mut law,call,TRIPLET_STEPS)}.map_err(output)?;
+                #[cfg(not(test))]
                 let report=reverse_call(&mut host,&mut law,call,TRIPLET_STEPS).map_err(output)?;
                 if call==0 {
                     // The first call's joint draw, read as a document (D9's first-call readout).
