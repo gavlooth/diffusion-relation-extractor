@@ -387,43 +387,75 @@ fn cost_labels(absent: usize) -> (Vec<TupleSet>, Vec<TupleSet>) {
     (facts, absent)
 }
 
+/// Training-shaped evidence on one document of `slots` slots: the cost check's labelled facts
+/// at fixed positions with the gap constraint and absent sets, relations of even facts revealed
+/// in the condition, the subject and object starts of every fact revealed in the target.
+fn training_evidence(slots: usize, absent: usize) -> (ChainEvidence, ChainEvidence) {
+    let (facts, absent_sets) = cost_labels(absent);
+    let positions = vec![10, 40, 90, 150, 200];
+    let mut condition = ChainEvidence::hidden(slots);
+    condition.absent = absent_sets;
+    for (k, &slot) in positions.iter().enumerate().step_by(2) { condition.fields[slot][0] = FieldEvidence::Values(facts[k].relations.clone()); }
+    condition.continues_through = Some(positions[4]);
+    let mut target = condition.clone();
+    for (k, &slot) in positions.iter().enumerate() {
+        target.fields[slot][1] = FieldEvidence::Values(vec![facts[k].subjects[0][0]]);
+        target.fields[slot][3] = FieldEvidence::Values(vec![facts[k].objects[0][0]]);
+    }
+    let gap = GapConstraint { facts, positions };
+    condition.gap_constraint = Some(gap.clone());
+    target.gap_constraint = Some(gap);
+    (target, condition)
+}
+
+/// Every circuit query of one training microbatch at 1,024 states × 256 slots for 12 and 25
+/// documents, cold and warm, with the device's peak memory per query.
 #[test]
 #[ignore = "CUDA cost check at 1,024 states × 256 slots; requires DRE_TEST_GPU=1"]
-fn cost_at_1024_states_and_256_slots_gpu() {
+fn training_cost_at_1024_states_and_256_slots_gpu() {
     let device = gpu().autodiff();
     let (states, slots, width, relations) = (1024, 256, 513, 100);
-    let mut call = large_call(&device, 1, states, slots, width, relations);
-    call.potentials = call.potentials.map(|p| p.require_grad());
-    let mut condition = ChainEvidence::hidden(slots);
-    for slot in 0..20 { condition.fields[slot][0] = FieldEvidence::Values(vec![1 + slot % 7]); }
-    let mut target = ChainEvidence::hidden(slots);
-    for slot in 0..20 { target.fields[slot][1] = FieldEvidence::Values(vec![slot]); target.fields[slot][3] = FieldEvidence::Values(vec![slot + 1]); }
-    // Each query runs twice: the first call includes the kernels' compilation, the second is the steady cost.
-    let timed = |label: &str, query: &mut dyn FnMut()| for pass in ["cold", "warm"] {
-        let start = std::time::Instant::now();
-        query();
-        eprintln!("{label} {pass}: {:.3} s", start.elapsed().as_secs_f64());
-    };
-    let nll = || {
-        let nll = call.event_nll(std::slice::from_ref(&target), std::slice::from_ref(&condition));
-        let value = host(nll.clone().detach())[0];
-        assert!(value.is_finite() && value >= -1e-3, "nll {value}");
-        nll
-    };
-    timed("event_nll forward", &mut || { nll(); });
-    timed("event_nll forward and backward", &mut || {
-        let grads = nll().sum().backward();
-        assert!(call.potentials[1].grad(&grads).is_some());
-    });
-    timed("flows", &mut || {
-        let flows = call.flows(std::slice::from_ref(&target), std::slice::from_ref(&condition), &[1.0]);
-        assert!(host(flows.positive.stop.clone()).iter().all(|v| v.is_finite()));
-    });
-    timed("marginals", &mut || assert!(host(call.marginals(std::slice::from_ref(&condition)).stop).iter().sum::<f64>().is_finite()));
-    timed("sample", &mut || {
-        let sample = call.sample(std::slice::from_ref(&condition), &ChainUniforms::from_seed(1, call.documents()));
-        eprintln!("drawn count {}", sample.documents[0].count);
-    });
+    for documents in [12, 25] {
+        let mut call = large_call(&device, documents, states, slots, width, relations);
+        call.potentials = call.potentials.map(|p| p.require_grad());
+        call.gates = call.gates.require_grad();
+        let (target, condition) = training_evidence(slots, 20);
+        let (target, condition) = (vec![target; documents], vec![condition; documents]);
+        let mut plain = ChainEvidence::hidden(slots);
+        for slot in 0..20 { plain.fields[slot][0] = FieldEvidence::Values(vec![1 + slot % 7]); }
+        let plain = vec![plain; documents];
+        let (facts, absent) = cost_labels(20);
+        let (facts, absent) = (vec![facts; documents], vec![absent; documents]);
+        // Each query runs twice: the first includes the kernels' compilation, the second is the steady cost.
+        let timed = |label: &str, query: &mut dyn FnMut()| for pass in ["cold", "warm"] {
+            reset_peak();
+            let start = std::time::Instant::now();
+            query();
+            let seconds = start.elapsed().as_secs_f64();
+            let (committed, _) = peak_bytes();
+            eprintln!("D = {documents} {label} {pass}: {seconds:.3} s, peak {:.1} MB", committed as f64 / 1e6);
+        };
+        let nll = || {
+            let nll = call.event_nll(&target, &condition);
+            assert!(host(nll.clone().detach()).iter().all(|v| v.is_finite() && *v >= -1e-3));
+            nll
+        };
+        timed("event_nll forward", &mut || { nll(); });
+        timed("event_nll forward and backward", &mut || {
+            let grads = nll().sum().backward();
+            assert!(host(call.gates.grad(&grads).expect("gate gradient").sum()).iter().all(|v| v.is_finite()));
+        });
+        timed("flows", &mut || {
+            let flows = call.flows(&target, &condition, &vec![1.0; documents]);
+            assert!(host(flows.positive.transition.clone().sum()).iter().all(|v| v.is_finite()));
+        });
+        timed("marginals", &mut || assert!(host(call.marginals(&plain).stop).iter().sum::<f64>().is_finite()));
+        timed("sample", &mut || { call.sample(&plain, &ChainUniforms::from_seed(1, call.documents())); });
+        timed("subsequence", &mut || {
+            let draw = call.labelled_subsequence(&facts, &absent, &ChainUniforms::from_seed(2, call.documents()));
+            assert!(draw.log_probability.iter().all(|p| p.is_finite()));
+        });
+    }
 }
 
 #[cfg(feature = "cuda")]
