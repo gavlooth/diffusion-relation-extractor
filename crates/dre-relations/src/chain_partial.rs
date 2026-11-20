@@ -3,9 +3,10 @@
 //! is evaluated as rows. With excluded sets the rows partition the document's allowed
 //! tuples outside their union (relations in no set; subject pairs in no set with a set's
 //! relation; object pairs in no set with a set's relation and subject pair), so every
-//! row has nonnegative mass and no mass is a difference: M(F) − Σ M(X) formed as a
-//! difference loses all relative precision where the excluded tuples carry nearly all of a
-//! state's mass, and its flows came out negative (step 7994 of run r19).
+//! row has nonnegative mass and no mass is a difference. M(F) − Σ M(X) needed disjoint
+//! sets (a conjunction with c revealed lists every absent set twice and subtracted the
+//! absent mass twice: r19 step 7994) and loses all relative precision in f32 where the
+//! excluded tuples carry nearly all of a state's mass.
 //! The labelled facts A₁ < … < A_L as an ordered subsequence: the counter recursion
 //! (match: M(A_{k+1}) to k + 1; gap: M(F) − M(A_{k+1}) − M(𝒩) at k) as one program for
 //! every slot, its exact log P(E) from the forward messages, and one exact posterior draw
