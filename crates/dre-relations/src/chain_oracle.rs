@@ -251,6 +251,25 @@ impl Toy {
 }
 
 impl Toy {
+    /// Plan §B4 state split: state z becomes `copies` states z·c … z·c + c − 1 with
+    /// ρ/c, W/c per copy, s unchanged and the leaf row copied; the gate grid keeps
+    /// its groups (group g covers the copies of the old states in g).
+    pub fn split(&self, copies: usize) -> Self {
+        let states = self.states * copies;
+        let old = |z: usize| z / copies;
+        let spread = |values: &Vec<f64>| (0..states).map(|z| values[old(z)] / copies as f64).collect::<Vec<_>>();
+        let keep = |values: &Vec<f64>| (0..states).map(|z| values[old(z)]).collect::<Vec<_>>();
+        let matrix = |w: &Vec<Vec<f64>>| (0..states).map(|a| (0..states).map(|b| w[old(a)][old(b)] / copies as f64).collect()).collect();
+        Self {
+            states,
+            table: self.table.each_ref().map(|rows| rows.iter().map(|row| keep(row)).collect()),
+            initial: spread(&self.initial), initial_base: spread(&self.initial_base),
+            transition: matrix(&self.transition), transition_base: matrix(&self.transition_base),
+            stop: keep(&self.stop), cont: keep(&self.cont), stop_base: keep(&self.stop_base), cont_base: keep(&self.cont_base),
+            ..self.clone()
+        }
+    }
+
     /// `copies` identical documents, one per row.
     pub fn call_repeated(&self, device: &Device, copies: usize) -> ChainCall {
         let one = self.call(device);
