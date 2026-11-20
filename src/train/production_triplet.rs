@@ -343,7 +343,9 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     let (span_loss, span_positives, unscored) = span_likelihood(&source_prior, &documents, examples, max_width);
     let span_loss = span_loss / total_intervals;
 
-    // Detached all-hidden call: alignment and alternatives from the exact posterior (plan §A1.7).
+    // Detached all-hidden call: alignment and alternatives from the exact posterior (plan §A1.7):
+    // exhaustive documents of their exhaustive event (facts at 0..L−1, END at L), the others of the
+    // labelled subsequence with the known negatives absent.
     let detached = model.valid();
     let relations_detached = relations.clone().inner();
     let detached_context = training.context.without_autodiff();
@@ -362,8 +364,9 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     let chain_slots = chain_documents.iter().map(|chain| chain.slots.len()).collect::<Vec<_>>();
     let facts = order.iter().map(|&index| gold[index].iter().map(GoldTriplet::tuple_set).collect()).collect::<Vec<Vec<_>>>();
     let negatives = order.iter().map(|&index| absent[index].clone()).collect::<Vec<_>>();
+    let chain_exhaustive = order.iter().map(|&index| exhaustive[index]).collect::<Vec<_>>();
     let alignment = { let _phase = profile::phase("alignment_draw", || device.clone());
-        all_hidden.call.labelled_subsequence(&facts, &negatives, &uniforms(rng_seed, &chain_keys, &chain_slots, ALIGNMENT_PURPOSE)) };
+        all_hidden.call.subsequence(&facts, &negatives, &chain_exhaustive, &uniforms(rng_seed, &chain_keys, &chain_slots, ALIGNMENT_PURPOSE)) };
     drop(all_hidden);
     let mut detached_passes = 1;
 

@@ -1,6 +1,7 @@
 //! Validation-only gold likelihood of one extracted document on its actual call frames (D9):
-//! the exact −log P(labelled facts) of the labelled-subsequence event with the known negatives
-//! absent (plan §A1.7), under each measured call's circuit, with the alignment and alternatives
+//! the exact −log P(labelled facts) under each measured call's circuit (plan §A1.7): on an
+//! exhaustive document of its exhaustive event (facts at slots 0..L−1, END at L), otherwise of the
+//! labelled-subsequence event with the known negatives absent; with the alignment and alternatives
 //! its posterior draws. The same gold tuple sets and absence sets as training (`chain_gold`).
 //! Nothing here samples extraction state or changes output.
 use super::*;
@@ -29,7 +30,8 @@ pub(crate) fn canonical_gold_prefix(config: &RelationExtractorConfig, example: &
 #[derive(Debug, Clone, Default, Serialize)]
 pub(crate) struct GoldCall {
     pub call: usize,
-    /// Exact log P(labelled facts ⊂ the document as an ordered subsequence, no negative present).
+    /// Exact log P(labelled facts): the exhaustive event on an exhaustive document, otherwise the
+    /// labelled facts ⊂ the document as an ordered subsequence with no negative present.
     pub log_probability: f64,
     /// The posterior draw: the slot of each labelled fact.
     pub positions: Vec<usize>,
@@ -65,7 +67,7 @@ impl GoldLikelihoodRun {
     pub(crate) fn measure(&mut self, call: usize, step: &TripletStep, state: &MaskedState) -> Result<(), String> {
         let documents = step.call.documents();
         if documents.len() != 1 { return Err("gold likelihood measures one chain document".into()); }
-        let draw = step.call.labelled_subsequence(&[self.gold.clone()], &[self.absent.clone()],
+        let draw = step.call.subsequence(&[self.gold.clone()], &[self.absent.clone()], &[self.result.exhaustive],
             &ChainUniforms::from_seed(MEASURE_SEED, documents));
         let log_probability = draw.log_probability[0];
         if log_probability.is_nan() { return Err("gold likelihood is not a number".into()); }

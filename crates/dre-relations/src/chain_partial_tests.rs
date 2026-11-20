@@ -140,3 +140,37 @@ fn t3_exhaustive_documents_draw_alternatives_from_the_exact_posterior() {
         assert!((p - q).abs() < 4.0 * (p * (1.0 - p) / draws as f64).max(0.0).sqrt() + 0.01, "{sequence:?}: {p} vs {q}");
     }
 }
+
+/// On a document whose slots are all labelled (L = Q, no absent sets) the labelled-subsequence
+/// event is the exhaustive one: facts at slots 0..L−1, END at L. Both queries then give the same
+/// exact log P and the same law of the alternatives (draw frequencies from the same uniforms;
+/// the subsequence's gap rows, M(F) − M(A), are zero only up to rounding, so a draw near a
+/// boundary may differ).
+#[test]
+fn exhaustive_and_subsequence_alternatives_agree_when_every_slot_is_labelled() {
+    let toy = toy(140, true);
+    let facts = vec![set(&[1, 2], &[[0, 1], [1, 1]], &[[1, 0]]), set(&[2], &[[0, 0]], &[[0, 1], [1, 1]]),
+        set(&[1, 2], &[[1, 0], [0, 0]], &[[0, 1], [1, 0]])];
+    let draws = 400;
+    let call = toy.call_repeated(&device(), draws);
+    let uniforms = ChainUniforms::from_seed(13, call.documents());
+    let exhaustive = call.exhaustive_alternatives(&vec![facts.clone(); draws], &uniforms);
+    let subsequence = call.labelled_subsequence(&vec![facts.clone(); draws], &vec![Vec::new(); draws], &uniforms);
+    for d in 0..draws {
+        assert!(exhaustive.log_probability[d].is_finite());
+        assert!((exhaustive.log_probability[d] - subsequence.log_probability[d]).abs() < 2e-4,
+            "{} vs {}", exhaustive.log_probability[d], subsequence.log_probability[d]);
+        assert_eq!(subsequence.positions[d], vec![0, 1, 2]);
+    }
+    let law = |draw: &SubsequenceDraw| {
+        let mut law = std::collections::BTreeMap::new();
+        for alternatives in &draw.alternatives { *law.entry(alternatives.clone()).or_insert(0.0) += 1.0 / draws as f64; }
+        law
+    };
+    let (exhaustive, subsequence) = (law(&exhaustive), law(&subsequence));
+    assert!(exhaustive.len() > 1, "the draws differ");
+    for sequence in exhaustive.keys().chain(subsequence.keys()) {
+        let (p, q) = (exhaustive.get(sequence).copied().unwrap_or(0.0), subsequence.get(sequence).copied().unwrap_or(0.0));
+        assert!((p - q).abs() < 4.0 * (2.0 * p * (1.0 - p) / draws as f64).sqrt() + 0.01, "{sequence:?}: {p} vs {q}");
+    }
+}

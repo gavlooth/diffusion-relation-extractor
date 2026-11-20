@@ -231,7 +231,9 @@ impl ChainCall {
         self.subsequence(facts, &vec![Vec::new(); facts.len()], &vec![true; facts.len()], uniforms)
     }
 
-    fn subsequence(&self, facts: &[Vec<TupleSet>], absent: &[Vec<TupleSet>], exhaustive: &[bool], uniforms: &ChainUniforms)
+    /// Both events in one call: exhaustive documents (flag set) take the exhaustive event, the
+    /// others the labelled subsequence avoiding `absent`.
+    pub fn subsequence(&self, facts: &[Vec<TupleSet>], absent: &[Vec<TupleSet>], exhaustive: &[bool], uniforms: &ChainUniforms)
         -> SubsequenceDraw {
         let call = self.lifted();
         let (documents, slots, states) = call.dims();
