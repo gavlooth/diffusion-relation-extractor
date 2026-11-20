@@ -718,8 +718,11 @@ mod tests {
         let representatives=std::env::var("DRE_NATIVE54_DOCUMENTS").map_or_else(|_|vec![by_tokens[examples.len()/2]],
             |list|list.split(',').map(|index|index.trim().parse::<usize>().expect("cohort index")).collect());
         let mut measurements=Vec::new();
-        // The validation setting: proposed entities, first and last call readouts, gold diagnostics; R=1 and R=4.
-        for trajectories in [1,4]{
+        // The validation setting: proposed entities, first and last call readouts, gold diagnostics; R=1 and R=4,
+        // or the trajectory counts in DRE_NATIVE54_TRAJECTORIES (comma separated).
+        let trajectory_counts=std::env::var("DRE_NATIVE54_TRAJECTORIES").map_or_else(|_|vec![1,4],
+            |list|list.split(',').map(|count|count.trim().parse::<usize>().expect("trajectory count")).collect());
+        for trajectories in trajectory_counts{
             extractor.config.guidance.readout_trajectories=trajectories;
             for &index in &representatives{
                 let example=&examples[index];
