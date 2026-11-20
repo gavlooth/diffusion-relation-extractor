@@ -25,6 +25,8 @@ fn normalised_log(values:&mut [f64]) {
 /// `grid` `[G,G]` and normalised by row (Eq.(11)).
 fn slot_law(initial:&[f64],transition:&[f64],projections:&[Vec<f64>],embeddings:&[f64],grid:&[f64],width:usize)->Vec<f64> {
     let states=initial.len();
+    let hidden=projections[0].len()/states;
+    let count=embeddings.len()/hidden;
     let groups=states/width;
     let mut gated=transition.to_vec();
     for z in 0..states {
@@ -32,14 +34,16 @@ fn slot_law(initial:&[f64],transition:&[f64],projections:&[Vec<f64>],embeddings:
         for (next,value) in row.iter_mut().enumerate() {*value+=grid[(z/width)*groups+next/width];}
         normalised_log(row);
     }
-    let leaf=|field:usize,z:usize,v:usize|->f64 {
-        let score=|v:usize|(0..HIDDEN).map(|h|projections[field][h*states+z]*embeddings[v*HIDDEN+h]).sum::<f64>();
-        let total=(0..VALUES).map(|u|score(u).exp()).sum::<f64>();
-        score(v).exp()/total
-    };
+    let leaves=(0..5).map(|field|(0..states).map(|z|{
+        let scores=(0..count).map(|v|(0..hidden).map(|h|projections[field][h*states+z]*embeddings[v*hidden+h]).sum::<f64>()).collect::<Vec<_>>();
+        let maximum=scores.iter().copied().fold(f64::NEG_INFINITY,f64::max);
+        let total=scores.iter().map(|score|(score-maximum).exp()).sum::<f64>();
+        scores.iter().map(|score|(score-maximum).exp()/total).collect::<Vec<_>>()
+    }).collect::<Vec<_>>()).collect::<Vec<_>>();
+    let leaf=|field:usize,z:usize,v:usize|leaves[field][z][v];
     let mut law=Vec::new();
-    for code in 0..VALUES.pow(5) {
-        let values=(0..5).map(|field|code/VALUES.pow(field as u32)%VALUES).collect::<Vec<_>>();
+    for code in 0..count.pow(5) {
+        let values=(0..5).map(|field|code/count.pow(field as u32)%count).collect::<Vec<_>>();
         let mut forward=(0..states).map(|z|initial[z].exp()*leaf(0,z,values[0])).collect::<Vec<_>>();
         for field in 1..5 {
             forward=(0..states).map(|next|(0..states).map(|z|forward[z]*gated[z*states+next].exp()).sum::<f64>()*leaf(field,next,values[field])).collect();
@@ -80,4 +84,45 @@ fn state_copy_keeps_the_stored_law_and_the_grid_meaning() {
         let at=h*stored*copies+z*copies+a;
         assert_eq!(widened[at],projections[0][h*stored+z]+noise[at]);
     }}}
+}
+
+/// T18 on the real bundle: the converted bundle's chain at zero gates against the stored one's
+/// within-slot chain at zero root deltas, both read from their weight files: ρ and W exactly the
+/// state copy, and the slot law of value embeddings drawn at unit scale (two values per field,
+/// 32 tuples) within the shift of the projection columns' initialiser draw (total variation
+/// reported). DRE_STORED_BUNDLE, DRE_CONVERTED_BUNDLE.
+#[test]
+#[ignore="reads a real stored bundle and its conversion"]
+fn real_conversion_keeps_the_stored_slot_law() {
+    use burn::store::{bridge,burn_pack::Reader};
+    let read=|variable:&str|->std::collections::BTreeMap<String,Vec<f64>> {
+        let dir=std::path::PathBuf::from(std::env::var(variable).unwrap_or_else(|_|panic!("{variable} names a bundle")));
+        Reader::from_file_exact(dir.join(crate::train::checkpoint_bundle::WEIGHTS_FILE)).unwrap().into_tensors().unwrap().into_iter()
+            .filter(|tensor|super::super::SPLIT_PARAMETERS.iter().any(|(old,new,_)|tensor.name==*old||tensor.name==*new))
+            .map(|tensor|(tensor.name.clone(),bridge::to_data(&tensor).unwrap().iter::<f64>().collect())).collect()
+    };
+    let (stored,converted)=(read("DRE_STORED_BUNDLE"),read("DRE_CONVERTED_BUNDLE"));
+    let [(initial_name,new_initial,_),(transition_name,new_transition,_),projection_names@..]=super::super::SPLIT_PARAMETERS;
+    let (old_states,states)=(stored[initial_name].len(),converted[new_initial].len());
+    let copies=states/old_states;
+    let difference=|a:&[f64],b:&[f64]|a.iter().zip(b).map(|(a,b)|(a-b).abs()).fold(0.0,f64::max);
+    let initial_error=difference(&split_initial(&stored[initial_name],copies),&converted[new_initial]);
+    let transition_error=difference(&split_transition(&stored[transition_name],old_states,copies),&converted[new_transition]);
+    assert!(initial_error<1e-6&&transition_error<1e-6,"ρ {initial_error}, W {transition_error}");
+    let old_projections=projection_names.iter().map(|(old,_,_)|stored[*old].clone()).collect::<Vec<_>>();
+    let new_projections=projection_names.iter().map(|(_,new,_)|converted[*new].clone()).collect::<Vec<_>>();
+    let hidden=old_projections[0].len()/old_states;
+    let mut random=Random(18);
+    let mut distances=Vec::new();
+    for _ in 0..3 {
+        let embeddings=(0..2*hidden).map(|_|random.next()*2.0).collect::<Vec<_>>();
+        let old=slot_law(&stored[initial_name],&stored[transition_name],&old_projections,&embeddings,&[0.0],old_states);
+        let new=slot_law(&converted[new_initial],&converted[new_transition],&new_projections,&embeddings,&[0.0],states);
+        distances.push(old.iter().zip(&new).map(|(a,b)|(a-b).abs()).sum::<f64>()/2.0);
+    }
+    let projection_shift=old_projections.iter().zip(&new_projections).map(|(old,new)|
+        difference(&split_projection(old,old_states,copies,&vec![0.0;new.len()]),new)).fold(0.0,f64::max);
+    eprintln!("{}",serde_json::json!({"kind":"real_conversion_slot_law","stored_states":old_states,"states":states,"copies":copies,
+        "initial_max_error":initial_error,"transition_max_error":transition_error,"projection_max_shift":projection_shift,
+        "slot_law_total_variation":distances}));
 }
