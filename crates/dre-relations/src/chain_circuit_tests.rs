@@ -184,6 +184,34 @@ fn t7_flows_are_the_gradient_in_log_weights_with_normalisers_held() {
     check(first[1], moved(&toy, &target, &condition, |t, f| t.stop_initial[1] *= f), "slot-0 continue");
 }
 
+#[test]
+fn event_nll_backward_reuses_exact_weighted_flows() {
+    let toy = toy(41, true);
+    let device = device().autodiff();
+    let call = toy.call(&device);
+    let mut condition = ChainEvidence::hidden(3);
+    condition.fields[0][0] = values(&[1]);
+    let mut target = ChainEvidence::hidden(3);
+    target.fields[0][1] = values(&[0]);
+    target.fields[1][0] = values(&[2]);
+    let weight = 0.7;
+    let expected = call.flows(std::slice::from_ref(&target), std::slice::from_ref(&condition), &[weight]);
+    let (nll, leaves) = call.event_nll_with_flows(std::slice::from_ref(&target), std::slice::from_ref(&condition));
+    let grads = (nll * weight).sum().backward();
+    let got = leaves.extract(&grads);
+    let close = |actual: Vec<f64>, expected: Vec<f64>| {
+        assert_eq!(actual.len(), expected.len());
+        for (a, b) in actual.into_iter().zip(expected) { assert!((a - b).abs() < 2e-4, "{a} vs {b}"); }
+    };
+    for (a, b) in [(&got.positive, &expected.positive), (&got.negative, &expected.negative)] {
+        close(host(a.initial.clone()), host(b.initial.clone()));
+        close(host2(a.transition.clone()), host2(b.transition.clone()));
+        close(host(a.stop.clone()), host(b.stop.clone()));
+        close(host(a.cont.clone()), host(b.cont.clone()));
+        close(host(a.stop_initial.clone()), host(b.stop_initial.clone()));
+    }
+}
+
 /// A condition with revealed fields in two slots.
 fn condition() -> ChainEvidence {
     let mut c = ChainEvidence::hidden(3);
@@ -446,6 +474,12 @@ fn training_cost_at_1024_states_and_256_slots_gpu() {
         timed("event_nll forward and backward", &mut || {
             let grads = nll().sum().backward();
             assert!(host(call.gates.grad(&grads).expect("gate gradient").sum()).iter().all(|v| v.is_finite()));
+        });
+        timed("event_nll plus flows backward", &mut || {
+            let (nll, leaves) = call.event_nll_with_flows(&target, &condition);
+            let gradients = nll.sum().backward();
+            let flows = leaves.extract(&gradients);
+            assert!(host(flows.positive.transition.clone().sum()).iter().all(|v| v.is_finite()));
         });
         timed("flows", &mut || {
             let flows = call.flows(&target, &condition, &vec![1.0; documents]);

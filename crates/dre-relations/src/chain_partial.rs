@@ -388,6 +388,7 @@ impl ChainCall {
         let counters = *offsets.last().unwrap();
         let counter_document: Vec<usize> = (0..documents).flat_map(|d| std::iter::repeat_n(d, facts[d].len() + 1)).collect();
         let by_counter = indices(&counter_document, &device);
+        let counter_layout = Layout::new(&counter_document, documents, &device);
         let program = Counter::new(&call.counts, facts, absent, exhaustive, &banks, &inputs.leaves, &offsets);
         let normalisers = transfer.normaliser(inputs.gates.clone().reshape([documents * slots, call.groups, call.groups]))
             .reshape([documents, slots, states]);
@@ -403,9 +404,7 @@ impl ChainCall {
             let (gates, n) = (inputs.gate(slot), slot_normaliser(slot));
             let gated = transfer.gated(gates, n);
             if slot > 0 {
-                let layout = program.as_ref().map_or_else(|| Layout::new(&counter_document, documents, &device),
-                    |program| program.row_layout.clone());
-                (x, scale) = renormalise(gated.forward(x, &layout), scale);
+                (x, scale) = renormalise(gated.forward(x, &counter_layout), scale);
             }
             let (out, out_scale) = match &program {
                 Some(program) => program.forward(slot, x, scale, &gated),
@@ -469,7 +468,7 @@ impl ChainCall {
             let gated = transfer.gated(gates, n);
             let program = program.as_ref().expect("a drawn path crosses a program row");
             let (g, s) = program.adjoint(slot, float(y, [counters, states], &device), Tensor::zeros([counters], &device), &gated);
-            let (g, s) = renormalise(gated.backward(g, &program.row_layout), s);
+            let (g, s) = renormalise(gated.backward(g, &counter_layout), s);
             let (g, s) = (host(g), host(s));
             for &d in &active {
                 let (_, k, z) = current[d].unwrap();

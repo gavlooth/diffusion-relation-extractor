@@ -162,6 +162,8 @@ pub(crate) struct Intrinsic {
     pub log_stop_initial: Tensor<1>,
     pub log_continue_initial: Tensor<1>,
     pub fixed: bool,
+    /// Keep gates in local normalisers but not the ω leaves used by a combined NLL/flow pass.
+    pub fixed_omega: bool,
 }
 
 impl Intrinsic {
@@ -172,7 +174,7 @@ impl Intrinsic {
             log_transition: log_transition.detach(), log_initial: log_initial.detach(),
             log_stop: log_sigmoid(stop.clone().detach()), log_continue: log_sigmoid(stop.detach().neg()),
             log_stop_initial: log_sigmoid(stop_initial.clone().detach()), log_continue_initial: log_sigmoid(stop_initial.detach().neg()),
-            fixed: false,
+            fixed: false, fixed_omega: false,
         }
     }
 
@@ -181,27 +183,36 @@ impl Intrinsic {
     /// Gated stop and continue logs `[N,S]` for log-gates by state `[N,S]`.
     pub fn stop(&self, gates: Tensor<2>) -> (Tensor<2>, Tensor<2>) {
         let [rows, states] = gates.dims();
-        let stop = self.log_stop.clone().unsqueeze_dim::<2>(0) + gates;
+        let stop = self.log_stop.clone().unsqueeze_dim::<2>(0) + gates.clone();
         let cont = self.log_continue.clone().unsqueeze_dim::<2>(0).expand([rows, states]);
-        let total = self.local(log_add(stop.clone(), cont.clone()).reshape([rows * states])).reshape([rows, states]);
+        let total = if self.fixed_omega {
+            log_add(self.log_stop.clone().detach().unsqueeze_dim::<2>(0) + gates.clone(),
+                self.log_continue.clone().detach().unsqueeze_dim::<2>(0).expand([rows, states]))
+        } else { self.local(log_add(stop.clone(), cont.clone()).reshape([rows * states])).reshape([rows, states]) };
         (stop - total.clone(), cont - total)
     }
 
     /// Gated slot-0 stop and continue logs `[N]` for log-gates `[N]`.
     pub fn stop_initial(&self, gates: Tensor<1>) -> (Tensor<1>, Tensor<1>) {
         let [rows] = gates.dims();
-        let stop = self.log_stop_initial.clone().expand([rows]) + gates;
+        let stop = self.log_stop_initial.clone().expand([rows]) + gates.clone();
         let cont = self.log_continue_initial.clone().expand([rows]);
-        let total = self.local(log_add(stop.clone(), cont.clone()));
+        let total = if self.fixed_omega {
+            log_add(self.log_stop_initial.clone().detach().expand([rows]) + gates.clone(),
+                self.log_continue_initial.clone().detach().expand([rows]))
+        } else { self.local(log_add(stop.clone(), cont.clone())) };
         (stop - total.clone(), cont - total)
     }
 
     /// Gated initial law log ρ′ `[N,S]` for log-gates by state `[N,S]`.
     pub fn initial(&self, gates: Tensor<2>) -> Tensor<2> {
         let [rows, states] = gates.dims();
-        let weights = self.log_initial.clone().unsqueeze_dim::<2>(0) + gates;
+        let weights = self.log_initial.clone().unsqueeze_dim::<2>(0) + gates.clone();
         let shift = finite_shift(weights.clone().detach().max_dim(1));
-        let total = safe_log((weights.clone() - shift.clone()).exp().sum_dim(1)) + shift;
+        let local_weights = if self.fixed_omega {
+            self.log_initial.clone().detach().unsqueeze_dim::<2>(0) + gates
+        } else { weights.clone() };
+        let total = safe_log((local_weights.clone() - shift.clone()).exp().sum_dim(1)) + shift;
         weights - self.local(total.reshape([rows])).reshape([rows, 1]).expand([rows, states])
     }
 }
