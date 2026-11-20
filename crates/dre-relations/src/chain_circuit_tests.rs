@@ -483,8 +483,27 @@ fn training_evidence(slots: usize, absent: usize) -> (ChainEvidence, ChainEviden
     (target, condition)
 }
 
+/// The exhaustive shape of the same facts: slots 0..4 hold them (relations of even facts revealed
+/// in the condition, subject and object starts in the target), END at slot 5; no program rows.
+fn exhaustive_evidence(slots: usize) -> (ChainEvidence, ChainEvidence) {
+    let (facts, _) = cost_labels(0);
+    let mut condition = ChainEvidence::hidden(slots);
+    for (k, fact) in facts.iter().enumerate().step_by(2) { condition.fields[k][0] = FieldEvidence::Values(fact.relations.clone()); }
+    let mut target = condition.clone();
+    for (k, fact) in facts.iter().enumerate() {
+        target.fields[k][1] = FieldEvidence::Values(vec![fact.subjects[0][0]]);
+        target.fields[k][3] = FieldEvidence::Values(vec![fact.objects[0][0]]);
+    }
+    target.continues_through = Some(facts.len() - 1);
+    target.stopped_by = Some(facts.len());
+    (target, condition)
+}
+
 /// Every circuit query of one training microbatch at 1,024 states × 256 slots for 12 and 25
-/// documents, cold and warm, with the device's peak memory per query.
+/// documents, cold and warm, with the device's peak memory per query; the event queries on the
+/// partial-label shape (gap constraint and 20 absent sets: program rows on every slot) and the
+/// exhaustive shape. Every head tensor is tracked, as in training; the backend sweeps each
+/// query's dropped graph before the next.
 #[test]
 #[ignore = "CUDA cost check at 1,024 states × 256 slots; requires DRE_TEST_GPU=1"]
 fn training_cost_at_1024_states_and_256_slots_gpu() {
@@ -493,9 +512,9 @@ fn training_cost_at_1024_states_and_256_slots_gpu() {
     for documents in [12, 25] {
         let mut call = large_call(&device, documents, states, slots, width, relations);
         call.potentials = call.potentials.map(|p| p.require_grad());
+        call.tables = call.tables.map(|t| t.require_grad());
         call.gates = call.gates.require_grad();
-        let (target, condition) = training_evidence(slots, 20);
-        let (target, condition) = (vec![target; documents], vec![condition; documents]);
+        call.stop_gates = call.stop_gates.require_grad();
         let mut plain = ChainEvidence::hidden(slots);
         for slot in 0..20 { plain.fields[slot][0] = FieldEvidence::Values(vec![1 + slot % 7]); }
         let plain = vec![plain; documents];
@@ -509,23 +528,31 @@ fn training_cost_at_1024_states_and_256_slots_gpu() {
             let seconds = start.elapsed().as_secs_f64();
             let (committed, _) = peak_bytes();
             eprintln!("D = {documents} {label} {pass}: {seconds:.3} s, peak {:.1} MB", committed as f64 / 1e6);
+            device.memory_cleanup();
         };
-        let nll = || {
-            let nll = call.event_nll(&target, &condition);
-            assert!(host(nll.clone().detach()).iter().all(|v| v.is_finite() && *v >= -1e-3));
-            nll
-        };
-        timed("event_nll forward", &mut || { nll(); });
-        timed("event_nll forward and backward", &mut || {
-            let grads = nll().sum().backward();
-            assert!(host(call.gates.grad(&grads).expect("gate gradient").sum()).iter().all(|v| v.is_finite()));
-        });
-        timed("event_nll plus flows backward", &mut || {
-            let (nll, leaves) = call.event_nll_with_flows(&target, &condition);
-            let gradients = nll.sum().backward();
-            let flows = leaves.extract(&gradients);
-            assert!(host(flows.positive.transition.clone().sum()).iter().all(|v| v.is_finite()));
-        });
+        let (partial_target, partial_condition) = training_evidence(slots, 20);
+        let (exhaustive_target, exhaustive_condition) = exhaustive_evidence(slots);
+        for (shape, target, condition) in [("partial", partial_target, partial_condition), ("exhaustive", exhaustive_target, exhaustive_condition)] {
+            let (target, condition) = (vec![target; documents], vec![condition; documents]);
+            let nll = || {
+                let nll = call.event_nll(&target, &condition);
+                assert!(host(nll.clone().detach()).iter().all(|v| v.is_finite() && *v >= -1e-3));
+                nll
+            };
+            timed(&format!("{shape} event_nll forward"), &mut || { nll(); });
+            timed(&format!("{shape} event_nll forward and backward"), &mut || {
+                let grads = nll().sum().backward();
+                assert!(host(call.gates.grad(&grads).expect("gate gradient").sum()).iter().all(|v| v.is_finite()));
+            });
+            timed(&format!("{shape} event_nll plus flows backward"), &mut || {
+                let (nll, leaves) = call.event_nll_with_flows(&target, &condition);
+                let gradients = nll.sum().backward();
+                let flows = leaves.extract(&gradients);
+                assert!(host(flows.positive.transition.clone().sum()).iter().all(|v| v.is_finite()));
+            });
+        }
+        let (target, condition) = training_evidence(slots, 20);
+        let (target, condition) = (vec![target; documents], vec![condition; documents]);
         timed("flows", &mut || {
             let flows = call.flows(&target, &condition, &vec![1.0; documents]);
             assert!(host(flows.positive.transition.clone().sum()).iter().all(|v| v.is_finite()));
