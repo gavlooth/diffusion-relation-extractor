@@ -367,24 +367,27 @@ impl ChainCall {
         drop(base_phase);
         let slots = call.dims().1;
         // e_C: every candidate fixed to its proposal value; EMPTY candidates stop the chain.
-        let fixed = |skip_empty: Option<usize>| -> Vec<ChainEvidence> {
-            condition.iter().enumerate().map(|(document, evidence)| {
-                let mut evidence = evidence.clone();
-                let sample = &proposal.documents[document];
-                for candidate in &candidates[document] {
-                    if candidate.slot < sample.count {
-                        evidence.fields[candidate.slot][candidate.field] = FieldEvidence::Values(vec![sample.facts[candidate.slot][candidate.field]]);
-                    } else if skip_empty != Some(candidate.slot) {
-                        evidence.stopped_by = Some(evidence.stopped_by.map_or(candidate.slot, |s| s.min(candidate.slot)));
-                    }
+        let fixed = |document: usize, skip_empty: Option<usize>| -> ChainEvidence {
+            let mut evidence = condition[document].clone();
+            let sample = &proposal.documents[document];
+            for candidate in &candidates[document] {
+                if candidate.slot < sample.count {
+                    evidence.fields[candidate.slot][candidate.field] = FieldEvidence::Values(vec![sample.facts[candidate.slot][candidate.field]]);
+                } else if skip_empty != Some(candidate.slot) {
+                    evidence.stopped_by = Some(evidence.stopped_by.map_or(candidate.slot, |s| s.min(candidate.slot)));
                 }
-                evidence
-            }).collect()
+            }
+            evidence
         };
-        let all = fixed(None);
+        let all: Vec<ChainEvidence> = (0..documents).map(|document| fixed(document, None)).collect();
         let all_phase = phase("chain_dependence_joint_pass", &call);
         let pass = call.pass(&all, condition);
         let all_z = host(pass.forward.log_evidence.clone());
+        // An EMPTY candidate only bounds the stop of e_C, and the forward's stop masses do not depend
+        // on that bound: ℓ(e_C without the EMPTY at e) sums the same stop terms (mass before END times
+        // the END factor) over the boundaries the remaining evidence allows. No candidate needs a pass.
+        let stops = host(Tensor::<1>::stack::<2>(pass.forward.stops.clone(), 1));
+        let soft_end = host(pass.inputs.soft_end.clone());
         drop(all_phase);
         let mut positive: Vec<std::collections::HashMap<FieldRef, f64>> = vec![Default::default(); documents];
         for field in 0..CHAIN_FIELDS {
@@ -412,17 +415,12 @@ impl ChainCall {
         (0..documents).map(|document| candidates[document].iter().map(|candidate| {
             if let Some(&delta) = positive[document].get(candidate) { return delta; }
             // EMPTY candidate at slot e: log P(count ≤ e | others) against log P(count ≤ e | K).
-            let _empty_phase = phase("chain_dependence_empty_candidate", &call);
-            let others = fixed(Some(candidate.slot));
-            let rest = host(call.log_evidence_detached(&others, condition));
-            let with = all_z[document] - rest[document];
+            let others = fixed(document, Some(candidate.slot));
+            let rest = log_sum((0..=slots).filter(|&c| !end_blocked(&others, call.counts[document], c, None))
+                .map(|c| stops[document * (slots + 1) + c] + soft_end[document * (slots + 1) + c]));
+            let with = all_z[document] - rest;
             let alone = log_sum((0..=candidate.slot).map(|c| base_law[document * (slots + 1) + c]));
             (with - alone).abs()
         }).collect()).collect()
-    }
-
-    fn log_evidence_detached(&self, evidence: &[ChainEvidence], condition: &[ChainEvidence]) -> Tensor<1> {
-        let intrinsic = self.intrinsic();
-        forward(&self.inputs(evidence, condition), &intrinsic, &self.transfer(&intrinsic), false).log_evidence
     }
 }

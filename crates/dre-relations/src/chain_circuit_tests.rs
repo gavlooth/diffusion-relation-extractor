@@ -324,25 +324,32 @@ fn t6_confidence_held_row_leave_one_out_and_dependence_match_enumeration() {
             let got = scores.remask[0][slot][field].expect("held field scored");
             assert!((got - expected).abs() < 2e-4, "r {slot} {field}: {got} vs {expected}");
         }
-        // δ_i of Eq. (12) for three candidates, one of them EMPTY.
-        let candidates = vec![FieldRef { slot: 0, field: 1 }, FieldRef { slot: 1, field: 0 }, FieldRef { slot: 2, field: 0 }];
-        let deltas = call.dependence(std::slice::from_ref(&condition), &proposal, std::slice::from_ref(&candidates));
-        let fixed = |e: &mut ChainEvidence, c: FieldRef| if c.slot < 2 {
-            e.fields[c.slot][c.field] = values(&[proposal.documents[0].facts[c.slot][c.field]]);
-        } else { e.stopped_by = Some(c.slot); };
-        let all_but = |skip: Option<usize>| {
-            let mut e = condition.clone();
-            for (index, &c) in candidates.iter().enumerate() { if Some(index) != skip { fixed(&mut e, c); } }
-            e
-        };
-        let only = |index: usize| { let mut e = condition.clone(); fixed(&mut e, candidates[index]); e };
-        for index in 0..candidates.len() {
-            let l = |e: &ChainEvidence| toy.log_mass(e, &condition);
-            let expected = (l(&all_but(None)) - l(&all_but(Some(index))) - l(&only(index)) + l(&condition)).abs();
-            let device_l = |e: &ChainEvidence| host(call.log_evidence(std::slice::from_ref(e)))[0];
-            let direct = (device_l(&all_but(None)) - device_l(&all_but(Some(index))) - device_l(&only(index)) + device_l(&condition)).abs();
-            assert!((deltas[0][index] - expected).abs() < 3e-4, "soft {soft} δ {index}: {} vs {expected} (four device ℓ without soft: {direct}) all {:?}",
-                deltas[0][index], deltas[0]);
+        // δ_i of Eq. (12): three candidates with one EMPTY, then EMPTY candidates at two slots.
+        let mut first_only = ChainEvidence::hidden(3);
+        first_only.fields[0][0] = values(&[1]);
+        let short = ChainSample { documents: vec![DocumentSample { count: 1, facts: vec![[1, 0, 1, 1, 0]] }] };
+        let cases = [
+            (condition.clone(), proposal.clone(), vec![FieldRef { slot: 0, field: 1 }, FieldRef { slot: 1, field: 0 }, FieldRef { slot: 2, field: 0 }]),
+            (first_only, short, vec![FieldRef { slot: 0, field: 3 }, FieldRef { slot: 2, field: 4 }, FieldRef { slot: 1, field: 0 }]),
+        ];
+        for (condition, proposal, candidates) in cases {
+            let deltas = call.dependence(std::slice::from_ref(&condition), &proposal, std::slice::from_ref(&candidates));
+            let count = proposal.documents[0].count;
+            let fixed = |e: &mut ChainEvidence, c: FieldRef| if c.slot < count {
+                e.fields[c.slot][c.field] = values(&[proposal.documents[0].facts[c.slot][c.field]]);
+            } else { e.stopped_by = Some(e.stopped_by.map_or(c.slot, |s| s.min(c.slot))); };
+            let all_but = |skip: Option<usize>| {
+                let mut e = condition.clone();
+                for (index, &c) in candidates.iter().enumerate() { if Some(index) != skip { fixed(&mut e, c); } }
+                e
+            };
+            let only = |index: usize| { let mut e = condition.clone(); fixed(&mut e, candidates[index]); e };
+            for index in 0..candidates.len() {
+                let l = |e: &ChainEvidence| toy.log_mass(e, &condition);
+                let expected = (l(&all_but(None)) - l(&all_but(Some(index))) - l(&only(index)) + l(&condition)).abs();
+                assert!((deltas[0][index] - expected).abs() < 3e-4, "soft {soft} δ {index}: {} vs {expected}, all {:?}",
+                    deltas[0][index], deltas[0]);
+            }
         }
     }
 }
