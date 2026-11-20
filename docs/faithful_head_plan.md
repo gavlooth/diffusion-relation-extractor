@@ -135,6 +135,7 @@ Per circuit pass and document, with N tokens, Q slots, S states, G = 32:
 #### A1.6 Supplied spans, ontology and facts in one chain
 
 - Supplied entity mentions (S0 §0.1 mode 1): a slot's (s₀, s₁) must be one supplied mention. Adjacent-position pair constraint; exact as the transfer Σ_{m ∈ M} D_{s₀}(m.start) W_i D_{s₁}(m.end) (D = diagonal of the leaf values), the same for (o₀, o₁). NECESSARY ADAPTATION (supplied entities). Replaces today's positive-branch span blocks (READ `joint_circuit.rs:1531-1554`).
+  Queries under supplied mentions (marginals, the joint draw, c_i, held-row r_f, δ, revealed ∅) treat each pair as one position: α at the pair's entry and β after it are the program's segment boundaries, a mention's mass is Σ_{z,z′} α(z) g_z(m.start) W_i(z,z′) g_{z′}(m.end) β(z′), an endpoint's marginal sums the mentions with its value, and the draw takes (mention, state before the pair) jointly given the state after it. A held ψ row of one endpoint reweighs its pair's mentions, so a revealed ∅ of an endpoint is scored with its held row too. Tests: supplied-mention T2, T4, T6 against enumeration.
 - Ontology at run time: the relation leaf normalises over the document's supplied domain; e_r is encoded from the supplied definition, so new labels need no new parameters. NECESSARY ADAPTATION plus owner decision (definitions).
 - Supplied fields are revealed and never re-masked (Eq.(22) indicators). OWNER REQUIREMENT (D2 edit rationale: "Keep user-supplied constraints fixed").
 
