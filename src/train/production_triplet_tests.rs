@@ -54,6 +54,7 @@ fn scored_intervals_follow_the_width_limit_cpu() {
 /// DRE_SIGN_BUNDLE (a training bundle), DRE_SIGN_RECORDS (prepared JSONL), DRE_SIGN_DOCUMENTS,
 /// DRE_SIGN_UPDATES (frames per document).
 #[test]
+#[ignore = "reads a real bundle and prepared records (DRE_SIGN_*) on the GPU"]
 fn soft_evidence_strength_gradient_sign_with_the_soft_input_closed_and_open_gpu() {
     use std::io::BufRead;
     let variable = |name: &str| std::env::var(name).unwrap_or_else(|_| panic!("{name} names the measured input"));

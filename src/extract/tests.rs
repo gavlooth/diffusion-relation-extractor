@@ -107,6 +107,7 @@ impl CallLaw for RandomMarks<'_,'_> {
 /// recovered over every document, precision only over the exhaustively judged ones. Inputs:
 /// DRE_REVEAL_BUNDLE, DRE_REVEAL_RECORDS (prepared validation JSONL), DRE_REVEAL_DOCUMENTS.
 #[test]
+#[ignore="reads a real bundle and prepared records (DRE_REVEAL_*) on the GPU"]
 fn random_marks_against_confidence_and_dependence_at_matched_volume_gpu(){
     use std::io::BufRead;
     let variable=|name:&str|std::env::var(name).unwrap_or_else(|_|panic!("{name} names the measured input"));
