@@ -212,9 +212,10 @@ pub struct FieldMarginals {
     pub endpoints: [Tensor<3>; 4],
     /// `[D,Q]`
     pub empty: Tensor<2>,
-    /// `[D,Q+1]` P(count = c); entries past a document's slot count are zero.
+    /// `[Dd,Qm+1]` per chain document (order of `ChainCall::documents()`): P(count = c);
+    /// entries past a document's slot count are zero.
     pub stop: Tensor<2>,
-    /// `[D]` log Z of the condition.
+    /// `[Dd]` log Z of the condition per chain document.
     pub log_evidence: Tensor<1>,
 }
 
