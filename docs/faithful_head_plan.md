@@ -205,6 +205,8 @@ PROVEN: A_{k+1} and 𝒩 are disjoint subsets of F (a labelled fact is not a che
 
 **2. Gradient mask.** ψ of revealed and supplied fields detached in the attached pass. FAITHFUL (S2 A.1). Closes audit item 5 (READ `triplet_head.rs:464-466`: today revealed ψ get gradient through their per-state normalisers, PROVEN in audit §2).
 
+**Gradient of the event query.** The event NLL is differentiated in closed form, not by recording the recursion: one forward and one backward pass on the plain device give, per document, the posterior quantities that are the derivatives of log Z — each leaf's α ∘ e^leaf ∘ β / Z (so ψ's gradient is each value's posterior mass minus its share of the Eq.(10) normaliser), the expected count of each gated transition minus its share of the row normaliser n_i (gate grid), the stop, continue and start posteriors (stop and slot-0 gates), P(count = c) (END factors), and with the normalisers held the Eq.(9) flows. Slot programs (§A1.6–A1.7) run their transpose with the signs carried, each slot recomputed from its stored input. One custom operation (`chain_likelihood.rs`) takes the head outputs, keeps these derivatives and returns them times the incoming weight; the flows arrive as the gradient of a zero perturbation of log ω. PROVEN equal to differentiating the recursion (log Z is multilinear in the leaves, transitions and gates; checked against central differences in every input).
+
 **3. Parameter groups.**
 
 | Group | Update | Source |

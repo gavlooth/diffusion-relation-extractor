@@ -1,4 +1,4 @@
-//! Exact queries on one call of the chain circuit, all detached: marginals with the
+//! Exact queries on one call of the chain circuit, on the plain device: marginals with the
 //! stop law, joint draws (forward filtering, backward sampling), the confidence c_i,
 //! the held-row leave-one-out r_f and the Eq. (12) dependence δ. Leave-one-out
 //! quantities for every position come from one forward–backward pass: α_p ∘ β_p is
@@ -70,22 +70,6 @@ impl ChainUniforms {
 }
 
 impl ChainCall {
-    /// The same call without any gradient lineage.
-    fn detached(&self) -> Self {
-        let d3 = |t: &Tensor<3>| t.clone().detach();
-        Self {
-            documents: self.documents.clone(), counts: self.counts.clone(),
-            potentials: self.potentials.each_ref().map(d3), tables: self.tables.each_ref().map(d3),
-            gates: self.gates.clone().detach(), stop_gates: d3(&self.stop_gates), initial_gates: self.initial_gates.clone().detach(),
-            stop_initial_gate: self.stop_initial_gate.clone().detach(),
-            virtual_evidence: self.virtual_evidence.as_ref().map(|v| VirtualEvidence {
-                values: v.values.each_ref().map(d3), end: d3(&v.end) }),
-            log_initial: self.log_initial.clone(), log_transition: self.log_transition.clone(),
-            stop: self.stop.clone(), stop_initial: self.stop_initial.clone(),
-            groups: self.groups, rows: self.rows, queries: self.queries, temperature: self.temperature,
-        }
-    }
-
     pub(crate) fn pass(&self, evidence: &[ChainEvidence], condition: &[ChainEvidence]) -> Pass {
         let intrinsic = self.intrinsic();
         let transfer = self.transfer(&intrinsic);
@@ -152,7 +136,7 @@ impl ChainCall {
     }
 
     pub fn marginals(&self, condition: &[ChainEvidence]) -> FieldMarginals {
-        let call = self.detached();
+        let call = self.without_autodiff();
         let pass = call.pass(condition, condition);
         let (documents, slots, _) = call.dims();
         let log_z = pass.forward.log_evidence.clone();
@@ -174,7 +158,7 @@ impl ChainCall {
     }
 
     pub fn sample(&self, condition: &[ChainEvidence], uniforms: &ChainUniforms) -> ChainSample {
-        let call = self.detached();
+        let call = self.without_autodiff();
         let (documents, slots, states) = call.dims();
         assert_eq!(uniforms.documents.len(), documents);
         let intrinsic = call.intrinsic();
@@ -289,7 +273,7 @@ impl ChainCall {
     }
 
     pub fn scores(&self, condition: &[ChainEvidence], proposal: &ChainSample, held: &HeldRows) -> CallScores {
-        let call = self.detached();
+        let call = self.without_autodiff();
         let (documents, slots, _) = call.dims();
         let pass_phase = phase("chain_scores_pass", &call);
         let pass = call.pass(condition, condition);
@@ -326,7 +310,7 @@ impl ChainCall {
             if wanted.iter().flatten().all(Option::is_none) { continue; }
             let _held_phase = phase("chain_scores_held_leave_one_out", &call);
             let rows_tensor = if field == RELATION { held.relation.clone() } else { held.endpoints[field - 1].clone() };
-            let potential = rows_tensor.detach().reshape([self.rows * self.queries, classes]).select(0, rows.clone())
+            let potential = rows_tensor.detach().inner().reshape([self.rows * self.queries, classes]).select(0, rows.clone())
                 .reshape([documents, slots, classes]) / self.temperature as f64;
             let scores = call.leave_one_out(&pass, condition, condition, field, potential, &wanted, true);
             for (document, per_slot) in scores.into_iter().enumerate() {
@@ -346,7 +330,7 @@ impl ChainCall {
     /// `scores`); hidden in the evidence, its leaf then sums to one in every state, so its held ψ
     /// row and this call's row give the same value.
     pub fn revealed_empty(&self, condition: &[ChainEvidence], fields: &[FieldRef]) -> Vec<f64> {
-        let mut call = self.detached();
+        let mut call = self.without_autodiff();
         let (documents, slots, _) = call.dims();
         assert_eq!(fields.len(), documents, "one revealed ∅ per chain document");
         let device = call.gates.device();
@@ -373,7 +357,7 @@ impl ChainCall {
     }
 
     pub fn dependence(&self, condition: &[ChainEvidence], proposal: &ChainSample, candidates: &[Vec<FieldRef>]) -> Vec<Vec<f64>> {
-        let call = self.detached();
+        let call = self.without_autodiff();
         let documents = call.documents.len();
         assert_eq!(candidates.len(), documents);
         let base_phase = phase("chain_dependence_base_pass", &call);

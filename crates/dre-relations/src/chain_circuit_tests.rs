@@ -642,47 +642,35 @@ fn subsequence_cost_at_1024_states_gpu() {
     for (slots, absent) in [(16, 0), (16, 20), (64, 20), (256, 0), (256, 20)] { run(1, slots, absent); }
     run(12, 256, 20);
 }
-#[test]
-fn gated_transfer_matches_dense_values_and_gradients() {
-    let device = device().autodiff();
-    let x0 = float((0..16).map(|i| (i as f32 - 7.0) / 9.0).collect(), [2, 2, 4], &device);
-    let w0 = float((0..16).map(|i| (i as f32 + 1.0) / 17.0).collect(), [4, 4], &device);
-    let e0 = float(vec![0.8, 1.2, 0.7, 1.1, 1.3, 0.6, 1.4, 0.9], [2, 2, 2], &device);
-    let loss = |y: Tensor<3>| (y.clone() * y).sum();
-    let x = x0.clone().require_grad(); let w = w0.clone().require_grad(); let e = e0.clone().require_grad();
-    let got = crate::chain_gated::gated_product(x.clone(), w.clone(), e.clone(), false);
-    let grads = loss(got.clone()).backward();
-    let grad_x = x.grad(&grads).unwrap(); let grad_w = w.grad(&grads).unwrap(); let grad_e = e.grad(&grads).unwrap();
 
-    let x = x0.clone().require_grad(); let w = w0.clone().require_grad(); let e = e0.clone().require_grad();
-    let [d, groups, _] = e.dims(); let states = w.dims()[0]; let width = states / groups;
-    let matrix = (w.clone().reshape([1, groups, width, groups, width]).expand([d, groups, width, groups, width])
-        * e.clone().reshape([d, groups, 1, groups, 1]).expand([d, groups, width, groups, width]))
-        .reshape([d, states, states]);
-    let expected = x.clone().matmul(matrix.clone());
-    let reference = loss(expected);
-    let ref_grads = reference.backward();
+/// The gated product (and its transpose) against the dense gated matrix, and the gate and W
+/// derivatives from Σ xᵀδ against autodiff through the dense matrix.
+#[test]
+fn gated_transfer_and_its_derivatives_match_the_dense_gate() {
+    let plain = device();
+    let x0 = float((0..16).map(|i| (i as f32 - 7.0) / 9.0).collect(), [2, 2, 4], &plain);
+    let w0 = float((0..16).map(|i| (i as f32 + 1.0) / 17.0).collect(), [4, 4], &plain);
+    let e0 = float(vec![0.8, 1.2, 0.7, 1.1, 1.3, 0.6, 1.4, 0.9], [2, 2, 2], &plain);
+    let dense = |w: Tensor<2>, e: Tensor<3>| {
+        let [d, groups, _] = e.dims(); let states = w.dims()[0]; let width = states / groups;
+        (w.reshape([1, groups, width, groups, width]).expand([d, groups, width, groups, width])
+            * e.reshape([d, groups, 1, groups, 1]).expand([d, groups, width, groups, width])).reshape([d, states, states])
+    };
     let close = |a: Vec<f64>, b: Vec<f64>| {
         assert_eq!(a.len(), b.len());
         for (a, b) in a.into_iter().zip(b) { assert!((a - b).abs() < 1e-5, "{a} vs {b}"); }
     };
-    close(host(got), host((x0.clone().require_grad().matmul(matrix.detach()))));
-    close(host(grad_x.clone()), host(x.grad(&ref_grads).unwrap()));
-    close(host(grad_w.clone()), host(w.grad(&ref_grads).unwrap()));
-    close(host(grad_e.clone()), host(e.grad(&ref_grads).unwrap()));
-    let plain = Device::ndarray();
-    let xv = host(x0.clone().inner());
-    let wv = host(w0.clone().inner()); let ev = host(e0.clone().inner());
-    let scalar = |w: &[f64], e: &[f64]| {
-        let x = float(xv.iter().map(|&v| v as f32).collect(), [2, 2, 4], &plain);
-        let w = float(w.iter().map(|&v| v as f32).collect(), [4, 4], &plain);
-        let e = float(e.iter().map(|&v| v as f32).collect(), [2, 2, 2], &plain);
-        host(crate::chain_gated::gated_product(x, w, e, false).powi_scalar(2).sum())[0]
-    };
-    let epsilon = 1e-3;
-    let grad_w_values = host(grad_w.clone()); let grad_e_values = host(grad_e.clone());
-    let mut plus = wv.clone(); let mut minus = wv.clone(); plus[3] += epsilon; minus[3] -= epsilon;
-    assert!(((scalar(&plus, &ev) - scalar(&minus, &ev)) / (2.0 * epsilon) - grad_w_values[3]).abs() < 2e-3);
-    plus = ev.clone(); minus = ev.clone(); plus[3] += epsilon; minus[3] -= epsilon;
-    assert!(((scalar(&wv, &plus) - scalar(&wv, &minus)) / (2.0 * epsilon) - grad_e_values[3]).abs() < 2e-3);
+    let matrix = dense(w0.clone(), e0.clone());
+    close(host(crate::chain_gated::gated_product(x0.clone(), w0.clone(), e0.clone(), false)), host(x0.clone().matmul(matrix.clone())));
+    close(host(crate::chain_gated::gated_product(x0.clone(), w0.clone(), e0.clone(), true)),
+        host(x0.clone().matmul(matrix.clone().swap_dims(1, 2))));
+    // Loss Σ y², y = x (W ⊙ E): δ = 2y.
+    let w = w0.clone().autodiff().require_grad();
+    let e = e0.clone().autodiff().require_grad();
+    let y = x0.clone().autodiff().matmul(dense(w.clone(), e.clone()));
+    let grads = (y.clone() * y.clone()).sum().backward();
+    let products = x0.clone().swap_dims(1, 2).matmul(y.inner() * 2.0);
+    let (gates, transition) = crate::chain_gated::gated_derivatives(products, w0, e0, true);
+    close(host(gates), host(e.grad(&grads).unwrap()));
+    close(host(transition.unwrap().sum_dim(0).reshape([4, 4])), host(w.grad(&grads).unwrap()));
 }

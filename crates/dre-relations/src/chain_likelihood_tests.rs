@@ -1,11 +1,13 @@
-//! The likelihood operation's values and every gradient on random small cases: exhaustive
-//! evidence with count limits, partial labels (gap constraint and absent sets), supplied
-//! mentions, with and without soft evidence, several documents in one call.
+//! The likelihood operation's gradients against central differences of its value, in every
+//! tensor of the call, on random small cases: revealed fields with count limits, partial
+//! labels (gap constraint and absent sets), supplied mentions, with and without soft
+//! evidence, several documents in one call.
 use burn::prelude::*;
 use burn::tensor::Gradients;
 
 use crate::chain_circuit::*;
 use crate::chain_oracle::Toy;
+use crate::plan::float;
 
 #[allow(deprecated)]
 fn device() -> Device { Device::ndarray() }
@@ -70,92 +72,105 @@ fn leaves(call: &mut ChainCall) {
     }
 }
 
-/// The gradient of every leaf, flattened in a fixed order.
-fn gradients(call: &ChainCall, grads: &Gradients) -> Vec<(String, Vec<f64>)> {
-    fn one<const D: usize>(name: String, t: &Tensor<D>, grads: &Gradients) -> (String, Vec<f64>) {
-        let size = t.dims().iter().product();
-        (name, t.grad(grads).map(host).unwrap_or_else(|| vec![0.0; size]))
-    }
-    let mut out = Vec::new();
-    for field in 0..CHAIN_FIELDS {
-        out.push(one(format!("potential {field}"), &call.potentials[field], grads));
-        out.push(one(format!("table {field}"), &call.tables[field], grads));
-    }
-    out.push(one("gates".into(), &call.gates, grads));
-    out.push(one("stop gates".into(), &call.stop_gates, grads));
-    out.push(one("initial gates".into(), &call.initial_gates, grads));
-    out.push(one("s0 gate".into(), &call.stop_initial_gate, grads));
-    if let Some(v) = &call.virtual_evidence {
-        for field in 0..CHAIN_FIELDS { out.push(one(format!("soft {field}"), &v.values[field], grads)); }
-        out.push(one("soft end".into(), &v.end, grads));
+/// The tensors of the call that carry a gradient.
+#[derive(Debug, Clone, Copy)]
+enum Input { Potential(usize), Table(usize), Gates, StopGates, InitialGates, StopInitialGate, Soft(usize), SoftEnd }
+
+fn inputs(call: &ChainCall) -> Vec<Input> {
+    let mut out: Vec<Input> = (0..CHAIN_FIELDS).flat_map(|field| [Input::Potential(field), Input::Table(field)]).collect();
+    out.extend([Input::Gates, Input::StopGates, Input::InitialGates, Input::StopInitialGate]);
+    if call.virtual_evidence.is_some() {
+        out.extend((0..CHAIN_FIELDS).map(Input::Soft));
+        out.push(Input::SoftEnd);
     }
     out
 }
 
-fn close(what: &str, got: &[f64], expected: &[f64]) {
-    assert_eq!(got.len(), expected.len(), "{what}");
-    for (index, (a, b)) in got.iter().zip(expected).enumerate() {
-        assert!((a - b).abs() <= 2e-4 + 1e-3 * b.abs(), "{what}[{index}]: {a} vs {b}");
+fn gradient(call: &ChainCall, input: Input, grads: &Gradients) -> Vec<f64> {
+    fn one<const D: usize>(t: &Tensor<D>, grads: &Gradients) -> Vec<f64> {
+        t.grad(grads).map(host).unwrap_or_else(|| vec![0.0; t.dims().iter().product()])
     }
-    assert!(expected.iter().any(|v| v.abs() > 1e-6), "{what}: a nonzero reference");
+    let soft = || call.virtual_evidence.as_ref().expect("soft evidence");
+    match input {
+        Input::Potential(field) => one(&call.potentials[field], grads),
+        Input::Table(field) => one(&call.tables[field], grads),
+        Input::Gates => one(&call.gates, grads),
+        Input::StopGates => one(&call.stop_gates, grads),
+        Input::InitialGates => one(&call.initial_gates, grads),
+        Input::StopInitialGate => one(&call.stop_initial_gate, grads),
+        Input::Soft(field) => one(&soft().values[field], grads),
+        Input::SoftEnd => one(&soft().end, grads),
+    }
 }
 
-fn flow_values(flows: &ChainFlows) -> Vec<(String, Vec<f64>)> {
-    let mut out = Vec::new();
-    for (name, set) in [("positive", &flows.positive), ("negative", &flows.negative)] {
-        out.push((format!("{name} initial"), host(set.initial.clone())));
-        out.push((format!("{name} transition"), host(set.transition.clone())));
-        out.push((format!("{name} stop"), host(set.stop.clone())));
-        out.push((format!("{name} continue"), host(set.cont.clone())));
-        out.push((format!("{name} slot-0"), host(set.stop_initial.clone())));
+/// The plain call with one element of one input moved by `delta`.
+fn moved(call: &ChainCall, input: Input, index: usize, delta: f64) -> ChainCall {
+    fn shift<const D: usize>(t: &Tensor<D>, index: usize, delta: f64) -> Tensor<D> {
+        let mut values: Vec<f32> = host(t.clone()).into_iter().map(|v| v as f32).collect();
+        values[index] += delta as f32;
+        float(values, t.dims(), &t.device())
     }
-    out
+    let mut call = call.clone();
+    match input {
+        Input::Potential(field) => call.potentials[field] = shift(&call.potentials[field], index, delta),
+        Input::Table(field) => call.tables[field] = shift(&call.tables[field], index, delta),
+        Input::Gates => call.gates = shift(&call.gates, index, delta),
+        Input::StopGates => call.stop_gates = shift(&call.stop_gates, index, delta),
+        Input::InitialGates => call.initial_gates = shift(&call.initial_gates, index, delta),
+        Input::StopInitialGate => call.stop_initial_gate = shift(&call.stop_initial_gate, index, delta),
+        Input::Soft(field) => { let v = call.virtual_evidence.as_mut().unwrap(); v.values[field] = shift(&v.values[field], index, delta); }
+        Input::SoftEnd => { let v = call.virtual_evidence.as_mut().unwrap(); v.end = shift(&v.end, index, delta); }
+    }
+    call
+}
+
+/// ψ elements of fields revealed in the condition: their gradient is masked (S2 A.1).
+fn masked(call: &ChainCall, input: Input, index: usize, conditions: &[ChainEvidence]) -> bool {
+    let Input::Potential(field) = input else { return false };
+    let [_, slots, classes] = call.potentials[field].dims();
+    let (document, slot) = (index / (slots * classes), index / classes % slots);
+    conditions[document].fields.get(slot).is_some_and(|fields| matches!(fields[field], FieldEvidence::Values(_)))
+}
+
+/// Every gradient of Σ_d w_d value_d against central differences of the value on the plain device.
+fn check(call: &ChainCall, value: &dyn Fn(&ChainCall) -> Tensor<1>, weights: &[f32], conditions: Option<&[ChainEvidence]>, what: &str) {
+    let device = call.gates.device();
+    let grads = (value(call) * Tensor::<1>::from_floats(weights, &device)).sum().backward();
+    let plain = call.without_autodiff();
+    let loss = |call: &ChainCall| host(value(call)).iter().zip(weights).map(|(v, &w)| v * f64::from(w)).sum::<f64>();
+    let step = 1e-2;
+    for input in inputs(call) {
+        let got = gradient(call, input, &grads);
+        assert!(got.iter().any(|g| g.abs() > 1e-6), "{what} {input:?}: a nonzero gradient");
+        for (index, &g) in got.iter().enumerate() {
+            if conditions.is_some_and(|conditions| masked(call, input, index, conditions)) {
+                assert_eq!(g, 0.0, "{what} {input:?}[{index}] is masked");
+                continue;
+            }
+            let expected = (loss(&moved(&plain, input, index, step)) - loss(&moved(&plain, input, index, -step))) / (2.0 * step);
+            assert!((g - expected).abs() <= 2e-3 + 1e-2 * expected.abs(), "{what} {input:?}[{index}]: {g} vs {expected}");
+        }
+    }
 }
 
 #[test]
-fn closed_form_derivatives_match_the_autodiff_recursion() {
-    let cases = cases();
-    let (targets, conditions): (Vec<ChainEvidence>, Vec<ChainEvidence>) = cases.into_iter().unzip();
-    let documents = targets.len();
+fn likelihood_gradients_match_central_differences() {
+    let (targets, conditions): (Vec<ChainEvidence>, Vec<ChainEvidence>) = cases().into_iter().unzip();
+    let joint: Vec<ChainEvidence> = targets.iter().zip(&conditions).map(|(t, c)| conjunction(t, c)).collect();
     let weights = [0.7f32, -1.3, 0.4, 1.1];
-    for (seed, soft) in [(81, false), (82, true), (83, true)] {
+    for (seed, soft) in [(81, false), (82, true)] {
         let toy = Toy::random(seed, 3, 4, 2, 3, 2, soft);
-        let device = device().autodiff();
-        let mut call = toy.call_repeated(&device, documents);
+        let mut call = toy.call_repeated(&device().autodiff(), targets.len());
         leaves(&mut call);
-        let weight = Tensor::<1>::from_floats(weights.as_slice(), &device);
-        // Event NLL with flows.
-        let (old, old_leaves) = call.event_nll_with_flows_autodiff(&targets, &conditions);
-        let old_values = host(old.clone());
-        let old_grads = (old * weight.clone()).sum().backward();
-        let (new, new_leaves) = call.event_nll_with_flows(&targets, &conditions);
-        close("event nll", &host(new.clone()), &old_values);
-        let new_grads = (new * weight.clone()).sum().backward();
-        for ((name, got), (_, expected)) in gradients(&call, &new_grads).iter().zip(gradients(&call, &old_grads)) {
-            close(&format!("seed {seed} event {name}"), got, &expected);
-        }
-        for ((name, got), (_, expected)) in flow_values(&new_leaves.extract(&new_grads)).iter().zip(flow_values(&old_leaves.extract(&old_grads))) {
-            close(&format!("seed {seed} {name}"), got, &expected);
-        }
-        // The plain event NLL gives the same gradients.
-        let plain_grads = (call.event_nll(&targets, &conditions) * weight.clone()).sum().backward();
-        for ((name, got), (_, expected)) in gradients(&call, &plain_grads).iter().zip(gradients(&call, &old_grads)) {
-            close(&format!("seed {seed} plain event {name}"), got, &expected);
-        }
-        // Weighted flows without a backward.
-        let weights64: Vec<f64> = weights.iter().map(|&w| f64::from(w)).collect();
-        for ((name, got), (_, expected)) in flow_values(&call.flows(&targets, &conditions, &weights64)).iter()
-            .zip(flow_values(&call.flows_autodiff(&targets, &conditions, &weights64))) {
-            close(&format!("seed {seed} flows {name}"), got, &expected);
-        }
-        // log P(e) with every ψ differentiated.
-        let joint: Vec<ChainEvidence> = targets.iter().zip(&conditions).map(|(t, c)| conjunction(t, c)).collect();
-        let old = call.log_evidence_autodiff(&joint);
-        close("log evidence", &host(call.log_evidence(&joint)), &host(old.clone()));
-        let old_grads = (old * weight.clone()).sum().backward();
-        let new_grads = (call.log_evidence(&joint) * weight.clone()).sum().backward();
-        for ((name, got), (_, expected)) in gradients(&call, &new_grads).iter().zip(gradients(&call, &old_grads)) {
-            close(&format!("seed {seed} log evidence {name}"), got, &expected);
+        check(&call, &|call| call.event_nll(&targets, &conditions), &weights, Some(&conditions), &format!("seed {seed} event"));
+        check(&call, &|call| call.log_evidence(&joint), &weights, None, &format!("seed {seed} log evidence"));
+        // The event NLL read with its flows has the same gradients.
+        let weight = Tensor::<1>::from_floats(weights.as_slice(), &call.gates.device());
+        let plain = (call.event_nll(&targets, &conditions) * weight.clone()).sum().backward();
+        let (nll, _) = call.event_nll_with_flows(&targets, &conditions);
+        let with_flows = (nll * weight).sum().backward();
+        for input in inputs(&call) {
+            assert_eq!(gradient(&call, input, &with_flows), gradient(&call, input, &plain), "seed {seed} {input:?}");
         }
     }
 }

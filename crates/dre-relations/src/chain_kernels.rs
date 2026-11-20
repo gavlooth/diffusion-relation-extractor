@@ -21,15 +21,15 @@ pub(crate) fn finite_shift<const D: usize>(shift: Tensor<D>) -> Tensor<D> {
 
 /// log(eᵃ + eᵇ), exact at −∞ on either or both sides.
 pub(crate) fn log_add<const D: usize>(a: Tensor<D>, b: Tensor<D>) -> Tensor<D> {
-    let shift = finite_shift(a.clone().detach().max_pair(b.clone().detach()));
+    let shift = finite_shift(a.clone().max_pair(b.clone()));
     safe_log((a - shift.clone()).exp() + (b - shift.clone()).exp()) + shift
 }
 
 /// log Σ_v exp(a[d,q,v] + b[d,v,z]) by a shifted matrix product, `[D,Q,S]`.
 /// Exact for any shift; the shifts are the row maxima of each side.
 pub(crate) fn log_product(a: Tensor<3>, b: Tensor<3>) -> Tensor<3> {
-    let left = finite_shift(a.clone().detach().max_dim(2));
-    let right = finite_shift(b.clone().detach().max_dim(1));
+    let left = finite_shift(a.clone().max_dim(2));
+    let right = finite_shift(b.clone().max_dim(1));
     safe_log((a - left.clone()).exp().matmul((b - right.clone()).exp())) + left + right
 }
 
@@ -58,9 +58,9 @@ pub(crate) fn renormalise(x: Tensor<2>, scale: Tensor<1>) -> (Tensor<2>, Tensor<
 /// R(z,c) = Σ_{z′∈c} W(z,z′).
 #[derive(Debug, Clone)]
 pub(crate) struct Transfer {
-    /// W `[S,S]` (probabilities; tracked only in flow passes).
+    /// W `[S,S]` (probabilities).
     weights: Tensor<2>,
-    /// R `[S,G]`, never tracked: W is trained by Eq. (9), not by gradient.
+    /// R `[S,G]`: W is trained by Eq. (9), so n_i carries no flow.
     row_group: Tensor<2>,
     pub groups: usize,
     pub width: usize,
@@ -74,7 +74,7 @@ impl Transfer {
         assert_eq!(states % groups, 0);
         let width = states / groups;
         let weights = log_transition.exp();
-        let row_group = weights.clone().detach().reshape([states, groups, width]).sum_dim(2).reshape([states, groups]);
+        let row_group = weights.clone().reshape([states, groups, width]).sum_dim(2).reshape([states, groups]);
         Self { weights, row_group, groups, width, states }
     }
 
@@ -169,8 +169,8 @@ impl Layout {
     }
 }
 
-/// Intrinsic ω in log space. With `fixed` the local normalisers of ρ, s and s₀
-/// under their gates are detached, so ∂ log Z / ∂ log ω are the Eq. (9) flows.
+/// Intrinsic ω in log space; the local normalisers of ρ, s and s₀ under their gates
+/// are part of each derivative in a gate and held in the Eq. (9) flows.
 #[derive(Debug, Clone)]
 pub(crate) struct Intrinsic {
     pub log_transition: Tensor<2>,
@@ -179,59 +179,44 @@ pub(crate) struct Intrinsic {
     pub log_continue: Tensor<1>,
     pub log_stop_initial: Tensor<1>,
     pub log_continue_initial: Tensor<1>,
-    pub fixed: bool,
-    /// Keep gates in local normalisers but not the ω leaves used by a combined NLL/flow pass.
-    pub fixed_omega: bool,
 }
 
 impl Intrinsic {
-    /// From the stored parameters (log ρ, log W, stop logits), without gradient.
+    /// From the stored parameters (log ρ, log W, stop logits).
     pub fn from_parameters(log_initial: Tensor<1>, log_transition: Tensor<2>, stop: Tensor<1>, stop_initial: Tensor<1>) -> Self {
         let log_sigmoid = burn::tensor::activation::log_sigmoid::<1>;
         Self {
-            log_transition: log_transition.detach(), log_initial: log_initial.detach(),
-            log_stop: log_sigmoid(stop.clone().detach()), log_continue: log_sigmoid(stop.detach().neg()),
-            log_stop_initial: log_sigmoid(stop_initial.clone().detach()), log_continue_initial: log_sigmoid(stop_initial.detach().neg()),
-            fixed: false, fixed_omega: false,
+            log_transition, log_initial,
+            log_stop: log_sigmoid(stop.clone()), log_continue: log_sigmoid(stop.neg()),
+            log_stop_initial: log_sigmoid(stop_initial.clone()), log_continue_initial: log_sigmoid(stop_initial.neg()),
         }
     }
-
-    fn local(&self, normaliser: Tensor<1>) -> Tensor<1> { if self.fixed { normaliser.detach() } else { normaliser } }
 
     /// Gated stop and continue logs `[N,S]` for log-gates by state `[N,S]`.
     pub fn stop(&self, gates: Tensor<2>) -> (Tensor<2>, Tensor<2>) {
         let [rows, states] = gates.dims();
-        let stop = self.log_stop.clone().unsqueeze_dim::<2>(0) + gates.clone();
+        let stop = self.log_stop.clone().unsqueeze_dim::<2>(0) + gates;
         let cont = self.log_continue.clone().unsqueeze_dim::<2>(0).expand([rows, states]);
-        let total = if self.fixed_omega {
-            log_add(self.log_stop.clone().detach().unsqueeze_dim::<2>(0) + gates.clone(),
-                self.log_continue.clone().detach().unsqueeze_dim::<2>(0).expand([rows, states]))
-        } else { self.local(log_add(stop.clone(), cont.clone()).reshape([rows * states])).reshape([rows, states]) };
+        let total = log_add(stop.clone(), cont.clone());
         (stop - total.clone(), cont - total)
     }
 
     /// Gated slot-0 stop and continue logs `[N]` for log-gates `[N]`.
     pub fn stop_initial(&self, gates: Tensor<1>) -> (Tensor<1>, Tensor<1>) {
         let [rows] = gates.dims();
-        let stop = self.log_stop_initial.clone().expand([rows]) + gates.clone();
+        let stop = self.log_stop_initial.clone().expand([rows]) + gates;
         let cont = self.log_continue_initial.clone().expand([rows]);
-        let total = if self.fixed_omega {
-            log_add(self.log_stop_initial.clone().detach().expand([rows]) + gates.clone(),
-                self.log_continue_initial.clone().detach().expand([rows]))
-        } else { self.local(log_add(stop.clone(), cont.clone())) };
+        let total = log_add(stop.clone(), cont.clone());
         (stop - total.clone(), cont - total)
     }
 
     /// Gated initial law log ρ′ `[N,S]` for log-gates by state `[N,S]`.
     pub fn initial(&self, gates: Tensor<2>) -> Tensor<2> {
         let [rows, states] = gates.dims();
-        let weights = self.log_initial.clone().unsqueeze_dim::<2>(0) + gates.clone();
-        let shift = finite_shift(weights.clone().detach().max_dim(1));
-        let local_weights = if self.fixed_omega {
-            self.log_initial.clone().detach().unsqueeze_dim::<2>(0) + gates
-        } else { weights.clone() };
-        let total = safe_log((local_weights.clone() - shift.clone()).exp().sum_dim(1)) + shift;
-        weights - self.local(total.reshape([rows])).reshape([rows, 1]).expand([rows, states])
+        let weights = self.log_initial.clone().unsqueeze_dim::<2>(0) + gates;
+        let shift = finite_shift(weights.clone().max_dim(1));
+        let total = safe_log((weights.clone() - shift.clone()).exp().sum_dim(1)) + shift;
+        weights - total.reshape([rows, 1]).expand([rows, states])
     }
 }
 
@@ -292,7 +277,7 @@ pub(crate) struct SlotProgram {
 /// Multiply rows by exp(leaf) with a per-row shift carried into the scale.
 pub(crate) fn weigh(x: Tensor<2>, scale: Tensor<1>, leaf: Tensor<2>) -> (Tensor<2>, Tensor<1>) {
     let [rows, _] = x.dims();
-    let shift = finite_shift(leaf.clone().detach().max_dim(1));
+    let shift = finite_shift(leaf.clone().max_dim(1));
     renormalise(x * (leaf - shift.clone()).exp(), scale + shift.reshape([rows]))
 }
 
@@ -344,7 +329,7 @@ fn linked(y: Tensor<2>, scale: Tensor<1>, links: &Links) -> Option<(Tensor<2>, T
     let states = y.dims()[1];
     let scale = scale.select(0, links.from.clone());
     let top = Tensor::<1>::full([links.outputs], f32::NEG_INFINITY, &device)
-        .select_assign(0, links.to.clone(), scale.clone().detach(), burn::tensor::IndexingUpdateOp::Max);
+        .select_assign(0, links.to.clone(), scale.clone(), burn::tensor::IndexingUpdateOp::Max);
     let shift = finite_shift(top.clone()).select(0, links.to.clone());
     let factor = (scale - shift).exp().reshape([links.count, 1]) * links.sign.clone();
     let x = Tensor::<2>::zeros([links.outputs, states], &device)

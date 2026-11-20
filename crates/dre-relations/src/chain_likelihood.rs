@@ -16,7 +16,7 @@ use std::sync::Arc;
 use burn::backend::{Backend, DispatchKindConversion, DispatchTensor, backend_extension,
     autodiff::{Autodiff, checkpoint::{base::Checkpointer, strategy::CheckpointStrategy}, grads::Gradients,
         ops::{Backward, NodeGuard, Ops, OpsKind}},
-    ops::FloatTensorOps, tensor::FloatTensor};
+    tensor::FloatTensor};
 use burn::prelude::*;
 
 use crate::chain_circuit::*;

@@ -14,7 +14,7 @@ use burn::module::Param;
 use burn::nn::{Initializer, Linear, LinearConfig};
 use burn::prelude::*;
 
-use crate::chain_kernels::{ChainInputs, Intrinsic, Transfer, forward, log_product};
+use crate::chain_kernels::{ChainInputs, Intrinsic, Transfer, log_product};
 use crate::plan::{boolean, float, int};
 use crate::pointer::SourcePointerContext;
 
@@ -256,31 +256,6 @@ pub struct ChainFlows { pub positive: FlowSet, pub negative: FlowSet }
 
 pub use crate::chain_likelihood::EventFlowLeaves;
 
-/// ω leaves attached to the same condition/joint recursions that produce event NLL.
-#[cfg(test)]
-pub(crate) struct AutodiffFlowLeaves { condition: Intrinsic, joint: Intrinsic }
-
-#[cfg(test)]
-impl AutodiffFlowLeaves {
-    /// Eq. (9) flows from the NLL backward: condition contributes positively, joint negatively.
-    pub fn extract(&self, grads: &burn::tensor::Gradients) -> ChainFlows {
-        let flow_set = |intrinsic: &Intrinsic, sign: f64| {
-            let device = intrinsic.log_initial.device();
-            let grad1 = |t: &Tensor<1>| t.grad(grads).map(Tensor::inner)
-                .unwrap_or_else(|| Tensor::zeros(t.dims(), &device.clone().inner())) * sign;
-            let grad2 = |t: &Tensor<2>| t.grad(grads).map(Tensor::inner)
-                .unwrap_or_else(|| Tensor::zeros(t.dims(), &device.clone().inner())) * sign;
-            FlowSet {
-                initial: grad1(&intrinsic.log_initial),
-                transition: grad2(&intrinsic.log_transition),
-                stop: grad1(&intrinsic.log_stop), cont: grad1(&intrinsic.log_continue),
-                stop_initial: Tensor::cat(vec![grad1(&intrinsic.log_stop_initial), grad1(&intrinsic.log_continue_initial)], 0),
-            }
-        };
-        ChainFlows { positive: flow_set(&self.joint, -1.0), negative: flow_set(&self.condition, 1.0) }
-    }
-}
-
 /// Exact −log P(E) of the labelled facts as an ordered subsequence avoiding 𝒩
 /// (plan §A1.7), and one posterior draw of the alignment and each fact's alternative.
 #[derive(Debug, Clone)]
@@ -494,14 +469,13 @@ impl ChainCall {
     }
 
     /// The Eq. (10) leaf ingredients of every field under a conditioning state.
-    pub(crate) fn banks(&self, condition: &[ChainEvidence], masked: bool) -> [FieldBank; CHAIN_FIELDS] {
+    pub(crate) fn banks(&self, condition: &[ChainEvidence]) -> [FieldBank; CHAIN_FIELDS] {
         let (documents, slots, _) = self.dims();
         std::array::from_fn(|field| {
             let classes = self.potentials[field].dims()[2];
             let (fixed, _) = self.field_masks(condition, field);
             let fixed_values = fixed.expand([documents, slots, classes]);
-            let mut potential = self.potentials[field].clone();
-            if masked { potential = potential.clone().mask_where(fixed_values.clone(), potential.detach()); }
+            let potential = self.potentials[field].clone();
             let soft = self.virtual_evidence.as_ref().map(|v| v.values[field].clone().mask_fill(fixed_values, 0.0));
             let table = self.tables[field].clone();
             FieldBank { normaliser: log_product(potential.clone(), table.clone()), potential, soft, table }
@@ -533,9 +507,8 @@ impl ChainCall {
 
     /// Chain inputs of one evidence list (one per document) under the conditioning
     /// state `condition` (evidence ⊇ condition): soft evidence weighs the fields hidden
-    /// in the condition, and with `masked` the ψ of fields revealed in the condition
-    /// carry no gradient (S2 A.1, gradients on observed evidence are masked).
-    pub(crate) fn inputs(&self, evidence: &[ChainEvidence], condition: &[ChainEvidence], masked: bool) -> ChainInputs {
+    /// in the condition.
+    pub(crate) fn inputs(&self, evidence: &[ChainEvidence], condition: &[ChainEvidence]) -> ChainInputs {
         let (documents, slots, states) = self.dims();
         assert_eq!(evidence.len(), documents, "one evidence per chain document");
         assert_eq!(condition.len(), documents, "one condition per chain document");
@@ -544,7 +517,7 @@ impl ChainCall {
             assert_eq!(evidence.fields.len(), count, "evidence covers the document's slots");
         }
         let padded = self.padded();
-        let banks = self.banks(condition, masked);
+        let banks = self.banks(condition);
         let leaves = std::array::from_fn(|field| {
             let bank = &banks[field];
             let (event, unit) = self.leaf_event(bank, evidence, field, &padded);
@@ -573,115 +546,20 @@ impl ChainCall {
             initial_gates: self.initial_gates.clone(), stop_initial_gate: self.stop_initial_gate.clone(),
             forced: boolean(forced, [documents, slots + 1], &device), programs }
     }
-
-    /// ℓ(e) = log P(e) per document, attached to ψ, π projections, gates and soft evidence.
-    #[cfg(test)]
-    pub(crate) fn log_evidence_autodiff(&self, evidence: &[ChainEvidence]) -> Tensor<1> {
-        let intrinsic = self.intrinsic();
-        forward(&self.inputs(evidence, evidence, false), &intrinsic, &self.transfer(&intrinsic), false).log_evidence
-    }
-
-    /// −log P(target | condition) = ℓ(condition) − ℓ(target ∧ condition) per document;
-    /// ψ of fields revealed in the condition carry no gradient.
-    #[cfg(test)]
-    pub(crate) fn event_nll_autodiff(&self, target: &[ChainEvidence], condition: &[ChainEvidence]) -> Tensor<1> {
-        assert_eq!(target.len(), condition.len());
-        let joint: Vec<ChainEvidence> = target.iter().zip(condition).map(|(t, c)| conjunction(t, c)).collect();
-        let intrinsic = self.intrinsic();
-        let transfer = self.transfer(&intrinsic);
-        let condition_log = forward(&self.inputs(condition, condition, true), &intrinsic, &transfer, false).log_evidence;
-        let joint_log = forward(&self.inputs(&joint, condition, true), &intrinsic, &transfer, false).log_evidence;
-        condition_log - joint_log
-    }
-
-    /// Conditional event NLL with detached ω leaves for Eq. (9), sharing both forward
-    /// recursions with its later gradient extraction.
-    #[cfg(test)]
-    pub(crate) fn event_nll_with_flows_autodiff(&self, target: &[ChainEvidence], condition: &[ChainEvidence])
-        -> (Tensor<1>, AutodiffFlowLeaves) {
-        assert_eq!(target.len(), condition.len());
-        let joint: Vec<ChainEvidence> = target.iter().zip(condition).map(|(t, c)| conjunction(t, c)).collect();
-        let tracked = |base: Intrinsic| {
-            let leaf1 = |t: Tensor<1>| t.detach().require_grad();
-            Intrinsic {
-                log_transition: base.log_transition.detach().require_grad(), log_initial: leaf1(base.log_initial),
-                log_stop: leaf1(base.log_stop), log_continue: leaf1(base.log_continue),
-                log_stop_initial: leaf1(base.log_stop_initial), log_continue_initial: leaf1(base.log_continue_initial),
-                fixed: false, fixed_omega: true,
-            }
-        };
-        let condition_intrinsic = tracked(self.intrinsic());
-        let joint_intrinsic = tracked(self.intrinsic());
-        let condition_log = forward(&self.inputs(condition, condition, true), &condition_intrinsic,
-            &self.transfer(&condition_intrinsic), false).log_evidence;
-        let joint_log = forward(&self.inputs(&joint, condition, true), &joint_intrinsic,
-            &self.transfer(&joint_intrinsic), false).log_evidence;
-        (condition_log - joint_log, AutodiffFlowLeaves { condition: condition_intrinsic, joint: joint_intrinsic })
-    }
-
-    /// The same call with every tensor detached and on the autodiff backend, so a
-    /// pass differentiates only what it marks (ω for flows).
-    #[cfg(test)]
-    pub(crate) fn lifted(&self) -> Self { self.moved(true) }
-
     /// The same call with every tensor detached and off the autodiff backend.
-    pub(crate) fn without_autodiff(&self) -> Self { self.moved(false) }
-
-    fn moved(&self, autodiff: bool) -> Self {
-        fn lift<const D: usize>(t: &Tensor<D>, autodiff: bool) -> Tensor<D> {
-            if autodiff { t.clone().detach().autodiff() } else { t.clone().detach().inner() }
-        }
-        let lift3 = |t: &Tensor<3>| lift(t, autodiff);
+    pub(crate) fn without_autodiff(&self) -> Self {
+        fn plain<const D: usize>(t: &Tensor<D>) -> Tensor<D> { t.clone().detach().inner() }
         Self {
             documents: self.documents.clone(), counts: self.counts.clone(),
-            potentials: self.potentials.each_ref().map(lift3), tables: self.tables.each_ref().map(lift3),
-            gates: lift(&self.gates, autodiff), stop_gates: lift3(&self.stop_gates),
-            initial_gates: lift(&self.initial_gates, autodiff),
-            stop_initial_gate: lift(&self.stop_initial_gate, autodiff),
+            potentials: self.potentials.each_ref().map(plain), tables: self.tables.each_ref().map(plain),
+            gates: plain(&self.gates), stop_gates: plain(&self.stop_gates),
+            initial_gates: plain(&self.initial_gates), stop_initial_gate: plain(&self.stop_initial_gate),
             virtual_evidence: self.virtual_evidence.as_ref().map(|v| VirtualEvidence {
-                values: v.values.each_ref().map(lift3), end: lift3(&v.end) }),
-            log_initial: lift(&self.log_initial, autodiff), log_transition: lift(&self.log_transition, autodiff),
-            stop: lift(&self.stop, autodiff), stop_initial: lift(&self.stop_initial, autodiff),
+                values: v.values.each_ref().map(plain), end: plain(&v.end) }),
+            log_initial: plain(&self.log_initial), log_transition: plain(&self.log_transition),
+            stop: plain(&self.stop), stop_initial: plain(&self.stop_initial),
             groups: self.groups, rows: self.rows, queries: self.queries, temperature: self.temperature,
         }
-    }
-
-    /// Eq. (9) flows of one evidence: ∂ Σ_d w_d ℓ_d / ∂ log ω with the local
-    /// normalisers held, i.e. the expected edge counts of each intrinsic parameter.
-    #[cfg(test)]
-    fn flow_set(&self, evidence: &[ChainEvidence], condition: &[ChainEvidence], weights: &[f64]) -> FlowSet {
-        let lifted = self.lifted();
-        let base = lifted.intrinsic();
-        let leaf1 = |t: Tensor<1>| t.detach().require_grad();
-        let intrinsic = Intrinsic {
-            log_transition: base.log_transition.detach().require_grad(), log_initial: leaf1(base.log_initial),
-            log_stop: leaf1(base.log_stop), log_continue: leaf1(base.log_continue),
-            log_stop_initial: leaf1(base.log_stop_initial), log_continue_initial: leaf1(base.log_continue_initial),
-            fixed: true, fixed_omega: false,
-        };
-        let transfer = lifted.transfer(&intrinsic);
-        let log_evidence = forward(&lifted.inputs(evidence, condition, false), &intrinsic, &transfer, false).log_evidence;
-        let device = log_evidence.device();
-        let weights = float(weights.iter().map(|&weight| weight as f32).collect(), [weights.len()], &device);
-        let grads = (log_evidence * weights).sum().backward();
-        let states = self.dims().2;
-        let grad1 = |t: &Tensor<1>| t.grad(&grads).map(Tensor::inner).unwrap_or_else(|| Tensor::zeros(t.dims(), &device.clone().inner()));
-        FlowSet {
-            initial: grad1(&intrinsic.log_initial),
-            transition: intrinsic.log_transition.grad(&grads).map(Tensor::inner)
-                .unwrap_or_else(|| Tensor::zeros([states, states], &device.clone().inner())),
-            stop: grad1(&intrinsic.log_stop), cont: grad1(&intrinsic.log_continue),
-            stop_initial: Tensor::cat(vec![grad1(&intrinsic.log_stop_initial), grad1(&intrinsic.log_continue_initial)], 0),
-        }
-    }
-
-    /// F⁺ from target ∧ condition and F⁻ from the condition (S2 Algorithm 2), each
-    /// summed over documents with `weights`.
-    #[cfg(test)]
-    pub(crate) fn flows_autodiff(&self, target: &[ChainEvidence], condition: &[ChainEvidence], weights: &[f64]) -> ChainFlows {
-        assert_eq!(weights.len(), self.documents.len());
-        let joint: Vec<ChainEvidence> = target.iter().zip(condition).map(|(t, c)| conjunction(t, c)).collect();
-        ChainFlows { positive: self.flow_set(&joint, condition, weights), negative: self.flow_set(condition, condition, weights) }
     }
 }
 
