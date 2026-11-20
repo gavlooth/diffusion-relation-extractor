@@ -754,6 +754,18 @@ mod tests {
             "scope":"real checkpoint and unmodified native54 documents; not full-cohort quality or a claimed upper bound"}));
     }
 
+    /// Every call checked and counted, an empty first-call readout and `last` as the final one.
+    fn twelve_calls(extraction:&mut Extraction,last:crate::extract::StepReadout) {
+        let calls=dre_relations::triplet_head::TRIPLET_STEPS;
+        extraction.step_checks=(1..=calls).map(|step|crate::extract::StepCheck{step,source_unchanged:true,input_ids_unchanged:true}).collect();
+        extraction.refinement=crate::extract::RefinementDiagnostics{documents:1,
+            steps:(1..=calls).map(|step|crate::extract::StepStatistics{step,..Default::default()}).collect()};
+        extraction.step_readouts=vec![crate::extract::StepReadout{step:1,facts:Vec::new(),mentions:Vec::new(),chosen_size:0,expected_f1:0.0},
+            crate::extract::StepReadout{step:calls,..last}];
+    }
+    fn final_counts(example:&ProductionExample,extraction:&Extraction,config:&crate::RelationExtractorConfig)->StepCounts {
+        *step_counts(example,extraction,config).last().expect("the final readout")
+    }
     fn rated_fixture(source:&str,votes:usize)->(ProductionExample,Extraction,crate::RelationExtractorConfig){
         use crate::{OntologyConfig,TextConfig,RelationExtractorConfig,fixture_tokenizer_config};
         use crate::extract::{SlotReport,OutputDiagnostics,StepReadout,StepFact};
@@ -782,17 +794,18 @@ mod tests {
             subject_span:spans[s],object_span:spans[o],predicate_id:config.ontology.labels[label].clone(),
             emitted:true,fact_probability:0.9,query:0,
         }).collect();
-        let step=StepReadout{step:10,mentions:Vec::new(),facts:slots.iter().enumerate().map(|(query,slot)|StepFact{
+        let step=StepReadout{step:0,mentions:Vec::new(),facts:slots.iter().enumerate().map(|(query,slot)|StepFact{
             query,subject_span:Some(slot.subject_span),object_span:Some(slot.object_span),
             predicate_id:slot.predicate_id.clone(),emitted:true,fact_probability:0.0,
         }).collect(),chosen_size:3,expected_f1:0.5};
-        let extraction=Extraction{
+        let mut extraction=Extraction{
             output:ExtractionOutput{source_id:"tiny".into(),source_text_unchanged:true,calibration_status:"missing".into(),
                 entities,relations:Vec::new(),constraints:Vec::new()},
             step_checks:Vec::new(),slots,input_ids:Vec::new(),mode:ExtractionMode::ProposedEntities,
             output_diagnostics:OutputDiagnostics{queries:3,..Default::default()},diagnostics:None,
-            refinement:Default::default(),step_readouts:vec![step],
+            refinement:Default::default(),step_readouts:Vec::new(),
         };
+        twelve_calls(&mut extraction,step);
         (example,extraction,config)
     }
     #[test]
@@ -882,7 +895,7 @@ mod tests {
         assert_eq!([counts.tp,counts.fp,counts.fn_],expected);
         assert_eq!((counts.emitted_positive_slots,counts.unscored_positive_slots),(3,unscored));
         assert_eq!(extraction_counts(example,extraction,config),expected);
-        assert_eq!(step_counts(example,extraction,config),vec![(10,expected)]);
+        assert_eq!(final_counts(example,extraction,config),(dre_relations::triplet_head::TRIPLET_STEPS,expected));
         let mut provided=extraction.clone();provided.mode=ExtractionMode::ProvidedEntities;
         assert_eq!(extraction_counts(example,&provided,config),expected);
         let (variants,_)=super::super::boundaries::diagnostics(example,extraction,config);
@@ -916,10 +929,10 @@ mod tests {
             assert_eq!(example.record.relations[0].metadata["candidate_label"],"webred:P3373");
             assert_rated_scores(&example,&extraction,&config,if votes>=2{[1,0,0]}else{[0,1,0]},2);
             // Both sibling and relative fit the text, but only the sibling assertion was rated.
-            extraction.slots[0].emitted=false;extraction.step_readouts[0].facts[0].emitted=false;
+            extraction.slots[0].emitted=false;extraction.step_readouts[1].facts[0].emitted=false;
             let expected=[0,0,u64::from(votes>=2)];
             assert_eq!(extraction_counts(&example,&extraction,&config),expected);
-            assert_eq!(step_counts(&example,&extraction,&config),vec![(10,expected)]);
+            assert_eq!(final_counts(&example,&extraction,&config),(dre_relations::triplet_head::TRIPLET_STEPS,expected));
         }
     }
 
@@ -1106,17 +1119,19 @@ mod tests {
         assert_eq!(selected.selected_counts,[1,0,0],"marginal argmax cannot replace the selected tuple label");
         assert_eq!((selected.total_queries,selected.selected_candidates,selected.unscored_candidates),(4,1,0));
         assert_eq!(selected.fact_probabilities,vec![0.25],"probability diagnostics contain only the actual selected candidate");
-        extraction.step_readouts=vec![crate::extract::StepReadout{step:10,
+        let calls=dre_relations::triplet_head::TRIPLET_STEPS;
+        let last=crate::extract::StepReadout{step:calls,
             facts:extraction.slots.iter().map(|slot|crate::extract::StepFact{query:0,subject_span:Some(slot.subject_span),
                 object_span:Some(slot.object_span),predicate_id:slot.predicate_id.clone(),emitted:slot.emitted,
-                fact_probability:0.0}).collect(),mentions:Vec::new(),chosen_size:3,expected_f1:0.5}];
-        assert_eq!(step_counts(&example,&extraction,&config),vec![(10,[c.tp,c.fp,c.fn_])],
+                fact_probability:0.0}).collect(),mentions:Vec::new(),chosen_size:3,expected_f1:0.5};
+        twelve_calls(&mut extraction,last);
+        assert_eq!(final_counts(&example,&extraction,&config),(calls,[c.tp,c.fp,c.fn_]),
             "final step metrics use the same rated exact selected-span triples as the primary score");
         let rows=super::super::diffusion::DiffusionDocument::from_extraction(&example,&extraction,&config,None);
-        assert_eq!((rows.steps[0].emitted_slots,rows.steps[0].distinct_raw_facts,rows.steps[0].unjudged_slots),(3,2,1));
-        assert_eq!(rows.steps[0].counts,[1,0,0],"repeated slot emissions deduplicate only the judged facts");
-        extraction.step_readouts[0].facts.iter_mut().for_each(|fact|fact.emitted=false);
-        assert_eq!(step_counts(&example,&extraction,&config)[0],(10,[0,0,1]));
+        assert_eq!((rows.steps[1].emitted_slots,rows.steps[1].distinct_raw_facts,rows.steps[1].unjudged_slots),(3,2,1));
+        assert_eq!(rows.steps[1].counts,[1,0,0],"repeated slot emissions deduplicate only the judged facts");
+        extraction.step_readouts[1].facts.iter_mut().for_each(|fact|fact.emitted=false);
+        assert_eq!(final_counts(&example,&extraction,&config),(calls,[0,0,1]));
         assert_eq!(step_curve(&[(10,[1,0,1])])[0]["f1"],2.0/3.0);
         extraction.slots[0].emitted=false;extraction.slots.remove(1);
         let c=score(&example,&extraction,&config,false);

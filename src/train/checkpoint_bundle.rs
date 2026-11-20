@@ -447,9 +447,11 @@ pub(crate) fn verified_training_resume(dir:&Path,manifest:&BundleManifest)
                 return Err(BundleError::Format("native mixed optimizer inventory differs from its checksummed receipt".into()));
             }
         },
-        Some("multilingual_semantic_relation_soft_diffusion_z16_v9") =>
+        // Historical forms are read only as conversion sources (v9; the stored soft-mask head that
+        // `convert_bundle faithful` reads): the Adam pack must be consistent with its weights.
+        Some("multilingual_semantic_relation_soft_diffusion_z16_v9"|super::checkpoint_conversion::STORED_MODEL) =>
             validate_optimizer_inventory(&model,&moments,&paths,&scalars)?,
-        _ => return Err(BundleError::Format("unsupported optimizer ABI; historical v9 is admitted only as an explicit migration source".into())),
+        _ => return Err(BundleError::Format("unsupported optimizer ABI; historical forms are admitted only as explicit conversion sources".into())),
     }
     Ok(resume)
 }

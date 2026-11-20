@@ -265,6 +265,6 @@ mod tests {
         let (first,last)=(&report["labelled_log_p"]["first_call"]["overall"],&report["labelled_log_p"]["last_call"]["overall"]);
         assert_eq!((first["documents"].as_u64(),last["documents"].as_u64()),(Some(1),Some(1)),"only documents measured at both calls");
         assert_eq!((first["log_p_per_labelled_fact"].as_f64(),last["log_p_per_labelled_fact"].as_f64()),(Some(-3.0),Some(-1.0)));
-        assert_eq!(first["document_ids"],json!(["tiny"]));
+        assert_eq!(first["document_ids"],json!([example.record.id]));
     }
 }

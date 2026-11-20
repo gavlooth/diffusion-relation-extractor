@@ -41,14 +41,15 @@ fn terminal_output_keeps_exact_bytes_and_refuses_invalid_facts_cpu(){
     verify_grounding(&output,&source).unwrap();
 }
 
-/// A tiny model of the fixture tokenizer with a small chain, one trajectory.
+/// A tiny model of the fixture tokenizer with a small chain, one trajectory; on the GPU device
+/// (the encoder's Lngram routing is a GPU kernel).
 fn tiny_extractor()->Extractor {
     let (_,tokenizer)=crate::train::checkpoint_bundle::TokenizerFiles::read(&crate::fixture_tokenizer_config()).unwrap();
     let mut config=RelationExtractorConfig::for_tokenizer(crate::config::TextConfig::new("tokenizer.model".into(),
         tokenizer.model_sha256_hex(),tokenizer.vocab_size()),crate::config::OntologyConfig::synthetic());
     config.denoiser.circuit_states=32;config.denoiser.gate_groups=32;
     config.guidance.readout_trajectories=1;
-    let device=Device::ndarray();
+    let device=dre_core::gpu_device();
     let model=config.init(&device).unwrap();
     Extractor::new(config,model,tokenizer,device).unwrap()
 }
@@ -57,7 +58,7 @@ fn tiny_extractor()->Extractor {
 /// partial endpoint events with supplied spans): every emitted fact's endpoints are supplied
 /// mentions and every entity is a supplied ID; the proposed mode runs on the same source.
 #[test]
-fn provided_and_proposed_modes_run_the_reverse_process_cpu(){
+fn provided_and_proposed_modes_run_the_reverse_process_gpu(){
     let extractor=tiny_extractor();
     let text="Ada Lovelace worked with Charles Babbage in London.";
     let entities=vec![

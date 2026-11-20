@@ -285,7 +285,11 @@ fn stored_soft_mask(root:&Path)->PathBuf {
         }
     }
     write_pack(&source.join(OPTIMIZER_FILE),moments,paths,moment_scalars).unwrap();
-    super::super::production_checkpoint::write_optimizer_inventory(&source).unwrap();
+    // The stored form's receipt: its own pack, not validated as the current native inventory.
+    let stored_weights=Reader::from_file_exact(source.join(WEIGHTS_FILE)).unwrap().into_tensors().unwrap();
+    let stored_optimizer=Reader::from_file_exact(source.join(OPTIMIZER_FILE)).unwrap();
+    write_json(&source.join(OPTIMIZER_INVENTORY_FILE),&super::super::production_checkpoint::optimizer_inventory_receipt(&stored_weights,
+        stored_optimizer.metadata(),stored_optimizer.scalars(),&checksum(&source.join(OPTIMIZER_FILE)).unwrap()).unwrap()).unwrap();
     let mut value=read_json(&source.join(CONFIG_FILE)).unwrap();
     value["model"]=json!(STORED_MODEL);manifest.ablation_switches.insert("model".into(),STORED_MODEL.into());
     for (key,identity) in STORED_IDENTITIES {value[key]=json!(identity);manifest.ablation_switches.insert(key.into(),identity.into());}
@@ -376,7 +380,8 @@ fn stored_soft_mask_bundle_converts_by_state_copying_and_loads_strictly() {
     for name in old.keys() {
         let dropped=DROPPED_FAMILIES.iter().any(|prefix|name.starts_with(prefix))||name=="denoiser.soft_evidence";
         assert_eq!(removed.contains(name),dropped,"{name}");
-        if dropped {assert!(!new.contains_key(name));}
+        // The stored κ goes and κ returns at its initialisation under a new ID (decision 3).
+        if dropped {assert!(!new.contains_key(name)||FRESH_PARAMETERS.contains(&name.as_str())&&!old_ids.contains(&new[name].param_id.unwrap()));}
     }
     assert_eq!(report["initialized_parameters"].as_array().unwrap().len(),FRESH_PARAMETERS.len());
     assert_eq!(report["removed_members"],json!([STORED_COUNT_NETWORK_FILE]));
