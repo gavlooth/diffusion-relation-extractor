@@ -243,10 +243,9 @@ pub(crate) fn combine(y: Tensor<2>, scale: Tensor<1>, links: &Links) -> (Tensor<
     renormalise(x, top)
 }
 
-/// Every row's message after o₁ `[rows,S]` with its scale; `entries_only` keeps the
-/// last segment's entries apart (one output per entry) for drawing an alternative.
+/// Every row's message after o₁ `[rows,S]` with its scale.
 pub(crate) fn program_rows(program: &SlotProgram, x: Tensor<2>, scale: Tensor<1>, transfer: &Transfer, gates: Tensor<3>,
-    normaliser: Tensor<2>, entries_only: bool) -> (Tensor<2>, Tensor<1>) {
+    normaliser: Tensor<2>) -> (Tensor<2>, Tensor<1>) {
     let device = x.device();
     let rows = program.sources.len();
     let index = |list: &[usize]| crate::plan::int(list.iter().map(|&d| d as i32).collect(), [list.len()], &device);
@@ -268,7 +267,6 @@ pub(crate) fn program_rows(program: &SlotProgram, x: Tensor<2>, scale: Tensor<1>
             (y, s) = renormalise(transfer.forward(y, g, n), s);
             (y, s) = weigh(y, s, second.clone());
         }
-        if entries_only && k == 2 { return (y, s); }
         (x_rows, scale_rows) = combine(y, s, &links);
     }
     (x_rows, scale_rows)
@@ -281,7 +279,7 @@ pub(crate) fn slot_program(program: &SlotProgram, x: Tensor<2>, scale: Tensor<1>
         let (device, states) = (x.device(), x.dims()[1]);
         return (Tensor::zeros([program.outputs, states], &device), Tensor::full([program.outputs], f32::NEG_INFINITY, &device));
     }
-    let (y, s) = program_rows(program, x, scale, transfer, gates, normaliser, false);
+    let (y, s) = program_rows(program, x, scale, transfer, gates, normaliser);
     let links: Vec<(usize, usize, f32)> = program.targets.iter().enumerate()
         .flat_map(|(row, targets)| targets.iter().map(move |&(target, sign)| (row, target, sign))).collect();
     let device = y.device();

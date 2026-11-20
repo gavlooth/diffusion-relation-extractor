@@ -442,14 +442,13 @@ fn reset_peak() { burn::cubecl::cuda::reset_cuda_memory_peaks(); }
 fn reset_peak() {}
 
 /// labelled_subsequence at 1,024 states: by slot count and absent sets, one document and a
-/// batch of 12, cold and warm, with the device's peak memory; the former per-slot path at
-/// small slot counts for comparison.
+/// batch of 12, cold and warm, with the device's peak memory.
 #[test]
 #[ignore = "CUDA cost check of labelled_subsequence at 1,024 states; requires DRE_TEST_GPU=1"]
 fn subsequence_cost_at_1024_states_gpu() {
     let device = gpu().autodiff();
     let (states, width, relations) = (1024, 513, 100);
-    let run = |label: &str, documents: usize, slots: usize, absent: usize, reference: bool| {
+    let run = |documents: usize, slots: usize, absent: usize| {
         let call = large_call(&device, documents, states, slots, width, relations);
         let (facts, absent_sets) = cost_labels(absent);
         let (facts, absent_sets) = (vec![facts; documents], vec![absent_sets; documents]);
@@ -457,16 +456,14 @@ fn subsequence_cost_at_1024_states_gpu() {
         for pass in ["cold", "warm"] {
             reset_peak();
             let start = std::time::Instant::now();
-            let draw = if reference { call.subsequence_reference(&facts, &absent_sets, &vec![false; documents], &uniforms) }
-                else { call.labelled_subsequence(&facts, &absent_sets, &uniforms) };
+            let draw = call.labelled_subsequence(&facts, &absent_sets, &uniforms);
             let seconds = start.elapsed().as_secs_f64();
             let (committed, reserved) = peak_bytes();
-            eprintln!("{label} (D = {documents}, Q = {slots}, L = 5, {absent} absent) {pass}: {seconds:.3} s, peak committed {:.1} MB, reserved {:.1} MB, log P {:.4}, positions {:?}",
+            eprintln!("labelled_subsequence (D = {documents}, Q = {slots}, L = 5, {absent} absent) {pass}: {seconds:.3} s, peak committed {:.1} MB, reserved {:.1} MB, log P {:.4}, positions {:?}",
                 committed as f64 / 1e6, reserved as f64 / 1e6, draw.log_probability[0], draw.positions[0]);
             assert!(draw.log_probability.iter().all(|p| p.is_finite()));
         }
     };
-    for (slots, absent) in [(16, 0), (16, 20)] { run("per-slot path", 1, slots, absent, true); }
-    for (slots, absent) in [(16, 0), (16, 20), (64, 20), (256, 0), (256, 20)] { run("labelled_subsequence", 1, slots, absent, false); }
-    run("labelled_subsequence", 12, 256, 20, false);
+    for (slots, absent) in [(16, 0), (16, 20), (64, 20), (256, 0), (256, 20)] { run(1, slots, absent); }
+    run(12, 256, 20);
 }
