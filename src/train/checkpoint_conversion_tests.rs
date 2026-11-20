@@ -406,3 +406,32 @@ fn stored_soft_mask_bundle_converts_by_state_copying_and_loads_strictly() {
     }
     assert!(convert_with_mean_facts(&target,&root.0.join("again"),&facts).is_err(),"a converted bundle is not a stored form");
 }
+
+/// Measurement on a real stored bundle (DRE_SOURCE_WEIGHTS = its model file): the stored query
+/// adds a constant evidence-mask term (no input) to every slot's query before the query norm; the
+/// conversion drops it. Prints its size beside the step bias and the stored query vector.
+#[test]
+#[ignore="reads a real stored bundle"]
+fn dropped_evidence_query_constant_size() {
+    let path=std::env::var_os("DRE_SOURCE_WEIGHTS").expect("stored model file");
+    let tensors=Reader::from_file_exact(PathBuf::from(path)).unwrap().into_tensors().unwrap();
+    let get=|name:&str|->(Vec<usize>,Vec<f64>) {
+        let tensor=tensors.iter().find(|tensor|tensor.name==name).unwrap_or_else(||panic!("no {name}"));
+        (tensor.shape.to_vec(),bridge::to_data(tensor).unwrap().iter::<f64>().collect())
+    };
+    for tensor in tensors.iter().filter(|tensor|tensor.name.contains("evidence_")&&tensor.name.contains("field")||tensor.name.contains("mask")) {
+        eprintln!("{} {:?}",tensor.name,tensor.shape);
+    }
+    // y = x W + b with W [in, out] (Linear row layout).
+    let linear=|prefix:&str,input:&[f64]|->Vec<f64> {
+        let (shape,weight)=get(&format!("{prefix}.weight"));
+        let bias=tensors.iter().any(|tensor|tensor.name==format!("{prefix}.bias")).then(||get(&format!("{prefix}.bias")).1);
+        (0..shape[1]).map(|j|(0..shape[0]).map(|i|input[i]*weight[i*shape[1]+j]).sum::<f64>()+bias.as_ref().map_or(0.0,|bias|bias[j])).collect()
+    };
+    let rms=|values:&[f64]|(values.iter().map(|value|value*value).sum::<f64>()/values.len() as f64).sqrt();
+    let start=linear("denoiser.evidence_start_field",&get("denoiser.evidence_start_mask").1);
+    let end=linear("denoiser.evidence_end_field",&get("denoiser.evidence_end_mask").1);
+    let constant=start.iter().zip(&end).map(|(a,b)|a+b).collect::<Vec<_>>();
+    eprintln!("DROPPED_QUERY_CONSTANT {}",json!({"constant_rms":rms(&constant),"step_bias_rms":rms(&get("denoiser.step_bias").1),
+        "source_query_rms":rms(&get("denoiser.source_query").1)}));
+}

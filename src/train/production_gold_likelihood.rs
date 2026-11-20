@@ -46,6 +46,39 @@ pub(crate) struct GoldCall {
     pub decoding_temperature: f32,
     pub decoding_log_probability: f64,
     pub decoding_fields: Option<FieldBreakdown>,
+    /// At temperature 1, the per-fact slot scores of `slot_scores` summed over the labelled facts:
+    /// [at the fact's own source-order slot, at its best slot].
+    pub slot_scores: Option<[f64; 2]>,
+}
+
+/// −log of the product of the five field marginals of fact `k`'s value sets at slot j (each
+/// field's all-hidden marginal of "slot j holds a fact with a value in the set"; within-slot
+/// coupling ignored), for every labelled fact, at its own slot k and at the slot of largest
+/// product: the old head's per-triple slot measure (soft-mask-b `fixed_target_gold_log_p` and
+/// `rematched_gold_log_p`) in field-marginal form. Measures whether the network puts gold facts
+/// at their source-order slots or elsewhere.
+fn slot_scores(call: &dre_relations::chain_circuit::ChainCall, gold: &[TupleSet]) -> [f64; 2] {
+    use dre_relations::chain_circuit::ChainEvidence;
+    let slots = call.documents()[0].slots.clone();
+    let marginals = call.marginals(&[ChainEvidence::hidden(slots.len())]);
+    let host = |tensor: burn::prelude::Tensor<3>| {
+        let classes = tensor.dims()[2];
+        (classes, tensor.into_data().convert::<f32>().to_vec::<f32>().expect("marginals"))
+    };
+    let fields = [host(marginals.relation)].into_iter().chain(marginals.endpoints.map(host)).collect::<Vec<_>>();
+    let score = |set: &TupleSet, slot: usize| -> f64 {
+        let mut values: Vec<Vec<usize>> = vec![set.relations.clone()];
+        values.extend((0..2).map(|end| set.subjects.iter().map(|pair| pair[end]).collect()));
+        values.extend((0..2).map(|end| set.objects.iter().map(|pair| pair[end]).collect()));
+        fields.iter().zip(&values).map(|((classes, mass), values)| {
+            let mut values = values.clone(); values.sort_unstable(); values.dedup();
+            -values.iter().map(|&value| f64::from(mass[slots[slot] * classes + value])).sum::<f64>().ln()
+        }).sum()
+    };
+    gold.iter().enumerate().fold([0.0, 0.0], |[own, best], (k, set)| {
+        let at = (0..slots.len()).map(|slot| score(set, slot)).collect::<Vec<_>>();
+        [own + if k < at.len() { at[k] } else { f64::INFINITY }, best + at.iter().copied().fold(f64::INFINITY, f64::min)]
+    })
 }
 
 /// −log P(labelled facts) of an exhaustive document split along nested events: the count (positive
@@ -133,12 +166,14 @@ impl GoldLikelihoodRun {
                 .then(|| field_breakdown(circuit, &self.gold, slots, log_probability, self.supports));
             (log_probability, draw.positions[0].clone(), fields)
         };
-        let (log_probability, positions, fields) = measure(&step.call.at_temperature(1.0));
+        let unit = step.call.at_temperature(1.0);
+        let (log_probability, positions, fields) = measure(&unit);
         let (decoding_log_probability, _, decoding_fields) = measure(&step.call);
         if log_probability.is_nan() || decoding_log_probability.is_nan() { return Err("gold likelihood is not a number".into()); }
+        let slot_scores = (!self.gold.is_empty()).then(|| slot_scores(&unit, &self.gold));
         let revealed_fields = state.revealed_indices().iter().chain(state.supplied_indices()).flatten().filter(|value| value.is_some()).count();
         self.result.calls.push(GoldCall { call, log_probability, positions, revealed_fields, fields,
-            decoding_temperature: step.call.temperature(), decoding_log_probability, decoding_fields });
+            decoding_temperature: step.call.temperature(), decoding_log_probability, decoding_fields, slot_scores });
         Ok(())
     }
     pub(crate) fn finish(self) -> DocumentGoldLikelihood { self.result }
