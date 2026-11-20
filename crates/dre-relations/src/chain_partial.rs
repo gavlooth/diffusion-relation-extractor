@@ -1,9 +1,11 @@
 //! Tuple-set constraints inside one slot and the partial-label likelihood (plan §A1.6,
 //! §A1.7). A slot with absent tuples 𝒩, a gap constraint or supplied mention pairs
 //! is evaluated as rows. With excluded sets the rows partition the document's allowed
-//! tuples outside their union (relations in no set; subject pairs in no set with a set's
-//! relation; object pairs in no set with a set's relation and subject pair), so every
-//! row has nonnegative mass and no mass is a difference. M(F) − Σ M(X) needed disjoint
+//! tuples outside their union (relations in no set; subject pairs in no set with a group of
+//! relations that exclude the same pairs; object pairs in no set with such a group and a group
+//! of its subject pairs that exclude the same objects), so every row has nonnegative mass, no
+//! mass is a difference, and the rows grow with the distinct exclusion patterns, not with the
+//! sets. M(F) − Σ M(X) needed disjoint
 //! sets (a conjunction with c revealed lists every absent set twice and subtracted the
 //! absent mass twice: r19 step 7994) and loses all relative precision in f32 where the
 //! excluded tuples carry nearly all of a state's mass.
@@ -176,12 +178,17 @@ impl<'a> Rows<'a> {
     }
 
     /// The document's own slot outside the union of `sets` (plan §A1.7) as rows of
-    /// nonnegative mass that partition its allowed tuples: relations in no set; per relation
-    /// r of a set, subject pairs in no set with r; per (r, subject pair s), object pairs in no
-    /// set with (r, s). No mass is formed as a difference, so every message, adjoint and flow
-    /// of the slot is a sum of nonnegative terms, and overlapping sets are excluded once.
+    /// nonnegative mass that partition its allowed tuples: relations in no set; per group of
+    /// relations whose excluded (subject pair → object pairs) maps are equal, subject pairs in
+    /// no set with them; per such group and group of its subject pairs with equal excluded
+    /// object pairs, object pairs outside those. A row's relation and subject segments sum the
+    /// group's values, so the rows grow with the distinct exclusion patterns, not with the sets
+    /// (one annotated pair's false labels make one group whatever their number). No mass is
+    /// formed as a difference, so every message, adjoint and flow of the slot is a sum of
+    /// nonnegative terms, and overlapping sets are excluded once.
     fn avoiding(&mut self, source: usize, document: usize, evidence: &ChainEvidence, sets: &[&TupleSet]) {
-        let mut excluded = BTreeMap::<usize, BTreeMap<[usize; 2], BTreeSet<[usize; 2]>>>::new();
+        type Subjects = BTreeMap<[usize; 2], BTreeSet<[usize; 2]>>;
+        let mut excluded = BTreeMap::<usize, Subjects>::new();
         for set in sets {
             for &relation in &set.relations {
                 let subjects = excluded.entry(relation).or_default();
@@ -193,19 +200,27 @@ impl<'a> Rows<'a> {
         self.entry(0, row, [relations; 2]);
         self.pairs_outside(1, row, document, evidence, &BTreeSet::new());
         self.pairs_outside(2, row, document, evidence, &BTreeSet::new());
+        let mut groups = BTreeMap::<Subjects, Vec<usize>>::new();
         for (relation, subjects) in excluded {
-            if !allowed(evidence, self.slot, 0, relation) { continue; }
+            if allowed(evidence, self.slot, 0, relation) { groups.entry(subjects).or_default().push(relation); }
+        }
+        for (subjects, relations) in groups {
             let row = self.row(source, document, vec![(document, 1.0)]);
-            self.entry(0, row, [Leaf::Value(document, relation); 2]);
+            for &relation in &relations { self.entry(0, row, [Leaf::Value(document, relation); 2]); }
             self.pairs_outside(1, row, document, evidence, &subjects.keys().copied().collect());
             self.pairs_outside(2, row, document, evidence, &BTreeSet::new());
+            let mut by_objects = BTreeMap::<BTreeSet<[usize; 2]>, Vec<[usize; 2]>>::new();
             for (subject, objects) in subjects {
                 let [start, end] = subject;
                 let supplied = evidence.supplied_mentions.as_ref().is_none_or(|m| m.contains(&subject));
-                if !supplied || !allowed(evidence, self.slot, 1, start) || !allowed(evidence, self.slot, 2, end) { continue; }
+                if supplied && allowed(evidence, self.slot, 1, start) && allowed(evidence, self.slot, 2, end) {
+                    by_objects.entry(objects).or_default().push(subject);
+                }
+            }
+            for (objects, pairs) in by_objects {
                 let row = self.row(source, document, vec![(document, 1.0)]);
-                self.entry(0, row, [Leaf::Value(document, relation); 2]);
-                self.entry(1, row, [Leaf::Value(document, start), Leaf::Value(document, end)]);
+                for &relation in &relations { self.entry(0, row, [Leaf::Value(document, relation); 2]); }
+                for [start, end] in pairs { self.entry(1, row, [Leaf::Value(document, start), Leaf::Value(document, end)]); }
                 self.pairs_outside(2, row, document, evidence, &objects);
             }
         }
