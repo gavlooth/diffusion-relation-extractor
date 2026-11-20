@@ -703,8 +703,7 @@ mod tests {
         let saved:crate::train::production_loop::ProductionOptions=serde_json::from_slice(&std::fs::read(
             std::env::var_os("DRE_INTEGRATION_OPTIONS").expect("saved production options")).unwrap()).unwrap();
         let options=Options{bundle:bundle.clone(),prepared_root:saved.prepared_root,documents:54,
-            bootstrap_samples:100,bootstrap_seed:41,threads:1,proposed_only:false,cohort_manifest:None,
-            oracle_gold_proposals:false,trajectory_reference:None};
+            bootstrap_samples:100,bootstrap_seed:41,threads:1,proposed_only:false,cohort_manifest:None};
         let started=Instant::now();
         let mut extractor=Extractor::from_bundle(&bundle).unwrap();
         extractor.record_step_readouts=true;extractor.capture_diagnostics=true;
@@ -732,16 +731,11 @@ mod tests {
                 assert_eq!(extraction.step_readouts.first().unwrap().step,1);
                 assert_eq!(extraction.step_readouts.last().unwrap().step,dre_relations::triplet_head::TRIPLET_STEPS);
                 assert_eq!(extraction.refinement.steps.len(),dre_relations::triplet_head::TRIPLET_STEPS);
-                if likelihood.unavailable.is_none(){
-                    assert_eq!(likelihood.joint_nll.len(),dre_relations::triplet_head::TRIPLET_STEPS);
-                    for triple in &likelihood.triples{
-                        assert_eq!(triple.steps.first().unwrap().step,1);
-                        assert_eq!(triple.steps.last().unwrap().step,dre_relations::triplet_head::TRIPLET_STEPS);
-                    }
-                }
+                // D9: the exact log P(labelled facts) at the first and the last call of trajectory 0.
+                assert_eq!(likelihood.calls.iter().map(|call|call.call).collect::<Vec<_>>(),[1,dre_relations::triplet_head::TRIPLET_STEPS]);
                 measurements.push(json!({"readout_trajectories":trajectories,"index":index,"id":example.record.id,
                     "record_sha256":example.record.sha256(),"tokens":example.tokenized.len(),"gold":example.gold.len(),
-                    "seconds_including_gold_diagnostics":seconds,"gold_diagnostic_seconds":likelihood.seconds,
+                    "seconds_including_gold_diagnostics":seconds,
                     "metrics":score(example,&extraction,&extractor.config,false).metrics(),
                     "first":extraction.step_readouts.first(),"last":extraction.step_readouts.last(),
                     "refinement":extraction.refinement,"gold_likelihood":likelihood}));
