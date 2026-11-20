@@ -235,18 +235,20 @@ impl ChainCall {
 
     /// log P(x_p ∈ wanted(p) | other evidence) for every (document, slot) of one field,
     /// with `potential` the ψ row used at p (current or held). With `revealed` p is
-    /// revealed in the condition: no soft evidence weighs p, and slot p's own EMPTY
-    /// factor leaves the stopped part. Otherwise the condition's soft evidence weighs
-    /// p, so "p hidden" carries its soft leaf Σ_v g(v) e^{u(v)}.
+    /// revealed in the condition: no soft evidence weighs p, and the score is conditional on
+    /// p's slot holding a fact, log P(x_p ∈ wanted | other evidence, count > slot), the held-row
+    /// re-masking score of plan §A4 step 5: the denominator is the mass running through p.
+    /// Otherwise the condition's soft evidence weighs p, so "p hidden" carries its soft leaf
+    /// Σ_v g(v) e^{u(v)}, and the denominator adds the stops at boundaries ≤ slot (Eq. (12)'s ℓ).
     fn leave_one_out(&self, pass: &Pass, evidence: &[ChainEvidence], condition: &[ChainEvidence], field: usize,
         potential: Tensor<3>, wanted: &[Vec<Option<Vec<usize>>>], revealed: bool) -> Vec<Vec<Option<f64>>> {
         let (documents, slots, _) = self.dims();
         let classes = potential.dims()[2];
         let without = self.without_leaf(pass, field);
-        let running_log = host({
+        let running_log = revealed.then(|| host({
             let shift = crate::chain_kernels::finite_shift(without.clone().max_dim(2));
             safe_log((without.clone() - shift.clone()).exp().sum_dim(2)) + shift
-        });
+        }));
         let mut event = potential.clone();
         if let Some(virtual_evidence) = &self.virtual_evidence {
             let (fixed, _) = self.field_masks(condition, field);
@@ -255,23 +257,35 @@ impl ChainCall {
         let mass = host(self.value_mass(without, potential, event, field));
         let stops = host(Tensor::<1>::stack::<2>(pass.forward.stops.clone(), 1));
         let soft_end = host(pass.inputs.soft_end.clone());
-        let slot_end = self.virtual_evidence.as_ref().map(|v| host(v.end.clone()));
         (0..documents).map(|document| (0..slots).map(|slot| {
             let values = wanted[document].get(slot)?.as_ref()?;
             let at = |v: usize| mass[(document * slots + slot) * classes + v];
             let numerator = log_sum(values.iter().map(|&v| at(v)));
-            let running = if revealed { running_log[document * slots + slot] } else { log_sum((0..classes).map(at)) };
+            if let Some(running) = &running_log { return Some(numerator - running[document * slots + slot]); }
             let except = Some(FieldRef { slot, field });
             let stopped = (0..=slot).filter(|&c| !end_blocked(&evidence[document], self.counts[document], c, except))
-                .map(|c| {
-                    let own = match (&slot_end, revealed) { (Some(end), true) => end[(document * slots + slot) * CHAIN_FIELDS + field], _ => 0.0 };
-                    stops[document * (slots + 1) + c] + soft_end[document * (slots + 1) + c] - own
-                });
-            let denominator = log_sum(std::iter::once(running).chain(stopped));
+                .map(|c| stops[document * (slots + 1) + c] + soft_end[document * (slots + 1) + c]);
+            let denominator = log_sum(std::iter::once(log_sum((0..classes).map(at))).chain(stopped));
             Some(numerator - denominator)
         }).collect()).collect()
     }
 
+    /// The call's scores (plan §A4 steps 4–5), each conditional on its field's slot being in the
+    /// list, so that one ranking compares fields of the chain's tail with fields of its facts:
+    /// - hidden positive field at slot j < ĉ (ĉ the proposal's count): c_i = log P(x̂_i | condition,
+    ///   count > j);
+    /// - hidden ∅ field at slot j ≥ ĉ: the stop hazard at ĉ, log P(count = ĉ | count ≥ ĉ, condition).
+    ///   At j = ĉ it is the field's own decision. At j > ĉ the ∅ follows with certainty from the
+    ///   stop at ĉ, so its probability along the chain is hazard(ĉ) · 1: it carries the score of the
+    ///   decision it follows from and never outranks the ∅ at ĉ (field order breaks the tie);
+    /// - revealed positive field: its held-row leave-one-out, conditional on its slot holding a fact.
+    ///
+    /// NECESSARY ADAPTATION (a set of facts of unknown size): S2 ranks tokens inside its active
+    /// block and leaves padding unsupervised (A.1, Algorithm 3), so its confidences never compare
+    /// a real token with padding. Here every field below the stop bound is a candidate, and the
+    /// plain marginal of a ∅ at slot j is P(count ≤ j), near 1 in the far tail: those fields took
+    /// 100–107 of ~107 places on calls 1–10 (r15). Conditioning each score on its slot being
+    /// reached keeps the candidate set (every non-implied hidden field) and only changes the order.
     pub fn scores(&self, condition: &[ChainEvidence], proposal: &ChainSample, held: &HeldRows) -> CallScores {
         let call = self.without_autodiff();
         let (documents, slots, _) = call.dims();
@@ -280,6 +294,9 @@ impl ChainCall {
         let law = host(log_count_law(&pass.inputs, &pass.forward));
         let log_z = host(pass.forward.log_evidence.clone());
         drop(pass_phase);
+        // log P(count ≥ c | condition) per document and c = 0..=slots.
+        let at_least: Vec<Vec<f64>> = (0..documents).map(|document| (0..=slots)
+            .map(|c| log_sum((c..=slots).map(|n| law[document * (slots + 1) + n]))).collect()).collect();
         let mut confidence: Vec<Vec<[Option<f64>; CHAIN_FIELDS]>> = call.counts.iter().map(|&n| vec![[None; CHAIN_FIELDS]; n]).collect();
         let mut remask = confidence.clone();
         let index = |values: &[ChainDocument]| int(values.iter().enumerate().flat_map(|(_, document)| {
@@ -295,9 +312,9 @@ impl ChainCall {
                 for slot in 0..call.counts[document] {
                     if condition[document].fields[slot][field] != FieldEvidence::Hidden { continue; }
                     confidence[document][slot][field] = Some(if slot < sample.count {
-                        mass[(document * slots + slot) * classes + sample.facts[slot][field]] - log_z[document]
+                        mass[(document * slots + slot) * classes + sample.facts[slot][field]] - log_z[document] - at_least[document][slot + 1]
                     } else {
-                        log_sum((0..=slot).map(|c| law[document * (slots + 1) + c]))
+                        law[document * (slots + 1) + sample.count] - at_least[document][sample.count]
                     });
                 }
             }
@@ -322,13 +339,14 @@ impl ChainCall {
         CallScores { confidence, remask }
     }
 
-    /// r_f of a revealed ∅ (plan §A4 step 5): per document, log P(slot e is ∅ | condition) =
-    /// log P(count ≤ e | condition) for the revealed ∅ field `fields[d]` at slot e. `condition`
-    /// holds every other revealed field: the field's own stop bound is removed and the next-lowest
-    /// revealed ∅ still bounds. The field is revealed in the state, so no soft evidence weighs it
-    /// (its κλ log m row and its own ∅ factor drop out, as for a revealed positive value in
-    /// `scores`); hidden in the evidence, its leaf then sums to one in every state, so its held ψ
-    /// row and this call's row give the same value.
+    /// r_f of a revealed ∅ (plan §A4 step 5): per document, the stop hazard at its slot e,
+    /// log P(count = e | count ≥ e, condition), for the revealed ∅ field `fields[d]`: the same
+    /// form as a hidden ∅'s confidence in `scores` (conditional on its slot being reached), so one
+    /// ranking compares it with the other fields. `condition` holds every other revealed field: the
+    /// field's own stop bound is removed and the next-lowest revealed ∅ still bounds. The field is
+    /// revealed in the state, so no soft evidence weighs it (its κλ log m row and its own ∅ factor
+    /// drop out, as for a revealed positive value in `scores`); hidden in the evidence, its leaf
+    /// then sums to one in every state, so its held ψ row and this call's row give the same value.
     pub fn revealed_empty(&self, condition: &[ChainEvidence], fields: &[FieldRef]) -> Vec<f64> {
         let mut call = self.without_autodiff();
         let (documents, slots, _) = call.dims();
@@ -352,7 +370,8 @@ impl ChainCall {
         let law = host(log_count_law(&inputs, &forward(&inputs, &intrinsic, &call.transfer(&intrinsic), false)));
         fields.iter().enumerate().map(|(document, field)| {
             assert!(field.slot < call.counts[document], "the revealed ∅ lies inside the document");
-            log_sum((0..=field.slot).map(|c| law[document * (slots + 1) + c]))
+            let law = &law[document * (slots + 1)..(document + 1) * (slots + 1)];
+            law[field.slot] - log_sum(law[field.slot..].iter().copied())
         }).collect()
     }
 
@@ -367,13 +386,14 @@ impl ChainCall {
         drop(base_phase);
         let slots = call.dims().1;
         // e_C: every candidate fixed to its proposal value; EMPTY candidates stop the chain.
-        let fixed = |document: usize, skip_empty: Option<usize>| -> ChainEvidence {
+        // `skip` leaves one EMPTY candidate out of the stop bound.
+        let fixed = |document: usize, skip: Option<FieldRef>| -> ChainEvidence {
             let mut evidence = condition[document].clone();
             let sample = &proposal.documents[document];
             for candidate in &candidates[document] {
                 if candidate.slot < sample.count {
                     evidence.fields[candidate.slot][candidate.field] = FieldEvidence::Values(vec![sample.facts[candidate.slot][candidate.field]]);
-                } else if skip_empty != Some(candidate.slot) {
+                } else if skip != Some(*candidate) {
                     evidence.stopped_by = Some(evidence.stopped_by.map_or(candidate.slot, |s| s.min(candidate.slot)));
                 }
             }
@@ -415,7 +435,9 @@ impl ChainCall {
         (0..documents).map(|document| candidates[document].iter().map(|candidate| {
             if let Some(&delta) = positive[document].get(candidate) { return delta; }
             // EMPTY candidate at slot e: log P(count ≤ e | others) against log P(count ≤ e | K).
-            let others = fixed(document, Some(candidate.slot));
+            // Another EMPTY candidate at a slot ≤ e keeps the bound, so ℓ(C ∖ {i}) = ℓ(C) and
+            // δ_i = −log P(count ≤ e | K).
+            let others = fixed(document, Some(*candidate));
             let rest = log_sum((0..=slots).filter(|&c| !end_blocked(&others, call.counts[document], c, None))
                 .map(|c| stops[document * (slots + 1) + c] + soft_end[document * (slots + 1) + c]));
             let with = all_z[document] - rest;

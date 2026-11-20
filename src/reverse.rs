@@ -9,11 +9,17 @@
 //! A call k = 1..K, from this call's circuit C_k (`CallLaw`):
 //! 1. x̂ ∼ C_k(hidden | revealed), one exact joint draw over the whole chain (stop included);
 //! 2. last call: every hidden field takes its value in x̂ (Algorithm 3 lines 7–8);
-//! 3. scores: c_i = log C_k(x̂_i | revealed) for hidden fields, and the held-row leave-one-out
-//!    r_f = log C_k^{(f)}(v_f | revealed ∖ f) for revealed predicted fields (owner, 2026-10-19:
-//!    "Remasking (revision) is learned, not a fixed rule"); both on this call's circuit. For a
-//!    revealed ∅ at slot e, r_f = log C_k(slot e is ∅ | revealed ∖ f): its own stop bound leaves
-//!    the condition and the next-lowest revealed ∅ still bounds;
+//! 3. scores, each conditional on the field's slot being reached so that one ranking compares
+//!    the chain's tail with its facts (NECESSARY ADAPTATION, a set of facts of unknown size; see
+//!    `ChainCall::scores`): c_i = log C_k(x̂_i | revealed, count > j) for a hidden positive field
+//!    at slot j; for a hidden ∅ at slot j ≥ ĉ (ĉ the drawn count) the stop hazard
+//!    log C_k(count = ĉ | count ≥ ĉ, revealed), which a ∅ past ĉ inherits because it follows from
+//!    that stop with certainty. Revealed predicted fields get the held-row leave-one-out in the
+//!    same forms (owner, 2026-10-19: "Remasking (revision) is learned, not a fixed rule"):
+//!    r_f = log C_k^{(f)}(v_f | revealed ∖ f, count > slot) for a positive value, and for a
+//!    revealed ∅ at slot e the hazard log C_k(count = e | count ≥ e, revealed ∖ f): its own stop
+//!    bound leaves the condition and the next-lowest revealed ∅ still bounds. All on this call's
+//!    circuit;
 //! 4. width w_k = ⌈|hidden| / (K − k + 1)⌉, the uniform schedule that ends at K; the revealed
 //!    predicted and the hidden fields are ranked together by score (a revealed value first on
 //!    equal scores) and the top |revealed predicted| + w_k keep or take a place. Revealed fields
@@ -51,8 +57,8 @@ pub(crate) trait CallLaw {
     /// c_i for each of `hidden` and r_f for each of `revealed` (revealed positive values), in their orders.
     fn scores(&mut self,condition:&Condition,draw:&DocumentSample,hidden:&[FieldRef],revealed:&[FieldRef])
         ->Result<(Vec<f64>,Vec<f64>),String>;
-    /// r_f of the revealed ∅ `field`: log C_k(field is ∅ | condition), `condition` being every
-    /// other revealed field.
+    /// r_f of the revealed ∅ `field` at slot e: the stop hazard log C_k(count = e | count ≥ e,
+    /// condition), `condition` being every other revealed field.
     fn revealed_empty(&mut self,condition:&Condition,field:FieldRef)->Result<f64,String>;
     /// δ_i of Eq. (12) for each candidate, given `condition` (the kept revealed set).
     fn dependence(&mut self,condition:&Condition,draw:&DocumentSample,candidates:&[FieldRef])->Result<Vec<f64>,String>;

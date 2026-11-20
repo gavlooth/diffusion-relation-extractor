@@ -301,36 +301,47 @@ fn t6_confidence_held_row_leave_one_out_and_dependence_match_enumeration() {
             held: vec![flags],
         };
         let scores = call.scores(std::slice::from_ref(&condition), &proposal, &held);
-        let law = law(&toy, &condition);
-        // c_i: hidden fields at the proposal's values; EMPTY of slot 2 as P(count ≤ 2).
-        for slot in 0..3 {
-            for field in 0..5 {
-                let got = scores.confidence[0][slot][field];
-                if condition.fields[slot][field] != FieldEvidence::Hidden { assert!(got.is_none()); continue; }
-                let p: f64 = if slot < 2 {
-                    let v = proposal.documents[0].facts[slot][field];
-                    law.iter().filter(|(s, _)| s.len() > slot && s[slot][field] == v).map(|(_, p)| p).sum()
-                } else { law.iter().filter(|(s, _)| s.len() <= slot).map(|(_, p)| p).sum() };
-                assert!((got.unwrap() - p.ln()).abs() < 2e-4, "c {slot} {field}: {} vs {}", got.unwrap(), p.ln());
+        // c_i, conditional on the field's slot being reached: a positive field at slot j given
+        // count > j; a ∅ field at slot j ≥ ĉ the stop hazard P(count = ĉ | count ≥ ĉ). Two proposals:
+        // count 2 (the ∅ of slot 2 is its own decision) and count 1 (slots 1 and 2 both follow the
+        // stop at 1).
+        let mut first_only = ChainEvidence::hidden(3);
+        first_only.fields[0][0] = values(&[1]);
+        let short = ChainSample { documents: vec![DocumentSample { count: 1, facts: vec![[1, 0, 1, 1, 0]] }] };
+        let short_scores = call.scores(std::slice::from_ref(&first_only), &short, &held);
+        for (condition, proposal, scores) in [(&condition, &proposal, &scores), (&first_only, &short, &short_scores)] {
+            let law = law(&toy, condition);
+            let mass = |event: &dyn Fn(&[Tuple]) -> bool| law.iter().filter(|(s, _)| event(s)).map(|(_, p)| p).sum::<f64>();
+            let count = proposal.documents[0].count;
+            for slot in 0..3 {
+                for field in 0..5 {
+                    let got = scores.confidence[0][slot][field];
+                    if condition.fields[slot][field] != FieldEvidence::Hidden { assert!(got.is_none()); continue; }
+                    let p = if slot < count {
+                        let v = proposal.documents[0].facts[slot][field];
+                        mass(&|s| s.len() > slot && s[slot][field] == v) / mass(&|s| s.len() > slot)
+                    } else { mass(&|s| s.len() == count) / mass(&|s| s.len() >= count) };
+                    assert!((got.unwrap() - p.ln()).abs() < 2e-4, "soft {soft} c {slot} {field}: {} vs {}", got.unwrap(), p.ln());
+                }
             }
         }
-        // r_f: P(x_f ∈ E_f | rest) on the circuit with f's ψ row held.
+        // r_f: P(x_f ∈ E_f | rest, count > slot) on the circuit with f's ψ row held.
         for (slot, field, row) in [(0usize, 0usize, &held_relation[0..3]), (1, 1, &held_endpoint[2..4])] {
             let mut moved = toy.clone();
             moved.potential[field][slot] = row.to_vec();
             let mut rest = condition.clone();
             rest.fields[slot][field] = FieldEvidence::Hidden;
+            rest.continues_through = Some(rest.continues_through.map_or(slot, |s| s.max(slot)));
             let expected = moved.log_mass(&condition, &condition) - moved.log_mass(&rest, &condition);
             let got = scores.remask[0][slot][field].expect("held field scored");
             assert!((got - expected).abs() < 2e-4, "r {slot} {field}: {got} vs {expected}");
         }
-        // δ_i of Eq. (12): three candidates with one EMPTY, then EMPTY candidates at two slots.
-        let mut first_only = ChainEvidence::hidden(3);
-        first_only.fields[0][0] = values(&[1]);
-        let short = ChainSample { documents: vec![DocumentSample { count: 1, facts: vec![[1, 0, 1, 1, 0]] }] };
+        // δ_i of Eq. (12): three candidates with one EMPTY, EMPTY candidates at two slots, and two
+        // EMPTY candidates in one slot (leaving one out keeps the other's bound).
         let cases = [
             (condition.clone(), proposal.clone(), vec![FieldRef { slot: 0, field: 1 }, FieldRef { slot: 1, field: 0 }, FieldRef { slot: 2, field: 0 }]),
-            (first_only, short, vec![FieldRef { slot: 0, field: 3 }, FieldRef { slot: 2, field: 4 }, FieldRef { slot: 1, field: 0 }]),
+            (first_only.clone(), short.clone(), vec![FieldRef { slot: 0, field: 3 }, FieldRef { slot: 2, field: 4 }, FieldRef { slot: 1, field: 0 }]),
+            (first_only, short, vec![FieldRef { slot: 1, field: 0 }, FieldRef { slot: 1, field: 2 }, FieldRef { slot: 0, field: 3 }, FieldRef { slot: 2, field: 4 }]),
         ];
         for (condition, proposal, candidates) in cases {
             let deltas = call.dependence(std::slice::from_ref(&condition), &proposal, std::slice::from_ref(&candidates));
@@ -355,9 +366,10 @@ fn t6_confidence_held_row_leave_one_out_and_dependence_match_enumeration() {
 }
 
 /// T6 for a revealed ∅: `scores` leaves it unscored (a revealed ∅ is only a stop bound in the
-/// evidence, so it has no value set to leave out); `revealed_empty` gives its r_f = log P(slot e
-/// is ∅ | every other revealed field) with its own stop bound removed and the next-lowest
-/// revealed ∅ still bounding, on the circuit with the field's held ψ row and no soft evidence on it.
+/// evidence, so it has no value set to leave out); `revealed_empty` gives its r_f, the stop hazard
+/// log P(count = e | count ≥ e, every other revealed field) with its own stop bound removed and the
+/// next-lowest revealed ∅ still bounding, on the circuit with the field's held ψ row and no soft
+/// evidence on it.
 #[test]
 fn t6_revealed_empty_leave_one_out_matches_enumeration() {
     for soft in [false, true] {
@@ -377,21 +389,27 @@ fn t6_revealed_empty_leave_one_out_matches_enumeration() {
         let proposal = ChainSample { documents: vec![DocumentSample { count: 2, facts: vec![[1, 0, 1, 1, 0], [2, 1, 1, 0, 1]] }] };
         let scores = call.scores(std::slice::from_ref(&state), &proposal, &held);
         assert!(scores.remask[0][2][0].is_none(), "scores holds no value set for a revealed ∅");
-        // Cases: (field, every other revealed field) for the relation ∅ of slot 2 (no other bound),
-        // and for s₁ ∅ at slot 1 with a relation ∅ revealed at slot 2 that still bounds.
+        // Cases: (field, every other revealed field) for the relation ∅ of slot 2 after two
+        // revealed slots (no other bound), for s₁ ∅ at slot 1 with a relation ∅ revealed at slot 2
+        // that still bounds, and for the relation ∅ of slot 2 with only slot 0 revealed (count 1
+        // still possible, so the hazard differs from P(count ≤ 2)).
         let mut later = ChainEvidence::hidden(3);
         later.fields[0][0] = values(&[1]);
+        let first_only = later.clone();
         later.stopped_by = Some(2);
         for (field, rest, row) in [(FieldRef { slot: 2, field: 0 }, condition(), vec![f64::NEG_INFINITY, 0.3, -0.8]),
-            (FieldRef { slot: 1, field: 2 }, later, vec![0.9, -0.2])] {
+            (FieldRef { slot: 1, field: 2 }, later, vec![0.9, -0.2]),
+            (FieldRef { slot: 2, field: 0 }, first_only, vec![f64::NEG_INFINITY, -0.5, 0.4])] {
             let got = call.revealed_empty(std::slice::from_ref(&rest), &[field])[0];
             let mut moved = toy.clone();
             moved.potential[field.field][field.slot] = row;
             if let Some(values) = moved.virtual_values.as_mut() { values[field.field][field.slot].fill(0.0); }
             if let Some(end) = moved.virtual_end.as_mut() { end[field.slot][field.field] = 0.0; }
-            let mut stopped = rest.clone();
+            let mut reached = rest.clone();
+            if field.slot > 0 { reached.continues_through = Some(rest.continues_through.map_or(field.slot - 1, |s| s.max(field.slot - 1))); }
+            let mut stopped = reached.clone();
             stopped.stopped_by = Some(rest.stopped_by.map_or(field.slot, |bound| bound.min(field.slot)));
-            let expected = moved.log_mass(&stopped, &rest) - moved.log_mass(&rest, &rest);
+            let expected = moved.log_mass(&stopped, &rest) - moved.log_mass(&reached, &rest);
             assert!(expected.is_finite() && expected < -1e-3, "soft {soft} {field:?}: a nontrivial case ({expected})");
             assert!((got - expected).abs() < 2e-4, "soft {soft} r {field:?}: {got} vs {expected}");
         }

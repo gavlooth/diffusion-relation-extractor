@@ -52,6 +52,15 @@ impl Toy {
         self.law(condition).into_iter().filter(|&(i,_)|fields.iter().all(|&f|drawn_value(&documents[i],f)==drawn_value(draw,f)))
             .map(|(_,p)|p).sum::<f64>().ln()
     }
+    /// log P(count satisfies `event` | condition).
+    fn log_count(&self,condition:&Condition,event:impl Fn(usize)->bool)->f64 {
+        let documents=documents();
+        self.law(condition).into_iter().filter(|&(i,_)|event(documents[i].count)).map(|(_,p)|p).sum::<f64>().ln()
+    }
+    /// The stop hazard log P(count = slot | count ≥ slot, condition).
+    fn hazard(&self,condition:&Condition,slot:usize)->f64 {
+        self.log_count(condition,|count|count==slot)-self.log_count(condition,|count|count>=slot)
+    }
 }
 impl CallLaw for Toy {
     fn draw(&mut self,condition:&Condition)->Result<DocumentSample,String> {
@@ -65,12 +74,16 @@ impl CallLaw for Toy {
         Ok(match self.scoring {
             Scoring::Random=>(hidden.iter().map(|_|self.random.uniform()).collect(),vec![f64::INFINITY;revealed.len()]),
             Scoring::FieldOrder=>(hidden.iter().map(|f|-((f.slot*CHAIN_FIELDS+f.field) as f64)).collect(),vec![f64::INFINITY;revealed.len()]),
+            // The production scores (chain_queries `scores`, `revealed_empty`): each conditional on
+            // the field's slot being reached.
             Scoring::Exact=>{
-                let confidence=hidden.iter().map(|&f|self.log_joint(condition,draw,&[f])).collect();
+                let confidence=hidden.iter().map(|&f|if f.slot<draw.count {
+                    self.log_joint(condition,draw,&[f])-self.log_count(condition,|count|count>f.slot)
+                } else {self.hazard(condition,draw.count)}).collect();
                 let remask=revealed.iter().map(|&f|{
                     let mut rest=condition.clone();
                     rest.values.remove(&f);
-                    rest.continues_through=rest.values.keys().map(|g|g.slot).max();
+                    rest.continues_through=rest.values.keys().map(|g|g.slot).chain([f.slot]).max();
                     self.log_joint(&rest,draw,&[f])
                 }).collect();
                 (confidence,remask)
@@ -79,8 +92,7 @@ impl CallLaw for Toy {
     }
     fn revealed_empty(&mut self,condition:&Condition,field:FieldRef)->Result<f64,String> {
         if self.scoring!=Scoring::Exact {return Ok(f64::INFINITY);}
-        let documents=documents();
-        Ok(self.law(condition).into_iter().filter(|&(i,_)|documents[i].count<=field.slot).map(|(_,p)|p).sum::<f64>().ln())
+        Ok(self.hazard(condition,field.slot))
     }
     fn dependence(&mut self,condition:&Condition,draw:&DocumentSample,candidates:&[FieldRef])->Result<Vec<f64>,String> {
         if self.scoring!=Scoring::Exact {return Ok(vec![0.0;candidates.len()]);}
@@ -238,7 +250,7 @@ fn one_call_places_remasks_defers_and_implies_the_tail() {
     assert_eq!(reopened.hidden().len(),10);
 }
 
-/// A revealed ∅ competes for its place with r_f = log C(slot is ∅ | every other revealed field):
+/// A revealed ∅ competes for its place with r_f, the stop hazard at its slot given every other revealed field:
 /// its own stop bound leaves the condition and the next-lowest revealed ∅ still bounds;
 /// re-masking it reopens the fields it implied (plan §A4 steps 5 and 8).
 #[test]
