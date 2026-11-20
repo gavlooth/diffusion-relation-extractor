@@ -288,7 +288,11 @@ fn preserve_relocated_recovery(source:&Path,target:&Path)->Result<(),String>{
     let journal=serde_json::from_slice(&bytes).map_err(|error|format!("{}: {error}",source.display()))?;
     let mut validated=RecoveryJournal::default();validated.merge(journal)?;
     if let Some(existing)=read(target)?{
-        if existing!=bytes{return Err("relocated recovery journal conflicts with the existing target; preserve and reconcile explicitly".into());}
+        // A replay after an allocation failure relocates again from the unchanged checkpoint; the target
+        // then holds the source's entries and this run's own, at least as strict. Anything else conflicts.
+        let existing:RecoveryJournal=serde_json::from_slice(&existing).map_err(|error|format!("{}: {error}",target.display()))?;
+        let mut merged=existing.clone();merged.merge(validated)?;
+        if merged!=existing{return Err("relocated recovery journal conflicts with the existing target; preserve and reconcile explicitly".into());}
     }else{
         let mut file=OpenOptions::new().write(true).create_new(true).open(target)
             .map_err(|error|format!("{}: {error}",target.display()))?;
@@ -928,6 +932,14 @@ mod phase_telemetry_tests {
         let mut rejected=saved.clone();
         assert!(relocate_loader_state(&mut rejected,&requested,&previous,&current).is_err());
         assert_eq!(rejected,saved);assert_eq!(std::fs::read(&old_path).unwrap(),bytes);assert_eq!(std::fs::read(&new_path).unwrap(),conflicting);
+        // A replay after an allocation failure relocates again: the target holds the source and this run's entry.
+        let mut replayed=disk.clone();
+        replayed.batches.insert("this-run".into(),BatchRecovery{step:19,max_documents:2,reason:"allocation failure after relocation".into()});
+        let replayed=serde_json::to_vec(&replayed).unwrap();std::fs::write(&new_path,&replayed).unwrap();
+        let mut again=saved.clone();
+        relocate_loader_state(&mut again,&requested,&previous,&current).unwrap();
+        assert_eq!(std::fs::read(&new_path).unwrap(),replayed,"the replay keeps the target journal");
+        std::fs::write(&new_path,&conflicting).unwrap();
         std::fs::remove_file(&old_path).unwrap();preserve_relocated_recovery(&old_path,&new_path).unwrap();
         assert_eq!(std::fs::read(&new_path).unwrap(),conflicting,"absent source must not erase a target journal");
         std::fs::remove_file(&new_path).unwrap();preserve_relocated_recovery(&old_path,&new_path).unwrap();assert!(!new_path.exists());
