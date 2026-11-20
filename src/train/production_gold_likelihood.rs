@@ -13,6 +13,18 @@ use dre_relations::SlotPlan;
 /// The posterior draw's seed: fixed, so every checkpoint reports the same draw stream.
 const MEASURE_SEED: u64 = 0x676f_6c64;
 
+/// The gold facts in source order as one canonical assignment each (the first alternative), for a
+/// document on row 0 with `capacity` slots: the clean exhaustive target of the count score.
+pub(crate) fn canonical_gold_prefix(config: &RelationExtractorConfig, example: &ProductionExample,
+    context: &SourcePointerContext, capacity: usize) -> Result<Vec<FieldAssignment>, String> {
+    let document = Document { example: 0, row: 0, document: 0, first_token: 0 };
+    Ok(gold_triplets(example, config, context, &document, capacity)?.iter().map(|gold| {
+        let first = &gold.alternatives[0];
+        FieldAssignment { relation: gold.label, endpoints: std::array::from_fn(|field|
+            PointerEndpoint { token: first.tokens[field + 1], byte_offset: first.bytes[field] }) }
+    }).collect())
+}
+
 /// One measured call.
 #[derive(Debug, Clone, Default, Serialize)]
 pub(crate) struct GoldCall {

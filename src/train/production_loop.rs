@@ -719,7 +719,7 @@ pub fn profile_microbatch(options:&ProductionOptions,batch:usize)->Result<Value,
 
 #[path="production_query.rs"]
 mod source_training;
-pub(crate) use source_training::{gold_likelihood,triplet_objective,triplet_plans};
+pub(crate) use source_training::{exhaustive_source,gold_likelihood,triplet_objective,triplet_plans};
 use source_training::{triplet_slot_count,JOINT_METRIC_WIDTH,denoising_report,
     denoising_values_report,accumulate_denoising_metrics};
 

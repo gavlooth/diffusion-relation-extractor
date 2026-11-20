@@ -337,7 +337,7 @@ fn stored_soft_mask_bundle_converts_by_state_copying_and_loads_strictly() {
     assert!(STORED_TRAIN_KEYS.iter().all(|key|!config["train"].as_object().unwrap().contains_key(*key)));
     assert_eq!(report["config"]["removed_keys"]["train.duplicate_loss_weight"],json!(0.1));
     assert!(target.join(CIRCUIT_MOMENTUM_FILE).is_file()&&!target.join(STORED_COUNT_NETWORK_FILE).exists());
-    assert!(CircuitMomentum::load(&target,&Device::ndarray()).is_ok());
+    assert!(CircuitMomentum::load(&target,native.config.denoiser.circuit_states,&Device::ndarray()).is_ok());
     // Resume: scores cleared, everything else kept.
     let (mut old_resume,mut new_resume)=(read_json(&source.join(RESUME_FILE)).unwrap(),read_json(&target.join(RESUME_FILE)).unwrap());
     assert_eq!((&new_resume["best_f1"],&new_resume["latest_f1"]),(&Value::Null,&Value::Null));

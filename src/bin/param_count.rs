@@ -21,15 +21,13 @@ fn relation_rows(model: &RelationExtractor) {
     row("residual encoder bank projection",inventory.encoder_bank_projection);
     row("relation definition projection",inventory.relation_definition_projection);
     row("whole-triplet denoiser",inventory.denoiser);
-    row("  of which weighted shared-root Codpula",inventory.joint_circuit);
-    row("terminal duplicate detector",inventory.duplicate_fact_detector);
+    row("  of which chain circuit (ρ, W, stop, leaf projections)",inventory.chain_circuit);
+    row("span prior",inventory.span_prior);
     row("terminal same-entity linker",inventory.same_entity_linker);
 }
 
 fn main() {
     let device = Device::default();
-    println!("K64 semantic circuit at H=512 (parameter count independent of relation inventory): {} parameters.",
-        dre_relations::joint_circuit::JointCircuitConfig::new(512).with_states(64).init(&device).num_params());
     for (title, vocab) in [("spec vocabulary V = 131072", 131_072usize), ("fixture tokenizer V = 4099", 4099)] {
         let text = TextConfig::new("(none)".to_string(), String::new(), vocab);
         let config = RelationExtractorConfig::for_tokenizer(text, OntologyConfig::synthetic());

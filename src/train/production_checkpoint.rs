@@ -3,9 +3,7 @@ use std::ffi::CString;
 use std::fs::{File, OpenOptions};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
-use std::sync::LazyLock;
-use burn::module::ParamGroup;
-use burn::optim::{AdamW, AdamWConfig, ModuleOptimizer, Optimizer};
+use burn::optim::ModuleOptimizer;
 use burn::tensor::{Device, Tensor};
 use serde::{Deserialize, Serialize};
 use crate::{RelationExtractor, RelationExtractorConfig};
@@ -191,7 +189,7 @@ pub fn mean_exhaustive_facts(config:&RelationExtractorConfig,prepared_root:&Path
     let no_relation=config.no_relation_label();
     let (mut documents,mut facts)=(0usize,0usize);
     for (path,source,_) in super::production_data::prepared_paths(prepared_root,"train")? {
-        if !super::production_triplet::exhaustive_source(&source) {continue;}
+        if !super::production_loop::exhaustive_source(&source) {continue;}
         let file=File::open(&path).map_err(|e|format!("{}: {e}",path.display()))?;
         for line in std::io::BufReader::new(file).lines() {
             let line=line.map_err(|e|format!("{}: {e}",path.display()))?;
@@ -263,31 +261,7 @@ fn write_optimizer_inventory_with_weights(
 #[cfg(test)]
 mod tests {
     use super::*;
-    /// The soft-mask group holds exactly the denoiser's six λ scalars and two-entry κ.
-    #[test]
-    fn soft_mask_group_holds_exactly_the_soft_mask_parameters_cpu() {
-        use burn::module::{Module, ModuleVisitor, Param};
-        struct Paths {path: Vec<String>, matched: Vec<String>, total: usize}
-        impl ModuleVisitor for Paths {
-            fn enter_module(&mut self, name: &str, _: &str) { self.path.push(name.to_string()); }
-            fn exit_module(&mut self, _: &str, _: &str) { self.path.pop(); }
-            fn visit_float<const D: usize>(&mut self, param: &Param<Tensor<D>>) {
-                self.total += 1;
-                let path = self.path.join(".");
-                if SOFT_MASK.matches(&param.id, Some(&path)) { self.matched.push(path); }
-            }
-        }
-        let device = Device::ndarray();
-        let denoiser = dre_relations::triplet_head::TripletDenoiserConfig::new().with_hidden(4).with_heads(1).with_head_dim(4)
-            .with_graph_hidden(4).with_circuit_states(2).with_slot_chunk(2).init(&device);
-        let mut paths = Paths {path: vec!["denoiser".into()], matched: Vec::new(), total: 0};
-        denoiser.visit(&mut paths);
-        paths.matched.sort();
-        assert_eq!(paths.matched, ["denoiser.soft_evidence", "denoiser.soft_mask_endpoint.0", "denoiser.soft_mask_endpoint.1",
-            "denoiser.soft_mask_endpoint.2", "denoiser.soft_mask_relation.0", "denoiser.soft_mask_relation.1",
-            "denoiser.soft_mask_relation.2"]);
-        assert!(paths.total > 7);
-    }
+    use crate::train::production_loop::production_optimizer;
     use burn::nn::LinearConfig;
     use burn::optim::GradientsParams;
     use serde_json::json;
@@ -317,7 +291,7 @@ mod tests {
         let files = write_training_state(&root,&optimizer,&momentum,&state).unwrap();
         for file in &files {assert_eq!(file.sha256,checksum(&root.join(&file.file)).unwrap());}
         assert_eq!(files.len(),4);
-        assert!(CircuitMomentum::load(&root,&device).is_ok());
+        assert!(CircuitMomentum::load(&root,4,&device).is_ok());
         let restored = read_resume(&root).unwrap();
         assert_eq!(serde_json::to_value(&restored).unwrap(),serde_json::to_value(&state).unwrap());
         assert_eq!(serde_json::from_slice::<serde_json::Value>(&std::fs::read(root.join(TRANSFER_FILE)).unwrap()).unwrap(),transfer);

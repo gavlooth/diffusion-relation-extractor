@@ -585,7 +585,7 @@ struct Pooled {inventory:Inventory,law:decision::SizeJoint}
 /// Every pooled fact of a readout with its trajectory frequency and whether it was emitted.
 fn step_readout(step:usize,pooled:&Pooled,selection:&selection::Selection,legal:&[bool],labels:&[String])->StepReadout {
     let facts=&pooled.inventory.facts;
-    let readout=facts.iter().zip(legal).zip(&selection.chosen).filter(|((_,&legal),_)|legal).map(|((fact,_),&emitted)|StepFact{
+    let readout=facts.iter().zip(legal).zip(&selection.chosen).filter(|((_,legal),_)|**legal).map(|((fact,_),&emitted)|StepFact{
         query:fact.query,subject_span:ByteSpan::new(fact.subject.0,fact.subject.1).ok(),object_span:ByteSpan::new(fact.object.0,fact.object.1).ok(),
         predicate_id:labels[fact.relation].clone(),emitted,fact_probability:f64::from(fact.probability)}).collect();
     let mentions=facts.iter().zip(&selection.chosen).filter(|(_,chosen)|**chosen)

@@ -425,18 +425,13 @@ pub(crate) fn verified_training_resume(dir:&Path,manifest:&BundleManifest)
     let scalars = optimizer.scalars().clone();
     let moments = optimizer.into_tensors().map_err(|error|BundleError::Weights(error.to_string()))?;
     let model_identity=manifest.ablation_switches.get("model").map(String::as_str);
-    // The stored Gaussian forms have the same native optimizer ABI under their own validation
-    // score identity; they are read only as `convert_bundle current`'s source.
-    let stored=model_identity.is_some_and(|identity|[super::checkpoint_conversion::GAUSSIAN_MODEL,
-        super::checkpoint_conversion::PRE_COUNT_MODEL].contains(&identity));
     match model_identity {
-        Some(identity) if identity==crate::config::TRIPLET_MODEL||stored => {
+        Some(identity) if identity==crate::config::TRIPLET_MODEL => {
             if manifest.ablation_switches.get("intrinsic_circuit_optimizer").map(String::as_str)
                 !=Some(crate::config::CIRCUIT_OPTIMIZER_POLICY) {
                 return Err(BundleError::Format("native intrinsic optimizer identity differs".into()));
             }
-            let selection=if stored {super::checkpoint_conversion::STORED_SELECTION_SCORE} else {crate::config::SELECTION_POLICY};
-            if resume.selection_score_identity.as_deref()!=Some(selection) {
+            if resume.selection_score_identity.as_deref()!=Some(crate::config::SELECTION_POLICY) {
                 return Err(BundleError::Format("native selection score identity differs".into()));
             }
             validate_native_optimizer_inventory(&model,&moments,&paths,&scalars)?;

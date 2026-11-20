@@ -1,9 +1,10 @@
 //! Diagnostic-only accounting of where each gold triple is lost after decoding: absent from the
-//! candidate union, outside the expected-F1 top k, removed by document selection, or lost after
-//! selection. Reads the extractor's captured candidate union with each fact's inclusion
-//! probability and the decision (design §24.3) and the proposed-mode teacher-forced gold likelihood
-//! measured on the same extraction steps; never changes selection or the primary metric.
-use std::collections::{BTreeMap,HashMap,HashSet};
+//! pooled facts, outside the expected-F1 output, removed by document selection, or lost after
+//! selection. Reads the extractor's captured pooled facts with each fact's trajectory frequency and
+//! the expected-F1 decision over the pooled final documents, and, in proposed mode, the exact
+//! log P(labelled facts) of the chain measured on the same extraction's first and last calls (D9);
+//! never changes selection or the primary metric.
+use std::collections::{BTreeMap,HashSet};
 use serde::Serialize;
 use serde_json::{Value,json};
 use dre_relations::triplet_head::TRIPLET_STEPS;
@@ -34,22 +35,6 @@ pub(super) struct LossStages {
     pub pool_legal_facts:u64,
     pub decided_facts:u64,
     pub chosen_facts:u64,
-    /// Step-ten teacher-forced gold likelihood at each triple's best slot. With the unavailable
-    /// count, the worst-factor counters partition `gold`, and so do the joint-probability decades.
-    pub gold_likelihood_unavailable:u64,
-    pub gold_all_factors_rank_one:u64,
-    pub gold_worst_factor_relation:u64,
-    pub gold_worst_factor_subject_start:u64,
-    pub gold_worst_factor_subject_end:u64,
-    pub gold_worst_factor_object_start:u64,
-    pub gold_worst_factor_object_end:u64,
-    pub gold_joint_p_ge_1e_1:u64,
-    pub gold_joint_p_ge_1e_2:u64,
-    pub gold_joint_p_ge_1e_3:u64,
-    pub gold_joint_p_ge_1e_4:u64,
-    pub gold_joint_p_ge_1e_5:u64,
-    pub gold_joint_p_ge_1e_6:u64,
-    pub gold_joint_p_lt_1e_6:u64,
     pub pool_endpoint_widths:[u64;WIDTH_BUCKETS],
     pub chosen_endpoint_widths:[u64;WIDTH_BUCKETS],
     pub gold_mention_widths:[u64;WIDTH_BUCKETS],
@@ -59,61 +44,16 @@ impl LossStages {
         macro_rules! sum{($($field:ident),*)=>{$(self.$field+=other.$field;)*}}
         sum!(documents,gold,output,pair_not_in_pool,relation_not_in_pool,only_illegal_in_pool,outside_top_k,
             removed_by_document_selection,lost_after_selection,gold_mentions,gold_mentions_in_pool,
-            pool_facts,pool_legal_facts,decided_facts,chosen_facts,
-            gold_likelihood_unavailable,gold_all_factors_rank_one,gold_worst_factor_relation,gold_worst_factor_subject_start,
-            gold_worst_factor_subject_end,gold_worst_factor_object_start,gold_worst_factor_object_end,
-            gold_joint_p_ge_1e_1,gold_joint_p_ge_1e_2,gold_joint_p_ge_1e_3,gold_joint_p_ge_1e_4,gold_joint_p_ge_1e_5,
-            gold_joint_p_ge_1e_6,gold_joint_p_lt_1e_6);
+            pool_facts,pool_legal_facts,decided_facts,chosen_facts);
         for (left,right) in [(&mut self.pool_endpoint_widths,&other.pool_endpoint_widths),
             (&mut self.chosen_endpoint_widths,&other.chosen_endpoint_widths),(&mut self.gold_mention_widths,&other.gold_mention_widths)] {
             for (total,value) in left.iter_mut().zip(right){*total+=value;}
         }
     }
-    fn count_gold_likelihood(&mut self,ranks:&[Option<u32>;5],joint_log_p:f32){
-        *match worst_factor(ranks) {
-            None=>&mut self.gold_all_factors_rank_one,
-            Some(0)=>&mut self.gold_worst_factor_relation,
-            Some(1)=>&mut self.gold_worst_factor_subject_start,
-            Some(2)=>&mut self.gold_worst_factor_subject_end,
-            Some(3)=>&mut self.gold_worst_factor_object_start,
-            Some(_)=>&mut self.gold_worst_factor_object_end,
-        }+=1;
-        *match joint_probability_decade(joint_log_p) {
-            0=>&mut self.gold_joint_p_ge_1e_1,
-            1=>&mut self.gold_joint_p_ge_1e_2,
-            2=>&mut self.gold_joint_p_ge_1e_3,
-            3=>&mut self.gold_joint_p_ge_1e_4,
-            4=>&mut self.gold_joint_p_ge_1e_5,
-            5=>&mut self.gold_joint_p_ge_1e_6,
-            _=>&mut self.gold_joint_p_lt_1e_6,
-        }+=1;
-    }
-    fn worst_factor_total(&self)->u64 {
-        self.gold_all_factors_rank_one+self.gold_worst_factor_relation+self.gold_worst_factor_subject_start
-            +self.gold_worst_factor_subject_end+self.gold_worst_factor_object_start+self.gold_worst_factor_object_end
-    }
-    fn joint_decade_total(&self)->u64 {
-        self.gold_joint_p_ge_1e_1+self.gold_joint_p_ge_1e_2+self.gold_joint_p_ge_1e_3+self.gold_joint_p_ge_1e_4
-            +self.gold_joint_p_ge_1e_5+self.gold_joint_p_ge_1e_6+self.gold_joint_p_lt_1e_6
-    }
 }
 
-/// Worst-ranked factor in R, SS, SE, OS, OE order: the first whose gold value has zero probability,
-/// otherwise the largest rank above one (the earlier factor on ties). `None` when every rank is one.
-fn worst_factor(ranks:&[Option<u32>;5])->Option<usize> {
-    if let Some(field)=ranks.iter().position(Option::is_none) {return Some(field);}
-    let (field,rank)=ranks.iter().flatten().enumerate()
-        .fold((0,1),|(field,rank),(candidate,&value)|if value>rank {(candidate,value)} else {(field,rank)});
-    (rank>1).then_some(field)
-}
-
-/// 0 for p≥1e-1, 1 for [1e-2,1e-1), …, 5 for [1e-6,1e-5), 6 below 1e-6 (including zero or undefined).
-fn joint_probability_decade(log_p:f32)->usize {
-    (1..=6).find(|&decade|f64::from(log_p)>=-(decade as f64)*std::f64::consts::LN_10).map_or(6,|decade|decade-1)
-}
-
-/// One legal candidate fact for offline calibration and decision sweeps: its trajectory-mean
-/// inclusion probability and the source-rated triples it resolves to (empty when unrated or unmatched).
+/// One legal pooled fact for offline calibration and decision sweeps: its trajectory frequency
+/// and the source-rated triples it resolves to (empty when unrated or unmatched).
 #[derive(Debug,Clone,Serialize)]
 pub(super) struct SweepFact {
     pub probability:f32,
@@ -125,7 +65,7 @@ pub(super) struct LossDocument {
     pub stages:LossStages,
     pub gold_triples:Vec<[usize;3]>,
     pub sweep_facts:Vec<SweepFact>,
-    /// Proposed mode only: teacher-forced gold likelihood measured on this extraction's steps.
+    /// Proposed mode only: exact log P(labelled facts) on this extraction's first and last calls.
     #[serde(skip_serializing_if="Option::is_none")]
     pub gold_likelihood:Option<DocumentGoldLikelihood>,
 }
@@ -150,7 +90,7 @@ impl LossDocument {
                 if rated.contains(&(s,o))&&record.relation_judgement(s,o,&slot.predicate_id).is_some(){predicted.insert([s,o,label]);}
             }}
         }
-        // Candidate facts resolved to exact gold entity identities.
+        // Pooled facts resolved to exact gold entity identities.
         let endpoints=pool.facts.iter().map(|fact|(
             exact_entity_matches(record,std::iter::once((fact.subject[0],fact.subject[1]))),
             exact_entity_matches(record,std::iter::once((fact.object[0],fact.object[1]))))).collect::<Vec<_>>();
@@ -160,7 +100,7 @@ impl LossDocument {
                 .filter(|&(s,o)|rated.contains(&(s,o))&&record.relation_judgement(s,o,native).is_some())
                 .map(|(s,o)|[s,o,fact.relation]).collect::<Vec<_>>()
         }).collect::<Vec<_>>();
-        // The decision without document constraints: the expected-F1 top k of the legal facts.
+        // The decision without document constraints: the exact expected-F1 output.
         let decided=|index:usize|pool.decided[index];
         let mut stages=LossStages{documents:1,pool_facts:pool.facts.len() as u64,
             pool_legal_facts:pool.facts.iter().filter(|fact|fact.legal).count() as u64,
@@ -198,18 +138,6 @@ impl LossDocument {
         assert_eq!(stages.output+stages.pair_not_in_pool+stages.relation_not_in_pool+stages.only_illegal_in_pool
             +stages.outside_top_k+stages.removed_by_document_selection+stages.lost_after_selection,
             stages.gold,"loss stages must partition gold triples");
-        // Step-ten likelihood at the best slot, for every triple whose ranks were measured.
-        let measured=gold_likelihood.iter().flat_map(|likelihood|&likelihood.triples).filter_map(|triple|triple.steps.iter()
-            .find(|step|step.step==TRIPLET_STEPS).and_then(|step|step.factor_rank.map(|ranks|(triple.triple,(ranks,step.joint_log_p)))))
-            .collect::<HashMap<_,_>>();
-        for triple in &gold {
-            match measured.get(triple) {
-                Some((ranks,joint_log_p))=>stages.count_gold_likelihood(ranks,*joint_log_p),
-                None=>stages.gold_likelihood_unavailable+=1,
-            }
-        }
-        assert_eq!(stages.worst_factor_total()+stages.gold_likelihood_unavailable,stages.gold,"worst factors must partition gold triples");
-        assert_eq!(stages.joint_decade_total()+stages.gold_likelihood_unavailable,stages.gold,"joint decades must partition gold triples");
         let sweep_facts=pool.facts.iter().zip(scored_triples).filter(|(fact,_)|fact.legal)
             .map(|(fact,rated)|SweepFact{probability:fact.score,rated}).collect();
         let mut gold_triples=gold.into_iter().collect::<Vec<_>>();gold_triples.sort_unstable();
@@ -217,44 +145,46 @@ impl LossDocument {
     }
 }
 
+/// Exact log P(labelled facts) at one measured call over documents: per document and per
+/// labelled fact, with the documents it rests on.
+fn labelled_log_p(rows:&[(&str,usize,f64)])->Value {
+    let facts=rows.iter().map(|row|row.1).sum::<usize>();
+    let total=rows.iter().map(|row|row.2).sum::<f64>();
+    json!({"documents":rows.len(),"labelled_facts":facts,
+        "log_p_per_document":(!rows.is_empty()).then(||total/rows.len() as f64),
+        "log_p_per_labelled_fact":(facts>0).then(||total/facts as f64),
+        "document_ids":rows.iter().map(|row|row.0).collect::<Vec<_>>()})
+}
+
 pub(super) fn report(documents:&[LossDocument])->Value {
     let mut by_source:BTreeMap<&str,LossStages>=BTreeMap::new();let mut overall=LossStages::default();
-    let mut joint_nll:BTreeMap<&str,Vec<Vec<f32>>>=BTreeMap::new();
-    // D9 (design §B7): the last call's joint NLL with the previous call's soft mask (one pass) and
-    // with the soft mask of a first pass at the same state (two passes), paired by document.
-    let mut two_pass:BTreeMap<&str,Vec<(f32,f32)>>=BTreeMap::new();
+    // D9: the first and the last call's exact log P(labelled facts), the same documents at both.
+    let mut calls:BTreeMap<(usize,&str),Vec<(&str,usize,f64)>>=BTreeMap::new();
     for document in documents {
         overall.add(&document.stages);
         by_source.entry(document.source.as_str()).or_default().add(&document.stages);
-        if let Some(likelihood)=document.gold_likelihood.as_ref().filter(|likelihood|likelihood.joint_nll.len()==TRIPLET_STEPS) {
-            joint_nll.entry(document.source.as_str()).or_default().push(likelihood.joint_nll.clone());
-            if let Some(value)=likelihood.two_pass_last_joint_nll {
-                two_pass.entry(document.source.as_str()).or_default().push((likelihood.joint_nll[TRIPLET_STEPS-1],value));
+        let Some(likelihood)=document.gold_likelihood.as_ref() else {continue};
+        let measured=|call:usize|likelihood.calls.iter().find(|row|row.call==call).map(|row|row.log_probability);
+        if let (Some(first),Some(last))=(measured(1),measured(TRIPLET_STEPS)) {
+            for (call,value) in [(1,first),(TRIPLET_STEPS,last)] {
+                calls.entry((call,document.source.as_str())).or_default().push((document.id.as_str(),likelihood.labelled_facts,value));
             }
         }
     }
-    let pair_means=|rows:&[&(f32,f32)]|{
-        let mean=|value:&dyn Fn(&(f32,f32))->f32|rows.iter().map(|row|f64::from(value(row))).sum::<f64>()/rows.len().max(1) as f64;
-        json!({"documents":rows.len(),"one_pass":mean(&|row|row.0),"two_pass":mean(&|row|row.1)})
+    let per_call=|call:usize|{
+        let rows=calls.iter().filter(|((at,_),_)|*at==call).flat_map(|(_,rows)|rows.iter().copied()).collect::<Vec<_>>();
+        json!({"call":call,"overall":labelled_log_p(&rows),
+            "by_source":calls.iter().filter(|((at,_),_)|*at==call).map(|((_,source),rows)|(*source,labelled_log_p(rows))).collect::<BTreeMap<_,_>>()})
     };
-    let two_pass_last_call=json!({"overall":pair_means(&two_pass.values().flatten().collect::<Vec<_>>()),
-        "by_source":two_pass.iter().map(|(source,rows)|(*source,pair_means(&rows.iter().collect::<Vec<_>>()))).collect::<BTreeMap<_,_>>()});
-    let step_means=|rows:&[&Vec<f32>]|json!({"documents":rows.len(),"steps":(0..TRIPLET_STEPS).map(|step|
-        rows.iter().map(|row|f64::from(row[step])).sum::<f64>()/rows.len().max(1) as f64).collect::<Vec<_>>()});
-    let validation_joint_nll=json!({"overall":step_means(&joint_nll.values().flatten().collect::<Vec<_>>()),
-        "by_source":joint_nll.iter().map(|(source,rows)|(*source,step_means(&rows.iter().collect::<Vec<_>>()))).collect::<BTreeMap<_,_>>()});
     json!({"diagnostic_only":true,
-        "semantics":{"pool":"the final readout's candidate union: legal facts proposed by any trajectory through the final call, each with its trajectory-mean inclusion probability (design §24.3)",
-            "decision":"the legal facts ranked by inclusion probability, cut at the size of largest expected F1 under the count law (design §24.3); ignores document constraints",
-            "stages":"output; pair_not_in_pool (no candidate with exact gold subject and object mentions); relation_not_in_pool (pair present, never with gold relation); only_illegal_in_pool; outside_top_k (no legal gold candidate is in the expected-F1 top k); removed_by_document_selection (a gold candidate in the top k, but not chosen under ontology/document constraints, linking or the duplicate rule); lost_after_selection",
-            "sweep_facts":"every legal candidate with its inclusion probability and source-rated triples, for offline calibration and decision sweeps; empty rated means unrated or unmatched endpoints",
-            "gold_likelihood":"proposed mode only; gold is queried without changing proposals or state. Each actual extraction circuit of trajectory 0 scores the disjoint union of exact subject/object mention token/byte events with document root, local states and other slots integrated out. Other gold triples are not conditioned on. Chain-rule factors in order R,SS,SE,OS,OE use nested gold-prefix event ratios and sum to joint_log_p. best_slot maximizes the complete gold event; training_slot is the fixed source-order prefix slot. First/final factor ranks count non-gold values strictly above the best gold value given the same gold prefix; support counts nonzero-probability values. Relation support is the full legal inventory including EMPTY, endpoint support every raw source byte summed over legal pointer encodings. Null rank means zero gold support; null log probability means zero support or an undefined ratio after zero prefix support",
-            "gold_likelihood_counters":"final step at the best slot. gold_worst_factor_* counts the largest rank (first zero-probability factor, earlier factor on ties); gold_all_factors_rank_one when all factors rank one. gold_joint_p_ge_1e_k partitions probability decades; below1e-6 includes zero. unavailable includes every provided-mode gold triple",
-            "validation_joint_nll":"per document, weight1 clean known-target joint likelihood on each actual extraction circuit with the fixed source-order assignment: positive document-event NLL plus conditional EMPTY document-event NLL under exhaustive labels, with document-mean weighting and no target-count normalization. One logical document has weight1. No 1/K step weighting. Means are over documents. The chain's state holds its own drawn values, not this gold, so this number can fall along a correct sampler",
-            "two_pass_last_call":"D9, design §B7: the last call's validation joint NLL read with the previous call's soft mask (one pass, extraction's rule) and with the soft mask of a first pass at the same state (two passes, training's rule), means over the same documents; their difference measures the mismatch of design §0 item 5",
-            "widths":"endpoint byte-length buckets 1,2-3,4-7,...,>=1024; pool counts every candidate endpoint, chosen counts final document choices"},
-        "overall":overall,"by_source":by_source,"validation_joint_nll":validation_joint_nll,"two_pass_last_call":two_pass_last_call,
-        "gold_likelihood_seconds":documents.iter().filter_map(|document|document.gold_likelihood.as_ref()).map(|likelihood|likelihood.seconds).sum::<f64>(),
+        "semantics":{"pool":"the canonical facts of the trajectories' final documents, each with its trajectory frequency",
+            "decision":"the exact expected-F1 maximiser over the pooled final documents (Dembczynski 2011); ignores document constraints",
+            "stages":"output; pair_not_in_pool (no pooled fact with exact gold subject and object mentions); relation_not_in_pool (pair present, never with gold relation); only_illegal_in_pool; outside_top_k (no legal gold fact in the expected-F1 output); removed_by_document_selection (a gold fact in the expected-F1 output, but not chosen under ontology/document constraints or linking); lost_after_selection",
+            "sweep_facts":"every legal pooled fact with its trajectory frequency and source-rated triples, for offline calibration and decision sweeps; empty rated means unrated or unmatched endpoints",
+            "labelled_log_p":"proposed mode only, D9: on trajectory 0's first and last actual calls, the exact log P(the labelled facts occur in source order as an ordered subsequence of the chain's document, no known negative present) (plan §A1.7), measured without changing the extraction; the chain's state holds its own drawn values, so this can fall along a correct sampler",
+            "widths":"endpoint byte-length buckets 1,2-3,4-7,...,>=1024; pool counts every pooled endpoint, chosen counts final document choices"},
+        "overall":overall,"by_source":by_source,
+        "labelled_log_p":{"first_call":per_call(1),"last_call":per_call(TRIPLET_STEPS)},
         "documents":documents})
 }
 
@@ -262,21 +192,10 @@ pub(super) fn report(documents:&[LossDocument])->Value {
 mod tests {
     use super::*;
     use crate::extract::{ExtractionDiagnostics,OutputDiagnostics,RetainedCandidateDiagnostics,RetainedFactDiagnostic};
-    use crate::train::production_loop::gold_likelihood::{GoldFactorStep,GoldTripleLikelihood};
+    use crate::train::production_loop::gold_likelihood::GoldCall;
 
     fn fact(query:usize,subject:[usize;2],relation:usize,object:[usize;2],score:f32)->RetainedFactDiagnostic {
         RetainedFactDiagnostic{query,subject,relation,object,score,legal:true}
-    }
-
-    #[test]
-    fn worst_factor_and_joint_decades_cpu(){
-        assert_eq!(worst_factor(&[Some(1);5]),None);
-        assert_eq!(worst_factor(&[Some(2),Some(4),Some(4),Some(1),Some(1)]),Some(1),"ties go to the earlier factor");
-        assert_eq!(worst_factor(&[Some(9),Some(1),None,None,Some(1)]),Some(2),"the first zero-probability factor is worst");
-        assert_eq!(worst_factor(&[Some(1),Some(1),Some(1),Some(1),Some(7)]),Some(4));
-        for (log_p,decade) in [(0.0,0),(-2.0,0),(-3.0,1),(-6.0,2),(-13.0,5),(-14.0,6),(f32::NEG_INFINITY,6),(f32::NAN,6)] {
-            assert_eq!(joint_probability_decade(log_p),decade,"log p {log_p}");
-        }
     }
 
     fn fixture()->(ProductionExample,crate::RelationExtractorConfig){
@@ -303,14 +222,12 @@ mod tests {
 
     fn extraction(facts:Vec<RetainedFactDiagnostic>,chosen:Vec<bool>)->Extraction {
         Extraction{
-            integration_probe:None,
             output:dre_text::ExtractionOutput{source_id:"tiny".into(),source_text_unchanged:true,calibration_status:"missing".into(),
                 entities:Vec::new(),relations:Vec::new(),constraints:Vec::new()},
             step_checks:Vec::new(),slots:Vec::new(),input_ids:Vec::new(),mode:ExtractionMode::ProposedEntities,
-            average_refinement_steps:10.0,slot_steps:Vec::new(),output_diagnostics:OutputDiagnostics{queries:1,..Default::default()},
-            diagnostics:Some(ExtractionDiagnostics{same_entity_links:Vec::new(),duplicate_links:Vec::new(),mention_groups:Vec::new(),
-                duplicate_representatives:Vec::new(),hard_repaired_queries:Vec::new(),report_slot_indices:Vec::new(),
-                // The decision's top k holds the legal facts above 0.5 in these fixtures.
+            output_diagnostics:OutputDiagnostics{queries:1,..Default::default()},
+            diagnostics:Some(ExtractionDiagnostics{same_entity_links:Vec::new(),mention_groups:Vec::new(),hard_repaired_queries:Vec::new(),
+                // The expected-F1 output holds the legal facts above 0.5 in these fixtures.
                 retained_candidates:RetainedCandidateDiagnostics{decided:facts.iter().map(|fact|fact.legal&&fact.score>0.5).collect(),
                     expected_f1:0.5,facts,chosen}}),
             refinement:Default::default(),step_readouts:Vec::new(),
@@ -318,7 +235,7 @@ mod tests {
     }
 
     #[test]
-    fn inclusion_stages_and_final_step_likelihood_partition_gold_cpu(){
+    fn pool_stages_partition_gold_and_first_last_log_p_are_paired_cpu(){
         let (example,config)=fixture();
         let gold=[0,1,1];
         assert!(example.gold.iter().any(|g|[g.subject,g.object,g.label]==gold));
@@ -326,9 +243,8 @@ mod tests {
             LossDocument::from_extraction(&example,&extraction(facts,chosen),&config,None).stages;
         let below=stage(vec![fact(0,[0,5],1,[10,13],0.4),fact(1,[19,26],1,[10,13],0.9)],vec![false,true]);
         assert_eq!((below.gold,below.outside_top_k,below.decided_facts,below.chosen_facts),(1,1,1,1));
-        assert_eq!(below.gold_likelihood_unavailable,1,"no measurement leaves every gold triple unavailable");
         let removed=stage(vec![fact(0,[0,5],1,[10,13],0.7)],vec![false]);
-        assert_eq!(removed.removed_by_document_selection,1,"in the top k but not chosen");
+        assert_eq!(removed.removed_by_document_selection,1,"in the expected-F1 output but not chosen");
         let lost=stage(vec![fact(0,[0,5],1,[10,13],0.7)],vec![true]);
         assert_eq!(lost.lost_after_selection,1,"chosen, but not in the strict metric's final output");
         let wrong=stage(vec![fact(0,[0,5],2,[10,13],0.7)],vec![true]);
@@ -336,31 +252,19 @@ mod tests {
         let mut illegal=fact(0,[0,5],1,[10,13],0.9);illegal.legal=false;
         assert_eq!(stage(vec![illegal],vec![false]).only_illegal_in_pool,1);
 
-        let step=|step:usize,factor_rank:Option<[Option<u32>;5]>|GoldFactorStep{step,best_slot:0,joint_log_p:-5.0,
-            factor_log_p:[-1.0;5],factor_rank,factor_support:factor_rank.map(|_|[3;5]),training_slot:0,
-            training_joint_log_p:-5.0,training_factor_log_p:[-1.0;5],training_slot_empty_log_p:-0.5,
-            rematched_slot:Some(0),rematched_joint_log_p:Some(-5.0),rematched_factor_log_p:Some([-1.0;5])};
-        let likelihood=DocumentGoldLikelihood{unavailable:None,seconds:0.5,projection:Vec::new(),training_assignment:vec![0],joint_nll:vec![0.25;TRIPLET_STEPS],
-            positive_nll:vec![0.2;TRIPLET_STEPS],conditional_empty_nll:vec![0.05;TRIPLET_STEPS],
-            fixed_events:None,fixed_event_sha256_by_step:Vec::new(),
-            two_pass_last_joint_nll:Some(0.125),
-            triples:vec![GoldTripleLikelihood{triple:gold,steps:vec![step(1,Some([Some(5);5])),step(2,None),
-                step(TRIPLET_STEPS,Some([Some(1),Some(3),Some(1),Some(3),Some(2)]))]}]};
+        let call=|call:usize,log_probability:f64|GoldCall{call,log_probability,positions:vec![0],revealed_fields:0};
+        let likelihood=DocumentGoldLikelihood{labelled_facts:1,absent_sets:0,exhaustive:false,
+            calls:vec![call(1,-3.0),call(TRIPLET_STEPS,-1.0)]};
+        let half=DocumentGoldLikelihood{calls:vec![call(1,-2.0)],..likelihood.clone()};
         let unmeasured=LossDocument::from_extraction(&example,&extraction(vec![fact(0,[0,5],1,[10,13],0.4)],vec![false]),&config,None);
         let measured=LossDocument::from_extraction(&example,&extraction(vec![fact(0,[0,5],1,[10,13],0.4)],vec![false]),&config,Some(likelihood));
-        let stages=&measured.stages;
-        assert_eq!((stages.gold_likelihood_unavailable,stages.gold_worst_factor_subject_start,stages.gold_joint_p_ge_1e_3),(0,1,1),
-            "the final step decides the worst factor and the joint decade");
-        assert_eq!((stages.worst_factor_total(),stages.joint_decade_total()),(1,1));
+        let unpaired=LossDocument::from_extraction(&example,&extraction(vec![fact(0,[0,5],1,[10,13],0.4)],vec![false]),&config,Some(half));
         assert_eq!(measured.sweep_facts.iter().map(|fact|(fact.probability,fact.rated.clone())).collect::<Vec<_>>(),vec![(0.4,vec![gold])]);
-        let report=report(&[measured,unmeasured]);
-        assert_eq!(report["overall"]["gold_likelihood_unavailable"],1);
-        assert_eq!(report["overall"]["outside_top_k"],2);
-        assert_eq!(report["validation_joint_nll"]["overall"]["documents"],1);
-        assert_eq!(report["validation_joint_nll"]["overall"]["steps"][9],0.25);
-        assert_eq!(report["two_pass_last_call"]["overall"]["documents"],1);
-        assert_eq!(report["two_pass_last_call"]["overall"]["one_pass"],0.25);
-        assert_eq!(report["two_pass_last_call"]["overall"]["two_pass"],0.125);
-        assert_eq!(report["gold_likelihood_seconds"],0.5);
+        let report=report(&[measured,unmeasured,unpaired]);
+        assert_eq!(report["overall"]["outside_top_k"],3);
+        let (first,last)=(&report["labelled_log_p"]["first_call"]["overall"],&report["labelled_log_p"]["last_call"]["overall"]);
+        assert_eq!((first["documents"].as_u64(),last["documents"].as_u64()),(Some(1),Some(1)),"only documents measured at both calls");
+        assert_eq!((first["log_p_per_labelled_fact"].as_f64(),last["log_p_per_labelled_fact"].as_f64()),(Some(-3.0),Some(-1.0)));
+        assert_eq!(first["document_ids"],json!(["tiny"]));
     }
 }

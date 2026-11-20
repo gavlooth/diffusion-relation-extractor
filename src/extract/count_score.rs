@@ -62,7 +62,7 @@ impl Extractor {
         let score=|state:&MaskedState|->Result<f64,ExtractError>{
             let step=self.model.denoiser.step(&plan,&slots,&cache,&context,relations,&domains,state,&reference,1.0).map_err(output)?;
             let evidence=state.to_chain_evidence(step.call.documents());
-            let law=step.call.marginals(&evidence).stop.slice([0..1,count..count+1]).into_scalar().elem::<f64>();
+            let law=f64::from(step.call.marginals(&evidence).stop.slice([0..1,count..count+1]).into_scalar::<f32>());
             let nll=-law.ln();
             if nll.is_nan(){return Err(ExtractError::Output(format!("count score is not a number in {}",example.record.id)));}
             Ok(nll)

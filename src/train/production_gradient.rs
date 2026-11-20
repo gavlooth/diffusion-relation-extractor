@@ -149,39 +149,42 @@ pub fn fixture_tokenizer_config()->std::path::PathBuf {
 mod tests {
     use super::*;
     use burn::optim::AdamWConfig;
-    use dre_relations::joint_circuit::{JointCircuit,JointCircuitConfig};
+    use dre_relations::chain_circuit::{ChainCircuit,ChainCircuitConfig};
     #[derive(Module,Debug)]
-    struct Witness {circuit:JointCircuit,neural:Param<Tensor<1>>}
+    struct Witness {circuit:ChainCircuit,neural:Param<Tensor<1>>,other:Param<Tensor<1>>}
+    fn witness(device:&Device)->Witness {
+        Witness{circuit:ChainCircuitConfig::new(2).with_states(2).with_gate_groups(1).init(3.0,device),
+            neural:Param::from_tensor(Tensor::from_floats([1.0],device)),other:Param::from_tensor(Tensor::from_floats([1.0],device))}
+    }
 
+    /// The intrinsic ω (ρ, W, s, s₀) leave the AdamW inventory and the clip norm: Eq.(9) reads
+    /// their flows unclipped; the network's clip and Adam step see only the network.
     #[test]
-    fn intrinsic_signed_gradients_affect_neural_clip_but_never_adam_cpu(){
+    fn intrinsic_gradients_never_enter_the_clip_or_adam_cpu(){
         let plain=Device::ndarray();let device=plain.clone().autodiff();
-        let model=Witness{circuit:JointCircuitConfig::new(2).with_states(2).init(&device),
-            neural:Param::from_tensor(Tensor::from_floats([1.0],&device))};
-        let initial=model.circuit.initial_log_weights.id;
-        let transition=model.circuit.transition_log_weights.id;
-        let neural=model.neural.id;
-        let initial_before=model.circuit.initial_log_weights.val().inner().into_data();
-        let transition_before=model.circuit.transition_log_weights.val().inner().into_data();
+        let model=witness(&device);
+        let (initial,transition,neural)=(model.circuit.initial.id,model.circuit.transition.id,model.neural.id);
+        let initial_before=model.circuit.initial.val().inner().into_data();
+        let transition_before=model.circuit.transition.val().inner().into_data();
         let mut gradients=GradientsParams::new();
         gradients.register(initial,Tensor::<1>::from_floats([3.0,0.0],&plain));
         gradients.register(transition,Tensor::<2>::from_floats([[12.0,0.0],[0.0,0.0]],&plain));
         gradients.register(neural,Tensor::<1>::from_floats([4.0],&plain));
+        gradients.register(model.other.id,Tensor::<1>::from_floats([3.0],&plain));
         let (gradients,norm)=clip_neural_gradients(&model,&model.circuit,gradients,1.0,&[]);
-        assert_eq!(norm,13.0);
+        assert_eq!(norm,5.0);
         assert!(gradients.get::<1>(initial).is_none());assert!(gradients.get::<2>(transition).is_none());
         let actual=gradients.get::<1>(neural).unwrap().into_scalar::<f32>();
-        assert!((actual-4.0/13.0).abs()<1e-7);
+        assert!((actual-4.0/5.0).abs()<1e-7);
         let mut reference_gradients=GradientsParams::new();
-        reference_gradients.register(neural,Tensor::<1>::from_floats([4.0f32/13.0],&plain));
+        reference_gradients.register(neural,Tensor::<1>::from_floats([4.0f32/5.0],&plain));
+        reference_gradients.register(model.other.id,Tensor::<1>::from_floats([3.0f32/5.0],&plain));
         let mut optimizer=AdamWConfig::new().init();
         let mut reference_optimizer=AdamWConfig::new().init();
         let expected=reference_optimizer.step(0.001,model.clone(),reference_gradients);
         let updated=optimizer.step(0.001,model,gradients);
-        assert_eq!(updated.circuit.initial_log_weights.id,initial);
-        assert_eq!(updated.circuit.transition_log_weights.id,transition);
-        assert_eq!(updated.circuit.initial_log_weights.val().inner().into_data(),initial_before);
-        assert_eq!(updated.circuit.transition_log_weights.val().inner().into_data(),transition_before);
+        assert_eq!(updated.circuit.initial.val().inner().into_data(),initial_before);
+        assert_eq!(updated.circuit.transition.val().inner().into_data(),transition_before);
         assert_eq!(updated.neural.val().inner().into_data(),expected.neural.val().inner().into_data());
         let record=burn::store::burn_pack::Reader::from_bytes(optimizer.into_bytes().unwrap()).unwrap();
         assert!(!record.metadata().contains_key(&initial.val().to_string()));
@@ -193,26 +196,25 @@ mod tests {
     #[test]
     fn unclipped_parameters_keep_their_gradient_outside_the_norm_cpu(){
         let plain=Device::ndarray();let device=plain.clone().autodiff();
-        let model=Witness{circuit:JointCircuitConfig::new(2).with_states(2).init(&device),
-            neural:Param::from_tensor(Tensor::from_floats([1.0],&device))};
+        let model=witness(&device);
         let mut gradients=GradientsParams::new();
-        gradients.register(model.circuit.initial_log_weights.id,Tensor::<1>::from_floats([3.0,0.0],&plain));
-        gradients.register(model.circuit.transition_log_weights.id,Tensor::<2>::from_floats([[4.0,0.0],[0.0,0.0]],&plain));
+        gradients.register(model.circuit.transition.id,Tensor::<2>::from_floats([[4.0,0.0],[0.0,0.0]],&plain));
         gradients.register(model.neural.id,Tensor::<1>::from_floats([100.0],&plain));
+        gradients.register(model.other.id,Tensor::<1>::from_floats([5.0],&plain));
         let (gradients,norm)=clip_neural_gradients(&model,&model.circuit,gradients,1.0,&[model.neural.id]);
         assert_eq!(norm,5.0);
         assert_eq!(gradients.get::<1>(model.neural.id).unwrap().into_scalar::<f32>(),100.0);
+        assert!((gradients.get::<1>(model.other.id).unwrap().into_scalar::<f32>()-1.0).abs()<1e-6);
     }
 
     /// Group norms partition the global norm: the circuit group holds its intrinsic adjoints.
     #[test]
     fn group_gradient_norms_partition_the_global_norm_cpu(){
         let plain=Device::ndarray();let device=plain.clone().autodiff();
-        let model=Witness{circuit:JointCircuitConfig::new(2).with_states(2).init(&device),
-            neural:Param::from_tensor(Tensor::from_floats([1.0],&device))};
+        let model=witness(&device);
         let mut gradients=GradientsParams::new();
-        gradients.register(model.circuit.initial_log_weights.id,Tensor::<1>::from_floats([3.0,0.0],&plain));
-        gradients.register(model.circuit.transition_log_weights.id,Tensor::<2>::from_floats([[12.0,0.0],[0.0,0.0]],&plain));
+        gradients.register(model.circuit.initial.id,Tensor::<1>::from_floats([3.0,0.0],&plain));
+        gradients.register(model.circuit.transition.id,Tensor::<2>::from_floats([[12.0,0.0],[0.0,0.0]],&plain));
         gradients.register(model.neural.id,Tensor::<1>::from_floats([4.0],&plain));
         let groups=group_gradient_norms(&model,&gradients);
         let total=groups.values().map(|norm|norm*norm).sum::<f64>().sqrt();

@@ -36,28 +36,24 @@ fn step_readouts_for_scope<'a>(native_validation:bool,mut splits:impl Iterator<I
 }
 
 pub fn extraction_validation(model:&RelationExtractor, config:&RelationExtractorConfig,
-    count_network:&crate::train::count_network::CountNetwork,
     examples:&[ProductionExample], tokenizer:SentencePieceTokenizer,
     device:&Device) -> Result<Value,String> {
-    extraction_evaluation(model,config,count_network,examples,tokenizer,ExtractionMode::ProposedEntities,device,true)
+    extraction_evaluation(model,config,examples,tokenizer,ExtractionMode::ProposedEntities,device,true)
 }
 /// Preselected checked side reports can have non-validation provenance. They never produce
 /// per-step gold curves or selection-eligible metrics, and use the same document worker control.
 pub fn extraction_diagnostics(model:&RelationExtractor,config:&RelationExtractorConfig,
-    count_network:&crate::train::count_network::CountNetwork,
     examples:&[ProductionExample],tokenizer:SentencePieceTokenizer,selection_mode:ExtractionMode,
     device:&Device)->Result<Value,String>{
-    extraction_evaluation(model,config,count_network,examples,tokenizer,selection_mode,device,false)
+    extraction_evaluation(model,config,examples,tokenizer,selection_mode,device,false)
 }
-#[allow(clippy::too_many_arguments)]
 fn extraction_evaluation(model:&RelationExtractor,config:&RelationExtractorConfig,
-    count_network:&crate::train::count_network::CountNetwork,
     examples:&[ProductionExample],tokenizer:SentencePieceTokenizer,selection_mode:ExtractionMode,
     device:&Device,native_validation:bool)->Result<Value,String>{
     let step_readouts=step_readouts_for_scope(native_validation,examples.iter().map(|example|example.record.split.as_str()))?;
     let started=Instant::now();
     let workers=validation_document_workers()?;
-    let mut extractor=Extractor::new(config.clone(),model.clone(),tokenizer,count_network.clone(),device.clone()).map_err(|e|e.to_string())?;
+    let mut extractor=Extractor::new(config.clone(),model.clone(),tokenizer,device.clone()).map_err(|e|e.to_string())?;
     extractor.record_step_readouts=step_readouts;
     let report=evaluate_mode(&extractor,examples,selection_mode,workers,device)?;
     assemble_report(report,selection_mode,examples.len(),config.posterior_policy_sha256(),started.elapsed().as_secs_f64(),workers,native_validation)
@@ -101,13 +97,14 @@ fn evaluate_mode(extractor:&Extractor,examples:&[ProductionExample],mode:Extract
             (extractor.extract_mode_with_schema_and_relations(&example.record.id,example.record.text.as_bytes(),
                 provided.then_some(entities.as_slice()),mode,facts.as_deref(),&example.output_schema,&relations)?,None)
         };
-        let seconds=now.elapsed().as_secs_f64()-likelihood.as_ref().map_or(0.0,|value|value.seconds);
+        let seconds=now.elapsed().as_secs_f64();
         let diffusion=if extractor.record_step_readouts{
             super::diffusion::DiffusionDocument::from_extraction(example,&extraction,&extractor.config,likelihood.as_ref())
-        }else{super::diffusion::DiffusionDocument{record_sha256:example.record.sha256(),source:example.record.source.clone(),..Default::default()}};
+        }else{super::diffusion::DiffusionDocument{id:example.record.id.clone(),record_sha256:example.record.sha256(),
+            source:example.record.source.clone(),exhaustive:crate::train::production_loop::exhaustive_source(&example.record.source),..Default::default()}};
         if profile {eprintln!("{}",json!({"kind":"validation_document_profile","mode":mode,
             "id":example.record.id,"source":example.record.source,"language":example.record.language,
-            "tokens":example.tokenized.len(),"slots":extraction.slot_steps.len(),"seconds":seconds}));}
+            "tokens":example.tokenized.len(),"slots":extraction.output_diagnostics.queries,"seconds":seconds}));}
         Ok(ValidationDocument{counts:score(example,&extraction,&extractor.config,provided),
             slice:format!("{}/{}/{}",example.record.source,example.record.language,example.record.split),seconds,
             steps:diffusion.steps.iter().map(|step|(step.step,step.counts)).collect(),
@@ -130,6 +127,8 @@ fn aggregate_mode(documents:Vec<ValidationDocument>,policy:String,workers:usize,
     let diffusion=super::diffusion::report(documents.iter().map(|document|&document.diffusion),2000,20261016);
     let document_readouts=documents.iter().map(|document|&document.diffusion).collect::<Vec<_>>();
     let document_readouts=json!(document_readouts);
+    let coverage=super::modes::recall_and_exhaustive_precision(documents.iter()
+        .map(|document|(document.id.as_str(),document.diffusion.exhaustive,&document.counts)));
     let mut selected_diagnostics=super::slot_diagnostics::SelectedCandidateDiagnostics::default();
     let mut gold_likelihood_documents=Vec::with_capacity(documents.len());
     for document in documents {
@@ -154,13 +153,13 @@ fn aggregate_mode(documents:Vec<ValidationDocument>,policy:String,workers:usize,
         "span_recall":(total.span_gold>0).then(||total.span_matched as f64/total.span_gold as f64),
         "relation_pair_coverage":(total.pair_gold>0).then(||total.pair_covered as f64/total.pair_gold as f64),
         "per_step":super::modes::step_curve(&step_counts),"refinement":refinement.report(),
-        "diffusion":diffusion,"document_readouts":document_readouts,
+        "diffusion":diffusion,"document_readouts":document_readouts,"recall_and_exhaustive_precision":coverage,
         "proposed_selected_candidate_diagnostics":selected_diagnostics.report(),
         "latency":{"mode_wall_seconds":seconds,"document_seconds_sum":document_seconds,
             "document_workers":workers,
             "document_execution":if workers==1{"inline_caller_thread"}else{"parallel_document_streams"},
             "tokens_per_wall_second":(seconds>0.0).then(||total.tokens as f64/seconds),
-            "scope":"source tokens once; relation definitions encoded once per mode; cached actual-step projection plus fixed-target likelihood diagnostics, whose wall time is excluded from document seconds but included in mode wall"}});
+            "scope":"source tokens once; relation definitions encoded once per mode; the exact log P(labelled facts) at trajectory 0's first and last calls is measured inside the extraction and counted in document seconds"}});
     report["gold_likelihood_documents"]=Value::Array(gold_likelihood_documents);
     report
 }
@@ -194,7 +193,7 @@ fn assemble_report(primary:Value,selection_mode:ExtractionMode,documents:usize,p
         "selected_posterior_policy_sha256":policy,
         "candidate_selection_policy":crate::config::CANDIDATE_SELECTION_POLICY,
         "local_attention_radius":dre_attention::LOCAL_ATTENTION_RADIUS,"local_attention_policy":crate::config::LOCAL_ATTENTION_POLICY,
-        "semantics":"soft_state_diffusion_final_circuit_gpu; sampled_complete_tuple_pool; inclusion_probability_trajectory_mean_over_union_candidates; revisable_soft_field_states; final_inventory_and_document_selection; strict_exact_alias_triples; rated_pair_scoring_only; unknown_pairs_not_negatives"});
+        "semantics":"faithful chain head: R trajectories of S2 Algorithm 3 at K calls (joint chain draw at the decoding temperature, confidence and held-row leave-one-out, re-masking, δ deferral) run to their final documents; canonical facts pooled over the trajectories with their trajectory frequency; the exact expected-F1 maximiser over the pooled documents; document selection; strict exact alias triples; rated pair scoring only; unknown pairs not negatives; recall over every document, precision separately over the exhaustively judged documents (recall_and_exhaustive_precision)"});
     let mut modes=Map::new();
     modes.insert(selected.into(),primary);
     report["modes"]=Value::Object(modes);
@@ -211,50 +210,30 @@ mod tests {
     }
 
     #[test]
-    fn production_aggregate_preserves_full_fixed_target_gold_evidence_cpu(){
-        use crate::train::production_loop::gold_likelihood::{GoldFactorStep,GoldProjectionStep,GoldTripleLikelihood};
+    fn production_aggregate_preserves_the_labelled_fact_measurement_and_names_documents_cpu(){
+        use crate::train::production_loop::gold_likelihood::GoldCall;
         let final_step=dre_relations::triplet_head::TRIPLET_STEPS;
         // Serialization fixtures only: no extraction or likelihood computation is exercised here.
-        let fixed_events=json!({"owners":[3,0],"values":[7,1,2,5,6,0,0,0,0,0],"groups":[0,1],
-            "known":[true,true,true,true,true,true,false,false,false,false],
-            "bytes":[[[0,1,0,2],[1,1,0,2]],[]],"group_count":2,"byte_alias_count":2});
-        let event_sha256=dre_text::source::sha256_hex(&dre_text::source::sha256(&serde_json::to_vec(&fixed_events).unwrap()));
-        let likelihood=DocumentGoldLikelihood{unavailable:None,seconds:0.5,training_assignment:vec![3],
-            joint_nll:vec![6.0;final_step],positive_nll:vec![5.0;final_step],conditional_empty_nll:vec![1.0;final_step],
-            fixed_events:Some(fixed_events),fixed_event_sha256_by_step:vec![event_sha256;final_step],
-            triples:vec![GoldTripleLikelihood{triple:[4,1,7],steps:(1..=final_step).map(|step|GoldFactorStep{
-                step,best_slot:step%2,joint_log_p:-4.0,factor_log_p:[-0.5,-0.5,-1.0,-1.0,-1.0],
-                factor_rank:([1,final_step].contains(&step)).then_some([Some(2),Some(1),None,Some(3),Some(1)]),
-                factor_support:([1,final_step].contains(&step)).then_some([8,4,4,6,6]),
-                training_slot:3,training_joint_log_p:-5.0,
-                training_factor_log_p:[-1.0;5],training_slot_empty_log_p:-0.25,
-                rematched_slot:Some(if step==final_step{1}else{3}),rematched_joint_log_p:Some(-4.0),
-                rematched_factor_log_p:Some([-0.5,-0.5,-1.0,-1.0,-1.0]),
-            }).collect()}],
-            two_pass_last_joint_nll:None,
-            projection:vec![GoldProjectionStep{step:final_step,triple:[4,1,7],legal_representable:true,
-                valid_proposal_present:false,inclusion_probability:None,decided:false,selected:false,
-                loss_reason:Some("proposal_missing")}]};
+        let likelihood=DocumentGoldLikelihood{labelled_facts:2,absent_sets:1,exhaustive:false,calls:vec![
+            GoldCall{call:1,log_probability:-7.5,positions:vec![0,3],revealed_fields:0},
+            GoldCall{call:final_step,log_probability:-2.0,positions:vec![1,2],revealed_fields:40}]};
         let expected=serde_json::to_value(&likelihood).unwrap();
-        let mut measured=step_document(Counts{tp:1,..Default::default()},vec![(1,[0,0,1]),(final_step,[1,0,0])]);
-        measured.id="serialization-gold".into();measured.language="fr".into();measured.seconds=2.0;
-        measured.diffusion=super::super::diffusion::DiffusionDocument{record_sha256:"gold-record-hash".into(),source:"redfm".into(),
-            steps:vec![super::super::diffusion::OutputStep{step:1,documents:1,counts:[0,0,1],
-                fixed_target_gold_targets:1,fixed_target_gold_log_p_sum:-5.0,..Default::default()},
+        let mut measured=step_document(Counts{tp:1,fp:1,..Default::default()},vec![(1,[0,0,1]),(final_step,[1,0,0])]);
+        measured.id="serialization-gold".into();measured.language="fr".into();measured.seconds=2.0;measured.slice="redfm/fr/validation".into();
+        measured.diffusion=super::super::diffusion::DiffusionDocument{id:"serialization-gold".into(),record_sha256:"gold-record-hash".into(),
+            source:"redfm".into(),steps:vec![super::super::diffusion::OutputStep{step:1,documents:1,counts:[0,0,1],
+                labelled_facts:2,labelled_log_p_sum:-7.5,..Default::default()},
                 super::super::diffusion::OutputStep{step:final_step,documents:1,counts:[1,0,0],
-                    fixed_target_gold_targets:1,fixed_target_gold_log_p_sum:-5.0,..Default::default()}],..Default::default()};
+                    labelled_facts:2,labelled_log_p_sum:-2.0,..Default::default()}],..Default::default()};
         measured.gold_likelihood=Some(likelihood);
-        let unavailable=DocumentGoldLikelihood{unavailable:Some("gold matching unavailable in serialization fixture".into()),
-            seconds:0.125,..Default::default()};
-        let expected_unavailable=serde_json::to_value(&unavailable).unwrap();
-        let mut missing=step_document(Counts::default(),vec![(1,[0,0,0]),(final_step,[0,0,0])]);
-        missing.id="serialization-unavailable".into();missing.seconds=0.25;
-        missing.diffusion=super::super::diffusion::DiffusionDocument{record_sha256:"unavailable-record-hash".into(),
-            source:"redocred".into(),steps:[1,final_step].into_iter().map(|step|super::super::diffusion::OutputStep{
+        let mut exhaustive=step_document(Counts{tp:1,fp:3,fn_:2,..Default::default()},vec![(1,[0,0,3]),(final_step,[1,3,2])]);
+        exhaustive.id="serialization-exhaustive".into();exhaustive.seconds=0.25;exhaustive.slice="redocred/en/validation".into();
+        exhaustive.diffusion=super::super::diffusion::DiffusionDocument{id:"serialization-exhaustive".into(),
+            record_sha256:"exhaustive-record-hash".into(),source:"redocred".into(),exhaustive:true,
+            steps:[1,final_step].into_iter().map(|step|super::super::diffusion::OutputStep{
                 step,documents:1,gold_likelihood_unavailable_documents:1,..Default::default()}).collect(),..Default::default()};
-        missing.gold_likelihood=Some(unavailable);
-        let expected_readouts=json!([&measured.diffusion,&missing.diffusion]);
-        let mut primary=aggregate_mode(vec![measured,missing],"policy".into(),1,Instant::now());
+        let expected_readouts=json!([&measured.diffusion,&exhaustive.diffusion]);
+        let mut primary=aggregate_mode(vec![measured,exhaustive],"policy".into(),1,Instant::now());
         report_mode_coverage(&mut primary,2,Vec::new());
         let report=assemble_report(primary,ExtractionMode::ProposedEntities,2,"policy".into(),3.0,1,true).unwrap();
         let persisted:Value=serde_json::from_slice(&serde_json::to_vec(&report).unwrap()).unwrap();
@@ -264,14 +243,17 @@ mod tests {
         for (field,value) in [("id","serialization-gold"),("source","redfm"),("language","fr"),("record_sha256","gold-record-hash")]{
             assert_eq!(documents[0][field],value);
         }
-        assert_eq!(documents[0]["gold_likelihood"],expected,"all original target identities, events, hashes, slots and traces survive");
-        assert_eq!(documents[1]["gold_likelihood"],expected_unavailable,"the original missing-likelihood reason survives unchanged");
-        assert_eq!(documents[1]["id"],"serialization-unavailable");
-        assert_eq!(documents[1]["record_sha256"],"unavailable-record-hash");
-        assert_eq!(mode["document_readouts"],expected_readouts,"selected-output readouts remain a separate unchanged report");
-        assert_eq!(mode["counts"],json!([1,0,0]));
-        assert_eq!(mode["per_step"],super::super::modes::step_curve(&[(1,[0,0,1]),(final_step,[1,0,0])]));
-        assert_eq!(mode["latency"]["document_seconds_sum"],2.25,"gold-diagnostic time is not added to extraction seconds");
+        assert_eq!(documents[0]["gold_likelihood"],expected,"both measured calls survive");
+        assert!(documents[1]["gold_likelihood"]["unavailable"].is_string());
+        assert_eq!(mode["document_readouts"],expected_readouts,"selected-output readouts remain a separate report");
+        assert_eq!(mode["counts"],json!([2,4,2]));
+        let coverage=&mode["recall_and_exhaustive_precision"];
+        assert_eq!(coverage["recall"]["value"],0.5);
+        assert_eq!(coverage["recall"]["documents"],json!(["serialization-gold","serialization-exhaustive"]));
+        assert_eq!(coverage["exhaustive_precision"]["value"],0.25,"the partial document's false positive is not counted");
+        assert_eq!(coverage["exhaustive_precision"]["documents"],json!(["serialization-exhaustive"]));
+        assert_eq!(mode["per_step"],super::super::modes::step_curve(&[(1,[0,0,4]),(final_step,[2,3,2])]));
+        assert_eq!(mode["latency"]["document_seconds_sum"],2.25);
     }
 
     #[test]

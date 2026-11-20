@@ -35,7 +35,7 @@ pub fn evaluate(options:&Options)->Result<[Value;3],String> {
     let mut rows=Vec::new();let mut identities=Vec::new();
     for line in source_bytes.split(|&byte|byte==b'\n').filter(|line|!line.is_empty()) {
         let record:crate::data::Record=serde_json::from_slice(line).map_err(|e|e.to_string())?;
-        if !crate::train::production_triplet::exhaustive_source(&record.source) {return Err(format!("count score needs exhaustive documents; {} is {}",record.id,record.source));}
+        if !crate::train::production_loop::exhaustive_source(&record.source) {return Err(format!("count score needs exhaustive documents; {} is {}",record.id,record.source));}
         let id=record.id.clone();
         let example=crate::train::production_data::prepare_example(record,&extractor.tokenizer,&labels,extractor.config.encoder.max_tokens)?
             .ok_or_else(||format!("{id} exceeds encoder capacity; no replacement permitted"))?;
