@@ -28,8 +28,8 @@ pub(crate) const TIME_FAMILIES: [&str;4] = ["denoiser.time_input.weight","denois
 pub(crate) const SELF_CONDITIONING: [&str;3] = ["denoiser.previous_relation.weight",
     "denoiser.previous_subject.weight","denoiser.previous_object.weight"];
 /// Parameter families the converter initialises from the current model: the soft-mask scalars
-/// (ω_s, ω_a, ω_b per family, design §B1) and the learned soft-evidence strength (WP6).
-pub(crate) const NEW_FAMILIES: [&str;2] = ["denoiser.soft_mask_","denoiser.soft_evidence"];
+/// (ω_s, ω_a, ω_b per family, design §B1).
+pub(crate) const NEW_FAMILIES: [&str;1] = ["denoiser.soft_mask_"];
 /// Config keys and manifest identities only the stored forms have.
 const STORED_CONFIG_KEYS: [&str;1] = ["time_policy"];
 const STORED_SWITCHES: [&str;6] = ["time_policy","gaussian_noise","grid_family","grid_solver","grid_solver_hash","relation_grid_hash"];

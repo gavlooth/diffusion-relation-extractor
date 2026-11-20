@@ -77,10 +77,15 @@ pub fn clip_gradients(model:&impl Module,mut grads:GradientsParams,max_norm:f64)
 /// Preserve the historical global norm, including the signed intrinsic-logit
 /// adjoints, solely to choose neural clipping's scale. Intrinsic parameters then
 /// leave the AdamW gradient inventory entirely; Eq9 consumes unclipped channels.
+/// `unclipped` (the soft-mask scalars) stay out of the norm and keep their gradient: under
+/// Adam a scalar's step does not depend on its gradient's scale until the gradient falls to
+/// Adam's ε, which a global clip scale of 1e-3 does to these scalars (2026-11-20, run-1).
 pub fn clip_neural_gradients(model:&impl Module,circuit:&dre_relations::joint_circuit::JointCircuit,
-    grads:GradientsParams,max_norm:f64)
+    mut grads:GradientsParams,max_norm:f64,unclipped:&[burn::module::ParamId])
     ->(GradientsParams,f64) {
+    let held=unclipped.iter().filter_map(|&id|grads.remove::<1>(id).map(|grad|(id,grad))).collect::<Vec<_>>();
     let (mut grads,norm)=clip_gradients(model,grads,max_norm);
+    for (id,grad) in held {grads.register(id,grad);}
     grads.remove::<1>(circuit.initial_log_weights.id);
     grads.remove::<2>(circuit.transition_log_weights.id);
     (grads,norm)
@@ -138,7 +143,7 @@ mod tests {
         gradients.register(initial,Tensor::<1>::from_floats([3.0,0.0],&plain));
         gradients.register(transition,Tensor::<2>::from_floats([[12.0,0.0],[0.0,0.0]],&plain));
         gradients.register(neural,Tensor::<1>::from_floats([4.0],&plain));
-        let (gradients,norm)=clip_neural_gradients(&model,&model.circuit,gradients,1.0);
+        let (gradients,norm)=clip_neural_gradients(&model,&model.circuit,gradients,1.0,&[]);
         assert_eq!(norm,13.0);
         assert!(gradients.get::<1>(initial).is_none());assert!(gradients.get::<2>(transition).is_none());
         let actual=gradients.get::<1>(neural).unwrap().into_scalar::<f32>();
@@ -158,6 +163,21 @@ mod tests {
         assert!(!record.metadata().contains_key(&initial.val().to_string()));
         assert!(!record.metadata().contains_key(&transition.val().to_string()));
         assert!(record.metadata().contains_key(&neural.val().to_string()));
+    }
+
+    /// Unclipped parameters neither enter the norm nor take the clip scale.
+    #[test]
+    fn unclipped_parameters_keep_their_gradient_outside_the_norm_cpu(){
+        let plain=Device::ndarray();let device=plain.clone().autodiff();
+        let model=Witness{circuit:JointCircuitConfig::new(2).with_states(2).init(&device),
+            neural:Param::from_tensor(Tensor::from_floats([1.0],&device))};
+        let mut gradients=GradientsParams::new();
+        gradients.register(model.circuit.initial_log_weights.id,Tensor::<1>::from_floats([3.0,0.0],&plain));
+        gradients.register(model.circuit.transition_log_weights.id,Tensor::<2>::from_floats([[4.0,0.0],[0.0,0.0]],&plain));
+        gradients.register(model.neural.id,Tensor::<1>::from_floats([100.0],&plain));
+        let (gradients,norm)=clip_neural_gradients(&model,&model.circuit,gradients,1.0,&[model.neural.id]);
+        assert_eq!(norm,5.0);
+        assert_eq!(gradients.get::<1>(model.neural.id).unwrap().into_scalar::<f32>(),100.0);
     }
 
     /// Group norms partition the global norm: the circuit group holds its intrinsic adjoints.

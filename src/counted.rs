@@ -327,7 +327,11 @@ pub(crate) fn reverse_call(counted:&CountedFrame,sets:&SlotSets,state:&MaskedSta
     let draw_phase=phase("reverse_joint_draw");
     let clean=counted.frame.sample_clean_counted(&sets.reference,draws,keys,&sets.logical_ids,seed,REVERSE_DRAW_PURPOSE+call)?;
     drop(draw_phase);
-    let mask={let _phase=phase("reverse_soft_mask");counted.soft_mask(sets,state)?};
+    // A field revealed at this call has an indicator among this call's marginals; if it is
+    // re-masked it keeps the marginal last computed while it was hidden (design §B4 step 5).
+    let mask={let _phase=phase("reverse_soft_mask");let mask=counted.soft_mask(sets,state)?;
+        let hold=state.revealed_indices().iter().map(|fields|fields.map(|value|value.is_some())).collect::<Vec<_>>();
+        match state.soft_mask() {Some(previous)=>mask.held(previous,&hold),None=>mask}};
     let known=|owner:usize,field:usize|state.revealed_indices()[owner][field].or(state.supplied_indices()[owner][field]).is_some();
     // Proposals of the hidden fields of the slots below C* (positive in X̂); X̂'s EMPTY region
     // competes as one candidate.

@@ -437,7 +437,8 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                 step,&hash,&examples,&plans)?;
             let (grads,norm,group_norms,neural_norm)={let _phase=profile::phase("gradient_norm_clip",||device.clone());
                 let group_norms=super::production_gradient::group_gradient_norms(&model,&accumulated);
-                let (grads,norm)=clip_neural_gradients(&model,&model.denoiser.joint_circuit,accumulated,config.train.optimizer.gradient_clip_norm);
+                let (grads,norm)=clip_neural_gradients(&model,&model.denoiser.joint_circuit,accumulated,config.train.optimizer.gradient_clip_norm,
+                    &model.denoiser.soft_mask_ids());
                 // Measurement only: the pre-clip norm without the signed intrinsic adjoints (those
                 // left `grads` above), recovered from the clipped neural gradients.
                 let neural_norm=super::production_gradient::global_gradient_norm(&model,&grads)

@@ -29,21 +29,22 @@ impl Optimizer for LngramTableAdamW {
     }
     fn to_device<const D: usize>(state: Self::State<D>, device: &Device) -> Self::State<D> { AdamW::to_device(state, device) }
 }
-/// The soft-mask scalars and soft-evidence strengths (S1 App. B.1): their own peak rate on the
-/// shared warmup and cosine schedule, no weight decay.
+/// The soft-mask scalars (S1 App. B.1): the paper's constant rate, not the backbone's schedule,
+/// no weight decay. They joined the run late in its cosine decay (step 7992 of 10000), where the
+/// shared schedule left them ≈ 2.6 logits of travel in total (2026-11-20).
 #[derive(Clone)]
 struct SoftMaskAdamW(AdamW, f64);
 impl Optimizer for SoftMaskAdamW {
     type State<const D: usize> = <AdamW as Optimizer>::State<D>;
-    fn step<const D: usize>(&self, lr: f64, tensor: Tensor<D>, grad: Tensor<D>,
+    fn step<const D: usize>(&self, _scheduled: f64, tensor: Tensor<D>, grad: Tensor<D>,
         state: Option<Self::State<D>>) -> (Tensor<D>, Option<Self::State<D>>) {
-        self.0.step(lr * self.1, tensor, grad, state)
+        self.0.step(self.1, tensor, grad, state)
     }
     fn to_device<const D: usize>(state: Self::State<D>, device: &Device) -> Self::State<D> { AdamW::to_device(state, device) }
 }
-/// The seven soft-mask parameters of the denoiser (S1 Eq.(3) scalars and the soft-evidence strengths).
+/// The six soft-mask parameters of the denoiser (S1 Eq.(3) scalars per family).
 static SOFT_MASK: LazyLock<ParamGroup> = LazyLock::new(|| ParamGroup::from_regex(
-    r"^denoiser\.(soft_mask_relation\.[0-2]|soft_mask_endpoint\.[0-2]|soft_evidence)$"
+    r"^denoiser\.(soft_mask_relation\.[0-2]|soft_mask_endpoint\.[0-2])$"
 ).expect("soft-mask parameter paths"));
 /// Install parameter groups before loading moments, so a native resume preserves every clock.
 pub fn production_optimizer(config: &crate::config::OptimizerConfig) -> ModuleOptimizer {
@@ -51,7 +52,7 @@ pub fn production_optimizer(config: &crate::config::OptimizerConfig) -> ModuleOp
         .with_epsilon(config.epsilon as f32).with_weight_decay(config.weight_decay as f32);
     let optimizer = adam.init();
     let optimizer = optimizer.with_group((*SOFT_MASK).clone(), SoftMaskAdamW(adam.clone().with_weight_decay(0.0).build(),
-        config.soft_mask_learning_rate / config.learning_rate), None);
+        config.soft_mask_learning_rate), None);
     if !config.lngram_tables_reference_rule { return optimizer; }
     static TABLES: LazyLock<ParamGroup> = LazyLock::new(|| ParamGroup::from_regex(
         r"^encoder\.backbone\.stages\.[0-9]+\.operator\.Lngram\.tables\.[0-9]+\.weight$"
@@ -271,7 +272,7 @@ fn write_optimizer_inventory_with_weights(
 #[cfg(test)]
 mod tests {
     use super::*;
-    /// The soft-mask group holds exactly the denoiser's six λ scalars and two-entry κ.
+    /// The soft-mask group holds exactly the denoiser's six λ scalars.
     #[test]
     fn soft_mask_group_holds_exactly_the_soft_mask_parameters_cpu() {
         use burn::module::{Module, ModuleVisitor, Param};
@@ -291,10 +292,10 @@ mod tests {
         let mut paths = Paths {path: vec!["denoiser".into()], matched: Vec::new(), total: 0};
         denoiser.visit(&mut paths);
         paths.matched.sort();
-        assert_eq!(paths.matched, ["denoiser.soft_evidence", "denoiser.soft_mask_endpoint.0", "denoiser.soft_mask_endpoint.1",
+        assert_eq!(paths.matched, ["denoiser.soft_mask_endpoint.0", "denoiser.soft_mask_endpoint.1",
             "denoiser.soft_mask_endpoint.2", "denoiser.soft_mask_relation.0", "denoiser.soft_mask_relation.1",
             "denoiser.soft_mask_relation.2"]);
-        assert!(paths.total > 7);
+        assert!(paths.total > 6);
     }
     use burn::nn::LinearConfig;
     use burn::optim::GradientsParams;

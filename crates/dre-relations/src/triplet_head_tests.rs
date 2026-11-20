@@ -182,8 +182,8 @@ fn circuit_likelihood_gradients(device:&Device) {
     let first=head.step(&plan,&plan.tensors(&device),&cache,&context,&definitions,&domains,&state,&reference,None).unwrap();
     let state=state.with_soft_mask(first.soft_mask());
     // A strong soft mask (ω_s ≈ 0.88, ω_a = 2, ω_b = −0.5) so every λ scalar and the ⊥ embedding
-    // (read through P_m(EMPTY)) carry gradients well above f32 noise; κ ≠ 0 for the unary.
-    let mut head=head;set(&mut head.soft_evidence,float(vec![0.3,0.2],[2],&device));
+    // (read through P_m(EMPTY)) carry gradients well above f32 noise.
+    let mut head=head;
     for (index,value) in [(0,2.0f32),(1,(2.0f32.exp()-1.0).ln()),(2,(0.5f32.exp()-1.0).ln())] {
         set(&mut head.soft_mask_relation[index],float(vec![value],[1],&device));
         set(&mut head.soft_mask_endpoint[index],float(vec![value],[1],&device));
@@ -200,7 +200,6 @@ fn circuit_likelihood_gradients(device:&Device) {
         ("circuit relation projection",head.joint_circuit.relation_projection.weight.val().grad(&gradients).map(|g|values(&g))),
         ("soft-mask relation scale",head.soft_mask_relation[0].val().grad(&gradients).map(|g|values(&g))),
         ("soft-mask endpoint steepness",head.soft_mask_endpoint[1].val().grad(&gradients).map(|g|values(&g))),
-        ("soft evidence",head.soft_evidence.val().grad(&gradients).map(|g|values(&g))),
         ("source",features.grad(&gradients).map(|g|values(&g))),
     ] {
         let data=gradient.unwrap_or_else(||panic!("missing {name} gradient"));
@@ -209,9 +208,10 @@ fn circuit_likelihood_gradients(device:&Device) {
     }
 }
 /// T7 (design §D5): λ is S1 Eq.(3) of the soft mask's entropy, zero on revealed fields and on
-/// owners without a soft mask; at initialization (ω_s = 1e-6) the soft-masked input is E_MASK up
-/// to 1e-6; the soft mask covers the full legal support (relation incl. EMPTY, endpoint ⊥ = EMPTY);
-/// training's first pass and extraction's previous call are the same function (T4, bitwise).
+/// owners without a soft mask, at the initial scalars of each family; the soft mask covers the
+/// full legal support (relation incl. EMPTY, endpoint ⊥ = EMPTY); training's first pass and
+/// extraction's previous call are the same function (T4, bitwise); a held field keeps the
+/// previous mask's row (design §B4 step 5).
 fn soft_mask_input(device:&Device) {
     let (mut head,_layout,plan,cache,context,_)=fixture(device);
     let (domains,reference,hidden)=hidden_state(&plan,&context,3,2);
@@ -228,18 +228,18 @@ fn soft_mask_input(device:&Device) {
             close(&[values(&mask.token[field])[owner*width..(owner+1)*width].iter().sum::<f32>()+empty[owner]],&[1.0],1e-5);}
     }
     let entropy=values(&mask.entropy);
-    let expected=|scale:f64,steepness:f64,offset:f64|entropy.iter().map(|&h|
-        (scale/(1.0+(-steepness*(-(h as f64)-offset)).exp())) as f32).collect::<Vec<_>>();
+    let expected=|families:[[f64;3];2]|entropy.iter().enumerate().map(|(index,&h)|{
+        let [scale,steepness,centre]=families[usize::from(index%5>0)];
+        (scale/(1.0+(-steepness*(-(h as f64)-centre)).exp())) as f32}).collect::<Vec<_>>();
     let soft=hidden.clone().with_soft_mask(mask.clone());
     let read=run(&head,&soft);
-    close_named("λ is S1 Eq.(3) at the initialization",&values(read.soft_mask_strength.as_ref().unwrap()),&expected(1e-6,10.0/1.5,-0.75),1e-4);
-    close_named("ω_s near zero reads E_MASK",&values(&read.hidden),&values(&base.hidden),1e-4);
+    close_named("λ is S1 Eq.(3) at the initialization",&values(read.soft_mask_strength.as_ref().unwrap()),&expected(SOFT_MASK_INITIAL),1e-5);
     for (index,value) in [(0,20.0),(1,(2.0f32.exp()-1.0).ln()),(2,(0.5f32.exp()-1.0).ln())] {
         set(&mut head.soft_mask_relation[index],float(vec![value],[1],device));
         set(&mut head.soft_mask_endpoint[index],float(vec![value],[1],device));
     }
     let strong=run(&head,&soft);
-    close_named("λ is S1 Eq.(3)",&values(strong.soft_mask_strength.as_ref().unwrap()),&expected(1.0/(1.0+(-20.0f64).exp()),2.0,-0.5),1e-5);
+    close_named("λ is S1 Eq.(3)",&values(strong.soft_mask_strength.as_ref().unwrap()),&expected([[1.0/(1.0+(-20.0f64).exp()),2.0,-0.5];2]),1e-5);
     assert!(values(&strong.hidden).iter().zip(values(&run(&head,&hidden).hidden)).any(|(a,b)|(a-b).abs()>1e-6),"the soft mask is read");
     let mut revealed=soft.clone();revealed.reveal(0,0,1).unwrap();
     let lambda=values(run(&head,&revealed).soft_mask_strength.as_ref().unwrap());
@@ -250,11 +250,14 @@ fn soft_mask_input(device:&Device) {
     let carried=mask.carried(&[Some(1),None],1,2);
     close(&values(&carried.relation)[..3],&relation[3..6],0.0);assert!(values(&carried.relation)[3..].iter().all(|v|*v==0.0));
     assert_eq!(carried.present.as_slice(),&[true,false]);
-    // WP6: κ = 0 is the circuit without the unary; κ ≠ 0 tilts hidden fields towards m.
-    let tilt=values(&strong.prepared().conditional_log_marginals(false).0);
-    set(&mut head.soft_evidence,float(vec![1.0,1.0],[2],device));
-    let tilted=values(&run(&head,&soft).prepared().conditional_log_marginals(false).0);
-    assert!(tilt.iter().zip(&tilted).any(|(a,b)|(a-b).abs()>1e-4),"the learned unary enters the circuit");
+    let swapped=mask.carried(&[Some(1),Some(0)],1,2);
+    let held=swapped.held(&mask,&[[true,false,false,false,false],[false,true,false,false,false]]);
+    close_named("held relation row",&values(&held.relation),&[&relation[..3],&relation[..3]].concat(),0.0);
+    let token=values(&mask.token[0]);let width=mask.token[0].dims()[2];
+    close_named("held endpoint row",&values(&held.token[0]),&[&token[width..],&token[width..]].concat(),0.0);
+    close_named("held entropy",&values(&held.entropy)[..7],&[entropy[0],entropy[6],entropy[7],entropy[8],entropy[9],entropy[0],entropy[6]],0.0);
+    let none=swapped.held(&mask.kept(&[false,false]),&[[true;5],[true;5]]);
+    close_named("no previous row, no hold",&values(&none.relation),&values(&swapped.relation),0.0);
 }
 #[test]
 fn soft_mask_input_cube_cpu() {soft_mask_input(&Device::cpu());}

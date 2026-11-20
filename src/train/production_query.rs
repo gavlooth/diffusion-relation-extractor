@@ -18,7 +18,8 @@ pub(super) enum DenoisingMetric {
     ProbabilityClamps, SoftMaskedDocuments, CompletionEntropy, StepCe, StepLoss,
     ExhaustiveStepCe, PartialStepCe, NoiseIndex, StepFields, RevealedFields, TargetFields,
     Rows, PositiveTargets, EmptyTargets, UnknownSlots, PartialNegativeLoss, SourceFalseLoss,
-    Microbatches, SoftEvidenceRelation, SoftEvidenceEndpoint, Count,
+    Microbatches, SoftMaskScaleRelation, SoftMaskSteepnessRelation, SoftMaskCentreRelation,
+    SoftMaskScaleEndpoint, SoftMaskSteepnessEndpoint, SoftMaskCentreEndpoint, Count,
 }
 /// Logged per-update sums. Document terms are divided by logical documents; counts are plain
 /// sums. `completion_entropy` is the sampled -log r of the one alias completion drawn per
@@ -28,8 +29,8 @@ pub(super) enum DenoisingMetric {
 /// `step_fields` counts the fields revealed by the step (R_j), `revealed_fields` the gold fields
 /// revealed in x_j and `target_fields` every gold field put through the masked process.
 /// `soft_masked_documents` counts documents whose attached pass read a first pass's soft mask
-/// (the others read no soft input). `soft_evidence_*` are the learned soft-evidence strengths κ
-/// summed over microbatches (divide by `microbatches`).
+/// (the others read no soft input). `soft_mask_*` are the S1 Eq.(3) scalars ω_s, ω_a, ω_b per
+/// family summed over microbatches (divide by `microbatches`).
 const METRIC_NAMES: [&str; DenoisingMetric::Count as usize] = [
     "main_objective", "known_targets", "invalid_draws", "total_draws", "coverage_loss",
     "negative_tuple_complement_loss", "same_entity_loss", "duplicate_loss", "evidence_loss",
@@ -38,7 +39,8 @@ const METRIC_NAMES: [&str; DenoisingMetric::Count as usize] = [
     "exhaustive_step_ce", "partial_step_ce", "noise_index", "step_fields", "revealed_fields",
     "target_fields", "rows", "positive_targets", "empty_targets", "unknown_slots",
     "explicit_partial_negative_loss", "source_false_loss", "microbatches",
-    "soft_evidence_relation", "soft_evidence_endpoint",
+    "soft_mask_scale_relation", "soft_mask_steepness_relation", "soft_mask_centre_relation",
+    "soft_mask_scale_endpoint", "soft_mask_steepness_endpoint", "soft_mask_centre_endpoint",
 ];
 /// Per field R, SS, SE, OS, OE: revealed fields of the attached rows, soft-masked hidden fields,
 /// and over those the sums of the soft-mask strength λ and of the soft mask's entropy.
@@ -46,7 +48,31 @@ pub(super) const METRIC_FIELD_START: usize = DenoisingMetric::Count as usize;
 pub(super) const METRIC_FIELD_BLOCKS: usize = 4;
 pub(super) const METRIC_TIME_LOSS_START: usize = METRIC_FIELD_START + METRIC_FIELD_BLOCKS * 5;
 pub(super) const METRIC_TIME_LOSS_FIELDS: usize = 6;
-pub(super) const JOINT_METRIC_WIDTH: usize = METRIC_TIME_LOSS_START + TRAINING_TIMES * METRIC_TIME_LOSS_FIELDS;
+pub(super) const METRIC_ENTROPY_START: usize = METRIC_TIME_LOSS_START + TRAINING_TIMES * METRIC_TIME_LOSS_FIELDS;
+/// Histogram of the soft mask's entropy over soft-masked hidden fields per family (relation,
+/// endpoint): bins of `ENTROPY_BIN_NATS`, the last one open. Reporting resolution only; it
+/// gives the S1 App. B.2 lower bound LB (5% quantile of −H) the soft-mask scalars start from.
+pub(super) const ENTROPY_BINS: usize = 160;
+pub(super) const ENTROPY_BIN_NATS: f64 = 0.05;
+pub(super) const JOINT_METRIC_WIDTH: usize = METRIC_ENTROPY_START + 2 * ENTROPY_BINS;
+
+/// The histogram slot of a soft-masked field of `family` (0 relation, 1 endpoint) with this entropy.
+pub(super) fn entropy_bin_metric_index(family: usize, entropy: f32) -> usize {
+    let bin = (f64::from(entropy).max(0.0) / ENTROPY_BIN_NATS) as usize;
+    METRIC_ENTROPY_START + family * ENTROPY_BINS + bin.min(ENTROPY_BINS - 1)
+}
+
+/// S1 App. B.2 per family from the entropy histogram: LB = 5% quantile of −H (the upper edge of
+/// the bin holding the 95% quantile of H), centre ω_b = LB/2, steepness ω_a = −10/LB.
+fn soft_mask_entropy_bound(counts: &[f64]) -> Option<Value> {
+    let total = counts.iter().sum::<f64>();
+    if total <= 0.0 { return None; }
+    let mut cumulative = 0.0;
+    let bin = counts.iter().position(|&count| { cumulative += count; cumulative >= 0.95 * total })?;
+    let lower = -((bin + 1) as f64 * ENTROPY_BIN_NATS);
+    Some(json!({"fields": total, "lower_bound": lower, "centre": lower / 2.0, "steepness": -10.0 / lower,
+        "open_bin": bin + 1 == ENTROPY_BINS}))
+}
 
 pub(super) fn field_metric_index(block: usize, field: usize) -> usize { METRIC_FIELD_START + block * 5 + field }
 
@@ -76,9 +102,14 @@ pub(super) fn denoising_values_report<T: Copy + Into<f64>>(v: &[T]) -> Value {
         report.insert(format!("{name}_by_family"), json!({"relation": family(0..1), "endpoint": family(1..5)}));
     }
     let microbatches = value(DenoisingMetric::Microbatches as usize);
-    report.insert("soft_evidence_strength".into(), json!({
-        "relation": ratio(value(DenoisingMetric::SoftEvidenceRelation as usize), microbatches),
-        "endpoint": ratio(value(DenoisingMetric::SoftEvidenceEndpoint as usize), microbatches)}));
+    let scalar = |metric: DenoisingMetric| ratio(value(metric as usize), microbatches);
+    use DenoisingMetric as M;
+    report.insert("soft_mask_parameters".into(), json!({
+        "relation": {"scale": scalar(M::SoftMaskScaleRelation), "steepness": scalar(M::SoftMaskSteepnessRelation), "centre": scalar(M::SoftMaskCentreRelation)},
+        "endpoint": {"scale": scalar(M::SoftMaskScaleEndpoint), "steepness": scalar(M::SoftMaskSteepnessEndpoint), "centre": scalar(M::SoftMaskCentreEndpoint)}}));
+    let histogram = |family: usize| (0..ENTROPY_BINS).map(|bin| value(METRIC_ENTROPY_START + family * ENTROPY_BINS + bin)).collect::<Vec<_>>();
+    report.insert("soft_mask_entropy_bound".into(), json!({
+        "relation": soft_mask_entropy_bound(&histogram(0)), "endpoint": soft_mask_entropy_bound(&histogram(1))}));
     let documents = (1..=TRAINING_TIMES).map(|target| value(time_loss_metric_index(target, 0))).sum::<f64>();
     report.insert("soft_masked_share".into(), json!(ratio(value(DenoisingMetric::SoftMaskedDocuments as usize), documents)));
     report.insert("noise_index_mean".into(), json!(ratio(value(DenoisingMetric::NoiseIndex as usize), documents)));

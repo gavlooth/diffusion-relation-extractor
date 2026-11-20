@@ -415,7 +415,7 @@ fn tiny_raw_document_training_step_then_shared_state_grounded_extraction_gpu(){
     let circuit_update=crate::train::production_circuit_optimizer::prepare_circuit_update(&head.joint_circuit,
         Some(&circuit_flows),crate::config::CIRCUIT_DUAL_FLOW_ALPHA).unwrap();
     let (gradients,norm)=crate::train::production_gradient::clip_neural_gradients(&head,&head.joint_circuit,
-        gradients,optimizer_config.gradient_clip_norm);
+        gradients,optimizer_config.gradient_clip_norm,&head.soft_mask_ids());
     assert!(norm.is_finite()&&norm>0.0);
     let mut optimizer=crate::train::production_checkpoint::production_optimizer(&optimizer_config);
     head=optimizer.step(1e-3,head,gradients);

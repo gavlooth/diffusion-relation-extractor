@@ -54,6 +54,13 @@ pub struct TripletDenoiserConfig {
     #[config(default = 64)] pub circuit_states: usize,
     #[config(default = 64)] pub slot_chunk: usize,
 }
+/// Initial S1 Eq.(3) scalars (ω_s, ω_a, ω_b) per family (relation, endpoint), design §B1.
+/// ω_s = 0.5, the midpoint from which Adam moves either way; it departs from S1's 1e-6
+/// (`transparency_head.py:23–33`, init_scale 0 through logit with eps 1e-6), which assumes
+/// ~10⁵ steps at rate 1e-2 to travel the 13.8 logits; this run has ~2,000 left (2026-11-20).
+/// ω_a = −10/LB, ω_b = LB/2 by S1 App. B.2's rule, LB the 5% quantile of −H of the first-pass
+/// soft masks; until measured on this task these are S1's GPT-2 values (LB = −1.5).
+pub const SOFT_MASK_INITIAL:[[f64;3];2]=[[0.5,10.0/1.5,-0.75],[0.5,10.0/1.5,-0.75]];
 impl TripletDenoiserConfig {
     pub fn query_count(tokens:usize)->usize {256usize.max(tokens.div_ceil(2)).next_power_of_two()}
     pub fn init(&self, device:&Device)->TripletDenoiser {
@@ -61,10 +68,10 @@ impl TripletDenoiserConfig {
         let h=self.hidden;
         let square=||LinearConfig::new(h,h).init(device);
         let field=||LinearConfig::new(h,h).with_bias(false).init(device);
-        // S1 App. B.2 / transparency_head.py:23-27: ω_s = σ(logit 1e-6), ω_a = softplus(·) = 10/1.5,
-        // ω_b = −softplus(·) = −0.75.
+        // Raw parameters of SOFT_MASK_INITIAL: ω_s = σ(scale), ω_a = softplus, ω_b = −softplus.
         let scalar=|value:f64|Initializer::Constant {value}.init([1],device);
-        let soft_mask=||[scalar((1e-6f64/(1.0-1e-6)).ln()),scalar(((10.0f64/1.5).exp()-1.0).ln()),scalar((0.75f64.exp()-1.0).ln())];
+        let soft_mask=|[scale,steepness,centre]:[f64;3]|[scalar((scale/(1.0-scale)).ln()),scalar(steepness.exp_m1().ln()),
+            scalar((-centre).exp_m1().ln())];
         let embedding=Initializer::Normal {mean:0.0,std:0.02};
         let sparse=SparseGlobalAttentionConfig::new().with_hidden(h).with_heads(self.heads).with_head_dim(self.head_dim);
         let step_bias = Initializer::Normal {mean:0.0,std:0.02}.init([h],device);
@@ -74,7 +81,7 @@ impl TripletDenoiserConfig {
             inactive_endpoint:embedding.init([4,h],device),
             evidence_start_mask:embedding.init([h],device), evidence_end_mask:embedding.init([h],device),
             relation_field:field(),subject_field:field(),object_field:field(), evidence_start_field:field(),evidence_end_field:field(),
-            soft_mask_relation:soft_mask(),soft_mask_endpoint:soft_mask(),soft_evidence:Initializer::Zeros.init([2],device),
+            soft_mask_relation:soft_mask(SOFT_MASK_INITIAL[0]),soft_mask_endpoint:soft_mask(SOFT_MASK_INITIAL[1]),
             step_bias,
             graph_interaction:Initializer::Constant { value:0.1 }.init([1],device), query_norm:RmsNormConfig::new(h).init(device),
             sparse_global_attention_1:SparseGlobalAttention1::new(&sparse,device),
@@ -117,8 +124,6 @@ pub struct TripletDenoiser {
     /// S1 Eq.(3) soft-mask strength per family (relation, endpoint): raw (scale, steepness,
     /// offset) with ω_s = σ(scale), ω_a = softplus(steepness), ω_b = −softplus(offset).
     pub soft_mask_relation:[Param<Tensor<1>>;3],pub soft_mask_endpoint:[Param<Tensor<1>>;3],
-    /// Learned soft-evidence unary κ (relation, endpoint) on hidden fields (design §B2.3, WP6).
-    pub soft_evidence:Param<Tensor<1>>,
     pub evidence_start_field:Linear,pub evidence_end_field:Linear,
     pub query_norm:RmsNorm,
     pub step_bias:Param<Tensor<1>>,pub graph_interaction:Param<Tensor<1>>,
@@ -187,9 +192,9 @@ pub struct TripletStep {
     context:SourcePointerContext,byte_log_evidence:Option<CanonicalByteEvidence>,
     sampling_source:Arc<GpuSamplingSource>,
     conditioning:Option<Arc<Vec<[Option<usize>;5]>>>,
-    /// The call's circuit before any field weight, and the WP6 unary weights `[R, 4 × T+1]`
-    /// it adds on hidden fields: the leave-one-out queries re-weight it without hard evidence.
-    unweighted:Option<SharedRootCircuit>,unary:Option<[Tensor<3>;5]>,
+    /// The call's circuit before any field weight: the leave-one-out queries re-weight it
+    /// without hard evidence.
+    unweighted:Option<SharedRootCircuit>,
     flow_reference:Option<FieldReference>,
     flow_relation_supports:Option<Arc<Vec<Arc<Vec<usize>>>>>,
     byte_source:Tensor<3>,
@@ -210,7 +215,7 @@ impl Clone for TripletStep{
             revealed:self.revealed.clone(),soft_mask_strength:self.soft_mask_strength.clone(),context:self.context.clone(),
             byte_log_evidence:self.byte_log_evidence.clone(),supplied_spans:self.supplied_spans.clone(),no_relation:self.no_relation,
             sampling_source:self.sampling_source.clone(),
-            conditioning:self.conditioning.clone(),unweighted:self.unweighted.clone(),unary:self.unary.clone(),flow_reference:self.flow_reference.clone(),
+            conditioning:self.conditioning.clone(),unweighted:self.unweighted.clone(),flow_reference:self.flow_reference.clone(),
             flow_relation_supports:self.flow_relation_supports.clone(),
             byte_source:self.byte_source.clone(),byte_projection:OnceLock::new(),
             prepared:OnceLock::new(),decisions:OnceLock::new(),read_only:OnceLock::new()}
@@ -467,7 +472,7 @@ impl TripletDenoiser {
         Ok(TripletStep{circuit,supplied,hidden,relations:relations.clone(),relation_logits,token_logits:pointer.token,byte_queries:pointer.byte_queries,
             revealed:Tensor::zeros([batch,queries,5],&device),soft_mask_strength:None,context:context.clone(),byte_log_evidence:None,
             sampling_source:cache.sampling.get().expect("initialized source metadata").clone(),
-            conditioning:None,unweighted:None,unary:None,flow_reference:None,flow_relation_supports:None,
+            conditioning:None,unweighted:None,flow_reference:None,flow_relation_supports:None,
             byte_source,byte_projection:OnceLock::new(),supplied_spans:None,no_relation,
             prepared:OnceLock::new(),decisions:OnceLock::new(),read_only:OnceLock::new()})
     }
@@ -476,7 +481,7 @@ impl TripletDenoiser {
     /// Query (design §B1): a revealed or supplied field reads its value embedding E_f(v); a
     /// hidden field reads (1 − λ_f) E_MASK,f + λ_f Σ_v m_f(v) E_f(v) with the state's soft mask m
     /// and λ from S1 Eq.(3); no soft mask is pure E_MASK. Circuit (§B2): revealed and supplied
-    /// fields are exact hard evidence; hidden fields carry the learned unary m_f^κ (WP6).
+    /// fields are exact hard evidence; hidden fields are summed by the circuit.
     #[allow(clippy::too_many_arguments)]
     pub fn step(&self,plan:&SlotPlan,slots:&SlotTensors,cache:&TripletSourceCache,context:&SourcePointerContext,
         relations:&Tensor<2>,domains:&RelationDomains,state:&MaskedState,reference:&FieldReference,
@@ -491,7 +496,7 @@ impl TripletDenoiser {
         let column=|value:&Tensor<3>,field:usize|value.clone().slice([0..batch,0..queries,field..field+1]);
         // Detached values on this step's device kind (a first pass may run without autodiff).
         let mask=state.soft_mask().map(|mask|mask.for_device(device.is_autodiff()));let mask=mask.as_ref();
-        let (lambda,present)=match mask {
+        let lambda=match mask {
             Some(mask)=>{
                 if mask.relation.dims()!=[batch,queries,labels]||mask.byte.dims()!=[batch,queries,4,classes]
                     ||mask.token.iter().any(|token|token.dims()!=[batch,queries,width]) {
@@ -501,9 +506,9 @@ impl TripletDenoiser {
                 let entropy=mask.entropy.clone();
                 let lambda=Tensor::cat(vec![soft_mask_strength(&self.soft_mask_relation,entropy.clone().slice([0..batch,0..queries,0..1])),
                     soft_mask_strength(&self.soft_mask_endpoint,entropy.slice([0..batch,0..queries,1..5]))],2);
-                (Some(lambda*present.clone()*(revealed.clone().neg()+1.0)),Some(present))
+                Some(lambda*present*(revealed.clone().neg()+1.0))
             }
-            None=>(None,None),
+            None=>None,
         };
         let strength=|field:usize|lambda.as_ref().map_or_else(||Tensor::<3>::zeros([batch,queries,1],&device),|lambda|column(lambda,field));
         let (relation_value,token_value,byte_value,inactive_value)=state.revealed_inputs();
@@ -541,39 +546,18 @@ impl TripletDenoiser {
             Some(self.graph_interaction.val()),supplied_spans,reference.materialised())?;
         // Revealed and supplied fields: exact indicator evidence (S2 App. F.1 Eq.(22)).
         let owners=batch*queries;
-        let (mut relation_weights,pair_weights)=state.hard_evidence();let maximum=pair_weights.dims()[3];
+        let (relation_weights,pair_weights)=state.hard_evidence();let maximum=pair_weights.dims()[3];
         let byte_weights=step.sampling_source.canonical_byte_evidence(pair_weights.reshape([owners,4,maximum]));
         let projection=step.byte_projection();
         let effective=gpu_byte_evidence::integrate(projection.query.clone(),projection.source.clone(),
             byte_weights.log_weights.clone().permute([1,0,2]),byte_weights.source_aliases.clone(),byte_weights.owner_ranges.clone(),
             context.byte_outside.clone().float(),context.outside.clone().float().reshape([owners,width]));
         step.byte_log_evidence=Some(byte_weights);
-        let mut endpoint_weights:[Tensor<3>;4]=std::array::from_fn(|field|effective.clone().slice([field..field+1,0..owners,0..width]).reshape([batch,queries,width]));
-        // WP6 (design §B2.3): log u_f(v) = κ log m_f(v) on hidden fields with a soft mask; the
-        // circuit renormalizes. Endpoint tokens are taken relative to ⊥ (whose mass is P_m(EMPTY)),
-        // so EMPTY carries the four endpoints' ⊥ factors. κ = 0 is the circuit without it.
-        let unary=if let (Some(mask),Some(present))=(mask,present) {
-            let kappa=self.soft_evidence.val();
-            let (relation_kappa,endpoint_kappa)=(kappa.clone().slice([0..1]).reshape([1,1,1]),kappa.slice([1..2]).reshape([1,1,1]));
-            let log=|value:Tensor<3>|value.clamp_min(1e-30).log();
-            let free=(revealed.clone().neg()+1.0)*present;
-            let log_empty=log(column(&mask.relation,no_relation));
-            let empty=Tensor::<1,Int>::arange(0..labels as i64,&device).reshape([1,1,labels]).equal_elem(no_relation as i64).float();
-            let bottoms=free.clone().slice([0..batch,0..queries,1..5]).sum_dim(2);
-            let relation=log(mask.relation.clone())*relation_kappa*column(&free,0)+empty*(log_empty.clone()*endpoint_kappa.clone()*bottoms);
-            let endpoint:[Tensor<3>;4]=std::array::from_fn(|field|
-                (log(mask.token[field].clone())-log_empty.clone())*endpoint_kappa.clone()*column(&free,field+1));
-            let [subject_start,subject_end,object_start,object_end]=endpoint;
-            Some([relation,subject_start,subject_end,object_start,object_end])
-        } else {None};
-        if let Some(unary)=&unary {
-            relation_weights=relation_weights+unary[0].clone();
-            for (field,weights) in endpoint_weights.iter_mut().enumerate() {*weights=weights.clone()+unary[field+1].clone();}
-        }
+        let endpoint_weights:[Tensor<3>;4]=std::array::from_fn(|field|effective.clone().slice([field..field+1,0..owners,0..width]).reshape([batch,queries,width]));
         let mut weights=std::array::from_fn(|_|None);
         weights[0]=Some(relation_weights);
         for (field,endpoint) in endpoint_weights.into_iter().enumerate() {weights[field+1]=Some(endpoint);}
-        step.unweighted=Some(step.circuit.clone());step.unary=unary;
+        step.unweighted=Some(step.circuit.clone());
         step.circuit=step.circuit.weighted(&weights,no_relation);
         step.revealed=revealed;step.soft_mask_strength=lambda;
         step.conditioning=state.canonical_conditioning().map(|fields|Arc::new(fields.to_vec()));
@@ -585,14 +569,22 @@ impl TripletDenoiser {
         }
         Ok(step)
     }
+    /// The six S1 Eq.(3) scalars' parameter ids (relation, then endpoint).
+    pub fn soft_mask_ids(&self)->Vec<burn::module::ParamId> {
+        self.soft_mask_relation.iter().chain(&self.soft_mask_endpoint).map(|parameter|parameter.id).collect()
+    }
 }
 
-/// λ(H) = ω_s σ(ω_a(−H − ω_b)) of S1 Eq.(3) with ω_s = σ(scale) ∈ [0,1], ω_a = softplus ≥ 0,
-/// ω_b = −softplus ≤ 0 (S1 App. B.1), elementwise on entropies.
+/// (ω_s, ω_a, ω_b) of S1 Eq.(3) from the raw parameters: ω_s = σ(scale) ∈ [0,1],
+/// ω_a = softplus ≥ 0, ω_b = −softplus ≤ 0 (S1 App. B.1), each `[1]`.
+pub fn soft_mask_scalars(parameters:&[Param<Tensor<1>>;3])->[Tensor<1>;3] {
+    [sigmoid(parameters[0].val()),softplus(parameters[1].val(),1.0),softplus(parameters[2].val(),1.0).neg()]
+}
+
+/// λ(H) = ω_s σ(ω_a(−H − ω_b)) of S1 Eq.(3), elementwise on entropies.
 pub fn soft_mask_strength(parameters:&[Param<Tensor<1>>;3],entropy:Tensor<3>)->Tensor<3> {
-    let scalar=|index:usize|parameters[index].val().reshape([1,1,1]);
-    let (scale,steepness,offset)=(sigmoid(scalar(0)),softplus(scalar(1),1.0),softplus(scalar(2),1.0).neg());
-    sigmoid((entropy.neg()-offset)*steepness)*scale
+    let [scale,steepness,centre]=soft_mask_scalars(parameters).map(|value|value.reshape([1,1,1]));
+    sigmoid((entropy.neg()-centre)*steepness)*scale
 }
 
 /// S1's soft mask (design §B1): the circuit marginals of a prediction, as relation probabilities
@@ -623,6 +615,26 @@ impl SoftMask {
     pub fn kept(&self,keep:&[bool])->Self {
         let [batch,queries,_]=self.relation.dims();
         self.carried(&keep.iter().enumerate().map(|(owner,&kept)|kept.then_some(owner)).collect::<Vec<_>>(),batch,queries)
+    }
+    /// This mask with `previous`'s row for every field flagged in `hold` (`[owner][field]`, same
+    /// slot set) where `previous` has one: a field revealed at the call that computed `self` has
+    /// an indicator there, so a re-masked field keeps the marginal last computed while it was
+    /// hidden (design §B4 step 5). The endpoint's ⊥ mass stays the relation row's EMPTY.
+    pub fn held(&self,previous:&SoftMask,hold:&[[bool;5]])->Self {
+        let [batch,queries,labels]=self.relation.dims();let owners=batch*queries;
+        assert!(hold.len()==owners&&previous.present.len()==owners,"one hold flag set per owner of the slot set");
+        let device=self.relation.device();
+        let flags=|field:usize|float(hold.iter().zip(previous.present.iter())
+            .map(|(hold,&present)|if hold[field]&&present {1.0} else {0.0}).collect(),[batch,queries,1],&device);
+        let mix=|new:Tensor<3>,old:Tensor<3>,flag:Tensor<3>|new*(flag.clone().neg()+1.0)+old*flag;
+        let token=std::array::from_fn(|field|mix(self.token[field].clone(),previous.token[field].clone(),flags(field+1)));
+        let classes=self.byte.dims()[3];
+        let byte_flags=Tensor::cat((1..5).map(|field|flags(field).reshape([batch,queries,1,1])).collect(),2);
+        let byte=self.byte.clone()*(byte_flags.clone().neg()+1.0).expand([batch,queries,4,classes])
+            +previous.byte.clone()*byte_flags.expand([batch,queries,4,classes]);
+        let entropy_flags=Tensor::cat((0..5).map(flags).collect(),2);
+        Self {relation:mix(self.relation.clone(),previous.relation.clone(),flags(0).expand([batch,queries,labels])),token,byte,
+            entropy:mix(self.entropy.clone(),previous.entropy.clone(),entropy_flags),present:self.present.clone()}
     }
     /// The same values on this device kind, never on a gradient path.
     pub fn for_device(&self,autodiff:bool)->Self {
@@ -706,7 +718,6 @@ impl TripletStep {
             context:self.context.without_autodiff(),byte_log_evidence:self.byte_log_evidence.as_ref().map(CanonicalByteEvidence::without_autodiff),
             sampling_source:self.sampling_source.clone(),
             conditioning:self.conditioning.clone(),unweighted:self.unweighted.as_ref().map(SharedRootCircuit::without_autodiff),
-            unary:self.unary.clone().map(|unary|unary.map(Tensor::inner)),
             flow_reference:self.flow_reference.as_ref().map(|reference|reference.detached_for(false)),
             flow_relation_supports:self.flow_relation_supports.clone(),
             byte_source:self.byte_source.clone().inner(),byte_projection:OnceLock::from(Arc::new(GpuByteProjection {

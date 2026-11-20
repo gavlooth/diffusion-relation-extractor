@@ -1131,12 +1131,19 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
                     if !soft_keep[owner] {continue;}
                     metric[field_metric_index(1,field)]+=1.0;
                     if let Some(strength)=&strength {metric[field_metric_index(2,field)]+=strength[owner*5+field];}
-                    if let Some(entropy)=&soft_entropy {metric[field_metric_index(3,field)]+=entropy[owner*5+field];}
+                    if let Some(entropy)=&soft_entropy {
+                        metric[field_metric_index(3,field)]+=entropy[owner*5+field];
+                        metric[entropy_bin_metric_index(usize::from(field>0),entropy[owner*5+field])]+=1.0;
+                    }
                 }
             }
         }
-        let soft_evidence=host(model.denoiser.soft_evidence.val().inner());
-        for (field,value) in [(M::Microbatches,1.0),(M::SoftEvidenceRelation,soft_evidence[0]),(M::SoftEvidenceEndpoint,soft_evidence[1])] {
+        use dre_relations::triplet_head::soft_mask_scalars;
+        let [relation_scale,relation_steepness,relation_centre]=soft_mask_scalars(&model.denoiser.soft_mask_relation).map(|value|host(value.inner())[0]);
+        let [endpoint_scale,endpoint_steepness,endpoint_centre]=soft_mask_scalars(&model.denoiser.soft_mask_endpoint).map(|value|host(value.inner())[0]);
+        for (field,value) in [(M::Microbatches,1.0),(M::SoftMaskScaleRelation,relation_scale),(M::SoftMaskSteepnessRelation,relation_steepness),
+            (M::SoftMaskCentreRelation,relation_centre),(M::SoftMaskScaleEndpoint,endpoint_scale),
+            (M::SoftMaskSteepnessEndpoint,endpoint_steepness),(M::SoftMaskCentreEndpoint,endpoint_centre)] {
             metric[field as usize]=value;
         }
         let weight=1.0/normalization_documents as f32;

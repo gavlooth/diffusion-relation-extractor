@@ -154,7 +154,8 @@ fn checkpoint_training_extraction_gpu(){
         }
         if update==0{before_nll=update_nll;}
         let circuit_update=prepare_circuit_update(&model.denoiser.joint_circuit,circuit_flows.as_ref(),crate::config::CIRCUIT_DUAL_FLOW_ALPHA).unwrap();
-        let (gradients,norm)=clip_neural_gradients(&model,&model.denoiser.joint_circuit,accumulated,config.train.optimizer.gradient_clip_norm);
+        let (gradients,norm)=clip_neural_gradients(&model,&model.denoiser.joint_circuit,accumulated,config.train.optimizer.gradient_clip_norm,
+            &model.denoiser.soft_mask_ids());
         recovery.finish_gradient_clip(&model,&gradients);
         assert!(norm.is_finite());let rate=state.learning_rate(&config.train.optimizer,step)*scale;rates.push(rate);
         model=circuit_update.apply(optimizer.step(rate,model,gradients));recovery.finish_optimizer(&model);

@@ -39,7 +39,7 @@ impl TripletStep {
     }
 
     /// The same call's circuit with no hard evidence: unweighted leaves plus the neutral byte
-    /// integration every hidden field gets and the WP6 unary of the call. Detached.
+    /// integration every hidden field gets. Detached.
     pub(super) fn without_hard_evidence(&self,reference:&FieldReference)->Result<TripletStep,String> {
         let own=self.read_only_own();
         let circuit=own.unweighted.clone().ok_or("conditional scores need the step of a masked state")?;
@@ -50,15 +50,12 @@ impl TripletStep {
         let effective=gpu_byte_evidence::integrate(projection.query.clone(),projection.source.clone(),
             evidence.log_weights.clone().permute([1,0,2]),evidence.source_aliases.clone(),evidence.owner_ranges.clone(),
             own.context.byte_outside.clone().float(),own.context.outside.clone().float().reshape([owners,width]));
-        let mut weights:[Option<Tensor<3>>;5]=std::array::from_fn(|field|Some(if field==0 {Tensor::zeros([batch,queries,labels],&device)}
+        let weights:[Option<Tensor<3>>;5]=std::array::from_fn(|field|Some(if field==0 {Tensor::zeros([batch,queries,labels],&device)}
             else {effective.clone().slice([field-1..field,0..owners,0..width]).reshape([batch,queries,width])}));
-        if let Some(unary)=&own.unary {
-            for (weight,unary) in weights.iter_mut().zip(unary) {*weight=weight.take().map(|weight|weight+unary.clone());}
-        }
         let mut base=own.clone();
         base.circuit=circuit.weighted(&weights,own.no_relation);
         if let Some(spans)=&own.supplied_spans {base.circuit=base.circuit.with_supplied_spans(Some(spans.clone()));}
-        base.byte_log_evidence=Some(evidence);base.conditioning=None;base.unweighted=None;base.unary=None;
+        base.byte_log_evidence=Some(evidence);base.conditioning=None;base.unweighted=None;
         Ok(base)
     }
 }

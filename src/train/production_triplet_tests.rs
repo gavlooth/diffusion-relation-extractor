@@ -181,7 +181,9 @@ fn soft_masked_metrics_preserve_additive_sums_cpu(){
     first[field_metric_index(1,1)]=2.0;second[field_metric_index(1,1)]=2.0;
     first[field_metric_index(2,1)]=0.5;second[field_metric_index(2,1)]=1.5;
     first[DenoisingMetric::Microbatches as usize]=1.0;second[DenoisingMetric::Microbatches as usize]=1.0;
-    first[DenoisingMetric::SoftEvidenceRelation as usize]=0.25;second[DenoisingMetric::SoftEvidenceRelation as usize]=0.25;
+    first[DenoisingMetric::SoftMaskScaleRelation as usize]=0.25;second[DenoisingMetric::SoftMaskScaleRelation as usize]=0.25;
+    // 95 relation fields at H = 0.52 and 5 at H = 3: the 95% quantile of H is in bin [0.5, 0.55).
+    first[entropy_bin_metric_index(0,0.52)]=95.0;second[entropy_bin_metric_index(0,3.0)]=5.0;
     let index=time_loss_metric_index(TRAINING_TIMES,1);
     first[index]=1.0;second[index]=2.0;
     let mut sum=vec![0.0;JOINT_METRIC_WIDTH];
@@ -192,7 +194,10 @@ fn soft_masked_metrics_preserve_additive_sums_cpu(){
     assert_eq!(report["field_soft_mask_strength"][1],json!(0.5));
     assert_eq!(report["field_soft_mask_strength_by_family"]["endpoint"],json!(0.5));
     assert_eq!(report["field_soft_mask_strength_by_family"]["relation"],json!(null));
-    assert_eq!(report["soft_evidence_strength"]["relation"],json!(0.25));
+    assert_eq!(report["soft_mask_parameters"]["relation"]["scale"],json!(0.25));
+    let bound=&report["soft_mask_entropy_bound"]["relation"];
+    assert!((bound["lower_bound"].as_f64().unwrap()+0.55).abs()<1e-12&&(bound["centre"].as_f64().unwrap()+0.275).abs()<1e-12,"{bound}");
+    assert_eq!(report["soft_mask_entropy_bound"]["endpoint"],json!(null));
     assert_eq!(report["loss_by_noise"][TRAINING_TIMES-1][1],json!(3.0));
     assert_eq!(report["loss_by_noise"].as_array().unwrap().len(),TRAINING_TIMES);
     let mut indices=BTreeSet::new();
@@ -200,6 +205,7 @@ fn soft_masked_metrics_preserve_additive_sums_cpu(){
         assert!(indices.insert(time_loss_metric_index(target,field)));
     }}
     for block in 0..METRIC_FIELD_BLOCKS {for field in 0..5 {assert!(indices.insert(field_metric_index(block,field)));}}
+    for slot in METRIC_ENTROPY_START..METRIC_ENTROPY_START+2*ENTROPY_BINS {assert!(indices.insert(slot));}
     assert_eq!(indices.first().copied(),Some(METRIC_FIELD_START));
     assert_eq!(indices.last().copied(),Some(JOINT_METRIC_WIDTH-1));
 }

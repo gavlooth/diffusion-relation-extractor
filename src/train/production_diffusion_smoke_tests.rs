@@ -99,7 +99,7 @@ fn production_update(model:RelationExtractor,config:&RelationExtractorConfig,exa
         // gradient test of the triplet head checks that path (circuit_likelihood_gradients).
     }
     let (gradients,norm)=crate::train::production_gradient::clip_neural_gradients(&model,&model.denoiser.joint_circuit,
-        gradients,config.train.optimizer.gradient_clip_norm);
+        gradients,config.train.optimizer.gradient_clip_norm,&model.denoiser.soft_mask_ids());
     assert!(norm.is_finite()&&norm>0.0);
     assert!(gradients.get::<1>(intrinsic_ids[0]).is_none());
     assert!(gradients.get::<2>(intrinsic_ids[1]).is_none());
