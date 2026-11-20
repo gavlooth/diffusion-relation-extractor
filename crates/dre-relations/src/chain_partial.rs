@@ -202,7 +202,8 @@ pub(crate) fn slot_programs(call: &ChainCall, evidence: &[ChainEvidence], banks:
 }
 
 fn host<const D: usize>(tensor: Tensor<D>) -> Vec<f64> {
-    tensor.into_data().convert::<f32>().try_into_vec::<f32>().expect("f32 host copy").into_iter().map(f64::from).collect()
+    dre_core::profile::host_readback("chain_partial", || tensor.into_data().convert::<f32>().try_into_vec::<f32>().expect("f32 host copy"))
+        .into_iter().map(f64::from).collect()
 }
 
 fn draw(log_weights: &[f64], uniform: f64) -> usize {

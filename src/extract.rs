@@ -207,6 +207,10 @@ struct ChainLaw<'a> {
 }
 impl ChainLaw<'_> {
     fn owner(&self,position:usize)->usize {self.slots[position]}
+    /// A profiled part of the call (`DRE_COMPONENT_PROFILE=1`).
+    fn phase(&self,name:&'static str)->Option<dre_core::profile::ComponentProfile> {
+        dre_core::profile::component(name,||self.step.hidden.device())
+    }
     fn evidence(&self,condition:&Condition)->ChainEvidence {
         let mut evidence=ChainEvidence::hidden(self.slots.len());
         for (&field,&value) in &condition.values {
@@ -291,9 +295,13 @@ impl CallLaw for ChainLaw<'_> {
     fn draw(&mut self,condition:&Condition)->Result<DocumentSample,String> {
         let length=ChainUniforms::per_document(self.slots.len());
         let uniforms=ChainUniforms{documents:vec![(0..length).map(|_|self.rng.random::<f64>()).collect()]};
+        let draw_phase=self.phase("extract_call_draw");
         let mut sample=self.step.call.sample(&[self.evidence(condition)],&uniforms);
+        drop(draw_phase);
         let draw=sample.documents.pop().ok_or("the chain drew no document")?;
+        let complete_phase=self.phase("extract_call_byte_completion");
         self.complete(&draw,condition)?;
+        drop(complete_phase);
         Ok(draw)
     }
     fn value(&self,draw:&DocumentSample,field:FieldRef)->FieldValue {
@@ -301,6 +309,7 @@ impl CallLaw for ChainLaw<'_> {
         self.values.get(&field).map_or(FieldValue::Empty,|&value|FieldValue::Value(value))
     }
     fn scores(&mut self,condition:&Condition,draw:&DocumentSample,hidden:&[FieldRef],revealed:&[FieldRef])->Result<(Vec<f64>,Vec<f64>),String> {
+        let _phase=self.phase("extract_call_scores");
         let scores=self.step.call.scores(&[self.evidence(condition)],&Self::sample(draw),self.held);
         let read=|table:&[Vec<[Option<f64>;CHAIN_FIELDS]>],field:FieldRef|table.first().and_then(|document|document.get(field.slot))
             .and_then(|fields|fields[field.field]).ok_or_else(||format!("no call score at slot {} field {}",field.slot,field.field));
@@ -308,9 +317,11 @@ impl CallLaw for ChainLaw<'_> {
             revealed.iter().map(|&field|read(&scores.remask,field)).collect::<Result<_,_>>()?))
     }
     fn revealed_empty(&mut self,condition:&Condition,field:FieldRef)->Result<f64,String> {
+        let _phase=self.phase("extract_call_revealed_empty");
         self.step.call.revealed_empty(&[self.evidence(condition)],&[field]).pop().ok_or_else(||"no revealed ∅ score".into())
     }
     fn dependence(&mut self,condition:&Condition,draw:&DocumentSample,candidates:&[FieldRef])->Result<Vec<f64>,String> {
+        let _phase=self.phase("extract_call_dependence");
         self.step.call.dependence(&[self.evidence(condition)],&Self::sample(draw),&[candidates.to_vec()]).pop()
             .ok_or_else(||"no dependence scores".into())
     }
@@ -457,7 +468,9 @@ impl Extractor {
             for call in 0..TRIPLET_STEPS {
                 let last=call+1==TRIPLET_STEPS;
                 let call_phase=phase("extract_call");
+                let network_phase=phase("extract_call_network");
                 let step=self.model.denoiser.step(&plan,&slots,&cache,&context,relations,&domains,&state,&reference,temperature).map_err(output)?;
+                drop(network_phase);
                 let document=step.call.documents().first().ok_or_else(||ExtractError::Output("the call holds no document".into()))?.clone();
                 if document.slots.len()!=queries {return Err(ExtractError::Output("the chain document does not hold every slot".into()));}
                 chain_slots.get_or_insert_with(||document.slots.clone());
@@ -470,7 +483,9 @@ impl Extractor {
                 let soft=soft_mask_statistics(&step,&state)?;
                 let mut law=ChainLaw{step:&step,reference:&reference,slots:&document.slots,supplied:supplied.as_ref(),
                     held:&held,rng:&mut rng,values:BTreeMap::new()};
+                let marginals_phase=phase("extract_call_marginals");
                 let marginals=(!last).then(||step.call.marginals(&[law.evidence(&host.condition())]));
+                drop(marginals_phase);
                 // Test-only: the reveal by the schedule's random marks (decision 8's comparison).
                 #[cfg(test)]
                 let report=if tests::RANDOM_MARKS.with(std::cell::Cell::get) {
@@ -488,7 +503,9 @@ impl Extractor {
                 drop(law);
                 // Network state: this call's held rows and next soft mask, then the commits and
                 // re-masks of the reverse call (a re-masked field gets its held rows back).
+                let record_phase=phase("extract_call_record");
                 if let Some(marginals)=&marginals {state.record_call(&step,marginals);}
+                drop(record_phase);
                 for &(field,value) in &report.committed {
                     let owner=document.slots[field.slot];
                     let value=match value {

@@ -18,7 +18,14 @@ pub(crate) struct Pass {
 }
 
 fn host<const D: usize>(tensor: Tensor<D>) -> Vec<f64> {
-    tensor.into_data().convert::<f32>().try_into_vec::<f32>().expect("f32 host copy").into_iter().map(f64::from).collect()
+    dre_core::profile::host_readback("chain_queries", || tensor.into_data().convert::<f32>().try_into_vec::<f32>().expect("f32 host copy"))
+        .into_iter().map(f64::from).collect()
+}
+
+/// A profiled part of a query (`DRE_COMPONENT_PROFILE=1`): seconds with the device synchronised
+/// at both ends, and the counted host reads.
+fn phase(name: &'static str, call: &ChainCall) -> Option<dre_core::profile::ComponentProfile> {
+    dre_core::profile::component(name, || call.gates.device())
 }
 
 fn log_sum(values: impl Iterator<Item = f64>) -> f64 {
@@ -284,9 +291,11 @@ impl ChainCall {
     pub fn scores(&self, condition: &[ChainEvidence], proposal: &ChainSample, held: &HeldRows) -> CallScores {
         let call = self.detached();
         let (documents, slots, _) = call.dims();
+        let pass_phase = phase("chain_scores_pass", &call);
         let pass = call.pass(condition, condition);
         let law = host(log_count_law(&pass.inputs, &pass.forward));
         let log_z = host(pass.forward.log_evidence.clone());
+        drop(pass_phase);
         let mut confidence: Vec<Vec<[Option<f64>; CHAIN_FIELDS]>> = call.counts.iter().map(|&n| vec![[None; CHAIN_FIELDS]; n]).collect();
         let mut remask = confidence.clone();
         let index = |values: &[ChainDocument]| int(values.iter().enumerate().flat_map(|(_, document)| {
@@ -294,6 +303,7 @@ impl ChainCall {
         }).collect(), [documents * slots], &call.gates.device());
         let rows = index(&call.documents);
         for field in 0..CHAIN_FIELDS {
+            let _field_phase = phase("chain_scores_field", &call);
             let classes = call.potentials[field].dims()[2];
             let event = call.event_potential(call.potentials[field].clone(), condition, condition, field);
             let mass = host(call.value_mass(call.without_leaf(&pass, field), call.potentials[field].clone(), event, field));
@@ -314,6 +324,7 @@ impl ChainCall {
                     _ => None,
                 }).collect()).collect();
             if wanted.iter().flatten().all(Option::is_none) { continue; }
+            let _held_phase = phase("chain_scores_held_leave_one_out", &call);
             let rows_tensor = if field == RELATION { held.relation.clone() } else { held.endpoints[field - 1].clone() };
             let potential = rows_tensor.detach().reshape([self.rows * self.queries, classes]).select(0, rows.clone())
                 .reshape([documents, slots, classes]) / self.temperature as f64;
@@ -365,9 +376,11 @@ impl ChainCall {
         let call = self.detached();
         let documents = call.documents.len();
         assert_eq!(candidates.len(), documents);
+        let base_phase = phase("chain_dependence_base_pass", &call);
         let base = call.pass(condition, condition);
         let base_law = host(log_count_law(&base.inputs, &base.forward));
         let base_z = host(base.forward.log_evidence.clone());
+        drop(base_phase);
         let slots = call.dims().1;
         // e_C: every candidate fixed to its proposal value; EMPTY candidates stop the chain.
         let fixed = |skip_empty: Option<usize>| -> Vec<ChainEvidence> {
@@ -385,10 +398,13 @@ impl ChainCall {
             }).collect()
         };
         let all = fixed(None);
+        let all_phase = phase("chain_dependence_joint_pass", &call);
         let pass = call.pass(&all, condition);
         let all_z = host(pass.forward.log_evidence.clone());
+        drop(all_phase);
         let mut positive: Vec<std::collections::HashMap<FieldRef, f64>> = vec![Default::default(); documents];
         for field in 0..CHAIN_FIELDS {
+            let _field_phase = phase("chain_dependence_field", &call);
             let classes = call.potentials[field].dims()[2];
             let wanted: Vec<Vec<Option<Vec<usize>>>> = (0..documents).map(|document| {
                 let sample = &proposal.documents[document];
@@ -412,6 +428,7 @@ impl ChainCall {
         (0..documents).map(|document| candidates[document].iter().map(|candidate| {
             if let Some(&delta) = positive[document].get(candidate) { return delta; }
             // EMPTY candidate at slot e: log P(count ≤ e | others) against log P(count ≤ e | K).
+            let _empty_phase = phase("chain_dependence_empty_candidate", &call);
             let others = fixed(Some(candidate.slot));
             let rest = host(call.log_evidence_detached(&others, condition));
             let with = all_z[document] - rest[document];

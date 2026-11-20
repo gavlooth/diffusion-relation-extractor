@@ -166,6 +166,8 @@ pub struct ComponentProfile {
     timing: bool,
     started: Instant,
     unix_start: f64,
+    /// Counted host reads (`host_readback`) when the component started.
+    reads: ReadbackCounts,
 }
 
 /// Set `DRE_COMPONENT_PROFILE=1` (timings) or `DRE_MEMORY_PHASES=1` (memory phases at component boundaries)
@@ -187,6 +189,7 @@ pub fn component(name: &'static str, device: impl FnOnce() -> Device) -> Option<
         timing: *ENABLED,
         started: Instant::now(),
         unix_start: SystemTime::now().duration_since(UNIX_EPOCH).expect("wall clock").as_secs_f64(),
+        reads: host_readback_counts(),
     })
 }
 
@@ -199,8 +202,9 @@ impl Drop for ComponentProfile {
             self.device.sync().expect("component profile end synchronization");
         }
         if self.timing {
-            eprintln!("{{\"kind\":\"component_profile\",\"name\":\"{}\",\"unix_start\":{},\"seconds\":{}}}",
-                self.name, self.unix_start, self.started.elapsed().as_secs_f64());
+            let reads = host_readback_counts().since(self.reads);
+            eprintln!("{{\"kind\":\"component_profile\",\"name\":\"{}\",\"unix_start\":{},\"seconds\":{},\"host_reads\":{},\"host_read_seconds\":{}}}",
+                self.name, self.unix_start, self.started.elapsed().as_secs_f64(), reads.calls, reads.seconds);
         }
     }
 }
