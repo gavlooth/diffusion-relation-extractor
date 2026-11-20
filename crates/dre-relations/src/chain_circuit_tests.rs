@@ -378,6 +378,14 @@ fn large_call(device: &Device, states: usize, slots: usize, width: usize, relati
     }
 }
 
+/// The labelled facts and absent sets of the cost check (endpoint values, not slots).
+fn cost_labels(absent: usize) -> (Vec<TupleSet>, Vec<TupleSet>) {
+    let facts = (0..5).map(|k| TupleSet { relations: vec![1 + k], subjects: vec![[k, k + 1], [k + 2, k + 2]],
+        objects: vec![[k + 10, k + 11]] }).collect();
+    let absent = (0..absent).map(|k| TupleSet { relations: vec![2 + k % 9], subjects: vec![[k, k]], objects: vec![[k + 30, k + 31]] }).collect();
+    (facts, absent)
+}
+
 #[test]
 #[ignore = "CUDA cost check at 1,024 states × 256 slots; requires DRE_TEST_GPU=1"]
 fn cost_at_1024_states_and_256_slots_gpu() {
@@ -389,34 +397,40 @@ fn cost_at_1024_states_and_256_slots_gpu() {
     for slot in 0..20 { condition.fields[slot][0] = FieldEvidence::Values(vec![1 + slot % 7]); }
     let mut target = ChainEvidence::hidden(slots);
     for slot in 0..20 { target.fields[slot][1] = FieldEvidence::Values(vec![slot]); target.fields[slot][3] = FieldEvidence::Values(vec![slot + 1]); }
-    let time = |label: &str, start: std::time::Instant| eprintln!("{label}: {:.3} s", start.elapsed().as_secs_f64());
-    let start = std::time::Instant::now();
-    let nll = call.event_nll(std::slice::from_ref(&target), std::slice::from_ref(&condition));
-    let value = host(nll.clone().detach())[0];
-    time("event_nll forward", start);
-    let start = std::time::Instant::now();
-    let grads = nll.sum().backward();
-    assert!(call.potentials[1].grad(&grads).is_some());
-    time("event_nll backward", start);
-    assert!(value.is_finite() && value >= -1e-3, "nll {value}");
-    let start = std::time::Instant::now();
-    let flows = call.flows(std::slice::from_ref(&target), std::slice::from_ref(&condition), &[1.0]);
-    assert!(host(flows.positive.stop.clone()).iter().all(|v| v.is_finite()));
-    time("flows", start);
-    let start = std::time::Instant::now();
-    let marginals = call.marginals(std::slice::from_ref(&condition));
-    assert!(host(marginals.stop).iter().sum::<f64>().is_finite());
-    time("marginals", start);
-    let start = std::time::Instant::now();
-    let sample = call.sample(std::slice::from_ref(&condition), &ChainUniforms::from_seed(1, call.documents()));
-    time("sample", start);
-    eprintln!("drawn count {}", sample.documents[0].count);
-    let start = std::time::Instant::now();
-    let facts: Vec<TupleSet> = (0..5).map(|k| TupleSet { relations: vec![1 + k], subjects: vec![[k, k + 1], [k + 2, k + 2]],
-        objects: vec![[k + 10, k + 11]] }).collect();
-    let absent: Vec<TupleSet> = (0..20).map(|k| TupleSet { relations: vec![2 + k % 9], subjects: vec![[k, k]], objects: vec![[k + 30, k + 31]] }).collect();
-    let draw = call.labelled_subsequence(&[facts], &[absent], &ChainUniforms::from_seed(2, call.documents()));
-    time("labelled_subsequence (L = 5, 20 absent)", start);
-    eprintln!("log P(E) {} positions {:?}", draw.log_probability[0], draw.positions[0]);
-    assert!(draw.log_probability[0].is_finite());
+    // Each query runs twice: the first call includes the kernels' compilation, the second is the steady cost.
+    let timed = |label: &str, query: &mut dyn FnMut()| for pass in ["cold", "warm"] {
+        let start = std::time::Instant::now();
+        query();
+        eprintln!("{label} {pass}: {:.3} s", start.elapsed().as_secs_f64());
+    };
+    let nll = || {
+        let nll = call.event_nll(std::slice::from_ref(&target), std::slice::from_ref(&condition));
+        let value = host(nll.clone().detach())[0];
+        assert!(value.is_finite() && value >= -1e-3, "nll {value}");
+        nll
+    };
+    timed("event_nll forward", &mut || { nll(); });
+    timed("event_nll forward and backward", &mut || {
+        let grads = nll().sum().backward();
+        assert!(call.potentials[1].grad(&grads).is_some());
+    });
+    timed("flows", &mut || {
+        let flows = call.flows(std::slice::from_ref(&target), std::slice::from_ref(&condition), &[1.0]);
+        assert!(host(flows.positive.stop.clone()).iter().all(|v| v.is_finite()));
+    });
+    timed("marginals", &mut || assert!(host(call.marginals(std::slice::from_ref(&condition)).stop).iter().sum::<f64>().is_finite()));
+    timed("sample", &mut || {
+        let sample = call.sample(std::slice::from_ref(&condition), &ChainUniforms::from_seed(1, call.documents()));
+        eprintln!("drawn count {}", sample.documents[0].count);
+    });
+    // labelled_subsequence did not finish within ten minutes at 256 slots: its cost by slot count
+    // and by the number of absent sets, on the same state count.
+    for (slots, absent) in [(16, 0), (16, 20), (32, 20), (64, 20)] {
+        let call = large_call(&device, states, slots, width, relations);
+        let (facts, absent_sets) = cost_labels(absent);
+        timed(&format!("labelled_subsequence (Q = {slots}, L = 5, {absent} absent)"), &mut || {
+            let draw = call.labelled_subsequence(&[facts.clone()], &[absent_sets.clone()], &ChainUniforms::from_seed(2, call.documents()));
+            assert!(draw.log_probability[0].is_finite());
+        });
+    }
 }
