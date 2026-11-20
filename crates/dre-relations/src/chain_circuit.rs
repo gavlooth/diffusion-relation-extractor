@@ -104,18 +104,20 @@ pub struct FieldLogFactors {
 pub struct HeadOutputs {
     /// `[|R|,H]` encoded relation definitions (e_r of the relation leaf).
     pub relations: Tensor<2>,
-    /// `[D,Q,|R|]` log ψ; −∞ outside the document's domain; no EMPTY column.
+    /// `[D,Q,|R|]` log ψ; −∞ outside the document's domain and at the inventory's
+    /// no-relation index (EMPTY is carried by END, never by ψ).
     pub relation_log_potential: Tensor<3>,
     /// `[D,Q,N+1]` log ψ incl. NONE; −∞ on padding and other documents; no ⊥.
     pub endpoint_log_potential: [Tensor<3>; 4],
     pub byte_conditionals: ByteConditionals,
     /// `[D,Q,G,G]` Eq. (11) log-gates on the edges into and inside slot i.
     pub transition_log_gates: Tensor<4>,
-    /// `[D,Q,G]` stop log-gates per row group, boundary i before slot i (i ≥ 1;
-    /// column 0 is unused).
+    /// `[D,Q,G]` stop log-gates per row group at the boundary before slot i; unused
+    /// at each document's first slot.
     pub stop_log_gates: Tensor<3>,
-    /// `[D,G+1]` ρ group gates, then the s₀ gate.
-    pub initial_log_gates: Tensor<2>,
+    /// `[D,Q,G+1]` ρ group gates, then the s₀ gate, read at each document's first
+    /// slot (a physical row may pack several documents; other slots are unused).
+    pub initial_log_gates: Tensor<3>,
     /// κλ log m per hidden field; None at call 1.
     pub virtual_evidence: Option<FieldLogFactors>,
 }
@@ -163,13 +165,18 @@ pub struct ChainEvidence {
     /// Known-false tuples 𝒩: no slot holds any of them.
     pub absent: Vec<TupleSet>,
     pub gap_constraint: Option<GapConstraint>,
+    /// Supplied entity mentions (S0 mode 1, plan §A1.6): every positive slot's
+    /// (s₀, s₁) and (o₀, o₁) is one of these (start, end) token pairs. Exact as the
+    /// pair transfer Σ_m D_{s₀}(m.start) W D_{s₁}(m.end); revealed endpoint fields
+    /// restrict the pairs further. Pairs must be distinct.
+    pub supplied_mentions: Option<Vec<[usize; 2]>>,
 }
 
 impl ChainEvidence {
     /// Every field hidden, nothing known about the count.
     pub fn hidden(slots: usize) -> Self {
         Self { fields: vec![std::array::from_fn(|_| FieldEvidence::Hidden); slots], stopped_by: None,
-            continues_through: None, absent: Vec::new(), gap_constraint: None }
+            continues_through: None, absent: Vec::new(), gap_constraint: None, supplied_mentions: None }
     }
 }
 
