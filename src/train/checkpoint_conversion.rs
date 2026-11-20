@@ -5,34 +5,49 @@ use serde_json::{Value, json};
 use crate::config::RelationExtractorConfig;
 use super::checkpoint_bundle::{BundleError, BundleManifest, FileChecksum, CONFIG_FILE, MANIFEST_FILE, WEIGHTS_FILE, ablation_switches, checksum};
 use super::dataset_label_conversion::{TemporaryBundle, closed_bundle, invalid, io, read_json, write_json};
-use super::production_checkpoint::{OPTIMIZER_FILE, production_optimizer, publish_new_bundle, read_resume};
-mod capacity;
-pub use capacity::CAPACITY_FILE;
+use super::production_checkpoint::{OPTIMIZER_FILE, publish_new_bundle, read_resume};
+use super::production_loop::production_optimizer;
 
 pub const AVERAGE_FILE: &str = "weight_average.json";
-/// Model id of the Gaussian form (the diffusion-basis runs) that `convert_to_current` reads.
-pub(crate) const GAUSSIAN_MODEL: &str = "multilingual_semantic_relation_gaussian_soft_diffusion_z16_v12";
-/// Model id of the pre-count form (H043 start-7992) that `convert_to_current` reads.
-pub(crate) const PRE_COUNT_MODEL: &str = "multilingual_semantic_relation_gaussian_soft_diffusion_z16_v11";
-/// Validation score identity of both stored forms.
-pub(crate) const STORED_SELECTION_SCORE: &str = "gaussian_diffusion_native_validation_micro_f1_v2";
-/// Count network format of the Gaussian form (summary columns read the Gaussian count field).
-pub(crate) const STORED_COUNT_NETWORK_FORMAT: &str = "dre-count-network-2";
-/// Learned evidence strength and confidence gate of the pre-count form.
-pub(crate) const PRE_COUNT_FAMILIES: [&str;4] = ["denoiser.soft_fields.strength","denoiser.soft_fields.scale",
-    "denoiser.soft_fields.slope","denoiser.soft_fields.threshold"];
-/// Noise-level input of both stored forms (the masked posterior does not depend on time, design §A4).
-pub(crate) const TIME_FAMILIES: [&str;4] = ["denoiser.time_input.weight","denoiser.time_input.bias",
-    "denoiser.time_output.weight","denoiser.time_output.bias"];
-/// Self-conditioning projections of the Gaussian form (the soft mask is the one input path, design §B1).
-pub(crate) const SELF_CONDITIONING: [&str;3] = ["denoiser.previous_relation.weight",
-    "denoiser.previous_subject.weight","denoiser.previous_object.weight"];
-/// Parameter families the converter initialises from the current model: the soft-mask scalars
-/// (ω_s, ω_a, ω_b per family, design §B1) and the soft-evidence strength κ (§B2 item 3).
-pub(crate) const NEW_FAMILIES: [&str;2] = ["denoiser.soft_mask_","denoiser.soft_evidence"];
-/// Config keys and manifest identities only the stored forms have.
-const STORED_CONFIG_KEYS: [&str;1] = ["time_policy"];
-const STORED_SWITCHES: [&str;6] = ["time_policy","gaussian_noise","grid_family","grid_solver","grid_solver_hash","relation_grid_hash"];
+/// Model id of the stored form `convert_to_faithful` reads: the soft-masked head with 16
+/// document roots, the count node and the count network (soft-mask-b, model v13).
+pub(crate) const STORED_MODEL: &str = "multilingual_semantic_relation_soft_masked_diffusion_z16_v13";
+/// The stored form's count network member; it goes with the count node.
+pub(crate) const STORED_COUNT_NETWORK_FILE: &str = "count_network.json";
+/// State width of a gate group of the stored grid (64 states, 32×32 grid).
+pub(crate) const STORED_GATE_GROUP_WIDTH: usize = 2;
+/// Stored families without a place in the chain head (plan §A5, §B4): the document roots, the
+/// per-state initial gate (no exact map onto group gates), the evidence-span head with its span,
+/// tuple and pair inputs (decision 11), and the duplicate detector (adjacency lives in the chain).
+pub(crate) const DROPPED_FAMILIES: [&str;10] = ["denoiser.root_input.","denoiser.root_output.","denoiser.root_prior.",
+    "denoiser.joint_circuit.gates.0.","denoiser.evidence_","denoiser.span_input.","denoiser.tuple_input.",
+    "denoiser.tuple_hidden.","denoiser.pair_context_input.","duplicate_fact_detector."];
+/// The stored gate grid is the transition grid of the gate head: same width, and after the state
+/// split each group of the new grid holds the copies of one old group (plan §B4), so it is kept
+/// with its parameter ID and Adam state.
+pub(crate) const MOVED_PARAMETERS: [(&str,&str);2] = [
+    ("denoiser.joint_circuit.gates.1.weight","denoiser.gate_head.transition.weight"),
+    ("denoiser.joint_circuit.gates.1.bias","denoiser.gate_head.transition.bias")];
+/// How a stored circuit tensor becomes its chain tensor by state copying (plan §B4).
+#[derive(Debug,Clone,Copy,PartialEq,Eq)]
+pub(crate) enum Split {Initial,Transition,Projection}
+pub(crate) const SPLIT_PARAMETERS: [(&str,&str,Split);7] = [
+    ("denoiser.joint_circuit.initial_log_weights","denoiser.chain_circuit.initial",Split::Initial),
+    ("denoiser.joint_circuit.transition_log_weights","denoiser.chain_circuit.transition",Split::Transition),
+    ("denoiser.joint_circuit.relation_projection.weight","denoiser.chain_circuit.relation_projection.weight",Split::Projection),
+    ("denoiser.joint_circuit.endpoints.0.weight","denoiser.chain_circuit.endpoint_projection.0.weight",Split::Projection),
+    ("denoiser.joint_circuit.endpoints.1.weight","denoiser.chain_circuit.endpoint_projection.1.weight",Split::Projection),
+    ("denoiser.joint_circuit.endpoints.2.weight","denoiser.chain_circuit.endpoint_projection.2.weight",Split::Projection),
+    ("denoiser.joint_circuit.endpoints.3.weight","denoiser.chain_circuit.endpoint_projection.3.weight",Split::Projection)];
+/// Parameters taken from the current model's initialisation: the stop weights (at the hazard of
+/// the measured mean count), the stop and initial gates (zero), and the soft-evidence strength κ
+/// (0, decision 3); each with a new parameter ID and zero Adam state.
+pub(crate) const FRESH_PARAMETERS: [&str;7] = ["denoiser.chain_circuit.stop","denoiser.chain_circuit.stop_initial",
+    "denoiser.gate_head.stop.weight","denoiser.gate_head.stop.bias","denoiser.gate_head.initial.weight",
+    "denoiser.gate_head.initial.bias","denoiser.soft_evidence"];
+/// Config sections whose keys follow the current defaults: keys the current model lacks go, keys
+/// the stored form lacks come at their defaults.
+const CONFIG_SECTIONS: [&str;4] = ["train","train.optimizer","guidance","denoiser"];
 const AVERAGE_FORMAT: &str = "dre-weight-average-1";
 fn weights_error(e: impl ToString) -> BundleError { BundleError::Weights(e.to_string()) }
 fn new_output(source: &Path, target: &Path) -> Result<TemporaryBundle, BundleError> {
@@ -205,213 +220,11 @@ pub fn average_weights(output: &Path, inputs: &[PathBuf]) -> Result<Value, Bundl
     Ok(report)
 }
 
-pub const SOFT_MASKED_CONVERSION_FILE: &str = "soft_masked_conversion.json";
-const SOFT_MASKED_CONVERSION_FORMAT: &str = "dre-soft-masked-conversion-1";
-
-/// Write `target` as `source`'s identity in `section`, recording a change.
-fn set_identity(config:&mut Value,section:Option<&str>,key:&str,target:&str,changes:&mut BTreeMap<String,Value>)->Result<(),BundleError> {
-    let object=match section {Some(section)=>&mut config[section],None=>config};
-    let object=object.as_object_mut().ok_or_else(||invalid("source config section is not an object"))?;
-    let source=object.insert(key.into(),json!(target)).ok_or_else(||invalid(format!("source config has no {key}")))?;
-    if source!=json!(target) { changes.insert(key.into(),json!({"source":source,"target":target})); }
-    Ok(())
-}
-
-/// Copy a stopped native bundle to a new directory in the current soft-masked model (design §D4).
-/// Two stored forms are read through one path:
-/// - the Gaussian form (model v12, the diffusion-basis runs): the noise-level input and the
-///   self-conditioning projections are deleted with their Adam state; the count network keeps
-///   every weight with its three summary input columns and their moments set to zero (their
-///   meaning changes from the Gaussian count field to the count limits of revealed fields);
-/// - the pre-count form (model v11, H043 start-7992): the pre-count step first (the learned
-///   evidence strength and confidence gate are deleted with their Adam state, the count network
-///   is added at H047's feature-free count law, the objective and readout identities are set
-///   with the readout's trajectory count), then the step above (it has no projections).
-///
-/// Both add the soft-mask scalars at the design's initialisation (taken from the current model's
-/// initialisation) with zero Adam moments and a zero local clock, write the current mechanism
-/// identities, drop the Gaussian config keys and manifest identities, and clear the best and
-/// latest validation F1 under the new validation score identity. Every other weight, moment,
-/// local clock, resume value (data cursor, consumed tokens, learning-rate schedule) and member is
-/// copied byte-for-byte; the source is unchanged; the output must load strictly.
-pub fn convert_to_current(source:&Path,target:&Path)->Result<Value,BundleError> {
-    use super::count_network::{COUNT_NETWORK_FILE,CountNetwork,SUMMARY,feature_width};
-    use super::production_checkpoint::{OPTIMIZER_INVENTORY_FILE,RESUME_FILE};
-    let original=closed_bundle(source)?;
-    let source_hash=checksum(&source.join(MANIFEST_FILE))?;
-    let mut value=read_json(&source.join(CONFIG_FILE))?;
-    let source_model=value["model"].as_str().unwrap_or_default().to_owned();
-    let pre_count=match source_model.as_str() {
-        PRE_COUNT_MODEL=>true,GAUSSIAN_MODEL=>false,
-        other=>return Err(invalid(format!("source model {other} is not a stored form ({GAUSSIAN_MODEL} or {PRE_COUNT_MODEL})"))),
-    };
-    if original.ablation_switches.get("model")!=Some(&source_model) { return Err(invalid("source manifest/config model differs")); }
-    let has_count=original.files.iter().any(|file|file.file==COUNT_NETWORK_FILE);
-    if has_count==pre_count { return Err(invalid(format!("source count network member does not match the {source_model} form"))); }
-    // Config: current identities, Gaussian keys out, keys the stored form lacks at their defaults.
-    let mut identities=BTreeMap::new();
-    for (key,target) in [("model",crate::config::TRIPLET_MODEL),("state_policy",crate::config::STATE_POLICY),
-        ("forward_policy",crate::config::FORWARD_POLICY),("reverse_policy",crate::config::REVERSE_POLICY),
-        ("completion_policy",crate::config::COMPLETION_POLICY),("report_policy",crate::config::REPORT_POLICY),
-        ("candidate_selection_policy",crate::config::CANDIDATE_SELECTION_POLICY)] {
-        set_identity(&mut value,None,key,target,&mut identities)?;
-    }
-    set_identity(&mut value,Some("train"),"joint_weighting_policy",crate::config::JOINT_WEIGHTING_POLICY,&mut identities)?;
-    let mut removed_keys=BTreeMap::new();
-    for key in STORED_CONFIG_KEYS {
-        let old=value.as_object_mut().and_then(|object|object.remove(key)).ok_or_else(||invalid(format!("source config has no {key}")))?;
-        removed_keys.insert(key.to_string(),old);
-    }
-    if pre_count {
-        if let Some(offset)=value["guidance"].as_object_mut().and_then(|guidance|guidance.remove("emit_log_odds_offset")) {
-            removed_keys.insert("guidance.emit_log_odds_offset".into(),offset);
-        }
-    }
-    let mut added_keys=BTreeMap::new();
-    for (section,defaults) in [(&["train"][..],serde_json::to_value(crate::config::TrainConfig::new()).map_err(invalid)?),
-        (&["train","optimizer"][..],serde_json::to_value(crate::config::OptimizerConfig::new()).map_err(invalid)?),
-        (&["guidance"][..],serde_json::to_value(crate::config::GuidanceConfig::new()).map_err(invalid)?),
-        (&["denoiser"][..],serde_json::to_value(dre_relations::triplet_head::TripletDenoiserConfig::new()).map_err(invalid)?)] {
-        let name=section.join(".");
-        let object=section.iter().fold(&mut value,|value,key|&mut value[*key]).as_object_mut()
-            .ok_or_else(||invalid(format!("source config has no {name} section")))?;
-        for (key,default) in defaults.as_object().expect("config sections serialize as objects") {
-            if !object.contains_key(key) { object.insert(key.clone(),default.clone());added_keys.insert(format!("{name}.{key}"),default.clone()); }
-        }
-    }
-    let config=RelationExtractorConfig::from_bundle_value(value).map_err(BundleError::Config)?;
-    let denoiser_changed=added_keys.keys().any(|key|key.starts_with("denoiser."));
-    for (key,expected) in ablation_switches(&config) {
-        let changed=identities.contains_key(&key)||key=="selection_policy"||(key=="triplet_denoiser"&&denoiser_changed);
-        if !changed&&original.ablation_switches.get(&key)!=Some(&expected) { return Err(invalid(format!("source manifest/config policy differs: {key}"))); }
-    }
-    let resume=super::checkpoint_bundle::verified_training_resume(source,&original)?;
-    // Weights: stored-only families out, soft-mask scalars in at the current initialisation.
-    let reader=Reader::from_file_exact(source.join(WEIGHTS_FILE)).map_err(weights_error)?;
-    let (metadata,scalars)=(reader.metadata().clone(),reader.scalars().clone());
-    let old=reader.into_tensors().map_err(weights_error)?;
-    let parameters=parameter_map(&old)?;
-    let (retired,absent):(Vec<&str>,&[&str])=if pre_count {(PRE_COUNT_FAMILIES.iter().chain(&TIME_FAMILIES).copied().collect(),&SELF_CONDITIONING)}
-        else {(TIME_FAMILIES.iter().chain(&SELF_CONDITIONING).copied().collect(),&PRE_COUNT_FAMILIES)};
-    if let Some(name)=absent.iter().find(|name|old.iter().any(|tensor|tensor.name==**name)) {
-        return Err(invalid(format!("source has {name}, which the {source_model} form does not")));
-    }
-    let mut removed=BTreeMap::new();
-    for name in &retired {
-        let tensor=old.iter().find(|tensor|tensor.name==*name).ok_or_else(||invalid(format!("source has no {name}")))?;
-        let id=tensor.param_id.ok_or_else(||invalid(format!("{name} is not a parameter")))?;
-        removed.insert(id,(*name,tensor.shape.to_vec()));
-    }
-    let expected=config.init(&burn::prelude::Device::ndarray()).map_err(|error|BundleError::Config(error.to_string()))?
-        .collect(None,None,false);
-    let mut tensors=old.iter().filter(|tensor|!retired.contains(&tensor.name.as_str())).cloned().collect::<Vec<_>>();
-    let retained=tensors.len();
-    let mut used:BTreeSet<_>=parameters.keys().copied().collect();
-    let mut added=Vec::new();
-    for native in expected.iter().filter(|native|!tensors.iter().any(|tensor|tensor.name==native.name)) {
-        if !NEW_FAMILIES.iter().any(|prefix|native.name.starts_with(prefix))||native.param_id.is_none() {
-            return Err(invalid(format!("current model has {}, which the converter does not initialise",native.name)));
-        }
-        let id=loop {let id=ParamId::new().val();if used.insert(id) {break id;}};
-        added.push(bridge::from_data(bridge::to_data(native).map_err(weights_error)?,native.name.clone(),Some(id)));
-    }
-    tensors.extend(added.iter().cloned());
-    if tensors.len()!=expected.len() { return Err(invalid(format!("converted inventory has {} tensors, the current model {}",tensors.len(),expected.len()))); }
-    for native in &expected {
-        let tensor=tensors.iter().find(|tensor|tensor.name==native.name).ok_or_else(||invalid(format!("converted inventory lacks {}",native.name)))?;
-        if tensor.shape!=native.shape || tensor.dtype!=native.dtype || tensor.param_id.is_some()!=native.param_id.is_some() {
-            return Err(invalid(format!("converted inventory differs from the current model for {}",native.name)));
-        }
-    }
-    // Adam: the removed families' state out, zero moments and a zero local clock for the scalars.
-    let optimizer=Reader::from_file_exact(source.join(OPTIMIZER_FILE)).map_err(weights_error)?;
-    let (paths,moment_scalars)=(optimizer.metadata().clone(),optimizer.scalars().clone());
-    let moments=optimizer.into_tensors().map_err(weights_error)?;
-    super::checkpoint_bundle::validate_optimizer_inventory(&old,&moments,&paths,&moment_scalars)?;
-    let maximum=moments.iter().any(|moment|moment.name.ends_with(".momentum.max_moment_2"));
-    let gone=|id:u64|removed.contains_key(&id);
-    let clocks=removed.keys().map(|id|moment_scalars.get(&format!("{id}.momentum.time")).map(|value|usize::try_from(*value).map_err(invalid)).transpose())
-        .collect::<Result<Vec<_>,_>>()?;
-    let mut moments=moments.into_iter().filter(|moment|!moment.param_id.is_some_and(gone)).collect::<Vec<_>>();
-    let mut paths=paths.into_iter().filter(|(path,_)|!path.parse::<u64>().is_ok_and(gone)).collect::<BTreeMap<_,_>>();
-    let mut moment_scalars=moment_scalars.into_iter().filter(|(name,_)|!name.split_once('.').is_some_and(|(prefix,_)|prefix.parse::<u64>().is_ok_and(gone)))
-        .collect::<BTreeMap<_,_>>();
-    for parameter in &added {
-        let id=parameter.param_id.expect("new parameter ID");
-        paths.insert(id.to_string(),parameter.name.clone());
-        moment_scalars.insert(format!("{id}.__rank"),Scalar::from(parameter.shape.len()));
-        moment_scalars.insert(format!("{id}.momentum.time"),Scalar::from(0usize));
-        for field in ["momentum.moment_1","momentum.moment_2","momentum.max_moment_2"] {
-            if field=="momentum.max_moment_2" && !maximum { continue; }
-            let shape=parameter.shape.to_vec();
-            moments.push(bridge::from_data(TensorData::new(vec![0.0_f32;shape.iter().product()],shape)
-                .convert_dtype(parameter.dtype),format!("{id}.{field}"),Some(id)));
-        }
-    }
-    super::checkpoint_bundle::validate_native_optimizer_inventory(&tensors,&moments,&paths,&moment_scalars)?;
-    // Count network: kept with zero summary columns, or added at the feature-free law (pre-count).
-    let network=if pre_count {
-        let mut network=CountNetwork::initial(feature_width(&config),dre_relations::triplet_head::DOCUMENT_STATES,resume.rng_seed);
-        network.provenance=json!({"initialization":network.provenance,"source_manifest_sha256":source_hash,"source_optimizer_steps":original.optimizer_steps});
-        network
-    } else {
-        let mut stored=read_json(&source.join(COUNT_NETWORK_FILE))?;
-        if stored["format"]!=STORED_COUNT_NETWORK_FORMAT { return Err(invalid(format!("source count network format is not {STORED_COUNT_NETWORK_FORMAT}"))); }
-        stored["format"]=json!(super::count_network::COUNT_NETWORK_FORMAT);
-        let mut network:CountNetwork=serde_json::from_value(stored).map_err(invalid)?;
-        network.validate().map_err(invalid)?;
-        let width=network.input_width+1+SUMMARY;
-        for row in 0..network.hidden {for column in network.input_width+1..width {
-            for values in [&mut network.parameters,&mut network.adam_first,&mut network.adam_second] {values[row*width+column]=0.0;}
-        }}
-        network.provenance=json!({"source":network.provenance,"source_format":STORED_COUNT_NETWORK_FORMAT,
-            "conversion":"summary input columns and their Adam moments set to zero (their meaning changes to the count limits of revealed fields); every other value kept"});
-        network
-    };
-    network.validate().map_err(invalid)?;
-    // Resume: the validation scores of the Gaussian model are cleared under the new identity.
-    let mut resume_value=read_json(&source.join(RESUME_FILE))?;
-    let (best,latest)=(resume_value["best_f1"].take(),resume_value["latest_f1"].take());
-    resume_value["selection_score_identity"]=json!(crate::config::SELECTION_POLICY);
-    let temporary=new_output(source,target)?;
-    copy_members(source,&temporary.0,&original,&[CONFIG_FILE,WEIGHTS_FILE,OPTIMIZER_FILE,OPTIMIZER_INVENTORY_FILE,RESUME_FILE,COUNT_NETWORK_FILE])?;
-    network.write(&temporary.0).map_err(invalid)?;
-    write_json(&temporary.0.join(CONFIG_FILE),&config)?;
-    write_json(&temporary.0.join(RESUME_FILE),&resume_value)?;
-    write_pack(&temporary.0.join(WEIGHTS_FILE),tensors,metadata,scalars)?;
-    write_pack(&temporary.0.join(OPTIMIZER_FILE),moments,paths,moment_scalars)?;
-    super::production_checkpoint::write_optimizer_inventory(&temporary.0)?;
-    let report=json!({"format":SOFT_MASKED_CONVERSION_FORMAT,"source_form":source_model,"source_manifest_sha256":source_hash,
-        "source_files":original.files,"optimizer_steps":original.optimizer_steps,"resume_next_step":resume.next_step,
-        "retained_tensors":retained,
-        "removed_parameters":removed.iter().zip(&clocks).map(|((id,(name,shape)),clock)|
-            json!({"name":name,"parameter_id":id,"shape":shape,"adam_local_time":clock})).collect::<Vec<_>>(),
-        "initialized_parameters":tensor_inventory(&added)?,
-        "initialized_values":added.iter().map(|tensor|Ok((tensor.name.clone(),bridge::to_data(tensor).map_err(weights_error)?.iter::<f64>().collect::<Vec<_>>())))
-            .collect::<Result<BTreeMap<_,_>,BundleError>>()?,
-        "initialized_adam":"zero moments, zero local clock",
-        "config":{"identities":identities,"removed_keys":removed_keys,"added_keys":added_keys},
-        "count_network":{"source":if pre_count {"added at H047's feature-free count law"} else {"kept, summary columns zero"},
-            "format":network.format,"input_width":network.input_width,"roots":network.roots,"updates":network.updates},
-        "selection_reset":{"previous_best_f1":best,"previous_latest_f1":latest,"selection_score_identity":crate::config::SELECTION_POLICY},
-        "preservation":"every other weight, Adam moment, local clock, resume value and bundle member copied unchanged; source unchanged",
-        "functional_parity":"not asserted: the Gaussian state and its noise-level input are replaced by revealed fields and the soft mask"});
-    write_json(&temporary.0.join(SOFT_MASKED_CONVERSION_FILE),&report)?;
-    let mut manifest=original.clone();
-    for key in STORED_SWITCHES { manifest.ablation_switches.remove(key); }
-    manifest.ablation_switches.extend(ablation_switches(&config));
-    manifest.ablation_switches.insert("soft_masked_conversion".into(),SOFT_MASKED_CONVERSION_FORMAT.into());
-    update_files(&temporary.0,&mut manifest,&[CONFIG_FILE,WEIGHTS_FILE,OPTIMIZER_FILE,OPTIMIZER_INVENTORY_FILE,RESUME_FILE,
-        COUNT_NETWORK_FILE,SOFT_MASKED_CONVERSION_FILE])?;
-    write_json(&temporary.0.join(MANIFEST_FILE),&manifest)?;
-    unchanged(source,&original,&source_hash)?;
-    closed_bundle(&temporary.0)?;
-    super::checkpoint_bundle::verified_training_resume(&temporary.0,&manifest)?;
-    temporary.sync()?;
-    publish_new_bundle(&temporary.0,target)?;
-    Ok(report)
-}
-
+mod state_copy;
+mod faithful;
+pub use faithful::{FAITHFUL_CONVERSION_FILE,MeanFacts,convert_to_faithful};
+#[cfg(test)]
+pub(crate) use faithful::convert_with_mean_facts;
 #[cfg(test)]
 #[path = "checkpoint_conversion_tests.rs"]
 pub(crate) mod tests;
