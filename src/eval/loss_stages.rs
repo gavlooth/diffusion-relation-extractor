@@ -7,7 +7,6 @@
 use std::collections::{BTreeMap,HashSet};
 use serde::Serialize;
 use serde_json::{Value,json};
-use dre_relations::triplet_head::TRIPLET_STEPS;
 use crate::extract::{Extraction,ExtractionMode};
 use crate::train::production_data::ProductionExample;
 use crate::train::production_loop::gold_likelihood::DocumentGoldLikelihood;
@@ -158,20 +157,20 @@ fn labelled_log_p(rows:&[(&str,usize,f64)])->Value {
 
 pub(super) fn report(documents:&[LossDocument])->Value {
     let mut by_source:BTreeMap<&str,LossStages>=BTreeMap::new();let mut overall=LossStages::default();
-    // D9: the first and the last call's exact log P(labelled facts), the same documents at both.
-    let mut calls:BTreeMap<(usize,&str),Vec<(&str,usize,f64)>>=BTreeMap::new();
+    // D9: the first and the last call's exact log P(labelled facts), the same documents at both;
+    // the last call is the document's final one (block decoding: it varies by document).
+    let mut calls:BTreeMap<(&str,&str),Vec<(&str,usize,f64)>>=BTreeMap::new();
     for document in documents {
         overall.add(&document.stages);
         by_source.entry(document.source.as_str()).or_default().add(&document.stages);
         let Some(likelihood)=document.gold_likelihood.as_ref() else {continue};
-        let measured=|call:usize|likelihood.calls.iter().find(|row|row.call==call).map(|row|row.log_probability);
-        if let (Some(first),Some(last))=(measured(1),measured(TRIPLET_STEPS)) {
-            for (call,value) in [(1,first),(TRIPLET_STEPS,last)] {
-                calls.entry((call,document.source.as_str())).or_default().push((document.id.as_str(),likelihood.labelled_facts,value));
+        if let (Some(first),Some(last))=(likelihood.calls.first().filter(|row|row.call==1),likelihood.calls.last().filter(|row|row.call>1)) {
+            for (at,row) in [("first",first),("last",last)] {
+                calls.entry((at,document.source.as_str())).or_default().push((document.id.as_str(),likelihood.labelled_facts,row.log_probability));
             }
         }
     }
-    let per_call=|call:usize|{
+    let per_call=|call:&str|{
         let rows=calls.iter().filter(|((at,_),_)|*at==call).flat_map(|(_,rows)|rows.iter().copied()).collect::<Vec<_>>();
         json!({"call":call,"overall":labelled_log_p(&rows),
             "by_source":calls.iter().filter(|((at,_),_)|*at==call).map(|((_,source),rows)|(*source,labelled_log_p(rows))).collect::<BTreeMap<_,_>>()})
@@ -184,13 +183,14 @@ pub(super) fn report(documents:&[LossDocument])->Value {
             "labelled_log_p":"proposed mode only, D9: on trajectory 0's first and last actual calls, the exact log P(the labelled facts occur in source order as an ordered subsequence of the chain's document, no known negative present) (plan §A1.7), measured without changing the extraction; the chain's state holds its own drawn values, so this can fall along a correct sampler",
             "widths":"endpoint byte-length buckets 1,2-3,4-7,...,>=1024; pool counts every pooled endpoint, chosen counts final document choices"},
         "overall":overall,"by_source":by_source,
-        "labelled_log_p":{"first_call":per_call(1),"last_call":per_call(TRIPLET_STEPS)},
+        "labelled_log_p":{"first_call":per_call("first"),"last_call":per_call("last")},
         "documents":documents})
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dre_relations::triplet_head::TRIPLET_STEPS;
     use crate::extract::{ExtractionDiagnostics,OutputDiagnostics,RetainedCandidateDiagnostics,RetainedFactDiagnostic};
     use crate::train::production_loop::gold_likelihood::GoldCall;
 

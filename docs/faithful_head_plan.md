@@ -250,10 +250,41 @@ PROVEN: A_{k+1} and 𝒩 are disjoint subsets of F (a labelled fact is not a che
 5. Deferred candidates are reconsidered next step; at the step cap every remaining position is committed.
 6. Commits are absorbing; no extra backbone pass; the output is the final sequence.
 
-**This task.** Per trajectory, per call k = 1..K (K = 12), state = revealed fields (supplied and predicted), hidden fields with soft masks m, and for every revealed predicted field the ψ row held from the last call at which it was hidden.
+**Blocks (S2, READ 2026-11-20).** Quoted:
+- Algorithm 3, "Dependence-adaptive decoding of one block": "1: Current sequence x; active block ℐ; candidate width w; threshold τ > 0; step cap M. 2: for k = 1, …, M do 3: 𝒰 ← {i ∈ ℐ : x^i = [MASK]} 4: if 𝒰 = ∅ then 5: break … 8: if k = M then 9: 𝒮 ← 𝒰 ▷ complete the block 10: else 11: Select a set of candidates 𝒞 …".
+- §5: "We first form proposals for all masked tokens under consideration (e.g., those in the current block for block diffusion)."
+- Table 4 (A.1): block length 32 for LLaDA-1.0, LLaDA-2.0 and Dream, 16 for SDAR-b16. A.1, training: the response predictions "are then divided into 32-token blocks for circuit training".
+- A.3.2, Table 11: "maximum generation length 10,240, block length 32, response-anchored block grids, and EOS-based early stopping". "Consequently, fixing the number of tokens decoded per step does not fix the total number of generated tokens or denoising steps: these also depend on when each generation terminates." "More aggressive parallel decoding can delay EOS prediction, increasing the number of generated blocks."
+- A.3.4, Table 12: "generation length 512, block length 32"; the uniform decoder's overhead is stated for "Any step budget".
+- Budgets are stated as tokens per step: 2, 4, 8, 16 (Tables 1–3, 9, 10, 13), 1–32 for SDAR-b32 (Table 14); with a 32-token block that is 16, 8, 4, 2 steps per block.
+- Earlier blocks are visible context: Algorithm 3 takes the "current sequence x" and decodes only ℐ; A.3.3 (Tolerator baseline): "LLaDA2.0's block causal attention is trained with completed preceding blocks; refining each block before proceeding preserves this structure".
+- Positions after EOS: S2 states only that generation stops (no further blocks); it says nothing about positions of the EOS block after the EOS.
+
+This task, block form (built 2026-11-20, `reverse.rs`):
+- A block is 32 chain positions; position = slot · 5 + field, cut from position 0. 32 is not a multiple of 5, so a block is 6.4 slots and block edges fall inside slots (block 0 = slots 0–5 and fields R, s₀ of slot 6). Literal choice: S2's blocks are fixed position counts on a grid anchored at the response start, whatever the tokens mean (a word can straddle two blocks); whole-slot blocks of 30 or 35 positions would be a number of ours. A 256-slot document is 40 blocks.
+- Active block = the block of the first hidden field in chain order. Candidates and the width come only from its hidden fields; later blocks stay hidden and are marginalised by the joint draw (which runs over the whole chain); earlier blocks are revealed context.
+- End: a revealed ∅ implies every later field (step 8), so once the active block has no hidden field the next block opens only if no revealed ∅ has ended the list; the fields after the end are never candidates. A ∅ that is re-masked reopens the fields it implied and so the next block (test `a_remasked_end_reopens_the_next_block`). NECESSARY ADAPTATION (a set of facts of unknown size): the EOS is the stop of the chain, its block's remaining positions are implied ∅.
+- Re-masking stays over every revealed predicted field of every block (D2: every unsupplied field stays revisable until the last step). A re-masked field of an earlier block makes that block active again with its remaining calls; a block reopened after its M calls completes at its next call. Calls per block are counted per block, so the process ends: non-last calls are at most blocks · (M − 1), and a block's last call re-masks nothing.
+- Calls: `guidance.block_steps` = Algorithm 3's step cap M, one setting. S2's budgets give M = 32 / (tokens per step). Default M = 8 (4 tokens per step, the intermediate budget at which B.5 prefers γ = 0.1). The number of calls per document is not fixed: it is M per block opened, as under S2's EOS stopping (A.3.2).
+- Cost for a 46-fact document (230 positive positions, end at position 230, in block 7, so 8 blocks), at about 15 s per call (Main's figure; the measured one-document seconds are in the BlockDecoding report):
+
+  | reading | calls per block | calls | seconds |
+  |---|---|---|---|
+  | S2, 2 tokens per step | 16 | 128 | 1,920 |
+  | S2, 4 tokens per step (default) | 8 | 64 | 960 |
+  | S2, 8 tokens per step | 4 | 32 | 480 |
+  | S2, 16 tokens per step | 2 | 16 | 240 |
+  | owner's K = 12 applied per block (not an S2 budget; 32/12 ≈ 2.7 tokens per step) | 12 | 96 | 1,440 |
+  | owner's K = 12 per document (the form before blocks) | 1.5 on average | 12 | 180 |
+
+  The end's block may finish before M calls when its ∅ is committed early; a list that never ends opens all 40 blocks (320 calls at M = 8).
+- Noise levels: training corrupts a fraction t ∼ U[0, 1) of the real fields plus the stop. Inside a block the uniform width w_k = ⌈|𝒰| / (M − k + 1)⌉ hides 1, (M − 1)/M, …, 1/M of the block, levels training covers; with K = 12 per document a block got 1–2 calls and r19's call 1 took the whole first draw and its stop (105 fields). Across blocks the state is not one training level: earlier blocks are fully revealed and later ones fully hidden (D6: measure this mismatch, not assumed away).
+- Alternatives kept here, not built: (a) K = 12 calls per document spread over blocks — the block count is unknown before the end is drawn, so no fixed per-block share exists, and at 8 blocks a block gets 1–2 calls; (b) K = 12 per block — our K on another unit, not an S2 budget. The owner chooses M from the one-document numbers (BlockDecoding report, 2026-11-20).
+
+**This task.** Per trajectory, per call k = 1..M of the active block (M = `block_steps`), state = revealed fields (supplied and predicted), hidden fields with soft masks m, and for every revealed predicted field the ψ row held from the last call at which it was hidden.
 1. **Pass.** One network pass on the soft-masked state (S1 Algorithm 2; none at k = 1). Circuit C_k at temperature γ; revealed fields as indicators with this call's ψ (as in training).
 2. **Joint draw.** x̂ ∼ C_k(hidden ∣ revealed), exact forward-filter backward-sample over the whole chain, stop included. FAITHFUL.
-3. **Last call (k = K).** Commit every hidden field from x̂; stop. FAITHFUL (Algorithm 3 lines 8–9).
+3. **Last call of a block (k = M).** Commit every hidden field of the block from x̂ (Algorithm 3 lines 8–9, "complete the block"); the document stops when no field is hidden. FAITHFUL.
 4. **Confidence.** Every hidden field i is scored at its drawn value x̂_i by the log-probability of the event its commit asserts, given the revealed fields and, for a ∅ only, that the list reached its slot (low-confidence rule, Codpula confidence, B.3; GUESS: S2's "confidence" is the probability of the proposed value; at the same γ, D.1: probabilities at the circuit's evidence temperature). ĉ is the drawn count.
    - Positive field at slot j < ĉ: c_i = log C_k(x̂_i ∣ revealed), its exact marginal at the drawn value. It contains log C_k(count > j ∣ revealed): the commit asserts the slot exists and pays for it, free only where a revealed field already makes it certain. Tried and replaced: c_i − log C_k(count > j ∣ revealed) (existence not paid). On r17 (converted-7992, document 16) it took every place for positive fields and committed no ∅, and the drawn count rose call by call 23, 84, 91, 104, 96, 130, 159, 182, 189, 243, 256, 256 (the capacity; gold 46): each commit asserted existence for free and each new draw, conditioned on it, ran on past it.
    - ∅ field at slot j ≥ ĉ: the stop hazard c_i = log C_k(count = ĉ ∣ count ≥ ĉ, revealed). At j = ĉ it is the field's own decision. At j > ĉ the ∅ follows from the stop at ĉ with certainty, so its probability along the chain is hazard(ĉ) · 1: it takes the score of the decision it follows from, ties with the ∅ at ĉ (field order puts ĉ first) and never outranks a positive field the hazard does not outrank.
@@ -267,7 +298,7 @@ PROVEN: A_{k+1} and 𝒩 are disjoint subsets of F (a labelled fact is not a che
 
      so real content was committed almost only at the last call. The hazard form keeps the candidate set (every non-implied hidden field, independent of the drawn values), so the reverse process under random selection still outputs the circuit's joint (T15). Making the stop one candidate was tried and reverted: the candidate set then depended on the drawn count and T15 random-selection total variation rose from 0.0050 to 0.0925.
 5. **Learned re-masking (OWNER REQUIREMENT, 2026-10-19: "Remasking (revision) is learned, not a fixed rule", READ `references/soft_diffusion.md:48`).** For every revealed predicted field f: r_f = log C_k^{(f)}(v_f ∣ revealed ∖ {f}), where C_k^{(f)} is this call's circuit with field f's ψ replaced by its held row. Same quantity and same form as c_i (the probability of a field's value given all other revealed fields, on this call's circuit), so one ranking compares both kinds, and the network never scores a value it was shown. This is the audit's re-adaptation 1. It answers the measured self-confirmation: leave-one-out scores of shown values rose by ≈ 1.5 nats after reveal (READ SoftMaskRestart-state: kept −1.65 → −0.15, re-masked −2.78 → −1.10). A revealed ∅ at slot e (the only revealed ∅ that competes, the lowest): r_f = log C_k(count = e ∣ count ≥ e, revealed ∖ {f}), the stop hazard of step 4, its own stop bound removed and the next-lowest revealed ∅ still bounding. PROVEN: f carries no soft evidence (it is revealed), so hidden in the event its leaf sums to one in every state and the held row and this call's row give the same value.
-6. **Width and places.** w_k = ⌈|hidden| / (K − k + 1)⌉, the uniform width that ends at K. NECESSARY ADAPTATION: S2's w is a swept hyperparameter for a block; here K is fixed by the owner. Places P_k = |revealed predicted| + w_k. Rank revealed-predicted and hidden fields together by score (r_f, c_i) and take the top P_k:
+6. **Width and places.** w_k = ⌈|𝒰| / (M − k + 1)⌉ over the active block's hidden fields 𝒰, the uniform width that completes the block at its M-th call (32 / M tokens per step, S2's budget unit). Before blocks (to 2026-11-20) it was ⌈|hidden| / (K − k + 1)⌉ over all 1,280 fields, about 107 per call; r19 call 1 committed the whole first draw. Places P_k = |revealed predicted| + w_k. Rank revealed-predicted fields (all blocks) and the active block's hidden fields together by score (r_f, c_i) and take the top P_k:
    - revealed predicted outside the top: re-masked (they become hidden; soft-mask row = the m row held from when they were last hidden, READ design §B4 step 5);
    - hidden inside the top: candidates 𝒞.
    - One ranking across field kinds with different support sizes: NECESSARY ADAPTATION (heterogeneous fields). GUESS: it favours relations over endpoints early; logged per kind.
@@ -278,8 +309,8 @@ PROVEN: A_{k+1} and 𝒩 are disjoint subsets of F (a labelled fact is not a che
 
 **Temperature γ.**
 - READ (S2 B.5, Table 17): the best value depends on the budget and is chosen per budget on validation over {0.05, 0.1, 0.3, 0.5}: 0.05 at 2 tokens per step (1/16 of a 32-token block per step), 0.1 at 4 and 8 (1/8, 1/4), 0.5 at 16 (1/2; finer sweep 0.5 / 0.6 / 0.7 gives 11.2 / 11.6 / 11.2%). "τ = 0.1 preferred at the intermediate budgets."
-- Here K = 12 commits about 1/12 of the fields per call, between the 1/16 and 1/8 rows.
-- Value: the paper's procedure, a validation sweep over {0.05, 0.1, 0.3, 0.5} at K = 12, scored by validation F1. Until swept: γ = 0.1, the paper's value for intermediate budgets (B.5). No other value is introduced. The learned alternative is C7.
+- Here M = 8 calls per 32-position block is S2's 4 tokens per step (1/8 of the block per call), the budget of the γ = 0.1 row.
+- Value: the paper's procedure, a validation sweep over {0.05, 0.1, 0.3, 0.5} at the chosen M, scored by validation F1. Until swept: γ = 0.1, the paper's value for intermediate budgets (B.5). No other value is introduced. The learned alternative is C7.
 - γ applies to ψ only, never to π, W or the gates (S2 §5), and only in decoding; training is at 1.
 
 **δ threshold τ_δ.** READ (A.3.4, Table 12): S2 reports five Pareto-front operating points and gives no single value. Swept on validation with γ; C8.

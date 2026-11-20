@@ -1,6 +1,8 @@
 //! T15 (the reverse process against the model) and T16 (one call) on toy document laws that
 //! enumerate every complete document: two slots, relation ∈ {0, 1}, subject start ∈ {0, 1},
-//! the other endpoints fixed at 0, so 1 + 4 + 16 = 21 documents.
+//! the other endpoints fixed at 0, so 1 + 4 + 16 = 21 documents. The toys' ten chain positions
+//! are decoded in blocks of `TOY_BLOCK` positions (three blocks, edges inside both slots), so the
+//! block form is exercised without a toy longer than S2's 32 positions.
 use super::*;
 use dre_relations::chain_circuit::RELATION;
 
@@ -14,7 +16,15 @@ impl Random {
 }
 
 const SLOTS:usize=2;
+/// Calls per block (the step cap M).
 const CALLS:usize=3;
+const TOY_BLOCK:usize=4;
+
+fn fresh()->TrajectoryState {
+    let mut state=TrajectoryState::new(SLOTS,BTreeMap::new());
+    state.block=TOY_BLOCK;
+    state
+}
 
 fn documents()->Vec<DocumentSample> {
     let tuples=(0..4).map(|code|[code&1,code>>1,0,0,0]).collect::<Vec<_>>();
@@ -109,12 +119,19 @@ fn toy(scoring:Scoring,sharpen:f64,seed:u64)->Toy {
     Toy {weights,sharpen,scoring,random:Random(seed^0xA5A5),revealed:0}
 }
 
-/// The output law of the K-call reverse process, by Monte Carlo over `runs` trajectories.
+/// Runs block by block until no field is hidden.
+fn decode(state:&mut TrajectoryState,law:&mut impl CallLaw,steps:usize)->usize {
+    let mut calls=0;
+    while state.active_block().is_some() {reverse_call(state,law,steps).unwrap();calls+=1;}
+    calls
+}
+
+/// The output law of the block-wise reverse process, by Monte Carlo over `runs` trajectories.
 fn output_law(law:&mut Toy,runs:usize)->BTreeMap<Vec<[usize;CHAIN_FIELDS]>,f64> {
     let mut counts=BTreeMap::new();
     for _ in 0..runs {
-        let mut state=TrajectoryState::new(SLOTS,BTreeMap::new());
-        for call in 0..CALLS {reverse_call(&mut state,law,call,CALLS).unwrap();}
+        let mut state=fresh();
+        decode(&mut state,law,CALLS);
         *counts.entry(state.document().unwrap()).or_insert(0.0)+=1.0/runs as f64;
     }
     counts
@@ -149,10 +166,11 @@ fn reverse_process_outputs_the_joint_under_random_selection() {
 
 /// Exact output law when the selection is fixed by the state (field order) and the circuit
 /// depends on the revealed set: the product of the per-call joint conditionals along the order.
-fn ordered_law(law:&Toy,state:&TrajectoryState,call:usize,into:&mut BTreeMap<Vec<[usize;CHAIN_FIELDS]>,f64>,mass:f64) {
-    let hidden=state.hidden();
-    if hidden.is_empty()||call==CALLS {*into.entry(state.document().unwrap()).or_insert(0.0)+=mass;return;}
-    let width=if call+1==CALLS {hidden.len()} else {hidden.len().div_ceil(CALLS-call)};
+fn ordered_law(law:&Toy,state:&TrajectoryState,into:&mut BTreeMap<Vec<[usize;CHAIN_FIELDS]>,f64>,mass:f64) {
+    let Some(block)=state.active_block() else {*into.entry(state.document().unwrap()).or_insert(0.0)+=mass;return;};
+    let hidden=state.hidden().into_iter().filter(|&field|state.block_of(field)==block).collect::<Vec<_>>();
+    let call=state.block_calls.get(&block).copied().unwrap_or(0);
+    let width=if call+1>=CALLS {hidden.len()} else {hidden.len().div_ceil(CALLS-call)};
     let chosen=&hidden[..width];
     let condition=state.condition();
     let documents=documents();
@@ -164,8 +182,9 @@ fn ordered_law(law:&Toy,state:&TrajectoryState,call:usize,into:&mut BTreeMap<Vec
     }
     for (values,p) in groups {
         let mut next=state.clone();
+        *next.block_calls.entry(block).or_insert(0)+=1;
         for (&field,&value) in chosen.iter().zip(&values) {next.revealed.insert(field,value);}
-        ordered_law(law,&next,call+1,into,mass*p);
+        ordered_law(law,&next,into,mass*p);
     }
 }
 
@@ -173,7 +192,7 @@ fn ordered_law(law:&Toy,state:&TrajectoryState,call:usize,into:&mut BTreeMap<Vec
 fn reverse_law_is_the_product_of_per_call_conditionals() {
     let mut law=toy(Scoring::FieldOrder,0.7,5);
     let mut exact=BTreeMap::new();
-    ordered_law(&law,&TrajectoryState::new(SLOTS,BTreeMap::new()),0,&mut exact,1.0);
+    ordered_law(&law,&fresh(),&mut exact,1.0);
     assert!((exact.values().sum::<f64>()-1.0).abs()<1e-12);
     let distance=total_variation(&output_law(&mut law,200_000),&exact);
     assert!(distance<0.01,"total variation {distance}");
@@ -181,13 +200,17 @@ fn reverse_law_is_the_product_of_per_call_conditionals() {
     assert!(total_variation(&exact,&joint(&law))>0.02);
 }
 
-/// A scripted call: a fixed draw, fixed scores and fixed δ; the conditions of revealed ∅ scores
-/// are recorded.
+/// A scripted call: a fixed draw, fixed scores and fixed δ; the fields scored and the conditions
+/// of revealed ∅ scores are recorded.
 struct Scripted {draw:DocumentSample,confidence:BTreeMap<FieldRef,f64>,remask:BTreeMap<FieldRef,f64>,dependence:BTreeMap<FieldRef,f64>,
-    asked:Vec<Vec<FieldRef>>,empty_asked:Vec<(Condition,FieldRef)>}
+    scored:Vec<Vec<FieldRef>>,asked:Vec<Vec<FieldRef>>,empty_asked:Vec<(Condition,FieldRef)>}
+fn scripted(draw:DocumentSample)->Scripted {
+    Scripted{draw,confidence:BTreeMap::new(),remask:BTreeMap::new(),dependence:BTreeMap::new(),scored:Vec::new(),asked:Vec::new(),empty_asked:Vec::new()}
+}
 impl CallLaw for Scripted {
     fn draw(&mut self,_:&Condition)->Result<DocumentSample,String> {Ok(self.draw.clone())}
     fn scores(&mut self,_:&Condition,_:&DocumentSample,hidden:&[FieldRef],revealed:&[FieldRef])->Result<(Vec<f64>,Vec<f64>),String> {
+        self.scored.push(hidden.to_vec());
         Ok((hidden.iter().map(|f|self.confidence.get(f).copied().unwrap_or(-50.0)).collect(),
             revealed.iter().map(|f|self.remask.get(f).copied().unwrap_or(0.0)).collect()))
     }
@@ -202,25 +225,86 @@ impl CallLaw for Scripted {
 }
 fn at(slot:usize,field:usize)->FieldRef {FieldRef{slot,field}}
 
+/// Candidates and the width come only from the active block (S2 Algorithm 3: 𝒰 = the masked
+/// positions of the active block ℐ); a committed ∅ ends the list, so the next block never opens.
+#[test]
+fn candidates_come_from_the_active_block_and_the_end_closes_the_list() {
+    // Eight slots, 40 positions: block 0 = positions 0–31 (slots 0–5 and slot 6 fields 0–1),
+    // block 1 = positions 32–39. The draw stops at slot 3 (position 15, in block 0).
+    let mut state=TrajectoryState::new(8,BTreeMap::new());
+    let mut law=scripted(DocumentSample{count:3,facts:vec![[1;5];3]});
+    let report=reverse_call(&mut state,&mut law,4).unwrap();
+    // 32 hidden in the block, M = 4: w = ⌈32 / 4⌉ = 8 (S2's 8 tokens per step).
+    assert_eq!((report.block,report.block_call,report.hidden,report.width),(0,0,32,8));
+    assert_eq!(law.scored[0].len(),32);
+    assert!(law.scored[0].iter().chain(report.committed.iter().map(|(field,_)|field)).all(|&field|state.block_of(field)==0));
+    // Equal scores: field order. Call 2 commits positions 8–15, the ∅ at slot 3 among them.
+    let report=reverse_call(&mut state,&mut law,4).unwrap();
+    assert_eq!((report.block,report.block_call,report.width,report.empty_commits),(0,1,8,1));
+    assert_eq!(state.stop_bound(),Some(3));
+    assert_eq!(state.active_block(),None);
+    assert_eq!(state.block_calls,BTreeMap::from([(0,2)]));
+    assert_eq!(state.document().unwrap(),vec![[1;5];3]);
+    // Nothing happens once the list is complete.
+    let report=reverse_call(&mut state,&mut law,4).unwrap();
+    assert!(report.committed.is_empty()&&law.scored.len()==2);
+}
+
+/// A re-masked end reopens the fields it implied; once the active block completes without an end,
+/// the next block opens, with slot 6 straddling the block edge.
+#[test]
+fn a_remasked_end_reopens_the_next_block() {
+    let mut state=TrajectoryState::new(8,BTreeMap::new());
+    for slot in 0..3 {for field in 0..CHAIN_FIELDS {state.revealed.insert(at(slot,field),FieldValue::Value(1));}}
+    state.revealed.remove(&at(2,3));
+    state.revealed.remove(&at(2,4));
+    state.revealed.insert(at(3,RELATION),FieldValue::Empty);
+    assert_eq!((state.hidden(),state.active_block()),(vec![at(2,3),at(2,4)],Some(0)));
+    // The draw runs to slot 7 (position 35, block 1); the ∅ scores below the hidden fields.
+    let mut law=scripted(DocumentSample{count:7,facts:vec![[1;5];7]});
+    law.remask.insert(at(3,RELATION),-60.0);
+    // w = ⌈2 / 4⌉ = 1, places = 14 + 1: the ∅ (−60) falls below both hidden fields (−50).
+    let report=reverse_call(&mut state,&mut law,4).unwrap();
+    assert_eq!(report.remasked,vec![at(3,RELATION)]);
+    assert_eq!((report.committed,report.deferred),(vec![(at(2,3),FieldValue::Value(1))],1));
+    assert_eq!(state.stop_bound(),None);
+    assert_eq!(state.active_block(),Some(0));
+    // From here every revealed field outranks the hidden ones (no further re-masking).
+    law.remask.clear();
+    // Block 0 (positions 14–31 hidden) completes at its fourth call; then block 1 opens.
+    while state.active_block()==Some(0) {reverse_call(&mut state,&mut law,4).unwrap();}
+    assert_eq!(state.block_calls,BTreeMap::from([(0,4)]));
+    assert_eq!(state.active_block(),Some(1));
+    assert_eq!(state.hidden(),(2..CHAIN_FIELDS).map(|field|at(6,field)).chain((0..CHAIN_FIELDS).map(|field|at(7,field))).collect::<Vec<_>>());
+    let report=reverse_call(&mut state,&mut law,4).unwrap();
+    assert_eq!((report.block,report.block_call,report.hidden,report.width),(1,0,8,2));
+    // The next call commits slot 6 field 4 and the end at slot 7 (equal scores, field order).
+    assert_eq!(decode(&mut state,&mut law,4),1);
+    assert_eq!(state.document().unwrap(),vec![[1;5];7]);
+    assert_eq!(state.revealed.get(&at(3,RELATION)),Some(&FieldValue::Value(1)));
+}
+
 /// T16: places, re-masking with the held-row scores, deferral by δ, the implied ∅ tail and the
 /// last call committing everything.
 #[test]
 fn one_call_places_remasks_defers_and_implies_the_tail() {
-    // Four slots; slot 0 fully revealed with relation 1, its relation scored low now.
+    // Four slots (20 positions, one block); slot 0 fully revealed with relation 1, its relation
+    // scored low now.
     let mut state=TrajectoryState::new(4,BTreeMap::new());
     for field in 0..CHAIN_FIELDS {state.revealed.insert(at(0,field),FieldValue::Value(1));}
     state.committed_scores.extend((0..CHAIN_FIELDS).map(|field|(at(0,field),-0.5)));
     let draw=DocumentSample{count:2,facts:vec![[1;5],[0,1,1,1,1]]};
-    let mut law=Scripted{draw,confidence:BTreeMap::new(),remask:BTreeMap::new(),dependence:BTreeMap::new(),asked:Vec::new(),empty_asked:Vec::new()};
-    // Hidden: 15 fields; calls = 4 at call 1 (0-based): w = ⌈15 / 3⌉ = 5, places = 5 + 5 = 10.
+    let mut law=scripted(draw);
+    // Hidden: 15 fields; the block's second call of M = 4: w = ⌈15 / 3⌉ = 5, places = 5 + 5 = 10.
+    state.block_calls.insert(0,1);
     law.remask.insert(at(0,RELATION),-9.0);
     for field in 0..CHAIN_FIELDS {law.confidence.insert(at(1,field),-1.0-field as f64*0.1);}
     // Slot 2's relation is ∅ in the draw (count 2) and very confident.
     law.confidence.insert(at(2,RELATION),-0.01);
     law.dependence.insert(at(1,4),5.0);
     law.dependence.insert(at(1,3),4.0);
-    let report=reverse_call(&mut state,&mut law,1,4).unwrap();
-    assert_eq!((report.hidden,report.width,report.revealed),(15,5,5));
+    let report=reverse_call(&mut state,&mut law,4).unwrap();
+    assert_eq!((report.block,report.block_call,report.hidden,report.width,report.revealed),(0,1,15,5,5));
     // Ranking: four kept revealed (0.0) > slot 2 R (−0.01) > slot 1 (−1.0 … −1.4) > slot 0 R (−9).
     assert_eq!(report.remasked,vec![at(0,RELATION)]);
     assert_eq!(report.remasked_positive,1);
@@ -237,8 +321,10 @@ fn one_call_places_remasks_defers_and_implies_the_tail() {
     assert_eq!(state.stop_bound(),Some(2));
     assert!(!state.revealed.contains_key(&at(0,RELATION)));
     assert_eq!(state.remasked_values.get(&at(0,RELATION)),Some(&FieldValue::Value(1)));
-    // Last call: every hidden field takes its drawn value; the re-masked relation returns the same.
-    let report=reverse_call(&mut state,&mut law,3,4).unwrap();
+    // The block's last call: every hidden field takes its drawn value; the re-masked relation
+    // returns the same.
+    state.block_calls.insert(0,3);
+    let report=reverse_call(&mut state,&mut law,4).unwrap();
     assert_eq!(report.committed.len(),2);
     assert_eq!(report.returned_same,1);
     assert_eq!(state.document().unwrap(),vec![[1;5],[0,1,1,1,1]]);
@@ -259,9 +345,9 @@ fn a_revealed_empty_is_scored_without_its_own_bound_and_remasking_reopens_the_ta
     state.revealed.insert(at(1,3),FieldValue::Empty);
     assert_eq!((state.stop_bound(),state.predicted(),state.hidden().len()),(Some(1),vec![at(1,3)],5));
     let draw=DocumentSample{count:1,facts:vec![[1;5]]};
-    let mut law=Scripted{draw,confidence:BTreeMap::new(),remask:BTreeMap::new(),dependence:BTreeMap::new(),asked:Vec::new(),empty_asked:Vec::new()};
+    let mut law=scripted(draw);
     law.remask.insert(at(1,3),-60.0);
-    let report=reverse_call(&mut state,&mut law,0,3).unwrap();
+    let report=reverse_call(&mut state,&mut law,3).unwrap();
     assert_eq!(law.empty_asked,vec![(Condition{values:BTreeMap::new(),stopped_by:Some(2),continues_through:None},at(1,3))]);
     // w = ⌈5 / 3⌉ = 2, places = 1 + 2: three hidden fields (−50) outrank the ∅ (−60).
     assert_eq!(report.remasked,vec![at(1,3)]);
@@ -283,12 +369,12 @@ fn paper_commits(dependence:&[f64],threshold:f64)->usize {
 #[test]
 fn schedule_count_against_the_papers_threshold_form() {
     let mut law=toy(Scoring::Exact,0.0,9);
-    let mut state=TrajectoryState::new(SLOTS,BTreeMap::new());
+    let mut state=fresh();
     let condition=state.condition();
     let draw=law.draw(&condition).unwrap();
-    let hidden=state.hidden();
+    let hidden=state.hidden().into_iter().filter(|&field|state.block_of(field)==0).collect::<Vec<_>>();
     let dependence=law.dependence(&condition,&draw,&hidden).unwrap();
-    let report=reverse_call(&mut state,&mut law,0,CALLS).unwrap();
+    let report=reverse_call(&mut state,&mut law,CALLS).unwrap();
     for threshold in [0.05,0.5,5.0] {
         eprintln!("τ = {threshold}: paper commits {} of {} candidates; the schedule commits {}",
             paper_commits(&dependence,threshold),hidden.len(),report.committed.len());

@@ -618,8 +618,8 @@ pub fn evaluate(options:&Options)->Result<Evaluation,String> {
         "candidate_selection_policy":crate::config::CANDIDATE_SELECTION_POLICY,
         "readout_trajectories":extractor.config.guidance.readout_trajectories,
         "local_attention_radius":dre_attention::LOCAL_ATTENTION_RADIUS,"local_attention_policy":crate::config::LOCAL_ATTENTION_POLICY,
-        "query_policy":{"minimum_slots":256,"long_document_slots":"next_power_of_two(max(256,ceil(tokens/2)))","steps":dre_relations::triplet_head::TRIPLET_STEPS},"cohort":cohort,"modes":modes,
-        "provided_inference":{"kind":"same_triplet_steps_with_supplied_endpoint_inventory","steps":dre_relations::triplet_head::TRIPLET_STEPS,"calibration":"not applied"},
+        "query_policy":{"minimum_slots":256,"long_document_slots":"next_power_of_two(max(256,ceil(tokens/2)))","block_positions":crate::reverse::BLOCK_POSITIONS,"block_steps":extractor.config.guidance.block_steps},"cohort":cohort,"modes":modes,
+        "provided_inference":{"kind":"same_triplet_steps_with_supplied_endpoint_inventory","block_steps":extractor.config.guidance.block_steps,"calibration":"not applied"},
         "bootstrap":{"unit":"canonical record hash clusters preserving repeated referee row exposures","samples":options.bootstrap_samples,"seed":options.bootstrap_seed,
             "method":"deterministic percentile cluster bootstrap; same canonical document draws across modes; slice-local resampling",
             "zero_denominator":"zero; empty slices omitted"},
@@ -741,9 +741,11 @@ mod tests {
             |list|list.split(',').map(|index|index.trim().parse::<usize>().expect("cohort index")).collect());
         let mut measurements=Vec::new();
         // The validation setting: proposed entities, first and last call readouts, gold diagnostics; R=1 and R=4,
-        // or the trajectory counts in DRE_NATIVE54_TRAJECTORIES (comma separated).
+        // or the trajectory counts in DRE_NATIVE54_TRAJECTORIES (comma separated); calls per block
+        // from DRE_NATIVE54_BLOCK_STEPS (else the bundle's setting).
         let trajectory_counts=std::env::var("DRE_NATIVE54_TRAJECTORIES").map_or_else(|_|vec![1,4],
             |list|list.split(',').map(|count|count.trim().parse::<usize>().expect("trajectory count")).collect());
+        if let Ok(steps)=std::env::var("DRE_NATIVE54_BLOCK_STEPS") {extractor.config.guidance.block_steps=steps.trim().parse().expect("calls per block");}
         for trajectories in trajectory_counts{
             extractor.config.guidance.readout_trajectories=trajectories;
             for &index in &representatives{
@@ -753,12 +755,13 @@ mod tests {
                     None,ExtractionMode::ProposedEntities,None).unwrap();
                 dre_core::gpu_device().sync().unwrap();
                 let seconds=started.elapsed().as_secs_f64();
+                let calls=extraction.refinement.steps.len();
                 assert_eq!(extraction.step_readouts.first().unwrap().step,1);
-                assert_eq!(extraction.step_readouts.last().unwrap().step,dre_relations::triplet_head::TRIPLET_STEPS);
-                assert_eq!(extraction.refinement.steps.len(),dre_relations::triplet_head::TRIPLET_STEPS);
+                assert_eq!(extraction.step_readouts.last().unwrap().step,calls);
                 // D9: the exact log P(labelled facts) at the first and the last call of trajectory 0.
-                assert_eq!(likelihood.calls.iter().map(|call|call.call).collect::<Vec<_>>(),[1,dre_relations::triplet_head::TRIPLET_STEPS]);
-                measurements.push(json!({"readout_trajectories":trajectories,"index":index,"id":example.record.id,
+                assert_eq!(likelihood.calls.first().unwrap().call,1);
+                assert_eq!(likelihood.calls.last().unwrap().call,extraction.step_checks.len());
+                measurements.push(json!({"readout_trajectories":trajectories,"block_steps":extractor.config.guidance.block_steps,"calls":calls,"index":index,"id":example.record.id,
                     "record_sha256":example.record.sha256(),"tokens":example.tokenized.len(),"gold":example.gold.len(),
                     "seconds_including_gold_diagnostics":seconds,
                     "metrics":score(example,&extraction,&extractor.config,false).metrics(),

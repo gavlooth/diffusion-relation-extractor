@@ -54,7 +54,7 @@ fn tiny_extractor()->Extractor {
     Extractor::new(config,model,tokenizer,device).unwrap()
 }
 
-/// The provided-entity mode runs the twelve calls end to end (it panicked in the stored head on
+/// The provided-entity mode runs the block-wise calls end to end (it panicked in the stored head on
 /// partial endpoint events with supplied spans): every emitted fact's endpoints are supplied
 /// mentions and every entity is a supplied ID; the proposed mode runs on the same source.
 #[test]
@@ -66,7 +66,7 @@ fn provided_and_proposed_modes_run_the_reverse_process_gpu(){
         EntityMentions{id:"charles".into(),mentions:vec![SpanInput{start_byte:25,end_byte:40}]},
         EntityMentions{id:"london".into(),mentions:vec![SpanInput{start_byte:44,end_byte:50}]}];
     let provided=extractor.extract("doc",text.as_bytes(),&entities).unwrap();
-    assert_eq!(provided.step_checks.len(),TRIPLET_STEPS);
+    assert!(!provided.step_checks.is_empty());
     assert!(provided.step_checks.iter().all(|check|check.source_unchanged&&check.input_ids_unchanged));
     assert!(provided.output.source_text_unchanged);
     let supplied=entities.iter().flat_map(|entity|entity.mentions.iter().map(|span|(span.start_byte,span.end_byte))).collect::<BTreeSet<_>>();
@@ -74,11 +74,42 @@ fn provided_and_proposed_modes_run_the_reverse_process_gpu(){
         for span in [relation.subject_span,relation.object_span] {assert!(supplied.contains(&(span.start(),span.end())));}
     }
     assert!(provided.output.entities.iter().all(|entity|entities.iter().any(|supplied|supplied.id==entity.id)));
-    assert_eq!(provided.refinement.steps.len(),TRIPLET_STEPS);
-    let last=&provided.refinement.steps[TRIPLET_STEPS-1];
-    assert_eq!(last.committed,last.hidden,"the last call commits every hidden field");
+    assert_eq!(provided.refinement.steps.len(),provided.step_checks.len());
+    let last=provided.refinement.steps.last().unwrap();
+    assert!(last.committed>0&&last.committed<=last.hidden,"the last call commits within its block");
     let proposed=extractor.extract_mode("doc",text.as_bytes(),None,ExtractionMode::ProposedEntities).unwrap();
     verify_grounding(&proposed.output,&SourceText::new(text)).unwrap();
+}
+
+/// The soft mask a state gets in extraction equals what training's first pass gives the same
+/// state (production_triplet: `detached_step` at temperature 1, marginals of the state's evidence,
+/// `soft_mask`), whatever the decoding temperature γ: γ acts on the draw, the scores and δ only.
+#[test]
+fn extraction_soft_mask_is_the_training_first_pass_soft_mask_gpu(){
+    let extractor=tiny_extractor();
+    let source=SourceText::new("Ada Lovelace worked with Charles Babbage in London.");
+    let schema=crate::schema_domain::schema_domain(&extractor.config,None).unwrap();
+    let ontology=PreparedExtractionOntology::native(&extractor.config,schema.id()).unwrap();
+    let relations=extractor.model.encode_relations(&extractor.tokenizer,ontology.definitions,&extractor.device).unwrap();
+    let DocumentFrame{plan,context,domains,slots,reference,cache,queries,..}=extractor.document_frame(&source,&ontology).unwrap();
+    let state=MaskedState::hidden(&plan,&domains,&reference,ontology.labels.len(),ontology.no_relation).unwrap();
+    let step=|temperature:f32|extractor.model.denoiser.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,temperature).unwrap();
+    let (decoding,first)=(step(0.1),step(1.0));
+    // Training: the first pass's marginals of the state's own evidence.
+    let condition=state.to_chain_evidence(first.call.documents());
+    let training=first.soft_mask(&first.call.marginals(&condition));
+    // Extraction: the γ call, the extraction form of the same state (nothing revealed).
+    assert_eq!(condition,vec![ChainEvidence::hidden(queries)]);
+    let extraction=decoding.soft_mask(&soft_mask_marginals(&decoding,&ChainEvidence::hidden(queries)));
+    let gap=|a:Tensor<3>,b:Tensor<3>|f64::from((a-b).abs().max().into_scalar::<f32>());
+    for (a,b) in [(extraction.relation.clone(),training.relation.clone()),(extraction.inactive.clone(),training.inactive.clone()),
+        (extraction.entropy.clone(),training.entropy.clone()),(extraction.marginal_relation.clone(),training.marginal_relation.clone())]
+        .into_iter().chain((0..4).map(|field|(extraction.token[field].clone(),training.token[field].clone()))) {
+        assert!(gap(a,b)<1e-5,"the extraction soft mask differs from the first pass's");
+    }
+    // The comparison has power: the marginals at γ = 0.1 give another soft mask.
+    let tempered=decoding.soft_mask(&decoding.call.marginals(&[ChainEvidence::hidden(queries)]));
+    assert!(gap(tempered.entropy,training.entropy)>1e-3);
 }
 
 thread_local! {

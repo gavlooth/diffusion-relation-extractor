@@ -1,10 +1,12 @@
 //! Source-anchored whole-triplet extraction (plan §A4).
 //!
-//! The source bytes are encoded once. Each of R independent trajectories runs the K = 12 reverse
-//! calls of `crate::reverse` on the document chain: one network pass at the trajectory's state,
-//! an exact joint draw at the decoding temperature (on the potentials only), confidence and
-//! held-row leave-one-out ranked together, re-masking, δ ranking of the candidates, commits; the
-//! last call commits every hidden field. A drawn endpoint token takes its boundary from the byte
+//! The source bytes are encoded once. Each of R independent trajectories runs the reverse calls of
+//! `crate::reverse` on the document chain block by block (S2 Algorithm 3: blocks of 32 chain
+//! positions, `block_steps` calls each, until no field is hidden): one network pass at the
+//! trajectory's state, an exact joint draw at the decoding temperature (on the potentials only),
+//! confidence and held-row leave-one-out ranked together, re-masking, δ ranking of the
+//! candidates, commits; a block's last call commits every hidden field of the block. A drawn
+//! endpoint token takes its boundary from the byte
 //! conditional inside the token. The output reads each trajectory's final committed document (S2:
 //! "the output is the final sequence"), pools the canonical facts over the trajectories with
 //! their trajectory frequency, and chooses the set by the exact expected-F1 maximiser over the
@@ -20,7 +22,7 @@ use dre_relations::chain_circuit::{CHAIN_FIELDS,ChainEvidence,ChainSample,ChainU
 use dre_relations::field_state::{FieldReference,MaskedState};
 use dre_relations::relation_domains::RelationDomains;
 use dre_relations::pointer::PointerEndpoint;
-use dre_relations::triplet_head::{TripletDenoiserConfig,TripletStep,TRIPLET_STEPS};
+use dre_relations::triplet_head::{TripletDenoiserConfig,TripletStep};
 use dre_relations::same_entity::{LinkMention,PreparedLinkMentions};
 use dre_text::{ByteSpan,ExtractionOutput,Ontology,SentencePieceTokenizer,SourceText};
 use dre_text::source::sha256;
@@ -453,20 +455,24 @@ impl Extractor {
         let seed=self.config.train.sampling_seed;
         let temperature=self.config.guidance.decoding_temperature as f32;
         drop(encode_phase);
-        let mut step_checks=Vec::with_capacity(TRIPLET_STEPS);
+        let mut step_checks=Vec::new();
         let mut refinement=RefinementDiagnostics{documents:1,steps:Vec::new()};
         let mut gold_likelihood=gold.map(|example|GoldLikelihoodRun::new(&self.config,example,&plan,&context,&reference)).transpose().map_err(output)?;
         let trajectories=self.config.guidance.readout_trajectories;
         let (mut first_documents,mut final_documents)=(Vec::with_capacity(trajectories),Vec::with_capacity(trajectories));
         let mut chain_slots=None;
+        // Calls per block (S2 Algorithm 3's step cap); the document's last call over the trajectories.
+        let steps=self.config.guidance.block_steps;
+        let mut final_call=0;
         for trajectory in 0..trajectories {
             // Independent trajectories keyed by the document and their index.
             let mut bytes=identity.to_vec();bytes.extend_from_slice(&(trajectory as u64).to_le_bytes());bytes.extend_from_slice(&seed.to_le_bytes());
             let mut rng=StdRng::seed_from_u64(u64::from_le_bytes(sha256(&bytes)[..8].try_into().expect("eight hash bytes")));
             let mut state=MaskedState::hidden(&plan,&domains,&reference,labels,ontology.no_relation).map_err(output)?;
             let mut host=TrajectoryState::new(queries,BTreeMap::new());
-            for call in 0..TRIPLET_STEPS {
-                let last=call+1==TRIPLET_STEPS;
+            let mut call=0;
+            // Block by block until no field is hidden: the list is complete or has ended.
+            while host.active_block().is_some() {
                 let call_phase=phase("extract_call");
                 let network_phase=phase("extract_call_network");
                 let step=self.model.denoiser.step(&plan,&slots,&cache,&context,relations,&domains,&state,&reference,temperature).map_err(output)?;
@@ -483,16 +489,14 @@ impl Extractor {
                 let soft=soft_mask_statistics(&step,&state)?;
                 let mut law=ChainLaw{step:&step,reference:&reference,slots:&document.slots,supplied:supplied.as_ref(),
                     held:&held,rng:&mut rng,values:BTreeMap::new()};
-                let marginals_phase=phase("extract_call_marginals");
-                let marginals=(!last).then(||step.call.marginals(&[law.evidence(&host.condition())]));
-                drop(marginals_phase);
+                let evidence=law.evidence(&host.condition());
                 // Test-only: the reveal by the schedule's random marks (decision 8's comparison).
                 #[cfg(test)]
                 let report=if tests::RANDOM_MARKS.with(std::cell::Cell::get) {
-                    reverse_call(&mut host,&mut tests::RandomMarks(&mut law),call,TRIPLET_STEPS)
-                } else {reverse_call(&mut host,&mut law,call,TRIPLET_STEPS)}.map_err(output)?;
+                    reverse_call(&mut host,&mut tests::RandomMarks(&mut law),steps)
+                } else {reverse_call(&mut host,&mut law,steps)}.map_err(output)?;
                 #[cfg(not(test))]
-                let report=reverse_call(&mut host,&mut law,call,TRIPLET_STEPS).map_err(output)?;
+                let report=reverse_call(&mut host,&mut law,steps).map_err(output)?;
                 if call==0 {
                     // The first call's joint draw, read as a document (D9's first-call readout).
                     let drawn=(0..law.values.keys().map(|field|field.slot+1).max().unwrap_or(0)).map(|slot|
@@ -501,6 +505,13 @@ impl Extractor {
                 }
                 let drawn=law.values.keys().map(|field|field.slot+1).max().unwrap_or(0);
                 drop(law);
+                let last=host.active_block().is_none();
+                let marginals_phase=phase("extract_call_marginals");
+                // S1 Algorithm 2: the next soft mask comes from the model's distribution; γ belongs
+                // to the draw, the scores and δ only, so the marginals are at temperature 1, as in
+                // training's first pass (production_triplet `detached_step` at 1.0).
+                let marginals=(!last).then(||soft_mask_marginals(&step,&evidence));
+                drop(marginals_phase);
                 // Network state: this call's held rows and next soft mask, then the commits and
                 // re-masks of the reverse call (a re-masked field gets its held rows back).
                 let record_phase=phase("extract_call_record");
@@ -535,7 +546,9 @@ impl Extractor {
                     strength_sum:previous.relation.strength_sum+soft.relation.strength_sum,entropy_sum:previous.relation.entropy_sum+soft.relation.entropy_sum},
                     endpoint:SoftMaskFamily{fields:previous.endpoint.fields+soft.endpoint.fields,
                     strength_sum:previous.endpoint.strength_sum+soft.endpoint.strength_sum,entropy_sum:previous.endpoint.entropy_sum+soft.endpoint.entropy_sum}};
+                call+=1;
             }
+            final_call=final_call.max(call);
             final_documents.push(host.document().map_err(output)?);
         }
         let chain_slots=chain_slots.ok_or_else(||ExtractError::Output("no call ran".into()))?;
@@ -550,7 +563,7 @@ impl Extractor {
         let final_phase=phase("extract_final_projection");
         let pooled=self.pool(&source,&reference,&chain_slots,&final_documents,ontology,provided)?;
         let (selection,legal)=self.project(&source,&offsets,&h_final,&pooled,provided,facts,&ontology.solver,&mut link_cache)?;
-        if read {readouts.push(step_readout(TRIPLET_STEPS,&pooled,&selection,&legal,&ontology.labels));}
+        if read {readouts.push(step_readout(final_call,&pooled,&selection,&legal,&ontology.labels));}
         let emitted_facts=pooled.inventory.facts.iter().zip(&selection.chosen).filter(|(_,chosen)|**chosen).map(|(fact,_)|fact.clone()).collect::<Vec<_>>();
         let inventory=terminal::inventory(emitted_facts,pooled.inventory.diagnostics);
         let (groups,same_entity_links)=Self::link_final(&inventory.mentions,provided,&link_cache,self.capture_diagnostics)?;
@@ -636,6 +649,13 @@ fn validate_provided(source:&SourceText,provided:Option<&[EntityMentions]>,facts
     }
     if let Some(facts)=facts {if facts.len()!=entities.len()||facts.iter().zip(entities).any(|(fact,entity)|fact.id!=entity.id){return Err(ExtractError::Entity("entity facts must match provided IDs and order".into()));}}
     Ok(())
+}
+
+/// The marginals the next soft mask is built from: the call's circuit at temperature 1, whatever
+/// the decoding temperature (S1 Algorithm 2 takes the soft mask from the model's distribution;
+/// S2 §5 puts γ on sampling), the same as training's first pass at temperature 1.
+fn soft_mask_marginals(step:&TripletStep,evidence:&ChainEvidence)->dre_relations::chain_circuit::FieldMarginals {
+    step.call.at_temperature(1.0).marginals(std::slice::from_ref(evidence))
 }
 
 /// The soft-mask strength λ and the soft mask's entropy of every hidden field with a soft mask at

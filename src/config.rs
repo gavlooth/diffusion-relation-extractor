@@ -144,9 +144,13 @@ pub struct GuidanceConfig {
     /// R independent trajectories run to their final documents; a fact's probability is its
     /// trajectory frequency; R is to be set from measured decision stability.
     #[config(default = 4)]pub readout_trajectories:usize,
-    /// Decoding temperature γ on the potentials only (S2 §5, B.5: 0.1 at intermediate budgets),
-    /// until the validation sweep over {0.05, 0.1, 0.3, 0.5} at K = 12 sets it.
+    /// Decoding temperature γ on the potentials only (S2 §5, B.5: 0.1 at intermediate budgets,
+    /// 4 and 8 tokens per step), until the validation sweep over {0.05, 0.1, 0.3, 0.5} sets it.
     #[config(default = 0.1)]pub decoding_temperature:f64,
+    /// Calls per 32-position decoding block, S2 Algorithm 3's step cap M: S2's budgets of 2, 4,
+    /// 8, 16 tokens per step are 16, 8, 4, 2 calls per block. Default: 4 tokens per step, the
+    /// intermediate budget at which B.5 prefers γ = 0.1.
+    #[config(default = 8)]pub block_steps:usize,
 }
 #[derive(Config,Debug)]
 pub struct TrainConfig {
@@ -267,6 +271,7 @@ impl RelationExtractorConfig {
             return Err(ConfigError::Train("final learning rate fraction must be finite and in [0,1]".into()));
         }
         if self.guidance.readout_trajectories==0{return Err(ConfigError::Train("the readout needs at least one trajectory".into()));}
+        if self.guidance.block_steps==0{return Err(ConfigError::Train("a decoding block needs at least one call".into()));}
         if !self.guidance.decoding_temperature.is_finite()||self.guidance.decoding_temperature<=0.0 {
             return Err(ConfigError::Train("decoding temperature must be finite and positive".into()));
         }

@@ -298,7 +298,7 @@ fn stored_soft_mask(root:&Path)->PathBuf {
     for key in ["gate_groups","mean_facts"] {value["denoiser"].as_object_mut().unwrap().remove(key);}
     value["train"].as_object_mut().unwrap().remove("phase");
     value["train"]["optimizer"].as_object_mut().unwrap().remove("schedule_start");
-    value["guidance"].as_object_mut().unwrap().remove("decoding_temperature");
+    for key in ["decoding_temperature","block_steps"] {value["guidance"].as_object_mut().unwrap().remove(key);}
     write_json(&source.join(CONFIG_FILE),&value).unwrap();
     for key in ["output_total_draws","document_states","matching_proposal_draws"] {manifest.ablation_switches.insert(key.into(),"stored".into());}
     let mut resume=read_json(&source.join(RESUME_FILE)).unwrap();
@@ -336,6 +336,9 @@ fn stored_soft_mask_bundle_converts_by_state_copying_and_loads_strictly() {
     assert_eq!(native.config.reverse_policy,crate::config::REVERSE_POLICY);
     assert_eq!(native.config.denoiser.mean_facts,3.0);
     assert_eq!(native.config.train.optimizer.schedule_start,3);
+    // Guidance keys the stored form lacks come at their defaults (S2's 4 tokens per step, γ = 0.1).
+    assert_eq!((native.config.guidance.block_steps,native.config.guidance.decoding_temperature),(8,0.1));
+    assert_eq!(report["config"]["added_keys"]["guidance.block_steps"],json!(8));
     assert!(["output_total_draws","document_states","matching_proposal_draws"].iter().all(|key|!native.manifest.ablation_switches.contains_key(*key)));
     let config=read_json(&target.join(CONFIG_FILE)).unwrap();
     assert!(STORED_TRAIN_KEYS.iter().all(|key|!config["train"].as_object().unwrap().contains_key(*key)));
