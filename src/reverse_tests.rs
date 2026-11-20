@@ -20,8 +20,10 @@ const SLOTS:usize=2;
 const CALLS:usize=3;
 const TOY_BLOCK:usize=4;
 
-/// The dependence threshold τ at its setting's default.
-fn threshold()->f64 {crate::config::GuidanceConfig::new().dependence_threshold}
+/// The dependence threshold τ at its setting's default (read once: the default config builds the
+/// ontology constraint specs).
+static THRESHOLD:std::sync::LazyLock<f64>=std::sync::LazyLock::new(||crate::config::GuidanceConfig::new().dependence_threshold);
+fn threshold()->f64 {*THRESHOLD}
 
 fn fresh()->TrajectoryState {
     let mut state=TrajectoryState::new(SLOTS,BTreeMap::new());
