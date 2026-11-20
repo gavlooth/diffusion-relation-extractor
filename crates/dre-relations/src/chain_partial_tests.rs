@@ -174,3 +174,72 @@ fn exhaustive_and_subsequence_alternatives_agree_when_every_slot_is_labelled() {
         assert!((p - q).abs() < 4.0 * (2.0 * p * (1.0 - p) / draws as f64).sqrt() + 0.01, "{sequence:?}: {p} vs {q}");
     }
 }
+
+/// Random small cases, several in one call (labelled and exhaustive documents, absent sets,
+/// different fact counts): log P(E) and the law of the alignment with the alternatives
+/// against enumeration. Absent sets are disjoint from the facts and from each other (the
+/// gap row subtracts each once): facts carry relation 1 when a case has absent sets, which
+/// carry relation 2 and one distinct subject pair each.
+#[test]
+fn random_cases_in_one_call_match_enumeration() {
+    use rand::{Rng, SeedableRng, rngs::StdRng};
+    let mut rng = StdRng::seed_from_u64(5);
+    let pairs = [[0, 0], [0, 1], [1, 0], [1, 1]];
+    let random_set = |rng: &mut StdRng, relations: &[usize]| {
+        let mut pick = |all: &[usize]| { let chosen: Vec<usize> = all.iter().copied().filter(|_| rng.random::<f64>() < 0.5).collect();
+            if chosen.is_empty() { vec![all[rng.random_range(0..all.len())]] } else { chosen } };
+        let relations = pick(relations);
+        let subjects = pick(&[0, 1, 2, 3]).into_iter().map(|i| pairs[i]).collect();
+        let objects = pick(&[0, 1, 2, 3]).into_iter().map(|i| pairs[i]).collect();
+        TupleSet { relations, subjects, objects }
+    };
+    for seed in 0..3u64 {
+        let toy = toy(200 + seed, seed % 2 == 0);
+        let (cases, copies) = (4, 150);
+        let call = toy.call_repeated(&device(), cases * copies);
+        let mut facts = Vec::new();
+        let mut absent = Vec::new();
+        let mut exhaustive = Vec::new();
+        let mut exact = Vec::new();
+        for case in 0..cases {
+            let labelled = rng.random_range(0..=3);
+            let is_exhaustive = case == 0;
+            let absent_count = if is_exhaustive { 0 } else { rng.random_range(0..=2) };
+            let fact_relations: &[usize] = if absent_count > 0 { &[1] } else { &[1, 2] };
+            let case_facts: Vec<TupleSet> = (0..labelled).map(|_| random_set(&mut rng, fact_relations)).collect();
+            let case_absent: Vec<TupleSet> = (0..absent_count).map(|j| TupleSet { subjects: vec![pairs[j]], ..random_set(&mut rng, &[2]) }).collect();
+            // (positions, alternatives) → probability, unnormalised.
+            let mut law = std::collections::BTreeMap::new();
+            if is_exhaustive {
+                let hidden = ChainEvidence::hidden(3);
+                for s in toy.sequences().into_iter().filter(|s| s.len() == labelled && s.iter().zip(&case_facts).all(|(t, f)| Toy::holds(f, t))) {
+                    *law.entry(((0..labelled).collect::<Vec<_>>(), s.clone())).or_insert(0.0) += toy.probability(&s) * toy.soft_weight(&s, &hidden);
+                }
+            } else {
+                for (s, positions, p) in toy.subsequence_event(&case_facts, &case_absent) {
+                    let alternatives: Vec<_> = positions.iter().map(|&slot| s[slot]).collect();
+                    *law.entry((positions, alternatives)).or_insert(0.0) += p;
+                }
+            }
+            exact.push(law);
+            for _ in 0..copies { facts.push(case_facts.clone()); absent.push(case_absent.clone()); exhaustive.push(is_exhaustive); }
+        }
+        let uniforms = ChainUniforms::from_seed(17 + seed, call.documents());
+        let draw = call.subsequence(&facts, &absent, &exhaustive, &uniforms);
+        for (case, law) in exact.iter().enumerate() {
+            let total: f64 = law.values().sum();
+            let mut seen = std::collections::BTreeMap::new();
+            for d in case * copies..(case + 1) * copies {
+                let got = draw.log_probability[d];
+                assert!(got == total.ln() || (got - total.ln()).abs() < 2e-4, "seed {seed} case {case}: {got} vs {}", total.ln());
+                if total > 0.0 { *seen.entry((draw.positions[d].clone(), draw.alternatives[d].clone())).or_insert(0.0) += 1.0 / copies as f64; }
+            }
+            for key in law.keys().chain(seen.keys()) {
+                let p = law.get(key).map_or(0.0, |p| p / total);
+                let q = seen.get(key).copied().unwrap_or(0.0);
+                let spread = (p * (1.0 - p) / copies as f64).max(0.0).sqrt();
+                assert!((p - q).abs() < 4.0 * spread + 0.02, "seed {seed} case {case} {key:?}: {p} vs {q}");
+            }
+        }
+    }
+}

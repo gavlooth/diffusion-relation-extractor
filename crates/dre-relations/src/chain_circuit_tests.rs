@@ -358,23 +358,24 @@ fn device_events_marginals_and_flows_match_enumeration_gpu() {
     assert!(host(flows.positive.transition.reshape([16])).iter().all(|v| v.is_finite() && *v >= -1e-4));
 }
 
-/// A random call at production size: S states, Q slots, N + 1 endpoint values.
-fn large_call(device: &Device, states: usize, slots: usize, width: usize, relations: usize) -> ChainCall {
+/// A random call at production size: D documents of Q slots, S states, N + 1 endpoint values.
+fn large_call(device: &Device, documents: usize, states: usize, slots: usize, width: usize, relations: usize) -> ChainCall {
     use burn::tensor::Distribution;
     let groups = 32;
     let normal = |shape: [usize; 3], scale: f64| Tensor::<3>::random(shape, Distribution::Normal(0.0, scale), device);
-    let potentials = std::array::from_fn(|field| normal([1, slots, if field == 0 { relations } else { width }], 2.0));
-    let tables = std::array::from_fn(|field| normal([1, if field == 0 { relations } else { width }, states], 0.5));
+    let potentials = std::array::from_fn(|field| normal([documents, slots, if field == 0 { relations } else { width }], 2.0));
+    let tables = std::array::from_fn(|field| normal([documents, if field == 0 { relations } else { width }, states], 0.5));
     let log_transition = burn::tensor::activation::log_softmax(Tensor::<2>::random([states, states], Distribution::Normal(0.0, 1.0), device), 1);
     ChainCall {
-        documents: vec![ChainDocument { row: 0, slots: (0..slots).collect() }], counts: vec![slots], potentials, tables,
-        gates: Tensor::<4>::random([1, slots, groups, groups], Distribution::Normal(0.0, 0.3), device).exp(),
-        stop_gates: normal([1, slots, states], 0.3),
-        initial_gates: Tensor::zeros([1, states], device), stop_initial_gate: Tensor::zeros([1], device),
+        documents: (0..documents).map(|row| ChainDocument { row, slots: (0..slots).collect() }).collect(), counts: vec![slots; documents],
+        potentials, tables,
+        gates: Tensor::<4>::random([documents, slots, groups, groups], Distribution::Normal(0.0, 0.3), device).exp(),
+        stop_gates: normal([documents, slots, states], 0.3),
+        initial_gates: Tensor::zeros([documents, states], device), stop_initial_gate: Tensor::zeros([documents], device),
         virtual_evidence: None,
         log_initial: Tensor::full([states], -(states as f32).ln(), device), log_transition,
         stop: Tensor::full([states], -3.0, device), stop_initial: Tensor::full([1], -3.0, device),
-        groups, rows: 1, queries: slots, temperature: 1.0,
+        groups, rows: documents, queries: slots, temperature: 1.0,
     }
 }
 
@@ -391,7 +392,7 @@ fn cost_labels(absent: usize) -> (Vec<TupleSet>, Vec<TupleSet>) {
 fn cost_at_1024_states_and_256_slots_gpu() {
     let device = gpu().autodiff();
     let (states, slots, width, relations) = (1024, 256, 513, 100);
-    let mut call = large_call(&device, states, slots, width, relations);
+    let mut call = large_call(&device, 1, states, slots, width, relations);
     call.potentials = call.potentials.map(|p| p.require_grad());
     let mut condition = ChainEvidence::hidden(slots);
     for slot in 0..20 { condition.fields[slot][0] = FieldEvidence::Values(vec![1 + slot % 7]); }
@@ -423,14 +424,46 @@ fn cost_at_1024_states_and_256_slots_gpu() {
         let sample = call.sample(std::slice::from_ref(&condition), &ChainUniforms::from_seed(1, call.documents()));
         eprintln!("drawn count {}", sample.documents[0].count);
     });
-    // labelled_subsequence did not finish within ten minutes at 256 slots: its cost by slot count
-    // and by the number of absent sets, on the same state count.
-    for (slots, absent) in [(16, 0), (16, 20), (32, 20), (64, 20)] {
-        let call = large_call(&device, states, slots, width, relations);
+}
+
+#[cfg(feature = "cuda")]
+fn peak_bytes() -> (u64, u64) {
+    let usage = burn::cubecl::cuda::cuda_memory_usage();
+    (usage.peak_committed_bytes as u64, usage.peak_reserved_bytes as u64)
+}
+
+#[cfg(not(feature = "cuda"))]
+fn peak_bytes() -> (u64, u64) { (0, 0) }
+
+#[cfg(feature = "cuda")]
+fn reset_peak() { burn::cubecl::cuda::reset_cuda_memory_peaks(); }
+
+#[cfg(not(feature = "cuda"))]
+fn reset_peak() {}
+
+/// labelled_subsequence at 1,024 states: by slot count and absent sets, one document and a
+/// batch of 12, cold and warm, with the device's peak memory.
+#[test]
+#[ignore = "CUDA cost check of labelled_subsequence at 1,024 states; requires DRE_TEST_GPU=1"]
+fn subsequence_cost_at_1024_states_gpu() {
+    let device = gpu().autodiff();
+    let (states, width, relations) = (1024, 513, 100);
+    let run = |documents: usize, slots: usize, absent: usize| {
+        let call = large_call(&device, documents, states, slots, width, relations);
         let (facts, absent_sets) = cost_labels(absent);
-        timed(&format!("labelled_subsequence (Q = {slots}, L = 5, {absent} absent)"), &mut || {
-            let draw = call.labelled_subsequence(&[facts.clone()], &[absent_sets.clone()], &ChainUniforms::from_seed(2, call.documents()));
-            assert!(draw.log_probability[0].is_finite());
-        });
-    }
+        let (facts, absent_sets) = (vec![facts; documents], vec![absent_sets; documents]);
+        let uniforms = ChainUniforms::from_seed(2, call.documents());
+        for pass in ["cold", "warm"] {
+            reset_peak();
+            let start = std::time::Instant::now();
+            let draw = call.labelled_subsequence(&facts, &absent_sets, &uniforms);
+            let seconds = start.elapsed().as_secs_f64();
+            let (committed, reserved) = peak_bytes();
+            eprintln!("labelled_subsequence (D = {documents}, Q = {slots}, L = 5, {absent} absent) {pass}: {seconds:.3} s, peak committed {:.1} MB, reserved {:.1} MB, log P {:.4}, positions {:?}",
+                committed as f64 / 1e6, reserved as f64 / 1e6, draw.log_probability[0], draw.positions[0]);
+            assert!(draw.log_probability.iter().all(|p| p.is_finite()));
+        }
+    };
+    for (slots, absent) in [(16, 0), (16, 20), (64, 20), (256, 0), (256, 20)] { run(1, slots, absent); }
+    run(12, 256, 20);
 }

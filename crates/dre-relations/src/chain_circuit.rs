@@ -552,19 +552,27 @@ impl ChainCall {
     }
 
     /// The same call with every tensor detached and on the autodiff backend, so a
-    /// pass differentiates only what it marks (ω for flows, probes for draws).
-    pub(crate) fn lifted(&self) -> Self {
-        let lift3 = |t: &Tensor<3>| t.clone().detach().autodiff();
+    /// pass differentiates only what it marks (ω for flows).
+    pub(crate) fn lifted(&self) -> Self { self.moved(true) }
+
+    /// The same call with every tensor detached and off the autodiff backend.
+    pub(crate) fn without_autodiff(&self) -> Self { self.moved(false) }
+
+    fn moved(&self, autodiff: bool) -> Self {
+        fn lift<const D: usize>(t: &Tensor<D>, autodiff: bool) -> Tensor<D> {
+            if autodiff { t.clone().detach().autodiff() } else { t.clone().detach().inner() }
+        }
+        let lift3 = |t: &Tensor<3>| lift(t, autodiff);
         Self {
             documents: self.documents.clone(), counts: self.counts.clone(),
             potentials: self.potentials.each_ref().map(lift3), tables: self.tables.each_ref().map(lift3),
-            gates: self.gates.clone().detach().autodiff(), stop_gates: lift3(&self.stop_gates),
-            initial_gates: self.initial_gates.clone().detach().autodiff(),
-            stop_initial_gate: self.stop_initial_gate.clone().detach().autodiff(),
+            gates: lift(&self.gates, autodiff), stop_gates: lift3(&self.stop_gates),
+            initial_gates: lift(&self.initial_gates, autodiff),
+            stop_initial_gate: lift(&self.stop_initial_gate, autodiff),
             virtual_evidence: self.virtual_evidence.as_ref().map(|v| VirtualEvidence {
                 values: v.values.each_ref().map(lift3), end: lift3(&v.end) }),
-            log_initial: self.log_initial.clone().detach().autodiff(), log_transition: self.log_transition.clone().detach().autodiff(),
-            stop: self.stop.clone().detach().autodiff(), stop_initial: self.stop_initial.clone().detach().autodiff(),
+            log_initial: lift(&self.log_initial, autodiff), log_transition: lift(&self.log_transition, autodiff),
+            stop: lift(&self.stop, autodiff), stop_initial: lift(&self.stop_initial, autodiff),
             groups: self.groups, rows: self.rows, queries: self.queries, temperature: self.temperature,
         }
     }
