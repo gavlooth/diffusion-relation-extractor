@@ -273,8 +273,11 @@ pub(crate) fn reverse_call(counted:&CountedFrame,sets:&SlotSets,state:&MaskedSta
     draws:&[Vec<(usize,usize)>],keys:&[Vec<u64>],seed:u64,call:usize,source:&SetSource<'_>,remasked:&mut [Vec<Remasked>])
     ->Result<(SlotSets,MaskedState,GpuCandidatePool,Vec<Vec<Reveals>>),String> {
     if call>=TRIPLET_STEPS {return Err("reverse call beyond the schedule".into());}
+    let phase=|name:&'static str|dre_core::profile::component(name,||source.device.clone());
+    let draw_phase=phase("reverse_joint_draw");
     let clean=counted.frame.sample_clean_counted(&sets.reference,draws,keys,&sets.logical_ids,seed,REVERSE_DRAW_PURPOSE+call)?;
-    let mask=counted.soft_mask(sets,state)?;
+    drop(draw_phase);
+    let mask={let _phase=phase("reverse_soft_mask");counted.soft_mask(sets,state)?};
     let known=|owner:usize,field:usize|state.revealed_indices()[owner][field].or(state.supplied_indices()[owner][field]).is_some();
     let mut proposals=vec![[None;5];sets.owners()];
     for (row,document) in sets.documents() {for owner in sets.document_owners(row,document) {
@@ -282,8 +285,10 @@ pub(crate) fn reverse_call(counted:&CountedFrame,sets:&SlotSets,state:&MaskedSta
         for (field,&value) in values.iter().enumerate() {if !known(owner,field) {proposals[owner][field]=Some(value);}}
     }}
     let kappa=counted.inputs.iter().map(|row|row.iter().map(|inputs|inputs.kappa.clone()).collect::<Vec<_>>()).collect::<Vec<_>>();
-    let kept=counted.frame.leave_one_out_log_probabilities(state,&sets.reference,&sets.logical_ids,&kappa)?;
-    let offered=counted.frame.proposal_log_probabilities(state,&sets.reference,&sets.logical_ids,&kappa,&proposals)?;
+    let kept={let _phase=phase("reverse_leave_one_out");
+        counted.frame.leave_one_out_log_probabilities(state,&sets.reference,&sets.logical_ids,&kappa)?};
+    let offered={let _phase=phase("reverse_proposal_scores");
+        counted.frame.proposal_log_probabilities(state,&sets.reference,&sets.logical_ids,&kappa,&proposals)?};
     let mut next_state=state.clone();let mut newly=Vec::new();
     let mut sizes=sets.sizes.clone();let mut beyond=Vec::new();
     let mut reveals=sets.sizes.iter().map(|row|vec![Reveals::default();row.len()]).collect::<Vec<_>>();
@@ -347,13 +352,17 @@ pub(crate) fn reverse_call(counted:&CountedFrame,sets:&SlotSets,state:&MaskedSta
         if let Some((slot,fields))=first {beyond.push((row,document,slot,fields));}
     }
     // δ of the newly revealed fields, read on the same circuit with every chosen field revealed.
+    let dependence_phase=phase("reverse_dependence");
     let joint=counted.frame.leave_one_out_log_probabilities(&next_state,&sets.reference,&sets.logical_ids,&kappa)?;
     for (row,document,owner,field,marginal) in newly {
         let dependence=(joint[owner][field].ok_or("leave-one-out misses a newly revealed field")?-marginal).abs();
         let reveal=&mut reveals[row][document];
         reveal.dependence_fields+=1;reveal.dependence_sum+=dependence;reveal.dependence_max=reveal.dependence_max.max(dependence);
     }
+    drop(dependence_phase);
+    let moved_phase=phase("reverse_moved");
     let (next,state,pool)=sets.moved(source,sizes,&next_state,pool)?;
+    drop(moved_phase);
     let mut state=state.with_soft_mask(next.carried_soft_mask(&mask,sets));
     for (row,document,slot,fields) in beyond {
         let owner=next.owner(row,document,slot).ok_or("the revealed EMPTY slot is outside the next set")?;

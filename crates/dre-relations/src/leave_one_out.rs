@@ -48,8 +48,11 @@ impl TripletStep {
         let owners=state.owners();let no_relation=state.no_relation;
         if logical_ids.len()!=owners {return Err("conditional scores need one logical ID per owner".into());}
         if changes.is_empty() {return Ok((BTreeMap::new(),Vec::new()));}
+        let phase=|name:&'static str|dre_core::profile::component(name,||self.hidden.device());
+        let base_phase=phase("conditional_base");
         let base=self.without_hard_evidence(reference)?;
         let documents=base.count_slots(reference,logical_ids)?;
+        drop(base_phase);
         if kappa.len()!=documents.len()||kappa.iter().zip(&documents).any(|(kappa,documents)|kappa.len()!=documents.len()) {
             return Err("conditional scores need one count law per document".into());
         }
@@ -65,6 +68,7 @@ impl TripletStep {
                 if positive(&values) {let next=groups.len();groups.entry((owner,values)).or_insert(next);}
             }
         }
+        let factors_phase=phase("conditional_factors");
         let roots=base.prepared().root_states();
         let factors=if groups.is_empty() {Vec::new()} else {
             let mut events=vec![(0,[None;5]);groups.len()];
@@ -98,6 +102,8 @@ impl TripletStep {
             inputs.validate()?;
             Ok(inputs.posterior(&CountEvent::unconstrained(capacity)).log_mass)
         };
+        drop(factors_phase);
+        let _masses=phase("conditional_masses");
         let mut all=BTreeMap::new();
         for (row,list) in documents.iter().enumerate() {for document in 0..list.len() {
             let value=mass(row,document,None)?;
