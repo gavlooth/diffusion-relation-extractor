@@ -102,7 +102,7 @@ fn t8_zero_gates_give_w_and_the_block_product_matches_the_materialised_gate() {
     let transfer = Transfer::new(log_w, toy.groups);
     let x = float(vec![0.1, 0.4, 0.3, 0.2], [1, states], &device);
     let unit = Tensor::<3>::ones([1, toy.groups, toy.groups], &device);
-    let plain = host2(transfer.forward(x.clone(), unit.clone(), transfer.normaliser(unit)));
+    let plain = host2(transfer.gated(unit.clone(), transfer.normaliser(unit)).forward(x.clone(), &crate::chain_kernels::Layout::own(1)));
     for to in 0..states {
         let expected: f64 = [0.1, 0.4, 0.3, 0.2].iter().enumerate().map(|(z, x)| x * toy.transition[z][to]).sum();
         assert!((plain[to] - expected).abs() < 1e-6);
@@ -110,9 +110,11 @@ fn t8_zero_gates_give_w_and_the_block_product_matches_the_materialised_gate() {
     // Block-gated product against RowNorm(W ⊙ exp G) materialised by the oracle.
     let gates = float(toy.gates[1].iter().flatten().map(|g| g.exp() as f32).collect(), [1, toy.groups, toy.groups], &device);
     let n = transfer.normaliser(gates.clone());
-    let forward = host2(transfer.forward(x.clone(), gates.clone(), n.clone()));
+    let gated = transfer.gated(gates.clone(), n.clone());
+    let layout = crate::chain_kernels::Layout::own(1);
+    let forward = host2(gated.forward(x.clone(), &layout));
     let y = float(vec![0.5, -0.2, 1.0, 0.3], [1, states], &device);
-    let backward = host2(transfer.backward(y, gates, n));
+    let backward = host2(gated.backward(y, &layout));
     let xs = [0.1, 0.4, 0.3, 0.2];
     let ys = [0.5, -0.2, 1.0, 0.3];
     for z in 0..states {
@@ -180,6 +182,34 @@ fn t7_flows_are_the_gradient_in_log_weights_with_normalisers_held() {
     }
     check(first[0], moved(&toy, &target, &condition, |t, f| t.stop_initial[0] *= f), "slot-0 stop");
     check(first[1], moved(&toy, &target, &condition, |t, f| t.stop_initial[1] *= f), "slot-0 continue");
+}
+
+#[test]
+fn event_nll_backward_reuses_exact_weighted_flows() {
+    let toy = toy(41, true);
+    let device = device().autodiff();
+    let call = toy.call(&device);
+    let mut condition = ChainEvidence::hidden(3);
+    condition.fields[0][0] = values(&[1]);
+    let mut target = ChainEvidence::hidden(3);
+    target.fields[0][1] = values(&[0]);
+    target.fields[1][0] = values(&[2]);
+    let weight = 0.7;
+    let expected = call.flows(std::slice::from_ref(&target), std::slice::from_ref(&condition), &[weight]);
+    let (nll, leaves) = call.event_nll_with_flows(std::slice::from_ref(&target), std::slice::from_ref(&condition));
+    let grads = (nll * weight).sum().backward();
+    let got = leaves.extract(&grads);
+    let close = |actual: Vec<f64>, expected: Vec<f64>| {
+        assert_eq!(actual.len(), expected.len());
+        for (a, b) in actual.into_iter().zip(expected) { assert!((a - b).abs() < 2e-4, "{a} vs {b}"); }
+    };
+    for (a, b) in [(&got.positive, &expected.positive), (&got.negative, &expected.negative)] {
+        close(host(a.initial.clone()), host(b.initial.clone()));
+        close(host2(a.transition.clone()), host2(b.transition.clone()));
+        close(host(a.stop.clone()), host(b.stop.clone()));
+        close(host(a.cont.clone()), host(b.cont.clone()));
+        close(host(a.stop_initial.clone()), host(b.stop_initial.clone()));
+    }
 }
 
 /// A condition with revealed fields in two slots.
@@ -431,43 +461,81 @@ fn cost_labels(absent: usize) -> (Vec<TupleSet>, Vec<TupleSet>) {
     (facts, absent)
 }
 
+/// Training-shaped evidence on one document of `slots` slots: the cost check's labelled facts
+/// at fixed positions with the gap constraint and absent sets, relations of even facts revealed
+/// in the condition, the subject and object starts of every fact revealed in the target.
+fn training_evidence(slots: usize, absent: usize) -> (ChainEvidence, ChainEvidence) {
+    let (facts, absent_sets) = cost_labels(absent);
+    let positions = vec![10, 40, 90, 150, 200];
+    let mut condition = ChainEvidence::hidden(slots);
+    condition.absent = absent_sets;
+    for (k, &slot) in positions.iter().enumerate().step_by(2) { condition.fields[slot][0] = FieldEvidence::Values(facts[k].relations.clone()); }
+    condition.continues_through = Some(positions[4]);
+    let mut target = condition.clone();
+    for (k, &slot) in positions.iter().enumerate() {
+        target.fields[slot][1] = FieldEvidence::Values(vec![facts[k].subjects[0][0]]);
+        target.fields[slot][3] = FieldEvidence::Values(vec![facts[k].objects[0][0]]);
+    }
+    let gap = GapConstraint { facts, positions };
+    condition.gap_constraint = Some(gap.clone());
+    target.gap_constraint = Some(gap);
+    (target, condition)
+}
+
+/// Every circuit query of one training microbatch at 1,024 states × 256 slots for 12 and 25
+/// documents, cold and warm, with the device's peak memory per query.
 #[test]
 #[ignore = "CUDA cost check at 1,024 states × 256 slots; requires DRE_TEST_GPU=1"]
-fn cost_at_1024_states_and_256_slots_gpu() {
+fn training_cost_at_1024_states_and_256_slots_gpu() {
     let device = gpu().autodiff();
     let (states, slots, width, relations) = (1024, 256, 513, 100);
-    let mut call = large_call(&device, 1, states, slots, width, relations);
-    call.potentials = call.potentials.map(|p| p.require_grad());
-    let mut condition = ChainEvidence::hidden(slots);
-    for slot in 0..20 { condition.fields[slot][0] = FieldEvidence::Values(vec![1 + slot % 7]); }
-    let mut target = ChainEvidence::hidden(slots);
-    for slot in 0..20 { target.fields[slot][1] = FieldEvidence::Values(vec![slot]); target.fields[slot][3] = FieldEvidence::Values(vec![slot + 1]); }
-    // Each query runs twice: the first call includes the kernels' compilation, the second is the steady cost.
-    let timed = |label: &str, query: &mut dyn FnMut()| for pass in ["cold", "warm"] {
-        let start = std::time::Instant::now();
-        query();
-        eprintln!("{label} {pass}: {:.3} s", start.elapsed().as_secs_f64());
-    };
-    let nll = || {
-        let nll = call.event_nll(std::slice::from_ref(&target), std::slice::from_ref(&condition));
-        let value = host(nll.clone().detach())[0];
-        assert!(value.is_finite() && value >= -1e-3, "nll {value}");
-        nll
-    };
-    timed("event_nll forward", &mut || { nll(); });
-    timed("event_nll forward and backward", &mut || {
-        let grads = nll().sum().backward();
-        assert!(call.potentials[1].grad(&grads).is_some());
-    });
-    timed("flows", &mut || {
-        let flows = call.flows(std::slice::from_ref(&target), std::slice::from_ref(&condition), &[1.0]);
-        assert!(host(flows.positive.stop.clone()).iter().all(|v| v.is_finite()));
-    });
-    timed("marginals", &mut || assert!(host(call.marginals(std::slice::from_ref(&condition)).stop).iter().sum::<f64>().is_finite()));
-    timed("sample", &mut || {
-        let sample = call.sample(std::slice::from_ref(&condition), &ChainUniforms::from_seed(1, call.documents()));
-        eprintln!("drawn count {}", sample.documents[0].count);
-    });
+    for documents in [12, 25] {
+        let mut call = large_call(&device, documents, states, slots, width, relations);
+        call.potentials = call.potentials.map(|p| p.require_grad());
+        call.gates = call.gates.require_grad();
+        let (target, condition) = training_evidence(slots, 20);
+        let (target, condition) = (vec![target; documents], vec![condition; documents]);
+        let mut plain = ChainEvidence::hidden(slots);
+        for slot in 0..20 { plain.fields[slot][0] = FieldEvidence::Values(vec![1 + slot % 7]); }
+        let plain = vec![plain; documents];
+        let (facts, absent) = cost_labels(20);
+        let (facts, absent) = (vec![facts; documents], vec![absent; documents]);
+        // Each query runs twice: the first includes the kernels' compilation, the second is the steady cost.
+        let timed = |label: &str, query: &mut dyn FnMut()| for pass in ["cold", "warm"] {
+            reset_peak();
+            let start = std::time::Instant::now();
+            query();
+            let seconds = start.elapsed().as_secs_f64();
+            let (committed, _) = peak_bytes();
+            eprintln!("D = {documents} {label} {pass}: {seconds:.3} s, peak {:.1} MB", committed as f64 / 1e6);
+        };
+        let nll = || {
+            let nll = call.event_nll(&target, &condition);
+            assert!(host(nll.clone().detach()).iter().all(|v| v.is_finite() && *v >= -1e-3));
+            nll
+        };
+        timed("event_nll forward", &mut || { nll(); });
+        timed("event_nll forward and backward", &mut || {
+            let grads = nll().sum().backward();
+            assert!(host(call.gates.grad(&grads).expect("gate gradient").sum()).iter().all(|v| v.is_finite()));
+        });
+        timed("event_nll plus flows backward", &mut || {
+            let (nll, leaves) = call.event_nll_with_flows(&target, &condition);
+            let gradients = nll.sum().backward();
+            let flows = leaves.extract(&gradients);
+            assert!(host(flows.positive.transition.clone().sum()).iter().all(|v| v.is_finite()));
+        });
+        timed("flows", &mut || {
+            let flows = call.flows(&target, &condition, &vec![1.0; documents]);
+            assert!(host(flows.positive.transition.clone().sum()).iter().all(|v| v.is_finite()));
+        });
+        timed("marginals", &mut || assert!(host(call.marginals(&plain).stop).iter().sum::<f64>().is_finite()));
+        timed("sample", &mut || { call.sample(&plain, &ChainUniforms::from_seed(1, call.documents())); });
+        timed("subsequence", &mut || {
+            let draw = call.labelled_subsequence(&facts, &absent, &ChainUniforms::from_seed(2, call.documents()));
+            assert!(draw.log_probability.iter().all(|p| p.is_finite()));
+        });
+    }
 }
 
 #[cfg(feature = "cuda")]
@@ -510,4 +578,48 @@ fn subsequence_cost_at_1024_states_gpu() {
     };
     for (slots, absent) in [(16, 0), (16, 20), (64, 20), (256, 0), (256, 20)] { run(1, slots, absent); }
     run(12, 256, 20);
+}
+#[test]
+fn gated_transfer_matches_dense_values_and_gradients() {
+    let device = device().autodiff();
+    let x0 = float((0..16).map(|i| (i as f32 - 7.0) / 9.0).collect(), [2, 2, 4], &device);
+    let w0 = float((0..16).map(|i| (i as f32 + 1.0) / 17.0).collect(), [4, 4], &device);
+    let e0 = float(vec![0.8, 1.2, 0.7, 1.1, 1.3, 0.6, 1.4, 0.9], [2, 2, 2], &device);
+    let loss = |y: Tensor<3>| (y.clone() * y).sum();
+    let x = x0.clone().require_grad(); let w = w0.clone().require_grad(); let e = e0.clone().require_grad();
+    let got = crate::chain_gated::gated_product(x.clone(), w.clone(), e.clone(), false);
+    let grads = loss(got.clone()).backward();
+    let grad_x = x.grad(&grads).unwrap(); let grad_w = w.grad(&grads).unwrap(); let grad_e = e.grad(&grads).unwrap();
+
+    let x = x0.clone().require_grad(); let w = w0.clone().require_grad(); let e = e0.clone().require_grad();
+    let [d, groups, _] = e.dims(); let states = w.dims()[0]; let width = states / groups;
+    let matrix = (w.clone().reshape([1, groups, width, groups, width]).expand([d, groups, width, groups, width])
+        * e.clone().reshape([d, groups, 1, groups, 1]).expand([d, groups, width, groups, width]))
+        .reshape([d, states, states]);
+    let expected = x.clone().matmul(matrix.clone());
+    let reference = loss(expected);
+    let ref_grads = reference.backward();
+    let close = |a: Vec<f64>, b: Vec<f64>| {
+        assert_eq!(a.len(), b.len());
+        for (a, b) in a.into_iter().zip(b) { assert!((a - b).abs() < 1e-5, "{a} vs {b}"); }
+    };
+    close(host(got), host((x0.clone().require_grad().matmul(matrix.detach()))));
+    close(host(grad_x.clone()), host(x.grad(&ref_grads).unwrap()));
+    close(host(grad_w.clone()), host(w.grad(&ref_grads).unwrap()));
+    close(host(grad_e.clone()), host(e.grad(&ref_grads).unwrap()));
+    let plain = Device::ndarray();
+    let xv = host(x0.clone().inner());
+    let wv = host(w0.clone().inner()); let ev = host(e0.clone().inner());
+    let scalar = |w: &[f64], e: &[f64]| {
+        let x = float(xv.iter().map(|&v| v as f32).collect(), [2, 2, 4], &plain);
+        let w = float(w.iter().map(|&v| v as f32).collect(), [4, 4], &plain);
+        let e = float(e.iter().map(|&v| v as f32).collect(), [2, 2, 2], &plain);
+        host(crate::chain_gated::gated_product(x, w, e, false).powi_scalar(2).sum())[0]
+    };
+    let epsilon = 1e-3;
+    let grad_w_values = host(grad_w.clone()); let grad_e_values = host(grad_e.clone());
+    let mut plus = wv.clone(); let mut minus = wv.clone(); plus[3] += epsilon; minus[3] -= epsilon;
+    assert!(((scalar(&plus, &ev) - scalar(&minus, &ev)) / (2.0 * epsilon) - grad_w_values[3]).abs() < 2e-3);
+    plus = ev.clone(); minus = ev.clone(); plus[3] += epsilon; minus[3] -= epsilon;
+    assert!(((scalar(&wv, &plus) - scalar(&wv, &minus)) / (2.0 * epsilon) - grad_e_values[3]).abs() < 2e-3);
 }

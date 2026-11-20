@@ -23,6 +23,29 @@ fn target_variables_count_fields_and_the_extra_variable_cpu() {
     assert_eq!(without, usize::from(has_negatives(&example, &config).unwrap()));
 }
 
+#[test]
+fn absent_products_are_disjoint_from_gold_and_each_other() {
+    let gold = GoldTriplet { label: 3, alternatives: vec![
+        RawAlternative { tokens: [3, 1, 2, 5, 6], bytes: [0; 4] },
+    ]};
+    let sets = vec![
+        TupleSet { relations: vec![3], subjects: vec![[1, 2], [7, 8]], objects: vec![[5, 6], [9, 10]] },
+        TupleSet { relations: vec![3], subjects: vec![[1, 2]], objects: vec![[9, 10], [11, 12]] },
+        TupleSet { relations: vec![4], subjects: vec![[1, 2]], objects: vec![[5, 6]] },
+    ];
+    let result = disjoint_absence(sets, std::slice::from_ref(&gold));
+    let mut seen = BTreeSet::new();
+    for set in &result {
+        assert_eq!(set.relations.len(), 1);
+        assert_eq!(set.subjects.len(), 1);
+        for &object in &set.objects {
+            assert!(seen.insert((set.relations[0], set.subjects[0], object)), "overlapping absent tuple");
+            assert!(!(set.relations[0] == 3 && set.subjects[0] == [1, 2] && object == [5, 6]), "absent intersects fact");
+        }
+    }
+    assert_eq!(seen.len(), 5);
+}
+
 /// The fresh draws are keyed by the document, never by packing: the same document at another
 /// row or with another neighbour draws the same time, coin and masks.
 #[test]

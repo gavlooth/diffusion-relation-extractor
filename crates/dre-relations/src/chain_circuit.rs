@@ -254,6 +254,29 @@ pub struct FlowSet {
 #[derive(Debug, Clone)]
 pub struct ChainFlows { pub positive: FlowSet, pub negative: FlowSet }
 
+/// ω leaves attached to the same condition/joint recursions that produce event NLL.
+pub struct EventFlowLeaves { condition: Intrinsic, joint: Intrinsic }
+
+impl EventFlowLeaves {
+    /// Eq. (9) flows from the NLL backward: condition contributes positively, joint negatively.
+    pub fn extract(&self, grads: &burn::tensor::Gradients) -> ChainFlows {
+        let flow_set = |intrinsic: &Intrinsic, sign: f64| {
+            let device = intrinsic.log_initial.device();
+            let grad1 = |t: &Tensor<1>| t.grad(grads).map(Tensor::inner)
+                .unwrap_or_else(|| Tensor::zeros(t.dims(), &device.clone().inner())) * sign;
+            let grad2 = |t: &Tensor<2>| t.grad(grads).map(Tensor::inner)
+                .unwrap_or_else(|| Tensor::zeros(t.dims(), &device.clone().inner())) * sign;
+            FlowSet {
+                initial: grad1(&intrinsic.log_initial),
+                transition: grad2(&intrinsic.log_transition),
+                stop: grad1(&intrinsic.log_stop), cont: grad1(&intrinsic.log_continue),
+                stop_initial: Tensor::cat(vec![grad1(&intrinsic.log_stop_initial), grad1(&intrinsic.log_continue_initial)], 0),
+            }
+        };
+        ChainFlows { positive: flow_set(&self.joint, -1.0), negative: flow_set(&self.condition, 1.0) }
+    }
+}
+
 /// Exact −log P(E) of the labelled facts as an ordered subsequence avoiding 𝒩
 /// (plan §A1.7), and one posterior draw of the alignment and each fact's alternative.
 #[derive(Debug, Clone)]
@@ -551,6 +574,30 @@ impl ChainCall {
         condition_log - joint_log
     }
 
+    /// Conditional event NLL with detached ω leaves for Eq. (9), sharing both forward
+    /// recursions with its later gradient extraction.
+    pub fn event_nll_with_flows(&self, target: &[ChainEvidence], condition: &[ChainEvidence])
+        -> (Tensor<1>, EventFlowLeaves) {
+        assert_eq!(target.len(), condition.len());
+        let joint: Vec<ChainEvidence> = target.iter().zip(condition).map(|(t, c)| conjunction(t, c)).collect();
+        let tracked = |base: Intrinsic| {
+            let leaf1 = |t: Tensor<1>| t.detach().require_grad();
+            Intrinsic {
+                log_transition: base.log_transition.detach().require_grad(), log_initial: leaf1(base.log_initial),
+                log_stop: leaf1(base.log_stop), log_continue: leaf1(base.log_continue),
+                log_stop_initial: leaf1(base.log_stop_initial), log_continue_initial: leaf1(base.log_continue_initial),
+                fixed: false, fixed_omega: true,
+            }
+        };
+        let condition_intrinsic = tracked(self.intrinsic());
+        let joint_intrinsic = tracked(self.intrinsic());
+        let condition_log = forward(&self.inputs(condition, condition, true), &condition_intrinsic,
+            &self.transfer(&condition_intrinsic), false).log_evidence;
+        let joint_log = forward(&self.inputs(&joint, condition, true), &joint_intrinsic,
+            &self.transfer(&joint_intrinsic), false).log_evidence;
+        (condition_log - joint_log, EventFlowLeaves { condition: condition_intrinsic, joint: joint_intrinsic })
+    }
+
     /// The same call with every tensor detached and on the autodiff backend, so a
     /// pass differentiates only what it marks (ω for flows).
     pub(crate) fn lifted(&self) -> Self { self.moved(true) }
@@ -587,7 +634,7 @@ impl ChainCall {
             log_transition: base.log_transition.detach().require_grad(), log_initial: leaf1(base.log_initial),
             log_stop: leaf1(base.log_stop), log_continue: leaf1(base.log_continue),
             log_stop_initial: leaf1(base.log_stop_initial), log_continue_initial: leaf1(base.log_continue_initial),
-            fixed: true,
+            fixed: true, fixed_omega: false,
         };
         let transfer = lifted.transfer(&intrinsic);
         let log_evidence = forward(&lifted.inputs(evidence, condition, false), &intrinsic, &transfer, false).log_evidence;

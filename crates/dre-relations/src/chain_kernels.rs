@@ -41,13 +41,13 @@ pub(crate) fn renormalise(x: Tensor<2>, scale: Tensor<1>) -> (Tensor<2>, Tensor<
     (x, scale + safe_log(total).reshape([rows]))
 }
 
-/// The shared transition W with per-row Eq. (11) block gates.
+/// The shared transition W with per-document Eq. (11) block gates.
 /// W_i(z,z′) = W(z,z′) E_i[g(z),g(z′)] / n_i(z), n_i(z) = Σ_c E_i[g(z),c] R(z,c),
-/// R(z,c) = Σ_{z′∈c} W(z,z′). Cost per row S² + S·G.
+/// R(z,c) = Σ_{z′∈c} W(z,z′).
 #[derive(Debug, Clone)]
 pub(crate) struct Transfer {
-    /// W rows grouped `[G,b,S]` (probabilities; tracked only in flow passes).
-    blocks: Tensor<3>,
+    /// W `[S,S]` (probabilities; tracked only in flow passes).
+    weights: Tensor<2>,
     /// R `[S,G]`, never tracked: W is trained by Eq. (9), not by gradient.
     row_group: Tensor<2>,
     pub groups: usize,
@@ -61,9 +61,9 @@ impl Transfer {
         assert_eq!(states, columns);
         assert_eq!(states % groups, 0);
         let width = states / groups;
-        let w = log_transition.exp();
-        let row_group = w.clone().detach().reshape([states, groups, width]).sum_dim(2).reshape([states, groups]);
-        Self { blocks: w.reshape([groups, width, states]), row_group, groups, width, states }
+        let weights = log_transition.exp();
+        let row_group = weights.clone().detach().reshape([states, groups, width]).sum_dim(2).reshape([states, groups]);
+        Self { weights, row_group, groups, width, states }
     }
 
     /// n(z) for gates `[N,G,G]` (exp of the log-gates), `[N,S]`.
@@ -74,26 +74,80 @@ impl Transfer {
         (by_state * self.row_group.clone().unsqueeze_dim::<3>(0)).sum_dim(2).reshape([rows, self.states])
     }
 
-    /// E[g, group(z′)] `[N,G,S]`.
-    fn columns(&self, gates: Tensor<3>) -> Tensor<3> {
-        let [rows, groups, _] = gates.dims();
-        gates.unsqueeze_dim::<4>(3).expand([rows, groups, groups, self.width]).reshape([rows, groups, self.states])
+    /// The gated transitions of N documents: gates `[N,G,G]`, their normalisers `[N,S]`.
+    pub fn gated(&self, gates: Tensor<3>, normaliser: Tensor<2>) -> Gated {
+        let [documents, states] = normaliser.dims();
+        Gated { weights: self.weights.clone(), gates, normaliser: normaliser.reshape([documents, 1, states]) }
+    }
+}
+
+
+/// The gated transitions W_d of N documents. Every product over rows assigned to these
+/// documents is one batched matrix product (`chain_gated`); W_d is never kept.
+#[derive(Debug, Clone)]
+pub(crate) struct Gated {
+    weights: Tensor<2>,
+    gates: Tensor<3>,
+    /// n_d `[N,1,S]`.
+    normaliser: Tensor<3>,
+}
+
+impl Gated {
+    pub fn documents(&self) -> usize { self.gates.dims()[0] }
+
+    /// x W_d for each row of x `[rows,S]`, d the row's document under `layout`.
+    pub fn forward(&self, x: Tensor<2>, layout: &Layout) -> Tensor<2> {
+        if layout.rows == 0 { return x; }
+        let u = layout.pad(x) / self.normaliser.clone();
+        layout.unpad(crate::chain_gated::gated_product(u, self.weights.clone(), self.gates.clone(), false))
     }
 
-    /// x W_i, rows `[N,S]`.
-    pub fn forward(&self, x: Tensor<2>, gates: Tensor<3>, normaliser: Tensor<2>) -> Tensor<2> {
-        let [rows, states] = x.dims();
-        let u = (x / normaliser).reshape([rows, self.groups, self.width]).swap_dims(0, 1);
-        let mixed = u.matmul(self.blocks.clone()).swap_dims(0, 1);
-        (mixed * self.columns(gates)).sum_dim(1).reshape([rows, states])
+    /// W_d y for each row of y `[rows,S]`.
+    pub fn backward(&self, y: Tensor<2>, layout: &Layout) -> Tensor<2> {
+        if layout.rows == 0 { return y; }
+        let moved = crate::chain_gated::gated_product(layout.pad(y), self.weights.clone(), self.gates.clone(), true);
+        layout.unpad(moved / self.normaliser.clone())
+    }
+}
+
+/// Rows assigned to documents, padded per document to `[N,P,S]` for one batched product.
+#[derive(Debug, Clone)]
+pub(crate) struct Layout {
+    /// Each row's place d·P + rank in the padded rows; `None` when row d is document d.
+    places: Option<Tensor<1, Int>>,
+    rows: usize,
+    documents: usize,
+    padded: usize,
+}
+
+impl Layout {
+    /// Row d is document d.
+    pub fn own(documents: usize) -> Self { Self { places: None, rows: documents, documents, padded: 1 } }
+
+    /// Row r belongs to document `owners[r]` of `documents`.
+    pub fn new(owners: &[usize], documents: usize, device: &Device) -> Self {
+        if owners.iter().copied().eq(0..documents) { return Self::own(documents); }
+        let mut filled = vec![0usize; documents];
+        let ranks: Vec<usize> = owners.iter().map(|&d| { filled[d] += 1; filled[d] - 1 }).collect();
+        let padded = filled.iter().copied().max().unwrap_or(0);
+        let places = owners.iter().zip(&ranks).map(|(&d, &rank)| i32::try_from(d * padded + rank).expect("row place fits i32")).collect();
+        Self { places: Some(crate::plan::int(places, [owners.len()], device)), rows: owners.len(), documents, padded }
     }
 
-    /// W_i y, rows `[N,S]`.
-    pub fn backward(&self, y: Tensor<2>, gates: Tensor<3>, normaliser: Tensor<2>) -> Tensor<2> {
-        let [rows, states] = y.dims();
-        let weighted = self.columns(gates) * y.unsqueeze_dim::<3>(1);
-        let back = self.blocks.clone().matmul(weighted.permute([1, 2, 0]));
-        back.permute([2, 0, 1]).reshape([rows, states]) / normaliser
+    fn pad(&self, x: Tensor<2>) -> Tensor<3> {
+        let states = x.dims()[1];
+        match &self.places {
+            None => x.reshape([self.documents, 1, states]),
+            Some(places) => Tensor::<2>::zeros([self.documents * self.padded, states], &x.device())
+                .select_assign(0, places.clone(), x, burn::tensor::IndexingUpdateOp::Add)
+                .reshape([self.documents, self.padded, states]),
+        }
+    }
+
+    fn unpad(&self, y: Tensor<3>) -> Tensor<2> {
+        let [_, padded, states] = y.dims();
+        let y = y.reshape([self.documents * padded, states]);
+        match &self.places { None => y, Some(places) => y.select(0, places.clone()) }
     }
 }
 
@@ -108,6 +162,8 @@ pub(crate) struct Intrinsic {
     pub log_stop_initial: Tensor<1>,
     pub log_continue_initial: Tensor<1>,
     pub fixed: bool,
+    /// Keep gates in local normalisers but not the ω leaves used by a combined NLL/flow pass.
+    pub fixed_omega: bool,
 }
 
 impl Intrinsic {
@@ -118,7 +174,7 @@ impl Intrinsic {
             log_transition: log_transition.detach(), log_initial: log_initial.detach(),
             log_stop: log_sigmoid(stop.clone().detach()), log_continue: log_sigmoid(stop.detach().neg()),
             log_stop_initial: log_sigmoid(stop_initial.clone().detach()), log_continue_initial: log_sigmoid(stop_initial.detach().neg()),
-            fixed: false,
+            fixed: false, fixed_omega: false,
         }
     }
 
@@ -127,27 +183,36 @@ impl Intrinsic {
     /// Gated stop and continue logs `[N,S]` for log-gates by state `[N,S]`.
     pub fn stop(&self, gates: Tensor<2>) -> (Tensor<2>, Tensor<2>) {
         let [rows, states] = gates.dims();
-        let stop = self.log_stop.clone().unsqueeze_dim::<2>(0) + gates;
+        let stop = self.log_stop.clone().unsqueeze_dim::<2>(0) + gates.clone();
         let cont = self.log_continue.clone().unsqueeze_dim::<2>(0).expand([rows, states]);
-        let total = self.local(log_add(stop.clone(), cont.clone()).reshape([rows * states])).reshape([rows, states]);
+        let total = if self.fixed_omega {
+            log_add(self.log_stop.clone().detach().unsqueeze_dim::<2>(0) + gates.clone(),
+                self.log_continue.clone().detach().unsqueeze_dim::<2>(0).expand([rows, states]))
+        } else { self.local(log_add(stop.clone(), cont.clone()).reshape([rows * states])).reshape([rows, states]) };
         (stop - total.clone(), cont - total)
     }
 
     /// Gated slot-0 stop and continue logs `[N]` for log-gates `[N]`.
     pub fn stop_initial(&self, gates: Tensor<1>) -> (Tensor<1>, Tensor<1>) {
         let [rows] = gates.dims();
-        let stop = self.log_stop_initial.clone().expand([rows]) + gates;
+        let stop = self.log_stop_initial.clone().expand([rows]) + gates.clone();
         let cont = self.log_continue_initial.clone().expand([rows]);
-        let total = self.local(log_add(stop.clone(), cont.clone()));
+        let total = if self.fixed_omega {
+            log_add(self.log_stop_initial.clone().detach().expand([rows]) + gates.clone(),
+                self.log_continue_initial.clone().detach().expand([rows]))
+        } else { self.local(log_add(stop.clone(), cont.clone())) };
         (stop - total.clone(), cont - total)
     }
 
     /// Gated initial law log ρ′ `[N,S]` for log-gates by state `[N,S]`.
     pub fn initial(&self, gates: Tensor<2>) -> Tensor<2> {
         let [rows, states] = gates.dims();
-        let weights = self.log_initial.clone().unsqueeze_dim::<2>(0) + gates;
+        let weights = self.log_initial.clone().unsqueeze_dim::<2>(0) + gates.clone();
         let shift = finite_shift(weights.clone().detach().max_dim(1));
-        let total = safe_log((weights.clone() - shift.clone()).exp().sum_dim(1)) + shift;
+        let local_weights = if self.fixed_omega {
+            self.log_initial.clone().detach().unsqueeze_dim::<2>(0) + gates
+        } else { weights.clone() };
+        let total = safe_log((local_weights.clone() - shift.clone()).exp().sum_dim(1)) + shift;
         weights - self.local(total.reshape([rows])).reshape([rows, 1]).expand([rows, states])
     }
 }
@@ -244,27 +309,27 @@ pub(crate) fn combine(y: Tensor<2>, scale: Tensor<1>, links: &Links) -> (Tensor<
 }
 
 /// Every row's message after o₁ `[rows,S]` with its scale.
-pub(crate) fn program_rows(program: &SlotProgram, x: Tensor<2>, scale: Tensor<1>, transfer: &Transfer, gates: Tensor<3>,
-    normaliser: Tensor<2>) -> (Tensor<2>, Tensor<1>) {
+pub(crate) fn program_rows(program: &SlotProgram, x: Tensor<2>, scale: Tensor<1>, gated: &Gated) -> (Tensor<2>, Tensor<1>) {
     let device = x.device();
     let rows = program.sources.len();
+    let documents = gated.documents();
     let index = |list: &[usize]| crate::plan::int(list.iter().map(|&d| d as i32).collect(), [list.len()], &device);
-    let (sources, documents) = (index(&program.sources), index(&program.gates));
+    let sources = index(&program.sources);
     let (mut x_rows, mut scale_rows) = (x.select(0, sources.clone()), scale.select(0, sources));
-    let (row_gates, row_normaliser) = (gates.select(0, documents.clone()), normaliser.select(0, documents));
+    let row_layout = Layout::new(&program.gates, documents, &device);
     for (k, segment) in program.segments.iter().enumerate() {
         if k > 0 {
-            (x_rows, scale_rows) = renormalise(transfer.forward(x_rows, row_gates.clone(), row_normaliser.clone()), scale_rows);
+            (x_rows, scale_rows) = renormalise(gated.forward(x_rows, &row_layout), scale_rows);
         }
         let links: Vec<(usize, usize, f32)> = segment.owners.iter().enumerate().map(|(entry, &owner)| (entry, owner, 1.0)).collect();
         let links = Links::new(&links, rows, &device);
         if segment.owners.is_empty() { (x_rows, scale_rows) = combine(x_rows, scale_rows, &links); continue; }
         let entries = index(&segment.owners);
-        let (mut y, mut s) = weigh(x_rows.clone().select(0, entries.clone()), scale_rows.clone().select(0, entries.clone()),
+        let (mut y, mut s) = weigh(x_rows.clone().select(0, entries.clone()), scale_rows.clone().select(0, entries),
             segment.leaves[0].clone());
         if let Some(second) = segment.leaves.get(1) {
-            let (g, n) = (row_gates.clone().select(0, entries.clone()), row_normaliser.clone().select(0, entries));
-            (y, s) = renormalise(transfer.forward(y, g, n), s);
+            let owners: Vec<usize> = segment.owners.iter().map(|&row| program.gates[row]).collect();
+            (y, s) = renormalise(gated.forward(y, &Layout::new(&owners, documents, &device)), s);
             (y, s) = weigh(y, s, second.clone());
         }
         (x_rows, scale_rows) = combine(y, s, &links);
@@ -273,13 +338,12 @@ pub(crate) fn program_rows(program: &SlotProgram, x: Tensor<2>, scale: Tensor<1>
 }
 
 /// One slot of a program: input messages at R to the outputs after o₁.
-pub(crate) fn slot_program(program: &SlotProgram, x: Tensor<2>, scale: Tensor<1>, transfer: &Transfer, gates: Tensor<3>,
-    normaliser: Tensor<2>) -> (Tensor<2>, Tensor<1>) {
+pub(crate) fn slot_program(program: &SlotProgram, x: Tensor<2>, scale: Tensor<1>, gated: &Gated) -> (Tensor<2>, Tensor<1>) {
     if program.sources.is_empty() {
         let (device, states) = (x.device(), x.dims()[1]);
         return (Tensor::zeros([program.outputs, states], &device), Tensor::full([program.outputs], f32::NEG_INFINITY, &device));
     }
-    let (y, s) = program_rows(program, x, scale, transfer, gates, normaliser);
+    let (y, s) = program_rows(program, x, scale, gated);
     let links: Vec<(usize, usize, f32)> = program.targets.iter().enumerate()
         .flat_map(|(row, targets)| targets.iter().map(move |&(target, sign)| (row, target, sign))).collect();
     let device = y.device();
@@ -332,29 +396,26 @@ pub(crate) struct Forward {
 /// every message is retained for backward passes and draws.
 pub(crate) fn forward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &Transfer, keep: bool) -> Forward {
     let (documents, slots) = inputs.dims();
-    let states = transfer.states;
     let normalisers = transfer.normaliser(inputs.gates.clone().reshape([documents * slots, transfer.groups, transfer.groups]))
-        .reshape([documents, slots, states]);
-    let normaliser = |slot: usize| normalisers.clone().slice([0..documents, slot..slot + 1]).reshape([documents, states]);
+        .reshape([documents, slots, transfer.states]);
+    let gated = |slot: usize| transfer.gated(inputs.gate(slot), normalisers.clone().slice([0..documents, slot..slot + 1]).reshape([documents, transfer.states]));
     let (stop0, cont0) = intrinsic.stop_initial(inputs.stop_initial_gate.clone());
     let mut total = stop0.clone() + inputs.boundary_end(0);
     let mut stops = vec![stop0];
     let (mut x, mut scale) = renormalise(intrinsic.initial(inputs.initial_gates.clone()).exp(), cont0);
     let (mut alpha, mut out) = (Vec::new(), Vec::new());
     for slot in 0..slots {
-        let (gates, n) = (inputs.gate(slot), normaliser(slot));
-        if slot > 0 {
-            x = transfer.forward(x, gates.clone(), n.clone());
-            (x, scale) = renormalise(x, scale);
-        }
+        let gated = gated(slot);
+        let layout = Layout::own(documents);
+        if slot > 0 { (x, scale) = renormalise(gated.forward(x, &layout), scale); }
         if let Some(program) = &inputs.programs[slot] {
             assert!(!keep, "per-position messages exist only for plain evidence");
-            (x, scale) = slot_program(program, x, scale, transfer, gates.clone(), n.clone());
+            (x, scale) = slot_program(program, x, scale, &gated);
         } else {
             for field in 0..5 {
                 if keep { alpha.push((x.clone(), scale.clone())); }
                 (x, scale) = weigh(x, scale, inputs.leaf(slot, field));
-                if field < 4 { (x, scale) = renormalise(transfer.forward(x, gates.clone(), n.clone()), scale); }
+                if field < 4 { (x, scale) = renormalise(gated.forward(x, &layout), scale); }
             }
         }
         if keep { out.push((x.clone(), scale.clone())); }
@@ -367,9 +428,7 @@ pub(crate) fn forward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &Tr
     Forward { log_evidence: total, alpha, out, stops }
 }
 
-/// Scaled backward messages: `beta[p]` is the mass of everything after position p
-/// given its state, excluding p's own leaf, so α_p ∘ ℓ_p ∘ β_p is the state posterior
-/// and α_p ∘ β_p the leave-one-out weight of position p.
+/// Scaled backward messages: `beta[p]` is the mass of everything after p given its state.
 pub(crate) fn backward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &Transfer) -> Vec<(Tensor<2>, Tensor<1>)> {
     let (documents, slots) = inputs.dims();
     assert!(inputs.programs.iter().all(Option::is_none), "backward messages exist only for plain evidence");
@@ -377,13 +436,11 @@ pub(crate) fn backward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &T
     let device = inputs.end.device();
     let normalisers = transfer.normaliser(inputs.gates.clone().reshape([documents * slots, transfer.groups, transfer.groups]))
         .reshape([documents, slots, states]);
-    let normaliser = |slot: usize| normalisers.clone().slice([0..documents, slot..slot + 1]).reshape([documents, states]);
+    let gated = |slot: usize| transfer.gated(inputs.gate(slot), normalisers.clone().slice([0..documents, slot..slot + 1]).reshape([documents, states]));
     let mut beta = vec![(Tensor::<2>::zeros([documents, states], &device), Tensor::<1>::zeros([documents], &device)); 5 * slots];
-    // y = ℓ ∘ β of the position after the current one, with its scale; none after the last slot.
     let mut next: Option<(Tensor<2>, Tensor<1>)> = None;
     for slot in (0..slots).rev() {
-        let (gates, n) = (inputs.gate(slot), normaliser(slot));
-        // β at o₁ of this slot: stop at boundary slot + 1, or continue into the next slot's R.
+        let current = gated(slot);
         let (stop, cont) = inputs.stop(intrinsic, slot + 1);
         let end = inputs.boundary_end(slot + 1);
         let (b, s) = match next.take() {
@@ -391,12 +448,13 @@ pub(crate) fn backward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &T
             Some((y, scale_y)) => {
                 let shift = finite_shift(end.clone().max_pair(scale_y.clone()));
                 let stopped = stop.exp() * (end - shift.clone()).exp().reshape([documents, 1]);
-                let carried = cont.exp() * transfer.backward(y, inputs.gate(slot + 1), normaliser(slot + 1))
+                let carried = cont.exp() * gated(slot + 1).backward(y, &Layout::own(documents))
                     * (scale_y - shift.clone()).exp().reshape([documents, 1]);
                 (stopped + carried, shift)
             }
         };
         let (mut b, mut s) = renormalise(b, s);
+        let layout = Layout::own(documents);
         for field in (0..5).rev() {
             beta[5 * slot + field] = (b.clone(), s.clone());
             let leaf = inputs.leaf(slot, field);
@@ -408,7 +466,7 @@ pub(crate) fn backward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &T
                 b = Tensor::zeros([documents, states], &device);
                 s = Tensor::zeros([documents], &device);
             } else {
-                (b, s) = renormalise(transfer.backward(y, gates.clone(), n.clone()), scale_y);
+                (b, s) = renormalise(current.backward(y, &layout), scale_y);
             }
         }
     }

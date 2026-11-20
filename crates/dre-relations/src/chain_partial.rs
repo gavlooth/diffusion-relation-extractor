@@ -5,11 +5,10 @@
 //! The labelled facts A₁ < … < A_L as an ordered subsequence: the counter recursion
 //! (match: M(A_{k+1}) to k + 1; gap: M(F) − M(A_{k+1}) − M(𝒩) at k) as one program for
 //! every slot, its exact log P(E) from the forward messages, and one exact posterior draw
-//! of the alignment (backward from the kept forward messages) and each fact's alternative.
+use crate::chain_kernels::{Gated, Layout, Links, Segment, SlotProgram, Transfer, combine, program_rows, renormalise, weigh};
 use burn::prelude::*;
 
 use crate::chain_circuit::*;
-use crate::chain_kernels::{Links, Segment, SlotProgram, Transfer, combine, program_rows, renormalise, weigh};
 use crate::plan::{boolean, float, int};
 
 /// One leaf of a segment entry: the field leaf of a document's slot as the evidence
@@ -236,16 +235,15 @@ fn log_sum(log_weights: &[f64]) -> f64 {
 /// (k → k + 1), so slot k holds fact k. Rows outside the band k ≤ slot, L − k ≤ count − slot
 /// carry zero mass or never reach the stop, so one program serves every slot.
 struct Counter {
-    row_document: Tensor<1, Int>,
-    /// Per segment (relation, subject pair, object pair): each entry's row.
+    row_layout: Layout,
+    /// Per segment (relation, subject pair, object pair): entry rows and document layouts.
     owner: [Tensor<1, Int>; 3],
+    entry_layout: [Layout; 3],
     /// Relation entries' source counter rows; object entries' target counter rows.
     source: Tensor<1, Int>,
     target: Tensor<1, Int>,
     /// Entries into their rows, per segment.
     into_rows: [Links; 3],
-    /// Object entries into their target counters with the row's sign (forward), relation
-    /// entries into their source counters with the row's sign (adjoint).
     into_targets: Links,
     into_sources: Links,
     /// Entry leaves per field (R, s₀, s₁, o₀, o₁).
@@ -289,9 +287,12 @@ impl Counter {
         let owners = &rows.owners;
         let links = |segment: usize, to: &dyn Fn(usize) -> (usize, f32), outputs: usize| Links::new(&owners[segment].iter().enumerate()
             .map(|(entry, &row)| { let (to, sign) = to(row); (entry, to, sign) }).collect::<Vec<_>>(), outputs, &device);
+        let row_documents = rows.gates.clone();
+        let entry_documents: [Vec<usize>; 3] = std::array::from_fn(|segment| owners[segment].iter().map(|&row| rows.gates[row]).collect());
         Some(Self {
-            row_document: indices(&rows.gates, &device),
+            row_layout: Layout::new(&row_documents, banks[0].potential.dims()[0], &device),
             owner: std::array::from_fn(|segment| indices(&owners[segment], &device)),
+            entry_layout: std::array::from_fn(|segment| Layout::new(&entry_documents[segment], banks[0].potential.dims()[0], &device)),
             source: indices(&owners[0].iter().map(|&row| rows.sources[row]).collect::<Vec<_>>(), &device),
             target: indices(&owners[2].iter().map(|&row| target[row].0).collect::<Vec<_>>(), &device),
             into_rows: std::array::from_fn(|segment| links(segment, &|row| (row, 1.0), count)),
@@ -306,47 +307,37 @@ impl Counter {
     }
 
     /// An endpoint-pair segment's entries: leaf, transfer, leaf (reversed for the adjoint).
-    #[allow(clippy::too_many_arguments)]
-    fn pair(&self, segment: usize, slot: usize, y: Tensor<2>, s: Tensor<1>, transfer: &Transfer, gates: &Tensor<3>,
-        normaliser: &Tensor<2>, adjoint: bool) -> (Tensor<2>, Tensor<1>) {
-        let owner = self.owner[segment].clone();
-        let (g, n) = (gates.clone().select(0, owner.clone()), normaliser.clone().select(0, owner));
+    fn pair(&self, segment: usize, slot: usize, y: Tensor<2>, s: Tensor<1>, gated: &Gated, adjoint: bool) -> (Tensor<2>, Tensor<1>) {
         let fields = [2 * segment - 1, 2 * segment];
         let [first, second] = if adjoint { [fields[1], fields[0]] } else { fields };
         let (y, s) = weigh(y, s, self.leaves[first].at(slot));
-        let moved = if adjoint { transfer.backward(y, g, n) } else { transfer.forward(y, g, n) };
+        let moved = if adjoint { gated.backward(y, &self.entry_layout[segment]) } else { gated.forward(y, &self.entry_layout[segment]) };
         let (y, s) = renormalise(moved, s);
         weigh(y, s, self.leaves[second].at(slot))
     }
 
     /// Counter messages at R of `slot` `[K,S]` to the counter messages after its o₁.
-    fn forward(&self, slot: usize, x: Tensor<2>, scale: Tensor<1>, transfer: &Transfer, gates: &Tensor<3>, normaliser: &Tensor<2>)
-        -> (Tensor<2>, Tensor<1>) {
-        let (gates, normaliser) = (gates.clone().select(0, self.row_document.clone()), normaliser.clone().select(0, self.row_document.clone()));
+    fn forward(&self, slot: usize, x: Tensor<2>, scale: Tensor<1>, gated: &Gated) -> (Tensor<2>, Tensor<1>) {
         let (y, s) = weigh(x.select(0, self.source.clone()), scale.select(0, self.source.clone()), self.leaves[0].at(slot));
         let (mut x, mut scale) = combine(y, s, &self.into_rows[0]);
         for segment in 1..3 {
-            (x, scale) = renormalise(transfer.forward(x, gates.clone(), normaliser.clone()), scale);
+            (x, scale) = renormalise(gated.forward(x, &self.row_layout), scale);
             let owner = self.owner[segment].clone();
-            let (y, s) = self.pair(segment, slot, x.select(0, owner.clone()), scale.select(0, owner), transfer, &gates, &normaliser, false);
+            let (y, s) = self.pair(segment, slot, x.select(0, owner.clone()), scale.select(0, owner), gated, false);
             (x, scale) = combine(y, s, if segment == 1 { &self.into_rows[1] } else { &self.into_targets });
         }
         (x, scale)
     }
 
-    /// The transpose: weights after o₁ of `slot` `[K,S]` to each counter row's weight at R,
-    /// Σ over rows from that counter of sign · M_row y_target. Signs are applied only at
-    /// the counters, where every sum is the mass of an event.
-    fn adjoint(&self, slot: usize, y: Tensor<2>, scale: Tensor<1>, transfer: &Transfer, gates: &Tensor<3>, normaliser: &Tensor<2>)
-        -> (Tensor<2>, Tensor<1>) {
-        let (gates, normaliser) = (gates.clone().select(0, self.row_document.clone()), normaliser.clone().select(0, self.row_document.clone()));
-        let (v, s) = self.pair(2, slot, y.select(0, self.target.clone()), scale.select(0, self.target.clone()), transfer, &gates, &normaliser, true);
+    /// The transpose of one slot's counter program.
+    fn adjoint(&self, slot: usize, y: Tensor<2>, scale: Tensor<1>, gated: &Gated) -> (Tensor<2>, Tensor<1>) {
+        let (v, s) = self.pair(2, slot, y.select(0, self.target.clone()), scale.select(0, self.target.clone()), gated, true);
         let (mut x, mut scale) = combine(v, s, &self.into_rows[2]);
-        (x, scale) = renormalise(transfer.backward(x, gates.clone(), normaliser.clone()), scale);
+        (x, scale) = renormalise(gated.backward(x, &self.row_layout), scale);
         let owner = self.owner[1].clone();
-        let (v, s) = self.pair(1, slot, x.select(0, owner.clone()), scale.select(0, owner), transfer, &gates, &normaliser, true);
+        let (v, s) = self.pair(1, slot, x.select(0, owner.clone()), scale.select(0, owner), gated, true);
         (x, scale) = combine(v, s, &self.into_rows[1]);
-        (x, scale) = renormalise(transfer.backward(x, gates, normaliser), scale);
+        (x, scale) = renormalise(gated.backward(x, &self.row_layout), scale);
         let owner = self.owner[0].clone();
         let (v, s) = weigh(x.select(0, owner.clone()), scale.select(0, owner), self.leaves[0].at(slot));
         combine(v, s, &self.into_sources)
@@ -397,6 +388,7 @@ impl ChainCall {
         let counters = *offsets.last().unwrap();
         let counter_document: Vec<usize> = (0..documents).flat_map(|d| std::iter::repeat_n(d, facts[d].len() + 1)).collect();
         let by_counter = indices(&counter_document, &device);
+        let counter_layout = Layout::new(&counter_document, documents, &device);
         let program = Counter::new(&call.counts, facts, absent, exhaustive, &banks, &inputs.leaves, &offsets);
         let normalisers = transfer.normaliser(inputs.gates.clone().reshape([documents * slots, call.groups, call.groups]))
             .reshape([documents, slots, states]);
@@ -410,11 +402,12 @@ impl ChainCall {
         let (mut messages, mut scales, mut stops, mut conts) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for slot in 0..slots {
             let (gates, n) = (inputs.gate(slot), slot_normaliser(slot));
+            let gated = transfer.gated(gates, n);
             if slot > 0 {
-                (x, scale) = renormalise(transfer.forward(x, gates.clone().select(0, by_counter.clone()), n.clone().select(0, by_counter.clone())), scale);
+                (x, scale) = renormalise(gated.forward(x, &counter_layout), scale);
             }
             let (out, out_scale) = match &program {
-                Some(program) => program.forward(slot, x, scale, &transfer, &gates, &n),
+                Some(program) => program.forward(slot, x, scale, &gated),
                 None => (Tensor::zeros([counters, states], &device), Tensor::full([counters], f32::NEG_INFINITY, &device)),
             };
             let (stop, cont) = inputs.stop(&intrinsic, slot + 1);
@@ -472,9 +465,10 @@ impl ChainCall {
             let mut y = vec![0.0f32; counters * states];
             for &d in &active { let (_, k, z) = current[d].unwrap(); y[(offsets[d] + k) * states + z] = 1.0; }
             let (gates, n) = (inputs.gate(slot), slot_normaliser(slot));
+            let gated = transfer.gated(gates, n);
             let program = program.as_ref().expect("a drawn path crosses a program row");
-            let (g, s) = program.adjoint(slot, float(y, [counters, states], &device), Tensor::zeros([counters], &device), &transfer, &gates, &n);
-            let (g, s) = renormalise(transfer.backward(g, gates.select(0, by_counter.clone()), n.select(0, by_counter.clone())), s);
+            let (g, s) = program.adjoint(slot, float(y, [counters, states], &device), Tensor::zeros([counters], &device), &gated);
+            let (g, s) = renormalise(gated.backward(g, &counter_layout), s);
             let (g, s) = (host(g), host(s));
             for &d in &active {
                 let (_, k, z) = current[d].unwrap();
@@ -525,7 +519,8 @@ impl ChainCall {
                 None => for z in 0..states { start[j * states + z] = initial[d * states + z].exp() as f32; },
             }
         }
-        let x1 = transfer.forward(float(moved, [count, states], &device), job_gates.clone(), job_normaliser.clone())
+        let job_transfer = transfer.gated(job_gates.clone(), job_normaliser.clone());
+        let x1 = job_transfer.forward(float(moved, [count, states], &device), &crate::chain_kernels::Layout::own(count))
             + float(start, [count, states], &device);
         let hidden: Vec<ChainEvidence> = self.counts.iter().map(|&n| ChainEvidence::hidden(n)).collect();
         let choose = |options: Vec<Vec<TupleSet>>, step: usize| -> Vec<usize> {
@@ -541,7 +536,7 @@ impl ChainCall {
                 }
             }
             let program = rows.program(owners.len());
-            let (y, s) = program_rows(&program, x1.clone(), Tensor::zeros([count], &device), transfer, job_gates.clone(), job_normaliser.clone());
+            let (y, s) = program_rows(&program, x1.clone(), Tensor::zeros([count], &device), &job_transfer);
             let (y, s) = (host(y), host(s));
             let weights: Vec<f64> = owners.iter().enumerate().map(|(r, &j)| y[r * states + jobs[j].1.end].ln() + s[r]).collect();
             let mut first = 0;

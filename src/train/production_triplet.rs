@@ -167,6 +167,32 @@ fn scored_intervals(tokens: usize, max_width: usize) -> usize {
     (0..tokens).map(|start| max_width.min(tokens - start)).sum()
 }
 
+/// Convert products to a disjoint union, removing exactly the tuples in the gold products.
+/// Singleton (label, subject) axes partition sets from one another; object alternatives are
+/// unioned within that partition, so overlapping source judgements never subtract twice.
+fn disjoint_absence(sets: Vec<TupleSet>, gold: &[GoldTriplet]) -> Vec<TupleSet> {
+    let mut objects = BTreeMap::<(usize, [usize; 2]), BTreeSet<[usize; 2]>>::new();
+    for set in sets {
+        for &relation in &set.relations {
+            for &subject in &set.subjects {
+                objects.entry((relation, subject)).or_default().extend(set.objects.iter().copied());
+            }
+        }
+    }
+    for fact in gold {
+        let set = fact.tuple_set();
+        let removed = set.objects.into_iter().collect::<BTreeSet<_>>();
+        for subject in set.subjects {
+            if let Some(values) = objects.get_mut(&(fact.label, subject)) {
+                values.retain(|object| !removed.contains(object));
+            }
+        }
+    }
+    objects.into_iter().filter_map(|((relation, subject), objects)| (!objects.is_empty()).then_some(TupleSet {
+        relations: vec![relation], subjects: vec![subject], objects: objects.into_iter().collect(),
+    })).collect()
+}
+
 /// Known false tuples of a partial document as chain tuple sets, never overlapping a labelled
 /// fact: source judgements of annotated entity pairs (unambiguous mentions only) as
 /// relation × subject pairs × object pairs, and checked negatives by raw span.
@@ -203,17 +229,7 @@ fn absent_sets(example: &ProductionExample, config: &RelationExtractorConfig, co
             sets.push(TupleSet { relations: vec![label], subjects: token_pairs(start, end).into_iter().collect(), objects: objects.into_iter().collect() });
         }
     }
-    // 𝒩 and every labelled fact are disjoint (plan §A1.7): a negative's subject pairs that meet a
-    // fact of its relation whose object pairs it also meets are dropped.
-    for set in &mut sets {
-        for fact in gold.iter().map(GoldTriplet::tuple_set).filter(|fact| fact.relations == set.relations) {
-            if set.objects.iter().any(|pair| fact.objects.contains(pair)) {
-                set.subjects.retain(|pair| !fact.subjects.contains(pair));
-            }
-        }
-    }
-    sets.retain(|set| !set.subjects.is_empty() && !set.objects.is_empty());
-    Ok(sets)
+    Ok(disjoint_absence(sets, gold))
 }
 
 fn source_key(example: &ProductionExample, step: usize, occurrence: usize, seed: u64) -> u64 {
@@ -481,7 +497,10 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     let attached = { let _phase = profile::phase("denoising_pass.head", || device.clone());
         model.denoiser.step(&training.plan, &training.slots, &cache, &training.context, &relations, &training.domains, &query_state, &reference, 1.0)? };
     if attached.call.documents() != chain_documents.as_slice() { return Err("the attached call reads other chain documents".into()); }
-    let nll = attached.call.event_nll(&target, &condition);
+    let (nll, event_flow_leaves) = if device.is_autodiff() {
+        let (nll, leaves) = attached.call.event_nll_with_flows(&target, &condition);
+        (nll, Some(leaves))
+    } else { (attached.call.event_nll(&target, &condition), None) };
     // Byte factors of the hidden target endpoint fields: ψ(t, b) = ψ(t)·P(b | t).
     let mut points = Vec::new(); let mut point_documents = Vec::new();
     for (position, draw) in draws.iter().enumerate() {
@@ -505,10 +524,6 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     let weight_tensor = Tensor::<1>::from_floats(weights.iter().map(|&w| w as f32).collect::<Vec<_>>().as_slice(), device);
     let document_nll = nll + byte_nll.clone();
     let eq7 = (document_nll.clone() * weight_tensor).sum() / total_targets;
-    if device.is_autodiff() {
-        let _phase = profile::phase("denoising_pass.flows", || device.clone());
-        result.circuit_flows = Some(attached.call.flows(&target, &condition, &weights.iter().map(|w| w / total_targets).collect::<Vec<_>>()));
-    }
     let linker = linker_loss(model, &training.context, examples, &documents)? / examples.len().max(1) as f64;
     let loss = eq7.clone() + span_loss.clone() + linker.clone();
     let values = host(Tensor::cat(vec![loss.clone().inner(), eq7.inner(), span_loss.inner(), linker.inner()], 0));
@@ -576,7 +591,9 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     }
     if device.is_autodiff() && loss.is_tracked() {
         let _phase = profile::phase("step.backward", || device.clone());
-        result.gradients = Some(GradientsParams::from_grads(loss.backward(), model));
+        let grads = loss.backward();
+        if let Some(leaves) = event_flow_leaves { result.circuit_flows = Some(leaves.extract(&grads)); }
+        result.gradients = Some(GradientsParams::from_grads(grads, model));
     }
     if let Some(timer) = denoising_phase { result.denoising_wall_seconds = timer.finish().wall_seconds; }
     profile::phase_values("denoising_metrics", &metric);
