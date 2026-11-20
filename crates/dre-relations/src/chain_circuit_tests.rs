@@ -810,6 +810,61 @@ fn subsequence_cost_at_1024_states_gpu() {
     run(12, 256, 20);
 }
 
+/// The training event query's cost against the documents' absent sets at 1,024 states × 256
+/// slots. `DRE_COST_SETS` lists each document's absent-set count (one document per entry);
+/// a document's sets are shaped like source judgements after `disjoint_absence`: four subject
+/// pairs per relation, three object pairs each. Prints, per run, the seconds of the forward
+/// (value read back) and of the backward with the flows, the peak committed memory, and the
+/// joint term's program rows per slot summed over documents and as documents × the largest.
+#[test]
+#[ignore = "CUDA cost check of event_nll_with_flows by absent sets; requires DRE_TEST_GPU=1 and DRE_COST_SETS"]
+fn event_cost_by_absent_sets_gpu() {
+    let device = gpu().autodiff();
+    let counts: Vec<usize> = std::env::var("DRE_COST_SETS").expect("DRE_COST_SETS").split(',').map(|n| n.trim().parse().unwrap()).collect();
+    let (documents, states, slots, width, relations) = (counts.len(), 1024, 256, 513, 100);
+    let mut call = large_call(&device, documents, states, slots, width, relations);
+    call.potentials = call.potentials.map(|p| p.require_grad());
+    call.tables = call.tables.map(|t| t.require_grad());
+    call.gates = call.gates.require_grad();
+    call.stop_gates = call.stop_gates.require_grad();
+    let (target, condition): (Vec<_>, Vec<_>) = counts.iter().map(|&count| {
+        let (mut target, mut condition) = training_evidence(slots, 0);
+        let absent: Vec<TupleSet> = (0..count).map(|k| TupleSet { relations: vec![10 + k / 4], subjects: vec![[60 + k % 4, 61 + k % 4]],
+            objects: (0..3).map(|o| [80 + 2 * o, 81 + 2 * o]).collect() }).collect();
+        target.absent = absent.clone();
+        condition.absent = absent;
+        (target, condition)
+    }).unzip();
+    let joint: Vec<ChainEvidence> = target.iter().zip(&condition).map(|(t, c)| conjunction(t, c)).collect();
+    let programs = call.inputs(&joint, &condition).programs;
+    let (mut total, mut padded, mut slots_with) = (0usize, 0usize, 0usize);
+    for program in programs.iter().flatten() {
+        let mut per_document = vec![0usize; documents];
+        for &d in &program.gates { per_document[d] += 1; }
+        total += program.gates.len();
+        padded += documents * per_document.iter().copied().max().unwrap_or(0);
+        slots_with += 1;
+    }
+    eprintln!("COST sets {counts:?}: program slots {slots_with}, rows per slot summed {:.1}, documents × largest {:.1}",
+        total as f64 / slots_with.max(1) as f64, padded as f64 / slots_with.max(1) as f64);
+    for pass in ["cold", "warm"] {
+        reset_peak();
+        let start = std::time::Instant::now();
+        let (nll, leaves) = call.event_nll_with_flows(&target, &condition);
+        let values = host(nll.clone().detach());
+        let forward = start.elapsed().as_secs_f64();
+        let gradients = nll.sum().backward();
+        let flows = leaves.extract(&gradients);
+        assert!(host(flows.positive.transition.clone().sum()).iter().all(|v| v.is_finite()));
+        let seconds = start.elapsed().as_secs_f64();
+        let (committed, reserved) = peak_bytes();
+        eprintln!("COST sets {counts:?} {pass}: forward {forward:.2} s, forward and backward {seconds:.2} s, peak committed {:.2} GB, reserved {:.2} GB, nll[0] {:.4}",
+            committed as f64 / 1e9, reserved as f64 / 1e9, values[0]);
+        drop((gradients, flows));
+        device.memory_cleanup();
+    }
+}
+
 /// The gated product (and its transpose) against the dense gated matrix, and the gate and W
 /// derivatives from Σ xᵀδ against autodiff through the dense matrix.
 #[test]

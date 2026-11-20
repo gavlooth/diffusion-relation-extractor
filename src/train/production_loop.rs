@@ -441,7 +441,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         "schedule_start":config.train.optimizer.schedule_start,
         "intrinsic_circuit_optimizer":{"source_policy":crate::config::CIRCUIT_OPTIMIZER_POLICY,
             "momentum":crate::config::CIRCUIT_FLOW_MOMENTUM,"momentum_updates":momentum.updates(),"step_rows":crate::config::CIRCUIT_STEP,
-            "flow_normalization":"n_d w(t) / (sum of n_d over the update); physical microbatches summed"},
+            "flow_normalization":"w(t) / (sum of n_d over the update); physical microbatches summed"},
         "parameter_groups":{"network":"AdamW, schedule, weight decay, global clip","soft_mask":"AdamW 1e-2 after warm-up, outside the clip",
             "gate_head":"AdamW 1e-3 after warm-up, outside the clip","intrinsic":"Eq.(9)"},
         "candidate_selection_policy":crate::config::CANDIDATE_SELECTION_POLICY,

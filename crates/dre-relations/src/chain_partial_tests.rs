@@ -31,6 +31,12 @@ fn t2(device: &Device) {
         cases.push(absent.clone());
         absent.fields[1][0] = FieldEvidence::Values(vec![1]);
         cases.push(absent);
+        // Relations with equal exclusions and subject pairs with equal objects share rows.
+        let mut grouped = ChainEvidence::hidden(3);
+        grouped.absent = vec![set(&[1, 2], &[[0, 1], [1, 1]], &[[0, 0], [1, 0]]), set(&[0], &[[0, 1]], &[[1, 1]])];
+        cases.push(grouped.clone());
+        grouped.fields[2][1] = FieldEvidence::Values(vec![1]);
+        cases.push(grouped);
         let mut gap = ChainEvidence::hidden(3);
         gap.gap_constraint = Some(GapConstraint { facts: vec![set(&[1, 2], &[[0, 1]], &[[1, 0]]), set(&[2], &[[1, 1]], &[[0, 0]])],
             positions: vec![1, 2] });
@@ -272,7 +278,8 @@ fn excluded_mass(device: &Device) {
     }
     let call = toy.call(device);
     let all = [[0, 0], [0, 1], [1, 0], [1, 1]];
-    for second in [set(&[0], &[[1, 1], [0, 1]], &[[0, 0]]), set(&[2, 0], &[[1, 1], [0, 1]], &[[0, 0]])] {
+    for second in [set(&[0], &[[1, 1], [0, 1]], &[[0, 0]]), set(&[2, 0], &[[1, 1], [0, 1]], &[[0, 0]]),
+        set(&[0, 1], &[[1, 1], [0, 1]], &[[0, 0]])] {
         let mut evidence = ChainEvidence::hidden(3);
         evidence.absent = vec![set(&[2], &[[1, 1]], &all), second];
         evidence.gap_constraint = Some(GapConstraint { facts: vec![set(&[1], &[[0, 1]], &[[1, 0]])], positions: vec![1] });

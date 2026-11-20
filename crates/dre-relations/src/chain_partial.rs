@@ -1,9 +1,11 @@
 //! Tuple-set constraints inside one slot and the partial-label likelihood (plan §A1.6,
 //! §A1.7). A slot with absent tuples 𝒩, a gap constraint or supplied mention pairs
 //! is evaluated as rows. With excluded sets the rows partition the document's allowed
-//! tuples outside their union (relations in no set; subject pairs in no set with a set's
-//! relation; object pairs in no set with a set's relation and subject pair), so every
-//! row has nonnegative mass and no mass is a difference. M(F) − Σ M(X) needed disjoint
+//! tuples outside their union (relations in no set; subject pairs in no set with a group of
+//! relations that exclude the same pairs; object pairs in no set with such a group and a group
+//! of its subject pairs that exclude the same objects), so every row has nonnegative mass, no
+//! mass is a difference, and the rows grow with the distinct exclusion patterns, not with the
+//! sets. M(F) − Σ M(X) needed disjoint
 //! sets (a conjunction with c revealed lists every absent set twice and subtracted the
 //! absent mass twice: r19 step 7994) and loses all relative precision in f32 where the
 //! excluded tuples carry nearly all of a state's mass.
@@ -176,36 +178,34 @@ impl<'a> Rows<'a> {
     }
 
     /// The document's own slot outside the union of `sets` (plan §A1.7) as rows of
-    /// nonnegative mass that partition its allowed tuples: relations in no set; per relation
-    /// r of a set, subject pairs in no set with r; per (r, subject pair s), object pairs in no
-    /// set with (r, s). No mass is formed as a difference, so every message, adjoint and flow
-    /// of the slot is a sum of nonnegative terms, and overlapping sets are excluded once.
+    /// nonnegative mass that partition its allowed tuples: relations in no set; per group of
+    /// relations whose excluded (subject pair → object pairs) maps are equal, subject pairs in
+    /// no set with them; per such group and group of its subject pairs with equal excluded
+    /// object pairs, object pairs outside those. A row's relation and subject segments sum the
+    /// group's values, so the rows grow with the distinct exclusion patterns, not with the sets
+    /// (one annotated pair's false labels make one group whatever their number). No mass is
+    /// formed as a difference, so every message, adjoint and flow of the slot is a sum of
+    /// nonnegative terms, and overlapping sets are excluded once.
     fn avoiding(&mut self, source: usize, document: usize, evidence: &ChainEvidence, sets: &[&TupleSet]) {
-        let mut excluded = BTreeMap::<usize, BTreeMap<[usize; 2], BTreeSet<[usize; 2]>>>::new();
-        for set in sets {
-            for &relation in &set.relations {
-                let subjects = excluded.entry(relation).or_default();
-                for &subject in &set.subjects { subjects.entry(subject).or_default().extend(set.objects.iter().copied()); }
-            }
-        }
+        let (excluded, groups) = exclusion_groups(sets.iter().copied());
         let row = self.row(source, document, vec![(document, 1.0)]);
-        let relations = self.except(document, evidence, 0, excluded.keys().copied());
+        let relations = self.except(document, evidence, 0, excluded.into_iter());
         self.entry(0, row, [relations; 2]);
         self.pairs_outside(1, row, document, evidence, &BTreeSet::new());
         self.pairs_outside(2, row, document, evidence, &BTreeSet::new());
-        for (relation, subjects) in excluded {
-            if !allowed(evidence, self.slot, 0, relation) { continue; }
+        for (mut relations, mut subjects) in groups {
+            relations.retain(|&relation| allowed(evidence, self.slot, 0, relation));
+            if relations.is_empty() { continue; }
             let row = self.row(source, document, vec![(document, 1.0)]);
-            self.entry(0, row, [Leaf::Value(document, relation); 2]);
+            for &relation in &relations { self.entry(0, row, [Leaf::Value(document, relation); 2]); }
             self.pairs_outside(1, row, document, evidence, &subjects.keys().copied().collect());
             self.pairs_outside(2, row, document, evidence, &BTreeSet::new());
-            for (subject, objects) in subjects {
-                let [start, end] = subject;
-                let supplied = evidence.supplied_mentions.as_ref().is_none_or(|m| m.contains(&subject));
-                if !supplied || !allowed(evidence, self.slot, 1, start) || !allowed(evidence, self.slot, 2, end) { continue; }
+            subjects.retain(|&subject, _| evidence.supplied_mentions.as_ref().is_none_or(|m| m.contains(&subject))
+                && allowed(evidence, self.slot, 1, subject[0]) && allowed(evidence, self.slot, 2, subject[1]));
+            for (objects, pairs) in by_objects(subjects) {
                 let row = self.row(source, document, vec![(document, 1.0)]);
-                self.entry(0, row, [Leaf::Value(document, relation); 2]);
-                self.entry(1, row, [Leaf::Value(document, start), Leaf::Value(document, end)]);
+                for &relation in &relations { self.entry(0, row, [Leaf::Value(document, relation); 2]); }
+                for [start, end] in pairs { self.entry(1, row, [Leaf::Value(document, start), Leaf::Value(document, end)]); }
                 self.pairs_outside(2, row, document, evidence, &objects);
             }
         }
@@ -241,6 +241,40 @@ impl<'a> Rows<'a> {
         });
         SlotProgram { sources: self.sources, gates: self.gates, segments, targets: self.targets, outputs, masks: self.masks }
     }
+}
+
+/// Excluded object pairs of each excluded subject pair, for one relation.
+type Subjects = BTreeMap<[usize; 2], BTreeSet<[usize; 2]>>;
+
+/// The union of `sets` as one (subject pair → object pairs) map per relation: every excluded
+/// relation, and the groups of relations whose maps are equal (plan §A1.7, grouping).
+fn exclusion_groups<'a>(sets: impl IntoIterator<Item = &'a TupleSet>) -> (Vec<usize>, Vec<(Vec<usize>, Subjects)>) {
+    let mut excluded = BTreeMap::<usize, Subjects>::new();
+    for set in sets {
+        for &relation in &set.relations {
+            let subjects = excluded.entry(relation).or_default();
+            for &subject in &set.subjects { subjects.entry(subject).or_default().extend(set.objects.iter().copied()); }
+        }
+    }
+    let relations = excluded.keys().copied().collect();
+    let mut groups = BTreeMap::<Subjects, Vec<usize>>::new();
+    for (relation, subjects) in excluded { groups.entry(subjects).or_default().push(relation); }
+    (relations, groups.into_iter().map(|(subjects, relations)| (relations, subjects)).collect())
+}
+
+/// One map's subject pairs grouped by their equal object pairs.
+fn by_objects(subjects: Subjects) -> BTreeMap<BTreeSet<[usize; 2]>, Vec<[usize; 2]>> {
+    let mut groups = BTreeMap::<BTreeSet<[usize; 2]>, Vec<[usize; 2]>>::new();
+    for (subject, objects) in subjects { groups.entry(objects).or_default().push(subject); }
+    groups
+}
+
+/// The union of `sets` as disjoint products: one per group of relations with equal maps and
+/// group of their subject pairs with equal object pairs. Exact for overlapping sets too.
+fn disjoint_products(sets: &[TupleSet]) -> Vec<TupleSet> {
+    exclusion_groups(sets).1.into_iter().flat_map(|(relations, subjects)| by_objects(subjects).into_iter()
+        .map(move |(objects, subjects)| TupleSet { relations: relations.clone(), subjects, objects: objects.into_iter().collect() }))
+        .collect()
 }
 
 /// The tuple sets slot i must avoid: 𝒩, and A_k on gap slots before p_k.
@@ -312,7 +346,7 @@ fn log_sum(log_weights: &[f64]) -> f64 {
 /// program for every slot. Counter row (d, k) = "document d, k labelled facts matched". A
 /// program row runs one tuple set (or the document's own slot F) from counter row `source`
 /// and adds sign · its output after o₁ to one counter row: F (k → k, +1), A_k (k → k, −1 and
-/// k → k + 1, +1), each absent set (k → k, −1). An exhaustive document has only A_k
+/// k → k + 1, +1), each disjoint product of the absent sets (k → k, −1). An exhaustive document has only A_k
 /// (k → k + 1), so slot k holds fact k. Rows outside the band k ≤ slot, L − k ≤ count − slot
 /// carry zero mass or never reach the stop, so one program serves every slot.
 struct Counter {
@@ -342,6 +376,8 @@ impl Counter {
         for (document, facts) in facts.iter().enumerate() {
             if counts[document] == 0 { continue; }
             let hidden = ChainEvidence::hidden(counts[document]);
+            // The absent sets as disjoint products: one row per exclusion pattern, not per set.
+            let products = disjoint_products(&absent[document]);
             for k in 0..=facts.len() {
                 let counter = offsets[document] + k;
                 let mut add = |set: Option<&TupleSet>, target: usize, sign: f32| {
@@ -358,7 +394,7 @@ impl Counter {
                     add(Some(&facts[k]), counter, -1.0);
                     add(Some(&facts[k]), counter + 1, 1.0);
                 }
-                for set in &absent[document] { add(Some(set), counter, -1.0); }
+                for set in &products { add(Some(set), counter, -1.0); }
             }
         }
         if rows.sources.is_empty() { return None; }

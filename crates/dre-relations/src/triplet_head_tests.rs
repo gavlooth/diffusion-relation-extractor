@@ -219,9 +219,11 @@ fn revealed_potentials_get_no_gradient(device:&Device) {
 #[test]
 fn revealed_potentials_get_no_gradient_cube_cpu() {revealed_potentials_get_no_gradient(&Device::cpu());}
 
-/// T10: on the toy chain, E_t[n w(t)(−log p(x₀^{M_t} | x_t))] by quadrature over t and exact
-/// enumeration over masks is at least −log p(x₀) (S2 App. E Eq.(17)–(21)), for an exhaustive
-/// document (five fields and END) and a partial one (five fields and the variable c).
+/// T10: on the toy chain, App. E's bound L·Eq.(7) ≤ ELBO (S2 Eq.(17)–(21)) with L = n, the
+/// document's fixed variable count: n·E_t[w(t)(−log p(x₀^{M_t} | x_t))] by quadrature over t and
+/// exact enumeration over masks is at least −log p(x₀), for an exhaustive document (five fields and
+/// END) and a partial one (five fields and the variable c). Training weighs by w(t) alone (Eq.(7));
+/// L belongs to the bound and drops out as in S2.
 #[test]
 fn eq7_bounds_the_target_likelihood_on_the_toy_chain() {
     use crate::chain_circuit::{ChainEvidence,FieldEvidence,GapConstraint,TupleSet};

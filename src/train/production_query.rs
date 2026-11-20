@@ -17,15 +17,18 @@ pub(super) enum DenoisingMetric {
     DetachedPasses, QueryRows, Microbatches,
     SoftMaskScaleRelation, SoftMaskSteepnessRelation, SoftMaskCentreRelation,
     SoftMaskScaleEndpoint, SoftMaskSteepnessEndpoint, SoftMaskCentreEndpoint, SoftEvidenceRelation, SoftEvidenceEndpoint,
-    StopGateSlots, StopGateSum, StopGateSquares, StopGateMaximum, TransitionGateSquares, Count,
+    StopGateSlots, StopGateSum, StopGateSquares, StopGateMaximum, TransitionGateSquares,
+    ExhaustiveTargetVariables, ExhaustiveTargetNll, ExhaustiveWeightedNll, ExhaustiveByteNll, Count,
 }
 /// Logged per-update sums; reporting derives means. `objective` is the batch's S2 Eq.(7) loss
-/// Σ_d n_d w(t_d)(−log p(x₀^{M_t} | x_t)) / Σ_d n_d; `target_nll` sums the unweighted per-document
-/// target NLLs (incl. the byte factors in `byte_nll`) and `weighted_nll` the n_d w(t) weighted ones;
+/// Σ_d w(t_d)(−log p(x₀^{M_t} | x_t)) / Σ_d n_d; `target_nll` sums the unweighted per-document
+/// target NLLs (incl. the byte factors in `byte_nll`) and `weighted_nll` the w(t) weighted ones;
 /// `labelled_log_probability` sums the exact log P(labelled facts) of the all-hidden circuit per
 /// document (value only); `own_draw_*` count the hidden target fields the query showed with the
 /// first pass's own draw (decision 19) and how many of those differed from gold; `stop_gate_*` are
-/// over every real slot after the first of a document and every gate group.
+/// over every real slot after the first of a document and every gate group; `exhaustive_*` are
+/// `target_variables`, `target_nll`, `weighted_nll` and `byte_nll` over the exhaustive documents
+/// alone (the partial documents' share is the total minus these).
 const METRIC_NAMES: [&str; DenoisingMetric::Count as usize] = [
     "objective", "target_variables", "target_nll", "weighted_nll", "byte_nll", "span_loss", "span_positives",
     "span_intervals", "span_unscored_mentions", "linker_loss", "labelled_log_probability", "documents",
@@ -35,6 +38,7 @@ const METRIC_NAMES: [&str; DenoisingMetric::Count as usize] = [
     "soft_mask_scale_endpoint", "soft_mask_steepness_endpoint", "soft_mask_centre_endpoint",
     "soft_evidence_relation", "soft_evidence_endpoint",
     "stop_gate_slots", "stop_gate_sum", "stop_gate_squares", "stop_gate_maximum", "transition_gate_squares",
+    "exhaustive_target_variables", "exhaustive_target_nll", "exhaustive_weighted_nll", "exhaustive_byte_nll",
 ];
 /// Per field R, SS, SE, OS, OE: revealed fields of the attached query, soft-masked hidden fields,
 /// and over those the sums of the soft-mask strength λ and of the soft mask's entropy.
@@ -113,6 +117,15 @@ pub(super) fn denoising_values_report<T: Copy + Into<f64>>(v: &[T]) -> Value {
         "maximum_abs_mean_over_microbatches": scalar(M::StopGateMaximum)}));
     let documents = value(M::Documents as usize);
     report.insert("objective_per_target".into(), json!(ratio(value(M::WeightedNll as usize), value(M::TargetVariables as usize))));
+    let exhaustive_variables = value(M::ExhaustiveTargetVariables as usize);
+    let exhaustive_weighted = value(M::ExhaustiveWeightedNll as usize);
+    let partial_variables = value(M::TargetVariables as usize) - exhaustive_variables;
+    let partial_weighted = value(M::WeightedNll as usize) - exhaustive_weighted;
+    report.insert("objective_by_kind".into(), json!({
+        "exhaustive": {"target_variables": exhaustive_variables, "weighted_nll": exhaustive_weighted,
+            "weighted_nll_per_target": ratio(exhaustive_weighted, exhaustive_variables)},
+        "partial": {"target_variables": partial_variables, "weighted_nll": partial_weighted,
+            "weighted_nll_per_target": ratio(partial_weighted, partial_variables)}}));
     report.insert("labelled_nll_per_document".into(), json!(ratio(-value(M::LabelledLogProbability as usize), documents)));
     report.insert("noise_time_mean".into(), json!(ratio(value(M::NoiseTime as usize), documents)));
     report.insert("soft_masked_share".into(), json!(ratio(value(M::SoftMaskedDocuments as usize), documents)));
@@ -128,7 +141,7 @@ pub(super) fn denoising_values_report<T: Copy + Into<f64>>(v: &[T]) -> Value {
 
 pub(super) fn denoising_report(values: &[f64; JOINT_METRIC_WIDTH]) -> Value {
     json!({"denoising_pass": denoising_values_report(values),
-        "objective_semantics": "S2 Eq.(7) per document: n_d w(t)(-log p(x0^{M_t} | x_t)), w(t) = 1/max(t, 1e-2), t uniform on [0,1); x0 = every gold field and END at L on exhaustive documents, the labelled facts' fields at their drawn slots and the variable c on partial documents; batch sum divided by the sum of n_d",
+        "objective_semantics": "S2 Eq.(7) per document: w(t)(-log p(x0^{M_t} | x_t)), w(t) = 1/max(t, 1e-2), t uniform on [0,1); x0 = every gold field and END at L on exhaustive documents, the labelled facts' fields at their drawn slots and the variable c on partial documents; batch sum divided by the sum of n_d (a per-target mean over the update)",
         "alignment_semantics": "labelled facts placed at slots and alternatives drawn from the exact all-hidden posterior of the labelled-subsequence event with absence of the known negatives (plan A1.7); exhaustive documents keep slots 0..L-1",
         "field_components": ["R", "SS", "SE", "OS", "OE"],
         "training_passes": "one detached all-hidden call; with probability soft_mask_probability one detached first pass at x_t giving the top-3 soft mask and the own draws shown in the query; one attached pass",

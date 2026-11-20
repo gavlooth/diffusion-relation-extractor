@@ -7,8 +7,8 @@ fn example() -> (ProductionExample, RelationExtractorConfig) {
     super::super::exp004_tests::example()
 }
 
-/// n_d (S2 App. E): five fields per labelled fact plus END on an exhaustive document with free
-/// capacity; a partial document adds the variable c only with facts or known negatives.
+/// n_d, the batch normaliser's count: five fields per labelled fact plus END on an exhaustive
+/// document with free capacity; a partial document adds the variable c only with facts or known negatives.
 #[test]
 fn target_variables_count_fields_and_the_extra_variable_cpu() {
     let (mut example, config) = example();
