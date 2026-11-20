@@ -6,27 +6,37 @@ use dre_relations::triplet_head::TripletDenoiserConfig;
 use dre_text::{Ontology,OverlayError};
 pub const SYNTHETIC_LABELS:[&str;5]=["NO_RELATION","FOUNDED","BORN_IN","WORKS_FOR","LOCATED_IN"];
 pub const NO_RELATION:&str="NO_RELATION";
-/// v13 (2026-11-19): soft-masked diffusion (design `soft_masked_diffusion_design.md`): hidden or
-/// revealed fields, S1's soft mask of hidden fields, no time input; v12 bundles convert with
-/// `convert_bundle`.
-pub const TRIPLET_MODEL:&str="multilingual_semantic_relation_soft_masked_diffusion_z16_v13";
+/// v14 (2026-11-20): the paper-faithful head (`docs/faithful_head_plan.md`): one chain circuit per
+/// document over all slots' fields with an absorbing END at slot boundaries, per-slot gates and stop
+/// gates; v13 bundles convert with `convert_bundle`.
+pub const TRIPLET_MODEL:&str="multilingual_semantic_relation_soft_masked_chain_diffusion_s1024_v14";
 pub const LEARNED_OUTPUT_POLICY:&str="text_conditioned_relation_definition_projection_v9";
 pub const MIXER_POLICY:&str="kron_hola_bidirectional_clean_source_v1";
-/// K times the step's revealed-field event NLL plus the alias log r, both document kinds, the
-/// attached pass reading the soft mask of a detached first pass at the same state (design §B3, §B5).
-pub const JOINT_WEIGHTING_POLICY:&str="document_k_revealed_step_event_alias_entropy_two_pass_soft_mask_v8";
-pub const CIRCUIT_POLICY:&str="codpula_weighted_shared_document_z16_v1";
-pub const CIRCUIT_OPTIMIZER_POLICY:&str="codpula_eq9_base_td_reach_alpha005_no_momentum_neural_adamw_v1";
-/// Eq.(9) alpha, not PyJuice's interpolation coefficient; a starting choice, not an extraction optimum.
-pub const CIRCUIT_DUAL_FLOW_ALPHA:f64=0.05;
+/// S2 Eq.(7) on every hidden target variable, n_d·w(t) with w(t) = 1/max(t, 10⁻²), t continuous,
+/// inside S1's two passes; partial documents through the labelled-subsequence event with gaps and
+/// alternatives drawn from the exact all-hidden posterior; known negatives as absence; the span
+/// prior's own mention likelihood; training states that hold the model's own first-pass draws
+/// (plan §A3, decisions 2, 13, 14, 19).
+pub const JOINT_WEIGHTING_POLICY:&str="eq7_n_over_t_all_hidden_targets_subsequence_absence_span_prior_own_reveals_two_pass_v9";
+pub const CIRCUIT_POLICY:&str="codpula_chain_shared_transition_end_stop_gates_slot_grids_v2";
+pub const CIRCUIT_OPTIMIZER_POLICY:&str="codpula_eq9_anemone_momentum09_step_schedule_gates_1e3_soft_mask_1e2_v2";
+/// Anemone momentum on the Eq.(9) flows (S2 A.1 "Anemone EM with momentum 0.9").
+pub const CIRCUIT_FLOW_MOMENTUM:f64=0.9;
+/// Eq.(9) step α per training phase (S2 Table 5): the circuit-first phase uses the LLaDA rows'
+/// 0.3 → 0.03, the joint phase Dream's 0.2 → 0.1; flat for the first tenth, then cosine.
+pub const CIRCUIT_STEP:[[f64;2];2]=[[0.3,0.03],[0.2,0.1]];
+pub const CIRCUIT_STEP_FLAT_FRACTION:f64=0.1;
+/// Gate head rate (S2 Table 5 "Router LR 10⁻³"), outside the global clip.
+pub const GATE_LEARNING_RATE:f64=1e-3;
 pub const PROPOSAL_RNG_POLICY:&str="document_occurrence_logical_slot_semantic_field_noise_purpose_v4";
 /// The output is the top k of the candidates by inclusion probability with the k of largest
 /// expected F1 under the count law (design §24.3); v7 emitted above a fixed inclusion threshold.
 pub const CANDIDATE_SELECTION_POLICY:&str="inclusion_probability_trajectory_mean_union_candidates_expected_f1_top_k_total160_v8";
-pub const STATE_POLICY:&str="canonical_raw_boundary_none_inactive_revealed_or_s1_soft_mask_full_support_v2";
-pub const FORWARD_POLICY:&str="independent_field_masking_linear_k12_v2";
+/// S1's top-3 soft mask (decision 17; S1 App. C.3, C.8), λ from the full marginal's entropy.
+pub const STATE_POLICY:&str="canonical_raw_boundary_none_revealed_or_s1_top3_soft_mask_v3";
+pub const FORWARD_POLICY:&str="independent_field_masking_continuous_t_v3";
 pub const REVERSE_POLICY:&str="joint_circuit_draw_bernoulli_reveal_leave_one_out_remask_v2";
-pub const COMPLETION_POLICY:&str="frozen_hidden_alias_completion_labelled_slots_v2";
+pub const COMPLETION_POLICY:&str="exact_subsequence_posterior_alignment_and_alternatives_v3";
 pub const REPORT_POLICY:&str="actual_calls_fixed_document_targets_first_last_two_pass_v2";
 pub const SELECTION_POLICY:&str="soft_masked_diffusion_native_validation_micro_f1_v3";
 /// Fixed execution policy, not a runtime window-size option.
@@ -83,18 +93,46 @@ pub struct OptimizerConfig {
     #[config(default = 1e-8)]pub epsilon:f64,
     #[config(default = 1.0)]pub gradient_clip_norm:f64,
     #[config(default = true)]pub lngram_tables_reference_rule:bool,
-    /// Peak learning rate of the six soft-mask scalars and the soft-evidence strengths (S1 App.
-    /// B.1); they follow the same warmup and cosine schedule, without weight decay.
+    /// Rate of the six soft-mask scalars and the soft-evidence strengths (S1 App. B.1): warm-up,
+    /// then constant; no weight decay, outside the global clip.
     #[config(default = 1e-2)]pub soft_mask_learning_rate:f64,
+    /// First update of the current schedule: warm-up and decay count from here, so a rebuilt model
+    /// starts a fresh schedule at its converted step.
+    #[config(default = 0)]pub schedule_start:usize,
 }
 pub const LNGRAM_TABLE_LEARNING_RATE_MULTIPLIER:f64=5.0;
 pub const LNGRAM_TABLE_WEIGHT_DECAY:f64=0.0;
+/// Training phase (plan §A3.4): the circuit-first phase trains ω by Eq.(9) and the leaf projections
+/// with the network and the gate head frozen; the joint phase trains everything (S2 A.1).
+#[derive(Debug,Clone,Copy,PartialEq,Eq,serde::Serialize,serde::Deserialize)]
+pub enum TrainingPhase {CircuitFirst,Joint}
 impl OptimizerConfig {
+    /// The step inside the schedule `[schedule_start, total_steps)` and the schedule's length.
+    fn progress(&self,step:usize,total_steps:usize)->(usize,usize) {
+        let length=total_steps.saturating_sub(self.schedule_start).max(1);
+        (step.saturating_sub(self.schedule_start).min(length),length)
+    }
     pub fn learning_rate_at(&self,step:usize,total_steps:usize)->f64 {
-        let warmup=self.warmup_steps.min(total_steps);
+        let (step,length)=self.progress(step,total_steps);
+        let warmup=self.warmup_steps.min(length);
         if step<warmup{return self.learning_rate*(step+1) as f64/warmup as f64;}
-        let progress=((step-warmup) as f64/total_steps.saturating_sub(warmup).max(1) as f64).min(1.0);
+        let progress=((step-warmup) as f64/length.saturating_sub(warmup).max(1) as f64).min(1.0);
         self.learning_rate*(self.final_learning_rate_fraction+(1.0-self.final_learning_rate_fraction)*0.5*(1.0+(std::f64::consts::PI*progress).cos()))
+    }
+    /// Warm-up then constant: the soft-mask scalars (S1 App. B.1) and the gate head.
+    pub fn constant_rate_at(&self,rate:f64,step:usize,total_steps:usize)->f64 {
+        let (step,length)=self.progress(step,total_steps);
+        let warmup=self.warmup_steps.min(length);
+        if step<warmup {rate*(step+1) as f64/warmup as f64} else {rate}
+    }
+    /// Eq.(9) step α of `phase` (S2 Table 5): flat for the first tenth, then cosine to the last.
+    pub fn circuit_step_at(&self,phase:TrainingPhase,step:usize,total_steps:usize)->f64 {
+        let [first,last]=CIRCUIT_STEP[phase as usize];
+        let (step,length)=self.progress(step,total_steps);
+        let flat=(CIRCUIT_STEP_FLAT_FRACTION*length as f64).ceil() as usize;
+        if step<flat {return first;}
+        let progress=((step-flat) as f64/length.saturating_sub(flat).max(1) as f64).min(1.0);
+        last+(first-last)*0.5*(1.0+(std::f64::consts::PI*progress).cos())
     }
 }
 #[derive(Config,Debug)]
@@ -107,22 +145,25 @@ pub struct GuidanceConfig {
     /// (the encoder runs once). Chosen from that cost, to be re-set from the measured variance of
     /// the averaged inclusion probabilities (`inclusion_trajectory_variance` in the call statistics).
     #[config(default = 4)]pub readout_trajectories:usize,
+    /// Decoding temperature γ on the potentials only (S2 §5, B.5: 0.1 at intermediate budgets),
+    /// until the validation sweep over {0.05, 0.1, 0.3, 0.5} at K = 12 sets it.
+    #[config(default = 0.1)]pub decoding_temperature:f64,
+    /// τ_δ of S2 Algorithm 3 (nats); S2 gives no single value (A.3.4, Table 12), so it is unset
+    /// until the validation sweep sets it.
+    #[config(default = "None")]pub dependence_threshold:Option<f64>,
 }
 #[derive(Config,Debug)]
 pub struct TrainConfig {
     #[config(default = "OptimizerConfig::new()")]pub optimizer:OptimizerConfig,
     #[config(default = "CIRCUIT_OPTIMIZER_POLICY.to_string()")]pub circuit_optimizer_policy:String,
-    #[config(default = 0.1)]pub evidence_loss_weight:f64,
-    #[config(default = 0.1)]pub span_coverage_loss_weight:f64,
-    #[config(default = 0.1)]pub alias_loss_weight:f64,
-    #[config(default = 0.1)]pub duplicate_loss_weight:f64,
+    #[config(default = "TrainingPhase::CircuitFirst")]pub phase:TrainingPhase,
     #[config(default = true)]pub freeze_encoder:bool,
     #[config(default = 3)]pub sampling_seed:u64,
     #[config(default = "JOINT_WEIGHTING_POLICY.to_string()")]pub joint_weighting_policy:String,
     #[config(default = "PROPOSAL_RNG_POLICY.to_string()")]pub proposal_rng_policy:String,
     #[config(default = 512)]pub max_document_tokens:usize,
     /// Probability that the attached pass reads the soft mask of a detached first pass at the
-    /// same state (S1 Algorithm 1, p_sm; design §B3); otherwise it reads no soft input.
+    /// same state (S1 Algorithm 1, p_sm, App. C.3); otherwise it reads no soft input.
     #[config(default = 0.8)]pub soft_mask_probability:f64,
 }
 #[derive(Config,Debug)]
@@ -229,12 +270,13 @@ impl RelationExtractorConfig {
         if !optimizer.final_learning_rate_fraction.is_finite() || !(0.0..=1.0).contains(&optimizer.final_learning_rate_fraction) {
             return Err(ConfigError::Train("final learning rate fraction must be finite and in [0,1]".into()));
         }
-        for (name,weight) in [("evidence",self.train.evidence_loss_weight),
-            ("span coverage",self.train.span_coverage_loss_weight),
-            ("aliases",self.train.alias_loss_weight),("duplicates",self.train.duplicate_loss_weight)] {
-            if !weight.is_finite()||weight<0.0{return Err(ConfigError::Train(format!("{name} loss weight must be finite and nonnegative")));}
-        }
         if self.guidance.readout_trajectories==0{return Err(ConfigError::Train("the readout needs at least one trajectory".into()));}
+        if !self.guidance.decoding_temperature.is_finite()||self.guidance.decoding_temperature<=0.0 {
+            return Err(ConfigError::Train("decoding temperature must be finite and positive".into()));
+        }
+        if self.guidance.dependence_threshold.is_some_and(|threshold|!threshold.is_finite()||threshold<0.0) {
+            return Err(ConfigError::Train("dependence threshold must be finite and nonnegative".into()));
+        }
         crate::schema_domain::validate_schemas(self).map_err(ConfigError::Ontology)?;
         Ok(())
     }
@@ -345,6 +387,19 @@ mod validation_tests {
                 let rate = config.train.optimizer.learning_rate_at(step,10);
                 assert!(rate.is_finite() && rate >= 0.0 && rate <= config.train.optimizer.learning_rate);
             }
+        }
+    }
+
+    #[test]
+    fn fresh_schedule_counts_from_its_start_and_circuit_step_follows_the_paper_rows() {
+        let optimizer=OptimizerConfig::new().with_warmup_steps(10).with_schedule_start(7992);
+        assert_eq!(optimizer.learning_rate_at(7992,9992),optimizer.learning_rate/10.0);
+        assert_eq!(optimizer.constant_rate_at(1e-2,7992,9992),1e-3);
+        assert_eq!(optimizer.constant_rate_at(1e-2,8100,9992),1e-2);
+        for (phase,[first,last]) in [(TrainingPhase::CircuitFirst,CIRCUIT_STEP[0]),(TrainingPhase::Joint,CIRCUIT_STEP[1])] {
+            assert_eq!(optimizer.circuit_step_at(phase,7992,9992),first);
+            assert_eq!(optimizer.circuit_step_at(phase,7992+199,9992),first);
+            assert!((optimizer.circuit_step_at(phase,9992,9992)-last).abs()<1e-12);
         }
     }
 }
