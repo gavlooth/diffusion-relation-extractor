@@ -37,9 +37,9 @@ impl SoftMaskStatistics {
 #[derive(Clone,Debug,Default,Serialize,Deserialize)]
 pub struct StepStatistics {
     pub step:usize,
-    /// Trajectories, hidden fields at the call's start, the schedule's width w_k, revealed
-    /// predicted fields at the start.
-    pub trajectories:u64,pub hidden:u64,pub width:u64,pub revealed:u64,
+    /// Trajectories, Σ active block index, hidden fields of the active block at the call's start,
+    /// the schedule's width w_k, revealed predicted fields at the start.
+    pub trajectories:u64,pub block:u64,pub hidden:u64,pub width:u64,pub revealed:u64,
     /// Re-masked fields and of them positive values; candidates 𝒞; committed; deferred by δ.
     pub remasked:u64,pub remasked_positive:u64,pub candidates:u64,pub committed:u64,pub deferred:u64,
     /// Committed ∅ values, fields newly implied by them, committed fields that an earlier call had
@@ -62,7 +62,7 @@ pub struct StepStatistics {
 }
 impl StepStatistics {
     pub(crate) fn add_call(&mut self,report:&crate::reverse::CallReport,drawn:usize) {
-        self.trajectories+=1;self.hidden+=report.hidden as u64;self.width+=report.width as u64;self.revealed+=report.revealed as u64;
+        self.trajectories+=1;self.block+=report.block as u64;self.hidden+=report.hidden as u64;self.width+=report.width as u64;self.revealed+=report.revealed as u64;
         self.remasked+=report.remasked.len() as u64;self.remasked_positive+=report.remasked_positive as u64;
         self.candidates+=report.candidates as u64;self.committed+=report.committed.len() as u64;self.deferred+=report.deferred as u64;
         self.empty_commits+=report.empty_commits as u64;self.implied+=report.implied as u64;
@@ -80,7 +80,7 @@ impl StepStatistics {
         }
     }
     fn add(&mut self,other:&Self) {
-        self.trajectories+=other.trajectories;self.hidden+=other.hidden;self.width+=other.width;self.revealed+=other.revealed;
+        self.trajectories+=other.trajectories;self.block+=other.block;self.hidden+=other.hidden;self.width+=other.width;self.revealed+=other.revealed;
         self.remasked+=other.remasked;self.remasked_positive+=other.remasked_positive;self.candidates+=other.candidates;
         self.committed+=other.committed;self.deferred+=other.deferred;self.empty_commits+=other.empty_commits;self.implied+=other.implied;
         self.returned_changed+=other.returned_changed;self.returned_same+=other.returned_same;
@@ -111,7 +111,7 @@ impl RefinementDiagnostics {
     }
     pub fn report(&self)->Value{
         json!({"documents":self.documents,"steps":self.steps,
-            "semantics":"twelve_calls;exact_joint_chain_draw_at_decoding_temperature;confidence_and_held_row_leave_one_out_ranked_together;schedule_width_ceil_hidden_over_calls_left;lowest_dependence_candidates_commit;revealed_empty_implies_the_tail;last_call_commits_every_hidden_field",
+            "semantics":"blocks_of_32_chain_positions;block_steps_calls_per_block;exact_joint_chain_draw_at_decoding_temperature;confidence_and_held_row_leave_one_out_ranked_together;schedule_width_ceil_block_hidden_over_block_calls_left;lowest_dependence_candidates_commit;revealed_empty_implies_the_tail;block_last_call_commits_every_hidden_field_of_the_block;next_block_opens_unless_the_list_ended",
             "candidate_selection":crate::config::CANDIDATE_SELECTION_POLICY,
             "fact_probability":"frequency_of_the_canonical_fact_over_the_trajectories_final_documents;uncalibrated;not_fact_correctness",
             "decision":"exact_expected_f1_maximiser_over_the_pooled_final_documents_dembczynski_2011"})

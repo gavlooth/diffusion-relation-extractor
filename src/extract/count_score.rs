@@ -9,6 +9,7 @@
 //! Nothing here changes extraction.
 use super::*;
 use dre_relations::field_state::FieldAssignment;
+use dre_relations::triplet_head::TRIPLET_STEPS;
 use dre_relations::triplet::indexed_uniform;
 use crate::train::production_loop::gold_likelihood::canonical_gold_prefix;
 

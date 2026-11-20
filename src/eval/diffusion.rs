@@ -125,9 +125,13 @@ pub(super) struct DiffusionDocument {
 impl DiffusionDocument {
     pub fn from_extraction(example:&ProductionExample,extraction:&Extraction,config:&RelationExtractorConfig,
         likelihood:Option<&DocumentGoldLikelihood>)->Self{
-        let expected=(1..=dre_relations::triplet_head::TRIPLET_STEPS).collect::<Vec<_>>();
-        assert_eq!(extraction.step_checks.iter().map(|row|row.step).collect::<Vec<_>>(),expected,"missing actual diffusion call");
-        assert_eq!(extraction.step_readouts.iter().map(|row|row.step).collect::<Vec<_>>(),[1,dre_relations::triplet_head::TRIPLET_STEPS],
+        // Block decoding: the number of calls varies by document and trajectory; the last readout
+        // is the document's final call (the most calls of any trajectory), checks are trajectory 0's.
+        let calls=extraction.refinement.steps.len();
+        let expected=(1..=calls).collect::<Vec<_>>();
+        let checks=extraction.step_checks.iter().map(|row|row.step).collect::<Vec<_>>();
+        assert!(!checks.is_empty()&&checks.len()<=calls&&checks==expected[..checks.len()],"missing actual diffusion call");
+        assert_eq!(extraction.step_readouts.iter().map(|row|row.step).collect::<Vec<_>>(),[1,calls],
             "missing first-call or last-call diffusion readout");
         assert_eq!(extraction.refinement.steps.iter().map(|row|row.step).collect::<Vec<_>>(),expected,"missing per-call diffusion statistics");
         let record=&example.record;
