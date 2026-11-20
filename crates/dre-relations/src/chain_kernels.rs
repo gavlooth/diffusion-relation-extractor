@@ -171,6 +171,101 @@ pub(crate) struct ChainInputs {
     pub stop_initial_gate: Tensor<1>,
     /// Boundary c is the document's slot count (stop forced) `[D,Q+1]`.
     pub forced: Tensor<2, Bool>,
+    /// Slots whose transfer is not the plain chain (tuple-set constraints, supplied
+    /// mention pairs); `None` everywhere for plain evidence.
+    pub programs: Vec<Option<SlotProgram>>,
+}
+
+/// Entries of one segment of a slot: each entry belongs to a row and carries one
+/// log leaf, or two log leaves with a transfer between them (an endpoint pair).
+/// A row's segment output is the sum of its entries.
+#[derive(Debug, Clone)]
+pub(crate) struct Segment {
+    pub owners: Vec<usize>,
+    pub leaves: Vec<Tensor<2>>,
+}
+
+/// A slot evaluated as rows. Row r starts from input message `sources[r]` with the
+/// gates of document `gates[r]`, runs the relation, subject-pair and object-pair
+/// segments with a transfer between them, and adds `sign · output` to each of its
+/// `targets`. Plain evidence with tuple-set constraints: one row per document (+1)
+/// and one per excluded set (−1), i.e. M(F) − Σ M(X) (plan §A1.7).
+#[derive(Debug, Clone)]
+pub(crate) struct SlotProgram {
+    pub sources: Vec<usize>,
+    pub gates: Vec<usize>,
+    pub segments: [Segment; 3],
+    pub targets: Vec<Vec<(usize, f32)>>,
+    pub outputs: usize,
+}
+
+/// Multiply rows by exp(leaf) with a per-row shift carried into the scale.
+fn weigh(x: Tensor<2>, scale: Tensor<1>, leaf: Tensor<2>) -> (Tensor<2>, Tensor<1>) {
+    let [rows, _] = x.dims();
+    let shift = finite_shift(leaf.clone().detach().max_dim(1));
+    renormalise(x * (leaf - shift.clone()).exp(), scale + shift.reshape([rows]))
+}
+
+/// Σ sign · y_r into targets on a common per-target scale (the largest contributing
+/// scale, read on the host); negative roundoff is clamped to zero.
+pub(crate) fn combine(y: Tensor<2>, scale: Tensor<1>, contributions: &[(usize, usize, f32)], outputs: usize) -> (Tensor<2>, Tensor<1>) {
+    let device = y.device();
+    let states = y.dims()[1];
+    if contributions.is_empty() {
+        return (Tensor::zeros([outputs, states], &device), Tensor::full([outputs], f32::NEG_INFINITY, &device));
+    }
+    let host: Vec<f32> = scale.clone().detach().into_data().convert::<f32>().try_into_vec::<f32>().expect("row scales");
+    let mut top = vec![f32::NEG_INFINITY; outputs];
+    for &(row, target, _) in contributions { top[target] = top[target].max(host[row]); }
+    let count = contributions.len();
+    let rows = crate::plan::int(contributions.iter().map(|&(row, _, _)| row as i32).collect(), [count], &device);
+    let targets = crate::plan::int(contributions.iter().map(|&(_, target, _)| target as i32).collect(), [count], &device);
+    let shift = crate::plan::float(contributions.iter().map(|&(_, target, _)| if top[target].is_finite() { top[target] } else { 0.0 })
+        .collect(), [count], &device);
+    let sign = crate::plan::float(contributions.iter().map(|&(_, _, sign)| sign).collect(), [count, 1], &device);
+    let factor = (scale.select(0, rows.clone()) - shift).exp().reshape([count, 1]) * sign;
+    let x = Tensor::<2>::zeros([outputs, states], &device)
+        .select_assign(0, targets, y.select(0, rows) * factor, burn::tensor::IndexingUpdateOp::Add).clamp_min(0.0);
+    renormalise(x, crate::plan::float(top, [outputs], &device))
+}
+
+/// Every row's message after o₁ `[rows,S]` with its scale; `entries_only` keeps the
+/// last segment's entries apart (one output per entry) for drawing an alternative.
+pub(crate) fn program_rows(program: &SlotProgram, x: Tensor<2>, scale: Tensor<1>, transfer: &Transfer, gates: Tensor<3>,
+    normaliser: Tensor<2>, entries_only: bool) -> (Tensor<2>, Tensor<1>) {
+    let device = x.device();
+    let rows = program.sources.len();
+    let index = |list: &[usize]| crate::plan::int(list.iter().map(|&d| d as i32).collect(), [list.len()], &device);
+    let (sources, documents) = (index(&program.sources), index(&program.gates));
+    let (mut x_rows, mut scale_rows) = (x.select(0, sources.clone()), scale.select(0, sources));
+    let (row_gates, row_normaliser) = (gates.select(0, documents.clone()), normaliser.select(0, documents));
+    for (k, segment) in program.segments.iter().enumerate() {
+        if k > 0 {
+            (x_rows, scale_rows) = renormalise(transfer.forward(x_rows, row_gates.clone(), row_normaliser.clone()), scale_rows);
+        }
+        let contributions: Vec<(usize, usize, f32)> = segment.owners.iter().enumerate().map(|(entry, &owner)| (entry, owner, 1.0)).collect();
+        if segment.owners.is_empty() { (x_rows, scale_rows) = combine(x_rows, scale_rows, &[], rows); continue; }
+        let entries = index(&segment.owners);
+        let (mut y, mut s) = weigh(x_rows.clone().select(0, entries.clone()), scale_rows.clone().select(0, entries.clone()),
+            segment.leaves[0].clone());
+        if let Some(second) = segment.leaves.get(1) {
+            let (g, n) = (row_gates.clone().select(0, entries.clone()), row_normaliser.clone().select(0, entries));
+            (y, s) = renormalise(transfer.forward(y, g, n), s);
+            (y, s) = weigh(y, s, second.clone());
+        }
+        if entries_only && k == 2 { return (y, s); }
+        (x_rows, scale_rows) = combine(y, s, &contributions, rows);
+    }
+    (x_rows, scale_rows)
+}
+
+/// One slot of a program: input messages at R to the outputs after o₁.
+pub(crate) fn slot_program(program: &SlotProgram, x: Tensor<2>, scale: Tensor<1>, transfer: &Transfer, gates: Tensor<3>,
+    normaliser: Tensor<2>) -> (Tensor<2>, Tensor<1>) {
+    let (y, s) = program_rows(program, x, scale, transfer, gates, normaliser, false);
+    let contributions: Vec<(usize, usize, f32)> = program.targets.iter().enumerate()
+        .flat_map(|(row, targets)| targets.iter().map(move |&(target, sign)| (row, target, sign))).collect();
+    combine(y, s, &contributions, program.outputs)
 }
 
 impl ChainInputs {
@@ -234,14 +329,15 @@ pub(crate) fn forward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &Tr
             x = transfer.forward(x, gates.clone(), n.clone());
             (x, scale) = renormalise(x, scale);
         }
-        for field in 0..5 {
-            if keep { alpha.push((x.clone(), scale.clone())); }
-            let leaf = inputs.leaf(slot, field);
-            let shift = finite_shift(leaf.clone().detach().max_dim(1));
-            x = x * (leaf - shift.clone()).exp();
-            scale = scale + shift.reshape([documents]);
-            if field < 4 { x = transfer.forward(x, gates.clone(), n.clone()); }
-            (x, scale) = renormalise(x, scale);
+        if let Some(program) = &inputs.programs[slot] {
+            assert!(!keep, "per-position messages exist only for plain evidence");
+            (x, scale) = slot_program(program, x, scale, transfer, gates.clone(), n.clone());
+        } else {
+            for field in 0..5 {
+                if keep { alpha.push((x.clone(), scale.clone())); }
+                (x, scale) = weigh(x, scale, inputs.leaf(slot, field));
+                if field < 4 { (x, scale) = renormalise(transfer.forward(x, gates.clone(), n.clone()), scale); }
+            }
         }
         if keep { out.push((x.clone(), scale.clone())); }
         let (stop, cont) = inputs.stop(intrinsic, slot + 1);
@@ -258,6 +354,7 @@ pub(crate) fn forward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &Tr
 /// and α_p ∘ β_p the leave-one-out weight of position p.
 pub(crate) fn backward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &Transfer) -> Vec<(Tensor<2>, Tensor<1>)> {
     let (documents, slots) = inputs.dims();
+    assert!(inputs.programs.iter().all(Option::is_none), "backward messages exist only for plain evidence");
     let states = transfer.states;
     let device = inputs.end.device();
     let normalisers = transfer.normaliser(inputs.gates.clone().reshape([documents * slots, transfer.groups, transfer.groups]))

@@ -1,0 +1,119 @@
+//! Plan §B3 T2 (tuple-set constraints, supplied mentions), T3 (partial labels and
+//! absence events) and T5 (Fisher identity) on the toy against enumeration.
+use burn::prelude::*;
+
+use crate::chain_circuit::*;
+use crate::chain_oracle::Toy;
+
+#[allow(deprecated)]
+fn device() -> Device { Device::ndarray() }
+
+fn host(tensor: Tensor<1>) -> Vec<f64> {
+    tensor.into_data().convert::<f32>().try_into_vec::<f32>().unwrap().into_iter().map(f64::from).collect()
+}
+
+fn toy(seed: u64, soft: bool) -> Toy { Toy::random(seed, 3, 4, 2, 3, 2, soft) }
+
+fn set(relations: &[usize], subjects: &[[usize; 2]], objects: &[[usize; 2]]) -> TupleSet {
+    TupleSet { relations: relations.to_vec(), subjects: subjects.to_vec(), objects: objects.to_vec() }
+}
+
+#[test]
+fn t2_absence_gap_and_supplied_mentions_match_enumeration() {
+    for soft in [false, true] {
+        let toy = toy(50, soft);
+        let call = toy.call(&device());
+        let mut cases = Vec::new();
+        let mut absent = ChainEvidence::hidden(3);
+        absent.absent = vec![set(&[1], &[[0, 1], [1, 1]], &[[0, 0]]), set(&[2], &[[1, 0]], &[[1, 1], [0, 1]])];
+        cases.push(absent.clone());
+        absent.fields[1][0] = FieldEvidence::Values(vec![1]);
+        cases.push(absent);
+        let mut gap = ChainEvidence::hidden(3);
+        gap.gap_constraint = Some(GapConstraint { facts: vec![set(&[1, 2], &[[0, 1]], &[[1, 0]]), set(&[2], &[[1, 1]], &[[0, 0]])],
+            positions: vec![1, 2] });
+        gap.fields[1] = [FieldEvidence::Values(vec![1, 2]), FieldEvidence::Values(vec![0]), FieldEvidence::Values(vec![1]),
+            FieldEvidence::Values(vec![1]), FieldEvidence::Values(vec![0])];
+        cases.push(gap);
+        let mut supplied = ChainEvidence::hidden(3);
+        supplied.supplied_mentions = Some(vec![[0, 0], [0, 1], [1, 1]]);
+        cases.push(supplied.clone());
+        supplied.fields[0][1] = FieldEvidence::Values(vec![0]);
+        supplied.absent = vec![set(&[1], &[[0, 1]], &[[1, 1]])];
+        cases.push(supplied);
+        for evidence in cases {
+            let expected = toy.log_mass(&evidence, &evidence);
+            let got = host(call.log_evidence(std::slice::from_ref(&evidence)))[0];
+            assert!((got - expected).abs() < 2e-4, "soft {soft}: {got} vs {expected} for {evidence:?}");
+        }
+    }
+}
+
+#[test]
+fn t3_partial_labels_likelihood_and_alignment_posterior_match_enumeration() {
+    let toy = toy(60, true);
+    // A gap slot equal to the next labelled fact is matched once (leftmost).
+    let first = set(&[1], &[[0, 1]], &[[1, 0], [1, 1]]);
+    let second = set(&[1, 2], &[[0, 1], [1, 1]], &[[1, 0]]);
+    let negative = set(&[2], &[[0, 0]], &[[0, 0], [1, 0]]);
+    for (facts, absent) in [(vec![first.clone()], vec![]), (vec![first.clone()], vec![negative.clone()]),
+        (vec![first.clone(), second.clone()], vec![]), (vec![first.clone(), first.clone()], vec![negative.clone()])] {
+        let event = toy.subsequence_event(&facts, &absent);
+        let total: f64 = event.iter().map(|(_, _, p)| p).sum();
+        let draws = 300;
+        let call = toy.call_repeated(&device(), draws);
+        let uniforms = ChainUniforms::from_seed(7, call.documents());
+        let draw = call.labelled_subsequence(&vec![facts.clone(); draws], &vec![absent.clone(); draws], &uniforms);
+        for d in 0..draws { assert!((draw.log_probability[d] - total.ln()).abs() < 2e-4, "{} vs {}", draw.log_probability[d], total.ln()); }
+        // Alignment posterior: P(positions | E) against draw frequencies.
+        let mut exact = std::collections::BTreeMap::new();
+        for (_, positions, p) in &event { *exact.entry(positions.clone()).or_insert(0.0) += p / total; }
+        let mut seen = std::collections::BTreeMap::new();
+        for positions in &draw.positions { *seen.entry(positions.clone()).or_insert(0.0) += 1.0 / draws as f64; }
+        for (positions, p) in &exact {
+            let q = seen.get(positions).copied().unwrap_or(0.0);
+            assert!((p - q).abs() < 4.0 * (p * (1.0 - p) / draws as f64).sqrt() + 0.01, "{positions:?}: {p} vs {q}");
+        }
+        assert!(seen.keys().all(|k| exact.contains_key(k)));
+        // Each drawn alternative lies in its labelled set.
+        for (alternatives, _) in draw.alternatives.iter().zip(&draw.positions) {
+            for (tuple, fact) in alternatives.iter().zip(&facts) { assert!(Toy::holds(fact, tuple)); }
+        }
+    }
+}
+
+#[test]
+fn t5_fisher_identity_over_alignments() {
+    let toy = toy(70, false);
+    let facts = vec![set(&[1], &[[0, 1]], &[[1, 0]])];
+    let absent = vec![set(&[2], &[[1, 1]], &[[0, 0]])];
+    let event = toy.subsequence_event(&facts, &absent);
+    let total: f64 = event.iter().map(|(_, _, p)| p).sum();
+    // ∇ log P(E) in one relation potential by finite differences of the enumeration.
+    let (slot, value) = (1, 1);
+    let log_event = |toy: &Toy| toy.subsequence_event(&facts, &absent).iter().map(|(_, _, p)| p).sum::<f64>().ln();
+    let step = 1e-5;
+    let moved = |delta: f64| { let mut t = toy.clone(); t.potential[0][slot][value] += delta; log_event(&t) };
+    let exact = (moved(step) - moved(-step)) / (2.0 * step);
+    // E_{a ~ P(a|E)} ∇ log P(E_a), each E_a as fields + gap constraint + absence, by autodiff.
+    let mut alignments = std::collections::BTreeMap::new();
+    for (_, positions, p) in &event { *alignments.entry(positions.clone()).or_insert(0.0) += p / total; }
+    let device = device().autodiff();
+    let mut expected = 0.0;
+    for (positions, weight) in alignments {
+        let mut call = toy.call(&device);
+        call.potentials[0] = call.potentials[0].clone().require_grad();
+        let mut evidence = ChainEvidence::hidden(3);
+        let p = positions[0];
+        evidence.fields[p] = [FieldEvidence::Values(vec![1]), FieldEvidence::Values(vec![0]), FieldEvidence::Values(vec![1]),
+            FieldEvidence::Values(vec![1]), FieldEvidence::Values(vec![0])];
+        evidence.gap_constraint = Some(GapConstraint { facts: facts.clone(), positions });
+        evidence.absent = absent.clone();
+        let log_p = call.log_evidence(std::slice::from_ref(&evidence));
+        let grads = log_p.sum().backward();
+        let gradient = call.potentials[0].grad(&grads).unwrap();
+        let g = gradient.into_data().convert::<f32>().try_into_vec::<f32>().unwrap();
+        expected += weight * g[slot * 3 + value] as f64;
+    }
+    assert!((expected - exact).abs() < 2e-3, "{expected} vs {exact}");
+}

@@ -35,9 +35,9 @@ pub(crate) struct Toy {
     pub gates: Vec<Vec<Vec<f64>>>,
     pub stop_gates: Vec<Vec<f64>>,
     pub initial_gates: Vec<f64>,
-    /// κλ log m `[field][slot][value]` and the EMPTY/⊥ sum `[slot]`.
+    /// κλ log m `[field][slot][value]` and each field's EMPTY / ⊥ factor `[slot][field]`.
     pub virtual_values: Option<[Vec<Vec<f64>>; CHAIN_FIELDS]>,
-    pub virtual_end: Option<Vec<f64>>,
+    pub virtual_end: Option<Vec<[f64; CHAIN_FIELDS]>>,
 }
 
 fn normalised(values: Vec<f64>) -> Vec<f64> { let total: f64 = values.iter().sum(); values.into_iter().map(|v| v / total).collect() }
@@ -68,7 +68,7 @@ impl Toy {
             (Some(std::array::from_fn(|field| (0..slots).map(|_| {
                 let classes = if field == 0 { relations } else { width };
                 (0..classes).map(|v| if field == 0 && v == 0 { 0.0 } else { normal(0.6) }).collect()
-            }).collect())), Some((0..slots).map(|_| normal(0.6)).collect()))
+            }).collect())), Some((0..slots).map(|_| std::array::from_fn(|_| normal(0.4))).collect()))
         } else { (None, None) };
         Self { slots, states, groups, potential, table,
             initial_base: initial.clone(), transition_base: transition.clone(), stop_base: stop.clone(), cont_base: cont.clone(),
@@ -166,16 +166,15 @@ impl Toy {
     }
 
     /// Soft-evidence weight of a sequence under a conditioning state: fields hidden
-    /// in the condition weigh their value; EMPTY slots weigh their EMPTY/⊥ factor.
+    /// in the condition weigh their value, or their EMPTY / ⊥ factor in EMPTY slots.
     pub fn soft_weight(&self, sequence: &[Tuple], condition: &ChainEvidence) -> f64 {
         let (Some(values), Some(end)) = (&self.virtual_values, &self.virtual_end) else { return 1.0 };
         let mut log = 0.0;
         for slot in 0..self.slots {
             for field in 0..CHAIN_FIELDS {
                 if condition.fields[slot][field] != FieldEvidence::Hidden { continue; }
-                if slot < sequence.len() { log += values[field][slot][sequence[slot][field]]; }
+                log += if slot < sequence.len() { values[field][slot][sequence[slot][field]] } else { end[slot][field] };
             }
-            if slot >= sequence.len() { log += end[slot]; }
         }
         log.exp()
     }
@@ -236,7 +235,7 @@ impl Toy {
         let stop_initial_gate = float(vec![self.initial_gates[groups] as f32], [1], device);
         let virtual_evidence = self.virtual_values.as_ref().map(|values| VirtualEvidence {
             values: std::array::from_fn(|field| float(flat3(&values[field]), [1, slots, values[field][0].len()], device)),
-            end: float(self.virtual_end.as_ref().unwrap().iter().map(|&v| v as f32).collect(), [1, slots], device),
+            end: float(self.virtual_end.as_ref().unwrap().iter().flatten().map(|&v| v as f32).collect(), [1, slots, CHAIN_FIELDS], device),
         });
         let logit = |p: f64| (p / (1.0 - p)).ln() as f32;
         ChainCall {
@@ -248,5 +247,43 @@ impl Toy {
             stop_initial: float(vec![logit(self.stop_initial[0])], [1], device),
             groups, rows: 1, queries: slots, temperature: 1.0,
         }
+    }
+}
+
+impl Toy {
+    /// `copies` identical documents, one per row.
+    pub fn call_repeated(&self, device: &Device, copies: usize) -> ChainCall {
+        let one = self.call(device);
+        let cat3 = |t: &Tensor<3>| Tensor::cat(vec![t.clone(); copies], 0);
+        ChainCall {
+            documents: (0..copies).map(|row| ChainDocument { row, slots: (0..self.slots).collect() }).collect(),
+            counts: vec![self.slots; copies],
+            potentials: one.potentials.each_ref().map(cat3), tables: one.tables.each_ref().map(cat3),
+            gates: Tensor::cat(vec![one.gates.clone(); copies], 0), stop_gates: cat3(&one.stop_gates),
+            initial_gates: Tensor::cat(vec![one.initial_gates.clone(); copies], 0),
+            stop_initial_gate: Tensor::cat(vec![one.stop_initial_gate.clone(); copies], 0),
+            virtual_evidence: one.virtual_evidence.as_ref().map(|v| VirtualEvidence { values: v.values.each_ref().map(cat3), end: cat3(&v.end) }),
+            rows: copies, ..one
+        }
+    }
+
+    /// Leftmost alignment of the labelled facts in a sequence, if it contains them.
+    pub fn alignment(sequence: &[Tuple], facts: &[TupleSet]) -> Option<Vec<usize>> {
+        let mut positions = Vec::new();
+        for (slot, tuple) in sequence.iter().enumerate() {
+            if positions.len() < facts.len() && Self::holds(&facts[positions.len()], tuple) { positions.push(slot); }
+        }
+        (positions.len() == facts.len()).then_some(positions)
+    }
+
+    /// Sequences of the observed event E of plan §A1.7 with their probabilities.
+    pub fn subsequence_event(&self, facts: &[TupleSet], absent: &[TupleSet]) -> Vec<(Vec<Tuple>, Vec<usize>, f64)> {
+        let hidden = ChainEvidence::hidden(self.slots);
+        self.sequences().into_iter().filter_map(|s| {
+            if s.iter().any(|t| absent.iter().any(|set| Self::holds(set, t))) { return None; }
+            let positions = Self::alignment(&s, facts)?;
+            let p = self.probability(&s) * self.soft_weight(&s, &hidden);
+            Some((s, positions, p))
+        }).collect()
     }
 }

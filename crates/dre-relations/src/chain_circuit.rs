@@ -266,11 +266,11 @@ pub struct SubsequenceDraw {
 }
 
 /// Soft evidence gathered to the chain's documents: κλ log m per field value
-/// `[Dd,Qm,V_f]` and the summed EMPTY and ⊥ factors of each slot `[Dd,Qm]`.
+/// `[Dd,Qm,V_f]` and each field's EMPTY / ⊥ factor `[Dd,Qm,5]`.
 #[derive(Debug, Clone)]
 pub(crate) struct VirtualEvidence {
     pub values: [Tensor<3>; CHAIN_FIELDS],
-    pub end: Tensor<2>,
+    pub end: Tensor<3>,
 }
 
 /// One circuit call: the leaf tables and gates of this network pass at temperature γ,
@@ -368,13 +368,13 @@ impl ChainCircuit {
         let initial_gates = by_state(initial.clone().slice([0..count, 0..groups]), width);
         let stop_initial_gate = initial.slice([0..count, groups..groups + 1]).reshape([count]);
         let virtual_evidence = heads.virtual_evidence.as_ref().map(|factors| {
-            let missing = gather3(factors.endpoint_missing.clone()).sum_dim(2).reshape([count, slots]);
+            let missing = gather3(factors.endpoint_missing.clone());
             let empty = factors.relation_empty.clone().reshape([rows * queries, 1]).select(0, index.clone())
-                .reshape([count, slots]);
+                .reshape([count, slots, 1]);
             VirtualEvidence {
                 values: std::array::from_fn(|field| if field == RELATION { gather3(factors.relation.clone()) }
                     else { gather3(factors.endpoints[field - 1].clone()) }),
-                end: empty + missing,
+                end: Tensor::cat(vec![empty, missing], 2),
             }
         });
         ChainCall { documents, counts, potentials, tables, gates, stop_gates, initial_gates, stop_initial_gate, virtual_evidence,
@@ -421,6 +421,15 @@ pub(crate) fn conjunction(target: &ChainEvidence, condition: &ChainEvidence) -> 
         gap_constraint, supplied_mentions }
 }
 
+/// One field's leaf ingredients under a condition: log ψ/γ (gradient-masked where
+/// asked), the condition's soft evidence, log π and the Eq. (10) normaliser `[Dd,Qm,S]`.
+pub(crate) struct FieldBank {
+    pub potential: Tensor<3>,
+    pub soft: Option<Tensor<3>>,
+    pub table: Tensor<3>,
+    pub normaliser: Tensor<3>,
+}
+
 impl ChainCall {
     pub fn documents(&self) -> &[ChainDocument] { &self.documents }
 
@@ -456,6 +465,21 @@ impl ChainCall {
         (boolean(revealed, [documents, slots, 1], &device), boolean(allowed, [documents, slots, classes], &device))
     }
 
+    /// The Eq. (10) leaf ingredients of every field under a conditioning state.
+    pub(crate) fn banks(&self, condition: &[ChainEvidence], masked: bool) -> [FieldBank; CHAIN_FIELDS] {
+        let (documents, slots, _) = self.dims();
+        std::array::from_fn(|field| {
+            let classes = self.potentials[field].dims()[2];
+            let (fixed, _) = self.field_masks(condition, field);
+            let fixed_values = fixed.expand([documents, slots, classes]);
+            let mut potential = self.potentials[field].clone();
+            if masked { potential = potential.clone().mask_where(fixed_values.clone(), potential.detach()); }
+            let soft = self.virtual_evidence.as_ref().map(|v| v.values[field].clone().mask_fill(fixed_values, 0.0));
+            let table = self.tables[field].clone();
+            FieldBank { normaliser: log_product(potential.clone(), table.clone()), potential, soft, table }
+        })
+    }
+
     /// Chain inputs of one evidence list (one per document) under the conditioning
     /// state `condition` (evidence ⊇ condition): soft evidence weighs the fields hidden
     /// in the condition, and with `masked` the ψ of fields revealed in the condition
@@ -467,30 +491,23 @@ impl ChainCall {
         let device = self.gates.device();
         for (evidence, &count) in evidence.iter().zip(&self.counts) {
             assert_eq!(evidence.fields.len(), count, "evidence covers the document's slots");
-            assert!(evidence.absent.is_empty() && evidence.gap_constraint.is_none() && evidence.supplied_mentions.is_none(),
-                "tuple-set constraints are evaluated by the slot transfer path");
         }
         let padded = boolean((0..documents * slots).map(|flat| flat % slots >= self.counts[flat / slots]).collect(),
             [documents, slots, 1], &device);
+        let banks = self.banks(condition, masked);
         let leaves = std::array::from_fn(|field| {
-            let classes = self.potentials[field].dims()[2];
+            let bank = &banks[field];
+            let classes = bank.potential.dims()[2];
             let (revealed, allowed) = self.field_masks(evidence, field);
-            let (fixed, _) = self.field_masks(condition, field);
-            let fixed_values = fixed.expand([documents, slots, classes]);
-            let mut potential = self.potentials[field].clone();
-            if masked { potential = potential.clone().mask_where(fixed_values.clone(), potential.detach()); }
             let revealed_values = revealed.clone().expand([documents, slots, classes]);
-            let mut event = potential.clone().mask_fill(revealed_values.bool_and(allowed.bool_not()), f32::NEG_INFINITY);
-            let unit = match &self.virtual_evidence {
-                Some(virtual_evidence) => {
-                    event = event + virtual_evidence.values[field].clone().mask_fill(fixed_values, 0.0);
-                    padded.clone()
-                }
+            let mut event = bank.potential.clone().mask_fill(revealed_values.bool_and(allowed.bool_not()), f32::NEG_INFINITY);
+            let unit = match &bank.soft {
+                Some(soft) => { event = event + soft.clone(); padded.clone() }
                 None => revealed.bool_not().bool_or(padded.clone()),
             };
-            let table = self.tables[field].clone();
-            (log_product(event, table.clone()) - log_product(potential, table)).mask_fill(unit.expand([documents, slots, states]), 0.0)
+            (log_product(event, bank.table.clone()) - bank.normaliser.clone()).mask_fill(unit.expand([documents, slots, states]), 0.0)
         });
+        let programs = crate::chain_partial::slot_programs(self, evidence, &banks, &leaves);
         let mut impossible = vec![false; documents * (slots + 1)];
         let mut forced = vec![false; documents * (slots + 1)];
         for (document, evidence) in evidence.iter().enumerate() {
@@ -505,14 +522,14 @@ impl ChainCall {
             Some(virtual_evidence) => {
                 let suffix = float((0..slots).flat_map(|slot| (0..=slots).map(move |boundary| (slot >= boundary) as u8 as f32)).collect(),
                     [slots, slots + 1], &device);
-                virtual_evidence.end.clone().mask_fill(padded.clone().reshape([documents, slots]), 0.0).matmul(suffix)
+                virtual_evidence.end.clone().sum_dim(2).reshape([documents, slots]).mask_fill(padded.clone().reshape([documents, slots]), 0.0).matmul(suffix)
             }
             None => Tensor::zeros([documents, slots + 1], &device),
         };
         ChainInputs { leaves, end: soft_end.clone().mask_fill(impossible, f32::NEG_INFINITY), soft_end,
             gates: self.gates.clone(), stop_gates: self.stop_gates.clone(),
             initial_gates: self.initial_gates.clone(), stop_initial_gate: self.stop_initial_gate.clone(),
-            forced: boolean(forced, [documents, slots + 1], &device) }
+            forced: boolean(forced, [documents, slots + 1], &device), programs }
     }
 
     /// ℓ(e) = log P(e) per document, attached to ψ, π projections, gates and soft evidence.
@@ -534,8 +551,8 @@ impl ChainCall {
     }
 
     /// The same call with every tensor detached and on the autodiff backend, so a
-    /// flow pass differentiates only ω.
-    fn lifted(&self) -> Self {
+    /// pass differentiates only what it marks (ω for flows, probes for draws).
+    pub(crate) fn lifted(&self) -> Self {
         let lift3 = |t: &Tensor<3>| t.clone().detach().autodiff();
         Self {
             documents: self.documents.clone(), counts: self.counts.clone(),
@@ -544,7 +561,7 @@ impl ChainCall {
             initial_gates: self.initial_gates.clone().detach().autodiff(),
             stop_initial_gate: self.stop_initial_gate.clone().detach().autodiff(),
             virtual_evidence: self.virtual_evidence.as_ref().map(|v| VirtualEvidence {
-                values: v.values.each_ref().map(lift3), end: v.end.clone().detach().autodiff() }),
+                values: v.values.each_ref().map(lift3), end: lift3(&v.end) }),
             log_initial: self.log_initial.clone().detach().autodiff(), log_transition: self.log_transition.clone().detach().autodiff(),
             stop: self.stop.clone().detach().autodiff(), stop_initial: self.stop_initial.clone().detach().autodiff(),
             groups: self.groups, rows: self.rows, queries: self.queries, temperature: self.temperature,
@@ -585,11 +602,5 @@ impl ChainCall {
         assert_eq!(weights.len(), self.documents.len());
         let joint: Vec<ChainEvidence> = target.iter().zip(condition).map(|(t, c)| conjunction(t, c)).collect();
         ChainFlows { positive: self.flow_set(&joint, condition, weights), negative: self.flow_set(condition, condition, weights) }
-    }
-
-    pub fn labelled_subsequence(&self, facts: &[Vec<TupleSet>], absent: &[Vec<TupleSet>], uniforms: &ChainUniforms)
-        -> SubsequenceDraw {
-        let _ = (facts, absent, uniforms);
-        todo!("labelled subsequence")
     }
 }

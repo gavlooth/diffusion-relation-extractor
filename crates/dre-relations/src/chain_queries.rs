@@ -65,7 +65,7 @@ impl ChainCall {
             gates: self.gates.clone().detach(), stop_gates: d3(&self.stop_gates), initial_gates: self.initial_gates.clone().detach(),
             stop_initial_gate: self.stop_initial_gate.clone().detach(),
             virtual_evidence: self.virtual_evidence.as_ref().map(|v| VirtualEvidence {
-                values: v.values.each_ref().map(d3), end: v.end.clone().detach() }),
+                values: v.values.each_ref().map(d3), end: d3(&v.end) }),
             log_initial: self.log_initial.clone(), log_transition: self.log_transition.clone(),
             stop: self.stop.clone(), stop_initial: self.stop_initial.clone(),
             groups: self.groups, rows: self.rows, queries: self.queries, temperature: self.temperature,
@@ -271,7 +271,7 @@ impl ChainCall {
             let except = Some(FieldRef { slot, field });
             let stopped = (0..=slot).filter(|&c| !end_blocked(&evidence[document], self.counts[document], c, except))
                 .map(|c| {
-                    let own = match (&slot_end, drop_slot_end) { (Some(end), true) => end[document * slots + slot], _ => 0.0 };
+                    let own = match (&slot_end, drop_slot_end) { (Some(end), true) => end[(document * slots + slot) * CHAIN_FIELDS + field], _ => 0.0 };
                     stops[document * (slots + 1) + c] + soft_end[document * (slots + 1) + c] - own
                 });
             let denominator = log_sum(std::iter::once(running_log[document * slots + slot]).chain(stopped));
