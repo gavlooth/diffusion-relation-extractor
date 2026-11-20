@@ -182,5 +182,134 @@ fn t7_flows_are_the_gradient_in_log_weights_with_normalisers_held() {
     check(first[1], moved(&toy, &target, &condition, |t, f| t.stop_initial[1] *= f), "slot-0 continue");
 }
 
-#[allow(dead_code)]
-fn tuple(values: [usize; 5]) -> Tuple { values }
+/// A condition with revealed fields in two slots.
+fn condition() -> ChainEvidence {
+    let mut c = ChainEvidence::hidden(3);
+    c.fields[0][0] = values(&[1]);
+    c.fields[0][3] = values(&[1]);
+    c.fields[1][1] = values(&[0, 1]);
+    c
+}
+
+/// Enumerated conditional law: sequences with weights summing to one.
+fn law(toy: &Toy, condition: &ChainEvidence) -> Vec<(Vec<Tuple>, f64)> {
+    let sequences: Vec<(Vec<Tuple>, f64)> = toy.sequences().into_iter().filter(|s| Toy::contains(condition, s))
+        .map(|s| { let p = toy.probability(&s) * toy.soft_weight(&s, condition); (s, p) }).collect();
+    let total: f64 = sequences.iter().map(|(_, p)| p).sum();
+    sequences.into_iter().map(|(s, p)| (s, p / total)).collect()
+}
+
+#[test]
+fn t2_marginals_and_stop_law_match_enumeration() {
+    for soft in [false, true] {
+        let toy = toy(80, soft);
+        let call = toy.call(&device());
+        let condition = condition();
+        let marginals = call.marginals(std::slice::from_ref(&condition));
+        let law = law(&toy, &condition);
+        let relation = host(marginals.relation.clone());
+        let endpoint = host(marginals.endpoints[2].clone());
+        let empty = host(marginals.empty.clone());
+        let stop = host(marginals.stop.clone());
+        for slot in 0..3 {
+            for r in 0..3 {
+                let p: f64 = law.iter().filter(|(s, _)| s.len() > slot && s[slot][0] == r).map(|(_, p)| p).sum();
+                assert!((relation[slot * 3 + r] - p).abs() < 1e-4, "relation {slot} {r}: {} vs {p}", relation[slot * 3 + r]);
+            }
+            for v in 0..2 {
+                let p: f64 = law.iter().filter(|(s, _)| s.len() > slot && s[slot][3] == v).map(|(_, p)| p).sum();
+                assert!((endpoint[slot * 2 + v] - p).abs() < 1e-4);
+            }
+            let p: f64 = law.iter().filter(|(s, _)| s.len() <= slot).map(|(_, p)| p).sum();
+            assert!((empty[slot] - p).abs() < 1e-4);
+        }
+        for c in 0..=3 {
+            let p: f64 = law.iter().filter(|(s, _)| s.len() == c).map(|(_, p)| p).sum();
+            assert!((stop[c] - p).abs() < 1e-4);
+        }
+    }
+}
+
+#[test]
+fn t4_joint_draws_follow_the_enumerated_law() {
+    let toy = toy(90, true);
+    let draws = 3000;
+    let call = toy.call_repeated(&device(), draws);
+    let condition = condition();
+    let sample = call.sample(&vec![condition.clone(); draws], &ChainUniforms::from_seed(3, call.documents()));
+    let law = law(&toy, &condition);
+    let check = |event: &dyn Fn(&[Tuple]) -> bool| {
+        let p: f64 = law.iter().filter(|(s, _)| event(s)).map(|(_, p)| p).sum();
+        let q = sample.documents.iter().filter(|d| event(&d.facts)).count() as f64 / draws as f64;
+        assert!((p - q).abs() < 4.0 * (p * (1.0 - p) / draws as f64).sqrt() + 0.005, "{p} vs {q}");
+    };
+    for c in 0..=3 { check(&|s: &[Tuple]| s.len() == c); }
+    for slot in 0..3 { for r in 1..3 { check(&|s: &[Tuple]| s.len() > slot && s[slot][0] == r); } }
+    for field in 1..5 { check(&|s: &[Tuple]| s.len() > 1 && s[1][field] == 1); }
+    check(&|s: &[Tuple]| s.len() > 1 && s[0][1] == s[1][1] && s[0][4] == s[1][4]);
+    for document in &sample.documents { assert!(Toy::contains(&condition, &document.facts)); }
+}
+
+#[test]
+fn t6_confidence_held_row_leave_one_out_and_dependence_match_enumeration() {
+    for soft in [false, true] {
+        let toy = toy(100, soft);
+        let device = device();
+        let call = toy.call(&device);
+        let condition = condition();
+        let proposal = ChainSample { documents: vec![DocumentSample { count: 2, facts: vec![[1, 0, 1, 1, 0], [2, 1, 1, 0, 1]] }] };
+        // Held rows for the revealed relation of slot 0 and the revealed s₀ of slot 1.
+        let held_relation: Vec<f64> = vec![f64::NEG_INFINITY, 0.7, -0.4, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+        let held_endpoint: Vec<f64> = vec![0.0, 0.0, 1.1, -0.6, 0.0, 0.0];
+        let mut flags = vec![[false; 5]; 3];
+        flags[0][0] = true;
+        flags[1][1] = true;
+        let held = HeldRows {
+            relation: float(held_relation.iter().map(|&v| v as f32).collect(), [1, 3, 3], &device),
+            endpoints: std::array::from_fn(|f| float(if f == 0 { held_endpoint.iter().map(|&v| v as f32).collect() }
+                else { vec![0.0; 6] }, [1, 3, 2], &device)),
+            held: vec![flags],
+        };
+        let scores = call.scores(std::slice::from_ref(&condition), &proposal, &held);
+        let law = law(&toy, &condition);
+        // c_i: hidden fields at the proposal's values; EMPTY of slot 2 as P(count ≤ 2).
+        for slot in 0..3 {
+            for field in 0..5 {
+                let got = scores.confidence[0][slot][field];
+                if condition.fields[slot][field] != FieldEvidence::Hidden { assert!(got.is_none()); continue; }
+                let p: f64 = if slot < 2 {
+                    let v = proposal.documents[0].facts[slot][field];
+                    law.iter().filter(|(s, _)| s.len() > slot && s[slot][field] == v).map(|(_, p)| p).sum()
+                } else { law.iter().filter(|(s, _)| s.len() <= slot).map(|(_, p)| p).sum() };
+                assert!((got.unwrap() - p.ln()).abs() < 2e-4, "c {slot} {field}: {} vs {}", got.unwrap(), p.ln());
+            }
+        }
+        // r_f: P(x_f ∈ E_f | rest) on the circuit with f's ψ row held.
+        for (slot, field, row) in [(0usize, 0usize, &held_relation[0..3]), (1, 1, &held_endpoint[2..4])] {
+            let mut moved = toy.clone();
+            moved.potential[field][slot] = row.to_vec();
+            let mut rest = condition.clone();
+            rest.fields[slot][field] = FieldEvidence::Hidden;
+            let expected = moved.log_mass(&condition, &condition) - moved.log_mass(&rest, &condition);
+            let got = scores.remask[0][slot][field].expect("held field scored");
+            assert!((got - expected).abs() < 2e-4, "r {slot} {field}: {got} vs {expected}");
+        }
+        // δ_i of Eq. (12) for three candidates, one of them EMPTY.
+        let candidates = vec![FieldRef { slot: 0, field: 1 }, FieldRef { slot: 1, field: 0 }, FieldRef { slot: 2, field: 0 }];
+        let deltas = call.dependence(std::slice::from_ref(&condition), &proposal, std::slice::from_ref(&candidates));
+        let fixed = |e: &mut ChainEvidence, c: FieldRef| if c.slot < 2 {
+            e.fields[c.slot][c.field] = values(&[proposal.documents[0].facts[c.slot][c.field]]);
+        } else { e.stopped_by = Some(c.slot); };
+        let all_but = |skip: Option<usize>| {
+            let mut e = condition.clone();
+            for (index, &c) in candidates.iter().enumerate() { if Some(index) != skip { fixed(&mut e, c); } }
+            e
+        };
+        let only = |index: usize| { let mut e = condition.clone(); fixed(&mut e, candidates[index]); e };
+        for index in 0..candidates.len() {
+            let l = |e: &ChainEvidence| toy.log_mass(e, &condition);
+            let expected = (l(&all_but(None)) - l(&all_but(Some(index))) - l(&only(index)) + l(&condition)).abs();
+            assert!((deltas[0][index] - expected).abs() < 3e-4, "δ {index}: {} vs {expected}", deltas[0][index]);
+        }
+    }
+}

@@ -2,6 +2,9 @@
 pub mod chain_circuit;
 mod chain_kernels;
 mod chain_queries;
+mod chain_partial;
+#[cfg(test)]
+mod chain_partial_tests;
 #[cfg(test)]
 mod chain_oracle;
 #[cfg(test)]
