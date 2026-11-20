@@ -29,11 +29,12 @@
 use std::collections::BTreeMap;
 use dre_relations::chain_circuit::{CHAIN_FIELDS,DocumentSample,FieldRef};
 
-/// The value of a field in a complete document: a positive coordinate, or ∅ (EMPTY / ⊥).
+/// The value of a field: a positive value (a relation, or a canonical endpoint boundary or NONE),
+/// or ∅ (EMPTY / ⊥).
 #[derive(Debug,Clone,Copy,PartialEq,Eq,PartialOrd,Ord)]
 pub(crate) enum FieldValue {Empty,Value(usize)}
 
-/// A field's value in a drawn document; slots from `count` on are ∅.
+/// A field's coordinate in a drawn document; slots from `count` on are ∅.
 pub(crate) fn drawn_value(sample:&DocumentSample,field:FieldRef)->FieldValue {
     if field.slot<sample.count {FieldValue::Value(sample.facts[field.slot][field.field])} else {FieldValue::Empty}
 }
@@ -42,6 +43,9 @@ pub(crate) fn drawn_value(sample:&DocumentSample,field:FieldRef)->FieldValue {
 pub(crate) trait CallLaw {
     /// x̂ ∼ C_k(· | condition), agreeing with every revealed value.
     fn draw(&mut self,condition:&Condition)->Result<DocumentSample,String>;
+    /// The value of `field` in the last draw `draw`: its coordinate unless the law completes
+    /// coordinates to values (endpoint tokens to canonical boundaries by the byte inside the token).
+    fn value(&self,draw:&DocumentSample,field:FieldRef)->FieldValue {drawn_value(draw,field)}
     /// c_i for each of `hidden` and r_f for each of `revealed`, in their orders.
     fn scores(&mut self,condition:&Condition,draw:&DocumentSample,hidden:&[FieldRef],revealed:&[FieldRef])
         ->Result<(Vec<f64>,Vec<f64>),String>;
@@ -152,12 +156,12 @@ pub(crate) fn reverse_call(state:&mut TrajectoryState,law:&mut impl CallLaw,call
     if hidden.is_empty() {return Ok(report);}
     let condition=state.condition();
     let draw=law.draw(&condition)?;
-    if let Some((field,_))=condition.values.iter().find(|&(&field,&value)|drawn_value(&draw,field)!=FieldValue::Value(value)) {
+    if let Some((field,_))=condition.values.iter().find(|&(&field,&value)|state.supplied.get(&field).is_none()&&law.value(&draw,field)!=FieldValue::Value(value)) {
         return Err(format!("the joint draw disagrees with the revealed value at slot {} field {}",field.slot,field.field));
     }
     if call+1==calls {
         report.width=hidden.len();
-        let commits=hidden.iter().map(|&field|(field,drawn_value(&draw,field),f64::NAN)).collect::<Vec<_>>();
+        let commits=hidden.iter().map(|&field|(field,law.value(&draw,field),f64::NAN)).collect::<Vec<_>>();
         commit(state,&mut report,commits);
         return Ok(report);
     }
@@ -205,7 +209,7 @@ pub(crate) fn reverse_call(state:&mut TrajectoryState,law:&mut impl CallLaw,call
     order.truncate(report.width);
     report.deferred=fields.len()-order.len();
     report.committed_dependence_sum=order.iter().map(|&i|dependence[i]).sum();
-    let commits=order.into_iter().map(|i|(fields[i],drawn_value(&draw,fields[i]),candidates[i].1)).collect::<Vec<_>>();
+    let commits=order.into_iter().map(|i|(fields[i],law.value(&draw,fields[i]),candidates[i].1)).collect::<Vec<_>>();
     commit(state,&mut report,commits);
     Ok(report)
 }
