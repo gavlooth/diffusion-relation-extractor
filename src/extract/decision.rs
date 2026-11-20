@@ -1,46 +1,69 @@
-//! Output size by expected F1 (design §24.3).
+//! The output set by exact expected-F1 maximisation over the pooled final samples (owner rule of
+//! 2026-11-19; Dembczyński, Waegeman, Cheng, Hüllermeier, "An Exact Algorithm for F-Measure
+//! Maximization", NeurIPS 2011, Algorithm 1, "GFM").
 //!
-//! The candidates are ranked by their trajectory-mean inclusion probability p_1 ≥ p_2 ≥ … and the
-//! decision outputs the top k, with the k ≥ 0 that maximises the expected F1 of the output under
-//! the model:
-//!   E[F1(S)] = P(C = 0)                                       for S = ∅,
-//!   E[F1(S)] = Σ_{c≥1} 2 Σ_{g∈S} P(g ∈ X, C = c) / (|S| + c)   otherwise,
-//! with C the count node's count and both laws averaged over the trajectories.
+//! The law is the empirical law of the R trajectories' final documents: Y = X_r with probability
+//! 1/R, X_r the set of distinct canonical facts of trajectory r. For an output h of size k ≥ 1,
+//!   E[F1(h)] = 2 Σ_{i∈h} Σ_s p_is / (s + k),   p_is = P(i ∈ Y, |Y| = s),
+//! and E[F1(∅)] = P(Y = ∅) (F1(∅, ∅) = 1). For each k the best h of size k is the top k of the
+//! column f_·k = Σ_s p_·s / (s + k) (paper Eq.(6)–(8)); the best k is chosen among k = 0..m.
+//! Exact for any joint law, so no independence between facts is assumed. `s` counts every fact of
+//! a sample, also facts the output may not hold; only facts in `allowed` may be output.
 //!
-//! Derivation and its one assumption: the true facts T of the document are its positive slots,
-//! so |T| = C (no fact on two slots, every positive slot a valid fact). Then
-//! F1(S, T) = 2|S ∩ T| / (|S| + C) has a fixed denominator given C, and its expectation is linear
-//! in the indicators [g ∈ X]: no independence between facts is needed and none is assumed. An
-//! empty output scores 1 against an empty document and 0 otherwise; a fact of a non-empty output
-//! scores nothing in an empty document (P(g ∈ X, C = 0) = 0). Where slots repeat a fact or hold an
-//! invalid one, |T| < C and the expression is a lower bound on the model's expected F1 of every
-//! non-empty output (the denominator is too large); it favours slightly larger outputs then.
-//!
-//! The cost is O(candidates × counts). The rule maximises F1; a precision-weighted goal would give
-//! a higher effective cut-off and is not implemented.
+//! The cost is O(m · m · s_max) for m pooled facts: small next to one network pass.
 
-/// The chosen output size and its expected F1.
-#[derive(Debug,Clone,Copy,PartialEq)]
-pub(super) struct Decision {pub size:usize,pub expected_f1:f64}
+/// The chosen output (fact indices, ascending) and its expected F1 under the empirical law.
+#[derive(Debug,Clone,PartialEq)]
+pub(super) struct Decision {pub chosen:Vec<usize>,pub expected_f1:f64}
 
-/// E[F1] of the top k of `ranked` for k = 0..=len: `ranked[j]` holds P(g ∈ X, C = c) by c of the
-/// j-th fact in output order, `count` holds P(C = c); counts beyond a vector's end carry zero.
-pub(super) fn expected_f1_by_size(count:&[f64],ranked:&[&[f64]])->Vec<f64> {
-    let mut inside=vec![0.0;count.len()];
-    let mut values=Vec::with_capacity(ranked.len()+1);
-    values.push(count.first().copied().unwrap_or(0.0));
-    for (index,joint) in ranked.iter().enumerate() {
-        for (total,value) in inside.iter_mut().zip(joint.iter()) {*total+=value;}
-        let size=index+1;
-        values.push(2.0*inside.iter().enumerate().skip(1).map(|(c,total)|total/(size+c) as f64).sum::<f64>());
+/// The GFM input counted from the samples: `joint[i][s]` = P(fact i ∈ Y, |Y| = s), `empty` = P(Y = ∅).
+#[derive(Debug,Clone,PartialEq)]
+pub(super) struct SizeJoint {pub joint:Vec<Vec<f64>>,pub empty:f64}
+
+impl SizeJoint {
+    /// `samples[r]` holds trajectory r's distinct fact indices, each below `facts`.
+    pub(super) fn from_samples(samples:&[Vec<usize>],facts:usize)->Self {
+        let largest=samples.iter().map(Vec::len).max().unwrap_or(0);
+        let mut joint=vec![vec![0.0;largest+1];facts];
+        let weight=1.0/samples.len().max(1) as f64;
+        let mut empty=0.0;
+        for sample in samples {
+            if sample.is_empty() {empty+=weight;}
+            for &fact in sample {joint[fact][sample.len()]+=weight;}
+        }
+        Self {joint,empty}
     }
-    values
+    /// P(i ∈ Y): the fact's trajectory frequency.
+    pub(super) fn probability(&self,fact:usize)->f64 {self.joint[fact].iter().sum()}
+    /// f_ik = Σ_s p_is / (s + k), k ≥ 1.
+    pub(super) fn column(&self,fact:usize,size:usize)->f64 {
+        self.joint[fact].iter().enumerate().skip(1).map(|(s,p)|p/(s+size) as f64).sum()
+    }
+    /// E[F1(h)] of an arbitrary output h (distinct indices).
+    pub(super) fn expected_f1(&self,output:&[usize])->f64 {
+        if output.is_empty() {return self.empty;}
+        2.0*output.iter().map(|&fact|self.column(fact,output.len())).sum::<f64>()
+    }
 }
 
-/// The size k of the top-k of `ranked` with the largest expected F1; a tie keeps the smaller output.
-pub(super) fn decide(count:&[f64],ranked:&[&[f64]])->Decision {
-    expected_f1_by_size(count,ranked).into_iter().enumerate().fold(Decision{size:0,expected_f1:f64::NEG_INFINITY},
-        |best,(size,value)|if value>best.expected_f1 {Decision{size,expected_f1:value}} else {best})
+/// GFM restricted to the facts in `allowed`; ties keep the smaller output, then the lower indices.
+pub(super) fn decide(law:&SizeJoint,allowed:&[bool])->Decision {
+    // A fact no sample holds has f_ik = 0 for every k: it never raises E[F1], so it is never chosen.
+    let pool=(0..law.joint.len()).filter(|&fact|allowed[fact]&&law.probability(fact)>0.0).collect::<Vec<_>>();
+    let mut best=Decision {chosen:Vec::new(),expected_f1:law.empty};
+    let mut column=Vec::with_capacity(pool.len());
+    for size in 1..=pool.len() {
+        column.clear();
+        column.extend(pool.iter().map(|&fact|(law.column(fact,size),fact)));
+        column.sort_by(|a,b|b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        let value=2.0*column[..size].iter().map(|(f,_)|f).sum::<f64>();
+        if value>best.expected_f1 {
+            let mut chosen=column[..size].iter().map(|&(_,fact)|fact).collect::<Vec<_>>();
+            chosen.sort_unstable();
+            best=Decision {chosen,expected_f1:value};
+        }
+    }
+    best
 }
 
 #[cfg(test)]

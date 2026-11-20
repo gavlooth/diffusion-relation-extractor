@@ -1,196 +1,92 @@
 use super::*;
-use dre_relations::count_node::CountPosterior;
-use dre_relations::fact_inclusion::log_inclusion;
 
-/// A small circuit law in the count node's form: root/count weights `weights[z][c]` (c = 0..=slots)
-/// and per slot and root a distribution over values; `facts[v]` is value v's canonical fact (`None`
-/// for a positive value that is no valid fact). Facts `0..candidates` are the candidates.
-struct Law {weights:Vec<Vec<f64>>,leaves:Vec<Vec<Vec<f64>>>,facts:Vec<Option<usize>>,candidates:usize}
+/// F1 of output `h` against truth `y` (bit masks); F1(∅, ∅) = 1.
+fn f1(h:u32,y:u32)->f64 {
+    let size=h.count_ones()+y.count_ones();
+    if size==0 {1.0} else {2.0*f64::from((h&y).count_ones())/f64::from(size)}
+}
+fn members(mask:u32)->Vec<usize> {(0..32).filter(|bit|mask>>bit&1==1).collect()}
+fn mask(facts:&[usize])->u32 {facts.iter().map(|fact|1u32<<fact).sum()}
 
-impl Law {
-    fn posterior(&self)->CountPosterior {
-        let total=self.weights.iter().flatten().sum::<f64>();
-        CountPosterior{log_mass:0.0,log_probability:self.weights.iter().map(|row|row.iter().map(|w|(w/total).ln()).collect()).collect()}
-    }
-    /// The readout as extraction computes it (`fact_inclusion::log_inclusion`): P(C = c), and per
-    /// candidate P(g ∈ X | s) with P(g ∈ X, C = c | s) by c.
-    fn readout(&self)->(Vec<f64>,Vec<(f64,Vec<f64>)>) {
-        let posterior=self.posterior();
-        let facts=(0..self.candidates).map(|fact|{
-            let slot_log_p=self.leaves.iter().map(|slot|slot.iter().map(|values|values.iter().zip(&self.facts)
-                .filter(|(_,of)|**of==Some(fact)).map(|(p,_)|p).sum::<f64>().ln()).collect()).collect::<Vec<Vec<f64>>>();
-            let inclusion=log_inclusion(&posterior,&slot_log_p);
-            (inclusion.log_probability.exp(),inclusion.log_joint.iter().map(|value|value.exp()).collect())
-        }).collect();
-        (posterior.counts(),facts)
-    }
-    /// The candidates in output order: inclusion probability descending, index on ties.
-    fn ranked(&self)->(Vec<f64>,Vec<usize>,Vec<Vec<f64>>) {
-        let (count,facts)=self.readout();
-        let mut order=(0..facts.len()).collect::<Vec<_>>();
-        order.sort_by(|&a,&b|facts[b].0.total_cmp(&facts[a].0).then(a.cmp(&b)));
-        let joints=facts.into_iter().map(|(_,joint)|joint).collect();
-        (count,order,joints)
-    }
-    /// Exact reference: the average F1 of every candidate subset (bit mask) against the complete
-    /// clean documents of the law — root and count, then every slot below the count drawn from its
-    /// leaf — with the true facts the distinct valid facts of the document. This is the limit of the
-    /// average over sampled clean documents of the reverse process, enumerated so that it carries
-    /// no Monte Carlo error. Empty output against an empty document scores 1.
-    fn reference(&self)->Vec<f64> {
-        let total=self.weights.iter().flatten().sum::<f64>();
-        let values=self.facts.len();
-        let mut f1=vec![0.0;1<<self.candidates];
-        for (z,row) in self.weights.iter().enumerate() {for (count,&weight) in row.iter().enumerate() {
-            if weight==0.0 {continue;}
-            for code in 0..values.pow(count as u32) {
-                let (mut probability,mut rest,mut truth)=(weight/total,code,std::collections::BTreeSet::new());
-                for slot in &self.leaves[..count] {
-                    let value=rest%values;rest/=values;
-                    probability*=slot[z][value];
-                    truth.extend(self.facts[value]);
-                }
-                if probability==0.0 {continue;}
-                for (subset,sum) in f1.iter_mut().enumerate() {
-                    let size=subset.count_ones() as usize;
-                    let hits=truth.iter().filter(|&&fact|fact<self.candidates&&subset>>fact&1==1).count();
-                    *sum+=probability*if size+truth.len()==0 {1.0} else {2.0*hits as f64/(size+truth.len()) as f64};
-                }
-            }
-        }}
-        f1
-    }
+/// Brute force: the mean F1 of every subset of `allowed` against the samples; best value and the
+/// smallest best subset.
+fn brute(samples:&[u32],facts:usize,allowed:u32)->(Vec<f64>,f64) {
+    let values=(0..1u32<<facts).map(|h|samples.iter().map(|&y|f1(h,y)).sum::<f64>()/samples.len() as f64).collect::<Vec<_>>();
+    let best=(0..1u32<<facts).filter(|h|h&!allowed==0).map(|h|values[h as usize]).fold(f64::NEG_INFINITY,f64::max);
+    (values,best)
 }
 
-/// E[F1] of an arbitrary candidate subset by the production expression.
-fn expression(count:&[f64],joints:&[Vec<f64>],mask:usize)->f64 {
-    let members=(0..joints.len()).filter(|&fact|mask>>fact&1==1).map(|fact|joints[fact].as_slice()).collect::<Vec<_>>();
-    expected_f1_by_size(count,&members)[members.len()]
+struct Random(u64);
+impl Random {
+    fn next(&mut self)->u64 {
+        self.0=self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z=self.0;z=(z^(z>>30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);z=(z^(z>>27)).wrapping_mul(0x94D0_49BB_1331_11EB);z^(z>>31)
+    }
+    fn uniform(&mut self)->f64 {(self.next()>>11) as f64/(1u64<<53) as f64}
 }
-fn mask(facts:&[usize])->usize {facts.iter().map(|fact|1<<fact).sum()}
 
-/// Strong dependence and no fact on two slots: a and b occur together (root 0), c and d together
-/// (root 1), a and c exclude each other on slot 0; slot 2 holds a valid fact e that is no candidate.
-fn dependent()->Law {
-    Law{weights:vec![vec![0.05,0.05,0.25,0.15],vec![0.05,0.1,0.2,0.15]],
-        leaves:vec![vec![vec![0.95,0.05,0.0,0.0,0.0],vec![0.1,0.9,0.0,0.0,0.0]],
-            vec![vec![0.0,0.0,0.95,0.05,0.0],vec![0.0,0.0,0.1,0.9,0.0]],
-            vec![vec![0.0,0.0,0.0,0.0,1.0];2]],
-        facts:vec![Some(0),Some(2),Some(1),Some(3),Some(4)],candidates:4}
+fn check(samples:&[u32],facts:usize,allowed:u32) {
+    let law=SizeJoint::from_samples(&samples.iter().map(|&y|members(y)).collect::<Vec<_>>(),facts);
+    let (values,best)=brute(samples,facts,allowed);
+    for h in 0..1u32<<facts {
+        assert!((law.expected_f1(&members(h))-values[h as usize]).abs()<1e-12,"E[F1] of {h:b}");
+    }
+    let flags=(0..facts).map(|fact|allowed>>fact&1==1).collect::<Vec<_>>();
+    let decision=decide(&law,&flags);
+    assert!((decision.expected_f1-best).abs()<1e-12,"GFM {} against brute force {best}",decision.expected_f1);
+    assert!((values[mask(&decision.chosen) as usize]-best).abs()<1e-12);
+    assert_eq!(mask(&decision.chosen)&!allowed,0);
 }
 
 #[test]
-fn expected_f1_of_every_subset_equals_enumeration_under_strong_dependence_cpu(){
-    let law=dependent();
-    let (count,order,joints)=law.ranked();
-    let reference=law.reference();
-    for (subset,&exact) in reference.iter().enumerate() {
-        let value=expression(&count,&joints,subset);
-        assert!((value-exact).abs()<1e-12,"subset {subset:04b}: {value} != {exact}");
-    }
-    // The chosen set is the best top-k, and the expression needs no independence between facts:
-    // the a/b and c/d pairs are perfectly dependent here.
-    let ranked=order.iter().map(|&fact|joints[fact].as_slice()).collect::<Vec<_>>();
-    let decision=decide(&count,&ranked);
-    let top=|k:usize|reference[mask(&order[..k])];
-    let best=(0..=order.len()).max_by(|&a,&b|top(a).total_cmp(&top(b)).then(b.cmp(&a))).unwrap();
-    assert_eq!(decision.size,best);
-    assert!((decision.expected_f1-top(best)).abs()<1e-12);
-    let subsets=reference.iter().copied().fold(f64::NEG_INFINITY,f64::max);
-    eprintln!("dependence fixture: count law {count:?}; ranked {order:?}; chosen k {} expected F1 {:.6}; reference F1 of the chosen set {:.6}; best subset of any form {subsets:.6}",
-        decision.size,decision.expected_f1,top(best));
-}
-
-/// A fact that can occur on two slots, and a positive value that is no valid fact: the true facts
-/// number fewer than C, so the expression is a lower bound of the reference for every non-empty
-/// output. The gap and the decision's loss against the best top-k are measured.
-#[test]
-fn repeated_and_invalid_slot_values_make_the_expression_a_lower_bound_cpu(){
-    let mut law=dependent();
-    law.facts.push(None);
-    for slot in &mut law.leaves {for leaf in slot.iter_mut() {leaf.push(0.0);}}
-    law.leaves[1][0]=vec![0.4,0.0,0.5,0.1,0.0,0.0];
-    law.leaves[2]=vec![vec![0.3,0.0,0.0,0.0,0.3,0.4];2];
-    let (count,order,joints)=law.ranked();
-    let reference=law.reference();
-    let mut largest=0.0f64;
-    for (subset,&exact) in reference.iter().enumerate() {
-        let value=expression(&count,&joints,subset);
-        assert!(value<=exact+1e-12,"subset {subset:04b}: the expression {value} exceeds the reference {exact}");
-        largest=largest.max(exact-value);
-    }
-    let ranked=order.iter().map(|&fact|joints[fact].as_slice()).collect::<Vec<_>>();
-    let decision=decide(&count,&ranked);
-    let top=|k:usize|reference[mask(&order[..k])];
-    let best=(0..=order.len()).map(top).fold(f64::NEG_INFINITY,f64::max);
-    let loss=best-top(decision.size);
-    eprintln!("repeat fixture: largest gap expression vs reference {largest:.6}; chosen k {} (expected F1 {:.6}, reference {:.6}); best top-k reference {best:.6}; loss {loss:.6}",
-        decision.size,decision.expected_f1,top(decision.size));
-    assert!(largest>0.0,"the fixture has repeated facts");
-    assert!(loss<=largest+1e-12,"the decision loses at most the expression's largest gap");
-}
-
-#[test]
-fn a_probably_empty_document_outputs_nothing_cpu(){
-    // Surely empty: nothing has any probability, the empty output scores 1.
-    let decision=decide(&[1.0,0.0,0.0],&[&[0.0,0.0,0.0]]);
-    assert_eq!(decision,Decision{size:0,expected_f1:1.0});
-    // Probably empty: one slot with probability 0.1, holding the candidate g with 0.6.
-    let law=Law{weights:vec![vec![0.9,0.1]],leaves:vec![vec![vec![0.6,0.4]]],facts:vec![Some(0),Some(1)],candidates:1};
-    let (count,order,joints)=law.ranked();
-    let decision=decide(&count,&[joints[order[0]].as_slice()]);
-    let reference=law.reference();
-    assert_eq!(decision.size,0);
-    assert!((decision.expected_f1-0.9).abs()<1e-12&&(reference[0]-0.9).abs()<1e-12);
-    assert!((expression(&count,&joints,1)-reference[1]).abs()<1e-12&&reference[1]<0.9);
-}
-
-/// One fact at inclusion probability 0.4 and nothing else: emitted when the document is probably
-/// not empty (E[F1] 0.4 against P(no fact) 0.1), not emitted when it probably is (0.4 against 0.6).
-/// The fixed 0.5 threshold never emitted it.
-#[test]
-fn a_single_fact_at_0_4_follows_the_probability_of_an_empty_document_cpu(){
-    for (empty,emitted) in [(0.1,true),(0.6,false)] {
-        let held=0.4/(1.0-empty);
-        let law=Law{weights:vec![vec![empty,1.0-empty]],leaves:vec![vec![vec![held,1.0-held]]],facts:vec![Some(0),Some(1)],candidates:1};
-        let (count,_,joints)=law.ranked();
-        let probability=joints[0].iter().sum::<f64>();
-        assert!((probability-0.4).abs()<1e-12);
-        let decision=decide(&count,&[joints[0].as_slice()]);
-        assert_eq!(decision.size==1,emitted,"P(no fact) {empty}");
-        let reference=law.reference();
-        assert!((decision.expected_f1-reference[usize::from(emitted)]).abs()<1e-12);
-        assert!((decision.expected_f1-if emitted {0.4} else {empty}).abs()<1e-12);
+fn gfm_matches_brute_force_on_random_sample_sets() {
+    let mut random=Random(7);
+    for case in 0..400 {
+        let facts=1+case%6;
+        let samples=(0..1+case%9).map(|_|(random.next() as u32)&((1<<facts)-1)&(random.next() as u32|random.next() as u32)).collect::<Vec<_>>();
+        let allowed=if case%3==0 {(random.next() as u32)&((1<<facts)-1)} else {(1<<facts)-1};
+        check(&samples,facts,allowed);
     }
 }
 
-/// Raising one fact's joint probabilities never removes it from the output, on random laws.
 #[test]
-fn raising_one_fact_never_removes_it_cpu(){
-    let mut state=0x9e37_79b9_7f4a_7c15u64;
-    let mut uniform=||{state^=state<<13;state^=state>>7;state^=state<<17;(state>>11) as f64/(1u64<<53) as f64};
-    let choose=|count:&[f64],joints:&[Vec<f64>]|{
-        let mut order=(0..joints.len()).collect::<Vec<_>>();
-        let p=|fact:usize|joints[fact].iter().sum::<f64>();
-        order.sort_by(|&a,&b|p(b).total_cmp(&p(a)).then(a.cmp(&b)));
-        let decision=decide(count,&order.iter().map(|&fact|joints[fact].as_slice()).collect::<Vec<_>>());
-        order[..decision.size].to_vec()
-    };
-    let mut checked=0;
-    for _ in 0..2000 {
-        let mut count=(0..7).map(|_|uniform()).collect::<Vec<_>>();
-        let total=count.iter().sum::<f64>();count.iter_mut().for_each(|p|*p/=total);
-        // P(g ∈ X, C = c) ≤ P(C = c), zero at c = 0, and the facts' sum at c at most c P(C = c).
-        let facts=6;
-        let joints=(0..facts).map(|_|count.iter().enumerate().map(|(c,p)|if c==0 {0.0} else {p*uniform()*(c as f64/facts as f64).min(1.0)}).collect::<Vec<_>>()).collect::<Vec<_>>();
-        let chosen=choose(&count,&joints);
-        for &fact in &chosen {
-            let mut raised=joints.clone();
-            let step=uniform();
-            for (c,value) in raised[fact].iter_mut().enumerate() {if c>0 {*value+=step*(count[c]-*value);}}
-            assert!(choose(&count,&raised).contains(&fact),"raising fact {fact} removed it: {count:?} {joints:?}");
-            checked+=1;
-        }
+fn empty_output_wins_when_most_samples_are_empty() {
+    // Three of four samples empty: ∅ scores 0.75; {0} scores 2·(1/4)/2 = 0.25.
+    let samples=[0,0,0,0b1];
+    check(&samples,1,1);
+    let law=SizeJoint::from_samples(&samples.iter().map(|&y|members(y)).collect::<Vec<_>>(),1);
+    let decision=decide(&law,&[true]);
+    assert!(decision.chosen.is_empty());
+    assert!((decision.expected_f1-0.75).abs()<1e-15);
+    // Every sample empty: the empty output is exact.
+    let law=SizeJoint::from_samples(&[vec![],vec![]],3);
+    assert_eq!(decide(&law,&[true;3]),Decision{chosen:vec![],expected_f1:1.0});
+}
+
+#[test]
+fn dependent_facts_match_brute_force() {
+    // a and b always occur together (P = 0.4 each), c alone (P = 0.5), one empty document.
+    let samples=[0b011,0b011,0b100,0b100,0b100,0b011,0b011,0b100,0b100,0b000];
+    check(&samples,3,0b111);
+}
+
+/// T17: on a toy output law the sample-based expected F1 converges to the exact E[F1] as R grows.
+#[test]
+fn sample_expected_f1_converges_to_the_exact_law() {
+    let facts=4;
+    // A dependent law over subsets of 4 facts, including the empty document.
+    let law=[(0b0000,0.10),(0b0011,0.30),(0b0100,0.15),(0b0111,0.20),(0b1000,0.05),(0b1011,0.20)];
+    let exact=|h:u32|law.iter().map(|&(y,p)|p*f1(h,y)).sum::<f64>();
+    let mut random=Random(11);
+    let mut errors=Vec::new();
+    for draws in [100usize,10_000,1_000_000] {
+        let samples=(0..draws).map(|_|{
+            let mut u=random.uniform();
+            law.iter().find(|&&(_,p)|{u-=p;u<0.0}).map_or(law[law.len()-1].0,|&(y,_)|y)
+        }).map(members).collect::<Vec<_>>();
+        let estimate=SizeJoint::from_samples(&samples,facts);
+        errors.push((0..1u32<<facts).map(|h|(estimate.expected_f1(&members(h))-exact(h)).abs()).fold(0.0,f64::max));
     }
-    assert!(checked>1000,"the random laws choose facts: {checked}");
+    assert!(errors[2]<0.005,"largest error at R = 10^6: {}",errors[2]);
+    assert!(errors[2]<errors[0],"errors by R: {errors:?}");
 }

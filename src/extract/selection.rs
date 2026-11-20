@@ -1,102 +1,122 @@
-//! Constrained fact choice (design §24.3): the legal candidates in order of inclusion probability
-//! (raw fact identity on ties), the top k with the k that maximises expected F1 (`decision`).
-//! Without a binding constraint the output is exactly that top k. Within a constrained component
-//! the feasible subset of its top-k facts maximising Σ (probability − F*/2) is chosen, F* the
-//! expected F1 of the top k: F*/2 is the inclusion probability at which adding a fact leaves the
-//! ratio 2 Σ p / (|S| + E[C]) unchanged.
+//! Constrained fact choice: the exact expected-F1 output of the pooled final samples
+//! (`decision`, GFM), kept whole when the document's hard rules accept it. Otherwise the best
+//! feasible subset of that output under the same law: for every size j the subset of size j
+//! maximising Σ f_ij (E[F1] = 2 Σ_{i∈S} f_{i,|S|}), with feasible subsets per component and
+//! components combined exactly by size; the best size wins. Components join facts sharing an
+//! entity key and are assumed to hold every interaction of the rules; every rule only forbids, so
+//! a subset of a feasible set is feasible.
 use std::collections::BTreeMap;
 use dre_relations::factor_constraints::{ComponentReport,ComponentStatus,SolverLimits};
-use super::{ExtractError,decision::{Decision,decide},terminal::Inventory};
+use super::{ExtractError,decision::{Decision,SizeJoint,decide}};
 
 pub(super) struct Selection {
     pub chosen:Vec<bool>,
-    /// The expected-F1 top k (before constraints), and its size and expected F1.
+    /// The unconstrained expected-F1 output and its expected F1.
     pub decided:Vec<bool>,
     pub decision:Decision,
-    /// Facts of the top k left out by a hard constraint, linking or the duplicate rule.
+    /// Facts of the decided output left out by a hard rule or linking.
     pub repaired:Vec<bool>,
     /// Components over fact indices (`ComponentReport::slots` holds facts here).
     pub components:Vec<ComponentReport>,
 }
 
-/// `count_law` is the trajectory-mean P(C = c); each fact carries its P(g ∈ X, C = c).
-/// `keys[i]` are fact i's entity keys: facts sharing a key form one component, which conservatively
-/// holds every possible ontology interaction. `feasible` checks a complete chosen set of facts;
-/// every rule only forbids, so a subset of a feasible set is feasible.
-pub(super) fn select<F>(inventory:&Inventory,count_law:&[f64],legal:&[bool],keys:&[Vec<usize>],limits:SolverLimits,mut feasible:F)
+/// `law` is the pooled samples' size joint over the `legal.len()` facts; `keys[i]` are fact i's
+/// entity keys; `feasible` checks a complete chosen set of facts.
+pub(super) fn select<F>(law:&SizeJoint,legal:&[bool],keys:&[Vec<usize>],limits:SolverLimits,mut feasible:F)
     ->Result<Selection,ExtractError>
 where F:FnMut(&[usize])->Result<bool,ExtractError> {
-    let n=inventory.facts.len();
-    if legal.len()!=n||keys.len()!=n||count_law.iter().any(|p|!p.is_finite()||*p<0.0)
-        ||inventory.facts.iter().any(|fact|!fact.score.is_finite()||fact.count_joint.iter().any(|p|!p.is_finite()||*p<0.0)) {
-        return Err(ExtractError::Output("candidate selection shape, count law or nonfinite score".into()));
+    let n=legal.len();
+    if law.joint.len()!=n||keys.len()!=n||!law.empty.is_finite()||law.joint.iter().flatten().any(|p|!p.is_finite()||*p<0.0) {
+        return Err(ExtractError::Output("candidate selection shape or nonfinite size joint".into()));
     }
-    let raw_key=|i:usize|{let fact=&inventory.facts[i];(fact.subject,fact.relation,fact.object)};
-    let mut eligible=(0..n).filter(|&i|legal[i]).collect::<Vec<_>>();
-    eligible.sort_by(|&a,&b|inventory.facts[b].score.total_cmp(&inventory.facts[a].score).then_with(||raw_key(a).cmp(&raw_key(b))));
-    let decision=decide(count_law,&eligible.iter().map(|&i|&*inventory.facts[i].count_joint).collect::<Vec<_>>());
-    eligible.truncate(decision.size);
+    let decision=decide(law,legal);
     let mut decided=vec![false;n];
-    for &i in &eligible {decided[i]=true;}
-    let gain=|i:usize|f64::from(inventory.facts[i].score)-decision.expected_f1/2.0;
-    let mut parent:Vec<_>=(0..n).collect();
-    fn root(parent:&mut [usize],mut i:usize)->usize{while parent[i]!=i{parent[i]=parent[parent[i]];i=parent[i];}i}
-    let mut by_key=BTreeMap::new();
-    for &i in &eligible {for &key in &keys[i] {
-        match by_key.get(&key) {Some(&other)=>{let a=root(&mut parent,i);let b=root(&mut parent,other);parent[b]=a;},None=>{by_key.insert(key,i);}}
-    }}
-    let mut grouped=BTreeMap::<usize,Vec<usize>>::new();
-    for &i in &eligible {let key=root(&mut parent,i);grouped.entry(key).or_default().push(i);}
-    let mut selected=Vec::with_capacity(eligible.len());
-    let mut valid=|chosen:&[bool]|->Result<bool,ExtractError>{
-        selected.clear();selected.extend((0..n).filter(|&i|chosen[i]));feasible(&selected)
-    };
-    // A feasible independent decision is also the exact document optimum, irrespective of
-    // component size; this avoids incremental neural pair work for a conflict-free document.
-    let mut chosen=vec![false;n];
-    for &i in &eligible {chosen[i]=true;}
-    if valid(&chosen)? {
-        let components=grouped.into_values().map(|slots|ComponentReport{slots,status:ComponentStatus::Exact,assignments:1}).collect();
-        return Ok(Selection{chosen,decided,decision,repaired:vec![false;n],components});
+    for &i in &decision.chosen {decided[i]=true;}
+    if feasible(&decision.chosen)? {
+        let components=components(&decision.chosen,keys).into_iter()
+            .map(|slots|ComponentReport{slots,status:ComponentStatus::Exact,assignments:1}).collect();
+        return Ok(Selection{chosen:decided.clone(),decided,decision,repaired:vec![false;n],components});
     }
-    chosen.fill(false);
-    let mut components=Vec::new();let mut remaining=limits.max_total_assignments;
-    for facts in grouped.into_values() {
+    // Feasible families per component: every feasible subset when the component is small enough,
+    // else the subsets of one greedily grown feasible set (added in order of f at the decided size).
+    let size=decision.chosen.len();
+    let mut reports=Vec::new();let mut families=Vec::new();let mut remaining=limits.max_total_assignments;
+    for mut facts in components(&decision.chosen,keys) {
+        facts.sort_by(|&a,&b|law.column(b,size).total_cmp(&law.column(a,size)).then(a.cmp(&b)));
         let count=u32::try_from(facts.len()).ok().and_then(|len|1usize.checked_shl(len));
-        let exact=if facts.len()<=limits.max_component_slots {count.filter(|&count|count<=limits.max_assignments&&count<=remaining)}else{None};
-        let mut assignments=0;
+        let exact=if facts.len()<=limits.max_component_slots {count.filter(|&count|count<=limits.max_assignments&&count<=remaining)} else {None};
+        let mut assignments=0;let mut family=Vec::new();
         let status=if let Some(count)=exact {
             remaining-=count;
-            // Ties keep the smaller set of raw facts in key order; the empty set scores zero.
-            let (mut best,mut best_facts)=(0.0,Vec::new());
             for code in 0..count {
                 let members=facts.iter().enumerate().filter(|(bit,_)|code>>bit&1==1).map(|(_,&i)|i).collect::<Vec<_>>();
-                let score=members.iter().map(|&i|gain(i)).sum::<f64>();
-                let mut keys=members.iter().map(|&i|raw_key(i)).collect::<Vec<_>>();keys.sort();
-                let mut best_keys=best_facts.iter().map(|&i|raw_key(i)).collect::<Vec<_>>();best_keys.sort();
                 assignments+=1;
-                if !(score>best||(score==best&&keys<best_keys)) {continue;}
-                for &i in &members {chosen[i]=true;}
-                if valid(&chosen)? {best=score;best_facts=members.clone();}
-                for &i in &members {chosen[i]=false;}
+                if feasible(&members)? {family.push(members);}
             }
-            for i in best_facts {chosen[i]=true;}
             ComponentStatus::Exact
-        }else{
-            // Add facts in order of value while the set stays feasible; limits never masquerade
-            // as exact decoding.
+        } else {
             let budget=limits.max_assignments.min(remaining);
+            let mut grown=Vec::new();
             for &i in &facts {
                 if assignments>=budget {break;}
-                chosen[i]=true;assignments+=1;
-                if !valid(&chosen)? {chosen[i]=false;}
+                grown.push(i);assignments+=1;
+                if !feasible(&grown)? {grown.pop();}
             }
-            remaining-=assignments;
+            // Past the limits only the prefixes of the grown set (in f order at the decided size)
+            // compete; the status says the component was not solved exactly.
+            family.extend((0..=grown.len()).map(|length|grown[..length].to_vec()));
             ComponentStatus::FallbackSizeLimit
         };
-        components.push(ComponentReport{slots:facts,status,assignments});
+        reports.push(ComponentReport{slots:facts,status,assignments});
+        families.push(family);
     }
-    if !valid(&chosen)?{return Err(ExtractError::Output("candidate projection violated a mandatory hard rule".into()));}
+    let mut best=(law.empty,Vec::new());
+    for target in 1..=size {
+        if let Some((value,members))=best_by_size(law,&families,target) {
+            let value=2.0*value;
+            if value>best.0 {best=(value,members);}
+        }
+    }
+    let mut chosen=vec![false;n];
+    for &i in &best.1 {chosen[i]=true;}
+    if !feasible(&best.1)? {return Err(ExtractError::Output("candidate projection violated a mandatory hard rule".into()));}
     let repaired=(0..n).map(|i|decided[i]&&!chosen[i]).collect();
-    Ok(Selection{chosen,decided,decision,repaired,components})
+    Ok(Selection{chosen,decided,decision,repaired,components:reports})
+}
+
+/// Facts grouped by shared entity keys (union–find), each group in ascending order.
+fn components(facts:&[usize],keys:&[Vec<usize>])->Vec<Vec<usize>> {
+    let mut parent:BTreeMap<usize,usize>=facts.iter().map(|&i|(i,i)).collect();
+    fn root(parent:&mut BTreeMap<usize,usize>,mut i:usize)->usize {while parent[&i]!=i {let up=parent[&parent[&i]];parent.insert(i,up);i=up;}i}
+    let mut by_key=BTreeMap::new();
+    for &i in facts {for &key in &keys[i] {
+        match by_key.get(&key) {Some(&other)=>{let a=root(&mut parent,i);let b=root(&mut parent,other);parent.insert(b,a);},None=>{by_key.insert(key,i);}}
+    }}
+    let mut grouped=BTreeMap::<usize,Vec<usize>>::new();
+    for &i in facts {let key=root(&mut parent,i);grouped.entry(key).or_default().push(i);}
+    grouped.into_values().collect()
+}
+
+/// The largest Σ_{i∈S} f_{i,target} over unions S of one feasible subset per component with
+/// |S| = target (a knapsack over components by size), with its members.
+fn best_by_size(law:&SizeJoint,families:&[Vec<Vec<usize>>],target:usize)->Option<(f64,Vec<usize>)> {
+    // table[t] = best (value, members) of total size t over the components seen so far.
+    let mut table:Vec<Option<(f64,Vec<usize>)>>=vec![None;target+1];
+    table[0]=Some((0.0,Vec::new()));
+    for family in families {
+        let mut next:Vec<Option<(f64,Vec<usize>)>>=vec![None;target+1];
+        for (total,entry) in table.iter().enumerate() {
+            let Some((value,members))=entry else {continue};
+            for subset in family {
+                let size=total+subset.len();
+                if size>target {continue;}
+                let gain=value+subset.iter().map(|&i|law.column(i,target)).sum::<f64>();
+                if next[size].as_ref().is_none_or(|(old,_)|gain>*old) {
+                    let mut joined=members.clone();joined.extend(subset);next[size]=Some((gain,joined));
+                }
+            }
+        }
+        table=next;
+    }
+    table.swap_remove(target).map(|(value,mut members)|{members.sort_unstable();(value,members)})
 }
