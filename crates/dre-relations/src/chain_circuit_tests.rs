@@ -588,11 +588,15 @@ fn training_memory_breakdown_gpu() {
                 rows.iter().sum::<usize>() as f64 / rows.len().max(1) as f64);
         }
     };
-    run(true, 256, true, 20, 2);
-    run(false, 256, true, 20, 1);
-    for slots in [16, 64] { run(true, slots, true, 20, 1); }
-    run(true, 256, true, 0, 1);
-    run(true, 256, false, 0, 1);
+    // DRE_MEMORY_CASE runs one case in a fresh process: memory an earlier case's graph keeps is
+    // not released, so later cases in the same process start on it.
+    let case = std::env::var("DRE_MEMORY_CASE").ok();
+    let wanted = |name: &str| case.as_deref().is_none_or(|case| case == name);
+    if wanted("autodiff") { run(true, 256, true, 20, 2); }
+    if wanted("plain") { run(false, 256, true, 20, 1); }
+    for slots in [16, 64] { if wanted(&format!("q{slots}")) { run(true, slots, true, 20, 1); } }
+    if wanted("absent0") { run(true, 256, true, 0, 1); }
+    if wanted("nogap") { run(true, 256, false, 0, 1); }
 }
 
 #[cfg(feature = "cuda")]
