@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, LazyLock};
 
 use burn::prelude::*;
-use dre_relations::{SlotPlan, joint_circuit::RelationDomains};
+use dre_relations::{SlotPlan, relation_domains::RelationDomains};
 
 use crate::config::{OntologyConfig, RelationExtractorConfig};
 

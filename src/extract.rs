@@ -18,7 +18,7 @@ use dre_core::{BatchLayout,DocumentLayout,gpu_device};
 use dre_relations::{SourcePointerContext,SlotPlan};
 use dre_relations::chain_circuit::{CHAIN_FIELDS,ChainEvidence,ChainSample,ChainUniforms,DocumentSample,FieldEvidence,FieldRef,HeldRows,RELATION};
 use dre_relations::field_state::{FieldReference,MaskedState};
-use dre_relations::joint_circuit::RelationDomains;
+use dre_relations::relation_domains::RelationDomains;
 use dre_relations::pointer::PointerEndpoint;
 use dre_relations::triplet_head::{TripletDenoiserConfig,TripletStep,TRIPLET_STEPS};
 use dre_relations::same_entity::{LinkMention,PreparedLinkMentions};

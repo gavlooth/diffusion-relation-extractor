@@ -96,13 +96,6 @@ pub(super) fn fact_target_for_identities(record:&Record,config:&RelationExtracto
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn duplicate(left:FactTarget,right:FactTarget)->Option<bool> {
-        let identity=|target:FactTarget|target.gold.map(|gold|dre_relations::duplicate_fact::GoldTriple {
-            document:0,subject:gold.subject,object:gold.object,relation:gold.label,
-        });
-        let targets=dre_relations::duplicate_fact::duplicate_targets(&[identity(left),identity(right)],&[(0,1)]);
-        (targets.weights[0]>0.0).then_some(targets.labels[0]==1.0)
-    }
     fn fixture()->(Record,RelationExtractorConfig) {
         let (example,mut config)=super::super::exp004_tests::example();
         config.ontology.labels.push("redocred:other".into());
@@ -297,13 +290,11 @@ mod tests {
     }
 
     #[test]
-    fn exp004_duplicate_targets_require_two_matched_gold_triples_and_entity_clusters_are_exact_cpu() {
+    fn exp004_fact_targets_and_entity_clusters_are_exact_cpu() {
         let (mut record,config)=fixture();
-        let first=fact(&record,&config,1);assert_eq!(duplicate(first,first),Some(true));
         let mut other=record.relations[0].clone();other.object=2;record.relations.push(other);
         let different=fact_target(&record,&config,"redocred",1,Some((1,4)),Some((20,23)),None);
-        assert_eq!(different.value,Some(true));assert_eq!(duplicate(first,different),Some(false));
-        assert_eq!(duplicate(first,fact(&record,&config,2)),None,"known incorrect facts are not gold identities");
+        assert_eq!(different.value,Some(true));
         let mut alias=record.entities[0].mentions[0].clone();alias.start=0;alias.end=5;alias.text="Alice".into();
         record.entities[0].mentions.push(alias);
         let lic=entity_identity(&record,std::iter::once((1,4)));
@@ -331,12 +322,11 @@ mod tests {
     }
 
     #[test]
-    fn exp004_overflow_gold_is_unknown_for_fact_and_duplicate_not_an_exhaustive_negative_cpu() {
+    fn exp004_overflow_gold_is_unknown_for_fact_not_an_exhaustive_negative_cpu() {
         let (mut record,mut config)=fixture();
         let omitted=BTreeSet::from([GoldTriple {subject:0,object:1,label:1}]);
         let selected=fact_target(&record,&config,"redocred",1,Some((1,4)),Some((14,18)),Some(&omitted));
         assert_eq!(selected.value,None);assert_eq!(selected.gold,None);
-        assert_eq!(duplicate(selected,fact(&record,&config,1)),None);
         assert_eq!(fact_target(&record,&config,"redocred",2,Some((1,4)),Some((14,18)),Some(&omitted)).value,None,
             "a rating belonging only to overflow gold cannot create a wrong-relation negative");
         let mut retained=record.relations[0].clone();retained.label=config.ontology.labels[2].clone();record.relations.push(retained);

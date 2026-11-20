@@ -14,13 +14,10 @@ use dre_core::{BatchLayout,Precision,project};
 use crate::chain_circuit::{ByteConditionals,ChainCall,ChainCircuit,ChainCircuitConfig,FieldLogFactors,FieldMarginals,HeadOutputs};
 use crate::graph::{GraphMixer, GraphMixerConfig};
 use crate::field_state::{FieldReference, MaskedState};
-use crate::gpu_sampling::GpuByteProjection;
-use crate::joint_circuit::RelationDomains;
 use crate::plan::{SlotPlan, SlotTensors, int};
-use crate::pointer::{PointerHead, SourcePointerContext};
+use crate::pointer::{ByteProjection, PointerHead, SourcePointerContext};
+use crate::relation_domains::RelationDomains;
 use crate::sparse_global_attention::{SourceBank, SparseGlobalAttention1, SparseGlobalAttention2, SparseGlobalAttentionConfig};
-#[path = "gpu_byte_evidence.rs"]
-pub(crate) mod gpu_byte_evidence;
 
 /// K, the number of masked-diffusion calls (owner 2026-11-16).
 pub const TRIPLET_STEPS: usize = 12;
@@ -178,7 +175,7 @@ impl TripletDenoiser {
         let relation_log_potential=domains.mask_logits(project(&self.relation_head,hidden.clone(),self.mixed)
             .reshape([batch*queries,h]).matmul(relations.clone().swap_dims(0,1))
             .div_scalar((h as f64).sqrt()).reshape([batch,queries,labels])).mask_fill(empty.expand([batch,queries,labels]),f32::NEG_INFINITY);
-        let projection=GpuByteProjection::new(&pointer.byte_queries,context);
+        let projection=ByteProjection::new(&pointer.byte_queries,context);
         let groups=self.gate_head.stop.weight.val().dims()[1];
         let heads=HeadOutputs {
             relations:relations.clone(),relation_log_potential,endpoint_log_potential:pointer.token,
