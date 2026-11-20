@@ -77,8 +77,9 @@ fn field_breakdown(call: &dre_relations::chain_circuit::ChainCall, gold: &[Tuple
         }
         nested.push(evidence.clone());
     }
-    let log = call.log_evidence(&nested).into_data().convert::<f32>().try_to_vec::<f32>().expect("nested log evidence").into_iter()
-        .map(f64::from).collect::<Vec<_>>();
+    // The call holds one document: one forward pass per nested event.
+    let log = nested.iter().map(|event| f64::from(call.log_evidence(std::slice::from_ref(event)).into_data().convert::<f32>()
+        .try_to_vec::<f32>().expect("nested log evidence")[0])).collect::<Vec<_>>();
     let (facts, relations, tokens) = (labelled as f64, (relations as f64).ln(), (tokens as f64).ln());
     FieldBreakdown { count: [-log[0], ((slots + 1) as f64).ln()], relation: [log[0] - log[1], facts * relations],
         subject: [log[1] - log[2], facts * 2.0 * tokens], object: [log[2] - log[3], facts * 2.0 * tokens],
