@@ -167,6 +167,32 @@ fn scored_intervals(tokens: usize, max_width: usize) -> usize {
     (0..tokens).map(|start| max_width.min(tokens - start)).sum()
 }
 
+/// Convert products to a disjoint union, removing exactly the tuples in the gold products.
+/// Singleton (label, subject) axes partition sets from one another; object alternatives are
+/// unioned within that partition, so overlapping source judgements never subtract twice.
+fn disjoint_absence(sets: Vec<TupleSet>, gold: &[GoldTriplet]) -> Vec<TupleSet> {
+    let mut objects = BTreeMap::<(usize, [usize; 2]), BTreeSet<[usize; 2]>>::new();
+    for set in sets {
+        for &relation in &set.relations {
+            for &subject in &set.subjects {
+                objects.entry((relation, subject)).or_default().extend(set.objects.iter().copied());
+            }
+        }
+    }
+    for fact in gold {
+        let set = fact.tuple_set();
+        let removed = set.objects.into_iter().collect::<BTreeSet<_>>();
+        for subject in set.subjects {
+            if let Some(values) = objects.get_mut(&(fact.label, subject)) {
+                values.retain(|object| !removed.contains(object));
+            }
+        }
+    }
+    objects.into_iter().filter_map(|((relation, subject), objects)| (!objects.is_empty()).then_some(TupleSet {
+        relations: vec![relation], subjects: vec![subject], objects: objects.into_iter().collect(),
+    })).collect()
+}
+
 /// Known false tuples of a partial document as chain tuple sets, never overlapping a labelled
 /// fact: source judgements of annotated entity pairs (unambiguous mentions only) as
 /// relation × subject pairs × object pairs, and checked negatives by raw span.
@@ -203,17 +229,7 @@ fn absent_sets(example: &ProductionExample, config: &RelationExtractorConfig, co
             sets.push(TupleSet { relations: vec![label], subjects: token_pairs(start, end).into_iter().collect(), objects: objects.into_iter().collect() });
         }
     }
-    // 𝒩 and every labelled fact are disjoint (plan §A1.7): a negative's subject pairs that meet a
-    // fact of its relation whose object pairs it also meets are dropped.
-    for set in &mut sets {
-        for fact in gold.iter().map(GoldTriplet::tuple_set).filter(|fact| fact.relations == set.relations) {
-            if set.objects.iter().any(|pair| fact.objects.contains(pair)) {
-                set.subjects.retain(|pair| !fact.subjects.contains(pair));
-            }
-        }
-    }
-    sets.retain(|set| !set.subjects.is_empty() && !set.objects.is_empty());
-    Ok(sets)
+    Ok(disjoint_absence(sets, gold))
 }
 
 fn source_key(example: &ProductionExample, step: usize, occurrence: usize, seed: u64) -> u64 {

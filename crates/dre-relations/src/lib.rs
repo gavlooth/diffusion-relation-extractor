@@ -1,6 +1,7 @@
 //! Whole-source triplet diffusion and its chain circuit.
 pub mod chain_circuit;
 pub mod relation_domains;
+mod chain_gated;
 mod chain_kernels;
 mod chain_queries;
 mod chain_partial;
