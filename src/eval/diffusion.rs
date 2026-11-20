@@ -359,8 +359,8 @@ mod tests{
     #[test]
     fn a_call_reads_its_own_measurement_or_is_unavailable_cpu(){
         let likelihood=DocumentGoldLikelihood{labelled_facts:2,absent_sets:0,exhaustive:false,calls:vec![
-            GoldCall{call:1,log_probability:-3.0,positions:vec![0,4],revealed_fields:0},
-            GoldCall{call:12,log_probability:f64::NEG_INFINITY,positions:Vec::new(),revealed_fields:40}]};
+            GoldCall{call:1,log_probability:-3.0,positions:vec![0,4],revealed_fields:0,fields:None},
+            GoldCall{call:12,log_probability:f64::NEG_INFINITY,positions:Vec::new(),revealed_fields:40,fields:None}]};
         let measure=|step:usize|{let mut row=OutputStep{step,documents:1,..Default::default()};row.add_gold_likelihood(Some(&likelihood));row};
         assert_eq!(measure(1).labelled_log_p(),Some(-1.5));
         assert_eq!(measure(12).gold_likelihood_unavailable_documents,1,"an impossible event is reported, not averaged");

@@ -37,6 +37,52 @@ pub(crate) struct GoldCall {
     pub positions: Vec<usize>,
     /// Revealed fields of the measured state (predicted and supplied).
     pub revealed_fields: usize,
+    /// Exhaustive documents: the same −log P split by field kind.
+    pub fields: Option<FieldBreakdown>,
+}
+
+/// −log P(labelled facts) of an exhaustive document split along nested events: the count (positive
+/// slots 0..L−1, END at L), then the relations, the subject endpoints, the object endpoints; each
+/// increment as [nats, uniform nats] with the uniform guess's ln of the support size (ln(Q + 1) for
+/// the count; per fact ln of the schema's relations, 2 ln of the source tokens per pair). The
+/// endpoint steps reveal each field's value set, which bounds a fact with several alternative pairs
+/// from below; `pair_coupling` is the rest: the exact −log P minus the last nested event's.
+#[derive(Debug, Clone, Default, Serialize)]
+pub(crate) struct FieldBreakdown {
+    pub count: [f64; 2],
+    pub relation: [f64; 2],
+    pub subject: [f64; 2],
+    pub object: [f64; 2],
+    pub pair_coupling: f64,
+}
+
+fn field_breakdown(call: &dre_relations::chain_circuit::ChainCall, gold: &[TupleSet], slots: usize, exact: f64,
+    [relations, tokens]: [usize; 2]) -> FieldBreakdown {
+    use dre_relations::chain_circuit::{ChainEvidence,FieldEvidence};
+    let labelled = gold.len();
+    let mut evidence = ChainEvidence::hidden(slots);
+    evidence.stopped_by = Some(labelled);
+    evidence.continues_through = labelled.checked_sub(1);
+    let mut nested = vec![evidence.clone()];
+    let values = |list: Vec<usize>| { let mut list = list; list.sort_unstable(); list.dedup(); FieldEvidence::Values(list) };
+    for fields in [[0, 0], [1, 2], [3, 4]] {
+        for (slot, set) in gold.iter().enumerate() {
+            for field in fields {
+                evidence.fields[slot][field] = match field {
+                    0 => values(set.relations.clone()),
+                    1 | 2 => values(set.subjects.iter().map(|pair| pair[field - 1]).collect()),
+                    _ => values(set.objects.iter().map(|pair| pair[field - 3]).collect()),
+                };
+            }
+        }
+        nested.push(evidence.clone());
+    }
+    let log = call.log_evidence(&nested).into_data().convert::<f32>().try_to_vec::<f32>().expect("nested log evidence").into_iter()
+        .map(f64::from).collect::<Vec<_>>();
+    let (facts, relations, tokens) = (labelled as f64, (relations as f64).ln(), (tokens as f64).ln());
+    FieldBreakdown { count: [-log[0], ((slots + 1) as f64).ln()], relation: [log[0] - log[1], facts * relations],
+        subject: [log[1] - log[2], facts * 2.0 * tokens], object: [log[2] - log[3], facts * 2.0 * tokens],
+        pair_coupling: log[3] - exact }
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -50,6 +96,8 @@ pub(crate) struct DocumentGoldLikelihood {
 pub(crate) struct GoldLikelihoodRun {
     gold: Vec<TupleSet>,
     absent: Vec<TupleSet>,
+    /// The uniform guess's supports: the schema's relations and the source tokens.
+    supports: [usize; 2],
     result: DocumentGoldLikelihood,
 }
 
@@ -62,7 +110,8 @@ impl GoldLikelihoodRun {
         let (gold, absent) = chain_gold(example, config, context, 0, 0, 0)?;
         let result = DocumentGoldLikelihood { labelled_facts: gold.len(), absent_sets: absent.len(),
             exhaustive: exhaustive_source(&example.record.source), calls: Vec::new() };
-        Ok(Self { gold, absent, result })
+        let supports = [config.ontology.relations.len() - 1, context.token_offsets[0].iter().flatten().count()];
+        Ok(Self { gold, absent, supports, result })
     }
     pub(crate) fn measure(&mut self, call: usize, step: &TripletStep, state: &MaskedState) -> Result<(), String> {
         let documents = step.call.documents();
@@ -72,7 +121,10 @@ impl GoldLikelihoodRun {
         let log_probability = draw.log_probability[0];
         if log_probability.is_nan() { return Err("gold likelihood is not a number".into()); }
         let revealed_fields = state.revealed_indices().iter().chain(state.supplied_indices()).flatten().filter(|value| value.is_some()).count();
-        self.result.calls.push(GoldCall { call, log_probability, positions: draw.positions[0].clone(), revealed_fields });
+        let slots = documents[0].slots.len();
+        let fields = (self.result.exhaustive && self.gold.len() <= slots && log_probability.is_finite())
+            .then(|| field_breakdown(&step.call, &self.gold, slots, log_probability, self.supports));
+        self.result.calls.push(GoldCall { call, log_probability, positions: draw.positions[0].clone(), revealed_fields, fields });
         Ok(())
     }
     pub(crate) fn finish(self) -> DocumentGoldLikelihood { self.result }

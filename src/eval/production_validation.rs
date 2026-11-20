@@ -215,8 +215,8 @@ mod tests {
         let final_step=dre_relations::triplet_head::TRIPLET_STEPS;
         // Serialization fixtures only: no extraction or likelihood computation is exercised here.
         let likelihood=DocumentGoldLikelihood{labelled_facts:2,absent_sets:1,exhaustive:false,calls:vec![
-            GoldCall{call:1,log_probability:-7.5,positions:vec![0,3],revealed_fields:0},
-            GoldCall{call:final_step,log_probability:-2.0,positions:vec![1,2],revealed_fields:40}]};
+            GoldCall{call:1,log_probability:-7.5,positions:vec![0,3],revealed_fields:0,fields:None},
+            GoldCall{call:final_step,log_probability:-2.0,positions:vec![1,2],revealed_fields:40,fields:None}]};
         let expected=serde_json::to_value(&likelihood).unwrap();
         let mut measured=step_document(Counts{tp:1,fp:1,..Default::default()},vec![(1,[0,0,1]),(final_step,[1,0,0])]);
         measured.id="serialization-gold".into();measured.language="fr".into();measured.seconds=2.0;measured.slice="redfm/fr/validation".into();
