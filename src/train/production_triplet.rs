@@ -290,6 +290,47 @@ pub(super) fn objective(model: &RelationExtractor, config: &RelationExtractorCon
     Ok(result)
 }
 
+/// The chain events of a rollout, per document in chain order.
+struct RolloutEvents {
+    /// What x_t shows the first pass (soft mask and own draw): revealed values and stop bounds,
+    /// the evidence extraction builds for the same state (contract D6). Label knowledge (gap
+    /// constraint, known negatives) is not part of the state.
+    first: Vec<ChainEvidence>,
+    /// The loss's condition: `first`, plus a partial document's revealed variable c (its gap
+    /// constraint and absent sets).
+    condition: Vec<ChainEvidence>,
+    /// The loss's target: `condition` with the hidden fields at their gold values and the hidden
+    /// END (exhaustive) or c (partial).
+    target: Vec<ChainEvidence>,
+}
+
+/// `state` is the extraction-form evidence of x_t (`MaskedState::to_chain_evidence`); `facts` the
+/// labelled facts' tuple sets, `absent` the known negatives, both in chain order.
+fn rollout_events(state: Vec<ChainEvidence>, draws: &[DocumentDraw], exhaustive: &[bool], facts: &[Vec<TupleSet>],
+    absent: &[Vec<TupleSet>]) -> RolloutEvents {
+    let mut condition = state.clone();
+    let mut target = state.clone();
+    for (position, draw) in draws.iter().enumerate() {
+        let gap = GapConstraint { facts: facts[position].clone(), positions: draw.positions.clone() };
+        let (condition, target) = (&mut condition[position], &mut target[position]);
+        for (fact, (&slot, alternative)) in draw.positions.iter().zip(&draw.alternatives).enumerate() {
+            for field in 0..5 { if draw.hidden[5 * fact + field] {
+                target.fields[slot][field] = FieldEvidence::Values(vec![alternative.tokens[field]]);
+                target.continues_through = Some(target.continues_through.map_or(slot, |last| last.max(slot)));
+            }}
+        }
+        if !draw.extra { continue; }
+        let extra_hidden = draw.hidden[5 * draw.positions.len()];
+        if exhaustive[position] {
+            if extra_hidden { target.stopped_by = Some(draw.positions.len()); }
+        } else {
+            let outcome = |evidence: &mut ChainEvidence| { evidence.gap_constraint = Some(gap.clone()); evidence.absent = absent[position].clone(); };
+            if extra_hidden { outcome(target); } else { outcome(condition); outcome(target); }
+        }
+    }
+    RolloutEvents { first: state, condition, target }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples: &[ProductionExample],
     physical: &PlannedMicrobatch, step: usize, rng_seed: u64, occurrence_offset: usize,
@@ -418,28 +459,8 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         }
     }
     let state = MaskedState::revealed(&training.plan, &training.domains, &training.reference, labels, no_relation, &assignments, &reveal)?;
-    // The condition and the target of every document (chain order).
-    let mut condition = state.to_chain_evidence(&chain_documents);
-    let mut target = condition.clone();
-    for (position, draw) in draws.iter().enumerate() {
-        let index = order[position];
-        let gap = GapConstraint { facts: gold[index].iter().map(GoldTriplet::tuple_set).collect(), positions: draw.positions.clone() };
-        let (condition, target) = (&mut condition[position], &mut target[position]);
-        for (fact, (&slot, alternative)) in draw.positions.iter().zip(&draw.alternatives).enumerate() {
-            for field in 0..5 { if draw.hidden[5 * fact + field] {
-                target.fields[slot][field] = FieldEvidence::Values(vec![alternative.tokens[field]]);
-                target.continues_through = Some(target.continues_through.map_or(slot, |last| last.max(slot)));
-            }}
-        }
-        if !draw.extra { continue; }
-        let extra_hidden = draw.hidden[5 * draw.positions.len()];
-        if exhaustive[index] {
-            if extra_hidden { target.stopped_by = Some(draw.positions.len()); }
-        } else {
-            let outcome = |evidence: &mut ChainEvidence| { evidence.gap_constraint = Some(gap.clone()); evidence.absent = absent[index].clone(); };
-            if extra_hidden { outcome(target); } else { outcome(condition); outcome(target); }
-        }
-    }
+    let events = rollout_events(state.to_chain_evidence(&chain_documents), &draws, &chain_exhaustive, &facts, &negatives);
+    let RolloutEvents { first: first_condition, condition, target } = events;
 
     // S1 Algorithm 1: a detached first pass at x_t gives the soft mask (coin p_sm) and the joint
     // draw whose values the query shows at hidden target fields (decision 19).
@@ -449,8 +470,8 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     if soft_documents.contains(&true) {
         let _phase = profile::phase("training_first_pass", || device.clone());
         let first = detached_step(&state)?; detached_passes += 1;
-        let marginals = first.call.marginals(&condition);
-        let sample = first.call.sample(&condition, &uniforms(rng_seed, &chain_keys, &chain_slots, OWN_DRAW_PURPOSE));
+        let marginals = first.call.marginals(&first_condition);
+        let sample = first.call.sample(&first_condition, &uniforms(rng_seed, &chain_keys, &chain_slots, OWN_DRAW_PURPOSE));
         let mut keep = vec![false; owners];
         for (position, chain) in chain_documents.iter().enumerate() {
             if !draws[position].soft_mask { continue; }

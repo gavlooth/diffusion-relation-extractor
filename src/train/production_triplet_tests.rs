@@ -59,6 +59,46 @@ fn time_and_masks_are_keyed_by_the_document_cpu() {
     assert!((mean - 0.5).abs() < 0.02 && times.iter().all(|t| (0.0..1.0).contains(t)), "t is uniform on [0,1): mean {mean}");
 }
 
+/// The first pass sees x_t as extraction would (contract D6): a partial document whose variable c
+/// is revealed gives the loss its gap constraint and known negatives, but the first pass's
+/// condition is the state's own evidence, with no label constraint; hidden fields reach only the
+/// target.
+#[test]
+fn first_pass_condition_is_the_extraction_form_of_the_state_cpu() {
+    let mut state = ChainEvidence::hidden(4);
+    state.fields[0][0] = FieldEvidence::Values(vec![3]);
+    state.continues_through = Some(0);
+    let mut exhaustive_state = ChainEvidence::hidden(3);
+    exhaustive_state.fields[0][1] = FieldEvidence::Values(vec![1]);
+    exhaustive_state.continues_through = Some(0);
+    let fact = RawAlternative { tokens: [3, 1, 2, 5, 6], bytes: [0; 4] };
+    let set = TupleSet { relations: vec![3], subjects: vec![[1, 2]], objects: vec![[5, 6]] };
+    let negative = TupleSet { relations: vec![4], subjects: vec![[1, 2]], objects: vec![[5, 6]] };
+    // Partial: one fact at slot 0 with its object start hidden, c revealed. Exhaustive: one fact
+    // with its relation hidden, END hidden.
+    let mut partial_hidden = vec![false; 6];
+    partial_hidden[3] = true;
+    let mut exhaustive_hidden = vec![false; 6];
+    exhaustive_hidden[0] = true;
+    exhaustive_hidden[5] = true;
+    let draw = |hidden: Vec<bool>| DocumentDraw { positions: vec![0], alternatives: vec![fact.clone()], hidden, extra: true, time: 0.5, soft_mask: true };
+    let states = vec![state.clone(), exhaustive_state.clone()];
+    let events = rollout_events(states.clone(), &[draw(partial_hidden), draw(exhaustive_hidden)], &[false, true],
+        &[vec![set.clone()], vec![set.clone()]], &[vec![negative.clone()], Vec::new()]);
+    assert_eq!(events.first, states);
+    assert!(events.first.iter().all(|evidence| evidence.gap_constraint.is_none() && evidence.absent.is_empty()));
+    let mut condition = state.clone();
+    condition.gap_constraint = Some(GapConstraint { facts: vec![set], positions: vec![0] });
+    condition.absent = vec![negative];
+    assert_eq!(events.condition, vec![condition.clone(), exhaustive_state.clone()]);
+    let mut target = condition;
+    target.fields[0][3] = FieldEvidence::Values(vec![5]);
+    let mut exhaustive_target = exhaustive_state;
+    exhaustive_target.fields[0][0] = FieldEvidence::Values(vec![3]);
+    exhaustive_target.stopped_by = Some(1);
+    assert_eq!(events.target, vec![target, exhaustive_target]);
+}
+
 /// The width limit of the span prior's intervals sets the normaliser of L_span.
 #[test]
 fn scored_intervals_follow_the_width_limit_cpu() {
