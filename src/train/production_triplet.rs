@@ -1,5 +1,5 @@
 //! The training objective of the faithful head (`docs/faithful_head_plan.md` §A1.7, §A3):
-//! S2 Eq.(7) over every hidden target variable with the weight n_d·w(t), t continuous, inside S1's
+//! S2 Eq.(7) over every hidden target variable with the weight w(t), t continuous, inside S1's
 //! two passes, on one chain per document over all its slots.
 //!
 //! Per document: the labelled facts are placed at slots, and each fact's alternative chosen, by
@@ -11,7 +11,7 @@
 //! mask with probability p_sm (S1 Algorithm 1) and one joint draw; the query of the attached pass
 //! shows each hidden target field's own draw with probability 1 − t, while the circuit keeps the
 //! field hidden and scores its gold value (decision 19). The loss is
-//! Σ_d n_d w(t_d)(−log p(x₀^{M_t} | x_t)) / Σ_d n_d with revealed potentials gradient-masked by the
+//! Σ_d w(t_d)(−log p(x₀^{M_t} | x_t)) / Σ_d n_d with revealed potentials gradient-masked by the
 //! chain; its Eq.(9) flows go to the intrinsic weights. Two more terms, on parameters of their
 //! own: the span prior's Bernoulli likelihood of every scored interval with the gold mentions as
 //! positives (S0 §8.1 L_span), and the same-entity linker.
@@ -153,8 +153,8 @@ fn has_negatives(example: &ProductionExample, config: &RelationExtractorConfig) 
     Ok(false)
 }
 
-/// n_d of S2 App. E for one document: the labelled facts' fields, plus END at L on an exhaustive
-/// document with free capacity, plus c on a partial document with labelled facts or negatives.
+/// n_d for one document: the labelled facts' fields, plus END at L on an exhaustive document with
+/// free capacity, plus c on a partial document with labelled facts or negatives.
 fn target_variables(example: &ProductionExample, config: &RelationExtractorConfig) -> Result<usize, String> {
     let facts = gold_identities(example, config)?.len();
     let extra = if exhaustive_source(&example.record.source) { usize::from(facts < triplet_slot_count(example)) }
@@ -540,8 +540,7 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         Tensor::zeros([chain_documents.len()], device).select_assign(0, Tensor::<1, Int>::from_data(TensorData::new(point_documents, [count]), device),
             attached.byte_log_probs(&points).neg(), burn::tensor::IndexingUpdateOp::Add)
     };
-    let variables = draws.iter().map(|draw| draw.hidden.len() as f64).collect::<Vec<_>>();
-    let weights = draws.iter().zip(&variables).map(|(draw, &n)| n / draw.time.max(INVERSE_MASK_FLOOR)).collect::<Vec<_>>();
+    let weights = draws.iter().map(|draw| 1.0 / draw.time.max(INVERSE_MASK_FLOOR)).collect::<Vec<_>>();
     let weight_tensor = Tensor::<1>::from_floats(weights.iter().map(|&w| w as f32).collect::<Vec<_>>().as_slice(), device);
     let document_nll = nll + byte_nll.clone();
     let eq7 = (document_nll.clone() * weight_tensor).sum() / total_targets;
@@ -563,7 +562,7 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     set(&mut metric, M::Microbatches, 1.0);
     for (position, draw) in draws.iter().enumerate() {
         let index = order[position];
-        let n = variables[position] as f32; let weighted = (weights[position] * f64::from(per_document[position])) as f32;
+        let n = draw.hidden.len() as f32; let weighted = (weights[position] * f64::from(per_document[position])) as f32;
         let hidden = draw.hidden.iter().filter(|&&hidden| hidden).count() as f32;
         for (field, value) in [(M::TargetVariables, n), (M::TargetNll, per_document[position]), (M::WeightedNll, weighted),
             (M::ByteNll, per_byte[position]), (M::LabelledLogProbability, alignment.log_probability[position] as f32), (M::Documents, 1.0),

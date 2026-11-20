@@ -21,8 +21,8 @@ pub(super) enum DenoisingMetric {
     ExhaustiveTargetVariables, ExhaustiveTargetNll, ExhaustiveWeightedNll, ExhaustiveByteNll, Count,
 }
 /// Logged per-update sums; reporting derives means. `objective` is the batch's S2 Eq.(7) loss
-/// Σ_d n_d w(t_d)(−log p(x₀^{M_t} | x_t)) / Σ_d n_d; `target_nll` sums the unweighted per-document
-/// target NLLs (incl. the byte factors in `byte_nll`) and `weighted_nll` the n_d w(t) weighted ones;
+/// Σ_d w(t_d)(−log p(x₀^{M_t} | x_t)) / Σ_d n_d; `target_nll` sums the unweighted per-document
+/// target NLLs (incl. the byte factors in `byte_nll`) and `weighted_nll` the w(t) weighted ones;
 /// `labelled_log_probability` sums the exact log P(labelled facts) of the all-hidden circuit per
 /// document (value only); `own_draw_*` count the hidden target fields the query showed with the
 /// first pass's own draw (decision 19) and how many of those differed from gold; `stop_gate_*` are
@@ -141,7 +141,7 @@ pub(super) fn denoising_values_report<T: Copy + Into<f64>>(v: &[T]) -> Value {
 
 pub(super) fn denoising_report(values: &[f64; JOINT_METRIC_WIDTH]) -> Value {
     json!({"denoising_pass": denoising_values_report(values),
-        "objective_semantics": "S2 Eq.(7) per document: n_d w(t)(-log p(x0^{M_t} | x_t)), w(t) = 1/max(t, 1e-2), t uniform on [0,1); x0 = every gold field and END at L on exhaustive documents, the labelled facts' fields at their drawn slots and the variable c on partial documents; batch sum divided by the sum of n_d",
+        "objective_semantics": "S2 Eq.(7) per document: w(t)(-log p(x0^{M_t} | x_t)), w(t) = 1/max(t, 1e-2), t uniform on [0,1); x0 = every gold field and END at L on exhaustive documents, the labelled facts' fields at their drawn slots and the variable c on partial documents; batch sum divided by the sum of n_d (a per-target mean over the update)",
         "alignment_semantics": "labelled facts placed at slots and alternatives drawn from the exact all-hidden posterior of the labelled-subsequence event with absence of the known negatives (plan A1.7); exhaustive documents keep slots 0..L-1",
         "field_components": ["R", "SS", "SE", "OS", "OE"],
         "training_passes": "one detached all-hidden call; with probability soft_mask_probability one detached first pass at x_t giving the top-3 soft mask and the own draws shown in the query; one attached pass",
