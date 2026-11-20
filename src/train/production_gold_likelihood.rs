@@ -26,19 +26,26 @@ pub(crate) fn canonical_gold_prefix(config: &RelationExtractorConfig, example: &
     }).collect())
 }
 
-/// One measured call.
+/// One measured call. The model's law is the call's circuit at temperature 1, the temperature it
+/// is trained at (plan §A2.1, §A4 "training is at 1"); the `decoding` pair is the same call at the
+/// decoding temperature γ, the circuit the extraction draws from (ψ^{1/γ}, S2 §5).
 #[derive(Debug, Clone, Default, Serialize)]
 pub(crate) struct GoldCall {
     pub call: usize,
-    /// Exact log P(labelled facts): the exhaustive event on an exhaustive document, otherwise the
-    /// labelled facts ⊂ the document as an ordered subsequence with no negative present.
+    /// Exact log P(labelled facts) at temperature 1: the exhaustive event on an exhaustive
+    /// document, otherwise the labelled facts ⊂ the document as an ordered subsequence with no
+    /// negative present.
     pub log_probability: f64,
-    /// The posterior draw: the slot of each labelled fact.
+    /// The posterior draw at temperature 1: the slot of each labelled fact.
     pub positions: Vec<usize>,
     /// Revealed fields of the measured state (predicted and supplied).
     pub revealed_fields: usize,
     /// Exhaustive documents: the same −log P split by field kind.
     pub fields: Option<FieldBreakdown>,
+    /// The decoding temperature γ and the same log P and split under it.
+    pub decoding_temperature: f32,
+    pub decoding_log_probability: f64,
+    pub decoding_fields: Option<FieldBreakdown>,
 }
 
 /// −log P(labelled facts) of an exhaustive document split along nested events: the count (positive
@@ -117,15 +124,21 @@ impl GoldLikelihoodRun {
     pub(crate) fn measure(&mut self, call: usize, step: &TripletStep, state: &MaskedState) -> Result<(), String> {
         let documents = step.call.documents();
         if documents.len() != 1 { return Err("gold likelihood measures one chain document".into()); }
-        let draw = step.call.subsequence(&[self.gold.clone()], &[self.absent.clone()], &[self.result.exhaustive],
-            &ChainUniforms::from_seed(MEASURE_SEED, documents));
-        let log_probability = draw.log_probability[0];
-        if log_probability.is_nan() { return Err("gold likelihood is not a number".into()); }
-        let revealed_fields = state.revealed_indices().iter().chain(state.supplied_indices()).flatten().filter(|value| value.is_some()).count();
         let slots = documents[0].slots.len();
-        let fields = (self.result.exhaustive && self.gold.len() <= slots && log_probability.is_finite())
-            .then(|| field_breakdown(&step.call, &self.gold, slots, log_probability, self.supports));
-        self.result.calls.push(GoldCall { call, log_probability, positions: draw.positions[0].clone(), revealed_fields, fields });
+        let measure = |circuit: &dre_relations::chain_circuit::ChainCall| {
+            let draw = circuit.subsequence(&[self.gold.clone()], &[self.absent.clone()], &[self.result.exhaustive],
+                &ChainUniforms::from_seed(MEASURE_SEED, documents));
+            let log_probability = draw.log_probability[0];
+            let fields = (self.result.exhaustive && self.gold.len() <= slots && log_probability.is_finite())
+                .then(|| field_breakdown(circuit, &self.gold, slots, log_probability, self.supports));
+            (log_probability, draw.positions[0].clone(), fields)
+        };
+        let (log_probability, positions, fields) = measure(&step.call.at_temperature(1.0));
+        let (decoding_log_probability, _, decoding_fields) = measure(&step.call);
+        if log_probability.is_nan() || decoding_log_probability.is_nan() { return Err("gold likelihood is not a number".into()); }
+        let revealed_fields = state.revealed_indices().iter().chain(state.supplied_indices()).flatten().filter(|value| value.is_some()).count();
+        self.result.calls.push(GoldCall { call, log_probability, positions, revealed_fields, fields,
+            decoding_temperature: step.call.temperature(), decoding_log_probability, decoding_fields });
         Ok(())
     }
     pub(crate) fn finish(self) -> DocumentGoldLikelihood { self.result }

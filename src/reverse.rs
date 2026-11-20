@@ -156,6 +156,9 @@ pub(crate) struct CallReport {
     /// for the re-masked fields; candidates' Σ c_i.
     pub kept_fields:usize,pub kept_commit_sum:f64,pub kept_now_sum:f64,
     pub remasked_commit_sum:f64,pub remasked_now_sum:f64,pub candidate_sum:f64,
+    /// Hidden fields whose drawn value is positive; the largest c_i among them and among the
+    /// hidden ∅ fields; the score of the last place.
+    pub positive_hidden:usize,pub best_positive:Option<f64>,pub best_empty:Option<f64>,pub place_cutoff:Option<f64>,
 }
 
 /// One reverse call (`call` = 0..calls−1) on one document; `law` is this call's circuit.
@@ -189,6 +192,11 @@ pub(crate) fn reverse_call(state:&mut TrajectoryState,law:&mut impl CallLaw,call
     if confidence.iter().chain(&remask).any(|score|score.is_nan()) {
         return Err("call scores are not numbers".into());
     }
+    for (&field,&score) in hidden.iter().zip(&confidence) {
+        let best=if law.value(&draw,field)==FieldValue::Empty {&mut report.best_empty}
+            else {report.positive_hidden+=1;&mut report.best_positive};
+        *best=Some(best.map_or(score,|value:f64|value.max(score)));
+    }
     report.width=hidden.len().div_ceil(calls-call);
     let places=revealed.len()+report.width;
     // One ranking over both kinds: score descending, a revealed value first, then field order.
@@ -196,6 +204,7 @@ pub(crate) fn reverse_call(state:&mut TrajectoryState,law:&mut impl CallLaw,call
         .chain(hidden.iter().zip(&confidence).map(|(&field,&score)|(score,false,field))).collect::<Vec<_>>();
     ranked.sort_by(|a,b|b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
     let (inside,outside)=ranked.split_at(places.min(ranked.len()));
+    report.place_cutoff=inside.last().map(|entry|entry.0);
     let candidates=inside.iter().filter(|entry|!entry.1).map(|&(score,_,field)|(field,score)).collect::<Vec<_>>();
     let now:BTreeMap<_,_>=revealed.iter().copied().zip(remask.iter().copied()).collect();
     for &(score,is_revealed,field) in outside {

@@ -707,6 +707,28 @@ mod tests {
         let started=Instant::now();
         let mut extractor=Extractor::from_bundle(&bundle).unwrap();
         extractor.record_step_readouts=true;extractor.capture_diagnostics=true;
+        // Conversion measurement (DRE_NATIVE54_PROJECTION_COPY_MEAN=1): each leaf projection column of the 16
+        // copies of one stored state is set to the copies' mean, which removes the converter's fresh draw per
+        // copy (plan §B4) and keeps the stored column up to the mean of 16 draws; prints the draw's size.
+        if std::env::var("DRE_NATIVE54_PROJECTION_COPY_MEAN").as_deref()==Ok("1") {
+            // The stored form's 32×32 grid at group width 2: 64 stored states.
+            let stored_states=extractor.model.denoiser.chain_circuit.gate_groups*crate::train::checkpoint_conversion::STORED_GATE_GROUP_WIDTH;
+            let copies=extractor.model.denoiser.chain_circuit.states()/stored_states;
+            let circuit=&mut extractor.model.denoiser.chain_circuit;
+            let projections=std::iter::once(("relation",&mut circuit.relation_projection))
+                .chain(["subject_start","subject_end","object_start","object_end"].into_iter().zip(circuit.endpoint_projection.iter_mut()));
+            for (name,linear) in projections {
+                let weight=linear.weight.val();
+                let [hidden,states]=weight.dims();
+                let mean=weight.clone().reshape([hidden,states/copies,copies]).mean_dim(2)
+                    .expand([hidden,states/copies,copies]).reshape([hidden,states]);
+                let rms=|tensor:burn::prelude::Tensor<2>|f64::from(tensor.clone().mul(tensor).mean().sqrt().into_data()
+                    .convert::<f32>().to_vec::<f32>().expect("rms")[0]);
+                eprintln!("PROJECTION_COPY_NOISE {}",json!({"projection":name,"copy_mean_rms":rms(mean.clone()),
+                    "deviation_rms":rms(weight-mean.clone()),"bias":linear.bias.is_some()}));
+                linear.weight=burn::module::Param::from_tensor(mean);
+            }
+        }
         let (examples,identity)=cohort(&options,&extractor).unwrap();
         let relations=extractor.model.encode_relations(&extractor.tokenizer,
             &extractor.config.ontology.relations,&dre_core::gpu_device()).unwrap();

@@ -435,6 +435,15 @@ pub(crate) struct FieldBank {
 
 impl ChainCall {
     pub fn documents(&self) -> &[ChainDocument] { &self.documents }
+    pub fn temperature(&self) -> f32 { self.temperature }
+
+    /// The same call at temperature `temperature`: log ψ / γ rescaled to log ψ / γ′, nothing else
+    /// changes (γ acts on ψ only, S2 §5).
+    pub fn at_temperature(&self, temperature: f32) -> ChainCall {
+        assert!(temperature > 0.0 && temperature.is_finite());
+        let scale = f64::from(self.temperature) / f64::from(temperature);
+        ChainCall { potentials: self.potentials.clone().map(|potential| potential * scale), temperature, ..self.clone() }
+    }
 
     pub(crate) fn dims(&self) -> (usize, usize, usize) {
         let [documents, slots, _] = self.potentials[0].dims();

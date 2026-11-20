@@ -53,6 +53,10 @@ pub struct StepStatistics {
     pub remasked_commit_sum:f64,pub remasked_now_sum:f64,pub candidate_sum:f64,
     /// The drawn fact count of the call's joint draws, summed.
     pub drawn_facts:u64,
+    /// Hidden fields with a positive drawn value; the largest c among them and among the hidden ∅
+    /// fields, and the score of the last place: sums and the calls that had one.
+    pub positive_hidden:u64,pub best_positive_sum:f64,pub best_positive_calls:u64,
+    pub best_empty_sum:f64,pub best_empty_calls:u64,pub place_cutoff_sum:f64,pub place_cutoff_calls:u64,
     /// Soft-mask strength λ and entropy of the hidden fields read through a soft mask (S1 Eq.(3)).
     pub soft_mask:SoftMaskStatistics,
 }
@@ -68,6 +72,12 @@ impl StepStatistics {
         self.kept_fields+=report.kept_fields as u64;self.kept_commit_sum+=report.kept_commit_sum;self.kept_now_sum+=report.kept_now_sum;
         self.remasked_commit_sum+=report.remasked_commit_sum;self.remasked_now_sum+=report.remasked_now_sum;
         self.candidate_sum+=report.candidate_sum;self.drawn_facts+=drawn as u64;
+        self.positive_hidden+=report.positive_hidden as u64;
+        for (value,sum,calls) in [(report.best_positive,&mut self.best_positive_sum,&mut self.best_positive_calls),
+            (report.best_empty,&mut self.best_empty_sum,&mut self.best_empty_calls),
+            (report.place_cutoff,&mut self.place_cutoff_sum,&mut self.place_cutoff_calls)] {
+            if let Some(value)=value {*sum+=value;*calls+=1;}
+        }
     }
     fn add(&mut self,other:&Self) {
         self.trajectories+=other.trajectories;self.hidden+=other.hidden;self.width+=other.width;self.revealed+=other.revealed;
@@ -79,6 +89,10 @@ impl StepStatistics {
         self.kept_fields+=other.kept_fields;self.kept_commit_sum+=other.kept_commit_sum;self.kept_now_sum+=other.kept_now_sum;
         self.remasked_commit_sum+=other.remasked_commit_sum;self.remasked_now_sum+=other.remasked_now_sum;
         self.candidate_sum+=other.candidate_sum;self.drawn_facts+=other.drawn_facts;self.soft_mask.add(&other.soft_mask);
+        self.positive_hidden+=other.positive_hidden;
+        self.best_positive_sum+=other.best_positive_sum;self.best_positive_calls+=other.best_positive_calls;
+        self.best_empty_sum+=other.best_empty_sum;self.best_empty_calls+=other.best_empty_calls;
+        self.place_cutoff_sum+=other.place_cutoff_sum;self.place_cutoff_calls+=other.place_cutoff_calls;
     }
 }
 

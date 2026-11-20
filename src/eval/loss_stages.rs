@@ -252,7 +252,7 @@ mod tests {
         let mut illegal=fact(0,[0,5],1,[10,13],0.9);illegal.legal=false;
         assert_eq!(stage(vec![illegal],vec![false]).only_illegal_in_pool,1);
 
-        let call=|call:usize,log_probability:f64|GoldCall{call,log_probability,positions:vec![0],revealed_fields:0,fields:None};
+        let call=|call:usize,log_probability:f64|GoldCall{call,log_probability,positions:vec![0],..GoldCall::default()};
         let likelihood=DocumentGoldLikelihood{labelled_facts:1,absent_sets:0,exhaustive:false,
             calls:vec![call(1,-3.0),call(TRIPLET_STEPS,-1.0)]};
         let half=DocumentGoldLikelihood{calls:vec![call(1,-2.0)],..likelihood.clone()};
