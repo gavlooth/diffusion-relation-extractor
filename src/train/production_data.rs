@@ -546,7 +546,20 @@ impl LoaderCore {
         if state.version != 3 || state.labels != ontology.labels || state.positions.len() != state.shards.len() {
             return Err("incompatible loader checkpoint/ontology".into());
         }
-        if cached_inventory(&state.config)?.0 != state.shards { return Err("prepared shard checksums differ from checkpoint".into()); }
+        // The loader's positions are byte offsets into the exact shard files the checkpoint recorded.
+        let changed = |path: &std::path::Path, what: String, bytes: u64, sha256: &str| format!(
+            "prepared shard {} {what} since the checkpoint recorded it ({bytes} bytes, sha256 {sha256}); the loader resumes at byte \
+            offsets into that exact file, so restore it (a copy with that sha256, or rerun the preparation that wrote it) \
+            or start from a new conversion that records the current shards", path.display());
+        let inventory = cached_inventory(&state.config)?.0;
+        if inventory != state.shards {
+            let recorded = state.shards.iter().zip(&inventory).find(|(recorded, current)| recorded != current).map(|(recorded, _)| recorded)
+                .or_else(|| state.shards.get(inventory.len())).or_else(|| state.shards.last());
+            return Err(match recorded {
+                Some(shard) => changed(&shard.path, "is missing or changed".into(), shard.bytes, &shard.sha256),
+                None => format!("the prepared root now has {} shards where the checkpoint recorded none; start from a new conversion", inventory.len()),
+            });
+        }
         let recovered = RecoveryJournal::read(state.config.allocation_recovery.as_deref())?;
         state.allocation_recovery.merge(recovered)?;
         let mut readers = Vec::new();
@@ -556,15 +569,17 @@ impl LoaderCore {
                 return Err("invalid committed shard position".into());
             }
             let mut file = File::open(&shard.path).map_err(|e| format!("{}: {e}", shard.path.display()))?;
-            if file.metadata().map_err(|e| e.to_string())?.len() != shard.bytes { return Err(format!("prepared shard changed: {}", shard.path.display())); }
+            let length = file.metadata().map_err(|e| e.to_string())?.len();
+            if length != shard.bytes { return Err(changed(&shard.path, format!("now has {length} bytes"), shard.bytes, &shard.sha256)); }
             let mut hash = Sha256::new();
             loop {
                 let count = file.read(&mut buffer).map_err(|e| format!("{}: {e}", shard.path.display()))?;
                 if count == 0 { break; }
                 hash.update(&buffer[..count]);
             }
-            if format!("{:x}", hash.finalize()) != shard.sha256 {
-                return Err(format!("prepared shard checksum differs from checkpoint: {}", shard.path.display()));
+            let current = format!("{:x}", hash.finalize());
+            if current != shard.sha256 {
+                return Err(changed(&shard.path, format!("now has sha256 {current}"), shard.bytes, &shard.sha256));
             }
             readers.push(BufReader::new(file));
         }
