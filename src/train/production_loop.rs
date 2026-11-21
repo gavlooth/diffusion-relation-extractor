@@ -541,7 +541,8 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                 // the momentum-corrected per-sequence flows and reach.
                 let prepared=circuit_flows.as_ref().map(|flows|{
                     let (next,taken)=momentum.accumulate(flows,accumulation);
-                    let report=json!({"targets":taken.targets,"pending_targets":taken.pending_targets,"step_taken":taken.step.is_some()});
+                    let report=json!({"targets":taken.targets,"documents":flows.documents,"pending_targets":taken.pending_targets,
+                        "threshold":accumulation,"step_taken":taken.step.is_some()});
                     taken.step.map(|step|prepare_circuit_update(&model.denoiser.chain_circuit,&step,circuit_step)).transpose()
                         .map(|update|(update,next,report))
                 }).transpose();
