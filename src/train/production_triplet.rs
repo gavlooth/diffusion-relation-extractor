@@ -18,6 +18,7 @@ use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 use dre_relations::chain_circuit::{ChainEvidence,ChainUniforms,FieldEvidence,GapConstraint,TupleSet,CHAIN_FIELDS};
 use dre_relations::field_state::{FieldAssignment,FieldReference,MaskedState};
+use crate::train::production_circuit_optimizer::UpdateFlows;
 
 #[cfg(test)]
 thread_local! {
@@ -402,6 +403,10 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     let chain_exhaustive = order.iter().map(|&index| exhaustive[index]).collect::<Vec<_>>();
     let alignment = { let _phase = profile::phase("alignment_draw", || device.clone());
         all_hidden.call.subsequence(&facts, &negatives, &chain_exhaustive, &uniforms(rng_seed, &chain_keys, &chain_slots, ALIGNMENT_PURPOSE)) };
+    // The model's own reach ρ of Eq.(27) (S2 F.2): one unconditioned sweep of this call, each
+    // document weighted 1, so microbatches add to Σ_d ρ_d.
+    let reach = device.is_autodiff().then(|| { let _phase = profile::phase("circuit_reach", || device.clone());
+        all_hidden.call.reach(&hidden.to_chain_evidence(&chain_documents), &vec![1.0; chain_documents.len()]) });
     drop(all_hidden);
     let mut detached_passes = 1;
 
@@ -569,7 +574,10 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     if device.is_autodiff() && loss.is_tracked() {
         let _phase = profile::phase("step.backward", || device.clone());
         let grads = loss.backward();
-        if let Some(leaves) = event_flow_leaves { result.circuit_flows = Some(leaves.extract(&grads)); }
+        if let (Some(leaves), Some(reach)) = (event_flow_leaves, reach) {
+            let targets = draws.iter().map(|draw| draw.hidden.len()).sum();
+            result.circuit_flows = Some(UpdateFlows::new(leaves.extract(&grads), total_targets, reach, chain_documents.len(), targets));
+        }
         result.gradients = Some(GradientsParams::from_grads(grads, model));
     }
     if let Some(timer) = denoising_phase { result.denoising_wall_seconds = timer.finish().wall_seconds; }

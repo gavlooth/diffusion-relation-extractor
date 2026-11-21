@@ -19,12 +19,18 @@ pub const MIXER_POLICY:&str="kron_hola_bidirectional_clean_source_v1";
 /// the model's own first-pass draws (plan §A3, decisions 2, 13, 14, 19).
 pub const JOINT_WEIGHTING_POLICY:&str="eq7_inverse_t_all_hidden_targets_subsequence_absence_own_reveals_two_pass_v11";
 pub const CIRCUIT_POLICY:&str="codpula_chain_shared_transition_end_stop_gates_slot_grids_v2";
-pub const CIRCUIT_OPTIMIZER_POLICY:&str="codpula_eq9_anemone_momentum09_step_schedule_gates_1e3_soft_mask_1e2_v2";
+pub const CIRCUIT_OPTIMIZER_POLICY:&str="codpula_eq27_model_reach_table5_accumulation_anemone_momentum09_step_schedule_gates_1e3_soft_mask_1e2_v3";
 /// Anemone momentum on the Eq.(9) flows (S2 A.1 "Anemone EM with momentum 0.9").
 pub const CIRCUIT_FLOW_MOMENTUM:f64=0.9;
 /// Eq.(9) step α per training phase (S2 Table 5): the circuit-first phase uses the LLaDA rows'
 /// 0.3 → 0.03, the joint phase Dream's 0.2 → 0.1; flat for the first tenth, then cosine.
 pub const CIRCUIT_STEP:[[f64;2];2]=[[0.3,0.03],[0.2,0.1]];
+/// Target variables accumulated before one Eq.(9) step, per training phase (S2 Table 5 "Block
+/// accum. threshold", which counts response blocks of 32 positions): circuit-first follows the
+/// LLaDA-1.0-8B two-stage columns, 64 blocks × 32 = 2,048; joint the Dream-v0-7B joint columns,
+/// 400 × 32 = 12,800. Necessary adaptation: our position is a target variable (5L + 1 per
+/// document), since the facts are fields, not tokens.
+pub const CIRCUIT_ACCUMULATION:[usize;2]=[64*32,400*32];
 pub const CIRCUIT_STEP_FLAT_FRACTION:f64=0.1;
 /// Gate head rate (S2 Table 5 "Router LR 10⁻³"), outside the global clip.
 pub const GATE_LEARNING_RATE:f64=1e-3;

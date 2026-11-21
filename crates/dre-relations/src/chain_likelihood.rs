@@ -247,19 +247,31 @@ impl ChainCall {
         (nll, EventFlowLeaves { condition, joint, states: self.dims().2 })
     }
 
+    /// Σ_d weight_d · ∂ log Z(evidence_d)/∂ log ω, one sweep per term, on the plain device.
+    fn weighted_flows(&self, evidence: &[ChainEvidence], condition: &[ChainEvidence], weights: &[f64]) -> FlowSet {
+        assert_eq!(weights.len(), self.documents.len());
+        let device = self.gates.device();
+        let states = self.dims().2;
+        let weights = float(weights.iter().map(|&weight| weight as f32).collect(), [1, weights.len()], &device);
+        let (_, derivatives) = self.derivatives(evidence, condition, false, true);
+        unpack(weights.matmul(derivatives.flows.expect("flows")).reshape([packed_flows(states)]), states)
+    }
+
     /// F⁺ from target ∧ condition and F⁻ from the condition (S2 Algorithm 2), each
     /// summed over documents with `weights`.
     pub fn flows(&self, target: &[ChainEvidence], condition: &[ChainEvidence], weights: &[f64]) -> ChainFlows {
-        assert_eq!(weights.len(), self.documents.len());
         let call = self.without_autodiff();
-        let device = call.gates.device();
-        let states = call.dims().2;
-        let weights = float(weights.iter().map(|&weight| weight as f32).collect(), [1, weights.len()], &device);
-        let [negative, positive] = Self::event_terms(target, condition).map(|term| {
-            let (_, derivatives) = call.derivatives(&term.evidence, &term.condition, false, true);
-            unpack(weights.clone().matmul(derivatives.flows.expect("flows")).reshape([packed_flows(states)]), states)
-        });
+        let [negative, positive] = Self::event_terms(target, condition)
+            .map(|term| call.weighted_flows(&term.evidence, &term.condition, weights));
         ChainFlows { positive, negative }
+    }
+
+    /// The model's own reach (S2 F.2 Eq. (27), T = 1/ρ_n): with nothing revealed every leaf
+    /// sums to one, so Z = 1 and ∂ log Z/∂ log ω(n, c) = ρ_n ω(n, c) (S2 Eq. (29)), the
+    /// expected count of edge (n, c) in a generative traversal; a row's sum is ρ_n. One sweep
+    /// of the unconditioned `evidence`, summed over documents with `weights`.
+    pub fn reach(&self, evidence: &[ChainEvidence], weights: &[f64]) -> FlowSet {
+        self.without_autodiff().weighted_flows(evidence, evidence, weights)
     }
 }
 

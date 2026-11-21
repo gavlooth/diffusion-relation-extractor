@@ -1,15 +1,20 @@
 //! Codpula Eq.(9) for the chain's intrinsic weights ω: ρ, the shared transition W, the per-state
-//! stop weights s(z) and the slot-0 stop s₀ (plan §A3.3). Dual flows F⁺ (targets ∧ condition)
-//! and F⁻ (condition) of every update go through Anemone momentum 0.9 with bias correction
-//! (S2 A.1; Anemone §5.1), applied to each channel separately; the step α follows S2 Table 5's
-//! schedule for the training phase (`OptimizerConfig::circuit_step_at`).
+//! stop weights s(z) and the slot-0 stop s₀ (plan §A3.3), in S2 F.2 Eq.(27)'s form: each sum node
+//! n with children c moves as ω′(n,c) ∝ ω(n,c)·(ω(n,c)·ρ_n + αF⁺(n,c)) / (ω(n,c)·ρ_n + αF⁻(n,c)),
+//! all in log space, with T = 1/ρ_n and ρ_n the probability that a generative traversal of the
+//! current circuit reaches n (`ChainCall::reach` of the all-hidden call). The tied W counts the
+//! expected transitions out of a state, a two-child stop node is the row (stop, continue) of
+//! logit s(z).
 //!
-//! Each sum node n with children c moves as ω′(n,c) ∝ ω(n,c)·(ω(n,c)·TD(n) + αF⁺(n,c)) /
-//! (ω(n,c)·TD(n) + αF⁻(n,c)), all in log space, with TD(n) = Σ_c F⁻(n,c) the node's expected
-//! visits under the condition: the tied W sums flows and visits over all of its edges, and the
-//! step does not grow with the number of documents whose flows are summed. A two-child stop node
-//! is the row (stop, continue) of logit s(z). Flows of physical microbatches add; they are never
-//! clipped.
+//! Updates add their flows Σ_d w(t_d)·F_d, reach Σ_d ρ_d, documents and target variables to a
+//! pending sum; once the pending target variables reach the phase's accumulation threshold (S2
+//! Table 5, `config::CIRCUIT_ACCUMULATION`) one Eq.(9) step uses the per-sequence averages
+//! F_B = ΣF/D and ρ̄ = Σρ/D (S2 F.2: the batch average with example weights w(t)), so the step
+//! does not grow with the number of documents. F_B of each step goes through Anemone momentum 0.9
+//! with bias correction over steps (S2 A.1; Anemone §5.1), each channel separately; the step α
+//! follows S2 Table 5's schedule at the update that takes the step (`circuit_step_at`). The
+//! pending sums live in `CircuitMomentum`, so a stop and resume gives the same steps. Flows are
+//! never clipped.
 use std::path::Path;
 use burn::module::{Module,Param};
 use burn::prelude::*;
@@ -31,17 +36,18 @@ fn invalid_flow<const D:usize>(value:&Tensor<D>)->Tensor<1,Bool> {
     value.clone().is_finite().bool_not().bool_or(value.clone().lower_elem(0.0)).any()
 }
 
+fn invalid_set(set:&FlowSet)->Tensor<1,Bool> {
+    invalid_flow(&set.initial).bool_or(invalid_flow(&set.transition)).bool_or(invalid_flow(&set.stop))
+        .bool_or(invalid_flow(&set.cont)).bool_or(invalid_flow(&set.stop_initial))
+}
+
 /// Expected edge counts must be finite and nonnegative.
-pub fn validate_flows(flows:&ChainFlows,states:usize)->Result<(),String> {
-    for set in [&flows.positive,&flows.negative] {
-        if set.initial.dims()!=[states]||set.transition.dims()!=[states,states]||set.stop.dims()!=[states]
-            ||set.cont.dims()!=[states]||set.stop_initial.dims()!=[2] {
-            return Err("invalid chain flow shapes".into());
-        }
+pub fn validate_flows(sets:&[&FlowSet],states:usize)->Result<(),String> {
+    if !sets.iter().all(|set|set.initial.dims()==[states]&&set.transition.dims()==[states,states]&&set.stop.dims()==[states]
+        &&set.cont.dims()==[states]&&set.stop_initial.dims()==[2]) {
+        return Err("invalid chain flow shapes".into());
     }
-    let invalid=[&flows.positive,&flows.negative].into_iter().map(|set|invalid_flow(&set.initial).bool_or(invalid_flow(&set.transition))
-        .bool_or(invalid_flow(&set.stop)).bool_or(invalid_flow(&set.cont)).bool_or(invalid_flow(&set.stop_initial)))
-        .reduce(|a,b|a.bool_or(b)).expect("two channels");
+    let invalid=sets.iter().map(|set|invalid_set(set)).reduce(|a,b|a.bool_or(b)).expect("a flow set");
     if any(invalid) {return Err("non-finite or negative chain flow".into());}
     Ok(())
 }
@@ -51,11 +57,32 @@ fn add_set(left:FlowSet,right:FlowSet)->FlowSet {
         cont:left.cont+right.cont,stop_initial:left.stop_initial+right.stop_initial}
 }
 
-/// Flows of physical microbatches add, without a further average.
-pub fn accumulate_flows(total:&mut Option<ChainFlows>,next:ChainFlows,states:usize)->Result<(),String> {
-    validate_flows(&next,states)?;
+fn scale_set(set:FlowSet,factor:f64)->FlowSet {
+    FlowSet {initial:set.initial*factor,transition:set.transition*factor,stop:set.stop*factor,cont:set.cont*factor,
+        stop_initial:set.stop_initial*factor}
+}
+
+/// One update's Eq.(9) input: the flows Σ_d w(t_d)·F_d of both channels, the reach Σ_d ρ_d and
+/// the numbers of documents and target variables they come from.
+pub struct UpdateFlows {pub flows:ChainFlows,pub reach:FlowSet,pub documents:usize,pub targets:usize}
+
+impl UpdateFlows {
+    /// `normalised` are the loss backward's flows, which carry the update's 1/Σ_d n_d.
+    pub fn new(normalised:ChainFlows,normaliser:f64,reach:FlowSet,documents:usize,targets:usize)->Self {
+        let flows=ChainFlows {positive:scale_set(normalised.positive,normaliser),negative:scale_set(normalised.negative,normaliser)};
+        Self {flows,reach,documents,targets}
+    }
+}
+
+/// Flows, reach and counts of physical microbatches add, without a further average.
+pub fn accumulate_flows(total:&mut Option<UpdateFlows>,next:UpdateFlows,states:usize)->Result<(),String> {
+    validate_flows(&[&next.flows.positive,&next.flows.negative,&next.reach],states)?;
     *total=Some(match total.take() {
-        Some(previous)=>ChainFlows {positive:add_set(previous.positive,next.positive),negative:add_set(previous.negative,next.negative)},
+        Some(previous)=>UpdateFlows {
+            flows:ChainFlows {positive:add_set(previous.flows.positive,next.flows.positive),
+                negative:add_set(previous.flows.negative,next.flows.negative)},
+            reach:add_set(previous.reach,next.reach),documents:previous.documents+next.documents,
+            targets:previous.targets+next.targets},
         None=>next,
     });
     Ok(())
@@ -74,7 +101,7 @@ fn logsum(value:Tensor<2>,dim:usize)->Tensor<2> {
     (value-maximum.clone()).exp().sum_dim(dim).log()+maximum
 }
 
-/// One Eq.(9) step on normalised log rows `[n,c]` with log flows and log TD `[n,1]`.
+/// One Eq.(27) step on normalised log rows `[n,c]` with log flows and log reach ρ_n `[n,1]`.
 fn update_rows(weights:Tensor<2>,positive:Tensor<2>,negative:Tensor<2>,reach:Tensor<2>,alpha:f64)
     ->Result<Tensor<2>,String> {
     let no_reach=reach.clone().equal_elem(f32::NEG_INFINITY);
@@ -87,7 +114,7 @@ fn update_rows(weights:Tensor<2>,positive:Tensor<2>,negative:Tensor<2>,reach:Ten
     }
     if alpha==0.0{return Ok(weights);}
     let unchanged=no_reach.bool_or(has_flow.any_dim(1).bool_not()).expand(weights.dims());
-    // log(ω·TD) + log(1 + αF/(ω·TD)), never exponentiating ω, TD or the flows themselves.
+    // log(ω·ρ) + log(1 + αF/(ω·ρ)), never exponentiating ω, ρ or the flows themselves.
     let base=(weights.clone()+reach).mask_fill(inactive,0.0);
     let delta=logadd(base.clone(),positive+alpha.ln())-logadd(base,negative+alpha.ln());
     let proposal=weights.clone()+delta;
@@ -97,11 +124,10 @@ fn update_rows(weights:Tensor<2>,positive:Tensor<2>,negative:Tensor<2>,reach:Ten
     Ok(updated)
 }
 
-/// Eq.(9) on the rows of one node family: log weights `[n,c]`, linear flows `[n,c]`.
-fn update_family(weights:Tensor<2>,positive:Tensor<2>,negative:Tensor<2>,alpha:f64)->Result<Tensor<2>,String> {
-    let (positive,negative)=(positive.log(),negative.log());
-    let reach=logsum(negative.clone(),1);
-    update_rows(weights,positive,negative,reach,alpha)
+/// Eq.(27) on the rows of one node family: log weights `[n,c]`, linear flows `[n,c]` and linear
+/// reach `[n,c]`, whose row sum is ρ_n.
+fn update_family(weights:Tensor<2>,positive:Tensor<2>,negative:Tensor<2>,reach:Tensor<2>,alpha:f64)->Result<Tensor<2>,String> {
+    update_rows(weights,positive.log(),negative.log(),logsum(reach.log(),1),alpha)
 }
 
 /// A stop node's row (log s, log(1 − s)) from its logit, and back.
@@ -115,21 +141,29 @@ fn stop_logit(rows:Tensor<2>)->Tensor<1> {
     (rows.clone().slice([0..n,0..1])-rows.slice([0..n,1..2])).reshape([n])
 }
 
-/// Anemone momentum buffers of the two flow channels and the number of updates folded in;
-/// saved with every bundle (`CIRCUIT_MOMENTUM_FILE`), zero for a converted model.
+/// Anemone momentum buffers of the two flow channels and the number of Eq.(9) steps folded in,
+/// with the pending sums of the updates since the last step; saved with every bundle
+/// (`CIRCUIT_MOMENTUM_FILE`), zero for a converted model.
 #[derive(Module,Debug)]
 pub struct CircuitMomentum {
-    pub positive:MomentumSet,pub negative:MomentumSet,
-    /// `[1]` updates folded in, T.
-    pub updates:Param<Tensor<1>>,
+    pub positive:FlowBuffers,pub negative:FlowBuffers,
+    /// `[1]` Eq.(9) steps folded in, T.
+    pub steps:Param<Tensor<1>>,
+    pub pending:PendingFlows,
+}
+/// Flows Σ_d w(t_d)·F_d, reach Σ_d ρ_d and `[2]` counts (documents, target variables) of the
+/// updates since the last Eq.(9) step.
+#[derive(Module,Debug)]
+pub struct PendingFlows {
+    pub positive:FlowBuffers,pub negative:FlowBuffers,pub reach:FlowBuffers,pub counts:Param<Tensor<1>>,
 }
 #[derive(Module,Debug)]
-pub struct MomentumSet {
+pub struct FlowBuffers {
     pub initial:Param<Tensor<1>>,pub transition:Param<Tensor<2>>,pub stop:Param<Tensor<1>>,
     pub cont:Param<Tensor<1>>,pub stop_initial:Param<Tensor<1>>,
 }
 fn constant<const D:usize>(value:Tensor<D>)->Param<Tensor<D>> {Param::from_tensor(value).set_require_grad(false)}
-impl MomentumSet {
+impl FlowBuffers {
     fn zeros(states:usize,device:&Device)->Self {
         Self {initial:constant(Tensor::zeros([states],device)),transition:constant(Tensor::zeros([states,states],device)),
             stop:constant(Tensor::zeros([states],device)),cont:constant(Tensor::zeros([states],device)),
@@ -143,10 +177,23 @@ impl MomentumSet {
             stop:mix(self.stop.val(),flows.stop.clone()),cont:mix(self.cont.val(),flows.cont.clone()),
             stop_initial:mix(self.stop_initial.val(),flows.stop_initial.clone())}
     }
-    /// F_m / (1 − β^T): the bias-corrected flows.
-    fn corrected(&self,scale:f64)->FlowSet {
-        FlowSet {initial:self.initial.val()/scale,transition:self.transition.val()/scale,stop:self.stop.val()/scale,
-            cont:self.cont.val()/scale,stop_initial:self.stop_initial.val()/scale}
+    fn added(&self,flows:&FlowSet)->Self {
+        let add=|old:Tensor<1>,new:Tensor<1>|constant(old+new.inner_value());
+        Self {initial:add(self.initial.val(),flows.initial.clone()),
+            transition:constant(self.transition.val()+flows.transition.clone().inner_value()),
+            stop:add(self.stop.val(),flows.stop.clone()),cont:add(self.cont.val(),flows.cont.clone()),
+            stop_initial:add(self.stop_initial.val(),flows.stop_initial.clone())}
+    }
+    /// The buffers divided by `divisor`.
+    fn divided(&self,divisor:f64)->FlowSet {
+        FlowSet {initial:self.initial.val()/divisor,transition:self.transition.val()/divisor,stop:self.stop.val()/divisor,
+            cont:self.cont.val()/divisor,stop_initial:self.stop_initial.val()/divisor}
+    }
+}
+impl PendingFlows {
+    fn zeros(states:usize,device:&Device)->Self {
+        Self {positive:FlowBuffers::zeros(states,device),negative:FlowBuffers::zeros(states,device),
+            reach:FlowBuffers::zeros(states,device),counts:constant(Tensor::zeros([2],device))}
     }
 }
 /// Flow tensors and the buffers live on the plain (non-autodiff) device.
@@ -154,23 +201,46 @@ trait InnerValue {fn inner_value(self)->Self;}
 impl<const D:usize> InnerValue for Tensor<D> {
     fn inner_value(self)->Self {if self.is_autodiff() {self.inner()} else {self}}
 }
+/// One Eq.(9) step's input: the bias-corrected momentum flows and the per-sequence reach ρ̄.
+pub struct CircuitStep {pub flows:ChainFlows,pub reach:FlowSet}
+/// What one update did: its target variables, the pending target variables with it, and the
+/// step they took once they reached the threshold.
+pub struct Accumulation {pub targets:usize,pub pending_targets:usize,pub step:Option<CircuitStep>}
 impl CircuitMomentum {
     pub fn zeros(states:usize,device:&Device)->Self {
-        Self {positive:MomentumSet::zeros(states,device),negative:MomentumSet::zeros(states,device),
-            updates:constant(Tensor::zeros([1],device))}
+        Self {positive:FlowBuffers::zeros(states,device),negative:FlowBuffers::zeros(states,device),
+            steps:constant(Tensor::zeros([1],device)),pending:PendingFlows::zeros(states,device)}
     }
-    pub fn updates(&self)->u64 {
-        dre_core::profile::host_readback("circuit_momentum.updates",||self.updates.val().into_scalar::<f32>()) as u64
+    pub fn steps(&self)->u64 {
+        dre_core::profile::host_readback("circuit_momentum.steps",||self.steps.val().into_scalar::<f32>()) as u64
     }
-    /// Fold one update's flows in; returns the new buffers and the bias-corrected flows.
-    pub fn fold(&self,flows:&ChainFlows)->(Self,ChainFlows) {
+    /// Adds one update to the pending sums. Once they hold `threshold` target variables, F_B and
+    /// ρ̄ are their per-sequence averages, F_B is folded into the momentum and the pending sums
+    /// are cleared.
+    pub fn accumulate(&self,update:&UpdateFlows,threshold:usize)->(Self,Accumulation) {
+        let device=self.steps.val().device();
+        let states=self.positive.initial.dims()[0];
+        let counts=self.pending.counts.val()+Tensor::<1>::from_floats([update.documents as f32,update.targets as f32],&device);
+        let host=dre_core::profile::host_readback("circuit_momentum.pending",
+            ||counts.clone().into_data().to_vec::<f32>().expect("f32 counts"));
+        let (documents,pending_targets)=(f64::from(host[0]),host[1] as usize);
+        let positive=self.pending.positive.added(&update.flows.positive);
+        let negative=self.pending.negative.added(&update.flows.negative);
+        let reach=self.pending.reach.added(&update.reach);
+        if pending_targets<threshold {
+            let pending=PendingFlows {positive,negative,reach,counts:constant(counts)};
+            let next=Self {positive:self.positive.clone(),negative:self.negative.clone(),steps:self.steps.clone(),pending};
+            return (next,Accumulation {targets:update.targets,pending_targets,step:None});
+        }
         let beta=crate::config::CIRCUIT_FLOW_MOMENTUM;
-        let updates=self.updates()+1;
-        let next=Self {positive:self.positive.folded(&flows.positive,beta),negative:self.negative.folded(&flows.negative,beta),
-            updates:constant(self.updates.val()+1.0)};
-        let scale=1.0-beta.powi(updates as i32);
-        let corrected=ChainFlows {positive:next.positive.corrected(scale),negative:next.negative.corrected(scale)};
-        (next,corrected)
+        let folded_positive=self.positive.folded(&positive.divided(documents),beta);
+        let folded_negative=self.negative.folded(&negative.divided(documents),beta);
+        let scale=1.0-beta.powi((self.steps()+1) as i32);
+        let step=CircuitStep {flows:ChainFlows {positive:folded_positive.divided(scale),negative:folded_negative.divided(scale)},
+            reach:reach.divided(documents)};
+        let next=Self {positive:folded_positive,negative:folded_negative,steps:constant(self.steps.val()+1.0),
+            pending:PendingFlows::zeros(states,&device)};
+        (next,Accumulation {targets:update.targets,pending_targets,step:Some(step)})
     }
     pub fn save(&self,directory:&Path)->Result<(),String> {
         let mut store=BurnpackStore::from_file(directory.join(CIRCUIT_MOMENTUM_FILE)).overwrite(true);
@@ -218,25 +288,29 @@ impl CircuitUpdate {
     }
 }
 
-/// One Eq.(9) step of ρ, W, s and s₀ with the bias-corrected momentum flows.
-pub fn prepare_circuit_update(circuit:&ChainCircuit,flows:&ChainFlows,alpha:f64)->Result<CircuitUpdate,String> {
+/// One Eq.(27) step of ρ, W, s and s₀ with the bias-corrected momentum flows and the reach ρ̄.
+pub fn prepare_circuit_update(circuit:&ChainCircuit,step:&CircuitStep,alpha:f64)->Result<CircuitUpdate,String> {
     if !alpha.is_finite()||alpha<0.0{return Err("invalid Eq.(9) step".into());}
     let states=circuit.states();
-    validate_flows(flows,states)?;
+    validate_flows(&[&step.flows.positive,&step.flows.negative,&step.reach],states)?;
     let initial=circuit.initial.val().inner();let transition=circuit.transition.val().inner();
     let stop=circuit.stop.val().inner();let stop_initial=circuit.stop_initial.val().inner();
     if any(invalid_log(&initial).bool_or(invalid_log(&transition)).bool_or(stop.clone().is_finite().bool_not().any())
         .bool_or(stop_initial.clone().is_finite().bool_not().any())) {
         return Err("non-finite intrinsic chain weights".into());
     }
-    let (p,n)=(&flows.positive,&flows.negative);
+    let (p,n,r)=(&step.flows.positive,&step.flows.negative,&step.reach);
     let row=|value:Tensor<1>|{let width=value.dims()[0];value.inner_value().reshape([1,width])};
     let pair=|stop:Tensor<1>,cont:Tensor<1>|{let width=stop.dims()[0];
         Tensor::cat(vec![stop.inner_value().reshape([width,1]),cont.inner_value().reshape([width,1])],1)};
-    let initial=update_family(initial.reshape([1,states]),row(p.initial.clone()),row(n.initial.clone()),alpha)?.reshape([states]);
-    let transition=update_family(transition,p.transition.clone().inner_value(),n.transition.clone().inner_value(),alpha)?;
-    let stop=stop_logit(update_family(stop_rows(stop),pair(p.stop.clone(),p.cont.clone()),pair(n.stop.clone(),n.cont.clone()),alpha)?);
-    let stop_initial=stop_logit(update_family(stop_rows(stop_initial),row(p.stop_initial.clone()),row(n.stop_initial.clone()),alpha)?);
+    let initial=update_family(initial.reshape([1,states]),row(p.initial.clone()),row(n.initial.clone()),row(r.initial.clone()),alpha)?
+        .reshape([states]);
+    let transition=update_family(transition,p.transition.clone().inner_value(),n.transition.clone().inner_value(),
+        r.transition.clone().inner_value(),alpha)?;
+    let stop=stop_logit(update_family(stop_rows(stop),pair(p.stop.clone(),p.cont.clone()),pair(n.stop.clone(),n.cont.clone()),
+        pair(r.stop.clone(),r.cont.clone()),alpha)?);
+    let stop_initial=stop_logit(update_family(stop_rows(stop_initial),row(p.stop_initial.clone()),row(n.stop_initial.clone()),
+        row(r.stop_initial.clone()),alpha)?);
     Ok(CircuitUpdate {initial,transition,stop,stop_initial})
 }
 
@@ -256,13 +330,23 @@ mod tests {
             cont:values(states,3),stop_initial:values(2,4)}
     }
 
+    fn update(positive:f32,negative:f32,documents:usize,targets:usize)->UpdateFlows {
+        UpdateFlows {flows:ChainFlows {positive:set(2,positive),negative:set(2,negative)},reach:set(2,2.5*documents as f32),documents,targets}
+    }
+    fn bits(set:&FlowSet)->Vec<u32> {
+        [set.initial.clone(),set.transition.clone().reshape([set.transition.dims()[0]*set.transition.dims()[1]]),set.stop.clone(),
+            set.cont.clone(),set.stop_initial.clone()].into_iter().flat_map(host).map(f32::to_bits).collect()
+    }
+
+    /// S2 F.2 Eq.(27): ω′ ∝ ω(ωρ + αF⁺)/(ωρ + αF⁻) with T = 1/ρ, ρ the row sum of the reach.
     #[test]
-    fn eq9_matches_the_positive_weight_ratio_cpu(){
-        let weights=[0.2f64,0.3,0.5];let plus=[0.7,0.1,0.2];let minus=[0.1,0.8,0.4];let visits:f64=minus.iter().sum();
-        let expected:Vec<_>=(0..3).map(|i|weights[i]*(weights[i]*visits+ALPHA*plus[i])/(weights[i]*visits+ALPHA*minus[i])).collect();
+    fn eq27_matches_the_hand_formula_with_t_one_over_reach_cpu(){
+        let weights=[0.2f64,0.3,0.5];let plus=[0.7,0.1,0.2];let minus=[0.1,0.8,0.4];let reach=[0.25,0.5,0.75];
+        let rho:f64=reach.iter().sum();
+        let expected:Vec<_>=(0..3).map(|i|weights[i]*(weights[i]*rho+ALPHA*plus[i])/(weights[i]*rho+ALPHA*minus[i])).collect();
         let sum:f64=expected.iter().sum();
         let actual=update_family(tensor(&weights.map(|w|w.ln() as f32),[1,3]),tensor(&plus.map(|x|x as f32),[1,3]),
-            tensor(&minus.map(|x|x as f32),[1,3]),ALPHA).unwrap();
+            tensor(&minus.map(|x|x as f32),[1,3]),tensor(&reach.map(|x|x as f32),[1,3]),ALPHA).unwrap();
         close(&host(actual),&expected.iter().map(|w|(w/sum).ln()).collect::<Vec<_>>(),2e-6);
     }
 
@@ -283,33 +367,69 @@ mod tests {
         assert!(update_rows(weights,flow(&[0.0,1.0]),flow(&[0.0,0.0]),reach,ALPHA).is_err());
     }
 
-    /// T12 (Eq.(9) part): at T = 0 the bias-corrected momentum flow is the update's own flow; at
-    /// T = 1 it is the (1 − β)-weighted mean, corrected by 1 − β².
+    /// T12 (Eq.(9) part): at T = 0 the bias-corrected momentum flow is the step's own flow; at
+    /// T = 1 it is the (1 − β)-weighted mean, corrected by 1 − β². T counts Eq.(9) steps.
     #[test]
     fn momentum_bias_correction_starts_at_the_flow_itself_cpu(){
         let device=Device::ndarray();let momentum=CircuitMomentum::zeros(2,&device);
-        let first=ChainFlows {positive:set(2,1.0),negative:set(2,2.0)};
-        let (momentum,corrected)=momentum.fold(&first);
-        close(&host(corrected.positive.transition.clone()),&host(first.positive.transition.clone()).iter().map(|&x|x as f64).collect::<Vec<_>>(),1e-6);
-        close(&host(corrected.negative.stop_initial.clone()),&host(first.negative.stop_initial.clone()).iter().map(|&x|x as f64).collect::<Vec<_>>(),1e-6);
-        let second=ChainFlows {positive:set(2,3.0),negative:set(2,1.0)};
-        let (momentum,corrected)=momentum.fold(&second);
-        assert_eq!(momentum.updates(),2);
+        let first=update(1.0,2.0,1,1);
+        let (momentum,taken)=momentum.accumulate(&first,1);
+        let corrected=taken.step.expect("a step at the threshold").flows;
+        close(&host(corrected.positive.transition.clone()),&host(first.flows.positive.transition.clone()).iter().map(|&x|x as f64).collect::<Vec<_>>(),1e-6);
+        close(&host(corrected.negative.stop_initial.clone()),&host(first.flows.negative.stop_initial.clone()).iter().map(|&x|x as f64).collect::<Vec<_>>(),1e-6);
+        let second=update(3.0,1.0,1,1);
+        let (momentum,taken)=momentum.accumulate(&second,1);
+        assert_eq!(momentum.steps(),2);
         let beta=crate::config::CIRCUIT_FLOW_MOMENTUM;
-        let expected:Vec<f64>=host(first.positive.initial.clone()).iter().zip(host(second.positive.initial.clone()))
+        let expected:Vec<f64>=host(first.flows.positive.initial.clone()).iter().zip(host(second.flows.positive.initial.clone()))
             .map(|(&a,b)|(beta*(1.0-beta)*a as f64+(1.0-beta)*b as f64)/(1.0-beta*beta)).collect();
-        close(&host(corrected.positive.initial),&expected,1e-5);
+        close(&host(taken.step.expect("a step").flows.positive.initial),&expected,1e-5);
     }
 
-    /// Rows stay normalised (Prop. 3.1 (i)); scaling every flow by the number of documents leaves
-    /// the step unchanged; stop logits move toward the positive channel's stop share.
+    /// S2 Table 5's accumulation: no step below the threshold, one step at it on the per-sequence
+    /// averages ΣF/D and Σρ/D, the pending sums cleared; a save and load between the two updates
+    /// gives the same step bit for bit.
+    #[test]
+    fn accumulation_steps_at_the_threshold_and_survives_a_stop_and_resume_cpu(){
+        let device=Device::ndarray();
+        let (first,second)=(update(1.0,2.0,2,6),update(3.0,1.0,3,5));
+        let (held,taken)=CircuitMomentum::zeros(2,&device).accumulate(&first,10);
+        assert!(taken.step.is_none());assert_eq!((taken.targets,taken.pending_targets,held.steps()),(6,6,0));
+        let (after,taken)=held.accumulate(&second,10);
+        assert_eq!((taken.targets,taken.pending_targets,after.steps()),(5,11,1));
+        let step=taken.step.expect("a step at the threshold");
+        let average=|a:Tensor<1>,b:Tensor<1>|host(a+b).iter().map(|&x|f64::from(x)/5.0).collect::<Vec<_>>();
+        close(&host(step.flows.positive.stop.clone()),&average(first.flows.positive.stop.clone(),second.flows.positive.stop.clone()),1e-6);
+        close(&host(step.flows.negative.initial.clone()),&average(first.flows.negative.initial.clone(),second.flows.negative.initial.clone()),1e-6);
+        close(&host(step.reach.cont.clone()),&average(first.reach.cont.clone(),second.reach.cont.clone()),1e-6);
+        assert_eq!(host(after.pending.counts.val()),vec![0.0,0.0]);
+        assert!(host(after.pending.reach.transition.val()).iter().all(|&x|x==0.0));
+        let directory=std::env::temp_dir().join(format!("dre-circuit-momentum-{}",std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        held.save(&directory).unwrap();
+        let resumed=CircuitMomentum::load(&directory,2,&device).unwrap();
+        std::fs::remove_dir_all(&directory).unwrap();
+        let (resumed_after,resumed_taken)=resumed.accumulate(&second,10);
+        let resumed_step=resumed_taken.step.expect("the same step after a resume");
+        for (a,b) in [(&step.flows.positive,&resumed_step.flows.positive),(&step.flows.negative,&resumed_step.flows.negative),
+            (&step.reach,&resumed_step.reach)] {assert_eq!(bits(a),bits(b));}
+        assert_eq!(resumed_after.steps(),1);
+    }
+
+    /// Rows stay normalised (Prop. 3.1 (i)); scaling the documents scales both ΣF and Σρ, so the
+    /// per-sequence step is unchanged; stop logits stay finite.
     #[test]
     fn chain_step_keeps_rows_normalised_and_does_not_grow_with_documents_cpu(){
         let device=Device::ndarray();
         let circuit=dre_relations::chain_circuit::ChainCircuitConfig::new(2).with_states(4).with_gate_groups(2).init(2.0,&device);
-        let flows=ChainFlows {positive:set(4,1.0),negative:set(4,1.5)};
-        let one=prepare_circuit_update(&circuit,&flows,ALPHA).unwrap();
-        let many=prepare_circuit_update(&circuit,&ChainFlows {positive:set(4,1440.0),negative:set(4,2160.0)},ALPHA).unwrap();
+        let step=|documents:usize|{
+            let scale=documents as f32;
+            let update=UpdateFlows {flows:ChainFlows {positive:set(4,scale),negative:set(4,1.5*scale)},reach:set(4,2.0*scale),
+                documents,targets:documents};
+            let (_,taken)=CircuitMomentum::zeros(4,&device).accumulate(&update,1);
+            prepare_circuit_update(&circuit,&taken.step.expect("a step"),ALPHA).unwrap()
+        };
+        let (one,many)=(step(1),step(1440));
         for row in host(one.transition.clone().exp()).chunks(4) {close(&[row.iter().sum()],&[1.0],1e-5);}
         close(&[host(one.initial.clone().exp()).iter().sum()],&[1.0],1e-5);
         close(&host(many.transition),&host(one.transition).iter().map(|&x|x as f64).collect::<Vec<_>>(),1e-5);

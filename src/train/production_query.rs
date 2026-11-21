@@ -165,7 +165,7 @@ pub(super) fn denoising_report(values: &[f64; JOINT_METRIC_WIDTH]) -> Value {
 
 pub(crate) struct JointObjective {
     pub total:Tensor<1>,pub denoising_metrics:Tensor<1>,pub gradients:Option<GradientsParams>,
-    pub circuit_flows:Option<dre_relations::chain_circuit::ChainFlows>,
+    pub circuit_flows:Option<crate::train::production_circuit_optimizer::UpdateFlows>,
     pub tokens:usize,pub slots:usize,pub byte_classes:usize,
     pub timing:dre_core::profile::PhaseMeasurement,pub denoising_wall_seconds:f64,
     #[cfg(test)]

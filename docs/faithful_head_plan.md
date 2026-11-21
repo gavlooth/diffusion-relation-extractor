@@ -216,7 +216,7 @@ PROVEN: A_{k+1} and 𝒩 are disjoint subsets of F (a labelled fact is not a che
 
 | Group | Update | Source |
 |---|---|---|
-| Intrinsic ω: ρ, W, s(z), s₀ | Eq.(9) dual flow; Anemone step T(n,c) = TD(n)·ω_{n,c} (Algorithm 1; F.2 Eq.(27)); flows F⁺ from targets ∧ revealed, F⁻ from revealed (Algorithm 2); tied W sums flows and TD over its edges (today's preconditioner, READ `production_circuit_optimizer.rs:132-139`) | FAITHFUL |
+| Intrinsic ω: ρ, W, s(z), s₀ | Eq.(9) dual flow in F.2 Eq.(27)'s form: ω′(n,c) ∝ ω(n,c)(ω(n,c)ρ_n + αF⁺)/(ω(n,c)ρ_n + αF⁻), T = 1/ρ_n with ρ_n the model's own reach, "the probability that a generative traversal of the current circuit reaches node n" (one unconditioned sweep of the detached all-hidden call, `ChainCall::reach`; the tied W counts the expected transitions out of a state); flows F⁺ from targets ∧ revealed, F⁻ from revealed (Algorithm 2) | FAITHFUL |
 | Momentum on flows | F_m ← 0.9 F_m + 0.1 F, used as F_m/(1 − 0.9^{T+1}) | READ Anemone §5.1; S2 A.1 "Anemone EM with momentum 0.9". GUESS: applied to F⁺ and F⁻ separately (S2 does not say) |
 | EM step α | 0.2 → 0.1: flat for the first 10% of updates, then cosine to the last | READ Table 5, Dream (joint runs: 1,000–10,000 of 10,847; 105–1,050 of 1,050). NECESSARY ADAPTATION: the update counts scale to our run length |
 | Leaf projections w^R, w^f | AdamW in the network group | NECESSARY ADAPTATION: content projections, not tables (S2 would put π_n in Eq.(9), §4.1) |
@@ -225,7 +225,7 @@ PROVEN: A_{k+1} and 𝒩 are disjoint subsets of F (a labelled fact is not a che
 | Soft-mask scalars (6) and κ (2) | AdamW 1e-2, warmup then constant, outside the clip, no weight decay | READ S1 App. B.1 ("then keeping it constant"); today they follow the cosine (READ `config.rs` comment on `soft_mask_learning_rate`), which changes |
 | Same-entity linker | Own parameters on the frozen encoder's h_final, no gradient into the head | READ `production_triplet.rs:1374`, `config.rs:119` (`freeze_encoder` true) |
 
-- GUESS, accumulation: S2 accumulates flows over 400 blocks (Dream, Table 5 "Block accum. threshold"), 12,800 positions. If one of our updates scores fewer target variables, accumulate flows over updates until that many before an Eq.(9) step.
+- READ, accumulation (Table 5 "Block accum. threshold", blocks of 32 positions): updates add Σ_d w(t_d)F_d, Σ_d ρ_d, documents and target variables to pending sums kept in `circuit_momentum.bpk`; once the pending target variables reach 64 × 32 = 2,048 (circuit-first, LLaDA-1.0-8B two-stage columns) or 400 × 32 = 12,800 (joint, Dream-v0-7B columns), one Eq.(27) step uses the per-sequence averages F_B = ΣF/D and ρ̄ = Σρ/D (F.2: the batch average, weights w(t) included), momentum folds F_B once per step and T counts steps; α is the schedule's value at the update that takes the step. NECESSARY ADAPTATION: a position is a target variable (5L + 1 per document).
 
 **4. Circuit-first phase.**
 - READ (Table 5 caption; A.1 "SFT on LLaDA"): two-step runs "first train the PC with the backbone frozen and then train the adapter with the PC fixed", used for the LLaDA family; Dream and SDAR train jointly.

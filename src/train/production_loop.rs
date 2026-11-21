@@ -445,8 +445,9 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         "loaded_checked_negative_assertions":checked_negative_count,"phase":config.train.phase,"phase_transition":phase_transition,
         "schedule_start":config.train.optimizer.schedule_start,
         "intrinsic_circuit_optimizer":{"source_policy":crate::config::CIRCUIT_OPTIMIZER_POLICY,
-            "momentum":crate::config::CIRCUIT_FLOW_MOMENTUM,"momentum_updates":momentum.updates(),"step_rows":crate::config::CIRCUIT_STEP,
-            "flow_normalization":"w(t) / (sum of n_d over the update); physical microbatches summed"},
+            "momentum":crate::config::CIRCUIT_FLOW_MOMENTUM,"circuit_steps":momentum.steps(),"step_rows":crate::config::CIRCUIT_STEP,
+            "accumulation_target_variables":crate::config::CIRCUIT_ACCUMULATION,
+            "flow_normalization":"per-sequence averages over the updates since the last step: sum of w(t_d) F_d / D, reach sum of rho_d / D; physical microbatches summed"},
         "parameter_groups":{"network":"AdamW, schedule, weight decay, global clip","soft_mask":"AdamW 1e-2 after warm-up, outside the clip",
             "gate_head":"AdamW 1e-3 after warm-up, outside the clip","intrinsic":"Eq.(9)"},
         "candidate_selection_policy":crate::config::CANDIDATE_SELECTION_POLICY,
@@ -481,7 +482,8 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         let relation_inventory=model.prepare_relation_inventory(&tokenizer,&config.ontology.relations,&device)?;
         let mut retried=state.failed_batch.is_some();
         let circuit_step=config.train.optimizer.circuit_step_at(config.train.phase,step,state.total_steps);
-        let (grads,circuit_update,next_momentum,norm,group_norms,loss,denoising_values,tokens,slots)=loop{
+        let accumulation=crate::config::CIRCUIT_ACCUMULATION[config.train.phase as usize];
+        let (grads,circuit_update,next_momentum,circuit_report,norm,group_norms,loss,denoising_values,tokens,slots)=loop{
             let mut accumulated=GradientsParams::new();let mut circuit_flows=None;
             let mut loss=0.0;let mut tokens=0;let mut slots=0;
             let mut denoising_values=[0.0f64;JOINT_METRIC_WIDTH];let mut objective_failure=None;
@@ -535,14 +537,17 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                 recovery.finish_gradient_clip(&model,&grads);
                 (grads,norm,group_norms)};
             if objective_failure.is_none()&&norm.is_finite()&&loss.is_finite(){
-                // Eq.(9) with Anemone momentum: fold this update's flows, step with the corrected ones.
+                // Eq.(9): add this update to the pending sums; at the phase's threshold, step with
+                // the momentum-corrected per-sequence flows and reach.
                 let prepared=circuit_flows.as_ref().map(|flows|{
-                    let (next,corrected)=momentum.fold(flows);
-                    prepare_circuit_update(&model.denoiser.chain_circuit,&corrected,circuit_step).map(|update|(update,next))
+                    let (next,taken)=momentum.accumulate(flows,accumulation);
+                    let report=json!({"targets":taken.targets,"pending_targets":taken.pending_targets,"step_taken":taken.step.is_some()});
+                    taken.step.map(|step|prepare_circuit_update(&model.denoiser.chain_circuit,&step,circuit_step)).transpose()
+                        .map(|update|(update,next,report))
                 }).transpose();
                 match prepared {
-                    Ok(Some((update,next)))=>break(grads,Some(update),Some(next),norm,group_norms,loss,denoising_values,tokens,slots),
-                    Ok(None)=>break(grads,None,None,norm,group_norms,loss,denoising_values,tokens,slots),
+                    Ok(Some((update,next,report)))=>break(grads,update,Some(next),report,norm,group_norms,loss,denoising_values,tokens,slots),
+                    Ok(None)=>break(grads,None,None,serde_json::Value::Null,norm,group_norms,loss,denoising_values,tokens,slots),
                     Err(error)=>objective_failure=Some(error),
                 }
             }
@@ -578,7 +583,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         log(&mut metrics,json!({"kind":"step","step":state.next_step,"phase":config.train.phase,"loss":loss,"gradient_norm":norm,
             "gradient_group_norms":group_norms,"clip_scale":super::production_gradient::clip_scale(norm,clip),
             "learning_rate":rate,"soft_mask_learning_rate":group_rates[SOFT_MASK_GROUP],"gate_learning_rate":group_rates[GATE_GROUP],
-            "circuit_step":circuit_step,"circuit_momentum_updates":momentum.updates(),
+            "circuit_step":circuit_step,"circuit_accumulation":circuit_report,"circuit_steps":momentum.steps(),
             "stop_weight":{"initial":host(burn::tensor::activation::sigmoid(circuit.stop_initial.val().inner()))[0],
                 "state_mean":host(burn::tensor::activation::sigmoid(circuit.stop.val().inner()).mean())[0]},
             "tokens":tokens,"slots":slots,"consumed_tokens":state.consumed_tokens,"seconds":update_seconds,

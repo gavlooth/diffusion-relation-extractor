@@ -214,7 +214,7 @@ pub(crate) fn convert_with_mean_facts(source:&Path,target:&Path,facts:&MeanFacts
             "copy_noise_std":COPY_NOISE_STD,"copy_noise_rule":"largest measured std whose slot-law change stays below the spread of -log P(gold) per fact across documents"},
         "initialized_parameters":tensor_inventory(&added)?,"initialized_adam":"zero moments, zero local clock",
         "mean_facts":{"value":facts.mean,"documents":facts.documents,"source":facts.source,"stop_hazard":1.0/(1.0+facts.mean)},
-        "circuit_momentum":"zero buffers","config":config_changes,
+        "circuit_momentum":"zero momentum buffers, zero Eq.(9) steps, empty pending flows, reach and counts","config":config_changes,
         "selection_reset":{"previous_best_f1":best,"previous_latest_f1":latest,"selection_score_identity":crate::config::SELECTION_POLICY},
         "preservation":"every other weight, Adam moment, local clock, resume value and bundle member copied unchanged; source unchanged"});
     write_json(&temporary.0.join(FAITHFUL_CONVERSION_FILE),&report)?;

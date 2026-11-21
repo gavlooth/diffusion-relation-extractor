@@ -184,6 +184,46 @@ fn t7_flows_are_the_gradient_in_log_weights_with_normalisers_held() {
     check(first[1], moved(&toy, &target, &condition, |t, f| t.stop_initial[1] *= f), "slot-0 continue");
 }
 
+/// S2 F.2 Eq. (27)'s reach: every state path of a generative traversal enumerated (2 slots, 2
+/// states, all paths of every count); the expected count of each edge is `reach`'s value.
+#[test]
+fn reach_is_the_generative_traversals_expected_edge_counts() {
+    for seed in 0..3 {
+        let toy = Toy::random(140 + seed, 2, 2, 2, 3, 2, false);
+        let states = toy.states;
+        let (mut initial, mut transition, mut stop, mut cont) = (vec![0.0; states], vec![0.0; states * states], vec![0.0; states], vec![0.0; states]);
+        let (stop0, cont0) = toy.stop_first();
+        let (mut first, mut total) = ([stop0, 0.0], stop0);
+        let law = toy.initial_law();
+        for count in 1..=toy.slots {
+            let length = CHAIN_FIELDS * count;
+            for code in 0..states.pow(length as u32) {
+                let path: Vec<usize> = (0..length).map(|i| code / states.pow(i as u32) % states).collect();
+                let mut p = cont0 * law[path[0]];
+                for i in 1..length { p *= toy.transfer(i / CHAIN_FIELDS, path[i - 1], path[i]); }
+                for boundary in 1..count { p *= toy.stop_at(boundary, path[CHAIN_FIELDS * boundary - 1]).1; }
+                p *= toy.stop_at(count, path[length - 1]).0;
+                total += p;
+                first[1] += p;
+                initial[path[0]] += p;
+                for i in 1..length { transition[path[i - 1] * states + path[i]] += p; }
+                for boundary in 1..count { cont[path[CHAIN_FIELDS * boundary - 1]] += p; }
+                if count < toy.slots { stop[path[length - 1]] += p; }
+            }
+        }
+        assert!((total - 1.0).abs() < 1e-12, "enumerated mass {total}");
+        let reach = toy.call(&device()).reach(&[ChainEvidence::hidden(toy.slots)], &[1.0]);
+        let check = |got: Vec<f64>, expected: &[f64], what: &str| for (g, e) in got.iter().zip(expected) {
+            assert!((g - e).abs() < 1e-5, "seed {seed} {what}: {g} vs {e}");
+        };
+        check(host(reach.initial), &initial, "initial");
+        check(host2(reach.transition), &transition, "transition");
+        check(host(reach.stop), &stop, "stop");
+        check(host(reach.cont), &cont, "continue");
+        check(host(reach.stop_initial), &first, "slot-0 stop");
+    }
+}
+
 #[test]
 fn event_nll_backward_reuses_exact_weighted_flows() {
     let toy = toy(41, true);
