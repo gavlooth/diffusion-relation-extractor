@@ -423,7 +423,7 @@ mod tests {
             let w=host(weights.clone());
             if step==0 {close(&w[..2],&rule(&[0.4,0.6],&plus[..2],&minus[..2],rho),1e-3);}
             assert!(w[..3].iter().all(|x|x.is_finite())&&w[3]==f32::NEG_INFINITY,"step {step}: {w:?}");
-            close(&[w[..3].iter().map(|x|f64::from(x.exp())).sum::<f64>()],&[1.0],1e-6);
+            close(&[w[..3].iter().map(|x|x.exp()).sum::<f32>()],&[1.0],1e-6);
         }
         let w=host(weights);
         assert_eq!((w[1],w[2]),(least_log_weight(),-500.0));
