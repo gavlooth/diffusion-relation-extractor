@@ -239,7 +239,7 @@ impl Toy {
         });
         let logit = |p: f64| (p / (1.0 - p)).ln() as f32;
         ChainCall {
-            documents: vec![ChainDocument { row: 0, slots: (0..slots).collect() }], counts: vec![slots],
+            documents: vec![ChainDocument { row: 0, slots: (0..slots).collect() }], counts: vec![slots], ends: vec![crate::plan::CanvasEnd::Cap],
             potentials, tables, gates, stop_gates, initial_gates, stop_initial_gate, virtual_evidence,
             log_initial: float(self.initial.iter().map(|p| p.ln() as f32).collect(), [states], device),
             log_transition: float(self.transition.iter().flatten().map(|p| p.ln() as f32).collect(), [states, states], device),
@@ -247,6 +247,37 @@ impl Toy {
             stop_initial: float(vec![logit(self.stop_initial[0])], [1], device),
             groups, rows: 1, queries: slots, temperature: 1.0, byte_sums: None,
         }
+    }
+}
+
+impl Toy {
+    /// The first `slots` slots of this toy (H054's canvas of a capped document): every per-slot
+    /// table cut, everything else shared.
+    pub fn truncated(&self, slots: usize) -> Self {
+        let cut = |rows: &Vec<Vec<f64>>| rows[..slots].to_vec();
+        Self {
+            slots,
+            potential: self.potential.each_ref().map(cut),
+            gates: self.gates[..slots].to_vec(), stop_gates: cut(&self.stop_gates),
+            virtual_values: self.virtual_values.as_ref().map(|values| values.each_ref().map(cut)),
+            virtual_end: self.virtual_end.as_ref().map(|end| end[..slots].to_vec()),
+            ..self.clone()
+        }
+    }
+
+    /// The same toy with chain positions from `edge` on unobserved: no soft evidence there.
+    pub fn unobserved_from(&self, edge: usize) -> Self {
+        let mut toy = self.clone();
+        let off = |slot: usize, field: usize| slot * CHAIN_FIELDS + field >= edge;
+        if let (Some(values), Some(end)) = (toy.virtual_values.as_mut(), toy.virtual_end.as_mut()) {
+            for slot in 0..self.slots {
+                for field in (0..CHAIN_FIELDS).filter(|&field| off(slot, field)) {
+                    values[field][slot].iter_mut().for_each(|v| *v = 0.0);
+                    end[slot][field] = 0.0;
+                }
+            }
+        }
+        toy
     }
 }
 
@@ -276,7 +307,7 @@ impl Toy {
         let cat3 = |t: &Tensor<3>| Tensor::cat(vec![t.clone(); copies], 0);
         ChainCall {
             documents: (0..copies).map(|row| ChainDocument { row, slots: (0..self.slots).collect() }).collect(),
-            counts: vec![self.slots; copies],
+            counts: vec![self.slots; copies], ends: vec![crate::plan::CanvasEnd::Cap; copies],
             potentials: one.potentials.each_ref().map(cat3), tables: one.tables.each_ref().map(cat3),
             gates: Tensor::cat(vec![one.gates.clone(); copies], 0), stop_gates: cat3(&one.stop_gates),
             initial_gates: Tensor::cat(vec![one.initial_gates.clone(); copies], 0),

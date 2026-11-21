@@ -58,11 +58,8 @@
 //! The form used before (the w_k candidates of lowest δ commit) is kept only in the tests, for
 //! comparison.
 use std::collections::BTreeMap;
+pub(crate) use dre_relations::chain_circuit::BLOCK_POSITIONS;
 use dre_relations::chain_circuit::{CHAIN_FIELDS,DocumentSample,FieldRef,RELATION};
-
-/// S2's decoding block: 32 chain positions (Table 4 "Block 32" for LLaDA-1.0, LLaDA-2.0, Dream;
-/// A.3.2 Table 11 and A.3.4 Table 12 "block length 32").
-pub(crate) const BLOCK_POSITIONS:usize=32;
 
 /// The value of a field: a positive value (a relation, or a canonical endpoint boundary or NONE),
 /// or ∅ (EMPTY / ⊥).
