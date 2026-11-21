@@ -92,7 +92,8 @@ function makeRun(trainer: Record<string, unknown>, tests: Record<string, unknown
   writeFileSync(join(dir, 'run.json'), JSON.stringify({
     lock: join(dir, 'runner.lock'), source, binaries: join(dir, 'binaries.sha256'),
     prod_train: join(bin, 'prod_train'), library_tests: join(bin, 'library-tests'), options: join(dir, 'options.json'),
-    first_step: 100, updates_per_piece: 2, retry_pause_seconds: 1, lock_wait_report_seconds: 1, frozen_step_report_seconds: 2,
+    first_step: 100, updates_per_piece: 2, retry_pause_seconds: 1, environment_pause_seconds: [1, 2, 3], lock_wait_report_seconds: 1,
+    frozen_step_report_seconds: 2,
     validation: { documents: [1, 2], piece_documents: [1], full_every: 2, slot_seconds: 30, setup_seconds: 1, hold_seconds: 1000,
       block_steps: 8, trajectories: 1, bootstrap_samples: 10, bootstrap_seed: 1 } }));
   return dir;
@@ -124,19 +125,20 @@ describe('joint_run driver', () => {
     expect(json(join(dir, 'validation', '104', 'summary.json')).complete).toBe(true);
   });
 
-  test('a failed piece is retried after the pause; the same failure twice at one step ends the run', () => {
-    const dir = makeRun({ stop_after: 102, failures: [{ step: 101, code: 78, line: 'CUDA read 1 failed', times: 1 }],
+  test('a failed piece is retried after the pause, an environment failure after each longer pause; the same failure once more ends the run', () => {
+    const dir = makeRun({ stop_after: 102, failures: [{ step: 101, code: 75, line: 'memory guard: insufficient MemAvailable before training', times: 3 }],
       skips: [{ step: 100, batch: 'a', reason: 'injected', documents: 68 }] });
     expect(driver(dir, 'run').exitCode).toBe(0);
-    expect(events(dir).filter(e => e.kind === 'piece_failed').map(e => [e.step, e.code])).toEqual([[101, 78]]);
+    expect(events(dir).filter(e => e.kind === 'piece_failed').map(e => [e.step, e.code, e.attempt, e.retry_after_seconds]))
+      .toEqual([[101, 75, 1, 1], [101, 75, 2, 2], [101, 75, 3, 3]]);
     expect(json(join(dir, 'run', 'latest', 'resume.json')).next_step).toBe(102);
     // The skipped batch shows in the piece's log line.
-    expect(events(dir).filter(e => e.kind === 'piece_done').map(e => [e.skipped_batches, e.skipped_documents])).toEqual([[1, 68], [0, 0]]);
+    expect(events(dir).filter(e => e.kind === 'piece_done').map(e => [e.skipped_batches, e.skipped_documents])).toEqual([[1, 68], [0, 0], [0, 0], [0, 0]]);
     Bun.spawnSync(['rm', join(dir, 'STOP')]);
     write(join(dir, 'trainer.json'), { update_ms: 200, failures: [{ step: 103, code: 1, line: 'deterministic', times: 2 }] });
     const failed = driver(dir, 'run');
     expect(failed.exitCode).toBe(3);
-    expect(failed.stderr.toString()).toContain('piece failed twice at step 103 with exit 1');
+    expect(failed.stderr.toString()).toContain('piece failed 2 times at step 103 with exit 1');
     expect(events(dir).filter(e => e.kind === 'piece_failed_again').length).toBe(1);
   });
 

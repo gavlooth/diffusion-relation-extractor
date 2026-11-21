@@ -9,6 +9,8 @@ use serde::Serialize;
 
 pub const MINIMUM_RESERVE_BYTES: u64 = 27_000_000_000;
 pub const CHECKPOINT_MARGIN_BYTES: u64 = 3_000_000_000;
+/// Leads every memory guard error, so `production_recovery::is_environment_failure` reads it.
+pub const MEMORY_GUARD_PREFIX: &str = "memory guard:";
 
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct MemorySnapshot {
@@ -83,7 +85,7 @@ unsafe extern "C" {
 /// No locks, allocator, CUDA shutdown callback or core dump on the hard-stop path.
 fn emergency_exit() -> ! {
     let message = b"production memory guard: MemAvailable below reserve; exiting75 before system OOM; resume from latest\n";
-    unsafe { emergency_write(2, message.as_ptr().cast(), message.len()); _exit(75) }
+    unsafe { emergency_write(2, message.as_ptr().cast(), message.len()); _exit(super::production_recovery::ENVIRONMENT_EXIT) }
 }
 
 pub struct MemoryGuard {
@@ -97,7 +99,7 @@ impl MemoryGuard {
     pub fn start(reserve: u64, stop_training: &'static AtomicBool) -> Result<Self, String> {
         if reserve < MINIMUM_RESERVE_BYTES { return Err("production memory reserve must be at least27GB".into()); }
         let initial = memory_available().ok_or("cannot read MemAvailable; refusing unprotected training")?;
-        if initial < reserve { return Err("insufficient MemAvailable before training".into()); }
+        if initial < reserve { return Err(format!("{MEMORY_GUARD_PREFIX} insufficient MemAvailable before training")); }
         let minimum = Arc::new(AtomicU64::new(initial));
         let checkpoint = Arc::new(AtomicBool::new(false));
         let finish = Arc::new(AtomicBool::new(false));

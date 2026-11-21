@@ -16,9 +16,12 @@
 // cubecl.toml, on the fast cores) runs under `flock -F runner.lock`, which execs it: the trainer
 // process itself holds the lock and passes it to its own child. A piece's last bundle on the grid is
 // kept as RUN_DIR/snapshots/STEP (hard links into a temporary name, then renamed; the trainer replaces
+// `latest` by a new directory at each save, so the links stay whole). A failed piece is retried, and
 // the run stops when a piece fails twice in a row at the same step with the same exit code and the
 // same last log line (digits ignored), i.e. a failure that does not depend on the process or the
-// machine. A trainer that exits with STATE_FAILURE_EXIT (two different batches at one step failed
+// machine; a failure with an environment exit (memory guard, full disk, GPU fault of a fresh
+// process) is first retried after each of the longer `environment_pause_seconds`. A trainer that
+// exits with STATE_FAILURE_EXIT (two different batches at one step failed
 // with the same kind of failure, one not about a single document: the model's state is the cause)
 // stops the run at once, with its reason. Each piece's log
 // line counts the batches the trainer skipped and their documents. Before each piece the free
@@ -66,6 +69,7 @@ type Settings = {
   first_step: number;           // step of the start bundle; the grid's origin
   updates_per_piece: number;    // the grid's spacing
   retry_pause_seconds: number;  // pause before a failed piece is retried
+  environment_pause_seconds: number[]; // pauses before the retries of a piece failing with an environment exit, in turn
   lock_wait_report_seconds: number;
   frozen_step_report_seconds: number; // a piece's step unchanged this long after the grant is logged (step_frozen)
   validation: {
@@ -87,6 +91,9 @@ const STATE_FAILURE_EXIT = 79;
 // The driver's exit when the run needs a person (a trainer state failure, the same piece failure
 // twice); the systemd unit does not restart it then (RestartPreventExitStatus).
 const NEEDS_ATTENTION_EXIT = 3;
+// prod_train's exits for the machine rather than the run: the memory guard or a full disk (75), a
+// panic or CUDA fault of the training process (78).
+const ENVIRONMENT_EXITS = [75, 78];
 class NeedsAttention extends Error {}
 
 const [command, runArgument, ...rest] = process.argv.slice(2);
@@ -274,10 +281,12 @@ async function piece(target: number) {
   return { start, target, reached, code, stopped, failure, logPath };
 }
 
-// Pieces to the next grid step, retried after a pause; a repeated identical failure or a trainer
-// state failure ends the run.
+// Pieces to the next grid step, retried after a pause. A failure with an environment exit is
+// retried after each of `environment_pause_seconds` in turn while it repeats, any other after
+// `retry_pause_seconds`; the same failure (step, exit code, last line) once more after the last
+// pause, or a trainer state failure, ends the run.
 async function trainToGrid() {
-  let previous: string | undefined;
+  let previous: string | undefined; let repeats = 0;
   for (;;) {
     if (!await awaitDisk()) return { stopped: true };
     const result = await piece(nextGridStep(latestStep()));
@@ -288,14 +297,16 @@ async function trainToGrid() {
         `latest is unchanged since the last skip or retry; see ${result.logPath}`);
     }
     const identity = JSON.stringify([result.reached, result.code, result.failure]);
-    if (identity === previous) {
-      log({ kind: 'piece_failed_again', step: result.reached, code: result.code, failure: result.failure, log: result.logPath });
-      throw new NeedsAttention(`piece failed twice at step ${result.reached} with exit ${result.code} and the same last line; see ${result.logPath}`);
+    repeats = identity === previous ? repeats + 1 : 0;
+    previous = identity;
+    const pauses = ENVIRONMENT_EXITS.includes(result.code) ? settings.environment_pause_seconds : [settings.retry_pause_seconds];
+    if (repeats >= pauses.length) {
+      log({ kind: 'piece_failed_again', step: result.reached, code: result.code, failure: result.failure, log: result.logPath, attempts: repeats + 1 });
+      throw new NeedsAttention(`piece failed ${repeats + 1} times at step ${result.reached} with exit ${result.code} and the same last line; see ${result.logPath}`);
     }
     log({ kind: 'piece_failed', step: result.reached, code: result.code, failure: result.failure, log: result.logPath,
-      retry_after_seconds: settings.retry_pause_seconds });
-    previous = identity;
-    if (!await pause(settings.retry_pause_seconds)) return { stopped: true };
+      attempt: repeats + 1, retry_after_seconds: pauses[repeats] });
+    if (!await pause(pauses[repeats])) return { stopped: true };
   }
 }
 

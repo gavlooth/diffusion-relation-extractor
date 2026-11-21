@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Duration;
 use diffusion_relation_extractor::train::production_loop::{ProductionOptions, prepare_production_data, production_train};
 use diffusion_relation_extractor::train::production_recovery::{RecoveryJournal, JOURNAL_FILE, RECOVERABLE_EXIT, UNRECORDED_EXIT,
-    STATE_FAILURE_EXIT,STATE_FAILURE_PREFIX,install_cuda_failure_hook,is_fatal_cuda_error,record_cuda_failure};
+    ENVIRONMENT_EXIT,STATE_FAILURE_EXIT,STATE_FAILURE_PREFIX,install_cuda_failure_hook,is_environment_failure,is_fatal_cuda_error,record_cuda_failure};
 use diffusion_relation_extractor::train::production_checkpoint::INVALID_PROBABILITY_OUTPUT;
 
 const SIGINT: i32 = 2;
@@ -131,6 +131,7 @@ fn preserve_cuda_failure(output:&Path,reason:&str,failed_process:u32) {
 
 fn training_failure_exit(error:&str)->u8 {
     if error.starts_with(STATE_FAILURE_PREFIX) {STATE_FAILURE_EXIT as u8}
+    else if is_environment_failure(error) {ENVIRONMENT_EXIT as u8}
     else if error.starts_with(INVALID_PROBABILITY_OUTPUT)||is_fatal_cuda_error(error) {
         UNRECORDED_EXIT as u8
     } else {1}
@@ -259,6 +260,15 @@ mod tests {
         for error in ["CUDA_ERROR_OUT_OF_MEMORY","out of device memory allocating 64 bytes","ordinary training error"] {
             assert_eq!(training_failure_exit(error),1);
         }
+    }
+
+    #[test]
+    fn memory_guard_and_a_full_disk_exit_as_environment_failures() {
+        for error in ["memory guard: insufficient MemAvailable before training","memory guard: requested graceful checkpoint exit",
+            "latest save: No space left on device (os error 28)"] {
+            assert_eq!(training_failure_exit(error),75);
+        }
+        assert_eq!(training_failure_exit("No such file or directory (os error 2)"),1);
     }
 
     fn fixture_command(root: &Path, role: &str, exit: i32) -> Command {

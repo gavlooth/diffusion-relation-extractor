@@ -729,7 +729,9 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
     log(&mut metrics,json!({"kind":"finish","step":state.next_step,"consumed_tokens":state.consumed_tokens,"best_f1":state.best_f1,
         "selection_score":state.latest_f1,"selection_score_identity":state.selection_score_identity,
         "memory_guard":memory_guard.checkpoint_requested(),"elapsed_seconds":state.elapsed_seconds}))?;
-    if memory_guard.checkpoint_requested(){return Err("memory guard requested graceful checkpoint exit".into());}
+    if memory_guard.checkpoint_requested(){
+        return Err(format!("{} requested graceful checkpoint exit",super::production_memory::MEMORY_GUARD_PREFIX));
+    }
     Ok(())
 }
 

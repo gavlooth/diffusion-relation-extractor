@@ -80,6 +80,14 @@ pub const UNRECORDED_EXIT: i32 = 78;
 /// The driver reports it and stops instead of retrying.
 pub const STATE_FAILURE_EXIT: i32 = 79;
 pub const STATE_FAILURE_PREFIX:&str="update fails for the model's state, not the batch:";
+/// The machine, not the model or a batch, failed: host memory below the memory guard's reserve (its
+/// emergency exit uses this code too) or a full disk. The driver retries it after longer pauses.
+pub const ENVIRONMENT_EXIT: i32 = 75;
+/// ENOSPC as std::io::Error prints it.
+const DISK_FULL:&str="(os error 28)";
+pub fn is_environment_failure(error:&str)->bool {
+    error.starts_with(super::production_memory::MEMORY_GUARD_PREFIX)||error.contains(DISK_FULL)
+}
 pub const CURRENT_BATCH_FILE:&str="current-batch.json";
 pub const FATAL_CUDA_PREFIX:&str="fatal CUDA execution:";
 
