@@ -18,7 +18,7 @@ pub(super) enum DenoisingMetric {
     SoftMaskScaleRelation, SoftMaskSteepnessRelation, SoftMaskCentreRelation,
     SoftMaskScaleEndpoint, SoftMaskSteepnessEndpoint, SoftMaskCentreEndpoint, SoftEvidenceRelation, SoftEvidenceEndpoint,
     StopGateSlots, StopGateSum, StopGateSquares, StopGateMaximum, TransitionGateSquares,
-    ExhaustiveTargetVariables, ExhaustiveTargetNll, ExhaustiveWeightedNll, ExhaustiveByteNll, Count,
+    ExhaustiveTargetVariables, ExhaustiveTargetNll, ExhaustiveWeightedNll, ExhaustiveByteNll, ExhaustiveLabelledFacts, Count,
 }
 /// Logged per-update sums; reporting derives means. `objective` is the batch's S2 Eq.(7) loss
 /// Σ_d w(t_d)(−log p(x₀^{M_t} | x_t)) / Σ_d n_d; `target_nll` sums the unweighted per-document
@@ -37,17 +37,17 @@ const METRIC_NAMES: [&str; DenoisingMetric::Count as usize] = [
     "soft_mask_scale_endpoint", "soft_mask_steepness_endpoint", "soft_mask_centre_endpoint",
     "soft_evidence_relation", "soft_evidence_endpoint",
     "stop_gate_slots", "stop_gate_sum", "stop_gate_squares", "stop_gate_maximum", "transition_gate_squares",
-    "exhaustive_target_variables", "exhaustive_target_nll", "exhaustive_weighted_nll", "exhaustive_byte_nll",
+    "exhaustive_target_variables", "exhaustive_target_nll", "exhaustive_weighted_nll", "exhaustive_byte_nll", "exhaustive_labelled_facts",
 ];
 /// Per field R, SS, SE, OS, OE: revealed fields of the attached query, soft-masked hidden fields,
 /// and over those the sums of the soft-mask strength λ and of the soft mask's entropy.
 pub(super) const METRIC_FIELD_START: usize = DenoisingMetric::Count as usize;
 pub(super) const METRIC_FIELD_BLOCKS: usize = 4;
 /// Loss by noise level: `NOISE_BINS` equal bins of t, each with documents, soft-masked documents,
-/// target variables, the unweighted and the weighted NLL.
+/// target variables, the unweighted and the weighted NLL, the hidden target variables and the sum of t.
 pub(super) const NOISE_BINS: usize = 10;
 pub(super) const METRIC_NOISE_START: usize = METRIC_FIELD_START + METRIC_FIELD_BLOCKS * 5;
-pub(super) const METRIC_NOISE_FIELDS: usize = 5;
+pub(super) const METRIC_NOISE_FIELDS: usize = 7;
 pub(super) const METRIC_ENTROPY_START: usize = METRIC_NOISE_START + NOISE_BINS * METRIC_NOISE_FIELDS;
 /// Histogram of the soft mask's entropy over soft-masked hidden fields per family (relation,
 /// endpoint): bins of `ENTROPY_BIN_NATS`, the last one open. Reporting resolution only; it
@@ -125,6 +125,16 @@ pub(super) fn denoising_values_report<T: Copy + Into<f64>>(v: &[T]) -> Value {
             "weighted_nll_per_target": ratio(exhaustive_weighted, exhaustive_variables)},
         "partial": {"target_variables": partial_variables, "weighted_nll": partial_weighted,
             "weighted_nll_per_target": ratio(partial_weighted, partial_variables)}}));
+    // Per labelled fact by document kind: the unweighted and the w(t) weighted NLL.
+    let exhaustive_facts = value(M::ExhaustiveLabelledFacts as usize);
+    let partial_facts = value(M::LabelledFacts as usize) - exhaustive_facts;
+    let exhaustive_nll = value(M::ExhaustiveTargetNll as usize);
+    let partial_nll = value(M::TargetNll as usize) - exhaustive_nll;
+    report.insert("loss_per_labelled_fact_by_kind".into(), json!({
+        "exhaustive": {"labelled_facts": exhaustive_facts, "target_nll_per_fact": ratio(exhaustive_nll, exhaustive_facts),
+            "weighted_nll_per_fact": ratio(exhaustive_weighted, exhaustive_facts)},
+        "partial": {"labelled_facts": partial_facts, "target_nll_per_fact": ratio(partial_nll, partial_facts),
+            "weighted_nll_per_fact": ratio(partial_weighted, partial_facts)}}));
     report.insert("labelled_nll_per_document".into(), json!(ratio(-value(M::LabelledLogProbability as usize), documents)));
     report.insert("noise_time_mean".into(), json!(ratio(value(M::NoiseTime as usize), documents)));
     report.insert("soft_masked_share".into(), json!(ratio(value(M::SoftMaskedDocuments as usize), documents)));
@@ -134,6 +144,12 @@ pub(super) fn denoising_values_report<T: Copy + Into<f64>>(v: &[T]) -> Value {
         "relation": soft_mask_entropy_bound(&histogram(0)), "endpoint": soft_mask_entropy_bound(&histogram(1))}));
     report.insert("loss_by_noise".into(), json!((0..NOISE_BINS).map(|bin| (0..METRIC_NOISE_FIELDS).map(|field|
         value(METRIC_NOISE_START + bin * METRIC_NOISE_FIELDS + field)).collect::<Vec<_>>()).collect::<Vec<_>>()));
+    // The corruption check: per bin of t, the fraction of target variables hidden next to the
+    // bin's mean t (each variable is hidden with probability t, so the two should agree).
+    report.insert("hidden_fraction_by_noise".into(), json!((0..NOISE_BINS).map(|bin| {
+        let at = |field: usize| value(METRIC_NOISE_START + bin * METRIC_NOISE_FIELDS + field);
+        json!({"documents": at(0), "mean_t": ratio(at(6), at(0)), "hidden_fraction": ratio(at(5), at(2))})
+    }).collect::<Vec<_>>()));
     Value::Object(report)
 }
 
@@ -143,7 +159,7 @@ pub(super) fn denoising_report(values: &[f64; JOINT_METRIC_WIDTH]) -> Value {
         "alignment_semantics": "labelled facts placed at slots and alternatives drawn from the exact all-hidden posterior of the labelled-subsequence event with absence of the known negatives (plan A1.7); exhaustive documents keep slots 0..L-1",
         "field_components": ["R", "SS", "SE", "OS", "OE"],
         "training_passes": "one detached all-hidden call; with probability soft_mask_probability one detached first pass at x_t giving the top-3 soft mask; one attached pass",
-        "loss_by_noise_fields": ["documents", "soft_masked_documents", "target_variables", "target_nll", "weighted_nll"],
+        "loss_by_noise_fields": ["documents", "soft_masked_documents", "target_variables", "target_nll", "weighted_nll", "hidden_variables", "noise_time"],
         "auxiliary_semantics": "the span prior's Bernoulli likelihood of every scored interval with the gold mentions as positives (mean per interval); the same-entity linker on its own parameters; no other loss",
         "rng_identity": "document occurrence key, logical slot, semantic field and purpose; no physical padding identity"})
 }
