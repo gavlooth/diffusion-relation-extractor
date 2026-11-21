@@ -291,8 +291,8 @@ fn completed_blocks_are_fixed_and_a_remasked_end_reopens_the_active_block() {
     assert_eq!(state.document().unwrap(),vec![[1;5];8]);
 }
 
-/// T16: places, re-masking with the held-row scores, deferral by δ, the implied ∅ tail and the
-/// last call committing everything.
+/// T16: places, re-masking with the held-row scores, deferral by δ, the implied ∅ tail, a drawn ∅
+/// at an endpoint committed as its slot's relation EMPTY, and the last call committing everything.
 #[test]
 fn one_call_places_remasks_defers_and_implies_the_tail() {
     // Four slots (20 positions, one block); slot 0 fully revealed with relation 1, its relation
@@ -306,13 +306,13 @@ fn one_call_places_remasks_defers_and_implies_the_tail() {
     state.block_calls.insert(0,1);
     law.remask.insert(at(0,RELATION),-9.0);
     for field in 0..CHAIN_FIELDS {law.confidence.insert(at(1,field),-1.0-field as f64*0.1);}
-    // Slot 2's relation is ∅ in the draw (count 2) and very confident.
-    law.confidence.insert(at(2,RELATION),-0.01);
+    // Slot 2's object start is ∅ in the draw (count 2) and very confident; its relation is not.
+    law.confidence.insert(at(2,3),-0.01);
     law.dependence.insert(at(1,4),5.0);
     law.dependence.insert(at(1,3),4.0);
     let report=reverse_call(&mut state,&mut law,4,threshold()).unwrap();
     assert_eq!((report.block,report.block_call,report.hidden,report.width,report.revealed),(0,1,15,5,5));
-    // Ranking: four kept revealed (0.0) > slot 2 R (−0.01) > slot 1 (−1.0 … −1.4) > slot 0 R (−9).
+    // Ranking: four kept revealed (0.0) > slot 2 field 3 (−0.01) > slot 1 (−1.0 … −1.4) > slot 0 R (−9).
     assert_eq!(report.remasked,vec![at(0,RELATION)]);
     assert_eq!(report.remasked_positive,1);
     assert_eq!(report.candidates,6);
@@ -321,8 +321,10 @@ fn one_call_places_remasks_defers_and_implies_the_tail() {
     assert_eq!(report.deferred,2);
     assert!(!state.revealed.contains_key(&at(1,4))&&!state.revealed.contains_key(&at(1,3)));
     assert_eq!(state.revealed.get(&at(1,2)),Some(&FieldValue::Value(1)));
-    // EMPTY at slot 2 implies the rest of slot 2 and slot 3.
+    // The ∅ drawn at slot 2's object start commits as slot 2's relation EMPTY, never as a ⊥
+    // endpoint; it implies the rest of slot 2 and slot 3.
     assert_eq!(state.revealed.get(&at(2,RELATION)),Some(&FieldValue::Empty));
+    assert!(!state.revealed.contains_key(&at(2,3)));
     assert_eq!(report.empty_commits,1);
     assert_eq!(report.implied,4+5);
     assert_eq!(state.stop_bound(),Some(2));
@@ -342,6 +344,18 @@ fn one_call_places_remasks_defers_and_implies_the_tail() {
     assert_eq!(reopened.hidden().len(),10);
 }
 
+/// A block's last call with the draw stopping inside it: every hidden field takes its drawn value,
+/// and the five ∅ fields of the first slot past the stop are one commit, the relation EMPTY.
+#[test]
+fn a_drawn_end_is_one_relation_empty_commit() {
+    let mut state=TrajectoryState::new(2,BTreeMap::new());
+    let mut law=scripted(DocumentSample{count:1,facts:vec![[1;5]]});
+    let report=reverse_call(&mut state,&mut law,1,threshold()).unwrap();
+    assert_eq!((report.width,report.committed.len(),report.empty_commits),(10,6,1));
+    assert_eq!(state.revealed.iter().filter(|entry|*entry.1==FieldValue::Empty).map(|entry|*entry.0).collect::<Vec<_>>(),vec![at(1,RELATION)]);
+    assert_eq!((state.stop_bound(),state.document().unwrap()),(Some(1),vec![[1;5]]));
+}
+
 /// A revealed ∅ competes for its place with r_f, the stop hazard at its slot given every other revealed field:
 /// its own stop bound leaves the condition and the next-lowest revealed ∅ still bounds;
 /// re-masking it reopens the fields it implied (plan §A4 steps 5 and 8).
@@ -349,22 +363,22 @@ fn one_call_places_remasks_defers_and_implies_the_tail() {
 fn a_revealed_empty_is_scored_without_its_own_bound_and_remasking_reopens_the_tail() {
     let mut state=TrajectoryState::new(3,BTreeMap::new());
     state.revealed.insert(at(2,RELATION),FieldValue::Empty);
-    state.revealed.insert(at(1,3),FieldValue::Empty);
-    assert_eq!((state.stop_bound(),state.predicted(),state.hidden().len()),(Some(1),vec![at(1,3)],5));
+    state.revealed.insert(at(1,RELATION),FieldValue::Empty);
+    assert_eq!((state.stop_bound(),state.predicted(),state.hidden().len()),(Some(1),vec![at(1,RELATION)],5));
     let draw=DocumentSample{count:1,facts:vec![[1;5]]};
     let mut law=scripted(draw);
-    law.remask.insert(at(1,3),-60.0);
+    law.remask.insert(at(1,RELATION),-60.0);
     let report=reverse_call(&mut state,&mut law,3,threshold()).unwrap();
-    assert_eq!(law.empty_asked,vec![(Condition{values:BTreeMap::new(),stopped_by:Some(2),continues_through:None},at(1,3))]);
+    assert_eq!(law.empty_asked,vec![(Condition{values:BTreeMap::new(),stopped_by:Some(2),continues_through:None},at(1,RELATION))]);
     // w = ⌈5 / 3⌉ = 2, places = 1 + 2: three hidden fields (−50) outrank the ∅ (−60); all three
     // candidates have δ = 0 < τ and commit.
-    assert_eq!(report.remasked,vec![at(1,3)]);
+    assert_eq!(report.remasked,vec![at(1,RELATION)]);
     assert_eq!(report.remasked_positive,0);
     assert_eq!((report.candidates,report.committed.len(),report.deferred),(3,3,0));
     // The bound moves to the relation ∅ of slot 2: slot 1 is hidden again.
     assert_eq!(state.stop_bound(),Some(2));
     assert_eq!(state.hidden().len(),2+5);
-    assert_eq!(state.remasked_values.get(&at(1,3)),Some(&FieldValue::Empty));
+    assert_eq!(state.remasked_values.get(&at(1,RELATION)),Some(&FieldValue::Empty));
 }
 
 /// The rank form used before S2's τ rule (the w_k candidates of lowest δ commit), kept here only

@@ -2,9 +2,16 @@
 //! owner's learned re-masking, per trajectory and per document.
 //!
 //! State: supplied fields (never candidates), revealed predicted fields with their values, and
-//! hidden fields. A revealed ∅ (EMPTY, or ⊥ at an endpoint) at slot e says the chain stopped at a
+//! hidden fields. A revealed ∅ is the relation EMPTY at slot e and says the chain stopped at a
 //! boundary ≤ e: every field of the slots after e, and every hidden field of slot e, is implied ∅
 //! and takes part in nothing until that ∅ is re-masked (absorbing END, plan §A4 step 8).
+//!
+//! Ending the list is one variable, the relation's EMPTY, as training shows it (production_triplet
+//! reveals END as the relation EMPTY at slot L and never a ⊥ endpoint). A slot's ⊥ endpoints follow
+//! from its relation: an endpoint stays a candidate for its positive value, and when the draw puts
+//! the slot past the stop, its commit is the relation EMPTY at that slot (the same event, count ≤
+//! slot, so the condition and the reverse law are unchanged). The candidate set still depends on
+//! the revealed state only.
 //!
 //! Blocks (S2 Algorithm 3 "Dependence-adaptive decoding of one block", Table 4 block length 32,
 //! A.3.2 "block length 32, response-anchored block grids, and EOS-based early stopping"): the chain
@@ -51,7 +58,7 @@
 //! The form used before (the w_k candidates of lowest δ commit) is kept only in the tests, for
 //! comparison.
 use std::collections::BTreeMap;
-use dre_relations::chain_circuit::{CHAIN_FIELDS,DocumentSample,FieldRef};
+use dre_relations::chain_circuit::{CHAIN_FIELDS,DocumentSample,FieldRef,RELATION};
 
 /// S2's decoding block: 32 chain positions (Table 4 "Block 32" for LLaDA-1.0, LLaDA-2.0, Dream;
 /// A.3.2 Table 11 and A.3.4 Table 12 "block length 32").
@@ -220,7 +227,7 @@ pub(crate) fn reverse_call(state:&mut TrajectoryState,law:&mut impl CallLaw,step
     // The block's last call (Algorithm 3 lines 8–9).
     if call+1>=steps {
         report.width=hidden.len();
-        let commits=hidden.iter().map(|&field|(field,law.value(&draw,field),f64::NAN)).collect::<Vec<_>>();
+        let commits=as_commits(law,&draw,hidden.iter().map(|&field|(field,f64::NAN)));
         commit(state,&mut report,commits);
         return Ok(report);
     }
@@ -250,7 +257,9 @@ pub(crate) fn reverse_call(state:&mut TrajectoryState,law:&mut impl CallLaw,step
     ranked.sort_by(|a,b|b.0.total_cmp(&a.0).then(b.1.cmp(&a.1)).then(a.2.cmp(&b.2)));
     let (inside,outside)=ranked.split_at(places.min(ranked.len()));
     report.place_cutoff=inside.last().map(|entry|entry.0);
-    let candidates=inside.iter().filter(|entry|!entry.1).map(|&(score,_,field)|(field,score)).collect::<Vec<_>>();
+    // A drawn ∅ at an endpoint commits as its slot's relation EMPTY; one candidate per field.
+    let candidates=as_commits(law,&draw,inside.iter().filter(|entry|!entry.1).map(|&(score,_,field)|(field,score)))
+        .into_iter().map(|(field,_,score)|(field,score)).collect::<Vec<_>>();
     let now:BTreeMap<_,_>=revealed.iter().copied().zip(remask.iter().copied()).collect();
     for &(score,is_revealed,field) in outside {
         if !is_revealed {continue;}
@@ -287,6 +296,19 @@ pub(crate) fn reverse_call(state:&mut TrajectoryState,law:&mut impl CallLaw,step
     let commits=chosen.into_iter().map(|i|(fields[i],law.value(&draw,fields[i]),candidates[i].1)).collect::<Vec<_>>();
     commit(state,&mut report,commits);
     Ok(report)
+}
+
+/// The commits of `chosen` fields at their drawn values, in order: a drawn ∅ at an endpoint of slot
+/// j becomes the relation EMPTY at slot j (a slot's ⊥ endpoints follow from its relation), and a
+/// field already listed is not listed again.
+fn as_commits(law:&impl CallLaw,draw:&DocumentSample,chosen:impl Iterator<Item=(FieldRef,f64)>)->Vec<(FieldRef,FieldValue,f64)> {
+    let mut commits=Vec::<(FieldRef,FieldValue,f64)>::new();
+    for (field,score) in chosen {
+        let value=law.value(draw,field);
+        let field=if value==FieldValue::Empty {FieldRef{slot:field.slot,field:RELATION}} else {field};
+        if !commits.iter().any(|&(listed,_,_)|listed==field) {commits.push((field,value,score));}
+    }
+    commits
 }
 
 fn commit(state:&mut TrajectoryState,report:&mut CallReport,commits:Vec<(FieldRef,FieldValue,f64)>) {

@@ -534,10 +534,12 @@ impl Extractor {
                 drop(record_phase);
                 for &(field,value) in &report.committed {
                     let owner=document.slots[field.slot];
+                    // A ∅ commit is the relation EMPTY (`reverse`: a slot's ⊥ endpoints follow
+                    // from its relation), so an endpoint is never revealed ⊥ in decoding.
                     let value=match value {
                         FieldValue::Value(value)=>value,
                         FieldValue::Empty if field.field==RELATION=>ontology.no_relation,
-                        FieldValue::Empty=>reference.inactive_index(owner),
+                        FieldValue::Empty=>return Err(output(format!("slot {} field {}: a ∅ commit at an endpoint",field.slot,field.field))),
                     };
                     state.reveal(owner,field.field,value).map_err(output)?;
                 }
