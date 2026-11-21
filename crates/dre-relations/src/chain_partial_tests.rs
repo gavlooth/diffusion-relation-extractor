@@ -161,7 +161,7 @@ fn subsequence_refuses_inputs_it_cannot_draw_from_with_an_error() {
     let call = toy.call_repeated(&device(), 2);
     let short = ChainUniforms::from_seed(11, &call.documents()[..1]);
     assert!(call.exhaustive_alternatives(&vec![facts.clone(); 2], &short).is_err());
-    assert!(call.exhaustive_alternatives(&facts, &ChainUniforms::from_seed(11, call.documents())).is_err());
+    assert!(call.exhaustive_alternatives(&[facts.clone()], &ChainUniforms::from_seed(11, call.documents())).is_err());
     assert!(call.exhaustive_alternatives(&vec![facts; 2], &ChainUniforms::from_seed(11, call.documents())).is_ok());
 }
 
