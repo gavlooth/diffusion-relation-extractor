@@ -21,8 +21,8 @@
 // call's judged-only counts, drawn count against the labelled count, calls and seconds; the
 // summary pairs last minus first with a document bootstrap interval (contract D9).
 import { createHash } from 'node:crypto';
-import { createReadStream, existsSync, mkdirSync, readdirSync, readFileSync, appendFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { appendFileSync, closeSync, createReadStream, existsSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
 import { GPU_ENV } from '../experiments/tools/runner.mjs';
 
 type Settings = {
@@ -80,7 +80,7 @@ const validationDir = (step: number) => join(runDir, 'validation', String(step))
 // One child under the lock; a STOP file sends SIGTERM once (the trainer saves after its update;
 // a validation slot is read-only). Waiting for the lock is flock's blocking wait.
 async function underLock(argv: string[], env: Record<string, string>, logPath: string) {
-  const out = Bun.file(logPath);
+  const out = openSync(logPath, 'a');
   const child = Bun.spawn(['flock', '-F', settings.lock, ...argv], { cwd: settings.source, env: { ...process.env, ...env },
     stdout: out, stderr: out });
   let stopped = false;
@@ -89,6 +89,7 @@ async function underLock(argv: string[], env: Record<string, string>, logPath: s
   const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
   for (const signal of signals) process.on(signal, stop);
   const code = await child.exited;
+  closeSync(out);
   clearInterval(watch);
   for (const signal of signals) process.off(signal, stop);
   return { code, stopped };
@@ -181,7 +182,10 @@ async function validate(step: number, indices: number[]) {
   const timedOut = new Set<number>(existsSync(timedOutPath) ? JSON.parse(readFileSync(timedOutPath, 'utf8')) : []);
   const pending = indices.filter(index => !done.has(index) && !timedOut.has(index));
   const { slot_seconds, block_steps, trajectories } = settings.validation;
-  for (const group of slots(pending)) {
+  // A group that runs out of slot time is retried one document per slot; a single document that
+  // runs out is recorded and left out of this step's summary.
+  const queue = slots(pending);
+  for (let group = queue.shift(); group; group = queue.shift()) {
     if (existsSync(stopFile)) return false;
     const slot = readdirSync(dir).filter(name => /^slot-\d+\.log$/.test(name)).length;
     const logPath = join(dir, `slot-${slot}.log`);
@@ -195,8 +199,9 @@ async function validate(step: number, indices: number[]) {
       DRE_NATIVE54_BLOCK_STEPS: String(block_steps) }, logPath);
     log({ kind: 'validation_slot_done', step, slot, documents: group, code, stopped, seconds_including_lock_wait: (Date.now() - began) / 1000 });
     if (stopped) return false;
-    if (code === 124 || code === 137) {
-      for (const index of group) timedOut.add(index);
+    if ((code === 124 || code === 137) && group.length > 1) queue.unshift(...group.map(index => [index]));
+    else if (code === 124 || code === 137) {
+      timedOut.add(group[0]);
       writeFileSync(timedOutPath, JSON.stringify([...timedOut]));
     } else if (code !== 0) throw new Error(`validation slot ${slot} of step ${step} failed with exit ${code}; see ${logPath}`);
   }
