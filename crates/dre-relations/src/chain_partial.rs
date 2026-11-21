@@ -18,6 +18,7 @@ use crate::chain_kernels::{Gated, Layout, Leaf, Links, Segment, SlotProgram, Tra
 use burn::prelude::*;
 
 use crate::chain_circuit::*;
+use crate::failure::FailureKind;
 use crate::plan::{boolean, float, int};
 
 fn allowed(evidence: &ChainEvidence, slot: usize, field: usize, value: usize) -> bool {
@@ -322,7 +323,7 @@ fn host<const D: usize>(tensor: Tensor<D>) -> Vec<f64> {
 
 fn draw(log_weights: &[f64], uniform: f64) -> Result<usize, String> {
     let shift = log_weights.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    if !shift.is_finite() { return Err(format!("a draw from an impossible event (largest log weight {shift})")); }
+    if !shift.is_finite() { return Err(FailureKind::DocumentDraw.error(format_args!("a draw from an impossible event (largest log weight {shift})"))); }
     let total: f64 = log_weights.iter().map(|w| (w - shift).exp()).sum();
     let mut cumulative = 0.0;
     let mut last = 0;
@@ -566,7 +567,7 @@ impl ChainCall {
             if !log_probability[d].is_finite() { continue; }
             let u = &uniforms.documents[d];
             if u.len() < ChainUniforms::per_document(call.counts[d]) {
-                return Err(format!("document {d}: {} uniforms for {} slots", u.len(), call.counts[d]));
+                return Err(FailureKind::DocumentDraw.error(format_args!("document {d}: {} uniforms for {} slots", u.len(), call.counts[d])));
             }
             current[d] = labels[draw(&options, u[0])?];
         }
@@ -579,7 +580,7 @@ impl ChainCall {
             if slot == 0 {
                 for &d in &active {
                     let (_, k, z) = current[d].take().ok_or("an active document without a drawn state")?;
-                    if k > 1 { return Err(format!("document {d}: the draw reached slot 0 at counter {k}; slot 0 follows the start")); }
+                    if k > 1 { return Err(FailureKind::DocumentDraw.error(format_args!("document {d}: the draw reached slot 0 at counter {k}; slot 0 follows the start"))); }
                     if k == 1 { matches[d].push(Match { slot, fact: 0, previous: None, end: z }); }
                 }
                 continue;

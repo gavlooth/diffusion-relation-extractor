@@ -144,7 +144,7 @@ describe('joint_run driver', () => {
     const dir = makeRun({ failures: [{ step: 101, code: 79, line: 'update fails for the model\'s state, not the batch', times: 5 }] });
     const failed = driver(dir, 'run');
     expect(failed.exitCode).toBe(3);
-    expect(failed.stderr.toString()).toContain('two different batches failed alike');
+    expect(failed.stderr.toString()).toContain('for the model\'s state, not a batch: error: update fails for the model\'s state');
     expect(events(dir).filter(e => e.kind === 'piece_failed').length).toBe(0);
     expect(events(dir).filter(e => e.kind === 'piece_state_failure').map(e => e.step)).toEqual([101]);
     expect(events(dir).filter(e => e.kind === 'piece_queued').length).toBe(1);

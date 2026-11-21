@@ -18,8 +18,9 @@
 // kept as RUN_DIR/snapshots/STEP (hard links into a temporary name, then renamed; the trainer replaces
 // the run stops when a piece fails twice in a row at the same step with the same exit code and the
 // same last log line (digits ignored), i.e. a failure that does not depend on the process or the
-// machine. A trainer that exits with STATE_FAILURE_EXIT (two different batches failed alike at one
-// step: the model's state is the cause) stops the run at once, with its reason. Each piece's log
+// machine. A trainer that exits with STATE_FAILURE_EXIT (two different batches at one step failed
+// with the same kind of failure, one not about a single document: the model's state is the cause)
+// stops the run at once, with its reason. Each piece's log
 // line counts the batches the trainer skipped and their documents. Before each piece the free
 // space of the trainer's filesystem must hold one save (the trainer's `.latest.tmp`) and one
 // snapshot (the bundle a snapshot keeps once `latest` is replaced), each the size of the current
@@ -267,8 +268,8 @@ async function trainToGrid() {
     if (result.stopped || (result.code === 0 && result.reached === result.target)) return { stopped: result.stopped };
     if (result.code === STATE_FAILURE_EXIT) {
       log({ kind: 'piece_state_failure', step: result.reached, code: result.code, failure: result.failure, log: result.logPath });
-      throw new NeedsAttention(`the trainer stopped at step ${result.reached}: two different batches failed alike, so the model's state is the cause; ` +
-        `latest is unchanged since the last skip; see ${result.logPath}`);
+      throw new NeedsAttention(`the trainer stopped at step ${result.reached} for the model's state, not a batch: ${result.failure}; ` +
+        `latest is unchanged since the last skip or retry; see ${result.logPath}`);
     }
     const identity = JSON.stringify([result.reached, result.code, result.failure]);
     if (identity === previous) {

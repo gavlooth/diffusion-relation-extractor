@@ -17,6 +17,7 @@
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 use dre_relations::chain_circuit::{ChainEvidence,ChainUniforms,FieldEvidence,GapConstraint,TupleSet,CHAIN_FIELDS};
+use dre_relations::failure::FailureKind;
 use dre_relations::field_state::{FieldAssignment,FieldReference,MaskedState};
 use crate::train::production_circuit_optimizer::UpdateFlows;
 
@@ -366,7 +367,8 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     let queries = training.plan.slots_per_row();
     let first_owner = |document: &Document| -> Result<usize, String> {
         (0..queries).find(|&slot| training.context.slot_documents[document.row][slot] == Some(document.document))
-            .map(|slot| document.row * queries + slot).ok_or_else(|| format!("document {} has no slot in row {}", document.document, document.row))
+            .map(|slot| document.row * queries + slot).ok_or_else(|| FailureKind::Packing.error(format_args!("document {} has no slot in row {}",
+                document.document, document.row)))
     };
     let gold = documents.iter().map(|document| gold_triplets(&examples[document.example], config, &training.context, document,
         triplet_slot_count(&examples[document.example]))).collect::<Result<Vec<_>, _>>()?;
@@ -420,8 +422,8 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         // difference, clamped at 0 in f32 (review D17). Training such a document without its facts
         // would change its targets silently, so the update fails, is retried and then skipped.
         if positions.len() != facts {
-            return Err(format!("alignment draw placed {} of the {facts} labelled facts of partial document {}: its log P(E) is −∞ \
-                after the counter recursion's clamped gap mass", positions.len(), examples[documents[index].example].record.id));
+            return Err(FailureKind::DroppedFact.error(format_args!("alignment draw placed {} of the {facts} labelled facts of partial document {}: \
+                its log P(E) is −∞ after the counter recursion's clamped gap mass", positions.len(), examples[documents[index].example].record.id)));
         }
         let alternatives = alignment.alternatives[position].iter().zip(&gold[index]).map(|(tokens, fact)| fact.at(*tokens).cloned()
             .ok_or("the drawn alternative is not one of the fact's alternatives")).collect::<Result<Vec<_>, _>>()?;
