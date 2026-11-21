@@ -266,7 +266,7 @@ fn t4_joint_draws_follow_the_enumerated_law() {
     let draws = 3000;
     let call = toy.call_repeated(&device(), draws);
     let condition = condition();
-    let sample = call.sample(&vec![condition.clone(); draws], &ChainUniforms::from_seed(3, call.documents()));
+    let sample = call.sample(&call.condition_pass(&vec![condition.clone(); draws]), &ChainUniforms::from_seed(3, call.documents()));
     let law = law(&toy, &condition);
     let check = |event: &dyn Fn(&[Tuple]) -> bool| {
         let p: f64 = law.iter().filter(|(s, _)| event(s)).map(|(_, p)| p).sum();
@@ -291,7 +291,7 @@ fn t6_confidence_held_row_leave_one_out_and_dependence_match_enumeration() {
         // Held rows for the revealed relation of slot 0 and the revealed s₀ of slot 1.
         let rows = [(FieldRef { slot: 0, field: 0 }, vec![f64::NEG_INFINITY, 0.7, -0.4]), (FieldRef { slot: 1, field: 1 }, vec![1.1, -0.6])];
         let held = held_rows(&device, &toy, &rows);
-        let scores = call.scores(std::slice::from_ref(&condition), &proposal, &held);
+        let scores = call.scores(&call.condition_pass(std::slice::from_ref(&condition)), &proposal, &held);
         // c_i: a positive field at its drawn value, existence included, P(x_i = v); a ∅ field at
         // slot j ≥ ĉ the stop hazard P(count = ĉ | count ≥ ĉ). Two proposals: count 2 (the ∅ of
         // slot 2 is its own decision) and count 1 (slots 1 and 2 both follow the stop at 1, and the
@@ -299,7 +299,7 @@ fn t6_confidence_held_row_leave_one_out_and_dependence_match_enumeration() {
         let mut first_only = ChainEvidence::hidden(3);
         first_only.fields[0][0] = values(&[1]);
         let short = ChainSample { documents: vec![DocumentSample { count: 1, facts: vec![[1, 0, 1, 1, 0]] }] };
-        let short_scores = call.scores(std::slice::from_ref(&first_only), &short, &held);
+        let short_scores = call.scores(&call.condition_pass(std::slice::from_ref(&first_only)), &short, &held);
         assert_confidence(&toy, &condition, &proposal, &scores, soft);
         assert_confidence(&toy, &first_only, &short, &short_scores, soft);
         assert_remask(&toy, &condition, &scores, &rows);
@@ -334,7 +334,7 @@ fn assert_confidence(toy: &Toy, condition: &ChainEvidence, proposal: &ChainSampl
 /// δ_i of Eq. (12) against enumeration: |ℓ(C) − ℓ(C ∖ {i}) − ℓ({i}) + ℓ(∅)|, candidates fixed to
 /// the proposal's values, EMPTY candidates bounding the stop.
 fn assert_dependence(toy: &Toy, call: &ChainCall, condition: &ChainEvidence, proposal: &ChainSample, candidates: &[FieldRef], soft: bool) {
-    let deltas = call.dependence(std::slice::from_ref(condition), proposal, &[candidates.to_vec()]);
+    let deltas = call.dependence(&call.condition_pass(std::slice::from_ref(condition)), proposal, &[candidates.to_vec()]);
     let count = proposal.documents[0].count;
     let fixed = |e: &mut ChainEvidence, c: FieldRef| if c.slot < count {
         e.fields[c.slot][c.field] = values(&[proposal.documents[0].facts[c.slot][c.field]]);
@@ -396,7 +396,7 @@ fn t6_revealed_empty_leave_one_out_matches_enumeration() {
         state.stopped_by = Some(2);
         let held = held_rows(&device, &toy, &[(FieldRef { slot: 2, field: 0 }, vec![0.0; 3])]);
         let proposal = ChainSample { documents: vec![DocumentSample { count: 2, facts: vec![[1, 0, 1, 1, 0], [2, 1, 1, 0, 1]] }] };
-        let scores = call.scores(std::slice::from_ref(&state), &proposal, &held);
+        let scores = call.scores(&call.condition_pass(std::slice::from_ref(&state)), &proposal, &held);
         assert!(scores.remask[0][2][0].is_none(), "scores holds no value set for a revealed ∅");
         // Cases: (field, every other revealed field) for the relation ∅ of slot 2 after two
         // revealed slots (no other bound), for s₁ ∅ at slot 1 with a relation ∅ revealed at slot 2
@@ -481,7 +481,7 @@ fn t4_supplied_mention_draws_follow_the_enumerated_law() {
     let draws = 3000;
     let call = toy.call_repeated(&device(), draws);
     let condition = provided_condition();
-    let sample = call.sample(&vec![condition.clone(); draws], &ChainUniforms::from_seed(5, call.documents()));
+    let sample = call.sample(&call.condition_pass(&vec![condition.clone(); draws]), &ChainUniforms::from_seed(5, call.documents()));
     let law = law(&toy, &condition);
     let check = |event: &dyn Fn(&[Tuple]) -> bool| {
         let p: f64 = law.iter().filter(|(s, _)| event(s)).map(|(_, p)| p).sum();
@@ -514,12 +514,12 @@ fn t6_supplied_mention_scores_dependence_and_revealed_empty_match_enumeration() 
         let rows = [(FieldRef { slot: 0, field: 0 }, vec![f64::NEG_INFINITY, 0.7, -0.4]), (FieldRef { slot: 0, field: 3 }, vec![0.4, -0.9]),
             (FieldRef { slot: 1, field: 1 }, vec![1.1, -0.6])];
         let held = held_rows(&device, &toy, &rows);
-        let scores = call.scores(std::slice::from_ref(&condition), &proposal, &held);
+        let scores = call.scores(&call.condition_pass(std::slice::from_ref(&condition)), &proposal, &held);
         let mut first_only = ChainEvidence::hidden(3);
         first_only.fields[0][0] = values(&[1]);
         let first_only = provided(first_only);
         let short = ChainSample { documents: vec![DocumentSample { count: 1, facts: vec![[1, 0, 1, 1, 1]] }] };
-        let short_scores = call.scores(std::slice::from_ref(&first_only), &short, &held);
+        let short_scores = call.scores(&call.condition_pass(std::slice::from_ref(&first_only)), &short, &held);
         assert_confidence(&toy, &condition, &proposal, &scores, soft);
         assert_confidence(&toy, &first_only, &short, &short_scores, soft);
         assert_remask(&toy, &condition, &scores, &rows);
@@ -698,7 +698,7 @@ fn training_cost_at_1024_states_and_256_slots_gpu() {
             assert!(host(flows.positive.transition.clone().sum()).iter().all(|v| v.is_finite()));
         });
         timed("marginals", &mut || assert!(host(call.marginals(&plain).stop).iter().sum::<f64>().is_finite()));
-        timed("sample", &mut || { call.sample(&plain, &ChainUniforms::from_seed(1, call.documents())); });
+        timed("sample", &mut || { call.sample(&call.condition_pass(&plain), &ChainUniforms::from_seed(1, call.documents())); });
         timed("subsequence", &mut || {
             let draw = call.labelled_subsequence(&facts, &absent, &ChainUniforms::from_seed(2, call.documents()));
             assert!(draw.log_probability.iter().all(|p| p.is_finite()));

@@ -14,18 +14,32 @@ use burn::prelude::*;
 use burn::tensor::IndexingUpdateOp;
 
 use crate::chain_circuit::*;
-use crate::chain_kernels::{ChainInputs, Forward, Gated, Layout, Transfer, backward, finite_shift, forward, log_product, renormalise, safe_log};
+use crate::chain_kernels::{ChainInputs, Forward, Gated, Intrinsic, Layout, Transfer, backward, finite_shift, forward, log_product, renormalise, safe_log};
 use crate::plan::{boolean, int};
 
-/// One forward–backward pass under an evidence (soft evidence from its condition).
+/// One forward–backward pass under an evidence (soft evidence from its condition). The
+/// backward sweep runs the first time β is read: a draw needs only the forward messages.
 pub(crate) struct Pass {
     pub inputs: ChainInputs,
+    pub intrinsic: Intrinsic,
     pub forward: Forward,
-    pub beta: Vec<Vec<(Tensor<2>, Tensor<1>)>>,
+    beta: std::cell::OnceCell<Vec<Vec<(Tensor<2>, Tensor<1>)>>>,
     pub transfer: Transfer,
     /// The evidence's supplied mention pairs per document, `None` for plain evidence.
     pub mentions: Option<Vec<Vec<[usize; 2]>>>,
 }
+
+impl Pass {
+    /// β per position (`chain_kernels::Backward::beta`).
+    fn beta(&self) -> &[Vec<(Tensor<2>, Tensor<1>)>] {
+        self.beta.get_or_init(|| backward(&self.inputs, &self.intrinsic, &self.transfer, &self.forward, None).beta)
+    }
+}
+
+/// The pass of one call under one condition (`ChainCall::condition_pass`), read by the call's
+/// joint draw, its scores and its dependence base: all three condition on the same revealed
+/// fields of the same circuit, so one pass serves them.
+pub struct ConditionPass { condition: Vec<ChainEvidence>, pass: Pass }
 
 /// The supplied mention pairs of each document, or `None` when no document has them.
 fn supplied(evidence: &[ChainEvidence]) -> Option<Vec<Vec<[usize; 2]>>> {
@@ -118,8 +132,12 @@ impl ChainCall {
         let transfer = self.transfer(&intrinsic);
         let inputs = self.inputs(evidence, condition);
         let forward = forward(&inputs, &intrinsic, &transfer, true);
-        let beta = backward(&inputs, &intrinsic, &transfer, &forward, None).beta;
-        Pass { inputs, forward, beta, transfer, mentions: supplied(evidence) }
+        Pass { inputs, intrinsic, forward, beta: std::cell::OnceCell::new(), transfer, mentions: supplied(evidence) }
+    }
+
+    /// The pass of this call under `condition`, for `sample`, `scores` and `dependence`.
+    pub fn condition_pass(&self, condition: &[ChainEvidence]) -> ConditionPass {
+        ConditionPass { condition: condition.to_vec(), pass: self.without_autodiff().pass(condition, condition) }
     }
 
     /// log of α_p ∘ β_p with scales at kept position `position` of every slot `[Dd,Qm,S]`: the
@@ -127,7 +145,7 @@ impl ChainCall {
     fn without_leaf(&self, pass: &Pass, position: usize) -> Tensor<3> {
         let (documents, slots, states) = self.dims();
         let (alpha, alpha_scale) = stacked(&pass.forward.alpha, position);
-        let (beta, beta_scale) = stacked(&pass.beta, position);
+        let (beta, beta_scale) = stacked(pass.beta(), position);
         safe_log(alpha) + safe_log(beta) + (alpha_scale + beta_scale).reshape([documents, slots, 1]).expand([documents, slots, states])
     }
 
@@ -178,7 +196,7 @@ impl ChainCall {
                 - normaliser.reshape([documents, slots, 1, states]).expand(shape)
         }).collect();
         let (alpha, alpha_scale) = self.pair_entry(&pass.forward, &pass.inputs, &pass.transfer, segment);
-        let (beta, beta_scale) = stacked(&pass.beta, segment);
+        let (beta, beta_scale) = stacked(pass.beta(), segment);
         let left = safe_log(alpha).reshape([documents, slots, 1, states]).expand(shape) + leaves[0].clone();
         let left_shift = finite_shift(left.clone().max_dim(3));
         let rows = documents * slots * width;
@@ -275,29 +293,26 @@ impl ChainCall {
         }
     }
 
-    pub fn sample(&self, condition: &[ChainEvidence], uniforms: &ChainUniforms) -> ChainSample {
+    /// A joint draw of every document under the pass's condition.
+    pub fn sample(&self, pass: &ConditionPass, uniforms: &ChainUniforms) -> ChainSample {
         let call = self.without_autodiff();
         let (documents, slots, states) = call.dims();
         assert_eq!(uniforms.documents.len(), documents);
-        let mentions = supplied(condition);
-        let intrinsic = call.intrinsic();
-        let transfer = call.transfer(&intrinsic);
-        let inputs = call.inputs(condition, condition);
-        let pass = forward(&inputs, &intrinsic, &transfer, true);
-        let count_law = host(log_count_law(&inputs, &pass));
+        let ConditionPass { condition, pass } = pass;
+        let mentions = pass.mentions.clone();
+        let (inputs, transfer, forward) = (&pass.inputs, &pass.transfer, &pass.forward);
+        let count_law = host(log_count_law(inputs, forward));
         // Kept messages per slot: five positions of a plain slot, three segment boundaries of a pair program.
-        let kept = pass.alpha[0].len();
-        assert!(pass.alpha.iter().all(|slot| slot.len() == kept), "per-position messages exist only for plain evidence and supplied mentions");
-        let alpha = host(Tensor::<2>::stack::<3>(pass.alpha.iter().flatten().map(|(x, _)| x.clone()).collect(), 1));
+        let kept = forward.alpha[0].len();
+        assert!(forward.alpha.iter().all(|slot| slot.len() == kept), "per-position messages exist only for plain evidence and supplied mentions");
+        let alpha = host(Tensor::<2>::stack::<3>(forward.alpha.iter().flatten().map(|(x, _)| x.clone()).collect(), 1));
         let message = |document: usize, slot: usize, position: usize, z: usize| alpha[((document * slots + slot) * kept + position) * states + z];
-        let out = host(Tensor::<2>::stack::<3>(pass.out.iter().map(|(x, _)| x.clone()).collect(), 1));
+        let out = host(Tensor::<2>::stack::<3>(forward.out.iter().map(|(x, _)| x.clone()).collect(), 1));
         let leaves: Vec<Vec<f64>> = inputs.leaves.iter().map(|leaf| host(leaf.clone())).collect();
-        let (mut stop_logs, mut cont_logs) = (Vec::new(), Vec::new());
-        for boundary in 1..=slots {
-            let (stop, cont) = inputs.stop(&intrinsic, boundary);
-            stop_logs.push(host(stop));
-            cont_logs.push(host(cont));
-        }
+        // Gated stop and continue logs at boundaries 1..=Qm `[Dd,Qm,S]`, one host read each.
+        let (stop_logs, cont_logs): (Vec<Tensor<2>>, Vec<Tensor<2>>) = (1..=slots).map(|boundary| inputs.stop(&pass.intrinsic, boundary)).unzip();
+        let (stop_logs, cont_logs) = (host(Tensor::<2>::stack::<3>(stop_logs, 1)), host(Tensor::<2>::stack::<3>(cont_logs, 1)));
+        let at_boundary = |logs: &[f64], document: usize, boundary: usize, z: usize| logs[(document * slots + boundary - 1) * states + z];
         let groups = call.groups;
         let width = states / groups;
         let weights = host(call.log_transition.clone().exp());
@@ -311,7 +326,7 @@ impl ChainCall {
         // leaf parts at the mentions' values (value weights `[Dd,Qm,M]`, log π `[Dd,M,S]`, normaliser `[Dd,Qm,S]`).
         let mention_axis = mentions.as_deref().map_or(1, mention_width);
         let pairs: Option<Vec<(Vec<f64>, [[Vec<f64>; 3]; 2])>> = mentions.as_ref().map(|mentions| (1..=2).map(|segment| {
-            let entry = host(call.pair_entry(&pass, &inputs, &transfer, segment).0);
+            let entry = host(call.pair_entry(forward, inputs, transfer, segment).0);
             let sides = [0, 1].map(|side| {
                 let field = 2 * segment - 1 + side;
                 let event = call.event_potential(call.potentials[field].clone(), condition, condition, field);
@@ -344,7 +359,7 @@ impl ChainCall {
             counts[document] = count;
             if count == 0 { continue; }
             let after = |slot: usize, z: usize| out[(document * slots + slot) * states + z].ln();
-            let mut state = categorical(&(0..states).map(|z| after(count - 1, z) + stop_logs[count - 1][document * states + z])
+            let mut state = categorical(&(0..states).map(|z| after(count - 1, z) + at_boundary(&stop_logs, document, count, z))
                 .collect::<Vec<_>>(), u[5 * count]);
             for slot in (0..count).rev() {
                 let position_uniform = |position: usize| u[1 + 5 * slot + position];
@@ -370,7 +385,7 @@ impl ChainCall {
                 }
                 chosen[document][5 * slot] = state;
                 if slot > 0 {
-                    state = categorical(&(0..states).map(|z| after(slot - 1, z) + cont_logs[slot - 1][document * states + z]
+                    state = categorical(&(0..states).map(|z| after(slot - 1, z) + at_boundary(&cont_logs, document, slot, z)
                         + gated(document, slot, z, state).ln()).collect::<Vec<_>>(), u[5 * slot]);
                 }
             }
@@ -458,11 +473,12 @@ impl ChainCall {
     /// plain marginal of a ∅ at slot j is P(count ≤ j), near 1 in the far tail: those fields took
     /// 100–107 of ~107 places on calls 1–10 (r15). Scoring a ∅ by its stop hazard keeps the
     /// candidate set (every non-implied hidden field) and only changes the order.
-    pub fn scores(&self, condition: &[ChainEvidence], proposal: &ChainSample, held: &HeldRows) -> CallScores {
+    pub fn scores(&self, pass: &ConditionPass, proposal: &ChainSample, held: &HeldRows) -> CallScores {
         let call = self.without_autodiff();
         let (documents, slots, _) = call.dims();
+        let ConditionPass { condition, pass } = pass;
         let pass_phase = phase("chain_scores_pass", &call);
-        let pass = call.pass(condition, condition);
+        pass.beta();
         let law = host(log_count_law(&pass.inputs, &pass.forward));
         let log_z = host(pass.forward.log_evidence.clone());
         drop(pass_phase);
@@ -560,12 +576,13 @@ impl ChainCall {
         }).collect()
     }
 
-    pub fn dependence(&self, condition: &[ChainEvidence], proposal: &ChainSample, candidates: &[Vec<FieldRef>]) -> Vec<Vec<f64>> {
+    /// δ of each candidate given the base pass's condition (the kept revealed set).
+    pub fn dependence(&self, base: &ConditionPass, proposal: &ChainSample, candidates: &[Vec<FieldRef>]) -> Vec<Vec<f64>> {
         let call = self.without_autodiff();
         let documents = call.documents.len();
         assert_eq!(candidates.len(), documents);
+        let ConditionPass { condition, pass: base } = base;
         let base_phase = phase("chain_dependence_base_pass", &call);
-        let base = call.pass(condition, condition);
         let base_law = host(log_count_law(&base.inputs, &base.forward));
         let base_z = host(base.forward.log_evidence.clone());
         drop(base_phase);
