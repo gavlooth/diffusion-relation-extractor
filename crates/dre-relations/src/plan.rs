@@ -57,6 +57,11 @@ impl CanvasEnd {
         let edge=blocks*block;let fields=crate::chain_circuit::CHAIN_FIELDS;
         if edge>=cap*fields{(cap,CanvasEnd::Cap)}else{(edge.div_ceil(fields),CanvasEnd::Open{edge})}
     }
+    /// The fewest blocks holding chain position slot·5, the relation field of slot `slot` (the
+    /// training canvas: `slot` is the one after the drawn placement, an exhaustive document's END).
+    pub fn holding(slot:usize,block:usize,cap:usize)->(usize,CanvasEnd){
+        Self::canvas((slot*crate::chain_circuit::CHAIN_FIELDS+1).div_ceil(block),block,cap)
+    }
     /// Blocks of `block` positions that hold `cap` slots: 40 for 256 slots of 32-position blocks.
     pub fn cap_blocks(block:usize,cap:usize)->usize{(cap*crate::chain_circuit::CHAIN_FIELDS).div_ceil(block)}
     /// Whether chain position slot·5 + field lies on the canvas.

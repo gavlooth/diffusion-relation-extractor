@@ -18,7 +18,8 @@ pub(super) enum DenoisingMetric {
     SoftMaskScaleRelation, SoftMaskSteepnessRelation, SoftMaskCentreRelation,
     SoftMaskScaleEndpoint, SoftMaskSteepnessEndpoint, SoftMaskCentreEndpoint, SoftEvidenceRelation, SoftEvidenceEndpoint,
     StopGateSlots, StopGateSum, StopGateSquares, StopGateMaximum, TransitionGateSquares,
-    ExhaustiveTargetVariables, ExhaustiveTargetNll, ExhaustiveWeightedNll, ExhaustiveByteNll, ExhaustiveLabelledFacts, Count,
+    ExhaustiveTargetVariables, ExhaustiveTargetNll, ExhaustiveWeightedNll, ExhaustiveByteNll, ExhaustiveLabelledFacts,
+    CanvasBlocks, CanvasMultiBlockDocuments, CanvasCapDocuments, CanvasNegativeCapDocuments, CapChainPositions, CanvasChainPositions, Count,
 }
 /// Logged per-update sums; reporting derives means. `objective` is the batch's S2 Eq.(7) loss
 /// Σ_d w(t_d)(−log p(x₀^{M_t} | x_t)) / Σ_d n_d; `target_nll` sums the unweighted per-document
@@ -27,7 +28,10 @@ pub(super) enum DenoisingMetric {
 /// document (value only); `stop_gate_*` are
 /// over every real slot after the first of a document and every gate group; `exhaustive_*` are
 /// `target_variables`, `target_nll`, `weighted_nll` and `byte_nll` over the exhaustive documents
-/// alone (the partial documents' share is the total minus these).
+/// alone (the partial documents' share is the total minus these); `canvas_*` count each document's
+/// canvas (H054): its blocks, documents with more than one block, documents at their cap, partial
+/// documents held at the cap by known negatives; `*_chain_positions` sum per call the documents
+/// times the longest chain times five fields, for the cap call and the canvas calls.
 const METRIC_NAMES: [&str; DenoisingMetric::Count as usize] = [
     "objective", "target_variables", "target_nll", "weighted_nll", "byte_nll",
     "linker_loss", "labelled_log_probability", "documents",
@@ -38,6 +42,8 @@ const METRIC_NAMES: [&str; DenoisingMetric::Count as usize] = [
     "soft_evidence_relation", "soft_evidence_endpoint",
     "stop_gate_slots", "stop_gate_sum", "stop_gate_squares", "stop_gate_maximum", "transition_gate_squares",
     "exhaustive_target_variables", "exhaustive_target_nll", "exhaustive_weighted_nll", "exhaustive_byte_nll", "exhaustive_labelled_facts",
+    "canvas_blocks", "canvas_multi_block_documents", "canvas_cap_documents", "canvas_negative_cap_documents",
+    "cap_chain_positions", "canvas_chain_positions",
 ];
 /// Per field R, SS, SE, OS, OE: revealed fields of the attached query, soft-masked hidden fields,
 /// and over those the sums of the soft-mask strength λ and of the soft mask's entropy.
@@ -54,7 +60,13 @@ pub(super) const METRIC_ENTROPY_START: usize = METRIC_NOISE_START + NOISE_BINS *
 /// gives the S1 App. B.2 lower bound LB (5% quantile of −H) the soft-mask scalars start from.
 pub(super) const ENTROPY_BINS: usize = 160;
 pub(super) const ENTROPY_BIN_NATS: f64 = 0.05;
-pub(super) const JOINT_METRIC_WIDTH: usize = METRIC_ENTROPY_START + 2 * ENTROPY_BINS;
+/// Histogram of canvas blocks per document: bin b − 1 counts documents of b blocks, the last bin
+/// documents of more than `CANVAS_BLOCK_BINS − 1` (a 256-slot cap is 40 blocks).
+pub(super) const CANVAS_BLOCK_BINS: usize = 41;
+pub(super) const METRIC_CANVAS_START: usize = METRIC_ENTROPY_START + 2 * ENTROPY_BINS;
+pub(super) const JOINT_METRIC_WIDTH: usize = METRIC_CANVAS_START + CANVAS_BLOCK_BINS;
+
+pub(super) fn canvas_block_metric_index(blocks: usize) -> usize { METRIC_CANVAS_START + blocks.clamp(1, CANVAS_BLOCK_BINS) - 1 }
 
 /// The histogram slot of a soft-masked field of `family` (0 relation, 1 endpoint) with this entropy.
 pub(super) fn entropy_bin_metric_index(family: usize, entropy: f32) -> usize {
@@ -136,6 +148,16 @@ pub(super) fn denoising_values_report<T: Copy + Into<f64>>(v: &[T]) -> Value {
         "partial": {"labelled_facts": partial_facts, "target_nll_per_fact": ratio(partial_nll, partial_facts),
             "weighted_nll_per_fact": ratio(partial_weighted, partial_facts)}}));
     report.insert("labelled_nll_per_document".into(), json!(ratio(-value(M::LabelledLogProbability as usize), documents)));
+    let canvas_bins = (0..CANVAS_BLOCK_BINS).map(|bin| value(METRIC_CANVAS_START + bin)).collect::<Vec<_>>();
+    report.insert("canvas".into(), json!({
+        "blocks_mean": ratio(value(M::CanvasBlocks as usize), documents),
+        "blocks_maximum": canvas_bins.iter().rposition(|&count| count > 0.0).map(|bin| bin + 1),
+        "multi_block_share": ratio(value(M::CanvasMultiBlockDocuments as usize), documents),
+        "cap_share": ratio(value(M::CanvasCapDocuments as usize), documents),
+        "negative_cap_share": ratio(value(M::CanvasNegativeCapDocuments as usize), documents),
+        "cap_chain_positions_per_document": ratio(value(M::CapChainPositions as usize), documents),
+        "canvas_chain_positions_per_document": ratio(value(M::CanvasChainPositions as usize), documents),
+        "blocks_histogram": canvas_bins}));
     report.insert("noise_time_mean".into(), json!(ratio(value(M::NoiseTime as usize), documents)));
     report.insert("soft_masked_share".into(), json!(ratio(value(M::SoftMaskedDocuments as usize), documents)));
     let histogram = |family: usize| (0..ENTROPY_BINS).map(|bin| value(METRIC_ENTROPY_START + family * ENTROPY_BINS + bin)).collect::<Vec<_>>();
@@ -157,7 +179,7 @@ pub(super) fn denoising_report(values: &[f64; JOINT_METRIC_WIDTH]) -> Value {
         "objective_semantics": "S2 Eq.(7) per document: w(t)(-log p(x0^{M_t} | x_t)), w(t) = 1/max(t, 1e-2), t uniform on [0,1); x0 = every gold field and END at L on exhaustive documents, the labelled facts' fields at their drawn slots and the variable c on partial documents; batch sum divided by the sum of n_d (a per-target mean over the update)",
         "alignment_semantics": "labelled facts placed at slots and alternatives drawn from the exact all-hidden posterior of the labelled-subsequence event with absence of the known negatives (plan A1.7); exhaustive documents keep slots 0..L-1",
         "field_components": ["R", "SS", "SE", "OS", "OE"],
-        "training_passes": "one detached all-hidden call; with probability soft_mask_probability one detached first pass at x_t giving the top-3 soft mask; one attached pass",
+        "training_passes": "one detached all-hidden call on every document's cap (alignment and reach); with probability soft_mask_probability one detached first pass at x_t giving the top-3 soft mask; one attached pass; both on each document's canvas (H054): the fewest 32-position blocks holding the drawn placement and the next relation field, open past its edge, the cap for a partial document with known negatives",
         "loss_by_noise_fields": ["documents", "soft_masked_documents", "target_variables", "target_nll", "weighted_nll", "hidden_variables", "noise_time"],
         "auxiliary_semantics": "the span prior's Bernoulli likelihood of every scored interval with the gold mentions as positives (mean per interval); the same-entity linker on its own parameters; no other loss",
         "rng_identity": "document occurrence key, logical slot, semantic field and purpose; no physical padding identity"})

@@ -1164,3 +1164,119 @@ fn canvas_scores_are_the_capped_chains() {
         }
     }
 }
+
+// H054 training: the attached loss −log P(target | condition) on the canvas that holds the drawn
+// placement and the next relation field (`CanvasEnd::holding`), here in blocks of 4 positions on
+// the 3-slot cap, against enumeration of the capped chain.
+const LOSS_BLOCK: usize = 4;
+
+/// The labelled fact [1, 0, 1, 1, 0] as a tuple set, and its five field values.
+fn labelled_fact() -> TupleSet { TupleSet { relations: vec![1], subjects: vec![[0, 1]], objects: vec![[1, 0]] } }
+const FACT: [usize; CHAIN_FIELDS] = [1, 0, 1, 1, 0];
+
+fn cut(evidence: &ChainEvidence, slots: usize) -> ChainEvidence { let mut out = evidence.clone(); out.fields.truncate(slots); out }
+
+/// The canvas holding slot `next` for a 3-slot cap; (canvas loss, enumerated loss of the capped
+/// chain with no soft evidence past the edge, loss of the capped call).
+fn canvas_loss(toy: &Toy, next: usize, target: &ChainEvidence, condition: &ChainEvidence) -> (f64, f64, f64) {
+    let (slots, end) = CanvasEnd::holding(next, LOSS_BLOCK, toy.slots);
+    let CanvasEnd::Open { edge } = end else { panic!("the canvas is shorter than the cap") };
+    let got = host(canvas_call(toy, slots, edge, 1).event_nll(&[cut(target, slots)], &[cut(condition, slots)]))[0];
+    let reference = toy.unobserved_from(edge);
+    let joint = conjunction(target, condition);
+    let expected = reference.log_mass(condition, condition) - reference.log_mass(&joint, condition);
+    let cap = host(toy.call(&device()).event_nll(std::slice::from_ref(target), std::slice::from_ref(condition)))[0];
+    (got, expected, cap)
+}
+
+#[test]
+fn training_canvas_holds_the_placement_and_the_next_relation() {
+    assert_eq!(CanvasEnd::holding(0, LOSS_BLOCK, 3), (1, CanvasEnd::Open { edge: 4 }));
+    assert_eq!(CanvasEnd::holding(1, LOSS_BLOCK, 3), (2, CanvasEnd::Open { edge: 8 }));
+    assert_eq!(CanvasEnd::holding(2, LOSS_BLOCK, 3), (3, CanvasEnd::Open { edge: 12 }));
+    assert_eq!(CanvasEnd::holding(3, LOSS_BLOCK, 3), (3, CanvasEnd::Cap));
+    // 256 slots of 32-position blocks: no fact (END at R₀) one block, six facts one block, the
+    // seventh fact's END at position 35 two blocks, a full exhaustive list the cap.
+    assert_eq!(CanvasEnd::holding(0, BLOCK_POSITIONS, 256), (7, CanvasEnd::Open { edge: 32 }));
+    assert_eq!(CanvasEnd::holding(6, BLOCK_POSITIONS, 256), (7, CanvasEnd::Open { edge: 32 }));
+    assert_eq!(CanvasEnd::holding(7, BLOCK_POSITIONS, 256), (13, CanvasEnd::Open { edge: 64 }));
+    assert_eq!(CanvasEnd::holding(256, BLOCK_POSITIONS, 256), (256, CanvasEnd::Cap));
+}
+
+/// Exhaustive documents: L facts at slots 0..L−1 and END at R_L, some fields revealed. The canvas
+/// loss is the enumerated capped loss; without soft evidence it is the capped call's loss itself.
+#[test]
+fn training_canvas_loss_of_an_exhaustive_document_matches_enumeration() {
+    for soft in [false, true] {
+        for seed in 0..3 {
+            let toy = toy(360 + seed, soft);
+            // L = 0: END at slot 0 hidden; L = 1: the fact with its relation revealed, END hidden.
+            let mut empty = ChainEvidence::hidden(3);
+            empty.stopped_by = Some(0);
+            let mut one = ChainEvidence::hidden(3);
+            for field in 0..CHAIN_FIELDS { one.fields[0][field] = values(&[FACT[field]]); }
+            one.continues_through = Some(0);
+            one.stopped_by = Some(1);
+            let mut one_condition = ChainEvidence::hidden(3);
+            one_condition.fields[0][0] = values(&[FACT[0]]);
+            one_condition.continues_through = Some(0);
+            for (next, target, condition) in [(0, &empty, ChainEvidence::hidden(3)), (1, &one, one_condition)] {
+                let (got, expected, cap) = canvas_loss(&toy, next, target, &condition);
+                assert!((got - expected).abs() < TOLERANCE, "soft {soft} seed {seed} L {next}: {got} vs {expected}");
+                if !soft { assert!((got - cap).abs() < TOLERANCE, "seed {seed} L {next}: canvas {got} vs cap {cap}"); }
+            }
+        }
+    }
+}
+
+/// Partial documents: the labelled fact drawn at slot 0 or at slot 1 (a gap slot before it that
+/// avoids it), the variable c hidden (in the target only) or revealed (in both). The open edge is
+/// not an END: the list may continue past the canvas.
+#[test]
+fn training_canvas_loss_of_a_partial_document_with_a_gap_matches_enumeration() {
+    for soft in [false, true] {
+        for seed in 0..3 {
+            let toy = toy(370 + seed, soft);
+            for position in [0, 1] {
+                let gap = GapConstraint { facts: vec![labelled_fact()], positions: vec![position] };
+                let mut condition = ChainEvidence::hidden(3);
+                condition.fields[position][0] = values(&[FACT[0]]);
+                condition.fields[position][3] = values(&[FACT[3]]);
+                condition.continues_through = Some(position);
+                let mut target = condition.clone();
+                for field in 0..CHAIN_FIELDS { target.fields[position][field] = values(&[FACT[field]]); }
+                target.gap_constraint = Some(gap.clone());
+                let mut revealed = condition.clone();
+                revealed.gap_constraint = Some(gap);
+                for condition in [condition, revealed] {
+                    let (got, expected, cap) = canvas_loss(&toy, position + 1, &target, &condition);
+                    assert!((got - expected).abs() < TOLERANCE, "soft {soft} seed {seed} fact at {position}: {got} vs {expected}");
+                    if !soft { assert!((got - cap).abs() < TOLERANCE, "seed {seed} fact at {position}: canvas {got} vs cap {cap}"); }
+                }
+            }
+        }
+    }
+}
+
+/// A partial document with a known negative: absence covers every slot, also those past the
+/// canvas, so the canvas would score a coarser observation (absence on the canvas only). Training
+/// keeps such a document at its cap, where the loss is the enumerated one.
+#[test]
+fn training_keeps_the_cap_for_a_known_negative_beyond_the_canvas() {
+    let all = vec![[0, 0], [0, 1], [1, 0], [1, 1]];
+    let negative = TupleSet { relations: vec![2], subjects: all.clone(), objects: all };
+    for seed in 0..3 {
+        let toy = toy(380 + seed, false);
+        let mut condition = ChainEvidence::hidden(3);
+        condition.fields[0][0] = values(&[FACT[0]]);
+        condition.continues_through = Some(0);
+        let mut target = condition.clone();
+        for field in 0..CHAIN_FIELDS { target.fields[0][field] = values(&[FACT[field]]); }
+        target.gap_constraint = Some(GapConstraint { facts: vec![labelled_fact()], positions: vec![0] });
+        target.absent = vec![negative.clone()];
+        let (canvas, _, cap) = canvas_loss(&toy, 1, &target, &condition);
+        let expected = toy.log_mass(&condition, &condition) - toy.log_mass(&conjunction(&target, &condition), &condition);
+        assert!((cap - expected).abs() < TOLERANCE, "seed {seed}: cap {cap} vs {expected}");
+        assert!((canvas - expected).abs() > 1e-3, "seed {seed}: the canvas {canvas} should miss the absence past its edge ({expected})");
+    }
+}
