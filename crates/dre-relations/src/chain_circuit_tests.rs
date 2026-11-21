@@ -756,7 +756,7 @@ fn training_cost_at_1024_states_and_256_slots_gpu() {
         timed("marginals", &mut || assert!(host(call.marginals(&plain).stop).iter().sum::<f64>().is_finite()));
         timed("sample", &mut || { call.sample(&call.condition_pass(&plain), &ChainUniforms::from_seed(1, call.documents())); });
         timed("subsequence", &mut || {
-            let draw = call.labelled_subsequence(&facts, &absent, &ChainUniforms::from_seed(2, call.documents()));
+            let draw = call.labelled_subsequence(&facts, &absent, &ChainUniforms::from_seed(2, call.documents())).unwrap();
             assert!(draw.log_probability.iter().all(|p| p.is_finite()));
         });
     }
@@ -854,7 +854,7 @@ fn subsequence_cost_at_1024_states_gpu() {
         for pass in ["cold", "warm"] {
             reset_peak();
             let start = std::time::Instant::now();
-            let draw = call.labelled_subsequence(&facts, &absent_sets, &uniforms);
+            let draw = call.labelled_subsequence(&facts, &absent_sets, &uniforms).unwrap();
             let seconds = start.elapsed().as_secs_f64();
             let (committed, reserved) = peak_bytes();
             eprintln!("labelled_subsequence (D = {documents}, Q = {slots}, L = 5, {absent} absent) {pass}: {seconds:.3} s, peak committed {:.1} MB, reserved {:.1} MB, log P {:.4}, positions {:?}",

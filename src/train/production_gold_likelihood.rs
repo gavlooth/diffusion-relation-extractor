@@ -158,17 +158,17 @@ impl GoldLikelihoodRun {
         let documents = step.call.documents();
         if documents.len() != 1 { return Err("gold likelihood measures one chain document".into()); }
         let slots = documents[0].slots.len();
-        let measure = |circuit: &dre_relations::chain_circuit::ChainCall| {
+        let measure = |circuit: &dre_relations::chain_circuit::ChainCall| -> Result<_, String> {
             let draw = circuit.subsequence(&[self.gold.clone()], &[self.absent.clone()], &[self.result.exhaustive],
-                &ChainUniforms::from_seed(MEASURE_SEED, documents));
+                &ChainUniforms::from_seed(MEASURE_SEED, documents))?;
             let log_probability = draw.log_probability[0];
             let fields = (self.result.exhaustive && self.gold.len() <= slots && log_probability.is_finite())
                 .then(|| field_breakdown(circuit, &self.gold, slots, log_probability, self.supports));
-            (log_probability, draw.positions[0].clone(), fields)
+            Ok((log_probability, draw.positions[0].clone(), fields))
         };
         let unit = step.call.untempered();
-        let (log_probability, positions, fields) = measure(&unit);
-        let (decoding_log_probability, _, decoding_fields) = measure(&step.call);
+        let (log_probability, positions, fields) = measure(&unit)?;
+        let (decoding_log_probability, _, decoding_fields) = measure(&step.call)?;
         if log_probability.is_nan() || decoding_log_probability.is_nan() { return Err("gold likelihood is not a number".into()); }
         let slot_scores = (!self.gold.is_empty()).then(|| slot_scores(&unit, &self.gold));
         let revealed_fields = state.revealed_indices().iter().chain(state.supplied_indices()).flatten().filter(|value| value.is_some()).count();

@@ -364,9 +364,9 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         TrainingSlots { slots: plan.tensors(device), plan, context, domains, reference }
     };
     let queries = training.plan.slots_per_row();
-    let first_owner = |document: &Document| -> usize {
+    let first_owner = |document: &Document| -> Result<usize, String> {
         (0..queries).find(|&slot| training.context.slot_documents[document.row][slot] == Some(document.document))
-            .map(|slot| document.row * queries + slot).expect("every document has slots")
+            .map(|slot| document.row * queries + slot).ok_or_else(|| format!("document {} has no slot in row {}", document.document, document.row))
     };
     let gold = documents.iter().map(|document| gold_triplets(&examples[document.example], config, &training.context, document,
         triplet_slot_count(&examples[document.example]))).collect::<Result<Vec<_>, _>>()?;
@@ -402,7 +402,7 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     let negatives = order.iter().map(|&index| absent[index].clone()).collect::<Vec<_>>();
     let chain_exhaustive = order.iter().map(|&index| exhaustive[index]).collect::<Vec<_>>();
     let alignment = { let _phase = profile::phase("alignment_draw", || device.clone());
-        all_hidden.call.subsequence(&facts, &negatives, &chain_exhaustive, &uniforms(rng_seed, &chain_keys, &chain_slots, ALIGNMENT_PURPOSE)) };
+        all_hidden.call.subsequence(&facts, &negatives, &chain_exhaustive, &uniforms(rng_seed, &chain_keys, &chain_slots, ALIGNMENT_PURPOSE))? };
     // The model's own reach ρ of Eq.(27) (S2 F.2): one unconditioned sweep of this call, each
     // document weighted 1, so microbatches add to Σ_d ρ_d.
     let reach = device.is_autodiff().then(|| { let _phase = profile::phase("circuit_reach", || device.clone());
@@ -560,7 +560,7 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     let gates = host(attached.heads.stop_log_gates.clone().inner()); let groups = attached.heads.stop_log_gates.dims()[2];
     let mut maximum = 0.0f32;
     for document in &documents {
-        let first = first_owner(document);
+        let first = first_owner(document)?;
         for owner in first + 1..first + triplet_slot_count(&examples[document.example]) {
             for gate in &gates[owner * groups..(owner + 1) * groups] {
                 set(&mut metric, M::StopGateSlots, 1.0); set(&mut metric, M::StopGateSum, *gate);

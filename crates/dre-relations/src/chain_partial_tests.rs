@@ -73,7 +73,7 @@ fn t3_partial(device: &Device) {
         let draws = 300;
         let call = toy.call_repeated(device, draws);
         let uniforms = ChainUniforms::from_seed(7, call.documents());
-        let draw = call.labelled_subsequence(&vec![facts.clone(); draws], &vec![absent.clone(); draws], &uniforms);
+        let draw = call.labelled_subsequence(&vec![facts.clone(); draws], &vec![absent.clone(); draws], &uniforms).unwrap();
         for d in 0..draws { assert!((draw.log_probability[d] - total.ln()).abs() < 2e-4, "{} vs {}", draw.log_probability[d], total.ln()); }
         // Alignment posterior: P(positions | E) against draw frequencies.
         let mut exact = std::collections::BTreeMap::new();
@@ -141,7 +141,7 @@ fn t3_exhaustive(device: &Device) {
     let total: f64 = event.iter().map(|(_, p)| p).sum();
     let draws = 300;
     let call = toy.call_repeated(device, draws);
-    let draw = call.exhaustive_alternatives(&vec![facts.clone(); draws], &ChainUniforms::from_seed(11, call.documents()));
+    let draw = call.exhaustive_alternatives(&vec![facts.clone(); draws], &ChainUniforms::from_seed(11, call.documents())).unwrap();
     for d in 0..draws {
         assert!((draw.log_probability[d] - total.ln()).abs() < 2e-4);
         assert_eq!(draw.positions[d], vec![0, 1]);
@@ -151,6 +151,18 @@ fn t3_exhaustive(device: &Device) {
         let q = draw.alternatives.iter().filter(|a| a.as_slice() == sequence.as_slice()).count() as f64 / draws as f64;
         assert!((p - q).abs() < 4.0 * (p * (1.0 - p) / draws as f64).max(0.0).sqrt() + 0.01, "{sequence:?}: {p} vs {q}");
     }
+}
+
+/// Inputs the draw cannot use are errors that the training update retries or skips, not panics.
+#[test]
+fn subsequence_refuses_inputs_it_cannot_draw_from_with_an_error() {
+    let toy = toy(130, true);
+    let facts = vec![set(&[1, 2], &[[0, 1], [1, 1]], &[[1, 0]])];
+    let call = toy.call_repeated(&device(), 2);
+    let short = ChainUniforms::from_seed(11, &call.documents()[..1]);
+    assert!(call.exhaustive_alternatives(&vec![facts.clone(); 2], &short).is_err());
+    assert!(call.exhaustive_alternatives(&facts, &ChainUniforms::from_seed(11, call.documents())).is_err());
+    assert!(call.exhaustive_alternatives(&vec![facts; 2], &ChainUniforms::from_seed(11, call.documents())).is_ok());
 }
 
 /// On a document whose slots are all labelled (L = Q, no absent sets) the labelled-subsequence
@@ -168,8 +180,8 @@ fn agreement(device: &Device) {
     let draws = 400;
     let call = toy.call_repeated(device, draws);
     let uniforms = ChainUniforms::from_seed(13, call.documents());
-    let exhaustive = call.exhaustive_alternatives(&vec![facts.clone(); draws], &uniforms);
-    let subsequence = call.labelled_subsequence(&vec![facts.clone(); draws], &vec![Vec::new(); draws], &uniforms);
+    let exhaustive = call.exhaustive_alternatives(&vec![facts.clone(); draws], &uniforms).unwrap();
+    let subsequence = call.labelled_subsequence(&vec![facts.clone(); draws], &vec![Vec::new(); draws], &uniforms).unwrap();
     for d in 0..draws {
         assert!(exhaustive.log_probability[d].is_finite());
         assert!((exhaustive.log_probability[d] - subsequence.log_probability[d]).abs() < 2e-4,
@@ -241,7 +253,7 @@ fn random_cases(device: &Device) {
             for _ in 0..copies { facts.push(case_facts.clone()); absent.push(case_absent.clone()); exhaustive.push(is_exhaustive); }
         }
         let uniforms = ChainUniforms::from_seed(17 + seed, call.documents());
-        let draw = call.subsequence(&facts, &absent, &exhaustive, &uniforms);
+        let draw = call.subsequence(&facts, &absent, &exhaustive, &uniforms).unwrap();
         for (case, law) in exact.iter().enumerate() {
             let total: f64 = law.values().sum();
             let mut seen = std::collections::BTreeMap::new();

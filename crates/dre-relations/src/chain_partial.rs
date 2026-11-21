@@ -320,9 +320,9 @@ fn host<const D: usize>(tensor: Tensor<D>) -> Vec<f64> {
         .into_iter().map(f64::from).collect()
 }
 
-fn draw(log_weights: &[f64], uniform: f64) -> usize {
+fn draw(log_weights: &[f64], uniform: f64) -> Result<usize, String> {
     let shift = log_weights.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    assert!(shift.is_finite(), "a draw from an impossible event");
+    if !shift.is_finite() { return Err(format!("a draw from an impossible event (largest log weight {shift})")); }
     let total: f64 = log_weights.iter().map(|w| (w - shift).exp()).sum();
     let mut cumulative = 0.0;
     let mut last = 0;
@@ -330,9 +330,9 @@ fn draw(log_weights: &[f64], uniform: f64) -> usize {
         if w == f64::NEG_INFINITY { continue; }
         last = index;
         cumulative += (w - shift).exp() / total;
-        if uniform < cumulative { return index; }
+        if uniform < cumulative { return Ok(index); }
     }
-    last
+    Ok(last)
 }
 
 /// log Σ exp, exact at −∞.
@@ -471,13 +471,13 @@ impl ChainCall {
     /// as an ordered subsequence avoiding `absent`, and one posterior draw of the
     /// alignment and each fact's alternative.
     pub fn labelled_subsequence(&self, facts: &[Vec<TupleSet>], absent: &[Vec<TupleSet>], uniforms: &ChainUniforms)
-        -> SubsequenceDraw {
+        -> Result<SubsequenceDraw, String> {
         self.subsequence(facts, absent, &vec![false; facts.len()], uniforms)
     }
 
     /// Exhaustive documents (plan §A1.7): slots 0..L−1 hold the gold facts, END at L.
     /// log P of that event and one posterior draw of each fact's alternative.
-    pub fn exhaustive_alternatives(&self, facts: &[Vec<TupleSet>], uniforms: &ChainUniforms) -> SubsequenceDraw {
+    pub fn exhaustive_alternatives(&self, facts: &[Vec<TupleSet>], uniforms: &ChainUniforms) -> Result<SubsequenceDraw, String> {
         self.subsequence(facts, &vec![Vec::new(); facts.len()], &vec![true; facts.len()], uniforms)
     }
 
@@ -486,14 +486,17 @@ impl ChainCall {
     /// rows keeps every slot's message; log P(E) sums the stops of the last counter row; the
     /// draw goes backward: the stop boundary and state, then at each slot the previous
     /// (counter, state) in proportion to its forward message times the slot's transpose.
+    /// Inputs and draws that cannot be taken are errors, so a training update fails and is retried
+    /// or skipped instead of stopping the process.
     pub fn subsequence(&self, facts: &[Vec<TupleSet>], absent: &[Vec<TupleSet>], exhaustive: &[bool], uniforms: &ChainUniforms)
-        -> SubsequenceDraw {
+        -> Result<SubsequenceDraw, String> {
         let call = self.without_autodiff();
         let (documents, slots, states) = call.dims();
-        assert_eq!(facts.len(), documents);
-        assert_eq!(absent.len(), documents);
-        assert_eq!(exhaustive.len(), documents);
-        assert!(slots > 0, "a call with slots");
+        if facts.len() != documents || absent.len() != documents || exhaustive.len() != documents || uniforms.documents.len() < documents {
+            return Err(format!("subsequence inputs for {} / {} / {} / {} documents, the call has {documents}",
+                facts.len(), absent.len(), exhaustive.len(), uniforms.documents.len()));
+        }
+        if slots == 0 { return Err("subsequence of a call without slots".into()); }
         let hidden: Vec<ChainEvidence> = call.counts.iter().map(|&n| ChainEvidence::hidden(n)).collect();
         let banks = call.banks(&hidden);
         let inputs = call.inputs(&hidden, &hidden);
@@ -562,8 +565,10 @@ impl ChainCall {
             log_probability[d] = log_sum(&options);
             if !log_probability[d].is_finite() { continue; }
             let u = &uniforms.documents[d];
-            assert!(u.len() >= ChainUniforms::per_document(call.counts[d]));
-            current[d] = labels[draw(&options, u[0])];
+            if u.len() < ChainUniforms::per_document(call.counts[d]) {
+                return Err(format!("document {d}: {} uniforms for {} slots", u.len(), call.counts[d]));
+            }
+            current[d] = labels[draw(&options, u[0])?];
         }
         // Backward: from (k′, z′) after slot i, the previous (k, z) after slot i − 1 with weight
         // α_{i−1}(k, z) · continue(z) · [W_i M_{k→k′}](z, z′); k = k′ − 1 is a match of fact k at i.
@@ -573,22 +578,22 @@ impl ChainCall {
             if active.is_empty() { continue; }
             if slot == 0 {
                 for &d in &active {
-                    let (_, k, z) = current[d].take().unwrap();
-                    assert!(k <= 1, "slot 0 follows the start with no match");
+                    let (_, k, z) = current[d].take().ok_or("an active document without a drawn state")?;
+                    if k > 1 { return Err(format!("document {d}: the draw reached slot 0 at counter {k}; slot 0 follows the start")); }
                     if k == 1 { matches[d].push(Match { slot, fact: 0, previous: None, end: z }); }
                 }
                 continue;
             }
             let mut y = vec![0.0f32; counters * states];
-            for &d in &active { let (_, k, z) = current[d].unwrap(); y[(offsets[d] + k) * states + z] = 1.0; }
+            for &d in &active { let (_, k, z) = current[d].ok_or("an active document without a drawn state")?; y[(offsets[d] + k) * states + z] = 1.0; }
             let (gates, n) = (inputs.gate(slot), slot_normaliser(slot));
             let gated = transfer.gated(gates, n);
-            let program = program.as_ref().expect("a drawn path crosses a program row");
+            let program = program.as_ref().ok_or("a drawn path crosses a slot with no program row")?;
             let (g, s) = program.adjoint(slot, float(y, [counters, states], &device), Tensor::zeros([counters], &device), &gated);
             let (g, s) = renormalise(gated.backward(g, &counter_layout), s);
             let (g, s) = (host(g), host(s));
             for &d in &active {
-                let (_, k, z) = current[d].unwrap();
+                let (_, k, z) = current[d].ok_or("an active document without a drawn state")?;
                 let mut options = Vec::new();
                 let mut labels = Vec::new();
                 for previous in [Some(k), k.checked_sub(1)].into_iter().flatten() {
@@ -598,20 +603,20 @@ impl ChainCall {
                         labels.push((previous, zz));
                     }
                 }
-                let (previous, zz) = labels[draw(&options, uniforms.documents[d][1 + 4 * slot])];
+                let (previous, zz) = labels[draw(&options, uniforms.documents[d][1 + 4 * slot])?];
                 if previous + 1 == k { matches[d].push(Match { slot, fact: previous, previous: Some(zz), end: z }); }
                 current[d] = Some((slot - 1, previous, zz));
             }
         }
         let jobs: Vec<(usize, Match)> = matches.iter().enumerate().flat_map(|(d, list)| list.iter().rev().map(move |&m| (d, m))).collect();
-        let drawn = call.draw_alternatives(&banks, &inputs.leaves, &inputs.gates, &normalisers, &transfer, &initial, facts, &jobs, uniforms);
+        let drawn = call.draw_alternatives(&banks, &inputs.leaves, &inputs.gates, &normalisers, &transfer, &initial, facts, &jobs, uniforms)?;
         let mut positions = vec![Vec::new(); documents];
         let mut alternatives = vec![Vec::new(); documents];
         for (&(d, m), alternative) in jobs.iter().zip(drawn) {
             positions[d].push(m.slot);
             alternatives[d].push(alternative);
         }
-        SubsequenceDraw { log_probability, positions, alternatives }
+        Ok(SubsequenceDraw { log_probability, positions, alternatives })
     }
 
     /// Each matched fact's alternative given the states around its slot (message at R from the
@@ -620,8 +625,8 @@ impl ChainCall {
     #[allow(clippy::too_many_arguments)]
     fn draw_alternatives(&self, banks: &[FieldBank; CHAIN_FIELDS], leaves: &[Tensor<3>; CHAIN_FIELDS], gates: &Tensor<4>,
         normalisers: &Tensor<3>, transfer: &Transfer, initial: &[f64], facts: &[Vec<TupleSet>], jobs: &[(usize, Match)],
-        uniforms: &ChainUniforms) -> Vec<[usize; CHAIN_FIELDS]> {
-        if jobs.is_empty() { return Vec::new(); }
+        uniforms: &ChainUniforms) -> Result<Vec<[usize; CHAIN_FIELDS]>, String> {
+        if jobs.is_empty() { return Ok(Vec::new()); }
         let (documents, slots, states) = self.dims();
         let device = normalisers.device();
         let count = jobs.len();
@@ -640,7 +645,7 @@ impl ChainCall {
         let x1 = job_transfer.forward(float(moved, [count, states], &device), &crate::chain_kernels::Layout::own(count))
             + float(start, [count, states], &device);
         let hidden: Vec<ChainEvidence> = self.counts.iter().map(|&n| ChainEvidence::hidden(n)).collect();
-        let choose = |options: Vec<Vec<TupleSet>>, step: usize| -> Vec<usize> {
+        let choose = |options: Vec<Vec<TupleSet>>, step: usize| -> Result<Vec<usize>, String> {
             let mut rows = Rows::new(banks, leaves, 0);
             let mut owners = Vec::new();
             for (j, list) in options.iter().enumerate() {
@@ -662,17 +667,17 @@ impl ChainCall {
                 let pick = draw(&weights[first..first + list.len()], uniforms.documents[d][2 + step + 4 * m.slot]);
                 first += list.len();
                 pick
-            }).collect()
+            }).collect::<Result<Vec<_>, _>>()
         };
         let sets: Vec<&TupleSet> = jobs.iter().map(|&(d, m)| &facts[d][m.fact]).collect();
         let objects: Vec<[usize; 2]> = choose(sets.iter().map(|set| set.objects.iter().map(|&o| TupleSet { objects: vec![o], ..(*set).clone() })
-            .collect()).collect(), 0).into_iter().zip(&sets).map(|(i, set)| set.objects[i]).collect();
+            .collect()).collect(), 0)?.into_iter().zip(&sets).map(|(i, set)| set.objects[i]).collect();
         let subjects: Vec<[usize; 2]> = choose(sets.iter().zip(&objects).map(|(set, &object)| set.subjects.iter()
-            .map(|&s| TupleSet { relations: set.relations.clone(), subjects: vec![s], objects: vec![object] }).collect()).collect(), 1)
+            .map(|&s| TupleSet { relations: set.relations.clone(), subjects: vec![s], objects: vec![object] }).collect()).collect(), 1)?
             .into_iter().zip(&sets).map(|(i, set)| set.subjects[i]).collect();
         let relations: Vec<usize> = choose(sets.iter().zip(objects.iter().zip(&subjects)).map(|(set, (&object, &subject))| set.relations.iter()
-            .map(|&r| TupleSet { relations: vec![r], subjects: vec![subject], objects: vec![object] }).collect()).collect(), 2)
+            .map(|&r| TupleSet { relations: vec![r], subjects: vec![subject], objects: vec![object] }).collect()).collect(), 2)?
             .into_iter().zip(&sets).map(|(i, set)| set.relations[i]).collect();
-        (0..count).map(|j| [relations[j], subjects[j][0], subjects[j][1], objects[j][0], objects[j][1]]).collect()
+        Ok((0..count).map(|j| [relations[j], subjects[j][0], subjects[j][1], objects[j][0], objects[j][1]]).collect())
     }
 }
