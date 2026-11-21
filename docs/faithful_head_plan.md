@@ -480,7 +480,17 @@ impl ChainCall {
   - ρ′ = ρ/16 per copy; W′[(z,a),(z′,b)] = W[z,z′]/16; s′ = s; each copy's leaf projection row = the old row.
   - PROVEN: the split chain has exactly the old law (copies are exchangeable and their mass sums back).
   - PROVEN: with this ordering a 32-state gate group covers the 16 copies of old states 2g and 2g+1, i.e. old group g at b = 2, so the trained grid keeps its meaning.
-  - Copies receive identical flows and gradients forever unless perturbed (PROVEN: identical posteriors). Each copy's projection column therefore gets its own Normal(0, η) draw at conversion, η the network's peak learning rate (2e-4): the copies start as far apart as one AdamW step moves a weight, so the conversion moves the law no more than one training update does, and any nonzero difference breaks the exchangeability (the size only sets how many updates the copies need to separate). MEASURED (2026-11-21, review item 8, `copy_noise_moves_the_stored_slot_law` on start-7992's stored chain, one slot, two values per field at unit RMS, three draws): the stored columns' RMS is 0.0517; the plan's earlier Normal(0, 0.02) is 0.39 of it and moves the slot law by KL 7.4e-4–2.2e-3 nats, total variation 0.010–0.027, largest |Δ log P| 0.19 nats over the 32 tuples, which is material; η = 2e-4 (0.004 of the RMS) moves it by KL 1.5–2.5e-8 nats, total variation 7e-5–9e-5, largest |Δ log P| 6.9e-4 nats; the former initialiser draw 0.01/√H = 4.4e-4 gave KL 7e-8, total variation 1.4–1.8e-4, largest |Δ log P| 1.1e-3.
+  - Copies receive identical flows and gradients forever unless perturbed (PROVEN: identical posteriors), so with near-equal columns the circuit works as about 64 states. Each copy's projection column therefore gets its own Normal(0, σ) draw at conversion, σ = 0.02 (`COPY_NOISE_STD`). Rule (review item 8, 2026-11-21): the largest measured σ whose change of the converted law stays inside the measurement's own noise, i.e. the mean change of −log P(gold) per fact (KL(stored ‖ copy) of one slot) below the spread of −log P(gold) per fact across documents. MEASURED (`copy_noise_moves_the_stored_slot_law` on start-7992's stored chain: one slot, two values per field, value embeddings at unit RMS per element as stand-in documents, 8 documents, 3 noise draws; stored columns' RMS 0.0517; mean −log P(gold) 3.17 nats per fact, spread across documents 0.205 nats):
+
+    | σ | σ / column RMS | mean KL per fact (nats) | largest KL | spread over noise draws | copies' relative rms |
+    |---|---|---|---|---|---|
+    | 2e-4 | 0.004 | 2.4e-8 | 5.9e-8 | 1.1e-8 | 0.022 |
+    | 2e-3 | 0.039 | 2.2e-6 | 4.0e-6 | 1.0e-6 | 0.21 |
+    | 5e-3 | 0.097 | 1.4e-5 | 2.7e-5 | 5.8e-6 | 0.47 |
+    | 0.01 | 0.19 | 1.0e-4 | 2.9e-4 | 4.5e-5 | 0.73 |
+    | 0.02 | 0.39 | 9.5e-4 | 2.2e-3 | 2.6e-4 | 0.97 |
+
+    Every σ stays far inside the 0.205-nat document spread, so the rule picks the largest measured, the plan's 0.02: the copies of a state then differ by 0.97 of a column's own rms (symmetry broken), at a law change of 9.5e-4 nats per fact. The former initialiser draw 0.01/√H = 4.4e-4 gave copies about 0.05 apart. The stand-in embeddings are not the encoder's values; the measurement on real documents is −log P(gold) of the converted bundle against the stored one.
 - **Fresh:**
   - s(z) and s₀ from the exhaustive training documents: s = 1/(1 + mean C), the maximum-likelihood constant hazard of a geometric law (PROVEN), so no hand-set number;
   - the stop-gate output weights at zero (gates = 1);

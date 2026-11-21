@@ -128,11 +128,16 @@ fn real_conversion_keeps_the_stored_slot_law() {
         "slot_law_total_variation":distances}));
 }
 
-/// Measurement of item 8 on a real stored bundle (DRE_STORED_BUNDLE): the slot law of the stored
-/// chain against its state copy with Normal(0, σ) noise on the copies' projection columns, for the
-/// former initialiser draw 0.01/√H, the conversion's η (network peak learning rate) and the plan's
-/// 0.02. Value embeddings at unit RMS per element (two values per field, 32 tuples, three draws); reported:
-/// total variation, KL(stored ‖ copy) and the largest |Δ log P| over tuples, in nats.
+/// Measurement of item 8 on a real stored bundle (DRE_STORED_BUNDLE): the stored chain's slot law
+/// against its state copy with Normal(0, σ) noise on each copy's projection column, for σ in
+/// `COPY_NOISE_SWEEP`. Eight "documents" (value embeddings at unit RMS per element, two values
+/// per field, 32 tuples per slot), three noise draws per σ. Per document, −log P(gold) per fact
+/// is its expectation under the stored law (the slot's entropy H_d); the copy changes it by
+/// KL(stored ‖ copy). Reported per σ: mean KL, its largest value, the spread of H_d across the
+/// documents, the spread of the copy's cross-entropy across noise draws, and how different the
+/// copies of one state are (rms of the difference of two copies' columns over the rms of a
+/// copy's column, mean over states and the five projections). The rule (`COPY_NOISE_STD`): the
+/// largest σ whose mean KL stays below the spread of H_d across documents.
 #[test]
 #[ignore="reads a real stored bundle"]
 fn copy_noise_moves_the_stored_slot_law() {
@@ -150,25 +155,45 @@ fn copy_noise_moves_the_stored_slot_law() {
     let (initial,transition)=(split_initial(&stored[initial_name],copies),split_transition(&stored[transition_name],old_states,copies));
     let mut random=Random(8);
     let mut normal=||{let (u,v)=(random.next()+0.5,random.next()+0.5);(-2.0*(1.0-u).ln()).sqrt()*(std::f64::consts::TAU*v).cos()};
-    let embeddings=(0..3).map(|_|(0..2*hidden).map(|_|normal()).collect::<Vec<_>>()).collect::<Vec<_>>();
+    let embeddings=(0..8).map(|_|(0..2*hidden).map(|_|normal()).collect::<Vec<_>>()).collect::<Vec<_>>();
     let laws=embeddings.iter().map(|embeddings|slot_law(&stored[initial_name],&stored[transition_name],&projections,embeddings,&[0.0],old_states))
         .collect::<Vec<_>>();
+    let entropy=laws.iter().map(|law|-law.iter().map(|p|p*p.ln()).sum::<f64>()).collect::<Vec<_>>();
+    let spread=|values:&[f64]|{let mean=values.iter().sum::<f64>()/values.len() as f64;
+        (values.iter().map(|value|(value-mean).powi(2)).sum::<f64>()/(values.len()-1) as f64).sqrt()};
+    let document_spread=spread(&entropy);
     let mut rows=Vec::new();
-    for (label,std) in [("former_initialiser",0.01/(hidden as f64).sqrt()),("conversion",crate::config::OptimizerConfig::new().learning_rate),("plan",0.02)] {
-        let copied=projections.iter().map(|weight|{
-            let noise=(0..weight.len()*copies).map(|_|std*normal()).collect::<Vec<_>>();
-            split_projection(weight,old_states,copies,&noise)
-        }).collect::<Vec<_>>();
-        let (mut variation,mut divergence,mut largest)=(Vec::new(),Vec::new(),0.0f64);
-        for (embeddings,old) in embeddings.iter().zip(&laws) {
-            let new=slot_law(&initial,&transition,&copied,embeddings,&[0.0],old_states*copies);
-            variation.push(old.iter().zip(&new).map(|(a,b)|(a-b).abs()).sum::<f64>()/2.0);
-            divergence.push(old.iter().zip(&new).map(|(a,b)|a*(a/b).ln()).sum::<f64>());
-            largest=old.iter().zip(&new).map(|(a,b)|(a.ln()-b.ln()).abs()).fold(largest,f64::max);
+    for std in COPY_NOISE_SWEEP {
+        let (mut divergence,mut cross)=(Vec::new(),vec![Vec::new();laws.len()]);
+        let mut copy_difference=Vec::new();
+        for _ in 0..3 {
+            let copied=projections.iter().map(|weight|{
+                let noise=(0..weight.len()*copies).map(|_|std*normal()).collect::<Vec<_>>();
+                split_projection(weight,old_states,copies,&noise)
+            }).collect::<Vec<_>>();
+            for column in &copied {
+                let width=old_states*copies;
+                for z in 0..old_states {
+                    let (a,b)=(z*copies,z*copies+1);
+                    let difference=(0..hidden).map(|h|(column[h*width+a]-column[h*width+b]).powi(2)).sum::<f64>();
+                    let size=(0..hidden).map(|h|column[h*width+a].powi(2)).sum::<f64>();
+                    copy_difference.push((difference/size).sqrt());
+                }
+            }
+            for ((embeddings,old),cross) in embeddings.iter().zip(&laws).zip(&mut cross) {
+                let new=slot_law(&initial,&transition,&copied,embeddings,&[0.0],old_states*copies);
+                divergence.push(old.iter().zip(&new).map(|(a,b)|a*(a/b).ln()).sum::<f64>());
+                cross.push(-old.iter().zip(&new).map(|(a,b)|a*b.ln()).sum::<f64>());
+            }
         }
-        rows.push(serde_json::json!({"noise":label,"std":std,"std_over_column_rms":std/column_rms,"total_variation":variation,
-            "kl_nats":divergence,"max_abs_log_p_nats":largest}));
+        let mean_kl=divergence.iter().sum::<f64>()/divergence.len() as f64;
+        let draw_spread=cross.iter().map(|values|spread(values)).sum::<f64>()/cross.len() as f64;
+        rows.push(serde_json::json!({"std":std,"std_over_column_rms":std/column_rms,"mean_kl_nats_per_fact":mean_kl,
+            "max_kl_nats_per_fact":divergence.iter().copied().fold(0.0,f64::max),"document_spread_nats":document_spread,
+            "noise_draw_spread_nats":draw_spread,"inside_document_spread":mean_kl<document_spread,
+            "copy_relative_rms":copy_difference.iter().sum::<f64>()/copy_difference.len() as f64}));
     }
     eprintln!("{}",serde_json::json!({"kind":"copy_noise_slot_law","stored_states":old_states,"copies":copies,"hidden":hidden,
-        "column_rms":column_rms,"rows":rows}));
+        "column_rms":column_rms,"documents":laws.len(),"mean_entropy_nats_per_fact":entropy.iter().sum::<f64>()/entropy.len() as f64,
+        "rows":rows}));
 }

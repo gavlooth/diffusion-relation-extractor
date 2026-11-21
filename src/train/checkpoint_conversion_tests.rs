@@ -315,7 +315,7 @@ fn stored_soft_mask(root:&Path)->PathBuf {
 
 /// T18: the stored form converts to a bundle that loads strictly; retained tensors and their Adam
 /// state byte for byte; the moved grid with its ID and Adam state; the copied ρ and W equal the
-/// state copy of the stored ones, the projections the stored columns plus Normal(0, η);
+/// state copy of the stored ones, the projections the stored columns plus Normal(0, COPY_NOISE_STD);
 /// the fresh parameters at their initialisation (stop weights at 1/(1 + mean C)) with zero Adam
 /// state; removed parameters and members listed in the report and gone; identities current; best
 /// and latest F1 cleared, every other resume value kept; the schedule restarts at the stored step;
@@ -363,7 +363,7 @@ fn stored_soft_mask_bundle_converts_by_state_copying_and_loads_strictly() {
     assert!(close(&floats(&new[INITIAL]),&super::state_copy::split_initial(&floats(&old["denoiser.joint_circuit.initial_log_weights"]),copies)));
     assert!(close(&floats(&new["denoiser.chain_circuit.transition"]),
         &super::state_copy::split_transition(&floats(&old["denoiser.joint_circuit.transition_log_weights"]),stored_states,copies)));
-    let scale=native.config.train.optimizer.learning_rate;
+    let scale=super::state_copy::COPY_NOISE_STD;
     let stored_projection=floats(&old["denoiser.joint_circuit.relation_projection.weight"]);
     let copied=floats(&new["denoiser.chain_circuit.relation_projection.weight"]);
     let noise=super::state_copy::split_projection(&stored_projection,stored_states,copies,&vec![0.0;copied.len()]).iter().zip(&copied)
