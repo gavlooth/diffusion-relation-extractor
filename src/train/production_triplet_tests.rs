@@ -99,14 +99,6 @@ fn first_pass_condition_is_the_extraction_form_of_the_state_cpu() {
     assert_eq!(events.target, vec![target, exhaustive_target]);
 }
 
-/// The width limit of the span prior's intervals sets the normaliser of L_span.
-#[test]
-fn scored_intervals_follow_the_width_limit_cpu() {
-    assert_eq!(scored_intervals(3, 28), 6);
-    assert_eq!(scored_intervals(5, 2), 9);
-    assert_eq!(scored_intervals(0, 28), 0);
-}
-
 /// Decision 3's sign measurement (plan §B5 step 7, §A2.5): on the same frames (document, update,
 /// seed: the same time, masks, alignment and draws), the gradient of the soft-evidence strength κ
 /// with S1's soft input open and with it closed (E_MASK at the hidden fields while λ keeps acting

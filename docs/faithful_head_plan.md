@@ -243,6 +243,7 @@ PROVEN: A_{k+1} and 𝒩 are disjoint subsets of F (a labelled fact is not a che
 | Partial-negative and boundary-error negatives | Folded into the observed event as absence (§A1.7, variable c). NECESSARY ADAPTATION (partial labels with known false facts; S0 §8.1 keeps hard negatives) |
 | Alias log r with gradient | Replaced by the exact posterior draw of alternatives and alignment (Fisher identity, §A1.7); value reported only |
 | Evidence-span head (0.1) | Open: C11 |
+| Span prior's own Bernoulli mention likelihood L_span (weight 1, divided by the scored intervals) | Removed (review item 11, 2026-11-21): S2 A.1, B.4. The span prior's interval scores are token priors inside the endpoint ψ, so it trains through Eq.(7) only |
 | Same-entity links (0.1) | Kept outside the head: own parameters, frozen encoder input. NECESSARY ADAPTATION (S0 §9 entity IDs) |
 
 ### A4. Decoding
