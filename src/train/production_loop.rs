@@ -538,13 +538,15 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
             // a non-finite gradient there never reaches AdamW or a save.
             if objective_failure.is_none()&&norm.is_finite()&&unclipped_norm.is_finite()&&loss.is_finite(){
                 // Eq.(9): add this update to the pending sums; at the phase's threshold, step with
-                // the momentum-corrected per-sequence flows and reach.
+                // the momentum-corrected per-sequence flows and reach. A refused step leaves the
+                // momentum, T and the pending sums as they were before this update (its flows are not
+                // added); the batch is retried and skipped, and the next batch failing alike stops the run.
                 let prepared=circuit_flows.as_ref().map(|flows|{
                     let (next,taken)=momentum.accumulate(flows,accumulation);
-                    let report=|lost:Option<usize>|json!({"targets":taken.targets,"documents":flows.documents,"pending_targets":taken.pending_targets,
-                        "threshold":accumulation,"step_taken":taken.step.is_some(),"rows_kept_f32_lost_reach":lost});
+                    let report=json!({"targets":taken.targets,"documents":flows.documents,"pending_targets":taken.pending_targets,
+                        "threshold":accumulation,"step_taken":taken.step.is_some()});
                     taken.step.as_ref().map(|step|prepare_circuit_update(&model.denoiser.chain_circuit,step,circuit_step)).transpose()
-                        .map(|update|{let report=report(update.as_ref().map(|update|update.lost_rows));(update,next,report)})
+                        .map(|update|(update,next,report))
                 }).transpose();
                 match prepared {
                     Ok(Some((update,next,report)))=>break(grads,update,Some(next),report,norm,group_norms,loss,denoising_values,tokens,slots),

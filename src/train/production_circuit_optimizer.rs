@@ -101,47 +101,39 @@ fn logsum(value:Tensor<2>,dim:usize)->Tensor<2> {
     (value-maximum.clone()).exp().sum_dim(dim).log()+maximum
 }
 
-/// One Eq.(27) step on normalised log rows `[n,c]` with log flows and log reach ρ_n `[n,1]`;
-/// returns the rows and the number of rows kept because f32 lost the rule's value there.
+/// One Eq.(27) step on normalised log rows `[n,c]` with log flows and log reach ρ_n `[n,1]`.
 ///
 /// ω′ ∝ ω·r with r = (ωρ + αF⁺)/(ωρ + αF⁻). A child of zero weight stays zero. The reach comes from
 /// exponentiated log weights in f32, so a state whose every way in lies below about e^-103 has
-/// ρ = 0 while its flows are positive: the momentum keeps earlier steps' flows, and a document's
-/// evidence can draw a posterior flow F⁺ into a state the prior barely reaches. At ωρ = 0 the
-/// rule's value is its limit ρ → 0: r = F⁺/F⁻ where F⁻ > 0 and r = 1 where both flows are zero
-/// (ωρ/ωρ); where every child of positive weight has F⁺ = 0 < F⁻, r = ωρ/(αF⁻) → 0 for all of them
-/// and the row is ∝ ω²/F⁻. Where F⁺ > 0 = F⁻ at ωρ = 0, f32 lost both F⁻ and ρ, and the rule's
-/// value depends on their ratio, which is gone: that row keeps its weights for this step.
-fn update_rows(weights:Tensor<2>,positive:Tensor<2>,negative:Tensor<2>,reach:Tensor<2>,alpha:f64)
-    ->Result<(Tensor<2>,usize),String> {
-    if alpha==0.0{return Ok((weights,0));}
+/// ρ = 0 while its flows can be positive: the momentum keeps earlier steps' flows, and a document's
+/// evidence can draw a posterior flow F⁺ into a state the prior barely reaches. The rule at ρ = 0
+/// would set every child with F⁺ = 0 < F⁻ to exactly zero for good, and a stop row to an infinite
+/// logit. So ρ is floored at the smallest positive f32, 2⁻¹⁴⁹, the least reach f32 can tell from
+/// zero: the step is the rule's own value at that ρ, and every child of positive weight keeps a
+/// positive weight.
+fn update_rows(weights:Tensor<2>,positive:Tensor<2>,negative:Tensor<2>,reach:Tensor<2>,alpha:f64)->Result<Tensor<2>,String> {
+    if alpha==0.0{return Ok(weights);}
     let dims=weights.dims();
     let no_weight=weights.clone().equal_elem(f32::NEG_INFINITY);
     let has_flow=positive.clone().equal_elem(f32::NEG_INFINITY).bool_not()
         .bool_or(negative.clone().equal_elem(f32::NEG_INFINITY).bool_not());
-    // log(ωρ + αF), never exponentiating ω, ρ or the flows themselves; log(ωρ) = −∞ at ω = 0 or ρ = 0.
+    // log(ωρ + αF), never exponentiating ω, ρ or the flows themselves; ωρ > 0 wherever ω > 0, so both
+    // logs are finite there, and log(ωρ) = −∞ only at ω = 0, whose child keeps its zero.
+    let reach=reach.clamp_min(f64::from(f32::from_bits(1)).ln());
     let base=weights.clone()+reach.expand(dims);
     let numerator=logadd(base.clone(),positive+alpha.ln());
-    let denominator=logadd(base,negative.clone()+alpha.ln());
-    let zero_numerator=numerator.clone().equal_elem(f32::NEG_INFINITY);
-    let zero_denominator=denominator.clone().equal_elem(f32::NEG_INFINITY);
-    let lost=zero_denominator.clone().bool_and(zero_numerator.clone().bool_not()).any_dim(1);
-    let delta=(numerator-denominator).mask_fill(zero_numerator.bool_and(zero_denominator).bool_or(lost.clone().expand(dims)),0.0);
-    let proposal=weights.clone()+delta;
-    let vanishing=proposal.clone().equal_elem(f32::NEG_INFINITY).all_dim(1).expand(dims);
-    let leading=(weights.clone()*2.0-negative).mask_fill(no_weight,f32::NEG_INFINITY);
-    let proposal=proposal.mask_where(vanishing,leading);
+    let denominator=logadd(base,negative+alpha.ln());
+    let proposal=weights.clone()+(numerator-denominator).mask_fill(no_weight,0.0);
     let normalized=proposal.clone()-logsum(proposal,1);
-    let kept=dre_core::profile::host_readback("circuit_optimizer.lost_rows",||lost.clone().float().sum().into_scalar::<f32>()) as usize;
-    let unchanged=has_flow.any_dim(1).bool_not().bool_or(lost).expand(dims);
+    let unchanged=has_flow.any_dim(1).bool_not().expand(dims);
     let updated=normalized.mask_where(unchanged,weights);
     if any(invalid_log(&updated)){return Err("non-finite chain Eq.(9) update".into());}
-    Ok((updated,kept))
+    Ok(updated)
 }
 
 /// Eq.(27) on the rows of one node family: log weights `[n,c]`, linear flows `[n,c]` and linear
 /// reach `[n,c]`, whose row sum is ρ_n.
-fn update_family(weights:Tensor<2>,positive:Tensor<2>,negative:Tensor<2>,reach:Tensor<2>,alpha:f64)->Result<(Tensor<2>,usize),String> {
+fn update_family(weights:Tensor<2>,positive:Tensor<2>,negative:Tensor<2>,reach:Tensor<2>,alpha:f64)->Result<Tensor<2>,String> {
     update_rows(weights,positive.log(),negative.log(),logsum(reach.log(),1),alpha)
 }
 
@@ -273,11 +265,10 @@ impl CircuitMomentum {
 }
 
 /// Prepared entirely against pre-update weights; preparing never mutates the model. Applying
-/// after the neural step installs these validated tensors once. `lost_rows` counts the rows kept
-/// because f32 lost the rule's value there (`update_rows`).
+/// after the neural step installs these validated tensors once.
 #[derive(Debug)]
 pub struct CircuitUpdate {
-    initial:Tensor<1>,transition:Tensor<2>,stop:Tensor<1>,stop_initial:Tensor<1>,pub lost_rows:usize,
+    initial:Tensor<1>,transition:Tensor<2>,stop:Tensor<1>,stop_initial:Tensor<1>,
 }
 
 fn replace<const D:usize>(parameter:Param<Tensor<D>>,value:Tensor<D>)->Param<Tensor<D>> {
@@ -319,15 +310,17 @@ pub fn prepare_circuit_update(circuit:&ChainCircuit,step:&CircuitStep,alpha:f64)
     let row=|value:Tensor<1>|{let width=value.dims()[0];value.inner_value().reshape([1,width])};
     let pair=|stop:Tensor<1>,cont:Tensor<1>|{let width=stop.dims()[0];
         Tensor::cat(vec![stop.inner_value().reshape([width,1]),cont.inner_value().reshape([width,1])],1)};
-    let (initial,lost_initial)=update_family(initial.reshape([1,states]),row(p.initial.clone()),row(n.initial.clone()),row(r.initial.clone()),alpha)?;
-    let (transition,lost_transition)=update_family(transition,p.transition.clone().inner_value(),n.transition.clone().inner_value(),
+    let initial=update_family(initial.reshape([1,states]),row(p.initial.clone()),row(n.initial.clone()),row(r.initial.clone()),alpha)?;
+    let transition=update_family(transition,p.transition.clone().inner_value(),n.transition.clone().inner_value(),
         r.transition.clone().inner_value(),alpha)?;
-    let (stop,lost_stop)=update_family(stop_rows(stop),pair(p.stop.clone(),p.cont.clone()),pair(n.stop.clone(),n.cont.clone()),
-        pair(r.stop.clone(),r.cont.clone()),alpha)?;
-    let (stop_initial,lost_stop_initial)=update_family(stop_rows(stop_initial),row(p.stop_initial.clone()),row(n.stop_initial.clone()),
-        row(r.stop_initial.clone()),alpha)?;
-    Ok(CircuitUpdate {initial:initial.reshape([states]),transition,stop:stop_logit(stop),stop_initial:stop_logit(stop_initial),
-        lost_rows:lost_initial+lost_transition+lost_stop+lost_stop_initial})
+    let stop=stop_logit(update_family(stop_rows(stop),pair(p.stop.clone(),p.cont.clone()),pair(n.stop.clone(),n.cont.clone()),
+        pair(r.stop.clone(),r.cont.clone()),alpha)?);
+    let stop_initial=stop_logit(update_family(stop_rows(stop_initial),row(p.stop_initial.clone()),row(n.stop_initial.clone()),
+        row(r.stop_initial.clone()),alpha)?);
+    if any(stop.clone().is_finite().bool_not().any().bool_or(stop_initial.clone().is_finite().bool_not().any())) {
+        return Err("Eq.(9) update gives an infinite stop logit".into());
+    }
+    Ok(CircuitUpdate {initial:initial.reshape([states]),transition,stop,stop_initial})
 }
 
 #[cfg(test)]
@@ -362,7 +355,7 @@ mod tests {
         let expected:Vec<_>=(0..3).map(|i|weights[i]*(weights[i]*rho+ALPHA*plus[i])/(weights[i]*rho+ALPHA*minus[i])).collect();
         let sum:f64=expected.iter().sum();
         let actual=update_family(tensor(&weights.map(|w|w.ln() as f32),[1,3]),tensor(&plus.map(|x|x as f32),[1,3]),
-            tensor(&minus.map(|x|x as f32),[1,3]),tensor(&reach.map(|x|x as f32),[1,3]),ALPHA).unwrap().0;
+            tensor(&minus.map(|x|x as f32),[1,3]),tensor(&reach.map(|x|x as f32),[1,3]),ALPHA).unwrap();
         close(&host(actual),&expected.iter().map(|w|(w/sum).ln()).collect::<Vec<_>>(),2e-6);
     }
 
@@ -370,7 +363,7 @@ mod tests {
     fn alpha_zero_and_zero_flow_are_bit_exact_noops_cpu(){
         let values=[-1000.0f32,-0.0];let weights=tensor(&values,[1,2]);let zero=flow(&[0.0,0.0]);
         for (alpha,plus,minus) in [(0.0,flow(&[1.0,2.0]),flow(&[2.0,1.0])),(ALPHA,zero.clone(),zero)] {
-            let actual=host(update_rows(weights.clone(),plus,minus,tensor(&[0.0],[1,1]),alpha).unwrap().0);
+            let actual=host(update_rows(weights.clone(),plus,minus,tensor(&[0.0],[1,1]),alpha).unwrap());
             assert_eq!(actual.iter().map(|x|x.to_bits()).collect::<Vec<_>>(),values.map(f32::to_bits));
         }
     }
@@ -378,31 +371,50 @@ mod tests {
     #[test]
     fn unreachable_rows_without_flow_and_zero_weights_stay_exact_cpu(){
         let values=[-0.0f32,-1000.0];let weights=tensor(&values,[1,2]);let reach=tensor(&[f32::NEG_INFINITY],[1,1]);
-        let (unchanged,_)=update_rows(weights,flow(&[0.0,0.0]),flow(&[0.0,0.0]),reach,ALPHA).unwrap();
+        let unchanged=update_rows(weights,flow(&[0.0,0.0]),flow(&[0.0,0.0]),reach,ALPHA).unwrap();
         assert_eq!(host(unchanged).iter().map(|x|x.to_bits()).collect::<Vec<_>>(),values.map(f32::to_bits));
-        let (zero,_)=update_rows(tensor(&[0.0,f32::NEG_INFINITY],[1,2]),flow(&[0.5,0.2]),flow(&[0.4,0.1]),tensor(&[0.0],[1,1]),ALPHA).unwrap();
+        let zero=update_rows(tensor(&[0.0,f32::NEG_INFINITY],[1,2]),flow(&[0.5,0.2]),flow(&[0.4,0.1]),tensor(&[0.0],[1,1]),ALPHA).unwrap();
         assert_eq!(host(zero),vec![0.0,f32::NEG_INFINITY]);
     }
 
-    /// At ρ = 0 in f32 (every way into the state below about e^-103) Eq.(27) takes its limit
-    /// ρ → 0, checked against the formula in f64 at ρ = 1e-250; a row where f32 lost both F⁻ and ρ
-    /// keeps its weights and is counted.
+    /// The rule's log weights in f64 at reach ρ, normalised.
+    fn rule(weights:&[f64],plus:&[f64],minus:&[f64],rho:f64)->Vec<f64> {
+        let w:Vec<f64>=(0..weights.len()).map(|i|weights[i].ln()+(weights[i]*rho+ALPHA*plus[i]).ln()-(weights[i]*rho+ALPHA*minus[i]).ln()).collect();
+        let top=w.iter().copied().fold(f64::NEG_INFINITY,f64::max);
+        let total=top+w.iter().map(|x|(x-top).exp()).sum::<f64>().ln();
+        w.into_iter().map(|x|x-total).collect()
+    }
+
+    /// At ρ = 0 in f32 (every way into the state below about e^-103) Eq.(27) is the rule at
+    /// ρ = 2⁻¹⁴⁹, checked against f64 there: in a transition row every child of positive weight
+    /// keeps a positive weight, also where F⁺ = 0 < F⁻ and where F⁺ > 0 = F⁻.
     #[test]
-    fn eq27_at_zero_reach_takes_the_rules_limit_cpu(){
-        let weights=[0.2f64,0.3,0.5];
-        let limit=|plus:[f64;3],minus:[f64;3]|{let rho=1e-250;
-            let w:Vec<f64>=(0..3).map(|i|weights[i]*(weights[i]*rho+ALPHA*plus[i])/(weights[i]*rho+ALPHA*minus[i])).collect();
-            let sum:f64=w.iter().sum();w.into_iter().map(|x|x/sum).collect::<Vec<_>>()};
+    fn eq27_at_zero_reach_keeps_every_weight_positive_in_a_transition_row_cpu(){
+        let weights=[0.2f64,0.3,0.5];let rho=f64::from(f32::from_bits(1));
         let reach=tensor(&[f32::NEG_INFINITY],[1,1]);let log_weights=tensor(&weights.map(|w|w.ln() as f32),[1,3]);
         let as_flow=|values:[f64;3]|flow(&values.map(|x|x as f32));
-        for (plus,minus) in [([0.7,0.0,0.0],[0.1,0.8,0.0]),([0.0,0.0,0.0],[0.1,0.8,0.4]),([0.7,0.1,0.2],[0.1,0.8,0.4])] {
-            let (actual,lost)=update_rows(log_weights.clone(),as_flow(plus),as_flow(minus),reach.clone(),ALPHA).unwrap();
-            assert_eq!(lost,0);
-            close(&host(actual.exp()),&limit(plus,minus),1e-6);
+        for (plus,minus) in [([0.7,0.0,0.0],[0.1,0.8,0.0]),([0.0,0.0,0.0],[0.1,0.8,0.4]),([0.7,0.1,0.2],[0.1,0.8,0.4]),
+            ([0.5,0.0,0.0],[0.0,0.3,0.0])] {
+            let actual=host(update_rows(log_weights.clone(),as_flow(plus),as_flow(minus),reach.clone(),ALPHA).unwrap());
+            assert!(actual.iter().all(|x|x.is_finite()),"{actual:?}");
+            close(&actual,&rule(&weights,&plus,&minus,rho),1e-3);
         }
-        let (kept,lost)=update_rows(log_weights.clone(),as_flow([0.5,0.0,0.0]),as_flow([0.0,0.3,0.0]),reach,ALPHA).unwrap();
-        assert_eq!(lost,1);
-        assert_eq!(host(kept).iter().map(|x|x.to_bits()).collect::<Vec<_>>(),host(log_weights).iter().map(|x|x.to_bits()).collect::<Vec<_>>());
+    }
+
+    /// A stop row (log s, log(1 − s)) at ρ = 0 with F⁺ = [0, x] or [x, 0] keeps a finite logit,
+    /// equal to the rule's at ρ = 2⁻¹⁴⁹.
+    #[test]
+    fn eq27_at_zero_reach_keeps_a_stop_logit_finite_cpu(){
+        let rho=f64::from(f32::from_bits(1));let logit=0.3f32;
+        let s=1.0/(1.0+(-f64::from(logit)).exp());let weights=[s,1.0-s];
+        for (plus,minus) in [([0.0,0.4],[0.6,0.2]),([0.4,0.0],[0.2,0.6])] {
+            let rows=update_rows(stop_rows(tensor(&[logit],[1])),flow(&plus.map(|x:f64|x as f32)),flow(&minus.map(|x:f64|x as f32)),
+                tensor(&[f32::NEG_INFINITY],[1,1]),ALPHA).unwrap();
+            let actual=host(stop_logit(rows));
+            let expected=rule(&weights,&plus,&minus,rho);
+            assert!(actual[0].is_finite());
+            close(&actual,&[expected[0]-expected[1]],1e-3);
+        }
     }
 
     /// T12 (Eq.(9) part): at T = 0 the bias-corrected momentum flow is the step's own flow; at
