@@ -174,7 +174,13 @@ fn circuit_first_parameters(model:&RelationExtractor)->Vec<ParamId> {
     std::iter::once(&circuit.relation_projection).chain(&circuit.endpoint_projection)
         .flat_map(|layer|std::iter::once(layer.weight.id).chain(layer.bias.as_ref().map(|bias|bias.id))).collect()
 }
-fn closed_gates(mut model:RelationExtractor)->RelationExtractor {
+/// The gate head a phase runs with (plan §A3.4, §B4). Circuit-first: zero gates, i.e. W, s and ρ
+/// themselves, since S2's two-stage rows train no router in either stage (Table 5, a dash in both
+/// router rows for LLaDA); the zeros are what that phase saves, so a joint phase after it starts
+/// from the uniform router as S2's joint runs do. Joint: the gate head as loaded, e.g. a converted
+/// bundle's moved 32×32 grid, trained at its own rate 10⁻³ (Table 5 "Router LR (Both)").
+fn phase_gates(mut model:RelationExtractor,phase:TrainingPhase)->RelationExtractor {
+    if phase==TrainingPhase::Joint {return model;}
     let zero=|layer:&mut burn::nn::Linear|{
         layer.weight=layer.weight.clone().map(|value|value.zeros_like());
         if let Some(bias)=layer.bias.take() {layer.bias=Some(bias.map(|value|value.zeros_like()));}
@@ -404,8 +410,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         config.train.phase=options.phase;config.train.optimizer.schedule_start=state.next_step;
     }
     config.validate().map_err(|e|e.to_string())?;
-    // The circuit-first phase runs with the gates at zero (S2's LLaDA rows train no router).
-    if config.train.phase==TrainingPhase::CircuitFirst {model=closed_gates(model);}
+    model=phase_gates(model,config.train.phase);
     let mut momentum=momentum;
     let mut checked_negatives=options.checked_training_negatives.as_ref()
         .map(|input|CheckedTrainingNegatives::load(input,&config)).transpose()?;
@@ -1101,7 +1106,10 @@ mod parameter_group_tests {
         let optimizer=OptimizerConfig::new().with_warmup_steps(4);
         assert_eq!(set_group_rates(&optimizer,0,100),[optimizer.soft_mask_learning_rate/4.0,GATE_LEARNING_RATE/4.0]);
         assert_eq!(set_group_rates(&optimizer,50,100),[optimizer.soft_mask_learning_rate,GATE_LEARNING_RATE]);
-        let closed=closed_gates(model);
-        assert!(closed.denoiser.gate_head.transition.weight.val().into_data().to_vec::<f32>().unwrap().iter().all(|&g|g==0.0));
+        let transition=|model:&RelationExtractor|model.denoiser.gate_head.transition.weight.val().into_data().to_vec::<f32>().unwrap();
+        let mut grid=model.clone();
+        grid.denoiser.gate_head.transition.weight=grid.denoiser.gate_head.transition.weight.clone().map(|value|value.ones_like());
+        assert!(transition(&phase_gates(grid.clone(),TrainingPhase::Joint)).iter().all(|&g|g==1.0),"joint keeps a loaded grid");
+        assert!(transition(&phase_gates(grid,TrainingPhase::CircuitFirst)).iter().all(|&g|g==0.0),"circuit-first runs at zero gates");
     }
 }

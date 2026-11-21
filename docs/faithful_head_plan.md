@@ -230,8 +230,8 @@ PROVEN: A_{k+1} and 𝒩 are disjoint subsets of F (a labelled fact is not a che
 **4. Circuit-first phase.**
 - READ (Table 5 caption; A.1 "SFT on LLaDA"): two-step runs "first train the PC with the backbone frozen and then train the adapter with the PC fixed", used for the LLaDA family; Dream and SDAR train jointly.
 - Applies here: yes, because the circuit is rebuilt (slot edge, stop node, END, possibly 1,024 states) under a trained network.
-  - Phase 1: network and gate head frozen, gates at zero (S2's LLaDA rows train no router); train ω by Eq.(9) at LLaDA's step 0.3 → 0.03 (Table 5) and the leaf projections by AdamW, on Eq.(7), until the validation Eq.(7) loss stops falling.
-  - Phase 2: joint, as S2's Dream and SDAR runs (our network has always been trained jointly with its circuit).
+  - Phase 1: network and gate head frozen, gates at zero (READ Table 5: S2's two-stage LLaDA rows have a dash in both router rows, so neither stage trains a router and their circuit runs with W itself); train ω by Eq.(9) at LLaDA's step 0.3 → 0.03 (Table 5) and the leaf projections by AdamW, on Eq.(7), until the validation Eq.(7) loss stops falling. The zero gates are what this phase saves (`phase_gates`, `production_loop.rs`), so a converted grid does not survive it.
+  - Phase 2: joint, as S2's Dream and SDAR runs (our network has always been trained jointly with its circuit), the gate head trained at its own rate 10⁻³ (Table 5 "Router LR (Both)"). After phase 1 it starts at zero gates, which is S2's joint runs' start ("its uniform initialization", A.1). A run that starts in the joint phase directly from a converted bundle keeps the converted 32×32 grid (§B4) and trains it at the same rate (review item 13, 2026-11-21).
 
 **5. Auxiliary losses.** READ: S2 A.1 "without … an auxiliary cross-entropy loss"; S2 B.4: the backbone outputs "are not optimized as standalone denoising probabilities"; S1 Algorithm 1 has one loss.
 
@@ -470,8 +470,8 @@ impl ChainCall {
 - **Reused:**
   - the encoder (frozen, `freeze_encoder` true);
   - the whole denoiser network: query embeddings, both sparse global attentions, graph mixer, relation head, pointer head, span prior, tuple and pair MLPs;
-  - the six soft-mask scalars; the linker;
-  - the gate head's 32×32 grid output and its initial-gate output;
+  - the soft-mask steepness ω_a and centre ω_b of both families; the linker;
+  - the gate head's 32×32 grid output (`gates.1`, moved with its ID and Adam state), kept when the run starts in the joint phase and set to zero by the circuit-first phase (§A3.4); the stored per-state initial gate (`gates.0`) has no exact map onto group gates and is dropped, so the ρ and s₀ gates start at zero;
   - the leaf projections w^R, w^f;
   - W (`transition_log_weights`), ρ from `initial_log_weights`.
 - **State split (if C1 picks 1,024).**
