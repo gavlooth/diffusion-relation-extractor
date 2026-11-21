@@ -315,7 +315,7 @@ fn stored_soft_mask(root:&Path)->PathBuf {
 
 /// T18: the stored form converts to a bundle that loads strictly; retained tensors and their Adam
 /// state byte for byte; the moved grid with its ID and Adam state; the copied ρ and W equal the
-/// state copy of the stored ones, the projections the stored columns plus the initialiser's draw;
+/// state copy of the stored ones, the projections the stored columns plus Normal(0, η);
 /// the fresh parameters at their initialisation (stop weights at 1/(1 + mean C)) with zero Adam
 /// state; removed parameters and members listed in the report and gone; identities current; best
 /// and latest F1 cleared, every other resume value kept; the schedule restarts at the stored step;
@@ -363,14 +363,14 @@ fn stored_soft_mask_bundle_converts_by_state_copying_and_loads_strictly() {
     assert!(close(&floats(&new[INITIAL]),&super::state_copy::split_initial(&floats(&old["denoiser.joint_circuit.initial_log_weights"]),copies)));
     assert!(close(&floats(&new["denoiser.chain_circuit.transition"]),
         &super::state_copy::split_transition(&floats(&old["denoiser.joint_circuit.transition_log_weights"]),stored_states,copies)));
-    let (_,fixture)=fixture_config();
-    let scale=0.01/(fixture.denoiser.hidden as f64).sqrt();
+    let scale=native.config.train.optimizer.learning_rate;
     let stored_projection=floats(&old["denoiser.joint_circuit.relation_projection.weight"]);
     let copied=floats(&new["denoiser.chain_circuit.relation_projection.weight"]);
     let noise=super::state_copy::split_projection(&stored_projection,stored_states,copies,&vec![0.0;copied.len()]).iter().zip(&copied)
         .map(|(column,value)|value-column).collect::<Vec<_>>();
-    assert!(noise.iter().all(|value|value.abs()<8.0*scale),"copies differ from the stored column by the initialiser's draw");
-    assert!(noise.iter().any(|value|*value!=0.0),"the copies' symmetry is broken");
+    assert!(noise.iter().all(|value|value.abs()<8.0*scale),"copies differ from the stored column by the copy noise");
+    let spread=(noise.iter().map(|value|value*value).sum::<f64>()/noise.len() as f64).sqrt();
+    assert!((spread/scale-1.0).abs()<0.2,"copy noise std {spread} against {scale}");
     let hazard=1.0/(1.0+facts.mean);
     assert!(floats(&new["denoiser.chain_circuit.stop"]).iter().all(|value|(value-(hazard/(1.0-hazard)).ln()).abs()<1e-6));
     // ω_s = σ(raw) starts at S1's 10⁻⁶ in both families (App. B.2).

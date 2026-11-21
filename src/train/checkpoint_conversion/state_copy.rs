@@ -22,8 +22,12 @@ pub(crate) fn split_transition(log:&[f64],states:usize,copies:usize)->Vec<f64> {
 }
 
 /// A leaf projection `[H,S]` (row-major) → `[H,S·f]`: each copy's column is the stored column plus
-/// `noise` `[H,S·f]`, the current initialiser's draw, which breaks the copies' symmetry (copies
-/// with equal columns would get equal flows and gradients forever).
+/// `noise` `[H,S·f]`, its own Normal draw, which breaks the copies' symmetry (copies with equal
+/// columns get equal flows and gradients forever). The converter draws the noise at the size of
+/// one AdamW step of these weights, the network's peak rate η (plan §B4, review item 8): the law
+/// moves no more than one training update moves it, and any nonzero difference breaks the
+/// exchangeability. The plan's earlier Normal(0, 0.02) is 0.39 of the stored columns' RMS and
+/// moves the stored slot law materially (`copy_noise_moves_the_stored_slot_law`).
 pub(crate) fn split_projection(weight:&[f64],states:usize,copies:usize,noise:&[f64])->Vec<f64> {
     weight.chunks(states).zip(noise.chunks(states*copies)).flat_map(|(row,noise)|
         row.iter().flat_map(move |&value|std::iter::repeat_n(value,copies)).zip(noise).map(|(value,noise)|value+noise)).collect()

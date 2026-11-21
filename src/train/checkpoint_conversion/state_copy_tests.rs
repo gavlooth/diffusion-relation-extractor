@@ -41,12 +41,13 @@ fn slot_law(initial:&[f64],transition:&[f64],projections:&[Vec<f64>],embeddings:
         scores.iter().map(|score|(score-maximum).exp()/total).collect::<Vec<_>>()
     }).collect::<Vec<_>>()).collect::<Vec<_>>();
     let leaf=|field:usize,z:usize,v:usize|leaves[field][z][v];
+    let weights=gated.iter().map(|value|value.exp()).collect::<Vec<_>>();
     let mut law=Vec::new();
     for code in 0..count.pow(5) {
         let values=(0..5).map(|field|code/count.pow(field as u32)%count).collect::<Vec<_>>();
         let mut forward=(0..states).map(|z|initial[z].exp()*leaf(0,z,values[0])).collect::<Vec<_>>();
         for field in 1..5 {
-            forward=(0..states).map(|next|(0..states).map(|z|forward[z]*gated[z*states+next].exp()).sum::<f64>()*leaf(field,next,values[field])).collect();
+            forward=(0..states).map(|next|(0..states).map(|z|forward[z]*weights[z*states+next]).sum::<f64>()*leaf(field,next,values[field])).collect();
         }
         law.push(forward.iter().sum());
     }
@@ -77,7 +78,7 @@ fn state_copy_keeps_the_stored_law_and_the_grid_meaning() {
         assert!((row.iter().map(|value|value.exp()).sum::<f64>()-1.0).abs()<1e-12);
     }
     assert!((split_initial(&initial,copies).iter().map(|value|value.exp()).sum::<f64>()-1.0).abs()<1e-12);
-    // The initialiser's draw is added per copy and breaks the copies' symmetry.
+    // The copy noise is added per copy and breaks the copies' symmetry.
     let noise=(0..HIDDEN*stored*copies).map(|_|random.next()*0.01).collect::<Vec<_>>();
     let widened=split_projection(&projections[0],stored,copies,&noise);
     for h in 0..HIDDEN {for z in 0..stored {for a in 0..copies {
@@ -89,7 +90,7 @@ fn state_copy_keeps_the_stored_law_and_the_grid_meaning() {
 /// T18 on the real bundle: the converted bundle's chain at zero gates against the stored one's
 /// within-slot chain at zero root deltas, both read from their weight files: ρ and W exactly the
 /// state copy, and the slot law of value embeddings drawn at unit scale (two values per field,
-/// 32 tuples) within the shift of the projection columns' initialiser draw (total variation
+/// 32 tuples) within the shift of the projection columns' copy noise (total variation
 /// reported). DRE_STORED_BUNDLE, DRE_CONVERTED_BUNDLE.
 #[test]
 #[ignore="reads a real stored bundle and its conversion"]
@@ -125,4 +126,49 @@ fn real_conversion_keeps_the_stored_slot_law() {
     eprintln!("{}",serde_json::json!({"kind":"real_conversion_slot_law","stored_states":old_states,"states":states,"copies":copies,
         "initial_max_error":initial_error,"transition_max_error":transition_error,"projection_max_shift":projection_shift,
         "slot_law_total_variation":distances}));
+}
+
+/// Measurement of item 8 on a real stored bundle (DRE_STORED_BUNDLE): the slot law of the stored
+/// chain against its state copy with Normal(0, σ) noise on the copies' projection columns, for the
+/// former initialiser draw 0.01/√H, the conversion's η (network peak learning rate) and the plan's
+/// 0.02. Value embeddings at unit RMS per element (two values per field, 32 tuples, three draws); reported:
+/// total variation, KL(stored ‖ copy) and the largest |Δ log P| over tuples, in nats.
+#[test]
+#[ignore="reads a real stored bundle"]
+fn copy_noise_moves_the_stored_slot_law() {
+    use burn::store::{bridge,burn_pack::Reader};
+    let dir=std::path::PathBuf::from(std::env::var("DRE_STORED_BUNDLE").expect("DRE_STORED_BUNDLE names a bundle"));
+    let stored:std::collections::BTreeMap<String,Vec<f64>>=Reader::from_file_exact(dir.join(crate::train::checkpoint_bundle::WEIGHTS_FILE)).unwrap()
+        .into_tensors().unwrap().into_iter().filter(|tensor|super::super::SPLIT_PARAMETERS.iter().any(|(old,_,_)|tensor.name==*old))
+        .map(|tensor|(tensor.name.clone(),bridge::to_data(&tensor).unwrap().iter::<f64>().collect())).collect();
+    let [(initial_name,_,_),(transition_name,_,_),projection_names@..]=super::super::SPLIT_PARAMETERS;
+    let old_states=stored[initial_name].len();
+    let copies=1024/old_states;
+    let projections=projection_names.iter().map(|(old,_,_)|stored[*old].clone()).collect::<Vec<_>>();
+    let hidden=projections[0].len()/old_states;
+    let column_rms=(projections.iter().flatten().map(|value|value*value).sum::<f64>()/(5*projections[0].len()) as f64).sqrt();
+    let (initial,transition)=(split_initial(&stored[initial_name],copies),split_transition(&stored[transition_name],old_states,copies));
+    let mut random=Random(8);
+    let mut normal=||{let (u,v)=(random.next()+0.5,random.next()+0.5);(-2.0*(1.0-u).ln()).sqrt()*(std::f64::consts::TAU*v).cos()};
+    let embeddings=(0..3).map(|_|(0..2*hidden).map(|_|normal()).collect::<Vec<_>>()).collect::<Vec<_>>();
+    let laws=embeddings.iter().map(|embeddings|slot_law(&stored[initial_name],&stored[transition_name],&projections,embeddings,&[0.0],old_states))
+        .collect::<Vec<_>>();
+    let mut rows=Vec::new();
+    for (label,std) in [("former_initialiser",0.01/(hidden as f64).sqrt()),("conversion",crate::config::OptimizerConfig::new().learning_rate),("plan",0.02)] {
+        let copied=projections.iter().map(|weight|{
+            let noise=(0..weight.len()*copies).map(|_|std*normal()).collect::<Vec<_>>();
+            split_projection(weight,old_states,copies,&noise)
+        }).collect::<Vec<_>>();
+        let (mut variation,mut divergence,mut largest)=(Vec::new(),Vec::new(),0.0f64);
+        for (embeddings,old) in embeddings.iter().zip(&laws) {
+            let new=slot_law(&initial,&transition,&copied,embeddings,&[0.0],old_states*copies);
+            variation.push(old.iter().zip(&new).map(|(a,b)|(a-b).abs()).sum::<f64>()/2.0);
+            divergence.push(old.iter().zip(&new).map(|(a,b)|a*(a/b).ln()).sum::<f64>());
+            largest=old.iter().zip(&new).map(|(a,b)|(a.ln()-b.ln()).abs()).fold(largest,f64::max);
+        }
+        rows.push(serde_json::json!({"noise":label,"std":std,"std_over_column_rms":std/column_rms,"total_variation":variation,
+            "kl_nats":divergence,"max_abs_log_p_nats":largest}));
+    }
+    eprintln!("{}",serde_json::json!({"kind":"copy_noise_slot_law","stored_states":old_states,"copies":copies,"hidden":hidden,
+        "column_rms":column_rms,"rows":rows}));
 }
