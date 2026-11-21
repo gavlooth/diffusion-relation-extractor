@@ -328,7 +328,8 @@ fn stored_soft_mask_bundle_converts_by_state_copying_and_loads_strictly() {
     let source_hash=checksum(&source.join(MANIFEST_FILE)).unwrap();
     let target=root.0.join("converted");
     let facts=MeanFacts{mean:3.0,documents:5,source:"fixture".into()};
-    let report=convert_with_mean_facts(&source,&target,&facts).unwrap();
+    let report=convert_with_mean_facts(&source,&target,&facts,20261121).unwrap();
+    assert_eq!(report["seed"],json!(20261121));
     assert_eq!(checksum(&source.join(MANIFEST_FILE)).unwrap(),source_hash,"the source is unchanged");
     assert_eq!(closed_bundle(&source).unwrap(),original);
     let native=super::super::checkpoint_bundle::load_bundle(&target,&Device::ndarray()).unwrap();
@@ -414,7 +415,24 @@ fn stored_soft_mask_bundle_converts_by_state_copying_and_loads_strictly() {
             assert_eq!(checksum(&target.join(&file.file)).unwrap(),file.sha256,"{} copied unchanged",file.file);
         }
     }
-    assert!(convert_with_mean_facts(&target,&root.0.join("again"),&facts).is_err(),"a converted bundle is not a stored form");
+    assert!(convert_with_mean_facts(&target,&root.0.join("again"),&facts,20261121).is_err(),"a converted bundle is not a stored form");
+}
+
+/// The same source and seed give the same bundle byte for byte. The CPU backend's random stream is
+/// one per process, so run this test on its own (by name) for the comparison to hold.
+#[test]
+fn the_same_seed_converts_to_the_same_bytes() {
+    let root=Root::new();
+    let source=stored_soft_mask(&root.0);
+    let facts=MeanFacts{mean:3.0,documents:5,source:"fixture".into()};
+    let (first,second)=(root.0.join("first"),root.0.join("second"));
+    convert_with_mean_facts(&source,&first,&facts,7).unwrap();
+    convert_with_mean_facts(&source,&second,&facts,7).unwrap();
+    let files=|dir:&Path|{let mut names=std::fs::read_dir(dir).unwrap().map(|entry|entry.unwrap().file_name()).collect::<Vec<_>>();names.sort();names};
+    assert_eq!(files(&first),files(&second));
+    for name in files(&first) {
+        assert!(std::fs::read(first.join(&name)).unwrap()==std::fs::read(second.join(&name)).unwrap(),"{name:?} differs");
+    }
 }
 
 /// Measurement on a real stored bundle (DRE_SOURCE_WEIGHTS = its model file): the stored query

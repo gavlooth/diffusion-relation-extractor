@@ -66,13 +66,14 @@ pub struct MeanFacts {pub mean:f64,pub documents:usize,pub source:String}
 
 /// Copy a stored soft-mask-b bundle (model v13) into the faithful chain head in a new directory,
 /// measuring the mean fact count of the exhaustive training documents under `prepared_root` for
-/// the fresh stop weights.
-pub fn convert_to_faithful(source:&Path,target:&Path,prepared_root:&Path)->Result<Value,BundleError> {
+/// the fresh stop weights. `seed` fixes every draw (fresh initialisation, copy noise, new
+/// parameter IDs), so the same source and seed give the same bundle byte for byte.
+pub fn convert_to_faithful(source:&Path,target:&Path,prepared_root:&Path,seed:u64)->Result<Value,BundleError> {
     let original=closed_bundle(source)?;
     let (config,_)=converted_config(source,&original)?;
     let (_,tokenizer)=super::super::checkpoint_bundle::load_bundle_tokenizer(source,&config,&original)?;
     let (mean,documents)=super::super::production_checkpoint::mean_exhaustive_facts(&config,prepared_root,&tokenizer).map_err(invalid)?;
-    convert_with_mean_facts(source,target,&MeanFacts{mean,documents,source:prepared_root.display().to_string()})
+    convert_with_mean_facts(source,target,&MeanFacts{mean,documents,source:prepared_root.display().to_string()},seed)
 }
 
 /// The conversion with a given mean fact count:
@@ -87,7 +88,7 @@ pub fn convert_to_faithful(source:&Path,target:&Path,prepared_root:&Path)->Resul
 ///   stored step.
 /// Every other weight, moment, local clock, resume value and member is copied byte for byte;
 /// the source is unchanged; the output loads strictly.
-pub(crate) fn convert_with_mean_facts(source:&Path,target:&Path,facts:&MeanFacts)->Result<Value,BundleError> {
+pub(crate) fn convert_with_mean_facts(source:&Path,target:&Path,facts:&MeanFacts,seed:u64)->Result<Value,BundleError> {
     use super::super::production_checkpoint::{OPTIMIZER_INVENTORY_FILE,RESUME_FILE};
     use super::super::production_circuit_optimizer::{CIRCUIT_MOMENTUM_FILE,CircuitMomentum};
     if !facts.mean.is_finite()||facts.mean<0.0||facts.documents==0 {return Err(invalid("mean fact count must be finite, nonnegative and measured"));}
@@ -101,6 +102,8 @@ pub(crate) fn convert_with_mean_facts(source:&Path,target:&Path,facts:&MeanFacts
     let old=reader.into_tensors().map_err(weights_error)?;
     let parameters=parameter_map(&old)?;
     let device=burn::prelude::Device::ndarray();
+    // The CPU backend's one random stream: the fresh initialisation and the copy noise draw from it.
+    device.seed(seed);
     let expected=config.init(&device).map_err(|error|BundleError::Config(error.to_string()))?.collect(None,None,false);
     let native=|name:&str|expected.iter().find(|tensor|tensor.name==name).ok_or_else(||invalid(format!("current model has no {name}")));
     let values=|tensor:&Tensor|->Result<Vec<f64>,BundleError> {Ok(bridge::to_data(tensor).map_err(weights_error)?.iter::<f64>().collect())};
@@ -115,7 +118,8 @@ pub(crate) fn convert_with_mean_facts(source:&Path,target:&Path,facts:&MeanFacts
         return Err(invalid("the stored gate grid does not map onto the current gate groups"));
     }
     let mut used:BTreeSet<_>=parameters.keys().copied().collect();
-    let mut fresh_id=||loop {let id=ParamId::new().val();if used.insert(id) {break id;}};
+    let mut ids=<rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(seed);
+    let mut fresh_id=||loop {let id=rand::Rng::random::<u64>(&mut ids);if used.insert(id) {break id;}};
     let (mut tensors,mut removed,mut gone)=(Vec::with_capacity(expected.len()),Vec::new(),BTreeSet::new());
     let (mut moved,mut split,mut added,mut retained)=(Vec::new(),Vec::new(),Vec::new(),0usize);
     for tensor in &old {
@@ -205,7 +209,7 @@ pub(crate) fn convert_with_mean_facts(source:&Path,target:&Path,facts:&MeanFacts
     write_pack(&temporary.0.join(OPTIMIZER_FILE),moments,paths,moment_scalars)?;
     super::super::production_checkpoint::write_optimizer_inventory(&temporary.0)?;
     CircuitMomentum::zeros(states,&device).save(&temporary.0).map_err(invalid)?;
-    let report=json!({"format":FAITHFUL_CONVERSION_FORMAT,"source_form":STORED_MODEL,"source_manifest_sha256":source_hash,
+    let report=json!({"format":FAITHFUL_CONVERSION_FORMAT,"seed":seed,"source_form":STORED_MODEL,"source_manifest_sha256":source_hash,
         "source_files":original.files,"optimizer_steps":original.optimizer_steps,"resume_next_step":resume.next_step,
         "retained_tensors":retained,"removed_parameters":removed,"removed_members":[STORED_COUNT_NETWORK_FILE],
         "moved_parameters":moved,"copied_parameters":split,
