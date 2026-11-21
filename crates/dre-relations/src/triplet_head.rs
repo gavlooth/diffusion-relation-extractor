@@ -43,14 +43,16 @@ pub struct TripletDenoiserConfig {
     #[config(default = 1.0)] pub mean_facts: f64,
 }
 /// Initial S1 Eq.(3) scalars (ω_s, ω_a, ω_b) per family (relation, endpoint), design §B1.
-/// ω_s = 0.5, the midpoint from which Adam moves either way; it departs from S1's 1e-6
-/// (`transparency_head.py:23–33`, init_scale 0 through logit with eps 1e-6), which assumes
-/// ~10⁵ steps at rate 1e-2 to travel the 13.8 logits; this run has ~2,000 left (2026-11-20).
+/// ω_s = 10⁻⁶: S1 App. B.2 "the scale value, s, is initialized close to 0 at the start (slightly
+/// larger due to the sigmoid reparameterization ...). This ensures that the model only adds
+/// SM-feedback if it learns that this is optimal"; the number is S1's code
+/// (`transparency_head.py:23–33`, init_scale 0 through the logit with eps 10⁻⁶). The converter
+/// writes it into a converted bundle (plan §B4).
 /// ω_a = −10/LB, ω_b = LB/2 by S1 App. B.2's rule, LB the 5% quantile of −H of the first-pass
 /// soft masks, measured per family at the converted start-7992 (one-update probe at step 7993,
 /// `soft_mask_entropy_bound`, 2026-11-20): relation LB = −3.3 (50 fields), endpoint LB = −1.8
 /// (204 fields); S1's GPT-2 value was LB = −1.5.
-pub const SOFT_MASK_INITIAL:[[f64;3];2]=[[0.5,10.0/3.3,-1.65],[0.5,10.0/1.8,-0.9]];
+pub const SOFT_MASK_INITIAL:[[f64;3];2]=[[1e-6,10.0/3.3,-1.65],[1e-6,10.0/1.8,-0.9]];
 impl TripletDenoiserConfig {
     pub fn query_count(tokens:usize)->usize {256usize.max(tokens.div_ceil(2)).next_power_of_two()}
     pub fn init(&self, device:&Device)->TripletDenoiser {

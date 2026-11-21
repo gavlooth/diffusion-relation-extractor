@@ -40,11 +40,12 @@ pub(crate) const SPLIT_PARAMETERS: [(&str,&str,Split);7] = [
     ("denoiser.joint_circuit.endpoints.2.weight","denoiser.chain_circuit.endpoint_projection.2.weight",Split::Projection),
     ("denoiser.joint_circuit.endpoints.3.weight","denoiser.chain_circuit.endpoint_projection.3.weight",Split::Projection)];
 /// Parameters taken from the current model's initialisation: the stop weights (at the hazard of
-/// the measured mean count), the stop and initial gates (zero), and the soft-evidence strength κ
-/// (0, decision 3); each with a new parameter ID and zero Adam state.
-pub(crate) const FRESH_PARAMETERS: [&str;7] = ["denoiser.chain_circuit.stop","denoiser.chain_circuit.stop_initial",
+/// the measured mean count), the stop and initial gates (zero), the soft-evidence strength κ
+/// (0, decision 3) and the soft-mask amplitude ω_s of both families (S1 App. B.2 "initialized
+/// close to 0", `SOFT_MASK_INITIAL`); each with a new parameter ID and zero Adam state.
+pub(crate) const FRESH_PARAMETERS: [&str;9] = ["denoiser.chain_circuit.stop","denoiser.chain_circuit.stop_initial",
     "denoiser.gate_head.stop.weight","denoiser.gate_head.stop.bias","denoiser.gate_head.initial.weight",
-    "denoiser.gate_head.initial.bias","denoiser.soft_evidence"];
+    "denoiser.gate_head.initial.bias","denoiser.soft_evidence","denoiser.soft_mask_relation.0","denoiser.soft_mask_endpoint.0"];
 /// Config sections whose keys follow the current defaults: keys the current model lacks go, keys
 /// the stored form lacks come at their defaults.
 const CONFIG_SECTIONS: [&str;4] = ["train","train.optimizer","guidance","denoiser"];

@@ -484,6 +484,7 @@ impl ChainCall {
   - s(z) and s₀ from the exhaustive training documents: s = 1/(1 + mean C), the maximum-likelihood constant hazard of a geometric law (PROVEN), so no hand-set number;
   - the stop-gate output weights at zero (gates = 1);
   - κ = 0;
+  - the soft-mask amplitude ω_s of both families at 10⁻⁶: READ S1 App. B.2 "the scale value, s, is initialized close to 0 at the start (slightly larger due to the sigmoid reparameterization)", so that "the model only adds SM-feedback if it learns that this is optimal"; the number is S1's code (`transparency_head.py:23–33`, init_scale 0 through the logit with eps 10⁻⁶). FAITHFUL (review item 12, 2026-11-21: the earlier 0.5 had only a run-length reason);
   - optimiser moments for new parameters and for the gate group; Eq.(9) momentum buffers at zero.
 - **Dropped:** `root_input`, `root_output`, `root_prior`, the count network, the evidence-mask constants, the coverage and duplicate parts, the evidence head (if C11 drops it), the relation EMPTY row of the head's output.
 - **Warming the new circuit:** the circuit-first phase (§A3.4), network and gates frozen, until validation Eq.(7) stops falling; then joint.
