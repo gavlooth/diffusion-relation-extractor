@@ -92,7 +92,7 @@ function makeRun(trainer: Record<string, unknown>, tests: Record<string, unknown
   writeFileSync(join(dir, 'run.json'), JSON.stringify({
     lock: join(dir, 'runner.lock'), source, binaries: join(dir, 'binaries.sha256'),
     prod_train: join(bin, 'prod_train'), library_tests: join(bin, 'library-tests'), options: join(dir, 'options.json'),
-    first_step: 100, updates_per_piece: 2, retry_pause_seconds: 1, lock_wait_report_seconds: 1,
+    first_step: 100, updates_per_piece: 2, retry_pause_seconds: 1, lock_wait_report_seconds: 1, frozen_step_report_seconds: 2,
     validation: { documents: [1, 2], piece_documents: [1], full_every: 2, slot_seconds: 30, setup_seconds: 1, hold_seconds: 1000,
       block_steps: 8, trajectories: 1, bootstrap_samples: 10, bootstrap_seed: 1 } }));
   return dir;
@@ -149,6 +149,14 @@ describe('joint_run driver', () => {
     expect(events(dir).filter(e => e.kind === 'piece_state_failure').map(e => e.step)).toEqual([101]);
     expect(events(dir).filter(e => e.kind === 'piece_queued').length).toBe(1);
   });
+
+  test('a piece whose step does not move for frozen_step_report_seconds is logged', () => {
+    const dir = makeRun({ update_ms: 4500 });
+    expect(driver(dir, 'piece', '--updates', '1').exitCode).toBe(0);
+    const frozen = events(dir).filter(e => e.kind === 'step_frozen');
+    expect(frozen.length).toBeGreaterThan(0);
+    expect(frozen.every(e => e.step === 100 && e.seconds >= 2)).toBe(true);
+  }, 30_000);
 
   test('a step\'s documents run in one lock hold, each with its own timer; a timeout is retried with twice the time; failures are recorded and the summary is incomplete', async () => {
     const dir = makeRun({}, { 102: { 1: { sleep: 3 }, 2: { code: 101 }, 3: { missing: true }, 4: { zero_tests: true } } });

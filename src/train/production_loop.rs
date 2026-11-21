@@ -272,17 +272,27 @@ pub(crate) fn enter_phase(train:&mut crate::config::TrainConfig,momentum:&mut Ci
 /// run can see the retry, the skip and training going on; unset in a run.
 pub const FAIL_FIRST_BATCH_AT_STEP:&str="DRE_FAIL_FIRST_BATCH_AT_STEP";
 
+/// Batches skipped at one step, of any kinds, after which the next failing batch at that step stops
+/// the trainer: the step is frozen whatever the reasons (run review 3, item 4).
+pub const SKIPS_PER_STEP:usize=3;
+
 /// Records a batch that failed on every attempt as skipped: training goes on at the same step with
 /// the next batch. A skip is for one batch. When another batch at the same step (no update between)
 /// was skipped with the same failure kind, and that kind is not about one document of the batch
 /// (`FailureKind::names_one_document`; the dry-run hook's injected kind neither), the cause is the
-/// model's state: every later batch would fail and be skipped while the step stays put. Then nothing
+/// model's state: every later batch would fail and be skipped while the step stays put. The same
+/// holds once `SKIPS_PER_STEP` batches were skipped at the step, whatever their kinds. Then nothing
 /// is recorded and the trainer stops with the reason (exit 79), leaving `latest` as it was.
 fn skip_batch(skipped:&mut Vec<Value>,step:usize,hash:&str,reason:&str,documents:usize)->Result<(),String>{
     let kind=FailureKind::of(reason);
+    let at_step=skipped.iter().rev().take_while(|skip|skip["step"].as_u64()==Some(step as u64)).collect::<Vec<_>>();
+    if at_step.len()>=SKIPS_PER_STEP {
+        return Err(format!("{} step {step} did not move through {} skipped batches (kinds {}), and batch {hash} fails too: {reason}",
+            super::production_recovery::STATE_FAILURE_PREFIX,at_step.len(),
+            at_step.iter().rev().map(|skip|skip["kind"].as_str().unwrap_or("unrecorded")).collect::<Vec<_>>().join(", ")));
+    }
     if kind!=FailureKind::Injected&&!kind.names_one_document(){
-        let alike=skipped.iter().rev().take_while(|skip|skip["step"].as_u64()==Some(step as u64))
-            .find(|skip|skip["batch"].as_str()!=Some(hash)&&skip["kind"]==json!(kind));
+        let alike=at_step.iter().find(|skip|skip["batch"].as_str()!=Some(hash)&&skip["kind"]==json!(kind));
         if let Some(earlier)=alike {
             return Err(format!("{} batch {hash} fails at step {step} with the kind {} as the skipped batch {} did: {reason}",
                 super::production_recovery::STATE_FAILURE_PREFIX,json!(kind),earlier["batch"].as_str().unwrap_or("?")));
@@ -306,12 +316,27 @@ fn batches_failing_alike_stop_unless_the_kind_names_one_document_cpu(){
     // update in between and the same batch again (a restart).
     let dropped=|id:&str|FailureKind::DroppedFact.error(format_args!("alignment draw placed 1 of the 2 labelled facts of partial document {id}"));
     let mut skipped=Vec::new();
-    for (step,batch,reason) in [(7,"a",dropped("1071550")),(7,"b",dropped("106950-1")),(7,"c",dropped("13486213")),
-        (7,"d",FailureKind::Packing.error("document 3 has no slot in row 1")),(8,"e",other.into()),(9,"f",other.into()),(9,"f",other.into())] {
+    for (step,batch,reason) in [(7,"a",dropped("1071550")),(7,"b",dropped("106950-1")),
+        (7,"c",FailureKind::Packing.error("document 3 has no slot in row 1")),(8,"d",dropped("13486213")),(8,"e",other.into()),
+        (9,"f",other.into()),(9,"f",other.into())] {
         skip_batch(&mut skipped,step,batch,&reason,10).unwrap();
     }
     assert_eq!(skipped.iter().map(|skip|skip["kind"].as_str().unwrap()).collect::<Vec<_>>(),
-        ["dropped_fact","dropped_fact","dropped_fact","packing","other","other","other"]);
+        ["dropped_fact","dropped_fact","packing","dropped_fact","other","other","other"]);
+}
+#[cfg(test)]
+#[test]
+fn a_fourth_failing_batch_at_one_step_stops_whatever_the_kinds_cpu(){
+    let dropped=|id:&str|FailureKind::DroppedFact.error(format_args!("alignment draw placed 1 of the 2 labelled facts of partial document {id}"));
+    let mut skipped=Vec::new();
+    for (batch,reason) in [("a",dropped("1")),("b",FailureKind::Packing.error("document 3 has no slot in row 1")),("c",dropped("2"))] {
+        skip_batch(&mut skipped,7,batch,&reason,10).unwrap();
+    }
+    let error=skip_batch(&mut skipped,7,"d",&dropped("3"),10).unwrap_err();
+    assert!(error.starts_with(super::production_recovery::STATE_FAILURE_PREFIX)
+        &&error.contains("step 7 did not move through 3 skipped batches (kinds dropped_fact, packing, dropped_fact)"),"{error}");
+    assert_eq!(skipped.len(),3);
+    skip_batch(&mut skipped,8,"d",&dropped("3"),10).unwrap();
 }
 #[cfg(test)]
 #[test]

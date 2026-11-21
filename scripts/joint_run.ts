@@ -67,6 +67,7 @@ type Settings = {
   updates_per_piece: number;    // the grid's spacing
   retry_pause_seconds: number;  // pause before a failed piece is retried
   lock_wait_report_seconds: number;
+  frozen_step_report_seconds: number; // a piece's step unchanged this long after the grant is logged (step_frozen)
   validation: {
     documents: number[];        // the fixed set (cohort indices)
     piece_documents: number[];  // validated after every piece
@@ -166,8 +167,9 @@ const nextGridStep = (step: number) => settings.first_step + settings.updates_pe
 // One child under the lock: `flock -F` execs `sh`, which marks the lock grant in `started` and execs
 // the child, so the child's own process holds the lock and `child.kill` reaches it. The driver's
 // timer runs from the grant: past `limitSeconds` it sends SIGTERM, then SIGKILL. A STOP file sends
-// SIGTERM once (the trainer saves after its update; a validation slot is read-only).
-async function underLock(argv: string[], env: Record<string, string>, logPath: string, limitSeconds?: number) {
+// SIGTERM once (the trainer saves after its update; a validation slot is read-only). `granted` runs
+// every second after the grant.
+async function underLock(argv: string[], env: Record<string, string>, logPath: string, limitSeconds?: number, granted?: () => void) {
   const out = openSync(logPath, 'a');
   const started = `${logPath}.started`;
   rmSync(started, { force: true });
@@ -186,6 +188,7 @@ async function underLock(argv: string[], env: Record<string, string>, logPath: s
       log({ kind: 'lock_wait', log: logPath, waited_seconds: Math.round((Date.now() - began) / 1000), lock: settings.lock });
       reportAt += settings.lock_wait_report_seconds;
     }
+    if (grantedAt !== undefined) granted?.();
     if (grantedAt !== undefined && limitSeconds !== undefined && !timedOut && (Date.now() - grantedAt) / 1000 >= limitSeconds) {
       timedOut = true; child.kill('SIGTERM');
       setTimeout(() => child.kill('SIGKILL'), KILL_AFTER_SECONDS * 1000).unref();
@@ -245,9 +248,22 @@ async function piece(target: number) {
   const logPath = join(runDir, 'pieces', `${start}-${target}.log`);
   const from = existsSync(logPath) ? statSync(logPath).size : 0;
   log({ kind: 'piece_queued', start, target });
+  // A step that has not moved for `frozen_step_report_seconds` of trainer time is logged, then again
+  // after each further such time.
+  let step = start; let movedAt: number | undefined;
+  const watchStep = () => {
+    let now: number;
+    try { now = latestStep(); } catch { return; } // `latest` is being replaced
+    if (movedAt === undefined || now !== step) { step = now; movedAt = Date.now(); return; }
+    const seconds = (Date.now() - movedAt) / 1000;
+    if (seconds < settings.frozen_step_report_seconds) return;
+    log({ kind: 'step_frozen', step, seconds: Math.round(seconds), target, log: logPath,
+      message: `step ${step} has not moved for ${Math.round(seconds)} s of this piece; see ${logPath}` });
+    movedAt = Date.now();
+  };
   const { code, stopped, seconds, lockWaitSeconds } = await underLock(['taskset', '-c', FAST_CORES, settings.prod_train,
     '--config', settings.options, '--stop-at-step', String(target)],
-    { ...GPU_ENV, RUST_MIN_STACK: '16777216', RUST_BACKTRACE: '1' }, logPath);
+    { ...GPU_ENV, RUST_MIN_STACK: '16777216', RUST_BACKTRACE: '1' }, logPath, undefined, watchStep);
   const reached = latestStep();
   const skipped = skippedBatches().slice(skippedBefore);
   const failure = code !== 0 && !stopped ? failureLine(logPath, from) : undefined;
