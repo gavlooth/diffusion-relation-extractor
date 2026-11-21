@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::Duration;
 use diffusion_relation_extractor::train::production_loop::{ProductionOptions, prepare_production_data, production_train};
 use diffusion_relation_extractor::train::production_recovery::{RecoveryJournal, JOURNAL_FILE, RECOVERABLE_EXIT, UNRECORDED_EXIT,
-    install_cuda_failure_hook,is_fatal_cuda_error,record_cuda_failure};
+    STATE_FAILURE_EXIT,STATE_FAILURE_PREFIX,install_cuda_failure_hook,is_fatal_cuda_error,record_cuda_failure};
 use diffusion_relation_extractor::train::production_checkpoint::INVALID_PROBABILITY_OUTPUT;
 
 const SIGINT: i32 = 2;
@@ -130,7 +130,8 @@ fn preserve_cuda_failure(output:&Path,reason:&str,failed_process:u32) {
 }
 
 fn training_failure_exit(error:&str)->u8 {
-    if error.starts_with(INVALID_PROBABILITY_OUTPUT)||is_fatal_cuda_error(error) {
+    if error.starts_with(STATE_FAILURE_PREFIX) {STATE_FAILURE_EXIT as u8}
+    else if error.starts_with(INVALID_PROBABILITY_OUTPUT)||is_fatal_cuda_error(error) {
         UNRECORDED_EXIT as u8
     } else {1}
 }

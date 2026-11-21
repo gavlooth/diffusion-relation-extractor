@@ -253,6 +253,41 @@ fn write_phase_value(state:&SharedPhaseLog,value:impl Serialize)->Result<(),Stri
 fn post_update_validation(stopping:bool,throughput_only:bool,last:bool,step:usize,interval:usize)->Option<bool>{
     if stopping {None}else{Some(!throughput_only&&(last||step%interval==0))}
 }
+
+/// Environment variable naming a step whose first drawn batch fails on every attempt, so a dry
+/// run can see the retry, the skip and training going on; unset in a run.
+pub const FAIL_FIRST_BATCH_AT_STEP:&str="DRE_FAIL_FIRST_BATCH_AT_STEP";
+
+/// A skip is for one batch. When the batch after a skipped one, with no update between (the same
+/// step), fails with the same reason, numbers aside, the cause is not the batch but the model's
+/// state: every later batch would fail and be skipped while the step stays put. That stops the
+/// trainer with the reason instead.
+fn repeated_failure(skipped:&[Value],step:usize,hash:&str,reason:&str)->Result<(),String>{
+    let class=|text:&str|text.chars().map(|c|if c.is_ascii_digit(){'#'}else{c}).collect::<String>();
+    match skipped.last() {
+        Some(last) if last["step"].as_u64()==Some(step as u64)&&last["batch"].as_str()!=Some(hash)
+            &&last["reason"].as_str().is_some_and(|previous|class(previous)==class(reason))=>
+            Err(format!("{} batch {hash} fails at step {step} as the skipped batch {} did: {reason}",
+                super::production_recovery::STATE_FAILURE_PREFIX,last["batch"].as_str().unwrap_or("?"))),
+        _=>Ok(()),
+    }
+}
+#[cfg(test)]
+#[test]
+fn one_failing_batch_is_skipped_and_the_next_failing_alike_stops_cpu(){
+    let skip=|step:usize,batch:&str,reason:&str|json!({"step":step,"batch":batch,"reason":reason});
+    let reason="non-finite chain Eq.(9) update at row 12";
+    // One bad batch: nothing skipped before it, so it is retried and skipped and training goes on.
+    assert!(repeated_failure(&[],7,"a",reason).is_ok());
+    let skipped=[skip(7,"a",reason)];
+    // The next batch at the same step failing alike (numbers aside) stops.
+    let error=repeated_failure(&skipped,7,"b","non-finite chain Eq.(9) update at row 3").unwrap_err();
+    assert!(error.starts_with(super::production_recovery::STATE_FAILURE_PREFIX),"{error}");
+    // A different reason, an update in between, or the same batch again (a restart) is a batch matter.
+    assert!(repeated_failure(&skipped,7,"b","alignment draw placed 1 of the 2 labelled facts").is_ok());
+    assert!(repeated_failure(&skipped,8,"b",reason).is_ok());
+    assert!(repeated_failure(&skipped,7,"a",reason).is_ok());
+}
 #[cfg(test)]
 #[test]
 fn stop_at_evaluation_boundary_saves_without_validation(){
@@ -457,6 +492,9 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         "steps":dre_relations::triplet_head::TRIPLET_STEPS,"reverse":crate::config::REVERSE_POLICY,"phase_file":phase_path,
         "phase_sync":options.profile_phase_sync,"readback_count_unit":"wrapped logical host download calls"}))?;
     let started=Instant::now();let elapsed_before=state.elapsed_seconds;let mut checkpoint=Instant::now();
+    let fail_at_step=std::env::var(FAIL_FIRST_BATCH_AT_STEP).ok().map(|value|value.parse::<usize>()
+        .map_err(|error|format!("{FAIL_FIRST_BATCH_AT_STEP}={value}: {error}"))).transpose()?;
+    let mut failing_batch=None::<String>;
     'updates: while (options.train_indefinitely||state.next_step<state.total_steps)
         &&stop_at_step.is_none_or(|target|state.next_step<target)&&!STOP.load(Ordering::Relaxed){
         let step_started=Instant::now();let step=state.next_step;
@@ -472,6 +510,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
             for example in &mut examples {input.attach(example,&config)?;}
         }
         let hash=super::production_recovery::batch_identity(&examples);
+        if fail_at_step==Some(step)&&failing_batch.is_none(){failing_batch=Some(hash.clone());}
         if state.failed_batch.as_ref().is_some_and(|failed|failed!=&hash){return Err("pending numeric retry drew a different logical batch".into());}
         let planning_phase=profile::phase("planning",||device.clone());
         let planned=triplet_plans(&examples,&limits)?;
@@ -536,6 +575,9 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                 (grads,norm,unclipped_norm,group_norms)};
             // The gate head, soft-mask scalars and κ stay out of the clip, so their norm is checked too:
             // a non-finite gradient there never reaches AdamW or a save.
+            if objective_failure.is_none()&&failing_batch.as_ref()==Some(&hash)&&fail_at_step==Some(step){
+                objective_failure=Some(format!("injected failure of the first batch at step {step} ({FAIL_FIRST_BATCH_AT_STEP})"));
+            }
             if objective_failure.is_none()&&norm.is_finite()&&unclipped_norm.is_finite()&&loss.is_finite(){
                 // Eq.(9): add this update to the pending sums; at the phase's threshold, step with
                 // the momentum-corrected per-sequence flows and reach. A refused step leaves the
@@ -558,6 +600,12 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
             super::production_gradient::report_nonfinite_gradients(&model,&grads);
             state.nonfinite_gradient_failures+=1;
             let reason=objective_failure.unwrap_or_else(||format!("non-finite triplet update loss={loss} gradient_norm={norm} unclipped_gradient_norm={unclipped_norm}"));
+            // Before any save: a stop for the model's state leaves `latest` as the last skip wrote it.
+            if let Err(error)=repeated_failure(&state.skipped_batches,step,&hash,&reason){
+                log(&mut metrics,json!({"kind":"state_failure","step":step,"batch":hash,"reason":reason,
+                    "skipped_batches":state.skipped_batches.len()}))?;
+                return Err(error);
+            }
             // Both attempts start from the same memory: drop the failed attempt's buffers and return
             // its unused pages, as after every completed update.
             drop((grads,circuit_flows));device.memory_cleanup();
@@ -565,9 +613,9 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                 // The batch failed again with the same seeds, so it fails the same way on every try:
                 // skip it, record it in the resume state and the metrics, and train on.
                 eprintln!("skipped_batch step={step} batch={hash} reason={reason}");
-                state.skipped_batches.push(json!({"step":step,"batch":hash,"reason":reason}));
+                state.skipped_batches.push(json!({"step":step,"batch":hash,"reason":reason,"documents":examples.len()}));
                 state.failed_batch=None;state.loader=loader_snapshot(&loader,&bundled_tokenizer)?;
-                log(&mut metrics,json!({"kind":"skipped_batch","step":step,"batch":hash,"reason":reason,
+                log(&mut metrics,json!({"kind":"skipped_batch","step":step,"batch":hash,"reason":reason,"documents":examples.len(),
                     "skipped_batches":state.skipped_batches.len()}))?;
                 save_production_bundle(&options.output,"latest",&model,&config,&tokenizer_files,&optimizer,&momentum,&state).map_err(|e|e.to_string())?;
                 continue 'updates;

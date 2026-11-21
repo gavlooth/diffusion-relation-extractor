@@ -76,6 +76,10 @@ impl ModuleVisitor for ParameterBuffers {
 pub const JOURNAL_FILE: &str = "allocation-recovery.json";
 pub const RECOVERABLE_EXIT: i32 = 70;
 pub const UNRECORDED_EXIT: i32 = 78;
+/// Two different batches failed alike at one step: the model's state, not a batch, is the cause.
+/// The driver reports it and stops instead of retrying.
+pub const STATE_FAILURE_EXIT: i32 = 79;
+pub const STATE_FAILURE_PREFIX:&str="update fails for the model's state, not the batch:";
 pub const CURRENT_BATCH_FILE:&str="current-batch.json";
 pub const FATAL_CUDA_PREFIX:&str="fatal CUDA execution:";
 
