@@ -160,6 +160,22 @@ describe('joint_run driver', () => {
     expect(frozen.every(e => e.step === 100 && e.seconds >= 2)).toBe(true);
   }, 30_000);
 
+  test('an unhandled driver error is logged in driver.jsonl; driver.pid counts only a joint_run.ts process on this run directory', async () => {
+    const dir = makeRun({});
+    // A process naming joint_run.ts with another run directory does not hold this one.
+    const other = Bun.spawn(['sh', '-c', 'sleep 30; true', 'joint_run.ts', 'run', '/elsewhere']);
+    writeFileSync(join(dir, 'driver.pid'), String(other.pid));
+    writeFileSync(join(dir, 'bin', 'library-tests'), TESTS + '\n// changed\n');
+    const mismatch = driver(dir, 'piece');
+    expect(mismatch.exitCode).not.toBe(0);
+    expect(events(dir).filter(e => e.kind === 'driver_error').map(e => e.message)).toEqual([`${join(dir, 'bin', 'library-tests')} does not match its pinned sha256 in ${join(dir, 'binaries.sha256')}`]);
+    // One naming this run directory, relative to its working directory, does.
+    const same = Bun.spawn(['sh', '-c', 'sleep 30; true', 'joint_run.ts', 'run', '.'], { cwd: dir });
+    writeFileSync(join(dir, 'driver.pid'), String(same.pid));
+    expect(driver(dir, 'piece').stderr.toString()).toContain(`another driver (pid ${same.pid})`);
+    other.kill(); same.kill(); await Promise.all([other.exited, same.exited]);
+  });
+
   test('a step\'s documents run in one lock hold, each with its own timer; a timeout is retried with twice the time; failures are recorded and the summary is incomplete', async () => {
     const dir = makeRun({}, { 102: { 1: { sleep: 3 }, 2: { code: 101 }, 3: { missing: true }, 4: { zero_tests: true } } });
     for (const step of ['100', '102']) mkdirSync(join(dir, 'snapshots', step), { recursive: true });

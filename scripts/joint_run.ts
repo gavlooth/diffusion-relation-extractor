@@ -55,8 +55,8 @@
 // the driver exits; a restart validates what is missing and continues from the trainer's latest
 // bundle. Lock waits are logged every `lock_wait_report_seconds` while they last.
 import { createHash } from 'node:crypto';
-import { appendFileSync, closeSync, createReadStream, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync,
-  rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
+import { appendFileSync, closeSync, createReadStream, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync,
+  realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { GPU_ENV } from '../experiments/tools/runner.mjs';
 
@@ -129,18 +129,26 @@ async function pause(seconds: number) {
 }
 
 // One driver per RUN_DIR: driver.pid, created only if absent, names it while it runs. A pid file
-// whose process is gone or is no joint_run.ts process (a pid reused after a reboot) is stale.
+// whose process is gone, or is no joint_run.ts process on this RUN_DIR (a pid reused after a reboot,
+// a shell that names joint_run.ts, a driver of another run), is stale.
 function holdDriver() {
   const path = join(runDir, 'driver.pid');
   for (;;) {
     try { writeFileSync(path, String(process.pid), { flag: 'wx' }); return; }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
     const pid = Number(readFileSync(path, 'utf8'));
-    let command = '';
-    try { command = readFileSync(`/proc/${pid}/cmdline`, 'utf8'); } catch { /* gone */ }
-    if (pid !== process.pid && command.includes('joint_run.ts')) throw new Error(`another driver (pid ${pid}) runs on ${runDir}`);
+    if (pid !== process.pid && drivesThisRun(pid)) throw new Error(`another driver (pid ${pid}) runs on ${runDir}`);
     rmSync(path, { force: true });
   }
+}
+// True when process `pid` runs joint_run.ts with this RUN_DIR (its argument resolved against that
+// process's working directory, both sides without symbolic links).
+function drivesThisRun(pid: number) {
+  try {
+    const argv = readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
+    const at = argv.findIndex(arg => arg.endsWith('joint_run.ts'));
+    return at >= 0 && at + 2 < argv.length && realpathSync(resolve(readlinkSync(`/proc/${pid}/cwd`), argv[at + 2])) === realpathSync(runDir);
+  } catch { return false; } // gone, or its directory is
 }
 
 async function sha256(path: string) {
@@ -571,9 +579,11 @@ function unvalidated() {
   return readdirSync(root).filter(name => /^\d+$/.test(name)).map(Number).filter(step => !summarised(step)).sort((a, b) => a - b);
 }
 
-if (command === 'summary') {
-  summary(Number(rest[0]));
-} else {
+async function main() {
+  if (command === 'summary') {
+    summary(Number(rest[0]));
+    return;
+  }
   holdDriver();
   if (command === 'piece') {
     const updates = flag('--updates');
@@ -603,4 +613,13 @@ if (command === 'summary') {
   } else {
     throw new Error(`unknown command ${command}`);
   }
+}
+
+// Every error the driver does not handle is logged before the driver exits with it.
+try {
+  await main();
+} catch (error) {
+  log({ kind: 'driver_error', command, message: error instanceof Error ? error.message : String(error),
+    stack: error instanceof Error ? error.stack : undefined });
+  throw error;
 }
