@@ -169,8 +169,19 @@ async function checkBinaries() {
 }
 const latestResume = () => JSON.parse(readFileSync(join(output, 'latest', 'resume.json'), 'utf8'));
 const latestStep = () => latestResume().next_step as number;
-// Batches the trainer skipped so far ({step, batch, reason, documents} in resume.json).
-const skippedBatches = (): { documents?: number }[] => latestResume().skipped_batches ?? [];
+// Batches the trainer skipped so far ({step, batch, kind, reason, documents} in resume.json; `kind`
+// is the trainer's FailureKind, absent in skips recorded before it existed).
+type Skip = { kind?: string; documents?: number };
+const skippedBatches = (): Skip[] => latestResume().skipped_batches ?? [];
+// Skipped batches and their documents per failure kind.
+function skipsByKind(skips: Skip[]) {
+  const byKind: Record<string, { batches: number; documents: number }> = {};
+  for (const skip of skips) {
+    const counts = byKind[skip.kind ?? 'unrecorded'] ??= { batches: 0, documents: 0 };
+    counts.batches += 1; counts.documents += skip.documents ?? 0;
+  }
+  return byKind;
+}
 const snapshotDir = (step: number) => join(runDir, 'snapshots', String(step));
 const validationDir = (step: number) => join(runDir, 'validation', String(step));
 const pieceIndex = (step: number) => (step - settings.first_step) / settings.updates_per_piece;
@@ -284,7 +295,7 @@ async function piece(target: number) {
   const failure = code !== 0 && !stopped ? failureLine(logPath, from) : undefined;
   log({ kind: 'piece_done', start, target, reached, code, stopped, seconds, lock_wait_seconds: lockWaitSeconds, log: logPath, failure,
     skipped_batches: skipped.length, skipped_documents: skipped.reduce((sum, s) => sum + (s.documents ?? 0), 0),
-    skipped_batches_total: skippedBefore + skipped.length });
+    skipped_by_kind: skipsByKind(skipped), skipped_batches_total: skippedBefore + skipped.length });
   if (reached > start && onGrid(reached)) keepSnapshot(reached);
   return { start, target, reached, code, stopped, failure, logPath };
 }

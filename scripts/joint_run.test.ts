@@ -127,13 +127,14 @@ describe('joint_run driver', () => {
 
   test('a failed piece is retried after the pause, an environment failure after each longer pause; the same failure once more ends the run', () => {
     const dir = makeRun({ stop_after: 102, failures: [{ step: 101, code: 75, line: 'memory guard: insufficient MemAvailable before training', times: 3 }],
-      skips: [{ step: 100, batch: 'a', reason: 'injected', documents: 68 }] });
+      skips: [{ step: 100, batch: 'a', kind: 'dropped_fact', reason: 'x', documents: 68 }, { step: 101, batch: 'b', kind: 'packing', reason: 'y', documents: 5 }] });
     expect(driver(dir, 'run').exitCode).toBe(0);
     expect(events(dir).filter(e => e.kind === 'piece_failed').map(e => [e.step, e.code, e.attempt, e.retry_after_seconds]))
       .toEqual([[101, 75, 1, 1], [101, 75, 2, 2], [101, 75, 3, 3]]);
     expect(json(join(dir, 'run', 'latest', 'resume.json')).next_step).toBe(102);
-    // The skipped batch shows in the piece's log line.
-    expect(events(dir).filter(e => e.kind === 'piece_done').map(e => [e.skipped_batches, e.skipped_documents])).toEqual([[1, 68], [0, 0], [0, 0], [0, 0]]);
+    // The skipped batches show in the piece's log line, per failure kind.
+    expect(events(dir).filter(e => e.kind === 'piece_done').map(e => [e.skipped_batches, e.skipped_documents, e.skipped_by_kind])).toEqual([
+      [1, 68, { dropped_fact: { batches: 1, documents: 68 } }], [0, 0, {}], [0, 0, {}], [1, 5, { packing: { batches: 1, documents: 5 } }]]);
     Bun.spawnSync(['rm', join(dir, 'STOP')]);
     write(join(dir, 'trainer.json'), { update_ms: 200, failures: [{ step: 103, code: 1, line: 'deterministic', times: 2 }] });
     const failed = driver(dir, 'run');
