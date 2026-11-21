@@ -11,8 +11,8 @@ pub(crate) use triplet::{exhaustive_source,gold_likelihood};
 #[repr(usize)]
 #[derive(Clone, Copy)]
 pub(super) enum DenoisingMetric {
-    Objective, TargetVariables, TargetNll, WeightedNll, ByteNll, SpanLoss, SpanPositives, SpanIntervals,
-    SpanUnscoredMentions, LinkerLoss, LabelledLogProbability, Documents, ExhaustiveDocuments, LabelledFacts,
+    Objective, TargetVariables, TargetNll, WeightedNll, ByteNll,
+    LinkerLoss, LabelledLogProbability, Documents, ExhaustiveDocuments, LabelledFacts,
     AbsentSets, NoiseTime, SoftMaskedDocuments, RevealedFields, TargetFields,
     DetachedPasses, QueryRows, Microbatches,
     SoftMaskScaleRelation, SoftMaskSteepnessRelation, SoftMaskCentreRelation,
@@ -29,8 +29,8 @@ pub(super) enum DenoisingMetric {
 /// `target_variables`, `target_nll`, `weighted_nll` and `byte_nll` over the exhaustive documents
 /// alone (the partial documents' share is the total minus these).
 const METRIC_NAMES: [&str; DenoisingMetric::Count as usize] = [
-    "objective", "target_variables", "target_nll", "weighted_nll", "byte_nll", "span_loss", "span_positives",
-    "span_intervals", "span_unscored_mentions", "linker_loss", "labelled_log_probability", "documents",
+    "objective", "target_variables", "target_nll", "weighted_nll", "byte_nll",
+    "linker_loss", "labelled_log_probability", "documents",
     "exhaustive_documents", "labelled_facts", "absent_sets", "noise_time", "soft_masked_documents",
     "revealed_fields", "target_fields", "detached_passes", "query_rows", "microbatches",
     "soft_mask_scale_relation", "soft_mask_steepness_relation", "soft_mask_centre_relation",
@@ -138,7 +138,6 @@ pub(super) fn denoising_values_report<T: Copy + Into<f64>>(v: &[T]) -> Value {
     report.insert("labelled_nll_per_document".into(), json!(ratio(-value(M::LabelledLogProbability as usize), documents)));
     report.insert("noise_time_mean".into(), json!(ratio(value(M::NoiseTime as usize), documents)));
     report.insert("soft_masked_share".into(), json!(ratio(value(M::SoftMaskedDocuments as usize), documents)));
-    report.insert("span_loss_per_interval".into(), json!(ratio(value(M::SpanLoss as usize), microbatches)));
     let histogram = |family: usize| (0..ENTROPY_BINS).map(|bin| value(METRIC_ENTROPY_START + family * ENTROPY_BINS + bin)).collect::<Vec<_>>();
     report.insert("soft_mask_entropy_bound".into(), json!({
         "relation": soft_mask_entropy_bound(&histogram(0)), "endpoint": soft_mask_entropy_bound(&histogram(1))}));

@@ -41,12 +41,13 @@ fn slot_law(initial:&[f64],transition:&[f64],projections:&[Vec<f64>],embeddings:
         scores.iter().map(|score|(score-maximum).exp()/total).collect::<Vec<_>>()
     }).collect::<Vec<_>>()).collect::<Vec<_>>();
     let leaf=|field:usize,z:usize,v:usize|leaves[field][z][v];
+    let weights=gated.iter().map(|value|value.exp()).collect::<Vec<_>>();
     let mut law=Vec::new();
     for code in 0..count.pow(5) {
         let values=(0..5).map(|field|code/count.pow(field as u32)%count).collect::<Vec<_>>();
         let mut forward=(0..states).map(|z|initial[z].exp()*leaf(0,z,values[0])).collect::<Vec<_>>();
         for field in 1..5 {
-            forward=(0..states).map(|next|(0..states).map(|z|forward[z]*gated[z*states+next].exp()).sum::<f64>()*leaf(field,next,values[field])).collect();
+            forward=(0..states).map(|next|(0..states).map(|z|forward[z]*weights[z*states+next]).sum::<f64>()*leaf(field,next,values[field])).collect();
         }
         law.push(forward.iter().sum());
     }
@@ -77,7 +78,7 @@ fn state_copy_keeps_the_stored_law_and_the_grid_meaning() {
         assert!((row.iter().map(|value|value.exp()).sum::<f64>()-1.0).abs()<1e-12);
     }
     assert!((split_initial(&initial,copies).iter().map(|value|value.exp()).sum::<f64>()-1.0).abs()<1e-12);
-    // The initialiser's draw is added per copy and breaks the copies' symmetry.
+    // The copy noise is added per copy and breaks the copies' symmetry.
     let noise=(0..HIDDEN*stored*copies).map(|_|random.next()*0.01).collect::<Vec<_>>();
     let widened=split_projection(&projections[0],stored,copies,&noise);
     for h in 0..HIDDEN {for z in 0..stored {for a in 0..copies {
@@ -89,7 +90,7 @@ fn state_copy_keeps_the_stored_law_and_the_grid_meaning() {
 /// T18 on the real bundle: the converted bundle's chain at zero gates against the stored one's
 /// within-slot chain at zero root deltas, both read from their weight files: ρ and W exactly the
 /// state copy, and the slot law of value embeddings drawn at unit scale (two values per field,
-/// 32 tuples) within the shift of the projection columns' initialiser draw (total variation
+/// 32 tuples) within the shift of the projection columns' copy noise (total variation
 /// reported). DRE_STORED_BUNDLE, DRE_CONVERTED_BUNDLE.
 #[test]
 #[ignore="reads a real stored bundle and its conversion"]
@@ -125,4 +126,74 @@ fn real_conversion_keeps_the_stored_slot_law() {
     eprintln!("{}",serde_json::json!({"kind":"real_conversion_slot_law","stored_states":old_states,"states":states,"copies":copies,
         "initial_max_error":initial_error,"transition_max_error":transition_error,"projection_max_shift":projection_shift,
         "slot_law_total_variation":distances}));
+}
+
+/// Measurement of item 8 on a real stored bundle (DRE_STORED_BUNDLE): the stored chain's slot law
+/// against its state copy with Normal(0, σ) noise on each copy's projection column, for σ in
+/// `COPY_NOISE_SWEEP`. Eight "documents" (value embeddings at unit RMS per element, two values
+/// per field, 32 tuples per slot), three noise draws per σ. Per document, −log P(gold) per fact
+/// is its expectation under the stored law (the slot's entropy H_d); the copy changes it by
+/// KL(stored ‖ copy). Reported per σ: mean KL, its largest value, the spread of H_d across the
+/// documents, the spread of the copy's cross-entropy across noise draws, and how different the
+/// copies of one state are (rms of the difference of two copies' columns over the rms of a
+/// copy's column, mean over states and the five projections). The rule (`COPY_NOISE_STD`): the
+/// largest σ whose mean KL stays below the spread of H_d across documents.
+#[test]
+#[ignore="reads a real stored bundle"]
+fn copy_noise_moves_the_stored_slot_law() {
+    use burn::store::{bridge,burn_pack::Reader};
+    let dir=std::path::PathBuf::from(std::env::var("DRE_STORED_BUNDLE").expect("DRE_STORED_BUNDLE names a bundle"));
+    let stored:std::collections::BTreeMap<String,Vec<f64>>=Reader::from_file_exact(dir.join(crate::train::checkpoint_bundle::WEIGHTS_FILE)).unwrap()
+        .into_tensors().unwrap().into_iter().filter(|tensor|super::super::SPLIT_PARAMETERS.iter().any(|(old,_,_)|tensor.name==*old))
+        .map(|tensor|(tensor.name.clone(),bridge::to_data(&tensor).unwrap().iter::<f64>().collect())).collect();
+    let [(initial_name,_,_),(transition_name,_,_),projection_names@..]=super::super::SPLIT_PARAMETERS;
+    let old_states=stored[initial_name].len();
+    let copies=1024/old_states;
+    let projections=projection_names.iter().map(|(old,_,_)|stored[*old].clone()).collect::<Vec<_>>();
+    let hidden=projections[0].len()/old_states;
+    let column_rms=(projections.iter().flatten().map(|value|value*value).sum::<f64>()/(5*projections[0].len()) as f64).sqrt();
+    let (initial,transition)=(split_initial(&stored[initial_name],copies),split_transition(&stored[transition_name],old_states,copies));
+    let mut random=Random(8);
+    let mut normal=||{let (u,v)=(random.next()+0.5,random.next()+0.5);(-2.0*(1.0-u).ln()).sqrt()*(std::f64::consts::TAU*v).cos()};
+    let embeddings=(0..8).map(|_|(0..2*hidden).map(|_|normal()).collect::<Vec<_>>()).collect::<Vec<_>>();
+    let laws=embeddings.iter().map(|embeddings|slot_law(&stored[initial_name],&stored[transition_name],&projections,embeddings,&[0.0],old_states))
+        .collect::<Vec<_>>();
+    let entropy=laws.iter().map(|law|-law.iter().map(|p|p*p.ln()).sum::<f64>()).collect::<Vec<_>>();
+    let spread=|values:&[f64]|{let mean=values.iter().sum::<f64>()/values.len() as f64;
+        (values.iter().map(|value|(value-mean).powi(2)).sum::<f64>()/(values.len()-1) as f64).sqrt()};
+    let document_spread=spread(&entropy);
+    let mut rows=Vec::new();
+    for std in COPY_NOISE_SWEEP {
+        let (mut divergence,mut cross)=(Vec::new(),vec![Vec::new();laws.len()]);
+        let mut copy_difference=Vec::new();
+        for _ in 0..3 {
+            let copied=projections.iter().map(|weight|{
+                let noise=(0..weight.len()*copies).map(|_|std*normal()).collect::<Vec<_>>();
+                split_projection(weight,old_states,copies,&noise)
+            }).collect::<Vec<_>>();
+            for column in &copied {
+                let width=old_states*copies;
+                for z in 0..old_states {
+                    let (a,b)=(z*copies,z*copies+1);
+                    let difference=(0..hidden).map(|h|(column[h*width+a]-column[h*width+b]).powi(2)).sum::<f64>();
+                    let size=(0..hidden).map(|h|column[h*width+a].powi(2)).sum::<f64>();
+                    copy_difference.push((difference/size).sqrt());
+                }
+            }
+            for ((embeddings,old),cross) in embeddings.iter().zip(&laws).zip(&mut cross) {
+                let new=slot_law(&initial,&transition,&copied,embeddings,&[0.0],old_states*copies);
+                divergence.push(old.iter().zip(&new).map(|(a,b)|a*(a/b).ln()).sum::<f64>());
+                cross.push(-old.iter().zip(&new).map(|(a,b)|a*b.ln()).sum::<f64>());
+            }
+        }
+        let mean_kl=divergence.iter().sum::<f64>()/divergence.len() as f64;
+        let draw_spread=cross.iter().map(|values|spread(values)).sum::<f64>()/cross.len() as f64;
+        rows.push(serde_json::json!({"std":std,"std_over_column_rms":std/column_rms,"mean_kl_nats_per_fact":mean_kl,
+            "max_kl_nats_per_fact":divergence.iter().copied().fold(0.0,f64::max),"document_spread_nats":document_spread,
+            "noise_draw_spread_nats":draw_spread,"inside_document_spread":mean_kl<document_spread,
+            "copy_relative_rms":copy_difference.iter().sum::<f64>()/copy_difference.len() as f64}));
+    }
+    eprintln!("{}",serde_json::json!({"kind":"copy_noise_slot_law","stored_states":old_states,"copies":copies,"hidden":hidden,
+        "column_rms":column_rms,"documents":laws.len(),"mean_entropy_nats_per_fact":entropy.iter().sum::<f64>()/entropy.len() as f64,
+        "rows":rows}));
 }

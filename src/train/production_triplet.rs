@@ -10,9 +10,10 @@
 //! (partial). Each is hidden with probability t. A detached first pass at x_t gives the top-3 soft
 //! mask with probability p_sm (S1 Algorithm 1). The loss is
 //! Σ_d w(t_d)(−log p(x₀^{M_t} | x_t)) / Σ_d n_d with revealed potentials gradient-masked by the
-//! chain; its Eq.(9) flows go to the intrinsic weights. Two more terms, on parameters of their
-//! own: the span prior's Bernoulli likelihood of every scored interval with the gold mentions as
-//! positives (S0 §8.1 L_span), and the same-entity linker.
+//! chain; its Eq.(9) flows go to the intrinsic weights. The span prior trains through Eq.(7) only:
+//! its interval scores are token priors inside ψ, with no loss of their own (S2 A.1 "without ...
+//! an auxiliary cross-entropy loss", B.4). One more term, on parameters of its own: the
+//! same-entity linker.
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 use dre_relations::chain_circuit::{ChainEvidence,ChainUniforms,FieldEvidence,GapConstraint,TupleSet,CHAIN_FIELDS};
@@ -26,7 +27,6 @@ thread_local! {
 }
 use dre_relations::relation_domains::RelationDomains;
 use dre_relations::pointer::{PointerEndpoint,SourcePointerContext,SourcePointerDocument};
-use dre_relations::span_prior::SpanInterval;
 use dre_relations::triplet::indexed_uniform;
 use dre_relations::triplet_head::SoftMask;
 use dre_relations::{SlotPlan,SlotTensors};
@@ -156,11 +156,6 @@ fn target_variables(example: &ProductionExample, config: &RelationExtractorConfi
     let extra = if exhaustive_source(&example.record.source) { usize::from(facts < triplet_slot_count(example)) }
         else { usize::from(facts > 0 || has_negatives(example, config)?) };
     Ok(5 * facts + extra)
-}
-
-/// Scored intervals of one document of `tokens` tokens under the span prior's width limit.
-fn scored_intervals(tokens: usize, max_width: usize) -> usize {
-    (0..tokens).map(|start| max_width.min(tokens - start)).sum()
 }
 
 /// Convert products to a disjoint union, removing exactly the tuples in the gold products.
@@ -331,8 +326,6 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
         else {(encoded.h_early.clone().detach(), encoded.h_final.clone().detach(), relations.detach())};
     // Normalisers over the whole update (every microbatch's documents), so microbatches add.
     let total_targets = examples.iter().map(|example| target_variables(example, config)).sum::<Result<usize, _>>()?.max(1) as f64;
-    let max_width = config.span_prior.max_width;
-    let total_intervals = examples.iter().map(|example| scored_intervals(example.tokenized.len(), max_width)).sum::<usize>().max(1) as f64;
 
     let mut documents = Vec::new();
     for (row, indices) in physical.placement.iter().enumerate() {
@@ -380,12 +373,10 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     let absent = documents.iter().zip(&gold).map(|(document, gold)| absent_sets(&examples[document.example], config,
         &training.context, document, gold)).collect::<Result<Vec<_>, _>>()?;
 
-    // The span prior (S0 §8.1 L_span): its interval logits enter the endpoint potentials as token
-    // priors (the Eq.(10) channel) and get their own likelihood on every gold mention.
+    // The span prior: its interval logits enter the endpoint potentials as token priors (the
+    // Eq.(10) channel) and train through Eq.(7) only.
     let source_prior = { let _phase = profile::phase("source_prior", || device.clone()); model.prepare_source_prior(h_final.clone(), &layout) };
     let token_priors = model.source_token_priors(&source_prior, &layout);
-    let (span_loss, span_positives, unscored) = span_likelihood(&source_prior, &documents, examples, max_width);
-    let span_loss = span_loss / total_intervals;
 
     // Detached all-hidden call: alignment and alternatives from the exact posterior (plan §A1.7):
     // exhaustive documents of their exhaustive event (facts at 0..L−1, END at L), the others of the
@@ -507,8 +498,8 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     let document_nll = nll + byte_nll.clone();
     let eq7 = (document_nll.clone() * weight_tensor).sum() / total_targets;
     let linker = linker_loss(model, &training.context, examples, &documents)? / examples.len().max(1) as f64;
-    let loss = eq7.clone() + span_loss.clone() + linker.clone();
-    let values = host(Tensor::cat(vec![loss.clone().inner(), eq7.inner(), span_loss.inner(), linker.inner()], 0));
+    let loss = eq7.clone() + linker.clone();
+    let values = host(Tensor::cat(vec![loss.clone().inner(), eq7.inner(), linker.inner()], 0));
     let per_document = host(document_nll.inner()); let per_byte = host(byte_nll.inner());
     if values.iter().chain(&per_document).any(|value| !value.is_finite()) {
         return Err(format!("non-finite triplet objective at the attached pass: {values:?}"));
@@ -517,9 +508,7 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
 
     // Metrics.
     let set = |metric: &mut Vec<f32>, field: M, value: f32| metric[field as usize] += value;
-    set(&mut metric, M::Objective, values[1]); set(&mut metric, M::SpanLoss, values[2]); set(&mut metric, M::LinkerLoss, values[3]);
-    set(&mut metric, M::SpanPositives, span_positives as f32); set(&mut metric, M::SpanUnscoredMentions, unscored as f32);
-    set(&mut metric, M::SpanIntervals, source_prior.spans.len() as f32);
+    set(&mut metric, M::Objective, values[1]); set(&mut metric, M::LinkerLoss, values[2]);
     set(&mut metric, M::DetachedPasses, detached_passes as f32); set(&mut metric, M::QueryRows, training.plan.slot_count() as f32);
     set(&mut metric, M::Microbatches, 1.0);
     for (position, draw) in draws.iter().enumerate() {
@@ -588,34 +577,6 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     result.denoising_metrics = Tensor::from_data(TensorData::new(metric, [JOINT_METRIC_WIDTH]), device);
     result.slots = training.plan.slot_count();
     Ok(result)
-}
-
-/// L_span (S0 §8.1) as the exact Bernoulli log-likelihood of the observed mention set: every
-/// interval the span prior scores is a mention (every entity mention of the record, aliases
-/// included, on every document whatever its fact labels) or not. Returns the summed NLL, the
-/// positive count and the mentions wider than the prior's width limit, which it does not score.
-fn span_likelihood(output: &dre_relations::span_prior::SpanPriorOutput, documents: &[Document],
-    examples: &[ProductionExample], max_width: usize) -> (Tensor<1>, usize, usize) {
-    let mut mentions = BTreeSet::new(); let mut unscored = 0;
-    for document in documents {
-        for entity in &examples[document.example].entities {
-            for span in entity {
-                if span.len() > max_width || span.is_empty() { unscored += 1; continue; }
-                mentions.insert(SpanInterval { row: document.row, document: document.document,
-                    token_start: document.first_token + span.start, token_end: document.first_token + span.end });
-            }
-        }
-    }
-    let device = output.logits.device();
-    let labels = output.spans.iter().map(|span| f32::from(u8::from(mentions.contains(span)))).collect::<Vec<_>>();
-    let positives = labels.iter().filter(|&&label| label > 0.0).count();
-    let count = labels.len();
-    if count == 0 { return (Tensor::zeros([1], &device), 0, unscored); }
-    let labels = Tensor::<1>::from_floats(labels.as_slice(), &device);
-    // −[y log σ(x) + (1 − y) log σ(−x)] = softplus(x) − y·x.
-    let logits = output.logits.clone();
-    let loss = (burn::tensor::activation::softplus(logits.clone(), 1.0) - logits * labels).sum().reshape([1]);
-    (loss, positives, unscored)
 }
 
 fn terminal_link_mentions(record: &crate::data::Record, document: &Document, context: &SourcePointerContext,

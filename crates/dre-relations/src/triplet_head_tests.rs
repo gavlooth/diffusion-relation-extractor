@@ -116,10 +116,13 @@ fn top_three_soft_mask(device:&Device) {
     let soft=fixture.hidden.clone().with_soft_mask(mask.clone());
     let read=fixture.run(&soft);
     let entropy=values(&mask.entropy);
-    let expected=entropy.iter().enumerate().map(|(index,&h)|{
+    // λ/ω_s, since ω_s starts at 10⁻⁶ (S1 App. B.2) and an absolute tolerance would be vacuous.
+    let (expected,scales):(Vec<f32>,Vec<f64>)=entropy.iter().enumerate().map(|(index,&h)|{
         let [scale,steepness,centre]=SOFT_MASK_INITIAL[usize::from(index%5>0)];
-        (scale/(1.0+(-steepness*(-(h as f64)-centre)).exp())) as f32}).collect::<Vec<_>>();
-    close_named("λ is S1 Eq.(3) at the initialisation",&values(read.soft_mask_strength.as_ref().unwrap()),&expected,1e-5);
+        ((1.0/(1.0+(-steepness*(-(h as f64)-centre)).exp())) as f32,scale)}).unzip();
+    let relative=values(read.soft_mask_strength.as_ref().unwrap()).iter().zip(&scales).map(|(&lambda,&scale)|(lambda as f64/scale) as f32)
+        .collect::<Vec<_>>();
+    close_named("λ is S1 Eq.(3) at the initialisation",&relative,&expected,1e-4);
 }
 fn row_mass(row:&[f32])->f32 {row.iter().sum()}
 #[test]
@@ -130,6 +133,9 @@ fn top_three_soft_mask_cube_cpu() {top_three_soft_mask(&Device::cpu());}
 /// evidence; κ = 0 gives zero soft evidence and the factor is κλ log m of the FULL marginal.
 fn two_pass_input_and_soft_evidence(device:&Device) {
     let mut fixture=fixture(device);
+    // ω_s = 1/2 so that the soft input moves the query by more than the tolerance (the initial
+    // ω_s is S1's 10⁻⁶).
+    for scalars in [&mut fixture.head.soft_mask_relation,&mut fixture.head.soft_mask_endpoint] {set(&mut scalars[0],float(vec![0.0],[1],device));}
     let marginals=fixture.marginals();
     let base=fixture.run(&fixture.hidden);
     let mask=SoftMask::from_marginals(&marginals,&base.heads.byte_conditionals,&fixture.context,NO_RELATION);

@@ -1,7 +1,7 @@
 //! The one checkpoint conversion of the faithful head (plan §B4): a stored soft-mask-b bundle
 //! (model v13: 64 states, 16 document roots, count node and count network) into the chain head.
 use super::*;
-use super::state_copy::{split_initial,split_projection,split_transition};
+use super::state_copy::{COPY_NOISE_STD,split_initial,split_projection,split_transition};
 
 pub const FAITHFUL_CONVERSION_FILE: &str = "faithful_conversion.json";
 const FAITHFUL_CONVERSION_FORMAT: &str = "dre-faithful-conversion-1";
@@ -79,7 +79,8 @@ pub fn convert_to_faithful(source:&Path,target:&Path,prepared_root:&Path)->Resul
 /// - dropped with their Adam state: `DROPPED_FAMILIES`, the count network member;
 /// - moved with ID and Adam state: the gate grid (`MOVED_PARAMETERS`);
 /// - state-copied to the current state count with new IDs and zero Adam state: ρ, W and the leaf
-///   projections (`SPLIT_PARAMETERS`; projections get the initialiser's draw on top);
+///   projections (`SPLIT_PARAMETERS`; each copy's projection column gets its own Normal(0,
+///   `COPY_NOISE_STD`) draw);
 /// - from the current initialisation with new IDs and zero Adam state: `FRESH_PARAMETERS`
 ///   (stop weights at the hazard 1/(1 + mean C));
 /// - zero Eq.(9) momentum; best/latest validation F1 cleared; the schedule restarts at the
@@ -135,7 +136,8 @@ pub(crate) fn convert_with_mean_facts(source:&Path,target:&Path,facts:&MeanFacts
             let copied=match kind {
                 Split::Initial=>split_initial(&stored_values,copies),
                 Split::Transition=>split_transition(&stored_values,stored_states,copies),
-                Split::Projection=>split_projection(&stored_values,stored_states,copies,&values(current)?),
+                Split::Projection=>split_projection(&stored_values,stored_states,copies,&burn::prelude::Tensor::<2>::random([current.shape[0],current.shape[1]],
+                    burn::tensor::Distribution::Normal(0.0,COPY_NOISE_STD),&device).into_data().iter::<f64>().collect::<Vec<_>>()),
             };
             if copied.len()!=current.shape.iter().product::<usize>() {return Err(invalid(format!("{name} does not copy onto {to}")));}
             let id=fresh_id();
@@ -208,7 +210,8 @@ pub(crate) fn convert_with_mean_facts(source:&Path,target:&Path,facts:&MeanFacts
         "retained_tensors":retained,"removed_parameters":removed,"removed_members":[STORED_COUNT_NETWORK_FILE],
         "moved_parameters":moved,"copied_parameters":split,
         "state_copies":{"stored_states":stored_states,"states":states,"copies":copies,
-            "law":"rho/f and W/f per copy: the stored law exactly; leaf projection columns copied, plus the current initialiser's draw"},
+            "law":"rho/f and W/f per copy: the stored law exactly; leaf projection columns copied, plus Normal(0, copy_noise_std) per copy",
+            "copy_noise_std":COPY_NOISE_STD,"copy_noise_rule":"largest measured std whose slot-law change stays below the spread of -log P(gold) per fact across documents"},
         "initialized_parameters":tensor_inventory(&added)?,"initialized_adam":"zero moments, zero local clock",
         "mean_facts":{"value":facts.mean,"documents":facts.documents,"source":facts.source,"stop_hazard":1.0/(1.0+facts.mean)},
         "circuit_momentum":"zero buffers","config":config_changes,

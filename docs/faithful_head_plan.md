@@ -230,8 +230,8 @@ PROVEN: A_{k+1} and 𝒩 are disjoint subsets of F (a labelled fact is not a che
 **4. Circuit-first phase.**
 - READ (Table 5 caption; A.1 "SFT on LLaDA"): two-step runs "first train the PC with the backbone frozen and then train the adapter with the PC fixed", used for the LLaDA family; Dream and SDAR train jointly.
 - Applies here: yes, because the circuit is rebuilt (slot edge, stop node, END, possibly 1,024 states) under a trained network.
-  - Phase 1: network and gate head frozen, gates at zero (S2's LLaDA rows train no router); train ω by Eq.(9) at LLaDA's step 0.3 → 0.03 (Table 5) and the leaf projections by AdamW, on Eq.(7), until the validation Eq.(7) loss stops falling.
-  - Phase 2: joint, as S2's Dream and SDAR runs (our network has always been trained jointly with its circuit).
+  - Phase 1: network and gate head frozen, gates at zero (READ Table 5: S2's two-stage LLaDA rows have a dash in both router rows, so neither stage trains a router and their circuit runs with W itself); train ω by Eq.(9) at LLaDA's step 0.3 → 0.03 (Table 5) and the leaf projections by AdamW, on Eq.(7), until the validation Eq.(7) loss stops falling. The zero gates are what this phase saves (`phase_gates`, `production_loop.rs`), so a converted grid does not survive it.
+  - Phase 2: joint, as S2's Dream and SDAR runs (our network has always been trained jointly with its circuit), the gate head trained at its own rate 10⁻³ (Table 5 "Router LR (Both)"). After phase 1 it starts at zero gates, which is S2's joint runs' start ("its uniform initialization", A.1). A run that starts in the joint phase directly from a converted bundle keeps the converted 32×32 grid (§B4) and trains it at the same rate (review item 13, 2026-11-21).
 
 **5. Auxiliary losses.** READ: S2 A.1 "without … an auxiliary cross-entropy loss"; S2 B.4: the backbone outputs "are not optimized as standalone denoising probabilities"; S1 Algorithm 1 has one loss.
 
@@ -243,6 +243,7 @@ PROVEN: A_{k+1} and 𝒩 are disjoint subsets of F (a labelled fact is not a che
 | Partial-negative and boundary-error negatives | Folded into the observed event as absence (§A1.7, variable c). NECESSARY ADAPTATION (partial labels with known false facts; S0 §8.1 keeps hard negatives) |
 | Alias log r with gradient | Replaced by the exact posterior draw of alternatives and alignment (Fisher identity, §A1.7); value reported only |
 | Evidence-span head (0.1) | Open: C11 |
+| Span prior's own Bernoulli mention likelihood L_span (weight 1, divided by the scored intervals) | Removed (review item 11, 2026-11-21): S2 A.1, B.4. The span prior's interval scores are token priors inside the endpoint ψ, so it trains through Eq.(7) only |
 | Same-entity links (0.1) | Kept outside the head: own parameters, frozen encoder input. NECESSARY ADAPTATION (S0 §9 entity IDs) |
 
 ### A4. Decoding
@@ -470,8 +471,8 @@ impl ChainCall {
 - **Reused:**
   - the encoder (frozen, `freeze_encoder` true);
   - the whole denoiser network: query embeddings, both sparse global attentions, graph mixer, relation head, pointer head, span prior, tuple and pair MLPs;
-  - the six soft-mask scalars; the linker;
-  - the gate head's 32×32 grid output and its initial-gate output;
+  - the soft-mask steepness ω_a and centre ω_b of both families; the linker;
+  - the gate head's 32×32 grid output (`gates.1`, moved with its ID and Adam state), kept when the run starts in the joint phase and set to zero by the circuit-first phase (§A3.4); the stored per-state initial gate (`gates.0`) has no exact map onto group gates and is dropped, so the ρ and s₀ gates start at zero;
   - the leaf projections w^R, w^f;
   - W (`transition_log_weights`), ρ from `initial_log_weights`.
 - **State split (if C1 picks 1,024).**
@@ -479,11 +480,22 @@ impl ChainCall {
   - ρ′ = ρ/16 per copy; W′[(z,a),(z′,b)] = W[z,z′]/16; s′ = s; each copy's leaf projection row = the old row.
   - PROVEN: the split chain has exactly the old law (copies are exchangeable and their mass sums back).
   - PROVEN: with this ordering a 32-state gate group covers the 16 copies of old states 2g and 2g+1, i.e. old group g at b = 2, so the trained grid keeps its meaning.
-  - Copies receive identical flows and gradients forever unless perturbed (PROVEN: identical posteriors). The copies' projection rows therefore get independent noise at the existing embedding initialiser's scale (Normal(0, 0.02), READ `triplet_head.rs:77`). GUESS: this scale breaks the symmetry without moving the law much.
+  - Copies receive identical flows and gradients forever unless perturbed (PROVEN: identical posteriors), so with near-equal columns the circuit works as about 64 states. Each copy's projection column therefore gets its own Normal(0, σ) draw at conversion, σ = 0.02 (`COPY_NOISE_STD`). Rule (review item 8, 2026-11-21): the largest measured σ whose change of the converted law stays inside the measurement's own noise, i.e. the mean change of −log P(gold) per fact (KL(stored ‖ copy) of one slot) below the spread of −log P(gold) per fact across documents. MEASURED (`copy_noise_moves_the_stored_slot_law` on start-7992's stored chain: one slot, two values per field, value embeddings at unit RMS per element as stand-in documents, 8 documents, 3 noise draws; stored columns' RMS 0.0517; mean −log P(gold) 3.17 nats per fact, spread across documents 0.205 nats):
+
+    | σ | σ / column RMS | mean KL per fact (nats) | largest KL | spread over noise draws | copies' relative rms |
+    |---|---|---|---|---|---|
+    | 2e-4 | 0.004 | 2.4e-8 | 5.9e-8 | 1.1e-8 | 0.022 |
+    | 2e-3 | 0.039 | 2.2e-6 | 4.0e-6 | 1.0e-6 | 0.21 |
+    | 5e-3 | 0.097 | 1.4e-5 | 2.7e-5 | 5.8e-6 | 0.47 |
+    | 0.01 | 0.19 | 1.0e-4 | 2.9e-4 | 4.5e-5 | 0.73 |
+    | 0.02 | 0.39 | 9.5e-4 | 2.2e-3 | 2.6e-4 | 0.97 |
+
+    Every σ stays far inside the 0.205-nat document spread, so the rule picks the largest measured, the plan's 0.02: the copies of a state then differ by 0.97 of a column's own rms (symmetry broken), at a law change of 9.5e-4 nats per fact. The former initialiser draw 0.01/√H = 4.4e-4 gave copies about 0.05 apart. The stand-in embeddings are not the encoder's values; the measurement on real documents is −log P(gold) of the converted bundle against the stored one.
 - **Fresh:**
   - s(z) and s₀ from the exhaustive training documents: s = 1/(1 + mean C), the maximum-likelihood constant hazard of a geometric law (PROVEN), so no hand-set number;
   - the stop-gate output weights at zero (gates = 1);
   - κ = 0;
+  - the soft-mask amplitude ω_s of both families at 10⁻⁶: READ S1 App. B.2 "the scale value, s, is initialized close to 0 at the start (slightly larger due to the sigmoid reparameterization)", so that "the model only adds SM-feedback if it learns that this is optimal"; the number is S1's code (`transparency_head.py:23–33`, init_scale 0 through the logit with eps 10⁻⁶). FAITHFUL (review item 12, 2026-11-21: the earlier 0.5 had only a run-length reason);
   - optimiser moments for new parameters and for the gate group; Eq.(9) momentum buffers at zero.
 - **Dropped:** `root_input`, `root_output`, `root_prior`, the count network, the evidence-mask constants, the coverage and duplicate parts, the evidence head (if C11 drops it), the relation EMPTY row of the head's output.
 - **Warming the new circuit:** the circuit-first phase (§A3.4), network and gates frozen, until validation Eq.(7) stops falling; then joint.

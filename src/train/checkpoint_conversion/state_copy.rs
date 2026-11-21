@@ -21,9 +21,19 @@ pub(crate) fn split_transition(log:&[f64],states:usize,copies:usize)->Vec<f64> {
     out
 }
 
+/// Standard deviations measured by `copy_noise_moves_the_stored_slot_law` (review item 8).
+#[cfg(test)]
+pub(crate) const COPY_NOISE_SWEEP:[f64;5]=[2e-4,2e-3,5e-3,0.01,0.02];
+/// Std of each copy's own Normal noise on its projection column (plan §B4, review item 8):
+/// copies with equal columns get equal flows and gradients forever. Rule: the largest σ of
+/// `COPY_NOISE_SWEEP` whose change of the stored slot law (mean KL per fact) stays below the
+/// spread of −log P(gold) per fact across documents, measured on start-7992's stored chain: all
+/// five pass (0.02: KL 9.5e-4 nats against a spread of 0.205), and at 0.02 two copies of a state
+/// differ by 0.97 of a column's rms.
+pub(crate) const COPY_NOISE_STD:f64=0.02;
+
 /// A leaf projection `[H,S]` (row-major) → `[H,S·f]`: each copy's column is the stored column plus
-/// `noise` `[H,S·f]`, the current initialiser's draw, which breaks the copies' symmetry (copies
-/// with equal columns would get equal flows and gradients forever).
+/// `noise` `[H,S·f]`, its own draw, which breaks the copies' symmetry.
 pub(crate) fn split_projection(weight:&[f64],states:usize,copies:usize,noise:&[f64])->Vec<f64> {
     weight.chunks(states).zip(noise.chunks(states*copies)).flat_map(|(row,noise)|
         row.iter().flat_map(move |&value|std::iter::repeat_n(value,copies)).zip(noise).map(|(value,noise)|value+noise)).collect()
