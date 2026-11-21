@@ -414,7 +414,15 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     let mut draws = Vec::with_capacity(chain_documents.len());
     for (position, &index) in order.iter().enumerate() {
         let key = keys[index]; let facts = gold[index].len();
-        let positions = if exhaustive[index] { (0..facts).collect() } else { alignment.positions[position].clone() };
+        let positions: Vec<usize> = if exhaustive[index] { (0..facts).collect() } else { alignment.positions[position].clone() };
+        // The alignment draw places every labelled fact of a partial document, unless its exact
+        // log P(E) came out −∞: the counter recursion's gap mass M(F) − M(A_{k+1}) − ΣM(𝒩) is a
+        // difference, clamped at 0 in f32 (review D17). Training such a document without its facts
+        // would change its targets silently, so the update fails, is retried and then skipped.
+        if positions.len() != facts {
+            return Err(format!("alignment draw placed {} of the {facts} labelled facts of partial document {}: its log P(E) is −∞ \
+                after the counter recursion's clamped gap mass", positions.len(), examples[documents[index].example].record.id));
+        }
         let alternatives = alignment.alternatives[position].iter().zip(&gold[index]).map(|(tokens, fact)| fact.at(*tokens).cloned()
             .ok_or("the drawn alternative is not one of the fact's alternatives")).collect::<Result<Vec<_>, _>>()?;
         let extra = if exhaustive[index] { facts < chain_slots[position] } else { facts > 0 || !absent[index].is_empty() || has_negatives(&examples[documents[index].example], config)? };
