@@ -1,0 +1,27 @@
+# systemd user unit: the joint_run.ts driver of RUN_DIR = ~/dre-scratch/experiments/%i, started at boot
+# (the user has lingering on) and after a driver failure, unless RUN_DIR/STOP exists.
+#
+#   cp scripts/dre-joint-run@.service ~/.config/systemd/user/ && systemctl --user daemon-reload
+#   systemctl --user enable --now dre-joint-run@faithful-run-2.service    # starts the run
+#   journalctl --user -u dre-joint-run@faithful-run-2                      # driver output
+#
+# Exit 0 (a STOP) is not restarted; exit 3 (a trainer state failure or the same piece failure twice:
+# the run needs a person) is not restarted either. Any other failure is restarted after 10 minutes.
+# `systemctl stop` sends SIGTERM to the driver only; it passes it to the running trainer, which saves
+# after its update, so the stop waits up to 30 minutes.
+[Unit]
+Description=joint_run driver for %h/dre-scratch/experiments/%i
+ConditionPathExists=!%h/dre-scratch/experiments/%i/STOP
+
+[Service]
+Type=simple
+WorkingDirectory=%h/dre-scratch/experiments/%i/src
+ExecStart=%h/.bun/bin/bun %h/dre-scratch/experiments/%i/src/scripts/joint_run.ts run %h/dre-scratch/experiments/%i
+Restart=on-failure
+RestartSec=600
+RestartPreventExitStatus=3
+KillMode=mixed
+TimeoutStopSec=1800
+
+[Install]
+WantedBy=default.target

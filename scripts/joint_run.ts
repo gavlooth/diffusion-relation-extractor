@@ -7,6 +7,8 @@
 //   bun scripts/joint_run.ts summary RUN_DIR STEP        rebuild STEP's summary from its slot outputs
 //
 // RUN_DIR/run.json holds the settings (see `Settings`). One driver runs per RUN_DIR (RUN_DIR/driver.pid).
+// scripts/dre-joint-run@.service runs `run` under systemd: at boot and after a failure, unless STOP
+// exists; the driver exits 3 when the run needs a person, which the unit does not restart.
 //
 // Pieces. Piece k ends at step first_step + k·updates_per_piece (the grid): a piece trains from the
 // trainer's latest bundle to the next grid step, so a piece cut short by a STOP or a crash resumes to
@@ -117,15 +119,19 @@ async function pause(seconds: number) {
   return true;
 }
 
+// One driver per RUN_DIR: driver.pid, created only if absent, names it while it runs. A pid file
+// whose process is gone or is no joint_run.ts process (a pid reused after a reboot) is stale.
 function holdDriver() {
   const path = join(runDir, 'driver.pid');
-  if (existsSync(path)) {
+  for (;;) {
+    try { writeFileSync(path, String(process.pid), { flag: 'wx' }); return; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error; }
     const pid = Number(readFileSync(path, 'utf8'));
-    let alive = pid !== process.pid;
-    try { if (alive) process.kill(pid, 0); } catch { alive = false; }
-    if (alive) throw new Error(`another driver (pid ${pid}) runs on ${runDir}`);
+    let command = '';
+    try { command = readFileSync(`/proc/${pid}/cmdline`, 'utf8'); } catch { /* gone */ }
+    if (pid !== process.pid && command.includes('joint_run.ts')) throw new Error(`another driver (pid ${pid}) runs on ${runDir}`);
+    rmSync(path, { force: true });
   }
-  writeFileSync(path, String(process.pid));
 }
 
 async function sha256(path: string) {
