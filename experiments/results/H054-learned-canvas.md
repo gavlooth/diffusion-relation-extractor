@@ -126,6 +126,10 @@ suggest.
 
 ## What it implies
 
+**Owner's decision, 2026-11-22 ("ok do it that way"):** no MLP and no start table; every document starts at one
+block and the canvas grows one block at a time; the circuit's stop still decides the number of facts. The entry's
+mechanism, tier-3 arms and cost are revised to match; the bullets below are the evidence the decision rests on.
+
 - **Gain available:** in training, padded chain positions per document fall from 1,280 to about 120 at the oracle
   (×10), sequential positions ×12–17; with the alignment kept at full length, about ×4 in update time (headroom,
   not a timing). In extraction the gain follows the model's drawn counts.
