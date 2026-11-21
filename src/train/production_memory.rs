@@ -61,6 +61,13 @@ pub fn cuda_memory_snapshot()->Option<CudaMemorySnapshot> {
     {None}
 }
 
+/// Restarts the peak counters at the current use: the training loop calls it at each update's start,
+/// so a step line's `peak_*_bytes` are that update's own.
+pub fn reset_cuda_memory_peaks() {
+    #[cfg(feature="cuda")]
+    burn::cubecl::cuda::reset_cuda_memory_peaks();
+}
+
 pub fn memory_available() -> Option<u64> {
     let mut buffer = [0u8; 8192];
     let count = proc_text("/proc/meminfo", &mut buffer)?;

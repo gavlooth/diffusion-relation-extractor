@@ -543,6 +543,9 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
     'updates: while (options.train_indefinitely||state.next_step<state.total_steps)
         &&stop_at_step.is_none_or(|target|state.next_step<target)&&!STOP.load(Ordering::Relaxed){
         let step_started=Instant::now();let step=state.next_step;
+        // The device's peak counters restart here, so the step line's peaks are this update's (all
+        // attempts of its batch included).
+        super::production_memory::reset_cuda_memory_peaks();
         let _step_session=profile::phase_session(PhaseContext{step:Some(step),..Default::default()},
             options.profile_phase_sync,Arc::clone(&phase_sink));
         let update_phase=profile::phase("update",||device.clone());
@@ -694,6 +697,8 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                 "state_mean":host(burn::tensor::activation::sigmoid(circuit.stop.val().inner()).mean())[0]},
             "tokens":tokens,"slots":slots,"consumed_tokens":state.consumed_tokens,"seconds":update_seconds,
             "logical_documents":examples.len(),"physical_microbatches":plans.len(),"optimizer_step":true,
+            "microbatch_shapes":plans.iter().map(|physical|json!({"rows":physical.placement.len(),"tokens":physical.tokens,
+                "queries":physical.slots_per_row,"documents":physical.placement.iter().map(Vec::len).sum::<usize>()})).collect::<Vec<_>>(),
             "documents_per_second":examples.len() as f64/update_seconds,"tokens_per_second":tokens as f64/update_seconds,
             "timing_boundary":"loader through completed optimizer parameter buffers, unused-page cleanup and loader snapshot; excludes validation/checkpoint and step diagnostic readbacks",
             "denoising":denoising_report(&denoising_values),"memory":memory_snapshot(),"cuda_memory":cuda_memory,
