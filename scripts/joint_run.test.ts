@@ -1,10 +1,11 @@
 // joint_run.ts against a fake trainer and a fake validation test: the piece grid after a STOP, the
-// retry of a failed piece, the stop at a repeated identical failure, the lock held by the trainer's
-// own process, lock-wait reports, single-document slots timed by the driver, failed and incomplete
-// validations, de-duplication and the snapshots kept.
+// retry of a failed piece, the stop at a repeated identical failure or a trainer state failure, the
+// skipped batches counted per piece, the lock held by the trainer's own process, lock-wait reports,
+// a step's documents validated in one lock hold with a timer per document, failed and incomplete
+// validations, de-duplication, a torn attempts line and the snapshots kept.
 import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -26,6 +27,7 @@ process.on('SIGTERM', () => { stopping = true; });
 const usedPath = join(runDir, 'trainer-failures-used.json');
 const used = existsSync(usedPath) ? JSON.parse(readFileSync(usedPath, 'utf8')) : {};
 let step = JSON.parse(readFileSync(join(output, 'latest', 'resume.json'), 'utf8')).next_step;
+const skipped = JSON.parse(readFileSync(join(output, 'latest', 'resume.json'), 'utf8')).skipped_batches ?? [];
 while (step < target) {
   await Bun.sleep(behaviour.update_ms);
   const failure = (behaviour.failures ?? []).find(f => f.step === step && (used[step] ?? 0) < f.times);
@@ -34,10 +36,11 @@ while (step < target) {
     console.error('error: ' + failure.line + ' at address ' + Math.floor(Math.random() * 1e9));
     process.exit(failure.code);
   }
+  for (const skip of behaviour.skips ?? []) if (skip.step === step && !skipped.some(s => s.step === step)) skipped.push(skip);
   step += 1;
   const temporary = join(output, '.latest.tmp');
   rmSync(temporary, { recursive: true, force: true }); mkdirSync(temporary);
-  writeFileSync(join(temporary, 'resume.json'), JSON.stringify({ next_step: step }));
+  writeFileSync(join(temporary, 'resume.json'), JSON.stringify({ next_step: step, skipped_batches: skipped }));
   writeFileSync(join(temporary, 'model.bpk'), 'x'.repeat(1000));
   rmSync(join(output, 'latest.old'), { recursive: true, force: true });
   renameSync(join(output, 'latest'), join(output, 'latest.old')); renameSync(temporary, join(output, 'latest'));
@@ -90,7 +93,7 @@ function makeRun(trainer: Record<string, unknown>, tests: Record<string, unknown
     lock: join(dir, 'runner.lock'), source, binaries: join(dir, 'binaries.sha256'),
     prod_train: join(bin, 'prod_train'), library_tests: join(bin, 'library-tests'), options: join(dir, 'options.json'),
     first_step: 100, updates_per_piece: 2, retry_pause_seconds: 1, lock_wait_report_seconds: 1,
-    validation: { documents: [1, 2], piece_documents: [1], full_every: 2, slot_seconds: 30, setup_seconds: 1,
+    validation: { documents: [1, 2], piece_documents: [1], full_every: 2, slot_seconds: 30, setup_seconds: 1, hold_seconds: 1000,
       block_steps: 8, trajectories: 1, bootstrap_samples: 10, bootstrap_seed: 1 } }));
   return dir;
 }
@@ -122,19 +125,32 @@ describe('joint_run driver', () => {
   });
 
   test('a failed piece is retried after the pause; the same failure twice at one step ends the run', () => {
-    const dir = makeRun({ stop_after: 102, failures: [{ step: 101, code: 78, line: 'CUDA read 1 failed', times: 1 }] });
+    const dir = makeRun({ stop_after: 102, failures: [{ step: 101, code: 78, line: 'CUDA read 1 failed', times: 1 }],
+      skips: [{ step: 100, batch: 'a', reason: 'injected', documents: 68 }] });
     expect(driver(dir, 'run').exitCode).toBe(0);
     expect(events(dir).filter(e => e.kind === 'piece_failed').map(e => [e.step, e.code])).toEqual([[101, 78]]);
     expect(json(join(dir, 'run', 'latest', 'resume.json')).next_step).toBe(102);
+    // The skipped batch shows in the piece's log line.
+    expect(events(dir).filter(e => e.kind === 'piece_done').map(e => [e.skipped_batches, e.skipped_documents])).toEqual([[1, 68], [0, 0]]);
     Bun.spawnSync(['rm', join(dir, 'STOP')]);
     write(join(dir, 'trainer.json'), { update_ms: 200, failures: [{ step: 103, code: 1, line: 'deterministic', times: 2 }] });
     const failed = driver(dir, 'run');
-    expect(failed.exitCode).not.toBe(0);
+    expect(failed.exitCode).toBe(3);
     expect(failed.stderr.toString()).toContain('piece failed twice at step 103 with exit 1');
     expect(events(dir).filter(e => e.kind === 'piece_failed_again').length).toBe(1);
   });
 
-  test('single-document slots: a timeout by the driver\'s timer is retried with twice the slot; failures are recorded and the summary is incomplete', async () => {
+  test('a trainer state failure (exit 79) stops the run at once, without a retry', () => {
+    const dir = makeRun({ failures: [{ step: 101, code: 79, line: 'update fails for the model\'s state, not the batch', times: 5 }] });
+    const failed = driver(dir, 'run');
+    expect(failed.exitCode).toBe(3);
+    expect(failed.stderr.toString()).toContain('two different batches failed alike');
+    expect(events(dir).filter(e => e.kind === 'piece_failed').length).toBe(0);
+    expect(events(dir).filter(e => e.kind === 'piece_state_failure').map(e => e.step)).toEqual([101]);
+    expect(events(dir).filter(e => e.kind === 'piece_queued').length).toBe(1);
+  });
+
+  test('a step\'s documents run in one lock hold, each with its own timer; a timeout is retried with twice the time; failures are recorded and the summary is incomplete', async () => {
     const dir = makeRun({}, { 102: { 1: { sleep: 3 }, 2: { code: 101 }, 3: { missing: true }, 4: { zero_tests: true } } });
     for (const step of ['100', '102']) mkdirSync(join(dir, 'snapshots', step), { recursive: true });
     expect(driver(dir, 'validate', '100', '--indices', '1').exitCode).toBe(0);
@@ -154,9 +170,14 @@ describe('joint_run driver', () => {
     expect(attempts.filter(a => a.index === 2).map(a => a.reason)).toEqual(['exit 101', 'exit 101']);
     expect(attempts.filter(a => a.index === 3).map(a => a.reason)).toEqual(['no measurement of the document', 'no measurement of the document']);
     expect(attempts.filter(a => a.index === 4).map(a => a.reason)).toEqual(['the test did not run and pass exactly once', 'the test did not run and pass exactly once']);
+    // One hold for the four documents, one for their retries.
+    expect(events(dir).filter(e => e.kind === 'validation_hold_queued' && e.step === 102).map(e => e.documents)).toEqual([[1, 2, 3, 4], [1, 2, 3, 4]]);
     const report = json(join(dir, 'validation', '102', 'summary.json'));
     expect([report.complete, report.measured, report.failed.map((f: { index: number }) => f.index)]).toEqual([false, [1], [2, 3, 4]]);
     expect(readFileSync(join(dir, 'validation', '102', 'summary.txt'), 'utf8').split('\n')[0]).toStartWith('step 102: INCOMPLETE, documents 1 of requested 1,2,3,4');
     expect(events(dir).some(e => e.kind === 'lock_wait')).toBe(true);
+    // A last attempts line cut short by a crash is ignored.
+    appendFileSync(join(dir, 'validation', '102', 'attempts.jsonl'), '{"index":');
+    expect(driver(dir, 'summary', '102').exitCode).toBe(0);
   }, 60_000);
 });

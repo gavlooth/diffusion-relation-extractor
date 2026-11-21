@@ -14,21 +14,25 @@
 // cubecl.toml, on the fast cores) runs under `flock -F runner.lock`, which execs it: the trainer
 // process itself holds the lock and passes it to its own child. A piece's last bundle on the grid is
 // kept as RUN_DIR/snapshots/STEP (hard links into a temporary name, then renamed; the trainer replaces
-// a bundle by rename, never in place). A piece that fails is retried after `retry_pause_seconds`;
 // the run stops when a piece fails twice in a row at the same step with the same exit code and the
 // same last log line (digits ignored), i.e. a failure that does not depend on the process or the
-// machine. Before each piece the free space of the trainer's filesystem must hold one save (the
-// trainer's `.latest.tmp`) and one snapshot (the bundle a snapshot keeps once `latest` is replaced),
-// each the size of the current `latest`; otherwise the driver logs it and waits.
+// machine. A trainer that exits with STATE_FAILURE_EXIT (two different batches failed alike at one
+// step: the model's state is the cause) stops the run at once, with its reason. Each piece's log
+// line counts the batches the trainer skipped and their documents. Before each piece the free
+// space of the trainer's filesystem must hold one save (the trainer's `.latest.tmp`) and one
+// snapshot (the bundle a snapshot keeps once `latest` is replaced), each the size of the current
+// `latest`; otherwise the driver logs it and waits.
 //
-// Validation. Each snapshot is validated one document per slot, each slot one lock hold, so other
-// jobs run between slots. A slot's time is the document's call ceiling (block_steps·⌈5Q/32⌉ calls,
-// Q = the document's query slots) times its last measured seconds per call, plus the setup; a
-// document never measured gets `slot_seconds`. The driver's own timer (from the lock grant) ends a
-// slot that runs out (SIGTERM, SIGKILL 60 s later). A slot counts only when the test passed (one
-// test run) and printed the document's measurement. A document that runs out of time is retried
-// once with twice the slot, one that fails is retried once with the same slot; after that it is
-// recorded (timed out or failed with its exit code) and training continues. The summary lists the
+// Validation. A step's documents run in lock holds: one hold takes the documents in order while
+// their expected seconds (last measured seconds plus the setup; `slot_seconds` if never measured)
+// fit in `hold_seconds`, at least one, so other jobs run between holds, not between documents.
+// Inside a hold each document is its own test process with its own timer: its call ceiling
+// (block_steps·⌈5Q/32⌉ calls, Q = the document's query slots) times its last measured seconds per
+// call, plus the setup, or `slot_seconds` if never measured (GNU timeout: SIGTERM, SIGKILL 60 s
+// later). A document counts only when its test passed (one test run) and printed the document's
+// measurement. A document that runs out of time is retried once with twice its time, one that
+// fails is retried once with the same time, in a later hold; after that it is recorded (timed out
+// or failed with its exit code) and training continues. The summary lists the
 // requested, measured, timed-out and failed documents and is marked incomplete unless every
 // requested document was measured. Once a step's summary exists its snapshot is deleted, except
 // the snapshots of every `full_every`-th piece and the latest two.
@@ -45,8 +49,8 @@
 // the driver exits; a restart validates what is missing and continues from the trainer's latest
 // bundle. Lock waits are logged every `lock_wait_report_seconds` while they last.
 import { createHash } from 'node:crypto';
-import { appendFileSync, closeSync, createReadStream, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync,
-  rmSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, createReadStream, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync,
+  rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { GPU_ENV } from '../experiments/tools/runner.mjs';
 
@@ -64,8 +68,9 @@ type Settings = {
     documents: number[];        // the fixed set (cohort indices)
     piece_documents: number[];  // validated after every piece
     full_every: number;         // the whole set after every n-th piece (n > 0)
-    slot_seconds: number;       // slot of a document never measured
-    setup_seconds: number;      // bundle load and cohort tokenisation per slot
+    slot_seconds: number;       // time of a document never measured
+    setup_seconds: number;      // bundle load and cohort tokenisation per document
+    hold_seconds: number;       // expected seconds of the documents one lock hold takes
     block_steps: number; trajectories: number;
     bootstrap_samples: number; bootstrap_seed: number;
   };
@@ -73,6 +78,12 @@ type Settings = {
 const FAST_CORES = '5-9,15-19';
 const NATIVE54_TEST = 'eval::modes::tests::native54_real_bundle_step_diagnostics_and_document_cost_gpu';
 const KILL_AFTER_SECONDS = 60;
+// prod_train's exit when two different batches failed alike at one step (production_recovery.rs).
+const STATE_FAILURE_EXIT = 79;
+// The driver's exit when the run needs a person (a trainer state failure, the same piece failure
+// twice); the systemd unit does not restart it then (RestartPreventExitStatus).
+const NEEDS_ATTENTION_EXIT = 3;
+class NeedsAttention extends Error {}
 
 const [command, runArgument, ...rest] = process.argv.slice(2);
 if (!command || !runArgument) throw new Error('usage: joint_run.ts run|piece|validate|summary RUN_DIR ...');
@@ -85,6 +96,18 @@ const log = (event: Record<string, unknown>) => {
   const line = JSON.stringify({ time: new Date().toISOString(), ...event });
   console.log(line); appendFileSync(join(runDir, 'driver.jsonl'), line + '\n');
 };
+// A file written in full or not at all: a temporary name, fsync, rename.
+function writeDurable(path: string, text: string) {
+  const temporary = `${path}.tmp`;
+  const fd = openSync(temporary, 'w');
+  try { writeSync(fd, text); fsyncSync(fd); } finally { closeSync(fd); }
+  renameSync(temporary, path);
+}
+// JSON lines, ignoring a last line cut short by a crash.
+function jsonLines<T>(path: string): T[] {
+  const lines = readFileSync(path, 'utf8').split('\n').filter(Boolean);
+  return lines.flatMap((line, at) => { try { return [JSON.parse(line) as T]; } catch (error) { if (at === lines.length - 1) return []; throw error; } });
+}
 const flag = (name: string) => { const at = rest.indexOf(name); return at < 0 ? undefined : rest[at + 1]; };
 // Waits `seconds`, ending early at a STOP; true when it waited the whole time.
 async function pause(seconds: number) {
@@ -121,7 +144,10 @@ async function checkBinaries() {
     if (pinned.get(name) !== await sha256(path)) throw new Error(`${path} does not match its pinned sha256 in ${settings.binaries}`);
   }
 }
-const latestStep = () => JSON.parse(readFileSync(join(output, 'latest', 'resume.json'), 'utf8')).next_step as number;
+const latestResume = () => JSON.parse(readFileSync(join(output, 'latest', 'resume.json'), 'utf8'));
+const latestStep = () => latestResume().next_step as number;
+// Batches the trainer skipped so far ({step, batch, reason, documents} in resume.json).
+const skippedBatches = (): { documents?: number }[] => latestResume().skipped_batches ?? [];
 const snapshotDir = (step: number) => join(runDir, 'snapshots', String(step));
 const validationDir = (step: number) => join(runDir, 'validation', String(step));
 const pieceIndex = (step: number) => (step - settings.first_step) / settings.updates_per_piece;
@@ -207,6 +233,7 @@ function failureLine(logPath: string, from: number) {
 async function piece(target: number) {
   await checkBinaries();
   const start = latestStep();
+  const skippedBefore = skippedBatches().length;
   mkdirSync(join(runDir, 'pieces'), { recursive: true });
   const logPath = join(runDir, 'pieces', `${start}-${target}.log`);
   const from = existsSync(logPath) ? statSync(logPath).size : 0;
@@ -215,23 +242,32 @@ async function piece(target: number) {
     '--config', settings.options, '--stop-at-step', String(target)],
     { ...GPU_ENV, RUST_MIN_STACK: '16777216', RUST_BACKTRACE: '1' }, logPath);
   const reached = latestStep();
+  const skipped = skippedBatches().slice(skippedBefore);
   const failure = code !== 0 && !stopped ? failureLine(logPath, from) : undefined;
-  log({ kind: 'piece_done', start, target, reached, code, stopped, seconds, lock_wait_seconds: lockWaitSeconds, log: logPath, failure });
+  log({ kind: 'piece_done', start, target, reached, code, stopped, seconds, lock_wait_seconds: lockWaitSeconds, log: logPath, failure,
+    skipped_batches: skipped.length, skipped_documents: skipped.reduce((sum, s) => sum + (s.documents ?? 0), 0),
+    skipped_batches_total: skippedBefore + skipped.length });
   if (reached > start && onGrid(reached)) keepSnapshot(reached);
   return { start, target, reached, code, stopped, failure, logPath };
 }
 
-// Pieces to the next grid step, retried after a pause; a repeated identical failure ends the run.
+// Pieces to the next grid step, retried after a pause; a repeated identical failure or a trainer
+// state failure ends the run.
 async function trainToGrid() {
   let previous: string | undefined;
   for (;;) {
     if (!await awaitDisk()) return { stopped: true };
     const result = await piece(nextGridStep(latestStep()));
     if (result.stopped || (result.code === 0 && result.reached === result.target)) return { stopped: result.stopped };
+    if (result.code === STATE_FAILURE_EXIT) {
+      log({ kind: 'piece_state_failure', step: result.reached, code: result.code, failure: result.failure, log: result.logPath });
+      throw new NeedsAttention(`the trainer stopped at step ${result.reached}: two different batches failed alike, so the model's state is the cause; ` +
+        `latest is unchanged since the last skip; see ${result.logPath}`);
+    }
     const identity = JSON.stringify([result.reached, result.code, result.failure]);
     if (identity === previous) {
       log({ kind: 'piece_failed_again', step: result.reached, code: result.code, failure: result.failure, log: result.logPath });
-      throw new Error(`piece failed twice at step ${result.reached} with exit ${result.code} and the same last line; see ${result.logPath}`);
+      throw new NeedsAttention(`piece failed twice at step ${result.reached} with exit ${result.code} and the same last line; see ${result.logPath}`);
     }
     log({ kind: 'piece_failed', step: result.reached, code: result.code, failure: result.failure, log: result.logPath,
       retry_after_seconds: settings.retry_pause_seconds });
@@ -273,22 +309,33 @@ function slotMeasurements(step: number): Measurement[] {
 }
 const attemptsOf = (step: number): Attempt[] => {
   const path = join(validationDir(step), 'attempts.jsonl');
-  return existsSync(path) ? readFileSync(path, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
+  return existsSync(path) ? jsonLines<Attempt>(path) : [];
 };
 // Query slots of a document of T tokens (TripletDenoiserConfig::query_count) and its call ceiling:
 // a block of 32 fields commits at its M-th call, Q slots of 5 fields each.
 const querySlots = (tokens: number) => { let q = 1; while (q < Math.max(256, Math.ceil(tokens / 2))) q *= 2; return q; };
 const callCeiling = (m: Measurement) => m.block_steps * Math.ceil(5 * querySlots(m.tokens) / 32);
-// A document's slot: its call ceiling at its last measured seconds per call, plus the setup.
-function slotSeconds(index: number, before: number) {
+// A document's last measurement before `before`.
+function lastMeasurement(index: number, before: number) {
   const root = join(runDir, 'validation');
   let last: Measurement | undefined;
   if (existsSync(root)) for (const step of readdirSync(root).map(Number).filter(step => step < before).sort((a, b) => a - b)) {
     last = slotMeasurements(step).find(m => m.index === index) ?? last;
   }
-  if (!last || last.calls === 0) return settings.validation.slot_seconds;
+  return last && last.calls > 0 ? last : undefined;
+}
+// A document's time: its call ceiling at its last measured seconds per call, plus the setup.
+function slotSeconds(index: number, before: number) {
+  const last = lastMeasurement(index, before);
+  if (!last) return settings.validation.slot_seconds;
   return Math.ceil(settings.validation.setup_seconds + callCeiling(last) * last.seconds_including_gold_diagnostics / last.calls);
 }
+// The seconds a document is expected to take: its last measured seconds plus the setup.
+function expectedSeconds(index: number, before: number) {
+  const last = lastMeasurement(index, before);
+  return last ? settings.validation.setup_seconds + last.seconds_including_gold_diagnostics : settings.validation.slot_seconds;
+}
+const quote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
 
 async function validate(step: number, indices: number[]) {
   await checkBinaries();
@@ -298,35 +345,58 @@ async function validate(step: number, indices: number[]) {
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'requested.json'), JSON.stringify(indices));
   const { block_steps, trajectories } = settings.validation;
-  for (const index of indices) {
-    for (;;) {
-      if (slotMeasurements(step).some(m => m.index === index)) break;
+  for (;;) {
+    const measured = new Set(slotMeasurements(step).map(m => m.index));
+    const pending = indices.filter(index => !measured.has(index) && attemptsOf(step).filter(a => a.index === index).length < 2);
+    if (!pending.length) break;
+    if (existsSync(stopFile)) return false;
+    // One lock hold: the pending documents in order while their expected seconds fit, at least one.
+    const hold: number[] = []; let expected = 0;
+    for (const index of pending) {
+      const seconds = expectedSeconds(index, step);
+      if (hold.length && expected + seconds > settings.validation.hold_seconds) break;
+      hold.push(index); expected += seconds;
+    }
+    const base = attemptsOf(step).length;
+    const slots = hold.map((index, k) => {
       const tries = attemptsOf(step).filter(a => a.index === index);
-      if (tries.length >= 2) break;
-      if (existsSync(stopFile)) return false;
       const previous = tries[tries.length - 1];
       const limit = previous ? (previous.outcome === 'timed_out' ? 2 : 1) * previous.limit_seconds : slotSeconds(index, step);
-      const slot = attemptsOf(step).length;
-      const logPath = join(dir, `slot-${slot}.log`);
-      log({ kind: 'validation_slot_queued', step, slot, document: index, limit_seconds: limit });
-      const { code, stopped, timedOut, seconds, lockWaitSeconds } = await underLock(['taskset', '-c', FAST_CORES,
-        settings.library_tests, '--ignored', '--exact', '--nocapture', NATIVE54_TEST], {
-        ...GPU_ENV, RUST_MIN_STACK: '16777216', RUST_BACKTRACE: '1', DRE_TEST_GPU: '1', DRE_COMPONENT_PROFILE: '1',
-        DRE_INTEGRATION_BUNDLE: bundle, DRE_INTEGRATION_OPTIONS: settings.options,
-        DRE_NATIVE54_DOCUMENTS: String(index), DRE_NATIVE54_TRAJECTORIES: String(trajectories),
-        DRE_NATIVE54_BLOCK_STEPS: String(block_steps) }, logPath, limit);
-      if (stopped) { log({ kind: 'validation_slot_stopped', step, slot, document: index }); return false; }
-      const text = readFileSync(logPath, 'utf8');
-      const measured = logMeasurements(logPath).some(m => m.index === index);
+      const slot = base + k; const logPath = join(dir, `slot-${slot}.log`);
+      return { index, slot, limit, logPath, from: existsSync(logPath) ? statSync(logPath).size : 0,
+        started: `${logPath}.started`, codePath: `${logPath}.code` };
+    });
+    for (const s of slots) { rmSync(s.started, { force: true }); rmSync(s.codePath, { force: true }); }
+    // Each document's own process and timer; a STOP (SIGTERM to this shell) ends the running one.
+    const script = ['pid=', "trap 'kill -TERM $pid 2>/dev/null; wait $pid; exit 143' TERM INT HUP",
+      ...slots.map(s => `: > ${quote(s.started)}; DRE_NATIVE54_DOCUMENTS=${s.index} timeout --verbose -k ${KILL_AFTER_SECONDS} ${s.limit} ` +
+        `taskset -c ${FAST_CORES} ${quote(settings.library_tests)} --ignored --exact --nocapture ${NATIVE54_TEST} >> ${quote(s.logPath)} 2>&1 & ` +
+        `pid=$!; wait $pid; echo $? > ${quote(s.codePath)}`)].join('\n');
+    log({ kind: 'validation_hold_queued', step, documents: hold, slots: slots.map(s => s.slot), limits_seconds: slots.map(s => s.limit),
+      expected_seconds: Math.round(expected) });
+    const { stopped, seconds, lockWaitSeconds } = await underLock(['sh', '-c', script], {
+      ...GPU_ENV, RUST_MIN_STACK: '16777216', RUST_BACKTRACE: '1', DRE_TEST_GPU: '1', DRE_COMPONENT_PROFILE: '1',
+      DRE_INTEGRATION_BUNDLE: bundle, DRE_INTEGRATION_OPTIONS: settings.options,
+      DRE_NATIVE54_TRAJECTORIES: String(trajectories), DRE_NATIVE54_BLOCK_STEPS: String(block_steps) }, join(dir, 'holds.log'));
+    log({ kind: 'validation_hold_done', step, documents: hold, stopped, seconds, lock_wait_seconds: lockWaitSeconds });
+    for (const { index, slot, limit, logPath, from, started, codePath } of slots) {
+      // A document the hold did not finish (STOP) has no attempt and runs again.
+      if (!existsSync(codePath)) continue;
+      const code = Number(readFileSync(codePath, 'utf8').trim());
+      const text = readFileSync(logPath, 'utf8').slice(from);
+      const timedOut = /^timeout: sending signal/m.test(text);
+      const measuredHere = logMeasurements(logPath).some(m => m.index === index);
       const passed = /^test result: ok\. 1 passed/m.test(text);
       const attempt: Attempt = timedOut ? { index, slot, limit_seconds: limit, code, outcome: 'timed_out' }
-        : code === 0 && measured && passed ? { index, slot, limit_seconds: limit, code, outcome: 'measured' }
+        : code === 0 && measuredHere && passed ? { index, slot, limit_seconds: limit, code, outcome: 'measured' }
         : { index, slot, limit_seconds: limit, code, outcome: 'failed',
           reason: code !== 0 ? `exit ${code}` : !passed ? 'the test did not run and pass exactly once' : 'no measurement of the document' };
       if (attempt.outcome !== 'measured') renameSync(logPath, join(dir, `failed-${slot}.log`));
       appendFileSync(join(dir, 'attempts.jsonl'), JSON.stringify(attempt) + '\n');
-      log({ kind: 'validation_slot_done', step, ...attempt, seconds, lock_wait_seconds: lockWaitSeconds });
+      log({ kind: 'validation_slot_done', step, ...attempt, seconds: (statSync(codePath).mtimeMs - statSync(started).mtimeMs) / 1000 });
+      rmSync(codePath, { force: true }); rmSync(started, { force: true });
     }
+    if (stopped) { log({ kind: 'validation_hold_stopped', step, documents: hold }); return false; }
   }
   summary(step);
   pruneSnapshots();
@@ -436,7 +506,7 @@ function summary(step: number) {
     },
     documents,
   };
-  writeFileSync(join(dir, 'summary.json'), JSON.stringify(report, null, 1));
+  writeDurable(join(dir, 'summary.json'), JSON.stringify(report, null, 1));
   const number = (v: number | null | undefined, digits = 2) => v === null || v === undefined ? '–' : v.toFixed(digits);
   const lines = [`step ${step}: ${report.complete ? 'complete' : 'INCOMPLETE'}, documents ${report.measured.join(',')} of requested ${requested.join(',')}; ` +
     `${report.calls} calls, ${number(report.seconds, 0)} s` +
@@ -459,11 +529,12 @@ function summary(step: number) {
   console.log(lines.join('\n'));
 }
 
+// Snapshots without a readable summary (none yet, or one cut short by a crash).
 function unvalidated() {
   const root = join(runDir, 'snapshots');
   if (!existsSync(root)) return [];
-  return readdirSync(root).filter(name => /^\d+$/.test(name)).map(Number)
-    .filter(step => !existsSync(join(validationDir(step), 'summary.json'))).sort((a, b) => a - b);
+  const summarised = (step: number) => { try { JSON.parse(readFileSync(join(validationDir(step), 'summary.json'), 'utf8')); return true; } catch { return false; } };
+  return readdirSync(root).filter(name => /^\d+$/.test(name)).map(Number).filter(step => !summarised(step)).sort((a, b) => a - b);
 }
 
 if (command === 'summary') {
@@ -481,11 +552,18 @@ if (command === 'summary') {
   } else if (command === 'run') {
     if (!existsSync(join(output, 'latest'))) throw new Error(`${output}/latest is missing: place the start bundle there`);
     if (onGrid(latestStep())) keepSnapshot(latestStep());
-    while (!existsSync(stopFile)) {
-      let complete = true;
-      for (const step of unvalidated()) if (!(complete = await validate(step, documentsFor(step)))) break;
-      if (!complete || existsSync(stopFile)) break;
-      if ((await trainToGrid()).stopped) break;
+    try {
+      while (!existsSync(stopFile)) {
+        let complete = true;
+        for (const step of unvalidated()) if (!(complete = await validate(step, documentsFor(step)))) break;
+        if (!complete || existsSync(stopFile)) break;
+        if ((await trainToGrid()).stopped) break;
+      }
+    } catch (error) {
+      if (!(error instanceof NeedsAttention)) throw error;
+      log({ kind: 'needs_attention', step: latestStep(), message: error.message });
+      console.error(error.message);
+      process.exit(NEEDS_ATTENTION_EXIT);
     }
     log({ kind: 'stopped', step: latestStep(), stop_file: existsSync(stopFile) });
   } else {
