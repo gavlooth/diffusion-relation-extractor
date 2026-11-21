@@ -26,3 +26,13 @@ Set by the owner on 2026-11-20.
 - Anything beyond a necessary adaptation is an extra adaptation. A small MLP may be added for one, sparingly, and only while the model stays a true diffusion: a forward corruption of clean fields, a matching reverse process, and an exact normalised circuit joint as the denoiser's output.
 - Do not hard-code a number that a learned parameter or a derived quantity can decide. Thresholds, counts, rates and strengths are learned, derived from measured data by a stated rule, or taken from the paper with its citation.
 - A mechanism that misbehaves is diagnosed and fixed, not removed. Until the architecture is stable, a flat or lower metric is a pathology to explain, not a reason to revert.
+
+# Design freeze
+
+Set by the owner on 2026-11-21. The relation head's design is frozen as built on branch `run-hardening`; it is not yet shown to work.
+
+- No structural change to the head, its training objective or its extraction loop while run H053 trains. Bug fixes only, and each commit says which fault it fixes.
+- Any new mechanism or parked extra (training on the model's own draws, revision across completed blocks, others) follows `experiments/README.md` again: ledger entry and critic review before building.
+- The design counts as stable when trained validation tables show, beyond the validation set's measured noise: the own-slot gold likelihood falling, the drawn fact count moving toward the gold count, and the last call no worse than the first. Until then a failure of one of these is a pathology to diagnose, not a reason to revert.
+- Placeholders to be set from a trained checkpoint by their stated rule, not by hand: the dependence threshold (0.05), calls per block (8), trajectories per document (4).
+- Owed: the exact form of the partial-label alignment draw that cannot drop a labelled fact (such batches are skipped and counted meanwhile). Slot count (256) and span width (28) are measured in `docs/faithful_head_plan.md` and left for the owner.
