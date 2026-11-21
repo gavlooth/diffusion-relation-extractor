@@ -14,7 +14,6 @@ pub const RESUME_FILE: &str = "resume.json";
 pub const OPTIMIZER_FILE: &str = "optimizer.bpk";
 pub const TRANSFER_FILE: &str = "tensor_transfer.json";
 pub const OPTIMIZER_INVENTORY_FILE: &str = "optimizer_inventory.json";
-pub const NONFINITE_GRADIENT_RETRY_EXHAUSTED: &str = "nonfinite gradient retry exhausted:";
 pub const INVALID_PROBABILITY_OUTPUT: &str = "invalid probability output:";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -46,6 +45,9 @@ pub struct ResumeState {
     pub nonfinite_gradient_retries: u64,
     pub nonfinite_gradient_failures: u64,
     pub failed_batch: Option<String>,
+    /// Batches that failed twice with the same seeds and were skipped, as {step, batch, reason}.
+    #[serde(default)]
+    pub skipped_batches: Vec<serde_json::Value>,
 }
 impl ResumeState {
     pub fn learning_rate(&self, optimizer: &crate::config::OptimizerConfig, step: usize) -> f64 {
@@ -286,7 +288,7 @@ mod tests {
             selection_score_identity:Some(crate::eval::production_validation::SELECTION_SCORE_IDENTITY.into()),
             loader:json!({"next_sequence":9}),validation_identity:"fixed".into(),validation_per_shard:1,
             recorded_options:json!({"steps":10}),tensor_transfer:Some(transfer.clone()),nonfinite_gradient_retries:0,
-            nonfinite_gradient_failures:0,failed_batch:None};
+            nonfinite_gradient_failures:0,failed_batch:None,skipped_batches:Vec::new()};
         let momentum = CircuitMomentum::zeros(4,&device);
         let files = write_training_state(&root,&optimizer,&momentum,&state).unwrap();
         for file in &files {assert_eq!(file.sha256,checksum(&root.join(&file.file)).unwrap());}

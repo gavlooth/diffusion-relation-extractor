@@ -398,7 +398,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
             selection_score_identity:Some(SELECTION_SCORE_IDENTITY.into()),
             validation_identity:String::new(),validation_per_shard:options.validation_per_shard,
             recorded_options:serde_json::to_value(options).map_err(|e|e.to_string())?,tensor_transfer:None,
-            nonfinite_gradient_retries:0,nonfinite_gradient_failures:0,failed_batch:None};
+            nonfinite_gradient_retries:0,nonfinite_gradient_failures:0,failed_batch:None,skipped_batches:Vec::new()};
         let momentum=CircuitMomentum::zeros(model.denoiser.chain_circuit.states(),&plain);
         (config,model,files,tokenizer,state,momentum)
     };
@@ -457,7 +457,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         "steps":dre_relations::triplet_head::TRIPLET_STEPS,"reverse":crate::config::REVERSE_POLICY,"phase_file":phase_path,
         "phase_sync":options.profile_phase_sync,"readback_count_unit":"wrapped logical host download calls"}))?;
     let started=Instant::now();let elapsed_before=state.elapsed_seconds;let mut checkpoint=Instant::now();
-    while (options.train_indefinitely||state.next_step<state.total_steps)
+    'updates: while (options.train_indefinitely||state.next_step<state.total_steps)
         &&stop_at_step.is_none_or(|target|state.next_step<target)&&!STOP.load(Ordering::Relaxed){
         let step_started=Instant::now();let step=state.next_step;
         let _step_session=profile::phase_session(PhaseContext{step:Some(step),..Default::default()},
@@ -510,15 +510,13 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                             recovery.accumulate_microbatch(&model,&mut accumulated,grads);
                         }else{recovery.leave();}
                     },
-                    Err(error) if error.starts_with("non-finite triplet objective")=>{
-                        write_phase_value(&phase_log,json!({"kind":"microbatch_failed","step":step,"microbatch":micro,
-                            "nonfinite_failures":1,"error":error}))?;
-                        objective_failure=Some(error);recovery.leave();break;
-                    },
                     Err(error)=>{
                         write_phase_value(&phase_log,json!({"kind":"microbatch_failed","step":step,"microbatch":micro,
                             "nonfinite_failures":usize::from(error.contains("non-finite")||error.contains("nonfinite")),"error":error}))?;
-                        return Err(error);
+                        // A fatal CUDA error poisons this process; any other error belongs to the batch
+                        // and takes the retry with the same seeds, then the skip.
+                        if super::production_recovery::is_fatal_cuda_error(&error){return Err(error);}
+                        objective_failure=Some(error);recovery.leave();break;
                     },
                 }
                 if let Some(timer)=micro_phase {
@@ -527,23 +525,26 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                 }
                 check_phase_log(&phase_log)?;
             }
-            let (grads,norm,group_norms)={let _phase=profile::phase("gradient_norm_clip",||device.clone());
+            let (grads,norm,unclipped_norm,group_norms)={let _phase=profile::phase("gradient_norm_clip",||device.clone());
                 // Per-group pre-clip norms (module path to depth two), intrinsic adjoints included.
                 let group_norms=super::production_gradient::group_gradient_norms(&model,&accumulated);
                 let accumulated=if config.train.phase==TrainingPhase::CircuitFirst {
                     retain_gradients(&model,accumulated,&circuit_first_parameters(&model))} else {accumulated};
-                let (grads,norm)=clip_neural_gradients(&model,&model.denoiser.chain_circuit,accumulated,
+                let (grads,norm,unclipped_norm)=clip_neural_gradients(&model,&model.denoiser.chain_circuit,accumulated,
                     config.train.optimizer.gradient_clip_norm,&unclipped_parameters(&model));
                 recovery.finish_gradient_clip(&model,&grads);
-                (grads,norm,group_norms)};
-            if objective_failure.is_none()&&norm.is_finite()&&loss.is_finite(){
+                (grads,norm,unclipped_norm,group_norms)};
+            // The gate head, soft-mask scalars and κ stay out of the clip, so their norm is checked too:
+            // a non-finite gradient there never reaches AdamW or a save.
+            if objective_failure.is_none()&&norm.is_finite()&&unclipped_norm.is_finite()&&loss.is_finite(){
                 // Eq.(9): add this update to the pending sums; at the phase's threshold, step with
                 // the momentum-corrected per-sequence flows and reach.
                 let prepared=circuit_flows.as_ref().map(|flows|{
                     let (next,taken)=momentum.accumulate(flows,accumulation);
-                    let report=json!({"targets":taken.targets,"pending_targets":taken.pending_targets,"step_taken":taken.step.is_some()});
-                    taken.step.map(|step|prepare_circuit_update(&model.denoiser.chain_circuit,&step,circuit_step)).transpose()
-                        .map(|update|(update,next,report))
+                    let report=|lost:Option<usize>|json!({"targets":taken.targets,"documents":flows.documents,"pending_targets":taken.pending_targets,
+                        "threshold":accumulation,"step_taken":taken.step.is_some(),"rows_kept_f32_lost_reach":lost});
+                    taken.step.as_ref().map(|step|prepare_circuit_update(&model.denoiser.chain_circuit,step,circuit_step)).transpose()
+                        .map(|update|{let report=report(update.as_ref().map(|update|update.lost_rows));(update,next,report)})
                 }).transpose();
                 match prepared {
                     Ok(Some((update,next,report)))=>break(grads,update,Some(next),report,norm,group_norms,loss,denoising_values,tokens,slots),
@@ -551,17 +552,27 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                     Err(error)=>objective_failure=Some(error),
                 }
             }
-            eprintln!("nonfinite_update step={step} loss={loss} gradient_norm={norm} objective_failure={objective_failure:?}");
+            eprintln!("nonfinite_update step={step} loss={loss} gradient_norm={norm} unclipped_gradient_norm={unclipped_norm} objective_failure={objective_failure:?}");
             super::production_gradient::report_nonfinite_gradients(&model,&grads);
             state.nonfinite_gradient_failures+=1;
-            let reason=objective_failure.unwrap_or_else(||format!("non-finite triplet update loss={loss} gradient_norm={norm}"));
+            let reason=objective_failure.unwrap_or_else(||format!("non-finite triplet update loss={loss} gradient_norm={norm} unclipped_gradient_norm={unclipped_norm}"));
+            // Both attempts start from the same memory: drop the failed attempt's buffers and return
+            // its unused pages, as after every completed update.
+            drop((grads,circuit_flows));device.memory_cleanup();
+            if retried||!options.retry_nonfinite_gradient_once{
+                // The batch failed again with the same seeds, so it fails the same way on every try:
+                // skip it, record it in the resume state and the metrics, and train on.
+                eprintln!("skipped_batch step={step} batch={hash} reason={reason}");
+                state.skipped_batches.push(json!({"step":step,"batch":hash,"reason":reason}));
+                state.failed_batch=None;state.loader=loader_snapshot(&loader,&bundled_tokenizer)?;
+                log(&mut metrics,json!({"kind":"skipped_batch","step":step,"batch":hash,"reason":reason,
+                    "skipped_batches":state.skipped_batches.len()}))?;
+                save_production_bundle(&options.output,"latest",&model,&config,&tokenizer_files,&optimizer,&momentum,&state).map_err(|e|e.to_string())?;
+                continue 'updates;
+            }
             state.failed_batch=Some(hash.clone());state.loader=serde_json::to_value(&before).map_err(|e|e.to_string())?;
             save_production_bundle(&options.output,"latest",&model,&config,&tokenizer_files,&optimizer,&momentum,&state).map_err(|e|e.to_string())?;
-            if retried||!options.retry_nonfinite_gradient_once{return Err(format!("{} {reason}",super::production_checkpoint::NONFINITE_GRADIENT_RETRY_EXHAUSTED));}
             state.nonfinite_gradient_retries+=1;retried=true;
-            // The retry starts from the same memory as a first try: drop the failed attempt's buffers and
-            // return its unused pages, as after every completed update.
-            drop((grads,circuit_flows));device.memory_cleanup();
         };
         let rate=state.learning_rate(&config.train.optimizer,step);
         let group_rates=set_group_rates(&config.train.optimizer,step,state.total_steps);
@@ -825,7 +836,7 @@ mod phase_telemetry_tests {
             selection_score_identity:Some(SELECTION_SCORE_IDENTITY.into()),
             loader:json!({"pending_seed":u64::MAX,"draw":47}),validation_identity:"full-native-cohort".into(),
             validation_per_shard:2,recorded_options:serde_json::to_value(&options).unwrap(),tensor_transfer:None,
-            nonfinite_gradient_retries:1,nonfinite_gradient_failures:0,failed_batch:Some("pending-batch".into())}
+            nonfinite_gradient_retries:1,nonfinite_gradient_failures:0,failed_batch:Some("pending-batch".into()),skipped_batches:Vec::new()}
     }
     #[test]
     fn validation_interval_resume_preserves_training_and_selection_state_cpu() {
@@ -1099,7 +1110,8 @@ mod parameter_group_tests {
         let gate=model.denoiser.gate_head.stop.weight.val();grads.register(model.denoiser.gate_head.stop.weight.id,ones(gate.dims()));
         grads.register(circuit.transition.id,ones(circuit.transition.val().dims()));
         grads.register(model.denoiser.soft_evidence.id,Tensor::<1>::ones([2],&device));
-        let (grads,norm)=clip_neural_gradients(&model,circuit,grads,1.0,&unclipped_parameters(&model));
+        let (grads,norm,unclipped_norm)=clip_neural_gradients(&model,circuit,grads,1.0,&unclipped_parameters(&model));
+        assert!(unclipped_norm.is_finite()&&unclipped_norm>0.0);
         assert!(norm>1.0);
         assert!(grads.get::<2>(circuit.transition.id).is_none(),"ω takes Eq.(9), not AdamW");
         let host2=|id|grads.get::<2>(id).unwrap().into_data().to_vec::<f32>().unwrap();

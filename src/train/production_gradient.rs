@@ -78,10 +78,12 @@ pub fn clip_gradients(model:&impl Module,mut grads:GradientsParams,max_norm:f64)
 /// AdamW inventory first, as Eq.(9) consumes their unclipped flows; `unclipped` (the soft-mask
 /// scalars, κ and the gate head) stay out of the norm and keep their gradient. Under Adam a
 /// parameter's step does not depend on its gradient's scale until the gradient falls to Adam's ε,
-/// which a global clip scale of 1e-3 does to the scalars (2026-11-20, run-1).
+/// which a global clip scale of 1e-3 does to the scalars (2026-11-20, run-1). Returns the clipped
+/// gradients, the network's pre-clip norm and the norm of the unclipped gradients; the update
+/// requires both finite, so a non-finite gate, soft-mask or κ gradient never reaches AdamW or a save.
 pub fn clip_neural_gradients(model:&impl Module,circuit:&dre_relations::chain_circuit::ChainCircuit,
     mut grads:GradientsParams,max_norm:f64,unclipped:&[burn::module::ParamId])
-    ->(GradientsParams,f64) {
+    ->(GradientsParams,f64,f64) {
     grads.remove::<1>(circuit.initial.id);grads.remove::<2>(circuit.transition.id);
     grads.remove::<1>(circuit.stop.id);grads.remove::<1>(circuit.stop_initial.id);
     struct Hold<'a> { grads:&'a mut GradientsParams,ids:&'a [burn::module::ParamId],held:GradientsParams }
@@ -92,6 +94,7 @@ pub fn clip_neural_gradients(model:&impl Module,circuit:&dre_relations::chain_ci
     }
     let mut hold=Hold{grads:&mut grads,ids:unclipped,held:GradientsParams::new()};model.visit(&mut hold);
     let held=hold.held;
+    let held_norm=global_gradient_norm(model,&held);
     let (mut grads,norm)=clip_gradients(model,grads,max_norm);
     struct Restore<'a> { grads:&'a mut GradientsParams,held:GradientsParams }
     impl ModuleVisitor for Restore<'_> {
@@ -100,7 +103,7 @@ pub fn clip_neural_gradients(model:&impl Module,circuit:&dre_relations::chain_ci
         }
     }
     model.visit(&mut Restore{grads:&mut grads,held});
-    (grads,norm)
+    (grads,norm,held_norm)
 }
 
 /// Keep only the gradients of `keep` (the circuit-first phase trains the leaf projections only).
@@ -171,7 +174,7 @@ mod tests {
         gradients.register(transition,Tensor::<2>::from_floats([[12.0,0.0],[0.0,0.0]],&plain));
         gradients.register(neural,Tensor::<1>::from_floats([4.0],&plain));
         gradients.register(model.other.id,Tensor::<1>::from_floats([3.0],&plain));
-        let (gradients,norm)=clip_neural_gradients(&model,&model.circuit,gradients,1.0,&[]);
+        let (gradients,norm,_)=clip_neural_gradients(&model,&model.circuit,gradients,1.0,&[]);
         assert_eq!(norm,5.0);
         assert!(gradients.get::<1>(initial).is_none());assert!(gradients.get::<2>(transition).is_none());
         let actual=gradients.get::<1>(neural).unwrap().into_scalar::<f32>();
@@ -201,10 +204,25 @@ mod tests {
         gradients.register(model.circuit.transition.id,Tensor::<2>::from_floats([[4.0,0.0],[0.0,0.0]],&plain));
         gradients.register(model.neural.id,Tensor::<1>::from_floats([100.0],&plain));
         gradients.register(model.other.id,Tensor::<1>::from_floats([5.0],&plain));
-        let (gradients,norm)=clip_neural_gradients(&model,&model.circuit,gradients,1.0,&[model.neural.id]);
-        assert_eq!(norm,5.0);
+        let (gradients,norm,held_norm)=clip_neural_gradients(&model,&model.circuit,gradients,1.0,&[model.neural.id]);
+        assert_eq!((norm,held_norm),(5.0,100.0));
         assert_eq!(gradients.get::<1>(model.neural.id).unwrap().into_scalar::<f32>(),100.0);
         assert!((gradients.get::<1>(model.other.id).unwrap().into_scalar::<f32>()-1.0).abs()<1e-6);
+    }
+
+    /// A NaN or infinite unclipped gradient leaves the network norm finite and shows in the
+    /// unclipped norm, which the update checks before AdamW.
+    #[test]
+    fn nonfinite_unclipped_gradients_show_in_their_own_norm_cpu(){
+        let plain=Device::ndarray();let device=plain.clone().autodiff();
+        let model=witness(&device);
+        for bad in [f32::NAN,f32::INFINITY] {
+            let mut gradients=GradientsParams::new();
+            gradients.register(model.neural.id,Tensor::<1>::from_floats([bad],&plain));
+            gradients.register(model.other.id,Tensor::<1>::from_floats([5.0],&plain));
+            let (_,norm,held_norm)=clip_neural_gradients(&model,&model.circuit,gradients,1.0,&[model.neural.id]);
+            assert_eq!(norm,5.0);assert!(!held_norm.is_finite(),"{bad}: {held_norm}");
+        }
     }
 
     /// Group norms partition the global norm: the circuit group holds its intrinsic adjoints.

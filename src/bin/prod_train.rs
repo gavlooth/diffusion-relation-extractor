@@ -7,7 +7,7 @@ use std::time::Duration;
 use diffusion_relation_extractor::train::production_loop::{ProductionOptions, prepare_production_data, production_train};
 use diffusion_relation_extractor::train::production_recovery::{RecoveryJournal, JOURNAL_FILE, RECOVERABLE_EXIT, UNRECORDED_EXIT,
     install_cuda_failure_hook,is_fatal_cuda_error,record_cuda_failure};
-use diffusion_relation_extractor::train::production_checkpoint::{NONFINITE_GRADIENT_RETRY_EXHAUSTED,INVALID_PROBABILITY_OUTPUT};
+use diffusion_relation_extractor::train::production_checkpoint::INVALID_PROBABILITY_OUTPUT;
 
 const SIGINT: i32 = 2;
 const SIGTERM: i32 = 15;
@@ -130,8 +130,7 @@ fn preserve_cuda_failure(output:&Path,reason:&str,failed_process:u32) {
 }
 
 fn training_failure_exit(error:&str)->u8 {
-    if error.starts_with(NONFINITE_GRADIENT_RETRY_EXHAUSTED)||error.starts_with(INVALID_PROBABILITY_OUTPUT)
-        ||is_fatal_cuda_error(error) {
+    if error.starts_with(INVALID_PROBABILITY_OUTPUT)||is_fatal_cuda_error(error) {
         UNRECORDED_EXIT as u8
     } else {1}
 }
@@ -241,18 +240,6 @@ mod tests {
         assert!(parse_command_line(&reordered).is_err());
     }
 
-
-    #[test]
-    fn exhausted_nonfinite_gradient_retry_is_fatal_without_reclassifying_other_errors() {
-        assert_eq!(training_failure_exit(&format!("{NONFINITE_GRADIENT_RETRY_EXHAUSTED} batch failed twice")),78);
-        assert_eq!(training_failure_exit(&format!(
-            "{NONFINITE_GRADIENT_RETRY_EXHAUSTED} second nonfinite attempt; non-finite joint objective at 1/0")),78);
-        for error in ["ordinary training error","non-finite joint objective","nonfinite gradient retry exhausted",
-            "context: nonfinite gradient retry exhausted: batch failed twice"] {
-            assert_eq!(training_failure_exit(error),1,"unrelated error policy must remain unchanged");
-        }
-    }
-
     #[test]
     fn invalid_probability_output_is_fatal_without_reclassifying_other_errors() {
         assert_eq!(training_failure_exit(&format!("{INVALID_PROBABILITY_OUTPUT} confidence outside [0,1]")),78);
@@ -290,10 +277,10 @@ mod tests {
         let exit = std::env::var("DRE_SUPERVISOR_TEST_EXIT").unwrap().parse::<i32>().unwrap();
         let role=std::env::var("DRE_SUPERVISOR_TEST_ROLE").unwrap();
         match role.as_str() {
-            "supervisor"|"fatal-supervisor"|"probability-supervisor"|"cuda-supervisor"|"panic-supervisor"|"signal-supervisor"
+            "supervisor"|"probability-supervisor"|"cuda-supervisor"|"panic-supervisor"|"signal-supervisor"
                 |"replay-supervisor"|"stalled-supervisor" => {
                 let child_role=match role.as_str() {
-                    "fatal-supervisor"=>"exhausted","probability-supervisor"=>"invalid-probability",
+                    "probability-supervisor"=>"invalid-probability",
                     "cuda-supervisor"=>"cuda-fault","panic-supervisor"=>"opaque-panic",
                     "signal-supervisor"=>"abnormal-signal",
                     "replay-supervisor"=>"replay-child","stalled-supervisor"=>"stalled-child",_=>"child",
@@ -301,7 +288,7 @@ mod tests {
                 let status = supervise_command(&mut fixture_command(&root, child_role, exit), &root.join(JOURNAL_FILE));
                 std::process::exit(i32::from(status));
             }
-            "exhausted"|"invalid-probability"|"cuda-fault"|"opaque-panic"|"abnormal-signal" => {
+            "invalid-probability"|"cuda-fault"|"opaque-panic"|"abnormal-signal" => {
                 let mut spawns=OpenOptions::new().create(true).append(true).open(root.join("spawns")).unwrap();
                 writeln!(spawns,"{}",std::process::id()).unwrap();
                 let journal=serde_json::json!({
@@ -315,9 +302,7 @@ mod tests {
                 }
                 if role=="opaque-panic" {panic!("training worker stopped before returning an error");}
                 if role=="abnormal-signal" {unsafe {kill(std::process::id() as i32,9);} unreachable!("SIGKILL");}
-                let error=if role=="invalid-probability" {
-                    format!("{INVALID_PROBABILITY_OUTPUT} confidence outside [0,1]")
-                } else {format!("{NONFINITE_GRADIENT_RETRY_EXHAUSTED} batch failed twice")};
+                let error=format!("{INVALID_PROBABILITY_OUTPUT} confidence outside [0,1]");
                 std::process::exit(i32::from(training_failure_exit(&error)));
             }
             "replay-child"|"stalled-child" => {
@@ -452,11 +437,6 @@ mod tests {
                 .filter(|entry|entry.file_name().to_string_lossy().starts_with("cuda-failure-")).count(),1);
         }
         fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn supervisor_does_not_replay_an_exhausted_nonfinite_retry_even_if_the_journal_progressed() {
-        assert_fatal_without_replay("fatal-supervisor");
     }
 
     #[test]
