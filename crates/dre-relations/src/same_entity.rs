@@ -5,7 +5,7 @@
 //! ```text
 //! a_m   = [h_start ; h_end ; mean_{start < t < end−1} h_t]            interior mean (0 for 1–2 token mentions)
 //! x_ij  = [a_i + a_j ; |a_i − a_j| ; a_i ⊙ a_j ; g_ij ; p_i + p_j ; |p_i − p_j| ; p_i ⊙ p_j]
-//! ℓ_ij  = W_o · MLP(x_ij),   link iff sigmoid(ℓ_ij) ≥ 0.5
+//! ℓ_ij  = W_o · MLP(x_ij),   links of a document = the expected-F1 set of the pairs' sigmoid(ℓ_ij)
 //! ```
 //!
 //! `g_ij` are exact text match, Unicode full case folding, scalar-character trigram Jaccard, acronym match,
@@ -38,9 +38,6 @@ const CASEFOLD: usize = 1;
 const JACCARD: usize = 2;
 const ACRONYM: usize = 3;
 const GAP: usize = 4;
-
-/// Probability at or above which two mentions are linked.
-pub const LINK_PROBABILITY: f32 = 0.5;
 
 /// One mention of the physical batch.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -532,12 +529,69 @@ pub struct LinkedEntities {
     pub entities: Vec<LinkedEntity>,
 }
 
-/// Connected components of the pairs with link probability ≥ 0.5. A mention without a link is its own entity.
+/// The number of decided links among one document's pairs, `probabilities` sorted descending: the
+/// decision is derived from the probabilities by the exact expected-F1 rule (the owner's rule of
+/// 2026-11-19 for inclusion, applied to links), with no threshold. Each pair is scored and trained
+/// alone (`link_targets`), so the true links are independent with these probabilities; under
+/// independence an F1-optimal set holds the most probable pairs (Lewis 1995, the probability
+/// ranking principle for F), so only its size k is chosen. With A the true links among the k and
+/// B the rest, E[F1_k] = E[2A / (k + A + B)] for k ≥ 1, and 1/(k + s) = ∫₀¹ x^{k+s−1} dx gives
+/// E[F1_k] = 2 ∫₀¹ x^k G(x) Σ_{i<k} p_i / (1 − p_i + p_i x) dx, G(x) = Π_i (1 − p_i + p_i x): a
+/// polynomial of degree k + n − 1 ≤ 2n − 1, which n-point Gauss–Legendre integrates exactly.
+/// E[F1_0] = P(no true link) = G(0): an empty decision against no true link scores 1, as in the
+/// inclusion decision (`extract::decision`). Ties keep the smaller k.
+pub fn decided_links(probabilities: &[f64]) -> usize {
+    let n = probabilities.len();
+    if n == 0 { return 0; }
+    let mut expected = vec![0.0; n + 1];
+    expected[0] = probabilities.iter().map(|&p| 1.0 - p).product();
+    for (x, weight) in gauss_legendre(n) {
+        let log_g = probabilities.iter().map(|&p| (1.0 - p + p * x).ln()).sum::<f64>();
+        let mut partial = 0.0;
+        for (k, &p) in probabilities.iter().enumerate() {
+            partial += p / (1.0 - p + p * x);
+            expected[k + 1] += 2.0 * weight * ((k + 1) as f64 * x.ln() + log_g).exp() * partial;
+        }
+    }
+    (0..=n).fold(0, |best, k| if expected[k] > expected[best] { k } else { best })
+}
+
+/// Gauss–Legendre nodes and weights of `n` points on [0, 1] (Newton on P_n from the
+/// cos(π(i + 3/4)/(n + 1/2)) start).
+fn gauss_legendre(n: usize) -> Vec<(f64, f64)> {
+    (0..n).map(|i| {
+        let mut z = (std::f64::consts::PI * (i as f64 + 0.75) / (n as f64 + 0.5)).cos();
+        let mut derivative;
+        loop {
+            let (mut current, mut previous) = (1.0, 0.0);
+            for j in 1..=n {
+                (current, previous) = (((2 * j - 1) as f64 * z * current - (j - 1) as f64 * previous) / j as f64, current);
+            }
+            derivative = n as f64 * (z * current - previous) / (z * z - 1.0);
+            let step = current / derivative;
+            z -= step;
+            if step.abs() < 1e-15 { break; }
+        }
+        ((1.0 - z) / 2.0, 1.0 / ((1.0 - z * z) * derivative * derivative))
+    }).collect()
+}
+
+/// Connected components of the decided links: per document, the `decided_links` most probable
+/// pairs. A mention without a link is its own entity.
 pub fn link_groups(batch: &LinkBatch, probabilities: &[f32]) -> LinkedEntities {
     assert_eq!(probabilities.len(), batch.pair_count(), "one probability per pair");
     let count = batch.mentions.len();
-    let links = batch.pairs.iter().zip(probabilities).filter(|&(_, &p)| p >= LINK_PROBABILITY).map(|(&pair, _)| pair);
-    let component = connected_components(count, links);
+    let mut documents = BTreeMap::<(usize, usize), Vec<usize>>::new();
+    for (index, &(first, _)) in batch.pairs.iter().enumerate() {
+        documents.entry((batch.mentions[first].row, batch.mentions[first].document)).or_default().push(index);
+    }
+    let mut links = Vec::new();
+    for mut pairs in documents.into_values() {
+        pairs.sort_by(|&a, &b| probabilities[b].total_cmp(&probabilities[a]).then(a.cmp(&b)));
+        let decided = decided_links(&pairs.iter().map(|&index| f64::from(probabilities[index])).collect::<Vec<_>>());
+        links.extend(pairs[..decided].iter().map(|&index| batch.pairs[index]));
+    }
+    let component = connected_components(count, links.into_iter());
     let mut order: Vec<usize> = (0..count).collect();
     order.sort_by_key(|&index| (batch.mentions[index].row, batch.mentions[index].document, index));
     let mut entity_of_component = vec![usize::MAX; count];
@@ -913,8 +967,10 @@ mod tests {
         ];
         let batch = LinkBatch::within_documents(mentions).unwrap();
         assert_eq!(batch.pairs(), [(0, 1), (0, 3), (0, 4), (1, 3), (1, 4), (3, 4)]);
-        // 0–1 linked, 1–3 linked at exactly 0.5, 0–3 not linked: 3 still joins 0 through 1. Eve stays alone.
-        let groups = link_groups(&batch, &[0.9, 0.1, 0.2, 0.5, 0.49, 0.3]);
+        // Sorted 0.9 (0–1), 0.8 (1–3), 0.3, 0.2, 0.1, 0.05: E[F1_k] for k = 0..6 is 0.0096, 0.5534,
+        // 0.7804, 0.7323, 0.6739, 0.6078, 0.5470 (enumeration), so 0–1 and 1–3 are the links and
+        // 0–3 is not: 3 still joins 0 through 1. Eve stays alone.
+        let groups = link_groups(&batch, &[0.9, 0.1, 0.2, 0.8, 0.05, 0.3]);
         assert_eq!(groups.entity_of_mention, [0, 0, 2, 0, 1, 3]);
         assert_eq!(
             groups.entities,
@@ -928,6 +984,32 @@ mod tests {
         let none = link_groups(&batch, &[0.0; 6]);
         assert_eq!(none.entities.len(), 6);
     }
+    /// The decided links against enumeration: over every outcome of independent links and every
+    /// subset of pairs, no subset has a higher expected F1 than the decided top-k, whose expected F1
+    /// the quadrature gives exactly.
+    #[test]
+    fn decided_links_maximise_expected_f1() {
+        let expected = |p: &[f64], chosen: u32| (0..1u32 << p.len()).map(|truth| {
+            let mass = (0..p.len()).map(|i| if truth >> i & 1 == 1 { p[i] } else { 1.0 - p[i] }).product::<f64>();
+            let (both, decided, true_links) = ((truth & chosen).count_ones(), chosen.count_ones(), truth.count_ones());
+            mass * if decided + true_links == 0 { 1.0 } else { 2.0 * both as f64 / (decided + true_links) as f64 }
+        }).sum::<f64>();
+        let mut seed = 7u64;
+        let mut uniform = || { seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407); (seed >> 11) as f64 / (1u64 << 53) as f64 };
+        for n in 1..=7 {
+            for _ in 0..20 {
+                let mut p = (0..n).map(|_| uniform().powi(2)).collect::<Vec<_>>();
+                p.sort_by(|a, b| b.total_cmp(a));
+                let k = decided_links(&p);
+                let best = (0..1u32 << n).map(|chosen| expected(&p, chosen)).fold(f64::NEG_INFINITY, f64::max);
+                let top = expected(&p, (1u32 << k) - 1);
+                assert!((top - best).abs() < 1e-12, "n {n} {p:?}: top-{k} {top} vs best {best}");
+            }
+        }
+        assert_eq!(decided_links(&[0.9, 0.8, 0.3, 0.2, 0.1, 0.05]), 2);
+        assert_eq!(decided_links(&[]), 0);
+    }
+
     #[test]
     #[ignore="Controlled GPU lexical comparison; requires DRE_TEST_GPU=1"]
     fn terminal_link_gpu_lexicals_match_unicode_scalar_oracle() {
@@ -976,7 +1058,7 @@ mod tests {
             }
             for (&actual,&expected) in actual.iter().zip(&expected) {
                 assert!((actual-expected).abs()<=2e-5*(1.0+expected.abs()),"{actual} versus {expected}");
-                if expected.abs()>1e-4{assert_eq!(actual>=0.0,expected>=0.0,"link choices at the 0.5 sigmoid boundary");}
+                if expected.abs()>1e-4{assert_eq!(actual>=0.0,expected>=0.0,"logit signs agree");}
             }
         }
     }
