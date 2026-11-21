@@ -101,32 +101,40 @@ fn logsum(value:Tensor<2>,dim:usize)->Tensor<2> {
     (value-maximum.clone()).exp().sum_dim(dim).log()+maximum
 }
 
+/// The least log weight an updated child of positive weight keeps: ln 2⁻¹⁴⁹ ≈ −103.28, the log of the
+/// smallest positive f32. S2 F.2 has no floor: by Prop. 3.1 (i) ω′ > 0 for every finite step, so in
+/// exact arithmetic a child is never deleted. With F⁺ = 0 < F⁻ at a small reach the rule gives
+/// ω′ ≈ ω²ρ/(αF⁻): the log weight about doubles each step, and in f32 it runs to −∞ (an exact zero,
+/// a deleted edge, or an infinite stop logit) after about 122 steps in a row. Below ln 2⁻¹⁴⁹ the
+/// weight is 0 in f32 wherever it is exponentiated, so it can only matter through log-space sums;
+/// the floor keeps such a child at the least weight f32 holds, positive as Prop. 3.1 (i) requires.
+/// A child already below the floor is not raised (its own log weight is its floor), and a child of
+/// zero weight (−∞, structurally absent) stays absent.
+fn least_log_weight()->f32 {f64::from(f32::from_bits(1)).ln() as f32}
+
 /// One Eq.(27) step on normalised log rows `[n,c]` with log flows and log reach ρ_n `[n,1]`.
 ///
-/// ω′ ∝ ω·r with r = (ωρ + αF⁺)/(ωρ + αF⁻). A child of zero weight stays zero. The reach comes from
-/// exponentiated log weights in f32, so a state whose every way in lies below about e^-103 has
-/// ρ = 0 while its flows can be positive: the momentum keeps earlier steps' flows, and a document's
-/// evidence can draw a posterior flow F⁺ into a state the prior barely reaches. The rule at ρ = 0
-/// would set every child with F⁺ = 0 < F⁻ to exactly zero for good, and a stop row to an infinite
-/// logit. So ρ is floored at the smallest positive f32, 2⁻¹⁴⁹, the least reach f32 can tell from
-/// zero: the step is the rule's own value at that ρ, and every child of positive weight keeps a
-/// positive weight.
+/// ω′ ∝ ω·r with r = (ωρ + αF⁺)/(ωρ + αF⁻). As S2 F.2 states, "Rows with zero batch flow are left
+/// unchanged; unreachable nodes are also left unchanged": a row whose reach is 0 in f32 (every way in
+/// below about e^-103) keeps its weights bit for bit, even where the momentum or a document's evidence
+/// gives it flow. Updated children keep at least `least_log_weight`, or their own log weight below it.
 fn update_rows(weights:Tensor<2>,positive:Tensor<2>,negative:Tensor<2>,reach:Tensor<2>,alpha:f64)->Result<Tensor<2>,String> {
     if alpha==0.0{return Ok(weights);}
     let dims=weights.dims();
     let no_weight=weights.clone().equal_elem(f32::NEG_INFINITY);
     let has_flow=positive.clone().equal_elem(f32::NEG_INFINITY).bool_not()
         .bool_or(negative.clone().equal_elem(f32::NEG_INFINITY).bool_not());
-    // log(ωρ + αF), never exponentiating ω, ρ or the flows themselves; ωρ > 0 wherever ω > 0, so both
-    // logs are finite there, and log(ωρ) = −∞ only at ω = 0, whose child keeps its zero.
-    let reach=reach.clamp_min(f64::from(f32::from_bits(1)).ln());
+    let unreachable=reach.clone().equal_elem(f32::NEG_INFINITY);
+    // log(ωρ + αF), never exponentiating ω, ρ or the flows themselves; on reached rows ωρ > 0 wherever
+    // ω > 0, so both logs are finite there, and log(ωρ) = −∞ only at ω = 0, whose child keeps its zero.
     let base=weights.clone()+reach.expand(dims);
     let numerator=logadd(base.clone(),positive+alpha.ln());
     let denominator=logadd(base,negative+alpha.ln());
     let proposal=weights.clone()+(numerator-denominator).mask_fill(no_weight,0.0);
     let normalized=proposal.clone()-logsum(proposal,1);
-    let unchanged=has_flow.any_dim(1).bool_not().expand(dims);
-    let updated=normalized.mask_where(unchanged,weights);
+    let floored=normalized.max_pair(weights.clone().clamp_max(least_log_weight()));
+    let unchanged=has_flow.any_dim(1).bool_not().bool_or(unreachable).expand(dims);
+    let updated=floored.mask_where(unchanged,weights);
     if any(invalid_log(&updated)){return Err("non-finite chain Eq.(9) update".into());}
     Ok(updated)
 }
@@ -387,36 +395,52 @@ mod tests {
         w.into_iter().map(|x|x-total).collect()
     }
 
-    /// At ρ = 0 in f32 (every way into the state below about e^-103) Eq.(27) is the rule at
-    /// ρ = 2⁻¹⁴⁹, checked against f64 there: in a transition row every child of positive weight
-    /// keeps a positive weight, also where F⁺ = 0 < F⁻ and where F⁺ > 0 = F⁻.
+    /// S2 F.2: "unreachable nodes are also left unchanged". A transition row and a stop row whose
+    /// reach is 0 in f32 keep their weights bit for bit, whatever their flows.
     #[test]
-    fn eq27_at_zero_reach_keeps_every_weight_positive_in_a_transition_row_cpu(){
-        let weights=[0.2f64,0.3,0.5];let rho=f64::from(f32::from_bits(1));
-        let reach=tensor(&[f32::NEG_INFINITY],[1,1]);let log_weights=tensor(&weights.map(|w|w.ln() as f32),[1,3]);
-        let as_flow=|values:[f64;3]|flow(&values.map(|x|x as f32));
-        for (plus,minus) in [([0.7,0.0,0.0],[0.1,0.8,0.0]),([0.0,0.0,0.0],[0.1,0.8,0.4]),([0.7,0.1,0.2],[0.1,0.8,0.4]),
-            ([0.5,0.0,0.0],[0.0,0.3,0.0])] {
-            let actual=host(update_rows(log_weights.clone(),as_flow(plus),as_flow(minus),reach.clone(),ALPHA).unwrap());
-            assert!(actual.iter().all(|x|x.is_finite()),"{actual:?}");
-            close(&actual,&rule(&weights,&plus,&minus,rho),1e-3);
+    fn eq27_leaves_an_unreachable_row_unchanged_cpu(){
+        let unreachable=tensor(&[f32::NEG_INFINITY],[1,1]);
+        let transition=tensor(&[0.2f32.ln(),0.3f32.ln(),0.5f32.ln()],[1,3]);
+        let stop=stop_rows(tensor(&[0.3],[1]));
+        for (weights,plus,minus) in [(transition,flow(&[0.5,0.0,0.0]),flow(&[0.0,0.3,0.0])),(stop,flow(&[0.0,0.4]),flow(&[0.6,0.2]))] {
+            let actual=update_rows(weights.clone(),plus,minus,unreachable.clone(),ALPHA).unwrap();
+            assert_eq!(host(actual).iter().map(|x|x.to_bits()).collect::<Vec<_>>(),host(weights).iter().map(|x|x.to_bits()).collect::<Vec<_>>());
         }
     }
 
-    /// A stop row (log s, log(1 − s)) at ρ = 0 with F⁺ = [0, x] or [x, 0] keeps a finite logit,
-    /// equal to the rule's at ρ = 2⁻¹⁴⁹.
+    /// 200 Eq.(27) steps in a row at a small reach with F⁺ = 0 < F⁻ for one child of a transition row:
+    /// the first step is the rule's value; the child's log weight, which about doubles each step and
+    /// would reach −∞ near the 122nd, stays at ln 2⁻¹⁴⁹; a child already below that keeps its own
+    /// weight; a structurally absent child stays absent; the row stays normalised.
     #[test]
-    fn eq27_at_zero_reach_keeps_a_stop_logit_finite_cpu(){
-        let rho=f64::from(f32::from_bits(1));let logit=0.3f32;
-        let s=1.0/(1.0+(-f64::from(logit)).exp());let weights=[s,1.0-s];
-        for (plus,minus) in [([0.0,0.4],[0.6,0.2]),([0.4,0.0],[0.2,0.6])] {
-            let rows=update_rows(stop_rows(tensor(&[logit],[1])),flow(&plus.map(|x:f64|x as f32)),flow(&minus.map(|x:f64|x as f32)),
-                tensor(&[f32::NEG_INFINITY],[1,1]),ALPHA).unwrap();
-            let actual=host(stop_logit(rows));
-            let expected=rule(&weights,&plus,&minus,rho);
-            assert!(actual[0].is_finite());
-            close(&actual,&[expected[0]-expected[1]],1e-3);
+    fn two_hundred_steps_of_one_flow_sign_keep_a_transition_child_positive_cpu(){
+        let rho=1e-30f64;let reach=tensor(&[rho.ln() as f32],[1,1]);
+        let (plus,minus)=([0.5f64,0.0,0.0,0.0],[0.0f64,0.3,0.1,0.0]);
+        let (flow_plus,flow_minus)=(flow(&plus.map(|x|x as f32)),flow(&minus.map(|x|x as f32)));
+        let mut weights=tensor(&[0.4f32.ln(),0.6f32.ln(),-500.0,f32::NEG_INFINITY],[1,4]);
+        for step in 0..200 {
+            weights=update_rows(weights,flow_plus.clone(),flow_minus.clone(),reach.clone(),ALPHA).unwrap();
+            let w=host(weights.clone());
+            if step==0 {close(&w[..2],&rule(&[0.4,0.6],&plus[..2],&minus[..2],rho),1e-3);}
+            assert!(w[..3].iter().all(|x|x.is_finite())&&w[3]==f32::NEG_INFINITY,"step {step}: {w:?}");
+            close(&[w[..3].iter().map(|x|f64::from(x.exp())).sum::<f64>()],&[1.0],1e-6);
         }
+        let w=host(weights);
+        assert_eq!((w[1],w[2]),(least_log_weight(),-500.0));
+    }
+
+    /// The same for a stop row (log s, log(1 − s)): over 200 steps the logit stays finite and ends at
+    /// ln 2⁻¹⁴⁹ − ln(1 − 2⁻¹⁴⁹) = ln 2⁻¹⁴⁹ in f32.
+    #[test]
+    fn two_hundred_steps_of_one_flow_sign_keep_a_stop_logit_finite_cpu(){
+        let reach=tensor(&[(1e-30f64).ln() as f32],[1,1]);
+        let mut logit=tensor(&[0.3f32],[1]);
+        for step in 0..200 {
+            logit=stop_logit(update_rows(stop_rows(logit),flow(&[0.0,0.4]),flow(&[0.6,0.2]),reach.clone(),ALPHA).unwrap());
+            let value=host(logit.clone())[0];
+            assert!(value.is_finite(),"step {step}: {value}");
+        }
+        close(&host(logit),&[f64::from(least_log_weight())],1e-3);
     }
 
     /// T12 (Eq.(9) part): at T = 0 the bias-corrected momentum flow is the step's own flow; at
