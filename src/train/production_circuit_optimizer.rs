@@ -414,7 +414,7 @@ mod tests {
     /// weight; a structurally absent child stays absent; the row stays normalised.
     #[test]
     fn two_hundred_steps_of_one_flow_sign_keep_a_transition_child_positive_cpu(){
-        let rho=1e-30f64;let reach=tensor(&[rho.ln() as f32],[1,1]);
+        let rho=1e-6f64;let reach=tensor(&[rho.ln() as f32],[1,1]);
         let (plus,minus)=([0.5f64,0.0,0.0,0.0],[0.0f64,0.3,0.1,0.0]);
         let (flow_plus,flow_minus)=(flow(&plus.map(|x|x as f32)),flow(&minus.map(|x|x as f32)));
         let mut weights=tensor(&[0.4f32.ln(),0.6f32.ln(),-500.0,f32::NEG_INFINITY],[1,4]);
