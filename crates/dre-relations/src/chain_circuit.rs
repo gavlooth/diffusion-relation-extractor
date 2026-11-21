@@ -255,6 +255,7 @@ pub struct FlowSet {
 pub struct ChainFlows { pub positive: FlowSet, pub negative: FlowSet }
 
 pub use crate::chain_likelihood::EventFlowLeaves;
+pub use crate::chain_queries::ConditionPass;
 
 /// Exact −log P(E) of the labelled facts as an ordered subsequence avoiding 𝒩
 /// (plan §A1.7), and one posterior draw of the alignment and each fact's alternative.

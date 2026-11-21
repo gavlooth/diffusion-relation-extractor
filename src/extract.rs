@@ -18,7 +18,7 @@ use burn::prelude::*;
 use rand::{Rng,SeedableRng,rngs::StdRng};
 use dre_core::{BatchLayout,DocumentLayout,gpu_device};
 use dre_relations::{SourcePointerContext,SlotPlan};
-use dre_relations::chain_circuit::{CHAIN_FIELDS,ChainEvidence,ChainSample,ChainUniforms,DocumentSample,FieldEvidence,FieldRef,HeldRows,RELATION};
+use dre_relations::chain_circuit::{CHAIN_FIELDS,ChainEvidence,ChainSample,ChainUniforms,ConditionPass,DocumentSample,FieldEvidence,FieldRef,HeldRows,RELATION};
 use dre_relations::field_state::{FieldReference,MaskedState};
 use dre_relations::relation_domains::RelationDomains;
 use dre_relations::pointer::PointerEndpoint;
@@ -201,17 +201,27 @@ impl SuppliedMentions {
 /// One call's circuit for one trajectory's document (`reverse::CallLaw` over `ChainCall`). Values
 /// are canonical: relations by index; endpoints by their canonical boundary (or NONE), completed
 /// from a drawn token by the byte inside it, drawn from this call's byte conditional; supplied
-/// mentions restrict each role's (start, end) pair to one supplied mention.
+/// mentions restrict each role's (start, end) pair to one supplied mention. `pass` is the call's
+/// pass under the last condition asked: the draw, the scores and the dependence read one pass
+/// while their condition is the same (a re-mask changes the dependence's condition).
 struct ChainLaw<'a> {
     step:&'a TripletStep,reference:&'a FieldReference,slots:&'a [usize],
     supplied:Option<&'a SuppliedMentions>,held:&'a HeldRows,rng:&'a mut StdRng,
-    values:BTreeMap<FieldRef,usize>,
+    values:BTreeMap<FieldRef,usize>,pass:Option<(Condition,ConditionPass)>,
 }
 impl ChainLaw<'_> {
     fn owner(&self,position:usize)->usize {self.slots[position]}
     /// A profiled part of the call (`DRE_COMPONENT_PROFILE=1`).
     fn phase(&self,name:&'static str)->Option<dre_core::profile::ComponentProfile> {
         dre_core::profile::component(name,||self.step.hidden.device())
+    }
+    fn pass(&mut self,condition:&Condition)->&ConditionPass {
+        if self.pass.as_ref().is_none_or(|(key,_)|key!=condition) {
+            let _phase=self.phase("extract_call_pass");
+            let pass=self.step.call.condition_pass(&[self.evidence(condition)]);
+            self.pass=Some((condition.clone(),pass));
+        }
+        &self.pass.as_ref().expect("the pass was just set").1
     }
     fn evidence(&self,condition:&Condition)->ChainEvidence {
         let mut evidence=ChainEvidence::hidden(self.slots.len());
@@ -297,8 +307,10 @@ impl CallLaw for ChainLaw<'_> {
     fn draw(&mut self,condition:&Condition)->Result<DocumentSample,String> {
         let length=ChainUniforms::per_document(self.slots.len());
         let uniforms=ChainUniforms{documents:vec![(0..length).map(|_|self.rng.random::<f64>()).collect()]};
-        let draw_phase=self.phase("extract_call_draw");
-        let mut sample=self.step.call.sample(&[self.evidence(condition)],&uniforms);
+        let step=self.step;
+        let pass=self.pass(condition);
+        let draw_phase=dre_core::profile::component("extract_call_draw",||step.hidden.device());
+        let mut sample=step.call.sample(pass,&uniforms);
         drop(draw_phase);
         let draw=sample.documents.pop().ok_or("the chain drew no document")?;
         let complete_phase=self.phase("extract_call_byte_completion");
@@ -312,7 +324,8 @@ impl CallLaw for ChainLaw<'_> {
     }
     fn scores(&mut self,condition:&Condition,draw:&DocumentSample,hidden:&[FieldRef],revealed:&[FieldRef])->Result<(Vec<f64>,Vec<f64>),String> {
         let _phase=self.phase("extract_call_scores");
-        let scores=self.step.call.scores(&[self.evidence(condition)],&Self::sample(draw),self.held);
+        let (step,held)=(self.step,self.held);
+        let scores=step.call.scores(self.pass(condition),&Self::sample(draw),held);
         let read=|table:&[Vec<[Option<f64>;CHAIN_FIELDS]>],field:FieldRef|table.first().and_then(|document|document.get(field.slot))
             .and_then(|fields|fields[field.field]).ok_or_else(||format!("no call score at slot {} field {}",field.slot,field.field));
         Ok((hidden.iter().map(|&field|read(&scores.confidence,field)).collect::<Result<_,_>>()?,
@@ -324,7 +337,8 @@ impl CallLaw for ChainLaw<'_> {
     }
     fn dependence(&mut self,condition:&Condition,draw:&DocumentSample,candidates:&[FieldRef])->Result<Vec<f64>,String> {
         let _phase=self.phase("extract_call_dependence");
-        self.step.call.dependence(&[self.evidence(condition)],&Self::sample(draw),&[candidates.to_vec()]).pop()
+        let step=self.step;
+        step.call.dependence(self.pass(condition),&Self::sample(draw),&[candidates.to_vec()]).pop()
             .ok_or_else(||"no dependence scores".into())
     }
 }
@@ -489,7 +503,7 @@ impl Extractor {
                 };
                 let soft=soft_mask_statistics(&step,&state)?;
                 let mut law=ChainLaw{step:&step,reference:&reference,slots:&document.slots,supplied:supplied.as_ref(),
-                    held:&held,rng:&mut rng,values:BTreeMap::new()};
+                    held:&held,rng:&mut rng,values:BTreeMap::new(),pass:None};
                 let evidence=law.evidence(&host.condition());
                 // Test-only: the reveal by the schedule's random marks (decision 8's comparison).
                 #[cfg(test)]
