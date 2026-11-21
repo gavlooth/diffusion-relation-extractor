@@ -142,7 +142,10 @@ pub struct GuidanceConfig {
     #[config(default = 65_536)]pub max_assignments:usize,
     #[config(default = "Some(65_536)")]pub max_total_assignments:Option<usize>,
     /// R independent trajectories run to their final documents; a fact's probability is its
-    /// trajectory frequency; R is to be set from measured decision stability.
+    /// trajectory frequency. R is set by measured decision stability
+    /// (`experiments/tools/trajectory-stability.mjs`: the smallest R whose agreement F1 between
+    /// independent trajectory sets is within one standard error of the largest R measured); 4 is
+    /// kept until that runs on a trained checkpoint (pending).
     #[config(default = 4)]pub readout_trajectories:usize,
     /// Decoding temperature γ on the potentials only (S2 §5, B.5: 0.1 at intermediate budgets,
     /// 4 and 8 tokens per step), until the validation sweep over {0.05, 0.1, 0.3, 0.5} sets it.
