@@ -1,0 +1,162 @@
+// joint_run.ts against a fake trainer and a fake validation test: the piece grid after a STOP, the
+// retry of a failed piece, the stop at a repeated identical failure, the lock held by the trainer's
+// own process, lock-wait reports, single-document slots timed by the driver, failed and incomplete
+// validations, de-duplication and the snapshots kept.
+import { describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+
+const DRIVER = resolve(import.meta.dir, 'joint_run.ts');
+
+// The trainer: --config OPTIONS --stop-at-step N; one update per `update_ms`, a save after each;
+// failures and a STOP from RUN_DIR/trainer.json; its open descriptors into RUN_DIR/trainer-fds.
+const TRAINER = `#!/usr/bin/env bun
+import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+const args = process.argv.slice(2);
+const output = JSON.parse(readFileSync(args[args.indexOf('--config') + 1], 'utf8')).output;
+const target = Number(args[args.indexOf('--stop-at-step') + 1]);
+const runDir = join(output, '..');
+const behaviour = JSON.parse(readFileSync(join(runDir, 'trainer.json'), 'utf8'));
+writeFileSync(join(runDir, 'trainer-fds'), readdirSync('/proc/self/fd').map(fd => { try { return readlinkSync('/proc/self/fd/' + fd); } catch { return ''; } }).join('\\n'));
+let stopping = false;
+process.on('SIGTERM', () => { stopping = true; });
+const usedPath = join(runDir, 'trainer-failures-used.json');
+const used = existsSync(usedPath) ? JSON.parse(readFileSync(usedPath, 'utf8')) : {};
+let step = JSON.parse(readFileSync(join(output, 'latest', 'resume.json'), 'utf8')).next_step;
+while (step < target) {
+  await Bun.sleep(behaviour.update_ms);
+  const failure = (behaviour.failures ?? []).find(f => f.step === step && (used[step] ?? 0) < f.times);
+  if (failure) {
+    used[step] = (used[step] ?? 0) + 1; writeFileSync(usedPath, JSON.stringify(used));
+    console.error('error: ' + failure.line + ' at address ' + Math.floor(Math.random() * 1e9));
+    process.exit(failure.code);
+  }
+  step += 1;
+  const temporary = join(output, '.latest.tmp');
+  rmSync(temporary, { recursive: true, force: true }); mkdirSync(temporary);
+  writeFileSync(join(temporary, 'resume.json'), JSON.stringify({ next_step: step }));
+  writeFileSync(join(temporary, 'model.bpk'), 'x'.repeat(1000));
+  rmSync(join(output, 'latest.old'), { recursive: true, force: true });
+  renameSync(join(output, 'latest'), join(output, 'latest.old')); renameSync(temporary, join(output, 'latest'));
+  rmSync(join(output, 'latest.old'), { recursive: true, force: true });
+  if (behaviour.stop_after === step) {
+    writeFileSync(join(runDir, 'STOP'), '');
+    for (let waited = 0; !stopping && waited < 20000; waited += 100) await Bun.sleep(100);
+  }
+  if (stopping) process.exit(0);
+}
+`;
+
+// The native54 test: one document from DRE_NATIVE54_DOCUMENTS; per step and document a sleep, an
+// exit code, no measurement or no test from RUN_DIR/tests.json.
+const TESTS = `#!/usr/bin/env bun
+import { readFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
+const bundle = process.env.DRE_INTEGRATION_BUNDLE;
+const step = basename(bundle);
+const behaviour = JSON.parse(readFileSync(join(bundle, '..', '..', 'tests.json'), 'utf8'))[step] ?? {};
+const index = Number(process.env.DRE_NATIVE54_DOCUMENTS);
+const own = behaviour[index] ?? {};
+if (own.zero_tests) { console.log('running 0 tests'); console.log('test result: ok. 0 passed; 0 failed'); process.exit(0); }
+console.log('running 1 test');
+await Bun.sleep((own.sleep ?? 0.05) * 1000);
+if (own.code) { console.log('panicked'); process.exit(own.code); }
+const measurement = { index: own.missing ? index + 1000 : index, id: 'doc-' + index, record_sha256: 'h' + index, calls: 10, tokens: 100,
+  block_steps: 8, seconds_including_gold_diagnostics: own.seconds ?? 0.01,
+  steps: [{ step: 1, counts: [1, 0, 0], exhaustive_counts: [1, 0, 0], drawn_facts: 1 }],
+  gold_likelihood: { labelled_facts: 1, exhaustive: true, calls: [{ call: 1, log_probability: -1, slot_scores: null, fields: null }] } };
+console.log('NATIVE54_DOCUMENT_COST ' + JSON.stringify({ measurements: [measurement] }));
+console.log('test result: ok. 1 passed; 0 failed');
+`;
+
+function makeRun(trainer: Record<string, unknown>, tests: Record<string, unknown> = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'joint-run-'));
+  const bin = join(dir, 'bin'); const source = join(dir, 'src');
+  mkdirSync(bin); mkdirSync(source); mkdirSync(join(dir, 'run', 'latest'), { recursive: true });
+  writeFileSync(join(source, 'burn.toml'), ''); writeFileSync(join(source, 'cubecl.toml'), '');
+  writeFileSync(join(bin, 'prod_train'), TRAINER); writeFileSync(join(bin, 'library-tests'), TESTS);
+  chmodSync(join(bin, 'prod_train'), 0o755); chmodSync(join(bin, 'library-tests'), 0o755);
+  const pins = ['prod_train', 'library-tests'].map(name =>
+    `${createHash('sha256').update(readFileSync(join(bin, name))).digest('hex')}  ${name}`).join('\n');
+  writeFileSync(join(dir, 'binaries.sha256'), pins + '\n');
+  writeFileSync(join(dir, 'options.json'), JSON.stringify({ output: join(dir, 'run') }));
+  writeFileSync(join(dir, 'run', 'latest', 'resume.json'), JSON.stringify({ next_step: 100 }));
+  writeFileSync(join(dir, 'trainer.json'), JSON.stringify({ update_ms: 200, ...trainer }));
+  writeFileSync(join(dir, 'tests.json'), JSON.stringify(tests));
+  writeFileSync(join(dir, 'run.json'), JSON.stringify({
+    lock: join(dir, 'runner.lock'), source, binaries: join(dir, 'binaries.sha256'),
+    prod_train: join(bin, 'prod_train'), library_tests: join(bin, 'library-tests'), options: join(dir, 'options.json'),
+    first_step: 100, updates_per_piece: 2, retry_pause_seconds: 1, lock_wait_report_seconds: 1,
+    validation: { documents: [1, 2], piece_documents: [1], full_every: 2, slot_seconds: 30, setup_seconds: 1,
+      block_steps: 8, trajectories: 1, bootstrap_samples: 10, bootstrap_seed: 1 } }));
+  return dir;
+}
+const driver = (dir: string, ...args: string[]) => Bun.spawnSync(['bun', DRIVER, args[0], dir, ...args.slice(1)],
+  { stdout: 'pipe', stderr: 'pipe' });
+const events = (dir: string) => readFileSync(join(dir, 'driver.jsonl'), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
+const json = (path: string) => JSON.parse(readFileSync(path, 'utf8'));
+const write = (path: string, value: unknown) => writeFileSync(path, JSON.stringify(value));
+
+describe('joint_run driver', () => {
+  test('a STOP mid-piece resumes to the grid step; snapshots of every full_every-th piece and the latest two stay', () => {
+    const dir = makeRun({ stop_after: 103 });
+    expect(driver(dir, 'run').exitCode).toBe(0);
+    expect(json(join(dir, 'run', 'latest', 'resume.json')).next_step).toBe(103);
+    expect(existsSync(join(dir, 'snapshots', '103'))).toBe(false);
+    // The trainer's own process holds runner.lock.
+    expect(readFileSync(join(dir, 'trainer-fds'), 'utf8').split('\n')).toContain(join(dir, 'runner.lock'));
+    Bun.spawnSync(['rm', join(dir, 'STOP')]);
+    write(join(dir, 'trainer.json'), { update_ms: 200, stop_after: 108 });
+    expect(driver(dir, 'run').exitCode).toBe(0);
+    const pieces = events(dir).filter(e => e.kind === 'piece_queued').map(e => [e.start, e.target]);
+    expect(pieces).toEqual([[100, 102], [102, 104], [103, 104], [104, 106], [106, 108]]);
+    // The start bundle validates the piece documents, every 2nd piece the whole set.
+    expect(json(join(dir, 'validation', '100', 'requested.json'))).toEqual([1]);
+    expect(json(join(dir, 'validation', '102', 'requested.json'))).toEqual([1]);
+    expect(json(join(dir, 'validation', '104', 'requested.json'))).toEqual([1, 2]);
+    expect(readdirSync(join(dir, 'snapshots')).sort()).toEqual(['100', '104', '106', '108']);
+    expect(json(join(dir, 'validation', '104', 'summary.json')).complete).toBe(true);
+  });
+
+  test('a failed piece is retried after the pause; the same failure twice at one step ends the run', () => {
+    const dir = makeRun({ stop_after: 102, failures: [{ step: 101, code: 78, line: 'CUDA read 1 failed', times: 1 }] });
+    expect(driver(dir, 'run').exitCode).toBe(0);
+    expect(events(dir).filter(e => e.kind === 'piece_failed').map(e => [e.step, e.code])).toEqual([[101, 78]]);
+    expect(json(join(dir, 'run', 'latest', 'resume.json')).next_step).toBe(102);
+    Bun.spawnSync(['rm', join(dir, 'STOP')]);
+    write(join(dir, 'trainer.json'), { update_ms: 200, failures: [{ step: 103, code: 1, line: 'deterministic', times: 2 }] });
+    const failed = driver(dir, 'run');
+    expect(failed.exitCode).not.toBe(0);
+    expect(failed.stderr.toString()).toContain('piece failed twice at step 103 with exit 1');
+    expect(events(dir).filter(e => e.kind === 'piece_failed_again').length).toBe(1);
+  });
+
+  test('single-document slots: a timeout by the driver\'s timer is retried with twice the slot; failures are recorded and the summary is incomplete', async () => {
+    const dir = makeRun({}, { 102: { 1: { sleep: 3 }, 2: { code: 101 }, 3: { missing: true }, 4: { zero_tests: true } } });
+    for (const step of ['100', '102']) mkdirSync(join(dir, 'snapshots', step), { recursive: true });
+    expect(driver(dir, 'validate', '100', '--indices', '1').exitCode).toBe(0);
+    // A second slot log with the same measurement counts once.
+    const dir100 = join(dir, 'validation', '100');
+    writeFileSync(join(dir100, 'slot-1.log'), readFileSync(join(dir100, 'slot-0.log')));
+    driver(dir, 'summary', '100');
+    expect(json(join(dir100, 'summary.json')).measured).toEqual([1]);
+    // Another job holds the lock for 2.5 s: the wait is reported.
+    const holder = Bun.spawn(['flock', join(dir, 'runner.lock'), 'sleep', '2.5']);
+    while (Bun.spawnSync(['flock', '-n', join(dir, 'runner.lock'), 'true']).exitCode === 0) await Bun.sleep(20);
+    expect(driver(dir, 'validate', '102', '--indices', '1,2,3,4').exitCode).toBe(0);
+    await holder.exited;
+    const attempts = readFileSync(join(dir, 'validation', '102', 'attempts.jsonl'), 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
+    // Slot of document 1: 1 s setup + 8·⌈5·256/32⌉ calls · 0.001 s per call = 1.32 s, rounded up.
+    expect(attempts.filter(a => a.index === 1).map(a => [a.outcome, a.limit_seconds])).toEqual([['timed_out', 2], ['measured', 4]]);
+    expect(attempts.filter(a => a.index === 2).map(a => a.reason)).toEqual(['exit 101', 'exit 101']);
+    expect(attempts.filter(a => a.index === 3).map(a => a.reason)).toEqual(['no measurement of the document', 'no measurement of the document']);
+    expect(attempts.filter(a => a.index === 4).map(a => a.reason)).toEqual(['the test did not run and pass exactly once', 'the test did not run and pass exactly once']);
+    const report = json(join(dir, 'validation', '102', 'summary.json'));
+    expect([report.complete, report.measured, report.failed.map((f: { index: number }) => f.index)]).toEqual([false, [1], [2, 3, 4]]);
+    expect(readFileSync(join(dir, 'validation', '102', 'summary.txt'), 'utf8').split('\n')[0]).toStartWith('step 102: INCOMPLETE, documents 1 of requested 1,2,3,4');
+    expect(events(dir).some(e => e.kind === 'lock_wait')).toBe(true);
+  }, 60_000);
+});

@@ -2,50 +2,77 @@
 // Long training run in pieces that share the GPU with other jobs through runner.lock.
 //
 //   bun scripts/joint_run.ts run RUN_DIR                 pieces and validations until RUN_DIR/STOP exists
-//   bun scripts/joint_run.ts piece RUN_DIR [--updates N] one piece (default: the run's piece length)
+//   bun scripts/joint_run.ts piece RUN_DIR [--updates N] one piece (default: up to the next grid step)
 //   bun scripts/joint_run.ts validate RUN_DIR STEP [--indices 16,17]   validate the snapshot of STEP
 //   bun scripts/joint_run.ts summary RUN_DIR STEP        rebuild STEP's summary from its slot outputs
 //
-// RUN_DIR/run.json holds the settings (see `Settings`). A piece takes the lock (flock -F, no
-// polling), trains through scripts/prod_train.ts with --stop-at-step, saves, exits and so releases
-// the lock; its last bundle is kept as RUN_DIR/snapshots/STEP (hard links: the trainer replaces a
-// bundle by rename, never in place). Each snapshot is then validated in slots of at most
-// `slot_seconds`, each slot one lock hold, so other jobs run between slots. A STOP file ends the
-// current piece after its update (the trainer saves) or the current slot, and the driver exits;
-// a restart validates what is missing and continues from the trainer's latest bundle.
+// RUN_DIR/run.json holds the settings (see `Settings`). One driver runs per RUN_DIR (RUN_DIR/driver.pid).
 //
-// Validation: the reverse process on fixed native-54 documents (R = 1, `block_steps` calls per
-// block) through the native54 GPU test of the pinned library test binary, from the source
-// directory (burn.toml, cubecl.toml). Per document: exact −log P(labelled facts) at temperature 1
-// at the first and the last call (per field kind on exhaustive documents), the first and last
-// call's judged-only counts, drawn count against the labelled count, calls and seconds; the
-// summary pairs last minus first with a document bootstrap interval (contract D9).
+// Pieces. Piece k ends at step first_step + k·updates_per_piece (the grid): a piece trains from the
+// trainer's latest bundle to the next grid step, so a piece cut short by a STOP or a crash resumes to
+// the same grid step. The trainer (pinned prod_train, from the source directory for burn.toml and
+// cubecl.toml, on the fast cores) runs under `flock -F runner.lock`, which execs it: the trainer
+// process itself holds the lock and passes it to its own child. A piece's last bundle on the grid is
+// kept as RUN_DIR/snapshots/STEP (hard links into a temporary name, then renamed; the trainer replaces
+// a bundle by rename, never in place). A piece that fails is retried after `retry_pause_seconds`;
+// the run stops when a piece fails twice in a row at the same step with the same exit code and the
+// same last log line (digits ignored), i.e. a failure that does not depend on the process or the
+// machine. Before each piece the free space of the trainer's filesystem must hold one save (the
+// trainer's `.latest.tmp`) and one snapshot (the bundle a snapshot keeps once `latest` is replaced),
+// each the size of the current `latest`; otherwise the driver logs it and waits.
+//
+// Validation. Each snapshot is validated one document per slot, each slot one lock hold, so other
+// jobs run between slots. A slot's time is the document's call ceiling (block_steps·⌈5Q/32⌉ calls,
+// Q = the document's query slots) times its last measured seconds per call, plus the setup; a
+// document never measured gets `slot_seconds`. The driver's own timer (from the lock grant) ends a
+// slot that runs out (SIGTERM, SIGKILL 60 s later). A slot counts only when the test passed (one
+// test run) and printed the document's measurement. A document that runs out of time is retried
+// once with twice the slot, one that fails is retried once with the same slot; after that it is
+// recorded (timed out or failed with its exit code) and training continues. The summary lists the
+// requested, measured, timed-out and failed documents and is marked incomplete unless every
+// requested document was measured. Once a step's summary exists its snapshot is deleted, except
+// the snapshots of every `full_every`-th piece and the latest two.
+//
+// The reverse process on fixed native-54 documents (R = 1, `block_steps` calls per block) through
+// the native54 GPU test of the pinned library test binary. Per document: exact −log P(labelled
+// facts) at temperature 1 at the first and the last call (per field kind on exhaustive documents),
+// the first and last call's judged-only counts, drawn count against the labelled count, calls and
+// seconds; the summary pairs last minus first with a document bootstrap interval (contract D9).
+// The whole set is validated after every `full_every`-th piece; the start bundle (piece 0) and the
+// other pieces validate `piece_documents`.
+//
+// A STOP file ends the current piece after its update (the trainer saves) or the current slot, and
+// the driver exits; a restart validates what is missing and continues from the trainer's latest
+// bundle. Lock waits are logged every `lock_wait_report_seconds` while they last.
 import { createHash } from 'node:crypto';
-import { appendFileSync, closeSync, createReadStream, existsSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, createReadStream, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync,
+  rmSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { GPU_ENV } from '../experiments/tools/runner.mjs';
 
 type Settings = {
   lock: string;                 // runner.lock
-  source: string;               // source directory (burn.toml, cubecl.toml, scripts/prod_train.ts)
+  source: string;               // source directory (burn.toml, cubecl.toml)
   binaries: string;             // sha256sum file pinning prod_train and library-tests
   prod_train: string; library_tests: string;
   options: string;              // prod_train options; output = the trainer's run directory
-  first_step: number;           // step of the start bundle
-  updates_per_piece: number;
+  first_step: number;           // step of the start bundle; the grid's origin
+  updates_per_piece: number;    // the grid's spacing
+  retry_pause_seconds: number;  // pause before a failed piece is retried
+  lock_wait_report_seconds: number;
   validation: {
     documents: number[];        // the fixed set (cohort indices)
     piece_documents: number[];  // validated after every piece
-    full_every: number;         // the whole set after every n-th piece (piece 0 = the start)
-    slot_seconds: number;       // one lock hold at most
-    documents_per_slot: number; // before a document's seconds are measured
+    full_every: number;         // the whole set after every n-th piece (n > 0)
+    slot_seconds: number;       // slot of a document never measured
+    setup_seconds: number;      // bundle load and cohort tokenisation per slot
     block_steps: number; trajectories: number;
     bootstrap_samples: number; bootstrap_seed: number;
   };
 };
 const FAST_CORES = '5-9,15-19';
 const NATIVE54_TEST = 'eval::modes::tests::native54_real_bundle_step_diagnostics_and_document_cost_gpu';
-const SLOT_SETUP_SECONDS = 120; // bundle load and cohort tokenisation per slot, measured 70 s
+const KILL_AFTER_SECONDS = 60;
 
 const [command, runArgument, ...rest] = process.argv.slice(2);
 if (!command || !runArgument) throw new Error('usage: joint_run.ts run|piece|validate|summary RUN_DIR ...');
@@ -59,6 +86,24 @@ const log = (event: Record<string, unknown>) => {
   console.log(line); appendFileSync(join(runDir, 'driver.jsonl'), line + '\n');
 };
 const flag = (name: string) => { const at = rest.indexOf(name); return at < 0 ? undefined : rest[at + 1]; };
+// Waits `seconds`, ending early at a STOP; true when it waited the whole time.
+async function pause(seconds: number) {
+  for (const end = Date.now() + seconds * 1000; Date.now() < end; await Bun.sleep(Math.min(1000, end - Date.now()))) {
+    if (existsSync(stopFile)) return false;
+  }
+  return true;
+}
+
+function holdDriver() {
+  const path = join(runDir, 'driver.pid');
+  if (existsSync(path)) {
+    const pid = Number(readFileSync(path, 'utf8'));
+    let alive = pid !== process.pid;
+    try { if (alive) process.kill(pid, 0); } catch { alive = false; }
+    if (alive) throw new Error(`another driver (pid ${pid}) runs on ${runDir}`);
+  }
+  writeFileSync(path, String(process.pid));
+}
 
 async function sha256(path: string) {
   const hash = createHash('sha256');
@@ -66,6 +111,9 @@ async function sha256(path: string) {
   return hash.digest('hex');
 }
 async function checkBinaries() {
+  for (const file of ['burn.toml', 'cubecl.toml']) {
+    if (!existsSync(join(settings.source, file))) throw new Error(`${file} missing from the source directory ${settings.source}`);
+  }
   const pinned = new Map(readFileSync(settings.binaries, 'utf8').split('\n').filter(line => /^[0-9a-f]{64} /.test(line))
     .map(line => [line.slice(66).trim(), line.slice(0, 64)]));
   for (const path of [settings.prod_train, settings.library_tests]) {
@@ -76,54 +124,124 @@ async function checkBinaries() {
 const latestStep = () => JSON.parse(readFileSync(join(output, 'latest', 'resume.json'), 'utf8')).next_step as number;
 const snapshotDir = (step: number) => join(runDir, 'snapshots', String(step));
 const validationDir = (step: number) => join(runDir, 'validation', String(step));
+const pieceIndex = (step: number) => (step - settings.first_step) / settings.updates_per_piece;
+const onGrid = (step: number) => Number.isInteger(pieceIndex(step));
+const fullPiece = (step: number) => onGrid(step) && pieceIndex(step) > 0 && pieceIndex(step) % settings.validation.full_every === 0;
+// The first grid step after `step`.
+const nextGridStep = (step: number) => settings.first_step + settings.updates_per_piece * (Math.floor(pieceIndex(step)) + 1);
 
-// One child under the lock; a STOP file sends SIGTERM once (the trainer saves after its update;
-// a validation slot is read-only). Waiting for the lock is flock's blocking wait.
-async function underLock(argv: string[], env: Record<string, string>, logPath: string) {
+// One child under the lock: `flock -F` execs `sh`, which marks the lock grant in `started` and execs
+// the child, so the child's own process holds the lock and `child.kill` reaches it. The driver's
+// timer runs from the grant: past `limitSeconds` it sends SIGTERM, then SIGKILL. A STOP file sends
+// SIGTERM once (the trainer saves after its update; a validation slot is read-only).
+async function underLock(argv: string[], env: Record<string, string>, logPath: string, limitSeconds?: number) {
   const out = openSync(logPath, 'a');
-  const child = Bun.spawn(['flock', '-F', settings.lock, ...argv], { cwd: settings.source, env: { ...process.env, ...env },
-    stdout: out, stderr: out });
-  let stopped = false;
+  const started = `${logPath}.started`;
+  rmSync(started, { force: true });
+  const child = Bun.spawn(['flock', '-F', settings.lock, 'sh', '-c', ': > "$0"; exec "$@"', started, ...argv],
+    { cwd: settings.source, env: { ...process.env, ...env }, stdout: out, stderr: out });
+  const began = Date.now();
+  let stopped = false; let timedOut = false; let grantedAt: number | undefined; let reportAt = settings.lock_wait_report_seconds;
   const stop = () => { if (!stopped) { stopped = true; child.kill('SIGTERM'); } };
-  const watch = setInterval(() => { if (existsSync(stopFile)) stop(); }, 15_000);
+  const watch = setInterval(() => {
+    if (existsSync(stopFile)) stop();
+    if (grantedAt === undefined && existsSync(started)) {
+      grantedAt = statSync(started).mtimeMs;
+      if ((grantedAt - began) / 1000 >= settings.lock_wait_report_seconds) log({ kind: 'lock_granted', log: logPath, waited_seconds: (grantedAt - began) / 1000 });
+    }
+    if (grantedAt === undefined && (Date.now() - began) / 1000 >= reportAt) {
+      log({ kind: 'lock_wait', log: logPath, waited_seconds: Math.round((Date.now() - began) / 1000), lock: settings.lock });
+      reportAt += settings.lock_wait_report_seconds;
+    }
+    if (grantedAt !== undefined && limitSeconds !== undefined && !timedOut && (Date.now() - grantedAt) / 1000 >= limitSeconds) {
+      timedOut = true; child.kill('SIGTERM');
+      setTimeout(() => child.kill('SIGKILL'), KILL_AFTER_SECONDS * 1000).unref();
+    }
+  }, 1000);
   const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
   for (const signal of signals) process.on(signal, stop);
   const code = await child.exited;
   closeSync(out);
   clearInterval(watch);
   for (const signal of signals) process.off(signal, stop);
-  return { code, stopped };
+  rmSync(started, { force: true });
+  return { code, stopped, timedOut, seconds: grantedAt === undefined ? 0 : (Date.now() - grantedAt) / 1000,
+    lockWaitSeconds: ((grantedAt ?? Date.now()) - began) / 1000 };
 }
 
 function keepSnapshot(step: number) {
   if (existsSync(snapshotDir(step))) return;
   mkdirSync(join(runDir, 'snapshots'), { recursive: true });
-  const copy = Bun.spawnSync(['cp', '-al', join(output, 'latest'), snapshotDir(step)]);
+  const temporary = join(runDir, 'snapshots', `.${step}.tmp`);
+  rmSync(temporary, { recursive: true, force: true });
+  const copy = Bun.spawnSync(['cp', '-al', join(output, 'latest'), temporary]);
   if (copy.exitCode !== 0) throw new Error(`cannot keep snapshot ${step}: ${copy.stderr}`);
+  renameSync(temporary, snapshotDir(step));
 }
 
-async function piece(updates: number) {
+const bundleBytes = (dir: string) => readdirSync(dir).reduce((sum, name) => sum + statSync(join(dir, name)).size, 0);
+function freeBytes(path: string) {
+  const df = Bun.spawnSync(['/usr/bin/df', '-B1', '--output=avail', path]);
+  const value = Number(df.stdout.toString().trim().split('\n').pop());
+  if (df.exitCode !== 0 || !Number.isFinite(value)) throw new Error(`/usr/bin/df ${path} failed: ${df.stderr}`);
+  return value;
+}
+// Waits until the trainer's filesystem holds one save and one snapshot; false at a STOP.
+async function awaitDisk() {
+  for (;;) {
+    const bundle = bundleBytes(join(output, 'latest'));
+    const free = freeBytes(output); const needed = 2 * bundle;
+    if (free >= needed) return true;
+    log({ kind: 'disk_low', free_bytes: free, needed_bytes: needed, filesystem_of: output,
+      message: `${(free / 1e9).toFixed(2)} GB free, a piece needs ${(needed / 1e9).toFixed(2)} GB (one save and one snapshot of a ${(bundle / 1e9).toFixed(2)} GB bundle); not starting it, checking again in ${settings.retry_pause_seconds} s` });
+    if (!await pause(settings.retry_pause_seconds)) return false;
+  }
+}
+
+// The last line a failed attempt wrote, digits ignored, identifies its failure.
+function failureLine(logPath: string, from: number) {
+  const text = readFileSync(logPath, 'utf8').slice(from);
+  return (text.split('\n').map(line => line.trim()).filter(Boolean).pop() ?? '').replace(/\d+/g, '#');
+}
+
+async function piece(target: number) {
   await checkBinaries();
   const start = latestStep();
-  const target = start + updates;
   mkdirSync(join(runDir, 'pieces'), { recursive: true });
   const logPath = join(runDir, 'pieces', `${start}-${target}.log`);
+  const from = existsSync(logPath) ? statSync(logPath).size : 0;
   log({ kind: 'piece_queued', start, target });
-  const began = Date.now();
-  const { code, stopped } = await underLock(['bun', join(settings.source, 'scripts/prod_train.ts'), '--trainer', settings.prod_train,
-    '--config', settings.options, '--stop-at-step', String(target)], {}, logPath);
+  const { code, stopped, seconds, lockWaitSeconds } = await underLock(['taskset', '-c', FAST_CORES, settings.prod_train,
+    '--config', settings.options, '--stop-at-step', String(target)],
+    { ...GPU_ENV, RUST_MIN_STACK: '16777216', RUST_BACKTRACE: '1' }, logPath);
   const reached = latestStep();
-  log({ kind: 'piece_done', start, target, reached, code, stopped, seconds_including_lock_wait: (Date.now() - began) / 1000, log: logPath });
-  if (code !== 0 && !stopped) throw new Error(`piece ${start}-${target} failed with exit ${code}; see ${logPath}`);
-  if (reached > start) keepSnapshot(reached);
-  return { reached, stopped };
+  const failure = code !== 0 && !stopped ? failureLine(logPath, from) : undefined;
+  log({ kind: 'piece_done', start, target, reached, code, stopped, seconds, lock_wait_seconds: lockWaitSeconds, log: logPath, failure });
+  if (reached > start && onGrid(reached)) keepSnapshot(reached);
+  return { start, target, reached, code, stopped, failure, logPath };
 }
 
-const pieceIndex = (step: number) => (step - settings.first_step) / settings.updates_per_piece;
+// Pieces to the next grid step, retried after a pause; a repeated identical failure ends the run.
+async function trainToGrid() {
+  let previous: string | undefined;
+  for (;;) {
+    if (!await awaitDisk()) return { stopped: true };
+    const result = await piece(nextGridStep(latestStep()));
+    if (result.stopped || (result.code === 0 && result.reached === result.target)) return { stopped: result.stopped };
+    const identity = JSON.stringify([result.reached, result.code, result.failure]);
+    if (identity === previous) {
+      log({ kind: 'piece_failed_again', step: result.reached, code: result.code, failure: result.failure, log: result.logPath });
+      throw new Error(`piece failed twice at step ${result.reached} with exit ${result.code} and the same last line; see ${result.logPath}`);
+    }
+    log({ kind: 'piece_failed', step: result.reached, code: result.code, failure: result.failure, log: result.logPath,
+      retry_after_seconds: settings.retry_pause_seconds });
+    previous = identity;
+    if (!await pause(settings.retry_pause_seconds)) return { stopped: true };
+  }
+}
+
 function documentsFor(step: number) {
-  const index = pieceIndex(step);
-  return Number.isInteger(index) && index % settings.validation.full_every === 0
-    ? settings.validation.documents : settings.validation.piece_documents;
+  return fullPiece(step) ? settings.validation.documents : settings.validation.piece_documents;
 }
 
 // The native54 test's NATIVE54_DOCUMENT_COST measurement, the fields read here.
@@ -132,43 +250,44 @@ type Nats = [number, number]; // [nats, the uniform guess's nats]
 type GoldCall = { call: number; log_probability: number | null; slot_scores: Nats | null;
   fields: { count: Nats; relation: Nats; subject: Nats; object: Nats; pair_coupling: number } | null };
 type Counts = [number, number, number]; // judged-only [tp, fp, missed]
-type Measurement = { index: number; id: string; record_sha256: string; calls: number; seconds_including_gold_diagnostics: number;
+type Measurement = { index: number; id: string; record_sha256: string; calls: number; tokens: number; block_steps: number;
+  seconds_including_gold_diagnostics: number;
   steps: { step: number; counts: Counts; exhaustive_counts: Counts; drawn_facts: number }[];
   gold_likelihood: { labelled_facts: number; exhaustive: boolean; calls: GoldCall[] } };
+// One validation attempt of one document (validation/STEP/attempts.jsonl).
+type Attempt = { index: number; slot: number; limit_seconds: number; code: number; outcome: 'measured' | 'timed_out' | 'failed'; reason?: string };
+
+const slotLogs = (dir: string) => readdirSync(dir).filter(name => /^slot-\d+\.log$/.test(name))
+  .sort((a, b) => Number(a.slice(5, -4)) - Number(b.slice(5, -4)));
+function logMeasurements(path: string): Measurement[] {
+  const line = readFileSync(path, 'utf8').split('\n').find(row => row.startsWith('NATIVE54_DOCUMENT_COST '));
+  return line ? JSON.parse(line.slice('NATIVE54_DOCUMENT_COST '.length)).measurements : [];
+}
+// Each document's first measurement at `step`, in slot order.
 function slotMeasurements(step: number): Measurement[] {
   const dir = validationDir(step);
   if (!existsSync(dir)) return [];
-  return readdirSync(dir).filter(name => /^slot-\d+\.log$/.test(name)).flatMap(name => {
-    const line = readFileSync(join(dir, name), 'utf8').split('\n').find(row => row.startsWith('NATIVE54_DOCUMENT_COST '));
-    return line ? JSON.parse(line.slice('NATIVE54_DOCUMENT_COST '.length)).measurements as Measurement[] : [];
-  });
+  const byIndex = new Map<number, Measurement>();
+  for (const name of slotLogs(dir)) for (const m of logMeasurements(join(dir, name))) if (!byIndex.has(m.index)) byIndex.set(m.index, m);
+  return [...byIndex.values()];
 }
-// The last measured seconds of each document over every earlier validation; a slot that ran out
-// of time counts as the slot's length.
-function measuredSeconds() {
-  const seconds = new Map<number, number>();
+const attemptsOf = (step: number): Attempt[] => {
+  const path = join(validationDir(step), 'attempts.jsonl');
+  return existsSync(path) ? readFileSync(path, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line)) : [];
+};
+// Query slots of a document of T tokens (TripletDenoiserConfig::query_count) and its call ceiling:
+// a block of 32 fields commits at its M-th call, Q slots of 5 fields each.
+const querySlots = (tokens: number) => { let q = 1; while (q < Math.max(256, Math.ceil(tokens / 2))) q *= 2; return q; };
+const callCeiling = (m: Measurement) => m.block_steps * Math.ceil(5 * querySlots(m.tokens) / 32);
+// A document's slot: its call ceiling at its last measured seconds per call, plus the setup.
+function slotSeconds(index: number, before: number) {
   const root = join(runDir, 'validation');
-  if (!existsSync(root)) return seconds;
-  for (const step of readdirSync(root).map(Number).sort((a, b) => a - b)) {
-    const timedOut = join(validationDir(step), 'timed-out.json');
-    if (existsSync(timedOut)) for (const index of JSON.parse(readFileSync(timedOut, 'utf8'))) seconds.set(index, settings.validation.slot_seconds);
-    for (const m of slotMeasurements(step)) seconds.set(m.index, m.seconds_including_gold_diagnostics);
+  let last: Measurement | undefined;
+  if (existsSync(root)) for (const step of readdirSync(root).map(Number).filter(step => step < before).sort((a, b) => a - b)) {
+    last = slotMeasurements(step).find(m => m.index === index) ?? last;
   }
-  return seconds;
-}
-function slots(indices: number[]) {
-  const measured = measuredSeconds();
-  const { slot_seconds, documents_per_slot } = settings.validation;
-  const unknown = (slot_seconds - SLOT_SETUP_SECONDS) / documents_per_slot;
-  const groups: number[][] = [];
-  let group: number[] = []; let used = SLOT_SETUP_SECONDS;
-  for (const index of indices) {
-    const cost = measured.get(index) ?? unknown;
-    if (group.length > 0 && used + cost > slot_seconds) { groups.push(group); group = []; used = SLOT_SETUP_SECONDS; }
-    group.push(index); used += cost;
-  }
-  if (group.length > 0) groups.push(group);
-  return groups;
+  if (!last || last.calls === 0) return settings.validation.slot_seconds;
+  return Math.ceil(settings.validation.setup_seconds + callCeiling(last) * last.seconds_including_gold_diagnostics / last.calls);
 }
 
 async function validate(step: number, indices: number[]) {
@@ -177,36 +296,54 @@ async function validate(step: number, indices: number[]) {
   if (!existsSync(bundle)) throw new Error(`no snapshot for step ${step}`);
   const dir = validationDir(step);
   mkdirSync(dir, { recursive: true });
-  const done = new Set(slotMeasurements(step).map(m => m.index as number));
-  const timedOutPath = join(dir, 'timed-out.json');
-  const timedOut = new Set<number>(existsSync(timedOutPath) ? JSON.parse(readFileSync(timedOutPath, 'utf8')) : []);
-  const pending = indices.filter(index => !done.has(index) && !timedOut.has(index));
-  const { slot_seconds, block_steps, trajectories } = settings.validation;
-  // A group that runs out of slot time is retried one document per slot; a single document that
-  // runs out is recorded and left out of this step's summary.
-  const queue = slots(pending);
-  for (let group = queue.shift(); group; group = queue.shift()) {
-    if (existsSync(stopFile)) return false;
-    const slot = readdirSync(dir).filter(name => /^slot-\d+\.log$/.test(name)).length;
-    const logPath = join(dir, `slot-${slot}.log`);
-    log({ kind: 'validation_slot_queued', step, slot, documents: group });
-    const began = Date.now();
-    const { code, stopped } = await underLock(['timeout', '--kill-after=60', String(slot_seconds), 'taskset', '-c', FAST_CORES,
-      settings.library_tests, '--ignored', '--exact', '--nocapture', NATIVE54_TEST], {
-      ...GPU_ENV, RUST_MIN_STACK: '16777216', RUST_BACKTRACE: '1', DRE_TEST_GPU: '1', DRE_COMPONENT_PROFILE: '1',
-      DRE_INTEGRATION_BUNDLE: bundle, DRE_INTEGRATION_OPTIONS: settings.options,
-      DRE_NATIVE54_DOCUMENTS: group.join(','), DRE_NATIVE54_TRAJECTORIES: String(trajectories),
-      DRE_NATIVE54_BLOCK_STEPS: String(block_steps) }, logPath);
-    log({ kind: 'validation_slot_done', step, slot, documents: group, code, stopped, seconds_including_lock_wait: (Date.now() - began) / 1000 });
-    if (stopped) return false;
-    if ((code === 124 || code === 137) && group.length > 1) queue.unshift(...group.map(index => [index]));
-    else if (code === 124 || code === 137) {
-      timedOut.add(group[0]);
-      writeFileSync(timedOutPath, JSON.stringify([...timedOut]));
-    } else if (code !== 0) throw new Error(`validation slot ${slot} of step ${step} failed with exit ${code}; see ${logPath}`);
+  writeFileSync(join(dir, 'requested.json'), JSON.stringify(indices));
+  const { block_steps, trajectories } = settings.validation;
+  for (const index of indices) {
+    for (;;) {
+      if (slotMeasurements(step).some(m => m.index === index)) break;
+      const tries = attemptsOf(step).filter(a => a.index === index);
+      if (tries.length >= 2) break;
+      if (existsSync(stopFile)) return false;
+      const previous = tries[tries.length - 1];
+      const limit = previous ? (previous.outcome === 'timed_out' ? 2 : 1) * previous.limit_seconds : slotSeconds(index, step);
+      const slot = attemptsOf(step).length;
+      const logPath = join(dir, `slot-${slot}.log`);
+      log({ kind: 'validation_slot_queued', step, slot, document: index, limit_seconds: limit });
+      const { code, stopped, timedOut, seconds, lockWaitSeconds } = await underLock(['taskset', '-c', FAST_CORES,
+        settings.library_tests, '--ignored', '--exact', '--nocapture', NATIVE54_TEST], {
+        ...GPU_ENV, RUST_MIN_STACK: '16777216', RUST_BACKTRACE: '1', DRE_TEST_GPU: '1', DRE_COMPONENT_PROFILE: '1',
+        DRE_INTEGRATION_BUNDLE: bundle, DRE_INTEGRATION_OPTIONS: settings.options,
+        DRE_NATIVE54_DOCUMENTS: String(index), DRE_NATIVE54_TRAJECTORIES: String(trajectories),
+        DRE_NATIVE54_BLOCK_STEPS: String(block_steps) }, logPath, limit);
+      if (stopped) { log({ kind: 'validation_slot_stopped', step, slot, document: index }); return false; }
+      const text = readFileSync(logPath, 'utf8');
+      const measured = logMeasurements(logPath).some(m => m.index === index);
+      const passed = /^test result: ok\. 1 passed/m.test(text);
+      const attempt: Attempt = timedOut ? { index, slot, limit_seconds: limit, code, outcome: 'timed_out' }
+        : code === 0 && measured && passed ? { index, slot, limit_seconds: limit, code, outcome: 'measured' }
+        : { index, slot, limit_seconds: limit, code, outcome: 'failed',
+          reason: code !== 0 ? `exit ${code}` : !passed ? 'the test did not run and pass exactly once' : 'no measurement of the document' };
+      if (attempt.outcome !== 'measured') renameSync(logPath, join(dir, `failed-${slot}.log`));
+      appendFileSync(join(dir, 'attempts.jsonl'), JSON.stringify(attempt) + '\n');
+      log({ kind: 'validation_slot_done', step, ...attempt, seconds, lock_wait_seconds: lockWaitSeconds });
+    }
   }
   summary(step);
+  pruneSnapshots();
   return true;
+}
+
+// Deletes the snapshots whose summary exists, except every `full_every`-th piece's and the latest two.
+function pruneSnapshots() {
+  const root = join(runDir, 'snapshots');
+  const steps = readdirSync(root).filter(name => /^\d+$/.test(name)).map(Number).sort((a, b) => a - b);
+  const latest = new Set(steps.slice(-2));
+  for (const step of steps) {
+    if (latest.has(step) || (onGrid(step) && pieceIndex(step) % settings.validation.full_every === 0)) continue;
+    if (!existsSync(join(validationDir(step), 'summary.json'))) continue;
+    rmSync(snapshotDir(step), { recursive: true, force: true });
+    log({ kind: 'snapshot_deleted', step });
+  }
 }
 
 // Deterministic document bootstrap (splitmix64 over the seed).
@@ -233,7 +370,18 @@ const ratio = (n: number, d: number) => d > 0 ? n / d : null;
 const f1 = (precision: number | null, recall: number | null) =>
   precision === null || recall === null ? null : precision + recall > 0 ? 2 * precision * recall / (precision + recall) : 0;
 function summary(step: number) {
-  const measured = slotMeasurements(step).sort((a, b) => a.index - b.index);
+  const dir = validationDir(step);
+  const requestedPath = join(dir, 'requested.json');
+  const requested: number[] = existsSync(requestedPath) ? JSON.parse(readFileSync(requestedPath, 'utf8')) : documentsFor(step);
+  const measured = slotMeasurements(step).filter(m => requested.includes(m.index)).sort((a, b) => a.index - b.index);
+  const measuredIndices = new Set(measured.map(m => m.index));
+  const attempts = attemptsOf(step);
+  const missing = requested.filter(index => !measuredIndices.has(index));
+  const lastAttempt = (index: number) => attempts.filter(a => a.index === index).pop();
+  const timedOut = missing.filter(index => lastAttempt(index)?.outcome === 'timed_out');
+  const failed = missing.filter(index => lastAttempt(index)?.outcome === 'failed')
+    .map(index => ({ index, reasons: attempts.filter(a => a.index === index).map(a => a.reason ?? a.outcome) }));
+  const notTried = missing.filter(index => lastAttempt(index) === undefined);
   const documents = measured.map(m => {
     const calls = m.gold_likelihood.calls;
     const [first, last] = [calls[0], calls[calls.length - 1]];
@@ -275,8 +423,8 @@ function summary(step: number) {
     return a === null || b === null ? null : b - a;
   };
   const report = {
-    step, documents_measured: n, piece: pieceIndex(step),
-    timed_out: existsSync(join(validationDir(step), 'timed-out.json')) ? JSON.parse(readFileSync(join(validationDir(step), 'timed-out.json'), 'utf8')) : [],
+    step, piece: pieceIndex(step), complete: missing.length === 0,
+    requested, measured: documents.map(d => d.index), timed_out: timedOut, failed, not_tried: notTried,
     seconds: documents.reduce((s, d) => s + d.seconds, 0), calls: documents.reduce((s, d) => s + d.calls, 0),
     first: quality(all, 'first'), last: quality(all, 'last'),
     last_minus_first: {
@@ -288,10 +436,13 @@ function summary(step: number) {
     },
     documents,
   };
-  writeFileSync(join(validationDir(step), 'summary.json'), JSON.stringify(report, null, 1));
+  writeFileSync(join(dir, 'summary.json'), JSON.stringify(report, null, 1));
   const number = (v: number | null | undefined, digits = 2) => v === null || v === undefined ? '–' : v.toFixed(digits);
-  const lines = [`step ${step}: ${n} documents, ${report.calls} calls, ${number(report.seconds, 0)} s` +
-    (report.timed_out.length ? `, ran out of slot time: ${report.timed_out.join(',')}` : ''),
+  const lines = [`step ${step}: ${report.complete ? 'complete' : 'INCOMPLETE'}, documents ${report.measured.join(',')} of requested ${requested.join(',')}; ` +
+    `${report.calls} calls, ${number(report.seconds, 0)} s` +
+    (timedOut.length ? `; ran out of slot time twice: ${timedOut.join(',')}` : '') +
+    (failed.length ? `; failed: ${failed.map(f => `${f.index} (${f.reasons.join(', ')})`).join(', ')}` : '') +
+    (notTried.length ? `; not tried: ${notTried.join(',')}` : ''),
     'index  kind  facts  calls  s     | −logP/fact first  last | own-slot/fact first  last | best-slot/fact first last | drawn first last | tp first last',
     ...documents.map(d => [String(d.index).padStart(5), d.exhaustive ? 'exh ' : 'part', String(d.labelled_facts).padStart(5),
       String(d.calls).padStart(5), number(d.seconds, 0).padStart(5), '|', number(d.first.nll_per_fact), number(d.last.nll_per_fact), '|',
@@ -303,37 +454,41 @@ function summary(step: number) {
     `first call: P(exh) ${number(report.first.precision_exhaustive, 3)} R ${number(report.first.recall, 3)} F1 ${number(report.first.f1, 3)} tp ${report.first.tp}`,
     `last call:  P(exh) ${number(report.last.precision_exhaustive, 3)} R ${number(report.last.recall, 3)} F1 ${number(report.last.f1, 3)} tp ${report.last.tp}`,
     ...Object.entries(report.last_minus_first).map(([k, v]) => `last − first ${k}: ${number(v.estimate, 3)} [${number(v.interval.low, 3)}, ${number(v.interval.high, 3)}]`)];
-  writeFileSync(join(validationDir(step), 'summary.txt'), lines.join('\n') + '\n');
-  log({ kind: 'validation_summary', step, path: join(validationDir(step), 'summary.txt') });
+  writeFileSync(join(dir, 'summary.txt'), lines.join('\n') + '\n');
+  log({ kind: 'validation_summary', step, complete: report.complete, path: join(dir, 'summary.txt') });
   console.log(lines.join('\n'));
 }
 
 function unvalidated() {
   const root = join(runDir, 'snapshots');
   if (!existsSync(root)) return [];
-  return readdirSync(root).map(Number).filter(step => Number.isInteger(step))
+  return readdirSync(root).filter(name => /^\d+$/.test(name)).map(Number)
     .filter(step => !existsSync(join(validationDir(step), 'summary.json'))).sort((a, b) => a - b);
 }
 
-if (command === 'piece') {
-  await piece(Number(flag('--updates') ?? settings.updates_per_piece));
-} else if (command === 'validate') {
-  const step = Number(rest[0]);
-  const indices = flag('--indices')?.split(',').map(Number) ?? documentsFor(step);
-  await validate(step, indices);
-} else if (command === 'summary') {
+if (command === 'summary') {
   summary(Number(rest[0]));
-} else if (command === 'run') {
-  if (!existsSync(join(output, 'latest'))) throw new Error(`${output}/latest is missing: place the start bundle there`);
-  keepSnapshot(latestStep());
-  while (!existsSync(stopFile)) {
-    let complete = true;
-    for (const step of unvalidated()) if (!(complete = await validate(step, documentsFor(step)))) break;
-    if (!complete || existsSync(stopFile)) break;
-    const { stopped } = await piece(settings.updates_per_piece);
-    if (stopped) break;
-  }
-  log({ kind: 'stopped', step: latestStep(), stop_file: existsSync(stopFile) });
 } else {
-  throw new Error(`unknown command ${command}`);
+  holdDriver();
+  if (command === 'piece') {
+    const updates = flag('--updates');
+    const result = await piece(updates === undefined ? nextGridStep(latestStep()) : latestStep() + Number(updates));
+    if (result.code !== 0 && !result.stopped) throw new Error(`piece ${result.start}-${result.target} failed with exit ${result.code}; see ${result.logPath}`);
+  } else if (command === 'validate') {
+    const step = Number(rest[0]);
+    const indices = flag('--indices')?.split(',').map(Number) ?? documentsFor(step);
+    await validate(step, indices);
+  } else if (command === 'run') {
+    if (!existsSync(join(output, 'latest'))) throw new Error(`${output}/latest is missing: place the start bundle there`);
+    if (onGrid(latestStep())) keepSnapshot(latestStep());
+    while (!existsSync(stopFile)) {
+      let complete = true;
+      for (const step of unvalidated()) if (!(complete = await validate(step, documentsFor(step)))) break;
+      if (!complete || existsSync(stopFile)) break;
+      if ((await trainToGrid()).stopped) break;
+    }
+    log({ kind: 'stopped', step: latestStep(), stop_file: existsSync(stopFile) });
+  } else {
+    throw new Error(`unknown command ${command}`);
+  }
 }
