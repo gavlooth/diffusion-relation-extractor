@@ -209,9 +209,11 @@ pub struct MaskedState {
     /// (EMPTY implies every endpoint is ⊥).
     conditioning:Vec<[Option<usize>;5]>,
     soft_mask:Option<SoftMask>,
-    /// Held log ψ rows `[B,Q,R]` and `[B,Q,T+1]` per endpoint, and which fields have one.
+    /// Held log ψ rows `[B,Q,R]` and `[B,Q,T+1]` per endpoint, the byte sums of the calls the
+    /// endpoint rows were held at (none at γ = 1), and which fields have one.
     held_relation:Option<Tensor<3>>,
     held_endpoints:Option<[Tensor<3>;4]>,
+    held_byte_sums:Option<[Tensor<3>;4]>,
     held:Vec<[bool;5]>,
 }
 
@@ -230,7 +232,7 @@ impl MaskedState {
         }
         let mut state=Self {no_relation,labels,reference:reference.clone(),relation_supports:Arc::new(supports),
             revealed:vec![[None;5];owners],supplied:vec![[None;5];owners],conditioning:vec![[None;5];owners],soft_mask:None,
-            held_relation:None,held_endpoints:None,held:vec![[false;5];owners]};
+            held_relation:None,held_endpoints:None,held_byte_sums:None,held:vec![[false;5];owners]};
         state.refresh();Ok(state)
     }
     /// Hidden state with the fields flagged in `reveal` revealed at their canonical value in
@@ -399,6 +401,9 @@ impl MaskedState {
         self.held_relation=Some(keep(relation,self.held_relation.take(),0));
         let old=self.held_endpoints.take();
         self.held_endpoints=Some(std::array::from_fn(|field|keep(endpoints[field].clone(),old.as_ref().map(|old|old[field].clone()),field+1)));
+        let old=self.held_byte_sums.take();
+        self.held_byte_sums=step.call.byte_sums().map(|sums|std::array::from_fn(|field|
+            keep(detach(sums[field].clone()),old.as_ref().map(|old|old[field].clone()),field+1)));
         for (held,hidden) in self.held.iter_mut().zip(&hidden) { for field in 0..5 { held[field]|=hidden[field]; } }
         let mut next=step.soft_mask(marginals);
         for (field,rows,remasked) in left_out {
@@ -416,7 +421,7 @@ impl MaskedState {
             held:documents.iter().map(|document|document.slots.iter().map(|&slot|{
                 let owner=document.row*queries+slot;
                 std::array::from_fn(|field|self.held[owner][field]&&self.revealed[owner][field].is_some())
-            }).collect()).collect()})
+            }).collect()).collect(),byte_sums:self.held_byte_sums.clone()})
     }
     fn device(&self)->Device { self.reference.positions.device() }
     fn value_tensor(&self,values:&[[Option<usize>;5]])->(Tensor<3,Int>,Tensor<3,Bool>) {
@@ -457,6 +462,7 @@ impl MaskedState {
         result.soft_mask=self.soft_mask.as_ref().map(|mask|mask.for_device(autodiff));
         result.held_relation=self.held_relation.clone().map(|rows|convert3(rows,autodiff));
         result.held_endpoints=self.held_endpoints.clone().map(|rows|rows.map(|rows|convert3(rows,autodiff)));
+        result.held_byte_sums=self.held_byte_sums.clone().map(|rows|rows.map(|rows|convert3(rows,autodiff)));
         result
     }
 }

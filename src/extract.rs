@@ -240,7 +240,7 @@ impl ChainLaw<'_> {
     fn sample(draw:&DocumentSample)->ChainSample {ChainSample{documents:vec![draw.clone()]}}
     /// Draw the boundaries of the drawn endpoint tokens: one draw per role and slot (a pair of
     /// boundaries) among the candidates consistent with the revealed values, weighted by the byte
-    /// conditionals P(b | t) of this call.
+    /// conditionals of this call at its temperature, P(b | t)^{1/γ} normalised.
     fn complete(&mut self,draw:&DocumentSample,condition:&Condition)->Result<(),String> {
         self.values.clear();
         let none=self.step.context.none;
@@ -294,10 +294,11 @@ impl ChainLaw<'_> {
                 for endpoint in pair.iter().flatten() {let _=endpoint;weight+=log[at];at+=1;}
                 weight
             }).collect::<Vec<_>>();
-            let top=weights.iter().copied().fold(f64::NEG_INFINITY,f64::max);
-            let mass=weights.iter().map(|weight|(weight-top).exp()).collect::<Vec<_>>();
-            let mut u=self.rng.random::<f64>()*mass.iter().sum::<f64>();
-            let chosen=mass.iter().position(|&m|{u-=m;u<0.0}).unwrap_or(mass.len()-1);
+            // P(b|t)^{1/γ} normalised: with the byte sums in the token leaf, the drawn (token, byte)
+            // follows the tempered joint (ψ(t)·P(b|t))^{1/γ} (S2 §5).
+            let law=dre_relations::chain_circuit::tempered_law(&weights,self.step.call.temperature());
+            let mut u=self.rng.random::<f64>();
+            let chosen=law.iter().position(|&p|{u-=p;u<0.0}).unwrap_or(law.len()-1);
             for (k,&field) in fields.iter().enumerate() {self.values.insert(FieldRef{slot:position,field},candidates[chosen].1[k]);}
         }
         Ok(())
@@ -499,7 +500,7 @@ impl Extractor {
                 let held=match state.held_rows(documents) {
                     Some(held)=>held,
                     None=>HeldRows{relation:step.heads.relation_log_potential.clone(),endpoints:step.heads.endpoint_log_potential.clone(),
-                        held:vec![vec![[false;CHAIN_FIELDS];queries]]},
+                        held:vec![vec![[false;CHAIN_FIELDS];queries]],byte_sums:step.call.byte_sums().cloned()},
                 };
                 let soft=soft_mask_statistics(&step,&state)?;
                 let mut law=ChainLaw{step:&step,reference:&reference,slots:&document.slots,supplied:supplied.as_ref(),
@@ -674,7 +675,7 @@ fn validate_provided(source:&SourceText,provided:Option<&[EntityMentions]>,facts
 /// the decoding temperature (S1 Algorithm 2 takes the soft mask from the model's distribution;
 /// S2 §5 puts γ on sampling), the same as training's first pass at temperature 1.
 fn soft_mask_marginals(step:&TripletStep,evidence:&ChainEvidence)->dre_relations::chain_circuit::FieldMarginals {
-    step.call.at_temperature(1.0).marginals(std::slice::from_ref(evidence))
+    step.call.untempered().marginals(std::slice::from_ref(evidence))
 }
 
 /// The soft-mask law of each field the call re-masks, at temperature 1 like the rest of the soft
@@ -683,7 +684,7 @@ fn soft_mask_marginals(step:&TripletStep,evidence:&ChainEvidence)->dre_relations
 fn remasked_marginals(step:&TripletStep,evidence:&ChainEvidence,remasked:&[FieldRef],held:&HeldRows,slots:&[usize])
     ->Vec<(usize,dre_relations::chain_circuit::FieldMarginals,Vec<usize>)> {
     if remasked.is_empty() {return Vec::new();}
-    let call=step.call.at_temperature(1.0);
+    let call=step.call.untempered();
     (0..CHAIN_FIELDS).filter_map(|field|{
         let positions=remasked.iter().filter(|at|at.field==field).map(|at|at.slot).collect::<Vec<_>>();
         if positions.is_empty() {return None;}

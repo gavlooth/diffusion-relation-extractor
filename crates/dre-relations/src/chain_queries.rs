@@ -574,16 +574,15 @@ impl ChainCall {
         CallScores { confidence, remask }
     }
 
-    /// One field's held log ψ / γ rows gathered to the chain's documents `[Dd,Qm,V]`.
+    /// One field's held rows at this call's temperature, gathered to the chain's documents
+    /// `[Dd,Qm,V]`: log ψ / γ, plus at γ ≠ 1 an endpoint row's byte sum from the call it was held
+    /// at (the leaf ψ(t)·P(b|t) tempered whole); plain log ψ at γ = 1.
     fn held_potential(&self, held: &HeldRows, field: usize) -> Tensor<3> {
-        let (documents, slots, _) = self.dims();
-        let classes = self.potentials[field].dims()[2];
-        let rows = int(self.documents.iter().flat_map(|document| (0..slots)
-            .map(move |k| (document.row * self.queries + document.slots[k.min(document.slots.len() - 1)]) as i32)).collect(),
-            [documents * slots], &self.gates.device());
-        let rows_tensor = if field == RELATION { held.relation.clone() } else { held.endpoints[field - 1].clone() };
-        rows_tensor.detach().inner().reshape([self.rows * self.queries, classes]).select(0, rows)
-            .reshape([documents, slots, classes]) / self.temperature as f64
+        let rows = if field == RELATION { held.relation.clone() } else { held.endpoints[field - 1].clone() };
+        let rows = rows.detach().inner() / self.temperature as f64;
+        if field == RELATION || self.temperature == 1.0 { return self.to_chain(rows); }
+        let sums = held.byte_sums.as_ref().expect("held endpoint rows at γ ≠ 1 carry their calls' byte sums");
+        self.to_chain(rows + sums[field - 1].clone().detach().inner())
     }
 
     /// r_f of a revealed ∅ (plan §A4 step 5): per document, the stop hazard at its slot e,

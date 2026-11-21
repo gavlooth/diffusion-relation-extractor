@@ -292,6 +292,7 @@ fn rebuild<B: Backend>(inputs: Vec<FloatTensor<B>>, likelihood: &Likelihood) -> 
         documents: likelihood.documents.clone(), counts: likelihood.counts.clone(), potentials, tables, gates, stop_gates,
         initial_gates, stop_initial_gate, virtual_evidence, log_initial, log_transition, stop, stop_initial,
         groups: likelihood.groups, rows: likelihood.rows, queries: likelihood.queries, temperature: likelihood.temperature,
+        byte_sums: None,
     }
 }
 

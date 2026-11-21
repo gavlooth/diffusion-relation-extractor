@@ -79,7 +79,9 @@ pub struct ChainCircuit {
 
 /// Byte conditionals inside an endpoint token, unchanged from the head: per field
 /// queries `[4,D·Q,C]` and the source term `[D,N+1,C]`. The chain draws and scores
-/// token coordinates; the byte factor is folded into ψ by the head before the call.
+/// token coordinates; the byte factor Σ_b P(b|t)^{1/γ} of the leaf ψ(t)·P(b|t) enters the
+/// token's potential (`ChainCall::byte_sums`), and the byte inside a drawn token follows
+/// P(b|t)^{1/γ} normalised (`tempered_law`).
 #[derive(Debug, Clone)]
 pub struct ByteConditionals {
     pub queries: Tensor<3>,
@@ -220,12 +222,14 @@ pub struct FieldMarginals {
 }
 
 /// Held log ψ rows of revealed predicted fields (plan §A4.5), same shapes as the
-/// head's potentials, with per-document flags of the fields that have one.
+/// head's potentials, with per-document flags of the fields that have one, and the byte
+/// sums of the calls the endpoint rows were held at (`ChainCall::byte_sums`; None at γ = 1).
 #[derive(Debug, Clone)]
 pub struct HeldRows {
     pub relation: Tensor<3>,
     pub endpoints: [Tensor<3>; 4],
     pub held: Vec<Vec<[bool; CHAIN_FIELDS]>>,
+    pub byte_sums: Option<[Tensor<3>; 4]>,
 }
 
 /// Per document, per slot and field: `confidence` c_i = log C(x̂_i | revealed) for
@@ -305,6 +309,37 @@ pub struct ChainCall {
     pub(crate) rows: usize,
     pub(crate) queries: usize,
     pub(crate) temperature: f32,
+    /// log Σ_b P(b|t)^{1/γ} per endpoint field `[rows, queries, N+1]` (head layout), folded into
+    /// the endpoint potentials; None at γ = 1, where it is zero.
+    pub(crate) byte_sums: Option<[Tensor<3>; 4]>,
+}
+
+/// log Σ_b P(b|t)^{1/γ} per endpoint field, owner and token `[rows, queries, N+1]`: the leaf is
+/// ψ(t)·P(b|t) and S2 §5 tempers the whole potential, so the token's leaf at γ carries
+/// ψ(t)^{1/γ}·Σ_b P(b|t)^{1/γ}. Zero at a token without bytes (NONE, padding).
+fn tempered_byte_sums(bytes: &ByteConditionals, outside: &Tensor<3, Bool>, rows: usize, queries: usize, temperature: f32)
+    -> [Tensor<3>; 4] {
+    let [_, width, classes] = bytes.source.dims();
+    let source = bytes.source.clone().detach().reshape([rows, 1, width, classes]);
+    let outside = outside.clone().reshape([rows, 1, width, classes]).expand([rows, queries, width, classes]);
+    let bare = outside.clone().all_dim(3);
+    std::array::from_fn(|field| {
+        let query = bytes.queries.clone().detach().slice([field..field + 1]).reshape([rows, queries, 1, classes]);
+        let logits = (query + source.clone()).mask_fill(outside.clone(), f32::NEG_INFINITY)
+            .mask_fill(bare.clone().expand([rows, queries, width, classes]), 0.0);
+        let tempered = burn::tensor::activation::log_softmax(logits, 3) / f64::from(temperature);
+        let maximum = tempered.clone().max_dim(3);
+        ((tempered - maximum.clone()).exp().sum_dim(3).log() + maximum).mask_fill(bare.clone(), 0.0).reshape([rows, queries, width])
+    })
+}
+
+/// The law ∝ exp(w/γ) of candidates with log-weights `w` (the byte inside a drawn token at
+/// temperature γ: P(b|t)^{1/γ} normalised).
+pub fn tempered_law(log_weights: &[f64], temperature: f32) -> Vec<f64> {
+    let top = log_weights.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let mass: Vec<f64> = log_weights.iter().map(|weight| ((weight - top) / f64::from(temperature)).exp()).collect();
+    let total: f64 = mass.iter().sum();
+    mass.into_iter().map(|m| m / total).collect()
 }
 
 /// Repeat each group's value over its b states: `[N,G]` → `[N,S]`.
@@ -348,8 +383,11 @@ impl ChainCircuit {
             tensor.reshape([rows * queries, columns]).select(0, index.clone()).reshape([count, slots, columns])
         };
         let scale = 1.0 / temperature as f64;
-        let potentials = std::array::from_fn(|field| if field == RELATION { gather3(heads.relation_log_potential.clone()) * scale }
-            else { gather3(heads.endpoint_log_potential[field - 1].clone()) * scale });
+        let byte_sums = (temperature != 1.0).then(|| tempered_byte_sums(&heads.byte_conditionals, &encoder.byte_outside, rows, queries, temperature));
+        let potentials = std::array::from_fn(|field| if field == RELATION { gather3(heads.relation_log_potential.clone()) * scale } else {
+            let potential = heads.endpoint_log_potential[field - 1].clone() * scale;
+            gather3(match &byte_sums { Some(sums) => potential + sums[field - 1].clone(), None => potential })
+        });
         // Physical padding has no source token; NONE (the last position) is always legal.
         let missing = boolean((0..rows).flat_map(|row| (0..positions).map(move |position|
             position != encoder.none && encoder.token_offsets[row][position].is_none())).collect(),
@@ -384,7 +422,7 @@ impl ChainCircuit {
         ChainCall { documents, counts, potentials, tables, gates, stop_gates, initial_gates, stop_initial_gate, virtual_evidence,
             log_initial: self.initial.val().detach(), log_transition: self.transition.val().detach(),
             stop: self.stop.val().detach(), stop_initial: self.stop_initial.val().detach(), groups,
-            rows, queries, temperature }
+            rows, queries, temperature, byte_sums }
     }
 }
 
@@ -438,12 +476,29 @@ impl ChainCall {
     pub fn documents(&self) -> &[ChainDocument] { &self.documents }
     pub fn temperature(&self) -> f32 { self.temperature }
 
-    /// The same call at temperature `temperature`: log ψ / γ rescaled to log ψ / γ′, nothing else
-    /// changes (γ acts on ψ only, S2 §5).
-    pub fn at_temperature(&self, temperature: f32) -> ChainCall {
-        assert!(temperature > 0.0 && temperature.is_finite());
-        let scale = f64::from(self.temperature) / f64::from(temperature);
-        ChainCall { potentials: self.potentials.clone().map(|potential| potential * scale), temperature, ..self.clone() }
+    /// The byte sums folded into this call's endpoint potentials (head layout), None at γ = 1.
+    pub fn byte_sums(&self) -> Option<&[Tensor<3>; 4]> { self.byte_sums.as_ref() }
+
+    /// The same call at temperature 1: log ψ with no byte sums; nothing else changes (γ acts on
+    /// the leaf ψ(t)·P(b|t) only, S2 §5).
+    pub fn untempered(&self) -> ChainCall {
+        let temperature = f64::from(self.temperature);
+        let potentials = std::array::from_fn(|field| match &self.byte_sums {
+            Some(sums) if field != RELATION => (self.potentials[field].clone() - self.to_chain(sums[field - 1].clone())) * temperature,
+            _ => self.potentials[field].clone() * temperature,
+        });
+        ChainCall { potentials, temperature: 1.0, byte_sums: None, ..self.clone() }
+    }
+
+    /// Head-layout rows `[rows, queries, V]` gathered to the chain's documents `[Dd,Qm,V]`
+    /// (past a document's count its last slot repeated).
+    pub(crate) fn to_chain(&self, rows: Tensor<3>) -> Tensor<3> {
+        let (documents, slots, _) = self.dims();
+        let classes = rows.dims()[2];
+        let index = int(self.documents.iter().flat_map(|document| (0..slots)
+            .map(move |k| (document.row * self.queries + document.slots[k.min(document.slots.len() - 1)]) as i32)).collect(),
+            [documents * slots], &rows.device());
+        rows.reshape([self.rows * self.queries, classes]).select(0, index).reshape([documents, slots, classes])
     }
 
     pub(crate) fn dims(&self) -> (usize, usize, usize) {
@@ -569,6 +624,7 @@ impl ChainCall {
             log_initial: plain(&self.log_initial), log_transition: plain(&self.log_transition),
             stop: plain(&self.stop), stop_initial: plain(&self.stop_initial),
             groups: self.groups, rows: self.rows, queries: self.queries, temperature: self.temperature,
+            byte_sums: self.byte_sums.as_ref().map(|sums| sums.each_ref().map(plain)),
         }
     }
 }

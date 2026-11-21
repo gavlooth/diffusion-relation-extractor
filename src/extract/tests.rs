@@ -104,7 +104,7 @@ fn extraction_soft_mask_is_the_training_first_pass_soft_mask_gpu(){
     assert_eq!(condition,vec![ChainEvidence::hidden(queries)]);
     let evidence=ChainEvidence::hidden(queries);
     let held=HeldRows{relation:decoding.heads.relation_log_potential.clone(),endpoints:decoding.heads.endpoint_log_potential.clone(),
-        held:vec![vec![[false;CHAIN_FIELDS];queries]]};
+        held:vec![vec![[false;CHAIN_FIELDS];queries]],byte_sums:decoding.call.byte_sums().cloned()};
     let left_out=remasked_marginals(&decoding,&evidence,&[],&held,&decoding.call.documents()[0].slots);
     assert!(left_out.is_empty());
     let mut recorded=state.clone();

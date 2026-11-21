@@ -433,7 +433,7 @@ fn held_rows(device: &Device, toy: &Toy, rows: &[(FieldRef, Vec<f64>)]) -> HeldR
     };
     let mut flags = vec![[false; 5]; toy.slots];
     for (at, _) in rows { flags[at.slot][at.field] = true; }
-    HeldRows { relation: tensor(0), endpoints: std::array::from_fn(|field| tensor(field + 1)), held: vec![flags] }
+    HeldRows { relation: tensor(0), endpoints: std::array::from_fn(|field| tensor(field + 1)), held: vec![flags], byte_sums: None }
 }
 
 /// T6 for a revealed ∅: `scores` leaves it unscored (a revealed ∅ is only a stop bound in the
@@ -645,7 +645,7 @@ fn large_call(device: &Device, documents: usize, states: usize, slots: usize, wi
         virtual_evidence: None,
         log_initial: Tensor::full([states], -(states as f32).ln(), device), log_transition,
         stop: Tensor::full([states], -3.0, device), stop_initial: Tensor::full([1], -3.0, device),
-        groups, rows: documents, queries: slots, temperature: 1.0,
+        groups, rows: documents, queries: slots, temperature: 1.0, byte_sums: None,
     }
 }
 

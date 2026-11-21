@@ -264,3 +264,60 @@ fn eq7_bounds_the_target_likelihood_on_the_toy_chain() {
         assert!(full.is_finite()&&bound>=-full-1e-6,"Eq.(7) bound {bound} below −log p(x₀) {}",-full);
     }
 }
+
+/// Item 10: at γ ≠ 1 the token leaf carries log Σ_b P(b|t)^{1/γ} and the byte inside a drawn token
+/// follows P(b|t)^{1/γ} normalised (`tempered_law`, the draw `complete` makes), so the drawn
+/// (token, byte) law of the subject start at slot 0 equals the marginal of the circuit whose
+/// endpoint values are the (token, byte) pairs with the whole leaf ψ(t)·P(b|t) tempered.
+fn tempered_bytes_follow_the_tempered_joint(device:&Device) {
+    use crate::chain_circuit::{ChainEvidence,tempered_law};
+    let fixture=fixture(device);
+    let gamma=0.5f32;
+    let step=fixture.head.step(&fixture.plan,&fixture.plan.tensors(device),&fixture.cache,&fixture.context,&fixture.relations,
+        &fixture.domains,&fixture.hidden,&fixture.reference,gamma).unwrap();
+    let call=&step.call;
+    assert!(call.byte_sums().is_some(),"a call at γ ≠ 1 carries its byte sums");
+    let (_,slots,_)=call.dims();
+    assert_eq!(call.documents()[0].slots,(0..slots).collect::<Vec<_>>());
+    let hidden=vec![ChainEvidence::hidden(slots)];
+    let (none,classes)=(fixture.context.none,fixture.context.byte_classes);
+    let width=none+1;
+    let outside=values(&fixture.context.byte_outside.clone().float()).into_iter().map(|flag|flag>0.5).collect::<Vec<_>>();
+    let inside=|token:usize|(0..classes).filter(|&b|!outside[token*classes+b]).collect::<Vec<_>>();
+    // The expanded values: every (token, byte) of a real token, then NONE.
+    let pairs:Vec<(usize,usize)>=(0..none).flat_map(|t|inside(t).into_iter().map(move |b|(t,b))).collect();
+    let points:Vec<[usize;4]>=(0..slots).flat_map(|s|pairs.iter().map(move |&(t,b)|[0,s,t,b])).collect();
+    let log_byte=values(&step.byte_log_probs(&points)).into_iter().map(f64::from).collect::<Vec<_>>();
+    let psi=values(&step.heads.endpoint_log_potential[0]);
+    // The drawn law: the call's token marginal times the tempered byte law.
+    let token=values(&call.marginals(&hidden).endpoints[0]);
+    let mut drawn=Vec::new();
+    for t in 0..none {
+        let at=pairs.iter().enumerate().filter(|(_,pair)|pair.0==t).map(|(index,_)|index).collect::<Vec<_>>();
+        let law=tempered_law(&at.iter().map(|&index|log_byte[index]).collect::<Vec<_>>(),gamma);
+        drawn.extend(law.iter().map(|p|token[t]*(*p as f32)));
+    }
+    drawn.push(token[none]);
+    // The expanded circuit: potential (log ψ(t) + log P(b|t))/γ per pair, π(t) per pair.
+    let count=pairs.len()+1;
+    let mut potential=Vec::with_capacity(slots*count);
+    for s in 0..slots {
+        for (index,&(t,_)) in pairs.iter().enumerate() {
+            potential.push(((f64::from(psi[s*width+t])+log_byte[s*pairs.len()+index])/f64::from(gamma)) as f32);
+        }
+        potential.push(psi[s*width+none]/gamma);
+    }
+    let mut expanded=call.clone();
+    expanded.potentials[1]=float(potential,[1,slots,count],device);
+    let table=call.tables[1].clone();let states=table.dims()[2];
+    let rows=crate::plan::int(pairs.iter().map(|&(t,_)|t as i32).chain([none as i32]).collect(),[count],device);
+    expanded.tables[1]=table.reshape([width,states]).select(0,rows).reshape([1,count,states]);
+    expanded.byte_sums=None;
+    let joint=values(&expanded.marginals(&hidden).endpoints[0]);
+    close_named("drawn (token, byte) law against the tempered joint",&drawn,&joint[..count],2e-5);
+    // The tempered byte law differs from P(b|t) itself, so γ reaches the byte.
+    let plain=tempered_law(&log_byte[..inside(0).len()],1.0);let sharp=tempered_law(&log_byte[..inside(0).len()],gamma);
+    assert!(plain.iter().zip(&sharp).any(|(a,b)|(a-b).abs()>1e-3),"{plain:?} {sharp:?}");
+}
+#[test]
+fn tempered_bytes_follow_the_tempered_joint_cube_cpu() {tempered_bytes_follow_the_tempered_joint(&Device::cpu());}

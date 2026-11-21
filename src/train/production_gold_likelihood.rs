@@ -166,7 +166,7 @@ impl GoldLikelihoodRun {
                 .then(|| field_breakdown(circuit, &self.gold, slots, log_probability, self.supports));
             (log_probability, draw.positions[0].clone(), fields)
         };
-        let unit = step.call.at_temperature(1.0);
+        let unit = step.call.untempered();
         let (log_probability, positions, fields) = measure(&unit);
         let (decoding_log_probability, _, decoding_fields) = measure(&step.call);
         if log_probability.is_nan() || decoding_log_probability.is_nan() { return Err("gold likelihood is not a number".into()); }
