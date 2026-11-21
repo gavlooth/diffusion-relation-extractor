@@ -221,6 +221,8 @@ impl CircuitMomentum {
     pub fn steps(&self)->u64 {
         dre_core::profile::host_readback("circuit_momentum.steps",||self.steps.val().into_scalar::<f32>()) as u64
     }
+    /// Zero momentum, T = 0 and nothing pending, on the same device.
+    pub fn cleared(&self)->Self {Self::zeros(self.positive.initial.dims()[0],&self.steps.val().device())}
     /// Adds one update to the pending sums. Once they hold `threshold` target variables, F_B and
     /// ρ̄ are their per-sequence averages, F_B is folded into the momentum and the pending sums
     /// are cleared.
@@ -464,6 +466,25 @@ mod tests {
         for (a,b) in [(&step.flows.positive,&resumed_step.flows.positive),(&step.flows.negative,&resumed_step.flows.negative),
             (&step.reach,&resumed_step.reach)] {assert_eq!(bits(a),bits(b));}
         assert_eq!(resumed_after.steps(),1);
+    }
+
+    /// At the change from circuit-first to joint the pending flows, the momentum and T are dropped;
+    /// the same phase again changes nothing.
+    #[test]
+    fn a_phase_change_drops_pending_flows_momentum_and_steps_cpu(){
+        use crate::config::{TrainConfig,TrainingPhase};
+        let device=Device::ndarray();
+        let (stepped,_)=CircuitMomentum::zeros(2,&device).accumulate(&update(1.0,2.0,2,6),5);
+        let (mut momentum,taken)=stepped.accumulate(&update(3.0,1.0,1,3),10);
+        assert_eq!((momentum.steps(),taken.pending_targets),(1,3));
+        let mut train=TrainConfig::new();
+        assert!(crate::train::production_loop::enter_phase(&mut train,&mut momentum,TrainingPhase::CircuitFirst,40).is_none());
+        assert_eq!(momentum.steps(),1);
+        let record=crate::train::production_loop::enter_phase(&mut train,&mut momentum,TrainingPhase::Joint,40).expect("a phase change");
+        assert_eq!((record["dropped_circuit_steps"].as_u64(),train.phase,train.optimizer.schedule_start),(Some(1),TrainingPhase::Joint,40));
+        assert_eq!(momentum.steps(),0);
+        assert_eq!(host(momentum.pending.counts.val()),vec![0.0,0.0]);
+        assert!(host(momentum.positive.transition.val().reshape([4])).iter().all(|&x|x==0.0));
     }
 
     /// Rows stay normalised (Prop. 3.1 (i)); scaling the documents scales both ΣF and Σρ, so the

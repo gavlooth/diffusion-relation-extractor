@@ -254,6 +254,19 @@ fn post_update_validation(stopping:bool,throughput_only:bool,last:bool,step:usiz
     if stopping {None}else{Some(!throughput_only&&(last||step%interval==0))}
 }
 
+/// Circuit-first, then joint (plan §A3.4): the new phase starts its own warm-up and schedule and its
+/// own Eq.(9) accumulation. The previous phase's pending flows (gathered toward its own threshold),
+/// momentum buffers and step count T are dropped, so the first step of the new phase folds only its
+/// own flows and its bias correction starts at T = 0. Returns the record for the start metrics.
+pub(crate) fn enter_phase(train:&mut crate::config::TrainConfig,momentum:&mut CircuitMomentum,phase:TrainingPhase,next_step:usize)
+    ->Option<Value> {
+    if train.phase==phase{return None;}
+    let record=json!({"previous":train.phase,"current":phase,"schedule_start":next_step,
+        "circuit_momentum":"pending flows, momentum buffers and T of the previous phase dropped","dropped_circuit_steps":momentum.steps()});
+    train.phase=phase;train.optimizer.schedule_start=next_step;*momentum=momentum.cleared();
+    Some(record)
+}
+
 /// Environment variable naming a step whose first drawn batch fails on every attempt, so a dry
 /// run can see the retry, the skip and training going on; unset in a run.
 pub const FAIL_FIRST_BATCH_AT_STEP:&str="DRE_FAIL_FIRST_BATCH_AT_STEP";
@@ -438,15 +451,10 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         (config,model,files,tokenizer,state,momentum)
     };
     drop(load_phase);
-    let mut phase_transition=None;
-    if config.train.phase!=options.phase {
-        // Circuit-first, then joint (plan §A3.4): the new phase starts its own warm-up and schedule.
-        phase_transition=Some(json!({"previous":config.train.phase,"current":options.phase,"schedule_start":state.next_step}));
-        config.train.phase=options.phase;config.train.optimizer.schedule_start=state.next_step;
-    }
+    let mut momentum=momentum;
+    let phase_transition=enter_phase(&mut config.train,&mut momentum,options.phase,state.next_step);
     config.validate().map_err(|e|e.to_string())?;
     model=phase_gates(model,config.train.phase);
-    let mut momentum=momentum;
     let mut checked_negatives=options.checked_training_negatives.as_ref()
         .map(|input|CheckedTrainingNegatives::load(input,&config)).transpose()?;
     let checked_negative_count=checked_negatives.as_ref().map_or(0,|input|input.assertions);
