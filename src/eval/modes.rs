@@ -761,11 +761,14 @@ mod tests {
                 // D9: the exact log P(labelled facts) at the first and the last call of trajectory 0.
                 assert_eq!(likelihood.calls.first().unwrap().call,1);
                 assert_eq!(likelihood.calls.last().unwrap().call,extraction.step_checks.len());
+                // The first and last call scored on the same document (D9): judged-only [tp, fp, missed]
+                // overall and on exhaustive documents, drawn facts, and the call's exact log P.
+                let steps=crate::eval::diffusion::DiffusionDocument::from_extraction(example,&extraction,&extractor.config,Some(&likelihood)).steps;
                 measurements.push(json!({"readout_trajectories":trajectories,"block_steps":extractor.config.guidance.block_steps,"calls":calls,"index":index,"id":example.record.id,
                     "record_sha256":example.record.sha256(),"tokens":example.tokenized.len(),"gold":example.gold.len(),
                     "seconds_including_gold_diagnostics":seconds,
                     "metrics":score(example,&extraction,&extractor.config,false).metrics(),
-                    "first":extraction.step_readouts.first(),"last":extraction.step_readouts.last(),
+                    "first":extraction.step_readouts.first(),"last":extraction.step_readouts.last(),"steps":steps,
                     "refinement":extraction.refinement,"gold_likelihood":likelihood}));
             }
         }
