@@ -276,7 +276,8 @@ pub const FAIL_FIRST_BATCH_AT_STEP:&str="DRE_FAIL_FIRST_BATCH_AT_STEP";
 /// state: every later batch would fail and be skipped while the step stays put. That stops the
 /// trainer with the reason instead.
 fn repeated_failure(skipped:&[Value],step:usize,hash:&str,reason:&str)->Result<(),String>{
-    let class=|text:&str|text.chars().map(|c|if c.is_ascii_digit(){'#'}else{c}).collect::<String>();
+    // Each run of digits as one `#`, as the driver compares failure lines.
+    let class=|text:&str|text.split(|c:char|c.is_ascii_digit()).filter(|part|!part.is_empty()).collect::<Vec<_>>().join("#");
     match skipped.last() {
         Some(last) if last["step"].as_u64()==Some(step as u64)&&last["batch"].as_str()!=Some(hash)
             &&last["reason"].as_str().is_some_and(|previous|class(previous)==class(reason))=>
