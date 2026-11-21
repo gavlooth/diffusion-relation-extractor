@@ -530,11 +530,14 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         let mut retried=state.failed_batch.is_some();
         let circuit_step=config.train.optimizer.circuit_step_at(config.train.phase,step,state.total_steps);
         let accumulation=crate::config::CIRCUIT_ACCUMULATION[config.train.phase as usize];
+        // The injected failure skips the microbatches, so its two attempts cost no objective.
+        let injected=failing_batch.as_ref()==Some(&hash)&&fail_at_step==Some(step);
         let (grads,circuit_update,next_momentum,circuit_report,norm,group_norms,loss,denoising_values,tokens,slots)=loop{
             let mut accumulated=GradientsParams::new();let mut circuit_flows=None;
             let mut loss=0.0;let mut tokens=0;let mut slots=0;
-            let mut denoising_values=[0.0f64;JOINT_METRIC_WIDTH];let mut objective_failure=None;
-            for (micro,physical) in plans.iter().enumerate(){
+            let mut denoising_values=[0.0f64;JOINT_METRIC_WIDTH];
+            let mut objective_failure=injected.then(||format!("injected failure of the first batch at step {step} ({FAIL_FIRST_BATCH_AT_STEP})"));
+            for (micro,physical) in plans.iter().enumerate().take(if injected {0} else {plans.len()}){
                 let _micro_context=profile::phase_scope(Some(micro),None);
                 let micro_phase=profile::phase("microbatch",||device.clone());
                 recovery.enter(&hash,step,physical,&examples);device.seed(seed(state.rng_seed,step,micro));
@@ -583,9 +586,6 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                 (grads,norm,unclipped_norm,group_norms)};
             // The gate head, soft-mask scalars and κ stay out of the clip, so their norm is checked too:
             // a non-finite gradient there never reaches AdamW or a save.
-            if objective_failure.is_none()&&failing_batch.as_ref()==Some(&hash)&&fail_at_step==Some(step){
-                objective_failure=Some(format!("injected failure of the first batch at step {step} ({FAIL_FIRST_BATCH_AT_STEP})"));
-            }
             if objective_failure.is_none()&&norm.is_finite()&&unclipped_norm.is_finite()&&loss.is_finite(){
                 // Eq.(9): add this update to the pending sums; at the phase's threshold, step with
                 // the momentum-corrected per-sequence flows and reach. A refused step leaves the
