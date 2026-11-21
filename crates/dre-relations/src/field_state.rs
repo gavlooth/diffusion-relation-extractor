@@ -195,7 +195,7 @@ fn convert3(value:Tensor<3>,autodiff:bool)->Tensor<3> {
 /// end. Endpoint values are canonical indices of `FieldReference` (boundaries, positive NONE,
 /// then inactive ⊥); a revealed EMPTY or ⊥ means the chain stopped at or before that slot.
 /// Every revealed predicted field keeps the ψ row of the last call at which it was hidden (its
-/// held row, plan §A4 step 5) and the soft-mask row of that call.
+/// held row, plan §A4 step 5).
 #[derive(Debug,Clone)]
 pub struct MaskedState {
     pub no_relation:usize,
@@ -380,9 +380,11 @@ impl MaskedState {
         }).collect()
     }
     /// Store this call's outputs (plan §A4 steps 5 and 9): every hidden field's ψ row becomes
-    /// its held row, and the next soft mask is this call's marginals with every revealed
-    /// field's row held from the call at which it was last hidden.
-    pub fn record_call(&mut self,step:&TripletStep,marginals:&FieldMarginals) {
+    /// its held row, and the next soft mask is this call's marginals, with each field the call
+    /// re-masks reading its leave-one-out law instead (`left_out`: per field index, the rows of
+    /// `ChainCall::left_out_marginals` and the owners re-masked there; S1 Algorithm 2 line 6).
+    /// Rows of fields that stay revealed are never read (λ is zero at revealed fields).
+    pub fn record_call(&mut self,step:&TripletStep,marginals:&FieldMarginals,left_out:&[(usize,FieldMarginals,Vec<usize>)]) {
         let [batch,queries]=[self.reference.batch,self.reference.queries];let owners=batch*queries;
         let device=step.hidden.device();
         let hidden=(0..owners).map(|owner|std::array::from_fn::<bool,5,_>(|field|self.value(owner,field).is_none())).collect::<Vec<_>>();
@@ -398,9 +400,13 @@ impl MaskedState {
         let old=self.held_endpoints.take();
         self.held_endpoints=Some(std::array::from_fn(|field|keep(endpoints[field].clone(),old.as_ref().map(|old|old[field].clone()),field+1)));
         for (held,hidden) in self.held.iter_mut().zip(&hidden) { for field in 0..5 { held[field]|=hidden[field]; } }
-        let next=step.soft_mask(marginals);
-        let hold=hidden.iter().map(|fields|fields.map(|hidden|!hidden)).collect::<Vec<_>>();
-        self.soft_mask=Some(match &self.soft_mask {Some(previous)=>next.held(previous,&hold),None=>next});
+        let mut next=step.soft_mask(marginals);
+        for (field,rows,remasked) in left_out {
+            let mut replace=vec![[false;5];owners];
+            for &owner in remasked { replace[owner][*field]=true; }
+            next=next.with_rows_of(&step.soft_mask(rows),&replace);
+        }
+        self.soft_mask=Some(next);
     }
     /// Held ψ rows of the revealed predicted fields (never supplied ones), per document in
     /// `documents`' order; `None` before the first recorded call.

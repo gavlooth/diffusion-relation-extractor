@@ -416,28 +416,29 @@ impl SoftMask {
             marginal_empty:self.marginal_empty.clone()*flags.reshape([batch,queries]),
             present:Arc::new(self.present.iter().zip(keep).map(|(&present,&kept)|present&&kept).collect()),input_closed:self.input_closed}
     }
-    /// This mask with `previous`'s rows for every field flagged in `hold` (`[owner][field]`): a
-    /// re-masked field keeps the marginal last computed while it was hidden (plan §A4 step 6).
-    pub fn held(&self,previous:&SoftMask,hold:&[[bool;5]])->Self {
+    /// This mask with `other`'s rows for every field flagged in `replace` (`[owner][field]`): a
+    /// re-masked field reads this call's leave-one-out law of it (plan §A4 step 6; S1 Algorithm 2
+    /// line 6, sm with the current p).
+    pub fn with_rows_of(&self,other:&SoftMask,replace:&[[bool;5]])->Self {
         let [batch,queries,labels]=self.relation.dims();let owners=batch*queries;
-        assert!(hold.len()==owners&&previous.present.len()==owners,"one hold flag set per owner of the slot set");
+        assert!(replace.len()==owners&&other.present.len()==owners,"one flag set per owner of the slot set");
         let device=self.relation.device();
-        let flags=|field:usize|Tensor::<1>::from_floats(hold.iter().zip(previous.present.iter())
-            .map(|(hold,&present)|if hold[field]&&present {1.0f32} else {0.0}).collect::<Vec<_>>().as_slice(),&device).reshape([batch,queries,1]);
+        let flags=|field:usize|Tensor::<1>::from_floats(replace.iter().zip(other.present.iter())
+            .map(|(replace,&present)|if replace[field]&&present {1.0f32} else {0.0}).collect::<Vec<_>>().as_slice(),&device).reshape([batch,queries,1]);
         let mix=|new:Tensor<3>,old:Tensor<3>,flag:Tensor<3>|new*(flag.clone().neg()+1.0)+old*flag;
         let classes=self.byte.dims()[3];let width=self.token[0].dims()[2];
         let endpoint_flags=Tensor::cat((1..5).map(flags).collect(),2);
         let byte_flags=endpoint_flags.clone().unsqueeze_dim::<4>(3).expand([batch,queries,4,classes]);
-        Self {relation:mix(self.relation.clone(),previous.relation.clone(),flags(0).expand([batch,queries,labels])),
-            token:std::array::from_fn(|field|mix(self.token[field].clone(),previous.token[field].clone(),flags(field+1).expand([batch,queries,width]))),
-            inactive:mix(self.inactive.clone(),previous.inactive.clone(),endpoint_flags),
-            byte:self.byte.clone()*(byte_flags.clone().neg()+1.0)+previous.byte.clone()*byte_flags,
-            entropy:mix(self.entropy.clone(),previous.entropy.clone(),Tensor::cat((0..5).map(flags).collect(),2)),
-            marginal_relation:mix(self.marginal_relation.clone(),previous.marginal_relation.clone(),flags(0).expand([batch,queries,labels])),
-            marginal_token:std::array::from_fn(|field|mix(self.marginal_token[field].clone(),previous.marginal_token[field].clone(),
+        Self {relation:mix(self.relation.clone(),other.relation.clone(),flags(0).expand([batch,queries,labels])),
+            token:std::array::from_fn(|field|mix(self.token[field].clone(),other.token[field].clone(),flags(field+1).expand([batch,queries,width]))),
+            inactive:mix(self.inactive.clone(),other.inactive.clone(),endpoint_flags),
+            byte:self.byte.clone()*(byte_flags.clone().neg()+1.0)+other.byte.clone()*byte_flags,
+            entropy:mix(self.entropy.clone(),other.entropy.clone(),Tensor::cat((0..5).map(flags).collect(),2)),
+            marginal_relation:mix(self.marginal_relation.clone(),other.marginal_relation.clone(),flags(0).expand([batch,queries,labels])),
+            marginal_token:std::array::from_fn(|field|mix(self.marginal_token[field].clone(),other.marginal_token[field].clone(),
                 flags(field+1).expand([batch,queries,width]))),
-            // EMPTY's mass belongs to the relation row and to every ⊥: it is held with the relation.
-            marginal_empty:mix(self.marginal_empty.clone().unsqueeze_dim::<3>(2),previous.marginal_empty.clone().unsqueeze_dim::<3>(2),flags(0))
+            // EMPTY's mass belongs to the relation row and to every ⊥: it goes with the relation.
+            marginal_empty:mix(self.marginal_empty.clone().unsqueeze_dim::<3>(2),other.marginal_empty.clone().unsqueeze_dim::<3>(2),flags(0))
                 .reshape([batch,queries]),
             present:self.present.clone(),input_closed:self.input_closed}
     }

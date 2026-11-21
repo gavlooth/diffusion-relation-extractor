@@ -157,8 +157,8 @@ fn two_pass_input_and_soft_evidence(device:&Device) {
     let absent=fixture.hidden.clone().with_soft_mask(mask.kept(&[false,true]));
     let lambda=values(fixture.run(&absent).soft_mask_strength.as_ref().unwrap());
     assert!(lambda[..5].iter().all(|v|*v==0.0)&&lambda[5..].iter().all(|v|*v>0.0),"no soft mask is pure E_MASK");
-    let held=mask.held(&mask.kept(&[true,true]),&[[true;5],[false;5]]);
-    close_named("held rows keep the previous row",&values(&held.relation),&values(&mask.relation),0.0);
+    let replaced=mask.kept(&[false,true]).with_rows_of(&mask,&[[true;5],[false;5]]);
+    close_named("replaced rows read the other mask",&values(&replaced.relation),&values(&mask.relation),0.0);
 }
 #[test]
 fn two_pass_input_and_soft_evidence_cube_cpu() {two_pass_input_and_soft_evidence(&Device::cpu());}

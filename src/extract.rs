@@ -524,13 +524,15 @@ impl Extractor {
                 let marginals_phase=phase("extract_call_marginals");
                 // S1 Algorithm 2: the next soft mask comes from the model's distribution; γ belongs
                 // to the draw, the scores and δ only, so the marginals are at temperature 1, as in
-                // training's first pass (production_triplet `detached_step` at 1.0).
-                let marginals=(!last).then(||soft_mask_marginals(&step,&evidence));
+                // training's first pass (production_triplet `detached_step` at 1.0). A field this
+                // call re-masks reads its leave-one-out law of this call (line 6, sm with the current p).
+                let marginals=(!last).then(||(soft_mask_marginals(&step,&evidence),
+                    remasked_marginals(&step,&evidence,&report.remasked,&held,&document.slots)));
                 drop(marginals_phase);
                 // Network state: this call's held rows and next soft mask, then the commits and
-                // re-masks of the reverse call (a re-masked field gets its held rows back).
+                // re-masks of the reverse call.
                 let record_phase=phase("extract_call_record");
-                if let Some(marginals)=&marginals {state.record_call(&step,marginals);}
+                if let Some((marginals,left_out))=&marginals {state.record_call(&step,marginals,left_out);}
                 drop(record_phase);
                 for &(field,value) in &report.committed {
                     let owner=document.slots[field.slot];
@@ -673,6 +675,22 @@ fn validate_provided(source:&SourceText,provided:Option<&[EntityMentions]>,facts
 /// S2 §5 puts γ on sampling), the same as training's first pass at temperature 1.
 fn soft_mask_marginals(step:&TripletStep,evidence:&ChainEvidence)->dre_relations::chain_circuit::FieldMarginals {
     step.call.at_temperature(1.0).marginals(std::slice::from_ref(evidence))
+}
+
+/// The soft-mask law of each field the call re-masks, at temperature 1 like the rest of the soft
+/// mask: its leave-one-out law given every other revealed field (`ChainCall::left_out_marginals`),
+/// per field index with the owners re-masked there. `slots`: the chain positions' owners.
+fn remasked_marginals(step:&TripletStep,evidence:&ChainEvidence,remasked:&[FieldRef],held:&HeldRows,slots:&[usize])
+    ->Vec<(usize,dre_relations::chain_circuit::FieldMarginals,Vec<usize>)> {
+    if remasked.is_empty() {return Vec::new();}
+    let call=step.call.at_temperature(1.0);
+    (0..CHAIN_FIELDS).filter_map(|field|{
+        let positions=remasked.iter().filter(|at|at.field==field).map(|at|at.slot).collect::<Vec<_>>();
+        if positions.is_empty() {return None;}
+        let at=(0..slots.len()).map(|position|positions.contains(&position)).collect::<Vec<_>>();
+        Some((field,call.left_out_marginals(std::slice::from_ref(evidence),field,&[at],held),
+            positions.iter().map(|&position|slots[position]).collect()))
+    }).collect()
 }
 
 /// The soft-mask strength λ and the soft mask's entropy of every hidden field with a soft mask at

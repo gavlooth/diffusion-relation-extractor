@@ -17,6 +17,13 @@ use crate::chain_circuit::*;
 use crate::chain_kernels::{ChainInputs, Forward, Gated, Intrinsic, Layout, Transfer, backward, finite_shift, forward, log_product, renormalise, safe_log};
 use crate::plan::{boolean, int};
 
+/// One field's leave-one-out law (`ChainCall::left_out`): host log masses `[Dd,Qm,V]` and, per
+/// flagged (document, slot), (log stopped mass, log P(other evidence)).
+struct LeftOut { mass: Vec<f64>, classes: usize, slots: usize, parts: Vec<Vec<Option<(f64, f64)>>> }
+impl LeftOut {
+    fn log_mass(&self, document: usize, slot: usize, value: usize) -> f64 { self.mass[(document * self.slots + slot) * self.classes + value] }
+}
+
 /// One forward–backward pass under an evidence (soft evidence from its condition). The
 /// backward sweep runs the first time β is read: a draw needs only the forward messages.
 pub(crate) struct Pass {
@@ -422,13 +429,14 @@ impl ChainCall {
         ChainSample { documents: counts.into_iter().zip(facts).map(|(count, facts)| DocumentSample { count, facts }).collect() }
     }
 
-    /// log P(x_p ∈ wanted(p) | other evidence) for every (document, slot) of one field,
-    /// with `potential` the ψ row used at p (current or held). The running part sums p's
-    /// values. With `revealed` p is revealed in the condition: no soft evidence weighs p, and
-    /// slot p's own EMPTY factor leaves the stopped part. Otherwise the condition's soft
-    /// evidence weighs p, so "p hidden" carries its soft leaf Σ_v g(v) e^{u(v)}.
-    fn leave_one_out(&self, pass: &Pass, evidence: &[ChainEvidence], condition: &[ChainEvidence], field: usize,
-        potential: Tensor<3>, wanted: &[Vec<Option<Vec<usize>>>], revealed: bool) -> Vec<Vec<Option<f64>>> {
+    /// The leave-one-out law of one field at every (document, slot) flagged by `at`, with
+    /// `potential` the ψ row used at p (current or held): log P(x_p = v, running, other evidence)
+    /// for every v, and per flagged slot (log P(slot p not reached, other evidence), log P(other
+    /// evidence)). With `revealed` p is revealed in the condition: no soft evidence weighs p, and
+    /// slot p's own EMPTY factor leaves the stopped part. Otherwise the condition's soft evidence
+    /// weighs p, so "p hidden" carries its soft leaf Σ_v g(v) e^{u(v)}.
+    fn left_out(&self, pass: &Pass, evidence: &[ChainEvidence], condition: &[ChainEvidence], field: usize,
+        potential: Tensor<3>, at: impl Fn(usize, usize) -> bool, revealed: bool) -> LeftOut {
         let (documents, slots, _) = self.dims();
         let classes = potential.dims()[2];
         let mut event = potential.clone();
@@ -440,20 +448,63 @@ impl ChainCall {
         let stops = host(Tensor::<1>::stack::<2>(pass.forward.stops.clone(), 1));
         let soft_end = host(pass.inputs.soft_end.clone());
         let slot_end = self.virtual_evidence.as_ref().map(|v| host(v.end.clone()));
-        (0..documents).map(|document| (0..slots).map(|slot| {
-            let values = wanted[document].get(slot)?.as_ref()?;
-            let at = |v: usize| mass[(document * slots + slot) * classes + v];
-            let numerator = log_sum(values.iter().map(|&v| at(v)));
-            let running = log_sum((0..classes).map(at));
+        let parts = (0..documents).map(|document| (0..slots).map(|slot| {
+            if !at(document, slot) { return None; }
+            let running = log_sum((0..classes).map(|v| mass[(document * slots + slot) * classes + v]));
             let except = Some(FieldRef { slot, field });
-            let stopped = (0..=slot).filter(|&c| !end_blocked(&evidence[document], self.counts[document], c, except))
+            let stopped = log_sum((0..=slot).filter(|&c| !end_blocked(&evidence[document], self.counts[document], c, except))
                 .map(|c| {
                     let own = match (&slot_end, revealed) { (Some(end), true) => end[(document * slots + slot) * CHAIN_FIELDS + field], _ => 0.0 };
                     stops[document * (slots + 1) + c] + soft_end[document * (slots + 1) + c] - own
-                });
-            let denominator = log_sum(std::iter::once(running).chain(stopped));
-            Some(numerator - denominator)
+                }));
+            Some((stopped, log_sum([running, stopped].into_iter())))
+        }).collect()).collect();
+        LeftOut { mass, classes, slots, parts }
+    }
+
+    /// log P(x_p ∈ wanted(p) | other evidence) for every (document, slot) of one field (`left_out`).
+    fn leave_one_out(&self, pass: &Pass, evidence: &[ChainEvidence], condition: &[ChainEvidence], field: usize,
+        potential: Tensor<3>, wanted: &[Vec<Option<Vec<usize>>>], revealed: bool) -> Vec<Vec<Option<f64>>> {
+        let slots = self.dims().1;
+        let law = self.left_out(pass, evidence, condition, field, potential,
+            |document, slot| wanted[document].get(slot).is_some_and(Option::is_some), revealed);
+        wanted.iter().enumerate().map(|(document, wanted)| (0..slots).map(|slot| {
+            let values = wanted.get(slot)?.as_ref()?;
+            let (_, denominator) = law.parts[document][slot]?;
+            Some(log_sum(values.iter().map(|&v| law.log_mass(document, slot, v))) - denominator)
         }).collect()).collect()
+    }
+
+    /// The soft-mask law of re-masked fields of one field index (S1 Algorithm 2 line 6: sm reads
+    /// this call's p): at every chain (document, slot) flagged in `at`, the field's leave-one-out
+    /// law given every other revealed field, on its held ψ row (the row r_f scores; the current
+    /// row has seen the value), at this call's temperature. As `FieldMarginals` rows: `relation`
+    /// or `endpoints[field − 1]` holds P(x_p = v, running | others) and `empty` P(slot not reached
+    /// | others) at the flagged slots; every other entry is zero.
+    pub fn left_out_marginals(&self, condition: &[ChainEvidence], field: usize, at: &[Vec<bool>], held: &HeldRows) -> FieldMarginals {
+        let call = self.without_autodiff();
+        let (documents, slots, _) = call.dims();
+        let pass = call.pass(condition, condition);
+        let potential = call.held_potential(held, field);
+        let classes = potential.dims()[2];
+        let law = call.left_out(&pass, condition, condition, field, potential, |document, slot| at[document].get(slot).copied().unwrap_or(false), true);
+        let (mut rows, mut empty) = (vec![0.0f32; documents * slots * classes], vec![0.0f32; documents * slots]);
+        for (document, parts) in law.parts.iter().enumerate() {
+            for (slot, part) in parts.iter().enumerate() {
+                let Some((stopped, denominator)) = *part else { continue };
+                for v in 0..classes { rows[(document * slots + slot) * classes + v] = (law.log_mass(document, slot, v) - denominator).exp() as f32; }
+                empty[document * slots + slot] = (stopped - denominator).exp() as f32;
+            }
+        }
+        let device = call.gates.device();
+        let rows = call.to_rows(crate::plan::float(rows, [documents, slots, classes], &device));
+        let empty = call.to_rows(crate::plan::float(empty, [documents, slots, 1], &device)).reshape([self.rows, self.queries]);
+        let zeros = |f: usize| Tensor::<3>::zeros([self.rows, self.queries, self.potentials[f].dims()[2]], &device);
+        FieldMarginals {
+            relation: if field == RELATION { rows.clone() } else { zeros(RELATION) },
+            endpoints: std::array::from_fn(|endpoint| if endpoint + 1 == field { rows.clone() } else { zeros(endpoint + 1) }),
+            empty, stop: Tensor::zeros([documents, slots + 1], &device), log_evidence: Tensor::zeros([documents], &device),
+        }
     }
 
     /// The call's scores (plan §A4 steps 4–5): each the log-probability of the event its commit

@@ -84,6 +84,7 @@ fn provided_and_proposed_modes_run_the_reverse_process_gpu(){
 /// The soft mask a state gets in extraction equals what training's first pass gives the same
 /// state (production_triplet: `detached_step` at temperature 1, marginals of the state's evidence,
 /// `soft_mask`), whatever the decoding temperature γ: γ acts on the draw, the scores and δ only.
+/// The extraction side runs the recording path of a call with no re-masked field.
 #[test]
 fn extraction_soft_mask_is_the_training_first_pass_soft_mask_gpu(){
     let extractor=tiny_extractor();
@@ -98,9 +99,17 @@ fn extraction_soft_mask_is_the_training_first_pass_soft_mask_gpu(){
     // Training: the first pass's marginals of the state's own evidence.
     let condition=state.to_chain_evidence(first.call.documents());
     let training=first.soft_mask(&first.call.marginals(&condition));
-    // Extraction: the γ call, the extraction form of the same state (nothing revealed).
+    // Extraction: the γ call, the extraction form of the same state (nothing revealed), recorded
+    // as a call that re-masks nothing.
     assert_eq!(condition,vec![ChainEvidence::hidden(queries)]);
-    let extraction=decoding.soft_mask(&soft_mask_marginals(&decoding,&ChainEvidence::hidden(queries)));
+    let evidence=ChainEvidence::hidden(queries);
+    let held=HeldRows{relation:decoding.heads.relation_log_potential.clone(),endpoints:decoding.heads.endpoint_log_potential.clone(),
+        held:vec![vec![[false;CHAIN_FIELDS];queries]]};
+    let left_out=remasked_marginals(&decoding,&evidence,&[],&held,&decoding.call.documents()[0].slots);
+    assert!(left_out.is_empty());
+    let mut recorded=state.clone();
+    recorded.record_call(&decoding,&soft_mask_marginals(&decoding,&evidence),&left_out);
+    let extraction=recorded.soft_mask().expect("a recorded call leaves a soft mask").clone();
     let gap=|a:Tensor<3>,b:Tensor<3>|f64::from((a-b).abs().max().into_scalar::<f32>());
     for (a,b) in [(extraction.relation.clone(),training.relation.clone()),(extraction.inactive.clone(),training.inactive.clone()),
         (extraction.entropy.clone(),training.entropy.clone()),(extraction.marginal_relation.clone(),training.marginal_relation.clone())]

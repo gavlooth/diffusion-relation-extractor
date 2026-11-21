@@ -303,6 +303,22 @@ fn t6_confidence_held_row_leave_one_out_and_dependence_match_enumeration() {
         assert_confidence(&toy, &condition, &proposal, &scores, soft);
         assert_confidence(&toy, &first_only, &short, &short_scores, soft);
         assert_remask(&toy, &condition, &scores, &rows);
+        // A re-masked field's soft-mask law (`left_out_marginals`) is the law r_f reads: its mass
+        // at the revealed values is e^{r_f}, and with the stopped part it sums to one.
+        for (field, _) in &rows {
+            let FieldEvidence::Values(revealed) = &condition.fields[field.slot][field.field] else { panic!("a revealed field") };
+            let at = vec![(0..toy.slots).map(|slot| slot == field.slot).collect::<Vec<_>>()];
+            let law = call.left_out_marginals(std::slice::from_ref(&condition), field.field, &at, &held);
+            let row = if field.field == 0 { law.relation } else { law.endpoints[field.field - 1].clone() };
+            let row = row.inner().to_data().convert::<f64>().to_vec::<f64>().unwrap();
+            let classes = row.len() / toy.slots;
+            let row = &row[field.slot * classes..(field.slot + 1) * classes];
+            let empty = law.empty.inner().to_data().convert::<f64>().to_vec::<f64>().unwrap()[field.slot];
+            let at_revealed = revealed.iter().map(|&v| row[v]).sum::<f64>();
+            let r = scores.remask[0][field.slot][field.field].unwrap();
+            assert!((at_revealed.ln() - r).abs() < 2e-4, "soft {soft} {field:?}: left-out law {at_revealed} vs e^r {}", r.exp());
+            assert!((row.iter().sum::<f64>() + empty - 1.0).abs() < 1e-4, "soft {soft} {field:?}: the left-out law sums to one");
+        }
         // δ_i of Eq. (12): three candidates with one EMPTY, EMPTY candidates at two slots, and two
         // EMPTY candidates in one slot (leaving one out keeps the other's bound).
         assert_dependence(&toy, &call, &condition, &proposal, &[FieldRef { slot: 0, field: 1 }, FieldRef { slot: 1, field: 0 }, FieldRef { slot: 2, field: 0 }], soft);
