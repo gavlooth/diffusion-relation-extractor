@@ -30,12 +30,12 @@
 // `latest`; otherwise the driver logs it and waits.
 //
 // Validation. A step's documents run in lock holds: one hold takes the documents in order while
-// their expected seconds (last measured seconds plus the setup; `slot_seconds` if never measured)
-// fit in `hold_seconds`, at least one, so other jobs run between holds, not between documents.
-// Inside a hold each document is its own test process with its own timer: its call ceiling
-// (block_steps·⌈5Q/32⌉ calls, Q = the document's query slots) times its last measured seconds per
-// call, plus the setup, or `slot_seconds` if never measured (GNU timeout: SIGTERM, SIGKILL 60 s
-// later). A document counts only when its test passed (one test run) and printed the document's
+// their time limits fit in `hold_seconds`, at least one, so other jobs run between holds, not
+// between documents. Inside a hold each document is its own test process with its own timer, its
+// limit: its call ceiling (block_steps·⌈5Q/32⌉ calls, Q = the document's query slots) times its last
+// measured seconds per call, plus the setup, or `slot_seconds` if never measured (GNU timeout:
+// SIGTERM, SIGKILL 60 s later). The hold has a timer too, the sum of its documents' limits and
+// kill graces; the document it ends counts as timed out. A document counts only when its test passed (one test run) and printed the document's
 // measurement. A document that runs out of time is retried once with twice its time, one that
 // fails is retried once with the same time, in a later hold; after that it is recorded (timed out
 // or failed with its exit code) and training continues. The summary lists the
@@ -78,7 +78,7 @@ type Settings = {
     full_every: number;         // the whole set after every n-th piece (n > 0)
     slot_seconds: number;       // time of a document never measured
     setup_seconds: number;      // bundle load and cohort tokenisation per document
-    hold_seconds: number;       // expected seconds of the documents one lock hold takes
+    hold_seconds: number;       // the most the documents' time limits in one lock hold add up to (one document may exceed it alone)
     block_steps: number; trajectories: number;
     bootstrap_samples: number; bootstrap_seed: number;
   };
@@ -383,11 +383,6 @@ function slotSeconds(index: number, before: number) {
   if (!last) return settings.validation.slot_seconds;
   return Math.ceil(settings.validation.setup_seconds + callCeiling(last) * last.seconds_including_gold_diagnostics / last.calls);
 }
-// The seconds a document is expected to take: its last measured seconds plus the setup.
-function expectedSeconds(index: number, before: number) {
-  const last = lastMeasurement(index, before);
-  return last ? settings.validation.setup_seconds + last.seconds_including_gold_diagnostics : settings.validation.slot_seconds;
-}
 const quote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
 
 async function validate(step: number, indices: number[]) {
@@ -403,22 +398,26 @@ async function validate(step: number, indices: number[]) {
     const pending = indices.filter(index => !measured.has(index) && attemptsOf(step).filter(a => a.index === index).length < 2);
     if (!pending.length) break;
     if (existsSync(stopFile)) return false;
-    // One lock hold: the pending documents in order while their expected seconds fit, at least one.
-    const hold: number[] = []; let expected = 0;
-    for (const index of pending) {
-      const seconds = expectedSeconds(index, step);
-      if (hold.length && expected + seconds > settings.validation.hold_seconds) break;
-      hold.push(index); expected += seconds;
-    }
+    // One lock hold: the pending documents in order while their limits fit in `hold_seconds`, at
+    // least one. A document's limit is its slot time (`slot_seconds` if never measured), or its last
+    // attempt's limit, doubled after a timeout.
     const base = attemptsOf(step).length;
-    const slots = hold.map((index, k) => {
+    const slots: { index: number; slot: number; limit: number; logPath: string; from: number; started: string; codePath: string }[] = [];
+    let total = 0;
+    for (const index of pending) {
       const tries = attemptsOf(step).filter(a => a.index === index);
       const previous = tries[tries.length - 1];
       const limit = previous ? (previous.outcome === 'timed_out' ? 2 : 1) * previous.limit_seconds : slotSeconds(index, step);
-      const slot = base + k; const logPath = join(dir, `slot-${slot}.log`);
-      return { index, slot, limit, logPath, from: existsSync(logPath) ? statSync(logPath).size : 0,
-        started: `${logPath}.started`, codePath: `${logPath}.code` };
-    });
+      if (slots.length && total + limit > settings.validation.hold_seconds) break;
+      const slot = base + slots.length; const logPath = join(dir, `slot-${slot}.log`);
+      slots.push({ index, slot, limit, logPath, from: existsSync(logPath) ? statSync(logPath).size : 0,
+        started: `${logPath}.started`, codePath: `${logPath}.code` });
+      total += limit;
+    }
+    const hold = slots.map(s => s.index);
+    // The hold's own timer: every document's limit and its SIGKILL grace, for a test that outlives its
+    // own timer (a process in uninterruptible device wait).
+    const holdLimit = total + KILL_AFTER_SECONDS * slots.length;
     for (const s of slots) { rmSync(s.started, { force: true }); rmSync(s.codePath, { force: true }); }
     // Each document's own process and timer; a STOP (SIGTERM to this shell) ends the running one.
     const script = ['pid=', "trap 'kill -TERM $pid 2>/dev/null; wait $pid; exit 143' TERM INT HUP",
@@ -426,15 +425,24 @@ async function validate(step: number, indices: number[]) {
         `taskset -c ${FAST_CORES} ${quote(settings.library_tests)} --ignored --exact --nocapture ${NATIVE54_TEST} >> ${quote(s.logPath)} 2>&1 & ` +
         `pid=$!; wait $pid; echo $? > ${quote(s.codePath)}`)].join('\n');
     log({ kind: 'validation_hold_queued', step, documents: hold, slots: slots.map(s => s.slot), limits_seconds: slots.map(s => s.limit),
-      expected_seconds: Math.round(expected) });
-    const { stopped, seconds, lockWaitSeconds } = await underLock(['sh', '-c', script], {
+      hold_limit_seconds: holdLimit });
+    const { code: holdCode, stopped, timedOut: holdTimedOut, seconds, lockWaitSeconds } = await underLock(['sh', '-c', script], {
       ...GPU_ENV, RUST_MIN_STACK: '16777216', RUST_BACKTRACE: '1', DRE_TEST_GPU: '1', DRE_COMPONENT_PROFILE: '1',
       DRE_INTEGRATION_BUNDLE: bundle, DRE_INTEGRATION_OPTIONS: settings.options,
-      DRE_NATIVE54_TRAJECTORIES: String(trajectories), DRE_NATIVE54_BLOCK_STEPS: String(block_steps) }, join(dir, 'holds.log'));
-    log({ kind: 'validation_hold_done', step, documents: hold, stopped, seconds, lock_wait_seconds: lockWaitSeconds });
+      DRE_NATIVE54_TRAJECTORIES: String(trajectories), DRE_NATIVE54_BLOCK_STEPS: String(block_steps) }, join(dir, 'holds.log'), holdLimit);
+    log({ kind: 'validation_hold_done', step, documents: hold, stopped, timed_out: holdTimedOut, seconds, lock_wait_seconds: lockWaitSeconds });
     for (const { index, slot, limit, logPath, from, started, codePath } of slots) {
-      // A document the hold did not finish (STOP) has no attempt and runs again.
-      if (!existsSync(codePath)) continue;
+      if (!existsSync(codePath)) {
+        // The hold's timer ended the document that was running: a timed-out attempt. A document the
+        // hold did not reach, or one a STOP ended, has no attempt and runs again.
+        if (!holdTimedOut || stopped || !existsSync(started)) continue;
+        const attempt: Attempt = { index, slot, limit_seconds: limit, code: holdCode, outcome: 'timed_out', reason: 'the hold ran out of time' };
+        if (existsSync(logPath)) renameSync(logPath, join(dir, `failed-${slot}.log`));
+        appendFileSync(join(dir, 'attempts.jsonl'), JSON.stringify(attempt) + '\n');
+        log({ kind: 'validation_slot_done', step, ...attempt });
+        rmSync(started, { force: true });
+        continue;
+      }
       const code = Number(readFileSync(codePath, 'utf8').trim());
       const text = readFileSync(logPath, 'utf8').slice(from);
       const timedOut = /^timeout: sending signal/m.test(text);

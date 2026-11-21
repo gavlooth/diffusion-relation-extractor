@@ -207,4 +207,15 @@ describe('joint_run driver', () => {
     appendFileSync(join(dir, 'validation', '102', 'attempts.jsonl'), '{"index":');
     expect(driver(dir, 'summary', '102').exitCode).toBe(0);
   }, 60_000);
+
+  test('holds take documents while their limits fit in hold_seconds; never-measured documents share a hold; the hold timer is the sum of limits and kill graces', () => {
+    const dir = makeRun({});
+    const settings = json(join(dir, 'run.json'));
+    write(join(dir, 'run.json'), { ...settings, validation: { ...settings.validation, hold_seconds: 70 } });
+    mkdirSync(join(dir, 'snapshots', '100'), { recursive: true });
+    expect(driver(dir, 'validate', '100', '--indices', '1,2,3').exitCode).toBe(0);
+    expect(events(dir).filter(e => e.kind === 'validation_hold_queued').map(e => [e.documents, e.limits_seconds, e.hold_limit_seconds]))
+      .toEqual([[[1, 2], [30, 30], 180], [[3], [30], 90]]);
+    expect(json(join(dir, 'validation', '100', 'summary.json')).complete).toBe(true);
+  }, 30_000);
 });
