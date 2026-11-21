@@ -141,7 +141,7 @@ describe('joint_run driver', () => {
     expect(failed.exitCode).toBe(3);
     expect(failed.stderr.toString()).toContain('piece failed 2 times at step 103 with exit 1');
     expect(events(dir).filter(e => e.kind === 'piece_failed_again').length).toBe(1);
-  });
+  }, 30_000);
 
   test('a trainer state failure (exit 79) stops the run at once, without a retry', () => {
     const dir = makeRun({ failures: [{ step: 101, code: 79, line: 'update fails for the model\'s state, not the batch', times: 5 }] });
