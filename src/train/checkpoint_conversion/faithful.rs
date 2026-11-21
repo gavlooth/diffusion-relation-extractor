@@ -6,6 +6,15 @@ use super::state_copy::{COPY_NOISE_STD,split_initial,split_projection,split_tran
 pub const FAITHFUL_CONVERSION_FILE: &str = "faithful_conversion.json";
 const FAITHFUL_CONVERSION_FORMAT: &str = "dre-faithful-conversion-1";
 
+/// Parameter IDs drawn from the conversion's seed: the zero momentum's saved IDs are the same for
+/// the same seed.
+struct SeededParamIds<'a>(&'a mut rand::rngs::StdRng);
+impl burn::module::ModuleMapper for SeededParamIds<'_> {
+    fn map_float<const D:usize>(&mut self,param:burn::module::Param<burn::prelude::Tensor<D>>)->burn::module::Param<burn::prelude::Tensor<D>> {
+        burn::module::Param::initialized(ParamId::from(rand::Rng::random::<u64>(self.0)),param.val()).set_require_grad(false)
+    }
+}
+
 /// Write `target` as `source`'s identity in `section`, recording a change.
 fn set_identity(config:&mut Value,section:Option<&str>,key:&str,target:&str,changes:&mut BTreeMap<String,Value>)->Result<(),BundleError> {
     let object=match section {Some(section)=>&mut config[section],None=>config};
@@ -208,7 +217,7 @@ pub(crate) fn convert_with_mean_facts(source:&Path,target:&Path,facts:&MeanFacts
     write_pack(&temporary.0.join(WEIGHTS_FILE),tensors,metadata,scalars)?;
     write_pack(&temporary.0.join(OPTIMIZER_FILE),moments,paths,moment_scalars)?;
     super::super::production_checkpoint::write_optimizer_inventory(&temporary.0)?;
-    CircuitMomentum::zeros(states,&device).save(&temporary.0).map_err(invalid)?;
+    burn::module::Module::map(CircuitMomentum::zeros(states,&device),&mut SeededParamIds(&mut ids)).save(&temporary.0).map_err(invalid)?;
     let report=json!({"format":FAITHFUL_CONVERSION_FORMAT,"seed":seed,"source_form":STORED_MODEL,"source_manifest_sha256":source_hash,
         "source_files":original.files,"optimizer_steps":original.optimizer_steps,"resume_next_step":resume.next_step,
         "retained_tensors":retained,"removed_parameters":removed,"removed_members":[STORED_COUNT_NETWORK_FILE],
