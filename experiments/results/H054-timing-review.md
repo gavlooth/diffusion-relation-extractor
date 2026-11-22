@@ -29,9 +29,17 @@ The earlier result mixes three things; it is not a measurement of the growing ca
 The remaining 37 s of the one-call code are 16 s of cap work that is the same in both builds (12 s of it the alignment
 draw, slower in microbatches 1 and 4 in both branch builds at equal readback counts; not explained) and 21 s in the
 canvas passes, which run 40 blocks in every microbatch of 8041 as the pinned code does, on narrower but not cheaper
-calls. The one earlier timing
-of the one-call code on exhaustive-heavy updates (step C, 8065–8066, both arms cold in a fresh cache, 20 of 34
-documents exhaustive, one document at the cap) took 420 s against pinned 759 s.
+calls.
+
+**Where the committed growing canvas gains, is even and loses (timings 5 and 6, warm, quiet host).** It gains
+in microbatches whose longest canvas is short: the two such microbatches of the exhaustive-heavy updates 8065–8066
+took 0.70× and 0.71× the pinned time (their attached passes 3.6× and 18× faster), so those updates took 0.93× and 0.89× (0.91×
+together). It is even in microbatches that hold one long canvas: on 8065–8066 one document whose drawn facts reach
+(nearly) its cap pins the call at full width (0.99× and 1.01×; no known negatives there). It loses a little on the
+partial update 8041, where
+every microbatch holds documents at the cap: 1.10× (0.96–1.24× per microbatch). Cap work (encoder, all-hidden step,
+alignment, reach), the backward and the peak memory do not shrink with the canvas. The power-of-two grouping that
+timing 2 measured was dropped (saved as a patch outside the tree); the worktree holds the committed one-call code.
 
 ## 1. Were the arms equal in everything but the canvas?
 
@@ -162,7 +170,41 @@ are more sensitive to a busy host. Kernels compiled on 8041 in the first grouped
 
 **Step C (earlier, both arms cold):** the committed one-call code against pinned on 8065–8066 (fresh cache directory,
 so both builds compiled everything): 213 + 207 = 420 s against 458 + 301 = 759 s; 20 of 34 documents exhaustive,
-canvases 13.9 blocks on average, one document at the cap.
+canvases 13.9 blocks on average, one document at the cap. Timing 6 below repeats it warm: most of step C's gap was
+the pinned arm's compiling.
+
+## 4b. Measurement: exhaustive-heavy updates 8065–8066 warm (timing 6)
+
+H053's log has its exhaustive-heavy updates at 8052–8053 (36/36, 35/35), reachable from snapshot 8040 only by
+replaying 11 updates first; the first ones reachable directly are the two after its last snapshot 8064: 8065 (17
+documents, 6 exhaustive) and 8066 (17, 14 exhaustive), which both arms run from a copy of snapshot 8064. Remote
+`replay6.sh`, one runner.lock hold (07:37–08:07Z): a warm-up run of each binary on both updates, then the timed runs.
+Proof per run, as timing 4 (`replay6-*/monitor.log`):
+
+| run | start–end (UTC) | 1-min load | GPU compute processes | encoder pretraining | other CPU users > 20% | compilers at start |
+|---|---|---|---|---|---|---|
+| pinned | 07:53:14–08:00:20 | 1.05–2.71 | the trainer only (42 samples) | "piece 15 waiting for runner.lock", no process | none | 0 |
+| one-call | 08:00:50–08:07:24 | 1.11–2.82 | the trainer only (39 samples) | "piece 15 waiting for runner.lock", no process | none | 0 |
+
+Warm-up runs: pinned 145.3 + 183.1 s (already warm from H053), one-call 163.0 + 184.1 s (42 s of one-time cost).
+
+| update / microbatch | documents | cap call | pinned s | one-call s | one-call canvas | one-call / pinned |
+|---|---|---|---|---|---|---|
+| 8065 / 0 | 16 | 16×256 | 116.8 | 116.0 | 16×256 (holds the update's one document at the cap) | 0.99 |
+| 8065 / 1 | 1 | 1×256 | 33.0 | 23.4 | 1×7 | 0.71 |
+| 8066 / 0 | 7 | 8×512 | 110.7 | 112.3 | 8×506 (a row's canvases fill 506 of 512 slots) | 1.01 |
+| 8066 / 1 | 10 | 16×256 | 71.0 | 49.7 | 16×77 | 0.70 |
+| **8065** | 17 (6 exhaustive) | | **151.1** | **140.8** | slots 4,352 → 1,523 | **0.93** |
+| **8066** | 17 (14 exhaustive) | | **183.9** | **164.0** | slots 6,144 → 1,503 | **0.89** |
+| **both** | 34 | | **335.0** | **304.8** | | **0.91** |
+
+Phases, both updates (pinned → one-call, seconds): encoder, relation encoder and source prior 24.4 → 23.8; all-hidden
+step 0.9 → 0.7; alignment 58.7 → 58.3; reach 42.1 → 40.3; first pass 20.7 → 14.6; attached pass (denoising_pass minus
+backward) 129.1 → 107.9; backward 55.0 → 55.1. In 8066/1 alone the attached pass fell from 23.0 to 6.5 s and the
+first pass from 6.5 to 2.0 s, in 8065/1 the attached pass from 6.7 to 0.4 s; the backward stayed (14.1–14.2 s, 9.5 s).
+Peak reserved memory: 8065 79.87 → 79.73 GB, 8066
+67.28 → 66.23 GB (the peak is set by the cap work). Losses: linker loss and labelled log-probability identical;
+8065 2.138008 → 2.139165, 8066 2.992054 → 2.991677 (the canvas changes the attached pass, as on 8017).
 
 ## 5. Conclusion
 
@@ -172,14 +214,16 @@ the canvas arm at least 203 s, almost all in 8017–8018. The power-of-two group
 The committed one-call code removes the grouping's cost: 408.4 s against 371.5 s pinned on 8041 (1.10×). Of its 37 s,
 16 s are cap work identical in all builds (unexplained, see above) and 21 s are canvas passes that cannot be shorter
 than the pinned ones on 8041, because every microbatch holds a document at the cap. So on this partial update the
-growing canvas as designed costs about the same as the fixed canvas and saves nothing; its gain needs updates without
-cap documents (exhaustive documents, partial ones without known negatives).
+growing canvas as designed costs about the same as the fixed canvas and saves nothing. On the exhaustive-heavy
+updates 8065–8066 it saves 9% (0.93× and 0.89×): a microbatch gains about 30% when its longest canvas is short and
+nothing when one document's canvas reaches the cap, because a call is as wide and as long as its largest member and
+the cap work, the backward and the peak memory do not shrink.
 
-**Warm time ratio.** On 8041, against pinned: one-call 1.10× (per microbatch 0.96–1.24×), grouped 1.48× (per
-microbatch 1.18–1.71×); the near-warm 8022 of timing 2 (grouped, 16 s of compile) gave 1.36×. Snapshot 8016 is gone, so the six updates of timing 2 have no
-warm repeat; the spread above is over microbatches of one partial update, not over updates. Exhaustive updates
-(8017, 8020, 8021) have no cap documents and short canvases, and are where the canvas can gain most; none was
-measured warm.
+**Warm time ratio.** Against pinned: one-call 1.10× on 8041 (per microbatch 0.96–1.24×), 0.93× on 8065 and 0.89× on
+8066 (per microbatch 0.70–1.01×); grouped 1.48× on 8041 (per microbatch 1.18–1.71×); the near-warm 8022 of timing 2
+(grouped, 16 s of compile) gave 1.36×. Snapshot 8016 is gone, so the six updates of timing 2 have no warm repeat; the
+spreads are over microbatches of three updates. The exhaustive-only updates of H053's log (8052–8053, 36/36 and 35/35
+documents) were not reached.
 
 **Shapes and their one-time cost.** A canvas call is as wide as its widest row's summed canvases, so widths are
 nearly arbitrary: the grouped code meets about 4.5 new widths per microbatch (56 in 19 microbatches of timing 2, 22
