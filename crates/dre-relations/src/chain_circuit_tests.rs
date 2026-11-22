@@ -1280,3 +1280,36 @@ fn training_keeps_the_cap_for_a_known_negative_beyond_the_canvas() {
         assert!((canvas - expected).abs() > 1e-3, "seed {seed}: the canvas {canvas} should miss the absence past its edge ({expected})");
     }
 }
+
+/// The CUDA twin of `canvas_event_masses_are_the_capped_chains` and of the exhaustive training
+/// loss on a canvas: the device kernels give the enumerated capped values with an open end.
+#[test]
+#[ignore = "CUDA; requires DRE_TEST_GPU=1"]
+fn canvas_event_masses_and_training_loss_match_enumeration_gpu() {
+    let device = gpu();
+    let toy = toy(390, true);
+    for (slots, edge) in CANVASES {
+        let reference = toy.unobserved_from(edge);
+        let call = toy.truncated(slots).call_repeated(&device, 1).with_ends(vec![CanvasEnd::Open { edge }]);
+        for evidence in canvas_evidences(slots, edge) {
+            let cap = on_cap(&evidence, 3);
+            let expected = reference.log_mass(&cap, &cap);
+            let got = host(call.log_evidence(std::slice::from_ref(&evidence)))[0];
+            assert!((got - expected).abs() < 1e-3, "canvas {slots}/{edge}: {got} vs {expected} for {evidence:?}");
+        }
+    }
+    let mut target = ChainEvidence::hidden(3);
+    for field in 0..CHAIN_FIELDS { target.fields[0][field] = values(&[FACT[field]]); }
+    target.continues_through = Some(0);
+    target.stopped_by = Some(1);
+    let mut condition = ChainEvidence::hidden(3);
+    condition.fields[0][0] = values(&[FACT[0]]);
+    condition.continues_through = Some(0);
+    let (slots, end) = CanvasEnd::holding(1, LOSS_BLOCK, 3);
+    let CanvasEnd::Open { edge } = end else { panic!("the canvas is shorter than the cap") };
+    let got = host(toy.truncated(slots).call_repeated(&device, 1).with_ends(vec![end])
+        .event_nll(&[cut(&target, slots)], &[cut(&condition, slots)]))[0];
+    let reference = toy.unobserved_from(edge);
+    let expected = reference.log_mass(&condition, &condition) - reference.log_mass(&conjunction(&target, &condition), &condition);
+    assert!((got - expected).abs() < 1e-3, "exhaustive training loss on the canvas: {got} vs {expected}");
+}

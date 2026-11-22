@@ -18,6 +18,7 @@ use burn::prelude::*;
 use rand::{Rng,SeedableRng,rngs::StdRng};
 use dre_core::{BatchLayout,DocumentLayout,gpu_device};
 use dre_relations::{SourcePointerContext,SlotPlan};
+use dre_relations::plan::CanvasEnd;
 use dre_relations::chain_circuit::{CHAIN_FIELDS,ChainEvidence,ChainSample,ChainUniforms,ConditionPass,DocumentSample,FieldEvidence,FieldRef,HeldRows,RELATION};
 use dre_relations::field_state::{FieldReference,MaskedState};
 use dre_relations::relation_domains::RelationDomains;
@@ -28,7 +29,7 @@ use dre_text::{ByteSpan,ExtractionOutput,Ontology,SentencePieceTokenizer,SourceT
 use dre_text::source::sha256;
 use serde::{Deserialize,Serialize};
 use crate::{config::RelationExtractorConfig,model::RelationExtractor,text::TokenizedSource};
-use crate::reverse::{CallLaw,Condition,FieldValue,TrajectoryState,reverse_call};
+use crate::reverse::{BLOCK_POSITIONS,CallLaw,Condition,FieldValue,TrajectoryState,reverse_call};
 use crate::train::checkpoint_bundle::{BundleError,BundleManifest,load_bundle};
 use crate::train::production_data::ProductionExample;
 use crate::train::production_loop::gold_likelihood::{DocumentGoldLikelihood,GoldLikelihoodRun};
@@ -360,15 +361,18 @@ fn raw_facts(document:&[[usize;CHAIN_FIELDS]],reference:&FieldReference,slots:&[
     (facts,invalid)
 }
 
-/// One encoded source document and its chain of Q slots (plan §A0): the slot plan, pointer
-/// context, relation domains and field reference every call reads, and the denoiser's source cache.
+/// One encoded source document (plan §A0): its tokens, source pointer context, layout and the
+/// denoiser's source cache, and its capacity Q (`query_count`).
 struct DocumentFrame {
     tokenized:TokenizedSource,offsets:Vec<(usize,usize)>,h_final:Tensor<3>,source_context:SourcePointerContext,
-    plan:SlotPlan,context:SourcePointerContext,domains:RelationDomains,slots:dre_relations::SlotTensors,
-    reference:FieldReference,cache:dre_relations::triplet_head::TripletSourceCache,queries:usize,
+    layout:DocumentLayout,cache:dre_relations::triplet_head::TripletSourceCache,queries:usize,
 }
+/// The slot side of one canvas of the document (H054): the slot plan, pointer context, relation
+/// domains, slot tensors and field reference every call on it reads. Slot i is query i; the cap
+/// is the canvas of all Q slots.
+struct CanvasFrame {plan:SlotPlan,context:SourcePointerContext,domains:RelationDomains,slots:dre_relations::SlotTensors,reference:FieldReference}
 impl Extractor {
-    fn document_frame(&self,source:&SourceText,ontology:&PreparedExtractionOntology<'_>)->Result<DocumentFrame,ExtractError> {
+    fn document_frame(&self,source:&SourceText)->Result<DocumentFrame,ExtractError> {
         let output=|error:String|ExtractError::Output(error);
         let tokenized=TokenizedSource::new(&self.tokenizer,source.clone()).map_err(|e|ExtractError::Tokenizer(format!("{e:?}")))?;
         if tokenized.is_empty(){return Err(ExtractError::EmptySource);}
@@ -382,15 +386,36 @@ impl Extractor {
         let offsets:Vec<_>=tokenized.tokens().iter().map(|token|(token.raw.start(),token.raw.end())).collect();
         let docs=[dre_relations::pointer::SourcePointerDocument{row:0,document:0,first_token:0,text:source.as_str(),token_offsets:&offsets}];
         let source_context=SourcePointerContext::new(&source_plan,encoded.h_final.clone(),&docs,self.model.denoiser.pointer_head.none.val()).map_err(output)?;
-        let plan=SlotPlan::logical(&layout.host,&[vec![(0..queries).collect()]]).map_err(|error|ExtractError::Output(format!("{error:?}")))?;
-        let context=source_context.with_plan(&plan).map_err(output)?;
-        let domains=RelationDomains::new(&plan,&[(0,0,ontology.allowed.clone())],ontology.labels.len(),ontology.no_relation,&self.device).map_err(output)?;
-        let slots=plan.tensors(&self.device);
-        let reference=FieldReference::new(&plan,&context).map_err(output)?;
         let mut cache=self.model.denoiser.prepare(encoded.h_early,encoded.h_final.clone(),&layout);
         cache.token_priors=Some(self.model.source_token_priors(&prior,&layout));
-        Ok(DocumentFrame{tokenized,offsets,h_final:encoded.h_final,source_context,plan,context,domains,slots,reference,cache,queries})
+        Ok(DocumentFrame{tokenized,offsets,h_final:encoded.h_final,source_context,layout:layout.host,cache,queries})
     }
+    /// The canvas of `slots` slots ending at `end` (slots 0..slots as queries 0..slots).
+    fn canvas_frame(&self,frame:&DocumentFrame,ontology:&PreparedExtractionOntology<'_>,slots:usize,end:CanvasEnd)->Result<CanvasFrame,ExtractError> {
+        let output=|error:String|ExtractError::Output(error);
+        let plan=SlotPlan::logical(&frame.layout,&[vec![(0..slots).collect()]]).map_err(|error|output(format!("{error:?}")))?
+            .with_canvas_ends(vec![vec![end]]);
+        let context=frame.source_context.with_plan(&plan).map_err(output)?;
+        let domains=RelationDomains::new(&plan,&[(0,0,ontology.allowed.clone())],ontology.labels.len(),ontology.no_relation,&self.device).map_err(output)?;
+        let reference=FieldReference::new(&plan,&context).map_err(output)?;
+        Ok(CanvasFrame{slots:plan.tensors(&self.device),plan,context,domains,reference})
+    }
+}
+
+/// The network state of a trajectory on a canvas (H054): every field hidden with the plain mask (no
+/// soft evidence, no held rows, as at call 1), then the trajectory's revealed values (a ∅ is its
+/// slot's relation EMPTY).
+fn canvas_state(canvas:&CanvasFrame,host:&TrajectoryState,labels:usize,no_relation:usize)->Result<MaskedState,String> {
+    let mut state=MaskedState::hidden(&canvas.plan,&canvas.domains,&canvas.reference,labels,no_relation)?;
+    for (&field,&value) in &host.revealed {
+        let value=match value {
+            FieldValue::Value(value)=>value,
+            FieldValue::Empty if field.field==RELATION=>no_relation,
+            FieldValue::Empty=>return Err(format!("slot {} field {}: a ∅ commit at an endpoint",field.slot,field.field)),
+        };
+        state.reveal(field.slot,field.field,value)?;
+    }
+    Ok(state)
 }
 
 impl Extractor {
@@ -460,11 +485,11 @@ impl Extractor {
         let phase=|name:&'static str|dre_core::profile::component(name,||self.device.clone());
         let output=|error:String|ExtractError::Output(error);
         let encode_phase=phase("extract_encode");
-        let DocumentFrame{tokenized,offsets,h_final,source_context,plan,context,domains,slots,reference,cache,queries,..}=
-            self.document_frame(&source,ontology)?;
-        let frozen_ids=tokenized.ids().to_vec();
+        let frame=self.document_frame(&source)?;
+        let queries=frame.queries;
+        let frozen_ids=frame.tokenized.ids().to_vec();
         let labels=ontology.labels.len();
-        let supplied=provided.map(|entities|SuppliedMentions::new(&source_context,entities)).transpose()?;
+        let supplied=provided.map(|entities|SuppliedMentions::new(&frame.source_context,entities)).transpose()?;
         let mut identity=id.as_bytes().to_vec();identity.extend_from_slice(&snapshot);identity.extend_from_slice(ontology.identity.as_bytes());
         let identity=sha256(&identity);
         let seed=self.config.train.sampling_seed;
@@ -472,10 +497,26 @@ impl Extractor {
         drop(encode_phase);
         let mut step_checks=Vec::new();
         let mut refinement=RefinementDiagnostics{documents:1,steps:Vec::new()};
-        let mut gold_likelihood=gold.map(|example|GoldLikelihoodRun::new(&self.config,example,&plan,&context,&reference)).transpose().map_err(output)?;
+        // The labelled full-cap diagnostic (H054): the first-call readout is a complete draw and the
+        // gold likelihood reads the labelled facts over every slot, so both use the cap's circuit,
+        // built and run only when they are read, in phases of their own outside the extraction's.
+        let read=self.record_step_readouts||gold.is_some();
+        let cap=if read {let _phase=phase("extract_full_cap_diagnostic");Some(self.canvas_frame(&frame,ontology,queries,CanvasEnd::Cap)?)} else {None};
+        let cap_step=|state:&MaskedState|->Result<TripletStep,ExtractError> {
+            let cap=cap.as_ref().expect("the full-cap diagnostic is built when it is read");
+            self.model.denoiser.step(&cap.plan,&cap.slots,&frame.cache,&cap.context,relations,&cap.domains,state,&cap.reference,temperature).map_err(output)
+        };
+        let cap_first=match &cap {
+            Some(cap)=>{let _phase=phase("extract_full_cap_diagnostic");
+                Some(cap_step(&MaskedState::hidden(&cap.plan,&cap.domains,&cap.reference,labels,ontology.no_relation).map_err(output)?)?)},
+            None=>None,
+        };
+        let mut gold_likelihood=gold.map(|example|{let cap=cap.as_ref().expect("built for the gold likelihood");
+            GoldLikelihoodRun::new(&self.config,example,&cap.plan,&cap.context,&cap.reference)}).transpose().map_err(output)?;
         let trajectories=self.config.guidance.readout_trajectories;
         let (mut first_documents,mut final_documents)=(Vec::with_capacity(trajectories),Vec::with_capacity(trajectories));
-        let mut chain_slots=None;
+        // The canvases by slot count, shared by the trajectories.
+        let mut canvases=BTreeMap::<usize,CanvasFrame>::new();
         // Calls per block (S2 Algorithm 3's step cap) and its dependence threshold τ; the
         // document's last call over the trajectories.
         let (steps,threshold)=(self.config.guidance.block_steps,self.config.guidance.dependence_threshold);
@@ -484,26 +525,53 @@ impl Extractor {
             // Independent trajectories keyed by the document and their index.
             let mut bytes=identity.to_vec();bytes.extend_from_slice(&(trajectory as u64).to_le_bytes());bytes.extend_from_slice(&seed.to_le_bytes());
             let mut rng=StdRng::seed_from_u64(u64::from_le_bytes(sha256(&bytes)[..8].try_into().expect("eight hash bytes")));
-            let mut state=MaskedState::hidden(&plan,&domains,&reference,labels,ontology.no_relation).map_err(output)?;
-            let mut host=TrajectoryState::new(queries,BTreeMap::new());
+            if let (Some(step),Some(cap))=(&cap_first,&cap) {
+                // The first-call readout (D9): a complete joint draw of the all-hidden cap circuit, on
+                // a random stream of its own, so reading it changes nothing in the extraction.
+                let _phase=phase("extract_full_cap_diagnostic");
+                bytes.extend_from_slice(b"first-call readout");
+                let mut readout_rng=StdRng::seed_from_u64(u64::from_le_bytes(sha256(&bytes)[..8].try_into().expect("eight hash bytes")));
+                let document=step.call.documents().first().ok_or_else(||output("the call holds no document".into()))?.clone();
+                let held=HeldRows{relation:step.heads.relation_log_potential.clone(),endpoints:step.heads.endpoint_log_potential.clone(),
+                    held:vec![vec![[false;CHAIN_FIELDS];queries]],byte_sums:step.call.byte_sums().cloned()};
+                let mut law=ChainLaw{step,reference:&cap.reference,slots:&document.slots,supplied:supplied.as_ref(),
+                    held:&held,rng:&mut readout_rng,values:BTreeMap::new(),pass:None};
+                let draw=law.draw(&Condition::default()).map_err(output)?;
+                first_documents.push((0..draw.count).map(|slot|std::array::from_fn(|field|law.values[&FieldRef{slot,field}]))
+                    .collect::<Vec<[usize;CHAIN_FIELDS]>>());
+            }
+            let mut host=TrajectoryState::new(queries,BLOCK_POSITIONS,BTreeMap::new());
+            let mut state=None;
             let mut call=0;
-            // Block by block until no field is hidden: the list is complete or has ended.
-            while host.active_block().is_some() {
+            // Block by block until no field is hidden: the list is complete or has ended. When the
+            // active block lies past the canvas's open edge the canvas grows by one block and the
+            // network state is rebuilt on it: the revealed values with the plain mask (H054).
+            loop {
+                if host.grows() {host.grow();state=None;continue;}
+                if host.active_block().is_none() {break;}
+                let canvas=match canvases.entry(host.slots) {
+                    std::collections::btree_map::Entry::Occupied(entry)=>entry.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(entry)=>{let _phase=phase("extract_canvas_frame");
+                        entry.insert(self.canvas_frame(&frame,ontology,host.slots,host.end)?)},
+                };
+                if state.is_none() {state=Some(canvas_state(canvas,&host,labels,ontology.no_relation).map_err(output)?);}
+                let state=state.as_mut().expect("the canvas state was just built");
                 let call_phase=phase("extract_call");
                 let network_phase=phase("extract_call_network");
-                let step=self.model.denoiser.step(&plan,&slots,&cache,&context,relations,&domains,&state,&reference,temperature).map_err(output)?;
+                let step=self.model.denoiser.step(&canvas.plan,&canvas.slots,&frame.cache,&canvas.context,relations,&canvas.domains,state,&canvas.reference,temperature).map_err(output)?;
                 drop(network_phase);
                 let document=step.call.documents().first().ok_or_else(||ExtractError::Output("the call holds no document".into()))?.clone();
-                if document.slots.len()!=queries {return Err(ExtractError::Output("the chain document does not hold every slot".into()));}
-                chain_slots.get_or_insert_with(||document.slots.clone());
+                if document.slots.len()!=host.slots {return Err(ExtractError::Output("the chain document does not hold its canvas".into()));}
                 let documents=std::slice::from_ref(&document);
                 let held=match state.held_rows(documents) {
                     Some(held)=>held,
                     None=>HeldRows{relation:step.heads.relation_log_potential.clone(),endpoints:step.heads.endpoint_log_potential.clone(),
-                        held:vec![vec![[false;CHAIN_FIELDS];queries]],byte_sums:step.call.byte_sums().cloned()},
+                        held:vec![vec![[false;CHAIN_FIELDS];host.slots]],byte_sums:step.call.byte_sums().cloned()},
                 };
-                let soft=soft_mask_statistics(&step,&state)?;
-                let mut law=ChainLaw{step:&step,reference:&reference,slots:&document.slots,supplied:supplied.as_ref(),
+                let soft=soft_mask_statistics(&step,state)?;
+                // The trajectory before this call, for the gold likelihood's full-cap diagnostic.
+                let before=(trajectory==0&&gold_likelihood.is_some()).then(||host.clone());
+                let mut law=ChainLaw{step:&step,reference:&canvas.reference,slots:&document.slots,supplied:supplied.as_ref(),
                     held:&held,rng:&mut rng,values:BTreeMap::new(),pass:None};
                 let evidence=law.evidence(&host.condition());
                 // Test-only: the reveal by the schedule's random marks (decision 8's comparison).
@@ -513,21 +581,18 @@ impl Extractor {
                 } else {reverse_call(&mut host,&mut law,steps,threshold)}.map_err(output)?;
                 #[cfg(not(test))]
                 let report=reverse_call(&mut host,&mut law,steps,threshold).map_err(output)?;
-                if call==0 {
-                    // The first call's joint draw, read as a document (D9's first-call readout).
-                    let drawn=(0..law.values.keys().map(|field|field.slot+1).max().unwrap_or(0)).map(|slot|
-                        std::array::from_fn(|field|law.values[&FieldRef{slot,field}])).collect::<Vec<[usize;CHAIN_FIELDS]>>();
-                    first_documents.push(drawn);
-                }
                 let drawn=law.values.keys().map(|field|field.slot+1).max().unwrap_or(0);
                 drop(law);
-                let last=host.active_block().is_none();
+                // The next call reads this canvas, or a wider one (rebuilt with the plain mask), or
+                // none (the list is complete or ended).
+                let next_on_canvas=host.active_block().is_some()&&!host.grows();
+                let last=host.active_block().is_none()&&!host.grows();
                 let marginals_phase=phase("extract_call_marginals");
                 // S1 Algorithm 2: the next soft mask comes from the model's distribution; γ belongs
                 // to the draw, the scores and δ only, so the marginals are at temperature 1, as in
                 // training's first pass (production_triplet `detached_step` at 1.0). A field this
                 // call re-masks reads its leave-one-out law of this call (line 6, sm with the current p).
-                let marginals=(!last).then(||(soft_mask_marginals(&step,&evidence),
+                let marginals=next_on_canvas.then(||(soft_mask_marginals(&step,&evidence),
                     remasked_marginals(&step,&evidence,&report.remasked,&held,&document.slots)));
                 drop(marginals_phase);
                 // Network state: this call's held rows and next soft mask, then the commits and
@@ -550,12 +615,18 @@ impl Extractor {
                 drop(call_phase);
                 if trajectory==0 {
                     let check=StepCheck{step:call+1,source_unchanged:sha256(raw)==snapshot&&source.matches(raw),
-                        input_ids_unchanged:tokenized.ids()==frozen_ids.as_slice()};
+                        input_ids_unchanged:frame.tokenized.ids()==frozen_ids.as_slice()};
                     if !check.source_unchanged||!check.input_ids_unchanged{return Err(ExtractError::SourceChanged{step:call+1,check});}
                     step_checks.push(check);
                     if let Some(run)=gold_likelihood.as_mut().filter(|_|call==0||last) {
+                        // On the cap: the circuit of this call's revealed values with the plain mask
+                        // (at the first call exactly this call's input), the revealed count after it.
                         let _phase=phase("extract_gold_diagnostic");
-                        run.measure(call+1,&step,&state).map_err(output)?;
+                        let cap=cap.as_ref().expect("built for the gold likelihood");
+                        let before=before.as_ref().expect("kept for the gold likelihood");
+                        let measured=if call==0 {None} else {Some(cap_step(&canvas_state(cap,before,labels,ontology.no_relation).map_err(output)?)?)};
+                        let step=measured.as_ref().or(cap_first.as_ref()).expect("the cap's first call is built for the gold likelihood");
+                        run.measure(call+1,step,&canvas_state(cap,&host,labels,ontology.no_relation).map_err(output)?).map_err(output)?;
                     }
                 }
                 if refinement.steps.len()<=call {refinement.steps.push(StepStatistics{step:call+1,..Default::default()});}
@@ -571,18 +642,20 @@ impl Extractor {
             final_call=final_call.max(call);
             final_documents.push(host.document().map_err(output)?);
         }
-        let chain_slots=chain_slots.ok_or_else(||ExtractError::Output("no call ran".into()))?;
-        let read=self.record_step_readouts||gold.is_some();
+        // Slot i is query i on every canvas, so the widest canvas's field reference decodes every
+        // trajectory's document, and the cap's every first-call readout.
+        let widest=canvases.values().next_back().ok_or_else(||ExtractError::Output("no call ran".into()))?;
+        let widest_slots=(0..widest.plan.slots_per_row()).collect::<Vec<_>>();
         let mut link_cache=EntityLinkCache::default();
         let mut readouts=Vec::new();
-        if read {
-            let pooled=self.pool(&source,&reference,&chain_slots,&first_documents,ontology,provided)?;
-            let (selection,legal)=self.project(&source,&offsets,&h_final,&pooled,provided,facts,&ontology.solver,&mut link_cache)?;
+        if let Some(cap)=&cap {
+            let pooled=self.pool(&source,&cap.reference,&(0..queries).collect::<Vec<_>>(),&first_documents,ontology,provided)?;
+            let (selection,legal)=self.project(&source,&frame.offsets,&frame.h_final,&pooled,provided,facts,&ontology.solver,&mut link_cache)?;
             readouts.push(step_readout(1,&pooled,&selection,&legal,&ontology.labels));
         }
         let final_phase=phase("extract_final_projection");
-        let pooled=self.pool(&source,&reference,&chain_slots,&final_documents,ontology,provided)?;
-        let (selection,legal)=self.project(&source,&offsets,&h_final,&pooled,provided,facts,&ontology.solver,&mut link_cache)?;
+        let pooled=self.pool(&source,&widest.reference,&widest_slots,&final_documents,ontology,provided)?;
+        let (selection,legal)=self.project(&source,&frame.offsets,&frame.h_final,&pooled,provided,facts,&ontology.solver,&mut link_cache)?;
         if read {readouts.push(step_readout(final_call,&pooled,&selection,&legal,&ontology.labels));}
         let emitted_facts=pooled.inventory.facts.iter().zip(&selection.chosen).filter(|(_,chosen)|**chosen).map(|(fact,_)|fact.clone()).collect::<Vec<_>>();
         let inventory=terminal::inventory(emitted_facts,pooled.inventory.diagnostics);
@@ -595,7 +668,7 @@ impl Extractor {
         output.constraints=crate::guidance::output_constraints(&[crate::guidance::DocumentConstraintReport{row:0,document:0,report:constraint_report}]);
         let repaired=selection.repaired.iter().enumerate().filter_map(|(index,&repair)|repair.then_some(index)).collect::<Vec<_>>();
         let mut diagnostics=inventory.diagnostics;
-        diagnostics.queries=queries as u64;
+        diagnostics.queries=widest_slots.len() as u64;
         diagnostics.hard_repaired=repaired.len() as u64;
         let all=&pooled.inventory.facts;
         Ok((Extraction{output,step_checks,slots:reports,input_ids:frozen_ids,mode,output_diagnostics:diagnostics,
