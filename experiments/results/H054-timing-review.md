@@ -26,10 +26,11 @@ The earlier result mixes three things; it is not a measurement of the growing ca
    placement; on 8041, 34 of 39. While a microbatch holds one such document its circuit runs 40 blocks whatever the
    other documents need, so on partial-only updates a canvas cannot shorten the chain much in any packing.
 
-The remaining 37 s of the one-call code are 16 s of cap work that is the same in both builds (12 s of it the alignment
-draw, slower in microbatches 1 and 4 in both branch builds at equal readback counts; not explained) and 21 s in the
-canvas passes, which run 40 blocks in every microbatch of 8041 as the pinned code does, on narrower but not cheaper
-calls.
+The remaining 37 s of the one-call code were 16 s of cap work that is the same in both builds and 21 s in the canvas
+passes. In one session (timing 8, section 4c) the cap work is equal: the 16 s came from a memory-pool event at the
+80 GB cap that can hit any build in microbatch 1 and hit only the one-call run in timings 4–5. The same session
+gives pinned 407.9 s against one-call 425.1 s (1.04×); that 4% sits in the canvas passes and is unresolved, within a
+few times the run-to-run spread.
 
 **Where the committed growing canvas gains, is even and loses (timings 5 and 6, warm, quiet host).** It gains
 in microbatches whose longest canvas is short: the two such microbatches of the exhaustive-heavy updates 8065–8066
@@ -161,7 +162,7 @@ all three. Compile in the timed runs: 0.5 s. The one-call warm-up run (a new bui
 
 The grouped run is 179 s slower: 152 s in the canvas passes (first pass +22, attached pass +111, backward +18) and
 27 s in cap work that is the same in both binaries (alignment +19 s, mostly in microbatches 1, 2 and 4, at equal
-readback counts and equal peak memory, 79.5 against 79.7 GB; not explained).
+readback counts and equal peak memory, 79.5 against 79.7 GB) [INFERENCE: the memory-pool event of section 4c].
 
 **Timing 3 (does not count: host not quiet).** Grouped first run 751.2 s with Main's CPU job (bun, 9 cores, load ≈ 11)
 running; grouped second run 751.5 s with a remote cargo build during its last minutes (load up to 15); pinned 425.3 s
@@ -206,13 +207,65 @@ Peak reserved memory: 8065 79.87 → 79.73 GB, 8066
 67.28 → 66.23 GB (the peak is set by the cap work). Losses: linker loss and labelled log-probability identical;
 8065 2.138008 → 2.139165, 8066 2.992054 → 2.991677 (the canvas changes the attached pass, as on 8017).
 
+## 4c. The one-call gap on 8041 in one session (timing 8)
+
+Target set by the owner: the committed one-call canvas must never be slower than the pinned one. Remote `replay8.sh`,
+one runner.lock hold (09:34–10:30Z), proof per run as timing 4 (only the trainer on the GPU, encoder pretraining
+"waiting for runner.lock", no compiler, 1-min load 1.34–2.94; one `apt-check` sample at 98% in the cap-width run).
+On 8041 every run logged CubeCL's allocation diagnostics (refused backing allocations, new pages of at least 100 MB).
+A third arm tried one possible fix: the canvas call kept the cap call's slot width (4×1792 instead of 4×1575 and so
+on), so the canvas passes would reuse the cap call's buffer sizes and kernels; it ran once untimed first.
+
+**Code.** On the cap path (all-hidden step, alignment, reach) the branch adds no GPU work: a canvas-end list per call
+and a host check that no evidence lies past an open edge. At equal size the canvas path differs from the pinned path
+in its slot width (narrower, oddly sized rows) and in six masks over the soft evidence past each open edge.
+
+| microbatch | pinned s | one-call s | cap-width variant s | in all three: refused allocations, new pages |
+|---|---|---|---|---|
+| 0 | 117.4 | 117.6 | 117.0 | none, 131–132 pages (55.5–56.4 GB) |
+| 1 | 102.2 | 102.4 | 102.0 | one refusal at the 80 GB storage cap, then 41 pages (42.9 GB) |
+| 2 | 66.8 | 72.9 | 73.4 | none |
+| 3 | 49.8 | 54.2 | 49.7 | none |
+| 4 | 70.1 | 76.4 | 78.5 | none |
+| update | **407.9** | **425.1 (1.04×)** | **422.7 (1.04×)** | |
+
+Cap work is now equal in all three (alignment 61.0 / 61.7 / 60.8 s, reach 37.9 / 40.0 / 38.8 s). Losses: pinned
+0.9741605 (H053's), one-call 0.9742134 (as in timing 5), cap-width variant 0.9742136.
+
+- **The 16 s of cap work in timing 5 was the memory pool, in every build.** When microbatch 1 (4×1536) follows
+  microbatch 0 (4×1792), the pool's pages from microbatch 0 plus the new sizes reach the 80 GB storage cap; the
+  refusal releases free pages and about 43 GB is allocated again. That microbatch then takes about 102 s against
+  75.8 s in H053's own run of 8041 and 81.0 s in the timing-4 pinned run, which show no such slowdown: the event costs
+  about 21–26 s. It hit the one-call run of timing 5 and not the pinned run of timing 4; here it hit all three.
+  How often it happens in H053 cannot be read from its logs (no allocation diagnostics). Its per-update peak reached
+  79 GB in 4 of the 72 logged updates (77 GB in 3 more), but H053's own 8041 peaked at 79.46 GB without the slowdown,
+  so a high peak alone does not mean the event; the replays start each update from a fresh process, H053 does not.
+  What would avoid it (a finding only; the training configuration is unchanged): the refusals are at the storage cap
+  (`storage_cap`), not at the host reserve, so a lower reserve would not help, and 80 GB is the most the vendored
+  budget allows. What would help is fewer new pages within an update: a pool whose pages are sliced across sizes, or
+  one sized for the update's largest calls before the first microbatch. Every update also starts by allocating about
+  56 GB of new pages in microbatch 0, because the pages are returned at the end of each update (`memory_cleanup`);
+  that cost was not separated [INFERENCE: some seconds per update in every arm].
+- **The cap-width variant brings nothing** (422.7 against 425.1 s; the loss moves by 2e-7 relative) and was dropped
+  (kept as a patch outside the tree). So neither buffer sizes nor kernel shapes explain the rest.
+- **The remaining 4% (15–17 s, in the canvas passes of microbatches 2–4) is unresolved.** It is within a few times the
+  run-to-run spread: two pinned runs of the same microbatch differ by up to 4.5 s (attached pass of microbatch 2: 44.2 s
+  in timing 4, 39.7 s here). Across the two pinned / one-call pairs (timings 4 and 5, timing 8) only microbatch 4 is
+  slower in one-call both times (attached pass +5.8 and +3.1 s; here also the backward +3.2 s). No order-swapped repeat
+  or per-kernel timing was run; the owner stopped further experiments.
+
+On 8065–8066 the same hold ran only the dropped cap-width variant (135.2 + 157.1 s, against one-call 140.8 + 164.0 s
+and pinned 151.1 + 183.9 s in timing 6, another session); its pinned run was stopped on the owner's instruction, so
+there is no same-session comparison there.
+
 ## 5. Conclusion
 
 **What the earlier result was.** Part experiment fault, part an implementation pathology. Compiling a new build cost
 the canvas arm at least 203 s, almost all in 8017–8018. The power-of-two grouping slows the canvas passes by about
 1.5× even with every kernel compiled and the host quiet. Neither cost belongs to the growing canvas as a design.
-The committed one-call code removes the grouping's cost: 408.4 s against 371.5 s pinned on 8041 (1.10×). Of its 37 s,
-16 s are cap work identical in all builds (unexplained, see above) and 21 s are canvas passes that cannot be shorter
+The committed one-call code removes the grouping's cost: 408.4 s against 371.5 s pinned on 8041 (1.10×) in two
+sessions, 425.1 s against 407.9 s (1.04×) in one. The cap work is the same in both builds once the memory-pool event
+at the 80 GB cap is equal; the remaining 4% in the canvas passes is unresolved. The canvas passes cannot be shorter
 than the pinned ones on 8041, because every microbatch holds a document at the cap. So on this partial update the
 growing canvas as designed costs about the same as the fixed canvas and saves nothing. On the exhaustive-heavy
 updates 8065–8066 it saves 9% (0.93× and 0.89×): a microbatch gains about 30% when its longest canvas is short and
