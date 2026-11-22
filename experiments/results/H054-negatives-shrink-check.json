@@ -1,0 +1,207 @@
+{
+  "kind": "h054_follow_up_2_negatives_shrink_check",
+  "finite_chain": {
+    "setup": {
+      "states": 2,
+      "fields": 5,
+      "values_per_field": 2,
+      "cap_slots": 4,
+      "canvas_slots": 2,
+      "suffix_slots": 2,
+      "labels_at": [
+        0,
+        1
+      ]
+    },
+    "value": {
+      "enumeration_full_event": 0.0009361844199746855,
+      "cap_forward_backward": 0.0009361844199746845,
+      "cap_matches_enumeration": 1.042296725321854E-15,
+      "enumeration_absent_on_canvas_only": 0.0009883999481538129,
+      "canvas_only": 0.0009883999481538125,
+      "canvas_only_log_error": 0.054274934702553956,
+      "probability_negative_in_suffix_given_placement": 0.0528283396581094
+    },
+    "suffix_factor_from_another_call": [
+      {
+        "suffix_logit_shift_at_most": 0,
+        "log_error": -8.881784197001252E-16
+      },
+      {
+        "suffix_logit_shift_at_most": 0.05,
+        "log_error": 0.0025701981069490287
+      },
+      {
+        "suffix_logit_shift_at_most": 0.2,
+        "log_error": -0.0035245859838548554
+      },
+      {
+        "suffix_logit_shift_at_most": 0.5,
+        "log_error": -0.01192429931465977
+      },
+      {
+        "suffix_logit_shift_at_most": 1,
+        "log_error": 0.029625572593169558
+      }
+    ],
+    "gradient": {
+      "full_norm_canvas_logits": 1.6512288939643571,
+      "full_norm_suffix_logits": 0.042382337742091006,
+      "suffix_constant": {
+        "canvas_logits_difference_from_full": 0,
+        "suffix_logits_norm": 0
+      },
+      "canvas_only": {
+        "canvas_logits_difference_from_full": 0.002834999849023799,
+        "suffix_logits_norm": 0
+      },
+      "finite_difference_step": 0.000001
+    }
+  },
+  "predicted_saving_information_only": {
+    "assumption": "a document held by checked negatives would take a canvas drawn from its update's partial documents without negatives (20 draws)",
+    "per_update": [
+      {
+        "update": 8018,
+        "negatives_held": 37,
+        "one_call_update_seconds_today": 371.5,
+        "shrink_alone": {
+          "predicted_update_seconds_today": 371.5,
+          "predicted_update_seconds": 346.4,
+          "saving_seconds": 25,
+          "saving_share": 0.067,
+          "saving_ci95_seconds": [
+            22.6,
+            28.1
+          ]
+        },
+        "shrink_with_packing": {
+          "predicted_update_seconds_today": 371.5,
+          "predicted_update_seconds": 350.8,
+          "saving_seconds": 20.6,
+          "saving_share": 0.056,
+          "saving_ci95_seconds": [
+            18.4,
+            23
+          ]
+        },
+        "shrink_with_descending_packing_unregistered": {
+          "predicted_update_seconds_today": 371.5,
+          "predicted_update_seconds": 350.8,
+          "saving_seconds": 20.7,
+          "saving_share": 0.056,
+          "saving_ci95_seconds": [
+            18.4,
+            23
+          ]
+        }
+      },
+      {
+        "update": 8019,
+        "negatives_held": 8,
+        "one_call_update_seconds_today": 222.5,
+        "shrink_alone": {
+          "predicted_update_seconds_today": 222.5,
+          "predicted_update_seconds": 212.1,
+          "saving_seconds": 10.4,
+          "saving_share": 0.047,
+          "saving_ci95_seconds": [
+            8.8,
+            12.3
+          ]
+        },
+        "shrink_with_packing": {
+          "predicted_update_seconds_today": 222.5,
+          "predicted_update_seconds": 209.4,
+          "saving_seconds": 13.1,
+          "saving_share": 0.059,
+          "saving_ci95_seconds": [
+            11.5,
+            15
+          ]
+        },
+        "shrink_with_descending_packing_unregistered": {
+          "predicted_update_seconds_today": 222.5,
+          "predicted_update_seconds": 209.5,
+          "saving_seconds": 12.9,
+          "saving_share": 0.058,
+          "saving_ci95_seconds": [
+            11.4,
+            14.8
+          ]
+        }
+      },
+      {
+        "update": 8022,
+        "negatives_held": 97,
+        "one_call_update_seconds_today": 600.4,
+        "shrink_alone": {
+          "predicted_update_seconds_today": 600.4,
+          "predicted_update_seconds": 591.4,
+          "saving_seconds": 9,
+          "saving_share": 0.015,
+          "saving_ci95_seconds": [
+            7.8,
+            10.4
+          ]
+        },
+        "shrink_with_packing": {
+          "predicted_update_seconds_today": 600.4,
+          "predicted_update_seconds": 595.9,
+          "saving_seconds": 4.4,
+          "saving_share": 0.007,
+          "saving_ci95_seconds": [
+            3.9,
+            5.1
+          ]
+        },
+        "shrink_with_descending_packing_unregistered": {
+          "predicted_update_seconds_today": 600.4,
+          "predicted_update_seconds": 596,
+          "saving_seconds": 4.4,
+          "saving_share": 0.007,
+          "saving_ci95_seconds": [
+            3.8,
+            5.1
+          ]
+        }
+      },
+      {
+        "update": 8041,
+        "negatives_held": 34,
+        "one_call_update_seconds_today": 416.3,
+        "shrink_alone": {
+          "predicted_update_seconds_today": 416.3,
+          "predicted_update_seconds": 404.6,
+          "saving_seconds": 11.7,
+          "saving_share": 0.028,
+          "saving_ci95_seconds": [
+            10.2,
+            13.4
+          ]
+        },
+        "shrink_with_packing": {
+          "predicted_update_seconds_today": 416.3,
+          "predicted_update_seconds": 406.9,
+          "saving_seconds": 9.4,
+          "saving_share": 0.023,
+          "saving_ci95_seconds": [
+            8.3,
+            10.6
+          ]
+        },
+        "shrink_with_descending_packing_unregistered": {
+          "predicted_update_seconds_today": 416.3,
+          "predicted_update_seconds": 407.1,
+          "saving_seconds": 9.2,
+          "saving_share": 0.022,
+          "saving_ci95_seconds": [
+            8.1,
+            10.3
+          ]
+        }
+      }
+    ],
+    "source": "bun experiments/tools/h057/packing-cost-model.ts RUNS_DIR --negatives-shrink, model and fit of experiments/results/H057-canvas-size-packing-tier1.json"
+  }
+}
