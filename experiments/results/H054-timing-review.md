@@ -13,20 +13,25 @@ The earlier result mixes three things; it is not a measurement of the growing ca
    cache is keyed by the binary's build id, so it found none: it compiled 1,942 kernels (203 s of recorded compile
    time, plus 309 autotune keys whose time is not recorded), 1,132 of them in its first microbatch. The pinned arm
    compiled none.
-2. **Implementation pathology (all of the gap once warm).** The uncommitted power-of-two grouping (one canvas call per
+2. **Implementation pathology (most of the gap once warm).** The uncommitted power-of-two grouping (one canvas call per
    class of 1, 2, 3–4, 5–8, … blocks) runs 4–7 canvas calls per microbatch one after the other. A call's cost follows
    its longest chain plus a fixed part, and on partial updates nearly every microbatch holds a document at the 40-block
    cap, so the cap-class call alone costs about what the pinned call costs and every smaller call is added on top.
    Warm, with all other work on the machine paused, update 8041 took **550.9 s grouped against 371.5 s pinned: 1.48×
-   the pinned time** (per microbatch 1.18–1.71×), with 0.5 s of compile in the grouped run.
+   the pinned time** (per microbatch 1.18–1.71×), with 0.5 s of compile in the grouped run. The committed training
+   code (73a4b01, every canvas of a microbatch in one call) took **408.4 s: 1.10×** (per microbatch 0.96–1.24×) under
+   the same conditions, so 142 of the 179 extra seconds were the grouping.
 3. **Design cost on partial documents with known negatives.** These keep the full cap by H054's rule (absence must
    cover every slot). On 8022, 97 of the 103 documents at 40 blocks are there by this rule and only 6 by their drawn
    placement; on 8041, 34 of 39. While a microbatch holds one such document its circuit runs 40 blocks whatever the
    other documents need, so on partial-only updates a canvas cannot shorten the chain much in any packing.
 
-The committed training code (73a4b01: every canvas of a microbatch in one call as wide as its widest row) does not
-have pathology 2. Its only timing so far (step C, H053 updates 8065–8066, both arms cold in a fresh cache, 17
-documents each, 20 of 34 exhaustive, cap share 0.06 and 0) took 420 s against pinned 759 s.
+The remaining 37 s of the one-call code are 16 s of cap work that is the same in both builds (12 s of it the alignment
+draw, slower in microbatches 1 and 4 in both branch builds at equal readback counts; not explained) and 21 s in the
+canvas passes, which run 40 blocks in every microbatch of 8041 as the pinned code does, on narrower but not cheaper
+calls. The one earlier timing
+of the one-call code on exhaustive-heavy updates (step C, 8065–8066, both arms cold in a fresh cache, 20 of 34
+documents exhaustive, one document at the cap) took 420 s against pinned 759 s.
 
 ## 1. Were the arms equal in everything but the canvas?
 
@@ -97,49 +102,54 @@ shapes (11 cap shapes, 56 canvas widths), every one new in that run; the pinned 
    runs on the canvas: the head's attention across slots sees only the canvas's slots, and the factors past an open
    edge are dropped. After 8017 the weights differ. On 8041 the difference is 0.97421 against 0.97416.
 
-## 4. Measurement: update 8041 warm (timing 3 and timing 4)
+## 4. Measurement: update 8041 warm (timings 3, 4 and 5)
 
 H053's snapshot 8016 no longer exists (faithful-run-2 keeps 7992, 8040, 8064), so the six updates cannot be replayed
 again. Update 8041 from snapshot 8040 (91 partial documents, 5 microbatches, cap share 0.43) was used; runs are
 deterministic (the pinned control reproduces H053's loss 0.9741605 exactly). H053's own log of 8041 (same binary,
 warm): 374.9 s.
 
-**Timing 4 (counts): all other work paused, proof recorded.** One runner.lock hold from the source directory, kernel
-cache warm for both builds (timing 3 had run both on 8041). Every 10 s `monitor.log` recorded load, GPU compute
-processes, encoder-pretrain's status and CPU, and the top CPU users (remote `replay4.sh`, `replay4-*/monitor.log`):
+**Timings 4 and 5 (count): all other work paused, proof recorded.** Each from the source directory in one runner.lock
+hold, kernel cache warm for each build (timing 3 had run pinned and grouped on 8041; timing 5 ran the one-call build
+once on 8041 before the timed run). Every 10 s `monitor.log` recorded load, GPU compute processes, encoder-pretrain's
+status and CPU, and the top CPU users (remote `replay4.sh`, `replay5.sh`, `replay4-*/monitor.log`, `replay5-*/monitor.log`):
 
 | run | start–end (UTC) | 1-min load | GPU compute processes | encoder pretraining | other CPU users > 20% | compilers at start |
 |---|---|---|---|---|---|---|
 | pinned | 05:34:19–05:42:06 | 1.25–2.98 | the trainer only (46 samples) | "piece 13 waiting for runner.lock", no process | none (only the monitor's own `ps`) | 0 |
 | grouped | 05:42:36–05:53:15 | 1.26–3.00 | the trainer only (63 samples) | "piece 13 waiting for runner.lock", no process | none (only the monitor's own `ps`) | 0 |
+| one-call | 06:41:35–06:49:54 | 1.11–3.13 | the trainer only (49 samples) | "piece 14 waiting for runner.lock", no process | none (only the monitor's own `ps`) | 0 |
 
 Per microbatch (wall seconds; canvas calls as rows × width):
 
-| microbatch | cap call | pinned | grouped | grouped canvas calls | grouped / pinned |
-|---|---|---|---|---|---|
-| 0 | 4×1792 | 105.4 | 156.1 | 4×156, 4×129, 4×301, 4×1536 | 1.48 |
-| 1 | 4×1536 | 81.0 | 113.3 | 4×26, 4×201, 4×155, 4×186, 4×724 | 1.40 |
-| 2 | 4×1280 | 72.8 | 116.9 | 4×143, 4×77, 4×314, 4×768 | 1.61 |
-| 3 | 1×1280 | 50.1 | 59.2 | 1×52, 1×225, 1×512 | 1.18 |
-| 4 | 4×1024 | 60.6 | 103.7 | 4×7, 4×13, 4×20, 4×84, 4×90, 4×148, 4×512 | 1.71 |
-| update | | **371.5** (H053: 374.9) | **550.9** | 23 calls | **1.48** |
+| microbatch | cap call | pinned | grouped | grouped canvas calls | grouped / pinned | one-call | one-call call | one-call / pinned |
+|---|---|---|---|---|---|---|---|---|
+| 0 | 4×1792 | 105.4 | 156.1 | 4×156, 4×129, 4×301, 4×1536 | 1.48 | 113.4 | 4×1575 | 1.08 |
+| 1 | 4×1536 | 81.0 | 113.3 | 4×26, 4×201, 4×155, 4×186, 4×724 | 1.40 | 98.1 | 4×994 | 1.21 |
+| 2 | 4×1280 | 72.8 | 116.9 | 4×143, 4×77, 4×314, 4×768 | 1.61 | 70.1 | 4×1082 | 0.96 |
+| 3 | 1×1280 | 50.1 | 59.2 | 1×52, 1×225, 1×512 | 1.18 | 49.8 | 1×789 | 0.99 |
+| 4 | 4×1024 | 60.6 | 103.7 | 4×7, 4×13, 4×20, 4×84, 4×90, 4×148, 4×512 | 1.71 | 75.3 | 4×609 | 1.24 |
+| update | | **371.5** (H053: 374.9) | **550.9** | 23 calls | **1.48** | **408.4** | 5 calls | **1.10** |
 
 Per phase (seconds summed over the five microbatches):
 
-| phase | pinned | grouped | work |
-|---|---|---|---|
-| encoder + relation encoder + source prior | 22.2 | 23.8 | identical |
-| detached all-hidden step (cap) | 0.9 | 1.2 | identical |
-| alignment draw (cap) | 48.6 | 67.8 | identical |
-| circuit reach (cap) | 34.8 | 40.8 | identical |
-| soft-mask first pass | 20.5 | 42.7 | canvas |
-| attached pass (denoising_pass minus backward) | 208.8 | 319.4 | canvas |
-| backward | 33.0 | 51.4 | canvas |
-| canvas slots (plans) | 0 | 0.5 | canvas |
+| phase | pinned | grouped | one-call | work |
+|---|---|---|---|---|
+| encoder + relation encoder + source prior | 22.2 | 23.8 | 23.1 | identical |
+| detached all-hidden step (cap) | 0.9 | 1.2 | 1.1 | identical |
+| alignment draw (cap) | 48.6 | 67.8 | 60.9 | identical |
+| circuit reach (cap) | 34.8 | 40.8 | 37.4 | identical |
+| soft-mask first pass | 20.5 | 42.7 | 22.4 | canvas |
+| attached pass (denoising_pass minus backward) | 208.8 | 319.4 | 223.5 | canvas |
+| backward | 33.0 | 51.4 | 36.8 | canvas |
+| canvas slots (plans) | 0 | 0.5 | 0.4 | canvas |
 
-Slots in the canvas passes: pinned 23,296, grouped 14,279 (0.61×); canvas chain positions per document 817 against
-1,280; 39 of 91 documents at the cap (34 held there by known negatives). Losses: pinned 0.9741605 (H053's to all
-digits), grouped 0.9742131; linker loss and labelled log-probability identical. Compile in the timed runs: 0.5 s.
+Slots in the canvas passes: pinned 23,296, grouped and one-call 14,279 (0.61×); 39 of 91 documents at the cap (34
+held there by known negatives), so every one-call call runs 40 blocks (1,280 chain positions per document, as pinned).
+Losses: pinned 0.9741605 (H053's to all digits), grouped 0.97421307, one-call 0.97421343 (grouping changes the loss
+by 4e-7 relative, float rounding, as the grouping test asserts); linker loss and labelled log-probability identical in
+all three. Compile in the timed runs: 0.5 s. The one-call warm-up run (a new build, every kernel compiled) took
+526.8 s: 118 s of one-time cost for that build on this update.
 
 The grouped run is 179 s slower: 152 s in the canvas passes (first pass +22, attached pass +111, backward +18) and
 27 s in cap work that is the same in both binaries (alignment +19 s, mostly in microbatches 1, 2 and 4, at equal
@@ -159,11 +169,14 @@ canvases 13.9 blocks on average, one document at the cap.
 **What the earlier result was.** Part experiment fault, part an implementation pathology. Compiling a new build cost
 the canvas arm at least 203 s, almost all in 8017–8018. The power-of-two grouping slows the canvas passes by about
 1.5× even with every kernel compiled and the host quiet. Neither cost belongs to the growing canvas as a design.
-The fix is the committed training code (one call per microbatch). Its timing under the same conditions is queued (a
-warm-up run, then a timed run with the same proof) and will be added here.
+The committed one-call code removes the grouping's cost: 408.4 s against 371.5 s pinned on 8041 (1.10×). Of its 37 s,
+16 s are cap work identical in all builds (unexplained, see above) and 21 s are canvas passes that cannot be shorter
+than the pinned ones on 8041, because every microbatch holds a document at the cap. So on this partial update the
+growing canvas as designed costs about the same as the fixed canvas and saves nothing; its gain needs updates without
+cap documents (exhaustive documents, partial ones without known negatives).
 
-**Warm time ratio.** Grouped against pinned on 8041: 1.48× (per microbatch 1.18–1.71×); the near-warm 8022 of
-timing 2 (16 s of compile) gave 1.36×. Snapshot 8016 is gone, so the six updates of timing 2 have no
+**Warm time ratio.** On 8041, against pinned: one-call 1.10× (per microbatch 0.96–1.24×), grouped 1.48× (per
+microbatch 1.18–1.71×); the near-warm 8022 of timing 2 (grouped, 16 s of compile) gave 1.36×. Snapshot 8016 is gone, so the six updates of timing 2 have no
 warm repeat; the spread above is over microbatches of one partial update, not over updates. Exhaustive updates
 (8017, 8020, 8021) have no cap documents and short canvases, and are where the canvas can gain most; none was
 measured warm.
