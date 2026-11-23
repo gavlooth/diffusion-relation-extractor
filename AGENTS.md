@@ -23,7 +23,7 @@
 Set by the owner on 2026-11-20.
 
 - Build each mechanism as its source paper states it (S1, S2 and the other sources in `docs/references/soft_diffusion.md`). Depart from the paper only where this task makes the paper's form impossible: fields per fact instead of tokens, pointers into the source text, a set of facts of unknown size, EMPTY, partial labels, supplied entities or ontology. Mark each such departure in code and documents as a necessary adaptation and name the task fact that forces it.
-- Anything beyond a necessary adaptation is an extra adaptation. A small MLP may be added for one, sparingly, and only while the model stays a true diffusion: a forward corruption of clean fields, a matching reverse process, and an exact normalised circuit joint as the denoiser's output.
+- Anything beyond a necessary adaptation is an extra adaptation. An MLP may be added for one. Be generous with it: give it the inputs, depth and width the job plausibly needs, judged by return on investment, and never choose the smallest that could work. Size it by judgement, not by a campaign of sizing tests. It is allowed only while the model stays a true diffusion: a forward corruption of clean fields, a matching reverse process, and an exact normalised circuit joint as the denoiser's output.
 - Do not hard-code a number that a learned parameter or a derived quantity can decide. Thresholds, counts, rates and strengths are learned, derived from measured data by a stated rule, or taken from the paper with its citation.
 - A mechanism that misbehaves is diagnosed and fixed, not removed. Until the architecture is stable, a flat or lower metric is a pathology to explain, not a reason to revert.
 
