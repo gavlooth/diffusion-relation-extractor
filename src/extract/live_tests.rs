@@ -161,3 +161,29 @@ fn live_extraction_cap_records_executed_batches_not_natural_stop_cpu(){
     assert_ne!(trace.kind,"NaturalStop");
     assert!((trace.probabilities.iter().sum::<f64>()-1.0).abs()<1e-12);
 }
+
+/// Full slots leave the count law only zero missing. The trace says so, and a trajectory that
+/// met the ceiling while the prior still held mass beyond it ends for capacity, not the call cap.
+#[test]
+fn live_extraction_full_slots_with_prior_mass_beyond_end_for_capacity_cpu(){
+    let (two,device)=frame(2);
+    let state=MaskedState::hidden(&two.plan,&two.domains,&two.reference,2,0).unwrap();
+    let full=step(&two,&device,true,0,2);
+    let prior=[0.25f64.ln();3];
+    let (decision,trace)=opening_pressure(&full,&state,0.5,3,7,4,Some(&prior),true).unwrap();
+    let trace=trace.unwrap();
+    assert_eq!((decision.openings,trace.probabilities.len()),(0,1));
+    assert!(trace.capacity_reached);
+    assert!((trace.prior_mass_beyond_capacity-0.75).abs()<1e-12,"P(C>0)=0.75 under this prior");
+    let births=slot_birth_plan(2,0.5,&decision).unwrap().at_call_cap(&decision);
+    assert_eq!(trajectory_exit(&births,true),Some(ExtractionExit::Capacity));
+    assert_ne!(trajectory_exit(&births,false),Some(ExtractionExit::Capacity));
+    let ordinary=slot_birth_plan(2,0.5,&decision).unwrap();
+    assert_eq!(trajectory_exit(&ordinary,true),(ordinary.terminal).then_some(ExtractionExit::Capacity));
+    let exits=[Some(ExtractionExit::CallCap),Some(ExtractionExit::Capacity),Some(ExtractionExit::NaturalStop)];
+    assert_eq!(document_termination(exits.iter().copied()),ExtractionExit::Capacity);
+    assert_eq!(document_termination([exits[0],exits[2]].into_iter()),ExtractionExit::CallCap);
+    assert_eq!(document_termination([exits[2]].into_iter()),ExtractionExit::NaturalStop);
+    let (_,certain)=opening_pressure(&full,&state,0.5,3,7,4,Some(&[0.0,f64::NEG_INFINITY,f64::NEG_INFINITY]),false).unwrap();
+    assert_eq!(certain.unwrap().prior_mass_beyond_capacity,0.0,"no prior mass beyond the ceiling, no capacity exit");
+}

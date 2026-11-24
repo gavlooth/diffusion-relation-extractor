@@ -369,7 +369,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
     use DenoisingMetric as M;
     use rand::{SeedableRng,rngs::StdRng};
     use dre_relations::slot_born::slot_birth_plan;
-    use crate::extract::{pre_opening,refinement_call};
+    use crate::extract::{ExtractionExit,pre_opening,refinement_call,trajectory_exit};
     let device=&encoded.h_final.device();
     let denoising_phase=profile::phase("denoising_pass",||device.clone());
     let mut result=JointObjective::zero(device,tokens);
@@ -503,10 +503,14 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             }
             let births=slot_birth_plan(before,level,&decision)?;
             let births=if call+1==max_calls{births.at_call_cap(&decision)}else{births};
-            if births.terminal {
-                let exit=if before==max_slots{M::CapacityExits}else{M::NaturalStops};
-                metric[exit as usize]+=1.0;
-            }else if births.cap_terminal{metric[M::CallCapExits as usize]+=1.0;}
+            let at_capacity=before==max_slots&&dre_relations::slot_born::prior_mass_beyond_capacity(
+                &prior.total_count_log_masses,law.n_hat,0)?>0.0;
+            match trajectory_exit(&births,at_capacity) {
+                Some(ExtractionExit::Capacity)=>metric[M::CapacityExits as usize]+=1.0,
+                Some(ExtractionExit::NaturalStop)=>metric[M::NaturalStops as usize]+=1.0,
+                Some(ExtractionExit::CallCap)=>metric[M::CallCapExits as usize]+=1.0,
+                _=>{}
+            }
             let after=before+births.newborn_count;
             if births.newborn_count>0 {
                 slots=frame(after,&source)?;state=state.expanded(&slots.plan,&slots.domains,&slots.reference)?;

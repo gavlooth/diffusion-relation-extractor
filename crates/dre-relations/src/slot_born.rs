@@ -292,10 +292,22 @@ pub fn partial_supervision<Identity: Ord + Clone>(
     })
 }
 
+/// Prior mass of totals the remaining slots cannot hold: P(C > n_hat + remaining | C >= n_hat).
+/// `total_count_log_mass` lists log P(C = c) of a normalized law over all totals from c = 0, so
+/// the mass beyond its end is one minus its sum.
+pub fn prior_mass_beyond_capacity(total_count_log_mass:&[f64],n_hat:usize,remaining:usize)->Result<f64,String>{
+    let last=n_hat.checked_add(remaining).filter(|&last|last<total_count_log_mass.len())
+        .ok_or("count prior does not cover the remaining capacity")?;
+    let below:f64=total_count_log_mass[..n_hat].iter().map(|mass|mass.exp()).sum();
+    let held:f64=total_count_log_mass[n_hat..=last].iter().map(|mass|mass.exp()).sum();
+    let at_least=1.0-below;
+    Ok(if at_least>0.0 {((at_least-held)/at_least).max(0.0)} else {0.0})
+}
+
 /// Pinned H070 document prior: H062 fitted terms for REDFM, SREDFM and Re-DocRED, and the
 /// H063 teacher-weighted initialization terms for KLUE and WebRED. `max_count` is the caller's
 /// operational safety limit, not a prediction.
-pub fn h070_total_count_log_masses(source:&str,language:&str,utf8_bytes:usize,max_count:usize)->Result<Vec<f32>,String>{
+pub fn h070_total_count_log_masses(source:&str,language:&str,utf8_bytes:usize,max_count:usize)->Result<Vec<f64>,String>{
     const LANGUAGES:[&str;18]=["ar","ca","de","el","en","es","fr","hi","it","ja","ko","nl","pl","pt","ru","sv","vi","zh"];
     const LANGUAGE_TERMS:[f64;18]=[
         -0.0023641604914946815,0.10505609859977683,0.17445664084764015,-0.262136262831428,
@@ -321,10 +333,10 @@ pub fn h070_total_count_log_masses(source:&str,language:&str,utf8_bytes:usize,ma
     let dispersion=log_dispersion.exp();
     let mut masses=Vec::with_capacity(max_count.saturating_add(1));
     let mut log_mass=dispersion*(dispersion/(dispersion+mean)).ln();
-    masses.push(log_mass as f32);
+    masses.push(log_mass);
     for count in 0..max_count {
         log_mass+=((count as f64+dispersion)/(count as f64+1.0)).ln()+mean.ln()-(dispersion+mean).ln();
-        masses.push(log_mass as f32);
+        masses.push(log_mass);
     }
     Ok(masses)
 }
@@ -448,8 +460,21 @@ mod tests {
         assert_ne!(redfm,redocred);
         assert_ne!(redocred,klue);
         let expected=[-4.908275631904327,-3.944457729648873,-3.4197830673870726,-3.0981950684862394,-2.8960544755198203];
-        for (actual,expected) in klue.iter().zip(expected){assert!((*actual as f64-expected).abs()<1e-6);}
+        for (actual,expected) in klue.iter().zip(expected){assert!((actual-expected).abs()<1e-12);}
         assert!(h070_total_count_log_masses("unknown","en",100,4).is_err());
         assert!(h070_total_count_log_masses("klue","xx",100,4).is_err());
+    }
+
+    #[test]
+    fn prior_mass_beyond_capacity_conditions_on_the_occupied_estimate() {
+        let quarter=0.25f64.ln();
+        let law=[quarter;3];
+        assert!((prior_mass_beyond_capacity(&law,0,2).unwrap()-0.25).abs()<1e-15);
+        assert!((prior_mass_beyond_capacity(&law,1,0).unwrap()-2.0/3.0).abs()<1e-15);
+        assert_eq!(prior_mass_beyond_capacity(&[0.0,f64::NEG_INFINITY],0,1).unwrap(),0.0);
+        assert!(prior_mass_beyond_capacity(&law,2,1).is_err());
+        let full=h070_total_count_log_masses("redocred","en",2000,4000).unwrap();
+        assert!(prior_mass_beyond_capacity(&full,0,4000).unwrap()<1e-12,"a long support holds nearly all prior mass");
+        assert!(prior_mass_beyond_capacity(&full,0,1).unwrap()>0.9);
     }
 }

@@ -343,6 +343,8 @@ struct SlotFrame {plan:SlotPlan,context:SourcePointerContext,domains:RelationDom
 struct ExtractionTrajectory {
     host:TrajectoryState,state:MaskedState,level:f64,key:u64,rng:StdRng,
     draw:Option<Vec<[usize;CHAIN_FIELDS]>>,exit:Option<ExtractionExit>,
+    /// A pre-opening state had no slot left while the prior still held mass beyond the ceiling.
+    capacity_reached:bool,
 }
 impl Extractor {
     fn document_frame(&self,source:&SourceText)->Result<DocumentFrame,ExtractError> {
@@ -409,6 +411,8 @@ fn opening_pressure(step:&TripletStep,state:&MaskedState,level:f64,seed:u64,key:
             expected_f1:decision.expected_f1,probabilities:law.probabilities().to_vec(),prior_probabilities:prior.probabilities().to_vec(),
             count_draws,count_uniforms,represented_facts:Vec::new(),executed_openings:births.newborn_count,executed_next_level:births.next_level,
             openings:decision.openings,tail_cut:decision.tail_cut,at_call_cap,kind:format!("{:?}",decision.kind),
+            capacity_reached:remaining==0,
+            prior_mass_beyond_capacity:dre_relations::slot_born::prior_mass_beyond_capacity(total_prior,distribution.n_hat,remaining)?,
             prior_openings:baseline.openings,prior_next_level:baseline.next_level,prior_kind:format!("{:?}",baseline.kind),
             prior_expected_f1:baseline.expected_f1,prior_tail_cut:baseline.tail_cut,prior_count_draws,
             prior_executed_openings:prior_births.newborn_count,prior_executed_next_level:prior_births.next_level,
@@ -423,6 +427,20 @@ fn missing_count_draws(law:&MissingCountLaw,uniforms:[f64;4])->[usize;4] {
         law.probabilities().iter().position(|&probability|{cumulative+=probability;uniform<cumulative})
             .unwrap_or(law.probabilities().len()-1)
     })
+}
+
+/// Why one trajectory ended at this call, if it did. A trajectory that met the slot ceiling while
+/// the prior still held mass beyond it ends for capacity, whichever rule then stopped it.
+pub(crate) fn trajectory_exit(births:&SlotBirthPlan,capacity_reached:bool)->Option<ExtractionExit>{
+    (births.terminal||births.cap_terminal).then(||if capacity_reached {ExtractionExit::Capacity}
+        else if births.terminal {ExtractionExit::NaturalStop} else {ExtractionExit::CallCap})
+}
+
+/// A document ends for capacity if any trajectory did, else for the call cap, else naturally.
+fn document_termination(exits:impl Iterator<Item=Option<ExtractionExit>>+Clone)->ExtractionExit{
+    let any=|exit|exits.clone().any(|value|value==Some(exit));
+    if any(ExtractionExit::Capacity) {ExtractionExit::Capacity}
+    else if any(ExtractionExit::CallCap) {ExtractionExit::CallCap} else {ExtractionExit::NaturalStop}
 }
 
 fn represented_facts(state:&MaskedState,reference:&FieldReference,labels:&[String],empty:usize)
@@ -564,7 +582,7 @@ impl Extractor {
         let phase=|name:&'static str|dre_core::profile::component(name,||self.device.clone());
         let output=|error:String|ExtractError::Output(error);
         let prior=CountPriorInput::h070_document(0,0,request.source,request.language,raw.len(),limits.max_slots).map_err(output)?;
-        let total_prior=prior.total_count_log_masses.iter().map(|&mass|f64::from(mass)).collect::<Vec<_>>();
+        let total_prior=prior.total_count_log_masses.clone();
         let frame={let _phase=phase("extract_encode");self.document_frame(&source)?};
         let frozen_ids=frame.tokenized.ids().to_vec();
         let supplied=provided.map(|entities|SuppliedMentions::new(&frame.source_context,entities)).transpose()?;
@@ -583,7 +601,7 @@ impl Extractor {
             let mut bytes=identity.to_vec();bytes.extend_from_slice(&(trajectory as u64).to_le_bytes());bytes.extend_from_slice(&seed.to_le_bytes());
             let key=u64::from_le_bytes(sha256(&bytes)[..8].try_into().expect("eight hash bytes"));
             ExtractionTrajectory{host:host.clone(),state:initial.clone(),level:1.0,
-                key,rng:StdRng::seed_from_u64(key),draw:None,exit:None}
+                key,rng:StdRng::seed_from_u64(key),draw:None,exit:None,capacity_reached:false}
         }).collect::<Vec<_>>();
         let mut frames=BTreeMap::from([(0,zero)]);
         let mut refinement=RefinementDiagnostics{documents:1,steps:Vec::new()};
@@ -615,6 +633,9 @@ impl Extractor {
                 if call+1==limits.max_calls {births=births.at_call_cap(&decision);}
                 trace.executed_openings=births.newborn_count;
                 trace.executed_next_level=births.next_level;
+                let at_capacity=trace.capacity_reached&&trace.prior_mass_beyond_capacity>0.0;
+                run.capacity_reached|=at_capacity;
+                statistics.capacity_reached+=u64::from(at_capacity);
                 if run.host.slots>0 {
                     let evidence=run.state.to_chain_evidence(prepass.call.documents());
                     let marginals=prepass.call.canonical_field_marginals(&evidence,&before.reference).map_err(output)?;
@@ -638,9 +659,7 @@ impl Extractor {
                 let drawn=draw.iter().filter(|fact|fact[RELATION]!=ontology.no_relation).count();
                 run.draw=Some(draw);
                 run.level=births.next_level;
-                run.exit=if decision.kind==OpeningKind::NaturalStop {
-                    Some(if run.host.slots==limits.max_slots {ExtractionExit::Capacity}else{ExtractionExit::NaturalStop})
-                }else if births.cap_terminal {Some(ExtractionExit::CallCap)}else{None};
+                run.exit=trajectory_exit(&births,run.capacity_reached);
                 statistics.preopening_slots+=trace.existing_slots as u64;
                 statistics.openings+=births.newborn_count as u64;
                 // Both network passes are charged; newborns occur only in pass two.
@@ -674,9 +693,7 @@ impl Extractor {
             if current_gold.is_some(){terminal_gold=current_gold;}
             completed=Some(legal);
             if runs.iter().all(|run|run.exit.is_some()) {
-                termination=if runs.iter().any(|run|run.exit==Some(ExtractionExit::CallCap)){ExtractionExit::CallCap}
-                    else if runs.iter().any(|run|run.exit==Some(ExtractionExit::Capacity)){ExtractionExit::Capacity}
-                    else{ExtractionExit::NaturalStop};
+                termination=document_termination(runs.iter().map(|run|run.exit));
                 break;
             }
         }

@@ -28,7 +28,7 @@ pub const TRIPLET_STEPS: usize = 12;
 pub struct CountPriorInput {
     pub row:usize,
     pub document:usize,
-    pub total_count_log_masses:Vec<f32>,
+    pub total_count_log_masses:Vec<f64>,
     pub max_slots:usize,
 }
 
@@ -309,7 +309,8 @@ impl TripletDenoiser {
             let features=Tensor::cat(vec![pooled,count_features],1);
             let residual=self.count_output.forward(gelu(self.count_second.forward(gelu(self.count_first.forward(features)))))
                 .reshape([support]);
-            let prior_logits=Tensor::<1>::from_floats(&prior.total_count_log_masses[n_hat..n_hat+support],&device);
+            let prior_logits=Tensor::<1>::from_floats(prior.total_count_log_masses[n_hat..n_hat+support].iter()
+                .map(|&mass|mass as f32).collect::<Vec<_>>().as_slice(),&device);
             let log_probabilities=log_softmax(prior_logits+residual,0);
             output.push(MissingCountDistribution {row:prior.row,document:prior.document,n_hat,max_slots:prior.max_slots,log_probabilities});
         }

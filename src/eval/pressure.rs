@@ -107,6 +107,7 @@ mod tests{
             content_change:1.0,expected_missing:1.0,expected_f1:1.0,probabilities:vec![1.0/support as f64;support],
             prior_probabilities:vec![1.0/support as f64;support],count_draws:[0;4],count_uniforms:[0.0;4],
             represented_facts:Vec::new(),executed_openings:0,executed_next_level:0.25,tail_cut:0,at_call_cap:false,
+            capacity_reached:existing_slots==max_slots,prior_mass_beyond_capacity:0.5,
             prior_openings:0,prior_next_level:0.25,prior_kind:"Continue".into(),prior_expected_f1:1.0,prior_tail_cut:0,
             prior_count_draws:[0;4],prior_executed_openings:0,prior_executed_next_level:0.25,openings:0,
             kind:"Continue".into(),elapsed_ms:0.0}

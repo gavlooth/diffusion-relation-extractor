@@ -390,7 +390,7 @@ fn production_count_residual_changes_empty_canvas_birth_decision_cpu() {
         1.0,std::slice::from_ref(&prior)).unwrap();
     let distribution=&changed.missing_count_laws.as_ref().unwrap()[0];
     let changed_log=distribution.log_probabilities.clone().into_data().convert::<f64>().to_vec::<f64>().unwrap();
-    let prior_log=prior.total_count_log_masses.iter().map(|mass|*mass as f64).collect::<Vec<_>>();
+    let prior_log=prior.total_count_log_masses.clone();
     let base_law=crate::slot_born::MissingCountLaw::from_log_masses(&prior_log,0,2,None).unwrap();
     assert!(base_log.iter().zip(base_law.probabilities()).all(|(actual,expected)|(actual.exp()-expected).abs()<1e-6));
     let changed_law=crate::slot_born::MissingCountLaw::from_log_masses(&changed_log,0,2,None).unwrap();

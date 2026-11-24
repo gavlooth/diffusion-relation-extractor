@@ -151,6 +151,8 @@ A clean document is a text and a trusted set of F facts. The noise level t lies 
 
 Retain each document's first and terminal completed legal outputs without an opt-in flag or a separate full-capacity diagnostic pass. A natural stop with no births gives a valid empty output serving as both. A deadline before the first legal output gives `NoReadout`, not count zero. If an output was completed before the deadline, keep the last such output and report why extraction ended and how long it took. Do not use the old prefix-stop score to evaluate slot creation.
 
+With no slot left, the count law holds only zero missing; that is the ceiling, not a model decision. Each pre-opening trace records `capacity_reached` and the H070 prior's mass beyond the remaining slots (`prior_mass_beyond_capacity`), and each call counts such trajectories (`capacity_reached`). A trajectory that met the ceiling while that prior mass was positive ends as `Capacity`, whichever rule stopped it afterwards; a document ends as `Capacity` if any trajectory did, else `CallCap` if any did, else `NaturalStop`. Training counts its states the same way.
+
 ## 5. Deleted, and what of 8064 is kept
 
 **Deleted** (file:line at 3ad8346, mostly from the review's table):
