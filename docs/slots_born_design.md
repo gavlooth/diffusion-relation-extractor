@@ -69,16 +69,14 @@ A clean document is a text and a trusted set of F facts. The noise level t lies 
 **Training** (D6: the same rule as extraction; item 6).
 - One document, t ~ U(0,1), and the state s_t from the forward process, plus exposure states with spare and duplicate slots. Then the first pass.
 - The next level t′ and the number of newborns follow step 3's rule from the model's own law. Neither the true count nor t′ ~ U(0,t) sets them.
-- Newborns are matched one-to-one to missing facts by today's matching (item 4). Hidden slots are interchangeable, so the loss carries no log k! term.
-- Surplus newborns take the target EMPTY. The shortfall stays missing and is taught through the count term.
-- Loss = w(t)·[ −log P(clean fields of every slot | s_t, newborns) + 1[trusted list]·(−log q_θ(m_t | s_t)) ], with w(t) = 1/max(t, 10⁻²) (S2 Eq. (7), Table 5).
-
-**Supervision of "none missing".**
-- Only documents with a trusted list carry the count term: Re-DocRED by project convention, and the strict audits of REDFM/SREDFM, with their evaluation halves kept out of fitting.
-- Partly labelled documents train content and checked negatives only. Their newborns in training are their missing labelled facts, with no surplus: a surplus slot might hold an unlabelled true fact, and EMPTY would then be a false target.
+- For trusted complete lists, match distinct reference facts one-to-one to opened slots. The missing-count target is the number of distinct reference facts not represented by those matches; it is not the fact count minus the number of slots. Duplicates, wrong facts and EMPTY slots do not count as covered facts.
+- On trusted records, unmatched opened slots may be trained as EMPTY because the list is complete; unmatched references remain missing and are represented in the count target.
+- Partly labelled records use the same model-chosen opening rule as extraction. Supervise known positives and checked negatives only; marginalize slots that do not match known annotations. Do not assign EMPTY or a zero-missing target just because no labelled facts remain.
+- Loss = w(t)·[ −log P(clean fields of supervised slots | s_t, newborns) + 1[trusted complete list]·(−log q_θ(m_t | s_t)) ], with w(t) = 1/max(t, 10⁻²) (S2 Eq. (7), Table 5).
+- Only documents with a trusted complete list carry the count term: Re-DocRED by project convention, and the strict audits of REDFM/SREDFM, with their evaluation halves kept out of fitting.
 - No labelling rate is used, so no D4 owner sentence is needed.
-- **Open D6 gap:** these documents never show the content model surplus slots. Target-free hidden slots, summed out by the circuit, would close the gap. The toy cannot test whether creation needs them, so they are left out.
-- Toy: E's law on partly labelled documents loses 0.6–1.2 facts against 3.2–4.2 for their own prior-only law, and makes 2.5–2.7 times the spare slots.
+- **Open D6 gap:** target-free hidden slots on partly labelled documents are not yet trained. They could be summed out by the circuit, but the toy cannot test whether creation needs them.
+- Toy: E's law on partly labelled documents loses 0.6–1.2 facts against 3.2–4.2 for their own prior-only law, and makes 2.5–2.7 times the spare slots. This simulated result does not establish how the corrected partial-label rule will train.
 
 **Open, not redesigned now:**
 - temperature 0.1 for content;

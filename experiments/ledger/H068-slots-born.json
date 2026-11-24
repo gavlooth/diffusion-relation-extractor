@@ -15,7 +15,7 @@
     "D3": "Full-distribution soft mask (the live top-3 cut, a contract defect, is removed) and soft evidence as today.",
     "D4": "Forward deletes whole slots besides masking fields; the creation term is derived from that corruption; two passes kept.",
     "D5": "Zero slots at t = 1; openings, reveals and closings on a level that only decreases; the document stops only by the stop rule or the ceiling C; calls adapt per document under C, chosen by measured gain against cost.",
-    "D6": "The same opening rule, newborn state, ids, matching and supplied fields in training and extraction; exposure to spare and duplicate slots; open gap: partly labelled documents show no surplus slots.",
+    "D6": "The same model-chosen opening rule, newborn state, ids, matching and supplied fields in training and extraction. Trusted complete lists supervise known facts and missing-count targets; partial lists supervise known positives and checked negatives, with unmatched slots marginalized and no false EMPTY/count-zero target. Target-free hidden slots remain an open gap.",
     "D7": "Every slot reads every other; the document is read with no slots.",
     "D8": "Openings are decisions from the normalised count law inside the transition; facts and EMPTY from the circuit.",
     "D9": "First and last call paired; an unborn target fact is a miss.",
