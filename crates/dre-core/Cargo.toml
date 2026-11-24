@@ -12,6 +12,9 @@ cuda = ["burn/cuda", "dep:cubecl-runtime"]
 
 [dependencies]
 burn.workspace = true
+# Component profiles count the operations the fusion server registers and the blocks it runs.
+burn-fusion = "=0.22.1"
+burn-ir = "=0.22.1"
 cubecl-runtime = { version = "=0.11.1", default-features = false, optional = true }
 serde = { version = "=1.0.229", features = ["derive"] }
 

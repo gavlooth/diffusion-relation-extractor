@@ -86,6 +86,11 @@ pub struct StepStatistics {
     pub best_empty_sum:f64,pub best_empty_calls:u64,pub place_cutoff_sum:f64,pub place_cutoff_calls:u64,
     /// Soft-mask strength λ and entropy of the hidden fields read through a soft mask (S1 Eq.(3)).
     pub soft_mask:SoftMaskStatistics,
+    /// Wall time of the call's trajectory passes, and of the legal readout that follows them.
+    #[serde(default)]
+    pub call_ms:f64,
+    #[serde(default)]
+    pub readout_ms:f64,
 }
 impl StepStatistics {
     pub(crate) fn add_call(&mut self,report:&crate::reverse::CallReport,drawn:usize) {
@@ -123,6 +128,7 @@ impl StepStatistics {
         self.best_positive_sum+=other.best_positive_sum;self.best_positive_calls+=other.best_positive_calls;
         self.best_empty_sum+=other.best_empty_sum;self.best_empty_calls+=other.best_empty_calls;
         self.place_cutoff_sum+=other.place_cutoff_sum;self.place_cutoff_calls+=other.place_cutoff_calls;
+        self.call_ms+=other.call_ms;self.readout_ms+=other.readout_ms;
     }
 }
 

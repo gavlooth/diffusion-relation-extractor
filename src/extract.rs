@@ -357,6 +357,10 @@ impl Extractor {
         let t=tokenized.len();if t>self.config.encoder.max_tokens{return Err(ExtractError::TooLong{tokens:t,max_tokens:self.config.encoder.max_tokens});}
         let input_ids=Tensor::<2,Int>::from_data(TensorData::new(tokenized.ids().iter().map(|&id|id as i32).collect::<Vec<_>>(),[1,t]),&self.device);
         let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[t],t),&self.device);
+        #[cfg(test)]
+        let encoded=if tests::STAND_IN_ENCODER.with(std::cell::Cell::get) {tests::stand_in_encoding(&self.config,t,&self.device)}
+            else {self.model.encode(&input_ids,&layout)};
+        #[cfg(not(test))]
         let encoded=self.model.encode(&input_ids,&layout);
         let prior=self.model.prepare_source_prior(encoded.h_final.clone(),&layout);
         let source_plan=SlotPlan::queries(&layout.host,&[vec![1]]).map_err(|e|ExtractError::Output(e.to_string()))?;
@@ -492,6 +496,7 @@ pub(crate) fn refinement_call(step:&TripletStep,state:&mut MaskedState,reference
     drop(law);
     if host.slots>0 {
         if !births.terminal&&!births.cap_terminal {
+            let _phase=dre_core::profile::component("extract_soft_mask",||step.hidden.device());
             let marginals=soft_mask_marginals(step,&evidence,reference)?;
             let left_out=remasked_marginals(step,&evidence,&report.remasked,&held,&document.slots,reference)?;
             state.record_call(step,&marginals,&left_out);
@@ -629,8 +634,11 @@ impl Extractor {
         let mut settled=None;
         let mut termination=ExtractionExit::CallCap;
         for call in 0..limits.max_calls {
+            #[cfg(test)]
+            tests::BEFORE_CALL.with(|hook|if let Some(hook)=hook.borrow_mut().as_mut(){hook(call);});
             frames.retain(|slots,_|*slots==0||runs.iter().any(|run|run.host.slots==*slots));
             if expired(){termination=ExtractionExit::Deadline;break;}
+            let call_started=Instant::now();
             let mut statistics=StepStatistics{step:call+1,..Default::default()};
             let mut current_gold=None;
             let mut zero_growth=None;
@@ -654,6 +662,7 @@ impl Extractor {
                 run.capacity_reached|=at_capacity;
                 statistics.capacity_reached+=u64::from(at_capacity);
                 if run.host.slots>0 {
+                    let _phase=phase("extract_preopening_soft_mask");
                     let evidence=run.state.to_chain_evidence(prepass.call.documents());
                     let marginals=prepass.call.canonical_field_marginals(&evidence,&before.reference).map_err(output)?;
                     run.state.set_soft_mask(prepass.soft_mask(&marginals,&before.reference));
@@ -695,6 +704,7 @@ impl Extractor {
                 match run.exit {Some(ExtractionExit::NaturalStop)=>statistics.natural_stops+=1,
                     Some(ExtractionExit::CallCap)=>statistics.call_caps+=1,Some(ExtractionExit::Capacity)=>statistics.capacity_exits+=1,_=>{}}
             }
+            statistics.call_ms=call_started.elapsed().as_secs_f64()*1000.0;
             refinement.steps.push(statistics);
             let check=StepCheck{step:call+1,source_unchanged:sha256(raw)==snapshot&&source.matches(raw),
                 input_ids_unchanged:frame.tokenized.ids()==frozen_ids.as_slice()};
@@ -707,6 +717,7 @@ impl Extractor {
                 self.legal_readout(id,&source,&frame,widest,&documents,ontology,provided,facts,&mut link_cache,call+1)?};
             self.device.sync().map_err(|error|output(format!("readout synchronization: {error:?}")))?;
             let completed_at=Instant::now();
+            if let Some(last)=refinement.steps.last_mut(){last.readout_ms=completed_at.duration_since(call_started).as_secs_f64()*1000.0-last.call_ms;}
             if limits.deadline.is_some_and(|deadline|completed_at>=deadline){termination=ExtractionExit::Deadline;break;}
             legal.readout.completed_ms=completed_at.duration_since(started).as_secs_f64()*1000.0;
             if first.is_none(){first=Some(legal.readout.clone());first_gold=current_gold.clone();}

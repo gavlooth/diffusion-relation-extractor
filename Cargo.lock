@@ -2698,6 +2698,8 @@ name = "dre-core"
 version = "0.1.0"
 dependencies = [
  "burn",
+ "burn-fusion",
+ "burn-ir",
  "cubecl-runtime",
  "serde",
 ]

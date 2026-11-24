@@ -160,6 +160,36 @@ impl PhaseTimer {
 }
 impl Drop for PhaseTimer {fn drop(&mut self){if !self.finished{self.complete();}}}
 
+/// Tensor operations the fusion server registered and blocks it ran (one fused kernel or one
+/// unfused operation each), process-wide, since the first call.
+#[derive(Debug, Clone, Copy, Default, Serialize, PartialEq, Eq)]
+pub struct FusionCounts { pub operations: u64, pub blocks: u64 }
+
+impl FusionCounts {
+    pub fn since(self, previous: Self) -> Self {
+        Self { operations: self.operations - previous.operations, blocks: self.blocks - previous.blocks }
+    }
+}
+
+#[derive(Default)]
+struct FusionCounter { operations: AtomicU64, blocks: AtomicU64 }
+impl burn_fusion::observer::FusionObserver for FusionCounter {
+    fn registered(&self, _: &burn_ir::OperationIr) { self.operations.fetch_add(1, Ordering::Relaxed); }
+    fn block_starts(&self, _: burn_fusion::observer::BlockOperations<'_>) { self.blocks.fetch_add(1, Ordering::Relaxed); }
+    fn block_ran(&self) {}
+}
+
+/// Counts of every device, read after synchronizing the devices of interest. The first call
+/// installs the observer for the rest of the process (one relaxed add per operation and block).
+pub fn fusion_counts() -> FusionCounts {
+    static COUNTER: LazyLock<Arc<FusionCounter>> = LazyLock::new(|| {
+        let counter = Arc::new(FusionCounter::default());
+        std::mem::forget(burn_fusion::observer::FusionObservation::new(counter.clone()));
+        counter
+    });
+    FusionCounts { operations: COUNTER.operations.load(Ordering::Relaxed), blocks: COUNTER.blocks.load(Ordering::Relaxed) }
+}
+
 pub struct ComponentProfile {
     name: &'static str,
     device: Device,
@@ -168,10 +198,13 @@ pub struct ComponentProfile {
     unix_start: f64,
     /// Counted host reads (`host_readback`) when the component started.
     reads: ReadbackCounts,
+    /// Fusion counts when the component started (timing only).
+    fusion: FusionCounts,
 }
 
-/// Set `DRE_COMPONENT_PROFILE=1` (timings) or `DRE_MEMORY_PHASES=1` (memory phases at component boundaries)
-/// before startup. No device cloning/synchronization when both are disabled.
+/// Set `DRE_COMPONENT_PROFILE=1` (timings, host reads, fusion operations and blocks) or
+/// `DRE_MEMORY_PHASES=1` (memory phases at component boundaries) before startup. No device
+/// cloning/synchronization when both are disabled.
 pub fn component(name: &'static str, device: impl FnOnce() -> Device) -> Option<ComponentProfile> {
     static ENABLED: LazyLock<bool> = LazyLock::new(|| std::env::var("DRE_COMPONENT_PROFILE").is_ok_and(|value| value == "1"));
     if !*ENABLED && !memory_phases_enabled() {
@@ -190,6 +223,7 @@ pub fn component(name: &'static str, device: impl FnOnce() -> Device) -> Option<
         started: Instant::now(),
         unix_start: SystemTime::now().duration_since(UNIX_EPOCH).expect("wall clock").as_secs_f64(),
         reads: host_readback_counts(),
+        fusion: if *ENABLED { fusion_counts() } else { FusionCounts::default() },
     })
 }
 
@@ -203,8 +237,10 @@ impl Drop for ComponentProfile {
         }
         if self.timing {
             let reads = host_readback_counts().since(self.reads);
-            eprintln!("{{\"kind\":\"component_profile\",\"name\":\"{}\",\"unix_start\":{},\"seconds\":{},\"host_reads\":{},\"host_read_seconds\":{}}}",
-                self.name, self.unix_start, self.started.elapsed().as_secs_f64(), reads.calls, reads.seconds);
+            let fusion = fusion_counts().since(self.fusion);
+            eprintln!("{{\"kind\":\"component_profile\",\"name\":\"{}\",\"unix_start\":{},\"seconds\":{},\"host_reads\":{},\"host_read_seconds\":{},\"operations\":{},\"blocks\":{}}}",
+                self.name, self.unix_start, self.started.elapsed().as_secs_f64(), reads.calls, reads.seconds,
+                fusion.operations, fusion.blocks);
         }
     }
 }

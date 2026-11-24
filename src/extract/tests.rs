@@ -83,6 +83,84 @@ fn provided_and_proposed_modes_run_the_reverse_process_gpu(){
     verify_grounding(&proposed.output,&SourceText::new(text)).unwrap();
 }
 
+/// Per-call wall time of a proposed-mode extraction with the tiny random model, random banks
+/// standing in for the encoder; prints one JSON line per call (with the tensor operations the
+/// fusion server registered and the blocks it ran) and a digest of everything the extraction
+/// decided (timings left out), so two builds can be compared for equal outputs.
+/// `DRE_SPEED_SENTENCES`, `DRE_SPEED_MAX_SLOTS`, `DRE_SPEED_MAX_CALLS`, `DRE_SPEED_TRAJECTORIES`
+/// size the run; `DRE_SPEED_DEVICE=vulkan` runs on the GPU; `DRE_COMPONENT_PROFILE=1` adds
+/// per-part timings and counts.
+#[test]
+#[ignore="speed measurement; run explicitly"]
+fn extraction_speed_per_call_cpu(){
+    use dre_core::profile::fusion_counts;
+    let variable=|name:&str,default:usize|std::env::var(name).ok().map_or(default,|value|value.parse().unwrap());
+    let (_,tokenizer)=crate::train::checkpoint_bundle::TokenizerFiles::read(&crate::fixture_tokenizer_config()).unwrap();
+    let mut config=RelationExtractorConfig::for_tokenizer(crate::config::TextConfig::new("tokenizer.model".into(),
+        tokenizer.model_sha256_hex(),tokenizer.vocab_size()),crate::config::OntologyConfig::synthetic());
+    config.denoiser.circuit_states=32;config.denoiser.gate_groups=32;
+    config.guidance.readout_trajectories=variable("DRE_SPEED_TRAJECTORIES",1);
+    let device=if std::env::var("DRE_SPEED_DEVICE").as_deref()==Ok("vulkan") {dre_core::gpu_device()} else {Device::cpu()};
+    device.seed(7);
+    let model=config.init(&device).unwrap();
+    let relations=Tensor::<2>::random([config.ontology.labels.len(),config.denoiser.hidden],
+        burn::tensor::Distribution::Normal(0.0,0.02),&device);
+    let extractor=Extractor::new(config,model,tokenizer,device).unwrap();
+    let schema=crate::schema_domain::schema_domain(&extractor.config,None).unwrap();
+    let text=(0..variable("DRE_SPEED_SENTENCES",2))
+        .map(|index|format!("Ada Lovelace {index} worked with Charles Babbage in London. "))
+        .collect::<String>();
+    let limits=ExtractionLimits{max_slots:variable("DRE_SPEED_MAX_SLOTS",8),max_calls:variable("DRE_SPEED_MAX_CALLS",4),deadline:None};
+    let request=ExtractionRequest{source:"redfm",language:"en",limits};
+    // `DRE_SPEED_RUNS` > 1 repeats the same extraction in one process: later runs meet every
+    // shape already traced and compiled, which separates that cost from the steady state.
+    for run in 0..variable("DRE_SPEED_RUNS",1) {
+        let marks=std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        {
+            let (device,marks)=(extractor.device.clone(),marks.clone());
+            BEFORE_CALL.with(|hook|*hook.borrow_mut()=Some(Box::new(move |_|{
+                device.sync().unwrap();
+                marks.borrow_mut().push(fusion_counts());
+            })));
+        }
+        STAND_IN_ENCODER.with(|cell|cell.set(true));
+        extractor.device.seed(11);
+        extractor.device.sync().unwrap();
+        let (reads,first)=(dre_core::profile::host_readback_counts(),fusion_counts());
+        let started=std::time::Instant::now();
+        let proposed=extractor.extract_mode_with_schema_and_relations("doc",text.as_bytes(),None,ExtractionMode::ProposedEntities,
+            None,schema.id(),&relations,request).unwrap();
+        extractor.device.sync().unwrap();
+        let total=started.elapsed().as_secs_f64();
+        STAND_IN_ENCODER.with(|cell|cell.set(false));
+        BEFORE_CALL.with(|hook|*hook.borrow_mut()=None);
+        let (reads,fusion)=(dre_core::profile::host_readback_counts().since(reads),fusion_counts());
+        let mut marks=marks.borrow().clone();marks.push(fusion);
+        for (step,pair) in proposed.refinement.steps.iter().zip(marks.windows(2)) {
+            let counts=pair[1].since(pair[0]);
+            eprintln!("{}",serde_json::json!({"kind":"speed_call","run":run,"call":step.step,"preopening_slots":step.preopening_slots,
+                "openings":step.openings,"slot_calls":step.slot_calls,"trajectories":step.trajectories,
+                "remasked":step.remasked,"committed":step.committed,"candidates":step.candidates,
+                "operations":counts.operations,"blocks":counts.blocks,"call_ms":step.call_ms,"readout_ms":step.readout_ms}));
+        }
+        let mut steps=proposed.refinement.steps.clone();
+        for step in &mut steps {
+            step.call_ms=0.0;step.readout_ms=0.0;
+            for trace in &mut step.pressure {trace.elapsed_ms=0.0;}
+        }
+        let decided=serde_json::to_vec(&serde_json::json!({"steps":steps,"relations":proposed.output.relations,
+            "readouts":proposed.step_readouts.iter().map(|readout|(&readout.facts,&readout.predictions)).collect::<Vec<_>>()})).unwrap();
+        let counts=fusion.since(first);
+        eprintln!("{}",serde_json::json!({"kind":"speed_total","run":run,"seconds":total,"calls":proposed.refinement.steps.len(),
+            "bytes":text.len(),"tokens":proposed.input_ids.len(),"host_reads":reads.calls,"host_read_seconds":reads.seconds,
+            "slot_calls":proposed.refinement.steps.iter().map(|step|step.slot_calls).sum::<u64>(),
+            "operations":counts.operations,"blocks":counts.blocks,
+            "call_ms":proposed.refinement.steps.iter().map(|step|step.call_ms).sum::<f64>(),
+            "readout_ms":proposed.refinement.steps.iter().map(|step|step.readout_ms).sum::<f64>(),
+            "digest":dre_text::source::sha256_hex(&sha256(&decided))}));
+    }
+}
+
 /// The soft mask a state gets in extraction equals what training's first pass gives the same
 /// state (production_triplet: `detached_step` at temperature 1, marginals of the state's evidence,
 /// `soft_mask`), whatever the decoding temperature γ: γ acts on the draw, the scores and δ only.
@@ -129,6 +207,16 @@ fn extraction_soft_mask_is_the_training_first_pass_soft_mask_gpu(){
 thread_local! {
     /// Test-only: every call reveals by the schedule's random marks instead of confidence and δ.
     pub(super) static RANDOM_MARKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Test-only: fixed random banks stand in for the encoder, whose CPU kernels take tens of minutes.
+    pub(super) static STAND_IN_ENCODER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Test-only: run before each reverse call with its zero-based index (speed measurement).
+    pub(super) static BEFORE_CALL: std::cell::RefCell<Option<Box<dyn FnMut(usize)>>> = const { std::cell::RefCell::new(None) };
+}
+/// Banks of the mapped encoder width for `tokens` positions of one row.
+pub(super) fn stand_in_encoding(config:&RelationExtractorConfig,tokens:usize,device:&Device)->dre_encoder::EncoderOutput {
+    let hidden=config.denoiser.hidden;
+    let bank=||Tensor::<3>::random([1,tokens,hidden],burn::tensor::Distribution::Normal(0.0,0.02),device);
+    dre_encoder::EncoderOutput{h_early:bank(),h_final:bank(),relays_final:Tensor::zeros([1,16,4,hidden],device)}
 }
 /// The reveal by the schedule's random marks on this call's circuit (T15's random selection): the
 /// same joint draw and width w_k, uniform random confidences for the hidden fields, every revealed
