@@ -352,19 +352,41 @@ struct GenericDraw {
     restricted:std::collections::HashMap<RestrictedKey,(Vec<f64>,Vec<f64>)>,
 }
 
+/// Device values gathered for one host read: each pushed tensor's values, in push order.
+#[derive(Default)]
+struct HostReads {tensors:Vec<Tensor<1>>,lengths:Vec<usize>}
+impl HostReads {
+    fn push<const D:usize>(&mut self,tensor:Tensor<D>)->usize {
+        let length=tensor.shape().num_elements();
+        self.tensors.push(tensor.reshape([length]));self.lengths.push(length);
+        self.lengths.len()-1
+    }
+    /// One device read of every pushed tensor; `take(index)` hands each one's values out once.
+    fn read(self)->HostValues {
+        let flat=if self.tensors.is_empty() {Vec::new()} else {host(Tensor::cat(self.tensors,0))};
+        let mut start=0;
+        HostValues(self.lengths.into_iter().map(|length|{let values=flat[start..start+length].to_vec();start+=length;Some(values)}).collect())
+    }
+}
+struct HostValues(Vec<Option<Vec<f64>>>);
+impl HostValues {
+    fn take(&mut self,index:usize)->Vec<f64> {self.0[index].take().expect("each read value is taken once")}
+}
+
 impl ChainCall {
     fn generic_draw(&self,pass:&ConditionPass)->GenericDraw {
         use crate::chain_kernels::{Segment,program_rows,endpoint_event};
         let (documents,slots,_)=self.dims();let groups=self.groups;
         let banks=self.banks(&pass.condition);
         let padded=self.padded();
-        let draw_banks=std::array::from_fn(|f|{
+        let mut reads=HostReads::default();
+        let draw_banks:[_;CHAIN_FIELDS]=std::array::from_fn(|f|{
             let (event,_)=self.leaf_event(&banks[f],&pass.condition,f,&padded);
-            DrawBank {event:host(event),table:host(banks[f].table.clone()),
-                log_bytes:banks[f].byte_log_probabilities.as_ref().map(|v|host(v.clone()/f64::from(self.temperature)))}
+            (reads.push(event),reads.push(banks[f].table.clone()),
+                banks[f].byte_log_probabilities.as_ref().map(|v|reads.push(v.clone()/f64::from(self.temperature))))
         });
         let mut restricted=std::collections::HashMap::new();
-        let log_message=|(x,s):(Tensor<2>,Tensor<1>)|{let d=s.dims()[0];host(safe_log(x)+s.reshape([d,1]))};
+        let log_message=|reads:&mut HostReads,(x,s):(Tensor<2>,Tensor<1>)|{let d=s.dims()[0];reads.push(safe_log(x)+s.reshape([d,1]))};
         let normalisers=pass.transfer.normaliser(self.gates.clone().reshape([documents*slots,groups,groups]));
         let mut programs=Vec::with_capacity(slots);let mut messages=Vec::with_capacity(slots);
         for slot in 0..slots {
@@ -382,7 +404,7 @@ impl ChainCall {
                         let except=matches!(spec,Leaf::EndpointExcept(..));
                         restricted.entry((slot,f,d,m,except)).or_insert_with(||{
                             let (event,bytes)=endpoint_event(&banks[f],d,slot,&program.endpoint_masks[m],except);
-                            (host(event),host(safe_log(bytes)))
+                            (reads.push(event),reads.push(safe_log(bytes)))
                         });
                     }
                 }
@@ -393,13 +415,24 @@ impl ChainCall {
             let gated=pass.transfer.gated(pass.inputs.gate(slot),n);let mut tape=Vec::new();
             let input=&pass.forward.relation_entry[slot];
             let out=program_rows(&program,input.0.clone(),input.1.clone(),&gated,Some(&mut tape));
-            messages.push(ProgramMessages {out:log_message(out),segments:tape.into_iter().map(|t|(log_message(t.before),t.first.map(log_message),t.second.map(log_message))).collect()});
+            let out=log_message(&mut reads,out);
+            let segments=tape.into_iter().map(|t|(log_message(&mut reads,t.before),t.first.map(|m|log_message(&mut reads,m)),
+                t.second.map(|m|log_message(&mut reads,m)))).collect::<Vec<_>>();
+            messages.push((out,segments));
             programs.push(program);
         }
-        let stack=|messages:&Vec<(Tensor<2>,Tensor<1>)>|host(Tensor::<2>::stack::<3>(messages.iter().map(|(x,s)|safe_log(x.clone())+s.clone().reshape([documents,1])).collect(),1));
-        let empty=host(Tensor::<2>::stack::<3>(pass.forward.relation_entry.iter().enumerate().map(|(slot,(x,s))|safe_log(x.clone())+s.clone().reshape([documents,1])+pass.inputs.empty(slot)).collect(),1));
-        GenericDraw {programs,messages,out:stack(&pass.forward.out),positive:stack(&pass.forward.positive),empty,banks:draw_banks,restricted,
-            weights:host(self.log_transition.clone().exp()),gates:host(self.gates.clone()),normalisers:host(normalisers)}
+        let stack=|reads:&mut HostReads,messages:&Vec<(Tensor<2>,Tensor<1>)>|reads.push(Tensor::<2>::stack::<3>(messages.iter().map(|(x,s)|safe_log(x.clone())+s.clone().reshape([documents,1])).collect(),1));
+        let empty=reads.push(Tensor::<2>::stack::<3>(pass.forward.relation_entry.iter().enumerate().map(|(slot,(x,s))|safe_log(x.clone())+s.clone().reshape([documents,1])+pass.inputs.empty(slot)).collect(),1));
+        let (out,positive)=(stack(&mut reads,&pass.forward.out),stack(&mut reads,&pass.forward.positive));
+        let (weights,gates,normalisers)=(reads.push(self.log_transition.clone().exp()),reads.push(self.gates.clone()),reads.push(normalisers));
+        let mut values=reads.read();
+        GenericDraw {programs,
+            messages:messages.into_iter().map(|(out,segments)|ProgramMessages{out:values.take(out),segments:segments.into_iter()
+                .map(|(before,first,second)|(values.take(before),first.map(|i|values.take(i)),second.map(|i|values.take(i)))).collect()}).collect(),
+            out:values.take(out),positive:values.take(positive),empty:values.take(empty),
+            banks:draw_banks.map(|(event,table,log_bytes)|DrawBank{event:values.take(event),table:values.take(table),log_bytes:log_bytes.map(|i|values.take(i))}),
+            restricted:restricted.into_iter().map(|(key,(event,bytes))|(key,(values.take(event),values.take(bytes)))).collect(),
+            weights:values.take(weights),gates:values.take(gates),normalisers:values.take(normalisers)}
     }
 
     /// FFBS through the disjoint nonnegative rows of an arbitrary slot program.
