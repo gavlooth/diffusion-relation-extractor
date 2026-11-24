@@ -165,6 +165,9 @@ pub struct TripletStep {
     /// `[B,Q,5]` S1 strength λ of hidden fields with a soft mask; zero elsewhere.
     pub soft_mask_strength:Option<Tensor<3>>,
     pub missing_count_laws:Option<Vec<MissingCountDistribution>>,
+    /// The posterior of the step's own state that the count law read (`step_with_count_inputs`),
+    /// kept for the soft mask built from the same state (`own_canonical_marginals`).
+    pub own_posterior:Option<crate::chain_circuit::EvidencePosterior>,
     pub context:SourcePointerContext,
     pub no_relation:usize,
 }
@@ -248,7 +251,7 @@ impl TripletDenoiser {
         let outputs=self.outputs(plan,slots,cache,context,relations,domains,state,reference)?;
         let call=self.chain_circuit.call(context,&outputs.heads,temperature);
         Ok(TripletStep {heads:outputs.heads,call,hidden:outputs.hidden,revealed:outputs.revealed,
-            soft_mask_strength:outputs.soft_mask_strength,missing_count_laws:None,
+            soft_mask_strength:outputs.soft_mask_strength,missing_count_laws:None,own_posterior:None,
             context:context.clone(),no_relation:state.no_relation})
     }
     /// One production call plus the normalized H070 missing-count law for every document.
@@ -257,18 +260,19 @@ impl TripletDenoiser {
         context:&SourcePointerContext,relations:&Tensor<2>,domains:&RelationDomains,state:&MaskedState,
         reference:&FieldReference,temperature:f32,priors:&[CountPriorInput])->Result<TripletStep,String>{
         let mut step=self.step(plan,slots,cache,context,relations,domains,state,reference,temperature)?;
-        step.missing_count_laws=Some(self.missing_count_laws(plan,context,state,&step,priors)?);
+        let chain_docs=step.call.documents();
+        step.own_posterior=(!chain_docs.is_empty()).then(||step.call.evidence_posterior(&state.to_chain_evidence(chain_docs)));
+        step.missing_count_laws=Some(self.missing_count_laws(plan,context,&step,priors)?);
         Ok(step)
     }
 
-    fn missing_count_laws(&self,plan:&SlotPlan,context:&SourcePointerContext,state:&MaskedState,
+    fn missing_count_laws(&self,plan:&SlotPlan,context:&SourcePointerContext,
         step:&TripletStep,priors:&[CountPriorInput])->Result<Vec<MissingCountDistribution>,String>{
         let expected= (0..plan.batch()).map(|row|plan.documents_in_row(row)).sum::<usize>();
         if priors.len()!=expected {return Err(format!("one count prior is required per document: expected {expected}, found {}",priors.len()));}
         let device=context.values.device();let h=self.hidden;
         let chain_docs=step.call.documents();
-        let chain_evidence=state.to_chain_evidence(chain_docs);
-        let marginals=if chain_docs.is_empty(){None}else{Some(step.call.marginals(&chain_evidence))};
+        let marginals=step.own_posterior.as_ref().map(|posterior|step.call.field_marginals(posterior));
         let empty_values=marginals.as_ref().map(|marginals|marginals.empty.clone().inner().to_data().try_to_vec_as::<f32>()
             .map_err(|error|format!("cannot read pre-opening EMPTY marginals: {error}"))).transpose()?;
         let empty_width=marginals.as_ref().map(|marginals|marginals.empty.dims()[1]).unwrap_or(0);
@@ -551,6 +555,16 @@ impl SoftMask {
 }
 
 impl TripletStep {
+    /// The canonical laws of `state`'s own evidence on this call: from the kept pre-opening
+    /// posterior when it is of the same evidence, else from a fresh sweep.
+    pub fn own_canonical_marginals(&self,state:&MaskedState,reference:&FieldReference)
+        ->Result<crate::chain_circuit::CanonicalFieldMarginals,String>{
+        let evidence=state.to_chain_evidence(self.call.documents());
+        match &self.own_posterior {
+            Some(posterior) if posterior.evidence()==evidence.as_slice()=>self.call.canonical_marginals(posterior,reference),
+            _=>self.call.canonical_field_marginals(&evidence,reference),
+        }
+    }
     /// The next soft mask from this call's marginals.
     pub fn soft_mask(&self,marginals:&crate::chain_circuit::CanonicalFieldMarginals,reference:&FieldReference)->SoftMask {
         SoftMask::from_canonical(marginals,reference,&self.context)

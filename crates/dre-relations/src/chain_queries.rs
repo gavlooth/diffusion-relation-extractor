@@ -22,6 +22,16 @@ pub struct ConditionPass {
     right: OnceCell<Vec<(Tensor<2>,Tensor<1>)>>,
 }
 
+/// The posterior of one evidence list under itself (`ChainCall::evidence_posterior`): its log
+/// evidence per document and the relation and alias laws in head layout.
+#[derive(Clone,Debug)]
+pub struct EvidencePosterior {
+    evidence:Vec<ChainEvidence>,log_evidence:Tensor<1>,relation:Tensor<3>,aliases:[Tensor<4>;4],
+}
+impl EvidencePosterior {
+    pub fn evidence(&self)->&[ChainEvidence] {&self.evidence}
+}
+
 struct HostPosterior {
     relation: Vec<f64>,
     aliases: [Vec<f64>;4],
@@ -128,7 +138,18 @@ impl ChainCall {
     }
 
     pub fn marginals(&self,condition:&[ChainEvidence])->FieldMarginals {
-        let (log_evidence,relation,aliases)=self.without_autodiff().raw_marginals(condition,condition);
+        self.field_marginals(&self.evidence_posterior(condition))
+    }
+
+    /// The posterior of one evidence list under itself, on the plain device: one forward and
+    /// backward sweep that both `field_marginals` and `canonical_marginals` read.
+    pub fn evidence_posterior(&self,evidence:&[ChainEvidence])->EvidencePosterior {
+        let (log_evidence,relation,aliases)=self.without_autodiff().raw_marginals(evidence,evidence);
+        EvidencePosterior {evidence:evidence.to_vec(),log_evidence,relation,aliases}
+    }
+
+    pub fn field_marginals(&self,posterior:&EvidencePosterior)->FieldMarginals {
+        let EvidencePosterior {log_evidence,relation,aliases,..}=posterior.clone();
         if self.queries==0 {
             let device=relation.device();
             return FieldMarginals {relation,endpoints:aliases.map(|p|Tensor::zeros([self.rows,0,p.dims()[2]+1],&device)),
@@ -148,6 +169,19 @@ impl ChainCall {
 
     pub fn canonical_field_marginals(&self,evidence:&[ChainEvidence],reference:&FieldReference)
         ->Result<CanonicalFieldMarginals,String>{
+        self.check_canonical(evidence,reference)?;
+        self.canonical_marginals(&self.evidence_posterior(evidence),reference)
+    }
+
+    /// The canonical laws of an evidence posterior of this call.
+    pub fn canonical_marginals(&self,posterior:&EvidencePosterior,reference:&FieldReference)
+        ->Result<CanonicalFieldMarginals,String>{
+        self.check_canonical(&posterior.evidence,reference)?;
+        if host(posterior.log_evidence.clone()).iter().any(|mass|!mass.is_finite()){return Err("no normalized posterior for impossible evidence".into());}
+        self.project_canonical(posterior.relation.clone(),posterior.aliases.clone(),reference)
+    }
+
+    fn check_canonical(&self,evidence:&[ChainEvidence],reference:&FieldReference)->Result<(),String>{
         if evidence.len()!=self.documents.len()||evidence.iter().zip(&self.counts).any(|(e,&q)|e.fields.len()!=q){
             return Err("canonical marginal evidence differs from the call's slots".into());
         }
@@ -156,9 +190,7 @@ impl ChainCall {
                 return Err("canonical reference identifies a different source document".into());
             }
         }}
-        let (z,relation,aliases)=self.without_autodiff().raw_marginals(evidence,evidence);
-        if host(z).iter().any(|mass|!mass.is_finite()){return Err("no normalized posterior for impossible evidence".into());}
-        self.project_canonical(relation,aliases,reference)
+        Ok(())
     }
 
     fn project_canonical(&self,relation:Tensor<3>,aliases:[Tensor<4>;4],reference:&FieldReference)

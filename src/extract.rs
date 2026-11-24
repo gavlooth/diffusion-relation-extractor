@@ -663,8 +663,7 @@ impl Extractor {
                 statistics.capacity_reached+=u64::from(at_capacity);
                 if run.host.slots>0 {
                     let _phase=phase("extract_preopening_soft_mask");
-                    let evidence=run.state.to_chain_evidence(prepass.call.documents());
-                    let marginals=prepass.call.canonical_field_marginals(&evidence,&before.reference).map_err(output)?;
+                    let marginals=prepass.own_canonical_marginals(&run.state,&before.reference).map_err(output)?;
                     run.state.set_soft_mask(prepass.soft_mask(&marginals,&before.reference));
                 }
                 run.host.append_births(&births).map_err(output)?;
