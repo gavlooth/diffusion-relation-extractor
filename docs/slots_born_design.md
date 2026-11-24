@@ -252,3 +252,13 @@ the six new count-network parameters initialize (output zero). Loader/supervisio
 operational options migrate explicitly; unrelated option changes fail. Historical supported v13
 state-copying stays a separate source route and is never applied to native 8064. Output is a new
 directory; source mutation is forbidden. Preparation is not CPU/model admission.
+
+Native v15 bundle validation requires exactly the two intrinsic coordinates `initial` and
+`transition`, and rejects retired stop parameters even if a receipt lists them. Training resumes
+also require checksummed circuit momentum with the current twelve registers: `initial` and
+`transition` under `positive`, `negative`, `pending.positive`, `pending.negative`, `pending.reach`,
+plus `steps` and `pending.counts`. Names, shapes, f32 type, unique parameter IDs, finite nonnegative
+flows and integer counters are checked against that ABI. The converter separately requires the
+strict v14 source: four intrinsic coordinates without Adam state, its pinned optimizer receipt,
+and all fifteen retired stop/continue momentum channels in addition to the twelve retained registers.
+Native load never accepts either layout interchangeably.

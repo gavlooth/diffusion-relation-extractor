@@ -301,11 +301,19 @@ fn convert_chain(source:&Path,target:&Path,options:&super::super::production_loo
     seed:u64,original:&BundleManifest,source_hash:&str)->Result<Value,BundleError> {
     use super::super::production_checkpoint::{OPTIMIZER_INVENTORY_FILE,RESUME_FILE};
     use super::super::production_circuit_optimizer::{CIRCUIT_MOMENTUM_FILE,CircuitMomentum};
+    for name in [CONFIG_FILE,WEIGHTS_FILE,OPTIMIZER_FILE,RESUME_FILE,OPTIMIZER_INVENTORY_FILE,CIRCUIT_MOMENTUM_FILE] {
+        if !original.files.iter().any(|entry|entry.file==name) {return Err(invalid(format!("stopped source lacks checksum for {name}")));}
+    }
     let (config,config_changes)=converted_config(source,original)?;
     let old_config=read_json(&source.join(CONFIG_FILE))?;
     if old_config["train"]["joint_weighting_policy"]!=json!("eq7_inverse_t_all_hidden_targets_subsequence_absence_own_reveals_two_pass_v11")
         || old_config["train"]["proposal_rng_policy"]!=json!("document_occurrence_logical_slot_semantic_field_noise_purpose_v4") {
         return Err(invalid("unsupported native source objective/random schema"));
+    }
+    let source_optimizer_policy="codpula_eq27_model_reach_table5_accumulation_anemone_momentum09_step_schedule_gates_1e3_soft_mask_1e2_v3";
+    if old_config["train"]["circuit_optimizer_policy"]!=json!(source_optimizer_policy)
+        ||original.ablation_switches.get("intrinsic_circuit_optimizer").map(String::as_str)!=Some(source_optimizer_policy) {
+        return Err(invalid("unsupported stopped-source intrinsic optimizer policy"));
     }
     for (key,identity) in [("state_policy","canonical_raw_boundary_none_revealed_or_s1_top3_soft_mask_v3"),
         ("forward_policy","independent_field_masking_continuous_t_v3"),
@@ -326,6 +334,12 @@ fn convert_chain(source:&Path,target:&Path,options:&super::super::production_loo
     for (name,shape) in DROPPED_CHAIN_PARAMETERS.iter().zip([vec![states],vec![1],vec![hidden,groups],vec![groups]]) {
         let tensor=old.iter().find(|tensor|tensor.name==*name).ok_or_else(||invalid(format!("native source lacks {name}")))?;
         if tensor.shape.as_ref()!=shape.as_slice() {return Err(invalid(format!("inconsistent retired source shape {name}")));}
+        if tensor.param_id.is_none()||tensor.dtype!=DType::F32 {
+            return Err(invalid(format!("invalid retired source parameter {name}")));
+        }
+        if name.starts_with("denoiser.chain_circuit.")&&bridge::to_data(tensor).map_err(weights_error)?.iter::<f64>().any(|value|!value.is_finite()) {
+            return Err(invalid(format!("non-finite retired source intrinsic {name}")));
+        }
     }
     if old.iter().any(|tensor|NEW_COUNT_PARAMETERS.contains(&tensor.name.as_str())) {return Err(invalid("native source already contains H070 count parameters"));}
     let mut gone=BTreeSet::new();let mut trimmed=BTreeMap::new();let mut tensors=Vec::with_capacity(expected.len());
@@ -358,6 +372,28 @@ fn convert_chain(source:&Path,target:&Path,options:&super::super::production_loo
     let (mut paths,mut clocks)=(optimizer.metadata().clone(),optimizer.scalars().clone());
     let old_moments=optimizer.into_tensors().map_err(weights_error)?;
     super::super::checkpoint_bundle::validate_optimizer_inventory(&old,&old_moments,&paths,&clocks)?;
+    // The four-coordinate stopped source ABI remains strict and separate from native v15.
+    for parameter in old.iter().filter(|tensor|matches!(tensor.name.as_str(),
+        "denoiser.chain_circuit.initial"|"denoiser.chain_circuit.transition"|"denoiser.chain_circuit.stop"|"denoiser.chain_circuit.stop_initial")) {
+        let id=parameter.param_id.ok_or_else(||invalid("source intrinsic lacks parameter ID"))?;
+        let prefix=format!("{id}.");
+        if paths.contains_key(&id.to_string())||clocks.keys().any(|key|key.starts_with(&prefix))
+            ||old_moments.iter().any(|moment|moment.param_id==Some(id)) {
+            return Err(invalid(format!("stopped source intrinsic {} must have no Adam state",parameter.name)));
+        }
+    }
+    let optimizer_sha256=&original.files.iter().find(|entry|entry.file==OPTIMIZER_FILE)
+        .ok_or_else(||invalid("source optimizer lacks a checksum"))?.sha256;
+    let mut source_receipt=super::super::production_checkpoint::optimizer_inventory_receipt(&old,&paths,&clocks,optimizer_sha256)?;
+    source_receipt["intrinsic_circuit_optimizer"]=old_config["train"]["circuit_optimizer_policy"].clone();
+    for parameter in source_receipt["parameters"].as_array_mut().ok_or_else(||invalid("invalid source optimizer receipt"))? {
+        if matches!(parameter["path"].as_str(),Some("denoiser.chain_circuit.stop"|"denoiser.chain_circuit.stop_initial")) {
+            parameter["optimizer"]=json!("intrinsic_eq9_no_state");
+        }
+    }
+    if read_json(&source.join(OPTIMIZER_INVENTORY_FILE))?!=source_receipt {
+        return Err(invalid("stopped source optimizer differs from its checksummed receipt"));
+    }
     let mut moments=Vec::with_capacity(old_moments.len());
     for moment in old_moments {
         let id=moment.param_id.ok_or_else(||invalid("optimizer moment lacks ID"))?;
@@ -371,16 +407,28 @@ fn convert_chain(source:&Path,target:&Path,options:&super::super::production_loo
     let momentum_reader=Reader::from_file_exact(source.join(CIRCUIT_MOMENTUM_FILE)).map_err(weights_error)?;
     let (momentum_meta,momentum_scalars)=(momentum_reader.metadata().clone(),momentum_reader.scalars().clone());
     let momentum=momentum_reader.into_tensors().map_err(weights_error)?;
-    let expected_momentum=CircuitMomentum::zeros(states,&device).collect(None,None,false);
-    let mut kept_momentum=Vec::with_capacity(expected_momentum.len());let mut removed_momentum=Vec::new();
+    use super::super::checkpoint_bundle::{CIRCUIT_FLOW_PREFIXES,validate_native_circuit_momentum};
+    let mut kept_momentum=Vec::with_capacity(12);let mut removed_momentum=Vec::with_capacity(15);
+    let mut seen=BTreeSet::new();let mut momentum_ids=BTreeSet::new();
     for tensor in momentum {
-        if let Some(current)=expected_momentum.iter().find(|current|current.name==tensor.name) {
-            if tensor.shape!=current.shape||tensor.dtype!=current.dtype {return Err(invalid("retained circuit momentum shape differs"));}
-            kept_momentum.push(tensor);
-        } else if matches!(tensor.name.rsplit('.').next(),Some("stop"|"cont"|"stop_initial")) {removed_momentum.push(tensor.name);}
-        else {return Err(invalid(format!("unknown source circuit momentum {}",tensor.name)));}
+        if !seen.insert(tensor.name.clone())||!tensor.param_id.is_some_and(|id|momentum_ids.insert(id)) {
+            return Err(invalid("duplicate stopped-source circuit momentum name or parameter ID"));
+        }
+        let retired=tensor.name.rsplit_once('.').is_some_and(|(prefix,field)|
+            CIRCUIT_FLOW_PREFIXES.contains(&prefix)&&matches!(field,"stop"|"cont"|"stop_initial"));
+        if retired {
+            let width=if tensor.name.ends_with(".stop_initial"){2}else{states};
+            if !tensor.shape.iter().copied().eq([width])||tensor.dtype!=DType::F32
+                ||bridge::to_data(&tensor).map_err(weights_error)?.iter::<f64>().any(|value|!value.is_finite()||value<0.0) {
+                return Err(invalid(format!("invalid stopped-source circuit momentum {}",tensor.name)));
+            }
+            removed_momentum.push(tensor.name);
+        } else {kept_momentum.push(tensor);}
     }
-    if kept_momentum.len()!=expected_momentum.len() {return Err(invalid("source circuit momentum lacks retained buffers"));}
+    if removed_momentum.len()!=3*CIRCUIT_FLOW_PREFIXES.len() {
+        return Err(invalid("stopped source lacks its full retired circuit momentum register inventory"));
+    }
+    validate_native_circuit_momentum(&kept_momentum,states)?;
     let temporary=new_output(source,target)?;
     copy_members(source,&temporary.0,original,&[CONFIG_FILE,WEIGHTS_FILE,OPTIMIZER_FILE,OPTIMIZER_INVENTORY_FILE,RESUME_FILE,CIRCUIT_MOMENTUM_FILE])?;
     write_json(&temporary.0.join(CONFIG_FILE),&config)?;write_json(&temporary.0.join(RESUME_FILE),&resume_value)?;

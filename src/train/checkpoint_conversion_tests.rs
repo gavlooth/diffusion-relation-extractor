@@ -186,6 +186,15 @@ fn native_intrinsic_inventory_requires_normalized_log_rows() {
     let mut tensors=model.collect(None,None,false);
     super::super::checkpoint_bundle::validate_native_optimizer_inventory(
         &tensors,&[],&BTreeMap::new(),&BTreeMap::new()).unwrap();
+    for (name,shape) in [("denoiser.chain_circuit.stop",vec![2]),("denoiser.chain_circuit.stop_initial",vec![1]),
+        ("denoiser.gate_head.stop.weight",vec![8,1])] {
+        let mut stopped=tensors.clone();
+        stopped.push(tensor(name,ParamId::new().val(),shape,0.0));
+        let error=super::super::checkpoint_bundle::validate_native_optimizer_inventory(
+            &stopped,&[],&BTreeMap::new(),&BTreeMap::new()).unwrap_err().to_string();
+        assert!(error.contains("retired stop"),"{error}");
+        assert!(!super::super::checkpoint_bundle::is_intrinsic_parameter(name));
+    }
     let initial=tensors.iter_mut().find(|tensor|tensor.name==INITIAL).unwrap();
     *initial=bridge::from_data(TensorData::new(vec![0.0_f32;2],[2]),initial.name.clone(),initial.param_id);
     let error=super::super::checkpoint_bundle::validate_native_optimizer_inventory(
@@ -212,6 +221,22 @@ fn fresh_native_save_records_unused_neural_adam_without_fabricating_state() {
     let receipt=read_json(&target.join(OPTIMIZER_INVENTORY_FILE)).unwrap();
     assert!(receipt["parameters"].as_array().unwrap().iter().all(|parameter|
         parameter["optimizer"]=="unused_neural_no_adam"||parameter["optimizer"]=="intrinsic_eq9_no_state"));
+    let intrinsic=receipt["parameters"].as_array().unwrap().iter()
+        .filter(|parameter|parameter["optimizer"]=="intrinsic_eq9_no_state")
+        .map(|parameter|parameter["path"].as_str().unwrap()).collect::<BTreeSet<_>>();
+    assert_eq!(intrinsic,BTreeSet::from(["denoiser.chain_circuit.initial","denoiser.chain_circuit.transition"]));
+    let mut missing=native.manifest.clone();missing.files.retain(|entry|entry.file!=CIRCUIT_MOMENTUM_FILE);
+    let error=super::super::checkpoint_bundle::verified_training_resume(&target,&missing).unwrap_err().to_string();
+    assert!(error.contains("checksummed circuit momentum"),"{error}");
+    let reader=Reader::from_file_exact(target.join(CIRCUIT_MOMENTUM_FILE)).unwrap();
+    let (metadata,scalars)=(reader.metadata().clone(),reader.scalars().clone());
+    let mut momentum=reader.into_tensors().unwrap().into_iter().map(owned_tensor).collect::<Vec<_>>();
+    momentum.push(tensor("positive.stop",ParamId::new().val(),vec![config.denoiser.circuit_states],0.0));
+    write_pack(&target.join(CIRCUIT_MOMENTUM_FILE),momentum,metadata,scalars).unwrap();
+    let mut legacy=native.manifest.clone();update_files(&target,&mut legacy,&[CIRCUIT_MOMENTUM_FILE]).unwrap();
+    write_json(&target.join(MANIFEST_FILE),&legacy).unwrap();
+    let error=super::super::checkpoint_bundle::verified_training_resume(&target,&legacy).unwrap_err().to_string();
+    assert!(error.contains("circuit momentum register inventory"),"{error}");
 }
 
 
@@ -518,6 +543,7 @@ fn stopped_chain_fixture(root:&Path)->(PathBuf,super::super::production_loop::Pr
     let mut value=read_json(&source.join(CONFIG_FILE)).unwrap();
     value["model"]=json!(super::faithful::STORED_CHAIN_MODEL);
     value["train"]["joint_weighting_policy"]=json!("eq7_inverse_t_all_hidden_targets_subsequence_absence_own_reveals_two_pass_v11");
+    value["train"]["circuit_optimizer_policy"]=json!("codpula_eq27_model_reach_table5_accumulation_anemone_momentum09_step_schedule_gates_1e3_soft_mask_1e2_v3");
     value["train"]["proposal_rng_policy"]=json!("document_occurrence_logical_slot_semantic_field_noise_purpose_v4");
     value["denoiser"]["mean_facts"]=json!(28.0);
     for (key,identity) in [("state_policy","canonical_raw_boundary_none_revealed_or_s1_top3_soft_mask_v3"),
@@ -527,10 +553,23 @@ fn stopped_chain_fixture(root:&Path)->(PathBuf,super::super::production_loop::Pr
         ("report_policy","first_call_draws_beside_final_documents_gold_subsequence_nll_v3")] {value[key]=json!(identity);}
     write_json(&source.join(CONFIG_FILE),&value).unwrap();
     manifest.ablation_switches.insert("model".into(),super::faithful::STORED_CHAIN_MODEL.into());
+    manifest.ablation_switches.insert("intrinsic_circuit_optimizer".into(),
+        "codpula_eq27_model_reach_table5_accumulation_anemone_momentum09_step_schedule_gates_1e3_soft_mask_1e2_v3".into());
     let mut resume=read_json(&source.join(RESUME_FILE)).unwrap();
     resume["recorded_options"]=serde_json::to_value(&source_options).unwrap();
     write_json(&source.join(RESUME_FILE),&resume).unwrap();
-    super::super::production_checkpoint::write_optimizer_inventory(&source).unwrap();
+    // This is a historical four-intrinsic receipt, not a native-v15 optimizer save.
+    let old_weights=Reader::from_file_exact(source.join(WEIGHTS_FILE)).unwrap().into_tensors().unwrap();
+    let old_optimizer=Reader::from_file_exact(source.join(OPTIMIZER_FILE)).unwrap();
+    let mut receipt=super::super::production_checkpoint::optimizer_inventory_receipt(&old_weights,
+        old_optimizer.metadata(),old_optimizer.scalars(),&checksum(&source.join(OPTIMIZER_FILE)).unwrap()).unwrap();
+    receipt["intrinsic_circuit_optimizer"]=json!("codpula_eq27_model_reach_table5_accumulation_anemone_momentum09_step_schedule_gates_1e3_soft_mask_1e2_v3");
+    for parameter in receipt["parameters"].as_array_mut().unwrap() {
+        if matches!(parameter["path"].as_str(),Some("denoiser.chain_circuit.stop"|"denoiser.chain_circuit.stop_initial")) {
+            parameter["optimizer"]=json!("intrinsic_eq9_no_state");
+        }
+    }
+    write_json(&source.join(OPTIMIZER_INVENTORY_FILE),&receipt).unwrap();
     update_files(&source,&mut manifest,&[CONFIG_FILE,WEIGHTS_FILE,OPTIMIZER_FILE,OPTIMIZER_INVENTORY_FILE,RESUME_FILE,CIRCUIT_MOMENTUM_FILE]).unwrap();
     write_json(&source.join(MANIFEST_FILE),&manifest).unwrap();
     (source,super::super::production_loop::ProductionOptions{max_slots:Some(17),max_calls:Some(320),..source_options})
@@ -578,6 +617,25 @@ fn h070_native_conversion_preserves_weights_moments_clock_cursor_and_column_orie
     let mut unrelated=options.clone();unrelated.learning_rate*=2.0;
     assert!(convert_to_faithful(&source,&root.0.join("wrong-options"),&unrelated,7,&source_hash).is_err());
     assert!(convert_to_faithful(&source,&root.0.join("wrong-pin"),&options,7,&"0".repeat(64)).is_err());
+    let mut unpinned=original.clone();unpinned.files.retain(|entry|entry.file!=CIRCUIT_MOMENTUM_FILE);
+    write_json(&source.join(MANIFEST_FILE),&unpinned).unwrap();
+    let pin=checksum(&source.join(MANIFEST_FILE)).unwrap();
+    let error=convert_to_faithful(&source,&root.0.join("unpinned-source-momentum"),&options,7,&pin).unwrap_err().to_string();
+    assert!(error.contains("checksum"),"{error}");
+    write_json(&source.join(MANIFEST_FILE),&original).unwrap();
+    let original_momentum=std::fs::read(source.join(CIRCUIT_MOMENTUM_FILE)).unwrap();
+    let reader=Reader::from_file_exact(source.join(CIRCUIT_MOMENTUM_FILE)).unwrap();
+    let (metadata,scalars)=(reader.metadata().clone(),reader.scalars().clone());
+    let partial=reader.into_tensors().unwrap().into_iter()
+        .filter(|tensor|tensor.name!="pending.reach.stop_initial").map(owned_tensor).collect();
+    write_pack(&source.join(CIRCUIT_MOMENTUM_FILE),partial,metadata,scalars).unwrap();
+    let mut missing_retired=original.clone();update_files(&source,&mut missing_retired,&[CIRCUIT_MOMENTUM_FILE]).unwrap();
+    write_json(&source.join(MANIFEST_FILE),&missing_retired).unwrap();
+    let pin=checksum(&source.join(MANIFEST_FILE)).unwrap();
+    let error=convert_to_faithful(&source,&root.0.join("partial-source-momentum"),&options,7,&pin).unwrap_err().to_string();
+    assert!(error.contains("retired circuit momentum register inventory"),"{error}");
+    std::fs::write(source.join(CIRCUIT_MOMENTUM_FILE),original_momentum).unwrap();
+    write_json(&source.join(MANIFEST_FILE),&original).unwrap();
     let mut weights=table(&source.join(WEIGHTS_FILE)).into_values().collect::<Vec<_>>();
     let initial=weights.iter_mut().find(|weight|weight.name=="denoiser.gate_head.initial.weight").unwrap();
     *initial=tensor(&initial.name,initial.param_id.unwrap(),vec![initial.shape[0],initial.shape[1]+1],0.0);

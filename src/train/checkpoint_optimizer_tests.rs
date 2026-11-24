@@ -109,3 +109,52 @@ fn optimizer_real_saved_bundle_passes_training_inventory() {
     verified_bundle_manifest(&root).unwrap();
     println!("REAL_BUNDLE path={} next_step={} manifest_sha256={before}",root.display(),resume.next_step);
 }
+
+#[test]
+fn native_momentum_registers_match_current_optimizer_and_reject_stopped_or_partial_layouts() {
+    use super::super::production_circuit_optimizer::CircuitMomentum;
+    use burn::store::ModuleSnapshot;
+    let momentum=CircuitMomentum::zeros(2,&Device::ndarray());
+    let registers=momentum.collect(None,None,false);
+    let names=registers.iter().map(|tensor|tensor.name.as_str()).collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(names,std::collections::BTreeSet::from([
+        "positive.initial","positive.transition","negative.initial","negative.transition","steps",
+        "pending.positive.initial","pending.positive.transition","pending.negative.initial","pending.negative.transition",
+        "pending.reach.initial","pending.reach.transition","pending.counts"]));
+    validate_native_circuit_momentum(&registers,2).unwrap();
+    for missing in &registers {
+        let partial=registers.iter().filter(|tensor|tensor.name!=missing.name).cloned().collect::<Vec<_>>();
+        assert!(validate_native_circuit_momentum(&partial,2).is_err(),"missing {}",missing.name);
+    }
+    let mut stopped=registers.clone();
+    stopped.push(tensor("positive.stop",100));
+    assert!(validate_native_circuit_momentum(&stopped,2).is_err());
+    let mut unknown=registers.clone();unknown[0].name="pending.extra.initial".into();
+    assert!(validate_native_circuit_momentum(&unknown,2).is_err());
+    let mut duplicate=registers.clone();duplicate[0].param_id=duplicate[1].param_id;
+    assert!(validate_native_circuit_momentum(&duplicate,2).is_err());
+    let mut anonymous=registers.clone();anonymous[0].param_id=None;
+    assert!(validate_native_circuit_momentum(&anonymous,2).is_err());
+    let transition=registers.iter().position(|tensor|tensor.name=="positive.transition").unwrap();
+    let mut wrong_shape=registers.clone();
+    wrong_shape[transition]=bridge::from_data(TensorData::new(vec![0.0_f32;4],[4]),
+        registers[transition].name.clone(),registers[transition].param_id);
+    assert!(validate_native_circuit_momentum(&wrong_shape,2).is_err());
+    let mut wrong_dtype=registers.clone();
+    wrong_dtype[transition]=bridge::from_data(TensorData::new(vec![0.0_f32;4],[2,2]).convert_dtype(burn::tensor::DType::F16),
+        registers[transition].name.clone(),registers[transition].param_id);
+    assert!(validate_native_circuit_momentum(&wrong_dtype,2).is_err());
+    for invalid in [-1.0_f32,f32::NAN,f32::INFINITY] {
+        let mut values=registers.clone();
+        values[transition]=bridge::from_data(TensorData::new(vec![invalid;4],[2,2]),
+            registers[transition].name.clone(),registers[transition].param_id);
+        assert!(validate_native_circuit_momentum(&values,2).is_err());
+    }
+    for counter in ["steps","pending.counts"] {
+        let index=registers.iter().position(|tensor|tensor.name==counter).unwrap();
+        let mut values=registers.clone();let shape=registers[index].shape.to_vec();
+        values[index]=bridge::from_data(TensorData::new(vec![0.5_f32;shape.iter().product()],shape),
+            counter.into(),registers[index].param_id);
+        assert!(validate_native_circuit_momentum(&values,2).is_err());
+    }
+}

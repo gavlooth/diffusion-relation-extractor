@@ -335,38 +335,40 @@ pub(crate) fn validate_optimizer_inventory(
     Ok(())
 }
 
-/// The chain's intrinsic ω (plan §A3.3): trained by Eq.(9) flows, never by Adam.
-pub(crate) const INTRINSIC_PARAMETERS:[&str;4]=["denoiser.chain_circuit.initial","denoiser.chain_circuit.transition",
-    "denoiser.chain_circuit.stop","denoiser.chain_circuit.stop_initial"];
+/// Native v15 has only ρ and W intrinsic coordinates; EMPTY is an ordinary leaf value.
+/// Stopped v14 layouts are accepted only by the explicit immutable-source converter.
+pub(crate) const INTRINSIC_PARAMETERS:[&str;2]=["denoiser.chain_circuit.initial","denoiser.chain_circuit.transition"];
 pub(crate) fn is_intrinsic_parameter(name:&str)->bool {INTRINSIC_PARAMETERS.contains(&name)}
 
-/// Native chain coordinates: log ρ `[S]` and log W `[S,S]` normalised by row, stop logits s(z)
-/// `[S]` and s₀ `[1]` finite; all f32 parameters.
+/// Native coordinates: normalized finite f32 log ρ `[S]` and log W `[S,S]`, no stop tensors.
 fn validate_intrinsic_weights(model:&[burn::store::burn_pack::Tensor])->Result<(),BundleError> {
     use burn::store::bridge;
+    if model.iter().any(|tensor|matches!(tensor.name.as_str(),"denoiser.chain_circuit.stop"|"denoiser.chain_circuit.stop_initial")
+        ||tensor.name.starts_with("denoiser.gate_head.stop.")) {
+        return Err(BundleError::Format("native v15 inventory contains retired stop parameters".into()));
+    }
     let find=|name:&str|model.iter().find(|tensor|tensor.name==name)
         .ok_or_else(||BundleError::Format(format!("native model lacks intrinsic {name}")));
-    let [initial,transition,stop,stop_initial]=INTRINSIC_PARAMETERS.map(find);
-    let (initial,transition,stop,stop_initial)=(initial?,transition?,stop?,stop_initial?);
+    let [initial,transition]=INTRINSIC_PARAMETERS.map(find);
+    let (initial,transition)=(initial?,transition?);
     let states=initial.shape.first().copied().unwrap_or(0);
-    if states==0 || !initial.shape.iter().copied().eq([states]) || !transition.shape.iter().copied().eq([states,states])
-        || !stop.shape.iter().copied().eq([states]) || !stop_initial.shape.iter().copied().eq([1]) {
+    if states==0 || !initial.shape.iter().copied().eq([states]) || !transition.shape.iter().copied().eq([states,states]) {
         return Err(BundleError::Format("native intrinsic chain inventory differs".into()));
     }
-    for tensor in [initial,transition,stop,stop_initial] {
+    for tensor in [initial,transition] {
         if tensor.param_id.is_none() || tensor.dtype!=burn::tensor::DType::F32 {
             return Err(BundleError::Format(format!("invalid native intrinsic parameter {}",tensor.name)));
         }
-        let values=bridge::to_data(tensor).map_err(|error|BundleError::Weights(error.to_string()))?
-            .iter::<f64>().collect::<Vec<_>>();
-        if values.iter().any(|value|!value.is_finite()) {
-            return Err(BundleError::Format(format!("intrinsic parameter is not finite: {}",tensor.name)));
-        }
-        if std::ptr::eq(tensor,initial)||std::ptr::eq(tensor,transition) {
-            for row in values.chunks(states) {
-                if (row.iter().map(|value|value.exp()).sum::<f64>()-1.0).abs()>2e-5 {
+        let data=bridge::to_data(tensor).map_err(|error|BundleError::Weights(error.to_string()))?;
+        let mut row_sum=0.0;
+        for (index,value) in data.iter::<f64>().enumerate() {
+            if !value.is_finite() {return Err(BundleError::Format(format!("intrinsic parameter is not finite: {}",tensor.name)));}
+            row_sum+=value.exp();
+            if (index+1)%states==0 {
+                if (row_sum-1.0).abs()>2e-5 {
                     return Err(BundleError::Format(format!("intrinsic probability row is not normalized: {}",tensor.name)));
                 }
+                row_sum=0.0;
             }
         }
     }
@@ -398,6 +400,49 @@ pub(crate) fn validate_native_optimizer_inventory(
             if !maximum_ids.contains(id) {
                 return Err(BundleError::Format(format!("incomplete maximum Adam moment for parameter {id}")));
             }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) const CIRCUIT_FLOW_PREFIXES:[&str;5]=["positive","negative","pending.positive","pending.negative","pending.reach"];
+
+/// The persisted v15 CircuitMomentum register ABI: ten ρ/W buffers plus two counters.
+/// Native loading never accepts historical stop channels, unknown registers or partial packs.
+pub(crate) fn validate_native_circuit_momentum(tensors:&[burn::store::burn_pack::Tensor],states:usize)->Result<(),BundleError> {
+    use std::collections::BTreeSet;
+    use burn::store::bridge;
+    use burn::tensor::DType;
+    if states==0||tensors.len()!=2*CIRCUIT_FLOW_PREFIXES.len()+2 {
+        return Err(BundleError::Format("native circuit momentum register inventory differs".into()));
+    }
+    let mut names=BTreeSet::new();let mut ids=BTreeSet::new();
+    for tensor in tensors {
+        let counter=match tensor.name.as_str() {
+            "steps" if tensor.shape.iter().copied().eq([1])=>true,
+            "pending.counts" if tensor.shape.iter().copied().eq([2])=>true,
+            _=>{
+                let Some((prefix,field))=tensor.name.rsplit_once('.') else {
+                    return Err(BundleError::Format(format!("unknown native circuit momentum register {}",tensor.name)));
+                };
+                let shape=match field {
+                    "initial"=>tensor.shape.iter().copied().eq([states]),
+                    "transition"=>tensor.shape.iter().copied().eq([states,states]),
+                    _=>false,
+                };
+                if !CIRCUIT_FLOW_PREFIXES.contains(&prefix)||!shape {
+                    return Err(BundleError::Format(format!("unknown or inconsistent native circuit momentum register {}",tensor.name)));
+                }
+                false
+            }
+        };
+        if !names.insert(tensor.name.as_str())||tensor.dtype!=DType::F32
+            ||!tensor.param_id.is_some_and(|id|ids.insert(id)) {
+            return Err(BundleError::Format(format!("invalid native circuit momentum parameter {}",tensor.name)));
+        }
+        let data=bridge::to_data(tensor).map_err(|error|BundleError::Weights(error.to_string()))?;
+        if data.iter::<f64>().any(|value|!value.is_finite()||value<0.0||counter&&value.fract()!=0.0) {
+            return Err(BundleError::Format(format!("invalid native circuit momentum values {}",tensor.name)));
         }
     }
     Ok(())
@@ -446,6 +491,14 @@ pub(crate) fn verified_training_resume(dir:&Path,manifest:&BundleManifest)
             if receipt!=super::production_checkpoint::optimizer_inventory_receipt(&model,&paths,&scalars,optimizer_sha256)? {
                 return Err(BundleError::Format("native mixed optimizer inventory differs from its checksummed receipt".into()));
             }
+            let momentum_file=super::production_circuit_optimizer::CIRCUIT_MOMENTUM_FILE;
+            if !manifest.files.iter().any(|entry|entry.file==momentum_file) {
+                return Err(BundleError::Format("native training bundle lacks checksummed circuit momentum".into()));
+            }
+            let momentum=Reader::from_file_exact(dir.join(momentum_file))
+                .and_then(Reader::into_tensors).map_err(|error|BundleError::Weights(error.to_string()))?;
+            let states=model.iter().find(|tensor|tensor.name==INTRINSIC_PARAMETERS[0]).expect("validated native initial").shape[0];
+            validate_native_circuit_momentum(&momentum,states)?;
         },
         // Historical forms are read only as conversion sources (v9; the stored soft-mask head that
         // `convert_bundle faithful` reads): the Adam pack must be consistent with its weights.
