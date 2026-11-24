@@ -48,7 +48,7 @@ pub struct EntityMentionsFile {pub entities:Vec<EntityMentions>}
 pub struct ExtractionLimits {pub max_slots:usize,pub max_calls:usize,pub deadline:Option<Instant>}
 #[derive(Debug,Clone,Copy)]
 pub struct ExtractionRequest<'a> {pub source:&'a str,pub language:&'a str,pub limits:ExtractionLimits}
-#[derive(Debug,Clone,Copy,PartialEq,Eq,Serialize)]
+#[derive(Debug,Clone,Copy,PartialEq,Eq,PartialOrd,Ord,Serialize,Deserialize)]
 #[serde(rename_all="snake_case")]
 pub enum ExtractionExit {NaturalStop,CallCap,Capacity,Deadline}
 impl ExtractionLimits {

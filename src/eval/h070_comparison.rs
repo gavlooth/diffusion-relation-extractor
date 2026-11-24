@@ -6,6 +6,7 @@ use serde::{Deserialize,Deserializer,Serialize};
 use serde_json::{Value,json};
 use super::{Cohort,Counts,Identity,Overall,COHORT_SEED,draw_clusters,f1_decision,percentile,read_json};
 use crate::eval::{modes::digest,pressure::PressureScore};
+use crate::extract::ExtractionExit;
 
 const OFFSETS:[usize;3]=[24,48,72];
 const SOURCES:[&str;5]=["redfm","sredfm","redocred","klue","webred"];
@@ -60,7 +61,7 @@ impl Inputs {
 #[derive(Deserialize)] struct StateId{trajectory:usize}
 fn nullable<'de,D:Deserializer<'de>,T:Deserialize<'de>>(d:D)->Result<Option<T>,D::Error>{Option::<T>::deserialize(d)}
 #[derive(Deserialize)] struct Trace {
-    id:String,source:String,record_sha256:String,termination:String,elapsed_ms:f64,exhaustive:bool,
+    id:String,source:String,record_sha256:String,termination:ExtractionExit,elapsed_ms:f64,exhaustive:bool,
     #[serde(deserialize_with="nullable")]trusted_count:Option<u64>,
     #[serde(deserialize_with="nullable")]missed_without_readout:Option<u64>,steps:Vec<Step>,pressure:Vec<PressureScore>,
 }
@@ -106,7 +107,7 @@ impl Scores{
     fn value(&self,i:usize)->Option<f64>{if i==FAILED{Some(self.0[i].sum)}else{self.0[i].point(i<TIME&&i%8<2)}}
 }
 #[derive(Default,Serialize)]struct Accounting {
-    document_rows:u64,trusted_rows:u64,no_readout:u64,exits:BTreeMap<String,u64>,
+    document_rows:u64,trusted_rows:u64,no_readout:u64,exits:BTreeMap<ExtractionExit,u64>,
     pressure_states:u64,missing_zero:u64,missing_positive:u64,changed_executed_batch:u64,executed_multi_slot_birth:u64,
     natural_stop_while_missing:u64,changed_to_natural_stop_on_zero_missing:u64,first_moved_targets:u64,terminal_moved_targets:u64,
 }
@@ -120,7 +121,7 @@ impl Accounting{
 }
 #[derive(Serialize)]struct Readout {call:usize,completed_ms:f64,predicted_distinct:u64,counts:[u64;3]}
 impl From<&Step> for Readout{fn from(s:&Step)->Self{Self{call:s.step,completed_ms:s.completed_ms,predicted_distinct:s.distinct_predicted_entity_facts,counts:s.counts}}}
-#[derive(Serialize)]struct AuditRow {record_sha256:String,actual_ms:f64,termination:String,missed_without_readout:Option<u64>,trusted_count:Option<u64>,first:Option<Readout>,terminal:Option<Readout>}
+#[derive(Serialize)]struct AuditRow {record_sha256:String,actual_ms:f64,termination:ExtractionExit,missed_without_readout:Option<u64>,trusted_count:Option<u64>,first:Option<Readout>,terminal:Option<Readout>}
 struct Indexed{rows:Vec<Scores>,references:Vec<u64>,audit:Vec<AuditRow>,account:BTreeMap<String,Accounting>,model:String}
 fn index(report:Evidence,pins:&Inputs,offset:usize,learned:bool)->Result<Indexed,String>{
     let pin=if learned{&pins.treatment}else{&pins.control};let c=&report.cohort;
@@ -140,13 +141,13 @@ fn index(report:Evidence,pins:&Inputs,offset:usize,learned:bool)->Result<Indexed
         let d=r.diffusion;
         if r.id!=id.id||r.source!=id.source||r.language!=id.language||r.record_sha256!=id.record_sha256||d.id!=id.id||d.source!=id.source||d.record_sha256!=id.record_sha256||!SOURCES.contains(&r.source.as_str()){return Err("misaligned canonical document row or source".into());}
         if d.trusted_count!=pins.trusted_count_by_record.get(&r.record_sha256).copied()||d.exhaustive!=d.trusted_count.is_some(){return Err(format!("{}: frozen trusted intersection/count mismatch",r.id));}
-        if !matches!(d.termination.as_str(),"NaturalStop"|"CallCap"|"Capacity"|"Deadline")||d.elapsed_ms<0.||d.steps.is_empty()!=d.missed_without_readout.is_some()||d.steps.is_empty()&&d.termination=="NaturalStop"{return Err("missing/inconsistent legal readout or termination".into());}
+        if d.elapsed_ms<0.||d.steps.is_empty()!=d.missed_without_readout.is_some()||d.steps.is_empty()&&d.termination==ExtractionExit::NaturalStop{return Err("missing/inconsistent legal readout or termination".into());}
         let ceiling=pins.deadline_ns_by_record[&r.record_sha256] as f64/1e6;
         if d.steps.windows(2).any(|w|w[0].step>=w[1].step||w[0].completed_ms>w[1].completed_ms)||d.steps.iter().any(|s|s.step==0||s.step>CAP||s.completed_ms<0.||s.completed_ms>d.elapsed_ms||s.completed_ms>ceiling){return Err("invalid first/terminal readout order, call or completion time outside deadline".into());}
         let refs=r.counts.tp+r.counts.fn_;
         if d.trusted_count.is_some_and(|n|n!=refs)||d.missed_without_readout.is_some_and(|m|m!=refs)||d.steps.last().map_or([0,0,refs],|s|s.counts)!=[r.counts.tp,r.counts.fp,r.counts.fn_]{return Err("strict counts disagree with terminal readout/reference inventory".into());}
         sum.add(&r.counts);index.references.push(refs);
-        index.audit.push(AuditRow{record_sha256:r.record_sha256,actual_ms:d.elapsed_ms,termination:d.termination.clone(),missed_without_readout:d.missed_without_readout,
+        index.audit.push(AuditRow{record_sha256:r.record_sha256,actual_ms:d.elapsed_ms,termination:d.termination,missed_without_readout:d.missed_without_readout,
             trusted_count:d.trusted_count,first:d.steps.first().map(Readout::from),terminal:d.steps.last().map(Readout::from)});
         let acc=index.account.entry(r.source).or_default();acc.document_rows+=1;acc.trusted_rows+=u64::from(d.exhaustive);acc.no_readout+=u64::from(d.steps.is_empty());*acc.exits.entry(d.termination).or_default()+=1;
         let mut scores=Scores::default();scores.role(0,d.steps.first(),refs,d.trusted_count)?;scores.role(1,d.steps.last(),refs,d.trusted_count)?;
@@ -168,6 +169,8 @@ fn index(report:Evidence,pins:&Inputs,offset:usize,learned:bool)->Result<Indexed
                         sums[0]+=a;sums[1]+=b;n+=1;acc.missing_zero+=u64::from(m==0);acc.missing_positive+=u64::from(m>0);
                         acc.natural_stop_while_missing+=u64::from(m>0&&p.natural_stop);acc.changed_to_natural_stop_on_zero_missing+=u64::from(m==0&&p.changed_natural_stop);
                     }
+                    (Some(_),Some(_),None,None) if p.missing_beyond_capacity.is_some()=>
+                        return Err("a pre-opening count target beyond the remaining slots fails H070 admission".into()),
                     (None,None,None,None)=>{},_=>return Err("missing/out-of-range trusted pressure target or RPS on unknown record".into()),
                 }
             }
@@ -260,7 +263,7 @@ mod tests {
         let docs=records.iter().enumerate().map(|(i,r)|{
             let mut doc=r.clone();
             doc["counts"]=json!(Counts::default());
-            doc["diffusion"]=json!({"id":r["id"],"source":r["source"],"record_sha256":r["record_sha256"],"termination":"Deadline","elapsed_ms":2.0,
+            doc["diffusion"]=json!({"id":r["id"],"source":r["source"],"record_sha256":r["record_sha256"],"termination":"deadline","elapsed_ms":2.0,
                 "exhaustive":i==0,"trusted_count":(i==0).then_some(0),"missed_without_readout":0,"steps":[],"pressure":[]});
             doc["refinement"]=json!({"steps":[]});doc
         }).collect::<Vec<_>>();
@@ -310,7 +313,7 @@ mod tests {
         let doc=&mut report["modes"]["proposed_entities"]["documents"][0];
         let s=json!({"step":1,"counts":[0,0,0],"completed_ms":0.5,"reference_targets":0,"distinct_predicted_entity_facts":0,
             "labelled_facts":0,"labelled_log_p_sum":0,"rematched_assigned":0,"rematched_log_p_sum":0,"rematched_moved_targets":0,"gold_likelihood_unavailable_documents":0});
-        doc["diffusion"]["steps"]=json!([s]);doc["diffusion"]["termination"]=json!("NaturalStop");doc["diffusion"]["missed_without_readout"]=Value::Null;
+        doc["diffusion"]["steps"]=json!([s]);doc["diffusion"]["termination"]=json!("natural_stop");doc["diffusion"]["missed_without_readout"]=Value::Null;
         doc["refinement"]["steps"]=json!([{"step":1,"trajectories":1,"pressure":[{"trajectory":0}]}]);
         let read=|v:Value|index(serde_json::from_value(v).unwrap(),&pins,24,true);
         assert!(read(report.clone()).is_err());

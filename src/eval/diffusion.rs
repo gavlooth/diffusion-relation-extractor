@@ -36,6 +36,9 @@ pub(super) struct OutputStep {
     /// Exact log P(labelled facts) at this call summed over documents, their labelled facts, and
     /// documents without a measurement at this call.
     pub labelled_log_p_sum:f64,pub labelled_facts:u64,pub gold_likelihood_unavailable_documents:u64,
+    /// The call of trajectory zero whose state gave this row's gold log P; it can precede the
+    /// pooled readout's call when trajectory zero stopped earlier. Unset on summed rows.
+    pub gold_call:Option<usize>,
     pub reveal_targets:u64,pub reveal_probability_sum:[f64;5],pub reveal_max_normalization_error:f64,
     pub wrong_soft_relation_inputs:u64,pub recovered_soft_relation_inputs:u64,
     /// First and last calls only: documents measured at matched volume, the matched volume V
@@ -69,6 +72,10 @@ impl CalibrationBin {
 const METRICS:[&str;11]=["judged_only_precision","recall","f1","fixed_target_gold_log_p","matched_volume_recall",
     "exhaustive_precision","rematched_gold_log_p","trusted_exact_count_accuracy","trusted_mean_absolute_count_error",
     "fixed_assignment_coverage","rematched_assignment_coverage"];
+/// F1 of judged counts. Nothing predicted and nothing to find is a perfect answer.
+fn f1(tp:u64,fp:u64,missed:u64)->f64 {
+    if 2*tp+fp+missed==0 {1.0} else {2.0*tp as f64/(2*tp+fp+missed) as f64}
+}
 impl OutputStep {
     fn add(&mut self,other:&Self){
         macro_rules! sum {($($field:ident),*)=>{$(self.$field+=other.$field;)*}}
@@ -99,7 +106,7 @@ impl OutputStep {
         let matched=(self.documents>0&&self.matched_volume_documents==self.documents)
             .then(||ratio(self.matched_volume_true_positives,tp+missed));
         let [etp,efp,_]=self.exhaustive_counts;
-        [Some(ratio(tp,tp+fp)),Some(ratio(tp,tp+missed)),Some(ratio(2*tp,2*tp+fp+missed)),self.labelled_log_p(),matched,
+        [Some(ratio(tp,tp+fp)),Some(ratio(tp,tp+missed)),Some(f1(tp,fp,missed)),self.labelled_log_p(),matched,
             (self.exhaustive_documents>0).then(||ratio(etp,etp+efp)),
             (self.rematched_assigned>0&&self.rematched_log_p_sum.is_finite()).then(||self.rematched_log_p_sum/self.rematched_assigned as f64),
             (self.exhaustive_documents>0).then(||self.trusted_exact_counts as f64/self.exhaustive_documents as f64),
@@ -136,6 +143,7 @@ impl OutputStep {
     fn add_gold_likelihood(&mut self,row:Option<&crate::train::production_loop::gold_likelihood::GoldCall>){
         match row {
             Some(row)=>{
+                self.gold_call=Some(row.call);
                 self.labelled_log_p_sum=row.fixed_log_p_sum;self.labelled_facts=row.fixed_assigned as u64;
                 self.rematched_assigned=row.rematched_assigned as u64;self.rematched_log_p_sum=row.rematched_log_p_sum;
                 self.rematched_moved_targets=row.rematched_moved_targets as u64;
@@ -159,17 +167,18 @@ impl OutputStep {
 #[serde(default)]
 pub(super) struct DiffusionDocument {
     pub id:String,pub record_sha256:String,pub source:String,pub exhaustive:bool,pub rows:Vec<FactRow>,pub steps:Vec<OutputStep>,
-    pub termination:String,pub elapsed_ms:f64,pub trusted_count:Option<u64>,
+    pub termination:Option<crate::extract::ExtractionExit>,pub elapsed_ms:f64,pub trusted_count:Option<u64>,
     pub missed_without_readout:Option<u64>,
     pub pressure:Vec<super::pressure::PressureScore>,
 }
 impl DiffusionDocument {
     pub fn failed(example:&ProductionExample,config:&RelationExtractorConfig,reason:crate::extract::ExtractionExit,elapsed_ms:f64,
         refinement:&crate::extract::RefinementDiagnostics)->Result<Self,String>{
+        let references=super::modes::reference_facts(example,config).len() as u64;
         Ok(Self{id:example.record.id.clone(),record_sha256:example.record.sha256(),source:example.record.source.clone(),
-            exhaustive:example.trusted_facts.is_some(),trusted_count:example.trusted_facts.as_ref().map(|v|v.len() as u64),
-            termination:format!("{reason:?}"),elapsed_ms,pressure:super::pressure::score(example,refinement,config)?,
-            missed_without_readout:Some(super::modes::reference_facts(example,config).len() as u64),..Default::default()})
+            exhaustive:example.trusted_facts.is_some(),trusted_count:example.trusted_facts.is_some().then_some(references),
+            termination:Some(reason),elapsed_ms,pressure:super::pressure::score(example,refinement,config)?,
+            missed_without_readout:Some(references),..Default::default()})
     }
     pub fn from_extraction(example:&ProductionExample,extraction:&Extraction,config:&RelationExtractorConfig,
         likelihood:Option<&DocumentGoldLikelihood>)->Result<Self,String>{
@@ -180,7 +189,7 @@ impl DiffusionDocument {
         let gold=super::modes::reference_facts(example,config);
         let rated=example.candidate_pairs.iter().copied().collect::<BTreeSet<_>>();
         let mut result=Self{id:record.id.clone(),record_sha256:record.sha256(),source:record.source.clone(),exhaustive,
-            trusted_count:example.trusted_facts.as_ref().map(|v|v.len() as u64),termination:format!("{:?}",extraction.termination),
+            trusted_count:exhaustive.then_some(gold.len() as u64),termination:Some(extraction.termination),
             elapsed_ms:extraction.elapsed_ms,pressure:super::pressure::score(example,&extraction.refinement,config)?,..Default::default()};
         // Per readout: each distinct emitted raw fact with its frequency and the gold triples it
         // recovers; every legal pooled fact, emitted or not, enters the calibration table.
@@ -250,7 +259,7 @@ impl DiffusionDocument {
                 summary.trusted_exact_counts=u64::from(distinct==count);summary.trusted_available_predictions=1;
                 summary.trusted_absolute_error_sum=distinct.abs_diff(count);
             }
-            summary.realised_f1_sum=if 2*tp+fp+missed==0 {1.0} else {2.0*tp as f64/(2*tp+fp+missed) as f64};
+            summary.realised_f1_sum=f1(tp,fp,missed);
             // Trajectory zero may have stopped before the last pooled legal readout.
             let frame=likelihood.and_then(|run|if readout.step==readouts[0].step{run.calls.first()}else{run.calls.last()});
             summary.add_gold_likelihood(frame);
@@ -303,6 +312,7 @@ fn step_table(clusters:&[Vec<&DiffusionDocument>],samples:usize,seed:u64)->Vec<V
     };
     let mut totals=BTreeMap::new();
     for document in clusters.iter().flatten(){add(&mut totals,document);}
+    let without=clusters.iter().flatten().filter_map(|document|document.missed_without_readout).collect::<Vec<_>>();
     let mut draws=totals.keys().map(|&step|(step,Vec::with_capacity(samples))).collect::<BTreeMap<_,_>>();
     let mut rng=StdRng::seed_from_u64(seed);
     for _ in 0..samples{
@@ -314,6 +324,9 @@ fn step_table(clusters:&[Vec<&DiffusionDocument>],samples:usize,seed:u64)->Vec<V
     }
     totals.values().map(|total|{
         let mut row=total.report();
+        // Observed calls only: these documents have no call to count, so no row includes them.
+        row["documents_without_readout"]=json!(without.len());
+        row["missed_without_readout"]=json!(without.iter().sum::<u64>());
         let mut values=draws.remove(&total.step).expect("every observed step has draws");
         values.sort_by(f64::total_cmp);
         row["labelled_log_p_per_fact_ci95"]=if total.labelled_log_p().is_some()&&!values.is_empty()
@@ -486,5 +499,30 @@ mod tests{
         assert_eq!(roles["first"]["counts"]["counts"],json!([0,0,3]));
         assert_eq!(roles["terminal"]["counts"]["counts"],json!([1,0,2]));
         assert!(missing.steps.is_empty(),"timeout is not a zero-count prediction");
+    }
+
+    /// One F1 rule for an empty answer on a document with nothing to find; observed-call rows
+    /// name the documents they leave out; exits use their serde names; the gold call is
+    /// reported; a trusted count counts distinct facts.
+    #[test]
+    fn reporting_rules_agree_on_empty_answers_exits_gold_calls_and_trusted_counts_cpu(){
+        use crate::extract::ExtractionExit;
+        let empty=DiffusionDocument{record_sha256:"empty".into(),termination:Some(ExtractionExit::NaturalStop),
+            steps:vec![OutputStep{step:1,documents:1,realised_f1_sum:f1(0,0,0),..Default::default()}],..Default::default()};
+        let missing=DiffusionDocument{record_sha256:"missing".into(),termination:Some(ExtractionExit::Deadline),
+            missed_without_readout:Some(3),..Default::default()};
+        let result=report([&empty,&missing],10,1);
+        let row=&result["per_step"][0];
+        assert_eq!((row["f1"].as_f64(),row["realised_f1_per_document"].as_f64()),(Some(1.0),Some(1.0)));
+        assert_eq!((row["documents_without_readout"].as_u64(),row["missed_without_readout"].as_u64()),(Some(1),Some(3)));
+        assert_eq!(serde_json::to_value(&missing).unwrap()["termination"],"deadline");
+        let mut step=OutputStep::default();
+        step.add_gold_likelihood(Some(&GoldCall{call:7,..GoldCall::default()}));
+        assert_eq!(step.gold_call,Some(7));
+        let (mut example,config)=crate::train::production_loop::exp004_tests::example();
+        example.trusted_facts=Some(vec![[0,1,1],[0,1,1]]);
+        let failed=DiffusionDocument::failed(&example,&config,ExtractionExit::Deadline,1.0,
+            &crate::extract::RefinementDiagnostics::default()).unwrap();
+        assert_eq!((failed.trusted_count,failed.missed_without_readout),(Some(1),Some(1)));
     }
 }
