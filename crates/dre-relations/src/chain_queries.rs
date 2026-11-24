@@ -7,7 +7,7 @@ use crate::chain_circuit::*;
 use crate::chain_kernels::{ChainInputs, Forward, Transfer, forward, safe_log, Leaf, SlotProgram};
 use crate::field_state::FieldReference;
 use crate::pointer::PointerEndpoint;
-use crate::plan::int;
+use crate::plan::{boolean,int};
 
 /// The filtered law for one condition. Both FFBS and posterior queries read
 /// the identical conditioned byte and token banks. Repeated draws reuse the tape.
@@ -278,40 +278,90 @@ impl ChainCall {
         call
     }
 
+    /// The picked documents' chain-layout tensors, one copy per pick, each copy alone in its
+    /// own physical row with its slots in chain order (the likelihood's document layout); the
+    /// head-layout byte sums are gathered to that layout. Each copy's law is its document's.
+    fn picked_documents(&self,picks:&[usize])->Self {
+        let device=self.gates.device();
+        let index=int(picks.iter().map(|&d|d as i32).collect(),[picks.len()],&device);
+        let pick3=|t:&Tensor<3>|t.clone().select(0,index.clone());
+        let pick4=|t:&Tensor<4>|t.clone().select(0,index.clone());
+        Self {
+            documents:picks.iter().enumerate().map(|(row,&d)|ChainDocument{row,source_document:self.documents[d].source_document,
+                slots:(0..self.counts[d]).collect()}).collect(),
+            counts:picks.iter().map(|&d|self.counts[d]).collect(),
+            potentials:self.potentials.each_ref().map(pick3),tables:self.tables.each_ref().map(pick3),
+            gates:pick4(&self.gates),initial_gates:self.initial_gates.clone().select(0,index.clone()),
+            virtual_evidence:self.virtual_evidence.as_ref().map(|v|VirtualEvidence{values:v.values.each_ref().map(pick3),
+                end:pick3(&v.end),byte_factors:v.byte_factors.as_ref().map(|factors|factors.each_ref().map(pick4))}),
+            log_initial:self.log_initial.clone(),log_transition:self.log_transition.clone(),
+            groups:self.groups,no_relation:self.no_relation,rows:picks.len(),queries:self.dims().1,temperature:self.temperature,
+            byte_sums:self.byte_sums.as_ref().map(|sums|sums.each_ref().map(|sum|pick3(&self.to_chain(sum.clone())))),
+            byte_log_probabilities:self.byte_log_probabilities.each_ref().map(pick4),
+            query_source:None,
+        }
+    }
+
+    /// Byte-law elements of the held-row copies swept together (`left_out_canonical_marginals`).
+    const HELD_SWEEP_ELEMENTS:usize=1<<26;
+
     /// The held-row conditional law at each requested row. Remove precisely one
     /// observation; keep paired-mention and tuple constraints in the posterior.
+    /// Each requested row's posterior is its own document's law with that one row held, so the
+    /// rows are swept together as copies of their documents (in groups bounded by memory).
     pub fn left_out_canonical_marginals(&self,condition:&[ChainEvidence],field:usize,at:&[Vec<bool>],held:&HeldRows,reference:&FieldReference)
         ->Result<CanonicalFieldMarginals,String>{
+        let (base,relation,aliases)=self.left_out_laws(condition,field,at,held,Self::HELD_SWEEP_ELEMENTS)?;
+        base.project_canonical(relation,aliases,reference)
+    }
+
+    /// The conditioned call and the held-row relation and alias laws, head layout, zero at rows
+    /// not requested; at most `group_elements` byte-law elements of copies per sweep.
+    fn left_out_laws(&self,condition:&[ChainEvidence],field:usize,at:&[Vec<bool>],held:&HeldRows,group_elements:usize)
+        ->Result<(Self,Tensor<3>,[Tensor<4>;4]),String>{
         if field>=CHAIN_FIELDS||at.len()!=self.counts.len()||at.iter().zip(&self.counts).any(|(a,&n)|a.len()!=n){
             return Err("invalid held marginal row selection".into());
         }
         let base=self.without_autodiff().conditioned_bytes(condition);
         let held=base.held_field(held,field);
-        let mut evidence=condition.to_vec();let device=base.gates.device();let r=base.potentials[0].dims()[2];
-        let mut relation=Tensor::<3>::zeros([base.rows,base.queries,r],&device);
-        let mut aliases=base.byte_log_probabilities.each_ref().map(|p|{let [_,_,t,c]=p.dims();Tensor::<4>::zeros([base.rows,base.queries,t,c],&device)});
-        for (d,doc) in base.documents.iter().enumerate(){for (s,&q) in doc.slots.iter().enumerate(){
-            if !at[d][s]{continue;}
-            let mut call=base.clone();let slice=[d..d+1,s..s+1];let target=[doc.row..doc.row+1,q..q+1];
-            call.potentials[field]=call.potentials[field].clone().slice_assign(slice.clone(),held.potentials[field].clone().slice(slice.clone()));
+        let device=base.gates.device();let (_,slots,_)=base.dims();let r=base.potentials[0].dims()[2];
+        let mut relation=Tensor::<2>::zeros([base.rows*base.queries,r],&device);
+        let mut aliases=base.byte_log_probabilities.each_ref().map(|p|{let [_,_,t,c]=p.dims();Tensor::<2>::zeros([base.rows*base.queries,t*c],&device)});
+        let queries=base.queries;
+        let rows=base.documents.iter().enumerate().flat_map(|(d,doc)|doc.slots.iter().enumerate()
+            .filter(move |&(s,_)|at[d][s]).map(move |(s,&q)|(d,s,doc.row*queries+q))).collect::<Vec<_>>();
+        let per_copy=base.byte_log_probabilities.iter().map(|p|p.dims()[1..].iter().product::<usize>()).sum::<usize>().max(1);
+        for group in rows.chunks((group_elements/per_copy).max(1)) {
+            let picks=group.iter().map(|&(d,_,_)|d).collect::<Vec<_>>();
+            let (mut call,copies)=(base.picked_documents(&picks),held.picked_documents(&picks));
+            let at=boolean((0..group.len()*slots).map(|flat|group[flat/slots].1==flat%slots).collect(),[group.len(),slots,1],&device);
+            call.potentials[field]=call.potentials[field].clone().mask_where(at.clone().expand(call.potentials[field].dims()),copies.potentials[field].clone());
             if field!=RELATION {
                 let f=field-1;
-                call.byte_log_probabilities[f]=call.byte_log_probabilities[f].clone().slice_assign(slice.clone(),
-                    held.byte_log_probabilities[f].clone().slice(slice.clone()));
-                if let Some(sums)=&mut call.byte_sums {
-                    sums[f]=sums[f].clone().slice_assign(target.clone(),held.byte_sums.as_ref().unwrap()[f].clone().slice(target.clone()));
+                let dims=call.byte_log_probabilities[f].dims();
+                call.byte_log_probabilities[f]=call.byte_log_probabilities[f].clone()
+                    .mask_where(at.clone().reshape([dims[0],dims[1],1,1]).expand(dims),copies.byte_log_probabilities[f].clone());
+                if let (Some(sums),Some(held_sums))=(call.byte_sums.as_mut(),copies.byte_sums.as_ref()) {
+                    sums[f]=sums[f].clone().mask_where(at.clone().expand(sums[f].dims()),held_sums[f].clone());
                 }
             }
-            let observed=std::mem::replace(&mut evidence[d].fields[s][field],FieldEvidence::Hidden);
-            let (z,p,a)=call.posterior_aliases(&evidence,condition);
-            evidence[d].fields[s][field]=observed;
-            if !host(z.slice([d..d+1]))[0].is_finite(){return Err("held evidence has zero mass".into());}
-            relation=relation.slice_assign(target.clone(),p.slice(slice.clone()));
+            let conditions=group.iter().map(|&(d,_,_)|condition[d].clone()).collect::<Vec<_>>();
+            let mut evidence=conditions.clone();
+            for (copy,&(_,s,_)) in group.iter().enumerate() {evidence[copy].fields[s][field]=FieldEvidence::Hidden;}
+            let (z,p,a)=call.posterior_aliases(&evidence,&conditions);
+            if host(z).iter().any(|mass|!mass.is_finite()){return Err("held evidence has zero mass".into());}
+            let source=int(group.iter().enumerate().map(|(copy,&(_,s,_))|(copy*slots+s) as i32).collect(),[group.len()],&device);
+            let target=int(group.iter().map(|&(_,_,target)|target as i32).collect(),[group.len()],&device);
+            relation=relation.select_assign(0,target.clone(),p.reshape([group.len()*slots,r]).select(0,source.clone()),IndexingUpdateOp::Add);
             for (out,mass) in aliases.iter_mut().zip(a) {
-                *out=out.clone().slice_assign(target.clone(),mass.slice(slice.clone()));
+                let [_,_,t,c]=mass.dims();
+                *out=out.clone().select_assign(0,target.clone(),mass.reshape([group.len()*slots,t*c]).select(0,source.clone()),IndexingUpdateOp::Add);
             }
-        }}
-        base.project_canonical(relation,aliases,reference)
+        }
+        let aliases=std::array::from_fn(|f|{let [_,_,t,c]=base.byte_log_probabilities[f].dims();
+            aliases[f].clone().reshape([base.rows,base.queries,t,c])});
+        let relation=relation.reshape([base.rows,base.queries,r]);
+        Ok((base,relation,aliases))
     }
 
     /// Confidence of the proposed canonical value and held-row leave-one-out
@@ -543,3 +593,7 @@ impl ChainCall {
         ChainSample {documents:draws}
     }
 }
+
+#[cfg(test)]
+#[path = "chain_queries_tests.rs"]
+mod tests;
