@@ -1,26 +1,20 @@
-//! CPU checks of the objective's host parts. The bound (T10) and the gradient mask (T11) are
-//! tested on the chain in `dre_relations::triplet_head::tests`; the groups (T12) in
-//! `production_loop`'s tests.
+//! CPU checks of the production H070 corruption, pre-birth supervision and content consumer.
 use super::*;
 
 fn example() -> (ProductionExample, RelationExtractorConfig) {
     super::super::exp004_tests::example()
 }
 
-/// n_d, the batch normaliser's count: five fields per labelled fact plus END on an exhaustive
-/// document with free capacity; a partial document adds the variable c only with facts or known negatives.
 #[test]
-fn target_variables_count_fields_and_the_extra_variable_cpu() {
-    let (mut example, config) = example();
-    assert!(exhaustive_source(&example.record.source));
-    let facts = gold_identities(&example, &config).unwrap().len();
-    assert_eq!(facts, 1);
-    assert_eq!(target_variables(&example, &config).unwrap(), 5 * facts + 1);
-    example.record.source = "redfm".into();
-    assert_eq!(target_variables(&example, &config).unwrap(), 5 * facts + 1);
-    example.record.relations.clear();
-    let without = target_variables(&example, &config).unwrap();
-    assert_eq!(without, usize::from(has_negatives(&example, &config).unwrap()));
+fn trust_is_an_explicit_distinct_inventory_not_a_source_or_count_cpu(){
+    let (mut example,config)=example();
+    assert!(example.trusted_facts.is_none());
+    let partial=gold_identities(&example,&config).unwrap();
+    assert_eq!(partial.len(),1);
+    example.trusted_facts=Some(vec![partial[0],partial[0]]);
+    assert_eq!(gold_identities(&example,&config).unwrap(),partial);
+    example.trusted_facts=Some(vec![]);
+    assert!(gold_identities(&example,&config).unwrap().is_empty());
 }
 
 #[test]
@@ -28,10 +22,13 @@ fn absent_products_are_disjoint_from_gold_and_each_other() {
     let gold = GoldTriplet { label: 3, alternatives: vec![
         RawAlternative { tokens: [3, 1, 2, 5, 6], bytes: [0; 4] },
     ]};
+    let span=|start,end,offset|[PointerEndpoint{token:start,byte_offset:0},PointerEndpoint{token:end,byte_offset:offset}];
     let sets = vec![
-        TupleSet { relations: vec![3], subjects: vec![[1, 2], [7, 8]], objects: vec![[5, 6], [9, 10]] },
-        TupleSet { relations: vec![3], subjects: vec![[1, 2]], objects: vec![[9, 10], [11, 12]] },
-        TupleSet { relations: vec![4], subjects: vec![[1, 2]], objects: vec![[5, 6]] },
+        TupleSet { relations: vec![3], subjects: vec![span(1,2,0),span(7,8,0)], objects: vec![span(5,6,0),span(9,10,0)] },
+        TupleSet { relations: vec![3], subjects: vec![span(1,2,0)], objects: vec![span(9,10,0),span(11,12,0)] },
+        TupleSet { relations: vec![4], subjects: vec![span(1,2,0)], objects: vec![span(5,6,0)] },
+        // Identical tokens but a different end byte: distinct from the positive.
+        TupleSet { relations: vec![3], subjects: vec![span(1,2,0)], objects: vec![span(5,6,1)] },
     ];
     let result = disjoint_absence(sets, std::slice::from_ref(&gold));
     let mut seen = BTreeSet::new();
@@ -40,10 +37,11 @@ fn absent_products_are_disjoint_from_gold_and_each_other() {
         assert_eq!(set.subjects.len(), 1);
         for &object in &set.objects {
             assert!(seen.insert((set.relations[0], set.subjects[0], object)), "overlapping absent tuple");
-            assert!(!(set.relations[0] == 3 && set.subjects[0] == [1, 2] && object == [5, 6]), "absent intersects fact");
+            assert!(!(set.relations[0]==3 && set.subjects[0]==span(1,2,0) && object==span(5,6,0)),"absent intersects fact");
         }
     }
-    assert_eq!(seen.len(), 5);
+    assert!(seen.contains(&(3,span(1,2,0),span(5,6,1))));
+    assert_eq!(seen.len(),6);
 }
 
 /// The fresh draws are keyed by the document, never by packing: the same document at another
@@ -59,44 +57,91 @@ fn time_and_masks_are_keyed_by_the_document_cpu() {
     assert!((mean - 0.5).abs() < 0.02 && times.iter().all(|t| (0.0..1.0).contains(t)), "t is uniform on [0,1): mean {mean}");
 }
 
-/// The first pass sees x_t as extraction would (contract D6): a partial document whose variable c
-/// is revealed gives the loss its gap constraint and known negatives, but the first pass's
-/// condition is the state's own evidence, with no label constraint; hidden fields reach only the
-/// target.
 #[test]
-fn first_pass_condition_is_the_extraction_form_of_the_state_cpu() {
-    let mut state = ChainEvidence::hidden(4);
-    state.fields[0][0] = FieldEvidence::Values(vec![3]);
-    state.continues_through = Some(0);
-    let mut exhaustive_state = ChainEvidence::hidden(3);
-    exhaustive_state.fields[0][1] = FieldEvidence::Values(vec![1]);
-    exhaustive_state.continues_through = Some(0);
-    let fact = RawAlternative { tokens: [3, 1, 2, 5, 6], bytes: [0; 4] };
-    let set = TupleSet { relations: vec![3], subjects: vec![[1, 2]], objects: vec![[5, 6]] };
-    let negative = TupleSet { relations: vec![4], subjects: vec![[1, 2]], objects: vec![[5, 6]] };
-    // Partial: one fact at slot 0 with its object start hidden, c revealed. Exhaustive: one fact
-    // with its relation hidden, END hidden.
-    let mut partial_hidden = vec![false; 6];
-    partial_hidden[3] = true;
-    let mut exhaustive_hidden = vec![false; 6];
-    exhaustive_hidden[0] = true;
-    exhaustive_hidden[5] = true;
-    let draw = |hidden: Vec<bool>| DocumentDraw { positions: vec![0], alternatives: vec![fact.clone()], hidden, extra: true, time: 0.5, soft_mask: true };
-    let states = vec![state.clone(), exhaustive_state.clone()];
-    let events = rollout_events(states.clone(), &[draw(partial_hidden), draw(exhaustive_hidden)], &[false, true],
-        &[vec![set.clone()], vec![set.clone()]], &[vec![negative.clone()], Vec::new()]);
-    assert_eq!(events.first, states);
-    assert!(events.first.iter().all(|evidence| evidence.gap_constraint.is_none() && evidence.absent.is_empty()));
-    let mut condition = state.clone();
-    condition.gap_constraint = Some(GapConstraint { facts: vec![set], positions: vec![0] });
-    condition.absent = vec![negative];
-    assert_eq!(events.condition, vec![condition.clone(), exhaustive_state.clone()]);
-    let mut target = condition;
-    target.fields[0][3] = FieldEvidence::Values(vec![5]);
-    let mut exhaustive_target = exhaustive_state;
-    exhaustive_target.fields[0][0] = FieldEvidence::Values(vec![3]);
-    exhaustive_target.stopped_by = Some(1);
-    assert_eq!(events.target, vec![target, exhaustive_target]);
+fn forward_corruption_deletes_whole_facts_in_nested_lifetime_order_cpu(){
+    let gold=(0..32).map(|label|GoldTriplet{label,alternatives:vec![RawAlternative{tokens:[label,0,0,1,1],bytes:[0,1,0,1]}]}).collect::<Vec<_>>();
+    let coarse=forward_slots(&gold,0.8,331,7);let fine=forward_slots(&gold,0.2,331,7);
+    assert!(!coarse.is_empty() && coarse.len()<fine.len() && fine.len()<gold.len());
+    for (earlier,later) in coarse.iter().zip(&fine){
+        assert_eq!(earlier.fact,later.fact);
+        for field in 0..5{assert!(!earlier.reveal[field] || later.reveal[field]);}
+    }
+}
+
+/// Consumer regression on a real head and a duplicate-bearing pre-birth state. Both
+/// label modes see the very same detached opening and materialized content joint.
+#[test]
+fn slot_born_trusted_vs_partial_consumer_cpu(){
+    use dre_relations::triplet_head::TripletDenoiserConfig;
+    let device=Device::cpu().autodiff();
+    device.seed(73);
+    let head=TripletDenoiserConfig::new().with_hidden(2).with_heads(1).with_head_dim(2)
+        .with_graph_hidden(4).with_circuit_states(4).with_gate_groups(2).init(&device);
+    let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[2],2),&device);
+    let before=3;let cap=5;let no_relation=2;
+    let plan=SlotPlan::queries(&layout.host,&[vec![before]]).unwrap();
+    let features=Tensor::<3>::from_floats([[[-1.0,0.2],[1.0,-0.3]]],&device);
+    let context=SourcePointerContext::new(&plan,features.clone(),&[SourcePointerDocument{
+        row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]
+    }],head.pointer_head.none.val()).unwrap();
+    let domains=RelationDomains::all(&plan,3,no_relation,&device);
+    let reference=FieldReference::new(&plan,&context).unwrap();
+    let mut gold=vec![GoldTriplet{label:0,alternatives:vec![RawAlternative{tokens:[0,0,0,1,1],bytes:[0,1,0,1]}]},
+        GoldTriplet{label:1,alternatives:vec![RawAlternative{tokens:[1,1,1,0,0],bytes:[0,1,0,1]}]}];
+    // A later alias at the same raw boundary is still this fact, not another identity.
+    gold[0].alternatives.push(RawAlternative{tokens:[0,0,1,1,1],bytes:[0,0,0,1]});
+    let dup=GoldTriplet::assignment(&gold[0].alternatives[1]);
+    let state=MaskedState::revealed(&plan,&domains,&reference,3,no_relation,
+        &[Some(dup.clone()),Some(dup),None],&[[true;5],[true;5],[false;5]]).unwrap();
+    let cache=head.prepare(features.clone(),features,&layout);
+    let relations=Tensor::<2>::from_floats([[0.1,0.2],[0.3,0.4],[0.5,0.6]],&device);
+    let prior=CountPriorInput::h070_document(0,0,"redocred","en",2,cap).unwrap();
+    let pre=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,1.0,&[prior]).unwrap();
+    let decision=crate::extract::pre_opening(&pre,&state,0.5,31,73,1).unwrap();
+    let slots=represented_slots(&state,&gold).unwrap();
+    let covered=pre_opening_missing_target(&[0,1],&slots).covered_identities.len();
+    assert_eq!(covered,1);
+    let q=&pre.missing_count_laws.as_ref().unwrap()[0].log_probabilities;
+    let (missing,count_nll)=supervised_count(true,gold.len(),covered,q).unwrap().unwrap();
+    assert_eq!(missing,1);assert!(host(count_nll.clone().inner())[0].is_finite());
+    assert!(supervised_count(false,gold.len(),covered,q).unwrap().is_none());
+    assert!(supervised_count(true,cap+1,covered,q).unwrap_err().contains("overflow"));
+    let after=before+decision.openings;
+    let post_plan=SlotPlan::queries(&layout.host,&[vec![after]]).unwrap();
+    let post_context=context.with_plan(&post_plan).unwrap();
+    let post_domains=RelationDomains::all(&post_plan,3,no_relation,&device);
+    let post_ref=FieldReference::new(&post_plan,&post_context).unwrap();
+    let post_state=state.expanded(&post_plan,&post_domains,&post_ref).unwrap();
+    let post=head.step(&post_plan,&post_plan.tensors(&device),&cache,&post_context,&relations,
+        &post_domains,&post_state,&post_ref,1.0).unwrap();
+    let condition=supplied_condition(&post,&post_state).unwrap();
+    let placed=matched_aliases(&post,&condition,&gold,&[]).unwrap();
+    assert_eq!(placed.iter().flatten().count(),2);
+    let span=|token|[PointerEndpoint{token,byte_offset:0},PointerEndpoint{token,byte_offset:1}];
+    let negative=TupleSet{relations:vec![1],subjects:vec![span(0)],objects:vec![span(1)]};
+    let partial=content_target(&condition,&placed,&gold,vec![negative.clone()],false,no_relation,context.none);
+    let trusted=content_target(&condition,&placed,&gold,Vec::new(),true,no_relation,context.none);
+    assert_eq!(partial.joint.absent,vec![negative]);
+    assert_eq!((partial.empties,trusted.empties),(0,after-2));
+    for (slot,placement) in placed.iter().enumerate(){
+        if placement.is_none(){
+            assert_eq!(partial.joint.fields[slot],condition.fields[slot]);
+            assert_eq!(trusted.joint.fields[slot][0],FieldEvidence::Values(vec![no_relation]));
+        }
+    }
+    for target in [trusted,partial]{
+        assert!(target.joint.fields.iter().flatten().any(|f|matches!(f,FieldEvidence::EndpointValues(_))));
+        let mut tokens=target.joint.clone();
+        for &[field,slot,token,_] in &target.byte_points {tokens.fields[slot][field+1]=FieldEvidence::Values(vec![token]);}
+        let evidence=std::slice::from_ref(&condition);
+        let nll=post.call.event_nll(&[target.joint],evidence);
+        let reference=post.call.event_nll(&[tokens],evidence)-post.byte_log_probs(&target.byte_points).sum();
+        let (value,reference)=(host(nll.inner())[0],host(reference.inner())[0]);
+        assert!(value.is_finite() && value>0.0 && (value-reference).abs()<1e-4,"joint {value}, factorization {reference}");
+    }
+    let grads=GradientsParams::from_grads(count_nll.backward(),&head);
+    let residual=host(grads.get::<2>(head.count_output.weight.id).expect("trusted pre-birth count reaches residual weights"));
+    assert!(residual.iter().all(|v|v.is_finite()) && residual.iter().any(|&v|v!=0.0));
 }
 
 /// Decision 3's sign measurement (plan §B5 step 7, §A2.5): on the same frames (document, update,
@@ -123,11 +168,13 @@ fn soft_evidence_strength_gradient_sign_with_the_soft_input_closed_and_open_gpu(
     let examples = std::io::BufReader::new(file).lines().map(|line| line.unwrap()).filter(|line| !line.trim().is_empty())
         .filter_map(|line| crate::train::production_data::prepare_example(serde_json::from_str(&line).unwrap(), &tokenizer, &labels,
             config.encoder.max_tokens).unwrap())
-        .filter(|example| target_variables(example, &config).is_ok_and(|n| n > 0)).take(documents).collect::<Vec<_>>();
+        .filter(|example|gold_identities(example,&config).is_ok_and(|facts|!facts.is_empty())).take(documents).collect::<Vec<_>>();
     assert_eq!(examples.len(), documents, "enough scored documents");
     let pad = tokenizer.special_id("<pad>").unwrap();
     let inventory = model.prepare_relation_inventory(&tokenizer, &config.ontology.relations, &device).unwrap();
     let limits = crate::train::production_loop::ProductionOptions::default().packing_limits(&config);
+    let max_slots=variable("DRE_SIGN_MAX_SLOTS").parse().unwrap();
+    let max_calls=variable("DRE_SIGN_MAX_CALLS").parse().unwrap();
     let kappa = |objective: &JointObjective| objective.gradients.as_ref().and_then(|grads| grads.get::<1>(model.denoiser.soft_evidence.id))
         .map_or([0.0; 2], |gradient| { let values = host(gradient); [f64::from(values[0]), f64::from(values[1])] });
     let (mut frames, mut unmasked) = (Vec::new(), 0usize);
@@ -135,14 +182,14 @@ fn soft_evidence_strength_gradient_sign_with_the_soft_input_closed_and_open_gpu(
     let mut descent_negative = [[0usize; 2]; 2];
     for (index, example) in examples.iter().enumerate() {
         let single = std::slice::from_ref(example);
-        let plan = triplet_plans(single, &limits).unwrap();
+        let plan = triplet_plans(single, &limits,max_slots).unwrap();
         assert_eq!(plan.len(), 1, "one document, one microbatch");
         for update in 0..updates {
             let mut measured = [[0.0f64; 2]; 2]; let mut soft = [0.0f32; 2];
             for (closed, gradient) in [false, true].into_iter().zip(&mut measured) {
                 CLOSED_SOFT_INPUT.with(|cell| cell.set(closed));
                 device.seed(crate::train::production_loop::seed(config.train.sampling_seed, update, index));
-                let objective = objective(&model, &config, single, &plan[0], update, config.train.sampling_seed, 0, pad, &inventory, &device).unwrap();
+                let objective = objective(&model, &config, single, &plan[0],max_slots,max_calls,update, config.train.sampling_seed, 0, pad, &inventory, &device).unwrap();
                 soft[usize::from(closed)] = host(objective.denoising_metrics.clone().inner())[super::DenoisingMetric::SoftMaskedDocuments as usize];
                 *gradient = kappa(&objective);
                 assert!(gradient.iter().all(|value| value.is_finite()), "κ's gradient is finite");

@@ -6,44 +6,36 @@ mod triplet;
 mod head_targets;
 #[path = "checked_training_negatives.rs"]
 pub(crate) mod checked_training_negatives;
-pub(crate) use triplet::{exhaustive_source,gold_likelihood};
+pub(crate) use triplet::gold_likelihood;
 
 #[repr(usize)]
 #[derive(Clone, Copy)]
 pub(super) enum DenoisingMetric {
     Objective, TargetVariables, TargetNll, WeightedNll, ByteNll,
-    LinkerLoss, LabelledLogProbability, Documents, ExhaustiveDocuments, LabelledFacts,
+    LinkerLoss, Documents, ExhaustiveDocuments, LabelledFacts,
     AbsentSets, NoiseTime, SoftMaskedDocuments, RevealedFields, TargetFields,
     DetachedPasses, QueryRows, Microbatches,
     SoftMaskScaleRelation, SoftMaskSteepnessRelation, SoftMaskCentreRelation,
     SoftMaskScaleEndpoint, SoftMaskSteepnessEndpoint, SoftMaskCentreEndpoint, SoftEvidenceRelation, SoftEvidenceEndpoint,
-    StopGateSlots, StopGateSum, StopGateSquares, StopGateMaximum, TransitionGateSquares,
+    TransitionGateSquares,
     ExhaustiveTargetVariables, ExhaustiveTargetNll, ExhaustiveWeightedNll, ExhaustiveByteNll, ExhaustiveLabelledFacts,
-    CanvasBlocks, CanvasMultiBlockDocuments, CanvasCapDocuments, CanvasNegativeCapDocuments, CapChainPositions, CanvasChainPositions, Count,
+    CountNll, CountTargets, MissingTargets, AssignedFacts, PreBirthSlots, Openings, OwnDocuments,
+    DuplicateSlots, SpareSlots, EmptyTargets, NaturalStops, CallCapExits, CapacityExits, Count,
 }
-/// Logged per-update sums; reporting derives means. `objective` is the batch's S2 Eq.(7) loss
-/// Σ_d w(t_d)(−log p(x₀^{M_t} | x_t)) / Σ_d n_d; `target_nll` sums the unweighted per-document
-/// target NLLs (incl. the byte factors in `byte_nll`) and `weighted_nll` the w(t) weighted ones;
-/// `labelled_log_probability` sums the exact log P(labelled facts) of the all-hidden circuit per
-/// document (value only); `stop_gate_*` are
-/// over every real slot after the first of a document and every gate group; `exhaustive_*` are
-/// `target_variables`, `target_nll`, `weighted_nll` and `byte_nll` over the exhaustive documents
-/// alone (the partial documents' share is the total minus these); `canvas_*` count each document's
-/// canvas (H054): its blocks, documents with more than one block, documents at their cap, partial
-/// documents held at the cap by known negatives; `*_chain_positions` sum per call the documents
-/// times the longest chain times five fields, for the cap call and the canvas calls.
+/// Additive sums. Count likelihood has its own trusted-record denominator; surplus slots
+/// on partial records are not negative examples. `objective` is a document mean.
 const METRIC_NAMES: [&str; DenoisingMetric::Count as usize] = [
     "objective", "target_variables", "target_nll", "weighted_nll", "byte_nll",
-    "linker_loss", "labelled_log_probability", "documents",
+    "linker_loss", "documents",
     "exhaustive_documents", "labelled_facts", "absent_sets", "noise_time", "soft_masked_documents",
     "revealed_fields", "target_fields", "detached_passes", "query_rows", "microbatches",
     "soft_mask_scale_relation", "soft_mask_steepness_relation", "soft_mask_centre_relation",
     "soft_mask_scale_endpoint", "soft_mask_steepness_endpoint", "soft_mask_centre_endpoint",
     "soft_evidence_relation", "soft_evidence_endpoint",
-    "stop_gate_slots", "stop_gate_sum", "stop_gate_squares", "stop_gate_maximum", "transition_gate_squares",
+    "transition_gate_squares",
     "exhaustive_target_variables", "exhaustive_target_nll", "exhaustive_weighted_nll", "exhaustive_byte_nll", "exhaustive_labelled_facts",
-    "canvas_blocks", "canvas_multi_block_documents", "canvas_cap_documents", "canvas_negative_cap_documents",
-    "cap_chain_positions", "canvas_chain_positions",
+    "count_nll", "count_targets", "missing_target_sum", "assigned_facts", "pre_birth_slots", "openings", "own_documents",
+    "represented_duplicate_slots", "unassigned_slots", "empty_targets", "natural_stops", "call_cap_exits", "capacity_exits",
 ];
 /// Per field R, SS, SE, OS, OE: revealed fields of the attached query, soft-masked hidden fields,
 /// and over those the sums of the soft-mask strength λ and of the soft mask's entropy.
@@ -60,13 +52,7 @@ pub(super) const METRIC_ENTROPY_START: usize = METRIC_NOISE_START + NOISE_BINS *
 /// gives the S1 App. B.2 lower bound LB (5% quantile of −H) the soft-mask scalars start from.
 pub(super) const ENTROPY_BINS: usize = 160;
 pub(super) const ENTROPY_BIN_NATS: f64 = 0.05;
-/// Histogram of canvas blocks per document: bin b − 1 counts documents of b blocks, the last bin
-/// documents of more than `CANVAS_BLOCK_BINS − 1` (a 256-slot cap is 40 blocks).
-pub(super) const CANVAS_BLOCK_BINS: usize = 41;
-pub(super) const METRIC_CANVAS_START: usize = METRIC_ENTROPY_START + 2 * ENTROPY_BINS;
-pub(super) const JOINT_METRIC_WIDTH: usize = METRIC_CANVAS_START + CANVAS_BLOCK_BINS;
-
-pub(super) fn canvas_block_metric_index(blocks: usize) -> usize { METRIC_CANVAS_START + blocks.clamp(1, CANVAS_BLOCK_BINS) - 1 }
+pub(super) const JOINT_METRIC_WIDTH:usize = METRIC_ENTROPY_START + 2 * ENTROPY_BINS;
 
 /// The histogram slot of a soft-masked field of `family` (0 relation, 1 endpoint) with this entropy.
 pub(super) fn entropy_bin_metric_index(family: usize, entropy: f32) -> usize {
@@ -121,11 +107,6 @@ pub(super) fn denoising_values_report<T: Copy + Into<f64>>(v: &[T]) -> Value {
         "endpoint": {"scale": scalar(M::SoftMaskScaleEndpoint), "steepness": scalar(M::SoftMaskSteepnessEndpoint), "centre": scalar(M::SoftMaskCentreEndpoint)}}));
     report.insert("soft_evidence_strength".into(), json!({
         "relation": scalar(M::SoftEvidenceRelation), "endpoint": scalar(M::SoftEvidenceEndpoint)}));
-    let gates = value(M::StopGateSlots as usize);
-    let mean = ratio(value(M::StopGateSum as usize), gates);
-    report.insert("stop_gate".into(), json!({"mean": mean,
-        "std": mean.and_then(|mean| ratio(value(M::StopGateSquares as usize), gates).map(|square| (square - mean * mean).max(0.0).sqrt())),
-        "maximum_abs_mean_over_microbatches": scalar(M::StopGateMaximum)}));
     let documents = value(M::Documents as usize);
     report.insert("objective_per_target".into(), json!(ratio(value(M::WeightedNll as usize), value(M::TargetVariables as usize))));
     let exhaustive_variables = value(M::ExhaustiveTargetVariables as usize);
@@ -147,17 +128,8 @@ pub(super) fn denoising_values_report<T: Copy + Into<f64>>(v: &[T]) -> Value {
             "weighted_nll_per_fact": ratio(exhaustive_weighted, exhaustive_facts)},
         "partial": {"labelled_facts": partial_facts, "target_nll_per_fact": ratio(partial_nll, partial_facts),
             "weighted_nll_per_fact": ratio(partial_weighted, partial_facts)}}));
-    report.insert("labelled_nll_per_document".into(), json!(ratio(-value(M::LabelledLogProbability as usize), documents)));
-    let canvas_bins = (0..CANVAS_BLOCK_BINS).map(|bin| value(METRIC_CANVAS_START + bin)).collect::<Vec<_>>();
-    report.insert("canvas".into(), json!({
-        "blocks_mean": ratio(value(M::CanvasBlocks as usize), documents),
-        "blocks_maximum": canvas_bins.iter().rposition(|&count| count > 0.0).map(|bin| bin + 1),
-        "multi_block_share": ratio(value(M::CanvasMultiBlockDocuments as usize), documents),
-        "cap_share": ratio(value(M::CanvasCapDocuments as usize), documents),
-        "negative_cap_share": ratio(value(M::CanvasNegativeCapDocuments as usize), documents),
-        "cap_chain_positions_per_document": ratio(value(M::CapChainPositions as usize), documents),
-        "canvas_chain_positions_per_document": ratio(value(M::CanvasChainPositions as usize), documents),
-        "blocks_histogram": canvas_bins}));
+    report.insert("trusted_count_nll_mean".into(), json!(ratio(value(M::CountNll as usize),value(M::CountTargets as usize))));
+    report.insert("assignment_coverage".into(),json!(ratio(value(M::AssignedFacts as usize),value(M::LabelledFacts as usize))));
     report.insert("noise_time_mean".into(), json!(ratio(value(M::NoiseTime as usize), documents)));
     report.insert("soft_masked_share".into(), json!(ratio(value(M::SoftMaskedDocuments as usize), documents)));
     let histogram = |family: usize| (0..ENTROPY_BINS).map(|bin| value(METRIC_ENTROPY_START + family * ENTROPY_BINS + bin)).collect::<Vec<_>>();
@@ -165,23 +137,17 @@ pub(super) fn denoising_values_report<T: Copy + Into<f64>>(v: &[T]) -> Value {
         "relation": soft_mask_entropy_bound(&histogram(0)), "endpoint": soft_mask_entropy_bound(&histogram(1))}));
     report.insert("loss_by_noise".into(), json!((0..NOISE_BINS).map(|bin| (0..METRIC_NOISE_FIELDS).map(|field|
         value(METRIC_NOISE_START + bin * METRIC_NOISE_FIELDS + field)).collect::<Vec<_>>()).collect::<Vec<_>>()));
-    // The corruption check: per bin of t, the fraction of target variables hidden next to the
-    // bin's mean t (each variable is hidden with probability t, so the two should agree).
-    report.insert("hidden_fraction_by_noise".into(), json!((0..NOISE_BINS).map(|bin| {
-        let at = |field: usize| value(METRIC_NOISE_START + bin * METRIC_NOISE_FIELDS + field);
-        json!({"documents": at(0), "mean_t": ratio(at(6), at(0)), "hidden_fraction": ratio(at(5), at(2))})
-    }).collect::<Vec<_>>()));
     Value::Object(report)
 }
 
 pub(super) fn denoising_report(values: &[f64; JOINT_METRIC_WIDTH]) -> Value {
     json!({"denoising_pass": denoising_values_report(values),
-        "objective_semantics": "S2 Eq.(7) per document: w(t)(-log p(x0^{M_t} | x_t)), w(t) = 1/max(t, 1e-2), t uniform on [0,1); x0 = every gold field and END at L on exhaustive documents, the labelled facts' fields at their drawn slots and the variable c on partial documents; batch sum divided by the sum of n_d (a per-target mean over the update)",
-        "alignment_semantics": "labelled facts placed at slots and alternatives drawn from the exact all-hidden posterior of the labelled-subsequence event with absence of the known negatives (plan A1.7); exhaustive documents keep slots 0..L-1",
+        "objective_semantics": "Document mean of w(t) times the materialized clean joint NLL (including byte factors) plus w(t) times the pre-birth missing-count NLL on explicitly trusted records only, w(t)=1/max(t,1e-2). Unknown partial slots are marginalized; only trusted unmatched slots get local EMPTY targets.",
+        "alignment_semantics": "Forward survivors keep their sampled identities. Remaining distinct facts match one-to-one to remaining opened slots by detached marginal-product cost; unassigned reference counts remain visible in assignment coverage.",
         "field_components": ["R", "SS", "SE", "OS", "OE"],
-        "training_passes": "one detached all-hidden call on every document's cap (alignment and reach); with probability soft_mask_probability one detached first pass at x_t giving the top-3 soft mask; one attached pass; both on each document's canvas (H054): the fewest 32-position blocks holding the drawn placement and the next relation field, open past its edge, the cap for a partial document with known negatives",
-        "loss_by_noise_fields": ["documents", "soft_masked_documents", "target_variables", "target_nll", "weighted_nll", "hidden_variables", "noise_time"],
-        "auxiliary_semantics": "the span prior's Bernoulli likelihood of every scored interval with the gold mentions as positives (mean per interval); the same-entity linker on its own parameters; no other loss",
+        "training_passes": "Document-keyed mixture of whole-slot forward corruption and detached own-trajectory exposure. The pre-birth step selects openings from its own count law and supplies full-support detached feedback on the S1 coin. The attached content step runs only over materialized slots.",
+        "loss_by_noise_fields": ["documents", "soft_masked_documents", "target_variables", "target_nll", "weighted_nll", "supervised_positive_fields", "noise_time"],
+        "auxiliary_semantics": "The span prior trains through content likelihood only; the same-entity linker trains on its own parameters.",
         "rng_identity": "document occurrence key, logical slot, semantic field and purpose; no physical padding identity"})
 }
 
@@ -207,19 +173,16 @@ impl JointObjective {
             relation_adjoint:None}
     }
 }
-pub(super) fn triplet_slot_count(example:&ProductionExample)->usize {
-    dre_relations::triplet_head::TripletDenoiserConfig::query_count(example.tokenized.len())
-}
-pub(crate) fn triplet_plans(examples:&[ProductionExample],limits:&MicrobatchLimits)->Result<Vec<PlannedMicrobatch>,String> {
+pub(crate) fn triplet_plans(examples:&[ProductionExample],limits:&MicrobatchLimits,max_slots:usize)->Result<Vec<PlannedMicrobatch>,String> {
     let lengths=examples.iter().map(|example|example.tokenized.len()).collect::<Vec<_>>();
-    let queries=examples.iter().map(triplet_slot_count).collect::<Vec<_>>();
+    let queries=vec![max_slots;examples.len()];
     plan_query_microbatches(&lengths,&queries,limits)
 }
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn triplet_objective(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[ProductionExample],
-    physical:&PlannedMicrobatch,step:usize,rng_seed:u64,occurrence_offset:usize,pad:u32,
+    physical:&PlannedMicrobatch,max_slots:usize,max_calls:usize,step:usize,rng_seed:u64,occurrence_offset:usize,pad:u32,
     relation_inventory:&crate::model::PreparedRelationInventory,device:&Device)->Result<JointObjective,String> {
-    triplet::objective(model,config,examples,physical,step,rng_seed,occurrence_offset,pad,relation_inventory,device)
+    triplet::objective(model,config,examples,physical,max_slots,max_calls,step,rng_seed,occurrence_offset,pad,relation_inventory,device)
 }
 #[cfg(test)]
 pub(crate) mod exp004_tests {
