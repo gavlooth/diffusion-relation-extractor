@@ -8,19 +8,19 @@
     "words": "Relayed by Main: slots should come into existence during the diffusion calls, driven by how strongly the document still calls for another fact, instead of a fixed list that marks slots closed; and the owner's table of constants (remove the 256/512 slots and the 32-position blocks; diffusion steps and the soft mask's top 3 become part of the diffusion; the number created per call is learned; soft-evidence strength learned; 1,024 states, width 512, soft-mask probability 0.8, 512 tokens and 5 fields kept fixed with reasons).",
     "scope": "Design note, this entry and the CPU toy only; no Rust, no GPU."
   },
-  "claim": "GUESS: a reverse process that starts with no slots and creates them in batches from a learned, normalised law of how many facts are still missing (trained only on documents with a trusted fact list), with every created slot revisable and a one-way noise clock, ends at about the right number of facts and keeps the facts 8064's content can express, without a fixed list, stop law or canvas.",
-  "mechanism": "docs/slots_born_design.md §1 (commit 3f4bc42). Forward: each fact survives at level t with probability 1 - t (nested; S2's masking probability applied to the whole slot); a surviving fact's fields are masked with probability t / tau_i. Reverse call t -> t' = t - 1/C on a uniform one-way clock (C a cost ceiling derived from the time budget): the creation law q(m | s) = NegBin(mu, phi) from a generous MLP reading the document and the kept slots; creation: none when mu < 1/2, otherwise b ~ Bin(m, (t - t')/t), i.e. NegBin(beta mu, phi), drawn; newborns appended with every field hidden; one exact joint circuit on all slots, EMPTY an ordinary value; fields revealed with probability (t - t')/t, re-masking while t' > 0; removal: a slot with P(not EMPTY) below F*/2 (F* the expected F1 of the expected-F1-maximising list; the F1-optimal threshold, Lipton et al. 2014) is dropped from later calls and its fact can be born again; stop: creation not due and no kept slot changed its most likely values, then t -> 0 and read out. At most C calls. Training: w(t) [content NLL of present and newborn slots + 1[trusted list] (-log q(m_t | s_t))]. Partly labelled documents train content and checked negatives only; no labelling rate.",
+  "claim": "GUESS: a decoder that starts with no slots and opens them from a learned, normalised law of how many facts are still missing (trained only on documents with a trusted fact list), doubling the open slots while the law expects more, then opening by the F1 cut and refining while content still changes, with every slot revisable and a level that only decreases, ends at about the right number of facts and keeps the facts 8064's content can express, without a fixed list, stop law or canvas.",
+  "mechanism": "docs/slots_born_design.md §1, revised after the review of 3f4bc42 and toy rounds 2 and 3 (experiments/slots_born_toy/outcomes-round2.md). Forward: each fact survives at level t with probability 1 - t (nested); a surviving fact's fields are masked with probability t / tau_i. Count law: a normalised categorical q(m | s) over 0..M - |s| (M the memory ceiling), starting from H062's fitted law turned into the closed-form posterior given the slots holding facts and t, plus a zero-initialised MLP residual. One call at level t, all decisions from the first pass before any draw: cut c* = #{j >= 1 : q(m >= j) > F*/2}, opening due if c* >= 1; due and mu > n+1: open n+1 slots, t' = t (1 - (n+1)/mu); due and mu <= n+1: open c* slots, t' = t/2; not due and U >= 1/2 (U the expected number of field values a second joint draw would change): t' = t/2; not due and U < 1/2: stop (level to 0, final joint draw, readout); call C (a cost ceiling) stops. Newborns all hidden; one exact joint circuit on all slots, EMPTY an ordinary value; reveals with probability (t - t')/t for slots already present, and tau ~ U(t', t) with hidden probability t'/tau for newborns; closing is a revealed EMPTY that keeps its slot id (re-maskable), never while the relation field is hidden, never in the birth call. Training: t ~ U(0,1), forward state plus exposure states, the same opening rule from the model's own law; newborns matched one-to-one to missing facts, surplus newborns target EMPTY, the shortfall taught by -log q(m_t | s_t) on trusted lists only; w(t) = 1/max(t, 1e-2). Partly labelled documents: content and checked negatives only, no surplus newborns.",
   "contract_check": {
     "D1": "Only annotation slots are created or changed.",
-    "D2": "Every unsupplied field, EMPTY included, stays revisable until t' = 0; the 2026-11-20 completed-block exception is withdrawn.",
+    "D2": "Every unsupplied field, EMPTY included, stays revisable until the stop; a closed slot stays in the chain and can be re-masked; the 2026-11-20 completed-block exception is withdrawn.",
     "D3": "Full-distribution soft mask (the live top-3 cut, a contract defect, is removed) and soft evidence as today.",
     "D4": "Forward deletes whole slots besides masking fields; the creation term is derived from that corruption; two passes kept.",
-    "D5": "Zero slots at t = 1; births, reveals and removals on a one-way clock; zero births do not stop; the document stops only by the stop rule or at t = 0.",
-    "D6": "Same newborn state, creation order, ids and supplied fields in training and extraction; exposure to spare and duplicate slots.",
+    "D5": "Zero slots at t = 1; openings, reveals and closings on a level that only decreases; the document stops only by the stop rule or the ceiling C; calls adapt per document under C, chosen by measured gain against cost.",
+    "D6": "The same opening rule, newborn state, ids, matching and supplied fields in training and extraction; exposure to spare and duplicate slots; open gap: partly labelled documents show no surplus slots.",
     "D7": "Every slot reads every other; the document is read with no slots.",
-    "D8": "Births from the normalised law inside the transition; facts and EMPTY from the circuit.",
+    "D8": "Openings are decisions from the normalised count law inside the transition; facts and EMPTY from the circuit.",
     "D9": "First and last call paired; an unborn target fact is a miss.",
-    "D10": "Calls, births per call, memory and latency at matched budgets.",
+    "D10": "Calls, openings per call, slot-calls, spare slots, memory and latency at matched ceilings.",
     "owner_sentence": "None needed for D4 in this version: no labelling rate; partly labelled documents carry no creation loss. What is lost: creation is learned from trusted lists (Re-DocRED and the strict audits) and may transfer poorly to the partly labelled sources."
   },
   "owner_decision_required": null,
@@ -36,8 +36,15 @@
       "tier": 1,
       "kind": "offline",
       "cost_minutes": 10,
-      "command": "bun experiments/slots_born_toy/check.ts > experiments/slots_born_toy/output.txt. Exact enumeration of the creation law: (a) normalisation and the final count; (b) content-only partly labelled documents against a false 'no labelled facts remain' target; (c) transfer to an untrained source; (d) duplicates under a count-only and a content-reading law; (e) calls and births per call against the number of facts. Verdicts by the outcome rules in experiments/slots_born_toy/prereg.md, not by decide.mjs.",
+      "command": "Round 1 (script at 64e4e30): bun experiments/slots_born_toy/check.ts > experiments/slots_born_toy/output.txt. Exact enumeration of the creation law: (a) normalisation and the final count; (b) content-only partly labelled documents against a false 'no labelled facts remain' target; (c) transfer to an untrained source; (d) duplicates under a count-only and a content-reading law; (e) calls and births per call against the number of facts. Verdicts by the outcome rules in experiments/slots_born_toy/prereg.md, not by decide.mjs.",
       "purpose": "The cheapest check that the creation law and its clock are sound before any Rust."
+    },
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 2,
+      "command": "Round 2: bun experiments/slots_born_toy/check.ts > experiments/slots_born_toy/output-round2.txt; round 3: bun experiments/slots_born_toy/check.ts round3 > experiments/slots_born_toy/output-round3.txt (script restorable from git history; see outcomes-round2.md). Questions and outcome rules in prereg-round2.md (a741819) and prereg-round3.md (68da7eb), each committed before its code: the review's items 1-7 as adopted by Main, opening variants, clocks, the count law's family, transfer and duplicates.",
+      "purpose": "Check the rules adopted from the review before any Rust, and choose the opening rule and the clock."
     }
   ],
   "later_tiers": "A trained tier from a converted 8064 (stop parameters dropped, creation MLP fresh) is registered as an amendment after the toy and the Astra design review; it is not specified here.",
@@ -54,8 +61,8 @@
   },
   "decision": null,
   "review": {
-    "status": "pending",
-    "notes": "Design review by the Astra reviewer requested by Main after the note's commit."
+    "status": "revise",
+    "notes": "First review (agent://SlotsCloseAstraReview, of 3f4bc42): items 1-7 adopted by Main. Toy rounds 2 and 3 kept items 2, 3 and 7. They changed item 1: births are rounded openings, not draws, and the cut acts mainly as the low-pressure gate. They changed item 5: the clock doubles, then cuts, then halves, chosen by round 3's preregistered rule. Items 4 and 6 are untestable in the toy. Signature, guardrails and no_effect are unchanged. A second review of the revised note is pending."
   },
   "sources_read": [
     "agent://SlotsCloseAstraReview",

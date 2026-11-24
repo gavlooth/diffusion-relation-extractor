@@ -1,53 +1,128 @@
-# Slots born during the diffusion (design B) — proposed, not built, not reviewed
+# Slots born during the diffusion (design B): proposed, not built, revised after the first review
 
-Branch `slots-born` from run-hardening 3ad8346, 2026-11-24. Owner: slots come into existence during the diffusion calls, driven by how strongly the document still calls for another fact; no fixed list, no stop law, no canvas. Basis: agent://SlotsCloseAstraReview (design B and its two calculated findings accepted by Main; none of its thresholds adopted). Contract: `docs/references/soft_diffusion.md` (S1, S2, D1–D10).
+Branch `slots-born` from run-hardening 3ad8346, 2026-11-24.
 
-## 1. Forward corruption and reverse transition
+- **Owner's request:** slots come into existence during the diffusion calls, driven by how strongly the document still calls for another fact. There is no fixed list, no stop law and no canvas.
+- **Review:** this revision follows the review of 3f4bc42 (agent://SlotsCloseAstraReview). Main adopted its items 1–7; this note changes them where toy rounds 2 and 3 showed them wrong (`experiments/slots_born_toy/outcomes-round2.md`, written in "toy" below).
+- **Contract:** `docs/references/soft_diffusion.md` (S1, S2, D1–D10).
 
-A clean document is a text and a trusted set of F facts. Noise level t ∈ [0,1] (S2: continuous t, uniform in training).
+## 1. Forward corruption and the extraction rule
 
-**Forward.** Each fact i draws τ_i ~ U(0,1) and exists at level t iff t ≤ τ_i, so it survives with probability 1 − t (S2's masking probability t, applied to the whole slot) and deletion is nested in t. A surviving fact's fields are masked independently with probability t/τ_i: fully hidden at the level it appears, clean at t = 0. Slots are ordered by τ descending (the order the reverse creates them). The state s_t holds the surviving slots, n_t = |{i : τ_i ≥ t}|; the missing count is m_t = F − n_t.
+A clean document is a text and a trusted set of F facts. The noise level t lies in [0,1] (S2: continuous t, uniform in training).
 
-**Reverse, one call from t to t′ = t − 1/C** (uniform one-way clock; C is the cost ceiling in calls, derived from the time allowed per document divided by the measured time per call, reported when reached).
-1. First pass (S1, detached at training): the network reads the document and the kept slots and gives the soft mask, the content marginals and the creation law q_θ(m | s_t) = NegBin(μ_θ(s_t), φ_θ(s_t)) of the number m of facts still missing: a generous MLP on the pooled document and slot encodings feeding a normalised law with unbounded support (no maximum count).
-2. **Creation.** If the expected number missing μ_θ = E_q[m] is under one half (its rounded value is zero), nothing is created. Otherwise b | m ~ Bin(m, β) with the schedule share β = (t − t′)/t, so q(b | s_t) = NegBin(βμ_θ, φ_θ) in closed form; b is drawn (the exact reverse of the nested deletion).
-3. The b newborn slots are appended after the kept slots with every field hidden and birth level t.
-4. Second pass and circuit on all kept and newborn slots: the exact chain joint P(x | s_t, b) over every slot's five fields; EMPTY is an ordinary relation value with null endpoints. One joint draw; each hidden field of a slot with birth level τ is revealed with probability (t − t′)/t, ranked by confidence with S2 Algorithm 3's dependence deferral over the whole document. Learned re-masking may hide revealed fields while t′ > 0 (D2, D5).
-5. **Removal.** The readout lists a fact only if its probability exceeds F*/2, where F* is the expected F1 of the expected-F1-maximising list at this call. For calibrated probabilities, the F1-optimal threshold is half the optimal F1 (Lipton, Elkan and Narayanaswamy, *Optimal Thresholding of Classifiers to Maximize F1*, ECML-PKDD 2014); the project's expected-F1 readout already computes F*. A slot whose circuit probability of holding any fact, P(X_i ≠ EMPTY), is below F*/2 can never put a fact on that list, so it is dropped from later calls: not refined, not counted as a kept slot. Its fact, if still missing, raises μ and can be born again, so nothing is absorbing (D2). Newborns are rarely dropped at once, because they are born for a missing fact and their P(≠ EMPTY) is the law's, not their unsettled content's.
-6. **Document stop.** Creation is not due (μ_θ < 1/2), and no kept slot changed its most likely values at this call: the level goes to zero, every remaining field takes its value in the call's joint, and the list is read out. Otherwise the next call runs at t′.
+**Forward.**
+- Each fact i draws τ_i ~ U(0,1) and exists at level t if and only if t ≤ τ_i. A fact therefore survives with probability 1 − t (S2's masking probability t, applied to the whole slot), and deletion is nested in t.
+- A surviving fact's fields are masked independently with probability t/τ_i.
+- The state s_t holds the surviving slots. The missing count is m_t = F − |s_t|.
 
-q(b | s) · P(x | s, b) sums to one, so each call is an exact, normalised probability.
+**The missing-count law q_θ(m | s_t)** (review item 7):
+- It is a normalised categorical over m = 0, …, M − |s_t|, where M is the memory ceiling, so it can never ask for slots that do not fit.
+- It starts from H062's fitted law (a negative binomial prior of F from source, language and byte length), turned into the exact posterior of m given the slots holding facts and the level t (the toy's closed form). A generous MLP on the pooled document and slot encodings adds a zero-initialised residual to its logits.
+- Notation: n̂ is the rounded expected number of slots holding a fact, Σ_i P(X_i ≠ EMPTY) from the first pass; μ = E_q[m]; q(m ≥ j) are the tail sums.
+- Toy: even the tightest negative binomial with the right mean loses 1.7–2.2 facts per document that an exact count law keeps.
 
-**Termination.** The clock only moves one way and each call lowers t by 1/C, so a document ends after at most C calls; the stop rule only ends it earlier. Re-masking and drop-then-recreate cycles happen inside that limit; at t′ = 0 everything is revealed. The 2,531-call run had no such clock: re-masking reopened blocks without a level that only moves one way. Calls on low-pressure documents: once μ < 1/2 and the kept slots stop changing, the document ends at that call. A slot that cannot reach the list stops costing calls when it is dropped. Toy (e) and (f) count calls and slot-calls against the number of facts.
+**One call at level t.** Each step's decisions are made before any draw.
+1. **First pass** (S1, detached in training). It gives the soft mask, the content marginals, q_θ, and the content change U. U is the expected number of field values a second joint draw would change, Σ_f (1 − Σ_v p_f(v)²), taken over the unsupplied fields and read from the full distributions.
+2. **Opening cut** (item 1). c\* is the number of j ≥ 1 with q(m ≥ j) > F\*/2, where F\* is the expected F1 of the list that maximises expected F1. F\*/2 is the F1-optimal threshold for calibrated probabilities (Lipton, Elkan and Narayanaswamy, ECML-PKDD 2014). Opening is due if c\* ≥ 1.
+3. **Openings and the next level** (item 5):
+   - Due, and μ > n̂ + 1: open n̂ + 1 slots and set t′ = t·(1 − (n̂ + 1)/μ). This is the level at which the law's expected births βμ, with β = (t − t′)/t the exact share under nested deletion, equal the number opened.
+   - Due, and μ ≤ n̂ + 1 (the last opening): open c\* slots and set t′ = t/2.
+   - Not due, and U ≥ 1/2: open nothing; set t′ = t/2.
+   - Not due, and U < 1/2: **stop.** The level goes to 0, every remaining field takes its value in this call's joint draw, and the list is read out.
+   - At call C, stop as well, after opening c\* if due. C is a cost ceiling, chosen by measured gain against cost (D5, D10) and reported when hit. It sets no rate.
+4. **Newborns** are appended after the kept slots, with every field hidden, a stable ID equal to the creation rank, and birth level t.
+5. **Second pass and circuit** over all slots: the exact chain joint. EMPTY is an ordinary relation value with null endpoints. One joint draw is made:
+   - a hidden field of a slot that existed before this call is revealed with probability (t − t′)/t;
+   - a newborn's field draws τ ~ U(t′, t) and stays hidden with probability t′/τ (item 2; the forward rate). Toy: this gives ln 2 at level 0.5 on every grid, against 0.653 for the previous rule;
+   - reveals are ranked by confidence with S2 Algorithm 3's dependence deferral, and learned re-masking may act while t′ > 0 (D2, D5).
+6. **Closing** (item 3). A slot closes when its relation field is revealed as EMPTY. It keeps its ID and stays in the chain, so a later re-mask can reopen it (D2). No slot is closed while its relation field is hidden, and no slot is closed in the call that created it.
 
-**Three mechanisms for the closing side, one kept.** (i) This formula from the missing-count law (kept). (ii) A diffused count of slots to open: a document-level count field, denoised. It carries the same information as μ, at the cost of one more variable and loss. (iii) A separate stop MLP: it says when to stop but not how many to create, so a creation rule is still needed beside it. It is also a second decision outside the circuit's transition (D8). Toy (f) compares them by facts lost and calls spent.
+**Why the openings are rounded, not drawn.**
+- Drawing the number of births from the law at each call, as the exact reverse would, samples the document's count from the law. A short draw at any call cannot be corrected later; the review's weak point 1 holds at every call, not only the last.
+- Toy, E documents, with a law of H062-like spread centred on the truth: drawn births lose 5.7–6.0 of 27.6 facts; opening the expected share loses 0.0–1.8.
+- The decoding temperature must not touch the count. The most likely value of a wide birth law is near zero, and documents starve: 10–25 facts lost.
+- The cut at the last opening (item 1) matters less than the review expected: against drawing at that call it changes the facts lost by −0.05 to +0.16. Where it helps is low pressure. On documents with P(at least one fact) = 0.39, the earlier "expected missing under 1/2" gate lost 0.485 facts by stopping at once with an empty list; the cut loses 0.099.
 
-**Training (one document, one sampled t, adjacent t′ ~ U(0,t)).** State s_t from the forward process, plus hidden slots for the facts with t′ ≤ τ_i < t (the newborns the reverse step would add); S1's two passes.
-- Loss = w(t)·[ −log P(clean fields of every present and newborn slot | s_t) + 1[trusted list] · (−log q_θ(m_t | s_t)) ], with w(t) = 1/max(t, 10⁻²) (S2 Eq. (7), Table 5). The missing count is part of the clean document given s_t, so it takes the same weight.
-- Exposure (D6): self-conditioned states with spare or duplicate slots. Slots are matched one-to-one to facts (today's matching); an unmatched slot's target is EMPTY, and m counts the facts with no matched slot. Replacement then means "spare slot to EMPTY plus a birth", never "spare slot counted as coverage".
+**Termination and cost.**
+- The level only decreases, and C bounds the calls.
+- Toy (the kept clock, F known): F = 0 takes 1 call; F = 1, 2; F = 3, 3; F = 28, 6; F = 202, 9. The uniform clock took 12 in every case, and round 1's rules 7.4 for F = 1.
+- The ceiling was reached on 0.7% of documents with the reading law, and on none otherwise.
+- Price: slots that find no fact stay as revealed EMPTY. That is 8–12 per E document when the law is unsure, and slot-calls 19–42% above the uniform clock's; slot-calls are 47% below when the count is known.
 
-**Supervision of "none missing".** Only documents with a trusted list carry the creation loss: Re-DocRED by project convention, and the strict audits of REDFM/SREDFM as reference lists, with their evaluation halves kept out of fitting. Ordinary partly labelled documents train content and checked negatives only, with no creation loss in either direction (the review: "no labelled facts remain" is false on 111 of 115 audited documents). No labelling rate, so no D4 owner sentence is needed. What is lost: creation is learned mostly from Re-DocRED and may transfer poorly to the partly labelled sources (toy (c) sizes this).
+**Clocks compared, one kept** (toy rounds 2 and 3; each round's rule written before it ran):
 
-## 2. Exact per call, trajectories across calls
+| Clock | Facts lost (reading law) | Calls | Slot-calls | Weakness |
+|---|---|---|---|---|
+| Uniform, t′ = t − 1/C | 1.77 | 12 | 176 | C sets the rates and every document takes 12 calls |
+| Halving | 1.00 | 6.5 | 165 | no last opening, so the cut never opens anything |
+| Doubling to the end | 0.002 | 5.0 | 62 | 30% of facts are born at the call that ends the document (one joint draw); with duplicates, coverage is 0.85–0.90 |
+| **Doubling, then halving (kept)** | **0.000** | 8.7 | 209 | spare EMPTY slots |
 
-Exact at each call: q(b | s), the circuit's joint, every conditional and leave-one-out on the realised slots, and the training loss. Needs trajectories: the law of the final list across adaptive calls, fact frequencies over trajectories (as today), and expected F1.
+- With the prior-only law the kept clock loses 2.2 facts, against 8.2 for the uniform clock.
+- No fact is born at the ending call, and coverage is 1.000 with duplicates.
+- Its two factors, doubling and halving, are chosen, not derived. They were compared only with each other and with the uniform clock.
+
+**The closing side.**
+- Kept: (i), the formula from the missing-count law.
+- Rejected: (ii), a diffused count of slots, carries the same information as (i) and adds a variable at no gain. (iii), a separate stop MLP, still needs a creation rule beside it, is a second decision outside the circuit (D8), and lost more facts in round 1.
+
+**Training** (D6: the same rule as extraction; item 6).
+- One document, t ~ U(0,1), and the state s_t from the forward process, plus exposure states with spare and duplicate slots. Then the first pass.
+- The next level t′ and the number of newborns follow step 3's rule from the model's own law. Neither the true count nor t′ ~ U(0,t) sets them.
+- Newborns are matched one-to-one to missing facts by today's matching (item 4). Hidden slots are interchangeable, so the loss carries no log k! term.
+- Surplus newborns take the target EMPTY. The shortfall stays missing and is taught through the count term.
+- Loss = w(t)·[ −log P(clean fields of every slot | s_t, newborns) + 1[trusted list]·(−log q_θ(m_t | s_t)) ], with w(t) = 1/max(t, 10⁻²) (S2 Eq. (7), Table 5).
+
+**Supervision of "none missing".**
+- Only documents with a trusted list carry the count term: Re-DocRED by project convention, and the strict audits of REDFM/SREDFM, with their evaluation halves kept out of fitting.
+- Partly labelled documents train content and checked negatives only. Their newborns in training are their missing labelled facts, with no surplus: a surplus slot might hold an unlabelled true fact, and EMPTY would then be a false target.
+- No labelling rate is used, so no D4 owner sentence is needed.
+- **Open D6 gap:** these documents never show the content model surplus slots. Target-free hidden slots, summed out by the circuit, would close the gap. The toy cannot test whether creation needs them, so they are left out.
+- Toy: E's law on partly labelled documents loses 0.6–1.2 facts against 3.2–4.2 for their own prior-only law, and makes 2.5–2.7 times the spare slots.
+
+**Open, not redesigned now:**
+- temperature 0.1 for content;
+- F\* estimated from four trajectories in steps of 0.25;
+- the review's 60–110 s per update, an inference from H054's phases, not a measurement.
+
+## 2. What is exact
+
+**Exact:**
+- in training: the forward state, the count term, and the loss;
+- at each call: the circuit's joint over the slots present, with every conditional and leave-one-out.
+
+**Not exact:** extraction is a decoder of the forward process, not a sampler of it. The rounded openings, the cut, closing and the stop are decisions taken from normalised laws, not reverse steps. The law of the final list is therefore not the model's normalised law of documents, and expected F1 and fact frequencies come from trajectories (as today). The plain reverse remains exact (toy: final count equal to the prior within 2.6e-13 on the halving grid; Monte Carlo agreement for the doubling clock) and is kept as the reference sampler.
 
 ## 3. Newborn state, identity, placement
 
-A newborn has all five fields hidden (E_MASK input, λ = 0), birth level t, and a stable logical ID = creation rank. Chain order = creation order. Within one birth batch the facts are unknown, so there is no source order among them. Training orders slots by τ (the same order), so adjacency in the chain no longer means adjacent in source order. Duplicate avoidance rests on slots reading each other (D7) and on the creation law reading contents (toy (d)). The slot position input (`source_query_position`, triplet_head.rs:248) reads creation rank; its 8064 weights do not carry meaning for this.
+**State and identity.** A newborn has all five fields hidden (E_MASK input, λ = 0), a birth level t, and a stable ID equal to its creation rank. Chain order is creation order.
+
+**Order inside one batch.** The order inside a batch is learned through the one-to-one matching:
+- in training, present slots appear in τ order, which is random with respect to content, so the model meets any order;
+- source order inside a batch was rejected because training cannot reproduce extraction's batch boundaries for slots already present.
+
+**Duplicates.** Avoiding duplicates rests on slots reading each other (D7) and on the count law reading contents. Toy: with 30% duplicate newborns, the kept clock re-creates the lost facts, and coverage is 1.000.
+
+**Position input.** `source_query_position` (triplet_head.rs:248) reads the creation rank. Its 8064 weights carry no meaning for this.
 
 ## 4. D1–D10
 
-- **D1** Only annotation slots are created or changed; text and token ids are fixed.
-- **D2** Every unsupplied field, EMPTY included, stays revisable until t′ = 0; supplied fields are fixed. The 2026-11-20 completed-block exception is withdrawn (no blocks).
-- **D3** The soft state is the input with the full distribution (the top-3 cut is removed, §6), and conditions the circuit as soft evidence; "no slot" is different from a hidden field.
-- **D4** The forward process deletes whole slots besides masking fields; training denoises corrupted states (two passes) with the creation term derived from the corruption.
-- **D5** Start with zero slots at t = 1; births, reveals and removals on a one-way clock; a call with zero births does not stop the document; it stops only by the rule in §1 step 6 or at t = 0.
-- **D6** The same newborn state, order, IDs and supplied-field handling in training and extraction; exposure to spare and duplicate slots is measured.
-- **D7** Every existing slot reads the others; the document is read even with no slots.
-- **D8** Births come from the normalised law inside the transition; facts and EMPTY come from the circuit. No separate scorer.
-- **D9** First and last call are paired on the same documents. A target fact that never got a slot counts as missed. Coverage per birth is reported separately from content likelihood.
-- **D10** Calls, births per call, recomputation, alignment, memory and tail latency are reported at matched budgets.
+- **D1** Only annotation slots are created or changed; the text and token ids are fixed.
+- **D2**
+  - Every unsupplied field, EMPTY included, stays revisable until the stop, and supplied fields are fixed.
+  - A closed slot stays in the chain and can be re-masked.
+  - The 2026-11-20 completed-block exception is withdrawn (there are no blocks).
+- **D3** The soft state is the input, with the full distribution (the top-3 cut is removed, §6), and it conditions the circuit as soft evidence. "No slot" is different from a hidden field.
+- **D4** The forward process deletes whole slots as well as masking fields. Training denoises corrupted states (two passes), with the count term derived from the corruption.
+- **D5**
+  - Start with zero slots at t = 1. Openings, reveals and closings run on a level that only decreases.
+  - A document stops only by §1 step 3.
+  - The number of calls adapts per document under a ceiling C, which is chosen by measured gain against cost.
+- **D6** Training and extraction share the same opening rule, newborn state, IDs, matching and supplied-field handling. Exposure to spare and duplicate slots is measured. Open gap: partly labelled documents show no surplus slots (§1).
+- **D7** Every slot reads the others, and the document is read even with no slots.
+- **D8** Openings are decisions from the normalised count law inside the transition. Facts and EMPTY come from the circuit, with no separate scorer.
+- **D9** The first and last calls are paired on the same documents. A target fact that never got a slot counts as missed. Coverage per opened slot is reported separately from content likelihood.
+- **D10** Calls, openings per call, slot-calls, spare slots, recomputation, alignment, memory and tail latency are reported at matched ceilings.
 
 ## 5. Deleted, and what of 8064 is kept
 
@@ -58,9 +133,13 @@ A newborn has all five fields hidden (E_MASK input, λ = 0), birth level t, and 
 - dense readout and END-at-L targets (extract.rs:250, 324, 534–541; field_state.rs:348–379; production_triplet.rs:295–315, 411–435, 466–494);
 - `SOFT_MASK_TOP_K` and `top_mass`;
 - the stopping-time count readers (src/bin/count_score.rs, src/eval/count_score.rs, src/extract/count_score.rs);
-- the subsequence alignment with gap exclusion where a trusted list now places facts by τ order.
+- the subsequence alignment with gap exclusion, where a trusted list's newborns are now placed by one-to-one matching.
 
-**Kept from 8064:** encoder, relation and pointer heads, byte distributions, chain ρ and W with the leaf projections, transition gate head, graph mixer, soft-mask scalars, κ. **Dropped:** s(z), s₀ and the gate head's stop outputs, and pending circuit momentum for stop flows (not applied to the new objective). **New:** the creation MLP, from a fresh initialisation. The model is read before update one.
+**Kept from 8064:** the encoder, relation and pointer heads, byte distributions, chain ρ and W with the leaf projections, the transition gate head, the graph mixer, the soft-mask scalars and κ.
+
+**Dropped:** s(z), s₀ and the gate head's stop outputs, and the pending circuit momentum for stop flows (not applied to the new objective).
+
+**New:** the count law: H062's fitted law in closed form, plus the MLP residual initialised at zero. The model is read before update one.
 
 ## 6. Constants: verdicts (REMOVE / PART OF THE DIFFUSION / LEARNED / KEEP FIXED)
 
@@ -68,9 +147,9 @@ A newborn has all five fields hidden (E_MASK input, λ = 0), birth level t, and 
 |---|---|
 | 256/512 slots per document (`query_count`, triplet_head.rs:57) | REMOVE. Slots are created by fact pressure. Only a memory safety ceiling remains, derived from device memory and reported when hit; it is never a model quantity. |
 | 32 positions per block, 40 blocks (`BLOCK_POSITIONS`, plan.rs:43) | REMOVE. Nothing replaces them. |
-| 12 diffusion calls (`TRIPLET_STEPS`, triplet_head.rs:23); 8 calls per block (`block_steps`, config.rs:162) | PART OF THE DIFFUSION. A document stops when creation is not due and its kept slots stopped changing (§1 step 6). The cost ceiling C remains. |
+| 12 diffusion calls (`TRIPLET_STEPS`, triplet_head.rs:23); 8 calls per block (`block_steps`, config.rs:162) | PART OF THE DIFFUSION. The calls adapt per document (§1 step 3): 1 call for F = 0, 2 for F = 1, 9 for F = 202 in the toy. The cost ceiling C remains, and sets no rate. |
 | top 3 values in the soft mask (`SOFT_MASK_TOP_K`, triplet_head.rs:26) | PART OF THE DIFFUSION: the full distribution. **Contract defect:** the live path uses it. Training's first pass: production_triplet.rs:504 → `TripletStep::soft_mask` (triplet_head.rs:463) → `top_mass` (triplet_head.rs:358–363). Extraction: field_state.rs:408 and 412. Read at triplet_head.rs:228. soft_diffusion.md:41 requires the full legal support. |
-| how many slots to create per call | LEARNED: q_θ(m \| s) in the circuit's transition, §1. |
+| how many slots to open per call | LEARNED through q_θ(m \| s) (§1); the opening rule (n̂ + 1 while μ > n̂ + 1, then the cut) is a decision from that law. |
 | soft-evidence strength κ (triplet_head.rs:75, 116) | LEARNED already: one value per field type (relation, endpoint). |
 | 1,024 chain states (triplet_head.rs:36) | KEEP FIXED: S2 A.1. |
 | width 512 (triplet_head.rs:31, graph and span prior 512) | KEEP FIXED: the 8064 architecture, whose weights are kept. |
@@ -82,11 +161,13 @@ A newborn has all five fields hidden (E_MASK input, λ = 0), birth level t, and 
 | inverse-mask floor 10⁻² (production_triplet.rs:44); Eq. (9) steps, accumulation, momentum 0.9, gate lr 10⁻³ (config.rs:24–36) | KEEP FIXED: S2 Table 5 and Anemone. |
 | network lr 2·10⁻⁴, warm-up 100, final fraction 0.1, weight decay 0.05, β, ε, clip 1.0; soft-mask lr 10⁻² (config.rs:93–104) | KEEP FIXED: lr from S2 Table 5; the rest inherited and recorded as such (plan §A3). |
 | initial soft-mask scalars (triplet_head.rs:55) | KEEP FIXED as starting values: S1 App. B.2's rule; learned after. |
-| decoding temperature 0.1, readout trajectories 4, dependence threshold 0.05 (config.rs:155–168) | KEEP FIXED until set from a checkpoint by their stated rules (AGENTS.md placeholders; τ is S2 Algorithm 3's). |
+| decoding temperature 0.1, readout trajectories 4, dependence threshold 0.05 (config.rs:155–168) | KEEP FIXED until set from a checkpoint by their stated rules (AGENTS.md placeholders; the threshold is S2 Algorithm 3's). The temperature applies to content only, never to the count (toy: 10–25 facts lost). |
 | span prior width 28 (config.rs:187) | KEEP FIXED pending the owner's rule (plan §A3). |
 | source mix 0.35/0.20/0.20/0.15/0.10 (production_data.rs:28) | KEEP FIXED. No derivation is recorded; it decides how much trusted-list supervision creation gets, so it is flagged for a stated rule. |
 | distance buckets 14, same-entity features | KEEP FIXED: feature definitions of the kept linker. |
 | constraint solver limits 10 / 65,536 (config.rs:147–149); memory reserve, skips per step 3; chunk sizes | KEEP FIXED: cost or safety ceilings, or batching; not model quantities; reported when hit. |
 | `mean_facts` (triplet_head.rs:43) | REMOVE with the stop. |
-| new: cost ceiling C; memory ceiling | Derived from the time and memory budgets; reported when hit. |
-| new: one half in "expected number missing under one half"; F*/2 removal cut | Derived: the first is rounding the expected count to zero; the second is the F1-optimal threshold (Lipton et al. 2014) for the expected-F1 readout. |
+| new: cost ceiling C; memory ceiling M | Chosen by measured gain against cost (C) and from device memory (M); reported when hit. M bounds the count law's support. |
+| new: F\*/2 opening cut | Derived for listing: the F1-optimal threshold (Lipton et al. 2014) for the expected-F1 readout. Used for opening, it assumes the count law knows as much about a newborn as the circuit will; where the circuit knows more, opening lower would pay. Left open. |
+| new: doubling (open n̂ + 1) and halving (t′ = t/2) | CHOSEN, not derived. They were compared with the uniform clock and with each other (§1). |
+| new: one half in "U < 1/2" | Rounding the expected number of changed values to zero, as for the cut; adopted from the review. |

@@ -1,0 +1,152 @@
+== (g) Hidden share at level 0.5 of a fact present there ==
+  forward: ln 2 = 0.693147180560
+  uniform C = 12   old rule 0.653210678211, tau-draw 0.693147180560, |tau-draw - ln 2| 0.0e+0 -> item 2 holds
+  uniform C = 48   old rule 0.682838997311, tau-draw 0.693147180560, |tau-draw - ln 2| 3.3e-16 -> item 2 holds
+  halving          old rule 0.500000000000, tau-draw 0.693147180560, |tau-draw - ln 2| 0.0e+0 -> item 2 holds
+
+== (a) Exactness under the new clocks (plain reverse: draws everywhere, final call b ~ q, no cut, no stop) ==
+(a1) halving grid, C = 12, exact sums: mass 0.999999999999473, total variation to the prior 2.63e-13 -> PASS
+(a1') K2, Monte Carlo 50000 documents: final-count mean 27.763 (SE 0.075) against 27.800; total variation 0.0160, largest of 20 direct-draw replicates 0.0188; calls 5.64 -> PASS
+
+== (h) Low pressure: documents from Poisson(0.49), law = that prior ==
+  P(at least one fact) 0.387, mean 0.490
+  OLD (round 1)                      lost 0.485 (SE 0.007), covered 0.00, spare 0.00, calls 1.00, slot-calls 0.0, born at a final call 0.000, ceiling 0.000
+  O1, K1/2                           lost 0.398 (SE 0.007), covered 0.09, spare 0.15, calls 2.00, slot-calls 0.5, born at a final call 0.000, ceiling 0.000, lost minus reference -0.086 (paired SE 0.003)
+  O1, K2                             lost 0.099 (SE 0.003), covered 0.39, spare 0.61, calls 1.00, slot-calls 1.0, born at a final call 1.000, ceiling 0.000, lost minus reference -0.386 (paired SE 0.005)
+  -> item 1 holds here (O1 loses fewer facts than OLD)
+
+== (f) Opening variants, clock K1/2, C = 12, E documents ==
+ belief: prior-only
+  O1 (cut at the final call)         lost 9.223 (SE 0.142), covered 18.41, spare 6.33, calls 6.19, slot-calls 141.7, born at a final call 0.000, ceiling 0.000
+  O2 (final call drawn)              lost 9.223 (SE 0.142), covered 18.41, spare 6.33, calls 6.19, slot-calls 141.7, born at a final call 0.000, ceiling 0.000, lost minus reference 0.000 (paired SE 0.000)
+  O3 (rounded mean between)          lost 6.765 (SE 0.121), covered 20.87, spare 4.79, calls 6.52, slot-calls 148.7, born at a final call 0.000, ceiling 0.000, lost minus reference -2.458 (paired SE 0.087)
+  OLD (round 1, uniform clock)       lost 8.984 (SE 0.141), covered 18.65, spare 6.05, calls 12.00, slot-calls 147.5, born at a final call 0.044, ceiling 0.000, lost minus reference -0.239 (paired SE 0.086)
+ belief: reading
+  O1 (cut at the final call)         lost 6.004 (SE 0.085), covered 21.63, spare 4.67, calls 6.23, slot-calls 161.0, born at a final call 0.000, ceiling 0.000
+  O2 (final call drawn)              lost 6.004 (SE 0.085), covered 21.63, spare 4.67, calls 6.23, slot-calls 161.0, born at a final call 0.000, ceiling 0.000, lost minus reference 0.000 (paired SE 0.000)
+  O3 (rounded mean between)          lost 1.001 (SE 0.001), covered 26.64, spare 0.00, calls 6.50, slot-calls 164.7, born at a final call 0.000, ceiling 0.000, lost minus reference -5.003 (paired SE 0.085)
+  OLD (round 1, uniform clock)       lost 5.739 (SE 0.085), covered 21.90, spare 4.81, calls 11.96, slot-calls 167.4, born at a final call 0.041, ceiling 0.000, lost minus reference -0.265 (paired SE 0.082)
+  -> kept: O3; item 1's cut at the last call WRONG (drawing loses no more)
+
+== (k) Clocks under O1, ceiling C = 12 ==
+ E documents, reading belief:
+  K1 uniform (reference)             lost 5.825 (SE 0.085), covered 22.16, spare 4.66, calls 11.95, slot-calls 179.5, born at a final call 0.039, ceiling 0.000
+  K1/2 halving                       lost 6.139 (SE 0.088), covered 21.84, spare 4.64, calls 6.25, slot-calls 161.9, born at a final call 0.000, ceiling 0.000, lost minus reference 0.315 (paired SE 0.084)
+  K2 doubling                        lost 5.689 (SE 0.085), covered 22.29, spare 5.22, calls 5.42, slot-calls 63.0, born at a final call 0.196, ceiling 0.000, lost minus reference -0.135 (paired SE 0.085)
+  OLD (round 1)                      lost 5.780 (SE 0.085), covered 22.20, spare 4.74, calls 11.96, slot-calls 169.0, born at a final call 0.041, ceiling 0.000, lost minus reference -0.045 (paired SE 0.010)
+  qualifying: none -> kept: K1 (item 5 WRONG for this toy)
+ F known (exact law), 2,000 documents each: calls, slot-calls, born at a final call, ceiling hits, lost
+  F =   0 | K1: 1.00 0.0 0.00 0.00 0.00    | K1/2: 1.00 0.0 0.00 0.00 0.00    | K2: 1.00 0.0 0.00 0.00 0.00    | OLD: 1.00 0.0
+  F =   1 | K1: 7.43 1.9 0.09 0.00 0.00    | K1/2: 3.01 2.0 0.00 0.00 0.00    | K2: 1.00 1.0 1.00 0.00 0.00    | OLD: 7.43 1.9
+  F =   2 | K1: 9.39 7.7 0.08 0.00 0.00    | K1/2: 3.65 5.3 0.00 0.00 0.00    | K2: 2.33 3.3 0.34 0.00 0.00    | OLD: 9.39 7.7
+  F =   3 | K1: 10.35 14.3 0.08 0.00 0.00  | K1/2: 4.15 9.5 0.00 0.00 0.00    | K2: 2.42 4.4 0.53 0.00 0.00    | OLD: 10.35 14.3
+  F =   5 | K1: 11.13 28.1 0.08 0.00 0.00  | K1/2: 4.85 19.2 0.00 0.00 0.00   | K2: 3.14 8.4 0.44 0.00 0.00    | OLD: 11.13 28.1
+  F =  28 | K1: 11.99 181.9 0.08 0.00 0.00 | K1/2: 7.14 171.6 0.00 0.01 0.00  | K2: 5.77 63.7 0.28 0.00 0.00   | OLD: 11.99 181.9
+  F = 100 | K1: 12.00 650.1 0.08 0.00 0.00 | K1/2: 8.81 781.8 0.00 0.05 0.00  | K2: 7.57 236.6 0.29 0.00 0.00  | OLD: 12.00 650.1
+  F = 202 | K1: 12.00 1313.2 0.08 0.00 0.00 | K1/2: 9.83 1784.4 0.00 0.09 0.00 | K2: 8.59 483.9 0.28 0.01 0.00  | OLD: 12.00 1313.2
+
+== (n) Exact count law against Poisson(F), the tightest negative binomial with the right mean; E documents, O1 ==
+  Khalf exact law                    lost 0.000 (SE 0.000), covered 27.97, spare 0.00, calls 6.86, slot-calls 179.2, born at a final call 0.001, ceiling 0.015
+  Khalf Poisson(F) law               lost 2.176 (SE 0.031), covered 25.79, spare 1.78, calls 6.59, slot-calls 171.6, born at a final call 0.000, ceiling 0.000, lost minus reference 2.176 (paired SE 0.031)
+  -> item 7 holds (the negative binomial family loses facts the exact law keeps) (Khalf); spare 1.78
+  K2 exact law                       lost 0.000 (SE 0.000), covered 27.97, spare 0.00, calls 5.42, slot-calls 63.1, born at a final call 0.293, ceiling 0.001
+  K2 Poisson(F) law                  lost 1.679 (SE 0.027), covered 26.29, spare 1.65, calls 5.42, slot-calls 62.5, born at a final call 0.269, ceiling 0.001, lost minus reference 1.679 (paired SE 0.027)
+  -> item 7 holds (the negative binomial family loses facts the exact law keeps) (K2); spare 1.65
+
+== (c) Transfer: the E-trained law on P documents, and P's own law (prior-only laws), O1 ==
+ P size 3, Khalf:
+  P's own law                        lost 7.089 (SE 0.109), covered 13.13, spare 4.69, calls 5.78, slot-calls 94.9, born at a final call 0.000, ceiling 0.000
+  E's law on P                       lost 4.953 (SE 0.095), covered 15.26, spare 8.29, calls 5.99, slot-calls 130.3, born at a final call 0.000, ceiling 0.000, lost minus reference -2.135 (paired SE 0.041)
+ P size 3, K2:
+  P's own law                        lost 6.752 (SE 0.106), covered 13.46, spare 5.05, calls 5.28, slot-calls 43.8, born at a final call 0.176, ceiling 0.000
+  E's law on P                       lost 4.572 (SE 0.091), covered 15.64, spare 8.78, calls 5.68, slot-calls 57.4, born at a final call 0.166, ceiling 0.000, lost minus reference -2.181 (paired SE 0.075)
+ P size 1.9, Khalf:
+  P's own law                        lost 8.453 (SE 0.135), covered 11.78, spare 5.32, calls 5.49, slot-calls 89.6, born at a final call 0.000, ceiling 0.000
+  E's law on P                       lost 5.678 (SE 0.116), covered 14.56, spare 8.57, calls 5.90, slot-calls 126.8, born at a final call 0.000, ceiling 0.000, lost minus reference -2.775 (paired SE 0.044)
+ P size 1.9, K2:
+  P's own law                        lost 8.126 (SE 0.133), covered 12.11, spare 5.43, calls 5.18, slot-calls 42.6, born at a final call 0.169, ceiling 0.000
+  E's law on P                       lost 5.301 (SE 0.111), covered 14.93, spare 8.74, calls 5.74, slot-calls 56.5, born at a final call 0.172, ceiling 0.000, lost minus reference -2.824 (paired SE 0.082)
+
+== (d) Duplicates, O1, laws knowing F: L1 counts kept slots, L2 counts distinct facts; 4,000 documents per cell ==
+  clock  F  d    C | L1: coverage births/F calls ceiling | L2: coverage (SE) births/F calls ceiling
+  Khalf  5 0.0 12 | 1.000 1.000 4.80 0.00            | 1.000 (0.000) 1.000 4.80 0.00
+  Khalf  5 0.0 24 | 1.000 1.000 4.80 0.00            | 1.000 (0.000) 1.000 4.80 0.00
+  Khalf  5 0.0 48 | 1.000 1.000 4.80 0.00            | 1.000 (0.000) 1.000 4.80 0.00
+  Khalf  5 0.1 12 | 0.998 1.052 5.54 0.02            | 1.000 (0.000) 1.053 5.27 0.01
+  Khalf  5 0.1 24 | 1.000 1.053 5.60 0.00            | 1.000 (0.000) 1.053 5.30 0.00
+  Khalf  5 0.1 48 | 1.000 1.053 5.60 0.00            | 1.000 (0.000) 1.053 5.30 0.00
+  Khalf  5 0.3 12 | 0.984 1.183 7.14 0.13            | 0.998 (0.000) 1.203 6.40 0.05
+  Khalf  5 0.3 24 | 1.000 1.203 7.69 0.01            | 1.000 (0.000) 1.206 6.53 0.00
+  Khalf  5 0.3 48 | 1.000 1.204 7.72 0.00            | 1.000 (0.000) 1.206 6.53 0.00
+  Khalf 20 0.0 12 | 1.000 1.000 6.64 0.01            | 1.000 (0.000) 1.000 6.64 0.01
+  Khalf 20 0.0 24 | 1.000 1.000 6.66 0.00            | 1.000 (0.000) 1.000 6.66 0.00
+  Khalf 20 0.0 48 | 1.000 1.000 6.66 0.00            | 1.000 (0.000) 1.000 6.66 0.00
+  Khalf 20 0.1 12 | 0.998 1.054 8.26 0.10            | 1.000 (0.000) 1.056 7.62 0.03
+  Khalf 20 0.1 24 | 1.000 1.055 8.53 0.00            | 1.000 (0.000) 1.056 7.70 0.00
+  Khalf 20 0.1 48 | 1.000 1.055 8.53 0.00            | 1.000 (0.000) 1.056 7.70 0.00
+  Khalf 20 0.3 12 | 0.983 1.193 10.64 0.48           | 0.998 (0.000) 1.212 9.42 0.18
+  Khalf 20 0.3 24 | 0.999 1.216 12.89 0.03           | 1.000 (0.000) 1.215 9.96 0.00
+  Khalf 20 0.3 48 | 1.000 1.217 13.02 0.00           | 1.000 (0.000) 1.215 9.97 0.00
+  K2     5 0.0 12 | 1.000 1.000 3.16 0.00            | 1.000 (0.000) 1.000 3.16 0.00
+  K2     5 0.0 24 | 1.000 1.000 3.16 0.00            | 1.000 (0.000) 1.000 3.16 0.00
+  K2     5 0.0 48 | 1.000 1.000 3.16 0.00            | 1.000 (0.000) 1.000 3.16 0.00
+  K2     5 0.1 12 | 0.932 1.003 3.18 0.00            | 0.954 (0.001) 1.026 3.18 0.00
+  K2     5 0.1 24 | 0.932 1.003 3.18 0.00            | 0.954 (0.001) 1.026 3.18 0.00
+  K2     5 0.1 48 | 0.932 1.003 3.18 0.00            | 0.954 (0.001) 1.026 3.18 0.00
+  K2     5 0.3 12 | 0.789 1.007 3.21 0.00            | 0.849 (0.002) 1.091 3.26 0.00
+  K2     5 0.3 24 | 0.789 1.007 3.21 0.00            | 0.849 (0.002) 1.091 3.26 0.00
+  K2     5 0.3 48 | 0.789 1.007 3.21 0.00            | 0.849 (0.002) 1.091 3.26 0.00
+  K2    20 0.0 12 | 1.000 1.000 5.28 0.00            | 1.000 (0.000) 1.000 5.28 0.00
+  K2    20 0.0 24 | 1.000 1.000 5.28 0.00            | 1.000 (0.000) 1.000 5.28 0.00
+  K2    20 0.0 48 | 1.000 1.000 5.28 0.00            | 1.000 (0.000) 1.000 5.28 0.00
+  K2    20 0.1 12 | 0.921 1.016 5.35 0.00            | 0.969 (0.001) 1.070 5.48 0.00
+  K2    20 0.1 24 | 0.921 1.016 5.35 0.00            | 0.969 (0.001) 1.070 5.48 0.00
+  K2    20 0.1 48 | 0.921 1.016 5.35 0.00            | 0.969 (0.001) 1.070 5.48 0.00
+  K2    20 0.3 12 | 0.758 1.047 5.38 0.00            | 0.896 (0.001) 1.246 6.00 0.00
+  K2    20 0.3 24 | 0.758 1.047 5.38 0.00            | 0.896 (0.001) 1.247 6.00 0.00
+  K2    20 0.3 48 | 0.758 1.047 5.38 0.00            | 0.896 (0.001) 1.247 6.00 0.00
+  -> L2 below L1: never; loop rule: loop? K2 F=20 d=0.3: births/F 1.246 -> 1.247 with coverage 0.896 -> 0.896; reading contents adds coverage somewhere
+
+== (r) Added after the first run, report only: opening variants where a final call opens slots, and births at temperature 0.1 ==
+ belief prior-only, clock K1:
+  O1                                 lost 9.048 (SE 0.141), covered 18.59, spare 5.93, calls 12.00, slot-calls 168.7, born at a final call 0.041, ceiling 0.000
+  O2                                 lost 8.999 (SE 0.141), covered 18.64, spare 6.04, calls 12.00, slot-calls 168.8, born at a final call 0.044, ceiling 0.000, lost minus reference -0.049 (paired SE 0.009)
+  O3                                 lost 8.198 (SE 0.130), covered 19.44, spare 3.42, calls 12.00, slot-calls 152.5, born at a final call 0.056, ceiling 0.000, lost minus reference -0.850 (paired SE 0.087)
+  O5                                 lost 20.839 (SE 0.169), covered 6.80, spare 0.17, calls 12.00, slot-calls 55.3, born at a final call 0.070, ceiling 0.000, lost minus reference 11.791 (paired SE 0.107)
+ belief prior-only, clock Khalf:
+  O1                                 lost 9.223 (SE 0.142), covered 18.41, spare 6.33, calls 6.19, slot-calls 141.7, born at a final call 0.000, ceiling 0.000
+  O2                                 lost 9.223 (SE 0.142), covered 18.41, spare 6.33, calls 6.19, slot-calls 141.7, born at a final call 0.000, ceiling 0.000, lost minus reference 0.000 (paired SE 0.000)
+  O3                                 lost 6.765 (SE 0.121), covered 20.87, spare 4.79, calls 6.52, slot-calls 148.7, born at a final call 0.000, ceiling 0.000, lost minus reference -2.458 (paired SE 0.087)
+  O5                                 lost 13.477 (SE 0.154), covered 14.16, spare 1.28, calls 5.98, slot-calls 84.6, born at a final call 0.000, ceiling 0.000, lost minus reference 4.254 (paired SE 0.074)
+ belief prior-only, clock K2:
+  O1                                 lost 8.896 (SE 0.141), covered 18.74, spare 6.87, calls 5.66, slot-calls 58.8, born at a final call 0.203, ceiling 0.000
+  O2                                 lost 8.978 (SE 0.141), covered 18.66, spare 7.05, calls 5.66, slot-calls 58.9, born at a final call 0.199, ceiling 0.000, lost minus reference 0.082 (paired SE 0.020)
+  O3                                 lost 6.338 (SE 0.118), covered 21.30, spare 5.61, calls 5.04, slot-calls 53.4, born at a final call 0.356, ceiling 0.000, lost minus reference -2.558 (paired SE 0.085)
+  O5                                 lost 25.104 (SE 0.172), covered 2.53, spare 0.13, calls 8.36, slot-calls 6.3, born at a final call 0.243, ceiling 0.000, lost minus reference 16.208 (paired SE 0.110)
+ belief reading, clock K1:
+  O1                                 lost 5.790 (SE 0.085), covered 21.85, spare 4.72, calls 11.95, slot-calls 178.1, born at a final call 0.039, ceiling 0.000
+  O2                                 lost 5.764 (SE 0.085), covered 21.87, spare 4.80, calls 11.95, slot-calls 178.2, born at a final call 0.040, ceiling 0.000, lost minus reference -0.027 (paired SE 0.009)
+  O3                                 lost 1.772 (SE 0.021), covered 25.87, spare 1.22, calls 11.94, slot-calls 176.1, born at a final call 0.056, ceiling 0.000, lost minus reference -4.018 (paired SE 0.088)
+  O5                                 lost 16.850 (SE 0.074), covered 10.79, spare 0.00, calls 11.94, slot-calls 76.6, born at a final call 0.083, ceiling 0.000, lost minus reference 11.059 (paired SE 0.087)
+ belief reading, clock Khalf:
+  O1                                 lost 6.004 (SE 0.085), covered 21.63, spare 4.67, calls 6.23, slot-calls 161.0, born at a final call 0.000, ceiling 0.000
+  O2                                 lost 6.004 (SE 0.085), covered 21.63, spare 4.67, calls 6.23, slot-calls 161.0, born at a final call 0.000, ceiling 0.000, lost minus reference 0.000 (paired SE 0.000)
+  O3                                 lost 1.001 (SE 0.001), covered 26.64, spare 0.00, calls 6.50, slot-calls 164.7, born at a final call 0.000, ceiling 0.000, lost minus reference -5.003 (paired SE 0.085)
+  O5                                 lost 9.654 (SE 0.062), covered 17.98, spare 0.04, calls 6.05, slot-calls 109.1, born at a final call 0.000, ceiling 0.000, lost minus reference 3.650 (paired SE 0.056)
+ belief reading, clock K2:
+  O1                                 lost 5.713 (SE 0.086), covered 21.93, spare 5.19, calls 5.41, slot-calls 62.0, born at a final call 0.197, ceiling 0.000
+  O2                                 lost 5.870 (SE 0.087), covered 21.77, spare 5.37, calls 5.41, slot-calls 62.0, born at a final call 0.191, ceiling 0.000, lost minus reference 0.158 (paired SE 0.020)
+  O3                                 lost 0.002 (SE 0.001), covered 27.64, spare 0.00, calls 5.04, slot-calls 62.2, born at a final call 0.303, ceiling 0.000, lost minus reference -5.711 (paired SE 0.086)
+  O5                                 lost 21.718 (SE 0.150), covered 5.92, spare 0.00, calls 7.81, slot-calls 12.9, born at a final call 0.354, ceiling 0.026, lost minus reference 16.006 (paired SE 0.142)
+ F known, O5 (temperature 0.1), K1/2 and K2: calls, slot-calls, born at a final call
+  F =   1 | K1/2: 3.01 2.0 0.00 lost 0.00      | K2: 1.00 1.0 1.00 lost 0.00
+  F =   3 | K1/2: 4.45 10.4 0.00 lost 0.00     | K2: 2.01 4.0 0.67 lost 0.00
+  F =  28 | K1/2: 7.72 188.1 0.00 lost 0.00    | K2: 6.30 63.6 0.30 lost 0.00
+  F = 202 | K1/2: 10.35 1888.4 0.00 lost 0.00  | K2: 9.45 480.2 0.30 lost 0.00
+ Duplicates, O5, L2, C = 12: coverage, births/F, calls
+  Khalf F = 5, d = 0.3: 0.998 1.210 6.87
+  Khalf F = 20, d = 0.3: 0.998 1.209 9.74
+  K2    F = 5, d = 0.3: 0.854 1.131 3.20
+  K2    F = 20, d = 0.3: 0.895 1.255 6.58
+
+(ran in 68 s)

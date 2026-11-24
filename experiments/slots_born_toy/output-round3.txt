@@ -1,0 +1,32 @@
+== (q1) K2h against K1, openings O3, ceiling C = 12, E documents ==
+ belief prior-only:
+  K1, O3                             lost 8.198 (SE 0.130), covered 19.44, spare 3.42, calls 12.00, slot-calls 152.5, born at a final call 0.056, ceiling 0.000
+  K2, O3                             lost 6.338 (SE 0.118), covered 21.30, spare 5.61, calls 5.04, slot-calls 53.4, born at a final call 0.356, ceiling 0.000, lost minus reference -1.861 (paired SE 0.019)
+  K2h, O3                            lost 2.239 (SE 0.074), covered 25.40, spare 12.43, calls 9.39, slot-calls 216.9, born at a final call 0.000, ceiling 0.000, lost minus reference -5.960 (paired SE 0.075)
+ belief reading:
+  K1, O3                             lost 1.772 (SE 0.021), covered 25.87, spare 1.22, calls 11.94, slot-calls 176.1, born at a final call 0.056, ceiling 0.000
+  K2, O3                             lost 0.002 (SE 0.001), covered 27.64, spare 0.00, calls 5.04, slot-calls 62.2, born at a final call 0.303, ceiling 0.000, lost minus reference -1.770 (paired SE 0.021)
+  K2h, O3                            lost 0.000 (SE 0.000), covered 27.64, spare 8.23, calls 8.70, slot-calls 209.3, born at a final call 0.000, ceiling 0.007, lost minus reference -1.772 (paired SE 0.021)
+ duplicates, L2, d = 0.3, C = 12 (4,000 documents): coverage (SE), births/F, calls; and L1 coverage
+  F =  5 | K1: 0.972 (0.001) 1.297 12.00; L1 0.887 | K2: 0.853 (0.002) 1.128 3.09; L1 0.764 | K2h: 1.000 (0.000) 1.337 5.93; L1 0.988
+  F = 20 | K1: 0.953 (0.001) 1.317 12.00; L1 0.893 | K2: 0.891 (0.001) 1.250 5.68; L1 0.751 | K2h: 1.000 (0.000) 1.405 10.13; L1 0.975
+  -> K2h replaces K1 (checks: pass, pass, pass, pass, pass, pass; largest share born at the ending call: K1 0.056, K2h 0.000)
+ F known, O3: calls, slot-calls, born at the ending call, lost (2,000 documents each)
+  F =   0 | K1: 1.00 0.0 0.00 0.00 | K2: 1.00 0.0 0.00 0.00 | K2h: 1.00 0.0 0.00 0.00
+  F =   1 | K1: 12.00 2.0 0.00 0.00 | K2: 1.00 1.0 1.00 0.00 | K2h: 2.00 2.0 0.00 0.00
+  F =   2 | K1: 12.00 6.0 0.00 0.00 | K2: 2.00 3.0 0.50 0.00 | K2h: 3.00 5.0 0.00 0.00
+  F =   3 | K1: 12.00 12.0 0.00 0.00 | K2: 2.00 4.0 0.67 0.00 | K2h: 3.00 7.0 0.00 0.00
+  F =   5 | K1: 12.00 30.0 0.00 0.00 | K2: 3.00 9.0 0.40 0.00 | K2h: 4.00 14.0 0.00 0.00
+  F =  28 | K1: 12.00 176.0 0.07 0.00 | K2: 5.00 54.0 0.46 0.00 | K2h: 6.00 82.0 0.00 0.00
+  F = 100 | K1: 12.00 644.0 0.08 0.00 | K2: 7.00 220.0 0.37 0.00 | K2h: 8.00 320.0 0.00 0.00
+  F = 202 | K1: 12.00 1322.0 0.08 0.00 | K2: 8.00 449.0 0.37 0.00 | K2h: 9.00 651.0 0.00 0.00
+ low pressure, Poisson(0.49) documents and law:
+  OLD (round 1)                      lost 0.485 (SE 0.007), covered 0.00, spare 0.00, calls 1.00, slot-calls 0.0, born at a final call 0.000, ceiling 0.000
+  K2h, O3                            lost 0.099 (SE 0.003), covered 0.39, spare 0.61, calls 2.00, slot-calls 2.0, born at a final call 0.000, ceiling 0.000, lost minus reference -0.386 (paired SE 0.005)
+ transfer (prior-only laws), K2h, O3:
+  P size 3, P's own law              lost 3.188 (SE 0.075), covered 17.03, spare 5.64, calls 8.25, slot-calls 118.7, born at a final call 0.000, ceiling 0.000
+  P size 3, E's law on P             lost 0.552 (SE 0.033), covered 19.66, spare 15.28, calls 9.04, slot-calls 194.4, born at a final call 0.000, ceiling 0.000, lost minus reference -2.635 (paired SE 0.053)
+  P size 1.9, P's own law            lost 4.238 (SE 0.100), covered 16.00, spare 5.82, calls 8.16, slot-calls 113.9, born at a final call 0.000, ceiling 0.000
+  P size 1.9, E's law on P           lost 1.161 (SE 0.055), covered 19.07, spare 14.44, calls 8.90, slot-calls 185.1, born at a final call 0.000, ceiling 0.000, lost minus reference -3.077 (paired SE 0.059)
+
+(ran in 1 s)

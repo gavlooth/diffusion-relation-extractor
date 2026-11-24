@@ -1,15 +1,17 @@
-// Toy of the creation, removal and stop rules of docs/slots_born_design.md (3f4bc42); questions and outcomes in
-// prereg.md (written before this file). Exact dynamic programmes over slot counts; no sampling.
-// Run: bun experiments/slots_born_toy/check.ts > experiments/slots_born_toy/output.txt
+// Round 2 toy of the creation, opening, removal and stop rules after the review of 3f4bc42; questions and outcomes in
+// prereg-round2.md (written before this file). Exact sums where the clock does not depend on the state, Monte Carlo
+// (fixed seeds, paired across rules) where it does.
+// Run: bun experiments/slots_born_toy/check.ts > experiments/slots_born_toy/output-round2.txt
 
-const FMAX = 150;
-const LABEL_RATE = 0.243; // H056 frames: 381 labelled over 1,569 strict (MEASURED)
-const MEAN_E = 27.8, MEAN_P = 20.2, DISPERSION = 3; // means MEASURED (plan §A3; H056 frames), dispersion ASSUMED
+const FMAX = 300;
+const MEAN_E = 27.8, MEAN_P = 20.2, SIZE_E = 3; // means MEASURED (plan §A3; H056 frames), size ASSUMED (round 1)
+const SIZE_READ = 4; // ASSUMED: spread of a law that has read the document (prereg-round2.md)
+const N = 10000; // Monte Carlo documents per row
 
+// ---------- numerics ----------
 const lgammaTable: number[] = [];
 function lgamma(x: number): number {
-  // Lanczos for non-integers; exact log-factorial table for integers.
-  if (Number.isInteger(x) && x >= 1 && x < 2000) {
+  if (Number.isInteger(x) && x >= 1 && x < 4000) {
     while (lgammaTable.length <= x) { const k = lgammaTable.length; lgammaTable.push(k <= 1 ? 0 : lgammaTable[k - 1] + Math.log(k - 1)); }
     return lgammaTable[x];
   }
@@ -27,277 +29,458 @@ const binom = (n: number, k: number, p: number) => {
   if (p === 1) return k === n ? 1 : 0;
   return Math.exp(logChoose(n, k) + k * Math.log(p) + (n - k) * Math.log1p(-p));
 };
-
-// Negative binomial prior with mean mu and dispersion k, truncated at max and renormalised.
-function negBin(mu: number, k: number, max = FMAX): { law: number[]; tail: number } {
-  const raw = Array.from({ length: max + 1 }, (_, f) => Math.exp(lgamma(f + k) - lgamma(k) - lgamma(f + 1) + k * Math.log(k / (k + mu)) + f * Math.log(mu / (k + mu))));
-  const total = raw.reduce((a, b) => a + b, 0);
-  return { law: raw.map((p) => p / total), tail: 1 - total };
+const normalise = (raw: number[]) => { const s = raw.reduce((a, b) => a + b, 0); return raw.map((p) => p / s); };
+function negBin(mu: number, size: number, max = FMAX): number[] {
+  if (mu === 0) return [1];
+  return normalise(Array.from({ length: max + 1 }, (_, f) =>
+    Math.exp(lgamma(f + size) - lgamma(size) - lgamma(f + 1) + size * Math.log(size / (size + mu)) + f * Math.log(mu / (size + mu)))));
+}
+function poisson(mu: number, max = FMAX): number[] {
+  if (mu === 0) return [1];
+  return normalise(Array.from({ length: max + 1 }, (_, f) => Math.exp(f * Math.log(mu) - mu - lgamma(f + 1))));
 }
 const point = (f: number) => Array.from({ length: f + 1 }, (_, i) => (i === f ? 1 : 0));
 const meanOf = (law: number[]) => law.reduce((s, p, i) => s + i * p, 0);
+const fmt = (x: number, d = 3) => x.toFixed(d);
 
-// The creation law: posterior of the missing count m given n kept slots at level t under prior (exact population optimum).
+// Seeded generator (mulberry32).
+function rngFrom(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => { a = (a + 0x6d2b79f5) >>> 0; let t = a; t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+const sampleCat = (law: number[], u: number) => { let acc = 0; for (let i = 0; i < law.length; i++) { acc += law[i]; if (u < acc) return i; } return law.length - 1; };
+const sampleBin = (n: number, p: number, rng: () => number) => { let k = 0; for (let i = 0; i < n; i++) if (rng() < p) k++; return k; };
+
+// ---------- the creation law and the opening cut ----------
+// Exact posterior of the missing count m given n slots holding distinct facts at level t, under a belief about F.
 function posterior(prior: number[], n: number, t: number): number[] {
-  const out = new Array(Math.max(0, prior.length - n)).fill(0);
-  if (t >= 1 && n > 0) throw new Error("no slots exist at t = 1");
+  const len = prior.length - n;
+  if (len <= 0) return [1];
+  const out = new Array(len).fill(0);
   let total = 0;
-  for (let m = 0; m < out.length; m++) {
+  for (let m = 0; m < len; m++) {
     const f = n + m;
     if (prior[f] === 0) continue;
     const w = t >= 1 ? (n === 0 ? prior[f] : 0) : t <= 0 ? (m === 0 ? prior[f] : 0)
       : prior[f] * Math.exp(logChoose(f, n) + n * Math.log1p(-t) + m * Math.log(t));
     out[m] = w; total += w;
   }
-  return total > 0 ? out.map((w) => w / total) : out;
+  if (total === 0) return [1];
+  let hi = len - 1; while (hi > 0 && out[hi] / total < 1e-13) hi--;
+  return out.slice(0, hi + 1).map((w) => w / total);
 }
-
-// Births law: sum_m q(m) Bin(b; m, beta).
-function birthLaw(q: number[], beta: number): number[] {
-  const out = new Array(q.length).fill(0);
-  for (let m = 0; m < q.length; m++) if (q[m] > 0) for (let b = 0; b <= m; b++) out[b] += q[m] * binom(m, b, beta);
-  return out;
-}
-
-type Rules = { gate: boolean; earlyStop: "mean" | "classifier" | "none"; births: "draw" | "rounded" };
-type Outcome = { calls: number; slotCalls: number; lost: number; spare: number; covered: number; births: number; birthsPerCall: number[] };
-
-// One document with true count F and perfect content under a creation law (a prior's posterior, or a function), C calls.
-// Laws depend only on (belief, n, k, C), so they are computed once per belief.
-const lawCache = new WeakMap<object, Map<string, { q: number[]; mu: number; drawn: number[] }>>();
-function cachedLaw(belief: number[] | ((n: number, t: number) => number[]), n: number, k: number, C: number) {
-  let table = lawCache.get(belief);
-  if (!table) { table = new Map(); lawCache.set(belief, table); }
-  const key = `${n}|${k}|${C}`;
-  let entry = table.get(key);
-  if (!entry) {
-    const t = 1 - k / C, beta = (t - (1 - (k + 1) / C)) / t;
-    const q = typeof belief === "function" ? belief(n, t) : posterior(belief, n, t);
-    entry = { q, mu: meanOf(q), drawn: birthLaw(q, beta) };
-    table.set(key, entry);
+type LawAt = { q: number[]; mu: number; cut: number; fstar: number };
+// F* = max_j E[F1 of the n kept facts plus newborns 1..j], newborn j holds a fact iff m >= j; the empty list on an
+// empty document has F1 = 1. The cut opens every j >= 1 with q(m >= j) > F*/2.
+function lawAt(prior: number[], n: number, t: number, needCut: boolean): LawAt {
+  const q = posterior(prior, n, t), mu = meanOf(q);
+  if (!needCut) return { q, mu, cut: 0, fstar: 0 };
+  let fstar = 0;
+  for (let j = 0; j < q.length; j++) {
+    let e = 0;
+    for (let m = 0; m < q.length; m++) {
+      if (q[m] === 0) continue;
+      const denom = 2 * n + j + m;
+      e += q[m] * (denom === 0 ? 1 : (2 * (n + Math.min(j, m))) / denom);
+    }
+    if (e > fstar) fstar = e;
   }
-  return entry;
+  let tail = 1, cut = 0;
+  for (let j = 1; j < q.length; j++) { tail -= q[j - 1]; if (tail > fstar / 2) cut = j; else break; }
+  return { q, mu, cut, fstar };
 }
-function runDocument(F: number, belief: number[] | ((n: number, t: number) => number[]), C: number, rules: Rules): Outcome {
-  // dist[n] = P(state: n true facts covered, still running) before call k.
-  let dist = new Map<number, number>([[0, 1]]);
-  const out: Outcome = { calls: 0, slotCalls: 0, lost: 0, spare: 0, covered: 0, births: 0, birthsPerCall: [] };
-  const finish = (n: number, p: number) => { out.lost += p * (F - n); out.covered += p * n; };
-  for (let k = 0; k < C; k++) {
-    const t = 1 - k / C, next = 1 - (k + 1) / C, beta = (t - next) / t;
-    const nextDist = new Map<number, number>();
-    for (const [n, p] of dist) {
-      out.calls += p;
-      const { q, mu, drawn } = cachedLaw(belief, n, k, C);
-      const due = !rules.gate || mu >= 0.5;
-      if (rules.earlyStop === "classifier" && q[0] > 0.5) { out.slotCalls += p * n; finish(n, p); continue; }
-      let law: number[];
-      if (!due) law = [1];
-      else if (rules.births === "draw") law = drawn;
-      else { const b = Math.round(beta * mu); law = Array.from({ length: b + 1 }, (_, i) => (i === b ? 1 : 0)); }
-      for (let b = 0; b < law.length; b++) {
-        const pb = p * law[b];
-        if (pb === 0) continue;
-        const filled = Math.min(b, F - n), spare = b - filled;
-        out.slotCalls += pb * (n + b);
-        out.spare += pb * spare;
-        out.births += pb * b;
-        out.birthsPerCall[b] = (out.birthsPerCall[b] ?? 0) + pb;
-        const n2 = n + filled;
-        const changed = b > 0; // spare newborns are removed in the same call, also a change
-        const stop = (rules.earlyStop === "mean" && !due && !changed) || k === C - 1;
-        if (stop) finish(n2, pb); else nextDist.set(n2, (nextDist.get(n2) ?? 0) + pb);
-      }
+
+type Belief = { name: string; law: number[]; cache: Map<string, LawAt> };
+const belief = (name: string, law: number[]): Belief => ({ name, law, cache: new Map() });
+
+// ---------- one document ----------
+type Clock = "K1" | "Khalf" | "K2" | "K2h";
+type Opening = "O1" | "O2" | "O3" | "O5" | "OLD" | "PLAIN";
+// O5 (added after the first run, report only): births drawn from the thinned law at decoding temperature 0.1.
+const TEMPERATURE = 0.1; // config.rs placeholder decoding temperature (not derived; open)
+function temperedBirths(q: number[], beta: number, u: number): number {
+  const law = new Array(q.length).fill(0);
+  for (let m = 0; m < q.length; m++) if (q[m] > 0) for (let b = 0; b <= m; b++) law[b] += q[m] * binom(m, b, beta);
+  return sampleCat(normalise(law.map((p) => Math.pow(p, 1 / TEMPERATURE))), u);
+}
+type Opts = { clock: Clock; opening: Opening; C: number; d?: number; counts?: "L1" | "L2" };
+type Res = { calls: number; slotCalls: number; lost: number; spare: number; ceiling: number; bornFinal: number; covered: number; births: number; finalCount: number };
+
+function simulate(F: number, b: Belief, o: Opts, rng: () => number): Res {
+  const d = o.d ?? 0, counts = o.counts ?? "L2";
+  let c = 0, u = 0, e = 0; // distinct facts covered, live duplicates, EMPTY slots (spare or dead duplicates)
+  let t = 1;
+  const r: Res = { calls: 0, slotCalls: 0, lost: 0, spare: 0, ceiling: 0, bornFinal: 0, covered: 0, births: 0, finalCount: 0 };
+  for (let k = 0; k < o.C; k++) {
+    const n = counts === "L2" ? c : c + u;
+    const needCut = o.opening !== "PLAIN" && o.opening !== "OLD";
+    const key = `${n}|${t}|${needCut}`;
+    let law = b.cache.get(key);
+    if (!law) { law = lawAt(b.law, n, t, needCut); if (b.cache.size > 50000) b.cache.clear(); b.cache.set(key, law); }
+    const U = 0.5 * u;
+    r.calls++;
+    // The level at the end of this call, chosen before the draw.
+    let due: boolean, beta: number;
+    if (o.opening === "OLD") { due = law.mu >= 0.5; beta = 1 / (o.C - k); }
+    else if (o.opening === "PLAIN") { due = true; beta = o.clock === "K1" ? 1 / (o.C - k) : o.clock === "Khalf" ? 0.5 : Math.min(1, (n + 1) / Math.max(law.mu, 1e-300)); }
+    else {
+      due = law.cut >= 1;
+      if (!due && U < 0.5) { r.slotCalls += c + u + e; break; } // stop: nothing opened, level to 0
+      beta = o.clock === "K1" ? 1 / (o.C - k) : o.clock === "Khalf" ? 0.5 : due ? Math.min(1, (n + 1) / law.mu) : 0.5;
     }
-    dist = nextDist;
+    // Round 3, K2h: the last opening opens by the cut and halves the level instead of ending the document.
+    let lastOpening = false;
+    if (o.clock === "K2h" && due && beta >= 1) { lastOpening = true; beta = 0.5; }
+    const last = k === o.C - 1;
+    const final = last || beta >= 1;
+    if (final && (due || U >= 0.5) && last && beta < 1) r.ceiling++;
+    // Births.
+    let births = 0;
+    if (due) {
+      if ((final || lastOpening) && o.opening !== "O2" && o.opening !== "OLD" && o.opening !== "PLAIN") births = law.cut;
+      else if (final || lastOpening) births = sampleCat(law.q, rng()); // beta = 1: b ~ q
+      else if (o.opening === "O3") births = Math.round(beta * law.mu);
+      else if (o.opening === "O5") births = temperedBirths(law.q, beta, rng());
+      else births = sampleBin(sampleCat(law.q, rng()), beta, rng);
+    }
+    // Live duplicates resolve to EMPTY with probability 1/2 in this call's draw.
+    const resolved = sampleBin(u, 0.5, rng);
+    u -= resolved; e += resolved;
+    const cStart = c;
+    let filled = 0, spare = 0, dups = 0;
+    for (let i = 0; i < births; i++) {
+      if (cStart > 0 && d > 0 && rng() < d) dups++;
+      else if (c < F) { c++; filled++; }
+      else spare++;
+    }
+    r.births += births; r.spare += spare;
+    if (final) r.bornFinal += filled;
+    if (o.opening === "OLD") {
+      // Round 1: spare slots are dropped after their birth call; stop when not due and nothing changed.
+      r.slotCalls += cStart + u + resolved + births;
+      u += dups;
+      if (final || (!due && births === 0 && resolved === 0)) break;
+    } else {
+      r.slotCalls += cStart + u + e + births;
+      u += dups; e += spare;
+      if (final) break;
+    }
+    t = t * (1 - beta);
   }
-  for (const [n, p] of dist) finish(n, p);
-  return out;
+  r.covered = c; r.lost = F - c; r.finalCount = c + u;
+  return r;
 }
 
-function averageOver(prior: number[], fn: (F: number) => Outcome): Outcome {
-  const acc: Outcome = { calls: 0, slotCalls: 0, lost: 0, spare: 0, covered: 0, births: 0, birthsPerCall: [] };
-  prior.forEach((p, F) => {
-    if (p === 0) return;
-    const o = fn(F);
-    for (const key of ["calls", "slotCalls", "lost", "spare", "covered", "births"] as const) acc[key] += p * o[key];
-  });
-  return acc;
+// ---------- rows: paired Monte Carlo ----------
+type Doc = { F: number; b: Belief };
+type Row = { name: string; o: Opts; docs?: Doc[] };
+function draw(lawF: number[], beliefOf: (F: number) => Belief, count = N, seed = 1): Doc[] {
+  const rng = rngFrom(seed);
+  return Array.from({ length: count }, () => { const F = sampleCat(lawF, rng()); return { F, b: beliefOf(F) }; });
 }
-const fmt = (x: number, d = 3) => x.toFixed(d);
-const rules = (gate: boolean, earlyStop: Rules["earlyStop"], births: Rules["births"]): Rules => ({ gate, earlyStop, births });
+function runRow(docs: Doc[], o: Opts, seed = 7): Res[] {
+  return docs.map((doc, i) => simulate(doc.F, doc.b, o, rngFrom(seed * 1000003 + i)));
+}
+const avg = (xs: number[]) => xs.reduce((a, b) => a + b, 0) / xs.length;
+const se = (xs: number[]) => { const m = avg(xs); return Math.sqrt(xs.reduce((s, x) => s + (x - m) ** 2, 0) / (xs.length - 1) / xs.length); };
+function summary(res: Res[]) {
+  const sum = (key: keyof Res) => res.reduce((s, x) => s + x[key], 0);
+  const covered = sum("covered");
+  return {
+    lost: avg(res.map((x) => x.lost)), lostSe: se(res.map((x) => x.lost)),
+    calls: avg(res.map((x) => x.calls)), slotCalls: avg(res.map((x) => x.slotCalls)), spare: avg(res.map((x) => x.spare)),
+    ceiling: avg(res.map((x) => x.ceiling)), finalShare: covered > 0 ? sum("bornFinal") / covered : 0, covered: covered / res.length,
+    births: avg(res.map((x) => x.births)),
+  };
+}
+function line(name: string, res: Res[], ref?: Res[]) {
+  const s = summary(res);
+  let diff = "";
+  if (ref) { const dl = res.map((x, i) => x.lost - ref[i].lost); diff = `, lost minus reference ${fmt(avg(dl))} (paired SE ${fmt(se(dl))})`; }
+  console.log(`  ${name.padEnd(34)} lost ${fmt(s.lost)} (SE ${fmt(s.lostSe)}), covered ${fmt(s.covered, 2)}, spare ${fmt(s.spare, 2)}, calls ${fmt(s.calls, 2)}, slot-calls ${fmt(s.slotCalls, 1)}, born at a final call ${fmt(s.finalShare)}, ceiling ${fmt(s.ceiling)}${diff}`);
+  return s;
+}
 
-// ---------- (a) ----------
-function partA(): void {
-  console.log("== (a) Exactness and the true count ==");
-  const { law: priorE, tail } = negBin(MEAN_E, DISPERSION);
-  console.log(`prior E: NegBin(mean ${MEAN_E}, dispersion ${DISPERSION}) truncated at ${FMAX} (tail mass ${tail.toExponential(2)}), mean ${fmt(meanOf(priorE))}`);
-  for (const C of [12, 24]) {
-    // (a1) plain exact reverse as a generative chain over n.
-    let dist = new Array(FMAX + 1).fill(0); dist[0] = 1;
-    for (let k = 0; k < C; k++) {
-      const t = 1 - k / C, beta = (t - (1 - (k + 1) / C)) / t;
-      const next = new Array(FMAX + 1).fill(0);
-      dist.forEach((p, n) => { if (p === 0) return; birthLaw(posterior(priorE, n, t), beta).forEach((pb, b) => { next[n + b] += p * pb; }); });
-      dist = next;
+const priorE = negBin(MEAN_E, SIZE_E);
+const beliefE = belief("E prior", priorE);
+const readCache = new Map<number, Belief>();
+const reading = (F: number) => { let b = readCache.get(F); if (!b) { b = belief(`NB(${F},${SIZE_READ})`, negBin(F, SIZE_READ)); readCache.set(F, b); } return b; };
+const exactCache = new Map<number, Belief>();
+const exact = (F: number) => { let b = exactCache.get(F); if (!b) { b = belief(`F=${F}`, point(F)); exactCache.set(F, b); } return b; };
+const poisCache = new Map<number, Belief>();
+const pois = (F: number) => { let b = poisCache.get(F); if (!b) { b = belief(`Poisson(${F})`, poisson(F)); poisCache.set(F, b); } return b; };
+
+// ---------- (g) newborn reveal ----------
+function partG(): void {
+  console.log("== (g) Hidden share at level 0.5 of a fact present there ==");
+  const grids: [string, number[]][] = [
+    ["uniform C = 12", Array.from({ length: 13 }, (_, k) => 1 - k / 12)],
+    ["uniform C = 48", Array.from({ length: 49 }, (_, k) => 1 - k / 48)],
+    ["halving", [1, 0.5]],
+  ];
+  console.log(`  forward: ln 2 = ${Math.LN2.toFixed(12)}`);
+  for (const [name, grid] of grids) {
+    let old = 0, tau = 0;
+    for (let k = 0; grid[k + 1] >= 0.5 - 1e-12; k++) {
+      const a = grid[k], b = grid[k + 1], born = (a - b) / 0.5, later = 0.5 / b;
+      old += born * (b / a) * later;
+      tau += born * (b * Math.log(a / b) / (a - b)) * later;
     }
-    const mass = dist.reduce((a, b) => a + b, 0);
-    const tv = 0.5 * dist.reduce((s, p, n) => s + Math.abs(p - priorE[n]), 0);
-    console.log(`(a1) C = ${C}: total mass ${mass.toPrecision(15)}; total variation between final count and prior ${tv.toExponential(2)} -> ${Math.abs(mass - 1) <= 1e-9 && tv <= 1e-9 ? "PASS" : "FAIL"}`);
-    for (const F of [0, 3, 28]) {
-      const o = runDocument(F, point(F), C, rules(false, "none", "draw"));
-      console.log(`(a1) C = ${C}, F known = ${F}: expected final covered ${fmt(o.covered, 9)}, facts lost ${o.lost.toExponential(1)}, spare ${o.spare.toExponential(1)} -> ${Math.abs(o.covered - F) <= 1e-9 ? "PASS" : "FAIL"}`);
-    }
-    const plain = averageOver(priorE, (F) => runDocument(F, priorE, C, rules(false, "none", "draw")));
-    const noted = averageOver(priorE, (F) => runDocument(F, priorE, C, rules(true, "mean", "draw")));
-    console.log(`(a2) C = ${C}, documents drawn from the prior, law = prior posterior:`);
-    console.log(`     plain reverse:  calls ${fmt(plain.calls)}, slot-calls ${fmt(plain.slotCalls, 1)}, facts covered ${fmt(plain.covered)} of ${fmt(meanOf(priorE))}, lost ${fmt(plain.lost)}, spare births ${fmt(plain.spare)}`);
-    console.log(`     note's rules:   calls ${fmt(noted.calls)}, slot-calls ${fmt(noted.slotCalls, 1)}, facts covered ${fmt(noted.covered)}, lost ${fmt(noted.lost)}, spare births ${fmt(noted.spare)}`);
+    console.log(`  ${name.padEnd(16)} old rule ${old.toFixed(12)}, tau-draw ${tau.toFixed(12)}, |tau-draw - ln 2| ${Math.abs(tau - Math.LN2).toExponential(1)} -> ${Math.abs(tau - Math.LN2) <= 1e-12 ? "item 2 holds" : "item 2 WRONG"}`);
   }
   console.log("");
 }
 
-// ---------- (b) and (c) ----------
-function partBC(): void {
-  console.log("== (b) Content-only partly labelled documents; (c) transfer ==");
-  const priorE = negBin(MEAN_E, DISPERSION).law, priorP = negBin(MEAN_P, DISPERSION).law;
-  // Labelled-count law of P documents (thinned by the label rate, at least one label).
-  const labelled = new Array(FMAX + 1).fill(0);
-  priorP.forEach((p, F) => { for (let L = 1; L <= F; L++) labelled[L] += p * binom(F, L, LABEL_RATE); });
-  const keep = labelled.reduce((a, b) => a + b, 0);
-  const labelledLaw = labelled.map((p) => p / keep);
-  // The law is a function of (n, t). Content-only: P documents carry no creation loss, so the optimum is E's posterior.
-  // Check: the mixture optimum with P's creation weight 0 equals E's posterior at every (n, t) on a grid.
-  const mixturePosterior = (wE: number, wP: number, lawP: number[], n: number, t: number) => {
-    const qE = posterior(priorE, n, t), qP = posterior(lawP, n, t);
-    // Weights of each source's evidence P(n | source, t) times its document share.
-    const evidence = (prior: number[]) => prior.reduce((s, p, f) => s + (f >= n ? p * binom(f, n, 1 - t) : 0), 0);
-    const a = wE * evidence(priorE), b = wP * evidence(lawP);
-    const len = Math.max(qE.length, qP.length);
-    return Array.from({ length: len }, (_, m) => (a * (qE[m] ?? 0) + b * (qP[m] ?? 0)) / (a + b));
-  };
-  let worst = 0;
-  for (const t of [0.95, 0.75, 0.5, 0.25, 0.05]) for (const n of [0, 3, 10, 25]) {
-    const q = mixturePosterior(1, 0, labelledLaw, n, t), e = posterior(priorE, n, t);
-    for (let m = 0; m < e.length; m++) worst = Math.max(worst, Math.abs((q[m] ?? 0) - e[m]));
-  }
-  console.log(`(b) content-only mix 13 P : 1 E, largest difference from the E-only law over a grid of (n, t): ${worst.toExponential(2)} -> ${worst <= 1e-12 ? "PASS" : "FAIL"}`);
-  // The harm avoided: P documents trained on the false target "no labelled facts remain" (their labelled facts as the list).
-  // A source-blind law fitted to the 1 : 13 mixture is the mixture posterior; run it as a belief.
+// ---------- (a) exactness ----------
+function partA(): void {
+  console.log("== (a) Exactness under the new clocks (plain reverse: draws everywhere, final call b ~ q, no cut, no stop) ==");
   const C = 12;
-  const runWithLaw = (truth: number[], law: (n: number, t: number) => number[]) =>
-    averageOver(truth, (F) => runDocument(F, law, C, rules(true, "mean", "draw")));
-  const falseZero = (n: number, t: number) => mixturePosterior(1, 13, labelledLaw, n, t);
-  const eOnly = (n: number, t: number) => posterior(priorE, n, t);
-  const pOwn = (n: number, t: number) => posterior(priorP, n, t);
-  const row = (name: string, truth: number[], law: (n: number, t: number) => number[]) => {
-    const o = runWithLaw(truth, law);
-    console.log(`  ${name}: true mean ${fmt(meanOf(truth))}, facts covered ${fmt(o.covered)}, lost ${fmt(o.lost)}, spare births ${fmt(o.spare)}, calls ${fmt(o.calls)}`);
-  };
-  console.log("(b) harm avoided, false target 'no labelled facts remain' on P (source-blind law fitted to 1 E : 13 P):");
-  row("E documents", priorE, falseZero);
-  row("P documents", priorP, falseZero);
-  console.log("(b) content-only (the note): the law is E's posterior");
-  row("E documents", priorE, eOnly);
-  console.log("(c)(i) transfer, source-blind law trained on E, applied to P:");
-  row("P documents", priorP, eOnly);
-  console.log("(c)(iii) P with its own law (strict audit lists as reference):");
-  row("P documents", priorP, pOwn);
-  const sdP = Math.sqrt(MEAN_P + MEAN_P * MEAN_P / DISPERSION);
-  console.log(`(c)(iii) standard error of P's mean count from 115 audited documents: ${fmt(sdP / Math.sqrt(115))} (sd ${fmt(sdP)}); (c)(ii) source visible but untrained: undetermined`);
+  let dist = new Array(FMAX + 1).fill(0); dist[0] = 1;
+  for (let k = 0; k < C; k++) {
+    const t = Math.pow(0.5, k), beta = k === C - 1 ? 1 : 0.5;
+    const next = new Array(FMAX + 1).fill(0);
+    dist.forEach((p, n) => {
+      if (p === 0) return;
+      const q = posterior(priorE, n, t);
+      q.forEach((pm, m) => { for (let bb = 0; bb <= m; bb++) next[n + bb] += p * pm * binom(m, bb, beta); });
+    });
+    dist = next;
+  }
+  const mass = dist.reduce((a, b) => a + b, 0), tv = 0.5 * dist.reduce((s, p, n) => s + Math.abs(p - (priorE[n] ?? 0)), 0);
+  console.log(`(a1) halving grid, C = ${C}, exact sums: mass ${mass.toPrecision(15)}, total variation to the prior ${tv.toExponential(2)} -> ${Math.abs(mass - 1) <= 1e-9 && tv <= 1e-9 ? "PASS" : "FATAL"}`);
+  // (a1') K2: level depends on the state. The plain reverse covers min(drawn count, F); take F beyond reach so the final count is the drawn count.
+  const M = 50000;
+  const docs = Array.from({ length: M }, () => ({ F: FMAX, b: beliefE }));
+  const res = runRow(docs, { clock: "K2", opening: "PLAIN", C: 64 }, 11);
+  const counts = new Array(FMAX + 1).fill(0); res.forEach((x) => counts[x.finalCount]++);
+  const tvOf = (hist: number[]) => 0.5 * hist.reduce((s, h, n) => s + Math.abs(h / M - (priorE[n] ?? 0)), 0);
+  const tvK2 = tvOf(counts);
+  const nulls: number[] = [];
+  for (let rep = 0; rep < 20; rep++) {
+    const rng = rngFrom(500 + rep), h = new Array(FMAX + 1).fill(0);
+    for (let i = 0; i < M; i++) h[sampleCat(priorE, rng())]++;
+    nulls.push(tvOf(h));
+  }
+  const fc = res.map((x) => x.finalCount), m = avg(fc), s = se(fc);
+  const ok = tvK2 <= Math.max(...nulls) && Math.abs(m - meanOf(priorE)) <= 3 * s;
+  console.log(`(a1') K2, Monte Carlo ${M} documents: final-count mean ${fmt(m)} (SE ${fmt(s)}) against ${fmt(meanOf(priorE))}; total variation ${tvK2.toFixed(4)}, largest of 20 direct-draw replicates ${Math.max(...nulls).toFixed(4)}; calls ${fmt(avg(res.map((x) => x.calls)), 2)} -> ${ok ? "PASS" : "FATAL"}`);
+  console.log("");
+}
+
+// ---------- (h) low pressure ----------
+function partH(): void {
+  console.log("== (h) Low pressure: documents from Poisson(0.49), law = that prior ==");
+  const law = poisson(0.49), b = belief("Poisson(0.49)", law);
+  console.log(`  P(at least one fact) ${fmt(1 - law[0])}, mean ${fmt(meanOf(law))}`);
+  const docs = draw(law, () => b, N, 3);
+  const old = runRow(docs, { clock: "K1", opening: "OLD", C: 12 });
+  line("OLD (round 1)", old);
+  const o1 = runRow(docs, { clock: "Khalf", opening: "O1", C: 12 });
+  const s = line("O1, K1/2", o1, old);
+  line("O1, K2", runRow(docs, { clock: "K2", opening: "O1", C: 12 }), old);
+  console.log(`  -> item 1 ${s.lost < summary(old).lost ? "holds here (O1 loses fewer facts than OLD)" : "WRONG here"}`);
+  console.log("");
+}
+
+// ---------- (f) opening variants ----------
+function partF(): void {
+  console.log("== (f) Opening variants, clock K1/2, C = 12, E documents ==");
+  const verdicts: Record<string, boolean[]> = { O2better: [], O3better: [], O2noWorse: [] };
+  for (const [bname, beliefOf] of [["prior-only", () => beliefE], ["reading", reading]] as [string, (F: number) => Belief][]) {
+    console.log(` belief: ${bname}`);
+    const docs = draw(priorE, beliefOf, N, 5);
+    const o1 = runRow(docs, { clock: "Khalf", opening: "O1", C: 12 });
+    line("O1 (cut at the final call)", o1);
+    const o2 = runRow(docs, { clock: "Khalf", opening: "O2", C: 12 });
+    line("O2 (final call drawn)", o2, o1);
+    const o3 = runRow(docs, { clock: "Khalf", opening: "O3", C: 12 });
+    line("O3 (rounded mean between)", o3, o1);
+    line("OLD (round 1, uniform clock)", runRow(docs, { clock: "K1", opening: "OLD", C: 12 }), o1);
+    const dl = (x: Res[]) => x.map((r, i) => r.lost - o1[i].lost);
+    const d2 = dl(o2), d3 = dl(o3);
+    verdicts.O2better.push(avg(d2) < -2 * se(d2));
+    verdicts.O3better.push(avg(d3) < -2 * se(d3));
+    verdicts.O2noWorse.push(avg(d2) <= 2 * se(d2));
+  }
+  const kept = verdicts.O2better.every(Boolean) ? "O2" : verdicts.O3better.every(Boolean) ? "O3" : "O1";
+  console.log(`  -> kept: ${kept}; item 1's cut at the last call ${verdicts.O2noWorse.every(Boolean) ? "WRONG (drawing loses no more)" : "holds (drawing loses more under at least one belief)"}`);
+  console.log("");
+}
+
+// ---------- (k) clocks ----------
+function partK(): void {
+  console.log("== (k) Clocks under O1, ceiling C = 12 ==");
+  console.log(" E documents, reading belief:");
+  const docs = draw(priorE, reading, N, 9);
+  const k1 = runRow(docs, { clock: "K1", opening: "O1", C: 12 });
+  const s1 = line("K1 uniform (reference)", k1);
+  const results: [string, ReturnType<typeof summary>, number[]][] = [];
+  for (const clock of ["Khalf", "K2"] as Clock[]) {
+    const res = runRow(docs, { clock, opening: "O1", C: 12 });
+    const s = line(clock === "Khalf" ? "K1/2 halving" : "K2 doubling", res, k1);
+    results.push([clock, s, res.map((x, i) => x.lost - k1[i].lost)]);
+  }
+  line("OLD (round 1)", runRow(docs, { clock: "K1", opening: "OLD", C: 12 }), k1);
+  const qualifying = results.filter(([, s, dl]) => avg(dl) <= 2 * se(dl) && s.finalShare <= s1.finalShare);
+  qualifying.sort((a, b) => a[1].calls - b[1].calls);
+  console.log(`  qualifying: ${qualifying.map((x) => x[0]).join(", ") || "none"} -> kept: ${qualifying[0]?.[0] ?? "K1 (item 5 WRONG for this toy)"}`);
+  console.log(" F known (exact law), 2,000 documents each: calls, slot-calls, born at a final call, ceiling hits, lost");
+  for (const F of [0, 1, 2, 3, 5, 28, 100, 202]) {
+    const fd = Array.from({ length: 2000 }, () => ({ F, b: exact(F) }));
+    const cells = (["K1", "Khalf", "K2"] as Clock[]).map((clock) => {
+      const s = summary(runRow(fd, { clock, opening: "O1", C: 12 }));
+      return `${fmt(s.calls, 2)} ${fmt(s.slotCalls, 1)} ${fmt(s.finalShare, 2)} ${fmt(s.ceiling, 2)} ${fmt(s.lost, 2)}`;
+    });
+    const old = summary(runRow(fd, { clock: "K1", opening: "OLD", C: 12 }));
+    console.log(`  F = ${String(F).padStart(3)} | K1: ${cells[0].padEnd(26)} | K1/2: ${cells[1].padEnd(26)} | K2: ${cells[2].padEnd(26)} | OLD: ${fmt(old.calls, 2)} ${fmt(old.slotCalls, 1)}`);
+  }
+  console.log("");
+}
+
+// ---------- (n) the law's family ----------
+function partN(): void {
+  console.log("== (n) Exact count law against Poisson(F), the tightest negative binomial with the right mean; E documents, O1 ==");
+  const docsExact = draw(priorE, exact, N, 13), docsPois = docsExact.map((x) => ({ F: x.F, b: pois(x.F) }));
+  for (const clock of ["Khalf", "K2"] as Clock[]) {
+    const a = runRow(docsExact, { clock, opening: "O1", C: 12 });
+    line(`${clock} exact law`, a);
+    const p = runRow(docsPois, { clock, opening: "O1", C: 12 });
+    const s = line(`${clock} Poisson(F) law`, p, a);
+    const dl = p.map((x, i) => x.lost - a[i].lost);
+    console.log(`  -> item 7 ${avg(dl) > 2 * se(dl) ? "holds (the negative binomial family loses facts the exact law keeps)" : "WRONG"} (${clock}); spare ${fmt(s.spare, 2)}`);
+  }
+  console.log("");
+}
+
+// ---------- (c) transfer ----------
+function partC(): void {
+  console.log("== (c) Transfer: the E-trained law on P documents, and P's own law (prior-only laws), O1 ==");
+  for (const sizeP of [3, 1.9]) {
+    const priorP = negBin(MEAN_P, sizeP), beliefP = belief(`P size ${sizeP}`, priorP), beliefEt = belief("E prior (transfer)", priorE);
+    const docsE = draw(priorP, () => beliefEt, N, 17), docsP = docsE.map((x) => ({ F: x.F, b: beliefP }));
+    for (const clock of ["Khalf", "K2"] as Clock[]) {
+      console.log(` P size ${sizeP}, ${clock}:`);
+      const own = runRow(docsP, { clock, opening: "O1", C: 12 });
+      line("P's own law", own);
+      line("E's law on P", runRow(docsE, { clock, opening: "O1", C: 12 }), own);
+    }
+  }
   console.log("");
 }
 
 // ---------- (d) duplicates ----------
 function partD(): void {
-  console.log("== (d) Duplicates: L1 reads the number of kept slots, L2 reads distinct facts covered ==");
-  console.log("  F  d    C | L1: coverage births/F calls | L2: coverage births/F calls");
-  for (const F of [5, 20]) for (const d of [0, 0.1, 0.3]) for (const C of [12, 24, 48]) {
-    const cells = (["L1", "L2"] as const).map((law) => {
-      // state: covered c, live duplicates u; key c*1000+u
-      let dist = new Map<number, number>([[0, 1]]);
-      let calls = 0, births = 0, coverage = 0;
-      for (let k = 0; k < C; k++) {
-        const t = 1 - k / C, beta = (t - (1 - (k + 1) / C)) / t;
-        const next = new Map<number, number>();
-        for (const [key, p] of dist) {
-          const c = Math.floor(key / 1000), u = key % 1000;
-          calls += p;
-          const m = law === "L1" ? F - c - u : F - c;
-          const due = m >= 0.5;
-          // existing duplicates turn EMPTY (and are dropped) with probability 0.5 each
-          for (let r = 0; r <= u; r++) {
-            const pr = binom(u, r, 0.5);
-            const bLaw = due ? Array.from({ length: m + 1 }, (_, b) => binom(m, b, beta)) : [1];
-            bLaw.forEach((pb0, b) => {
-              if (pb0 === 0) return;
-              for (let dup = 0; dup <= b; dup++) {
-                const pd = c > 0 ? binom(b, dup, d) : (dup === 0 ? 1 : 0);
-                const pp = p * pr * pb0 * pd; if (pp === 0) continue;
-                births += pp * b;
-                const fill = Math.min(b - dup, F - c);
-                const c2 = c + fill, u2 = u - r + dup + (b - dup - fill);
-                const changed = b > 0 || r > 0;
-                if ((!due && !changed) || k === C - 1) coverage += pp * c2;
-                else { const k2 = c2 * 1000 + u2; next.set(k2, (next.get(k2) ?? 0) + pp); }
-              }
-            });
-          }
-        }
-        dist = next;
-      }
-      return `${fmt(coverage / F)} ${fmt(births / F)} ${fmt(calls, 2)}`;
+  console.log("== (d) Duplicates, O1, laws knowing F: L1 counts kept slots, L2 counts distinct facts; 4,000 documents per cell ==");
+  console.log("  clock  F  d    C | L1: coverage births/F calls ceiling | L2: coverage (SE) births/F calls ceiling");
+  const verdict: string[] = [];
+  for (const clock of ["Khalf", "K2"] as Clock[]) for (const F of [5, 20]) for (const d of [0, 0.1, 0.3]) {
+    const l2ByC: { cov: number; covSe: number; bpf: number }[] = [];
+    for (const C of [12, 24, 48]) {
+      const docs = Array.from({ length: 4000 }, () => ({ F, b: exact(F) }));
+      const cell = (counts: "L1" | "L2") => {
+        const res = runRow(docs, { clock, opening: "O1", C, d, counts }, 23);
+        const cov = res.map((x) => x.covered / F);
+        return { cov: avg(cov), covSe: se(cov), bpf: avg(res.map((x) => x.births)) / F, calls: avg(res.map((x) => x.calls)), ceil: avg(res.map((x) => x.ceiling)) };
+      };
+      const a = cell("L1"), b = cell("L2");
+      l2ByC.push({ cov: b.cov, covSe: b.covSe, bpf: b.bpf });
+      if (d > 0 && b.cov < a.cov - 2 * Math.hypot(a.covSe ?? 0, b.covSe)) verdict.push(`L2 below L1 at ${clock} F=${F} d=${d} C=${C}`);
+      if (d > 0 && b.cov > a.cov + 2 * Math.hypot(a.covSe ?? 0, b.covSe)) verdict.push("effect");
+      console.log(`  ${clock.padEnd(5)} ${String(F).padStart(2)} ${d.toFixed(1)} ${String(C).padStart(2)} | ${fmt(a.cov)} ${fmt(a.bpf)} ${fmt(a.calls, 2)} ${fmt(a.ceil, 2)}`.padEnd(52) + ` | ${fmt(b.cov)} (${fmt(b.covSe)}) ${fmt(b.bpf)} ${fmt(b.calls, 2)} ${fmt(b.ceil, 2)}`);
+    }
+    const [c12, , c48] = l2ByC;
+    if (c48.bpf > c12.bpf && Math.abs(c48.cov - c12.cov) <= 2 * Math.hypot(c12.covSe, c48.covSe) && d > 0)
+      verdict.push(`loop? ${clock} F=${F} d=${d}: births/F ${fmt(c12.bpf)} -> ${fmt(c48.bpf)} with coverage ${fmt(c12.cov)} -> ${fmt(c48.cov)}`);
+  }
+  const below = verdict.filter((v) => v.startsWith("L2 below")), loops = verdict.filter((v) => v.startsWith("loop")), effect = verdict.includes("effect");
+  console.log(`  -> L2 below L1: ${below.length ? below.join("; ") : "never"}; loop rule: ${loops.length ? loops.join("; ") : "not met"}; reading contents ${effect ? "adds coverage somewhere" : "adds nothing (no effect)"}`);
+  console.log("");
+}
+
+// Round 2: bun check.ts > output-round2.txt; round 3: bun check.ts round3 > output-round3.txt
+const started = Date.now();
+if (process.argv[2] === "round3") partRound3();
+else { partG(); partA(); partH(); partF(); partK(); partN(); partC(); partD(); partR(); }
+
+// ---------- added after the first run, report only ----------
+function partR(): void {
+  console.log("== (r) Added after the first run, report only: opening variants where a final call opens slots, and births at temperature 0.1 ==");
+  for (const [bname, beliefOf] of [["prior-only", () => beliefE], ["reading", reading]] as [string, (F: number) => Belief][]) {
+    const docs = draw(priorE, beliefOf, N, 5);
+    for (const clock of ["K1", "Khalf", "K2"] as Clock[]) {
+      console.log(` belief ${bname}, clock ${clock}:`);
+      const o1 = runRow(docs, { clock, opening: "O1", C: 12 });
+      line("O1", o1);
+      for (const opening of ["O2", "O3", "O5"] as Opening[]) line(opening, runRow(docs, { clock, opening, C: 12 }), o1);
+    }
+  }
+  console.log(" F known, O5 (temperature 0.1), K1/2 and K2: calls, slot-calls, born at a final call");
+  for (const F of [1, 3, 28, 202]) {
+    const fd = Array.from({ length: 2000 }, () => ({ F, b: exact(F) }));
+    const cells = (["Khalf", "K2"] as Clock[]).map((clock) => { const s = summary(runRow(fd, { clock, opening: "O5", C: 12 })); return `${fmt(s.calls, 2)} ${fmt(s.slotCalls, 1)} ${fmt(s.finalShare, 2)} lost ${fmt(s.lost, 2)}`; });
+    console.log(`  F = ${String(F).padStart(3)} | K1/2: ${cells[0].padEnd(28)} | K2: ${cells[1]}`);
+  }
+  console.log(" Duplicates, O5, L2, C = 12: coverage, births/F, calls");
+  for (const clock of ["Khalf", "K2"] as Clock[]) for (const F of [5, 20]) {
+    const docs = Array.from({ length: 4000 }, () => ({ F, b: exact(F) }));
+    const res = runRow(docs, { clock, opening: "O5", C: 12, d: 0.3, counts: "L2" }, 23);
+    console.log(`  ${clock.padEnd(5)} F = ${F}, d = 0.3: ${fmt(avg(res.map((x) => x.covered / F)))} ${fmt(avg(res.map((x) => x.births)) / F)} ${fmt(avg(res.map((x) => x.calls)), 2)}`);
+  }
+  console.log("");
+}
+
+// ---------- round 3 (prereg-round3.md) ----------
+function partRound3(): void {
+  console.log("== (q1) K2h against K1, openings O3, ceiling C = 12, E documents ==");
+  const pass: boolean[] = [];
+  let k1Share = 0, k2hShare = 0;
+  for (const [bname, beliefOf] of [["prior-only", () => beliefE], ["reading", reading]] as [string, (F: number) => Belief][]) {
+    console.log(` belief ${bname}:`);
+    const docs = draw(priorE, beliefOf, N, 5);
+    const k1 = runRow(docs, { clock: "K1", opening: "O3", C: 12 });
+    const s1 = line("K1, O3", k1);
+    line("K2, O3", runRow(docs, { clock: "K2", opening: "O3", C: 12 }), k1);
+    const h = runRow(docs, { clock: "K2h", opening: "O3", C: 12 });
+    const sh = line("K2h, O3", h, k1);
+    const dl = h.map((x, i) => x.lost - k1[i].lost);
+    pass.push(avg(dl) <= 2 * se(dl), sh.finalShare <= s1.finalShare);
+    k1Share = Math.max(k1Share, s1.finalShare); k2hShare = Math.max(k2hShare, sh.finalShare);
+  }
+  console.log(" duplicates, L2, d = 0.3, C = 12 (4,000 documents): coverage (SE), births/F, calls; and L1 coverage");
+  for (const F of [5, 20]) {
+    const docs = Array.from({ length: 4000 }, () => ({ F, b: exact(F) }));
+    const cov: Record<string, { m: number; s: number }> = {};
+    const cells = (["K1", "K2", "K2h"] as Clock[]).map((clock) => {
+      const res = runRow(docs, { clock, opening: "O3", C: 12, d: 0.3, counts: "L2" }, 23);
+      const l1 = runRow(docs, { clock, opening: "O3", C: 12, d: 0.3, counts: "L1" }, 23);
+      const cv = res.map((x) => x.covered / F);
+      cov[clock] = { m: avg(cv), s: se(cv) };
+      return `${clock}: ${fmt(avg(cv))} (${fmt(se(cv))}) ${fmt(avg(res.map((x) => x.births)) / F)} ${fmt(avg(res.map((x) => x.calls)), 2)}; L1 ${fmt(avg(l1.map((x) => x.covered / F)))}`;
     });
-    console.log(`  ${String(F).padStart(2)} ${d.toFixed(1)} ${String(C).padStart(2)} | ${cells[0].padEnd(26)} | ${cells[1]}`);
+    console.log(`  F = ${String(F).padStart(2)} | ${cells.join(" | ")}`);
+    pass.push(cov.K2h.m >= cov.K1.m - 2 * Math.hypot(cov.K1.s, cov.K2h.s));
+  }
+  console.log(`  -> ${pass.every(Boolean) ? "K2h replaces K1" : "K1 stays"} (checks: ${pass.map((p) => (p ? "pass" : "fail")).join(", ")}; largest share born at the ending call: K1 ${fmt(k1Share)}, K2h ${fmt(k2hShare)})`);
+  console.log(" F known, O3: calls, slot-calls, born at the ending call, lost (2,000 documents each)");
+  for (const F of [0, 1, 2, 3, 5, 28, 100, 202]) {
+    const fd = Array.from({ length: 2000 }, () => ({ F, b: exact(F) }));
+    const cells = (["K1", "K2", "K2h"] as Clock[]).map((clock) => { const s = summary(runRow(fd, { clock, opening: "O3", C: 12 })); return `${clock}: ${fmt(s.calls, 2)} ${fmt(s.slotCalls, 1)} ${fmt(s.finalShare, 2)} ${fmt(s.lost, 2)}`; });
+    console.log(`  F = ${String(F).padStart(3)} | ${cells.join(" | ")}`);
+  }
+  console.log(" low pressure, Poisson(0.49) documents and law:");
+  const lawLow = poisson(0.49), bLow = belief("Poisson(0.49)", lawLow), low = draw(lawLow, () => bLow, N, 3);
+  const old = runRow(low, { clock: "K1", opening: "OLD", C: 12 });
+  line("OLD (round 1)", old);
+  line("K2h, O3", runRow(low, { clock: "K2h", opening: "O3", C: 12 }), old);
+  console.log(" transfer (prior-only laws), K2h, O3:");
+  for (const sizeP of [3, 1.9]) {
+    const priorP = negBin(MEAN_P, sizeP), beliefP = belief(`P size ${sizeP}`, priorP), beliefEt = belief("E prior (transfer)", priorE);
+    const docsE = draw(priorP, () => beliefEt, N, 17), docsP = docsE.map((x) => ({ F: x.F, b: beliefP }));
+    const own = runRow(docsP, { clock: "K2h", opening: "O3", C: 12 });
+    line(`P size ${sizeP}, P's own law`, own);
+    line(`P size ${sizeP}, E's law on P`, runRow(docsE, { clock: "K2h", opening: "O3", C: 12 }), own);
   }
   console.log("");
 }
 
-// ---------- (e) calls against the number of facts ----------
-function partE(): void {
-  console.log("== (e) Calls against the number of facts, F known ==");
-  console.log("  F    C | calls  slot-calls  births/call(mean over calls with births)  99th pct births/call  coverage | one birth per call: coverage");
-  for (const C of [12, 24]) for (const F of [0, 1, 2, 5, 28, 100, 202]) {
-    const o = runDocument(F, point(F), C, rules(true, "mean", "draw"));
-    const callsWithBirths = o.birthsPerCall.reduce((s, p, b) => s + (b > 0 ? p : 0), 0);
-    const meanBirths = callsWithBirths > 0 ? o.births / callsWithBirths : 0;
-    const total = o.birthsPerCall.reduce((s, p) => s + (p ?? 0), 0);
-    let acc = 0, p99 = 0;
-    for (let b = 0; b < o.birthsPerCall.length; b++) { acc += o.birthsPerCall[b] ?? 0; if (acc >= 0.99 * total) { p99 = b; break; } }
-    console.log(`  ${String(F).padStart(3)} ${String(C).padStart(2)} | ${fmt(o.calls, 2).padStart(5)}  ${fmt(o.slotCalls, 1).padStart(10)}  ${fmt(meanBirths, 2).padStart(10)}  ${String(p99).padStart(10)}  ${F > 0 ? fmt(o.covered / F) : "  -  "} | ${F > 0 ? fmt(Math.min(F, C) / F) : "-"}`);
-  }
-  // Added after the first run, report only (not in prereg.md): (e) with the rounded-mean births that (f) keeps.
-  console.log("(e') added after the first run, report only: the same with rounded-mean births b = round(beta mu)");
-  for (const C of [12, 24]) for (const F of [1, 2, 5, 28, 202]) {
-    const o = runDocument(F, point(F), C, rules(true, "mean", "rounded"));
-    console.log(`  ${String(F).padStart(3)} ${String(C).padStart(2)} | calls ${fmt(o.calls, 2)}, slot-calls ${fmt(o.slotCalls, 1)}, coverage ${fmt(o.covered / F)}`);
-  }
-  console.log("");
-}
-
-// ---------- (f) three closing mechanisms ----------
-function partF(): void {
-  console.log("== (f) Closing mechanisms, documents from E's prior (F uncertain), C = 12 ==");
-  const priorE = negBin(MEAN_E, DISPERSION).law;
-  const C = 12;
-  const cases: [string, Rules][] = [
-    ["(i) formula, births drawn", rules(true, "mean", "draw")],
-    ["(i') formula, rounded mean", rules(true, "mean", "rounded")],
-    ["(ii) diffused count of slots (same births law as (i) when exact)", rules(true, "mean", "draw")],
-    ["(iii) stop classifier P(m = 0) > 1/2, (i)'s creation", rules(true, "classifier", "draw")],
-    ["no early stop (reference)", rules(true, "none", "draw")],
-  ];
-  for (const [name, r] of cases) {
-    const all = averageOver(priorE, (F) => runDocument(F, priorE, C, r));
-    const few = [0, 1, 2, 5].map((F) => runDocument(F, priorE, C, r));
-    console.log(`${name}:`);
-    console.log(`   prior-averaged: facts lost ${fmt(all.lost)} of ${fmt(meanOf(priorE))}, calls ${fmt(all.calls)}, slot-calls ${fmt(all.slotCalls, 1)}, spare births ${fmt(all.spare)}`);
-    console.log(`   F = 0, 1, 2, 5: calls ${few.map((o) => fmt(o.calls, 2)).join(", ")}; slot-calls ${few.map((o) => fmt(o.slotCalls, 1)).join(", ")}; lost ${few.map((o) => fmt(o.lost, 2)).join(", ")}; spare ${few.map((o) => fmt(o.spare, 2)).join(", ")}`);
-  }
-}
-
-partA();
-partBC();
-partD();
-partE();
-partF();
+console.log(`(ran in ${((Date.now() - started) / 1000).toFixed(0)} s)`);
