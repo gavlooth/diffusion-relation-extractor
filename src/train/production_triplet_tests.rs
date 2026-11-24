@@ -68,6 +68,19 @@ fn forward_corruption_deletes_whole_facts_in_nested_lifetime_order_cpu(){
     }
 }
 
+/// Four trusted facts, one covered, one slot left: the count term is skipped and the document is
+/// counted under `missing_beyond_capacity` in the training report, never a failed batch.
+#[test]
+fn count_target_beyond_capacity_is_counted_and_skipped_cpu(){
+    let q=Tensor::<1>::from_floats([-0.1f32,-2.5],&Device::cpu());
+    assert!(matches!(supervised_count(true,4,1,&q).unwrap(),CountTarget::BeyondCapacity));
+    assert!(matches!(supervised_count(true,2,1,&q).unwrap(),CountTarget::Scored{missing:1,..}));
+    let mut values=[0.0f64;JOINT_METRIC_WIDTH];
+    values[DenoisingMetric::CountOverflows as usize]=1.0;
+    let report=denoising_values_report(&values);
+    assert_eq!((report["missing_beyond_capacity"].as_f64(),report["count_targets"].as_f64()),(Some(1.0),Some(0.0)));
+}
+
 /// Consumer regression on a real head and a duplicate-bearing pre-birth state. Both
 /// label modes see the very same detached opening and materialized content joint.
 #[test]
@@ -102,10 +115,10 @@ fn slot_born_trusted_vs_partial_consumer_cpu(){
     let covered=pre_opening_missing_target(&[0,1],&slots).covered_identities.len();
     assert_eq!(covered,1);
     let q=&pre.missing_count_laws.as_ref().unwrap()[0].log_probabilities;
-    let (missing,count_nll)=supervised_count(true,gold.len(),covered,q).unwrap().unwrap();
+    let CountTarget::Scored{missing,nll:count_nll}=supervised_count(true,gold.len(),covered,q).unwrap() else{panic!("trusted target fits")};
     assert_eq!(missing,1);assert!(host(count_nll.clone().inner())[0].is_finite());
-    assert!(supervised_count(false,gold.len(),covered,q).unwrap().is_none());
-    assert!(supervised_count(true,cap+1,covered,q).unwrap_err().contains("overflow"));
+    assert!(matches!(supervised_count(false,gold.len(),covered,q).unwrap(),CountTarget::Unknown));
+    assert!(matches!(supervised_count(true,cap+1,covered,q).unwrap(),CountTarget::BeyondCapacity));
     let after=before+decision.openings;
     let post_plan=SlotPlan::queries(&layout.host,&[vec![after]]).unwrap();
     let post_context=context.with_plan(&post_plan).unwrap();

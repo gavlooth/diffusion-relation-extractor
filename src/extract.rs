@@ -29,7 +29,7 @@ mod steps;
 mod terminal;
 mod selection;
 mod decision;
-pub use steps::{RefinementDiagnostics,SoftMaskFamily,SoftMaskStatistics,StepReadout,StepFact,StepStatistics};
+pub use steps::{OpeningTrace,RefinementDiagnostics,SoftMaskFamily,SoftMaskStatistics,StepReadout,StepFact,StepStatistics};
 use terminal::{FinalFact,Inventory};
 #[cfg(test)] mod tests;
 #[cfg(test)] mod live_tests;

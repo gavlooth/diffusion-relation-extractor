@@ -297,13 +297,16 @@ fn represented_slots(state:&MaskedState,gold:&[GoldTriplet])->Result<Vec<TargetS
     }).collect()
 }
 
-fn supervised_count(complete:bool,facts:usize,covered:usize,log_q:&Tensor<1>)->Result<Option<(usize,Tensor<1>)>,String>{
-    if !complete{return Ok(None);}
+/// The trusted pre-birth count term. A target beyond the remaining slots has no legal value in
+/// the law; it is counted and its count term skipped, never clipped and never a failed run.
+enum CountTarget { Unknown, BeyondCapacity, Scored { missing: usize, nll: Tensor<1> } }
+
+fn supervised_count(complete:bool,facts:usize,covered:usize,log_q:&Tensor<1>)->Result<CountTarget,String>{
+    if !complete{return Ok(CountTarget::Unknown);}
     let remaining_capacity=log_q.dims()[0]-1;
     let missing=facts.checked_sub(covered).ok_or("more distinct covered identities than references")?;
-    if missing>remaining_capacity{return Err(format!(
-        "pre-birth missing-count target overflow: {missing} distinct facts missing, {remaining_capacity} slots available"));}
-    Ok(Some((missing,log_q.clone().slice([missing..missing+1]).neg())))
+    if missing>remaining_capacity{return Ok(CountTarget::BeyondCapacity);}
+    Ok(CountTarget::Scored{missing,nll:log_q.clone().slice([missing..missing+1]).neg()})
 }
 
 /// The network still sees its proposed values in own exposure; only caller-supplied
@@ -481,10 +484,12 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 pre_opening_missing_target(&ids,&represented).covered_identities.len()
             }else{survivors.len()};
             let law=&pre.missing_count_laws.as_ref().ok_or("pre-opening pass lacks count law")?[0];
-            let supervision=supervised_count(complete,gold.len(),covered,&law.log_probabilities)
-                .map_err(|e|format!("{}: {e}",example.record.id))?;
-            let missing=supervision.as_ref().map(|(m,_)|*m);
-            let count=supervision.map(|(_,nll)|nll);
+            let (missing,count,beyond_capacity)=match supervised_count(complete,gold.len(),covered,&law.log_probabilities)
+                .map_err(|e|format!("{}: {e}",example.record.id))? {
+                CountTarget::Unknown=>(None,None,false),
+                CountTarget::BeyondCapacity=>(None,None,true),
+                CountTarget::Scored{missing,nll}=>(Some(missing),Some(nll),false),
+            };
             if soft && before>0 {
                 let evidence=state.to_chain_evidence(pre.call.documents());
                 let marginals=pre.call.canonical_field_marginals(&evidence,&slots.reference)?;
@@ -566,11 +571,12 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             if values.iter().any(|v|!v.is_finite()){return Err(format!("non-finite slot-born objective in {}: {values:?}",example.record.id));}
             loss=loss+(nll*weight+linker)/normalizer;
             let weighted=values[0]*weight as f32;
-            let variables=positive_fields+empty_labels+usize::from(known_negative)+usize::from(complete);
+            let variables=positive_fields+empty_labels+usize::from(known_negative)+usize::from(missing.is_some());
             let duplicates=represented.iter().filter(|s|!s.possible_identities.is_empty()).count().saturating_sub(covered);
             for (field,value) in [(M::Objective,weighted/normalizer as f32),(M::LinkerLoss,values[3]/normalizer as f32),
                 (M::TargetVariables,variables as f32),(M::TargetNll,values[0]),(M::WeightedNll,weighted),(M::ByteNll,values[1]),
-                (M::CountNll,values[2]),(M::CountTargets,u8::from(complete) as f32),(M::MissingTargets,missing.unwrap_or(0) as f32),
+                (M::CountNll,values[2]),(M::CountTargets,u8::from(missing.is_some()) as f32),(M::MissingTargets,missing.unwrap_or(0) as f32),
+                (M::CountOverflows,u8::from(beyond_capacity) as f32),
                 (M::Documents,1.0),(M::ExhaustiveDocuments,u8::from(complete) as f32),(M::LabelledFacts,gold.len() as f32),
                 (M::AssignedFacts,matched as f32),(M::PreBirthSlots,before as f32),(M::Openings,births.newborn_count as f32),
                 (M::OwnDocuments,u8::from(own) as f32),(M::DuplicateSlots,duplicates as f32),(M::SpareSlots,(after-matched) as f32),
