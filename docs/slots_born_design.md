@@ -168,7 +168,7 @@ With no slot left, the count law holds only zero missing; that is the ceiling, n
 
 **Dropped:** s(z), s₀ and the gate head's stop outputs, and the pending circuit momentum for stop flows (not applied to the new objective).
 
-**New:** the count law: H062's fitted law in closed form, plus the MLP residual initialised at zero. The model is read before update one.
+**New:** the count law: H062's fitted law in closed form, plus the MLP residual initialised at zero. The model is read before update one. The residual reads the mean document encoding, the mean slot state, ln(1 + n̂) and ln(1 + m); the memory ceiling M bounds the support of m and is never an input.
 
 ## 6. Constants: verdicts (REMOVE / PART OF THE DIFFUSION / LEARNED / KEEP FIXED)
 

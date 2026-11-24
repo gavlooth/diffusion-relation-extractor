@@ -400,6 +400,14 @@ fn production_count_residual_changes_empty_canvas_birth_decision_cpu() {
     assert_eq!(changed_decision.kind,crate::slot_born::OpeningKind::NaturalStop);
     assert_eq!(changed_decision.openings,0);
     assert!(changed_log.iter().zip(&prior_log).any(|(actual,prior)|(actual-prior).abs()>1e-3));
+    // The ceiling bounds the support only: the same counts read the same residual.
+    let wider=CountPriorInput::h070_document(0,0,"klue","en",100,4).unwrap();
+    let wide=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,
+        1.0,std::slice::from_ref(&wider)).unwrap();
+    let wide_log=wide.missing_count_laws.as_ref().unwrap()[0].log_probabilities.clone().into_data()
+        .convert::<f64>().to_vec::<f64>().unwrap();
+    assert_eq!(wide_log.len(),5);
+    for m in 1..3 {assert!(((wide_log[m]-wide_log[0])-(changed_log[m]-changed_log[0])).abs()<1e-4,"count {m}");}
     assert_eq!(plan.batch(),1);
 }
 

@@ -303,8 +303,10 @@ impl TripletDenoiser {
                     .slice([prior.row..prior.row+1,query..query+1,0..h])).collect(),1).mean_dim(1).reshape([1,h])
             };
             let pooled=Tensor::cat(vec![document,slot],1).expand([support,2*h]);
+            // Counts enter on a log scale of their own; the operational ceiling bounds the
+            // support only and never rescales what the residual reads.
             let count_features=crate::plan::float((0..support).flat_map(|missing|[
-                n_hat as f32/prior.max_slots.max(1) as f32,missing as f32/prior.max_slots.max(1) as f32
+                (n_hat as f32).ln_1p(),(missing as f32).ln_1p()
             ]).collect::<Vec<_>>(),[support,2],&device);
             let features=Tensor::cat(vec![pooled,count_features],1);
             let residual=self.count_output.forward(gelu(self.count_second.forward(gelu(self.count_first.forward(features)))))
