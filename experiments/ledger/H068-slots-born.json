@@ -2,7 +2,6 @@
   "id": "H068-slots-born",
   "created": "2026-11-24T15:00:00Z",
   "status": "registered",
-  "pipeline": "dedicated",
   "owner_request": {
     "date": "2026-11-24",
     "words": "Relayed by Main: slots should come into existence during the diffusion calls, driven by how strongly the document still calls for another fact, instead of a fixed list that marks slots closed; and the owner's table of constants (remove the 256/512 slots and the 32-position blocks; diffusion steps and the soft mask's top 3 become part of the diffusion; the number created per call is learned; soft-evidence strength learned; 1,024 states, width 512, soft-mask probability 0.8, 512 tokens and 5 fields kept fixed with reasons).",
@@ -25,28 +24,30 @@
   },
   "owner_decision_required": null,
   "signature": [
-    {"metric": "recall", "sources": ["redocred"], "direction": "up", "min_effect": 0}
+    {"metric": "completion:missing_count_rps", "sources": ["redocred"], "direction": "down", "min_effect": 0}
   ],
   "guardrails": [
-    {"metric": "tp", "direction": "not_down", "tolerance": 0}
+    {"metric": "completion:none_missing_brier", "sources": ["redocred"], "direction": "not_up", "tolerance": 0}
   ],
-  "no_effect": "Tier 1 (the toy): its outcomes as written in experiments/slots_born_toy/prereg.md before running; a fatal flaw there stops the design before any Rust. Tier 3 (registered after the toy and the design review, not here): last-call recall on Re-DocRED not above the converted 8064 reading beyond paired noise, or true positives down.",
+  "no_effect": "If the paired document interval does not establish lower missing-count RPS, or the reference-zero Brier guardrail fails, this proxy does not survive. Do not promote the toys or reject the full architecture on that basis.",
   "tests": [
     {
       "tier": 1,
       "kind": "offline",
-      "cost_minutes": 10,
-      "command": "Round 1 (script at 64e4e30): bun experiments/slots_born_toy/check.ts > experiments/slots_born_toy/output.txt. Exact enumeration of the creation law: (a) normalisation and the final count; (b) content-only partly labelled documents against a false 'no labelled facts remain' target; (c) transfer to an untrained source; (d) duplicates under a count-only and a content-reading law; (e) calls and births per call against the number of facts. Verdicts by the outcome rules in experiments/slots_born_toy/prereg.md, not by decide.mjs.",
-      "purpose": "The cheapest check that the creation law and its clock are sound before any Rust."
-    },
-    {
-      "tier": 1,
-      "kind": "offline",
       "cost_minutes": 2,
-      "command": "Round 2: bun experiments/slots_born_toy/check.ts > experiments/slots_born_toy/output-round2.txt; round 3: bun experiments/slots_born_toy/check.ts round3 > experiments/slots_born_toy/output-round3.txt (script restorable from git history; see outcomes-round2.md). Questions and outcome rules in prereg-round2.md (a741819) and prereg-round3.md (68da7eb), each committed before its code: the review's items 1-7 as adopted by Main, opening variants, clocks, the count law's family, transfer and duplicates.",
-      "purpose": "Check the rules adopted from the review before any Rust, and choose the opening rule and the clock."
+      "differs": ["model"],
+      "completion_laws": {"control": "occupancy_only", "treatment": "occupancy_plus_slot_content"},
+      "cohort_document_count": 20,
+      "control": {"kind": "report", "path": "/home/christos/dre-scratch/experiments/H068-slots-born/pressure/occupancy.json"},
+      "treatment": {"kind": "report", "path": "/home/christos/dre-scratch/experiments/H068-slots-born/pressure/content.json"},
+      "input": "Step-0 proposed-entities report; parent cohort 3dc00905e67ceb5845998e0c52b79b621f524796eb27d3c8b250c81147ca2c1f, model 3b8749a7a737171028f8bf5300d616a1c7c71901e99ed3a7670634d371c321a1. Verify source bytes, partition, record hashes and disjoint texts. Use all four call snapshots; empty snapshots stay empty.",
+      "fit": "Fit normalized negative-binomial regressions on the 20 choosing documents only, with common log-mean regression and fitted dispersion. Control inputs: log source byte length, call index, emitted-slot count and sum of predicted non-EMPTY probabilities. Treatment adds distinct raw (subject bytes, native predicate, object bytes) tuples and the sum of their maximum predicted fact probabilities. Freeze both laws before scoring. This is a CPU proxy, not the proposed decoder.",
+      "blind_prediction": "Materialize and hash report-document predictions using only allowed input columns before the scorer opens report labels. Neither arm may use gold count, distinct-correct count, judgements, supplied entities, a labelled posterior or label-dependent stopping.",
+      "score": "At each call m is distinct reference facts minus the union of distinct judged-right reference facts in that snapshot. Compute count RPS and (q(0)-1[m=0]) squared; average four calls per document. Write one dre-completion-diagnostic-1 replicate per document, with identical snapshot and target digests in both arms. Report reference-zero and positive states. If no zeros occur, make no zero-state calibration claim.",
+      "scope": "A survival establishes incremental predictive information on these fixed historical states only; not adaptive opening, stopping, extraction gain, transfer or cost."
     }
   ],
+  "historical_toys": "Round-1 and rounds 2–3 toy outcomes remain descriptive engineering history in experiments/slots_born_toy/outcomes.md and outcomes-round2.md. They used an oracle/exact count law or simulated uncertainty, so they did not test learned pressure or extraction quality.",
   "later_tiers": "A trained tier from a converted 8064 (stop parameters dropped, creation MLP fresh) is registered as an amendment after the toy and the Astra design review; it is not specified here.",
   "deleted_by_the_build": "docs/slots_born_design.md §5.",
   "confounders": [
@@ -54,15 +55,15 @@
     "Toy priors use measured strict-reference means with an assumed dispersion and an assumed common length distribution across sources.",
     "Trusted lists are short of the truth (Re2-DocRED adds 27% to Re-DocRED; strict audits miss facts), so 'none missing' is taught at a count that is itself low."
   ],
-  "cost": "Toy: CPU minutes (ASSUMED). Build and training: not estimated here; the review's measured basis is H053's 267 s per update (62 to 692 s) with no B timing measured.",
+  "cost": "Two negative-binomial fits and 80 held-out call predictions, CPU-only; measured runtime not yet recorded. The test reads 40 archived documents.",
   "decision_rule": {
-    "command": "Tier 1: the prereg outcome rules. Later tiers: bun experiments/tools/decide.mjs experiments/ledger/H068-slots-born.json CONTROL.json TREATMENT.json --test-index I",
-    "note": "No threshold from the design review is adopted; decide.mjs's paired 95% bootstrap with min_effect and tolerance 0 for decided tiers."
+    "command": "bun experiments/tools/decide.mjs experiments/ledger/H068-slots-born.json /home/christos/dre-scratch/experiments/H068-slots-born/pressure/occupancy.json /home/christos/dre-scratch/experiments/H068-slots-born/pressure/content.json --test-index 0",
+    "note": "Standard paired document bootstrap: lower missing-count RPS is the signature and the reference-zero Brier guardrail must not rise."
   },
   "decision": null,
   "review": {
-    "status": "revise",
-    "notes": "First review (agent://SlotsCloseAstraReview, of 3f4bc42): items 1-7 adopted by Main. Toy rounds 2 and 3 kept items 2, 3 and 7. They changed item 1: births are rounded openings, not draws, and the cut acts mainly as the low-pressure gate. They changed item 5: the clock doubles, then cuts, then halves, chosen by round 3's preregistered rule. Items 4 and 6 are untestable in the toy. Signature, guardrails and no_effect are unchanged. A second review of the revised note is pending."
+    "status": "pending",
+    "notes": "The CPU pressure comparison is preregistered; pinned source bytes were verified read-only on dgx-christos. Independent approval is required before scoring held-out records or running the entry."
   },
   "sources_read": [
     "agent://SlotsCloseAstraReview",
