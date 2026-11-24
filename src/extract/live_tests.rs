@@ -187,3 +187,18 @@ fn live_extraction_full_slots_with_prior_mass_beyond_end_for_capacity_cpu(){
     let (_,certain)=opening_pressure(&full,&state,0.5,3,7,4,Some(&[0.0,f64::NEG_INFINITY,f64::NEG_INFINITY]),false).unwrap();
     assert_eq!(certain.unwrap().prior_mass_beyond_capacity,0.0,"no prior mass beyond the ceiling, no capacity exit");
 }
+
+/// Trajectory zero opens at calls 1-2, rests at 3-4, opens again at 5, rests from 6 and then
+/// stops: the anchor is call 6, not call 3, and survives the calls after trajectory zero stopped.
+#[test]
+fn growth_free_anchor_is_the_first_call_of_the_last_run_without_births_cpu(){
+    let mut anchor=None;
+    for (call,zero_growth) in [Some(false),Some(false),Some(true),Some(true),Some(false),Some(true),Some(true),None,None].into_iter().enumerate(){
+        growth_free(&mut anchor,zero_growth,||call+1);
+        if call==3 {assert_eq!(anchor,Some(3));}
+    }
+    assert_eq!(anchor,Some(6));
+    let mut growing=None;
+    for zero_growth in [Some(true),Some(false),None] {growth_free(&mut growing,zero_growth,||1);}
+    assert_eq!(growing,None,"a last call that still opened slots leaves no growth-free call");
+}

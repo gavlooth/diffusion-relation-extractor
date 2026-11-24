@@ -217,7 +217,7 @@ mod tests {
 
     fn extraction(facts:Vec<RetainedFactDiagnostic>,chosen:Vec<bool>)->Extraction {
         Extraction{
-            termination:crate::extract::ExtractionExit::NaturalStop,elapsed_ms:0.,
+            termination:crate::extract::ExtractionExit::NaturalStop,elapsed_ms:0.,settled_readout:None,
             output:dre_text::ExtractionOutput{source_id:"tiny".into(),source_text_unchanged:true,calibration_status:"missing".into(),
                 entities:Vec::new(),relations:Vec::new(),constraints:Vec::new()},
             step_checks:Vec::new(),slots:Vec::new(),input_ids:Vec::new(),mode:ExtractionMode::ProposedEntities,
@@ -249,7 +249,7 @@ mod tests {
         assert_eq!(stage(vec![illegal],vec![false]).only_illegal_in_pool,1);
 
         let call=|call:usize,log_p:f64|GoldCall{call,fixed_log_p_sum:log_p,fixed_assigned:1,..GoldCall::default()};
-        let likelihood=DocumentGoldLikelihood{elapsed_ms:0.,labelled_facts:1,exhaustive:false,
+        let likelihood=DocumentGoldLikelihood{elapsed_ms:0.,labelled_facts:1,exhaustive:false,settled_calls:Vec::new(),
             calls:vec![call(1,-3.0),call(TRIPLET_STEPS,-1.0)]};
         let half=DocumentGoldLikelihood{calls:vec![call(1,-2.0)],..likelihood.clone()};
         let unmeasured=LossDocument::from_extraction(&example,&extraction(vec![fact(0,[0,5],1,[10,13],0.4)],vec![false]),&config,None);

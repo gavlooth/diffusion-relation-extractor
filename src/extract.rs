@@ -76,12 +76,15 @@ pub struct Extraction {
     pub output:ExtractionOutput,pub step_checks:Vec<StepCheck>,pub slots:Vec<SlotReport>,
     pub input_ids:Vec<u32>,pub mode:ExtractionMode,pub output_diagnostics:OutputDiagnostics,
     pub diagnostics:Option<ExtractionDiagnostics>,pub refinement:RefinementDiagnostics,pub step_readouts:Vec<StepReadout>,
+    /// The readout at the first call from which trajectory zero opened no more slots: the
+    /// growth-free partner of the terminal readout. None when its last call still opened slots.
+    pub settled_readout:Option<StepReadout>,
     pub termination:ExtractionExit,pub elapsed_ms:f64,
 }
 impl Extraction {
     fn charge_preparation(&mut self,milliseconds:f64){
         self.elapsed_ms+=milliseconds;
-        for readout in &mut self.step_readouts {readout.completed_ms+=milliseconds;}
+        for readout in self.step_readouts.iter_mut().chain(self.settled_readout.as_mut()) {readout.completed_ms+=milliseconds;}
     }
 }
 /// `queries`: chain slots per trajectory; `boundary_no_answer`: final positive slots that are no
@@ -443,6 +446,17 @@ fn document_termination(exits:impl Iterator<Item=Option<ExtractionExit>>+Clone)-
     else if any(ExtractionExit::CallCap) {ExtractionExit::CallCap} else {ExtractionExit::NaturalStop}
 }
 
+/// The growth-free anchor: the first readout of trajectory zero's last run of calls without
+/// births. A call that opens slots clears it; once trajectory zero has stopped
+/// (`zero_growth` is None) its slots are final and the anchor stays.
+fn growth_free<T>(anchor:&mut Option<T>,zero_growth:Option<bool>,candidate:impl FnOnce()->T){
+    match zero_growth {
+        Some(false)=>*anchor=None,
+        Some(true) if anchor.is_none()=>*anchor=Some(candidate()),
+        _=>{}
+    }
+}
+
 fn represented_facts(state:&MaskedState,reference:&FieldReference,labels:&[String],empty:usize)
     ->Vec<([usize;2],String,[usize;2])>{
     state.revealed_indices().iter().zip(state.supplied_indices()).enumerate().filter_map(|(owner,(revealed,supplied))|{
@@ -611,12 +625,15 @@ impl Extractor {
         let mut first=None;
         let mut first_gold=None;
         let mut terminal_gold=None;
+        // Growth-free anchor beside first/terminal, with its gold frame.
+        let mut settled=None;
         let mut termination=ExtractionExit::CallCap;
         for call in 0..limits.max_calls {
             frames.retain(|slots,_|*slots==0||runs.iter().any(|run|run.host.slots==*slots));
             if expired(){termination=ExtractionExit::Deadline;break;}
             let mut statistics=StepStatistics{step:call+1,..Default::default()};
             let mut current_gold=None;
+            let mut zero_growth=None;
             for (trajectory,run) in runs.iter_mut().enumerate() {
                 if run.exit.is_some(){continue;}
                 if expired(){termination=ExtractionExit::Deadline;break;}
@@ -651,7 +668,10 @@ impl Extractor {
                 let step={let _phase=phase("extract_content_pass");
                     self.model.denoiser.step(&slots.plan,&slots.slots,&frame.cache,&slots.context,relations,
                         &slots.domains,&run.state,&slots.reference,temperature).map_err(output)?};
-                if trajectory==0&&gold.is_some(){current_gold=Some((call+1,step.clone(),run.state.clone()));}
+                if trajectory==0{
+                    zero_growth=Some(births.newborn_count==0);
+                    if gold.is_some(){current_gold=Some((call+1,step.clone(),run.state.clone()));}
+                }
                 let soft=soft_mask_statistics(&step,&run.state)?;
                 let (report,draw)={let _phase=phase("extract_refinement");
                     refinement_call(&step,&mut run.state,&slots.reference,&mut run.host,&births,threshold,
@@ -690,6 +710,7 @@ impl Extractor {
             if limits.deadline.is_some_and(|deadline|completed_at>=deadline){termination=ExtractionExit::Deadline;break;}
             legal.readout.completed_ms=completed_at.duration_since(started).as_secs_f64()*1000.0;
             if first.is_none(){first=Some(legal.readout.clone());first_gold=current_gold.clone();}
+            growth_free(&mut settled,zero_growth,||(legal.readout.clone(),current_gold.clone()));
             if current_gold.is_some(){terminal_gold=current_gold;}
             completed=Some(legal);
             if runs.iter().all(|run|run.exit.is_some()) {
@@ -718,8 +739,21 @@ impl Extractor {
             }
             self.device.sync().map_err(|error|output(format!("gold diagnostic synchronization: {error:?}")))?;
         }
+        // The same gold facts placed at the growth-free call, then scored at the terminal call.
+        let (settled,settled_gold)=settled.map_or((None,None),|(readout,gold)|(Some(readout),gold));
+        let mut settled_likelihood=gold.zip(settled_gold.as_ref()).map(|(example,_)|
+            GoldLikelihoodRun::new(&self.config,example,&zero.plan,&frame.source_context,&zero.reference)).transpose().map_err(output)?;
+        if let (Some(run),Some((settled_call,step,state)))=(settled_likelihood.as_mut(),&settled_gold) {
+            let mentions=supplied.as_ref().map(|mentions|mentions.mentions.as_slice());
+            run.measure(*settled_call,step,state,mentions).map_err(output)?;
+            if let Some((call,step,state))=terminal_gold.as_ref().filter(|(call,_,_)|call!=settled_call) {
+                run.measure(*call,step,state,mentions).map_err(output)?;
+            }
+            self.device.sync().map_err(|error|output(format!("gold diagnostic synchronization: {error:?}")))?;
+        }
         let gold_likelihood=gold_likelihood.map(|run|{
             let mut result=run.finish();
+            result.settled_calls=settled_likelihood.take().map_or_else(Vec::new,|run|run.finish().calls);
             result.elapsed_ms=diagnostic_started.expect("the diagnostic clock starts before construction").elapsed().as_secs_f64()*1000.0;
             result
         });
@@ -727,7 +761,7 @@ impl Extractor {
         let readouts=if first.step==legal.readout.step {vec![legal.readout]}else{vec![first,legal.readout]};
         Ok((Extraction{output:legal.output,step_checks,slots:legal.slots,input_ids:frozen_ids,mode,
             output_diagnostics:legal.output_diagnostics,diagnostics:legal.diagnostics,refinement,step_readouts:readouts,
-            termination,elapsed_ms},gold_likelihood))
+            settled_readout:settled,termination,elapsed_ms},gold_likelihood))
     }
     /// The documents of the trajectories pooled into canonical facts (provided mode: by entity,
     /// proposed mode: by raw spans; the first occurrence gives the spans) with their trajectory

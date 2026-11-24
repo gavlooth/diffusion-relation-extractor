@@ -222,7 +222,7 @@ mod tests {
         use crate::train::production_loop::gold_likelihood::GoldCall;
         let final_step=dre_relations::triplet_head::TRIPLET_STEPS;
         // Serialization fixtures only: no extraction or likelihood computation is exercised here.
-        let likelihood=DocumentGoldLikelihood{elapsed_ms:0.,labelled_facts:2,exhaustive:false,calls:vec![
+        let likelihood=DocumentGoldLikelihood{elapsed_ms:0.,labelled_facts:2,exhaustive:false,settled_calls:Vec::new(),calls:vec![
             GoldCall{call:1,fixed_log_p_sum:-7.5,fixed_assigned:2,..GoldCall::default()},
             GoldCall{call:final_step,fixed_log_p_sum:-2.0,fixed_assigned:2,revealed_fields:40,..GoldCall::default()}]};
         let expected=serde_json::to_value(&likelihood).unwrap();

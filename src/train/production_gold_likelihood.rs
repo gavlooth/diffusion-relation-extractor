@@ -54,6 +54,9 @@ pub(crate) struct DocumentGoldLikelihood {
     pub exhaustive:bool,
     pub elapsed_ms:f64,
     pub calls:Vec<GoldCall>,
+    /// Gold facts placed at the growth-free call (`Extraction::settled_readout`), scored there
+    /// and at the terminal call; empty without that call.
+    pub settled_calls:Vec<GoldCall>,
 }
 pub(crate) struct GoldLikelihoodRun {
     gold:Vec<GoldTriplet>,

@@ -155,6 +155,8 @@ With no slot left, the count law holds only zero missing; that is the ceiling, n
 
 Report rows: an empty answer on a document with nothing to find has F1 1, both per document and in the per-call and first/terminal rows. Per-call rows (`per_step`) hold observed calls only and state beside each row how many documents had no legal readout (`documents_without_readout`) and how many references those miss (`missed_without_readout`). Each readout row names the call of trajectory zero whose state gave its gold log P (`gold_call`). A trusted count is the number of distinct trusted facts.
 
+Growth-free pair, reported beside first/terminal (`paired_settled_terminal`), never instead of it. Slots start at zero, so the first call holds at most n̂ + 1 slots and the first/terminal pair mixes slot growth with refinement. The extractor also keeps the readout at the first call of trajectory zero's last run of calls without births (`Extraction::settled_readout`); the gold facts are placed at that call and scored there and at the terminal call (`settled_calls`). The pair carries the same metrics, intervals and differences as first/terminal. A document whose trajectory zero still opened slots at its last call has no growth-free call and is left out of this pair and counted (`documents_left_out`); a document without a legal readout stays in as a failure.
+
 ## 5. Deleted, and what of 8064 is kept
 
 **Deleted** (file:line at 3ad8346, mostly from the review's table):
