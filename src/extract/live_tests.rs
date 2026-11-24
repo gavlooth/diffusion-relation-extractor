@@ -88,7 +88,7 @@ fn live_extraction_local_empty_is_revisable_without_erasing_later_slot_cpu(){
         known:[false,true,false,false,false]})],&frame.reference,&frame.domains).unwrap();
     let content=step(&frame,&device,false,0,4);
     let evidence=state.to_chain_evidence(content.call.documents());
-    state.record_call(&content,&content.call.marginals(&evidence),&[]);
+    state.record_call(&content,&content.call.canonical_field_marginals(&evidence,&frame.reference).unwrap(),&[]);
     host.reveal(relation,FieldValue::Empty,0.0).unwrap();
     state.reveal(0,RELATION,0).unwrap();
     let mut rng=StdRng::seed_from_u64(701);
@@ -130,8 +130,15 @@ fn live_extraction_natural_empty_is_a_readout_but_timeout_has_no_prediction_cpu(
     assert!(output.relations.is_empty()&&reports.is_empty());
     assert_eq!(output.relations.len(),0,"a completed empty legal readout predicts zero facts");
     let expired=ExtractionLimits{max_slots:4,max_calls:320,deadline:Some(Instant::now())};
-    assert!(matches!(expired.before_readout(),Err(ExtractError::NoReadout{reason:ExtractionExit::Deadline})),
-        "the live extraction entry rejects a deadline before constructing any zero-count readout");
+    match expired.before_readout() {
+        Err(ExtractError::NoReadout{reason,refinement,elapsed_ms})=>{
+            assert_eq!(reason,ExtractionExit::Deadline);
+            assert_eq!(refinement.documents,1);
+            assert!(refinement.steps.is_empty());
+            assert_eq!(elapsed_ms,0.0);
+        },
+        result=>panic!("timeout before the first legal readout must have no prediction: {result:?}"),
+    }
 }
 
 #[test]

@@ -56,7 +56,8 @@ impl ExtractionLimits {
         let reason=if self.deadline.is_some_and(|deadline|Instant::now()>=deadline){Some(ExtractionExit::Deadline)}
             else if self.max_calls==0 {Some(ExtractionExit::CallCap)}
             else if self.max_slots==0 {Some(ExtractionExit::Capacity)}else{None};
-        reason.map_or(Ok(()),|reason|Err(ExtractError::NoReadout{reason}))
+        reason.map_or(Ok(()),|reason|Err(ExtractError::NoReadout{reason,
+            refinement:Box::new(RefinementDiagnostics{documents:1,steps:Vec::new()}),elapsed_ms:0.0}))
     }
 }
 #[derive(Debug,Clone,Copy,PartialEq,Eq,Serialize)]
@@ -128,7 +129,7 @@ pub struct ExtractionReport<'a> {
 pub enum ExtractError {
     Bundle(BundleError),InvalidUtf8{valid_up_to:usize},Tokenizer(String),Entity(String),EmptySource,
     TooLong{tokens:usize,max_tokens:usize},SourceChanged{step:usize,check:StepCheck},Output(String),
-    NoReadout{reason:ExtractionExit},
+    NoReadout{reason:ExtractionExit,refinement:Box<RefinementDiagnostics>,elapsed_ms:f64},
 }
 impl fmt::Display for ExtractError {
     fn fmt(&self,f:&mut fmt::Formatter<'_>)->fmt::Result {match self {
@@ -137,10 +138,16 @@ impl fmt::Display for ExtractError {
         Self::EmptySource=>write!(f,"the source has no token to annotate"),
         Self::TooLong{tokens,max_tokens}=>write!(f,"source has {tokens} tokens; encoder maximum is {max_tokens}"),
         Self::SourceChanged{step,check}=>write!(f,"step {step} changed immutable source: {check:?}"),Self::Output(e)=>write!(f,"output: {e}"),
-        Self::NoReadout{reason}=>write!(f,"no legal readout completed before {reason:?}"),
+        Self::NoReadout{reason,..}=>write!(f,"no legal readout completed before {reason:?}"),
     }}
 }
 impl std::error::Error for ExtractError {}
+impl ExtractError {
+    fn charge_preparation(mut self,milliseconds:f64)->Self {
+        if let Self::NoReadout{elapsed_ms,..}=&mut self {*elapsed_ms+=milliseconds;}
+        self
+    }
+}
 #[derive(Debug)]
 pub struct Extractor {
     pub config:RelationExtractorConfig,pub model:RelationExtractor,pub tokenizer:SentencePieceTokenizer,pub ontology:Ontology,
@@ -508,9 +515,7 @@ fn refinement_call_with_mentions(step:&TripletStep,state:&mut MaskedState,refere
     ->Result<(CallReport,Vec<[usize;CHAIN_FIELDS]>),String>{
     let document=step.call.documents().first().ok_or("the content call holds no document")?;
     if document.slots.len()!=host.slots {return Err("content call differs from materialized slots".into());}
-    let held=state.held_rows(std::slice::from_ref(document)).unwrap_or_else(||HeldRows{
-        relation:step.heads.relation_log_potential.clone(),endpoints:step.heads.endpoint_log_potential.clone(),
-        held:vec![vec![[false;CHAIN_FIELDS];host.slots]],byte_sums:step.call.byte_sums().cloned()});
+    let held=state.held_rows(step);
     let mut reveal_rng=StdRng::seed_from_u64(rng.random());
     let mut law=ChainLaw{step,reference,slots:&document.slots,supplied,supplied_endpoints:state.supplied_endpoint_mentions(),
         held:&held,rng,values:BTreeMap::new(),pass:None};
@@ -525,8 +530,8 @@ fn refinement_call_with_mentions(step:&TripletStep,state:&mut MaskedState,refere
     drop(law);
     if host.slots>0 {
         if !births.terminal&&!births.cap_terminal {
-            let marginals=soft_mask_marginals(step,&evidence);
-            let left_out=remasked_marginals(step,&evidence,&report.remasked,&held,&document.slots);
+            let marginals=soft_mask_marginals(step,&evidence,reference)?;
+            let left_out=remasked_marginals(step,&evidence,&report.remasked,&held,&document.slots,reference)?;
             state.record_call(step,&marginals,&left_out);
         }
         for field in &report.remasked {state.remask(document.slots[field.slot],field.field)?;}
@@ -570,7 +575,8 @@ impl Extractor {
         let started=Instant::now();request.limits.before_readout()?;
         let relations=self.model.encode_relations(&self.tokenizer,&self.config.ontology.relations,&self.device).map_err(ExtractError::Output)?;
         let preparation=started.elapsed().as_secs_f64()*1000.0;
-        let mut extraction=self.extract_mode_with_schema_and_relations(id,raw,provided,mode,facts,output_schema,&relations,request)?;
+        let mut extraction=self.extract_mode_with_schema_and_relations(id,raw,provided,mode,facts,output_schema,&relations,request)
+            .map_err(|error|error.charge_preparation(preparation))?;
         extraction.charge_preparation(preparation);Ok(extraction)
     }
     pub fn extract_mode_with_schema_and_relations(&self,id:&str,raw:&[u8],provided:Option<&[EntityMentions]>,mode:ExtractionMode,
@@ -579,7 +585,8 @@ impl Extractor {
         let started=Instant::now();request.limits.before_readout()?;
         let ontology=PreparedExtractionOntology::native(&self.config,output_schema)?;
         let preparation=started.elapsed().as_secs_f64()*1000.0;
-        let (mut extraction,_)=self.extract_prepared(id,raw,provided,mode,facts,&ontology,relations,request,None)?;
+        let (mut extraction,_)=self.extract_prepared(id,raw,provided,mode,facts,&ontology,relations,request,None)
+            .map_err(|error|error.charge_preparation(preparation))?;
         extraction.charge_preparation(preparation);Ok(extraction)
     }
     /// Extract an ingested training example with explicit caller-supplied slot safety limit, while
@@ -593,7 +600,7 @@ impl Extractor {
         let request=ExtractionRequest{source:&example.record.source,language:&example.record.language,limits};
         let preparation=started.elapsed().as_secs_f64()*1000.0;
         let (mut extraction,likelihood)=self.extract_prepared(&example.record.id,example.record.text.as_bytes(),provided,
-            mode,facts,&ontology,relations,request,Some(example))?;
+            mode,facts,&ontology,relations,request,Some(example)).map_err(|error|error.charge_preparation(preparation))?;
         extraction.charge_preparation(preparation);
         Ok((extraction,likelihood.expect("gold likelihood was requested")))
     }
@@ -607,7 +614,8 @@ impl Extractor {
         let ontology=PreparedExtractionOntology::supplied(&self.config,ontology)?;
         let relations=self.model.encode_relations(&self.tokenizer,ontology.definitions,&self.device).map_err(ExtractError::Output)?;
         let preparation=started.elapsed().as_secs_f64()*1000.0;
-        let (mut extraction,_)=self.extract_prepared(id,raw,provided,mode,self.entity_facts.as_deref(),&ontology,&relations,request,None)?;
+        let (mut extraction,_)=self.extract_prepared(id,raw,provided,mode,self.entity_facts.as_deref(),&ontology,&relations,request,None)
+            .map_err(|error|error.charge_preparation(preparation))?;
         extraction.charge_preparation(preparation);Ok(extraction)
     }
     #[allow(clippy::too_many_arguments)]
@@ -679,7 +687,8 @@ impl Extractor {
                 trace.executed_next_level=births.next_level;
                 if run.host.slots>0 {
                     let evidence=run.state.to_chain_evidence(prepass.call.documents());
-                    run.state.set_soft_mask(prepass.soft_mask(&prepass.call.marginals(&evidence)));
+                    let marginals=prepass.call.canonical_field_marginals(&evidence,&before.reference).map_err(output)?;
+                    run.state.set_soft_mask(prepass.soft_mask(&marginals,&before.reference));
                 }
                 run.host.append_births(&births).map_err(output)?;
                 if let std::collections::btree_map::Entry::Vacant(entry)=frames.entry(run.host.slots) {
@@ -744,8 +753,11 @@ impl Extractor {
         if termination==ExtractionExit::Deadline {
             if let Some(last)=refinement.steps.last_mut(){last.deadline_exits+=1;}
         }
-        let legal=completed.ok_or(ExtractError::NoReadout{reason:termination})?;
         let elapsed_ms=started.elapsed().as_secs_f64()*1000.0;
+        let legal=match completed {
+            Some(legal)=>legal,
+            None=>return Err(ExtractError::NoReadout{reason:termination,refinement:Box::new(refinement),elapsed_ms}),
+        };
         // Gold is consulted only after decoding/readout and outside inference timing.
         let diagnostic_started=gold.map(|_|Instant::now());
         let zero=frames.get(&0).expect("the source-only frame is retained");
@@ -876,24 +888,27 @@ fn validate_provided(source:&SourceText,provided:Option<&[EntityMentions]>,facts
 /// The marginals the next soft mask is built from: the call's circuit at temperature 1, whatever
 /// the decoding temperature (S1 Algorithm 2 takes the soft mask from the model's distribution;
 /// S2 §5 puts γ on sampling), the same as training's first pass at temperature 1.
-fn soft_mask_marginals(step:&TripletStep,evidence:&ChainEvidence)->dre_relations::chain_circuit::FieldMarginals {
-    step.call.untempered().marginals(std::slice::from_ref(evidence))
+fn soft_mask_marginals(step:&TripletStep,evidence:&ChainEvidence,reference:&FieldReference)
+    ->Result<dre_relations::chain_circuit::CanonicalFieldMarginals,String>{
+    step.call.untempered().canonical_field_marginals(std::slice::from_ref(evidence),reference)
 }
 
 /// The soft-mask law of each field the call re-masks, at temperature 1 like the rest of the soft
-/// mask: its leave-one-out law given every other revealed field (`ChainCall::left_out_marginals`),
+/// mask: its exact canonical leave-one-out law given every other revealed field,
 /// per field index with the owners re-masked there. `slots`: the chain positions' owners.
-fn remasked_marginals(step:&TripletStep,evidence:&ChainEvidence,remasked:&[FieldRef],held:&HeldRows,slots:&[usize])
-    ->Vec<(usize,dre_relations::chain_circuit::FieldMarginals,Vec<usize>)> {
-    if remasked.is_empty() {return Vec::new();}
+fn remasked_marginals(step:&TripletStep,evidence:&ChainEvidence,remasked:&[FieldRef],held:&HeldRows,slots:&[usize],reference:&FieldReference)
+    ->Result<Vec<(usize,dre_relations::chain_circuit::CanonicalFieldMarginals,Vec<usize>)>,String> {
+    let mut output=Vec::new();
+    if remasked.is_empty(){return Ok(output);}
     let call=step.call.untempered();
-    (0..CHAIN_FIELDS).filter_map(|field|{
+    for field in 0..CHAIN_FIELDS {
         let positions=remasked.iter().filter(|at|at.field==field).map(|at|at.slot).collect::<Vec<_>>();
-        if positions.is_empty() {return None;}
+        if positions.is_empty(){continue;}
         let at=(0..slots.len()).map(|position|positions.contains(&position)).collect::<Vec<_>>();
-        Some((field,call.left_out_marginals(std::slice::from_ref(evidence),field,&[at],held),
-            positions.iter().map(|&position|slots[position]).collect()))
-    }).collect()
+        output.push((field,call.left_out_canonical_marginals(std::slice::from_ref(evidence),field,&[at],held,reference)?,
+            positions.iter().map(|&position|slots[position]).collect()));
+    }
+    Ok(output)
 }
 
 /// The soft-mask strength λ and the soft mask's entropy of every hidden field with a soft mask at

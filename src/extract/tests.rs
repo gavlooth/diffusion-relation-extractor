@@ -103,17 +103,16 @@ fn extraction_soft_mask_is_the_training_first_pass_soft_mask_gpu(){
     let (decoding,first)=(step(0.1),step(1.0));
     // Training: the first pass's marginals of the state's own evidence.
     let condition=state.to_chain_evidence(first.call.documents());
-    let training=first.soft_mask(&first.call.marginals(&condition));
+    let training=first.soft_mask(&first.call.canonical_field_marginals(&condition,&reference).unwrap(),&reference);
     // Extraction: the γ call, the extraction form of the same state (nothing revealed), recorded
     // as a call that re-masks nothing.
     assert_eq!(condition,vec![ChainEvidence::hidden(queries)]);
     let evidence=ChainEvidence::hidden(queries);
-    let held=HeldRows{relation:decoding.heads.relation_log_potential.clone(),endpoints:decoding.heads.endpoint_log_potential.clone(),
-        held:vec![vec![[false;CHAIN_FIELDS];queries]],byte_sums:decoding.call.byte_sums().cloned()};
-    let left_out=remasked_marginals(&decoding,&evidence,&[],&held,&decoding.call.documents()[0].slots);
+    let held=state.held_rows(&decoding);
+    let left_out=remasked_marginals(&decoding,&evidence,&[],&held,&decoding.call.documents()[0].slots,&reference).unwrap();
     assert!(left_out.is_empty());
     let mut recorded=state.clone();
-    recorded.record_call(&decoding,&soft_mask_marginals(&decoding,&evidence),&left_out);
+    recorded.record_call(&decoding,&soft_mask_marginals(&decoding,&evidence,&reference).unwrap(),&left_out);
     let extraction=recorded.soft_mask().expect("a recorded call leaves a soft mask").clone();
     let gap=|a:Tensor<3>,b:Tensor<3>|f64::from((a-b).abs().max().into_scalar::<f32>());
     for (a,b) in [(extraction.relation.clone(),training.relation.clone()),(extraction.inactive.clone(),training.inactive.clone()),
@@ -121,8 +120,9 @@ fn extraction_soft_mask_is_the_training_first_pass_soft_mask_gpu(){
         .into_iter().chain((0..4).map(|field|(extraction.token[field].clone(),training.token[field].clone()))) {
         assert!(gap(a,b)<1e-5,"the extraction soft mask differs from the first pass's");
     }
+    assert!(f64::from((extraction.byte-training.byte.clone()).abs().max().into_scalar::<f32>())<1e-5);
     // The comparison has power: the marginals at γ = 0.1 give another soft mask.
-    let tempered=decoding.soft_mask(&decoding.call.marginals(&[ChainEvidence::hidden(queries)]));
+    let tempered=decoding.soft_mask(&decoding.call.canonical_field_marginals(&[ChainEvidence::hidden(queries)],&reference).unwrap(),&reference);
     assert!(gap(tempered.entropy,training.entropy)>1e-3);
 }
 
