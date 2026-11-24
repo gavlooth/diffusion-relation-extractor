@@ -747,6 +747,7 @@ impl Extractor {
         let legal=completed.ok_or(ExtractError::NoReadout{reason:termination})?;
         let elapsed_ms=started.elapsed().as_secs_f64()*1000.0;
         // Gold is consulted only after decoding/readout and outside inference timing.
+        let diagnostic_started=gold.map(|_|Instant::now());
         let zero=frames.get(&0).expect("the source-only frame is retained");
         let mut gold_likelihood=gold.map(|example|GoldLikelihoodRun::new(&self.config,example,&zero.plan,&frame.source_context,&zero.reference))
             .transpose().map_err(output)?;
@@ -756,12 +757,18 @@ impl Extractor {
             if let Some((call,step,state))=&terminal_gold {
                 if first_gold.as_ref().is_none_or(|(first,_,_)|first!=call){run.measure(*call,step,state,mentions).map_err(output)?;}
             }
+            self.device.sync().map_err(|error|output(format!("gold diagnostic synchronization: {error:?}")))?;
         }
+        let gold_likelihood=gold_likelihood.map(|run|{
+            let mut result=run.finish();
+            result.elapsed_ms=diagnostic_started.expect("the diagnostic clock starts before construction").elapsed().as_secs_f64()*1000.0;
+            result
+        });
         let first=first.expect("a completed readout has a first");
         let readouts=if first.step==legal.readout.step {vec![legal.readout]}else{vec![first,legal.readout]};
         Ok((Extraction{output:legal.output,step_checks,slots:legal.slots,input_ids:frozen_ids,mode,
             output_diagnostics:legal.output_diagnostics,diagnostics:legal.diagnostics,refinement,step_readouts:readouts,
-            termination,elapsed_ms},gold_likelihood.map(GoldLikelihoodRun::finish)))
+            termination,elapsed_ms},gold_likelihood))
     }
     /// The documents of the trajectories pooled into canonical facts (provided mode: by entity,
     /// proposed mode: by raw spans; the first occurrence gives the spans) with their trajectory
