@@ -24,6 +24,34 @@ export function normalizeLogWeights(logWeights: readonly number[]): number[] {
   return weights.map((x) => x / total);
 }
 
+/** Pinned H070 total-count law; source selection follows H062 names, with only KLUE/WebRED
+ * using H063's persisted teacher-weighted source-term means. */
+export function h070TotalCountLogMasses(source: string, language: string, utf8Bytes: number, maxCount: number): number[] {
+  const languages = ["ar","ca","de","el","en","es","fr","hi","it","ja","ko","nl","pl","pt","ru","sv","vi","zh"];
+  const languageTerms = [-0.0023641604914946815,0.10505609859977683,0.17445664084764015,-0.262136262831428,
+    0.18843272533364938,0.25731758021144824,0.024976004695852972,-0.5119425988304728,0.01728496801432882,
+    0.07553758599568842,-0.18493460036757564,0.05974840430749766,0.2340517883407406,0.3707071576020317,
+    -0.3536956728711419,-0.2556996598013642,0.05775399253831833,0.005450008706419931];
+  const index = languages.indexOf(language);
+  if (index < 0) throw new Error(`H070 count prior has no language ${JSON.stringify(language)}`);
+  const terms: Record<string, readonly [number, number, number]> = {
+    redfm: [2.5658692641076377, 0.8121482078580676, -0.015330603530144846],
+    sredfm: [3.4394604315922774, 1.0306011544877407, -0.08637255771493926],
+    redocred: [2.9733204268080007, 1.3617281788779798, 0],
+    klue: [3.147351227225754, 1.2407167215436288, 0],
+    webred: [3.147351227225754, 1.2407167215436288, 0],
+  };
+  const term = terms[source];
+  if (!term) throw new Error(`H070 count prior has no source ${JSON.stringify(source)}`);
+  const eta = term[0] + languageTerms[index] + 0.3541344639073885 *
+    (Math.log(Math.max(utf8Bytes, 1)) - 6.571259329415561) / 0.7309000592728985 + term[2];
+  const mean = Math.exp(eta), dispersion = Math.exp(term[1]);
+  const masses = [dispersion * Math.log(dispersion / (dispersion + mean))];
+  for (let count = 0; count < maxCount; count++)
+    masses.push(masses[count] + Math.log((count + dispersion) / (count + 1)) + Math.log(mean) - Math.log(dispersion + mean));
+  return masses;
+}
+
 /** H070's zero-residual q0: condition the pinned count prior on C >= nHat, then restrict to remaining canvas capacity. */
 export function missingCountLaw(
   totalCountLogMass: readonly number[], nHat: number, remainingCapacity: number,

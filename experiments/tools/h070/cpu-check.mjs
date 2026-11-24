@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import assert from "node:assert/strict";
 import {
-  closed, fixedTargetLogProbability, missingCountLaw, normalizeLogWeights, openingDecision, pairCircuit,
+  closed, fixedTargetLogProbability, h070TotalCountLogMasses, missingCountLaw, normalizeLogWeights, openingDecision, pairCircuit,
   partialLabelTargets, preOpeningTarget, residualGradient, scoreReadout, transition,
 } from "./core.ts";
 
@@ -14,6 +14,18 @@ const check = (name, fn) => {
 };
 const close = (a, b, epsilon = 1e-10) => assert.ok(Math.abs(a - b) <= epsilon, `${a} differs from ${b}`);
 
+
+check("pinned H062/H063 source law matches Rust fixture values", () => {
+  const klue = h070TotalCountLogMasses("klue", "en", 100, 4);
+  const webred = h070TotalCountLogMasses("webred", "en", 100, 4);
+  const expected = [-4.908275631904327,-3.944457729648873,-3.4197830673870726,-3.0981950684862394,-2.8960544755198203];
+  klue.forEach((value, index) => close(value, expected[index], 1e-12));
+  assert.deepEqual(webred, klue);
+  assert.notDeepEqual(h070TotalCountLogMasses("redfm", "en", 100, 4), klue);
+  assert.notDeepEqual(h070TotalCountLogMasses("sredfm", "en", 100, 4), klue);
+  assert.notDeepEqual(h070TotalCountLogMasses("redocred", "en", 100, 4), klue);
+  assert.throws(() => h070TotalCountLogMasses("klue", "xx", 100, 4), /language/);
+});
 check("count law has exact legal support and normalizes prior conditioning", () => {
   const logMass = [0, Math.log(3), Math.log(6), Math.log(2), -Infinity];
   const q = missingCountLaw(logMass, 1, 2);

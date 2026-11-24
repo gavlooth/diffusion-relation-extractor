@@ -234,6 +234,43 @@ pub fn partial_supervision<Identity: Ord + Clone>(
     })
 }
 
+/// Pinned H070 document prior: H062 fitted terms for REDFM, SREDFM and Re-DocRED, and the
+/// H063 teacher-weighted initialization terms for KLUE and WebRED. `max_count` is the caller's
+/// operational safety limit, not a prediction.
+pub fn h070_total_count_log_masses(source:&str,language:&str,utf8_bytes:usize,max_count:usize)->Result<Vec<f32>,String>{
+    const LANGUAGES:[&str;18]=["ar","ca","de","el","en","es","fr","hi","it","ja","ko","nl","pl","pt","ru","sv","vi","zh"];
+    const LANGUAGE_TERMS:[f64;18]=[
+        -0.0023641604914946815,0.10505609859977683,0.17445664084764015,-0.262136262831428,
+        0.18843272533364938,0.25731758021144824,0.024976004695852972,-0.5119425988304728,
+        0.01728496801432882,0.07553758599568842,-0.18493460036757564,0.05974840430749766,
+        0.2340517883407406,0.3707071576020317,-0.3536956728711419,-0.2556996598013642,
+        0.05775399253831833,0.005450008706419931
+    ];
+    const BYTE_MEAN:f64=6.571259329415561;
+    const BYTE_SCALE:f64=0.7309000592728985;
+    const BYTE_SLOPE:f64=0.3541344639073885;
+    let language_index=LANGUAGES.iter().position(|&value|value==language)
+        .ok_or_else(||format!("H070 count prior has no language {language:?}"))?;
+    let (source_mean,log_dispersion,calibration):(f64,f64,f64)=match source {
+        "redfm"=>(2.5658692641076377,0.8121482078580676,-0.015330603530144846),
+        "sredfm"=>(3.4394604315922774,1.0306011544877407,-0.08637255771493926),
+        "redocred"=>(2.9733204268080007,1.3617281788779798,0.0),
+        "klue"|"webred"=>(3.147351227225754,1.2407167215436288,0.0),
+        _=>return Err(format!("H070 count prior has no source {source:?}")),
+    };
+    let eta=source_mean+LANGUAGE_TERMS[language_index]+BYTE_SLOPE*((utf8_bytes.max(1) as f64).ln()-BYTE_MEAN)/BYTE_SCALE+calibration;
+    let mean=eta.exp();
+    let dispersion=log_dispersion.exp();
+    let mut masses=Vec::with_capacity(max_count.saturating_add(1));
+    let mut log_mass=dispersion*(dispersion/(dispersion+mean)).ln();
+    masses.push(log_mass as f32);
+    for count in 0..max_count {
+        log_mass+=((count as f64+dispersion)/(count as f64+1.0)).ln()+mean.ln()-(dispersion+mean).ln();
+        masses.push(log_mass as f32);
+    }
+    Ok(masses)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -323,5 +360,23 @@ mod tests {
             TargetSlot { born_before_decision: true, state: SlotTargetState::Fact, possible_identities: vec!["a"] },
         ];
         assert_eq!(pre_opening_missing_target(&["a", "b"], &duplicates).missing_count, 1);
+    }
+
+    #[test]
+    fn h070_prior_selects_sources_by_name_and_uses_raw_byte_length() {
+        let redfm=h070_total_count_log_masses("redfm","en",100,4).unwrap();
+        let sredfm=h070_total_count_log_masses("sredfm","en",100,4).unwrap();
+        let redocred=h070_total_count_log_masses("redocred","en",100,4).unwrap();
+        let klue=h070_total_count_log_masses("klue","en",100,4).unwrap();
+        let webred=h070_total_count_log_masses("webred","en",100,4).unwrap();
+        assert_eq!(redfm.len(),5);
+        assert_eq!(klue,webred);
+        assert_ne!(redfm,sredfm);
+        assert_ne!(redfm,redocred);
+        assert_ne!(redocred,klue);
+        let expected=[-4.908275631904327,-3.944457729648873,-3.4197830673870726,-3.0981950684862394,-2.8960544755198203];
+        for (actual,expected) in klue.iter().zip(expected){assert!((*actual as f64-expected).abs()<1e-6);}
+        assert!(h070_total_count_log_masses("unknown","en",100,4).is_err());
+        assert!(h070_total_count_log_masses("klue","xx",100,4).is_err());
     }
 }

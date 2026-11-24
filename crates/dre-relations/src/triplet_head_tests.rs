@@ -337,15 +337,15 @@ fn zero_slot_document_reaches_the_production_denoiser_cpu() {
     let reference=FieldReference::new(&plan,&context).unwrap();
     let state=MaskedState::hidden(&plan,&domains,&reference,LABELS,NO_RELATION).unwrap();
     let relations=float(vec![0.0,0.1,0.2,0.3,0.4,0.5],[LABELS,2],&device);
-    let prior=CountPriorInput {row:0,document:0,total_count_log_masses:vec![0.2f32.ln(),0.3f32.ln(),0.5f32.ln()],max_slots:2};
+    let prior=CountPriorInput::h070_document(0,0,"klue","en",100,2).unwrap();
     let step=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,1.0,&[prior]).unwrap();
     assert_eq!(step.hidden.dims(),[1,0,2]);
     assert!(step.call.documents().is_empty());
     let distribution=&step.missing_count_laws.as_ref().unwrap()[0];
     assert_eq!(distribution.n_hat,0);
     let probabilities=values(&distribution.log_probabilities.clone().exp());
-    for (actual,expected) in probabilities.iter().zip([0.2f32,0.3,0.5]) {assert!((actual-expected).abs()<1e-6);}
+    for (actual,expected) in probabilities.iter().zip([0.12419122549794061f32,0.325590488375068,0.5502182861269914]) {assert!((actual-expected).abs()<1e-6);}
     if std::env::var_os("H070_COUNT_COMPARE").is_some() {
-        println!("H070_COUNTLAW_ZERO={probabilities:?}");
+        println!("H070_COUNTLAW_ZERO_KLUE_EN_100={probabilities:?}");
     }
 }

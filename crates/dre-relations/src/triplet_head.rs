@@ -34,6 +34,16 @@ pub struct CountPriorInput {
     pub max_slots:usize,
 }
 
+impl CountPriorInput {
+    /// Build the H070 prior from the source identity, source language, raw UTF-8 byte length, and
+    /// an explicit caller-selected operational slot limit.
+    pub fn h070_document(row:usize,document:usize,source:&str,language:&str,raw_utf8_bytes:usize,max_slots:usize)
+        ->Result<Self,String>{
+        Ok(Self{row,document,total_count_log_masses:crate::slot_born::h070_total_count_log_masses(
+            source,language,raw_utf8_bytes,max_slots)?,max_slots})
+    }
+}
+
 /// Normalized missing-fact law for one pre-opening document state.
 #[derive(Debug,Clone)]
 pub struct MissingCountDistribution {
