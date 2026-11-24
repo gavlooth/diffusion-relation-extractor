@@ -1,0 +1,176 @@
+{
+  "id": "H070-learned-pressure-slots-born",
+  "created": "2026-11-24T09:25:20Z",
+  "supersedes": {
+    "entry": "H069-learned-pressure-slots-born",
+    "registration_commit": "8967e10b7ee320501c666277e524f312f1f88cc1",
+    "reason": "H069Critic returned revise. The repository forbids changing committed registration criteria; this new entry carries the reviewed corrections. H069 is historical and must not be executed."
+  },
+  "status": "registered",
+  "pipeline": "dedicated",
+  "decision_rule": {
+    "command": "bun experiments/tools/h070/decide.mjs ENTRY TEST CONTROL_REPORT TREATMENT_REPORT",
+    "note": "Dedicated report and decision tools are not built; registration is not executable admission. No tier may run until a focused independent falsification/Astra review approves this revised entry, every command/build/input is pinned, and separate execution authorization is given. H063 is historical evidence, not a substitute for the raw 8064 source and resume manifest."
+  },
+  "owner_request": {
+    "date": "2026-11-24",
+    "words": "ok rework the version to merge the list to canvas, and have auto close the slots, do some thinking and add astra",
+    "meaning": "Replace a fixed list and a separate stop decision with a diffusion in which slots are born and close as EMPTY, and adaptive extraction ends when the model has no useful work left."
+  },
+  "claim": "GUESS: starting from the pinned faithful-run-2 step-8064 state, the slot-born treatment's trained residual will change count-law decisions on identical pre-birth states, improving exact distinct-entity-fact count accuracy and last-readout recall/F1 at a fixed per-document time budget versus continuation with the original decoder. Report first-readout quality and cost alongside the actual terminal readout. The toy supports only its generated mechanism; H068 and H063 do not establish learned quality or this design's outcome.",
+  "mechanism": "At each pre-opening state s_t, n_hat is the rounded sum of slot probabilities P(X_i != EMPTY). Let p_H062(C) be the pinned NB2 law for total distinct facts C at this source, language and byte length. The zero-residual missing-count law is q0(m|s_t)=p_H062(C=n_hat+m | C>=n_hat), shifted onto m=0..M-|s_t| and renormalized on that legal support; q_theta adds the learned residual logits from the document encoding and current legal slot representations and normalizes. The frozen H062 parameters and model identity are named in count_law_prior below; the KLUE/WebRED source extension is the fixed H063 teacher-weighted rule, never refit on evaluation. M is a reported memory safety limit, not a learned quantity. Let mu=E_q[m], c_star count positive tail indices q(m>=j) above F_star/2, and U be the expected count of unsupplied field values changed by a fresh normalized joint draw. Freeze q, F_star, U, batch, next level and stop from the pre-opening state before any birth. For F_star, draw four independently keyed one-step counts m_r from the frozen q and compute max_j (1/4 sum_r 2*(n_hat+min(j,m_r))/(2*n_hat+j+m_r)) for j=0..M-|s_t|, with empty/empty score 1. These four count draws, the support scan and their synchronized time are part of inference cost; this calculation uses no labels and does not recursively open slots. If c_star>=1 and mu>n_hat+1, open n_hat+1 slots and set t'=t*(1-(n_hat+1)/mu); if c_star>=1 and mu<=n_hat+1, open c_star slots and set t'=t/2. If no opening is due and U>=1/2, open none and set t'=t/2; otherwise stop naturally and make the final joint draw at t'=0. Existing hidden fields reveal with probability (t-t')/t. Each newborn has all fields hidden, a creation-rank ID and birth level t; for each newborn field draw tau uniformly from (t',t) and keep it hidden with probability t'/tau. A slot closes only when the normalized circuit reveals its relation as EMPTY; it remains addressable and may reopen after re-masking. Every new field comes from the same normalized joint circuit. The safety call cap C is reported, never a learned length. No separate list-length predictor, stop head, post-hoc count cut, archive feature, retrieval result or output scorer is used. Training and extraction use the same slot interface and transition. Count targets are built only from the pre-opening state: for forward-corrupted trusted records use distinct surviving reference identities; for own/exposure states use one-to-one exact legal alias matches of represented facts. The target is distinct references minus distinct covered identities. Duplicates cover one identity once; wrong and EMPTY slots cover none. Targets beyond remaining capacity are reported as overflow and fail admission, never clipped or relabelled zero. On trusted complete records only, train the missing-distinct-fact target with w(t)=1/max(t,10^-2) times the clean-joint loss plus -log q_theta(m|s_t,t); partial records supervise known positives and checked negatives, with other slots and count targets unknown. The circuit alone decides facts and EMPTY. This adaptive decoder is a rule over per-call normalized circuit joints, not an exact normalized law over final lists.",
+  "count_law_prior": {
+    "fit": "H062 cheap_document_nb; result /home/heefoo/Documents/code/dre-count-node/experiments/results/H062/H062-tier1-cheap_document_nb.json SHA-256 89a13dd6a9bda81e19589032c51e64bc75301b4f0447d1af317dc8f5c422f956; model_sha256 4d913fc2d4ef80c31ca6c7a0415b2347eacc7452f0d4dee10e3b9deacb9690e8; evaluator_sha256 dc8143b104e6ba0345ff5a0ce6d3aa07972fe18863666c05cc7816d05192b929. Pin and use its fitted source, language and log-byte-length NB2 parameters unchanged; do not refit or select coefficients on H070 evaluation.",
+    "fit_sources": "The fit has 4,351 known-count teachers: REDFM 450, SREDFM 900 and Re-DocRED 3,001. H062 side report /home/heefoo/Documents/code/dre-count-node/experiments/results/H062/H062-tier1-side.json SHA-256 7b1b1aad0d662f918670b34ea07899c1940a88785e5d32d02658b12a3acfedbe; teacher manifest SHA-256 8ecec48754de64d81b89d6affcfdadec05191ef94688bf85e4d8349337a30219.",
+    "coefficients": {
+      "byteMean": 6.571259329415561,
+      "byteScale": 0.7309000592728985,
+      "parameter_order": "25-element H062 params vector: source intercepts [redfm,sredfm,redocred], 18 language effects in the sorted language levels derived from the frozen fit manifest, standardized log-byte slope, log-dispersion [redfm,sredfm,redocred]. Source code SHA is evaluator_sha256 above; do not reorder language levels.",
+      "params": [2.5658692641076377, 3.4394604315922774, 2.9733204268080007, -0.0023641604914946815, 0.10505609859977683, 0.17445664084764015, -0.262136262831428, 0.18843272533364938, 0.25731758021144824, 0.024976004695852972, -0.5119425988304728, 0.01728496801432882, 0.07553758599568842, -0.18493460036757564, 0.05974840430749766, 0.2340517883407406, 0.3707071576020317, -0.3536956728711419, -0.2556996598013642, 0.05775399253831833, 0.005450008706419931, 0.3541344639073885, 0.8121482078580676, 1.0306011544877407, 1.3617281788779798],
+      "calibration": {"redfm": -0.015330603530144846, "sredfm": -0.08637255771493926}
+    },
+    "five_source_extension": "The loader sources are redfm, sredfm, redocred, klue and webred. H062 fitted three source terms and calibrated REDFM/SREDFM only. For KLUE and WebRED use the existing H063 teacher-weighted source-term means, never optimize them as though those sources had trusted count teachers. Pin the H063 source rule by /home/heefoo/Documents/code/dre-count-node/experiments/ledger/H063-count-node-training.json SHA-256 e498c4323379e5d00cb08370c5957a9730f8dd6b4697497a7fc520575af82a3f.",
+    "trusted_targets": "A source name alone is not trusted completeness. Count targets and exact-count scores use only Re-DocRED records designated complete and individually listed strict-audit REDFM/SREDFM records. KLUE/WebRED have no trusted count targets: report their count score as unavailable, never zero; partial positives and checked negatives remain their only count-adjacent supervision."
+  },
+  "historical_baseline": {
+    "source": "/home/christos/dre-scratch/faithful-run-2/snapshots/8064; continue with the exact trainer and extraction build recorded by that run's src/COMMIT and binaries.sha256, not the current checkout's decoder or the 8076 treatment.",
+    "reference": "H063 control: /home/heefoo/Documents/code/dre-count-node/experiments/results/H063-count-node-training.md SHA-256 1bf40734ebfb9541a612c07cc50d02b1d13c73ea8ec82725c0a290a3ff618077; H063 result JSON /home/heefoo/Documents/code/dre-count-node/experiments/results/H063-count-node-training.json SHA-256 1b276beadd60d0367234e3b9d63661bd31d956916692840f51252ef92e4adafe; H063 ledger SHA-256 e498c4323379e5d00cb08370c5957a9730f8dd6b4697497a7fc520575af82a3f. The reference control is the original faithful-run-2 8064 256-slot decode, not H063's 8076 treatment.",
+    "measured_full_decode": "H063 reported 320 calls per document on four fixed documents (16, 4, 17, 18), 1,280 calls total and 7,000 measured seconds total: 1,671 s, 2,071 s, 1,695 s and 1,562 s respectively. This replaces the incorrect 12-call estimate. H053's documented timing estimate was about 13 s per reverse call plus about 70 s setup per validation slot; it is only a sizing reference, not a substitute for the registered profile.",
+    "raw_artifact_admission": "Before any run, hash the exact snapshot files, optimizer/cursor, data and original trainer binaries/source and freeze their manifest; refuse if the bundle is not the immutable faithful-run-2 step-8064 state used by the H063 reference. This local checkout cannot access or modify the remote run directory."
+  },
+  "candidates": [
+    {
+      "name": "Learned count pressure with born slots and adaptive stop",
+      "gain": "Can place a correct fact in any created slot instead of losing it to a cut through a long list; the toy's reading-law clock lost 0.000 facts on average and used 209 slot-calls versus 176 for the uniform clock.",
+      "cost": "Adds a count residual network and variable-size slot handling; the toy used 19% more slot-calls than the uniform clock when the law was unsure. Runtime at realistic model sizes is unmeasured.",
+      "evidence": "Toy mechanism outcomes only; learned count accuracy, extraction quality and runtime are assumed until tested."
+    },
+    {
+      "name": "Keep the current fixed list and learn a separate list cut",
+      "gain": "Would add little transition work and gives an easy length prediction.",
+      "cost": "H063 kept only 1 correct fact of 66 at a cut despite 12 facts in the 256-slot decode; the true-length likelihood median was 10^-7.75 times the average over lengths. It discards facts already held in later slots.",
+      "evidence": "Measured H063 result; reject this candidate. H068's killed pressure-feature test is not reused as support or a verdict on this architecture."
+    },
+    {
+      "name": "Fixed openings or a separate stop head",
+      "gain": "Simpler call schedule and no learned count-law integration.",
+      "cost": "A fixed schedule spends calls on empty documents; a separate stop decision duplicates the count decision and leaves the fact-slot cut problem in place. A charge on unknown slots lost correct facts in H060/H061.",
+      "evidence": "Existing CPU mechanisms and H060/H061 results; no trained quality benefit established. Reject in favor of one count law inside the transition."
+    }
+  ],
+  "signature": [
+    {"metric": "last_call_exact_distinct_entity_fact_count_accuracy_trusted", "direction": "up", "min_effect": 0},
+    {"metric": "last_call_recall", "direction": "up", "min_effect": 0},
+    {"metric": "last_call_f1", "direction": "up", "min_effect": 0}
+  ],
+  "guardrails": [
+    {"metric": "actual_end_to_end_extraction_ms_per_document", "direction": "not_up", "tolerance": 0},
+    {"metric": "additional_skipped_failed_or_unscorable_documents", "direction": "not_up", "tolerance": 0}
+  ],
+  "no_effect": "Tests 0-2 are deterministic or wiring admission gates, not learned-quality verdicts. At +24/+48/+72 report the registered package claim and learned-pressure evidence separately using paired canonical-document intervals and zero minimum effect. Name unsupported count, quality, stopping or cost claims. Claim learned batch control only if trained pressure improves paired missing-count RPS and changes executed batch decisions; quality gain without that evidence is a package gain only. Include zero- and positive-missing states. A cap-only or deadline exit is not low-pressure stopping. Do not infer a failed mechanism from a first-call capacity difference or an eight-update result, and do not infer a revert or deployment decision.",
+  "cohort": {
+    "quality": "Use the existing frozen native216 identity list, unchanged and paired across both arms; report all five loader sources separately and pooled. Freeze the exact intersection of native216 record hashes with individually trusted Re-DocRED-complete and held-out strict-audit REDFM/SREDFM records before scoring; publish its size by source, including empty intersections, and make no substitutions. A source name alone does not certify a strict audit.",
+    "inputs": "Use only the ordinary source text, annotations and tokenizer inputs consumed by the model. No proxy predictor, archive feature, retrieval service, hidden-state archive or new label. Before scoring, freeze cohort and trusted-record hashes and prove their text hashes disjoint from H062 count-fit teachers, calibration records and both arms' continuation training texts. Any overlap fails admission; do not replace a record."
+  },
+  "measurement": {
+    "count_accuracy": "Count distinct final predicted (predicted subject entity, native predicate, predicted object entity) triples after ordinary label-free linking, including unjudged predictions; compare with distinct strict reference entity triples. Report exact accuracy and absolute error only on the frozen trusted intersection, with its denominator per source, including unavailable/empty subsets. Also report predicted distinct count, raw byte-tuple count, duplicate, unjudged, wrong and covered counts separately. Aliases collapse by entity identity, not span bytes. Do not infer trusted completeness from source name or annotation count.",
+    "quality": "For every document, report its own first completed post-birth circuit readout and its own actual terminal readout; if the same call serves both, its paired change is zero. Report first, terminal and paired change in judged-only recall/F1, plus raw, judged, unjudged, wrong and missed facts. Pool recall/F1 from summed TP/FP/FN; retain every canonical document at every checkpoint, never select the largest cohort call index. If no legal readout completes, record a failed document and all its references as missed; do not omit it. Retain every gold fact in recall even if no slot was assigned. Fixed-target gold logP is absent, not fabricated, for structurally unassigned facts; report assignment coverage and each likelihood numerator/denominator, and label assignment-conditional likelihood as such. Include fixed-hidden-target reveal normalization/recovery checks separately from quality.",
+    "matched_cost": "Use historical_baseline's exact faithful-run-2 step-8064 source, trainer and decoder for the unchanged control. Before labels are read, profile three first-readout repeats per native216 document with frozen keys; set that document's time ceiling to 1.25 times the maximum measured baseline first-readout time. Both arms receive the identical per-document ceiling, call cap C=320 and device/memory limit. The 320-call historical decode is cost evidence only: quality compares the two decoders at this per-document budget, not the historical full-decode endpoint. Include source encoding through a completed legal output, all count/F-star draws and scans, both passes, linking, constraints and synchronization; time gold diagnostics separately. At a deadline retain only the latest already completed legal readout, record actual time including overrun, and mark a missing legal output as failure. A deadline, memory limit or call cap is a forced exit, never convergence. Report paired actual time for every document, first-readout time, peak memory, throughput, tail latency, calls, openings per call, slot-calls, spare/EMPTY slots and cap/forced-exit reasons. Treatment may finish early; never fill spare budget with extra calls. Equal ceilings are not equal spent time.",
+    "training": "Fork both arms from the same immutable 8064 state with identical document occurrences, tokens, data order, optimizer schedule, random keys and +24/+48/+72 endpoints. Preserve optimizer moments for retained parameters; initialize moments only for new parameters. Include encoding, matching, detached first pass, both circuit passes, backward, synchronization and all evaluation/profile work in costs. Summarize equally weighted document means over the three shared checkpoints; report actual first/terminal readouts at each checkpoint. Document bootstrap does not measure run-to-run training variation."
+  },
+  "contract": {
+    "D1": "Only annotation slots change; source text and token ids remain fixed.",
+    "D2": "Every unsupplied field, including EMPTY, stays revisable; a closed slot remains addressable and may reopen after re-masking. Supplied fields stay fixed.",
+    "D3": "Use the full legal soft state as denoiser input and as soft evidence in the current circuit. No slot and a hidden field are distinct states.",
+    "D4": "Train on corrupted annotation states with detached first-pass predictions and the declared corruption-derived objective. Unknown partial labels never become EMPTY or zero-missing targets.",
+    "D5": "Begin with no slots at t=1; t only decreases; slot creation, reveal, closing and stopping follow the same adaptive rule in training and extraction. Any C is a reported safety ceiling, never a learned length.",
+    "D6": "Use the same slot-state interface and transitions in training and extraction. Measure exposure to spare and duplicate slots; do not claim partial-label surplus-slot training is solved by the toy.",
+    "D7": "Every slot reads the other current slots, and the document is read even when there are no slots.",
+    "D8": "The normalized circuit decides facts and EMPTY; the count law only determines openings inside the transition. No separate scorer or post-hoc cut.",
+    "D9": "Pair first and actual last calls on the same documents and fixed targets; never drop facts that never received a slot from recall.",
+    "D10": "Report calls, openings, slot-calls, spare slots, recomputation, alignment, memory, throughput and tail latency at the matched time ceiling."
+  },
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 10,
+      "command": "bun experiments/tools/h070/cpu-check.mjs",
+      "purpose": "Implementation admission only, not learned-quality evidence. Independently enumerate the normalized count law and test its support, opening/stop decisions, empty and one-fact documents, later births, close/reopen, supplied fields, duplicate/spare slots, finite residual gradients, partial unknowns, synthetic dependency and cross-slot perturbation. Before target construction freeze the pre-birth state, prediction and random keys. For forward-corrupted trusted records use distinct surviving reference identities; for own/exposure states use one-to-one exact legal alias matches of represented facts. Target is distinct references minus distinct covered references before this decision. Test duplicate, wrong, EMPTY, hidden, later-born and out-of-capacity cases; report capacity overflow and fail, never clip or relabel zero. With source and pre-opening state fixed, removing or permuting evaluator-only annotations must not change q, F-star, U, batch, next level or stop. For D9, keep one fixed gold target fully hidden while other context fields are revealed with frozen keys; measure that unchanged target's normalized circuit logP at every reveal level, verify the legal joint normalizes, and never shrink its target set. A failed exact check ends the entry without training. Existing toy results are mechanism motivation only.",
+      "signature": [
+        {"metric": "implementation:required_exact_checks_passed", "direction": "up", "min_effect": 0}
+      ],
+      "guardrails": []
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 240,
+      "requires_survival": [0],
+      "command": "bun experiments/tools/h070/profile-8064.mjs ENTRY",
+      "purpose": "Label-free cost calibration on the exact faithful-run-2 step-8064 bundle and original decoder in historical_baseline. On each frozen native216 document, run three first-legal-readout repeats with fixed keys; no gold labels or scoring may be read. Freeze the per-document ceiling as 1.25 times the maximum measured end-to-end first-readout time, along with exact source, build, model, cohort and timing-boundary hashes. The profile must complete one legal readout for every document and report every time; any missing output, mismatch or incomplete identity list fails admission. This is a cost profile only, not a quality comparison or training arm.",
+      "signature": [
+        {"metric": "implementation:all_8064_profile_documents_have_three_legal_readouts_and_frozen_ceiling", "direction": "up", "min_effect": 0}
+      ],
+      "guardrails": []
+    },
+    {
+      "tier": 3,
+      "kind": "train_probe",
+      "cost_minutes": 180,
+      "requires_survival": [0, 1],
+      "command": "bun experiments/tools/h070/probe.mjs ENTRY",
+      "purpose": "Eight paired updates are a wiring admission gate only, not a learned-quality or stopping verdict. Start both continuations from the pinned 8064 state with matched occurrences, tokens, cursors, schedule and random keys. Require finite loss and a finite nonzero residual gradient on a trusted supervised example, no differential skipped updates, and identical training/extraction transitions on identical treatment inputs; do not demand slot-state equality across different architectures. Record update cost and memory. Do not score count accuracy, F1 or stopping quality here, and do not continue after a failed gate.",
+      "signature": [
+        {"metric": "implementation:count_residual_receives_finite_nonzero_gradient", "direction": "up", "min_effect": 0}
+      ],
+      "guardrails": [
+        {"metric": "implementation:differential_skipped_or_failed_updates", "direction": "not_up", "tolerance": 0}
+      ]
+    },
+    {
+      "tier": 4,
+      "kind": "train_probe",
+      "cost_minutes": 2400,
+      "requires_survival": [2],
+      "command": "bun experiments/tools/h070/paired-training.mjs ENTRY",
+      "admission": "Before execution pin commands and hashes for both trainers, evaluator, decision tool, original faithful-run-2 source and complete 8064 resume state, treatment conversion, retained optimizer state, H062 law, source extension, cohort and trusted intersection. Verify matched document occurrences, tokens, loader cursors, schedule and +24/+48/+72 endpoints. Compute the total cost from measured profile and probe; this tier's 2,400-minute ceiling is based on 72 updates x two arms x about 320 s/update (768 min), six 216-document first-readout evaluations at about 408 min using H053's ~13 s/readout/document plus slot startup, and twelve first/terminal gold-diagnostic passes at about 605 min using ~14 s/document/pass, with 25% margin. If measured costs project above 2,400 minutes, stop before training; do not shorten the control, cohort, window or readout budget.",
+      "paired_readout": "At +24, +48 and +72 pair every document's own first completed post-birth readout with its own terminal legal readout; if one readout serves both, paired change is zero. Keep all canonical documents in each checkpoint; a no-output failure remains in the cohort and every reference is a miss. Report first, terminal and paired recall/F1, fixed-first-slot and per-call rematched gold logP, assignment coverage and moved targets. Never fabricate logP for a fact with no slot assignment; retain it as a recall miss and report its structural absence. State likelihood numerators and denominators; label assignment-conditional probabilities. Give each checkpoint equal weight. Bootstrap the same canonical-document clusters across both arms, endpoints and checkpoints (2,000 resamples, seed 20261124); pool TP/FP/FN before recall/F1. No largest-call-index filtering.",
+      "pressure_readout": "On the treatment's actual traces, at identical pre-opening states, source encoding, time level and fixed draw keys, log both q0 (the frozen H062 prior with residual zero) and q_theta, their missing-count RPS and deterministic F-star, U, batch, next-level and stop decisions. The target is the frozen distinct missing-reference count on that pre-opening state, never an opened/post-birth state. For support 0..K with K=M-|s|, report RPS=(1/K)*sum over k=0..K-1 of (CDF_q(k)-1[m<=k])^2; for K=0 and m=0 RPS is 0, while an out-of-capacity target fails and is never clipped. Average state scores within document then checkpoints equally; bootstrap paired document differences. Tabulate changed executed batch decisions, multi-slot births, positive- and zero-missing targets, natural stops while trusted references remain missing, and separate call-cap, memory and deadline exits. No second training arm: zero-residual decisions are recomputed on the same trained treatment states. Claim learned batch control only if paired RPS improves and at least one executed batch decision changes; claim learned stopping only with an actual changed natural stop on a zero-missing state, never a forced exit. Otherwise report the package result without that mechanism claim.",
+      "purpose": "The learned-quality comparison, separate from the 8-update wiring gate. From the exact 8064 state continue the original decoder and slot-born treatment for 72 updates with matched training data, tokens, optimizer schedule and random keys. Measure +24/+48/+72 with the native216 cohort and Tier-2 per-document time ceilings. Report exact distinct-entity-fact count accuracy only on the frozen trusted intersection, all-source judged-only first/terminal quality and actual costs. Apply the package signature and mechanism readout separately. No proxy predictor, archive feature, H068 evidence or extra training arm.",
+      "signature": [
+        {"metric": "last_call_exact_distinct_entity_fact_count_accuracy_trusted", "direction": "up", "min_effect": 0},
+        {"metric": "last_call_recall", "direction": "up", "min_effect": 0},
+        {"metric": "last_call_f1", "direction": "up", "min_effect": 0}
+      ],
+      "pressure_signature": [
+        {"metric": "treatment_minus_zero_residual_preopening_missing_count_rps", "direction": "down", "min_effect": 0}
+      ],
+      "guardrails": [
+        {"metric": "actual_end_to_end_extraction_ms_per_document", "direction": "not_up", "tolerance": 0},
+        {"metric": "additional_skipped_failed_or_unscorable_documents", "direction": "not_up", "tolerance": 0}
+      ]
+    }
+  ],
+  "operations": {
+    "source_and_start": "Baseline is the exact immutable /home/christos/dre-scratch/faithful-run-2/snapshots/8064 bundle and its original run's trainer/extraction build, source commit, and binaries.sha256; never substitute the current checkout decoder or H063's 8076 treatment. Both arms fork identical model, optimizer, cursor and data state. Treatment preserves encoder, relation/pointer heads, byte distributions, chain weights, transition gate, graph mixer, soft-mask parameters and their optimizer moments; deletes fixed query count, source-order list alignment/cut, END/stop variables and outputs, and fixed-call decoding. It initializes the pinned H062 count law plus the fixed H063 five-source extension and a zero-residual network, retaining optimizer state for existing parameters and initializing only new moments. No old stop head, cut or alternate path remains.",
+    "build": "This entry contains design only: the Rust head, cohort/evaluator, profile, exact CPU checks, report writer and dedicated decision commands do not yet exist. Do not build or run them as part of this task. After focused review and separate authorization, make one current implementation; before any test pin exact source/executable hashes, converted treatment and baseline manifests, cohort/trusted intersection, evaluator, optimizer state and timing boundary. Any change to the registered hypothesis, count law, cohort, metrics, cost rule or window requires a new entry.",
+    "decision": "Pair canonical document clusters across arms and checkpoints; use 2,000 paired resamples with seed 20261124. Apply the package signature and guardrails separately from the pressure signature. A claim passes only when its 95% interval excludes zero in the predicted direction; an unavailable trusted intersection is unavailable, not zero. Mechanism claims additionally require the traced decision-change conditions in tests[3]. Compare actual gains with training/inference time, memory, parameters and implementation effort; no single-checkpoint F1 kill, revert or deployment decision.",
+    "limits": "This task authorizes no GPU use, build, test run, training, long run, service pause, deployment, or access to a remote run directory. Do not run any tier before focused independent critic review and separate execution authorization."
+  },
+  "confounders": [
+    "The toy outcomes use generated facts and count laws; they do not show that a learned residual is calibrated or that the real count law is correct.",
+    "The count supervision exists only on trusted complete records. Its benefit may not transfer to partially labelled sources, where unknown slots remain marginalized.",
+    "The 8064 checkpoint was trained with a fixed list, source-order positions and a stop circuit. Dropping stop weights and switching to creation-rank order changes the input distribution; the new residual and slot path need the full registered adaptation window.",
+    "The learned count law may open EMPTY slots when its uncertainty is high. Slot-calls can rise before they fall; count accuracy and real synchronized costs decide whether that is worthwhile.",
+    "Bootstrap intervals cover document selection, not seeds or checkpoint variation. The shared multi-checkpoint window reduces endpoint selection but does not estimate training-run variance.",
+    "Exact count accuracy uses only the trusted complete-source subset and may have a different source mix from the full 216-document quality cohort. Report each source and the document counts separately.",
+    "Matched time ceilings do not imply equal actual spent time. Report both the ceiling and each arm's actual time; never describe an early stop's unused budget as spent computation.",
+    "Count accuracy and F1 can move in opposite directions if the model emits duplicates or unjudged facts. Keep distinct raw facts, judged facts, duplicates and unjudged outputs separate."
+  ],
+  "review": {
+    "status": "pending",
+    "notes": "Revised after H069Critic's revise verdict; awaiting focused re-review of corrected baseline, targets, source law, pressures and D9 reporting. No implementation, test or experiment has run."
+  },
+  "decision": null
+}
