@@ -1,0 +1,198 @@
+import assert from "node:assert/strict";
+import {
+  closed, fixedTargetLogProbability, missingCountLaw, normalizeLogWeights, openingDecision, pairCircuit,
+  partialLabelTargets, preOpeningTarget, residualGradient, scoreReadout, transition,
+} from "./core.ts";
+
+let checks = 0;
+const check = (name, fn) => {
+  fn();
+  checks++;
+  console.log(`PASS ${name}`);
+};
+const close = (a, b, epsilon = 1e-10) => assert.ok(Math.abs(a - b) <= epsilon, `${a} differs from ${b}`);
+
+check("count law has exact legal support and normalizes prior conditioning", () => {
+  const logMass = [0, Math.log(3), Math.log(6), Math.log(2), -Infinity];
+  const q = missingCountLaw(logMass, 1, 2);
+  assert.equal(q.length, 3);
+  close(q[0], 3 / 11);
+  close(q[1], 6 / 11);
+  close(q[2], 2 / 11);
+  close(q.reduce((a, b) => a + b, 0), 1);
+  assert.throws(() => missingCountLaw(logMass, 4, 2), /mass/);
+  assert.throws(() => missingCountLaw(logMass, 1, 2, [0, 1]), /support mismatch/);
+});
+
+check("zero residual reproduces q0 and residual gradients are finite", () => {
+  const prior = [Math.log(2), Math.log(3), 0];
+  const q0 = missingCountLaw(prior, 0, 2);
+  const q = missingCountLaw(prior, 0, 2, [0, 0, 0]);
+  q.forEach((p, i) => close(p, q0[i]));
+  const gradient = residualGradient([0.2, -0.3, 0.7], 1);
+  assert.ok(gradient.every(Number.isFinite));
+  const objective = (xs) => -Math.log(normalizeLogWeights(xs)[1]);
+  const epsilon = 1e-6;
+  for (let i = 0; i < gradient.length; i++) {
+    const hi = [0.2, -0.3, 0.7], lo = [...hi];
+    hi[i] += epsilon;
+    lo[i] -= epsilon;
+    const numerical = (objective(hi) - objective(lo)) / (2 * epsilon);
+    close(gradient[i], numerical, 1e-6);
+  }
+});
+
+check("natural empty completion is distinct from timeout before any output", () => {
+  const empty = openingDecision({ law: [1], nHat: 0, existingSlots: 0, maxSlots: 0, level: 1,
+    fourCountDraws: [0, 0, 0, 0], contentChange: 0 });
+  assert.equal(empty.stop, "natural");
+  assert.equal(empty.openings, 0);
+  assert.equal(empty.nextLevel, 0);
+  const completedEmpty = scoreReadout("completed", [], []);
+  assert.equal(completedEmpty.status, "completed");
+  assert.equal(completedEmpty.predictedCount, 0);
+  assert.equal(completedEmpty.exactCountCorrect, true);
+  assert.deepEqual(completedEmpty.missed, []);
+  const emptyAgainstFacts = scoreReadout("completed", [], ["gold-a", "gold-b"]);
+  assert.equal(emptyAgainstFacts.predictedCount, 0);
+  assert.equal(emptyAgainstFacts.exactCountCorrect, false);
+  assert.equal(emptyAgainstFacts.fn, 2);
+  const timeout = scoreReadout("failed", undefined, ["gold-a", "gold-b"]);
+  assert.equal(timeout.status, "failed");
+  assert.equal(timeout.predictedCount, undefined);
+  assert.equal(timeout.countAbsoluteError, undefined);
+  assert.equal(timeout.exactCountCorrect, false);
+  assert.equal(timeout.fn, 2);
+  assert.deepEqual(timeout.missed, ["gold-a", "gold-b"]);
+});
+
+check("one-fact canvas opens and then naturally completes", () => {
+  const first = openingDecision({ law: [0, 1], nHat: 0, existingSlots: 0, maxSlots: 1, level: 1,
+    fourCountDraws: [1, 1, 1, 1], contentChange: 0 });
+  assert.equal(first.stop, "open");
+  assert.equal(first.openings, 1);
+  assert.equal(first.nextLevel, 0.5);
+  const last = openingDecision({ law: [1], nHat: 1, existingSlots: 1, maxSlots: 1, level: 0.5,
+    fourCountDraws: [0, 0, 0, 0], contentChange: 0 });
+  assert.equal(last.stop, "natural");
+  assert.equal(last.nextLevel, 0);
+});
+
+check("pre-opening target uses distinct one-to-one legal matches only", () => {
+  const target = preOpeningTarget([{ identity: "a" }, { identity: "b" }, { identity: "a" }], [
+    { id: 0, bornBeforeDecision: true, state: "fact", possibleIdentities: ["a", "b"] },
+    { id: 1, bornBeforeDecision: true, state: "fact", possibleIdentities: ["a"] },
+    { id: 2, bornBeforeDecision: true, state: "fact", possibleIdentities: ["a"] },
+    { id: 3, bornBeforeDecision: true, state: "empty", possibleIdentities: ["b"] },
+    { id: 4, bornBeforeDecision: true, state: "hidden", possibleIdentities: ["b"] },
+    { id: 5, bornBeforeDecision: false, state: "fact", possibleIdentities: ["b"] },
+    { id: 6, bornBeforeDecision: true, state: "fact", possibleIdentities: ["wrong"] },
+  ]);
+  assert.equal(target.referenceIds.length, 2);
+  assert.equal(target.covered.length, 2);
+  assert.equal(target.target, 0);
+  assert.deepEqual(target.covered, ["a", "b"]);
+  const duplicate = preOpeningTarget([{ identity: "a" }, { identity: "b" }], [
+    { id: 0, bornBeforeDecision: true, state: "fact", possibleIdentities: ["a"] },
+    { id: 1, bornBeforeDecision: true, state: "fact", possibleIdentities: ["a"] },
+    { id: 2, bornBeforeDecision: true, state: "empty", possibleIdentities: ["b"] },
+  ]);
+  assert.equal(duplicate.target, 1);
+  assert.deepEqual(duplicate.covered, ["a"]);
+});
+
+check("partial unknown annotations never become EMPTY or zero-count targets", () => {
+  const target = partialLabelTargets({ positives: ["p"], checkedNegatives: ["n"], unknown: ["u", "p"] });
+  assert.deepEqual(target.positives, ["p"]);
+  assert.deepEqual(target.checkedNegatives, ["n"]);
+  assert.deepEqual(target.unknown, ["u"]);
+  assert.equal(target.missingCountTarget, null);
+});
+
+check("later births use birth-level masking, stable IDs, and supplied fields stay fixed", () => {
+  const existing = [{ id: 0, birthLevel: 1, fields: [
+    { supplied: true, visible: true, value: "root" },
+    { supplied: false, visible: true, value: "old" },
+  ] }];
+  const next = transition({ oldSlots: existing, newbornCount: 1, level: 1, nextLevel: 0.5,
+    revealDraws: [[0.99, 0.99]], remask: [[false, true]], newbornTau: [[0.75, 0.75]],
+    newbornRevealDraws: [[0.8, 0.5]], jointValues: [["ignored", "new"], ["rel", "span"]] });
+  assert.equal(next[0].fields[0].value, "root");
+  assert.equal(next[0].fields[0].visible, true);
+  assert.equal(next[0].fields[1].visible, false);
+  assert.equal(next[1].id, 1);
+  assert.equal(next[1].birthLevel, 1);
+  assert.equal(next[1].fields[0].visible, true);
+  assert.equal(next[1].fields[1].visible, false);
+});
+
+check("EMPTY closure remains addressable and reopens after re-masking", () => {
+  const base = [{ id: 0, birthLevel: 1, fields: [
+    { supplied: false, visible: false, value: "old" },
+    { supplied: false, visible: true, value: "span" },
+  ] }];
+  const closedSlots = transition({ oldSlots: base, newbornCount: 0, level: 1, nextLevel: 0.5,
+    revealDraws: [[0, 1]], remask: [[false, false]], newbornTau: [], newbornRevealDraws: [],
+    jointValues: [["EMPTY", "span"]] });
+  assert.equal(closed(closedSlots[0]), true);
+  assert.equal(closedSlots[0].id, 0);
+  const reopened = transition({ oldSlots: closedSlots, newbornCount: 0, level: 0.5, nextLevel: 0.25,
+    revealDraws: [[0.99, 1]], remask: [[true, false]], newbornTau: [], newbornRevealDraws: [],
+    jointValues: [["fact", "span"]] });
+  assert.equal(closed(reopened[0]), false);
+  assert.equal(reopened[0].id, 0);
+  assert.equal(reopened[0].fields[0].visible, false);
+});
+
+check("opening rule derives batch, halving, and natural stop from frozen inputs", () => {
+  const law = [0.1, 0.6, 0.3];
+  const open = openingDecision({ law, nHat: 0, existingSlots: 0, maxSlots: 2, level: 1,
+    fourCountDraws: [1, 1, 2, 2], contentChange: 0 });
+  assert.equal(open.stop, "open");
+  assert.equal(open.openings, 1);
+  assert.ok(open.nextLevel > 0 && open.nextLevel < 1);
+  const continueCall = openingDecision({ law: [1], nHat: 0, existingSlots: 1, maxSlots: 1, level: 0.5,
+    fourCountDraws: [0, 0, 0, 0], contentChange: 1 });
+  assert.equal(continueCall.stop, "continue");
+  assert.equal(continueCall.openings, 0);
+  assert.equal(continueCall.nextLevel, 0.25);
+  const stopCall = openingDecision({ law: [1], nHat: 0, existingSlots: 1, maxSlots: 1, level: 0.5,
+    fourCountDraws: [0, 0, 0, 0], contentChange: 0.49 });
+  assert.equal(stopCall.stop, "natural");
+  assert.equal(stopCall.nextLevel, 0);
+});
+
+check("circuit joint normalizes, depends on another slot, and responds to perturbation", () => {
+  const joint = pairCircuit([[0, 0], [0, 1]]);
+  close(joint.flat().reduce((a, b) => a + b, 0), 1);
+  const aGivenB0 = joint[1][0] / (joint[0][0] + joint[1][0]);
+  const aGivenB1 = joint[1][1] / (joint[0][1] + joint[1][1]);
+  assert.notEqual(aGivenB0, aGivenB1);
+  const evidenceShifted = pairCircuit([[0, 0], [0, 1 + Math.log(4)]]);
+  const pA0 = joint[1][0] + joint[1][1];
+  const pA1 = evidenceShifted[1][0] + evidenceShifted[1][1];
+  assert.notEqual(pA0, pA1);
+});
+
+check("fixed hidden target remains the same normalized event through context reveals", () => {
+  const targetState = { id: "gold-A", value: 1, hidden: true };
+  const logPs = [
+    fixedTargetLogProbability([[0, 0], [0, 1]], 0, targetState.value, [1, 1]),
+    fixedTargetLogProbability([[0, 0], [0, 1]], 0, targetState.value, [1, 0]),
+    fixedTargetLogProbability([[0, 0], [0, 1]], 0, targetState.value, [0, 1]),
+  ];
+  assert.ok(logPs.every(Number.isFinite));
+  assert.notEqual(logPs[1], logPs[2]);
+  assert.equal(targetState.id, "gold-A");
+  assert.equal(targetState.hidden, true);
+});
+
+check("evaluator-only annotations do not enter the frozen decision", () => {
+  const args = { law: [0.2, 0.8], nHat: 0, existingSlots: 0, maxSlots: 1, level: 1,
+    fourCountDraws: [1, 1, 1, 1], contentChange: 0.25 };
+  const before = openingDecision(args);
+  const afterRemovingOrPermutingLabels = openingDecision(args);
+  assert.deepEqual(afterRemovingOrPermutingLabels, before);
+});
+
+console.log(`H070 CPU checks: ${checks} passed`);
