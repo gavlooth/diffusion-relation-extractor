@@ -31,9 +31,9 @@ thread_local! {
 use dre_relations::relation_domains::RelationDomains;
 use dre_relations::pointer::{PointerEndpoint,SourcePointerContext,SourcePointerDocument};
 use dre_relations::triplet::indexed_uniform;
-use dre_relations::triplet_head::SoftMask;
-use dre_relations::plan::CanvasEnd;
+use dre_relations::triplet_head::CountPriorInput;
 use dre_relations::{SlotPlan,SlotTensors};
+use dre_relations::plan::CanvasEnd;
 
 /// Indexed streams (`indexed_uniform` channels).
 const TIME_PURPOSE: usize = 40;
@@ -348,6 +348,11 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     }).collect::<Vec<_>>();
     let byte_classes = dre_relations::source_byte_bucket(offsets.iter().flatten().map(|&(start, end)| end - start + 1).max().unwrap_or(1));
     result.byte_classes = byte_classes;
+    let count_priors=documents.iter().map(|document|{
+        let example=&examples[document.example];
+        CountPriorInput::h070_document(document.row,document.document,&example.record.source,&example.record.language,
+            example.record.text.as_bytes().len(),triplet_slot_count(example))
+    }).collect::<Result<Vec<_>,_>>()?;
     let allowed = documents.iter().map(|document| Ok((document.row, document.document,
         crate::schema_domain::schema_domain(config, Some(examples[document.example].output_schema.as_str()))?.labels().to_vec())))
         .collect::<Result<Vec<_>, String>>()?;
@@ -386,8 +391,8 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     let detached_context = training.context.without_autodiff();
     let mut detached_cache = detached.denoiser.prepare(h_early.clone().inner(), h_final.clone().inner(), &layout);
     detached_cache.token_priors = Some(token_priors.each_ref().map(|prior| prior.clone().inner()));
-    let detached_step = |slots: &TrainingSlots, context: &SourcePointerContext, state: &MaskedState| detached.denoiser.step(&slots.plan,
-        &slots.slots, &detached_cache, context, &relations_detached, &slots.domains, state, &slots.reference, 1.0);
+    let detached_step = |slots: &TrainingSlots, context: &SourcePointerContext, state: &MaskedState| detached.denoiser.step_with_count_inputs(&slots.plan,
+        &slots.slots, &detached_cache, context, &relations_detached, &slots.domains, state, &slots.reference, 1.0,&count_priors);
     let hidden = MaskedState::hidden(&training.plan, &training.domains, &training.reference, labels, no_relation)?;
     let all_hidden = { let _phase = profile::phase("detached_hidden_step", || device.clone()); detached_step(&training, &detached_context, &hidden)? };
     let chain_documents = all_hidden.call.documents().to_vec();
@@ -517,7 +522,8 @@ fn rollout(model: &RelationExtractor, config: &RelationExtractorConfig, examples
     let query_state = query_state.detached_for(device.is_autodiff());
     let reference = canvas.reference.detached_for(device.is_autodiff());
     let attached = { let _phase = profile::phase("denoising_pass.head", || device.clone());
-        model.denoiser.step(&canvas.plan, &canvas.slots, &cache, &canvas.context, &relations, &canvas.domains, &query_state, &reference, 1.0)? };
+        model.denoiser.step_with_count_inputs(&canvas.plan, &canvas.slots, &cache, &canvas.context, &relations,
+            &canvas.domains, &query_state, &reference, 1.0,&count_priors)? };
     if attached.call.documents() != canvas_documents.as_slice() { return Err("the attached call reads other chain documents".into()); }
     let (nll, event_flow_leaves) = if device.is_autodiff() {
         let (nll, leaves) = attached.call.event_nll_with_flows(&target, &condition);

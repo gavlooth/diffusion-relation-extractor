@@ -23,7 +23,7 @@ use dre_relations::chain_circuit::{CHAIN_FIELDS,ChainEvidence,ChainSample,ChainU
 use dre_relations::field_state::{FieldReference,MaskedState};
 use dre_relations::relation_domains::RelationDomains;
 use dre_relations::pointer::PointerEndpoint;
-use dre_relations::triplet_head::{TripletDenoiserConfig,TripletStep};
+use dre_relations::triplet_head::{CountPriorInput,TripletDenoiserConfig,TripletStep};
 use dre_relations::same_entity::{LinkMention,PreparedLinkMentions};
 use dre_text::{ByteSpan,ExtractionOutput,Ontology,SentencePieceTokenizer,SourceText};
 use dre_text::source::sha256;
@@ -366,13 +366,14 @@ fn raw_facts(document:&[[usize;CHAIN_FIELDS]],reference:&FieldReference,slots:&[
 struct DocumentFrame {
     tokenized:TokenizedSource,offsets:Vec<(usize,usize)>,h_final:Tensor<3>,source_context:SourcePointerContext,
     layout:DocumentLayout,cache:dre_relations::triplet_head::TripletSourceCache,queries:usize,
+    count_prior:Option<CountPriorInput>,
 }
 /// The slot side of one canvas of the document (H054): the slot plan, pointer context, relation
 /// domains, slot tensors and field reference every call on it reads. Slot i is query i; the cap
 /// is the canvas of all Q slots.
 struct CanvasFrame {plan:SlotPlan,context:SourcePointerContext,domains:RelationDomains,slots:dre_relations::SlotTensors,reference:FieldReference}
 impl Extractor {
-    fn document_frame(&self,source:&SourceText)->Result<DocumentFrame,ExtractError> {
+    fn document_frame(&self,source:&SourceText,count_prior:Option<CountPriorInput>)->Result<DocumentFrame,ExtractError> {
         let output=|error:String|ExtractError::Output(error);
         let tokenized=TokenizedSource::new(&self.tokenizer,source.clone()).map_err(|e|ExtractError::Tokenizer(format!("{e:?}")))?;
         if tokenized.is_empty(){return Err(ExtractError::EmptySource);}
@@ -388,7 +389,7 @@ impl Extractor {
         let source_context=SourcePointerContext::new(&source_plan,encoded.h_final.clone(),&docs,self.model.denoiser.pointer_head.none.val()).map_err(output)?;
         let mut cache=self.model.denoiser.prepare(encoded.h_early,encoded.h_final.clone(),&layout);
         cache.token_priors=Some(self.model.source_token_priors(&prior,&layout));
-        Ok(DocumentFrame{tokenized,offsets,h_final:encoded.h_final,source_context,layout:layout.host,cache,queries})
+        Ok(DocumentFrame{tokenized,offsets,h_final:encoded.h_final,source_context,layout:layout.host,cache,queries,count_prior})
     }
     /// The canvas of `slots` slots ending at `end` (slots 0..slots as queries 0..slots).
     fn canvas_frame(&self,frame:&DocumentFrame,ontology:&PreparedExtractionOntology<'_>,slots:usize,end:CanvasEnd)->Result<CanvasFrame,ExtractError> {
@@ -451,18 +452,32 @@ impl Extractor {
         facts:Option<&[dre_relations::factor_constraints::EntityFacts]>,output_schema:&str,
         relations:&Tensor<2>)->Result<Extraction,ExtractError>{
         let ontology=PreparedExtractionOntology::native(&self.config,output_schema)?;
-        self.extract_prepared(id,raw,provided,mode,facts,&ontology,relations,None).map(|(extraction,_)|extraction)
+        self.extract_prepared(id,raw,provided,mode,facts,&ontology,relations,None,None).map(|(extraction,_)|extraction)
     }
-    /// Extract while measuring the gold likelihood of the example on the actual calls of
-    /// trajectory 0 (first and last, D9). Measurement does not change the extraction.
+    /// Extract an ingested training example with explicit caller-supplied slot safety limit, while
+    /// measuring the gold likelihood on its production calls.
     pub(crate) fn extract_with_gold_likelihood(&self,example:&ProductionExample,relations:&Tensor<2>,
         provided:Option<&[EntityMentions]>,mode:ExtractionMode,
-        facts:Option<&[dre_relations::factor_constraints::EntityFacts]>)
+        facts:Option<&[dre_relations::factor_constraints::EntityFacts]>,max_slots:usize)
         ->Result<(Extraction,DocumentGoldLikelihood),ExtractError>{
         let ontology=PreparedExtractionOntology::native(&self.config,&example.output_schema)?;
+        let count_prior=CountPriorInput::h070_document(0,0,&example.record.source,&example.record.language,
+            example.record.text.as_bytes().len(),max_slots).map_err(ExtractError::Output)?;
         let (extraction,likelihood)=self.extract_prepared(&example.record.id,example.record.text.as_bytes(),provided,
-            mode,facts,&ontology,relations,Some(example))?;
+            mode,facts,&ontology,relations,Some(count_prior),Some(example))?;
         Ok((extraction,likelihood.expect("gold likelihood was requested")))
+    }
+
+    /// Ingestion-backed extraction entry for callers that have source and language metadata.
+    pub(crate) fn extract_ingested_with_schema_and_relations(&self,id:&str,raw:&[u8],source_name:&str,language:&str,
+        max_slots:usize,provided:Option<&[EntityMentions]>,mode:ExtractionMode,
+        facts:Option<&[dre_relations::factor_constraints::EntityFacts]>,output_schema:&str,relations:&Tensor<2>)
+        ->Result<Extraction,ExtractError>{
+        let ontology=PreparedExtractionOntology::native(&self.config,output_schema)?;
+        let count_prior=CountPriorInput::h070_document(0,0,source_name,language,raw.len(),max_slots)
+            .map_err(ExtractError::Output)?;
+        self.extract_prepared(id,raw,provided,mode,facts,&ontology,relations,Some(count_prior),None)
+            .map(|(extraction,_)|extraction)
     }
     /// Extract with a supplied text ontology using the already-loaded model weights.
     /// The ontology includes one explicit EMPTY definition named by `no_relation`.
@@ -471,12 +486,12 @@ impl Extractor {
         ontology:&crate::config::OntologyConfig)->Result<Extraction,ExtractError>{
         let ontology=PreparedExtractionOntology::supplied(&self.config,ontology)?;
         let relations=self.model.encode_relations(&self.tokenizer,ontology.definitions,&self.device).map_err(ExtractError::Output)?;
-        self.extract_prepared(id,raw,provided,mode,self.entity_facts.as_deref(),&ontology,&relations,None).map(|(extraction,_)|extraction)
+        self.extract_prepared(id,raw,provided,mode,self.entity_facts.as_deref(),&ontology,&relations,None,None).map(|(extraction,_)|extraction)
     }
     #[allow(clippy::too_many_arguments)]
     fn extract_prepared(&self,id:&str,raw:&[u8],provided:Option<&[EntityMentions]>,mode:ExtractionMode,
         facts:Option<&[dre_relations::factor_constraints::EntityFacts]>,ontology:&PreparedExtractionOntology<'_>,
-        relations:&Tensor<2>,gold:Option<&ProductionExample>)->Result<(Extraction,Option<DocumentGoldLikelihood>),ExtractError>{
+        relations:&Tensor<2>,count_prior:Option<CountPriorInput>,gold:Option<&ProductionExample>)->Result<(Extraction,Option<DocumentGoldLikelihood>),ExtractError>{
         if (mode==ExtractionMode::ProvidedEntities)!=provided.is_some(){return Err(ExtractError::Entity("provided mode requires mentions; proposed mode accepts source only".into()));}
         if facts.is_some()&&provided.is_none(){return Err(ExtractError::Entity("entity facts require provided entities".into()));}
         let source=SourceText::from_bytes(raw).map_err(|e|ExtractError::InvalidUtf8{valid_up_to:e.valid_up_to})?;
@@ -485,7 +500,7 @@ impl Extractor {
         let phase=|name:&'static str|dre_core::profile::component(name,||self.device.clone());
         let output=|error:String|ExtractError::Output(error);
         let encode_phase=phase("extract_encode");
-        let frame=self.document_frame(&source)?;
+        let frame=self.document_frame(&source,count_prior)?;
         let queries=frame.queries;
         let frozen_ids=frame.tokenized.ids().to_vec();
         let labels=ontology.labels.len();
@@ -504,7 +519,12 @@ impl Extractor {
         let cap=if read {let _phase=phase("extract_full_cap_diagnostic");Some(self.canvas_frame(&frame,ontology,queries,CanvasEnd::Cap)?)} else {None};
         let cap_step=|state:&MaskedState|->Result<TripletStep,ExtractError> {
             let cap=cap.as_ref().expect("the full-cap diagnostic is built when it is read");
-            self.model.denoiser.step(&cap.plan,&cap.slots,&frame.cache,&cap.context,relations,&cap.domains,state,&cap.reference,temperature).map_err(output)
+            let result=if let Some(prior)=frame.count_prior.as_ref(){
+                self.model.denoiser.step_with_count_inputs(&cap.plan,&cap.slots,&frame.cache,&cap.context,relations,
+                    &cap.domains,state,&cap.reference,temperature,std::slice::from_ref(prior))
+            }else{self.model.denoiser.step(&cap.plan,&cap.slots,&frame.cache,&cap.context,relations,
+                &cap.domains,state,&cap.reference,temperature)};
+            result.map_err(output)
         };
         let cap_first=match &cap {
             Some(cap)=>{let _phase=phase("extract_full_cap_diagnostic");
@@ -558,7 +578,11 @@ impl Extractor {
                 let state=state.as_mut().expect("the canvas state was just built");
                 let call_phase=phase("extract_call");
                 let network_phase=phase("extract_call_network");
-                let step=self.model.denoiser.step(&canvas.plan,&canvas.slots,&frame.cache,&canvas.context,relations,&canvas.domains,state,&canvas.reference,temperature).map_err(output)?;
+                let step=if let Some(prior)=frame.count_prior.as_ref(){
+                    self.model.denoiser.step_with_count_inputs(&canvas.plan,&canvas.slots,&frame.cache,&canvas.context,relations,
+                        &canvas.domains,state,&canvas.reference,temperature,std::slice::from_ref(prior))
+                }else{self.model.denoiser.step(&canvas.plan,&canvas.slots,&frame.cache,&canvas.context,relations,
+                    &canvas.domains,state,&canvas.reference,temperature)}.map_err(output)?;
                 drop(network_phase);
                 let document=step.call.documents().first().ok_or_else(||ExtractError::Output("the call holds no document".into()))?.clone();
                 if document.slots.len()!=host.slots {return Err(ExtractError::Output("the chain document does not hold its canvas".into()));}

@@ -53,7 +53,7 @@ impl Extractor {
         let ontology=PreparedExtractionOntology::native(&self.config,&example.output_schema)?;
         let raw=example.record.text.as_bytes();
         let source=SourceText::from_bytes(raw).map_err(|e|ExtractError::InvalidUtf8{valid_up_to:e.valid_up_to})?;
-        let frame=self.document_frame(&source)?;
+        let frame=self.document_frame(&source,None)?;
         let CanvasFrame{plan,context,domains,slots,reference}=self.canvas_frame(&frame,&ontology,frame.queries,CanvasEnd::Cap)?;
         let DocumentFrame{tokenized,source_context,cache,queries,..}=frame;
         let clean=canonical_gold_prefix(&self.config,example,&source_context,queries).map_err(output)?;

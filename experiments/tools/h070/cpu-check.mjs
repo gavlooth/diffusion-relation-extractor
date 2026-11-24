@@ -43,6 +43,8 @@ check("zero residual reproduces q0 and residual gradients are finite", () => {
   const q0 = missingCountLaw(prior, 0, 2);
   const q = missingCountLaw(prior, 0, 2, [0, 0, 0]);
   q.forEach((p, i) => close(p, q0[i]));
+  const qNonzero = missingCountLaw(prior, 0, 2, [0.2, -0.3, 0.7]);
+  qNonzero.forEach((p, i) => close(p, [0.36574349504561393,0.33275196500343074,0.3015045399509553][i]));
   const gradient = residualGradient([0.2, -0.3, 0.7], 1);
   assert.ok(gradient.every(Number.isFinite));
   const objective = (xs) => -Math.log(normalizeLogWeights(xs)[1]);

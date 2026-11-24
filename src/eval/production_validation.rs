@@ -91,10 +91,13 @@ fn evaluate_mode(extractor:&Extractor,examples:&[ProductionExample],mode:Extract
         let now=Instant::now();
         let (extraction,likelihood)=if extractor.record_step_readouts{
             let (extraction,likelihood)=extractor.extract_with_gold_likelihood(example,&relations,
-                provided.then_some(entities.as_slice()),mode,facts.as_deref())?;
+                provided.then_some(entities.as_slice()),mode,facts.as_deref(),
+                dre_relations::triplet_head::TripletDenoiserConfig::query_count(example.tokenized.len()))?;
             (extraction,Some(likelihood))
         }else{
-            (extractor.extract_mode_with_schema_and_relations(&example.record.id,example.record.text.as_bytes(),
+            (extractor.extract_ingested_with_schema_and_relations(&example.record.id,example.record.text.as_bytes(),
+                &example.record.source,&example.record.language,
+                dre_relations::triplet_head::TripletDenoiserConfig::query_count(example.tokenized.len()),
                 provided.then_some(entities.as_slice()),mode,facts.as_deref(),&example.output_schema,&relations)?,None)
         };
         let seconds=now.elapsed().as_secs_f64();

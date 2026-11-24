@@ -294,7 +294,10 @@ mod tests {
         let residual = MissingCountLaw::from_log_masses(&prior, 0, 2, Some(&[0.0, 0.0, 0.0])).unwrap();
         assert_eq!(zero, residual);
         let probabilities = MissingCountLaw::from_log_masses(&prior, 0, 2, Some(&[0.2, -0.3, 0.7])).unwrap();
-        let gradient: Vec<_> = probabilities.probabilities().iter().enumerate().map(|(i, &p)| if i == 1 { p - 1.0 } else { p }).collect();
+        for (actual,expected) in probabilities.probabilities().iter().zip([0.36574349504561393,0.33275196500343074,0.3015045399509553]) {
+            assert!((actual-expected).abs()<1e-12);
+        }
+        let gradient: Vec<_> = probabilities.probabilities().iter().enumerate().map(|(i,&p)|if i==1{p-1.0}else{p}).collect();
         assert!(gradient.iter().all(|value| value.is_finite()));
         let epsilon = 1e-6;
         let nll = |residual: [f64; 3]| -MissingCountLaw::from_log_masses(&prior, 0, 2, Some(&residual)).unwrap().probabilities()[1].ln();

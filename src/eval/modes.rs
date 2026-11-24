@@ -524,7 +524,8 @@ pub fn evaluate(options:&Options)->Result<Evaluation,String> {
             let now=Instant::now();
             // Both entity modes measure the labelled facts on their actual first and last calls.
             let (extraction,likelihood)=extractor.extract_with_gold_likelihood(example,&relations,
-                provided.then_some(entities.as_slice()),mode,facts.as_deref())?;
+                provided.then_some(entities.as_slice()),mode,facts.as_deref(),
+                dre_relations::triplet_head::TripletDenoiserConfig::query_count(example.tokenized.len()))?;
             let seconds=now.elapsed().as_secs_f64();
             let gold_likelihood=Some(likelihood);
             let diagnostics_phase=dre_core::profile::component("eval_document_diagnostics",dre_core::gpu_device);
@@ -752,7 +753,8 @@ mod tests {
                 let example=&examples[index];
                 let started=Instant::now();
                 let (extraction,likelihood)=extractor.extract_with_gold_likelihood(example,&relations,
-                    None,ExtractionMode::ProposedEntities,None).unwrap();
+                    None,ExtractionMode::ProposedEntities,None,
+                    dre_relations::triplet_head::TripletDenoiserConfig::query_count(example.tokenized.len())).unwrap();
                 dre_core::gpu_device().sync().unwrap();
                 let seconds=started.elapsed().as_secs_f64();
                 let calls=extraction.refinement.steps.len();

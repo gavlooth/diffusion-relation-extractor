@@ -92,7 +92,7 @@ fn extraction_soft_mask_is_the_training_first_pass_soft_mask_gpu(){
     let schema=crate::schema_domain::schema_domain(&extractor.config,None).unwrap();
     let ontology=PreparedExtractionOntology::native(&extractor.config,schema.id()).unwrap();
     let relations=extractor.model.encode_relations(&extractor.tokenizer,ontology.definitions,&extractor.device).unwrap();
-    let frame=extractor.document_frame(&source).unwrap();
+    let frame=extractor.document_frame(&source,None).unwrap();
     let CanvasFrame{plan,context,domains,slots,reference}=extractor.canvas_frame(&frame,&ontology,frame.queries,CanvasEnd::Cap).unwrap();
     let DocumentFrame{cache,queries,..}=frame;
     let state=MaskedState::hidden(&plan,&domains,&reference,ontology.labels.len(),ontology.no_relation).unwrap();
