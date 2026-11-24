@@ -1,0 +1,154 @@
+//! CPU consumers of the production pressure, byte completion and refinement path.
+use super::*;
+use dre_relations::chain_circuit::{ByteConditionals,ChainCircuitConfig,HeadOutputs};
+use dre_relations::pointer::SourcePointerDocument;
+use dre_relations::triplet_head::MissingCountDistribution;
+
+#[allow(deprecated)]
+fn frame(slots:usize)->(SlotFrame,Device){
+    let device=Device::ndarray();
+    let layout=DocumentLayout::one_document_per_row(&[1],1);
+    let source_plan=SlotPlan::queries(&layout,&[vec![1]]).unwrap();
+    let source=SourcePointerContext::new(&source_plan,Tensor::zeros([1,1,1],&device),&[
+        SourcePointerDocument{row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,2)]}
+    ],Tensor::zeros([1],&device)).unwrap();
+    let plan=SlotPlan::logical(&layout,&[vec![(0..slots).collect()]]).unwrap();
+    let context=source.with_plan(&plan).unwrap();
+    let domains=RelationDomains::new(&plan,&[(0,0,vec![0,1])],2,0,&device).unwrap();
+    let reference=FieldReference::new(&plan,&context).unwrap();
+    (SlotFrame{slots:plan.tensors(&device),plan,context,domains,reference},device)
+}
+
+fn step(frame:&SlotFrame,device:&Device,empty:bool,missing:usize,max_slots:usize)->TripletStep{
+    let slots=frame.plan.slots_per_row();
+    let classes=frame.context.byte_classes;
+    let width=frame.context.none+1;
+    let relation=if empty {[0.0,-30.0]}else{[-30.0,0.0]};
+    let heads=HeadOutputs{
+        relations:Tensor::zeros([2,1],device),
+        relation_log_potential:Tensor::from_data(TensorData::new((0..slots).flat_map(|_|relation).collect::<Vec<_>>(),[1,slots,2]),device),
+        endpoint_log_potential:std::array::from_fn(|_|Tensor::zeros([1,slots,width],device)),
+        byte_conditionals:ByteConditionals{queries:Tensor::zeros([4,slots,classes],device),source:Tensor::zeros([1,width,classes],device)},
+        transition_log_gates:Tensor::zeros([1,slots,1,1],device),virtual_evidence:None,
+    };
+    let circuit=ChainCircuitConfig::new(1).with_states(1).with_gate_groups(1).init(device);
+    let call=circuit.call(&frame.context,&heads,1.0);
+    let mut log_probabilities=vec![f32::NEG_INFINITY;max_slots-slots+1];
+    log_probabilities[missing]=0.0;
+    TripletStep{heads,call,hidden:Tensor::zeros([1,slots,1],device),revealed:Tensor::zeros([1,slots,CHAIN_FIELDS],device),
+        soft_mask_strength:None,missing_count_laws:Some(vec![MissingCountDistribution{row:0,document:0,n_hat:if empty {0}else{slots},
+            max_slots,log_probabilities:Tensor::from_data(TensorData::new(log_probabilities,[max_slots-slots+1]),device)}]),
+        context:frame.context.clone(),no_relation:0}
+}
+
+#[test]
+fn live_extraction_openings_and_later_batch_keep_logical_ids_cpu(){
+    let (zero,device)=frame(0);
+    let mut state=MaskedState::hidden(&zero.plan,&zero.domains,&zero.reference,2,0).unwrap();
+    let mut host=TrajectoryState::new(BTreeMap::new()).unwrap();
+    let mut rng=StdRng::seed_from_u64(700);
+    let initial=step(&zero,&device,false,2,4);
+    let decision=pre_opening(&initial,&state,1.0,3,7,0).unwrap();
+    assert_eq!(decision.openings,1);
+    let birth=slot_birth_plan(0,1.0,&decision).unwrap();
+    host.append_births(&birth).unwrap();
+    let (one,_)=frame(1);
+    state=state.expanded(&one.plan,&one.domains,&one.reference).unwrap();
+    let content=step(&one,&device,false,2,4);
+    let (_,draw)=refinement_call(&content,&mut state,&one.reference,&mut host,&birth,0.05,&mut rng).unwrap();
+    assert_eq!(draw.len(),1);
+    assert_eq!(one.reference.logical_slot(0),Some(0));
+    let decision=pre_opening(&content,&state,birth.next_level,3,7,1).unwrap();
+    assert_eq!(decision.openings,2,"the second call opens a registered multi-slot batch");
+    let birth=slot_birth_plan(1,birth.next_level,&decision).unwrap();
+    host.append_births(&birth).unwrap();
+    let (three,_)=frame(3);
+    let old=state.revealed_indices()[0];
+    state=state.expanded(&three.plan,&three.domains,&three.reference).unwrap();
+    assert_eq!(state.revealed_indices()[0],old);
+    assert_eq!(state.revealed_indices()[1..],[[None;CHAIN_FIELDS];2]);
+    assert_eq!((0..3).map(|slot|three.reference.logical_slot(slot)).collect::<Vec<_>>(),vec![Some(0),Some(1),Some(2)]);
+    let content=step(&three,&device,false,0,4);
+    let (_,draw)=refinement_call(&content,&mut state,&three.reference,&mut host,&birth,0.05,&mut rng).unwrap();
+    assert_eq!(draw.len(),3);
+}
+
+#[test]
+fn live_extraction_local_empty_is_revisable_without_erasing_later_slot_cpu(){
+    let (frame,device)=frame(2);
+    let mut state=MaskedState::hidden(&frame.plan,&frame.domains,&frame.reference,2,0).unwrap();
+    // A wrong, previously predicted local EMPTY is an ordinary reachable exposure state.
+    let relation=FieldRef{slot:0,field:RELATION};
+    let supplied=FieldRef{slot:1,field:1};
+    let endpoint=PointerEndpoint{token:0,byte_offset:0};
+    let value=frame.reference.canonical_index(1,endpoint).unwrap();
+    let mut host=TrajectoryState::new(BTreeMap::from([(supplied,FieldValue::Value(value))])).unwrap();
+    state=state.with_supplied(&[None,Some(dre_relations::field_state::FieldConstraint{
+        values:dre_relations::field_state::FieldAssignment{relation:1,endpoints:[endpoint;4]},
+        known:[false,true,false,false,false]})],&frame.reference,&frame.domains).unwrap();
+    let content=step(&frame,&device,false,0,4);
+    let evidence=state.to_chain_evidence(content.call.documents());
+    state.record_call(&content,&content.call.marginals(&evidence),&[]);
+    host.reveal(relation,FieldValue::Empty,0.0).unwrap();
+    state.reveal(0,RELATION,0).unwrap();
+    let mut rng=StdRng::seed_from_u64(701);
+    let mut level=0.5;
+    let mut remasked=false;
+    let mut reopened=false;
+    for _ in 0..32 {
+        let decision=dre_relations::slot_born::OpeningDecision{expected_missing:0.0,expected_f1:1.0,tail_cut:0,
+            openings:0,next_level:level/2.0,kind:OpeningKind::Continue};
+        let birth=slot_birth_plan(2,level,&decision).unwrap();
+        let (report,draw)=refinement_call(&content,&mut state,&frame.reference,&mut host,&birth,0.05,&mut rng).unwrap();
+        remasked|=report.remasked.contains(&relation);
+        reopened|=remasked&&draw[0][RELATION]==1;
+        assert_eq!(draw.len(),2,"local EMPTY never removes a later slot");
+        assert_eq!(state.supplied_indices()[1][1],Some(value));
+        assert_eq!(host.condition().values.get(&supplied),Some(&value));
+        level=birth.next_level;
+        if reopened {break;}
+    }
+    assert!(remasked,"the old EMPTY participates in learned remasking");
+    assert!(reopened,"a later normalized draw reopens the same logical slot");
+}
+
+#[test]
+fn live_extraction_natural_empty_is_a_readout_but_timeout_has_no_prediction_cpu(){
+    let (zero,device)=frame(0);
+    let mut state=MaskedState::hidden(&zero.plan,&zero.domains,&zero.reference,2,0).unwrap();
+    let step=step(&zero,&device,true,0,4);
+    let decision=pre_opening(&step,&state,1.0,3,7,0).unwrap();
+    assert_eq!(decision.kind,OpeningKind::NaturalStop);
+    let birth=slot_birth_plan(0,1.0,&decision).unwrap();
+    let mut host=TrajectoryState::new(BTreeMap::new()).unwrap();
+    host.append_births(&birth).unwrap();
+    let (_,draw)=refinement_call(&step,&mut state,&zero.reference,&mut host,&birth,0.05,&mut StdRng::seed_from_u64(702)).unwrap();
+    assert!(draw.is_empty());
+    let source=SourceText::new("ab");
+    let inventory=terminal::inventory(Vec::new(),OutputDiagnostics::default());
+    let (output,reports)=terminal::output("empty",&source,&["EMPTY".into(),"R".into()],&inventory,&[],&[],None).unwrap();
+    assert!(output.relations.is_empty()&&reports.is_empty());
+    assert_eq!(output.relations.len(),0,"a completed empty legal readout predicts zero facts");
+    let expired=ExtractionLimits{max_slots:4,max_calls:320,deadline:Some(Instant::now())};
+    assert!(matches!(expired.before_readout(),Err(ExtractError::NoReadout{reason:ExtractionExit::Deadline})),
+        "the live extraction entry rejects a deadline before constructing any zero-count readout");
+}
+
+#[test]
+fn live_extraction_cap_records_executed_batches_not_natural_stop_cpu(){
+    let (zero,device)=frame(0);
+    let state=MaskedState::hidden(&zero.plan,&zero.domains,&zero.reference,2,0).unwrap();
+    let learned=step(&zero,&device,false,3,4);
+    let prior=[f64::NEG_INFINITY,0.0,f64::NEG_INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY];
+    let (decision,trace)=opening_pressure(&learned,&state,1.0,3,7,0,Some(&prior),true).unwrap();
+    let trace=trace.unwrap();
+    assert_eq!(decision.openings,1,"ordinary pressure would double from zero");
+    assert!(trace.at_call_cap);
+    assert_eq!(trace.tail_cut,3);
+    assert_eq!(trace.executed_openings,3,"the registered cap call opens the whole optimal cut");
+    assert_eq!(trace.prior_executed_openings,1);
+    assert_eq!(trace.executed_next_level,0.0);
+    assert_eq!(trace.prior_executed_next_level,0.0);
+    assert_ne!(trace.kind,"NaturalStop");
+    assert!((trace.probabilities.iter().sum::<f64>()-1.0).abs()<1e-12);
+}

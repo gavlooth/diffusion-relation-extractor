@@ -5,6 +5,10 @@ fn fact(query:usize,subject:(usize,usize),object:(usize,usize),relation:usize,pr
     FinalFact{query,subject,object,relation,probability}
 }
 
+fn request()->ExtractionRequest<'static>{
+    ExtractionRequest{source:"redfm",language:"en",limits:ExtractionLimits{max_slots:8,max_calls:4,deadline:None}}
+}
+
 #[test]
 fn production_tokenizer_covers_are_monotone_and_can_overlap_cpu() {
     let tokenizer=SentencePieceTokenizer::from_model_bytes(include_bytes!("../../models/tokenizer/tokenizer.model")).unwrap();
@@ -54,9 +58,7 @@ fn tiny_extractor()->Extractor {
     Extractor::new(config,model,tokenizer,device).unwrap()
 }
 
-/// The provided-entity mode runs the block-wise calls end to end (it panicked in the stored head on
-/// partial endpoint events with supplied spans): every emitted fact's endpoints are supplied
-/// mentions and every entity is a supplied ID; the proposed mode runs on the same source.
+/// The provided-entity mode runs adaptive calls end to end: every emitted endpoint is supplied.
 #[test]
 fn provided_and_proposed_modes_run_the_reverse_process_gpu(){
     let extractor=tiny_extractor();
@@ -65,7 +67,7 @@ fn provided_and_proposed_modes_run_the_reverse_process_gpu(){
         EntityMentions{id:"ada".into(),mentions:vec![SpanInput{start_byte:0,end_byte:12}]},
         EntityMentions{id:"charles".into(),mentions:vec![SpanInput{start_byte:25,end_byte:40}]},
         EntityMentions{id:"london".into(),mentions:vec![SpanInput{start_byte:44,end_byte:50}]}];
-    let provided=extractor.extract("doc",text.as_bytes(),&entities).unwrap();
+    let provided=extractor.extract("doc",text.as_bytes(),&entities,request()).unwrap();
     assert!(!provided.step_checks.is_empty());
     assert!(provided.step_checks.iter().all(|check|check.source_unchanged&&check.input_ids_unchanged));
     assert!(provided.output.source_text_unchanged);
@@ -76,8 +78,8 @@ fn provided_and_proposed_modes_run_the_reverse_process_gpu(){
     assert!(provided.output.entities.iter().all(|entity|entities.iter().any(|supplied|supplied.id==entity.id)));
     assert_eq!(provided.refinement.steps.len(),provided.step_checks.len());
     let last=provided.refinement.steps.last().unwrap();
-    assert!(last.committed>0&&last.committed<=last.hidden,"the last call commits within its block");
-    let proposed=extractor.extract_mode("doc",text.as_bytes(),None,ExtractionMode::ProposedEntities).unwrap();
+    assert!(last.committed<=last.hidden+last.revealed,"refinement stays on materialized fields");
+    let proposed=extractor.extract_mode("doc",text.as_bytes(),None,ExtractionMode::ProposedEntities,request()).unwrap();
     verify_grounding(&proposed.output,&SourceText::new(text)).unwrap();
 }
 
@@ -92,9 +94,10 @@ fn extraction_soft_mask_is_the_training_first_pass_soft_mask_gpu(){
     let schema=crate::schema_domain::schema_domain(&extractor.config,None).unwrap();
     let ontology=PreparedExtractionOntology::native(&extractor.config,schema.id()).unwrap();
     let relations=extractor.model.encode_relations(&extractor.tokenizer,ontology.definitions,&extractor.device).unwrap();
-    let frame=extractor.document_frame(&source,None).unwrap();
-    let CanvasFrame{plan,context,domains,slots,reference}=extractor.canvas_frame(&frame,&ontology,frame.queries,CanvasEnd::Cap).unwrap();
-    let DocumentFrame{cache,queries,..}=frame;
+    let frame=extractor.document_frame(&source).unwrap();
+    let SlotFrame{plan,context,domains,slots,reference}=extractor.slot_frame(&frame,&ontology,2).unwrap();
+    let DocumentFrame{cache,..}=frame;
+    let queries=2;
     let state=MaskedState::hidden(&plan,&domains,&reference,ontology.labels.len(),ontology.no_relation).unwrap();
     let step=|temperature:f32|extractor.model.denoiser.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,temperature).unwrap();
     let (decoding,first)=(step(0.1),step(1.0));
@@ -137,7 +140,6 @@ impl CallLaw for RandomMarks<'_,'_> {
     fn scores(&mut self,_:&Condition,_:&DocumentSample,hidden:&[FieldRef],revealed:&[FieldRef])->Result<(Vec<f64>,Vec<f64>),String> {
         Ok((hidden.iter().map(|_|self.0.rng.random::<f64>()).collect(),vec![f64::INFINITY;revealed.len()]))
     }
-    fn revealed_empty(&mut self,_:&Condition,_:FieldRef)->Result<f64,String> {Ok(f64::INFINITY)}
     fn dependence(&mut self,_:&Condition,_:&DocumentSample,candidates:&[FieldRef])->Result<Vec<f64>,String> {Ok(vec![0.0;candidates.len()])}
 }
 
@@ -148,21 +150,26 @@ impl CallLaw for RandomMarks<'_,'_> {
 /// final documents pooled over the trajectories. At matched volume V (per document the smaller of
 /// the two emitted sizes) each keeps its V most frequent pooled facts; recall counts gold facts
 /// recovered over every document, precision only over the exhaustively judged ones. Inputs:
-/// DRE_REVEAL_BUNDLE, DRE_REVEAL_RECORDS (prepared validation JSONL), DRE_REVEAL_DOCUMENTS.
+/// DRE_REVEAL_BUNDLE, DRE_REVEAL_RECORDS, DRE_REVEAL_DOCUMENTS, DRE_REVEAL_TRUSTED_INVENTORY,
+/// DRE_REVEAL_MAX_SLOTS and DRE_REVEAL_MAX_CALLS (explicit operational limits).
 #[test]
 #[ignore="reads a real bundle and prepared records (DRE_REVEAL_*) on the GPU"]
 fn random_marks_against_confidence_and_dependence_at_matched_volume_gpu(){
     use std::io::BufRead;
     let variable=|name:&str|std::env::var(name).unwrap_or_else(|_|panic!("{name} names the measured input"));
-    let mut extractor=Extractor::from_bundle(Path::new(&variable("DRE_REVEAL_BUNDLE"))).unwrap();
-    extractor.record_step_readouts=true;
+    let extractor=Extractor::from_bundle(Path::new(&variable("DRE_REVEAL_BUNDLE"))).unwrap();
     let config=extractor.config.clone();
     let labels=crate::schema_domain::native_label_indices(&config.ontology).unwrap();
     let documents:usize=variable("DRE_REVEAL_DOCUMENTS").parse().unwrap();
     let file=std::fs::File::open(variable("DRE_REVEAL_RECORDS")).unwrap();
-    let examples=std::io::BufReader::new(file).lines().map(|line|line.unwrap()).filter(|line|!line.trim().is_empty())
+    let mut examples=std::io::BufReader::new(file).lines().map(|line|line.unwrap()).filter(|line|!line.trim().is_empty())
         .filter_map(|line|crate::train::production_data::prepare_example(serde_json::from_str(&line).unwrap(),&extractor.tokenizer,
             &labels,config.encoder.max_tokens).unwrap()).take(documents).collect::<Vec<_>>();
+    let trusted=crate::train::production_data::TrustedFactInventory::load(
+        Path::new(&variable("DRE_REVEAL_TRUSTED_INVENTORY")),&config.ontology).unwrap();
+    for example in &mut examples {trusted.apply(example,crate::train::production_data::TrustedFactSplit::Scoring).unwrap();}
+    let limits=ExtractionLimits{max_slots:variable("DRE_REVEAL_MAX_SLOTS").parse().unwrap(),
+        max_calls:variable("DRE_REVEAL_MAX_CALLS").parse().unwrap(),deadline:None};
     let relations=extractor.model.encode_relations(&extractor.tokenizer,&config.ontology.relations,&extractor.device).unwrap();
     let no_relation=config.no_relation_label();
     // [mode][document]: (exhaustive, gold triples, pooled facts by frequency with the gold triple each recovers, emitted size)
@@ -176,7 +183,8 @@ fn random_marks_against_confidence_and_dependence_at_matched_volume_gpu(){
         for (mode,marks) in [false,true].into_iter().enumerate() {
             RANDOM_MARKS.with(|cell|cell.set(marks));
             let extraction=extractor.extract_mode_with_schema_and_relations(&record.id,record.text.as_bytes(),None,
-                ExtractionMode::ProposedEntities,None,&example.output_schema,&relations).unwrap();
+                ExtractionMode::ProposedEntities,None,&example.output_schema,&relations,
+                ExtractionRequest{source:&record.source,language:&record.language,limits}).unwrap();
             RANDOM_MARKS.with(|cell|cell.set(false));
             let judge=|readout:&crate::extract::StepReadout|readout.facts.iter().map(|fact|{
                 let label=crate::schema_domain::native_label_index(&config,&example.output_schema,&fact.predicate_id).unwrap();
@@ -195,7 +203,7 @@ fn random_marks_against_confidence_and_dependence_at_matched_volume_gpu(){
             let mut facts=judge(extraction.step_readouts.last().expect("the final readout"));
             readouts[mode].push([emitted(&first),emitted(&facts)]);
             facts.sort_by(|a,b|b.0.total_cmp(&a.0));
-            runs[mode].push((crate::train::production_loop::exhaustive_source(&record.source),gold.len(),facts));
+            runs[mode].push((example.trusted_facts.is_some(),gold.len(),facts));
             let document=serde_json::json!({"id":record.id,"gold":gold.len(),"calls":extraction.refinement.report()});
             // Each document as it finishes, so a stopped run still reports the finished ones.
             let [first_call,last_call]=readouts[mode][readouts[mode].len()-1];

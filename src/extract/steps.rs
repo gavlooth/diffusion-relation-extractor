@@ -11,13 +11,15 @@ pub struct StepFact {
     pub predicate_id:String,pub emitted:bool,
     pub fact_probability:f64,
 }
-/// A readout of pooled documents, one per trajectory: call 1 reads the first call's joint draws,
-/// call K the final committed documents; both decide the output with the exact expected-F1
-/// maximiser and the same document rules, so the two are comparable side by side (D9).
+/// The first and actual terminal completed legal document readouts. Both include constraint
+/// projection and label-free linking; a completed empty list is a prediction, not a failure.
 /// `chosen_size` is the size of the unconstrained expected-F1 output and `expected_f1` its
 /// expected F1 under the pooled samples; `mentions` are the emitted facts' spans.
 #[derive(Clone,Debug,Serialize,PartialEq)]
-pub struct StepReadout {pub step:usize,pub facts:Vec<StepFact>,pub mentions:Vec<ByteSpan>,pub chosen_size:usize,pub expected_f1:f64}
+pub struct StepReadout {
+    pub step:usize,pub facts:Vec<StepFact>,pub mentions:Vec<ByteSpan>,pub chosen_size:usize,pub expected_f1:f64,
+    pub completed_ms:f64,pub predictions:Vec<[String;3]>,
+}
 
 /// Per family (relation; the four endpoints): hidden fields with a soft mask, and the sums of
 /// their λ and of their soft-mask entropy (divide by `fields` for the means).
@@ -33,18 +35,34 @@ impl SoftMaskStatistics {
     }
 }
 
+/// Frozen label-free pre-opening law and decision, before any newborn exists.
+#[derive(Clone,Debug,Serialize,Deserialize)]
+pub struct OpeningTrace {
+    pub trajectory:usize,pub existing_slots:usize,pub n_hat:usize,pub max_slots:usize,
+    pub level:f64,pub next_level:f64,pub content_change:f64,pub expected_missing:f64,pub expected_f1:f64,
+    pub probabilities:Vec<f64>,pub prior_probabilities:Vec<f64>,pub count_draws:[usize;4],
+    pub count_uniforms:[f64;4],pub represented_facts:Vec<([usize;2],String,[usize;2])>,
+    pub executed_openings:usize,pub executed_next_level:f64,
+    pub tail_cut:usize,pub at_call_cap:bool,
+    pub prior_openings:usize,pub prior_next_level:f64,pub prior_kind:String,
+    pub prior_expected_f1:f64,pub prior_tail_cut:usize,pub prior_count_draws:[usize;4],
+    pub prior_executed_openings:usize,pub prior_executed_next_level:f64,
+    pub openings:usize,pub kind:String,pub elapsed_ms:f64,
+}
+
 /// What one reverse call did, summed over trajectories (`reverse::CallReport` per document).
 #[derive(Clone,Debug,Default,Serialize,Deserialize)]
 pub struct StepStatistics {
     pub step:usize,
-    /// Trajectories, Σ active block index, hidden fields of the active block at the call's start,
-    /// the schedule's width w_k, revealed predicted fields of the active block at the start.
-    pub trajectories:u64,pub block:u64,pub hidden:u64,pub width:u64,pub revealed:u64,
+    /// Counts over the document's trajectories, never a fixed canvas or block.
+    pub trajectories:u64,pub hidden:u64,pub width:u64,pub revealed:u64,
+    pub preopening_slots:u64,pub openings:u64,pub slot_calls:u64,
+    pub natural_stops:u64,pub call_caps:u64,pub capacity_exits:u64,pub deadline_exits:u64,
+    pub pressure:Vec<OpeningTrace>,
     /// Re-masked fields and of them positive values; candidates 𝒞; committed; deferred by δ.
     pub remasked:u64,pub remasked_positive:u64,pub candidates:u64,pub committed:u64,pub deferred:u64,
-    /// Committed ∅ values, fields newly implied by them, committed fields that an earlier call had
-    /// re-masked (with another value; with the same value).
-    pub empty_commits:u64,pub implied:u64,pub returned_changed:u64,pub returned_same:u64,
+    /// Local EMPTY reveals and revisions of previously re-masked values.
+    pub empty_commits:u64,pub returned_changed:u64,pub returned_same:u64,
     /// δ over the candidates (sum, maximum) and over the committed ones (sum).
     pub dependence_sum:f64,pub dependence_max:f64,pub committed_dependence_sum:f64,
     /// Re-masking competition: kept revealed fields (count, Σ c at commit, Σ held-row r now), the
@@ -62,10 +80,10 @@ pub struct StepStatistics {
 }
 impl StepStatistics {
     pub(crate) fn add_call(&mut self,report:&crate::reverse::CallReport,drawn:usize) {
-        self.trajectories+=1;self.block+=report.block as u64;self.hidden+=report.hidden as u64;self.width+=report.width as u64;self.revealed+=report.revealed as u64;
+        self.trajectories+=1;self.hidden+=report.hidden as u64;self.width+=report.width as u64;self.revealed+=report.revealed as u64;
         self.remasked+=report.remasked.len() as u64;self.remasked_positive+=report.remasked_positive as u64;
         self.candidates+=report.candidates as u64;self.committed+=report.committed.len() as u64;self.deferred+=report.deferred as u64;
-        self.empty_commits+=report.empty_commits as u64;self.implied+=report.implied as u64;
+        self.empty_commits+=report.empty_commits as u64;
         self.returned_changed+=report.returned_changed as u64;self.returned_same+=report.returned_same as u64;
         self.dependence_sum+=report.dependence_sum;self.dependence_max=self.dependence_max.max(report.dependence_max);
         self.committed_dependence_sum+=report.committed_dependence_sum;
@@ -80,9 +98,12 @@ impl StepStatistics {
         }
     }
     fn add(&mut self,other:&Self) {
-        self.trajectories+=other.trajectories;self.block+=other.block;self.hidden+=other.hidden;self.width+=other.width;self.revealed+=other.revealed;
+        self.trajectories+=other.trajectories;self.hidden+=other.hidden;self.width+=other.width;self.revealed+=other.revealed;
+        self.preopening_slots+=other.preopening_slots;self.openings+=other.openings;self.slot_calls+=other.slot_calls;
+        self.natural_stops+=other.natural_stops;self.call_caps+=other.call_caps;self.capacity_exits+=other.capacity_exits;
+        self.deadline_exits+=other.deadline_exits;self.pressure.extend_from_slice(&other.pressure);
         self.remasked+=other.remasked;self.remasked_positive+=other.remasked_positive;self.candidates+=other.candidates;
-        self.committed+=other.committed;self.deferred+=other.deferred;self.empty_commits+=other.empty_commits;self.implied+=other.implied;
+        self.committed+=other.committed;self.deferred+=other.deferred;self.empty_commits+=other.empty_commits;
         self.returned_changed+=other.returned_changed;self.returned_same+=other.returned_same;
         self.dependence_sum+=other.dependence_sum;self.dependence_max=self.dependence_max.max(other.dependence_max);
         self.committed_dependence_sum+=other.committed_dependence_sum;
@@ -111,7 +132,7 @@ impl RefinementDiagnostics {
     }
     pub fn report(&self)->Value{
         json!({"documents":self.documents,"steps":self.steps,
-            "semantics":"blocks_of_32_chain_positions;block_steps_calls_per_block;completed_blocks_fixed;exact_joint_chain_draw_at_decoding_temperature;confidence_and_held_row_leave_one_out_ranked_together_within_the_active_block;schedule_width_ceil_block_hidden_over_block_calls_left;candidates_below_dependence_threshold_commit_else_the_lowest;revealed_empty_implies_the_tail;block_last_call_commits_every_hidden_field_of_the_block;next_block_opens_unless_the_list_ended",
+            "semantics":"H070_frozen_preopening_normalized_count_law;four_keyed_count_draws;adaptive_births_and_clock;normalized_joint_over_materialized_slots;local_revisable_empty;supplied_fields_fixed;full_legal_soft_masks;first_and_actual_terminal_legal_readout;deadline_without_readout_is_failure",
             "candidate_selection":crate::config::CANDIDATE_SELECTION_POLICY,
             "fact_probability":"frequency_of_the_canonical_fact_over_the_trajectories_final_documents;uncalibrated;not_fact_correctness",
             "decision":"exact_expected_f1_maximiser_over_the_pooled_final_documents_dembczynski_2011"})
