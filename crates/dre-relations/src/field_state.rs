@@ -440,6 +440,12 @@ impl MaskedState {
     pub fn revealed_inputs(&self)->(Tensor<3>,[Tensor<3>;4],Tensor<4>,Tensor<3>) {
         let [batch,queries]=[self.reference.batch,self.reference.queries];let (labels,maximum)=(self.labels,self.reference.maximum);
         let device=self.device();
+        if queries==0 {
+            return (Tensor::zeros([batch,queries,labels],&device),
+                std::array::from_fn(|_|Tensor::zeros([batch,queries,self.reference.width],&device)),
+                Tensor::zeros([batch,queries,4,self.reference.classes],&device),
+                Tensor::zeros([batch,queries,4],&device));
+        }
         let values=(0..self.owners()).map(|owner|std::array::from_fn(|field|self.value(owner,field))).collect::<Vec<_>>();
         let (values,known)=self.value_tensor(&values);
         let relation=Tensor::<1,Int>::arange(0..labels as i64,&device).reshape([1,1,labels])
@@ -553,5 +559,37 @@ mod tests {
         assert_eq!(values(inactive)[..4],[0.0;4]);
         state.remask(0,0).unwrap();
         assert_eq!(values(state.revealed_mask().float())[0],0.0);
+    }
+    #[test]
+    fn hidden_state_retains_source_when_document_has_no_slots() {
+        let device=Device::ndarray();let layout=DocumentLayout::one_document_per_row(&[2],2);
+        let plan=SlotPlan::logical(&layout,&[vec![Vec::<usize>::new()]]).unwrap();
+        let context=SourcePointerContext::new(&plan,Tensor::zeros([1,2,1],&device),&[
+            SourcePointerDocument{row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]},
+        ],Tensor::zeros([1],&device)).unwrap();
+        let domains=RelationDomains::new(&plan,&[(0,0,vec![0,1])],2,1,&device).unwrap();
+        let reference=FieldReference::new(&plan,&context).unwrap();
+        let state=MaskedState::hidden(&plan,&domains,&reference,2,1).unwrap();
+        assert_eq!(state.owners(),0);
+        assert_eq!(state.revealed_mask().dims(),[1,0,5]);
+        let (relation,tokens,bytes,inactive)=state.revealed_inputs();
+        assert_eq!(relation.dims(),[1,0,2]);
+        assert!(tokens.iter().all(|token|token.dims()==[1,0,3]));
+        assert_eq!(bytes.dims(),[1,0,4,2]);
+        assert_eq!(inactive.dims(),[1,0,4]);
+        assert_eq!(context.slot_documents[0].len(),0);
+    }
+    #[test]
+    fn empty_relation_can_be_remasked_and_the_same_slot_reopened() {
+        let device=Device::ndarray();let (plan,domains,reference,assignments,_)=fixture(&device);
+        let mut state=MaskedState::hidden(&plan,&domains,&reference,5,4).unwrap();
+        state.reveal(0,0,4).unwrap();
+        assert_eq!(state.revealed_indices()[0][0],Some(4));
+        state.remask(0,0).unwrap();
+        assert_eq!(state.revealed_indices()[0][0],None);
+        let values=state.canonical_assignment(0,assignments[0].as_ref().unwrap()).unwrap();
+        for (field,&value) in values.iter().enumerate() { state.reveal(0,field,value).unwrap(); }
+        assert_eq!(state.revealed_indices()[0],values.map(Some));
+        assert_eq!(state.owners(),4);
     }
 }

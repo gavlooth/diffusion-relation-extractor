@@ -1,5 +1,6 @@
 //! Whole-source triplet diffusion and its chain circuit.
 pub mod chain_circuit;
+pub mod slot_born;
 pub mod relation_domains;
 pub mod failure;
 mod chain_gated;

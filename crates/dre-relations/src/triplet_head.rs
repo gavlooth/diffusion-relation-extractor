@@ -9,7 +9,7 @@ use burn::module::Param;
 use burn::nn::{Initializer, Linear, LinearConfig, RmsNorm, RmsNormConfig};
 use burn::prelude::*;
 use burn::tensor::IndexingUpdateOp;
-use burn::tensor::activation::{log_softmax,sigmoid,softplus};
+use burn::tensor::activation::{gelu,log_softmax,sigmoid,softplus};
 use dre_core::{BatchLayout,Precision,project};
 use crate::chain_circuit::{ByteConditionals,ChainCall,ChainCircuit,ChainCircuitConfig,FieldLogFactors,FieldMarginals,HeadOutputs};
 use crate::graph::{GraphMixer, GraphMixerConfig};
@@ -24,6 +24,26 @@ pub const TRIPLET_STEPS: usize = 12;
 /// S1's soft-mask support: the top 3 values of each field's marginal, renormalised (S1 §4,
 /// App. C.3 k = 3; App. C.8; decision 17).
 pub const SOFT_MASK_TOP_K: usize = 3;
+
+/// Per-document H062 count masses and the operational canvas limit supplied by the caller.
+#[derive(Debug,Clone)]
+pub struct CountPriorInput {
+    pub row:usize,
+    pub document:usize,
+    pub total_count_log_masses:Vec<f32>,
+    pub max_slots:usize,
+}
+
+/// Normalized missing-fact law for one pre-opening document state.
+#[derive(Debug,Clone)]
+pub struct MissingCountDistribution {
+    pub row:usize,
+    pub document:usize,
+    pub n_hat:usize,
+    pub max_slots:usize,
+    /// `log q(m)` for `m = 0..=max_slots - existing_slots`, truncated only by prior support.
+    pub log_probabilities:Tensor<1>,
+}
 
 #[derive(Config, Debug)]
 pub struct TripletDenoiserConfig {
@@ -87,6 +107,9 @@ impl TripletDenoiserConfig {
             chain_circuit:ChainCircuitConfig::new(h).with_states(self.circuit_states).with_gate_groups(groups).init(self.mean_facts,device),
             gate_head:GateHead {transition:gate(groups*groups),stop:gate(groups),initial:gate(groups+1)},
             source_query:embedding.init([h],device), source_query_position:field(),
+            count_first:LinearConfig::new(2*h+2,512).init(device),
+            count_second:LinearConfig::new(512,512).init(device),
+            count_output:LinearConfig::new(512,1).with_initializer(Initializer::Zeros).init(device),
             hidden:h,slot_chunk:self.slot_chunk,mixed:self.precision==Precision::Bf16Mixed,
         }
     }
@@ -120,6 +143,7 @@ pub struct TripletDenoiser {
     pub head_norm:RmsNorm,pub relation_head:Linear,
     pub pointer_head:PointerHead,pub chain_circuit:ChainCircuit,pub gate_head:GateHead,
     pub source_query:Param<Tensor<1>>,pub source_query_position:Linear,
+    pub count_first:Linear,pub count_second:Linear,pub count_output:Linear,
     hidden:usize,slot_chunk:usize,mixed:bool,
 }
 
@@ -142,6 +166,7 @@ pub struct TripletStep {
     pub revealed:Tensor<3>,
     /// `[B,Q,5]` S1 strength λ of hidden fields with a soft mask; zero elsewhere.
     pub soft_mask_strength:Option<Tensor<3>>,
+    pub missing_count_laws:Option<Vec<MissingCountDistribution>>,
     pub context:SourcePointerContext,
     pub no_relation:usize,
 }
@@ -162,6 +187,25 @@ impl TripletDenoiser {
     fn heads(&self,slots:&SlotTensors,cache:&TripletSourceCache,context:&SourcePointerContext,
         relations:&Tensor<2>,domains:&RelationDomains,query:Tensor<3>,no_relation:usize)->(Tensor<3>,HeadOutputs){
         let [batch,queries,h]=query.dims();let device=context.values.device();
+        if queries==0 {
+            let hidden=Tensor::zeros([batch,0,h],&device);
+            let classes=context.byte_classes;
+            let byte_source=(context.values.clone().reshape([batch*(context.none+1),h])
+                .matmul(context.offset_features.clone().transpose())/(h as f64).sqrt())
+                .reshape([batch,context.none+1,classes]);
+            let byte_queries=Tensor::zeros([4,0,classes],&device);
+            let groups=self.gate_head.stop.weight.val().dims()[1];
+            return (hidden,HeadOutputs {
+                relations:relations.clone(),
+                relation_log_potential:Tensor::zeros([batch,0,relations.dims()[0]],&device),
+                endpoint_log_potential:std::array::from_fn(|_|Tensor::zeros([batch,0,context.none+1],&device)),
+                byte_conditionals:ByteConditionals {queries:byte_queries,source:byte_source},
+                transition_log_gates:Tensor::zeros([batch,0,groups,groups],&device),
+                stop_log_gates:Tensor::zeros([batch,0,groups],&device),
+                initial_log_gates:Tensor::zeros([batch,0,groups+1],&device),
+                virtual_evidence:None,
+            });
+        }
         let labels=relations.dims()[0];let invalid=slots.slot_valid.clone().lower_elem(0.5).unsqueeze_dim::<3>(2);
         let ranges:Vec<_>=(0..queries).step_by(self.slot_chunk).map(|start|start..(start+self.slot_chunk).min(queries)).collect();
         let early=Tensor::cat(ranges.iter().map(|range|self.sparse_global_attention_1.forward(query.clone().slice([0..batch,range.clone()]),&cache.early_bank,slots.outside_document(range.clone()))).collect(),1);
@@ -209,7 +253,69 @@ impl TripletDenoiser {
         let outputs=self.outputs(plan,slots,cache,context,relations,domains,state,reference)?;
         let call=self.chain_circuit.call(context,&outputs.heads,temperature);
         Ok(TripletStep {heads:outputs.heads,call,hidden:outputs.hidden,revealed:outputs.revealed,
-            soft_mask_strength:outputs.soft_mask_strength,context:context.clone(),no_relation:state.no_relation})
+            soft_mask_strength:outputs.soft_mask_strength,missing_count_laws:None,
+            context:context.clone(),no_relation:state.no_relation})
+    }
+    /// One production call plus the normalized H070 missing-count law for every document.
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_with_count_inputs(&self,plan:&SlotPlan,slots:&SlotTensors,cache:&TripletSourceCache,
+        context:&SourcePointerContext,relations:&Tensor<2>,domains:&RelationDomains,state:&MaskedState,
+        reference:&FieldReference,temperature:f32,priors:&[CountPriorInput])->Result<TripletStep,String>{
+        let mut step=self.step(plan,slots,cache,context,relations,domains,state,reference,temperature)?;
+        step.missing_count_laws=Some(self.missing_count_laws(plan,context,state,&step,priors)?);
+        Ok(step)
+    }
+
+    fn missing_count_laws(&self,plan:&SlotPlan,context:&SourcePointerContext,state:&MaskedState,
+        step:&TripletStep,priors:&[CountPriorInput])->Result<Vec<MissingCountDistribution>,String>{
+        let expected= (0..plan.batch()).map(|row|plan.documents_in_row(row)).sum::<usize>();
+        if priors.len()!=expected {return Err(format!("one count prior is required per document: expected {expected}, found {}",priors.len()));}
+        let device=context.values.device();let h=self.hidden;
+        let chain_docs=step.call.documents();
+        let chain_evidence=state.to_chain_evidence(chain_docs);
+        let marginals=if chain_docs.is_empty(){None}else{Some(step.call.marginals(&chain_evidence))};
+        let empty_values=marginals.as_ref().map(|marginals|marginals.empty.clone().inner().to_data().try_to_vec_as::<f32>()
+            .map_err(|error|format!("cannot read pre-opening EMPTY marginals: {error}"))).transpose()?;
+        let empty_width=marginals.as_ref().map(|marginals|marginals.empty.dims()[1]).unwrap_or(0);
+        let mut output=Vec::with_capacity(priors.len());
+        let mut seen=std::collections::BTreeSet::new();
+        for prior in priors {
+            if prior.row>=plan.batch()||prior.document>=plan.documents_in_row(prior.row)
+                ||!seen.insert((prior.row,prior.document)) {
+                return Err("count prior identifies a missing or repeated document".into());
+            }
+            let slot_indices=plan.rows()[prior.row].iter().enumerate().filter_map(|(query,slot)|
+                (slot.document==prior.document).then_some(query)).collect::<Vec<_>>();
+            if slot_indices.len()>prior.max_slots {
+                return Err(format!("document ({},{}) already exceeds its operational slot limit",prior.row,prior.document));
+            }
+            let chain_index=chain_docs.iter().position(|document|document.row==prior.row&&document.slots==slot_indices);
+            let n_hat=if let (Some(chain_index),Some(empty_values))=(chain_index,empty_values.as_ref()) {
+                let empty_sum=slot_indices.iter().enumerate().map(|(position,_)|empty_values[chain_index*empty_width+position]).sum::<f32>();
+                ((slot_indices.len() as f32-empty_sum).max(0.0)).round() as usize
+            }else{0};
+            let remaining=prior.max_slots-slot_indices.len();
+            let support=prior.total_count_log_masses.len().saturating_sub(n_hat).min(remaining+1);
+            if support==0{return Err(format!("count prior for ({},{}) has no mass on legal support",prior.row,prior.document));}
+            let (first,last)=plan.document_range(prior.row,prior.document);
+            let document=context.h_final.clone().slice([prior.row..prior.row+1,first..last+1,0..h])
+                .mean_dim(1).reshape([1,h]);
+            let slot=if slot_indices.is_empty(){Tensor::zeros([1,h],&device)}else{
+                Tensor::cat(slot_indices.iter().map(|&query|step.hidden.clone()
+                    .slice([prior.row..prior.row+1,query..query+1,0..h])).collect(),1).mean_dim(1).reshape([1,h])
+            };
+            let pooled=Tensor::cat(vec![document,slot],1).expand([support,2*h]);
+            let count_features=crate::plan::float((0..support).flat_map(|missing|[
+                n_hat as f32/prior.max_slots.max(1) as f32,missing as f32/prior.max_slots.max(1) as f32
+            ]).collect::<Vec<_>>(),[support,2],&device);
+            let features=Tensor::cat(vec![pooled,count_features],1);
+            let residual=self.count_output.forward(gelu(self.count_second.forward(gelu(self.count_first.forward(features)))))
+                .reshape([support]);
+            let prior_logits=Tensor::<1>::from_floats(&prior.total_count_log_masses[n_hat..n_hat+support],&device);
+            let log_probabilities=log_softmax(prior_logits+residual,0);
+            output.push(MissingCountDistribution {row:prior.row,document:prior.document,n_hat,max_slots:prior.max_slots,log_probabilities});
+        }
+        Ok(output)
     }
     /// The network half of `step`: the query from the masked state and the head outputs.
     #[allow(clippy::too_many_arguments)]

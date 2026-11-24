@@ -147,4 +147,15 @@ pub(crate) fn boolean<const D:usize>(values:Vec<bool>,shape:[usize;D],device:&De
 #[cfg(test)]mod tests {
     use super::*;
     #[test]fn triplet_plan_padding_keeps_documents_separate_cpu(){let device=Device::ndarray();let layout=DocumentLayout::packed(vec![vec![2,3],vec![1]],5);let plan=SlotPlan::queries(&layout,&[vec![3,2],vec![1]]).unwrap().with_slot_padding(8);assert_eq!(plan.rows()[0].len(),5);assert_eq!(plan.document_range(0,1),(2,4));let tensors=plan.tensors(&device);let outside=tensors.outside_document(0..8).to_data().try_to_vec_as::<bool>().unwrap();assert_eq!(&outside[..5],&[false,false,true,true,true]);assert_eq!(tensors.slot_valid.to_data().try_to_vec::<f32>().unwrap().iter().sum::<f32>(),6.0);}
+    #[test]
+    fn empty_slot_canvas_keeps_its_document_and_zero_query_axis_cpu(){
+        let device=Device::ndarray();
+        let layout=DocumentLayout::one_document_per_row(&[2],2);
+        let plan=SlotPlan::logical(&layout,&[vec![Vec::<usize>::new()]]).unwrap();
+        assert_eq!(plan.documents_in_row(0),1);assert_eq!(plan.slot_count(),0);assert_eq!(plan.slots_per_row(),0);
+        let tensors=plan.tensors(&device);
+        assert_eq!(tensors.slot_valid.dims(),[1,0]);
+        assert_eq!(tensors.graph_offsets.to_data().try_to_vec::<i64>().unwrap(),[0]);
+        assert_eq!(tensors.graph_edges.dims(),[0]);
+    }
 }

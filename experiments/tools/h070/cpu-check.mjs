@@ -1,3 +1,5 @@
+import { spawnSync } from "node:child_process";
+import { resolve } from "node:path";
 import assert from "node:assert/strict";
 import {
   closed, fixedTargetLogProbability, missingCountLaw, normalizeLogWeights, openingDecision, pairCircuit,
@@ -196,3 +198,16 @@ check("evaluator-only annotations do not enter the frozen decision", () => {
 });
 
 console.log(`H070 CPU checks: ${checks} passed`);
+const root = resolve(import.meta.dir, "../../..");
+for (const filter of [
+  "slot_born::tests",
+  "plan::tests::empty_slot_canvas_keeps_its_document_and_zero_query_axis_cpu",
+  "field_state::tests::hidden_state_retains_source_when_document_has_no_slots",
+  "field_state::tests::revealed_inputs_are_value_indicators_and_supplied_fields_are_fixed",
+  "field_state::tests::empty_relation_can_be_remasked_and_the_same_slot_reopened",
+]) {
+  const rust = spawnSync("cargo", ["test", "-p", "dre-relations", filter, "--lib"], { cwd: root, stdio: "inherit" });
+  if (rust.error) throw rust.error;
+  if (rust.status !== 0) throw new Error(`Rust CPU check ${filter} failed (${rust.status})`);
+}
+console.log("H070 Rust CPU checks passed");

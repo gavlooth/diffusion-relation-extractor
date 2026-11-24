@@ -321,3 +321,31 @@ fn tempered_bytes_follow_the_tempered_joint(device:&Device) {
 }
 #[test]
 fn tempered_bytes_follow_the_tempered_joint_cube_cpu() {tempered_bytes_follow_the_tempered_joint(&Device::cpu());}
+#[test]
+fn zero_slot_document_reaches_the_production_denoiser_cpu() {
+    let device=Device::cpu();
+    let head=TripletDenoiserConfig::new().with_hidden(2).with_heads(1).with_head_dim(2).with_graph_hidden(4)
+        .with_circuit_states(4).with_gate_groups(GROUPS).with_slot_chunk(2).init(&device);
+    let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[2],2),&device);
+    let plan=SlotPlan::logical(&layout.host,&[vec![Vec::<usize>::new()]]).unwrap();
+    let features=float(vec![-1.0,0.2,1.0,-0.3],[1,2,2],&device);
+    let context=SourcePointerContext::new(&plan,features.clone(),&[
+        crate::pointer::SourcePointerDocument{row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]}
+    ],head.pointer_head.none.val()).unwrap();
+    let cache=head.prepare(features.clone(),features,&layout);
+    let domains=RelationDomains::all(&plan,LABELS,NO_RELATION,&device);
+    let reference=FieldReference::new(&plan,&context).unwrap();
+    let state=MaskedState::hidden(&plan,&domains,&reference,LABELS,NO_RELATION).unwrap();
+    let relations=float(vec![0.0,0.1,0.2,0.3,0.4,0.5],[LABELS,2],&device);
+    let prior=CountPriorInput {row:0,document:0,total_count_log_masses:vec![0.2f32.ln(),0.3f32.ln(),0.5f32.ln()],max_slots:2};
+    let step=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,1.0,&[prior]).unwrap();
+    assert_eq!(step.hidden.dims(),[1,0,2]);
+    assert!(step.call.documents().is_empty());
+    let distribution=&step.missing_count_laws.as_ref().unwrap()[0];
+    assert_eq!(distribution.n_hat,0);
+    let probabilities=values(&distribution.log_probabilities.clone().exp());
+    for (actual,expected) in probabilities.iter().zip([0.2f32,0.3,0.5]) {assert!((actual-expected).abs()<1e-6);}
+    if std::env::var_os("H070_COUNT_COMPARE").is_some() {
+        println!("H070_COUNTLAW_ZERO={probabilities:?}");
+    }
+}

@@ -365,6 +365,23 @@ impl ChainCircuit {
         let [_, positions, _] = encoder.values.dims();
         let (states, groups) = (self.states(), self.gate_groups);
         let width = states / groups;
+        if queries==0 {
+            let groups=self.gate_groups;
+            let potentials=std::array::from_fn(|field|if field==RELATION {Tensor::zeros([0,0,relations],&device)}
+                else {Tensor::zeros([0,0,positions],&device)});
+            let tables=std::array::from_fn(|field|if field==RELATION {Tensor::zeros([0,relations,states],&device)}
+                else {Tensor::zeros([0,positions,states],&device)});
+            return ChainCall {
+                documents:Vec::new(),counts:Vec::new(),ends:Vec::new(),potentials,tables,
+                gates:Tensor::zeros([0,0,groups,groups],&device),
+                stop_gates:Tensor::zeros([0,0,states],&device),
+                initial_gates:Tensor::zeros([0,states],&device),
+                stop_initial_gate:Tensor::zeros([0],&device),virtual_evidence:None,
+                log_initial:self.initial.val().detach(),log_transition:self.transition.val().detach(),
+                stop:self.stop.val().detach(),stop_initial:self.stop_initial.val().detach(),groups,
+                rows,queries,temperature,byte_sums:None,
+            };
+        }
         let mut documents = Vec::new();
         for (row, slots) in encoder.slot_documents.iter().enumerate() {
             let mut order: Vec<(usize, Vec<usize>)> = Vec::new();
