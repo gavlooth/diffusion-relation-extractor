@@ -1,0 +1,65 @@
+{
+  "id": "H068-slots-born",
+  "created": "2026-11-24T15:00:00Z",
+  "status": "registered",
+  "pipeline": "dedicated",
+  "owner_request": {
+    "date": "2026-11-24",
+    "words": "Relayed by Main: slots should come into existence during the diffusion calls, driven by how strongly the document still calls for another fact, instead of a fixed list that marks slots closed; and the owner's table of constants (remove the 256/512 slots and the 32-position blocks; diffusion steps and the soft mask's top 3 become part of the diffusion; the number created per call is learned; soft-evidence strength learned; 1,024 states, width 512, soft-mask probability 0.8, 512 tokens and 5 fields kept fixed with reasons).",
+    "scope": "Design note, this entry and the CPU toy only; no Rust, no GPU."
+  },
+  "claim": "GUESS: a reverse process that starts with no slots and creates them in batches from a learned, normalised law of how many facts are still missing (trained only on documents with a trusted fact list), with every created slot revisable and a one-way noise clock, ends at about the right number of facts and keeps the facts 8064's content can express, without a fixed list, stop law or canvas.",
+  "mechanism": "docs/slots_born_design.md §1 (commit 3f4bc42). Forward: each fact survives at level t with probability 1 - t (nested; S2's masking probability applied to the whole slot); a surviving fact's fields are masked with probability t / tau_i. Reverse call t -> t' = t - 1/C on a uniform one-way clock (C a cost ceiling derived from the time budget): the creation law q(m | s) = NegBin(mu, phi) from a generous MLP reading the document and the kept slots; creation: none when mu < 1/2, otherwise b ~ Bin(m, (t - t')/t), i.e. NegBin(beta mu, phi), drawn; newborns appended with every field hidden; one exact joint circuit on all slots, EMPTY an ordinary value; fields revealed with probability (t - t')/t, re-masking while t' > 0; removal: a slot with P(not EMPTY) below F*/2 (F* the expected F1 of the expected-F1-maximising list; the F1-optimal threshold, Lipton et al. 2014) is dropped from later calls and its fact can be born again; stop: creation not due and no kept slot changed its most likely values, then t -> 0 and read out. At most C calls. Training: w(t) [content NLL of present and newborn slots + 1[trusted list] (-log q(m_t | s_t))]. Partly labelled documents train content and checked negatives only; no labelling rate.",
+  "contract_check": {
+    "D1": "Only annotation slots are created or changed.",
+    "D2": "Every unsupplied field, EMPTY included, stays revisable until t' = 0; the 2026-11-20 completed-block exception is withdrawn.",
+    "D3": "Full-distribution soft mask (the live top-3 cut, a contract defect, is removed) and soft evidence as today.",
+    "D4": "Forward deletes whole slots besides masking fields; the creation term is derived from that corruption; two passes kept.",
+    "D5": "Zero slots at t = 1; births, reveals and removals on a one-way clock; zero births do not stop; the document stops only by the stop rule or at t = 0.",
+    "D6": "Same newborn state, creation order, ids and supplied fields in training and extraction; exposure to spare and duplicate slots.",
+    "D7": "Every slot reads every other; the document is read with no slots.",
+    "D8": "Births from the normalised law inside the transition; facts and EMPTY from the circuit.",
+    "D9": "First and last call paired; an unborn target fact is a miss.",
+    "D10": "Calls, births per call, memory and latency at matched budgets.",
+    "owner_sentence": "None needed for D4 in this version: no labelling rate; partly labelled documents carry no creation loss. What is lost: creation is learned from trusted lists (Re-DocRED and the strict audits) and may transfer poorly to the partly labelled sources."
+  },
+  "owner_decision_required": null,
+  "signature": [
+    {"metric": "recall", "sources": ["redocred"], "direction": "up", "min_effect": 0}
+  ],
+  "guardrails": [
+    {"metric": "tp", "direction": "not_down", "tolerance": 0}
+  ],
+  "no_effect": "Tier 1 (the toy): its outcomes as written in experiments/slots_born_toy/prereg.md before running; a fatal flaw there stops the design before any Rust. Tier 3 (registered after the toy and the design review, not here): last-call recall on Re-DocRED not above the converted 8064 reading beyond paired noise, or true positives down.",
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 10,
+      "command": "bun experiments/slots_born_toy/check.ts > experiments/slots_born_toy/output.txt. Exact enumeration of the creation law: (a) normalisation and the final count; (b) content-only partly labelled documents against a false 'no labelled facts remain' target; (c) transfer to an untrained source; (d) duplicates under a count-only and a content-reading law; (e) calls and births per call against the number of facts. Verdicts by the outcome rules in experiments/slots_born_toy/prereg.md, not by decide.mjs.",
+      "purpose": "The cheapest check that the creation law and its clock are sound before any Rust."
+    }
+  ],
+  "later_tiers": "A trained tier from a converted 8064 (stop parameters dropped, creation MLP fresh) is registered as an amendment after the toy and the Astra design review; it is not specified here.",
+  "deleted_by_the_build": "docs/slots_born_design.md §5.",
+  "confounders": [
+    "The toy's law is the exact posterior (a population optimum), not a network; it shows what the objective asks for, not what training reaches.",
+    "Toy priors use measured strict-reference means with an assumed dispersion and an assumed common length distribution across sources.",
+    "Trusted lists are short of the truth (Re2-DocRED adds 27% to Re-DocRED; strict audits miss facts), so 'none missing' is taught at a count that is itself low."
+  ],
+  "cost": "Toy: CPU minutes (ASSUMED). Build and training: not estimated here; the review's measured basis is H053's 267 s per update (62 to 692 s) with no B timing measured.",
+  "decision_rule": {
+    "command": "Tier 1: the prereg outcome rules. Later tiers: bun experiments/tools/decide.mjs experiments/ledger/H068-slots-born.json CONTROL.json TREATMENT.json --test-index I",
+    "note": "No threshold from the design review is adopted; decide.mjs's paired 95% bootstrap with min_effect and tolerance 0 for decided tiers."
+  },
+  "decision": null,
+  "review": {
+    "status": "pending",
+    "notes": "Design review by the Astra reviewer requested by Main after the note's commit."
+  },
+  "sources_read": [
+    "agent://SlotsCloseAstraReview",
+    "docs/references/soft_diffusion.md",
+    "src/reverse.rs, crates/dre-relations/src/triplet_head.rs, chain_circuit.rs, chain_kernels.rs, src/config.rs at 3ad8346"
+  ]
+}
