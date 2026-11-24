@@ -1,6 +1,6 @@
 # Slots born during the diffusion: toy outcomes
 
-Questions and outcome rules: `prereg.md`, committed in 1193879 before the script existed. Raw output: `output.txt`. The script ran in 78 s on CPU (Bun). It is removed in the commit after this one; restore it with `git show <this commit>:experiments/slots_born_toy/check.ts`. One report-only table, (e′), was added after the first run; no other number changed between the two runs.
+Questions and outcome rules: `prereg.md`, committed in 1193879 before the script existed. Raw output: `output.txt`. The script ran in 78 s on CPU (Bun). Round 2 (`prereg-round2.md`) replaced it; restore round 1's script with `git show 64e4e30:experiments/slots_born_toy/check.ts`. One report-only table, (e′), was added after the first run; no other number changed between the two runs.
 
 **(a) Exactness and the true count — no fatal flaw.**
 - (a1) The plain exact reverse has total mass 1.00000000000000 and final count law equal to the prior (total variation 2.1e-15 at C = 12, 2.2e-15 at C = 24). With F known, the final count is F (0, 3, 28). PASS.
