@@ -348,4 +348,53 @@ fn zero_slot_document_reaches_the_production_denoiser_cpu() {
     if std::env::var_os("H070_COUNT_COMPARE").is_some() {
         println!("H070_COUNTLAW_ZERO_KLUE_EN_100={probabilities:?}");
     }
+
+#[test]
+fn production_count_residual_changes_empty_canvas_birth_decision_cpu() {
+    fn linear(input:usize,output:usize,weights:Vec<f32>,device:&Device)->Linear {
+        Linear {weight:Param::from_tensor(float(weights,[input,output],device)),
+            bias:Some(Param::from_tensor(Tensor::zeros([output],device)))}
+    }
+    let device=Device::cpu();
+    let mut head=TripletDenoiserConfig::new().with_hidden(2).with_heads(1).with_head_dim(2)
+        .with_graph_hidden(4).with_circuit_states(4).with_gate_groups(GROUPS).with_slot_chunk(2).init(&device);
+    let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[2],2),&device);
+    let plan=SlotPlan::logical(&layout.host,&[vec![Vec::<usize>::new()]]).unwrap();
+    let features=float(vec![-1.0,0.2,1.0,-0.3],[1,2,2],&device);
+    let context=SourcePointerContext::new(&plan,features.clone(),&[
+        crate::pointer::SourcePointerDocument{row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]}
+    ],head.pointer_head.none.val()).unwrap();
+    let cache=head.prepare(features.clone(),features,&layout);
+    let domains=RelationDomains::all(&plan,LABELS,NO_RELATION,&device);
+    let reference=FieldReference::new(&plan,&context).unwrap();
+    let state=MaskedState::hidden(&plan,&domains,&reference,LABELS,NO_RELATION).unwrap();
+    let relations=float(vec![0.0,0.1,0.2,0.3,0.4,0.5],[LABELS,2],&device);
+    let prior=CountPriorInput::h070_document(0,0,"klue","en",100,2).unwrap();
+    let residual_input=2*head.hidden+2;
+    let first_weights=(0..residual_input*512).map(|index|if index==residual_input*512-1 {1.0} else {0.0}).collect();
+    let second_weights=(0..512*512).map(|index|if index==0 {1.0} else {0.0}).collect();
+    let output_weights=(0..512).map(|index|if index==0 {-100.0} else {0.0}).collect();
+    let base=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,
+        1.0,std::slice::from_ref(&prior)).unwrap();
+    let base_log=base.missing_count_laws.as_ref().unwrap()[0].log_probabilities.clone().into_data()
+        .convert::<f64>().to_vec::<f64>().unwrap();
+    head.count_first=linear(residual_input,512,first_weights,&device);
+    head.count_second=linear(512,512,second_weights,&device);
+    head.count_output=linear(512,1,output_weights,&device);
+    let changed=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,
+        1.0,std::slice::from_ref(&prior)).unwrap();
+    let distribution=&changed.missing_count_laws.as_ref().unwrap()[0];
+    let changed_log=distribution.log_probabilities.clone().into_data().convert::<f64>().to_vec::<f64>().unwrap();
+    let prior_log=prior.total_count_log_masses.iter().map(|mass|*mass as f64).collect::<Vec<_>>();
+    let base_law=crate::slot_born::MissingCountLaw::from_log_masses(&prior_log,0,2,None).unwrap();
+    assert!(base_log.iter().zip(base_law.probabilities()).all(|(actual,expected)|(actual.exp()-expected).abs()<1e-6));
+    let changed_law=crate::slot_born::MissingCountLaw::from_log_masses(&changed_log,0,2,None).unwrap();
+    let base_decision=crate::slot_born::opening_decision(&base_law,0,0,2,1.0,[0;4],0.0).unwrap();
+    let changed_decision=crate::slot_born::opening_decision(&changed_law,0,0,2,1.0,[0;4],0.0).unwrap();
+    assert_eq!(base_decision.openings,1);
+    assert_eq!(changed_decision.kind,crate::slot_born::OpeningKind::NaturalStop);
+    assert_eq!(changed_decision.openings,0);
+    assert!(changed_log.iter().zip(&prior_log).any(|(actual,prior)|(actual-prior).abs()>1e-3));
+    assert_eq!(plan.batch(),1);
+}
 }
