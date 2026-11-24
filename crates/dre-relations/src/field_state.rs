@@ -1,6 +1,6 @@
 //! Soft-masked annotation state on canonical source-boundary supports (plan §A2, §A4) and its
 //! chain evidence.
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::{BTreeMap,HashMap}, sync::Arc};
 use burn::prelude::*;
 use burn::tensor::IndexingUpdateOp;
 use crate::chain_circuit::{ChainDocument,ChainEvidence,FieldEvidence,FieldMarginals,HeldRows};
@@ -193,7 +193,7 @@ fn convert3(value:Tensor<3>,autodiff:bool)->Tensor<3> {
 /// seen by the denoiser through the soft mask of the previous prediction; revealed fields are
 /// the chain's exact evidence. Field order: R, subject start, subject end, object start, object
 /// end. Endpoint values are canonical indices of `FieldReference` (boundaries, positive NONE,
-/// then inactive ⊥); a revealed EMPTY or ⊥ means the chain stopped at or before that slot.
+/// then inactive ⊥). An EMPTY relation constrains only its own slot.
 /// Every revealed predicted field keeps the ψ row of the last call at which it was hidden (its
 /// held row, plan §A4 step 5).
 #[derive(Debug,Clone)]
@@ -205,9 +205,6 @@ pub struct MaskedState {
     /// Predicted reveals (training: gold or the model's own draws; extraction: model draws).
     revealed:Vec<[Option<usize>;5]>,
     supplied:Vec<[Option<usize>;5]>,
-    /// Revealed and supplied values with a revealed ⊥ endpoint folded into relation EMPTY
-    /// (EMPTY implies every endpoint is ⊥).
-    conditioning:Vec<[Option<usize>;5]>,
     soft_mask:Option<SoftMask>,
     /// Held log ψ rows `[B,Q,R]` and `[B,Q,T+1]` per endpoint, the byte sums of the calls the
     /// endpoint rows were held at (none at γ = 1), and which fields have one.
@@ -215,6 +212,7 @@ pub struct MaskedState {
     held_endpoints:Option<[Tensor<3>;4]>,
     held_byte_sums:Option<[Tensor<3>;4]>,
     held:Vec<[bool;5]>,
+    mention_aliases:Option<Vec<[PointerEndpoint;2]>>,
 }
 
 impl MaskedState {
@@ -230,10 +228,58 @@ impl MaskedState {
                 else { let support=Arc::new(allowed.to_vec());distinct.push(support.clone());support };
             supports.push(support);
         }
-        let mut state=Self {no_relation,labels,reference:reference.clone(),relation_supports:Arc::new(supports),
-            revealed:vec![[None;5];owners],supplied:vec![[None;5];owners],conditioning:vec![[None;5];owners],soft_mask:None,
-            held_relation:None,held_endpoints:None,held_byte_sums:None,held:vec![[false;5];owners]};
-        state.refresh();Ok(state)
+        Ok(Self {no_relation,labels,reference:reference.clone(),relation_supports:Arc::new(supports),
+            revealed:vec![[None;5];owners],supplied:vec![[None;5];owners],soft_mask:None,
+            held_relation:None,held_endpoints:None,held_byte_sums:None,held:vec![[false;5];owners],
+            mention_aliases:None})
+    }
+    /// Re-index existing rows by (physical source row, document, creation rank), not by the
+    /// previous padded stride. Births and padding have neither observations nor held/soft rows.
+    pub fn expanded(&self,plan:&SlotPlan,domains:&RelationDomains,reference:&FieldReference)->Result<Self,String> {
+        let old=&self.reference;
+        if (reference.batch,reference.width,reference.classes)!=(old.batch,old.width,old.classes)
+            || old.documents.len()!=reference.documents.len()
+            || old.documents.iter().zip(reference.documents.iter()).any(|(a,b)|a.boundaries!=b.boundaries||a.aliases!=b.aliases) {
+            return Err("slot growth cannot change source boundary supports".into());
+        }
+        let mut next=Self::hidden(plan,domains,reference,self.labels,self.no_relation)?;
+        let mut by_id:HashMap<_,_>=old.owners.iter().enumerate()
+            .filter_map(|(owner,slot)|slot.map(|id|(id,owner))).collect();
+        let mut map=vec![vec![None;reference.queries];reference.batch];
+        let (mut src,mut dst)=(Vec::with_capacity(by_id.len()),Vec::with_capacity(by_id.len()));
+        for (owner,slot) in reference.owners.iter().enumerate() {
+            let Some(id)=slot else {continue;};
+            if plan.slot(id.row,owner%reference.queries)!=Some(id) {return Err("slot plan and reference disagree".into());}
+            let Some(prior)=by_id.remove(id) else {continue;};
+            if next.relation_supports[owner]!=self.relation_supports[prior] {return Err("slot growth changed legal relation support".into());}
+            next.supplied[owner]=self.supplied[prior];
+            next.revealed[owner]=self.revealed[prior];
+            next.held[owner]=self.held[prior];
+            next.check_owner(owner)?;
+            map[id.row][owner%reference.queries]=Some(prior%old.queries);
+            src.push(prior as i32);dst.push(owner as i32);
+        }
+        if !by_id.is_empty() {return Err("slot growth removed a materialized ID".into());}
+        next.soft_mask=self.soft_mask.as_ref().map(|mask|mask.remap(&map));
+        if self.held_relation.is_some() {
+            let n=src.len();let device=self.device();
+            let src=int(src,[n],&device);let dst=int(dst,[n],&device);
+            let remap=|tensor:Tensor<3>| {
+                let channels=tensor.dims()[2];
+                let output=Tensor::<2>::zeros([next.owners(),channels],&tensor.device());
+                let output=if n==0 {output} else {
+                    let rows=tensor.reshape([self.owners(),channels]).select(0,src.clone());
+                    output.select_assign(0,dst.clone(),rows,IndexingUpdateOp::Assign)
+                };
+                output.reshape([reference.batch,reference.queries,channels])
+            };
+            let relation=self.held_relation.clone().map(&remap);
+            let endpoints=self.held_endpoints.clone().map(|a|a.map(&remap));
+            let sums=self.held_byte_sums.clone().map(|a|a.map(&remap));
+            next.held_relation=relation;next.held_endpoints=endpoints;next.held_byte_sums=sums;
+        }
+        next.mention_aliases=self.mention_aliases.clone();
+        Ok(next)
     }
     /// Hidden state with the fields flagged in `reveal` revealed at their canonical value in
     /// `assignments` (an EMPTY assignment reveals ⊥ endpoints).
@@ -249,11 +295,10 @@ impl MaskedState {
             for field in 0..5 { if reveal[owner][field] { state.revealed[owner][field]=Some(values[field]); } }
             state.check_owner(owner)?;
         }
-        state.refresh();Ok(state)
+        Ok(state)
     }
     pub fn owners(&self)->usize { self.revealed.len() }
     pub fn reference(&self)->&FieldReference { &self.reference }
-    pub fn canonical_relation_supports(&self)->&Arc<Vec<Arc<Vec<usize>>>> { &self.relation_supports }
     /// Canonical values of a whole assignment; EMPTY maps every endpoint to ⊥.
     pub fn canonical_assignment(&self,owner:usize,assignment:&FieldAssignment)->Result<[usize;5],String> {
         if !self.relation_supports[owner].contains(&assignment.relation) { return Err("relation outside legal support".into()); }
@@ -264,19 +309,12 @@ impl MaskedState {
         Ok(values)
     }
     fn value(&self,owner:usize,field:usize)->Option<usize> { self.supplied[owner][field].or(self.revealed[owner][field]) }
-    fn changed_values(&self,owner:usize,change:Option<(usize,Option<usize>)>)->[Option<usize>;5] {
-        std::array::from_fn(|field|match change {
-            Some((changed,value)) if changed==field=>value,
-            _=>self.value(owner,field),
-        })
-    }
-    /// Whether the owner's fields with `change` applied are one possible slot value.
-    pub fn possible(&self,owner:usize,change:Option<(usize,Option<usize>)>)->bool {
-        self.check_values(owner,&self.changed_values(owner,change)).is_ok()
+    pub fn owner_conditioning(&self,owner:usize)->[Option<usize>;5] {
+        std::array::from_fn(|field|self.value(owner,field))
     }
     /// One owner's revealed and supplied values must be one possible slot value.
-    fn check_owner(&self,owner:usize)->Result<(),String> { self.check_values(owner,&self.changed_values(owner,None)) }
-    fn check_values(&self,owner:usize,values:&[Option<usize>;5])->Result<(),String> {
+    fn check_owner(&self,owner:usize)->Result<(),String> {
+        let values=self.owner_conditioning(owner);
         if values.iter().all(Option::is_none) { return Ok(()); }
         if self.reference.owner_document(owner).is_none() { return Err("a padded owner has no fields".into()); }
         let inactive=self.reference.inactive_index(owner);
@@ -298,20 +336,23 @@ impl MaskedState {
         if !legal { return Err("revealed value outside the legal support".into()); }
         let previous=self.revealed[owner][field].replace(value);
         if let Err(error)=self.check_owner(owner) { self.revealed[owner][field]=previous;return Err(error); }
-        self.refresh();Ok(())
+        Ok(())
     }
     /// Hide one predicted field again (learned re-masking, design §B4).
     pub fn remask(&mut self,owner:usize,field:usize)->Result<(),String> {
         if owner>=self.owners()||field>=5 { return Err("remask addresses no field".into()); }
         if self.supplied[owner][field].is_some() { return Err("supplied fields are never re-masked".into()); }
-        self.revealed[owner][field]=None;self.refresh();Ok(())
+        self.revealed[owner][field]=None;Ok(())
     }
     /// The soft mask read by the denoiser for this state's hidden fields (design §B1).
     pub fn with_soft_mask(mut self,mask:SoftMask)->Self {
+        self.set_soft_mask(mask);self
+    }
+    pub fn set_soft_mask(&mut self,mask:SoftMask) {
         let [batch,queries]=[self.reference.batch,self.reference.queries];
         assert_eq!(mask.relation.dims(),[batch,queries,self.labels],"soft mask differs from the slot set");
         assert_eq!(mask.present.len(),batch*queries,"soft mask differs from the slot set");
-        self.soft_mask=Some(mask);self.refresh();self
+        self.soft_mask=Some(mask);
     }
     pub fn soft_mask(&self)->Option<&SoftMask> { self.soft_mask.as_ref() }
     pub fn with_supplied(mut self,constraints:&[Option<FieldConstraint>],reference:&FieldReference,domains:&RelationDomains)->Result<Self,String> {
@@ -329,58 +370,45 @@ impl MaskedState {
             }}
             self.check_owner(owner)?;
         }}
-        self.refresh();Ok(self)
+        Ok(self)
     }
-    /// One owner's hard conditioning with `change = (field, value)` applied (`None` hides the
-    /// field): revealed and supplied values, a revealed ⊥ endpoint folded into relation EMPTY,
-    /// and EMPTY implying every endpoint.
-    pub fn owner_conditioning(&self,owner:usize,change:Option<(usize,Option<usize>)>)->[Option<usize>;5] {
-        let mut values=self.changed_values(owner,change);
-        if values[1..].iter().any(|&value|value.is_some_and(|value|value==self.reference.inactive_index(owner))) { values[0]=Some(self.no_relation); }
-        if values[0]==Some(self.no_relation) { values[1..].fill(None); }
-        values
+    /// Set document-local mention pairs used by every supplied positive slot.
+    pub fn with_supplied_mentions(&mut self,mentions:Option<Vec<[PointerEndpoint;2]>>)->Result<(),String> {
+        if let Some(aliases)=&mentions {
+            if self.reference.documents.len()!=1 || aliases.iter().flatten().any(|address|
+                address.token>=self.reference.width-1 || !self.reference.documents[0].lookup.contains_key(address)) {
+                return Err("supplied mention is outside its source support".into());
+            }
+        }
+        self.mention_aliases=mentions.map(|mut a|{a.sort_unstable();a.dedup();a});
+        Ok(())
     }
-    fn refresh(&mut self) {
-        for owner in 0..self.owners() { self.conditioning[owner]=self.owner_conditioning(owner,None); }
+    pub fn supplied_endpoint_mentions(&self)->Option<&[[PointerEndpoint;2]]> {
+        self.mention_aliases.as_deref()
     }
     /// Predicted reveals per owner; supplied fields excluded.
     pub fn revealed_indices(&self)->&[[Option<usize>;5]] { &self.revealed }
     pub fn supplied_indices(&self)->&[[Option<usize>;5]] { &self.supplied }
-    /// The first chain position of `document` revealed EMPTY (a revealed EMPTY relation or ⊥
-    /// endpoint): the chain stopped at or before it, so it and every later slot are ∅ (END is
-    /// absorbing, plan §A4 step 8). `None`: no such slot.
-    pub fn implied_empty_from(&self,document:&ChainDocument)->Option<usize> {
-        let queries=self.reference.queries;
-        document.slots.iter().position(|&slot|self.conditioning[document.row*queries+slot][0]==Some(self.no_relation))
-    }
-    /// The chain evidence of every document, in `documents`' order (`ChainCall::documents()`):
-    /// revealed and supplied positive values as value sets (a raw boundary's alias tokens, NONE
-    /// at the source width), a revealed EMPTY or ⊥ as "stopped by" that slot, any revealed
-    /// positive field as "continues through" its slot. Absence and gap constraints are added by
-    /// the caller.
+    /// All hard observations, including explicitly inactive endpoints, are local to their slot.
     pub fn to_chain_evidence(&self,documents:&[ChainDocument])->Vec<ChainEvidence> {
         let queries=self.reference.queries;
         documents.iter().map(|document|{
             let mut evidence=ChainEvidence::hidden(document.slots.len());
             for (position,&slot) in document.slots.iter().enumerate() {
-                let owner=document.row*queries+slot;let values=&self.conditioning[owner];
-                if values[0]==Some(self.no_relation) {
-                    evidence.stopped_by=Some(evidence.stopped_by.map_or(position,|first|first.min(position)));
-                    continue;
-                }
+                let owner=document.row*queries+slot;let values=self.owner_conditioning(owner);
                 for (field,value) in values.iter().enumerate() {
                     let Some(value)=*value else { continue; };
-                    let tokens=if field==0 {vec![value]} else {
-                        let mut tokens=self.reference.aliases(owner,value).iter().map(|alias|alias.token).collect::<Vec<_>>();
-                        tokens.sort_unstable();tokens.dedup();tokens
-                    };
-                    evidence.fields[position][field]=FieldEvidence::Values(tokens);
-                    evidence.continues_through=Some(evidence.continues_through.map_or(position,|last|last.max(position)));
+                    evidence.fields[position][field]=if field==0 {FieldEvidence::Values(vec![value])}
+                    else if value==self.reference.inactive_index(owner) {
+                        FieldEvidence::Values(vec![self.reference.width]) // null after the positive NONE coordinate
+                    } else {FieldEvidence::EndpointValues(self.reference.aliases(owner,value).to_vec())};
                 }
             }
+            evidence.supplied_endpoint_mentions=self.mention_aliases.clone();
             evidence
         }).collect()
     }
+
     /// Store this call's outputs (plan §A4 steps 5 and 9): every hidden field's ψ row becomes
     /// its held row, and the next soft mask is this call's marginals, with each field the call
     /// re-masks reading its leave-one-out law instead (`left_out`: per field index, the rows of
@@ -473,6 +501,37 @@ impl MaskedState {
     }
 }
 
+/// Sum disagreement probabilities on full, mutually exclusive canonical outcomes. Supplied
+/// fields and physical padding are not draws. A predicted hard observation still belongs to
+/// the joint; its degenerate conditional marginal contributes zero without a special case.
+fn content_change(state:&MaskedState,relation:Tensor<3>,endpoints:[Tensor<3>;4])->Result<f64,String> {
+    let r=state.reference();
+    if relation.dims()!=[r.batch,r.queries,state.labels]
+        || endpoints.iter().any(|p|p.dims()!=[r.batch,r.queries,r.maximum]) {
+        return Err("canonical marginal support differs from the state".into());
+    }
+    let device=relation.device();
+    let excluded=boolean((0..state.owners()).flat_map(|i|state.supplied[i]
+        .map(|v|v.is_some()||r.owners[i].is_none())).collect(),[r.batch,r.queries,5],&device);
+    let collisions=std::iter::once(relation).chain(endpoints).map(|p|p.inner().square().sum_dim(2)).collect();
+    let changes=(Tensor::cat(collisions,2).neg()+1.0).clamp_min(0.0).mask_fill(excluded.inner(),0.0).sum();
+    let total=changes.into_data().try_to_vec_as::<f64>().map_err(|e|format!("cannot read content change: {e}"))?[0];
+    if !total.is_finite() {return Err("nonfinite content-change expectation".into());}
+    Ok(total)
+}
+
+impl TripletStep {
+    /// Expected changes between two independent draws from the current pre-opening joint.
+    /// The unit of comparison is a canonical field value, not a token, byte alias or padding.
+    pub fn content_change(&self,state:&MaskedState)->Result<f64,String> {
+        let [document]=self.call.documents() else {return Err("content pressure needs one document".into());};
+        if document.slots.is_empty() {return Ok(0.0);}
+        let evidence=state.to_chain_evidence(self.call.documents());
+        let laws=self.call.canonical_field_marginals(&evidence,state.reference())?;
+        content_change(state,laws.relation,laws.endpoints)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -504,9 +563,7 @@ mod tests {
         assert_eq!(reference.canonical_index(0,PointerEndpoint {token:0,byte_offset:1}),reference.canonical_index(0,PointerEndpoint {token:1,byte_offset:1}));
     }
 
-    /// Chain evidence: revealed positive values as alias-token sets, a revealed ⊥ folded into
-    /// EMPTY as "stopped by", any revealed positive field as "continues through"; contradictions
-    /// rejected; the gold count never enters.
+    /// Evidence preserves exact canonical endpoints and distinguishes local null from hidden.
     #[test]
     fn chain_evidence_follows_revealed_fields_only() {
         let device=Device::ndarray();let (plan,domains,reference,assignments,_)=fixture(&device);
@@ -517,25 +574,22 @@ mod tests {
         let value=state.canonical_assignment(1,assignments[1].as_ref().unwrap()).unwrap();
         state.reveal(1,2,value[2]).unwrap();
         let evidence=state.to_chain_evidence(&documents);
-        assert_eq!(evidence[0].continues_through,Some(1));assert_eq!(evidence[0].stopped_by,None);
-        assert_eq!(evidence[0].fields[1][2],FieldEvidence::Values(vec![0,1]));
+        assert_eq!(evidence[0].fields[1][2],FieldEvidence::EndpointValues(reference.aliases(1,value[2]).to_vec()));
         assert_eq!(evidence[1],ChainEvidence::hidden(1));
         // Contradictions with the owner's revealed fields are rejected and leave it unchanged.
         assert!(state.reveal(1,0,4).is_err());assert!(state.reveal(1,1,reference.inactive_index(1)).is_err());
         assert_eq!(state.revealed_indices()[1],[None,None,Some(value[2]),None,None]);
         state.remask(1,2).unwrap();
-        // A revealed ⊥ at slot 0 is EMPTY: stopped by slot 0, which implies the whole tail.
+        // A revealed ⊥ observation is local and leaves the next slot hidden.
         state.reveal(0,3,reference.inactive_index(0)).unwrap();
         let evidence=state.to_chain_evidence(&documents);
-        assert_eq!(evidence[0].stopped_by,Some(0));assert_eq!(evidence[0].continues_through,None);
-        assert_eq!(evidence[0].fields,ChainEvidence::hidden(2).fields);
-        assert_eq!(state.implied_empty_from(&documents[0]),Some(0));assert_eq!(state.implied_empty_from(&documents[1]),None);
+        assert_eq!(evidence[0].fields[0][3],FieldEvidence::Values(vec![reference.width]));
+        assert_eq!(evidence[0].fields[1],ChainEvidence::hidden(1).fields[0]);
         // NONE is the source-width token.
         let revealed=MaskedState::revealed(&plan,&domains,&reference,5,4,&assignments,&[[true,false,false,true,false],[false;5],[false;5],[false;5]]).unwrap();
         let evidence=revealed.to_chain_evidence(&documents);
         assert_eq!(evidence[0].fields[0][0],FieldEvidence::Values(vec![0]));
-        assert_eq!(evidence[0].fields[0][3],FieldEvidence::Values(vec![2]));
-        assert_eq!(evidence[0].continues_through,Some(0));
+        assert_eq!(evidence[0].fields[0][3],FieldEvidence::EndpointValues(vec![PointerEndpoint{token:2,byte_offset:0}]));
     }
 
     #[test]
@@ -591,5 +645,58 @@ mod tests {
         for (field,&value) in values.iter().enumerate() { state.reveal(0,field,value).unwrap(); }
         assert_eq!(state.revealed_indices()[0],values.map(Some));
         assert_eq!(state.owners(),4);
+    }
+
+    #[test]
+    fn growth_remaps_by_creation_rank_not_old_physical_stride() {
+        let device=Device::ndarray();let (plan,domains,reference,assignments,context)=fixture(&device);
+        let mut empty=assignments[0].clone().unwrap();empty.relation=4;
+        let constraint=Some(FieldConstraint{values:empty,known:[true,false,false,false,false]});
+        let mut state=MaskedState::hidden(&plan,&domains,&reference,5,4).unwrap()
+            .with_supplied(&[constraint,None,None,None],&reference,&domains).unwrap();
+        assert!(state.reveal(0,1,0).is_err());
+        let conflicting=Some(FieldConstraint{values:assignments[0].clone().unwrap(),known:[false,true,false,false,false]});
+        assert!(state.clone().with_supplied(&[conflicting,None,None,None],&reference,&domains).is_err());
+        state.reveal(1,0,4).unwrap();state.reveal(2,3,0).unwrap();
+        let row=float(vec![10.,11.,12.,99.],[2,2,1],&device);
+        state.held[1][0]=true;state.held[2][3]=true;
+        state.held_relation=Some(row.clone());state.held_endpoints=Some(std::array::from_fn(|_|row.clone()));
+        state.held_byte_sums=Some(std::array::from_fn(|_|row.clone()));
+        let layout=DocumentLayout::one_document_per_row(&[2,1],2);
+        let new=SlotPlan::logical(&layout,&[vec![vec![1,2,0]],vec![vec![1,0]]]).unwrap();
+        let new_ref=FieldReference::new(&new,&context.with_plan(&new).unwrap()).unwrap();
+        let new_domains=RelationDomains::new(&new,&[(0,0,vec![0,2,4]),(1,0,vec![1,4])],5,4,&device).unwrap();
+        let mut next=state.expanded(&new,&new_domains,&new_ref).unwrap();
+        // R0 IDs: 1 (predicted EMPTY), 2 (birth), 0 (supplied EMPTY).
+        // R1 IDs: 1 (birth), 0 (existing), padding.
+        assert_eq!(next.revealed[0][0],Some(4));assert_eq!(next.supplied[2][0],Some(4));
+        assert_eq!(next.revealed[4][3],Some(0));
+        for owner in [1,3,5] {assert_eq!(next.revealed[owner],[None;5]);assert_eq!(next.held[owner],[false;5]);}
+        assert!(next.held[0][0]&&next.held[4][3]);
+        for rows in [next.held_relation.as_ref().unwrap(),&next.held_endpoints.as_ref().unwrap()[2],
+            &next.held_byte_sums.as_ref().unwrap()[2]] {
+            assert_eq!(values(rows.clone()),[11.,0.,10.,0.,12.,0.]);
+        }
+        assert!(next.remask(2,0).is_err());next.remask(0,0).unwrap();next.reveal(0,0,2).unwrap();
+        assert!(next.expanded(&plan,&domains,&reference).is_err()); // dropping an ID is not expansion
+    }
+
+    #[test]
+    fn content_uncertainty_counts_none_and_inactive_once_but_not_supplied_or_padding() {
+        let device=Device::ndarray();let (plan,domains,reference,assignments,_)=fixture(&device);
+        let constraint=Some(FieldConstraint{values:assignments[0].clone().unwrap(),known:[false,true,false,false,false]});
+        let state=MaskedState::hidden(&plan,&domains,&reference,5,4).unwrap()
+            .with_supplied(&[constraint,None,None,None],&reference,&domains).unwrap();
+        // Row0 slot1: a 50/50 fact vs EMPTY, with all four endpoints NONE if positive.
+        // Row1 slot0: certain EMPTY/⊥, whose endpoint support is one boundary shorter.
+        let relation=float(vec![1.,0.,0.,0.,0., 0.5,0.,0.,0.,0.5, 0.,0.,0.,0.,1., 0.,0.,0.,0.,0.],[2,2,5],&device);
+        let endpoints=std::array::from_fn(|field|{
+            let mut rows=vec![1.,0.,0.,0.,0., 0.,0.,0.,0.5,0.5, 0.,0.,0.,1.,0., 0.,0.,0.,0.,0.];
+            // Give the supplied row a deliberate disagreement to ensure the exclusion,
+            // rather than the marginal's own certainty, is responsible for its zero.
+            if field==0 {rows[0]=0.5;rows[1]=0.5;}
+            float(rows,[2,2,5],&device)
+        });
+        assert_eq!(content_change(&state,relation,endpoints).unwrap(),2.5);
     }
 }

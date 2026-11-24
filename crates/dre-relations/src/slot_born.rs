@@ -1,7 +1,7 @@
 //! CPU-friendly count pressure and pre-opening target rules for the slot-born head.
 //!
 //! These routines are the production decision core; neural residual logits are supplied by the
-//! denoiser, while the count law itself is normalized over the remaining canvas capacity.
+//! denoiser. The count law is normalized over the remaining memory capacity.
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct MissingCountLaw {
@@ -9,17 +9,16 @@ pub struct MissingCountLaw {
 }
 
 impl MissingCountLaw {
-    /// Condition total-count log masses on `C >= n_hat`, then restrict to the legal canvas support.
+    /// Condition total-count log masses on `C >= n_hat`, then restrict to the remaining capacity.
     pub fn from_log_masses(
         total_count_log_mass: &[f64],
         n_hat: usize,
         remaining_capacity: usize,
         residual_logits: Option<&[f64]>,
     ) -> Result<Self, String> {
-        let available = total_count_log_mass.len().saturating_sub(n_hat);
-        let support = available.min(remaining_capacity.saturating_add(1));
-        if support == 0 {
-            return Err("count prior has no mass on legal support".into());
+        let support = remaining_capacity.checked_add(1).ok_or("count support overflows usize")?;
+        if total_count_log_mass.len().saturating_sub(n_hat) < support {
+            return Err("count prior does not cover the full remaining capacity".into());
         }
         if residual_logits.is_some_and(|residual| residual.len() != support) {
             return Err("residual support differs from legal count support".into());
@@ -65,7 +64,6 @@ pub enum OpeningKind {
     Open,
     Continue,
     NaturalStop,
-    Capacity,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -143,13 +141,73 @@ pub fn opening_decision(
         } else {
             level / 2.0
         };
-        (openings, next, if openings == 0 { OpeningKind::Capacity } else { OpeningKind::Open })
+        (openings, next, OpeningKind::Open)
     } else if content_change >= 0.5 {
         (0, level / 2.0, OpeningKind::Continue)
     } else {
         (0, 0.0, OpeningKind::NaturalStop)
     };
     Ok(OpeningDecision { expected_missing, expected_f1, tail_cut, openings, next_level, kind })
+}
+/// Per-call slot growth and diffusion transition shared by training and extraction.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SlotBirthPlan {
+    pub first_newborn_id: usize,
+    pub newborn_count: usize,
+    pub birth_level: f64,
+    pub next_level: f64,
+    pub existing_reveal_probability: f64,
+    pub kind: OpeningKind,
+    /// A learned natural stop; this is not the caller's operational ceiling.
+    pub terminal: bool,
+    /// The operational call cap forced completion, not a learned natural stop.
+    pub cap_terminal: bool,
+}
+
+impl SlotBirthPlan {
+    /// Design §1: on the last permitted call, open the full tail cut before the final joint draw.
+    pub fn at_call_cap(mut self, decision: &OpeningDecision) -> Self {
+        if !self.terminal {
+            self.newborn_count = decision.tail_cut;
+            self.next_level = 0.0;
+            self.existing_reveal_probability = 1.0;
+            self.cap_terminal = true;
+        }
+        self
+    }
+}
+
+/// Convert the label-free count decision into one shared growth/refinement transition.
+pub fn slot_birth_plan(
+    existing_slots: usize,
+    level: f64,
+    decision: &OpeningDecision,
+) -> Result<SlotBirthPlan, String> {
+    if !(level > 0.0 && level <= 1.0) || !level.is_finite()
+        || !(0.0..level).contains(&decision.next_level)
+    {
+        return Err("slot birth plan has an invalid diffusion level".into());
+    }
+    let terminal = match decision.kind {
+        OpeningKind::Open if decision.openings > 0 && decision.next_level > 0.0 => false,
+        OpeningKind::Continue if decision.openings == 0 && decision.next_level > 0.0 => false,
+        OpeningKind::NaturalStop if decision.openings == 0 && decision.next_level == 0.0 => true,
+        _ => return Err("opening decision kind and slot count disagree".into()),
+    };
+    let probability = (level - decision.next_level) / level;
+    if !(0.0..=1.0).contains(&probability) {
+        return Err("slot birth reveal probability is outside [0,1]".into());
+    }
+    Ok(SlotBirthPlan {
+        first_newborn_id: existing_slots,
+        newborn_count: decision.openings,
+        birth_level: level,
+        next_level: decision.next_level,
+        existing_reveal_probability: probability,
+        kind: decision.kind,
+        terminal,
+        cap_terminal: false,
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -285,6 +343,7 @@ mod tests {
         }
         assert!((law.probabilities().iter().sum::<f64>() - 1.0).abs() < 1e-12);
         assert!(MissingCountLaw::from_log_masses(&prior, 4, 2, None).is_err());
+        assert!(MissingCountLaw::from_log_masses(&prior, 3, 2, None).is_err());
     }
 
     #[test]
@@ -327,6 +386,17 @@ mod tests {
         let terminal = opening_decision(&none, 1, 1, 1, 0.5, [0; 4], 0.0).unwrap();
         assert_eq!(terminal.kind, OpeningKind::NaturalStop);
         assert_eq!(terminal.next_level, 0.0);
+    }
+
+    #[test]
+    fn final_call_opens_frozen_tail_cut_not_ordinary_doubling_batch() {
+        let law = MissingCountLaw::from_log_masses(&[f64::NEG_INFINITY,f64::NEG_INFINITY,0.0],0,2,None).unwrap();
+        let decision = opening_decision(&law,0,0,2,1.0,[2;4],0.0).unwrap();
+        let ordinary = slot_birth_plan(0,1.0,&decision).unwrap();
+        assert_eq!((ordinary.newborn_count,ordinary.next_level),(1,0.5));
+        let capped = ordinary.at_call_cap(&decision);
+        assert_eq!((capped.newborn_count,capped.next_level,capped.existing_reveal_probability),(2,0.0,1.0));
+        assert!(capped.cap_terminal && !capped.terminal);
     }
 
     #[test]
