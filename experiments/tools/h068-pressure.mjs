@@ -1,8 +1,9 @@
 #!/usr/bin/env bun
 // CPU-only, split-blind missing-count pressure proxy for H068.
 import { createHash } from 'node:crypto';
-import { mkdir } from 'node:fs/promises';
-import { dirname, resolve } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { mkdir, open } from 'node:fs/promises';
+import { dirname, relative, resolve } from 'node:path';
 
 const SOURCE_SHA = '226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d';
 const COHORT_FILE_SHA = '9674902a88fa0f0876e36bb100afbf1819011a3775e04706624420d7dff5a386';
@@ -36,14 +37,19 @@ function lineRecords(bytes) {
 function distinctRelations(record) {
   return new Set(record.relations.map(r => `${r.subject}\0${r.label}\0${r.object}`));
 }
-function interval(record, offsets) {
-  const bytes = Buffer.from(record.text, 'utf8');
-  const [start, end] = offsets;
-  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start || end > bytes.length) fail('invalid report span offsets');
-  return bytes.subarray(start, end).toString('hex');
+export function rawFactKey(row) {
+  if (!Array.isArray(row.subject) || row.subject.length !== 2 || !Array.isArray(row.object) || row.object.length !== 2
+    || !row.subject.every(Number.isSafeInteger) || !row.object.every(Number.isSafeInteger) || typeof row.predicate_id !== 'string'
+    || row.subject[0] < 0 || row.subject[1] <= row.subject[0] || row.object[0] < 0 || row.object[1] <= row.object[0]) {
+    fail('invalid archive raw-fact offsets or predicate');
+  }
+  return JSON.stringify([row.subject[0], row.subject[1], row.predicate_id, row.object[0], row.object[1]]);
 }
-function tupleKey(record, row) {
-  return `${interval(record, row.subject)}\0${row.predicate_id}\0${interval(record, row.object)}`;
+export function assertRawFactCount(rows, expected, textByteLength = Infinity) {
+  if (rows.some(row => row.subject?.[1] > textByteLength || row.object?.[1] > textByteLength)) fail('archive raw-fact offset exceeds source text bytes');
+  const count = new Set(rows.map(rawFactKey)).size;
+  if (!Number.isSafeInteger(expected) || count !== expected) fail(`archive raw-fact tuple count ${count} differs from distinct_raw_facts ${expected}`);
+  return count;
 }
 export function assertRoster(docs) {
   const choosing = docs.filter(doc => doc.partition === 'choosing'), heldout = docs.filter(doc => doc.partition === 'report');
@@ -57,6 +63,80 @@ export function assertRoster(docs) {
   }
   if ([...partitions.values()].some(value => value.size > 1)) fail('choosing/report text overlap');
   return { choosing, heldout };
+}
+export function assertPredictionCoverage(predictions, expectedRecordHashes = null) {
+  if (predictions?.format !== 'h068-blind-pressure-predictions-1' || !Array.isArray(predictions.predictions)
+    || predictions.predictions.length !== 20) fail('prediction roster must contain exactly 20 report documents');
+  const documentHashes = [], keys = new Set();
+  for (const doc of predictions.predictions) {
+    if (typeof doc.record_sha256 !== 'string' || !doc.record_sha256 || !Array.isArray(doc.calls) || doc.calls.length !== 4) {
+      fail('each predicted document must have a record hash and four calls');
+    }
+    documentHashes.push(doc.record_sha256);
+    for (const call of doc.calls) {
+      if (![1, 2, 3, 4].includes(call.step)) fail('prediction call step must be 1, 2, 3 or 4');
+      const key = `${doc.record_sha256}:${call.step}`;
+      if (keys.has(key)) fail(`duplicate prediction record-hash/step ${key}`);
+      keys.add(key);
+    }
+    if (new Set(doc.calls.map(call => call.step)).size !== 4) fail(`prediction steps missing for ${doc.record_sha256}`);
+  }
+  if (new Set(documentHashes).size !== 20) fail('prediction documents contain duplicate record hashes');
+  const sorted = documentHashes.sort();
+  if (expectedRecordHashes && JSON.stringify(sorted) !== JSON.stringify([...expectedRecordHashes].sort())) {
+    fail('prediction roster differs from the frozen report roster');
+  }
+  return sorted;
+}
+export function createPredictionManifest(predictions) {
+  if (predictions.source_sha256 !== SOURCE_SHA || predictions.cohort_sha256 !== REPORT_COHORT_SHA
+    || predictions.report_sha256 !== REPORT_SHA || predictions.model_sha256 !== MODEL_SHA) fail('prediction payload identity differs from registration');
+  const reportHashes = assertPredictionCoverage(predictions);
+  return {
+    format: 'h068-blind-pressure-manifest-1',
+    prediction_payload_sha256: digest(predictions),
+    source_sha256: SOURCE_SHA,
+    cohort_sha256: REPORT_COHORT_SHA,
+    report_sha256: REPORT_SHA,
+    model_sha256: MODEL_SHA,
+    report_record_sha256: reportHashes,
+    steps: [1, 2, 3, 4],
+  };
+}
+export function verifyPinnedPrediction(predictions, manifest, externalDigest, expectedRecordHashes = null) {
+  if (predictions.source_sha256 !== SOURCE_SHA || predictions.cohort_sha256 !== REPORT_COHORT_SHA
+    || predictions.report_sha256 !== REPORT_SHA || predictions.model_sha256 !== MODEL_SHA) fail('prediction payload identity differs from registration');
+  const coverage = assertPredictionCoverage(predictions, expectedRecordHashes);
+  if (typeof externalDigest !== 'string' || !/^[a-f0-9]{64}$/.test(externalDigest)
+    || manifest?.format !== 'h068-blind-pressure-manifest-1'
+    || manifest.prediction_payload_sha256 !== externalDigest || digest(predictions) !== externalDigest) {
+    fail('prediction payload does not match its externally pinned digest');
+  }
+  if (manifest.source_sha256 !== SOURCE_SHA || manifest.cohort_sha256 !== REPORT_COHORT_SHA
+    || manifest.report_sha256 !== REPORT_SHA || manifest.model_sha256 !== MODEL_SHA
+    || JSON.stringify(manifest.report_record_sha256) !== JSON.stringify(coverage)
+    || JSON.stringify(manifest.steps) !== JSON.stringify([1, 2, 3, 4])) fail('prediction manifest identity or coverage mismatch');
+  return externalDigest;
+}
+function assertCommittedManifest(path) {
+  let root;
+  try {
+    root = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: dirname(path), encoding: 'utf8' }).trim();
+    const relativePath = relative(root, path);
+    if (!relativePath || relativePath.startsWith('..')) fail('prediction manifest is outside its repository');
+    execFileSync('git', ['-C', root, 'ls-files', '--error-unmatch', '--', relativePath], { stdio: 'ignore' });
+    const status = execFileSync('git', ['-C', root, 'status', '--porcelain', '--', relativePath], { encoding: 'utf8' });
+    if (status.trim()) fail('prediction manifest must be committed and unchanged before scoring');
+  } catch (error) {
+    if (error.message.includes('must be committed') || error.message.includes('outside its repository')) throw error;
+    fail('prediction manifest must be tracked and committed before scoring');
+  }
+}
+export async function writeExclusive(path, contents) {
+  await mkdir(dirname(path), { recursive: true });
+  const handle = await open(path, 'wx');
+  try { await handle.writeFile(contents); }
+  finally { await handle.close(); }
 }
 function buildData(report, cohort, sourceBytes, cohortBytes, reportBytes, scoreLabels = false) {
   if (sha(sourceBytes) !== SOURCE_SHA) fail('source SHA-256 differs from preregistered file');
@@ -87,10 +167,11 @@ function buildData(report, cohort, sourceBytes, cohortBytes, reportBytes, scoreL
       const labelsAllowed = partition === 'choosing' || scoreLabels;
       const tuples = new Map(), right = new Set();
       for (const row of rows) {
-        const key = tupleKey(record, row);
+        const key = rawFactKey(row);
         tuples.set(key, Math.max(tuples.get(key) ?? 0, row.fact_probability));
         if (labelsAllowed) for (const triple of row.judged_right ?? []) right.add(JSON.stringify(triple));
       }
+      assertRawFactCount(rows, step.distinct_raw_facts, Buffer.byteLength(record.text, 'utf8'));
       const call = {
         step: step.step,
         features: {
@@ -206,18 +287,23 @@ export function fitPredictions(data) {
     report_sha256: REPORT_SHA, model_sha256: MODEL_SHA, training_documents: 20, prediction_documents: predictions.length,
     support: SUPPORT, observations: observations.length, models, predictions };
 }
-export async function score(predictions, data, outDir, evaluatorSha) {
+export async function score(predictions, manifest, externalDigest, manifestSha, data, outDir, evaluatorSha) {
+  const expectedHashes = data.heldout.map(doc => doc.record_sha256);
+  const verifiedDigest = verifyPinnedPrediction(predictions, manifest, externalDigest, expectedHashes);
   const byHash = new Map(data.heldout.map(doc => [doc.record_sha256, doc]));
-  if (predictions.prediction_documents !== 20 || predictions.predictions.length !== 20) fail('blind predictions do not cover 20 report documents');
   for (const arm of ['occupancy', 'content']) {
     const stateCounts = { reference_zero_states: 0, positive_states: 0 };
     const documents = predictions.predictions.map(pred => {
       const targetDoc = byHash.get(pred.record_sha256);
-      if (!targetDoc || pred.calls.length !== 4) fail('prediction/document identity mismatch');
+      if (!targetDoc || pred.source !== targetDoc.source || pred.language !== targetDoc.language || pred.id !== targetDoc.id) {
+        fail('prediction/document identity mismatch');
+      }
+      const callByStep = new Map(pred.calls.map(call => [call.step, call]));
       const metricTotals = { missing_count_rps: 0, none_missing_brier: 0 }, targetIds = [];
-      for (const p of pred.calls) {
-        const call = targetDoc.calls.find(c => c.step === p.step);
-        if (!call || p.snapshot_sha256 !== digest({ record_sha256: pred.record_sha256, step: p.step, features: call.features })) fail('prediction snapshot identity mismatch');
+      for (const call of targetDoc.calls) {
+        const p = callByStep.get(call.step);
+        if (!p || p.snapshot_sha256 !== digest({ record_sha256: pred.record_sha256, step: p.step, features: call.features })
+          || canonical(p.features) !== canonical(call.features)) fail('prediction snapshot identity mismatch');
         const gold = distinctRelations(data.sourceByLineHash.get(pred.record_sha256)).size;
         const missing = gold - call.right_count;
         if (missing < 0) fail('held-out judged-right facts exceed its reference count');
@@ -237,6 +323,7 @@ export async function score(predictions, data, outDir, evaluatorSha) {
     });
     const report = { format: 'dre-completion-diagnostic-1', completion_law: arm === 'occupancy' ? 'occupancy_only' : 'occupancy_plus_slot_content',
       version: 1, model_sha256: MODEL_SHA, evaluator_sha256: evaluatorSha,
+      prediction_payload_sha256: verifiedDigest, prediction_manifest_sha256: manifestSha,
       cohort: { sha256: REPORT_COHORT_SHA, document_count: 20 }, completion_replicates: { pools: 1, fresh_scores: 1 },
       completion_summary: stateCounts, completion: { documents } };
     await Bun.write(resolve(outDir, `${arm}.json`), `${JSON.stringify(report, null, 2)}\n`);
@@ -245,28 +332,40 @@ export async function score(predictions, data, outDir, evaluatorSha) {
 
 if (import.meta.main) {
   const [command, ...argv] = Bun.argv.slice(2), args = readArgs(argv);
-  if (!['materialize', 'score'].includes(command)) fail('usage: h068-pressure.mjs materialize|score --report FILE --cohort FILE --source FILE --output FILE|DIR');
-  if (!args.report || !args.cohort || !args.source || !args.output) fail('report, cohort, source and output paths are required');
-  const reportPath = resolve(args.report), cohortPath = resolve(args.cohort), sourcePath = resolve(args.source);
-  const [reportBytes, cohortBytes, sourceBytes] = await Promise.all([
-    Bun.file(reportPath).bytes(), Bun.file(cohortPath).bytes(), Bun.file(sourcePath).bytes(),
-  ]);
-  const report = JSON.parse(new TextDecoder().decode(reportBytes)), cohort = JSON.parse(new TextDecoder().decode(cohortBytes));
-  if (command === 'materialize') {
-    const data = buildData(report, cohort, sourceBytes, cohortBytes, reportBytes);
-    const result = fitPredictions(data), path = resolve(args.output);
-    result.prediction_sha256 = digest(result);
-    await mkdir(dirname(path), { recursive: true });
-    await Bun.write(path, `${JSON.stringify(result, null, 2)}\n`);
-    console.log(`${path} ${result.prediction_sha256}`);
+  if (!['materialize', 'pin', 'score'].includes(command)) fail('usage: h068-pressure.mjs materialize|pin|score ...');
+  if (command === 'pin') {
+    if (!args.predictions || !args.manifest) fail('pin requires --predictions and --manifest');
+    const predictions = await json(resolve(args.predictions));
+    const manifest = createPredictionManifest(predictions), manifestPath = resolve(args.manifest);
+    await writeExclusive(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+    console.log(`${manifestPath} ${manifest.prediction_payload_sha256}`);
   } else {
-    const predictions = await json(resolve(args.output));
-    const expected = predictions.prediction_sha256;
-    const { prediction_sha256, ...payload } = predictions;
-    if (expected !== digest(payload)) fail('blind prediction file hash mismatch');
-    if (!args['output-dir']) fail('--output-dir is required for scoring');
-    const data = buildData(report, cohort, sourceBytes, cohortBytes, reportBytes, true);
-    await mkdir(resolve(args['output-dir']), { recursive: true });
-    await score(predictions, data, args['output-dir'], sha(await Bun.file(import.meta.path).bytes()));
+    if (!args.report || !args.cohort || !args.source || !args.output) fail('report, cohort, source and output paths are required');
+    const reportPath = resolve(args.report), cohortPath = resolve(args.cohort), sourcePath = resolve(args.source);
+    const [reportBytes, cohortBytes, sourceBytes] = await Promise.all([
+      Bun.file(reportPath).bytes(), Bun.file(cohortPath).bytes(), Bun.file(sourcePath).bytes(),
+    ]);
+    const report = JSON.parse(new TextDecoder().decode(reportBytes)), cohort = JSON.parse(new TextDecoder().decode(cohortBytes));
+    if (command === 'materialize') {
+      const data = buildData(report, cohort, sourceBytes, cohortBytes, reportBytes);
+      const predictions = fitPredictions(data), predictionPath = resolve(args.output);
+      assertPredictionCoverage(predictions, data.heldout.map(doc => doc.record_sha256));
+      await writeExclusive(predictionPath, `${JSON.stringify(predictions, null, 2)}\n`);
+      console.log(`${predictionPath} ${digest(predictions)}`);
+    } else {
+      if (!args.manifest || !args['prediction-sha256'] || !args['output-dir']) {
+        fail('score requires committed --manifest, external --prediction-sha256, and --output-dir');
+      }
+      const predictionPath = resolve(args.output), manifestPath = resolve(args.manifest);
+      const [predictions, manifestBytes] = await Promise.all([json(predictionPath), Bun.file(manifestPath).bytes()]);
+      assertCommittedManifest(manifestPath);
+      const manifest = JSON.parse(new TextDecoder().decode(manifestBytes));
+      const rosterData = buildData(report, cohort, sourceBytes, cohortBytes, reportBytes);
+      const expected = verifyPinnedPrediction(predictions, manifest, args['prediction-sha256'],
+        rosterData.heldout.map(doc => doc.record_sha256));
+      const data = buildData(report, cohort, sourceBytes, cohortBytes, reportBytes, true);
+      await mkdir(resolve(args['output-dir']), { recursive: true });
+      await score(predictions, manifest, expected, sha(manifestBytes), data, args['output-dir'], sha(await Bun.file(import.meta.path).bytes()));
+    }
   }
 }

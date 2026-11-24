@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { assertRoster, fitPredictions, score } from './h068-pressure.mjs';
+import { assertPredictionCoverage, assertRawFactCount, assertRoster, createPredictionManifest, fitPredictions, rawFactKey, score, verifyPinnedPrediction, writeExclusive } from './h068-pressure.mjs';
 import { decide } from './decide.mjs';
 
 function call(step, offset) {
@@ -51,6 +52,26 @@ for (const doc of first.predictions) for (const callRow of doc.calls) {
     assert.ok(Math.abs(probabilities.reduce((sum, probability) => sum + probability, 0) - 1) < 1e-9);
   }
 }
+const rawRows = [
+  { subject: [0, 4], object: [9, 13], predicate_id: 'redocred:P1', text: 'same surface' },
+  { subject: [15, 19], object: [24, 28], predicate_id: 'redocred:P1', text: 'same surface' },
+];
+assert.notEqual(rawFactKey(rawRows[0]), rawFactKey(rawRows[1]));
+assert.equal(assertRawFactCount(rawRows, 2, 28), 2);
+assert.throws(() => assertRawFactCount(rawRows, 1), /differs from distinct_raw_facts/);
+assert.throws(() => assertRawFactCount(rawRows, 2, 27), /exceeds source text bytes/);
+
+const pinnedManifest = createPredictionManifest(first);
+const pinnedDigest = pinnedManifest.prediction_payload_sha256;
+assertPredictionCoverage(first, base.slice(20).map(doc => doc.record_sha256));
+assert.equal(verifyPinnedPrediction(first, pinnedManifest, pinnedDigest), pinnedDigest);
+const duplicateStep = structuredClone(first);
+duplicateStep.predictions[0].calls[3].step = duplicateStep.predictions[0].calls[2].step;
+assert.throws(() => assertPredictionCoverage(duplicateStep), /duplicate prediction record-hash\/step/);
+const alteredPayload = structuredClone(first);
+alteredPayload.predictions[0].calls[0].content_q[0] += 0.01;
+const recomputedSelfHash = { ...alteredPayload, prediction_sha256: createHash('sha256').update(JSON.stringify(alteredPayload)).digest('hex') };
+assert.throws(() => verifyPinnedPrediction(recomputedSelfHash, pinnedManifest, pinnedDigest), /externally pinned digest/);
 const scoreRoster = roster();
 const heldout = scoreRoster.slice(20);
 const sourceByLineHash = new Map();
@@ -63,10 +84,20 @@ for (const doc of heldout) {
   sourceByLineHash.set(doc.record_sha256, { relations: Array.from({ length: 6 }, (_, index) => ({ subject: index, label: `p${index}`, object: index + 1 })) });
 }
 const output = await mkdtemp(join(tmpdir(), 'h068-pressure-test-'));
+const manifestBytes = Buffer.from(`${JSON.stringify(pinnedManifest, null, 2)}\n`);
+const manifestSha = createHash('sha256').update(manifestBytes).digest('hex');
 try {
-  await score(first, { heldout, sourceByLineHash }, output, 'e'.repeat(64));
+  const noOverwrite = join(output, 'immutable.json');
+  await writeExclusive(noOverwrite, 'original');
+  await assert.rejects(writeExclusive(noOverwrite, 'replacement'), { code: 'EEXIST' });
+  assert.equal(await readFile(noOverwrite, 'utf8'), 'original');
+  await score(first, pinnedManifest, pinnedDigest, manifestSha, { heldout, sourceByLineHash }, output, 'e'.repeat(64));
   const control = JSON.parse(await readFile(join(output, 'occupancy.json'), 'utf8'));
   const treatment = JSON.parse(await readFile(join(output, 'content.json'), 'utf8'));
+  assert.equal(control.prediction_payload_sha256, pinnedDigest);
+  assert.equal(treatment.prediction_payload_sha256, pinnedDigest);
+  assert.equal(control.prediction_manifest_sha256, manifestSha);
+  assert.equal(treatment.prediction_manifest_sha256, manifestSha);
   assert.equal(control.format, 'dre-completion-diagnostic-1');
   assert.equal(control.completion.documents.length, 20);
   assert.equal(control.completion_summary.reference_zero_states, 20);
