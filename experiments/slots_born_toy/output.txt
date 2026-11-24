@@ -1,0 +1,95 @@
+== (a) Exactness and the true count ==
+prior E: NegBin(mean 27.8, dispersion 3) truncated at 150 (tail mass 2.37e-5), mean 27.797
+(a1) C = 12: total mass 1.00000000000000; total variation between final count and prior 2.07e-15 -> PASS
+(a1) C = 12, F known = 0: expected final covered 0.000000000, facts lost 0.0e+0, spare 0.0e+0 -> PASS
+(a1) C = 12, F known = 3: expected final covered 3.000000000, facts lost 0.0e+0, spare 0.0e+0 -> PASS
+(a1) C = 12, F known = 28: expected final covered 28.000000000, facts lost 0.0e+0, spare 0.0e+0 -> PASS
+(a2) C = 12, documents drawn from the prior, law = prior posterior:
+     plain reverse:  calls 12.000, slot-calls 147.4, facts covered 18.658 of 27.797, lost 9.139, spare births 5.978
+     note's rules:   calls 12.000, slot-calls 147.4, facts covered 18.650, lost 9.147, spare births 5.972
+(a1) C = 24: total mass 1.00000000000000; total variation between final count and prior 2.17e-15 -> PASS
+(a1) C = 24, F known = 0: expected final covered 0.000000000, facts lost 0.0e+0, spare 0.0e+0 -> PASS
+(a1) C = 24, F known = 3: expected final covered 3.000000000, facts lost 0.0e+0, spare 0.0e+0 -> PASS
+(a1) C = 24, F known = 28: expected final covered 28.000000000, facts lost 0.0e+0, spare 0.0e+0 -> PASS
+(a2) C = 24, documents drawn from the prior, law = prior posterior:
+     plain reverse:  calls 24.000, slot-calls 279.5, facts covered 18.658 of 27.797, lost 9.139, spare births 5.810
+     note's rules:   calls 23.965, slot-calls 279.3, facts covered 18.616, lost 9.181, spare births 5.771
+
+== (b) Content-only partly labelled documents; (c) transfer ==
+(b) content-only mix 13 P : 1 E, largest difference from the E-only law over a grid of (n, t): 3.47e-18 -> PASS
+(b) harm avoided, false target 'no labelled facts remain' on P (source-blind law fitted to 1 E : 13 P):
+  E documents: true mean 27.797, facts covered 5.753, lost 22.044, spare births 0.494, calls 11.869
+  P documents: true mean 20.200, facts covered 5.409, lost 14.791, spare births 0.675, calls 11.866
+(b) content-only (the note): the law is E's posterior
+  E documents: true mean 27.797, facts covered 18.650, lost 9.147, spare births 5.972, calls 12.000
+(c)(i) transfer, source-blind law trained on E, applied to P:
+  P documents: true mean 20.200, facts covered 15.513, lost 4.687, spare births 7.567, calls 12.000
+(c)(iii) P with its own law (strict audit lists as reference):
+  P documents: true mean 20.200, facts covered 13.423, lost 6.777, spare births 4.474, calls 12.000
+(c)(iii) standard error of P's mean count from 115 audited documents: 1.165 (sd 12.499); (c)(ii) source visible but untrained: undetermined
+
+== (d) Duplicates: L1 reads the number of kept slots, L2 reads distinct facts covered ==
+  F  d    C | L1: coverage births/F calls | L2: coverage births/F calls
+   5 0.0 12 | 1.000 1.000 11.11          | 1.000 1.000 11.11
+   5 0.0 24 | 1.000 1.000 21.29          | 1.000 1.000 21.29
+   5 0.0 48 | 1.000 1.000 41.39          | 1.000 1.000 41.39
+   5 0.1 12 | 0.969 1.050 11.27          | 0.989 1.072 11.30
+   5 0.1 24 | 0.979 1.064 21.70          | 0.994 1.080 21.77
+   5 0.1 48 | 0.984 1.070 42.25          | 0.997 1.084 42.42
+   5 0.3 12 | 0.885 1.160 11.54          | 0.947 1.248 11.61
+   5 0.3 24 | 0.919 1.218 22.48          | 0.967 1.286 22.66
+   5 0.3 48 | 0.939 1.252 44.01          | 0.979 1.309 44.46
+  20 0.0 12 | 1.000 1.000 11.97          | 1.000 1.000 11.97
+  20 0.0 24 | 1.000 1.000 23.72          | 1.000 1.000 23.72
+  20 0.0 48 | 1.000 1.000 46.84          | 1.000 1.000 46.84
+  20 0.1 12 | 0.970 1.067 11.99          | 0.989 1.087 11.99
+  20 0.1 24 | 0.984 1.085 23.85          | 0.994 1.096 23.85
+  20 0.1 48 | 0.991 1.094 47.28          | 0.997 1.101 47.28
+  20 0.3 12 | 0.881 1.214 12.00          | 0.944 1.304 12.00
+  20 0.3 24 | 0.923 1.288 23.98          | 0.965 1.347 23.98
+  20 0.3 48 | 0.952 1.333 47.82          | 0.978 1.371 47.83
+
+== (e) Calls against the number of facts, F known ==
+  F    C | calls  slot-calls  births/call(mean over calls with births)  99th pct births/call  coverage | one birth per call: coverage
+    0 12 |  1.00         0.0        0.00           0    -   | -
+    1 12 |  7.42         1.9        1.00           1  1.000 | 1.000
+    2 12 |  9.33         7.7        1.04           1  1.000 | 1.000
+    5 12 | 11.11        28.1        1.18           2  1.000 | 1.000
+   28 12 | 11.99       181.8        2.56           6  1.000 | 0.429
+  100 12 | 12.00       650.0        8.33          15  1.000 | 0.120
+  202 12 | 12.00      1313.0       16.83          27  1.000 | 0.059
+    0 24 |  1.00         0.0        0.00           0    -   | -
+    1 24 | 13.46         2.0        1.00           1  1.000 | 1.000
+    2 24 | 17.41        11.8        1.02           1  1.000 | 1.000
+    5 24 | 21.29        49.0        1.09           2  1.000 | 1.000
+   28 24 | 23.88       346.7        1.68           4  1.000 | 0.857
+  100 24 | 24.00      1250.0        4.23           9  1.000 | 0.240
+  202 24 | 24.00      2525.0        8.42          16  1.000 | 0.119
+(e') added after the first run, report only: the same with rounded-mean births b = round(beta mu)
+    1 12 | calls 12.00, slot-calls 1.0, coverage 1.000
+    2 12 | calls 12.00, slot-calls 5.0, coverage 1.000
+    5 12 | calls 12.00, slot-calls 29.0, coverage 1.000
+   28 12 | calls 12.00, slot-calls 175.0, coverage 1.000
+  202 12 | calls 12.00, slot-calls 1321.0, coverage 1.000
+    1 24 | calls 24.00, slot-calls 2.0, coverage 1.000
+    2 24 | calls 24.00, slot-calls 5.0, coverage 1.000
+    5 24 | calls 24.00, slot-calls 27.0, coverage 1.000
+   28 24 | calls 24.00, slot-calls 318.0, coverage 1.000
+  202 24 | calls 24.00, slot-calls 2505.0, coverage 1.000
+
+== (f) Closing mechanisms, documents from E's prior (F uncertain), C = 12 ==
+(i) formula, births drawn:
+   prior-averaged: facts lost 9.147 of 27.797, calls 12.000, slot-calls 147.4, spare births 5.972
+   F = 0, 1, 2, 5: calls 12.00, 12.00, 12.00, 12.00; slot-calls 7.9, 20.4, 32.2, 63.7; lost 0.00, 0.00, 0.01, 0.06; spare 7.93, 8.69, 9.29, 10.81
+(i') formula, rounded mean:
+   prior-averaged: facts lost 8.331 of 27.797, calls 12.000, slot-calls 142.5, spare births 3.479
+   F = 0, 1, 2, 5: calls 12.00, 12.00, 12.00, 12.00; slot-calls 6.0, 20.0, 34.0, 68.0; lost 0.00, 0.00, 0.00, 0.00; spare 6.00, 8.00, 10.00, 12.00
+(ii) diffused count of slots (same births law as (i) when exact):
+   prior-averaged: facts lost 9.147 of 27.797, calls 12.000, slot-calls 147.4, spare births 5.972
+   F = 0, 1, 2, 5: calls 12.00, 12.00, 12.00, 12.00; slot-calls 7.9, 20.4, 32.2, 63.7; lost 0.00, 0.00, 0.01, 0.06; spare 7.93, 8.69, 9.29, 10.81
+(iii) stop classifier P(m = 0) > 1/2, (i)'s creation:
+   prior-averaged: facts lost 9.163 of 27.797, calls 11.991, slot-calls 147.3, spare births 5.958
+   F = 0, 1, 2, 5: calls 11.00, 11.00, 11.99, 11.99; slot-calls 7.7, 19.0, 32.2, 63.1; lost 0.00, 0.00, 0.01, 0.07; spare 7.66, 8.34, 9.29, 10.18
+no early stop (reference):
+   prior-averaged: facts lost 9.147 of 27.797, calls 12.000, slot-calls 147.4, spare births 5.972
+   F = 0, 1, 2, 5: calls 12.00, 12.00, 12.00, 12.00; slot-calls 7.9, 20.4, 32.2, 63.7; lost 0.00, 0.00, 0.01, 0.06; spare 7.93, 8.69, 9.29, 10.81
