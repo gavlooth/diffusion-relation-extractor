@@ -3,11 +3,12 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use diffusion_relation_extractor::eval::modes::{Options, write_report};
 
-const USAGE: &str = "eval_modes --bundle DIR (--output REPORT.json | --settings-report) [--split validation|test] [--documents 54|216|1000|N --cohort MANIFEST.json] [--modes all|proposed] [--prepared-root DIR] [--bootstrap 2000] [--bootstrap-seed 20261016] [--threads 4]";
+const USAGE: &str = "eval_modes --bundle DIR (--output REPORT.json | --settings-report) --max-slots N --max-calls N [--deadlines RECORD_HASH_TO_MILLISECONDS.json] [--trusted-inventory MANIFEST.json --trusted-inventory-sha256 HASH] [--split validation|test] [--documents N --cohort MANIFEST.json] [--modes all|proposed] [--prepared-root DIR] [--bootstrap N] [--bootstrap-seed N] [--threads N]";
 fn parse() -> Result<(Options, PathBuf, bool, bool), String> {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let mut options = Options {bundle:PathBuf::new(), prepared_root:home.join("data/dre/relations/prepared"),
-        documents:216, bootstrap_samples:2000, bootstrap_seed:20261016, threads:4,proposed_only:false,cohort_manifest:None};
+        documents:216, bootstrap_samples:2000, bootstrap_seed:20261124, threads:4,proposed_only:false,cohort_manifest:None,
+        max_slots:0,max_calls:0,deadlines:None,trusted_inventory:None,trusted_inventory_sha256:None};
     let mut output = None;
     let mut test = false;
     let mut documents_explicit = false;
@@ -21,6 +22,11 @@ fn parse() -> Result<(Options, PathBuf, bool, bool), String> {
             "--output" => output = Some(PathBuf::from(value)),
             "--prepared-root" => options.prepared_root = value.into(),
             "--cohort" => options.cohort_manifest=Some(value.into()),
+            "--max-slots" => options.max_slots=value.parse().map_err(|_|"invalid --max-slots")?,
+            "--max-calls" => options.max_calls=value.parse().map_err(|_|"invalid --max-calls")?,
+            "--deadlines" => options.deadlines=Some(value.into()),
+            "--trusted-inventory" => options.trusted_inventory=Some(value.into()),
+            "--trusted-inventory-sha256" => options.trusted_inventory_sha256=Some(value),
             "--documents" => {options.documents=value.parse().map_err(|_|"invalid document count")?; documents_explicit=true;},
             "--modes" => options.proposed_only = match value.as_str() {"all"=>false,"proposed"=>true,_=>return Err("--modes must be all or proposed".into())},
             "--split" => test = match value.as_str() {"validation"=>false,"test"=>true,_=>return Err("split must be validation or test".into())},
@@ -31,6 +37,8 @@ fn parse() -> Result<(Options, PathBuf, bool, bool), String> {
         }
     }
     if options.bundle.as_os_str().is_empty() {return Err("--bundle is required".into());}
+    if !settings&&(options.max_calls==0||options.max_slots==0){return Err("--max-slots and --max-calls must specify positive operational limits".into());}
+    if options.trusted_inventory.is_some()!=options.trusted_inventory_sha256.is_some(){return Err("trusted inventory path and SHA-256 must be supplied together".into());}
     if test && documents_explicit {return Err("test split uses its frozen per-shard sample".into());}
     if test&&options.cohort_manifest.is_some(){return Err("frozen diagnostic cohorts cannot open the test split".into());}
     Ok((options, output.or_else(||settings.then(PathBuf::new)).ok_or("--output is required")?, test,settings))

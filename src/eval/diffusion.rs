@@ -7,7 +7,7 @@ use rand::{Rng,SeedableRng,rngs::StdRng};
 use serde::{Deserialize,Serialize};
 use serde_json::{Value,json};
 use crate::{RelationExtractorConfig,extract::Extraction,train::production_data::ProductionExample};
-use crate::train::production_loop::{exhaustive_source,gold_likelihood::DocumentGoldLikelihood};
+use crate::train::production_loop::gold_likelihood::DocumentGoldLikelihood;
 use super::modes::{exact_entity_matches,percentile};
 
 #[derive(Debug,Clone,Serialize,Deserialize)]
@@ -21,6 +21,7 @@ pub(super) struct FactRow {
     pub judged_right:Vec<[usize;3]>,pub judged_wrong:Vec<[usize;3]>,
 }
 #[derive(Debug,Clone,Default,Serialize,Deserialize)]
+#[serde(default)]
 pub(super) struct OutputStep {
     pub step:usize,pub documents:u64,pub slots:u64,pub emitted_slots:u64,pub distinct_raw_facts:u64,
     pub right_slots:u64,pub wrong_slots:u64,pub mixed_slots:u64,pub unjudged_slots:u64,
@@ -28,9 +29,15 @@ pub(super) struct OutputStep {
     pub counts:[u64;3],
     /// The same counts over the exhaustively judged documents only, and their number.
     pub exhaustive_documents:u64,pub exhaustive_counts:[u64;3],
+    pub failed_documents:u64,pub completed_ms:f64,
+    pub distinct_predicted_entity_facts:u64,pub duplicate_entity_facts:u64,
+    pub trusted_exact_counts:u64,pub trusted_absolute_error_sum:u64,pub trusted_available_predictions:u64,
+    pub reference_targets:u64,pub rematched_assigned:u64,pub rematched_log_p_sum:f64,pub rematched_moved_targets:u64,
     /// Exact log P(labelled facts) at this call summed over documents, their labelled facts, and
     /// documents without a measurement at this call.
     pub labelled_log_p_sum:f64,pub labelled_facts:u64,pub gold_likelihood_unavailable_documents:u64,
+    pub reveal_targets:u64,pub reveal_probability_sum:[f64;5],pub reveal_max_normalization_error:f64,
+    pub wrong_soft_relation_inputs:u64,pub recovered_soft_relation_inputs:u64,
     /// First and last calls only: documents measured at matched volume, the matched volume V
     /// summed over them (per document, the smaller of the two calls' distinct emitted raw facts)
     /// and the gold triples recovered by each call's V most probable distinct raw facts.
@@ -59,34 +66,46 @@ impl CalibrationBin {
     }
 }
 /// Names of `OutputStep::metrics`, in order.
-const METRICS:[&str;6]=["judged_only_precision","recall","f1","labelled_log_p_per_fact","matched_volume_recall","exhaustive_precision"];
+const METRICS:[&str;11]=["judged_only_precision","recall","f1","fixed_target_gold_log_p","matched_volume_recall",
+    "exhaustive_precision","rematched_gold_log_p","trusted_exact_count_accuracy","trusted_mean_absolute_count_error",
+    "fixed_assignment_coverage","rematched_assignment_coverage"];
 impl OutputStep {
     fn add(&mut self,other:&Self){
         macro_rules! sum {($($field:ident),*)=>{$(self.$field+=other.$field;)*}}
         sum!(documents,slots,emitted_slots,distinct_raw_facts,right_slots,wrong_slots,mixed_slots,unjudged_slots,
             exhaustive_documents,labelled_log_p_sum,labelled_facts,gold_likelihood_unavailable_documents,
+            failed_documents,completed_ms,distinct_predicted_entity_facts,duplicate_entity_facts,trusted_exact_counts,trusted_absolute_error_sum,
+            trusted_available_predictions,reference_targets,rematched_assigned,rematched_log_p_sum,rematched_moved_targets,
+            reveal_targets,wrong_soft_relation_inputs,recovered_soft_relation_inputs,
             matched_volume_documents,matched_volume_facts,matched_volume_true_positives,
             pooled_facts,drawn_facts,chosen_size_sum,expected_f1_sum,realised_f1_sum);
         for (a,b) in self.counts.iter_mut().zip(other.counts){*a+=b;}
         for (a,b) in self.exhaustive_counts.iter_mut().zip(other.exhaustive_counts){*a+=b;}
         for (a,b) in self.calibration.iter_mut().zip(&other.calibration){a.add(b);}
+        for (a,b) in self.reveal_probability_sum.iter_mut().zip(other.reveal_probability_sum){*a+=b;}
+        self.reveal_max_normalization_error=self.reveal_max_normalization_error.max(other.reveal_max_normalization_error);
     }
-    /// Mean exact log P(labelled facts) per labelled fact; `None` without labelled facts or with
-    /// an unmeasured document.
+    /// Mean exact log P of an assigned fact's alias event, unavailable if the
+    /// denominator is zero or the sum is not finite.
     fn labelled_log_p(&self)->Option<f64>{
-        (self.labelled_facts>0&&self.gold_likelihood_unavailable_documents==0).then(||self.labelled_log_p_sum/self.labelled_facts as f64)
+        (self.labelled_facts>0&&self.labelled_log_p_sum.is_finite()).then(||self.labelled_log_p_sum/self.labelled_facts as f64)
     }
     /// `METRICS`: judged-only precision, recall and F1 over every document; the labelled-fact log
     /// probability; recall at matched volume (`None` unless every document of the step was
     /// measured at matched volume); precision over the exhaustive documents (`None` without one).
-    fn metrics(&self)->[Option<f64>;6]{
+    fn metrics(&self)->[Option<f64>;METRICS.len()]{
         let [tp,fp,missed]=self.counts;
         let ratio=|n:u64,d:u64|if d==0{0.0}else{n as f64/d as f64};
         let matched=(self.documents>0&&self.matched_volume_documents==self.documents)
             .then(||ratio(self.matched_volume_true_positives,tp+missed));
         let [etp,efp,_]=self.exhaustive_counts;
         [Some(ratio(tp,tp+fp)),Some(ratio(tp,tp+missed)),Some(ratio(2*tp,2*tp+fp+missed)),self.labelled_log_p(),matched,
-            (self.exhaustive_documents>0).then(||ratio(etp,etp+efp))]
+            (self.exhaustive_documents>0).then(||ratio(etp,etp+efp)),
+            (self.rematched_assigned>0&&self.rematched_log_p_sum.is_finite()).then(||self.rematched_log_p_sum/self.rematched_assigned as f64),
+            (self.exhaustive_documents>0).then(||self.trusted_exact_counts as f64/self.exhaustive_documents as f64),
+            (self.trusted_available_predictions>0).then(||self.trusted_absolute_error_sum as f64/self.trusted_available_predictions as f64),
+            (self.reference_targets>0).then(||ratio(self.labelled_facts,self.reference_targets)),
+            (self.reference_targets>0).then(||ratio(self.rematched_assigned,self.reference_targets))]
     }
     fn report(&self)->Value{
         let metrics=self.metrics();
@@ -98,6 +117,11 @@ impl OutputStep {
                 "judged":judged,"judged_right_fraction":(judged>0).then(||row.right as f64/judged as f64)})
         }).collect::<Vec<_>>();
         let mut row=json!({"step":self.step,"counts":self,
+            "fixed_hidden_relation_probe":{"targets":self.reveal_targets,
+                "mean_p_after_each_endpoint_reveal":self.reveal_probability_sum.map(|sum|(self.reveal_targets>0).then(||sum/self.reveal_targets as f64)),
+                "maximum_normalization_error":(self.reveal_targets>0).then_some(self.reveal_max_normalization_error),
+                "wrong_soft_relation_inputs":self.wrong_soft_relation_inputs,
+                "gold_unique_argmax_without_extra_reveals":self.recovered_soft_relation_inputs},
             "matched_volume_facts_per_document":metrics[4].map(|_|self.matched_volume_facts as f64/documents),
             "emitted_facts_per_document":self.emitted_slots as f64/documents,
             "distinct_raw_facts_per_document":self.distinct_raw_facts as f64/documents,
@@ -109,63 +133,97 @@ impl OutputStep {
         for (name,value) in METRICS.into_iter().zip(metrics) {row[name]=json!(value);}
         row
     }
-    fn add_gold_likelihood(&mut self,likelihood:Option<&DocumentGoldLikelihood>){
-        match likelihood.and_then(|likelihood|likelihood.calls.iter().find(|row|row.call==self.step).map(|row|(likelihood,row))) {
-            Some((likelihood,row)) if row.log_probability.is_finite()=>{
-                self.labelled_log_p_sum=row.log_probability;self.labelled_facts=likelihood.labelled_facts as u64;
+    fn add_gold_likelihood(&mut self,row:Option<&crate::train::production_loop::gold_likelihood::GoldCall>){
+        match row {
+            Some(row)=>{
+                self.labelled_log_p_sum=row.fixed_log_p_sum;self.labelled_facts=row.fixed_assigned as u64;
+                self.rematched_assigned=row.rematched_assigned as u64;self.rematched_log_p_sum=row.rematched_log_p_sum;
+                self.rematched_moved_targets=row.rematched_moved_targets as u64;
+                for target in &row.targets{
+                    let Some(curve)=target.relation_reveal else{continue};
+                    self.reveal_targets+=1;
+                    for (sum,point) in self.reveal_probability_sum.iter_mut().zip(curve){
+                        *sum+=point.gold_probability;
+                        self.reveal_max_normalization_error=self.reveal_max_normalization_error.max((point.normalized_mass-1.).abs());
+                    }
+                    if target.input_soft_relation_argmax.is_some_and(|r|r!=target.entity_triple[2]){
+                        self.wrong_soft_relation_inputs+=1;self.recovered_soft_relation_inputs+=u64::from(curve[0].gold_is_unique_maximum);
+                    }
+                }
             }
             _=>self.gold_likelihood_unavailable_documents=1,
         }
     }
 }
 #[derive(Debug,Clone,Default,Serialize,Deserialize)]
+#[serde(default)]
 pub(super) struct DiffusionDocument {
     pub id:String,pub record_sha256:String,pub source:String,pub exhaustive:bool,pub rows:Vec<FactRow>,pub steps:Vec<OutputStep>,
+    pub termination:String,pub elapsed_ms:f64,pub trusted_count:Option<u64>,
+    pub missed_without_readout:Option<u64>,
+    pub pressure:Vec<super::pressure::PressureScore>,
 }
 impl DiffusionDocument {
+    pub fn failed(example:&ProductionExample,config:&RelationExtractorConfig,reason:crate::extract::ExtractionExit,elapsed_ms:f64,
+        refinement:&crate::extract::RefinementDiagnostics)->Result<Self,String>{
+        Ok(Self{id:example.record.id.clone(),record_sha256:example.record.sha256(),source:example.record.source.clone(),
+            exhaustive:example.trusted_facts.is_some(),trusted_count:example.trusted_facts.as_ref().map(|v|v.len() as u64),
+            termination:format!("{reason:?}"),elapsed_ms,pressure:super::pressure::score(example,refinement,config)?,
+            missed_without_readout:Some(super::modes::reference_facts(example,config).len() as u64),..Default::default()})
+    }
     pub fn from_extraction(example:&ProductionExample,extraction:&Extraction,config:&RelationExtractorConfig,
-        likelihood:Option<&DocumentGoldLikelihood>)->Self{
-        // Block decoding: the number of calls varies by document and trajectory; the last readout
-        // is the document's final call (the most calls of any trajectory), checks are trajectory 0's.
-        let calls=extraction.refinement.steps.len();
-        let expected=(1..=calls).collect::<Vec<_>>();
-        let checks=extraction.step_checks.iter().map(|row|row.step).collect::<Vec<_>>();
-        assert!(!checks.is_empty()&&checks.len()<=calls&&checks==expected[..checks.len()],"missing actual diffusion call");
-        assert_eq!(extraction.step_readouts.iter().map(|row|row.step).collect::<Vec<_>>(),[1,calls],
-            "missing first-call or last-call diffusion readout");
-        assert_eq!(extraction.refinement.steps.iter().map(|row|row.step).collect::<Vec<_>>(),expected,"missing per-call diffusion statistics");
+        likelihood:Option<&DocumentGoldLikelihood>)->Result<Self,String>{
+        let readouts=&extraction.step_readouts;
+        assert!(!readouts.is_empty()&&readouts.windows(2).all(|w|w[0].step<w[1].step),"expected distinct ordered legal readouts");
         let record=&example.record;
-        let exhaustive=exhaustive_source(&record.source);
-        let gold=example.gold.iter().filter(|g|g.label!=config.no_relation_label())
-            .map(|g|[g.subject,g.object,g.label]).collect::<BTreeSet<_>>();
+        let exhaustive=example.trusted_facts.is_some();
+        let gold=super::modes::reference_facts(example,config);
         let rated=example.candidate_pairs.iter().copied().collect::<BTreeSet<_>>();
-        let mut result=Self{id:record.id.clone(),record_sha256:record.sha256(),source:record.source.clone(),exhaustive,..Default::default()};
+        let mut result=Self{id:record.id.clone(),record_sha256:record.sha256(),source:record.source.clone(),exhaustive,
+            trusted_count:example.trusted_facts.as_ref().map(|v|v.len() as u64),termination:format!("{:?}",extraction.termination),
+            elapsed_ms:extraction.elapsed_ms,pressure:super::pressure::score(example,&extraction.refinement,config)?,..Default::default()};
         // Per readout: each distinct emitted raw fact with its frequency and the gold triples it
         // recovers; every legal pooled fact, emitted or not, enters the calibration table.
         let mut ranked=Vec::with_capacity(extraction.step_readouts.len());
         for readout in &extraction.step_readouts{
             let statistics=extraction.refinement.steps.iter().find(|row|row.step==readout.step);
-            let mut summary=OutputStep{step:readout.step,documents:1,slots:extraction.output_diagnostics.queries,
+            let distinct=readout.predictions.iter().collect::<BTreeSet<_>>().len() as u64;
+            let mut summary=OutputStep{step:readout.step,documents:1,completed_ms:readout.completed_ms,reference_targets:gold.len() as u64,
+                distinct_predicted_entity_facts:distinct,duplicate_entity_facts:readout.predictions.len() as u64-distinct,
+                slots:statistics.map_or(0,|s|s.preopening_slots+s.openings),
                 pooled_facts:readout.facts.len() as u64,drawn_facts:statistics.map_or(0,|row|row.drawn_facts),
                 chosen_size_sum:readout.chosen_size as u64,expected_f1_sum:readout.expected_f1,..Default::default()};
             let mut raw=BTreeMap::<_,(f64,BTreeSet<[usize;3]>)>::new();let mut predicted=BTreeSet::new();
+            let mut linked_mapped=BTreeMap::new();
+            let mut emitted=readout.predictions.iter();
             for fact in &readout.facts{
                 let (Some(s),Some(o))=(fact.subject_span,fact.object_span)else{continue};
                 let label=crate::schema_domain::native_label_index(config,&example.output_schema,&fact.predicate_id)
                     .expect("step fact belongs to validated native schema");
                 if label==config.no_relation_label(){continue;}
-                let subjects=exact_entity_matches(record,std::iter::once((s.start(),s.end())));
-                let objects=exact_entity_matches(record,std::iter::once((o.start(),o.end())));
+                let linked=if fact.emitted{
+                    let triple=emitted.next().ok_or("emitted fact missing its linked tuple")?;
+                    if triple[1]!=fact.predicate_id{return Err("linked tuple order differs from legal fact report".into());}
+                    Some(triple)
+                }else{None};
+                let mapped=|span:(usize,usize),axis:usize|{
+                    if extraction.mode==crate::extract::ExtractionMode::ProvidedEntities && let Some(triple)=linked{
+                        triple[axis].strip_prefix('e').and_then(|id|id.parse::<usize>().ok()).filter(|&i|i<record.entities.len()).into_iter().collect()
+                    }else{exact_entity_matches(record,std::iter::once(span))}
+                };
+                let subjects=mapped((s.start(),s.end()),0);let objects=mapped((o.start(),o.end()),2);
+                let unmapped=subjects.is_empty()||objects.is_empty();
+                if exhaustive && let Some(key)=linked{*linked_mapped.entry(key).or_insert(false)|=!unmapped;}
                 let mut right=BTreeSet::new();let mut wrong=BTreeSet::new();
                 for &subject in &subjects{for &object in &objects{
-                    if rated.contains(&(subject,object))&&record.relation_judgement(subject,object,&fact.predicate_id).is_some(){
+                    if exhaustive || (rated.contains(&(subject,object))&&record.relation_judgement(subject,object,&fact.predicate_id).is_some()){
                         let triple=[subject,object,label];
                         if gold.contains(&triple){right.insert(triple);}else{wrong.insert(triple);}
                     }
                 }}
                 let bin=&mut summary.calibration[((fact.fact_probability*CALIBRATION_BINS as f64) as usize).min(CALIBRATION_BINS-1)];
                 bin.candidates+=1;bin.emitted+=u64::from(fact.emitted);bin.probability_sum+=fact.fact_probability;
-                let judgement=match (!right.is_empty(),!wrong.is_empty()){
+                let judgement=match (!right.is_empty(),!wrong.is_empty()||(exhaustive&&unmapped)){
                     (true,false)=>{bin.right+=1;"right"},(false,true)=>{bin.wrong+=1;"wrong"},
                     (true,true)=>{bin.mixed+=1;"mixed"},(false,false)=>{bin.unjudged+=1;"unjudged"},
                 };
@@ -181,12 +239,21 @@ impl DiffusionDocument {
                     fact_probability:fact.fact_probability,judgement:judgement.into(),
                     judged_right:right.into_iter().collect(),judged_wrong:wrong.into_iter().collect()});
             }
+            if emitted.next().is_some(){return Err("linked tuple lacks emitted legal fact".into());}
             summary.distinct_raw_facts=raw.len() as u64;
-            let [tp,fp,missed]=[predicted.intersection(&gold).count() as u64,predicted.difference(&gold).count() as u64,gold.difference(&predicted).count() as u64];
+            let [tp,fp,missed]=[predicted.intersection(&gold).count() as u64,
+                predicted.difference(&gold).count() as u64+linked_mapped.values().filter(|mapped|!**mapped).count() as u64,
+                gold.difference(&predicted).count() as u64];
             summary.counts=[tp,fp,missed];
-            if exhaustive {summary.exhaustive_documents=1;summary.exhaustive_counts=summary.counts;}
+            if let Some(count)=result.trusted_count {
+                summary.exhaustive_documents=1;summary.exhaustive_counts=summary.counts;
+                summary.trusted_exact_counts=u64::from(distinct==count);summary.trusted_available_predictions=1;
+                summary.trusted_absolute_error_sum=distinct.abs_diff(count);
+            }
             summary.realised_f1_sum=if 2*tp+fp+missed==0 {1.0} else {2.0*tp as f64/(2*tp+fp+missed) as f64};
-            summary.add_gold_likelihood(likelihood);
+            // Trajectory zero may have stopped before the last pooled legal readout.
+            let frame=likelihood.and_then(|run|if readout.step==readouts[0].step{run.calls.first()}else{run.calls.last()});
+            summary.add_gold_likelihood(frame);
             result.steps.push(summary);
             let mut facts=raw.into_iter().collect::<Vec<_>>();
             facts.sort_by(|(a_key,(a,_)),(b_key,(b,_))|b.total_cmp(a).then_with(||a_key.cmp(b_key)));
@@ -194,7 +261,7 @@ impl DiffusionDocument {
         }
         // Recall at matched volume (D9): each of the first and last calls keeps its V most probable
         // distinct raw facts, V the smaller of the two calls' distinct emitted facts.
-        if ranked.len()>1 {
+        if !ranked.is_empty() {
             let (first,last):(&RankedFacts,&RankedFacts)=(&ranked[0],&ranked[ranked.len()-1]);
             let volume=first.len().min(last.len());
             let recovered=|facts:&RankedFacts|facts.iter().take(volume).flat_map(|(_,(_,right))|right.iter().copied())
@@ -205,7 +272,7 @@ impl DiffusionDocument {
                 (step.matched_volume_documents,step.matched_volume_facts,step.matched_volume_true_positives)=(1,volume as u64,true_positives);
             }
         }
-        result
+        Ok(result)
     }
 }
 /// One call's distinct emitted raw facts `(subject, label, object)`, most probable first, each
@@ -215,7 +282,7 @@ type RankedFacts=Vec<((usize,usize,usize,usize,usize),(f64,BTreeSet<[usize;3]>))
 /// Documents with steps, grouped by canonical document hash.
 fn clusters<'a>(documents:impl IntoIterator<Item=&'a DiffusionDocument>)->Vec<Vec<&'a DiffusionDocument>>{
     let mut clusters=BTreeMap::<&str,Vec<&DiffusionDocument>>::new();
-    for document in documents.into_iter().filter(|document|!document.steps.is_empty()){
+    for document in documents.into_iter().filter(|document|!document.steps.is_empty()||document.missed_without_readout.is_some()){
         clusters.entry(&document.record_sha256).or_default().push(document);
     }
     clusters.into_values().collect()
@@ -255,44 +322,71 @@ fn step_table(clusters:&[Vec<&DiffusionDocument>],samples:usize,seed:u64)->Vec<V
     }).collect()
 }
 
-pub(super) fn report<'a>(documents:impl IntoIterator<Item=&'a DiffusionDocument>,samples:usize,seed:u64)->Value{
-    let clusters=clusters(documents);
-    let mut totals=BTreeMap::<usize,OutputStep>::new();
-    let mut sources=BTreeMap::<&str,Vec<&DiffusionDocument>>::new();
-    for document in clusters.iter().flatten(){
-        sources.entry(&document.source).or_default().push(document);
-        for step in &document.steps{
-            totals.entry(step.step).or_insert_with(||OutputStep{step:step.step,..Default::default()}).add(step);
+/// Account for a forced exit in both roles without constructing a legal
+/// readout. A lone completed call serves both roles on its own document.
+fn endpoints(document:&DiffusionDocument)->[OutputStep;2]{
+    if let Some(missed)=document.missed_without_readout {
+        let mut row=OutputStep{documents:1,failed_documents:1,reference_targets:missed,
+            counts:[0,0,missed],gold_likelihood_unavailable_documents:1,..Default::default()};
+        if document.exhaustive{row.exhaustive_documents=1;row.exhaustive_counts=row.counts;}
+        return [row.clone(),row];
+    }
+    [document.steps.first().unwrap().clone(),document.steps.last().unwrap().clone()]
+}
+
+fn paired(clusters:&[Vec<&DiffusionDocument>],samples:usize,seed:u64)->Value{
+    if clusters.is_empty(){return Value::Null;}
+    let grouped=clusters.iter().map(|cluster|{
+        let mut roles=[OutputStep::default(),OutputStep::default()];
+        for document in cluster {for (total,row) in roles.iter_mut().zip(endpoints(document)){total.add(&row);}}
+        roles
+    }).collect::<Vec<_>>();
+    let mut total=[OutputStep::default(),OutputStep::default()];
+    for group in &grouped {for (a,b) in total.iter_mut().zip(group){a.add(b);}}
+    let mut rng=StdRng::seed_from_u64(seed);
+    let mut draws:[[Vec<f64>;METRICS.len()];3]=std::array::from_fn(|_|std::array::from_fn(|_|Vec::with_capacity(samples)));
+    for _ in 0..samples{
+        let mut sample=[OutputStep::default(),OutputStep::default()];
+        for _ in &grouped{
+            let draw=&grouped[rng.random_range(0..grouped.len())];
+            for (a,b) in sample.iter_mut().zip(draw){a.add(b);}
+        }
+        for (i,(a,b)) in sample[0].metrics().into_iter().zip(sample[1].metrics()).enumerate(){
+            draws[0][i].extend(a);draws[1][i].extend(b);
+            if let Some((a,b))=a.zip(b){draws[2][i].push(b-a);}
         }
     }
-    let paired=totals.first_key_value().zip(totals.last_key_value()).filter(|((first,_),(last,_))|first!=last).map(|((&first,a),(&last,b))|{
-        let groups=clusters.iter().filter(|docs|docs.iter().all(|d|d.steps.iter().any(|s|s.step==first)&&d.steps.iter().any(|s|s.step==last))).collect::<Vec<_>>();
-        let mut rng=StdRng::seed_from_u64(seed);let mut draws:[Vec<f64>;6]=std::array::from_fn(|_|Vec::with_capacity(samples));
-        for _ in 0..samples{
-            let mut pair=[OutputStep::default(),OutputStep::default()];
-            for _ in 0..groups.len(){for document in groups[rng.random_range(0..groups.len())]{
-                for (index,step) in [first,last].into_iter().enumerate(){pair[index].add(document.steps.iter().find(|s|s.step==step).expect("paired cluster"));}
-            }}
-            // A resample without the quantity has no difference.
-            for (draw,(last,first)) in draws.iter_mut().zip(pair[1].metrics().into_iter().zip(pair[0].metrics())){
-                if let (Some(last),Some(first))=(last,first){draw.push(last-first);}
-            }
-        }
-        let mut differences=BTreeMap::new();
-        for ((name,mut values),(last,first)) in METRICS.into_iter().zip(draws).zip(b.metrics().into_iter().zip(a.metrics())){
-            values.sort_by(f64::total_cmp);
-            differences.insert(name,match (last,first){
-                (Some(last),Some(first)) if !values.is_empty()=>json!({"last_minus_first":last-first,
-                    "ci95":[percentile(&values,0.025),percentile(&values,0.975)],"bootstrap_samples":values.len()}),
-                _=>Value::Null,
-            });
-        }
-        json!({"first_step":first,"last_step":last,"canonical_document_clusters":groups.len(),"differences":differences})
-    });
-    json!({"per_step":step_table(&clusters,samples,seed),"documents":document_lists(&clusters),
-        "by_source":sources.into_iter().map(|(source,documents)|(source,step_table(&self::clusters(documents),samples,seed))).collect::<BTreeMap<_,_>>(),
-        "paired_first_last":paired,"bootstrap":{"samples":samples,"seed":seed,"unit":"canonical document hash clusters; paired first/last draws; per-step labelled-fact log-probability intervals resample the same clusters"},
-        "semantics":"D9: the first call reads the trajectories' first joint draws, the last call their final committed documents; both pool canonical facts with their trajectory frequency and emit the exact expected-F1 maximiser over the pooled documents under the same document constraints (intermediate calls are not read out); recall is over every measured document (documents.recall_documents); judged_only_precision counts only source-rated pairs; exhaustive_precision is over the exhaustively judged documents only (documents.exhaustive_precision_documents), where an emitted unlabelled fact is false; chosen_size_per_document is the expected-F1 output size before document constraints, expected_f1_per_document its expected F1 under the pooled documents and realised_f1_per_document the mean judged-only F1 of the call's output (1 for an empty output on a document without gold triples); labelled_log_p_per_fact is the exact log P(labelled facts as an ordered subsequence, no known negative) of trajectory 0's call over the labelled facts; calibration bins every legal pooled fact, emitted or not, by trajectory frequency in tenths against its judgement"})
+    let interval=|values:&mut Vec<f64>|{
+        values.sort_by(f64::total_cmp);
+        (!values.is_empty()).then(||[percentile(values,0.025),percentile(values,0.975)])
+    };
+    let mut roles=total.each_ref().map(OutputStep::report);
+    for (index,row) in roles.iter_mut().enumerate(){
+        row.as_object_mut().unwrap().remove("step");row["counts"].as_object_mut().unwrap().remove("step");
+        for (i,key) in METRICS.iter().enumerate(){row[format!("{key}_ci95")]=json!(interval(&mut draws[index][i]));}
+    }
+    let mut differences=BTreeMap::new();
+    for (i,(a,b)) in total[0].metrics().into_iter().zip(total[1].metrics()).enumerate(){
+        differences.insert(METRICS[i],a.zip(b).map(|(a,b)|json!({"last_minus_first":b-a,
+            "ci95":interval(&mut draws[2][i]),"bootstrap_samples":draws[2][i].len()})));
+    }
+    json!({"first":roles[0],"terminal":roles[1],"canonical_document_clusters":clusters.len(),"differences":differences,
+        "pressure":super::pressure::report(clusters,samples,seed)})
+}
+
+pub(super) fn report<'a>(documents:impl IntoIterator<Item=&'a DiffusionDocument>,samples:usize,seed:u64)->Value{
+    let clusters=clusters(documents);
+    let mut sources=BTreeMap::<&str,Vec<&DiffusionDocument>>::new();
+    for source in ["redfm","sredfm","redocred","klue","webred"]{sources.insert(source,vec![]);}
+    for document in clusters.iter().flatten(){sources.entry(&document.source).or_default().push(document);}
+    let by_source=sources.iter().map(|(&source,docs)|(source,paired(&self::clusters(docs.iter().copied()),samples,seed))).collect::<BTreeMap<_,_>>();
+    let trusted_intersection=sources.iter().map(|(&source,docs)|{
+        let records=docs.iter().filter(|doc|doc.exhaustive).map(|doc|(&doc.record_sha256,doc.trusted_count)).collect::<Vec<_>>();
+        (source,json!({"rows":records.len(),"canonical_documents":records.iter().map(|(hash,_)|hash).collect::<BTreeSet<_>>().len(),"record_hashes_and_counts":records}))
+    }).collect::<BTreeMap<_,_>>();
+    json!({"per_step":step_table(&clusters,samples,seed),"documents":document_lists(&clusters),"by_source":by_source,"trusted_intersection":trusted_intersection,
+        "paired_first_last":paired(&clusters,samples,seed),"bootstrap":{"samples":samples,"seed":seed,"unit":"canonical document hash; paired first and own terminal readouts"},
+        "semantics":"Per-step rows describe observed calls only. First/terminal comparisons retain every document. Missing legal readout counts all references as missed, gives no exact-count credit and no absolute count error. Predicted count is distinct label-free linked triples including unjudged predictions; count denominators require record-level trusted references. Fixed and rematched likelihoods are per assigned fact only, not joint final-list probabilities."})
 }
 
 #[cfg(test)]
@@ -305,10 +399,11 @@ mod tests{
         first.calibration[9]=CalibrationBin{candidates:2,emitted:2,right:1,unjudged:1,probability_sum:1.9,..Default::default()};
         first.calibration[2]=CalibrationBin{candidates:1,wrong:1,probability_sum:0.25,..Default::default()};
         let last=OutputStep{step:12,chosen_size_sum:1,expected_f1_sum:0.6,realised_f1_sum:1.0,..first.clone()};
-        let document=DiffusionDocument{id:"one".into(),record_sha256:"one".into(),source:"redfm".into(),exhaustive:false,rows:Vec::new(),steps:vec![first,last]};
+        let document=DiffusionDocument{id:"one".into(),record_sha256:"one".into(),source:"redfm".into(),steps:vec![first,last],..Default::default()};
         let other=DiffusionDocument{id:"two".into(),record_sha256:"two".into(),..document.clone()};
         let result=report([&document,&other],10,1);
-        for table in [&result["per_step"],&result["by_source"]["redfm"]] {
+        let source=&result["by_source"]["redfm"];
+        for table in [&result["per_step"],&json!([source["first"],source["terminal"]])] {
             assert_eq!((table[0]["chosen_size_per_document"].as_f64(),table[1]["chosen_size_per_document"].as_f64()),(Some(3.0),Some(1.0)));
             assert_eq!((table[0]["expected_f1_per_document"].as_f64(),table[1]["expected_f1_per_document"].as_f64()),(Some(0.4),Some(0.6)));
             assert_eq!((table[0]["realised_f1_per_document"].as_f64(),table[1]["realised_f1_per_document"].as_f64()),(Some(0.5),Some(1.0)));
@@ -328,9 +423,9 @@ mod tests{
         let step=|counts:[u64;3],exhaustive:bool|OutputStep{step:12,documents:1,counts,
             exhaustive_documents:u64::from(exhaustive),exhaustive_counts:if exhaustive {counts} else {[0;3]},..Default::default()};
         let partial=DiffusionDocument{id:"partial".into(),record_sha256:"a".into(),source:"redfm".into(),exhaustive:false,
-            rows:Vec::new(),steps:vec![step([1,3,1],false)]};
+            steps:vec![step([1,3,1],false)],..Default::default()};
         let exhaustive=DiffusionDocument{id:"full".into(),record_sha256:"b".into(),source:"redocred".into(),exhaustive:true,
-            rows:Vec::new(),steps:vec![step([2,2,0],true)]};
+            steps:vec![step([2,2,0],true)],..Default::default()};
         let result=report([&partial,&exhaustive],10,1);
         let row=&result["per_step"][0];
         assert_eq!(row["recall"].as_f64(),Some(0.75));
@@ -343,31 +438,53 @@ mod tests{
     fn paired_differences_keep_repeated_documents_together_and_missing_likelihood_explicit_cpu(){
         let first=OutputStep{step:1,documents:1,counts:[1,0,1],labelled_facts:2,labelled_log_p_sum:-4.0,..Default::default()};
         let last=OutputStep{step:12,counts:[2,0,0],labelled_log_p_sum:-2.0,..first.clone()};
-        let document=DiffusionDocument{id:"same".into(),record_sha256:"same".into(),source:"redocred".into(),exhaustive:true,rows:Vec::new(),steps:vec![first,last]};
+        let document=DiffusionDocument{id:"same".into(),record_sha256:"same".into(),source:"redocred".into(),exhaustive:true,steps:vec![first,last],..Default::default()};
         let result=report([&document,&document],100,42);
         assert_eq!(result["paired_first_last"]["canonical_document_clusters"],1);
-        assert_eq!(result["paired_first_last"]["differences"]["labelled_log_p_per_fact"]["last_minus_first"],1.0);
-        assert_eq!(result["paired_first_last"]["differences"]["labelled_log_p_per_fact"]["ci95"],json!([1.0,1.0]));
-        let mut unavailable=document.clone();unavailable.steps[1].gold_likelihood_unavailable_documents=1;
-        assert!(report([&unavailable],100,42)["paired_first_last"]["differences"]["labelled_log_p_per_fact"].is_null());
+        assert_eq!(result["paired_first_last"]["differences"]["fixed_target_gold_log_p"]["last_minus_first"],1.0);
+        assert_eq!(result["paired_first_last"]["differences"]["fixed_target_gold_log_p"]["ci95"],json!([1.0,1.0]));
+        let mut unavailable=document.clone();unavailable.steps[1].labelled_facts=0;
+        assert!(report([&unavailable],100,42)["paired_first_last"]["differences"]["fixed_target_gold_log_p"].is_null());
         assert!(report(std::iter::empty(),100,42)["paired_first_last"].is_null());
         let mut empty=document.clone();empty.record_sha256="zero-target".into();
         for step in &mut empty.steps {step.labelled_facts=0;step.labelled_log_p_sum=0.0;}
         let mixed=report([&document,&empty],100,42);
-        let likelihood=&mixed["paired_first_last"]["differences"]["labelled_log_p_per_fact"];
+        let likelihood=&mixed["paired_first_last"]["differences"]["fixed_target_gold_log_p"];
         assert_eq!(likelihood["ci95"],json!([1.0,1.0]));
         assert!(likelihood["bootstrap_samples"].as_u64().unwrap()<100);
-        assert!(report([&empty],100,42)["paired_first_last"]["differences"]["labelled_log_p_per_fact"].is_null());
+        assert!(report([&empty],100,42)["paired_first_last"]["differences"]["fixed_target_gold_log_p"].is_null());
     }
 
     #[test]
-    fn a_call_reads_its_own_measurement_or_is_unavailable_cpu(){
-        let likelihood=DocumentGoldLikelihood{labelled_facts:2,absent_sets:0,exhaustive:false,calls:vec![
-            GoldCall{call:1,log_probability:-3.0,positions:vec![0,4],revealed_fields:0,..GoldCall::default()},
-            GoldCall{call:12,log_probability:f64::NEG_INFINITY,positions:Vec::new(),revealed_fields:40,..GoldCall::default()}]};
-        let measure=|step:usize|{let mut row=OutputStep{step,documents:1,..Default::default()};row.add_gold_likelihood(Some(&likelihood));row};
-        assert_eq!(measure(1).labelled_log_p(),Some(-1.5));
-        assert_eq!(measure(12).gold_likelihood_unavailable_documents,1,"an impossible event is reported, not averaged");
-        assert_eq!(measure(5).gold_likelihood_unavailable_documents,1);
+    fn role_reads_trajectory_frame_even_when_pooled_call_differs_cpu(){
+        let likelihood=DocumentGoldLikelihood{elapsed_ms:0.,labelled_facts:2,exhaustive:false,calls:vec![
+            GoldCall{call:1,fixed_log_p_sum:-3.0,fixed_assigned:2,..GoldCall::default()},
+            GoldCall{call:12,fixed_log_p_sum:f64::NEG_INFINITY,fixed_assigned:2,..GoldCall::default()}]};
+        let measure=|frame:Option<&GoldCall>|{let mut row=OutputStep{step:19,documents:1,..Default::default()};row.add_gold_likelihood(frame);row};
+        assert_eq!(measure(likelihood.calls.first()).labelled_log_p(),Some(-1.5));
+        assert!(measure(likelihood.calls.last()).labelled_log_p().is_none(),"an impossible event is not a finite observation");
+        assert_eq!(measure(None).gold_likelihood_unavailable_documents,1);
+    }
+    #[test]
+    fn adaptive_roles_include_single_call_empty_and_timeout_without_output_cpu(){
+        let empty=DiffusionDocument{record_sha256:"zero".into(),trusted_count:Some(0),exhaustive:true,
+            steps:vec![OutputStep{step:1,documents:1,exhaustive_documents:1,trusted_exact_counts:1,
+                trusted_available_predictions:1,..Default::default()}],..Default::default()};
+        let missing=DiffusionDocument{record_sha256:"missing".into(),trusted_count:Some(2),exhaustive:true,
+            missed_without_readout:Some(2),..Default::default()};
+        let growing=DiffusionDocument{record_sha256:"growing".into(),
+            steps:vec![OutputStep{step:1,documents:1,counts:[0,0,1],..Default::default()},
+                OutputStep{step:9,documents:1,counts:[1,0,0],..Default::default()}],..Default::default()};
+        let reports=report([&empty,&missing,&growing],20,43);
+        let roles=&reports["paired_first_last"];
+        for role in ["first","terminal"]{
+            assert_eq!(roles[role]["counts"]["documents"],3);
+            assert_eq!(roles[role]["counts"]["failed_documents"],1);
+            assert_eq!(roles[role]["trusted_exact_count_accuracy"],0.5);
+            assert_eq!(roles[role]["counts"]["trusted_available_predictions"],1);
+        }
+        assert_eq!(roles["first"]["counts"]["counts"],json!([0,0,3]));
+        assert_eq!(roles["terminal"]["counts"]["counts"],json!([1,0,2]));
+        assert!(missing.steps.is_empty(),"timeout is not a zero-count prediction");
     }
 }

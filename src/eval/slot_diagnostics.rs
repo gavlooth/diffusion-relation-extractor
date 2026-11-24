@@ -1,10 +1,9 @@
 //! Diagnostic-only views of document-selected candidates. Never used for selection.
-use std::collections::{HashSet,HashMap};
 use serde::{Deserialize,Serialize};
 use serde_json::{Value,json};
 use crate::extract::{Extraction,ExtractionMode};
 use crate::train::production_data::ProductionExample;
-use super::modes::{native_slot_matches,percentile};
+use super::modes::{Counts,percentile};
 
 #[derive(Debug,Clone,Default,Serialize,Deserialize)]
 pub(super) struct SelectedCandidateDiagnostics {
@@ -16,35 +15,11 @@ pub(super) struct SelectedCandidateDiagnostics {
     pub unscored_candidates:u64,
 }
 impl SelectedCandidateDiagnostics {
-    pub fn from_extraction(example:&ProductionExample,extraction:&Extraction,config:&crate::RelationExtractorConfig)->Self{
+    pub fn from_extraction(example:&ProductionExample,extraction:&Extraction,counts:&Counts)->Self{
         if extraction.mode!=ExtractionMode::ProposedEntities||example.record.split!="validation"{return Self::default();}
-        let nr=config.no_relation_label();
-        let gold:HashSet<_>=example.gold.iter().filter(|g|g.label!=nr).map(|g|(g.subject,g.object,g.label)).collect();
-        let rated:HashSet<_>=example.candidate_pairs.iter().copied().collect();
-        let bank=HashMap::new();
-        let mut result=Self{documents:1,total_queries:extraction.output_diagnostics.queries,
-            fact_probabilities:Vec::with_capacity(extraction.slots.len()),..Default::default()};
-        let mut predicted=HashSet::new();
-        // Count the selected tuple after document conflicts, not independent winners
-        // or a relation-marginal argmax that would manufacture a different fact.
-        for slot in extraction.slots.iter().filter(|slot|slot.emitted){
-            let label=crate::schema_domain::native_label_index(config,&example.output_schema,&slot.predicate_id)
-                .expect("emitted slot belongs to its validated native output schema");
-            if label==nr{continue;}
-            result.selected_candidates+=1;
-            result.fact_probabilities.push(slot.fact_probability);
-            let (subjects,objects)=native_slot_matches(example,slot,false,&bank);
-            let mut scored=false;
-            for &subject in subjects.iter(){for &object in objects.iter(){
-                if rated.contains(&(subject,object))&&example.record.relation_judgement(subject,object,&slot.predicate_id).is_some(){
-                    scored=true;predicted.insert((subject,object,label));
-                }
-            }}
-            if !scored{result.unscored_candidates+=1;}
-        }
-        result.selected_counts=[predicted.intersection(&gold).count() as u64,
-            predicted.difference(&gold).count() as u64,gold.difference(&predicted).count() as u64];
-        result
+        Self{documents:1,total_queries:counts.query_slots,selected_counts:[counts.tp,counts.fp,counts.fn_],
+            selected_candidates:counts.emitted_positive_slots,unscored_candidates:counts.unscored_positive_slots,
+            fact_probabilities:extraction.slots.iter().filter(|slot|slot.emitted).map(|slot|slot.fact_probability).collect()}
     }
     pub fn add(&mut self,other:&Self){
         self.documents+=other.documents;self.total_queries+=other.total_queries;
@@ -67,8 +42,8 @@ impl SelectedCandidateDiagnostics {
             "selected_candidate_gate":{"tp":tp,"fp":fp,"fn_":fn_,"precision":ratio(tp,tp+fp),"recall":ratio(tp,tp+fn_),
                 "f1":ratio(2*tp,2*tp+fp+fn_),"total_queries":self.total_queries,
                 "selected_candidates":self.selected_candidates,"unscored_candidates":self.unscored_candidates,
-                "rule":"document-selected facts: the legal facts by trajectory-mean inclusion probability, cut at the size of largest expected F1 under the count law, then duplicate and hard-constraint selection",
-                "scoring":"strict selected-byte aliases; source-rated labels only; unknown outputs unscored, never false positives; triples deduplicated"},
+                "rule":"facts selected by the completed legal readout, after constraints and entity linking; the missing-count law controls openings, not a post-hoc output cut",
+                "scoring":"same strict counts as the primary referee: unknown partial-record outputs unscored, trusted unmatched outputs false positives"},
             "scope":"selected facts' inclusion probabilities under the model, not calibrated fact correctness; no additional forwards or device readbacks"})
     }
 }

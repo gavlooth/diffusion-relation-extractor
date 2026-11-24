@@ -37,7 +37,7 @@ struct TupleDocument {
     language: String,
     id: String,
     record_sha256: String,
-    tuples: Vec<EmittedTuple>,
+    tuples: Option<Vec<EmittedTuple>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -98,6 +98,32 @@ pub struct Options {
     pub proposed_only: bool,
     /// Frozen validation-only record inventory; never selects by model output.
     pub cohort_manifest:Option<PathBuf>,
+    pub max_slots:usize,
+    pub max_calls:usize,
+    /// Frozen wall-clock budgets, in milliseconds, keyed by canonical record SHA-256.
+    pub deadlines:Option<PathBuf>,
+    pub trusted_inventory:Option<PathBuf>,
+    pub trusted_inventory_sha256:Option<String>,
+}
+
+impl Options {
+    pub(super) fn budgets(&self)->Result<Option<BTreeMap<String,std::time::Duration>>,String>{
+        self.deadlines.as_ref().map(|path|{
+            let bytes=std::fs::read(path).map_err(|e|format!("{}: {e}",path.display()))?;
+            serde_json::from_slice::<BTreeMap<String,f64>>(&bytes).map_err(|e|e.to_string())?.into_iter().map(|(hash,ms)|{
+                std::time::Duration::try_from_secs_f64(ms/1000.).map(|duration|(hash,duration)).map_err(|e|e.to_string())
+            }).collect()
+        }).transpose()
+    }
+    pub(super) fn limits(&self,budgets:Option<&BTreeMap<String,std::time::Duration>>,example:&ProductionExample)
+        ->Result<crate::extract::ExtractionLimits,String>{
+        let deadline=budgets.map(|budgets|{
+            let hash=example.record.sha256();
+            let duration=budgets.get(&hash).ok_or_else(||format!("no frozen deadline for {hash}"))?;
+            Instant::now().checked_add(*duration).ok_or_else(||"deadline overflow".to_string())
+        }).transpose()?;
+        Ok(crate::extract::ExtractionLimits{max_slots:self.max_slots,max_calls:self.max_calls,deadline})
+    }
 }
 
 // Named integer counters remain auditable in per-document JSON and additive under resampling.
@@ -107,6 +133,8 @@ pub struct Counts {
     pub span_matched: u64, pub span_gold: u64, pub decoded_spans: u64,
     pub pair_covered: u64, pub pair_gold: u64,
     pub missing_span:u64,pub wrong_boundary_or_no_answer:u64,pub wrong_relation:u64,
+    #[serde(default)]
+    pub no_readout_misses:u64,
     pub query_slots:u64,pub boundary_no_answer:u64,pub hard_repaired:u64,
     pub emitted_positive_slots: u64, pub unscored_positive_slots: u64,
     pub tokens: u64,
@@ -117,6 +145,7 @@ impl Counts {
         self.span_matched+=c.span_matched; self.span_gold+=c.span_gold; self.decoded_spans+=c.decoded_spans;
         self.pair_covered+=c.pair_covered; self.pair_gold+=c.pair_gold;
         self.missing_span+=c.missing_span;self.wrong_boundary_or_no_answer+=c.wrong_boundary_or_no_answer;
+        self.no_readout_misses+=c.no_readout_misses;
         self.wrong_relation+=c.wrong_relation;self.query_slots+=c.query_slots;self.boundary_no_answer+=c.boundary_no_answer;
         self.hard_repaired+=c.hard_repaired;
         self.emitted_positive_slots+=c.emitted_positive_slots; self.unscored_positive_slots+=c.unscored_positive_slots;
@@ -130,6 +159,11 @@ impl Counts {
     }
 }
 fn ratio(n:u64,d:u64)->f64 { if d==0 {0.0} else {n as f64/d as f64} }
+pub(super) fn process_memory_report()->Value{
+    use crate::train::production_memory::{memory_snapshot,cuda_memory_snapshot};
+    json!({"host":memory_snapshot(),"cuda_allocator":cuda_memory_snapshot(),
+        "scope":"process RSS high-water since launch; CUDA allocator peaks since its last reset. Includes concurrent documents, diagnostics and checkpoint tensors; not per-document peaks."})
+}
 
 /// Counts retain their actual materialization step, never a vector-position label.
 pub type StepCounts = (usize, [u64; 3]);
@@ -147,7 +181,24 @@ pub struct DocumentScore {
     #[serde(default)]
     pub(super) diffusion:super::diffusion::DiffusionDocument,
 }
-fn digest(bytes:&[u8])->String {sha256_hex(&sha256(bytes))}
+
+impl DocumentScore {
+    pub(super) fn no_readout(example:&ProductionExample,config:&crate::RelationExtractorConfig,reason:crate::extract::ExtractionExit,
+        elapsed_ms:f64,refinement:crate::extract::RefinementDiagnostics)->Result<Self,String>{
+        let diffusion=super::diffusion::DiffusionDocument::failed(example,config,reason,elapsed_ms,&refinement)?;
+        let missed=diffusion.missed_without_readout.unwrap();
+        let counts=Counts{fn_:missed,no_readout_misses:missed,tokens:example.tokenized.len() as u64,..Default::default()};
+        Ok(Self{id:example.record.id.clone(),source:example.record.source.clone(),language:example.record.language.clone(),
+            record_sha256:diffusion.record_sha256.clone(),counts,seconds:elapsed_ms/1000.,boundary_variants:Default::default(),missed_spans:vec![],
+            step_counts:vec![],refinement,proposed_selected_candidate_diagnostics:Default::default(),diffusion})
+    }
+}
+
+pub(super) fn reference_facts(example:&ProductionExample,config:&crate::RelationExtractorConfig)->BTreeSet<[usize;3]>{
+    if let Some(facts)=&example.trusted_facts {return facts.iter().copied().collect();}
+    example.gold.iter().filter(|g|g.label!=config.no_relation_label()).map(|g|[g.subject,g.object,g.label]).collect()
+}
+pub(super) fn digest(bytes:&[u8])->String {sha256_hex(&sha256(bytes))}
 
 /// Shared native-1000-v2 extension: preserve all 216 referee rows, select 784 distinct new records.
 /// The historical referee contains repeated rows; only the extension must be internally unique.
@@ -187,6 +238,11 @@ fn frozen_cohort(path:&Path,options:&Options,extractor:&Extractor)->Result<(Vec<
         if wanted.insert(id,row).is_some(){return Err("duplicate frozen cohort id".into());}
     }
     let labels=crate::schema_domain::native_label_indices(&extractor.config.ontology)?;
+    use crate::train::production_data::{TrustedFactInventory,TrustedFactSplit};
+    let inventory=options.trusted_inventory.as_ref().map(|path|TrustedFactInventory::load(path,&extractor.config.ontology)).transpose()?;
+    if inventory.as_ref().map(|inventory|inventory.sha256.as_str())!=options.trusted_inventory_sha256.as_deref(){
+        return Err("trusted inventory differs from its caller-provided sha256".into());
+    }
     let mut found=BTreeMap::new();
     for line in source_bytes.split(|&byte|byte==b'\n').filter(|line|!line.is_empty()){
         let record:crate::data::Record=serde_json::from_slice(line).map_err(|e|e.to_string())?;
@@ -196,8 +252,9 @@ fn frozen_cohort(path:&Path,options:&Options,extractor:&Extractor)->Result<(Vec<
             return Err(format!("frozen cohort record changed: {}",record.id));
         }
         let id=record.id.clone();
-        let example=crate::train::production_data::prepare_example(record,&extractor.tokenizer,&labels,extractor.config.encoder.max_tokens)?
+        let mut example=crate::train::production_data::prepare_example(record,&extractor.tokenizer,&labels,extractor.config.encoder.max_tokens)?
             .ok_or_else(||format!("frozen cohort record exceeds encoder capacity: {id}; no replacement permitted"))?;
+        if let Some(inventory)=&inventory {inventory.apply(&mut example,TrustedFactSplit::Scoring)?;}
         if found.insert(id,example).is_some(){return Err("duplicate frozen cohort source id".into());}
     }
     let examples=records.iter().map(|row|{
@@ -222,6 +279,7 @@ pub(super) fn cohort(options:&Options, extractor:&Extractor)->Result<(Vec<Produc
         tokenizer_config:options.bundle.join(TOKENIZER_CONFIG_FILE),
         max_tokens:extractor.config.encoder.max_tokens,documents_per_batch:1,tokens_per_batch:0,
         workers:6,seed:COHORT_SEED,training_tokens:0,train_indefinitely:false,allocation_recovery:None,
+        trusted_inventory:options.trusted_inventory.clone(),trusted_inventory_sha256:options.trusted_inventory_sha256.clone(),
     };
     let per_shard=if options.documents==54 {2}else{8};
     let expected=if options.documents==54 {54}else{216};
@@ -303,30 +361,35 @@ pub(super) fn score(example:&ProductionExample,extraction:&Extraction,config:&cr
     let bank=native_entities(example,extraction,provided&&extraction.mode==ExtractionMode::ProvidedEntities);
     let present:HashSet<_>=bank.values().flatten().copied().collect();
     let nr=config.no_relation_label();
-    let gold:HashSet<_>=example.gold.iter().filter(|g|g.label!=nr).map(|g|(g.subject,g.object,g.label)).collect();
-    let pairs:HashSet<_>=gold.iter().map(|&(s,o,_)|(s,o)).collect();
+    let gold=reference_facts(example,config);
+    let pairs:HashSet<_>=gold.iter().map(|&[s,o,_]|(s,o)).collect();
     c.pair_gold=pairs.len() as u64;
     c.pair_covered=pairs.iter().filter(|&&(s,o)|present.contains(&s)&&present.contains(&o)).count() as u64;
     let rated:HashSet<_>=example.candidate_pairs.iter().copied().collect();
     let labels=crate::schema_domain::schema_label_indices(config,&example.output_schema).expect("validated native output schema");
-    let mut predicted=HashSet::new();let mut endpoints=HashSet::new();
+    let mut predicted=BTreeSet::new();let mut endpoints=HashSet::new();
+    let mut linked_mapped=BTreeMap::new();
     for slot in &extraction.slots {
         let label=labels[slot.predicate_id.as_str()];
         let (subjects,objects)=native_slot_matches(example,slot,provided&&extraction.mode==ExtractionMode::ProvidedEntities,&bank);
         let mut scored=false;
         for &s in subjects.iter(){for &o in objects.iter(){
             endpoints.insert((s,o));
-            if rated.contains(&(s,o))&&example.record.relation_judgement(s,o,&slot.predicate_id).is_some(){
-                scored=true;if slot.emitted&&label!=nr{predicted.insert((s,o,label));}
+            if example.trusted_facts.is_some()||(rated.contains(&(s,o))&&example.record.relation_judgement(s,o,&slot.predicate_id).is_some()){
+                scored=true;if slot.emitted&&label!=nr{predicted.insert([s,o,label]);}
             }
         }}
-        if slot.emitted&&label!=nr{c.emitted_positive_slots+=1;if !scored{c.unscored_positive_slots+=1;}}
+        if slot.emitted&&label!=nr{
+            c.emitted_positive_slots+=1;
+            if example.trusted_facts.is_some(){
+                *linked_mapped.entry([&slot.subject_entity_id,&slot.predicate_id,&slot.object_entity_id]).or_insert(false)|=scored;
+            }else if !scored{c.unscored_positive_slots+=1;}
+        }
     }
     c.tp=predicted.intersection(&gold).count() as u64;
-    c.fp=predicted.difference(&gold).count() as u64;
+    c.fp=predicted.difference(&gold).count() as u64+linked_mapped.values().filter(|mapped|!**mapped).count() as u64;
     c.fn_=gold.difference(&predicted).count() as u64;
-    for &(s,o,l) in gold.difference(&predicted) {
-        let _=l;
+    for &[s,o,_] in gold.difference(&predicted) {
         match missed_bucket(present.contains(&s)&&present.contains(&o),endpoints.contains(&(s,o))) {
             0=>c.missing_span+=1,1=>c.wrong_boundary_or_no_answer+=1,_=>c.wrong_relation+=1,
         }
@@ -340,27 +403,17 @@ pub(super) fn score(example:&ProductionExample,extraction:&Extraction,config:&cr
 #[cfg(test)]
 /// Validation-only exact per-fact scoring; learned groups never lend an endpoint identity.
 pub(super) fn step_counts(example:&ProductionExample,extraction:&Extraction,config:&crate::RelationExtractorConfig)->Vec<StepCounts>{
-    super::diffusion::DiffusionDocument::from_extraction(example,extraction,config,None).steps.into_iter()
+    super::diffusion::DiffusionDocument::from_extraction(example,extraction,config,None).unwrap().steps.into_iter()
         .map(|step|(step.step,step.counts)).collect()
 }
-/// Aggregate only actual shared readout steps. No prior winner is carried
-/// forward and a final-only inventory is never mislabeled as step one.
-/// Step-free diagnostics may contribute native final counts only at the configured final step.
-pub(super) fn aggregate_step_counts<'a>(
-    documents:impl Iterator<Item=(&'a [StepCounts],&'a Counts)>+Clone,
-)->Vec<StepCounts>{
-    let documents=documents.collect::<Vec<_>>();
-    let steps=documents.iter().flat_map(|(steps,_)|steps.iter().map(|(step,_)|*step)).collect::<BTreeSet<_>>();
-    steps.into_iter().filter_map(|step|{
-        let mut total=[0;3];
-        for &(readouts,counts) in &documents {
-            let observed=readouts.iter().find(|(observed,_)|*observed==step).map(|(_,counts)|*counts)
-                .or_else(||(readouts.is_empty()&&step==dre_relations::triplet_head::TRIPLET_STEPS)
-                    .then_some([counts.tp,counts.fp,counts.fn_]))?;
-            for field in 0..3 {total[field]+=observed[field];}
-        }
-        Some((step,total))
-    }).collect()
+/// Descriptive by-call totals over observed readouts only. Paired cohort
+/// metrics instead select each document's own endpoints in `diffusion`.
+pub(super) fn aggregate_step_counts<'a>(documents:impl Iterator<Item=&'a [StepCounts]>)->Vec<StepCounts>{
+    let mut totals=BTreeMap::<usize,[u64;3]>::new();
+    for &(step,counts) in documents.flatten(){
+        for (total,n) in totals.entry(step).or_default().iter_mut().zip(counts){*total+=n;}
+    }
+    totals.into_iter().collect()
 }
 pub(super) fn step_curve(counts:&[StepCounts])->Value{
     json!(counts.iter().map(|&(step,[tp,fp,fn_])|json!({"step":step,"tp":tp,"fp":fp,"fn":fn_,
@@ -396,7 +449,7 @@ pub(super) fn aggregate(documents:&[&DocumentScore],samples:usize,seed:u64,wall_
     let mut times:Vec<_>=documents.iter().map(|d|d.seconds).collect();times.sort_by(f64::total_cmp);
     let sum_seconds:f64=times.iter().sum();
     let mut refinement=crate::extract::RefinementDiagnostics::default();
-    let steps=aggregate_step_counts(documents.iter().map(|document|(document.step_counts.as_slice(),&document.counts)));
+    let steps=aggregate_step_counts(documents.iter().map(|document|document.step_counts.as_slice()));
     let mut selected_diagnostics=super::slot_diagnostics::SelectedCandidateDiagnostics::default();
     for document in documents{
         refinement.add(&document.refinement);
@@ -474,7 +527,7 @@ pub(super) fn report_mode_coverage(report:&mut Value,evaluated:usize,failures:Ve
     object.insert("documents_evaluated".into(),evaluated.into());
     object.insert("documents_skipped".into(),failures.len().into());
     object.insert("failures".into(),Value::Array(failures));
-    object.insert("metric_scope".into(),"successfully evaluated documents only; skips never count as zero-score documents".into());
+    object.insert("metric_scope".into(),"all evaluated documents, including forced exits without a legal readout; skipped diagnostic inputs listed separately".into());
 }
 
 /// Recall over every document and precision over the exhaustively judged documents only (where
@@ -489,7 +542,7 @@ pub(super) fn recall_and_exhaustive_precision<'a>(documents:impl Iterator<Item=(
     json!({"recall":{"value":ratio(all.tp,all.tp+all.fn_),"true_positives":all.tp,"missed":all.fn_,"documents":recall_documents},
         "exhaustive_precision":{"value":(!precision_documents.is_empty()).then(||ratio(exhaustive.tp,exhaustive.tp+exhaustive.fp)),
             "true_positives":exhaustive.tp,"false_positives":exhaustive.fp,"documents":precision_documents},
-        "semantics":"recall: gold facts recovered over every evaluated document; exhaustive_precision: emitted facts that are gold over the exhaustively judged documents only (exhaustive sources); on partial documents an emitted unlabelled fact is not known false"})
+        "semantics":"recall: references recovered over every evaluated document; exhaustive_precision: emitted facts that are gold over record-level trusted scoring members only; an unjudged partial-record prediction is not a negative"})
 }
 
 pub fn evaluate(options:&Options)->Result<Evaluation,String> {
@@ -502,10 +555,10 @@ pub fn evaluate(options:&Options)->Result<Evaluation,String> {
     let mut extractor=Extractor::from_bundle(&options.bundle).map_err(|e|e.to_string())?;
     let bundle_manifest_sha256=crate::train::checkpoint_bundle::checksum(&options.bundle.join(MANIFEST_FILE))
         .map_err(|error|error.to_string())?;
-    extractor.record_step_readouts=true;
     // Captures the retained candidate pool for loss-stage accounting; selection is unchanged.
     extractor.capture_diagnostics=true;
     let (examples,cohort)=cohort(options,&extractor)?;
+    let budgets=options.budgets()?;
     // The checkpoint and definition inventory are immutable for this evaluation.
     let relations=extractor.model.encode_relations(&extractor.tokenizer,&extractor.config.ontology.relations,&dre_core::gpu_device())?;
     let pool=rayon::ThreadPoolBuilder::new().num_threads(options.threads).build().map_err(|e|e.to_string())?;
@@ -516,30 +569,35 @@ pub fn evaluate(options:&Options)->Result<Evaluation,String> {
         ("proposed_entities",ExtractionMode::ProposedEntities,false),
     ].into_iter().filter(|&(_,_,provided)|!(options.proposed_only&&provided)) {
         let mode_started=Instant::now();
-        let evaluate_document=|example:&ProductionExample|->Result<(DocumentScore,super::loss_stages::LossDocument,Vec<EmittedTuple>),ExtractError> {
+        let evaluate_document=|example:&ProductionExample|->Result<(DocumentScore,Option<super::loss_stages::LossDocument>,Option<Vec<EmittedTuple>>),ExtractError> {
             let entities:Vec<_>=if provided {example.record.entities.iter().map(|e|EntityMentions {
                 id:format!("e{}",e.id),mentions:e.mentions.iter().map(|m|SpanInput {start_byte:m.start,end_byte:m.end}).collect()
             }).collect()} else {Vec::new()};
             let facts=provided.then(||crate::guidance::record_facts(&example.record));
-            let now=Instant::now();
             // Both entity modes measure the labelled facts on their actual first and last calls.
-            let (extraction,likelihood)=extractor.extract_with_gold_likelihood(example,&relations,
-                provided.then_some(entities.as_slice()),mode,facts.as_deref(),
-                dre_relations::triplet_head::TripletDenoiserConfig::query_count(example.tokenized.len()))?;
-            let seconds=now.elapsed().as_secs_f64();
+            let limits=options.limits(budgets.as_ref(),example).map_err(ExtractError::Output)?;
+            let (extraction,likelihood)=match extractor.extract_with_gold_likelihood(example,&relations,
+                provided.then_some(entities.as_slice()),mode,facts.as_deref(),limits){
+                Err(ExtractError::NoReadout{reason,refinement,elapsed_ms})=>return Ok((DocumentScore::no_readout(example,&extractor.config,
+                    reason,elapsed_ms,*refinement).map_err(ExtractError::Output)?,None,None)),
+                other=>other?,
+            };
+            let seconds=extraction.elapsed_ms/1000.;
             let gold_likelihood=Some(likelihood);
             let diagnostics_phase=dre_core::profile::component("eval_document_diagnostics",dre_core::gpu_device);
-            let diffusion=super::diffusion::DiffusionDocument::from_extraction(example,&extraction,&extractor.config,gold_likelihood.as_ref());
+            let diffusion=super::diffusion::DiffusionDocument::from_extraction(example,&extraction,&extractor.config,gold_likelihood.as_ref()).map_err(ExtractError::Output)?;
             let (boundary_variants,missed_spans)=super::boundaries::diagnostics(example,&extraction,&extractor.config);
             let loss=super::loss_stages::LossDocument::from_extraction(example,&extraction,&extractor.config,gold_likelihood);
             let tuples=if mode==ExtractionMode::ProposedEntities {emitted_tuples(&extraction)}else{Vec::new()};
+            let counts=score(example,&extraction,&extractor.config,provided);
+            let selected=super::slot_diagnostics::SelectedCandidateDiagnostics::from_extraction(example,&extraction,&counts);
             let document=DocumentScore {id:example.record.id.clone(),source:example.record.source.clone(),language:example.record.language.clone(),
-                record_sha256:example.record.sha256(),counts:score(example,&extraction,&extractor.config,provided),seconds,boundary_variants,missed_spans,
+                record_sha256:example.record.sha256(),counts,seconds,boundary_variants,missed_spans,
                 step_counts:diffusion.steps.iter().map(|step|(step.step,step.counts)).collect(),diffusion,
-                proposed_selected_candidate_diagnostics:super::slot_diagnostics::SelectedCandidateDiagnostics::from_extraction(example,&extraction,&extractor.config),
+                proposed_selected_candidate_diagnostics:selected,
                 refinement:extraction.refinement};
             drop(diagnostics_phase);
-            Ok((document,loss,tuples))
+            Ok((document,Some(loss),Some(tuples)))
         };
         let (scored,failures)=mode_document_map(&pool,&examples,options.threads,mode,&evaluate_document)?;
         let mut documents=Vec::with_capacity(scored.len());
@@ -550,7 +608,7 @@ pub fn evaluate(options:&Options)->Result<Evaluation,String> {
                     id:document.id.clone(),record_sha256:document.record_sha256.clone(),tuples});
             }
             documents.push(document);
-            losses.push(loss);
+            losses.extend(loss);
         }
         let wall=mode_started.elapsed().as_secs_f64();
         let refs:Vec<_>=documents.iter().collect();
@@ -561,7 +619,7 @@ pub fn evaluate(options:&Options)->Result<Evaluation,String> {
         for name in ["iou_ge_0_5","containment","trim_punctuation_quotes_english_articles"] {
             let relaxed:Vec<_>=documents.iter().map(|d|DocumentScore {
                 id:d.id.clone(),source:d.source.clone(),language:d.language.clone(),record_sha256:d.record_sha256.clone(),
-                counts:d.boundary_variants[name].clone(),seconds:d.seconds,boundary_variants:BTreeMap::new(),missed_spans:Vec::new(),
+                counts:d.boundary_variants.get(name).unwrap_or(&d.counts).clone(),seconds:d.seconds,boundary_variants:BTreeMap::new(),missed_spans:Vec::new(),
                 step_counts:Vec::new(),refinement:Default::default(),proposed_selected_candidate_diagnostics:Default::default(),diffusion:Default::default(),
             }).collect();
             let refs:Vec<_>=relaxed.iter().collect();
@@ -572,7 +630,7 @@ pub fn evaluate(options:&Options)->Result<Evaluation,String> {
             *missing_span_categories.entry(missed["category"].as_str().expect("category").into()).or_default()+=1;
         }
         let coverage=recall_and_exhaustive_precision(documents.iter()
-            .map(|document|(document.id.as_str(),crate::train::production_loop::exhaustive_source(&document.source),&document.counts)));
+            .map(|document|(document.id.as_str(),document.diffusion.exhaustive,&document.counts)));
         let mut report=json!({"overall":overall,"recall_and_exhaustive_precision":coverage,"loss_stages":super::loss_stages::report(&losses),
             "diagnostics":{"boundary_variants":boundary_variants,"missing_span_categories":missing_span_categories,
                 "warning":"NON-PRIMARY; permissive many-to-many endpoint matching is optimistic and can match broad spans to several gold entities; unknown pairs remain unscored",
@@ -617,21 +675,24 @@ pub fn evaluate(options:&Options)->Result<Evaluation,String> {
         "model_sha256":manifest.files.iter().find(|f|f.file==WEIGHTS_FILE).map(|f|&f.sha256),
         "posterior_policy_sha256":extractor.config.posterior_policy_sha256(),
         "candidate_selection_policy":crate::config::CANDIDATE_SELECTION_POLICY,
-        "readout_trajectories":extractor.config.guidance.readout_trajectories,
+        "trusted_inventory":options.trusted_inventory,"trusted_inventory_sha256":options.trusted_inventory_sha256,"deadlines":options.deadlines,
+        "deadline_ns_by_record":budgets.as_ref().map(|durations|durations.iter().map(|(hash,duration)|(hash,duration.as_nanos())).collect::<BTreeMap<_,_>>()),
+        "max_calls":options.max_calls,
+        "memory":process_memory_report(),
         "local_attention_radius":dre_attention::LOCAL_ATTENTION_RADIUS,"local_attention_policy":crate::config::LOCAL_ATTENTION_POLICY,
-        "query_policy":{"minimum_slots":256,"long_document_slots":"next_power_of_two(max(256,ceil(tokens/2)))","canvas":"one block, one more block while the list continues, up to the slots above (H054)","block_positions":crate::reverse::BLOCK_POSITIONS,"block_steps":extractor.config.guidance.block_steps,"dependence_threshold":extractor.config.guidance.dependence_threshold},"cohort":cohort,"modes":modes,
-        "provided_inference":{"kind":"same_triplet_steps_with_supplied_endpoint_inventory","block_steps":extractor.config.guidance.block_steps,"dependence_threshold":extractor.config.guidance.dependence_threshold,"calibration":"not applied"},
+        "query_policy":{"canvas":"adaptive slot births from zero; local EMPTY","max_slots":options.max_slots,"max_calls":options.max_calls},"cohort":cohort,"modes":modes,
+        "provided_inference":{"kind":"same_adaptive_extraction_with_supplied_entity_inventory","calibration":"not applied"},
         "bootstrap":{"unit":"canonical record hash clusters preserving repeated referee row exposures","samples":options.bootstrap_samples,"seed":options.bootstrap_seed,
             "method":"deterministic percentile cluster bootstrap; same canonical document draws across modes; slice-local resampling",
             "zero_denominator":"zero; empty slices omitted"},
         "latency":{"threads":options.threads,"total_wall_seconds":started.elapsed().as_secs_f64(),
             "document_execution":if options.threads==1{"inline_caller_thread"}else{"parallel_document_streams"},
-            "scope":"per-document extraction includes tokenization, encoder, the K reverse calls of every trajectory, grounding and postprocessing, and the exact log P(labelled facts) at trajectory 0's first and last calls; source tokens counted once; mode wall excludes bootstrap; concurrent latency includes contention; cold/JIT retained"},
+            "scope":"per-document extraction measures source encoding through completed legal readout, including overrun, excluding separate gold diagnostics; mode wall includes diagnostics and contention"},
         "semantics":{"scoring":"source-rated entity-pair label-set triples; unknown pairs NEVER negatives; duplicate triples deduplicated",
-            "precision_limit":"unscored_positive_slots counts outputs on unknown/unmapped endpoints, NOT false positives; precision with every emitted fact judged is recall_and_exhaustive_precision.exhaustive_precision, over the exhaustively judged documents only",
+            "precision_limit":"Unjudged predictions on partial records are not negatives. On the record-level trusted scoring intersection, a distinct linked prediction whose endpoints never map is a false positive.",
             "pair_coverage":"unique positive gold ordered entity pairs; any exact raw mention alternative suffices for each endpoint",
-            "error_buckets":"false-negative triples partition: missing decoded span; endpoints in inventory but not selected together by any final tuple; otherwise wrong relation or terminal duplicate/hard projection",
-            "output_counters":"each trajectory runs the K reverse calls to its final document; canonical facts are pooled over the trajectories with their trajectory frequency (a probability under the sampler, not calibrated); the exact expected-F1 maximiser over the pooled documents chooses the output; then document selection under the ontology and linking; reported solver-budget approximation",
+            "error_buckets":"false-negative triples partition: no completed legal readout; missing decoded span; endpoints present but never selected together; otherwise wrong relation or terminal duplicate/projection",
+            "output_counters":"first and terminal completed legal model outputs per document, including natural empty; forced exits without output retain every reference in recall",
             "span_recall":"unique exact raw gold mentions in the output entity inventory, including aliases; not coverage of every query; provided inputs are diagnostic only",
             "calibration":"not fitted or applied; configured label decisions and guidance unchanged"}});
     Ok(Evaluation {report,proposed_tuples})
@@ -704,10 +765,11 @@ mod tests {
         let saved:crate::train::production_loop::ProductionOptions=serde_json::from_slice(&std::fs::read(
             std::env::var_os("DRE_INTEGRATION_OPTIONS").expect("saved production options")).unwrap()).unwrap();
         let options=Options{bundle:bundle.clone(),prepared_root:saved.prepared_root,documents:54,
-            bootstrap_samples:100,bootstrap_seed:41,threads:1,proposed_only:false,cohort_manifest:None};
+            bootstrap_samples:100,bootstrap_seed:41,threads:1,proposed_only:false,cohort_manifest:None,trusted_inventory:None,trusted_inventory_sha256:None,deadlines:None,
+            max_slots:std::env::var("DRE_MAX_SLOTS").unwrap().parse().unwrap(),max_calls:std::env::var("DRE_MAX_CALLS").unwrap().parse().unwrap()};
         let started=Instant::now();
         let mut extractor=Extractor::from_bundle(&bundle).unwrap();
-        extractor.record_step_readouts=true;extractor.capture_diagnostics=true;
+        extractor.capture_diagnostics=true;
         // Conversion measurement (DRE_NATIVE54_PROJECTION_COPY_MEAN=1): each leaf projection column of the 16
         // copies of one stored state is set to the copies' mean, which removes the converter's fresh draw per
         // copy (plan §B4) and keeps the stored column up to the mean of 16 draws; prints the draw's size.
@@ -741,20 +803,13 @@ mod tests {
         let representatives=std::env::var("DRE_NATIVE54_DOCUMENTS").map_or_else(|_|vec![by_tokens[examples.len()/2]],
             |list|list.split(',').map(|index|index.trim().parse::<usize>().expect("cohort index")).collect());
         let mut measurements=Vec::new();
-        // The validation setting: proposed entities, first and last call readouts, gold diagnostics; R=1 and R=4,
-        // or the trajectory counts in DRE_NATIVE54_TRAJECTORIES (comma separated); calls per block
-        // from DRE_NATIVE54_BLOCK_STEPS (else the bundle's setting).
-        let trajectory_counts=std::env::var("DRE_NATIVE54_TRAJECTORIES").map_or_else(|_|vec![1,4],
-            |list|list.split(',').map(|count|count.trim().parse::<usize>().expect("trajectory count")).collect());
-        if let Ok(steps)=std::env::var("DRE_NATIVE54_BLOCK_STEPS") {extractor.config.guidance.block_steps=steps.trim().parse().expect("calls per block");}
-        for trajectories in trajectory_counts{
-            extractor.config.guidance.readout_trajectories=trajectories;
+        {
             for &index in &representatives{
                 let example=&examples[index];
                 let started=Instant::now();
                 let (extraction,likelihood)=extractor.extract_with_gold_likelihood(example,&relations,
                     None,ExtractionMode::ProposedEntities,None,
-                    dre_relations::triplet_head::TripletDenoiserConfig::query_count(example.tokenized.len())).unwrap();
+                    options.limits(None,example).unwrap()).unwrap();
                 dre_core::gpu_device().sync().unwrap();
                 let seconds=started.elapsed().as_secs_f64();
                 let calls=extraction.refinement.steps.len();
@@ -762,11 +817,11 @@ mod tests {
                 assert_eq!(extraction.step_readouts.last().unwrap().step,calls);
                 // D9: the exact log P(labelled facts) at the first and the last call of trajectory 0.
                 assert_eq!(likelihood.calls.first().unwrap().call,1);
-                assert_eq!(likelihood.calls.last().unwrap().call,extraction.step_checks.len());
+                assert!(likelihood.calls.last().unwrap().call<=extraction.step_readouts.last().unwrap().step);
                 // The first and last call scored on the same document (D9): judged-only [tp, fp, missed]
                 // overall and on exhaustive documents, drawn facts, and the call's exact log P.
-                let steps=crate::eval::diffusion::DiffusionDocument::from_extraction(example,&extraction,&extractor.config,Some(&likelihood)).steps;
-                measurements.push(json!({"readout_trajectories":trajectories,"block_steps":extractor.config.guidance.block_steps,"calls":calls,"index":index,"id":example.record.id,
+                let steps=crate::eval::diffusion::DiffusionDocument::from_extraction(example,&extraction,&extractor.config,Some(&likelihood)).unwrap().steps;
+                measurements.push(json!({"max_slots":options.max_slots,"max_calls":options.max_calls,"calls":calls,"index":index,"id":example.record.id,
                     "record_sha256":example.record.sha256(),"tokens":example.tokenized.len(),"gold":example.gold.len(),
                     "seconds_including_gold_diagnostics":seconds,
                     "metrics":score(example,&extraction,&extractor.config,false).metrics(),
@@ -787,7 +842,7 @@ mod tests {
         extraction.step_checks=(1..=calls).map(|step|crate::extract::StepCheck{step,source_unchanged:true,input_ids_unchanged:true}).collect();
         extraction.refinement=crate::extract::RefinementDiagnostics{documents:1,
             steps:(1..=calls).map(|step|crate::extract::StepStatistics{step,..Default::default()}).collect()};
-        extraction.step_readouts=vec![crate::extract::StepReadout{step:1,facts:Vec::new(),mentions:Vec::new(),chosen_size:0,expected_f1:0.0},
+        extraction.step_readouts=vec![crate::extract::StepReadout{step:1,facts:Vec::new(),mentions:Vec::new(),chosen_size:0,expected_f1:0.0,completed_ms:0.,predictions:vec![]},
             crate::extract::StepReadout{step:calls,..last}];
     }
     fn final_counts(example:&ProductionExample,extraction:&Extraction,config:&crate::RelationExtractorConfig)->StepCounts {
@@ -821,11 +876,13 @@ mod tests {
             subject_span:spans[s],object_span:spans[o],predicate_id:config.ontology.labels[label].clone(),
             emitted:true,fact_probability:0.9,query:0,
         }).collect();
-        let step=StepReadout{step:0,mentions:Vec::new(),facts:slots.iter().enumerate().map(|(query,slot)|StepFact{
+        let step=StepReadout{step:0,completed_ms:0.,predictions:slots.iter().map(|s|[s.subject_entity_id.clone(),s.predicate_id.clone(),s.object_entity_id.clone()]).collect(),
+            mentions:Vec::new(),facts:slots.iter().enumerate().map(|(query,slot)|StepFact{
             query,subject_span:Some(slot.subject_span),object_span:Some(slot.object_span),
             predicate_id:slot.predicate_id.clone(),emitted:true,fact_probability:0.0,
         }).collect(),chosen_size:3,expected_f1:0.5};
         let mut extraction=Extraction{
+            termination:crate::extract::ExtractionExit::NaturalStop,elapsed_ms:0.,
             output:ExtractionOutput{source_id:"tiny".into(),source_text_unchanged:true,calibration_status:"missing".into(),
                 entities,relations:Vec::new(),constraints:Vec::new()},
             step_checks:Vec::new(),slots,input_ids:Vec::new(),mode:ExtractionMode::ProposedEntities,
@@ -878,11 +935,11 @@ mod tests {
                 },
                 documents:vec![TupleDocument {
                     source:"redfm".into(),language:"en".into(),id:"doc-1".into(),record_sha256:"record-hash".into(),
-                    tuples:vec![EmittedTuple {
+                    tuples:Some(vec![EmittedTuple {
                         subject:TupleEndpoint{entity_id:"entity_0".into(),start_byte:4,end_byte:9},
                         predicate_id:"redfm:P3373".into(),
                         object:TupleEndpoint{entity_id:"entity_1".into(),start_byte:15,end_byte:19},
-                    }],
+                    }]),
                 }],
             },
         };
@@ -927,7 +984,7 @@ mod tests {
         assert_eq!(extraction_counts(example,&provided,config),expected);
         let (variants,_)=super::super::boundaries::diagnostics(example,extraction,config);
         for counts in variants.values(){assert_eq!([counts.tp,counts.fp,counts.fn_],expected);}
-        let selected=super::super::slot_diagnostics::SelectedCandidateDiagnostics::from_extraction(example,extraction,config);
+        let selected=super::super::slot_diagnostics::SelectedCandidateDiagnostics::from_extraction(example,extraction,&counts);
         assert_eq!(selected.selected_counts,expected);
         assert_eq!(selected.unscored_candidates,unscored);
     }
@@ -957,6 +1014,7 @@ mod tests {
             assert_rated_scores(&example,&extraction,&config,if votes>=2{[1,0,0]}else{[0,1,0]},2);
             // Both sibling and relative fit the text, but only the sibling assertion was rated.
             extraction.slots[0].emitted=false;extraction.step_readouts[1].facts[0].emitted=false;
+            extraction.step_readouts[1].predictions.remove(0);
             let expected=[0,0,u64::from(votes>=2)];
             assert_eq!(extraction_counts(&example,&extraction,&config),expected);
             assert_eq!(final_counts(&example,&extraction,&config),(dre_relations::triplet_head::TRIPLET_STEPS,expected));
@@ -975,6 +1033,31 @@ mod tests {
         assert_rated_scores(&example,&extraction,&config,[0,2,0],1);
     }
 
+    #[test]
+    fn trusted_unmapped_linked_fact_is_one_false_positive_partial_is_unknown_cpu(){
+        let (mut example,mut extraction,config)=rated_fixture("redfm",3);
+        let mut unmatched=extraction.slots[0].clone();
+        unmatched.subject_entity_id="unmapped".into();unmatched.subject_span=dre_text::ByteSpan::new(6,9).unwrap();
+        extraction.slots[1]=unmatched.clone();extraction.slots[2]=unmatched;
+        let last=extraction.step_readouts.last_mut().unwrap();
+        for (i,s) in extraction.slots.iter().enumerate(){
+            last.facts[i].subject_span=Some(s.subject_span);last.facts[i].object_span=Some(s.object_span);
+            last.facts[i].predicate_id=s.predicate_id.clone();
+            last.predictions[i]=[s.subject_entity_id.clone(),s.predicate_id.clone(),s.object_entity_id.clone()];
+        }
+        for trusted in [false,true]{
+            example.trusted_facts=trusted.then(||vec![[0,1,1]]);
+            let expected=[1,u64::from(trusted),0];
+            let primary=score(&example,&extraction,&config,false);
+            assert_eq!([primary.tp,primary.fp,primary.fn_],expected);
+            assert_eq!(primary.unscored_positive_slots,if trusted{0}else{2});
+            let d=super::super::diffusion::DiffusionDocument::from_extraction(&example,&extraction,&config,None).unwrap();
+            let end=d.steps.last().unwrap();
+            assert_eq!(end.counts,expected);assert_eq!(end.distinct_predicted_entity_facts,2);
+            assert_eq!(end.trusted_available_predictions,u64::from(trusted));
+        }
+    }
+
     fn step_document(id:&str,counts:Counts,step_counts:Vec<StepCounts>)->DocumentScore{
         DocumentScore{id:id.into(),source:"s".into(),language:"en".into(),record_sha256:id.into(),
             counts,seconds:0.0,boundary_variants:BTreeMap::new(),missed_spans:Vec::new(),step_counts,
@@ -988,19 +1071,19 @@ mod tests {
         let short=step_document("short",Counts{tp:3,fp:4,fn_:3,..Default::default()},
             vec![(final_step,[3,4,3])]);
         let report=aggregate(&[&long,&short],0,17,None);
-        assert_eq!(report["per_step"],step_curve(&[(final_step,[11,6,5])]));
-        assert_eq!(report["per_step"][0]["step"],final_step);
+        assert_eq!(report["per_step"],step_curve(&[(2,[4,0,6]),(final_step,[11,6,5])]));
+        assert_eq!(report["per_step"][1]["step"],final_step);
         assert_eq!(report["per_step"],aggregate(&[&short,&long],0,17,None)["per_step"]);
         assert_eq!(report["counts"]["tp"],11);assert_eq!(report["counts"]["fp"],6);
         assert_eq!(report["counts"]["fn_"],5,"primary final scoring is not replaced by terminal readouts");
     }
     #[test]
-    fn aggregate_steps_include_step_free_final_counts_but_keep_step_free_cohorts_empty(){
+    fn aggregate_steps_never_impute_an_unobserved_final_call(){
         let final_step=dre_relations::triplet_head::TRIPLET_STEPS;
         let stopped=step_document("stopped",Counts{tp:2,fp:1,fn_:5,..Default::default()},Vec::new());
         let live=step_document("live",Counts{tp:1,fn_:1,..Default::default()},vec![(final_step,[1,0,1])]);
         let report=aggregate(&[&stopped,&live],0,17,None);
-        assert_eq!(report["per_step"],step_curve(&[(final_step,[3,1,6])]));
+        assert_eq!(report["per_step"],step_curve(&[(final_step,[1,0,1])]));
         assert_eq!(report["per_step"],aggregate(&[&live,&stopped],0,17,None)["per_step"]);
         assert_eq!(report["counts"]["fn_"],6);
         assert_eq!(aggregate(&[&stopped],0,17,None)["per_step"],json!([]));
@@ -1121,6 +1204,7 @@ mod tests {
                 predicate_id:label.into(),emitted:true,fact_probability:0.9,query:0}
         };
         let mut extraction=Extraction {
+            termination:crate::extract::ExtractionExit::NaturalStop,elapsed_ms:0.,
             output:ExtractionOutput {source_id:"fixture".into(),source_text_unchanged:true,calibration_status:"missing".into(),
                 entities:vec![entity("span_0",14,18),entity("span_1",9,12)],relations:vec![],constraints:vec![]},
             step_checks:vec![],slots:vec![slot("span_0","span_1","redfm:R"),slot("span_0","span_1","redfm:R"),
@@ -1136,28 +1220,30 @@ mod tests {
             slot.emitted=false;slot.fact_probability=0.0;
         }
         let unchanged_slots=selected_extraction.slots.clone();let unchanged_output=serde_json::to_value(&selected_extraction.output).unwrap();
-        let selected=super::super::slot_diagnostics::SelectedCandidateDiagnostics::from_extraction(&example,&selected_extraction,&config);
+        let selected=super::super::slot_diagnostics::SelectedCandidateDiagnostics::from_extraction(&example,&selected_extraction,&score(&example,&selected_extraction,&config,false));
         assert_eq!(selected.selected_counts,[0,0,1],"rejected candidates do not count as selected predictions");
         assert_eq!((selected.total_queries,selected.selected_candidates,selected.unscored_candidates),(4,0,0));
         assert_eq!(selected.report()["selected_fact_inclusion_probability"]["count"],0);
         assert_eq!(selected_extraction.slots,unchanged_slots);assert_eq!(serde_json::to_value(&selected_extraction.output).unwrap(),unchanged_output);
         selected_extraction.slots[0].emitted=true;selected_extraction.slots[0].fact_probability=0.25;
-        let selected=super::super::slot_diagnostics::SelectedCandidateDiagnostics::from_extraction(&example,&selected_extraction,&config);
+        let selected=super::super::slot_diagnostics::SelectedCandidateDiagnostics::from_extraction(&example,&selected_extraction,&score(&example,&selected_extraction,&config,false));
         assert_eq!(selected.selected_counts,[1,0,0],"marginal argmax cannot replace the selected tuple label");
         assert_eq!((selected.total_queries,selected.selected_candidates,selected.unscored_candidates),(4,1,0));
         assert_eq!(selected.fact_probabilities,vec![0.25],"probability diagnostics contain only the actual selected candidate");
         let calls=dre_relations::triplet_head::TRIPLET_STEPS;
         let last=crate::extract::StepReadout{step:calls,
+            completed_ms:0.,predictions:extraction.slots.iter().map(|s|[s.subject_entity_id.clone(),s.predicate_id.clone(),s.object_entity_id.clone()]).collect(),
             facts:extraction.slots.iter().map(|slot|crate::extract::StepFact{query:0,subject_span:Some(slot.subject_span),
                 object_span:Some(slot.object_span),predicate_id:slot.predicate_id.clone(),emitted:slot.emitted,
                 fact_probability:0.0}).collect(),mentions:Vec::new(),chosen_size:3,expected_f1:0.5};
         twelve_calls(&mut extraction,last);
         assert_eq!(final_counts(&example,&extraction,&config),(calls,[c.tp,c.fp,c.fn_]),
             "final step metrics use the same rated exact selected-span triples as the primary score");
-        let rows=super::super::diffusion::DiffusionDocument::from_extraction(&example,&extraction,&config,None);
+        let rows=super::super::diffusion::DiffusionDocument::from_extraction(&example,&extraction,&config,None).unwrap();
         assert_eq!((rows.steps[1].emitted_slots,rows.steps[1].distinct_raw_facts,rows.steps[1].unjudged_slots),(3,2,1));
         assert_eq!(rows.steps[1].counts,[1,0,0],"repeated slot emissions deduplicate only the judged facts");
         extraction.step_readouts[1].facts.iter_mut().for_each(|fact|fact.emitted=false);
+        extraction.step_readouts[1].predictions.clear();
         assert_eq!(final_counts(&example,&extraction,&config),(calls,[0,0,1]));
         assert_eq!(step_curve(&[(10,[1,0,1])])[0]["f1"],2.0/3.0);
         extraction.slots[0].emitted=false;extraction.slots.remove(1);

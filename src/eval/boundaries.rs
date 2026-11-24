@@ -54,12 +54,13 @@ fn relaxed(example:&ProductionExample,extraction:&Extraction,config:&RelationExt
         (e.id.as_str(),mapped)
     }).collect();
     let nr=config.no_relation_label();
-    let gold:HashSet<_>=example.gold.iter().filter(|g|g.label!=nr).map(|g|(g.subject,g.object,g.label)).collect();
-    let pairs:HashSet<_>=gold.iter().map(|&(s,o,_)|(s,o)).collect();
+    let gold=super::modes::reference_facts(example,config);
+    let pairs:HashSet<_>=gold.iter().map(|&[s,o,_]|(s,o)).collect();
     let present:HashSet<_>=bank.values().flatten().copied().collect();
     let rated:HashSet<_>=example.candidate_pairs.iter().copied().collect();
     let labels=crate::schema_domain::schema_label_indices(config,&example.output_schema).expect("validated native output schema");
-    let mut predicted=HashSet::new();
+    let mut predicted=BTreeSet::new();
+    let mut linked_mapped=BTreeMap::new();
     for slot in &extraction.slots {
         if !slot.emitted{continue;}
         let label=labels[slot.predicate_id.as_str()];if label==nr{continue;}
@@ -67,14 +68,16 @@ fn relaxed(example:&ProductionExample,extraction:&Extraction,config:&RelationExt
         let mapped=endpoints.map(|span|example.record.entities.iter().enumerate().filter(|(_,entity)|
             entity.mentions.iter().any(|mention|matches(text,(mention.start,mention.end),span,rule)))
             .map(|(index,_)|index).collect::<Vec<_>>());
+        if example.trusted_facts.is_some(){*linked_mapped.entry([&slot.subject_entity_id,&slot.predicate_id,&slot.object_entity_id]).or_insert(false)|=
+            !mapped[0].is_empty()&&!mapped[1].is_empty();}
         for &subject in &mapped[0]{for &object in &mapped[1]{
-            if rated.contains(&(subject,object))&&example.record.relation_judgement(subject,object,&slot.predicate_id).is_some(){
-                predicted.insert((subject,object,label));
+            if example.trusted_facts.is_some()||(rated.contains(&(subject,object))&&example.record.relation_judgement(subject,object,&slot.predicate_id).is_some()){
+                predicted.insert([subject,object,label]);
             }
         }}
     }
     let tp=predicted.intersection(&gold).count() as u64;
-    Counts {tp,fp:predicted.len() as u64-tp,fn_:gold.len() as u64-tp,
+    Counts {tp,fp:predicted.len() as u64-tp+linked_mapped.values().filter(|mapped|!**mapped).count() as u64,fn_:gold.len() as u64-tp,
         span_matched:gold_spans.iter().filter(|&&g|spans.iter().any(|&p|matches(text,g,p,rule))).count() as u64,
         span_gold:gold_spans.len() as u64,decoded_spans:spans.len() as u64,pair_gold:pairs.len() as u64,
         pair_covered:pairs.iter().filter(|&&(s,o)|present.contains(&s)&&present.contains(&o)).count() as u64,

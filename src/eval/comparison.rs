@@ -7,6 +7,17 @@ use serde_json::{Value,json};
 use rand::{Rng,SeedableRng,rngs::StdRng};
 use super::modes::{Counts,COHORT_SEED,percentile};
 
+#[path="h070_comparison.rs"]
+pub mod h070;
+
+/// One draw per cluster, with replacement. A group contains all paired observations;
+/// callers choose how to pool them, never a different draw for an arm or checkpoint.
+fn draw_clusters<T:Default,G>(groups:&[G],rng:&mut StdRng,mut add:impl FnMut(&mut T,&G))->T{
+    let mut total=T::default();
+    for _ in groups{add(&mut total,&groups[rng.random_range(0..groups.len())]);}
+    total
+}
+
 /// Resample canonical documents together, preserving every repeated referee-row exposure.
 pub(super) fn paired_summary(keys:&[&str],control:&[Counts],treatment:&[Counts],samples:usize,seed:u64)->Value{
     assert_eq!(keys.len(),control.len());assert_eq!(keys.len(),treatment.len());
@@ -21,10 +32,7 @@ pub(super) fn paired_summary(keys:&[&str],control:&[Counts],treatment:&[Counts],
     let mut absolute:[Vec<f64>;8]=std::array::from_fn(|_|Vec::with_capacity(samples));
     let mut differences:[Vec<f64>;8]=std::array::from_fn(|_|Vec::with_capacity(samples));
     for _ in 0..samples{
-        let mut a=Counts::default();let mut b=Counts::default();
-        for _ in 0..groups.len(){
-            let group=&groups[rng.random_range(0..groups.len())];a.add(&group.0);b.add(&group.1);
-        }
+        let (a,b)=draw_clusters(&groups,&mut rng,|t:&mut (Counts,Counts),g|{t.0.add(&g.0);t.1.add(&g.1);});
         for (index,(a,b)) in a.metrics().into_iter().zip(b.metrics()).enumerate(){
             absolute[index].push(b);differences[index].push(b-a);
         }
@@ -64,7 +72,7 @@ struct Report {
     version:u32,evaluator_sha256:String,model_sha256:String,posterior_policy_sha256:String,
     query_policy:Value,cohort:Cohort,modes:Modes,
 }
-fn read_report(path:&Path)->Result<Report,String> {
+fn read_json<T:serde::de::DeserializeOwned>(path:&Path)->Result<T,String> {
     let reader=BufReader::new(std::fs::File::open(path).map_err(|e|format!("{}: {e}",path.display()))?);
     // Deserialize only comparison inputs; large boundary samples and other modes are skipped.
     serde_json::from_reader(reader).map_err(|e|format!("{}: {e}",path.display()))
@@ -128,11 +136,11 @@ fn compare_reports(control:&Report,treatment:&Report,samples:usize,seed:u64)->Re
         "provenance":{"evaluator_sha256":control.evaluator_sha256,"control_model_sha256":control.model_sha256,
             "treatment_model_sha256":treatment.model_sha256,"control_posterior_policy_sha256":control.posterior_policy_sha256,
             "treatment_posterior_policy_sha256":treatment.posterior_policy_sha256,"query_policy":control.query_policy},
-        "cohort":control.cohort,"semantics":"source-rated native pair label sets; unknown/unmapped outputs remain unscored, never false positives; model/policy hashes may differ intentionally; training budget/order matching is established by the experiment journals, not inferred from evaluation CIs"}))
+        "cohort":control.cohort,"semantics":"model/policy hashes may differ intentionally; query policy must match; training budget/order matching is established by the experiment journals, not inferred from evaluation CIs"}))
 }
 
 pub fn compare(control:&Path,treatment:&Path,samples:usize,seed:u64)->Result<Value,String> {
-    let a=read_report(control)?;let b=read_report(treatment)?;let mut result=compare_reports(&a,&b,samples,seed)?;
+    let a=read_json(control)?;let b=read_json(treatment)?;let mut result=compare_reports(&a,&b,samples,seed)?;
     result["inputs"]=json!({"control":control,"treatment":treatment});Ok(result)
 }
 

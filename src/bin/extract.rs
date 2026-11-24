@@ -1,8 +1,7 @@
 //! Whole-triplet diffusion over immutable source, optionally conditioned on supplied spans.
 //!
 //! ```sh
-//! cargo run --release --bin extract -- --bundle runs/p2 --schema redfm --entities mentions.json --input document.txt
-//! cat document.txt | cargo run --release --bin extract -- --bundle runs/p2 --schema redfm --entities mentions.json
+//! cargo run --release --bin extract -- --bundle runs/p2 --schema redfm --source redfm --language en --max-slots 512 --max-calls 320 --entities mentions.json --input document.txt
 //! ```
 //!
 //! The input is raw UTF-8 (a file or stdin, read as bytes). `--entities` is a JSON file
@@ -29,6 +28,11 @@ struct Options {
     mode: Option<diffusion_relation_extractor::extract::ExtractionMode>,
     input: Option<PathBuf>,
     source_id: Option<String>,
+    source:String,
+    language:String,
+    max_slots:usize,
+    max_calls:usize,
+    timeout_ms:Option<u64>,
     report: Option<PathBuf>,
     output_schema: Option<String>,
     ontology: Option<PathBuf>,
@@ -36,7 +40,7 @@ struct Options {
 }
 
 fn usage() -> &'static str {
-    "usage: extract --bundle DIR [--schema NAME | --ontology ONTOLOGY.json] [--entities MENTIONS.json] [--mode provided_entities|proposed_entities] [--entity-facts FACTS.json] [--input FILE] [--source-id ID] [--report FILE]\n\
+    "usage: extract --bundle DIR --source DATASET --language LANGUAGE --max-slots N --max-calls N [--timeout-ms N] [--schema NAME | --ontology ONTOLOGY.json] [--entities MENTIONS.json] [--mode provided_entities|proposed_entities] [--entity-facts FACTS.json] [--input FILE] [--source-id ID] [--report FILE]\n\
      (reads stdin when --input is absent)"
 }
 
@@ -46,12 +50,18 @@ fn parse(mut args:impl Iterator<Item=String>)->Result<Options,String>{
     let mut output_schema = None;
     let mut ontology = None;
     let mut entity_facts=None;
+    let (mut source,mut language,mut max_slots,mut max_calls,mut timeout_ms)=(None,None,None,None,None);
     while let Some(flag) = args.next() {
         let value = args.next().ok_or_else(|| format!("{flag} needs a value"))?;
         match flag.as_str() {
             "--bundle" => bundle = Some(PathBuf::from(value)),
             "--entities" => entities = Some(PathBuf::from(value)),
             "--input" => input = Some(PathBuf::from(value)),
+            "--source" => source=Some(value),
+            "--language" => language=Some(value),
+            "--max-slots" => max_slots=Some(value.parse::<usize>().map_err(|_|"invalid --max-slots")?),
+            "--max-calls" => max_calls=Some(value.parse::<usize>().map_err(|_|"invalid --max-calls")?),
+            "--timeout-ms" => timeout_ms=Some(value.parse::<u64>().map_err(|_|"invalid --timeout-ms")?),
             "--source-id" => source_id = Some(value),
             "--report" => report = Some(PathBuf::from(value)),
             "--schema" => output_schema = Some(value),
@@ -72,6 +82,11 @@ fn parse(mut args:impl Iterator<Item=String>)->Result<Options,String>{
         mode,
         input,
         source_id,
+        source:source.filter(|s|!s.is_empty()).ok_or("--source is required")?,
+        language:language.filter(|s|!s.is_empty()).ok_or("--language is required")?,
+        max_slots:max_slots.filter(|&n|n>0).ok_or("--max-slots must be positive")?,
+        max_calls:max_calls.filter(|&n|n>0).ok_or("--max-calls must be positive")?,
+        timeout_ms,
         report,
         output_schema,
         ontology,
@@ -104,7 +119,6 @@ fn run(options: Options) -> Result<(), String> {
     let mut extractor = Extractor::from_bundle(&options.bundle).map_err(|e| e.to_string())?;
     extractor.output_schema = options.output_schema;
     extractor.capture_diagnostics=options.report.is_some();
-    extractor.record_step_readouts=options.report.is_some();
     if let Some(path)=options.entity_facts {
         let json=std::fs::read_to_string(&path).map_err(|e|format!("{}: {e}",path.display()))?;
         extractor.entity_facts=Some(serde_json::from_str(&json).map_err(|e|format!("{}: {e}",path.display()))?);
@@ -113,9 +127,12 @@ fn run(options: Options) -> Result<(), String> {
         diffusion_relation_extractor::extract::ExtractionMode::ProvidedEntities
     } else { diffusion_relation_extractor::extract::ExtractionMode::ProposedEntities });
     let provided=entities.as_ref().map(|entities|entities.entities.as_slice());
+    let deadline=options.timeout_ms.map(|ms|std::time::Instant::now().checked_add(std::time::Duration::from_millis(ms)).ok_or("deadline overflow")).transpose()?;
+    let request=diffusion_relation_extractor::extract::ExtractionRequest{source:&options.source,language:&options.language,
+        limits:diffusion_relation_extractor::extract::ExtractionLimits{max_slots:options.max_slots,max_calls:options.max_calls,deadline}};
     let extraction=if let Some(ontology)=ontology.as_ref(){
-        extractor.extract_mode_with_ontology(&source_id,&text_raw,provided,mode,ontology)
-    }else{extractor.extract_mode(&source_id,&text_raw,provided,mode)}.map_err(|error|error.to_string())?;
+        extractor.extract_mode_with_ontology(&source_id,&text_raw,provided,mode,ontology,request)
+    }else{extractor.extract_mode(&source_id,&text_raw,provided,mode,request)}.map_err(|error|error.to_string())?;
     if let Some(path) = &options.report {
         let report = extractor.report(&text_raw, &extraction);
         let json = serde_json::to_string_pretty(&report).expect("report serializes");
@@ -147,7 +164,10 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests{
     use super::*;
-    fn args(values:&[&str])->impl Iterator<Item=String>{values.iter().map(|value|(*value).to_owned()).collect::<Vec<_>>().into_iter()}
+    fn args(values:&[&str])->impl Iterator<Item=String>{
+        ["--source","redfm","--language","en","--max-slots","32","--max-calls","8"].into_iter()
+            .chain(values.iter().copied()).map(str::to_owned).collect::<Vec<_>>().into_iter()
+    }
     #[test]
     fn explicit_source_identity_is_preserved_for_replay(){
         let options=parse(args(&["--bundle","bundle","--input","document.txt","--source-id","roundtrip"])).unwrap();

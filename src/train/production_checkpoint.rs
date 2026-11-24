@@ -178,38 +178,6 @@ fn write_training_state(temp: &Path, optimizer: &ModuleOptimizer, momentum: &Cir
     Ok(files)
 }
 
-/// The mean fact count C of the exhaustive training documents and their number: per document
-/// the distinct positive (subject entity, object entity, label) judgements with a label its
-/// schema targets, over every training record of an exhaustive source that fits the encoder (the
-/// documents training reads). The chain's stop weights start at the hazard 1/(1 + mean C), the
-/// maximum-likelihood constant hazard of a geometric count (plan §B4), for fresh and converted
-/// models alike.
-pub fn mean_exhaustive_facts(config:&RelationExtractorConfig,prepared_root:&Path,tokenizer:&dre_text::SentencePieceTokenizer)
-    ->Result<(f64,usize),String> {
-    use std::io::BufRead;
-    let labels=crate::schema_domain::native_label_indices(&config.ontology)?;
-    let no_relation=config.no_relation_label();
-    let (mut documents,mut facts)=(0usize,0usize);
-    for (path,source,_) in super::production_data::prepared_paths(prepared_root,"train")? {
-        if !super::production_loop::exhaustive_source(&source) {continue;}
-        let file=File::open(&path).map_err(|e|format!("{}: {e}",path.display()))?;
-        for line in std::io::BufReader::new(file).lines() {
-            let line=line.map_err(|e|format!("{}: {e}",path.display()))?;
-            if line.trim().is_empty() {continue;}
-            let record:crate::data::Record=serde_json::from_str(&line).map_err(|e|format!("{}: {e}",path.display()))?;
-            let Some(example)=super::production_data::prepare_example(record,tokenizer,&labels,config.encoder.max_tokens)? else {continue};
-            let mut distinct=std::collections::BTreeSet::new();
-            for gold in &example.gold {
-                if gold.label!=no_relation&&crate::schema_domain::relation_target(config,&example.output_schema,gold.label)? {
-                    distinct.insert((gold.subject,gold.object,gold.label));
-                }
-            }
-            documents+=1;facts+=distinct.len();
-        }
-    }
-    if documents==0 {return Err(format!("no exhaustive training documents under {}",prepared_root.display()));}
-    Ok((facts as f64/documents as f64,documents))
-}
 
 /// An inventory receipt records the actual live Adam pack, including intentionally
 /// unused neural parameters. It does not synthesize missing historical state.

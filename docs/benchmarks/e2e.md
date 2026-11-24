@@ -266,6 +266,21 @@ The historical disabled/enabled capture regressions compared terminal decisions,
 
 CPU implementation checks: evaluator tests24/24 passed; guidance diagnostics3/3 passed (including actual ndarray disabled/enabled terminal decision and posterior bit parity); span-study metrics/cohort tests5/5 passed; categorical energy capture bit-parity test1/1 passed. Local release `eval_modes` build passed. These CPU checks do not execute the encoder on a GPU; completed guarded GPU results and resource accounting are reported below.
 
+## H070: the registered cross-policy exception
+
+`compare_modes --h070 PINNED_COMPARISON.json --output RESULT.json` reads the six strict proposed-mode endpoint reports on CPU. It does not invoke either decoder or run a tier. The regular two-report command still rejects different query policies.
+
+The admission JSON has exactly these fields:
+
+- `cohort_sha256`, `trusted_inventory_sha256`: the frozen native216 ordered inventory digest and scoring manifest digest.
+- `deadline_ns_by_record`: positive integer ceiling in nanoseconds for every canonical hash, from the frozen cost profile. `trusted_count_by_record`: only the frozen trusted intersection, mapping each hash to its distinct reference count. Omission here means unknown, not zero.
+- `control`, `treatment`: each contains `evaluator_sha256`, `posterior_policy_sha256` and the **complete** `query_policy` object pinned from that arm. Control uses the original faithful-run-2 fixed-slot policy, not a treatment run with a disabled residual. Treatment specifies `canvas: "adaptive slot births from zero; local EMPTY"`, `max_slots` (operational limit) and `max_calls: 320` (registered comparison only).
+- `checkpoints`: three objects in +24, +48, +72 order, each with integer `offset` and `control`/`treatment` report paths relative to the admission JSON. The reader checks each report's actual `manifest.optimizer_steps` against 8064 plus its offset.
+
+Both pinned evaluators must report the actual cap, deadline map, ordered cohort, trust, elapsed extraction time, legal endpoint counters and explicit no-readout records in the same scoring schema. A pre-H070 aggregate-only historical report cannot be substituted. The historical cost calibration is not a quality arm. Evaluator/policy hashes, matched training, historical replay parity and physical resource limits must be established **before** the tier; the reader does not establish that provenance from quality measurements.
+
+The result separates package quality from the `q_theta`–`q0` comparison on the treatment's own prestates. It reports all five sources and the pooled result. Each paired bootstrap draw keeps a canonical document's repeated exposures, both endpoints, both arms and all three checkpoints together. It pools micro counts within a checkpoint and averages the three checkpoint estimates equally. Trusted no-readout rows contribute to exact-count denominators but not absolute-error denominators. A missing count subset or missing pressure evidence is never a zero score.
+
 ## Paired full-run F1 referee
 
 The CPU-only `compare_modes` command compares standard reports produced by the **same frozen evaluator**, using strict `proposed_entities` per-document counts:

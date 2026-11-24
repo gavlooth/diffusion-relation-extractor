@@ -16,17 +16,20 @@ struct Output {
     format: &'static str, model_sha256: String, evaluator_sha256: String, bundle_sha256: String,
     input_records_sha256: String, records: Vec<OutputRecord>,
 }
-struct Options { bundle: PathBuf, records: PathBuf, output: PathBuf }
+struct Options { bundle: PathBuf, records: PathBuf, output: PathBuf, max_slots:usize, max_calls:usize }
 fn parse() -> Result<Options,String> {
     let mut values = std::collections::BTreeMap::new();
     let mut args = env::args().skip(1);
     while let Some(key) = args.next() {
         let value = args.next().ok_or_else(|| format!("{key} needs a value"))?;
-        if !matches!(key.as_str(), "--bundle"|"--records"|"--output") { return Err(format!("unknown option {key}")); }
+        if !matches!(key.as_str(), "--bundle"|"--records"|"--output"|"--max-slots"|"--max-calls") { return Err(format!("unknown option {key}")); }
         if values.insert(key.clone(),value).is_some() { return Err(format!("duplicate option {key}")); }
     }
     let required=|key:&str|values.get(key).map(PathBuf::from).ok_or_else(||format!("{key} is required"));
-    Ok(Options{bundle:required("--bundle")?,records:required("--records")?,output:required("--output")?})
+    let limit=|key:&str|values.get(key).and_then(|s|s.parse::<usize>().ok()).filter(|&n|n>0)
+        .ok_or_else(||format!("{key} must specify a positive resource bound"));
+    Ok(Options{bundle:required("--bundle")?,records:required("--records")?,output:required("--output")?,
+        max_slots:limit("--max-slots")?,max_calls:limit("--max-calls")?})
 }
 fn resolved_leaf(path:&Path)->Result<PathBuf,String> {
     let absolute=if path.is_absolute(){path.to_owned()}else{env::current_dir().map_err(|e|e.to_string())?.join(path)};
@@ -97,7 +100,9 @@ fn execute(options:Options)->Result<(),String> {
     let mut records=Vec::with_capacity(parsed.len());
     for (index,(record,record_sha256)) in parsed.into_iter().enumerate() {
         let extraction=extractor.extract_mode_with_schema_and_relations(&record.id,record.text.as_bytes(),None,
-            ExtractionMode::ProposedEntities,None,&record.source,&relations)
+            ExtractionMode::ProposedEntities,None,&record.source,&relations,
+            diffusion_relation_extractor::extract::ExtractionRequest{source:&record.source,language:&record.language,
+                limits:diffusion_relation_extractor::extract::ExtractionLimits{max_slots:options.max_slots,max_calls:options.max_calls,deadline:None}})
             .map_err(|e|format!("{}/{}/{}: {e}",record.source,record.language,record.id))?;
         let tuples:Vec<Tuple>=extraction.output.relations.into_iter().map(|relation|Tuple{
             subject_span:relation.subject_span,predicate_id:relation.predicate_id,object_span:relation.object_span}).collect();
