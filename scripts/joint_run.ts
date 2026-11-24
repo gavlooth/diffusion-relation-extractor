@@ -32,7 +32,7 @@
 // Validation. A step's documents run in lock holds: one hold takes the documents in order while
 // their time limits fit in `hold_seconds`, at least one, so other jobs run between holds, not
 // between documents. Inside a hold each document is its own test process with its own timer, its
-// limit: its call ceiling (block_steps·⌈5Q/32⌉ calls, Q = the document's query slots) times its last
+// limit: its call ceiling (the operational `max_calls`) times its last
 // measured seconds per call, plus the setup, or `slot_seconds` if never measured (GNU timeout:
 // SIGTERM, SIGKILL 60 s later). The hold has a timer too, the sum of its documents' limits and
 // kill graces; the document it ends counts as timed out. A document counts only when its test passed (one test run) and printed the document's
@@ -43,7 +43,7 @@
 // requested document was measured. Once a step's summary exists its snapshot is deleted, except
 // the snapshots of every `full_every`-th piece and the latest two.
 //
-// The reverse process on fixed native-54 documents (R = 1, `block_steps` calls per block) through
+// The reverse process on fixed native-54 documents (R = 1, under `max_slots` and `max_calls`) through
 // the native54 GPU test of the pinned library test binary. Per document: exact −log P(labelled
 // facts) at temperature 1 at the first and the last call (per field kind on exhaustive documents),
 // the first and last call's judged-only counts, drawn count against the labelled count, calls and
@@ -79,7 +79,7 @@ type Settings = {
     slot_seconds: number;       // time of a document never measured
     setup_seconds: number;      // bundle load and cohort tokenisation per document
     hold_seconds: number;       // the most the documents' time limits in one lock hold add up to (one document may exceed it alone)
-    block_steps: number; trajectories: number;
+    max_slots: number; max_calls: number; trajectories: number;
     bootstrap_samples: number; bootstrap_seed: number;
   };
 };
@@ -339,7 +339,7 @@ type Nats = [number, number]; // [nats, the uniform guess's nats]
 type GoldCall = { call: number; log_probability: number | null; slot_scores: Nats | null;
   fields: { count: Nats; relation: Nats; subject: Nats; object: Nats; pair_coupling: number } | null };
 type Counts = [number, number, number]; // judged-only [tp, fp, missed]
-type Measurement = { index: number; id: string; record_sha256: string; calls: number; tokens: number; block_steps: number;
+type Measurement = { index: number; id: string; record_sha256: string; calls: number; tokens: number; max_calls: number;
   seconds_including_gold_diagnostics: number;
   steps: { step: number; counts: Counts; exhaustive_counts: Counts; drawn_facts: number }[];
   gold_likelihood: { labelled_facts: number; exhaustive: boolean; calls: GoldCall[] } };
@@ -364,10 +364,6 @@ const attemptsOf = (step: number): Attempt[] => {
   const path = join(validationDir(step), 'attempts.jsonl');
   return existsSync(path) ? jsonLines<Attempt>(path) : [];
 };
-// Query slots of a document of T tokens (TripletDenoiserConfig::query_count) and its call ceiling:
-// a block of 32 fields commits at its M-th call, Q slots of 5 fields each.
-const querySlots = (tokens: number) => { let q = 1; while (q < Math.max(256, Math.ceil(tokens / 2))) q *= 2; return q; };
-const callCeiling = (m: Measurement) => m.block_steps * Math.ceil(5 * querySlots(m.tokens) / 32);
 // A document's last measurement before `before`.
 function lastMeasurement(index: number, before: number) {
   const root = join(runDir, 'validation');
@@ -377,11 +373,11 @@ function lastMeasurement(index: number, before: number) {
   }
   return last && last.calls > 0 ? last : undefined;
 }
-// A document's time: its call ceiling at its last measured seconds per call, plus the setup.
+// A document's time: its call cap at its last measured seconds per call, plus the setup.
 function slotSeconds(index: number, before: number) {
   const last = lastMeasurement(index, before);
   if (!last) return settings.validation.slot_seconds;
-  return Math.ceil(settings.validation.setup_seconds + callCeiling(last) * last.seconds_including_gold_diagnostics / last.calls);
+  return Math.ceil(settings.validation.setup_seconds + last.max_calls * last.seconds_including_gold_diagnostics / last.calls);
 }
 const quote = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
 
@@ -392,7 +388,7 @@ async function validate(step: number, indices: number[]) {
   const dir = validationDir(step);
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, 'requested.json'), JSON.stringify(indices));
-  const { block_steps, trajectories } = settings.validation;
+  const { max_slots, max_calls, trajectories } = settings.validation;
   for (;;) {
     const measured = new Set(slotMeasurements(step).map(m => m.index));
     const pending = indices.filter(index => !measured.has(index) && attemptsOf(step).filter(a => a.index === index).length < 2);
@@ -429,7 +425,8 @@ async function validate(step: number, indices: number[]) {
     const { code: holdCode, stopped, timedOut: holdTimedOut, seconds, lockWaitSeconds } = await underLock(['sh', '-c', script], {
       ...GPU_ENV, RUST_MIN_STACK: '16777216', RUST_BACKTRACE: '1', DRE_TEST_GPU: '1', DRE_COMPONENT_PROFILE: '1',
       DRE_INTEGRATION_BUNDLE: bundle, DRE_INTEGRATION_OPTIONS: settings.options,
-      DRE_NATIVE54_TRAJECTORIES: String(trajectories), DRE_NATIVE54_BLOCK_STEPS: String(block_steps) }, join(dir, 'holds.log'), holdLimit);
+      DRE_NATIVE54_TRAJECTORIES: String(trajectories), DRE_MAX_SLOTS: String(max_slots), DRE_MAX_CALLS: String(max_calls) },
+      join(dir, 'holds.log'), holdLimit);
     log({ kind: 'validation_hold_done', step, documents: hold, stopped, timed_out: holdTimedOut, seconds, lock_wait_seconds: lockWaitSeconds });
     for (const { index, slot, limit, logPath, from, started, codePath } of slots) {
       if (!existsSync(codePath)) {

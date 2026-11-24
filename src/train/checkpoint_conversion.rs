@@ -85,7 +85,6 @@ fn write_pack(path: &Path, tensors: Vec<Tensor>, metadata: BTreeMap<String,Strin
     for (key,value) in scalars { writer = writer.with_scalar(&key,value); }
     writer.write_to_file(path).map_err(weights_error)
 }
-fn shape_is(tensor: &Tensor, shape: &[usize]) -> bool { tensor.shape.iter().copied().eq(shape.iter().copied()) }
 fn float_dtype(dtype: DType) -> bool { matches!(dtype, DType::F32 | DType::F16 | DType::BF16) }
 fn parameter_map(tensors: &[Tensor]) -> Result<BTreeMap<u64, &Tensor>, BundleError> {
     let mut names = BTreeSet::new();

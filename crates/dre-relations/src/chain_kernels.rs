@@ -19,12 +19,6 @@ pub(crate) fn finite_shift<const D: usize>(shift: Tensor<D>) -> Tensor<D> {
     shift.mask_fill(infinite, 0.0)
 }
 
-/// log(eᵃ + eᵇ), exact at −∞ on either or both sides.
-pub(crate) fn log_add<const D: usize>(a: Tensor<D>, b: Tensor<D>) -> Tensor<D> {
-    let shift = finite_shift(a.clone().max_pair(b.clone()));
-    safe_log((a - shift.clone()).exp() + (b - shift.clone()).exp()) + shift
-}
-
 /// log Σ_v exp(a[d,q,v] + b[d,v,z]) by a shifted matrix product, `[D,Q,S]`.
 /// Exact for any shift; the shifts are the row maxima of each side.
 pub(crate) fn log_product(a: Tensor<3>, b: Tensor<3>) -> Tensor<3> {
@@ -674,11 +668,9 @@ pub(crate) struct EndpointComplementDerivatives {pub entries:Vec<(usize,usize,Ve
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Differentiate { pub flows: bool, pub classes: [usize; 5] }
 
-/// The backward sweep's products: without derivatives, β per position (`beta[i][f]` after
-/// field f's leaf, its own leaf excluded; for a program slot whose rows are its documents,
-/// `beta[i][k]` after segment k), and the derivatives when asked.
+/// The backward sweep's products: the adjoint entering each slot's EMPTY branch, and the
+/// derivatives when asked.
 pub(crate) struct Backward {
-    pub beta: Vec<Vec<(Tensor<2>, Tensor<1>)>>,
     pub derivatives: Option<Derivatives>,
     pub empty_beta:Vec<(Tensor<2>,Tensor<1>)>,
 }
@@ -761,16 +753,15 @@ impl Sweep<'_> {
     }
 }
 
-/// Adjoint through one program slot from its outputs back to its input messages, and the
-/// adjoint at each segment's output (its rows after the segment's last leaf). With `sweep` the
-/// slot's forward messages are recomputed from `input` and its derivatives formed.
+/// Adjoint through one program slot from its outputs back to its input messages. With `sweep`
+/// the slot's forward messages are recomputed from `input` and its derivatives formed.
 #[allow(clippy::too_many_arguments)]
 fn program_adjoint(mut sweep: Option<&mut Sweep>, slot: usize, program: &SlotProgram, input: &(Tensor<2>, Tensor<1>), gated: &Gated,
-    b: Tensor<2>, s: Tensor<1>) -> ((Tensor<2>, Tensor<1>), Vec<(Tensor<2>, Tensor<1>)>) {
+    b: Tensor<2>, s: Tensor<1>) -> (Tensor<2>, Tensor<1>) {
     let device = b.device();
     let states = b.dims()[1];
     let documents = gated.documents();
-    if program.sources.is_empty() { return (nothing(documents, states, &device), Vec::new()); }
+    if program.sources.is_empty() { return nothing(documents, states, &device); }
     let rows = program.sources.len();
     let tape = sweep.is_some().then(|| {
         let mut tape = Vec::new();
@@ -781,9 +772,7 @@ fn program_adjoint(mut sweep: Option<&mut Sweep>, slot: usize, program: &SlotPro
     let row_owners = index(&program.gates);
     let row_layout = Layout::new(&program.gates, documents, &device);
     let (mut b, mut s) = combine_signed(b, s, &target_links(program, &device).transposed(rows));
-    let mut outputs = Vec::new();
     for k in (0..3).rev() {
-        outputs.push((b.clone(), s.clone()));
         let segment = &program.segments[k];
         let segment_tape = tape.as_ref().map(|tape| &tape[k]);
         if segment.owners.is_empty() {
@@ -825,9 +814,8 @@ fn program_adjoint(mut sweep: Option<&mut Sweep>, slot: usize, program: &SlotPro
             };
         }
     }
-    outputs.reverse();
     let links: Vec<(usize, usize, f32)> = program.sources.iter().enumerate().map(|(row, &source)| (row, source, 1.0)).collect();
-    (combine_signed(b, s, &Links::new(&links, documents, &device)), outputs)
+    combine_signed(b, s, &Links::new(&links, documents, &device))
 }
 
 impl Sweep<'_> {
@@ -906,14 +894,13 @@ impl Sweep<'_> {
 /// β messages run from the last boundary to the start; a program slot's adjoint is the
 /// transpose of its program (signs carried, `combine` reversed). With `differentiate` the
 /// sweep recomputes a program slot's forward messages from the slot's input and forms the
-/// derivatives of log Z in every input (and the per-document ω flows when asked); without it
-/// the sweep keeps β per position (`Backward::beta`).
+/// derivatives of log Z in every input (and the per-document ω flows when asked).
 pub(crate) fn backward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &Transfer, forward: &Forward,
     differentiate: Option<Differentiate>) -> Backward {
     let (documents, slots) = inputs.dims();
     let states = transfer.states;
     let device = inputs.gates.device();
-    if slots==0 {return Backward {beta:Vec::new(),empty_beta:Vec::new(),derivatives:differentiate.map(|d|Derivatives {
+    if slots==0 {return Backward {empty_beta:Vec::new(),derivatives:differentiate.map(|d|Derivatives {
         leaves:std::array::from_fn(|_|Tensor::zeros([documents,0,states],&device)),values:Default::default(),complements:Default::default(),
         endpoint_values:Default::default(),endpoint_complements:Default::default(),gates:Tensor::zeros(inputs.gates.dims(),&device),
         initial_gates:Tensor::zeros([documents,states],&device),empty:Tensor::zeros([documents,0,states],&device),
@@ -921,7 +908,6 @@ pub(crate) fn backward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &T
     })};}
     let gated = slot_transfers(inputs, transfer);
     let own = Layout::own(documents);
-    let mut beta = Vec::new();
     let mut empty_beta=Vec::new();
     let mut sweep = differentiate.map(|Differentiate { flows, classes }| Sweep {
         transfer, log_z: forward.log_evidence.clone(), documents, flows, classes, slots, products: None, normaliser: None,
@@ -941,21 +927,15 @@ pub(crate) fn backward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &T
         }
         let padding=inputs.padding(slot);
         let (mut b,mut s)=(output_b.clone().mask_fill(padding.clone().expand([documents,states]),0.0),output_s.clone());
-        let mut positions = Vec::new();
         if let Some(program) = &inputs.programs[slot] {
             let input = if slot > 0 {
                 let entry = &forward.entry[slot];
                 renormalise(current.forward(entry.0.clone(), &own), entry.1.clone())
             } else { forward.entry[0].clone() };
-            let outputs;
-            ((b, s), outputs) = program_adjoint(sweep.as_mut(), slot, program, &input, &current, b, s);
-            if sweep.is_none() && program.rows_are_documents() {
-                positions = outputs;
-            }
+            (b, s) = program_adjoint(sweep.as_mut(), slot, program, &input, &current, b, s);
         } else {
             let alpha = &forward.alpha[slot];
             for field in (0..5).rev() {
-                if sweep.is_none() { positions.push((b.clone(), s.clone())); }
                 let leaf = inputs.leaf(slot, field);
                 if let Some(sweep) = sweep.as_mut() {
                     let after = weigh(alpha[field].0.clone(), alpha[field].1.clone(), leaf.clone());
@@ -973,9 +953,7 @@ pub(crate) fn backward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &T
                     };
                 }
             }
-            positions.reverse();
         }
-        beta.push(positions);
         (b,s)=add_messages((b,s),weigh_signed(output_b.clone(),output_s.clone(),inputs.empty(slot)));
         if slot > 0 {
             (b, s) = match sweep.as_mut() {
@@ -989,7 +967,6 @@ pub(crate) fn backward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &T
         }
         if let Some(sweep) = sweep.as_mut() { sweep.close(inputs.gate(slot), states, &device); }
     }
-    beta.reverse();
     empty_beta.reverse();
     let derivatives = sweep.map(|mut sweep| {
         let reverse = |mut list: Vec<Tensor<2>>| { list.reverse(); list };
@@ -1015,5 +992,5 @@ pub(crate) fn backward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &T
             gates: Tensor::<3>::stack::<4>(gates, 1), initial_gates, empty, flows,
         }
     });
-    Backward { beta, derivatives,empty_beta }
+    Backward { derivatives,empty_beta }
 }

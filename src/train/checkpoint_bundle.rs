@@ -125,8 +125,6 @@ pub(crate) fn ablation_switches(config: &RelationExtractorConfig) -> BTreeMap<St
         ("local_attention_radius".into(), dre_attention::LOCAL_ATTENTION_RADIUS.to_string()),
         ("triplet_denoiser".to_string(), serde_json::to_string(&config.denoiser)
             .expect("triplet denoiser configuration serializes")),
-        ("query_policy".into(), "max_256_ceil_tokens_over_2_next_power_of_two_v1".into()),
-        ("reverse_transitions".into(), dre_relations::triplet_head::TRIPLET_STEPS.to_string()),
         ("state_policy".into(), config.state_policy.clone()),
         ("forward_policy".into(), config.forward_policy.clone()),
         ("reverse_policy".into(), config.reverse_policy.clone()),
@@ -600,8 +598,8 @@ mod triplet_identity_tests {
         assert_eq!(switches["forward_policy"], crate::config::FORWARD_POLICY);
         assert_eq!(switches["reverse_policy"], crate::config::REVERSE_POLICY);
         assert_eq!(switches["completion_policy"], crate::config::COMPLETION_POLICY);
-        assert_eq!(switches["reverse_transitions"], "12");
         for retired in ["feedback_policy", "refinement_steps", "joint_samples", "feedback_candidates", "noise_schedule", "precision", "pack_documents",
+            "query_policy", "reverse_transitions",
             "packed_row_tokens", "proposal_seed_policy", "inference_proposal_seed_policy",
             "time_policy", "gaussian_noise", "grid_family", "grid_solver", "grid_solver_hash", "relation_grid_hash",
             "output_total_draws", "output_draws_per_call", "matching_proposal_draws", "document_states"] {

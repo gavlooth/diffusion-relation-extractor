@@ -17,7 +17,7 @@ fn complete_event_hungarian_keeps_inventory_and_reports_overflow(){
 }
 #[test]
 fn indexed_rng_uses_only_stable_logical_identities_and_is_strictly_below_one(){
-    for step in 0..crate::triplet_head::TRIPLET_STEPS{for slot in 0..256{for channel in 0..32{let u=indexed_uniform(17,91,step,slot,4,channel);assert!((0.0..1.0).contains(&u));assert_eq!(u,indexed_uniform(17,91,step,slot,4,channel));}}}
+    for step in 0..12{for slot in 0..256{for channel in 0..32{let u=indexed_uniform(17,91,step,slot,4,channel);assert!((0.0..1.0).contains(&u));assert_eq!(u,indexed_uniform(17,91,step,slot,4,channel));}}}
     let original=[indexed_uniform(17,91,2,4,0,3),indexed_uniform(17,91,2,9,0,3)];
     let permuted=[indexed_uniform(17,91,2,9,0,3),indexed_uniform(17,91,2,4,0,3)];assert_eq!(permuted,[original[1],original[0]]);
 }

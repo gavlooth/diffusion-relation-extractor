@@ -3,6 +3,7 @@ use super::*;
 use dre_relations::chain_circuit::{ByteConditionals,ChainCircuitConfig,HeadOutputs};
 use dre_relations::pointer::SourcePointerDocument;
 use dre_relations::triplet_head::MissingCountDistribution;
+use dre_relations::slot_born::OpeningKind;
 
 #[allow(deprecated)]
 fn frame(slots:usize)->(SlotFrame,Device){

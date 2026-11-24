@@ -39,7 +39,8 @@ impl SizeJoint {
     pub(super) fn column(&self,fact:usize,size:usize)->f64 {
         self.joint[fact].iter().enumerate().skip(1).map(|(s,p)|p/(s+size) as f64).sum()
     }
-    /// E[F1(h)] of an arbitrary output h (distinct indices).
+    /// E[F1(h)] of an arbitrary output h (distinct indices); the tests' check of the decision.
+    #[cfg(test)]
     pub(super) fn expected_f1(&self,output:&[usize])->f64 {
         if output.is_empty() {return self.empty;}
         2.0*output.iter().map(|&fact|self.column(fact,output.len())).sum::<f64>()

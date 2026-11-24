@@ -34,12 +34,19 @@ pub const PROPOSAL_RNG_POLICY:&str="document_occurrence_slot_birth_tau_newborn_f
 /// The output is each trajectory's final committed document, pooled over trajectories, with the
 /// set chosen by the exact expected-F1 maximiser from those samples (plan §A4, decision 10).
 pub const CANDIDATE_SELECTION_POLICY:&str="final_committed_documents_pooled_over_trajectories_exact_expected_f1_maximiser_v9";
-/// S1's top-3 soft mask (decision 17; S1 App. C.3, C.8), λ from the full marginal's entropy.
-pub const STATE_POLICY:&str="canonical_raw_boundary_none_revealed_or_s1_top3_soft_mask_v3";
-pub const FORWARD_POLICY:&str="independent_field_masking_continuous_t_v3";
-pub const REVERSE_POLICY:&str="chain_joint_draw_fixed_completed_blocks_active_block_confidence_and_held_row_leave_one_out_ranking_schedule_width_delta_below_threshold_commits_v4";
-pub const COMPLETION_POLICY:&str="exact_subsequence_posterior_alignment_and_alternatives_v3";
-pub const REPORT_POLICY:&str="first_call_draws_beside_final_documents_gold_subsequence_nll_v3";
+/// S1's soft mask over the full legal support (soft_diffusion.md task adaptations; S0 §6.3), λ
+/// from the full marginal's entropy. Every slot-born identity below names the current mechanism.
+pub const STATE_POLICY:&str="slot_born_canonical_raw_boundary_none_revealed_or_full_support_soft_mask_v1";
+/// Nested whole-fact deletion at level t, then independent masking of a survivor's fields.
+pub const FORWARD_POLICY:&str="slot_born_nested_fact_deletion_then_field_masking_continuous_t_v1";
+/// Count-law openings on a decreasing level, one normalized joint draw over the materialized
+/// slots with local revisable EMPTY, held-row leave-one-out re-masking and δ below threshold.
+pub const REVERSE_POLICY:&str="slot_born_count_law_openings_local_empty_joint_draw_held_row_remask_delta_threshold_v1";
+/// Gold facts placed on slots by one-to-one matching after the opening decision.
+pub const COMPLETION_POLICY:&str="slot_born_one_to_one_alias_matching_after_opening_v1";
+pub const REPORT_POLICY:&str="slot_born_first_settled_terminal_readouts_fixed_and_rematched_gold_log_p_v1";
+/// How a document's slots come to exist, written into bundle manifests.
+pub const SOURCE_QUERY_FORMULA:&str="h070_learned_births_under_explicit_operational_limits";
 pub const SELECTION_POLICY:&str="soft_masked_diffusion_native_validation_micro_f1_v3";
 /// Fixed execution policy, not a runtime window-size option.
 pub const LOCAL_ATTENTION_POLICY:&str="all_local_attention_fixed_radius24_v1";
@@ -152,10 +159,6 @@ pub struct GuidanceConfig {
     /// Decoding temperature γ on the potentials only (S2 §5, B.5: 0.1 at intermediate budgets,
     /// 4 and 8 tokens per step), until the validation sweep over {0.05, 0.1, 0.3, 0.5} sets it.
     #[config(default = 0.1)]pub decoding_temperature:f64,
-    /// Calls per 32-position decoding block, S2 Algorithm 3's step cap M: S2's budgets of 2, 4,
-    /// 8, 16 tokens per step are 16, 8, 4, 2 calls per block. Default: 4 tokens per step, the
-    /// intermediate budget at which B.5 prefers γ = 0.1.
-    #[config(default = 8)]pub block_steps:usize,
     /// Dependence threshold τ of S2 Algorithm 3 (Eq. (12), §5): candidates with δ_i < τ commit,
     /// else the one of lowest δ. S2 does not report τ for its Pareto operating points (A.3.4
     /// Table 12 gives only the candidate width; its row for 4 tokens per step is "NFE 154.2,
@@ -282,7 +285,6 @@ impl RelationExtractorConfig {
             return Err(ConfigError::Train("final learning rate fraction must be finite and in [0,1]".into()));
         }
         if self.guidance.readout_trajectories==0{return Err(ConfigError::Train("the readout needs at least one trajectory".into()));}
-        if self.guidance.block_steps==0{return Err(ConfigError::Train("a decoding block needs at least one call".into()));}
         if !self.guidance.decoding_temperature.is_finite()||self.guidance.decoding_temperature<=0.0 {
             return Err(ConfigError::Train("decoding temperature must be finite and positive".into()));
         }

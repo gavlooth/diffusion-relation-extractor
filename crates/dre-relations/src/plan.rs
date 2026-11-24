@@ -38,37 +38,8 @@ impl Entity {pub fn provided(mentions:Vec<TokenSpan>)->Self{Self{mentions,entity
 impl fmt::Display for PlanError {fn fmt(&self,f:&mut fmt::Formatter<'_>)->fmt::Result{write!(f,"invalid tuple slot plan: {self:?}")}}
 impl std::error::Error for PlanError {}
 pub fn query_axis_bucket(queries:usize)->usize{if queries==0{0}else{queries.max(64).checked_next_power_of_two().expect("query axis fits usize")}}
-/// S2's decoding block: 32 chain positions (Table 4 "Block 32" for LLaDA-1.0, LLaDA-2.0, Dream;
-/// A.3.2 Table 11 and A.3.4 Table 12 "block length 32"). The canvas grows by whole blocks (H054).
-pub const BLOCK_POSITIONS:usize=32;
-/// How a document's computed chain ends (H054). `Cap`: the document has its full capacity
-/// (`query_count` slots) and the stop is forced at the last boundary. `Open { edge }`: the canvas
-/// holds chain positions `0..edge` (slot·5 + field), a whole number of blocks inside the cap; the
-/// last computed slot's positions from `edge` on are unobserved (no evidence, no soft evidence),
-/// and the mass alive at the last boundary is the outcome "the list continues past the canvas",
-/// never a stop.
-#[derive(Debug,Clone,Copy,PartialEq,Eq,Hash)]
-pub enum CanvasEnd {Cap,Open{edge:usize}}
-impl CanvasEnd {
-    /// The canvas of `blocks` blocks of `block` positions for a document of `cap` slots: its slot
-    /// count ⌈edge / 5⌉ and its end; at or past the cap the cap itself.
-    pub fn canvas(blocks:usize,block:usize,cap:usize)->(usize,CanvasEnd){
-        assert!(blocks>0&&block>0&&cap>0,"a canvas holds at least one block of a document with slots");
-        let edge=blocks*block;let fields=crate::chain_circuit::CHAIN_FIELDS;
-        if edge>=cap*fields{(cap,CanvasEnd::Cap)}else{(edge.div_ceil(fields),CanvasEnd::Open{edge})}
-    }
-    /// The fewest blocks holding chain position slot·5, the relation field of slot `slot` (the
-    /// training canvas: `slot` is the one after the drawn placement, an exhaustive document's END).
-    pub fn holding(slot:usize,block:usize,cap:usize)->(usize,CanvasEnd){
-        Self::canvas((slot*crate::chain_circuit::CHAIN_FIELDS+1).div_ceil(block),block,cap)
-    }
-    /// Blocks of `block` positions that hold `cap` slots: 40 for 256 slots of 32-position blocks.
-    pub fn cap_blocks(block:usize,cap:usize)->usize{(cap*crate::chain_circuit::CHAIN_FIELDS).div_ceil(block)}
-    /// Whether chain position slot·5 + field lies on the canvas.
-    pub fn holds(self,slot:usize,field:usize)->bool{match self{CanvasEnd::Cap=>true,CanvasEnd::Open{edge}=>slot*crate::chain_circuit::CHAIN_FIELDS+field<edge}}
-}
 #[derive(Debug,Clone)]
-pub struct SlotPlan {batch:usize,tokens:usize,slots_per_row:usize,rows:Vec<Vec<Slot>>,document_ranges:Vec<Vec<(usize,usize)>>,ends:Vec<Vec<CanvasEnd>>}
+pub struct SlotPlan {batch:usize,tokens:usize,slots_per_row:usize,rows:Vec<Vec<Slot>>,document_ranges:Vec<Vec<(usize,usize)>>}
 impl SlotPlan {
     pub fn queries(layout:&DocumentLayout,counts:&[Vec<usize>])->Result<Self,PlanError>{
         Self::logical(layout,&counts.iter().map(|row|row.iter().map(|&count|(0..count).collect()).collect()).collect::<Vec<Vec<Vec<usize>>>>())
@@ -87,16 +58,9 @@ impl SlotPlan {
                 row_ranges.push((position,position+tokens-1));position+=tokens;slots.extend(ids.iter().map(|&logical_id|Slot{row,document,logical_id}));
             }rows.push(slots);ranges.push(row_ranges);
         }
-        let ends=ranges.iter().map(|row:&Vec<(usize,usize)>|vec![CanvasEnd::Cap;row.len()]).collect();
-        Ok(Self{batch:layout.batch(),tokens:layout.tokens(),slots_per_row:rows.iter().map(Vec::len).max().unwrap_or(0),rows,document_ranges:ranges,ends})
+        Ok(Self{batch:layout.batch(),tokens:layout.tokens(),slots_per_row:rows.iter().map(Vec::len).max().unwrap_or(0),rows,document_ranges:ranges})
     }
     pub fn with_slot_padding(mut self,slots:usize)->Self{assert!(slots>=self.slots_per_row,"padding cannot remove tuple capacity");self.slots_per_row=slots;self}
-    /// Every document's canvas end per row (H054); a plan starts with every document at its cap.
-    pub fn with_canvas_ends(mut self,ends:Vec<Vec<CanvasEnd>>)->Self{
-        assert!(ends.len()==self.batch&&ends.iter().zip(&self.document_ranges).all(|(e,r)|e.len()==r.len()),"one canvas end per document");
-        self.ends=ends;self
-    }
-    pub fn canvas_end(&self,row:usize,document:usize)->CanvasEnd{self.ends[row][document]}
     /// Physically reorder complete logical records; IDs and their keyed RNG do not change.
     pub fn permute_slots(&self,permutations:&[Vec<usize>])->Result<Self,String>{
         if permutations.len()!=self.batch{return Err("slot permutation row count differs".into());}

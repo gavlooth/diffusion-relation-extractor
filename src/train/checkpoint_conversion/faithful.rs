@@ -237,7 +237,7 @@ fn convert_stored(source:&Path,target:&Path,seed:u64)->Result<Value,BundleError>
     let mut manifest=original.clone();
     manifest.files.retain(|file|file.file!=STORED_COUNT_NETWORK_FILE);
     manifest.ablation_switches=ablation_switches(&config);
-    for (key,value) in [("source_query_formula","h070_learned_births_under_explicit_operational_limits"),("selection_metric",crate::config::SELECTION_POLICY),
+    for (key,value) in [("source_query_formula",crate::config::SOURCE_QUERY_FORMULA),("selection_metric",crate::config::SELECTION_POLICY),
         ("selection_local_attention_policy",crate::config::LOCAL_ATTENTION_POLICY),("faithful_conversion",FAITHFUL_CONVERSION_FORMAT)] {
         manifest.ablation_switches.insert(key.into(),value.into());
     }
@@ -445,6 +445,10 @@ fn convert_chain(source:&Path,target:&Path,options:&super::super::production_loo
     write_json(&temporary.0.join(FAITHFUL_CONVERSION_FILE),&report)?;
     let mut manifest=original.clone();manifest.ablation_switches=ablation_switches(&config);
     manifest.ablation_switches.insert("faithful_conversion".into(),"dre-h070-native-chain-conversion-1".into());
+    manifest.ablation_switches.insert("source_query_formula".into(),crate::config::SOURCE_QUERY_FORMULA.into());
+    for (key,limit) in [("max_slots",options.slot_limit()),("max_calls",options.call_limit())] {
+        manifest.ablation_switches.insert(key.into(),limit.map_err(invalid)?.to_string());
+    }
     update_files(&temporary.0,&mut manifest,&[CONFIG_FILE,WEIGHTS_FILE,OPTIMIZER_FILE,OPTIMIZER_INVENTORY_FILE,RESUME_FILE,CIRCUIT_MOMENTUM_FILE,FAITHFUL_CONVERSION_FILE])?;
     write_json(&temporary.0.join(MANIFEST_FILE),&manifest)?;unchanged(source,original,source_hash)?;
     closed_bundle(&temporary.0)?;super::super::checkpoint_bundle::verified_training_resume(&temporary.0,&manifest)?;

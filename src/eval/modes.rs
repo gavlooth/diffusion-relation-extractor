@@ -756,6 +756,8 @@ pub fn write_report(path:&Path,report:&Value)->Result<(),String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// Calls of the fixture extractions; a test choice, not a model quantity.
+    const FIXTURE_CALLS:usize=12;
     #[cfg(feature="cuda")]
     #[test]
     #[ignore="requires managed CUDA, explicit real bundle and saved production options"]
@@ -838,7 +840,7 @@ mod tests {
 
     /// Every call checked and counted, an empty first-call readout and `last` as the final one.
     fn twelve_calls(extraction:&mut Extraction,last:crate::extract::StepReadout) {
-        let calls=dre_relations::triplet_head::TRIPLET_STEPS;
+        let calls=FIXTURE_CALLS;
         extraction.step_checks=(1..=calls).map(|step|crate::extract::StepCheck{step,source_unchanged:true,input_ids_unchanged:true}).collect();
         extraction.refinement=crate::extract::RefinementDiagnostics{documents:1,
             steps:(1..=calls).map(|step|crate::extract::StepStatistics{step,..Default::default()}).collect()};
@@ -979,7 +981,7 @@ mod tests {
         assert_eq!([counts.tp,counts.fp,counts.fn_],expected);
         assert_eq!((counts.emitted_positive_slots,counts.unscored_positive_slots),(3,unscored));
         assert_eq!(extraction_counts(example,extraction,config),expected);
-        assert_eq!(final_counts(example,extraction,config),(dre_relations::triplet_head::TRIPLET_STEPS,expected));
+        assert_eq!(final_counts(example,extraction,config),(FIXTURE_CALLS,expected));
         let mut provided=extraction.clone();provided.mode=ExtractionMode::ProvidedEntities;
         assert_eq!(extraction_counts(example,&provided,config),expected);
         let (variants,_)=super::super::boundaries::diagnostics(example,extraction,config);
@@ -1017,16 +1019,18 @@ mod tests {
             extraction.step_readouts[1].predictions.remove(0);
             let expected=[0,0,u64::from(votes>=2)];
             assert_eq!(extraction_counts(&example,&extraction,&config),expected);
-            assert_eq!(final_counts(&example,&extraction,&config),(dre_relations::triplet_head::TRIPLET_STEPS,expected));
+            assert_eq!(final_counts(&example,&extraction,&config),(FIXTURE_CALLS,expected));
         }
     }
 
     #[test]
     fn source_label_scores_preserve_partial_silver_klue_and_exhaustive_redocred_cpu(){
+        // A source name never grants trust: the exhaustive Re-DocRED case carries its trusted list.
         for (source,expected,unscored) in [
             ("redfm",[1,0,0],2),("sredfm",[1,0,0],2),("klue",[1,1,0],1),("redocred",[1,2,0],0),
         ]{
-            let (example,extraction,config)=rated_fixture(source,3);
+            let (mut example,extraction,config)=rated_fixture(source,3);
+            if source=="redocred" {example.trusted_facts=Some(reference_facts(&example,&config).into_iter().collect());}
             assert_rated_scores(&example,&extraction,&config,expected,unscored);
         }
         let (example,extraction,config)=rated_fixture("klue",0);
@@ -1065,7 +1069,7 @@ mod tests {
     }
     #[test]
     fn aggregate_steps_preserve_sparse_actual_materialization_steps(){
-        let final_step=dre_relations::triplet_head::TRIPLET_STEPS;
+        let final_step=FIXTURE_CALLS;
         let long=step_document("long",Counts{tp:8,fp:2,fn_:2,..Default::default()},
             vec![(2,[4,0,6]),(final_step,[8,2,2])]);
         let short=step_document("short",Counts{tp:3,fp:4,fn_:3,..Default::default()},
@@ -1079,7 +1083,7 @@ mod tests {
     }
     #[test]
     fn aggregate_steps_never_impute_an_unobserved_final_call(){
-        let final_step=dre_relations::triplet_head::TRIPLET_STEPS;
+        let final_step=FIXTURE_CALLS;
         let stopped=step_document("stopped",Counts{tp:2,fp:1,fn_:5,..Default::default()},Vec::new());
         let live=step_document("live",Counts{tp:1,fn_:1,..Default::default()},vec![(final_step,[1,0,1])]);
         let report=aggregate(&[&stopped,&live],0,17,None);
@@ -1230,7 +1234,7 @@ mod tests {
         assert_eq!(selected.selected_counts,[1,0,0],"marginal argmax cannot replace the selected tuple label");
         assert_eq!((selected.total_queries,selected.selected_candidates,selected.unscored_candidates),(4,1,0));
         assert_eq!(selected.fact_probabilities,vec![0.25],"probability diagnostics contain only the actual selected candidate");
-        let calls=dre_relations::triplet_head::TRIPLET_STEPS;
+        let calls=FIXTURE_CALLS;
         let last=crate::extract::StepReadout{step:calls,
             completed_ms:0.,predictions:extraction.slots.iter().map(|s|[s.subject_entity_id.clone(),s.predicate_id.clone(),s.object_entity_id.clone()]).collect(),
             facts:extraction.slots.iter().map(|slot|crate::extract::StepFact{query:0,subject_span:Some(slot.subject_span),

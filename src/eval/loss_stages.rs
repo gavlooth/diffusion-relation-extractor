@@ -185,7 +185,6 @@ pub(super) fn report(documents:&[LossDocument])->Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dre_relations::triplet_head::TRIPLET_STEPS;
     use crate::extract::{ExtractionDiagnostics,OutputDiagnostics,RetainedCandidateDiagnostics,RetainedFactDiagnostic};
     use crate::train::production_loop::gold_likelihood::GoldCall;
 
@@ -250,7 +249,7 @@ mod tests {
 
         let call=|call:usize,log_p:f64|GoldCall{call,fixed_log_p_sum:log_p,fixed_assigned:1,..GoldCall::default()};
         let likelihood=DocumentGoldLikelihood{elapsed_ms:0.,labelled_facts:1,exhaustive:false,settled_calls:Vec::new(),
-            calls:vec![call(1,-3.0),call(TRIPLET_STEPS,-1.0)]};
+            calls:vec![call(1,-3.0),call(12,-1.0)]};
         let half=DocumentGoldLikelihood{calls:vec![call(1,-2.0)],..likelihood.clone()};
         let unmeasured=LossDocument::from_extraction(&example,&extraction(vec![fact(0,[0,5],1,[10,13],0.4)],vec![false]),&config,None);
         let measured=LossDocument::from_extraction(&example,&extraction(vec![fact(0,[0,5],1,[10,13],0.4)],vec![false]),&config,Some(likelihood));

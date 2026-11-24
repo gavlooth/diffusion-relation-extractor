@@ -157,21 +157,13 @@ pub(crate) struct JointObjective {
     pub circuit_flows:Option<crate::train::production_circuit_optimizer::UpdateFlows>,
     pub tokens:usize,pub slots:usize,pub byte_classes:usize,
     pub timing:dre_core::profile::PhaseMeasurement,pub denoising_wall_seconds:f64,
-    #[cfg(test)]
-    pub source_adjoints:Option<[Tensor<3>;2]>,
-    #[cfg(test)]
-    pub relation_adjoint:Option<Tensor<2>>,
 }
 impl JointObjective {
     pub(super) fn zero(device:&Device,tokens:usize)->Self {
         Self {total:Tensor::zeros([1],device),
             denoising_metrics:Tensor::zeros([JOINT_METRIC_WIDTH],device),
             gradients:None,circuit_flows:None,tokens,slots:0,byte_classes:0,
-            timing:Default::default(),denoising_wall_seconds:0.0,
-            #[cfg(test)]
-            source_adjoints:None,
-            #[cfg(test)]
-            relation_adjoint:None}
+            timing:Default::default(),denoising_wall_seconds:0.0}
     }
 }
 pub(crate) fn triplet_plans(examples:&[ProductionExample],limits:&MicrobatchLimits,max_slots:usize)->Result<Vec<PlannedMicrobatch>,String> {

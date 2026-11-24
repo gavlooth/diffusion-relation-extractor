@@ -15,7 +15,7 @@ use dre_relations::field_state::{FieldReference,MaskedState};
 use dre_relations::relation_domains::RelationDomains;
 use dre_relations::pointer::PointerEndpoint;
 use dre_relations::triplet_head::{CountPriorInput,TripletStep};
-use dre_relations::slot_born::{MissingCountLaw,OpeningKind,SlotBirthPlan,opening_decision,slot_birth_plan};
+use dre_relations::slot_born::{MissingCountLaw,SlotBirthPlan,opening_decision,slot_birth_plan};
 use dre_relations::same_entity::{LinkMention,PreparedLinkMentions};
 use dre_text::{ByteSpan,ExtractionOutput,Ontology,SentencePieceTokenizer,SourceText};
 use dre_text::source::sha256;

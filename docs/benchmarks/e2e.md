@@ -33,14 +33,7 @@ Validation remains the default (`--split validation`). The explicit `--split tes
 - The frozen native-216 referee has **216 rows but213 unique canonical record hashes**: SREDFM/en IDs `58016323`, `1769247`, and `20769600` each occur twice. These historical rows/order and cohort SHA256 `ab2f3dff7d5194e6399e418325b40d92970731b04c20b94b1b52cd3abe7357fb` are preserved for comparability, not silently repaired. Thus native-1000-v2 contains1,000 rows and997 unique records. Reports expose row/unique/duplicate counts. An initial pre-encoding study attempt failed because the selector incorrectly required216 unique referee hashes; the corrected selector instead enforces784 unique selection hashes disjoint from the complete referee hash set. Historical bootstrap intervals use the original row exposures.
 - Counts are micro-aggregated. Current format3 reports use deterministic 2,000-replicate canonical-record-cluster percentile bootstrap95% intervals for counts, precision, recall, F1, mention recall and pair coverage, retaining the format2 sampling method. All repeated rows of one canonical record travel together. Identical canonical draws are used across modes; slices resample their own canonical clusters. Historical format1 absolute intervals retain their original row-resampling method. Zero denominators are zero; small slices remain descriptive.
 
-For a matched training comparison, run the CPU-only command:
-
-```sh
-target/release/compare_modes --control CONTROL.json --treatment TREATMENT.json \
-  --output COMPARISON.json --bootstrap 2000 --seed 20261016
-```
-
-It requires current format3 reports, the same evaluator executable, identical native216 record inventory and the same measured query-count rule. It verifies per-document sums against reported totals, resamples canonical record clusters jointly, and reports treatment-minus-control confidence intervals. A positive point estimate alone does not pass its F1 screen: the paired interval's lower95% endpoint must be strictly positive. Model and posterior-policy hashes are retained separately; matching training order and budget still requires experiment evidence.
+`compare_modes` now reads only the registered H070 comparison (`--h070`, below). The general two-report same-evaluator comparison (`--control/--treatment`) was removed on 2026-11-24 because no registered experiment uses it; the historical results below that used it are reproduced from commit `a6ce493`.
 
 ## Metric semantics
 
@@ -268,7 +261,7 @@ CPU implementation checks: evaluator tests24/24 passed; guidance diagnostics3/3 
 
 ## H070: the registered cross-policy exception
 
-`compare_modes --h070 PINNED_COMPARISON.json --output RESULT.json` reads the six strict proposed-mode endpoint reports on CPU. It does not invoke either decoder or run a tier. The regular two-report command still rejects different query policies.
+`compare_modes --h070 PINNED_COMPARISON.json --output RESULT.json` reads the six strict proposed-mode endpoint reports on CPU. It does not invoke either decoder or run a tier.
 
 The admission JSON has exactly these fields:
 
@@ -281,9 +274,9 @@ Both pinned evaluators must report the actual cap, deadline map, ordered cohort,
 
 The result separates package quality from the `q_theta`–`q0` comparison on the treatment's own prestates. It reports all five sources and the pooled result. Each paired bootstrap draw keeps a canonical document's repeated exposures, both endpoints, both arms and all three checkpoints together. It pools micro counts within a checkpoint and averages the three checkpoint estimates equally. Trusted no-readout rows contribute to exact-count denominators but not absolute-error denominators. A missing count subset or missing pressure evidence is never a zero score.
 
-## Paired full-run F1 referee
+## Paired full-run F1 referee (history; removed 2026-11-24, see commit `a6ce493`)
 
-The CPU-only `compare_modes` command compares standard reports produced by the **same frozen evaluator**, using strict `proposed_entities` per-document counts:
+The CPU-only `compare_modes` command compared standard reports produced by the **same frozen evaluator**, using strict `proposed_entities` per-document counts:
 
 ```sh
 cargo build --release --bin compare_modes

@@ -220,7 +220,7 @@ mod tests {
     #[test]
     fn production_aggregate_preserves_the_labelled_fact_measurement_and_names_documents_cpu(){
         use crate::train::production_loop::gold_likelihood::GoldCall;
-        let final_step=dre_relations::triplet_head::TRIPLET_STEPS;
+        let final_step=12;
         // Serialization fixtures only: no extraction or likelihood computation is exercised here.
         let likelihood=DocumentGoldLikelihood{elapsed_ms:0.,labelled_facts:2,exhaustive:false,settled_calls:Vec::new(),calls:vec![
             GoldCall{call:1,fixed_log_p_sum:-7.5,fixed_assigned:2,..GoldCall::default()},
@@ -287,7 +287,7 @@ mod tests {
     }
     #[test]
     fn validation_steps_preserve_sparse_actual_materialization_steps(){
-        let final_step=dre_relations::triplet_head::TRIPLET_STEPS;
+        let final_step=12;
         let long=step_document(Counts{tp:8,fp:2,fn_:2,..Default::default()},
             vec![(2,[4,0,6]),(final_step,[8,2,2])]);
         let short=step_document(Counts{tp:3,fp:4,fn_:3,..Default::default()},
@@ -302,7 +302,7 @@ mod tests {
     }
     #[test]
     fn validation_steps_never_impute_an_unobserved_final_call(){
-        let final_step=dre_relations::triplet_head::TRIPLET_STEPS;
+        let final_step=12;
         let stopped=step_document(Counts{tp:2,fp:1,fn_:5,..Default::default()},Vec::new());
         let live=step_document(Counts{tp:1,fn_:1,..Default::default()},vec![(final_step,[1,0,1])]);
         let report=aggregate_mode(vec![stopped.clone(),live.clone()],"policy".into(),1,Instant::now());

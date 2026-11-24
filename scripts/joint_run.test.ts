@@ -68,7 +68,7 @@ console.log('running 1 test');
 await Bun.sleep((own.sleep ?? 0.05) * 1000);
 if (own.code) { console.log('panicked'); process.exit(own.code); }
 const measurement = { index: own.missing ? index + 1000 : index, id: 'doc-' + index, record_sha256: 'h' + index, calls: 10, tokens: 100,
-  block_steps: 8, seconds_including_gold_diagnostics: own.seconds ?? 0.01,
+  max_calls: 320, seconds_including_gold_diagnostics: own.seconds ?? 0.01,
   steps: [{ step: 1, counts: [1, 0, 0], exhaustive_counts: [1, 0, 0], drawn_facts: 1 }],
   gold_likelihood: { labelled_facts: 1, exhaustive: true, calls: [{ call: 1, log_probability: -1, slot_scores: null, fields: null }] } };
 console.log('NATIVE54_DOCUMENT_COST ' + JSON.stringify({ measurements: [measurement] }));
@@ -95,7 +95,7 @@ function makeRun(trainer: Record<string, unknown>, tests: Record<string, unknown
     first_step: 100, updates_per_piece: 2, retry_pause_seconds: 1, environment_pause_seconds: [1, 2, 3], lock_wait_report_seconds: 1,
     frozen_step_report_seconds: 2,
     validation: { documents: [1, 2], piece_documents: [1], full_every: 2, slot_seconds: 30, setup_seconds: 1, hold_seconds: 1000,
-      block_steps: 8, trajectories: 1, bootstrap_samples: 10, bootstrap_seed: 1 } }));
+      max_slots: 320, max_calls: 320, trajectories: 1, bootstrap_samples: 10, bootstrap_seed: 1 } }));
   return dir;
 }
 const driver = (dir: string, ...args: string[]) => Bun.spawnSync(['bun', DRIVER, args[0], dir, ...args.slice(1)],

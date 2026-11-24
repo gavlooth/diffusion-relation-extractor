@@ -59,6 +59,7 @@ fn native_resume(step:usize)->Value {
     state["selection_score_identity"]=json!(crate::config::SELECTION_POLICY);
     state["consumed_tokens"]=json!(0);state["elapsed_seconds"]=json!(0.0);
     state["loader"]=Value::Null;state["tensor_transfer"]=Value::Null;
+    state["recorded_options"]["max_slots"]=json!(512);state["recorded_options"]["max_calls"]=json!(320);
     state
 }
 fn fixture_config()->(TokenizerFiles,RelationExtractorConfig) {

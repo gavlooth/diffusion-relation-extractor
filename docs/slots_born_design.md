@@ -265,6 +265,13 @@ operational options migrate explicitly; unrelated option changes fail. Historica
 state-copying stays a separate source route and is never applied to native 8064. Output is a new
 directory; source mutation is forbidden. Preparation is not CPU/model admission.
 
+Mechanism identities: config and manifest carry the `slot_born_*` state, forward, reverse,
+completion and report policies; manifests also record `source_query_formula` and the run's
+actual `max_slots` and `max_calls` (from the conversion options or the training state), not a
+fixed slot rule or call count. A bundle converted before these identities (2026-11-24) carries
+the retired strings and the removed `guidance.block_steps` key, and native load refuses it:
+convert again from the immutable 8064 source into a new directory.
+
 Native v15 bundle validation requires exactly the two intrinsic coordinates `initial` and
 `transition`, and rejects retired stop parameters even if a receipt lists them. Training resumes
 also require checksummed circuit momentum with the current twelve registers: `initial` and

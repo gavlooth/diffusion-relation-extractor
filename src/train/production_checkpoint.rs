@@ -4,7 +4,6 @@ use std::fs::{File, OpenOptions};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use burn::optim::ModuleOptimizer;
-use burn::tensor::{Device, Tensor};
 use serde::{Deserialize, Serialize};
 use crate::{RelationExtractor, RelationExtractorConfig};
 use super::checkpoint_bundle::{BundleError, BundleState, FileChecksum, TokenizerFiles, MANIFEST_FILE, checksum, save_bundle_with_inventory};
@@ -143,7 +142,12 @@ pub fn save_production_bundle(root: &Path, name: &str, model: &RelationExtractor
         .expect("saved optimizer checksum").sha256;
     let inventory=write_optimizer_inventory_with_weights(&temp,&weights,optimizer_sha256)?;
     manifest.files.push(inventory);
-    manifest.ablation_switches.insert("source_query_formula".into(), "next_power_of_two(max(256,ceil(tokens/2)))".into());
+    manifest.ablation_switches.insert("source_query_formula".into(), crate::config::SOURCE_QUERY_FORMULA.into());
+    for key in ["max_slots", "max_calls"] {
+        let limit=resume.recorded_options.get(key).and_then(serde_json::Value::as_u64)
+            .ok_or_else(||BundleError::Format(format!("training state lacks its operational {key}")))?;
+        manifest.ablation_switches.insert(key.into(), limit.to_string());
+    }
     manifest.ablation_switches.insert("selection_metric".into(), crate::config::SELECTION_POLICY.into());
     manifest.ablation_switches.insert("candidate_selection_policy".into(), crate::config::CANDIDATE_SELECTION_POLICY.into());
     manifest.ablation_switches.insert("selection_local_attention_policy".into(), crate::config::LOCAL_ATTENTION_POLICY.into());
@@ -233,6 +237,7 @@ mod tests {
     use super::*;
     use crate::train::production_loop::production_optimizer;
     use burn::nn::LinearConfig;
+    use burn::tensor::{Device, Tensor};
     use burn::optim::GradientsParams;
     use serde_json::json;
     #[test]

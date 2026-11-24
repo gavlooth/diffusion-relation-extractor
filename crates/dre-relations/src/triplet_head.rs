@@ -20,9 +20,6 @@ use crate::pointer::{ByteProjection, PointerHead, SourcePointerContext};
 use crate::relation_domains::RelationDomains;
 use crate::sparse_global_attention::{SourceBank, SparseGlobalAttention1, SparseGlobalAttention2, SparseGlobalAttentionConfig};
 
-/// K, the number of masked-diffusion calls (owner 2026-11-16).
-pub const TRIPLET_STEPS: usize = 12;
-
 /// Per-document H062 count masses and the operational canvas limit supplied by the caller.
 #[derive(Debug,Clone)]
 pub struct CountPriorInput {
