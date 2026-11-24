@@ -738,8 +738,9 @@ impl Extractor {
             let mut legal={let _phase=phase("extract_legal_readout");
                 self.legal_readout(id,&source,&frame,widest,&documents,ontology,provided,facts,&mut link_cache,call+1)?};
             self.device.sync().map_err(|error|output(format!("readout synchronization: {error:?}")))?;
-            if expired(){termination=ExtractionExit::Deadline;break;}
-            legal.readout.completed_ms=started.elapsed().as_secs_f64()*1000.0;
+            let completed_at=Instant::now();
+            if limits.deadline.is_some_and(|deadline|completed_at>=deadline){termination=ExtractionExit::Deadline;break;}
+            legal.readout.completed_ms=completed_at.duration_since(started).as_secs_f64()*1000.0;
             if first.is_none(){first=Some(legal.readout.clone());first_gold=current_gold.clone();}
             if current_gold.is_some(){terminal_gold=current_gold;}
             completed=Some(legal);
