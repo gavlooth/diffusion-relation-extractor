@@ -45,10 +45,16 @@ pub struct ProductionOptions {
     pub prepared_root:PathBuf,pub checked_root:PathBuf,pub tokenizer:PathBuf,pub output:PathBuf,
     #[serde(skip_serializing_if="Option::is_none")]
     pub checked_training_negatives:Option<CheckedTrainingNegativeInput>,
+    pub trusted_inventory:Option<PathBuf>,
+    pub trusted_inventory_sha256:Option<String>,
     pub steps:usize,pub train_indefinitely:bool,pub training_tokens:u64,
     pub batch_documents:usize,pub batch_tokens:usize,pub accumulation:usize,pub workers:usize,
     pub row_tokens:usize,pub row_slots:usize,pub max_padded_tokens:usize,pub max_padded_slots:usize,
     pub slot_chunk:usize,
+    /// Mandatory operational document ceiling, separate from physical padded-batch budgets.
+    pub max_slots:Option<usize>,
+    /// Mandatory operational safety call cap; never a schedule or learned stop.
+    pub max_calls:Option<usize>,
     pub validation_per_shard:usize,pub checked_diagnostics:bool,pub eval_interval:usize,
     pub checkpoint_minutes:f64,pub checkpoint_steps:Option<usize>,pub seed:u64,pub precision:Precision,
     pub learning_rate:f64,pub warmup_steps:usize,pub memory_headroom_bytes:u64,
@@ -64,6 +70,7 @@ impl Default for ProductionOptions {
         Self {prepared_root:PathBuf::from("data/relations/prepared"),checked_root:PathBuf::from("data/relations/checked"),
             tokenizer:PathBuf::from("models/tokenizer/tokenizer.json"),output:PathBuf::from("runs/triplet"),
             checked_training_negatives:None,
+            trusted_inventory:None,trusted_inventory_sha256:None,max_slots:None,max_calls:None,
             steps:10000,train_indefinitely:false,training_tokens:100_000_000,batch_documents:16,batch_tokens:0,accumulation:1,
             workers:4,row_tokens:512,row_slots:256,max_padded_tokens:2048,max_padded_slots:1024,
             slot_chunk:64,validation_per_shard:2,checked_diagnostics:false,
@@ -79,20 +86,37 @@ impl ProductionOptions {
             tokenizer_config:self.tokenizer.clone(),max_tokens:dre_encoder::EncoderConfig::new().max_tokens,
             documents_per_batch:self.batch_documents,tokens_per_batch:self.batch_tokens,workers:self.workers,seed:self.seed,
             training_tokens:self.training_tokens,
-            train_indefinitely:self.train_indefinitely,allocation_recovery:Some(self.output.join(super::production_recovery::JOURNAL_FILE))}
+            train_indefinitely:self.train_indefinitely,allocation_recovery:Some(self.output.join(super::production_recovery::JOURNAL_FILE)),
+            trusted_inventory:self.trusted_inventory.clone(),trusted_inventory_sha256:self.trusted_inventory_sha256.clone()}
+    }
+    pub fn slot_limit(&self)->Result<usize,String> {
+        self.max_slots.ok_or_else(||"max_slots must be set explicitly from the run's operational memory budget".into())
+    }
+    pub fn call_limit(&self)->Result<usize,String> {
+        self.max_calls.filter(|&limit|limit>0).ok_or_else(||"max_calls must be supplied explicitly as a positive operational safety cap".into())
+    }
+    pub fn extraction_limits(&self)->Result<crate::extract::ExtractionLimits,String> {
+        Ok(crate::extract::ExtractionLimits {max_slots:self.slot_limit()?,max_calls:self.call_limit()?,deadline:None})
     }
     pub fn packing_limits(&self,config:&RelationExtractorConfig)->MicrobatchLimits {
         MicrobatchLimits {row_tokens:self.row_tokens,row_slots:self.row_slots,max_padded_tokens:self.max_padded_tokens,
             max_padded_slots:self.max_padded_slots,length_bucket:32,max_document_tokens:config.train.max_document_tokens}
     }
-    fn validate(&self)->Result<(),String> {
+    pub(crate) fn validate(&self)->Result<(),String> {
         if self.steps==0||self.batch_documents==0||self.accumulation==0||self.workers==0||self.validation_per_shard==0
-            ||self.eval_interval==0||self.slot_chunk==0||self.row_tokens==0||self.row_slots<256||self.max_padded_tokens==0
-            ||self.max_padded_slots<256||self.checkpoint_steps==Some(0)
+            ||self.eval_interval==0||self.slot_chunk==0||self.row_tokens==0||self.row_slots==0||self.max_padded_tokens==0
+            ||self.max_padded_slots==0||self.checkpoint_steps==Some(0)
             ||!self.learning_rate.is_finite()||self.learning_rate<=0.0||!self.checkpoint_minutes.is_finite()
             ||self.checkpoint_minutes<=0.0||self.memory_headroom_bytes<MINIMUM_RESERVE_BYTES
             ||self.throughput_only&&!self.trial {
             return Err("invalid triplet production schedule, capacity, or memory policy".into());
+        }
+        self.slot_limit()?;
+        self.call_limit()?;
+        match (&self.trusted_inventory,&self.trusted_inventory_sha256) {
+            (Some(path),Some(expected)) if super::checkpoint_bundle::checksum(path).map_err(|error|error.to_string())?==*expected => {},
+            (None,None) => {},
+            _ => return Err("trusted inventory path and pinned sha256 must be supplied together and match its bytes".into()),
         }
         if let Some(input)=&self.checked_training_negatives {input.validate()?;}
         Ok(())
@@ -163,7 +187,7 @@ pub(crate) fn production_optimizer(config:&OptimizerConfig)->ModuleOptimizer {
 fn unclipped_parameters(model:&RelationExtractor)->Vec<ParamId> {
     let gates=&model.denoiser.gate_head;
     let mut ids=model.denoiser.soft_mask_ids();
-    for layer in [&gates.transition,&gates.stop,&gates.initial] {
+    for layer in [&gates.transition,&gates.initial] {
         ids.push(layer.weight.id);ids.extend(layer.bias.as_ref().map(|bias|bias.id));
     }
     ids
@@ -173,9 +197,10 @@ fn unclipped_parameters(model:&RelationExtractor)->Vec<ParamId> {
 fn circuit_first_parameters(model:&RelationExtractor)->Vec<ParamId> {
     let circuit=&model.denoiser.chain_circuit;
     std::iter::once(&circuit.relation_projection).chain(&circuit.endpoint_projection)
+        .chain([&model.denoiser.count_first,&model.denoiser.count_second,&model.denoiser.count_output])
         .flat_map(|layer|std::iter::once(layer.weight.id).chain(layer.bias.as_ref().map(|bias|bias.id))).collect()
 }
-/// The gate head a phase runs with (plan §A3.4, §B4). Circuit-first: zero gates, i.e. W, s and ρ
+/// The gate head a phase runs with (plan §A3.4). Circuit-first: zero gates, i.e. W and ρ
 /// themselves, since S2's two-stage rows train no router in either stage (Table 5, a dash in both
 /// router rows for LLaDA); the zeros are what that phase saves, so a joint phase after it starts
 /// from the uniform router as S2's joint runs do. Joint: the gate head as loaded, e.g. a converted
@@ -187,7 +212,7 @@ fn phase_gates(mut model:RelationExtractor,phase:TrainingPhase)->RelationExtract
         if let Some(bias)=layer.bias.take() {layer.bias=Some(bias.map(|value|value.zeros_like()));}
     };
     let gates=&mut model.denoiser.gate_head;
-    zero(&mut gates.transition);zero(&mut gates.stop);zero(&mut gates.initial);
+    zero(&mut gates.transition);zero(&mut gates.initial);
     model
 }
 fn physical_input_data(examples:&[ProductionExample],physical:&PlannedMicrobatch,pad:u32,pad_document_axis:bool,device:&Device)->(Vec<i32>,BatchLayout,usize) {
@@ -427,14 +452,16 @@ fn loader_snapshot(loader:&Loader,path:&Path)->Result<Value,String> {
     let mut snapshot=loader.snapshot();snapshot.config.tokenizer_config=path.to_owned();serde_json::to_value(snapshot).map_err(|e|e.to_string())
 }
 fn validation(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[ProductionExample],
-    tokenizer:&TokenizerFiles,device:&Device)->Result<Value,String> {
+    tokenizer:&TokenizerFiles,device:&Device,limits:crate::extract::ExtractionLimits)->Result<Value,String> {
     let tokenizer=dre_text::SentencePieceTokenizer::from_model_bytes(&tokenizer.model_bytes).map_err(|e|e.to_string())?;
-    crate::eval::production_validation::extraction_validation(model,config,examples,tokenizer,device)
+    crate::eval::production_validation::extraction_validation(model,config,examples,tokenizer,device,limits)
 }
 pub fn production_train(options:&ProductionOptions,stop_at_step:Option<usize>)->Result<(),String>{production_train_with_device(options,stop_at_step,gpu_device)}
 
 fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<usize>,make_device:impl FnOnce()->Device)->Result<(),String> {
     options.validate()?;
+    let max_slots=options.slot_limit()?;
+    let max_calls=options.call_limit()?;
     let phase_path=options.output.join("phases.jsonl");
     let (phase_sink,phase_log)=open_phase_log(&phase_path)?;
     let _run_session=profile::phase_session(PhaseContext::default(),options.profile_phase_sync,Arc::clone(&phase_sink));
@@ -474,8 +501,6 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         config.train.optimizer.warmup_steps=options.warmup_steps;config.train.freeze_encoder=options.freeze_encoder;
         config.train.max_document_tokens=config.encoder.max_tokens;
         config.train.sampling_seed=options.seed;config.train.phase=options.phase;device.seed(options.seed);
-        // The fresh chain's stop law starts at the exhaustive documents' constant hazard (plan §B4).
-        config.denoiser.mean_facts=super::production_checkpoint::mean_exhaustive_facts(&config,&options.prepared_root,&tokenizer)?.0;
         let model=config.init(&device).map_err(|e|e.to_string())?;model.visit(&mut InitializeParameters);
         let state=ResumeState{version:1,next_step:0,total_steps:options.steps,elapsed_seconds:0.0,consumed_tokens:0,
             rng_seed:options.seed,accumulation:options.accumulation,batch_documents:options.batch_documents,batch_tokens:options.batch_tokens,
@@ -505,7 +530,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
     let recovery=super::production_recovery::AllocationRecovery::install(options.output.join(super::production_recovery::JOURNAL_FILE),loader.allocation_recovery().clone());
     let validation_set=fixed_validation(&loader_config,&config.ontology,options.validation_per_shard)?;
     let (mut heldout,checked):(Vec<_>,Vec<_>)=validation_set.examples.into_iter().partition(|example|example.record.split=="validation");
-    heldout.sort_by_key(|example|(example.tokenized.len()/32,triplet_slot_count(example)));
+    heldout.sort_by_key(|example|example.tokenized.len()/32);
     if heldout.is_empty(){return Err("no native validation documents".into());}
     let identity=super::production_data::validation_identity(heldout.iter().chain(&checked))?;
     if !state.validation_identity.is_empty()&&state.validation_identity!=identity{return Err("fixed validation subset changed since checkpoint".into());}
@@ -521,7 +546,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
     state.loader=loader_snapshot(&loader,&bundled_tokenizer)?;
     if !latest.exists(){save_production_bundle(&options.output,"latest",&model,&config,&tokenizer_files,&optimizer,&momentum,&state).map_err(|e|e.to_string())?;}
     log(&mut metrics,json!({"kind":"start","options":options,"step":state.next_step,"model":config.model,
-        "validation_identity":state.validation_identity,"query_count":"next_power_of_two(max(256,ceil(T/2)))",
+        "validation_identity":state.validation_identity,"slot_memory_ceiling":max_slots,
         "loaded_checked_negative_assertions":checked_negative_count,"phase":config.train.phase,"phase_transition":phase_transition,
         "schedule_start":config.train.optimizer.schedule_start,
         "intrinsic_circuit_optimizer":{"source_policy":crate::config::CIRCUIT_OPTIMIZER_POLICY,
@@ -534,7 +559,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         "selection_score_identity":state.selection_score_identity,
         "local_attention_radius":dre_attention::LOCAL_ATTENTION_RADIUS,"local_attention_policy":crate::config::LOCAL_ATTENTION_POLICY,
         "selection_policy_transition":selection_policy_transition,
-        "steps":dre_relations::triplet_head::TRIPLET_STEPS,"reverse":crate::config::REVERSE_POLICY,"phase_file":phase_path,
+        "max_calls":max_calls,"reverse":crate::config::REVERSE_POLICY,"phase_file":phase_path,
         "phase_sync":options.profile_phase_sync,"readback_count_unit":"wrapped logical host download calls"}))?;
     let started=Instant::now();let elapsed_before=state.elapsed_seconds;let mut checkpoint=Instant::now();
     let fail_at_step=std::env::var(FAIL_FIRST_BATCH_AT_STEP).ok().map(|value|value.parse::<usize>()
@@ -561,10 +586,10 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         if fail_at_step==Some(step)&&failing_batch.is_none(){failing_batch=Some(hash.clone());}
         if state.failed_batch.as_ref().is_some_and(|failed|failed!=&hash){return Err("pending numeric retry drew a different logical batch".into());}
         let planning_phase=profile::phase("planning",||device.clone());
-        let planned=triplet_plans(&examples,&limits)?;
+        let planned=triplet_plans(&examples,&limits,max_slots)?;
         let plans=super::production_recovery::constrain_plans(planned,&examples,&limits,
             recovery.journal().batches.get(&hash),
-            |index|triplet_slot_count(&examples[index]),plan_query_microbatches)?;
+            |_|max_slots,plan_query_microbatches)?;
         drop(planning_phase);
         let relation_inventory=model.prepare_relation_inventory(&tokenizer,&config.ontology.relations,&device)?;
         let mut retried=state.failed_batch.is_some();
@@ -582,7 +607,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                 let _micro_context=profile::phase_scope(Some(micro),None);
                 let micro_phase=profile::phase("microbatch",||device.clone());
                 recovery.enter(&hash,step,physical,&examples);device.seed(seed(state.rng_seed,step,micro));
-                match triplet_objective(&model,&config,&examples,physical,step,state.rng_seed,0,pad,&relation_inventory,&device){
+                match triplet_objective(&model,&config,&examples,physical,max_slots,max_calls,step,state.rng_seed,0,pad,&relation_inventory,&device){
                     Ok(mut objective)=>{
                         write_phase_value(&phase_log,json!({"kind":"microbatch_objective_complete","step":step,"microbatch":micro,
                             "attempt":usize::from(retried)+1,"timing":objective.timing,"denoising_wall_seconds":objective.denoising_wall_seconds,
@@ -604,9 +629,10 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                     Err(error)=>{
                         write_phase_value(&phase_log,json!({"kind":"microbatch_failed","step":step,"microbatch":micro,
                             "nonfinite_failures":usize::from(error.contains("non-finite")||error.contains("nonfinite")),"error":error}))?;
-                        // A fatal CUDA error poisons this process; any other error belongs to the batch
-                        // and takes the retry with the same seeds, then the skip.
-                        if super::production_recovery::is_fatal_cuda_error(&error){return Err(error);}
+                        // Resource-target overflow fails H070 admission, never a retried/skipped batch.
+                        if super::production_recovery::is_fatal_cuda_error(&error)
+                            ||error.contains("pre-birth missing-count target overflow")
+                            ||error.contains("forward surviving slots overflow") {return Err(error);}
                         objective_failure=Some(error);recovery.leave();break;
                     },
                 }
@@ -711,14 +737,14 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         if validate{
             let _phase=profile::phase("validation",||device.clone());
             plain.seed(seed(state.rng_seed,state.next_step,usize::MAX));
-            let report=validation(&model.valid(),&config,&heldout,&tokenizer_files,&plain)?;
+            let report=validation(&model.valid(),&config,&heldout,&tokenizer_files,&plain,options.extraction_limits()?)?;
             let selection_score=report["selection_score"].as_f64().ok_or("validation report lacks numeric selection_score")?;
             let best=state.record_selection(selection_score);
             log(&mut metrics,json!({"kind":"validation","step":state.next_step,"selection_score":selection_score,"report":report}))?;
             if options.checked_diagnostics&&!checked.is_empty(){
                 let tokenizer=dre_text::SentencePieceTokenizer::from_model_bytes(&tokenizer_files.model_bytes).map_err(|error|error.to_string())?;
                 let report=crate::eval::production_validation::extraction_diagnostics(&model.valid(),&config,&checked,
-                    tokenizer,crate::extract::ExtractionMode::ProposedEntities,&plain)?;
+                    tokenizer,crate::extract::ExtractionMode::ProposedEntities,&plain,options.extraction_limits()?)?;
                 log(&mut metrics,json!({"kind":"checked_diagnostics","step":state.next_step,"report":report}))?;
             }
             if best{save_production_bundle(&options.output,"best",&model,&config,&tokenizer_files,&optimizer,&momentum,&state).map_err(|e|e.to_string())?;}
@@ -797,22 +823,19 @@ pub fn profile_microbatch(options:&ProductionOptions,batch:usize)->Result<Value,
             let mut negatives=CheckedTrainingNegatives::load(input,&config)?;
             for example in &mut examples {negatives.attach(example,&config)?;}
         }
-        if examples.iter().any(|example|triplet_slot_count(example)!=512) {
-            return Err("profiling documents do not produce the required Q512 under the current model formula".into());
-        }
         let physical=PlannedMicrobatch{placement:(0..batch).map(|index|vec![index]).collect(),
-            tokens:768,slots_per_row:512,oversized_document:false};
+            tokens:768,slots_per_row:options.slot_limit()?,oversized_document:false};
         let identities=examples.iter().map(|example|json!({"id":example.record.id,"source":example.record.source,
             "output_schema":example.output_schema,"language":example.record.language,"tokens":example.tokenized.len(),
             "released_relation_rows":example.record.relations.len(),"text_sha256":
                 dre_text::source::sha256_hex(&dre_text::source::sha256(example.record.text.as_bytes()))})).collect::<Vec<_>>();
         write_phase_value(&phase_log,json!({"kind":"microbatch_profile_start","session_id":session_id,
-            "batch":batch,"shape":{"batch":batch,"tokens":768,"queries":512},"documents":identities,
+            "batch":batch,"shape":{"batch":batch,"tokens":768,"slot_memory_ceiling":options.slot_limit()?},"documents":identities,
             "checkpoint":latest,"profile_phase_sync":options.profile_phase_sync,
             "optimizer_loaded":false,"optimizer_step":false,"checkpoint_write":false,"validation":false}))?;
         let relation_inventory=model.prepare_relation_inventory(&bundle.tokenizer,&config.ontology.relations,&device)?;
         device.seed(seed(options.seed,0,0));
-        let mut objective=triplet_objective(&model,&config,&examples,&physical,0,options.seed,0,pad,&relation_inventory,&device)?;
+        let mut objective=triplet_objective(&model,&config,&examples,&physical,options.slot_limit()?,options.call_limit()?,0,options.seed,0,pad,&relation_inventory,&device)?;
         let loss=f64::from(host(objective.total.inner())[0]);
         let values=host(objective.denoising_metrics.inner());
         let denoising_values:[f64;JOINT_METRIC_WIDTH]=std::array::from_fn(|index|f64::from(values[index]));
@@ -822,7 +845,7 @@ pub fn profile_microbatch(options:&ProductionOptions,batch:usize)->Result<Value,
         let finite=loss.is_finite()&&gradient_norm.is_finite()&&values.iter().all(|value|value.is_finite());
         let measured=run_phase.map(|timer|timer.finish()).unwrap_or_default();
         let report=json!({"kind":"microbatch_profile_complete","session_id":session_id,"batch":batch,
-            "shape":{"batch":batch,"tokens":768,"queries":512,"byte_classes":objective.byte_classes},
+            "shape":{"batch":batch,"tokens":768,"slot_memory_ceiling":options.slot_limit()?,"byte_classes":objective.byte_classes},
             "documents":identities,"checkpoint":latest.canonicalize().map_err(|error|error.to_string())?,
             "phase_file":phase_path,"profile_phase_sync":options.profile_phase_sync,
             "timing":measured,"objective_timing":objective.timing,"denoising_wall_seconds":objective.denoising_wall_seconds,
@@ -846,8 +869,8 @@ pub fn profile_microbatch(options:&ProductionOptions,batch:usize)->Result<Value,
 
 #[path="production_query.rs"]
 mod source_training;
-pub(crate) use source_training::{exhaustive_source,gold_likelihood,triplet_objective,triplet_plans};
-use source_training::{triplet_slot_count,JOINT_METRIC_WIDTH,denoising_report,
+pub(crate) use source_training::{gold_likelihood,triplet_objective,triplet_plans};
+use source_training::{JOINT_METRIC_WIDTH,denoising_report,
     denoising_values_report,accumulate_denoising_metrics};
 
 #[cfg(test)]
@@ -868,6 +891,16 @@ mod phase_telemetry_tests {
         let error=serde_json::from_value::<ProductionOptions>(obsolete.clone()).unwrap_err();
         assert!(error.to_string().contains("unknown field"));
         assert!(!same_experiment_options(&obsolete,&options).unwrap(),"old policy cannot silently resume under new placement");
+    }
+
+    #[test]
+    fn operational_slot_and_call_limits_are_mandatory_and_separate_from_materialized_slots() {
+        let mut options=ProductionOptions::default();
+        assert!(options.slot_limit().is_err());assert!(options.call_limit().is_err());
+        options.max_slots=Some(0);options.max_calls=Some(7);
+        assert_eq!(options.slot_limit().unwrap(),0);assert_eq!(options.call_limit().unwrap(),7);
+        options.validate().unwrap();
+        options.max_calls=Some(0);assert!(options.validate().is_err());
     }
 
     #[test]
@@ -1200,7 +1233,7 @@ mod parameter_group_tests {
         let mut paths=Paths{path:Vec::new(),found:Vec::new()};model.visit(&mut paths);
         let soft=paths.found.iter().filter(|(path,id)|SOFT_MASK.matches(id,Some(path))).map(|(_,id)|*id).collect::<Vec<_>>();
         let gates=paths.found.iter().filter(|(path,id)|GATES.matches(id,Some(path))).map(|(_,id)|*id).collect::<Vec<_>>();
-        assert_eq!((soft.len(),gates.len()),(7,6),"six S1 scalars and κ; three gate layers with biases");
+        assert_eq!((soft.len(),gates.len()),(7,4),"six S1 scalars and κ; two gate layers with biases");
         assert!(soft.iter().all(|id|!gates.contains(id)),"no parameter is in two groups");
         let mut unclipped=unclipped_parameters(&model);unclipped.sort();
         let mut expected=[soft.clone(),gates.clone()].concat();expected.sort();
@@ -1209,7 +1242,7 @@ mod parameter_group_tests {
         let mut grads=GradientsParams::new();
         let ones=|dims:[usize;2]|Tensor::<2>::ones(dims,&device)*1e3;
         let head=model.denoiser.relation_head.weight.val();grads.register(model.denoiser.relation_head.weight.id,ones(head.dims()));
-        let gate=model.denoiser.gate_head.stop.weight.val();grads.register(model.denoiser.gate_head.stop.weight.id,ones(gate.dims()));
+        let gate=model.denoiser.gate_head.initial.weight.val();grads.register(model.denoiser.gate_head.initial.weight.id,ones(gate.dims()));
         grads.register(circuit.transition.id,ones(circuit.transition.val().dims()));
         grads.register(model.denoiser.soft_evidence.id,Tensor::<1>::ones([2],&device));
         let (grads,norm,unclipped_norm)=clip_neural_gradients(&model,circuit,grads,1.0,&unclipped_parameters(&model));
@@ -1217,11 +1250,11 @@ mod parameter_group_tests {
         assert!(norm>1.0);
         assert!(grads.get::<2>(circuit.transition.id).is_none(),"ω takes Eq.(9), not AdamW");
         let host2=|id|grads.get::<2>(id).unwrap().into_data().to_vec::<f32>().unwrap();
-        assert!(host2(model.denoiser.gate_head.stop.weight.id).iter().all(|&g|g==1e3),"the gate head is outside the clip");
+        assert!(host2(model.denoiser.gate_head.initial.weight.id).iter().all(|&g|g==1e3),"the gate head is outside the clip");
         assert!(host2(model.denoiser.relation_head.weight.id).iter().all(|&g|g<1e3),"the network is clipped");
         assert_eq!(grads.get::<1>(model.denoiser.soft_evidence.id).unwrap().into_data().to_vec::<f32>().unwrap(),vec![1.0,1.0]);
         let kept=retain_gradients(&model,grads,&circuit_first_parameters(&model));
-        assert!(kept.get::<2>(model.denoiser.relation_head.weight.id).is_none()&&kept.get::<2>(model.denoiser.gate_head.stop.weight.id).is_none());
+        assert!(kept.get::<2>(model.denoiser.relation_head.weight.id).is_none()&&kept.get::<2>(model.denoiser.gate_head.initial.weight.id).is_none());
         let optimizer=OptimizerConfig::new().with_warmup_steps(4);
         assert_eq!(set_group_rates(&optimizer,0,100),[optimizer.soft_mask_learning_rate/4.0,GATE_LEARNING_RATE/4.0]);
         assert_eq!(set_group_rates(&optimizer,50,100),[optimizer.soft_mask_learning_rate,GATE_LEARNING_RATE]);

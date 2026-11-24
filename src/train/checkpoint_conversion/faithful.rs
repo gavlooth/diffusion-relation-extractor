@@ -5,6 +5,11 @@ use super::state_copy::{COPY_NOISE_STD,split_initial,split_projection,split_tran
 
 pub const FAITHFUL_CONVERSION_FILE: &str = "faithful_conversion.json";
 const FAITHFUL_CONVERSION_FORMAT: &str = "dre-faithful-conversion-1";
+pub(super) const STORED_CHAIN_MODEL:&str="multilingual_semantic_relation_soft_masked_chain_diffusion_s1024_v14";
+const NEW_COUNT_PARAMETERS:[&str;6]=["denoiser.count_first.weight","denoiser.count_first.bias",
+    "denoiser.count_second.weight","denoiser.count_second.bias","denoiser.count_output.weight","denoiser.count_output.bias"];
+const DROPPED_CHAIN_PARAMETERS:[&str;4]=["denoiser.chain_circuit.stop","denoiser.chain_circuit.stop_initial",
+    "denoiser.gate_head.stop.weight","denoiser.gate_head.stop.bias"];
 
 /// Parameter IDs drawn from the conversion's seed: the zero momentum's saved IDs are the same for
 /// the same seed.
@@ -29,10 +34,12 @@ fn set_identity(config:&mut Value,section:Option<&str>,key:&str,target:&str,chan
 /// stored step (warm-up again for the rebuilt model). Changes are recorded.
 fn converted_config(source:&Path,original:&BundleManifest)->Result<(RelationExtractorConfig,Value),BundleError> {
     let mut value=read_json(&source.join(CONFIG_FILE))?;
-    if value["model"]!=json!(STORED_MODEL)||original.ablation_switches.get("model").map(String::as_str)!=Some(STORED_MODEL) {
-        return Err(invalid(format!("source is not the stored form {STORED_MODEL}")));
+    let source_model=value["model"].as_str().ok_or_else(||invalid("source model identity is absent"))?.to_owned();
+    let native=source_model==STORED_CHAIN_MODEL;
+    if !native&&source_model!=STORED_MODEL || original.ablation_switches.get("model")!=Some(&source_model) {
+        return Err(invalid("unsupported conversion source schema"));
     }
-    if !original.files.iter().any(|file|file.file==STORED_COUNT_NETWORK_FILE) {
+    if !native&&!original.files.iter().any(|file|file.file==STORED_COUNT_NETWORK_FILE) {
         return Err(invalid("source lacks the stored form's count network member"));
     }
     let mut identities=BTreeMap::new();
@@ -43,6 +50,7 @@ fn converted_config(source:&Path,original:&BundleManifest)->Result<(RelationExtr
         set_identity(&mut value,None,key,target,&mut identities)?;
     }
     for (key,target) in [("joint_weighting_policy",crate::config::JOINT_WEIGHTING_POLICY),
+        ("proposal_rng_policy",crate::config::PROPOSAL_RNG_POLICY),
         ("circuit_optimizer_policy",crate::config::CIRCUIT_OPTIMIZER_POLICY)] {
         set_identity(&mut value,Some("train"),key,target,&mut identities)?;
     }
@@ -56,55 +64,50 @@ fn converted_config(source:&Path,original:&BundleManifest)->Result<(RelationExtr
         let object=name.split('.').fold(&mut value,|value,key|&mut value[key]).as_object_mut()
             .ok_or_else(||invalid(format!("source config has no {name} section")))?;
         let stale=object.keys().filter(|key|!defaults.contains_key(*key)).cloned().collect::<Vec<_>>();
-        for key in stale {removed_keys.insert(format!("{name}.{key}"),object.remove(&key).expect("present key"));}
+        for key in stale {
+            let path=format!("{name}.{key}");
+            if native&&!["denoiser.mean_facts","guidance.block_steps"].contains(&path.as_str()) {
+                return Err(invalid(format!("unknown native source config key {path}")));
+            }
+            removed_keys.insert(path,object.remove(&key).expect("present key"));
+        }
         for (key,default) in defaults {
             if !object.contains_key(key) {object.insert(key.clone(),default.clone());added_keys.insert(format!("{name}.{key}"),default.clone());}
         }
     }
     let states=serde_json::to_value(dre_relations::triplet_head::TripletDenoiserConfig::new()).map_err(invalid)?["circuit_states"].clone();
-    let stored_states=std::mem::replace(&mut value["denoiser"]["circuit_states"],states.clone());
-    value["train"]["optimizer"]["schedule_start"]=json!(original.optimizer_steps);
+    let stored_states=value["denoiser"]["circuit_states"].clone();
+    if !native {
+        value["denoiser"]["circuit_states"]=states.clone();
+        value["train"]["optimizer"]["schedule_start"]=json!(original.optimizer_steps);
+    }
     let config=RelationExtractorConfig::from_bundle_value(value).map_err(BundleError::Config)?;
-    Ok((config,json!({"identities":identities,"removed_keys":removed_keys,"added_keys":added_keys,
-        "circuit_states":{"source":stored_states,"target":states},"schedule_start":original.optimizer_steps})))
+    let changes=json!({"identities":identities,"removed_keys":removed_keys,"added_keys":added_keys,
+        "circuit_states":{"source":stored_states,"target":config.denoiser.circuit_states},
+        "schedule_start":config.train.optimizer.schedule_start});
+    Ok((config,changes))
 }
 
-/// The mean fact count of the exhaustive training documents (plan §B4), with its provenance.
-#[derive(Debug,Clone,PartialEq)]
-pub struct MeanFacts {pub mean:f64,pub documents:usize,pub source:String}
-
-/// Copy a stored soft-mask-b bundle (model v13) into the faithful chain head in a new directory,
-/// measuring the mean fact count of the exhaustive training documents under `prepared_root` for
-/// the fresh stop weights. `seed` fixes every draw (fresh initialisation, copy noise, new
-/// parameter IDs), so the same source and seed give the same bundle byte for byte.
-pub fn convert_to_faithful(source:&Path,target:&Path,prepared_root:&Path,seed:u64)->Result<Value,BundleError> {
+/// Convert an explicitly pinned immutable source, preserving every retained weight and moment.
+/// v13 state-copying and native-chain H070 migration share one entry point and output contract.
+pub fn convert_to_faithful(source:&Path,target:&Path,options:&super::super::production_loop::ProductionOptions,
+    seed:u64,expected_manifest_sha256:&str)->Result<Value,BundleError> {
+    let source_hash=checksum(&source.join(MANIFEST_FILE))?;
+    if source_hash!=expected_manifest_sha256 {return Err(invalid("source manifest differs from the pinned conversion input"));}
+    options.validate().map_err(invalid)?;
     let original=closed_bundle(source)?;
-    let (config,_)=converted_config(source,&original)?;
-    let (_,tokenizer)=super::super::checkpoint_bundle::load_bundle_tokenizer(source,&config,&original)?;
-    let (mean,documents)=super::super::production_checkpoint::mean_exhaustive_facts(&config,prepared_root,&tokenizer).map_err(invalid)?;
-    convert_with_mean_facts(source,target,&MeanFacts{mean,documents,source:prepared_root.display().to_string()},seed)
+    if original.ablation_switches.get("model").map(String::as_str)==Some(STORED_CHAIN_MODEL) {
+        return convert_chain(source,target,options,seed,&original,&source_hash);
+    }
+    convert_stored(source,target,seed)
 }
 
-/// The conversion with a given mean fact count:
-/// - dropped with their Adam state: `DROPPED_FAMILIES`, the count network member;
-/// - moved with ID and Adam state: the gate grid (`MOVED_PARAMETERS`);
-/// - state-copied to the current state count with new IDs and zero Adam state: ρ, W and the leaf
-///   projections (`SPLIT_PARAMETERS`; each copy's projection column gets its own Normal(0,
-///   `COPY_NOISE_STD`) draw);
-/// - from the current initialisation with new IDs and zero Adam state: `FRESH_PARAMETERS`
-///   (stop weights at the hazard 1/(1 + mean C));
-/// - zero Eq.(9) momentum; best/latest validation F1 cleared; the schedule restarts at the
-///   stored step.
-/// Every other weight, moment, local clock, resume value and member is copied byte for byte;
-/// the source is unchanged; the output loads strictly.
-pub(crate) fn convert_with_mean_facts(source:&Path,target:&Path,facts:&MeanFacts,seed:u64)->Result<Value,BundleError> {
+fn convert_stored(source:&Path,target:&Path,seed:u64)->Result<Value,BundleError> {
     use super::super::production_checkpoint::{OPTIMIZER_INVENTORY_FILE,RESUME_FILE};
     use super::super::production_circuit_optimizer::{CIRCUIT_MOMENTUM_FILE,CircuitMomentum};
-    if !facts.mean.is_finite()||facts.mean<0.0||facts.documents==0 {return Err(invalid("mean fact count must be finite, nonnegative and measured"));}
     let original=closed_bundle(source)?;
     let source_hash=checksum(&source.join(MANIFEST_FILE))?;
-    let (mut config,config_changes)=converted_config(source,&original)?;
-    config.denoiser.mean_facts=facts.mean;
+    let (config,config_changes)=converted_config(source,&original)?;
     let resume=super::super::checkpoint_bundle::verified_training_resume(source,&original)?;
     let reader=Reader::from_file_exact(source.join(WEIGHTS_FILE)).map_err(weights_error)?;
     let (metadata,scalars)=(reader.metadata().clone(),reader.scalars().clone());
@@ -163,8 +166,9 @@ pub(crate) fn convert_with_mean_facts(source:&Path,target:&Path,facts:&MeanFacts
         }
         tensors.push(tensor.clone());retained+=1;
     }
-    for name in FRESH_PARAMETERS {
-        let current=native(name)?;
+    for current in &expected {
+        if tensors.iter().any(|tensor|tensor.name==current.name) {continue;}
+        let name=current.name.as_str();
         let id=fresh_id();
         let tensor=bridge::from_data(bridge::to_data(current).map_err(weights_error)?,name.into(),Some(id));
         added.push(tensor.clone());tensors.push(tensor);
@@ -226,7 +230,6 @@ pub(crate) fn convert_with_mean_facts(source:&Path,target:&Path,facts:&MeanFacts
             "law":"rho/f and W/f per copy: the stored law exactly; leaf projection columns copied, plus Normal(0, copy_noise_std) per copy",
             "copy_noise_std":COPY_NOISE_STD,"copy_noise_rule":"largest measured std whose slot-law change stays below the spread of -log P(gold) per fact across documents"},
         "initialized_parameters":tensor_inventory(&added)?,"initialized_adam":"zero moments, zero local clock",
-        "mean_facts":{"value":facts.mean,"documents":facts.documents,"source":facts.source,"stop_hazard":1.0/(1.0+facts.mean)},
         "circuit_momentum":"zero momentum buffers, zero Eq.(9) steps, empty pending flows, reach and counts","config":config_changes,
         "selection_reset":{"previous_best_f1":best,"previous_latest_f1":latest,"selection_score_identity":crate::config::SELECTION_POLICY},
         "preservation":"every other weight, Adam moment, local clock, resume value and bundle member copied unchanged; source unchanged"});
@@ -234,7 +237,7 @@ pub(crate) fn convert_with_mean_facts(source:&Path,target:&Path,facts:&MeanFacts
     let mut manifest=original.clone();
     manifest.files.retain(|file|file.file!=STORED_COUNT_NETWORK_FILE);
     manifest.ablation_switches=ablation_switches(&config);
-    for (key,value) in [("source_query_formula","next_power_of_two(max(256,ceil(tokens/2)))"),("selection_metric",crate::config::SELECTION_POLICY),
+    for (key,value) in [("source_query_formula","h070_learned_births_under_explicit_operational_limits"),("selection_metric",crate::config::SELECTION_POLICY),
         ("selection_local_attention_policy",crate::config::LOCAL_ATTENTION_POLICY),("faithful_conversion",FAITHFUL_CONVERSION_FORMAT)] {
         manifest.ablation_switches.insert(key.into(),value.into());
     }
@@ -247,4 +250,156 @@ pub(crate) fn convert_with_mean_facts(source:&Path,target:&Path,facts:&MeanFacts
     temporary.sync()?;
     publish_new_bundle(&temporary.0,target)?;
     Ok(report)
+}
+
+/// Burn Linear weights are [input, output]: discard the final output COLUMN, not a row.
+fn trim_initial_output(tensor:&Tensor,shape:&[usize])->Result<Tensor,BundleError> {
+    if tensor.shape.len()!=shape.len() || shape.is_empty()
+        || tensor.shape[..shape.len()-1]!=shape[..shape.len()-1]
+        || tensor.shape[shape.len()-1]!=shape[shape.len()-1]+1 {
+        return Err(invalid(format!("inconsistent initial-gate output shape for {}",tensor.name)));
+    }
+    let bytes=tensor.to_bytes().map_err(weights_error)?;
+    let count=tensor.shape.iter().product::<usize>();
+    if count==0||bytes.len()%count!=0 {return Err(invalid("invalid initial-gate tensor payload"));}
+    let element=bytes.len()/count;let old_width=*tensor.shape.last().expect("nonempty shape");
+    let width=*shape.last().expect("nonempty shape");
+    let mut output=Vec::with_capacity(shape.iter().product::<usize>()*element);
+    for row in bytes.chunks_exact(old_width*element) {output.extend_from_slice(&row[..width*element]);}
+    Ok(Tensor::new(tensor.name.clone(),tensor.dtype,shape.to_vec(),tensor.param_id,burn::tensor::Bytes::from_bytes_vec(output)))
+}
+
+fn migration_resume(source:&Path,options:&super::super::production_loop::ProductionOptions)->Result<Value,BundleError> {
+    use super::super::production_checkpoint::RESUME_FILE;
+    let mut resume=read_json(&source.join(RESUME_FILE))?;
+    let saved:super::super::production_loop::ProductionOptions=serde_json::from_value(resume["recorded_options"].clone()).map_err(invalid)?;
+    let mut before=serde_json::to_value(saved).map_err(invalid)?;
+    let mut after=serde_json::to_value(options).map_err(invalid)?;
+    // Only new operational inputs and the destination artifact location may differ.
+    for value in [&mut before,&mut after] {
+        let object=value.as_object_mut().ok_or_else(||invalid("conversion options are not an object"))?;
+        for key in ["output","max_slots","max_calls","trusted_inventory","trusted_inventory_sha256"] {object.remove(key);}
+    }
+    if before!=after {return Err(invalid("destination changes an unrelated source experiment option"));}
+    let previous_output=resume["recorded_options"]["output"].clone();
+    resume["recorded_options"]=serde_json::to_value(options).map_err(invalid)?;
+    // Ordinary resume relocation needs the prior location to preserve the recovery sidecar.
+    resume["recorded_options"]["output"]=previous_output;
+    if !resume["loader"].is_null() {
+        let mut loader:super::super::production_data::LoaderState=serde_json::from_value(resume["loader"].clone()).map_err(invalid)?;
+        if loader.version!=3 {return Err(invalid("unsupported native source loader schema"));}
+        loader.version=4;
+        loader.config.trusted_inventory=options.trusted_inventory.clone();
+        loader.config.trusted_inventory_sha256=options.trusted_inventory_sha256.clone();
+        loader.trusted_inventory_sha256=options.trusted_inventory_sha256.clone();
+        resume["loader"]=serde_json::to_value(loader).map_err(invalid)?;
+    }
+    Ok(resume)
+}
+
+fn convert_chain(source:&Path,target:&Path,options:&super::super::production_loop::ProductionOptions,
+    seed:u64,original:&BundleManifest,source_hash:&str)->Result<Value,BundleError> {
+    use super::super::production_checkpoint::{OPTIMIZER_INVENTORY_FILE,RESUME_FILE};
+    use super::super::production_circuit_optimizer::{CIRCUIT_MOMENTUM_FILE,CircuitMomentum};
+    let (config,config_changes)=converted_config(source,original)?;
+    let old_config=read_json(&source.join(CONFIG_FILE))?;
+    if old_config["train"]["joint_weighting_policy"]!=json!("eq7_inverse_t_all_hidden_targets_subsequence_absence_own_reveals_two_pass_v11")
+        || old_config["train"]["proposal_rng_policy"]!=json!("document_occurrence_logical_slot_semantic_field_noise_purpose_v4") {
+        return Err(invalid("unsupported native source objective/random schema"));
+    }
+    for (key,identity) in [("state_policy","canonical_raw_boundary_none_revealed_or_s1_top3_soft_mask_v3"),
+        ("forward_policy","independent_field_masking_continuous_t_v3"),
+        ("reverse_policy","chain_joint_draw_fixed_completed_blocks_active_block_confidence_and_held_row_leave_one_out_ranking_schedule_width_delta_below_threshold_commits_v4"),
+        ("completion_policy","exact_subsequence_posterior_alignment_and_alternatives_v3"),
+        ("report_policy","first_call_draws_beside_final_documents_gold_subsequence_nll_v3")] {
+        if old_config[key]!=json!(identity) {return Err(invalid(format!("unsupported native source {key}")));}
+    }
+    let resume=read_resume(source)?;
+    if resume.next_step!=original.optimizer_steps {return Err(invalid("native source optimizer step and resume cursor differ"));}
+    let resume_value=migration_resume(source,options)?;
+    let model_reader=Reader::from_file_exact(source.join(WEIGHTS_FILE)).map_err(weights_error)?;
+    let (metadata,scalars)=(model_reader.metadata().clone(),model_reader.scalars().clone());
+    let old=model_reader.into_tensors().map_err(weights_error)?;let parameters=parameter_map(&old)?;
+    let device=burn::prelude::Device::ndarray();device.seed(seed);
+    let expected=config.init(&device).map_err(|error|invalid(error.to_string()))?.collect(None,None,false);
+    let states=config.denoiser.circuit_states;let groups=config.denoiser.gate_groups;let hidden=config.denoiser.hidden;
+    for (name,shape) in DROPPED_CHAIN_PARAMETERS.iter().zip([vec![states],vec![1],vec![hidden,groups],vec![groups]]) {
+        let tensor=old.iter().find(|tensor|tensor.name==*name).ok_or_else(||invalid(format!("native source lacks {name}")))?;
+        if tensor.shape.as_ref()!=shape.as_slice() {return Err(invalid(format!("inconsistent retired source shape {name}")));}
+    }
+    if old.iter().any(|tensor|NEW_COUNT_PARAMETERS.contains(&tensor.name.as_str())) {return Err(invalid("native source already contains H070 count parameters"));}
+    let mut gone=BTreeSet::new();let mut trimmed=BTreeMap::new();let mut tensors=Vec::with_capacity(expected.len());
+    for tensor in &old {
+        if DROPPED_CHAIN_PARAMETERS.contains(&tensor.name.as_str()) {
+            if let Some(id)=tensor.param_id {gone.insert(id);}continue;
+        }
+        let current=expected.iter().find(|current|current.name==tensor.name).ok_or_else(||invalid(format!("unknown source tensor {}",tensor.name)))?;
+        if tensor.dtype!=current.dtype || tensor.param_id.is_some()!=current.param_id.is_some() {return Err(invalid("native tensor dtype/parameter layout differs"));}
+        if ["denoiser.gate_head.initial.weight","denoiser.gate_head.initial.bias"].contains(&tensor.name.as_str()) {
+            let mapped=trim_initial_output(tensor,&current.shape)?;
+            trimmed.insert(tensor.param_id.ok_or_else(||invalid("initial gate lacks parameter ID"))?,current.shape.to_vec());
+            tensors.push(mapped);
+        } else {
+            if tensor.shape!=current.shape {return Err(invalid(format!("retained tensor shape differs: {}",tensor.name)));}
+            tensors.push(tensor.clone());
+        }
+    }
+    let mut ids=<rand::rngs::StdRng as rand::SeedableRng>::seed_from_u64(seed);
+    let mut used=parameters.keys().copied().collect::<BTreeSet<_>>();let mut added=Vec::new();
+    for current in &expected {
+        if tensors.iter().any(|tensor|tensor.name==current.name) {continue;}
+        if !NEW_COUNT_PARAMETERS.contains(&current.name.as_str()) {return Err(invalid(format!("source lacks retained tensor {}",current.name)));}
+        let id=loop {let id=rand::Rng::random::<u64>(&mut ids);if used.insert(id) {break id;}};
+        let tensor=bridge::from_data(bridge::to_data(current).map_err(weights_error)?,current.name.clone(),Some(id));
+        added.push(tensor.clone());tensors.push(tensor);
+    }
+    if added.len()!=NEW_COUNT_PARAMETERS.len() {return Err(invalid("incomplete new H070 parameter inventory"));}
+    let optimizer=Reader::from_file_exact(source.join(OPTIMIZER_FILE)).map_err(weights_error)?;
+    let (mut paths,mut clocks)=(optimizer.metadata().clone(),optimizer.scalars().clone());
+    let old_moments=optimizer.into_tensors().map_err(weights_error)?;
+    super::super::checkpoint_bundle::validate_optimizer_inventory(&old,&old_moments,&paths,&clocks)?;
+    let mut moments=Vec::with_capacity(old_moments.len());
+    for moment in old_moments {
+        let id=moment.param_id.ok_or_else(||invalid("optimizer moment lacks ID"))?;
+        if gone.contains(&id) {continue;}
+        moments.push(if let Some(shape)=trimmed.get(&id) {trim_initial_output(&moment,shape)?} else {moment});
+    }
+    paths.retain(|key,_|!key.parse::<u64>().is_ok_and(|id|gone.contains(&id)));
+    clocks.retain(|key,_|!key.split_once('.').is_some_and(|(id,_)|id.parse::<u64>().is_ok_and(|id|gone.contains(&id))));
+    // Missing Adam state means a genuinely unvisited parameter; do not fabricate trained clocks.
+    super::super::checkpoint_bundle::validate_native_optimizer_inventory(&tensors,&moments,&paths,&clocks)?;
+    let momentum_reader=Reader::from_file_exact(source.join(CIRCUIT_MOMENTUM_FILE)).map_err(weights_error)?;
+    let (momentum_meta,momentum_scalars)=(momentum_reader.metadata().clone(),momentum_reader.scalars().clone());
+    let momentum=momentum_reader.into_tensors().map_err(weights_error)?;
+    let expected_momentum=CircuitMomentum::zeros(states,&device).collect(None,None,false);
+    let mut kept_momentum=Vec::with_capacity(expected_momentum.len());let mut removed_momentum=Vec::new();
+    for tensor in momentum {
+        if let Some(current)=expected_momentum.iter().find(|current|current.name==tensor.name) {
+            if tensor.shape!=current.shape||tensor.dtype!=current.dtype {return Err(invalid("retained circuit momentum shape differs"));}
+            kept_momentum.push(tensor);
+        } else if matches!(tensor.name.rsplit('.').next(),Some("stop"|"cont"|"stop_initial")) {removed_momentum.push(tensor.name);}
+        else {return Err(invalid(format!("unknown source circuit momentum {}",tensor.name)));}
+    }
+    if kept_momentum.len()!=expected_momentum.len() {return Err(invalid("source circuit momentum lacks retained buffers"));}
+    let temporary=new_output(source,target)?;
+    copy_members(source,&temporary.0,original,&[CONFIG_FILE,WEIGHTS_FILE,OPTIMIZER_FILE,OPTIMIZER_INVENTORY_FILE,RESUME_FILE,CIRCUIT_MOMENTUM_FILE])?;
+    write_json(&temporary.0.join(CONFIG_FILE),&config)?;write_json(&temporary.0.join(RESUME_FILE),&resume_value)?;
+    write_pack(&temporary.0.join(WEIGHTS_FILE),tensors,metadata,scalars)?;
+    write_pack(&temporary.0.join(OPTIMIZER_FILE),moments,paths,clocks)?;
+    write_pack(&temporary.0.join(CIRCUIT_MOMENTUM_FILE),kept_momentum,momentum_meta,momentum_scalars)?;
+    super::super::production_checkpoint::write_optimizer_inventory(&temporary.0)?;
+    let report=json!({"format":"dre-h070-native-chain-conversion-1","source_form":STORED_CHAIN_MODEL,
+        "source_manifest_sha256":source_hash,"source_files":original.files,"optimizer_steps":original.optimizer_steps,
+        "new_parameter_seed":seed,"initialized_parameters":tensor_inventory(&added)?,"trimmed_parameter_ids":trimmed,
+        "removed_parameters":DROPPED_CHAIN_PARAMETERS,"removed_circuit_momentum":removed_momentum,"config":config_changes,
+        "trusted_inventory_sha256":options.trusted_inventory_sha256,"max_slots":options.max_slots,"max_calls":options.max_calls,
+        "preservation":"retained tensor bytes, IDs, Adam moments/local clocks, circuit momentum, cursor, RNG and schedule unchanged; only initial-gate last output and matching moments sliced"});
+    write_json(&temporary.0.join(FAITHFUL_CONVERSION_FILE),&report)?;
+    let mut manifest=original.clone();manifest.ablation_switches=ablation_switches(&config);
+    manifest.ablation_switches.insert("faithful_conversion".into(),"dre-h070-native-chain-conversion-1".into());
+    update_files(&temporary.0,&mut manifest,&[CONFIG_FILE,WEIGHTS_FILE,OPTIMIZER_FILE,OPTIMIZER_INVENTORY_FILE,RESUME_FILE,CIRCUIT_MOMENTUM_FILE,FAITHFUL_CONVERSION_FILE])?;
+    write_json(&temporary.0.join(MANIFEST_FILE),&manifest)?;unchanged(source,original,source_hash)?;
+    closed_bundle(&temporary.0)?;super::super::checkpoint_bundle::verified_training_resume(&temporary.0,&manifest)?;
+    CircuitMomentum::load(&temporary.0,states,&device).map_err(invalid)?;
+    temporary.sync()?;publish_new_bundle(&temporary.0,target)?;Ok(report)
 }

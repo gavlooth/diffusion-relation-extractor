@@ -146,7 +146,18 @@ impl CheckedTrainingNegatives {
             }
             document.tuples = Tuples::Ready(tuples.into());
         }
-        if let Tuples::Ready(tuples) = &document.tuples { example.checked_negatives = Some(Arc::clone(tuples)); }
+        if let Tuples::Ready(tuples) = &document.tuples {
+            if let Some(facts)=&example.trusted_facts {
+                for &[subject_start,subject_end,object_start,object_end,label] in tuples.iter() {
+                    let conflicts=facts.iter().filter(|fact|fact[2]==label).any(|fact| {
+                        example.record.entities[fact[0]].mentions.iter().any(|mention|mention.start==subject_start&&mention.end==subject_end)
+                            &&example.record.entities[fact[1]].mentions.iter().any(|mention|mention.start==object_start&&mention.end==object_end)
+                    });
+                    if conflicts {return Err("checked negative contradicts the trusted native fact inventory".into());}
+                }
+            }
+            example.checked_negatives = Some(Arc::clone(tuples));
+        }
         Ok(())
     }
 }
@@ -265,5 +276,31 @@ pub(crate) mod tests {
         let mut input = CheckedTrainingNegatives::load(&file(&wrong_boundary).0, &config).unwrap();
         assert!(input.attach(&mut example, &config).is_err());
         assert!(example.checked_negatives.is_none());
+    }
+
+    #[test]
+    fn trusted_audit_conflict_uses_exact_raw_aliases_including_cached_negatives() {
+        let (mut example,config)=partial_example();
+        let labels=crate::schema_domain::native_label_indices(&config.ontology).unwrap();
+        let (subject,object)=(example.gold[0].subject,example.gold[0].object);
+        let label=labels["redfm:instance of"];
+        let partial=body(&example);
+        let mut input=CheckedTrainingNegatives::load(&file(&partial).0,&config).unwrap();
+        input.attach(&mut example,&config).unwrap();
+        example.trusted_facts=Some(vec![[subject,object,label]]);
+        input.attach(&mut example,&config).unwrap();
+        assert!(example.checked_negatives.is_some(),"a false interior byte span is not the trusted whole-mention tuple");
+        let (subject_span,object_span)=(&example.record.entities[subject].mentions[0],&example.record.entities[object].mentions[0]);
+        let mut exact=partial;
+        let assertion=&mut exact["documents"][0]["negative_assertions"][0];
+        assertion["subject_span_bytes"]=json!([subject_span.start,subject_span.end]);assertion["subject_text"]=json!(subject_span.text);
+        assertion["object_span_bytes"]=json!([object_span.start,object_span.end]);assertion["object_text"]=json!(object_span.text);
+        let mut input=CheckedTrainingNegatives::load(&file(&exact).0,&config).unwrap();
+        example.trusted_facts=None;input.attach(&mut example,&config).unwrap();
+        example.trusted_facts=Some(vec![[subject,object,label]]);
+        assert!(input.attach(&mut example,&config).unwrap_err().contains("trusted native fact inventory"));
+        assert!(example.checked_negatives.is_none());
+        let mut fresh=CheckedTrainingNegatives::load(&file(&exact).0,&config).unwrap();
+        assert!(fresh.attach(&mut example,&config).is_err());
     }
 }

@@ -38,6 +38,8 @@ pub struct ProductionExample {
     /// Canonical model indices for every directed native assertion, including co-labels.
     /// Native strings and judgments remain in `record`, unchanged. Row/document are relocated by batching.
     pub gold: Vec<GoldRelation>,
+    /// Complete distinct native triples; None is unknown, Some(empty) is trusted zero.
+    pub trusted_facts: Option<Vec<[usize; 3]>>,
     pub candidate_pairs: Vec<(usize, usize)>,
     pub(crate) checked_negatives: Option<Arc<[[usize; 5]]>>,
 }
@@ -65,6 +67,11 @@ pub struct LoaderConfig {
     /// Durable allocation-recovery sidecar; known irreducible inputs are excluded like overlength inputs.
     #[serde(default)]
     pub allocation_recovery: Option<PathBuf>,
+    /// Explicit record inventory and training/scoring partition; source names never grant trust.
+    #[serde(default)]
+    pub trusted_inventory: Option<PathBuf>,
+    #[serde(default)]
+    pub trusted_inventory_sha256: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -109,6 +116,9 @@ pub struct RealizedMix {
     pub strata: BTreeMap<String, MixCount>,
     /// Explicit reasons, rather than silently truncating or repairing annotations.
     pub skipped: BTreeMap<String, u64>,
+    /// Canonical excluded record hashes and exposure counts, including text aliases.
+    #[serde(default)]
+    pub excluded_scoring_records: BTreeMap<String, u64>,
     /// Small fixtures/subsets can make the 15% language ceiling mathematically infeasible.
     pub language_cap_infeasible: bool,
 }
@@ -119,6 +129,8 @@ pub struct LoaderState {
     pub version: u32,
     pub config: LoaderConfig,
     pub labels: Vec<String>,
+    #[serde(default)]
+    pub trusted_inventory_sha256: Option<String>,
     pub shards: Vec<Shard>,
     pub positions: Vec<ShardPosition>,
     /// Explicit SplitMix64 state; not a non-serializable thread-local RNG.
@@ -158,11 +170,16 @@ struct Job {
 struct TokenizerPool {
     sender: Option<mpsc::SyncSender<Job>>,
     handles: Vec<JoinHandle<()>>,
+    trusted: Option<Arc<TrustedFactInventory>>,
 }
 
 impl TokenizerPool {
-    fn new(config: &LoaderConfig, ontology: &OntologyConfig) -> Result<Self> {
+    fn new(config: &LoaderConfig, ontology: &OntologyConfig, split: TrustedFactSplit) -> Result<Self> {
         let labels: Arc<BTreeMap<String, usize>> = Arc::new(crate::schema_domain::native_label_indices(ontology)?);
+        let trusted = config.trusted_inventory.as_deref().map(|path| TrustedFactInventory::load(path, ontology).map(Arc::new)).transpose()?;
+        if config.trusted_inventory_sha256.as_deref() != trusted.as_ref().map(|inventory|inventory.sha256.as_str()) {
+            return Err("trusted inventory differs from its caller-provided sha256".into());
+        }
         // Load before spawning so tokenizer/config failures cannot leave half-initialized workers.
         let mut tokenizers = Vec::with_capacity(config.workers);
         for _ in 0..config.workers {
@@ -174,6 +191,7 @@ impl TokenizerPool {
         for tokenizer in tokenizers {
             let receiver = Arc::clone(&receiver);
             let labels = Arc::clone(&labels);
+            let trusted = trusted.clone();
             let max_tokens = config.max_tokens;
             handles.push(thread::spawn(move || loop {
                 let job = match receiver.lock() {
@@ -183,12 +201,16 @@ impl TokenizerPool {
                 let Ok(job) = job else { return };
                 let result = serde_json::from_str::<Record>(&job.line)
                     .map_err(|e| format!("invalid prepared record: {e}"))
-                    .and_then(|record| prepare_example(record, &tokenizer, &labels, max_tokens));
+                    .and_then(|record| prepare_example(record, &tokenizer, &labels, max_tokens))
+                    .and_then(|mut example| {
+                        if let (Some(inventory), Some(example)) = (&trusted, &mut example) { inventory.apply(example, split)?; }
+                        Ok(example)
+                    });
                 // A dropped loader/restore abandons speculative output, not committed input.
                 let _ = job.reply.send(result);
             }));
         }
-        Ok(Self { sender: Some(sender), handles })
+        Ok(Self { sender: Some(sender), handles, trusted })
     }
 
     fn submit(&self, line: String) -> Result<mpsc::Receiver<Result<Option<ProductionExample>>>> {
@@ -242,23 +264,13 @@ pub fn prepare_example(
             }
         }
     }
-    if record.source == "redocred" {
-        let no_relation = *labels.get("NO_RELATION").ok_or("ontology lacks NO_RELATION")?;
-        for subject in 0..entities.len() {
-            for object in 0..entities.len() {
-                if subject != object && pairs.insert((subject, object)) {
-                    gold.push(GoldRelation { row: 0, document: 0, subject, object, label: no_relation, evidence: None });
-                }
-            }
-        }
-    }
     // Stable grouping also lets realized multi-label counts avoid a per-record map allocation.
     gold.sort_unstable_by_key(|gold| (gold.subject, gold.object, gold.label, gold.evidence.map(|span| (span.start, span.end))));
     // Distinct raw annotations can widen to the same token span after normalization.
     // Coalesce only identical mapped supervision; the original record remains unchanged.
     gold.dedup();
-    // Other sources expose only released annotated/rated pairs, never inverse/cartesian negatives.
-    Ok(Some(ProductionExample { record, output_schema, tokenized, entities, gold, candidate_pairs: pairs.into_iter().collect(), checked_negatives:None }))
+    // Preparation exposes released annotations only; manifest trust controls completeness.
+    Ok(Some(ProductionExample { record, output_schema, tokenized, entities, gold, trusted_facts:None, candidate_pairs: pairs.into_iter().collect(), checked_negatives:None }))
 }
 
 fn children(path: &Path) -> Result<Vec<PathBuf>> {
@@ -281,6 +293,111 @@ pub(super) fn prepared_paths(root: &Path, split: &str) -> Result<Vec<(PathBuf, S
     }
     paths.sort();
     Ok(paths)
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum TrustedFactSplit { Training, Scoring }
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TrustedFactRecord {
+    record_sha256: String, text_sha256: String, source: String, language: String, id: String,
+    split: TrustedFactSplit, facts: Vec<(usize, usize, String)>,
+    /// Original audited bytes bridge raw-line hashes and Rust's canonical float spelling.
+    #[serde(default)]
+    record_json: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TrustedFactManifest {
+    version: u32, inputs: BTreeMap<String, String>, records: Vec<TrustedFactRecord>,
+}
+
+struct TrustedFacts {
+    text_sha256: String, source: String, language: String, id: String,
+    split: TrustedFactSplit, facts: Vec<[usize; 3]>,
+}
+
+/// Hash-listed complete inventories in native entity units, not a source completeness rule.
+/// Every scoring text is excluded from training, including other records aliasing that text.
+pub struct TrustedFactInventory {
+    pub sha256: String,
+    records: BTreeMap<String, TrustedFacts>,
+    scoring_texts: BTreeSet<String>,
+}
+
+impl TrustedFactInventory {
+    pub fn load(path: &Path, ontology: &OntologyConfig) -> Result<Self> {
+        let bytes = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
+        let manifest: TrustedFactManifest = serde_json::from_slice(&bytes).map_err(|error| format!("{}: {error}", path.display()))?;
+        if manifest.version != 1 || manifest.inputs.is_empty() { return Err("unsupported trusted inventory or missing input provenance".into()); }
+        let labels = crate::schema_domain::native_label_indices(ontology)?;
+        let mut records = BTreeMap::new();
+        let mut scoring_texts = BTreeSet::new();
+        let mut training_texts = BTreeSet::new();
+        for row in manifest.records {
+            let valid_hash = |hash: &str| hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase());
+            if !valid_hash(&row.record_sha256) || !valid_hash(&row.text_sha256)
+                || !["redocred", "redfm", "sredfm"].contains(&row.source.as_str()) {
+                return Err("invalid trusted inventory identity or unsupported completeness source".into());
+            }
+            let canonical_hash = if let Some(raw) = &row.record_json {
+                if format!("{:x}",Sha256::digest(raw.as_bytes())) != row.record_sha256 { return Err("trusted original row hash differs".into()); }
+                let record:Record = serde_json::from_str(raw).map_err(|error|format!("trusted original record: {error}"))?;
+                if record.source != row.source || record.language != row.language || record.id != row.id
+                    || format!("{:x}",Sha256::digest(record.text.as_bytes())) != row.text_sha256 {
+                    return Err("trusted original row metadata differs".into());
+                }
+                record.sha256()
+            } else {row.record_sha256.clone()};
+            let prefix = format!("{}:", row.source);
+            let mut native_facts = row.facts;
+            native_facts.sort_unstable();
+            native_facts.dedup();
+            let native_count = native_facts.len();
+            let mut facts = Vec::with_capacity(native_count);
+            for (subject, object, label) in native_facts {
+                if !label.starts_with(&prefix) { return Err(format!("invalid trusted native label {label}")); }
+                let index = *labels.get(&label).ok_or_else(|| format!("ontology lacks trusted label {label}"))?;
+                facts.push([subject,object,index]);
+            }
+            facts.sort_unstable();
+            facts.dedup();
+            if facts.len()!=native_count {return Err("distinct trusted native facts collapse under the model ontology".into());}
+            match row.split {
+                TrustedFactSplit::Training => { training_texts.insert(row.text_sha256.clone()); }
+                TrustedFactSplit::Scoring => { scoring_texts.insert(row.text_sha256.clone()); }
+            }
+            if records.insert(canonical_hash, TrustedFacts {text_sha256:row.text_sha256, source:row.source,
+                language:row.language, id:row.id, split:row.split, facts}).is_some() {
+                return Err("duplicate hash in trusted inventory".into());
+            }
+        }
+        if !training_texts.is_disjoint(&scoring_texts) { return Err("trusted training and scoring texts overlap".into()); }
+        Ok(Self {sha256:format!("{:x}", Sha256::digest(&bytes)), records, scoring_texts})
+    }
+
+    pub fn excludes_training(&self, record: &Record) -> bool {
+        self.scoring_texts.contains(&format!("{:x}", Sha256::digest(record.text.as_bytes())))
+    }
+
+    pub fn apply(&self, example: &mut ProductionExample, split: TrustedFactSplit) -> Result<()> {
+        example.trusted_facts = None;
+        let Some(row) = self.records.get(&example.record.sha256()) else { return Ok(()); };
+        let record = &example.record;
+        if row.source != record.source || row.language != record.language || row.id != record.id
+            || row.text_sha256 != format!("{:x}", Sha256::digest(record.text.as_bytes())) {
+            return Err("trusted inventory record metadata differs from its hash".into());
+        }
+        if row.split != split { return Ok(()); }
+        if row.facts.iter().any(|fact| fact[0] >= example.entities.len() || fact[1] >= example.entities.len()) {
+            return Err(format!("{}: trusted fact entity outside native inventory", record.id));
+        }
+        example.trusted_facts = Some(row.facts.clone());
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -530,8 +647,9 @@ impl LoaderCore {
             return Err(if config.train_indefinitely { "no usable training data: no nonempty prepared training shards" } else { "no prepared training shards" }.into());
         }
         let positions = (0..shards.len()).map(|shard_index| ShardPosition { shard_index, ..Default::default() }).collect();
-        let state = LoaderState { version: 3, rng_state: config.seed, config, labels: ontology.labels.clone(), shards, positions,
-            sampled_documents: 0, sampled_tokens: 0, realized: RealizedMix::default(), pending: Vec::new(),
+        let trusted_inventory_sha256 = config.trusted_inventory_sha256.clone();
+        let state = LoaderState { version: 4, rng_state: config.seed, config, labels: ontology.labels.clone(), shards, positions,
+            trusted_inventory_sha256, sampled_documents: 0, sampled_tokens: 0, realized: RealizedMix::default(), pending: Vec::new(),
             next_sequence: 0, emitted_documents: 0, emitted_tokens: 0, allocation_recovery: RecoveryJournal::default() };
         Self::restore_state(state, ontology)
     }
@@ -543,7 +661,7 @@ impl LoaderCore {
 
     fn restore_state(mut state: LoaderState, ontology: &OntologyConfig) -> Result<Self> {
         check_config(&state.config)?;
-        if state.version != 3 || state.labels != ontology.labels || state.positions.len() != state.shards.len() {
+        if state.version != 4 || state.labels != ontology.labels || state.positions.len() != state.shards.len() {
             return Err("incompatible loader checkpoint/ontology".into());
         }
         // The loader's positions are byte offsets into the exact shard files the checkpoint recorded.
@@ -597,7 +715,10 @@ impl LoaderCore {
             }
         }
         let queues = (0..state.shards.len()).map(|_| VecDeque::new()).collect();
-        let pool = TokenizerPool::new(&state.config, ontology)?;
+        let pool = TokenizerPool::new(&state.config, ontology, TrustedFactSplit::Training)?;
+        if state.trusted_inventory_sha256.as_deref() != pool.trusted.as_ref().map(|inventory| inventory.sha256.as_str()) {
+            return Err("trusted inventory differs from checkpoint".into());
+        }
         let mut bucket = Vec::with_capacity(state.config.documents_per_batch * 16);
         let mut replies = VecDeque::new();
         for position in std::mem::take(&mut state.pending) {
@@ -620,10 +741,11 @@ impl LoaderCore {
         for (reader, position) in readers.iter_mut().zip(&state.positions) {
             reader.seek(SeekFrom::Start(position.byte_offset)).map_err(|e| e.to_string())?;
         }
-        if !state.allocation_recovery.skipped_documents.is_empty() {
+        if !state.allocation_recovery.skipped_documents.is_empty() || pool.trusted.is_some() {
             let mut retained = Vec::with_capacity(bucket.len());
             for item in bucket {
-                if !record_allocation_skip(&mut state, &item.example) {
+                if !record_partition_skip(&mut state,&item.example,pool.trusted.as_deref())
+                    && !record_allocation_skip(&mut state, &item.example) {
                     retained.push(item);
                     continue;
                 }
@@ -758,7 +880,10 @@ impl LoaderCore {
             if example.record.source != self.state.shards[index].source || example.record.language != self.state.shards[index].language || example.record.split != "train" {
                 return Err("record source/language/split does not match training shard".into());
             }
-            if example.candidate_pairs.is_empty() && example.record.source != "redocred" {
+            if record_partition_skip(&mut self.state,&example,self.pool.trusted.as_deref()) {
+                continue;
+            }
+            if example.candidate_pairs.is_empty() && example.trusted_facts.is_none() {
                 *self.state.realized.skipped.entry("no_annotated_candidates_unknown_not_negative".into()).or_default() += 1;
                 continue;
             }
@@ -826,6 +951,13 @@ impl LoaderCore {
         }
         selected
     }
+}
+
+fn record_partition_skip(state:&mut LoaderState,example:&ProductionExample,inventory:Option<&TrustedFactInventory>)->bool {
+    if !inventory.is_some_and(|inventory|inventory.excludes_training(&example.record)) {return false;}
+    *state.realized.skipped.entry("held_out_trusted_scoring_text".into()).or_default() += 1;
+    *state.realized.excluded_scoring_records.entry(example.record.sha256()).or_default() += 1;
+    true
 }
 
 fn record_allocation_skip(state: &mut LoaderState, example: &ProductionExample) -> bool {
@@ -908,7 +1040,7 @@ pub fn fixed_native_validation(config: &LoaderConfig, ontology: &OntologyConfig,
 fn fixed_validation_impl(config: &LoaderConfig, ontology: &OntologyConfig, per_shard: usize, include_checked: bool) -> Result<ValidationSet> {
     check_config(config)?;
     if per_shard == 0 { return Ok(ValidationSet::default()); }
-    let pool = TokenizerPool::new(config, ontology)?;
+    let pool = TokenizerPool::new(config, ontology, TrustedFactSplit::Scoring)?;
     let mut examples = Vec::new();
     let mut skipped = BTreeMap::new();
     let paths = if include_checked { validation_paths(config)? }
@@ -963,6 +1095,10 @@ pub fn fixed_native_test(config: &LoaderConfig, ontology: &OntologyConfig, per_s
     if per_shard == 0 { return Err("test sample per shard must be positive".into()); }
     let (tokenizer, _) = SentencePieceTokenizer::load(&config.tokenizer_config).map_err(|e| format!("{e:?}"))?;
     let labels = crate::schema_domain::native_label_indices(ontology)?;
+    let trusted = config.trusted_inventory.as_deref().map(|path| TrustedFactInventory::load(path, ontology)).transpose()?;
+    if config.trusted_inventory_sha256.as_deref()!=trusted.as_ref().map(|inventory|inventory.sha256.as_str()) {
+        return Err("trusted inventory differs from its caller-provided sha256".into());
+    }
     let mut shards = Vec::new();
     for (path, source, language) in prepared_paths(&config.prepared_root, "test")? {
         let mut ranked = BTreeMap::new();
@@ -984,7 +1120,8 @@ pub fn fixed_native_test(config: &LoaderConfig, ontology: &OntologyConfig, per_s
         for (hash, line) in ranked {
             selected_hashes.push(hash);
             let record = serde_json::from_str(&line).map_err(|e| e.to_string())?;
-            if let Some(example) = prepare_example(record, &tokenizer, &labels, config.max_tokens)? {
+            if let Some(mut example) = prepare_example(record, &tokenizer, &labels, config.max_tokens)? {
+                if let Some(inventory) = &trusted { inventory.apply(&mut example, TrustedFactSplit::Scoring)?; }
                 examples.push(example);
             }
         }

@@ -1,4 +1,7 @@
-//! Shared-unified-memory protection. GPU allocation preflight is enforced separately by cubecl-cuda.
+//! Operational unified-memory protection, independent of learned fact counts or canvas size.
+//! Callers supply document slot ceilings from their admitted allocation budget; this guard still
+//! protects actual available bytes. A slot limit is not a prediction or an allocation guarantee.
+//! GPU allocation preflight is enforced separately by cubecl-cuda.
 use std::fs::File;
 use std::io::Read;
 use std::sync::{Arc, atomic::{AtomicBool, AtomicU64, Ordering}};

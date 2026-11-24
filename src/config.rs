@@ -6,18 +6,14 @@ use dre_relations::triplet_head::TripletDenoiserConfig;
 use dre_text::{Ontology,OverlayError};
 pub const SYNTHETIC_LABELS:[&str;5]=["NO_RELATION","FOUNDED","BORN_IN","WORKS_FOR","LOCATED_IN"];
 pub const NO_RELATION:&str="NO_RELATION";
-/// v14 (2026-11-20): the paper-faithful head (`docs/faithful_head_plan.md`): one chain circuit per
-/// document over all slots' fields with an absorbing END at slot boundaries, per-slot gates and stop
-/// gates; v13 bundles convert with `convert_bundle`.
-pub const TRIPLET_MODEL:&str="multilingual_semantic_relation_soft_masked_chain_diffusion_s1024_v14";
+/// H070: local EMPTY, learned slot births, trusted pre-opening missing-count supervision.
+/// Earlier chain bundles are explicit immutable conversion inputs, never native resume layouts.
+pub const TRIPLET_MODEL:&str="multilingual_semantic_relation_soft_masked_slots_born_s1024_v15";
 pub const LEARNED_OUTPUT_POLICY:&str="text_conditioned_relation_definition_projection_v9";
 pub const MIXER_POLICY:&str="kron_hola_bidirectional_clean_source_v1";
-/// S2 Eq.(7) on every hidden target variable, w(t) = 1/max(t, 10⁻²), t continuous,
-/// inside S1's two passes; partial documents through the labelled-subsequence event with gaps and
-/// alternatives drawn from the exact all-hidden posterior; known negatives as absence; the span
-/// prior trained through Eq.(7) only (no loss of its own, S2 A.1, B.4); training states that hold
-/// the model's own first-pass draws (plan §A3, decisions 2, 13, 14, 19).
-pub const JOINT_WEIGHTING_POLICY:&str="eq7_inverse_t_all_hidden_targets_subsequence_absence_own_reveals_two_pass_v11";
+/// S2 Eq.(7) per-document clean joint plus trusted pre-opening count target, inverse-noise
+/// weighting, S1 two passes and forward/own-trajectory exposure through the same transition.
+pub const JOINT_WEIGHTING_POLICY:&str="eq7_document_clean_joint_trusted_preopening_count_inverse_t_two_pass_own_trajectory_v12";
 pub const CIRCUIT_POLICY:&str="codpula_chain_shared_transition_end_stop_gates_slot_grids_v2";
 pub const CIRCUIT_OPTIMIZER_POLICY:&str="codpula_eq27_model_reach_table5_accumulation_anemone_momentum09_step_schedule_gates_1e3_soft_mask_1e2_v3";
 /// Anemone momentum on the Eq.(9) flows (S2 A.1 "Anemone EM with momentum 0.9").
@@ -34,7 +30,7 @@ pub const CIRCUIT_ACCUMULATION:[usize;2]=[64*32,400*32];
 pub const CIRCUIT_STEP_FLAT_FRACTION:f64=0.1;
 /// Gate head rate (S2 Table 5 "Router LR 10⁻³"), outside the global clip.
 pub const GATE_LEARNING_RATE:f64=1e-3;
-pub const PROPOSAL_RNG_POLICY:&str="document_occurrence_logical_slot_semantic_field_noise_purpose_v4";
+pub const PROPOSAL_RNG_POLICY:&str="document_occurrence_slot_birth_tau_newborn_field_reveal_h070_frozen_count_readout_own_trajectory_v5";
 /// The output is each trajectory's final committed document, pooled over trajectories, with the
 /// set chosen by the exact expected-F1 maximiser from those samples (plan §A4, decision 10).
 pub const CANDIDATE_SELECTION_POLICY:&str="final_committed_documents_pooled_over_trajectories_exact_expected_f1_maximiser_v9";
@@ -416,6 +412,18 @@ mod validation_tests {
             assert_eq!(optimizer.circuit_step_at(phase,7992,9992),first);
             assert_eq!(optimizer.circuit_step_at(phase,7992+199,9992),first);
             assert!((optimizer.circuit_step_at(phase,9992,9992)-last).abs()<1e-12);
+        }
+    }
+
+    #[test]
+    fn h070_rejects_old_objective_and_random_policies_on_native_resume() {
+        let mut value=serde_json::to_value(config()).unwrap();
+        for (key,old) in [("joint_weighting_policy","eq7_inverse_t_all_hidden_targets_subsequence_absence_own_reveals_two_pass_v11"),
+            ("proposal_rng_policy","document_occurrence_logical_slot_semantic_field_noise_purpose_v4")] {
+            let current=value["train"][key].clone();
+            value["train"][key]=serde_json::json!(old);
+            assert!(RelationExtractorConfig::from_bundle_value(value.clone()).is_err());
+            value["train"][key]=current;
         }
     }
 }

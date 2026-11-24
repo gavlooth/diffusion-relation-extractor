@@ -25,6 +25,8 @@ impl FixtureRoot {
             training_tokens: 100_000_000,
             train_indefinitely: false,
             allocation_recovery: None,
+            trusted_inventory: None,
+            trusted_inventory_sha256: None,
         }
     }
     fn write(&self, source: &str, language: &str, split: &str, records: &[Record]) {
@@ -174,7 +176,7 @@ fn mapped_evidence_duplicates_coalesce_without_losing_raw_spans_alternatives_or_
 }
 
 #[test]
-fn source_semantics_keep_unknown_pairs_unknown_and_exhaustive_pairs_negative() {
+fn source_semantics_keep_unlisted_pairs_unknown_without_source_completeness() {
     let root = FixtureRoot::new(); let config = root.config();
     let records = native_records(); let ontology = ontology(&records); let map = labels(&ontology);
     let tokenizer = SentencePieceTokenizer::load(&config.tokenizer_config).unwrap().0;
@@ -196,14 +198,7 @@ fn source_semantics_keep_unknown_pairs_unknown_and_exhaustive_pairs_negative() {
         assert!(example.gold.iter().all(|gold|domain.contains(gold.label)));
         let annotated: BTreeSet<_> = record.relations.iter().map(|relation| (relation.subject, relation.object)).collect();
         let candidates: BTreeSet<_> = example.candidate_pairs.iter().copied().collect();
-        if record.source == "redocred" {
-            assert_eq!(candidates.len(), record.entities.len() * record.entities.len().saturating_sub(1));
-            for &(subject, object) in candidates.difference(&annotated) {
-                assert!(example.gold.iter().any(|gold| gold.subject == subject && gold.object == object && gold.label == map["NO_RELATION"]));
-            }
-        } else {
-            assert_eq!(candidates, annotated, "{} must not acquire unannotated negatives", record.source);
-        }
+        assert_eq!(candidates, annotated, "{} must not acquire unannotated negatives without explicit inventory trust", record.source);
     }
     for source in ["sredfm", "redfm", "webred", "klue"] {
         let mut record = records.iter().find(|record| record.source == source).unwrap().clone();
@@ -920,17 +915,21 @@ fn smaller_token_batches_drain_oversized_restored_pool_without_loss_or_duplicati
 #[test]
 fn triplet_training_retains_exhaustive_single_mention_documents() {
     let root=FixtureRoot::new();
+    let mut config=root.config();
     let records=native_records();
     let ontology=ontology(&records);
     let mut record=records.iter().find(|record|record.source=="redocred").unwrap().clone();
     record.entities.truncate(1);
     record.relations.clear();
     let language=record.language.clone();
-    root.write("redocred",&language,"train",&copies(&record,3,"redocred",&language,"train"));
-    let mut loader=Loader::new(root.config(),&ontology).unwrap();
+    let documents=copies(&record,3,"redocred",&language,"train");
+    root.write("redocred",&language,"train",&documents);
+    fixture_inventory(&mut config,&documents.iter().map(|record|(record,"training")).collect::<Vec<_>>());
+    let mut loader=Loader::new(config,&ontology).unwrap();
     let examples=loader.next_batch().unwrap();
     assert!(!examples.is_empty(),"EMPTY supervision must retain exhaustive documents without entity pairs");
     assert!(examples.iter().all(|example|example.entities.len()==1 && example.candidate_pairs.is_empty() && example.gold.is_empty()));
+    assert!(examples.iter().all(|example|example.trusted_facts==Some(Vec::new())));
     assert_eq!(loader.realized_mix().skipped.get("no_annotated_candidates_unknown_not_negative"),None);
 }
 
@@ -956,4 +955,110 @@ fn canonical_training_indices_preserve_native_raw_gold_and_source_aliases() {
     assert_eq!(diffusion_relation_extractor::schema_domain::native_label(&model_config, "redfm", label).unwrap(), "redfm:manufacturer");
     assert_eq!(diffusion_relation_extractor::schema_domain::native_label(&model_config, "sredfm", label).unwrap(), "sredfm:manufacturer");
     assert_eq!(example.output_schema, "redfm");
+}
+
+fn fixture_inventory(config:&mut LoaderConfig,rows:&[(&Record,&str)]) {
+    let path=config.prepared_root.parent().unwrap().join("trusted.json");
+    let records=rows.iter().map(|(record,split)|serde_json::json!({
+        "record_sha256":record.sha256(),"text_sha256":dre_text::source::sha256_hex(&dre_text::source::sha256(record.text.as_bytes())),
+        "source":record.source,"language":record.language,"id":record.id,"split":split,
+        "facts":record.relations.iter().filter(|fact|fact.label!="NO_RELATION")
+            .map(|fact|serde_json::json!([fact.subject,fact.object,fact.label])).collect::<Vec<_>>()
+    })).collect::<Vec<_>>();
+    let bytes=serde_json::to_vec(&serde_json::json!({"version":1,"inputs":{"fixture":"immutable"},"records":records})).unwrap();
+    fs::write(&path,&bytes).unwrap();config.trusted_inventory=Some(path);
+    config.trusted_inventory_sha256=Some(dre_text::source::sha256_hex(&dre_text::source::sha256(&bytes)));
+}
+
+#[test]
+fn trusted_inventory_is_record_scoped_distinct_partitioned_and_not_source_quality() {
+    use diffusion_relation_extractor::train::production_data::{TrustedFactInventory,TrustedFactSplit};
+    let root=FixtureRoot::new();let mut config=root.config();let native=native_records();let ontology=ontology(&native);
+    let mut record=native.iter().find(|record|record.source=="redfm").unwrap().clone();
+    record.relations.push(record.relations[0].clone());
+    fixture_inventory(&mut config,&[(&record,"training")]);
+    let inventory=TrustedFactInventory::load(config.trusted_inventory.as_ref().unwrap(),&ontology).unwrap();
+    let tokenizer=SentencePieceTokenizer::load(&config.tokenizer_config).unwrap().0;
+    let mut example=prepare_example(record.clone(),&tokenizer,&labels(&ontology),config.max_tokens).unwrap().unwrap();
+    assert!(example.trusted_facts.is_none());
+    inventory.apply(&mut example,TrustedFactSplit::Training).unwrap();
+    let facts=example.trusted_facts.clone().unwrap();let unique=facts.iter().collect::<BTreeSet<_>>();
+    assert_eq!(facts.len(),unique.len());
+    inventory.apply(&mut example,TrustedFactSplit::Scoring).unwrap();assert!(example.trusted_facts.is_none());
+    record.annotation_quality="known_count".into();
+    let mut changed=prepare_example(record,&tokenizer,&labels(&ontology),config.max_tokens).unwrap().unwrap();
+    inventory.apply(&mut changed,TrustedFactSplit::Training).unwrap();assert!(changed.trusted_facts.is_none());
+    let mut unlisted=prepare_example(native.iter().find(|record|record.source=="redocred").unwrap().clone(),
+        &tokenizer,&labels(&ontology),config.max_tokens).unwrap().unwrap();
+    inventory.apply(&mut unlisted,TrustedFactSplit::Training).unwrap();assert!(unlisted.trusted_facts.is_none());
+}
+
+#[test]
+fn trusted_inventory_original_float_bytes_join_to_rust_identity_and_reject_tampering() {
+    use diffusion_relation_extractor::train::production_data::{TrustedFactInventory,TrustedFactSplit};
+    let root=FixtureRoot::new();let mut config=root.config();let native=native_records();let ontology=ontology(&native);
+    let mut record=native.iter().find(|record|record.source=="redfm").unwrap().clone();
+    record.relations[0].metadata=serde_json::json!({"confidence":1.0});
+    let canonical=serde_json::to_string(&record).unwrap();
+    let raw=canonical.replace("\"confidence\":1.0","\"confidence\":1e0");
+    assert_ne!(raw,canonical);
+    let raw_hash=dre_text::source::sha256_hex(&dre_text::source::sha256(raw.as_bytes()));
+    assert_ne!(raw_hash,record.sha256(),"raw audit hash and canonical Rust record hash are different identities");
+    fixture_inventory(&mut config,&[(&record,"training")]);
+    let path=config.trusted_inventory.as_ref().unwrap();
+    let mut manifest:Value=serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    manifest["records"][0]["record_sha256"]=serde_json::json!(raw_hash);
+    manifest["records"][0]["record_json"]=serde_json::json!(raw);
+    fs::write(path,serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let inventory=TrustedFactInventory::load(path,&ontology).unwrap();
+    let tokenizer=SentencePieceTokenizer::load(&config.tokenizer_config).unwrap().0;
+    let mut example=prepare_example(record,&tokenizer,&labels(&ontology),config.max_tokens).unwrap().unwrap();
+    inventory.apply(&mut example,TrustedFactSplit::Training).unwrap();assert!(example.trusted_facts.is_some());
+    manifest["records"][0]["record_json"]=serde_json::json!(canonical);
+    fs::write(path,serde_json::to_vec(&manifest).unwrap()).unwrap();
+    assert!(TrustedFactInventory::load(path,&ontology).is_err(),"wrong original bytes cannot acquire trust");
+}
+
+#[test]
+fn common_filtered_continuation_preserves_both_arms_order_tokens_occurrences_and_resume_position() {
+    let root=FixtureRoot::new();let mut config=root.config();let native=native_records();let ontology=ontology(&native);
+    let source=native.iter().find(|record|record.source=="redfm").unwrap();
+    let mut documents=copies(source,4,"redfm",&source.language,"train");
+    for (index,record) in documents.iter_mut().enumerate(){record.text.push_str(&" ".repeat(index));}
+    root.write("redfm",&source.language,"train",&documents);
+    config.documents_per_batch=1;
+    let baseline=Loader::new(config.clone(),&ontology).unwrap().snapshot();
+    fixture_inventory(&mut config,&[(&documents[0],"scoring"),(&documents[1],"training")]);
+    let mut common=baseline.clone();common.config=config.clone();
+    common.trusted_inventory_sha256=config.trusted_inventory_sha256.clone();
+    assert_eq!(baseline.positions,common.positions);assert_eq!(baseline.rng_state,common.rng_state);
+    let mut control=Loader::restore(config.clone(),&ontology,common.clone()).unwrap();
+    let mut treatment=Loader::restore(config,&ontology,common).unwrap();
+    for _ in 0..3 {
+        let left=control.next_batch().unwrap();let right=treatment.next_batch().unwrap();
+        assert_eq!(left.iter().map(|example|example.record.sha256()).collect::<Vec<_>>(),
+            right.iter().map(|example|example.record.sha256()).collect::<Vec<_>>());
+        assert!(left.iter().all(|example|example.record.id!=documents[0].id),"first raw candidate is excluded in both arms");
+        assert_eq!(left.iter().map(|example|example.tokenized.len()).collect::<Vec<_>>(),
+            right.iter().map(|example|example.tokenized.len()).collect::<Vec<_>>());
+        let (left,right)=(control.snapshot(),treatment.snapshot());
+        assert_eq!(left.pending,right.pending);assert_eq!(left.next_sequence,right.next_sequence);
+        assert_eq!(left.sampled_tokens,right.sampled_tokens);assert_eq!(left.positions,right.positions);
+    }
+    assert!(control.realized_mix().excluded_scoring_records.contains_key(&documents[0].sha256()));
+}
+
+#[test]
+fn trusted_inventory_rejects_duplicate_hashes_fit_scoring_text_overlap_and_wrong_pin() {
+    use diffusion_relation_extractor::train::production_data::TrustedFactInventory;
+    let root=FixtureRoot::new();let mut config=root.config();let native=native_records();let ontology=ontology(&native);
+    let record=native.iter().find(|record|record.source=="redfm").unwrap();
+    fixture_inventory(&mut config,&[(record,"training"),(record,"training")]);
+    assert!(TrustedFactInventory::load(config.trusted_inventory.as_ref().unwrap(),&ontology).is_err());
+    let mut alias=record.clone();alias.id.push_str("-alias");
+    fixture_inventory(&mut config,&[(record,"training"),(&alias,"scoring")]);
+    assert!(TrustedFactInventory::load(config.trusted_inventory.as_ref().unwrap(),&ontology).is_err());
+    fixture_inventory(&mut config,&[(record,"training")]);config.trusted_inventory_sha256=Some("0".repeat(64));
+    root.write("redfm",&record.language,"train",&[record.clone()]);
+    assert!(Loader::new(config,&ontology).is_err());
 }

@@ -214,6 +214,11 @@ fn fresh_native_save_records_unused_neural_adam_without_fabricating_state() {
         parameter["optimizer"]=="unused_neural_no_adam"||parameter["optimizer"]=="intrinsic_eq9_no_state"));
 }
 
+
+fn convert_fixture(source:&Path,target:&Path,seed:u64)->Result<Value,BundleError> {
+    let options=super::super::production_loop::ProductionOptions{max_slots:Some(512),max_calls:Some(320),..Default::default()};
+    convert_to_faithful(source,target,&options,seed,&checksum(&source.join(MANIFEST_FILE))?)
+}
 /// Identities and config keys of the stored form (soft-mask-b, model v13).
 const STORED_IDENTITIES:[(&str,&str);6]=[("state_policy","canonical_raw_boundary_none_inactive_revealed_or_s1_soft_mask_full_support_v2"),
     ("forward_policy","independent_field_masking_linear_k12_v2"),("reverse_policy","joint_circuit_draw_bernoulli_reveal_leave_one_out_remask_v2"),
@@ -243,7 +248,8 @@ fn stored_soft_mask(root:&Path)->PathBuf {
     let reader=Reader::from_file_exact(source.join(WEIGHTS_FILE)).unwrap();
     let (metadata,scalars)=(reader.metadata().clone(),reader.scalars().clone());
     let mut weights=reader.into_tensors().unwrap().into_iter().map(owned_tensor).collect::<Vec<_>>();
-    let current=|name:&str|name.starts_with("denoiser.chain_circuit.")||name.starts_with("denoiser.gate_head.")||name=="denoiser.soft_evidence";
+    let current=|name:&str|name.starts_with("denoiser.chain_circuit.")||name.starts_with("denoiser.gate_head.")
+        ||name.starts_with("denoiser.count_")||name=="denoiser.soft_evidence";
     let gone:BTreeSet<_>=weights.iter().filter(|tensor|current(&tensor.name)).filter_map(|tensor|tensor.param_id).collect();
     weights.retain(|tensor|!current(&tensor.name));
     let mut used:BTreeSet<_>=weights.iter().filter_map(|tensor|tensor.param_id).chain(gone.iter().copied()).collect();
@@ -316,7 +322,7 @@ fn stored_soft_mask(root:&Path)->PathBuf {
 /// T18: the stored form converts to a bundle that loads strictly; retained tensors and their Adam
 /// state byte for byte; the moved grid with its ID and Adam state; the copied ρ and W equal the
 /// state copy of the stored ones, the projections the stored columns plus Normal(0, COPY_NOISE_STD);
-/// the fresh parameters at their initialisation (stop weights at 1/(1 + mean C)) with zero Adam
+/// fresh parameters and the zero-output H070 count residual with zero Adam state;
 /// state; removed parameters and members listed in the report and gone; identities current; best
 /// and latest F1 cleared, every other resume value kept; the schedule restarts at the stored step;
 /// the source unchanged (hash); a converted bundle is not a stored form.
@@ -327,20 +333,15 @@ fn stored_soft_mask_bundle_converts_by_state_copying_and_loads_strictly() {
     let original=closed_bundle(&source).unwrap();
     let source_hash=checksum(&source.join(MANIFEST_FILE)).unwrap();
     let target=root.0.join("converted");
-    let facts=MeanFacts{mean:3.0,documents:5,source:"fixture".into()};
-    let report=convert_with_mean_facts(&source,&target,&facts,20261121).unwrap();
+    let report=convert_fixture(&source,&target,20261121).unwrap();
     assert_eq!(report["seed"],json!(20261121));
     assert_eq!(checksum(&source.join(MANIFEST_FILE)).unwrap(),source_hash,"the source is unchanged");
     assert_eq!(closed_bundle(&source).unwrap(),original);
     let native=super::super::checkpoint_bundle::load_bundle(&target,&Device::ndarray()).unwrap();
     assert_eq!(native.config.model,crate::config::TRIPLET_MODEL);
     assert_eq!(native.config.reverse_policy,crate::config::REVERSE_POLICY);
-    assert_eq!(native.config.denoiser.mean_facts,3.0);
     assert_eq!(native.config.train.optimizer.schedule_start,3);
-    // Guidance keys the stored form lacks come at their defaults (S2's 4 tokens per step, γ = 0.1,
-    // τ = 0.05).
-    assert_eq!((native.config.guidance.block_steps,native.config.guidance.decoding_temperature,native.config.guidance.dependence_threshold),(8,0.1,0.05));
-    assert_eq!(report["config"]["added_keys"]["guidance.block_steps"],json!(8));
+    assert_eq!((native.config.guidance.decoding_temperature,native.config.guidance.dependence_threshold),(0.1,0.05));
     assert_eq!(report["config"]["added_keys"]["guidance.dependence_threshold"],json!(0.05));
     assert!(["output_total_draws","document_states","matching_proposal_draws"].iter().all(|key|!native.manifest.ablation_switches.contains_key(*key)));
     let config=read_json(&target.join(CONFIG_FILE)).unwrap();
@@ -372,8 +373,7 @@ fn stored_soft_mask_bundle_converts_by_state_copying_and_loads_strictly() {
     assert!(noise.iter().all(|value|value.abs()<8.0*scale),"copies differ from the stored column by the copy noise");
     let spread=(noise.iter().map(|value|value*value).sum::<f64>()/noise.len() as f64).sqrt();
     assert!((spread/scale-1.0).abs()<0.2,"copy noise std {spread} against {scale}");
-    let hazard=1.0/(1.0+facts.mean);
-    assert!(floats(&new["denoiser.chain_circuit.stop"]).iter().all(|value|(value-(hazard/(1.0-hazard)).ln()).abs()<1e-6));
+    assert!(!new.contains_key("denoiser.chain_circuit.stop")&&!new.contains_key("denoiser.chain_circuit.stop_initial"));
     // ω_s = σ(raw) starts at S1's 10⁻⁶ in both families (App. B.2).
     for (name,family) in [("denoiser.soft_mask_relation.0",0),("denoiser.soft_mask_endpoint.0",1)] {
         let scale=dre_relations::triplet_head::SOFT_MASK_INITIAL[family][0];
@@ -384,6 +384,8 @@ fn stored_soft_mask_bundle_converts_by_state_copying_and_loads_strictly() {
     let mut changed=BTreeSet::new();
     for (_,to,_) in SPLIT_PARAMETERS {changed.insert(to);assert!(!old_ids.contains(&new[to].param_id.unwrap()));}
     for name in FRESH_PARAMETERS {changed.insert(name);assert!(!old_ids.contains(&new[name].param_id.unwrap()));}
+    for name in ["denoiser.count_first.weight","denoiser.count_first.bias","denoiser.count_second.weight",
+        "denoiser.count_second.bias","denoiser.count_output.weight","denoiser.count_output.bias"] {changed.insert(name);}
     for (_,to) in MOVED_PARAMETERS {changed.insert(to);}
     for (name,tensor) in &new {if !changed.contains(name.as_str()) {same_tensor(&old[name],tensor);}}
     // Report: removed and initialised lists.
@@ -394,7 +396,7 @@ fn stored_soft_mask_bundle_converts_by_state_copying_and_loads_strictly() {
         // The stored κ and ω_s go and return at their initialisation under a new ID (decision 3).
         if dropped {assert!(!new.contains_key(name)||FRESH_PARAMETERS.contains(&name.as_str())&&!old_ids.contains(&new[name].param_id.unwrap()));}
     }
-    assert_eq!(report["initialized_parameters"].as_array().unwrap().len(),FRESH_PARAMETERS.len());
+    assert_eq!(report["initialized_parameters"].as_array().unwrap().len(),FRESH_PARAMETERS.len()+6);
     assert_eq!(report["removed_members"],json!([STORED_COUNT_NETWORK_FILE]));
     // Adam: retained moments byte for byte, moved ones under their ID, new ones at zero.
     let (old_state,new_state)=(Reader::from_file_exact(source.join(OPTIMIZER_FILE)).unwrap(),Reader::from_file_exact(target.join(OPTIMIZER_FILE)).unwrap());
@@ -415,7 +417,7 @@ fn stored_soft_mask_bundle_converts_by_state_copying_and_loads_strictly() {
             assert_eq!(checksum(&target.join(&file.file)).unwrap(),file.sha256,"{} copied unchanged",file.file);
         }
     }
-    assert!(convert_with_mean_facts(&target,&root.0.join("again"),&facts,20261121).is_err(),"a converted bundle is not a stored form");
+    assert!(convert_fixture(&target,&root.0.join("again"),20261121).is_err(),"a converted bundle is not a stored form");
 }
 
 /// The same source and seed give the same bundle byte for byte. The CPU backend's random stream is
@@ -424,10 +426,9 @@ fn stored_soft_mask_bundle_converts_by_state_copying_and_loads_strictly() {
 fn the_same_seed_converts_to_the_same_bytes() {
     let root=Root::new();
     let source=stored_soft_mask(&root.0);
-    let facts=MeanFacts{mean:3.0,documents:5,source:"fixture".into()};
     let (first,second)=(root.0.join("first"),root.0.join("second"));
-    convert_with_mean_facts(&source,&first,&facts,7).unwrap();
-    convert_with_mean_facts(&source,&second,&facts,7).unwrap();
+    convert_fixture(&source,&first,7).unwrap();
+    convert_fixture(&source,&second,7).unwrap();
     let files=|dir:&Path|{let mut names=std::fs::read_dir(dir).unwrap().map(|entry|entry.unwrap().file_name()).collect::<Vec<_>>();names.sort();names};
     assert_eq!(files(&first),files(&second));
     for name in files(&first) {
@@ -462,4 +463,127 @@ fn dropped_evidence_query_constant_size() {
     let constant=start.iter().zip(&end).map(|(a,b)|a+b).collect::<Vec<_>>();
     eprintln!("DROPPED_QUERY_CONSTANT {}",json!({"constant_rms":rms(&constant),"step_bias_rms":rms(&get("denoiser.step_bias").1),
         "source_query_rms":rms(&get("denoiser.source_query").1)}));
+}
+
+/// Reconstruct the exact stopped native schema from a current fixture, not a v13 reset path.
+fn stopped_chain_fixture(root:&Path)->(PathBuf,super::super::production_loop::ProductionOptions) {
+    let source=native_bundle(root,3);let (_,config)=fixture_config();
+    let source_options=super::super::production_loop::ProductionOptions::default();
+    let mut manifest=closed_bundle(&source).unwrap();
+    let reader=Reader::from_file_exact(source.join(WEIGHTS_FILE)).unwrap();
+    let (meta,scalars)=(reader.metadata().clone(),reader.scalars().clone());
+    let mut weights=reader.into_tensors().unwrap().into_iter().map(owned_tensor).collect::<Vec<_>>();
+    let count_ids=weights.iter().filter(|weight|weight.name.starts_with("denoiser.count_")).filter_map(|weight|weight.param_id).collect::<BTreeSet<_>>();
+    weights.retain(|weight|!weight.name.starts_with("denoiser.count_"));
+    let mut initial_shapes=BTreeMap::new();
+    for weight in &mut weights {
+        if ["denoiser.gate_head.initial.weight","denoiser.gate_head.initial.bias"].contains(&weight.name.as_str()) {
+            let mut shape=weight.shape.to_vec();*shape.last_mut().unwrap()+=1;
+            *weight=tensor(&weight.name,weight.param_id.unwrap(),shape.clone(),0.25);
+            initial_shapes.insert(weight.param_id.unwrap(),(weight.name.clone(),shape));
+        }
+    }
+    for (name,shape) in [("denoiser.chain_circuit.stop",vec![config.denoiser.circuit_states]),
+        ("denoiser.chain_circuit.stop_initial",vec![1]),("denoiser.gate_head.stop.weight",vec![config.denoiser.hidden,config.denoiser.gate_groups]),
+        ("denoiser.gate_head.stop.bias",vec![config.denoiser.gate_groups])] {
+        weights.push(tensor(name,ParamId::new().val(),shape,0.5));
+    }
+    write_pack(&source.join(WEIGHTS_FILE),weights,meta,scalars).unwrap();
+    let reader=Reader::from_file_exact(source.join(OPTIMIZER_FILE)).unwrap();
+    let (mut paths,mut clocks)=(reader.metadata().clone(),reader.scalars().clone());
+    let mut moments=reader.into_tensors().unwrap().into_iter().filter(|moment|!count_ids.contains(&moment.param_id.unwrap())).map(owned_tensor).collect::<Vec<_>>();
+    paths.retain(|key,_|!key.parse::<u64>().is_ok_and(|id|count_ids.contains(&id)));
+    clocks.retain(|key,_|!key.split_once('.').is_some_and(|(id,_)|id.parse::<u64>().is_ok_and(|id|count_ids.contains(&id))));
+    let maximum=moments.iter().any(|moment|moment.name.ends_with(".momentum.max_moment_2"));
+    for (&id,(name,shape)) in &initial_shapes {
+        moments.retain(|moment|moment.param_id!=Some(id));
+        paths.insert(id.to_string(),name.clone());
+        clocks.insert(format!("{id}.__rank"),Scalar::from(shape.len()));
+        clocks.insert(format!("{id}.momentum.time"),Scalar::from(7usize));
+        for (field,offset) in [("momentum.moment_1",0.125),("momentum.moment_2",0.25),("momentum.max_moment_2",0.5)] {
+            if field.ends_with("max_moment_2")&&!maximum {continue;}
+            moments.push(tensor(&format!("{id}.{field}"),id,shape.clone(),offset));
+        }
+    }
+    write_pack(&source.join(OPTIMIZER_FILE),moments,paths,clocks).unwrap();
+    let reader=Reader::from_file_exact(source.join(CIRCUIT_MOMENTUM_FILE)).unwrap();
+    let (meta,scalars)=(reader.metadata().clone(),reader.scalars().clone());
+    let mut momentum=reader.into_tensors().unwrap().into_iter().map(owned_tensor).collect::<Vec<_>>();
+    for prefix in ["positive","negative","pending.positive","pending.negative","pending.reach"] {
+        for (field,shape) in [("stop",vec![config.denoiser.circuit_states]),("cont",vec![config.denoiser.circuit_states]),("stop_initial",vec![2])] {
+            momentum.push(tensor(&format!("{prefix}.{field}"),ParamId::new().val(),shape,0.0));
+        }
+    }
+    write_pack(&source.join(CIRCUIT_MOMENTUM_FILE),momentum,meta,scalars).unwrap();
+    let mut value=read_json(&source.join(CONFIG_FILE)).unwrap();
+    value["model"]=json!(super::faithful::STORED_CHAIN_MODEL);
+    value["train"]["joint_weighting_policy"]=json!("eq7_inverse_t_all_hidden_targets_subsequence_absence_own_reveals_two_pass_v11");
+    value["train"]["proposal_rng_policy"]=json!("document_occurrence_logical_slot_semantic_field_noise_purpose_v4");
+    value["denoiser"]["mean_facts"]=json!(28.0);
+    for (key,identity) in [("state_policy","canonical_raw_boundary_none_revealed_or_s1_top3_soft_mask_v3"),
+        ("forward_policy","independent_field_masking_continuous_t_v3"),
+        ("reverse_policy","chain_joint_draw_fixed_completed_blocks_active_block_confidence_and_held_row_leave_one_out_ranking_schedule_width_delta_below_threshold_commits_v4"),
+        ("completion_policy","exact_subsequence_posterior_alignment_and_alternatives_v3"),
+        ("report_policy","first_call_draws_beside_final_documents_gold_subsequence_nll_v3")] {value[key]=json!(identity);}
+    write_json(&source.join(CONFIG_FILE),&value).unwrap();
+    manifest.ablation_switches.insert("model".into(),super::faithful::STORED_CHAIN_MODEL.into());
+    let mut resume=read_json(&source.join(RESUME_FILE)).unwrap();
+    resume["recorded_options"]=serde_json::to_value(&source_options).unwrap();
+    write_json(&source.join(RESUME_FILE),&resume).unwrap();
+    super::super::production_checkpoint::write_optimizer_inventory(&source).unwrap();
+    update_files(&source,&mut manifest,&[CONFIG_FILE,WEIGHTS_FILE,OPTIMIZER_FILE,OPTIMIZER_INVENTORY_FILE,RESUME_FILE,CIRCUIT_MOMENTUM_FILE]).unwrap();
+    write_json(&source.join(MANIFEST_FILE),&manifest).unwrap();
+    (source,super::super::production_loop::ProductionOptions{max_slots:Some(17),max_calls:Some(320),..source_options})
+}
+
+#[test]
+fn h070_native_conversion_preserves_weights_moments_clock_cursor_and_column_orientation() {
+    let root=Root::new();let (source,options)=stopped_chain_fixture(&root.0);let target=root.0.join("h070");
+    let source_hash=checksum(&source.join(MANIFEST_FILE)).unwrap();let original=closed_bundle(&source).unwrap();
+    let old=table(&source.join(WEIGHTS_FILE));let old_adam=table(&source.join(OPTIMIZER_FILE));
+    let old_clock=Reader::from_file_exact(source.join(OPTIMIZER_FILE)).unwrap().scalars().clone();
+    convert_to_faithful(&source,&target,&options,7,&source_hash).unwrap();
+    let new=table(&target.join(WEIGHTS_FILE));let new_adam=table(&target.join(OPTIMIZER_FILE));
+    for (name,weight) in &old {
+        if ["denoiser.chain_circuit.stop","denoiser.chain_circuit.stop_initial","denoiser.gate_head.stop.weight","denoiser.gate_head.stop.bias"].contains(&name.as_str()) {
+            assert!(!new.contains_key(name));continue;
+        }
+        if name.starts_with("denoiser.gate_head.initial.") {
+            let width=*weight.shape.last().unwrap();let values=floats(weight);
+            let expected=values.chunks_exact(width).flat_map(|row|row[..width-1].iter().copied()).collect::<Vec<_>>();
+            assert_eq!(floats(&new[name]),expected);assert_eq!(new[name].param_id,weight.param_id);
+            for field in ["momentum.moment_1","momentum.moment_2","momentum.max_moment_2"] {
+                let key=format!("{}.{field}",weight.param_id.unwrap());
+                if let Some(moment)=old_adam.get(&key) {
+                    let expected=floats(moment).chunks_exact(width).flat_map(|row|row[..width-1].iter().copied()).collect::<Vec<_>>();
+                    assert_eq!(floats(&new_adam[&key]),expected);
+                }
+            }
+        } else {same_tensor(weight,&new[name]);}
+    }
+    for (name,moment) in &old_adam {
+        let parameter=old.values().find(|weight|weight.param_id==moment.param_id).unwrap();
+        if !parameter.name.starts_with("denoiser.gate_head.initial.") {same_tensor(moment,&new_adam[name]);}
+    }
+    assert_eq!(Reader::from_file_exact(target.join(OPTIMIZER_FILE)).unwrap().scalars(),&old_clock);
+    for name in ["denoiser.count_output.weight","denoiser.count_output.bias"] {assert!(floats(&new[name]).iter().all(|value|*value==0.0));}
+    let old_momentum=table(&source.join(CIRCUIT_MOMENTUM_FILE));let new_momentum=table(&target.join(CIRCUIT_MOMENTUM_FILE));
+    for (name,momentum) in &new_momentum {same_tensor(&old_momentum[name],momentum);}
+    let before=read_json(&source.join(RESUME_FILE)).unwrap();let after=read_json(&target.join(RESUME_FILE)).unwrap();
+    for key in ["next_step","rng_seed","consumed_tokens","loader","elapsed_seconds","nonfinite_gradient_retries"] {assert_eq!(before[key],after[key]);}
+    assert_eq!(read_json(&source.join(CONFIG_FILE)).unwrap()["train"]["optimizer"],read_json(&target.join(CONFIG_FILE)).unwrap()["train"]["optimizer"]);
+    assert_eq!(closed_bundle(&source).unwrap(),original);assert_eq!(checksum(&source.join(MANIFEST_FILE)).unwrap(),source_hash);
+    assert!(super::super::checkpoint_bundle::load_bundle(&source,&Device::ndarray()).is_err(),"historical schema is conversion-only");
+    assert!(super::super::checkpoint_bundle::load_bundle(&target,&Device::ndarray()).is_ok());
+    let mut unrelated=options.clone();unrelated.learning_rate*=2.0;
+    assert!(convert_to_faithful(&source,&root.0.join("wrong-options"),&unrelated,7,&source_hash).is_err());
+    assert!(convert_to_faithful(&source,&root.0.join("wrong-pin"),&options,7,&"0".repeat(64)).is_err());
+    let mut weights=table(&source.join(WEIGHTS_FILE)).into_values().collect::<Vec<_>>();
+    let initial=weights.iter_mut().find(|weight|weight.name=="denoiser.gate_head.initial.weight").unwrap();
+    *initial=tensor(&initial.name,initial.param_id.unwrap(),vec![initial.shape[0],initial.shape[1]+1],0.0);
+    write_pack(&source.join(WEIGHTS_FILE),weights,BTreeMap::new(),BTreeMap::new()).unwrap();
+    let mut manifest=original;
+    update_files(&source,&mut manifest,&[WEIGHTS_FILE]).unwrap();write_json(&source.join(MANIFEST_FILE),&manifest).unwrap();
+    let pin=checksum(&source.join(MANIFEST_FILE)).unwrap();
+    assert!(convert_to_faithful(&source,&root.0.join("wrong-shape"),&options,7,&pin).is_err());
 }

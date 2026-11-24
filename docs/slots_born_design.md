@@ -177,3 +177,57 @@ Retain each document's first and terminal completed legal outputs without an opt
 | new: F\*/2 opening cut | Derived for listing: the F1-optimal threshold (Lipton et al. 2014) for the expected-F1 readout. Used for opening, it assumes the count law knows as much about a newborn as the circuit will; where the circuit knows more, opening lower would pay. Left open. |
 | new: doubling (open n̂ + 1) and halving (t′ = t/2) | CHOSEN, not derived. They were compared with the uniform clock and with each other (§1). |
 | new: one half in "U < 1/2" | Rounding the expected number of changed values to zero, as for the cut; adopted from the review. |
+
+## 7. Native input partition and operational admission (2026-11-24)
+
+`data/h070-trusted-facts.json` (SHA-256
+`bcc324d34ac1aa13009ad79e97940f384df32d84b876b7c7e837603918414bf1`)
+lists explicit record hashes and distinct native `(subject entity, object entity, label)` inventories.
+`ProductionExample.trusted_facts` is optional: `None` is unknown, not zero; `Some([])` is trusted zero.
+A source name or `annotation_quality=known_count` never grants trust. Unlisted FM records,
+KLUE and WebRED retain partial supervision. The broader 1,350 FullLabelling teachers are not strict
+individual audits and are not imported.
+
+Preparation: `bun experiments/tools/h070/prepare-inventory.ts H056_MANIFEST FULL_DIR REDOCRED_TRAIN REDOCRED_VALIDATION OUTPUT`.
+Actual inputs: `/home/heefoo/dre-scratch/full-labelling/{pool-records.jsonl,pool-tasks/tasks.json,checked/items.jsonl,checked/adjudication/verdicts.jsonl}`,
+the H056 strict manifest (SHA-256 `3906412eb512514571773d0596d478993ea954071ffdb039626e5b6bf6b0899d`),
+`/home/heefoo/dre-scratch/H046-label-repair/inputs/redocred-train.jsonl`
+and `/home/heefoo/dre-scratch/inputs/redocred-en-validation.jsonl`. Every input byte hash is recorded.
+The 3,728 rows partition into 3,116 training (3,001 Re-DocRED + 115 H056 fit-half audits)
+and 612 scoring (497 Re-DocRED validation + 115 H056 evaluation-half audits). These inventory sizes
+are not native216's count denominator: reports must show the actual cohort intersection.
+
+Audits join `(source, language, id)` to one original pool line and verify the exact H056 line hash,
+never row order or JS reserialization. Original audited bytes are retained; Rust validates their raw
+hash and computes its own canonical `Record` hash. SREDFM/5145691's original hash is
+`418a4ffb79495cebf6a0444bf17b6dacba4ee8dd9f7df3775d0692b55df7aefe`;
+JS float respelling yields `972280ad7b84d42e78494f7f2c22e0e6130251620110b3765161b1b3aabad1bb`.
+Preparation rejects ambiguous/unmatched audit identities, duplicate hashes, strict-reference count
+disagreements and fit/scoring text overlap.
+
+**Prospective common-input requirement, not execution admission:** old training shards contain
+H056 evaluation records. Both continuation arms must start at the exact saved raw cursor/RNG and
+exclude the same scoring-text hashes, including aliases, outside the model before emitting examples.
+The new loader includes pending buffered inputs and records excluded canonical hashes and exposures.
+The unchanged control model/trainer must consume that same external filtered stream; otherwise
+comparability fails admission. This supersedes parity with the unfiltered post-8064 stream; it does
+not erase earlier training exposure or establish historical unseen texts. Prior overlap contrary to
+registered exclusions, unavailable common control input, or an unreviewed partition discrepancy
+prevents execution. Independent review of this prospective partition is required before any run.
+No evaluation substitutions are allowed.
+
+`ProductionOptions.max_slots` is mandatory before model construction: an operational document
+ceiling, not the physical `max_padded_slots` batch budget, gold count or materialized slot count.
+Absent is an error; explicit zero is distinct from absence and natural zero births. `max_calls` is
+also supplied explicitly as an operational safety cap, never a diffusion rate or default schedule.
+An explicitly chosen 320 is permitted for a run; it is not a built-in H070 default. Actual memory-byte protection stays.
+Forward/count-target overflow is terminal admission failure, never clipped, retried, skipped or zeroed.
+
+Immutable-source command: `convert_bundle faithful SOURCE NEW_DIR OPTIONS.json MANIFEST_SHA256 SEED`.
+Native v14-to-v15 keeps retained weight bytes/IDs, Adam moments/local clocks, retained circuit
+momentum, optimizer step, schedule, cursor and RNG. Initial-gate output `G+1` becomes `G` by dropping
+the last weight **column** and identical moment columns. Stop parameters/buffers disappear; only
+the six new count-network parameters initialize (output zero). Loader/supervision schema and new
+operational options migrate explicitly; unrelated option changes fail. Historical supported v13
+state-copying stays a separate source route and is never applied to native 8064. Output is a new
+directory; source mutation is forbidden. Preparation is not CPU/model admission.

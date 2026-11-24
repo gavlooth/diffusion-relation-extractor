@@ -262,9 +262,8 @@ mod budget_tests {
         MicrobatchLimits {row_tokens:512,row_slots:2048,max_padded_tokens:4096,max_padded_slots:8192,
             length_bucket:32,max_document_tokens:4096}
     }
-    fn plan(lengths:&[usize],limits:&MicrobatchLimits)->Vec<PlannedMicrobatch> {
-        let queries=lengths.iter().map(|&tokens|dre_relations::triplet_head::TripletDenoiserConfig::query_count(tokens))
-            .collect::<Vec<_>>();
+    fn plan(lengths:&[usize],slots:usize,limits:&MicrobatchLimits)->Vec<PlannedMicrobatch> {
+        let queries=vec![slots;lengths.len()];
         let plans=plan_query_microbatches(lengths,&queries,limits).unwrap();
         let mut documents=plans.iter().flat_map(|plan|plan.placement.iter().flatten().copied()).collect::<Vec<_>>();
         documents.sort_unstable();
@@ -284,7 +283,7 @@ mod budget_tests {
 
     #[test]
     fn short_document_188_replay_uses_budgets_instead_of_eight_document_splits_cpu() {
-        let plans=plan(&[44;188],&limits());
+        let plans=plan(&[44;188],256,&limits());
         assert!(plans.len()<=6,"188 short documents should need at most six physical batches, got {}",plans.len());
         assert!(plans.iter().any(|plan|plan.placement.iter().map(Vec::len).sum::<usize>()>8));
         assert!(plans.iter().all(|plan|plan.placement.iter().map(Vec::len).sum::<usize>()<=32));
@@ -293,20 +292,20 @@ mod budget_tests {
 
     #[test]
     fn token_budget_checks_power_of_two_padding_even_when_query_budget_has_room_cpu() {
-        let plans=plan(&[600;5],&limits());
+        let plans=plan(&[600;5],512,&limits());
         assert_eq!(plans.len(),2);
         assert!(plans.iter().any(|plan|plan.placement.len()==4&&plan.tokens==768));
         let padded_rows=8;
         assert!(padded_rows*512<=limits().max_padded_slots);
         assert!(padded_rows*768>limits().max_padded_tokens);
-        let padded=plan(&[600;3],&limits());
+        let padded=plan(&[600;3],512,&limits());
         assert_eq!(padded.len(),1);assert_eq!(padded[0].placement.len(),4);
         assert_eq!(padded[0].placement.iter().filter(|row|row.is_empty()).count(),1);
     }
 
     #[test]
     fn query_budget_splits_short_documents_even_when_token_budget_has_room_cpu() {
-        let plans=plan(&[44;33],&limits());
+        let plans=plan(&[44;33],256,&limits());
         assert_eq!(plans.len(),2);
         assert!(plans.iter().any(|plan|plan.placement.iter().map(Vec::len).sum::<usize>()==32));
         assert!(8*512<=limits().max_padded_tokens);
@@ -315,7 +314,7 @@ mod budget_tests {
 
     #[test]
     fn native_long_document_keeps_all_tokens_queries_and_fits_both_budgets_cpu() {
-        let plans=plan(&[4096],&limits());
+        let plans=plan(&[4096],2048,&limits());
         assert_eq!(plans.len(),1);
         assert_eq!(plans[0].placement,vec![vec![0]]);
         assert_eq!((plans[0].tokens,plans[0].slots_per_row),(4096,2048));
@@ -327,7 +326,7 @@ mod budget_tests {
 
     #[test]
     fn interaction_ceiling_excludes_two_long_rows_that_fit_a_larger_token_budget_cpu() {
-        let native=plan(&[3072,3072],&limits());
+        let native=plan(&[3072,3072],2048,&limits());
         assert_eq!(native.len(),2);
         assert!(native.iter().all(|plan|plan.placement.len()*plan.tokens*plan.slots_per_row<=4096*2048));
         let larger=MicrobatchLimits {max_padded_tokens:6144,..limits()};
@@ -341,9 +340,9 @@ mod budget_tests {
     fn serialized_budget_replay_preserves_placement_and_seed_partition_cpu() {
         let lengths=[4096,3073,2048,1537,1024,768,600,513,512,256,128,44,44,44,44];
         let limits=limits();
-        let original=plan(&lengths,&limits);
+        let original=plan(&lengths,512,&limits);
         let restored=serde_json::from_slice(&serde_json::to_vec(&limits).unwrap()).unwrap();
-        let replay=plan(&lengths,&restored);
+        let replay=plan(&lengths,512,&restored);
         assert_eq!(original,replay);
         let seeds=|plans:&[PlannedMicrobatch]|plans.iter().enumerate().map(|(micro,plan)|
             (plan.placement.clone(),super::super::production_loop::seed(20261015,7,micro))).collect::<Vec<_>>();
