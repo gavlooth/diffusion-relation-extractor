@@ -241,3 +241,48 @@ fn soft_evidence_strength_gradient_sign_with_the_soft_input_closed_and_open_gpu(
     eprintln!("{summary}");
     assert!(summary["frames"].as_u64().unwrap() > 0, "at least one frame drew the soft mask");
 }
+
+/// The whole training objective after the encoder, on CPU with a freshly initialized model, one
+/// slot of room and two calls. In one batch: a trusted one-fact document through the own-trajectory
+/// branch and through the forward branch, a partly labelled document through each branch, and a
+/// trusted two-fact document through the own branch, whose count target always exceeds the room
+/// and is counted, not failed. Backward and the circuit flows run. `objective` only adds the
+/// encoder call; the encoder's CPU kernels take tens of minutes, so fixed random banks stand in.
+#[test]
+fn objective_runs_both_branches_on_trusted_and_partial_documents_cpu(){
+    use DenoisingMetric as M;
+    let (partial,mut config)=example();
+    config.denoiser.circuit_states=32;config.denoiser.gate_groups=32;
+    let copy=|id:&str,trusted:Option<Vec<[usize;3]>>|{let mut example=partial.clone();example.record.id=id.into();example.trusted_facts=trusted;example};
+    let one=gold_identities(&partial,&config).unwrap();
+    let two=vec![one[0],[2,one[0][1],one[0][2]]];
+    let examples=vec![copy("trusted-own",Some(one.clone())),copy("trusted-forward",Some(one)),
+        copy("partial-own",None),copy("partial-forward",None),copy("trusted-two-own",Some(two))];
+    let wanted=[true,false,true,false,true];
+    let own=|seed:u64,index:usize|indexed_uniform(seed,source_key(&examples[index],0,index,seed),0,0,0,EXPOSURE_PURPOSE)<0.5;
+    let seed=(0..100_000u64).find(|&seed|wanted.iter().enumerate().all(|(index,&branch)|own(seed,index)==branch)).unwrap();
+    let device=Device::cpu().autodiff();
+    device.seed(7);
+    let model=config.init(&device).unwrap();
+    let hidden=config.denoiser.hidden;
+    let labels=config.ontology.labels.len();
+    let limits=crate::train::production_loop::ProductionOptions::default().packing_limits(&config);
+    let max_slots=1;
+    let mut metrics=vec![0.0f32;JOINT_METRIC_WIDTH];
+    for plan in triplet_plans(&examples,&limits,max_slots).unwrap() {
+        let rows=plan.placement.len();
+        let bank=||Tensor::<3>::random([rows,plan.tokens,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
+        let encoded=dre_encoder::EncoderOutput{h_early:bank(),h_final:bank(),relays_final:Tensor::zeros([rows,16,4,hidden],&device)};
+        let relations=Tensor::<2>::random([labels,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
+        let objective=rollout(&model,&config,&examples,&plan,max_slots,2,0,seed,0,encoded,relations,plan.tokens).unwrap();
+        assert!(host(objective.total.clone().inner())[0].is_finite());
+        assert!(objective.gradients.is_some(),"an attached objective has gradients");
+        for (total,value) in metrics.iter_mut().zip(host(objective.denoising_metrics.inner())) {*total+=value;}
+    }
+    assert_eq!((metrics[M::Documents as usize],metrics[M::OwnDocuments as usize]),(5.0,3.0));
+    let (scored,beyond)=(metrics[M::CountTargets as usize],metrics[M::CountOverflows as usize]);
+    assert_eq!(scored+beyond,3.0,"every trusted document is either scored or counted beyond capacity");
+    assert!(scored>=1.0,"the forward one-fact document always fits");
+    assert!(beyond>=1.0,"two facts never fit one slot");
+    assert!(metrics[M::CountNll as usize].is_finite());
+}
