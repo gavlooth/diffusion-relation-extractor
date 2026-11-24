@@ -74,7 +74,7 @@ pub fn clip_gradients(model:&impl Module,mut grads:GradientsParams,max_norm:f64)
     (grads,norm)
 }
 
-/// The network group's global clip (plan §A3.3): the chain's intrinsic ω (ρ, W, s, s₀) leave the
+/// The network group's global clip (plan §A3.3): the chain's intrinsic ω (ρ, W) leave the
 /// AdamW inventory first, as Eq.(9) consumes their unclipped flows; `unclipped` (the soft-mask
 /// scalars, κ and the gate head) stay out of the norm and keep their gradient. Under Adam a
 /// parameter's step does not depend on its gradient's scale until the gradient falls to Adam's ε,
@@ -85,7 +85,6 @@ pub fn clip_neural_gradients(model:&impl Module,circuit:&dre_relations::chain_ci
     mut grads:GradientsParams,max_norm:f64,unclipped:&[burn::module::ParamId])
     ->(GradientsParams,f64,f64) {
     grads.remove::<1>(circuit.initial.id);grads.remove::<2>(circuit.transition.id);
-    grads.remove::<1>(circuit.stop.id);grads.remove::<1>(circuit.stop_initial.id);
     struct Hold<'a> { grads:&'a mut GradientsParams,ids:&'a [burn::module::ParamId],held:GradientsParams }
     impl ModuleVisitor for Hold<'_> {
         fn visit_float<const D:usize>(&mut self,param:&Param<Tensor<D>>) {
@@ -156,11 +155,11 @@ mod tests {
     #[derive(Module,Debug)]
     struct Witness {circuit:ChainCircuit,neural:Param<Tensor<1>>,other:Param<Tensor<1>>}
     fn witness(device:&Device)->Witness {
-        Witness{circuit:ChainCircuitConfig::new(2).with_states(2).with_gate_groups(1).init(3.0,device),
+        Witness{circuit:ChainCircuitConfig::new(2).with_states(2).with_gate_groups(1).init(device),
             neural:Param::from_tensor(Tensor::from_floats([1.0],device)),other:Param::from_tensor(Tensor::from_floats([1.0],device))}
     }
 
-    /// The intrinsic ω (ρ, W, s, s₀) leave the AdamW inventory and the clip norm: Eq.(9) reads
+    /// The intrinsic ω (ρ, W) leave the AdamW inventory and the clip norm: Eq.(9) reads
     /// their flows unclipped; the network's clip and Adam step see only the network.
     #[test]
     fn intrinsic_gradients_never_enter_the_clip_or_adam_cpu(){

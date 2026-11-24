@@ -1,4 +1,4 @@
-# Slots born during the diffusion (design B): proposed, not built, revised after the first review
+# Slots born during diffusion: design and implementation status
 
 Branch `slots-born` from run-hardening 3ad8346, 2026-11-24.
 
@@ -7,8 +7,29 @@ Branch `slots-born` from run-hardening 3ad8346, 2026-11-24.
 - **Contract:** `docs/references/soft_diffusion.md` (S1, S2, D1–D10).
 ## CPU reference status (2026-11-24)
 
-`experiments/tools/h070/cpu-check.mjs` exercises the offline TypeScript reference in `experiments/tools/h070/core.ts`. It checks the registered count law and transition rules, pre-opening targets, a small exact joint, and completed-empty versus failed-no-output scoring. This reference is not connected to the Rust head, training or extraction, and passing it is not evidence of learned quality or implementation admission beyond these checks.
+`experiments/tools/h070/cpu-check.mjs` runs the offline TypeScript reference and named Rust cases in the relation and extraction crates. The TypeScript checks cover the registered count law, transitions, pre-opening targets, a small exact joint, and legal empty output versus no output. The Rust cases exercise production functions. A missing or ignored named case is not a pass. Neither set measures learned quality.
 
+
+### Rust circuit cutover: CPU admission pending
+
+The production circuit now has one slot-local relation law including EMPTY. There is no absorbing END, stop parameter/gate, prefix count, forced EMPTY suffix or stopping-time flow. A draw stores every existing slot; its count is the number of non-EMPTY tuples, not the length of a positive prefix.
+
+At a slot’s relation state, a positive relation runs the four endpoint leaves and their shared gated transitions. EMPTY instead emits four deterministic inactive endpoints and retains that same relation state. The incoming shared transition of the next slot still runs, so an interior EMPTY neither ends the document nor resets its latent context. With all fields hidden and no virtual evidence, these two branches sum to one. Hard endpoint/mention evidence and the current call’s soft factors weight this joint; exact conditional queries divide by that same evidence partition, never an earlier posterior. Intrinsic Eq.(9) parameters and flows are only the initial law and shared transition. For Q>0 existing slots the expected transition count is Q−1 + 4 E[number of positive slots]; a zero-slot document has zero intrinsic edge flows.
+
+The independent test oracle enumerates full fixed-length slot sequences in f64 and evaluates explicit normalized transition/emission matrix products, including facts after interior EMPTY. It does not call the production message-passing implementation. The current CPU acceptance cases are:
+
+- `local_empty_normalization_evidence_and_marginals_match_independent_enumeration`: normalization, evidence and every field/value marginal, with and without soft evidence.
+- `positive_fact_after_interior_empty_keeps_state_context_and_is_drawable`: exact evidence plus conditional draw support and a 2,048-draw histogram with a later positive fact.
+- `empty_preserves_the_relation_latent_instead_of_resetting_context`: a two-state analytic case whose later-relation probability difference is 6.4·0.8⁶/11 across an intervening EMPTY.
+- `neural_gradient_beyond_empty_matches_independent_enumeration` and `intrinsic_flows_and_reach_match_independent_f64_weight_derivatives`: neural gradients and intrinsic flows against independent f64 perturbations, including EMPTY followed by a positive target.
+- `conditional_scores_leave_one_out_and_dependence_match_enumeration`: ordinary local EMPTY/null confidence, held-row leave-one-out and dependence.
+- `generic_checked_negative_marginals_and_samples_match_enumeration` and `checked_negative_unions_and_fixed_slots_match_enumeration`: multi-row checked-negative programs and overlapping/duplicated exclusions.
+- `likelihood_gradients_match_central_differences`: all retained neural/soft-evidence inputs, mixed document lengths, supplied constraints and flow-backward parity.
+- `full_support_soft_mask_cube_cpu` and `soft_mask_remap_preserves_full_rows_and_hides_newborns`: full canonical-support feedback and physical row remapping without evidence on newborns or padding.
+- Exact endpoint rows distinguish raw byte offsets within a token. The likelihood operation passes byte log probabilities and token byte sums separately: the numerator differentiates the allowed aliases at `1/γ`, subtracts the removed byte sum, and uses the token potential for its normalization term. A supplied field contributes no potential, byte or soft-evidence gradient; the retained intrinsic parameters remain the initial and transition laws. `raw_byte_likelihood_gradients_match_independent_f64_finite_differences` and `raw_byte_supplied_field_stops_byte_potential_and_soft_gradients` check these cases independently of the backward implementation.
+- `raw_byte_joint_scores_and_probability_sums_match_independent_enumeration`, `raw_byte_canonical_conditioned_marginals_match_independent_enumeration` and `raw_byte_conditional_sampling_matches_independent_enumeration` compare byte events and draws against the same tiny enumerated law, including supplied pairs and checked negatives.
+
+**Actual evidence at this edit: these Rust cases have not been run.** Run the focused `dre-relations` chain/likelihood/partial/head CPU tests and the root circuit-optimizer CPU tests only after integration. This note claims implementation and test coverage, not passing numerical admission, learned quality, GPU readiness, training or deployment.
 
 ## 1. Forward corruption and the extraction rule
 
@@ -21,7 +42,7 @@ A clean document is a text and a trusted set of F facts. The noise level t lies 
 
 **The missing-count law q_θ(m | s_t)** (review item 7):
 - It is a normalised categorical over m = 0, …, M − |s_t|, where M is the memory ceiling, so it can never ask for slots that do not fit.
-- It starts from H062's fitted law (a negative binomial prior of F from source, language and byte length), turned into the exact posterior of m given the slots holding facts and the level t (the toy's closed form). A generous MLP on the pooled document and slot encodings adds a zero-initialised residual to its logits.
+- H070 freezes the H062 total-count prior for the document's source, language and byte length. For each legal missing count `m`, its baseline logit is `log p_H062(C = n̂ + m)`. Add the learned residual from the document and current slots, then normalize over the remaining capacity. A zero residual recovers the restricted, shifted prior. Unlike the toy's posterior under its deletion process, this prior does not condition on `t`; `t` enters the transition below.
 - Notation: n̂ is the rounded expected number of slots holding a fact, Σ_i P(X_i ≠ EMPTY) from the first pass; μ = E_q[m]; q(m ≥ j) are the tail sums.
 - Toy: even the tightest negative binomial with the right mean loses 1.7–2.2 facts per document that an exact count law keeps.
 

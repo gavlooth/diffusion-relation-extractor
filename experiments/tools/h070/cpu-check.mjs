@@ -213,15 +213,50 @@ check("evaluator-only annotations do not enter the frozen decision", () => {
 
 console.log(`H070 CPU checks: ${checks} passed`);
 const root = resolve(import.meta.dir, "../../..");
-for (const filter of [
-  "slot_born::tests",
-  "plan::tests::empty_slot_canvas_keeps_its_document_and_zero_query_axis_cpu",
-  "field_state::tests::hidden_state_retains_source_when_document_has_no_slots",
-  "field_state::tests::revealed_inputs_are_value_indicators_and_supplied_fields_are_fixed",
-  "field_state::tests::empty_relation_can_be_remasked_and_the_same_slot_reopened",
-]) {
-  const rust = spawnSync("cargo", ["test", "-p", "dre-relations", filter, "--lib"], { cwd: root, stdio: "inherit" });
-  if (rust.error) throw rust.error;
-  if (rust.status !== 0) throw new Error(`Rust CPU check ${filter} failed (${rust.status})`);
+function rustCases(pkg, names) {
+  const run = spawnSync("cargo", ["test", "-p", pkg, "--lib", "--", "--test-threads=1", ...names],
+    { cwd: root, stdio: ["ignore", "pipe", "inherit"], encoding: "utf8" });
+  process.stdout.write(run.stdout ?? "");
+  if (run.error) throw run.error;
+  if (run.status !== 0) throw new Error(`${pkg} CPU checks failed (${run.signal ?? run.status})`);
+  const passed = new Set([...run.stdout.matchAll(/^test (?:[^\n ]+::)?(\w+) \.\.\. ok$/gm)].map(m => m[1]));
+  for (const name of names) assert.ok(passed.has(name), `${pkg}: required CPU test did not pass: ${name}`);
 }
+rustCases("dre-relations", [
+  "law_conditions_total_count_and_restricts_capacity",
+  "residual_zero_preserves_prior_and_law_has_finite_gradient",
+  "empty_one_fact_and_opening_schedule_are_distinct",
+  "final_call_opens_frozen_tail_cut_not_ordinary_doubling_batch",
+  "empty_canvas_can_open_and_partial_unknowns_remain_unlabeled",
+  "preopening_target_deduplicates_and_ignores_hidden_empty_and_later_slots",
+  "h070_prior_selects_sources_by_name_and_uses_raw_byte_length",
+  "empty_slot_canvas_keeps_its_document_and_zero_query_axis_cpu",
+  "hidden_state_retains_source_when_document_has_no_slots",
+  "revealed_inputs_are_value_indicators_and_supplied_fields_are_fixed",
+  "empty_relation_can_be_remasked_and_the_same_slot_reopened",
+  "growth_remaps_by_creation_rank_not_old_physical_stride",
+  "content_uncertainty_counts_none_and_inactive_once_but_not_supplied_or_padding",
+  "production_count_residual_changes_empty_canvas_birth_decision_cpu",
+  "empty_preserves_the_relation_latent_instead_of_resetting_context",
+  "intrinsic_flows_and_reach_match_independent_f64_weight_derivatives",
+  "generic_checked_negative_marginals_and_samples_match_enumeration",
+  "raw_byte_joint_scores_and_probability_sums_match_independent_enumeration",
+  "raw_byte_canonical_conditioned_marginals_match_independent_enumeration",
+  "raw_byte_conditional_sampling_matches_independent_enumeration",
+  "raw_byte_likelihood_gradients_match_independent_f64_finite_differences",
+  "raw_byte_supplied_field_stops_byte_potential_and_soft_gradients",
+  "two_pass_input_and_soft_evidence_cube_cpu",
+]);
+rustCases("diffusion-relation-extractor", [
+  "forward_corruption_deletes_whole_facts_in_nested_lifetime_order_cpu",
+  "slot_born_trusted_vs_partial_consumer_cpu",
+  "live_extraction_openings_and_later_batch_keep_logical_ids_cpu",
+  "live_extraction_local_empty_is_revisable_without_erasing_later_slot_cpu",
+  "live_extraction_natural_empty_is_a_readout_but_timeout_has_no_prediction_cpu",
+  "live_extraction_cap_records_executed_batches_not_natural_stop_cpu",
+  "trusted_audit_conflict_uses_exact_raw_aliases_including_cached_negatives",
+  "h070_native_conversion_preserves_weights_moments_clock_cursor_and_column_orientation",
+  "checkpoints_weight_equally_and_each_draw_preserves_arm_endpoint_pairing_cpu",
+  "real_empty_vs_no_output_denominators_and_missing_pressure_evidence_cpu",
+]);
 console.log("H070 Rust CPU checks passed");

@@ -714,13 +714,10 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         let update_seconds=step_started.elapsed().as_secs_f64();
         let cuda_memory=super::production_memory::cuda_memory_snapshot();
         let clip=config.train.optimizer.gradient_clip_norm;
-        let circuit=&model.denoiser.chain_circuit;
         log(&mut metrics,json!({"kind":"step","step":state.next_step,"phase":config.train.phase,"loss":loss,"gradient_norm":norm,
             "gradient_group_norms":group_norms,"clip_scale":super::production_gradient::clip_scale(norm,clip),
             "learning_rate":rate,"soft_mask_learning_rate":group_rates[SOFT_MASK_GROUP],"gate_learning_rate":group_rates[GATE_GROUP],
             "circuit_step":circuit_step,"circuit_accumulation":circuit_report,"circuit_steps":momentum.steps(),
-            "stop_weight":{"initial":host(burn::tensor::activation::sigmoid(circuit.stop_initial.val().inner()))[0],
-                "state_mean":host(burn::tensor::activation::sigmoid(circuit.stop.val().inner()).mean())[0]},
             "tokens":tokens,"slots":slots,"consumed_tokens":state.consumed_tokens,"seconds":update_seconds,
             "logical_documents":examples.len(),"physical_microbatches":plans.len(),"optimizer_step":true,
             "microbatch_shapes":plans.iter().map(|physical|json!({"rows":physical.placement.len(),"tokens":physical.tokens,

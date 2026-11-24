@@ -1,7 +1,7 @@
-//! The likelihood operation's gradients against central differences of its value, in every
-//! tensor of the call, on random small cases: revealed fields with count limits, partial
-//! labels (gap constraint and absent sets), supplied mentions, with and without soft
-//! evidence, several documents in one call.
+//! Likelihood gradients against central differences on mixed-length documents,
+//! local EMPTY, partial labels, supplied mentions and soft evidence. The raw-byte
+//! cases use independent f64 enumeration, including distinct byte endpoints inside
+//! one coarse token.
 use burn::prelude::*;
 use burn::tensor::Gradients;
 
@@ -19,41 +19,40 @@ fn host<const D: usize>(tensor: Tensor<D>) -> Vec<f64> {
 fn values(values: &[usize]) -> FieldEvidence { FieldEvidence::Values(values.to_vec()) }
 
 fn set(relations: &[usize], subjects: &[[usize; 2]], objects: &[[usize; 2]]) -> TupleSet {
-    TupleSet { relations: relations.to_vec(), subjects: subjects.to_vec(), objects: objects.to_vec() }
+    TupleSet { relations: relations.to_vec(), subjects: subjects.iter().map(|pair|pair.map(|token|crate::pointer::PointerEndpoint {token,byte_offset:0})).collect(), objects: objects.iter().map(|pair|pair.map(|token|crate::pointer::PointerEndpoint {token,byte_offset:0})).collect() }
 }
 
 /// (target, condition) per document.
 fn cases() -> Vec<(ChainEvidence, ChainEvidence)> {
     let hidden = ChainEvidence::hidden(3);
     let mut out = Vec::new();
-    // Revealed fields and count limits.
+    // Revealed fields.
     let mut condition = hidden.clone();
     condition.fields[0][0] = values(&[1]);
     condition.fields[1][3] = values(&[0, 1]);
     let mut target = hidden.clone();
     target.fields[0][1] = values(&[0]);
     target.fields[1][0] = values(&[2]);
-    target.continues_through = Some(1);
     out.push((target, condition));
-    // Partial labels: a gap constraint and absent sets.
+    // Partial labels and overlapping checked-negative sets.
     let mut condition = hidden.clone();
     condition.absent = vec![set(&[1], &[[0, 1], [1, 1]], &[[0, 0]]), set(&[2], &[[1, 0]], &[[1, 1], [0, 1]])];
-    condition.gap_constraint = Some(GapConstraint { facts: vec![set(&[1, 2], &[[0, 1]], &[[1, 0]])], positions: vec![1] });
     condition.fields[1][0] = values(&[1, 2]);
     let mut target = condition.clone();
     target.fields[1] = [values(&[1, 2]), values(&[0]), values(&[1]), values(&[1]), values(&[0])];
     out.push((target, condition));
     // Supplied mentions with an absent set.
     let mut condition = hidden.clone();
-    condition.supplied_mentions = Some(vec![[0, 0], [0, 1], [1, 1]]);
+    condition.supplied_endpoint_mentions = Some(vec![[0,0],[0,1],[1,1]].into_iter().map(|pair|pair.map(|token|crate::pointer::PointerEndpoint {token,byte_offset:0})).collect());
     condition.absent = vec![set(&[1], &[[0, 1]], &[[1, 1]])];
     let mut target = condition.clone();
     target.fields[0][1] = values(&[0]);
     target.fields[2][0] = values(&[1]);
     out.push((target, condition));
-    // The count alone.
+    // An interior EMPTY followed by a positive relation.
     let mut target = hidden.clone();
-    target.stopped_by = Some(1);
+    target.fields[1][0] = values(&[0]);
+    target.fields[2][0] = values(&[1]);
     out.push((target, hidden));
     out
 }
@@ -63,25 +62,27 @@ fn leaves(call: &mut ChainCall) {
     call.potentials = call.potentials.clone().map(|t| t.require_grad());
     call.tables = call.tables.clone().map(|t| t.require_grad());
     call.gates = call.gates.clone().require_grad();
-    call.stop_gates = call.stop_gates.clone().require_grad();
     call.initial_gates = call.initial_gates.clone().require_grad();
-    call.stop_initial_gate = call.stop_initial_gate.clone().require_grad();
     if let Some(v) = call.virtual_evidence.as_mut() {
         v.values = v.values.clone().map(|t| t.require_grad());
         v.end = v.end.clone().require_grad();
+        v.byte_factors=v.byte_factors.clone().map(|factors|factors.map(|t|t.require_grad()));
     }
 }
 
 /// The tensors of the call that carry a gradient.
 #[derive(Debug, Clone, Copy)]
-enum Input { Potential(usize), Table(usize), Gates, StopGates, InitialGates, StopInitialGate, Soft(usize), SoftEnd }
+enum Input { Potential(usize), Table(usize), Gates, InitialGates, Soft(usize), SoftEnd, ByteSoft(usize) }
 
 fn inputs(call: &ChainCall) -> Vec<Input> {
     let mut out: Vec<Input> = (0..CHAIN_FIELDS).flat_map(|field| [Input::Potential(field), Input::Table(field)]).collect();
-    out.extend([Input::Gates, Input::StopGates, Input::InitialGates, Input::StopInitialGate]);
+    out.extend([Input::Gates, Input::InitialGates]);
     if call.virtual_evidence.is_some() {
         out.extend((0..CHAIN_FIELDS).map(Input::Soft));
         out.push(Input::SoftEnd);
+        if call.virtual_evidence.as_ref().unwrap().byte_factors.is_some() {
+            out.extend((0..4).map(Input::ByteSoft));
+        }
     }
     out
 }
@@ -95,11 +96,10 @@ fn gradient(call: &ChainCall, input: Input, grads: &Gradients) -> Vec<f64> {
         Input::Potential(field) => one(&call.potentials[field], grads),
         Input::Table(field) => one(&call.tables[field], grads),
         Input::Gates => one(&call.gates, grads),
-        Input::StopGates => one(&call.stop_gates, grads),
         Input::InitialGates => one(&call.initial_gates, grads),
-        Input::StopInitialGate => one(&call.stop_initial_gate, grads),
         Input::Soft(field) => one(&soft().values[field], grads),
         Input::SoftEnd => one(&soft().end, grads),
+        Input::ByteSoft(field)=>one(&soft().byte_factors.as_ref().unwrap()[field],grads),
     }
 }
 
@@ -115,11 +115,13 @@ fn moved(call: &ChainCall, input: Input, index: usize, delta: f64) -> ChainCall 
         Input::Potential(field) => call.potentials[field] = shift(&call.potentials[field], index, delta),
         Input::Table(field) => call.tables[field] = shift(&call.tables[field], index, delta),
         Input::Gates => call.gates = shift(&call.gates, index, delta),
-        Input::StopGates => call.stop_gates = shift(&call.stop_gates, index, delta),
         Input::InitialGates => call.initial_gates = shift(&call.initial_gates, index, delta),
-        Input::StopInitialGate => call.stop_initial_gate = shift(&call.stop_initial_gate, index, delta),
         Input::Soft(field) => { let v = call.virtual_evidence.as_mut().unwrap(); v.values[field] = shift(&v.values[field], index, delta); }
         Input::SoftEnd => { let v = call.virtual_evidence.as_mut().unwrap(); v.end = shift(&v.end, index, delta); }
+        Input::ByteSoft(field)=>{
+            let factors=call.virtual_evidence.as_mut().unwrap().byte_factors.as_mut().unwrap();
+            factors[field]=shift(&factors[field],index,delta);
+        },
     }
     call
 }
@@ -141,7 +143,7 @@ fn check(call: &ChainCall, value: &dyn Fn(&ChainCall) -> Tensor<1>, weights: &[f
     let step = 1e-2;
     for input in inputs(call) {
         let got = gradient(call, input, &grads);
-        assert!(got.iter().any(|g| g.abs() > 1e-6), "{what} {input:?}: a nonzero gradient");
+        assert!(got.iter().all(|g|g.is_finite()), "{what} {input:?}: finite gradients including structurally zero entries");
         for (index, &g) in got.iter().enumerate() {
             if conditions.is_some_and(|conditions| masked(call, input, index, conditions)) {
                 assert_eq!(g, 0.0, "{what} {input:?}[{index}] is masked");
@@ -160,13 +162,13 @@ fn short_cases() -> Vec<(ChainEvidence, ChainEvidence)> {
     condition.absent = vec![set(&[1], &[[0, 1]], &[[0, 0]])];
     let mut target = condition.clone();
     target.fields[0][0] = values(&[2]);
-    target.stopped_by = Some(1);
+    target.fields[1][0] = values(&[0]);
     out.push((target, condition));
     let mut target = ChainEvidence::hidden(1);
     target.fields[0][1] = values(&[1]);
     out.push((target, ChainEvidence::hidden(1)));
     let mut condition = ChainEvidence::hidden(2);
-    condition.supplied_mentions = Some(vec![[0, 0], [1, 1]]);
+    condition.supplied_endpoint_mentions = Some(vec![[0,0],[1,1]].into_iter().map(|pair|pair.map(|token|crate::pointer::PointerEndpoint {token,byte_offset:0})).collect());
     let mut target = condition.clone();
     target.fields[1][3] = values(&[1]);
     out.push((target, condition));
@@ -196,8 +198,129 @@ fn likelihood_gradients_match_central_differences() {
         let (short_targets, short_conditions): (Vec<ChainEvidence>, Vec<ChainEvidence>) = short_cases().into_iter().unzip();
         let mut short = call.clone();
         short.counts = short_targets.iter().map(|e| e.fields.len()).collect();
-        short.documents = short.counts.iter().enumerate().map(|(row, &n)| ChainDocument { row, slots: (0..n).collect() }).collect();
+        short.documents = short.counts.iter().enumerate().map(|(row, &n)| ChainDocument { row, source_document:0, slots: (0..n).collect() }).collect();
         check(&short, &|call| call.event_nll(&short_targets, &short_conditions), &weights, Some(&short_conditions),
             &format!("seed {seed} short event"));
     }
+}
+
+#[test]
+fn raw_byte_likelihood_gradients_match_independent_f64_finite_differences() {
+    use crate::chain_oracle::RawToy;
+    let epsilon=1e-5;
+    for temperature in [1.0,0.65] {for soft in [false,true] {
+        let toy=RawToy::new(temperature,soft);
+        // A hard endpoint field has a prescribed stop-gradient; use the fully
+        // differentiable hidden, pair-constrained and checked-negative programs.
+        for condition in RawToy::conditions().into_iter().filter(|event|event.fields[0].iter().all(|field|*field==FieldEvidence::Hidden)) {
+            let mut target=RawToy::exact([1,1,2,0,1]);
+            target.absent=condition.absent.clone();
+            target.supplied_endpoint_mentions=condition.supplied_endpoint_mentions.clone();
+            let expected_loss=|toy:&RawToy|toy.mass(&condition,&condition).ln()-toy.mass(&target,&condition).ln();
+            let (mut call,byte_logits)=toy.call(&device().autodiff());
+            leaves(&mut call);
+            let (nll,flow_leaves)=call.event_nll_with_flows(&[target.clone()],&[condition.clone()]);
+            let observed=host(nll.clone())[0];
+            assert!((observed-expected_loss(&toy)).abs()<3e-5,"byte NLL {observed} vs {}",expected_loss(&toy));
+            let grads=nll.sum().backward();
+            let close=|actual:f64,expected:f64,what:&str,index:usize| {
+                assert!(actual.is_finite()&&(actual-expected).abs()<5e-5,
+                    "{what}[{index}] at temperature {temperature}, soft={soft}: {actual} vs {expected}");
+            };
+            for field in 0..4 {
+                let got=host(byte_logits[field].grad(&grads).expect("byte logits participate in exact endpoint likelihood"));
+                for byte in 0..3 {
+                    let mut plus=toy.clone();let mut minus=toy.clone();
+                    plus.byte_logits[field][byte]+=epsilon;minus.byte_logits[field][byte]-=epsilon;
+                    close(got[byte],(expected_loss(&plus)-expected_loss(&minus))/(2.0*epsilon),"byte logits",field*3+byte);
+                }
+                for index in 3..6 {close(got[index],0.0,"NONE/padded byte logits",index);}
+            }
+            for input in inputs(&call) {
+                let got=gradient(&call,input,&grads);
+                for (index,&actual) in got.iter().enumerate() {
+                    let mut plus=toy.clone();let mut minus=toy.clone();let mut scale=1.0;
+                    match input {
+                        Input::Potential(field)=>{
+                            plus.toy.potential[field][0][index]+=epsilon;
+                            minus.toy.potential[field][0][index]-=epsilon;
+                            // ChainCall potentials are already divided by γ.
+                            scale=temperature;
+                        },
+                        Input::Table(field)=>{
+                            plus.toy.table[field][index/2][index%2]+=epsilon;
+                            minus.toy.table[field][index/2][index%2]-=epsilon;
+                        },
+                        Input::Gates=>{
+                            plus.toy.gates[0][index/2][index%2]+=epsilon;
+                            minus.toy.gates[0][index/2][index%2]-=epsilon;
+                            // The custom operation's input is exp(log gate).
+                            scale=(-toy.toy.gates[0][index/2][index%2]).exp();
+                        },
+                        Input::InitialGates=>{
+                            plus.toy.initial_gates[index]+=epsilon;
+                            minus.toy.initial_gates[index]-=epsilon;
+                        },
+                        Input::Soft(field)=>{
+                            plus.toy.virtual_values.as_mut().unwrap()[field][0][index]+=epsilon;
+                            minus.toy.virtual_values.as_mut().unwrap()[field][0][index]-=epsilon;
+                        },
+                        Input::SoftEnd=>{
+                            plus.toy.virtual_end.as_mut().unwrap()[0][index]+=epsilon;
+                            minus.toy.virtual_end.as_mut().unwrap()[0][index]-=epsilon;
+                        },
+                        Input::ByteSoft(field)=>{
+                            if index<4 {
+                                plus.byte_soft[field][index]+=epsilon;
+                                minus.byte_soft[field][index]-=epsilon;
+                            }
+                        },
+                    }
+                    close(actual,scale*(expected_loss(&plus)-expected_loss(&minus))/(2.0*epsilon),&format!("{input:?}"),index);
+                }
+            }
+            // Intrinsic flows are f64 log-weight derivatives with their local
+            // normalizers held fixed, not answers from another production query.
+            let actual=flow_leaves.extract(&grads);
+            for (event,flow) in [(&target,actual.positive),(&condition,actual.negative)] {
+                let initial=host(flow.initial);let transition=host(flow.transition);
+                let log_mass=|toy:&RawToy|toy.mass(event,&condition).ln();
+                for from in 0..2 {
+                    let mut plus=toy.clone();let mut minus=toy.clone();
+                    plus.toy.initial[from]*=epsilon.exp();minus.toy.initial[from]*=(-epsilon).exp();
+                    close(initial[from],(log_mass(&plus)-log_mass(&minus))/(2.0*epsilon),"initial flows",from);
+                    for to in 0..2 {
+                        let mut plus=toy.clone();let mut minus=toy.clone();
+                        plus.toy.transition[from][to]*=epsilon.exp();minus.toy.transition[from][to]*=(-epsilon).exp();
+                        close(transition[from*2+to],(log_mass(&plus)-log_mass(&minus))/(2.0*epsilon),"transition flows",from*2+to);
+                    }
+                }
+            }
+            let plain=call.event_nll(&[target],&[condition]).sum().backward();
+            for field in 0..4 {
+                let a=host(byte_logits[field].grad(&grads).unwrap());
+                let b=host(byte_logits[field].grad(&plain).unwrap());
+                for (index,(a,b)) in a.into_iter().zip(b).enumerate() {close(a,b,"event/flow byte gradient parity",index);}
+            }
+        }
+    }}
+}
+
+#[test]
+fn raw_byte_supplied_field_stops_byte_potential_and_soft_gradients() {
+    use crate::chain_oracle::RawToy;
+    let toy=RawToy::new(0.65,true);
+    let mut condition=ChainEvidence::hidden(1);
+    condition.fields[0][1]=FieldEvidence::EndpointValues(vec![RawToy::point(0),RawToy::point(1)]);
+    let target=RawToy::exact([1,1,2,0,1]);
+    let (mut call,byte_logits)=toy.call(&device().autodiff());
+    leaves(&mut call);
+    let gradients=call.event_nll(&[target],&[condition]).sum().backward();
+    let bytes=byte_logits[0].grad(&gradients).map(host).unwrap_or_else(||vec![0.0;6]);
+    assert!(bytes.iter().all(|&value|value==0.0),"fixed field byte ψ must be stopped: {bytes:?}");
+    for input in [Input::Potential(1),Input::Soft(1),Input::ByteSoft(0)] {
+        assert!(gradient(&call,input,&gradients).iter().all(|&value|value==0.0),"{input:?} must be stopped");
+    }
+    assert!(gradient(&call,Input::Table(1),&gradients).iter().any(|value|value.abs()>1e-6),
+        "fixing a field stops ψ, not its leaf projection π");
 }

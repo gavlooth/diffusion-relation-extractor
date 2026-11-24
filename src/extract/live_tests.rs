@@ -26,9 +26,11 @@ fn step(frame:&SlotFrame,device:&Device,empty:bool,missing:usize,max_slots:usize
     let relation=if empty {[0.0,-30.0]}else{[-30.0,0.0]};
     let heads=HeadOutputs{
         relations:Tensor::zeros([2,1],device),
+        no_relation:0,
         relation_log_potential:Tensor::from_data(TensorData::new((0..slots).flat_map(|_|relation).collect::<Vec<_>>(),[1,slots,2]),device),
         endpoint_log_potential:std::array::from_fn(|_|Tensor::zeros([1,slots,width],device)),
         byte_conditionals:ByteConditionals{queries:Tensor::zeros([4,slots,classes],device),source:Tensor::zeros([1,width,classes],device)},
+        initial_log_gates:Tensor::zeros([1,slots,1],device),
         transition_log_gates:Tensor::zeros([1,slots,1,1],device),virtual_evidence:None,
     };
     let circuit=ChainCircuitConfig::new(1).with_states(1).with_gate_groups(1).init(device);

@@ -536,17 +536,13 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                     }else{attached.call.event_nll(target,condition)};
                 }
                 if !target.byte_points.is_empty(){
-                    byte=if condition.supplied_endpoint_mentions.is_none() && target.joint.absent.is_empty(){
-                        // Given only the token event these byte factors separate. Exact
-                        // positive/negative raw pair constraints require the same circuit.
-                        attached.byte_log_probs(&target.byte_points).sum().neg()
-                    }else{
-                        let mut tokens=target.joint;
-                        for &[field,slot,token,_] in &target.byte_points {
-                            tokens.fields[slot][field+1]=FieldEvidence::Values(vec![token]);
-                        }
-                        content.clone()-attached.call.event_nll(&[tokens],std::slice::from_ref(&condition))
-                    };
+                    // Compare nested events under this call's byte evidence, including
+                    // supplied pairs, checked negatives and the current soft mask.
+                    let mut tokens=target.joint;
+                    for &[field,slot,token,_] in &target.byte_points {
+                        tokens.fields[slot][field+1]=FieldEvidence::Values(vec![token]);
+                    }
+                    byte=content.clone()-attached.call.event_nll(&[tokens],std::slice::from_ref(&condition));
                 }
                 let revealed=host(attached.revealed.clone().inner());
                 let strength=attached.soft_mask_strength.as_ref().map(|x|host(x.clone().inner()));

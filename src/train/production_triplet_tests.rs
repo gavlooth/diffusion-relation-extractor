@@ -131,13 +131,22 @@ fn slot_born_trusted_vs_partial_consumer_cpu(){
     }
     for target in [trusted,partial]{
         assert!(target.joint.fields.iter().flatten().any(|f|matches!(f,FieldEvidence::EndpointValues(_))));
-        let mut tokens=target.joint.clone();
-        for &[field,slot,token,_] in &target.byte_points {tokens.fields[slot][field+1]=FieldEvidence::Values(vec![token]);}
+        // Partition one token event into its exact legal byte outcomes. Checked
+        // negatives may give those outcomes different weights even within one token.
+        let [field,slot,token,_]=target.byte_points[0];
+        let mut event=target.joint;
         let evidence=std::slice::from_ref(&condition);
-        let nll=post.call.event_nll(&[target.joint],evidence);
-        let reference=post.call.event_nll(&[tokens],evidence)-post.byte_log_probs(&target.byte_points).sum();
-        let (value,reference)=(host(nll.inner())[0],host(reference.inner())[0]);
-        assert!(value.is_finite() && value>0.0 && (value-reference).abs()<1e-4,"joint {value}, factorization {reference}");
+        let nll=|event:&ChainEvidence|f64::from(host(post.call.event_nll(std::slice::from_ref(event),evidence).inner())[0]);
+        let exact=nll(&event);
+        event.fields[slot][field+1]=FieldEvidence::Values(vec![token]);
+        let coarse=nll(&event);
+        let mut total=0.0;
+        for &point in post_ref.legal_pairs(slot).iter().filter(|p|p.token==token) {
+            event.fields[slot][field+1]=FieldEvidence::EndpointValues(vec![point]);
+            total+=(coarse-nll(&event)).exp();
+        }
+        assert!(exact.is_finite() && exact>=coarse-1e-5 && (total-1.0).abs()<1e-4,
+            "joint NLL {exact}, token NLL {coarse}, conditional byte mass {total}");
     }
     let grads=GradientsParams::from_grads(count_nll.backward(),&head);
     let residual=host(grads.get::<2>(head.count_output.weight.id).expect("trusted pre-birth count reaches residual weights"));

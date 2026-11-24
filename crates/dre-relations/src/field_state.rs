@@ -3,7 +3,7 @@
 use std::{collections::{BTreeMap,HashMap}, sync::Arc};
 use burn::prelude::*;
 use burn::tensor::IndexingUpdateOp;
-use crate::chain_circuit::{ChainDocument,ChainEvidence,FieldEvidence,FieldMarginals,HeldRows};
+use crate::chain_circuit::{CanonicalFieldMarginals,ChainDocument,ChainEvidence,FieldEvidence,HeldRows};
 use crate::relation_domains::RelationDomains;
 use crate::plan::{Slot, SlotPlan, SlotTensors, boolean, float, int};
 use crate::pointer::{PointerEndpoint, SourcePointerContext, position_features};
@@ -24,6 +24,7 @@ struct DocumentReference {
     canonical: Tensor<1, Int>,
     tokens: Tensor<1, Int>,
     bytes: Tensor<1, Int>,
+    addresses: Tensor<1, Int>, // token * classes + byte, in canonical alias order
     weights: Tensor<2>,
 }
 /// Supports and reverse aliases are immutable and shared across trajectory states.
@@ -81,12 +82,14 @@ impl FieldReference {
                 }
                 pairs.sort_unstable();
                 let count=canonical.len();
+                let addresses=tokens.iter().zip(&bytes).map(|(&t,&b)|t*classes as i32+b).collect();
                 let owner_indices=plan.rows()[row].iter().enumerate().filter_map(|(query,slot)|
                     (slot.document==document).then_some((row*queries+query) as i32)).collect::<Vec<_>>();
                 let owner_count=owner_indices.len();
                 documents.push(DocumentReference { boundaries,pairs,aliases,lookup,
                     owners:int(owner_indices,[owner_count],&device), canonical:int(canonical,[count],&device),
                     tokens:int(tokens,[count],&device), bytes:int(bytes,[count],&device),
+                    addresses:int(addresses,[count],&device),
                     weights:float(weights,[1,count],&device) });
             }
             rows.push(row_documents);
@@ -166,6 +169,42 @@ impl FieldReference {
     pub fn owner_document(&self,owner:usize)->Option<(usize,usize)> { self.owners.get(owner)?.map(|slot|(slot.row,slot.document)) }
     pub fn logical_slot(&self,owner:usize)->Option<usize> { self.owners.get(owner)?.map(|slot|slot.logical_id) }
     pub fn endpoint_legal_mask(&self)->Tensor<3,Bool> { self.legal.clone() }
+    /// Collapse exact alias masses to raw boundaries within each document. Only
+    /// real owners are selected; padding receives neither alias nor inactive mass.
+    pub(crate) fn canonical_mass(&self,aliases:Tensor<4>,inactive:Tensor<3>)->Result<Tensor<3>,String>{
+        if aliases.dims()!=[self.batch,self.queries,self.width,self.classes]
+            || inactive.dims()!=[self.batch,self.queries,1] {
+            return Err("canonical reference differs from the endpoint law".into());
+        }
+        let device=aliases.device();let owners=self.batch*self.queries;
+        let aliases=aliases.reshape([owners,self.width*self.classes]);
+        let inactive=inactive.reshape([owners,1]);
+        let mut output=Tensor::<2>::zeros([owners,self.maximum],&device);
+        for doc in self.documents.iter(){
+            let count=doc.owners.dims()[0];if count==0{continue;}
+            let values=aliases.clone().select(0,doc.owners.clone()).select(1,doc.addresses.clone());
+            let rows=Tensor::<2>::zeros([count,self.maximum],&device)
+                .select_assign(1,doc.canonical.clone(),values,IndexingUpdateOp::Add)
+                .slice_assign([0..count,doc.aliases.len()-1..doc.aliases.len()],inactive.clone().select(0,doc.owners.clone()));
+            output=output.select_assign(0,doc.owners.clone(),rows,IndexingUpdateOp::Assign);
+        }
+        Ok(output.reshape([self.batch,self.queries,self.maximum]))
+    }
+    /// Lift a canonical factor to every legal encoding of its boundary, without
+    /// dividing by the alias count: the aliases describe the same observation.
+    pub(crate) fn alias_factors(&self,canonical:Tensor<3>)->Tensor<4>{
+        let device=canonical.device();let owners=self.batch*self.queries;
+        let canonical=canonical.reshape([owners,self.maximum]);
+        let mut output=Tensor::<2>::zeros([owners,self.width*self.classes],&device);
+        for doc in self.documents.iter(){
+            let count=doc.owners.dims()[0];if count==0{continue;}
+            let values=canonical.clone().select(0,doc.owners.clone()).select(1,doc.canonical.clone());
+            let rows=Tensor::<2>::zeros([count,self.width*self.classes],&device).select_assign(
+                1,doc.addresses.clone(),values,IndexingUpdateOp::Assign);
+            output=output.select_assign(0,doc.owners.clone(),rows,IndexingUpdateOp::Assign);
+        }
+        output.reshape([self.batch,self.queries,self.width,self.classes])
+    }
     fn document(&self,owner:usize)->&DocumentReference { &self.documents[self.owner_documents[owner]] }
     fn project(&self,probabilities:Tensor<3>)->(Tensor<3>,Tensor<3>) {
         let device=probabilities.device(); let owners=self.batch*self.queries;
@@ -210,6 +249,8 @@ pub struct MaskedState {
     /// endpoint rows were held at (none at γ = 1), and which fields have one.
     held_relation:Option<Tensor<3>>,
     held_endpoints:Option<[Tensor<3>;4]>,
+    /// Conditional byte query `[B,Q,C]` at the last hidden call; the source term is immutable.
+    held_byte_queries:Option<[Tensor<3>;4]>,
     held_byte_sums:Option<[Tensor<3>;4]>,
     held:Vec<[bool;5]>,
     mention_aliases:Option<Vec<[PointerEndpoint;2]>>,
@@ -230,7 +271,7 @@ impl MaskedState {
         }
         Ok(Self {no_relation,labels,reference:reference.clone(),relation_supports:Arc::new(supports),
             revealed:vec![[None;5];owners],supplied:vec![[None;5];owners],soft_mask:None,
-            held_relation:None,held_endpoints:None,held_byte_sums:None,held:vec![[false;5];owners],
+            held_relation:None,held_endpoints:None,held_byte_queries:None,held_byte_sums:None,held:vec![[false;5];owners],
             mention_aliases:None})
     }
     /// Re-index existing rows by (physical source row, document, creation rank), not by the
@@ -276,7 +317,9 @@ impl MaskedState {
             let relation=self.held_relation.clone().map(&remap);
             let endpoints=self.held_endpoints.clone().map(|a|a.map(&remap));
             let sums=self.held_byte_sums.clone().map(|a|a.map(&remap));
+            let bytes=self.held_byte_queries.clone().map(|a|a.map(&remap));
             next.held_relation=relation;next.held_endpoints=endpoints;next.held_byte_sums=sums;
+            next.held_byte_queries=bytes;
         }
         next.mention_aliases=self.mention_aliases.clone();
         Ok(next)
@@ -412,9 +455,9 @@ impl MaskedState {
     /// Store this call's outputs (plan §A4 steps 5 and 9): every hidden field's ψ row becomes
     /// its held row, and the next soft mask is this call's marginals, with each field the call
     /// re-masks reading its leave-one-out law instead (`left_out`: per field index, the rows of
-    /// `ChainCall::left_out_marginals` and the owners re-masked there; S1 Algorithm 2 line 6).
+    /// the canonical held-row leave-one-out and the owners re-masked there; S1 Algorithm 2 line 6).
     /// Rows of fields that stay revealed are never read (λ is zero at revealed fields).
-    pub fn record_call(&mut self,step:&TripletStep,marginals:&FieldMarginals,left_out:&[(usize,FieldMarginals,Vec<usize>)]) {
+    pub fn record_call(&mut self,step:&TripletStep,marginals:&CanonicalFieldMarginals,left_out:&[(usize,CanonicalFieldMarginals,Vec<usize>)]) {
         let [batch,queries]=[self.reference.batch,self.reference.queries];let owners=batch*queries;
         let device=step.hidden.device();
         let hidden=(0..owners).map(|owner|std::array::from_fn::<bool,5,_>(|field|self.value(owner,field).is_none())).collect::<Vec<_>>();
@@ -429,27 +472,35 @@ impl MaskedState {
         self.held_relation=Some(keep(relation,self.held_relation.take(),0));
         let old=self.held_endpoints.take();
         self.held_endpoints=Some(std::array::from_fn(|field|keep(endpoints[field].clone(),old.as_ref().map(|old|old[field].clone()),field+1)));
+        let old=self.held_byte_queries.take();
+        self.held_byte_queries=Some(std::array::from_fn(|field|keep(byte_query(step,field),
+            old.as_ref().map(|old|old[field].clone()),field+1)));
         let old=self.held_byte_sums.take();
         self.held_byte_sums=step.call.byte_sums().map(|sums|std::array::from_fn(|field|
             keep(detach(sums[field].clone()),old.as_ref().map(|old|old[field].clone()),field+1)));
         for (held,hidden) in self.held.iter_mut().zip(&hidden) { for field in 0..5 { held[field]|=hidden[field]; } }
-        let mut next=step.soft_mask(marginals);
+        let mut next=step.soft_mask(marginals,&self.reference);
         for (field,rows,remasked) in left_out {
             let mut replace=vec![[false;5];owners];
             for &owner in remasked { replace[owner][*field]=true; }
-            next=next.with_rows_of(&step.soft_mask(rows),&replace);
+            next=next.with_rows_of(&step.soft_mask(rows,&self.reference),&replace);
         }
         self.soft_mask=Some(next);
     }
-    /// Held ψ rows of the revealed predicted fields (never supplied ones), per document in
-    /// `documents`' order; `None` before the first recorded call.
-    pub fn held_rows(&self,documents:&[ChainDocument])->Option<HeldRows> {
+    /// Per-document held rows for the current step's circuit. When no field has ever been
+    /// revealed, every flag is false; no prior-call tensor is required on the first draw.
+    pub fn held_rows(&self,step:&TripletStep)->HeldRows {
         let queries=self.reference.queries;
-        Some(HeldRows {relation:self.held_relation.clone()?,endpoints:self.held_endpoints.clone()?,
-            held:documents.iter().map(|document|document.slots.iter().map(|&slot|{
+        HeldRows {
+            relation:self.held_relation.clone().unwrap_or_else(||step.heads.relation_log_potential.clone().inner()),
+            endpoints:self.held_endpoints.clone().unwrap_or_else(||step.heads.endpoint_log_potential.clone().map(Tensor::inner)),
+            byte_queries:self.held_byte_queries.clone().unwrap_or_else(||std::array::from_fn(|field|byte_query(step,field))),
+            held:step.call.documents().iter().map(|document|document.slots.iter().map(|&slot|{
                 let owner=document.row*queries+slot;
                 std::array::from_fn(|field|self.held[owner][field]&&self.revealed[owner][field].is_some())
-            }).collect()).collect(),byte_sums:self.held_byte_sums.clone()})
+            }).collect()).collect(),
+            byte_sums:self.held_byte_sums.clone().or_else(||step.call.byte_sums().cloned()),
+        }
     }
     fn device(&self)->Device { self.reference.positions.device() }
     fn value_tensor(&self,values:&[[Option<usize>;5]])->(Tensor<3,Int>,Tensor<3,Bool>) {
@@ -496,14 +547,20 @@ impl MaskedState {
         result.soft_mask=self.soft_mask.as_ref().map(|mask|mask.for_device(autodiff));
         result.held_relation=self.held_relation.clone().map(|rows|convert3(rows,autodiff));
         result.held_endpoints=self.held_endpoints.clone().map(|rows|rows.map(|rows|convert3(rows,autodiff)));
+        result.held_byte_queries=self.held_byte_queries.clone().map(|rows|rows.map(|rows|convert3(rows,autodiff)));
         result.held_byte_sums=self.held_byte_sums.clone().map(|rows|rows.map(|rows|convert3(rows,autodiff)));
         result
     }
 }
 
-/// Sum disagreement probabilities on full, mutually exclusive canonical outcomes. Supplied
-/// fields and physical padding are not draws. A predicted hard observation still belongs to
-/// the joint; its degenerate conditional marginal contributes zero without a special case.
+fn byte_query(step:&TripletStep,field:usize)->Tensor<3> {
+    let query=step.heads.byte_conditionals.queries.clone().inner();
+    let [batch,slots,_]=step.hidden.dims();let classes=query.dims()[2];
+    query.slice([field..field+1]).reshape([batch,slots,classes])
+}
+
+/// Sum disagreement probabilities on full, mutually exclusive canonical outcomes.
+/// Every hard observation is a point mass (exactly zero disagreement); padding isn't a draw.
 fn content_change(state:&MaskedState,relation:Tensor<3>,endpoints:[Tensor<3>;4])->Result<f64,String> {
     let r=state.reference();
     if relation.dims()!=[r.batch,r.queries,state.labels]
@@ -511,8 +568,8 @@ fn content_change(state:&MaskedState,relation:Tensor<3>,endpoints:[Tensor<3>;4])
         return Err("canonical marginal support differs from the state".into());
     }
     let device=relation.device();
-    let excluded=boolean((0..state.owners()).flat_map(|i|state.supplied[i]
-        .map(|v|v.is_some()||r.owners[i].is_none())).collect(),[r.batch,r.queries,5],&device);
+    let excluded=boolean((0..state.owners()).flat_map(|i|std::array::from_fn::<_,5,_>(|field|
+        state.value(i,field).is_some()||r.owners[i].is_none())).collect(),[r.batch,r.queries,5],&device);
     let collisions=std::iter::once(relation).chain(endpoints).map(|p|p.inner().square().sum_dim(2)).collect();
     let changes=(Tensor::cat(collisions,2).neg()+1.0).clamp_min(0.0).mask_fill(excluded.inner(),0.0).sum();
     let total=changes.into_data().try_to_vec_as::<f64>().map_err(|e|format!("cannot read content change: {e}"))?[0];
@@ -567,7 +624,7 @@ mod tests {
     #[test]
     fn chain_evidence_follows_revealed_fields_only() {
         let device=Device::ndarray();let (plan,domains,reference,assignments,_)=fixture(&device);
-        let documents=[ChainDocument {row:0,slots:vec![0,1]},ChainDocument {row:1,slots:vec![0]}];
+        let documents=[ChainDocument {row:0,source_document:0,slots:vec![0,1]},ChainDocument {row:1,source_document:0,slots:vec![0]}];
         let mut state=MaskedState::hidden(&plan,&domains,&reference,5,4).unwrap();
         assert!(state.to_chain_evidence(&documents).iter().zip([2,1]).all(|(evidence,slots)|*evidence==ChainEvidence::hidden(slots)));
         // Slot 1 of row 0: a revealed active endpoint (byte 1, aliases in tokens 0 and 1).
@@ -662,6 +719,7 @@ mod tests {
         state.held[1][0]=true;state.held[2][3]=true;
         state.held_relation=Some(row.clone());state.held_endpoints=Some(std::array::from_fn(|_|row.clone()));
         state.held_byte_sums=Some(std::array::from_fn(|_|row.clone()));
+        state.held_byte_queries=Some(std::array::from_fn(|_|row.clone()));
         let layout=DocumentLayout::one_document_per_row(&[2,1],2);
         let new=SlotPlan::logical(&layout,&[vec![vec![1,2,0]],vec![vec![1,0]]]).unwrap();
         let new_ref=FieldReference::new(&new,&context.with_plan(&new).unwrap()).unwrap();
@@ -674,7 +732,7 @@ mod tests {
         for owner in [1,3,5] {assert_eq!(next.revealed[owner],[None;5]);assert_eq!(next.held[owner],[false;5]);}
         assert!(next.held[0][0]&&next.held[4][3]);
         for rows in [next.held_relation.as_ref().unwrap(),&next.held_endpoints.as_ref().unwrap()[2],
-            &next.held_byte_sums.as_ref().unwrap()[2]] {
+            &next.held_byte_sums.as_ref().unwrap()[2],&next.held_byte_queries.as_ref().unwrap()[2]] {
             assert_eq!(values(rows.clone()),[11.,0.,10.,0.,12.,0.]);
         }
         assert!(next.remask(2,0).is_err());next.remask(0,0).unwrap();next.reveal(0,0,2).unwrap();

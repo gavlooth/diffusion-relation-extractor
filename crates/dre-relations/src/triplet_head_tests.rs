@@ -48,21 +48,21 @@ impl Fixture {
     fn marginals(&self)->FieldMarginals {
         let device=self.context.values.device();let width=self.context.none+1;
         // Slot 0: EMPTY 0.1; slot 1: EMPTY 0.4. Relation positive labels 0, 1.
-        let relation=float(vec![0.6,0.3,0.0, 0.5,0.1,0.0],[1,2,LABELS],&device);
+        let relation=float(vec![0.6,0.3,0.1, 0.5,0.1,0.4],[1,2,LABELS],&device);
         let empty=float(vec![0.1,0.4],[1,2],&device);
         let endpoint=|field:usize|{
             let rows:Vec<f32>=(0..2).flat_map(|slot|{let positive=if slot==0 {0.9} else {0.6};
                 let mut row=vec![0.0f32;width];
                 for (token,share) in [(0,0.5),(1,0.3),(width-1,0.2)] {row[(token+field)%width]+=positive*share;}
                 row}).collect();
-            float(rows,[1,2,width],&device)
+            Tensor::cat(vec![float(rows,[1,2,width],&device),empty.clone().reshape([1,2,1])],2)
         };
-        FieldMarginals {relation,endpoints:std::array::from_fn(endpoint),empty,stop:Tensor::zeros([1,3],&device),
+        FieldMarginals {relation,endpoints:std::array::from_fn(endpoint),empty,
             log_evidence:Tensor::zeros([1],&device)}
     }
 }
 
-/// T14: one row of potentials, gates and stop gates for every slot; EMPTY has no potential and ⊥
+/// T14: one row of potentials and gates for every slot; EMPTY has a potential and ⊥
 /// is no endpoint value; zero gate outputs at initialisation.
 fn head_shapes(device:&Device) {
     let fixture=fixture(device);let outputs=fixture.run(&fixture.hidden);let heads=&outputs.heads;
@@ -70,15 +70,14 @@ fn head_shapes(device:&Device) {
     assert_eq!(heads.relation_log_potential.dims(),[1,2,LABELS]);
     let relation=values(&heads.relation_log_potential);
     for slot in 0..2 {
-        assert_eq!(relation[slot*LABELS+NO_RELATION],f32::NEG_INFINITY,"no EMPTY potential");
+        assert!(relation[slot*LABELS+NO_RELATION].is_finite(),"ordinary EMPTY potential");
         assert!(relation[slot*LABELS..slot*LABELS+NO_RELATION].iter().all(|v|v.is_finite()));
     }
     for endpoint in &heads.endpoint_log_potential {assert_eq!(endpoint.dims(),[1,2,width],"tokens and NONE, no ⊥");}
     assert_eq!(heads.transition_log_gates.dims(),[1,2,GROUPS,GROUPS]);
-    assert_eq!(heads.stop_log_gates.dims(),[1,2,GROUPS]);
-    assert_eq!(heads.initial_log_gates.dims(),[1,2,GROUPS+1]);
-    for gates in [values(&heads.transition_log_gates),values(&heads.stop_log_gates),values(&heads.initial_log_gates)] {
-        assert!(gates.iter().all(|&gate|gate==0.0),"zero gates give W, s and ρ");
+    assert_eq!(heads.initial_log_gates.dims(),[1,2,GROUPS]);
+    for gates in [values(&heads.transition_log_gates),values(&heads.initial_log_gates)] {
+        assert!(gates.iter().all(|&gate|gate==0.0),"zero gates give W and ρ");
     }
     assert!(heads.virtual_evidence.is_none()&&outputs.soft_mask_strength.is_none(),"call 1 has no soft input");
     assert_eq!(heads.byte_conditionals.queries.dims()[..2],[4,2]);
@@ -86,12 +85,12 @@ fn head_shapes(device:&Device) {
 #[test]
 fn head_shapes_cube_cpu() {head_shapes(&Device::cpu());}
 
-/// Decision 17: μ is the top 3 of each field's full marginal, renormalised, EMPTY/⊥ included;
+/// μ preserves the complete field marginal, EMPTY/⊥ included;
 /// λ reads the entropy of the full marginal; the byte expectation stays inside μ's tokens.
-fn top_three_soft_mask(device:&Device) {
+fn full_support_soft_mask(device:&Device) {
     let fixture=fixture(device);let outputs=fixture.run(&fixture.hidden);
     let marginals=fixture.marginals();
-    let mask=SoftMask::from_marginals(&marginals,&outputs.heads.byte_conditionals,&fixture.context,NO_RELATION);
+    let mask=fixture.soft_mask(&marginals,&outputs.heads.byte_conditionals);
     let relation=values(&mask.relation);
     // Slot 0 full law (0.6, 0.3, EMPTY 0.1): all three kept; slot 1 (0.5, 0.1, 0.4): all three kept.
     close_named("relation μ",&relation,&[0.6,0.3,0.1,0.5,0.1,0.4],1e-6);
@@ -101,15 +100,15 @@ fn top_three_soft_mask(device:&Device) {
         for slot in 0..2 {
             let row=&token[slot*width..(slot+1)*width];
             let kept=row.iter().filter(|&&v|v>0.0).count()+usize::from(inactive[slot*4+field]>0.0);
-            assert!(kept<=SOFT_MASK_TOP_K,"at most three values");
+            assert_eq!(kept,row.iter().filter(|&&v|v>0.0).count()+1,"inactive mass is retained");
             close_named("μ sums to one",&[row.iter().sum::<f32>()+inactive[slot*4+field]],&[1.0],1e-5);
         }
         let bytes=values(&mask.byte);let classes=fixture.context.byte_classes;
         let mass:f32=bytes[field*classes..(field+1)*classes].iter().sum();
         // NONE has no byte inside a token; every real token of μ carries its whole mass.
         assert!(mass>0.0&&mass<=row_mass(&token[..width])+1e-5,"byte expectation stays inside μ's tokens");
-        // Slot 0: positive 0.9 split 0.45/0.27/0.18 and ⊥ 0.1: the top 3 drop ⊥.
-        assert_eq!(inactive[field],0.0);
+        // Slot 0 retains positive 0.9 and inactive 0.1 without truncation.
+        close_named("inactive μ",&[inactive[field]],&[0.1],1e-6);
     }
     let full=|p:&[f32]|-p.iter().filter(|&&v|v>0.0).map(|&v|v*v.ln()).sum::<f32>();
     close_named("relation entropy of the full law",&values(&mask.entropy)[..1],&[full(&[0.6,0.3,0.1])],1e-5);
@@ -126,7 +125,7 @@ fn top_three_soft_mask(device:&Device) {
 }
 fn row_mass(row:&[f32])->f32 {row.iter().sum()}
 #[test]
-fn top_three_soft_mask_cube_cpu() {top_three_soft_mask(&Device::cpu());}
+fn full_support_soft_mask_cube_cpu() {full_support_soft_mask(&Device::cpu());}
 
 /// T13 (network half): without a soft mask the query is pure E_MASK; with one it reads μ; a
 /// revealed field reads its value; the sign-test path closes the input but keeps λ and the soft
@@ -136,9 +135,12 @@ fn two_pass_input_and_soft_evidence(device:&Device) {
     // ω_s = 1/2 so that the soft input moves the query by more than the tolerance (the initial
     // ω_s is S1's 10⁻⁶).
     for scalars in [&mut fixture.head.soft_mask_relation,&mut fixture.head.soft_mask_endpoint] {set(&mut scalars[0],float(vec![0.0],[1],device));}
-    let marginals=fixture.marginals();
+    let mut marginals=fixture.marginals();
+    // Slot 0 has no NONE mass; slot 1 has positive NONE mass. The source tokens
+    // share the boundary between "aé" and "x".
+    marginals.endpoints[0]=float(vec![0.6,0.3,0.0,0.1, 0.3,0.1,0.2,0.4],[1,2,4],device);
     let base=fixture.run(&fixture.hidden);
-    let mask=SoftMask::from_marginals(&marginals,&base.heads.byte_conditionals,&fixture.context,NO_RELATION);
+    let mask=fixture.soft_mask(&marginals,&base.heads.byte_conditionals);
     let soft=fixture.hidden.clone().with_soft_mask(mask.clone());
     let read=fixture.run(&soft);
     assert!(values(&read.hidden).iter().zip(values(&base.hidden)).any(|(a,b)|(a-b).abs()>1e-6),"the soft mask is read");
@@ -151,13 +153,25 @@ fn two_pass_input_and_soft_evidence(device:&Device) {
     let read=fixture.run(&soft);let lambda=values(read.soft_mask_strength.as_ref().unwrap());
     let factors=read.heads.virtual_evidence.unwrap();
     let relation=values(&factors.relation);
-    close_named("relation factor",&relation,&[0.5*lambda[0]*0.6f32.ln(),0.5*lambda[0]*0.3f32.ln(),0.0,
-        0.5*lambda[5]*0.5f32.ln(),0.5*lambda[5]*0.1f32.ln(),0.0],1e-5);
+    close_named("relation factor",&relation,&[0.5*lambda[0]*0.6f32.ln(),0.5*lambda[0]*0.3f32.ln(),0.5*lambda[0]*0.1f32.ln(),
+        0.5*lambda[5]*0.5f32.ln(),0.5*lambda[5]*0.1f32.ln(),0.5*lambda[5]*0.4f32.ln()],1e-5);
     close_named("EMPTY factor",&values(&factors.relation_empty),&[0.5*lambda[0]*0.1f32.ln(),0.5*lambda[5]*0.4f32.ln()],1e-5);
     close_named("⊥ factor",&values(&factors.endpoint_missing)[..4],&[1,2,3,4].map(|f|-0.25*lambda[f]*0.1f32.ln()),1e-5);
-    let width=fixture.context.none+1;let endpoint=values(&factors.endpoints[0]);
-    assert!(endpoint[..width].iter().zip(values(&marginals.endpoints[0])).all(|(&factor,mass)|if mass>0.0 {
-        (factor+0.25*lambda[1]*mass.ln()).abs()<1e-5} else {factor==0.0}),"zero mass gets the neutral factor");
+    let endpoint=values(&factors.endpoints[0]);
+    let [_,_,width,bytes]=factors.endpoints[0].dims();
+    let canonical=values(&mask.canonical[0]);
+    let support=fixture.reference.maximum_support();
+    for slot in 0..2 {
+        for point in fixture.reference.legal_pairs(slot) {
+            let index=fixture.reference.canonical_index(slot,*point).unwrap();
+            let mass=canonical[slot*support+index];
+            let expected=if mass==0.0 {0.0} else {-0.25*lambda[slot*5+1]*mass.ln()};
+            let actual=endpoint[(slot*width+point.token)*bytes+point.byte_offset];
+            close_named("canonical byte factor",&[actual],&[expected],1e-5);
+        }
+        let boundary=fixture.reference.boundary_index(slot,3).unwrap();
+        assert_eq!(fixture.reference.aliases(slot,boundary).len(),2);
+    }
     let mut revealed=soft.clone();revealed.reveal(0,0,1).unwrap();
     assert_eq!(values(fixture.run(&revealed).soft_mask_strength.as_ref().unwrap())[0],0.0,"a revealed field reads its value");
     let absent=fixture.hidden.clone().with_soft_mask(mask.kept(&[false,true]));
@@ -228,11 +242,11 @@ fn revealed_potentials_get_no_gradient_cube_cpu() {revealed_potentials_get_no_gr
 /// T10: on the toy chain, App. E's bound L·Eq.(7) ≤ ELBO (S2 Eq.(17)–(21)) with L = n, the
 /// document's fixed variable count: n·E_t[w(t)(−log p(x₀^{M_t} | x_t))] by quadrature over t and
 /// exact enumeration over masks is at least −log p(x₀), for an exhaustive document (five fields and
-/// END) and a partial one (five fields and the variable c). Training weighs by w(t) alone (Eq.(7));
+/// local EMPTY) and a partial one (five fields and a checked-negative event). Training weighs by w(t) alone (Eq.(7));
 /// L belongs to the bound and drops out as in S2.
 #[test]
 fn eq7_bounds_the_target_likelihood_on_the_toy_chain() {
-    use crate::chain_circuit::{ChainEvidence,FieldEvidence,GapConstraint,TupleSet};
+    use crate::chain_circuit::{ChainEvidence,FieldEvidence,TupleSet};
     use crate::chain_oracle::Toy;
     let toy=Toy::random(7,2,2,1,3,2,false);
     let fact=[1,0,1,1,0];
@@ -241,10 +255,9 @@ fn eq7_bounds_the_target_likelihood_on_the_toy_chain() {
     for exhaustive in [true,false] {
         let mut variables=(0..5).map(|field|Box::new(move |evidence:&mut ChainEvidence|
             evidence.fields[0][field]=FieldEvidence::Values(vec![fact[field]])) as Variable).collect::<Vec<_>>();
-        variables.push(if exhaustive {Box::new(|evidence:&mut ChainEvidence|evidence.stopped_by=Some(1))} else {
-            let negative=TupleSet {relations:vec![2],subjects:vec![[0,0]],objects:vec![[1,1]]};
-            let gap=GapConstraint {facts:vec![TupleSet {relations:vec![1],subjects:vec![[0,1]],objects:vec![[1,0]]}],positions:vec![0]};
-            Box::new(move |evidence:&mut ChainEvidence|{evidence.absent=vec![negative.clone()];evidence.gap_constraint=Some(gap.clone());})
+        variables.push(if exhaustive {Box::new(|evidence:&mut ChainEvidence|evidence.fields[1][0]=FieldEvidence::Values(vec![0]))} else {
+            let negative=TupleSet {relations:vec![2],subjects:vec![[crate::pointer::PointerEndpoint {token:0,byte_offset:0};2]],objects:vec![[crate::pointer::PointerEndpoint {token:1,byte_offset:0};2]]};
+            Box::new(move |evidence:&mut ChainEvidence|{evidence.absent=vec![negative.clone()];})
         });
         let n=variables.len();
         let evidence=|revealed:&dyn Fn(usize)->bool|{let mut evidence=ChainEvidence::hidden(2);
@@ -265,59 +278,49 @@ fn eq7_bounds_the_target_likelihood_on_the_toy_chain() {
     }
 }
 
-/// Item 10: at γ ≠ 1 the token leaf carries log Σ_b P(b|t)^{1/γ} and the byte inside a drawn token
-/// follows P(b|t)^{1/γ} normalised (`tempered_law`, the draw `complete` makes), so the drawn
-/// (token, byte) law of the subject start at slot 0 equals the marginal of the circuit whose
-/// endpoint values are the (token, byte) pairs with the whole leaf ψ(t)·P(b|t) tempered.
+/// Compare the circuit's token/byte marginal with the independently tempered
+/// complete endpoint potential ψ(t)·P(b|t), including NONE's single outcome.
 fn tempered_bytes_follow_the_tempered_joint(device:&Device) {
-    use crate::chain_circuit::{ChainEvidence,tempered_law};
-    let fixture=fixture(device);
-    let gamma=0.5f32;
-    let step=fixture.head.step(&fixture.plan,&fixture.plan.tensors(device),&fixture.cache,&fixture.context,&fixture.relations,
-        &fixture.domains,&fixture.hidden,&fixture.reference,gamma).unwrap();
-    let call=&step.call;
-    assert!(call.byte_sums().is_some(),"a call at γ ≠ 1 carries its byte sums");
-    let (_,slots,_)=call.dims();
-    assert_eq!(call.documents()[0].slots,(0..slots).collect::<Vec<_>>());
-    let hidden=vec![ChainEvidence::hidden(slots)];
-    let (none,classes)=(fixture.context.none,fixture.context.byte_classes);
-    let width=none+1;
-    let outside=values(&fixture.context.byte_outside.clone().float()).into_iter().map(|flag|flag>0.5).collect::<Vec<_>>();
-    let inside=|token:usize|(0..classes).filter(|&b|!outside[token*classes+b]).collect::<Vec<_>>();
-    // The expanded values: every (token, byte) of a real token, then NONE.
-    let pairs:Vec<(usize,usize)>=(0..none).flat_map(|t|inside(t).into_iter().map(move |b|(t,b))).collect();
-    let points:Vec<[usize;4]>=(0..slots).flat_map(|s|pairs.iter().map(move |&(t,b)|[0,s,t,b])).collect();
-    let log_byte=values(&step.byte_log_probs(&points)).into_iter().map(f64::from).collect::<Vec<_>>();
-    let psi=values(&step.heads.endpoint_log_potential[0]);
-    // The drawn law: the call's token marginal times the tempered byte law.
-    let token=values(&call.marginals(&hidden).endpoints[0]);
-    let mut drawn=Vec::new();
-    for t in 0..none {
-        let at=pairs.iter().enumerate().filter(|(_,pair)|pair.0==t).map(|(index,_)|index).collect::<Vec<_>>();
-        let law=tempered_law(&at.iter().map(|&index|log_byte[index]).collect::<Vec<_>>(),gamma);
-        drawn.extend(law.iter().map(|p|token[t]*(*p as f32)));
+    use crate::chain_circuit::ChainEvidence;
+    let fixture=fixture(device);let gamma=0.5f32;let step=fixture.head.step(&fixture.plan,&fixture.plan.tensors(device),
+        &fixture.cache,&fixture.context,&fixture.relations,&fixture.domains,&fixture.hidden,&fixture.reference,gamma).unwrap();
+    let call=&step.call;let states=call.log_initial.dims()[0];let groups=GROUPS;let block=states/groups;let width=fixture.context.none+1;let classes=fixture.context.byte_classes;
+    let aliases=values(&call.canonical_field_marginals(&[ChainEvidence::hidden(2)],&fixture.reference).unwrap().aliases[0]);
+    let outside=values(&fixture.context.byte_outside.clone().float());
+    let outside=&outside;
+    let pairs=(0..fixture.context.none).flat_map(|t|(0..classes).filter(move |&b|outside[t*classes+b]<0.5).map(move |b|(t,b))).collect::<Vec<_>>();
+    let queries=values(&step.heads.byte_conditionals.queries);
+    let source=values(&step.heads.byte_conditionals.source);
+    let mut log_byte=Vec::with_capacity(pairs.len());
+    for t in 0..fixture.context.none {
+        let logits:Vec<_>=pairs.iter().filter(|(token,_)|*token==t)
+            .map(|&(_,b)|f64::from(queries[b])+f64::from(source[t*classes+b])).collect();
+        let max=logits.iter().copied().fold(f64::NEG_INFINITY,f64::max);
+        let z=max+logits.iter().map(|&x|(x-max).exp()).sum::<f64>().ln();
+        log_byte.extend(logits.into_iter().map(|x|x-z));
     }
-    drawn.push(token[none]);
-    // The expanded circuit: potential (log ψ(t) + log P(b|t))/γ per pair, π(t) per pair.
-    let count=pairs.len()+1;
-    let mut potential=Vec::with_capacity(slots*count);
-    for s in 0..slots {
-        for (index,&(t,_)) in pairs.iter().enumerate() {
-            potential.push(((f64::from(psi[s*width+t])+log_byte[s*pairs.len()+index])/f64::from(gamma)) as f32);
-        }
-        potential.push(psi[s*width+none]/gamma);
-    }
-    let mut expanded=call.clone();
-    expanded.potentials[1]=float(potential,[1,slots,count],device);
-    let table=call.tables[1].clone();let states=table.dims()[2];
-    let rows=crate::plan::int(pairs.iter().map(|&(t,_)|t as i32).chain([none as i32]).collect(),[count],device);
-    expanded.tables[1]=table.reshape([width,states]).select(0,rows).reshape([1,count,states]);
-    expanded.byte_sums=None;
-    let joint=values(&expanded.marginals(&hidden).endpoints[0]);
-    close_named("drawn (token, byte) law against the tempered joint",&drawn,&joint[..count],2e-5);
-    // The tempered byte law differs from P(b|t) itself, so γ reaches the byte.
-    let plain=tempered_law(&log_byte[..inside(0).len()],1.0);let sharp=tempered_law(&log_byte[..inside(0).len()],gamma);
-    assert!(plain.iter().zip(&sharp).any(|(a,b)|(a-b).abs()>1e-3),"{plain:?} {sharp:?}");
+    let drawn:Vec<_>=pairs.iter().map(|&(t,b)|f64::from(aliases[t*classes+b]))
+        .chain([f64::from(aliases[fixture.context.none*classes])]).collect();
+    // Independent f64 sum over the relation and endpoint latent states. All later
+    // hidden fields sum to one; local EMPTY cannot emit a positive endpoint.
+    let initial=values(&call.log_initial);let initial_gates=values(&call.initial_gates);
+    let mut rho=(0..states).map(|z|(f64::from(initial[z])+f64::from(initial_gates[z])).exp()).collect::<Vec<_>>();
+    let total=rho.iter().sum::<f64>();for value in &mut rho {*value/=total;}
+    let relation_potential=values(&call.potentials[0]);let relation_table=values(&call.tables[0]);
+    for z in 0..states {let weights=(0..LABELS).map(|r|(f64::from(relation_potential[r])+f64::from(relation_table[r*states+z])).exp()).collect::<Vec<_>>();
+        rho[z]*=weights.iter().enumerate().filter(|(r,_)|*r!=NO_RELATION).map(|(_,v)|v).sum::<f64>()/weights.iter().sum::<f64>();}
+    let weights=values(&call.log_transition);let gates=values(&call.gates);let mut entry=vec![0.0;states];
+    for from in 0..states {let row=(0..states).map(|to|f64::from(weights[from*states+to]).exp()*f64::from(gates[(from/block)*groups+to/block])).collect::<Vec<_>>();
+        let total=row.iter().sum::<f64>();for to in 0..states {entry[to]+=rho[from]*row[to]/total;}}
+    let table=values(&call.tables[1]);let psi=values(&step.heads.endpoint_log_potential[0]);
+    let normalizer=(0..states).map(|z|pairs.iter().enumerate().map(|(i,&(t,_))|
+        ((f64::from(psi[t])+log_byte[i])/f64::from(gamma)+f64::from(table[t*states+z])).exp()).sum::<f64>()
+        +(f64::from(psi[width-1])/f64::from(gamma)+f64::from(table[(width-1)*states+z])).exp()).collect::<Vec<_>>();
+    let expected=pairs.iter().enumerate().map(|(i,&(t,_))|(0..states).map(|z|entry[z]
+        *(f64::from(psi[t])/f64::from(gamma)+f64::from(log_byte[i])/f64::from(gamma)+f64::from(table[t*states+z])).exp()/normalizer[z]).sum::<f64>())
+        .chain([ (0..states).map(|z|entry[z]*(f64::from(psi[width-1])/f64::from(gamma)+f64::from(table[(width-1)*states+z])).exp()/normalizer[z]).sum::<f64>() ]).collect::<Vec<_>>();
+    for (actual,expected) in drawn.iter().zip(&expected){assert!((actual-expected).abs()<2e-5,"{actual} vs {expected}");}
+    assert_eq!(drawn.len(),expected.len());
 }
 #[test]
 fn tempered_bytes_follow_the_tempered_joint_cube_cpu() {tempered_bytes_follow_the_tempered_joint(&Device::cpu());}
@@ -340,7 +343,8 @@ fn zero_slot_document_reaches_the_production_denoiser_cpu() {
     let prior=CountPriorInput::h070_document(0,0,"klue","en",100,2).unwrap();
     let step=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,1.0,&[prior]).unwrap();
     assert_eq!(step.hidden.dims(),[1,0,2]);
-    assert!(step.call.documents().is_empty());
+    assert_eq!(step.call.documents().len(),1);
+    assert!(step.call.documents()[0].slots.is_empty());
     let distribution=&step.missing_count_laws.as_ref().unwrap()[0];
     assert_eq!(distribution.n_hat,0);
     let probabilities=values(&distribution.log_probabilities.clone().exp());
@@ -348,6 +352,7 @@ fn zero_slot_document_reaches_the_production_denoiser_cpu() {
     if std::env::var_os("H070_COUNT_COMPARE").is_some() {
         println!("H070_COUNTLAW_ZERO_KLUE_EN_100={probabilities:?}");
     }
+}
 
 #[test]
 fn production_count_residual_changes_empty_canvas_birth_decision_cpu() {
@@ -371,7 +376,7 @@ fn production_count_residual_changes_empty_canvas_birth_decision_cpu() {
     let relations=float(vec![0.0,0.1,0.2,0.3,0.4,0.5],[LABELS,2],&device);
     let prior=CountPriorInput::h070_document(0,0,"klue","en",100,2).unwrap();
     let residual_input=2*head.hidden+2;
-    let first_weights=(0..residual_input*512).map(|index|if index==residual_input*512-1 {1.0} else {0.0}).collect();
+    let first_weights=(0..residual_input*512).map(|index|if index==(residual_input-1)*512 {1.0} else {0.0}).collect();
     let second_weights=(0..512*512).map(|index|if index==0 {1.0} else {0.0}).collect();
     let output_weights=(0..512).map(|index|if index==0 {-100.0} else {0.0}).collect();
     let base=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,
@@ -397,4 +402,51 @@ fn production_count_residual_changes_empty_canvas_birth_decision_cpu() {
     assert!(changed_log.iter().zip(&prior_log).any(|(actual,prior)|(actual-prior).abs()>1e-3));
     assert_eq!(plan.batch(),1);
 }
+
+#[test]
+fn soft_mask_remap_preserves_full_rows_and_hides_newborns(){
+    let device=Device::ndarray();
+    let t=|columns:usize|float((1..=4*columns).map(|x|x as f32).collect(),[2,2,columns],&device);
+    let mask=SoftMask {relation:t(3),token:std::array::from_fn(|_|t(2)),inactive:t(4),byte:t(8).reshape([2,2,4,2]),
+        canonical:std::array::from_fn(|_|t(3)),
+        entropy:t(5),present:Arc::new(vec![true,true,true,false]),input_closed:true};
+    let remapped=mask.remap(&[vec![Some(1),None,Some(0)],vec![None,Some(0),None]]);
+    assert_eq!(&*remapped.present,&[true,false,true,false,true,false]);assert!(remapped.input_closed);
+    for (old,new) in [(mask.relation,remapped.relation),(mask.inactive,remapped.inactive),(mask.entropy,remapped.entropy),
+        (mask.byte.reshape([2,2,8]),remapped.byte.reshape([2,3,8]))].into_iter()
+        .chain(mask.token.into_iter().zip(remapped.token)).chain(mask.canonical.into_iter().zip(remapped.canonical)){
+        let width=old.dims()[2];let old=values(&old);let new=values(&new);
+        for (owner,source) in [Some(1),None,Some(0),None,Some(2),None].into_iter().enumerate(){
+            let actual=&new[owner*width..(owner+1)*width];
+            match source {Some(source)=>assert_eq!(actual,&old[source*width..(source+1)*width]),None=>assert!(actual.iter().all(|v|*v==0.0))}
+        }
+    }
+}
+
+impl Fixture {
+    /// Independent synthetic token-to-canonical collapse for testing the input mixture.
+    fn soft_mask(&self,marginals:&FieldMarginals,bytes:&ByteConditionals)->SoftMask {
+        let [batch,queries,_]=marginals.relation.dims();let width=self.context.none+1;let classes=self.context.byte_classes;
+        let maximum=self.reference.maximum_support();let device=self.context.values.device();
+        let query=values(&bytes.queries);let source=values(&bytes.source);let outside=values(&self.context.byte_outside.clone().float());
+        let mut aliases=Vec::new();let mut endpoints=Vec::new();
+        for field in 0..4 {
+            let masses=values(&marginals.endpoints[field]);let mut pointer=vec![0.0;batch*queries*width*classes];let mut canonical=vec![0.0;batch*queries*maximum];
+            for owner in 0..batch*queries {
+                let row=owner/queries;
+                for token in 0..width {
+                    let mass=masses[owner*(width+1)+token];
+                    let logits=(0..classes).map(|byte|if token==self.context.none {if byte==0 {0.0}else{f32::NEG_INFINITY}}else if outside[(row*width+token)*classes+byte]>0.5 {f32::NEG_INFINITY}else{query[(field*batch*queries+owner)*classes+byte]+source[(row*width+token)*classes+byte]}).collect::<Vec<_>>();
+                    let top=logits.iter().copied().fold(f32::NEG_INFINITY,f32::max);let total=logits.iter().map(|x|(x-top).exp()).sum::<f32>();
+                    for byte in 0..classes {let value=mass*(logits[byte]-top).exp()/total;pointer[(owner*width+token)*classes+byte]=value;
+                        if value>0.0 {let endpoint=crate::pointer::PointerEndpoint {token,byte_offset:byte};let index=self.reference.canonical_index(owner,endpoint).unwrap();canonical[owner*maximum+index]+=value;}
+                    }
+                }
+                canonical[owner*maximum+self.reference.inactive_index(owner)]+=masses[owner*(width+1)+width];
+            }
+            aliases.push(float(pointer,[batch,queries,width,classes],&device));endpoints.push(float(canonical,[batch,queries,maximum],&device));
+        }
+        SoftMask::from_canonical(&crate::chain_circuit::CanonicalFieldMarginals {relation:marginals.relation.clone(),
+            endpoints:endpoints.try_into().unwrap(),aliases:aliases.try_into().unwrap()},&self.reference,&self.context)
+    }
 }

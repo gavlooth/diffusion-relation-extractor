@@ -222,16 +222,13 @@ impl SuppliedMentions {
     }
 }
 
-/// One call's circuit for one trajectory's document (`reverse::CallLaw` over `ChainCall`). Values
-/// are canonical: relations by index; endpoints by their canonical boundary (or NONE), completed
-/// from a drawn token by the byte inside it, drawn from this call's byte conditional; supplied
-/// mentions restrict each role's (start, end) pair to one supplied mention. `pass` is the call's
-/// pass under the last condition asked: the draw, the scores and the dependence read one pass
-/// while their condition is the same (a re-mask changes the dependence's condition).
+/// The circuit draws complete token/byte endpoints, under the same mention
+/// constraints used for scoring. The decoder only maps each draw to canonical
+/// indices; it never resamples bytes or repairs a sampled pair.
 struct ChainLaw<'a> {
     step:&'a TripletStep,reference:&'a FieldReference,slots:&'a [usize],
-    supplied:Option<&'a SuppliedMentions>,supplied_endpoints:Option<&'a [[PointerEndpoint;2]]>,held:&'a HeldRows,rng:&'a mut StdRng,
-    values:BTreeMap<FieldRef,usize>,pass:Option<(Condition,ConditionPass)>,
+    supplied_endpoints:Option<&'a [[PointerEndpoint;2]]>,held:&'a HeldRows,rng:&'a mut StdRng,
+    values:Vec<[usize;CHAIN_FIELDS]>,pass:Option<(Condition,ConditionPass)>,
 }
 impl ChainLaw<'_> {
     fn owner(&self,position:usize)->usize {self.slots[position]}
@@ -269,75 +266,17 @@ impl ChainLaw<'_> {
         evidence
     }
     fn sample(draw:&DocumentSample)->ChainSample {ChainSample{documents:vec![draw.clone()]}}
-    /// Draw the boundaries of the drawn endpoint tokens: one draw per role and slot (a pair of
-    /// boundaries) among the candidates consistent with the revealed values, weighted by the byte
-    /// conditionals of this call at its temperature, P(b | t)^{1/γ} normalised.
-    fn complete(&mut self,draw:&DocumentSample,condition:&Condition)->Result<(),String> {
+    fn record_values(&mut self,draw:&DocumentSample)->Result<(),String>{
         self.values.clear();
-        let none=self.step.context.none;
-        // (position, role, candidate boundary pairs as (field, token, byte) per endpoint).
-        let mut choices=Vec::new();let mut points=Vec::new();
-        for (position,fact) in draw.facts.iter().enumerate() {
-            if fact[RELATION]==self.step.no_relation {
-                self.values.insert(FieldRef{slot:position,field:RELATION},self.step.no_relation);
-                for field in 1..CHAIN_FIELDS {
-                    self.values.insert(FieldRef{slot:position,field},self.reference.inactive_index(self.owner(position)));
+        for (s,fact) in draw.facts.iter().enumerate(){
+            let owner=self.owner(s);
+            let mut values=[self.reference.inactive_index(owner);CHAIN_FIELDS];values[RELATION]=fact[RELATION];
+            if fact[RELATION]!=self.step.no_relation {
+                for (f,&point) in draw.endpoints[s].iter().enumerate(){
+                    values[f+1]=self.reference.canonical_index(owner,point).ok_or("draw outside source boundary support")?;
                 }
-                continue;
             }
-            let owner=self.owner(position);
-            self.values.insert(FieldRef{slot:position,field:RELATION},fact[RELATION]);
-            for role in 0..2 {
-                let fields=[1+2*role,2+2*role];
-                let fixed=fields.map(|field|condition.values.get(&FieldRef{slot:position,field}).copied());
-                let tokens=fields.map(|field|fact[field]);
-                let candidates:Vec<[Option<PointerEndpoint>;2]>=match self.supplied {
-                    Some(supplied)=>supplied.mentions.iter().filter(|mention|mention[0].token==tokens[0]&&mention[1].token==tokens[1])
-                        .map(|mention|[Some(mention[0]),Some(mention[1])]).collect(),
-                    None=>{
-                        let options=|token:usize|->Vec<Option<PointerEndpoint>> {
-                            if token==none {vec![None]} else {
-                                self.reference.legal_pairs(owner).iter().filter(|pair|pair.token==token).map(|&pair|Some(pair)).collect()
-                            }
-                        };
-                        let (starts,ends)=(options(tokens[0]),options(tokens[1]));
-                        starts.iter().flat_map(|&start|ends.iter().map(move |&end|[start,end])).collect()
-                    },
-                };
-                let canonical=|endpoint:Option<PointerEndpoint>|match endpoint {
-                    None=>Some(self.reference.none_index(owner)),
-                    Some(endpoint)=>self.reference.canonical_index(owner,endpoint),
-                };
-                let candidates=candidates.into_iter().filter_map(|pair|{
-                    let values=[canonical(pair[0])?,canonical(pair[1])?];
-                    (0..2).all(|k|fixed[k].is_none_or(|value|value==values[k])).then_some((pair,values))
-                }).collect::<Vec<_>>();
-                if candidates.is_empty() {
-                    return Err(format!("slot {position} role {role}: the drawn tokens have no boundary consistent with the revealed values"));
-                }
-                let first=points.len();
-                for (pair,_) in &candidates {for (k,endpoint) in pair.iter().enumerate() {
-                    if let Some(endpoint)=endpoint {points.push([fields[k]-1,owner,endpoint.token,endpoint.byte_offset]);}
-                }}
-                choices.push((position,fields,candidates,first));
-            }
-        }
-        let log=if points.is_empty() {Vec::new()} else {
-            self.step.byte_log_probs(&points).inner().into_data().convert::<f64>().to_vec::<f64>().map_err(|error|format!("{error:?}"))?
-        };
-        for (position,fields,candidates,first) in choices {
-            let mut at=first;
-            let weights=candidates.iter().map(|(pair,_)|{
-                let mut weight=0.0;
-                for endpoint in pair.iter().flatten() {let _=endpoint;weight+=log[at];at+=1;}
-                weight
-            }).collect::<Vec<_>>();
-            // P(b|t)^{1/γ} normalised: with the byte sums in the token leaf, the drawn (token, byte)
-            // follows the tempered joint (ψ(t)·P(b|t))^{1/γ} (S2 §5).
-            let law=dre_relations::chain_circuit::tempered_law(&weights,self.step.call.temperature());
-            let mut u=self.rng.random::<f64>();
-            let chosen=law.iter().position(|&p|{u-=p;u<0.0}).unwrap_or(law.len()-1);
-            for (k,&field) in fields.iter().enumerate() {self.values.insert(FieldRef{slot:position,field},candidates[chosen].1[k]);}
+            self.values.push(values);
         }
         Ok(())
     }
@@ -352,14 +291,12 @@ impl CallLaw for ChainLaw<'_> {
         let mut sample=step.call.sample(pass,&uniforms);
         drop(draw_phase);
         let draw=sample.documents.pop().ok_or("the chain drew no document")?;
-        let complete_phase=self.phase("extract_call_byte_completion");
-        self.complete(&draw,condition)?;
-        drop(complete_phase);
+        self.record_values(&draw)?;
         Ok(draw)
     }
     fn value(&self,draw:&DocumentSample,field:FieldRef)->FieldValue {
         if draw.facts[field.slot][RELATION]==self.step.no_relation {return FieldValue::Empty;}
-        self.values.get(&field).map_or(FieldValue::Empty,|&value|FieldValue::Value(value))
+        FieldValue::Value(self.values[field.slot][field.field])
     }
     fn scores(&mut self,condition:&Condition,draw:&DocumentSample,hidden:&[FieldRef],revealed:&[FieldRef])->Result<(Vec<f64>,Vec<f64>),String> {
         let _phase=self.phase("extract_call_scores");
@@ -506,19 +443,12 @@ fn represented_facts(state:&MaskedState,reference:&FieldReference,labels:&[Strin
 pub(crate) fn refinement_call(step:&TripletStep,state:&mut MaskedState,reference:&FieldReference,
     host:&mut TrajectoryState,births:&SlotBirthPlan,threshold:f64,rng:&mut StdRng)
     ->Result<(CallReport,Vec<[usize;CHAIN_FIELDS]>),String>{
-    refinement_call_with_mentions(step,state,reference,host,births,threshold,rng,None)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn refinement_call_with_mentions(step:&TripletStep,state:&mut MaskedState,reference:&FieldReference,
-    host:&mut TrajectoryState,births:&SlotBirthPlan,threshold:f64,rng:&mut StdRng,supplied:Option<&SuppliedMentions>)
-    ->Result<(CallReport,Vec<[usize;CHAIN_FIELDS]>),String>{
     let document=step.call.documents().first().ok_or("the content call holds no document")?;
     if document.slots.len()!=host.slots {return Err("content call differs from materialized slots".into());}
     let held=state.held_rows(step);
     let mut reveal_rng=StdRng::seed_from_u64(rng.random());
-    let mut law=ChainLaw{step,reference,slots:&document.slots,supplied,supplied_endpoints:state.supplied_endpoint_mentions(),
-        held:&held,rng,values:BTreeMap::new(),pass:None};
+    let mut law=ChainLaw{step,reference,slots:&document.slots,supplied_endpoints:state.supplied_endpoint_mentions(),
+        held:&held,rng,values:Vec::with_capacity(host.slots),pass:None};
     let evidence=law.evidence(&host.condition());
     #[cfg(test)]
     let report=if tests::RANDOM_MARKS.with(std::cell::Cell::get) {
@@ -526,7 +456,7 @@ fn refinement_call_with_mentions(step:&TripletStep,state:&mut MaskedState,refere
     }else{reverse_call(host,&mut law,births,threshold,&mut reveal_rng)}?;
     #[cfg(not(test))]
     let report=reverse_call(host,&mut law,births,threshold,&mut reveal_rng)?;
-    let drawn=(0..host.slots).map(|slot|std::array::from_fn(|field|law.values[&FieldRef{slot,field}])).collect();
+    let drawn=std::mem::take(&mut law.values);
     drop(law);
     if host.slots>0 {
         if !births.terminal&&!births.cap_terminal {
@@ -703,15 +633,14 @@ impl Extractor {
                 if trajectory==0&&gold.is_some(){current_gold=Some((call+1,step.clone(),run.state.clone()));}
                 let soft=soft_mask_statistics(&step,&run.state)?;
                 let (report,draw)={let _phase=phase("extract_refinement");
-                    refinement_call_with_mentions(&step,&mut run.state,&slots.reference,&mut run.host,&births,threshold,
-                        &mut run.rng,supplied.as_ref()).map_err(output)?};
+                    refinement_call(&step,&mut run.state,&slots.reference,&mut run.host,&births,threshold,
+                        &mut run.rng).map_err(output)?};
                 let drawn=draw.iter().filter(|fact|fact[RELATION]!=ontology.no_relation).count();
                 run.draw=Some(draw);
                 run.level=births.next_level;
                 run.exit=if decision.kind==OpeningKind::NaturalStop {
                     Some(if run.host.slots==limits.max_slots {ExtractionExit::Capacity}else{ExtractionExit::NaturalStop})
-                }else if decision.kind==OpeningKind::Capacity {Some(ExtractionExit::Capacity)}
-                else if births.cap_terminal {Some(ExtractionExit::CallCap)}else{None};
+                }else if births.cap_terminal {Some(ExtractionExit::CallCap)}else{None};
                 statistics.preopening_slots+=trace.existing_slots as u64;
                 statistics.openings+=births.newborn_count as u64;
                 // Both network passes are charged; newborns occur only in pass two.

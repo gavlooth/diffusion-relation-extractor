@@ -1,17 +1,18 @@
 //! The denoiser network of the faithful head (`docs/faithful_head_plan.md` §A2): one pass at a
 //! masked state gives, for every slot, the Eq.(10) potentials of its five fields, the Eq.(11)
-//! transition gates, the stop gate of the boundary before it and (at a document's first slot) the
-//! gates of ρ and s₀, plus the soft evidence of hidden fields. The chain circuit
+//! transition gates and (at a document’s first slot) the gates of ρ, plus the soft
+//! evidence of hidden fields. The chain circuit
 //! (`chain_circuit`) reads these outputs; the network never sees a circuit quantity other than the
 //! soft mask of its input.
 use std::sync::Arc;
 use burn::module::Param;
 use burn::nn::{Initializer, Linear, LinearConfig, RmsNorm, RmsNormConfig};
 use burn::prelude::*;
-use burn::tensor::IndexingUpdateOp;
 use burn::tensor::activation::{gelu,log_softmax,sigmoid,softplus};
 use dre_core::{BatchLayout,Precision,project};
-use crate::chain_circuit::{ByteConditionals,ChainCall,ChainCircuit,ChainCircuitConfig,FieldLogFactors,FieldMarginals,HeadOutputs};
+use crate::chain_circuit::{ByteConditionals,ChainCall,ChainCircuit,ChainCircuitConfig,FieldLogFactors,HeadOutputs,ChainEvidence,FieldEvidence};
+#[cfg(test)]
+use crate::chain_circuit::FieldMarginals;
 use crate::graph::{GraphMixer, GraphMixerConfig};
 use crate::field_state::{FieldReference, MaskedState};
 use crate::plan::{SlotPlan, SlotTensors, int};
@@ -21,9 +22,6 @@ use crate::sparse_global_attention::{SourceBank, SparseGlobalAttention1, SparseG
 
 /// K, the number of masked-diffusion calls (owner 2026-11-16).
 pub const TRIPLET_STEPS: usize = 12;
-/// S1's soft-mask support: the top 3 values of each field's marginal, renormalised (S1 §4,
-/// App. C.3 k = 3; App. C.8; decision 17).
-pub const SOFT_MASK_TOP_K: usize = 3;
 
 /// Per-document H062 count masses and the operational canvas limit supplied by the caller.
 #[derive(Debug,Clone)]
@@ -67,10 +65,6 @@ pub struct TripletDenoiserConfig {
     /// Eq.(11) gate groups per axis G (S2 Table 5: 32).
     #[config(default = 32)] pub gate_groups: usize,
     #[config(default = 64)] pub slot_chunk: usize,
-    /// Mean fact count of the exhaustive training documents, which sets the initial constant
-    /// stop hazard 1/(1 + mean) of a fresh chain (plan §B4). The converter writes the measured
-    /// value; the default only builds fixture models.
-    #[config(default = 1.0)] pub mean_facts: f64,
 }
 /// Initial S1 Eq.(3) scalars (ω_s, ω_a, ω_b) per family (relation, endpoint), design §B1.
 /// ω_s = 10⁻⁶: S1 App. B.2 "the scale value, s, is initialized close to 0 at the start (slightly
@@ -84,7 +78,6 @@ pub struct TripletDenoiserConfig {
 /// (204 fields); S1's GPT-2 value was LB = −1.5.
 pub const SOFT_MASK_INITIAL:[[f64;3];2]=[[1e-6,10.0/3.3,-1.65],[1e-6,10.0/1.8,-0.9]];
 impl TripletDenoiserConfig {
-    pub fn query_count(tokens:usize)->usize {256usize.max(tokens.div_ceil(2)).next_power_of_two()}
     pub fn init(&self, device:&Device)->TripletDenoiser {
         assert!(self.hidden>1 && self.slot_chunk>0 && self.gate_groups>0);
         let h=self.hidden;let groups=self.gate_groups;
@@ -95,7 +88,7 @@ impl TripletDenoiserConfig {
             scalar((-centre).exp_m1().ln())];
         let embedding=Initializer::Normal {mean:0.0,std:0.02};
         let sparse=SparseGlobalAttentionConfig::new().with_hidden(h).with_heads(self.heads).with_head_dim(self.head_dim);
-        // Zero gate outputs give W, s and ρ themselves (Eq.(11) with G = 1).
+        // Zero gate outputs give W and ρ themselves (Eq.(11) with G = 1).
         let gate=|width:usize|LinearConfig::new(h,width).with_initializer(Initializer::Zeros).init(device);
         TripletDenoiser {
             relation_mask:embedding.init([h],device),
@@ -114,8 +107,8 @@ impl TripletDenoiserConfig {
                 layer
             },
             pointer_head:PointerHead::new(h,device),
-            chain_circuit:ChainCircuitConfig::new(h).with_states(self.circuit_states).with_gate_groups(groups).init(self.mean_facts,device),
-            gate_head:GateHead {transition:gate(groups*groups),stop:gate(groups),initial:gate(groups+1)},
+            chain_circuit:ChainCircuitConfig::new(h).with_states(self.circuit_states).with_gate_groups(groups).init(device),
+            gate_head:GateHead {transition:gate(groups*groups),initial:gate(groups)},
             source_query:embedding.init([h],device), source_query_position:field(),
             count_first:LinearConfig::new(2*h+2,512).init(device),
             count_second:LinearConfig::new(512,512).init(device),
@@ -126,13 +119,11 @@ impl TripletDenoiserConfig {
 }
 
 /// The per-slot decisions of Eq.(11) (owner 2026-11-20: "per slot desicions"): from each slot's
-/// final hidden state, a G×G log-gate grid on the edges into and inside the slot, G stop log-gates
-/// on the boundary before it, and G ρ gates plus one s₀ gate read at a document's first slot.
+/// final hidden state, a G×G transition log-gate grid and G initial-state gates.
 /// Its own parameter group at 10⁻³ outside the global clip (S2 Table 5 "Router LR").
 #[derive(Module, Debug)]
 pub struct GateHead {
     pub transition:Linear,
-    pub stop:Linear,
     pub initial:Linear,
 }
 
@@ -204,15 +195,14 @@ impl TripletDenoiser {
                 .matmul(context.offset_features.clone().transpose())/(h as f64).sqrt())
                 .reshape([batch,context.none+1,classes]);
             let byte_queries=Tensor::zeros([4,0,classes],&device);
-            let groups=self.gate_head.stop.weight.val().dims()[1];
+            let groups=self.gate_head.initial.weight.val().dims()[1];
             return (hidden,HeadOutputs {
-                relations:relations.clone(),
+                relations:relations.clone(),no_relation,
                 relation_log_potential:Tensor::zeros([batch,0,relations.dims()[0]],&device),
                 endpoint_log_potential:std::array::from_fn(|_|Tensor::zeros([batch,0,context.none+1],&device)),
                 byte_conditionals:ByteConditionals {queries:byte_queries,source:byte_source},
                 transition_log_gates:Tensor::zeros([batch,0,groups,groups],&device),
-                stop_log_gates:Tensor::zeros([batch,0,groups],&device),
-                initial_log_gates:Tensor::zeros([batch,0,groups+1],&device),
+                initial_log_gates:Tensor::zeros([batch,0,groups],&device),
                 virtual_evidence:None,
             });
         }
@@ -226,18 +216,16 @@ impl TripletDenoiser {
             for field in 0..4{pointer.token[field]=(pointer.token[field].clone()+priors[field].clone().unsqueeze_dim::<3>(1))
                 .mask_fill(context.outside.clone(),f32::NEG_INFINITY);}
         }
-        // EMPTY is END's deterministic leaf: the network gives it no potential (plan §A1.2).
-        let empty=Tensor::<1,Int>::arange(0..labels as i64,&device).reshape([1,1,labels]).equal_elem(no_relation as i64);
+        // EMPTY is an ordinary per-slot relation value, not an absorbing chain terminator.
         let relation_log_potential=domains.mask_logits(project(&self.relation_head,hidden.clone(),self.mixed)
             .reshape([batch*queries,h]).matmul(relations.clone().swap_dims(0,1))
-            .div_scalar((h as f64).sqrt()).reshape([batch,queries,labels])).mask_fill(empty.expand([batch,queries,labels]),f32::NEG_INFINITY);
+            .div_scalar((h as f64).sqrt()).reshape([batch,queries,labels]));
         let projection=ByteProjection::new(&pointer.byte_queries,context);
-        let groups=self.gate_head.stop.weight.val().dims()[1];
+        let groups=self.gate_head.initial.weight.val().dims()[1];
         let heads=HeadOutputs {
-            relations:relations.clone(),relation_log_potential,endpoint_log_potential:pointer.token,
+            relations:relations.clone(),no_relation,relation_log_potential,endpoint_log_potential:pointer.token,
             byte_conditionals:ByteConditionals {queries:projection.query,source:projection.source},
             transition_log_gates:self.gate_head.transition.forward(hidden.clone()).reshape([batch,queries,groups,groups]),
-            stop_log_gates:self.gate_head.stop.forward(hidden.clone()),
             initial_log_gates:self.gate_head.initial.forward(hidden.clone()),
             virtual_evidence:None,
         };
@@ -252,7 +240,7 @@ pub(crate) struct NetworkOutputs {
 impl TripletDenoiser {
     /// One denoiser and circuit pass at a masked state, the same in training and extraction.
     /// Query (S1 §3.1 Eq.(3)): a revealed or supplied field reads its value embedding E_f(v); a
-    /// hidden field reads (1 − λ_f) E_MASK,f + λ_f Σ_v μ_f(v) E_f(v), μ_f the state's top-3 soft
+    /// hidden field reads (1 − λ_f) E_MASK,f + λ_f Σ_v μ_f(v) E_f(v), μ_f the state's full-support soft
     /// mask and λ_f from the entropy of the full marginal; no soft mask is pure E_MASK. Circuit:
     /// revealed and supplied fields are exact evidence; hidden fields with a soft mask carry the
     /// soft evidence m_f^{κλ_f} of the full marginal after normalisation (decision 3).
@@ -300,8 +288,8 @@ impl TripletDenoiser {
                 return Err(format!("document ({},{}) already exceeds its operational slot limit",prior.row,prior.document));
             }
             let chain_index=chain_docs.iter().position(|document|document.row==prior.row&&document.slots==slot_indices);
-            let n_hat=if let (Some(chain_index),Some(empty_values))=(chain_index,empty_values.as_ref()) {
-                let empty_sum=slot_indices.iter().enumerate().map(|(position,_)|empty_values[chain_index*empty_width+position]).sum::<f32>();
+            let n_hat=if let (Some(_chain_index),Some(empty_values))=(chain_index,empty_values.as_ref()) {
+                let empty_sum=slot_indices.iter().map(|&query|empty_values[prior.row*empty_width+query]).sum::<f32>();
                 ((slot_indices.len() as f32-empty_sum).max(0.0)).round() as usize
             }else{0};
             let remaining=prior.max_slots-slot_indices.len();
@@ -389,7 +377,7 @@ impl TripletDenoiser {
             .mask_fill(slots.slot_valid.clone().lower_elem(0.5).unsqueeze_dim::<3>(2),0.0);
         let (hidden,mut heads)=self.heads(&reference.slots(slots),cache,context,relations,domains,query,no_relation);
         heads.virtual_evidence=match (mask,&lambda) {
-            (Some(mask),Some(lambda))=>Some(soft_evidence_factors(mask,lambda.clone(),self.soft_evidence.val(),no_relation)),
+            (Some(mask),Some(lambda))=>Some(soft_evidence_factors(mask,reference,lambda.clone(),self.soft_evidence.val(),no_relation)),
             _=>None,
         };
         Ok(NetworkOutputs {heads,hidden,revealed,soft_mask_strength:lambda})
@@ -411,20 +399,19 @@ fn neutral_log<const D:usize>(p:Tensor<D>)->Tensor<D> {
 /// m_f(v)^{κ_fam λ_f} of the FULL marginal on every hidden field with a soft mask, κ per family.
 /// λ is zero on revealed and supplied fields, so the factor vanishes there. EMPTY's factor is the
 /// relation's EMPTY mass and every endpoint's ⊥ factor the same mass (⊥ is EMPTY's endpoint).
-pub fn soft_evidence_factors(mask:&SoftMask,lambda:Tensor<3>,kappa:Tensor<1>,no_relation:usize)->FieldLogFactors {
-    let [batch,queries,labels]=mask.marginal_relation.dims();
+pub fn soft_evidence_factors(mask:&SoftMask,reference:&FieldReference,lambda:Tensor<3>,kappa:Tensor<1>,no_relation:usize)->FieldLogFactors {
+    let [batch,queries,_]=mask.relation.dims();
     let column=|field:usize|lambda.clone().slice([0..batch,0..queries,field..field+1]);
     let (relation_kappa,endpoint_kappa)=(kappa.clone().slice([0..1]).reshape([1,1,1]),kappa.slice([1..2]).reshape([1,1,1]));
-    let empty=neutral_log(mask.marginal_empty.clone().unsqueeze_dim::<3>(2));
-    let positive=Tensor::<1,Int>::arange(0..labels as i64,&mask.marginal_relation.device()).reshape([1,1,labels])
-        .not_equal_elem(no_relation as i64).float();
+    let empty=neutral_log(mask.relation.clone().slice([0..batch,0..queries,no_relation..no_relation+1]));
     let relation_strength=column(0)*relation_kappa;
     let endpoint_strength=lambda.clone().slice([0..batch,0..queries,1..5])*endpoint_kappa.clone();
     FieldLogFactors {
-        relation:neutral_log(mask.marginal_relation.clone())*positive*relation_strength.clone(),
+        relation:neutral_log(mask.relation.clone())*relation_strength.clone(),
         relation_empty:(empty.clone()*relation_strength).reshape([batch,queries]),
-        endpoints:std::array::from_fn(|field|neutral_log(mask.marginal_token[field].clone())*column(field+1)*endpoint_kappa.clone()),
-        endpoint_missing:empty*endpoint_strength,
+        endpoints:std::array::from_fn(|field|reference.alias_factors(neutral_log(mask.canonical[field].clone())
+            *column(field+1)*endpoint_kappa.clone())),
+        endpoint_missing:neutral_log(mask.inactive.clone())*endpoint_strength,
     }
 }
 
@@ -440,16 +427,15 @@ pub fn soft_mask_strength(parameters:&[Param<Tensor<1>>;3],entropy:Tensor<3>)->T
     sigmoid((entropy.neg()-centre)*steepness)*scale
 }
 
-/// S1's soft mask of a hidden field from the circuit's exact marginals (training: the detached
-/// first pass at the same state; extraction: the previous call). The network input reads μ, the
-/// top-3 values of each field's marginal renormalised (decision 17): the relation over the
-/// inventory with EMPTY at its index, an endpoint over ⊥ (the EMPTY mass), source tokens and
-/// NONE, with the expected byte class inside the chosen tokens. λ reads the entropy of the full
-/// marginal (S1 Eq.(3)); the soft evidence reads the full marginal (decision 3). Detached.
+/// Full legal canonical distributions from the circuit. Alias probabilities
+/// also determine the token and byte moments of the expected input embedding;
+/// entropy and virtual evidence both read the canonical (alias-summed) law.
 #[derive(Debug,Clone)]
 pub struct SoftMask {
     /// μ `[B,Q,R]`, EMPTY at its inventory index.
     pub relation:Tensor<3>,
+    /// `[B,Q,canonical]`: raw boundaries, positive NONE, inactive.
+    pub canonical:[Tensor<3>;4],
     /// μ `[B,Q,T+1]` per endpoint field (⊥ excluded).
     pub token:[Tensor<3>;4],
     /// μ of ⊥ `[B,Q,4]`.
@@ -458,25 +444,10 @@ pub struct SoftMask {
     pub byte:Tensor<4>,
     /// Entropy of each field's full marginal `[B,Q,5]`.
     pub entropy:Tensor<3>,
-    /// Full marginals: relation `[B,Q,R]` (EMPTY at its index), endpoint tokens `[B,Q,T+1]`
-    /// joint with "the slot holds a fact", and P(EMPTY) `[B,Q]`.
-    pub marginal_relation:Tensor<3>,
-    pub marginal_token:[Tensor<3>;4],
-    pub marginal_empty:Tensor<2>,
     pub present:Arc<Vec<bool>>,
     /// Only the soft-evidence sign test (decision 3) sets this: the network input reads E_MASK
     /// while λ still sets the evidence strength.
     pub input_closed:bool,
-}
-
-/// μ = the top-`SOFT_MASK_TOP_K` entries of `p` along the last axis, renormalised, as a dense
-/// tensor, and their indices.
-fn top_mass(p:Tensor<3>)->(Tensor<3>,Tensor<3,Int>) {
-    let width=p.dims()[2];let k=SOFT_MASK_TOP_K.min(width);
-    let (values,indices)=p.clone().topk_with_indices(k,2);
-    let total=values.clone().sum_dim(2).clamp_min(f32::MIN_POSITIVE);
-    let values=values/total;
-    (p.zeros_like().scatter(2,indices.clone(),values,IndexingUpdateOp::Add),indices)
 }
 
 fn entropy(p:Tensor<3>)->Tensor<3> {(p.clone()*p.clamp_min(1e-30).log()).sum_dim(2).neg()}
@@ -484,42 +455,50 @@ fn entropy(p:Tensor<3>)->Tensor<3> {(p.clone()*p.clamp_min(1e-30).log()).sum_dim
 impl SoftMask {
     /// The soft mask of a call's marginals, with its byte conditionals for the bytes inside μ's
     /// tokens. Every real owner carries one.
-    pub fn from_marginals(marginals:&FieldMarginals,bytes:&ByteConditionals,context:&SourcePointerContext,no_relation:usize)->Self {
-        fn finite<const D:usize>(value:Tensor<D>)->Tensor<D> {let value=value.inner();value.clone().mask_fill(value.is_finite().bool_not(),0.0)}
-        let empty=finite(marginals.empty.clone());let [batch,queries]=empty.dims();
-        let empty3=empty.clone().unsqueeze_dim::<3>(2);
-        let positive=finite(marginals.relation.clone());let labels=positive.dims()[2];
-        let relation_full=positive.slice_assign([0..batch,0..queries,no_relation..no_relation+1],empty3.clone());
-        let (relation,_)=top_mass(relation_full.clone());
-        let tokens=marginals.endpoints.clone().map(finite);let width=tokens[0].dims()[2];
-        let query=bytes.queries.clone().inner();let source=bytes.source.clone().inner();
-        let classes=source.dims()[2];let outside=context.byte_outside.clone().inner();
-        let mut entropies=vec![entropy(relation_full.clone())];
-        let mut token_mu=Vec::with_capacity(4);let mut inactive=Vec::with_capacity(4);let mut byte=Vec::with_capacity(4);
-        for (field,token) in tokens.iter().enumerate() {
-            let full=Tensor::cat(vec![empty3.clone(),token.clone()],2);
-            entropies.push(entropy(full.clone()));
-            let (mu,indices)=top_mass(full);
-            inactive.push(mu.clone().slice([0..batch,0..queries,0..1]));
-            let mu=mu.slice([0..batch,0..queries,1..width+1]);
-            // P(c | t) at μ's tokens (index 0 of the concatenation is ⊥, which has no byte).
-            let k=indices.dims()[2];
-            let picked=(indices-1).clamp_min(0);
-            let weights=mu.clone().gather(2,picked.clone());
-            let rows=picked.reshape([batch,queries*k]).unsqueeze_dim::<3>(2).expand([batch,queries*k,classes]);
-            let logits=source.clone().gather(1,rows.clone()).reshape([batch,queries,k,classes])
-                +query.clone().slice([field..field+1]).reshape([batch,queries,1,classes]);
-            let logits=logits.mask_fill(outside.clone().gather(1,rows).reshape([batch,queries,k,classes]),f32::NEG_INFINITY);
-            let conditional=finite(log_softmax(logits,3).exp());
-            byte.push((conditional*weights.unsqueeze_dim::<4>(3)).sum_dim(2));
-            token_mu.push(mu);
+    pub fn from_canonical(marginals:&crate::chain_circuit::CanonicalFieldMarginals,reference:&FieldReference,context:&SourcePointerContext)->Self {
+        let relation=marginals.relation.clone().inner();let [batch,queries,_]=relation.dims();
+        let width=context.none+1;let classes=context.byte_classes;let device=relation.device();
+        let indices=int((0..batch*queries).map(|owner|reference.inactive_index(owner) as i32).collect(),[batch,queries,1],&device);
+        let mut token=Vec::with_capacity(4);let mut byte=Vec::with_capacity(4);let mut inactive=Vec::with_capacity(4);
+        let mut entropies=vec![entropy(relation.clone())];
+        for field in 0..4 {
+            let aliases=marginals.aliases[field].clone().inner();
+            token.push(aliases.clone().sum_dim(3).reshape([batch,queries,width]));
+            let bytes=if context.none==0 {Tensor::zeros([batch,queries,1,classes],&device)}else{
+                aliases.slice([0..batch,0..queries,0..context.none,0..classes]).sum_dim(2)
+            };
+            byte.push(bytes);
+            let canonical=marginals.endpoints[field].clone().inner();
+            inactive.push(canonical.clone().gather(2,indices.clone()));entropies.push(entropy(canonical));
         }
-        let present=context.slot_documents.iter().flat_map(|row|row.iter().map(Option::is_some)).collect();
-        debug_assert_eq!(relation.dims(),[batch,queries,labels]);
-        Self {relation,token:token_mu.try_into().expect("four endpoints"),inactive:Tensor::cat(inactive,2),byte:Tensor::cat(byte,2),
-            entropy:Tensor::cat(entropies,2),marginal_relation:relation_full,marginal_token:tokens,marginal_empty:empty,
-            present:Arc::new(present),input_closed:false}
+        Self {relation,canonical:marginals.endpoints.each_ref().map(|p|p.clone().inner()),
+            token:token.try_into().expect("four endpoints"),inactive:Tensor::cat(inactive,2),byte:Tensor::cat(byte,2),
+            entropy:Tensor::cat(entropies,2),present:Arc::new(context.slot_documents.iter().flat_map(|row|row.iter().map(Option::is_some)).collect()),input_closed:false}
     }
+
+    /// Remap physical rows after births. None is a newborn or padding and has no evidence.
+    pub fn remap(&self,old_for_new:&[Vec<Option<usize>>])->Self {
+        let [batch,old_queries,_]=self.relation.dims();assert_eq!(old_for_new.len(),batch);
+        let queries=old_for_new.first().map_or(0,Vec::len);assert!(old_for_new.iter().all(|row|row.len()==queries));
+        let device=self.relation.device();
+        let indices=int(old_for_new.iter().enumerate().flat_map(|(row,map)|map.iter().map(move |old| {
+            assert!(old.is_none_or(|old|old<old_queries));(row*old_queries+old.unwrap_or(0)) as i32
+        })).collect(),[batch*queries],&device);
+        let kept=crate::plan::float(old_for_new.iter().flatten().map(|old|if old.is_some(){1.0}else{0.0}).collect(),[batch,queries,1],&device);
+        let gather=|value:Tensor<3>| {
+            let classes=value.dims()[2];
+            if old_queries==0 {Tensor::zeros([batch,queries,classes],&device)}else{
+                value.reshape([batch*old_queries,classes]).select(0,indices.clone()).reshape([batch,queries,classes])*kept.clone()
+            }
+        };
+        let classes=self.byte.dims()[3];
+        Self {relation:gather(self.relation.clone()),canonical:self.canonical.clone().map(gather),token:self.token.clone().map(gather),inactive:gather(self.inactive.clone()),
+            byte:gather(self.byte.clone().reshape([batch,old_queries,4*classes])).reshape([batch,queries,4,classes]),
+            entropy:gather(self.entropy.clone()),
+            present:Arc::new(old_for_new.iter().enumerate().flat_map(|(row,map)|map.iter().map(move |old|
+                old.is_some_and(|old|self.present[row*old_queries+old]))).collect()),input_closed:self.input_closed}
+    }
+
     /// No soft mask for every owner whose flag is false (S1 Algorithm 1's coin per document).
     pub fn kept(&self,keep:&[bool])->Self {
         let [batch,queries,_]=self.relation.dims();
@@ -527,11 +506,9 @@ impl SoftMask {
         let device=self.relation.device();
         let flags=Tensor::<1>::from_floats(keep.iter().map(|&kept|if kept {1.0f32} else {0.0}).collect::<Vec<_>>().as_slice(),&device);
         let f3=flags.clone().reshape([batch,queries,1]);
-        Self {relation:self.relation.clone()*f3.clone(),token:self.token.clone().map(|token|token*f3.clone()),
+        Self {relation:self.relation.clone()*f3.clone(),canonical:self.canonical.clone().map(|p|p*f3.clone()),token:self.token.clone().map(|token|token*f3.clone()),
             inactive:self.inactive.clone()*f3.clone(),byte:self.byte.clone()*flags.clone().reshape([batch,queries,1,1]),
-            entropy:self.entropy.clone()*f3.clone(),marginal_relation:self.marginal_relation.clone()*f3.clone(),
-            marginal_token:self.marginal_token.clone().map(|token|token*f3.clone()),
-            marginal_empty:self.marginal_empty.clone()*flags.reshape([batch,queries]),
+            entropy:self.entropy.clone()*f3,
             present:Arc::new(self.present.iter().zip(keep).map(|(&present,&kept)|present&&kept).collect()),input_closed:self.input_closed}
     }
     /// This mask with `other`'s rows for every field flagged in `replace` (`[owner][field]`): a
@@ -548,16 +525,11 @@ impl SoftMask {
         let endpoint_flags=Tensor::cat((1..5).map(flags).collect(),2);
         let byte_flags=endpoint_flags.clone().unsqueeze_dim::<4>(3).expand([batch,queries,4,classes]);
         Self {relation:mix(self.relation.clone(),other.relation.clone(),flags(0).expand([batch,queries,labels])),
+            canonical:std::array::from_fn(|f|mix(self.canonical[f].clone(),other.canonical[f].clone(),flags(f+1))),
             token:std::array::from_fn(|field|mix(self.token[field].clone(),other.token[field].clone(),flags(field+1).expand([batch,queries,width]))),
             inactive:mix(self.inactive.clone(),other.inactive.clone(),endpoint_flags),
             byte:self.byte.clone()*(byte_flags.clone().neg()+1.0)+other.byte.clone()*byte_flags,
             entropy:mix(self.entropy.clone(),other.entropy.clone(),Tensor::cat((0..5).map(flags).collect(),2)),
-            marginal_relation:mix(self.marginal_relation.clone(),other.marginal_relation.clone(),flags(0).expand([batch,queries,labels])),
-            marginal_token:std::array::from_fn(|field|mix(self.marginal_token[field].clone(),other.marginal_token[field].clone(),
-                flags(field+1).expand([batch,queries,width]))),
-            // EMPTY's mass belongs to the relation row and to every ⊥: it goes with the relation.
-            marginal_empty:mix(self.marginal_empty.clone().unsqueeze_dim::<3>(2),other.marginal_empty.clone().unsqueeze_dim::<3>(2),flags(0))
-                .reshape([batch,queries]),
             present:self.present.clone(),input_closed:self.input_closed}
     }
     /// The same values on this device kind, never on a gradient path.
@@ -565,10 +537,9 @@ impl SoftMask {
         fn lift<const D:usize>(value:Tensor<D>,autodiff:bool)->Tensor<D> {
             if autodiff {value.inner().autodiff().detach()} else {value.inner()}
         }
-        Self {relation:lift(self.relation.clone(),autodiff),token:self.token.clone().map(|token|lift(token,autodiff)),
+        Self {relation:lift(self.relation.clone(),autodiff),canonical:self.canonical.clone().map(|p|lift(p,autodiff)),token:self.token.clone().map(|token|lift(token,autodiff)),
             inactive:lift(self.inactive.clone(),autodiff),byte:lift(self.byte.clone(),autodiff),entropy:lift(self.entropy.clone(),autodiff),
-            marginal_relation:lift(self.marginal_relation.clone(),autodiff),marginal_token:self.marginal_token.clone().map(|token|lift(token,autodiff)),
-            marginal_empty:lift(self.marginal_empty.clone(),autodiff),present:self.present.clone(),input_closed:self.input_closed}
+            present:self.present.clone(),input_closed:self.input_closed}
     }
     /// The soft-evidence sign test's input path (decision 3): same mask, input mixture closed.
     pub fn with_input_closed(mut self)->Self {self.input_closed=true;self}
@@ -576,25 +547,24 @@ impl SoftMask {
 
 impl TripletStep {
     /// The next soft mask from this call's marginals.
-    pub fn soft_mask(&self,marginals:&FieldMarginals)->SoftMask {
-        SoftMask::from_marginals(marginals,&self.heads.byte_conditionals,&self.context,self.no_relation)
+    pub fn soft_mask(&self,marginals:&crate::chain_circuit::CanonicalFieldMarginals,reference:&FieldReference)->SoftMask {
+        SoftMask::from_canonical(marginals,reference,&self.context)
     }
-    /// log P(byte class | token) of endpoint points `[field, owner, token, class]` under this
-    /// call's byte conditionals (the factor ψ(t,b) = ψ(t)·P(b|t) folds into the leaf), attached.
-    pub fn byte_log_probs(&self,points:&[[usize;4]])->Tensor<1> {
-        let device=self.hidden.device();let count=points.len();
-        if count==0 {return Tensor::zeros([0],&device);}
-        let [batch,queries,_]=self.hidden.dims();
-        let query=self.heads.byte_conditionals.queries.clone();let source=self.heads.byte_conditionals.source.clone();
-        let [_,owners,classes]=query.dims();let width=source.dims()[1];
-        assert!(owners==batch*queries&&points.iter().all(|point|point[0]<4&&point[1]<owners&&point[2]<width&&point[3]<classes));
-        let column=|value:&dyn Fn(&[usize;4])->usize|int(points.iter().map(|point|value(point) as i32).collect(),[count],&device);
-        let query_rows=column(&|point|point[0]*owners+point[1]);
-        let source_rows=column(&|point|(point[1]/queries)*width+point[2]);
-        let logits=query.reshape([4*owners,classes]).select(0,query_rows)+source.reshape([batch*width,classes]).select(0,source_rows.clone());
-        let outside=self.context.byte_outside.clone().reshape([batch*width,classes]).select(0,source_rows);
-        let log=log_softmax(logits.mask_fill(outside,f32::NEG_INFINITY),1);
-        log.gather(1,column(&|point|point[3]).reshape([count,1])).reshape([count])
+    /// Joint mass of one token+byte representation. Alias unions are summed by the caller.
+    pub fn canonical_assignment_log_evidence(&self,circuit:&ChainCall,evidence:&[ChainEvidence],document:usize,slot:usize,
+        assignment:crate::field_state::FieldAssignment)->Result<Tensor<1>,String> {
+        let owner=circuit.documents().get(document).ok_or("assignment document outside call")?;
+        if slot>=owner.slots.len()||evidence.len()!=circuit.documents().len(){return Err("assignment outside call".into());}
+        let mut target=circuit.documents().iter().map(|d|ChainEvidence::hidden(d.slots.len())).collect::<Vec<_>>();
+        target[document].fields[slot][0]=FieldEvidence::Values(vec![assignment.relation]);
+        if assignment.relation!=self.no_relation {
+            for (field,endpoint) in assignment.endpoints.iter().enumerate() {
+                if endpoint.token>self.context.none{return Err("assignment endpoint outside source".into());}
+                target[document].fields[slot][field+1]=FieldEvidence::EndpointValues(vec![*endpoint]);
+            }
+        }
+        let joint=target.iter().zip(evidence).map(|(t,c)|crate::chain_circuit::conjunction(t,c)).collect::<Vec<_>>();
+        Ok(circuit.log_evidence_under(&joint,evidence))
     }
 }
 

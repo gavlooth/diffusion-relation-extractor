@@ -23,17 +23,10 @@ pub(crate) struct Toy {
     pub table: [Vec<Vec<f64>>; CHAIN_FIELDS],
     pub initial: Vec<f64>,
     pub transition: Vec<Vec<f64>>,
-    pub stop: Vec<f64>,
-    pub cont: Vec<f64>,
-    pub stop_initial: [f64; 2],
     pub initial_base: Vec<f64>,
     pub transition_base: Vec<Vec<f64>>,
-    pub stop_base: Vec<f64>,
-    pub cont_base: Vec<f64>,
-    pub stop_initial_base: [f64; 2],
-    /// log-gates `[slot][g][c]`, stop log-gates `[slot][g]`, initial `[G+1]`.
+    /// Transition log-gates `[slot][g][c]` and initial gates `[G]`.
     pub gates: Vec<Vec<Vec<f64>>>,
-    pub stop_gates: Vec<Vec<f64>>,
     pub initial_gates: Vec<f64>,
     /// κλ log m `[field][slot][value]` and each field's EMPTY / ⊥ factor `[slot][field]`.
     pub virtual_values: Option<[Vec<Vec<f64>>; CHAIN_FIELDS]>,
@@ -43,14 +36,14 @@ pub(crate) struct Toy {
 fn normalised(values: Vec<f64>) -> Vec<f64> { let total: f64 = values.iter().sum(); values.into_iter().map(|v| v / total).collect() }
 
 impl Toy {
-    /// Relation axis `relations` with index 0 the inventory's no-relation (ψ = −∞);
+    /// Relation axis `relations` with ordinary EMPTY at index 0;
     /// endpoint axis `width`.
     pub fn random(seed: u64, slots: usize, states: usize, groups: usize, relations: usize, width: usize, soft: bool) -> Self {
         let mut rng = StdRng::seed_from_u64(seed);
         let mut normal = |scale: f64| (rng.random::<f64>() * 2.0 - 1.0) * scale;
         let potential = std::array::from_fn(|field| (0..slots).map(|_| {
             let classes = if field == 0 { relations } else { width };
-            (0..classes).map(|v| if field == 0 && v == 0 { f64::NEG_INFINITY } else { normal(1.5) }).collect()
+            (0..classes).map(|v| normal(1.5)).collect()
         }).collect());
         let table = std::array::from_fn(|field| {
             let classes = if field == 0 { relations } else { width };
@@ -58,12 +51,8 @@ impl Toy {
         });
         let initial = normalised((0..states).map(|_| normal(0.8).exp()).collect());
         let transition: Vec<Vec<f64>> = (0..states).map(|_| normalised((0..states).map(|_| normal(1.2).exp()).collect())).collect();
-        let stop: Vec<f64> = (0..states).map(|_| 0.15 + 0.6 * (normal(1.0) * 0.5 + 0.5)).collect();
-        let cont: Vec<f64> = stop.iter().map(|s| 1.0 - s).collect();
-        let s0 = 0.3;
         let gates = (0..slots).map(|_| (0..groups).map(|_| (0..groups).map(|_| normal(0.9)).collect()).collect()).collect();
-        let stop_gates = (0..slots).map(|_| (0..groups).map(|_| normal(0.9)).collect()).collect();
-        let initial_gates = (0..=groups).map(|_| normal(0.7)).collect();
+        let initial_gates = (0..groups).map(|_| normal(0.7)).collect();
         let (virtual_values, virtual_end) = if soft {
             (Some(std::array::from_fn(|field| (0..slots).map(|_| {
                 let classes = if field == 0 { relations } else { width };
@@ -71,10 +60,8 @@ impl Toy {
             }).collect())), Some((0..slots).map(|_| std::array::from_fn(|_| normal(0.4))).collect()))
         } else { (None, None) };
         Self { slots, states, groups, potential, table,
-            initial_base: initial.clone(), transition_base: transition.clone(), stop_base: stop.clone(), cont_base: cont.clone(),
-            stop_initial_base: [s0, 1.0 - s0],
-            initial, transition, stop, cont, stop_initial: [s0, 1.0 - s0],
-            gates, stop_gates, initial_gates, virtual_values, virtual_end }
+            initial_base: initial.clone(), transition_base: transition.clone(),
+            initial, transition, gates, initial_gates, virtual_values, virtual_end }
     }
 
     pub fn group(&self, state: usize) -> usize { state / (self.states / self.groups) }
@@ -95,20 +82,6 @@ impl Toy {
         self.transition[from][to] * gate(from, to) / total
     }
 
-    /// Gated (stop, continue) at boundary c ≥ 1 after state z; forced at the count.
-    pub fn stop_at(&self, boundary: usize, state: usize) -> (f64, f64) {
-        if boundary == self.slots { return (1.0, 0.0); }
-        let gate = self.stop_gates[boundary][self.group(state)].exp();
-        let total = self.stop_base[state] * gate + self.cont_base[state];
-        (self.stop[state] * gate / total, self.cont[state] / total)
-    }
-
-    pub fn stop_first(&self) -> (f64, f64) {
-        let gate = self.initial_gates[self.groups].exp();
-        let total = self.stop_initial_base[0] * gate + self.stop_initial_base[1];
-        (self.stop_initial[0] * gate / total, self.stop_initial[1] / total)
-    }
-
     pub fn initial_law(&self) -> Vec<f64> {
         let gate = |z: usize| self.initial_gates[self.group(z)].exp();
         let total: f64 = (0..self.states).map(|z| self.initial_base[z] * gate(z)).sum();
@@ -118,9 +91,9 @@ impl Toy {
     /// Every positive tuple: relations with finite ψ at slot 0 (the toy's domain is
     /// the same for every slot), every endpoint value.
     pub fn tuples(&self) -> Vec<Tuple> {
-        let mut out = Vec::new();
         let width = self.width();
-        for r in (0..self.relations()).filter(|&r| self.potential[0][0][r].is_finite()) {
+        let mut out = vec![[0,width,width,width,width]];
+        for r in (1..self.relations()).filter(|&r| self.potential[0][0][r].is_finite()) {
             for code in 0..width.pow(4) {
                 out.push([r, code % width, code / width % width, code / width.pow(2) % width, code / width.pow(3)]);
             }
@@ -130,35 +103,28 @@ impl Toy {
 
     pub fn sequences(&self) -> Vec<Vec<Tuple>> {
         let tuples = self.tuples();
-        let mut all = vec![Vec::new()];
         let mut frontier = vec![Vec::new()];
         for _ in 0..self.slots {
             let mut next = Vec::new();
             for sequence in &frontier { for tuple in &tuples { let mut s: Vec<Tuple> = sequence.clone(); s.push(*tuple); next.push(s); } }
-            all.extend(next.iter().cloned());
             frontier = next;
         }
-        all
+        frontier
     }
 
-    /// The circuit's probability of a complete sequence (its length is the count).
-    pub fn probability(&self, sequence: &[Tuple]) -> f64 {
-        let (stop0, cont0) = self.stop_first();
-        if sequence.is_empty() { return stop0; }
-        let mut message: Vec<f64> = self.initial_law().into_iter().map(|p| p * cont0).collect();
-        for (slot, tuple) in sequence.iter().enumerate() {
-            if slot > 0 { message = self.step(slot, &message); }
-            for field in 0..CHAIN_FIELDS {
-                for z in 0..self.states { message[z] *= self.leaf(slot, field, z, tuple[field]); }
-                if field < CHAIN_FIELDS - 1 { message = self.step(slot, &message); }
+    /// Explicit f64 matrix-product oracle. EMPTY retains its relation state.
+    pub fn probability(&self,sequence:&[Tuple])->f64 {
+        assert_eq!(sequence.len(),self.slots);let mut message=self.initial_law();
+        for (slot,tuple) in sequence.iter().enumerate() {
+            if slot>0 {message=self.step(slot,&message);}
+            for z in 0..self.states {message[z]*=self.leaf(slot,0,z,tuple[0]);}
+            if tuple[0]==0 {continue;}
+            for field in 1..CHAIN_FIELDS {
+                message=self.step(slot,&message);
+                for z in 0..self.states {message[z]*=self.leaf(slot,field,z,tuple[field]);}
             }
-            let boundary = slot + 1;
-            if boundary == sequence.len() {
-                return (0..self.states).map(|z| message[z] * self.stop_at(boundary, z).0).sum();
-            }
-            for z in 0..self.states { message[z] *= self.stop_at(boundary, z).1; }
         }
-        unreachable!()
+        message.iter().sum()
     }
 
     fn step(&self, slot: usize, message: &[f64]) -> Vec<f64> {
@@ -173,38 +139,30 @@ impl Toy {
         for slot in 0..self.slots {
             for field in 0..CHAIN_FIELDS {
                 if condition.fields[slot][field] != FieldEvidence::Hidden { continue; }
-                log += if slot < sequence.len() { values[field][slot][sequence[slot][field]] } else { end[slot][field] };
+                log += if sequence[slot][0]!=0 || field==0 { values[field][slot][sequence[slot][field]] } else { end[slot][field] };
             }
         }
         log.exp()
     }
 
     pub fn holds(set: &TupleSet, tuple: &Tuple) -> bool {
-        set.relations.contains(&tuple[0]) && set.subjects.contains(&[tuple[1], tuple[2]]) && set.objects.contains(&[tuple[3], tuple[4]])
+        set.relations.contains(&tuple[0]) && set.subjects.iter().any(|pair|pair[0].token==tuple[1]&&pair[1].token==tuple[2]&&pair.iter().all(|p|p.byte_offset==0)) && set.objects.iter().any(|pair|pair[0].token==tuple[3]&&pair[1].token==tuple[4]&&pair.iter().all(|p|p.byte_offset==0))
     }
 
     pub fn contains(evidence: &ChainEvidence, sequence: &[Tuple]) -> bool {
         let count = sequence.len();
         for (slot, fields) in evidence.fields.iter().enumerate() {
             for (field, value) in fields.iter().enumerate() {
-                if let FieldEvidence::Values(values) = value {
-                    if slot >= count || !values.contains(&sequence[slot][field]) { return false; }
+                match value {
+                    FieldEvidence::Values(values)=>if slot>=count||!values.contains(&sequence[slot][field]){return false;},
+                    FieldEvidence::EndpointValues(values)=>if slot>=count||!values.iter().any(|v|v.token==sequence[slot][field]&&v.byte_offset==0){return false;},
+                    FieldEvidence::Hidden=>{},
                 }
             }
         }
-        if evidence.stopped_by.is_some_and(|slot| count > slot) { return false; }
-        if evidence.continues_through.is_some_and(|slot| count <= slot) { return false; }
         if sequence.iter().any(|tuple| evidence.absent.iter().any(|set| Self::holds(set, tuple))) { return false; }
-        if let Some(gap) = &evidence.gap_constraint {
-            let mut previous = None;
-            for (k, &position) in gap.positions.iter().enumerate() {
-                let start = previous.map_or(0, |p: usize| p + 1);
-                if (start..position.min(count)).any(|slot| Self::holds(&gap.facts[k], &sequence[slot])) { return false; }
-                previous = Some(position);
-            }
-        }
-        if let Some(mentions) = &evidence.supplied_mentions {
-            if sequence.iter().any(|t| !mentions.contains(&[t[1], t[2]]) || !mentions.contains(&[t[3], t[4]])) { return false; }
+        if let Some(mentions) = &evidence.supplied_endpoint_mentions {
+            if sequence.iter().any(|t| t[0]!=0&&(!mentions.iter().any(|p|p[0].token==t[1]&&p[1].token==t[2]) || !mentions.iter().any(|p|p[0].token==t[3]&&p[1].token==t[4]))) { return false; }
         }
         true
     }
@@ -229,61 +187,27 @@ impl Toy {
             float(flat3(&self.table[field]), [1, classes, states], device)
         });
         let gates = float(self.gates.iter().flatten().flatten().map(|&v| v.exp() as f32).collect(), [1, slots, groups, groups], device);
-        let stop_gates = float((0..slots).flat_map(|slot| (0..states).map(move |z| self.stop_gates[slot][z / width] as f32)).collect(),
-            [1, slots, states], device);
         let initial_gates = float((0..states).map(|z| self.initial_gates[z / width] as f32).collect(), [1, states], device);
-        let stop_initial_gate = float(vec![self.initial_gates[groups] as f32], [1], device);
         let virtual_evidence = self.virtual_values.as_ref().map(|values| VirtualEvidence {
             values: std::array::from_fn(|field| float(flat3(&values[field]), [1, slots, values[field][0].len()], device)),
             end: float(self.virtual_end.as_ref().unwrap().iter().flatten().map(|&v| v as f32).collect(), [1, slots, CHAIN_FIELDS], device),
+            byte_factors:None,
         });
-        let logit = |p: f64| (p / (1.0 - p)).ln() as f32;
         ChainCall {
-            documents: vec![ChainDocument { row: 0, slots: (0..slots).collect() }], counts: vec![slots], ends: vec![crate::plan::CanvasEnd::Cap],
-            potentials, tables, gates, stop_gates, initial_gates, stop_initial_gate, virtual_evidence,
+            documents: vec![ChainDocument { row: 0, source_document:0, slots: (0..slots).collect() }], counts: vec![slots],no_relation:0,
+            potentials, tables, gates, initial_gates, virtual_evidence,
             log_initial: float(self.initial.iter().map(|p| p.ln() as f32).collect(), [states], device),
             log_transition: float(self.transition.iter().flatten().map(|p| p.ln() as f32).collect(), [states, states], device),
-            stop: float(self.stop.iter().map(|&p| logit(p)).collect(), [states], device),
-            stop_initial: float(vec![logit(self.stop_initial[0])], [1], device),
             groups, rows: 1, queries: slots, temperature: 1.0, byte_sums: None,
+            byte_log_probabilities:std::array::from_fn(|_|Tensor::zeros([1,slots,self.width(),1],device)),
+            query_source:None,
         }
-    }
-}
-
-impl Toy {
-    /// The first `slots` slots of this toy (H054's canvas of a capped document): every per-slot
-    /// table cut, everything else shared.
-    pub fn truncated(&self, slots: usize) -> Self {
-        let cut = |rows: &Vec<Vec<f64>>| rows[..slots].to_vec();
-        Self {
-            slots,
-            potential: self.potential.each_ref().map(cut),
-            gates: self.gates[..slots].to_vec(), stop_gates: cut(&self.stop_gates),
-            virtual_values: self.virtual_values.as_ref().map(|values| values.each_ref().map(cut)),
-            virtual_end: self.virtual_end.as_ref().map(|end| end[..slots].to_vec()),
-            ..self.clone()
-        }
-    }
-
-    /// The same toy with chain positions from `edge` on unobserved: no soft evidence there.
-    pub fn unobserved_from(&self, edge: usize) -> Self {
-        let mut toy = self.clone();
-        let off = |slot: usize, field: usize| slot * CHAIN_FIELDS + field >= edge;
-        if let (Some(values), Some(end)) = (toy.virtual_values.as_mut(), toy.virtual_end.as_mut()) {
-            for slot in 0..self.slots {
-                for field in (0..CHAIN_FIELDS).filter(|&field| off(slot, field)) {
-                    values[field][slot].iter_mut().for_each(|v| *v = 0.0);
-                    end[slot][field] = 0.0;
-                }
-            }
-        }
-        toy
     }
 }
 
 impl Toy {
     /// Plan §B4 state split: state z becomes `copies` states z·c … z·c + c − 1 with
-    /// ρ/c, W/c per copy, s unchanged and the leaf row copied; the gate grid keeps
+    /// ρ/c, W/c per copy and the leaf row copied; the gate grid keeps
     /// its groups (group g covers the copies of the old states in g).
     pub fn split(&self, copies: usize) -> Self {
         let states = self.states * copies;
@@ -296,7 +220,6 @@ impl Toy {
             table: self.table.each_ref().map(|rows| rows.iter().map(|row| keep(row)).collect()),
             initial: spread(&self.initial), initial_base: spread(&self.initial_base),
             transition: matrix(&self.transition), transition_base: matrix(&self.transition_base),
-            stop: keep(&self.stop), cont: keep(&self.cont), stop_base: keep(&self.stop_base), cont_base: keep(&self.cont_base),
             ..self.clone()
         }
     }
@@ -306,34 +229,165 @@ impl Toy {
         let one = self.call(device);
         let cat3 = |t: &Tensor<3>| Tensor::cat(vec![t.clone(); copies], 0);
         ChainCall {
-            documents: (0..copies).map(|row| ChainDocument { row, slots: (0..self.slots).collect() }).collect(),
-            counts: vec![self.slots; copies], ends: vec![crate::plan::CanvasEnd::Cap; copies],
+            documents: (0..copies).map(|row| ChainDocument { row, source_document:0, slots: (0..self.slots).collect() }).collect(),
+            counts: vec![self.slots; copies],
             potentials: one.potentials.each_ref().map(cat3), tables: one.tables.each_ref().map(cat3),
-            gates: Tensor::cat(vec![one.gates.clone(); copies], 0), stop_gates: cat3(&one.stop_gates),
+            gates: Tensor::cat(vec![one.gates.clone(); copies], 0),
             initial_gates: Tensor::cat(vec![one.initial_gates.clone(); copies], 0),
-            stop_initial_gate: Tensor::cat(vec![one.stop_initial_gate.clone(); copies], 0),
-            virtual_evidence: one.virtual_evidence.as_ref().map(|v| VirtualEvidence { values: v.values.each_ref().map(cat3), end: cat3(&v.end) }),
+            virtual_evidence: one.virtual_evidence.as_ref().map(|v| VirtualEvidence {
+                values: v.values.each_ref().map(cat3), end: cat3(&v.end),byte_factors:None }),
+            byte_log_probabilities:one.byte_log_probabilities.each_ref().map(|t|Tensor::cat(vec![t.clone();copies],0)),
             rows: copies, ..one
         }
     }
 
-    /// Leftmost alignment of the labelled facts in a sequence, if it contains them.
-    pub fn alignment(sequence: &[Tuple], facts: &[TupleSet]) -> Option<Vec<usize>> {
-        let mut positions = Vec::new();
-        for (slot, tuple) in sequence.iter().enumerate() {
-            if positions.len() < facts.len() && Self::holds(&facts[positions.len()], tuple) { positions.push(slot); }
-        }
-        (positions.len() == facts.len()).then_some(positions)
-    }
+}
 
-    /// Sequences of the observed event E of plan §A1.7 with their probabilities.
-    pub fn subsequence_event(&self, facts: &[TupleSet], absent: &[TupleSet]) -> Vec<(Vec<Tuple>, Vec<usize>, f64)> {
-        let hidden = ChainEvidence::hidden(self.slots);
-        self.sequences().into_iter().filter_map(|s| {
-            if s.iter().any(|t| absent.iter().any(|set| Self::holds(set, t))) { return None; }
-            let positions = Self::alignment(&s, facts)?;
-            let p = self.probability(&s) * self.soft_weight(&s, &hidden);
-            Some((s, positions, p))
-        }).collect()
+/// Independent byte-level oracle. The source is the ASCII text "ab" covered by
+/// one token: raw boundaries 0, 1 and 2 share token 0. Index 3 is positive NONE,
+/// index 4 is inactive. These supports are literal, never obtained from production
+/// pointer enumeration, canonicalization, row builders or marginal queries.
+#[derive(Clone)]
+pub(crate) struct RawToy {
+    pub toy:Toy,
+    pub temperature:f64,
+    pub byte_logits:[[f64;3];4],
+    pub byte_soft:[[f64;4];4],
+}
+
+impl RawToy {
+    pub fn new(temperature:f64,soft:bool)->Self {
+        Self {toy:Toy::random(7091,1,2,2,2,2,soft),temperature,
+            byte_logits:[[-0.9,0.7,0.2],[0.8,-0.5,0.3],[-0.3,0.1,1.0],[0.4,0.9,-0.8]],
+            byte_soft:[[0.1,-0.4,0.3,-0.2],[-0.2,0.5,-0.1,0.4],[0.6,-0.2,-0.3,0.1],[-0.4,0.2,0.5,-0.1]]}
+    }
+    pub fn point(index:usize)->crate::pointer::PointerEndpoint {
+        assert!(index<4);
+        crate::pointer::PointerEndpoint {token:usize::from(index==3),byte_offset:if index==3 {0}else{index}}
+    }
+    pub fn tuples(&self)->Vec<Tuple> {
+        let mut tuples=vec![[0,4,4,4,4]];
+        for code in 0..4usize.pow(4) {tuples.push([1,code%4,code/4%4,code/16%4,code/64]);}
+        tuples
+    }
+    fn byte_log_probability(&self,field:usize,index:usize)->f64 {
+        if index==3 {return 0.0;}
+        let logits=self.byte_logits[field-1];
+        logits[index]-logits.iter().map(|x|x.exp()).sum::<f64>().ln()
+    }
+    fn leaf(&self,field:usize,state:usize,value:usize)->f64 {
+        let score=|value:usize| {
+            let token=if field==0 {value}else{usize::from(value==3)};
+            let byte=if field==0 {0.0}else{self.byte_log_probability(field,value)};
+            (self.toy.potential[field][0][token]+byte)/self.temperature+self.toy.table[field][token][state]
+        };
+        let classes=if field==0 {2}else{4};
+        score(value).exp()/(0..classes).map(|v|score(v).exp()).sum::<f64>()
+    }
+    pub fn probability(&self,tuple:&Tuple)->f64 {
+        let mut message=self.toy.initial_law();
+        for z in 0..self.toy.states {message[z]*=self.leaf(0,z,tuple[0]);}
+        if tuple[0]!=0 {
+            for field in 1..5 {
+                message=(0..self.toy.states).map(|to|(0..self.toy.states)
+                    .map(|from|message[from]*self.toy.transfer(0,from,to)).sum::<f64>()*self.leaf(field,to,tuple[field])).collect();
+            }
+        }
+        message.iter().sum()
+    }
+    pub fn contains(evidence:&ChainEvidence,tuple:&Tuple)->bool {
+        assert_eq!(evidence.fields.len(),1);
+        for field in 0..5 {
+            let ok=match &evidence.fields[0][field] {
+                FieldEvidence::Hidden=>true,
+                FieldEvidence::Values(values)=>values.contains(&if field==0 {tuple[field]}else if tuple[0]==0 {2}else{Self::point(tuple[field]).token}),
+                FieldEvidence::EndpointValues(points)=>tuple[0]!=0&&points.contains(&Self::point(tuple[field])),
+            };
+            if !ok {return false;}
+        }
+        if tuple[0]==0 {return true;}
+        let subject=[Self::point(tuple[1]),Self::point(tuple[2])];
+        let object=[Self::point(tuple[3]),Self::point(tuple[4])];
+        if evidence.absent.iter().any(|set|set.relations.contains(&tuple[0])&&set.subjects.contains(&subject)&&set.objects.contains(&object)) {return false;}
+        evidence.supplied_endpoint_mentions.as_ref().is_none_or(|pairs|pairs.contains(&subject)&&pairs.contains(&object))
+    }
+    fn soft_weight(&self,tuple:&Tuple,condition:&ChainEvidence)->f64 {
+        let (Some(values),Some(end))=(&self.toy.virtual_values,&self.toy.virtual_end) else {return 1.0;};
+        (0..5).filter(|&field|condition.fields[0][field]==FieldEvidence::Hidden).map(|field| {
+            if field>0&&tuple[0]==0 {end[0][field]}
+            else {values[field][0][if field==0 {tuple[0]}else{Self::point(tuple[field]).token}]
+                +if field==0 {0.0}else{self.byte_soft[field-1][tuple[field]]}}
+        }).sum::<f64>().exp()
+    }
+    pub fn mass(&self,event:&ChainEvidence,condition:&ChainEvidence)->f64 {
+        self.tuples().iter().filter(|tuple|Self::contains(event,tuple))
+            .map(|tuple|self.probability(tuple)*self.soft_weight(tuple,condition)).sum()
+    }
+    pub fn law(&self,condition:&ChainEvidence)->Vec<(Tuple,f64)> {
+        let total=self.mass(condition,condition);
+        self.tuples().into_iter().filter(|tuple|Self::contains(condition,tuple))
+            .map(|tuple|{let probability=self.probability(&tuple)*self.soft_weight(&tuple,condition)/total;(tuple,probability)}).collect()
+    }
+    pub fn exact(tuple:Tuple)->ChainEvidence {
+        let mut evidence=ChainEvidence::hidden(1);
+        evidence.fields[0][0]=FieldEvidence::Values(vec![tuple[0]]);
+        for field in 1..5 {
+            evidence.fields[0][field]=if tuple[0]==0 {FieldEvidence::Values(vec![2])}
+                else {FieldEvidence::EndpointValues(vec![Self::point(tuple[field])])};
+        }
+        evidence
+    }
+    /// Device inputs only. Expected values above do not read this call.
+    pub fn call(&self,device:&Device)->(ChainCall,[Tensor<2>;4]) {
+        let mut call=self.toy.call(device);
+        call.temperature=self.temperature as f32;
+        let logits=std::array::from_fn(|field| {
+            let values=self.byte_logits[field].iter().map(|&x|x as f32).chain([0.0;3]).collect();
+            let tensor=float(values,[2,3],device);
+            if device.is_autodiff() {tensor.require_grad()}else{tensor}
+        });
+        call.byte_log_probabilities=std::array::from_fn(|field| {
+            let outside=crate::plan::boolean(vec![false,false,false,false,true,true],[2,3],device);
+            burn::tensor::activation::log_softmax(logits[field].clone().mask_fill(outside,f32::NEG_INFINITY),1).reshape([1,1,2,3])
+        });
+        call.byte_sums=(self.temperature!=1.0).then(||std::array::from_fn(|field| {
+            let tempered=call.byte_log_probabilities[field].clone()/self.temperature;
+            let maximum=tempered.clone().max_dim(3);
+            ((tempered-maximum.clone()).exp().sum_dim(3).log()+maximum).reshape([1,1,2])
+        }));
+        call.potentials=std::array::from_fn(|field| {
+            let potential=call.potentials[field].clone()/self.temperature;
+            if field==0 {potential}else{match &call.byte_sums {Some(sums)=>potential+sums[field-1].clone(),None=>potential}}
+        });
+        if let Some(evidence)=&mut call.virtual_evidence {
+            evidence.byte_factors=Some(std::array::from_fn(|field|float(
+                self.byte_soft[field].iter().map(|&x|x as f32).chain([0.0;2]).collect(),[1,1,2,3],device)));
+        }
+        (call,logits)
+    }
+    pub fn reference(device:&Device)->crate::field_state::FieldReference {
+        let layout=dre_core::DocumentLayout::one_document_per_row(&[1],1);
+        let plan=crate::plan::SlotPlan::queries(&layout,&[vec![1]]).unwrap();
+        let context=crate::pointer::SourcePointerContext::new(&plan,Tensor::zeros([1,1,2],device),
+            &[crate::pointer::SourcePointerDocument {row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,2)]}],
+            Tensor::zeros([2],device)).unwrap();
+        crate::field_state::FieldReference::new(&plan,&context).unwrap()
+    }
+    pub fn conditions()->Vec<ChainEvidence> {
+        let hidden=ChainEvidence::hidden(1);
+        let mut endpoint=hidden.clone();
+        endpoint.fields[0][1]=FieldEvidence::EndpointValues(vec![Self::point(0),Self::point(1)]);
+        let mut supplied=hidden.clone();
+        supplied.supplied_endpoint_mentions=Some(vec![[Self::point(0),Self::point(1)],[Self::point(1),Self::point(2)]]);
+        let mut negative=hidden.clone();
+        negative.absent=vec![TupleSet {relations:vec![1],
+            subjects:vec![[Self::point(0),Self::point(1)]],objects:vec![[Self::point(1),Self::point(2)]]}];
+        let mut combined=supplied.clone();combined.absent=negative.absent.clone();
+        // In each pair complement, a start outside the excluded starts must
+        // still obey the exact end constraint, even though every byte is token 0.
+        let mut negative_fixed_ends=negative.clone();
+        negative_fixed_ends.fields[0][2]=FieldEvidence::EndpointValues(vec![Self::point(1)]);
+        negative_fixed_ends.fields[0][4]=FieldEvidence::EndpointValues(vec![Self::point(2)]);
+        vec![hidden,endpoint,supplied,negative,combined,negative_fixed_ends]
     }
 }

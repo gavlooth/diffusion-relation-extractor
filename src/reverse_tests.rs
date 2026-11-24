@@ -17,7 +17,8 @@ struct Law {
 }
 impl Law {
     fn new(facts:Vec<[usize;CHAIN_FIELDS]>)->Self {
-        Self{draw:DocumentSample{count:facts.iter().filter(|f|f[0]!=0).count(),facts},draws:0,
+        let endpoints=facts.iter().map(|f|std::array::from_fn(|i|dre_relations::pointer::PointerEndpoint {token:f[i+1],byte_offset:0})).collect();
+        Self{draw:DocumentSample{count:facts.iter().filter(|f|f[0]!=0).count(),facts,endpoints},draws:0,
             marked:Vec::new(),scored:Vec::new(),proposal:-1.0,held:0.0,delta:BTreeMap::new()}
     }
 }
@@ -131,7 +132,8 @@ fn random_marks_recover_the_fixed_joint_and_the_product_of_changing_conditionals
     impl CallLaw for Binary {
         fn draw(&mut self,c:&Condition)->Result<DocumentSample,String> {
             let bit=c.values.values().next().copied().unwrap_or_else(||1+usize::from(self.rng.random::<f64>()<self.p));
-            Ok(DocumentSample{count:2,facts:vec![[bit;5];2]})
+            Ok(DocumentSample{count:2,facts:vec![[bit;5];2],
+                endpoints:vec![[dre_relations::pointer::PointerEndpoint {token:bit,byte_offset:0};4];2]})
         }
         fn value(&self,d:&DocumentSample,f:FieldRef)->FieldValue {FieldValue::Value(d.facts[f.slot][f.field])}
         fn scores(&mut self,_:&Condition,_:&DocumentSample,h:&[FieldRef],r:&[FieldRef])->Result<(Vec<f64>,Vec<f64>),String> {

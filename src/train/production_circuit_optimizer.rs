@@ -1,10 +1,8 @@
-//! Codpula Eq.(9) for the chain's intrinsic weights ω: ρ, the shared transition W, the per-state
-//! stop weights s(z) and the slot-0 stop s₀ (plan §A3.3), in S2 F.2 Eq.(27)'s form: each sum node
+//! Codpula Eq.(9) for intrinsic ρ and shared W, in S2 F.2 Eq.(27) form: each sum node
 //! n with children c moves as ω′(n,c) ∝ ω(n,c)·(ω(n,c)·ρ_n + αF⁺(n,c)) / (ω(n,c)·ρ_n + αF⁻(n,c)),
 //! all in log space, with T = 1/ρ_n and ρ_n the probability that a generative traversal of the
 //! current circuit reaches n (`ChainCall::reach` of the all-hidden call). The tied W counts the
-//! expected transitions out of a state, a two-child stop node is the row (stop, continue) of
-//! logit s(z).
+//! expected transitions out of a state; EMPTY does not add an intrinsic stop node.
 //!
 //! Updates add their flows Σ_d w(t_d)·F_d, reach Σ_d ρ_d, documents and target variables to a
 //! pending sum; once the pending target variables reach the phase's accumulation threshold (S2
@@ -37,14 +35,12 @@ fn invalid_flow<const D:usize>(value:&Tensor<D>)->Tensor<1,Bool> {
 }
 
 fn invalid_set(set:&FlowSet)->Tensor<1,Bool> {
-    invalid_flow(&set.initial).bool_or(invalid_flow(&set.transition)).bool_or(invalid_flow(&set.stop))
-        .bool_or(invalid_flow(&set.cont)).bool_or(invalid_flow(&set.stop_initial))
+    invalid_flow(&set.initial).bool_or(invalid_flow(&set.transition))
 }
 
 /// Expected edge counts must be finite and nonnegative.
 pub fn validate_flows(sets:&[&FlowSet],states:usize)->Result<(),String> {
-    if !sets.iter().all(|set|set.initial.dims()==[states]&&set.transition.dims()==[states,states]&&set.stop.dims()==[states]
-        &&set.cont.dims()==[states]&&set.stop_initial.dims()==[2]) {
+    if !sets.iter().all(|set|set.initial.dims()==[states]&&set.transition.dims()==[states,states]) {
         return Err("invalid chain flow shapes".into());
     }
     let invalid=sets.iter().map(|set|invalid_set(set)).reduce(|a,b|a.bool_or(b)).expect("a flow set");
@@ -53,13 +49,11 @@ pub fn validate_flows(sets:&[&FlowSet],states:usize)->Result<(),String> {
 }
 
 fn add_set(left:FlowSet,right:FlowSet)->FlowSet {
-    FlowSet {initial:left.initial+right.initial,transition:left.transition+right.transition,stop:left.stop+right.stop,
-        cont:left.cont+right.cont,stop_initial:left.stop_initial+right.stop_initial}
+    FlowSet {initial:left.initial+right.initial,transition:left.transition+right.transition}
 }
 
 fn scale_set(set:FlowSet,factor:f64)->FlowSet {
-    FlowSet {initial:set.initial*factor,transition:set.transition*factor,stop:set.stop*factor,cont:set.cont*factor,
-        stop_initial:set.stop_initial*factor}
+    FlowSet {initial:set.initial*factor,transition:set.transition*factor}
 }
 
 /// One update's Eq.(9) input: the flows Σ_d w(t_d)·F_d of both channels, the reach Σ_d ρ_d and
@@ -145,17 +139,6 @@ fn update_family(weights:Tensor<2>,positive:Tensor<2>,negative:Tensor<2>,reach:T
     update_rows(weights,positive.log(),negative.log(),logsum(reach.log(),1),alpha)
 }
 
-/// A stop node's row (log s, log(1 − s)) from its logit, and back.
-fn stop_rows(logit:Tensor<1>)->Tensor<2> {
-    let n=logit.dims()[0];
-    Tensor::cat(vec![burn::tensor::activation::log_sigmoid(logit.clone()).reshape([n,1]),
-        burn::tensor::activation::log_sigmoid(logit.neg()).reshape([n,1])],1)
-}
-fn stop_logit(rows:Tensor<2>)->Tensor<1> {
-    let n=rows.dims()[0];
-    (rows.clone().slice([0..n,0..1])-rows.slice([0..n,1..2])).reshape([n])
-}
-
 /// Anemone momentum buffers of the two flow channels and the number of Eq.(9) steps folded in,
 /// with the pending sums of the updates since the last step; saved with every bundle
 /// (`CIRCUIT_MOMENTUM_FILE`), zero for a converted model.
@@ -174,35 +157,27 @@ pub struct PendingFlows {
 }
 #[derive(Module,Debug)]
 pub struct FlowBuffers {
-    pub initial:Param<Tensor<1>>,pub transition:Param<Tensor<2>>,pub stop:Param<Tensor<1>>,
-    pub cont:Param<Tensor<1>>,pub stop_initial:Param<Tensor<1>>,
+    pub initial:Param<Tensor<1>>,pub transition:Param<Tensor<2>>,
 }
 fn constant<const D:usize>(value:Tensor<D>)->Param<Tensor<D>> {Param::from_tensor(value).set_require_grad(false)}
 impl FlowBuffers {
     fn zeros(states:usize,device:&Device)->Self {
-        Self {initial:constant(Tensor::zeros([states],device)),transition:constant(Tensor::zeros([states,states],device)),
-            stop:constant(Tensor::zeros([states],device)),cont:constant(Tensor::zeros([states],device)),
-            stop_initial:constant(Tensor::zeros([2],device))}
+        Self {initial:constant(Tensor::zeros([states],device)),transition:constant(Tensor::zeros([states,states],device))}
     }
     /// F_m ← β F_m + (1 − β) F.
     fn folded(&self,flows:&FlowSet,beta:f64)->Self {
         let mix=|old:Tensor<1>,new:Tensor<1>|constant(old*beta+new.inner_value()*(1.0-beta));
         Self {initial:mix(self.initial.val(),flows.initial.clone()),
-            transition:constant(self.transition.val()*beta+flows.transition.clone().inner_value()*(1.0-beta)),
-            stop:mix(self.stop.val(),flows.stop.clone()),cont:mix(self.cont.val(),flows.cont.clone()),
-            stop_initial:mix(self.stop_initial.val(),flows.stop_initial.clone())}
+            transition:constant(self.transition.val()*beta+flows.transition.clone().inner_value()*(1.0-beta))}
     }
     fn added(&self,flows:&FlowSet)->Self {
         let add=|old:Tensor<1>,new:Tensor<1>|constant(old+new.inner_value());
         Self {initial:add(self.initial.val(),flows.initial.clone()),
-            transition:constant(self.transition.val()+flows.transition.clone().inner_value()),
-            stop:add(self.stop.val(),flows.stop.clone()),cont:add(self.cont.val(),flows.cont.clone()),
-            stop_initial:add(self.stop_initial.val(),flows.stop_initial.clone())}
+            transition:constant(self.transition.val()+flows.transition.clone().inner_value())}
     }
     /// The buffers divided by `divisor`.
     fn divided(&self,divisor:f64)->FlowSet {
-        FlowSet {initial:self.initial.val()/divisor,transition:self.transition.val()/divisor,stop:self.stop.val()/divisor,
-            cont:self.cont.val()/divisor,stop_initial:self.stop_initial.val()/divisor}
+        FlowSet {initial:self.initial.val()/divisor,transition:self.transition.val()/divisor}
     }
 }
 impl PendingFlows {
@@ -278,7 +253,7 @@ impl CircuitMomentum {
 /// after the neural step installs these validated tensors once.
 #[derive(Debug)]
 pub struct CircuitUpdate {
-    initial:Tensor<1>,transition:Tensor<2>,stop:Tensor<1>,stop_initial:Tensor<1>,
+    initial:Tensor<1>,transition:Tensor<2>,
 }
 
 fn replace<const D:usize>(parameter:Param<Tensor<D>>,value:Tensor<D>)->Param<Tensor<D>> {
@@ -300,37 +275,24 @@ impl CircuitUpdate {
     pub fn apply_to_circuit(self,circuit:&mut ChainCircuit) {
         circuit.initial=replace(circuit.initial.clone(),self.initial);
         circuit.transition=replace(circuit.transition.clone(),self.transition);
-        circuit.stop=replace(circuit.stop.clone(),self.stop);
-        circuit.stop_initial=replace(circuit.stop_initial.clone(),self.stop_initial);
     }
 }
 
-/// One Eq.(27) step of ρ, W, s and s₀ with the bias-corrected momentum flows and the reach ρ̄.
+/// One Eq.(27) step of ρ and W with bias-corrected momentum flows and reach ρ̄.
 pub fn prepare_circuit_update(circuit:&ChainCircuit,step:&CircuitStep,alpha:f64)->Result<CircuitUpdate,String> {
     if !alpha.is_finite()||alpha<0.0{return Err("invalid Eq.(9) step".into());}
     let states=circuit.states();
     validate_flows(&[&step.flows.positive,&step.flows.negative,&step.reach],states)?;
     let initial=circuit.initial.val().inner();let transition=circuit.transition.val().inner();
-    let stop=circuit.stop.val().inner();let stop_initial=circuit.stop_initial.val().inner();
-    if any(invalid_log(&initial).bool_or(invalid_log(&transition)).bool_or(stop.clone().is_finite().bool_not().any())
-        .bool_or(stop_initial.clone().is_finite().bool_not().any())) {
+    if any(invalid_log(&initial).bool_or(invalid_log(&transition))) {
         return Err("non-finite intrinsic chain weights".into());
     }
     let (p,n,r)=(&step.flows.positive,&step.flows.negative,&step.reach);
     let row=|value:Tensor<1>|{let width=value.dims()[0];value.inner_value().reshape([1,width])};
-    let pair=|stop:Tensor<1>,cont:Tensor<1>|{let width=stop.dims()[0];
-        Tensor::cat(vec![stop.inner_value().reshape([width,1]),cont.inner_value().reshape([width,1])],1)};
     let initial=update_family(initial.reshape([1,states]),row(p.initial.clone()),row(n.initial.clone()),row(r.initial.clone()),alpha)?;
     let transition=update_family(transition,p.transition.clone().inner_value(),n.transition.clone().inner_value(),
         r.transition.clone().inner_value(),alpha)?;
-    let stop=stop_logit(update_family(stop_rows(stop),pair(p.stop.clone(),p.cont.clone()),pair(n.stop.clone(),n.cont.clone()),
-        pair(r.stop.clone(),r.cont.clone()),alpha)?);
-    let stop_initial=stop_logit(update_family(stop_rows(stop_initial),row(p.stop_initial.clone()),row(n.stop_initial.clone()),
-        row(r.stop_initial.clone()),alpha)?);
-    if any(stop.clone().is_finite().bool_not().any().bool_or(stop_initial.clone().is_finite().bool_not().any())) {
-        return Err("Eq.(9) update gives an infinite stop logit".into());
-    }
-    Ok(CircuitUpdate {initial:initial.reshape([states]),transition,stop,stop_initial})
+    Ok(CircuitUpdate {initial:initial.reshape([states]),transition})
 }
 
 #[cfg(test)]
@@ -345,16 +307,14 @@ mod tests {
     fn close(actual:&[f32],expected:&[f64],tolerance:f64){for (&a,&e) in actual.iter().zip(expected){assert!((a as f64-e).abs()<tolerance,"{a} != {e}");}}
     fn set(states:usize,scale:f32)->FlowSet {
         let values=|n:usize,offset:usize|tensor(&(0..n).map(|i|scale*(1.0+((i+offset)%5) as f32)).collect::<Vec<_>>(),[n]);
-        FlowSet {initial:values(states,0),transition:values(states*states,1).reshape([states,states]),stop:values(states,2),
-            cont:values(states,3),stop_initial:values(2,4)}
+        FlowSet {initial:values(states,0),transition:values(states*states,1).reshape([states,states])}
     }
 
     fn update(positive:f32,negative:f32,documents:usize,targets:usize)->UpdateFlows {
         UpdateFlows {flows:ChainFlows {positive:set(2,positive),negative:set(2,negative)},reach:set(2,2.5*documents as f32),documents,targets}
     }
     fn bits(set:&FlowSet)->Vec<u32> {
-        [set.initial.clone(),set.transition.clone().reshape([set.transition.dims()[0]*set.transition.dims()[1]]),set.stop.clone(),
-            set.cont.clone(),set.stop_initial.clone()].into_iter().flat_map(host).map(f32::to_bits).collect()
+        [set.initial.clone(),set.transition.clone().reshape([set.transition.dims()[0]*set.transition.dims()[1]])].into_iter().flat_map(host).map(f32::to_bits).collect()
     }
 
     /// S2 F.2 Eq.(27): ω′ ∝ ω(ωρ + αF⁺)/(ωρ + αF⁻) with T = 1/ρ, ρ the row sum of the reach.
@@ -395,14 +355,14 @@ mod tests {
         w.into_iter().map(|x|x-total).collect()
     }
 
-    /// S2 F.2: "unreachable nodes are also left unchanged". A transition row and a stop row whose
+    /// S2 F.2: "unreachable nodes are also left unchanged". Transition rows whose
     /// reach is 0 in f32 keep their weights bit for bit, whatever their flows.
     #[test]
     fn eq27_leaves_an_unreachable_row_unchanged_cpu(){
         let unreachable=tensor(&[f32::NEG_INFINITY],[1,1]);
         let transition=tensor(&[0.2f32.ln(),0.3f32.ln(),0.5f32.ln()],[1,3]);
-        let stop=stop_rows(tensor(&[0.3],[1]));
-        for (weights,plus,minus) in [(transition,flow(&[0.5,0.0,0.0]),flow(&[0.0,0.3,0.0])),(stop,flow(&[0.0,0.4]),flow(&[0.6,0.2]))] {
+        let binary=tensor(&[0.3f32.ln(),0.7f32.ln()],[1,2]);
+        for (weights,plus,minus) in [(transition,flow(&[0.5,0.0,0.0]),flow(&[0.0,0.3,0.0])),(binary,flow(&[0.0,0.4]),flow(&[0.6,0.2]))] {
             let actual=update_rows(weights.clone(),plus,minus,unreachable.clone(),ALPHA).unwrap();
             assert_eq!(host(actual).iter().map(|x|x.to_bits()).collect::<Vec<_>>(),host(weights).iter().map(|x|x.to_bits()).collect::<Vec<_>>());
         }
@@ -429,20 +389,6 @@ mod tests {
         assert_eq!((w[1],w[2]),(least_log_weight(),-500.0));
     }
 
-    /// The same for a stop row (log s, log(1 − s)): over 200 steps the logit stays finite and ends at
-    /// ln 2⁻¹⁴⁹ − ln(1 − 2⁻¹⁴⁹) = ln 2⁻¹⁴⁹ in f32.
-    #[test]
-    fn two_hundred_steps_of_one_flow_sign_keep_a_stop_logit_finite_cpu(){
-        let reach=tensor(&[(1e-30f64).ln() as f32],[1,1]);
-        let mut logit=tensor(&[0.3f32],[1]);
-        for step in 0..200 {
-            logit=stop_logit(update_rows(stop_rows(logit),flow(&[0.0,0.4]),flow(&[0.6,0.2]),reach.clone(),ALPHA).unwrap());
-            let value=host(logit.clone())[0];
-            assert!(value.is_finite(),"step {step}: {value}");
-        }
-        close(&host(logit),&[f64::from(least_log_weight())],1e-3);
-    }
-
     /// T12 (Eq.(9) part): at T = 0 the bias-corrected momentum flow is the step's own flow; at
     /// T = 1 it is the (1 − β)-weighted mean, corrected by 1 − β². T counts Eq.(9) steps.
     #[test]
@@ -452,7 +398,7 @@ mod tests {
         let (momentum,taken)=momentum.accumulate(&first,1);
         let corrected=taken.step.expect("a step at the threshold").flows;
         close(&host(corrected.positive.transition.clone()),&host(first.flows.positive.transition.clone()).iter().map(|&x|x as f64).collect::<Vec<_>>(),1e-6);
-        close(&host(corrected.negative.stop_initial.clone()),&host(first.flows.negative.stop_initial.clone()).iter().map(|&x|x as f64).collect::<Vec<_>>(),1e-6);
+        close(&host(corrected.negative.initial.clone()),&host(first.flows.negative.initial.clone()).iter().map(|&x|x as f64).collect::<Vec<_>>(),1e-6);
         let second=update(3.0,1.0,1,1);
         let (momentum,taken)=momentum.accumulate(&second,1);
         assert_eq!(momentum.steps(),2);
@@ -475,9 +421,9 @@ mod tests {
         assert_eq!((taken.targets,taken.pending_targets,after.steps()),(5,11,1));
         let step=taken.step.expect("a step at the threshold");
         let average=|a:Tensor<1>,b:Tensor<1>|host(a+b).iter().map(|&x|f64::from(x)/5.0).collect::<Vec<_>>();
-        close(&host(step.flows.positive.stop.clone()),&average(first.flows.positive.stop.clone(),second.flows.positive.stop.clone()),1e-6);
+        close(&host(step.flows.positive.initial.clone()),&average(first.flows.positive.initial.clone(),second.flows.positive.initial.clone()),1e-6);
         close(&host(step.flows.negative.initial.clone()),&average(first.flows.negative.initial.clone(),second.flows.negative.initial.clone()),1e-6);
-        close(&host(step.reach.cont.clone()),&average(first.reach.cont.clone(),second.reach.cont.clone()),1e-6);
+        close(&host(step.reach.initial.clone()),&average(first.reach.initial.clone(),second.reach.initial.clone()),1e-6);
         assert_eq!(host(after.pending.counts.val()),vec![0.0,0.0]);
         assert!(host(after.pending.reach.transition.val()).iter().all(|&x|x==0.0));
         let directory=std::env::temp_dir().join(format!("dre-circuit-momentum-{}",std::process::id()));
@@ -512,11 +458,11 @@ mod tests {
     }
 
     /// Rows stay normalised (Prop. 3.1 (i)); scaling the documents scales both ΣF and Σρ, so the
-    /// per-sequence step is unchanged; stop logits stay finite.
+    /// per-sequence step is unchanged.
     #[test]
     fn chain_step_keeps_rows_normalised_and_does_not_grow_with_documents_cpu(){
         let device=Device::ndarray();
-        let circuit=dre_relations::chain_circuit::ChainCircuitConfig::new(2).with_states(4).with_gate_groups(2).init(2.0,&device);
+        let circuit=dre_relations::chain_circuit::ChainCircuitConfig::new(2).with_states(4).with_gate_groups(2).init(&device);
         let step=|documents:usize|{
             let scale=documents as f32;
             let update=UpdateFlows {flows:ChainFlows {positive:set(4,scale),negative:set(4,1.5*scale)},reach:set(4,2.0*scale),
@@ -528,8 +474,7 @@ mod tests {
         for row in host(one.transition.clone().exp()).chunks(4) {close(&[row.iter().sum()],&[1.0],1e-5);}
         close(&[host(one.initial.clone().exp()).iter().sum()],&[1.0],1e-5);
         close(&host(many.transition),&host(one.transition).iter().map(|&x|x as f64).collect::<Vec<_>>(),1e-5);
-        close(&host(many.stop),&host(one.stop.clone()).iter().map(|&x|x as f64).collect::<Vec<_>>(),1e-5);
-        assert!(host(one.stop).iter().all(|x|x.is_finite()));
+        close(&host(many.initial),&host(one.initial).iter().map(|&x|x as f64).collect::<Vec<_>>(),1e-5);
     }
 
     #[test]
