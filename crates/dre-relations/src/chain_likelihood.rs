@@ -32,6 +32,7 @@ struct Term { evidence: Vec<ChainEvidence>, condition: Vec<ChainEvidence>, sign:
 pub(crate) struct Likelihood {
     documents: Vec<ChainDocument>,
     counts: Vec<usize>,
+    ends: Vec<crate::plan::CanvasEnd>,
     groups: usize,
     rows: usize,
     queries: usize,
@@ -209,7 +210,7 @@ impl ChainCall {
         inputs.extend(perturbations.iter().map(|t| t.clone().into_dispatch()));
         if !flows { inputs.extend((0..2).map(|_| placeholder())); }
         let likelihood = Arc::new(Likelihood {
-            documents: self.documents.clone(), counts: self.counts.clone(), groups: self.groups, rows: self.rows,
+            documents: self.documents.clone(), counts: self.counts.clone(), ends: self.ends.clone(), groups: self.groups, rows: self.rows,
             queries: self.queries, temperature: self.temperature, virtual_evidence: self.virtual_evidence.is_some(),
             terms, masked, flows,
         });
@@ -289,7 +290,7 @@ fn rebuild<B: Backend>(inputs: Vec<FloatTensor<B>>, likelihood: &Likelihood) -> 
     let virtual_evidence = likelihood.virtual_evidence.then(|| VirtualEvidence {
         values: std::array::from_fn(|_| take::<B, 3>(&mut inputs)), end: take(&mut inputs) });
     ChainCall {
-        documents: likelihood.documents.clone(), counts: likelihood.counts.clone(), potentials, tables, gates, stop_gates,
+        documents: likelihood.documents.clone(), counts: likelihood.counts.clone(), ends: likelihood.ends.clone(), potentials, tables, gates, stop_gates,
         initial_gates, stop_initial_gate, virtual_evidence, log_initial, log_transition, stop, stop_initial,
         groups: likelihood.groups, rows: likelihood.rows, queries: likelihood.queries, temperature: likelihood.temperature,
         byte_sums: None,

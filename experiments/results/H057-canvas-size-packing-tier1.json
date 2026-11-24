@@ -1,0 +1,1448 @@
+{
+ "kind": "h057_tier1_packing_cost_model",
+ "fitted_microbatches": 23,
+ "held_out_microbatches": 19,
+ "models": {
+  "review": {
+   "coefficients_seconds": {
+    "fixed_per_call": -1.7539,
+    "per_block": 0.9658
+   },
+   "residual_rms_seconds": 18.74,
+   "leave_one_out_rms_seconds": 19.92,
+   "held_out_replay2_pinned_rms_seconds": 14.53,
+   "held_out_mean_residual_seconds": 5.41,
+   "per_microbatch": [
+    {
+     "run": "replay4-pinned",
+     "update": 8041,
+     "microbatch": 0,
+     "calls": "0e+26p@40",
+     "measured": 62.9,
+     "fitted": 36.9,
+     "residual": 26
+    },
+    {
+     "run": "replay4-pinned",
+     "update": 8041,
+     "microbatch": 1,
+     "calls": "0e+24p@40",
+     "measured": 45.9,
+     "fitted": 36.9,
+     "residual": 9
+    },
+    {
+     "run": "replay4-pinned",
+     "update": 8041,
+     "microbatch": 2,
+     "calls": "0e+20p@40",
+     "measured": 48.3,
+     "fitted": 36.9,
+     "residual": 11.4
+    },
+    {
+     "run": "replay4-pinned",
+     "update": 8041,
+     "microbatch": 3,
+     "calls": "0e+5p@40",
+     "measured": 33.1,
+     "fitted": 36.9,
+     "residual": -3.8
+    },
+    {
+     "run": "replay4-pinned",
+     "update": 8041,
+     "microbatch": 4,
+     "calls": "0e+16p@40",
+     "measured": 39.1,
+     "fitted": 36.9,
+     "residual": 2.2
+    },
+    {
+     "run": "replay4-grouped",
+     "update": 8041,
+     "microbatch": 0,
+     "calls": "0e+4p@8 0e+3p@11 0e+2p@30 0e+17p@40",
+     "measured": 108.5,
+     "fitted": 78.9,
+     "residual": 29.5
+    },
+    {
+     "run": "replay4-grouped",
+     "update": 8041,
+     "microbatch": 1,
+     "calls": "0e+1p@4 0e+11p@8 0e+2p@13 0e+1p@29 0e+9p@40",
+     "measured": 68.1,
+     "fitted": 82,
+     "residual": -14
+    },
+    {
+     "run": "replay4-grouped",
+     "update": 8041,
+     "microbatch": 2,
+     "calls": "0e+6p@8 0e+2p@12 0e+3p@32 0e+9p@40",
+     "measured": 80,
+     "fitted": 81.8,
+     "residual": -1.9
+    },
+    {
+     "run": "replay4-grouped",
+     "update": 8041,
+     "microbatch": 3,
+     "calls": "0e+1p@8 0e+2p@18 0e+2p@40",
+     "measured": 36.7,
+     "fitted": 58.5,
+     "residual": -21.8
+    },
+    {
+     "run": "replay4-grouped",
+     "update": 8041,
+     "microbatch": 4,
+     "calls": "0e+1p@1 0e+1p@2 0e+1p@3 0e+4p@8 0e+1p@14 0e+1p@23 0e+7p@40",
+     "measured": 68.8,
+     "fitted": 75.6,
+     "residual": -6.8
+    },
+    {
+     "run": "replay5-one-call",
+     "update": 8041,
+     "microbatch": 0,
+     "calls": "0e+26p@40",
+     "measured": 69.2,
+     "fitted": 36.9,
+     "residual": 32.4
+    },
+    {
+     "run": "replay5-one-call",
+     "update": 8041,
+     "microbatch": 1,
+     "calls": "0e+24p@40",
+     "measured": 54.2,
+     "fitted": 36.9,
+     "residual": 17.3
+    },
+    {
+     "run": "replay5-one-call",
+     "update": 8041,
+     "microbatch": 2,
+     "calls": "0e+20p@40",
+     "measured": 46.1,
+     "fitted": 36.9,
+     "residual": 9.2
+    },
+    {
+     "run": "replay5-one-call",
+     "update": 8041,
+     "microbatch": 3,
+     "calls": "0e+5p@40",
+     "measured": 30.6,
+     "fitted": 36.9,
+     "residual": -6.3
+    },
+    {
+     "run": "replay5-one-call",
+     "update": 8041,
+     "microbatch": 4,
+     "calls": "0e+16p@40",
+     "measured": 45.8,
+     "fitted": 36.9,
+     "residual": 8.9
+    },
+    {
+     "run": "replay6-pinned",
+     "update": 8065,
+     "microbatch": 0,
+     "calls": "5e+11p@40",
+     "measured": 62.2,
+     "fitted": 36.9,
+     "residual": 25.4
+    },
+    {
+     "run": "replay6-pinned",
+     "update": 8065,
+     "microbatch": 1,
+     "calls": "1e+0p@40",
+     "measured": 9.1,
+     "fitted": 36.9,
+     "residual": -27.8
+    },
+    {
+     "run": "replay6-pinned",
+     "update": 8066,
+     "microbatch": 0,
+     "calls": "4e+3p@80",
+     "measured": 49.1,
+     "fitted": 75.5,
+     "residual": -26.4
+    },
+    {
+     "run": "replay6-pinned",
+     "update": 8066,
+     "microbatch": 1,
+     "calls": "10e+0p@40",
+     "measured": 29.5,
+     "fitted": 36.9,
+     "residual": -7.4
+    },
+    {
+     "run": "replay6-one-call",
+     "update": 8065,
+     "microbatch": 0,
+     "calls": "5e+11p@40",
+     "measured": 61.9,
+     "fitted": 36.9,
+     "residual": 25
+    },
+    {
+     "run": "replay6-one-call",
+     "update": 8065,
+     "microbatch": 1,
+     "calls": "1e+0p@1",
+     "measured": 0.6,
+     "fitted": -0.8,
+     "residual": 1.4
+    },
+    {
+     "run": "replay6-one-call",
+     "update": 8066,
+     "microbatch": 0,
+     "calls": "4e+3p@79.1",
+     "measured": 51.6,
+     "fitted": 74.6,
+     "residual": -23
+    },
+    {
+     "run": "replay6-one-call",
+     "update": 8066,
+     "microbatch": 1,
+     "calls": "10e+0p@12",
+     "measured": 8.5,
+     "fitted": 9.8,
+     "residual": -1.4
+    }
+   ]
+  },
+  "rate": {
+   "coefficients_seconds": {
+    "per_block": 0.3348,
+    "per_block_if_partial_present": 0.2415,
+    "per_block_per_exhaustive_document": 0.0275,
+    "per_block_per_partial_document": 0.0385
+   },
+   "residual_rms_seconds": 10.81,
+   "leave_one_out_rms_seconds": 12.37,
+   "held_out_replay2_pinned_rms_seconds": 11.93,
+   "held_out_mean_residual_seconds": -9.99,
+   "per_microbatch": [
+    {
+     "run": "replay4-pinned",
+     "update": 8041,
+     "microbatch": 0,
+     "calls": "0e+26p@40",
+     "measured": 62.9,
+     "fitted": 63.1,
+     "residual": -0.3
+    },
+    {
+     "run": "replay4-pinned",
+     "update": 8041,
+     "microbatch": 1,
+     "calls": "0e+24p@40",
+     "measured": 45.9,
+     "fitted": 60,
+     "residual": -14.1
+    },
+    {
+     "run": "replay4-pinned",
+     "update": 8041,
+     "microbatch": 2,
+     "calls": "0e+20p@40",
+     "measured": 48.3,
+     "fitted": 53.9,
+     "residual": -5.6
+    },
+    {
+     "run": "replay4-pinned",
+     "update": 8041,
+     "microbatch": 3,
+     "calls": "0e+5p@40",
+     "measured": 33.1,
+     "fitted": 30.8,
+     "residual": 2.4
+    },
+    {
+     "run": "replay4-pinned",
+     "update": 8041,
+     "microbatch": 4,
+     "calls": "0e+16p@40",
+     "measured": 39.1,
+     "fitted": 47.7,
+     "residual": -8.6
+    },
+    {
+     "run": "replay4-grouped",
+     "update": 8041,
+     "microbatch": 0,
+     "calls": "0e+4p@8 0e+3p@11 0e+2p@30 0e+17p@40",
+     "measured": 108.5,
+     "fitted": 82.3,
+     "residual": 26.2
+    },
+    {
+     "run": "replay4-grouped",
+     "update": 8041,
+     "microbatch": 1,
+     "calls": "0e+1p@4 0e+11p@8 0e+2p@13 0e+1p@29 0e+9p@40",
+     "measured": 68.1,
+     "fitted": 73.7,
+     "residual": -5.6
+    },
+    {
+     "run": "replay4-grouped",
+     "update": 8041,
+     "microbatch": 2,
+     "calls": "0e+6p@8 0e+2p@12 0e+3p@32 0e+9p@40",
+     "measured": 80,
+     "fitted": 73.4,
+     "residual": 6.6
+    },
+    {
+     "run": "replay4-grouped",
+     "update": 8041,
+     "microbatch": 3,
+     "calls": "0e+1p@8 0e+2p@18 0e+2p@40",
+     "measured": 36.7,
+     "fitted": 42.8,
+     "residual": -6.1
+    },
+    {
+     "run": "replay4-grouped",
+     "update": 8041,
+     "microbatch": 4,
+     "calls": "0e+1p@1 0e+1p@2 0e+1p@3 0e+4p@8 0e+1p@14 0e+1p@23 0e+7p@40",
+     "measured": 68.8,
+     "fitted": 66.1,
+     "residual": 2.7
+    },
+    {
+     "run": "replay5-one-call",
+     "update": 8041,
+     "microbatch": 0,
+     "calls": "0e+26p@40",
+     "measured": 69.2,
+     "fitted": 63.1,
+     "residual": 6.1
+    },
+    {
+     "run": "replay5-one-call",
+     "update": 8041,
+     "microbatch": 1,
+     "calls": "0e+24p@40",
+     "measured": 54.2,
+     "fitted": 60,
+     "residual": -5.9
+    },
+    {
+     "run": "replay5-one-call",
+     "update": 8041,
+     "microbatch": 2,
+     "calls": "0e+20p@40",
+     "measured": 46.1,
+     "fitted": 53.9,
+     "residual": -7.7
+    },
+    {
+     "run": "replay5-one-call",
+     "update": 8041,
+     "microbatch": 3,
+     "calls": "0e+5p@40",
+     "measured": 30.6,
+     "fitted": 30.8,
+     "residual": -0.2
+    },
+    {
+     "run": "replay5-one-call",
+     "update": 8041,
+     "microbatch": 4,
+     "calls": "0e+16p@40",
+     "measured": 45.8,
+     "fitted": 47.7,
+     "residual": -1.9
+    },
+    {
+     "run": "replay6-pinned",
+     "update": 8065,
+     "microbatch": 0,
+     "calls": "5e+11p@40",
+     "measured": 62.2,
+     "fitted": 45.5,
+     "residual": 16.7
+    },
+    {
+     "run": "replay6-pinned",
+     "update": 8065,
+     "microbatch": 1,
+     "calls": "1e+0p@40",
+     "measured": 9.1,
+     "fitted": 14.5,
+     "residual": -5.4
+    },
+    {
+     "run": "replay6-pinned",
+     "update": 8066,
+     "microbatch": 0,
+     "calls": "4e+3p@80",
+     "measured": 49.1,
+     "fitted": 64.2,
+     "residual": -15
+    },
+    {
+     "run": "replay6-pinned",
+     "update": 8066,
+     "microbatch": 1,
+     "calls": "10e+0p@40",
+     "measured": 29.5,
+     "fitted": 24.4,
+     "residual": 5.1
+    },
+    {
+     "run": "replay6-one-call",
+     "update": 8065,
+     "microbatch": 0,
+     "calls": "5e+11p@40",
+     "measured": 61.9,
+     "fitted": 45.5,
+     "residual": 16.3
+    },
+    {
+     "run": "replay6-one-call",
+     "update": 8065,
+     "microbatch": 1,
+     "calls": "1e+0p@1",
+     "measured": 0.6,
+     "fitted": 0.4,
+     "residual": 0.3
+    },
+    {
+     "run": "replay6-one-call",
+     "update": 8066,
+     "microbatch": 0,
+     "calls": "4e+3p@79.1",
+     "measured": 51.6,
+     "fitted": 63.4,
+     "residual": -11.8
+    },
+    {
+     "run": "replay6-one-call",
+     "update": 8066,
+     "microbatch": 1,
+     "calls": "10e+0p@12",
+     "measured": 8.5,
+     "fitted": 7.3,
+     "residual": 1.1
+    }
+   ]
+  }
+ },
+ "prediction_model": "rate",
+ "prediction": {
+  "model": "rate",
+  "error_per_microbatch_seconds": 12.37,
+  "singular_bootstrap_refits_redrawn": 30,
+  "rule": "saving = model(today's membership) - model(packing); interval: 2,000 bootstrap refits over the fitted microbatches pricing the same packings; today_absolute_error_seconds = leave-one-out error per microbatch x sqrt(microbatches)",
+  "per_update": [
+   {
+    "update": 8017,
+    "microbatches": 2,
+    "documents": 36,
+    "negatives_held": 0,
+    "exhaustive": 36,
+    "longest_canvas_per_microbatch_today": [
+     9,
+     6
+    ],
+    "measured": {
+     "pinned_microbatch_seconds": 128.9,
+     "pinned_canvas_pass_seconds": 46.3,
+     "one_call_microbatch_seconds": null,
+     "one_call_canvas_pass_seconds": null
+    },
+    "today_absolute_error_seconds": 17.5,
+    "savings": {
+     "one_call_sorted": {
+      "predicted_update_seconds_today": 96.3,
+      "predicted_update_seconds": 95.2,
+      "saving_seconds": 1.1,
+      "saving_share": 0.011,
+      "saving_ci95_seconds": [
+       -2.5,
+       5.9
+      ]
+     },
+     "one_call_sorted_descending_unregistered": {
+      "predicted_update_seconds_today": 96.3,
+      "predicted_update_seconds": 94.9,
+      "saving_seconds": 1.3,
+      "saving_share": 0.014,
+      "saving_ci95_seconds": [
+       0.3,
+       2.7
+      ]
+     },
+     "one_call_oracle": {
+      "predicted_update_seconds_today": 96.3,
+      "predicted_update_seconds": 95.2,
+      "saving_seconds": 1.1,
+      "saving_share": 0.011,
+      "saving_ci95_seconds": [
+       -2.5,
+       5.9
+      ]
+     },
+     "one_call_oracle_descending_unregistered": {
+      "predicted_update_seconds_today": 96.3,
+      "predicted_update_seconds": 94.9,
+      "saving_seconds": 1.3,
+      "saving_share": 0.014,
+      "saving_ci95_seconds": [
+       0.3,
+       2.7
+      ]
+     },
+     "pinned_sorted": {
+      "predicted_update_seconds_today": 149,
+      "predicted_update_seconds": 149,
+      "saving_seconds": 0,
+      "saving_share": 0,
+      "saving_ci95_seconds": [
+       0,
+       0
+      ]
+     },
+     "pinned_sorted_descending_unregistered": {
+      "predicted_update_seconds_today": 149,
+      "predicted_update_seconds": 149,
+      "saving_seconds": 0,
+      "saving_share": 0,
+      "saving_ci95_seconds": [
+       0,
+       0
+      ]
+     },
+     "pinned_oracle": {
+      "predicted_update_seconds_today": 149,
+      "predicted_update_seconds": 149,
+      "saving_seconds": 0,
+      "saving_share": 0,
+      "saving_ci95_seconds": [
+       0,
+       0
+      ]
+     },
+     "pinned_oracle_descending_unregistered": {
+      "predicted_update_seconds_today": 149,
+      "predicted_update_seconds": 149,
+      "saving_seconds": 0,
+      "saving_share": 0,
+      "saving_ci95_seconds": [
+       0,
+       0
+      ]
+     }
+    }
+   },
+   {
+    "update": 8018,
+    "microbatches": 5,
+    "documents": 88,
+    "negatives_held": 37,
+    "exhaustive": 0,
+    "longest_canvas_per_microbatch_today": [
+     40,
+     40,
+     40,
+     40,
+     40
+    ],
+    "measured": {
+     "pinned_microbatch_seconds": 330.1,
+     "pinned_canvas_pass_seconds": 209.5,
+     "one_call_microbatch_seconds": null,
+     "one_call_canvas_pass_seconds": null
+    },
+    "today_absolute_error_seconds": 27.7,
+    "savings": {
+     "one_call_sorted": {
+      "predicted_update_seconds_today": 371.5,
+      "predicted_update_seconds": 369.9,
+      "saving_seconds": 1.6,
+      "saving_share": 0.004,
+      "saving_ci95_seconds": [
+       1.4,
+       1.8
+      ]
+     },
+     "one_call_sorted_descending_unregistered": {
+      "predicted_update_seconds_today": 371.5,
+      "predicted_update_seconds": 355,
+      "saving_seconds": 16.5,
+      "saving_share": 0.044,
+      "saving_ci95_seconds": [
+       14.5,
+       18.6
+      ]
+     },
+     "one_call_oracle": {
+      "predicted_update_seconds_today": 371.5,
+      "predicted_update_seconds": 317.9,
+      "saving_seconds": 53.5,
+      "saving_share": 0.144,
+      "saving_ci95_seconds": [
+       47.4,
+       61.1
+      ]
+     },
+     "one_call_oracle_descending_unregistered": {
+      "predicted_update_seconds_today": 371.5,
+      "predicted_update_seconds": 261.1,
+      "saving_seconds": 110.3,
+      "saving_share": 0.297,
+      "saving_ci95_seconds": [
+       100,
+       122.3
+      ]
+     },
+     "pinned_sorted": {
+      "predicted_update_seconds_today": 371.5,
+      "predicted_update_seconds": 371.5,
+      "saving_seconds": 0,
+      "saving_share": 0,
+      "saving_ci95_seconds": [
+       0,
+       0
+      ]
+     },
+     "pinned_sorted_descending_unregistered": {
+      "predicted_update_seconds_today": 371.5,
+      "predicted_update_seconds": 371.5,
+      "saving_seconds": 0,
+      "saving_share": 0,
+      "saving_ci95_seconds": [
+       0,
+       0
+      ]
+     },
+     "pinned_oracle": {
+      "predicted_update_seconds_today": 371.5,
+      "predicted_update_seconds": 371.5,
+      "saving_seconds": 0,
+      "saving_share": 0,
+      "saving_ci95_seconds": [
+       0,
+       0
+      ]
+     },
+     "pinned_oracle_descending_unregistered": {
+      "predicted_update_seconds_today": 371.5,
+      "predicted_update_seconds": 371.5,
+      "saving_seconds": 0,
+      "saving_share": 0,
+      "saving_ci95_seconds": [
+       0,
+       0
+      ]
+     }
+    }
+   },
+   {
+    "update": 8019,
+    "microbatches": 3,
+    "documents": 52,
+    "negatives_held": 8,
+    "exhaustive": 0,
+    "longest_canvas_per_microbatch_today": [
+     40,
+     40,
+     40
+    ],
+    "measured": {
+     "pinned_microbatch_seconds": 202,
+     "pinned_canvas_pass_seconds": 128.8,
+     "one_call_microbatch_seconds": null,
+     "one_call_canvas_pass_seconds": null
+    },
+    "today_absolute_error_seconds": 21.4,
+    "savings": {
+     "one_call_sorted": {
+      "predicted_update_seconds_today": 222.5,
+      "predicted_update_seconds": 221.2,
+      "saving_seconds": 1.3,
+      "saving_share": 0.006,
+      "saving_ci95_seconds": [
+       1.2,
+       1.5
+      ]
+     },
+     "one_call_sorted_descending_unregistered": {
+      "predicted_update_seconds_today": 222.5,
+      "predicted_update_seconds": 211.8,
+      "saving_seconds": 10.6,
+      "saving_share": 0.048,
+      "saving_ci95_seconds": [
+       9.2,
+       12.4
+      ]
+     },
+     "one_call_oracle": {
+      "predicted_update_seconds_today": 222.5,
+      "predicted_update_seconds": 177.5,
+      "saving_seconds": 45,
+      "saving_share": 0.202,
+      "saving_ci95_seconds": [
+       40,
+       51.3
+      ]
+     },
+     "one_call_oracle_descending_unregistered": {
+      "predicted_update_seconds_today": 222.5,
+      "predicted_update_seconds": 152.7,
+      "saving_seconds": 69.8,
+      "saving_share": 0.314,
+      "saving_ci95_seconds": [
+       63.2,
+       77.4
+      ]
+     },
+     "pinned_sorted": {
+      "predicted_update_seconds_today": 222.5,
+      "predicted_update_seconds": 222.5,
+      "saving_seconds": 0,
+      "saving_share": 0,
+      "saving_ci95_seconds": [
+       0,
+       0
+      ]
+     },
+     "pinned_sorted_descending_unregistered": {
+      "predicted_update_seconds_today": 222.5,
+      "predicted_update_seconds": 222.5,
+      "saving_seconds": 0,
+      "saving_share": 0,
+      "saving_ci95_seconds": [
+       0,
+       0
+      ]
+     },
+     "pinned_oracle": {
+      "predicted_update_seconds_today": 222.5,
+      "predicted_update_seconds": 222.5,
+      "saving_seconds": 0,
+      "saving_share": 0,
+      "saving_ci95_seconds": [
+       0,
+       0
+      ]
+     },
+     "pinned_oracle_descending_unregistered": {
+      "predicted_update_seconds_today": 222.5,
+      "predicted_update_seconds": 222.5,
+      "saving_seconds": 0,
+      "saving_share": 0,
+      "saving_ci95_seconds": [
+       0,
+       0
+      ]
+     }
+    }
+   },
+   {
+    "update": 8020,
+    "microbatches": 2,
+    "documents": 19,
+    "negatives_held": 0,
+    "exhaustive": 14,
+    "longest_canvas_per_microbatch_today": [
+     40,
+     8
+    ],
+    "measured": {
+     "pinned_microbatch_seconds": 117.5,
+     "pinned_canvas_pass_seconds": 61.5,
+     "one_call_microbatch_seconds": null,
+     "one_call_canvas_pass_seconds": null
+    },
+    "today_absolute_error_seconds": 17.5,
+    "savings": {
+     "one_call_sorted": {
+      "predicted_update_seconds_today": 102.2,
+      "predicted_update_seconds": 103,
+      "saving_seconds": -0.8,
+      "saving_share": -0.008,
+      "saving_ci95_seconds": [
+       -6,
+       3.5
+      ]
+     },
+     "one_call_sorted_descending_unregistered": {
+      "predicted_update_seconds_today": 102.2,
+      "predicted_update_seconds": 100.5,
+      "saving_seconds": 1.7,
+      "saving_share": 0.016,
+      "saving_ci95_seconds": [
+       0.1,
+       3.7
+      ]
+     },
+     "one_call_oracle": {
+      "predicted_update_seconds_today": 102.2,
+      "predicted_update_seconds": 93.7,
+      "saving_seconds": 8.5,
+      "saving_share": 0.083,
+      "saving_ci95_seconds": [
+       -7.1,
+       27.6
+      ]
+     },
+     "one_call_oracle_descending_unregistered": {
+      "predicted_update_seconds_today": 102.2,
+      "predicted_update_seconds": 100.5,
+      "saving_seconds": 1.7,
+      "saving_share": 0.016,
+      "saving_ci95_seconds": [
+       0.1,
+       3.7
+      ]
+     },
+     "pinned_sorted": {
+      "predicted_update_seconds_today": 115.5,
+      "predicted_update_seconds": 125.2,
+      "saving_seconds": -9.7,
+      "saving_share": -0.084,
+      "saving_ci95_seconds": [
+       -38.7,
+       13.5
+      ]
+     },
+     "pinned_sorted_descending_unregistered": {
+      "predicted_update_seconds_today": 115.5,
+      "predicted_update_seconds": 115.5,
+      "saving_seconds": 0,
+      "saving_share": 0,
+      "saving_ci95_seconds": [
+       0,
+       0
+      ]
+     },
+     "pinned_oracle": {
+      "predicted_update_seconds_today": 115.5,
+      "predicted_update_seconds": 125.2,
+      "saving_seconds": -9.7,
+      "saving_share": -0.084,
+      "saving_ci95_seconds": [
+       -38.7,
+       13.5
+      ]
+     },
+     "pinned_oracle_descending_unregistered": {
+      "predicted_update_seconds_today": 115.5,
+      "predicted_update_seconds": 115.5,
+      "saving_seconds": 0,
+      "saving_share": 0,
+      "saving_ci95_seconds": [
+       0,
+       0
+      ]
+     }
+    }
+   },
+   {
+    "update": 8021,
+    "microbatches": 1,
+    "documents": 16,
+    "negatives_held": 0,
+    "exhaustive": 9,
+    "longest_canvas_per_microbatch_today": [
+     18
+    ],
+    "measured": {
+     "pinned_microbatch_seconds": 64.9,
+     "pinned_canvas_pass_seconds": 24.9,
+     "one_call_microbatch_seconds": null,
+     "one_call_canvas_pass_seconds": null
+    },
+    "today_absolute_error_seconds": 12.4,
+    "savings": {
+     "one_call_sorted": {
+      "predicted_update_seconds_today": 59.7,
+      "predicted_update_seconds": 59.7,
+      "saving_seconds": 0,
+      "saving_share": 0,
+      "saving_ci95_seconds": [
+       0,
+       0
+      ]
+     },
+     "one_call_sorted_descending_unregistered": {
+      "predicted_update_seconds_today": 59.7,
+      "predicted_update_seconds": 59.7,
+      "saving_seconds": 0,
+      "saving_share": 0,
+      "saving_ci95_seconds": [
+       0,
+       0
+      ]
+     },
+     "one_call_oracle": {
+      "predicted_update_seconds_today": 59.7,
+      "predicted_update_seconds": 59.7,
+      "saving_seconds": 0,
+      "saving_share": 0,
+      "saving_ci95_seconds": [
+       0,
+       0
+      ]
+     },
+     "one_call_oracle_descending_unregistered": {
+      "predicted_update_seconds_today": 59.7,
+      "predicted_update_seconds": 59.7,
+      "saving_seconds": 0,
+      "saving_share": 0,
+      "saving_ci95_seconds": [
+       0,
+       0
+      ]
+     },
+     "pinned_sorted": {
+      "predicted_update_seconds_today": 83.7,
+      "predicted_update_seconds": 83.7,
+      "saving_seconds": 0,
+      "saving_share": 0,
+      "saving_ci95_seconds": [
+       0,
+       0
+      ]
+     },
+     "pinned_sorted_descending_unregistered": {
+      "predicted_update_seconds_today": 83.7,
+      "predicted_update_seconds": 83.7,
+      "saving_seconds": 0,
+      "saving_share": 0,
+      "saving_ci95_seconds": [
+       0,
+       0
+      ]
+     },
+     "pinned_oracle": {
+      "predicted_update_seconds_today": 83.7,
+      "predicted_update_seconds": 83.7,
+      "saving_seconds": 0,
+      "saving_share": 0,
+      "saving_ci95_seconds": [
+       0,
+       0
+      ]
+     },
+     "pinned_oracle_descending_unregistered": {
+      "predicted_update_seconds_today": 83.7,
+      "predicted_update_seconds": 83.7,
+      "saving_seconds": 0,
+      "saving_share": 0,
+      "saving_ci95_seconds": [
+       0,
+       0
+      ]
+     }
+    }
+   },
+   {
+    "update": 8022,
+    "microbatches": 6,
+    "documents": 185,
+    "negatives_held": 97,
+    "exhaustive": 0,
+    "longest_canvas_per_microbatch_today": [
+     40,
+     40,
+     40,
+     40,
+     40,
+     40
+    ],
+    "measured": {
+     "pinned_microbatch_seconds": 509.5,
+     "pinned_canvas_pass_seconds": 332.5,
+     "one_call_microbatch_seconds": null,
+     "one_call_canvas_pass_seconds": null
+    },
+    "today_absolute_error_seconds": 30.3,
+    "savings": {
+     "one_call_sorted": {
+      "predicted_update_seconds_today": 600.4,
+      "predicted_update_seconds": 599.8,
+      "saving_seconds": 0.5,
+      "saving_share": 0.001,
+      "saving_ci95_seconds": [
+       0.5,
+       0.6
+      ]
+     },
+     "one_call_sorted_descending_unregistered": {
+      "predicted_update_seconds_today": 600.4,
+      "predicted_update_seconds": 599.4,
+      "saving_seconds": 1,
+      "saving_share": 0.002,
+      "saving_ci95_seconds": [
+       0.9,
+       1.1
+      ]
+     },
+     "one_call_oracle": {
+      "predicted_update_seconds_today": 600.4,
+      "predicted_update_seconds": 486.4,
+      "saving_seconds": 114,
+      "saving_share": 0.19,
+      "saving_ci95_seconds": [
+       98.4,
+       132.2
+      ]
+     },
+     "one_call_oracle_descending_unregistered": {
+      "predicted_update_seconds_today": 600.4,
+      "predicted_update_seconds": 490.4,
+      "saving_seconds": 110,
+      "saving_share": 0.183,
+      "saving_ci95_seconds": [
+       96.1,
+       126.6
+      ]
+     },
+     "pinned_sorted": {
+      "predicted_update_seconds_today": 600.4,
+      "predicted_update_seconds": 600.4,
+      "saving_seconds": 0,
+      "saving_share": 0,
+      "saving_ci95_seconds": [
+       0,
+       0
+      ]
+     },
+     "pinned_sorted_descending_unregistered": {
+      "predicted_update_seconds_today": 600.4,
+      "predicted_update_seconds": 600.4,
+      "saving_seconds": 0,
+      "saving_share": 0,
+      "saving_ci95_seconds": [
+       0,
+       0
+      ]
+     },
+     "pinned_oracle": {
+      "predicted_update_seconds_today": 600.4,
+      "predicted_update_seconds": 600.4,
+      "saving_seconds": 0,
+      "saving_share": 0,
+      "saving_ci95_seconds": [
+       0,
+       0
+      ]
+     },
+     "pinned_oracle_descending_unregistered": {
+      "predicted_update_seconds_today": 600.4,
+      "predicted_update_seconds": 600.4,
+      "saving_seconds": 0,
+      "saving_share": 0,
+      "saving_ci95_seconds": [
+       0,
+       0
+      ]
+     }
+    }
+   },
+   {
+    "update": 8041,
+    "microbatches": 5,
+    "documents": 91,
+    "negatives_held": 34,
+    "exhaustive": 0,
+    "longest_canvas_per_microbatch_today": [
+     40,
+     40,
+     40,
+     40,
+     40
+    ],
+    "measured": {
+     "pinned_microbatch_seconds": 369.9,
+     "pinned_canvas_pass_seconds": 229.3,
+     "one_call_microbatch_seconds": 406.7,
+     "one_call_canvas_pass_seconds": 245.9
+    },
+    "today_absolute_error_seconds": 27.7,
+    "savings": {
+     "one_call_sorted": {
+      "predicted_update_seconds_today": 416.3,
+      "predicted_update_seconds": 415.9,
+      "saving_seconds": 0.3,
+      "saving_share": 0.001,
+      "saving_ci95_seconds": [
+       0.3,
+       0.4
+      ]
+     },
+     "one_call_sorted_descending_unregistered": {
+      "predicted_update_seconds_today": 416.3,
+      "predicted_update_seconds": 408.7,
+      "saving_seconds": 7.6,
+      "saving_share": 0.018,
+      "saving_ci95_seconds": [
+       6.7,
+       8.7
+      ]
+     },
+     "one_call_oracle": {
+      "predicted_update_seconds_today": 416.3,
+      "predicted_update_seconds": 361.3,
+      "saving_seconds": 55,
+      "saving_share": 0.132,
+      "saving_ci95_seconds": [
+       48.5,
+       62.9
+      ]
+     },
+     "one_call_oracle_descending_unregistered": {
+      "predicted_update_seconds_today": 416.3,
+      "predicted_update_seconds": 320.2,
+      "saving_seconds": 96.1,
+      "saving_share": 0.231,
+      "saving_ci95_seconds": [
+       87,
+       106.4
+      ]
+     },
+     "pinned_sorted": {
+      "predicted_update_seconds_today": 396.1,
+      "predicted_update_seconds": 396.1,
+      "saving_seconds": 0,
+      "saving_share": 0,
+      "saving_ci95_seconds": [
+       0,
+       0
+      ]
+     },
+     "pinned_sorted_descending_unregistered": {
+      "predicted_update_seconds_today": 396.1,
+      "predicted_update_seconds": 396.1,
+      "saving_seconds": 0,
+      "saving_share": 0,
+      "saving_ci95_seconds": [
+       0,
+       0
+      ]
+     },
+     "pinned_oracle": {
+      "predicted_update_seconds_today": 396.1,
+      "predicted_update_seconds": 396.1,
+      "saving_seconds": 0,
+      "saving_share": 0,
+      "saving_ci95_seconds": [
+       0,
+       0
+      ]
+     },
+     "pinned_oracle_descending_unregistered": {
+      "predicted_update_seconds_today": 396.1,
+      "predicted_update_seconds": 396.1,
+      "saving_seconds": 0,
+      "saving_share": 0,
+      "saving_ci95_seconds": [
+       0,
+       0
+      ]
+     }
+    }
+   },
+   {
+    "update": 8065,
+    "microbatches": 2,
+    "documents": 17,
+    "negatives_held": 0,
+    "exhaustive": 6,
+    "longest_canvas_per_microbatch_today": [
+     40,
+     1
+    ],
+    "measured": {
+     "pinned_microbatch_seconds": 149.8,
+     "pinned_canvas_pass_seconds": 71.3,
+     "one_call_microbatch_seconds": 139.4,
+     "one_call_canvas_pass_seconds": 62.5
+    },
+    "today_absolute_error_seconds": 17.5,
+    "savings": {
+     "one_call_sorted": {
+      "predicted_update_seconds_today": 122.8,
+      "predicted_update_seconds": 132.9,
+      "saving_seconds": -10.1,
+      "saving_share": -0.082,
+      "saving_ci95_seconds": [
+       -15.3,
+       -7.9
+      ]
+     },
+     "one_call_sorted_descending_unregistered": {
+      "predicted_update_seconds_today": 122.8,
+      "predicted_update_seconds": 122.8,
+      "saving_seconds": 0,
+      "saving_share": 0,
+      "saving_ci95_seconds": [
+       0,
+       0
+      ]
+     },
+     "one_call_oracle": {
+      "predicted_update_seconds_today": 122.8,
+      "predicted_update_seconds": 139.8,
+      "saving_seconds": -17,
+      "saving_share": -0.139,
+      "saving_ci95_seconds": [
+       -23.5,
+       -12.2
+      ]
+     },
+     "one_call_oracle_descending_unregistered": {
+      "predicted_update_seconds_today": 122.8,
+      "predicted_update_seconds": 122.8,
+      "saving_seconds": 0,
+      "saving_share": 0,
+      "saving_ci95_seconds": [
+       0,
+       0
+      ]
+     },
+     "pinned_sorted": {
+      "predicted_update_seconds_today": 138.5,
+      "predicted_update_seconds": 148.1,
+      "saving_seconds": -9.7,
+      "saving_share": -0.07,
+      "saving_ci95_seconds": [
+       -38.7,
+       13.5
+      ]
+     },
+     "pinned_sorted_descending_unregistered": {
+      "predicted_update_seconds_today": 138.5,
+      "predicted_update_seconds": 138.5,
+      "saving_seconds": 0,
+      "saving_share": 0,
+      "saving_ci95_seconds": [
+       0,
+       0
+      ]
+     },
+     "pinned_oracle": {
+      "predicted_update_seconds_today": 138.5,
+      "predicted_update_seconds": 148.1,
+      "saving_seconds": -9.7,
+      "saving_share": -0.07,
+      "saving_ci95_seconds": [
+       -38.7,
+       13.5
+      ]
+     },
+     "pinned_oracle_descending_unregistered": {
+      "predicted_update_seconds_today": 138.5,
+      "predicted_update_seconds": 138.5,
+      "saving_seconds": 0,
+      "saving_share": 0,
+      "saving_ci95_seconds": [
+       0,
+       0
+      ]
+     }
+    }
+   },
+   {
+    "update": 8066,
+    "microbatches": 2,
+    "documents": 17,
+    "negatives_held": 0,
+    "exhaustive": 14,
+    "longest_canvas_per_microbatch_today": [
+     79.1,
+     12
+    ],
+    "measured": {
+     "pinned_microbatch_seconds": 181.7,
+     "pinned_canvas_pass_seconds": 78.6,
+     "one_call_microbatch_seconds": 162,
+     "one_call_canvas_pass_seconds": 60
+    },
+    "today_absolute_error_seconds": 17.5,
+    "savings": {
+     "one_call_sorted": {
+      "predicted_update_seconds_today": 172.7,
+      "predicted_update_seconds": 169.6,
+      "saving_seconds": 3,
+      "saving_share": 0.018,
+      "saving_ci95_seconds": [
+       0.8,
+       5.4
+      ]
+     },
+     "one_call_sorted_descending_unregistered": {
+      "predicted_update_seconds_today": 172.7,
+      "predicted_update_seconds": 197.7,
+      "saving_seconds": -25,
+      "saving_share": -0.145,
+      "saving_ci95_seconds": [
+       -63.8,
+       -1.5
+      ]
+     },
+     "one_call_oracle": {
+      "predicted_update_seconds_today": 172.7,
+      "predicted_update_seconds": 169.6,
+      "saving_seconds": 3,
+      "saving_share": 0.018,
+      "saving_ci95_seconds": [
+       0.8,
+       5.4
+      ]
+     },
+     "one_call_oracle_descending_unregistered": {
+      "predicted_update_seconds_today": 172.7,
+      "predicted_update_seconds": 197.7,
+      "saving_seconds": -25,
+      "saving_share": -0.145,
+      "saving_ci95_seconds": [
+       -63.8,
+       -1.5
+      ]
+     },
+     "pinned_sorted": {
+      "predicted_update_seconds_today": 191.7,
+      "predicted_update_seconds": 191.7,
+      "saving_seconds": 0,
+      "saving_share": 0,
+      "saving_ci95_seconds": [
+       0,
+       0
+      ]
+     },
+     "pinned_sorted_descending_unregistered": {
+      "predicted_update_seconds_today": 191.7,
+      "predicted_update_seconds": 200.5,
+      "saving_seconds": -8.8,
+      "saving_share": -0.046,
+      "saving_ci95_seconds": [
+       -44.3,
+       18.3
+      ]
+     },
+     "pinned_oracle": {
+      "predicted_update_seconds_today": 191.7,
+      "predicted_update_seconds": 191.7,
+      "saving_seconds": 0,
+      "saving_share": 0,
+      "saving_ci95_seconds": [
+       0,
+       0
+      ]
+     },
+     "pinned_oracle_descending_unregistered": {
+      "predicted_update_seconds_today": 191.7,
+      "predicted_update_seconds": 200.5,
+      "saving_seconds": -8.8,
+      "saving_share": -0.046,
+      "saving_ci95_seconds": [
+       -44.3,
+       18.3
+      ]
+     }
+    }
+   }
+  ],
+  "totals": {
+   "one_call_sorted": {
+    "predicted_update_seconds_today": 2164.2,
+    "predicted_update_seconds": 2167.2,
+    "saving_seconds": -3,
+    "saving_share": -0.001,
+    "saving_ci95_seconds": [
+     -12.6,
+     5.2
+    ]
+   },
+   "one_call_sorted_descending_unregistered": {
+    "predicted_update_seconds_today": 2164.2,
+    "predicted_update_seconds": 2150.5,
+    "saving_seconds": 13.7,
+    "saving_share": 0.006,
+    "saving_ci95_seconds": [
+     -24.8,
+     43
+    ]
+   },
+   "one_call_oracle": {
+    "predicted_update_seconds_today": 2164.2,
+    "predicted_update_seconds": 1901.1,
+    "saving_seconds": 263.1,
+    "saving_share": 0.122,
+    "saving_ci95_seconds": [
+     218.9,
+     305.9
+    ]
+   },
+   "one_call_oracle_descending_unregistered": {
+    "predicted_update_seconds_today": 2164.2,
+    "predicted_update_seconds": 1800,
+    "saving_seconds": 364.2,
+    "saving_share": 0.168,
+    "saving_ci95_seconds": [
+     309.3,
+     417.2
+    ]
+   },
+   "pinned_sorted": {
+    "predicted_update_seconds_today": 2268.9,
+    "predicted_update_seconds": 2288.2,
+    "saving_seconds": -19.3,
+    "saving_share": -0.009,
+    "saving_ci95_seconds": [
+     -77.5,
+     27
+    ]
+   },
+   "pinned_sorted_descending_unregistered": {
+    "predicted_update_seconds_today": 2268.9,
+    "predicted_update_seconds": 2277.6,
+    "saving_seconds": -8.8,
+    "saving_share": -0.004,
+    "saving_ci95_seconds": [
+     -44.3,
+     18.3
+    ]
+   },
+   "pinned_oracle": {
+    "predicted_update_seconds_today": 2268.9,
+    "predicted_update_seconds": 2288.2,
+    "saving_seconds": -19.3,
+    "saving_share": -0.009,
+    "saving_ci95_seconds": [
+     -77.5,
+     27
+    ]
+   },
+   "pinned_oracle_descending_unregistered": {
+    "predicted_update_seconds_today": 2268.9,
+    "predicted_update_seconds": 2277.6,
+    "saving_seconds": -8.8,
+    "saving_share": -0.004,
+    "saving_ci95_seconds": [
+     -44.3,
+     18.3
+    ]
+   }
+  }
+ }
+}

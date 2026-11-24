@@ -2,7 +2,9 @@
 //! enumerate every complete document: two slots, relation ∈ {0, 1}, subject start ∈ {0, 1},
 //! the other endpoints fixed at 0, so 1 + 4 + 16 = 21 documents. The toys' ten chain positions
 //! are decoded in blocks of `TOY_BLOCK` positions (three blocks, edges inside both slots), so the
-//! block form is exercised without a toy longer than S2's 32 positions.
+//! block form is exercised without a toy longer than S2's 32 positions. A trajectory starts on one
+//! block (positions 0–3, slot 0 cut after its object start) and grows to 8 positions, then to the
+//! cap (H054); the tests of one call and of a fixed slot set start on the full canvas (`wide`).
 use super::*;
 use dre_relations::chain_circuit::RELATION;
 
@@ -25,10 +27,21 @@ const TOY_BLOCK:usize=4;
 static THRESHOLD:std::sync::LazyLock<f64>=std::sync::LazyLock::new(||crate::config::GuidanceConfig::new().dependence_threshold);
 fn threshold()->f64 {*THRESHOLD}
 
-fn fresh()->TrajectoryState {
-    let mut state=TrajectoryState::new(SLOTS,BTreeMap::new());
-    state.block=TOY_BLOCK;
+/// A trajectory on the full canvas of `slots` slots in blocks of `block` positions.
+fn wide(slots:usize,block:usize)->TrajectoryState {
+    let mut state=TrajectoryState::new(slots,block,BTreeMap::new());
+    (state.slots,state.end)=(slots,CanvasEnd::Cap);
     state
+}
+
+fn fresh()->TrajectoryState {wide(SLOTS,TOY_BLOCK)}
+
+/// A trajectory on the one-block canvas of the toy, growing as it decodes.
+fn growing()->TrajectoryState {TrajectoryState::new(SLOTS,TOY_BLOCK,BTreeMap::new())}
+
+/// Chain positions on the canvas: the toy's potentials may depend on it (`Toy::widen`).
+fn canvas_positions(state:&TrajectoryState)->usize {
+    match state.end {CanvasEnd::Open{edge}=>edge,CanvasEnd::Cap=>state.cap*CHAIN_FIELDS}
 }
 
 fn documents()->Vec<DocumentSample> {
@@ -51,12 +64,15 @@ fn matches(document:&DocumentSample,condition:&Condition)->bool {
 enum Scoring {Exact,Random,FieldOrder}
 
 /// A toy circuit: weights per document, optionally sharpened by the number of revealed values
-/// (potentials that depend on the revealed set).
-struct Toy {weights:Vec<f64>,sharpen:f64,scoring:Scoring,random:Random,revealed:usize}
+/// (potentials that depend on the revealed set) and by the chain positions on the canvas
+/// (potentials that change when the canvas grows). On a canvas the toy draws a complete document
+/// and the trajectory reads only the canvas's fields: the canvas law is the marginal of the toy's
+/// law at that canvas, as the open end makes it for the chain circuit.
+struct Toy {weights:Vec<f64>,sharpen:f64,widen:f64,scoring:Scoring,random:Random,revealed:usize,canvas:usize}
 impl Toy {
     fn law(&self,condition:&Condition)->Vec<(usize,f64)> {
         let documents=documents();
-        let power=1.0+self.sharpen*self.revealed as f64;
+        let power=1.0+self.sharpen*self.revealed as f64+self.widen*self.canvas as f64;
         let mass=documents.iter().enumerate().filter(|(_,d)|matches(d,condition)).map(|(i,_)|(i,self.weights[i].powf(power))).collect::<Vec<_>>();
         let total=mass.iter().map(|(_,w)|w).sum::<f64>();
         mass.into_iter().map(|(i,w)|(i,w/total)).collect()
@@ -121,22 +137,31 @@ impl CallLaw for Toy {
 fn toy(scoring:Scoring,sharpen:f64,seed:u64)->Toy {
     let mut random=Random(seed);
     let weights=(0..documents().len()).map(|_|0.05+random.uniform()).collect();
-    Toy {weights,sharpen,scoring,random:Random(seed^0xA5A5),revealed:0}
+    Toy {weights,sharpen,widen:0.0,scoring,random:Random(seed^0xA5A5),revealed:0,canvas:SLOTS*CHAIN_FIELDS}
 }
 
-/// Runs block by block until no field is hidden.
+/// Runs block by block, growing the canvas, until no field is hidden.
 fn decode(state:&mut TrajectoryState,law:&mut impl CallLaw,steps:usize)->usize {
     let mut calls=0;
-    while state.active_block().is_some() {reverse_call(state,law,steps,threshold()).unwrap();calls+=1;}
-    calls
+    loop {
+        if state.grows() {state.grow();continue;}
+        if state.active_block().is_none() {return calls;}
+        reverse_call(state,law,steps,threshold()).unwrap();calls+=1;
+    }
 }
 
-/// The output law of the block-wise reverse process, by Monte Carlo over `runs` trajectories.
-fn output_law(law:&mut Toy,runs:usize)->BTreeMap<Vec<[usize;CHAIN_FIELDS]>,f64> {
+/// The output law of the block-wise reverse process from `start`, by Monte Carlo over `runs`
+/// trajectories; the toy reads each call's canvas.
+fn output_law(law:&mut Toy,runs:usize,start:fn()->TrajectoryState)->BTreeMap<Vec<[usize;CHAIN_FIELDS]>,f64> {
     let mut counts=BTreeMap::new();
     for _ in 0..runs {
-        let mut state=fresh();
-        decode(&mut state,law,CALLS);
+        let mut state=start();
+        loop {
+            if state.grows() {state.grow();continue;}
+            if state.active_block().is_none() {break;}
+            law.canvas=canvas_positions(&state);
+            reverse_call(&mut state,law,CALLS,threshold()).unwrap();
+        }
         *counts.entry(state.document().unwrap()).or_insert(0.0)+=1.0/runs as f64;
     }
     counts
@@ -160,18 +185,20 @@ fn reverse_process_outputs_the_joint_under_random_selection() {
     let runs=200_000;
     let mut random=toy(Scoring::Random,0.0,3);
     let reference=joint(&random);
-    let distance=total_variation(&output_law(&mut random,runs),&reference);
+    let distance=total_variation(&output_law(&mut random,runs,fresh),&reference);
     // Sampling error: 21 cells, each within a few standard errors of √(p(1−p)/R).
     assert!(distance<0.01,"total variation {distance} under random selection");
     let mut exact=toy(Scoring::Exact,0.0,3);
-    let confident=total_variation(&output_law(&mut exact,runs/4),&reference);
+    let confident=total_variation(&output_law(&mut exact,runs/4,fresh),&reference);
     eprintln!("T15 total variation to the joint: random selection {distance:.4}, confidence + re-masking + δ deferral {confident:.4}");
     assert!(confident.is_finite());
 }
 
 /// Exact output law when the selection is fixed by the state (field order) and the circuit
-/// depends on the revealed set: the product of the per-call joint conditionals along the order.
+/// depends on the revealed set and the canvas: the product of the per-call joint conditionals
+/// along the order, each call normalised on the revealed prefix under its own canvas's potentials.
 fn ordered_law(law:&Toy,state:&TrajectoryState,into:&mut BTreeMap<Vec<[usize;CHAIN_FIELDS]>,f64>,mass:f64) {
+    if state.grows() {let mut wider=state.clone();wider.grow();ordered_law(law,&wider,into,mass);return;}
     let Some(block)=state.active_block() else {*into.entry(state.document().unwrap()).or_insert(0.0)+=mass;return;};
     let hidden=state.hidden().into_iter().filter(|&field|state.block_of(field)==block).collect::<Vec<_>>();
     let call=state.block_calls.get(&block).copied().unwrap_or(0);
@@ -179,8 +206,8 @@ fn ordered_law(law:&Toy,state:&TrajectoryState,into:&mut BTreeMap<Vec<[usize;CHA
     let chosen=&hidden[..width];
     let condition=state.condition();
     let documents=documents();
-    let at=Toy {weights:law.weights.clone(),sharpen:law.sharpen,scoring:law.scoring,random:Random(0),
-        revealed:condition.values.len()+usize::from(condition.stopped_by.is_some())};
+    let at=Toy {weights:law.weights.clone(),sharpen:law.sharpen,widen:law.widen,scoring:law.scoring,random:Random(0),
+        revealed:condition.values.len()+usize::from(condition.stopped_by.is_some()),canvas:canvas_positions(state)};
     let mut groups=BTreeMap::<Vec<FieldValue>,f64>::new();
     for (i,p) in at.law(&condition) {
         *groups.entry(chosen.iter().map(|&f|drawn_value(&documents[i],f)).collect()).or_insert(0.0)+=p;
@@ -199,10 +226,46 @@ fn reverse_law_is_the_product_of_per_call_conditionals() {
     let mut exact=BTreeMap::new();
     ordered_law(&law,&fresh(),&mut exact,1.0);
     assert!((exact.values().sum::<f64>()-1.0).abs()<1e-12);
-    let distance=total_variation(&output_law(&mut law,200_000),&exact);
+    let distance=total_variation(&output_law(&mut law,200_000,fresh),&exact);
     assert!(distance<0.01,"total variation {distance}");
     // The sharpened circuit is not the all-hidden joint: the comparison above has power.
     assert!(total_variation(&exact,&joint(&law))>0.02);
+}
+
+/// H054 growth with fixed potentials (entry tests/0 growth_check, first part): a trajectory that
+/// starts on one block and grows (edges inside both slots, an early stop possible) outputs the
+/// circuit's joint under random selection, γ = 1 and no re-masking, as starting wide does (T15).
+#[test]
+fn growing_from_one_block_outputs_the_joint_under_random_selection() {
+    let runs=200_000;
+    let mut random=toy(Scoring::Random,0.0,7);
+    let reference=joint(&random);
+    let growing_distance=total_variation(&output_law(&mut random,runs,growing),&reference);
+    let wide_distance=total_variation(&output_law(&mut random,runs,fresh),&reference);
+    eprintln!("growth, fixed potentials: total variation to the joint {growing_distance:.4} growing, {wide_distance:.4} starting wide");
+    assert!(growing_distance<0.01,"total variation {growing_distance} growing from one block");
+    assert!(wide_distance<0.01,"total variation {wide_distance} starting wide");
+}
+
+/// H054 growth with potentials that change when the canvas grows and with the revealed set (the
+/// role soft evidence plays) (entry tests/0 growth_check, second part): with the selection fixed by
+/// field order, the growing trajectory's output law is the product of the per-call conditionals,
+/// each normalised on the committed prefix under its own canvas's potentials (the rebuilt circuit,
+/// never the short canvas's probability of the prefix). The difference from starting wide is reported.
+#[test]
+fn growing_law_is_the_product_of_per_call_conditionals_on_each_canvas() {
+    let mut law=toy(Scoring::FieldOrder,0.4,11);
+    law.widen=0.15;
+    let mut exact=BTreeMap::new();
+    ordered_law(&law,&growing(),&mut exact,1.0);
+    assert!((exact.values().sum::<f64>()-1.0).abs()<1e-12);
+    let distance=total_variation(&output_law(&mut law,200_000,growing),&exact);
+    assert!(distance<0.01,"total variation {distance}");
+    let mut wide=BTreeMap::new();
+    ordered_law(&law,&fresh(),&mut wide,1.0);
+    let from_wide=total_variation(&exact,&wide);
+    eprintln!("growth, potentials changing with the canvas: total variation growing vs starting wide {from_wide:.4}");
+    assert!(from_wide>1e-3,"the canvas-dependent potentials should change the output law: {from_wide}");
 }
 
 /// A scripted call: a fixed draw, fixed scores and fixed δ; the fields scored and the conditions
@@ -236,7 +299,7 @@ fn at(slot:usize,field:usize)->FieldRef {FieldRef{slot,field}}
 fn candidates_come_from_the_active_block_and_the_end_closes_the_list() {
     // Eight slots, 40 positions: block 0 = positions 0–31 (slots 0–5 and slot 6 fields 0–1),
     // block 1 = positions 32–39. The draw stops at slot 3 (position 15, in block 0).
-    let mut state=TrajectoryState::new(8,BTreeMap::new());
+    let mut state=wide(8,BLOCK_POSITIONS);
     let mut law=scripted(DocumentSample{count:3,facts:vec![[1;5];3]});
     let report=reverse_call(&mut state,&mut law,4,threshold()).unwrap();
     // 32 hidden in the block, M = 4: w = ⌈32 / 4⌉ = 8 (S2's 8 tokens per step).
@@ -263,7 +326,7 @@ fn completed_blocks_are_fixed_and_a_remasked_end_reopens_the_active_block() {
     // Eight slots, 40 positions: block 0 = positions 0–31 (slots 0–5, slot 6 fields 0–1),
     // block 1 = positions 32–39. Block 0 is complete; in block 1 slot 6 field 2 is revealed,
     // fields 3–4 are hidden and the end is revealed at slot 7.
-    let mut state=TrajectoryState::new(8,BTreeMap::new());
+    let mut state=wide(8,BLOCK_POSITIONS);
     for slot in 0..7 {for field in 0..CHAIN_FIELDS {state.revealed.insert(at(slot,field),FieldValue::Value(1));}}
     state.revealed.remove(&at(6,3));
     state.revealed.remove(&at(6,4));
@@ -297,7 +360,7 @@ fn completed_blocks_are_fixed_and_a_remasked_end_reopens_the_active_block() {
 fn one_call_places_remasks_defers_and_implies_the_tail() {
     // Four slots (20 positions, one block); slot 0 fully revealed with relation 1, its relation
     // scored low now.
-    let mut state=TrajectoryState::new(4,BTreeMap::new());
+    let mut state=wide(4,BLOCK_POSITIONS);
     for field in 0..CHAIN_FIELDS {state.revealed.insert(at(0,field),FieldValue::Value(1));}
     state.committed_scores.extend((0..CHAIN_FIELDS).map(|field|(at(0,field),-0.5)));
     let draw=DocumentSample{count:2,facts:vec![[1;5],[0,1,1,1,1]]};
@@ -348,7 +411,7 @@ fn one_call_places_remasks_defers_and_implies_the_tail() {
 /// and the five ∅ fields of the first slot past the stop are one commit, the relation EMPTY.
 #[test]
 fn a_drawn_end_is_one_relation_empty_commit() {
-    let mut state=TrajectoryState::new(2,BTreeMap::new());
+    let mut state=wide(2,BLOCK_POSITIONS);
     let mut law=scripted(DocumentSample{count:1,facts:vec![[1;5]]});
     let report=reverse_call(&mut state,&mut law,1,threshold()).unwrap();
     assert_eq!((report.width,report.committed.len(),report.empty_commits),(10,6,1));
@@ -361,7 +424,7 @@ fn a_drawn_end_is_one_relation_empty_commit() {
 /// re-masking it reopens the fields it implied (plan §A4 steps 5 and 8).
 #[test]
 fn a_revealed_empty_is_scored_without_its_own_bound_and_remasking_reopens_the_tail() {
-    let mut state=TrajectoryState::new(3,BTreeMap::new());
+    let mut state=wide(3,BLOCK_POSITIONS);
     state.revealed.insert(at(2,RELATION),FieldValue::Empty);
     state.revealed.insert(at(1,RELATION),FieldValue::Empty);
     assert_eq!((state.stop_bound(),state.predicted(),state.hidden().len()),(Some(1),vec![at(1,RELATION)],5));
@@ -395,7 +458,7 @@ fn candidates_commit_below_the_threshold_else_the_lowest_dependence() {
     let mut law=scripted(draw.clone());
     law.dependence.insert(at(0,1),0.3);
     law.dependence.insert(at(1,2),0.07);
-    let mut state=TrajectoryState::new(4,BTreeMap::new());
+    let mut state=wide(4,BLOCK_POSITIONS);
     let report=reverse_call(&mut state,&mut law,2,threshold()).unwrap();
     assert_eq!((report.width,report.candidates,report.committed.len(),report.deferred),(10,10,8,2));
     assert!(!state.revealed.contains_key(&at(0,1))&&!state.revealed.contains_key(&at(1,2)));
@@ -405,7 +468,7 @@ fn candidates_commit_below_the_threshold_else_the_lowest_dependence() {
     let mut law=scripted(draw);
     for slot in 0..2 {for field in 0..CHAIN_FIELDS {law.dependence.insert(at(slot,field),0.5);}}
     law.dependence.insert(at(1,4),0.2);
-    let mut state=TrajectoryState::new(4,BTreeMap::new());
+    let mut state=wide(4,BLOCK_POSITIONS);
     let report=reverse_call(&mut state,&mut law,2,threshold()).unwrap();
     assert_eq!((report.committed,report.deferred),(vec![(at(1,4),FieldValue::Value(1))],9));
     assert_eq!(ranked_commits(report.candidates,report.width),10);

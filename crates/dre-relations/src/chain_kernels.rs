@@ -237,8 +237,12 @@ pub(crate) struct ChainInputs {
     /// ρ log-gates by state `[D,S]` and the s₀ log-gate `[D]`.
     pub initial_gates: Tensor<2>,
     pub stop_initial_gate: Tensor<1>,
-    /// Boundary c is the document's slot count (stop forced) `[D,Q+1]`.
-    pub forced: Tensor<2, Bool>,
+    /// Boundary c is the document's last computed boundary `[D,Q+1]`: at the cap the stop is
+    /// forced there; at an open canvas end (H054) the alive mass there is the outcome "the list
+    /// continues past the canvas" (no stop decision is observed, so no stop or continue weight
+    /// and no END factor applies). Both read every alive mass into one outcome, so the recursion is
+    /// the same; only its meaning (`ChainCall::ends`) differs.
+    pub last: Tensor<2, Bool>,
     /// Slots whose transfer is not the plain chain (tuple-set constraints, supplied
     /// mention pairs); `None` everywhere for plain evidence.
     pub programs: Vec<Option<SlotProgram>>,
@@ -509,7 +513,8 @@ impl ChainInputs {
     pub fn gate(&self, slot: usize) -> Tensor<3> { Self::slot::<4, 3>(&self.gates, slot) }
     pub fn boundary_end(&self, boundary: usize) -> Tensor<1> { Self::slot::<2, 1>(&self.end, boundary) }
 
-    /// Gated stop / continue logs at boundary c ≥ 1, forced stop where c is the count.
+    /// Gated stop / continue logs at boundary c ≥ 1; at the document's last boundary every alive
+    /// mass is collected (the cap's forced stop, or the open canvas end's "continues").
     pub fn stop(&self, intrinsic: &Intrinsic, boundary: usize) -> (Tensor<2>, Tensor<2>) {
         let (documents, slots) = self.dims();
         let states = self.leaves[0].dims()[2];
@@ -517,9 +522,9 @@ impl ChainInputs {
         if boundary >= slots {
             return (Tensor::zeros([documents, states], &device), Tensor::full([documents, states], f32::NEG_INFINITY, &device));
         }
-        let forced = self.forced.clone().slice([0..documents, boundary..boundary + 1]).expand([documents, states]);
+        let last = self.last.clone().slice([0..documents, boundary..boundary + 1]).expand([documents, states]);
         let (stop, cont) = intrinsic.stop(Self::slot::<3, 2>(&self.stop_gates, boundary));
-        (stop.mask_fill(forced.clone(), 0.0), cont.mask_fill(forced, f32::NEG_INFINITY))
+        (stop.mask_fill(last.clone(), 0.0), cont.mask_fill(last, f32::NEG_INFINITY))
     }
 }
 
@@ -952,10 +957,10 @@ pub(crate) fn backward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &T
         let cont_first = initial_total;
         let stop_initial_gate = (stop_first.clone() - (stop_first.clone() + cont_first.clone()) * stop0.reshape([documents, 1]).exp())
             .reshape([documents]);
-        // Stop gates at boundaries 1..Q−1 (the gates of the slot after the boundary); forced stops are constants.
+        // Stop gates at boundaries 1..Q−1 (the gates of the slot after the boundary); the last boundary's collection is a constant.
         let stops = reverse(std::mem::take(&mut sweep.stop));
         let conts = reverse(std::mem::take(&mut sweep.cont));
-        let free = |boundary: usize| inputs.forced.clone().slice([0..documents, boundary..boundary + 1]).bool_not().float();
+        let free = |boundary: usize| inputs.last.clone().slice([0..documents, boundary..boundary + 1]).bool_not().float();
         let mut stop_gates = vec![Tensor::<2>::zeros([documents, states], &device)];
         let (mut stop_flow, mut cont_flow) = (Tensor::<2>::zeros([documents, states], &device), Tensor::<2>::zeros([documents, states], &device));
         for boundary in 1..slots {

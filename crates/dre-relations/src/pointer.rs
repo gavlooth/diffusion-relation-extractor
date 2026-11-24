@@ -54,6 +54,8 @@ pub struct SourcePointerContext {
     pub none: usize,
     pub byte_classes: usize,
     pub(crate) document_ranges: std::sync::Arc<Vec<std::sync::Arc<Vec<(usize, usize)>>>>,
+    /// Each document's canvas end per row, from the slot plan (H054).
+    pub(crate) canvas_ends: std::sync::Arc<Vec<Vec<crate::plan::CanvasEnd>>>,
     pub(crate) products: std::sync::Arc<crate::document_product::DocumentProducts>,
 }
 
@@ -148,7 +150,7 @@ impl SourcePointerContext {
             offset_features: float(features, [byte_classes, h], &device),
             token_offsets: std::sync::Arc::new(token_offsets.into_iter().map(std::sync::Arc::new).collect()),
             slot_documents, none: t, byte_classes,
-            document_ranges, products,
+            document_ranges, products, canvas_ends: Self::canvas_ends(plan),
         })
     }
 
@@ -187,7 +189,12 @@ impl SourcePointerContext {
         let (outside,prior,slot_documents,query_missing)=Self::slot_tensors(plan,&self.h_final.device());
         context.products=Self::products(&slot_documents,&self.document_ranges,self.none,&self.values);
         (context.outside,context.prior,context.slot_documents,context.query_missing)=(outside,prior,slot_documents,query_missing);
+        context.canvas_ends=Self::canvas_ends(plan);
         Ok(context)
+    }
+
+    fn canvas_ends(plan: &SlotPlan) -> std::sync::Arc<Vec<Vec<crate::plan::CanvasEnd>>> {
+        std::sync::Arc::new((0..plan.batch()).map(|row| (0..plan.documents_in_row(row)).map(|document| plan.canvas_end(row, document)).collect()).collect())
     }
 
     fn products(
@@ -250,7 +257,7 @@ impl SourcePointerContext {
             source_missing:self.source_missing.clone(),
             byte_outside: self.byte_outside.clone(), offset_features: self.offset_features.clone(),
             token_offsets: self.token_offsets.clone(), slot_documents, none: self.none, byte_classes: self.byte_classes,
-            document_ranges: self.document_ranges.clone(), products})
+            document_ranges: self.document_ranges.clone(), products, canvas_ends: Self::canvas_ends(plan)})
     }
 
     pub fn without_autodiff(&self) -> Self {

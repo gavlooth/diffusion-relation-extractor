@@ -638,6 +638,7 @@ fn large_call(device: &Device, documents: usize, states: usize, slots: usize, wi
     let log_transition = burn::tensor::activation::log_softmax(Tensor::<2>::random([states, states], Distribution::Normal(0.0, 1.0), device), 1);
     ChainCall {
         documents: (0..documents).map(|row| ChainDocument { row, slots: (0..slots).collect() }).collect(), counts: vec![slots; documents],
+        ends: vec![CanvasEnd::Cap; documents],
         potentials, tables,
         gates: Tensor::<4>::random([documents, slots, groups, groups], Distribution::Normal(0.0, 0.3), device).exp(),
         stop_gates: normal([documents, slots, states], 0.3),
@@ -951,4 +952,364 @@ fn gated_transfer_and_its_derivatives_match_the_dense_gate() {
     let (gates, transition) = crate::chain_gated::gated_derivatives(products, w0, e0, true);
     close(host(gates), host(e.grad(&grads).unwrap()));
     close(host(transition.unwrap().sum_dim(0).reshape([4, 4])), host(w.grad(&grads).unwrap()));
+}
+
+// H054: the open canvas end against enumeration of the capped chain. The toy of 3 slots is the
+// cap; a canvas of Q slots holds positions 0..edge (slot·5 + field) and leaves the rest of the
+// cap unobserved: the reference is the capped toy with no soft evidence from the edge on.
+
+/// (slots, edge) canvases inside the 3-slot cap: an edge inside slot 0, an edge at a slot boundary
+/// (the next relation field off the canvas) and an edge inside slot 1's fact (after its s₀).
+const CANVASES: [(usize, usize); 3] = [(1, 3), (1, 5), (2, 7)];
+
+fn canvas_call(toy: &Toy, slots: usize, edge: usize, copies: usize) -> ChainCall {
+    toy.truncated(slots).call_repeated(&device(), copies).with_ends(vec![CanvasEnd::Open { edge }; copies])
+}
+
+/// A canvas evidence of `slots` slots read on the cap: the slots past the canvas hidden.
+fn on_cap(evidence: &ChainEvidence, cap: usize) -> ChainEvidence {
+    let mut out = evidence.clone();
+    out.fields.resize(cap, std::array::from_fn(|_| FieldEvidence::Hidden));
+    out
+}
+
+/// The evidences of `evidences` that reveal nothing from `edge` on, cut to `slots` slots.
+fn canvas_evidences(slots: usize, edge: usize) -> Vec<ChainEvidence> {
+    evidences(3).into_iter().filter(|e| e.fields.iter().enumerate().all(|(slot, fields)| fields.iter().enumerate()
+        .all(|(field, value)| slot * CHAIN_FIELDS + field < edge || *value == FieldEvidence::Hidden))
+        && e.stopped_by.is_none_or(|s| s < slots) && e.continues_through.is_none_or(|s| s < slots))
+        .map(|mut e| { e.fields.truncate(slots); e }).collect()
+}
+
+#[test]
+fn canvas_sizes_follow_blocks_up_to_the_cap() {
+    assert_eq!(CanvasEnd::canvas(1, BLOCK_POSITIONS, 256), (7, CanvasEnd::Open { edge: 32 }));
+    assert_eq!(CanvasEnd::canvas(5, BLOCK_POSITIONS, 256), (32, CanvasEnd::Open { edge: 160 }));
+    assert_eq!(CanvasEnd::canvas(39, BLOCK_POSITIONS, 256), (250, CanvasEnd::Open { edge: 1248 }));
+    assert_eq!(CanvasEnd::canvas(40, BLOCK_POSITIONS, 256), (256, CanvasEnd::Cap));
+    assert_eq!(CanvasEnd::cap_blocks(BLOCK_POSITIONS, 256), 40);
+    assert!(CanvasEnd::Open { edge: 32 }.holds(6, 1) && !CanvasEnd::Open { edge: 32 }.holds(6, 2));
+}
+
+/// Unobserved suffix and an edge inside a fact: log P(canvas evidence) on the canvas is the capped
+/// chain's, with and without soft evidence (the soft evidence past the edge is removed by the call).
+#[test]
+fn canvas_event_masses_are_the_capped_chains() {
+    for soft in [false, true] {
+        for seed in 0..3 {
+            let toy = toy(300 + seed, soft);
+            for (slots, edge) in CANVASES {
+                let reference = toy.unobserved_from(edge);
+                let call = canvas_call(&toy, slots, edge, 1);
+                for evidence in canvas_evidences(slots, edge) {
+                    let cap = on_cap(&evidence, 3);
+                    let expected = reference.log_mass(&cap, &cap);
+                    let got = host(call.log_evidence(std::slice::from_ref(&evidence)))[0];
+                    assert!((got - expected).abs() < TOLERANCE, "soft {soft} seed {seed} canvas {slots}/{edge}: {got} vs {expected} for {evidence:?}");
+                }
+            }
+        }
+    }
+}
+
+/// Marginals on a canvas: every computed field's law is the capped chain's; the stop law is
+/// P(count = c) below the slot count and P(count ≥ slot count) at it (the open outcome).
+#[test]
+fn canvas_marginals_and_open_mass_are_the_capped_chains() {
+    for soft in [false, true] {
+        let toy = toy(310, soft);
+        for (slots, edge) in CANVASES {
+            let reference = toy.unobserved_from(edge);
+            let call = canvas_call(&toy, slots, edge, 1);
+            let mut condition = ChainEvidence::hidden(slots);
+            condition.fields[0][0] = values(&[1]);
+            if edge > 6 { condition.fields[1][1] = values(&[1]); }
+            let marginals = call.marginals(std::slice::from_ref(&condition));
+            let law = law(&reference, &on_cap(&condition, 3));
+            let mass = |event: &dyn Fn(&[Tuple]) -> bool| law.iter().filter(|(s, _)| event(s)).map(|(_, p)| p).sum::<f64>();
+            let (relation, empty, stop) = (host(marginals.relation.clone()), host(marginals.empty.clone()), host(marginals.stop.clone()));
+            let endpoints: Vec<Vec<f64>> = marginals.endpoints.iter().map(|t| host(t.clone())).collect();
+            for slot in 0..slots {
+                for r in 0..3 {
+                    let p = mass(&|s| s.len() > slot && s[slot][0] == r);
+                    assert!((relation[slot * 3 + r] - p).abs() < 1e-4, "soft {soft} {slots}/{edge} relation {slot} {r}: {} vs {p}", relation[slot * 3 + r]);
+                }
+                for field in 1..CHAIN_FIELDS {
+                    for v in 0..2 {
+                        let p = mass(&|s| s.len() > slot && s[slot][field] == v);
+                        let got = endpoints[field - 1][slot * 2 + v];
+                        assert!((got - p).abs() < 1e-4, "soft {soft} {slots}/{edge} field {field} slot {slot}: {got} vs {p}");
+                    }
+                }
+                let p = mass(&|s| s.len() <= slot);
+                assert!((empty[slot] - p).abs() < 1e-4, "soft {soft} {slots}/{edge} empty {slot}: {} vs {p}", empty[slot]);
+            }
+            for c in 0..=slots {
+                let p = if c < slots { mass(&|s| s.len() == c) } else { mass(&|s| s.len() >= slots) };
+                assert!((stop[c] - p).abs() < 1e-4, "soft {soft} {slots}/{edge} stop law {c}: {} vs {p}", stop[c]);
+            }
+        }
+    }
+}
+
+/// At the cap the stop is forced and nothing is open: the same toy as a capped call keeps
+/// P(count = 3) as a stop, and a canvas of 3 blocks of 5 positions over 3 slots is the cap.
+#[test]
+fn the_stop_is_forced_only_at_the_cap() {
+    assert_eq!(CanvasEnd::canvas(3, 5, 3), (3, CanvasEnd::Cap));
+    let toy = toy(320, true);
+    let stop = host(toy.call(&device()).marginals(&[ChainEvidence::hidden(3)]).stop);
+    let law = law(&toy, &ChainEvidence::hidden(3));
+    let p: f64 = law.iter().filter(|(s, _)| s.len() == 3).map(|(_, p)| p).sum();
+    assert!((stop[3] - p).abs() < 1e-4, "P(count = cap) {} vs {p}", stop[3]);
+}
+
+/// Reach on a canvas (2 states, the 3-slot cap enumerated by state paths): the expected count of
+/// every edge inside the computed slots and of every stop decision before the last boundary is the
+/// capped chain's; the open boundary carries no stop or continue flow.
+#[test]
+fn canvas_reach_is_the_capped_traversals_expected_edge_counts() {
+    for seed in 0..2 {
+        let toy = Toy::random(330 + seed, 3, 2, 2, 3, 2, false);
+        let states = toy.states;
+        let (stop0, cont0) = toy.stop_first();
+        let law = toy.initial_law();
+        for (slots, edge) in CANVASES {
+            let (mut initial, mut transition, mut stop, mut cont) = (vec![0.0; states], vec![0.0; states * states], vec![0.0; states], vec![0.0; states]);
+            for count in 1..=toy.slots {
+                let length = CHAIN_FIELDS * count;
+                for code in 0..states.pow(length as u32) {
+                    let path: Vec<usize> = (0..length).map(|i| code / states.pow(i as u32) % states).collect();
+                    let mut p = cont0 * law[path[0]];
+                    for i in 1..length { p *= toy.transfer(i / CHAIN_FIELDS, path[i - 1], path[i]); }
+                    for boundary in 1..count { p *= toy.stop_at(boundary, path[CHAIN_FIELDS * boundary - 1]).1; }
+                    p *= toy.stop_at(count, path[length - 1]).0;
+                    initial[path[0]] += p;
+                    for i in 1..length.min(CHAIN_FIELDS * slots) { transition[path[i - 1] * states + path[i]] += p; }
+                    for boundary in 1..count.min(slots) { cont[path[CHAIN_FIELDS * boundary - 1]] += p; }
+                    if count < slots { stop[path[length - 1]] += p; }
+                }
+            }
+            let reach = canvas_call(&toy, slots, edge, 1).reach(&[ChainEvidence::hidden(slots)], &[1.0]);
+            let check = |got: Vec<f64>, expected: &[f64], what: &str| for (g, e) in got.iter().zip(expected) {
+                assert!((g - e).abs() < 1e-5, "seed {seed} canvas {slots}/{edge} {what}: {g} vs {e}");
+            };
+            check(host(reach.initial), &initial, "initial");
+            check(host2(reach.transition), &transition, "transition");
+            check(host(reach.stop), &stop, "stop");
+            check(host(reach.cont), &cont, "continue");
+            check(host(reach.stop_initial), &[stop0, cont0], "slot-0 stop");
+        }
+    }
+}
+
+/// Joint draws on a canvas follow the capped law cut to the canvas: a drawn count equal to the slot
+/// count is the open outcome (no EMPTY drawn), and the last slot's fields past the edge follow
+/// their capped marginals.
+#[test]
+fn canvas_draws_follow_the_capped_law() {
+    let toy = toy(340, true);
+    let (slots, edge) = (2, 7);
+    let draws = 3000;
+    let call = canvas_call(&toy, slots, edge, draws);
+    let mut condition = ChainEvidence::hidden(slots);
+    condition.fields[0][0] = values(&[1]);
+    condition.fields[1][1] = values(&[1]);
+    let sample = call.sample(&call.condition_pass(&vec![condition.clone(); draws]), &ChainUniforms::from_seed(5, call.documents()));
+    let law = law(&toy.unobserved_from(edge), &on_cap(&condition, 3));
+    let check = |event: &dyn Fn(&[Tuple]) -> bool, drawn: &dyn Fn(&DocumentSample) -> bool| {
+        let p: f64 = law.iter().filter(|(s, _)| event(s)).map(|(_, p)| p).sum();
+        let q = sample.documents.iter().filter(|d| drawn(d)).count() as f64 / draws as f64;
+        assert!((p - q).abs() < 4.0 * (p * (1.0 - p) / draws as f64).max(0.0).sqrt() + 0.005, "{p} vs {q}");
+    };
+    for c in 0..slots { check(&|s: &[Tuple]| s.len() == c, &|d: &DocumentSample| d.count == c); }
+    check(&|s: &[Tuple]| s.len() >= slots, &|d: &DocumentSample| d.count == slots && d.facts.len() == slots);
+    for slot in 0..slots { for r in 1..3 {
+        check(&|s: &[Tuple]| s.len() > slot && s[slot][0] == r, &|d: &DocumentSample| d.count > slot && d.facts[slot][0] == r);
+    } }
+    for field in 1..CHAIN_FIELDS {
+        check(&|s: &[Tuple]| s.len() > 1 && s[1][field] == 1, &|d: &DocumentSample| d.count > 1 && d.facts[1][field] == 1);
+    }
+}
+
+/// Scores on a canvas: c_i of a hidden positive field is the capped P(x_i = v), existence included,
+/// on and past the edge; an EMPTY below the slot count scores the capped stop hazard; a proposal
+/// whose count is the slot count (the open outcome) has no EMPTY to score.
+#[test]
+fn canvas_scores_are_the_capped_chains() {
+    for soft in [false, true] {
+        let toy = toy(350, soft);
+        let (slots, edge) = (2, 7);
+        let call = canvas_call(&toy, slots, edge, 1);
+        let canvas = toy.truncated(slots);
+        let mut condition = ChainEvidence::hidden(slots);
+        condition.fields[0][0] = values(&[1]);
+        let law = law(&toy.unobserved_from(edge), &on_cap(&condition, 3));
+        let mass = |event: &dyn Fn(&[Tuple]) -> bool| law.iter().filter(|(s, _)| event(s)).map(|(_, p)| p).sum::<f64>();
+        let pass = call.condition_pass(std::slice::from_ref(&condition));
+        for proposal in [DocumentSample { count: 1, facts: vec![[1, 0, 1, 1, 0]] }, DocumentSample { count: 2, facts: vec![[1, 0, 1, 1, 0], [2, 1, 0, 0, 1]] }] {
+            let count = proposal.count;
+            let scores = call.scores(&pass, &ChainSample { documents: vec![proposal.clone()] }, &held_rows(&device(), &canvas, &[]));
+            for slot in 0..slots {
+                for field in 0..CHAIN_FIELDS {
+                    let got = scores.confidence[0][slot][field];
+                    if condition.fields[slot][field] != FieldEvidence::Hidden { assert!(got.is_none()); continue; }
+                    let p = if slot < count {
+                        let v = proposal.facts[slot][field];
+                        mass(&|s| s.len() > slot && s[slot][field] == v)
+                    } else { mass(&|s| s.len() == count) / mass(&|s| s.len() >= count) };
+                    assert!((got.unwrap() - p.ln()).abs() < 2e-4, "soft {soft} count {count} c {slot} {field}: {} vs {}", got.unwrap(), p.ln());
+                }
+            }
+        }
+    }
+}
+
+// H054 training: the attached loss −log P(target | condition) on the canvas that holds the drawn
+// placement and the next relation field (`CanvasEnd::holding`), here in blocks of 4 positions on
+// the 3-slot cap, against enumeration of the capped chain.
+const LOSS_BLOCK: usize = 4;
+
+/// The labelled fact [1, 0, 1, 1, 0] as a tuple set, and its five field values.
+fn labelled_fact() -> TupleSet { TupleSet { relations: vec![1], subjects: vec![[0, 1]], objects: vec![[1, 0]] } }
+const FACT: [usize; CHAIN_FIELDS] = [1, 0, 1, 1, 0];
+
+fn cut(evidence: &ChainEvidence, slots: usize) -> ChainEvidence { let mut out = evidence.clone(); out.fields.truncate(slots); out }
+
+/// The canvas holding slot `next` for a 3-slot cap; (canvas loss, enumerated loss of the capped
+/// chain with no soft evidence past the edge, loss of the capped call).
+fn canvas_loss(toy: &Toy, next: usize, target: &ChainEvidence, condition: &ChainEvidence) -> (f64, f64, f64) {
+    let (slots, end) = CanvasEnd::holding(next, LOSS_BLOCK, toy.slots);
+    let CanvasEnd::Open { edge } = end else { panic!("the canvas is shorter than the cap") };
+    let got = host(canvas_call(toy, slots, edge, 1).event_nll(&[cut(target, slots)], &[cut(condition, slots)]))[0];
+    let reference = toy.unobserved_from(edge);
+    let joint = conjunction(target, condition);
+    let expected = reference.log_mass(condition, condition) - reference.log_mass(&joint, condition);
+    let cap = host(toy.call(&device()).event_nll(std::slice::from_ref(target), std::slice::from_ref(condition)))[0];
+    (got, expected, cap)
+}
+
+#[test]
+fn training_canvas_holds_the_placement_and_the_next_relation() {
+    assert_eq!(CanvasEnd::holding(0, LOSS_BLOCK, 3), (1, CanvasEnd::Open { edge: 4 }));
+    assert_eq!(CanvasEnd::holding(1, LOSS_BLOCK, 3), (2, CanvasEnd::Open { edge: 8 }));
+    assert_eq!(CanvasEnd::holding(2, LOSS_BLOCK, 3), (3, CanvasEnd::Open { edge: 12 }));
+    assert_eq!(CanvasEnd::holding(3, LOSS_BLOCK, 3), (3, CanvasEnd::Cap));
+    // 256 slots of 32-position blocks: no fact (END at R₀) one block, six facts one block, the
+    // seventh fact's END at position 35 two blocks, a full exhaustive list the cap.
+    assert_eq!(CanvasEnd::holding(0, BLOCK_POSITIONS, 256), (7, CanvasEnd::Open { edge: 32 }));
+    assert_eq!(CanvasEnd::holding(6, BLOCK_POSITIONS, 256), (7, CanvasEnd::Open { edge: 32 }));
+    assert_eq!(CanvasEnd::holding(7, BLOCK_POSITIONS, 256), (13, CanvasEnd::Open { edge: 64 }));
+    assert_eq!(CanvasEnd::holding(256, BLOCK_POSITIONS, 256), (256, CanvasEnd::Cap));
+}
+
+/// Exhaustive documents: L facts at slots 0..L−1 and END at R_L, some fields revealed. The canvas
+/// loss is the enumerated capped loss; without soft evidence it is the capped call's loss itself.
+#[test]
+fn training_canvas_loss_of_an_exhaustive_document_matches_enumeration() {
+    for soft in [false, true] {
+        for seed in 0..3 {
+            let toy = toy(360 + seed, soft);
+            // L = 0: END at slot 0 hidden; L = 1: the fact with its relation revealed, END hidden.
+            let mut empty = ChainEvidence::hidden(3);
+            empty.stopped_by = Some(0);
+            let mut one = ChainEvidence::hidden(3);
+            for field in 0..CHAIN_FIELDS { one.fields[0][field] = values(&[FACT[field]]); }
+            one.continues_through = Some(0);
+            one.stopped_by = Some(1);
+            let mut one_condition = ChainEvidence::hidden(3);
+            one_condition.fields[0][0] = values(&[FACT[0]]);
+            one_condition.continues_through = Some(0);
+            for (next, target, condition) in [(0, &empty, ChainEvidence::hidden(3)), (1, &one, one_condition)] {
+                let (got, expected, cap) = canvas_loss(&toy, next, target, &condition);
+                assert!((got - expected).abs() < TOLERANCE, "soft {soft} seed {seed} L {next}: {got} vs {expected}");
+                if !soft { assert!((got - cap).abs() < TOLERANCE, "seed {seed} L {next}: canvas {got} vs cap {cap}"); }
+            }
+        }
+    }
+}
+
+/// Partial documents: the labelled fact drawn at slot 0 or at slot 1 (a gap slot before it that
+/// avoids it), the variable c hidden (in the target only) or revealed (in both). The open edge is
+/// not an END: the list may continue past the canvas.
+#[test]
+fn training_canvas_loss_of_a_partial_document_with_a_gap_matches_enumeration() {
+    for soft in [false, true] {
+        for seed in 0..3 {
+            let toy = toy(370 + seed, soft);
+            for position in [0, 1] {
+                let gap = GapConstraint { facts: vec![labelled_fact()], positions: vec![position] };
+                let mut condition = ChainEvidence::hidden(3);
+                condition.fields[position][0] = values(&[FACT[0]]);
+                condition.fields[position][3] = values(&[FACT[3]]);
+                condition.continues_through = Some(position);
+                let mut target = condition.clone();
+                for field in 0..CHAIN_FIELDS { target.fields[position][field] = values(&[FACT[field]]); }
+                target.gap_constraint = Some(gap.clone());
+                let mut revealed = condition.clone();
+                revealed.gap_constraint = Some(gap);
+                for condition in [condition, revealed] {
+                    let (got, expected, cap) = canvas_loss(&toy, position + 1, &target, &condition);
+                    assert!((got - expected).abs() < TOLERANCE, "soft {soft} seed {seed} fact at {position}: {got} vs {expected}");
+                    if !soft { assert!((got - cap).abs() < TOLERANCE, "seed {seed} fact at {position}: canvas {got} vs cap {cap}"); }
+                }
+            }
+        }
+    }
+}
+
+/// A partial document with a known negative: absence covers every slot, also those past the
+/// canvas, so the canvas would score a coarser observation (absence on the canvas only). Training
+/// keeps such a document at its cap, where the loss is the enumerated one.
+#[test]
+fn training_keeps_the_cap_for_a_known_negative_beyond_the_canvas() {
+    let all = vec![[0, 0], [0, 1], [1, 0], [1, 1]];
+    let negative = TupleSet { relations: vec![2], subjects: all.clone(), objects: all };
+    for seed in 0..3 {
+        let toy = toy(380 + seed, false);
+        let mut condition = ChainEvidence::hidden(3);
+        condition.fields[0][0] = values(&[FACT[0]]);
+        condition.continues_through = Some(0);
+        let mut target = condition.clone();
+        for field in 0..CHAIN_FIELDS { target.fields[0][field] = values(&[FACT[field]]); }
+        target.gap_constraint = Some(GapConstraint { facts: vec![labelled_fact()], positions: vec![0] });
+        target.absent = vec![negative.clone()];
+        let (canvas, _, cap) = canvas_loss(&toy, 1, &target, &condition);
+        let expected = toy.log_mass(&condition, &condition) - toy.log_mass(&conjunction(&target, &condition), &condition);
+        assert!((cap - expected).abs() < TOLERANCE, "seed {seed}: cap {cap} vs {expected}");
+        assert!((canvas - expected).abs() > 1e-3, "seed {seed}: the canvas {canvas} should miss the absence past its edge ({expected})");
+    }
+}
+
+/// The CUDA twin of `canvas_event_masses_are_the_capped_chains` and of the exhaustive training
+/// loss on a canvas: the device kernels give the enumerated capped values with an open end.
+#[test]
+#[ignore = "CUDA; requires DRE_TEST_GPU=1"]
+fn canvas_event_masses_and_training_loss_match_enumeration_gpu() {
+    let device = gpu();
+    let toy = toy(390, true);
+    for (slots, edge) in CANVASES {
+        let reference = toy.unobserved_from(edge);
+        let call = toy.truncated(slots).call_repeated(&device, 1).with_ends(vec![CanvasEnd::Open { edge }]);
+        for evidence in canvas_evidences(slots, edge) {
+            let cap = on_cap(&evidence, 3);
+            let expected = reference.log_mass(&cap, &cap);
+            let got = host(call.log_evidence(std::slice::from_ref(&evidence)))[0];
+            assert!((got - expected).abs() < 1e-3, "canvas {slots}/{edge}: {got} vs {expected} for {evidence:?}");
+        }
+    }
+    let mut target = ChainEvidence::hidden(3);
+    for field in 0..CHAIN_FIELDS { target.fields[0][field] = values(&[FACT[field]]); }
+    target.continues_through = Some(0);
+    target.stopped_by = Some(1);
+    let mut condition = ChainEvidence::hidden(3);
+    condition.fields[0][0] = values(&[FACT[0]]);
+    condition.continues_through = Some(0);
+    let (slots, end) = CanvasEnd::holding(1, LOSS_BLOCK, 3);
+    let CanvasEnd::Open { edge } = end else { panic!("the canvas is shorter than the cap") };
+    let got = host(toy.truncated(slots).call_repeated(&device, 1).with_ends(vec![end])
+        .event_nll(&[cut(&target, slots)], &[cut(&condition, slots)]))[0];
+    let reference = toy.unobserved_from(edge);
+    let expected = reference.log_mass(&condition, &condition) - reference.log_mass(&conjunction(&target, &condition), &condition);
+    assert!((got - expected).abs() < 1e-3, "exhaustive training loss on the canvas: {got} vs {expected}");
 }

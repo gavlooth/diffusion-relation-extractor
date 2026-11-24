@@ -15,6 +15,7 @@ use burn::nn::{Initializer, Linear, LinearConfig};
 use burn::prelude::*;
 
 use crate::chain_kernels::{ChainInputs, Intrinsic, Transfer, log_product};
+pub use crate::plan::{BLOCK_POSITIONS, CanvasEnd};
 use crate::plan::{boolean, float, int};
 use crate::pointer::SourcePointerContext;
 
@@ -194,7 +195,10 @@ pub struct FieldRef { pub slot: usize, pub field: usize }
 pub struct ChainUniforms { pub documents: Vec<Vec<f64>> }
 
 /// One joint draw per document: the number of facts and each fact's five
-/// coordinates; slots from `count` on are EMPTY.
+/// coordinates; slots from `count` on are EMPTY. On an open canvas (H054) a count equal to
+/// the document's slot count means "the list continues past the canvas", not a stop: no
+/// EMPTY is drawn, and the last slot's fields past the edge are the canvas's draw of
+/// unobserved positions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChainSample { pub documents: Vec<DocumentSample> }
 
@@ -215,7 +219,8 @@ pub struct FieldMarginals {
     /// `[D,Q]`
     pub empty: Tensor<2>,
     /// `[Dd,Qm+1]` per chain document (order of `ChainCall::documents()`): P(count = c);
-    /// entries past a document's slot count are zero.
+    /// entries past a document's slot count are zero. On an open canvas the entry at the slot
+    /// count is P(count ≥ slot count), the mass that continues past the canvas (H054).
     pub stop: Tensor<2>,
     /// `[Dd]` log Z of the condition per chain document.
     pub log_evidence: Tensor<1>,
@@ -289,6 +294,8 @@ pub struct ChainCall {
     pub(crate) documents: Vec<ChainDocument>,
     /// Q_d per document.
     pub(crate) counts: Vec<usize>,
+    /// How each document's computed chain ends: the cap, or an open canvas end (H054).
+    pub(crate) ends: Vec<CanvasEnd>,
     /// log ψ / γ `[Dd,Qm,V_f]` in field order R, s₀, s₁, o₀, o₁.
     pub(crate) potentials: [Tensor<3>; CHAIN_FIELDS],
     /// log π (unnormalised, its normaliser cancels in Eq. (10)) `[Dd,V_f,S]`.
@@ -371,6 +378,10 @@ impl ChainCircuit {
             documents.extend(order.into_iter().map(|(_, slots)| ChainDocument { row, slots }));
         }
         let counts: Vec<usize> = documents.iter().map(|document| document.slots.len()).collect();
+        let ends: Vec<CanvasEnd> = documents.iter().map(|document| {
+            let id = encoder.slot_documents[document.row][document.slots[0]].expect("a chain document's slot has its document");
+            encoder.canvas_ends[document.row][id]
+        }).collect();
         let slots = counts.iter().copied().max().unwrap_or(0);
         let count = documents.len();
         let index = int((0..count * slots).map(|flat| {
@@ -419,10 +430,10 @@ impl ChainCircuit {
                 end: Tensor::cat(vec![empty, missing], 2),
             }
         });
-        ChainCall { documents, counts, potentials, tables, gates, stop_gates, initial_gates, stop_initial_gate, virtual_evidence,
+        ChainCall { documents, counts, ends: Vec::new(), potentials, tables, gates, stop_gates, initial_gates, stop_initial_gate, virtual_evidence,
             log_initial: self.initial.val().detach(), log_transition: self.transition.val().detach(),
             stop: self.stop.val().detach(), stop_initial: self.stop_initial.val().detach(), groups,
-            rows, queries, temperature, byte_sums }
+            rows, queries, temperature, byte_sums }.with_ends(ends)
     }
 }
 
@@ -474,6 +485,40 @@ pub(crate) struct FieldBank {
 
 impl ChainCall {
     pub fn documents(&self) -> &[ChainDocument] { &self.documents }
+    /// Each document's canvas end (order of `documents()`).
+    pub fn ends(&self) -> &[CanvasEnd] { &self.ends }
+
+    /// The call with these canvas ends (H054). Positions past an open edge are unobserved: their
+    /// soft evidence (κλ log m and the EMPTY / ⊥ factors) is removed here, once, so every query
+    /// reads the same leaves. At the last boundary an open document's alive mass is the outcome
+    /// "the list continues past the canvas"; a capped document stops there.
+    pub(crate) fn with_ends(mut self, ends: Vec<CanvasEnd>) -> Self {
+        assert_eq!(ends.len(), self.documents.len(), "one canvas end per chain document");
+        for (end, &count) in ends.iter().zip(&self.counts) {
+            if let CanvasEnd::Open { edge } = *end {
+                assert!(edge > CHAIN_FIELDS * (count - 1) && edge <= CHAIN_FIELDS * count, "an open edge lies in the last computed slot");
+            }
+        }
+        self.ends = ends;
+        if let (Some(virtual_evidence), Some(off)) = (self.virtual_evidence.as_mut(), Self::off_canvas(&self.ends, &self.counts, &self.gates.device())) {
+            let [documents, slots, _] = off.dims();
+            for field in 0..CHAIN_FIELDS {
+                let classes = virtual_evidence.values[field].dims()[2];
+                let mask = off.clone().slice([0..documents, 0..slots, field..field + 1]).expand([documents, slots, classes]);
+                virtual_evidence.values[field] = virtual_evidence.values[field].clone().mask_fill(mask, 0.0);
+            }
+            virtual_evidence.end = virtual_evidence.end.clone().mask_fill(off, 0.0);
+        }
+        self
+    }
+
+    /// Positions past each document's open edge `[Dd,Qm,5]`, None when every position is on a canvas.
+    fn off_canvas(ends: &[CanvasEnd], counts: &[usize], device: &Device) -> Option<Tensor<3, Bool>> {
+        let slots = counts.iter().copied().max().unwrap_or(0);
+        let off: Vec<bool> = ends.iter().flat_map(|&end| (0..slots).flat_map(move |slot|
+            (0..CHAIN_FIELDS).map(move |field| !end.holds(slot, field)))).collect();
+        off.iter().any(|&o| o).then(|| boolean(off, [ends.len(), slots, CHAIN_FIELDS], device))
+    }
     pub fn temperature(&self) -> f32 { self.temperature }
 
     /// The byte sums folded into this call's endpoint potentials (head layout), None at γ = 1.
@@ -578,8 +623,10 @@ impl ChainCall {
         assert_eq!(evidence.len(), documents, "one evidence per chain document");
         assert_eq!(condition.len(), documents, "one condition per chain document");
         let device = self.gates.device();
-        for (evidence, &count) in evidence.iter().zip(&self.counts) {
+        for ((evidence, &count), &end) in evidence.iter().zip(&self.counts).zip(&self.ends) {
             assert_eq!(evidence.fields.len(), count, "evidence covers the document's slots");
+            assert!(evidence.fields.iter().enumerate().all(|(slot, fields)| fields.iter().enumerate()
+                .all(|(field, value)| end.holds(slot, field) || *value == FieldEvidence::Hidden)), "no evidence past an open canvas edge");
         }
         let padded = self.padded();
         let banks = self.banks(condition);
@@ -590,13 +637,13 @@ impl ChainCall {
         });
         let programs = crate::chain_partial::slot_programs(self, evidence, &banks, &leaves);
         let mut impossible = vec![false; documents * (slots + 1)];
-        let mut forced = vec![false; documents * (slots + 1)];
+        let mut last = vec![false; documents * (slots + 1)];
         for (document, evidence) in evidence.iter().enumerate() {
             let count = self.counts[document];
             for boundary in 0..=slots {
                 impossible[document * (slots + 1) + boundary] = end_blocked(evidence, count, boundary, None);
             }
-            forced[document * (slots + 1) + count] = true;
+            last[document * (slots + 1) + count] = true;
         }
         let impossible = boolean(impossible, [documents, slots + 1], &device);
         let soft_end = match &self.virtual_evidence {
@@ -609,13 +656,13 @@ impl ChainCall {
         ChainInputs { leaves, end: soft_end.clone().mask_fill(impossible, f32::NEG_INFINITY), soft_end,
             gates: self.gates.clone(), stop_gates: self.stop_gates.clone(),
             initial_gates: self.initial_gates.clone(), stop_initial_gate: self.stop_initial_gate.clone(),
-            forced: boolean(forced, [documents, slots + 1], &device), programs }
+            last: boolean(last, [documents, slots + 1], &device), programs }
     }
     /// The same call with every tensor detached and off the autodiff backend.
     pub(crate) fn without_autodiff(&self) -> Self {
         fn plain<const D: usize>(t: &Tensor<D>) -> Tensor<D> { t.clone().detach().inner() }
         Self {
-            documents: self.documents.clone(), counts: self.counts.clone(),
+            documents: self.documents.clone(), counts: self.counts.clone(), ends: self.ends.clone(),
             potentials: self.potentials.each_ref().map(plain), tables: self.tables.each_ref().map(plain),
             gates: plain(&self.gates), stop_gates: plain(&self.stop_gates),
             initial_gates: plain(&self.initial_gates), stop_initial_gate: plain(&self.stop_initial_gate),

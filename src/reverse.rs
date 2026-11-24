@@ -26,6 +26,14 @@
 //! next block opens only if no revealed ∅ has ended the list, and the fields after the end are
 //! never candidates. Every block therefore has at most M calls and a document at most M per block.
 //!
+//! The canvas (H054): a document starts with the chain positions of one block (`CanvasEnd::canvas`
+//! of one block, open past its edge unless that is the cap). When the active block lies past an
+//! open edge, or no field of the canvas is hidden and no revealed ∅ has ended the list, the canvas
+//! grows by one block before the next call (`grows`, `grow`). The revealed values stay; the next
+//! call's circuit is rebuilt on the wider canvas and conditions on them (the caller rebuilds the
+//! network state with the plain mask, as at call 1). At the cap the stop is forced and the canvas
+//! never grows.
+//!
 //! A call k = 1..M of the active block, from this call's circuit C_k (`CallLaw`):
 //! 1. x̂ ∼ C_k(hidden | revealed), one exact joint draw over the whole chain (stop included);
 //! 2. the block's last call (k ≥ M): every hidden field of the block takes its value in x̂
@@ -58,11 +66,9 @@
 //! The form used before (the w_k candidates of lowest δ commit) is kept only in the tests, for
 //! comparison.
 use std::collections::BTreeMap;
+pub(crate) use dre_relations::chain_circuit::BLOCK_POSITIONS;
 use dre_relations::chain_circuit::{CHAIN_FIELDS,DocumentSample,FieldRef,RELATION};
-
-/// S2's decoding block: 32 chain positions (Table 4 "Block 32" for LLaDA-1.0, LLaDA-2.0, Dream;
-/// A.3.2 Table 11 and A.3.4 Table 12 "block length 32").
-pub(crate) const BLOCK_POSITIONS:usize=32;
+use dre_relations::plan::CanvasEnd;
 
 /// The value of a field: a positive value (a relation, or a canonical endpoint boundary or NONE),
 /// or ∅ (EMPTY / ⊥).
@@ -103,7 +109,11 @@ pub(crate) struct Condition {
 /// One document's state on one trajectory.
 #[derive(Debug,Clone,PartialEq)]
 pub(crate) struct TrajectoryState {
+    /// The canvas: its slots (the last one cut by an open edge) and its end; `cap` the document's
+    /// capacity.
     pub slots:usize,
+    pub end:CanvasEnd,
+    pub cap:usize,
     pub supplied:BTreeMap<FieldRef,usize>,
     pub revealed:BTreeMap<FieldRef,FieldValue>,
     /// The score each revealed field had when it was committed (c_i), for the re-masking report.
@@ -117,9 +127,22 @@ pub(crate) struct TrajectoryState {
 }
 
 impl TrajectoryState {
-    pub(crate) fn new(slots:usize,supplied:BTreeMap<FieldRef,usize>)->Self {
-        Self {slots,supplied,revealed:BTreeMap::new(),committed_scores:BTreeMap::new(),remasked_values:BTreeMap::new(),
-            block:BLOCK_POSITIONS,block_calls:BTreeMap::new()}
+    /// A trajectory at one block of `block` positions on a document of `cap` slots.
+    pub(crate) fn new(cap:usize,block:usize,supplied:BTreeMap<FieldRef,usize>)->Self {
+        let (slots,end)=CanvasEnd::canvas(1,block,cap);
+        Self {slots,end,cap,supplied,revealed:BTreeMap::new(),committed_scores:BTreeMap::new(),remasked_values:BTreeMap::new(),
+            block,block_calls:BTreeMap::new()}
+    }
+    /// Whether the canvas must grow before the next call: it is open, no revealed ∅ has ended the
+    /// list, and the active block lies past its edge or no field of the canvas is hidden.
+    pub(crate) fn grows(&self)->bool {
+        let CanvasEnd::Open{edge}=self.end else {return false};
+        self.stop_bound().is_none()&&self.active_block().is_none_or(|block|block*self.block>=edge)
+    }
+    /// One more block on the canvas (the cap once it holds every slot).
+    pub(crate) fn grow(&mut self) {
+        let CanvasEnd::Open{edge}=self.end else {panic!("a capped canvas never grows")};
+        (self.slots,self.end)=CanvasEnd::canvas(edge.div_ceil(self.block)+1,self.block,self.cap);
     }
     /// The block of a field's chain position slot·5 + field.
     pub(crate) fn block_of(&self,field:FieldRef)->usize {(field.slot*CHAIN_FIELDS+field.field)/self.block}
@@ -166,6 +189,7 @@ impl TrajectoryState {
     /// The final document after the last call: its positive slots, in chain order. Every slot
     /// before the stop bound (or the capacity) holds five positive values.
     pub(crate) fn document(&self)->Result<Vec<[usize;CHAIN_FIELDS]>,String> {
+        if self.grows() {return Err("the canvas is open: the list continues past it".into());}
         let end=self.stop_bound().unwrap_or(self.slots);
         (0..end).map(|slot|{
             let mut fact=[0;CHAIN_FIELDS];
@@ -212,6 +236,7 @@ pub(crate) struct CallReport {
 pub(crate) fn reverse_call(state:&mut TrajectoryState,law:&mut impl CallLaw,steps:usize,threshold:f64)->Result<CallReport,String> {
     if steps==0 {return Err("a block needs at least one call".into());}
     let Some(block)=state.active_block() else {return Ok(CallReport {revealed:state.predicted().len(),..CallReport::default()});};
+    if state.grows() {return Err("the active block lies past the canvas: grow it first".into());}
     // Completed blocks are fixed context: only the active block's revealed fields compete.
     let revealed=state.predicted().into_iter().filter(|&field|state.block_of(field)==block).collect::<Vec<_>>();
     let hidden=state.hidden().into_iter().filter(|&field|state.block_of(field)==block).collect::<Vec<_>>();

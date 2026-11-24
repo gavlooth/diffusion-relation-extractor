@@ -1,0 +1,63 @@
+{
+  "id": "H057-canvas-size-packing",
+  "created": "2026-11-22T08:40:00Z",
+  "status": "registered",
+  "pipeline": "dedicated",
+  "decision_rule": {
+    "command": "tier 1: bun experiments/tools/h057/packing-cost-model.ts RUNS_DIR > experiments/results/H057-canvas-size-packing-tier1.json (prediction with its bootstrap interval; no verdict). Tier 3: bun experiments/tools/h054/decide.ts ENTRY TEST CONTROL_REPORT TREATMENT_REPORT, the paired rule of decide.mjs on whole-update times, to be written before any tier-3 run (shared with H054).",
+    "note": "The timing metrics are not read by decide.mjs; the GPU tier is registered, not runnable, until that tool exists."
+  },
+  "owner_request": {
+    "date": "2026-11-22",
+    "owner_words": ["i am fine with both"],
+    "answering": "Main's two follow-ups to the H054 timing review: (1) pack documents of similar canvas size into the same microbatch, no model change; (2) let documents with checked negatives shrink too.",
+    "meaning": "This entry is follow-up (1). Follow-up (2) is handled separately (see experiments/results/H054-negatives-shrink-stop.md): it would weaken D4 and needs the owner's yes to one sentence first."
+  },
+  "claim": "GUESS: with the committed one-call growing canvas (H054, 73a4b01), a call costs about its longest canvas times a per-block rate that grows with its documents. Today's planner packs by tokens and cap slots only, so a long canvas (a partial document held at the cap by checked negatives, or one whose drawn placement is long) lands in most microbatches and sets every call's length. Moving documents between the microbatches of the same update so that long-canvas documents share microbatches, without changing any microbatch's shape, shortens the other microbatches' calls and lowers the update time; the update's gradient is unchanged up to summation order.",
+  "mechanism": "Today (production_packing.rs plan_query_microbatches via triplet_plans): documents sorted by their dominant normalised resource (tokens against row_tokens 512, cap slots against row_slots), first-fit into rows of at most 512 tokens and row_slots slots, rows grouped into physical microbatches within max_padded_tokens and max_padded_slots after power-of-two row padding, then the cheaper of two groupings by padded volume. Deterministic, no randomness; the canvas plays no part (it is known only after each microbatch's alignment draw). Proposed, after today's plan: (1) a key per document known before the encoder pass: class 3 = partial with checked negatives (canvas = cap, H054 rule), class 2 = partial without (canvas set by the draw, unknown), class 1 = exhaustive, ordered by its exact canvas ceil((5L+1)/32) blocks (placement 0..L-1, END at L); (2) target: microbatches in ascending order of document count (ties: today's order) take the documents in descending key order, each microbatch keeping its document count; (3) realise the target by swapping two documents of different microbatches only when each fits the other's row (row tokens at most 512 and at most the microbatch's padded token axis, equal cap slots), until no swap moves a document nearer its target. Every microbatch keeps its rows, padded token axis, padded slot axis and document count, so the cap work, the memory peak and the number of microbatches are unchanged. Equal gradient: every draw of the relation objective (noise time, soft-mask coin, alignment, reveal) is keyed by the document's index in the update and the step (source_key with occurrence_offset 0), the normalisers are over the whole update, the encoder gives the same banks for documents packed together or apart (dre-encoder packing_equivalence), and the circuit and flows are per document. One exception found: the same-entity linker draws its dropout masks from the device seed set per microbatch (production_loop.rs device.seed(seed(rng_seed, step, micro))), so moving a document changes its linker dropout draw (same law). The build therefore draws the linker's dropout masks per document from the document's key (one RNG policy change, PACKING_POLICY bumped once), after which the update's gradient is equal up to summation order for any packing.",
+  "contract": {
+    "D1-D10": "Unchanged: no model, objective, state or extraction change; only which documents share a physical microbatch, and the linker dropout's random stream (same law).",
+    "true_diffusion": "Unchanged."
+  },
+  "predicted_signature": "Direction down for one-call whole-update seconds against today's packing. Rough size before tier 1: near 0 to 5% on partial-only updates where checked negatives sit in most microbatches (8041: 34 of 91 documents held at the cap, partial documents without negatives also reaching 30-40 blocks in most microbatches); 5 to 15% on mixed updates where exhaustive documents with short canvases share microbatches with long partial ones (8065-8066). Pinned (fixed 40-block canvas): the call length cannot change; only the per-block rate can, where exhaustive documents leave microbatches that held partial ones.",
+  "signature": [
+    {"metric": "synchronized_one_call_update_wall_seconds", "direction": "down", "min_effect": 0}
+  ],
+  "guardrails": [
+    {"metric": "relation_objective_and_labelled_log_probability_relative_difference_beyond_float_rounding", "direction": "not_up", "tolerance": 0},
+    {"metric": "linker_loss_relative_difference_beyond_float_rounding_after_per_document_dropout", "direction": "not_up", "tolerance": 0},
+    {"metric": "peak_reserved_cuda_memory_per_update", "direction": "not_up", "tolerance": 0},
+    {"metric": "physical_microbatches_per_update", "direction": "not_up", "tolerance": 0}
+  ],
+  "guardrail_tolerances_from": "Float rounding: the one-call grouping test changed the loss by 4e-7 relative on 8041 (H054-timing-review.md); the rule is the same relative size, not a chosen threshold. Memory and microbatch count are equal by construction and checked as equal.",
+  "no_effect": "Tier 1: if the predicted saving's 95% interval (bootstrap over the fitted microbatches) includes zero on every tested update, the idea is dropped and not built. Tier 3: if the paired update-time difference's interval, with noise from the repeated control arm, includes zero, it is dropped.",
+  "confounders": [
+    "Exploratory fits of the per-microbatch cost against the longest canvas and the document counts were looked at on the copied logs before this entry was written; the model form used by tier 1 is the one written in the tool, chosen for the reason stated there (residuals), not from predicted savings.",
+    "Per-document canvas sizes are logged only as a histogram per microbatch; which document of a microbatch is exhaustive is logged only as a count, and token lengths per document are not logged. Tier 1 therefore lets documents move freely between microbatches of an update while keeping each microbatch's document count; whether every wanted swap fits the rows' token limits is not known, so tier 1 is an upper bound on what the swap rule reaches [INFERENCE].",
+    "The canvas of a partial document without checked negatives is set by the alignment draw inside the microbatch and is not known when packing; the key puts these documents in one class and tier 1 averages over their order inside it. An oracle that knew the drawn canvas is reported beside it as the limit of any packing.",
+    "Clean timings exist for three updates (8041, 8065, 8066) in two codes (pinned, one-call), plus the pinned arm of 8017-8022 (warm, quiet GPU) and the grouped arm of 8041; calls with a short longest canvas are few (8065/1, 8066/1 and the grouped calls), so the per-block slope rests on them.",
+    "Updates 8017-8022 have logged canvas sizes from the grouped run (weights equal to the one-call code's at 8017 only; later draws may differ slightly)."
+  ],
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 10,
+      "command": "bun experiments/tools/h057/packing-cost-model.ts RUNS_DIR (RUNS_DIR holds copies of the remote experiments/learned-canvas replay*/run/phases.jsonl: replay2-pinned, replay2-canvas, replay4-pinned, replay4-grouped, replay5-one-call, replay6-pinned, replay6-one-call)",
+      "purpose": "Fit the review's cost model (canvas-pass seconds per microbatch = first pass + attached pass without the backward; a fixed part per call plus a slope in the longest canvas), check it against every clean microbatch, and the same with the per-block rate depending on the exhaustive and partial document counts and on whether a partial document is present. With the better model by leave-one-out error, predict per update with logged sizes (8017-8022, 8041, 8065, 8066) the one-call and pinned update time under today's packing and under the canvas-key packing (pre-draw key; and the oracle key as the limit). Report each prediction with the residual error per microbatch and a 95% interval of the saving from a bootstrap over the fitted microbatches."
+    },
+    {
+      "tier": 3,
+      "kind": "train_probe",
+      "cost_minutes": 90,
+      "command": "to be written with the build: replay script in the form of the remote replay6.sh (experiments/learned-canvas), one runner.lock hold",
+      "purpose": "The clean-conditions timing of the H054 review on the same updates: 8041 from snapshot 8040 and 8065-8066 from snapshot 8064 (faithful-run-2 snapshots, copied), the one-call build with today's packing against the same build with the canvas-key packing (both with per-document linker dropout), warm kernel cache for the build (a warm-up run first), order today, sorted, sorted, today, quiet host with monitor.log proof per run (only the trainer on the GPU, encoder pretraining waiting on runner.lock, no compiler, nothing else above 20% CPU). Report per update, per microbatch and per phase, peak memory, microbatch count and shapes, and the losses: relation objective, labelled log-probability and linker loss equal within float rounding between the arms."
+    }
+  ],
+  "cost": "Tier 1: CPU minutes on copied logs. Build: the swap pass after plan_query_microbatches with the per-document key (exhaustive flag, labelled count, checked negatives present: all known when planning), the linker's per-document dropout draw, PACKING_POLICY bump and planner tests (equal shapes and counts, every document kept once, key order reached when swaps fit), about 150-250 lines in production_packing.rs, production_query.rs and same_entity.rs. Tier 3: about 90 GPU minutes in one runner.lock hold.",
+  "review": {
+    "status": "pending",
+    "notes": "Registered 2026-11-22; no critic review yet. Tier 1 is offline analysis of existing logs, run after this commit."
+  },
+  "decision": null
+}
