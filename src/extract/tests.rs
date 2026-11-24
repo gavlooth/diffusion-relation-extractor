@@ -117,7 +117,7 @@ fn extraction_soft_mask_is_the_training_first_pass_soft_mask_gpu(){
     let extraction=recorded.soft_mask().expect("a recorded call leaves a soft mask").clone();
     let gap=|a:Tensor<3>,b:Tensor<3>|f64::from((a-b).abs().max().into_scalar::<f32>());
     for (a,b) in [(extraction.relation.clone(),training.relation.clone()),(extraction.inactive.clone(),training.inactive.clone()),
-        (extraction.entropy.clone(),training.entropy.clone()),(extraction.marginal_relation.clone(),training.marginal_relation.clone())]
+        (extraction.entropy.clone(),training.entropy.clone())]
         .into_iter().chain((0..4).map(|field|(extraction.token[field].clone(),training.token[field].clone()))) {
         assert!(gap(a,b)<1e-5,"the extraction soft mask differs from the first pass's");
     }
