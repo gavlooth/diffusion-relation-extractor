@@ -284,7 +284,11 @@ pub(crate) mod tests {
         let labels=crate::schema_domain::native_label_indices(&config.ontology).unwrap();
         let (subject,object)=(example.gold[0].subject,example.gold[0].object);
         let label=labels["redfm:instance of"];
-        let partial=body(&example);
+        let mut partial=body(&example);
+        let negative=&mut partial["documents"][0]["negative_assertions"][0];
+        // The fixture's trusted mention is "lic" [1,4), not the whole token "Alice".
+        negative["subject_span_bytes"]=json!([2,4]);
+        negative["subject_text"]=json!("ic");
         let mut input=CheckedTrainingNegatives::load(&file(&partial).0,&config).unwrap();
         input.attach(&mut example,&config).unwrap();
         example.trusted_facts=Some(vec![[subject,object,label]]);

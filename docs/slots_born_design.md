@@ -10,7 +10,7 @@ Branch `slots-born` from run-hardening 3ad8346, 2026-11-24.
 `experiments/tools/h070/cpu-check.mjs` runs the offline TypeScript reference and named Rust cases in the relation and extraction crates. The TypeScript checks cover the registered count law, transitions, pre-opening targets, a small exact joint, and legal empty output versus no output. The Rust cases exercise production functions. A missing or ignored named case is not a pass. Neither set measures learned quality.
 
 
-### Rust circuit cutover: CPU admission pending
+### Rust circuit and CPU verification
 
 The production circuit now has one slot-local relation law including EMPTY. There is no absorbing END, stop parameter/gate, prefix count, forced EMPTY suffix or stopping-time flow. A draw stores every existing slot; its count is the number of non-EMPTY tuples, not the length of a positive prefix.
 
@@ -29,7 +29,7 @@ The independent test oracle enumerates full fixed-length slot sequences in f64 a
 - Exact endpoint rows distinguish raw byte offsets within a token. The likelihood operation passes byte log probabilities and token byte sums separately: the numerator differentiates the allowed aliases at `1/γ`, subtracts the removed byte sum, and uses the token potential for its normalization term. A supplied field contributes no potential, byte or soft-evidence gradient; the retained intrinsic parameters remain the initial and transition laws. `raw_byte_likelihood_gradients_match_independent_f64_finite_differences` and `raw_byte_supplied_field_stops_byte_potential_and_soft_gradients` check these cases independently of the backward implementation.
 - `raw_byte_joint_scores_and_probability_sums_match_independent_enumeration`, `raw_byte_canonical_conditioned_marginals_match_independent_enumeration` and `raw_byte_conditional_sampling_matches_independent_enumeration` compare byte events and draws against the same tiny enumerated law, including supplied pairs and checked negatives.
 
-**Actual evidence at this edit: these Rust cases have not been run.** Run the focused `dre-relations` chain/likelihood/partial/head CPU tests and the root circuit-optimizer CPU tests only after integration. This note claims implementation and test coverage, not passing numerical admission, learned quality, GPU readiness, training or deployment.
+The first integrated CPU run passed 20 of 23 selected relation tests. After correcting inactive-token handling and rebuilding the gradient fixtures on fresh computation graphs, the three remaining cases passed in focused reruns. Exact byte probabilities, marginals, sampled support and gradients were checked against independent enumeration or finite differences. Four extraction tests and two trainer tests also passed. Three local checkpoint tests passed: native conversion preserved weights, moments, clock, cursor and gate-column orientation; intrinsic weights required normalized rows; the stored soft-mask fixture converted and reloaded strictly. These results do not test the remote 8064 files, establish learned count accuracy or measure first-to-last recall/F1.
 
 ## 1. Forward corruption and the extraction rule
 
