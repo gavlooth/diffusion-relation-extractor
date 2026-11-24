@@ -126,6 +126,10 @@ A clean document is a text and a trusted set of F facts. The noise level t lies 
 - **D9** The first and last calls are paired on the same documents. A target fact that never got a slot counts as missed. Coverage per opened slot is reported separately from content likelihood.
 - **D10** Calls, openings per call, slot-calls, spare slots, recomputation, alignment, memory and tail latency are reported at matched ceilings.
 
+**Extraction request and result (H070).** Raw callers must pass the document's source and language with `ExtractionRequest`; ingested callers obtain them from the record. Both use the original text's byte length and explicit memory, call and time limits. None of these limits supplies a target fact count.
+
+Retain each document's first and terminal completed legal outputs without an opt-in flag or a separate full-capacity diagnostic pass. A natural stop with no births gives a valid empty output serving as both. A deadline before the first legal output gives `NoReadout`, not count zero. If an output was completed before the deadline, keep the last such output and report why extraction ended and how long it took. Do not use the old prefix-stop score to evaluate slot creation.
+
 ## 5. Deleted, and what of 8064 is kept
 
 **Deleted** (file:line at 3ad8346, mostly from the review's table):
