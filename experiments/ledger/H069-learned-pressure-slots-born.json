@@ -1,0 +1,136 @@
+{
+  "id": "H069-learned-pressure-slots-born",
+  "created": "2026-11-24T08:41:45Z",
+  "status": "registered",
+  "pipeline": "dedicated",
+  "decision_rule": {
+    "command": "bun experiments/tools/h069/decide.mjs ENTRY TEST CONTROL_REPORT TREATMENT_REPORT",
+    "note": "The dedicated report and decision tools are part of the later implementation, not this preregistration. They must emit per-document paired measures and refuse mismatched inputs. No experiment may run until an independent critic approves this entry and the implementation, evaluator, cohort and model inputs are pinned."
+  },
+  "owner_request": {
+    "date": "2026-11-24",
+    "words": "ok rework the version to merge the list to canvas, and have auto close the slots, do some thinking and add astra",
+    "meaning": "Replace a fixed list and a separate stop decision with a diffusion in which slots are born and close as EMPTY, and adaptive extraction ends when the model has no useful work left."
+  },
+  "claim": "GUESS: starting from the 8064 model, a count law that reads the document and current slot states can open batches of slots for distinct facts still missing, while the same diffusion closes EMPTY slots and stops when expected fact changes are low. Against a matched-cost continuation of the 8064 fixed-list model, the trained change improves exact distinct-fact count accuracy on trusted complete sources and improves last-call recall and F1; first-call recall and F1 are reported beside them. It also uses fewer synchronized inference milliseconds on documents that settle early. The toy results support the opening rule only on generated examples; no learned quality or production speed is claimed.",
+  "mechanism": "Treatment starts with no slots at t=1. The normalized categorical count law q_theta(m | s_t,t) has support m=0..M-|s_t|; it is the exact posterior of the H062 fitted count prior on source, language and byte length given the facts already in s_t and t, plus a zero-initialized learned residual from the document encoding and current slot representations. M is derived from available device memory and reported if reached; it is never a model quantity. Let n_hat be the rounded sum of slot probabilities P(X_i != EMPTY), mu=E_q[m], c_star the number of positive tail indices q(m>=j) above F_star/2, and U the expected count of unsupplied field values changed by a fresh joint draw. Estimate F_star from four readout trajectories at t increments of 0.25; keep content temperature 0.1 separate from the count law, report this work and do not tune it on evaluation labels. If c_star>=1 and mu>n_hat+1, open n_hat+1 slots and set t'=t*(1-(n_hat+1)/mu); if c_star>=1 and mu<=n_hat+1, open c_star slots and set t'=t/2. If no opening is due and U>=1/2, open none and set t'=t/2; otherwise stop and make the final joint draw at t'=0. Existing hidden fields reveal with probability (t-t')/t. Each newborn has all fields hidden, a creation-rank ID and birth level t; for each newborn field draw tau uniformly from (t',t) and keep it hidden with probability t'/tau. No slot closes on its birth call. A slot closes only when its relation is revealed as EMPTY, remains addressable, and may reopen after a later re-mask. Every new field comes from the same normalized joint circuit. The cap C is a measured safety ceiling, not a model quantity. No separate list-length predictor, stop head, post-hoc count cut, archive feature, retrieval result or output scorer is used. Training and extraction use the same opening, masking, closing and stop rules. On trusted complete records only, train the missing-distinct-reference-fact count target with w(t)=1/max(t,10^-2) times the clean-joint loss plus -log q_theta(m|s_t,t); on partial records supervise known positives and checked negatives, and leave all other slots and count targets unknown. The circuit remains the source of fact and EMPTY probabilities. The adaptive decoder is a decision rule over exact per-call circuit joints, not an exact normalized law over final lists.",
+  "candidates": [
+    {
+      "name": "Learned count pressure with born slots and adaptive stop",
+      "gain": "Can place a correct fact in any created slot instead of losing it to a cut through a long list; the toy's reading-law clock lost 0.000 facts on average and used 209 slot-calls versus 176 for the uniform clock.",
+      "cost": "Adds a count residual network and variable-size slot handling; the toy used 19% more slot-calls than the uniform clock when the law was unsure. Runtime at realistic model sizes is unmeasured.",
+      "evidence": "Toy mechanism outcomes only; learned count accuracy, extraction quality and runtime are assumed until tested."
+    },
+    {
+      "name": "Keep the current fixed list and learn a separate list cut",
+      "gain": "Would add little transition work and gives an easy length prediction.",
+      "cost": "H063 kept only 1 correct fact of 66 at a cut despite 12 facts in the 256-slot decode; the true-length likelihood median was 10^-7.75 times the average over lengths. It discards facts already held in later slots.",
+      "evidence": "Measured H063 result; reject this candidate. H068's killed pressure-feature test is not reused as support or a verdict on this architecture."
+    },
+    {
+      "name": "Fixed openings or a separate stop head",
+      "gain": "Simpler call schedule and no learned count-law integration.",
+      "cost": "A fixed schedule spends calls on empty documents; a separate stop decision duplicates the count decision and leaves the fact-slot cut problem in place. A charge on unknown slots lost correct facts in H060/H061.",
+      "evidence": "Existing CPU mechanisms and H060/H061 results; no trained quality benefit established. Reject in favor of one count law inside the transition."
+    }
+  ],
+  "signature": [
+    {"metric": "distinct_fact_count_exact_accuracy_trusted_complete", "direction": "up", "min_effect": 0},
+    {"metric": "last_call_recall", "direction": "up", "min_effect": 0},
+    {"metric": "last_call_f1", "direction": "up", "min_effect": 0}
+  ],
+  "guardrails": [
+    {"metric": "first_call_recall", "direction": "not_down", "tolerance": 0},
+    {"metric": "first_call_f1", "direction": "not_down", "tolerance": 0},
+    {"metric": "additional_skipped_failed_or_unscorable_documents", "direction": "not_up", "tolerance": 0}
+  ],
+  "no_effect": "Drop the idea if the learned residual does not change birth decisions on examples where the exact trusted missing-fact count is nonzero, or if the paired document interval for exact-count accuracy and last-call recall/F1 does not exclude zero in the predicted direction at the matched inference-time ceiling. A short probe that fails to learn the pressure is not retried. If quality improves only by spending more synchronized inference time, the design has not met its target.",
+  "cohort": {
+    "quality": "The existing frozen native 216-document validation identity list, unchanged and paired across both arms; do not select documents using predictions or results. Report each source separately as well as the pooled score. Count accuracy is scored only on the already designated trusted-complete sources (Re-DocRED and strict REDFM/SREDFM audits); do not infer completeness from a high annotation count.",
+    "inputs": "Use the ordinary source text, annotations and tokenizer inputs already consumed by the model. No archived hidden states, archive-derived features, new labels or retrieval service are allowed. Freeze the cohort record hashes and source manifests before evaluation."
+  },
+  "measurement": {
+    "count_accuracy": "For trusted-complete documents, compare the count of distinct emitted raw facts with the distinct reference-fact count. Exact accuracy is the fraction of documents with equal counts; also report absolute count error, predicted count, EMPTY slots, duplicate slots and distinct-fact coverage. Do not equate opened slots with predicted facts.",
+    "quality": "Report judged-only recall and F1 for each arm's first call and actual last call on the same documents. Keep unjudged outputs, wrong facts, duplicate outputs and missed references visible. Unknown aliases stay unjudged. Report first/last fixed-target and rematched-target gold log probability under D9, plus wrong-state recovery, synthetic dependency and another-slot perturbation checks separately from quality.",
+    "matched_cost": "Run both models on the same frozen documents under the same per-document synchronized GPU-time ceiling, set from the existing 8064 fixed-list 12-call path before labels are scored. Treatment follows the learned stop rule and may finish below the ceiling; do not fill spare time with extra calls. Report actual synchronized milliseconds and throughput, calls, openings per call, slot-calls, spare/EMPTY slots, memory, cap hits and tail latency. Compare quality at the same ceiling and show actual cost; do not call an equal ceiling equal spent time.",
+    "training": "Use paired arms from the same immutable 8064 resume state, document occurrences, tokens, optimizer schedule, random-key policy and update count. Include encoder, matching, detached first pass, both model passes, backward, synchronization and evaluation in costs. Report actual first/last call measures at every shared validation checkpoint; summarize a pre-registered window, not one endpoint. A single run's document bootstrap does not measure run-to-run training variation."
+  },
+  "contract": {
+    "D1": "Only annotation slots change; source text and token ids remain fixed.",
+    "D2": "Every unsupplied field, including EMPTY, stays revisable; a closed slot remains addressable and may reopen after re-masking. Supplied fields stay fixed.",
+    "D3": "Use the full legal soft state as denoiser input and as soft evidence in the current circuit. No slot and a hidden field are distinct states.",
+    "D4": "Train on corrupted annotation states with detached first-pass predictions and the declared corruption-derived objective. Unknown partial labels never become EMPTY or zero-missing targets.",
+    "D5": "Begin with no slots at t=1; t only decreases; slot creation, reveal, closing and stopping follow the same adaptive rule in training and extraction. Any C is a reported safety ceiling, never a learned length.",
+    "D6": "Use the same slot-state interface and transitions in training and extraction. Measure exposure to spare and duplicate slots; do not claim partial-label surplus-slot training is solved by the toy.",
+    "D7": "Every slot reads the other current slots, and the document is read even when there are no slots.",
+    "D8": "The normalized circuit decides facts and EMPTY; the count law only determines openings inside the transition. No separate scorer or post-hoc cut.",
+    "D9": "Pair first and actual last calls on the same documents and fixed targets; never drop facts that never received a slot from recall.",
+    "D10": "Report calls, openings, slot-calls, spare slots, recomputation, alignment, memory, throughput and tail latency at the matched time ceiling."
+  },
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 10,
+      "command": "bun experiments/tools/h069/cpu-check.mjs",
+      "purpose": "Implementation admission only; not learned-quality evidence. Against independent CPU enumeration, verify count-law normalization and support for every tested slot count; opening and stop decisions; all-empty and one-fact documents; a fact born in a later batch; closing then reopening; fixed supplied fields; duplicate and spare slots; and identical transition inputs for training and extraction. Include finite gradients through the residual head and confirm unknown partial slots acquire neither EMPTY targets nor zero-count targets. A failed exact check ends this entry without training. Reuse the existing toy results as mechanism motivation; do not rerun or relabel them as learned evidence.",
+      "signature": [
+        {"metric": "implementation:required_exact_checks_passed", "direction": "up", "min_effect": 0}
+      ],
+      "guardrails": []
+    },
+    {
+      "tier": 3,
+      "kind": "train_probe",
+      "cost_minutes": 60,
+      "requires_survival": [0],
+      "command": "bun experiments/tools/h069/probe.mjs ENTRY",
+      "purpose": "A short paired 8-update wiring probe from the same immutable 8064 state, with the same documents, optimizer schedule, data order and random-key policy. Treatment is the new slot-born head; comparison is unchanged fixed-list training. Check loss finiteness, nonzero count-residual gradients, births responding to the law on controlled known-count CPU examples, matching coverage, slot-state parity at the first shared call, pauses/skips, memory and update seconds. Record count accuracy, first/last recall/F1 and actual cost descriptively only: eight updates cannot establish learned quality or authorize continuation. No new predictor or archive features.",
+      "signature": [
+        {"metric": "implementation:count_residual_receives_finite_nonzero_gradient", "direction": "up", "min_effect": 0}
+      ],
+      "guardrails": [
+        {"metric": "implementation:skipped_or_failed_updates", "direction": "not_up", "tolerance": 0}
+      ]
+    },
+    {
+      "tier": 4,
+      "kind": "train_probe",
+      "cost_minutes": 720,
+      "requires_survival": [1],
+      "command": "bun experiments/tools/h069/paired-training.mjs ENTRY",
+      "purpose": "The learned-quality comparison. From the same immutable 8064 state, continue both arms for 72 updates with identical data order, optimizer schedule and random keys. Measure at +24, +48 and +72; compare equal-weight document means over the registered checkpoints, with the same continuation procedure for both arms. Use the frozen native216 cohort and the matched per-document synchronized GPU-time ceiling in measurement.matched_cost. Run the dedicated paired-document bootstrap and report count accuracy only on trusted-complete sources, judged-only first/last recall and F1, D9 likelihoods, all raw fact/slot counts and costs. Apply the entry signature and guardrails to the paired window summary. This is the smallest planned learned-quality comparison, not a deployment decision or full-model release.",
+      "signature": [
+        {"metric": "distinct_fact_count_exact_accuracy_trusted_complete", "direction": "up", "min_effect": 0},
+        {"metric": "last_call_recall", "direction": "up", "min_effect": 0},
+        {"metric": "last_call_f1", "direction": "up", "min_effect": 0}
+      ],
+      "guardrails": [
+        {"metric": "first_call_recall", "direction": "not_down", "tolerance": 0},
+        {"metric": "first_call_f1", "direction": "not_down", "tolerance": 0},
+        {"metric": "additional_skipped_failed_or_unscorable_documents", "direction": "not_up", "tolerance": 0}
+      ]
+    }
+  ],
+  "operations": {
+    "source_and_start": "Use the current best immutable 8064 resume bundle only after its exact source, model, optimizer, loader cursor, data shards and manifest are recorded. Baseline resumes it unchanged. Treatment keeps the encoder, relation/pointer heads, byte distributions, chain weights, transition gate, graph mixer and soft-mask parameters; it removes the fixed query count, list alignment/cut, END/stop variables and outputs, and fixed-call decoder. It adds the zero-residual missing-count law and variable slot creation. No old stop head or cut survives as an alternate path.",
+    "build": "The Rust head and evaluator do not yet exist in this branch. Build the implementation, exact CPU checks, report writer and dedicated decision command only after review. Pin the source commit, executable digests, converted treatment bundle and baseline bundle manifest in a separate immutable run manifest; any change to the registered hypotheses, cohort, metrics, cost rule or window requires a new entry before running.",
+    "decision": "The dedicated decision tool pairs canonical documents, checks target and cohort identities and bootstraps documents. Use 2,000 paired canonical-document resamples with seed 20261124. A signature is real only if its 95% interval excludes zero in the predicted direction; guardrails fail only on a clear adverse move. Compare measured gain with incremental training/inference time, peak memory, parameters and implementation effort. No F1-only kill based on a single checkpoint.",
+    "limits": "No GPU, long run, service pause, deployment, or remote-run-directory access is authorized by this registration. Do not run any tier before independent critic approval and separate authorization to execute it."
+  },
+  "confounders": [
+    "The toy outcomes use generated facts and count laws; they do not show that a learned residual is calibrated or that the real count law is correct.",
+    "The count supervision exists only on trusted complete records. Its benefit may not transfer to partially labelled sources, where unknown slots remain marginalized.",
+    "The 8064 checkpoint was trained with a fixed list, source-order positions and a stop circuit. Dropping stop weights and switching to creation-rank order changes the input distribution; the new residual and slot path need the full registered adaptation window.",
+    "The learned count law may open EMPTY slots when its uncertainty is high. Slot-calls can rise before they fall; count accuracy and real synchronized costs decide whether that is worthwhile.",
+    "Bootstrap intervals cover document selection, not seeds or checkpoint variation. The shared multi-checkpoint window reduces endpoint selection but does not estimate training-run variance.",
+    "Exact count accuracy uses only the trusted complete-source subset and may have a different source mix from the full 216-document quality cohort. Report each source and the document counts separately.",
+    "Matched time ceilings do not imply equal actual spent time. Report both the ceiling and each arm's actual time; never describe an early stop's unused budget as spent computation.",
+    "Count accuracy and F1 can move in opposite directions if the model emits duplicates or unjudged facts. Keep distinct raw facts, judged facts, duplicates and unjudged outputs separate."
+  ],
+  "review": {
+    "status": "pending",
+    "notes": "Awaiting independent falsification-critic review. No implementation or test has run."
+  },
+  "decision": null
+}
