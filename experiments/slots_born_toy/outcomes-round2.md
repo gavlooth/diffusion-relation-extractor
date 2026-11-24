@@ -4,7 +4,7 @@
 - Questions: `prereg-round2.md` (a741819) and `prereg-round3.md` (68da7eb), each committed before its code.
 - Raw output: `output-round2.txt` and `output-round3.txt`.
 - Runtime on CPU (Bun): 70 s and 1 s.
-- The script is removed in the commit after this one. Restore it with `git show <script commit>:experiments/slots_born_toy/check.ts`; the hash is given in the commit that removes it. The commands are in its last lines.
+- The script was removed after d154b17. Restore it with `git show d154b17:experiments/slots_born_toy/check.ts`; the commands are in its last lines.
 - Section (r) of round 2 was added after round 2's first run and is report only; the first 109 lines of output did not change.
 - Measures are per document, from 10,000 documents (paired across rules) unless stated, with standard errors (SE) in the output.
 
