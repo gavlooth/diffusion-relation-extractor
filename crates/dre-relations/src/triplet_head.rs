@@ -298,9 +298,14 @@ impl TripletDenoiser {
             let (first,last)=plan.document_range(prior.row,prior.document);
             let document=context.h_final.clone().slice([prior.row..prior.row+1,first..last+1,0..h])
                 .mean_dim(1).reshape([1,h]);
-            let slot=if slot_indices.is_empty(){Tensor::zeros([1,h],&device)}else{
-                Tensor::cat(slot_indices.iter().map(|&query|step.hidden.clone()
-                    .slice([prior.row..prior.row+1,query..query+1,0..h])).collect(),1).mean_dim(1).reshape([1,h])
+            let slot=match (slot_indices.first(),slot_indices.last()) {
+                (Some(&first),Some(&last))=>{
+                    if last+1-first!=slot_indices.len(){
+                        return Err("count law reads a document's slots as one contiguous run".into());
+                    }
+                    step.hidden.clone().slice([prior.row..prior.row+1,first..last+1,0..h]).mean_dim(1).reshape([1,h])
+                }
+                _=>Tensor::zeros([1,h],&device),
             };
             let pooled=Tensor::cat(vec![document,slot],1).expand([support,2*h]);
             // Counts enter on a log scale of their own; the operational ceiling bounds the

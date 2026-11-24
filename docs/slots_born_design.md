@@ -157,6 +157,8 @@ Report rows: an empty answer on a document with nothing to find has F1 1, both p
 
 Growth-free pair, reported beside first/terminal (`paired_settled_terminal`), never instead of it. Slots start at zero, so the first call holds at most n̂ + 1 slots and the first/terminal pair mixes slot growth with refinement. The extractor also keeps the readout at the first call of trajectory zero's last run of calls without births (`Extraction::settled_readout`); the gold facts are placed at that call and scored there and at the terminal call (`settled_calls`). The pair carries the same metrics, intervals and differences as first/terminal. A document whose trajectory zero still opened slots at its last call has no growth-free call and is left out of this pair and counted (`documents_left_out`); a document without a legal readout stays in as a failure.
 
+Growth cost (`growth` in the report): each trusted document's calls beside its trusted count (`calls_by_trusted_count`), the mean calls per document, and over every trajectory the calls that opened slots and the share of them that opened exactly one (`single_opening_share`). A high share means n̂ stayed near zero and slots grew one per call instead of doubling.
+
 ## 5. Deleted, and what of 8064 is kept
 
 **Deleted** (file:line at 3ad8346, mostly from the review's table):

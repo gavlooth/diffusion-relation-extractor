@@ -92,7 +92,7 @@ pub(super) fn report(clusters:&[Vec<&DiffusionDocument>],samples:usize,seed:u64)
 }
 
 #[cfg(test)]
-mod tests{
+pub(super) mod tests{
     use super::*;
     #[test]
     fn rps_counts_the_full_remaining_support_without_clipping_cpu(){
@@ -101,7 +101,7 @@ mod tests{
         assert_eq!(rps(&[0.25,0.5,0.25],2,0),Ok(Some(0.3125)));
     }
 
-    fn trace(existing_slots:usize,max_slots:usize)->crate::extract::OpeningTrace{
+    pub(in crate::eval) fn trace(existing_slots:usize,max_slots:usize)->crate::extract::OpeningTrace{
         let support=max_slots-existing_slots+1;
         crate::extract::OpeningTrace{trajectory:0,existing_slots,n_hat:0,max_slots,level:0.5,next_level:0.25,
             content_change:1.0,expected_missing:1.0,expected_f1:1.0,probabilities:vec![1.0/support as f64;support],

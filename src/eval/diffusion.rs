@@ -174,15 +174,26 @@ pub(super) struct DiffusionDocument {
     /// The growth-free readout and the terminal readout, both with gold facts placed at the
     /// growth-free call; empty when trajectory zero's last call still opened slots.
     pub settled_steps:Vec<OutputStep>,
+    /// Calls the document ran, and over every trajectory the calls that opened slots and of
+    /// those the calls that opened exactly one.
+    pub calls:usize,pub opening_calls:u64,pub single_opening_calls:u64,
+}
+/// Calls run, calls that opened slots and calls that opened exactly one, over all trajectories.
+fn growth(refinement:&crate::extract::RefinementDiagnostics)->(usize,u64,u64){
+    let traces=refinement.steps.iter().flat_map(|step|&step.pressure);
+    let opening=traces.clone().filter(|trace|trace.executed_openings>0).count() as u64;
+    let single=traces.filter(|trace|trace.executed_openings==1).count() as u64;
+    (refinement.steps.len(),opening,single)
 }
 impl DiffusionDocument {
     pub fn failed(example:&ProductionExample,config:&RelationExtractorConfig,reason:crate::extract::ExtractionExit,elapsed_ms:f64,
         refinement:&crate::extract::RefinementDiagnostics)->Result<Self,String>{
         let references=super::modes::reference_facts(example,config).len() as u64;
+        let (calls,opening_calls,single_opening_calls)=growth(refinement);
         Ok(Self{id:example.record.id.clone(),record_sha256:example.record.sha256(),source:example.record.source.clone(),
             exhaustive:example.trusted_facts.is_some(),trusted_count:example.trusted_facts.is_some().then_some(references),
             termination:Some(reason),elapsed_ms,pressure:super::pressure::score(example,refinement,config)?,
-            missed_without_readout:Some(references),..Default::default()})
+            missed_without_readout:Some(references),calls,opening_calls,single_opening_calls,..Default::default()})
     }
     pub fn from_extraction(example:&ProductionExample,extraction:&Extraction,config:&RelationExtractorConfig,
         likelihood:Option<&DocumentGoldLikelihood>)->Result<Self,String>{
@@ -268,8 +279,9 @@ impl DiffusionDocument {
             facts.sort_by(|(a_key,(a,_)),(b_key,(b,_))|b.total_cmp(a).then_with(||a_key.cmp(b_key)));
             Ok((summary,rows,facts))
         };
+        let (calls,opening_calls,single_opening_calls)=growth(&extraction.refinement);
         let mut result=Self{id:record.id.clone(),record_sha256:record_sha256.clone(),source:record.source.clone(),exhaustive,
-            trusted_count,termination:Some(extraction.termination),
+            trusted_count,termination:Some(extraction.termination),calls,opening_calls,single_opening_calls,
             elapsed_ms:extraction.elapsed_ms,pressure:super::pressure::score(example,&extraction.refinement,config)?,..Default::default()};
         let mut ranked=Vec::with_capacity(readouts.len());
         for readout in readouts{
@@ -446,7 +458,16 @@ pub(super) fn report<'a>(documents:impl IntoIterator<Item=&'a DiffusionDocument>
         let records=docs.iter().filter(|doc|doc.exhaustive).map(|doc|(&doc.record_sha256,doc.trusted_count)).collect::<Vec<_>>();
         (source,json!({"rows":records.len(),"canonical_documents":records.iter().map(|(hash,_)|hash).collect::<BTreeSet<_>>().len(),"record_hashes_and_counts":records}))
     }).collect::<BTreeMap<_,_>>();
+    let documents=clusters.iter().flatten().collect::<Vec<_>>();
+    let opening=documents.iter().map(|doc|doc.opening_calls).sum::<u64>();
+    let single=documents.iter().map(|doc|doc.single_opening_calls).sum::<u64>();
+    let growth=json!({
+        "calls_by_trusted_count":documents.iter().filter_map(|doc|doc.trusted_count.map(|count|[count,doc.calls as u64])).collect::<Vec<_>>(),
+        "mean_calls":(!documents.is_empty()).then(||documents.iter().map(|doc|doc.calls as f64).sum::<f64>()/documents.len() as f64),
+        "opening_calls":opening,"single_opening_calls":single,
+        "single_opening_share":(opening>0).then(||single as f64/opening as f64)});
     json!({"per_step":step_table(&clusters,samples,seed),"documents":document_lists(&clusters),"by_source":by_source,"trusted_intersection":trusted_intersection,
+        "growth":growth,
         "paired_first_last":paired_first_last(&clusters,samples,seed),
         "paired_settled_terminal":paired(&clusters,samples,seed,["settled","terminal"],settled_terminal),
         "bootstrap":{"samples":samples,"seed":seed,"unit":"canonical document hash; paired first and own terminal readouts"},
@@ -598,5 +619,27 @@ mod tests{
         assert_eq!(result["paired_first_last"]["documents_left_out"],0);
         assert_eq!(result["paired_first_last"]["canonical_document_clusters"],3);
         assert!(result["paired_first_last"]["pressure"].is_object());
+    }
+
+    /// Calls per document against its trusted count, and the share of opening calls that opened
+    /// exactly one slot, counted over every trajectory's pre-opening trace.
+    #[test]
+    fn calls_against_trusted_count_and_single_openings_are_reported_cpu(){
+        let opening=|openings:usize|{let mut trace=super::super::pressure::tests::trace(0,8);trace.executed_openings=openings;trace};
+        let refinement=crate::extract::RefinementDiagnostics{documents:1,steps:vec![
+            crate::extract::StepStatistics{step:1,pressure:vec![opening(1),opening(1)],..Default::default()},
+            crate::extract::StepStatistics{step:2,pressure:vec![opening(2),opening(0)],..Default::default()},
+            crate::extract::StepStatistics{step:3,pressure:vec![opening(0)],..Default::default()}]};
+        assert_eq!(growth(&refinement),(3,3,2));
+        let trusted=DiffusionDocument{record_sha256:"trusted".into(),trusted_count:Some(5),calls:3,opening_calls:3,single_opening_calls:2,
+            steps:vec![OutputStep{step:3,documents:1,..Default::default()}],..Default::default()};
+        let partial=DiffusionDocument{record_sha256:"partial".into(),calls:7,opening_calls:1,single_opening_calls:0,
+            steps:vec![OutputStep{step:7,documents:1,..Default::default()}],..Default::default()};
+        let result=report([&trusted,&partial],10,1);
+        let growth=&result["growth"];
+        assert_eq!(growth["calls_by_trusted_count"],json!([[5,3]]));
+        assert_eq!(growth["mean_calls"].as_f64(),Some(5.0));
+        assert_eq!((growth["opening_calls"].as_u64(),growth["single_opening_calls"].as_u64()),(Some(4),Some(2)));
+        assert_eq!(growth["single_opening_share"].as_f64(),Some(0.5));
     }
 }
