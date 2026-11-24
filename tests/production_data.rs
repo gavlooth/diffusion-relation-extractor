@@ -585,8 +585,11 @@ fn restore_rehashes_every_training_shard_despite_cached_size_and_mtime() {
             Loader::restore(config.clone(), &ontology, state.clone()).err().expect("changed bytes must reject the saved cursor"),
             Loader::new(config.clone(), &ontology).err().expect("new loaders must also reject stale cached checksums"),
         ] {
-            assert!(error.contains("checksum"), "{error}");
+            // The error names the changed shard, the sha256 it has now and the sha256 the checkpoint recorded.
+            let now = dre_text::source::sha256_hex(&dre_text::source::sha256(&changed));
             assert!(error.contains(&shard.path.display().to_string()), "{error}");
+            assert!(error.contains(&format!("now has sha256 {now}")), "{error}");
+            assert!(error.contains(&format!("sha256 {})", shard.sha256)), "{error}");
         }
         write_preserving_metadata(&original);
     }
