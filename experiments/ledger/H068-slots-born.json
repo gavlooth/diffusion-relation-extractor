@@ -62,8 +62,10 @@
   },
   "decision": null,
   "review": {
-    "status": "pending",
-    "notes": "The CPU pressure comparison is preregistered; pinned source bytes were verified read-only on dgx-christos. Independent approval is required before scoring held-out records or running the entry."
+    "status": "approved",
+    "reviewed_commit": "07d1ba6d1c075e924f6f964a1e7565a6c4493c23",
+    "reviewer": "H068Critic",
+    "notes": "Main relayed H068Critic approval of this registered offline CPU tier on 2026-11-24 before execution. Scope is the H068 fixed-state missing-count pressure comparison only; no GPU, training, Rust implementation or architecture build."
   },
   "sources_read": [
     "agent://SlotsCloseAstraReview",
