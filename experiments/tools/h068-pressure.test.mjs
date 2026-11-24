@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { assertRoster, fitPredictions, score } from './h068-pressure.mjs';
+import { decide } from './decide.mjs';
 
 function call(step, offset) {
   return {
@@ -76,6 +77,11 @@ try {
     assert.ok(Number.isFinite(control.completion.documents[i].replicates[0].measurements.missing_count_rps));
     assert.ok(Number.isFinite(treatment.completion.documents[i].replicates[0].measurements.none_missing_brier));
   }
+  const entry = await Bun.file(new URL('../ledger/H068-slots-born.json', import.meta.url)).json();
+  const decision = decide(entry, control, treatment);
+  assert.equal(decision.n_documents, 20);
+  assert.equal(decision.signature[0].metric, 'completion:missing_count_rps');
+  assert.equal(decision.guardrails[0].metric, 'completion:none_missing_brier');
 } finally {
   await rm(output, { recursive: true, force: true });
 }
