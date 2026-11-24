@@ -449,7 +449,8 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                     if next==0{break;}
                     if slots.plan.slot_count()>0{
                         let evidence=state.to_chain_evidence(pre.call.documents());
-                        state=state.with_soft_mask(pre.soft_mask(&pre.call.marginals(&evidence)));
+                        let marginals=pre.call.canonical_field_marginals(&evidence,&slots.reference)?;
+                        state.set_soft_mask(pre.soft_mask(&marginals,&slots.reference));
                     }
                     if births.newborn_count>0{
                         slots=frame(next,plain)?;
@@ -486,7 +487,8 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             let count=supervision.map(|(_,nll)|nll);
             if soft && before>0 {
                 let evidence=state.to_chain_evidence(pre.call.documents());
-                let mask=pre.soft_mask(&pre.call.marginals(&evidence));
+                let marginals=pre.call.canonical_field_marginals(&evidence,&slots.reference)?;
+                let mask=pre.soft_mask(&marginals,&slots.reference);
                 #[cfg(test)]
                 let mask=if CLOSED_SOFT_INPUT.with(std::cell::Cell::get){mask.with_input_closed()}else{mask};
                 state=state.with_soft_mask(mask);
