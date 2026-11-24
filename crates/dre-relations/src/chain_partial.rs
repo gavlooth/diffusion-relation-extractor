@@ -150,8 +150,9 @@ impl<'a> Rows<'a> {
                 return Leaf::EndpointExcept(document, self.endpoint_masks.len() - 1);
             }
             FieldEvidence::Values(tokens) => {
-                let bytes = self.banks[field].byte_log_probabilities.as_ref().unwrap().dims()[3];
-                tokens.iter().flat_map(|&token| (0..bytes).map(move |byte_offset|
+                let [_, _, positive_tokens, bytes] = self.banks[field].byte_log_probabilities.as_ref().unwrap().dims();
+                // The inactive class belongs only to the EMPTY branch; it has no byte aliases.
+                tokens.iter().copied().filter(|&token| token < positive_tokens).flat_map(|token| (0..bytes).map(move |byte_offset|
                     PointerEndpoint {token, byte_offset})).filter(|p| !excluded.contains(p)).collect()
             }
         };
