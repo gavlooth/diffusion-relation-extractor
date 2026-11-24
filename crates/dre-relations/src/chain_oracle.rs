@@ -339,8 +339,15 @@ impl RawToy {
     }
     /// Device inputs only. Expected values above do not read this call.
     pub fn call(&self,device:&Device)->(ChainCall,[Tensor<2>;4]) {
+        let (call,logits,_)=self.call_with_potentials(device);
+        (call,logits)
+    }
+    /// Neural ψ leaves precede temperature scaling and the byte-sum graph.
+    pub fn call_with_potentials(&self,device:&Device)->(ChainCall,[Tensor<2>;4],[Tensor<3>;5]) {
         let mut call=self.toy.call(device);
         call.temperature=self.temperature as f32;
+        let potentials=call.potentials.clone().map(|tensor|
+            if device.is_autodiff() {tensor.require_grad()}else{tensor});
         let logits=std::array::from_fn(|field| {
             let values=self.byte_logits[field].iter().map(|&x|x as f32).chain([0.0;3]).collect();
             let tensor=float(values,[2,3],device);
@@ -356,14 +363,14 @@ impl RawToy {
             ((tempered-maximum.clone()).exp().sum_dim(3).log()+maximum).reshape([1,1,2])
         }));
         call.potentials=std::array::from_fn(|field| {
-            let potential=call.potentials[field].clone()/self.temperature;
+            let potential=potentials[field].clone()/self.temperature;
             if field==0 {potential}else{match &call.byte_sums {Some(sums)=>potential+sums[field-1].clone(),None=>potential}}
         });
         if let Some(evidence)=&mut call.virtual_evidence {
             evidence.byte_factors=Some(std::array::from_fn(|field|float(
                 self.byte_soft[field].iter().map(|&x|x as f32).chain([0.0;2]).collect(),[1,1,2,3],device)));
         }
-        (call,logits)
+        (call,logits,potentials)
     }
     pub fn reference(device:&Device)->crate::field_state::FieldReference {
         let layout=dre_core::DocumentLayout::one_document_per_row(&[1],1);

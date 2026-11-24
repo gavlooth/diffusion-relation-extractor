@@ -60,6 +60,9 @@ fn cases() -> Vec<(ChainEvidence, ChainEvidence)> {
 /// Every tensor of the call as a gradient leaf.
 fn leaves(call: &mut ChainCall) {
     call.potentials = call.potentials.clone().map(|t| t.require_grad());
+    other_leaves(call);
+}
+fn other_leaves(call:&mut ChainCall) {
     call.tables = call.tables.clone().map(|t| t.require_grad());
     call.gates = call.gates.clone().require_grad();
     call.initial_gates = call.initial_gates.clone().require_grad();
@@ -217,8 +220,8 @@ fn raw_byte_likelihood_gradients_match_independent_f64_finite_differences() {
             target.absent=condition.absent.clone();
             target.supplied_endpoint_mentions=condition.supplied_endpoint_mentions.clone();
             let expected_loss=|toy:&RawToy|toy.mass(&condition,&condition).ln()-toy.mass(&target,&condition).ln();
-            let (mut call,byte_logits)=toy.call(&device().autodiff());
-            leaves(&mut call);
+            let (mut call,byte_logits,potentials)=toy.call_with_potentials(&device().autodiff());
+            other_leaves(&mut call);
             let (nll,flow_leaves)=call.event_nll_with_flows(&[target.clone()],&[condition.clone()]);
             let observed=host(nll.clone())[0];
             assert!((observed-expected_loss(&toy)).abs()<3e-5,"byte NLL {observed} vs {}",expected_loss(&toy));
@@ -237,15 +240,16 @@ fn raw_byte_likelihood_gradients_match_independent_f64_finite_differences() {
                 for index in 3..6 {close(got[index],0.0,"NONE/padded byte logits",index);}
             }
             for input in inputs(&call) {
-                let got=gradient(&call,input,&grads);
+                let got=match input {
+                    Input::Potential(field)=>host(potentials[field].grad(&grads).expect("neural potential gradient")),
+                    _=>gradient(&call,input,&grads),
+                };
                 for (index,&actual) in got.iter().enumerate() {
                     let mut plus=toy.clone();let mut minus=toy.clone();let mut scale=1.0;
                     match input {
                         Input::Potential(field)=>{
                             plus.toy.potential[field][0][index]+=epsilon;
                             minus.toy.potential[field][0][index]-=epsilon;
-                            // ChainCall potentials are already divided by γ.
-                            scale=temperature;
                         },
                         Input::Table(field)=>{
                             plus.toy.table[field][index/2][index%2]+=epsilon;
@@ -296,10 +300,12 @@ fn raw_byte_likelihood_gradients_match_independent_f64_finite_differences() {
                     }
                 }
             }
-            let plain=call.event_nll(&[target],&[condition]).sum().backward();
+            let (mut plain_call,plain_logits,_)=toy.call_with_potentials(&device().autodiff());
+            other_leaves(&mut plain_call);
+            let plain=plain_call.event_nll(&[target],&[condition]).sum().backward();
             for field in 0..4 {
                 let a=host(byte_logits[field].grad(&grads).unwrap());
-                let b=host(byte_logits[field].grad(&plain).unwrap());
+                let b=host(plain_logits[field].grad(&plain).unwrap());
                 for (index,(a,b)) in a.into_iter().zip(b).enumerate() {close(a,b,"event/flow byte gradient parity",index);}
             }
         }
@@ -313,12 +319,14 @@ fn raw_byte_supplied_field_stops_byte_potential_and_soft_gradients() {
     let mut condition=ChainEvidence::hidden(1);
     condition.fields[0][1]=FieldEvidence::EndpointValues(vec![RawToy::point(0),RawToy::point(1)]);
     let target=RawToy::exact([1,1,2,0,1]);
-    let (mut call,byte_logits)=toy.call(&device().autodiff());
-    leaves(&mut call);
+    let (mut call,byte_logits,potentials)=toy.call_with_potentials(&device().autodiff());
+    other_leaves(&mut call);
     let gradients=call.event_nll(&[target],&[condition]).sum().backward();
     let bytes=byte_logits[0].grad(&gradients).map(host).unwrap_or_else(||vec![0.0;6]);
     assert!(bytes.iter().all(|&value|value==0.0),"fixed field byte ψ must be stopped: {bytes:?}");
-    for input in [Input::Potential(1),Input::Soft(1),Input::ByteSoft(0)] {
+    assert!(host(potentials[1].grad(&gradients).unwrap()).iter().all(|&value|value==0.0),
+        "fixed field neural potential must be stopped");
+    for input in [Input::Soft(1),Input::ByteSoft(0)] {
         assert!(gradient(&call,input,&gradients).iter().all(|&value|value==0.0),"{input:?} must be stopped");
     }
     assert!(gradient(&call,Input::Table(1),&gradients).iter().any(|value|value.abs()>1e-6),
