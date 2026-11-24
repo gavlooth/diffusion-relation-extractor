@@ -1,0 +1,22 @@
+{
+  "kind": "pre-run clarification",
+  "registration": "H070-learned-pressure-slots-born",
+  "registration_commit": "bc853bd2cb7cdb7a919e2da4d1c98bb82e00d206",
+  "purpose": "Resolve the two focused H069Critic findings without changing H070's hypothesis, cohort, metrics, thresholds, call cap, or decision rules. H070 remains immutable; this note records how to interpret it before any execution.",
+  "source_locator": {
+    "registered_typo": "/home/christos/dre-scratch/faithful-run-2/snapshots/8064",
+    "authoritative_locator": "/home/christos/dre-scratch/experiments/faithful-run-2/snapshots/8064",
+    "instruction": "Use only the authoritative locator for H070's step-8064 baseline. Before execution, verify and hash the exact snapshot, original source commit, binaries, optimizer/cursor and data manifest as H070 already requires. Do not access or alter the remote run directory as part of this clarification."
+  },
+  "legal_first_readout": {
+    "boundary": "A first readout is the first completed legal output derived from the unchanged decoder's first-call joint draw, not the first draw alone and not the output after the full reverse loop. Its timed path is source encoding, the original call-1 computation and its fixed random draws, then pooling, constraint projection, entity linking and legal-output construction. Do not charge later reverse calls to this first-readout time or omit the legal post-processing.",
+    "method": "Use a separate pinned evaluator around the original 8064 source/build. Capture the original call-1 draw under frozen keys and replay those exact stored draw bytes through the original pooling/projection/linking/readout operations. The evaluator may not change or patch the trainer or decoder, alter the draws, inspect labels, or substitute a newly sampled draw. Before profiling, require a CPU parity check that replaying the same stored draw twice yields byte-identical legal readouts and that the evaluator's first-readout output matches the call-1 readout materialized from that same draw by the original readout operations. Time the complete legal-readout path under the registered boundary. If the exact call-1 draw cannot be captured and replayed without changing the original trainer/decoder, fail profile admission; do not substitute full-trajectory runtime, draw-only latency, or a different decoder.",
+    "profile": "Apply the registered three repeats, frozen keys, native216 cohort and per-document 1.25-times-maximum ceiling only after the evaluator passes the parity check. The source/build, stored-draw format, evaluator and timing-boundary hashes are part of the frozen profile manifest."
+  },
+  "empty_and_missing_output": {
+    "natural_empty": "A completed legal readout with no predicted facts is a prediction of zero facts, not a failed readout. It is the first readout when it completes first and is also the terminal readout if the decoder naturally stops there. Score its recall/F1 normally; on a trusted zero-fact record its predicted count is zero and it may earn exact-count credit.",
+    "timeout_before_output": "A timeout, memory exit or cap exit before any legal readout is a failed document, not an empty prediction. Keep it in the cohort and count denominator; record no predicted count and no exact-count credit, count all its references as missed, and report count error as unavailable rather than assigning a fabricated zero. It cannot earn exact-count credit. A later completed legal output is handled under H070's existing latest-completed-readout rule.",
+    "cpu_checks": "The registered tier-1 CPU check must include separate deterministic cases for (1) natural zero-birth completion with a completed empty legal output and (2) timeout before any legal output. Assert that case (1) is a real zero-count prediction and case (2) has no prediction/count, remains a failure in the cohort, and receives no exact-count credit."
+  },
+  "unchanged_criteria": "These clarifications define the source path, readout timing boundary and failure representation only. They do not amend H070's design, metric directions, thresholds, evaluation documents, checkpoints, stopping rules, or authorization requirements. No implementation or experiment is authorized by this note."
+}
