@@ -1,7 +1,7 @@
 {
   "id": "H089-own-state-coverage-as-forward-revised",
   "created": "2026-11-25T18:28:18Z",
-  "status": "registered",
+  "status": "withdrawn",
   "pipeline": "dedicated",
   "follows": {
     "entry": "H087-mixed-updates-extraction-diagnostic-revised",
@@ -131,5 +131,26 @@
     "status": "approved",
     "notes": "Independent critic, H088 review (.agents/H071-critic-review.md): 'Verdict: REVISE (three required changes)', listing R1-R3 as the required changes; this entry applies exactly those three and nothing else. No run had happened for this entry when it was registered."
   },
-  "decision": null
+  "decision": {
+    "tier_1": {
+      "verdict": "SURVIVES",
+      "at": "2026-11-25",
+      "result": "experiments/results/H089-tier1-cpu-tests.json (commit 33033606e389904e4491733940b4fbe373fe756f)",
+      "consequence": "own-state coverage is the forward branch's in production (09f8813, 6850d98)",
+      "summary": "11 of 11 trainer CPU tests passed (1 GPU test ignored as marked), including own_state_coverage_matches_forward_branch_cpu and slot_born_trusted_vs_partial_consumer_cpu, source 380d921 on dgx-christos CPU. Three earlier attempts were KILLED by errors outside the tested behaviour: a dropped binding (fixed 6850d98) and a test filter that matched no test twice (fixed 9b5dd4b, 380d921)."
+    },
+    "tier_2": {
+      "verdict": "NOT_RUN",
+      "at": "2026-11-25",
+      "probe_run": false,
+      "reason": "Owner decision before start: the learned residual at m = 0 (logit P(m = 0) minus the zero-residual H070 prior at the row's own n_hat and capacity, Tartu diagnostics) was +0.0019 to +0.0021 nats at 8088, +0.0024 to +0.0027 at 8091 and +0.0030 to +0.0034 at 8094: about +0.0002 nats per update (about +0.0004 per update that carried count targets, 3 of the 6). c* = 0 needs +2.25 to +3.91 nats, about 11,000-20,000 updates at that slope; W = 8 would add about 0.0016.",
+      "computed": "Adam moves each weight by at most about the learning rate per update whatever the gradient size, so the clip scale, the count term's weight and the number of targets set direction, not size. The bias of count_output cancels in the softmax. lr 9.2e-5 (warm-up, schedule step 97 of 212) times the L1 sensitivity of the m = 0 log-odds to count_output (2.4-3.4 at initial hidden weights, where m enters as one ln(1+m) input of 1026) gives at most 2.2e-4 to 3.1e-4 nats per update with count targets, the measured order."
+    },
+    "correction": "The mechanism text above says the residual moved the wrong way (P(m = 0) 0.036-0.068 against 0.074 at about 30 slots). That compared at equal slots; n_hat at those rows was 12-15, not 30, and the prior's P(m = 0) falls with n_hat. At each row's own n_hat the residual is +0.002 to +0.003 nats, near zero, not negative: the wrong-way reading was an artifact of the comparison."
+  },
+  "withdrawal": {
+    "reason": "Withdrawn by the owner after tier 1, before tier 2 started (2026-11-25): the measured count residual at m = 0 moves about 0.0002 nats per update while a stop (c* = 0) needs 2.25-3.91 nats, so 8 more mixed updates cannot test this entry's prediction. Tier 1 ran and survived; the coverage change stays in production because it removes wrong count targets.",
+    "superseded_by": null,
+    "run": true
+  }
 }
