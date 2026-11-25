@@ -36,6 +36,10 @@ struct HostPosterior {
     relation: Vec<f64>,
     aliases: [Vec<f64>;4],
 }
+/// Elements of the gated transitions one pass may build (rows × S²: `chain_gated::gated_product`
+/// forms one S×S matrix per row): 2^26 f32, 256 MiB, far below the 2^32 elements past which a
+/// kernel needs 64-bit addressing (CubeCL 0.11.1 panics in `FastDivmod::register` there).
+const GATED_ELEMENTS:usize=1<<26;
 
 fn host<const D: usize>(tensor: Tensor<D>) -> Vec<f64> {
     dre_core::profile::host_readback("chain_queries", || tensor.into_data().convert::<f32>().try_into_vec::<f32>().expect("f32 host copy"))
@@ -52,19 +56,22 @@ impl ConditionPass {
 
     /// Contract each replacement slot against its original prefix and suffix.
     /// Other slots' replacements never enter its leave-one-out partition, so the plain slots
-    /// are contracted together as rows of one pass (slot-major); program slots one at a time.
+    /// are contracted together as rows of one pass (slot-major), as many per pass as keep the
+    /// pass's gated transitions (rows × S² elements) within `GATED_ELEMENTS`; program slots
+    /// one at a time.
     fn replacement_partitions(&self,inputs:ChainInputs)->Vec<f64>{
         use crate::chain_kernels::{add_messages,backward,Layout,renormalise,slot_program,weigh};
         let right=self.right.get_or_init(||backward(&self.inputs,&self.call.intrinsic(),&self.transfer,&self.forward,None).empty_beta);
-        let (d,q,_)=self.call.dims();
+        let (d,q,states)=self.call.dims();
         if q==0 {return Vec::new();}
         let device=self.call.gates.device();
         let close=|(x,scale):(Tensor<2>,Tensor<1>),b:Tensor<2>,bs:Tensor<1>|{let rows=x.dims()[0];safe_log((x*b).sum_dim(1)).reshape([rows])+scale+bs};
         let (plain,programs):(Vec<usize>,Vec<usize>)=(0..q).partition(|&s|inputs.programs[s].is_none());
-        let mut masses=Vec::with_capacity(2);
-        if !plain.is_empty() {
-            let n=plain.len();
-            let index=int(plain.iter().map(|&s|s as i32).collect(),[n],&device);
+        let mut masses=Vec::new();
+        let per_pass=(GATED_ELEMENTS/(d*states*states).max(1)).max(1);
+        for chunk in plain.chunks(per_pass) {
+            let n=chunk.len();
+            let index=int(chunk.iter().map(|&s|s as i32).collect(),[n],&device);
             let rows=|t:&Tensor<3>|{let width=t.dims()[2];t.clone().select(1,index.clone()).swap_dims(0,1).reshape([n*d,width])};
             let groups=self.transfer.groups;
             let gates=inputs.gates.clone().select(1,index.clone()).swap_dims(0,1).reshape([n*d,groups,groups]);
@@ -72,16 +79,16 @@ impl ConditionPass {
             let layout=Layout::own(n*d);
             let cat=|parts:Vec<Tensor<2>>|Tensor::cat(parts,0);
             let cat1=|parts:Vec<Tensor<1>>|Tensor::cat(parts,0);
-            let entry=(cat(plain.iter().map(|&s|self.forward.relation_entry[s].0.clone()).collect()),
-                cat1(plain.iter().map(|&s|self.forward.relation_entry[s].1.clone()).collect()));
+            let entry=(cat(chunk.iter().map(|&s|self.forward.relation_entry[s].0.clone()).collect()),
+                cat1(chunk.iter().map(|&s|self.forward.relation_entry[s].1.clone()).collect()));
             let mut p=entry.clone();
             for f in 0..CHAIN_FIELDS {
                 p=weigh(p.0,p.1,rows(&inputs.leaves[f]));
                 if f+1<CHAIN_FIELDS {p=renormalise(gated.forward(p.0,&layout),p.1);}
             }
             let x=add_messages(p,weigh(entry.0,entry.1,rows(&inputs.empty)));
-            let b=cat(plain.iter().map(|&s|right[s].0.clone()).collect());
-            let bs=cat1(plain.iter().map(|&s|right[s].1.clone()).collect());
+            let b=cat(chunk.iter().map(|&s|right[s].0.clone()).collect());
+            let bs=cat1(chunk.iter().map(|&s|right[s].1.clone()).collect());
             masses.push(close(x,b,bs).reshape([n,d]));
         }
         if !programs.is_empty() {
@@ -351,7 +358,7 @@ impl ChainCall {
         }
         let base=self.without_autodiff().conditioned_bytes(condition);
         let held=base.held_field(held,field);
-        let device=base.gates.device();let (_,slots,_)=base.dims();let r=base.potentials[0].dims()[2];
+        let device=base.gates.device();let (_,slots,states)=base.dims();let r=base.potentials[0].dims()[2];
         let mut relation=Tensor::<2>::zeros([base.rows*base.queries,r],&device);
         let mut aliases=base.byte_log_probabilities.each_ref().map(|p|{let [_,_,t,c]=p.dims();Tensor::<2>::zeros([base.rows*base.queries,t*c],&device)});
         let queries=base.queries;
@@ -360,7 +367,8 @@ impl ChainCall {
         let per_copy=base.byte_log_probabilities.iter().map(|p|p.dims()[1..].iter().product::<usize>()).sum::<usize>().max(1);
         // Copy counts are powers of two (the last row repeated, its extra results unread), so a
         // document's calls meet few distinct shapes and their fused kernels are reused.
-        let largest=(group_elements/per_copy).max(1);
+        // Copies per sweep are also capped by their gated transitions (copies × S²).
+        let largest=(group_elements/per_copy).min(GATED_ELEMENTS/(states*states).max(1)).max(1);
         for group in rows.chunks(1<<largest.ilog2()) {
             let copies=group.len().next_power_of_two();
             let padded=group.iter().chain(std::iter::repeat_n(group.last().expect("chunks are nonempty"),copies-group.len()))
