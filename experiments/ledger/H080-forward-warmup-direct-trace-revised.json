@@ -1,0 +1,82 @@
+{
+  "id": "H080-forward-warmup-direct-trace-revised",
+  "created": "2026-11-25T12:50:00Z",
+  "status": "registered",
+  "pipeline": "dedicated",
+  "supersedes": {
+    "entry": "H079-forward-warmup-direct-trace",
+    "registration_commit": "2c8a671837df4d282cc7b45fd1f658dbe0988ee2",
+    "reason": "The critic's H079 review (section 'H079 review' in .agents/H071-critic-review.md): 'Verdict: REVISE (four required changes; the design is sound)'. This entry is H079 with exactly R1 (scale-free n_hat metric), R2 (warmed against the same-session rerun of unchanged 8064, with the rerun-minus-H078 interval as the noise that enters the verdict), R3 (MIXED consequences fixed in advance) and R4 (the decision checks the run and returns NOT_MEASURED otherwise). H079 is withdrawn unrun. Background carried from H079: H078 stays killed by its own rule (check (i) 0.392, interval [-0.024, 0.808] on 10 rows) and is not re-run; author's reading, written as such: the share check was underpowered, while the trace gives direct evidence (on 65% of calls n_hat = 0 with sum P(EMPTY) about equal to slots while slots with a fact target exist; with n_hat at the fact-target count the same call would open 2-14 slots, check (iii) [0.079, 0.187])."
+  },
+  "decision_rule": {
+    "command": "bun experiments/tools/h079/decide.mjs ENTRY 0 REPORTS_DIR",
+    "note": "Verdict only from this command over the run directory copied back from dgx-christos (warm/metrics.jsonl, warm/final-model.sha256, trace-warm and trace-base with their metrics.jsonl, convert.log and opening-trace.jsonl) and H078's recorded 8064 trace (experiments/results/H078-forward-warmup-counterfactual-trace.json, commit ea48d9fd06137f3846c071406b147a3a2f4d8f6b, sha256 83748ae607d46564f72fb779758523e7c39fdb87e4ce456d676c9340d059ac8f), which serves only for the noise interval. experiments/tools/runner.mjs runs dedicated offline tests only, so the GPU run uses experiments/tools/h079/warmup-trace.sh on dgx-christos with both locks; the result goes to experiments/results/."
+  },
+  "owner_approval": {
+    "status": "approved",
+    "record": "docs/references/soft_diffusion.md, owner decision and approved deviation (D6) dated 2026-11-25, commit 048199b; both parts answered (forward-branch-only warm-up, use and length decided in the registered entry)."
+  },
+  "claim": "GUESS: W = 24 forward-branch-only updates from real 8064 make the circuit rate slots that carry a fact as non-EMPTY, so on the same microbatch, keys and opening code as H078's trace, n_hat moves toward the fact-target slots and the clock falls faster per call.",
+  "mechanism": "Measured (H078 tier 1, real 8064, first own-trajectory microbatch of step 8064, key set A, 16 exposure calls, 11 own rows): on 93 of 144 calls after the first (65%) n_hat = 0 with sum P(EMPTY) about equal to the slot count while slots with a fact target exist; the rule then opens n_hat + 1 = 1 slot and sets t' = t(1 - 1/mu) (crates/dre-relations/src/slot_born.rs:133-140); the counterfactual of the same call with n_hat = fact-target slots opens 2-14 slots and lowers the next level by 0.132 of the level on average. The forward branch shows the model corrupted states in which every present slot carries a fact (D4, forward_slots), so forward-only training is expected to raise P(non-EMPTY) on slots compatible with a remaining fact. H076's toy put the whole cost in the n_hat = 0 state (772.4 against 56.0 weighted slot-calls per document with n_hat held at 0). Tier 2 of H077 measured one forward-only update at 157.5 s.",
+  "change": {
+    "code": "None in the model or the rule. The run uses the H077 schedule options (exposure_warmup_start_step = 8064, exposure_warmup_updates = 24; aa7b1ba, conversion 4f64376) and the H078 trace (fa32c28). The trace of the warmed weights runs on a fresh 8064 conversion whose model.bpk is replaced by the warmed one (manifest sha256 of model.bpk updated), so the microbatch, loader position, step and draw keys are those of H078's trace; only the weights differ.",
+    "unchanged": "Opening rule, transitions, objective, weights of the loss, count term, forward corruption, extraction, caps, optimizer and data order."
+  },
+  "signature": [
+    {"metric": "row_mean_relative_gap_fact_target_slots_minus_n_hat_over_fact_target_slots_after_first_call", "direction": "down", "min_effect": 0},
+    {"metric": "row_level_after_last_common_call", "direction": "down", "min_effect": 0}
+  ],
+  "guardrails": [],
+  "predicted_sizes": "All GUESSES. Per-row mean relative gap (fact-target slots - n_hat)/fact-target slots over calls after the first: from about 0.8-1.0 at 8064 (n_hat = 0 on most calls) to about 0.5 or less; mean sum P(EMPTY)/slots per call falls from about 0.96 to well below; share of calls on the n_hat = 0 one-slot branch falls from 0.65 toward 0.2 or less; level after the last call common to both traces lower by about 0.1 or more (for example 0.62 to 0.5 or below on rows that ran 16 calls).",
+  "no_effect": "Decided now, by paired row bootstrap (95% percentile interval, 2000 draws over the own rows present in the traces compared) and relative to measured noise and cost. Row pairing: same microbatch, same row index, same keys. Metric 1 (R1), scale-free n_hat gap: per row, the mean over its calls after the first with fact_target_slots >= 1 of (fact_target_slots - n_hat)/fact_target_slots. Metric 2, clock: per row, the next level at the last call index present in both traces for that row. Effect (R2): warmed trace minus the same-session rerun of unchanged 8064. Noise (R2): the same metric, rerun minus H078's recorded trace; the noise bound is the largest absolute end of that interval. An effect counts (is 'beyond noise') only when its interval excludes zero AND its point estimate exceeds the noise bound in magnitude. Verdict and consequences, fixed now (R3): SURVIVES = both metrics fall beyond noise: the mechanism is credited and the follow-up mixed-update cost entry is allowed. MIXED_CLOCK = the clock falls beyond noise, metric 1 does not move beyond noise either way: the follow-up mixed-update cost entry is allowed; the mechanism is not credited. MIXED_MECHANISM = metric 1 falls beyond noise, the clock does not move beyond noise either way: the mechanism is credited; no follow-up cost entry. WRONG_SIDE = either metric moves the wrong way (up) beyond noise: the warm-up is dropped. NO_EFFECT = neither metric moves beyond noise: the warm-up is dropped, and about 68 GPU-minutes (24 x 157.5 s plus setup) was its price. Run checks (R4): the decision is NOT_MEASURED unless (a) the first metrics line of both trace runs shows next_step 8064, (b) the model.bpk sha256 recorded in trace-warm/convert.log equals the sha256 of the warm run's final checkpoint model (warm/final-model.sha256), and (c) the warm run logged 24 completed updates 8064 to 8088 with finite loss and gradient norm. Reported, not gates: mean sum P(EMPTY)/slots per call, share of calls on the n_hat = 0 one-slot branch, mean births per call, the counterfactual columns, and the raw gap. No self-set absolute threshold decides.",
+  "reported_not_gates": {
+    "warmup_trend": "Per update of the warm-up: loss, forward-branch target and count NLL, gradient norm (finite), seconds, peak memory; reported as a trend, not a gate.",
+    "noise_check": "Enters the verdict (R2): the 5-minute trace of unchanged 8064 in the same build and session is both the comparison base of the effect and, against H078's recorded trace, the measure of run-to-run and session-to-session spread.",
+    "d9": "Not applicable: no extraction runs in this entry, so first/last F1 and gold log-probability are not measured here."
+  },
+  "contract": {
+    "D1": "Unchanged.",
+    "D2": "Unchanged.",
+    "D3": "Unchanged.",
+    "D4": "Unchanged: the warm-up updates are ordinary forward-branch updates (corrupted states, detached first pass, same objective and targets).",
+    "D5": "Unchanged: extraction and own-trajectory exposure use the same rule; the trace runs the trainer's own exposure code.",
+    "D6": "DEVIATION for the 24 warm-up updates, approved by the owner (owner_approval, commit 048199b): no own-decoded states in those updates, and the count term fitted under the forward coverage definition only.",
+    "D7": "Unchanged.",
+    "D8": "Unchanged.",
+    "D9": "Not applicable here (no extraction); required again in any entry that reads quality.",
+    "D10": "Reported: seconds, memory and gradient norms of every warm-up update, seconds and operations of every traced exposure call."
+  },
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "train_probe",
+      "cost_minutes": 80,
+      "cost_basis": "W = 24 is a judgement, sized from the measured basis: H077 tier 2 measured one forward-only update on 8064 at 157.5 s (17 documents, 67.6 GB peak), so 24 x 157.5 s = 63.0 min, plus about 70 s data setup and about 4.8 s per checkpoint (1.9 min); about 66 min for the warm-up. The converter accepts only the source run's checkpoint cadence (checkpoint_steps 1), so a checkpoint is written after every update rather than every 8; a stop loses at most one update. Hang timeout of the warm-up: 2 x 66 = 132 min. Trace of the warmed weights: one conversion (about 1 min) plus the 5-minute trace (killed at 360 s, measured in H078). Same-session trace of unchanged 8064 (comparison base and noise check): the same, about 6 min. Total about 80 GPU-minutes.",
+      "command": "bash experiments/tools/h079/warmup-trace.sh OUT_DIR",
+      "purpose": "Fresh conversion of faithful-run-2 step 8064 into OUT/warm/latest; 24 forward-only updates (exposure_warmup_start_step 8064, exposure_warmup_updates 24, --stop-at-step 8088) with a per-update status line (step, seconds, loss, count NLL, gradient norm) appended to OUT/status.txt and the final checkpoint's model.bpk sha256 written to OUT/warm/final-model.sha256; the run stops itself if an update takes more than 2 x 157.5 s three times in a row or a loss or gradient norm is not finite; then a fresh 8064 conversion into OUT/trace-warm/latest with model.bpk replaced by OUT/warm/latest/model.bpk and its manifest hash updated, and the H078 trace on it (DRE_COMPONENT_PROFILE=1, registered mix, timeout 300, first log line next_step 8064); then the same trace on an unchanged 8064 conversion in OUT/trace-base (the comparison base and noise check).",
+      "signature": [
+        {"metric": "row_mean_relative_gap_fact_target_slots_minus_n_hat_over_fact_target_slots_after_first_call", "direction": "down", "min_effect": 0},
+        {"metric": "row_level_after_last_common_call", "direction": "down", "min_effect": 0}
+      ],
+      "guardrails": []
+    }
+  ],
+  "operations": {
+    "tooling": "experiments/tools/h079/{warmup-trace.sh,decide.mjs} as updated for this entry (H080 tooling commit: scale-free metric, same-session comparison with the noise bound, fixed MIXED outcomes, run checks, the final model hash and the in-run stop rule); binaries built from fa32c28 or later with no trainer change (H078's trace build).",
+    "start_state": "Fresh conversion of the immutable /home/christos/dre-scratch/experiments/faithful-run-2/snapshots/8064 (manifest SHA-256 b49113b133e04d5a4cf0a3edb9d561267da2e01742623265425a586fbf38a906, seed 20261015) with the production options of slot-born-opbench/train3/options.json.",
+    "follows_if_survives": "One profiled mixed update (own-trajectory exposure back on, the registered 0.5 mix) from the warmed checkpoint, as a later entry.",
+    "limits": "This registration authorizes no GPU use by itself; no run before an independent critic approves the entry."
+  },
+  "confounders": [
+    "Any 24 updates of training, not specifically forward-only ones, might move n_hat this way. The 0.5 mix cannot be run as an arm: one such update did not finish in 1,260 s on 8064 (measured, train3), which is itself the reason for the warm-up.",
+    "One microbatch (11 own rows) and one key set; the row bootstrap covers documents of that microbatch only.",
+    "CUDA runs of one build differ from call 4 on; the same-session rerun of 8064 is the comparison base and its spread against H078's trace is the noise bound.",
+    "The grafted trace bundle carries the warmed weights with 8064's optimizer and circuit momentum; a trace makes no optimizer step, so these do not enter the measured calls.",
+    "The learning-rate schedule advances 24 steps during the warm-up."
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "Independent critic, H079 review (.agents/H071-critic-review.md): 'Verdict: REVISE (four required changes; the design is sound)', listing R1-R4 as the required changes; this entry applies exactly those four and nothing else. No run had happened for this entry when it was registered."
+  },
+  "decision": null
+}
