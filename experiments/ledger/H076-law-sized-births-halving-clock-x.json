@@ -1,7 +1,12 @@
 {
   "id": "H076-law-sized-births-halving-clock-x",
   "created": "2026-11-25T11:20:00Z",
-  "status": "registered",
+  "status": "withdrawn",
+  "withdrawal": {
+    "reason": "Not pursued after tier 1. The decision tool returned NOT_MEASURED (R3 has no natural stops under either clock; R1 FAIL, R2 TRADE, low pressure WIN); tier 2 was not run. The opening clock stays as is and nothing from this entry goes into production code; the runner's offline-test support and the toy tools stay as committed.",
+    "superseded_by": "H077-forward-warmup-paired-at-equal-gpu-minutes",
+    "run": true
+  },
   "pipeline": "dedicated",
   "supersedes": {
     "entry": "H075-law-sized-births-halving-clock-revised",
@@ -162,5 +167,12 @@
     "status": "approved",
     "notes": "Independent critic, H075 review (.agents/H071-critic-review.md): 'Tier 1 runs next once X-1 and X-2 are in the entry'; tier 3 APPROVE; tier 2's only remaining defect was X-1. This entry applies exactly X-1 and X-2 and nothing else. No implementation, test or experiment had run when this entry was registered."
   },
-  "decision": null
+  "decision": {
+    "verdict": "NOT_MEASURED",
+    "tier": 1,
+    "at": "2026-11-25",
+    "result": "experiments/results/H076-law-sized-births-halving-clock-x.json (commit c3976c2b532035c09013c74bede5d78d4ce3dbb3)",
+    "tier_2_run": false,
+    "reading": "When the count law tracks filled slots the current clock is fine (R1: the halving clock leaves about 6 more EMPTY slots and is not cheaper; R2 a trade); the whole gain is in the n_hat = 0 case (R4: 772 to 56 weighted slot-calls), so the defect to remove is the checkpoint's n_hat = 0 state, not the clock."
+  }
 }
