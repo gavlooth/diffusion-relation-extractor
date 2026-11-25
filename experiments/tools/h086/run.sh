@@ -1,5 +1,5 @@
 #!/bin/bash
-# H086 (dgx-christos): W_mix = 6 mixed updates (registered 0.5 mix) from a copy of H080's warmed checkpoint
+# H087 (H086 with the critic's R1-R3; dgx-christos): W_mix = 6 mixed updates (registered 0.5 mix) from a copy of H080's warmed checkpoint
 # (step 8088), with the one-document extraction diagnostic (Tartu, 420 s) after updates 3 and 6 and one
 # same-session rerun of the 8088 diagnostic as the noise bound.
 # Order: train 8088 -> 8091, diagnostic of 8091, train 8091 -> 8094, diagnostic of 8094, diagnostic of 8088.
@@ -10,14 +10,14 @@
 source "$(dirname "$0")/../h077/common.sh"
 OUT=$1
 WARM=$R5/h080/warm
-EVAL=$R5/bin-h086-4fb1e91/eval_modes
-EVAL_SHA256=b49b9905c7084a87bbc085dccccc34a972b3397f865efb4e472bc108176472cc
+EVAL=$R5/bin-h087-8ca6b1c/eval_modes
+EVAL_SHA256=af733d31b0ea510bc9fbf3fbcfb363d904a0bbf657b805ddf2818394825197e0
 UPDATE_LIMIT=1260
 if [ -e "$OUT" ]; then echo "$OUT exists; use a fresh OUT" >&2; exit 2; fi
 mkdir -p "$OUT"
 status() { echo "$(date +%H:%M:%S) $*" >> "$OUT/status.txt"; }
 [ "$(sha256sum "$EVAL" | cut -d' ' -f1)" = "$EVAL_SHA256" ] || { status "eval_modes sha256 differs; not run"; exit 3; }
-status "h086 start from $WARM/latest (model.bpk $(cat "$WARM/final-model.sha256"))"
+status "h087 start from $WARM/latest (model.bpk $(cat "$WARM/final-model.sha256"))"
 
 # One training part: resume OUT/train to STOP; per-update status lines and the two-in-a-row stop rule.
 train() {
@@ -87,4 +87,4 @@ train 8094 2
 [ -e "$OUT/training-stopped" ] && { status "training stopped by the update limit after part 1"; exit 3; }
 diagnose "$OUT/train/latest" diag-8094
 diagnose "$WARM/latest" diag-8088-rerun
-status "h086 ended"
+status "h087 ended"
