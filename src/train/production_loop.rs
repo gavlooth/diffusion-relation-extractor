@@ -16,7 +16,7 @@ use serde_json::{Value,json};
 use dre_relations::failure::FailureKind;
 use crate::{OntologyConfig,RelationExtractor,RelationExtractorConfig,TextConfig};
 use crate::eval::production_validation::SELECTION_SCORE_IDENTITY;
-use super::checkpoint_bundle::{TOKENIZER_CONFIG_FILE,TokenizerFiles,load_bundle};
+use super::checkpoint_bundle::{MANIFEST_FILE,TOKENIZER_CONFIG_FILE,TokenizerFiles,WEIGHTS_FILE,load_bundle};
 use super::production_checkpoint::{OPTIMIZER_FILE,ResumeState,cleanup_incomplete_bundles,save_production_bundle};
 use super::production_data::{Loader,LoaderConfig,LoaderState,ProductionExample,fixed_validation};
 use super::production_gradient::{clip_neural_gradients,retain_gradients};
@@ -458,8 +458,46 @@ fn validation(model:&RelationExtractor,config:&RelationExtractorConfig,examples:
 }
 pub fn production_train(options:&ProductionOptions,stop_at_step:Option<usize>)->Result<(),String>{production_train_with_device(options,stop_at_step,gpu_device)}
 
+/// Training resumes only from `OUTPUT/latest` and starts fresh only in an output directory without
+/// bundle files: a bundle at the root (converted or copied there instead of into `latest/`) is an
+/// error, never ignored in favour of a random model at step 0.
+fn check_output_start(output:&Path)->Result<(),String>{
+    if output.join("latest").exists(){return Ok(());}
+    let found=[MANIFEST_FILE,WEIGHTS_FILE].into_iter().filter(|name|output.join(name).exists()).collect::<Vec<_>>();
+    if found.is_empty(){return Ok(());}
+    Err(format!("output directory {} holds a bundle ({}) at its root but no latest/: training resumes only from {}/latest; \
+        put the bundle there (convert with NEW_DIR = OUTPUT/latest), or use an output directory without bundle files to start fresh",
+        output.display(),found.join(", "),output.display()))
+}
+
+#[cfg(test)]
+mod output_start_tests {
+    use super::*;
+
+    /// A bundle at the output root without `latest/` refuses to start; an output directory
+    /// without bundle files starts fresh; one with `latest/` resumes.
+    #[test]
+    fn bundle_at_output_root_without_latest_is_an_error_cpu(){
+        let root=std::env::temp_dir().join(format!("dre-output-start-{}",burn::module::ParamId::new().val()));
+        std::fs::create_dir_all(&root).unwrap();
+        assert_eq!(check_output_start(&root),Ok(()),"an empty output directory starts fresh");
+        std::fs::write(root.join("phases.jsonl"),b"").unwrap();
+        assert_eq!(check_output_start(&root),Ok(()),"run logs are not bundle files");
+        std::fs::write(root.join(MANIFEST_FILE),b"{}").unwrap();
+        let error=check_output_start(&root).unwrap_err();
+        assert!(error.contains("at its root but no latest/")&&error.contains(MANIFEST_FILE),"{error}");
+        std::fs::remove_file(root.join(MANIFEST_FILE)).unwrap();
+        std::fs::write(root.join(WEIGHTS_FILE),b"").unwrap();
+        assert!(check_output_start(&root).unwrap_err().contains(WEIGHTS_FILE));
+        std::fs::create_dir_all(root.join("latest")).unwrap();
+        assert_eq!(check_output_start(&root),Ok(()),"with latest/ the trainer resumes from it");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+}
+
 fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<usize>,make_device:impl FnOnce()->Device)->Result<(),String> {
     options.validate()?;
+    check_output_start(&options.output)?;
     let max_slots=options.slot_limit()?;
     let max_calls=options.call_limit()?;
     let phase_path=options.output.join("phases.jsonl");
