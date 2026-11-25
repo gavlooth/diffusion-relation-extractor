@@ -1,7 +1,11 @@
 {
   "id": "H078-forward-warmup-counterfactual-trace",
   "created": "2026-11-25T13:05:00Z",
-  "status": "registered",
+  "status": "withdrawn",
+  "withdrawal": {
+    "reason": "Tier 1 decided KILLED (premise not supported under the pre-fixed rule: check (i) failed, check (iii) held); by the registered rule the entry is withdrawn and the traces are kept for a new entry. Tier 3 does not run under this entry.",
+    "run": true
+  },
   "pipeline": "dedicated",
   "supersedes": {
     "entry": "H077-forward-warmup-paired-at-equal-gpu-minutes",
@@ -188,5 +192,15 @@
     "status": "approved",
     "notes": "Independent critic, H077 review (.agents/H071-critic-review.md): tier 2 'APPROVE'; tier 1 'REVISE, one required change' (T1-A), which this entry applies verbatim and alone. Tier 3 has not been reviewed for running and needs its own approval before it is scheduled. No tier 1 run had happened when this entry was registered."
   },
-  "decision": null
+  "decision": {
+    "tier_1": {
+      "verdict": "KILLED",
+      "at": "2026-11-25",
+      "result": "experiments/results/H078-forward-warmup-counterfactual-trace.json (commit ea48d9fd06137f3846c071406b147a3a2f4d8f6b)",
+      "check_i": "OPEN_ONE_N0 mean weighted share 0.696 against OPEN_SCALE_N 0.304; difference 0.392, 95% interval [-0.024, 0.808] over 10 rows: does not exclude zero",
+      "check_iii": "level-weighted (actual - counterfactual next level)/level on OPEN_ONE_N0 calls 0.132, 95% interval [0.079, 0.187] over 10 rows: above zero"
+    },
+    "tier_2": "SURVIVES under H077 (experiments/results/H077-forward-warmup-paired-at-equal-gpu-minutes.json, ef4c604); s_fwd = 157.47 s",
+    "tier_3": "not run"
+  }
 }
