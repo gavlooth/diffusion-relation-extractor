@@ -13,9 +13,11 @@ B=$R5/h089/build
 HOST=dgx-christos
 COMMIT=$(git -C "$REPO" rev-parse HEAD)
 [ -z "$(git -C "$REPO" status --porcelain -- src crates Cargo.toml Cargo.lock)" ] || { echo "uncommitted source changes" >&2; exit 2; }
-git -C "$REPO" ls-files > "$REPO/.git/h089-tracked.txt"
+TRACKED=$(mktemp)
+git -C "$REPO" ls-files > "$TRACKED"
 timeout 120 ssh -o ConnectTimeout=30 "$HOST" "mkdir -p $B/src"
-timeout 600 rsync -a -e 'ssh -o ConnectTimeout=30' --files-from="$REPO/.git/h089-tracked.txt" "$REPO/" "$HOST:$B/src/" >&2
+timeout 600 rsync -a -e 'ssh -o ConnectTimeout=30' --files-from="$TRACKED" "$REPO/" "$HOST:$B/src/" >&2
+rm -f "$TRACKED"
 LOG=$(mktemp)
 timeout 2500 ssh -o ConnectTimeout=30 -o ServerAliveInterval=30 "$HOST" "export PATH=/home/christos/.cargo/bin:/usr/local/cuda-13.0/bin:\$PATH \
   LD_LIBRARY_PATH=/usr/local/lib:/usr/lib/aarch64-linux-gnu:/usr/local/cuda/lib64:\${LD_LIBRARY_PATH:-} CARGO_TARGET_DIR=$B/target; \
