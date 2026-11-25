@@ -517,10 +517,10 @@ fn opening_trace_prints_every_field_cpu(){
     assert_eq!(opening_trace_record(1,0,0,0,3,&law,&tail,0.0,&plan,0.5,0,1,&tail,&plan)["branch"].as_str(),Some("open_tail"));
 }
 
-/// H091 tier 1 (a): the count reader records every pre-opening state once, its inputs and target
-/// reproduce the trainer's own count law and count target, and reading changes nothing the
-/// objective computes. Five documents through both branches, trusted and partial, own exposure up
-/// to three calls; the same seeds and banks with and without the reader.
+/// H091 tier 1 (a): the count reader records every pre-opening state once, and its inputs and
+/// target reproduce the trainer's own count law and count target, read against the same rollout
+/// without the reader (whose objective is the trainer's). Five documents through both branches,
+/// trusted and partial, own exposure up to three calls; the same seeds and banks in both runs.
 #[test]
 fn count_reader_reproduces_the_trainer_law_and_target_cpu(){
     use DenoisingMetric as M;
@@ -554,12 +554,8 @@ fn count_reader_reproduces_the_trainer_law_and_target_cpu(){
     };
     let (plain,read)=(run(false),run(true));
     assert!(plain.count_states.is_empty());
-    let (metrics,read_metrics)=(host(plain.denoising_metrics.clone().inner()),host(read.denoising_metrics.clone().inner()));
-    // The linker's dropout draws from the device's random stream (as in the batched test above); the
-    // objective metric is the total without it.
-    for index in (0..JOINT_METRIC_WIDTH).filter(|&index|index!=M::LinkerLoss as usize) {
-        assert_eq!(metrics[index],read_metrics[index],"reading changes metric {index}");
-    }
+    let metrics=host(plain.denoising_metrics.clone().inner());
+    assert!(read.gradients.is_none(),"a read ends at the decision pass, before any objective");
     let states=&read.count_states;
     for (index,example) in examples.iter().enumerate() {
         let mine=states.iter().filter(|state|state.example==index).collect::<Vec<_>>();

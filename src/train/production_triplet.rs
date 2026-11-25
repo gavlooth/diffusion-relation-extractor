@@ -209,7 +209,8 @@ fn forward_slots(gold:&[GoldTriplet],level:f64,seed:u64,key:u64)->Vec<Survivor>{
 
 struct TrainingSlots { plan: SlotPlan, slots: SlotTensors, context: SourcePointerContext, domains: RelationDomains, reference: FieldReference }
 
-/// `read_counts`: also return every pre-opening state's count-law inputs and target (`CountState`, H091).
+/// `read_counts`: return every pre-opening state's count-law inputs and target (`CountState`, H091)
+/// and stop at the decision pass, with no objective.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn objective(model: &RelationExtractor, config: &RelationExtractorConfig,
     examples: &[ProductionExample], physical: &PlannedMicrobatch, max_slots:usize, max_calls:usize, own_probability:f64, step: usize, rng_seed: u64,
@@ -718,6 +719,13 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                     "q0":f64::from(host(law.log_probabilities.clone().inner())[0]).exp()}));
             }
             covered.push(count);count_terms.push(term);missing.push(target);beyond_capacity.push(beyond);
+        }
+        if read_counts {
+            // A read ends at the decision pass: nothing after it (births, the content call, the
+            // linker) changes a recorded state, and it costs most of a read (H091 run 1: ~5 s per
+            // document for one forward state). No objective or metric is returned.
+            result.count_states=count_states;
+            return Ok(result);
         }
         let soft_rows=(0..rows).filter(|&row|docs[row].soft&&before[row]>0).collect::<Vec<_>>();
         if !soft_rows.is_empty() {
