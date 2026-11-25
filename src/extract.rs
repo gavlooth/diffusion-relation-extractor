@@ -818,6 +818,8 @@ impl Extractor {
                 .flat_map(|run|run.runs.iter().filter(|row|row.exit.is_none()).map(|row|row.row)).collect::<Vec<_>>();
             if rows_active(runs).is_empty() {break;}
             let call_started=Instant::now();
+            // With the component profile on: this call's fusion operation count at its start.
+            let call_operations=dre_core::profile::component_profile_enabled().then(dre_core::profile::fusion_counts);
             for run in runs.iter_mut().filter(|run|!run.done) {
                 run.statistics=Some(StepStatistics{step:call+1,..Default::default()});
                 run.zero_growth=None;run.current_gold=None;
@@ -846,6 +848,13 @@ impl Extractor {
                         if last {birth=birth.at_call_cap(&decision);}
                         trace.executed_openings=birth.newborn_count;
                         trace.executed_next_level=birth.next_level;
+                        if dre_core::profile::component_profile_enabled() {
+                            eprintln!("{}",serde_json::json!({"kind":"extract_opening","call":call,"trajectory":trajectory,"slots":row.host.slots,
+                                "n_hat":laws[r].n_hat,"empty_mass":laws[r].empty_mass,"mu":decision.expected_missing,"c_star":decision.tail_cut,
+                                "u":content[r],"decision":format!("{:?}",decision.kind),"newborns":birth.newborn_count,"level":row.level,
+                                "next_level":birth.next_level,"terminal":birth.terminal,"cap_terminal":birth.cap_terminal,
+                                "capacity_reached":trace.capacity_reached}));
+                        }
                         let at_capacity=trace.capacity_reached&&trace.prior_mass_beyond_capacity>0.0;
                         row.capacity_reached|=at_capacity;
                         traces.push((trace,at_capacity));
@@ -930,6 +939,11 @@ impl Extractor {
                 let readout_started=Instant::now();
                 if let Err(error)=self.document_readout(run,call,&frame.reference) {run.error=Some(error);run.done=true;continue;}
                 if let Some(last)=run.refinement.steps.last_mut() {last.readout_ms=readout_started.elapsed().as_secs_f64()*1000.0;}
+            }
+            if let Some(operations)=call_operations {
+                eprintln!("{}",serde_json::json!({"kind":"extract_call","call":call,"rows_active":rows_active(runs).len(),
+                    "widest_slots":frame.plan.slots_per_row(),"operations":dre_core::profile::fusion_counts().since(operations).operations,
+                    "seconds":call_started.elapsed().as_secs_f64()}));
             }
         }
         Ok(())
