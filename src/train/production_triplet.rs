@@ -382,21 +382,31 @@ pub(super) fn own_trajectory(own_probability:f64,rng_seed:u64,key:u64)->bool {
     f64::from(indexed_uniform(rng_seed,key,0,0,0,EXPOSURE_PURPOSE))<own_probability
 }
 
-/// One exposure call's opening decision for one row, printed under `DRE_COMPONENT_PROFILE`.
-/// `branch`: `open_scale` opens n̂ + 1 (expected missing above n̂ + 1), `open_tail` opens the cut.
+/// The branch of one opening decision: `open_scale` opens n̂ + 1 (expected missing above n̂ + 1),
+/// `open_tail` opens the cut.
+fn opening_branch(decision:&dre_relations::slot_born::OpeningDecision,n_hat:usize)->&'static str {
+    use dre_relations::slot_born::OpeningKind;
+    match decision.kind {
+        OpeningKind::Open if decision.expected_missing>n_hat as f64+1.0=>"open_scale",
+        OpeningKind::Open=>"open_tail",OpeningKind::Continue=>"continue",OpeningKind::NaturalStop=>"natural_stop",
+    }
+}
+
+/// One exposure call's opening decision for one row, printed under `DRE_COMPONENT_PROFILE`, beside
+/// the counterfactual decision of the same count law, keys and opening code at n̂ = the slots with a
+/// fact target (`cf_*`, H078 T1-A).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn opening_trace_record(step:usize,row:usize,key:u64,call:usize,slots:usize,law:&dre_relations::triplet_head::MissingCountDistribution,
     decision:&dre_relations::slot_born::OpeningDecision,content_change:f64,plan:&dre_relations::slot_born::SlotBirthPlan,
-    level:f64,fact_target_slots:usize,gold_facts:usize)->serde_json::Value {
-    use dre_relations::slot_born::OpeningKind;
-    let branch=match decision.kind {
-        OpeningKind::Open if decision.expected_missing>law.n_hat as f64+1.0=>"open_scale",
-        OpeningKind::Open=>"open_tail",OpeningKind::Continue=>"continue",OpeningKind::NaturalStop=>"natural_stop",
-    };
+    level:f64,fact_target_slots:usize,gold_facts:usize,counterfactual:&dre_relations::slot_born::OpeningDecision,
+    counterfactual_plan:&dre_relations::slot_born::SlotBirthPlan)->serde_json::Value {
     serde_json::json!({"kind":"opening_trace","step":step,"row":row,"key":key,"call":call,"slots":slots,"n_hat":law.n_hat,
         "empty_mass":law.empty_mass,"mu":decision.expected_missing,"tail_cut":decision.tail_cut,"expected_f1":decision.expected_f1,
-        "content_change":content_change,"branch":branch,"newborns":plan.newborn_count,"level":level,"next_level":plan.next_level,
-        "terminal":plan.terminal||plan.cap_terminal,"fact_target_slots":fact_target_slots,"gold_facts":gold_facts})
+        "content_change":content_change,"branch":opening_branch(decision,law.n_hat),"newborns":plan.newborn_count,"level":level,
+        "next_level":plan.next_level,"terminal":plan.terminal||plan.cap_terminal,"fact_target_slots":fact_target_slots,"gold_facts":gold_facts,
+        "cf_n_hat":fact_target_slots,"cf_mu":counterfactual.expected_missing,"cf_tail_cut":counterfactual.tail_cut,
+        "cf_branch":opening_branch(counterfactual,fact_target_slots),"cf_newborns":counterfactual_plan.newborn_count,
+        "cf_next_level":counterfactual_plan.next_level,"cf_terminal":counterfactual_plan.terminal||counterfactual_plan.cap_terminal})
 }
 
 /// Every document of the microbatch is one row of each head, chain and circuit call (padded to
@@ -410,7 +420,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
     use DenoisingMetric as M;
     use rand::{SeedableRng,rngs::StdRng};
     use dre_relations::slot_born::{slot_birth_plan,SlotBirthPlan};
-    use crate::extract::{ExtractionExit,OpeningRow,RowCall,pre_openings,refinement_calls,trajectory_exit};
+    use crate::extract::{ExtractionExit,OpeningRow,RowCall,pre_openings,pre_openings_with_laws,refinement_calls,trajectory_exit};
     let device=&encoded.h_final.device();
     let denoising_phase=profile::phase("denoising_pass",||device.clone());
     let mut result=JointObjective::zero(device,tokens);
@@ -527,19 +537,28 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                     .collect::<Vec<_>>(),rng_seed)?};
                 if call_start.is_some() {
                     // Opening trace (component profile only): n̂, the EMPTY mass over the row's slots, the law's
-                    // mean, cut and content change, the branch and births, and the slots with a fact target.
+                    // mean, cut and content change, the branch and births, the slots with a fact target, and the
+                    // counterfactual decision of the same law, keys and opening code at n̂ = those slots.
                     let laws=pre.missing_count_laws.as_ref().ok_or("pre-opening pass lacks count law")?;
                     let changes=pre.content_changes(&state)?;
                     let chain=pre.call.documents();
                     let evidence=state.to_chain_evidence(chain);
-                    for (&row,decision) in active.iter().zip(&decisions){
-                        let law=laws.get(row).ok_or("trace addresses no count law")?;
+                    let mut fact_targets=laws.iter().map(|law|law.n_hat).collect::<Vec<_>>();
+                    for &row in &active {
                         let document=chain.iter().position(|document|document.row==row).ok_or("trace addresses no chain document")?;
-                        let fact_targets=matched_aliases(&pre,&evidence,document,&docs[row].gold,&[])?.iter().flatten().count();
+                        fact_targets[row]=matched_aliases(&pre,&evidence,document,&docs[row].gold,&[])?.iter().flatten().count();
+                    }
+                    let counter_laws=detached.counterfactual_count_laws(&slots.plan,&slots.context,&pre,&priors,
+                        &priors.iter().map(|prior|fact_targets[prior.row]).collect::<Vec<_>>())?;
+                    let counter=pre_openings_with_laws(&pre,&state,&active.iter().map(|&row|OpeningRow{row,level:levels[row],key:docs[row].key,call:calls[row]})
+                        .collect::<Vec<_>>(),rng_seed,&counter_laws)?;
+                    for ((&row,decision),counterfactual) in active.iter().zip(&decisions).zip(&counter){
+                        let law=laws.get(row).ok_or("trace addresses no count law")?;
                         let plan=slot_birth_plan(counts[row],levels[row],decision)?;
+                        let counterfactual_plan=slot_birth_plan(counts[row],levels[row],counterfactual)?;
                         let change=*changes.get(row).ok_or("trace addresses no content change")?;
                         eprintln!("{}",opening_trace_record(step,row,docs[row].key,calls[row],counts[row],law,decision,change,&plan,
-                            levels[row],fact_targets,docs[row].gold.len()));
+                            levels[row],fact_targets[row],docs[row].gold.len(),counterfactual,&counterfactual_plan));
                     }
                 }
                 let mut births:Vec<Option<SlotBirthPlan>>=vec![None;rows];

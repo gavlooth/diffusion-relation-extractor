@@ -267,12 +267,20 @@ impl TripletDenoiser {
         step.own_posterior={let _component=dre_core::profile::component("triplet_own_posterior",||context.values.device());
             (!chain_docs.is_empty()).then(||step.call.evidence_posterior(&state.to_chain_evidence(chain_docs)))};
         step.missing_count_laws={let _component=dre_core::profile::component("triplet_count_laws",||context.values.device());
-            Some(self.missing_count_laws(plan,context,&step,priors)?)};
+            Some(self.missing_count_laws(plan,context,&step,priors,None)?)};
         Ok(step)
     }
 
+    /// The same count laws with n̂ replaced per document (`n_hats[i]` for `priors[i]`): a read-only
+    /// counterfactual for traces (H078 T1-A). The EMPTY mass reported stays the actual one.
+    pub fn counterfactual_count_laws(&self,plan:&SlotPlan,context:&SourcePointerContext,step:&TripletStep,
+        priors:&[CountPriorInput],n_hats:&[usize])->Result<Vec<MissingCountDistribution>,String>{
+        if n_hats.len()!=priors.len(){return Err("one counterfactual n_hat is required per count prior".into());}
+        self.missing_count_laws(plan,context,step,priors,Some(n_hats))
+    }
+
     fn missing_count_laws(&self,plan:&SlotPlan,context:&SourcePointerContext,
-        step:&TripletStep,priors:&[CountPriorInput])->Result<Vec<MissingCountDistribution>,String>{
+        step:&TripletStep,priors:&[CountPriorInput],n_hat_override:Option<&[usize]>)->Result<Vec<MissingCountDistribution>,String>{
         let expected= (0..plan.batch()).map(|row|plan.documents_in_row(row)).sum::<usize>();
         if priors.len()!=expected {return Err(format!("one count prior is required per document: expected {expected}, found {}",priors.len()));}
         let device=context.values.device();let h=self.hidden;
@@ -283,7 +291,7 @@ impl TripletDenoiser {
         let empty_width=marginals.as_ref().map(|marginals|marginals.empty.dims()[1]).unwrap_or(0);
         let mut output=Vec::with_capacity(priors.len());
         let mut seen=std::collections::BTreeSet::new();
-        for prior in priors {
+        for (index,prior) in priors.iter().enumerate() {
             if prior.row>=plan.batch()||prior.document>=plan.documents_in_row(prior.row)
                 ||!seen.insert((prior.row,prior.document)) {
                 return Err("count prior identifies a missing or repeated document".into());
@@ -298,6 +306,7 @@ impl TripletDenoiser {
                 let empty_sum=slot_indices.iter().map(|&query|empty_values[prior.row*empty_width+query]).sum::<f32>();
                 (((slot_indices.len() as f32-empty_sum).max(0.0)).round() as usize,f64::from(empty_sum))
             }else{(0,0.0)};
+            let n_hat=n_hat_override.map_or(n_hat,|n_hats|n_hats[index]);
             let remaining=prior.max_slots-slot_indices.len();
             let support=prior.total_count_log_masses.len().saturating_sub(n_hat).min(remaining+1);
             if support==0{return Err(format!("count prior for ({},{}) has no mass on legal support",prior.row,prior.document));}

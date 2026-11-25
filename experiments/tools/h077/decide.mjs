@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
-// H077 decisions for tiers 1 and 2 from the run directory copied back from dgx-christos
-// (opening-trace.jsonl, train.json, metrics.jsonl). Prints one JSON decision on stdout.
+// H077/H078 decisions for tiers 1 and 2 from the run directory copied back from dgx-christos
+// (opening-trace.jsonl, train.json, metrics.jsonl). Prints one JSON decision on stdout. Tier 1 follows
+// H078 (critic change T1-A): check (iii) on the counterfactual opening at n_hat = fact-target slots.
 // Usage: bun experiments/tools/h077/decide.mjs ENTRY TEST REPORTS_DIR   (TEST 0 = tier 1, 1 = tier 2)
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
@@ -43,8 +44,9 @@ export function tier1(traces) {
     const share = Object.fromEntries(BRANCHES.map(b => [b, total > 0 ? calls.filter(t => branchOf(t) === b).reduce((s, t) => s + t.level, 0) / total : 0]));
     const n0 = calls.filter(t => branchOf(t) === 'OPEN_ONE_N0');
     const w = n0.reduce((s, t) => s + t.level, 0);
-    const gap = w > 0 ? n0.reduce((s, t) => s + t.level * (t.fact_target_slots - t.n_hat), 0) / w : null;
-    return { row, calls_after_first: calls.length, share, fact_target_minus_n_hat_on_open_one_n0: gap };
+    // Check (iii): how much further the level would fall at this call if n_hat were the fact-target slots.
+    const fall = w > 0 ? n0.reduce((s, t) => s + t.level * ((t.next_level - t.cf_next_level) / t.level), 0) / w : null;
+    return { row, calls_after_first: calls.length, share, extra_level_fall_on_open_one_n0: fall, open_one_n0_calls: n0.length };
   });
   const counted = perRow.filter(r => r.calls_after_first > 0);
   const listed = perRow.filter(r => r.calls_after_first === 0).map(r => r.row);
@@ -52,18 +54,20 @@ export function tier1(traces) {
   const meanShare = Object.fromEntries(BRANCHES.map(b => [b, mean(counted.map(r => r.share[b]))]));
   const other = BRANCHES.filter(b => b !== 'OPEN_ONE_N0').sort((a, b) => meanShare[b] - meanShare[a])[0];
   const check1 = interval(counted.map(r => r.share.OPEN_ONE_N0 - r.share[other]));
-  const check2 = interval(counted.filter(r => r.fact_target_minus_n_hat_on_open_one_n0 !== null).map(r => r.fact_target_minus_n_hat_on_open_one_n0));
+  const used = counted.filter(r => r.extra_level_fall_on_open_one_n0 !== null);
+  const check3 = interval(used.map(r => r.extra_level_fall_on_open_one_n0));
   const largest = BRANCHES.every(b => b === 'OPEN_ONE_N0' || meanShare.OPEN_ONE_N0 > meanShare[b]);
-  const i = largest && check1.lo > 0, ii = check2.n > 0 && check2.lo > 0;
+  const i = largest && check1.lo > 0, iii = check3.n > 0 && check3.lo > 0;
   return {
-    verdict: i && ii ? 'SURVIVES' : 'KILLED', premise_holds: i && ii,
-    check_i: { mean_weighted_share: meanShare, largest_other: other, open_one_n0_minus_largest_other: check1, holds: i },
-    check_ii: { fact_target_slots_minus_n_hat_on_open_one_n0: check2, holds: ii },
+    verdict: i && iii ? 'SURVIVES' : 'KILLED', premise_holds: i && iii,
+    check_i: { mean_weighted_share: meanShare, largest_other: other, open_one_n0_minus_largest_other: check1, rows_used: counted.map(r => r.row), holds: i },
+    check_iii: { actual_minus_counterfactual_next_level_over_level_on_open_one_n0: check3, rows_used: used.map(r => r.row), holds: iii },
     key_sets: ['A (rng_seed 20261015) only; the A-minus-B null is not available in 5 minutes (registered)'],
     rows: perRow, rows_without_later_calls: listed,
     per_call: batch.map(t => ({ row: t.row, call: t.call, slots: t.slots, n_hat: t.n_hat, empty_mass: t.empty_mass, mu: t.mu,
       c_star: t.tail_cut, u: t.content_change, branch: branchOf(t) ?? t.branch, newborns: t.newborns, level: t.level,
-      fact_target_slots: t.fact_target_slots })),
+      next_level: t.next_level, fact_target_slots: t.fact_target_slots, cf_mu: t.cf_mu, cf_c_star: t.cf_tail_cut,
+      cf_branch: t.cf_branch, cf_newborns: t.cf_newborns, cf_next_level: t.cf_next_level })),
   };
 }
 

@@ -425,6 +425,13 @@ pub(crate) fn pre_openings(step:&TripletStep,state:&MaskedState,rows:&[OpeningRo
     ->Result<Vec<dre_relations::slot_born::OpeningDecision>,String>{
     if rows.is_empty() {return Ok(Vec::new());}
     let laws=step.missing_count_laws.as_ref().ok_or("pre-opening call has no normalized missing-count law")?;
+    pre_openings_with_laws(step,state,rows,seed,laws)
+}
+/// `pre_openings` under the given count laws (one per row), with the same keys and opening code;
+/// the H078 trace's counterfactual at n̂ = fact-target slots reads it.
+pub(crate) fn pre_openings_with_laws(step:&TripletStep,state:&MaskedState,rows:&[OpeningRow],seed:u64,
+    laws:&[dre_relations::triplet_head::MissingCountDistribution])->Result<Vec<dre_relations::slot_born::OpeningDecision>,String>{
+    if rows.is_empty() {return Ok(Vec::new());}
     let logs=count_logs(laws)?;
     let content=step.content_changes(state)?;
     let documents=step.call.documents();

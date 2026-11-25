@@ -444,7 +444,8 @@ fn warmup_updates_select_no_own_trajectory_then_the_mix_resumes_with_todays_draw
     assert_eq!((metrics[M::Documents as usize],metrics[M::OwnDocuments as usize]),(4.0,0.0));
 }
 
-/// The opening trace carries every field the H077 premise check reads.
+/// The opening trace carries every field the H078 premise checks read, the counterfactual opening at
+/// n̂ = the fact-target slots included.
 #[test]
 fn opening_trace_prints_every_field_cpu(){
     use dre_relations::slot_born::{OpeningDecision,OpeningKind,SlotBirthPlan};
@@ -454,14 +455,18 @@ fn opening_trace_prints_every_field_cpu(){
     let decision=OpeningDecision{expected_missing:27.8,expected_f1:0.8,tail_cut:14,openings:1,next_level:0.96,kind:OpeningKind::Open};
     let plan=SlotBirthPlan{first_newborn_id:3,newborn_count:1,birth_level:1.0,next_level:0.96,existing_reveal_probability:0.04,
         kind:OpeningKind::Open,terminal:false,cap_terminal:false};
-    let record=opening_trace_record(8064,2,99,5,3,&law,&decision,0.25,&plan,1.0,2,16);
+    let counterfactual=OpeningDecision{expected_missing:25.0,expected_f1:0.8,tail_cut:12,openings:3,next_level:0.88,kind:OpeningKind::Open};
+    let counterfactual_plan=SlotBirthPlan{newborn_count:3,next_level:0.88,existing_reveal_probability:0.12,..plan};
+    let record=opening_trace_record(8064,2,99,5,3,&law,&decision,0.25,&plan,1.0,2,16,&counterfactual,&counterfactual_plan);
     for key in ["kind","step","row","key","call","slots","n_hat","empty_mass","mu","tail_cut","expected_f1","content_change",
-        "branch","newborns","level","next_level","terminal","fact_target_slots","gold_facts"] {
+        "branch","newborns","level","next_level","terminal","fact_target_slots","gold_facts",
+        "cf_n_hat","cf_mu","cf_tail_cut","cf_branch","cf_newborns","cf_next_level","cf_terminal"] {
         assert!(record.get(key).is_some(),"{key}");
     }
-    assert_eq!((record["kind"].as_str(),record["branch"].as_str()),(Some("opening_trace"),Some("open_scale")));
+    assert_eq!((record["kind"].as_str(),record["branch"].as_str(),record["cf_branch"].as_str()),(Some("opening_trace"),Some("open_scale"),Some("open_scale")));
     assert_eq!((record["n_hat"].as_u64(),record["newborns"].as_u64(),record["fact_target_slots"].as_u64()),(Some(0),Some(1),Some(2)));
+    assert_eq!((record["cf_n_hat"].as_u64(),record["cf_newborns"].as_u64(),record["cf_next_level"].as_f64()),(Some(2),Some(3),Some(0.88)));
     assert_eq!(record["empty_mass"].as_f64(),Some(2.75));
     let tail=OpeningDecision{expected_missing:1.0,kind:OpeningKind::Open,..decision};
-    assert_eq!(opening_trace_record(1,0,0,0,3,&law,&tail,0.0,&plan,0.5,0,1)["branch"].as_str(),Some("open_tail"));
+    assert_eq!(opening_trace_record(1,0,0,0,3,&law,&tail,0.0,&plan,0.5,0,1,&tail,&plan)["branch"].as_str(),Some("open_tail"));
 }
