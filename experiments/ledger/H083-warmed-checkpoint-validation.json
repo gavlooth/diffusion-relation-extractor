@@ -1,0 +1,109 @@
+{
+  "id": "H083-warmed-checkpoint-validation",
+  "created": "2026-11-25T15:20:30Z",
+  "status": "registered",
+  "pipeline": "dedicated",
+  "follows": {
+    "entry": "H082-mixed-update-from-warmed-checkpoint-revised",
+    "decision_commit": "fea020826d0b18c146847952277209e228db02df",
+    "reason": "Extraction became affordable only after the warm-up: warmed rows end in 2-8 calls (H082), and a decoder call costs about 8 s at 31 slots. No run has yet produced validation numbers (count against the trusted count, first and last quality), which is the owner's goal."
+  },
+  "decision_rule": {
+    "command": "bun experiments/tools/h083/report.mjs ENTRY OUT_DIR",
+    "note": "Descriptive entry with no arm and no quality threshold, following the owner's standing instruction: one validation, no comparison with the old decoder or model until the architecture is stable. Tier 1 is judged by bun experiments/tools/h083/project.mjs ENTRY TIER1_DIR (run tier 2 or re-register); tier 2 is summarized by report.mjs over OUT_DIR/{report.json,run.json} copied back from dgx-christos. The result goes to experiments/results/."
+  },
+  "owner_approval": {
+    "status": "not required",
+    "record": "No property changes. The checkpoint comes from H080's forward-branch-only warm-up, approved by the owner as a D6 deviation for those 24 updates (docs/references/soft_diffusion.md, commit 048199b)."
+  },
+  "claim": "Descriptive, no guess about direction: the first validation numbers of the slot-born decoder on H080's warmed checkpoint (step 8088), with the count against the trusted count and first and last calls side by side.",
+  "mechanism": "Measured background: H080 (SURVIVES) showed the warm-up moving n_hat toward and past the fact-target slots and the clock falling faster; H082 (FINISHES) showed a mixed update from the same checkpoint finishing in 581.5 s with own rows ending at their sampled level in 2-8 calls, and an overshoot on one row (1 fact-target slot, n_hat 59, 82 slots). Extraction uses the same opening rule, so the decoder is expected to end documents in few calls; whether its count matches the trusted count, and whether later calls improve quality, has never been measured.",
+  "change": {
+    "code": "None. eval_modes built at commit fea020826d0b18c146847952277209e228db02df (no source change since fa32c28) into slot-born-opbench/target and copied to slot-born-opbench/bin-h083-fea0208/eval_modes, sha256 05f8df367eaac8a4020b1e8eb7107bf727396ebc05a3e30274c0a56f831fb1e4.",
+    "checkpoint": "dgx-christos:/home/christos/dre-scratch/experiments/slot-born-opbench/h080/warm/latest (optimizer_steps 8088, model.bpk sha256 18cd78e8c9e272d1607c520b72b42f7054262a5ed06de22a84d80d150829319f, manifest sha256 64f4308d471ee37ef59684dc4cb67fa88aa49be491568eb6377d0e55bb7950ce), read in place: eval_modes writes nothing beside the bundle. Step 8088, not 8089: H082's single mixed update was a cost measurement of one batch, not a training step chosen for quality, and one update is one sample of the training swing (README rule 2).",
+    "cohort": "Frozen 20-document report cohort /home/christos/dre-scratch/improvement-eval-20261112/report-cohort.json (format diffusion-step0-cohort-v1, sha256 018364de827b5406b626bfbb8c526dd71822ae3a93b2bd86bf3f63258c46797c; ReDocRED English validation, partition report; source file sha256 226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d), registered earlier by H018 and H019. All 20 documents are 'scoring' records of the trusted inventory data/h070-trusted-facts.json (sha256 bcc324d34ac1aa13009ad79e97940f384df32d84b876b7c7e837603918414bf1), so every document has a trusted count. It is the smallest registered frozen cohort; the 40-document cohort.json holds these 20 and 20 more.",
+    "settings": "eval_modes --modes proposed --threads 1 --documents 20 --cohort COHORT --trusted-inventory INVENTORY --trusted-inventory-sha256 HASH, bootstrap 2000 draws with the default seed 20261124, run from the source directory (burn.toml, cubecl.toml). Operational limits, not model quantities: --max-slots 256, --max-calls 320, --max-padded-tokens 32768. The token budget is derived from about 0.3 GB per extraction row at 256 slots, 1024 states and about 300 tokens (an estimate from code reading, .agents/review-2026-11-24.md, 'Peak memory per row'): 32768 padded tokens are about 109 rows of 300 tokens, about 33 GB, under 40 GB; a row is one document x one of 4 trajectories padded to the batch's longest document.",
+    "unchanged": "Model, opening rule, transitions, extraction, selection and every learned or registered quantity."
+  },
+  "signature": [
+    {
+      "metric": "descriptive_validation_reported",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [],
+  "predicted_sizes": "None registered. The entry reports.",
+  "no_effect": "No pass or fail on quality. Reported, first call and last call side by side (D9), and the growth-free pair paired_settled_terminal beside them: right/wrong/missed, precision, recall, F1, gold log-probability fixed-target and re-matched, each with its 95% document-bootstrap interval and the last-minus-first difference with its interval; count: predicted distinct facts against the trusted count per document, exact-count share, mean absolute error and signed bias with a 95% document-bootstrap interval, at the first and last call; termination histogram (natural stop, capacity, call cap, deadline); calls and slots per document; emitted slots and pooled legal facts at the end; documents without a readout. Pre-fixed readings, not gates: 'the count law stops by itself' = more than half of the documents end by natural stop; 'overshoot' = the last call's signed count bias has its interval above zero; 'refinement helps / is flat / hurts' = the growth-free pair's last-minus-settled F1 and fixed-target gold log-probability intervals above zero / including zero / below zero, reported immediately as D9 requires. NOT_MEASURED if the run does not load the 8088 checkpoint (report manifest optimizer_steps 8088 and model_sha256 18cd78e8...319f), any batch fails (non-zero exit, a failure or a skipped document in the mode), or more than a tenth of the documents have no readout.",
+  "reported_not_gates": {
+    "cost": "Seconds per document and for the cohort, calls and slots per document, process memory from the report.",
+    "empty_slots": "eval_modes reports slots, emitted slots and pooled legal facts per call, but no count of EMPTY slots; the report gives slots and emitted slots at the end side by side, and EMPTY is not reported separately.",
+    "caveat": "The checkpoint has 24 forward-only updates and zero mixed updates after 8064. These numbers describe that state, not a trained warm-up schedule."
+  },
+  "contract": {
+    "D1": "Unchanged.",
+    "D2": "Unchanged.",
+    "D3": "Unchanged.",
+    "D4": "Unchanged.",
+    "D5": "Unchanged.",
+    "D6": "Unchanged; no training runs here. The checkpoint's origin is H080's approved warm-up (commit 048199b).",
+    "D7": "Unchanged.",
+    "D8": "Unchanged.",
+    "D9": "Reported: first and last call side by side with intervals, and the growth-free pair.",
+    "D10": "Reported: seconds, calls, slots and memory."
+  },
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 20,
+      "cost_basis": "First batch only: about 1-2 minutes of bundle load, cohort and relation encoding, then one batch with a frozen budget of 900 s per document (eval_modes --deadlines, keyed by canonical record hash), a 1,200 s wrapper timeout, and the evaluation stopped after its first progress line. With 32768 padded tokens and 4 trajectories a batch holds 16-20 of the 20 documents (longest document 512-400 tokens), so this batch is most of the cohort.",
+      "command": "bash experiments/tools/h083/run.sh 1 OUT_DIR; bun experiments/tools/h083/project.mjs ENTRY OUT_DIR",
+      "purpose": "Project the cohort's time as setup + first-batch seconds x 20 / first-batch documents. RUN_TIER_2 if the projection is at most 120 GPU-minutes; RE_REGISTER_SMALLER if it is larger, or if the first batch reached the 900 s per-document budget (its documents' time is then unknown); NOT_MEASURED if no batch finished inside the wrapper.",
+      "signature": [
+        {
+          "metric": "projected_cohort_gpu_minutes_at_most_120",
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": []
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "requires_survival": [
+        0
+      ],
+      "cost_minutes": 120,
+      "cost_basis": "At most 120 GPU-minutes by tier 1's rule; hang timeout (wrapper) twice tier 1's projection, from project.mjs's hang_seconds. Run only after tier 1 returns RUN_TIER_2; otherwise tier 2 is re-registered on a smaller cohort instead of run.",
+      "command": "bash experiments/tools/h083/run.sh 2 OUT_DIR HANG_SECONDS; bun experiments/tools/h083/report.mjs ENTRY OUT_DIR",
+      "purpose": "The 20-document validation with the registered settings and no deadline, reported as listed in no_effect.",
+      "signature": [
+        {
+          "metric": "descriptive_validation_reported",
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": []
+    }
+  ],
+  "operations": {
+    "tooling": "experiments/tools/h083/{run.sh,project.mjs,report.mjs} (H083 tooling commit); eval_modes at bin-h083-fea0208 (sha256 05f8df36...fb1e4).",
+    "locks": "Both locks (runner.lock, /tmp/dre-gpu.lock) held by run.sh for the whole evaluation.",
+    "later": "No comparison with the old decoder or model is registered or allowed by this entry.",
+    "limits": "This registration allows no GPU use by itself; no run before an independent critic approves the entry."
+  },
+  "confounders": [
+    "One checkpoint is one sample of the training swing (README rule 2); these numbers do not show a trend.",
+    "20 documents, all ReDocRED English: the intervals cover document choice within this cohort only; other sources and languages are not measured.",
+    "Four trajectories per document and the readout's pooled expected-F1 choice are fixed settings; their noise is inside the per-document values.",
+    "The trusted inventory is matched by canonical record hash; a document whose hash is not in the inventory reports no trusted count, which the report shows as fewer trusted documents than 20."
+  ],
+  "review": {
+    "status": "pending",
+    "notes": "Registration only. Awaiting an independent falsification-critic review before any run. No run has happened for this entry."
+  },
+  "decision": null
+}
