@@ -1,7 +1,12 @@
 {
   "id": "H079-forward-warmup-direct-trace",
   "created": "2026-11-25T11:45:00Z",
-  "status": "registered",
+  "status": "withdrawn",
+  "withdrawal": {
+    "reason": "Withdrawn before any run. The critic's H079 review returned 'REVISE (four required changes; the design is sound)'; R1-R4 are registered as H080-forward-warmup-direct-trace-revised (commit 8fa88093ef7a7447288d32acc02bb4a9273a5c0b). No part of this entry may run.",
+    "superseded_by": "H080-forward-warmup-direct-trace-revised",
+    "run": false
+  },
   "pipeline": "dedicated",
   "supersedes": {
     "entry": "H078-forward-warmup-counterfactual-trace",
@@ -78,5 +83,10 @@
     "status": "pending",
     "notes": "Registration only. Awaiting an independent critic review. No run has happened for this entry."
   },
-  "decision": null
+  "decision": {
+    "verdict": "WITHDRAWN_BEFORE_RUN",
+    "at": "2026-11-25",
+    "reason": "Superseded by H080 after the critic's review; nothing was run for this entry.",
+    "probe_run": false
+  }
 }
