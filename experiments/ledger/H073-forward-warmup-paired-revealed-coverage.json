@@ -1,0 +1,182 @@
+{
+  "id": "H073-forward-warmup-paired-revealed-coverage",
+  "created": "2026-11-25T10:27:00Z",
+  "status": "registered",
+  "pipeline": "dedicated",
+  "supersedes": {
+    "entry": "H072-forward-warmup-paired-at-equal-gpu-minutes",
+    "registration_commit": "597ed63829cb12b8f8ab27727692edf97668a45e",
+    "reason": "The critic's re-review of H072 (section 'H072 re-review' in .agents/H071-critic-review.md) returned revise with two changes to registered definitions: (A) terminal coverage and the spare/duplicate guardrail counted by fully revealed exact matches (represented_slots), with hidden slots at the last state reported separately; (B) tier 1's checks (i) and (ii) decided without each row's zero-slot first call. The two profiled mixed updates are also labelled unpaired cost evidence. Everything else is H072 unchanged. H072 (which superseded H071) is historical and must not be executed."
+  },
+  "decision_rule": {
+    "command": "bun experiments/tools/h073/decide.mjs ENTRY TEST REPORTS_DIR",
+    "note": "Verdicts come only from the runner (experiments/tools/runner.mjs) and this decision command over per-document reports; no verdict by judgement. The dedicated tools do not exist yet (see operations.tooling). Nothing may run before BOTH (1) the owner's explicit yes to the sentence in owner_question and (2) an independent critic review with review.status = approved."
+  },
+  "owner_question": {
+    "status": "pending",
+    "sentence_put_to_owner": "during the warm-up updates, training would no longer show the model the states its own decoding produces; it would not learn to correct its own earlier openings and fills until the warm-up ends, and during those updates the count of missing facts would be learned only on states where every present slot, even a fully hidden one, counts as covering its fact",
+    "unchanged": "Corrupted-state training is unchanged: the forward branch still hides gold fields and deletes whole facts at the sampled level exactly as now, with the same targets, weights and count term. Only the selection of own-trajectory documents is turned off during the warm-up updates of the treatment arm. The comparison arm trains under the registered 0.5 mix with no change.",
+    "consequence_if_declined": "This entry is withdrawn; nothing in it runs, including tier 1."
+  },
+  "claim": "GUESS: for the slot-born trainer started from the converted faithful-run-2 step-8064 state, at equal GPU minutes, a block of forward-branch-only updates (no own-trajectory exposure) lowers the cost of the own-trajectory exposure that follows more than the same GPU minutes of training under the registered 0.5 own/forward mix, because it raises the circuit's non-EMPTY rating of slots that carry a fact, so that n_hat tracks those slots and exposure opens several slots per call instead of one.",
+  "mechanism": "Measured motivation (2026-11-25, commit e7258f7 plus profiling 5e8383b, Spark, production options, 8064 converted into OUTPUT/latest, run slot-born-opbench/train3): the own-trajectory microbatch (16 rows) of the first update ran 54 exposure calls in 1,260 s and had not finished; each still-advancing row gained exactly one slot per call; the widest row reached 66 slots (392 in total) with only 4 program slots and 29 alias entries; the first 47 calls took about 945 s and 9.10M tensor operations (scores 261 s, soft mask 208 s, pre-opening posterior 159 s, draw 138 s, call pass 65 s, dependence 62 s over 16 calls, network passes 32 s); late calls of about 259k operations took 17-36 s at equal operations. CORRECTION carried from H071: figures of 687.7 s per update and a 134-slot exposure row came from a randomly initialised model and are not evidence. INFERENCE, tested first by tier 1 (opening traces are not logged in training today): 8064 rates its new slots EMPTY, so n_hat = round(slots - sum P(EMPTY)) stays 0 (crates/dre-relations/src/triplet_head.rs:292-295); with the zero-initialised count residual (triplet_head.rs:112) the law is the H062 prior, its mean mu exceeds n_hat + 1, and the registered rule opens n_hat + 1 = 1 slot and sets t' = t*(1 - 1/mu) (crates/dre-relations/src/slot_born.rs:133-140). A training own row runs from level 1 until its level is at or below its sampled level t (src/train/production_triplet.rs:478-493), so with t uniform the expected number of training calls of an own row is the sum of its pre-call levels, about mu*ln(1/t) per row when one slot opens per call. Proposed change, same rule, same objective: the treatment arm takes the forward branch for every document (own = false) for W optimizer updates after the 8064 start; afterwards the registered mix applies. The forward branch's attached pass trains clean-joint content likelihood on surviving and EMPTY slots and the count term on forward pre-opening states. Own rows of the registered mix also receive fact targets (matched_aliases, production_triplet.rs:234, places remaining gold facts on own slots one-to-one), so the registered mix may remove the crawl by itself; the warm-up can only win per GPU minute, which is what tier 3 compares. W is derived from measured seconds (tier 3), not chosen.",
+  "change": {
+    "code": "src/train/production_triplet.rs:457 `let own=indexed_uniform(rng_seed,key,0,0,0,EXPOSURE_PURPOSE)<0.5;` with `EXPOSURE_PURPOSE: usize = 45` (src/train/production_triplet.rs:31). The hard-coded 0.5 becomes a schedule: probability 0 for the first W updates after the recorded start step, then 0.5. EXPOSURE_PURPOSE stays the RNG purpose, so after the warm-up each occurrence's own/forward choice is the same draw as today. The comparison arm runs with the schedule's warm-up length 0, i.e. today's behaviour.",
+    "supersedes_if_adopted": "The hard-coded 0.5 own/forward mix (no other code path). H070 stays immutable; adopting this schedule in H070's paired probe or long run needs a new H070 revision entry that names it.",
+    "unchanged": "Opening rule, transitions, objective, weights, count term, forward corruption, extraction, training's max_calls and slot caps, optimizer and data order."
+  },
+  "signature": [
+    {"metric": "own_row_expected_exposure_operations_at_training_levels", "direction": "down", "min_effect": 0},
+    {"metric": "own_preopening_abs_n_hat_minus_fact_target_slots", "direction": "down", "min_effect": 0},
+    {"metric": "own_preopening_count_rps_minus_zero_residual_prior_own_definition", "direction": "down", "min_effect": 0}
+  ],
+  "guardrails": [
+    {"metric": "own_row_facts_not_revealed_exactly_at_terminal_state", "direction": "not_up", "tolerance": 0},
+    {"metric": "own_row_revealed_wrong_or_duplicate_slots_at_terminal_state", "direction": "not_up", "tolerance": 0},
+    {"metric": "first_readout_f1_frozen_trusted_set", "direction": "not_down", "tolerance": 0},
+    {"metric": "terminal_readout_f1_frozen_trusted_set", "direction": "not_down", "tolerance": 0},
+    {"metric": "growth_free_pair_paired_settled_terminal_f1", "direction": "not_down", "tolerance": 0},
+    {"metric": "first_gold_log_probability_fixed_target", "direction": "not_down", "tolerance": 0},
+    {"metric": "last_gold_log_probability_fixed_target", "direction": "not_down", "tolerance": 0},
+    {"metric": "first_gold_log_probability_rematched", "direction": "not_down", "tolerance": 0},
+    {"metric": "last_gold_log_probability_rematched", "direction": "not_down", "tolerance": 0},
+    {"metric": "nonfinite_skipped_or_failed_updates", "direction": "not_up", "tolerance": 0}
+  ],
+  "definitions": {
+    "training_visit_weight": "For an own row whose trajectory has pre-call levels l_0 = 1, l_1, ..., a training own row with sampled level t (uniform: midpoint strata of indexed_uniform, production_triplet.rs:455) makes call k exactly when l_k > t, so call k carries weight w_k = l_k. Calls beyond training's max_calls - 1 carry weight 0.",
+    "expected_training_calls_per_own_row": "sum over the row's calls of w_k. Exact for training's level distribution from one trajectory run with the same draw keys to a natural stop. A row stopped by the measurement cap C gives 'at least' this sum; it is listed as capped.",
+    "operations_per_own_row": "Each measured call's tensor operations (dre_core::profile::fusion_counts) are split over the rows advancing in that call in proportion to their slot count after the call's births; the row's expected exposure operations are sum over calls of w_k times its share. Seconds are split and weighted the same way and reported beside it, never as the signature (seconds vary 2x at equal operations).",
+    "fact_target_slots": "At a pre-opening state, the number of the row's slots that training's one-to-one content placement (matched_aliases, production_triplet.rs:234) gives a fact target. This replaces H071's undefined 'represented facts'.",
+    "n_hat_error": "Signed: n_hat - fact_target_slots at each pre-opening state, averaged over the row's states with weights w_k; the signature uses the absolute value per state, weighted the same way. Over-counting (spare slots rated non-EMPTY) and under-counting are both visible in the signed diagnostic.",
+    "own_definition_missing": "The own-row count target the trainer uses: gold fact count minus pre_opening_missing_target(...).covered_identities over represented_slots (fully revealed exact matches; production_triplet.rs:286 and :578-583).",
+    "count_rps": "RPS as in src/eval/pressure.rs:21 against own_definition_missing at each own pre-opening state, model law minus the zero-residual prior law on the same state, averaged with weights w_k. States whose target lies beyond the remaining capacity have no RPS and are counted, not clipped. The signed bias (expected_missing - own_definition_missing) is reported beside it.",
+    "facts_not_revealed_exactly_at_terminal_state": "At the row's last state (natural stop, or the cap state for capped rows, which are listed): gold fact count minus pre_opening_missing_target(...).covered_identities over represented_slots (slot_born.rs:249, production_triplet.rs:286), i.e. facts without a fully revealed exact match in the one-to-one matching. Training's placement (matched_aliases) is not used here, because it gives hidden slots fact targets and would show a capped row of mostly hidden slots as covering its facts.",
+    "revealed_wrong_or_duplicate_slots_at_terminal_state": "Slots at the row's last state whose represented_slots state is Fact (every field revealed, not EMPTY) and which the one-to-one matching leaves without a covered identity: wrong content or a second copy of a covered fact.",
+    "terminal_state_diagnostics": "Reported per row beside the two guardrails, never part of them: slots in state Hidden (some field not revealed) at the last state, listed separately for capped rows at the cap state; slots revealed EMPTY at the last state; and the H072 placement-based counts (facts without a fact target, slots without a fact target) for reference.",
+    "first_call": "Each row's first call, made with zero slots: n_hat = 0 there for any model, so it is OPEN_ONE_N0 whenever mu > 1 and carries the largest weight l_0 = 1, independent of 8064's EMPTY rating.",
+    "opening_branch": "Per call from the trace: OPEN_ONE_N0 = Open with expected_missing > n_hat + 1 and n_hat = 0; OPEN_SCALE_N = Open with expected_missing > n_hat + 1 and n_hat >= 1; OPEN_TAIL = Open with openings = tail_cut; CONTINUE; NATURAL_STOP (slot_born.rs:133-149).",
+    "mostly_capped": "More than half of an arm's rows stopped by the measurement cap without a natural stop under a key set. This is the definition of 'not measured at this cap', not an effect threshold.",
+    "key_sets": "A: the trainer's draw keys source_key(example, 8064, i, 20261015) with rng_seed 20261015 for every per-call draw; B: the same with rng_seed 20261016 in both places. Every frozen-set measurement, including the D9 readouts, runs under both key sets."
+  },
+  "predicted_sizes": "All GUESSES, written before any result. Tier 1: OPEN_ONE_N0 is the largest branch by training-weighted calls, and on those calls fact_target_slots > 0. Tier 3: expected exposure operations per own row fall in the treatment arm against the comparison arm; |n_hat - fact_target_slots| falls; own-definition count RPS against the prior falls by an amount the decision rule can resolve, with a signed bias toward under-prediction (the critic's directional prediction for a forward-only fitted residual). Uncovered facts and spare slots are expected not to rise beyond noise; if they rise, calls fell for the wrong reason. F1 and gold log-probability after a short warm-up are not expected to move and are guardrails only (README rules 1, 6).",
+  "no_effect": "Decided now; the same rule holds for signatures and guardrails (README rule 4). For each metric the decision command forms per-document values (each value is the mean over the arm's two measured points, W/2 and W for the treatment, half and full GPU-minute points for the comparison) under key set A and under key set B. Effect intervals: the paired 95% document bootstrap of treatment minus comparison, once per key set. Null intervals: the paired 95% document bootstrap of key set A minus key set B within the same arm, for each arm; the null bound is the largest absolute end of the two arms' null intervals. A signature is real when its effect interval excludes zero in the predicted direction under both key sets AND both point estimates exceed the null bound in magnitude. A guardrail fails when its effect interval excludes zero in the wrong direction under both key sets AND both point estimates exceed the null bound. Cost signature with censoring: if either arm is mostly_capped under either key set, the cost signature is 'not measured at this cap', never 'no effect'; capped rows enter at their 'at least' values, and if the treatment arm has more capped rows than the comparison arm under a key set the cost signature is 'not measured at this cap'. The tier survives only when the cost signature AND the n_hat signature are both real and no guardrail fails; the count signature is reported with them. Keep or drop by gain against cost (README step 5): the arms use equal GPU minutes, so the gain is the measured fall in exposure operations and seconds per own row; beside it stand the profiled mixed update after the warm-up and the comparison arm's first mixed update, which are UNPAIRED cost evidence (different steps, documents and sampled levels) and outside the verdict; the cost is any guardrail move and the engineering of the schedule. No self-set absolute threshold decides.",
+  "cohort": {
+    "frozen_trusted_set": "Before any result, freeze 16 held-out documents with an individually trusted complete fact list (Re-DocRED by project convention, strict-audit REDFM/SREDFM evaluation halves), selected by record hash without reading predictions; publish ids, sources, fact counts and byte lengths with their spread (mu depends on length). The same set, both key sets and the measurement cap serve every arm and tier.",
+    "measurement_cap": "C = floor(B_meas / s_late) = floor(2400 s / 36 s) = 66 calls per row, where B_meas = 40 min is the registered budget of one frozen-set measurement and s_late = 36 s is the slowest measured late call on 8064 with 16 rows (train3). One cap for every arm and tier of this entry. It is a measurement ceiling, never a training limit; training's own max_calls is unchanged. Capped rows are listed per arm and key set, and the share of rows finishing below the cap is reported as its own quantity."
+  },
+  "contract": {
+    "D1": "Unchanged: only annotation slots change.",
+    "D2": "Unchanged: every unsupplied field stays revisable; supplied fields fixed.",
+    "D3": "Unchanged: full legal soft state as input and soft evidence.",
+    "D4": "Unchanged: the forward branch still corrupts, uses the detached first pass and the declared corruption-derived objective with the same targets; during the warm-up there are more forward rows, not fewer. Unknown partial labels never become EMPTY targets.",
+    "D5": "Unchanged rule: extraction and every own-trajectory exposure use the same adaptive opening/closing/stopping rule; caps stay reported ceilings. The frozen-set measurement calls the trainer's own exposure loop (pre_openings, slot_birth_plan, the same keys) through one function shared with training, never a second implementation, and tier 1 checks trace parity against a training exposure trace. During the warm-up no own trajectory runs in training.",
+    "D6": "DEVIATION, owner approval required (owner_question): D6 asks training to measure exposure to the spare and duplicate slots of the model's own states. For W updates of the treatment arm training shows no own-decoded state, and the count term is fitted only under the forward branch's coverage definition. The slot-state interface, transitions, matching and supplied-field handling are unchanged.",
+    "D7": "Unchanged: every slot reads the other slots and the document.",
+    "D8": "Unchanged: the normalized circuit decides facts and EMPTY; the count law only sets openings.",
+    "D9": "Required in every frozen-set table: first and last gold log-probability, fixed-target and rematched, and first and terminal F1 on the same documents, side by side, with the growth-free pair (paired_settled_terminal) beside paired_first_last.",
+    "D10": "Required: calls, openings, slot-calls, spare slots, memory, seconds and tensor operations per update and per exposure call are reported for every arm."
+  },
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 90,
+      "cost_basis": "Two frozen-set measurements on 8064 (key sets A and B), 16 own rows to a natural stop or the cap C = 66, at the measured 17-36 s per late call with 16 rows: 19-40 min each, hang timeout 45 min each (stopping at it records the measurement cost as at least 45 min and the rows as capped). Parity: one training process at 8064 with the trace on, timeout 300 s (data setup about 70 s measured, then at least 3 exposure calls); it writes no checkpoint. CPU parity test on a small model: about 5 min ASSUMED. No build or training cost is counted here.",
+      "command": "bun experiments/tools/h073/opening-traces.mjs ENTRY",
+      "purpose": "Fixed-checkpoint test of the mechanism's premise before anything is trained. On real 8064 (first log line next_step 8064), run every frozen-set document as an own row through the trainer's exposure loop with stop level 0 and call limit C, under key sets A and B, and log per call and row: n_hat, mu (expected_missing), tail_cut (c*), the four count draws (U), opening_branch, newborns, level before and after, slots, fact_target_slots, own_definition_missing, the count law and the zero-residual prior law, operations and seconds. Parity: (a) a CPU test on a small model checks that the measurement entry point and a training own row with the same key give identical traces to the natural stop; (b) on CUDA at 8064, the first 3 calls of one own row of the step-8064 training microbatch must equal the measurement trace of that document under its training key and sampled level (equal branch, newborns and n_hat; mu and level within 1e-5 relative). CUDA runs of the same build differ from call 4 on, so later calls are not compared. These two measurements also serve as the comparison arm's state at zero completed updates in tier 3.",
+      "no_effect": "Checks (i) and (ii) are computed twice, over all calls and over all calls except each row's first_call; the decision uses only the version without the first call, and both are reported. The premise holds when, under both key sets: (i) OPEN_ONE_N0 has the largest mean training-weighted call share of the branches OPEN_ONE_N0, OPEN_SCALE_N, OPEN_TAIL and CONTINUE over each row's calls after its first, with the paired document bootstrap interval of (OPEN_ONE_N0 share minus the largest other share) excluding zero, and its point estimate exceeding the null bound of the same quantity (A minus B); and (ii) on OPEN_ONE_N0 calls after the first, the weighted mean of fact_target_slots - n_hat has an interval excluding zero above zero (slots carrying facts exist while n_hat = 0). Rows with no call after their first enter neither check and are listed. Otherwise the premise is not supported: the entry is withdrawn, nothing else is built, and the cause of the crawl is re-examined from the traces in a new entry. A parity failure stops the entry until the shared function is fixed; it is not a verdict on the premise. If more than half of the rows are capped under a key set, the premise is judged on the observed calls and the capped rows are listed.",
+      "signature": [
+        {"metric": "open_one_n0_weighted_call_share_minus_largest_other_branch_after_first_call", "direction": "up", "min_effect": 0},
+        {"metric": "fact_target_slots_minus_n_hat_on_open_one_n0_calls_after_first_call", "direction": "up", "min_effect": 0}
+      ],
+      "guardrails": [
+        {"metric": "trace_parity_mismatches", "direction": "not_up", "tolerance": 0}
+      ]
+    },
+    {
+      "tier": 2,
+      "kind": "train_probe",
+      "cost_minutes": 15,
+      "cost_basis": "Hang timeout 900 s. Data setup about 70 s (measured on 8064). The forward microbatch on 8064 is unmeasured; 36-40 s per forward microbatch came from the random-init model and is not evidence. Reaching the timeout records the update cost as at least 900 s and requires tier 3's cost to be re-registered in a new entry before tier 3 may run; it is not a falsification.",
+      "requires_survival": [0],
+      "command": "bun experiments/tools/h073/time-forward-update.mjs ENTRY",
+      "purpose": "Time ONE forward-branch-only optimizer update on real 8064 (converted into OUTPUT/latest; first log line next_step 8064; --stop-at-step 8065; component profile on). Needs only the schedule switch. Report seconds and tensor operations per microbatch and per component, documents and slots per microbatch, loss, count term, gradient norm, missing_beyond_capacity and peak memory. Its seconds per forward-only update, s_fwd, set W in tier 3. A cost measurement, not a quality verdict.",
+      "no_effect": "No signature. The test survives when the update completes with finite loss and gradient norm and next_step 8064 -> 8065. Reaching the hang timeout is recorded as cost (at least 900 s) and sends tier 3 to re-registration; a non-finite update fails the test.",
+      "signature": [],
+      "guardrails": [
+        {"metric": "nonfinite_skipped_or_failed_updates", "direction": "not_up", "tolerance": 0}
+      ]
+    },
+    {
+      "tier": 3,
+      "kind": "train_probe",
+      "cost_minutes": 580,
+      "cost_basis": "Comparison arm first: training from 8064 under the registered 0.5 mix for the budget B_mix = 60 min (registered budget; the 8064 own microbatch alone ran more than 1,260 s unfinished). Treatment warm-up: W forward-only updates, about the comparison arm's GPU seconds (at most 60 min). Frozen-set measurements at 19-40 min each (cap 66): treatment at W/2 and W under A and B, 4 x 40 = 160 min; comparison at its half and full points under A and B, 4 x 40 = 160 min, or 0 when it completes no update (tier 1's measurements are its state). One profiled mixed update after the warm-up, hang timeout 60 min. D9 readouts (F1, gold log-probability fixed-target and rematched, growth-free pair) per measured state and key set: ASSUMED at most 10 min each, scaled from 67 s for 12 extraction calls of 4 rows at e7258f7 on another model state, 8 x 10 = 80 min. Upper total 580 min; 400 min when the comparison arm completes no update. Recomputed from tiers 1-2 before scheduling; a recomputed cost above this registration revises the entry, it does not run.",
+      "requires_survival": [0, 1],
+      "command": "bun experiments/tools/h073/paired-warmup.mjs ENTRY",
+      "purpose": "Paired comparison at equal GPU minutes, both arms from the same fresh 8064 conversion with the same data order. (1) Comparison arm: continue under the registered 0.5 mix for B_mix, a checkpoint after every completed update; G_mix = seconds from the first update's start to its last completed checkpoint, or B_mix when no update completes (then its cost is recorded as at least B_mix, which is itself gain-versus-cost evidence). (2) W = floor(G_mix / s_fwd) with s_fwd from tier 2; W/2 = floor(W / 2). If W < 2 the treatment cannot be measured at two points and the result is 'not measured'. (3) Treatment arm: W forward-only updates, checkpoints at W/2 and W. (4) Frozen-set measurement (tier 1's procedure, cap C, key sets A and B) of the treatment at W/2 and W and of the comparison at its last checkpoint within G_mix/2 seconds and its last checkpoint within G_mix (8064 itself when none). (5) One profiled mixed update from the treatment's W checkpoint, reported beside the comparison arm's first mixed update as UNPAIRED cost evidence: the two updates run on different steps (8064 against 8064+W) with different documents and sampled levels, and neither enters the verdict; each source's share of own rows is reported for both, since the frozen set holds trusted documents only. Report the share of rows finishing below the cap, capped rows, calls, slot-calls, seconds and natural-stop share per own row, and the terminal_state_diagnostics, as diagnostics; report forward-state count RPS separately as non-evidence (it improves under any count-term training). Verdict by runner.mjs and the decision command only.",
+      "signature": [
+        {"metric": "own_row_expected_exposure_operations_at_training_levels", "direction": "down", "min_effect": 0},
+        {"metric": "own_preopening_abs_n_hat_minus_fact_target_slots", "direction": "down", "min_effect": 0},
+        {"metric": "own_preopening_count_rps_minus_zero_residual_prior_own_definition", "direction": "down", "min_effect": 0}
+      ],
+      "guardrails": [
+        {"metric": "own_row_facts_not_revealed_exactly_at_terminal_state", "direction": "not_up", "tolerance": 0},
+        {"metric": "own_row_revealed_wrong_or_duplicate_slots_at_terminal_state", "direction": "not_up", "tolerance": 0},
+        {"metric": "first_readout_f1_frozen_trusted_set", "direction": "not_down", "tolerance": 0},
+        {"metric": "terminal_readout_f1_frozen_trusted_set", "direction": "not_down", "tolerance": 0},
+        {"metric": "growth_free_pair_paired_settled_terminal_f1", "direction": "not_down", "tolerance": 0},
+        {"metric": "first_gold_log_probability_fixed_target", "direction": "not_down", "tolerance": 0},
+        {"metric": "last_gold_log_probability_fixed_target", "direction": "not_down", "tolerance": 0},
+        {"metric": "first_gold_log_probability_rematched", "direction": "not_down", "tolerance": 0},
+        {"metric": "last_gold_log_probability_rematched", "direction": "not_down", "tolerance": 0},
+        {"metric": "nonfinite_skipped_or_failed_updates", "direction": "not_up", "tolerance": 0}
+      ]
+    }
+  ],
+  "operations": {
+    "tooling": "None of the following exists yet: the trainer schedule for the own-trajectory probability (replacing the 0.5 literal at src/train/production_triplet.rs:457) with its recorded identity in options/manifest so resumes cannot mix schedules silently; the own-row exposure loop (production_triplet.rs:478-560) moved into one function used by training and by the frozen-set measurement mode (stop level and call limit as arguments); the per-call opening trace; experiments/tools/h073/{freeze-cohort,opening-traces,time-forward-update,paired-warmup,decide}.mjs; the frozen trusted cohort file. Building them is outside this registration.",
+    "start_state": "Fresh conversion of the immutable /home/christos/dre-scratch/experiments/faithful-run-2/snapshots/8064 (manifest SHA-256 b49113b133e04d5a4cf0a3edb9d561267da2e01742623265425a586fbf38a906, seed 20261015) into OUTPUT/latest with the unchanged production options, one conversion per arm; the first log line must show next_step 8064 before any timing is trusted.",
+    "limits": "This registration authorizes no build, GPU use, training or evaluation. No tier runs before the owner says yes to the owner_question sentence and an independent critic (a different model from the author) approves the entry."
+  },
+  "critic_changes": [
+    {"item": 1, "status": "applied", "note": "Tier 3 adds a comparison arm under the registered 0.5 mix at equal GPU minutes, run first; W = floor(G_mix / s_fwd). Kept although it raises tier 3 to 580 min upper: the unchanged-8064 arm cannot separate the warm-up from any training (README rule 3), the arm itself costs only B_mix = 60 min, and when it completes no update its measurements are tier 1's at no extra cost."},
+    {"item": 2, "status": "applied", "note": "Tier 1 is the fixed-checkpoint 8064 measurement with per-call opening traces (n_hat, mu, c*, U, branch, newborns, level) and a decided rule that withdraws the entry if OPEN_ONE_N0 is not the cause."},
+    {"item": 3, "status": "modified", "note": "Measurement runs the trainer's own exposure loop through one shared function and computes training calls exactly as the sum of pre-call levels; parity at 8064 compares only the first 3 calls because CUDA runs of one build differ from call 4, so an exact full-trajectory parity test runs on CPU with a small model."},
+    {"item": 4, "status": "applied", "note": "Cost signature is expected tensor operations per own row at training's levels; seconds beside it; calls and slot-calls diagnostics."},
+    {"item": 5, "status": "applied", "note": "Count signature is own-definition RPS minus the zero-residual prior on own pre-opening states, with signed bias; forward-state RPS reported as non-evidence."},
+    {"item": 6, "status": "applied", "note": "Both options taken: guardrails for uncovered facts and spare or duplicate slots at the terminal state, and natural-stop share demoted to a diagnostic."},
+    {"item": 7, "status": "applied", "note": "fact_target_slots defined by the one-to-one placement; signed n_hat error reported; survival needs the n_hat and cost signatures together."},
+    {"item": 8, "status": "applied", "note": "Null intervals from the same decision command (key set A minus B within each arm); both arms are measured under both key sets because the effect must exclude zero under both; null bound = larger of the two arms'."},
+    {"item": 9, "status": "applied", "note": "Cap C = 66 derived from the 40-min measurement budget and the measured 36 s late call; capped rows listed; below-cap share reported; 'mostly capped' defined; censoring rules make the outcome 'not measured' rather than 'no effect'."},
+    {"item": 10, "status": "applied", "note": "Forward-branch NLL guardrail removed; first and last gold log-probability, fixed-target and rematched, are guardrails side by side."},
+    {"item": 11, "status": "applied", "note": "Treatment measured at W/2 and W and decided on the mean; extended to the comparison arm's half and full points so both arms follow the same procedure (README rule 3)."},
+    {"item": 12, "status": "applied", "note": "The forward-update tier (now tier 2) has a 900 s hang timeout that records cost as at least 900 s and re-registers tier 3; measurement cost restated as 19-40 min (cap 66, 17-36 s per call); the 36-40 s forward microbatch is marked random-init, not evidence."},
+    {"item": 13, "status": "modified", "note": "H071's tier 3 is removed. The profiled mixed update after the warm-up sits inside the new tier 3 (paired comparison) rather than inside the forward-update tier, because the tiers were reordered cheapest first per item 2 and the comparison arm now gives its counterpart."},
+    {"item": 14, "status": "applied", "note": "The owner sentence carries the extension verbatim; status pending."},
+    {"item": "not required: tier names", "status": "not applied", "note": "Tiers stay ordered 1-3 cheapest first as directed; the test kinds (fixed_checkpoint, train_probe) carry README's meaning."},
+    {"item": "not required: cohort spread", "status": "applied", "note": "Byte-length and fact-count spread of the frozen set are published with it."},
+    {"item": "optional: larger frozen set", "status": "not applied", "note": "Operations per call grow with rows; the launch-bound saving is an inference, so the set stays 16 until tier 1 measures per-call cost against rows."},
+    {"item": "H072 re-review A", "status": "applied", "note": "Terminal guardrails count fully revealed exact matches (represented_slots with the one-to-one matching); hidden slots at the last state, cap state included, and revealed EMPTY slots are separate diagnostics; the placement-based counts stay as reference only."},
+    {"item": "H072 re-review B", "status": "applied", "note": "Tier 1 reports (i) and (ii) with and without each row's zero-slot first call and decides on the version without it."},
+    {"item": "H072 re-review 13 label", "status": "applied", "note": "The profiled mixed update after the warm-up and the comparison arm's first mixed update are labelled unpaired cost evidence, outside the verdict."},
+    {"item": "H072 re-review not required: source shares", "status": "applied", "note": "Each source's share of own rows in both profiled mixed updates is reported, since the frozen set holds trusted documents only."}
+  ],
+  "confounders": [
+    "Coverage definitions disagree between the branches: the forward branch counts a fully hidden surviving fact as covered, the own branch only a fully revealed exact match. A forward-only fitted residual is expected to under-predict own missing facts, giving earlier halving and earlier natural stops; the own-definition count signature with signed bias and the uncovered-facts and spare-slot guardrails measure it where it bites. The disagreement itself is not resolved here (needs the owner or a new entry).",
+    "The two arms advance the learning-rate schedule by different numbers of updates (W against the few mixed updates that fit in G_mix); equal GPU minutes, not equal updates, is the comparison by design.",
+    "W derives from seconds, which vary up to 2x at equal operations on CUDA; the matched GPU minutes inherit that spread.",
+    "The comparison arm's update in flight at B_mix is lost; its measured state is its last completed checkpoint.",
+    "The 8064 checkpoint was trained with a fixed list, source-order positions and a stop circuit; its EMPTY preference on new slots may change with any training at all, which is why the comparison arm trains too.",
+    "One seed and one data order; the paired document bootstrap and the key-set null cover document choice and draw keys, not run-to-run training variation (README rule 2).",
+    "The 66-call measurement cap censors long trajectories; handled by the censoring rules, at the price of 'not measured' outcomes.",
+    "CUDA runs of the same build differ from call 4 on; identical-operation calls varied 17-36 s.",
+    "Earlier timings of 687.7 s per update and 134-slot rows were a random-init model and must not be cited as evidence.",
+    "Optimizer moments at step 8064 are inherited by both arms."
+  ],
+  "review": {
+    "status": "pending",
+    "notes": "Registration only, superseding H072 after the critic's second revise verdict (H072 superseded H071). Awaiting the owner's yes on owner_question and an independent critic approval. No implementation, test or experiment has run for this entry."
+  },
+  "decision": null
+}
