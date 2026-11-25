@@ -1,0 +1,66 @@
+{
+  "id": "H089-own-state-coverage-as-forward-revised",
+  "test": 0,
+  "tier": 1,
+  "verdict": "SURVIVES",
+  "source_commit": "380d9216d062e73f7a7fc7fb7b26b6f54b91a3e7",
+  "cargo_exit": 0,
+  "passed": 11,
+  "failed": [],
+  "ignored": 0,
+  "tests": [
+    {
+      "name": "train::production_loop::source_training::triplet::tests::absent_products_are_disjoint_from_gold_and_each_other",
+      "result": "ok"
+    },
+    {
+      "name": "train::production_loop::source_training::triplet::tests::batched_objective_equals_each_document_alone_cpu",
+      "result": "ok"
+    },
+    {
+      "name": "train::production_loop::source_training::triplet::tests::count_target_beyond_capacity_is_counted_and_skipped_cpu",
+      "result": "ok"
+    },
+    {
+      "name": "train::production_loop::source_training::triplet::tests::forward_corruption_deletes_whole_facts_in_nested_lifetime_order_cpu",
+      "result": "ok"
+    },
+    {
+      "name": "train::production_loop::source_training::triplet::tests::objective_runs_both_branches_on_trusted_and_partial_documents_cpu",
+      "result": "ok"
+    },
+    {
+      "name": "train::production_loop::source_training::triplet::tests::opening_trace_prints_every_field_cpu",
+      "result": "ok"
+    },
+    {
+      "name": "train::production_loop::source_training::triplet::tests::own_state_coverage_matches_forward_branch_cpu",
+      "result": "ok"
+    },
+    {
+      "name": "train::production_loop::source_training::triplet::tests::slot_born_trusted_vs_partial_consumer_cpu",
+      "result": "ok"
+    },
+    {
+      "name": "train::production_loop::source_training::triplet::tests::time_and_masks_are_keyed_by_the_document_cpu",
+      "result": "ok"
+    },
+    {
+      "name": "train::production_loop::source_training::triplet::tests::trust_is_an_explicit_distinct_inventory_not_a_source_or_count_cpu",
+      "result": "ok"
+    },
+    {
+      "name": "train::production_loop::source_training::triplet::tests::warmup_updates_select_no_own_trajectory_then_the_mix_resumes_with_todays_draws_cpu",
+      "result": "ok"
+    }
+  ],
+  "command": "cargo test --release --offline --features cuda --lib source_training::triplet::tests:: (dgx-christos CPU, timeout 2,400 s)",
+  "remote_log": "dgx-christos:/home/christos/dre-scratch/experiments/slot-born-opbench/h089/build/tier1-tests.log",
+  "runner_decision_sha256": "f3ff45b927ca1704965d6aac5b9eb746e60f23ed0d29d01ff002e0917d303b01",
+  "earlier_attempts": [
+    "source 8e4ba153: KILLED, compile error E0425 (the coverage commit 09f8813 dropped the slots-per-row binding `queries`); fixed in 6850d98",
+    "source 6850d98: KILLED, 0 tests run (filter production_triplet_tests names the file, not the module); 9b5dd4b",
+    "source 9b5dd4b: KILLED, 0 tests run (module path train::production_triplet::tests is wrong); 380d921"
+  ],
+  "log_tail": "5 |     tensor.into_data().to_vec::<f32>().unwrap()\n  |                        ^^^^^^\n\nwarning: `diffusion-relation-extractor` (lib test) generated 44 warnings\n    Finished `release` profile [optimized] target(s) in 0.19s\n     Running unittests src/lib.rs (/home/christos/dre-scratch/experiments/slot-born-opbench/h089/build/target/release/deps/diffusion_relation_extractor-53ff4e127bafe4b5)\n\nrunning 12 tests\ntest train::production_loop::source_training::triplet::tests::absent_products_are_disjoint_from_gold_and_each_other ... ok\ntest train::production_loop::source_training::triplet::tests::batched_objective_equals_each_document_alone_cpu ... ok\ntest train::production_loop::source_training::triplet::tests::count_target_beyond_capacity_is_counted_and_skipped_cpu ... ok\ntest train::production_loop::source_training::triplet::tests::forward_corruption_deletes_whole_facts_in_nested_lifetime_order_cpu ... ok\ntest train::production_loop::source_training::triplet::tests::objective_runs_both_branches_on_trusted_and_partial_documents_cpu ... ok\ntest train::production_loop::source_training::triplet::tests::opening_trace_prints_every_field_cpu ... ok\ntest train::production_loop::source_training::triplet::tests::own_state_coverage_matches_forward_branch_cpu ... ok\ntest train::production_loop::source_training::triplet::tests::slot_born_trusted_vs_partial_consumer_cpu ... ok\ntest train::production_loop::source_training::triplet::tests::soft_evidence_strength_gradient_sign_with_the_soft_input_closed_and_open_gpu ... ignored, reads a real bundle and prepared records (DRE_SIGN_*) on the GPU\ntest train::production_loop::source_training::triplet::tests::time_and_masks_are_keyed_by_the_document_cpu ... ok\ntest train::production_loop::source_training::triplet::tests::trust_is_an_explicit_distinct_inventory_not_a_source_or_count_cpu ... ok\ntest train::production_loop::source_training::triplet::tests::warmup_updates_select_no_own_trajectory_then_the_mix_resumes_with_todays_draws_cpu ... ok\n\ntest result: ok. 11 passed; 0 failed; 1 ignored; 0 measured; 188 filtered out; finished in 274.29s\n\ncargo exit 0\n"
+}

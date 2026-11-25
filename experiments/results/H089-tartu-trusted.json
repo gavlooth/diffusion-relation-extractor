@@ -1,0 +1,331 @@
+{
+  "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+  "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+  "trusted_inventory": "data/h070-trusted-facts.json",
+  "trusted_inventory_sha256": "bcc324d34ac1aa13009ad79e97940f384df32d84b876b7c7e837603918414bf1",
+  "id": "Tartu",
+  "source": "redocred",
+  "language": "en",
+  "utf8_bytes": 772,
+  "entities": [
+    {
+      "id": 0,
+      "mentions": [
+        [
+          27,
+          32
+        ],
+        [
+          635,
+          640
+        ],
+        [
+          134,
+          139
+        ],
+        [
+          0,
+          5
+        ]
+      ]
+    },
+    {
+      "id": 1,
+      "mentions": [
+        [
+          10,
+          24
+        ]
+      ]
+    },
+    {
+      "id": 2,
+      "mentions": [
+        [
+          65,
+          72
+        ],
+        [
+          81,
+          88
+        ],
+        [
+          725,
+          732
+        ]
+      ]
+    },
+    {
+      "id": 3,
+      "mentions": [
+        [
+          124,
+          131
+        ],
+        [
+          574,
+          581
+        ]
+      ]
+    },
+    {
+      "id": 4,
+      "mentions": [
+        [
+          288,
+          307
+        ]
+      ]
+    },
+    {
+      "id": 5,
+      "mentions": [
+        [
+          335,
+          359
+        ]
+      ]
+    },
+    {
+      "id": 6,
+      "mentions": [
+        [
+          366,
+          400
+        ]
+      ]
+    },
+    {
+      "id": 7,
+      "mentions": [
+        [
+          431,
+          455
+        ]
+      ]
+    },
+    {
+      "id": 8,
+      "mentions": [
+        [
+          482,
+          494
+        ]
+      ]
+    },
+    {
+      "id": 9,
+      "mentions": [
+        [
+          526,
+          549
+        ]
+      ]
+    },
+    {
+      "id": 10,
+      "mentions": [
+        [
+          586,
+          600
+        ],
+        [
+          603,
+          612
+        ]
+      ]
+    },
+    {
+      "id": 11,
+      "mentions": [
+        [
+          628,
+          632
+        ]
+      ]
+    },
+    {
+      "id": 12,
+      "mentions": [
+        [
+          653,
+          661
+        ],
+        [
+          666,
+          678
+        ]
+      ]
+    },
+    {
+      "id": 13,
+      "mentions": [
+        [
+          704,
+          707
+        ]
+      ]
+    },
+    {
+      "id": 14,
+      "mentions": [
+        [
+          757,
+          770
+        ]
+      ]
+    }
+  ],
+  "trusted_facts": [
+    [
+      2,
+      3,
+      "redocred:P36"
+    ],
+    [
+      3,
+      2,
+      "redocred:P17"
+    ],
+    [
+      3,
+      2,
+      "redocred:P1376"
+    ],
+    [
+      4,
+      2,
+      "redocred:P17"
+    ],
+    [
+      4,
+      0,
+      "redocred:P131"
+    ],
+    [
+      4,
+      0,
+      "redocred:P159"
+    ],
+    [
+      5,
+      2,
+      "redocred:P17"
+    ],
+    [
+      9,
+      2,
+      "redocred:P17"
+    ],
+    [
+      14,
+      2,
+      "redocred:P17"
+    ],
+    [
+      12,
+      2,
+      "redocred:P17"
+    ],
+    [
+      0,
+      2,
+      "redocred:P17"
+    ],
+    [
+      1,
+      2,
+      "redocred:P17"
+    ],
+    [
+      7,
+      2,
+      "redocred:P17"
+    ],
+    [
+      7,
+      0,
+      "redocred:P131"
+    ],
+    [
+      7,
+      8,
+      "redocred:P571"
+    ],
+    [
+      0,
+      12,
+      "redocred:P206"
+    ],
+    [
+      6,
+      2,
+      "redocred:P17"
+    ],
+    [
+      14,
+      0,
+      "redocred:P131"
+    ],
+    [
+      6,
+      0,
+      "redocred:P131"
+    ],
+    [
+      5,
+      2,
+      "redocred:P1001"
+    ],
+    [
+      2,
+      3,
+      "redocred:P150"
+    ],
+    [
+      5,
+      0,
+      "redocred:P131"
+    ],
+    [
+      3,
+      2,
+      "redocred:P131"
+    ],
+    [
+      4,
+      2,
+      "redocred:P131"
+    ],
+    [
+      5,
+      2,
+      "redocred:P131"
+    ],
+    [
+      14,
+      2,
+      "redocred:P131"
+    ],
+    [
+      12,
+      2,
+      "redocred:P131"
+    ],
+    [
+      0,
+      2,
+      "redocred:P131"
+    ],
+    [
+      7,
+      2,
+      "redocred:P131"
+    ],
+    [
+      6,
+      2,
+      "redocred:P131"
+    ]
+  ]
+}
