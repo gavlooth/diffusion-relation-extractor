@@ -1,0 +1,110 @@
+{
+  "id": "H091-offline-count-residual-fit-revised",
+  "test": 1,
+  "tier": 2,
+  "verdict": "COST_TOO_HIGH",
+  "run": "dgx-christos:/home/christos/dre-scratch/experiments/slot-born-opbench/h091/run3 (count_fit dc13d732..., source bdd9e6b, tooling dd6af92)",
+  "start": "h087/train/latest, optimizer_steps 8094, model.bpk e2531eff1f78badea10e89bec878e26a21916eaef6186402c93e8537ffb1f88b (checked at start, read only)",
+  "cost_rule": "after round 1 own microbatch 3 (96 of 150 documents, 858.4 s): projected 198.7 minutes against the registered 165 (elapsed + own rate x remaining 1,154 own rollouts + round 1 forward rate x 800 report forward documents); COST_TOO_HIGH at 21:16:36 remote",
+  "decide_output": {
+    "entry": "experiments/ledger/H091-offline-count-residual-fit-revised.json",
+    "test": 1,
+    "verdict": "COST_TOO_HIGH",
+    "shape": {
+      "reads": {
+        "r1-forward": {
+          "seconds": 115.017406048,
+          "peak_committed_bytes": 6807905280,
+          "documents": 150,
+          "states": 150,
+          "by_source": {
+            "redfm": {
+              "states": 2,
+              "documents": 2
+            },
+            "redocred": {
+              "states": 145,
+              "documents": 145
+            },
+            "sredfm": {
+              "states": 3,
+              "documents": 3
+            }
+          },
+          "by_branch": {
+            "forward": {
+              "states": 150,
+              "documents": 150
+            }
+          },
+          "by_slots_minus_trusted": {
+            "0": {
+              "states": 9,
+              "documents": 9
+            },
+            "-4..-1": {
+              "states": 30,
+              "documents": 30
+            },
+            "-9..-5": {
+              "states": 31,
+              "documents": 31
+            },
+            "<=-10": {
+              "states": 80,
+              "documents": 80
+            }
+          },
+          "with_target": 150,
+          "beyond_capacity": 0
+        }
+      },
+      "fits": {}
+    }
+  },
+  "round1_forward_8094_law": {
+    "states": 150,
+    "target_zero_states": 9,
+    "mean_target": 13.16,
+    "mean_trusted_facts": 27.553333333333335,
+    "mean_nll_8094_residual": 3.635600043932597,
+    "mean_nll_zero_residual": 3.6362046153436927,
+    "p0_at_target_zero_8094_residual": 0.048755297775970666,
+    "p0_at_target_zero_zero_residual": 0.04861584250312147,
+    "signed_bias_8094_residual": 6.60558939763267,
+    "signed_bias_zero_residual": 6.618844144353049
+  },
+  "round1_own_progress": [
+    {
+      "batch": 0,
+      "documents_done": 32,
+      "states": 227,
+      "seconds": 226.490222757
+    },
+    {
+      "batch": 1,
+      "documents_done": 64,
+      "states": 220,
+      "seconds": 565.415856271
+    },
+    {
+      "batch": 2,
+      "documents_done": 96,
+      "states": 198,
+      "seconds": 858.367803609
+    }
+  ],
+  "earlier_runs": {
+    "run": "stopped by the operator after 32 forward documents at 16 per microbatch (~4.8 s per forward document); no rule fired",
+    "run2": "stopped by the operator after 96 forward documents at 32 per microbatch (5.2 s per forward document, no gain from batching); the reader was then changed to end at the decision pass (bdd9e6b), tier 1 rerun SURVIVES (fc38702)",
+    "run_status": "20:38:16 h091 start from /home/christos/dre-scratch/experiments/slot-born-opbench/h087/train/latest (optimizer_steps 8094, model.bpk e2531eff1f78badea10e89bec878e26a21916eaef6186402c93e8537ffb1f88b), count_fit 0798aa6faf0f34f0bebaed74b4105ab7058a3db0cf6b9cb631290c0870169dcb\n20:38:16 split: {\"fit\":100,\"kind\":\"selected\",\"reporting\":200,\"stopping\":50}\n20:38:16 read r1-forward: /home/christos/dre-scratch/experiments/slot-born-opbench/h087/train/latest parts fit,stopping forward key set A\n20:41:16 progress r1-forward {\"batch\":0,\"documents\":16,\"documents_done\":16,\"documents_total\":150,\"kind\":\"read_progress\",\"seconds\":156.747601458,\"states\":16,\"states_total\":16}\n20:42:16 progress r1-forward {\"batch\":1,\"documents\":16,\"documents_done\":32,\"documents_total\":150,\"kind\":\"read_progress\",\"seconds\":233.3233687,\"states\":16,\"states_total\":32}\n20:43:26 stopped by the operator before the cost check: forward reads at 16 documents per microbatch ran ~4.8 s/document; restarting as h091/run2 with 32 per microbatch\n20:43:26 read r1-forward failed (143): {\"batch\":1,\"documents\":16,\"documents_done\":32,\"documents_total\":150,\"kind\":\"read_progress\",\"seconds\":233.3233687,\"states\":16,\"states_total\":32}\n",
+    "run2_status": "20:44:11 h091 start from /home/christos/dre-scratch/experiments/slot-born-opbench/h087/train/latest (optimizer_steps 8094, model.bpk e2531eff1f78badea10e89bec878e26a21916eaef6186402c93e8537ffb1f88b), count_fit 0798aa6faf0f34f0bebaed74b4105ab7058a3db0cf6b9cb631290c0870169dcb\n20:44:11 split: {\"fit\":100,\"kind\":\"selected\",\"reporting\":200,\"stopping\":50}\n20:44:11 read r1-forward: /home/christos/dre-scratch/experiments/slot-born-opbench/h087/train/latest parts fit,stopping forward key set A\n20:47:11 progress r1-forward {\"batch\":0,\"documents\":32,\"documents_done\":32,\"documents_total\":150,\"kind\":\"read_progress\",\"seconds\":173.224266691,\"states\":32,\"states_total\":32}\n20:50:11 progress r1-forward {\"batch\":1,\"documents\":32,\"documents_done\":64,\"documents_total\":150,\"kind\":\"read_progress\",\"seconds\":339.658787635,\"states\":32,\"states_total\":64}\n20:53:08 stopped by the operator: forward reads at 32 per microbatch ran 5.2 s/document (no gain over 16), so the post-decision content and linker passes, not batching, set the read cost; the reader is changed to stop at the decision pass\n20:53:11 progress r1-forward {\"batch\":2,\"documents\":32,\"documents_done\":96,\"documents_total\":150,\"kind\":\"read_progress\",\"seconds\":527.252775462,\"states\":32,\"states_total\":96}\n"
+  },
+  "run3_status": "21:00:04 h091 start from /home/christos/dre-scratch/experiments/slot-born-opbench/h087/train/latest (optimizer_steps 8094, model.bpk e2531eff1f78badea10e89bec878e26a21916eaef6186402c93e8537ffb1f88b), count_fit dc13d73239c9d56b4320f42c46c259089c00d9082c91e3f477ad514127aba3ec\n21:00:04 split: {\"fit\":100,\"kind\":\"selected\",\"reporting\":200,\"stopping\":50}\n21:00:04 read r1-forward: /home/christos/dre-scratch/experiments/slot-born-opbench/h087/train/latest parts fit,stopping forward key set A\n21:01:04 progress r1-forward {\"batch\":1,\"documents\":32,\"documents_done\":64,\"documents_total\":150,\"kind\":\"read_progress\",\"seconds\":53.61277676,\"states\":32,\"states_total\":64}\n21:01:34 progress r1-forward {\"batch\":2,\"documents\":32,\"documents_done\":96,\"documents_total\":150,\"kind\":\"read_progress\",\"seconds\":77.797428094,\"states\":32,\"states_total\":96}\n21:02:03 read r1-forward: {\"states\":150,\"documents\":150,\"seconds\":115.017406048,\"peak\":6807905280}\n21:02:03 read r1-own: /home/christos/dre-scratch/experiments/slot-born-opbench/h087/train/latest parts fit,stopping own key set A\n21:02:04 progress r1-forward {\"batch\":4,\"documents\":22,\"documents_done\":150,\"documents_total\":150,\"kind\":\"read_progress\",\"seconds\":114.413964988,\"states\":22,\"states_total\":150}\n21:06:04 progress r1-own {\"batch\":0,\"documents\":32,\"documents_done\":32,\"documents_total\":150,\"kind\":\"read_progress\",\"seconds\":226.490222757,\"states\":227,\"states_total\":227}\n21:12:05 progress r1-own {\"batch\":1,\"documents\":32,\"documents_done\":64,\"documents_total\":150,\"kind\":\"read_progress\",\"seconds\":565.415856271,\"states\":220,\"states_total\":447}\n21:16:35 progress r1-own {\"batch\":2,\"documents\":32,\"documents_done\":96,\"documents_total\":150,\"kind\":\"read_progress\",\"seconds\":858.367803609,\"states\":198,\"states_total\":645}\n21:16:36 cost projection after 3 own microbatches: 198.72870785787532 minutes (limit 165)\n21:16:36 COST_TOO_HIGH\n",
+  "sha256": {
+    "r1-forward.jsonl": "2211891ca5ed6a193f3c46bce4799f479daa476d9b3b5015d303cd11b89f2ea8",
+    "r1-own.jsonl": "8f018a3c946addcc38f4512d2c653c06cd44fc8147074838acbb704379989e21",
+    "split.json": "eb5c1758a08ed867595383661288473879f5b7c2c52e88a23901344500002fb4",
+    "status.txt": "a822420ea08c783a3a4c754d48e102c962b3b6bc89b28cbc197a23945c62315d"
+  }
+}
