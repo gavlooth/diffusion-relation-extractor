@@ -861,6 +861,9 @@ impl Extractor {
                                 "capacity_reached":trace.capacity_reached,"p_zero":trace.probabilities.first(),
                                 // F* as the opening rule uses it: the count law's expected F1 of a list sized to its draws.
                                 "f_star":decision.expected_f1,
+                                // The answer at this decision as the count network reads it (count_features):
+                                // slots with P(EMPTY) < 1/2 and their expected correct facts.
+                                "answer_slots":laws[r].measures.answer_slots,"answer_expected":laws[r].measures.answer_expected,
                                 // Every decision lists the row's fully revealed facts: a stop's lost facts
                                 // are read against the unfitted rerun's same row (H089 R3, H091 tier 3).
                                 "represented":&trace.represented_facts}));
