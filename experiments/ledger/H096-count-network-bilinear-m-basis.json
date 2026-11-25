@@ -200,5 +200,12 @@
     "status": "approved",
     "notes": "Independent code review, 'H095 fit code review' (.agents/H071-critic-review.md): 'None of these relaxes the criterion; a re-test would be a new entry.' Required changes, its closing list: (1) F1, score all m from one state vector with a fixed basis of m, residual(m) = <h(state), phi(m)>, phi = [1, ln(1+m), ln(1+m)^2, one-hot of small m]; (2) F2 and F3, start the pooled path off (zero-initialised projections) and drop the input dropout on scalars, regularisation kept on the pooled path only; (3) F4, reduce the rate on plateau before stopping, keeping the best-pass restore. This entry applies exactly those three."
   },
-  "decision": null
+  "decision": {
+    "tier_1": {
+      "verdict": "SURVIVES",
+      "at": "2026-11-26",
+      "result": "experiments/results/H096-tier1-cpu-tests.json (commit 4c7e7ac35fa895696635526fa9b6c9e8f5fa3906)",
+      "summary": "Through the runner, tier1.sh on dgx-christos CPU at source 16bd27d: 23 of 23 required and module tests passed (1 GPU test ignored as marked). Planted law, criterion unchanged from H095: excess over the planted law 0.127 nats (se 0.0266) against 0.1 x 1.055 + 2 x 0.0266 = 0.159 allowed; gain over the prior 0.929 nats (se 0.075) against 3 se; noise scalar sensitivity 0.023 against 0.722 for the informative one, gated weight 0.71 against 1.05; 12 passes. Feature cost 1.67 microseconds per 256-slot state."
+    }
+  }
 }
