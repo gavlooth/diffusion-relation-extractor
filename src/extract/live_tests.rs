@@ -44,6 +44,16 @@ fn step(frame:&SlotFrame,device:&Device,empty:bool,missing:usize,max_slots:usize
         own_posterior:None,context:frame.context.clone(),no_relation:0}
 }
 
+/// The pre-opening decision of the only row.
+fn one_opening(step:&TripletStep,state:&MaskedState,level:f64,seed:u64,key:u64,call:usize)->Result<dre_relations::slot_born::OpeningDecision,String>{
+    Ok(pre_openings(step,state,&[OpeningRow{row:0,level,key,call}],seed)?.remove(0))
+}
+/// One reverse call of the only row.
+fn one_call(step:&TripletStep,state:&mut MaskedState,reference:&FieldReference,host:&mut TrajectoryState,births:&SlotBirthPlan,
+    threshold:f64,rng:&mut StdRng)->Result<(CallReport,Vec<[usize;CHAIN_FIELDS]>),String>{
+    Ok(refinement_calls(step,state,reference,&mut [RowCall{document:0,host,births,rng}],threshold)?.remove(0))
+}
+
 #[test]
 fn live_extraction_openings_and_later_batch_keep_logical_ids_cpu(){
     let (zero,device)=frame(0);
@@ -51,17 +61,17 @@ fn live_extraction_openings_and_later_batch_keep_logical_ids_cpu(){
     let mut host=TrajectoryState::new(BTreeMap::new()).unwrap();
     let mut rng=StdRng::seed_from_u64(700);
     let initial=step(&zero,&device,false,2,4);
-    let decision=pre_opening(&initial,&state,1.0,3,7,0).unwrap();
+    let decision=one_opening(&initial,&state,1.0,3,7,0).unwrap();
     assert_eq!(decision.openings,1);
     let birth=slot_birth_plan(0,1.0,&decision).unwrap();
     host.append_births(&birth).unwrap();
     let (one,_)=frame(1);
     state=state.expanded(&one.plan,&one.domains,&one.reference).unwrap();
     let content=step(&one,&device,false,2,4);
-    let (_,draw)=refinement_call(&content,&mut state,&one.reference,&mut host,&birth,0.05,&mut rng).unwrap();
+    let (_,draw)=one_call(&content,&mut state,&one.reference,&mut host,&birth,0.05,&mut rng).unwrap();
     assert_eq!(draw.len(),1);
     assert_eq!(one.reference.logical_slot(0),Some(0));
-    let decision=pre_opening(&content,&state,birth.next_level,3,7,1).unwrap();
+    let decision=one_opening(&content,&state,birth.next_level,3,7,1).unwrap();
     assert_eq!(decision.openings,2,"the second call opens a registered multi-slot batch");
     let birth=slot_birth_plan(1,birth.next_level,&decision).unwrap();
     host.append_births(&birth).unwrap();
@@ -72,7 +82,7 @@ fn live_extraction_openings_and_later_batch_keep_logical_ids_cpu(){
     assert_eq!(state.revealed_indices()[1..],[[None;CHAIN_FIELDS];2]);
     assert_eq!((0..3).map(|slot|three.reference.logical_slot(slot)).collect::<Vec<_>>(),vec![Some(0),Some(1),Some(2)]);
     let content=step(&three,&device,false,0,4);
-    let (_,draw)=refinement_call(&content,&mut state,&three.reference,&mut host,&birth,0.05,&mut rng).unwrap();
+    let (_,draw)=one_call(&content,&mut state,&three.reference,&mut host,&birth,0.05,&mut rng).unwrap();
     assert_eq!(draw.len(),3);
 }
 
@@ -91,7 +101,7 @@ fn live_extraction_local_empty_is_revisable_without_erasing_later_slot_cpu(){
         known:[false,true,false,false,false]})],&frame.reference,&frame.domains).unwrap();
     let content=step(&frame,&device,false,0,4);
     let evidence=state.to_chain_evidence(content.call.documents());
-    state.record_call(&content,&content.call.canonical_field_marginals(&evidence,&frame.reference).unwrap(),&[]);
+    state.record_call(&content,&content.call.canonical_field_marginals(&evidence,&frame.reference).unwrap(),&[],&[0]);
     host.reveal(relation,FieldValue::Empty,0.0).unwrap();
     state.reveal(0,RELATION,0).unwrap();
     let mut rng=StdRng::seed_from_u64(701);
@@ -102,7 +112,7 @@ fn live_extraction_local_empty_is_revisable_without_erasing_later_slot_cpu(){
         let decision=dre_relations::slot_born::OpeningDecision{expected_missing:0.0,expected_f1:1.0,tail_cut:0,
             openings:0,next_level:level/2.0,kind:OpeningKind::Continue};
         let birth=slot_birth_plan(2,level,&decision).unwrap();
-        let (report,draw)=refinement_call(&content,&mut state,&frame.reference,&mut host,&birth,0.05,&mut rng).unwrap();
+        let (report,draw)=one_call(&content,&mut state,&frame.reference,&mut host,&birth,0.05,&mut rng).unwrap();
         remasked|=report.remasked.contains(&relation);
         reopened|=remasked&&draw[0][RELATION]==1;
         assert_eq!(draw.len(),2,"local EMPTY never removes a later slot");
@@ -120,12 +130,12 @@ fn live_extraction_natural_empty_is_a_readout_but_timeout_has_no_prediction_cpu(
     let (zero,device)=frame(0);
     let mut state=MaskedState::hidden(&zero.plan,&zero.domains,&zero.reference,2,0).unwrap();
     let step=step(&zero,&device,true,0,4);
-    let decision=pre_opening(&step,&state,1.0,3,7,0).unwrap();
+    let decision=one_opening(&step,&state,1.0,3,7,0).unwrap();
     assert_eq!(decision.kind,OpeningKind::NaturalStop);
     let birth=slot_birth_plan(0,1.0,&decision).unwrap();
     let mut host=TrajectoryState::new(BTreeMap::new()).unwrap();
     host.append_births(&birth).unwrap();
-    let (_,draw)=refinement_call(&step,&mut state,&zero.reference,&mut host,&birth,0.05,&mut StdRng::seed_from_u64(702)).unwrap();
+    let (_,draw)=one_call(&step,&mut state,&zero.reference,&mut host,&birth,0.05,&mut StdRng::seed_from_u64(702)).unwrap();
     assert!(draw.is_empty());
     let source=SourceText::new("ab");
     let inventory=terminal::inventory(Vec::new(),OutputDiagnostics::default());
@@ -142,6 +152,16 @@ fn live_extraction_natural_empty_is_a_readout_but_timeout_has_no_prediction_cpu(
         },
         result=>panic!("timeout before the first legal readout must have no prediction: {result:?}"),
     }
+}
+
+/// The traced decision of a one-row step, as extraction takes it for that row.
+#[allow(clippy::too_many_arguments)]
+fn row_opening(step:&TripletStep,state:&MaskedState,level:f64,seed:u64,key:u64,call:usize,total_prior:Option<&[f64]>,at_call_cap:bool)
+    ->Result<(dre_relations::slot_born::OpeningDecision,Option<steps::OpeningTrace>),String>{
+    let laws=step.missing_count_laws.as_ref().ok_or("pre-opening call has no normalized missing-count law")?;
+    let [law]=laws.as_slice() else {return Err("one row's pressure measures exactly one document".into());};
+    let [content_change]=step.content_changes(state)?[..] else {return Err("one row's pressure measures exactly one document".into());};
+    opening_pressure(law,&count_logs(laws)?[0],state.owners(),content_change,level,seed,key,call,total_prior,at_call_cap,Instant::now())
 }
 
 #[test]

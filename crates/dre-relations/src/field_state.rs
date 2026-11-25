@@ -401,10 +401,24 @@ impl MaskedState {
         self.set_soft_mask(mask);self
     }
     pub fn set_soft_mask(&mut self,mask:SoftMask) {
+        self.check_soft_mask(&mask);
+        self.soft_mask=Some(mask);
+    }
+    /// `mask` for the owners of the physical `rows`; every other owner keeps its soft mask (no
+    /// soft mask when the state has none): a row that is not advanced stays unchanged.
+    pub fn set_soft_mask_rows(&mut self,mask:SoftMask,rows:&[usize]) {
+        self.check_soft_mask(&mask);
+        let queries=self.reference.queries;
+        let take=(0..self.owners()).map(|owner|rows.contains(&(owner/queries))).collect::<Vec<_>>();
+        self.soft_mask=Some(if take.iter().all(|&take|take) {mask} else {match &self.soft_mask {
+            Some(old)=>old.with_owners_of(&mask,&take),
+            None=>mask.kept(&take),
+        }});
+    }
+    fn check_soft_mask(&self,mask:&SoftMask) {
         let [batch,queries]=[self.reference.batch,self.reference.queries];
         assert_eq!(mask.relation.dims(),[batch,queries,self.labels],"soft mask differs from the slot set");
         assert_eq!(mask.present.len(),batch*queries,"soft mask differs from the slot set");
-        self.soft_mask=Some(mask);
     }
     pub fn soft_mask(&self)->Option<&SoftMask> { self.soft_mask.as_ref() }
     pub fn with_supplied(mut self,constraints:&[Option<FieldConstraint>],reference:&FieldReference,domains:&RelationDomains)->Result<Self,String> {
@@ -463,15 +477,17 @@ impl MaskedState {
         }).collect()
     }
 
-    /// Store this call's outputs (plan §A4 steps 5 and 9): every hidden field's ψ row becomes
-    /// its held row, and the next soft mask is this call's marginals, with each field the call
-    /// re-masks reading its leave-one-out law instead (`left_out`: per field index, the rows of
-    /// the canonical held-row leave-one-out and the owners re-masked there; S1 Algorithm 2 line 6).
-    /// Rows of fields that stay revealed are never read (λ is zero at revealed fields).
-    pub fn record_call(&mut self,step:&TripletStep,marginals:&CanonicalFieldMarginals,left_out:&[(usize,CanonicalFieldMarginals,Vec<usize>)]) {
+    /// Store this call's outputs for the owners of the physical `rows` (plan §A4 steps 5 and 9):
+    /// every hidden field's ψ row becomes its held row, and the next soft mask is this call's
+    /// marginals, with each field the call re-masks reading its leave-one-out law instead
+    /// (`left_out`: per field index, the rows of the canonical held-row leave-one-out and the
+    /// owners re-masked there; S1 Algorithm 2 line 6). Other rows keep their held rows and soft
+    /// mask. Rows of fields that stay revealed are never read (λ is zero at revealed fields).
+    pub fn record_call(&mut self,step:&TripletStep,marginals:&CanonicalFieldMarginals,left_out:&[(usize,CanonicalFieldMarginals,Vec<usize>)],rows:&[usize]) {
         let [batch,queries]=[self.reference.batch,self.reference.queries];let owners=batch*queries;
         let device=step.hidden.device();
-        let hidden=(0..owners).map(|owner|std::array::from_fn::<bool,5,_>(|field|self.value(owner,field).is_none())).collect::<Vec<_>>();
+        let hidden=(0..owners).map(|owner|std::array::from_fn::<bool,5,_>(|field|
+            rows.contains(&(owner/queries.max(1)))&&self.value(owner,field).is_none())).collect::<Vec<_>>();
         let flags=|field:usize|boolean(hidden.iter().map(|fields|fields[field]).collect(),[batch,queries,1],&device);
         let detach=|value:Tensor<3>|value.inner();
         let relation=detach(step.heads.relation_log_potential.clone());
@@ -491,12 +507,12 @@ impl MaskedState {
             keep(detach(sums[field].clone()),old.as_ref().map(|old|old[field].clone()),field+1)));
         for (held,hidden) in self.held.iter_mut().zip(&hidden) { for field in 0..5 { held[field]|=hidden[field]; } }
         let mut next=step.soft_mask(marginals,&self.reference);
-        for (field,rows,remasked) in left_out {
+        for (field,laws,remasked) in left_out {
             let mut replace=vec![[false;5];owners];
             for &owner in remasked { replace[owner][*field]=true; }
-            next=next.with_rows_of(&step.soft_mask(rows,&self.reference),&replace);
+            next=next.with_rows_of(&step.soft_mask(laws,&self.reference),&replace);
         }
-        self.soft_mask=Some(next);
+        self.set_soft_mask_rows(next,rows);
     }
     /// Per-document held rows for the current step's circuit. When no field has ever been
     /// revealed, every flag is false; no prior-call tensor is required on the first draw.

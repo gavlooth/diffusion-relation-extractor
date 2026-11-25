@@ -541,6 +541,22 @@ impl SoftMask {
             entropy:mix(self.entropy.clone(),other.entropy.clone(),Tensor::cat((0..5).map(flags).collect(),2)),
             present:self.present.clone(),input_closed:self.input_closed}
     }
+    /// This mask with every owner flagged in `take` read from `other`, its presence included:
+    /// rows that record a new soft mask beside rows that keep theirs.
+    pub fn with_owners_of(&self,other:&SoftMask,take:&[bool])->Self {
+        let [batch,queries,_]=self.relation.dims();
+        assert!(take.len()==batch*queries&&other.present.len()==take.len(),"one flag per owner of the slot set");
+        let device=self.relation.device();
+        let flags=Tensor::<1>::from_floats(take.iter().map(|&take|if take {1.0f32} else {0.0}).collect::<Vec<_>>().as_slice(),&device);
+        let f3=flags.clone().reshape([batch,queries,1]);
+        let mix=|old:&Tensor<3>,new:&Tensor<3>|old.clone()*(f3.clone().neg()+1.0)+new.clone()*f3.clone();
+        let f4=flags.reshape([batch,queries,1,1]);
+        Self {relation:mix(&self.relation,&other.relation),canonical:std::array::from_fn(|f|mix(&self.canonical[f],&other.canonical[f])),
+            token:std::array::from_fn(|f|mix(&self.token[f],&other.token[f])),inactive:mix(&self.inactive,&other.inactive),
+            byte:self.byte.clone()*(f4.clone().neg()+1.0)+other.byte.clone()*f4,entropy:mix(&self.entropy,&other.entropy),
+            present:Arc::new(self.present.iter().zip(other.present.iter()).zip(take).map(|((&old,&new),&take)|if take {new} else {old}).collect()),
+            input_closed:self.input_closed}
+    }
     /// The same values on this device kind, never on a gradient path.
     pub fn for_device(&self,autodiff:bool)->Self {
         fn lift<const D:usize>(value:Tensor<D>,autodiff:bool)->Tensor<D> {

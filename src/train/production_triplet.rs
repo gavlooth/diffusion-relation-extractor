@@ -282,8 +282,9 @@ fn matched_aliases(step:&dre_relations::triplet_head::TripletStep, evidence:&[Ch
 
 /// The own-state count target uses complete, actually represented canonical fields, never a
 /// proposal for a hidden field. Compare *raw boundary aliases*, not just token coordinates.
-fn represented_slots(state:&MaskedState,gold:&[GoldTriplet])->Result<Vec<TargetSlot<usize>>,String>{
-    (0..state.owners()).map(|slot|{
+/// `owners`: one row's real slots.
+fn represented_slots(state:&MaskedState,owners:std::ops::Range<usize>,gold:&[GoldTriplet])->Result<Vec<TargetSlot<usize>>,String>{
+    owners.map(|slot|{
         let fields=state.owner_conditioning(slot);
         let kind=if fields[0]==Some(state.no_relation){SlotTargetState::Empty}
             else if fields.iter().all(Option::is_some){SlotTargetState::Fact}else{SlotTargetState::Hidden};
@@ -369,14 +370,24 @@ fn content_target(condition:&ChainEvidence,placed:&[Option<(usize,usize)>],gold:
     ContentTarget{joint,byte_points,positive_fields,empties}
 }
 
+/// One document of a microbatch: its example, packed encoder row and token range there.
+struct BatchDocument { index:usize, packed:usize, range:std::ops::Range<usize> }
+
+/// One document's draws for this occurrence.
+struct Occurrence { key:u64, sampled_level:f64, soft:bool, own:bool, gold:Vec<GoldTriplet>, complete:bool, survivors:Vec<Survivor> }
+
+/// Every document of the microbatch is one row of each head, chain and circuit call (padded to
+/// the longest document): the launches of an update do not grow with its documents. Each row
+/// keeps its own exposure trajectory, slot count, decisions and stop; a row that stopped its
+/// exposure stays unchanged while the others continue.
 #[allow(clippy::too_many_arguments)]
 fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[ProductionExample],
     physical:&PlannedMicrobatch,max_slots:usize,max_calls:usize,step:usize,rng_seed:u64,occurrence_offset:usize,
     encoded:dre_encoder::EncoderOutput,relations:Tensor<2>,tokens:usize)->Result<JointObjective,String>{
     use DenoisingMetric as M;
     use rand::{SeedableRng,rngs::StdRng};
-    use dre_relations::slot_born::slot_birth_plan;
-    use crate::extract::{ExtractionExit,pre_opening,refinement_call,trajectory_exit};
+    use dre_relations::slot_born::{slot_birth_plan,SlotBirthPlan};
+    use crate::extract::{ExtractionExit,OpeningRow,RowCall,pre_openings,refinement_calls,trajectory_exit};
     let device=&encoded.h_final.device();
     let denoising_phase=profile::phase("denoising_pass",||device.clone());
     let mut result=JointObjective::zero(device,tokens);
@@ -387,221 +398,322 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
     let labels=relations.dims()[0];
     let no_relation=config.no_relation_label();
     let relations=if config.train.freeze_encoder{relations.detach()}else{relations};
-    let detached=model.denoiser.valid();
-    for (row,indices) in physical.placement.iter().enumerate(){
+    let mut batch=Vec::new();
+    for (packed,indices) in physical.placement.iter().enumerate(){
         let mut first_token=0;
         for &index in indices{
-            let example=&examples[index];
-            let t=example.tokenized.len();
-            let range=first_token..first_token+t;first_token+=t;
-            // Keep the packed encoder and its graph. Ragged head calls read just one
-            // document: no ghost rows or cross-document exposure state when it has zero slots.
-            let bank=|v:&Tensor<3>|{
-                let sliced=v.clone().slice([row..row+1,range.clone(),0..v.dims()[2]]);
-                if config.train.freeze_encoder{sliced.detach()}else{sliced}
-            };
-            let (early,final_bank)=(bank(&encoded.h_early),bank(&encoded.h_final));
-            let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[t],t),device);
-            let offsets=example.tokenized.tokens().iter().map(|tok|(tok.raw.start(),tok.raw.end())).collect::<Vec<_>>();
-            let source_plan=SlotPlan::queries(&layout.host,&[vec![0]]).map_err(|e|e.to_string())?;
-            let source=SourcePointerContext::new(&source_plan,final_bank.clone(),&[SourcePointerDocument{
-                row:0,document:0,first_token:0,text:&example.record.text,token_offsets:&offsets
-            }],model.denoiser.pointer_head.none.val())?;
-            result.byte_classes=result.byte_classes.max(source.byte_classes);
-            let document=Document{example:index,row:0,document:0,first_token:0};
-            let prior=CountPriorInput::h070_document(0,0,&example.record.source,&example.record.language,example.record.text.len(),max_slots)?;
-            let allowed=[(0,0,crate::schema_domain::schema_domain(config,Some(&example.output_schema))?.labels().to_vec())];
-            let frame=|count,source:&SourcePointerContext|{
-                let device=&source.h_final.device();
-                let plan=SlotPlan::queries(&layout.host,&[vec![count]]).map_err(|e|e.to_string())?;
-                let context=source.with_plan(&plan)?;
-                let domains=RelationDomains::new(&plan,&allowed,labels,no_relation,device)?;
-                let reference=FieldReference::new(&plan,&context)?;
-                Ok::<_,String>(TrainingSlots{slots:plan.tensors(device),plan,context,domains,reference})
-            };
-            let token_priors=model.source_token_priors(&model.prepare_source_prior(final_bank.clone(),&layout),&layout);
-            let mut cache=model.denoiser.prepare(early,final_bank,&layout);
-            cache.token_priors=Some(token_priors);
-            let key=source_key(example,step,occurrence_offset+index,rng_seed);
+            let t=examples[index].tokenized.len();
+            batch.push(BatchDocument{index,packed,range:first_token..first_token+t});first_token+=t;
+        }
+    }
+    let rows=batch.len();
+    if rows>0 {
+        // The packed encoder output and its graph, one document per row.
+        let width=batch.iter().map(|document|document.range.len()).max().unwrap_or(0);
+        let bank=|v:&Tensor<3>|{
+            let hidden=v.dims()[2];
+            let bank=Tensor::cat(batch.iter().map(|document|{
+                let sliced=v.clone().slice([document.packed..document.packed+1,document.range.clone(),0..hidden]);
+                let t=document.range.len();
+                if t==width {sliced} else {Tensor::cat(vec![sliced,Tensor::zeros([1,width-t,hidden],device)],1)}
+            }).collect(),0);
+            if config.train.freeze_encoder{bank.detach()}else{bank}
+        };
+        let (early,final_bank)=(bank(&encoded.h_early),bank(&encoded.h_final));
+        let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&batch.iter().map(|document|document.range.len()).collect::<Vec<_>>(),width),device);
+        let offsets=batch.iter().map(|document|examples[document.index].tokenized.tokens().iter()
+            .map(|tok|(tok.raw.start(),tok.raw.end())).collect::<Vec<_>>()).collect::<Vec<_>>();
+        let source_plan=SlotPlan::queries(&layout.host,&vec![vec![0];rows]).map_err(|e|e.to_string())?;
+        let pointer_documents=batch.iter().zip(&offsets).enumerate().map(|(row,(document,offsets))|SourcePointerDocument{
+            row,document:0,first_token:0,text:&examples[document.index].record.text,token_offsets:offsets}).collect::<Vec<_>>();
+        let source=SourcePointerContext::new(&source_plan,final_bank.clone(),&pointer_documents,model.denoiser.pointer_head.none.val())?;
+        result.byte_classes=result.byte_classes.max(source.byte_classes);
+        let documents=batch.iter().enumerate().map(|(row,document)|Document{example:document.index,row,document:0,first_token:0}).collect::<Vec<_>>();
+        let priors=batch.iter().enumerate().map(|(row,document)|{
+            let example=&examples[document.index];
+            CountPriorInput::h070_document(row,0,&example.record.source,&example.record.language,example.record.text.len(),max_slots)
+        }).collect::<Result<Vec<_>,_>>()?;
+        let allowed=batch.iter().enumerate().map(|(row,document)|Ok::<_,String>((row,0,
+            crate::schema_domain::schema_domain(config,Some(&examples[document.index].output_schema))?.labels().to_vec())))
+            .collect::<Result<Vec<_>,_>>()?;
+        let frame=|counts:&[usize],source:&SourcePointerContext|{
+            let device=&source.h_final.device();
+            let plan=SlotPlan::queries(&layout.host,&counts.iter().map(|&count|vec![count]).collect::<Vec<_>>()).map_err(|e|e.to_string())?;
+            let context=source.with_plan(&plan)?;
+            let domains=RelationDomains::new(&plan,&allowed,labels,no_relation,device)?;
+            let reference=FieldReference::new(&plan,&context)?;
+            Ok::<_,String>(TrainingSlots{slots:plan.tensors(device),plan,context,domains,reference})
+        };
+        let token_priors=model.source_token_priors(&model.prepare_source_prior(final_bank.clone(),&layout),&layout);
+        let mut cache=model.denoiser.prepare(early,final_bank,&layout);
+        cache.token_priors=Some(token_priors);
+        let mut docs=Vec::with_capacity(rows);
+        for (row,document) in batch.iter().enumerate(){
+            let example=&examples[document.index];
+            let key=source_key(example,step,occurrence_offset+document.index,rng_seed);
             // Midpoints preserve uniform strata but exclude both singular endpoints.
             let sampled_level=f64::from(indexed_uniform(rng_seed,key,0,0,0,TIME_PURPOSE))+0.5/16_777_216.0;
             let soft=f64::from(indexed_uniform(rng_seed,key,0,0,0,SOFT_MASK_PURPOSE))<config.train.soft_mask_probability;
             let own=indexed_uniform(rng_seed,key,0,0,0,EXPOSURE_PURPOSE)<0.5;
-            let gold=gold_triplets(example,config,&source,&document)?;
-            let complete=example.trusted_facts.is_some();
+            let gold=gold_triplets(example,config,&source,&documents[row])?;
             let survivors=if own{Vec::new()}else{forward_slots(&gold,sampled_level,rng_seed,key)};
             if survivors.len()>max_slots{return Err(format!("forward surviving slots overflow for {}: {} > {max_slots}",example.record.id,survivors.len()));}
-            let exposure_source=(own && max_calls>1).then(||source.without_autodiff());
-            let mut slots=frame(survivors.len(),exposure_source.as_ref().unwrap_or(&source))?;
-            let mut state=MaskedState::revealed(&slots.plan,&slots.domains,&slots.reference,labels,no_relation,
-                &survivors.iter().map(|s|Some(GoldTriplet::assignment(&gold[s.fact].alternatives[s.alias]))).collect::<Vec<_>>(),
-                &survivors.iter().map(|s|s.reveal).collect::<Vec<_>>())?;
-            let mut level=if own{1.0}else{sampled_level};
-            let mut call=0;
-            if let Some(plain)=exposure_source.as_ref(){
-                // Visit a real detached trajectory from the empty state, until its adaptive
-                // clock crosses this occurrence's sampled level. Never force births to fit gold.
-                let mut trajectory=crate::reverse::TrajectoryState::new(BTreeMap::new())?;
-                let mut rng=StdRng::seed_from_u64(key);
-                let plain_cache=dre_relations::triplet_head::TripletSourceCache{
-                    early_bank:cache.early_bank.without_autodiff(),final_bank:cache.final_bank.without_autodiff(),
-                    token_priors:cache.token_priors.clone().map(|p|p.map(|t|t.inner())),
-                };
-                let plain_relations=relations.clone().inner();
-                while call+1<max_calls && level>sampled_level{
-                    let pre=detached.step_with_count_inputs(&slots.plan,&slots.slots,&plain_cache,
-                        &slots.context,&plain_relations,&slots.domains,&state,&slots.reference,1.0,std::slice::from_ref(&prior))?;
-                    metric[M::DetachedPasses as usize]+=1.0;
-                    let decision=pre_opening(&pre,&state,level,rng_seed,key,call)?;
-                    let births=slot_birth_plan(slots.plan.slot_count(),level,&decision)?;
-                    if births.terminal || births.cap_terminal{break;}
-                    let next=slots.plan.slot_count()+births.newborn_count;
-                    if next==0{break;}
-                    if slots.plan.slot_count()>0{
-                        let marginals=pre.own_canonical_marginals(&state,&slots.reference)?;
-                        state.set_soft_mask(pre.soft_mask(&marginals,&slots.reference));
-                    }
-                    if births.newborn_count>0{
-                        slots=frame(next,plain)?;
-                        state=state.expanded(&slots.plan,&slots.domains,&slots.reference)?;
-                    }
-                    trajectory.append_births(&births)?;
-                    let post=detached.step(&slots.plan,&slots.slots,&plain_cache,&slots.context,
-                        &plain_relations,&slots.domains,&state,&slots.reference,
-                        config.guidance.decoding_temperature as f32)?;
-                    refinement_call(&post,&mut state,&slots.reference,&mut trajectory,&births,
-                        config.guidance.dependence_threshold,&mut rng)?;
-                    level=births.next_level;call+=1;
+            docs.push(Occurrence{key,sampled_level,soft,own,gold,complete:example.trusted_facts.is_some(),survivors});
+        }
+        let exposure=docs.iter().map(|doc|doc.own&&max_calls>1).collect::<Vec<_>>();
+        let plain=exposure.contains(&true).then(||source.without_autodiff());
+        let mut counts=docs.iter().map(|doc|doc.survivors.len()).collect::<Vec<_>>();
+        let mut slots=frame(&counts,plain.as_ref().unwrap_or(&source))?;
+        let mut state={
+            let queries=slots.plan.slots_per_row();
+            let (mut assignments,mut reveal)=(vec![None;rows*queries],vec![[false;CHAIN_FIELDS];rows*queries]);
+            for (row,doc) in docs.iter().enumerate(){
+                for (slot,survivor) in doc.survivors.iter().enumerate(){
+                    assignments[row*queries+slot]=Some(GoldTriplet::assignment(&doc.gold[survivor.fact].alternatives[survivor.alias]));
+                    reveal[row*queries+slot]=survivor.reveal;
+                }
+            }
+            MaskedState::revealed(&slots.plan,&slots.domains,&slots.reference,labels,no_relation,&assignments,&reveal)?
+        };
+        let mut levels=docs.iter().map(|doc|if doc.own{1.0}else{doc.sampled_level}).collect::<Vec<_>>();
+        let mut calls=vec![0usize;rows];
+        if let Some(plain)=plain.as_ref(){
+            // Visit real detached trajectories from the empty state, each until its adaptive
+            // clock crosses its occurrence's sampled level. Never force births to fit gold.
+            let detached=model.denoiser.valid();
+            let mut trajectories=(0..rows).map(|_|crate::reverse::TrajectoryState::new(BTreeMap::new())).collect::<Result<Vec<_>,_>>()?;
+            let mut rngs=docs.iter().map(|doc|StdRng::seed_from_u64(doc.key)).collect::<Vec<_>>();
+            let plain_cache=dre_relations::triplet_head::TripletSourceCache{
+                early_bank:cache.early_bank.without_autodiff(),final_bank:cache.final_bank.without_autodiff(),
+                token_priors:cache.token_priors.clone().map(|p|p.map(|t|t.inner())),
+            };
+            let plain_relations=relations.clone().inner();
+            let mut exposed=exposure;
+            loop {
+                for row in 0..rows {exposed[row]&=calls[row]+1<max_calls&&levels[row]>docs[row].sampled_level;}
+                let active=(0..rows).filter(|&row|exposed[row]).collect::<Vec<_>>();
+                if active.is_empty(){break;}
+                let pre=detached.step_with_count_inputs(&slots.plan,&slots.slots,&plain_cache,
+                    &slots.context,&plain_relations,&slots.domains,&state,&slots.reference,1.0,&priors)?;
+                metric[M::DetachedPasses as usize]+=active.len() as f32;
+                let decisions=pre_openings(&pre,&state,&active.iter().map(|&row|OpeningRow{row,level:levels[row],key:docs[row].key,call:calls[row]})
+                    .collect::<Vec<_>>(),rng_seed)?;
+                let mut births:Vec<Option<SlotBirthPlan>>=vec![None;rows];
+                for (&row,decision) in active.iter().zip(&decisions){
+                    let plan=slot_birth_plan(counts[row],levels[row],decision)?;
+                    if plan.terminal||plan.cap_terminal||counts[row]+plan.newborn_count==0{exposed[row]=false;continue;}
+                    births[row]=Some(plan);
+                }
+                let advancing=(0..rows).filter(|&row|births[row].is_some()).collect::<Vec<_>>();
+                if advancing.is_empty(){break;}
+                let soft=advancing.iter().copied().filter(|&row|counts[row]>0).collect::<Vec<_>>();
+                if !soft.is_empty(){
+                    let marginals=pre.own_canonical_marginals(&state,&slots.reference)?;
+                    state.set_soft_mask_rows(pre.soft_mask(&marginals,&slots.reference),&soft);
+                }
+                let next=(0..rows).map(|row|counts[row]+births[row].as_ref().map_or(0,|plan|plan.newborn_count)).collect::<Vec<_>>();
+                if next!=counts{
+                    counts=next;
+                    slots=frame(&counts,plain)?;
+                    state=state.expanded(&slots.plan,&slots.domains,&slots.reference)?;
+                }
+                for &row in &advancing{trajectories[row].append_births(births[row].as_ref().expect("an advancing row has births"))?;}
+                let post=detached.step(&slots.plan,&slots.slots,&plain_cache,&slots.context,
+                    &plain_relations,&slots.domains,&state,&slots.reference,
+                    config.guidance.decoding_temperature as f32)?;
+                let chain=post.call.documents();
+                let mut row_calls=Vec::with_capacity(advancing.len());
+                for ((row,host),rng) in trajectories.iter_mut().enumerate().zip(rngs.iter_mut()){
+                    let Some(births)=births[row].as_ref() else {continue;};
+                    let document=chain.iter().position(|document|document.row==row).ok_or("an exposure row has no chain document")?;
+                    row_calls.push(RowCall{document,host,births,rng});
+                }
+                refinement_calls(&post,&mut state,&slots.reference,&mut row_calls,config.guidance.dependence_threshold)?;
+                for &row in &advancing{
+                    levels[row]=births[row].as_ref().expect("an advancing row has births").next_level;
+                    calls[row]+=1;
                     metric[M::DetachedPasses as usize]+=1.0;
                 }
-                slots=frame(slots.plan.slot_count(),&source)?;
-                state=state.detached_for(device.is_autodiff());
             }
-            // Exactly one pre-birth prediction for the decision and count loss. Feedback,
-            // discrete decisions and matching are detached; only the selected count NLL
-            // differentiates this law, and no post-birth input can change its target.
-            let before=slots.plan.slot_count();
-            let pre=model.denoiser.step_with_count_inputs(&slots.plan,&slots.slots,&cache,&slots.context,&relations,
-                &slots.domains,&state,&slots.reference,1.0,std::slice::from_ref(&prior))?;
-            let decision=pre_opening(&pre,&state,level,rng_seed,key,call)?;
-            let represented=if own{represented_slots(&state,&gold)?}else{Vec::new()};
-            let covered=if own{
-                let ids=(0..gold.len()).collect::<Vec<_>>();
-                pre_opening_missing_target(&ids,&represented).covered_identities.len()
-            }else{survivors.len()};
-            let law=&pre.missing_count_laws.as_ref().ok_or("pre-opening pass lacks count law")?[0];
-            let (missing,count,beyond_capacity)=match supervised_count(complete,gold.len(),covered,&law.log_probabilities)
-                .map_err(|e|format!("{}: {e}",example.record.id))? {
-                CountTarget::Unknown=>(None,None,false),
-                CountTarget::BeyondCapacity=>(None,None,true),
-                CountTarget::Scored{missing,nll}=>(Some(missing),Some(nll),false),
+            slots=frame(&counts,&source)?;
+            state=state.detached_for(device.is_autodiff());
+        }
+        // Exactly one pre-birth prediction per document for the decision and count loss.
+        // Feedback, discrete decisions and matching are detached; only the selected count NLL
+        // differentiates this law, and no post-birth input can change its target.
+        let before=counts.clone();
+        let pre=model.denoiser.step_with_count_inputs(&slots.plan,&slots.slots,&cache,&slots.context,&relations,
+            &slots.domains,&state,&slots.reference,1.0,&priors)?;
+        let decisions=pre_openings(&pre,&state,&(0..rows).map(|row|OpeningRow{row,level:levels[row],key:docs[row].key,call:calls[row]})
+            .collect::<Vec<_>>(),rng_seed)?;
+        let laws=pre.missing_count_laws.as_ref().ok_or("pre-opening pass lacks count law")?;
+        let queries=slots.plan.slots_per_row();
+        let mut represented=Vec::with_capacity(rows);
+        let mut covered=Vec::with_capacity(rows);
+        let mut count_terms=Vec::with_capacity(rows);
+        let mut missing=Vec::with_capacity(rows);
+        let mut beyond_capacity=Vec::with_capacity(rows);
+        for (row,doc) in docs.iter().enumerate(){
+            let slots_of=if doc.own{represented_slots(&state,row*queries..row*queries+before[row],&doc.gold)?}else{Vec::new()};
+            let count=if doc.own{
+                let ids=(0..doc.gold.len()).collect::<Vec<_>>();
+                pre_opening_missing_target(&ids,&slots_of).covered_identities.len()
+            }else{doc.survivors.len()};
+            let law=laws.get(row).ok_or("pre-opening pass lacks a document's count law")?;
+            let (target,term,beyond)=match supervised_count(doc.complete,doc.gold.len(),count,&law.log_probabilities)
+                .map_err(|e|format!("{}: {e}",examples[batch[row].index].record.id))? {
+                CountTarget::Unknown=>(None,Tensor::zeros([1],device),false),
+                CountTarget::BeyondCapacity=>(None,Tensor::zeros([1],device),true),
+                CountTarget::Scored{missing,nll}=>(Some(missing),nll,false),
             };
-            if soft && before>0 {
-                let marginals=pre.own_canonical_marginals(&state,&slots.reference)?;
-                let mask=pre.soft_mask(&marginals,&slots.reference);
-                #[cfg(test)]
-                let mask=if CLOSED_SOFT_INPUT.with(std::cell::Cell::get){mask.with_input_closed()}else{mask};
-                state=state.with_soft_mask(mask);
-            } else if let Some(previous)=state.soft_mask(){
-                let no_feedback=previous.kept(&vec![false;before]);
-                state=state.with_soft_mask(no_feedback);
-            }
-            let births=slot_birth_plan(before,level,&decision)?;
-            let births=if call+1==max_calls{births.at_call_cap(&decision)}else{births};
-            let at_capacity=before==max_slots&&dre_relations::slot_born::prior_mass_beyond_capacity(
-                &prior.total_count_log_masses,law.n_hat,0)?>0.0;
+            represented.push(slots_of);covered.push(count);count_terms.push(term);missing.push(target);beyond_capacity.push(beyond);
+        }
+        let soft_rows=(0..rows).filter(|&row|docs[row].soft&&before[row]>0).collect::<Vec<_>>();
+        if !soft_rows.is_empty() {
+            let marginals=pre.own_canonical_marginals(&state,&slots.reference)?;
+            // Documents without the coin keep no soft mask.
+            let mask=pre.soft_mask(&marginals,&slots.reference)
+                .kept(&(0..rows*queries).map(|owner|soft_rows.contains(&(owner/queries))).collect::<Vec<_>>());
+            #[cfg(test)]
+            let mask=if CLOSED_SOFT_INPUT.with(std::cell::Cell::get){mask.with_input_closed()}else{mask};
+            state=state.with_soft_mask(mask);
+        } else if let Some(previous)=state.soft_mask(){
+            let no_feedback=previous.kept(&vec![false;rows*queries]);
+            state=state.with_soft_mask(no_feedback);
+        }
+        let mut after=before.clone();
+        let mut openings=vec![0;rows];
+        for row in 0..rows{
+            let births=slot_birth_plan(before[row],levels[row],&decisions[row])?;
+            let births=if calls[row]+1==max_calls{births.at_call_cap(&decisions[row])}else{births};
+            let at_capacity=before[row]==max_slots&&dre_relations::slot_born::prior_mass_beyond_capacity(
+                &priors[row].total_count_log_masses,laws[row].n_hat,0)?>0.0;
             match trajectory_exit(&births,at_capacity) {
                 Some(ExtractionExit::Capacity)=>metric[M::CapacityExits as usize]+=1.0,
                 Some(ExtractionExit::NaturalStop)=>metric[M::NaturalStops as usize]+=1.0,
                 Some(ExtractionExit::CallCap)=>metric[M::CallCapExits as usize]+=1.0,
                 _=>{}
             }
-            let after=before+births.newborn_count;
-            if births.newborn_count>0 {
-                slots=frame(after,&source)?;state=state.expanded(&slots.plan,&slots.domains,&slots.reference)?;
+            openings[row]=births.newborn_count;
+            after[row]=before[row]+births.newborn_count;
+        }
+        if after!=before {
+            slots=frame(&after,&source)?;state=state.expanded(&slots.plan,&slots.domains,&slots.reference)?;
+        }
+        let mut absent=docs.iter().enumerate().map(|(row,doc)|absent_sets(&examples[batch[row].index],config,&source,&documents[row],&doc.gold))
+            .collect::<Result<Vec<_>,_>>()?;
+        let absent_count=absent.iter().map(Vec::len).collect::<Vec<_>>();
+        let known_negative=(0..rows).map(|row|absent_count[row]>0&&after[row]>0).collect::<Vec<_>>();
+        let (mut matched,mut positive_fields,mut empty_labels,mut variables)=(vec![0;rows],vec![0;rows],vec![0;rows],vec![0;rows]);
+        let mut content=Tensor::<1>::zeros([rows],device);
+        let mut byte=Tensor::<1>::zeros([rows],device);
+        if after.iter().any(|&count|count>0) {
+            let attached=model.denoiser.step(&slots.plan,&slots.slots,&cache,&slots.context,&relations,&slots.domains,
+                &state,&slots.reference,1.0)?;
+            let chain=attached.call.documents();
+            // The slot axis after births.
+            let queries=slots.plan.slots_per_row();
+            if chain.len()!=rows||chain.iter().enumerate().any(|(index,document)|document.row!=index) {
+                return Err("the content call holds one document per row".into());
             }
-            let absent=absent_sets(example,config,&source,&document,&gold)?;
-            let known_negative=!absent.is_empty() && after>0;
-            let mut content=Tensor::zeros([1],device);
-            let mut byte=Tensor::zeros([1],device);
-            let mut matched=0;
-            let mut positive_fields=0;
-            let mut empty_labels=0;
-            let absent_count=absent.len();
-            if after>0 {
-                let attached=model.denoiser.step(&slots.plan,&slots.slots,&cache,&slots.context,&relations,&slots.domains,
-                    &state,&slots.reference,1.0)?;
-                // A generated reveal is a prediction to revise, not supplied truth. Keep it
-                // in the neural state but don't pin even a wrong prediction in the clean event.
-                let condition=if own{supplied_condition(&attached,&state,0)?}else{
-                    state.to_chain_evidence(attached.call.documents()).pop().ok_or("missing materialized content chain")?};
-                let placed=matched_aliases(&attached,std::slice::from_ref(&condition),0,&gold,&survivors)?;
-                matched=placed.iter().flatten().count();
-                let target=content_target(&condition,&placed,&gold,absent,complete,no_relation,source.none);
-                positive_fields=target.positive_fields;empty_labels=target.empties;
-                let variables=positive_fields+empty_labels+usize::from(known_negative);
-                if variables>0{
-                    let target=std::slice::from_ref(&target.joint);
-                    let condition=std::slice::from_ref(&condition);
-                    content=if device.is_autodiff(){
-                        let (nll,leaves)=attached.call.event_nll_with_flows(target,condition);
-                        let reach=attached.call.reach(&[ChainEvidence::hidden(after)],&[1.0]);
-                        flow_leaves.push((leaves,reach,variables));nll
-                    }else{attached.call.event_nll(target,condition)};
-                }
+            // A generated reveal is a prediction to revise, not supplied truth. Keep it
+            // in the neural state but don't pin even a wrong prediction in the clean event.
+            let evidence=state.to_chain_evidence(chain);
+            let conditions=(0..rows).map(|row|if docs[row].own{supplied_condition(&attached,&state,row)}else{Ok(evidence[row].clone())})
+                .collect::<Result<Vec<_>,String>>()?;
+            let mut targets=conditions.iter().map(|condition|ChainEvidence::hidden(condition.fields.len())).collect::<Vec<_>>();
+            let mut byte_targets=targets.clone();
+            let mut byte_rows=vec![false;rows];
+            for row in 0..rows {
+                if after[row]==0 {continue;}
+                let doc=&docs[row];
+                let placed=matched_aliases(&attached,&conditions,row,&doc.gold,&doc.survivors)?;
+                matched[row]=placed.iter().flatten().count();
+                let target=content_target(&conditions[row],&placed,&doc.gold,std::mem::take(&mut absent[row]),doc.complete,no_relation,source.none);
+                positive_fields[row]=target.positive_fields;empty_labels[row]=target.empties;
+                variables[row]=target.positive_fields+target.empties+usize::from(known_negative[row]);
                 if !target.byte_points.is_empty(){
                     // Compare nested events under this call's byte evidence, including
                     // supplied pairs, checked negatives and the current soft mask.
-                    let mut tokens=target.joint;
+                    let mut tokens=target.joint.clone();
                     for &[field,slot,token,_] in &target.byte_points {
                         tokens.fields[slot][field+1]=FieldEvidence::Values(vec![token]);
                     }
-                    byte=content.clone()-attached.call.event_nll(&[tokens],std::slice::from_ref(&condition));
+                    byte_targets[row]=tokens;byte_rows[row]=true;
                 }
-                let revealed=host(attached.revealed.clone().inner());
-                let strength=attached.soft_mask_strength.as_ref().map(|x|host(x.clone().inner()));
-                let entropy=state.soft_mask().map(|x|host(x.entropy.clone().inner()));
-                for slot in 0..after{for field in 0..CHAIN_FIELDS{
-                    let offset=slot*CHAIN_FIELDS+field;
-                    if revealed[offset]>0.5{metric[field_metric_index(0,field)]+=1.0;metric[M::RevealedFields as usize]+=1.0;}
-                    else if let (Some(strength),Some(entropy))=(&strength,&entropy) && strength[offset]>0.0{
-                        metric[field_metric_index(1,field)]+=1.0;metric[field_metric_index(2,field)]+=strength[offset];
-                        metric[field_metric_index(3,field)]+=entropy[offset];
-                        metric[entropy_bin_metric_index(usize::from(field>0),entropy[offset])]+=1.0;
-                    }
-                }}
-                metric[M::TransitionGateSquares as usize]+=host(attached.heads.transition_log_gates.inner().powi_scalar(2).sum())[0];
+                targets[row]=target.joint;
             }
-            let count=count.unwrap_or_else(||Tensor::zeros([1],device));
-            let nll=content+count.clone();
-            let weight=1.0/level.max(INVERSE_MASK_FLOOR);
-            let linker=linker_loss(model,&source,examples,std::slice::from_ref(&document))?;
-            let values=host(Tensor::cat(vec![nll.clone().inner(),byte.inner(),count.inner(),linker.clone().inner()],0));
-            if values.iter().any(|v|!v.is_finite()){return Err(format!("non-finite slot-born objective in {}: {values:?}",example.record.id));}
-            loss=loss+(nll*weight+linker)/normalizer;
-            let weighted=values[0]*weight as f32;
-            let variables=positive_fields+empty_labels+usize::from(known_negative)+usize::from(missing.is_some());
-            let duplicates=represented.iter().filter(|s|!s.possible_identities.is_empty()).count().saturating_sub(covered);
+            let scored=(0..rows).map(|row|variables[row]>0).collect::<Vec<_>>();
+            if scored.contains(&true) {
+                let mask=|flags:&[bool]|Tensor::<1>::from_floats(flags.iter().map(|&flag|if flag {1.0f32} else {0.0}).collect::<Vec<_>>().as_slice(),device);
+                let nll=if device.is_autodiff(){
+                    let (nll,leaves)=attached.call.event_nll_with_flows(&targets,&conditions);
+                    let reach=attached.call.reach(&(0..rows).map(|row|ChainEvidence::hidden(after[row])).collect::<Vec<_>>(),
+                        &scored.iter().map(|&scored|if scored {1.0} else {0.0}).collect::<Vec<_>>());
+                    flow_leaves.push((leaves,reach,scored.iter().filter(|&&scored|scored).count(),variables.iter().sum::<usize>()));
+                    nll
+                }else{attached.call.event_nll(&targets,&conditions)};
+                // Documents without a target variable have no content term.
+                content=nll*mask(&scored);
+                if byte_rows.contains(&true) {
+                    byte=(content.clone()-attached.call.event_nll(&byte_targets,&conditions))*mask(&byte_rows);
+                }
+            }
+            let revealed=host(attached.revealed.clone().inner());
+            let strength=attached.soft_mask_strength.as_ref().map(|x|host(x.clone().inner()));
+            let entropy=state.soft_mask().map(|x|host(x.entropy.clone().inner()));
+            for row in 0..rows {for slot in 0..after[row]{for field in 0..CHAIN_FIELDS{
+                let offset=(row*queries+slot)*CHAIN_FIELDS+field;
+                if revealed[offset]>0.5{metric[field_metric_index(0,field)]+=1.0;metric[M::RevealedFields as usize]+=1.0;}
+                else if let (Some(strength),Some(entropy))=(&strength,&entropy) && strength[offset]>0.0{
+                    metric[field_metric_index(1,field)]+=1.0;metric[field_metric_index(2,field)]+=strength[offset];
+                    metric[field_metric_index(3,field)]+=entropy[offset];
+                    metric[entropy_bin_metric_index(usize::from(field>0),entropy[offset])]+=1.0;
+                }
+            }}}
+            // Real slots only: padded slots of shorter rows are not a document's gates.
+            let gates=attached.heads.transition_log_gates.clone().inner();
+            let real=Tensor::<1>::from_floats((0..rows*queries).map(|owner|if owner%queries<after[owner/queries] {1.0f32} else {0.0})
+                .collect::<Vec<_>>().as_slice(),&gates.device()).reshape([rows,queries,1,1]);
+            metric[M::TransitionGateSquares as usize]+=host((gates.powi_scalar(2)*real).sum())[0];
+        }
+        let count=Tensor::cat(count_terms,0);
+        let nll=content+count.clone();
+        let weights=levels.iter().map(|&level|1.0/level.max(INVERSE_MASK_FLOOR)).collect::<Vec<_>>();
+        let linker=Tensor::cat(documents.iter().map(|document|linker_loss(model,&source,examples,std::slice::from_ref(document)))
+            .collect::<Result<Vec<_>,_>>()?,0);
+        let values=host(Tensor::cat(vec![nll.clone().inner(),byte.inner(),count.inner(),linker.clone().inner()],0));
+        loss=loss+(nll*Tensor::<1>::from_floats(weights.iter().map(|&weight|weight as f32).collect::<Vec<_>>().as_slice(),device)+linker)
+            .sum()/normalizer;
+        for row in 0..rows {
+            let doc=&docs[row];
+            let values=[values[row],values[rows+row],values[2*rows+row],values[3*rows+row]];
+            if values.iter().any(|v|!v.is_finite()){return Err(format!("non-finite slot-born objective in {}: {values:?}",examples[batch[row].index].record.id));}
+            let weighted=values[0]*weights[row] as f32;
+            let level=levels[row];
+            let soft=doc.soft&&before[row]>0;
+            let variables=variables[row]+usize::from(missing[row].is_some());
+            let duplicates=represented[row].iter().filter(|s|!s.possible_identities.is_empty()).count().saturating_sub(covered[row]);
             for (field,value) in [(M::Objective,weighted/normalizer as f32),(M::LinkerLoss,values[3]/normalizer as f32),
                 (M::TargetVariables,variables as f32),(M::TargetNll,values[0]),(M::WeightedNll,weighted),(M::ByteNll,values[1]),
-                (M::CountNll,values[2]),(M::CountTargets,u8::from(missing.is_some()) as f32),(M::MissingTargets,missing.unwrap_or(0) as f32),
-                (M::CountOverflows,u8::from(beyond_capacity) as f32),
-                (M::Documents,1.0),(M::ExhaustiveDocuments,u8::from(complete) as f32),(M::LabelledFacts,gold.len() as f32),
-                (M::AssignedFacts,matched as f32),(M::PreBirthSlots,before as f32),(M::Openings,births.newborn_count as f32),
-                (M::OwnDocuments,u8::from(own) as f32),(M::DuplicateSlots,duplicates as f32),(M::SpareSlots,(after-matched) as f32),
-                (M::EmptyTargets,empty_labels as f32),(M::AbsentSets,absent_count as f32),(M::NoiseTime,level as f32),
-                (M::SoftMaskedDocuments,u8::from(soft && before>0) as f32),
-                (M::TargetFields,positive_fields as f32),(M::QueryRows,after as f32)]{metric[field as usize]+=value;}
-            if complete{
+                (M::CountNll,values[2]),(M::CountTargets,u8::from(missing[row].is_some()) as f32),(M::MissingTargets,missing[row].unwrap_or(0) as f32),
+                (M::CountOverflows,u8::from(beyond_capacity[row]) as f32),
+                (M::Documents,1.0),(M::ExhaustiveDocuments,u8::from(doc.complete) as f32),(M::LabelledFacts,doc.gold.len() as f32),
+                (M::AssignedFacts,matched[row] as f32),(M::PreBirthSlots,before[row] as f32),(M::Openings,openings[row] as f32),
+                (M::OwnDocuments,u8::from(doc.own) as f32),(M::DuplicateSlots,duplicates as f32),(M::SpareSlots,(after[row]-matched[row]) as f32),
+                (M::EmptyTargets,empty_labels[row] as f32),(M::AbsentSets,absent_count[row] as f32),(M::NoiseTime,level as f32),
+                (M::SoftMaskedDocuments,u8::from(soft) as f32),
+                (M::TargetFields,positive_fields[row] as f32),(M::QueryRows,after[row] as f32)]{metric[field as usize]+=value;}
+            if doc.complete{
                 for (field,value) in [(M::ExhaustiveTargetVariables,variables as f32),(M::ExhaustiveTargetNll,values[0]),
-                    (M::ExhaustiveWeightedNll,weighted),(M::ExhaustiveByteNll,values[1]),(M::ExhaustiveLabelledFacts,gold.len() as f32)]{
+                    (M::ExhaustiveWeightedNll,weighted),(M::ExhaustiveByteNll,values[1]),(M::ExhaustiveLabelledFacts,doc.gold.len() as f32)]{
                     metric[field as usize]+=value;
                 }
             }
-            for (field,value) in [1.0,u8::from(soft && before>0) as f32,variables as f32,values[0],weighted,positive_fields as f32,level as f32].into_iter().enumerate(){
+            for (field,value) in [1.0,u8::from(soft) as f32,variables as f32,values[0],weighted,positive_fields[row] as f32,level as f32].into_iter().enumerate(){
                 metric[noise_metric_index(level,field)]+=value;
             }
-            result.slots+=after;
+            result.slots+=after[row];
         }
     }
     metric[M::Microbatches as usize]=1.0;
@@ -617,8 +729,8 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
     if device.is_autodiff() && loss.is_tracked(){
         let _phase=profile::phase("step.backward",||device.clone());
         let grads=loss.backward();
-        for (leaves,reach,variables) in flow_leaves{
-            accumulate_flows(&mut result.circuit_flows,UpdateFlows::new(leaves.extract(&grads),normalizer,reach,1,variables),
+        for (leaves,reach,documents,targets) in flow_leaves{
+            accumulate_flows(&mut result.circuit_flows,UpdateFlows::new(leaves.extract(&grads),normalizer,reach,documents,targets),
                 model.denoiser.chain_circuit.states())?;
         }
         result.gradients=Some(GradientsParams::from_grads(grads,model));

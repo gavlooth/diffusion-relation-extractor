@@ -110,8 +110,9 @@ fn slot_born_trusted_vs_partial_consumer_cpu(){
     let relations=Tensor::<2>::from_floats([[0.1,0.2],[0.3,0.4],[0.5,0.6]],&device);
     let prior=CountPriorInput::h070_document(0,0,"redocred","en",2,cap).unwrap();
     let pre=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,1.0,&[prior]).unwrap();
-    let decision=crate::extract::pre_opening(&pre,&state,0.5,31,73,1).unwrap();
-    let slots=represented_slots(&state,&gold).unwrap();
+    let [decision]=crate::extract::pre_openings(&pre,&state,&[crate::extract::OpeningRow{row:0,level:0.5,key:73,call:1}],31).unwrap()
+        .try_into().unwrap_or_else(|_|panic!("one decision"));
+    let slots=represented_slots(&state,0..state.owners(),&gold).unwrap();
     let covered=pre_opening_missing_target(&[0,1],&slots).covered_identities.len();
     assert_eq!(covered,1);
     let q=&pre.missing_count_laws.as_ref().unwrap()[0].log_probabilities;
@@ -285,4 +286,105 @@ fn objective_runs_both_branches_on_trusted_and_partial_documents_cpu(){
     assert!(scored>=1.0,"the forward one-fact document always fits");
     assert!(beyond>=1.0,"two facts never fit one slot");
     assert!(metrics[M::CountNll as usize].is_finite());
+}
+
+/// The batched objective equals the sum of each document's objective alone (a microbatch of one):
+/// the objective without the linker term, every summed metric, the gradients of head and circuit
+/// parameters, and the circuit flows, at f32 tolerance. Five documents through both branches, trusted and partial, two of
+/// them packed in one encoder row; own exposure runs up to three calls, so rows stop their
+/// exposure at different calls while the others continue. Fixed random banks stand in for the
+/// encoder, the same banks alone and together.
+#[test]
+fn batched_objective_equals_each_document_alone_cpu(){
+    use DenoisingMetric as M;
+    let (partial,mut config)=example();
+    config.denoiser.circuit_states=32;config.denoiser.gate_groups=32;
+    // In this untrained model the δ of one slot's fields agree to about 1e-7 (measured), so the
+    // lowest-δ choice would rest on f32 rounding, which differs between batch shapes; above
+    // every δ the threshold commits all candidates and no decision rests on a near tie.
+    config.guidance.dependence_threshold=1e3;
+    let copy=|id:&str,trusted:Option<Vec<[usize;3]>>|{let mut example=partial.clone();example.record.id=id.into();example.trusted_facts=trusted;example};
+    let one=gold_identities(&partial,&config).unwrap();
+    let two=vec![one[0],[2,one[0][1],one[0][2]]];
+    let examples=vec![copy("trusted-own",Some(one.clone())),copy("trusted-forward",Some(one)),
+        copy("partial-own",None),copy("partial-forward",None),copy("trusted-two-own",Some(two))];
+    let wanted=[true,false,true,false,true];
+    let own=|seed:u64,index:usize|indexed_uniform(seed,source_key(&examples[index],0,index,seed),0,0,0,EXPOSURE_PURPOSE)<0.5;
+    let seed=(0..100_000u64).find(|&seed|wanted.iter().enumerate().all(|(index,&branch)|own(seed,index)==branch)).unwrap();
+    let device=Device::cpu().autodiff();
+    device.seed(7);
+    let model=config.init(&device).unwrap();
+    let hidden=config.denoiser.hidden;
+    let labels=config.ontology.labels.len();
+    let relations=Tensor::<2>::random([labels,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
+    let banks=examples.iter().map(|example|{
+        let bank=||Tensor::<3>::random([1,example.tokenized.len(),hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
+        (bank(),bank())
+    }).collect::<Vec<_>>();
+    let (max_slots,max_calls)=(2,3);
+    let run=|placement:Vec<Vec<usize>>|{
+        let tokens=placement.iter().map(|row|row.iter().map(|&index|examples[index].tokenized.len()).sum::<usize>()).max().unwrap();
+        let packed=|pick:fn(&(Tensor<3>,Tensor<3>))->Tensor<3>|Tensor::cat(placement.iter().map(|row|{
+            let mut parts=row.iter().map(|&index|pick(&banks[index])).collect::<Vec<_>>();
+            let used=row.iter().map(|&index|examples[index].tokenized.len()).sum::<usize>();
+            if used<tokens {parts.push(Tensor::zeros([1,tokens-used,hidden],&device));}
+            Tensor::cat(parts,1)
+        }).collect(),0);
+        let encoded=dre_encoder::EncoderOutput{h_early:packed(|banks|banks.0.clone()),h_final:packed(|banks|banks.1.clone()),
+            relays_final:Tensor::zeros([placement.len(),16,4,hidden],&device)};
+        let plan=PlannedMicrobatch{placement,tokens,slots_per_row:max_slots,oversized_document:false};
+        rollout(&model,&config,&examples,&plan,max_slots,max_calls,0,seed,0,encoded,relations.clone(),tokens).unwrap()
+    };
+    let together=run(vec![vec![0,1],vec![2],vec![3],vec![4]]);
+    let alone=(0..examples.len()).map(|index|run(vec![vec![index]])).collect::<Vec<_>>();
+    let failures=std::cell::RefCell::new(Vec::new());
+    let close=|together:&[f32],alone:&[f32],what:&str|{
+        assert_eq!(together.len(),alone.len(),"{what}");
+        let scale=together.iter().chain(alone).fold(1.0f32,|scale,value|scale.max(value.abs()));
+        for (index,(a,b)) in together.iter().zip(alone).enumerate() {
+            if (a-b).abs()>2e-5*scale {failures.borrow_mut().push(format!("{what}[{index}]: {a} together against {b} alone"));}
+        }
+    };
+    let sum=|values:Vec<Vec<f32>>|values.into_iter().reduce(|a,b|a.iter().zip(&b).map(|(a,b)|a+b).collect()).unwrap();
+    // The linker's dropout draws from the device's random stream, whose order differs between a
+    // batch and its documents alone: the total without the linker term is the objective metric.
+    let metrics=host(together.denoising_metrics.clone().inner());
+    let alone_metrics=alone.iter().map(|objective|host(objective.denoising_metrics.clone().inner())).collect::<Vec<_>>();
+    let set=[M::Microbatches,M::SoftMaskScaleRelation,M::SoftMaskSteepnessRelation,M::SoftMaskCentreRelation,M::SoftMaskScaleEndpoint,
+        M::SoftMaskSteepnessEndpoint,M::SoftMaskCentreEndpoint,M::SoftEvidenceRelation,M::SoftEvidenceEndpoint].map(|metric|metric as usize);
+    let summed=sum(alone_metrics.clone());
+    for index in (0..JOINT_METRIC_WIDTH).filter(|&index|index!=M::LinkerLoss as usize) {
+        let expected=if set.contains(&index) {alone_metrics[0][index]} else {summed[index]};
+        close(&[metrics[index]],&[expected],&format!("metric {index} (alone: {:?})",alone_metrics.iter().map(|metrics|metrics[index]).collect::<Vec<_>>()));
+    }
+    assert_eq!((metrics[M::Documents as usize],metrics[M::OwnDocuments as usize]),(5.0,3.0));
+    assert!(metrics[M::DetachedPasses as usize]>0.0,"own documents run detached exposure");
+    assert_eq!(together.slots,alone.iter().map(|objective|objective.slots).sum::<usize>());
+    let gradients=|objective:&JointObjective,id|->Vec<f32>{
+        let gradients=objective.gradients.as_ref().expect("an attached objective has gradients");
+        gradients.get::<1>(id).map(|tensor|tensor.into_data().to_vec::<f32>().unwrap()).unwrap_or_default()
+    };
+    let gradients2=|objective:&JointObjective,id|->Vec<f32>{
+        let gradients=objective.gradients.as_ref().expect("an attached objective has gradients");
+        gradients.get::<2>(id).map(|tensor|tensor.into_data().to_vec::<f32>().unwrap()).unwrap_or_default()
+    };
+    let padded=|values:Vec<f32>,length:usize|if values.is_empty() {vec![0.0;length]} else {values};
+    for (name,id,length) in [("step_bias",model.denoiser.step_bias.id,hidden),("soft_evidence",model.denoiser.soft_evidence.id,2)] {
+        close(&padded(gradients(&together,id),length),&sum(alone.iter().map(|objective|padded(gradients(objective,id),length)).collect()),name);
+    }
+    let projection=model.denoiser.chain_circuit.relation_projection.weight.id;
+    let size=model.denoiser.chain_circuit.relation_projection.weight.val().dims().iter().product();
+    close(&padded(gradients2(&together,projection),size),&sum(alone.iter().map(|objective|padded(gradients2(objective,projection),size)).collect()),
+        "relation projection");
+    let flows=|objective:&JointObjective|objective.circuit_flows.as_ref().map(|flows|{
+        let set=|set:&dre_relations::chain_circuit::FlowSet|[host(set.initial.clone()),host(set.transition.clone())].concat();
+        ([set(&flows.flows.positive),set(&flows.flows.negative),set(&flows.reach)].concat(),flows.documents,flows.targets)
+    });
+    let (together_flows,documents,targets)=flows(&together).expect("scored documents have flows");
+    let alone_flows=alone.iter().filter_map(flows).collect::<Vec<_>>();
+    let (alone_documents,alone_targets)=(alone_flows.iter().map(|flows|flows.1).sum::<usize>(),alone_flows.iter().map(|flows|flows.2).sum::<usize>());
+    close(&together_flows,&sum(alone_flows.into_iter().map(|flows|flows.0).collect()),"circuit flows");
+    let failures=failures.into_inner();
+    assert!(failures.is_empty(),"{} mismatches:\n{}",failures.len(),failures.iter().take(60).cloned().collect::<Vec<_>>().join("\n"));
+    assert_eq!((documents,targets),(alone_documents,alone_targets));
 }

@@ -405,24 +405,35 @@ impl Extractor {
     }
 }
 
-/// One frozen pre-opening decision shared with detached training exposure. Count keys are
-/// independent of the content-temperature stream and never consume labels.
-pub(crate) fn pre_opening(step:&TripletStep,state:&MaskedState,level:f64,seed:u64,key:u64,call:usize)
-    ->Result<dre_relations::slot_born::OpeningDecision,String>{
-    Ok(row_opening(step,state,level,seed,key,call,None,false)?.0)
+/// The log masses of every row's normalized missing-count law, in one read.
+fn count_logs(laws:&[dre_relations::triplet_head::MissingCountDistribution])->Result<Vec<Vec<f64>>,String>{
+    if laws.is_empty() {return Ok(Vec::new());}
+    let lengths=laws.iter().map(|law|law.log_probabilities.dims()[0]).collect::<Vec<_>>();
+    let values=Tensor::cat(laws.iter().map(|law|law.log_probabilities.clone().inner()).collect(),0)
+        .into_data().try_to_vec_as::<f64>().map_err(|error|format!("cannot read missing-count laws: {error}"))?;
+    let mut start=0;
+    Ok(lengths.into_iter().map(|length|{let values=values[start..start+length].to_vec();start+=length;values}).collect())
 }
 
-/// The decision of a one-row step: its normalized missing-count law and content change read
-/// from the step, then `opening_pressure`.
-#[allow(clippy::too_many_arguments)]
-fn row_opening(step:&TripletStep,state:&MaskedState,level:f64,seed:u64,key:u64,call:usize,total_prior:Option<&[f64]>,at_call_cap:bool)
-    ->Result<(dre_relations::slot_born::OpeningDecision,Option<steps::OpeningTrace>),String>{
-    let distributions=step.missing_count_laws.as_ref().ok_or("pre-opening call has no normalized missing-count law")?;
-    let [distribution]=distributions.as_slice() else {return Err("one row's pressure measures exactly one document".into());};
-    let logs=distribution.log_probabilities.clone().inner().into_data().try_to_vec_as::<f64>()
-        .map_err(|error|format!("cannot read missing-count law: {error}"))?;
-    let [content_change]=step.content_changes(state)?[..] else {return Err("one row's pressure measures exactly one document".into());};
-    opening_pressure(distribution,&logs,state.owners(),content_change,level,seed,key,call,total_prior,at_call_cap,Instant::now())
+/// One row of `pre_openings`: its physical row (one document per row), level, count key and call.
+pub(crate) struct OpeningRow {pub row:usize,pub level:f64,pub key:u64,pub call:usize}
+
+/// Frozen pre-opening decisions of `rows` on one step, shared with detached training exposure:
+/// one read of the count laws and one of the content changes for all of them. Count keys are
+/// independent of the content-temperature stream and never consume labels.
+pub(crate) fn pre_openings(step:&TripletStep,state:&MaskedState,rows:&[OpeningRow],seed:u64)
+    ->Result<Vec<dre_relations::slot_born::OpeningDecision>,String>{
+    if rows.is_empty() {return Ok(Vec::new());}
+    let laws=step.missing_count_laws.as_ref().ok_or("pre-opening call has no normalized missing-count law")?;
+    let logs=count_logs(laws)?;
+    let content=step.content_changes(state)?;
+    let documents=step.call.documents();
+    rows.iter().map(|row|{
+        let existing=documents.iter().find(|document|document.row==row.row).ok_or("pressure addresses no chain document")?.slots.len();
+        let (law,logs,change)=(laws.get(row.row),logs.get(row.row),content.get(row.row));
+        let (Some(law),Some(logs),Some(&change))=(law,logs,change) else {return Err("pressure addresses no row".into());};
+        Ok(opening_pressure(law,logs,existing,change,row.level,seed,row.key,row.call,None,false,Instant::now())?.0)
+    }).collect()
 }
 
 /// One row's decision from its normalized missing-count law (`logs`, its log masses, read with
@@ -513,16 +524,6 @@ pub(crate) struct RowCall<'a> {
     pub document:usize,pub host:&'a mut TrajectoryState,pub births:&'a SlotBirthPlan,pub rng:&'a mut StdRng,
 }
 
-/// Apply the same normalized content draw, canonical byte completion and revisable state update
-/// in extraction and training's detached own-state exposure, for one row.
-pub(crate) fn refinement_call(step:&TripletStep,state:&mut MaskedState,reference:&FieldReference,
-    host:&mut TrajectoryState,births:&SlotBirthPlan,threshold:f64,rng:&mut StdRng)
-    ->Result<(CallReport,Vec<[usize;CHAIN_FIELDS]>),String>{
-    let [document]=step.call.documents() else {return Err("one row's refinement reads one document".into());};
-    let mut rows=[RowCall{document:document.row,host,births,rng}];
-    Ok(refinement_calls(step,state,reference,&mut rows,threshold)?.pop().expect("one outcome per row"))
-}
-
 /// One reverse call for every listed row at once (`reverse_call` per row, its law answered from
 /// one circuit pass, one joint draw, one score call and one dependence call for all rows). The
 /// rows' dependence requests are first recorded by running each row's reverse call on a copy of
@@ -598,7 +599,7 @@ pub(crate) fn refinement_calls(step:&TripletStep,state:&mut MaskedState,referenc
         let mut remasked=vec![Vec::new();documents.len()];
         for (report,_,document) in &outcomes {if record.contains(document) {remasked[*document]=report.remasked.clone();}}
         let left_out=remasked_marginals(step,&evidence,&remasked,&held,&owners,reference)?;
-        state.record_call(step,&marginals,&left_out);
+        state.record_call(step,&marginals,&left_out,&record.iter().map(|&document|documents[document].row).collect::<Vec<_>>());
     }
     outcomes.into_iter().map(|(report,values,document)|{
         let owners=&owners[document];
@@ -818,13 +819,7 @@ impl Extractor {
                     relations,&frame.domains,&state,&frame.reference,1.0,&priors)?};
             let content=prepass.content_changes(&state)?;
             let laws=prepass.missing_count_laws.as_ref().ok_or("pre-opening call has no normalized missing-count law")?;
-            let logs={
-                let lengths=laws.iter().map(|law|law.log_probabilities.dims()[0]).collect::<Vec<_>>();
-                let values=Tensor::cat(laws.iter().map(|law|law.log_probabilities.clone().inner()).collect(),0)
-                    .into_data().try_to_vec_as::<f64>().map_err(|error|format!("cannot read missing-count laws: {error}"))?;
-                let mut start=0;
-                lengths.into_iter().map(|length|{let values=values[start..start+length].to_vec();start+=length;values}).collect::<Vec<_>>()
-            };
+            let logs=count_logs(laws)?;
             let mut births=vec![None;rows];
             for run in runs.iter_mut().filter(|run|!run.done) {
                 let limits=run.request.request.limits;
@@ -855,10 +850,11 @@ impl Extractor {
             }
             // Inactive and failed rows keep their slots; their births are not read.
             for run in runs.iter().filter(|run|run.done) {for row in &run.runs {births[row.row]=None;}}
-            if runs.iter().any(|run|!run.done&&run.runs.iter().any(|row|row.exit.is_none()&&row.host.slots>0)) {
+            let advanced=(0..rows).filter(|&row|births[row].is_some()&&slots[row]>0).collect::<Vec<_>>();
+            if !advanced.is_empty() {
                 let _phase=phase("extract_preopening_soft_mask");
                 let marginals=prepass.own_canonical_marginals(&state,&frame.reference)?;
-                state.set_soft_mask(prepass.soft_mask(&marginals,&frame.reference));
+                state.set_soft_mask_rows(prepass.soft_mask(&marginals,&frame.reference),&advanced);
             }
             for run in runs.iter_mut() {
                 for (trajectory,row) in run.runs.iter_mut().enumerate() {

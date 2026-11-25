@@ -238,6 +238,10 @@ fn batched_documents_equal_each_document_alone_cpu(){
         tokenizer.model_sha256_hex(),tokenizer.vocab_size()),crate::config::OntologyConfig::synthetic());
     config.denoiser.circuit_states=32;config.denoiser.gate_groups=32;
     config.guidance.readout_trajectories=2;
+    // In this untrained model the δ of one slot's fields agree to about 1e-7, so the lowest-δ
+    // choice would rest on f32 rounding, which differs between batch shapes; above every δ the
+    // threshold commits all candidates and no decision rests on a near tie.
+    config.guidance.dependence_threshold=1e3;
     let device=Device::cpu();
     device.seed(7);
     let model=config.init(&device).unwrap();
@@ -308,7 +312,7 @@ fn extraction_soft_mask_is_the_training_first_pass_soft_mask_gpu(){
     let left_out=remasked_marginals(&decoding,&evidence,&[],&held,&owners,&reference).unwrap();
     assert!(left_out.is_empty());
     let mut recorded=state.clone();
-    recorded.record_call(&decoding,&soft_mask_marginals(&decoding,&evidence,&reference).unwrap(),&left_out);
+    recorded.record_call(&decoding,&soft_mask_marginals(&decoding,&evidence,&reference).unwrap(),&left_out,&[0]);
     let extraction=recorded.soft_mask().expect("a recorded call leaves a soft mask").clone();
     let gap=|a:Tensor<3>,b:Tensor<3>|f64::from((a-b).abs().max().into_scalar::<f32>());
     for (a,b) in [(extraction.relation.clone(),training.relation.clone()),(extraction.inactive.clone(),training.inactive.clone()),
