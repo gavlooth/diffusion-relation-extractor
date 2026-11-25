@@ -1,0 +1,72 @@
+[
+  {
+    "id": "H077-forward-warmup-paired-at-equal-gpu-minutes",
+    "test_index": 1,
+    "tier": 2,
+    "verdict": "SURVIVES",
+    "finite": true,
+    "exit": 0,
+    "seconds": 239.452835085,
+    "timed_out": false,
+    "start_next_step": 8064,
+    "step": 8065,
+    "loss": 313.74775207042694,
+    "gradient_norm": 2520.7689303067823,
+    "update_seconds": 157.469712021,
+    "own_trajectory_lines": 0,
+    "decided_at": "2026-11-25T11:29:30.359Z",
+    "entry_commit": "f41dfd0e1a9e588a49428c15c5ce72a67ad17b72",
+    "entry_sha256": "3ccead731db48671f07d334cae516d7c10b1d4caad0e0d5b4de03d426d9476d0",
+    "reports_dir": "/tmp/h077-tier2",
+    "run": {
+      "host": "dgx-christos",
+      "run_dir": "/home/christos/dre-scratch/experiments/slot-born-opbench/h077-tier2",
+      "binaries": "bin-h077-4f64376 (commit 4f643765f53bdeec8d1a57456bf5e89d8b19773f)",
+      "command": "H077_BIN=$R5/bin-h077-4f64376 bash experiments/tools/h077/forward-update.sh $R5/h077-tier2",
+      "process_seconds": 239.45,
+      "first_attempt": "stopped at conversion (destination changes an unrelated source experiment option) before any training; fixed in 4f64376, directory removed and rerun"
+    },
+    "update": {
+      "update_seconds": 157.47,
+      "data_setup_seconds": 69.80,
+      "load_bundle_seconds": 2.94,
+      "checkpoint_seconds": 4.76,
+      "optimizer_seconds": 0.53,
+      "microbatches": [
+        {
+          "documents": 16,
+          "rows": 16,
+          "tokens": 512,
+          "queries": 256,
+          "encoder_seconds": 6.69,
+          "relation_encoder_seconds": 7.93,
+          "denoising_pass_seconds_including_backward": 108.64,
+          "backward_seconds": 48.35,
+          "objective_seconds": 123.26
+        },
+        {
+          "documents": 1,
+          "rows": 1,
+          "tokens": 512,
+          "queries": 256,
+          "encoder_seconds": 2.99,
+          "relation_encoder_seconds": 3.48,
+          "denoising_pass_seconds_including_backward": 25.18,
+          "backward_seconds": 16.57,
+          "objective_seconds": 31.66
+        }
+      ],
+      "documents": 17,
+      "own_documents": 0,
+      "slots": 171,
+      "tokens": 8090,
+      "loss": 313.74775207042694,
+      "gradient_norm": 2520.7689303067823,
+      "count_nll": 27.28601312637329,
+      "count_targets": 6,
+      "trusted_count_nll_mean": 4.547668854395549,
+      "missing_beyond_capacity": 0,
+      "peak_cuda_committed_bytes": 67619802112
+    }
+  }
+]
