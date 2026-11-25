@@ -275,10 +275,12 @@ fn migration_resume(source:&Path,options:&super::super::production_loop::Product
     let saved:super::super::production_loop::ProductionOptions=serde_json::from_value(resume["recorded_options"].clone()).map_err(invalid)?;
     let mut before=serde_json::to_value(saved).map_err(invalid)?;
     let mut after=serde_json::to_value(options).map_err(invalid)?;
-    // Only new operational inputs and the destination artifact location may differ.
+    // Only new operational inputs and the destination artifact location may differ. The own-trajectory
+    // exposure schedule is new with the slot-born trainer: its source runs had none.
     for value in [&mut before,&mut after] {
         let object=value.as_object_mut().ok_or_else(||invalid("conversion options are not an object"))?;
-        for key in ["output","max_slots","max_calls","trusted_inventory","trusted_inventory_sha256"] {object.remove(key);}
+        for key in ["output","max_slots","max_calls","trusted_inventory","trusted_inventory_sha256",
+            "exposure_own_probability","exposure_warmup_start_step","exposure_warmup_updates"] {object.remove(key);}
     }
     if before!=after {return Err(invalid("destination changes an unrelated source experiment option"));}
     let previous_output=resume["recorded_options"]["output"].clone();
