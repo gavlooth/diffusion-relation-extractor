@@ -1,7 +1,7 @@
 {
   "id": "H095-count-network-all-state-inputs",
   "created": "2026-11-25T21:00:14Z",
-  "status": "registered",
+  "status": "killed",
   "pipeline": "dedicated",
   "decision_rule": {
     "command": "bun experiments/tools/h095/decide.mjs ENTRY TEST OUT_DIR",
@@ -200,5 +200,19 @@
     "status": "pending",
     "notes": "Awaiting an independent critic before tier 2. Carried unchanged from H093 (approved by the critic's H092 review, 'Verdict: REVISE (one required change; both departures are acceptable)'): the decidable premature-stop guardrail and the stopping part's NLL by bin."
   },
-  "decision": null
+  "decision": {
+    "tier_1": {
+      "verdict": "KILLED",
+      "at": "2026-11-26",
+      "result": "experiments/results/H095-tier1-cpu-tests.json (commit 0dfa9ba9fb03e39bea9e1774ce0c729787758654)",
+      "summary": "tier1.sh on dgx-christos CPU at source b9c64f5 (the runner refused the entry while its review was pending): 22 of 23 tests passed; count_fit_recovers_a_planted_law_of_a_state_scalar_and_ignores_a_noise_scalar_cpu failed its registered criterion: excess over the planted law 0.203 nats (se 0.0285) against 0.163 allowed; gain over the prior 0.852 nats (se 0.072, passes); noise scalar sensitivity 0.0087 against 0.182 and gated weight 0.70 against 1.05 (passes). The criterion is not relaxed (owner, 2026-11-26).",
+      "superseded_by": "H096-count-network-bilinear-m-basis"
+    },
+    "tier_2": {
+      "verdict": "NOT_RUN",
+      "at": "2026-11-26",
+      "probe_run": false,
+      "reason": "Tier 1 KILLED."
+    }
+  }
 }
