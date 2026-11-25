@@ -1,7 +1,12 @@
 {
   "id": "H088-own-state-coverage-as-forward",
   "created": "2026-11-25T18:21:29Z",
-  "status": "registered",
+  "status": "withdrawn",
+  "withdrawal": {
+    "reason": "Withdrawn before any run. The critic's H088 review returned 'REVISE (three required changes)'; R1-R3 are registered as H089-own-state-coverage-as-forward-revised (commit 52b4442878afc3e1f2fb41d1d5f06072d2153861). No part of this entry may run.",
+    "superseded_by": "H089-own-state-coverage-as-forward-revised",
+    "run": false
+  },
   "pipeline": "dedicated",
   "follows": {
     "entry": "H087-mixed-updates-extraction-diagnostic-revised",
@@ -125,5 +130,10 @@
     "status": "pending",
     "notes": "Registration only. Awaiting implementation, tier 1 and an independent falsification-critic review before any GPU run. No run has happened for this entry."
   },
-  "decision": null
+  "decision": {
+    "verdict": "WITHDRAWN_BEFORE_RUN",
+    "at": "2026-11-25",
+    "reason": "Superseded by H089 after the critic's review; nothing was run for this entry.",
+    "probe_run": false
+  }
 }
