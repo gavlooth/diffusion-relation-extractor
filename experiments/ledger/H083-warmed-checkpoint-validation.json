@@ -1,7 +1,12 @@
 {
   "id": "H083-warmed-checkpoint-validation",
   "created": "2026-11-25T15:20:30Z",
-  "status": "registered",
+  "status": "withdrawn",
+  "withdrawal": {
+    "reason": "Withdrawn before any run. Tier 1 as registered would have cost nearly as much as tier 2 (its first batch held 16-20 of the 20 documents) and thrown that batch away, and its deadline file depended on the inventory hash matching the evaluator's record hash. Registered as one run with a fixed kill rule as H084-warmed-checkpoint-validation-one-run (commit e1545b0ad9109637dd8667e8b27c81c35552329a). No part of this entry may run.",
+    "superseded_by": "H084-warmed-checkpoint-validation-one-run",
+    "run": false
+  },
   "pipeline": "dedicated",
   "follows": {
     "entry": "H082-mixed-update-from-warmed-checkpoint-revised",
@@ -105,5 +110,10 @@
     "status": "pending",
     "notes": "Registration only. Awaiting an independent falsification-critic review before any run. No run has happened for this entry."
   },
-  "decision": null
+  "decision": {
+    "verdict": "WITHDRAWN_BEFORE_RUN",
+    "at": "2026-11-25",
+    "reason": "Superseded by H084 before any run; nothing was run for this entry.",
+    "probe_run": false
+  }
 }
