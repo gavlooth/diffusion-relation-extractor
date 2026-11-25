@@ -1,0 +1,180 @@
+{
+  "id": "H091-offline-count-residual-fit-revised",
+  "created": "2026-11-25T19:02:30Z",
+  "status": "registered",
+  "pipeline": "dedicated",
+  "decision_rule": {
+    "command": "bun experiments/tools/h091/decide.mjs ENTRY TEST OUT_DIR",
+    "note": "Tier 1: the CPU tests, run on dgx-christos through tier1.sh. Tiers 2 and 3: verdicts only from decide.mjs over the run directory copied back from dgx-christos (state caches' summaries, fit logs, the reporting-part reads under both fitted copies and both key sets, run status; for tier 3 the three diagnostic traces and experiments/results/H089-tartu-trusted.json, sha256 f2a6e00d8d14040124b5f1eb5e35c0b90cade81410afda296b86ec4de2519478). Results go to experiments/results/."
+  },
+  "follows": {
+    "entry": "H089-own-state-coverage-as-forward-revised",
+    "decision_commit": "460720251c616aec33e71fcad0c550aab1dc9c69",
+    "reason": "H089's tier 2 was not run: the count residual at m = 0 moves about +0.0002 nats per mixed update (+0.0019-0.0021 at 8088, +0.0024-0.0027 at 8091, +0.0030-0.0034 at 8094, Tartu diagnostics) against the 2.25-3.91 nats a stop (c* = 0) needs. The analysis 'Count residual does not learn: analysis' in .agents/review-2026-11-24.md finds the step size set by the warm-up learning rate (about 9.2e-5) times the small sensitivity of the m = 0 log-odds to the zero-initialised output layer (L1 2.4-3.4), at most 2.2-3.1e-4 nats per update with count targets; the clip and the count term's weight set direction only under Adam."
+  },
+  "owner_approval": {
+    "status": "approved",
+    "record": "Owner, 2026-11-25, answering the recommendation to fit the count residual offline on the frozen 8094 model: 'Recommendation accepted: (a), fit the count residual offline on the frozen 8094 model.' Registration only in that turn; no implementation and no GPU."
+  },
+  "claim": "GUESS: the count law's residual can learn at probe scale when the three count layers are fitted alone, with their own optimizer, on cached inputs read from trusted documents' forward-corrupted states and from every call of their own rollouts, first under the 8094 law and then once more under the fitted law. On held-out trusted documents, at the states the fitted law itself produces, P(m = 0) rises where the target is 0, the law's expected missing moves toward the target, and P(m = 0) does not rise more where facts are covered only by still-hidden slots than where they are fully revealed; on Tartu extraction reaches a natural stop (c* = 0) without losing trusted facts the state had fully revealed.",
+  "mechanism": "Measured and computed (H089 decision 4607202; analysis in .agents/review-2026-11-24.md). The residual adds a learned logit r(m) to the H070 prior's log mass at each missing count m on the legal support; its inputs are the mean of the document's final source states, the mean of its slots' hidden states, ln(1+n_hat) and ln(1+m), read by count_first (1026 -> 512), count_second (512 -> 512) and count_output (512 -> 1, zero-initialised). In joint training these layers sit in the main AdamW group: each weight moves by at most about the learning rate per update (9.2e-5 in warm-up), the output bias cancels in the softmax, and the m = 0 log-odds' L1 sensitivity to count_output is 2.4-3.4, so one update with count targets moves it by at most 2.2-3.1e-4 nats; half of H087's updates carried no count target. Reaching c* = 0 needs +2.25 to +3.91 nats at m = 0 for Tartu (prior P(m = 0) 0.027-0.101 at n_hat 10-60), about 11,000-20,000 updates at the measured slope. The residual's inputs given a state do not depend on the count layers, so with every other weight frozen they can be read once per state and kept; the count layers can then take thousands of optimizer steps over the cache in minutes. Nothing in the law's mathematics changes: the same support, the same prior, the same softmax of prior log mass plus residual, the same target and NLL; only how the three layers' weights are obtained changes.",
+  "change": {
+    "code": "To be implemented after this registration (separate commits). (1) The count law's computation is split in the triplet head into its inputs (per document: the mean of the document's final source states and the mean of its slots' hidden states, n_hat, the remaining capacity and the prior's log-mass slice on the legal support) and the law from those inputs (the same three count layers, the same softmax of prior log mass plus residual); missing_count_laws becomes the composition, so training, extraction and the fit run one implementation. (2) The trainer's rollout gains an optional reader: when asked, at every exposure call's pre-opening pass and at the final pre-opening pass it records, for each row whose decision that pass makes, the law's inputs, the target (trusted facts minus covered identities under consistent_slots, one-to-one, as the trainer's count target; forward rows: facts minus survivors) and, for own rows, the facts covered by fully revealed exact matches (the H089 R1 count). A state is recorded once per (document, key, call). Nothing else in the rollout changes; without the reader it computes what it computes now. (3) A count_fit binary and module (src/bin/count_fit.rs, src/train/count_fit.rs) that loads a bundle, reads documents through the trainer's own data path and rollout (forward branch with own probability 0, own branch with own probability 1, the trainer's level and key draws), fits only count_first, count_second and count_output from the bundle's values with their own AdamW (lr 1e-3, betas 0.9/0.999, weight decay 0.05, batches of 64 states, seeded order) on the count NLL alone, stops when the stopping part's mean NLL has not reached a new minimum for 3 passes and returns the best pass, and writes the fitted layers into a COPY of the bundle (those three layers replaced, every other tensor unchanged, optimizer and resume files copied unchanged, manifest checksums updated). Reused from branch count-node, commit a0743e25 src/train/count_fit.rs (never compiled): the pass loop, seeded order, held-out stopping and the progress and log lines; its reading (the old count network at the all-hidden call) is not reused. Logging under DRE_COMPONENT_PROFILE as in training. Estimated 450 lines.",
+    "replaces": "Learning the residual through probe-scale mixed updates (H089 decision 4607202: measured about +0.0002 nats per update against 2.25-3.91 needed). Joint training keeps updating the count layers as before; this entry adds the fit and removes no training term.",
+    "pipeline_role": "Chosen: a one-off initialisation, not a permanent step (R3). If adopted, the fitted layers (the seed A copy) are written into the checkpoint that training resumes from, so training's own-trajectory exposure, extraction and evaluation run one law. Whether and how often to refit is decided in a later entry, after measuring how fast the fitted law's held-out NLL degrades under joint updates.",
+    "deleted_if_adopted": "Nothing in production. The plan to teach the count law through probe-scale mixed updates (H087-H089) is dropped.",
+    "unchanged": "The count law's mathematics (support, H070 prior, residual form and inputs, softmax, target definition, NLL), the opening rule, every other weight of the model, the objective, forward corruption, own-trajectory exposure and its mix, extraction, and the count-target rule for partly labelled documents."
+  },
+  "signature": [
+    {
+      "metric": "reporting_part_p_m0_at_target_zero_states_fitted_minus_zero_residual_paired_document_bootstrap",
+      "direction": "up",
+      "min_effect": 0
+    },
+    {
+      "metric": "reporting_part_mean_count_nll_fitted_minus_zero_residual_paired_document_bootstrap",
+      "direction": "down",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "reporting_part_count_rps_fitted_minus_zero_residual_paired_document_bootstrap",
+      "direction": "not_up",
+      "tolerance": 0
+    },
+    {
+      "metric": "reporting_part_p_m0_rise_hidden_only_minus_fully_revealed_target_zero_own_states",
+      "direction": "not_up",
+      "tolerance": 0
+    }
+  ],
+  "predicted_sizes": "All GUESSES. Tier 2, reporting part (200 held-out trusted documents), at the states the fitted copies produce, fitted against the zero-residual prior at the same states: P(m = 0) at target-0 states from about 0.05 to at least 0.3; mean count NLL down by at least 0.3 nats; signed bias of the expected missing (E[m] - target) from about +8 toward within +-3; RPS down; paired 95% intervals excluding zero in all four seed and key-set reads; noise bound (seed and key-set differences) below 0.05 nats NLL and 0.03 in P(m = 0). States under the fitted law concentrate near slots minus trusted count in -5..+4, where the 8094 law left few. R2: the rise of P(m = 0) at hidden-only target-0 own states is no larger than at fully revealed ones (GUESS: about 0.1 smaller, since fully revealed states are later in the rollout). Tier 3: on Tartu, P(m = 0) at n_hat near 30 rises above 0.5 and at least one row reaches c* = 0 within 410 s at 25-45 slots, against 173-195 slots without a stop in H087; at the stop no trusted fact that the unfitted rerun had fully revealed in the same row is lost.",
+  "no_effect": "Decided now, relative to measured noise and cost, no absolute targets. Tier 2 (R4): per reporting document, each quantity is averaged over its states and differenced fitted minus zero residual; a paired document bootstrap (10,000 resamples of the 200 documents, seeded, 95% percentile interval) is computed in each of the four reads (fit seeds A and B x key sets A and B). The noise bound of a quantity is the largest of |seed A - seed B| (per key set) and |key set A - key set B| (per seed) of its point estimates. An effect counts when its interval excludes zero in the predicted direction in all four reads and the mean of the four point estimates exceeds its noise bound. NO_EFFECT when neither signature effect counts.",
+  "reported_not_gates": {
+    "sources": "Fit-side documents = the trusted inventory's training split (data/h070-trusted-facts.json, sha256 bcc324d3...bf1): Re-DocRED en 3,001 documents (mean 28.1 trusted facts, 3 with none), REDFM 25 (de, en, es, fr, it, 5 each; mean 11.2), SREDFM 90 (18 languages, 5 each; mean 20.6); 3,116 documents. Drawn by a pinned order (sha256 of a fixed seed and the record hash) and split by document before any read: fit part 100, stopping part 50, reporting part 200 (350 documents; sources as drawn, reported). The scoring split (497 Re-DocRED, 25 REDFM, 90 SREDFM), which holds Tartu and the 20-document validation cohort, is never read.",
+    "per_state": "Per state: document, source, branch (forward or own), round (8094 law or fitted law), key set, call, level, slots, trusted facts, slots minus trusted facts, n_hat, remaining capacity, target, covered identities, facts covered by fully revealed exact matches, P(m = 0), expected missing and NLL under the zero residual, the 8094 residual and each fitted network.",
+    "fit": "Per pass and seed: fit-part and stopping-part mean NLL, seconds; chosen pass; for the first fit (8094-law states) and the union fit.",
+    "by_source": "Every tier-2 quantity per source and per branch (forward, own), beside the pooled number.",
+    "cost": "Read seconds per state, GPU memory peak, fit seconds, total GPU minutes; per tier-3 diagnostic: calls completed in 410 s, slots, operations and memory (D10).",
+    "stops": "Tier 3: every row with c* = 0: call, slots, n_hat, U, P(m = 0), and its fully revealed facts against Tartu's 30 trusted facts (matched by exact entity mention spans and relation), beside the same row at the same call in the unfitted rerun.",
+    "reads": "States read by source, by branch and by bin of slots minus trusted count (<= -10, -9..-5, -4..-1, 0, 1..4, 5..9, >= 10), per round, seed and key set; every tier-2 quantity per bin beside the pooled number.",
+    "r2_coverage": "On reporting target-0 own states: gold facts covered only by slots with a hidden field and facts covered by fully revealed exact matches; states split into revealed-covered (every fact fully revealed, the H089 R1 count is 0) and hidden-covered (the rest); P(m = 0) under the zero residual and the fitted law in each class."
+  },
+  "contract": {
+    "D1": "Unchanged: no source byte or token changes; the fit reads states only.",
+    "D2": "Unchanged: states keep their soft distributions and visibilities; the reader records them as the trainer builds them.",
+    "D3": "Unchanged: the state is still the input; the residual still reads pooled source and slot states plus n_hat and m.",
+    "D4": "Unchanged: training still denoises corrupted states; the fit uses forward-corrupted states as the trainer builds them and adds no training term. Partly labelled documents still give no count target (owner decision recorded in H070: count targets only on trusted complete records; partial records supervise known positives and checked negatives) and are not read by the fit.",
+    "D5": "Unchanged rule, new weights: one opening rule; the count law still only decides how many slots open. If adopted, the fitted layers are in the checkpoint training resumes from, so the same law decides openings in training exposure, extraction and evaluation (R3). In tiers 2 and 3 the fitted copies are read and diagnosed only, never trained.",
+    "D6": "Kept by construction (R3): training resumes from the fitted checkpoint, so own-trajectory exposure runs the same law as extraction; the fit's own states are produced by the trainer's own exposure path and the corrected coverage, under the 8094 law and once under the fitted law. No separate evaluation-only law exists.",
+    "D7": "Unchanged: slots still read each other; no slot input changes.",
+    "D8": "Unchanged: facts, EMPTY decisions and scores still come from the circuit; the count law decides openings only.",
+    "D9": "Not applicable in tiers 1-3: no validation quality is decided here; the 20-document validation may be re-registered only after tier 3.",
+    "D10": "Reported: read, fit and diagnostic seconds, memory and GPU minutes."
+  },
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 40,
+      "cost_basis": "CPU only, like H089's tier 1 (release build of the library tests on dgx-christos, 4.6 min of tests there): tiny models, no GPU, no lock.",
+      "command": "bash experiments/tools/h091/tier1.sh ENTRY",
+      "purpose": "CPU tests on a tiny model: (a) the reader's recorded inputs, n_hat, prior slice and target reproduce the trainer's own pre-opening count law and count target at the same forward and own states (identical log-probabilities), every call of an own rollout is recorded once, and a rollout without the reader computes the same objective as before; (b) the fit recovers a planted count law: targets drawn from a known residual network, the fitted network's held-out NLL within 0.05 nats of the planted law's and below the zero residual's; (c) the split is by document: no record hash in two parts, the pinned order reproduces, and any scoring-split or validation-cohort hash is refused; (d) the fitted layers round-trip into a bundle copy: reloading gives identical count laws, every other tensor is unchanged, the manifest checks, and one training update resumes from the copy. SURVIVES only when all four pass with every existing trainer test of the module.",
+      "signature": [
+        {
+          "metric": "planted_law_recovered_and_bundle_round_trip",
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": []
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "requires_survival": [
+        0
+      ],
+      "cost_minutes": 150,
+      "cost_basis": "Measured in H087: 5,767 s of exposure calls for 238 own rows in mixed microbatches (about 24 s per own rollout, 3.4 calls per row); reading batches own rows only, so GUESS about 8-12 s per own rollout. Own rollouts: round 1 150 (fit and stopping parts, 8094 law, key set A), round 2 2 x 150 (each seed's first-fit copy), report 4 x 200 (each final copy x key sets A and B): 1,250, about 105-150 minutes, plus forward states (one pre-opening pass each) and fits of a few minutes. Hang and cost limits: a progress line every microbatch; no line for 15 minutes stops the run (HANG); after round 1's first 3 microbatches, a projected total above 165 minutes stops it (COST_TOO_HIGH); wrapper timeout 190 minutes. Both locks (runner.lock, /tmp/dre-gpu.lock), writes only under slot-born-opbench/h091, the source checkpoint read only; at start the run confirms step 8094 and the model sha256.",
+      "command": "bash experiments/tools/h091/run.sh OUT_DIR; bun experiments/tools/h091/decide.mjs ENTRY 1 OUT_DIR",
+      "purpose": "Round 1: read the fit and stopping parts with the 8094 law (key set A): one forward state and every call's pre-opening state of one own rollout per document. First fit per seed (A, B) on round 1's fit part, stopping on its stopping part; copies. Round 2 (R1): read the own rollouts of the fit and stopping parts again under each seed's first-fit copy (same exposure path, key set A); the union fit per seed starts from the 8094 count layers, fits on the union of both rounds' fit-part states and stops on the union's stopping-part states; final copies. Report: read the 200 reporting documents under each final copy with key sets A and B (forward states read once per key set). On those states: P(m = 0) at target-0 states, mean count NLL, signed bias of the expected missing against the target, and RPS, each fitted against the zero-residual prior at the same states, with the paired document bootstrap of R4, pooled, by bin of slots minus trusted count, by source and branch; and the R2 table. Verdicts: FITS (both signature effects count and neither guardrail is crossed), NO_EFFECT (neither signature effect counts), WORSE (the NLL or RPS difference counts in the wrong direction), PREMATURE (R2: the hidden-only minus fully revealed rise of P(m = 0) counts as positive by the same rule), HANG, COST_TOO_HIGH, NOT_MEASURED (a read or fit missing, or fewer than 20 reporting documents with target-0 own states in either R2 class). Any other combination is NO_EFFECT.",
+      "signature": [
+        {
+          "metric": "reporting_part_p_m0_at_target_zero_states_fitted_minus_zero_residual_paired_document_bootstrap",
+          "direction": "up",
+          "min_effect": 0
+        },
+        {
+          "metric": "reporting_part_mean_count_nll_fitted_minus_zero_residual_paired_document_bootstrap",
+          "direction": "down",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [
+        {
+          "metric": "reporting_part_count_rps_fitted_minus_zero_residual_paired_document_bootstrap",
+          "direction": "not_up",
+          "tolerance": 0
+        },
+        {
+          "metric": "reporting_part_p_m0_rise_hidden_only_minus_fully_revealed_target_zero_own_states",
+          "direction": "not_up",
+          "tolerance": 0
+        }
+      ]
+    },
+    {
+      "tier": 3,
+      "kind": "fixed_checkpoint",
+      "requires_survival": [
+        1
+      ],
+      "cost_minutes": 30,
+      "cost_basis": "Three one-document Tartu diagnostics of 410 s plus a 10 s kill each (the unfitted 8094 rerun with the eval_modes of the implementing commit, the seed A final copy, the seed B final copy), about 21 minutes, plus loads; both locks; writes only under slot-born-opbench/h091.",
+      "command": "bash experiments/tools/h091/diagnose.sh OUT_DIR; bun experiments/tools/h091/decide.mjs ENTRY 2 OUT_DIR",
+      "purpose": "Tartu (Re-DocRED scoring split, 772 bytes, 30 trusted facts, experiments/results/H089-tartu-trusted.json) on the two final fitted copies, 4 trajectory rows, DRE_COMPONENT_PROFILE=1, with the R3 premature-stop check. Lost facts of a stopping row = trusted facts fully revealed (exact entity mention spans and relation) by the same row at its final state in the unfitted rerun and not fully revealed at its stop. Pre-fixed verdicts per fitted copy: STOPS (a natural stop, c* = 0, with no trusted fact lost), STOPS_WITH_LOSS (a natural stop that loses facts: a trade, reported with the count lost), NO_STOP (no row reaches c* = 0 within 410 s), NOT_MEASURED (a diagnostic missing or killed before its first decision). The entry's tier-3 verdict is the weaker of the two copies (NO_STOP < STOPS_WITH_LOSS < STOPS). Only if it is STOPS or STOPS_WITH_LOSS may the 20-document validation killed for cost (H085) be re-registered as a new entry on the fitted checkpoint.",
+      "signature": [
+        {
+          "metric": "tartu_natural_stop_without_lost_trusted_facts",
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [
+        {
+          "metric": "tartu_trusted_facts_lost_at_stop",
+          "direction": "not_up",
+          "tolerance": 0
+        }
+      ]
+    }
+  ],
+  "operations": {
+    "tooling": "experiments/tools/h091/{tier1.sh,run.sh,diagnose.sh,decide.mjs}, written after this registration; count_fit and eval_modes built on dgx-christos from the implementing commit (6850d98 or later).",
+    "start_state": "Read only: dgx-christos:/home/christos/dre-scratch/experiments/slot-born-opbench/h087/train/latest (step 8094, model sha256 e2531eff1f78badea10e89bec878e26a21916eaef6186402c93e8537ffb1f88b). Fitted layers go into copies under slot-born-opbench/h091; the original is never written.",
+    "limits": "This registration allows no GPU use. No run before the change is implemented, tier 1 passes and an independent critic approves this entry."
+  },
+  "confounders": [
+    "Few trusted sources: Re-DocRED en carries 3,001 of the 3,116 fit-side documents; REDFM (25, 5 languages) and SREDFM (90, 18 languages) are drawn into the 350 documents only as the pinned order gives them (about 13 expected), so per-source numbers outside Re-DocRED are reported, not decided on, and the fitted law mainly learns Re-DocRED's count distribution.",
+    "Tartu and the 20-document validation cohort (report-cohort.json, sha256 018364de...797c, all 20 Re-DocRED validation records) are in the trusted inventory's scoring split; checked at registration: 0 of the 20 record hashes are in the training split and no text hash is shared between the splits. The fit reads only the training split, so Tartu is in neither the fit half nor the stopping part. Whether the 8094 model saw these texts in its own training before 8064 cannot be shown from its records (H085 training_exposure note).",
+    "Overfitting: about 790,000 count-layer weights against 100 fit documents (several states each, two rounds); hence the split by document, the stopping part and a separate reporting part read under the fitted law.",
+    "The residual's inputs come from a model whose slot ratings were trained by only 30 mixed updates since conversion; a fit to these inputs may not carry over once joint training changes the slot hidden states (the reason the fit is a pipeline step, not a one-off).",
+    "Partly labelled documents give no count target by the owner's recorded decision (H070), so the fitted law is never corrected on sources without trusted completeness (KLUE, WebRED).",
+    "Two states per document at drawn levels: the level mix differs from extraction's, where deep own-trajectory states dominate; reported by branch and level.",
+    "One extraction document (Tartu) in tier 3; the noise there is the two fit seeds only.",
+    "Possibility-based targets (critic (b)): under consistent coverage a still-hidden slot covers a fact, so a fit that learns these targets can learn to stop before hidden slots resolve; the tier-2 signatures use the same targets, so the R2 guardrail and tier 3's lost-facts check carry this risk, not the signatures.",
+    "The fitted law's states come from one re-read round; a second round could shift them further. Reported by bin of slots minus trusted count."
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "Independent critic, H090 review (.agents/H071-critic-review.md): 'Verdict: REVISE (four required changes)', listing R1-R4 as the required changes; this entry applies exactly those four to H090. The critic: 'Fitting the three count layers alone on cached inputs is the right cheap test of whether the residual can learn the stop at all. Tier 1 is sound.'"
+  },
+  "decision": null,
+  "supersedes": {
+    "entry": "H090-offline-count-residual-fit",
+    "registration_commit": "4e60ef967d226db19e722528e2c1776d14137f7a",
+    "reason": "The critic's H090 review (section 'H090 review' in .agents/H071-critic-review.md): 'Verdict: REVISE (four required changes)'. This entry is H090 with exactly R1-R4 applied: R1 every call's pre-opening state of each own rollout is cached, one re-read round with the fitted copy, fit on the union, report on states the fitted law produces, by bins of slots minus trusted count; R2 hidden-only against fully revealed coverage on target-0 states, with a guardrail; R3 no permanent split: if adopted, the fitted layers go into the checkpoint training resumes from, refit cadence left to a later entry; R4 tier 2 decided by paired document bootstrap over the 200 reporting documents under both seeds and both key sets."
+  }
+}
