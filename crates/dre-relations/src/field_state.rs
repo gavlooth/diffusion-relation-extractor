@@ -583,8 +583,7 @@ impl TripletStep {
     pub fn content_change(&self,state:&MaskedState)->Result<f64,String> {
         let [document]=self.call.documents() else {return Err("content pressure needs one document".into());};
         if document.slots.is_empty() {return Ok(0.0);}
-        let evidence=state.to_chain_evidence(self.call.documents());
-        let laws=self.call.canonical_field_marginals(&evidence,state.reference())?;
+        let laws=self.own_canonical_marginals(state,state.reference())?;
         content_change(state,laws.relation,laws.endpoints)
     }
 }
