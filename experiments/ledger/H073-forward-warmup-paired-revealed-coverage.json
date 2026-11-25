@@ -1,7 +1,12 @@
 {
   "id": "H073-forward-warmup-paired-revealed-coverage",
   "created": "2026-11-25T10:27:00Z",
-  "status": "registered",
+  "status": "withdrawn",
+  "withdrawal": {
+    "reason": "Withdrawn before any run. The accepted plan of 2026-11-25 (.agents/plan-2026-11-25.md) replaces the forward-only warm-up by a change to the shared opening clock that keeps own-trajectory exposure from the first update; registered as H074-law-sized-births-halving-clock (commit a325946db6e132cb74fc36d0ca6e62edfe3c9b99). The critic's open changes C and D are folded into H074. No tier of this entry may run.",
+    "superseded_by": "H074-law-sized-births-halving-clock",
+    "run": false
+  },
   "pipeline": "dedicated",
   "supersedes": {
     "entry": "H072-forward-warmup-paired-at-equal-gpu-minutes",
@@ -178,5 +183,10 @@
     "status": "pending",
     "notes": "Registration only, superseding H072 after the critic's second revise verdict (H072 superseded H071). Awaiting the owner's yes on owner_question and an independent critic approval. No implementation, test or experiment has run for this entry."
   },
-  "decision": null
+  "decision": {
+    "verdict": "WITHDRAWN_BEFORE_RUN",
+    "at": "2026-11-25",
+    "reason": "Superseded by H074 before review approval; nothing was built or run for this entry.",
+    "probe_run": false
+  }
 }
