@@ -1,7 +1,12 @@
 {
   "id": "H077-forward-warmup-paired-at-equal-gpu-minutes",
   "created": "2026-11-25T12:20:00Z",
-  "status": "registered",
+  "status": "withdrawn",
+  "withdrawal": {
+    "reason": "Superseded after tier 2. The critic's H077 review approved tier 2 and required T1-A for tier 1; tier 2 ran under this entry as approved, and tier 1 is re-registered with T1-A as H078-forward-warmup-counterfactual-trace (commit 94e2c942ea17d42a8144bf5312479993b2ad3103), which carries this entry's tier-2 result as its own. Tier 1 and tier 3 of this entry may not run.",
+    "superseded_by": "H078-forward-warmup-counterfactual-trace",
+    "run": true
+  },
   "pipeline": "dedicated",
   "supersedes": {
     "entry": "H073-forward-warmup-paired-revealed-coverage",
@@ -187,5 +192,15 @@
     "status": "pending",
     "notes": "Registration only, re-registering the withdrawn H073 with the critic's changes C and D, the owner's approval and H076's evidence, and a cheaper tier 1. Awaiting an independent critic approval. No experiment has run for this entry."
   },
-  "decision": null
+  "decision": {
+    "tier_2": {
+      "verdict": "SURVIVES",
+      "at": "2026-11-25",
+      "result": "experiments/results/H077-forward-warmup-paired-at-equal-gpu-minutes.json (commit ef4c604b0fd5bc2bafb3da662b58d6662ae7784b)",
+      "s_fwd_seconds": 157.47,
+      "summary": "One forward-branch-only update on real 8064 (first log line next_step 8064, then 8065), no own-trajectory document: update 157.5 s, 17 documents in 2 microbatches, 171 slots, loss 313.7, gradient norm 2520.8, count NLL 27.3 over 6 count targets, peak CUDA committed 67.6 GB."
+    },
+    "tier_1": "not run under this entry (re-registered with T1-A as H078)",
+    "tier_3": "not run"
+  }
 }
