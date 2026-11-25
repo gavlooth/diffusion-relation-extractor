@@ -1,0 +1,610 @@
+[
+  {
+    "id": "H076-law-sized-births-halving-clock-x",
+    "test_index": 0,
+    "tier": 1,
+    "verdict": "NOT_MEASURED",
+    "decided_at": "2026-11-25T11:02:46.702Z",
+    "entry_commit": "4e626eefcba775fa0297097afd2a74bde1b48e0a",
+    "entry_sha256": "ff3693bd2d5ecb8cc3c6db8059cb17f6bc25375fc0e72901905330c67ef062b9",
+    "reports": {
+      "20261125": {
+        "path": "/home/heefoo/dre-scratch/experiments-local/H076-law-sized-births-halving-clock-x/test-0/reports/toy-seed-20261125.json",
+        "sha256": "2d700e3c0670d6b664218c89eb7f9b49dd3ca6d1bf7eedffd56a17b0142d1076",
+        "seconds": 4.882
+      },
+      "20261126": {
+        "path": "/home/heefoo/dre-scratch/experiments-local/H076-law-sized-births-halving-clock-x/test-0/reports/toy-seed-20261126.json",
+        "sha256": "c04609817d3a4e7f998935d7929f23f5faf1e47177c234755f6f14d501be2a0b",
+        "seconds": 4.932
+      }
+    },
+    "bootstrap": {
+      "draws": 2000,
+      "seed": 20261125,
+      "interval": "percentile 95%"
+    },
+    "rows": {
+      "R1": {
+        "outcome": "FAIL",
+        "paired_natural_stops": [
+          10000,
+          10000
+        ],
+        "documents": 10000,
+        "facts_lost": {
+          "effects": [
+            {
+              "point": -0.0001,
+              "lo": -0.0003,
+              "hi": 0,
+              "n": 10000
+            },
+            {
+              "point": -0.0001,
+              "lo": -0.0003,
+              "hi": 0,
+              "n": 10000
+            }
+          ],
+          "null_bound": 0,
+          "up": false,
+          "down": false
+        },
+        "empty_slots": {
+          "effects": [
+            {
+              "point": 6.208,
+              "lo": 6.0661,
+              "hi": 6.3504,
+              "n": 10000
+            },
+            {
+              "point": 6.208,
+              "lo": 6.0661,
+              "hi": 6.3504,
+              "n": 10000
+            }
+          ],
+          "null_bound": 0,
+          "up": true,
+          "down": false
+        },
+        "weighted_slot_calls": {
+          "effects": [
+            {
+              "point": 0.9194839113831096,
+              "lo": 0.7896539142287298,
+              "hi": 1.0526475161310926,
+              "n": 10000
+            },
+            {
+              "point": 0.9194839113831096,
+              "lo": 0.7896539142287298,
+              "hi": 1.0526475161310926,
+              "n": 10000
+            }
+          ],
+          "null_bound": 0,
+          "up": true,
+          "down": false
+        }
+      },
+      "R2": {
+        "outcome": "TRADE",
+        "paired_natural_stops": [
+          10000,
+          10000
+        ],
+        "documents": 10000,
+        "facts_lost": {
+          "effects": [
+            {
+              "point": -0.5937,
+              "lo": -0.6201,
+              "hi": -0.5673,
+              "n": 10000
+            },
+            {
+              "point": -0.5937,
+              "lo": -0.6201,
+              "hi": -0.5673,
+              "n": 10000
+            }
+          ],
+          "null_bound": 0,
+          "up": false,
+          "down": true
+        },
+        "empty_slots": {
+          "effects": [
+            {
+              "point": 1.1285,
+              "lo": 1.0984,
+              "hi": 1.156,
+              "n": 10000
+            },
+            {
+              "point": 1.1285,
+              "lo": 1.0984,
+              "hi": 1.156,
+              "n": 10000
+            }
+          ],
+          "null_bound": 0,
+          "up": true,
+          "down": false
+        },
+        "weighted_slot_calls": {
+          "effects": [
+            {
+              "point": -4.156137199010333,
+              "lo": -4.187574228847162,
+              "hi": -4.125422212448462,
+              "n": 10000
+            },
+            {
+              "point": -4.156137199010333,
+              "lo": -4.187574228847162,
+              "hi": -4.125422212448462,
+              "n": 10000
+            }
+          ],
+          "null_bound": 0,
+          "up": false,
+          "down": true
+        }
+      },
+      "R3": {
+        "outcome": "NOT_MEASURED",
+        "paired_natural_stops": [
+          0,
+          0
+        ],
+        "documents": 10000,
+        "facts_lost": {
+          "effects": [
+            {
+              "point": null,
+              "lo": null,
+              "hi": null,
+              "n": 0
+            },
+            {
+              "point": null,
+              "lo": null,
+              "hi": null,
+              "n": 0
+            }
+          ],
+          "null_bound": 0,
+          "up": false,
+          "down": false
+        },
+        "empty_slots": {
+          "effects": [
+            {
+              "point": null,
+              "lo": null,
+              "hi": null,
+              "n": 0
+            },
+            {
+              "point": null,
+              "lo": null,
+              "hi": null,
+              "n": 0
+            }
+          ],
+          "null_bound": 0,
+          "up": false,
+          "down": false
+        },
+        "weighted_slot_calls": {
+          "effects": [
+            {
+              "point": 1.070779405123448,
+              "lo": 0.40446622359989026,
+              "hi": 1.7224830743044568,
+              "n": 10000
+            },
+            {
+              "point": 1.070779405123448,
+              "lo": 0.40446622359989026,
+              "hi": 1.7224830743044568,
+              "n": 10000
+            }
+          ],
+          "null_bound": 0,
+          "up": true,
+          "down": false
+        }
+      },
+      "low_pressure": {
+        "outcome": "WIN",
+        "paired_natural_stops": [
+          10000,
+          10000
+        ],
+        "documents": 10000,
+        "facts_lost": {
+          "effects": [
+            {
+              "point": 0,
+              "lo": 0,
+              "hi": 0,
+              "n": 10000
+            },
+            {
+              "point": 0,
+              "lo": 0,
+              "hi": 0,
+              "n": 10000
+            }
+          ],
+          "null_bound": 0,
+          "up": false,
+          "down": false
+        },
+        "empty_slots": {
+          "effects": [
+            {
+              "point": 0,
+              "lo": 0,
+              "hi": 0,
+              "n": 10000
+            },
+            {
+              "point": 0,
+              "lo": 0,
+              "hi": 0,
+              "n": 10000
+            }
+          ],
+          "null_bound": 0,
+          "up": false,
+          "down": false
+        },
+        "weighted_slot_calls": {
+          "effects": [
+            {
+              "point": 0,
+              "lo": 0,
+              "hi": 0,
+              "n": 10000
+            },
+            {
+              "point": 0,
+              "lo": 0,
+              "hi": 0,
+              "n": 10000
+            }
+          ],
+          "null_bound": 0,
+          "up": false,
+          "down": false
+        }
+      }
+    },
+    "table": {
+      "R1": {
+        "comparison": {
+          "20261125": {
+            "lost": 0.0001,
+            "empty": 8.2934,
+            "calls": 8.7492,
+            "slotCalls": 212.3086,
+            "wSlotCalls": 44.96448913549181,
+            "ends": {
+              "natural": 10000
+            }
+          },
+          "20261126": {
+            "lost": 0.0001,
+            "empty": 8.2934,
+            "calls": 8.7492,
+            "slotCalls": 212.3086,
+            "wSlotCalls": 44.96448913549181,
+            "ends": {
+              "natural": 10000
+            }
+          },
+          "seed_gap": {
+            "lost": 0,
+            "empty": 0,
+            "calls": 0,
+            "slotCalls": 0,
+            "wSlotCalls": 0
+          }
+        },
+        "treatment": {
+          "20261125": {
+            "lost": 0,
+            "empty": 14.5014,
+            "calls": 6.5957,
+            "slotCalls": 248.9336,
+            "wSlotCalls": 45.883973046875,
+            "ends": {
+              "natural": 10000
+            }
+          },
+          "20261126": {
+            "lost": 0,
+            "empty": 14.5014,
+            "calls": 6.5957,
+            "slotCalls": 248.9336,
+            "wSlotCalls": 45.883973046875,
+            "ends": {
+              "natural": 10000
+            }
+          },
+          "seed_gap": {
+            "lost": 0,
+            "empty": 0,
+            "calls": 0,
+            "slotCalls": 0,
+            "wSlotCalls": 0
+          }
+        }
+      },
+      "R2": {
+        "comparison": {
+          "20261125": {
+            "lost": 2.2186,
+            "empty": 12.3319,
+            "calls": 9.4066,
+            "slotCalls": 217.8545,
+            "wSlotCalls": 48.85055360525821,
+            "ends": {
+              "natural": 10000
+            }
+          },
+          "20261126": {
+            "lost": 2.2186,
+            "empty": 12.3319,
+            "calls": 9.4066,
+            "slotCalls": 217.8545,
+            "wSlotCalls": 48.85055360525821,
+            "ends": {
+              "natural": 10000
+            }
+          },
+          "seed_gap": {
+            "lost": 0,
+            "empty": 0,
+            "calls": 0,
+            "slotCalls": 0,
+            "wSlotCalls": 0
+          }
+        },
+        "treatment": {
+          "20261125": {
+            "lost": 1.6249,
+            "empty": 13.4604,
+            "calls": 6.6714,
+            "slotCalls": 222.7253,
+            "wSlotCalls": 44.69441640625,
+            "ends": {
+              "natural": 10000
+            }
+          },
+          "20261126": {
+            "lost": 1.6249,
+            "empty": 13.4604,
+            "calls": 6.6714,
+            "slotCalls": 222.7253,
+            "wSlotCalls": 44.69441640625,
+            "ends": {
+              "natural": 10000
+            }
+          },
+          "seed_gap": {
+            "lost": 0,
+            "empty": 0,
+            "calls": 0,
+            "slotCalls": 0,
+            "wSlotCalls": 0
+          }
+        }
+      },
+      "R3": {
+        "comparison": {
+          "20261125": {
+            "lost": 0,
+            "empty": 271.5856,
+            "calls": 33.2857,
+            "slotCalls": 5397.6018,
+            "wSlotCalls": 48.85121911842997,
+            "ends": {
+              "capacity": 10000
+            }
+          },
+          "20261126": {
+            "lost": 0,
+            "empty": 271.5856,
+            "calls": 33.2857,
+            "slotCalls": 5397.6018,
+            "wSlotCalls": 48.85121911842997,
+            "ends": {
+              "capacity": 10000
+            }
+          },
+          "seed_gap": {
+            "lost": 0,
+            "empty": 0,
+            "calls": 0,
+            "slotCalls": 0,
+            "wSlotCalls": 0
+          }
+        },
+        "treatment": {
+          "20261125": {
+            "lost": 0,
+            "empty": 271.5856,
+            "calls": 30.3041,
+            "slotCalls": 5348.9586,
+            "wSlotCalls": 49.92199852355288,
+            "ends": {
+              "capacity": 10000
+            }
+          },
+          "20261126": {
+            "lost": 0,
+            "empty": 271.5856,
+            "calls": 30.3041,
+            "slotCalls": 5348.9586,
+            "wSlotCalls": 49.92199852355288,
+            "ends": {
+              "capacity": 10000
+            }
+          },
+          "seed_gap": {
+            "lost": 0,
+            "empty": 0,
+            "calls": 0,
+            "slotCalls": 0,
+            "wSlotCalls": 0
+          }
+        }
+      },
+      "low_pressure": {
+        "comparison": {
+          "20261125": {
+            "lost": 0.0961,
+            "empty": 0.6098,
+            "calls": 2,
+            "slotCalls": 2,
+            "wSlotCalls": 1.5,
+            "ends": {
+              "natural": 10000
+            }
+          },
+          "20261126": {
+            "lost": 0.0961,
+            "empty": 0.6098,
+            "calls": 2,
+            "slotCalls": 2,
+            "wSlotCalls": 1.5,
+            "ends": {
+              "natural": 10000
+            }
+          },
+          "seed_gap": {
+            "lost": 0,
+            "empty": 0,
+            "calls": 0,
+            "slotCalls": 0,
+            "wSlotCalls": 0
+          }
+        },
+        "treatment": {
+          "20261125": {
+            "lost": 0.0961,
+            "empty": 0.6098,
+            "calls": 2,
+            "slotCalls": 2,
+            "wSlotCalls": 1.5,
+            "ends": {
+              "natural": 10000
+            }
+          },
+          "20261126": {
+            "lost": 0.0961,
+            "empty": 0.6098,
+            "calls": 2,
+            "slotCalls": 2,
+            "wSlotCalls": 1.5,
+            "ends": {
+              "natural": 10000
+            }
+          },
+          "seed_gap": {
+            "lost": 0,
+            "empty": 0,
+            "calls": 0,
+            "slotCalls": 0,
+            "wSlotCalls": 0
+          }
+        }
+      },
+      "R4": {
+        "comparison": {
+          "20261125": {
+            "lost": 0,
+            "empty": 272.1429,
+            "calls": 300,
+            "slotCalls": 45150,
+            "wSlotCalls": 772.4174899450197,
+            "ends": {
+              "capacity": 10000
+            }
+          },
+          "20261126": {
+            "lost": 0,
+            "empty": 272.1429,
+            "calls": 300,
+            "slotCalls": 45150,
+            "wSlotCalls": 772.4174899450197,
+            "ends": {
+              "capacity": 10000
+            }
+          },
+          "seed_gap": {
+            "lost": 0,
+            "empty": 0,
+            "calls": 0,
+            "slotCalls": 0,
+            "wSlotCalls": 0
+          }
+        },
+        "treatment": {
+          "20261125": {
+            "lost": 0,
+            "empty": 272.1429,
+            "calls": 29,
+            "slotCalls": 5566,
+            "wSlotCalls": 55.99989361315966,
+            "ends": {
+              "capacity": 10000
+            }
+          },
+          "20261126": {
+            "lost": 0,
+            "empty": 272.1429,
+            "calls": 29,
+            "slotCalls": 5566,
+            "wSlotCalls": 55.99989361315966,
+            "ends": {
+              "capacity": 10000
+            }
+          },
+          "seed_gap": {
+            "lost": 0,
+            "empty": 0,
+            "calls": 0,
+            "slotCalls": 0,
+            "wSlotCalls": 0
+          }
+        }
+      }
+    },
+    "r4": [
+      {
+        "seed": 20261125,
+        "law_mean": 27.79999999475383,
+        "comparison_closed_form": 772.8399997083129,
+        "comparison_run": 772.4174899450197,
+        "treatment_closed_form": 56,
+        "treatment_run": 55.99989361315966
+      },
+      {
+        "seed": 20261126,
+        "law_mean": 27.79999999475383,
+        "comparison_closed_form": 772.8399997083129,
+        "comparison_run": 772.4174899450197,
+        "treatment_closed_form": 56,
+        "treatment_run": 55.99989361315966
+      }
+    ]
+  }
+]
