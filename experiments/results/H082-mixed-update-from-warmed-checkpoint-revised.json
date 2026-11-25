@@ -1,0 +1,438 @@
+[
+  {
+    "id": "H082-mixed-update-from-warmed-checkpoint-revised",
+    "test_index": 0,
+    "tier": 1,
+    "verdict": "FINISHES",
+    "reason": "the update completed with finite loss and gradient norm inside the hang timeout",
+    "run_checks": {
+      "passed": true,
+      "checks": {
+        "starts_at_8088": true,
+        "copied_model_is_h080_warmed": true,
+        "step_8088_runs_the_registered_mix": true,
+        "own_trajectory_document_present": true,
+        "no_failure_skip_or_second_attempt_at_8088": true
+      }
+    },
+    "exit": 0,
+    "process_seconds": 666.347496253,
+    "hang_timeout_seconds": 1260,
+    "ended_by_time_limit": false,
+    "step": 8089,
+    "update_seconds": 581.532465265,
+    "forward_only_update_seconds_for_sizing": 157.47,
+    "update_over_forward_only": 3.692973044167143,
+    "loss": 1675.0587463378906,
+    "gradient_norm": 12168.151872819471,
+    "count_nll": 68.75589752197266,
+    "count_targets": 18,
+    "documents": 23,
+    "own_documents": 13,
+    "forward_documents": 10,
+    "capacity_exits": 0,
+    "call_cap_exits": 0,
+    "missing_beyond_capacity": 0,
+    "natural_stops": 0,
+    "openings": 218,
+    "slots": 582,
+    "peak_committed_bytes": 79416527872,
+    "exposure_calls": 10,
+    "exposure_seconds": 422.85242318900004,
+    "exposure_operations": 4404146,
+    "widest_slots": 82,
+    "own_rows": 13,
+    "own_row_ends": {
+      "sampled_level": 13,
+      "natural_stop": 0,
+      "capacity": 0,
+      "call_cap": 0,
+      "no_slots": 0,
+      "not_ended": 0
+    },
+    "own_rows_at_ceiling": 0,
+    "component_operations": 3771700,
+    "components": {
+      "extract_call_dependence": {
+        "seconds": 93.284569182,
+        "operations": 731408,
+        "count": 6
+      },
+      "extract_call_scores": {
+        "seconds": 92.45037700099999,
+        "operations": 731715,
+        "count": 10
+      },
+      "extract_soft_mask": {
+        "seconds": 51.441588474,
+        "operations": 629105,
+        "count": 10
+      },
+      "triplet_own_posterior": {
+        "seconds": 35.943537389,
+        "operations": 574266,
+        "count": 12
+      },
+      "attached_event_likelihood": {
+        "seconds": 27.235282315,
+        "operations": 714788,
+        "count": 2
+      },
+      "step_backward": {
+        "seconds": 23.107971168,
+        "operations": 63698,
+        "count": 2
+      },
+      "extract_call_draw": {
+        "seconds": 17.935881526,
+        "operations": 156061,
+        "count": 10
+      },
+      "extract_call_pass": {
+        "seconds": 8.732081698,
+        "operations": 110775,
+        "count": 10
+      },
+      "triplet_network": {
+        "seconds": 6.426246679,
+        "operations": 40076,
+        "count": 24
+      },
+      "triplet_count_laws": {
+        "seconds": 0.537230489,
+        "operations": 6466,
+        "count": 12
+      },
+      "exposure_pre_openings": {
+        "seconds": 0.516477875,
+        "operations": 4006,
+        "count": 10
+      },
+      "exposure_soft_mask_set": {
+        "seconds": 0.40915907999999995,
+        "operations": 4648,
+        "count": 8
+      },
+      "exposure_frame": {
+        "seconds": 0.36539951,
+        "operations": 3228,
+        "count": 10
+      },
+      "graph_attention_update": {
+        "seconds": 0.11416563100000002,
+        "operations": 1460,
+        "count": 24
+      }
+    },
+    "failures": [],
+    "reported": {
+      "own_rows": [
+        {
+          "microbatch": 0,
+          "row": 0,
+          "exposure_calls": 8,
+          "last_call": 7,
+          "slots_at_end": 82,
+          "fact_target_slots_at_last_call": 1,
+          "n_hat_at_last_call": 59,
+          "empty_mass_at_last_call": 8.844036102294922,
+          "level_after_last_call": 0.029679378544663206,
+          "end": "sampled_level"
+        },
+        {
+          "microbatch": 0,
+          "row": 1,
+          "exposure_calls": 4,
+          "last_call": 3,
+          "slots_at_end": 12,
+          "fact_target_slots_at_last_call": 6,
+          "n_hat_at_last_call": 5,
+          "empty_mass_at_last_call": 0.7939437627792358,
+          "level_after_last_call": 0.6359225229352363,
+          "end": "sampled_level"
+        },
+        {
+          "microbatch": 0,
+          "row": 2,
+          "exposure_calls": 4,
+          "last_call": 3,
+          "slots_at_end": 14,
+          "fact_target_slots_at_last_call": 7,
+          "n_hat_at_last_call": 6,
+          "empty_mass_at_last_call": 1.00029456615448,
+          "level_after_last_call": 0.5517680388444377,
+          "end": "sampled_level"
+        },
+        {
+          "microbatch": 0,
+          "row": 4,
+          "exposure_calls": 5,
+          "last_call": 4,
+          "slots_at_end": 26,
+          "fact_target_slots_at_last_call": 13,
+          "n_hat_at_last_call": 11,
+          "empty_mass_at_last_call": 3.0730361938476562,
+          "level_after_last_call": 0.26924222594565794,
+          "end": "sampled_level"
+        },
+        {
+          "microbatch": 0,
+          "row": 5,
+          "exposure_calls": 5,
+          "last_call": 4,
+          "slots_at_end": 26,
+          "fact_target_slots_at_last_call": 13,
+          "n_hat_at_last_call": 11,
+          "empty_mass_at_last_call": 2.909684181213379,
+          "level_after_last_call": 0.2416725962499974,
+          "end": "sampled_level"
+        },
+        {
+          "microbatch": 0,
+          "row": 7,
+          "exposure_calls": 3,
+          "last_call": 2,
+          "slots_at_end": 7,
+          "fact_target_slots_at_last_call": 3,
+          "n_hat_at_last_call": 3,
+          "empty_mass_at_last_call": 0.4915081262588501,
+          "level_after_last_call": 0.7824404741771094,
+          "end": "sampled_level"
+        },
+        {
+          "microbatch": 0,
+          "row": 8,
+          "exposure_calls": 3,
+          "last_call": 2,
+          "slots_at_end": 7,
+          "fact_target_slots_at_last_call": 3,
+          "n_hat_at_last_call": 3,
+          "empty_mass_at_last_call": 0.3659244775772095,
+          "level_after_last_call": 0.7605980736103054,
+          "end": "sampled_level"
+        },
+        {
+          "microbatch": 0,
+          "row": 10,
+          "exposure_calls": 2,
+          "last_call": 1,
+          "slots_at_end": 3,
+          "fact_target_slots_at_last_call": 1,
+          "n_hat_at_last_call": 1,
+          "empty_mass_at_last_call": 0.0322188138961792,
+          "level_after_last_call": 0.9376605555955555,
+          "end": "sampled_level"
+        },
+        {
+          "microbatch": 0,
+          "row": 11,
+          "exposure_calls": 2,
+          "last_call": 1,
+          "slots_at_end": 3,
+          "fact_target_slots_at_last_call": 1,
+          "n_hat_at_last_call": 1,
+          "empty_mass_at_last_call": 0.13238078355789185,
+          "level_after_last_call": 0.9078366175889798,
+          "end": "sampled_level"
+        },
+        {
+          "microbatch": 0,
+          "row": 12,
+          "exposure_calls": 3,
+          "last_call": 2,
+          "slots_at_end": 7,
+          "fact_target_slots_at_last_call": 3,
+          "n_hat_at_last_call": 3,
+          "empty_mass_at_last_call": 0.10427127778530121,
+          "level_after_last_call": 0.7814225502437819,
+          "end": "sampled_level"
+        },
+        {
+          "microbatch": 0,
+          "row": 13,
+          "exposure_calls": 6,
+          "last_call": 5,
+          "slots_at_end": 44,
+          "fact_target_slots_at_last_call": 21,
+          "n_hat_at_last_call": 17,
+          "empty_mass_at_last_call": 9.354720115661621,
+          "level_after_last_call": 0.005673252307832315,
+          "end": "sampled_level"
+        },
+        {
+          "microbatch": 0,
+          "row": 15,
+          "exposure_calls": 5,
+          "last_call": 4,
+          "slots_at_end": 23,
+          "fact_target_slots_at_last_call": 10,
+          "n_hat_at_last_call": 9,
+          "empty_mass_at_last_call": 4.272559642791748,
+          "level_after_last_call": 0.3447092674128457,
+          "end": "sampled_level"
+        },
+        {
+          "microbatch": 1,
+          "row": 4,
+          "exposure_calls": 2,
+          "last_call": 1,
+          "slots_at_end": 3,
+          "fact_target_slots_at_last_call": 1,
+          "n_hat_at_last_call": 1,
+          "empty_mass_at_last_call": 0.1575259566307068,
+          "level_after_last_call": 0.8997061917215848,
+          "end": "sampled_level"
+        }
+      ],
+      "exposure_calls": [
+        {
+          "alias_entries": 97,
+          "call": 0,
+          "kind": "exposure_call",
+          "operations": 107648,
+          "program_slots": 25,
+          "rows": 16,
+          "rows_advancing": 12,
+          "seconds": 8.90876812,
+          "total_slots": 65,
+          "widest_slots": 26
+        },
+        {
+          "alias_entries": 98,
+          "call": 1,
+          "kind": "exposure_call",
+          "operations": 570964,
+          "program_slots": 25,
+          "rows": 16,
+          "rows_advancing": 12,
+          "seconds": 66.614717319,
+          "total_slots": 89,
+          "widest_slots": 26
+        },
+        {
+          "alias_entries": 105,
+          "call": 2,
+          "kind": "exposure_call",
+          "operations": 591213,
+          "program_slots": 25,
+          "rows": 16,
+          "rows_advancing": 10,
+          "seconds": 32.26323158,
+          "total_slots": 128,
+          "widest_slots": 26
+        },
+        {
+          "alias_entries": 114,
+          "call": 3,
+          "kind": "exposure_call",
+          "operations": 497685,
+          "program_slots": 25,
+          "rows": 16,
+          "rows_advancing": 7,
+          "seconds": 66.63907437,
+          "total_slots": 176,
+          "widest_slots": 26
+        },
+        {
+          "alias_entries": 134,
+          "call": 4,
+          "kind": "exposure_call",
+          "operations": 474167,
+          "program_slots": 25,
+          "rows": 16,
+          "rows_advancing": 5,
+          "seconds": 53.115961528,
+          "total_slots": 238,
+          "widest_slots": 31
+        },
+        {
+          "alias_entries": 150,
+          "call": 5,
+          "kind": "exposure_call",
+          "operations": 517323,
+          "program_slots": 26,
+          "rows": 16,
+          "rows_advancing": 2,
+          "seconds": 45.985785307,
+          "total_slots": 277,
+          "widest_slots": 52
+        },
+        {
+          "alias_entries": 181,
+          "call": 6,
+          "kind": "exposure_call",
+          "operations": 634230,
+          "program_slots": 34,
+          "rows": 16,
+          "rows_advancing": 1,
+          "seconds": 43.389494919,
+          "total_slots": 293,
+          "widest_slots": 68
+        },
+        {
+          "alias_entries": 200,
+          "call": 7,
+          "kind": "exposure_call",
+          "operations": 784547,
+          "program_slots": 40,
+          "rows": 16,
+          "rows_advancing": 1,
+          "seconds": 99.873205239,
+          "total_slots": 307,
+          "widest_slots": 82
+        },
+        {
+          "alias_entries": 115,
+          "call": 0,
+          "kind": "exposure_call",
+          "operations": 95394,
+          "program_slots": 23,
+          "rows": 7,
+          "rows_advancing": 1,
+          "seconds": 2.812976967,
+          "total_slots": 55,
+          "widest_slots": 23
+        },
+        {
+          "alias_entries": 115,
+          "call": 1,
+          "kind": "exposure_call",
+          "operations": 130975,
+          "program_slots": 23,
+          "rows": 7,
+          "rows_advancing": 1,
+          "seconds": 3.24920784,
+          "total_slots": 57,
+          "widest_slots": 23
+        }
+      ]
+    },
+    "decided_at": "2026-11-25T15:12:25.893Z",
+    "entry_commit": "f55b8f3b669b86845ca6a8c911107befb12e615f",
+    "entry_sha256": "7d2ce0057784dc73db1dfc3dfd35ec0193b39343f082e9aaa26a1d82577f61cd",
+    "reports_dir": "/tmp/h082-run",
+    "run": {
+      "host": "dgx-christos",
+      "run_dir": "/home/christos/dre-scratch/experiments/slot-born-opbench/h082",
+      "binaries": "/home/christos/dre-scratch/experiments/slot-born-opbench/bin-h078-fa32c28 (commit fa32c28909bbc6d706284a534fad28a6c0089b63)",
+      "command": "cd slot-born-opbench/src && H077_BIN=$R5/bin-h078-fa32c28 timeout -k 60 1800 bash experiments/tools/h081/mixed-update.sh $R5/h082",
+      "tools": "experiments/tools/{h077/common.sh,h081/mixed-update.sh,h081/decide.mjs} at 13ccb50, synced into slot-born-opbench/src (sha256 identical)",
+      "wrapper_log": "",
+      "copied_to": "/tmp/h082-run (every file except latest/)"
+    },
+    "raw_input_sha256": {
+      "allocation-recovery.json": "844cc77af758158568928b45956edac161df62da149b6929bf4a210fc0b218a8",
+      "component-profile.jsonl": "b9523700ed649e4d6ade8e499c6d131961a98535a1285d3771ba2c29fb072b56",
+      "convert.log": "9b872e0fadf54c7789c32bf2bb48509192862605fb82a1f8447a1b300157d1fc",
+      "current-batch.json": "a576f39e7a053fd0cab0ea3697fee6eee3e11c10cddf3a4d7e9698e39d2371c8",
+      "exposure-calls.jsonl": "eb23a78529c369f348f638d948dc38f1436a8e47094704ed472798ed15dc6822",
+      "metrics.jsonl": "75a917dc3239f2c67960cf71a1b857ce6d230806fe7484036968bf30e9f639b0",
+      "opening-trace.jsonl": "196724be8f6c0b0f84380762a90e3e4163e787da026b5af2a927ff3ff5cb0453",
+      "options.json": "a889a74665722c5e6a6979c7cc0366044456062dab8e49fa05140e7be43e6499",
+      "phases.jsonl": "a645d26411f89c83aca41d401eb5a40ec8e14cddbacf445fa4c229b983f0c3af",
+      "status.txt": "52141da2fb9f6e8704f4cbfc1adc669977d7c891e72d2c88f8c91003fecc3ebc",
+      "train.err": "52c70157c94132bfc69f5e66a676ff1984723a1f5c6723fdad485563601b966d",
+      "train.json": "f6a0d25ba445586cbf807cd0e198f43c9081531bd5110ee0a6bd07f5f041ec99"
+    }
+  }
+]
