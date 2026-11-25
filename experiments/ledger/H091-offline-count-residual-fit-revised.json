@@ -185,7 +185,8 @@
       "run": true,
       "summary": "Run h091/run3 from h087/train/latest (8094, model e2531eff..., checked). Round 1 forward read of 150 documents in 115 s; round 1 own read of 96 of 150 documents in 858 s (645 states, about 6.7 per document, 8.9 s per document). The registered cost rule projected 198.7 minutes against 165 and stopped the run; no fit ran. Two earlier runs were stopped by the operator before any rule fired: run 1 and run 2 read forward states at 4.8-5.2 s per document because a read continued past the decision pass; the reader was changed to end there (bdd9e6b) before run 3.",
       "measured": "Round 1 forward states under the 8094 law against the zero residual (150 documents): mean count NLL 3.6356 against 3.6362, P(m = 0) at the 9 target-0 states 0.0488 against 0.0486, signed bias of the expected missing +6.61 against +6.62: the 8094 residual is about zero, as H089 measured on Tartu.",
-      "consequence": "Tier 3 requires tier 2 to survive and was not run; the 20-document validation (H085) may not be re-registered under this entry."
+      "consequence": "Tier 3 requires tier 2 to survive and was not run; the 20-document validation (H085) may not be re-registered under this entry.",
+      "superseded_by": "H092-offline-count-residual-fit-resized"
     },
     "tier_3": "not run (requires tier 2)"
   },
@@ -193,5 +194,10 @@
     "entry": "H090-offline-count-residual-fit",
     "registration_commit": "4e60ef967d226db19e722528e2c1776d14137f7a",
     "reason": "The critic's H090 review (section 'H090 review' in .agents/H071-critic-review.md): 'Verdict: REVISE (four required changes)'. This entry is H090 with exactly R1-R4 applied: R1 every call's pre-opening state of each own rollout is cached, one re-read round with the fitted copy, fit on the union, report on states the fitted law produces, by bins of slots minus trusted count; R2 hidden-only against fully revealed coverage on target-0 states, with a guardrail; R3 no permanent split: if adopted, the fitted layers go into the checkpoint training resumes from, refit cadence left to a later entry; R4 tier 2 decided by paired document bootstrap over the 200 reporting documents under both seeds and both key sets."
+  },
+  "withdrawal": {
+    "reason": "Tier 2 superseded after its cost rule stopped it (COST_TOO_HIGH): the owner asked for H091 re-sized from the measured costs; registered as H092-offline-count-residual-fit-resized (commit f585c3de70730512af849e5791058ef047f2b4cd). Tier 1 stands; tier 2 of this entry is not run again and tier 3 never runs under it.",
+    "superseded_by": "H092-offline-count-residual-fit-resized",
+    "run": true
   }
 }
