@@ -1,0 +1,104 @@
+{
+  "id": "H087-mixed-updates-extraction-diagnostic-revised",
+  "created": "2026-11-25T16:25:38Z",
+  "status": "registered",
+  "pipeline": "dedicated",
+  "follows": {
+    "entry": "H085-warmed-checkpoint-validation-count-law",
+    "decision_commit": "b1e66fc650b8d24de5b7d5a4f37ff048578b9210",
+    "reason": "H085 decided COST_TOO_HIGH (no batch of 5-6 documents finished within 1,500 s). The one-document extraction diagnostic of 8088 that followed (no ledger entry; instrumentation 4fb1e918) showed why; this entry tests whether mixed training from 8088 changes it."
+  },
+  "supersedes": {
+    "entry": "H086-mixed-updates-then-extraction-diagnostic",
+    "registration_commit": "18306004fbb6150b81ddf93a1f9991aa41fb66a6",
+    "reason": "The critic's H086 review (section 'H086 review' in .agents/H071-critic-review.md): 'Verdict: REVISE (three required changes; the run plan and its checks are sound)'. This entry is H086 with exactly R1 (signatures only on row-calls with more slots than the trusted count, matched by slot-count bins; excess n_hat = (n_hat - trusted count)/slots and EMPTY mass/slots), R2 (mu, P(m = 0) and c* tracked at those states; STOPS_OPENING when a row reaches c* = 0, U beside it) and R3 (NOT_TESTED instead of NO_EFFECT when no own-row call of the six updates has more slots than gold facts; checked first on H082's trace). H086 is withdrawn unrun."
+  },
+  "decision_rule": {
+    "command": "bun experiments/tools/h086/decide.mjs ENTRY 0 OUT_DIR",
+    "note": "Verdict only from this command over the run directory copied back from dgx-christos (train/{metrics.jsonl,phases.jsonl,convert.log,opening-trace.jsonl}, status.txt, training-stopped if present, diag-8091, diag-8094 and diag-8088-rerun trace.jsonl) and the recorded 8088 diagnostic experiments/results/H085-diagnostic-8088-trace.jsonl (sha256 5914039fc0aef0deaab53b8ba0154b2dfae07b379b065d47f2e05475e1d95cf9; the extract_opening and extract_call lines of dgx-christos:/home/christos/dre-scratch/experiments/slot-born-opbench/h085-diag/eval.err, sha256 1f622dde4160784ee0bbc05f67ce3692c20d861eeb59d83e13f38a33be51436a). The GPU run uses experiments/tools/h086/run.sh on dgx-christos with both locks; the result goes to experiments/results/."
+  },
+  "owner_approval": {
+    "status": "not required",
+    "record": "No property is weakened: the 6 updates run the registered 0.5 own/forward mix with own-trajectory exposure on (D6 in force). The starting checkpoint comes from H080's warm-up, approved by the owner as a D6 deviation for those 24 updates (docs/references/soft_diffusion.md, commit 048199b)."
+  },
+  "claim": "GUESS: a few mixed updates from 8088, which show the model its own decoded states, teach it to rate surplus slots EMPTY, so that in extraction n_hat per slot falls, the EMPTY mass per slot rises and the count law stops asking for openings before the 256-slot limit.",
+  "mechanism": "Measured. H085 COST_TOO_HIGH: no batch of the 20-document cohort finished within 1,500 s. The one-document diagnostic of 8088 (Tartu, 30 trusted facts, 4 trajectory rows, eval_modes b49b9905 built from 4fb1e918's extraction code, --max-padded-tokens 1, profile on, 410 s): 20 calls completed, all 84 row decisions Open, no natural stop, no capacity; at about 120 slots per row n_hat was 96-100 (about 3.3 x the 30 trusted facts) and the EMPTY mass 16-27; mu settled near 7.7 so c* stayed 5-6 and each row opened 5-6 slots per call; content change U 90-130 (a natural stop needs c* = 0 and U < 0.5); the level reached 0 by call 15 and extraction continued; a call took about 23 s at 124 slots. In training, own rows stop when their level reaches their sampled level, so they end in 2-8 calls (H082) and never reach these states. The warm-up trained only the forward branch, whose states have every present slot filled; mixed updates train the count law and the slot posteriors on the model's own decoded states, where surplus slots should be EMPTY (D6). H082: one such update from 8088 took 581.5 s with finite loss and gradient norm. R3 check on H082's recorded training trace (13 own rows, 52 own-row exposure calls, step 8088): 7 calls have more slots than the document's gold facts (row 0, gold 1: 3, 7, 15, 31, 52, 68 slots at levels 0.919, 0.811, 0.601, 0.237, 0.119, 0.059; row 13, gold 21: 26 slots at level 0.246); at all 7 the fact-target slots equal the gold facts, so the own-definition count target there (gold minus fully revealed exact matches) is between 0 and the gold count.",
+  "change": {
+    "code": "None in the model, the rule or the trainer. Training resumes from a copy of H080's warmed bundle (dgx-christos:/home/christos/dre-scratch/experiments/slot-born-opbench/h080/warm/latest, step 8088, model.bpk sha256 18cd78e8c9e272d1607c520b72b42f7054262a5ed06de22a84d80d150829319f) with H080's saved options and only the output changed (the trainer refuses changed warm-up options on resume; the window 8064-8087 has ended, so steps 8088-8093 run the registered 0.5 mix), in two trainer processes: 8088 -> 8091, then 8091 -> 8094 from the same output (the bundle is replaced after every update, so the 8091 state is copied before the second process). The diagnostic is the 8088 diagnostic's command unchanged: eval_modes at slot-born-opbench/bin-h087-8ca6b1c/eval_modes, built from 8ca6b1c (the 8088 diagnostic's build 4fb1e918 plus one profile-only field, the count law's P(m = 0), on the extract_opening line; sha256 recorded in the tooling), --max-padded-tokens 1 --max-slots 256 --max-calls 320 --documents 20 --cohort report-cohort.json --trusted-inventory h070 --modes proposed --threads 1, DRE_COMPONENT_PROFILE=1, 410 s plus a 10 s kill under timeout; only Tartu (the first cohort document) is reached in that time.",
+    "w_mix": "W_mix = 6 is a judgement: about 60 minutes of training on the measured basis (6 x 581.5 s, H082), enough for two diagnostic points (after 3 and after 6 updates) so a trend is visible and the decision can use both points (README rule 2), and small enough to stop early if mixed updates are slow.",
+    "unchanged": "Opening rule, transitions, objective, weights of the loss, count term, forward corruption, own-trajectory exposure, extraction, caps, optimizer and data order."
+  },
+  "signature": [
+    {
+      "metric": "extraction_excess_n_hat_over_trusted_count_by_slot_bin_mean_of_points_3_and_6",
+      "direction": "down",
+      "min_effect": 0
+    },
+    {
+      "metric": "extraction_empty_mass_per_slot_above_trusted_count_by_slot_bin_mean_of_points_3_and_6",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [],
+  "predicted_sizes": "All GUESSES. At matched calls the EMPTY mass per slot rises and n_hat per slot falls (n_hat / 30 trusted facts falls from about 3.3 at 120 slots); c* reaches 0 and some row reaches Continue or a natural stop before 256 slots; the slots opened in 420 s fall.",
+  "no_effect": "Decided now. Only row-calls whose slots exceed Tartu's trusted count (30) enter the signatures (R1). They are grouped in bins of 10 slots (31-40, 41-50, ...); for each bin, the mean over its row-calls of excess n_hat = (n_hat - 30)/slots and of EMPTY mass/slots, and, reported beside them, mu, P(m = 0) (absent from the recorded 8088 trace, present from the rerun on), c* and U (R2). At the bins a diagnostic shares with the recorded 8088 diagnostic, the difference from it, averaged over those bins. Noise bound per metric: the largest absolute per-bin difference between the same-session rerun of 8088 and the recorded 8088 diagnostic (zero if the rerun is identical, and then any consistent-sign change counts). A change counts at a point when its mean difference has the stated sign and exceeds the noise bound. STOPS = some row reaches a natural stop within 420 s at either point. STOPS_OPENING (R2) = otherwise, some row reaches c* = 0 (a Continue or NaturalStop decision) within 420 s at either point; its U is reported, so a document that stops opening but is kept running by U is named as that. MOVES_TOWARD_STOPPING = excess n_hat falls and EMPTY mass/slots rises beyond noise at both points: more mixed updates may be registered as a new entry sized from this trend. WORSE = excess n_hat rises beyond noise at both points. NO_EFFECT = otherwise, when some own-row call of the six updates had more slots than its document's gold facts: mixed training at this scale does not fix the overshoot, and the cause is examined next in the count-law targets, starting with the known disagreement between the training branches on when a fact counts as covered (.agents/review-2026-11-24.md A5). NOT_TESTED (R3) = otherwise, when no own-row call of the six updates had more slots than its gold facts: the overshoot states were not shown to training, and nothing is attributed to the count-law targets. The mean of the two points' differences is reported beside the verdict. Weakness, stated plainly: one document and 4 trajectory rows per point, and a noise bound from one rerun. NOT_MEASURED = the training part does not start at 8088 from that model (first metrics line next_step 8088; copied model.bpk sha256 18cd78e8...319f), an update is non-finite or fewer than 6 updates complete, an update has no own-trajectory document, any microbatch_failed, skipped_batch or state_failure record or second attempt appears (the H082 run checks, over all 6 updates), the training part is stopped by the update limit, or a diagnostic does not load its checkpoint (status lines show optimizer_steps 8091, 8094 and 8088).",
+  "reported_not_gates": {
+    "training": "Per update: seconds, loss, count NLL, gradient norm, own documents, peak CUDA memory. Per own row of the training part: exposure calls, slots, fact-target slots and n_hat at its last call; rows with n_hat above twice their fact-target slots (row-0-style overshoot).",
+    "levels": "Named risk: own rows in training stop at their sampled level, so training may never show the model the deep-level states extraction reaches (level 0 by call 15 at 8088). Reported: the final level of every own row over the 6 updates and the interval its sampled level lies in (between its last next level and the one before).",
+    "diagnostic_shape": "Per diagnostic: calls completed in 420 s, decisions by kind, rows with c* = 0, natural stops, rows at 256 slots, the most slots reached.",
+    "r3": "From the six updates' opening traces: own-row calls with more slots than their document's gold facts, with level, n_hat, fact-target slots and the own-definition count target's lower value there (gold minus fact-target slots)."
+  },
+  "contract": {
+    "D1": "Unchanged.",
+    "D2": "Unchanged.",
+    "D3": "Unchanged.",
+    "D4": "Unchanged.",
+    "D5": "Unchanged: extraction and own-trajectory exposure use the same rule.",
+    "D6": "Unchanged and in force: own-trajectory exposure is on under the registered 0.5 mix. The starting checkpoint's origin is H080's approved warm-up (commit 048199b).",
+    "D7": "Unchanged.",
+    "D8": "Unchanged.",
+    "D9": "Not applicable: the diagnostic reads the opening decisions, not quality; required again in any entry that reads quality.",
+    "D10": "Reported: seconds, operations, slots and memory of every update and diagnostic call."
+  },
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "train_probe",
+      "cost_minutes": 85,
+      "cost_basis": "Projected: 6 x 581.5 s (H082) = 58 min of updates, two trainer starts (about 70 s data setup each) and a 1.2 GB copy, about 3 min; three diagnostics of 410 s plus about 10 s each, 21 min; about 85 GPU-minutes. Hang limits: each update 1,260 s (the reference in which the unwarmed mixed update did not finish), and the training part stops when two updates in a row exceed it; each trainer process has a timeout of 3 x 1,260 + 300 s. Upper bound 2 x 4,080 s + 21 min, about 157 minutes.",
+      "command": "bash experiments/tools/h086/run.sh OUT_DIR",
+      "purpose": "Train 8088 -> 8091 with a status line per update; copy the 8091 bundle; diagnostic of 8091; train 8091 -> 8094; diagnostic of 8094; same-session rerun of the 8088 diagnostic. Both locks for the whole run.",
+      "signature": [
+        {
+          "metric": "extraction_excess_n_hat_over_trusted_count_by_slot_bin_mean_of_points_3_and_6",
+          "direction": "down",
+          "min_effect": 0
+        },
+        {
+          "metric": "extraction_empty_mass_per_slot_above_trusted_count_by_slot_bin_mean_of_points_3_and_6",
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": []
+    }
+  ],
+  "operations": {
+    "tooling": "experiments/tools/h086/{run.sh,decide.mjs} as updated for this entry (H087 tooling commit) with experiments/tools/h077/common.sh (bundle-copy start, 621f325); trainer binaries bin-h078-fa32c28 (the build used for H080 and H082); eval_modes bin-h087-8ca6b1c.",
+    "later": "A validation (quality and count against the trusted count) is registered only after a verdict of STOPS or a trend that makes extraction affordable.",
+    "limits": "This registration allows no GPU use by itself; no run before an independent critic approves the entry."
+  },
+  "confounders": [
+    "One document (Tartu, 30 trusted facts) and its 4 trajectory rows per point; the noise bound comes from one same-session rerun.",
+    "Own rows in training stop at their sampled level, so the updates may never show the model the deep-level states extraction reaches; reported, as a named risk.",
+    "Any 6 updates of training, not specifically own-trajectory exposure, might move these quantities; the forward branch is half of the mix.",
+    "The diagnostic reads 420 s of extraction, not a finished document: a stop after 420 s is not seen.",
+    "The learning-rate schedule advances 6 steps."
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "Independent critic, H086 review (.agents/H071-critic-review.md): 'Verdict: REVISE (three required changes; the run plan and its checks are sound)', listing R1-R3 as the required changes; this entry applies exactly those three and nothing else. No run had happened for this entry when it was registered."
+  },
+  "decision": null
+}
