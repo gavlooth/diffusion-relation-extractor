@@ -194,6 +194,113 @@ fn held_rows_of_many_copies_and_mixed_slot_counts_cpu(){many_row_cases(&device()
 #[test]
 fn held_rows_of_many_copies_and_mixed_slot_counts_gpu(){many_row_cases(&dre_core::gpu_device());}
 
+fn near(actual:&[f32],expected:&[f32],what:&str) {
+    assert_eq!(actual.len(),expected.len(),"{what}");
+    for (index,(a,e)) in actual.iter().zip(expected).enumerate() {
+        assert!((a-e).abs()<=1e-5*e.abs().max(1.0),"{what}[{index}]: {a} vs {e}");
+    }
+}
+
+/// One alias-set entry alone, from slices of its document and slot: token event `[1,1,V]` and
+/// conditional byte law `[1,V,C]`.
+fn one_entry(bank:&FieldBank,d:usize,s:usize,points:&[PointerEndpoint],except:bool)->(Tensor<3>,Tensor<3>) {
+    let [_,_,classes]=bank.potential.dims();
+    let bytes=bank.byte_log_probabilities.clone().unwrap();
+    let c=bytes.dims()[3];
+    let mut selected=vec![except;classes*c];
+    for point in points {selected[point.token*c+point.byte_offset]=!except;}
+    let log_bytes=(bytes.slice([d..d+1,s..s+1]).reshape([1,classes,c])/f64::from(bank.byte_temperature))
+        .mask_fill(boolean(selected,[1,classes,c],&bank.potential.device()).bool_not(),f32::NEG_INFINITY);
+    let top=log_bytes.clone().max_dim(2);
+    let top=top.clone().mask_fill(top.lower_elem(-1e30),0.0);
+    let weights=(log_bytes-top.clone()).exp();
+    let total=weights.clone().sum_dim(2);
+    let mut event=bank.potential.clone().slice([d..d+1,s..s+1]);
+    if let Some(sum)=&bank.byte_sum {event=event-sum.clone().slice([d..d+1,s..s+1]);}
+    if let Some(soft)=&bank.soft {event=event+soft.clone().slice([d..d+1,s..s+1]);}
+    (event+(total.clone().log()+top).reshape([1,1,classes]),weights/total.clamp_min(1e-30))
+}
+
+/// Alias-set leaves and their derivatives, every entry at once (several documents, slots, and
+/// excluded sets), equal each entry alone.
+#[test]
+fn alias_set_leaves_and_derivatives_equal_each_entry_alone_cpu(){
+    use crate::chain_kernels::{endpoint_derivatives,endpoint_leaves,log_product,log_product_derivative};
+    let call=with_bytes(documents(&[3,2,3],3,4,3,&device()),3);
+    let banks=call.banks(&[ChainEvidence::hidden(3),ChainEvidence::hidden(2),ChainEvidence::hidden(3)]);
+    let sets=[vec![point(0,0),point(0,2),point(1,1)],vec![point(2,0)],vec![point(1,0),point(1,2),point(2,1)]];
+    let entries=[(0,0,0,false),(2,1,1,false),(0,2,2,true),(1,1,0,false),(0,0,1,true),(2,2,2,false),(2,0,0,false)]
+        .map(|(d,s,set,except)|(d,s,sets[set].as_slice(),except));
+    let [documents,_,classes]=banks[1].potential.dims();
+    let states=banks[1].table.dims()[2];
+    let derivative=float((0..entries.len()*states).map(|i|((i as f32)*0.37).cos().abs()).collect(),[entries.len(),states],&device());
+    for bank in &banks[1..] {
+        let leaves=values(endpoint_leaves(bank,&entries));
+        let (token,masses,table)=endpoint_derivatives(bank,&entries,derivative.clone());
+        let (token,masses)=(values(token),values(masses));
+        let mut expected_table=Tensor::<3>::zeros([documents,classes,states],&device());
+        let c=bank.byte_log_probabilities.as_ref().unwrap().dims()[3];
+        for (e,&(d,s,points,except)) in entries.iter().enumerate() {
+            let (event,conditional)=one_entry(bank,d,s,points,except);
+            let table_d=bank.table.clone().slice([d..d+1]);
+            let leaf=log_product(event.clone(),table_d.clone())-bank.normaliser.clone().slice([d..d+1,s..s+1]);
+            near(&leaves[e*states..(e+1)*states],&values(leaf),"leaf");
+            let incoming=derivative.clone().slice([e..e+1]).reshape([1,1,states]);
+            let (entry_token,entry_table)=log_product_derivative(event,table_d,incoming);
+            near(&token[e*classes..(e+1)*classes],&values(entry_token.clone()),"token derivative");
+            near(&masses[e*classes*c..(e+1)*classes*c],&values(entry_token.reshape([1,classes,1])*conditional),"alias masses");
+            expected_table=expected_table.clone().slice_assign([d..d+1],expected_table.slice([d..d+1])+entry_table);
+        }
+        near(&values(table),&values(expected_table),"table derivative");
+    }
+}
+
+/// Every slot's replacement partition (plain slots and program slots with byte aliases, taken
+/// together) equals the whole chain's partition with that one slot's inputs replaced.
+#[test]
+fn replacement_partitions_equal_the_whole_chain_with_one_slot_replaced_cpu(){
+    use crate::chain_kernels::forward;
+    let call=with_bytes(documents(&[3,2,3],3,4,3,&device()),3);
+    let mut condition=vec![ChainEvidence::hidden(3),ChainEvidence::hidden(2),ChainEvidence::hidden(3)];
+    condition[0].fields[0][RELATION]=FieldEvidence::Values(vec![1]);
+    condition[0].fields[0][1]=FieldEvidence::EndpointValues(vec![point(0,0),point(0,2),point(1,1)]);
+    condition[1].fields[1][RELATION]=FieldEvidence::Values(vec![1]);
+    condition[1].fields[1][3]=FieldEvidence::EndpointValues(vec![point(1,0),point(1,2)]);
+    condition[2].fields[2][2]=FieldEvidence::Values(vec![1]);
+    let pass=call.condition_pass(&condition);
+    // Replacements: more fields revealed (alias sets at slots 0 and 2), and fields hidden.
+    let mut revealed=condition.clone();
+    revealed[2].fields[0][RELATION]=FieldEvidence::Values(vec![2]);
+    revealed[2].fields[0][4]=FieldEvidence::EndpointValues(vec![point(2,1),point(0,0)]);
+    revealed[0].fields[2][RELATION]=FieldEvidence::Values(vec![1]);
+    revealed[0].fields[2][2]=FieldEvidence::EndpointValues(vec![point(1,2)]);
+    let mut hidden=condition.clone();
+    hidden[0].fields[0][RELATION]=FieldEvidence::Hidden;
+    hidden[1].fields[1][RELATION]=FieldEvidence::Hidden;
+    let (intrinsic,queries)=(pass.call.intrinsic(),3);
+    let transfer=pass.call.transfer(&intrinsic);
+    for other in [revealed,hidden,condition.clone()] {
+        let replacement=pass.call.inputs(&other,&condition);
+        assert!(replacement.programs.iter().filter(|program|program.is_some()).count()>=2,"program slots taken together");
+        let masses=pass.replacement_partitions(replacement.clone());
+        for s in 0..queries {
+            let mut mixed=pass.inputs.clone();
+            let [d,_,states]=mixed.leaves[0].dims();
+            let at=[0..d,s..s+1,0..states];
+            for f in 0..CHAIN_FIELDS {
+                mixed.leaves[f]=mixed.leaves[f].clone().slice_assign(at.clone(),replacement.leaves[f].clone().slice(at.clone()));
+            }
+            mixed.empty=mixed.empty.clone().slice_assign(at.clone(),replacement.empty.clone().slice(at.clone()));
+            mixed.programs[s]=replacement.programs[s].clone();
+            let z=values(forward(&mixed,&intrinsic,&transfer,false).log_evidence);
+            for (document,_) in call.counts.iter().enumerate().filter(|&(_,&count)|s<count) {
+                let actual=masses[document*queries+s] as f32;
+                near(&[actual],&[z[document]],&format!("slot {s} of document {document}"));
+            }
+        }
+    }
+}
+
 /// Seconds and tensor operations of single chain primitives at the production circuit size
 /// (S = 1024 states, 32 gate groups, 638 relations, token width 300; random toy chains, one
 /// byte class), for D rows ∈ {1, 4, 52} and Q slots ∈ {1, 8, 32, 128}: one warm-up, then R

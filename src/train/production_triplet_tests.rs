@@ -376,6 +376,17 @@ fn batched_objective_equals_each_document_alone_cpu(){
     let size=model.denoiser.chain_circuit.relation_projection.weight.val().dims().iter().product();
     close(&padded(gradients2(&together,projection),size),&sum(alone.iter().map(|objective|padded(gradients2(objective,projection),size)).collect()),
         "relation projection");
+    // The endpoint byte laws' gradients: the four byte-query projections of the pointer head.
+    let pointer=&model.denoiser.pointer_head;
+    let mut byte_gradient=0.0f32;
+    for (name,linear) in [("subject start byte query",&pointer.subject_start_byte_query),("subject end byte query",&pointer.subject_end_byte_query),
+        ("object start byte query",&pointer.object_start_byte_query),("object end byte query",&pointer.object_end_byte_query)] {
+        let (id,size)=(linear.weight.id,linear.weight.val().dims().iter().product());
+        let together_gradient=padded(gradients2(&together,id),size);
+        byte_gradient=together_gradient.iter().fold(byte_gradient,|largest,value|largest.max(value.abs()));
+        close(&together_gradient,&sum(alone.iter().map(|objective|padded(gradients2(objective,id),size)).collect()),name);
+    }
+    assert!(byte_gradient>0.0,"the byte laws receive a gradient");
     let flows=|objective:&JointObjective|objective.circuit_flows.as_ref().map(|flows|{
         let set=|set:&dre_relations::chain_circuit::FlowSet|[host(set.initial.clone()),host(set.transition.clone())].concat();
         ([set(&flows.flows.positive),set(&flows.flows.negative),set(&flows.reach)].concat(),flows.documents,flows.targets)

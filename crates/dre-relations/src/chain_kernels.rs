@@ -220,6 +220,24 @@ pub(crate) struct Boundary {
 pub(crate) enum Leaf { Plain(usize), Value(usize, usize), Except(usize, usize),
     EndpointValue(usize,crate::pointer::PointerEndpoint),EndpointSet(usize,usize),EndpointExcept(usize,usize) }
 
+/// Rows `[E,W]` of entries owned by documents `owners`, padded per document to `[D,P,W]` (P the
+/// most entries of one document) for one product with each document's table, `fill` in the
+/// unused rows; also each entry's row in the padded `[D·P]`.
+pub(crate) fn per_document(rows: Tensor<2>, owners: &[usize], documents: usize, fill: f32) -> (Tensor<3>, Tensor<1, Int>) {
+    let [count, width] = rows.dims();
+    let device = rows.device();
+    let mut per_document = vec![0usize; documents];
+    let place: Vec<usize> = owners.iter().map(|&d| { per_document[d] += 1; per_document[d] - 1 }).collect();
+    let depth = per_document.iter().copied().max().unwrap_or(0).max(1);
+    let flat: Vec<i32> = owners.iter().zip(&place).map(|(&d, &p)| (d * depth + p) as i32).collect();
+    let used: Vec<bool> = (0..documents * depth).map(|row| row % depth < per_document[row / depth]).collect();
+    let flat = crate::plan::int(flat, [count], &device);
+    let padded = Tensor::<2>::zeros([documents * depth, width], &device)
+        .select_assign(0, flat.clone(), rows, burn::tensor::IndexingUpdateOp::Add)
+        .mask_fill(crate::plan::boolean(used, [documents * depth, 1], &device).bool_not().expand([documents * depth, width]), fill);
+    (padded.reshape([documents, depth, width]), flat)
+}
+
 /// Event rows of complement leaves: entry e = (document, slot, excluded values) reads log ψ/γ
 /// (+ soft evidence) of its document and slot with the excluded values at −∞. The rows are
 /// padded per document to `[D,P,V]` for one product with the document's π; also returns each
@@ -228,11 +246,6 @@ pub(crate) fn complement_events(bank: &crate::chain_circuit::FieldBank, entries:
     let [documents, slots, classes] = bank.potential.dims();
     let device = bank.potential.device();
     let count = entries.len();
-    let mut per_document = vec![0usize; documents];
-    let place: Vec<usize> = entries.iter().map(|&(d, _, _)| { per_document[d] += 1; per_document[d] - 1 }).collect();
-    let width = per_document.iter().copied().max().unwrap_or(0).max(1);
-    let flat: Vec<i32> = entries.iter().zip(&place).map(|(&(d, _, _), &p)| (d * width + p) as i32).collect();
-    let used: Vec<bool> = (0..documents * width).map(|row| row % width < per_document[row / width]).collect();
     let mut excluded = vec![false; count * classes];
     for (entry, &(_, _, values)) in entries.iter().enumerate() {
         for &value in values { excluded[entry * classes + value] = true; }
@@ -242,11 +255,8 @@ pub(crate) fn complement_events(bank: &crate::chain_circuit::FieldBank, entries:
     if let Some(soft) = &bank.soft { event = event + soft.clone(); }
     let rows = event.reshape([documents * slots, classes]).select(0, crate::plan::int(at, [count], &device))
         .mask_fill(crate::plan::boolean(excluded, [count, classes], &device), f32::NEG_INFINITY);
-    let flat = crate::plan::int(flat, [count], &device);
-    let padded = Tensor::<2>::zeros([documents * width, classes], &device)
-        .select_assign(0, flat.clone(), rows, burn::tensor::IndexingUpdateOp::Add)
-        .mask_fill(crate::plan::boolean(used, [documents * width, 1], &device).bool_not().expand([documents * width, classes]), f32::NEG_INFINITY);
-    (padded.reshape([documents, width, classes]), flat)
+    let owners: Vec<usize> = entries.iter().map(|&(d, _, _)| d).collect();
+    per_document(rows, &owners, documents, f32::NEG_INFINITY)
 }
 
 /// Complement leaves `[E,S]`: log Σ over the entry's values of ψ/γ π, minus the slot's normaliser.
@@ -277,46 +287,82 @@ pub(crate) fn complement_derivatives(bank: &crate::chain_circuit::FieldBank, ent
     (event.reshape([documents * width, classes]).select(0, flat), table)
 }
 
-/// One exact endpoint row, factored into its token event `[1,1,V]` and conditional
-/// byte law `[1,V,C]`. The finite byte log probabilities define legal aliases;
-/// `points` selects aliases, or excludes them when `except` is true.
-pub(crate) fn endpoint_event(bank: &crate::chain_circuit::FieldBank, document: usize, slot: usize,
-    points: &[crate::pointer::PointerEndpoint], except: bool) -> (Tensor<3>, Tensor<3>) {
-    let [_, _, classes] = bank.potential.dims();
+/// An endpoint alias-set entry: (document, slot, aliases, whether they are excluded).
+pub(crate) type AliasEntry<'a> = (usize, usize, &'a [crate::pointer::PointerEndpoint], bool);
+
+/// Exact endpoint rows of `entries`, factored into token events `[E,V]` and conditional byte
+/// laws `[E,V,C]`. The finite byte log probabilities define legal aliases; an entry's points
+/// select aliases, or exclude them when its flag is set.
+pub(crate) fn endpoint_events(bank: &crate::chain_circuit::FieldBank, entries: &[AliasEntry]) -> (Tensor<2>, Tensor<3>) {
+    let [documents, slots, classes] = bank.potential.dims();
     let bytes = bank.byte_log_probabilities.as_ref().expect("endpoint byte law");
     let byte_classes = bytes.dims()[3];
     let device = bank.potential.device();
-    let mut selected = vec![except; classes * byte_classes];
-    for point in points {
-        assert!(point.token < classes && point.byte_offset < byte_classes, "endpoint outside byte support");
-        selected[point.token * byte_classes + point.byte_offset] = !except;
+    let count = entries.len();
+    let mut selected = Vec::with_capacity(count * classes * byte_classes);
+    for &(_, _, points, except) in entries {
+        let start = selected.len();
+        selected.resize(start + classes * byte_classes, except);
+        for point in points {
+            assert!(point.token < classes && point.byte_offset < byte_classes, "endpoint outside byte support");
+            selected[start + point.token * byte_classes + point.byte_offset] = !except;
+        }
     }
-    let log_bytes = bytes.clone().slice([document..document + 1, slot..slot + 1])
-        .reshape([1, classes, byte_classes]) / f64::from(bank.byte_temperature);
-    let log_bytes = log_bytes.mask_fill(crate::plan::boolean(selected, [1, classes, byte_classes], &device).bool_not(),
+    let at = crate::plan::int(entries.iter().map(|&(d, slot, _, _)| (d * slots + slot) as i32).collect(), [count], &device);
+    let log_bytes = bytes.clone().reshape([documents * slots, classes, byte_classes]).select(0, at.clone())
+        / f64::from(bank.byte_temperature);
+    let log_bytes = log_bytes.mask_fill(crate::plan::boolean(selected, [count, classes, byte_classes], &device).bool_not(),
         f32::NEG_INFINITY);
     let shift = finite_shift(log_bytes.clone().max_dim(2));
     let weights = (log_bytes - shift.clone()).exp();
     let total = weights.clone().sum_dim(2);
     let conditional = weights / total.clone().clamp_min(TINY);
-    let log_sum = (safe_log(total) + shift).reshape([1, 1, classes]);
-    let mut event = bank.potential.clone().slice([document..document + 1, slot..slot + 1]);
-    if let Some(sum) = &bank.byte_sum {
-        event = event - sum.clone().slice([document..document + 1, slot..slot + 1]);
-    }
-    if let Some(soft) = &bank.soft {
-        event = event + soft.clone().slice([document..document + 1, slot..slot + 1]);
-    }
+    let log_sum = (safe_log(total) + shift).reshape([count, classes]);
+    let rows = |t: &Tensor<3>| t.clone().reshape([documents * slots, classes]).select(0, at.clone());
+    let mut event = rows(&bank.potential);
+    if let Some(sum) = &bank.byte_sum { event = event - rows(sum); }
+    if let Some(soft) = &bank.soft { event = event + rows(soft); }
     (event + log_sum, conditional)
 }
 
-/// Exact endpoint leaf `[S]`, shared by row construction and differentiation.
-pub(crate) fn endpoint_leaf(bank: &crate::chain_circuit::FieldBank, document: usize, slot: usize,
-    points: &[crate::pointer::PointerEndpoint], except: bool) -> Tensor<1> {
-    let (event, _) = endpoint_event(bank, document, slot, points, except);
+/// One entry of `endpoint_events`: token event `[1,1,V]`, conditional byte law `[1,V,C]`.
+pub(crate) fn endpoint_event(bank: &crate::chain_circuit::FieldBank, document: usize, slot: usize,
+    points: &[crate::pointer::PointerEndpoint], except: bool) -> (Tensor<3>, Tensor<3>) {
+    let (event, conditional) = endpoint_events(bank, &[(document, slot, points, except)]);
+    let classes = event.dims()[1];
+    (event.reshape([1, 1, classes]), conditional)
+}
+
+/// Exact endpoint leaves `[E,S]` of alias-set entries: log Σ over each entry's aliases of
+/// ψ P(b|t) π, minus the slot's normaliser; one product per document.
+pub(crate) fn endpoint_leaves(bank: &crate::chain_circuit::FieldBank, entries: &[AliasEntry]) -> Tensor<2> {
+    let [documents, slots, _] = bank.potential.dims();
     let states = bank.table.dims()[2];
-    (log_product(event, bank.table.clone().slice([document..document + 1]))
-        - bank.normaliser.clone().slice([document..document + 1, slot..slot + 1])).reshape([states])
+    let device = bank.potential.device();
+    let (events, _) = endpoint_events(bank, entries);
+    let owners: Vec<usize> = entries.iter().map(|entry| entry.0).collect();
+    let (events, flat) = per_document(events, &owners, documents, f32::NEG_INFINITY);
+    let depth = events.dims()[1];
+    let at = crate::plan::int(entries.iter().map(|&(d, slot, _, _)| (d * slots + slot) as i32).collect(), [entries.len()], &device);
+    log_product(events, bank.table.clone()).reshape([documents * depth, states]).select(0, flat)
+        - bank.normaliser.clone().reshape([documents * slots, states]).select(0, at)
+}
+
+/// The derivatives of alias-set leaves with leaf derivatives `[E,S]`: per entry in its token
+/// event `[E,V]` and its alias masses `[E,V,C]` (token share times the conditional byte law),
+/// and in log π `[D,V,S]`; the normaliser's is −`derivative` at each entry's slot.
+pub(crate) fn endpoint_derivatives(bank: &crate::chain_circuit::FieldBank, entries: &[AliasEntry], derivative: Tensor<2>)
+    -> (Tensor<2>, Tensor<3>, Tensor<3>) {
+    let [documents, _, classes] = bank.potential.dims();
+    let (events, conditional) = endpoint_events(bank, entries);
+    let owners: Vec<usize> = entries.iter().map(|entry| entry.0).collect();
+    let (events, flat) = per_document(events, &owners, documents, f32::NEG_INFINITY);
+    let (incoming, _) = per_document(derivative, &owners, documents, 0.0);
+    let depth = events.dims()[1];
+    let (token, table) = log_product_derivative(events, bank.table.clone(), incoming);
+    let token = token.reshape([documents * depth, classes]).select(0, flat);
+    let masses = token.clone().reshape([entries.len(), classes, 1]) * conditional;
+    (token, masses, table)
 }
 
 /// Batched singleton endpoint leaves `[E,S]`, without materializing each row's
@@ -385,6 +431,36 @@ impl SlotProgram {
     pub fn rows_are_documents(&self) -> bool {
         self.sources.iter().copied().eq(0..self.outputs) && self.gates == self.sources
             && self.targets.iter().enumerate().all(|(row, targets)| targets.as_slice() == [(row, 1.0)])
+    }
+
+    /// The programs of several slots as one program over their slots' documents: program k's
+    /// document d is document k·D + d of the stack (`documents` = D). For contraction only: the
+    /// segments' specs and the value masks stay with the slots' own programs.
+    pub fn stacked(programs: &[&SlotProgram], documents: usize) -> SlotProgram {
+        let (mut sources, mut gates, mut targets) = (Vec::new(), Vec::new(), Vec::new());
+        let mut owners: [Vec<usize>; 3] = Default::default();
+        let mut leaves: [Vec<Vec<Tensor<2>>>; 3] = Default::default();
+        for (k, program) in programs.iter().enumerate() {
+            let (rows, shift) = (sources.len(), k * documents);
+            sources.extend(program.sources.iter().map(|&source| source + shift));
+            gates.extend(program.gates.iter().map(|&gate| gate + shift));
+            targets.extend(program.targets.iter().map(|links| links.iter().map(|&(target, sign)| (target + shift, sign)).collect::<Vec<_>>()));
+            for (segment, part) in program.segments.iter().enumerate() {
+                owners[segment].extend(part.owners.iter().map(|&row| row + rows));
+                if leaves[segment].is_empty() { leaves[segment] = vec![Vec::new(); part.leaves.len()]; }
+                for (side, leaf) in part.leaves.iter().enumerate() { leaves[segment][side].push(leaf.clone()); }
+            }
+        }
+        let mut owners = owners.into_iter();
+        let mut leaves = leaves.into_iter();
+        SlotProgram {
+            sources, gates, targets, outputs: programs.len() * documents, masks: Vec::new(), endpoint_masks: Vec::new(),
+            segments: std::array::from_fn(|_| Segment {
+                owners: owners.next().expect("three segments"),
+                leaves: leaves.next().expect("three segments").into_iter().map(|sides| Tensor::cat(sides, 0)).collect(),
+                specs: Vec::new(),
+            }),
+        }
     }
 }
 

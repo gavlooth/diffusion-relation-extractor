@@ -4,7 +4,7 @@
 //! Supplied mentions constrain whole start/end pairs, not independent endpoints.
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::chain_kernels::{Leaf, Segment, SlotProgram, complement_leaves, endpoint_leaf, endpoint_values};
+use crate::chain_kernels::{AliasEntry, Leaf, Segment, SlotProgram, complement_leaves, endpoint_leaves, endpoint_values};
 use burn::prelude::*;
 
 use crate::chain_circuit::*;
@@ -46,9 +46,9 @@ fn leaf_rows(banks: &[FieldBank; CHAIN_FIELDS], leaves: &[Tensor<3>; CHAIN_FIELD
         Leaf::EndpointValue(d, point) => Some((d, slot, point)),
         _ => None,
     }).collect();
-    let endpoints: Vec<Tensor<1>> = specs.iter().filter_map(|&(slot, spec)| match spec {
-        Leaf::EndpointSet(d, m) => Some(endpoint_leaf(bank, d, slot, &endpoint_masks[m], false)),
-        Leaf::EndpointExcept(d, m) => Some(endpoint_leaf(bank, d, slot, &endpoint_masks[m], true)),
+    let sets: Vec<AliasEntry> = specs.iter().filter_map(|&(slot, spec)| match spec {
+        Leaf::EndpointSet(d, m) => Some((d, slot, endpoint_masks[m].as_slice(), false)),
+        Leaf::EndpointExcept(d, m) => Some((d, slot, endpoint_masks[m].as_slice(), true)),
         _ => None,
     }).collect();
     if specs.is_empty() { return Tensor::zeros([0, states], &device); }
@@ -67,7 +67,7 @@ fn leaf_rows(banks: &[FieldBank; CHAIN_FIELDS], leaves: &[Tensor<3>; CHAIN_FIELD
     }
     if !complements.is_empty() { parts.push(complement_leaves(bank, &complements)); }
     if !points.is_empty() { parts.push(endpoint_values(bank, &points)); }
-    if !endpoints.is_empty() { parts.push(Tensor::<1>::stack(endpoints, 0)); }
+    if !sets.is_empty() { parts.push(endpoint_leaves(bank, &sets)); }
     let mut next_plain = 0;
     let mut next_value = plain.len();
     let mut next_complement = next_value + values.len();
@@ -90,7 +90,6 @@ fn leaf_rows(banks: &[FieldBank; CHAIN_FIELDS], leaves: &[Tensor<3>; CHAIN_FIELD
 /// Builder of rows and segments; entries take the slot current when they are added.
 struct Rows<'a> {
     banks: &'a [FieldBank; CHAIN_FIELDS],
-    leaves: &'a [Tensor<3>; CHAIN_FIELDS],
     slot: usize,
     sources: Vec<usize>,
     gates: Vec<usize>,
@@ -102,8 +101,8 @@ struct Rows<'a> {
 }
 
 impl<'a> Rows<'a> {
-    fn new(banks: &'a [FieldBank; CHAIN_FIELDS], leaves: &'a [Tensor<3>; CHAIN_FIELDS], slot: usize) -> Self {
-        Self { banks, leaves, slot, sources: Vec::new(), gates: Vec::new(), targets: Vec::new(),
+    fn new(banks: &'a [FieldBank; CHAIN_FIELDS], slot: usize) -> Self {
+        Self { banks, slot, sources: Vec::new(), gates: Vec::new(), targets: Vec::new(),
             owners: Default::default(), specs: Default::default(), masks: Vec::new(), endpoint_masks:Vec::new() }
     }
 
@@ -226,20 +225,28 @@ impl<'a> Rows<'a> {
         }
     }
 
-    fn program(self, outputs: usize) -> SlotProgram {
+    /// The slot's program with its segments' leaf rows `leaves[segment][side]`.
+    fn program(self, outputs: usize, leaves: [Vec<Tensor<2>>; 3]) -> SlotProgram {
+        let mut leaves = leaves.into_iter();
         let segments = std::array::from_fn(|segment| {
-            let fields: [usize; 2] = [[0, 0], [1, 2], [3, 4]][segment];
             let count = if segment == 0 { 1 } else { 2 };
             Segment {
                 owners: self.owners[segment].clone(),
-                leaves: (0..count).map(|side| {
-                    let specs: Vec<(usize, Leaf)> = self.specs[segment].iter().map(|&(slot, pair)| (slot, pair[side])).collect();
-                    leaf_rows(self.banks, self.leaves, fields[side], &specs, &self.masks,&self.endpoint_masks)
-                }).collect(),
+                leaves: leaves.next().expect("leaves of every segment"),
                 specs: (0..count).map(|side| self.specs[segment].iter().map(|&(slot, pair)| (slot, pair[side])).collect()).collect(),
             }
         });
         SlotProgram { sources: self.sources, gates: self.gates, segments, targets: self.targets, outputs, masks: self.masks, endpoint_masks:self.endpoint_masks }
+    }
+}
+
+/// `leaf` with its mask indices moved past `masks` value masks and `endpoint_masks` endpoint masks.
+fn offset(leaf: Leaf, masks: usize, endpoint_masks: usize) -> Leaf {
+    match leaf {
+        Leaf::Except(d, m) => Leaf::Except(d, m + masks),
+        Leaf::EndpointSet(d, m) => Leaf::EndpointSet(d, m + endpoint_masks),
+        Leaf::EndpointExcept(d, m) => Leaf::EndpointExcept(d, m + endpoint_masks),
+        other => other,
     }
 }
 
@@ -273,12 +280,12 @@ fn by_objects(subjects: Subjects) -> BTreeMap<BTreeSet<[PointerEndpoint; 2]>, Ve
 pub(crate) fn slot_programs(call: &ChainCall, evidence: &[ChainEvidence], banks: &[FieldBank; CHAIN_FIELDS],
     leaves: &[Tensor<3>; CHAIN_FIELDS]) -> Vec<Option<SlotProgram>> {
     let (documents, slots, _) = call.dims();
-    (0..slots).map(|slot| {
+    let builders: Vec<Option<Rows>> = (0..slots).map(|slot| {
         let special = (0..documents).any(|d| slot < call.counts[d]
             && (evidence[d].supplied_endpoint_mentions.is_some() || evidence[d].fields[slot].iter().any(|field|matches!(field,FieldEvidence::EndpointValues(_)))
                 || !evidence[d].absent.is_empty()));
         if !special { return None; }
-        let mut rows = Rows::new(banks, leaves, slot);
+        let mut rows = Rows::new(banks, slot);
         for (document, evidence) in evidence.iter().enumerate() {
             if slot >= call.counts[document] {
                 let row = rows.row(document, document, vec![(document, 1.0)]);
@@ -292,7 +299,32 @@ pub(crate) fn slot_programs(call: &ChainCall, evidence: &[ChainEvidence], banks:
                 rows.avoiding(document, document, evidence);
             }
         }
-        Some(rows.program(documents))
-    }).collect()
+        Some(rows)
+    }).collect();
+    // Each segment side's leaf rows of every program slot from one gather (each entry carries its
+    // slot), then cut back into the slots' programs.
+    let fields: [[usize; 2]; 3] = [[0, 0], [1, 2], [3, 4]];
+    let mut cut: Vec<[Vec<Tensor<2>>; 3]> = builders.iter().flatten().map(|_| Default::default()).collect();
+    for segment in 0..3 {
+        for side in 0..if segment == 0 { 1 } else { 2 } {
+            let (mut specs, mut masks, mut endpoint_masks, mut lengths) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+            for rows in builders.iter().flatten() {
+                let (m, e) = (masks.len(), endpoint_masks.len());
+                specs.extend(rows.specs[segment].iter().map(|&(slot, pair)| (slot, offset(pair[side], m, e))));
+                masks.extend(rows.masks.iter().cloned());
+                endpoint_masks.extend(rows.endpoint_masks.iter().cloned());
+                lengths.push(rows.specs[segment].len());
+            }
+            let all = leaf_rows(banks, leaves, fields[segment][side], &specs, &masks, &endpoint_masks);
+            let states = all.dims()[1];
+            let mut start = 0;
+            for (part, length) in cut.iter_mut().zip(lengths) {
+                part[segment].push(if length == 0 { Tensor::zeros([0, states], &all.device()) } else { all.clone().slice([start..start + length]) });
+                start += length;
+            }
+        }
+    }
+    let mut cut = cut.into_iter();
+    builders.into_iter().map(|rows| rows.map(|rows| rows.program(documents, cut.next().expect("leaves of every program slot")))).collect()
 }
 

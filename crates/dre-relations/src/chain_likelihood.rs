@@ -13,7 +13,7 @@ use burn::backend::{Backend, DispatchKindConversion, DispatchTensor, backend_ext
 use burn::prelude::*;
 
 use crate::chain_circuit::*;
-use crate::chain_kernels::{Boundary, Differentiate, DocumentFlows, backward, complement_derivatives, endpoint_event,
+use crate::chain_kernels::{AliasEntry, Boundary, Differentiate, DocumentFlows, backward, complement_derivatives, endpoint_derivatives,
     finite_shift, forward, log_product_derivative};
 use crate::plan::float;
 
@@ -237,34 +237,24 @@ impl ChainCall {
                 sum_derivative = Some(token.neg());
             }
             if let Some(endpoint) = endpoint_rows[field].take() {
-                let mut scores = Vec::with_capacity(endpoint.entries.len());
-                let mut tables = Vec::with_capacity(endpoint.entries.len());
-                let mut masses = Vec::with_capacity(endpoint.entries.len());
-                for (row, (document, slot, points, except)) in endpoint.entries.iter().enumerate() {
-                    let (event, conditional) = endpoint_event(bank, *document, *slot, points, *except);
-                    let incoming = endpoint.derivative.clone().slice([row..row + 1]).reshape([1, 1, states]);
-                    let (token, table) = log_product_derivative(event,
-                        bank.table.clone().slice([*document..*document + 1]), incoming);
-                    masses.push(token.clone().reshape([1, classes, 1]) * conditional);
-                    scores.push(token.reshape([1, classes]));
-                    tables.push(table.reshape([1, classes * states]));
-                }
+                // Every alias-set entry at once (one product derivative per document).
                 let count = endpoint.entries.len();
+                let entries: Vec<AliasEntry> = endpoint.entries.iter()
+                    .map(|(d, q, points, except)| (*d, *q, points.as_slice(), *except)).collect();
+                let (entry_token, masses, entry_table) = endpoint_derivatives(bank, &entries, endpoint.derivative.clone());
                 let at = crate::plan::int(endpoint.entries.iter().map(|(d, q, _, _)| (d * slots + q) as i32).collect(),
                     [count], &device);
-                let owners = crate::plan::int(endpoint.entries.iter().map(|(d, _, _, _)| *d as i32).collect(), [count], &device);
                 let add = burn::tensor::IndexingUpdateOp::Add;
                 let token = Tensor::<2>::zeros([documents * slots, classes], &device)
-                    .select_assign(0, at.clone(), Tensor::cat(scores, 0), add).reshape([documents, slots, classes]);
+                    .select_assign(0, at.clone(), entry_token.clone(), add).reshape([documents, slots, classes]);
                 score = score + token.clone();
                 sum_derivative = Some(sum_derivative.take().expect("endpoint sum derivative") - token);
-                table = table + Tensor::<2>::zeros([documents, classes * states], &device)
-                    .select_assign(0, owners, Tensor::cat(tables, 0), add).reshape([documents, classes, states]);
+                table = table + entry_table;
                 normaliser = normaliser + Tensor::<2>::zeros([documents * slots, states], &device)
                     .select_assign(0, at.clone(), endpoint.derivative.neg(), add).reshape([documents, slots, states]);
                 let byte_classes = self.byte_log_probabilities[field - 1].dims()[3];
                 let mass = Tensor::<2>::zeros([documents * slots, classes * byte_classes], &device)
-                    .select_assign(0, at, Tensor::cat(masses, 0).reshape([count, classes * byte_classes]), add)
+                    .select_assign(0, at, masses.reshape([count, classes * byte_classes]), add)
                     .reshape([documents, slots, classes, byte_classes]);
                 if let Some(aliases) = aliases.as_mut() { *aliases = aliases.clone() + mass.clone(); }
                 byte_derivative = Some(byte_derivative.take().expect("endpoint byte derivative") + mass / f64::from(self.temperature));

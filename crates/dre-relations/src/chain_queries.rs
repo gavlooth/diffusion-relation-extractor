@@ -55,52 +55,47 @@ impl ConditionPass {
     }
 
     /// Contract each replacement slot against its original prefix and suffix.
-    /// Other slots' replacements never enter its leave-one-out partition, so the plain slots
-    /// are contracted together as rows of one pass (slot-major), as many per pass as keep the
-    /// pass's gated transitions (rows × S² elements) within `GATED_ELEMENTS`; program slots
-    /// one at a time.
+    /// Other slots' replacements never enter its leave-one-out partition, so the slots are
+    /// contracted together as rows of one pass (slot-major), as many per pass as keep the pass's
+    /// gated transitions (rows × S² elements) within `GATED_ELEMENTS`: the plain slots by the
+    /// plain chain, the program slots as one stacked program.
     fn replacement_partitions(&self,inputs:ChainInputs)->Vec<f64>{
         use crate::chain_kernels::{add_messages,backward,Layout,renormalise,slot_program,weigh};
         let right=self.right.get_or_init(||backward(&self.inputs,&self.call.intrinsic(),&self.transfer,&self.forward,None).empty_beta);
         let (d,q,states)=self.call.dims();
         if q==0 {return Vec::new();}
         let device=self.call.gates.device();
-        let close=|(x,scale):(Tensor<2>,Tensor<1>),b:Tensor<2>,bs:Tensor<1>|{let rows=x.dims()[0];safe_log((x*b).sum_dim(1)).reshape([rows])+scale+bs};
         let (plain,programs):(Vec<usize>,Vec<usize>)=(0..q).partition(|&s|inputs.programs[s].is_none());
-        let mut masses=Vec::new();
         let per_pass=(GATED_ELEMENTS/(d*states*states).max(1)).max(1);
-        for chunk in plain.chunks(per_pass) {
+        let chunks=plain.chunks(per_pass).map(|chunk|(chunk,false)).chain(programs.chunks(per_pass).map(|chunk|(chunk,true)));
+        let masses=chunks.map(|(chunk,program)|{
             let n=chunk.len();
             let index=int(chunk.iter().map(|&s|s as i32).collect(),[n],&device);
             let rows=|t:&Tensor<3>|{let width=t.dims()[2];t.clone().select(1,index.clone()).swap_dims(0,1).reshape([n*d,width])};
             let groups=self.transfer.groups;
             let gates=inputs.gates.clone().select(1,index.clone()).swap_dims(0,1).reshape([n*d,groups,groups]);
             let gated=self.transfer.gated(gates.clone(),self.transfer.normaliser(gates));
-            let layout=Layout::own(n*d);
             let cat=|parts:Vec<Tensor<2>>|Tensor::cat(parts,0);
             let cat1=|parts:Vec<Tensor<1>>|Tensor::cat(parts,0);
             let entry=(cat(chunk.iter().map(|&s|self.forward.relation_entry[s].0.clone()).collect()),
                 cat1(chunk.iter().map(|&s|self.forward.relation_entry[s].1.clone()).collect()));
-            let mut p=entry.clone();
-            for f in 0..CHAIN_FIELDS {
-                p=weigh(p.0,p.1,rows(&inputs.leaves[f]));
-                if f+1<CHAIN_FIELDS {p=renormalise(gated.forward(p.0,&layout),p.1);}
-            }
-            let x=add_messages(p,weigh(entry.0,entry.1,rows(&inputs.empty)));
+            let positive=if program {
+                let stack=SlotProgram::stacked(&chunk.iter().map(|&s|inputs.programs[s].as_ref().expect("a program slot")).collect::<Vec<_>>(),d);
+                slot_program(&stack,entry.0.clone(),entry.1.clone(),&gated)
+            } else {
+                let layout=Layout::own(n*d);
+                let mut p=entry.clone();
+                for f in 0..CHAIN_FIELDS {
+                    p=weigh(p.0,p.1,rows(&inputs.leaves[f]));
+                    if f+1<CHAIN_FIELDS {p=renormalise(gated.forward(p.0,&layout),p.1);}
+                }
+                p
+            };
+            let (x,scale)=add_messages(positive,weigh(entry.0,entry.1,rows(&inputs.empty)));
             let b=cat(chunk.iter().map(|&s|right[s].0.clone()).collect());
             let bs=cat1(chunk.iter().map(|&s|right[s].1.clone()).collect());
-            masses.push(close(x,b,bs).reshape([n,d]));
-        }
-        if !programs.is_empty() {
-            masses.push(Tensor::stack::<2>(programs.iter().map(|&s|{
-                let g=inputs.gate(s);let gated=self.transfer.gated(g.clone(),self.transfer.normaliser(g));
-                let (entry,scale)=&self.forward.relation_entry[s];
-                let program=inputs.programs[s].as_ref().expect("a program slot");
-                let positive=slot_program(program,entry.clone(),scale.clone(),&gated);
-                let x=add_messages(positive,weigh(entry.clone(),scale.clone(),inputs.empty(s)));
-                close(x,right[s].0.clone(),right[s].1.clone())
-            }).collect(),0));
-        }
+            (safe_log((x*b).sum_dim(1)).reshape([n*d])+scale+bs).reshape([n,d])
+        }).collect::<Vec<_>>();
         // Rows are the plain slots, then the program slots: back to slot order.
         let order=plain.iter().chain(&programs).copied().collect::<Vec<_>>();
         let mut inverse=vec![0;q];
