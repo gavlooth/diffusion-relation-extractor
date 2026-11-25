@@ -5,6 +5,50 @@ fn example() -> (ProductionExample, RelationExtractorConfig) {
     super::super::exp004_tests::example()
 }
 
+
+/// H089 tier 1: own-state coverage is the forward branch's. A slot covers a fact when its revealed
+/// fields are consistent with one of the fact's aliases; one slot covers at most one fact; a
+/// revealed EMPTY or revealed-inconsistent slot covers nothing. A row with more hidden slots than
+/// facts has target 0 by design; the fully-revealed definition would have counted every fact missing.
+#[test]
+fn own_state_coverage_matches_forward_branch_cpu(){
+    let device=Device::cpu().autodiff();
+    let no_relation=2;
+    let gold=vec![GoldTriplet{label:0,alternatives:vec![RawAlternative{tokens:[0,0,0,1,1],bytes:[0,1,0,1]}]},
+        GoldTriplet{label:1,alternatives:vec![RawAlternative{tokens:[1,1,1,0,0],bytes:[0,1,0,1]}]}];
+    let fact0=GoldTriplet::assignment(&gold[0].alternatives[0]);
+    let state=|slots:usize,assignments:&[Option<FieldAssignment>],reveal:&[[bool;5]]|{
+        let layout=BatchLayout::new(DocumentLayout::one_document_per_row(&[2],2),&device);
+        let plan=SlotPlan::queries(&layout.host,&[vec![slots]]).unwrap();
+        let features=Tensor::<3>::from_floats([[[-1.0,0.2],[1.0,-0.3]]],&device);
+        let context=SourcePointerContext::new(&plan,features,&[SourcePointerDocument{
+            row:0,document:0,first_token:0,text:"ab",token_offsets:&[(0,1),(1,2)]}],Tensor::<1>::from_floats([0.0,0.0],&device)).unwrap();
+        let domains=RelationDomains::all(&plan,3,no_relation,&device);
+        let reference=FieldReference::new(&plan,&context).unwrap();
+        MaskedState::revealed(&plan,&domains,&reference,3,no_relation,assignments,reveal).unwrap()
+    };
+    let covered=|state:&MaskedState,fully_revealed:bool|{
+        let slots=consistent_slots(state,0..state.owners(),&gold).into_iter().enumerate()
+            .filter(|(slot,_)|!fully_revealed||state.owner_conditioning(*slot).iter().all(Option::is_some))
+            .map(|(_,slot)|slot).collect::<Vec<_>>();
+        pre_opening_missing_target(&[0,1],&slots).covered_identities.len()
+    };
+    // More hidden slots than facts: every fact is covered, target 0; fully revealed covers none.
+    let hidden=state(3,&[None,None,None],&[[false;5];3]);
+    assert_eq!((covered(&hidden,false),covered(&hidden,true)),(2,0));
+    // One-to-one: one hidden slot covers one of two facts.
+    assert_eq!(covered(&state(1,&[None],&[[false;5]]),false),1);
+    // A partly revealed slot (relation 0 shown) covers fact 0 only; a revealed EMPTY covers nothing.
+    let empty=FieldAssignment{relation:no_relation,endpoints:fact0.endpoints};
+    let partial=state(2,&[Some(fact0.clone()),Some(empty)],&[[true,false,false,false,false],[true,false,false,false,false]]);
+    assert_eq!(covered(&partial,false),1);
+    // Revealed relation 1 with fact 0's subject start is consistent with neither fact.
+    let wrong=FieldAssignment{relation:1,endpoints:fact0.endpoints};
+    assert_eq!(covered(&state(1,&[Some(wrong)],&[[true,true,false,false,false]]),false),0);
+    // Two slots consistent with the same single fact cover it once.
+    let fact0_only=state(2,&[Some(fact0.clone()),Some(fact0)],&[[true,false,false,false,false];2]);
+    assert_eq!(covered(&fact0_only,false),1);
+}
 #[test]
 fn trust_is_an_explicit_distinct_inventory_not_a_source_or_count_cpu(){
     let (mut example,config)=example();
@@ -112,12 +156,14 @@ fn slot_born_trusted_vs_partial_consumer_cpu(){
     let pre=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,1.0,&[prior]).unwrap();
     let [decision]=crate::extract::pre_openings(&pre,&state,&[crate::extract::OpeningRow{row:0,level:0.5,key:73,call:1}],31).unwrap()
         .try_into().unwrap_or_else(|_|panic!("one decision"));
-    let slots=represented_slots(&state,0..state.owners(),&gold).unwrap();
+    // Two revealed duplicates of fact 0 and one hidden slot: the hidden slot is consistent with
+    // fact 1, so both facts are covered and the own target is 0 (H089).
+    let slots=consistent_slots(&state,0..state.owners(),&gold);
     let covered=pre_opening_missing_target(&[0,1],&slots).covered_identities.len();
-    assert_eq!(covered,1);
+    assert_eq!(covered,2);
     let q=&pre.missing_count_laws.as_ref().unwrap()[0].log_probabilities;
     let CountTarget::Scored{missing,nll:count_nll}=supervised_count(true,gold.len(),covered,q).unwrap() else{panic!("trusted target fits")};
-    assert_eq!(missing,1);assert!(host(count_nll.clone().inner())[0].is_finite());
+    assert_eq!(missing,0);assert!(host(count_nll.clone().inner())[0].is_finite());
     assert!(matches!(supervised_count(false,gold.len(),covered,q).unwrap(),CountTarget::Unknown));
     assert!(matches!(supervised_count(true,cap+1,covered,q).unwrap(),CountTarget::BeyondCapacity));
     let after=before+decision.openings;

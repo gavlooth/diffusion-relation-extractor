@@ -280,25 +280,23 @@ fn matched_aliases(step:&dre_relations::triplet_head::TripletStep, evidence:&[Ch
     Ok(placed)
 }
 
-/// The own-state count target uses complete, actually represented canonical fields, never a
-/// proposal for a hidden field. Compare *raw boundary aliases*, not just token coordinates.
-/// `owners`: one row's real slots.
-fn represented_slots(state:&MaskedState,owners:std::ops::Range<usize>,gold:&[GoldTriplet])->Result<Vec<TargetSlot<usize>>,String>{
+/// The own-state count target's coverage, the forward branch's definition (H089): a slot covers a
+/// gold identity when its revealed fields are consistent with one of the identity's aliases (a
+/// hidden field is consistent with any value), as a forward survivor covers its fact whatever its
+/// hidden fields; one slot covers at most one identity (maximum matching in
+/// `pre_opening_missing_target`). A revealed EMPTY slot covers nothing, and an alias the slot
+/// cannot hold is not consistent with it. `owners`: one row's real slots.
+fn consistent_slots(state:&MaskedState,owners:std::ops::Range<usize>,gold:&[GoldTriplet])->Vec<TargetSlot<usize>>{
     owners.map(|slot|{
         let fields=state.owner_conditioning(slot);
-        let kind=if fields[0]==Some(state.no_relation){SlotTargetState::Empty}
-            else if fields.iter().all(Option::is_some){SlotTargetState::Fact}else{SlotTargetState::Hidden};
-        let mut possible_identities=Vec::new();
-        if kind==SlotTargetState::Fact {
-            for (index,fact) in gold.iter().enumerate().filter(|(_,fact)|Some(fact.label)==fields[0]) {
-                for alias in &fact.alternatives {
-                    if state.canonical_assignment(slot,&GoldTriplet::assignment(alias))?.map(Some)==fields{
-                        possible_identities.push(index);break;
-                    }
-                }
-            }
+        if fields[0]==Some(state.no_relation){
+            return TargetSlot{born_before_decision:true,state:SlotTargetState::Empty,possible_identities:Vec::new()};
         }
-        Ok(TargetSlot{born_before_decision:true,state:kind,possible_identities})
+        let possible_identities=gold.iter().enumerate().filter(|(_,fact)|fact.alternatives.iter().any(|alias|
+            state.canonical_assignment(slot,&GoldTriplet::assignment(alias)).is_ok_and(|canonical|
+                canonical.iter().zip(&fields).all(|(value,field)|field.is_none_or(|field|field==*value)))))
+            .map(|(index,_)|index).collect();
+        TargetSlot{born_before_decision:true,state:SlotTargetState::Fact,possible_identities}
     }).collect()
 }
 
@@ -628,18 +626,16 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         let decisions=pre_openings(&pre,&state,&(0..rows).map(|row|OpeningRow{row,level:levels[row],key:docs[row].key,call:calls[row]})
             .collect::<Vec<_>>(),rng_seed)?;
         let laws=pre.missing_count_laws.as_ref().ok_or("pre-opening pass lacks count law")?;
-        let queries=slots.plan.slots_per_row();
-        let mut represented=Vec::with_capacity(rows);
+        let mut duplicate_slots=Vec::with_capacity(rows);
         let mut covered=Vec::with_capacity(rows);
         let mut count_terms=Vec::with_capacity(rows);
         let mut missing=Vec::with_capacity(rows);
         let mut beyond_capacity=Vec::with_capacity(rows);
         for (row,doc) in docs.iter().enumerate(){
-            let slots_of=if doc.own{represented_slots(&state,row*queries..row*queries+before[row],&doc.gold)?}else{Vec::new()};
-            let count=if doc.own{
-                let ids=(0..doc.gold.len()).collect::<Vec<_>>();
-                pre_opening_missing_target(&ids,&slots_of).covered_identities.len()
-            }else{doc.survivors.len()};
+            let owners=row*queries..row*queries+before[row];
+            let slots_of=if doc.own{consistent_slots(&state,owners.clone(),&doc.gold)}else{Vec::new()};
+            let ids=(0..doc.gold.len()).collect::<Vec<_>>();
+            let count=if doc.own{pre_opening_missing_target(&ids,&slots_of).covered_identities.len()}else{doc.survivors.len()};
             let law=laws.get(row).ok_or("pre-opening pass lacks a document's count law")?;
             let (target,term,beyond)=match supervised_count(doc.complete,doc.gold.len(),count,&law.log_probabilities)
                 .map_err(|e|format!("{}: {e}",examples[batch[row].index].record.id))? {
@@ -647,7 +643,18 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 CountTarget::BeyondCapacity=>(None,Tensor::zeros([1],device),true),
                 CountTarget::Scored{missing,nll}=>(Some(missing),nll,false),
             };
-            represented.push(slots_of);covered.push(count);count_terms.push(term);missing.push(target);beyond_capacity.push(beyond);
+            // Fully revealed slots: the represented duplicates metric, and under the profile the
+            // target the earlier fully-revealed definition would have given (H089 R1).
+            let revealed=owners.clone().zip(&slots_of).filter(|(slot,_)|state.owner_conditioning(*slot).iter().all(Option::is_some))
+                .map(|(_,slot)|slot.clone()).collect::<Vec<_>>();
+            let revealed_covered=pre_opening_missing_target(&ids,&revealed).covered_identities.len();
+            duplicate_slots.push(revealed.iter().filter(|slot|!slot.possible_identities.is_empty()).count().saturating_sub(revealed_covered));
+            if dre_core::profile::component_profile_enabled()&&target.is_some() {
+                eprintln!("{}",serde_json::json!({"kind":"count_target","step":step,"row":row,"own":doc.own,"gold":doc.gold.len(),
+                    "slots":before[row],"n_hat":law.n_hat,"target":target,"target_fully_revealed":doc.own.then(||doc.gold.len()-revealed_covered),
+                    "q0":f64::from(host(law.log_probabilities.clone().inner())[0]).exp()}));
+            }
+            covered.push(count);count_terms.push(term);missing.push(target);beyond_capacity.push(beyond);
         }
         let soft_rows=(0..rows).filter(|&row|docs[row].soft&&before[row]>0).collect::<Vec<_>>();
         if !soft_rows.is_empty() {
@@ -775,7 +782,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             let level=levels[row];
             let soft=doc.soft&&before[row]>0;
             let variables=variables[row]+usize::from(missing[row].is_some());
-            let duplicates=represented[row].iter().filter(|s|!s.possible_identities.is_empty()).count().saturating_sub(covered[row]);
+            let duplicates=duplicate_slots[row];
             for (field,value) in [(M::Objective,weighted/normalizer as f32),(M::LinkerLoss,values[3]/normalizer as f32),
                 (M::TargetVariables,variables as f32),(M::TargetNll,values[0]),(M::WeightedNll,weighted),(M::ByteNll,values[1]),
                 (M::CountNll,values[2]),(M::CountTargets,u8::from(missing[row].is_some()) as f32),(M::MissingTargets,missing[row].unwrap_or(0) as f32),
