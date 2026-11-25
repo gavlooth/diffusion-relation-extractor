@@ -1,7 +1,11 @@
 {
   "id": "H085-warmed-checkpoint-validation-count-law",
   "created": "2026-11-25T15:29:30Z",
-  "status": "registered",
+  "status": "withdrawn",
+  "withdrawal": {
+    "reason": "Tier 1 decided COST_TOO_HIGH by the registered kill rule (no batch finished within 1,500 s); by that rule the validation is re-registered on a smaller cohort or setting, and this entry does not run again.",
+    "run": true
+  },
   "pipeline": "dedicated",
   "follows": {
     "entry": "H082-mixed-update-from-warmed-checkpoint-revised",
@@ -92,5 +96,14 @@
     "status": "approved",
     "notes": "Independent critic, H084 review (.agents/H071-critic-review.md): 'Verdict: REVISE (three required changes; the run itself is sound)', listing R1-R3 as the required changes; this entry applies exactly those three and nothing else. No run had happened for this entry when it was registered."
   },
-  "decision": null
+  "decision": {
+    "tier_1": {
+      "verdict": "COST_TOO_HIGH",
+      "at": "2026-11-25",
+      "result": "experiments/results/H085-warmed-checkpoint-validation-count-law.json (commit 23c32c8ce8342e500b6a4b59dbdd7b1ecb5d933b)",
+      "consequence": "re-register on a smaller cohort or setting",
+      "run": "started 16:29:57 (remote clock) on the bundle whose manifest gives optimizer_steps 8088 and model.bpk 18cd78e8c9e272d1607c520b72b42f7054262a5ed06de22a84d80d150829319f (read by run.sh before the start); stopped by the kill rule at 1,505.8 s (exit 143). eval_modes wrote nothing to stdout or stderr before the stop, so no progress line, projection, report or validation number exists, and whether the 1,500 s went to setup or to the first batch of 5-6 documents is not known from the output",
+      "training_exposure": "as recorded at registration (reported_not_gates.training_exposure): the warm-up excluded scoring texts; faithful-run-2's records cannot show it, and a text scan of the current training files found no match"
+    }
+  }
 }
