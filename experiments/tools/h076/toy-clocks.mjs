@@ -9,8 +9,10 @@ if (!entry || !reportsDir) throw new Error('usage: toy-clocks.mjs ENTRY REPORTS_
 await mkdir(reportsDir, { recursive: true });
 const toy = join(import.meta.dir, '..', '..', 'slots_born_toy', 'check-round4.ts');
 for (const seed of [20261125, 20261126]) {
+  // The toy prints its run time on stdout; pass it to stderr so stdout stays the decision JSON alone.
   const run = Bun.spawnSync([process.execPath, toy, 'round4', String(seed), join(reportsDir, `toy-seed-${seed}.json`)],
-    { stdout: 'inherit', stderr: 'inherit' });
+    { stdout: 'pipe', stderr: 'inherit' });
+  process.stderr.write(run.stdout);
   if (run.exitCode !== 0) throw new Error(`toy seed ${seed} failed: exit ${run.exitCode}`);
 }
 const decide = Bun.spawnSync([process.execPath, join(import.meta.dir, 'decide.mjs'), entry, '0', reportsDir], { stdout: 'inherit', stderr: 'inherit' });
