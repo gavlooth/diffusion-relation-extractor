@@ -1,7 +1,7 @@
 {
   "id": "H082-mixed-update-from-warmed-checkpoint-revised",
   "created": "2026-11-25T14:58:35Z",
-  "status": "registered",
+  "status": "survived",
   "pipeline": "dedicated",
   "follows": {
     "entry": "H080-forward-warmup-direct-trace-revised",
@@ -91,5 +91,17 @@
     "status": "approved",
     "notes": "Independent critic, H081 review (.agents/H071-critic-review.md): 'Verdict: REVISE (two required changes; the route and the measurement are sound)', listing R1 and R2 as the required changes; this entry applies exactly those two and the reporting the review asked for (update seconds beside the forward-only 157.5 s as sizing), and nothing else. No run had happened for this entry when it was registered."
   },
-  "decision": null
+  "decision": {
+    "tier_1": {
+      "verdict": "FINISHES",
+      "at": "2026-11-25",
+      "result": "experiments/results/H082-mixed-update-from-warmed-checkpoint-revised.json (commit 918dc8804fb824e07999bea4f0e7a52b499da159)",
+      "consequence": "the update finishes inside the 1,260 s reference without an operational ceiling; the paired training comparison of warmed against unwarmed training may be registered as a later entry",
+      "run_checks": "all five passed: first metrics line next_step 8088; copied model.bpk sha256 18cd78e8c9e272d1607c520b72b42f7054262a5ed06de22a84d80d150829319f; logged options give the 0.5 mix at 8088 (warm-up 8064 + 24); 13 own-trajectory documents; no microbatch_failed, skipped_batch, state_failure or second attempt",
+      "cost": "update 581.5 s (3.69 x the 157.5 s forward-only update, sizing only), process 666.3 s against the 1,260 s reference; own microbatch (16 rows) denoising 536.8 s, the other microbatch (8 rows) 27.9 s; 10 exposure calls (8 and 2), 4.40M exposure operations, widest row 82 slots; peak CUDA committed 79.4 GB",
+      "update": "23 documents (13 own, 10 forward), loss 1675.06, count NLL 68.76 over 18 targets, gradient norm 12168.15 (finite), 582 slots, missing_beyond_capacity 0, capacity exits 0, call-cap exits 0",
+      "own_rows": "13 rows, all ended at their sampled level (none at capacity or the call cap); 2-8 exposure calls per row; the 16-row own microbatch ran 8 exposure calls, against 54 calls without finishing at unwarmed 8064",
+      "overshoot": "row 0 (microbatch 0): 1 fact-target slot, n_hat 59, 82 slots at its end after 8 exposure calls; on the other own rows n_hat at the last call is at or below the fact-target slots (by 0 to 4)"
+    }
+  }
 }
