@@ -626,6 +626,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         let decisions=pre_openings(&pre,&state,&(0..rows).map(|row|OpeningRow{row,level:levels[row],key:docs[row].key,call:calls[row]})
             .collect::<Vec<_>>(),rng_seed)?;
         let laws=pre.missing_count_laws.as_ref().ok_or("pre-opening pass lacks count law")?;
+        let queries=slots.plan.slots_per_row();
         let mut duplicate_slots=Vec::with_capacity(rows);
         let mut covered=Vec::with_capacity(rows);
         let mut count_terms=Vec::with_capacity(rows);
