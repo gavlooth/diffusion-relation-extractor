@@ -853,7 +853,7 @@ impl Extractor {
                                 "n_hat":laws[r].n_hat,"empty_mass":laws[r].empty_mass,"mu":decision.expected_missing,"c_star":decision.tail_cut,
                                 "u":content[r],"decision":format!("{:?}",decision.kind),"newborns":birth.newborn_count,"level":row.level,
                                 "next_level":birth.next_level,"terminal":birth.terminal,"cap_terminal":birth.cap_terminal,
-                                "capacity_reached":trace.capacity_reached}));
+                                "capacity_reached":trace.capacity_reached,"p_zero":trace.probabilities.first()}));
                         }
                         let at_capacity=trace.capacity_reached&&trace.prior_mass_beyond_capacity>0.0;
                         row.capacity_reached|=at_capacity;
