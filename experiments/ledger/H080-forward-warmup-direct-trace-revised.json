@@ -1,7 +1,7 @@
 {
   "id": "H080-forward-warmup-direct-trace-revised",
   "created": "2026-11-25T12:50:00Z",
-  "status": "registered",
+  "status": "survived",
   "pipeline": "dedicated",
   "supersedes": {
     "entry": "H079-forward-warmup-direct-trace",
@@ -78,5 +78,18 @@
     "status": "approved",
     "notes": "Independent critic, H079 review (.agents/H071-critic-review.md): 'Verdict: REVISE (four required changes; the design is sound)', listing R1-R4 as the required changes; this entry applies exactly those four and nothing else. No run had happened for this entry when it was registered."
   },
-  "decision": null
+  "decision": {
+    "tier_1": {
+      "verdict": "SURVIVES",
+      "at": "2026-11-25",
+      "result": "experiments/results/H080-forward-warmup-direct-trace-revised.json (commit f480f1562b30edb892677aa93fa1d1cf60aa0269)",
+      "consequence": "mechanism credited; follow-up mixed-update cost entry allowed",
+      "run_checks": "all four passed: both traces start at next_step 8064; the grafted model.bpk sha256 in trace-warm/convert.log equals warm/final-model.sha256 (18cd78e8c9e272d1607c520b72b42f7054262a5ed06de22a84d80d150829319f); 24 finite updates 8065 to 8088",
+      "relative_gap": "warmed minus same-session 8064 rerun -2.856, 95% interval [-5.673, -1.183] over 10 rows; noise (rerun minus H078) 0, interval [0, 0]: moved down. Mean row gap 0.837 in the rerun and -2.018 warmed; 7 of 10 warmed rows have a negative mean gap, n_hat above their fact-target slots on average (row 0: -14.83)",
+      "clock": "level after the last common call, warmed minus rerun -0.546, 95% interval [-0.655, -0.419] over 10 rows; noise 0, interval [0, 0]: moved down",
+      "noise": "the rerun's per-call trace is identical to H078's recorded trace in all 155 lines",
+      "warmup": "24 updates, 3126.4 s of update time, 3383.6 s for the warm-up process; peak CUDA committed 79.1 GB",
+      "trace_lines": "both traces were killed at 360 s by the time limit; the warmed trace completed 7 exposure calls (55 lines) against 16 (155 lines), because its calls opened more slots (375 against 93 after call 6) and its rows reached their sampled level sooner"
+    }
+  }
 }
