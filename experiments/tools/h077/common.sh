@@ -1,12 +1,15 @@
 #!/bin/bash
-# Shared by the H077-H079 GPU runs on dgx-christos: a fresh conversion of faithful-run-2 step 8064 into
-# OUT/latest with the production options and the given exposure schedule, then one trainer process
-# with the component profile on (opening traces and exposure calls on stderr), both locks held.
+# Shared by the H077-H081 GPU runs on dgx-christos: a fresh conversion of faithful-run-2 step 8064 into
+# OUT/latest (or a copy of a saved bundle) with the production options and the given exposure schedule,
+# then one trainer process with the component profile on (opening traces, exposure calls and component
+# profiles on stderr), both locks held.
 # usage (sourced): h077_run OUT TIMEOUT_SECONDS WARMUP_START WARMUP_UPDATES [STOP_AT_STEP, default 8065]
 # environment: H077_OPTIONS (production options JSON; default slot-born-opbench/train3/options.json),
 #              H077_BIN (directory holding prod_train and convert_bundle built from this commit),
 #              H077_MODEL_FROM (optional bundle directory: its model.bpk replaces the converted one and the
-#              manifest's sha256 for model.bpk is updated, so the run keeps 8064's loader, step and keys).
+#              manifest's sha256 for model.bpk is updated, so the run keeps 8064's loader, step and keys),
+#              H077_BUNDLE_FROM (optional saved bundle directory copied as OUT/latest instead of the
+#              conversion; the source is only read, and the trainer resumes from the copy).
 set -euo pipefail
 R5=/home/christos/dre-scratch/experiments/slot-born-opbench
 SNAPSHOT=/home/christos/dre-scratch/experiments/faithful-run-2/snapshots/8064
@@ -24,7 +27,12 @@ h077_run() {
   exec 9<>/home/christos/dre-scratch/experiments/runner.lock; flock -x 9
   exec 8<>/tmp/dre-gpu.lock; flock -x 8
   cd "$SRC"
-  "$bin/convert_bundle" faithful "$SNAPSHOT" "$out/latest" "$out/options.json" "$SNAPSHOT_MANIFEST" 20261015 > "$out/convert.log" 2>&1
+  if [ -n "${H077_BUNDLE_FROM:-}" ]; then
+    cp -a "$H077_BUNDLE_FROM" "$out/latest"
+    echo "bundle copied from $H077_BUNDLE_FROM; model.bpk sha256 $(sha256sum "$out/latest/model.bpk" | cut -d' ' -f1)" > "$out/convert.log"
+  else
+    "$bin/convert_bundle" faithful "$SNAPSHOT" "$out/latest" "$out/options.json" "$SNAPSHOT_MANIFEST" 20261015 > "$out/convert.log" 2>&1
+  fi
   if [ -n "${H077_MODEL_FROM:-}" ]; then
     cp "$H077_MODEL_FROM/model.bpk" "$out/latest/model.bpk"
     local model_sha
@@ -44,4 +52,5 @@ h077_run() {
     '{exit:$exit,seconds:$seconds,timeout_seconds:$limit,timed_out:($exit==124)}' > "$out/train.json"
   grep '"kind":"opening_trace"' "$out/train.err" > "$out/opening-trace.jsonl" || true
   grep '"kind":"exposure_call"' "$out/train.err" > "$out/exposure-calls.jsonl" || true
+  grep '"kind":"component_profile"' "$out/train.err" > "$out/component-profile.jsonl" || true
 }
