@@ -10,7 +10,7 @@ SRC=$(cd "$(dirname "$0")/../../.." && pwd)
 OUT=$1
 START=$OUT/start-v16
 EVAL=$R5/h095/build/bin/eval_modes
-EVAL_SHA256=EVAL_SHA256_PIN
+EVAL_SHA256=2de805ec739f369a1233e05d08a3dbfc5220cd468e64c26b8f5b948ffae0c964
 case "$OUT" in "$R5"/h095/*) ;; *) echo "OUT must be under $R5/h095" >&2; exit 2;; esac
 [ -d "$START" ] && [ -d "$OUT/final-A" ] && [ -d "$OUT/final-B" ] || { echo "tier 2's converted start or final copies are missing" >&2; exit 2; }
 status() { echo "$(date +%H:%M:%S) $*" >> "$OUT/status.txt"; }

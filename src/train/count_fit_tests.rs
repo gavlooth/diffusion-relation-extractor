@@ -157,6 +157,8 @@ fn count_fit_layers_round_trip_into_a_bundle_copy_that_resumes_cpu() {
         layer.weight = layer.weight.clone().map(|value| value + by);
         if let Some(bias) = layer.bias.take() { layer.bias = Some(bias.map(|value| value - by)); }
     };
+    shift(&mut model.denoiser.count_document, 0.03);
+    shift(&mut model.denoiser.count_slot, 0.04);
     shift(&mut model.denoiser.count_first, 0.01);
     shift(&mut model.denoiser.count_second, 0.02);
     shift(&mut model.denoiser.count_output, 0.3);
