@@ -1,7 +1,7 @@
 {
   "id": "H092-offline-count-residual-fit-resized",
   "created": "2026-11-25T20:23:20Z",
-  "status": "registered",
+  "status": "withdrawn",
   "pipeline": "dedicated",
   "decision_rule": {
     "command": "bun experiments/tools/h092/decide.mjs ENTRY TEST OUT_DIR",
@@ -181,5 +181,15 @@
     "registration_commit": "3fd33336f45e86d604b0b26d46ac0f17e3adce99",
     "reason": "Owner, 2026-11-25: register H091's design and decisions unchanged, re-sized from the measured costs so the whole of tier 2 projects to at most 75 GPU-minutes, cost limit 1.5x that projection; own states written per state so the bin table exists."
   },
-  "decision": null
+  "decision": {
+    "verdict": "WITHDRAWN_BEFORE_RUN",
+    "at": "2026-11-25",
+    "reason": "Superseded by H093 after the critic's review; nothing was run for this entry.",
+    "probe_run": false
+  },
+  "withdrawal": {
+    "reason": "Withdrawn before any run. The critic's H092 review returned 'Verdict: REVISE (one required change; both departures are acceptable)'; the change is registered as H093-offline-count-residual-fit-decidable-guardrail (commit f148419f574f84b81999077783aece10e38d6390). No part of this entry may run.",
+    "superseded_by": "H093-offline-count-residual-fit-decidable-guardrail",
+    "run": false
+  }
 }
