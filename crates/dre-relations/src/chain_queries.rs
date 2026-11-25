@@ -51,29 +51,56 @@ impl ConditionPass {
     }
 
     /// Contract each replacement slot against its original prefix and suffix.
-    /// Other slots' replacements never enter its leave-one-out partition.
+    /// Other slots' replacements never enter its leave-one-out partition, so the plain slots
+    /// are contracted together as rows of one pass (slot-major); program slots one at a time.
     fn replacement_partitions(&self,inputs:ChainInputs)->Vec<f64>{
         use crate::chain_kernels::{add_messages,backward,Layout,renormalise,slot_program,weigh};
         let right=self.right.get_or_init(||backward(&self.inputs,&self.call.intrinsic(),&self.transfer,&self.forward,None).empty_beta);
-        let (d,q,_)=self.call.dims();let layout=Layout::own(d);
-        let masses=(0..q).map(|s|{
-            let g=inputs.gate(s);let gated=self.transfer.gated(g.clone(),self.transfer.normaliser(g));
-            let (entry,scale)=&self.forward.relation_entry[s];
-            let positive=if let Some(program)=&inputs.programs[s] {
-                slot_program(program,entry.clone(),scale.clone(),&gated)
-            }else{
-                let mut p=(entry.clone(),scale.clone());
-                for f in 0..CHAIN_FIELDS {
-                    p=weigh(p.0,p.1,inputs.leaf(s,f));
-                    if f+1<CHAIN_FIELDS {p=renormalise(gated.forward(p.0,&layout),p.1);}
-                }
-                p
-            };
-            let (x,scale)=add_messages(positive,weigh(entry.clone(),scale.clone(),inputs.empty(s)));
-            let (b,bs)=&right[s];
-            safe_log((x*b.clone()).sum_dim(1)).reshape([d])+scale+bs.clone()
-        }).collect();
-        host(Tensor::<1>::stack::<2>(masses,1))
+        let (d,q,_)=self.call.dims();
+        if q==0 {return Vec::new();}
+        let device=self.call.gates.device();
+        let close=|(x,scale):(Tensor<2>,Tensor<1>),b:Tensor<2>,bs:Tensor<1>|{let rows=x.dims()[0];safe_log((x*b).sum_dim(1)).reshape([rows])+scale+bs};
+        let (plain,programs):(Vec<usize>,Vec<usize>)=(0..q).partition(|&s|inputs.programs[s].is_none());
+        let mut masses=Vec::with_capacity(2);
+        if !plain.is_empty() {
+            let n=plain.len();
+            let index=int(plain.iter().map(|&s|s as i32).collect(),[n],&device);
+            let rows=|t:&Tensor<3>|{let width=t.dims()[2];t.clone().select(1,index.clone()).swap_dims(0,1).reshape([n*d,width])};
+            let groups=self.transfer.groups;
+            let gates=inputs.gates.clone().select(1,index.clone()).swap_dims(0,1).reshape([n*d,groups,groups]);
+            let gated=self.transfer.gated(gates.clone(),self.transfer.normaliser(gates));
+            let layout=Layout::own(n*d);
+            let cat=|parts:Vec<Tensor<2>>|Tensor::cat(parts,0);
+            let cat1=|parts:Vec<Tensor<1>>|Tensor::cat(parts,0);
+            let entry=(cat(plain.iter().map(|&s|self.forward.relation_entry[s].0.clone()).collect()),
+                cat1(plain.iter().map(|&s|self.forward.relation_entry[s].1.clone()).collect()));
+            let mut p=entry.clone();
+            for f in 0..CHAIN_FIELDS {
+                p=weigh(p.0,p.1,rows(&inputs.leaves[f]));
+                if f+1<CHAIN_FIELDS {p=renormalise(gated.forward(p.0,&layout),p.1);}
+            }
+            let x=add_messages(p,weigh(entry.0,entry.1,rows(&inputs.empty)));
+            let b=cat(plain.iter().map(|&s|right[s].0.clone()).collect());
+            let bs=cat1(plain.iter().map(|&s|right[s].1.clone()).collect());
+            masses.push(close(x,b,bs).reshape([n,d]));
+        }
+        if !programs.is_empty() {
+            masses.push(Tensor::stack::<2>(programs.iter().map(|&s|{
+                let g=inputs.gate(s);let gated=self.transfer.gated(g.clone(),self.transfer.normaliser(g));
+                let (entry,scale)=&self.forward.relation_entry[s];
+                let program=inputs.programs[s].as_ref().expect("a program slot");
+                let positive=slot_program(program,entry.clone(),scale.clone(),&gated);
+                let x=add_messages(positive,weigh(entry.clone(),scale.clone(),inputs.empty(s)));
+                close(x,right[s].0.clone(),right[s].1.clone())
+            }).collect(),0));
+        }
+        // Rows are the plain slots, then the program slots: back to slot order.
+        let order=plain.iter().chain(&programs).copied().collect::<Vec<_>>();
+        let mut inverse=vec![0;q];
+        for (row,&s) in order.iter().enumerate() {inverse[s]=row as i32;}
+        let masses=Tensor::cat(masses,0);
+        let masses=if order.iter().copied().eq(0..q) {masses} else {masses.select(0,int(inverse,[q],&device))};
+        host(masses.swap_dims(0,1))
     }
 
     fn posterior(&self)->&HostPosterior {
