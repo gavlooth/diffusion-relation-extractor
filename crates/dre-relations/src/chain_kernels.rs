@@ -199,6 +199,18 @@ pub(crate) struct ChainInputs {
     /// Slots whose transfer is not the plain chain (tuple-set constraints, supplied
     /// mention pairs); `None` everywhere for plain evidence.
     pub programs: Vec<Option<SlotProgram>>,
+    /// With `Some`, each document is a stretch of a longer chain: its first slot starts from
+    /// `start` instead of the initial law, and its last slot's output meets `end`.
+    pub boundary: Option<Boundary>,
+}
+
+/// The messages around a stretch of slots: `start` the scaled forward message entering its
+/// first slot after that slot's transfer, `end` the scaled backward message after its last slot
+/// (`[D,S]` with log scales `[D]`).
+#[derive(Debug, Clone)]
+pub(crate) struct Boundary {
+    pub start: (Tensor<2>, Tensor<1>),
+    pub end: (Tensor<2>, Tensor<1>),
 }
 
 /// One leaf of a segment entry: the field leaf of a document's slot as the evidence
@@ -581,7 +593,10 @@ pub(crate) fn forward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &Tr
     let device=inputs.gates.device();
     if slots==0 {return Forward {log_evidence:Tensor::zeros([documents],&device),entry:Vec::new(),alpha:Vec::new(),out:Vec::new(),relation_entry:Vec::new(),positive:Vec::new()};}
     let gated = slot_transfers(inputs, transfer);
-    let (mut x, mut scale) = renormalise(intrinsic.initial(inputs.initial_gates.clone()).exp(), Tensor::zeros([documents],&device));
+    let (mut x, mut scale) = match &inputs.boundary {
+        Some(boundary) => boundary.start.clone(),
+        None => renormalise(intrinsic.initial(inputs.initial_gates.clone()).exp(), Tensor::zeros([documents],&device)),
+    };
     let (mut relation_entry,mut positive)=(Vec::new(),Vec::new());
     let (mut entry, mut alpha, mut out) = (Vec::new(), Vec::new(), Vec::new());
     let layout = Layout::own(documents);
@@ -618,7 +633,11 @@ pub(crate) fn forward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &Tr
         scale=scale.mask_where(padding.reshape([documents]),original.1);
         if keep {out.push((x.clone(),scale.clone()));}
     }
-    Forward { log_evidence:scale+safe_log(x.sum_dim(1).reshape([documents])), entry, alpha, out, relation_entry,positive }
+    let log_evidence = match &inputs.boundary {
+        Some(Boundary { end: (b, s), .. }) => scale + s.clone() + safe_log((x * b.clone()).sum_dim(1).reshape([documents])),
+        None => scale + safe_log(x.sum_dim(1).reshape([documents])),
+    };
+    Forward { log_evidence, entry, alpha, out, relation_entry,positive }
 }
 
 /// Derivatives of log Z (per document) in every input of the recursion, from one
@@ -919,7 +938,10 @@ pub(crate) fn backward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &T
     let mut start = None;
     for slot in (0..slots).rev() {
         let current = gated(slot);
-        let (output_b,output_s)=next.take().unwrap_or_else(||(Tensor::ones([documents,states],&device),Tensor::zeros([documents],&device)));
+        let (output_b,output_s)=next.take().unwrap_or_else(||match &inputs.boundary {
+            Some(boundary)=>boundary.end.clone(),
+            None=>(Tensor::ones([documents,states],&device),Tensor::zeros([documents],&device)),
+        });
         empty_beta.push((output_b.clone(),output_s.clone()));
         if let Some(sweep)=sweep.as_mut() {
             let after=weigh(forward.relation_entry[slot].0.clone(),forward.relation_entry[slot].1.clone(),inputs.empty(slot));

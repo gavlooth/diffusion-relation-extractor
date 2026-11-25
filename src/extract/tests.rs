@@ -143,8 +143,8 @@ fn extraction_speed_per_call_cpu(){
         }
         // The call's shape, live: slots per chain document, program slots (a slot any document
         // reveals an endpoint alias set at, or with supplied mentions or excluded tuples), alias
-        // entries and points, re-masked rows per field, and the held-row copy groups those rows
-        // are swept in (chunks of 2^26/S² copies, padded to a power of two).
+        // entries and points, re-masked rows per field, and the groups all held rows are taken in
+        // as one-slot documents (chunks of 2^26/S² rows, padded to a power of two).
         let states=extractor.config.denoiser.circuit_states;
         CALL_SHAPE.with(|hook|*hook.borrow_mut()=Some(Box::new(move |evidence,remasked|{
             let slots=evidence.iter().map(|evidence|evidence.fields.len()).collect::<Vec<_>>();
@@ -155,10 +155,10 @@ fn extraction_speed_per_call_cpu(){
                 .filter_map(|field|match field {FieldEvidence::EndpointValues(points)=>Some(points.len()),_=>None}).collect::<Vec<_>>();
             let per_field=(0..CHAIN_FIELDS).map(|field|remasked.iter().flatten().filter(|at|at.field==field).count()).collect::<Vec<_>>();
             let cap=((1usize<<26)/(states*states)).max(1);let cap=1<<cap.ilog2();
-            let groups=per_field.iter().map(|&rows|(0..rows).step_by(cap).map(|start|(rows-start).min(cap).next_power_of_two()).collect::<Vec<_>>())
-                .collect::<Vec<_>>();
+            let rows=per_field.iter().sum::<usize>();
+            let groups=(0..rows).step_by(cap).map(|start|(rows-start).min(cap).next_power_of_two()).collect::<Vec<_>>();
             eprintln!("{}",serde_json::json!({"kind":"speed_shape","slots":slots,"program_slots":program,"alias_entries":aliases.len(),
-                "alias_points":aliases.iter().sum::<usize>(),"remasked_per_field":per_field,"copy_groups_per_field":groups}));
+                "alias_points":aliases.iter().sum::<usize>(),"remasked_per_field":per_field,"held_row_groups":groups}));
         })));
         STAND_IN_ENCODER.with(|cell|cell.set(true));
         extractor.device.sync().unwrap();

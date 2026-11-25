@@ -1125,17 +1125,15 @@ fn soft_mask_marginals(step:&TripletStep,evidence:&[ChainEvidence],reference:&Fi
 /// fields; `owners[d]`: its chain positions' owners.
 fn remasked_marginals(step:&TripletStep,evidence:&[ChainEvidence],remasked:&[Vec<FieldRef>],held:&HeldRows,owners:&[Vec<usize>],reference:&FieldReference)
     ->Result<Vec<(usize,dre_relations::chain_circuit::CanonicalFieldMarginals,Vec<usize>)>,String> {
-    let mut output=Vec::new();
-    if remasked.iter().all(Vec::is_empty){return Ok(output);}
-    let call=step.call.untempered();
-    for field in 0..CHAIN_FIELDS {
-        let at=remasked.iter().zip(owners).map(|(fields,owners)|(0..owners.len())
-            .map(|position|fields.iter().any(|at|at.field==field&&at.slot==position)).collect::<Vec<_>>()).collect::<Vec<_>>();
-        if at.iter().flatten().all(|&held|!held){continue;}
-        let held_owners=at.iter().zip(owners).flat_map(|(at,owners)|at.iter().zip(owners).filter(|(at,_)|**at).map(|(_,&owner)|owner)).collect();
-        output.push((field,call.left_out_canonical_marginals(evidence,field,&at,held,reference)?,held_owners));
-    }
-    Ok(output)
+    if remasked.iter().all(Vec::is_empty){return Ok(Vec::new());}
+    let at=remasked.iter().zip(owners).map(|(fields,owners)|(0..owners.len())
+        .map(|position|std::array::from_fn(|field|fields.iter().any(|at|at.field==field&&at.slot==position))).collect::<Vec<[bool;CHAIN_FIELDS]>>())
+        .collect::<Vec<_>>();
+    let laws=step.call.untempered().left_out_canonical_marginals(evidence,&at,held,reference)?;
+    Ok(laws.into_iter().map(|(field,marginals)|{
+        let held_owners=at.iter().zip(owners).flat_map(|(at,owners)|at.iter().zip(owners).filter(|(at,_)|at[field]).map(|(_,&owner)|owner)).collect();
+        (field,marginals,held_owners)
+    }).collect())
 }
 
 /// Per row (its owners): the soft-mask strength λ and the soft mask's entropy of every hidden

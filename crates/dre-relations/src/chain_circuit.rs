@@ -608,7 +608,7 @@ impl ChainCall {
         if slots==0 {
             return ChainInputs {leaves:std::array::from_fn(|_|Tensor::zeros([documents,0,states],&device)),
                 empty:Tensor::zeros([documents,0,states],&device),gates:self.gates.clone(),initial_gates:self.initial_gates.clone(),
-                padded,programs:Vec::new()};
+                padded,programs:Vec::new(),boundary:None};
         }
         let banks = self.banks(condition);
         let leaves = std::array::from_fn(|field| {
@@ -618,7 +618,7 @@ impl ChainCall {
         });
         let programs = crate::chain_partial::slot_programs(self, evidence, &banks, &leaves);
         let empty = self.empty_leaves(evidence, condition, &banks);
-        ChainInputs { leaves, empty, gates:self.gates.clone(), initial_gates:self.initial_gates.clone(), padded, programs }
+        ChainInputs { leaves, empty, gates:self.gates.clone(), initial_gates:self.initial_gates.clone(), padded, programs, boundary:None }
     }
     /// The same call with every tensor detached and off the autodiff backend.
     pub(crate) fn without_autodiff(&self) -> Self {

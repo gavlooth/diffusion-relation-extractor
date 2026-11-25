@@ -13,7 +13,7 @@ use burn::backend::{Backend, DispatchKindConversion, DispatchTensor, backend_ext
 use burn::prelude::*;
 
 use crate::chain_circuit::*;
-use crate::chain_kernels::{Differentiate, DocumentFlows, backward, complement_derivatives, endpoint_event,
+use crate::chain_kernels::{Boundary, Differentiate, DocumentFlows, backward, complement_derivatives, endpoint_event,
     finite_shift, forward, log_product_derivative};
 use crate::plan::float;
 
@@ -108,9 +108,10 @@ struct FieldDerivatives {
 
 impl ChainCall {
     /// log Z of one evidence under its condition per document, with the closed-form
-    /// derivatives in every tensor of the call. On the plain device.
+    /// derivatives in every tensor of the call. On the plain device. With `boundary` each
+    /// document is a stretch of a longer chain between the given messages (`Boundary`).
     fn derivatives(&self, evidence: &[ChainEvidence], condition: &[ChainEvidence], masked: bool, flows: bool,
-        posteriors: bool) -> (Tensor<1>, InputDerivatives) {
+        posteriors: bool, boundary: Option<Boundary>) -> (Tensor<1>, InputDerivatives) {
         let (documents, slots, states) = self.dims();
         let device = self.gates.device();
         if slots == 0 {
@@ -132,7 +133,8 @@ impl ChainCall {
         }
         let intrinsic = self.intrinsic();
         let transfer = self.transfer(&intrinsic);
-        let inputs = self.inputs(evidence, condition);
+        let mut inputs = self.inputs(evidence, condition);
+        inputs.boundary = boundary;
         let pass = forward(&inputs, &intrinsic, &transfer, true);
         let classes = std::array::from_fn(|field| self.potentials[field].dims()[2]);
         let derivatives = backward(&inputs, &intrinsic, &transfer, &pass, Some(Differentiate { flows, classes })).derivatives
@@ -310,8 +312,14 @@ impl ChainCall {
     /// positive tuples only; inactive endpoints belong to the relation's EMPTY mass.
     pub(crate) fn posterior_aliases(&self, evidence: &[ChainEvidence], condition: &[ChainEvidence])
         -> (Tensor<1>, Tensor<3>, [Tensor<4>; 4]) {
+        self.posterior_aliases_between(evidence, condition, None)
+    }
+
+    /// `posterior_aliases` of documents that are stretches of a longer chain between `boundary`.
+    pub(crate) fn posterior_aliases_between(&self, evidence: &[ChainEvidence], condition: &[ChainEvidence], boundary: Option<Boundary>)
+        -> (Tensor<1>, Tensor<3>, [Tensor<4>; 4]) {
         let call = self.conditioned_bytes(condition);
-        let (log_z, d) = call.derivatives(evidence, condition, false, false, true);
+        let (log_z, d) = call.derivatives(evidence, condition, false, false, true, boundary);
         (log_z, d.relation.expect("relation posterior"), d.aliases.expect("alias posteriors"))
     }
 
@@ -400,7 +408,7 @@ impl ChainCall {
         let device = self.gates.device();
         let states = self.dims().2;
         let weights = float(weights.iter().map(|&weight| weight as f32).collect(), [1, weights.len()], &device);
-        let (_, derivatives) = self.conditioned_bytes(condition).derivatives(evidence, condition, false, true, false);
+        let (_, derivatives) = self.conditioned_bytes(condition).derivatives(evidence, condition, false, true, false, None);
         unpack(weights.matmul(derivatives.flows.expect("flows")).reshape([packed_flows(states)]), states)
     }
 
@@ -554,7 +562,7 @@ fn differentiate<B: Backend>(inputs: Vec<FloatTensor<B>>, likelihood: &Likelihoo
         (tensor.reshape([documents, rest]), shape)
     }
     for (t, term) in likelihood.terms.iter().enumerate() {
-        let (log_z, d) = call.derivatives(&term.evidence, &term.condition, likelihood.masked, likelihood.flows, false);
+        let (log_z, d) = call.derivatives(&term.evidence, &term.condition, likelihood.masked, likelihood.flows, false, None);
         value = Some(match value.take() { Some(sum) => sum + log_z.clone() * term.sign, None => log_z * term.sign });
         let mut put = |index: usize, (tensor, shape): (Tensor<2>, Vec<usize>)| add(index, tensor, shape, false, term.sign);
         for field in 0..CHAIN_FIELDS {
