@@ -1,7 +1,7 @@
 {
   "id": "H093-offline-count-residual-fit-decidable-guardrail",
   "created": "2026-11-25T20:34:48Z",
-  "status": "registered",
+  "status": "withdrawn",
   "pipeline": "dedicated",
   "decision_rule": {
     "command": "bun experiments/tools/h093/decide.mjs ENTRY TEST OUT_DIR",
@@ -184,5 +184,15 @@
     "registration_commit": "f585c3de70730512af849e5791058ef047f2b4cd",
     "reason": "The critic's H092 review (section 'H092 review' in .agents/H071-critic-review.md): 'Verdict: REVISE (one required change; both departures are acceptable)'. This entry is H092 with exactly that change: the premature-stop guardrail split at the median hidden-coverage share, and the stopping part's NLL reported by bin. Two owner additions that change nothing decided are recorded: the answer's expected F1 cached per state (reported only) and the extraction lines that print F* and the readout's expected F1."
   },
-  "decision": null
+  "decision": {
+    "verdict": "WITHDRAWN_BEFORE_RUN",
+    "at": "2026-11-25",
+    "reason": "Superseded by H095 after the owner's decision; nothing was run for this entry.",
+    "probe_run": false
+  },
+  "withdrawal": {
+    "reason": "Withdrawn before any run. Owner, 2026-11-25: 'do not compare them this is multi-hour, make the network expressive enought to prune it on it's own'. One entry, H095-count-network-all-state-inputs (commit 31f233755800c7cfb3e00fba90333d5feb4c91ac), registers one count network that reads every state input and prunes unhelpful inputs itself. Its design, sizes, guardrails and Tartu diagnostic are carried into H095; its count network inputs are replaced. No part of this entry may run.",
+    "superseded_by": "H095-count-network-all-state-inputs",
+    "run": false
+  }
 }

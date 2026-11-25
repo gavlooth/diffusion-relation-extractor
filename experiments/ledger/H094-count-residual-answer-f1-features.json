@@ -1,7 +1,7 @@
 {
   "id": "H094-count-residual-answer-f1-features",
   "created": "2026-11-25T20:34:48Z",
-  "status": "registered",
+  "status": "withdrawn",
   "pipeline": "dedicated",
   "decision_rule": {
     "command": "bun experiments/tools/h094/decide.mjs ENTRY TEST OUT_DIR",
@@ -161,5 +161,15 @@
     "status": "pending",
     "notes": "Awaiting an independent critic before any run."
   },
-  "decision": null
+  "decision": {
+    "verdict": "WITHDRAWN_BEFORE_RUN",
+    "at": "2026-11-25",
+    "reason": "Superseded by H095 after the owner's decision; nothing was run for this entry.",
+    "probe_run": false
+  },
+  "withdrawal": {
+    "reason": "Withdrawn before any run. Owner, 2026-11-25: 'do not compare them this is multi-hour, make the network expressive enought to prune it on it's own'. One entry, H095-count-network-all-state-inputs (commit 31f233755800c7cfb3e00fba90333d5feb4c91ac), registers one count network that reads every state input and prunes unhelpful inputs itself. Its nested A/B1/B2 comparison is dropped: H095 has no comparison between network versions. No part of this entry may run.",
+    "superseded_by": "H095-count-network-all-state-inputs",
+    "run": false
+  }
 }
