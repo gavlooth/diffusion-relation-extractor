@@ -212,7 +212,7 @@ fn soft_evidence_strength_gradient_sign_with_the_soft_input_closed_and_open_gpu(
             for (closed, gradient) in [false, true].into_iter().zip(&mut measured) {
                 CLOSED_SOFT_INPUT.with(|cell| cell.set(closed));
                 device.seed(crate::train::production_loop::seed(config.train.sampling_seed, update, index));
-                let objective = objective(&model, &config, single, &plan[0],max_slots,max_calls,update, config.train.sampling_seed, 0, pad, &inventory, &device).unwrap();
+                let objective = objective(&model, &config, single, &plan[0],max_slots,max_calls,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,update, config.train.sampling_seed, 0, pad, &inventory, &device).unwrap();
                 soft[usize::from(closed)] = host(objective.denoising_metrics.clone().inner())[super::DenoisingMetric::SoftMaskedDocuments as usize];
                 *gradient = kappa(&objective);
                 assert!(gradient.iter().all(|value| value.is_finite()), "κ's gradient is finite");
@@ -275,7 +275,7 @@ fn objective_runs_both_branches_on_trusted_and_partial_documents_cpu(){
         let bank=||Tensor::<3>::random([rows,plan.tokens,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
         let encoded=dre_encoder::EncoderOutput{h_early:bank(),h_final:bank(),relays_final:Tensor::zeros([rows,16,4,hidden],&device)};
         let relations=Tensor::<2>::random([labels,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
-        let objective=rollout(&model,&config,&examples,&plan,max_slots,2,0,seed,0,encoded,relations,plan.tokens).unwrap();
+        let objective=rollout(&model,&config,&examples,&plan,max_slots,2,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,seed,0,encoded,relations,plan.tokens).unwrap();
         assert!(host(objective.total.clone().inner())[0].is_finite());
         assert!(objective.gradients.is_some(),"an attached objective has gradients");
         for (total,value) in metrics.iter_mut().zip(host(objective.denoising_metrics.inner())) {*total+=value;}
@@ -333,7 +333,7 @@ fn batched_objective_equals_each_document_alone_cpu(){
         let encoded=dre_encoder::EncoderOutput{h_early:packed(|banks|banks.0.clone()),h_final:packed(|banks|banks.1.clone()),
             relays_final:Tensor::zeros([placement.len(),16,4,hidden],&device)};
         let plan=PlannedMicrobatch{placement,tokens,slots_per_row:max_slots,oversized_document:false};
-        rollout(&model,&config,&examples,&plan,max_slots,max_calls,0,seed,0,encoded,relations.clone(),tokens).unwrap()
+        rollout(&model,&config,&examples,&plan,max_slots,max_calls,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,seed,0,encoded,relations.clone(),tokens).unwrap()
     };
     let together=run(vec![vec![0,1],vec![2],vec![3],vec![4]]);
     let alone=(0..examples.len()).map(|index|run(vec![vec![index]])).collect::<Vec<_>>();
@@ -398,4 +398,70 @@ fn batched_objective_equals_each_document_alone_cpu(){
     let failures=failures.into_inner();
     assert!(failures.is_empty(),"{} mismatches:\n{}",failures.len(),failures.iter().take(60).cloned().collect::<Vec<_>>().join("\n"));
     assert_eq!((documents,targets),(alone_documents,alone_targets));
+}
+
+/// During the warm-up updates no occurrence takes its own trajectory; outside them the choice is
+/// exactly today's draw `< 0.5` for every key. An update at probability 0 runs only forward rows.
+#[test]
+fn warmup_updates_select_no_own_trajectory_then_the_mix_resumes_with_todays_draws_cpu(){
+    use crate::train::production_loop::ProductionOptions;
+    use DenoisingMetric as M;
+    let registered=ProductionOptions::default();
+    let warmup=ProductionOptions{exposure_warmup_start_step:8064,exposure_warmup_updates:24,..ProductionOptions::default()};
+    let seed=20261015u64;
+    for step in [0usize,8063,8064,8087,8088,9000] {
+        let warm=(8064..8088).contains(&step);
+        let mut own=0usize;
+        for key in 0..20_000u64 {
+            let today=indexed_uniform(seed,key,0,0,0,EXPOSURE_PURPOSE)<0.5;
+            assert_eq!(own_trajectory(registered.own_trajectory_probability(step),seed,key),today,"default schedule at {step}");
+            let chosen=own_trajectory(warmup.own_trajectory_probability(step),seed,key);
+            if warm {assert!(!chosen,"warm-up step {step}")} else {assert_eq!(chosen,today,"after the warm-up at {step}")}
+            own+=usize::from(chosen);
+        }
+        if !warm {assert!((9_000..11_000).contains(&own),"{own}");}
+    }
+    let (partial,mut config)=example();
+    config.denoiser.circuit_states=32;config.denoiser.gate_groups=32;
+    let copy=|id:&str,trusted:Option<Vec<[usize;3]>>|{let mut example=partial.clone();example.record.id=id.into();example.trusted_facts=trusted;example};
+    let one=gold_identities(&partial,&config).unwrap();
+    let examples=vec![copy("trusted-a",Some(one.clone())),copy("trusted-b",Some(one)),copy("partial-a",None),copy("partial-b",None)];
+    let device=Device::cpu().autodiff();
+    device.seed(7);
+    let model=config.init(&device).unwrap();
+    let hidden=config.denoiser.hidden;
+    let labels=config.ontology.labels.len();
+    let limits=ProductionOptions::default().packing_limits(&config);
+    let mut metrics=vec![0.0f32;JOINT_METRIC_WIDTH];
+    for plan in triplet_plans(&examples,&limits,1).unwrap() {
+        let rows=plan.placement.len();
+        let bank=||Tensor::<3>::random([rows,plan.tokens,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
+        let encoded=dre_encoder::EncoderOutput{h_early:bank(),h_final:bank(),relays_final:Tensor::zeros([rows,16,4,hidden],&device)};
+        let relations=Tensor::<2>::random([labels,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
+        let objective=rollout(&model,&config,&examples,&plan,1,2,warmup.own_trajectory_probability(8064),8064,seed,0,encoded,relations,plan.tokens).unwrap();
+        for (total,value) in metrics.iter_mut().zip(host(objective.denoising_metrics.inner())) {*total+=value;}
+    }
+    assert_eq!((metrics[M::Documents as usize],metrics[M::OwnDocuments as usize]),(4.0,0.0));
+}
+
+/// The opening trace carries every field the H077 premise check reads.
+#[test]
+fn opening_trace_prints_every_field_cpu(){
+    use dre_relations::slot_born::{OpeningDecision,OpeningKind,SlotBirthPlan};
+    let device=Device::cpu();
+    let law=dre_relations::triplet_head::MissingCountDistribution{row:2,document:0,n_hat:0,empty_mass:2.75,max_slots:8,
+        log_probabilities:Tensor::<1>::from_floats([0.0f32].as_slice(),&device)};
+    let decision=OpeningDecision{expected_missing:27.8,expected_f1:0.8,tail_cut:14,openings:1,next_level:0.96,kind:OpeningKind::Open};
+    let plan=SlotBirthPlan{first_newborn_id:3,newborn_count:1,birth_level:1.0,next_level:0.96,existing_reveal_probability:0.04,
+        kind:OpeningKind::Open,terminal:false,cap_terminal:false};
+    let record=opening_trace_record(8064,2,99,5,3,&law,&decision,0.25,&plan,1.0,2,16);
+    for key in ["kind","step","row","key","call","slots","n_hat","empty_mass","mu","tail_cut","expected_f1","content_change",
+        "branch","newborns","level","next_level","terminal","fact_target_slots","gold_facts"] {
+        assert!(record.get(key).is_some(),"{key}");
+    }
+    assert_eq!((record["kind"].as_str(),record["branch"].as_str()),(Some("opening_trace"),Some("open_scale")));
+    assert_eq!((record["n_hat"].as_u64(),record["newborns"].as_u64(),record["fact_target_slots"].as_u64()),(Some(0),Some(1),Some(2)));
+    assert_eq!(record["empty_mass"].as_f64(),Some(2.75));
+    let tail=OpeningDecision{expected_missing:1.0,kind:OpeningKind::Open,..decision};
+    assert_eq!(opening_trace_record(1,0,0,0,3,&law,&tail,0.0,&plan,0.5,0,1)["branch"].as_str(),Some("open_tail"));
 }

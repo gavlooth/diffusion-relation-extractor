@@ -54,6 +54,11 @@ pub struct ProductionOptions {
     pub max_slots:Option<usize>,
     /// Mandatory operational safety call cap; never a schedule or learned stop.
     pub max_calls:Option<usize>,
+    /// Own-trajectory exposure schedule: each occurrence takes its own trajectory with probability
+    /// `exposure_own_probability` (the registered mix, 0.5), except during the forward-branch-only
+    /// warm-up, the `exposure_warmup_updates` updates from `exposure_warmup_start_step` on, where the
+    /// probability is 0. Recorded with the options, so a resume cannot change it silently.
+    pub exposure_own_probability:f64,pub exposure_warmup_start_step:usize,pub exposure_warmup_updates:usize,
     pub validation_per_shard:usize,pub checked_diagnostics:bool,pub eval_interval:usize,
     pub checkpoint_minutes:f64,pub checkpoint_steps:Option<usize>,pub seed:u64,pub precision:Precision,
     pub learning_rate:f64,pub warmup_steps:usize,pub memory_headroom_bytes:u64,
@@ -70,6 +75,7 @@ impl Default for ProductionOptions {
             tokenizer:PathBuf::from("models/tokenizer/tokenizer.json"),output:PathBuf::from("runs/triplet"),
             checked_training_negatives:None,
             trusted_inventory:None,trusted_inventory_sha256:None,max_slots:None,max_calls:None,
+            exposure_own_probability:REGISTERED_OWN_PROBABILITY,exposure_warmup_start_step:0,exposure_warmup_updates:0,
             steps:10000,train_indefinitely:false,training_tokens:100_000_000,batch_documents:16,batch_tokens:0,accumulation:1,
             workers:4,row_tokens:512,row_slots:256,max_padded_tokens:2048,max_padded_slots:1024,
             slot_chunk:64,validation_per_shard:2,checked_diagnostics:false,
@@ -94,6 +100,11 @@ impl ProductionOptions {
     pub fn call_limit(&self)->Result<usize,String> {
         self.max_calls.filter(|&limit|limit>0).ok_or_else(||"max_calls must be supplied explicitly as a positive operational safety cap".into())
     }
+    /// The own-trajectory probability of update `step`: 0 inside the warm-up, else the mix.
+    pub fn own_trajectory_probability(&self,step:usize)->f64 {
+        let warmup=self.exposure_warmup_start_step..self.exposure_warmup_start_step.saturating_add(self.exposure_warmup_updates);
+        if warmup.contains(&step) {0.0} else {self.exposure_own_probability}
+    }
     pub fn extraction_limits(&self)->Result<crate::extract::ExtractionLimits,String> {
         Ok(crate::extract::ExtractionLimits {max_slots:self.slot_limit()?,max_calls:self.call_limit()?,deadline:None})
     }
@@ -112,6 +123,7 @@ impl ProductionOptions {
         }
         self.slot_limit()?;
         self.call_limit()?;
+        if !(0.0..=1.0).contains(&self.exposure_own_probability) {return Err("exposure_own_probability must be in [0,1]".into());}
         match (&self.trusted_inventory,&self.trusted_inventory_sha256) {
             (Some(path),Some(expected)) if super::checkpoint_bundle::checksum(path).map_err(|error|error.to_string())?==*expected => {},
             (None,None) => {},
@@ -136,6 +148,8 @@ pub(crate) fn seed(base:u64,step:usize,micro:usize)->u64 {
 /// Rates of the parameter groups outside the network's schedule (soft-mask scalars and κ, gate
 /// head), set from the update's step before every optimizer step.
 static GROUP_RATES:[AtomicU64;2]=[AtomicU64::new(0),AtomicU64::new(0)];
+/// The registered own/forward mix of own-trajectory exposure (H070; production_triplet's draw).
+pub(crate) const REGISTERED_OWN_PROBABILITY:f64=0.5;
 const SOFT_MASK_GROUP:usize=0;const GATE_GROUP:usize=1;
 fn set_group_rates(optimizer:&OptimizerConfig,step:usize,total_steps:usize)->[f64;2] {
     let rates=[optimizer.constant_rate_at(optimizer.soft_mask_learning_rate,step,total_steps),
@@ -373,6 +387,12 @@ fn stop_at_evaluation_boundary_saves_without_validation(){
 
 fn same_experiment_options(saved:&Value,options:&ProductionOptions)->Result<bool,String>{
     let mut saved=saved.clone();let mut requested=serde_json::to_value(options).map_err(|error|error.to_string())?;
+    // Options recorded before the exposure schedule existed ran the registered mix without a warm-up.
+    if let Some(object)=saved.as_object_mut(){
+        object.entry("exposure_own_probability").or_insert(json!(REGISTERED_OWN_PROBABILITY));
+        object.entry("exposure_warmup_start_step").or_insert(json!(0));
+        object.entry("exposure_warmup_updates").or_insert(json!(0));
+    }
     // Artifact location, runtime diagnostics and validation cadence do not change model/data/RNG or LR schedule.
     for value in [&mut saved,&mut requested]{
         // The phase may change at a resume (circuit-first, then joint), with a fresh schedule.
@@ -645,7 +665,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                 let _micro_context=profile::phase_scope(Some(micro),None);
                 let micro_phase=profile::phase("microbatch",||device.clone());
                 recovery.enter(&hash,step,physical,&examples);device.seed(seed(state.rng_seed,step,micro));
-                match triplet_objective(&model,&config,&examples,physical,max_slots,max_calls,step,state.rng_seed,0,pad,&relation_inventory,&device){
+                match triplet_objective(&model,&config,&examples,physical,max_slots,max_calls,options.own_trajectory_probability(step),step,state.rng_seed,0,pad,&relation_inventory,&device){
                     Ok(mut objective)=>{
                         write_phase_value(&phase_log,json!({"kind":"microbatch_objective_complete","step":step,"microbatch":micro,
                             "attempt":usize::from(retried)+1,"timing":objective.timing,"denoising_wall_seconds":objective.denoising_wall_seconds,
@@ -870,7 +890,7 @@ pub fn profile_microbatch(options:&ProductionOptions,batch:usize)->Result<Value,
             "optimizer_loaded":false,"optimizer_step":false,"checkpoint_write":false,"validation":false}))?;
         let relation_inventory=model.prepare_relation_inventory(&bundle.tokenizer,&config.ontology.relations,&device)?;
         device.seed(seed(options.seed,0,0));
-        let mut objective=triplet_objective(&model,&config,&examples,&physical,options.slot_limit()?,options.call_limit()?,0,options.seed,0,pad,&relation_inventory,&device)?;
+        let mut objective=triplet_objective(&model,&config,&examples,&physical,options.slot_limit()?,options.call_limit()?,options.own_trajectory_probability(0),0,options.seed,0,pad,&relation_inventory,&device)?;
         let loss=f64::from(host(objective.total.inner())[0]);
         let values=host(objective.denoising_metrics.inner());
         let denoising_values:[f64;JOINT_METRIC_WIDTH]=std::array::from_fn(|index|f64::from(values[index]));
@@ -938,6 +958,32 @@ mod phase_telemetry_tests {
         assert_eq!(options.slot_limit().unwrap(),0);assert_eq!(options.call_limit().unwrap(),7);
         options.validate().unwrap();
         options.max_calls=Some(0);assert!(options.validate().is_err());
+    }
+
+    /// The exposure schedule round-trips through the options and the recorded options a bundle
+    /// resumes from; recordings older than the schedule mean the registered mix without a warm-up,
+    /// and a warm-up cannot be added or changed at a resume.
+    #[test]
+    fn exposure_schedule_round_trips_and_old_recordings_mean_the_registered_mix_cpu() {
+        let registered=ProductionOptions{max_slots:Some(8),max_calls:Some(7),..Default::default()};
+        let warmup=ProductionOptions{exposure_warmup_start_step:8064,exposure_warmup_updates:24,..registered.clone()};
+        let value=serde_json::to_value(&warmup).unwrap();
+        let back:ProductionOptions=serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&back).unwrap(),value);
+        assert!(same_experiment_options(&value,&back).unwrap());
+        assert_eq!((back.own_trajectory_probability(8063),back.own_trajectory_probability(8064)),(0.5,0.0));
+        assert_eq!((back.own_trajectory_probability(8087),back.own_trajectory_probability(8088)),(0.0,0.5));
+        let mut old=serde_json::to_value(&registered).unwrap();
+        for key in ["exposure_own_probability","exposure_warmup_start_step","exposure_warmup_updates"]{old.as_object_mut().unwrap().remove(key);}
+        let parsed:ProductionOptions=serde_json::from_value(old.clone()).unwrap();
+        assert_eq!((parsed.exposure_own_probability,parsed.exposure_warmup_updates),(REGISTERED_OWN_PROBABILITY,0));
+        assert!(same_experiment_options(&old,&registered).unwrap(),"recordings before the schedule ran the registered mix");
+        assert!(!same_experiment_options(&old,&warmup).unwrap(),"a warm-up cannot be added at a resume");
+        assert!(!same_experiment_options(&value,&ProductionOptions{exposure_warmup_updates:12,..warmup.clone()}).unwrap());
+        registered.validate().unwrap();
+        for probability in [-0.1,1.1,f64::NAN] {
+            assert!(ProductionOptions{exposure_own_probability:probability,..registered.clone()}.validate().is_err(),"{probability}");
+        }
     }
 
     #[test]

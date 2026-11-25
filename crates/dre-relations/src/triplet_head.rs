@@ -45,6 +45,8 @@ pub struct MissingCountDistribution {
     pub row:usize,
     pub document:usize,
     pub n_hat:usize,
+    /// Σ P(EMPTY) over the document's slots in the pre-opening pass; n̂ = round(slots - this).
+    pub empty_mass:f64,
     pub max_slots:usize,
     /// `log q(m)` for `m = 0..=max_slots - existing_slots`, truncated only by prior support.
     pub log_probabilities:Tensor<1>,
@@ -292,10 +294,10 @@ impl TripletDenoiser {
                 return Err(format!("document ({},{}) already exceeds its operational slot limit",prior.row,prior.document));
             }
             let chain_index=chain_docs.iter().position(|document|document.row==prior.row&&document.slots==slot_indices);
-            let n_hat=if let (Some(_chain_index),Some(empty_values))=(chain_index,empty_values.as_ref()) {
+            let (n_hat,empty_mass)=if let (Some(_chain_index),Some(empty_values))=(chain_index,empty_values.as_ref()) {
                 let empty_sum=slot_indices.iter().map(|&query|empty_values[prior.row*empty_width+query]).sum::<f32>();
-                ((slot_indices.len() as f32-empty_sum).max(0.0)).round() as usize
-            }else{0};
+                (((slot_indices.len() as f32-empty_sum).max(0.0)).round() as usize,f64::from(empty_sum))
+            }else{(0,0.0)};
             let remaining=prior.max_slots-slot_indices.len();
             let support=prior.total_count_log_masses.len().saturating_sub(n_hat).min(remaining+1);
             if support==0{return Err(format!("count prior for ({},{}) has no mass on legal support",prior.row,prior.document));}
@@ -323,7 +325,7 @@ impl TripletDenoiser {
             let prior_logits=Tensor::<1>::from_floats(prior.total_count_log_masses[n_hat..n_hat+support].iter()
                 .map(|&mass|mass as f32).collect::<Vec<_>>().as_slice(),&device);
             let log_probabilities=log_softmax(prior_logits+residual,0);
-            output.push(MissingCountDistribution {row:prior.row,document:prior.document,n_hat,max_slots:prior.max_slots,log_probabilities});
+            output.push(MissingCountDistribution {row:prior.row,document:prior.document,n_hat,empty_mass,max_slots:prior.max_slots,log_probabilities});
         }
         Ok(output)
     }

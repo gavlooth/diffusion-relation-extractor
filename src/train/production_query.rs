@@ -173,9 +173,9 @@ pub(crate) fn triplet_plans(examples:&[ProductionExample],limits:&MicrobatchLimi
 }
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn triplet_objective(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[ProductionExample],
-    physical:&PlannedMicrobatch,max_slots:usize,max_calls:usize,step:usize,rng_seed:u64,occurrence_offset:usize,pad:u32,
+    physical:&PlannedMicrobatch,max_slots:usize,max_calls:usize,own_probability:f64,step:usize,rng_seed:u64,occurrence_offset:usize,pad:u32,
     relation_inventory:&crate::model::PreparedRelationInventory,device:&Device)->Result<JointObjective,String> {
-    triplet::objective(model,config,examples,physical,max_slots,max_calls,step,rng_seed,occurrence_offset,pad,relation_inventory,device)
+    triplet::objective(model,config,examples,physical,max_slots,max_calls,own_probability,step,rng_seed,occurrence_offset,pad,relation_inventory,device)
 }
 #[cfg(test)]
 pub(crate) mod exp004_tests {

@@ -210,7 +210,7 @@ fn forward_slots(gold:&[GoldTriplet],level:f64,seed:u64,key:u64)->Vec<Survivor>{
 struct TrainingSlots { plan: SlotPlan, slots: SlotTensors, context: SourcePointerContext, domains: RelationDomains, reference: FieldReference }
 
 pub(super) fn objective(model: &RelationExtractor, config: &RelationExtractorConfig,
-    examples: &[ProductionExample], physical: &PlannedMicrobatch, max_slots:usize, max_calls:usize, step: usize, rng_seed: u64,
+    examples: &[ProductionExample], physical: &PlannedMicrobatch, max_slots:usize, max_calls:usize, own_probability:f64, step: usize, rng_seed: u64,
     occurrence_offset: usize, pad: u32, relation_inventory: &crate::model::PreparedRelationInventory,
     device: &Device) -> Result<JointObjective, String> {
     let objective_phase = profile::phase("objective", || device.clone());
@@ -222,7 +222,7 @@ pub(super) fn objective(model: &RelationExtractor, config: &RelationExtractorCon
     let encoded = { let _phase = profile::phase("encoder", || device.clone()); model.encode(&input, &layout) };
     let relations = { let _phase = profile::phase("relation_encoder", || device.clone());
         model.encode_prepared_relations(relation_inventory) };
-    let mut result = rollout(model, config, examples, physical, max_slots, max_calls, step, rng_seed, occurrence_offset, encoded, relations, tokens)?;
+    let mut result = rollout(model, config, examples, physical, max_slots, max_calls, own_probability, step, rng_seed, occurrence_offset, encoded, relations, tokens)?;
     if let Some(timer) = objective_phase { result.timing = timer.finish(); }
     Ok(result)
 }
@@ -376,13 +376,36 @@ struct BatchDocument { index:usize, packed:usize, range:std::ops::Range<usize> }
 /// One document's draws for this occurrence.
 struct Occurrence { key:u64, sampled_level:f64, soft:bool, own:bool, gold:Vec<GoldTriplet>, complete:bool, survivors:Vec<Survivor> }
 
+/// One occurrence's own/forward choice: the registered draw against this update's own-trajectory
+/// probability (0 during a warm-up). At probability 0.5 it is exactly the draw `< 0.5` of the mix.
+pub(super) fn own_trajectory(own_probability:f64,rng_seed:u64,key:u64)->bool {
+    f64::from(indexed_uniform(rng_seed,key,0,0,0,EXPOSURE_PURPOSE))<own_probability
+}
+
+/// One exposure call's opening decision for one row, printed under `DRE_COMPONENT_PROFILE`.
+/// `branch`: `open_scale` opens n̂ + 1 (expected missing above n̂ + 1), `open_tail` opens the cut.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn opening_trace_record(step:usize,row:usize,key:u64,call:usize,slots:usize,law:&dre_relations::triplet_head::MissingCountDistribution,
+    decision:&dre_relations::slot_born::OpeningDecision,content_change:f64,plan:&dre_relations::slot_born::SlotBirthPlan,
+    level:f64,fact_target_slots:usize,gold_facts:usize)->serde_json::Value {
+    use dre_relations::slot_born::OpeningKind;
+    let branch=match decision.kind {
+        OpeningKind::Open if decision.expected_missing>law.n_hat as f64+1.0=>"open_scale",
+        OpeningKind::Open=>"open_tail",OpeningKind::Continue=>"continue",OpeningKind::NaturalStop=>"natural_stop",
+    };
+    serde_json::json!({"kind":"opening_trace","step":step,"row":row,"key":key,"call":call,"slots":slots,"n_hat":law.n_hat,
+        "empty_mass":law.empty_mass,"mu":decision.expected_missing,"tail_cut":decision.tail_cut,"expected_f1":decision.expected_f1,
+        "content_change":content_change,"branch":branch,"newborns":plan.newborn_count,"level":level,"next_level":plan.next_level,
+        "terminal":plan.terminal||plan.cap_terminal,"fact_target_slots":fact_target_slots,"gold_facts":gold_facts})
+}
+
 /// Every document of the microbatch is one row of each head, chain and circuit call (padded to
 /// the longest document): the launches of an update do not grow with its documents. Each row
 /// keeps its own exposure trajectory, slot count, decisions and stop; a row that stopped its
 /// exposure stays unchanged while the others continue.
 #[allow(clippy::too_many_arguments)]
 fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[ProductionExample],
-    physical:&PlannedMicrobatch,max_slots:usize,max_calls:usize,step:usize,rng_seed:u64,occurrence_offset:usize,
+    physical:&PlannedMicrobatch,max_slots:usize,max_calls:usize,own_probability:f64,step:usize,rng_seed:u64,occurrence_offset:usize,
     encoded:dre_encoder::EncoderOutput,relations:Tensor<2>,tokens:usize)->Result<JointObjective,String>{
     use DenoisingMetric as M;
     use rand::{SeedableRng,rngs::StdRng};
@@ -454,7 +477,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             // Midpoints preserve uniform strata but exclude both singular endpoints.
             let sampled_level=f64::from(indexed_uniform(rng_seed,key,0,0,0,TIME_PURPOSE))+0.5/16_777_216.0;
             let soft=f64::from(indexed_uniform(rng_seed,key,0,0,0,SOFT_MASK_PURPOSE))<config.train.soft_mask_probability;
-            let own=indexed_uniform(rng_seed,key,0,0,0,EXPOSURE_PURPOSE)<0.5;
+            let own=own_trajectory(own_probability,rng_seed,key);
             let gold=gold_triplets(example,config,&source,&documents[row])?;
             let survivors=if own{Vec::new()}else{forward_slots(&gold,sampled_level,rng_seed,key)};
             if survivors.len()>max_slots{return Err(format!("forward surviving slots overflow for {}: {} > {max_slots}",example.record.id,survivors.len()));}
@@ -502,6 +525,23 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 let decisions={let _component=dre_core::profile::component("exposure_pre_openings",||device.clone());
                     pre_openings(&pre,&state,&active.iter().map(|&row|OpeningRow{row,level:levels[row],key:docs[row].key,call:calls[row]})
                     .collect::<Vec<_>>(),rng_seed)?};
+                if call_start.is_some() {
+                    // Opening trace (component profile only): n̂, the EMPTY mass over the row's slots, the law's
+                    // mean, cut and content change, the branch and births, and the slots with a fact target.
+                    let laws=pre.missing_count_laws.as_ref().ok_or("pre-opening pass lacks count law")?;
+                    let changes=pre.content_changes(&state)?;
+                    let chain=pre.call.documents();
+                    let evidence=state.to_chain_evidence(chain);
+                    for (&row,decision) in active.iter().zip(&decisions){
+                        let law=laws.get(row).ok_or("trace addresses no count law")?;
+                        let document=chain.iter().position(|document|document.row==row).ok_or("trace addresses no chain document")?;
+                        let fact_targets=matched_aliases(&pre,&evidence,document,&docs[row].gold,&[])?.iter().flatten().count();
+                        let plan=slot_birth_plan(counts[row],levels[row],decision)?;
+                        let change=*changes.get(row).ok_or("trace addresses no content change")?;
+                        eprintln!("{}",opening_trace_record(step,row,docs[row].key,calls[row],counts[row],law,decision,change,&plan,
+                            levels[row],fact_targets,docs[row].gold.len()));
+                    }
+                }
                 let mut births:Vec<Option<SlotBirthPlan>>=vec![None;rows];
                 for (&row,decision) in active.iter().zip(&decisions){
                     let plan=slot_birth_plan(counts[row],levels[row],decision)?;
