@@ -1,0 +1,202 @@
+{
+  "entry": "/home/heefoo/Documents/code/dre-slots-born/experiments/ledger/H096-count-network-bilinear-m-basis.json",
+  "test_index": 0,
+  "tier": 1,
+  "verdict": "SURVIVES",
+  "source_commit": "16bd27d61a63e7e52a95b1f7e3b36421716d2d45",
+  "cargo_exit": 0,
+  "passed": 23,
+  "failed": [],
+  "missing_required": [],
+  "ignored": 1,
+  "tests": [
+    {
+      "name": "extract::live_tests::count_state_features_cost_at_256_slots_cpu",
+      "result": "ok"
+    },
+    {
+      "name": "extract::tests::extraction_count_context_follows_the_trainer_rule_cpu",
+      "result": "ok"
+    },
+    {
+      "name": "train::checkpoint_conversion::tests::v15_bundle_converts_to_the_count_inputs_form_and_resumes",
+      "result": "ok"
+    },
+    {
+      "name": "train::count_fit::tests::count_fit_law_from_written_inputs_equals_the_read_law_cpu",
+      "result": "ok"
+    },
+    {
+      "name": "train::count_fit::tests::count_fit_layers_round_trip_into_a_bundle_copy_that_resumes_cpu",
+      "result": "ok"
+    },
+    {
+      "name": "train::count_fit::tests::count_fit_part_prefixes_and_rollout_calls_cpu",
+      "result": "ok"
+    },
+    {
+      "name": "train::count_fit::tests::count_fit_reads_microbatch_by_microbatch_within_call_caps_cpu",
+      "result": "ok"
+    },
+    {
+      "name": "train::count_fit::tests::count_fit_recovers_a_planted_law_of_a_state_scalar_and_ignores_a_noise_scalar_cpu",
+      "result": "ok"
+    },
+    {
+      "name": "train::count_fit::tests::count_fit_split_is_by_document_pinned_and_refuses_the_cohort_cpu",
+      "result": "ok"
+    },
+    {
+      "name": "train::count_fit::tests::count_fit_state_measures_round_trip_in_state_lines_cpu",
+      "result": "ok"
+    },
+    {
+      "name": "train::count_fit::tests::count_network_at_zero_output_is_the_prior_cpu",
+      "result": "ok"
+    },
+    {
+      "name": "train::production_loop::source_training::triplet::tests::absent_products_are_disjoint_from_gold_and_each_other",
+      "result": "ok"
+    },
+    {
+      "name": "train::production_loop::source_training::triplet::tests::batched_objective_equals_each_document_alone_cpu",
+      "result": "ok"
+    },
+    {
+      "name": "train::production_loop::source_training::triplet::tests::count_reader_reproduces_the_trainer_law_and_target_cpu",
+      "result": "ok"
+    },
+    {
+      "name": "train::production_loop::source_training::triplet::tests::count_target_beyond_capacity_is_counted_and_skipped_cpu",
+      "result": "ok"
+    },
+    {
+      "name": "train::production_loop::source_training::triplet::tests::forward_corruption_deletes_whole_facts_in_nested_lifetime_order_cpu",
+      "result": "ok"
+    },
+    {
+      "name": "train::production_loop::source_training::triplet::tests::objective_runs_both_branches_on_trusted_and_partial_documents_cpu",
+      "result": "ok"
+    },
+    {
+      "name": "train::production_loop::source_training::triplet::tests::opening_trace_prints_every_field_cpu",
+      "result": "ok"
+    },
+    {
+      "name": "train::production_loop::source_training::triplet::tests::own_state_coverage_matches_forward_branch_cpu",
+      "result": "ok"
+    },
+    {
+      "name": "train::production_loop::source_training::triplet::tests::slot_born_trusted_vs_partial_consumer_cpu",
+      "result": "ok"
+    },
+    {
+      "name": "train::production_loop::source_training::triplet::tests::soft_evidence_strength_gradient_sign_with_the_soft_input_closed_and_open_gpu",
+      "result": "ignored"
+    },
+    {
+      "name": "train::production_loop::source_training::triplet::tests::time_and_masks_are_keyed_by_the_document_cpu",
+      "result": "ok"
+    },
+    {
+      "name": "train::production_loop::source_training::triplet::tests::trust_is_an_explicit_distinct_inventory_not_a_source_or_count_cpu",
+      "result": "ok"
+    },
+    {
+      "name": "train::production_loop::source_training::triplet::tests::warmup_updates_select_no_own_trajectory_then_the_mix_resumes_with_todays_draws_cpu",
+      "result": "ok"
+    }
+  ],
+  "planted_law": {
+    "fitted_nll": 1.878466157823801,
+    "informative_gated_weight": 1.0465279306218476,
+    "informative_sensitivity": 0.7219739696085453,
+    "input_groups": {
+      "document_projection_weight_norm": 8.128897970176517,
+      "n_hat_weight_norm": 1.4010600714467938,
+      "scalar_groups": [
+        {
+          "gate": 0.510036438039613,
+          "group": 0,
+          "weight_norm": 2.8712050449773434
+        },
+        {
+          "gate": 0.49902647321200067,
+          "group": 1,
+          "weight_norm": 2.4037114439856597
+        },
+        {
+          "gate": 0.49787871392070093,
+          "group": 2,
+          "weight_norm": 1.425115436251402
+        },
+        {
+          "gate": 0.4993650193713039,
+          "group": 3,
+          "weight_norm": 2.7755166975228955
+        },
+        {
+          "gate": 0.4991400608307884,
+          "group": 4,
+          "weight_norm": 1.9917366038421709
+        },
+        {
+          "gate": 0.4989804986557562,
+          "group": 5,
+          "weight_norm": 3.971595668038955
+        }
+      ],
+      "scalar_rows": [
+        1.4322438918918314,
+        2.0518689500779685,
+        1.4079522918578686,
+        1.3993015444785126,
+        1.4058650729475592,
+        1.3576918981248394,
+        1.425115436251402,
+        1.385163536977218,
+        1.399515564562957,
+        1.3879383051053893,
+        1.378331730689086,
+        1.4327136840660837,
+        1.383599002086419,
+        1.405720722917901,
+        1.4312673374088152,
+        1.4295858007507694,
+        1.3922122470739091,
+        1.386555898836666,
+        1.393204218481357,
+        1.3962899206828219,
+        1.3977996666931218
+      ],
+      "slot_projection_weight_norm": 8.150019905495661
+    },
+    "kind": "planted_law",
+    "noise_gated_weight": 0.7095346405893866,
+    "noise_sensitivity": 0.022833052061498164,
+    "over_planted": 0.1266727804907303,
+    "over_planted_se": 0.02658854246167064,
+    "passes": 12,
+    "planted_nll": 1.7517933773330698,
+    "under_prior": 0.9286895395167587,
+    "under_prior_se": 0.0746525494148604,
+    "zero_residual_nll": 2.807155697340566
+  },
+  "feature_cost": {
+    "checksum": 136523.078125,
+    "kind": "count_feature_cost",
+    "resolved": 128,
+    "seconds_per_state": 1.6667145000000002e-06,
+    "slots": 256
+  },
+  "log_tail": "    train::count_fit::tests::count_fit_law_from_written_inputs_equals_the_read_law_cpu\n    train::count_fit::tests::count_fit_layers_round_trip_into_a_bundle_copy_that_resumes_cpu\n    train::count_fit::tests::count_fit_part_prefixes_and_rollout_calls_cpu\n    train::count_fit::tests::count_fit_reads_microbatch_by_microbatch_within_call_caps_cpu\n    train::count_fit::tests::count_fit_recovers_a_planted_law_of_a_state_scalar_and_ignores_a_noise_scalar_cpu\n    train::count_fit::tests::count_fit_split_is_by_document_pinned_and_refuses_the_cohort_cpu\n    train::count_fit::tests::count_fit_state_measures_round_trip_in_state_lines_cpu\n    train::count_fit::tests::count_network_at_zero_output_is_the_prior_cpu\n    train::production_loop::source_training::triplet::tests::absent_products_are_disjoint_from_gold_and_each_other\n    train::production_loop::source_training::triplet::tests::batched_objective_equals_each_document_alone_cpu\n    train::production_loop::source_training::triplet::tests::count_reader_reproduces_the_trainer_law_and_target_cpu\n    train::production_loop::source_training::triplet::tests::count_target_beyond_capacity_is_counted_and_skipped_cpu\n    train::production_loop::source_training::triplet::tests::forward_corruption_deletes_whole_facts_in_nested_lifetime_order_cpu\n    train::production_loop::source_training::triplet::tests::objective_runs_both_branches_on_trusted_and_partial_documents_cpu\n    train::production_loop::source_training::triplet::tests::opening_trace_prints_every_field_cpu\n    train::production_loop::source_training::triplet::tests::own_state_coverage_matches_forward_branch_cpu\n    train::production_loop::source_training::triplet::tests::slot_born_trusted_vs_partial_consumer_cpu\n    train::production_loop::source_training::triplet::tests::time_and_masks_are_keyed_by_the_document_cpu\n    train::production_loop::source_training::triplet::tests::trust_is_an_explicit_distinct_inventory_not_a_source_or_count_cpu\n    train::production_loop::source_training::triplet::tests::warmup_updates_select_no_own_trajectory_then_the_mix_resumes_with_todays_draws_cpu\n\ntest result: ok. 23 passed; 0 failed; 1 ignored; 0 measured; 188 filtered out; finished in 380.70s\n\ncargo exit 0\n",
+  "runner": "experiments/tools/runner.mjs (DRE_EXPERIMENTS_ROOT=/tmp/dre-runner-h096)",
+  "binaries": {
+    "built_from": "16bd27d61a63e7e52a95b1f7e3b36421716d2d45",
+    "dir": "dgx-christos:/home/christos/dre-scratch/experiments/slot-born-opbench/h096/build/bin",
+    "count_fit": "695a020cdca981ddc7b6b28d8695c8f9b826bd08cb70b089ce26ee6e91bcbe1e",
+    "eval_modes": "19174e6c58998b0d683ee0282116ff31ce6070652652097002f8467af9c3ba57",
+    "convert_bundle": "74cb91927eb98d141f3ac66d4d8833447148df3dfad436c9654bf04ce62848e3",
+    "prod_train": "9d3e02039e9175331dcb65c19cbeb256932eb8adb69468ffbf84b7e3f544f885"
+  }
+}
