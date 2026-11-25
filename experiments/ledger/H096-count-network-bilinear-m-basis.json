@@ -206,6 +206,12 @@
       "at": "2026-11-26",
       "result": "experiments/results/H096-tier1-cpu-tests.json (commit 4c7e7ac35fa895696635526fa9b6c9e8f5fa3906)",
       "summary": "Through the runner, tier1.sh on dgx-christos CPU at source 16bd27d: 23 of 23 required and module tests passed (1 GPU test ignored as marked). Planted law, criterion unchanged from H095: excess over the planted law 0.127 nats (se 0.0266) against 0.1 x 1.055 + 2 x 0.0266 = 0.159 allowed; gain over the prior 0.929 nats (se 0.075) against 3 se; noise scalar sensitivity 0.023 against 0.722 for the informative one, gated weight 0.71 against 1.05; 12 passes. Feature cost 1.67 microseconds per 256-slot state."
+    },
+    "tier_2": {
+      "verdict": "FITS",
+      "at": "2026-11-26",
+      "result": "experiments/results/H096-tier2-offline-fit.json (commit d8f8302ea68341a583d72326a08faecacef90aac)",
+      "summary": "run.sh on dgx-christos at 66 minutes (cost projection after round 1's first own microbatch 53.8 against 115), decided by decide.mjs on the copied run. Fitted minus zero residual on the reporting part, seeds A / B: P(m = 0) at target-0 states 0.188 / 0.181 (95% A [0.153, 0.223], B [0.122, 0.248]; noise bound 0.007); mean count NLL -0.294 / -0.425 (95% A [-0.416, -0.175], B [-0.561, -0.294]; noise bound 0.131); RPS -2.165 / -2.418 (95% A [-2.799, -1.536], B [-3.074, -1.787]; noise bound 0.253); premature-stop guardrail (high minus low hidden-share half) -0.049 / -0.010 (95% A [-0.109, 0.028], B [-0.149, 0.121]; noise bound 0.039), not counted either way. Every target-0 own reporting state had share 1, so the median split is by rank within equal shares."
     }
   }
 }
