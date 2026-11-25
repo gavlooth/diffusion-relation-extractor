@@ -1,0 +1,128 @@
+{
+  "id": "H071-forward-warmup-before-exposure",
+  "created": "2026-11-25T10:07:52Z",
+  "status": "registered",
+  "pipeline": "dedicated",
+  "decision_rule": {
+    "command": "bun experiments/tools/h071/decide.mjs ENTRY TEST CONTROL_REPORT TREATMENT_REPORT",
+    "note": "Verdicts come only from the runner (experiments/tools/runner.mjs) and this decision command over paired per-document reports; no verdict by judgement. The dedicated tools do not exist yet (see operations.tooling). Nothing may run before BOTH (1) the owner's explicit approval of the D6 deviation stated in owner_question and (2) an independent critic review with review.status = approved."
+  },
+  "owner_question": {
+    "status": "pending",
+    "sentence_put_to_owner": "during the warm-up updates, training would no longer show the model the states its own decoding produces; it would not learn to correct its own earlier openings and fills until the warm-up ends",
+    "unchanged": "Corrupted-state training is unchanged: the forward branch still hides gold fields and deletes whole facts at the sampled level exactly as now, with the same targets, weights and count term. Only the selection of own-trajectory documents is turned off during the warm-up updates.",
+    "consequence_if_declined": "This entry is withdrawn; nothing in it runs."
+  },
+  "claim": "GUESS: for the slot-born trainer started from the converted faithful-run-2 step-8064 state, a short block of forward-branch-only updates (no own-trajectory exposure) before own-trajectory exposure starts teaches the circuit to rate represented facts as non-EMPTY and the count residual to fit trusted missing counts, so that when exposure starts its trajectories open slots at the scale of the document's facts and end within an affordable number of calls, instead of crawling one slot per call for more than 54 calls.",
+  "mechanism": "Measured motivation (2026-11-25, commit e7258f7 plus profiling 5e8383b, Spark, production options, 8064 converted into OUTPUT/latest, run slot-born-opbench/train3): the own-trajectory microbatch (16 rows) of the first update ran 54 exposure calls in 1,260 s and had not finished; each still-advancing row gained exactly one slot per call; the widest row reached 66 slots (392 in total) with only 4 program slots and 29 alias entries; the first 47 calls took about 945 s and 9.10M tensor operations (scores 261 s, soft mask 208 s, pre-opening posterior 159 s, draw 138 s, call pass 65 s, dependence 62 s over 16 calls, network passes 32 s). CORRECTION: earlier figures of 687.7 s per update and a 134-slot exposure row came from a randomly initialised model, because the trainer resumed only from OUTPUT/latest and the bundle sat at the output root (fixed to a hard error by 7e7c4ad); they are not evidence for this entry. The forward-branch microbatch time on real 8064 is unmeasured. Reading (inference, opening traces are not logged in training): 8064 rates its new slots EMPTY, so n_hat = round(slots - sum P(EMPTY)) stays 0 (crates/dre-relations/src/triplet_head.rs:292-294); with the zero-initialized count residual (triplet_head.rs:112) the law is the H062 prior conditioned on C >= 0, its mean mu exceeds n_hat + 1, and the registered rule opens n_hat + 1 = 1 slot and sets t' = t*(1 - 1/mu) (crates/dre-relations/src/slot_born.rs:134-140), so the number of exposure calls grows like mu*ln(1/t_sampled). Proposed change, same rule, same objective: for the first W optimizer updates after the 8064 start every document takes the forward branch (own = false); from update W+1 the registered mix applies. The forward branch's attached pass trains clean-joint content likelihood on surviving and EMPTY slots and the count term on trusted pre-opening states from forward corruption; if this raises the circuit's non-EMPTY mass on represented facts, n_hat tracks represented facts, the doubling branch opens n_hat + 1 slots per call and the level falls in few calls. W is a judgement (24 in tier 2), not a derived quantity.",
+  "change": {
+    "code": "src/train/production_triplet.rs:457 `let own=indexed_uniform(rng_seed,key,0,0,0,EXPOSURE_PURPOSE)<0.5;` with constant `EXPOSURE_PURPOSE: usize = 45` (src/train/production_triplet.rs:31). The hard-coded 0.5 becomes a schedule: probability 0 for the first W updates after the recorded start step, then 0.5. EXPOSURE_PURPOSE stays the RNG purpose, so after the warm-up each occurrence's own/forward choice is the same draw as today.",
+    "supersedes_if_adopted": "The hard-coded 0.5 own/forward mix (no other code path). H070 stays immutable; adopting this schedule in H070's paired probe or long run needs a new H070 revision entry that names it.",
+    "unchanged": "Opening rule, transitions, objective, weights, count term, forward corruption, extraction, call and slot caps, optimizer and data order."
+  },
+  "signature": [
+    {"metric": "post_warmup_exposure_calls_per_own_row_frozen_trusted_set", "direction": "down", "min_effect": 0},
+    {"metric": "trusted_preopening_missing_count_rps_minus_zero_residual_prior", "direction": "down", "min_effect": 0},
+    {"metric": "trusted_preopening_abs_n_hat_minus_represented_facts", "direction": "down", "min_effect": 0},
+    {"metric": "own_row_natural_stop_share_within_measurement_cap", "direction": "up", "min_effect": 0}
+  ],
+  "guardrails": [
+    {"metric": "first_readout_f1_frozen_trusted_set", "direction": "not_down", "tolerance": 0},
+    {"metric": "terminal_readout_f1_frozen_trusted_set", "direction": "not_down", "tolerance": 0},
+    {"metric": "growth_free_pair_paired_settled_terminal_f1", "direction": "not_down", "tolerance": 0},
+    {"metric": "forward_branch_clean_joint_nll_per_target_frozen_trusted_set", "direction": "not_up", "tolerance": 0},
+    {"metric": "nonfinite_skipped_or_failed_updates", "direction": "not_up", "tolerance": 0}
+  ],
+  "predicted_sizes": "All GUESSES, written before any result: exposure calls per own row on the frozen set fall from >54 (the measurement cap) to below 3x the document's trusted fact count (median fact count about 16 on Re-DocRED); count RPS against the zero-residual prior falls by any amount whose interval excludes zero; |n_hat - represented facts| falls from about the represented count (n_hat = 0) toward a few slots; natural-stop share rises from 0. The forward-branch clean-joint NLL guardrail may rise slightly because own-trajectory states are absent; any rise beyond measured noise is a guardrail failure. F1 numbers after 24 updates are not expected to move and are guardrails only (README rules 1, 6).",
+  "no_effect": "Decided now. A signature is real only when its paired 95% document-bootstrap interval excludes zero in the predicted direction AND the treatment-minus-control difference exceeds the measured noise: the absolute difference between two repeats of the control measurement on the same frozen set with two registered draw-key sets. Otherwise that signature shows no effect. The tier survives only when the exposure-calls signature is real; the count and n_hat signatures are reported with it. A guardrail fails on a move the wrong way beyond the same noise. Keep or drop by gain against measured cost (README step 5): the gain is the measured fall in exposure calls and seconds per own row; the cost is the W warm-up updates' measured GPU minutes plus any guardrail loss. No self-set absolute threshold decides.",
+  "cohort": {
+    "frozen_trusted_set": "Before any result, freeze 16 held-out documents with an individually trusted complete fact list (Re-DocRED by project convention, strict-audit REDFM/SREDFM evaluation halves), selected by record hash without reading predictions; publish ids, sources and fact counts. The same set, draw keys and measurement cap serve control, treatment and the noise repeat.",
+    "measurement_cap": "Exposure measurement stops at 64 calls per row (a reported measurement ceiling, never a training limit); rows hitting it are counted at 64 and listed."
+  },
+  "contract": {
+    "D1": "Unchanged: only annotation slots change.",
+    "D2": "Unchanged: every unsupplied field stays revisable; supplied fields fixed.",
+    "D3": "Unchanged: full legal soft state as input and soft evidence.",
+    "D4": "Unchanged: corrupted annotation states, detached first pass, the declared corruption-derived objective; unknown partial labels never become EMPTY targets.",
+    "D5": "Unchanged rule: extraction and every own-trajectory exposure after the warm-up use the same adaptive opening/closing/stopping rule; caps stay reported ceilings. During the warm-up no own trajectory runs in training, so no training transition differs from extraction; none runs at all.",
+    "D6": "DEVIATION, owner approval required: D6 asks training to measure exposure to the spare and duplicate slots of the model's own states. For W updates training shows no own-decoded state. The slot-state interface, transitions, matching and supplied-field handling are unchanged.",
+    "D7": "Unchanged: every slot reads the other slots and the document.",
+    "D8": "Unchanged: the normalized circuit decides facts and EMPTY; the count law only sets openings.",
+    "D9": "Unchanged and required: first and terminal readouts on the same documents and fixed targets, reported side by side, with the growth-free pair (paired_settled_terminal) beside paired_first_last.",
+    "D10": "Required: calls, openings, slot-calls, spare slots, memory, seconds and tensor operations per update and per exposure call are reported for every arm."
+  },
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "train_probe",
+      "cost_minutes": 15,
+      "cost_basis": "ASSUMED, bounded by timeout 900 s: data setup about 70 s (measured on 8064); forward microbatch denoising on 8064 unmeasured (36 s for 7 documents on the random-init model, not evidence).",
+      "command": "bun experiments/tools/h071/time-forward-update.mjs ENTRY",
+      "purpose": "Time ONE forward-branch-only optimizer update on real 8064 (converted into OUTPUT/latest; first log line must show next_step 8064, --stop-at-step 8065, timeout 900 s, component profile on). Needs only the switch that disables own-trajectory selection. Report seconds and tensor operations per microbatch and per component, documents and slots per microbatch, loss, count term, gradient norm finiteness, missing_beyond_capacity and peak memory. This is a cost measurement, not a quality verdict.",
+      "no_effect": "No signature: the test survives when one update completes within 900 s with finite loss and gradient norm and next_step 8064 -> 8065; otherwise it fails and tier 2 is not run. Its measured seconds replace tier 2's assumed cost before tier 2 may be scheduled.",
+      "signature": [],
+      "guardrails": [
+        {"metric": "update_seconds_within_900", "direction": "not_up", "tolerance": 0},
+        {"metric": "nonfinite_skipped_or_failed_updates", "direction": "not_up", "tolerance": 0}
+      ]
+    },
+    {
+      "tier": 2,
+      "kind": "train_probe",
+      "cost_minutes": 120,
+      "cost_basis": "ASSUMED until tier 1 measures one update: 24 forward-only updates at an assumed 2-3 min each (48-72 min) plus three frozen-set measurements (control, control noise repeat, treatment) of 16 own rows up to 64 calls at about 20 s per call batch (measured late-call cost on 8064, about 259k operations, 17-36 s): up to about 3 x 21 min. Recomputed from tier 1 before scheduling; if the recomputed cost exceeds this registration, the entry is revised, not run.",
+      "requires_survival": [0],
+      "command": "bun experiments/tools/h071/warmup-probe.mjs ENTRY",
+      "purpose": "Warm-up probe: from the 8064 start run W = 24 forward-branch-only updates (treatment). Control is the unchanged 8064 state with zero updates, because a continuation under the registered 0.5 mix is unaffordable (over 1,260 s per update, unfinished). On the frozen trusted set measure, for both: exposure calls per own row (cap 64), natural-stop share, |n_hat - represented facts| and count RPS against the zero-residual prior at the same pre-opening states and draw keys; first and terminal readouts side by side (D9) and the growth-free pair. Measure the control twice with two registered key sets for the noise estimate. Verdict by runner.mjs and the decision command only.",
+      "signature": [
+        {"metric": "post_warmup_exposure_calls_per_own_row_frozen_trusted_set", "direction": "down", "min_effect": 0},
+        {"metric": "trusted_preopening_missing_count_rps_minus_zero_residual_prior", "direction": "down", "min_effect": 0},
+        {"metric": "trusted_preopening_abs_n_hat_minus_represented_facts", "direction": "down", "min_effect": 0},
+        {"metric": "own_row_natural_stop_share_within_measurement_cap", "direction": "up", "min_effect": 0}
+      ],
+      "guardrails": [
+        {"metric": "first_readout_f1_frozen_trusted_set", "direction": "not_down", "tolerance": 0},
+        {"metric": "terminal_readout_f1_frozen_trusted_set", "direction": "not_down", "tolerance": 0},
+        {"metric": "growth_free_pair_paired_settled_terminal_f1", "direction": "not_down", "tolerance": 0},
+        {"metric": "forward_branch_clean_joint_nll_per_target_frozen_trusted_set", "direction": "not_up", "tolerance": 0},
+        {"metric": "nonfinite_skipped_or_failed_updates", "direction": "not_up", "tolerance": 0}
+      ]
+    },
+    {
+      "tier": 3,
+      "kind": "train_probe",
+      "cost_minutes": 240,
+      "cost_basis": "ASSUMED placeholder; must be re-registered with tier-1/2 measured costs before it can run.",
+      "requires_survival": [0, 1],
+      "command": "bun experiments/tools/h071/continue-after-warmup.mjs ENTRY",
+      "purpose": "Only if tier 2 survives: continue the treatment past the warm-up under the registered 0.5 mix for 8 updates and measure update seconds, exposure calls per own row and the same signature/guardrails at the end, to show whether exposure stays affordable once it starts. Any longer window needs a new entry with its own adaptation window (README rule 6).",
+      "signature": [
+        {"metric": "post_warmup_exposure_calls_per_own_row_frozen_trusted_set", "direction": "down", "min_effect": 0}
+      ],
+      "guardrails": [
+        {"metric": "terminal_readout_f1_frozen_trusted_set", "direction": "not_down", "tolerance": 0},
+        {"metric": "nonfinite_skipped_or_failed_updates", "direction": "not_up", "tolerance": 0}
+      ]
+    }
+  ],
+  "operations": {
+    "tooling": "None of the following exists yet: the trainer switch/schedule for the own-trajectory probability (replacing the 0.5 literal at src/train/production_triplet.rs:457), its recorded identity in options/manifest so resumes cannot mix schedules silently, experiments/tools/h071/{time-forward-update,warmup-probe,continue-after-warmup,decide,freeze-cohort}.mjs, the frozen trusted cohort file, and an exposure measurement mode that runs own trajectories on the frozen set with the 64-call measurement cap and logs n_hat, openings, natural stops and count RPS per call. Building them is outside this registration.",
+    "start_state": "Fresh conversion of the immutable /home/christos/dre-scratch/experiments/faithful-run-2/snapshots/8064 (manifest SHA-256 b49113b133e04d5a4cf0a3edb9d561267da2e01742623265425a586fbf38a906, seed 20261015) into OUTPUT/latest with the unchanged production options; the first log line must show next_step 8064 before any timing is trusted.",
+    "limits": "This registration authorizes no build, GPU use, training or evaluation. No tier runs before the owner approves the D6 deviation and an independent critic (a different model from the author) approves the entry."
+  },
+  "confounders": [
+    "Coverage definitions disagree between the branches: the forward branch counts a fully hidden surviving fact as covered, the own-trajectory branch only a fully revealed exact match. A forward-only warm-up trains the count term only under the forward definition, which may move the count law toward duplicate slots once exposure starts. Known and unresolved (needs the owner or a new entry); reported, not corrected here.",
+    "Control is the unchanged 8064 state, not a continuation under the registered mix, so tier 2 cannot separate forward-only warm-up from any 24 updates of training; only the cost of the registered-mix continuation (unaffordable) motivates this.",
+    "The 8064 checkpoint was trained with a fixed list, source-order positions and a stop circuit; its EMPTY preference on new slots may change with any training at all.",
+    "One seed and one data order; the paired document bootstrap does not cover run-to-run training variation (README rule 2).",
+    "The 64-call measurement cap truncates long trajectories; capped rows bias the calls metric toward the cap in both arms.",
+    "CUDA runs of the same build differ from call 4 on; identical-operation calls varied 17-36 s; seconds are noisier than operation counts.",
+    "Earlier timings of 687.7 s per update and 134-slot rows were a random-init model and must not be cited as evidence.",
+    "Learning-rate schedule position and optimizer moments at step 8064 are inherited; warm-up updates also advance the schedule."
+  ],
+  "review": {
+    "status": "pending",
+    "notes": "Registration only. Awaiting the owner's answer on the D6 deviation and an independent critic review. No implementation, test or experiment has run for this entry."
+  },
+  "decision": null
+}
