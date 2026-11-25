@@ -14,6 +14,8 @@ use crate::plan::{boolean,int};
 pub struct ConditionPass {
     condition: Vec<ChainEvidence>,
     call: ChainCall,
+    /// The call's banks under the condition; `None` without slots.
+    banks: Option<[FieldBank;CHAIN_FIELDS]>,
     inputs: ChainInputs,
     transfer: Transfer,
     forward: Forward,
@@ -49,60 +51,79 @@ fn host<const D: usize>(tensor: Tensor<D>) -> Vec<f64> {
 impl ConditionPass {
     fn new(call:ChainCall,evidence:&[ChainEvidence],condition:&[ChainEvidence])->Self {
         let intrinsic=call.intrinsic();let transfer=call.transfer(&intrinsic);
-        let inputs=call.inputs(evidence,condition);let forward=forward(&inputs,&intrinsic,&transfer,true);
-        Self {call,inputs,transfer,forward,condition:condition.to_vec(),generic_draw:OnceCell::new(),
+        let banks=(call.dims().1>0).then(||call.banks(condition));
+        let inputs=match &banks {Some(banks)=>call.inputs_with(evidence,condition,banks,None),None=>call.inputs(evidence,condition)};
+        let forward=forward(&inputs,&intrinsic,&transfer,true);
+        Self {call,banks,inputs,transfer,forward,condition:condition.to_vec(),generic_draw:OnceCell::new(),
             posterior:OnceCell::new(),right:OnceCell::new()}
     }
 
-    /// Contract each replacement slot against its original prefix and suffix.
-    /// Other slots' replacements never enter its leave-one-out partition, so the slots are
-    /// contracted together as rows of one pass (slot-major), as many per pass as keep the pass's
-    /// gated transitions (rows × S² elements) within `GATED_ELEMENTS`: the plain slots by the
-    /// plain chain, the program slots as one stacked program.
-    fn replacement_partitions(&self,inputs:ChainInputs)->Vec<f64>{
+    /// The inputs of `call` under `evidence` and this pass's condition, where `call` and
+    /// `evidence` differ from this pass's only at `field`: the other fields' banks and leaves are
+    /// this pass's.
+    fn inputs_at(&self,call:&ChainCall,field:usize,evidence:&[ChainEvidence])->ChainInputs {
+        let mut banks=self.banks.clone().expect("a pass with slots");
+        banks[field]=call.bank(&self.condition,field);
+        call.inputs_with(evidence,&self.condition,&banks,Some((&self.inputs,field)))
+    }
+
+    /// Contract each replacement slot of every variant (inputs of one evidence each) against
+    /// this pass's prefix and suffix of that slot; per variant, document d's slot s at d·Q + s.
+    /// Other slots' replacements never enter a slot's leave-one-out partition, so every variant's
+    /// slots are contracted together as rows of one pass (variant- then slot-major), as many per
+    /// pass as keep the pass's gated transitions (rows × S² elements) within `GATED_ELEMENTS`:
+    /// the plain slots by the plain chain, the program slots as one stacked program. One host read.
+    fn replacement_partitions(&self,variants:&[ChainInputs])->Vec<Vec<f64>>{
         use crate::chain_kernels::{add_messages,backward,Layout,renormalise,slot_program,weigh};
-        let right=self.right.get_or_init(||backward(&self.inputs,&self.call.intrinsic(),&self.transfer,&self.forward,None).empty_beta);
         let (d,q,states)=self.call.dims();
-        if q==0 {return Vec::new();}
+        if q==0||variants.is_empty() {return vec![Vec::new();variants.len()];}
+        let right=self.right.get_or_init(||backward(&self.inputs,&self.call.intrinsic(),&self.transfer,&self.forward,None).empty_beta);
         let device=self.call.gates.device();
-        let (plain,programs):(Vec<usize>,Vec<usize>)=(0..q).partition(|&s|inputs.programs[s].is_none());
+        let (plain,programs):(Vec<(usize,usize)>,Vec<(usize,usize)>)=(0..variants.len()).flat_map(|k|(0..q).map(move |s|(k,s)))
+            .partition(|&(k,s)|variants[k].programs[s].is_none());
+        // Every variant's rows `[K·D·Q, ·]`: variant k's document d at slot s is row (k·D + d)·Q + s.
+        let flat=|pick:&dyn Fn(&ChainInputs)->Tensor<3>|{let parts=variants.iter().map(pick).collect::<Vec<_>>();
+            let width=parts[0].dims()[2];Tensor::cat(parts,0).reshape([variants.len()*d*q,width])};
+        let leaves:[Tensor<2>;CHAIN_FIELDS]=std::array::from_fn(|f|flat(&|inputs:&ChainInputs|inputs.leaves[f].clone()));
+        let empty=flat(&|inputs:&ChainInputs|inputs.empty.clone());
+        let groups=self.transfer.groups;
+        let gates=Tensor::cat(variants.iter().map(|inputs|inputs.gates.clone()).collect(),0).reshape([variants.len()*d*q,groups,groups]);
+        // This pass's messages `[Q·D, ·]`: document d at slot s is row s·D + d.
+        let messages=|list:&[(Tensor<2>,Tensor<1>)]|(Tensor::cat(list.iter().map(|m|m.0.clone()).collect(),0),
+            Tensor::cat(list.iter().map(|m|m.1.clone()).collect(),0));
+        let (entries,after)=(messages(&self.forward.relation_entry),messages(right));
         let per_pass=(GATED_ELEMENTS/(d*states*states).max(1)).max(1);
         let chunks=plain.chunks(per_pass).map(|chunk|(chunk,false)).chain(programs.chunks(per_pass).map(|chunk|(chunk,true)));
         let masses=chunks.map(|(chunk,program)|{
             let n=chunk.len();
-            let index=int(chunk.iter().map(|&s|s as i32).collect(),[n],&device);
-            let rows=|t:&Tensor<3>|{let width=t.dims()[2];t.clone().select(1,index.clone()).swap_dims(0,1).reshape([n*d,width])};
-            let groups=self.transfer.groups;
-            let gates=inputs.gates.clone().select(1,index.clone()).swap_dims(0,1).reshape([n*d,groups,groups]);
+            let rows=int(chunk.iter().flat_map(|&(k,s)|(0..d).map(move |document|((k*d+document)*q+s) as i32)).collect(),[n*d],&device);
+            let at=int(chunk.iter().flat_map(|&(_,s)|(0..d).map(move |document|(s*d+document) as i32)).collect(),[n*d],&device);
+            let gates=gates.clone().select(0,rows.clone());
             let gated=self.transfer.gated(gates.clone(),self.transfer.normaliser(gates));
-            let cat=|parts:Vec<Tensor<2>>|Tensor::cat(parts,0);
-            let cat1=|parts:Vec<Tensor<1>>|Tensor::cat(parts,0);
-            let entry=(cat(chunk.iter().map(|&s|self.forward.relation_entry[s].0.clone()).collect()),
-                cat1(chunk.iter().map(|&s|self.forward.relation_entry[s].1.clone()).collect()));
+            let entry=(entries.0.clone().select(0,at.clone()),entries.1.clone().select(0,at.clone()));
             let positive=if program {
-                let stack=SlotProgram::stacked(&chunk.iter().map(|&s|inputs.programs[s].as_ref().expect("a program slot")).collect::<Vec<_>>(),d);
+                let stack=SlotProgram::stacked(&chunk.iter().map(|&(k,s)|variants[k].programs[s].as_ref().expect("a program slot")).collect::<Vec<_>>(),d);
                 slot_program(&stack,entry.0.clone(),entry.1.clone(),&gated)
             } else {
                 let layout=Layout::own(n*d);
                 let mut p=entry.clone();
-                for f in 0..CHAIN_FIELDS {
-                    p=weigh(p.0,p.1,rows(&inputs.leaves[f]));
+                for (f,leaf) in leaves.iter().enumerate() {
+                    p=weigh(p.0,p.1,leaf.clone().select(0,rows.clone()));
                     if f+1<CHAIN_FIELDS {p=renormalise(gated.forward(p.0,&layout),p.1);}
                 }
                 p
             };
-            let (x,scale)=add_messages(positive,weigh(entry.0,entry.1,rows(&inputs.empty)));
-            let b=cat(chunk.iter().map(|&s|right[s].0.clone()).collect());
-            let bs=cat1(chunk.iter().map(|&s|right[s].1.clone()).collect());
-            (safe_log((x*b).sum_dim(1)).reshape([n*d])+scale+bs).reshape([n,d])
+            let (x,scale)=add_messages(positive,weigh(entry.0,entry.1,empty.clone().select(0,rows)));
+            let (b,bs)=(after.0.clone().select(0,at.clone()),after.1.clone().select(0,at));
+            safe_log((x*b).sum_dim(1)).reshape([n*d])+scale+bs
         }).collect::<Vec<_>>();
-        // Rows are the plain slots, then the program slots: back to slot order.
+        // Rows are the plain (variant, slot) pairs, then the program pairs, D documents each:
+        // back to variant, document, slot order.
         let order=plain.iter().chain(&programs).copied().collect::<Vec<_>>();
-        let mut inverse=vec![0;q];
-        for (row,&s) in order.iter().enumerate() {inverse[s]=row as i32;}
-        let masses=Tensor::cat(masses,0);
-        let masses=if order.iter().copied().eq(0..q) {masses} else {masses.select(0,int(inverse,[q],&device))};
-        host(masses.swap_dims(0,1))
+        let mut inverse=vec![0;variants.len()*d*q];
+        for (row,&(k,s)) in order.iter().enumerate() {for document in 0..d {inverse[(k*d+document)*q+s]=(row*d+document) as i32;}}
+        let masses=host(Tensor::cat(masses,0).select(0,int(inverse,[variants.len()*d*q],&device)));
+        masses.chunks(d*q).map(<[f64]>::to_vec).collect()
     }
 
     fn posterior(&self)->&HostPosterior {
@@ -449,14 +470,21 @@ impl ChainCall {
                     confidence[d][s][field]=Some(call.proposal_log_probability(law,d,s,field,&event));
                 }
             }}
-            if !held.held.iter().flatten().any(|flags|flags[field]){continue;}
+        }
+        // Per held field, its held law with the held rows revealed (joint) and hidden (other):
+        // every variant's partitions from one replacement pass.
+        let fields=(0..CHAIN_FIELDS).filter(|&field|held.held.iter().flatten().any(|flags|flags[field])).collect::<Vec<_>>();
+        let variants=fields.iter().flat_map(|&field|{
             let held_call=call.held_field(held,field);
-            let joint=pass.replacement_partitions(held_call.inputs(&pass.condition,&pass.condition));
             let mut rest=pass.condition.clone();
             for (d,doc) in rest.iter_mut().enumerate(){for (s,fields) in doc.fields.iter_mut().enumerate(){
                 if held.held[d][s][field]{fields[field]=FieldEvidence::Hidden;}
             }}
-            let other=pass.replacement_partitions(held_call.inputs(&rest,&pass.condition));
+            [pass.inputs_at(&held_call,field,&pass.condition),pass.inputs_at(&held_call,field,&rest)]
+        }).collect::<Vec<_>>();
+        let masses=pass.replacement_partitions(&variants);
+        for (&field,pair) in fields.iter().zip(masses.chunks(2)) {
+            let (joint,other)=(&pair[0],&pair[1]);
             for (d,doc) in remask.iter_mut().enumerate(){for (s,fields) in doc.iter_mut().enumerate(){
                 if held.held[d][s][field] {let i=d*call.dims().1+s;fields[field]=Some(joint[i]-other[i]);}
             }}
@@ -474,13 +502,18 @@ impl ChainCall {
         }}
         let joint=ConditionPass::new(call.clone(),&all,&base.condition);
         let log_z=host(joint.forward.log_evidence.clone());
-        for field in 0..CHAIN_FIELDS {
-            if !candidates.iter().flatten().any(|at|at.field==field){continue;}
+        // Per candidate field, every candidate of it back at its condition: every variant's
+        // partitions from one replacement pass.
+        let fields=(0..CHAIN_FIELDS).filter(|&field|candidates.iter().flatten().any(|at|at.field==field)).collect::<Vec<_>>();
+        let variants=fields.iter().map(|&field|{
             let mut rest=all.clone();
             for (d,list) in candidates.iter().enumerate(){for at in list.iter().filter(|at|at.field==field){
                 rest[d].fields[at.slot][field]=base.condition[d].fields[at.slot][field].clone();
             }}
-            let denom=joint.replacement_partitions(call.inputs(&rest,&base.condition));
+            joint.inputs_at(call,field,&rest)
+        }).collect::<Vec<_>>();
+        let denominators=joint.replacement_partitions(&variants);
+        for (&field,denom) in fields.iter().zip(&denominators) {
             for (d,list) in candidates.iter().enumerate(){for (i,at) in list.iter().enumerate().filter(|(_,at)|at.field==field){
                 let alone=call.proposal_log_probability(base.posterior(),d,at.slot,field,&all[d].fields[at.slot][field]);
                 result[d][i]=(log_z[d]-denom[d*call.dims().1+at.slot]-alone).abs();

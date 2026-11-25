@@ -417,6 +417,7 @@ pub(crate) fn conjunction(target: &ChainEvidence, condition: &ChainEvidence) -> 
 
 /// One field's leaf ingredients under a condition: log ψ/γ (gradient-masked where
 /// asked), the condition's soft evidence, log π and the Eq. (10) normaliser `[Dd,Qm,S]`.
+#[derive(Clone)]
 pub(crate) struct FieldBank {
     pub empty:Option<usize>,
     pub potential: Tensor<3>,
@@ -527,19 +528,22 @@ impl ChainCall {
 
     /// The Eq. (10) leaf ingredients of every field under a conditioning state.
     pub(crate) fn banks(&self, condition: &[ChainEvidence]) -> [FieldBank; CHAIN_FIELDS] {
+        std::array::from_fn(|field| self.bank(condition, field))
+    }
+
+    /// The Eq. (10) leaf ingredients of one field under a conditioning state.
+    pub(crate) fn bank(&self, condition: &[ChainEvidence], field: usize) -> FieldBank {
         let (documents, slots, _) = self.dims();
-        std::array::from_fn(|field| {
-            let classes = self.potentials[field].dims()[2];
-            let (fixed, _) = self.field_masks(condition, field);
-            let fixed_values = fixed.expand([documents, slots, classes]);
-            let potential = self.potentials[field].clone();
-            let soft = self.virtual_evidence.as_ref().map(|v| v.values[field].clone().mask_fill(fixed_values, 0.0));
-            let table = self.tables[field].clone();
-            FieldBank { empty:(field==RELATION).then_some(self.no_relation), normaliser: log_product(potential.clone(), table.clone()),
-                potential, soft, table,byte_log_probabilities:(field!=RELATION).then(||self.byte_log_probabilities[field-1].clone()),
-                byte_sum:if field==RELATION {None}else{self.byte_sums.as_ref().map(|sums|self.to_chain(sums[field-1].clone()))},
-                byte_temperature:self.temperature }
-        })
+        let classes = self.potentials[field].dims()[2];
+        let (fixed, _) = self.field_masks(condition, field);
+        let fixed_values = fixed.expand([documents, slots, classes]);
+        let potential = self.potentials[field].clone();
+        let soft = self.virtual_evidence.as_ref().map(|v| v.values[field].clone().mask_fill(fixed_values, 0.0));
+        let table = self.tables[field].clone();
+        FieldBank { empty:(field==RELATION).then_some(self.no_relation), normaliser: log_product(potential.clone(), table.clone()),
+            potential, soft, table,byte_log_probabilities:(field!=RELATION).then(||self.byte_log_probabilities[field-1].clone()),
+            byte_sum:if field==RELATION {None}else{self.byte_sums.as_ref().map(|sums|self.to_chain(sums[field-1].clone()))},
+            byte_temperature:self.temperature }
     }
 
     /// Slots past each document's count `[Dd,Qm,1]`.
@@ -597,27 +601,45 @@ impl ChainCall {
     /// state `condition` (evidence ⊇ condition): soft evidence weighs the fields hidden
     /// in the condition.
     pub(crate) fn inputs(&self, evidence: &[ChainEvidence], condition: &[ChainEvidence]) -> ChainInputs {
-        let (documents, slots, states) = self.dims();
+        if self.dims().1==0 {return self.inputs_without_slots(evidence, condition);}
+        self.inputs_with(evidence, condition, &self.banks(condition), None)
+    }
+
+    /// The inputs of a call without slots.
+    fn inputs_without_slots(&self, evidence: &[ChainEvidence], condition: &[ChainEvidence]) -> ChainInputs {
+        let (documents, _, states) = self.dims();
         assert_eq!(evidence.len(), documents, "one evidence per chain document");
         assert_eq!(condition.len(), documents, "one condition per chain document");
+        for evidence in evidence { assert!(evidence.fields.is_empty(), "evidence covers the document slots"); }
         let device = self.gates.device();
+        ChainInputs {leaves:std::array::from_fn(|_|Tensor::zeros([documents,0,states],&device)),
+            empty:Tensor::zeros([documents,0,states],&device),gates:self.gates.clone(),initial_gates:self.initial_gates.clone(),
+            padded:self.padded(),programs:Vec::new(),boundary:None}
+    }
+
+    /// `inputs` from this call's `banks` under `condition`. With `reuse = Some((base, field))`
+    /// every field's leaf but `field`'s is `base`'s: for a call and evidence that differ from
+    /// those of `base` only at `field` (and banks equal but at `field`).
+    pub(crate) fn inputs_with(&self, evidence: &[ChainEvidence], condition: &[ChainEvidence], banks: &[FieldBank; CHAIN_FIELDS],
+        reuse: Option<(&ChainInputs, usize)>) -> ChainInputs {
+        let (documents, slots, states) = self.dims();
+        if slots==0 {return self.inputs_without_slots(evidence, condition);}
+        assert_eq!(evidence.len(), documents, "one evidence per chain document");
+        assert_eq!(condition.len(), documents, "one condition per chain document");
         for (evidence, &count) in evidence.iter().zip(&self.counts) {
             assert_eq!(evidence.fields.len(), count, "evidence covers the document slots");
         }
         let padded = self.padded();
-        if slots==0 {
-            return ChainInputs {leaves:std::array::from_fn(|_|Tensor::zeros([documents,0,states],&device)),
-                empty:Tensor::zeros([documents,0,states],&device),gates:self.gates.clone(),initial_gates:self.initial_gates.clone(),
-                padded,programs:Vec::new(),boundary:None};
-        }
-        let banks = self.banks(condition);
-        let leaves = std::array::from_fn(|field| {
-            let bank = &banks[field];
-            let (event, unit) = self.leaf_event(bank, evidence, field, &padded);
-            (log_product(event, bank.table.clone()) - bank.normaliser.clone()).mask_fill(unit.expand([documents, slots, states]), 0.0)
+        let leaves = std::array::from_fn(|field| match reuse {
+            Some((base, changed)) if changed != field => base.leaves[field].clone(),
+            _ => {
+                let bank = &banks[field];
+                let (event, unit) = self.leaf_event(bank, evidence, field, &padded);
+                (log_product(event, bank.table.clone()) - bank.normaliser.clone()).mask_fill(unit.expand([documents, slots, states]), 0.0)
+            }
         });
-        let programs = crate::chain_partial::slot_programs(self, evidence, &banks, &leaves);
-        let empty = self.empty_leaves(evidence, condition, &banks);
+        let programs = crate::chain_partial::slot_programs(self, evidence, banks, &leaves);
+        let empty = self.empty_leaves(evidence, condition, banks);
         ChainInputs { leaves, empty, gates:self.gates.clone(), initial_gates:self.initial_gates.clone(), padded, programs, boundary:None }
     }
     /// The same call with every tensor detached and off the autodiff backend.

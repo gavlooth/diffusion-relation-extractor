@@ -197,7 +197,7 @@ fn held_rows_of_many_copies_and_mixed_slot_counts_gpu(){many_row_cases(&dre_core
 fn near(actual:&[f32],expected:&[f32],what:&str) {
     assert_eq!(actual.len(),expected.len(),"{what}");
     for (index,(a,e)) in actual.iter().zip(expected).enumerate() {
-        assert!((a-e).abs()<=1e-5*e.abs().max(1.0),"{what}[{index}]: {a} vs {e}");
+        assert!(a==e||(a-e).abs()<=1e-5*e.abs().max(1.0),"{what}[{index}]: {a} vs {e}");
     }
 }
 
@@ -255,18 +255,43 @@ fn alias_set_leaves_and_derivatives_equal_each_entry_alone_cpu(){
     }
 }
 
-/// Every slot's replacement partition (plain slots and program slots with byte aliases, taken
-/// together) equals the whole chain's partition with that one slot's inputs replaced.
-#[test]
-fn replacement_partitions_equal_the_whole_chain_with_one_slot_replaced_cpu(){
+/// The whole chain's log partition per document with slot `s`'s inputs replaced by
+/// `replacement`'s, from a forward sweep over every slot.
+fn whole_chain(pass:&ConditionPass,replacement:&ChainInputs,s:usize)->Vec<f32> {
     use crate::chain_kernels::forward;
-    let call=with_bytes(documents(&[3,2,3],3,4,3,&device()),3);
+    let mut mixed=pass.inputs.clone();
+    let [d,_,states]=mixed.leaves[0].dims();
+    let at=[0..d,s..s+1,0..states];
+    for f in 0..CHAIN_FIELDS {
+        mixed.leaves[f]=mixed.leaves[f].clone().slice_assign(at.clone(),replacement.leaves[f].clone().slice(at.clone()));
+    }
+    mixed.empty=mixed.empty.clone().slice_assign(at.clone(),replacement.empty.clone().slice(at.clone()));
+    mixed.programs[s]=replacement.programs[s].clone();
+    let intrinsic=pass.call.intrinsic();
+    values(forward(&mixed,&intrinsic,&pass.call.transfer(&intrinsic),false).log_evidence)
+}
+
+/// Three documents of 3/2/3 slots with `bytes` bytes per token; endpoint alias sets make slots 0
+/// and 1 program slots, slot 2 is plain.
+fn program_case(bytes:usize)->(ChainCall,Vec<ChainEvidence>) {
+    let call=documents(&[3,2,3],3,4,3,&device());
+    let call=if bytes>1 {with_bytes(call,bytes)} else {call};
+    let byte=bytes-1;
     let mut condition=vec![ChainEvidence::hidden(3),ChainEvidence::hidden(2),ChainEvidence::hidden(3)];
     condition[0].fields[0][RELATION]=FieldEvidence::Values(vec![1]);
-    condition[0].fields[0][1]=FieldEvidence::EndpointValues(vec![point(0,0),point(0,2),point(1,1)]);
+    condition[0].fields[0][1]=FieldEvidence::EndpointValues(vec![point(0,0),point(0,byte),point(1,0)]);
     condition[1].fields[1][RELATION]=FieldEvidence::Values(vec![1]);
-    condition[1].fields[1][3]=FieldEvidence::EndpointValues(vec![point(1,0),point(1,2)]);
+    condition[1].fields[1][3]=FieldEvidence::EndpointValues(vec![point(1,0),point(2,byte)]);
     condition[2].fields[2][2]=FieldEvidence::Values(vec![1]);
+    (call,condition)
+}
+
+/// Every slot's replacement partition of several variants in one pass (plain slots and program
+/// slots with byte aliases, taken together) equals the whole chain's partition with that one
+/// slot's inputs replaced.
+#[test]
+fn replacement_partitions_equal_the_whole_chain_with_one_slot_replaced_cpu(){
+    let (call,condition)=program_case(3);
     let pass=call.condition_pass(&condition);
     // Replacements: more fields revealed (alias sets at slots 0 and 2), and fields hidden.
     let mut revealed=condition.clone();
@@ -277,28 +302,87 @@ fn replacement_partitions_equal_the_whole_chain_with_one_slot_replaced_cpu(){
     let mut hidden=condition.clone();
     hidden[0].fields[0][RELATION]=FieldEvidence::Hidden;
     hidden[1].fields[1][RELATION]=FieldEvidence::Hidden;
-    let (intrinsic,queries)=(pass.call.intrinsic(),3);
-    let transfer=pass.call.transfer(&intrinsic);
-    for other in [revealed,hidden,condition.clone()] {
-        let replacement=pass.call.inputs(&other,&condition);
+    let variants=[revealed,hidden,condition.clone()].map(|other|pass.call.inputs(&other,&condition));
+    for replacement in &variants {
         assert!(replacement.programs.iter().filter(|program|program.is_some()).count()>=2,"program slots taken together");
-        let masses=pass.replacement_partitions(replacement.clone());
-        for s in 0..queries {
-            let mut mixed=pass.inputs.clone();
-            let [d,_,states]=mixed.leaves[0].dims();
-            let at=[0..d,s..s+1,0..states];
-            for f in 0..CHAIN_FIELDS {
-                mixed.leaves[f]=mixed.leaves[f].clone().slice_assign(at.clone(),replacement.leaves[f].clone().slice(at.clone()));
-            }
-            mixed.empty=mixed.empty.clone().slice_assign(at.clone(),replacement.empty.clone().slice(at.clone()));
-            mixed.programs[s]=replacement.programs[s].clone();
-            let z=values(forward(&mixed,&intrinsic,&transfer,false).log_evidence);
+    }
+    let masses=pass.replacement_partitions(&variants);
+    for (variant,(replacement,masses)) in variants.iter().zip(&masses).enumerate() {
+        for s in 0..3 {
+            let z=whole_chain(&pass,replacement,s);
             for (document,_) in call.counts.iter().enumerate().filter(|&(_,&count)|s<count) {
-                let actual=masses[document*queries+s] as f32;
-                near(&[actual],&[z[document]],&format!("slot {s} of document {document}"));
+                near(&[masses[document*3+s] as f32],&[z[document]],&format!("variant {variant}, slot {s} of document {document}"));
             }
         }
     }
+}
+
+/// Inputs rebuilt only at the changed field (a held law, rows hidden or revealed there) equal
+/// the inputs built whole: leaves, EMPTY leaves, and the whole chain's partition.
+#[test]
+fn inputs_rebuilt_at_one_field_equal_inputs_built_whole_cpu(){
+    use crate::chain_kernels::forward;
+    for (bytes,fields) in [(3,vec![RELATION]),(1,(0..CHAIN_FIELDS).collect())] {
+        let (call,condition)=program_case(bytes);
+        let pass=call.condition_pass(&condition);
+        let held=held_rows(&pass.call);
+        let intrinsic=pass.call.intrinsic();let transfer=pass.call.transfer(&intrinsic);
+        for field in fields {
+            let held_call=pass.call.held_field(&held,field);
+            let mut hidden=condition.clone();hidden[0].fields[0][field]=FieldEvidence::Hidden;hidden[1].fields[1][field]=FieldEvidence::Hidden;
+            let mut revealed=condition.clone();
+            revealed[2].fields[1][field]=if field==RELATION {FieldEvidence::Values(vec![2])} else {FieldEvidence::EndpointValues(vec![point(1,0)])};
+            for (variant,evidence) in [condition.clone(),hidden,revealed].iter().enumerate() {
+                let at=pass.inputs_at(&held_call,field,evidence);
+                let whole=held_call.inputs(evidence,&condition);
+                let what=|part:&str|format!("{part}, field {field}, variant {variant}, {bytes} bytes");
+                for f in 0..CHAIN_FIELDS {near(&values(at.leaves[f].clone()),&values(whole.leaves[f].clone()),&what(&format!("leaf {f}")));}
+                near(&values(at.empty.clone()),&values(whole.empty.clone()),&what("EMPTY leaf"));
+                near(&values(forward(&at,&intrinsic,&transfer,false).log_evidence),&values(forward(&whole,&intrinsic,&transfer,false).log_evidence),
+                    &what("partition"));
+            }
+        }
+    }
+}
+
+/// Scores' re-mask terms and dependence equal their definitions from whole inputs and the whole
+/// chain with one slot replaced.
+#[test]
+fn scores_and_dependence_equal_whole_chain_references_cpu(){
+    let (call,condition)=program_case(1);
+    let pass=call.condition_pass(&condition);
+    let sample=call.sample(&pass,&ChainUniforms::from_seed(3,call.documents()));
+    let mut held=held_rows(&pass.call);
+    for (d,s,f) in [(0,0,RELATION),(0,0,1),(1,1,3),(1,1,RELATION),(2,2,2),(2,0,4)] {held.held[d][s][f]=true;}
+    let scores=call.scores(&pass,&sample,&held);
+    for field in 0..CHAIN_FIELDS {
+        if !held.held.iter().flatten().any(|flags|flags[field]) {continue;}
+        let held_call=pass.call.held_field(&held,field);
+        let mut rest=condition.clone();
+        for (d,doc) in rest.iter_mut().enumerate() {for (s,fields) in doc.fields.iter_mut().enumerate() {if held.held[d][s][field] {fields[field]=FieldEvidence::Hidden;}}}
+        let (joint,other)=(held_call.inputs(&condition,&condition),held_call.inputs(&rest,&condition));
+        for (d,count) in call.counts.iter().enumerate() {for s in 0..*count {
+            if !held.held[d][s][field] {continue;}
+            let expected=whole_chain(&pass,&joint,s)[d]-whole_chain(&pass,&other,s)[d];
+            near(&[scores.remask[d][s][field].unwrap() as f32],&[expected],&format!("re-mask ({d},{s}) field {field}"));
+        }}
+    }
+    let candidates=vec![vec![FieldRef{slot:0,field:2},FieldRef{slot:2,field:RELATION},FieldRef{slot:1,field:1}],
+        vec![FieldRef{slot:0,field:RELATION},FieldRef{slot:0,field:4}],vec![FieldRef{slot:1,field:2},FieldRef{slot:2,field:3}]];
+    let dependence=call.dependence(&pass,&sample,&candidates);
+    let mut all=condition.clone();
+    for (d,list) in candidates.iter().enumerate() {for at in list {all[d].fields[at.slot][at.field]=pass.call.proposal_event(d,at.slot,at.field,&sample.documents[d]);}}
+    let joint=ConditionPass::new(pass.call.clone(),&all,&condition);
+    let log_z=values(joint.forward.log_evidence.clone());
+    for (d,list) in candidates.iter().enumerate() {for (i,at) in list.iter().enumerate() {
+        let mut rest=all.clone();
+        for (e,others) in candidates.iter().enumerate() {for other in others.iter().filter(|other|other.field==at.field) {
+            rest[e].fields[other.slot][at.field]=condition[e].fields[other.slot][at.field].clone();
+        }}
+        let denominator=whole_chain(&joint,&pass.call.inputs(&rest,&condition),at.slot)[d];
+        let alone=pass.call.proposal_log_probability(pass.posterior(),d,at.slot,at.field,&all[d].fields[at.slot][at.field]) as f32;
+        near(&[dependence[d][i] as f32],&[(log_z[d]-denominator-alone).abs()],&format!("dependence of ({d},{},{})",at.slot,at.field));
+    }}
 }
 
 /// Seconds and tensor operations of single chain primitives at the production circuit size
@@ -353,7 +437,7 @@ fn single_operation_timings_gpu(){
         let pass=call.condition_pass(&condition);
         let sample=call.sample(&pass,&ChainUniforms::from_seed(3,call.documents()));
         let per_pass=(GATED_ELEMENTS/(d*s2)).max(1).min(q);
-        bench("replacement_partitions_all_slots",d,q,per_pass*d*s2,&mut ||{let _=pass.replacement_partitions(call.inputs(&condition,&condition));});
+        bench("replacement_partitions_all_slots",d,q,per_pass*d*s2,&mut ||{let _=pass.replacement_partitions(&[call.inputs(&condition,&condition)]);});
         let mut held_flags=vec![vec![[false;CHAIN_FIELDS];q];d];
         for document in &mut held_flags {for flags in document.iter_mut() {flags[RELATION]=true;}}
         let shift=|tensor:&Tensor<3>|tensor.clone()*0.7+0.2;
