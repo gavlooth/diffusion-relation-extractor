@@ -665,7 +665,7 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
                 let _micro_context=profile::phase_scope(Some(micro),None);
                 let micro_phase=profile::phase("microbatch",||device.clone());
                 recovery.enter(&hash,step,physical,&examples);device.seed(seed(state.rng_seed,step,micro));
-                match triplet_objective(&model,&config,&examples,physical,max_slots,max_calls,options.own_trajectory_probability(step),step,state.rng_seed,0,pad,&relation_inventory,&device){
+                match triplet_objective(&model,&config,&examples,physical,max_slots,max_calls,options.own_trajectory_probability(step),step,state.rng_seed,0,pad,&relation_inventory,&device,false){
                     Ok(mut objective)=>{
                         write_phase_value(&phase_log,json!({"kind":"microbatch_objective_complete","step":step,"microbatch":micro,
                             "attempt":usize::from(retried)+1,"timing":objective.timing,"denoising_wall_seconds":objective.denoising_wall_seconds,
@@ -890,7 +890,7 @@ pub fn profile_microbatch(options:&ProductionOptions,batch:usize)->Result<Value,
             "optimizer_loaded":false,"optimizer_step":false,"checkpoint_write":false,"validation":false}))?;
         let relation_inventory=model.prepare_relation_inventory(&bundle.tokenizer,&config.ontology.relations,&device)?;
         device.seed(seed(options.seed,0,0));
-        let mut objective=triplet_objective(&model,&config,&examples,&physical,options.slot_limit()?,options.call_limit()?,options.own_trajectory_probability(0),0,options.seed,0,pad,&relation_inventory,&device)?;
+        let mut objective=triplet_objective(&model,&config,&examples,&physical,options.slot_limit()?,options.call_limit()?,options.own_trajectory_probability(0),0,options.seed,0,pad,&relation_inventory,&device,false)?;
         let loss=f64::from(host(objective.total.inner())[0]);
         let values=host(objective.denoising_metrics.inner());
         let denoising_values:[f64;JOINT_METRIC_WIDTH]=std::array::from_fn(|index|f64::from(values[index]));
@@ -924,7 +924,7 @@ pub fn profile_microbatch(options:&ProductionOptions,batch:usize)->Result<Value,
 
 #[path="production_query.rs"]
 mod source_training;
-pub(crate) use source_training::{gold_likelihood,triplet_objective,triplet_plans};
+pub(crate) use source_training::{CountState,gold_likelihood,triplet_objective,triplet_plans};
 #[cfg(test)]
 pub(crate) use source_training::exp004_tests;
 use source_training::{JOINT_METRIC_WIDTH,denoising_report,

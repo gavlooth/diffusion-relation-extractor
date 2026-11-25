@@ -854,8 +854,9 @@ impl Extractor {
                                 "u":content[r],"decision":format!("{:?}",decision.kind),"newborns":birth.newborn_count,"level":row.level,
                                 "next_level":birth.next_level,"terminal":birth.terminal,"cap_terminal":birth.cap_terminal,
                                 "capacity_reached":trace.capacity_reached,"p_zero":trace.probabilities.first(),
-                                // H089 R3: a row that stops opening lists its fully revealed facts.
-                                "represented":(decision.tail_cut==0).then_some(&trace.represented_facts)}));
+                                // Every decision lists the row's fully revealed facts: a stop's lost facts
+                                // are read against the unfitted rerun's same row (H089 R3, H091 tier 3).
+                                "represented":&trace.represented_facts}));
                         }
                         let at_capacity=trace.capacity_reached&&trace.prior_mass_beyond_capacity>0.0;
                         row.capacity_reached|=at_capacity;

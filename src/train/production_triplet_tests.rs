@@ -258,7 +258,7 @@ fn soft_evidence_strength_gradient_sign_with_the_soft_input_closed_and_open_gpu(
             for (closed, gradient) in [false, true].into_iter().zip(&mut measured) {
                 CLOSED_SOFT_INPUT.with(|cell| cell.set(closed));
                 device.seed(crate::train::production_loop::seed(config.train.sampling_seed, update, index));
-                let objective = objective(&model, &config, single, &plan[0],max_slots,max_calls,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,update, config.train.sampling_seed, 0, pad, &inventory, &device).unwrap();
+                let objective = objective(&model, &config, single, &plan[0],max_slots,max_calls,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,update, config.train.sampling_seed, 0, pad, &inventory, &device, false).unwrap();
                 soft[usize::from(closed)] = host(objective.denoising_metrics.clone().inner())[super::DenoisingMetric::SoftMaskedDocuments as usize];
                 *gradient = kappa(&objective);
                 assert!(gradient.iter().all(|value| value.is_finite()), "κ's gradient is finite");
@@ -321,7 +321,7 @@ fn objective_runs_both_branches_on_trusted_and_partial_documents_cpu(){
         let bank=||Tensor::<3>::random([rows,plan.tokens,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
         let encoded=dre_encoder::EncoderOutput{h_early:bank(),h_final:bank(),relays_final:Tensor::zeros([rows,16,4,hidden],&device)};
         let relations=Tensor::<2>::random([labels,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
-        let objective=rollout(&model,&config,&examples,&plan,max_slots,2,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,seed,0,encoded,relations,plan.tokens).unwrap();
+        let objective=rollout(&model,&config,&examples,&plan,max_slots,2,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,seed,0,encoded,relations,plan.tokens,false).unwrap();
         assert!(host(objective.total.clone().inner())[0].is_finite());
         assert!(objective.gradients.is_some(),"an attached objective has gradients");
         for (total,value) in metrics.iter_mut().zip(host(objective.denoising_metrics.inner())) {*total+=value;}
@@ -379,7 +379,7 @@ fn batched_objective_equals_each_document_alone_cpu(){
         let encoded=dre_encoder::EncoderOutput{h_early:packed(|banks|banks.0.clone()),h_final:packed(|banks|banks.1.clone()),
             relays_final:Tensor::zeros([placement.len(),16,4,hidden],&device)};
         let plan=PlannedMicrobatch{placement,tokens,slots_per_row:max_slots,oversized_document:false};
-        rollout(&model,&config,&examples,&plan,max_slots,max_calls,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,seed,0,encoded,relations.clone(),tokens).unwrap()
+        rollout(&model,&config,&examples,&plan,max_slots,max_calls,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,seed,0,encoded,relations.clone(),tokens,false).unwrap()
     };
     let together=run(vec![vec![0,1],vec![2],vec![3],vec![4]]);
     let alone=(0..examples.len()).map(|index|run(vec![vec![index]])).collect::<Vec<_>>();
@@ -484,7 +484,7 @@ fn warmup_updates_select_no_own_trajectory_then_the_mix_resumes_with_todays_draw
         let bank=||Tensor::<3>::random([rows,plan.tokens,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
         let encoded=dre_encoder::EncoderOutput{h_early:bank(),h_final:bank(),relays_final:Tensor::zeros([rows,16,4,hidden],&device)};
         let relations=Tensor::<2>::random([labels,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
-        let objective=rollout(&model,&config,&examples,&plan,1,2,warmup.own_trajectory_probability(8064),8064,seed,0,encoded,relations,plan.tokens).unwrap();
+        let objective=rollout(&model,&config,&examples,&plan,1,2,warmup.own_trajectory_probability(8064),8064,seed,0,encoded,relations,plan.tokens,false).unwrap();
         for (total,value) in metrics.iter_mut().zip(host(objective.denoising_metrics.inner())) {*total+=value;}
     }
     assert_eq!((metrics[M::Documents as usize],metrics[M::OwnDocuments as usize]),(4.0,0.0));
@@ -515,4 +515,68 @@ fn opening_trace_prints_every_field_cpu(){
     assert_eq!(record["empty_mass"].as_f64(),Some(2.75));
     let tail=OpeningDecision{expected_missing:1.0,kind:OpeningKind::Open,..decision};
     assert_eq!(opening_trace_record(1,0,0,0,3,&law,&tail,0.0,&plan,0.5,0,1,&tail,&plan)["branch"].as_str(),Some("open_tail"));
+}
+
+/// H091 tier 1 (a): the count reader records every pre-opening state once, its inputs and target
+/// reproduce the trainer's own count law and count target, and reading changes nothing the
+/// objective computes. Five documents through both branches, trusted and partial, own exposure up
+/// to three calls; the same seeds and banks with and without the reader.
+#[test]
+fn count_reader_reproduces_the_trainer_law_and_target_cpu(){
+    use DenoisingMetric as M;
+    let (partial,mut config)=example();
+    config.denoiser.circuit_states=32;config.denoiser.gate_groups=32;
+    config.guidance.dependence_threshold=1e3;
+    let copy=|id:&str,trusted:Option<Vec<[usize;3]>>|{let mut example=partial.clone();example.record.id=id.into();example.trusted_facts=trusted;example};
+    let one=gold_identities(&partial,&config).unwrap();
+    let two=vec![one[0],[2,one[0][1],one[0][2]]];
+    let examples=vec![copy("trusted-own",Some(one.clone())),copy("trusted-forward",Some(one)),
+        copy("partial-own",None),copy("partial-forward",None),copy("trusted-two-own",Some(two))];
+    let wanted=[true,false,true,false,true];
+    let own=|seed:u64,index:usize|indexed_uniform(seed,source_key(&examples[index],0,index,seed),0,0,0,EXPOSURE_PURPOSE)<0.5;
+    let seed=(0..100_000u64).find(|&seed|wanted.iter().enumerate().all(|(index,&branch)|own(seed,index)==branch)).unwrap();
+    let device=Device::cpu().autodiff();
+    device.seed(7);
+    let model=config.init(&device).unwrap();
+    let hidden=config.denoiser.hidden;
+    let labels=config.ontology.labels.len();
+    let relations=Tensor::<2>::random([labels,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
+    let tokens=examples.iter().map(|example|example.tokenized.len()).max().unwrap();
+    let bank=||Tensor::<3>::random([examples.len(),tokens,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
+    let (early,last)=(bank(),bank());
+    let (max_slots,max_calls)=(3,3);
+    let run=|read:bool|{
+        device.seed(19);
+        let encoded=dre_encoder::EncoderOutput{h_early:early.clone(),h_final:last.clone(),relays_final:Tensor::zeros([examples.len(),16,4,hidden],&device)};
+        let plan=PlannedMicrobatch{placement:(0..examples.len()).map(|index|vec![index]).collect(),tokens,slots_per_row:max_slots,oversized_document:false};
+        rollout(&model,&config,&examples,&plan,max_slots,max_calls,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,seed,0,
+            encoded,relations.clone(),tokens,read).unwrap()
+    };
+    let (plain,read)=(run(false),run(true));
+    assert!(plain.count_states.is_empty());
+    let (metrics,read_metrics)=(host(plain.denoising_metrics.clone().inner()),host(read.denoising_metrics.clone().inner()));
+    // The linker's dropout draws from the device's random stream (as in the batched test above); the
+    // objective metric is the total without it.
+    for index in (0..JOINT_METRIC_WIDTH).filter(|&index|index!=M::LinkerLoss as usize) {
+        assert_eq!(metrics[index],read_metrics[index],"reading changes metric {index}");
+    }
+    let states=&read.count_states;
+    for (index,example) in examples.iter().enumerate() {
+        let mine=states.iter().filter(|state|state.example==index).collect::<Vec<_>>();
+        let calls=mine.iter().map(|state|state.call).collect::<Vec<_>>();
+        assert!(!mine.is_empty(),"{}: no state",example.record.id);
+        assert!(mine.iter().all(|state|state.own==wanted[index]),"{}: branch",example.record.id);
+        assert_eq!(calls,(0..calls.len()).collect::<Vec<_>>(),"{}: every call once, in order",example.record.id);
+        if !wanted[index] {assert_eq!(calls.len(),1,"a forward document has its one state");}
+        if example.trusted_facts.is_none() {assert!(mine.iter().all(|state|state.target.is_none()&&!state.beyond_capacity),"partial documents have no target");}
+    }
+    // The final pass of every document: its recorded law and target are the trainer's count term.
+    let finals=(0..examples.len()).map(|index|states.iter().filter(|state|state.example==index).max_by_key(|state|state.call).unwrap()).collect::<Vec<_>>();
+    let laws=crate::train::count_fit::state_laws(&model,&finals,&device);
+    let scored=finals.iter().zip(&laws).filter_map(|(state,law)|state.target.map(|target|(target,-law[target]))).collect::<Vec<_>>();
+    assert_eq!(scored.len() as f32,metrics[M::CountTargets as usize]);
+    assert_eq!(scored.iter().map(|(target,_)|*target).sum::<usize>() as f32,metrics[M::MissingTargets as usize]);
+    assert_eq!(finals.iter().filter(|state|state.beyond_capacity).count() as f32,metrics[M::CountOverflows as usize]);
+    let nll=scored.iter().map(|(_,nll)|*nll).sum::<f64>();
+    assert!((nll-f64::from(metrics[M::CountNll as usize])).abs()<1e-4*nll.abs().max(1.0),"recorded law {nll} against the trainer's {}",metrics[M::CountNll as usize]);
 }

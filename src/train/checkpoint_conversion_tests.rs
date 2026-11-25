@@ -62,14 +62,14 @@ fn native_resume(step:usize)->Value {
     state["recorded_options"]["max_slots"]=json!(512);state["recorded_options"]["max_calls"]=json!(320);
     state
 }
-fn fixture_config()->(TokenizerFiles,RelationExtractorConfig) {
+pub(crate) fn fixture_config()->(TokenizerFiles,RelationExtractorConfig) {
     let (tokenizer,loaded)=TokenizerFiles::read(&super::super::production_gradient::fixture_tokenizer_config()).unwrap();
     let config=RelationExtractorConfig::for_tokenizer(crate::config::TextConfig::new(
         tokenizer.model_file_name(),loaded.model_sha256_hex(),loaded.vocab_size()),crate::config::OntologyConfig::synthetic());
     (tokenizer,config)
 }
 /// A native bundle saved after `step` AdamW updates of the step bias: `dir/latest`.
-fn native_bundle(dir:&Path,step:usize)->PathBuf {
+pub(crate) fn native_bundle(dir:&Path,step:usize)->PathBuf {
     let (tokenizer,config)=fixture_config();
     let device=Device::ndarray().autodiff();let mut model=config.init(&device).unwrap();
     let mut optimizer=production_optimizer(&config.train.optimizer);

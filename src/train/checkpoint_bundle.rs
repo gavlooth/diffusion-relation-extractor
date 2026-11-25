@@ -583,6 +583,39 @@ pub fn load_bundle(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
     Ok(Bundle { dir: dir.to_owned(), config, model, tokenizer, tokenizer_files, manifest, validated_resume })
 }
 
+/// A copy at `target` (which must not exist) of the bundle at `source` with `model`'s weights
+/// (H091 count fit): every other member is copied byte for byte and checked, and the weights keep
+/// the source's parameter names, IDs, shapes and dtypes, so the optimizer inventory still holds and
+/// training resumes from the copy as from the source.
+pub fn write_weights_copy(source: &Path, target: &Path, model: &RelationExtractor) -> Result<(), BundleError> {
+    use burn::store::burn_pack::Reader;
+    if target.exists() { return Err(BundleError::Format(format!("{} exists; a weights copy needs a fresh directory", target.display()))); }
+    let mut manifest = verified_bundle_manifest(source)?;
+    std::fs::create_dir_all(target).map_err(io(target))?;
+    for file in manifest.files.iter().filter(|file| file.file != WEIGHTS_FILE) {
+        let to = target.join(&file.file);
+        std::fs::copy(source.join(&file.file), &to).map_err(io(&to))?;
+        if checksum(&to)? != file.sha256 { return Err(BundleError::Format(format!("{} changed while copied", file.file))); }
+    }
+    let weights = target.join(WEIGHTS_FILE);
+    let mut store = BurnpackStore::from_file(&weights).overwrite(true);
+    model.valid().save_into(&mut store).map_err(|error| BundleError::Weights(format!("{error:?}")))?;
+    let identity = |path: &Path| -> Result<Vec<(String, Option<u64>, String, String)>, BundleError> {
+        let tensors = Reader::from_file_exact(path).and_then(Reader::into_tensors).map_err(|error| BundleError::Weights(error.to_string()))?;
+        validate_intrinsic_weights(&tensors)?;
+        let mut identity = tensors.iter().map(|tensor| (tensor.name.clone(), tensor.param_id, format!("{:?}", tensor.shape), format!("{:?}", tensor.dtype))).collect::<Vec<_>>();
+        identity.sort();
+        Ok(identity)
+    };
+    if identity(&source.join(WEIGHTS_FILE))? != identity(&weights)? {
+        return Err(BundleError::Format("the copy's parameter names, IDs, shapes or dtypes differ from the source".into()));
+    }
+    let sha256 = checksum(&weights)?;
+    manifest.files.iter_mut().find(|file| file.file == WEIGHTS_FILE).ok_or_else(|| BundleError::Format("source manifest lists no weights".into()))?.sha256 = sha256;
+    let path = target.join(MANIFEST_FILE);
+    std::fs::write(&path, serde_json::to_string_pretty(&manifest).expect("manifest serializes")).map_err(io(&path))
+}
+
 #[cfg(test)]
 mod triplet_identity_tests {
     use super::*;

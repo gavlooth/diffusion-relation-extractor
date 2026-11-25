@@ -209,10 +209,12 @@ fn forward_slots(gold:&[GoldTriplet],level:f64,seed:u64,key:u64)->Vec<Survivor>{
 
 struct TrainingSlots { plan: SlotPlan, slots: SlotTensors, context: SourcePointerContext, domains: RelationDomains, reference: FieldReference }
 
+/// `read_counts`: also return every pre-opening state's count-law inputs and target (`CountState`, H091).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn objective(model: &RelationExtractor, config: &RelationExtractorConfig,
     examples: &[ProductionExample], physical: &PlannedMicrobatch, max_slots:usize, max_calls:usize, own_probability:f64, step: usize, rng_seed: u64,
     occurrence_offset: usize, pad: u32, relation_inventory: &crate::model::PreparedRelationInventory,
-    device: &Device) -> Result<JointObjective, String> {
+    device: &Device, read_counts: bool) -> Result<JointObjective, String> {
     let objective_phase = profile::phase("objective", || device.clone());
     for &index in physical.placement.iter().flatten() {
         crate::schema_domain::example_domain(config, &examples[index])?;
@@ -222,7 +224,7 @@ pub(super) fn objective(model: &RelationExtractor, config: &RelationExtractorCon
     let encoded = { let _phase = profile::phase("encoder", || device.clone()); model.encode(&input, &layout) };
     let relations = { let _phase = profile::phase("relation_encoder", || device.clone());
         model.encode_prepared_relations(relation_inventory) };
-    let mut result = rollout(model, config, examples, physical, max_slots, max_calls, own_probability, step, rng_seed, occurrence_offset, encoded, relations, tokens)?;
+    let mut result = rollout(model, config, examples, physical, max_slots, max_calls, own_probability, step, rng_seed, occurrence_offset, encoded, relations, tokens, read_counts)?;
     if let Some(timer) = objective_phase { result.timing = timer.finish(); }
     Ok(result)
 }
@@ -298,6 +300,56 @@ fn consistent_slots(state:&MaskedState,owners:std::ops::Range<usize>,gold:&[Gold
             .map(|(index,_)|index).collect();
         TargetSlot{born_before_decision:true,state:SlotTargetState::Fact,possible_identities}
     }).collect()
+}
+
+/// An own row's coverage at a pre-opening state, `[covered, fully revealed, duplicates]`: the
+/// identities its slots cover (`consistent_slots`, one-to-one), those covered by fully revealed
+/// slots alone (the H089 R1 count), and the fully revealed slots that repeat a covered identity.
+fn own_coverage(state:&MaskedState,owners:std::ops::Range<usize>,gold:&[GoldTriplet])->[usize;3]{
+    let slots_of=consistent_slots(state,owners.clone(),gold);
+    let ids=(0..gold.len()).collect::<Vec<_>>();
+    let covered=pre_opening_missing_target(&ids,&slots_of).covered_identities.len();
+    let revealed=owners.zip(&slots_of).filter(|(slot,_)|state.owner_conditioning(*slot).iter().all(Option::is_some))
+        .map(|(_,slot)|slot.clone()).collect::<Vec<_>>();
+    let revealed_covered=pre_opening_missing_target(&ids,&revealed).covered_identities.len();
+    [covered,revealed_covered,revealed.iter().filter(|slot|!slot.possible_identities.is_empty()).count().saturating_sub(revealed_covered)]
+}
+
+/// One pre-opening state read for the count fit (H091, `rollout` with `read_counts`): what the
+/// count law reads, on the host, and the trainer's count target at that state.
+#[derive(Debug,Clone)]
+pub(crate) struct CountState {
+    /// Index of the document in the objective's examples.
+    pub example:usize,
+    pub key:u64,
+    pub own:bool,
+    /// The row's exposure call at the pass (the final pass of a row that advanced counts as its next call).
+    pub call:usize,
+    pub level:f64,
+    pub slots:usize,
+    pub n_hat:usize,
+    pub empty_mass:f64,
+    pub max_slots:usize,
+    pub pooled:Vec<f32>,
+    pub prior_log_masses:Vec<f64>,
+    /// Trusted facts; covered identities (own: `consistent_slots`; forward: survivors); covered by fully revealed slots.
+    pub gold:usize,
+    pub covered:usize,
+    pub revealed_covered:usize,
+    /// The count target: `None` without trusted completeness or beyond the legal support.
+    pub target:Option<usize>,
+    pub beyond_capacity:bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn count_state(input:&dre_relations::triplet_head::CountLawInput,example:usize,doc:&Occurrence,call:usize,level:f64,
+    covered:usize,revealed_covered:usize)->Result<CountState,String>{
+    let width=input.pooled.dims()[1];
+    let missing=doc.gold.len().checked_sub(covered).ok_or("more distinct covered identities than references")?;
+    let beyond_capacity=doc.complete&&missing>=input.prior_log_masses.len();
+    Ok(CountState{example,key:doc.key,own:doc.own,call,level,slots:input.slots,n_hat:input.n_hat,empty_mass:input.empty_mass,
+        max_slots:input.max_slots,pooled:host(input.pooled.clone().reshape([width]).inner()),prior_log_masses:input.prior_log_masses.clone(),
+        gold:doc.gold.len(),covered,revealed_covered,target:(doc.complete&&!beyond_capacity).then_some(missing),beyond_capacity})
 }
 
 /// The trusted pre-birth count term. A target beyond the remaining slots has no legal value in
@@ -414,7 +466,7 @@ pub(super) fn opening_trace_record(step:usize,row:usize,key:u64,call:usize,slots
 #[allow(clippy::too_many_arguments)]
 fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[ProductionExample],
     physical:&PlannedMicrobatch,max_slots:usize,max_calls:usize,own_probability:f64,step:usize,rng_seed:u64,occurrence_offset:usize,
-    encoded:dre_encoder::EncoderOutput,relations:Tensor<2>,tokens:usize)->Result<JointObjective,String>{
+    encoded:dre_encoder::EncoderOutput,relations:Tensor<2>,tokens:usize,read_counts:bool)->Result<JointObjective,String>{
     use DenoisingMetric as M;
     use rand::{SeedableRng,rngs::StdRng};
     use dre_relations::slot_born::{slot_birth_plan,SlotBirthPlan};
@@ -425,6 +477,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
     let mut metric=vec![0.0f32;JOINT_METRIC_WIDTH];
     let mut flow_leaves=Vec::new();
     let mut loss=Tensor::zeros([1],device);
+    let mut count_states=Vec::new();
     let normalizer=examples.len().max(1) as f64;
     let labels=relations.dims()[0];
     let no_relation=config.no_relation_label();
@@ -533,6 +586,14 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 let decisions={let _component=dre_core::profile::component("exposure_pre_openings",||device.clone());
                     pre_openings(&pre,&state,&active.iter().map(|&row|OpeningRow{row,level:levels[row],key:docs[row].key,call:calls[row]})
                     .collect::<Vec<_>>(),rng_seed)?};
+                if read_counts {
+                    let inputs=detached.count_law_inputs(&slots.plan,&slots.context,&pre,&priors)?;
+                    let queries=slots.plan.slots_per_row();
+                    for &row in &active {
+                        let [covered,revealed,_]=own_coverage(&state,row*queries..row*queries+counts[row],&docs[row].gold);
+                        count_states.push(count_state(&inputs[row],batch[row].index,&docs[row],calls[row],levels[row],covered,revealed)?);
+                    }
+                }
                 if call_start.is_some() {
                     // Opening trace (component profile only): n̂, the EMPTY mass over the row's slots, the law's
                     // mean, cut and content change, the branch and births, the slots with a fact target, and the
@@ -632,11 +693,10 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         let mut count_terms=Vec::with_capacity(rows);
         let mut missing=Vec::with_capacity(rows);
         let mut beyond_capacity=Vec::with_capacity(rows);
+        let final_inputs=if read_counts{Some(model.denoiser.count_law_inputs(&slots.plan,&slots.context,&pre,&priors)?)}else{None};
         for (row,doc) in docs.iter().enumerate(){
             let owners=row*queries..row*queries+before[row];
-            let slots_of=if doc.own{consistent_slots(&state,owners.clone(),&doc.gold)}else{Vec::new()};
-            let ids=(0..doc.gold.len()).collect::<Vec<_>>();
-            let count=if doc.own{pre_opening_missing_target(&ids,&slots_of).covered_identities.len()}else{doc.survivors.len()};
+            let [count,revealed_covered,duplicates]=if doc.own{own_coverage(&state,owners,&doc.gold)}else{[doc.survivors.len(),0,0]};
             let law=laws.get(row).ok_or("pre-opening pass lacks a document's count law")?;
             let (target,term,beyond)=match supervised_count(doc.complete,doc.gold.len(),count,&law.log_probabilities)
                 .map_err(|e|format!("{}: {e}",examples[batch[row].index].record.id))? {
@@ -646,10 +706,12 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             };
             // Fully revealed slots: the represented duplicates metric, and under the profile the
             // target the earlier fully-revealed definition would have given (H089 R1).
-            let revealed=owners.clone().zip(&slots_of).filter(|(slot,_)|state.owner_conditioning(*slot).iter().all(Option::is_some))
-                .map(|(_,slot)|slot.clone()).collect::<Vec<_>>();
-            let revealed_covered=pre_opening_missing_target(&ids,&revealed).covered_identities.len();
-            duplicate_slots.push(revealed.iter().filter(|slot|!slot.possible_identities.is_empty()).count().saturating_sub(revealed_covered));
+            duplicate_slots.push(duplicates);
+            if let Some(inputs)=&final_inputs
+                &&!(doc.own&&count_states.iter().any(|state:&CountState|state.example==batch[row].index&&state.call==calls[row])) {
+                let revealed=if doc.own{revealed_covered}else{doc.survivors.iter().filter(|survivor|survivor.reveal.iter().all(|&shown|shown)).count()};
+                count_states.push(count_state(&inputs[row],batch[row].index,doc,calls[row],levels[row],count,revealed)?);
+            }
             if dre_core::profile::component_profile_enabled()&&target.is_some() {
                 eprintln!("{}",serde_json::json!({"kind":"count_target","step":step,"row":row,"own":doc.own,"gold":doc.gold.len(),
                     "slots":before[row],"n_hat":law.n_hat,"target":target,"target_fully_revealed":doc.own.then(||doc.gold.len()-revealed_covered),
@@ -828,6 +890,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
     if let Some(timer)=denoising_phase{result.denoising_wall_seconds=timer.finish().wall_seconds;}
     profile::phase_values("denoising_metrics",&metric);
     result.denoising_metrics=Tensor::from_data(TensorData::new(metric,[JOINT_METRIC_WIDTH]),device);
+    result.count_states=count_states;
     Ok(result)
 }
 

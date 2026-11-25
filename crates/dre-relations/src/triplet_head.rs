@@ -52,6 +52,26 @@ pub struct MissingCountDistribution {
     pub log_probabilities:Tensor<1>,
 }
 
+/// What one document's missing-count law reads at a pre-opening pass. Given these, the law depends
+/// only on the three count layers, so they can be kept and the law recomputed (`count_fit`).
+#[derive(Debug,Clone)]
+pub struct CountLawInput {
+    pub row:usize,
+    pub document:usize,
+    pub n_hat:usize,
+    pub empty_mass:f64,
+    pub max_slots:usize,
+    /// The document's slots at the pass.
+    pub slots:usize,
+    /// The mean of the document's final source states, then the mean of its slots' hidden states: `[1, 2h]`.
+    pub pooled:Tensor<2>,
+    /// The prior's log masses of `n̂ + m` for `m` on the legal support.
+    pub prior_log_masses:Vec<f64>,
+}
+
+/// The prior log mass of padding past a row's support in a batched count law: no mass after the softmax.
+const COUNT_PADDING_LOG_MASS:f32=-1e30;
+
 #[derive(Config, Debug)]
 pub struct TripletDenoiserConfig {
     #[config(default = "Precision::Fp32")] pub precision:Precision,
@@ -281,6 +301,25 @@ impl TripletDenoiser {
 
     fn missing_count_laws(&self,plan:&SlotPlan,context:&SourcePointerContext,
         step:&TripletStep,priors:&[CountPriorInput],n_hat_override:Option<&[usize]>)->Result<Vec<MissingCountDistribution>,String>{
+        let inputs=self.count_law_inputs_at(plan,context,step,priors,n_hat_override)?;
+        if inputs.is_empty(){return Ok(Vec::new());}
+        let log_probabilities=self.count_log_probabilities(&inputs,&context.values.device());
+        Ok(inputs.into_iter().enumerate().map(|(index,input)|{
+            let support=input.prior_log_masses.len();
+            MissingCountDistribution{row:input.row,document:input.document,n_hat:input.n_hat,empty_mass:input.empty_mass,
+                max_slots:input.max_slots,log_probabilities:log_probabilities.clone().slice([index..index+1,0..support]).reshape([support])}
+        }).collect())
+    }
+
+    /// What the count law reads at a pre-opening pass (`step` from `step_with_count_inputs`), one
+    /// entry per prior in its order: the inputs of `count_log_probabilities`.
+    pub fn count_law_inputs(&self,plan:&SlotPlan,context:&SourcePointerContext,step:&TripletStep,
+        priors:&[CountPriorInput])->Result<Vec<CountLawInput>,String>{
+        self.count_law_inputs_at(plan,context,step,priors,None)
+    }
+
+    fn count_law_inputs_at(&self,plan:&SlotPlan,context:&SourcePointerContext,
+        step:&TripletStep,priors:&[CountPriorInput],n_hat_override:Option<&[usize]>)->Result<Vec<CountLawInput>,String>{
         let expected= (0..plan.batch()).map(|row|plan.documents_in_row(row)).sum::<usize>();
         if priors.len()!=expected {return Err(format!("one count prior is required per document: expected {expected}, found {}",priors.len()));}
         let device=context.values.device();let h=self.hidden;
@@ -322,21 +361,30 @@ impl TripletDenoiser {
                 }
                 _=>Tensor::zeros([1,h],&device),
             };
-            let pooled=Tensor::cat(vec![document,slot],1).expand([support,2*h]);
-            // Counts enter on a log scale of their own; the operational ceiling bounds the
-            // support only and never rescales what the residual reads.
-            let count_features=crate::plan::float((0..support).flat_map(|missing|[
-                (n_hat as f32).ln_1p(),(missing as f32).ln_1p()
-            ]).collect::<Vec<_>>(),[support,2],&device);
-            let features=Tensor::cat(vec![pooled,count_features],1);
-            let residual=self.count_output.forward(gelu(self.count_second.forward(gelu(self.count_first.forward(features)))))
-                .reshape([support]);
-            let prior_logits=Tensor::<1>::from_floats(prior.total_count_log_masses[n_hat..n_hat+support].iter()
-                .map(|&mass|mass as f32).collect::<Vec<_>>().as_slice(),&device);
-            let log_probabilities=log_softmax(prior_logits+residual,0);
-            output.push(MissingCountDistribution {row:prior.row,document:prior.document,n_hat,empty_mass,max_slots:prior.max_slots,log_probabilities});
+            output.push(CountLawInput{row:prior.row,document:prior.document,n_hat,empty_mass,max_slots:prior.max_slots,
+                slots:slot_indices.len(),pooled:Tensor::cat(vec![document,slot],1),
+                prior_log_masses:prior.total_count_log_masses[n_hat..n_hat+support].to_vec()});
         }
         Ok(output)
+    }
+
+    /// The missing-count laws of a batch of inputs, one row each: `log q(m)` for `m` on the row's
+    /// legal support (`prior_log_masses.len()` entries), then padding that carries no mass. Training,
+    /// extraction and the count fit (`count_fit`) all compute the law here.
+    pub fn count_log_probabilities(&self,inputs:&[CountLawInput],device:&Device)->Tensor<2>{
+        let (batch,width,h2)=(inputs.len(),inputs.iter().map(|input|input.prior_log_masses.len()).max().unwrap_or(0),2*self.hidden);
+        let pooled=Tensor::cat(inputs.iter().map(|input|input.pooled.clone()).collect(),0).reshape([batch,1,h2]).expand([batch,width,h2]);
+        // Counts enter on a log scale of their own; the operational ceiling bounds the
+        // support only and never rescales what the residual reads.
+        let count_features=crate::plan::float(inputs.iter().flat_map(|input|(0..width).flat_map(move|missing|[
+            (input.n_hat as f32).ln_1p(),(missing as f32).ln_1p()
+        ])).collect::<Vec<_>>(),[batch,width,2],device);
+        let features=Tensor::cat(vec![pooled,count_features],2);
+        let residual=self.count_output.forward(gelu(self.count_second.forward(gelu(self.count_first.forward(features)))))
+            .reshape([batch,width]);
+        let prior_logits=crate::plan::float(inputs.iter().flat_map(|input|(0..width).map(|missing|
+            input.prior_log_masses.get(missing).map_or(COUNT_PADDING_LOG_MASS,|&mass|mass as f32))).collect::<Vec<_>>(),[batch,width],device);
+        log_softmax(prior_logits+residual,1)
     }
     /// The network half of `step`: the query from the masked state and the head outputs.
     #[allow(clippy::too_many_arguments)]

@@ -6,7 +6,7 @@ mod triplet;
 mod head_targets;
 #[path = "checked_training_negatives.rs"]
 pub(crate) mod checked_training_negatives;
-pub(crate) use triplet::gold_likelihood;
+pub(crate) use triplet::{CountState,gold_likelihood};
 
 #[repr(usize)]
 #[derive(Clone, Copy)]
@@ -157,13 +157,15 @@ pub(crate) struct JointObjective {
     pub circuit_flows:Option<crate::train::production_circuit_optimizer::UpdateFlows>,
     pub tokens:usize,pub slots:usize,pub byte_classes:usize,
     pub timing:dre_core::profile::PhaseMeasurement,pub denoising_wall_seconds:f64,
+    /// The pre-opening states read when the objective was asked to (`read_counts`); empty otherwise.
+    pub count_states:Vec<CountState>,
 }
 impl JointObjective {
     pub(super) fn zero(device:&Device,tokens:usize)->Self {
         Self {total:Tensor::zeros([1],device),
             denoising_metrics:Tensor::zeros([JOINT_METRIC_WIDTH],device),
             gradients:None,circuit_flows:None,tokens,slots:0,byte_classes:0,
-            timing:Default::default(),denoising_wall_seconds:0.0}
+            timing:Default::default(),denoising_wall_seconds:0.0,count_states:Vec::new()}
     }
 }
 pub(crate) fn triplet_plans(examples:&[ProductionExample],limits:&MicrobatchLimits,max_slots:usize)->Result<Vec<PlannedMicrobatch>,String> {
@@ -174,8 +176,8 @@ pub(crate) fn triplet_plans(examples:&[ProductionExample],limits:&MicrobatchLimi
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn triplet_objective(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[ProductionExample],
     physical:&PlannedMicrobatch,max_slots:usize,max_calls:usize,own_probability:f64,step:usize,rng_seed:u64,occurrence_offset:usize,pad:u32,
-    relation_inventory:&crate::model::PreparedRelationInventory,device:&Device)->Result<JointObjective,String> {
-    triplet::objective(model,config,examples,physical,max_slots,max_calls,own_probability,step,rng_seed,occurrence_offset,pad,relation_inventory,device)
+    relation_inventory:&crate::model::PreparedRelationInventory,device:&Device,read_counts:bool)->Result<JointObjective,String> {
+    triplet::objective(model,config,examples,physical,max_slots,max_calls,own_probability,step,rng_seed,occurrence_offset,pad,relation_inventory,device,read_counts)
 }
 #[cfg(test)]
 pub(crate) mod exp004_tests {
