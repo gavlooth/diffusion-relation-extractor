@@ -24,7 +24,8 @@ INVENTORY=$SRC/data/h070-trusted-facts.json
 INVENTORY_SHA256=bcc324d34ac1aa13009ad79e97940f384df32d84b876b7c7e837603918414bf1
 COHORT=/home/christos/dre-scratch/improvement-eval-20261112/report-cohort.json
 PREPARED=/home/christos/data/dre/relations/prepared
-OWN_ROLLOUTS=1250 COST_LIMIT_MINUTES=165 HANG_SECONDS=900 BATCH=16
+# BATCH: documents per read microbatch (run 1 at 16 read forward states at ~4.8 s per document with the GPU ~40% busy).
+OWN_ROLLOUTS=1250 REPORT_FORWARD_DOCUMENTS=800 COST_LIMIT_MINUTES=165 HANG_SECONDS=900 BATCH=32
 case "$OUT" in "$R5"/h091/*) ;; *) echo "OUT must be under $R5/h091" >&2; exit 2;; esac
 if [ -e "$OUT" ]; then echo "$OUT exists; use a fresh OUT" >&2; exit 2; fi
 mkdir -p "$OUT"
@@ -43,6 +44,7 @@ export CUDA_VISIBLE_DEVICES=0 BURN_DEVICE=cuda RUST_BACKTRACE=1
 # Watchdog: HANG when no output grows for HANG_SECONDS; COST_TOO_HIGH from round 1's first 3 own microbatches.
 (
   set +e
+  exec 8>&- 9>&-   # the locks belong to the run, not to the watchdog
   checked=0 shown=""
   while true; do
     sleep 30
@@ -58,8 +60,11 @@ export CUDA_VISIBLE_DEVICES=0 BURN_DEVICE=cuda RUST_BACKTRACE=1
     if [ "$checked" = 0 ] && [ -f "$OUT/r1-own.jsonl" ] && [ "$(grep -c '"kind":"read_progress"' "$OUT/r1-own.jsonl")" -ge 3 ]; then
       checked=1
       line=$(grep '"kind":"read_progress"' "$OUT/r1-own.jsonl" | sed -n 3p)
+      # Elapsed, plus the own rollouts left at round 1's own rate, plus the report's forward reads at round 1's forward rate.
+      forward_rate=$(jq -s 'map(select(.kind=="read_complete"))[0] | .seconds / .documents' "$OUT/r1-forward.jsonl")
       projected=$(echo "$line" | jq --argjson elapsed $(( $(date +%s) - STARTED )) --argjson total "$OWN_ROLLOUTS" \
-        '($elapsed + .seconds / .documents_done * ($total - .documents_done)) / 60')
+        --argjson forward "$forward_rate" --argjson report "$REPORT_FORWARD_DOCUMENTS" \
+        '($elapsed + .seconds / .documents_done * ($total - .documents_done) + $forward * $report) / 60')
       status "cost projection after 3 own microbatches: $projected minutes (limit $COST_LIMIT_MINUTES)"
       if [ "$(echo "$projected > $COST_LIMIT_MINUTES" | bc)" = 1 ]; then
         status "COST_TOO_HIGH"; echo COST_TOO_HIGH > "$OUT/stopped"; pkill -TERM -f "count_fit .*$OUT/"; exit 0
