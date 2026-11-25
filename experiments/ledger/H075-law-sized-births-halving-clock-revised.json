@@ -1,7 +1,12 @@
 {
   "id": "H075-law-sized-births-halving-clock-revised",
   "created": "2026-11-25T10:55:00Z",
-  "status": "registered",
+  "status": "withdrawn",
+  "withdrawal": {
+    "reason": "Withdrawn before any run. The independent critic's H075 review (.agents/H071-critic-review.md, 'H075 review') required X-1 and X-2 for tiers 1 and 2; those changes are registered as H076-law-sized-births-halving-clock-x (commit 4e626eefcba775fa0297097afd2a74bde1b48e0a). No tier of this entry may run.",
+    "superseded_by": "H076-law-sized-births-halving-clock-x",
+    "run": false
+  },
   "pipeline": "dedicated",
   "supersedes": {
     "entry": "H074-law-sized-births-halving-clock",
@@ -160,5 +165,10 @@
     "status": "pending",
     "notes": "Registration only, superseding H074 with the critic's T1-1, T1-2, T1-3, T2-1, T2-2 and C-1 applied (tier 3 was approved unchanged). Awaiting the critic's approval. No implementation, test or experiment has run for this entry."
   },
-  "decision": null
+  "decision": {
+    "verdict": "WITHDRAWN_BEFORE_RUN",
+    "at": "2026-11-25",
+    "reason": "Superseded by H076 after the critic's review; nothing was built or run for this entry.",
+    "probe_run": false
+  }
 }
