@@ -493,11 +493,15 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 for row in 0..rows {exposed[row]&=calls[row]+1<max_calls&&levels[row]>docs[row].sampled_level;}
                 let active=(0..rows).filter(|&row|exposed[row]).collect::<Vec<_>>();
                 if active.is_empty(){break;}
+                // With the component profile on: this call's synchronized start (seconds, operations).
+                let call_start=dre_core::profile::component_profile_enabled().then(||{
+                    device.sync().expect("exposure call synchronization");(std::time::Instant::now(),dre_core::profile::fusion_counts())});
                 let pre=detached.step_with_count_inputs(&slots.plan,&slots.slots,&plain_cache,
                     &slots.context,&plain_relations,&slots.domains,&state,&slots.reference,1.0,&priors)?;
                 metric[M::DetachedPasses as usize]+=active.len() as f32;
-                let decisions=pre_openings(&pre,&state,&active.iter().map(|&row|OpeningRow{row,level:levels[row],key:docs[row].key,call:calls[row]})
-                    .collect::<Vec<_>>(),rng_seed)?;
+                let decisions={let _component=dre_core::profile::component("exposure_pre_openings",||device.clone());
+                    pre_openings(&pre,&state,&active.iter().map(|&row|OpeningRow{row,level:levels[row],key:docs[row].key,call:calls[row]})
+                    .collect::<Vec<_>>(),rng_seed)?};
                 let mut births:Vec<Option<SlotBirthPlan>>=vec![None;rows];
                 for (&row,decision) in active.iter().zip(&decisions){
                     let plan=slot_birth_plan(counts[row],levels[row],decision)?;
@@ -508,11 +512,13 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 if advancing.is_empty(){break;}
                 let soft=advancing.iter().copied().filter(|&row|counts[row]>0).collect::<Vec<_>>();
                 if !soft.is_empty(){
+                    let _component=dre_core::profile::component("exposure_soft_mask_set",||device.clone());
                     let marginals=pre.own_canonical_marginals(&state,&slots.reference)?;
                     state.set_soft_mask_rows(pre.soft_mask(&marginals,&slots.reference),&soft);
                 }
                 let next=(0..rows).map(|row|counts[row]+births[row].as_ref().map_or(0,|plan|plan.newborn_count)).collect::<Vec<_>>();
                 if next!=counts{
+                    let _component=dre_core::profile::component("exposure_frame",||device.clone());
                     counts=next;
                     slots=frame(&counts,plain)?;
                     state=state.expanded(&slots.plan,&slots.domains,&slots.reference)?;
@@ -528,7 +534,23 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                     let document=chain.iter().position(|document|document.row==row).ok_or("an exposure row has no chain document")?;
                     row_calls.push(RowCall{document,host,births,rng});
                 }
+                let shape=call_start.map(|_|{
+                    let evidence=state.to_chain_evidence(chain);
+                    let program=(0..slots.plan.slots_per_row()).filter(|&slot|evidence.iter().any(|evidence|slot<evidence.fields.len()
+                        &&(evidence.supplied_endpoint_mentions.is_some()||!evidence.absent.is_empty()
+                            ||evidence.fields[slot].iter().any(|field|matches!(field,FieldEvidence::EndpointValues(_)))))).count();
+                    let aliases=evidence.iter().flat_map(|evidence|evidence.fields.iter().flatten())
+                        .filter(|field|matches!(field,FieldEvidence::EndpointValues(_))).count();
+                    (program,aliases)
+                });
                 refinement_calls(&post,&mut state,&slots.reference,&mut row_calls,config.guidance.dependence_threshold)?;
+                if let (Some((started,operations)),Some((program,aliases)))=(call_start,shape) {
+                    device.sync().expect("exposure call synchronization");
+                    eprintln!("{}",serde_json::json!({"kind":"exposure_call","call":calls[advancing[0]],"rows":rows,"rows_advancing":advancing.len(),
+                        "widest_slots":slots.plan.slots_per_row(),"total_slots":counts.iter().sum::<usize>(),"program_slots":program,
+                        "alias_entries":aliases,"operations":dre_core::profile::fusion_counts().since(operations).operations,
+                        "seconds":started.elapsed().as_secs_f64()}));
+                }
                 for &row in &advancing{
                     levels[row]=births[row].as_ref().expect("an advancing row has births").next_level;
                     calls[row]+=1;
@@ -645,6 +667,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             }
             let scored=(0..rows).map(|row|variables[row]>0).collect::<Vec<_>>();
             if scored.contains(&true) {
+                let _component=dre_core::profile::component("attached_event_likelihood",||device.clone());
                 let mask=|flags:&[bool]|Tensor::<1>::from_floats(flags.iter().map(|&flag|if flag {1.0f32} else {0.0}).collect::<Vec<_>>().as_slice(),device);
                 let nll=if device.is_autodiff(){
                     let (nll,leaves)=attached.call.event_nll_with_flows(&targets,&conditions);
@@ -728,7 +751,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
     result.total=loss.clone().detach();
     if device.is_autodiff() && loss.is_tracked(){
         let _phase=profile::phase("step.backward",||device.clone());
-        let grads=loss.backward();
+        let grads={let _component=dre_core::profile::component("step_backward",||device.clone());loss.backward()};
         for (leaves,reach,documents,targets) in flow_leaves{
             accumulate_flows(&mut result.circuit_flows,UpdateFlows::new(leaves.extract(&grads),normalizer,reach,documents,targets),
                 model.denoiser.chain_circuit.states())?;

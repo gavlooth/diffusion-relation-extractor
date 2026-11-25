@@ -248,6 +248,7 @@ impl TripletDenoiser {
     pub fn step(&self,plan:&SlotPlan,slots:&SlotTensors,cache:&TripletSourceCache,context:&SourcePointerContext,
         relations:&Tensor<2>,domains:&RelationDomains,state:&MaskedState,reference:&FieldReference,temperature:f32)
         ->Result<TripletStep,String>{
+        let _component=dre_core::profile::component("triplet_network",||context.values.device());
         let outputs=self.outputs(plan,slots,cache,context,relations,domains,state,reference)?;
         let call=self.chain_circuit.call(context,&outputs.heads,temperature);
         Ok(TripletStep {heads:outputs.heads,call,hidden:outputs.hidden,revealed:outputs.revealed,
@@ -261,8 +262,10 @@ impl TripletDenoiser {
         reference:&FieldReference,temperature:f32,priors:&[CountPriorInput])->Result<TripletStep,String>{
         let mut step=self.step(plan,slots,cache,context,relations,domains,state,reference,temperature)?;
         let chain_docs=step.call.documents();
-        step.own_posterior=(!chain_docs.is_empty()).then(||step.call.evidence_posterior(&state.to_chain_evidence(chain_docs)));
-        step.missing_count_laws=Some(self.missing_count_laws(plan,context,&step,priors)?);
+        step.own_posterior={let _component=dre_core::profile::component("triplet_own_posterior",||context.values.device());
+            (!chain_docs.is_empty()).then(||step.call.evidence_posterior(&state.to_chain_evidence(chain_docs)))};
+        step.missing_count_laws={let _component=dre_core::profile::component("triplet_count_laws",||context.values.device());
+            Some(self.missing_count_laws(plan,context,&step,priors)?)};
         Ok(step)
     }
 

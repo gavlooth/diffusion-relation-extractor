@@ -202,12 +202,18 @@ pub struct ComponentProfile {
     fusion: FusionCounts,
 }
 
+/// Whether `DRE_COMPONENT_PROFILE=1` (component timings, host reads and fusion counts) is set.
+pub fn component_profile_enabled() -> bool {
+    static ENABLED: LazyLock<bool> = LazyLock::new(|| std::env::var("DRE_COMPONENT_PROFILE").is_ok_and(|value| value == "1"));
+    *ENABLED
+}
+
 /// Set `DRE_COMPONENT_PROFILE=1` (timings, host reads, fusion operations and blocks) or
 /// `DRE_MEMORY_PHASES=1` (memory phases at component boundaries) before startup. No device
 /// cloning/synchronization when both are disabled.
 pub fn component(name: &'static str, device: impl FnOnce() -> Device) -> Option<ComponentProfile> {
-    static ENABLED: LazyLock<bool> = LazyLock::new(|| std::env::var("DRE_COMPONENT_PROFILE").is_ok_and(|value| value == "1"));
-    if !*ENABLED && !memory_phases_enabled() {
+    let enabled = component_profile_enabled();
+    if !enabled && !memory_phases_enabled() {
         return None;
     }
     let device = device();
@@ -219,11 +225,11 @@ pub fn component(name: &'static str, device: impl FnOnce() -> Device) -> Option<
     Some(ComponentProfile {
         name,
         device,
-        timing: *ENABLED,
+        timing: enabled,
         started: Instant::now(),
         unix_start: SystemTime::now().duration_since(UNIX_EPOCH).expect("wall clock").as_secs_f64(),
         reads: host_readback_counts(),
-        fusion: if *ENABLED { fusion_counts() } else { FusionCounts::default() },
+        fusion: if enabled { fusion_counts() } else { FusionCounts::default() },
     })
 }
 
