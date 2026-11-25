@@ -1,7 +1,12 @@
 {
   "id": "H074-law-sized-births-halving-clock",
   "created": "2026-11-25T10:45:00Z",
-  "status": "registered",
+  "status": "withdrawn",
+  "withdrawal": {
+    "reason": "Withdrawn before any run. The independent critic's H074 review (.agents/H071-critic-review.md, 'H074 review') returned tier 1 revise (T1-1, T1-2, T1-3), tier 2 revise (T2-1, T2-2), tier 3 approve and contract change C-1; those changes are registered as H075-law-sized-births-halving-clock-revised (commit 87f756998749456d3837dafb01a7693bc9c824f7). No tier of this entry may run.",
+    "superseded_by": "H075-law-sized-births-halving-clock-revised",
+    "run": false
+  },
   "pipeline": "dedicated",
   "supersedes": {
     "entry": "H073-forward-warmup-paired-revealed-coverage",
@@ -146,5 +151,10 @@
     "status": "pending",
     "notes": "Registration only, superseding the withdrawn H073 per the accepted plan .agents/plan-2026-11-25.md. Awaiting an independent critic review. No implementation, test or experiment has run for this entry."
   },
-  "decision": null
+  "decision": {
+    "verdict": "WITHDRAWN_BEFORE_RUN",
+    "at": "2026-11-25",
+    "reason": "Superseded by H075 after the critic's review; nothing was built or run for this entry.",
+    "probe_run": false
+  }
 }
