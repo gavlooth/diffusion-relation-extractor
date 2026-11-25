@@ -787,7 +787,8 @@ impl Extractor {
         let source={let _phase=phase("extract_batch_source");
             self.batch_source(&runs.iter().flat_map(|run|std::iter::repeat_n((&run.frame,run.source.as_str()),trajectories)).collect::<Vec<_>>())?};
         let allowed=runs.iter().flat_map(|run|std::iter::repeat_n(run.ontology.allowed.clone(),trajectories)).collect::<Vec<_>>();
-        let priors=runs.iter().enumerate().flat_map(|(index,run)|(0..trajectories).map(move |trajectory|
+        // Each call sets the rows' level and call; a row's previous call's measures carry over (H095).
+        let mut priors=runs.iter().enumerate().flat_map(|(index,run)|(0..trajectories).map(move |trajectory|
             CountPriorInput::h070_document(index*trajectories+trajectory,0,run.request.request.source,run.request.request.language,
                 run.request.raw.len(),run.request.request.limits.max_slots))).collect::<Result<Vec<_>,_>>()?;
         let mut slots=vec![0;rows];
@@ -825,6 +826,7 @@ impl Extractor {
                 run.zero_growth=None;run.current_gold=None;
             }
             let queries=frame.plan.slots_per_row();
+            for run in runs.iter() {for row in &run.runs {priors[row.row].context.level=row.level;priors[row.row].context.call=call;}}
             let prepass={let _phase=phase("extract_preopening_pass");
                 self.model.denoiser.step_with_count_inputs(&frame.plan,&frame.slots,&source.cache,&frame.context,
                     relations,&frame.domains,&state,&frame.reference,1.0,&priors)?};
@@ -839,6 +841,9 @@ impl Extractor {
                 let outcome=(||->Result<(),String>{
                     for (trajectory,row) in run.runs.iter_mut().enumerate().filter(|(_,row)|row.exit.is_none()) {
                         let r=row.row;
+                        #[cfg(test)]
+                        tests::COUNT_CONTEXT.with(|hook|if let Some(hook)=hook.borrow_mut().as_mut(){
+                            hook(r,call,row.level,row.host.slots,priors[r].context,laws[r].measures);});
                         let (decision,trace)=opening_pressure(&laws[r],&logs[r],row.host.slots,content[r],row.level,seed,row.key,call,
                             Some(&run.total_prior),last,Instant::now())?;
                         let mut trace=trace.expect("inference pressure capture was requested");
@@ -854,6 +859,8 @@ impl Extractor {
                                 "u":content[r],"decision":format!("{:?}",decision.kind),"newborns":birth.newborn_count,"level":row.level,
                                 "next_level":birth.next_level,"terminal":birth.terminal,"cap_terminal":birth.cap_terminal,
                                 "capacity_reached":trace.capacity_reached,"p_zero":trace.probabilities.first(),
+                                // F* as the opening rule uses it: the count law's expected F1 of a list sized to its draws.
+                                "f_star":decision.expected_f1,
                                 // Every decision lists the row's fully revealed facts: a stop's lost facts
                                 // are read against the unfitted rerun's same row (H089 R3, H091 tier 3).
                                 "represented":&trace.represented_facts}));
@@ -871,6 +878,8 @@ impl Extractor {
             }
             // Inactive and failed rows keep their slots; their births are not read.
             for run in runs.iter().filter(|run|run.done) {for row in &run.runs {births[row.row]=None;}}
+            // A row that advances carries this call's measures to its next call (the trainer's rule).
+            for row in (0..rows).filter(|&row|births[row].is_some()) {priors[row].context.previous=Some(laws[row].measures);}
             let advanced=(0..rows).filter(|&row|births[row].is_some()&&slots[row]>0).collect::<Vec<_>>();
             if !advanced.is_empty() {
                 let _phase=phase("extract_preopening_soft_mask");
@@ -1080,6 +1089,11 @@ impl Extractor {
         let mut readout=step_readout(call,&pooled,&selection,&legal,&ontology.labels);
         let emitted_facts=pooled.inventory.facts.iter().zip(&selection.chosen).filter(|(_,chosen)|**chosen)
             .map(|(fact,_)|fact.clone()).collect::<Vec<_>>();
+        if dre_core::profile::component_profile_enabled() {
+            // The answer's own expected F1 at this call (the pooled readout's decision), beside F*.
+            eprintln!("{}",serde_json::json!({"kind":"extract_readout","call":call-1,"document":id,
+                "expected_f1":selection.decision.expected_f1,"answer_facts":emitted_facts.len(),"pooled_facts":pooled.inventory.facts.len()}));
+        }
         let inventory=terminal::inventory(emitted_facts,pooled.inventory.diagnostics);
         let (groups,same_entity_links)=Self::link_final(&inventory.mentions,provided,link_cache,self.capture_diagnostics)?;
         let (mut output,reports)=terminal::output(id,source,&ontology.labels,&inventory,&groups,&vec![true;inventory.facts.len()],provided)?;

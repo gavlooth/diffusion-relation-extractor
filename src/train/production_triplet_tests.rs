@@ -497,7 +497,7 @@ fn opening_trace_prints_every_field_cpu(){
     use dre_relations::slot_born::{OpeningDecision,OpeningKind,SlotBirthPlan};
     let device=Device::cpu();
     let law=dre_relations::triplet_head::MissingCountDistribution{row:2,document:0,n_hat:0,empty_mass:2.75,max_slots:8,
-        log_probabilities:Tensor::<1>::from_floats([0.0f32].as_slice(),&device)};
+        measures:Default::default(),log_probabilities:Tensor::<1>::from_floats([0.0f32].as_slice(),&device)};
     let decision=OpeningDecision{expected_missing:27.8,expected_f1:0.8,tail_cut:14,openings:1,next_level:0.96,kind:OpeningKind::Open};
     let plan=SlotBirthPlan{first_newborn_id:3,newborn_count:1,birth_level:1.0,next_level:0.96,existing_reveal_probability:0.04,
         kind:OpeningKind::Open,terminal:false,cap_terminal:false};
@@ -537,7 +537,11 @@ fn count_reader_reproduces_the_trainer_law_and_target_cpu(){
     let seed=(0..100_000u64).find(|&seed|wanted.iter().enumerate().all(|(index,&branch)|own(seed,index)==branch)).unwrap();
     let device=Device::cpu().autodiff();
     device.seed(7);
-    let model=config.init(&device).unwrap();
+    let mut model=config.init(&device).unwrap();
+    // A nonzero output layer and gates, so the law reads every input, the state scalars included.
+    model.denoiser.count_output.weight=model.denoiser.count_output.weight.clone()
+        .map(|weight|weight.random_like(burn::tensor::Distribution::Normal(0.0,0.5)));
+    model.denoiser.count_gates=model.denoiser.count_gates.clone().map(|gates|gates+0.7);
     let hidden=config.denoiser.hidden;
     let labels=config.ontology.labels.len();
     let relations=Tensor::<2>::random([labels,hidden],burn::tensor::Distribution::Normal(0.0,0.02),&device);
@@ -575,4 +579,30 @@ fn count_reader_reproduces_the_trainer_law_and_target_cpu(){
     assert_eq!(finals.iter().filter(|state|state.beyond_capacity).count() as f32,metrics[M::CountOverflows as usize]);
     let nll=scored.iter().map(|(_,nll)|*nll).sum::<f64>();
     assert!((nll-f64::from(metrics[M::CountNll as usize])).abs()<1e-4*nll.abs().max(1.0),"recorded law {nll} against the trainer's {}",metrics[M::CountNll as usize]);
+    // The state measures (H095): no change and nothing opened at a rollout's first state or on a
+    // forward state; later states change by their difference from the previous state of the same row,
+    // and what the previous call opened is the slot growth since then. The scalars the law read are
+    // the shared function's at the state's own level and call.
+    for state in states.iter().filter(|state|state.call==0||!state.own) {
+        assert_eq!(state.change,StateMeasures::default(),"first and forward states have no change");
+        assert_eq!(state.measures.opened,0.0);
+    }
+    for (index,state) in states.iter().enumerate().filter(|(_,state)|state.own&&state.call>0) {
+        let previous=states[..index].iter().rev().find(|earlier|earlier.example==state.example).expect("a later call has a previous state");
+        assert_eq!(state.change,state.measures.minus(previous.measures),"the change is from the previous call's state");
+        assert_eq!(state.measures.opened,(state.slots-previous.slots) as f64);
+    }
+    for state in states.iter() {
+        assert_eq!(state.measures.resolved+state.measures.unresolved,state.slots as f64);
+        assert_eq!(state.measures.slots,state.slots as f64);
+        let context=dre_relations::count_features::CountContext{level:state.level,call:state.call,previous:None};
+        assert_eq!(state.scalars,dre_relations::count_features::count_scalars(&state.measures,&state.change,&context).to_vec());
+    }
+    // (g) A capped read: max_calls 2 lets each own rollout take one exposure call at most.
+    device.seed(19);
+    let encoded=dre_encoder::EncoderOutput{h_early:early.clone(),h_final:last.clone(),relays_final:Tensor::zeros([examples.len(),16,4,hidden],&device)};
+    let plan=PlannedMicrobatch{placement:(0..examples.len()).map(|index|vec![index]).collect(),tokens,slots_per_row:max_slots,oversized_document:false};
+    let capped=rollout(&model,&config,&examples,&plan,max_slots,2,crate::train::production_loop::REGISTERED_OWN_PROBABILITY,0,seed,0,
+        encoded,relations.clone(),tokens,true).unwrap();
+    assert!(capped.count_states.iter().all(|state|state.call<=1),"a capped rollout stops at its cap");
 }

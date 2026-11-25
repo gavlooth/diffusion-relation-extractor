@@ -550,6 +550,9 @@ pub fn load_bundle(dir: &Path, device: &Device) -> Result<Bundle, BundleError> {
     let manifest = verified_bundle_manifest(dir)?;
     let model_identity=manifest.ablation_switches.get("model").map(String::as_str);
     let policy=manifest.ablation_switches.get("learned_output_policy").map(String::as_str);
+    if model_identity==Some(super::checkpoint_conversion::COUNT_INPUTS_SOURCE_MODEL) {
+        return Err(BundleError::Format("v15 checkpoint: its count network lacks the H095 state inputs; convert it with convert_bundle count-inputs".into()));
+    }
     if model_identity!=Some(crate::config::TRIPLET_MODEL) || policy!=Some(crate::config::LEARNED_OUTPUT_POLICY) {
         return Err(BundleError::Format("native checkpoint requires the current soft-masked diffusion identity; convert stored bundles with convert_bundle current".into()));
     }

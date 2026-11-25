@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use dre_relations::chain_circuit::{ChainEvidence,FieldEvidence,TupleSet,CHAIN_FIELDS};
 use dre_relations::field_state::{FieldAssignment,FieldReference,MaskedState};
 use dre_relations::slot_born::{pre_opening_missing_target,SlotTargetState,TargetSlot};
+use dre_relations::count_features::StateMeasures;
 use dre_relations::triplet::match_triplet_costs;
 use crate::train::production_circuit_optimizer::UpdateFlows;
 
@@ -340,6 +341,11 @@ pub(crate) struct CountState {
     /// The count target: `None` without trusted completeness or beyond the legal support.
     pub target:Option<usize>,
     pub beyond_capacity:bool,
+    /// The count network's state inputs at the pass (`count_features`, the shared function), their
+    /// change since the previous pass, and the scalars the network read.
+    pub measures:StateMeasures,
+    pub change:StateMeasures,
+    pub scalars:Vec<f32>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -350,7 +356,8 @@ fn count_state(input:&dre_relations::triplet_head::CountLawInput,example:usize,d
     let beyond_capacity=doc.complete&&missing>=input.prior_log_masses.len();
     Ok(CountState{example,key:doc.key,own:doc.own,call,level,slots:input.slots,n_hat:input.n_hat,empty_mass:input.empty_mass,
         max_slots:input.max_slots,pooled:host(input.pooled.clone().reshape([width]).inner()),prior_log_masses:input.prior_log_masses.clone(),
-        gold:doc.gold.len(),covered,revealed_covered,target:(doc.complete&&!beyond_capacity).then_some(missing),beyond_capacity})
+        gold:doc.gold.len(),covered,revealed_covered,target:(doc.complete&&!beyond_capacity).then_some(missing),beyond_capacity,
+        measures:input.measures,change:input.change,scalars:input.scalars.clone()})
 }
 
 /// The trusted pre-birth count term. A target beyond the remaining slots has no legal value in
@@ -478,7 +485,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
     let mut metric=vec![0.0f32;JOINT_METRIC_WIDTH];
     let mut flow_leaves=Vec::new();
     let mut loss=Tensor::zeros([1],device);
-    let mut count_states=Vec::new();
+    let mut count_states:Vec<CountState>=Vec::new();
     let normalizer=examples.len().max(1) as f64;
     let labels=relations.dims()[0];
     let no_relation=config.no_relation_label();
@@ -514,7 +521,8 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         let source=SourcePointerContext::new(&source_plan,final_bank.clone(),&pointer_documents,model.denoiser.pointer_head.none.val())?;
         result.byte_classes=result.byte_classes.max(source.byte_classes);
         let documents=batch.iter().enumerate().map(|(row,document)|Document{example:document.index,row,document:0,first_token:0}).collect::<Vec<_>>();
-        let priors=batch.iter().enumerate().map(|(row,document)|{
+        // Each pass sets the rows' level and call; a row's previous pass's measures carry over (H095).
+        let mut priors=batch.iter().enumerate().map(|(row,document)|{
             let example=&examples[document.index];
             CountPriorInput::h070_document(row,0,&example.record.source,&example.record.language,example.record.text.len(),max_slots)
         }).collect::<Result<Vec<_>,_>>()?;
@@ -581,6 +589,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 // With the component profile on: this call's synchronized start (seconds, operations).
                 let call_start=dre_core::profile::component_profile_enabled().then(||{
                     device.sync().expect("exposure call synchronization");(std::time::Instant::now(),dre_core::profile::fusion_counts())});
+                for row in 0..rows {priors[row].context.level=levels[row];priors[row].context.call=calls[row];}
                 let pre=detached.step_with_count_inputs(&slots.plan,&slots.slots,&plain_cache,
                     &slots.context,&plain_relations,&slots.domains,&state,&slots.reference,1.0,&priors)?;
                 metric[M::DetachedPasses as usize]+=active.len() as f32;
@@ -588,7 +597,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                     pre_openings(&pre,&state,&active.iter().map(|&row|OpeningRow{row,level:levels[row],key:docs[row].key,call:calls[row]})
                     .collect::<Vec<_>>(),rng_seed)?};
                 if read_counts {
-                    let inputs=detached.count_law_inputs(&slots.plan,&slots.context,&pre,&priors)?;
+                    let inputs=detached.count_law_inputs(&slots.plan,&slots.context,&pre,&state,&priors)?;
                     let queries=slots.plan.slots_per_row();
                     for &row in &active {
                         let [covered,revealed,_]=own_coverage(&state,row*queries..row*queries+counts[row],&docs[row].gold);
@@ -608,7 +617,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                         let document=chain.iter().position(|document|document.row==row).ok_or("trace addresses no chain document")?;
                         fact_targets[row]=matched_aliases(&pre,&evidence,document,&docs[row].gold,&[])?.iter().flatten().count();
                     }
-                    let counter_laws=detached.counterfactual_count_laws(&slots.plan,&slots.context,&pre,&priors,
+                    let counter_laws=detached.counterfactual_count_laws(&slots.plan,&slots.context,&pre,&state,&priors,
                         &priors.iter().map(|prior|fact_targets[prior.row]).collect::<Vec<_>>())?;
                     let counter=pre_openings_with_laws(&pre,&state,&active.iter().map(|&row|OpeningRow{row,level:levels[row],key:docs[row].key,call:calls[row]})
                         .collect::<Vec<_>>(),rng_seed,&counter_laws)?;
@@ -629,6 +638,10 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 }
                 let advancing=(0..rows).filter(|&row|births[row].is_some()).collect::<Vec<_>>();
                 if advancing.is_empty(){break;}
+                // A row that advances carries this pass's measures to its next pass; a row that stops
+                // keeps its state, so its final pass reads the same inputs as this one (H095).
+                let laws=pre.missing_count_laws.as_ref().ok_or("pre-opening pass lacks count law")?;
+                for &row in &advancing {priors[row].context.previous=Some(laws[row].measures);}
                 let soft=advancing.iter().copied().filter(|&row|counts[row]>0).collect::<Vec<_>>();
                 if !soft.is_empty(){
                     let _component=dre_core::profile::component("exposure_soft_mask_set",||device.clone());
@@ -683,6 +696,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         // Feedback, discrete decisions and matching are detached; only the selected count NLL
         // differentiates this law, and no post-birth input can change its target.
         let before=counts.clone();
+        for row in 0..rows {priors[row].context.level=levels[row];priors[row].context.call=calls[row];}
         let pre=model.denoiser.step_with_count_inputs(&slots.plan,&slots.slots,&cache,&slots.context,&relations,
             &slots.domains,&state,&slots.reference,1.0,&priors)?;
         let decisions=pre_openings(&pre,&state,&(0..rows).map(|row|OpeningRow{row,level:levels[row],key:docs[row].key,call:calls[row]})
@@ -694,7 +708,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         let mut count_terms=Vec::with_capacity(rows);
         let mut missing=Vec::with_capacity(rows);
         let mut beyond_capacity=Vec::with_capacity(rows);
-        let final_inputs=if read_counts{Some(model.denoiser.count_law_inputs(&slots.plan,&slots.context,&pre,&priors)?)}else{None};
+        let final_inputs=if read_counts{Some(model.denoiser.count_law_inputs(&slots.plan,&slots.context,&pre,&state,&priors)?)}else{None};
         for (row,doc) in docs.iter().enumerate(){
             let owners=row*queries..row*queries+before[row];
             let [count,revealed_covered,duplicates]=if doc.own{own_coverage(&state,owners,&doc.gold)}else{[doc.survivors.len(),0,0]};

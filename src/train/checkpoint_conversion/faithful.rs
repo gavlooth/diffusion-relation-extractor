@@ -6,8 +6,10 @@ use super::state_copy::{COPY_NOISE_STD,split_initial,split_projection,split_tran
 pub const FAITHFUL_CONVERSION_FILE: &str = "faithful_conversion.json";
 const FAITHFUL_CONVERSION_FORMAT: &str = "dre-faithful-conversion-1";
 pub(super) const STORED_CHAIN_MODEL:&str="multilingual_semantic_relation_soft_masked_chain_diffusion_s1024_v14";
-const NEW_COUNT_PARAMETERS:[&str;6]=["denoiser.count_first.weight","denoiser.count_first.bias",
-    "denoiser.count_second.weight","denoiser.count_second.bias","denoiser.count_output.weight","denoiser.count_output.bias"];
+const NEW_COUNT_PARAMETERS:[&str;11]=["denoiser.count_document.weight","denoiser.count_document.bias",
+    "denoiser.count_slot.weight","denoiser.count_slot.bias","denoiser.count_first.weight","denoiser.count_first.bias",
+    "denoiser.count_second.weight","denoiser.count_second.bias","denoiser.count_output.weight","denoiser.count_output.bias",
+    "denoiser.count_gates"];
 const DROPPED_CHAIN_PARAMETERS:[&str;4]=["denoiser.chain_circuit.stop","denoiser.chain_circuit.stop_initial",
     "denoiser.gate_head.stop.weight","denoiser.gate_head.stop.bias"];
 

@@ -41,7 +41,7 @@ fn step(frame:&SlotFrame,device:&Device,empty:bool,missing:usize,max_slots:usize
     TripletStep{heads,call,hidden:Tensor::zeros([1,slots,1],device),revealed:Tensor::zeros([1,slots,CHAIN_FIELDS],device),
         soft_mask_strength:None,missing_count_laws:Some(vec![MissingCountDistribution{row:0,document:0,n_hat:if empty {0}else{slots},
             empty_mass:if empty {slots as f64}else{0.0},
-            max_slots,log_probabilities:Tensor::from_data(TensorData::new(log_probabilities,[max_slots-slots+1]),device)}]),
+            max_slots,measures:Default::default(),log_probabilities:Tensor::from_data(TensorData::new(log_probabilities,[max_slots-slots+1]),device)}]),
         own_posterior:None,context:frame.context.clone(),no_relation:0}
 }
 
@@ -223,4 +223,35 @@ fn growth_free_anchor_is_the_first_call_of_the_last_run_without_births_cpu(){
     let mut growing=None;
     for zero_growth in [Some(true),Some(false),None] {growth_free(&mut growing,zero_growth,||1);}
     assert_eq!(growing,None,"a last call that still opened slots leaves no growth-free call");
+}
+
+/// H095: the host cost of the count network's state inputs (`count_features::state_measures` and
+/// `count_scalars`) at a 256-slot row (the operational ceiling) with half the slots fully revealed;
+/// printed as one JSON line, and far below a pass.
+#[test]
+fn count_state_features_cost_at_256_slots_cpu(){
+    use dre_relations::count_features::{CountContext,count_scalars,state_measures};
+    let (frame,_)=frame(256);
+    let mut state=MaskedState::hidden(&frame.plan,&frame.domains,&frame.reference,2,0).unwrap();
+    for owner in (0..256).step_by(2) {
+        state.reveal(owner,0,0).unwrap();
+        for field in 1..CHAIN_FIELDS {state.reveal(owner,field,frame.reference.inactive_index(owner)).unwrap();}
+    }
+    let owners=(0..256).collect::<Vec<_>>();
+    let mut rng=StdRng::seed_from_u64(3);
+    let empty=(0..256).map(|_|rng.random::<f32>()).collect::<Vec<_>>();
+    let previous=state_measures(&state,&owners[..200],&empty[..200],None);
+    let repeats=2000;
+    let started=Instant::now();
+    let mut total=0.0f32;
+    for call in 0..repeats {
+        let measures=state_measures(&state,&owners,&empty,Some(&previous));
+        let context=CountContext{level:0.5,call,previous:Some(previous)};
+        total+=count_scalars(&measures,&measures.minus(previous),&context).iter().sum::<f32>();
+    }
+    let seconds=started.elapsed().as_secs_f64()/f64::from(repeats as u32);
+    let measures=state_measures(&state,&owners,&empty,Some(&previous));
+    assert_eq!((measures.resolved,measures.unresolved,measures.opened),(128.0,128.0,56.0));
+    eprintln!("{}",serde_json::json!({"kind":"count_feature_cost","slots":256,"resolved":128,"seconds_per_state":seconds,"checksum":total}));
+    assert!(seconds<1e-3,"{seconds} s per state");
 }

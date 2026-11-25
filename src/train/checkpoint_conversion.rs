@@ -219,7 +219,9 @@ pub fn average_weights(output: &Path, inputs: &[PathBuf]) -> Result<Value, Bundl
 
 mod state_copy;
 mod faithful;
+mod count_inputs;
 pub use faithful::{FAITHFUL_CONVERSION_FILE,convert_to_faithful};
+pub use count_inputs::{COUNT_INPUTS_CONVERSION_FILE,COUNT_INPUTS_SOURCE_MODEL,convert_count_inputs};
 #[cfg(test)]
 #[path = "checkpoint_conversion_tests.rs"]
 pub(crate) mod tests;

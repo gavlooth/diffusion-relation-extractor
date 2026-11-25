@@ -1,14 +1,15 @@
-//! H091: the count law's three layers (`count_first`, `count_second`, `count_output`) fitted alone
-//! on states read from the trainer's own rollouts of trusted training documents.
+//! H095: the count network (`count_first`, `count_second`, `count_output` and the group gates
+//! `count_gates`) fitted alone on states read from the trainer's own rollouts of trusted training documents.
 //!
 //! Reading runs the trainer's objective with `read_counts` (its own state construction, keys and
 //! levels; forward branch at own probability 0, own branch at 1) and keeps every pre-opening state
-//! the law decides at: the law's inputs, n̂, the prior slice and the trainer's count target under
-//! its coverage (`consistent_slots`). Given those inputs the law depends only on the three layers,
-//! so the fit takes many optimizer steps over the kept states without another rollout. It stops
-//! when the stopping part's mean NLL has not reached a new minimum for `PATIENCE` passes, keeps
-//! the best pass, and writes the fitted layers into a copy of the bundle
-//! (`checkpoint_bundle::write_weights_copy`), from which training resumes as from the source.
+//! the law decides at: the law's inputs (pooled states, the state scalars of `count_features`), n̂,
+//! the prior slice and the trainer's count target under its coverage (`consistent_slots`). Given
+//! those inputs the law depends only on the count network, so the fit takes many optimizer steps
+//! over the kept states without another rollout. Each step drops scalar inputs at `SCALAR_DROPOUT`;
+//! AdamW decays the weights. It stops when the stopping part's mean NLL has not reached a new
+//! minimum for `PATIENCE` passes, keeps the best pass, and writes the fitted network into a copy of
+//! the bundle (`checkpoint_bundle::write_weights_copy`), from which training resumes as from the source.
 //! From branch count-node (a0743e25, `count_fit.rs`): the pass loop, seeded order, patience stop
 //! and progress lines; its reading of the old count network is not used.
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,7 +20,8 @@ use burn::optim::{AdamWConfig, GradientsParams};
 use burn::prelude::*;
 use rand::{SeedableRng, rngs::StdRng, seq::SliceRandom};
 use serde_json::{Value, json};
-use dre_relations::triplet_head::CountLawInput;
+use dre_relations::count_features::{COUNT_GROUPS, COUNT_SCALARS, COUNT_SCALAR_GROUPS, StateMeasures};
+use dre_relations::triplet_head::{COUNT_POOLED_WIDTH, CountLawInput};
 use dre_text::source::{sha256, sha256_hex};
 use crate::RelationExtractor;
 use crate::data::Record;
@@ -35,6 +37,11 @@ pub const BATCH: usize = 64;
 pub const LEARNING_RATE: f64 = 1e-3;
 pub const WEIGHT_DECAY: f32 = 0.05;
 pub const MAX_PASSES: usize = 200;
+/// The share of scalar inputs zeroed (and the rest scaled by 1/(1 − p)) at each fit step.
+pub const SCALAR_DROPOUT: f64 = 0.1;
+/// The same for the units of the two pooled-state projections (judgement, H095: with about 1,000
+/// fit states the pooled encodings otherwise let the network memorise documents).
+pub const POOLED_DROPOUT: f64 = 0.5;
 
 /// The trusted training documents of the fit, split by document in a pinned order.
 #[derive(Debug, Clone, PartialEq)]
@@ -129,42 +136,90 @@ pub fn load_examples(inventory_path: &Path, rows: &[TrustedRow], hashes: &[Strin
 #[derive(Debug, Clone, Copy)]
 pub struct ReadDraw { pub step: usize, pub rng_seed: u64, pub own: bool, pub max_slots: usize, pub max_calls: usize, pub documents_per_batch: usize }
 
-/// Every pre-opening state of `examples` under `draw`, by the trainer's objective (`read_counts`);
-/// `progress` gets one line per microbatch.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn read_states(model: &RelationExtractor, config: &crate::RelationExtractorConfig, examples: &[ProductionExample], pad: u32,
-    relation_inventory: &crate::model::PreparedRelationInventory, device: &Device, draw: ReadDraw,
-    mut progress: impl FnMut(Value) -> Result<(), String>) -> Result<Vec<CountState>, String> {
-    let started = Instant::now();
-    let mut states = Vec::new();
-    let indices = (0..examples.len()).collect::<Vec<_>>();
-    for (batch, chunk) in indices.chunks(draw.documents_per_batch.max(1)).enumerate() {
-        let physical = PlannedMicrobatch { placement: chunk.iter().map(|&index| vec![index]).collect(),
-            tokens: chunk.iter().map(|&index| examples[index].tokenized.len()).max().unwrap_or(0),
-            slots_per_row: draw.max_slots, oversized_document: false };
-        let objective = triplet_objective(model, config, examples, &physical, draw.max_slots, draw.max_calls,
-            if draw.own { 1.0 } else { 0.0 }, draw.step, draw.rng_seed, 0, pad, relation_inventory, device, true)?;
-        let read = objective.count_states.len();
-        states.extend(objective.count_states);
-        progress(json!({"kind": "read_progress", "batch": batch, "documents": chunk.len(), "documents_done": chunk.last().map_or(0, |last| last + 1),
-            "documents_total": examples.len(), "states": read, "states_total": states.len(), "seconds": started.elapsed().as_secs_f64()}))?;
+/// The read's microbatches: documents in order, grouped by their call cap (`caps[i]` exposure calls
+/// at most, so `max_calls = cap + 1`; `None` keeps the draw's `max_calls`), at most
+/// `documents_per_batch` per microbatch. Returns `(documents, max_calls)` per microbatch.
+pub(crate) fn read_plan(caps: &[Option<usize>], draw: ReadDraw) -> Vec<(Vec<usize>, usize)> {
+    let mut groups = BTreeMap::<usize, Vec<usize>>::new();
+    for (index, cap) in caps.iter().enumerate() {
+        groups.entry(cap.map_or(draw.max_calls, |cap| (cap + 1).min(draw.max_calls))).or_default().push(index);
     }
-    Ok(states)
+    groups.into_iter().rev().flat_map(|(max_calls, documents)| documents.chunks(draw.documents_per_batch.max(1))
+        .map(|chunk| (chunk.to_vec(), max_calls)).collect::<Vec<_>>()).collect()
+}
+
+/// Every pre-opening state of `examples` under `draw`, microbatch by microbatch (`read_plan`):
+/// `objective` reads one microbatch (documents, max_calls), and `sink` gets its states and one
+/// progress line before the next microbatch starts, so a stopped read keeps what it read.
+pub(crate) fn read_states(examples: usize, caps: &[Option<usize>], draw: ReadDraw,
+    mut objective: impl FnMut(&[usize], usize) -> Result<Vec<CountState>, String>,
+    mut sink: impl FnMut(Vec<CountState>, Value) -> Result<(), String>) -> Result<usize, String> {
+    let started = Instant::now();
+    let (mut total, mut done) = (0usize, 0usize);
+    for (batch, (documents, max_calls)) in read_plan(caps, draw).into_iter().enumerate() {
+        let states = objective(&documents, max_calls)?;
+        total += states.len(); done += documents.len();
+        let progress = json!({"kind": "read_progress", "batch": batch, "documents": documents.len(), "max_calls": max_calls,
+            "documents_done": done, "documents_total": examples, "states": states.len(), "states_total": total,
+            "seconds": started.elapsed().as_secs_f64()});
+        sink(states, progress)?;
+    }
+    Ok(total)
+}
+
+/// One microbatch of the trainer's objective with the reader on: one document per row.
+#[allow(clippy::too_many_arguments)]
+fn read_microbatch(model: &RelationExtractor, config: &crate::RelationExtractorConfig, examples: &[ProductionExample], pad: u32,
+    relation_inventory: &crate::model::PreparedRelationInventory, device: &Device, draw: ReadDraw, documents: &[usize], max_calls: usize)
+    -> Result<Vec<CountState>, String> {
+    let physical = PlannedMicrobatch { placement: documents.iter().map(|&index| vec![index]).collect(),
+        tokens: documents.iter().map(|&index| examples[index].tokenized.len()).max().unwrap_or(0),
+        slots_per_row: draw.max_slots, oversized_document: false };
+    Ok(triplet_objective(model, config, examples, &physical, draw.max_slots, max_calls,
+        if draw.own { 1.0 } else { 0.0 }, draw.step, draw.rng_seed, 0, pad, relation_inventory, device, true)?.count_states)
 }
 
 /// The law's inputs of kept states, on `device`.
 fn law_inputs(states: &[&CountState], device: &Device) -> Vec<CountLawInput> {
     states.iter().map(|state| CountLawInput { row: 0, document: 0, n_hat: state.n_hat, empty_mass: state.empty_mass,
-        max_slots: state.max_slots, slots: state.slots, prior_log_masses: state.prior_log_masses.clone(),
+        max_slots: state.max_slots, slots: state.slots, slot_empty: Vec::new(), measures: state.measures, change: state.change,
+        scalars: state.scalars.clone(), prior_log_masses: state.prior_log_masses.clone(),
         pooled: Tensor::from_data(TensorData::new(state.pooled.clone(), [1, state.pooled.len()]), device) }).collect()
 }
 
-/// −log q(target) of each state `[B]` (every state has a target).
-fn state_nll(model: &RelationExtractor, states: &[&CountState], device: &Device) -> Tensor<1> {
-    let law = model.denoiser.count_log_probabilities(&law_inputs(states, device), device);
+/// Inverted dropout masks of one step, drawn from `rng`: the scalar inputs `[B, COUNT_SCALARS]` at
+/// `SCALAR_DROPOUT` and the pooled projections `[B, 2 COUNT_POOLED_WIDTH]` at `POOLED_DROPOUT`.
+fn fit_dropout(rows: usize, rng: &mut StdRng, device: &Device) -> (Tensor<2>, Tensor<2>) {
+    use rand::Rng;
+    let mut mask = |width: usize, p: f64| {
+        let values = (0..rows * width).map(|_| if rng.random::<f64>() < 1.0 - p { (1.0 / (1.0 - p)) as f32 } else { 0.0 }).collect::<Vec<_>>();
+        Tensor::from_data(TensorData::new(values, [rows, width]), device)
+    };
+    (mask(COUNT_SCALARS, SCALAR_DROPOUT), mask(2 * COUNT_POOLED_WIDTH, POOLED_DROPOUT))
+}
+
+/// −log q(target) of each state `[B]` (every state has a target), with the fit's dropout masks.
+fn state_nll(model: &RelationExtractor, states: &[&CountState], dropout: Option<(Tensor<2>, Tensor<2>)>, device: &Device) -> Tensor<1> {
+    let law = model.denoiser.count_log_probabilities_masked(&law_inputs(states, device), device, dropout);
     let targets = Tensor::<1, Int>::from_data(TensorData::new(states.iter().map(|state| state.target.expect("fitted states have targets") as i32)
         .collect::<Vec<_>>(), [states.len()]), device);
     law.gather(1, targets.reshape([states.len(), 1])).reshape([states.len()]).neg()
+}
+
+/// Information only: each scalar group's gate σ(g); the L2 norm of `count_first`'s weights from each
+/// scalar input (`scalar_rows`), each scalar group, the two pooled projections and the two count features.
+pub(crate) fn input_groups(model: &RelationExtractor) -> Value {
+    let weight = model.denoiser.count_first.weight.val().into_data().try_to_vec_as::<f32>().expect("count_first readback");
+    let [inputs, width] = model.denoiser.count_first.weight.dims();
+    let norm = |rows: &mut dyn Iterator<Item = usize>| rows.map(|row| weight[row * width..(row + 1) * width].iter().map(|w| f64::from(*w).powi(2)).sum::<f64>()).sum::<f64>().sqrt();
+    let scalars = inputs - COUNT_SCALARS;
+    let gates = model.denoiser.count_gates.val().into_data().try_to_vec_as::<f32>().expect("count_gates readback");
+    let gate = |group: usize| 1.0 / (1.0 + (-f64::from(gates[group])).exp());
+    let groups = (0..COUNT_GROUPS).map(|group| json!({"group": group, "gate": gate(group),
+        "weight_norm": norm(&mut (0..COUNT_SCALARS).filter(|&k| COUNT_SCALAR_GROUPS[k] == group).map(|k| scalars + k))})).collect::<Vec<_>>();
+    let rows = (0..COUNT_SCALARS).map(|k| norm(&mut std::iter::once(scalars + k))).collect::<Vec<_>>();
+    json!({"scalar_groups": groups, "scalar_rows": rows, "document_projection_weight_norm": norm(&mut (0..COUNT_POOLED_WIDTH)),
+        "slot_projection_weight_norm": norm(&mut (COUNT_POOLED_WIDTH..2 * COUNT_POOLED_WIDTH)), "counts_weight_norm": norm(&mut (scalars - 2..scalars))})
 }
 
 /// The law `log q(m)` of each state on its support, read back (no backward follows).
@@ -209,15 +264,19 @@ pub(crate) fn mean_nll(model: &RelationExtractor, states: &[&CountState], device
     laws.iter().zip(states).map(|(law, state)| -law[state.target.expect("fitted states have targets")]).sum::<f64>() / states.len().max(1) as f64
 }
 
-/// Fits the three count layers of `model` (on the autodiff `device`) on `fit`, stopping on `stopping`;
-/// returns the model with the best pass's layers and one line per pass.
+/// Fits the count network of `model` (pooled projections, three layers and group gates, on the
+/// autodiff `device`) on `fit`, stopping on `stopping`, from the network's initial values under
+/// `seed` (zero output: the prior); returns the model with the best pass's network and one line per pass.
 pub(crate) fn fit(mut model: RelationExtractor, fit: &[&CountState], stopping: &[&CountState], seed: u64, device: &Device,
     mut report: impl FnMut(Value) -> Result<(), String>) -> Result<(RelationExtractor, Vec<Value>), String> {
     if fit.is_empty() || stopping.is_empty() { return Err("the count fit needs fit and stopping states".into()); }
     if fit.iter().chain(stopping).any(|state| state.target.is_none()) { return Err("the count fit reads only states with a count target".into()); }
+    device.seed(seed);
+    model.denoiser.reset_count_network(device);
     let mut optimizer = AdamWConfig::new().with_weight_decay(WEIGHT_DECAY).init();
     let started = Instant::now();
-    let layers = |model: &RelationExtractor| (model.denoiser.count_first.clone(), model.denoiser.count_second.clone(), model.denoiser.count_output.clone());
+    let layers = |model: &RelationExtractor| { let d = &model.denoiser; (d.count_document.clone(), d.count_slot.clone(),
+        d.count_first.clone(), d.count_second.clone(), d.count_output.clone(), d.count_gates.clone()) };
     let (fit_nll, stop_nll) = (mean_nll(&model, fit, device), mean_nll(&model, stopping, device));
     let mut best = (stop_nll, 0usize, layers(&model));
     let mut passes = vec![json!({"kind": "fit_pass", "pass": 0, "steps": 0, "fit_nll": fit_nll, "stopping_nll": stop_nll, "best": true, "seconds": started.elapsed().as_secs_f64()})];
@@ -229,7 +288,8 @@ pub(crate) fn fit(mut model: RelationExtractor, fit: &[&CountState], stopping: &
         order.shuffle(&mut rng);
         for indices in order.chunks(BATCH) {
             let part = indices.iter().map(|&index| fit[index]).collect::<Vec<_>>();
-            let loss = state_nll(&model, &part, device).mean();
+            let dropout = fit_dropout(part.len(), &mut rng, device);
+            let loss = state_nll(&model, &part, Some(dropout), device).mean();
             let gradients = GradientsParams::from_grads(loss.backward(), &model);
             model = optimizer.step(LEARNING_RATE, model, gradients);
             steps += 1;
@@ -243,9 +303,11 @@ pub(crate) fn fit(mut model: RelationExtractor, fit: &[&CountState], stopping: &
         report(pass.clone())?;
         passes.push(pass);
     }
-    let (_, chosen, (first, second, output)) = best;
-    model.denoiser.count_first = first; model.denoiser.count_second = second; model.denoiser.count_output = output;
-    report(json!({"kind": "fit_chosen", "pass": chosen, "passes": passes.len() - 1, "stopping_nll": best.0}))?;
+    let (_, chosen, (document, slot, first, second, output, gates)) = best;
+    let d = &mut model.denoiser;
+    (d.count_document, d.count_slot, d.count_first, d.count_second, d.count_output, d.count_gates) = (document, slot, first, second, output, gates);
+    report(json!({"kind": "fit_chosen", "pass": chosen, "passes": passes.len() - 1, "stopping_nll": best.0,
+        "input_groups": input_groups(&model)}))?;
     Ok((model, passes))
 }
 
@@ -258,6 +320,7 @@ pub(crate) fn state_line(state: &CountState, example: &ProductionExample, part: 
         "slots_minus_gold": state.slots as i64 - state.gold as i64, "n_hat": state.n_hat, "empty_mass": state.empty_mass,
         "max_slots": state.max_slots, "support": state.prior_log_masses.len(), "covered": state.covered,
         "revealed_covered": state.revealed_covered, "target": state.target, "beyond_capacity": state.beyond_capacity,
+        "measures": measures_json(&state.measures), "change": measures_json(&state.change), "scalars": state.scalars,
         "law": law_summary(law, state.target), "prior": law_summary(&prior_law(state), state.target)});
     if pooled {
         line["pooled"] = json!(state.pooled);
@@ -266,23 +329,79 @@ pub(crate) fn state_line(state: &CountState, example: &ProductionExample, part: 
     line
 }
 
-/// States written by `state_line` with their inputs, read back for a fit.
-pub(crate) fn read_state_lines(path: &Path, part: &str) -> Result<Vec<CountState>, String> {
+/// The state measures (H095, `count_features::state_measures`) of a state line; noise level and call stand beside them.
+fn measures_json(measures: &StateMeasures) -> Value {
+    json!({"answer_slots": measures.answer_slots, "answer_expected": measures.answer_expected, "opened": measures.opened,
+        "opened_expected": measures.opened_expected, "duplicates": measures.duplicates, "resolved": measures.resolved,
+        "unresolved": measures.unresolved, "slots": measures.slots, "empty_mass": measures.empty_mass})
+}
+fn measures_of(value: &Value) -> StateMeasures {
+    let get = |key: &str| value[key].as_f64().unwrap_or(0.0);
+    StateMeasures { answer_slots: get("answer_slots"), answer_expected: get("answer_expected"), opened: get("opened"),
+        opened_expected: get("opened_expected"), duplicates: get("duplicates"), resolved: get("resolved"),
+        unresolved: get("unresolved"), slots: get("slots"), empty_mass: get("empty_mass") }
+}
+
+/// A state written by `state_line` with its inputs.
+fn state_of(line: &Value) -> Result<CountState, String> {
+    let number = |key: &str| line[key].as_u64().map(|v| v as usize).ok_or_else(|| format!("state line lacks {key}"));
+    Ok(CountState { example: 0, key: line["key"].as_u64().unwrap_or(0), own: line["branch"] == "own", call: number("call")?,
+        level: line["level"].as_f64().unwrap_or(0.0), slots: number("slots")?, n_hat: number("n_hat")?,
+        empty_mass: line["empty_mass"].as_f64().unwrap_or(0.0), max_slots: number("max_slots")?,
+        pooled: serde_json::from_value(line["pooled"].clone()).map_err(|e| e.to_string())?,
+        prior_log_masses: serde_json::from_value(line["prior_log_masses"].clone()).map_err(|e| e.to_string())?,
+        gold: number("gold")?, covered: number("covered")?, revealed_covered: number("revealed_covered")?,
+        target: line["target"].as_u64().map(|v| v as usize), beyond_capacity: line["beyond_capacity"].as_bool().unwrap_or(false),
+        measures: measures_of(&line["measures"]), change: measures_of(&line["change"]),
+        scalars: serde_json::from_value(line["scalars"].clone()).map_err(|e| e.to_string())? })
+}
+
+/// The `count_state` lines of a read file.
+fn state_lines(path: &Path) -> Result<Vec<Value>, String> {
     let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut states = Vec::new();
+    let mut lines = Vec::new();
     for line in std::io::BufReader::new(file).lines() {
         let line: Value = serde_json::from_str(&line.map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
-        if line["part"] != part || line["pooled"].is_null() { continue; }
-        let number = |key: &str| line[key].as_u64().map(|v| v as usize).ok_or_else(|| format!("state line lacks {key}"));
-        states.push(CountState { example: 0, key: line["key"].as_u64().unwrap_or(0), own: line["branch"] == "own", call: number("call")?,
-            level: line["level"].as_f64().unwrap_or(0.0), slots: number("slots")?, n_hat: number("n_hat")?,
-            empty_mass: line["empty_mass"].as_f64().unwrap_or(0.0), max_slots: number("max_slots")?,
-            pooled: serde_json::from_value(line["pooled"].clone()).map_err(|e| e.to_string())?,
-            prior_log_masses: serde_json::from_value(line["prior_log_masses"].clone()).map_err(|e| e.to_string())?,
-            gold: number("gold")?, covered: number("covered")?, revealed_covered: number("revealed_covered")?,
-            target: line["target"].as_u64().map(|v| v as usize), beyond_capacity: line["beyond_capacity"].as_bool().unwrap_or(false) });
+        if line["kind"] == "count_state" { lines.push(line); }
     }
-    Ok(states)
+    Ok(lines)
+}
+
+/// States written by `state_line` with their inputs, read back for a fit.
+pub(crate) fn read_state_lines(path: &Path, part: &str) -> Result<Vec<CountState>, String> {
+    state_lines(path)?.iter().filter(|line| line["part"] == part && !line["pooled"].is_null()).map(state_of).collect()
+}
+
+/// `(part, hash)` of the split's documents in `parts` (comma-separated), each part cut to its first
+/// `first` documents when given (`fit=80,stopping=30`): a prefix of the pinned order, never crossing parts.
+pub(crate) fn part_hashes(split: &Value, parts: &str, first: Option<&str>) -> Result<Vec<(String, String)>, String> {
+    let mut limits = BTreeMap::new();
+    for item in first.into_iter().flat_map(|first| first.split(',')) {
+        let (part, count) = item.split_once('=').ok_or_else(|| format!("--first item {item} is not part=N"))?;
+        limits.insert(part.to_string(), count.parse::<usize>().map_err(|e| format!("--first {item}: {e}"))?);
+    }
+    let mut out = Vec::new();
+    for part in parts.split(',') {
+        let entries = split[part].as_array().ok_or_else(|| format!("split lacks part {part}"))?;
+        let take = limits.get(part).copied().unwrap_or(entries.len());
+        if take > entries.len() { return Err(format!("part {part} holds {} documents, {take} asked", entries.len())); }
+        for entry in &entries[..take] {
+            out.push((part.to_string(), entry["hash"].as_str().ok_or("split entry lacks hash")?.to_string()));
+        }
+    }
+    Ok(out)
+}
+
+/// Exposure calls each document's own rollout took in an earlier read (its last state's call), by record hash.
+pub(crate) fn rollout_calls(lines: &[Value]) -> BTreeMap<String, usize> {
+    let mut calls = BTreeMap::<String, usize>::new();
+    for line in lines.iter().filter(|line| line["branch"] == "own") {
+        if let (Some(hash), Some(call)) = (line["record_sha256"].as_str(), line["call"].as_u64()) {
+            let entry = calls.entry(hash.to_string()).or_default();
+            *entry = (*entry).max(call as usize);
+        }
+    }
+    calls
 }
 
 /// Appends one JSON line and flushes.
@@ -309,8 +428,10 @@ fn fresh(path: &Path) -> Result<std::fs::File, String> {
 
 /// The `count_fit` binary:
 /// - `select --inventory P --seed S --sizes F,S,R --refuse COHORT --out SPLIT`
-/// - `read --bundle DIR --inventory P --prepared ROOT --split SPLIT --parts a,b --branch own|forward --key-set A|B --batch N --out STATES`
+/// - `read --bundle DIR --inventory P --prepared ROOT --split SPLIT --parts a,b [--first a=N,b=M] --branch own|forward
+///   --key-set A|B --batch N [--call-caps READ --cap per-document|largest] --out STATES`
 /// - `fit --bundle DIR --states A[,B] --seed N --out COPY --log LOG`
+/// - `law --bundle DIR --states STATES --part P --out STATES`: the bundle's law on kept states (their inputs written)
 pub fn command(args: &[String]) -> Result<Value, String> {
     let path = |name: &str| flag(args, name).map(std::path::PathBuf::from);
     match args.first().map(String::as_str) {
@@ -343,32 +464,62 @@ pub fn command(args: &[String]) -> Result<Value, String> {
             let split = read_json(&path("--split")?)?;
             let inventory_path = path("--inventory")?;
             let rows = training_rows(&read_json(&inventory_path)?)?;
-            let mut parts = Vec::new();
-            for part in flag(args, "--parts")?.split(',') {
-                for entry in split[part].as_array().ok_or_else(|| format!("split lacks part {part}"))? {
-                    parts.push((part.to_string(), entry["hash"].as_str().ok_or("split entry lacks hash")?.to_string()));
-                }
-            }
+            let first = args.iter().position(|arg| arg == "--first").map(|_| flag(args, "--first")).transpose()?;
+            let parts = part_hashes(&split, flag(args, "--parts")?, first)?;
             let hashes = parts.iter().map(|(_, hash)| hash.clone()).collect::<Vec<_>>();
             let (examples, over_length) = load_examples(&inventory_path, &rows, &hashes, &path("--prepared")?, &bundle.tokenizer, &bundle.config)?;
             let part_of = parts.iter().map(|(part, hash)| (hash.as_str(), part.as_str())).collect::<BTreeMap<_, _>>();
+            // Call caps from an earlier read: each document at its own count, or every document at the largest.
+            let caps = match args.iter().position(|arg| arg == "--call-caps") {
+                None => vec![None; examples.len()],
+                Some(_) => {
+                    let calls = rollout_calls(&state_lines(&path("--call-caps")?)?);
+                    match flag(args, "--cap")? {
+                        "per-document" => examples.iter().map(|example| calls.get(&example.record.sha256()).copied()
+                            .ok_or_else(|| format!("{} has no earlier own rollout", example.record.id)).map(Some)).collect::<Result<Vec<_>, _>>()?,
+                        "largest" => vec![Some(calls.values().copied().max().ok_or("the earlier read has no own rollout")?); examples.len()],
+                        other => return Err(format!("--cap {other}")),
+                    }
+                }
+            };
             let pad = bundle.tokenizer.special_id("<pad>").ok_or("tokenizer has no <pad>")?;
             let relation_inventory = bundle.model.prepare_relation_inventory(&bundle.tokenizer, &bundle.config.ontology.relations, &device)?;
             let mut out = fresh(&path("--out")?)?;
             append(&mut out, &json!({"kind": "read_start", "bundle": bundle.dir, "step": resume.next_step, "draw_step": draw.step,
                 "rng_seed": draw.rng_seed, "branch": flag(args, "--branch")?, "key_set": flag(args, "--key-set")?, "documents": examples.len(),
-                "over_length": over_length, "max_slots": draw.max_slots, "max_calls": draw.max_calls}))?;
+                "over_length": over_length, "max_slots": draw.max_slots, "max_calls": draw.max_calls, "caps": caps}))?;
             let started = Instant::now();
-            let states = read_states(&bundle.model, &bundle.config, &examples, pad, &relation_inventory, &device, draw, |line| {
-                eprintln!("{line}"); append(&mut out, &line) })?;
-            let laws = state_laws(&bundle.model, &states.iter().collect::<Vec<_>>(), &device);
-            for (state, law) in states.iter().zip(&laws) {
-                let example = &examples[state.example];
-                let part = part_of[example.record.sha256().as_str()];
-                append(&mut out, &state_line(state, example, part, law, part != "reporting"))?;
-            }
-            let summary = json!({"kind": "read_complete", "documents": examples.len(), "states": states.len(),
+            let total = read_states(examples.len(), &caps, draw,
+                |documents, max_calls| read_microbatch(&bundle.model, &bundle.config, &examples, pad, &relation_inventory, &device, draw, documents, max_calls),
+                |states, progress| {
+                    let laws = state_laws(&bundle.model, &states.iter().collect::<Vec<_>>(), &device);
+                    for (state, law) in states.iter().zip(&laws) {
+                        let example = &examples[state.example];
+                        let part = part_of[example.record.sha256().as_str()];
+                        append(&mut out, &state_line(state, example, part, law, !state.own || part != "reporting"))?;
+                    }
+                    eprintln!("{progress}"); append(&mut out, &progress)
+                })?;
+            let summary = json!({"kind": "read_complete", "documents": examples.len(), "states": total,
                 "seconds": started.elapsed().as_secs_f64(), "cuda_memory": super::production_memory::cuda_memory_snapshot()});
+            append(&mut out, &summary)?;
+            Ok(summary)
+        }
+        Some("law") => {
+            let device = dre_core::gpu_device();
+            let bundle = super::checkpoint_bundle::load_bundle(&path("--bundle")?, &device).map_err(|e| e.to_string())?;
+            let part = flag(args, "--part")?;
+            let lines = state_lines(&path("--states")?)?.into_iter().filter(|line| line["part"] == part && !line["pooled"].is_null()).collect::<Vec<_>>();
+            let states = lines.iter().map(state_of).collect::<Result<Vec<_>, _>>()?;
+            let laws = state_laws(&bundle.model, &states.iter().collect::<Vec<_>>(), &device);
+            let mut out = fresh(&path("--out")?)?;
+            for ((line, state), law) in lines.iter().zip(&states).zip(&laws) {
+                let mut line = line.clone();
+                line["law"] = law_summary(law, state.target);
+                line["law_bundle"] = json!(bundle.dir);
+                append(&mut out, &line)?;
+            }
+            let summary = json!({"kind": "law_complete", "bundle": bundle.dir, "part": part, "states": states.len()});
             append(&mut out, &summary)?;
             Ok(summary)
         }
@@ -387,7 +538,9 @@ pub fn command(args: &[String]) -> Result<Value, String> {
             let mut log = fresh(&path("--log")?)?;
             let seed = flag(args, "--seed")?.parse::<u64>().map_err(|e| format!("--seed: {e}"))?;
             append(&mut log, &json!({"kind": "fit_start", "bundle": source, "fit_states": fit_part.len(), "stopping_states": stopping_part.len(),
-                "seed": seed, "learning_rate": LEARNING_RATE, "weight_decay": WEIGHT_DECAY, "batch": BATCH, "patience": PATIENCE}))?;
+                "seed": seed, "learning_rate": LEARNING_RATE, "weight_decay": WEIGHT_DECAY, "scalar_dropout": SCALAR_DROPOUT,
+                "pooled_dropout": POOLED_DROPOUT, "pooled_projection_width": COUNT_POOLED_WIDTH, "batch": BATCH,
+                "patience": PATIENCE, "start": "fresh count network under the seed (zero output and gates)"}))?;
             let (model, passes) = fit(bundle.model, &fit_part, &stopping_part, seed, &device, |line| { eprintln!("{line}"); append(&mut log, &line) })?;
             let target = path("--out")?;
             super::checkpoint_bundle::write_weights_copy(&source, &target, &model).map_err(|e| e.to_string())?;

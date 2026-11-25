@@ -15,27 +15,34 @@ use crate::chain_circuit::{ByteConditionals,ChainCall,ChainCircuit,ChainCircuitC
 use crate::chain_circuit::FieldMarginals;
 use crate::graph::{GraphMixer, GraphMixerConfig};
 use crate::field_state::{FieldReference, MaskedState};
+use crate::count_features::{COUNT_GROUPS,COUNT_SCALARS,COUNT_SCALAR_GROUPS,CountContext,StateMeasures,count_scalars,state_measures};
 use crate::plan::{SlotPlan, SlotTensors, int};
 use crate::pointer::{ByteProjection, PointerHead, SourcePointerContext};
 use crate::relation_domains::RelationDomains;
 use crate::sparse_global_attention::{SourceBank, SparseGlobalAttention1, SparseGlobalAttention2, SparseGlobalAttentionConfig};
+/// Units of each pooled-state projection of the count network (document, slots).
+pub const COUNT_POOLED_WIDTH:usize=32;
+/// Inputs of `count_first`: the two projections, ln(1+n̂), ln(1+m), the state scalars.
+pub const COUNT_FIRST_INPUTS:usize=2*COUNT_POOLED_WIDTH+2+COUNT_SCALARS;
 
-/// Per-document H062 count masses and the operational canvas limit supplied by the caller.
+/// Per-document H062 count masses, the operational canvas limit supplied by the caller, and the
+/// pass's context for the count network's state inputs (level, call, previous measures; H095).
 #[derive(Debug,Clone)]
 pub struct CountPriorInput {
     pub row:usize,
     pub document:usize,
     pub total_count_log_masses:Vec<f64>,
     pub max_slots:usize,
+    pub context:CountContext,
 }
 
 impl CountPriorInput {
     /// Build the H070 prior from the source identity, source language, raw UTF-8 byte length, and
-    /// an explicit caller-selected operational slot limit.
+    /// an explicit caller-selected operational slot limit; the context starts at level 1, call 0.
     pub fn h070_document(row:usize,document:usize,source:&str,language:&str,raw_utf8_bytes:usize,max_slots:usize)
         ->Result<Self,String>{
         Ok(Self{row,document,total_count_log_masses:crate::slot_born::h070_total_count_log_masses(
-            source,language,raw_utf8_bytes,max_slots)?,max_slots})
+            source,language,raw_utf8_bytes,max_slots)?,max_slots,context:CountContext{level:1.0,call:0,previous:None}})
     }
 }
 
@@ -48,6 +55,8 @@ pub struct MissingCountDistribution {
     /// Σ P(EMPTY) over the document's slots in the pre-opening pass; n̂ = round(slots - this).
     pub empty_mass:f64,
     pub max_slots:usize,
+    /// The state measures the law read (H095): the caller keeps them as the next pass's previous.
+    pub measures:StateMeasures,
     /// `log q(m)` for `m = 0..=max_slots - existing_slots`, truncated only by prior support.
     pub log_probabilities:Tensor<1>,
 }
@@ -63,6 +72,12 @@ pub struct CountLawInput {
     pub max_slots:usize,
     /// The document's slots at the pass.
     pub slots:usize,
+    /// P(EMPTY) of each of the document's slots at the pass (empty when the pass has no posterior).
+    pub slot_empty:Vec<f32>,
+    /// The state measures, their change since the previous pass, and the network's scalar inputs (`count_scalars`).
+    pub measures:StateMeasures,
+    pub change:StateMeasures,
+    pub scalars:Vec<f32>,
     /// The mean of the document's final source states, then the mean of its slots' hidden states: `[1, 2h]`.
     pub pooled:Tensor<2>,
     /// The prior's log masses of `n̂ + m` for `m` on the legal support.
@@ -129,9 +144,16 @@ impl TripletDenoiserConfig {
             chain_circuit:ChainCircuitConfig::new(h).with_states(self.circuit_states).with_gate_groups(groups).init(device),
             gate_head:GateHead {transition:gate(groups*groups),initial:gate(groups)},
             source_query:embedding.init([h],device), source_query_position:field(),
-            count_first:LinearConfig::new(2*h+2,512).init(device),
+            // H095: the residual reads the pooled document and slot states, each through a narrow
+            // projection (COUNT_POOLED_WIDTH units: about 1,000 fit states cannot memorise 2h inputs
+            // through it), ln(1+n̂), ln(1+m), and the state's scalar inputs, each scalar group behind a
+            // learned gate σ(g) (g = 0 at init); the output starts at zero, so before fitting the law is the prior.
+            count_document:LinearConfig::new(h,COUNT_POOLED_WIDTH).init(device),
+            count_slot:LinearConfig::new(h,COUNT_POOLED_WIDTH).init(device),
+            count_first:LinearConfig::new(COUNT_FIRST_INPUTS,512).init(device),
             count_second:LinearConfig::new(512,512).init(device),
             count_output:LinearConfig::new(512,1).with_initializer(Initializer::Zeros).init(device),
+            count_gates:Initializer::Zeros.init([COUNT_GROUPS],device),
             hidden:h,slot_chunk:self.slot_chunk,mixed:self.precision==Precision::Bf16Mixed,
         }
     }
@@ -163,7 +185,11 @@ pub struct TripletDenoiser {
     pub head_norm:RmsNorm,pub relation_head:Linear,
     pub pointer_head:PointerHead,pub chain_circuit:ChainCircuit,pub gate_head:GateHead,
     pub source_query:Param<Tensor<1>>,pub source_query_position:Linear,
+    /// The count network: projections of the pooled document and slot states, three layers, and one
+    /// gate logit per scalar input group (`count_features::COUNT_SCALAR_GROUPS`).
+    pub count_document:Linear,pub count_slot:Linear,
     pub count_first:Linear,pub count_second:Linear,pub count_output:Linear,
+    pub count_gates:Param<Tensor<1>>,
     hidden:usize,slot_chunk:usize,mixed:bool,
 }
 
@@ -260,6 +286,25 @@ pub(crate) struct NetworkOutputs {
     pub heads:HeadOutputs,pub hidden:Tensor<3>,pub revealed:Tensor<3>,pub soft_mask_strength:Option<Tensor<3>>,
 }
 impl TripletDenoiser {
+    /// The count network at its initial values under `device`'s current seed (He-initialised first
+    /// and second layers, zero output layer and gates), keeping its parameter IDs: the law is then the
+    /// prior. The count fit starts here (H095).
+    pub fn reset_count_network(&mut self,device:&Device){
+        fn keep<const D:usize>(old:Param<Tensor<D>>,fresh:Tensor<D>)->Param<Tensor<D>>{
+            old.map(|old|fresh.set_require_grad(old.is_require_grad()))
+        }
+        fn renew(old:Linear,fresh:Linear)->Linear{
+            Linear{weight:keep(old.weight,fresh.weight.val()),
+                bias:old.bias.zip(fresh.bias).map(|(old,fresh)|keep(old,fresh.val()))}
+        }
+        let h=self.hidden;
+        self.count_document=renew(self.count_document.clone(),LinearConfig::new(h,COUNT_POOLED_WIDTH).init(device));
+        self.count_slot=renew(self.count_slot.clone(),LinearConfig::new(h,COUNT_POOLED_WIDTH).init(device));
+        self.count_first=renew(self.count_first.clone(),LinearConfig::new(COUNT_FIRST_INPUTS,512).init(device));
+        self.count_second=renew(self.count_second.clone(),LinearConfig::new(512,512).init(device));
+        self.count_output=renew(self.count_output.clone(),LinearConfig::new(512,1).with_initializer(Initializer::Zeros).init(device));
+        self.count_gates=keep(self.count_gates.clone(),Tensor::zeros([COUNT_GROUPS],device));
+    }
     /// One denoiser and circuit pass at a masked state, the same in training and extraction.
     /// Query (S1 §3.1 Eq.(3)): a revealed or supplied field reads its value embedding E_f(v); a
     /// hidden field reads (1 − λ_f) E_MASK,f + λ_f Σ_v μ_f(v) E_f(v), μ_f the state's full-support soft
@@ -287,39 +332,40 @@ impl TripletDenoiser {
         step.own_posterior={let _component=dre_core::profile::component("triplet_own_posterior",||context.values.device());
             (!chain_docs.is_empty()).then(||step.call.evidence_posterior(&state.to_chain_evidence(chain_docs)))};
         step.missing_count_laws={let _component=dre_core::profile::component("triplet_count_laws",||context.values.device());
-            Some(self.missing_count_laws(plan,context,&step,priors,None)?)};
+            Some(self.missing_count_laws(plan,context,&step,state,priors,None)?)};
         Ok(step)
     }
 
     /// The same count laws with n̂ replaced per document (`n_hats[i]` for `priors[i]`): a read-only
     /// counterfactual for traces (H078 T1-A). The EMPTY mass reported stays the actual one.
-    pub fn counterfactual_count_laws(&self,plan:&SlotPlan,context:&SourcePointerContext,step:&TripletStep,
+    pub fn counterfactual_count_laws(&self,plan:&SlotPlan,context:&SourcePointerContext,step:&TripletStep,state:&MaskedState,
         priors:&[CountPriorInput],n_hats:&[usize])->Result<Vec<MissingCountDistribution>,String>{
         if n_hats.len()!=priors.len(){return Err("one counterfactual n_hat is required per count prior".into());}
-        self.missing_count_laws(plan,context,step,priors,Some(n_hats))
+        self.missing_count_laws(plan,context,step,state,priors,Some(n_hats))
     }
 
-    fn missing_count_laws(&self,plan:&SlotPlan,context:&SourcePointerContext,
-        step:&TripletStep,priors:&[CountPriorInput],n_hat_override:Option<&[usize]>)->Result<Vec<MissingCountDistribution>,String>{
-        let inputs=self.count_law_inputs_at(plan,context,step,priors,n_hat_override)?;
+    fn missing_count_laws(&self,plan:&SlotPlan,context:&SourcePointerContext,step:&TripletStep,state:&MaskedState,
+        priors:&[CountPriorInput],n_hat_override:Option<&[usize]>)->Result<Vec<MissingCountDistribution>,String>{
+        let inputs=self.count_law_inputs_at(plan,context,step,state,priors,n_hat_override)?;
         if inputs.is_empty(){return Ok(Vec::new());}
         let log_probabilities=self.count_log_probabilities(&inputs,&context.values.device());
         Ok(inputs.into_iter().enumerate().map(|(index,input)|{
             let support=input.prior_log_masses.len();
             MissingCountDistribution{row:input.row,document:input.document,n_hat:input.n_hat,empty_mass:input.empty_mass,
-                max_slots:input.max_slots,log_probabilities:log_probabilities.clone().slice([index..index+1,0..support]).reshape([support])}
+                max_slots:input.max_slots,measures:input.measures,
+                log_probabilities:log_probabilities.clone().slice([index..index+1,0..support]).reshape([support])}
         }).collect())
     }
 
     /// What the count law reads at a pre-opening pass (`step` from `step_with_count_inputs`), one
     /// entry per prior in its order: the inputs of `count_log_probabilities`.
-    pub fn count_law_inputs(&self,plan:&SlotPlan,context:&SourcePointerContext,step:&TripletStep,
+    pub fn count_law_inputs(&self,plan:&SlotPlan,context:&SourcePointerContext,step:&TripletStep,state:&MaskedState,
         priors:&[CountPriorInput])->Result<Vec<CountLawInput>,String>{
-        self.count_law_inputs_at(plan,context,step,priors,None)
+        self.count_law_inputs_at(plan,context,step,state,priors,None)
     }
 
-    fn count_law_inputs_at(&self,plan:&SlotPlan,context:&SourcePointerContext,
-        step:&TripletStep,priors:&[CountPriorInput],n_hat_override:Option<&[usize]>)->Result<Vec<CountLawInput>,String>{
+    fn count_law_inputs_at(&self,plan:&SlotPlan,context:&SourcePointerContext,step:&TripletStep,state:&MaskedState,
+        priors:&[CountPriorInput],n_hat_override:Option<&[usize]>)->Result<Vec<CountLawInput>,String>{
         let expected= (0..plan.batch()).map(|row|plan.documents_in_row(row)).sum::<usize>();
         if priors.len()!=expected {return Err(format!("one count prior is required per document: expected {expected}, found {}",priors.len()));}
         let device=context.values.device();let h=self.hidden;
@@ -341,8 +387,12 @@ impl TripletDenoiser {
                 return Err(format!("document ({},{}) already exceeds its operational slot limit",prior.row,prior.document));
             }
             let chain_index=chain_docs.iter().position(|document|document.row==prior.row&&document.slots==slot_indices);
-            let (n_hat,empty_mass)=if let (Some(_chain_index),Some(empty_values))=(chain_index,empty_values.as_ref()) {
-                let empty_sum=slot_indices.iter().map(|&query|empty_values[prior.row*empty_width+query]).sum::<f32>();
+            let slot_empty=match (chain_index,empty_values.as_ref()) {
+                (Some(_),Some(empty_values))=>slot_indices.iter().map(|&query|empty_values[prior.row*empty_width+query]).collect::<Vec<_>>(),
+                _=>Vec::new(),
+            };
+            let (n_hat,empty_mass)=if chain_index.is_some()&&empty_values.is_some() {
+                let empty_sum=slot_empty.iter().sum::<f32>();
                 (((slot_indices.len() as f32-empty_sum).max(0.0)).round() as usize,f64::from(empty_sum))
             }else{(0,0.0)};
             let n_hat=n_hat_override.map_or(n_hat,|n_hats|n_hats[index]);
@@ -361,8 +411,13 @@ impl TripletDenoiser {
                 }
                 _=>Tensor::zeros([1,h],&device),
             };
+            // The state inputs (H095), by the one shared function: owners are the row's slots in the state.
+            let owners=slot_indices.iter().map(|&query|prior.row*plan.slots_per_row()+query).collect::<Vec<_>>();
+            let measures=state_measures(state,&owners,&slot_empty,prior.context.previous.as_ref());
+            let change=prior.context.previous.map_or(StateMeasures::default(),|previous|measures.minus(previous));
+            let scalars=count_scalars(&measures,&change,&prior.context).to_vec();
             output.push(CountLawInput{row:prior.row,document:prior.document,n_hat,empty_mass,max_slots:prior.max_slots,
-                slots:slot_indices.len(),pooled:Tensor::cat(vec![document,slot],1),
+                slots:slot_indices.len(),pooled:Tensor::cat(vec![document,slot],1),slot_empty,measures,change,scalars,
                 prior_log_masses:prior.total_count_log_masses[n_hat..n_hat+support].to_vec()});
         }
         Ok(output)
@@ -372,14 +427,31 @@ impl TripletDenoiser {
     /// legal support (`prior_log_masses.len()` entries), then padding that carries no mass. Training,
     /// extraction and the count fit (`count_fit`) all compute the law here.
     pub fn count_log_probabilities(&self,inputs:&[CountLawInput],device:&Device)->Tensor<2>{
-        let (batch,width,h2)=(inputs.len(),inputs.iter().map(|input|input.prior_log_masses.len()).max().unwrap_or(0),2*self.hidden);
-        let pooled=Tensor::cat(inputs.iter().map(|input|input.pooled.clone()).collect(),0).reshape([batch,1,h2]).expand([batch,width,h2]);
+        self.count_log_probabilities_masked(inputs,device,None)
+    }
+
+    /// `count_log_probabilities` with the count fit's dropout: the scalar inputs multiplied by
+    /// `dropout.0` `[B, COUNT_SCALARS]` and the two pooled projections by `dropout.1`
+    /// `[B, 2 COUNT_POOLED_WIDTH]`; `None` everywhere else.
+    pub fn count_log_probabilities_masked(&self,inputs:&[CountLawInput],device:&Device,dropout:Option<(Tensor<2>,Tensor<2>)>)->Tensor<2>{
+        let (batch,width,h)=(inputs.len(),inputs.iter().map(|input|input.prior_log_masses.len()).max().unwrap_or(0),self.hidden);
+        let pooled=Tensor::cat(inputs.iter().map(|input|input.pooled.clone()).collect(),0);
+        let projected=Tensor::cat(vec![self.count_document.forward(pooled.clone().slice([0..batch,0..h])),
+            self.count_slot.forward(pooled.slice([0..batch,h..2*h]))],1);
+        let (scalar_mask,pooled_mask)=dropout.unzip();
+        let projected=match pooled_mask {Some(mask)=>projected*mask,None=>projected};
+        let pooled=projected.reshape([batch,1,2*COUNT_POOLED_WIDTH]).expand([batch,width,2*COUNT_POOLED_WIDTH]);
         // Counts enter on a log scale of their own; the operational ceiling bounds the
         // support only and never rescales what the residual reads.
         let count_features=crate::plan::float(inputs.iter().flat_map(|input|(0..width).flat_map(move|missing|[
             (input.n_hat as f32).ln_1p(),(missing as f32).ln_1p()
         ])).collect::<Vec<_>>(),[batch,width,2],device);
-        let features=Tensor::cat(vec![pooled,count_features],2);
+        let groups=Tensor::<1,Int>::from_data(TensorData::new(COUNT_SCALAR_GROUPS.iter().map(|&group|group as i64).collect::<Vec<_>>(),[COUNT_SCALARS]),device);
+        let gates=sigmoid(self.count_gates.val()).select(0,groups).reshape([1,COUNT_SCALARS]);
+        let scalars=crate::plan::float(inputs.iter().flat_map(|input|input.scalars.iter().copied()).collect::<Vec<_>>(),[batch,COUNT_SCALARS],device)*gates;
+        let scalars=match scalar_mask {Some(mask)=>scalars*mask,None=>scalars};
+        let scalars=scalars.reshape([batch,1,COUNT_SCALARS]).expand([batch,width,COUNT_SCALARS]);
+        let features=Tensor::cat(vec![pooled,count_features,scalars],2);
         let residual=self.count_output.forward(gelu(self.count_second.forward(gelu(self.count_first.forward(features)))))
             .reshape([batch,width]);
         let prior_logits=crate::plan::float(inputs.iter().flat_map(|input|(0..width).map(|missing|

@@ -355,6 +355,55 @@ fn extraction_soft_mask_is_the_training_first_pass_soft_mask_gpu(){
     assert!(gap(tempered.entropy,training.entropy)>1e-3);
 }
 
+/// H095: extraction gives the count law the trainer's context at every decision: the call index,
+/// the row's noise level, and as previous the measures of the row's own previous decision (none at
+/// its first), so the shared function (`count_features`) computes the trainer's scalars for the
+/// same state. The measures count the row's slots.
+#[test]
+fn extraction_count_context_follows_the_trainer_rule_cpu(){
+    let (_,tokenizer)=crate::train::checkpoint_bundle::TokenizerFiles::read(&crate::fixture_tokenizer_config()).unwrap();
+    let mut config=RelationExtractorConfig::for_tokenizer(crate::config::TextConfig::new("tokenizer.model".into(),
+        tokenizer.model_sha256_hex(),tokenizer.vocab_size()),crate::config::OntologyConfig::synthetic());
+    config.denoiser.circuit_states=32;config.denoiser.gate_groups=32;
+    config.guidance.readout_trajectories=2;
+    config.guidance.dependence_threshold=1e3;
+    let device=Device::cpu();
+    device.seed(7);
+    let model=config.init(&device).unwrap();
+    let relations=Tensor::<2>::random([config.ontology.labels.len(),config.denoiser.hidden],
+        burn::tensor::Distribution::Normal(0.0,0.02),&device);
+    let extractor=Extractor::new(config,model,tokenizer,device).unwrap();
+    let schema=crate::schema_domain::schema_domain(&extractor.config,None).unwrap();
+    let texts=["Ada Lovelace worked with Charles Babbage in London.","Alan Turing studied in Cambridge. Turing then moved to Manchester."];
+    let documents=(0..2).map(|index|DocumentRequest{id:["first","second"][index],raw:texts[index].as_bytes(),provided:None,
+        mode:ExtractionMode::ProposedEntities,facts:None,
+        request:ExtractionRequest{source:"redfm",language:"en",limits:ExtractionLimits{max_slots:3,max_calls:3,deadline:None}},gold:None}).collect::<Vec<_>>();
+    let ontologies=(0..2).map(|_|PreparedExtractionOntology::native(&extractor.config,schema.id()).unwrap()).collect::<Vec<_>>();
+    let seen=std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let sink=seen.clone();
+    COUNT_CONTEXT.with(|hook|*hook.borrow_mut()=Some(Box::new(move |row,call,level,slots,context,measures|
+        sink.borrow_mut().push((row,call,level,slots,context,measures)))));
+    STAND_IN_ENCODER.with(|cell|cell.set(true));
+    let results=extractor.extract_documents(&documents,&ontologies,&relations);
+    STAND_IN_ENCODER.with(|cell|cell.set(false));
+    COUNT_CONTEXT.with(|hook|*hook.borrow_mut()=None);
+    for result in results {result.unwrap();}
+    let seen=seen.borrow();
+    let rows=seen.iter().map(|entry|entry.0).collect::<BTreeSet<_>>();
+    assert_eq!(rows.len(),4,"two documents, two trajectories each");
+    let mut later=0;
+    for row in rows {
+        let passes=seen.iter().filter(|entry|entry.0==row).collect::<Vec<_>>();
+        for (index,(_,call,level,slots,context,measures)) in passes.iter().enumerate() {
+            assert_eq!((context.call,context.level),(*call,*level),"row {row}: the law reads the pass's call and level");
+            assert_eq!(measures.slots,*slots as f64);
+            assert_eq!(context.previous,index.checked_sub(1).map(|previous|passes[previous].5),"row {row}: previous is the row's last decision");
+        }
+        later+=passes.len().saturating_sub(1);
+    }
+    assert!(later>0,"some row decides more than once");
+}
+
 thread_local! {
     /// Test-only: every call reveals by the schedule's random marks instead of confidence and δ.
     pub(super) static RANDOM_MARKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -365,6 +414,10 @@ thread_local! {
     /// Test-only: run at each reverse call's soft mask with the call's evidence (one per chain
     /// document) and each document's re-masked fields (speed measurement).
     pub(super) static CALL_SHAPE: std::cell::RefCell<Option<Box<dyn FnMut(&[ChainEvidence],&[Vec<FieldRef>])>>> = const { std::cell::RefCell::new(None) };
+    /// Test-only: run at each active row's pre-opening decision with (row, call, level, slots, the
+    /// count context the law read, the state measures it computed).
+    pub(super) static COUNT_CONTEXT: std::cell::RefCell<Option<Box<dyn FnMut(usize,usize,f64,usize,
+        dre_relations::count_features::CountContext,dre_relations::count_features::StateMeasures)>>> = const { std::cell::RefCell::new(None) };
 }
 /// Banks of the mapped encoder width for one row, a function of its token ids only (so a
 /// document gets the same banks alone or in a batch).
