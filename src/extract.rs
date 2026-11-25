@@ -598,6 +598,8 @@ pub(crate) fn refinement_calls(step:&TripletStep,state:&mut MaskedState,referenc
         let marginals=soft_mask_marginals(step,&evidence,reference)?;
         let mut remasked=vec![Vec::new();documents.len()];
         for (report,_,document) in &outcomes {if record.contains(document) {remasked[*document]=report.remasked.clone();}}
+        #[cfg(test)]
+        tests::CALL_SHAPE.with(|hook|if let Some(hook)=hook.borrow_mut().as_mut(){hook(&evidence,&remasked);});
         let left_out=remasked_marginals(step,&evidence,&remasked,&held,&owners,reference)?;
         state.record_call(step,&marginals,&left_out,&record.iter().map(|&document|documents[document].row).collect::<Vec<_>>());
     }

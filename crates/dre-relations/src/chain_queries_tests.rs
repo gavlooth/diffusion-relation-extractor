@@ -152,3 +152,74 @@ fn held_rows_of_many_copies_and_mixed_slot_counts_cpu(){many_copy_cases(&device(
 
 #[test]
 fn held_rows_of_many_copies_and_mixed_slot_counts_gpu(){many_copy_cases(&dre_core::gpu_device());}
+
+/// Seconds and tensor operations of single chain primitives at the production circuit size
+/// (S = 1024 states, 32 gate groups, 638 relations, token width 300; random toy chains, one
+/// byte class), for D rows ∈ {1, 4, 52} and Q slots ∈ {1, 8, 32, 128}: one warm-up, then R
+/// repetitions (about 1 s, at least 3) between device synchronizations. One JSON line per cell.
+#[test]
+#[ignore="CUDA timing; run with DRE_TEST_GPU=1"]
+fn single_operation_timings_gpu(){
+    use crate::chain_kernels::{backward,Differentiate};
+    use dre_core::profile::fusion_counts;
+    let device=dre_core::gpu_device();
+    let (states,groups,relations,width)=(1024,32,638,300);
+    let started=std::time::Instant::now();
+    let bench=|name:&str,d:usize,q:usize,largest:usize,run:&mut dyn FnMut()|{
+        if started.elapsed().as_secs()>480 {println!("{}",serde_json::json!({"primitive":name,"D":d,"Q":q,"skipped":"time budget"}));return;}
+        device.sync().unwrap();
+        let warm=std::time::Instant::now();run();device.sync().unwrap();let warm=warm.elapsed().as_secs_f64();
+        if warm>20.0 {println!("{}",serde_json::json!({"primitive":name,"D":d,"Q":q,"skipped":"warm-up over 20 s","warmup_seconds":warm}));return;}
+        let repetitions=((1.0/warm).ceil() as usize).clamp(3,50);
+        let first=fusion_counts();
+        let mut times=(0..repetitions).map(|_|{
+            device.sync().unwrap();let timer=std::time::Instant::now();run();device.sync().unwrap();timer.elapsed().as_secs_f64()
+        }).collect::<Vec<_>>();
+        times.sort_by(f64::total_cmp);
+        let counts=fusion_counts().since(first);
+        println!("{}",serde_json::json!({"primitive":name,"D":d,"Q":q,"median_seconds":times[times.len()/2],"min_seconds":times[0],
+            "max_seconds":times[times.len()-1],"repetitions":repetitions,"warmup_seconds":warm,
+            "operations":counts.operations as f64/repetitions as f64,"blocks":counts.blocks as f64/repetitions as f64,"largest_elements":largest}));
+    };
+    for q in [1,8,32,128] {for d in [1,4,52] {
+        if started.elapsed().as_secs()>480 {break;}
+        let call=Toy::random(7,q,states,groups,relations,width,true).call_repeated(&device,d);
+        let s2=states*states;
+        let condition=vec![ChainEvidence::hidden(q);d];
+        // a. one gated transfer of D rows.
+        let gates=call.gates.clone().slice([0..d,0..1]).reshape([d,groups,groups]);
+        let x=Tensor::<3>::random([d,1,states],burn::tensor::Distribution::Uniform(0.0,1.0),&device);
+        let weights=call.log_transition.clone().exp();
+        bench("gated_product",d,q,d*s2,&mut ||{let _=crate::chain_gated::gated_product(x.clone(),weights.clone(),gates.clone(),false);});
+        // b. forward sweep (messages kept) and backward sweep (adjoints only).
+        let intrinsic=call.intrinsic();let transfer=call.transfer(&intrinsic);
+        let inputs=call.inputs(&condition,&condition);
+        bench("forward_sweep",d,q,d*s2,&mut ||{let _=forward(&inputs,&intrinsic,&transfer,true);});
+        let kept=forward(&inputs,&intrinsic,&transfer,true);
+        bench("backward_sweep",d,q,d*s2,&mut ||{let _=backward(&inputs,&intrinsic,&transfer,&kept,None);});
+        let classes=std::array::from_fn(|f|call.potentials[f].dims()[2]);
+        bench("backward_sweep_differentiating",d,q,d*s2,&mut ||{let _=backward(&inputs,&intrinsic,&transfer,&kept,Some(Differentiate{flows:false,classes}));});
+        // c. one posterior as own_posterior keeps it, read as field marginals.
+        bench("posterior",d,q,d*s2,&mut ||{let posterior=call.evidence_posterior(&condition);let _=call.field_marginals(&posterior);});
+        // d. replacement partitions (all Q slots), scores and dependence.
+        let pass=call.condition_pass(&condition);
+        let sample=call.sample(&pass,&ChainUniforms::from_seed(3,call.documents()));
+        let per_pass=(GATED_ELEMENTS/(d*s2)).max(1).min(q);
+        bench("replacement_partitions_all_slots",d,q,per_pass*d*s2,&mut ||{let _=pass.replacement_partitions(call.inputs(&condition,&condition));});
+        let mut held_flags=vec![vec![[false;CHAIN_FIELDS];q];d];
+        for document in &mut held_flags {for flags in document.iter_mut() {flags[RELATION]=true;}}
+        let shift=|tensor:&Tensor<3>|tensor.clone()*0.7+0.2;
+        let held=HeldRows{relation:shift(&call.potentials[RELATION]),endpoints:std::array::from_fn(|f|shift(&call.potentials[f+1])),
+            byte_queries:std::array::from_fn(|_|Tensor::zeros([d,q,1],&device)),held:held_flags,byte_sums:None};
+        bench("scores",d,q,per_pass*d*s2,&mut ||{let _=call.scores(&pass,&sample,&held);});
+        let candidates=vec![(0..q).flat_map(|slot|(0..CHAIN_FIELDS).map(move |field|FieldRef{slot,field})).collect::<Vec<_>>();d];
+        bench("dependence",d,q,per_pass*d*s2,&mut ||{let _=call.dependence(&pass,&sample,&candidates);});
+        // e. one held-row sweep of the relation field, a quarter of each document's slots held.
+        let at=vec![(0..q).map(|slot|slot<q.div_ceil(4)).collect::<Vec<_>>();d];
+        let copies=(d*q.div_ceil(4)).next_power_of_two();
+        bench("held_row_sweep",d,q,copies.min((GATED_ELEMENTS/s2).max(1))*s2,&mut ||{
+            let _=call.left_out_laws(&condition,RELATION,&at,&held,ChainCall::HELD_SWEEP_ELEMENTS).unwrap();});
+        // f. the joint draw with its host read.
+        bench("joint_draw",d,q,d*s2,&mut ||{let _=call.sample(&pass,&ChainUniforms::from_seed(3,call.documents()));});
+    }}
+}

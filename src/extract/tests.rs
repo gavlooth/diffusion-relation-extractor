@@ -97,18 +97,22 @@ fn provided_and_proposed_modes_run_the_reverse_process_gpu(){
 fn extraction_speed_per_call_cpu(){
     use dre_core::profile::fusion_counts;
     let variable=|name:&str,default:usize|std::env::var(name).ok().map_or(default,|value|value.parse().unwrap());
-    let (_,tokenizer)=crate::train::checkpoint_bundle::TokenizerFiles::read(&crate::fixture_tokenizer_config()).unwrap();
-    let mut config=RelationExtractorConfig::for_tokenizer(crate::config::TextConfig::new("tokenizer.model".into(),
-        tokenizer.model_sha256_hex(),tokenizer.vocab_size()),crate::config::OntologyConfig::synthetic());
-    config.denoiser.circuit_states=32;config.denoiser.gate_groups=32;
-    config.guidance.readout_trajectories=variable("DRE_SPEED_TRAJECTORIES",1);
-    let device=if std::env::var("DRE_SPEED_DEVICE").as_deref()==Ok("vulkan") {dre_core::gpu_device()} else {Device::cpu()};
-    device.seed(7);
-    let model=config.init(&device).unwrap();
-    let relations=Tensor::<2>::random([config.ontology.labels.len(),config.denoiser.hidden],
-        burn::tensor::Distribution::Normal(0.0,0.02),&device);
-    let extractor=Extractor::new(config,model,tokenizer,device).unwrap();
-    let schema=crate::schema_domain::schema_domain(&extractor.config,None).unwrap();
+    // `DRE_SPEED_BUNDLE=DIR`: the bundle's model and tokenizer on the GPU (production sizes).
+    let mut extractor=if let Ok(bundle)=std::env::var("DRE_SPEED_BUNDLE") {Extractor::from_bundle(Path::new(&bundle)).unwrap()} else {
+        let (_,tokenizer)=crate::train::checkpoint_bundle::TokenizerFiles::read(&crate::fixture_tokenizer_config()).unwrap();
+        let mut config=RelationExtractorConfig::for_tokenizer(crate::config::TextConfig::new("tokenizer.model".into(),
+            tokenizer.model_sha256_hex(),tokenizer.vocab_size()),crate::config::OntologyConfig::synthetic());
+        config.denoiser.circuit_states=32;config.denoiser.gate_groups=32;
+        let device=if std::env::var("DRE_SPEED_DEVICE").as_deref()==Ok("vulkan") {dre_core::gpu_device()} else {Device::cpu()};
+        device.seed(7);
+        let model=config.init(&device).unwrap();
+        Extractor::new(config,model,tokenizer,device).unwrap()
+    };
+    extractor.config.guidance.readout_trajectories=variable("DRE_SPEED_TRAJECTORIES",1);
+    let relations=Tensor::<2>::random([extractor.config.ontology.labels.len(),extractor.config.denoiser.hidden],
+        burn::tensor::Distribution::Normal(0.0,0.02),&extractor.device);
+    // `DRE_SPEED_SCHEMA`: the output schema (a bundle has no default; the eval path uses the record's).
+    let schema=crate::schema_domain::schema_domain(&extractor.config,std::env::var("DRE_SPEED_SCHEMA").ok().as_deref()).unwrap();
     const CITIES:[&str;8]=["London","Paris","Berlin","Vienna","Madrid","Prague","Dublin","Oslo"];
     let count=variable("DRE_SPEED_DOCUMENTS",1);
     let texts=(0..count).map(|document|(0..variable("DRE_SPEED_SENTENCES",2))
@@ -126,11 +130,36 @@ fn extraction_speed_per_call_cpu(){
         let marks=std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         {
             let (device,marks)=(extractor.device.clone(),marks.clone());
-            BEFORE_CALL.with(|hook|*hook.borrow_mut()=Some(Box::new(move |_|{
+            let mut last=std::time::Instant::now();
+            BEFORE_CALL.with(|hook|*hook.borrow_mut()=Some(Box::new(move |call|{
                 device.sync().unwrap();
-                marks.borrow_mut().push(fusion_counts());
+                let now=fusion_counts();
+                // Live, so a stopped run still shows the calls it finished.
+                eprintln!("{}",serde_json::json!({"kind":"speed_mark","call":call,"seconds_since_previous":last.elapsed().as_secs_f64(),
+                    "operations_since_previous":marks.borrow().last().map(|previous:&dre_core::profile::FusionCounts|now.since(*previous).operations)}));
+                last=std::time::Instant::now();
+                marks.borrow_mut().push(now);
             })));
         }
+        // The call's shape, live: slots per chain document, program slots (a slot any document
+        // reveals an endpoint alias set at, or with supplied mentions or excluded tuples), alias
+        // entries and points, re-masked rows per field, and the held-row copy groups those rows
+        // are swept in (chunks of 2^26/S² copies, padded to a power of two).
+        let states=extractor.config.denoiser.circuit_states;
+        CALL_SHAPE.with(|hook|*hook.borrow_mut()=Some(Box::new(move |evidence,remasked|{
+            let slots=evidence.iter().map(|evidence|evidence.fields.len()).collect::<Vec<_>>();
+            let program=(0..slots.iter().copied().max().unwrap_or(0)).filter(|&slot|evidence.iter().any(|evidence|slot<evidence.fields.len()
+                &&(evidence.supplied_endpoint_mentions.is_some()||!evidence.absent.is_empty()
+                    ||evidence.fields[slot].iter().any(|field|matches!(field,FieldEvidence::EndpointValues(_)))))).count();
+            let aliases=evidence.iter().flat_map(|evidence|evidence.fields.iter().flatten())
+                .filter_map(|field|match field {FieldEvidence::EndpointValues(points)=>Some(points.len()),_=>None}).collect::<Vec<_>>();
+            let per_field=(0..CHAIN_FIELDS).map(|field|remasked.iter().flatten().filter(|at|at.field==field).count()).collect::<Vec<_>>();
+            let cap=((1usize<<26)/(states*states)).max(1);let cap=1<<cap.ilog2();
+            let groups=per_field.iter().map(|&rows|(0..rows).step_by(cap).map(|start|(rows-start).min(cap).next_power_of_two()).collect::<Vec<_>>())
+                .collect::<Vec<_>>();
+            eprintln!("{}",serde_json::json!({"kind":"speed_shape","slots":slots,"program_slots":program,"alias_entries":aliases.len(),
+                "alias_points":aliases.iter().sum::<usize>(),"remasked_per_field":per_field,"copy_groups_per_field":groups}));
+        })));
         STAND_IN_ENCODER.with(|cell|cell.set(true));
         extractor.device.sync().unwrap();
         let (reads,first)=(dre_core::profile::host_readback_counts(),fusion_counts());
@@ -140,7 +169,7 @@ fn extraction_speed_per_call_cpu(){
         extractor.device.sync().unwrap();
         let total=started.elapsed().as_secs_f64();
         STAND_IN_ENCODER.with(|cell|cell.set(false));
-        BEFORE_CALL.with(|hook|*hook.borrow_mut()=None);
+        BEFORE_CALL.with(|hook|*hook.borrow_mut()=None);CALL_SHAPE.with(|hook|*hook.borrow_mut()=None);
         let (reads,fusion)=(dre_core::profile::host_readback_counts().since(reads),fusion_counts());
         let mut marks=marks.borrow().clone();marks.push(fusion);
         for (call,pair) in marks.windows(2).enumerate() {
@@ -333,6 +362,9 @@ thread_local! {
     pub(super) static STAND_IN_ENCODER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Test-only: run before each reverse call with its zero-based index (speed measurement).
     pub(super) static BEFORE_CALL: std::cell::RefCell<Option<Box<dyn FnMut(usize)>>> = const { std::cell::RefCell::new(None) };
+    /// Test-only: run at each reverse call's soft mask with the call's evidence (one per chain
+    /// document) and each document's re-masked fields (speed measurement).
+    pub(super) static CALL_SHAPE: std::cell::RefCell<Option<Box<dyn FnMut(&[ChainEvidence],&[Vec<FieldRef>])>>> = const { std::cell::RefCell::new(None) };
 }
 /// Banks of the mapped encoder width for one row, a function of its token ids only (so a
 /// document gets the same banks alone or in a batch).
