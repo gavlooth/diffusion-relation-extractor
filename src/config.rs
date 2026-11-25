@@ -8,9 +8,10 @@ pub const SYNTHETIC_LABELS:[&str;5]=["NO_RELATION","FOUNDED","BORN_IN","WORKS_FO
 pub const NO_RELATION:&str="NO_RELATION";
 /// H070: local EMPTY, learned slot births, trusted pre-opening missing-count supervision.
 /// Earlier chain bundles are explicit immutable conversion inputs, never native resume layouts.
-/// H095: v16 — the count network also reads the state scalars of `count_features` behind group
-/// gates; v15 bundles convert with `convert_bundle count-inputs`.
-pub const TRIPLET_MODEL:&str="multilingual_semantic_relation_soft_masked_slots_born_s1024_v16";
+/// H096: v17 — the count network scores every missing count from one state vector (pooled
+/// projections, ln(1+n̂), the gated state scalars of `count_features`) against a fixed basis of m;
+/// v15 bundles convert with `convert_bundle count-inputs` (H095's v16 shape was never written outside tests).
+pub const TRIPLET_MODEL:&str="multilingual_semantic_relation_soft_masked_slots_born_s1024_v17";
 pub const LEARNED_OUTPUT_POLICY:&str="text_conditioned_relation_definition_projection_v9";
 pub const MIXER_POLICY:&str="kron_hola_bidirectional_clean_source_v1";
 /// S2 Eq.(7) per-document clean joint plus trusted pre-opening count target, inverse-noise

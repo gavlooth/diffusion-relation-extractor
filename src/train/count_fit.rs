@@ -1,17 +1,19 @@
-//! H095: the count network (`count_first`, `count_second`, `count_output` and the group gates
-//! `count_gates`) fitted alone on states read from the trainer's own rollouts of trusted training documents.
+//! H096: the count network (pooled projections `count_document`, `count_slot`; `count_first`,
+//! `count_second`, `count_output` giving one state vector scored against a fixed basis of m; the group
+//! gates `count_gates`) fitted alone on states read from the trainer's own rollouts of trusted training documents.
 //!
 //! Reading runs the trainer's objective with `read_counts` (its own state construction, keys and
 //! levels; forward branch at own probability 0, own branch at 1) and keeps every pre-opening state
 //! the law decides at: the law's inputs (pooled states, the state scalars of `count_features`), n̂,
 //! the prior slice and the trainer's count target under its coverage (`consistent_slots`). Given
 //! those inputs the law depends only on the count network, so the fit takes many optimizer steps
-//! over the kept states without another rollout. Each step drops scalar inputs at `SCALAR_DROPOUT`;
-//! AdamW decays the weights. It stops when the stopping part's mean NLL has not reached a new
-//! minimum for `PATIENCE` passes, keeps the best pass, and writes the fitted network into a copy of
-//! the bundle (`checkpoint_bundle::write_weights_copy`), from which training resumes as from the source.
-//! From branch count-node (a0743e25, `count_fit.rs`): the pass loop, seeded order, patience stop
-//! and progress lines; its reading of the old count network is not used.
+//! over the kept states without another rollout. Each step drops pooled-projection units at
+//! `POOLED_DROPOUT`; AdamW decays the weights. When the stopping part's mean NLL has not reached a new
+//! minimum for `PATIENCE` passes, the fit restores the best pass and continues at a rate ×`RATE_FACTOR`,
+//! at most `RATE_REDUCTIONS` times, then stops; it keeps the best pass and writes the fitted network
+//! into a copy of the bundle (`checkpoint_bundle::write_weights_copy`), from which training resumes
+//! as from the source. From branch count-node (a0743e25, `count_fit.rs`): the pass loop, seeded
+//! order, patience stop and progress lines; its reading of the old count network is not used.
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, Write};
 use std::path::Path;
@@ -33,14 +35,16 @@ use super::production_packing::PlannedMicrobatch;
 pub const PATIENCE: usize = 3;
 /// States per optimizer step.
 pub const BATCH: usize = 64;
-/// The fit's own AdamW: rate, weight decay (the network group's), and a pass cap that only guards a non-stopping fit.
+/// The fit's own AdamW: starting rate, weight decay (the network group's), and a pass cap that only guards a non-stopping fit.
 pub const LEARNING_RATE: f64 = 1e-3;
 pub const WEIGHT_DECAY: f32 = 0.05;
 pub const MAX_PASSES: usize = 200;
-/// The share of scalar inputs zeroed (and the rest scaled by 1/(1 − p)) at each fit step.
-pub const SCALAR_DROPOUT: f64 = 0.1;
-/// The same for the units of the two pooled-state projections (judgement, H095: with about 1,000
-/// fit states the pooled encodings otherwise let the network memorise documents).
+/// Reduce on plateau (H096, review F4): the rate falls ×0.1 at most twice before the fit stops.
+pub const RATE_FACTOR: f64 = 0.1;
+pub const RATE_REDUCTIONS: usize = 2;
+/// The share of pooled-projection units zeroed (and the rest scaled by 1/(1 − p)) at each fit step
+/// (judgement, H095: with about 1,000 fit states the pooled encodings otherwise let the network
+/// memorise documents). The scalar inputs have no dropout (H096, review F3).
 pub const POOLED_DROPOUT: f64 = 0.5;
 
 /// The trusted training documents of the fit, split by document in a pinned order.
@@ -187,27 +191,24 @@ fn law_inputs(states: &[&CountState], device: &Device) -> Vec<CountLawInput> {
         pooled: Tensor::from_data(TensorData::new(state.pooled.clone(), [1, state.pooled.len()]), device) }).collect()
 }
 
-/// Inverted dropout masks of one step, drawn from `rng`: the scalar inputs `[B, COUNT_SCALARS]` at
-/// `SCALAR_DROPOUT` and the pooled projections `[B, 2 COUNT_POOLED_WIDTH]` at `POOLED_DROPOUT`.
-fn fit_dropout(rows: usize, rng: &mut StdRng, device: &Device) -> (Tensor<2>, Tensor<2>) {
+/// The inverted dropout mask of one step on the pooled projections `[B, 2 COUNT_POOLED_WIDTH]`, drawn from `rng`.
+fn pooled_dropout(rows: usize, rng: &mut StdRng, device: &Device) -> Tensor<2> {
     use rand::Rng;
-    let mut mask = |width: usize, p: f64| {
-        let values = (0..rows * width).map(|_| if rng.random::<f64>() < 1.0 - p { (1.0 / (1.0 - p)) as f32 } else { 0.0 }).collect::<Vec<_>>();
-        Tensor::from_data(TensorData::new(values, [rows, width]), device)
-    };
-    (mask(COUNT_SCALARS, SCALAR_DROPOUT), mask(2 * COUNT_POOLED_WIDTH, POOLED_DROPOUT))
+    let width = 2 * COUNT_POOLED_WIDTH;
+    let values = (0..rows * width).map(|_| if rng.random::<f64>() < 1.0 - POOLED_DROPOUT { (1.0 / (1.0 - POOLED_DROPOUT)) as f32 } else { 0.0 }).collect::<Vec<_>>();
+    Tensor::from_data(TensorData::new(values, [rows, width]), device)
 }
 
-/// −log q(target) of each state `[B]` (every state has a target), with the fit's dropout masks.
-fn state_nll(model: &RelationExtractor, states: &[&CountState], dropout: Option<(Tensor<2>, Tensor<2>)>, device: &Device) -> Tensor<1> {
-    let law = model.denoiser.count_log_probabilities_masked(&law_inputs(states, device), device, dropout);
+/// −log q(target) of each state `[B]` (every state has a target), with the fit's dropout mask.
+fn state_nll(model: &RelationExtractor, states: &[&CountState], pooled_mask: Option<Tensor<2>>, device: &Device) -> Tensor<1> {
+    let law = model.denoiser.count_log_probabilities_masked(&law_inputs(states, device), device, pooled_mask);
     let targets = Tensor::<1, Int>::from_data(TensorData::new(states.iter().map(|state| state.target.expect("fitted states have targets") as i32)
         .collect::<Vec<_>>(), [states.len()]), device);
     law.gather(1, targets.reshape([states.len(), 1])).reshape([states.len()]).neg()
 }
 
 /// Information only: each scalar group's gate σ(g); the L2 norm of `count_first`'s weights from each
-/// scalar input (`scalar_rows`), each scalar group, the two pooled projections and the two count features.
+/// scalar input (`scalar_rows`), each scalar group, the two pooled projections and ln(1+n̂).
 pub(crate) fn input_groups(model: &RelationExtractor) -> Value {
     let weight = model.denoiser.count_first.weight.val().into_data().try_to_vec_as::<f32>().expect("count_first readback");
     let [inputs, width] = model.denoiser.count_first.weight.dims();
@@ -219,7 +220,7 @@ pub(crate) fn input_groups(model: &RelationExtractor) -> Value {
         "weight_norm": norm(&mut (0..COUNT_SCALARS).filter(|&k| COUNT_SCALAR_GROUPS[k] == group).map(|k| scalars + k))})).collect::<Vec<_>>();
     let rows = (0..COUNT_SCALARS).map(|k| norm(&mut std::iter::once(scalars + k))).collect::<Vec<_>>();
     json!({"scalar_groups": groups, "scalar_rows": rows, "document_projection_weight_norm": norm(&mut (0..COUNT_POOLED_WIDTH)),
-        "slot_projection_weight_norm": norm(&mut (COUNT_POOLED_WIDTH..2 * COUNT_POOLED_WIDTH)), "counts_weight_norm": norm(&mut (scalars - 2..scalars))})
+        "slot_projection_weight_norm": norm(&mut (COUNT_POOLED_WIDTH..2 * COUNT_POOLED_WIDTH)), "n_hat_weight_norm": norm(&mut (scalars - 1..scalars))})
 }
 
 /// The law `log q(m)` of each state on its support, read back (no backward follows).
@@ -266,7 +267,8 @@ pub(crate) fn mean_nll(model: &RelationExtractor, states: &[&CountState], device
 
 /// Fits the count network of `model` (pooled projections, three layers and group gates, on the
 /// autodiff `device`) on `fit`, stopping on `stopping`, from the network's initial values under
-/// `seed` (zero output: the prior); returns the model with the best pass's network and one line per pass.
+/// `seed` (zero pooled projections and output: the prior), reducing the rate on plateau; returns the
+/// model with the best pass's network and one line per pass.
 pub(crate) fn fit(mut model: RelationExtractor, fit: &[&CountState], stopping: &[&CountState], seed: u64, device: &Device,
     mut report: impl FnMut(Value) -> Result<(), String>) -> Result<(RelationExtractor, Vec<Value>), String> {
     if fit.is_empty() || stopping.is_empty() { return Err("the count fit needs fit and stopping states".into()); }
@@ -281,25 +283,34 @@ pub(crate) fn fit(mut model: RelationExtractor, fit: &[&CountState], stopping: &
     let mut best = (stop_nll, 0usize, layers(&model));
     let mut passes = vec![json!({"kind": "fit_pass", "pass": 0, "steps": 0, "fit_nll": fit_nll, "stopping_nll": stop_nll, "best": true, "seconds": started.elapsed().as_secs_f64()})];
     report(passes[0].clone())?;
-    let (mut steps, mut since) = (0usize, 0usize);
+    let (mut steps, mut since, mut rate, mut reductions) = (0usize, 0usize, LEARNING_RATE, 0usize);
     let mut order = (0..fit.len()).collect::<Vec<_>>();
     let mut rng = StdRng::seed_from_u64(seed);
-    while since < PATIENCE && passes.len() <= MAX_PASSES {
+    while passes.len() <= MAX_PASSES {
+        if since >= PATIENCE {
+            if reductions == RATE_REDUCTIONS { break; }
+            // Plateau: continue from the best pass at a lower rate.
+            let (document, slot, first, second, output, gates) = best.2.clone();
+            let d = &mut model.denoiser;
+            (d.count_document, d.count_slot, d.count_first, d.count_second, d.count_output, d.count_gates) = (document, slot, first, second, output, gates);
+            rate *= RATE_FACTOR; reductions += 1; since = 0;
+            report(json!({"kind": "fit_rate", "pass": passes.len() - 1, "from_pass": best.1, "learning_rate": rate}))?;
+        }
         order.shuffle(&mut rng);
         for indices in order.chunks(BATCH) {
             let part = indices.iter().map(|&index| fit[index]).collect::<Vec<_>>();
-            let dropout = fit_dropout(part.len(), &mut rng, device);
-            let loss = state_nll(&model, &part, Some(dropout), device).mean();
+            let mask = pooled_dropout(part.len(), &mut rng, device);
+            let loss = state_nll(&model, &part, Some(mask), device).mean();
             let gradients = GradientsParams::from_grads(loss.backward(), &model);
-            model = optimizer.step(LEARNING_RATE, model, gradients);
+            model = optimizer.step(rate, model, gradients);
             steps += 1;
         }
         let (fit_nll, stop_nll) = (mean_nll(&model, fit, device), mean_nll(&model, stopping, device));
         if !fit_nll.is_finite() || !stop_nll.is_finite() { return Err(format!("non-finite count fit loss after pass {}", passes.len())); }
         let improved = stop_nll < best.0;
         if improved { best = (stop_nll, passes.len(), layers(&model)); since = 0; } else { since += 1; }
-        let pass = json!({"kind": "fit_pass", "pass": passes.len(), "steps": steps, "fit_nll": fit_nll, "stopping_nll": stop_nll, "best": improved,
-            "seconds": started.elapsed().as_secs_f64()});
+        let pass = json!({"kind": "fit_pass", "pass": passes.len(), "steps": steps, "learning_rate": rate, "fit_nll": fit_nll, "stopping_nll": stop_nll,
+            "best": improved, "seconds": started.elapsed().as_secs_f64()});
         report(pass.clone())?;
         passes.push(pass);
     }
@@ -538,9 +549,9 @@ pub fn command(args: &[String]) -> Result<Value, String> {
             let mut log = fresh(&path("--log")?)?;
             let seed = flag(args, "--seed")?.parse::<u64>().map_err(|e| format!("--seed: {e}"))?;
             append(&mut log, &json!({"kind": "fit_start", "bundle": source, "fit_states": fit_part.len(), "stopping_states": stopping_part.len(),
-                "seed": seed, "learning_rate": LEARNING_RATE, "weight_decay": WEIGHT_DECAY, "scalar_dropout": SCALAR_DROPOUT,
+                "seed": seed, "learning_rate": LEARNING_RATE, "rate_factor": RATE_FACTOR, "rate_reductions": RATE_REDUCTIONS, "weight_decay": WEIGHT_DECAY,
                 "pooled_dropout": POOLED_DROPOUT, "pooled_projection_width": COUNT_POOLED_WIDTH, "batch": BATCH,
-                "patience": PATIENCE, "start": "fresh count network under the seed (zero output and gates)"}))?;
+                "patience": PATIENCE, "start": "fresh count network under the seed (zero pooled projections, output and gates)"}))?;
             let (model, passes) = fit(bundle.model, &fit_part, &stopping_part, seed, &device, |line| { eprintln!("{line}"); append(&mut log, &line) })?;
             let target = path("--out")?;
             super::checkpoint_bundle::write_weights_copy(&source, &target, &model).map_err(|e| e.to_string())?;

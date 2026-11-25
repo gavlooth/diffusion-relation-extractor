@@ -1,10 +1,11 @@
-//! H095: a v15 bundle, whose count network reads the pooled states, ln(1 + n̂) and ln(1 + m)
+//! H095/H096: a v15 bundle, whose count network reads the pooled states, ln(1 + n̂) and ln(1 + m)
 //! (`count_first` [2h + 2, 512], `count_second`, `count_output`), into the current form, whose count
-//! network reads each pooled state through a narrow projection (`count_document`, `count_slot`),
-//! ln(1 + n̂), ln(1 + m) and the state scalars of `count_features` behind one gate per input group
-//! (`count_first` [2·32 + 2 + 21, 512], `count_gates` [6]). The v15 count tensors, their Adam moments
-//! and clocks go; the new count network is the current model's initial one under the conversion's
-//! seed (zero output layer and gates, so the converted law is the prior; 8094's v15 residual was
+//! network reads each pooled state through a narrow zero-started projection (`count_document`,
+//! `count_slot`), ln(1 + n̂) and the state scalars of `count_features` behind one gate per input group
+//! (`count_first` [2·32 + 1 + 21, 512], `count_output` [512, 7], `count_gates` [6]) and scores every m
+//! against a fixed basis. The v15 count tensors, their Adam moments and clocks go; the new count
+//! network is the current model's initial one under the conversion's seed (zero output layer, so the
+//! converted law is the prior; 8094's v15 residual was
 //! within 0.0006 nats of it), with fresh parameter IDs and no Adam state. Every other tensor, ID,
 //! moment, clock, cursor and member is kept byte for byte. A v15 bundle given to `load_bundle` is
 //! refused by its model identity and named for this conversion.

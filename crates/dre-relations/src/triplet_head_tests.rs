@@ -375,18 +375,15 @@ fn production_count_residual_changes_empty_canvas_birth_decision_cpu() {
     let state=MaskedState::hidden(&plan,&domains,&reference,LABELS,NO_RELATION).unwrap();
     let relations=float(vec![0.0,0.1,0.2,0.3,0.4,0.5],[LABELS,2],&device);
     let prior=CountPriorInput::h070_document(0,0,"klue","en",100,2).unwrap();
-    // count_first reads [document projection, slot projection, ln(1+n̂), ln(1+m), scalars]: one unit on ln(1+m).
-    let residual_input=COUNT_FIRST_INPUTS;
-    let first_weights=(0..residual_input*512).map(|index|if index==(2*COUNT_POOLED_WIDTH+1)*512 {1.0} else {0.0}).collect();
-    let second_weights=(0..512*512).map(|index|if index==0 {1.0} else {0.0}).collect();
-    let output_weights=(0..512).map(|index|if index==0 {-100.0} else {0.0}).collect();
+    // The state vector's ln(1+m) component (count_basis index 1) is −100 for every state: the
+    // output layer's bias carries it, its weights are zero.
+    let output_weights=vec![0.0;512*COUNT_BASIS];
     let base=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,
         1.0,std::slice::from_ref(&prior)).unwrap();
     let base_log=base.missing_count_laws.as_ref().unwrap()[0].log_probabilities.clone().into_data()
         .convert::<f64>().to_vec::<f64>().unwrap();
-    head.count_first=linear(residual_input,512,first_weights,&device);
-    head.count_second=linear(512,512,second_weights,&device);
-    head.count_output=linear(512,1,output_weights,&device);
+    head.count_output=linear(512,COUNT_BASIS,output_weights,&device);
+    head.count_output.bias=Some(Param::from_tensor(float((0..COUNT_BASIS).map(|k|if k==1 {-100.0} else {0.0}).collect(),[COUNT_BASIS],&device)));
     let changed=head.step_with_count_inputs(&plan,&plan.tensors(&device),&cache,&context,&relations,&domains,&state,&reference,
         1.0,std::slice::from_ref(&prior)).unwrap();
     let distribution=&changed.missing_count_laws.as_ref().unwrap()[0];
