@@ -1,7 +1,7 @@
 {
   "id": "H091-offline-count-residual-fit-revised",
   "created": "2026-11-25T19:02:30Z",
-  "status": "registered",
+  "status": "killed",
   "pipeline": "dedicated",
   "decision_rule": {
     "command": "bun experiments/tools/h091/decide.mjs ENTRY TEST OUT_DIR",
@@ -171,7 +171,24 @@
     "status": "approved",
     "notes": "Independent critic, H090 review (.agents/H071-critic-review.md): 'Verdict: REVISE (four required changes)', listing R1-R4 as the required changes; this entry applies exactly those four to H090. The critic: 'Fitting the three count layers alone on cached inputs is the right cheap test of whether the residual can learn the stop at all. Tier 1 is sound.'"
   },
-  "decision": null,
+  "decision": {
+    "tier_1": {
+      "verdict": "SURVIVES",
+      "at": "2026-11-25",
+      "result": "experiments/results/H091-tier1-cpu-tests.json (commit fc3870221867aa8683d7eba1eb3a7004318ab90a)",
+      "summary": "15 of 15 CPU tests passed on dgx-christos at source bdd9e6b (1 GPU test ignored as marked), including the four H091 tests: count_reader_reproduces_the_trainer_law_and_target_cpu, count_fit_recovers_a_planted_count_law_cpu, count_fit_split_is_by_document_pinned_and_refuses_the_cohort_cpu, count_fit_layers_round_trip_into_a_bundle_copy_that_resumes_cpu. A first run at e68f1f3 also survived (e2e70af); the reader was then changed to end at the decision pass and tier 1 rerun."
+    },
+    "tier_2": {
+      "verdict": "COST_TOO_HIGH",
+      "at": "2026-11-25",
+      "result": "experiments/results/H091-tier2-run.json (commit 7ef27972cf6ebf1f5ab88d1151caaf5df0d5452c)",
+      "run": true,
+      "summary": "Run h091/run3 from h087/train/latest (8094, model e2531eff..., checked). Round 1 forward read of 150 documents in 115 s; round 1 own read of 96 of 150 documents in 858 s (645 states, about 6.7 per document, 8.9 s per document). The registered cost rule projected 198.7 minutes against 165 and stopped the run; no fit ran. Two earlier runs were stopped by the operator before any rule fired: run 1 and run 2 read forward states at 4.8-5.2 s per document because a read continued past the decision pass; the reader was changed to end there (bdd9e6b) before run 3.",
+      "measured": "Round 1 forward states under the 8094 law against the zero residual (150 documents): mean count NLL 3.6356 against 3.6362, P(m = 0) at the 9 target-0 states 0.0488 against 0.0486, signed bias of the expected missing +6.61 against +6.62: the 8094 residual is about zero, as H089 measured on Tartu.",
+      "consequence": "Tier 3 requires tier 2 to survive and was not run; the 20-document validation (H085) may not be re-registered under this entry."
+    },
+    "tier_3": "not run (requires tier 2)"
+  },
   "supersedes": {
     "entry": "H090-offline-count-residual-fit",
     "registration_commit": "4e60ef967d226db19e722528e2c1776d14137f7a",
