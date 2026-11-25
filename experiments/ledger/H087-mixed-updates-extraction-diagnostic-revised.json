@@ -1,7 +1,7 @@
 {
   "id": "H087-mixed-updates-extraction-diagnostic-revised",
   "created": "2026-11-25T16:25:38Z",
-  "status": "registered",
+  "status": "survived",
   "pipeline": "dedicated",
   "follows": {
     "entry": "H085-warmed-checkpoint-validation-count-law",
@@ -100,5 +100,18 @@
     "status": "approved",
     "notes": "Independent critic, H086 review (.agents/H071-critic-review.md): 'Verdict: REVISE (three required changes; the run plan and its checks are sound)', listing R1-R3 as the required changes; this entry applies exactly those three and nothing else. No run had happened for this entry when it was registered."
   },
-  "decision": null
+  "decision": {
+    "tier_1": {
+      "verdict": "MOVES_TOWARD_STOPPING",
+      "at": "2026-11-25",
+      "result": "experiments/results/H087-mixed-updates-extraction-diagnostic-revised.json (commit 99b1db8116266159b32e0703da8968a0793047a2)",
+      "consequence": "more mixed updates may be registered as a new entry sized from this trend",
+      "run_checks": "all six passed: next_step 8088, copied model 18cd78e8...319f, six finite updates 8089-8094 with own documents, no failure, skip or second attempt, diagnostics loaded 8091, 8094 and 8088",
+      "signatures": "row-calls above Tartu's 30 trusted facts, 10-slot bins: excess n_hat minus the recorded 8088 diagnostic -0.572 after 3 updates (10 common bins) and -0.655 after 6; EMPTY mass per slot +0.564 and +0.653; mean of the two points -0.614 and +0.609; noise bound from the same-session rerun 0.00098 (excess n_hat) and 0.0018 (EMPTY per slot)",
+      "count_law": "no row reached c* = 0 at either point (84 of 84 decisions Open at each); per-bin mean mu rose from 7.7-10.2 at 8088 to 10.5-14.2 after 3 and 11.4-15.2 after 6 updates, P(m = 0) fell from 0.081-0.114 (rerun) to 0.043-0.078 and 0.036-0.068, c* rose from 5.1-8.3 to 8.4-13.7 and 9.5-14.5; U 76-142",
+      "slots_in_420_s": "widest row 124 at 8088 (rerun), 173 after 3 and 195 after 6 updates; no natural stop, no row at 256",
+      "r3": "346 of 903 own-row exposure calls of the six updates had more slots than their gold facts, at levels from 0.01 to 0.95; final levels of the 238 own rows from 0.002 to 0.961, median 0.391, 59 below 0.1",
+      "reading": "the slot ratings moved as predicted (n_hat near the trusted count, surplus slots rated EMPTY), but the count law asks for more openings, not fewer, so extraction grows faster; the registered consequence allows more mixed updates, while this result also shows that the count law's missing-count estimate, not n_hat, now drives the openings"
+    }
+  }
 }
