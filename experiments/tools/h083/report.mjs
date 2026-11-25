@@ -36,12 +36,28 @@ function pair(p, [a, b]) {
   return { [a]: side(p[a]), [b]: side(p[b]),
     differences: Object.fromEntries(METRICS.map(m => [m, p.differences?.[m] ? { last_minus_first: p.differences[m].last_minus_first, ci95: p.differences[m].ci95 } : null])) };
 }
-// Count against the trusted count, per trusted document, at the first and the last call.
+// Readout size against the trusted count, per trusted document, at the first and the last call: the
+// expected-F1 readout's distinct linked facts, which pick their own size (R1: "readout size bias").
 function counts(documents, pick) {
   const rows = documents.filter(d => d.diffusion?.trusted_count != null && d.diffusion.steps?.length)
     .map(d => pick(d.diffusion.steps).distinct_predicted_entity_facts - d.diffusion.trusted_count);
   return { trusted_documents: rows.length, exact_share: rows.length ? rows.filter(e => e === 0).length / rows.length : null,
     mean_absolute_error: mean(rows.map(Math.abs)), signed_bias: interval(rows) };
+}
+// R1: the count law's own estimate at trajectory zero's last call (documents[i].refinement.steps[].pressure):
+// n_hat, and n_hat + expected_missing, each against the trusted count.
+function countLaw(documents) {
+  const rows = documents.filter(d => d.diffusion?.trusted_count != null).flatMap(d => {
+    const traces = (d.refinement?.steps ?? []).flatMap(s => (s.pressure ?? []).filter(t => t.trajectory === 0).map(t => ({ step: s.step, ...t })));
+    if (!traces.length) return [];
+    const last = traces.reduce((a, b) => (b.step >= a.step ? b : a));
+    return [{ trusted: d.diffusion.trusted_count, n_hat: last.n_hat, total: last.n_hat + last.expected_missing, call: last.step }];
+  });
+  const of = errors => ({ exact_share: errors.length ? errors.filter(e => e === 0).length / errors.length : null,
+    mean_absolute_error: mean(errors.map(Math.abs)), signed_bias: interval(errors) });
+  return { trusted_documents: rows.length, n_hat: of(rows.map(r => r.n_hat - r.trusted)),
+    n_hat_plus_expected_missing: { mean_absolute_error: mean(rows.map(r => Math.abs(r.total - r.trusted))), signed_bias: interval(rows.map(r => r.total - r.trusted)) },
+    rows };
 }
 const reading = ci => !ci ? 'not measured' : ci[0] > 0 ? 'up' : ci[1] < 0 ? 'down' : 'flat';
 
@@ -66,23 +82,31 @@ export function summarize({ report, run, projection }) {
   const last = steps => steps[steps.length - 1];
   const diffusion = mode?.overall?.diffusion ?? {};
   const first_last = pair(diffusion.paired_first_last, ['first', 'terminal']);
+  const growthFree = documents.filter(d => d.diffusion?.settled_steps?.length).length;
+  // R3: the refinement reading needs the growth-free pair on at least half of the cohort.
+  const refinementMeasured = growthFree * 2 >= n;
   const settled = pair(diffusion.paired_settled_terminal, ['settled', 'terminal']);
   const count = { first: counts(documents, s => s[0]), last: counts(documents, last) };
+  const law = countLaw(documents);
+  const above = ci => (ci ? ci[0] > 0 : null);
   return {
     status: passed ? 'MEASURED' : 'NOT_MEASURED', run_checks: { passed, checks }, stopped: run?.stopped ?? null, projection: projection ?? null,
     exit: run?.exit ?? null, seconds: run?.seconds ?? null, documents: n, documents_evaluated: documents.length,
     peak_cuda_committed_bytes: report?.memory?.cuda_allocator?.peak_committed_bytes ?? null,
     peak_cuda_reserved_bytes: report?.memory?.cuda_allocator?.peak_reserved_bytes ?? null,
     documents_without_readout: withoutReadout, trusted_documents: documents.filter(d => d.diffusion?.trusted_count != null).length,
-    first_last, settled_terminal: settled, count, terminations,
+    first_last, settled_terminal: settled, growth_free_documents: growthFree, count, count_law: law, terminations,
     calls_per_document: spread(documents.map(d => d.diffusion?.calls ?? 0)),
     slots_at_end: spread(documents.filter(d => d.diffusion?.steps?.length).map(d => last(d.diffusion.steps).slots)),
     emitted_slots_at_end: spread(documents.filter(d => d.diffusion?.steps?.length).map(d => last(d.diffusion.steps).emitted_slots)),
     pooled_facts_at_end: spread(documents.filter(d => d.diffusion?.steps?.length).map(d => last(d.diffusion.steps).pooled_facts)),
     readings: {
       count_law_stops_by_itself: documents.length ? (terminations.natural_stop ?? 0) * 2 > documents.length : null,
-      overshoot: count.last.signed_bias.ci95 ? count.last.signed_bias.ci95[0] > 0 : null,
-      refinement_f1: reading(settled?.differences?.f1?.ci95), refinement_fixed_gold_log_p: reading(settled?.differences?.fixed_target_gold_log_p?.ci95),
+      overshoot_n_hat: above(law.n_hat.signed_bias.ci95),
+      overshoot_n_hat_plus_expected_missing: above(law.n_hat_plus_expected_missing.signed_bias.ci95),
+      readout_size_bias: reading(count.last.signed_bias.ci95),
+      refinement_f1: refinementMeasured ? reading(settled?.differences?.f1?.ci95) : 'not measured',
+      refinement_fixed_gold_log_p: refinementMeasured ? reading(settled?.differences?.fixed_target_gold_log_p?.ci95) : 'not measured',
     },
   };
 }
@@ -98,8 +122,12 @@ export function table(s) {
   }
   for (const k of ['first', 'last']) {
     const c = s.count[k];
-    out.push(`count (${k} call): ${c.trusted_documents} trusted documents, exact ${fmt(c.exact_share)}, MAE ${fmt(c.mean_absolute_error)}, signed bias ${fmt(c.signed_bias.point)} ${fmt(c.signed_bias.ci95)}`);
+    out.push(`readout size (${k} call): ${c.trusted_documents} trusted documents, exact ${fmt(c.exact_share)}, MAE ${fmt(c.mean_absolute_error)}, signed bias ${fmt(c.signed_bias.point)} ${fmt(c.signed_bias.ci95)}`);
   }
+  const l = s.count_law;
+  out.push(`count law n_hat (trajectory 0, last call): ${l.trusted_documents} trusted documents, exact ${fmt(l.n_hat.exact_share)}, MAE ${fmt(l.n_hat.mean_absolute_error)}, signed bias ${fmt(l.n_hat.signed_bias.point)} ${fmt(l.n_hat.signed_bias.ci95)}`);
+  out.push(`count law n_hat + expected missing: MAE ${fmt(l.n_hat_plus_expected_missing.mean_absolute_error)}, signed bias ${fmt(l.n_hat_plus_expected_missing.signed_bias.point)} ${fmt(l.n_hat_plus_expected_missing.signed_bias.ci95)}`);
+  out.push(`growth-free pair covers ${s.growth_free_documents} of ${s.documents} documents`);
   out.push(`terminations ${JSON.stringify(s.terminations)}; calls ${JSON.stringify(s.calls_per_document)}; slots at end ${JSON.stringify(s.slots_at_end)}; emitted ${JSON.stringify(s.emitted_slots_at_end)}`);
   out.push(`readings ${JSON.stringify(s.readings)}`);
   return out.join('\n');
