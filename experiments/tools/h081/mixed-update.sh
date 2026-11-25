@@ -1,5 +1,5 @@
 #!/bin/bash
-# H081 (dgx-christos): one profiled training update under the registered 0.5 own/forward mix from H080's
+# H082 (H081 with the critic's R1 and R2; dgx-christos): one profiled training update under the registered 0.5 own/forward mix from H080's
 # warmed checkpoint (step 8088). The warmed bundle is copied into OUT/latest (the source is only read) and
 # the trainer resumes from the copy with --stop-at-step 8089 under the hang timeout of 1,260 s.
 # The options are H080's saved warm-up options with only the output changed: the trainer refuses a resume
