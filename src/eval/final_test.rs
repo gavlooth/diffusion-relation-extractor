@@ -3,32 +3,38 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::time::Instant;
 use serde_json::{Value, json};
-use crate::extract::{EntityMentions, ExtractionMode, Extractor, SpanInput};
+use crate::extract::{ExtractionMode, Extractor};
 use crate::train::checkpoint_bundle::{MANIFEST_FILE, TOKENIZER_CONFIG_FILE, WEIGHTS_FILE, checksum};
 use crate::train::production_data::{LoaderConfig, ProductionExample, fixed_native_test};
-use super::modes::{Options, DocumentScore, aggregate, slices, score, document_map};
+use super::modes::{Options, DocumentScore, aggregate, slices, score, document_map, extract_batch, extraction_batches};
 use crate::train::production_loop::gold_likelihood::DocumentGoldLikelihood;
 
-fn evaluate_document(extractor:&Extractor,relations:&burn::prelude::Tensor<2>,example:&ProductionExample,provided:bool,
-    options:&Options,budgets:Option<&BTreeMap<String,std::time::Duration>>)->Result<(DocumentScore,Option<DocumentGoldLikelihood>),String>{
-    let entities: Vec<_> = if provided {example.record.entities.iter().map(|entity| EntityMentions {
-        id: format!("e{}", entity.id), mentions: entity.mentions.iter().map(|m| SpanInput {
-            start_byte: m.start, end_byte: m.end,
-        }).collect(),
-    }).collect()} else {Vec::new()};
-    let facts = provided.then(|| crate::guidance::record_facts(&example.record));
-    let mode=if provided{ExtractionMode::ProvidedEntities}else{ExtractionMode::ProposedEntities};
-    let limits=options.limits(budgets,example)?;
-    let (extraction,likelihood)=match extractor.extract_with_gold_likelihood(example,relations,provided.then_some(entities.as_slice()),mode,facts.as_deref(),limits){
+fn evaluate_document(extractor:&Extractor,example:&ProductionExample,provided:bool,
+    result:Result<(crate::extract::Extraction,Option<DocumentGoldLikelihood>),crate::extract::ExtractError>)
+    ->Result<(DocumentScore,Option<DocumentGoldLikelihood>),String>{
+    let (extraction,likelihood)=match result{
         Err(crate::extract::ExtractError::NoReadout{reason,refinement,elapsed_ms})=>return Ok((DocumentScore::no_readout(example,&extractor.config,reason,elapsed_ms,*refinement)?,None)),
         other=>other.map_err(|e|format!("{}/{}/{}: {e}",example.record.source,example.record.language,example.record.id))?,
     };
-    let diffusion=super::diffusion::DiffusionDocument::from_extraction(example,&extraction,&extractor.config,Some(&likelihood))?;
+    let diffusion=super::diffusion::DiffusionDocument::from_extraction(example,&extraction,&extractor.config,likelihood.as_ref())?;
     Ok((DocumentScore {id: example.record.id.clone(), source: example.record.source.clone(),
         language: example.record.language.clone(), record_sha256: example.record.sha256(),
         counts:score(example,&extraction,&extractor.config,provided),seconds:extraction.elapsed_ms/1000.,
         boundary_variants:BTreeMap::new(),missed_spans:Vec::new(),step_counts:diffusion.steps.iter().map(|s|(s.step,s.counts)).collect(),
-        refinement:extraction.refinement,proposed_selected_candidate_diagnostics:Default::default(),diffusion},Some(likelihood)))
+        refinement:extraction.refinement,proposed_selected_candidate_diagnostics:Default::default(),diffusion},likelihood))
+}
+
+/// Every example in batches of `Options::max_padded_tokens`, one result per example in order.
+fn evaluate_examples(extractor:&Extractor,relations:&burn::prelude::Tensor<2>,pool:&rayon::ThreadPool,examples:&[ProductionExample],
+    provided:bool,options:&Options,budgets:Option<&BTreeMap<String,std::time::Duration>>)
+    ->Result<Vec<(DocumentScore,Option<DocumentGoldLikelihood>)>,String>{
+    let mode=if provided{ExtractionMode::ProvidedEntities}else{ExtractionMode::ProposedEntities};
+    let batches=extraction_batches(examples,extractor.config.guidance.readout_trajectories,options.max_padded_tokens);
+    Ok(document_map(pool,&batches,options.threads,&|range:&std::ops::Range<usize>|{
+        let batch=&examples[range.clone()];
+        extract_batch(extractor,relations,batch,mode,true,&|example|options.limits(budgets,example)).into_iter().zip(batch)
+            .map(|(result,example)|evaluate_document(extractor,example,provided,result)).collect::<Result<Vec<_>,String>>()
+    })?.into_iter().flatten().collect())
 }
 
 /// No fitting, alternate policies, or metric-dependent decisions exist on this path.
@@ -43,7 +49,8 @@ pub fn evaluate(options: &Options) -> Result<Value, String> {
     let extractor=Extractor::from_bundle(&options.bundle).map_err(|e|e.to_string())?;
     let budgets=options.budgets()?;
     let relations=extractor.model.encode_relations(&extractor.tokenizer,&extractor.config.ontology.relations,&extractor.device)?;
-    let evaluate=|e:&ProductionExample,provided:bool|evaluate_document(&extractor,&relations,e,provided,options,budgets.as_ref());
+    let evaluate=|examples:&[ProductionExample],pool:&rayon::ThreadPool,provided:bool|
+        evaluate_examples(&extractor,&relations,pool,examples,provided,options,budgets.as_ref());
     let loader = LoaderConfig {prepared_root: options.prepared_root.clone(), checked_root: PathBuf::new(),
         tokenizer_config: options.bundle.join(TOKENIZER_CONFIG_FILE), max_tokens: extractor.config.encoder.max_tokens,
         documents_per_batch: 1, tokens_per_batch: 0, workers: 1, seed: 20261018,
@@ -53,8 +60,8 @@ pub fn evaluate(options: &Options) -> Result<Value, String> {
     let first = &shards[0];
     if first.examples.is_empty() {return Err("timing shard has no usable documents".into());}
     let pilot_started = Instant::now();
-    let mut proposed=document_map(&pool,&first.examples,options.threads,&|e|evaluate(e,false))?;
-    let mut provided=document_map(&pool,&first.examples,options.threads,&|e|evaluate(e,true))?;
+    let mut proposed=evaluate(&first.examples,&pool,false)?;
+    let mut provided=evaluate(&first.examples,&pool,true)?;
     let pilot_seconds = pilot_started.elapsed().as_secs_f64();
     let projected_seconds = pilot_seconds * shards.len() as f64;
     let per_shard = if projected_seconds > 7200.0 {25} else {40};
@@ -82,8 +89,8 @@ pub fn evaluate(options: &Options) -> Result<Value, String> {
             proposed.retain(|(d,_)| selected.contains(d.record_sha256.as_str()));
             provided.retain(|(d,_)| selected.contains(d.record_sha256.as_str()));
         } else {
-            proposed.extend(document_map(&pool,&shard.examples,options.threads,&|e|evaluate(e,false))?);
-            provided.extend(document_map(&pool,&shard.examples,options.threads,&|e|evaluate(e,true))?);
+            proposed.extend(evaluate(&shard.examples,&pool,false)?);
+            provided.extend(evaluate(&shard.examples,&pool,true)?);
         }
     }
     let cohort_sha256 = dre_text::source::sha256_hex(&dre_text::source::sha256(&serde_json::to_vec(&records).map_err(|e| e.to_string())?));

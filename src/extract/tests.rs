@@ -83,13 +83,15 @@ fn provided_and_proposed_modes_run_the_reverse_process_gpu(){
     verify_grounding(&proposed.output,&SourceText::new(text)).unwrap();
 }
 
-/// Per-call wall time of a proposed-mode extraction with the tiny random model, random banks
-/// standing in for the encoder; prints one JSON line per call (with the tensor operations the
-/// fusion server registered and the blocks it ran) and a digest of everything the extraction
-/// decided (timings left out), so two builds can be compared for equal outputs.
-/// `DRE_SPEED_SENTENCES`, `DRE_SPEED_MAX_SLOTS`, `DRE_SPEED_MAX_CALLS`, `DRE_SPEED_TRAJECTORIES`
-/// size the run; `DRE_SPEED_DEVICE=vulkan` runs on the GPU; `DRE_COMPONENT_PROFILE=1` adds
-/// per-part timings and counts.
+/// Per-call wall time of a proposed-mode extraction of `DRE_SPEED_DOCUMENTS` documents (default
+/// one) in one batch with the tiny random model, stand-in banks for the encoder; prints one JSON
+/// line per call (the tensor operations the fusion server registered and the blocks it ran, the
+/// documents' summed statistics) and per document a digest of everything it decided (timings left
+/// out), so two builds can be compared for equal outputs. Document d differs from document 0 only
+/// in its city name. `DRE_SPEED_SENTENCES`, `DRE_SPEED_MAX_SLOTS`, `DRE_SPEED_MAX_CALLS`,
+/// `DRE_SPEED_TRAJECTORIES` size the run; `DRE_SPEED_DEVICE=vulkan` runs on the GPU;
+/// `DRE_COMPONENT_PROFILE=1` adds per-part timings and counts; `DRE_SPEED_DECIDED=FILE` writes
+/// each document's digested decisions to FILE.RUN.DOCUMENT (a comparison at f32 tolerance).
 #[test]
 #[ignore="speed measurement; run explicitly"]
 fn extraction_speed_per_call_cpu(){
@@ -107,11 +109,17 @@ fn extraction_speed_per_call_cpu(){
         burn::tensor::Distribution::Normal(0.0,0.02),&device);
     let extractor=Extractor::new(config,model,tokenizer,device).unwrap();
     let schema=crate::schema_domain::schema_domain(&extractor.config,None).unwrap();
-    let text=(0..variable("DRE_SPEED_SENTENCES",2))
-        .map(|index|format!("Ada Lovelace {index} worked with Charles Babbage in London. "))
-        .collect::<String>();
+    const CITIES:[&str;8]=["London","Paris","Berlin","Vienna","Madrid","Prague","Dublin","Oslo"];
+    let count=variable("DRE_SPEED_DOCUMENTS",1);
+    let texts=(0..count).map(|document|(0..variable("DRE_SPEED_SENTENCES",2))
+        .map(|index|format!("Ada Lovelace {index} worked with Charles Babbage in {}. ",CITIES[document%CITIES.len()]))
+        .collect::<String>()).collect::<Vec<_>>();
+    let ids=(0..count).map(|document|format!("doc{document}")).collect::<Vec<_>>();
     let limits=ExtractionLimits{max_slots:variable("DRE_SPEED_MAX_SLOTS",8),max_calls:variable("DRE_SPEED_MAX_CALLS",4),deadline:None};
-    let request=ExtractionRequest{source:"redfm",language:"en",limits};
+    let documents=texts.iter().zip(&ids).map(|(text,id)|DocumentRequest{id,raw:text.as_bytes(),provided:None,
+        mode:ExtractionMode::ProposedEntities,facts:None,request:ExtractionRequest{source:"redfm",language:"en",limits},gold:None})
+        .collect::<Vec<_>>();
+    let ontologies=(0..count).map(|_|PreparedExtractionOntology::native(&extractor.config,schema.id()).unwrap()).collect::<Vec<_>>();
     // `DRE_SPEED_RUNS` > 1 repeats the same extraction in one process: later runs meet every
     // shape already traced and compiled, which separates that cost from the steady state.
     for run in 0..variable("DRE_SPEED_RUNS",1) {
@@ -124,40 +132,148 @@ fn extraction_speed_per_call_cpu(){
             })));
         }
         STAND_IN_ENCODER.with(|cell|cell.set(true));
-        extractor.device.seed(11);
         extractor.device.sync().unwrap();
         let (reads,first)=(dre_core::profile::host_readback_counts(),fusion_counts());
         let started=std::time::Instant::now();
-        let proposed=extractor.extract_mode_with_schema_and_relations("doc",text.as_bytes(),None,ExtractionMode::ProposedEntities,
-            None,schema.id(),&relations,request).unwrap();
+        let extractions=extractor.extract_documents(&documents,&ontologies,&relations).into_iter()
+            .map(|result|result.unwrap().0).collect::<Vec<_>>();
         extractor.device.sync().unwrap();
         let total=started.elapsed().as_secs_f64();
         STAND_IN_ENCODER.with(|cell|cell.set(false));
         BEFORE_CALL.with(|hook|*hook.borrow_mut()=None);
         let (reads,fusion)=(dre_core::profile::host_readback_counts().since(reads),fusion_counts());
         let mut marks=marks.borrow().clone();marks.push(fusion);
-        for (step,pair) in proposed.refinement.steps.iter().zip(marks.windows(2)) {
+        for (call,pair) in marks.windows(2).enumerate() {
             let counts=pair[1].since(pair[0]);
-            eprintln!("{}",serde_json::json!({"kind":"speed_call","run":run,"call":step.step,"preopening_slots":step.preopening_slots,
-                "openings":step.openings,"slot_calls":step.slot_calls,"trajectories":step.trajectories,
-                "remasked":step.remasked,"committed":step.committed,"candidates":step.candidates,
-                "operations":counts.operations,"blocks":counts.blocks,"call_ms":step.call_ms,"readout_ms":step.readout_ms}));
+            let steps=extractions.iter().filter_map(|extraction|extraction.refinement.steps.get(call)).collect::<Vec<_>>();
+            let sum=|value:fn(&StepStatistics)->u64|steps.iter().map(|step|value(step)).sum::<u64>();
+            eprintln!("{}",serde_json::json!({"kind":"speed_call","run":run,"call":call+1,"documents":steps.len(),
+                "preopening_slots":sum(|step|step.preopening_slots),"openings":sum(|step|step.openings),
+                "slot_calls":sum(|step|step.slot_calls),"trajectories":sum(|step|step.trajectories),
+                "remasked":sum(|step|step.remasked),"committed":sum(|step|step.committed),"candidates":sum(|step|step.candidates),
+                "operations":counts.operations,"blocks":counts.blocks,
+                "call_ms":steps.first().map_or(0.0,|step|step.call_ms),"readout_ms":steps.iter().map(|step|step.readout_ms).sum::<f64>()}));
         }
-        let mut steps=proposed.refinement.steps.clone();
-        for step in &mut steps {
-            step.call_ms=0.0;step.readout_ms=0.0;
-            for trace in &mut step.pressure {trace.elapsed_ms=0.0;}
-        }
-        let decided=serde_json::to_vec(&serde_json::json!({"steps":steps,"relations":proposed.output.relations,
-            "readouts":proposed.step_readouts.iter().map(|readout|(&readout.facts,&readout.predictions)).collect::<Vec<_>>()})).unwrap();
+        let digests=extractions.iter().enumerate().map(|(document,extraction)|{
+            let mut steps=extraction.refinement.steps.clone();
+            for step in &mut steps {
+                step.call_ms=0.0;step.readout_ms=0.0;
+                for trace in &mut step.pressure {trace.elapsed_ms=0.0;}
+            }
+            let decided=serde_json::to_vec(&serde_json::json!({"steps":steps,"relations":extraction.output.relations,
+                "readouts":extraction.step_readouts.iter().map(|readout|(&readout.facts,&readout.predictions)).collect::<Vec<_>>()})).unwrap();
+            if let Ok(path)=std::env::var("DRE_SPEED_DECIDED") {std::fs::write(format!("{path}.{run}.{document}"),&decided).unwrap();}
+            dre_text::source::sha256_hex(&sha256(&decided))
+        }).collect::<Vec<_>>();
         let counts=fusion.since(first);
-        eprintln!("{}",serde_json::json!({"kind":"speed_total","run":run,"seconds":total,"calls":proposed.refinement.steps.len(),
-            "bytes":text.len(),"tokens":proposed.input_ids.len(),"host_reads":reads.calls,"host_read_seconds":reads.seconds,
-            "slot_calls":proposed.refinement.steps.iter().map(|step|step.slot_calls).sum::<u64>(),
+        let all_steps=||extractions.iter().flat_map(|extraction|&extraction.refinement.steps);
+        eprintln!("{}",serde_json::json!({"kind":"speed_total","run":run,"seconds":total,"documents":count,
+            "trajectories":extractor.config.guidance.readout_trajectories,"calls":marks.len()-1,
+            "bytes":texts.iter().map(String::len).collect::<Vec<_>>(),
+            "tokens":extractions.iter().map(|extraction|extraction.input_ids.len()).collect::<Vec<_>>(),
+            "host_reads":reads.calls,"host_read_seconds":reads.seconds,
+            "slot_calls":all_steps().map(|step|step.slot_calls).sum::<u64>(),
             "operations":counts.operations,"blocks":counts.blocks,
-            "call_ms":proposed.refinement.steps.iter().map(|step|step.call_ms).sum::<f64>(),
-            "readout_ms":proposed.refinement.steps.iter().map(|step|step.readout_ms).sum::<f64>(),
-            "digest":dre_text::source::sha256_hex(&sha256(&decided))}));
+            "readout_ms":all_steps().map(|step|step.readout_ms).sum::<f64>(),"digests":digests}));
+    }
+}
+
+/// An extraction's report with every timing set to zero.
+fn report(extraction:&Extraction)->serde_json::Value {
+    fn untimed(value:&mut serde_json::Value) {
+        match value {
+            serde_json::Value::Object(map)=>for (key,value) in map.iter_mut() {
+                if key.ends_with("_ms")||key=="seconds" {*value=serde_json::json!(0);} else {untimed(value);}
+            },
+            serde_json::Value::Array(values)=>values.iter_mut().for_each(untimed),
+            _=>{},
+        }
+    }
+    let mut value=serde_json::json!({"output":extraction.output,"slots":extraction.slots,"step_checks":extraction.step_checks,
+        "refinement":extraction.refinement,"step_readouts":extraction.step_readouts,"settled":extraction.settled_readout,
+        "termination":extraction.termination,"output_diagnostics":extraction.output_diagnostics,"input_ids":extraction.input_ids});
+    untimed(&mut value);value
+}
+/// The decisions of a report: every value but its real numbers.
+fn decision_digest(report:&serde_json::Value)->String {
+    fn decisions(value:&serde_json::Value)->serde_json::Value {
+        match value {
+            serde_json::Value::Object(map)=>map.iter().map(|(key,value)|(key.clone(),decisions(value))).collect::<serde_json::Map<_,_>>().into(),
+            serde_json::Value::Array(values)=>values.iter().map(decisions).collect(),
+            serde_json::Value::Number(number) if number.is_f64()=>serde_json::Value::Null,
+            other=>other.clone(),
+        }
+    }
+    dre_text::source::sha256_hex(&sha256(&serde_json::to_vec(&decisions(report)).unwrap()))
+}
+/// Two reports with the same decisions and real numbers equal at f32 tolerance.
+fn assert_reports_close(a:&serde_json::Value,b:&serde_json::Value,path:&str) {
+    use serde_json::Value;
+    match (a,b) {
+        (Value::Object(a),Value::Object(b))=>{
+            assert_eq!(a.keys().collect::<Vec<_>>(),b.keys().collect::<Vec<_>>(),"{path}");
+            for (key,value) in a {assert_reports_close(value,&b[key],&format!("{path}.{key}"));}
+        },
+        (Value::Array(a),Value::Array(b))=>{
+            assert_eq!(a.len(),b.len(),"{path}");
+            for (index,(a,b)) in a.iter().zip(b).enumerate() {assert_reports_close(a,b,&format!("{path}[{index}]"));}
+        },
+        (Value::Number(x),Value::Number(y)) if x.is_f64()||y.is_f64()=>{
+            let (x,y)=(x.as_f64().unwrap(),y.as_f64().unwrap());
+            assert!((x-y).abs()<=1e-5*x.abs().max(y.abs()).max(1.0),"{path}: {x} against {y}");
+        },
+        _=>assert_eq!(a,b,"{path}"),
+    }
+}
+
+/// Documents extracted together equal each document extracted alone: three different documents,
+/// two trajectories each, as one batch (six rows of every call) against each document as a batch
+/// of one, on the CPU with stand-in banks. One document reaches its call cap while the others
+/// continue (its rows stay in the batch unread), one meets the slot ceiling (capacity) and one is
+/// in provided mode. Decision digests are identical and every report row agrees at f32 tolerance.
+#[test]
+fn batched_documents_equal_each_document_alone_cpu(){
+    let (_,tokenizer)=crate::train::checkpoint_bundle::TokenizerFiles::read(&crate::fixture_tokenizer_config()).unwrap();
+    let mut config=RelationExtractorConfig::for_tokenizer(crate::config::TextConfig::new("tokenizer.model".into(),
+        tokenizer.model_sha256_hex(),tokenizer.vocab_size()),crate::config::OntologyConfig::synthetic());
+    config.denoiser.circuit_states=32;config.denoiser.gate_groups=32;
+    config.guidance.readout_trajectories=2;
+    let device=Device::cpu();
+    device.seed(7);
+    let model=config.init(&device).unwrap();
+    let relations=Tensor::<2>::random([config.ontology.labels.len(),config.denoiser.hidden],
+        burn::tensor::Distribution::Normal(0.0,0.02),&device);
+    let extractor=Extractor::new(config,model,tokenizer,device).unwrap();
+    let schema=crate::schema_domain::schema_domain(&extractor.config,None).unwrap();
+    let texts=["Ada Lovelace worked with Charles Babbage in London.",
+        "Marie Curie met Pierre Curie in Paris.",
+        "Alan Turing studied in Cambridge. Turing then moved to Manchester."];
+    let entities=vec![
+        EntityMentions{id:"marie".into(),mentions:vec![SpanInput{start_byte:0,end_byte:11}]},
+        EntityMentions{id:"pierre".into(),mentions:vec![SpanInput{start_byte:16,end_byte:28}]},
+        EntityMentions{id:"paris".into(),mentions:vec![SpanInput{start_byte:32,end_byte:37}]}];
+    // Early call cap; slot ceiling of one; neither.
+    let limits=[(3,2),(1,3),(3,3)].map(|(max_slots,max_calls)|ExtractionLimits{max_slots,max_calls,deadline:None});
+    let ids=["early","capacity","open"];
+    let documents=(0..3).map(|index|DocumentRequest{id:ids[index],raw:texts[index].as_bytes(),
+        provided:(index==1).then_some(entities.as_slice()),
+        mode:if index==1 {ExtractionMode::ProvidedEntities} else {ExtractionMode::ProposedEntities},facts:None,
+        request:ExtractionRequest{source:"redfm",language:"en",limits:limits[index]},gold:None}).collect::<Vec<_>>();
+    let ontologies=(0..3).map(|_|PreparedExtractionOntology::native(&extractor.config,schema.id()).unwrap()).collect::<Vec<_>>();
+    STAND_IN_ENCODER.with(|cell|cell.set(true));
+    let together=extractor.extract_documents(&documents,&ontologies,&relations).into_iter()
+        .map(|result|result.unwrap().0).collect::<Vec<_>>();
+    let alone=(0..3).map(|index|extractor.extract_documents(&documents[index..index+1],&ontologies[index..index+1],&relations)
+        .pop().unwrap().unwrap().0).collect::<Vec<_>>();
+    STAND_IN_ENCODER.with(|cell|cell.set(false));
+    let calls=together.iter().map(|extraction|extraction.refinement.steps.len()).collect::<Vec<_>>();
+    assert_eq!(together[0].termination,ExtractionExit::CallCap);
+    assert!(calls[0]<calls[1].max(calls[2]),"the call-capped document stops while the batch continues: {calls:?}");
+    assert_eq!(together[1].termination,ExtractionExit::Capacity);
+    for (index,(together,alone)) in together.iter().zip(&alone).enumerate() {
+        let (together,alone)=(report(together),report(alone));
+        assert_eq!(decision_digest(&together),decision_digest(&alone),"document {index}: decisions");
+        assert_reports_close(&together,&alone,&format!("document {index}"));
     }
 }
 
@@ -173,11 +289,12 @@ fn extraction_soft_mask_is_the_training_first_pass_soft_mask_gpu(){
     let ontology=PreparedExtractionOntology::native(&extractor.config,schema.id()).unwrap();
     let relations=extractor.model.encode_relations(&extractor.tokenizer,ontology.definitions,&extractor.device).unwrap();
     let frame=extractor.document_frame(&source).unwrap();
-    let SlotFrame{plan,context,domains,slots,reference}=extractor.slot_frame(&frame,&ontology,2).unwrap();
-    let DocumentFrame{cache,..}=frame;
+    let batch=extractor.batch_source(&[(&frame,source.as_str())]).unwrap();
+    let SlotFrame{plan,context,domains,slots,reference}=extractor.slot_frame(&batch,&[ontology.allowed.clone()],
+        ontology.labels.len(),ontology.no_relation,&[2]).unwrap();
     let queries=2;
     let state=MaskedState::hidden(&plan,&domains,&reference,ontology.labels.len(),ontology.no_relation).unwrap();
-    let step=|temperature:f32|extractor.model.denoiser.step(&plan,&slots,&cache,&context,&relations,&domains,&state,&reference,temperature).unwrap();
+    let step=|temperature:f32|extractor.model.denoiser.step(&plan,&slots,&batch.cache,&context,&relations,&domains,&state,&reference,temperature).unwrap();
     let (decoding,first)=(step(0.1),step(1.0));
     // Training: the first pass's marginals of the state's own evidence.
     let condition=state.to_chain_evidence(first.call.documents());
@@ -185,9 +302,10 @@ fn extraction_soft_mask_is_the_training_first_pass_soft_mask_gpu(){
     // Extraction: the γ call, the extraction form of the same state (nothing revealed), recorded
     // as a call that re-masks nothing.
     assert_eq!(condition,vec![ChainEvidence::hidden(queries)]);
-    let evidence=ChainEvidence::hidden(queries);
+    let evidence=vec![ChainEvidence::hidden(queries)];
     let held=state.held_rows(&decoding);
-    let left_out=remasked_marginals(&decoding,&evidence,&[],&held,&decoding.call.documents()[0].slots,&reference).unwrap();
+    let owners=vec![decoding.call.documents()[0].slots.clone()];
+    let left_out=remasked_marginals(&decoding,&evidence,&[],&held,&owners,&reference).unwrap();
     assert!(left_out.is_empty());
     let mut recorded=state.clone();
     recorded.record_call(&decoding,&soft_mask_marginals(&decoding,&evidence,&reference).unwrap(),&left_out);
@@ -212,16 +330,20 @@ thread_local! {
     /// Test-only: run before each reverse call with its zero-based index (speed measurement).
     pub(super) static BEFORE_CALL: std::cell::RefCell<Option<Box<dyn FnMut(usize)>>> = const { std::cell::RefCell::new(None) };
 }
-/// Banks of the mapped encoder width for `tokens` positions of one row.
-pub(super) fn stand_in_encoding(config:&RelationExtractorConfig,tokens:usize,device:&Device)->dre_encoder::EncoderOutput {
+/// Banks of the mapped encoder width for one row, a function of its token ids only (so a
+/// document gets the same banks alone or in a batch).
+pub(super) fn stand_in_encoding(config:&RelationExtractorConfig,ids:&[u32],device:&Device)->dre_encoder::EncoderOutput {
     let hidden=config.denoiser.hidden;
-    let bank=||Tensor::<3>::random([1,tokens,hidden],burn::tensor::Distribution::Normal(0.0,0.02),device);
+    let bytes=ids.iter().flat_map(|id|id.to_le_bytes()).collect::<Vec<_>>();
+    let mut rng=StdRng::seed_from_u64(u64::from_le_bytes(sha256(&bytes)[..8].try_into().unwrap()));
+    let mut bank=||Tensor::<3>::from_data(TensorData::new((0..ids.len()*hidden)
+        .map(|_|(rng.random::<f32>()-0.5)*0.07).collect::<Vec<_>>(),[1,ids.len(),hidden]),device);
     dre_encoder::EncoderOutput{h_early:bank(),h_final:bank(),relays_final:Tensor::zeros([1,16,4,hidden],device)}
 }
 /// The reveal by the schedule's random marks on this call's circuit (T15's random selection): the
 /// same joint draw and width w_k, uniform random confidences for the hidden fields, every revealed
 /// field kept (no re-masking), equal δ (no deferral), so w_k uniformly chosen hidden fields commit.
-pub(super) struct RandomMarks<'a,'b>(pub(super) &'a mut ChainLaw<'b>);
+pub(super) struct RandomMarks<'a,'b>(pub(super) &'a mut RowLaw<'b>);
 impl CallLaw for RandomMarks<'_,'_> {
     fn draw(&mut self,condition:&Condition)->Result<DocumentSample,String> {self.0.draw(condition)}
     fn value(&self,draw:&DocumentSample,field:FieldRef)->FieldValue {self.0.value(draw,field)}

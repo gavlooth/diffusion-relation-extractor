@@ -150,7 +150,7 @@ fn live_extraction_cap_records_executed_batches_not_natural_stop_cpu(){
     let state=MaskedState::hidden(&zero.plan,&zero.domains,&zero.reference,2,0).unwrap();
     let learned=step(&zero,&device,false,3,4);
     let prior=[f64::NEG_INFINITY,0.0,f64::NEG_INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY];
-    let (decision,trace)=opening_pressure(&learned,&state,1.0,3,7,0,Some(&prior),true).unwrap();
+    let (decision,trace)=row_opening(&learned,&state,1.0,3,7,0,Some(&prior),true).unwrap();
     let trace=trace.unwrap();
     assert_eq!(decision.openings,1,"ordinary pressure would double from zero");
     assert!(trace.at_call_cap);
@@ -171,7 +171,7 @@ fn live_extraction_full_slots_with_prior_mass_beyond_end_for_capacity_cpu(){
     let state=MaskedState::hidden(&two.plan,&two.domains,&two.reference,2,0).unwrap();
     let full=step(&two,&device,true,0,2);
     let prior=[0.25f64.ln();3];
-    let (decision,trace)=opening_pressure(&full,&state,0.5,3,7,4,Some(&prior),true).unwrap();
+    let (decision,trace)=row_opening(&full,&state,0.5,3,7,4,Some(&prior),true).unwrap();
     let trace=trace.unwrap();
     assert_eq!((decision.openings,trace.probabilities.len()),(0,1));
     assert!(trace.capacity_reached);
@@ -185,7 +185,7 @@ fn live_extraction_full_slots_with_prior_mass_beyond_end_for_capacity_cpu(){
     assert_eq!(document_termination(exits.iter().copied()),ExtractionExit::Capacity);
     assert_eq!(document_termination([exits[0],exits[2]].into_iter()),ExtractionExit::CallCap);
     assert_eq!(document_termination([exits[2]].into_iter()),ExtractionExit::NaturalStop);
-    let (_,certain)=opening_pressure(&full,&state,0.5,3,7,4,Some(&[0.0,f64::NEG_INFINITY,f64::NEG_INFINITY]),false).unwrap();
+    let (_,certain)=row_opening(&full,&state,0.5,3,7,4,Some(&[0.0,f64::NEG_INFINITY,f64::NEG_INFINITY]),false).unwrap();
     assert_eq!(certain.unwrap().prior_mass_beyond_capacity,0.0,"no prior mass beyond the ceiling, no capacity exit");
 }
 

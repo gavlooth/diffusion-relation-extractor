@@ -3,12 +3,12 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use diffusion_relation_extractor::eval::modes::{Options, write_report};
 
-const USAGE: &str = "eval_modes --bundle DIR (--output REPORT.json | --settings-report) --max-slots N --max-calls N [--deadlines RECORD_HASH_TO_MILLISECONDS.json] [--trusted-inventory MANIFEST.json --trusted-inventory-sha256 HASH] [--split validation|test] [--documents N --cohort MANIFEST.json] [--modes all|proposed] [--prepared-root DIR] [--bootstrap N] [--bootstrap-seed N] [--threads N]";
+const USAGE: &str = "eval_modes --bundle DIR (--output REPORT.json | --settings-report) --max-slots N --max-calls N [--deadlines RECORD_HASH_TO_MILLISECONDS.json] [--trusted-inventory MANIFEST.json --trusted-inventory-sha256 HASH] [--split validation|test] [--documents N --cohort MANIFEST.json] [--modes all|proposed] [--prepared-root DIR] [--bootstrap N] [--bootstrap-seed N] [--threads N] [--max-padded-tokens N]";
 fn parse() -> Result<(Options, PathBuf, bool, bool), String> {
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
     let mut options = Options {bundle:PathBuf::new(), prepared_root:home.join("data/dre/relations/prepared"),
         documents:216, bootstrap_samples:2000, bootstrap_seed:20261124, threads:4,proposed_only:false,cohort_manifest:None,
-        max_slots:0,max_calls:0,deadlines:None,trusted_inventory:None,trusted_inventory_sha256:None};
+        max_slots:0,max_calls:0,deadlines:None,trusted_inventory:None,trusted_inventory_sha256:None,max_padded_tokens:2048};
     let mut output = None;
     let mut test = false;
     let mut documents_explicit = false;
@@ -33,6 +33,7 @@ fn parse() -> Result<(Options, PathBuf, bool, bool), String> {
             "--bootstrap" => options.bootstrap_samples=value.parse().map_err(|_|"invalid bootstrap count")?,
             "--bootstrap-seed" => options.bootstrap_seed=value.parse().map_err(|_|"invalid bootstrap seed")?,
             "--threads" => options.threads=value.parse().map_err(|_|"invalid thread count")?,
+            "--max-padded-tokens" => options.max_padded_tokens=value.parse().map_err(|_|"invalid --max-padded-tokens")?,
             _ => return Err(format!("unknown option {flag}")),
         }
     }

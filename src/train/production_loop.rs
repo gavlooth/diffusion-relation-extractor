@@ -450,10 +450,11 @@ fn reset_selection_for_policy(state:&mut ResumeState,previous_policy:Option<&str
 fn loader_snapshot(loader:&Loader,path:&Path)->Result<Value,String> {
     let mut snapshot=loader.snapshot();snapshot.config.tokenizer_config=path.to_owned();serde_json::to_value(snapshot).map_err(|e|e.to_string())
 }
+/// Validation extraction batches reuse the microbatch budget `max_padded_tokens`.
 fn validation(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[ProductionExample],
-    tokenizer:&TokenizerFiles,device:&Device,limits:crate::extract::ExtractionLimits)->Result<Value,String> {
+    tokenizer:&TokenizerFiles,device:&Device,limits:crate::extract::ExtractionLimits,max_padded_tokens:usize)->Result<Value,String> {
     let tokenizer=dre_text::SentencePieceTokenizer::from_model_bytes(&tokenizer.model_bytes).map_err(|e|e.to_string())?;
-    crate::eval::production_validation::extraction_validation(model,config,examples,tokenizer,device,limits)
+    crate::eval::production_validation::extraction_validation(model,config,examples,tokenizer,device,limits,max_padded_tokens)
 }
 pub fn production_train(options:&ProductionOptions,stop_at_step:Option<usize>)->Result<(),String>{production_train_with_device(options,stop_at_step,gpu_device)}
 
@@ -733,14 +734,14 @@ fn production_train_with_device(options:&ProductionOptions,stop_at_step:Option<u
         if validate{
             let _phase=profile::phase("validation",||device.clone());
             plain.seed(seed(state.rng_seed,state.next_step,usize::MAX));
-            let report=validation(&model.valid(),&config,&heldout,&tokenizer_files,&plain,options.extraction_limits()?)?;
+            let report=validation(&model.valid(),&config,&heldout,&tokenizer_files,&plain,options.extraction_limits()?,options.max_padded_tokens)?;
             let selection_score=report["selection_score"].as_f64().ok_or("validation report lacks numeric selection_score")?;
             let best=state.record_selection(selection_score);
             log(&mut metrics,json!({"kind":"validation","step":state.next_step,"selection_score":selection_score,"report":report}))?;
             if options.checked_diagnostics&&!checked.is_empty(){
                 let tokenizer=dre_text::SentencePieceTokenizer::from_model_bytes(&tokenizer_files.model_bytes).map_err(|error|error.to_string())?;
                 let report=crate::eval::production_validation::extraction_diagnostics(&model.valid(),&config,&checked,
-                    tokenizer,crate::extract::ExtractionMode::ProposedEntities,&plain,options.extraction_limits()?)?;
+                    tokenizer,crate::extract::ExtractionMode::ProposedEntities,&plain,options.extraction_limits()?,options.max_padded_tokens)?;
                 log(&mut metrics,json!({"kind":"checked_diagnostics","step":state.next_step,"report":report}))?;
             }
             if best{save_production_bundle(&options.output,"best",&model,&config,&tokenizer_files,&optimizer,&momentum,&state).map_err(|e|e.to_string())?;}

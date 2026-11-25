@@ -11,7 +11,8 @@ use rand::{Rng, SeedableRng, rngs::StdRng};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use dre_text::source::{sha256, sha256_hex};
-use crate::extract::{EntityMentions,ExtractError,Extraction,ExtractionMode,Extractor,SpanInput};
+use crate::extract::{EntityMentions,ExampleRequest,ExtractError,Extraction,ExtractionLimits,ExtractionMode,Extractor,SpanInput};
+use crate::train::production_loop::gold_likelihood::DocumentGoldLikelihood;
 use crate::train::checkpoint_bundle::{MANIFEST_FILE, TOKENIZER_CONFIG_FILE, WEIGHTS_FILE};
 use crate::train::production_data::{LoaderConfig, ProductionExample, fixed_native_validation};
 
@@ -100,6 +101,9 @@ pub struct Options {
     pub cohort_manifest:Option<PathBuf>,
     pub max_slots:usize,
     pub max_calls:usize,
+    /// Rows × padded tokens of one extraction batch (documents × trajectories, each padded to the
+    /// batch's longest document); a longer document runs alone.
+    pub max_padded_tokens:usize,
     /// Frozen wall-clock budgets, in milliseconds, keyed by canonical record SHA-256.
     pub deadlines:Option<PathBuf>,
     pub trusted_inventory:Option<PathBuf>,
@@ -496,27 +500,70 @@ pub(super) fn document_map<I: Sync, O: Send>(
     })
 }
 
+/// Consecutive examples whose rows (documents × trajectories, each padded to the batch's longest
+/// document) fit `max_padded_tokens`; a document over the budget forms a batch of its own.
+pub(crate) fn extraction_batches(examples:&[ProductionExample],trajectories:usize,max_padded_tokens:usize)->Vec<std::ops::Range<usize>>{
+    let mut batches=Vec::new();let (mut start,mut longest)=(0,0);
+    for (index,example) in examples.iter().enumerate() {
+        let tokens=longest.max(example.tokenized.len());
+        if index>start && (index+1-start)*trajectories*tokens>max_padded_tokens {
+            batches.push(start..index);start=index;longest=example.tokenized.len();
+        } else {longest=tokens;}
+    }
+    if start<examples.len() {batches.push(start..examples.len());}
+    batches
+}
+
 /// Invalid supplied entity inputs are counted diagnostic skips. Backend, numerical,
 /// and internal errors still fail either mode; proposed documents are never skipped.
+/// `evaluate` extracts one batch of `batches` (ranges of `examples`) and returns one result per
+/// document, in order.
 pub(super) fn mode_document_map<O:Send>(pool:&rayon::ThreadPool,examples:&[ProductionExample],
-    streams:usize,mode:ExtractionMode,evaluate:&(impl Fn(&ProductionExample)->Result<O,ExtractError>+Sync))
+    streams:usize,mode:ExtractionMode,batches:&[std::ops::Range<usize>],
+    evaluate:&(impl Fn(&[ProductionExample])->Vec<Result<O,ExtractError>>+Sync))
     ->Result<(Vec<O>,Vec<Value>),String>{
     let finished=std::sync::atomic::AtomicUsize::new(0);let started=Instant::now();let total=examples.len();
-    let outcomes=document_map(pool,examples,streams,&|example|{
-        let outcome=match evaluate(example){
+    let outcomes=document_map(pool,batches,streams,&|range:&std::ops::Range<usize>|{
+        let batch=&examples[range.clone()];
+        let results=evaluate(batch);
+        if results.len()!=batch.len() {return Err(format!("{mode:?}: a batch of {} documents returned {} results",batch.len(),results.len()));}
+        let outcomes=batch.iter().zip(results).map(|(example,result)|match result {
             Ok(document)=>Ok(Ok(document)),
             Err(error) if mode==ExtractionMode::ProvidedEntities&&matches!(error,ExtractError::Entity(_))=>Ok(Err(json!({
                 "mode":mode,"id":example.record.id,"source":example.record.source,
                 "language":example.record.language,"split":example.record.split,"error":error.to_string()}))),
             Err(error)=>Err(format!("{mode:?}/{}/{}/{}: {error}",example.record.source,example.record.language,example.record.id)),
-        };
-        let done=finished.fetch_add(1,std::sync::atomic::Ordering::Relaxed)+1;let elapsed=started.elapsed().as_secs_f64();
+        }).collect::<Result<Vec<_>,String>>()?;
+        let done=finished.fetch_add(batch.len(),std::sync::atomic::Ordering::Relaxed)+batch.len();let elapsed=started.elapsed().as_secs_f64();
         eprintln!("{mode:?} {done}/{total} documents, {elapsed:.0} s elapsed, about {:.0} s remaining",elapsed/done as f64*(total-done) as f64);
-        outcome
+        Ok(outcomes)
     })?;
-    let mut documents=Vec::with_capacity(outcomes.len());let mut failures=Vec::new();
-    for outcome in outcomes {match outcome {Ok(document)=>documents.push(document),Err(failure)=>failures.push(failure)}}
+    let mut documents=Vec::with_capacity(total);let mut failures=Vec::new();
+    for outcome in outcomes.into_iter().flatten() {match outcome {Ok(document)=>documents.push(document),Err(failure)=>failures.push(failure)}}
     Ok((documents,failures))
+}
+
+/// Extract one batch of examples together (provided mode: each record's entities and facts) and
+/// return each example's extraction and, with `measure_gold`, gold likelihood, in order.
+pub(crate) fn extract_batch(extractor:&Extractor,relations:&burn::prelude::Tensor<2>,batch:&[ProductionExample],mode:ExtractionMode,
+    measure_gold:bool,limits:&dyn Fn(&ProductionExample)->Result<ExtractionLimits,String>)
+    ->Vec<Result<(Extraction,Option<DocumentGoldLikelihood>),ExtractError>>{
+    let provided=mode==ExtractionMode::ProvidedEntities;
+    let entities=batch.iter().map(|example|if provided {example.record.entities.iter().map(|entity|EntityMentions {
+        id:format!("e{}",entity.id),mentions:entity.mentions.iter().map(|m|SpanInput {start_byte:m.start,end_byte:m.end}).collect()
+    }).collect()} else {Vec::new()}).collect::<Vec<Vec<_>>>();
+    let facts=batch.iter().map(|example|provided.then(||crate::guidance::record_facts(&example.record))).collect::<Vec<_>>();
+    let mut results:Vec<Option<Result<_,ExtractError>>>=(0..batch.len()).map(|_|None).collect();
+    let (mut requests,mut indices)=(Vec::with_capacity(batch.len()),Vec::with_capacity(batch.len()));
+    for (index,example) in batch.iter().enumerate() {
+        match limits(example) {
+            Ok(limits)=>{requests.push(ExampleRequest{example,provided:provided.then_some(entities[index].as_slice()),mode,
+                facts:facts[index].as_deref(),limits});indices.push(index);},
+            Err(error)=>results[index]=Some(Err(ExtractError::Output(error))),
+        }
+    }
+    for (index,result) in indices.into_iter().zip(extractor.extract_examples(&requests,relations,measure_gold)) {results[index]=Some(result);}
+    results.into_iter().map(|result|result.expect("every example has a result")).collect()
 }
 
 pub(super) fn report_mode_coverage(report:&mut Value,evaluated:usize,failures:Vec<Value>){
@@ -569,21 +616,16 @@ pub fn evaluate(options:&Options)->Result<Evaluation,String> {
         ("proposed_entities",ExtractionMode::ProposedEntities,false),
     ].into_iter().filter(|&(_,_,provided)|!(options.proposed_only&&provided)) {
         let mode_started=Instant::now();
-        let evaluate_document=|example:&ProductionExample|->Result<(DocumentScore,Option<super::loss_stages::LossDocument>,Option<Vec<EmittedTuple>>),ExtractError> {
-            let entities:Vec<_>=if provided {example.record.entities.iter().map(|e|EntityMentions {
-                id:format!("e{}",e.id),mentions:e.mentions.iter().map(|m|SpanInput {start_byte:m.start,end_byte:m.end}).collect()
-            }).collect()} else {Vec::new()};
-            let facts=provided.then(||crate::guidance::record_facts(&example.record));
+        let evaluate_document=|example:&ProductionExample,result:Result<(Extraction,Option<DocumentGoldLikelihood>),ExtractError>|
+            ->Result<(DocumentScore,Option<super::loss_stages::LossDocument>,Option<Vec<EmittedTuple>>),ExtractError> {
             // Both entity modes measure the labelled facts on their actual first and last calls.
-            let limits=options.limits(budgets.as_ref(),example).map_err(ExtractError::Output)?;
-            let (extraction,likelihood)=match extractor.extract_with_gold_likelihood(example,&relations,
-                provided.then_some(entities.as_slice()),mode,facts.as_deref(),limits){
+            let (extraction,likelihood)=match result{
                 Err(ExtractError::NoReadout{reason,refinement,elapsed_ms})=>return Ok((DocumentScore::no_readout(example,&extractor.config,
                     reason,elapsed_ms,*refinement).map_err(ExtractError::Output)?,None,None)),
                 other=>other?,
             };
             let seconds=extraction.elapsed_ms/1000.;
-            let gold_likelihood=Some(likelihood);
+            let gold_likelihood=likelihood;
             let diagnostics_phase=dre_core::profile::component("eval_document_diagnostics",dre_core::gpu_device);
             let diffusion=super::diffusion::DiffusionDocument::from_extraction(example,&extraction,&extractor.config,gold_likelihood.as_ref()).map_err(ExtractError::Output)?;
             let (boundary_variants,missed_spans)=super::boundaries::diagnostics(example,&extraction,&extractor.config);
@@ -599,7 +641,11 @@ pub fn evaluate(options:&Options)->Result<Evaluation,String> {
             drop(diagnostics_phase);
             Ok((document,Some(loss),Some(tuples)))
         };
-        let (scored,failures)=mode_document_map(&pool,&examples,options.threads,mode,&evaluate_document)?;
+        let evaluate_batch=|batch:&[ProductionExample]|extract_batch(&extractor,&relations,batch,mode,true,
+            &|example|options.limits(budgets.as_ref(),example)).into_iter().zip(batch)
+            .map(|(result,example)|evaluate_document(example,result)).collect::<Vec<_>>();
+        let batches=extraction_batches(&examples,extractor.config.guidance.readout_trajectories,options.max_padded_tokens);
+        let (scored,failures)=mode_document_map(&pool,&examples,options.threads,mode,&batches,&evaluate_batch)?;
         let mut documents=Vec::with_capacity(scored.len());
         let mut losses=Vec::with_capacity(scored.len());
         for (document,loss,tuples) in scored {
@@ -768,7 +814,8 @@ mod tests {
             std::env::var_os("DRE_INTEGRATION_OPTIONS").expect("saved production options")).unwrap()).unwrap();
         let options=Options{bundle:bundle.clone(),prepared_root:saved.prepared_root,documents:54,
             bootstrap_samples:100,bootstrap_seed:41,threads:1,proposed_only:false,cohort_manifest:None,trusted_inventory:None,trusted_inventory_sha256:None,deadlines:None,
-            max_slots:std::env::var("DRE_MAX_SLOTS").unwrap().parse().unwrap(),max_calls:std::env::var("DRE_MAX_CALLS").unwrap().parse().unwrap()};
+            max_slots:std::env::var("DRE_MAX_SLOTS").unwrap().parse().unwrap(),max_calls:std::env::var("DRE_MAX_CALLS").unwrap().parse().unwrap(),
+            max_padded_tokens:saved.max_padded_tokens};
         let started=Instant::now();
         let mut extractor=Extractor::from_bundle(&bundle).unwrap();
         extractor.capture_diagnostics=true;
@@ -809,9 +856,10 @@ mod tests {
             for &index in &representatives{
                 let example=&examples[index];
                 let started=Instant::now();
-                let (extraction,likelihood)=extractor.extract_with_gold_likelihood(example,&relations,
-                    None,ExtractionMode::ProposedEntities,None,
-                    options.limits(None,example).unwrap()).unwrap();
+                let (extraction,likelihood)=extract_batch(&extractor,&relations,std::slice::from_ref(example),
+                    ExtractionMode::ProposedEntities,true,&|example|options.limits(None,example))
+                    .pop().unwrap().unwrap();
+                let likelihood=likelihood.unwrap();
                 dre_core::gpu_device().sync().unwrap();
                 let seconds=started.elapsed().as_secs_f64();
                 let calls=extraction.refinement.steps.len();
@@ -1131,12 +1179,12 @@ mod tests {
         let examples:Vec<_>=["good-a","bad-a","good-b","bad-b"].into_iter().map(|id|{
             let mut example=example.clone();example.record.id=id.into();example
         }).collect();
-        let evaluate=|example:&ProductionExample|if example.record.id.starts_with("bad"){
+        let evaluate=|batch:&[ProductionExample]|batch.iter().map(|example|if example.record.id.starts_with("bad"){
             Err(ExtractError::Entity(format!("record-specific error: {}",example.record.id)))
-        }else{Ok(example.record.id.clone())};
+        }else{Ok(example.record.id.clone())}).collect::<Vec<_>>();
         let pool=rayon::ThreadPoolBuilder::new().num_threads(3).build().unwrap();
-        for workers in [1,3]{
-            let (documents,failures)=mode_document_map(&pool,&examples,workers,ExtractionMode::ProvidedEntities,&evaluate).unwrap();
+        for (workers,batches) in [(1,vec![0..1,1..2,2..3,3..4]),(3,vec![0..2,2..4]),(1,vec![0..4])]{
+            let (documents,failures)=mode_document_map(&pool,&examples,workers,ExtractionMode::ProvidedEntities,&batches,&evaluate).unwrap();
             assert_eq!(documents,vec!["good-a","good-b"]);
             assert_eq!(failures.len(),2);
             for (failure,id) in failures.iter().zip(["bad-a","bad-b"]){
@@ -1147,11 +1195,11 @@ mod tests {
             let mut report=json!({});report_mode_coverage(&mut report,documents.len(),failures);
             assert_eq!(report["status"],"partial");assert_eq!(report["documents_total"],4);
             assert_eq!(report["documents_evaluated"],2);assert_eq!(report["documents_skipped"],2);
-            assert!(mode_document_map(&pool,&examples,workers,ExtractionMode::ProposedEntities,&evaluate).unwrap_err()
+            assert!(mode_document_map(&pool,&examples,workers,ExtractionMode::ProposedEntities,&batches,&evaluate).unwrap_err()
                 .contains("record-specific error: bad-"));
             for mode in [ExtractionMode::ProvidedEntities,ExtractionMode::ProposedEntities]{
-                let error=mode_document_map(&pool,&examples,workers,mode,&|_|Err::<String,_>(
-                    ExtractError::Output("nonfinite/internal extraction failure".into()))).unwrap_err();
+                let error=mode_document_map(&pool,&examples,workers,mode,&batches,&|batch:&[ProductionExample]|batch.iter().map(|_|Err::<String,_>(
+                    ExtractError::Output("nonfinite/internal extraction failure".into()))).collect()).unwrap_err();
                 assert!(error.contains("nonfinite/internal extraction failure"),"internal failures must not become diagnostic skips");
             }
         }

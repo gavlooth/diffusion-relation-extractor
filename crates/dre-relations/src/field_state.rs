@@ -33,6 +33,8 @@ struct DocumentReference {
 pub struct FieldReference {
     documents: Arc<Vec<DocumentReference>>,
     owner_documents: Arc<Vec<usize>>,
+    /// Per physical row, the index of each of its documents in `documents`.
+    row_documents: Arc<Vec<Vec<usize>>>,
     owners: Arc<Vec<Option<Slot>>>,
     positions: Tensor<3>,
     graph_offsets: Tensor<1, Int>,
@@ -132,7 +134,7 @@ impl FieldReference {
         dre_core::profile::phase_values("field_reference_shape",&[batch as f32,queries as f32,document_edges as f32,padding_edges as f32]);
         // Complete-document rows and private self edges: a symmetric graph.
         let (graph_offsets,graph_edges)=(int(offsets,[batch*queries+1],&device),int(edges,[edge_count],&device));
-        Ok(Self { documents:Arc::new(documents),owner_documents:Arc::new(owner_documents),owners:Arc::new(owners),
+        Ok(Self { documents:Arc::new(documents),owner_documents:Arc::new(owner_documents),row_documents:Arc::new(rows),owners:Arc::new(owners),
             positions:float(positions,[batch,queries,hidden],&device),graph_offsets,graph_edges,
             inactive_indices:int(inactive_indices,[batch,queries,1],&device),
             legal:boolean(legal,[batch,queries,maximum],&device),counts:float(counts,[batch,queries,1],&device),
@@ -167,6 +169,12 @@ impl FieldReference {
     }
     pub fn maximum_support(&self)->usize { self.maximum }
     pub fn owner_document(&self,owner:usize)->Option<(usize,usize)> { self.owners.get(owner)?.map(|slot|(slot.row,slot.document)) }
+    /// The index of a physical row's document among this reference's documents.
+    pub fn document_index(&self,row:usize,document:usize)->Option<usize> { self.row_documents.get(row)?.get(document).copied() }
+    /// The documents of this reference, in row order.
+    pub fn document_count(&self)->usize { self.documents.len() }
+    /// Sorted unique raw boundaries of one document (by `document_index`).
+    pub fn document_boundaries(&self,document:usize)->&[usize] { &self.documents[document].boundaries }
     pub fn logical_slot(&self,owner:usize)->Option<usize> { self.owners.get(owner)?.map(|slot|slot.logical_id) }
     pub fn endpoint_legal_mask(&self)->Tensor<3,Bool> { self.legal.clone() }
     /// Collapse exact alias masses to raw boundaries within each document. Only
@@ -253,7 +261,8 @@ pub struct MaskedState {
     held_byte_queries:Option<[Tensor<3>;4]>,
     held_byte_sums:Option<[Tensor<3>;4]>,
     held:Vec<[bool;5]>,
-    mention_aliases:Option<Vec<[PointerEndpoint;2]>>,
+    /// Supplied mention pairs of each reference document (`FieldReference::document_index`).
+    mention_aliases:Vec<Option<Vec<[PointerEndpoint;2]>>>,
 }
 
 impl MaskedState {
@@ -272,7 +281,7 @@ impl MaskedState {
         Ok(Self {no_relation,labels,reference:reference.clone(),relation_supports:Arc::new(supports),
             revealed:vec![[None;5];owners],supplied:vec![[None;5];owners],soft_mask:None,
             held_relation:None,held_endpoints:None,held_byte_queries:None,held_byte_sums:None,held:vec![[false;5];owners],
-            mention_aliases:None})
+            mention_aliases:vec![None;reference.documents.len()]})
     }
     /// Re-index existing rows by (physical source row, document, creation rank), not by the
     /// previous padded stride. Births and padding have neither observations nor held/soft rows.
@@ -415,19 +424,20 @@ impl MaskedState {
         }}
         Ok(self)
     }
-    /// Set document-local mention pairs used by every supplied positive slot.
-    pub fn with_supplied_mentions(&mut self,mentions:Option<Vec<[PointerEndpoint;2]>>)->Result<(),String> {
+    /// Set one document's mention pairs used by every supplied positive slot of it.
+    pub fn with_supplied_mentions(&mut self,document:usize,mentions:Option<Vec<[PointerEndpoint;2]>>)->Result<(),String> {
+        let reference=self.reference.documents.get(document).ok_or("supplied mentions address no source document")?;
         if let Some(aliases)=&mentions {
-            if self.reference.documents.len()!=1 || aliases.iter().flatten().any(|address|
-                address.token>=self.reference.width-1 || !self.reference.documents[0].lookup.contains_key(address)) {
+            if aliases.iter().flatten().any(|address|address.token>=self.reference.width-1 || !reference.lookup.contains_key(address)) {
                 return Err("supplied mention is outside its source support".into());
             }
         }
-        self.mention_aliases=mentions.map(|mut a|{a.sort_unstable();a.dedup();a});
+        self.mention_aliases[document]=mentions.map(|mut a|{a.sort_unstable();a.dedup();a});
         Ok(())
     }
-    pub fn supplied_endpoint_mentions(&self)->Option<&[[PointerEndpoint;2]]> {
-        self.mention_aliases.as_deref()
+    /// One document's supplied mention pairs (`FieldReference::document_index`).
+    pub fn supplied_endpoint_mentions(&self,document:usize)->Option<&[[PointerEndpoint;2]]> {
+        self.mention_aliases.get(document)?.as_deref()
     }
     /// Predicted reveals per owner; supplied fields excluded.
     pub fn revealed_indices(&self)->&[[Option<usize>;5]] { &self.revealed }
@@ -447,7 +457,8 @@ impl MaskedState {
                     } else {FieldEvidence::EndpointValues(self.reference.aliases(owner,value).to_vec())};
                 }
             }
-            evidence.supplied_endpoint_mentions=self.mention_aliases.clone();
+            evidence.supplied_endpoint_mentions=self.reference.document_index(document.row,document.source_document)
+                .and_then(|index|self.mention_aliases[index].clone());
             evidence
         }).collect()
     }
@@ -561,7 +572,8 @@ fn byte_query(step:&TripletStep,field:usize)->Tensor<3> {
 
 /// Sum disagreement probabilities on full, mutually exclusive canonical outcomes.
 /// Every hard observation is a point mass (exactly zero disagreement); padding isn't a draw.
-fn content_change(state:&MaskedState,relation:Tensor<3>,endpoints:[Tensor<3>;4])->Result<f64,String> {
+/// Per owner, read once; summed per chain document on the host.
+fn content_changes(state:&MaskedState,documents:&[crate::chain_circuit::ChainDocument],relation:Tensor<3>,endpoints:[Tensor<3>;4])->Result<Vec<f64>,String> {
     let r=state.reference();
     if relation.dims()!=[r.batch,r.queries,state.labels]
         || endpoints.iter().any(|p|p.dims()!=[r.batch,r.queries,r.maximum]) {
@@ -571,20 +583,23 @@ fn content_change(state:&MaskedState,relation:Tensor<3>,endpoints:[Tensor<3>;4])
     let excluded=boolean((0..state.owners()).flat_map(|i|std::array::from_fn::<_,5,_>(|field|
         state.value(i,field).is_some()||r.owners[i].is_none())).collect(),[r.batch,r.queries,5],&device);
     let collisions=std::iter::once(relation).chain(endpoints).map(|p|p.inner().square().sum_dim(2)).collect();
-    let changes=(Tensor::cat(collisions,2).neg()+1.0).clamp_min(0.0).mask_fill(excluded.inner(),0.0).sum();
-    let total=changes.into_data().try_to_vec_as::<f64>().map_err(|e|format!("cannot read content change: {e}"))?[0];
-    if !total.is_finite() {return Err("nonfinite content-change expectation".into());}
-    Ok(total)
+    let changes=(Tensor::cat(collisions,2).neg()+1.0).clamp_min(0.0).mask_fill(excluded.inner(),0.0).sum_dim(2);
+    let owners=changes.into_data().try_to_vec_as::<f64>().map_err(|e|format!("cannot read content change: {e}"))?;
+    documents.iter().map(|document|{
+        let total=document.slots.iter().map(|&slot|owners[document.row*r.queries+slot]).sum::<f64>();
+        if total.is_finite() {Ok(total)} else {Err("nonfinite content-change expectation".into())}
+    }).collect()
 }
 
 impl TripletStep {
-    /// Expected changes between two independent draws from the current pre-opening joint.
-    /// The unit of comparison is a canonical field value, not a token, byte alias or padding.
-    pub fn content_change(&self,state:&MaskedState)->Result<f64,String> {
-        let [document]=self.call.documents() else {return Err("content pressure needs one document".into());};
-        if document.slots.is_empty() {return Ok(0.0);}
+    /// Expected changes between two independent draws from the current pre-opening joint, per
+    /// chain document. The unit of comparison is a canonical field value, not a token, byte
+    /// alias or padding.
+    pub fn content_changes(&self,state:&MaskedState)->Result<Vec<f64>,String> {
+        let documents=self.call.documents();
+        if documents.iter().all(|document|document.slots.is_empty()) {return Ok(vec![0.0;documents.len()]);}
         let laws=self.own_canonical_marginals(state,state.reference())?;
-        content_change(state,laws.relation,laws.endpoints)
+        content_changes(state,documents,laws.relation,laws.endpoints)
     }
 }
 
@@ -754,6 +769,8 @@ mod tests {
             if field==0 {rows[0]=0.5;rows[1]=0.5;}
             float(rows,[2,2,5],&device)
         });
-        assert_eq!(content_change(&state,relation,endpoints).unwrap(),2.5);
+        let documents=[crate::chain_circuit::ChainDocument{row:0,source_document:0,slots:vec![0,1]},
+            crate::chain_circuit::ChainDocument{row:1,source_document:0,slots:vec![0]}];
+        assert_eq!(content_changes(&state,&documents,relation,endpoints).unwrap(),vec![2.5,0.0]);
     }
 }

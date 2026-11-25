@@ -6,7 +6,7 @@ use burn::prelude::Device;
 use dre_text::SentencePieceTokenizer;
 use serde_json::{Map, Value, json};
 use crate::{RelationExtractor, RelationExtractorConfig};
-use crate::extract::{EntityMentions, ExtractError, ExtractionLimits, ExtractionRequest, ExtractionMode, Extractor, SpanInput};
+use crate::extract::{ExtractError, Extraction, ExtractionLimits, ExtractionMode, Extractor};
 use crate::train::production_data::ProductionExample;
 use crate::train::production_loop::gold_likelihood::DocumentGoldLikelihood;
 use super::modes::{Counts,mode_document_map,report_mode_coverage,score};
@@ -35,26 +35,29 @@ fn step_readouts_for_scope<'a>(native_validation:bool,mut splits:impl Iterator<I
     Ok(native_validation)
 }
 
+/// `max_padded_tokens`: rows × padded tokens of one extraction batch (`modes::extraction_batches`).
 pub fn extraction_validation(model:&RelationExtractor, config:&RelationExtractorConfig,
     examples:&[ProductionExample], tokenizer:SentencePieceTokenizer,
-    device:&Device,limits:ExtractionLimits) -> Result<Value,String> {
-    extraction_evaluation(model,config,examples,tokenizer,ExtractionMode::ProposedEntities,device,true,limits)
+    device:&Device,limits:ExtractionLimits,max_padded_tokens:usize) -> Result<Value,String> {
+    extraction_evaluation(model,config,examples,tokenizer,ExtractionMode::ProposedEntities,device,true,limits,max_padded_tokens)
 }
 /// Preselected checked side reports can have non-validation provenance. They never produce
 /// per-step gold curves or selection-eligible metrics, and use the same document worker control.
+#[allow(clippy::too_many_arguments)]
 pub fn extraction_diagnostics(model:&RelationExtractor,config:&RelationExtractorConfig,
     examples:&[ProductionExample],tokenizer:SentencePieceTokenizer,selection_mode:ExtractionMode,
-    device:&Device,limits:ExtractionLimits)->Result<Value,String>{
-    extraction_evaluation(model,config,examples,tokenizer,selection_mode,device,false,limits)
+    device:&Device,limits:ExtractionLimits,max_padded_tokens:usize)->Result<Value,String>{
+    extraction_evaluation(model,config,examples,tokenizer,selection_mode,device,false,limits,max_padded_tokens)
 }
+#[allow(clippy::too_many_arguments)]
 fn extraction_evaluation(model:&RelationExtractor,config:&RelationExtractorConfig,
     examples:&[ProductionExample],tokenizer:SentencePieceTokenizer,selection_mode:ExtractionMode,
-    device:&Device,native_validation:bool,limits:ExtractionLimits)->Result<Value,String>{
+    device:&Device,native_validation:bool,limits:ExtractionLimits,max_padded_tokens:usize)->Result<Value,String>{
     let step_readouts=step_readouts_for_scope(native_validation,examples.iter().map(|example|example.record.split.as_str()))?;
     let started=Instant::now();
     let workers=validation_document_workers()?;
     let extractor=Extractor::new(config.clone(),model.clone(),tokenizer,device.clone()).map_err(|e|e.to_string())?;
-    let report=evaluate_mode(&extractor,examples,selection_mode,workers,device,limits,step_readouts)?;
+    let report=evaluate_mode(&extractor,examples,selection_mode,workers,device,limits,step_readouts,max_padded_tokens)?;
     assemble_report(report,selection_mode,examples.len(),config.posterior_policy_sha256(),started.elapsed().as_secs_f64(),workers,native_validation)
 }
 fn metrics(counts:&Counts)->Value {
@@ -70,31 +73,15 @@ struct ValidationDocument {
     diffusion:super::diffusion::DiffusionDocument,
     id:String,language:String,gold_likelihood:Option<DocumentGoldLikelihood>,
 }
-fn evaluate_mode(extractor:&Extractor,examples:&[ProductionExample],mode:ExtractionMode,workers:usize,device:&Device,limits:ExtractionLimits,measure_gold:bool)->Result<Value,String> {
+#[allow(clippy::too_many_arguments)]
+fn evaluate_mode(extractor:&Extractor,examples:&[ProductionExample],mode:ExtractionMode,workers:usize,device:&Device,limits:ExtractionLimits,
+    measure_gold:bool,max_padded_tokens:usize)->Result<Value,String> {
     let started=Instant::now();
     let provided=mode==ExtractionMode::ProvidedEntities;
     let profile=std::env::var("DRE_VALIDATION_PROFILE").is_ok_and(|value|value=="1");
     let relations=extractor.model.encode_relations(&extractor.tokenizer,&extractor.config.ontology.relations,device)?;
-    let (documents,failures)=mode_document_map(dre_relations::factor_constraints::inference_cpu_pool(),examples,workers,mode,&|example| {
-        if profile {eprintln!("{}",json!({"kind":"validation_document_begin","mode":mode,
-            "id":example.record.id,"source":example.record.source,"language":example.record.language,
-            "split":example.record.split,"tokens":example.tokenized.len(),
-            "source_sha256":dre_text::source::sha256_hex(&dre_text::source::sha256(example.record.text.as_bytes())),
-            "provenance":"host dispatch; lazy CUDA failures can originate before the named readback"}));}
-        let entities:Vec<_>=if provided {example.record.entities.iter().map(|entity|EntityMentions {
-            id:format!("e{}",entity.id),mentions:entity.mentions.iter().map(|span|SpanInput {
-                start_byte:span.start,end_byte:span.end,
-            }).collect(),
-        }).collect()} else {Vec::new()};
-        let facts=provided.then(||crate::guidance::record_facts(&example.record));
-        let output=if measure_gold{
-            extractor.extract_with_gold_likelihood(example,&relations,provided.then_some(entities.as_slice()),mode,facts.as_deref(),limits)
-                .map(|(extraction,likelihood)|(extraction,Some(likelihood)))
-        }else{
-            let request=ExtractionRequest{source:&example.record.source,language:&example.record.language,limits};
-            extractor.extract_mode_with_schema_and_relations(&example.record.id,example.record.text.as_bytes(),
-                provided.then_some(entities.as_slice()),mode,facts.as_deref(),&example.output_schema,&relations,request).map(|e|(e,None))
-        };
+    let batches=super::modes::extraction_batches(examples,extractor.config.guidance.readout_trajectories,max_padded_tokens);
+    let evaluate_document=|example:&ProductionExample,output:Result<(Extraction,Option<DocumentGoldLikelihood>),ExtractError>|{
         let (extraction,likelihood)=match output{
             Err(ExtractError::NoReadout{reason,refinement,elapsed_ms})=>{
                 let row=super::modes::DocumentScore::no_readout(example,&extractor.config,reason,elapsed_ms,*refinement).map_err(ExtractError::Output)?;
@@ -117,7 +104,17 @@ fn evaluate_mode(extractor:&Extractor,examples:&[ProductionExample],mode:Extract
             selected,
             refinement:extraction.refinement,diffusion,id:example.record.id.clone(),language:example.record.language.clone(),
             gold_likelihood:likelihood})
-    })?;
+    };
+    let evaluate_batch=|batch:&[ProductionExample]|{
+        if profile {for example in batch {eprintln!("{}",json!({"kind":"validation_document_begin","mode":mode,
+            "id":example.record.id,"source":example.record.source,"language":example.record.language,
+            "split":example.record.split,"tokens":example.tokenized.len(),"batch_documents":batch.len(),
+            "source_sha256":dre_text::source::sha256_hex(&dre_text::source::sha256(example.record.text.as_bytes())),
+            "provenance":"host dispatch; lazy CUDA failures can originate before the named readback"}));}}
+        super::modes::extract_batch(extractor,&relations,batch,mode,measure_gold,&|_|Ok(limits)).into_iter().zip(batch)
+            .map(|(output,example)|evaluate_document(example,output)).collect::<Vec<_>>()
+    };
+    let (documents,failures)=mode_document_map(dre_relations::factor_constraints::inference_cpu_pool(),examples,workers,mode,&batches,&evaluate_batch)?;
     let evaluated=documents.len();
     let mut report=aggregate_mode(documents,extractor.config.posterior_policy_sha256(),workers,started);
     if evaluated==0&&!failures.is_empty(){report["f1"]=Value::Null;report["metrics"]=Value::Null;}

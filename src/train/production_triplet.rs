@@ -230,8 +230,10 @@ pub(super) fn objective(model: &RelationExtractor, config: &RelationExtractorCon
 /// One-to-one content placement after opening. Retain the actual forward survivors; on
 /// the remaining slots use the Hungarian assignment of detached marginal-product costs.
 /// The surrogate ranks assignments only; training scores ONE exact joint event afterwards.
-fn matched_aliases(step:&dre_relations::triplet_head::TripletStep, condition:&ChainEvidence,
+/// `evidence`: one per chain document of the call; `document`: the one placed.
+fn matched_aliases(step:&dre_relations::triplet_head::TripletStep, evidence:&[ChainEvidence], document:usize,
     gold:&[GoldTriplet], survivors:&[Survivor])->Result<Vec<Option<(usize,usize)>>,String>{
+    let condition=evidence.get(document).ok_or("placement addresses no chain document")?;
     let slots=condition.fields.len();
     let mut placed=vec![None;slots];
     let mut covered=vec![false;gold.len()];
@@ -242,9 +244,11 @@ fn matched_aliases(step:&dre_relations::triplet_head::TripletStep, condition:&Ch
     let available=slots-survivors.len();
     let remaining=(0..gold.len()).filter(|&fact|!covered[fact]).collect::<Vec<_>>();
     if available==0 || remaining.is_empty(){return Ok(placed);}
-    let marginals=step.call.marginals(std::slice::from_ref(condition));
+    let marginals=step.call.marginals(evidence);
     let read=|tensor:Tensor<3>|(tensor.dims()[2],host(tensor.inner()));
     let fields=[marginals.relation].into_iter().chain(marginals.endpoints).map(read).collect::<Vec<_>>();
+    let chain=&step.call.documents()[document];let queries=step.hidden.dims()[1];
+    let owner=|slot:usize|chain.row*queries+chain.slots[slot];
     let mut best=Vec::with_capacity(remaining.len());
     let mut costs=Vec::with_capacity(remaining.len());
     // One impossible edge costs more than an entire feasible matching, including
@@ -263,7 +267,7 @@ fn matched_aliases(step:&dre_relations::triplet_head::TripletStep, condition:&Ch
                     m.contains(&[ends[0],ends[1]]) && m.contains(&[ends[2],ends[3]]))
             }).map(|(i,value)|{
                 let cost=fields.iter().zip(value.tokens).map(|((width,p),v)|
-                    -f64::from(p[slot*width+v]).max(f64::MIN_POSITIVE).ln()).sum::<f64>();
+                    -f64::from(p[owner(slot)*width+v]).max(f64::MIN_POSITIVE).ln()).sum::<f64>();
                 (i,cost)
             }).min_by(|a,b|a.1.total_cmp(&b.1));
             aliases.push(candidate.map(|(alias,_)|alias));row.push(candidate.map_or(impossible,|(_,cost)|cost));
@@ -311,12 +315,15 @@ fn supervised_count(complete:bool,facts:usize,covered:usize,log_q:&Tensor<1>)->R
 
 /// The network still sees its proposed values in own exposure; only caller-supplied
 /// observations may make a different clean target impossible. Keep paired-mention evidence.
-fn supplied_condition(step:&dre_relations::triplet_head::TripletStep,state:&MaskedState)->Result<ChainEvidence,String>{
-    let mut e=ChainEvidence::hidden(state.owners());
-    e.supplied_endpoint_mentions=state.supplied_endpoint_mentions().map(<[_]>::to_vec);
-    if state.owners()==0{return Ok(e);}
-    let [document]=step.call.documents() else{return Err("supplied condition expects one materialized document".into())};
-    for (slot,&owner) in document.slots.iter().enumerate(){
+/// `document`: a chain document of the step.
+fn supplied_condition(step:&dre_relations::triplet_head::TripletStep,state:&MaskedState,document:usize)->Result<ChainEvidence,String>{
+    let chain=step.call.documents().get(document).ok_or("supplied condition addresses no chain document")?;
+    let queries=step.hidden.dims()[1];
+    let mut e=ChainEvidence::hidden(chain.slots.len());
+    e.supplied_endpoint_mentions=state.reference().document_index(chain.row,chain.source_document)
+        .and_then(|index|state.supplied_endpoint_mentions(index)).map(<[_]>::to_vec);
+    for (slot,&query) in chain.slots.iter().enumerate(){
+        let owner=chain.row*queries+query;
         for (field,&value) in state.supplied_indices()[owner].iter().enumerate(){
             let Some(value)=value else{continue};
             if field==0{e.fields[slot][0]=FieldEvidence::Values(vec![value]);}
@@ -526,9 +533,9 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                     &state,&slots.reference,1.0)?;
                 // A generated reveal is a prediction to revise, not supplied truth. Keep it
                 // in the neural state but don't pin even a wrong prediction in the clean event.
-                let condition=if own{supplied_condition(&attached,&state)?}else{
+                let condition=if own{supplied_condition(&attached,&state,0)?}else{
                     state.to_chain_evidence(attached.call.documents()).pop().ok_or("missing materialized content chain")?};
-                let placed=matched_aliases(&attached,&condition,&gold,&survivors)?;
+                let placed=matched_aliases(&attached,std::slice::from_ref(&condition),0,&gold,&survivors)?;
                 matched=placed.iter().flatten().count();
                 let target=content_target(&condition,&placed,&gold,absent,complete,no_relation,source.none);
                 positive_fields=target.positive_fields;empty_labels=target.empties;
