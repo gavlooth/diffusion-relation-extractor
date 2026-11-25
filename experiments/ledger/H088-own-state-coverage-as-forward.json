@@ -1,0 +1,129 @@
+{
+  "id": "H088-own-state-coverage-as-forward",
+  "created": "2026-11-25T18:21:29Z",
+  "status": "registered",
+  "pipeline": "dedicated",
+  "follows": {
+    "entry": "H087-mixed-updates-extraction-diagnostic-revised",
+    "decision_commit": "5a5834999b7a11f0627799e317e694dba07b8382",
+    "reason": "H087 decided MOVES_TOWARD_STOPPING on the slot ratings, but the count law asked for more openings after the mixed updates. The analysis 'Count law keeps opening: analysis' in .agents/review-2026-11-24.md traces this to the own-branch count targets (finding A5)."
+  },
+  "decision_rule": {
+    "command": "bun experiments/tools/h088/decide.mjs ENTRY TEST OUT_DIR",
+    "note": "Tier 1 (offline): the coverage tests named below, run by experiments/tools/runner.mjs. Tier 2: the verdict only from decide.mjs over the run directory copied back from dgx-christos (train/{metrics.jsonl,phases.jsonl,convert.log,opening-trace.jsonl}, status.txt, diag-8096, diag-8098 and diag-8094-rerun trace.jsonl) and the recorded 8094 diagnostic experiments/results/H087-diagnostic-8094-trace.jsonl (sha256 a4e455a755c6bada353a72b4a3a80b31a61c15e9a18fc86786148b193ba96d6d, equal to diag-8094/trace.jsonl in H087's result). Tooling is committed and reviewed before any run; the result goes to experiments/results/."
+  },
+  "owner_approval": {
+    "status": "not required",
+    "record": "No property is weakened: only the own-branch count target's definition of a covered fact changes, to the forward branch's. Own-trajectory exposure stays on (D6); the opening rule, the prior, the residual's form and extraction are unchanged."
+  },
+  "claim": "GUESS: when own states count a gold fact as covered by a slot whose revealed fields are consistent with one of its aliases (one-to-one), as the forward branch already does, mixed updates teach the count residual m = 0 on states where every fact has a slot, so P(m = 0) rises, mu and c* fall, and extraction stops asking for openings above the trusted count.",
+  "mechanism": "Measured and computed (analysis in .agents/review-2026-11-24.md, 'Count law keeps opening'). (1) With a zero residual the H070 prior for Tartu (negative binomial, mean 24.5, dispersion 3.9) conditioned on C >= n_hat gives P(m = 0) 0.027, 0.056, 0.074, 0.087 and 0.101 at n_hat 10, 20, 30, 40 and 60, mu 16.5 to 8.6 and c* 17 to 6: the law never stops by itself, and c* = 0 needs the residual to add about 2.25-3.91 nats at m = 0 (P(m = 0) about 0.52-0.59). (2) After H087's six mixed updates, at about 30 slots with n_hat about 30, P(m = 0) was 0.036-0.068 and mu 11.4-15.2, below and above the zero-residual 0.074 and 10.8: the residual moved the wrong way. (3) In those updates, 116 of 185 own rows with gold facts ended with every gold fact on a consistent slot (forward-definition target 0, all with more slots than gold facts, median final level 0.217), but the own branch counts a fact as covered only when all five fields are revealed and equal an alias (represented_slots, src/train/production_triplet.rs:286-303), so on these states it teaches that facts are missing [the fully revealed count is not in the trace; positive target on most of these rows is an inference from the level]. 16 of 30 updates had no count target, and the mean missing target over the 195 targets was 19.0: the residual has almost never been shown m = 0. (4) The residual reads n_hat and the document encoding, which is enough to say m = 0 once n_hat is right, as H087 showed it now is.",
+  "change": {
+    "code": "In the own-trajectory branch's count target, a slot covers a gold identity when its revealed fields are consistent with one of the identity's aliases, by the one-to-one matching the trainer already uses for fact-target slots (matched_aliases, src/train/production_triplet.rs:234), instead of only when all five fields are revealed and equal an alias. One definition of coverage for both branches. Implemented and reviewed before tier 2; not part of this registration.",
+    "deleted_if_adopted": "represented_slots' fully-revealed-exact coverage for the count target and its callers; the ledger wording that defined own-state coverage that way is superseded by this entry; review finding A5 is closed.",
+    "unchanged": "Opening rule, transitions, the H070 prior, the residual's form and inputs, the objective's other terms, forward corruption, own-trajectory exposure, extraction, caps, optimizer and data order."
+  },
+  "signature": [
+    {
+      "metric": "extraction_p_m0_above_trusted_count_by_slot_bin_mean_of_points",
+      "direction": "up",
+      "min_effect": 0
+    },
+    {
+      "metric": "extraction_mu_above_trusted_count_by_slot_bin_mean_of_points",
+      "direction": "down",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "extraction_excess_n_hat_above_trusted_count_by_slot_bin_mean_of_points",
+      "direction": "not_up",
+      "tolerance": 0
+    }
+  ],
+  "predicted_sizes": "All GUESSES. Tier 1: on a state where every gold fact has a consistent, partly hidden slot the own target becomes 0 (it is positive under the current rule). Tier 2: above Tartu's 30 trusted facts P(m = 0) rises from 0.036-0.068 toward 0.3 or more, mu falls from 11-15 toward 3 or less, c* falls and some row reaches c* = 0 within 420 s after 4 updates; excess n_hat stays near 0.",
+  "no_effect": "Decided now. Tier 1 (offline) passes only if the new coverage gives target 0 on a state whose gold facts all sit on consistent partly hidden slots, keeps one-to-one matching (two slots consistent with one fact cover it once; one slot consistent with two facts covers one), leaves revealed-inconsistent slots uncovered, and the forward branch's targets are unchanged; otherwise tier 2 does not run. Tier 2: W = 4 mixed updates (registered 0.5 mix) from H087's 8094 checkpoint (h087/train/latest) with the new targets, the one-document Tartu diagnostic (H087's command and eval build) after updates 2 and 4, and one same-session rerun of the 8094 diagnostic as the noise bound. Metrics on row-calls above the trusted count by 10-slot bins, against the recorded 8094 diagnostic: P(m = 0), mu, c*, excess n_hat, EMPTY mass per slot, U, decisions. Noise bound per metric: the largest absolute per-bin difference between the rerun and the recorded 8094 diagnostic. STOPS = some row reaches a natural stop within 420 s at either point. STOPS_OPENING = otherwise some row reaches c* = 0 at either point (U reported). MOVES = P(m = 0) rises and mu falls beyond noise at both points: further updates under the new targets may be registered, sized from this trend. NO_EFFECT = neither moves beyond noise at both points: the target definition is not what keeps the law opening; the next candidates are count supervision per update (16 of 30 updates had none) and the law's form. WORSE = mu rises and P(m = 0) falls beyond noise at both points. The guardrail fails if excess n_hat rises beyond noise at both points (reported beside the verdict; it marks a regression of the slot ratings). Gain against cost: the change is a target definition with no parameters and no added compute. NOT_MEASURED = tier 2 does not start at 8094 from H087's checkpoint (first metrics line next_step 8094, model.bpk sha256 recorded from h087/train/latest before the run), an update is non-finite or fewer than 4 complete, an update has no own-trajectory document, any microbatch_failed, skipped_batch or state_failure record or second attempt appears, two updates in a row exceed 1,260 s, or a diagnostic does not load its checkpoint. Weakness, stated plainly: one document, 4 trajectory rows per point, one rerun for noise, and no same-window arm without the change; the measured direction of unchanged updates (H087 8091 -> 8094: mu up, P(m = 0) down) is the reference, so only a move the other way counts.",
+  "reported_not_gates": {
+    "supervision": "Per update: count targets, missing-target sum and mean, count NLL; per own row at its last exposure call: gold facts, fact-target slots, the new target, and slots against gold facts.",
+    "training": "Per update: seconds, loss, gradient norm, own documents, peak memory; exposure calls per own row; final levels of own rows.",
+    "diagnostic_shape": "Per diagnostic: calls completed in 420 s, decisions by kind, c* = 0 rows with U, natural stops, rows at 256 slots, most slots reached."
+  },
+  "contract": {
+    "D1": "Unchanged.",
+    "D2": "Unchanged.",
+    "D3": "Unchanged.",
+    "D4": "Unchanged.",
+    "D5": "Unchanged: one opening rule for training and extraction.",
+    "D6": "Unchanged and in force: own-trajectory exposure on under the registered 0.5 mix; only the count target's coverage definition in own states changes, to the forward branch's.",
+    "D7": "Unchanged.",
+    "D8": "Unchanged.",
+    "D9": "Not applicable: the diagnostic reads opening decisions, not quality.",
+    "D10": "Reported: seconds, operations, slots and memory of every update and diagnostic call."
+  },
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 15,
+      "cost_basis": "CPU unit tests of the coverage rule and the count target (cargo test, one process), after the change is implemented.",
+      "command": "cargo test --lib own_state_coverage_matches_forward_branch_cpu",
+      "purpose": "Check the new own-state coverage and target on constructed states as listed in no_effect.",
+      "signature": [
+        {
+          "metric": "own_target_zero_on_placed_partly_hidden_facts",
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": []
+    },
+    {
+      "tier": 2,
+      "kind": "train_probe",
+      "requires_survival": [
+        0
+      ],
+      "cost_minutes": 80,
+      "cost_basis": "W = 4 by judgement: H087 showed the direction of unchanged updates after 3; two points (after 2 and 4) give the trend and the mean (README rule 2). Measured basis: H087's six mixed updates took 274-1,077 s each (mean 770 s), about 52 minutes for 4, plus two trainer starts and a copy (about 4 minutes) and three 420 s diagnostics (21 minutes): about 80 GPU-minutes. Hang limits as H087: each update 1,260 s, stop after two in a row; upper bound about 150 minutes.",
+      "command": "bash experiments/tools/h088/run.sh OUT_DIR; bun experiments/tools/h088/decide.mjs ENTRY 1 OUT_DIR",
+      "purpose": "Mixed updates 8094 -> 8096 and 8096 -> 8098 with the new targets from a copy of h087/train/latest, Tartu diagnostics of 8096 and 8098, and a same-session rerun of the 8094 diagnostic; both locks.",
+      "signature": [
+        {
+          "metric": "extraction_p_m0_above_trusted_count_by_slot_bin_mean_of_points",
+          "direction": "up",
+          "min_effect": 0
+        },
+        {
+          "metric": "extraction_mu_above_trusted_count_by_slot_bin_mean_of_points",
+          "direction": "down",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [
+        {
+          "metric": "extraction_excess_n_hat_above_trusted_count_by_slot_bin_mean_of_points",
+          "direction": "not_up",
+          "tolerance": 0
+        }
+      ]
+    }
+  ],
+  "operations": {
+    "tooling": "To be written and committed before tier 2: experiments/tools/h088/{run.sh,decide.mjs}, reusing h086's structure; trainer built from the commit that implements the change; eval_modes bin-h087-8ca6b1c (sha256 af733d31...97e0) unchanged, since extraction does not use count targets.",
+    "start_state": "Copy of dgx-christos:/home/christos/dre-scratch/experiments/slot-born-opbench/h087/train/latest (step 8094), read only, with its saved options.",
+    "limits": "This registration allows no GPU use by itself; no run before the change is implemented, tier 1 passes and an independent critic approves the entry."
+  },
+  "confounders": [
+    "One document (Tartu) and 4 trajectory rows per point; noise bound from one rerun.",
+    "No same-window arm without the change; the reference is the measured direction of unchanged updates in H087.",
+    "16 of 30 updates so far had no count target: count supervision per update is thin and unchanged by this entry.",
+    "Own rows stop at their sampled level, so deep-level states are shown less often in training than extraction reaches them.",
+    "The fully revealed count on own rows is not in the recorded traces, so the size of the current target bias is inferred from levels, not measured."
+  ],
+  "review": {
+    "status": "pending",
+    "notes": "Registration only. Awaiting implementation, tier 1 and an independent falsification-critic review before any GPU run. No run has happened for this entry."
+  },
+  "decision": null
+}
