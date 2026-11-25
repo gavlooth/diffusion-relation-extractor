@@ -1,7 +1,12 @@
 {
   "id": "H081-mixed-update-from-warmed-checkpoint",
   "created": "2026-11-25T14:52:20Z",
-  "status": "registered",
+  "status": "withdrawn",
+  "withdrawal": {
+    "reason": "Withdrawn before any run. The critic's H081 review returned 'REVISE (two required changes; the route and the measurement are sound)'; R1 and R2 are registered as H082-mixed-update-from-warmed-checkpoint-revised (commit f55b8f3b669b86845ca6a8c911107befb12e615f). No part of this entry may run.",
+    "superseded_by": "H082-mixed-update-from-warmed-checkpoint-revised",
+    "run": false
+  },
   "pipeline": "dedicated",
   "follows": {
     "entry": "H080-forward-warmup-direct-trace-revised",
@@ -77,5 +82,10 @@
     "status": "pending",
     "notes": "Registration only. Awaiting an independent falsification-critic review before any run. No run has happened for this entry."
   },
-  "decision": null
+  "decision": {
+    "verdict": "WITHDRAWN_BEFORE_RUN",
+    "at": "2026-11-25",
+    "reason": "Superseded by H082 after the critic's review; nothing was run for this entry.",
+    "probe_run": false
+  }
 }
