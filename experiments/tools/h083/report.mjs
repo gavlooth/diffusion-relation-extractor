@@ -1,7 +1,9 @@
 #!/usr/bin/env bun
-// H083 tier 2: extract the registered fields from the eval_modes report (mode key proposed_entities) into
-// one JSON summary and a compact table. Descriptive: no quality threshold decides anything.
-// Usage: bun experiments/tools/h083/report.mjs ENTRY TIER2_DIR   (TIER2_DIR/{report.json,run.json})
+// H084: extract the registered fields from the eval_modes report (mode key proposed_entities) into one JSON
+// summary and a compact table. Descriptive: no quality threshold decides anything. COST_TOO_HIGH when the
+// run script's kill rule stopped the run (rule.sh); NOT_MEASURED when a run check fails.
+// Usage: bun experiments/tools/h083/report.mjs ENTRY OUT_DIR   (OUT_DIR/{report.json,run.json,projection.json})
+export const COST_STOPS = ['first_batch_over_1500_s', 'projection_over_120_min'];
 import { join } from 'node:path';
 import { validateEntryFile } from '../validate-entry.mjs';
 
@@ -43,14 +45,18 @@ function counts(documents, pick) {
 }
 const reading = ci => !ci ? 'not measured' : ci[0] > 0 ? 'up' : ci[1] < 0 ? 'down' : 'flat';
 
-export function summarize({ report, run }) {
+export function summarize({ report, run, projection }) {
+  if (COST_STOPS.includes(run?.stopped)) {
+    return { status: 'COST_TOO_HIGH', reason: run.stopped, projection: projection ?? null, exit: run.exit, seconds: run.seconds,
+      consequence: 're-register on a smaller cohort or setting' };
+  }
   const mode = report?.modes?.proposed_entities;
   const documents = mode?.documents ?? [];
   const n = report?.cohort?.record_rows ?? documents.length;
   const withoutReadout = documents.filter(d => d.diffusion?.missed_without_readout != null).length;
   const checks = {
     loads_8088_checkpoint: report?.manifest?.optimizer_steps === STEP && report?.model_sha256 === MODEL_SHA256,
-    run_completed: run?.exit === 0 && !!mode,
+    run_completed: run?.exit === 0 && !run?.stopped && !!mode,
     no_batch_failed: !!mode && (mode.failures ?? []).length === 0 && (mode.documents_skipped ?? 0) === 0,
     at_most_a_tenth_without_readout: !!mode && withoutReadout * 10 <= n,
   };
@@ -63,8 +69,10 @@ export function summarize({ report, run }) {
   const settled = pair(diffusion.paired_settled_terminal, ['settled', 'terminal']);
   const count = { first: counts(documents, s => s[0]), last: counts(documents, last) };
   return {
-    status: passed ? 'MEASURED' : 'NOT_MEASURED', run_checks: { passed, checks },
+    status: passed ? 'MEASURED' : 'NOT_MEASURED', run_checks: { passed, checks }, stopped: run?.stopped ?? null, projection: projection ?? null,
     exit: run?.exit ?? null, seconds: run?.seconds ?? null, documents: n, documents_evaluated: documents.length,
+    peak_cuda_committed_bytes: report?.memory?.cuda_allocator?.peak_committed_bytes ?? null,
+    peak_cuda_reserved_bytes: report?.memory?.cuda_allocator?.peak_reserved_bytes ?? null,
     documents_without_readout: withoutReadout, trusted_documents: documents.filter(d => d.diffusion?.trusted_count != null).length,
     first_last, settled_terminal: settled, count, terminations,
     calls_per_document: spread(documents.map(d => d.diffusion?.calls ?? 0)),
@@ -81,7 +89,7 @@ export function summarize({ report, run }) {
 
 const fmt = v => v == null ? '-' : typeof v === 'number' ? (Number.isInteger(v) ? String(v) : v.toFixed(4)) : Array.isArray(v) ? `[${v.map(fmt).join(', ')}]` : String(v);
 export function table(s) {
-  const out = [`status ${s.status}; documents ${s.documents_evaluated}/${s.documents}; trusted ${s.trusted_documents}; without readout ${s.documents_without_readout}`];
+  const out = [`status ${s.status}; documents ${s.documents_evaluated}/${s.documents}; trusted ${s.trusted_documents}; without readout ${s.documents_without_readout}; peak CUDA committed ${fmt(s.peak_cuda_committed_bytes)} bytes; projection ${JSON.stringify(s.projection)}`];
   for (const [name, p, [a, b]] of [['first vs last', s.first_last, ['first', 'terminal']], ['growth-free vs last', s.settled_terminal, ['settled', 'terminal']]]) {
     out.push(`| ${name} | ${a} | ${b} | last minus ${a} [95%] |`, '|---|---|---|---|');
     if (!p) { out.push('| not available | | | |'); continue; }
@@ -99,10 +107,10 @@ export function table(s) {
 
 if (import.meta.main) {
   const [entryPath, dir] = Bun.argv.slice(2);
-  if (!entryPath || !dir) throw new Error('usage: report.mjs ENTRY TIER2_DIR');
+  if (!entryPath || !dir) throw new Error('usage: report.mjs ENTRY OUT_DIR');
   const { entry, commit } = await validateEntryFile(entryPath);
   const read = async name => (await Bun.file(join(dir, name)).exists()) ? await Bun.file(join(dir, name)).json() : null;
-  const s = summarize({ report: await read('report.json'), run: await read('run.json') });
-  console.error(table(s));
-  console.log(JSON.stringify({ id: entry.id, tier: 2, ...s, entry_commit: commit, decided_at: new Date().toISOString() }));
+  const s = summarize({ report: await read('report.json'), run: await read('run.json'), projection: await read('projection.json') });
+  if (s.status !== 'COST_TOO_HIGH') console.error(table(s));
+  console.log(JSON.stringify({ id: entry.id, ...s, entry_commit: commit, decided_at: new Date().toISOString() }));
 }
