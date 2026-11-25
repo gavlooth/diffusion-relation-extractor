@@ -1,0 +1,165 @@
+{
+  "id": "H094-count-residual-answer-f1-features",
+  "created": "2026-11-25T20:34:48Z",
+  "status": "registered",
+  "pipeline": "dedicated",
+  "decision_rule": {
+    "command": "bun experiments/tools/h094/decide.mjs ENTRY TEST OUT_DIR",
+    "note": "Verdicts only from decide.mjs over the run directories copied back from dgx-christos, with H093's run directory as input."
+  },
+  "follows": {
+    "entry": "H093-offline-count-residual-fit-decidable-guardrail",
+    "decision_commit": "pending (H093 not run)",
+    "reason": "Owner, 2026-11-25: can the answer's expected F1 be an input of the count MLP so it decides better. H093 caches the features per state (reported only there); this entry tests them as inputs, attributed separately from H093's fit."
+  },
+  "owner_approval": {
+    "status": "approved",
+    "record": "Owner, 2026-11-25: 'Register a SEPARATE entry (next number) for the feature itself, not run in this turn: version B of the count residual = today's inputs plus those three features with zero-initialised input weights (so the 8094 behaviour is unchanged before fitting), fitted on the same cached states as H093's version A with the same seeds, same held-out documents ...'"
+  },
+  "claim": "GUESS: with the row's answer expected F1, the log of its size plus one, and the expected-F1 change from the previous call as three more inputs of the count residual (version B), fitted on H093's cached states with H093's seeds and documents, held-out count NLL and RPS fall and P(m = 0) on target-0 states rises against version A fitted the same way, because a settled answer (no expected-F1 change, high expected F1) separates states with nothing missing from states still filling.",
+  "mechanism": "Version A's residual reads the pooled source and slot states, ln(1+n_hat) and ln(1+m). Whether facts are still missing shows in the answer itself: a row whose answer's expected F1 has stopped changing between calls has placed what its slots hold. The answer's expected F1 per row (H093 definition: exact expected-F1 decision under independent slots, P(fact) = 1 - P(EMPTY) at the pre-opening pass), its size, and its change are label-free and are computed from the pass the law already reads, so they can enter the law without new network calls. Same count-law mathematics: support, prior, softmax of prior log mass plus residual, target and NLL are unchanged; only the residual's inputs grow by three.",
+  "change": {
+    "code": "To be implemented after H093's tier 2 (separate commit). count_first's input grows from 2h + 2 to 2h + 5: the three features (answer expected F1, ln(1 + answer facts), expected-F1 change) are appended to each support row's features; their input weights start at zero, so before fitting version B computes exactly version A's law (8094's behaviour unchanged). The rollout already computes the features per state (H093); the opening pass of training exposure and of extraction compute them per row from that row's slot P(EMPTY) at the pre-opening pass with independent_expected_f1, keeping each row's previous value for the change (training: per rollout row in the rollout; extraction: per trajectory row in the extraction loop). The fit and the copy writer take version B's layers like version A's. Conversion of a version-A checkpoint: zero columns appended. Estimated 150 lines.",
+    "deleted_if_adopted": "Version A's input layer shape (2h + 2 inputs): one count network remains, version B.",
+    "unchanged": "The count law's mathematics, the opening rule, every other weight, the objective, forward corruption, own-trajectory exposure and its mix, extraction's readout, and the count-target rule for partly labelled documents.",
+    "replaces": "Version A of the count residual (inputs without the answer features)."
+  },
+  "signature": [
+    {
+      "metric": "reporting_part_mean_count_nll_version_b_minus_a_paired_document_bootstrap",
+      "direction": "down",
+      "min_effect": 0
+    },
+    {
+      "metric": "reporting_part_count_rps_version_b_minus_a_paired_document_bootstrap",
+      "direction": "down",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "reporting_part_p_m0_at_target_zero_states_version_b_minus_a",
+      "direction": "not_down",
+      "tolerance": 0
+    },
+    {
+      "metric": "reporting_part_p_m0_rise_high_minus_low_hidden_share_half_version_b_minus_a",
+      "direction": "not_up",
+      "tolerance": 0
+    }
+  ],
+  "predicted_sizes": "All GUESSES. Reporting part, version B minus version A on the same states: mean count NLL down by 0.05-0.2 nats, RPS down, P(m = 0) on target-0 states up by 0.02-0.1; the premature-stop statistic unchanged within noise. Tartu: version B stops at or before version A's slots with no more lost facts.",
+  "no_effect": "Decided now, relative to measured noise. Per reporting document B-minus-A differences of mean count NLL, RPS and P(m = 0) on target-0 states, paired document bootstrap (10,000 resamples, seeded, 95% percentile) in each of the two reads (seeds A and B, H093's key set A); noise bound |seed A - seed B| of the point estimates. An effect counts when its interval excludes zero in its direction in both reads and the mean of the two points exceeds the bound. NO_GAIN when neither NLL nor RPS counts down.",
+  "reported_not_gates": {
+    "features": "Per state the three features and their distribution by bin of slots minus trusted count, by branch and source.",
+    "fit": "Per pass and seed fit and stopping NLL of version B beside version A's.",
+    "cost": "Fit minutes (version B, two seeds), Tartu diagnostic seconds and memory.",
+    "first_layer": "The fitted weights on the three new inputs, per seed."
+  },
+  "contract": {
+    "D1": "Unchanged: no source byte or token changes.",
+    "D2": "Unchanged: states keep their soft distributions and visibilities.",
+    "D3": "Unchanged: the state is the input; the features are computed from the state's own pre-opening EMPTY marginals.",
+    "D4": "Unchanged: training still denoises corrupted states; partly labelled documents still give no count target (H070) and are not read by the fit.",
+    "D5": "One opening rule: the count law still only decides how many slots open. If adopted, version B's layers go into the checkpoint training resumes from (as H093), so training exposure, extraction and evaluation run one law.",
+    "D6": "The features are computed identically in training exposure and extraction: per row from that row's slot P(EMPTY) at the pre-opening pass with the same function (independent_expected_f1), the change against the same row's previous call; extraction's pooled readout over trajectories is not used as an input. Tier 1 checks the two paths give the same values on the same state.",
+    "D7": "Unchanged.",
+    "D8": "Unchanged: facts, EMPTY decisions and scores still come from the circuit; the count law decides openings only.",
+    "D9": "Not applicable: no validation quality is decided here.",
+    "D10": "Reported: fit and diagnostic seconds and memory."
+  },
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 40,
+      "cost_basis": "CPU only on dgx-christos, as H093's tier 1.",
+      "command": "bash experiments/tools/h094/tier1.sh ENTRY",
+      "purpose": "CPU tests: (a) version B with zero new input weights computes version A's law exactly on the same inputs; (b) the features computed by the training rollout and by the extraction loop agree on the same state; (c) the fit recovers a planted residual that depends on the features; (d) a version-A bundle converts to version B with zero columns and round-trips. SURVIVES only when all pass with every existing trainer test of the module.",
+      "signature": [
+        {
+          "metric": "version_b_equals_a_at_zero_and_features_agree",
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": []
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "requires_survival": [
+        0
+      ],
+      "cost_minutes": 12,
+      "cost_basis": "GUESS: no reads (H093's cached states with the features), two version-B fits of about 1.5 minutes each and the laws of the copies on the cached reporting states; both locks; writes only under slot-born-opbench/h094.",
+      "command": "bash experiments/tools/h094/run.sh H093_OUT_DIR OUT_DIR; bun experiments/tools/h094/decide.mjs ENTRY 1 OUT_DIR",
+      "purpose": "Version B fitted with H093's seeds A and B on H093's fit and stopping states (both rounds), compared with H093's final version-A copies on H093's reporting states. Verdicts: BETTER (the NLL or RPS effect counts down and neither guardrail is crossed), NO_GAIN, WORSE (NLL or RPS counts up), PREMATURE (the premature-stop statistic, B minus A, counts up), NOT_MEASURED (H093's reads lack the features or a fit is missing). Runs only after H093's tier 2 produced its reads, whatever its verdict.",
+      "signature": [
+        {
+          "metric": "reporting_part_mean_count_nll_version_b_minus_a_paired_document_bootstrap",
+          "direction": "down",
+          "min_effect": 0
+        },
+        {
+          "metric": "reporting_part_count_rps_version_b_minus_a_paired_document_bootstrap",
+          "direction": "down",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [
+        {
+          "metric": "reporting_part_p_m0_at_target_zero_states_version_b_minus_a",
+          "direction": "not_down",
+          "tolerance": 0
+        },
+        {
+          "metric": "reporting_part_p_m0_rise_high_minus_low_hidden_share_half_version_b_minus_a",
+          "direction": "not_up",
+          "tolerance": 0
+        }
+      ]
+    },
+    {
+      "tier": 3,
+      "kind": "fixed_checkpoint",
+      "requires_survival": [
+        1
+      ],
+      "cost_minutes": 15,
+      "cost_basis": "Two Tartu diagnostics of 410 s (version B, seeds A and B) with eval_modes built from the implementing commit, plus loads; both locks.",
+      "command": "bash experiments/tools/h094/diagnose.sh OUT_DIR; bun experiments/tools/h094/decide.mjs ENTRY 2 OUT_DIR",
+      "purpose": "Tartu on version B's copies with H093's verdicts and premature-stop check (STOPS, STOPS_WITH_LOSS, NO_STOP, NOT_MEASURED), beside H093's version-A diagnostics.",
+      "signature": [
+        {
+          "metric": "tartu_natural_stop_without_lost_trusted_facts",
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": [
+        {
+          "metric": "tartu_trusted_facts_lost_at_stop",
+          "direction": "not_up",
+          "tolerance": 0
+        }
+      ]
+    }
+  ],
+  "operations": {
+    "tooling": "experiments/tools/h094/{tier1.sh,run.sh,diagnose.sh,decide.mjs}, written after H093's tier 2.",
+    "start_state": "H093's run directory (cached states with features, final version-A copies) and h087/train/latest (8094), read only.",
+    "limits": "This registration allows no GPU use and no run before H093's tier 2 has produced its reads, tier 1 passes and an independent critic approves this entry."
+  },
+  "confounders": [
+    "The reporting own states were produced by version A's fitted law; version B is scored on them, not on states its own law would produce.",
+    "The per-row answer is not extraction's pooled answer: it treats slots as independent facts; the extraction lines of H093 show how far apart the two are on Tartu.",
+    "One key set and two fit seeds, as H093.",
+    "The features add 3 of 1,029 inputs; a gain may need more passes than version A's patience allows."
+  ],
+  "review": {
+    "status": "pending",
+    "notes": "Awaiting an independent critic before any run."
+  },
+  "decision": null
+}
