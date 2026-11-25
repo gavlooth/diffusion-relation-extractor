@@ -55,7 +55,8 @@ fn held_rows_swept_together_equal_one_row_at_a_time_cpu(){
         for &(d,s) in &rows {at[d][s]=true;}
         let base=call.without_autodiff().conditioned_bytes(&condition);
         let one=base.held_field(&held,field);
-        // Every group size: one copy per sweep and all copies in one sweep.
+        // One copy per sweep, and all copies in one sweep (three relation rows sweep as four
+        // copies, the last repeated).
         for group in [1,usize::MAX] {
             let (_,relation,aliases)=call.left_out_laws(&condition,field,&at,&held,group).unwrap();
             let (relation,aliases)=(values(relation),aliases.map(values));

@@ -331,31 +331,37 @@ impl ChainCall {
         let rows=base.documents.iter().enumerate().flat_map(|(d,doc)|doc.slots.iter().enumerate()
             .filter(move |&(s,_)|at[d][s]).map(move |(s,&q)|(d,s,doc.row*queries+q))).collect::<Vec<_>>();
         let per_copy=base.byte_log_probabilities.iter().map(|p|p.dims()[1..].iter().product::<usize>()).sum::<usize>().max(1);
-        for group in rows.chunks((group_elements/per_copy).max(1)) {
-            let picks=group.iter().map(|&(d,_,_)|d).collect::<Vec<_>>();
-            let (mut call,copies)=(base.picked_documents(&picks),held.picked_documents(&picks));
-            let at=boolean((0..group.len()*slots).map(|flat|group[flat/slots].1==flat%slots).collect(),[group.len(),slots,1],&device);
-            call.potentials[field]=call.potentials[field].clone().mask_where(at.clone().expand(call.potentials[field].dims()),copies.potentials[field].clone());
+        // Copy counts are powers of two (the last row repeated, its extra results unread), so a
+        // document's calls meet few distinct shapes and their fused kernels are reused.
+        let largest=(group_elements/per_copy).max(1);
+        for group in rows.chunks(1<<largest.ilog2()) {
+            let copies=group.len().next_power_of_two();
+            let padded=group.iter().chain(std::iter::repeat_n(group.last().expect("chunks are nonempty"),copies-group.len()))
+                .collect::<Vec<_>>();
+            let picks=padded.iter().map(|&&(d,_,_)|d).collect::<Vec<_>>();
+            let (mut call,held_copies)=(base.picked_documents(&picks),held.picked_documents(&picks));
+            let at=boolean((0..copies*slots).map(|flat|padded[flat/slots].1==flat%slots).collect(),[copies,slots,1],&device);
+            call.potentials[field]=call.potentials[field].clone().mask_where(at.clone().expand(call.potentials[field].dims()),held_copies.potentials[field].clone());
             if field!=RELATION {
                 let f=field-1;
                 let dims=call.byte_log_probabilities[f].dims();
                 call.byte_log_probabilities[f]=call.byte_log_probabilities[f].clone()
-                    .mask_where(at.clone().reshape([dims[0],dims[1],1,1]).expand(dims),copies.byte_log_probabilities[f].clone());
-                if let (Some(sums),Some(held_sums))=(call.byte_sums.as_mut(),copies.byte_sums.as_ref()) {
+                    .mask_where(at.clone().reshape([dims[0],dims[1],1,1]).expand(dims),held_copies.byte_log_probabilities[f].clone());
+                if let (Some(sums),Some(held_sums))=(call.byte_sums.as_mut(),held_copies.byte_sums.as_ref()) {
                     sums[f]=sums[f].clone().mask_where(at.clone().expand(sums[f].dims()),held_sums[f].clone());
                 }
             }
-            let conditions=group.iter().map(|&(d,_,_)|condition[d].clone()).collect::<Vec<_>>();
+            let conditions=padded.iter().map(|&&(d,_,_)|condition[d].clone()).collect::<Vec<_>>();
             let mut evidence=conditions.clone();
-            for (copy,&(_,s,_)) in group.iter().enumerate() {evidence[copy].fields[s][field]=FieldEvidence::Hidden;}
+            for (copy,&&(_,s,_)) in padded.iter().enumerate() {evidence[copy].fields[s][field]=FieldEvidence::Hidden;}
             let (z,p,a)=call.posterior_aliases(&evidence,&conditions);
             if host(z).iter().any(|mass|!mass.is_finite()){return Err("held evidence has zero mass".into());}
             let source=int(group.iter().enumerate().map(|(copy,&(_,s,_))|(copy*slots+s) as i32).collect(),[group.len()],&device);
             let target=int(group.iter().map(|&(_,_,target)|target as i32).collect(),[group.len()],&device);
-            relation=relation.select_assign(0,target.clone(),p.reshape([group.len()*slots,r]).select(0,source.clone()),IndexingUpdateOp::Add);
+            relation=relation.select_assign(0,target.clone(),p.reshape([copies*slots,r]).select(0,source.clone()),IndexingUpdateOp::Add);
             for (out,mass) in aliases.iter_mut().zip(a) {
                 let [_,_,t,c]=mass.dims();
-                *out=out.clone().select_assign(0,target.clone(),mass.reshape([group.len()*slots,t*c]).select(0,source.clone()),IndexingUpdateOp::Add);
+                *out=out.clone().select_assign(0,target.clone(),mass.reshape([copies*slots,t*c]).select(0,source.clone()),IndexingUpdateOp::Add);
             }
         }
         let aliases=std::array::from_fn(|f|{let [_,_,t,c]=base.byte_log_probabilities[f].dims();
