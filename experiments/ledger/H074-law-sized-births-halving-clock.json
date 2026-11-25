@@ -1,0 +1,150 @@
+{
+  "id": "H074-law-sized-births-halving-clock",
+  "created": "2026-11-25T10:45:00Z",
+  "status": "registered",
+  "pipeline": "dedicated",
+  "supersedes": {
+    "entry": "H073-forward-warmup-paired-revealed-coverage",
+    "registration_commit": "4fd38f957191607544161cdd75f6dd8f800645bc",
+    "reason": "H073 is withdrawn before any run (its status is set to withdrawn with a withdrawal record, the protocol's form; see H012). Plan .agents/plan-2026-11-25.md, accepted 2026-11-25, replaces the forward-only warm-up with a change to the shared opening clock that keeps own-trajectory exposure from the first update. From H073 this entry keeps the frozen trusted set, both key sets, the derived measurement ceiling, the opening trace, the shared exposure function, parity checks and the null rule, and folds in the critic's open changes C and D (H073 re-review, .agents/H071-critic-review.md)."
+  },
+  "decision_rule": {
+    "command": "bun experiments/tools/h074/decide.mjs ENTRY TEST REPORTS_DIR",
+    "note": "Verdicts come only from the runner (experiments/tools/runner.mjs) and this decision command over per-document reports; no verdict by judgement. The dedicated tools do not exist yet (see operations.tooling). Nothing runs before an independent critic review with review.status = approved. No owner approval is needed: the change is inside D5's schedule and touches no owner decision (see contract)."
+  },
+  "claim": "GUESS: replacing the opening rule's n_hat+1 births by births sized from the count law, round(mu/2) with t' = t/2, makes own-trajectory exposure on the converted faithful-run-2 step-8064 state affordable (one training update finishes where the current rule did not finish in 1,260 s) without losing more facts than measured noise on calibrated count laws, while F*/2 keeps deciding when an opening is due, the last opening and the natural stop.",
+  "mechanism": "Measured (2026-11-25, e7258f7 plus profiling 5e8383b, Spark, slot-born-opbench/train3): the own-trajectory microbatch (16 rows) of the first update on real 8064 ran 54 exposure calls in 1,260 s without finishing; every advancing row gained exactly one slot per call; widest 66 slots. Earlier figures of 687.7 s and 134-slot rows came from a random-init model and are not evidence. The rule (crates/dre-relations/src/slot_born.rs:133-149): when an opening is due (c* >= 1, c* = number of j with q(m >= j) > F*/2) and mu > n_hat + 1, it opens n_hat + 1 slots and sets t' = t*(1 - (n_hat+1)/mu). n_hat = round(slots - sum P(EMPTY)) (crates/dre-relations/src/triplet_head.rs:295-298). INFERENCE (unmeasured, traced in tier 2): 8064 rates newborn hidden slots EMPTY, so n_hat stays 0, the law is the H062 prior shifted by n_hat = 0 with a zero residual, mu stays near the prior mean, and one slot opens per call; a training own row then needs about mu*ln(1/t) calls and the batch's slowest row about mu*ln(1/t_min). The n_hat+1 sizing is CHOSEN, not derived (docs/slots_born_design.md:207); it makes the circuit's opinion of hidden newborns set the growth rate. Change: when an opening is due and mu > n_hat + 1, open round(mu/2) slots (capped at the remaining capacity) and set t' = t/2. This is the nested-deletion relation already in the design (expected births beta*mu with beta = (t - t')/t, docs/slots_born_design.md:53) with the step chosen as half the level; since mu > n_hat + 1 >= 1, at least one slot opens. Expected training calls of an own row (the sum of its pre-call levels, exact for uniform sampled levels) fall to about 2 plus the last opening, independent of n_hat. The count law stays the single learned law that sizes births: the H062 prior's log-masses plus the zero-initialised residual MLP (triplet_head.rs:310-325), widened and given the call-state inputs ln(1/t), the previous call's content change U, the previous call's F* and its change since the call before; its residual output layer starts at zero (triplet_head.rs:112), so 8064 converts unchanged. Known risk (Astra review, plan section 5): while 8064 rates newborns EMPTY, mu stays near the prior mean and extraction may fill the capacity with EMPTY slots before a natural stop; training rows still end at their sampled level. Own-trajectory training (fact targets on own slots via matched_aliases, own-definition count targets) is what should raise n_hat; that is the later paired training entry.",
+  "change": {
+    "code": "crates/dre-relations/src/slot_born.rs:133-141, branch 'due and expected_missing > n_hat + 1': openings = n_hat.saturating_add(1).min(remaining) becomes round(expected_missing / 2).max(1).min(remaining); next = level * (1 - openings/expected_missing) becomes level / 2. The last-opening branch (expected_missing <= n_hat + 1: open tail_cut, level/2), the no-opening branch (U >= 1/2: level/2) and the natural stop (U < 1/2) are unchanged, as is SlotBirthPlan::at_call_cap. crates/dre-relations/src/triplet_head.rs:110-112,310-325: count_first 2h+2 -> 512 becomes 2h+6 -> 1024, count_second 1024 -> 1024, count_output 1024 -> 1 still zero-initialised; the four new features are ln(1/t), previous U, previous F* and F* minus the F* of the call before (zeros at a row's first call), carried per row by the shared exposure loop and by extraction. Hidden width 1024 is set by judgement (AGENTS.md 'Faithful first'), not by sizing tests.",
+    "deleted_if_adopted": "The n_hat + 1 births and the t*(1 - (n_hat+1)/mu) level in slot_born.rs (no switch, no flag, no old clock kept beside the new one); the 2h+2 -> 512 -> 512 count MLP shape; the test final_call_opens_frozen_tail_cut_not_ordinary_doubling_batch (slot_born.rs:404) and any test pinning n_hat+1 births are rewritten for the new births; docs/slots_born_design.md item 3's first bullet and the 'doubling (open n_hat + 1)' row of its decisions table (:207) are rewritten, with the doubling clock moved to the note's history; the H073 warm-up tooling (own-probability schedule) is never built.",
+    "unchanged": "F*/2 cut and its use for due, last opening and natural stop; transitions, reveal and re-mask rules given t and t'; circuit; count-law normalisation (log_softmax of prior log-masses plus residual over the legal support); objective, weights, count term, forward corruption, own/forward mix 0.5, optimizer and data order; training max_calls and extraction's cap of 320 as reported safety ceilings.",
+    "warm_up": "Not used. The owner's approval of a forward-branch-only warm-up (docs/references/soft_diffusion.md, owner decision and approved deviation dated 2026-11-25, commit 048199b) is cited as a fallback only: if tier 3 fails, a later entry may add a warm-up without asking the owner again."
+  },
+  "signature": [
+    {"metric": "own_row_expected_exposure_operations_at_training_levels", "direction": "down", "min_effect": 0}
+  ],
+  "guardrails": [
+    {"metric": "facts_not_revealed_exactly_at_terminal_state_paired_natural_stops", "direction": "not_up", "tolerance": 0},
+    {"metric": "revealed_empty_slots_at_terminal_state_paired_natural_stops", "direction": "not_up", "tolerance": 0},
+    {"metric": "revealed_wrong_or_duplicate_slots_at_terminal_state_paired_natural_stops", "direction": "not_up", "tolerance": 0},
+    {"metric": "first_readout_f1_frozen_trusted_set", "direction": "not_down", "tolerance": 0},
+    {"metric": "terminal_readout_f1_paired_natural_stops", "direction": "not_down", "tolerance": 0},
+    {"metric": "growth_free_pair_paired_settled_terminal_f1", "direction": "not_down", "tolerance": 0},
+    {"metric": "first_gold_log_probability_fixed_target", "direction": "not_down", "tolerance": 0},
+    {"metric": "last_gold_log_probability_fixed_target_paired_natural_stops", "direction": "not_down", "tolerance": 0},
+    {"metric": "first_gold_log_probability_rematched", "direction": "not_down", "tolerance": 0},
+    {"metric": "last_gold_log_probability_rematched_paired_natural_stops", "direction": "not_down", "tolerance": 0}
+  ],
+  "definitions": {
+    "arms": "Comparison arm: the current clock (n_hat + 1 births). Treatment arm: the new clock (round(mu/2) births, t' = t/2). In tier 1 both are rules of the toy; in tiers 2-3 they are two release builds, the comparison built at the commit before the clock change and the treatment after it, with the same measurement mode and trace in both (no runtime switch).",
+    "training_visit_weight": "For a trajectory with pre-call levels l_0 = 1, l_1, ..., a training own row with uniform sampled level makes call k exactly when l_k exceeds its sampled level, so call k carries weight w_k = l_k (production_triplet.rs:478-493).",
+    "operations_per_own_row": "Each measured call's tensor operations (dre_core::profile::fusion_counts) split over the rows advancing in that call in proportion to their slot count after the call's births; the row's expected exposure operations are sum over calls of w_k times its share. Seconds are split and weighted the same way and reported beside it, never as the signature (identical calls varied 17-36 s).",
+    "toy_cost": "In the toy (no operations exist): training-weighted slot-calls, sum over calls of w_k times the slots present in call k.",
+    "natural_stop": "A trajectory that ends by the natural-stop branch (no opening due and U < 1/2), not by the measurement ceiling or capacity.",
+    "paired_natural_stops": "Under one key set (tiers 2-3) or seed (tier 1), the documents whose trajectories stop naturally in BOTH arms (critic change D). Terminal guardrails are decided on this subset; all-row values are reported beside them. If this subset holds fewer than half of the documents under a key set or seed, the terminal guardrails are 'not measured' for that key set or seed, never passed.",
+    "facts_not_revealed_exactly_at_terminal_state": "Gold fact count minus pre_opening_missing_target(...).covered_identities over represented_slots at the last state (slot_born.rs:249, production_triplet.rs:286): facts without a fully revealed exact match in the one-to-one matching. In the toy: facts lost (F minus distinct facts covered).",
+    "revealed_empty_slots_at_terminal_state": "Slots whose relation field is revealed EMPTY at the last state (the capacity-filling-with-EMPTY risk). In the toy: spare plus dead-duplicate EMPTY slots at the last state.",
+    "revealed_wrong_or_duplicate_slots_at_terminal_state": "Slots in represented_slots state Fact that the one-to-one matching leaves without a covered identity (wrong content or a second copy). In the toy: live duplicates at the last state.",
+    "capacity_reached": "Diagnostic: rows whose slots reach max_slots (or the toy's FMAX) before their trajectory ends, listed per arm.",
+    "mostly_capped": "More than half of an arm's rows end by the measurement ceiling (or capacity) without a natural stop under a key set or seed.",
+    "key_sets": "Tiers 2-3: A = the trainer's draw keys source_key(example, 8064, i, 20261015) with rng_seed 20261015 for every per-call draw; B = the same with rng_seed 20261016 in both places. Tier 1: Monte Carlo simulation seeds 20261125 and 20261126 on the same drawn documents (document seed fixed at 20261124).",
+    "opening_trace": "Per call and row: n_hat, mu, tail_cut (c*), the four count draws, F*, U, branch, newborns, level before and after, slots, fact_target_slots, own_definition_missing, count law and zero-residual prior law, operations and seconds."
+  },
+  "predicted_sizes": "All GUESSES, written before any result. Tier 1 (toy): on the EMPTY-biased H070-form law (n_hat held at 0, zero residual) training-weighted slot-calls fall by more than 80% (the current rule's sum of k*(1-1/mu)^k is of order mu^2 against about mu for halving); on the calibrated reading law facts lost rise by at most about 0.1 per document (current 0.000, toy round 3), EMPTY slots at the last state change by a few slots either way (current 8.23). Tier 2 (8064): expected exposure operations per own row fall by more than 70%; most comparison rows are capped at the measurement ceiling while most treatment rows stop below it; revealed EMPTY slots at the last state rise on the paired natural stops (the risk) and may fail the guardrail; F1 and gold log-probability at 8064 are low in both arms and are not expected to differ. Tier 3: the update finishes, guess 200-600 s.",
+  "no_effect": "Decided now; one decision command, one standard for signatures and guardrails (README rule 4). For each metric the command forms per-document values under each seed (tier 1) or key set (tier 2). Effect interval: paired 95% document bootstrap of treatment minus comparison, once per seed or key set. Null intervals: paired 95% document bootstrap of seed A minus seed B (tier 1) or key set A minus B (tier 2) within the same arm, for each arm; the null bound is the largest absolute end of the two arms' null intervals. A signature is real when its effect interval excludes zero in the predicted direction under both seeds or key sets AND both point estimates exceed the null bound in magnitude. A guardrail fails when its effect interval excludes zero in the wrong direction under both AND both point estimates exceed the null bound. Censoring (critic change C): capped rows enter at their 'at least' values. A mostly capped comparison arm makes the measured fall an underestimate, so the cost signature is still decided; only a mostly capped treatment arm, or a treatment arm with more capped rows than the comparison under a seed or key set, makes the cost signature 'not measured at this ceiling'. Terminal guardrails are decided on paired natural stops (critic change D). A tier survives when its signature is real and no guardrail fails. Keep or drop (README step 5) by gain against cost: gain = the measured fall in operations (and seconds) per own row and, at tier 3, the update completing; cost = any guardrail move, the extra EMPTY slots' slot-calls (already inside the operations), and the code change. No self-set absolute threshold decides.",
+  "cohort": {
+    "frozen_trusted_set": "Tiers 2-3: 16 held-out documents with an individually trusted complete fact list (Re-DocRED by project convention, strict-audit REDFM/SREDFM evaluation halves), selected by record hash without reading predictions; ids, sources, fact counts and byte lengths with their spread published before any result. Same set, key sets and ceiling for both arms.",
+    "measurement_ceiling": "C = floor(B_meas / s_late) = floor(2400 s / 36 s) = 66 calls per row: B_meas = 40 min is the registered budget of one measurement and s_late = 36 s the slowest measured late call on 8064 with 16 rows (train3). A measurement ceiling only; training's max_calls and extraction's cap of 320 are unchanged.",
+    "toy_documents": "Tier 1: the toy's E documents (mean 27.8, negative binomial size 3, MEASURED means and ASSUMED size, experiments/slots_born_toy/outcomes-round2.md), P documents (mean 20.2) and low-pressure Poisson(0.49) documents, 10,000 per row as in rounds 2-3."
+  },
+  "contract": {
+    "D1": "Unchanged: only annotation fields change; source bytes never change.",
+    "D2": "Unchanged: soft state and visibility; supplied fields fixed; every unsupplied field stays revisable until the last step. Halving the level reveals a pre-existing hidden field with probability 1/2 per call instead of (n_hat+1)/mu; re-masking still acts while t' > 0.",
+    "D3": "Unchanged: the state is the input and the soft evidence.",
+    "D4": "Unchanged: forward corruption, detached first pass, objective, weights and the own/forward mix; the own branch's trajectories follow the new clock, as extraction does.",
+    "D5": "The opening clock is part of the reverse-process schedule, which D5 leaves to measurement ('the precise schedule is not yet experimentally chosen'; K chosen from measured gain per cost). The change keeps one rule for training exposure and extraction (slot_birth_plan, slot_born.rs:181), keeps the number of calls variable below the owner-approved cap of 320 (owner decision and approved deviation 2026-11-24), and does not touch D5's wording or any owner decision: the n_hat + 1 doubling was an assistant design choice ('CHOSEN, not derived', docs/slots_born_design.md:207), not an owner decision. No owner approval is needed.",
+    "D6": "Unchanged and strengthened in practice: own-trajectory states stay in training from the first update; no warm-up is used, so the approved 2026-11-25 D6 deviation is not exercised (fallback only).",
+    "D7": "Unchanged: every slot reads the other slots and the document.",
+    "D8": "Unchanged: the normalised circuit decides facts and EMPTY; the count law only sets openings. The mathematics of the circuit and of the count law's normalisation (prior log-masses plus residual, log_softmax over the legal support) are unchanged; the residual gains inputs and width only, with a zero-initialised output layer. No separate stop or open head is added.",
+    "D9": "Required in tier 2: first and last gold log-probability (fixed-target and rematched) and first and terminal F1 side by side on the same documents, with the growth-free pair beside them.",
+    "D10": "Required: calls, openings, slot-calls, EMPTY slots, capacity reached, memory, seconds and tensor operations per call, per own row and per update for both arms."
+  },
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 30,
+      "cost_basis": "CPU only, no GPU; 30 min in total, writing the comparison included. MEASURED run times of the existing toy check: round 3 'ran in 1 s' (experiments/slots_born_toy/output-round3.txt:32), round 2 'ran in 68 s' (output-round2.txt:152). The script is restored with one command from d154b17 (removed in 48efd0b); the change is a few lines: the treatment clock in the opening rule (the toy already has halving and round(beta*mu) births; it needs the cut at the last opening under halving), the two H070-form laws, the seed argument, training-weighted slot-calls and per-document output. Expected run: seconds to a few minutes for both seeds.",
+      "command": "bun experiments/tools/h074/toy-clocks.mjs ENTRY",
+      "purpose": "Compare the two clocks in the slots-born toy with seeds 20261125 and 20261126 on the same documents. Clocks: comparison = K2h with O3 openings (round(beta*mu) births with beta = (n+1)/mu, cut at the last opening; toy round 3's kept clock); treatment = halving with births round(mu/2) while mu > n+1 and the cut at the last opening (both at t' = t/2). Laws, each a row: (R1) reading belief, exact posterior given n covered facts and t (round 3); (R2) prior-only belief, exact posterior; (R3) H070 form, the prior shifted by n with zero residual and no t, n = covered facts; (R4) H070 form with n held at 0 for every decision (EMPTY-biased newborns, the 8064 case). Ceiling C = 320 calls, capacity FMAX = 300. Report per document: training-weighted slot-calls, calls, facts lost, EMPTY slots at the last state, live duplicates, natural stop or ceiling or capacity. The F-known table and the low-pressure row are reported as diagnostics.",
+      "no_effect": "The entry-level rule with seeds as the noise. Signature: training-weighted slot-calls per document, treatment minus comparison, decided on R4 (the 8064 case) and reported on R1-R3. Guardrails decided on R1, R2, R3 and the low-pressure row, each on its paired natural stops: facts lost not up, EMPTY slots at the last state not up, live duplicates not up. The tier survives when the R4 signature is real and no guardrail fails on any of R1-R3 or low pressure. If it fails, the births rule is redesigned before any GPU work; tier 2 does not run.",
+      "signature": [
+        {"metric": "toy_training_weighted_slot_calls_r4", "direction": "down", "min_effect": 0}
+      ],
+      "guardrails": [
+        {"metric": "toy_facts_lost_paired_natural_stops", "direction": "not_up", "tolerance": 0},
+        {"metric": "toy_empty_slots_at_last_state_paired_natural_stops", "direction": "not_up", "tolerance": 0},
+        {"metric": "toy_live_duplicates_at_last_state_paired_natural_stops", "direction": "not_up", "tolerance": 0}
+      ]
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 170,
+      "cost_basis": "ASSUMED: 2 arms x 2 key sets x one frozen-set measurement of 16 own rows to a natural stop or the ceiling of 66 calls at the measured 17-36 s per late call: 19-40 min each, hang timeout 45 min each (stopping records at least 45 min and the rows as capped), about 160 GPU-min upper; the treatment arm is expected far below its budget. CUDA parity check on the first 3 calls of one training own row: timeout 300 s per arm. D9 readouts come from the same trajectories.",
+      "requires_survival": [0],
+      "command": "bun experiments/tools/h074/clock-traces.mjs ENTRY",
+      "purpose": "On real 8064 (fresh conversion into OUTPUT/latest; first log line next_step 8064), run every frozen-set document as an own row through the shared exposure function with stop level 0 and the ceiling, in both builds, under key sets A and B, logging the opening trace. Parity: (a) a CPU test on a small model checks that the measurement entry point and a training own row with the same key give identical traces to the natural stop; (b) on CUDA, the first 3 calls of one own row of the step-8064 training microbatch equal the measurement trace (branch, newborns and n_hat exact; mu and level within 1e-5 relative); CUDA runs of one build differ from call 4 on. Readouts: first and terminal outputs of each trajectory read as extraction reads them, for D9. Diagnostics: the H073 premise numbers (OPEN_ONE_N0 share of training-weighted calls after each row's first call, and fact_target_slots - n_hat on those calls) in the comparison arm; capacity reached; share of rows below the ceiling; calls; slot-calls; seconds.",
+      "signature": [
+        {"metric": "own_row_expected_exposure_operations_at_training_levels", "direction": "down", "min_effect": 0}
+      ],
+      "guardrails": [
+        {"metric": "facts_not_revealed_exactly_at_terminal_state_paired_natural_stops", "direction": "not_up", "tolerance": 0},
+        {"metric": "revealed_empty_slots_at_terminal_state_paired_natural_stops", "direction": "not_up", "tolerance": 0},
+        {"metric": "revealed_wrong_or_duplicate_slots_at_terminal_state_paired_natural_stops", "direction": "not_up", "tolerance": 0},
+        {"metric": "first_readout_f1_frozen_trusted_set", "direction": "not_down", "tolerance": 0},
+        {"metric": "terminal_readout_f1_paired_natural_stops", "direction": "not_down", "tolerance": 0},
+        {"metric": "growth_free_pair_paired_settled_terminal_f1", "direction": "not_down", "tolerance": 0},
+        {"metric": "first_gold_log_probability_fixed_target", "direction": "not_down", "tolerance": 0},
+        {"metric": "last_gold_log_probability_fixed_target_paired_natural_stops", "direction": "not_down", "tolerance": 0},
+        {"metric": "first_gold_log_probability_rematched", "direction": "not_down", "tolerance": 0},
+        {"metric": "last_gold_log_probability_rematched_paired_natural_stops", "direction": "not_down", "tolerance": 0},
+        {"metric": "trace_parity_mismatches", "direction": "not_up", "tolerance": 0}
+      ]
+    },
+    {
+      "tier": 3,
+      "kind": "train_probe",
+      "cost_minutes": 25,
+      "cost_basis": "Hang timeout 1,260 s, the measured time in which the current rule's first update did not finish on 8064 (train3); data setup about 70 s measured; conversion a few minutes.",
+      "requires_survival": [0, 1],
+      "command": "bun experiments/tools/h074/time-update.mjs ENTRY",
+      "purpose": "One profiled optimizer update of the treatment build on real 8064 (fresh conversion into OUTPUT/latest; first log line next_step 8064; --stop-at-step 8065; DRE_COMPONENT_PROFILE on), registered 0.5 own/forward mix, no warm-up. Report seconds and tensor operations per microbatch and per component, exposure calls, documents and slots per microbatch, each source's share of own rows, EMPTY slots, loss, count term, gradient norm, missing_beyond_capacity and peak memory, beside the comparison's measured train3 profile (unpaired cost evidence: a different build, same step and data).",
+      "no_effect": "No signature (one update is one sample). The test survives when the update completes within the hang timeout with finite loss and gradient norm and next_step 8064 -> 8065. Reaching the hang timeout records the cost as at least 1,260 s and ends this entry: the solution does not make training affordable, and a new entry re-examines the cause from tier 2's traces, where the approved warm-up may be added without asking the owner. A non-finite update fails the test. Survival opens the paired training test, registered as a later entry (README tier 3 with D9 readouts and own-state count scoring against the prior).",
+      "signature": [],
+      "guardrails": [
+        {"metric": "nonfinite_skipped_or_failed_updates", "direction": "not_up", "tolerance": 0}
+      ]
+    }
+  ],
+  "operations": {
+    "tooling": "Tier 1: experiments/slots_born_toy/check-round4.ts (restored from d154b17:experiments/slots_born_toy/check.ts, removed in 48efd0b) with the halving clock with law-sized births, the H070-form laws R3 and R4, a seed argument, training-weighted slot-calls and per-document JSON output; experiments/tools/h074/{toy-clocks,decide}.mjs. Tier 2: the own-row exposure loop (production_triplet.rs:478-560) moved into one function used by training and the measurement mode (stop level and call limit as arguments), the opening trace, the measurement mode, the CPU parity test, experiments/tools/h074/{freeze-cohort,clock-traces}.mjs and the frozen trusted cohort file, all committed BEFORE the clock change so both builds share them; then the clock change and the widened count MLP with its carried inputs as one commit, with rewritten slot_born tests. Tier 3: the treatment build and experiments/tools/h074/time-update.mjs; the component profile exists (5e8383b). Building them is outside this registration. Implementation ESTIMATE (not a limit): about 3 h of writing plus one remote CUDA build per arm. Basis: the clock change is about 5 lines in slot_born.rs plus rewritten tests (20-50 lines); the count MLP widening and carried inputs about 40 lines; the shared exposure function, trace, measurement mode and parity test about 250 lines, comparable to e7258f7 (228 insertions, 89 deletions) and 5e8383b (41 insertions); the decision, freeze and run scripts about 300 lines of JavaScript reusing the H073 definitions. This registration itself was limited to 20 min by the owner.",
+    "start_state": "Fresh conversion of the immutable /home/christos/dre-scratch/experiments/faithful-run-2/snapshots/8064 (manifest SHA-256 b49113b133e04d5a4cf0a3edb9d561267da2e01742623265425a586fbf38a906, seed 20261015) into OUTPUT/latest with the unchanged production options, one per build; the first log line must show next_step 8064 before any timing is trusted.",
+    "limits": "This registration authorizes no build, GPU use, training or evaluation. No tier runs before an independent critic (a different model from the author) approves the entry."
+  },
+  "confounders": [
+    "The toy's laws are stand-ins: R1-R2 condition on t exactly, the real count law (prior plus residual) does not yet; R3-R4 approximate the real zero-residual law. Tier 1 can only show the clock's own behaviour, not 8064's.",
+    "At 8064 the count residual is zero, so mu is the prior's mean shifted by n_hat; any result is about the untrained law. The widened residual and its new inputs have no effect until trained.",
+    "Halving reveals pre-existing hidden fields faster (probability 1/2 per call); fewer calls also mean fewer chances to revise, which the D9 readouts and the growth-free pair report.",
+    "Both clocks' comparison arm is expected to be mostly capped at 66 calls; its values are then 'at least' values and the measured fall is an underestimate (change C).",
+    "Paired natural stops may be few in the comparison arm (it crawls); the terminal guardrails may then be 'not measured' (change D) rather than passed.",
+    "CUDA runs of one build differ from call 4 on; identical calls varied 17-36 s, so operations, not seconds, decide.",
+    "One checkpoint and one data order; seeds and key sets cover draw noise and document choice, not training variation (README rule 2).",
+    "Earlier timings of 687.7 s per update and 134-slot rows were a random-init model and must not be cited as evidence."
+  ],
+  "review": {
+    "status": "pending",
+    "notes": "Registration only, superseding the withdrawn H073 per the accepted plan .agents/plan-2026-11-25.md. Awaiting an independent critic review. No implementation, test or experiment has run for this entry."
+  },
+  "decision": null
+}
