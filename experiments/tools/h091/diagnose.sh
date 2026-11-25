@@ -9,7 +9,7 @@ SRC=$(cd "$(dirname "$0")/../../.." && pwd)
 OUT=$1
 START=$R5/h087/train/latest
 EVAL=$R5/h091/build/bin/eval_modes
-EVAL_SHA256=34b65965db3f069dd2c646381776c4b31974f14974d88ac8d8917c9672abe8ef
+EVAL_SHA256=d575752670eaade9a3227ad4e4fe80bde210674ff2be72a5050b1b98e806e34e
 case "$OUT" in "$R5"/h091/*) ;; *) echo "OUT must be under $R5/h091" >&2; exit 2;; esac
 [ -d "$OUT/final-A" ] && [ -d "$OUT/final-B" ] || { echo "tier 2's final copies are missing" >&2; exit 2; }
 status() { echo "$(date +%H:%M:%S) $*" >> "$OUT/status.txt"; }
