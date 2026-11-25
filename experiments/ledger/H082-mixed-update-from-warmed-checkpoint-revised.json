@@ -1,0 +1,95 @@
+{
+  "id": "H082-mixed-update-from-warmed-checkpoint-revised",
+  "created": "2026-11-25T14:58:35Z",
+  "status": "registered",
+  "pipeline": "dedicated",
+  "follows": {
+    "entry": "H080-forward-warmup-direct-trace-revised",
+    "decision_commit": "bce8ffb022f1967a320b3a859a68f57f63fecc5c",
+    "result": "experiments/results/H080-forward-warmup-direct-trace-revised.json (commit f480f1562b30edb892677aa93fa1d1cf60aa0269)",
+    "reason": "H080 tier 1 decided SURVIVES, whose fixed consequence allows this entry: one profiled mixed update (own-trajectory exposure back on, the registered 0.5 mix) from the warmed checkpoint (H080 operations.follows_if_survives)."
+  },
+  "supersedes": {
+    "entry": "H081-mixed-update-from-warmed-checkpoint",
+    "registration_commit": "c7488d23f5e8a494211c862f9e827e51127e66bb",
+    "reason": "The critic's H081 review (section 'H081 review' in .agents/H071-critic-review.md): 'Verdict: REVISE (two required changes; the route and the measurement are sound)'. This entry is H081 with exactly R1 (NOT_MEASURED on any microbatch_failed, skipped_batch or state_failure record or a second attempt at step 8088, with the error text and batch hash recorded) and R2 (each own row's end classified; FINISHES_AT_CEILING when more than half of the own rows end at capacity or the call cap), and with the update's seconds reported beside the 157.5 s forward-only update as sizing, not as a gate. H081 is withdrawn unrun."
+  },
+  "decision_rule": {
+    "command": "bun experiments/tools/h081/decide.mjs ENTRY 0 REPORTS_DIR",
+    "note": "Verdict only from this command over the run directory copied back from dgx-christos (train.json, metrics.jsonl, phases.jsonl, current-batch.json, convert.log, opening-trace.jsonl, exposure-calls.jsonl, component-profile.jsonl). experiments/tools/runner.mjs runs dedicated offline tests only, so the GPU run uses experiments/tools/h081/mixed-update.sh on dgx-christos with both locks; the result goes to experiments/results/."
+  },
+  "owner_approval": {
+    "status": "not required",
+    "record": "No property is weakened by this update (D6 exposure is on). The checkpoint it starts from was made by H080's forward-branch-only warm-up, which the owner approved as a D6 deviation for those 24 updates (docs/references/soft_diffusion.md, owner decision and approved deviation dated 2026-11-25, commit 048199b)."
+  },
+  "claim": "GUESS: after H080's 24 forward-branch-only updates, one training update under the registered 0.5 own/forward mix finishes inside 1,260 s, the time in which the same kind of update from unwarmed 8064 did not finish.",
+  "mechanism": "Reference (measured, slot-born-opbench/train3, real 8064 resume, profiled, --stop-at-step 8065; .agents/review-2026-11-24.md 'Real 8064 resume (train3)' and .agents/SESSION_REPORT.md of the main repository): the own-trajectory microbatch (16 rows) ran 54 exposure calls in 1,260 s and did not finish (SIGKILL, exit 137); each advancing row gained exactly one slot per call (n_hat = 0, one-slot branch), widest row 66 slots, 392 in total. H080 (SURVIVES, commits f480f15 and bce8ffb): on the same microbatch, keys and opening code, the warmed weights moved the scale-free n_hat gap by -2.856 (95% interval [-5.673, -1.183], 10 rows) and the level after the last common call by -0.546 ([-0.655, -0.419]); the noise interval was [0, 0] on both because the same-session rerun of 8064 reproduced H078's trace in all 155 lines. H080 also showed overshoot: 7 of 10 warmed rows have n_hat above their fact-target slots on average; row 0 has 1 fact-target slot and n_hat 43 with 51 slots at its last traced call; total slots after call 6 were 375 against 93 for unchanged 8064, and that call took 62.1 s (828,941 operations) against 23.5 s (159,964). In plain words, the warm-up traded 'too few slots, many calls' for 'too many slots, few calls'. This update measures which of the two costs more for one real mixed update.",
+  "change": {
+    "code": "None in the model, the rule or the trainer. The run resumes from a copy of H080's warmed bundle (dgx-christos:/home/christos/dre-scratch/experiments/slot-born-opbench/h080/warm/latest, step 8088, model.bpk sha256 18cd78e8c9e272d1607c520b72b42f7054262a5ed06de22a84d80d150829319f) with H080's saved options and only the output changed. Resuming with the warm-up options set to 0 is refused by the trainer (same_experiment_options in src/train/production_loop.rs: 'native triplet resume options differ from saved experiment'), so the saved options stay: exposure_own_probability 0.5, exposure_warmup_start_step 8064, exposure_warmup_updates 24. The trainer passes the update's starting step (state.next_step = 8088) to own_trajectory_probability, the warm-up window covers steps 8064 to 8087, and so step 8088 runs the registered 0.5 mix (unit test exposure_schedule_round_trips_and_old_recordings_mean_the_registered_mix_cpu: probability 0.0 at 8087 and 0.5 at 8088).",
+    "unchanged": "Opening rule, transitions, objective, weights of the loss, count term, forward corruption, own-trajectory exposure, extraction, caps (max_slots 256, max_calls 320), optimizer and data order."
+  },
+  "signature": [
+    {
+      "metric": "update_finishes_with_finite_loss_and_gradient_norm_within_1260_s",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [],
+  "predicted_sizes": "All GUESSES. The update finishes; exposure calls per own row about 5-8 instead of 54 or more; its seconds are dominated by slot width (the widest rows' exposure calls), not by the number of calls.",
+  "no_effect": "Decided now, relative to the measured reference. Each own row's exposure end is classified from the opening trace (R2): capacity (its slots reached max_slots, checked first), natural stop (the opening rule stopped it), call cap (it used the last exposure call max_calls leaves), no slots (no slot and none opened), sampled level (its level reached its sampled level), or not ended (still advancing when an unfinished run was cut). FINISHES = the update completes inside the hang timeout (trainer exit 0 before the TERM at 1,260 s, a step line for 8089, finite loss and gradient norm) and at most half of the own rows end at capacity or the call cap; report seconds, exposure calls per own row, slots per row, operations, the split by component, count NLL, capacity and call-cap exits and peak memory. FINISHES_AT_CEILING (R2) = the update completes as for FINISHES, but more than half of the own rows end at capacity or the call cap: it finished because of an operational ceiling; this does not unlock the paired training entry as an affordability result, and the overshoot goes to its own entry first. NOT_FINISHED_IN_1260_S = the hang timeout ends the run (exit 124 or 137): the cost is at least 1,260 s, and the warm-up as built does not make mixed training affordable. NOT_MEASURED = the run does not start at step 8088 from that checkpoint (first metrics line next_step 8088; the model.bpk sha256 recorded in convert.log equals 18cd78e8...319f), step 8088 does not run the registered 0.5 mix according to the logged options, no own-trajectory document is in the update, the metrics or phase log show any microbatch_failed, skipped_batch or state_failure record or a second attempt (attempt 2) at step 8088 (R1; the error text and the batch hash are recorded), or the run ends before the timeout without a finished finite update (a crash is not a cost measurement). The update's seconds are reported beside the 157.5 s of one forward-only update on real 8064 (H077 tier 2) as a unit for sizing the next entry, not as a gate. No self-set threshold decides beyond the reference's 1,260 s and the R2 majority.",
+  "reported_not_gates": {
+    "overshoot": "Per own row at its last exposure call: exposure calls, slots at the end, fact-target slots, n_hat, sum P(EMPTY) and how the row ended, from the opening trace.",
+    "capacity": "missing_beyond_capacity, capacity_exits, call_cap_exits and natural stops from the update's denoising report.",
+    "cost": "Per exposure call: rows advancing, widest and total slots, operations and seconds; component-profile totals by component; process seconds.",
+    "d9": "Not applicable: no extraction runs in this entry, so first/last F1 and gold log-probability are not measured here.",
+    "sizing": "Update seconds beside 157.5 s (one forward-only update on real 8064, H077 tier 2) and their ratio, for sizing the next entry; not a gate."
+  },
+  "contract": {
+    "D1": "Unchanged.",
+    "D2": "Unchanged.",
+    "D3": "Unchanged.",
+    "D4": "Unchanged: the forward branch of the mix runs as in production.",
+    "D5": "Unchanged: extraction and own-trajectory exposure use the same rule.",
+    "D6": "Unchanged and in force: own-trajectory exposure is on under the registered 0.5 mix. The starting checkpoint comes from H080's warm-up, approved by the owner as a D6 deviation for those 24 updates only (docs/references/soft_diffusion.md, commit 048199b).",
+    "D7": "Unchanged.",
+    "D8": "Unchanged.",
+    "D9": "Not applicable here (no extraction); required again in any entry that reads quality.",
+    "D10": "Reported: seconds, operations, slots and memory of the update and of every exposure call."
+  },
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "train_probe",
+      "cost_minutes": 25,
+      "cost_basis": "Hang timeout 1,260 s, the reference time in which the same kind of update from unwarmed 8064 did not finish; then 60 s until the kill if the trainer does not stop on TERM (common.sh: timeout -s TERM -k 60); about 1 min to copy the 1.2 GB bundle. At most 22 GPU-minutes plus the copy.",
+      "command": "bash experiments/tools/h081/mixed-update.sh OUT_DIR",
+      "purpose": "Copy H080's warmed bundle into OUT/latest (the source is only read; the resume reads but does not change H080's allocation-recovery journal), write H080's saved options with output = OUT, and run prod_train --stop-at-step 8089 with DRE_COMPONENT_PROFILE=1 under both locks and the 1,260 s hang timeout. One status line per exposure call and the final update line go to OUT/status.txt; opening-trace.jsonl, exposure-calls.jsonl and component-profile.jsonl are extracted from stderr. The decision also reads phases.jsonl and current-batch.json for failures, retries and the batch hash.",
+      "signature": [
+        {
+          "metric": "update_finishes_with_finite_loss_and_gradient_norm_within_1260_s",
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "guardrails": []
+    }
+  ],
+  "operations": {
+    "tooling": "experiments/tools/h081/{mixed-update.sh,decide.mjs} as updated for this entry (H082 tooling commit: failure and retry check, row-end classes and FINISHES_AT_CEILING, the forward-only sizing unit) and experiments/tools/h077/common.sh with the bundle-copy start (621f325); binaries built from fa32c28 or later with no trainer change (the build used for H078 and H080).",
+    "start_state": "Copy of dgx-christos:/home/christos/dre-scratch/experiments/slot-born-opbench/h080/warm/latest (step 8088, model.bpk sha256 18cd78e8c9e272d1607c520b72b42f7054262a5ed06de22a84d80d150829319f), with h080/warm/options.json and only the output changed.",
+    "later": "A paired training comparison of warmed against unwarmed training stays a later entry, allowed only by FINISHES; after FINISHES_AT_CEILING the overshoot gets its own entry first.",
+    "limits": "This registration allows no GPU use by itself; no run before an independent critic approves the entry."
+  },
+  "confounders": [
+    "One update and one microbatch of own-trajectory documents: the cost of a single update, not a training trend; the document draw of step 8088 differs from the reference's step 8064.",
+    "The reference ran from unwarmed 8064 at step 8064; this update runs from warmed weights at step 8088, so its documents, keys and learning-rate step differ from the reference. The comparison is against the reference's measured time, not a paired arm.",
+    "The warmed bundle carries the optimizer and circuit momentum of the 24 warm-up updates; this update steps them.",
+    "Wall time on the shared machine depends on other load; both locks are held during the run."
+  ],
+  "review": {
+    "status": "approved",
+    "notes": "Independent critic, H081 review (.agents/H071-critic-review.md): 'Verdict: REVISE (two required changes; the route and the measurement are sound)', listing R1 and R2 as the required changes; this entry applies exactly those two and the reporting the review asked for (update seconds beside the forward-only 157.5 s as sizing), and nothing else. No run had happened for this entry when it was registered."
+  },
+  "decision": null
+}
