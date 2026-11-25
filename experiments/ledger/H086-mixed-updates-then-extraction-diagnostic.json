@@ -1,7 +1,12 @@
 {
   "id": "H086-mixed-updates-then-extraction-diagnostic",
   "created": "2026-11-25T16:21:07Z",
-  "status": "registered",
+  "status": "withdrawn",
+  "withdrawal": {
+    "reason": "Withdrawn before any run. The critic's H086 review returned 'REVISE (three required changes; the run plan and its checks are sound)'; R1-R3 are registered as H087-mixed-updates-extraction-diagnostic-revised (commit 5a617cf3af37a08b3dcd102568b077fb2609ff2c). No part of this entry may run.",
+    "superseded_by": "H087-mixed-updates-extraction-diagnostic-revised",
+    "run": false
+  },
   "pipeline": "dedicated",
   "follows": {
     "entry": "H085-warmed-checkpoint-validation-count-law",
@@ -94,5 +99,10 @@
     "status": "pending",
     "notes": "Registration only. Awaiting an independent falsification-critic review before any run. No run has happened for this entry."
   },
-  "decision": null
+  "decision": {
+    "verdict": "WITHDRAWN_BEFORE_RUN",
+    "at": "2026-11-25",
+    "reason": "Superseded by H087 after the critic's review; nothing was run for this entry.",
+    "probe_run": false
+  }
 }
