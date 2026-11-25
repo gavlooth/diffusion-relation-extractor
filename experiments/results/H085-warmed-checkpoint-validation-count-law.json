@@ -1,0 +1,27 @@
+[
+  {
+    "id": "H085-warmed-checkpoint-validation-count-law",
+    "status": "COST_TOO_HIGH",
+    "reason": "first_batch_over_1500_s",
+    "projection": null,
+    "exit": 143,
+    "seconds": 1505.836908066,
+    "consequence": "re-register on a smaller cohort or setting",
+    "entry_commit": "538daddedfd747b034c7c3adfeef8a4a6471b342",
+    "decided_at": "2026-11-25T15:55:58.481Z",
+    "run": {
+      "host": "dgx-christos",
+      "run_dir": "/home/christos/dre-scratch/experiments/slot-born-opbench/h085",
+      "evaluator": "/home/christos/dre-scratch/experiments/slot-born-opbench/bin-h083-fea0208/eval_modes (sha256 05f8df367eaac8a4020b1e8eb7107bf727396ebc05a3e30274c0a56f831fb1e4, commit fea020826d0b18c146847952277209e228db02df)",
+      "command": "cd slot-born-opbench/src && timeout 16000 bash experiments/tools/h083/run.sh $R5/h085",
+      "tools": "experiments/tools/h083/{run.sh,rule.sh,report.mjs} at 661b0e4, synced into slot-born-opbench/src (sha256 identical)",
+      "copied_to": "/tmp/h085-run"
+    },
+    "raw_input_sha256": {
+      "status.txt": "fe309556997159beebf52d64f290d4a651aa92bfec4e5c21249c7e0f459164a8",
+      "run.json": "87d583e439d2a9a995296498efc2357c09227682a62281626d2b48e7f7aa6eb7",
+      "eval.err": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "eval.out": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  }
+]
