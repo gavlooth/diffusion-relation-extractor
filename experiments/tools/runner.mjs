@@ -9,7 +9,13 @@ import { createReadStream } from 'node:fs';
 import { reportIdentity } from './decide.mjs';
 import { guardResumeErrors, parseTrainingJSON, requireNoProbeRecovery, snapshotErrors, trainProbeSegments, verifiedProbeBundle, verifiedProbeContinuation } from './probe-resume.mjs';
 
-export const ROOT = '/home/christos/dre-scratch/experiments';
+// DRE_EXPERIMENTS_ROOT moves the batch root for CPU-only (dedicated offline) batches run off the training host.
+export const ROOT = process.env.DRE_EXPERIMENTS_ROOT || '/home/christos/dre-scratch/experiments';
+// A dedicated offline test runs its registered command on the CPU; its stdout is the decision JSON.
+export function dedicatedCommand(entryPath, index, directory, command) {
+  return command.trim().split(/\s+/).map(word => word === 'bun' ? process.execPath : word === 'ENTRY' ? entryPath
+    : word === 'TEST' ? String(index) : word === 'REPORTS_DIR' ? join(directory, 'reports') : word);
+}
 export const SERVICE = 'dre-shared-scorer-20261101.service';
 export const TRAINING_RESUME = '/home/christos/dre-scratch/triplet-runs/dataset-labels-20261103/run-1823b/latest/resume.json';
 export const GPU_ENV = Object.freeze({
@@ -180,11 +186,15 @@ export function buildPlan(batch, entries, { cache = new Map(), history = [], reg
     seen.add(key);
     const test = entry.tests[spec.test];
     if (![1, 2, 3, 4].includes(test.tier) || !nonnegative(test.cost_minutes)) fail(`${key}: invalid tier or cost_minutes`);
-    validateAction(test.control); validateAction(test.treatment);
-    if (test.control.kind === 'train_probe' && test.treatment.kind === 'train_probe' && test.control.bundle !== test.treatment.bundle) fail(`${key}: paired probes must start from the same checkpoint`);
+    const dedicated = entry.pipeline === 'dedicated';
+    if (dedicated && test.kind !== 'offline') fail(`${key}: the runner executes dedicated tests of kind offline only`);
+    if (!dedicated) {
+      validateAction(test.control); validateAction(test.treatment);
+      if (test.control.kind === 'train_probe' && test.treatment.kind === 'train_probe' && test.control.bundle !== test.treatment.bundle) fail(`${key}: paired probes must start from the same checkpoint`);
+    }
     return { entry: spec.entry, id: entry.id, index: spec.test, tier: test.tier, cost_minutes: test.cost_minutes,
       directory: join(root, entry.id, `test-${spec.test}`), test, prerequisites: prerequisiteTests(entry, spec.test),
-      runs_regardless_of: test.runs_regardless_of ?? [],
+      runs_regardless_of: test.runs_regardless_of ?? [], dedicated,
       report_identities: test.report_identities, ...registrations.get(spec.entry) };
   }).sort((a, b) => a.tier - b.tier || a.cost_minutes - b.cost_minutes);
   // Keep selected prerequisites and explicitly ignored earlier verdicts in registration order.
@@ -196,10 +206,17 @@ export function buildPlan(batch, entries, { cache = new Map(), history = [], reg
   }
   const available = new Map(cache);
   // A cache source about to be overwritten by a different action is not reusable.
-  const destinations = new Map(tests.flatMap(test => ['control', 'treatment'].map(arm =>
+  const destinations = new Map(tests.filter(test => !test.dedicated).flatMap(test => ['control', 'treatment'].map(arm =>
     [join(test.directory, arm, 'report.json'), actionHash(test.test[arm])])));
   for (const [hash, report] of available) if (destinations.has(report) && destinations.get(report) !== hash) available.delete(hash);
   for (const selected of tests) {
+    if (selected.dedicated) {
+      selected.arms = [];
+      selected.decision = join(selected.directory, 'decision.json');
+      selected.decisionCommand = dedicatedCommand(selected.entry, selected.index, selected.directory, selected.test.command);
+      delete selected.test;
+      continue;
+    }
     const [control, treatment] = [selected.test.control, selected.test.treatment];
     if (control.kind === 'train_probe' && treatment.kind === 'train_probe' && treatment.paired_resume) {
       if (control.paired_resume || control.guard_resumes || treatment.guard_resumes
@@ -642,6 +659,7 @@ export async function assertFreshPair(test) {
 
 async function decideTest(test, context) {
   if (test.fresh_pair) await assertFreshPair(test);
+  await mkdir(test.directory, { recursive: true });
   await context.command(test.decisionCommand, { directory: test.directory, name: 'decide' });
   const output = join(test.directory, 'decide.stdout.log');
   const decision = await readJSON(output);
