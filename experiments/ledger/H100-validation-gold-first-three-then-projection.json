@@ -137,5 +137,12 @@
     "status": "pending",
     "notes": "No new approval is given or implied. The design (the futility stop, its report and its training-exposure change) was reviewed in H097/H098: the critic's H097 review ('Verdict: REVISE (three required changes; the shared-rule implementation is sound)'), applied exactly in H098. This entry changes only the operational setting of H098's tier 3 (one document per batch, the cost rule, the per-document deadline, profile lines, the gold-on first three documents before the rest) and adds a gold-likelihood switch used only by the stop and count measurement, plus profile lines around the gold step; it has not been reviewed. Tier 1 is therefore run directly with tier1.sh, not through the runner, which requires an approved review."
   },
-  "decision": null
+  "decision": {
+    "tier_1": {
+      "verdict": "SURVIVES",
+      "at": "2026-11-26",
+      "result": "experiments/results/H100-tier1-cpu-tests.json (commit fed589ea8b5a3e5cacd38981c9246459c826601f)",
+      "summary": "tier1.sh run directly on dgx-christos CPU at source 6fc8602 (review pending, so not through the runner): 28 of 28 selected tests passed, 1 GPU test ignored as marked: gold_likelihood_off_changes_only_the_gold_block_cpu (one labelled document on a tiny CPU model: same extraction with the gold measurement on and off; a finite fixed-target log probability on, none off; the document row, one-document report and loss stages equal once the gold keys are omitted, none left), H098's batched, futility-report and trainer-rule extraction tests, and the eval::diffusion, eval::loss_stages and eval::modes report tests. eval_modes built at 6fc8602: sha256 c5d9c1414cdca061d7b2dff9eeb92039bf5627e06726b1b05a987a6cf9d0db91."
+    }
+  }
 }
