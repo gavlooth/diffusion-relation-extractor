@@ -1,7 +1,7 @@
 {
   "id": "H100-validation-gold-first-three-then-projection",
   "created": "2026-11-26T01:33:25Z",
-  "status": "registered",
+  "status": "killed",
   "pipeline": "dedicated",
   "decision_rule": {
     "command": "bun experiments/tools/h100/project.mjs FIRST3_DIR; bun experiments/tools/h100/report.mjs ENTRY FIRST3_DIR [--rest REST_DIR | --count COUNT_DIR]",
@@ -151,6 +151,14 @@
       "summary": "run.sh first3 on dgx-christos: 1,104.1 s, exit 0, every run check passed. Documents Tartu, Carey Business School, Ocean Waves (film): all three end by FutilityStop at 15, 5 and 6 calls (80, 40, 42 slots). First call [0 right, 4 wrong, 87 missed], last [1, 1, 86]; F1 0 -> 0.0225 (last minus first +0.0225 [0, 0.0625]); fixed-target gold log-probability -6.289 -> -6.348 (-0.059 [-0.120, -0.017]); re-matched -6.289 -> -8.368 (-2.079 [-3.942, -1.429]). Gold step: 840.7 s (Tartu, 30 labelled facts, 2,064 score evaluations, 160 reveal queries), 60.3 s and 62.9 s (33 and 24 facts); 1.8-28.0 s per labelled fact; 15 host reads per document. Per-document seconds 946, 68, 71; setup 19.1 s.",
       "projection": "project.mjs: mean 361.7 s per document, 20-document projection with gold on 7,252 s = 120.9 GPU-minutes <= 9,000 s, branch rest_gold_on: the remaining 17 run with gold on, LIMIT 9,251 s (1.5 x 6,167 s), HANG 1,892 s (2 x 946 s).",
       "finding": "The best-pass readout is not measured: eval_modes keeps readouts of the first and terminal calls only, so H098's best_terminal falls back to the first call (best decision steps 13, 3, 4)."
+    },
+    "tier_3": {
+      "verdict": "COST_TOO_HIGH",
+      "at": "2026-11-26",
+      "result": "experiments/results/H100-tier3-rest-gold-on.json (commit 622a564cf0cf2cd04b9629cb156e5bac378193e3)",
+      "summary": "run.sh rest 9251 1892: after three of the 17 documents (Wayne Gretzky Drive 1,248 s, Siberia Governorate 66 s, Clear and Present Danger (film) 512 s; 1,826 s of mode time) the projection was 10,362 s against LIMIT 9,251 s; stopped at 1,840.8 s (exit 143). Gold step: 1,156.2 s (57 labelled facts, 1,540 score evaluations, 295 reveal queries), 60.3 s (44), 468.9 s (41). No 20-document D9 report exists; the D9 report covers the first three documents (tier 2), 3 of 20, by cost.",
+      "reading": "The gold step dominates: 60-1,156 s per document against 7-106 s of extraction, longest where the decoder ends with many slots (Tartu 80, Wayne Gretzky Drive 15 calls). Six measured documents average 485 s; 20 documents with gold on would take about 162 GPU-minutes. The registered stop and count measurement was the branch for a first-three projection above 150 minutes, not for this stop, so it was not run under this entry.",
+      "speed_defect": "Recorded to fix next: finish_document's gold measurement ignores deadlines, was unprofiled until this entry, and runs full-chain-circuit evaluations per labelled fact at three calls (first, terminal, growth-free): 464-2,064 score evaluations and 60-295 reveal queries per document, 1.4-28.0 s per labelled fact; host reads are 15 per document (0.01-0.04 s), so the cost is device work, not transfers."
     }
   }
 }
