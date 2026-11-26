@@ -416,7 +416,8 @@ fn single_operation_timings_gpu(){
     for q in [1,8,32,128] {for d in [1,4,52] {
         if started.elapsed().as_secs()>480 {break;}
         let call=Toy::random(7,q,states,groups,relations,width,true).call_repeated(&device,d);
-        let s2=states*states;
+        // Elements of one row's gated partial product `[G,S]` (`chain_gated`).
+        let s2=groups*states;
         let condition=vec![ChainEvidence::hidden(q);d];
         // a. one gated transfer of D rows.
         let gates=call.gates.clone().slice([0..d,0..1]).reshape([d,groups,groups]);

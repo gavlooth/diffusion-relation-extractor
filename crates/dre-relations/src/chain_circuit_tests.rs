@@ -138,34 +138,51 @@ fn state_split_preserves_the_local_empty_law(){
     close(host(toy.call(&device()).log_evidence(&[hidden.clone()]))[0],host(split.call(&device()).log_evidence(&[hidden]))[0]);
 }
 
-#[test]
-fn gated_transfer_and_its_derivatives_match_the_dense_gate() {
-    let plain = device();
-    let x0 = float((0..16).map(|i| (i as f32 - 7.0) / 9.0).collect(), [2, 2, 4], &plain);
-    let w0 = float((0..16).map(|i| (i as f32 + 1.0) / 17.0).collect(), [4, 4], &plain);
-    let e0 = float(vec![0.8, 1.2, 0.7, 1.1, 1.3, 0.6, 1.4, 0.9], [2, 2, 2], &plain);
+/// The group-wise product, its transpose, the gate derivative and the W flows against the dense
+/// matrix W ⊙ (E_d ⊗ 1) `[D,S,S]` (formed here only), for every group width of S = 8.
+fn group_wise_gated_product_equals_dense(plain: &Device) {
+    let (documents, rows, states) = (3, 2, 8);
+    let values = |n: usize, seed: f32| (0..n).map(|i| ((i as f32 + seed) * 0.731).sin()).collect::<Vec<_>>();
+    let x0 = float(values(documents * rows * states, 0.3), [documents, rows, states], plain);
+    let w0 = float(values(states * states, 1.7).into_iter().map(|v| v.abs() + 0.05).collect(), [states, states], plain);
     let dense = |w: Tensor<2>, e: Tensor<3>| {
-        let [d, groups, _] = e.dims(); let states = w.dims()[0]; let width = states / groups;
+        let [d, groups, _] = e.dims(); let width = states / groups;
         (w.reshape([1, groups, width, groups, width]).expand([d, groups, width, groups, width])
             * e.reshape([d, groups, 1, groups, 1]).expand([d, groups, width, groups, width])).reshape([d, states, states])
     };
-    let close = |a: Vec<f64>, b: Vec<f64>| {
-        assert_eq!(a.len(), b.len());
-        for (a, b) in a.into_iter().zip(b) { assert!((a - b).abs() < 1e-5, "{a} vs {b}"); }
+    let close = |what: &str, a: Vec<f64>, b: Vec<f64>| {
+        assert_eq!(a.len(), b.len(), "{what}");
+        for (index, (a, b)) in a.into_iter().zip(b).enumerate() { assert!((a - b).abs() <= 1e-5 * b.abs().max(1.0), "{what}[{index}]: {a} vs {b}"); }
     };
-    let matrix = dense(w0.clone(), e0.clone());
-    close(host(crate::chain_gated::gated_product(x0.clone(), w0.clone(), e0.clone(), false)), host(x0.clone().matmul(matrix.clone())));
-    close(host(crate::chain_gated::gated_product(x0.clone(), w0.clone(), e0.clone(), true)),
-        host(x0.clone().matmul(matrix.clone().swap_dims(1, 2))));
-    // Loss Σ y², y = x (W ⊙ E): δ = 2y.
-    let w = w0.clone().autodiff().require_grad();
-    let e = e0.clone().autodiff().require_grad();
-    let y = x0.clone().autodiff().matmul(dense(w.clone(), e.clone()));
-    let grads = (y.clone() * y.clone()).sum().backward();
-    let products = x0.clone().swap_dims(1, 2).matmul(y.inner() * 2.0);
-    let (gates, transition) = crate::chain_gated::gated_derivatives(products, w0, e0, true);
-    close(host(gates), host(e.grad(&grads).unwrap()));
-    close(host(transition.unwrap().sum_dim(0).reshape([4, 4])), host(w.grad(&grads).unwrap()));
+    for groups in [1, 2, 4, 8] {
+        let e0 = float(values(documents * groups * groups, 2.9).into_iter().map(|v| v.abs() + 0.5).collect(), [documents, groups, groups], plain);
+        let matrix = dense(w0.clone(), e0.clone());
+        close(&format!("forward G={groups}"), host(crate::chain_gated::gated_product(x0.clone(), w0.clone(), e0.clone(), false)),
+            host(x0.clone().matmul(matrix.clone())));
+        close(&format!("transposed G={groups}"), host(crate::chain_gated::gated_product(x0.clone(), w0.clone(), e0.clone(), true)),
+            host(x0.clone().matmul(matrix.clone().swap_dims(1, 2))));
+        // Loss Σ y², y = x (W ⊙ E): β = 2y.
+        let w = w0.clone().autodiff().require_grad();
+        let e = e0.clone().autodiff().require_grad();
+        let y = x0.clone().autodiff().matmul(dense(w.clone(), e.clone()));
+        let grads = (y.clone() * y.clone()).sum().backward();
+        let beta = y.inner() * 2.0;
+        close(&format!("gate derivative G={groups}"), host(crate::chain_gated::gated_gate_derivative(x0.clone(), beta.clone(), w0.clone(), groups)),
+            host(e.grad(&grads).unwrap()));
+        let products = x0.clone().swap_dims(1, 2).matmul(beta);
+        close(&format!("W flows G={groups}"), host(crate::chain_gated::gated_flows(products, e0).sum_dim(0).reshape([states, states])),
+            host(w.grad(&grads).unwrap()));
+    }
+}
+
+#[test]
+fn group_wise_gated_product_equals_dense_cpu() { group_wise_gated_product_equals_dense(&device()); }
+
+#[test]
+#[ignore = "CUDA; requires DRE_TEST_GPU=1"]
+fn group_wise_gated_product_equals_dense_gpu() {
+    assert_eq!(std::env::var("DRE_TEST_GPU").as_deref(), Ok("1"));
+    group_wise_gated_product_equals_dense(&dre_core::gpu_device());
 }
 
 

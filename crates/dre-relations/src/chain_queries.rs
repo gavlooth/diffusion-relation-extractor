@@ -5,6 +5,7 @@ use burn::tensor::IndexingUpdateOp;
 use std::cell::OnceCell;
 use crate::chain_circuit::*;
 use crate::chain_kernels::{Boundary, ChainInputs, Forward, Transfer, backward, forward, safe_log, Leaf, SlotProgram};
+use crate::chain_gated::GATED_ELEMENTS;
 use crate::field_state::FieldReference;
 use crate::pointer::PointerEndpoint;
 use crate::plan::{boolean,int};
@@ -38,10 +39,6 @@ struct HostPosterior {
     relation: Vec<f64>,
     aliases: [Vec<f64>;4],
 }
-/// Elements of the gated transitions one pass may build (rows × S²: `chain_gated::gated_product`
-/// forms one S×S matrix per row): 2^26 f32, 256 MiB, far below the 2^32 elements past which a
-/// kernel needs 64-bit addressing (CubeCL 0.11.1 panics in `FastDivmod::register` there).
-const GATED_ELEMENTS:usize=1<<26;
 
 fn host<const D: usize>(tensor: Tensor<D>) -> Vec<f64> {
     dre_core::profile::host_readback("chain_queries", || tensor.into_data().convert::<f32>().try_into_vec::<f32>().expect("f32 host copy"))
@@ -71,7 +68,7 @@ impl ConditionPass {
     /// this pass's prefix and suffix of that slot; per variant, document d's slot s at d·Q + s.
     /// Other slots' replacements never enter a slot's leave-one-out partition, so every variant's
     /// slots are contracted together as rows of one pass (variant- then slot-major), as many per
-    /// pass as keep the pass's gated transitions (rows × S² elements) within `GATED_ELEMENTS`:
+    /// pass as keep the pass's gated partial products (G·rows·S elements) within `GATED_ELEMENTS`:
     /// the plain slots by the plain chain, the program slots as one stacked program. One host read.
     fn replacement_partitions(&self,variants:&[ChainInputs])->Vec<Vec<f64>>{
         use crate::chain_kernels::{add_messages,backward,Layout,renormalise,slot_program,weigh};
@@ -92,7 +89,7 @@ impl ConditionPass {
         let messages=|list:&[(Tensor<2>,Tensor<1>)]|(Tensor::cat(list.iter().map(|m|m.0.clone()).collect(),0),
             Tensor::cat(list.iter().map(|m|m.1.clone()).collect(),0));
         let (entries,after)=(messages(&self.forward.relation_entry),messages(right));
-        let per_pass=(GATED_ELEMENTS/(d*states*states).max(1)).max(1);
+        let per_pass=(GATED_ELEMENTS/(d*groups*states).max(1)).max(1);
         let chunks=plain.chunks(per_pass).map(|chunk|(chunk,false)).chain(programs.chunks(per_pass).map(|chunk|(chunk,true)));
         let masses=chunks.map(|(chunk,program)|{
             let n=chunk.len();
@@ -401,9 +398,9 @@ impl ChainCall {
             let end=messages(&backward(&inputs,&intrinsic,&transfer,&pass,None).empty_beta);
             let held_calls=fields.iter().map(|&field|base.held_field(held,field)).collect::<Vec<_>>();
             let per_row=base.byte_log_probabilities.iter().map(|p|p.dims()[2..].iter().product::<usize>()).sum::<usize>().max(1);
-            // Rows per pass are also capped by their gated transitions (rows × S²); powers of two (the
+            // Rows per pass are also capped by their gated partial products (G·rows·S); powers of two (the
             // last row repeated, its extra results unread), so calls meet few distinct shapes.
-            let largest=(group_elements/per_row).min(GATED_ELEMENTS/(states*states).max(1)).max(1);
+            let largest=(group_elements/per_row).min(GATED_ELEMENTS/(transfer.groups*states).max(1)).max(1);
             for group in rows.chunks(1<<largest.ilog2()) {
                 let count=group.len().next_power_of_two();
                 let padded=group.iter().chain(std::iter::repeat_n(group.last().expect("chunks are nonempty"),count-group.len()))

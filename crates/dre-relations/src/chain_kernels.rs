@@ -778,7 +778,9 @@ struct Sweep<'a> {
     flows: bool,
     classes: [usize; 5],
     slots: usize,
-    /// Current slot: Σ (x/n)ᵀ β over its transfers `[D,S,S]`, and ∂/∂n `[D,S]`.
+    /// Current slot: its gate derivative from the products `[D,G,G]`, Σ (x/n)ᵀ β over its
+    /// transfers `[D,S,S]` (formed only with `flows`, for the per-document W flows), and ∂/∂n `[D,S]`.
+    direct: Option<Tensor<3>>,
     products: Option<Tensor<3>>,
     normaliser: Option<Tensor<2>>,
     /// Current slot's plain leaf derivatives per field `[D,S]`.
@@ -818,10 +820,15 @@ impl Sweep<'_> {
         let moved = gated.backward(b.clone(), layout);
         if layout.rows > 0 {
             let u = layout.pad(x.0.clone() * self.weight(x.1.clone(), s.clone(), owners)) / gated.normaliser.clone();
-            let products = u.clone().swap_dims(1, 2).matmul(layout.pad(b));
+            let b = layout.pad(b);
+            let direct = crate::chain_gated::gated_gate_derivative(u.clone(), b.clone(), self.transfer.weights.clone(), self.transfer.groups);
+            self.direct = Some(match self.direct.take() { Some(sum) => sum + direct, None => direct });
+            if self.flows {
+                let products = u.clone().swap_dims(1, 2).matmul(b);
+                self.products = Some(match self.products.take() { Some(sum) => sum + products, None => products });
+            }
             let [documents, _, states] = u.dims();
             let normaliser = (u * layout.pad(moved.clone())).sum_dim(1).reshape([documents, states]).neg();
-            self.products = Some(match self.products.take() { Some(sum) => sum + products, None => products });
             self.normaliser = Some(match self.normaliser.take() { Some(sum) => sum + normaliser, None => normaliser });
         }
         renormalise_signed(moved, s)
@@ -832,12 +839,10 @@ impl Sweep<'_> {
         let documents = self.documents;
         let groups = self.transfer.groups;
         let mut gate = Tensor::<3>::zeros([documents, groups, groups], device);
+        if let Some(direct) = self.direct.take() { gate = gate + direct; }
         if let Some(products) = self.products.take() {
-            let (direct, transition) = crate::chain_gated::gated_derivatives(products, self.transfer.weights.clone(), gates, self.flows);
-            gate = gate + direct;
-            if let Some(transition) = transition {
-                self.transition = Some(match self.transition.take() { Some(sum) => sum + transition, None => transition });
-            }
+            let transition = crate::chain_gated::gated_flows(products, gates);
+            self.transition = Some(match self.transition.take() { Some(sum) => sum + transition, None => transition });
         }
         if let Some(normaliser) = self.normaliser.take() { gate = gate + self.transfer.normaliser_derivative(normaliser); }
         self.slot_gates.push(gate);
@@ -1005,7 +1010,7 @@ pub(crate) fn backward(inputs: &ChainInputs, intrinsic: &Intrinsic, transfer: &T
     let own = Layout::own(documents);
     let mut empty_beta=Vec::new();
     let mut sweep = differentiate.map(|Differentiate { flows, classes }| Sweep {
-        transfer, log_z: forward.log_evidence.clone(), documents, flows, classes, slots, products: None, normaliser: None,
+        transfer, log_z: forward.log_evidence.clone(), documents, flows, classes, slots, direct: None, products: None, normaliser: None,
         leaves: Default::default(), slot_leaves: Default::default(), slot_gates: Vec::new(), values: Default::default(), complements: Default::default(),endpoint_values:Default::default(),endpoint_complements:Default::default(),
         empty:Vec::new(), transition: None,
     });
