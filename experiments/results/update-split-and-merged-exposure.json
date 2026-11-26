@@ -1,0 +1,234 @@
+{
+ "kind": "update_split_and_merged_exposure",
+ "date": "2026-11-26",
+ "host": "dgx-christos, both locks; outputs under slot-born-opbench/gw (train3: split; train4: merged exposure)",
+ "batch": "copy of H096 final-A, step 8094 (logged 8095), H087 options; 91 documents in 5 microbatches, 44 own",
+ "split": {
+  "source_commits": [
+   "8b30b11",
+   "0b5f3bd"
+  ],
+  "prod_train_sha256": "8a2ef516fdab551f75e2b667d704e888676093f5a2d44faed45179185cf8c29a",
+  "update_seconds": 347.105027846,
+  "update_operations": 8832824,
+  "peak_committed_bytes": 79625163264,
+  "checkpoint_seconds": 5.781274656,
+  "parts": [
+   {
+    "part": "loader, planning, relation inventory",
+    "seconds": 0.03,
+    "operations": 13
+   },
+   {
+    "part": "encoder (5 microbatches)",
+    "seconds": 9.05,
+    "operations": 33615
+   },
+   {
+    "part": "relation encoder (5)",
+    "seconds": 23.72,
+    "operations": 33173
+   },
+   {
+    "part": "rollout setup (banks, source, frames, denoiser prepare)",
+    "seconds": 4.62,
+    "operations": 5838
+   },
+   {
+    "part": "exposure (32 calls)",
+    "seconds": 145.45,
+    "operations": 5019285
+   },
+   {
+    "part": "attached pre-opening pass and count loss",
+    "seconds": 3.49,
+    "operations": 171166
+   },
+   {
+    "part": "attached soft mask, births, frame",
+    "seconds": 0.2,
+    "operations": 4983
+   },
+   {
+    "part": "attached content pass (network)",
+    "seconds": 1.1,
+    "operations": 10154
+   },
+   {
+    "part": "attached targets (placement, content targets)",
+    "seconds": 43.75,
+    "operations": 2366621
+   },
+   {
+    "part": "attached event likelihood (+ per-document W flows)",
+    "seconds": 32.23,
+    "operations": 1012123
+   },
+   {
+    "part": "attached metrics",
+    "seconds": 0.19,
+    "operations": 25
+   },
+   {
+    "part": "loss, linker",
+    "seconds": 2.39,
+    "operations": 9646
+   },
+   {
+    "part": "backward",
+    "seconds": 78.03,
+    "operations": 146571
+   },
+   {
+    "part": "flow extraction",
+    "seconds": 0.26,
+    "operations": 375
+   },
+   {
+    "part": "gradient accumulation",
+    "seconds": 0.13,
+    "operations": 2488
+   },
+   {
+    "part": "clip",
+    "seconds": 0.56,
+    "operations": 4880
+   },
+   {
+    "part": "optimizer",
+    "seconds": 0.51,
+    "operations": 9941
+   }
+  ],
+  "unassigned_seconds": 1.4,
+  "first_use": {
+   "backward_per_microbatch": [
+    28.0,
+    14.9,
+    12.1,
+    11.6,
+    11.5
+   ],
+   "encoder_microbatch_0": 5.5,
+   "relation_encoder_microbatches": [
+    6.88,
+    6.78,
+    3.35,
+    3.35,
+    3.36
+   ]
+  },
+  "warm_reference_train2": {
+   "update_seconds": 292.7,
+   "exposure_seconds": 138.4,
+   "backward_per_microbatch": [
+    10.4,
+    9.9,
+    9.8,
+    8.9,
+    9.6
+   ],
+   "attached_event_likelihood": 31.1
+  }
+ },
+ "merged_exposure": {
+  "source_commit": "58658a4 (reverted in 7b269fa)",
+  "prod_train_sha256": "5bee8073e93fa004f725af7f8c5358436ad51804d1c879cdfd3e44c56a03dffe",
+  "tests": "CPU: dre-relations 93/93, root 33/33 (incl. merged_exposure_equals_each_microbatch_exposed_alone_cpu, batched_objective_equals_each_document_alone_cpu, count reader, resume tests); GPU: dre-relations _gpu/_cuda 11/11, root _gpu/_cuda 2 passed 4 ignored",
+  "exposure_phase_seconds": 412.4,
+  "exposure_phase_operations": 2663770,
+  "exposure_encoders_seconds": [
+   13.3,
+   1.26,
+   1.23,
+   3.17,
+   1.26
+  ],
+  "exposure_relation_encoder_seconds": 25.6,
+  "calls": [
+   {
+    "rows": 44,
+    "rows_advancing": 44,
+    "widest_slots": 1,
+    "seconds": 21.74,
+    "operations": 12697
+   },
+   {
+    "rows": 44,
+    "rows_advancing": 40,
+    "widest_slots": 3,
+    "seconds": 29.33,
+    "operations": 160316
+   },
+   {
+    "rows": 44,
+    "rows_advancing": 37,
+    "widest_slots": 7,
+    "seconds": 31.81,
+    "operations": 264282
+   },
+   {
+    "rows": 44,
+    "rows_advancing": 22,
+    "widest_slots": 15,
+    "seconds": 35.15,
+    "operations": 370774
+   },
+   {
+    "rows": 44,
+    "rows_advancing": 10,
+    "widest_slots": 30,
+    "seconds": 41.12,
+    "operations": 432411
+   },
+   {
+    "rows": 44,
+    "rows_advancing": 3,
+    "widest_slots": 30,
+    "seconds": 36.19,
+    "operations": 365092
+   },
+   {
+    "rows": 44,
+    "rows_advancing": 3,
+    "widest_slots": 30,
+    "seconds": 55.26,
+    "operations": 366218
+   },
+   {
+    "rows": 44,
+    "rows_advancing": 1,
+    "widest_slots": 30,
+    "seconds": 64.66,
+    "operations": 322862
+   },
+   {
+    "rows": 44,
+    "rows_advancing": 1,
+    "widest_slots": 30,
+    "seconds": 48.33,
+    "operations": 324998
+   }
+  ],
+  "process_memory_peak_mib": 75916,
+  "outcome": "microbatch 0's attached pass failed with a device allocation error (triplet_head.rs:385); the trainer started its split-batch replay, which was stopped by hand; no update finished",
+  "replay_process_calls": [
+   {
+    "call": 0,
+    "seconds": 5.7,
+    "operations": 12697
+   },
+   {
+    "call": 1,
+    "seconds": 28.86,
+    "operations": 160316
+   }
+  ]
+ },
+ "before_exposure": {
+  "calls": 32,
+  "seconds_warm": 138.4,
+  "seconds_train3": 145.4,
+  "operations": 5019285
+ }
+}
