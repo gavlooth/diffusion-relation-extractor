@@ -15,7 +15,11 @@ export function parse(text) {
     if (at >= 0) { const record = JSON.parse(line.slice(at + 13)); if (fixtures.has(record.fixture)) throw new Error(`fixture ${record.fixture} printed twice`); fixtures.set(record.fixture, record); }
   }
   const results = [...text.matchAll(/test result: (\w+)\. (\d+) passed; (\d+) failed/g)].map(m => ({ ok: m[1] === 'ok', passed: +m[2], failed: +m[3] }));
-  const tests = [...text.matchAll(/^test (\S+) \.\.\. (\w+)/gm)].map(m => ({ name: m[1], outcome: m[2] }));
+  // With --nocapture a test's printed lines follow its "test NAME ... " prefix on the same line, so only a line
+  // ending in an outcome word names that outcome; the summary line counts every test.
+  const tests = [...text.matchAll(/^test (\S+) \.\.\. (ok|FAILED|ignored)$/gm)].map(m => ({ name: m[1], outcome: m[2] }));
+  const failed = [...text.matchAll(/^\s{4}(\S+)$/gm)].length && /^failures:$/m.test(text);
+  if (failed) results.push({ ok: false, passed: 0, failed: 1 });
   return { fixtures, results, tests };
 }
 

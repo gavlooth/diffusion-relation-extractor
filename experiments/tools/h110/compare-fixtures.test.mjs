@@ -27,3 +27,11 @@ test('a treatment query on another condition, a different draw, a missing line o
   expect(compare(parse(log([])), p).pass).toBe(false);
   expect(compare(parse(line('w', 'Treatment', []) + '\ntest result: FAILED. 0 passed; 1 failed;'), p).pass).toBe(false);
 });
+
+test('a fixture line printed after the test name is not an outcome; a failures list is', () => {
+  const interleaved = text => [`test reverse::order_tests::a ... ${text}`, 'ok', 'test result: ok. 1 passed; 0 failed; 0 ignored'].join('\n');
+  const t = parse(interleaved(line('w', 'Treatment', []))), p = parse(interleaved(line('w', 'Parent', [[0, 0]])));
+  expect(compare(t, p).pass).toBe(true);
+  const failing = parse([line('w', 'Treatment', []), 'failures:', '    reverse::order_tests::a', 'test result: ok. 1 passed; 0 failed;'].join('\n'));
+  expect(compare(failing, p).pass).toBe(false);
+});
