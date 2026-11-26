@@ -205,11 +205,15 @@
       "06:02:54 UTC: tooling commit e00fb1e3 (provenance, lock record, GPU minutes, budget line).",
       "06:15 UTC: tier 1 first run SURVIVES (result a7bf5e9a; source 3482c2c6); 06:15:16 UTC tier 1 and the approval recorded (e949c4f8).",
       "06:14:57-06:22:04 UTC: tier 2 (both locks held), MEASURED.",
-      "06:22:12 UTC: tier 1 rerun started without runner.lock; stopped at 06:26 UTC under the machine-sharing rule (a multi-core CPU test holds runner.lock; builds -j 6) after it had raised the host load; tier1.sh changed to hold runner.lock and use -j 6 (fea2c13d); rerun restarted 06:27:15 UTC through the runner, queued on runner.lock."
+      "06:22:12 UTC: tier 1 rerun started without runner.lock; stopped at 06:26 UTC under the machine-sharing rule (a multi-core CPU test holds runner.lock; builds -j 6) after it had raised the host load; tier1.sh changed to hold runner.lock and use -j 6 (fea2c13d); rerun restarted 06:27:15 UTC through the runner, queued on runner.lock.",
+      "06:37 UTC: tier 1 rerun SURVIVES, identical to the first run."
     ],
     "tier_1_rerun": {
-      "status": "pending",
-      "note": "Required so that a tier-1 run exists after the critic's approval; if it disagrees with the first run, tier 2's result is not admissible."
+      "verdict": "SURVIVES",
+      "agrees_with_first_run": true,
+      "at": "2026-11-26",
+      "result": "experiments/results/H105-tier1-rerun-gold-step-equality.json",
+      "summary": "Through the runner (DRE_EXPERIMENTS_ROOT=/tmp/dre-runner-h105-rerun), tier1.sh at source fea2c13d holding runner.lock (runner.lock held from 2026-11-26T07:29:39+01:00), -j 6; started 06:27:15 UTC, decided 06:37 UTC, after the critic's approval of H105 and after tier 2. Identical to the first run: the same gold_equality line (12 targets, 1 moved, 8 reveals, 2 growth-free calls, largest gap 1.9967535e-6) and the same eight GPU first-call rows (largest relative gap 1.945e-7). Tier 2's result is admissible."
     }
   },
   "supersedes": "H104-validation-twenty-documents-gold-on-after-gold-speed-up"
