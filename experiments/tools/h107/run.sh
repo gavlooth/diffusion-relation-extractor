@@ -2,7 +2,8 @@
 # H107 tests[2] runner (dgx-christos): one arm over one set of singleton shards, in shard order, under both locks
 # and the rolling wall budget. Pins come from PINS (experiments/tools/h107/pins.json for the registered run):
 # binaries with their sha256 and source commits, bundles with their model and config sha256, the shard list and
-# its sha256, the deadline map, the trusted inventory, the lock files, the budget file and its 24-hour cap.
+# its sha256, the deadline map, the trusted inventory, the lock files, the budget file and its 24-hour cap, and the
+# environment file sourced before the locks (PATH and the CUDA library path, each pinned by sha256).
 #   ARM control         control binary, final-A (seed 20261015); on the decision set it saves terminal frames
 #                       (DRE_TERMINAL_FRAMES) for the presence reading
 #       control_seed4   control binary, the derived seed-4 bundle (sensitivity only); decision set only
@@ -40,6 +41,7 @@ DEADLINES=$(pin .deadlines.path) DEADLINES_SHA256=$(pin .deadlines.sha256)
 INVENTORY=$(pin .trusted_inventory.path) INVENTORY_SHA256=$(pin .trusted_inventory.sha256)
 RUNNER_LOCK=$(pin .locks.runner) GPU_LOCK=$(pin .locks.gpu) BUDGET=$(pin .budget.file) CAP=$(pin .budget.minutes)
 RESERVE=$(pin .budget.shard_reserve_minutes) WRAPPER=$(pin .wrapper_seconds) ENTRY_ID=$(pin .entry)
+ENV_FILE=$(pin .environment_file.path) ENV_FILE_SHA256=$(pin .environment_file.sha256)
 OUT=$ROOT/$ARM-$SET
 mkdir -p "$OUT"
 status() { echo "$(date -Is) $*" >> "$OUT/status.txt"; }
@@ -73,6 +75,8 @@ for line in filter(str.strip, lines):
 print(total)
 PY
 }
+[ "$(sha "$ENV_FILE")" = "$ENV_FILE_SHA256" ] || { status "environment file differs from its pin; not run"; exit 3; }
+source "$ENV_FILE"
 status "waiting for both locks as pid $$ $(whoami)@$(hostname): arm $ARM set $SET, ${#SHARDS[@]} shards"
 exec 9<>"$RUNNER_LOCK"; flock -x 9
 exec 8<>"$GPU_LOCK"; flock -x 8
