@@ -1,7 +1,7 @@
 {
   "id": "H101-validation-remaining-seventeen-gold-on-chunks",
   "created": "2026-11-26T02:29:31Z",
-  "status": "registered",
+  "status": "withdrawn",
   "pipeline": "dedicated",
   "decision_rule": {
     "command": "bun experiments/tools/h101/report.mjs ENTRY H100_FIRST3_DIR OUT_DIR",
@@ -91,5 +91,15 @@
     "status": "pending",
     "notes": "Mechanism and report reviewed in H097/H098/H100 (the critic's H097 review, applied exactly in H098; H100's report and gold switch tested in its tier 1); only the size changed, from measured cost. No new review is given or implied; the runner, which requires an approved review, is not used."
   },
-  "decision": null
+  "decision": {
+    "verdict": "WITHDRAWN_BEFORE_RUN",
+    "at": "2026-11-26",
+    "reason": "Owner decision after reading H100's first-three D9 report, before any H101 run: do not spend 2.3 GPU-hours on the other 17 documents. The three documents already answer the question that run would answer: 1 right of 87 trusted facts, readout sizes 3, 0 and 0 against 30, 33 and 24; more documents would only tighten an estimate near zero. The next work is a diagnostic of where facts are lost between slots and the readout.",
+    "probe_run": false
+  },
+  "withdrawal": {
+    "reason": "Owner decision after reading H100's first-three D9 report, before any H101 run: do not spend 2.3 GPU-hours on the other 17 documents. The three documents already answer the question that run would answer: 1 right of 87 trusted facts, readout sizes 3, 0 and 0 against 30, 33 and 24; more documents would only tighten an estimate near zero. The next work is a diagnostic of where facts are lost between slots and the readout.",
+    "superseded_by": null,
+    "run": false
+  }
 }
