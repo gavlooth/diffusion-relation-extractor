@@ -35,3 +35,16 @@ Set by the owner on 2026-11-20.
 - Report gold likelihood, fact counts and first- versus last-call quality as evidence, not an automatic declaration of stability.
 - Placeholders to be set from a trained checkpoint by their stated rule, not by hand: the dependence threshold (0.05), calls per block (8), trajectories per document (4).
 - Owed: the exact form of the partial-label alignment draw that cannot drop a labelled fact (such batches are skipped and counted meanwhile). Slot count (256) and span width (28) are measured in `docs/faithful_head_plan.md` and left for the owner.
+
+# Working autonomously and experiment size
+
+Set by the owner on 2026-11-26.
+
+- Work autonomously: design, test, decide and proceed without asking. Ask the owner only before weakening a listed property (D1–D10), before starting training, and before deleting untracked files or anything a commit cannot undo. Report results and decisions; do not ask permission for a step a commit can undo.
+- No experiment may take more than 20 minutes to run and read. No multi-hour runs. If a question cannot be answered inside 20 minutes, shrink the test (fewer documents, saved outputs, an offline replay) or do not run it. Training is the only exception and needs the owner's go.
+- Cheapest evidence first: saved outputs and offline replays before any new run; a look of a few minutes on a few documents before any tooling or review is built around an idea.
+- Reviews are sized to the test: one critic pass that returns exact changes. No further review rounds unless the mechanism changes.
+- Correctness before speed. Do not optimise speed while the model's output is wrong. Raise speed only when something is pathologically slow.
+- No hand-set numbers. Every threshold, count, rate and strength is derived from a quantity the method already computes, learned (an MLP is allowed and is sized generously), or taken from a source paper with its citation. A placeholder constant is a defect to remove, not a value to tune.
+- The model stays a diffusion: a forward corruption of clean fields, a matching reverse process, and an exact normalised circuit joint as the denoiser's output (see "Diffusion contract" and "Faithful first").
+- When a cheap test fails an idea, record it in the ledger and the session report so it is not retried.
