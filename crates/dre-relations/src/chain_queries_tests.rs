@@ -430,15 +430,17 @@ fn alias_cases()->Vec<(&'static str,Vec<ChainEvidence>,Vec<ChainEvidence>)> {
     out
 }
 
-/// Every quantity alias-set leaves reach, labelled, under the path `ALIAS_PROGRAMS` selects:
-/// the event NLL and log Z with every input's gradient, the own posterior (log Z, relation and
-/// alias laws), the held relation laws, scores and dependence; and `seeds` draws.
-fn alias_quantities(device:&Device,condition:&[ChainEvidence],target:&[ChainEvidence],seeds:u64)->(Vec<(String,Vec<f32>)>,Vec<ChainSample>) {
+/// Every quantity alias-set leaves reach, labelled, under the path `ALIAS_PROGRAMS` selects, at
+/// decoding temperature `temperature` (below 1 the relation leaf is split: EMPTY against a fact at
+/// temperature 1): the event NLL and log Z with every input's gradient, the own posterior (log Z,
+/// relation and alias laws), the held relation laws, scores and dependence; and `seeds` draws.
+fn alias_quantities(device:&Device,condition:&[ChainEvidence],target:&[ChainEvidence],temperature:f32,seeds:u64)->(Vec<(String,Vec<f32>)>,Vec<ChainSample>) {
     fn grad<const D:usize>(tensor:&Tensor<D>,grads:&burn::tensor::Gradients)->Vec<f32> {
         tensor.grad(grads).map(values).unwrap_or_else(||vec![0.0;tensor.dims().iter().product()])
     }
     let mut out:Vec<(String,Vec<f32>)>=Vec::new();
     let mut call=with_bytes(documents(&[3,2,3],3,4,3,&device.clone().autodiff()),3);
+    call.temperature=temperature;
     call.potentials=call.potentials.map(|t|t.require_grad());
     call.tables=call.tables.map(|t|t.require_grad());
     call.gates=call.gates.require_grad();
@@ -494,8 +496,9 @@ fn alias_quantities(device:&Device,condition:&[ChainEvidence],target:&[ChainEvid
 }
 
 /// Alias sets in plain slots, read through their exact leaves, equal the slot programs they took
-/// before (`ALIAS_PROGRAMS`) at 1e-5: values, gradients, posteriors, held laws, scores and
-/// dependence; the same seeds give the same draws, and every draw stays inside its alias sets.
+/// before (`ALIAS_PROGRAMS`) at 1e-5, at temperature 1 and at the decoding temperature 0.1: values,
+/// gradients, posteriors, held laws, scores and dependence; the same seeds give the same draws, and
+/// every draw stays inside its alias sets.
 fn alias_leaves_equal_alias_programs(device:&Device) {
     fn under<T>(old:bool,run:impl FnOnce()->T)->T {
         use crate::chain_partial::ALIAS_PROGRAMS;
@@ -508,18 +511,21 @@ fn alias_leaves_equal_alias_programs(device:&Device) {
         });
         let (now,before)=(programs(false),programs(true));
         assert!(now<before,"{name}: alias sets leave the program path ({now} program slots against {before})");
-        let quantities=|old:bool|under(old,||alias_quantities(device,&condition,&target,64));
-        let ((now,now_draws),(before,before_draws))=(quantities(false),quantities(true));
-        assert_eq!(now.len(),before.len(),"{name}: the same quantities");
-        for ((label,actual),(_,expected)) in now.iter().zip(&before) {near(actual,expected,&format!("{name}: {label}"));}
-        assert_eq!(now_draws,before_draws,"{name}: the same seeds draw the same");
-        for draw in &now_draws {for (d,document) in draw.documents.iter().enumerate() {for (s,endpoints) in document.endpoints.iter().enumerate() {
-            for f in 1..CHAIN_FIELDS {
-                if let FieldEvidence::EndpointValues(points)=&condition[d].fields[s][f] {
-                    assert!(points.contains(&endpoints[f-1]),"{name}: draw ({d},{s}) field {f} at {:?} outside its alias set",endpoints[f-1]);
+        for temperature in [1.0f32,0.1] {
+            let name=format!("{name} at temperature {temperature}");
+            let quantities=|old:bool|under(old,||alias_quantities(device,&condition,&target,temperature,64));
+            let ((now,now_draws),(before,before_draws))=(quantities(false),quantities(true));
+            assert_eq!(now.len(),before.len(),"{name}: the same quantities");
+            for ((label,actual),(_,expected)) in now.iter().zip(&before) {near(actual,expected,&format!("{name}: {label}"));}
+            assert_eq!(now_draws,before_draws,"{name}: the same seeds draw the same");
+            for draw in &now_draws {for (d,document) in draw.documents.iter().enumerate() {for (s,endpoints) in document.endpoints.iter().enumerate() {
+                for f in 1..CHAIN_FIELDS {
+                    if let FieldEvidence::EndpointValues(points)=&condition[d].fields[s][f] {
+                        assert!(points.contains(&endpoints[f-1]),"{name}: draw ({d},{s}) field {f} at {:?} outside its alias set",endpoints[f-1]);
+                    }
                 }
-            }
-        }}}
+            }}}
+        }
     }
 }
 

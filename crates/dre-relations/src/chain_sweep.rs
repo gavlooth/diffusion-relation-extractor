@@ -382,11 +382,12 @@ mod tests {
             .fold(0.0f32, |worst, value| if value.is_nan() { f32::INFINITY } else { worst.max(value) })
     }
 
-    /// The stepped sweep against `forward` on `D` copies of a random toy chain of `Q` slots, every
-    /// third document with half the slots (the rest padded): log Z and every kept message with its
+    /// The stepped sweep against `forward` on `D` copies of a random toy chain of `Q` slots at the
+    /// decoding temperature 0.1 (the leaves carry the split relation normalisers), every third
+    /// document with half the slots (the rest padded): log Z and every kept message with its
     /// scale. Returns the worst difference.
     fn equality(device: &Device, documents: usize, slots: usize, states: usize, groups: usize) -> f32 {
-        let mut call = Toy::random(11 + slots as u64, slots, states, groups, 5, 6, true).call_repeated(device, documents);
+        let mut call = Toy::random(11 + slots as u64, slots, states, groups, 5, 6, true).at_temperature(0.1).call_repeated(device, documents);
         call.counts = (0..documents).map(|d| if d % 3 == 2 { slots.div_ceil(2) } else { slots }).collect();
         call.documents = call.counts.iter().enumerate().map(|(row, &count)| ChainDocument { row, source_document: 0, slots: (0..count).collect() }).collect();
         let condition = call.counts.iter().map(|&count| ChainEvidence::hidden(count)).collect::<Vec<_>>();
