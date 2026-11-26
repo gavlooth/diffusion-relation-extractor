@@ -10,7 +10,7 @@
 #   3. The reset bundle: count_fit reset on final-A (pinned in experiments/tools/h107/pins.json, its sha256 checked
 #      first) into OUT/reset-bundle with the look's sampling seed; count_fit checks every tensor outside the count
 #      network byte-identical and the residual exactly zero on a batch of inputs, and prints the copy's sha256.
-#   4. OUT/summary.json: every test outcome, the three H112_* lines, the reset report; pass = all of them.
+#   4. OUT/summary.json by summary.mjs: every test outcome, the three H112_* lines, the reset report; pass = all of them.
 # usage: bash checks.sh ENV SRC COMMIT OUT   (ENV: PATH and CARGO_TARGET_DIR; SRC: a clean git checkout holding
 #   COMMIT, not the checkout this script runs from; OUT fresh)
 set -euo pipefail
@@ -50,27 +50,7 @@ if [ "$brc" = 0 ] && [ "$(left)" -gt 0 ]; then
     > "$OUT/reset.json" 2> "$OUT/reset.err" || xrc=$?
 fi
 status "reset exit $xrc; $(left) s left"
-# Outcomes from libtest's "test NAME ... ok|FAILED|ignored" lines; the printed H112_* lines as JSON.
-grep -aoE '^test [^ ]+ \.\.\. (ok|FAILED|ignored)' "$OUT/tests.log" | awk '{print $2" "$4}' \
-  | jq -R -s 'split("\n") | map(select(length > 0) | split(" ") | {name: .[0], outcome: .[1]})' > "$OUT/outcomes.json"
-line() { grep -aoE "^$1 .*" "$OUT/tests.log" | head -1 | cut -d' ' -f2- | jq -c . 2>/dev/null || echo null; }
-reset=$(jq -c . "$OUT/reset.json" 2>/dev/null || echo null)
-jq -n --arg commit "$COMMIT" --argjson tests_exit "$rc" --argjson build_exit "$brc" --argjson reset_exit "$xrc" \
-  --slurpfile outcomes "$OUT/outcomes.json" --argjson baseline "$(line H112_BASELINE)" --argjson clock "$(line H112_CLOCK)" \
-  --argjson tensor "$(line H112_TENSOR)" --argjson reset "$reset" --arg final_a "$(pin .bundles.final_a.model_sha256)" \
-  --argjson seconds "$(( $(date +%s) - T0 ))" '
-  ($outcomes[0]) as $o |
-  {commit: $commit, seconds: $seconds, tests_exit: $tests_exit, count_fit_build_exit: $build_exit, reset_exit: $reset_exit,
-   tests: ($o | length), failed: [$o[] | select(.outcome != "ok") | .name],
-   required: (["slot_born::tests::level_conditioned_baseline_equals_the_reference",
-     "slot_born::tests::clock_consistency_under_the_level_conditioned_baseline",
-     "triplet_head::tests::level_conditioned_count_law_batched_f32_equals_f64_reference_cpu"]
-     | map({name: ., ran: (. as $n | any($o[]; .name == $n and .outcome == "ok"))})),
-   reverse_order_fixtures: [$o[] | select(.name | startswith("reverse::order_tests"))] | length,
-   baseline: $baseline, clock: $clock, tensor: $tensor, reset: $reset,
-   reset_is_not_final_a: ($reset != null and $reset.model_sha256 != $final_a), final_a_model_sha256: $final_a}
-  | .pass = (.tests_exit == 0 and .reset_exit == 0 and .tests > 0 and (.failed | length) == 0 and all(.required[]; .ran)
-      and .reverse_order_fixtures > 0 and .baseline != null and .clock != null and .tensor != null
-      and .reset.kind == "reset_complete" and .reset_is_not_final_a)' > "$OUT/summary.json"
+"$(pin .bun)" "$TOOLS/experiments/tools/h112/summary.mjs" "$OUT" "$COMMIT" "$(pin .bundles.final_a.model_sha256)" "$rc" "$brc" "$xrc" \
+  "$(( $(date +%s) - T0 ))" > "$OUT/summary.json"
 status "summary written: pass $(jq .pass "$OUT/summary.json"); $(left) s left of $LIMIT"
 jq -e .pass "$OUT/summary.json" > /dev/null
