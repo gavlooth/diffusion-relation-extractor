@@ -498,10 +498,10 @@ fn opening_trace_prints_every_field_cpu(){
     let device=Device::cpu();
     let law=dre_relations::triplet_head::MissingCountDistribution{row:2,document:0,n_hat:0,empty_mass:2.75,max_slots:8,
         measures:Default::default(),stalled:0,log_probabilities:Tensor::<1>::from_floats([0.0f32].as_slice(),&device)};
-    let decision=OpeningDecision{expected_missing:27.8,expected_f1:0.8,tail_cut:14,openings:1,next_level:0.96,kind:OpeningKind::Open};
+    let decision=OpeningDecision{expected_missing:27.8,expected_f1:0.8,tail_cut:14,openings:1,next_level:0.96,kind:OpeningKind::Open,futile:false};
     let plan=SlotBirthPlan{first_newborn_id:3,newborn_count:1,birth_level:1.0,next_level:0.96,existing_reveal_probability:0.04,
-        kind:OpeningKind::Open,terminal:false,cap_terminal:false};
-    let counterfactual=OpeningDecision{expected_missing:25.0,expected_f1:0.8,tail_cut:12,openings:3,next_level:0.88,kind:OpeningKind::Open};
+        kind:OpeningKind::Open,terminal:false,cap_terminal:false,futile:false};
+    let counterfactual=OpeningDecision{expected_missing:25.0,expected_f1:0.8,tail_cut:12,openings:3,next_level:0.88,kind:OpeningKind::Open,futile:false};
     let counterfactual_plan=SlotBirthPlan{newborn_count:3,next_level:0.88,existing_reveal_probability:0.12,..plan};
     let record=opening_trace_record(8064,2,99,5,3,&law,&decision,0.25,&plan,1.0,2,16,&counterfactual,&counterfactual_plan);
     for key in ["kind","step","row","key","call","slots","n_hat","empty_mass","mu","tail_cut","expected_f1","content_change",

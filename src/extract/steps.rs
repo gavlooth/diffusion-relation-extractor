@@ -50,6 +50,11 @@ pub struct OpeningTrace {
     /// H070 prior mass of totals the remaining slots cannot hold, given the occupied estimate.
     #[serde(default)]
     pub prior_mass_beyond_capacity:f64,
+    /// The answer's expected correct count at this decision and the passes without a new best (H098).
+    #[serde(default)]
+    pub answer_expected:f64,
+    #[serde(default)]
+    pub stalled:usize,
     pub prior_openings:usize,pub prior_next_level:f64,pub prior_kind:String,
     pub prior_expected_f1:f64,pub prior_tail_cut:usize,pub prior_count_draws:[usize;4],
     pub prior_executed_openings:usize,pub prior_executed_next_level:f64,
@@ -64,6 +69,9 @@ pub struct StepStatistics {
     pub trajectories:u64,pub hidden:u64,pub width:u64,pub revealed:u64,
     pub preopening_slots:u64,pub openings:u64,pub slot_calls:u64,
     pub natural_stops:u64,pub call_caps:u64,pub capacity_exits:u64,pub deadline_exits:u64,
+    /// Trajectories ended by the futility condition (H098), apart from the c*/U natural stops.
+    #[serde(default)]
+    pub futility_stops:u64,
     /// Trajectories whose pre-opening state had no slot left while the prior held mass beyond it.
     #[serde(default)]
     pub capacity_reached:u64,
@@ -114,7 +122,7 @@ impl StepStatistics {
     fn add(&mut self,other:&Self) {
         self.trajectories+=other.trajectories;self.hidden+=other.hidden;self.width+=other.width;self.revealed+=other.revealed;
         self.preopening_slots+=other.preopening_slots;self.openings+=other.openings;self.slot_calls+=other.slot_calls;
-        self.natural_stops+=other.natural_stops;self.call_caps+=other.call_caps;self.capacity_exits+=other.capacity_exits;
+        self.natural_stops+=other.natural_stops;self.futility_stops+=other.futility_stops;self.call_caps+=other.call_caps;self.capacity_exits+=other.capacity_exits;
         self.deadline_exits+=other.deadline_exits;self.capacity_reached+=other.capacity_reached;self.pressure.extend_from_slice(&other.pressure);
         self.remasked+=other.remasked;self.remasked_positive+=other.remasked_positive;self.candidates+=other.candidates;
         self.committed+=other.committed;self.deferred+=other.deferred;self.empty_commits+=other.empty_commits;

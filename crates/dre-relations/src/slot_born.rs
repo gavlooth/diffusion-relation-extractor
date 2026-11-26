@@ -74,6 +74,8 @@ pub struct OpeningDecision {
     pub openings: usize,
     pub next_level: f64,
     pub kind: OpeningKind,
+    /// A natural stop by the futility condition (H098), reported apart from the c*/U stop.
+    pub futile: bool,
 }
 
 fn list_f1(known: usize, list_size: usize, missing: usize) -> f64 {
@@ -137,7 +139,8 @@ pub fn opening_decision(
             tail_cut += 1;
         }
     }
-    let (openings, next_level, kind) = if stalled >= FUTILITY_PATIENCE {
+    let futile = stalled >= FUTILITY_PATIENCE;
+    let (openings, next_level, kind) = if futile {
         (0, 0.0, OpeningKind::NaturalStop)
     } else if tail_cut > 0 {
         let openings = if expected_missing > n_hat as f64 + 1.0 {
@@ -156,7 +159,7 @@ pub fn opening_decision(
     } else {
         (0, 0.0, OpeningKind::NaturalStop)
     };
-    Ok(OpeningDecision { expected_missing, expected_f1, tail_cut, openings, next_level, kind })
+    Ok(OpeningDecision { expected_missing, expected_f1, tail_cut, openings, next_level, kind, futile })
 }
 /// Per-call slot growth and diffusion transition shared by training and extraction.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -171,6 +174,8 @@ pub struct SlotBirthPlan {
     pub terminal: bool,
     /// The operational call cap forced completion, not a learned natural stop.
     pub cap_terminal: bool,
+    /// The natural stop came from the futility condition (H098), not from c* = 0 and U < 1/2.
+    pub futile: bool,
 }
 
 impl SlotBirthPlan {
@@ -216,6 +221,7 @@ pub fn slot_birth_plan(
         kind: decision.kind,
         terminal,
         cap_terminal: false,
+        futile: terminal && decision.futile,
     })
 }
 
@@ -420,10 +426,10 @@ mod tests {
         }
         let none = MissingCountLaw::from_log_masses(&[0.0, f64::NEG_INFINITY], 0, 1, None).unwrap();
         assert_eq!(opening_decision(&none, 0, 0, 1, 0.5, [0; 4], 5.0, 1).unwrap().kind, OpeningKind::Continue, "U governs an improving row");
-        assert_eq!(opening_decision(&none, 0, 0, 1, 0.5, [0; 4], 0.1, 1).unwrap().kind, OpeningKind::NaturalStop, "U < 1/2 stops as before");
+        assert_eq!(opening_decision(&none, 0, 0, 1, 0.5, [0; 4], 0.1, 1).map(|d|(d.kind, d.futile)).unwrap(), (OpeningKind::NaturalStop, false), "U < 1/2 stops as before, not by futility");
         for stalled in [FUTILITY_PATIENCE, FUTILITY_PATIENCE + 3] {
             let stop = opening_decision(&one, 0, 0, 1, 1.0, [1; 4], 5.0, stalled).unwrap();
-            assert_eq!((stop.kind, stop.openings, stop.next_level), (OpeningKind::NaturalStop, 0, 0.0), "stalled {stalled}: c* > 0 and U >= 1/2 do not keep it open");
+            assert_eq!((stop.kind, stop.openings, stop.next_level, stop.futile), (OpeningKind::NaturalStop, 0, 0.0, true), "stalled {stalled}: c* > 0 and U >= 1/2 do not keep it open");
         }
     }
 

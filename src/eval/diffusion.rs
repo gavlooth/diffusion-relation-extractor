@@ -177,6 +177,9 @@ pub(super) struct DiffusionDocument {
     /// Calls the document ran, and over every trajectory the calls that opened slots and of
     /// those the calls that opened exactly one.
     pub calls:usize,pub opening_calls:u64,pub single_opening_calls:u64,
+    /// Per pre-opening decision step, the mean over trajectories of the answer's expected correct
+    /// count (H098): the curve the futility condition reads.
+    pub answer_expected:Vec<(usize,f64)>,
 }
 /// Calls run, calls that opened slots and calls that opened exactly one, over all trajectories.
 fn growth(refinement:&crate::extract::RefinementDiagnostics)->(usize,u64,u64){
@@ -291,6 +294,8 @@ impl DiffusionDocument {
             result.steps.push(summary);result.rows.extend(rows);ranked.push(facts);
         }
         matched_volume(&mut result.steps,&ranked);
+        result.answer_expected=extraction.refinement.steps.iter().filter(|step|!step.pressure.is_empty())
+            .map(|step|(step.step,step.pressure.iter().map(|trace|trace.answer_expected).sum::<f64>()/step.pressure.len() as f64)).collect();
         if let Some(settled)=&extraction.settled_readout {
             let calls=likelihood.map(|run|run.settled_calls.as_slice());
             let terminal=readouts.last().expect("a completed extraction has a terminal readout");
@@ -385,6 +390,34 @@ fn first_terminal(document:&DiffusionDocument)->Option<[OutputStep;2]>{
     without_readout(document).or_else(||Some([document.steps.first()?.clone(),document.steps.last()?.clone()]))
 }
 
+/// The readout at the best pass and the terminal readout (H098, R2). The best pass is the decision
+/// step with the largest mean answer expected-correct count (the earliest on ties); its answer is the
+/// state that decision read, i.e. the readout of the previous call (the first readout for the first
+/// decision). Reported only: the extraction returns the terminal readout.
+fn best_terminal(document:&DiffusionDocument)->Option<[OutputStep;2]>{
+    without_readout(document).or_else(||{
+        let best=document.answer_expected.iter().fold(None::<(usize,f64)>,|best,&(step,value)|match best {Some((_,b)) if b>=value=>best,_=>Some((step,value))})?.0;
+        let readout=document.steps.iter().rev().find(|row|row.step<best).or(document.steps.first())?;
+        Some([readout.clone(),document.steps.last()?.clone()])
+    })
+}
+
+/// Per document: termination, calls, the answer expected-correct curve, the best decision step and
+/// the judged counts of the best-pass and terminal readouts; capacity and call-cap endings are
+/// listed as "answer kept rising" (H098, R2).
+fn futility_documents(clusters:&[Vec<&DiffusionDocument>])->Value{
+    let rows=clusters.iter().flatten().map(|document|{
+        let pair=best_terminal(document);
+        let best=document.answer_expected.iter().fold(None::<(usize,f64)>,|best,&(step,value)|match best {Some((_,b)) if b>=value=>best,_=>Some((step,value))});
+        json!({"id":document.id,"termination":document.termination,"calls":document.calls,
+            "answer_kept_rising":matches!(document.termination,Some(crate::extract::ExtractionExit::Capacity|crate::extract::ExtractionExit::CallCap)),
+            "answer_expected":document.answer_expected,"best_decision_step":best.map(|b|b.0),"best_answer_expected":best.map(|b|b.1),
+            "best_readout_step":pair.as_ref().map(|p|p[0].step),"best_counts":pair.as_ref().map(|p|p[0].counts),
+            "terminal_readout_step":pair.as_ref().map(|p|p[1].step),"terminal_counts":pair.as_ref().map(|p|p[1].counts)})
+    }).collect::<Vec<_>>();
+    json!({"documents":rows,"answer_kept_rising":clusters.iter().flatten().filter(|d|matches!(d.termination,Some(crate::extract::ExtractionExit::Capacity|crate::extract::ExtractionExit::CallCap))).map(|d|d.id.as_str()).collect::<Vec<_>>()})
+}
+
 /// Growth-free and terminal readouts; none when trajectory zero's last call still opened slots.
 fn settled_terminal(document:&DiffusionDocument)->Option<[OutputStep;2]>{
     without_readout(document).or_else(||match document.settled_steps.as_slice() {
@@ -470,6 +503,8 @@ pub(super) fn report<'a>(documents:impl IntoIterator<Item=&'a DiffusionDocument>
         "growth":growth,
         "paired_first_last":paired_first_last(&clusters,samples,seed),
         "paired_settled_terminal":paired(&clusters,samples,seed,["settled","terminal"],settled_terminal),
+        "paired_best_terminal":paired(&clusters,samples,seed,["best","terminal"],best_terminal),
+        "futility":futility_documents(&clusters),
         "bootstrap":{"samples":samples,"seed":seed,"unit":"canonical document hash; paired first and own terminal readouts"},
         "semantics":"Per-step rows describe observed calls only. First/terminal comparisons retain every document. The settled/terminal pair compares the first call from which trajectory zero opened no more slots with the terminal call, gold facts placed at the settled call; documents whose trajectory zero still opened slots at its last call are left out and counted. Missing legal readout counts all references as missed, gives no exact-count credit and no absolute count error. Predicted count is distinct label-free linked triples including unjudged predictions; count denominators require record-level trusted references. Fixed and rematched likelihoods are per assigned fact only, not joint final-list probabilities."})
 }

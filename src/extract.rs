@@ -50,7 +50,9 @@ pub struct ExtractionLimits {pub max_slots:usize,pub max_calls:usize,pub deadlin
 pub struct ExtractionRequest<'a> {pub source:&'a str,pub language:&'a str,pub limits:ExtractionLimits}
 #[derive(Debug,Clone,Copy,PartialEq,Eq,PartialOrd,Ord,Serialize,Deserialize)]
 #[serde(rename_all="snake_case")]
-pub enum ExtractionExit {NaturalStop,CallCap,Capacity,Deadline}
+/// Why a document or trajectory ended: a futility stop (H098: the answer stopped improving) is
+/// reported apart from the count law's natural stop (c* = 0 and U < 1/2).
+pub enum ExtractionExit {NaturalStop,FutilityStop,CallCap,Capacity,Deadline}
 impl ExtractionLimits {
     fn before_readout(self)->Result<(),ExtractError>{
         let reason=if self.deadline.is_some_and(|deadline|Instant::now()>=deadline){Some(ExtractionExit::Deadline)}
@@ -463,6 +465,7 @@ fn opening_pressure(distribution:&dre_relations::triplet_head::MissingCountDistr
         if at_call_cap {prior_births=prior_births.at_call_cap(&baseline);births=births.at_call_cap(&decision);}
         Some(steps::OpeningTrace{trajectory:0,existing_slots,n_hat:distribution.n_hat,max_slots:distribution.max_slots,
             level,next_level:decision.next_level,content_change,expected_missing:decision.expected_missing,
+            answer_expected:distribution.measures.answer_expected,stalled:distribution.stalled,
             expected_f1:decision.expected_f1,probabilities:law.probabilities().to_vec(),prior_probabilities:prior.probabilities().to_vec(),
             count_draws,count_uniforms,represented_facts:Vec::new(),executed_openings:births.newborn_count,executed_next_level:births.next_level,
             openings:decision.openings,tail_cut:decision.tail_cut,at_call_cap,kind:format!("{:?}",decision.kind),
@@ -488,14 +491,17 @@ fn missing_count_draws(law:&MissingCountLaw,uniforms:[f64;4])->[usize;4] {
 /// the prior still held mass beyond it ends for capacity, whichever rule then stopped it.
 pub(crate) fn trajectory_exit(births:&SlotBirthPlan,capacity_reached:bool)->Option<ExtractionExit>{
     (births.terminal||births.cap_terminal).then(||if capacity_reached {ExtractionExit::Capacity}
+        else if births.futile {ExtractionExit::FutilityStop}
         else if births.terminal {ExtractionExit::NaturalStop} else {ExtractionExit::CallCap})
 }
 
-/// A document ends for capacity if any trajectory did, else for the call cap, else naturally.
+/// A document ends for capacity if any trajectory did, else for the call cap, else by futility if
+/// any trajectory stopped so, else naturally.
 fn document_termination(exits:impl Iterator<Item=Option<ExtractionExit>>+Clone)->ExtractionExit{
     let any=|exit|exits.clone().any(|value|value==Some(exit));
     if any(ExtractionExit::Capacity) {ExtractionExit::Capacity}
-    else if any(ExtractionExit::CallCap) {ExtractionExit::CallCap} else {ExtractionExit::NaturalStop}
+    else if any(ExtractionExit::CallCap) {ExtractionExit::CallCap}
+    else if any(ExtractionExit::FutilityStop) {ExtractionExit::FutilityStop} else {ExtractionExit::NaturalStop}
 }
 
 /// The growth-free anchor: the first readout of trajectory zero's last run of calls without
@@ -946,6 +952,7 @@ impl Extractor {
                     statistics.soft_mask.endpoint.strength_sum+=soft.endpoint.strength_sum;
                     statistics.soft_mask.endpoint.entropy_sum+=soft.endpoint.entropy_sum;
                     match row.exit {Some(ExtractionExit::NaturalStop)=>statistics.natural_stops+=1,
+                        Some(ExtractionExit::FutilityStop)=>statistics.futility_stops+=1,
                         Some(ExtractionExit::CallCap)=>statistics.call_caps+=1,Some(ExtractionExit::Capacity)=>statistics.capacity_exits+=1,_=>{}}
                 }
                 statistics.call_ms=call_started.elapsed().as_secs_f64()*1000.0;

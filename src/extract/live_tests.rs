@@ -111,7 +111,7 @@ fn live_extraction_local_empty_is_revisable_without_erasing_later_slot_cpu(){
     let mut reopened=false;
     for _ in 0..32 {
         let decision=dre_relations::slot_born::OpeningDecision{expected_missing:0.0,expected_f1:1.0,tail_cut:0,
-            openings:0,next_level:level/2.0,kind:OpeningKind::Continue};
+            openings:0,next_level:level/2.0,kind:OpeningKind::Continue,futile:false};
         let birth=slot_birth_plan(2,level,&decision).unwrap();
         let (report,draw)=one_call(&content,&mut state,&frame.reference,&mut host,&birth,0.05,&mut rng).unwrap();
         remasked|=report.remasked.contains(&relation);
@@ -254,4 +254,24 @@ fn count_state_features_cost_at_256_slots_cpu(){
     assert_eq!((measures.resolved,measures.unresolved,measures.opened),(128.0,128.0,56.0));
     eprintln!("{}",serde_json::json!({"kind":"count_feature_cost","slots":256,"resolved":128,"seconds_per_state":seconds,"checksum":total}));
     assert!(seconds<1e-3,"{seconds} s per state");
+}
+
+/// H098 (R2): a futility stop is reported as FutilityStop and a c*/U stop as NaturalStop, for the
+/// trajectory and the document; capacity and the call cap still come first.
+#[test]
+fn futility_stop_is_reported_apart_from_the_count_law_stop_cpu(){
+    let one=MissingCountLaw::from_log_masses(&[f64::NEG_INFINITY,0.0],0,1,None).unwrap();
+    let futile=opening_decision(&one,0,0,1,0.5,[1;4],5.0,dre_relations::slot_born::FUTILITY_PATIENCE).unwrap();
+    let none=MissingCountLaw::from_log_masses(&[0.0,f64::NEG_INFINITY],0,1,None).unwrap();
+    let natural=opening_decision(&none,0,0,1,0.5,[0;4],0.1,0).unwrap();
+    let (futile,natural)=(slot_birth_plan(0,0.5,&futile).unwrap(),slot_birth_plan(0,0.5,&natural).unwrap());
+    assert!(futile.terminal&&futile.futile&&natural.terminal&&!natural.futile);
+    assert_eq!(trajectory_exit(&futile,false),Some(ExtractionExit::FutilityStop));
+    assert_eq!(trajectory_exit(&natural,false),Some(ExtractionExit::NaturalStop));
+    assert_eq!(trajectory_exit(&futile,true),Some(ExtractionExit::Capacity));
+    let exits=[Some(ExtractionExit::NaturalStop),Some(ExtractionExit::FutilityStop)];
+    assert_eq!(document_termination(exits.iter().copied()),ExtractionExit::FutilityStop);
+    assert_eq!(document_termination([exits[0]].into_iter()),ExtractionExit::NaturalStop);
+    assert_eq!(document_termination([exits[1],Some(ExtractionExit::CallCap)].into_iter()),ExtractionExit::CallCap);
+    assert_eq!(serde_json::to_value(ExtractionExit::FutilityStop).unwrap(),serde_json::json!("futility_stop"));
 }

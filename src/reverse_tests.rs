@@ -8,7 +8,7 @@ fn plan(existing:usize,newborn:usize,t:f64,next:f64)->SlotBirthPlan {
     SlotBirthPlan{first_newborn_id:existing,newborn_count:newborn,birth_level:t,next_level:next,
         existing_reveal_probability:(t-next)/t,kind:if next==0.0 {OpeningKind::NaturalStop}
             else if newborn>0 {OpeningKind::Open}else{OpeningKind::Continue},
-        terminal:next==0.0,cap_terminal:false}
+        terminal:next==0.0,cap_terminal:false,futile:false}
 }
 
 struct Law {

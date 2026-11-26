@@ -763,7 +763,8 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 &priors[row].total_count_log_masses,laws[row].n_hat,0)?>0.0;
             match trajectory_exit(&births,at_capacity) {
                 Some(ExtractionExit::Capacity)=>metric[M::CapacityExits as usize]+=1.0,
-                Some(ExtractionExit::NaturalStop)=>metric[M::NaturalStops as usize]+=1.0,
+                // The training metric counts both natural stops; extraction reports them apart.
+                Some(ExtractionExit::NaturalStop|ExtractionExit::FutilityStop)=>metric[M::NaturalStops as usize]+=1.0,
                 Some(ExtractionExit::CallCap)=>metric[M::CallCapExits as usize]+=1.0,
                 _=>{}
             }

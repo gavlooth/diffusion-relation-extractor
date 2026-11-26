@@ -54,9 +54,11 @@ pub struct CountContext {
 impl CountContext {
     /// Consecutive pre-opening passes, this one (`measures`) included, whose answer's expected
     /// correct count has not exceeded the best of the row's earlier passes; 0 on an improving pass.
+    /// A pass counts only once that best is non-empty (H098, R1): ties at an empty answer are not
+    /// futility, and a row without facts stops through the c*/U branch instead.
     pub fn stalled(&self,measures:&StateMeasures)->usize {
         match self.best_answer {
-            Some(best) if measures.answer_expected<=best => self.stalled+1,
+            Some(best) if best>0.0&&measures.answer_expected<=best => self.stalled+1,
             _ => 0,
         }
     }
@@ -124,12 +126,12 @@ mod tests {
     fn answer_progress_counts_consecutive_passes_without_a_new_best() {
         let mut context=CountContext::default();
         let mut seen=Vec::new();
-        for expected in [0.0,0.7,2.0,1.5,2.0,3.0,2.9,2.9,2.8] {
+        for expected in [0.0,0.0,0.0,0.7,2.0,1.5,2.0,3.0,2.9,2.9,2.8] {
             let measures=StateMeasures{answer_expected:expected,..StateMeasures::default()};
             seen.push(context.stalled(&measures));
             context.carry(measures);
         }
-        assert_eq!(seen,[0,0,0,1,2,0,1,2,3]);
+        assert_eq!(seen,[0,0,0,0,0,1,2,0,1,2,3],"passes with an empty best never stall (R1)");
         assert_eq!((context.best_answer,context.stalled,context.previous.map(|m|m.answer_expected)),(Some(3.0),3,Some(2.8)));
     }
 }

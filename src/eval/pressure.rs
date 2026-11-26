@@ -104,7 +104,7 @@ pub(super) mod tests{
     pub(in crate::eval) fn trace(existing_slots:usize,max_slots:usize)->crate::extract::OpeningTrace{
         let support=max_slots-existing_slots+1;
         crate::extract::OpeningTrace{trajectory:0,existing_slots,n_hat:0,max_slots,level:0.5,next_level:0.25,
-            content_change:1.0,expected_missing:1.0,expected_f1:1.0,probabilities:vec![1.0/support as f64;support],
+            content_change:1.0,answer_expected:0.0,stalled:0,expected_missing:1.0,expected_f1:1.0,probabilities:vec![1.0/support as f64;support],
             prior_probabilities:vec![1.0/support as f64;support],count_draws:[0;4],count_uniforms:[0.0;4],
             represented_facts:Vec::new(),executed_openings:0,executed_next_level:0.25,tail_cut:0,at_call_cap:false,
             capacity_reached:existing_slots==max_slots,prior_mass_beyond_capacity:0.5,
