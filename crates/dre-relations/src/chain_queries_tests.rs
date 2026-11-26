@@ -110,8 +110,8 @@ fn equal_one_row_at_a_time(call:&ChainCall,condition:&[ChainEvidence],rows:&[(us
 #[test]
 fn held_rows_swept_together_equal_one_row_at_a_time_cpu(){
     // Three bytes per token with byte virtual evidence: endpoint alias sets of several byte offsets
-    // make slots 0 and 1 program slots; slot 2 is plain. Relation rows (an endpoint field's held
-    // law at more than one byte needs source metadata).
+    // in plain slots (1 and 2) and in a program slot (0, by document 1's excluded tuple there).
+    // Relation rows (an endpoint field's held law at more than one byte needs source metadata).
     let call=with_bytes(documents(&[3,2,3],3,4,3,&device()),3);
     let mut condition=vec![ChainEvidence::hidden(3),ChainEvidence::hidden(2),ChainEvidence::hidden(3)];
     condition[0].fields[0][RELATION]=FieldEvidence::Values(vec![1]);
@@ -121,6 +121,7 @@ fn held_rows_swept_together_equal_one_row_at_a_time_cpu(){
     condition[1].fields[0][RELATION]=FieldEvidence::Values(vec![2]);
     condition[1].fields[1][RELATION]=FieldEvidence::Values(vec![1]);
     condition[1].fields[1][3]=FieldEvidence::EndpointValues(vec![point(1,0),point(1,2)]);
+    condition[1].slot_absent=vec![vec![TupleSet{relations:vec![2],subjects:vec![[point(0,0),point(1,0)]],objects:vec![[point(2,0),point(0,0)]]}],Vec::new()];
     condition[2].fields[1][RELATION]=FieldEvidence::Values(vec![1]);
     condition[2].fields[1][4]=FieldEvidence::EndpointValues(vec![point(0,1)]);
     condition[2].fields[2][2]=FieldEvidence::Values(vec![1]);
@@ -271,18 +272,21 @@ fn whole_chain(pass:&ConditionPass,replacement:&ChainInputs,s:usize)->Vec<f32> {
     values(forward(&mixed,&intrinsic,&pass.call.transfer(&intrinsic),false).log_evidence)
 }
 
-/// Three documents of 3/2/3 slots with `bytes` bytes per token; endpoint alias sets make slots 0
-/// and 1 program slots, slot 2 is plain.
+/// Three documents of 3/2/3 slots with `bytes` bytes per token; endpoint alias sets at slots 0
+/// and 1, excluded tuples make slots 1 and 2 program slots, slot 0 is plain.
 fn program_case(bytes:usize)->(ChainCall,Vec<ChainEvidence>) {
     let call=documents(&[3,2,3],3,4,3,&device());
     let call=if bytes>1 {with_bytes(call,bytes)} else {call};
     let byte=bytes-1;
+    let excluded=TupleSet{relations:vec![2],subjects:vec![[point(0,0),point(1,0)]],objects:vec![[point(2,0),point(0,0)]]};
     let mut condition=vec![ChainEvidence::hidden(3),ChainEvidence::hidden(2),ChainEvidence::hidden(3)];
     condition[0].fields[0][RELATION]=FieldEvidence::Values(vec![1]);
     condition[0].fields[0][1]=FieldEvidence::EndpointValues(vec![point(0,0),point(0,byte),point(1,0)]);
     condition[1].fields[1][RELATION]=FieldEvidence::Values(vec![1]);
     condition[1].fields[1][3]=FieldEvidence::EndpointValues(vec![point(1,0),point(2,byte)]);
+    condition[1].slot_absent=vec![Vec::new(),vec![excluded.clone()]];
     condition[2].fields[2][2]=FieldEvidence::Values(vec![1]);
+    condition[2].slot_absent=vec![Vec::new(),Vec::new(),vec![excluded]];
     (call,condition)
 }
 
@@ -384,6 +388,146 @@ fn scores_and_dependence_equal_whole_chain_references_cpu(){
         near(&[dependence[d][i] as f32],&[(log_z[d]-denominator-alone).abs()],&format!("dependence of ({d},{},{})",at.slot,at.field));
     }}
 }
+
+/// (name, condition, target ⊇ condition) on documents of 3/2/3 slots (document 1 padded) with
+/// three bytes per token: alias sets at subject fields, at object fields, at both among hidden
+/// fields, and the last case with an excluded tuple making slot 1 a program slot, so alias sets
+/// sit in a plain slot and in a program slot of one call.
+fn alias_cases()->Vec<(&'static str,Vec<ChainEvidence>,Vec<ChainEvidence>)> {
+    let hidden=||vec![ChainEvidence::hidden(3),ChainEvidence::hidden(2),ChainEvidence::hidden(3)];
+    let alias=|points:&[(usize,usize)]|FieldEvidence::EndpointValues(points.iter().map(|&(token,byte)|point(token,byte)).collect());
+    let mut out=Vec::new();
+    for (name,fields) in [("subject",[1,2]),("object",[3,4])] {
+        let mut condition=hidden();
+        condition[0].fields[0][RELATION]=FieldEvidence::Values(vec![1]);
+        condition[0].fields[0][fields[0]]=alias(&[(0,0),(0,2),(1,1)]);
+        condition[2].fields[1][fields[1]]=alias(&[(2,0),(1,2)]);
+        condition[1].fields[0][RELATION]=FieldEvidence::Values(vec![2]);
+        let mut target=condition.clone();
+        target[0].fields[2][fields[0]]=alias(&[(1,0)]);
+        target[1].fields[1][fields[1]]=alias(&[(0,1),(2,2)]);
+        target[2].fields[1][RELATION]=FieldEvidence::Values(vec![1]);
+        out.push((name,condition,target));
+    }
+    let mut both=hidden();
+    both[0].fields[0][RELATION]=FieldEvidence::Values(vec![1]);
+    for (field,points) in [(1,&[(0,0),(1,1)][..]),(2,&[(2,0)][..]),(3,&[(1,0),(1,2)][..]),(4,&[(0,1),(2,1),(2,2)][..])] {
+        both[0].fields[0][field]=alias(points);
+    }
+    both[2].fields[2][1]=alias(&[(0,2)]);
+    both[2].fields[2][4]=alias(&[(1,1),(2,0)]);
+    let mut target=both.clone();
+    target[1].fields[0][3]=alias(&[(2,1)]);
+    target[0].fields[1][2]=alias(&[(0,0),(1,0)]);
+    out.push(("both",both.clone(),target.clone()));
+    let excluded=TupleSet{relations:vec![2],subjects:vec![[point(0,0),point(1,0)]],objects:vec![[point(2,0),point(0,0)]]};
+    let (mut condition,mut target)=(both,target);
+    for evidence in [&mut condition,&mut target] {
+        evidence[1].slot_absent=vec![Vec::new(),vec![excluded.clone()]];
+        evidence[0].fields[1][1]=alias(&[(1,2)]);
+    }
+    out.push(("program slot",condition,target));
+    out
+}
+
+/// Every quantity alias-set leaves reach, labelled, under the path `ALIAS_PROGRAMS` selects:
+/// the event NLL and log Z with every input's gradient, the own posterior (log Z, relation and
+/// alias laws), the held relation laws, scores and dependence; and `seeds` draws.
+fn alias_quantities(device:&Device,condition:&[ChainEvidence],target:&[ChainEvidence],seeds:u64)->(Vec<(String,Vec<f32>)>,Vec<ChainSample>) {
+    fn grad<const D:usize>(tensor:&Tensor<D>,grads:&burn::tensor::Gradients)->Vec<f32> {
+        tensor.grad(grads).map(values).unwrap_or_else(||vec![0.0;tensor.dims().iter().product()])
+    }
+    let mut out:Vec<(String,Vec<f32>)>=Vec::new();
+    let mut call=with_bytes(documents(&[3,2,3],3,4,3,&device.clone().autodiff()),3);
+    call.potentials=call.potentials.map(|t|t.require_grad());
+    call.tables=call.tables.map(|t|t.require_grad());
+    call.gates=call.gates.require_grad();
+    call.initial_gates=call.initial_gates.require_grad();
+    call.byte_log_probabilities=call.byte_log_probabilities.map(|t|t.require_grad());
+    {
+        let soft=call.virtual_evidence.as_mut().unwrap();
+        soft.values=soft.values.clone().map(|t|t.require_grad());
+        soft.end=soft.end.clone().require_grad();
+        soft.byte_factors=soft.byte_factors.clone().map(|factors|factors.map(|t|t.require_grad()));
+    }
+    let weights=Tensor::<1>::from_floats([0.7f32,-1.3,0.4].as_slice(),&call.gates.device());
+    let (nll,log_z)=(call.event_nll(target,condition),call.log_evidence(target));
+    out.push(("event NLL".into(),values(nll.clone())));
+    out.push(("log Z".into(),values(log_z.clone())));
+    let grads=((nll*weights.clone()).sum()+(log_z*weights).sum()*0.37).backward();
+    let soft=call.virtual_evidence.as_ref().unwrap();
+    for f in 0..CHAIN_FIELDS {
+        out.push((format!("gradient of ψ {f}"),grad(&call.potentials[f],&grads)));
+        out.push((format!("gradient of π {f}"),grad(&call.tables[f],&grads)));
+        out.push((format!("gradient of soft evidence {f}"),grad(&soft.values[f],&grads)));
+    }
+    for f in 0..4 {
+        out.push((format!("gradient of byte law {f}"),grad(&call.byte_log_probabilities[f],&grads)));
+        out.push((format!("gradient of byte soft evidence {f}"),grad(&soft.byte_factors.as_ref().unwrap()[f],&grads)));
+    }
+    out.push(("gradient of gates".into(),grad(&call.gates,&grads)));
+    out.push(("gradient of initial gates".into(),grad(&call.initial_gates,&grads)));
+    out.push(("gradient of soft EMPTY".into(),grad(&soft.end,&grads)));
+    let plain=call.without_autodiff();
+    let (z,relation,aliases)=plain.posterior_aliases(target,target);
+    out.push(("own posterior log Z".into(),values(z)));
+    out.push(("own relation posterior".into(),values(relation)));
+    for (f,law) in aliases.into_iter().enumerate() {out.push((format!("own alias posterior {f}"),values(law)));}
+    let mut held=held_rows(&plain);
+    let at=condition.iter().map(|evidence|vec![std::array::from_fn(|f|f==RELATION);evidence.fields.len()]).collect::<Vec<_>>();
+    let (_,laws)=plain.left_out_laws(condition,&at,&held,usize::MAX).unwrap();
+    for (field,relation,aliases) in laws {
+        out.push((format!("held relation law {field}"),values(relation)));
+        for (f,law) in aliases.into_iter().enumerate() {out.push((format!("held alias law {field}/{f}"),values(law)));}
+    }
+    let pass=plain.condition_pass(condition);
+    let draws=(0..seeds).map(|seed|plain.sample(&pass,&ChainUniforms::from_seed(seed,plain.documents()))).collect::<Vec<_>>();
+    for (d,evidence) in condition.iter().enumerate() {for s in 0..evidence.fields.len() {held.held[d][s][RELATION]=true;}}
+    let scores=plain.scores(&pass,&draws[0],&held);
+    let flat=|rows:&Vec<Vec<[Option<f64>;CHAIN_FIELDS]>>|rows.iter().flatten().flatten().map(|v|v.map_or(-1e9,|v|v as f32)).collect::<Vec<_>>();
+    out.push(("confidence".into(),flat(&scores.confidence)));
+    out.push(("re-mask".into(),flat(&scores.remask)));
+    let candidates=vec![vec![FieldRef{slot:2,field:2},FieldRef{slot:1,field:RELATION}],
+        vec![FieldRef{slot:1,field:RELATION},FieldRef{slot:0,field:4}],vec![FieldRef{slot:0,field:3},FieldRef{slot:2,field:RELATION}]];
+    out.push(("dependence".into(),plain.dependence(&pass,&draws[0],&candidates).into_iter().flatten().map(|v|v as f32).collect()));
+    (out,draws)
+}
+
+/// Alias sets in plain slots, read through their exact leaves, equal the slot programs they took
+/// before (`ALIAS_PROGRAMS`) at 1e-5: values, gradients, posteriors, held laws, scores and
+/// dependence; the same seeds give the same draws, and every draw stays inside its alias sets.
+fn alias_leaves_equal_alias_programs(device:&Device) {
+    fn under<T>(old:bool,run:impl FnOnce()->T)->T {
+        use crate::chain_partial::ALIAS_PROGRAMS;
+        ALIAS_PROGRAMS.with(|flag|flag.set(old));let result=run();ALIAS_PROGRAMS.with(|flag|flag.set(false));result
+    }
+    for (name,condition,target) in alias_cases() {
+        let programs=|old:bool|under(old,||{
+            let call=with_bytes(documents(&[3,2,3],3,4,3,device),3);
+            call.inputs(&target,&condition).programs.iter().filter(|program|program.is_some()).count()
+        });
+        let (now,before)=(programs(false),programs(true));
+        assert!(now<before,"{name}: alias sets leave the program path ({now} program slots against {before})");
+        let quantities=|old:bool|under(old,||alias_quantities(device,&condition,&target,64));
+        let ((now,now_draws),(before,before_draws))=(quantities(false),quantities(true));
+        assert_eq!(now.len(),before.len(),"{name}: the same quantities");
+        for ((label,actual),(_,expected)) in now.iter().zip(&before) {near(actual,expected,&format!("{name}: {label}"));}
+        assert_eq!(now_draws,before_draws,"{name}: the same seeds draw the same");
+        for draw in &now_draws {for (d,document) in draw.documents.iter().enumerate() {for (s,endpoints) in document.endpoints.iter().enumerate() {
+            for f in 1..CHAIN_FIELDS {
+                if let FieldEvidence::EndpointValues(points)=&condition[d].fields[s][f] {
+                    assert!(points.contains(&endpoints[f-1]),"{name}: draw ({d},{s}) field {f} at {:?} outside its alias set",endpoints[f-1]);
+                }
+            }
+        }}}
+    }
+}
+
+#[test]
+fn alias_leaves_equal_alias_programs_cpu(){alias_leaves_equal_alias_programs(&device());}
+
+#[test]
+fn alias_leaves_equal_alias_programs_gpu(){alias_leaves_equal_alias_programs(&dre_core::gpu_device());}
 
 /// Seconds and tensor operations of single chain primitives at the production circuit size
 /// (S = 1024 states, 32 gate groups, 638 relations, token width 300; random toy chains, one
