@@ -41,7 +41,7 @@ const GAMMA = Math.fround(0.1), TRAJECTORIES = 4, NO_RELATION = 0;
 export const sha256 = text => createHash('sha256').update(text).digest('hex');
 
 // Strict judgement of one pooled fact against a record and its trusted facts.
-function judge(fact, entities, trusted) {
+export function judge(fact, entities, trusted) {
   const [subject, predicate, object] = fact;
   const at = span => entities.filter(e => e.mentions.some(m => m.start === span[0] && m.end === span[1])).map(e => e.id);
   const subjects = at(subject), objects = at(object);
@@ -51,7 +51,7 @@ function judge(fact, entities, trusted) {
   return { judgement: right.length && wrong.length ? 'mixed' : right.length ? 'right' : 'wrong', right };
 }
 
-function score(facts, entities, trusted) {
+export function score(facts, entities, trusted) {
   const counts = { facts: facts.length, right: 0, wrong: 0, mixed: 0, unjudged: 0 }, gold = new Set();
   for (const fact of facts) { const j = judge(fact, entities, trusted); counts[j.judgement]++; for (const t of j.right) gold.add(t); }
   return { ...counts, distinct_gold: gold.size };
