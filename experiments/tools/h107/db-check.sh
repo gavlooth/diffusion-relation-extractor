@@ -4,6 +4,8 @@
 # gold/build/src, whose burn.toml and cubecl.toml equal the pinned ones and whose target/environment holds the CubeCL
 # compilation and autotune database H105 and H106 ran with. Every file in that target/environment is listed with
 # sha256, size and mtime before and after the run (OUT/environment-before.txt, OUT/environment-after.txt).
+# Ran once, at 0809e3e7 with that commit's pins.json. It wrote to gold/build/src's database, which is no longer opened
+# by any H107 tool (runs use copies of pins.kernel_environment); kept as the record of that check, not to be run again.
 # usage: bash experiments/tools/h107/db-check.sh PINS OUT   (OUT fresh)
 set -euo pipefail
 PINS=$(realpath "$1") OUT=$(realpath -m "$2")

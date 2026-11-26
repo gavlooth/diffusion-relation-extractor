@@ -1,15 +1,34 @@
-// run.sh on stand-in binaries, bundles, shards and lock files in a temporary directory; nothing real is read or run.
+// run.sh and run-all.sh on stand-in binaries, bundles, shards, lock files and a stand-in CubeCL environment in a
+// temporary directory; nothing real is read or run.
 import { expect, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
+import { Database } from 'bun:sqlite';
+import { DATABASE, encodeCbor } from './autotune-audit.mjs';
 
 const sha = text => createHash('sha256').update(text).digest('hex');
-const RUN = join(import.meta.dir, 'run.sh');
-// A stand-in eval_modes: writes the report it is asked for (one document, the shard's record) and logs its
-// environment; with --replay-frames prints one replay line per frame file.
+const RUN = join(import.meta.dir, 'run.sh'), RUN_ALL = join(import.meta.dir, 'run-all.sh');
+// A stand-in eval_modes: writes the report it is asked for and logs its environment and working directory's
+// burn.toml; like CubeCL it adds an autotune entry (keyed by its --output or --replay-frames path, selection
+// STAND_IN_SELECTION or 0) to the working directory's target/environment database; with --replay-frames prints one
+// replay line per frame file.
 const BINARY = `#!/bin/bash
+python3 - "$@" <<'PY'
+import sqlite3, sys
+def text(s):
+    b = s.encode(); return bytes([0x78, len(b)]) + b if len(b) >= 24 else bytes([0x60 + len(b)]) + b
+import os
+sel = int(os.environ.get('STAND_IN_SELECTION', '0'))
+args = sys.argv[1:]
+where = next(args[i + 1] for i, a in enumerate(args) if a in ('--output', '--replay-frames'))
+key = bytes([0xa1]) + text('key') + text(where[-60:])
+value = bytes([0xa2]) + text('fastest_index') + bytes([sel]) + text('results') + bytes([0x82]) + b''.join(
+    bytes([0xa1]) + text('outcome') + bytes([0xa1]) + text('Ok') + bytes([0xa2]) + text('name') + text('k%d' % i) + text('index') + bytes([i]) for i in range(2))
+c = sqlite3.connect('target/environment/${DATABASE}')
+c.execute('insert or replace into entries values (?, ?, ?, 0)', ('autotune/0.11.1/device-0-0-cuda/stand-in', key, value)); c.commit()
+PY
 if [ "$1" = --replay-frames ]; then for f in "$2"/*.frame; do echo "{\\"kind\\":\\"replay_frame\\",\\"file\\":\\"$(basename "$f")\\"}"; done; exit 0; fi
 while [ $# -gt 0 ]; do case "$1" in --output) out=$2; shift 2;; --cohort) cohort=$2; shift 2;; *) shift;; esac; done
 echo "frames=\${DRE_TERMINAL_FRAMES:-none} profile=\${DRE_COMPONENT_PROFILE:-none} environment=\${H107_STAND_IN_ENVIRONMENT:-none} burn=$(cat burn.toml 2>/dev/null || echo none)" >&2
@@ -22,24 +41,38 @@ function world({ budgetMinutes = 240, used = 0, ceiling = 160 } = {}) {
   const file = (name, text, mode) => { const path = join(dir, name); mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, text); if (mode) chmodSync(path, mode); return { path, sha256: sha(text) }; };
   const control = file('bin/control', BINARY, 0o755), candidate = file('bin/candidate', BINARY.replace('#!/bin/bash', '#!/bin/bash\n# candidate'), 0o755);
   for (const b of ['final-A', 'final-A-seed4']) { file(`${b}/model.bpk`, 'model'); file(`${b}/config.json`, b); }
+  const seed4Manifest = file('final-A-seed4/manifest.json', '{}');
   const shards = [];
   for (const [set, n] of [['decision', 3], ['cohort', 2]]) for (let i = 1; i <= n; i++) {
     const s = file(`shards/${set}-${i}.json`, `{"records":[{"id":"${set}-${i}"}]}`);
     shards.push({ set, index: i, file: `${set}-${i}.json`, sha256: s.sha256, id: `${set}-${i}`, record_sha256: sha(`${set}-${i}`) });
   }
-  const list = file('shards/shards.json', JSON.stringify({ shards }));
-  const deadlines = file('deadlines.json', '{}'), inventory = file('trusted.json', '{}');
+  const list = file('shards/shards.json', JSON.stringify({ shards })), roster = file('shards/roster.json', '{}');
+  const deadlines = file('deadlines.json', '{}'), inventory = file('trusted.json', '{}'), records = file('validation.jsonl', '{}\n');
+  const h105 = [file('h105-1.json', '{}')];
+  // The read-only master: burn.toml, cubecl.toml and a database with one autotune entry.
+  const master = join(dir, 'kernel-env', 'base');
+  mkdirSync(join(master, 'target', 'environment'), { recursive: true });
+  writeFileSync(join(master, 'burn.toml'), 'max_blocks=1'); writeFileSync(join(master, 'cubecl.toml'), 'cache');
+  const db = new Database(join(master, 'target', 'environment', DATABASE));
+  db.exec('create table entries (namespace text not null, "key" blob not null, value blob not null, origin integer not null, primary key (namespace, "key"))');
+  db.prepare('insert into entries values (?, ?, ?, 0)').run('autotune/0.11.1/device-0-0-cuda/matmul', encodeCbor({ key: 'snapshot' }),
+    encodeCbor({ fastest_index: 1, results: [0, 1].map(i => ({ outcome: { Ok: { name: `m${i}`, index: i } } })) }));
+  db.close();
+  const files = Object.fromEntries(['burn.toml', 'cubecl.toml', `target/environment/${DATABASE}`].map(f => [f, sha(readFileSync(join(master, f)))]));
+  Bun.spawnSync(['chmod', '-R', 'a-w', master]);
   const budget = join(dir, 'budget.jsonl');
   if (used) writeFileSync(budget, JSON.stringify({ start: new Date(Date.now() - 3600e3).toISOString(), end: new Date(Date.now() - 600e3).toISOString(), minutes: used }) + '\n');
-  const pins = file('pins.json', JSON.stringify({ entry: 'H107', wrapper_seconds: 60,
+  const pins = file('pins.json', JSON.stringify({ entry: 'H107', wrapper_seconds: 60, bun: process.execPath,
     binaries: { control: { ...control, source_commit: 'c'.repeat(40) }, candidate: { ...candidate, source_commit: 'd'.repeat(40) } },
     bundles: { final_a: { dir: join(dir, 'final-A'), model_sha256: sha('model'), config_sha256: sha('final-A') },
-      seed4: { dir: join(dir, 'final-A-seed4'), model_sha256: sha('model'), config_sha256: sha('final-A-seed4') } },
-    shards: { dir: join(dir, 'shards'), sha256: list.sha256 }, deadlines, trusted_inventory: inventory,
+      seed4: { dir: join(dir, 'final-A-seed4'), model_sha256: sha('model'), config_sha256: sha('final-A-seed4'), manifest_sha256: seed4Manifest.sha256 } },
+    shards: { dir: join(dir, 'shards'), sha256: list.sha256, roster_sha256: roster.sha256 }, deadlines, trusted_inventory: inventory, records,
+    h105: { reports: h105 },
     locks: { runner: join(dir, 'runner.lock'), gpu: join(dir, 'gpu.lock') }, environment_file: file('env.sh', 'export H107_STAND_IN_ENVIRONMENT=sourced\n'),
-    fusion_config: { dir: join(dir, 'fusion'), burn_toml_sha256: file('fusion/burn.toml', 'max_blocks=1').sha256, cubecl_toml_sha256: file('fusion/cubecl.toml', 'cache').sha256 },
+    kernel_environment: { base: master, files },
     budget: { file: budget, minutes: budgetMinutes, shard_reserve_minutes: 10, test_ceiling_minutes: ceiling } }));
-  return { dir, pins: pins.path, out: join(dir, 'out'), budget };
+  return { dir, pins: pins.path, out: join(dir, 'out'), budget, master };
 }
 const run = (w, arm, set, env = {}) => Bun.spawnSync(['bash', RUN, w.pins, arm, set, w.out], { env: { ...process.env, DRE_SOURCE_COMMIT: 'f'.repeat(40), ...env } });
 const read = path => JSON.parse(readFileSync(path, 'utf8'));
@@ -64,7 +97,7 @@ test('runs every shard of a set in order under the locks, records provenance and
   expect(run(w, 'candidate', 'cohort').exitCode).toBe(0);
   expect(read(join(w.out, 'candidate-cohort', '01', 'provenance.json')).environment).not.toContain('DRE_TERMINAL_FRAMES');
   expect(readFileSync(join(w.out, 'candidate-cohort', '01', 'eval.err'), 'utf8')).toContain('frames=none profile=1 environment=sourced burn=max_blocks=1');
-  expect(read(join(w.out, 'candidate-cohort', '01', 'provenance.json')).working_directory).toBe(join(w.dir, 'fusion'));
+  expect(read(join(w.out, 'candidate-cohort', '01', 'provenance.json')).working_directory).toBe(join(w.out, 'candidate-cohort', 'kernel-environment'));
   // Replays read the control decision shards' frames.
   expect(run(w, 'replay_candidate', 'decision').exitCode).toBe(0);
   expect(readFileSync(join(w.out, 'replay_candidate-decision', '02', 'replay.jsonl'), 'utf8')).toContain('frame-00000.frame');
@@ -118,9 +151,14 @@ test('refuses changed pins and arms outside the registration', () => {
   expect(run(w, 'control', 'cohort').exitCode).toBe(3);
   expect(readFileSync(join(w.out, 'control-cohort', 'status.txt'), 'utf8')).toContain('environment file differs from its pin');
   writeFileSync(join(w.dir, 'env.sh'), 'export H107_STAND_IN_ENVIRONMENT=sourced\n');
-  writeFileSync(join(w.dir, 'fusion', 'burn.toml'), 'max_blocks=5');
+  Bun.spawnSync(['chmod', '-R', 'u+w', w.master]);
+  writeFileSync(join(w.master, 'burn.toml'), 'max_blocks=5');
   expect(run(w, 'control', 'cohort').exitCode).toBe(3);
-  expect(readFileSync(join(w.out, 'control-cohort', 'status.txt'), 'utf8')).toContain('burn.toml or cubecl.toml differs from its pin');
+  expect(readFileSync(join(w.out, 'control-cohort', 'status.txt'), 'utf8')).toContain('kernel environment base differs from its pin');
+  writeFileSync(join(w.master, 'burn.toml'), 'max_blocks=1'); writeFileSync(join(w.master, 'extra.toml'), '');
+  expect(run(w, 'control', 'cohort').exitCode).toBe(3);
+  expect(readFileSync(join(w.out, 'control-cohort', 'status.txt'), 'utf8').split('kernel environment base differs').length).toBe(3);
+  expect(existsSync(join(w.out, 'control-cohort', 'kernel-environment'))).toBe(false);
 });
 
 test('stops before a shard when the minutes charged to test 2 plus its reserve would pass the ceiling, in any window', () => {
@@ -138,4 +176,50 @@ test('stops before a shard when the minutes charged to test 2 plus its reserve w
   expect(run(under, 'control', 'decision').exitCode).toBe(0);
   expect(existsSync(join(under.out, 'control-decision', 'paused.json'))).toBe(false);
   expect(read(join(under.out, 'control-decision', '03', 'run.json')).exit).toBe(0);
+});
+
+test('each arm runs from its own fresh copy of the read-only master; shards of an arm share it; listings before and after', () => {
+  const w = world();
+  const masterDb = join(w.master, 'target', 'environment', DATABASE), masterHash = sha(readFileSync(masterDb));
+  expect(run(w, 'control', 'cohort').exitCode).toBe(0);
+  expect(run(w, 'candidate', 'cohort').exitCode).toBe(0);
+  const env = arm => join(w.out, arm, 'kernel-environment');
+  const rows = arm => { const db = new Database(join(env(arm), 'target', 'environment', DATABASE), { readonly: true }); const n = db.query('select count(*) as n from entries').get().n; db.close(); return n; };
+  // The master's one entry plus one per shard, separately in each arm's copy; the master unchanged.
+  expect([rows('control-cohort'), rows('candidate-cohort')]).toEqual([3, 3]);
+  expect(sha(readFileSync(masterDb))).toBe(masterHash);
+  const before = readFileSync(join(w.out, 'control-cohort', 'kernel-environment-before.txt'), 'utf8');
+  expect(before).toContain(masterHash);
+  const after = readFileSync(join(w.out, 'control-cohort', 'kernel-environment-after.txt'), 'utf8');
+  expect(after).not.toContain(`${masterHash} `);
+  expect(after).toContain('burn.toml');
+  // A later invocation of the same arm keeps its copy (not restored) and appends another after-listing.
+  expect(run(w, 'control', 'cohort').exitCode).toBe(0);
+  expect(readFileSync(join(w.out, 'control-cohort', 'kernel-environment-before.txt'), 'utf8')).toBe(before);
+  expect(readFileSync(join(w.out, 'control-cohort', 'kernel-environment-after.txt'), 'utf8').split('invocation').length).toBe(3);
+});
+
+test('run-all: gate with the read-only master and a fresh private copy, the arms in order, then the autotune audit', () => {
+  const w = world();
+  const all = (count, env = {}) => Bun.spawnSync(['bash', RUN_ALL, w.pins, w.out, String(count)], { env: { ...process.env, DRE_SOURCE_COMMIT: 'f'.repeat(40), ...env } });
+  expect(all(0).exitCode).toBe(0);
+  const gate = readFileSync(join(w.out, 'gate.txt'), 'utf8');
+  expect(gate).toContain('entries with any write bit: 0');
+  expect(gate).toContain('matches the manifest');
+  expect(gate).toContain('GATE PASSED');
+  expect(read(join(w.out, 'autotune-audit.json')).arms).toEqual({});
+  const r = all(5);
+  expect(r.exitCode).toBe(0);
+  const audit = read(join(w.out, 'autotune-audit.json'));
+  expect(Object.keys(audit.arms)).toEqual(['control-decision', 'control-cohort', 'replay_control-decision', 'replay_candidate-decision', 'candidate-decision']);
+  expect(audit.arms['control-decision']).toMatchObject({ snapshot_keys: 1, end_keys: 4, snapshot_selections_retained: true });
+  expect(audit.arms['control-decision'].added.length).toBe(3);
+  // Control and candidate shards write different keys (their output paths), so every added key is arm-only.
+  expect(audit.pairs['control-decision,candidate-decision'].only_first.length).toBe(3);
+  expect(Object.keys(audit.pairs)).toEqual(['control-decision,candidate-decision', 'replay_control-decision,replay_candidate-decision']);
+  // A writable master fails the gate; nothing starts.
+  Bun.spawnSync(['chmod', 'u+w', join(w.master, 'burn.toml')]);
+  expect(all(7).exitCode).toBe(3);
+  expect(readFileSync(join(w.out, 'gate.txt'), 'utf8')).toContain('GATE FAILED: the master is writable');
+  expect(existsSync(join(w.out, 'control_seed4-decision'))).toBe(false);
 });

@@ -9,15 +9,24 @@
   "deadlines": "600000 ms per document keyed by Rust record sha256, H105's and H106's frozen deadline"
  },
  "wrapper_seconds": 1800,
+ "bun": "/home/christos/.bun/bin/bun",
  "environment_file": {
   "path": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/env.sh",
   "sha256": "0a98f1589dd79f2c41d69cddc3c91e85e190c45d6d23918230259c101eec9e72"
  },
- "fusion_config": {
-  "reason": "burn and CubeCL read burn.toml ([fusion.beam_search] max_blocks = 1) and cubecl.toml from the working directory; without them fusion uses max_blocks 5 and eval_modes panics at burn-cubecl-fusion fuser.rs:123 (H107 run fault, 2026-11-26). The same files H105 and H106 ran with (their run scripts cd into the source tree).",
-  "dir": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/control/src",
-  "burn_toml_sha256": "3a18cf2d34a9ce65a6f4829ea0a725081cf36db270b7ed203c74f323b95dc668",
-  "cubecl_toml_sha256": "69fe3ec83c9b464450269ffa34286c46f072a21dc3cd0eb6c641b4a7ea341b8b"
+ "kernel_environment": {
+  "reason": "burn and CubeCL read burn.toml ([fusion.beam_search] max_blocks = 1; above 1 eval_modes panics at fuser.rs:123), cubecl.toml and CubeCL's compiled-kernel and autotune database (target/environment) from the working directory; the database decides kernel choices and so float rounding (H107 run fault, 2026-11-26). The base is a read-only copy of gold/build/src's files taken at 12:48 CET with no process holding them, after db-check.sh had written to that database: not pristine H105 state (the database file was already modified at 09:12, after H105's chunks), but the state shown to reproduce H105 on Tartu exactly. Each arm runs from its own fresh copy of this base (run.sh).",
+  "base": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/kernel-env/base",
+  "files": {
+   "burn.toml": "3a18cf2d34a9ce65a6f4829ea0a725081cf36db270b7ed203c74f323b95dc668",
+   "cubecl.toml": "69fe3ec83c9b464450269ffa34286c46f072a21dc3cd0eb6c641b4a7ea341b8b",
+   "target/environment/default.db": "a6b41e04554036376a2f0619de78aad2722453d3ca918ea856d8bb7a5ed08092",
+   "target/environment/default.db-tshm": "7defc286822b6107faa942469f65fa7c1a83ed25a6724f98ca7471482291591d",
+   "target/environment/default.db-wal": "0063b4edf2b8e67eaf0c833853a282aa6ce4cbfd6a45a357a58582a60a755726",
+   "target/environment/default-dre-cuda-ieee-f32-v1.db": "e1527e4cd74f05495b16ace0fc327bcfab218ab734751b26092b820e08a4e351",
+   "target/environment/default-dre-cuda-ieee-f32-v1.db-tshm": "a10da72ec012f22c521b9e49e272dff03e7ad3a721b8ebcad7ef7b9bfd7f881a",
+   "target/environment/default-dre-cuda-ieee-f32-v1.db-wal": "c58dd0d20e5c669dd74441e6d8b92f45fa797bb2c9fad4d29c7cd1c806a4f9bc"
+  }
  },
  "binaries": {
   "control": {

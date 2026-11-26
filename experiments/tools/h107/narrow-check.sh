@@ -5,6 +5,8 @@
 #   repeat    gold likelihood on, exactly fault-check.sh's control settings (run-to-run determinism)
 #   gold_off  gold likelihood off (whether gold-on moves the decoding numbers)
 # Each writes OUT/NAME/{eval.out,eval.err,report.json,run.json}; a budget line per process.
+# Ran once, at e9f8f10c with that commit's pins.json; pins.fusion_config has since been replaced by
+# pins.kernel_environment, so this script is kept as the record of that check and does not run on the current pins.
 # usage: bash experiments/tools/h107/narrow-check.sh PINS OUT   (OUT fresh)
 set -euo pipefail
 PINS=$(realpath "$1") OUT=$(realpath -m "$2")

@@ -46,11 +46,16 @@ RUNNER_LOCK=$(pin .locks.runner) GPU_LOCK=$(pin .locks.gpu) BUDGET=$(pin .budget
 RESERVE=$(pin .budget.shard_reserve_minutes) WRAPPER=$(pin .wrapper_seconds) ENTRY_ID=$(pin .entry)
 CEILING=$(pin .budget.test_ceiling_minutes)
 ENV_FILE=$(pin .environment_file.path) ENV_FILE_SHA256=$(pin .environment_file.sha256)
-# burn and CubeCL read burn.toml and cubecl.toml from the working directory: the binary runs in the pinned directory
-# holding the production files ([fusion.beam_search] max_blocks = 1; any larger value panics at fuser.rs:123).
-FUSION_DIR=$(pin .fusion_config.dir) BURN_TOML_SHA256=$(pin .fusion_config.burn_toml_sha256) CUBECL_TOML_SHA256=$(pin .fusion_config.cubecl_toml_sha256)
+# burn and CubeCL read burn.toml, cubecl.toml and CubeCL's compiled-kernel and autotune database (target/environment)
+# from the working directory, and the database decides kernel choices and so float rounding. Each arm runs from its
+# own copy of the pinned read-only base (pins.kernel_environment), made fresh when the arm first starts and shared by
+# that arm's singleton processes; its files' sha256, sizes and mtimes are listed when the copy is made
+# (kernel-environment-before.txt) and whenever an invocation of the arm ends (kernel-environment-after.txt,
+# appended); the grown copy is kept.
+KERNEL_BASE=$(pin .kernel_environment.base)
 OUT=$ROOT/$ARM-$SET
 mkdir -p "$OUT"
+WORKDIR=$OUT/kernel-environment
 status() { echo "$(date -Is) $*" >> "$OUT/status.txt"; }
 sha() { sha256sum "$1" | cut -d' ' -f1; }
 [ "$(sha "$SHARDS_DIR/shards.json")" = "$SHARDS_SHA256" ] || { status "shards.json differs from its pin; not run"; exit 3; }
@@ -95,13 +100,24 @@ print(sum(p['minutes'] for p in map(json.loads, filter(str.strip, lines))
 PY
 }
 [ "$(sha "$ENV_FILE")" = "$ENV_FILE_SHA256" ] || { status "environment file differs from its pin; not run"; exit 3; }
-[ "$(sha "$FUSION_DIR/burn.toml")" = "$BURN_TOML_SHA256" ] && [ "$(sha "$FUSION_DIR/cubecl.toml")" = "$CUBECL_TOML_SHA256" ] \
-  || { status "burn.toml or cubecl.toml differs from its pin; not run"; exit 3; }
+# The base holds exactly the pinned files with their pinned sha256.
+(cd "$KERNEL_BASE" && find . -type f | sed 's#^\./##' | sort) | cmp -s - <(jq -r '.kernel_environment.files | keys[]' "$PINS" | sort) \
+  && jq -r '.kernel_environment.files | to_entries[] | "\(.value)  \(.key)"' "$PINS" | (cd "$KERNEL_BASE" && sha256sum -c --quiet - > /dev/null 2>&1) \
+  || { status "kernel environment base differs from its pin; not run"; exit 3; }
+listing() { (cd "$WORKDIR" && find . -type f | sed 's#^\./##' | sort | while read -r f; do echo "$(sha "$f") $(stat -c '%s %y' "$f") $f"; done); }
 source "$ENV_FILE"
 status "waiting for both locks as pid $$ $(whoami)@$(hostname): arm $ARM set $SET, ${#SHARDS[@]} shards"
 exec 9<>"$RUNNER_LOCK"; flock -x 9
 exec 8<>"$GPU_LOCK"; flock -x 8
 status "both locks held; tools $DRE_SOURCE_COMMIT; $BINARY binary $BIN_SHA256 from $BIN_COMMIT"
+if [ ! -e "$WORKDIR" ]; then
+  cp -a "$KERNEL_BASE" "$WORKDIR" && chmod -R u+w "$WORKDIR"
+  jq -r '.kernel_environment.files | to_entries[] | "\(.value)  \(.key)"' "$PINS" | (cd "$WORKDIR" && sha256sum -c --quiet - > /dev/null 2>&1) \
+    || { status "kernel environment copy differs from its pin; not run"; rm -rf "$WORKDIR"; exit 3; }
+  { echo "$(date -Is) copied from $KERNEL_BASE"; listing; } > "$OUT/kernel-environment-before.txt"
+  status "kernel environment: fresh copy of the pinned base at $WORKDIR"
+fi
+trap '{ echo "$(date -Is) invocation $$ ended"; listing; } >> "$OUT/kernel-environment-after.txt"' EXIT
 for line in "${SHARDS[@]}"; do
   read -r index file shard_sha256 record <<< "$line"
   D=$OUT/$(printf %02d "$index")
@@ -143,19 +159,19 @@ for line in "${SHARDS[@]}"; do
     --arg binary "$BIN" --arg binary_sha256 "$BIN_SHA256" --arg source_commit "$BIN_COMMIT" --arg tools_commit "$DRE_SOURCE_COMMIT" \
     --arg bundle "${BUNDLE:-}" --arg model_sha256 "${BUNDLE_MODEL:-}" --arg config_sha256 "${BUNDLE_CONFIG:-}" \
     --arg deadlines_sha256 "$DEADLINES_SHA256" --arg inventory_sha256 "$INVENTORY_SHA256" --arg environment "${ENVIRONMENT[*]}" \
-    --arg args "${ARGS[*]}" --argjson wrapper "$WRAPPER" --arg pins_sha256 "$(sha "$PINS")" --arg working_directory "$FUSION_DIR" \
-    --arg burn_toml_sha256 "$BURN_TOML_SHA256" --arg cubecl_toml_sha256 "$CUBECL_TOML_SHA256" \
+    --arg args "${ARGS[*]}" --argjson wrapper "$WRAPPER" --arg pins_sha256 "$(sha "$PINS")" --arg working_directory "$WORKDIR" \
+    --arg kernel_base "$KERNEL_BASE" \
     '{arm:$arm,set:$set,index:$index,shard:$shard,shard_sha256:$shard_sha256,record_sha256:$record,binary:$binary,binary_sha256:$binary_sha256,
       source_commit:$source_commit,tools_commit:$tools_commit,bundle:$bundle,model_sha256:$model_sha256,config_sha256:$config_sha256,
       deadlines_sha256:$deadlines_sha256,inventory_sha256:$inventory_sha256,environment:$environment,args:$args,wrapper_seconds:$wrapper,pins_sha256:$pins_sha256,
-      working_directory:$working_directory,burn_toml_sha256:$burn_toml_sha256,cubecl_toml_sha256:$cubecl_toml_sha256}' > "$D/provenance.json"
+      working_directory:$working_directory,kernel_environment_base:$kernel_base}' > "$D/provenance.json"
   status "shard $index start ($record)"
   began=$(date +%s.%N) from=$(date -u +%Y-%m-%dT%H:%M:%SZ)
   set +e
   if [ "${ARM#replay_}" != "$ARM" ]; then
-    (cd "$FUSION_DIR" && env "${ENVIRONMENT[@]}" timeout -s TERM -k 30 "$WRAPPER" "$BIN" "${ARGS[@]}") > "$D/replay.jsonl" 2> "$D/eval.err"
+    (cd "$WORKDIR" && env "${ENVIRONMENT[@]}" timeout -s TERM -k 30 "$WRAPPER" "$BIN" "${ARGS[@]}") > "$D/replay.jsonl" 2> "$D/eval.err"
   else
-    (cd "$FUSION_DIR" && env "${ENVIRONMENT[@]}" timeout -s TERM -k 30 "$WRAPPER" "$BIN" "${ARGS[@]}") > "$D/eval.out" 2> "$D/eval.err"
+    (cd "$WORKDIR" && env "${ENVIRONMENT[@]}" timeout -s TERM -k 30 "$WRAPPER" "$BIN" "${ARGS[@]}") > "$D/eval.out" 2> "$D/eval.err"
   fi
   rc=$?
   set -e
