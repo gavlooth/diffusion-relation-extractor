@@ -1,0 +1,20 @@
+2026-11-26T14:55:40+01:00 waiting for both locks as pid 3084238 christos@spark-05bb; tools adfa5bddcb82b2c304ecdadd81d688d9b083fc41
+2026-11-26T15:05:13+01:00 both locks held; wall limit 1200 s from now
+2026-11-26T15:05:14+01:00 control/chunk-1 start, 1198 s left
+2026-11-26T15:07:28+01:00 control/chunk-1 ended: {"exit":0,"seconds":134.082813728,"gpu_minutes":2.2347135621333334,"timed_out":false}
+2026-11-26T15:07:28+01:00 check passed: the first control process held /home/christos/dre-scratch/experiments/slot-born-opbench/h107/look/control/kernel-environment/target/environment/default-dre-cuda-ieee-f32-v1.db /home/christos/dre-scratch/experiments/slot-born-opbench/h107/look/control/kernel-environment/target/environment/default-dre-cuda-ieee-f32-v1.db-tshm /home/christos/dre-scratch/experiments/slot-born-opbench/h107/look/control/kernel-environment/target/environment/default-dre-cuda-ieee-f32-v1.db-wal and /home/christos/.cache/cubecl is unchanged
+2026-11-26T15:07:28+01:00 candidate/chunk-1 start, 1064 s left
+2026-11-26T15:14:09+01:00 candidate/chunk-1 ended: {"exit":0,"seconds":400.154452716,"gpu_minutes":6.669240878599999,"timed_out":false}
+2026-11-26T15:14:09+01:00 control/chunk-2 start, 663 s left
+2026-11-26T15:15:16+01:00 control/chunk-2 ended: {"exit":0,"seconds":67.308821173,"gpu_minutes":1.1218136862166666,"timed_out":false}
+2026-11-26T15:15:16+01:00 candidate/chunk-2 start, 596 s left
+2026-11-26T15:18:06+01:00 candidate/chunk-2 ended: {"exit":0,"seconds":169.953116883,"gpu_minutes":2.8325519480500003,"timed_out":false}
+2026-11-26T15:18:06+01:00 control/chunk-3 start, 426 s left
+2026-11-26T15:20:09+01:00 control/chunk-3 ended: {"exit":0,"seconds":122.764312311,"gpu_minutes":2.04607187185,"timed_out":false}
+2026-11-26T15:20:09+01:00 candidate/chunk-3 start, 303 s left
+2026-11-26T15:25:12+01:00 candidate/chunk-3 ended: {"exit":124,"seconds":303.401580811,"gpu_minutes":5.056693013516666,"timed_out":true}
+2026-11-26T15:25:12+01:00 candidate chunk 3 cut off at the wall limit
+2026-11-26T15:25:12+01:00 control chunk 4 not started (candidate chunk 3 cut off at the wall limit): Raimundo Fernández-Villaverde, Marquis of Pozo Rubio; Admission to the Union; L'Oblat; Ali Abdullah Ahmed; The Christian Manifesto
+2026-11-26T15:25:12+01:00 candidate chunk 4 not started (candidate chunk 3 cut off at the wall limit): Raimundo Fernández-Villaverde, Marquis of Pozo Rubio; Admission to the Union; L'Oblat; Ali Abdullah Ahmed; The Christian Manifesto
+2026-11-26T15:25:13+01:00 done; - s of 1200 left
+2026-11-26T15:25:17+01:00 autotune audit written

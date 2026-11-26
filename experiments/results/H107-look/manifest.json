@@ -1,0 +1,51 @@
+{
+  "order": "control chunk 1, candidate chunk 1, control chunk 2, candidate chunk 2, ...",
+  "chunk_documents": 5,
+  "wall_limit_seconds": 1200,
+  "binaries": {
+    "control": "87707d514f334a3da1ecac97fdc27374e030eca91beb089a1ffd2c0ca3dd18d7",
+    "candidate": "ba113674e126c01528819705b56ee6300a4a698a2e4d149118a20f2bf3d12b4d"
+  },
+  "chunks": [
+    {
+      "file": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/look/cohort-chunk-1.json",
+      "ids": [
+        "Tartu",
+        "Carey Business School",
+        "Ocean Waves (film)",
+        "Wayne Gretzky Drive",
+        "Siberia Governorate"
+      ]
+    },
+    {
+      "file": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/look/cohort-chunk-2.json",
+      "ids": [
+        "Clear and Present Danger (film)",
+        "Glandularia",
+        "Carl Dix",
+        "Guarenas Cathedral",
+        "Scimitar oryx"
+      ]
+    },
+    {
+      "file": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/look/cohort-chunk-3.json",
+      "ids": [
+        "Ernesto D'Alessio",
+        "Link River",
+        "San Pablito, Puebla",
+        "I Knew You Were Trouble",
+        "Metropolitan statistical area"
+      ]
+    },
+    {
+      "file": "/home/christos/dre-scratch/experiments/slot-born-opbench/h107/look/cohort-chunk-4.json",
+      "ids": [
+        "Raimundo Fernández-Villaverde, Marquis of Pozo Rubio",
+        "Admission to the Union",
+        "L'Oblat",
+        "Ali Abdullah Ahmed",
+        "The Christian Manifesto"
+      ]
+    }
+  ]
+}

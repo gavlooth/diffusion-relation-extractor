@@ -1,0 +1,862 @@
+{
+ "control": {
+  "rows": [
+   {
+    "id": "Tartu",
+    "reached": true,
+    "first": [
+     0,
+     4,
+     30
+    ],
+    "last": [
+     1,
+     0,
+     29
+    ],
+    "slots": 81,
+    "terminal_slots": 287,
+    "drawn": 24,
+    "pooled": 10,
+    "pooled_right": 4,
+    "emitted": 2,
+    "emitted_right": 2,
+    "emitted_wrong": 0,
+    "emitted_mixed": 0,
+    "emitted_unjudged": 0,
+    "calls": 15,
+    "seconds": 68.250844621,
+    "termination": "futility_stop"
+   },
+   {
+    "id": "Carey Business School",
+    "reached": true,
+    "first": [
+     0,
+     0,
+     33
+    ],
+    "last": [
+     0,
+     0,
+     33
+    ],
+    "slots": 40,
+    "terminal_slots": 40,
+    "drawn": 0,
+    "pooled": 0,
+    "pooled_right": 0,
+    "emitted": 0,
+    "emitted_right": 0,
+    "emitted_wrong": 0,
+    "emitted_mixed": 0,
+    "emitted_unjudged": 0,
+    "calls": 5,
+    "seconds": 6.610543377,
+    "termination": "futility_stop"
+   },
+   {
+    "id": "Ocean Waves (film)",
+    "reached": true,
+    "first": [
+     0,
+     0,
+     24
+    ],
+    "last": [
+     0,
+     0,
+     24
+    ],
+    "slots": 41,
+    "terminal_slots": 41,
+    "drawn": 0,
+    "pooled": 0,
+    "pooled_right": 0,
+    "emitted": 0,
+    "emitted_right": 0,
+    "emitted_wrong": 0,
+    "emitted_mixed": 0,
+    "emitted_unjudged": 0,
+    "calls": 6,
+    "seconds": 4.980457051999999,
+    "termination": "futility_stop"
+   },
+   {
+    "id": "Wayne Gretzky Drive",
+    "reached": true,
+    "first": [
+     0,
+     0,
+     57
+    ],
+    "last": [
+     0,
+     0,
+     57
+    ],
+    "slots": 81,
+    "terminal_slots": 128,
+    "drawn": 0,
+    "pooled": 0,
+    "pooled_right": 0,
+    "emitted": 0,
+    "emitted_right": 0,
+    "emitted_wrong": 0,
+    "emitted_mixed": 0,
+    "emitted_unjudged": 0,
+    "calls": 13,
+    "seconds": 38.231346394999996,
+    "termination": "futility_stop"
+   },
+   {
+    "id": "Siberia Governorate",
+    "reached": true,
+    "first": [
+     0,
+     0,
+     44
+    ],
+    "last": [
+     0,
+     0,
+     44
+    ],
+    "slots": 42,
+    "terminal_slots": 52,
+    "drawn": 0,
+    "pooled": 0,
+    "pooled_right": 0,
+    "emitted": 0,
+    "emitted_right": 0,
+    "emitted_wrong": 0,
+    "emitted_mixed": 0,
+    "emitted_unjudged": 0,
+    "calls": 6,
+    "seconds": 4.8547411480000005,
+    "termination": "futility_stop"
+   },
+   {
+    "id": "Clear and Present Danger (film)",
+    "reached": true,
+    "first": [
+     0,
+     0,
+     41
+    ],
+    "last": [
+     0,
+     0,
+     41
+    ],
+    "slots": 47,
+    "terminal_slots": 125,
+    "drawn": 2,
+    "pooled": 2,
+    "pooled_right": 1,
+    "emitted": 0,
+    "emitted_right": 0,
+    "emitted_wrong": 0,
+    "emitted_mixed": 0,
+    "emitted_unjudged": 0,
+    "calls": 13,
+    "seconds": 35.393347944,
+    "termination": "futility_stop"
+   },
+   {
+    "id": "Glandularia",
+    "reached": true,
+    "first": [
+     0,
+     0,
+     14
+    ],
+    "last": [
+     0,
+     0,
+     14
+    ],
+    "slots": 16,
+    "terminal_slots": 46,
+    "drawn": 0,
+    "pooled": 0,
+    "pooled_right": 0,
+    "emitted": 0,
+    "emitted_right": 0,
+    "emitted_wrong": 0,
+    "emitted_mixed": 0,
+    "emitted_unjudged": 0,
+    "calls": 7,
+    "seconds": 10.280025999999998,
+    "termination": "futility_stop"
+   },
+   {
+    "id": "Carl Dix",
+    "reached": true,
+    "first": [
+     0,
+     0,
+     7
+    ],
+    "last": [
+     0,
+     0,
+     7
+    ],
+    "slots": 40,
+    "terminal_slots": 40,
+    "drawn": 0,
+    "pooled": 0,
+    "pooled_right": 0,
+    "emitted": 0,
+    "emitted_right": 0,
+    "emitted_wrong": 0,
+    "emitted_mixed": 0,
+    "emitted_unjudged": 0,
+    "calls": 5,
+    "seconds": 2.741889322,
+    "termination": "futility_stop"
+   },
+   {
+    "id": "Guarenas Cathedral",
+    "reached": true,
+    "first": [
+     0,
+     0,
+     62
+    ],
+    "last": [
+     0,
+     0,
+     62
+    ],
+    "slots": 44,
+    "terminal_slots": 44,
+    "drawn": 0,
+    "pooled": 0,
+    "pooled_right": 0,
+    "emitted": 0,
+    "emitted_right": 0,
+    "emitted_wrong": 0,
+    "emitted_mixed": 0,
+    "emitted_unjudged": 0,
+    "calls": 6,
+    "seconds": 3.1334654709999996,
+    "termination": "futility_stop"
+   },
+   {
+    "id": "Scimitar oryx",
+    "reached": true,
+    "first": [
+     0,
+     0,
+     0
+    ],
+    "last": [
+     0,
+     0,
+     0
+    ],
+    "slots": 43,
+    "terminal_slots": 43,
+    "drawn": 0,
+    "pooled": 0,
+    "pooled_right": 0,
+    "emitted": 0,
+    "emitted_right": 0,
+    "emitted_wrong": 0,
+    "emitted_mixed": 0,
+    "emitted_unjudged": 0,
+    "calls": 6,
+    "seconds": 5.032584212,
+    "termination": "futility_stop"
+   },
+   {
+    "id": "Ernesto D'Alessio",
+    "reached": true,
+    "first": [
+     0,
+     0,
+     33
+    ],
+    "last": [
+     0,
+     0,
+     33
+    ],
+    "slots": 32,
+    "terminal_slots": 52,
+    "drawn": 0,
+    "pooled": 0,
+    "pooled_right": 0,
+    "emitted": 0,
+    "emitted_right": 0,
+    "emitted_wrong": 0,
+    "emitted_mixed": 0,
+    "emitted_unjudged": 0,
+    "calls": 6,
+    "seconds": 8.109627185,
+    "termination": "futility_stop"
+   },
+   {
+    "id": "Link River",
+    "reached": true,
+    "first": [
+     0,
+     0,
+     42
+    ],
+    "last": [
+     1,
+     0,
+     41
+    ],
+    "slots": 82,
+    "terminal_slots": 289,
+    "drawn": 7,
+    "pooled": 2,
+    "pooled_right": 2,
+    "emitted": 1,
+    "emitted_right": 1,
+    "emitted_wrong": 0,
+    "emitted_mixed": 0,
+    "emitted_unjudged": 0,
+    "calls": 15,
+    "seconds": 62.402481462,
+    "termination": "futility_stop"
+   },
+   {
+    "id": "San Pablito, Puebla",
+    "reached": true,
+    "first": [
+     0,
+     0,
+     34
+    ],
+    "last": [
+     0,
+     0,
+     34
+    ],
+    "slots": 43,
+    "terminal_slots": 52,
+    "drawn": 0,
+    "pooled": 0,
+    "pooled_right": 0,
+    "emitted": 0,
+    "emitted_right": 0,
+    "emitted_wrong": 0,
+    "emitted_mixed": 0,
+    "emitted_unjudged": 0,
+    "calls": 6,
+    "seconds": 4.953569624,
+    "termination": "futility_stop"
+   },
+   {
+    "id": "I Knew You Were Trouble",
+    "reached": true,
+    "first": [
+     0,
+     0,
+     46
+    ],
+    "last": [
+     0,
+     0,
+     46
+    ],
+    "slots": 52,
+    "terminal_slots": 197,
+    "drawn": 4,
+    "pooled": 1,
+    "pooled_right": 0,
+    "emitted": 0,
+    "emitted_right": 0,
+    "emitted_wrong": 0,
+    "emitted_mixed": 0,
+    "emitted_unjudged": 0,
+    "calls": 12,
+    "seconds": 29.645603885,
+    "termination": "futility_stop"
+   },
+   {
+    "id": "Metropolitan statistical area",
+    "reached": true,
+    "first": [
+     0,
+     0,
+     40
+    ],
+    "last": [
+     0,
+     0,
+     40
+    ],
+    "slots": 19,
+    "terminal_slots": 51,
+    "drawn": 0,
+    "pooled": 0,
+    "pooled_right": 0,
+    "emitted": 0,
+    "emitted_right": 0,
+    "emitted_wrong": 0,
+    "emitted_mixed": 0,
+    "emitted_unjudged": 0,
+    "calls": 7,
+    "seconds": 6.728976615,
+    "termination": "futility_stop"
+   },
+   {
+    "id": "Raimundo Fernández-Villaverde, Marquis of Pozo Rubio",
+    "reached": false
+   },
+   {
+    "id": "Admission to the Union",
+    "reached": false
+   },
+   {
+    "id": "L'Oblat",
+    "reached": false
+   },
+   {
+    "id": "Ali Abdullah Ahmed",
+    "reached": false
+   },
+   {
+    "id": "The Christian Manifesto",
+    "reached": false
+   }
+  ],
+  "processes": [
+   {
+    "chunk": 1,
+    "exit": 0,
+    "seconds": 134.082813728,
+    "timed_out": false,
+    "document_seconds": 122.927932593,
+    "report": true
+   },
+   {
+    "chunk": 2,
+    "exit": 0,
+    "seconds": 67.308821173,
+    "timed_out": false,
+    "document_seconds": 56.581312948999994,
+    "report": true
+   },
+   {
+    "chunk": 3,
+    "exit": 0,
+    "seconds": 122.764312311,
+    "timed_out": false,
+    "document_seconds": 111.84025877099998,
+    "report": true
+   },
+   {
+    "chunk": 4,
+    "started": false
+   }
+  ],
+  "total": {
+   "reached": 15,
+   "first": [
+    0,
+    4,
+    507
+   ],
+   "last": [
+    2,
+    0,
+    505
+   ],
+   "f1_first": 0,
+   "f1_last": 0.007858546168958742,
+   "slots": 703,
+   "terminal_slots": 1487,
+   "drawn": 37,
+   "pooled": 15,
+   "emitted": 3,
+   "emitted_unjudged": 0,
+   "calls": 128,
+   "document_seconds": 291.349504313,
+   "process_seconds": 324.155947212,
+   "seconds_per_document_excluding_start": 19.423300287533333,
+   "start_seconds_per_process": 10.935480966333339
+  }
+ },
+ "candidate": {
+  "rows": [
+   {
+    "id": "Tartu",
+    "reached": true,
+    "first": [
+     0,
+     4,
+     30
+    ],
+    "last": [
+     9,
+     9,
+     21
+    ],
+    "slots": 83,
+    "terminal_slots": 311,
+    "drawn": 165,
+    "pooled": 54,
+    "pooled_right": 15,
+    "emitted": 23,
+    "emitted_right": 11,
+    "emitted_wrong": 7,
+    "emitted_mixed": 0,
+    "emitted_unjudged": 5,
+    "calls": 18,
+    "seconds": 112.722679693,
+    "termination": "futility_stop"
+   },
+   {
+    "id": "Carey Business School",
+    "reached": true,
+    "first": [
+     0,
+     0,
+     33
+    ],
+    "last": [
+     2,
+     3,
+     31
+    ],
+    "slots": 88,
+    "terminal_slots": 131,
+    "drawn": 45,
+    "pooled": 22,
+    "pooled_right": 4,
+    "emitted": 5,
+    "emitted_right": 2,
+    "emitted_wrong": 0,
+    "emitted_mixed": 0,
+    "emitted_unjudged": 3,
+    "calls": 9,
+    "seconds": 24.989381067000004,
+    "termination": "futility_stop"
+   },
+   {
+    "id": "Ocean Waves (film)",
+    "reached": true,
+    "first": [
+     0,
+     0,
+     24
+    ],
+    "last": [
+     0,
+     6,
+     24
+    ],
+    "slots": 33,
+    "terminal_slots": 100,
+    "drawn": 31,
+    "pooled": 15,
+    "pooled_right": 0,
+    "emitted": 6,
+    "emitted_right": 0,
+    "emitted_wrong": 2,
+    "emitted_mixed": 0,
+    "emitted_unjudged": 4,
+    "calls": 11,
+    "seconds": 24.942044391,
+    "termination": "futility_stop"
+   },
+   {
+    "id": "Wayne Gretzky Drive",
+    "reached": true,
+    "first": [
+     0,
+     0,
+     57
+    ],
+    "last": [
+     5,
+     6,
+     52
+    ],
+    "slots": 118,
+    "terminal_slots": 270,
+    "drawn": 90,
+    "pooled": 36,
+    "pooled_right": 8,
+    "emitted": 12,
+    "emitted_right": 6,
+    "emitted_wrong": 2,
+    "emitted_mixed": 0,
+    "emitted_unjudged": 4,
+    "calls": 25,
+    "seconds": 190.812803283,
+    "termination": "futility_stop"
+   },
+   {
+    "id": "Siberia Governorate",
+    "reached": true,
+    "first": [
+     0,
+     0,
+     44
+    ],
+    "last": [
+     3,
+     4,
+     41
+    ],
+    "slots": 38,
+    "terminal_slots": 99,
+    "drawn": 29,
+    "pooled": 17,
+    "pooled_right": 7,
+    "emitted": 7,
+    "emitted_right": 3,
+    "emitted_wrong": 2,
+    "emitted_mixed": 0,
+    "emitted_unjudged": 2,
+    "calls": 13,
+    "seconds": 30.147892927999997,
+    "termination": "futility_stop"
+   },
+   {
+    "id": "Clear and Present Danger (film)",
+    "reached": true,
+    "first": [
+     0,
+     0,
+     41
+    ],
+    "last": [
+     0,
+     14,
+     41
+    ],
+    "slots": 48,
+    "terminal_slots": 174,
+    "drawn": 81,
+    "pooled": 35,
+    "pooled_right": 2,
+    "emitted": 14,
+    "emitted_right": 0,
+    "emitted_wrong": 6,
+    "emitted_mixed": 0,
+    "emitted_unjudged": 8,
+    "calls": 20,
+    "seconds": 72.831925692,
+    "termination": "futility_stop"
+   },
+   {
+    "id": "Glandularia",
+    "reached": true,
+    "first": [
+     0,
+     0,
+     14
+    ],
+    "last": [
+     1,
+     5,
+     13
+    ],
+    "slots": 18,
+    "terminal_slots": 63,
+    "drawn": 21,
+    "pooled": 13,
+    "pooled_right": 1,
+    "emitted": 6,
+    "emitted_right": 1,
+    "emitted_wrong": 2,
+    "emitted_mixed": 0,
+    "emitted_unjudged": 3,
+    "calls": 10,
+    "seconds": 20.516246232999997,
+    "termination": "futility_stop"
+   },
+   {
+    "id": "Carl Dix",
+    "reached": true,
+    "first": [
+     0,
+     1,
+     7
+    ],
+    "last": [
+     0,
+     5,
+     7
+    ],
+    "slots": 42,
+    "terminal_slots": 91,
+    "drawn": 32,
+    "pooled": 15,
+    "pooled_right": 0,
+    "emitted": 5,
+    "emitted_right": 0,
+    "emitted_wrong": 0,
+    "emitted_mixed": 0,
+    "emitted_unjudged": 5,
+    "calls": 12,
+    "seconds": 30.384699368,
+    "termination": "futility_stop"
+   },
+   {
+    "id": "Guarenas Cathedral",
+    "reached": true,
+    "first": [
+     0,
+     0,
+     62
+    ],
+    "last": [
+     0,
+     3,
+     62
+    ],
+    "slots": 67,
+    "terminal_slots": 98,
+    "drawn": 34,
+    "pooled": 17,
+    "pooled_right": 2,
+    "emitted": 3,
+    "emitted_right": 0,
+    "emitted_wrong": 3,
+    "emitted_mixed": 0,
+    "emitted_unjudged": 0,
+    "calls": 8,
+    "seconds": 14.487293181,
+    "termination": "futility_stop"
+   },
+   {
+    "id": "Scimitar oryx",
+    "reached": true,
+    "first": [
+     0,
+     1,
+     0
+    ],
+    "last": [
+     0,
+     16,
+     0
+    ],
+    "slots": 47,
+    "terminal_slots": 78,
+    "drawn": 21,
+    "pooled": 16,
+    "pooled_right": 0,
+    "emitted": 16,
+    "emitted_right": 0,
+    "emitted_wrong": 3,
+    "emitted_mixed": 0,
+    "emitted_unjudged": 13,
+    "calls": 10,
+    "seconds": 20.908946981999996,
+    "termination": "futility_stop"
+   },
+   {
+    "id": "Ernesto D'Alessio",
+    "reached": false,
+    "readouts": 13
+   },
+   {
+    "id": "Link River",
+    "reached": false,
+    "readouts": 28
+   },
+   {
+    "id": "San Pablito, Puebla",
+    "reached": false,
+    "readouts": 17
+   },
+   {
+    "id": "I Knew You Were Trouble",
+    "reached": false,
+    "readouts": 0
+   },
+   {
+    "id": "Metropolitan statistical area",
+    "reached": false,
+    "readouts": 0
+   },
+   {
+    "id": "Raimundo Fernández-Villaverde, Marquis of Pozo Rubio",
+    "reached": false
+   },
+   {
+    "id": "Admission to the Union",
+    "reached": false
+   },
+   {
+    "id": "L'Oblat",
+    "reached": false
+   },
+   {
+    "id": "Ali Abdullah Ahmed",
+    "reached": false
+   },
+   {
+    "id": "The Christian Manifesto",
+    "reached": false
+   }
+  ],
+  "processes": [
+   {
+    "chunk": 1,
+    "exit": 0,
+    "seconds": 400.154452716,
+    "timed_out": false,
+    "document_seconds": 383.614801362,
+    "report": true
+   },
+   {
+    "chunk": 2,
+    "exit": 0,
+    "seconds": 169.953116883,
+    "timed_out": false,
+    "document_seconds": 159.129111456,
+    "report": true
+   },
+   {
+    "chunk": 3,
+    "exit": 124,
+    "seconds": 303.401580811,
+    "timed_out": true,
+    "document_seconds": 0,
+    "report": false
+   },
+   {
+    "chunk": 4,
+    "started": false
+   }
+  ],
+  "total": {
+   "reached": 10,
+   "first": [
+    0,
+    6,
+    312
+   ],
+   "last": [
+    20,
+    71,
+    292
+   ],
+   "f1_first": 0,
+   "f1_last": 0.09925558312655088,
+   "slots": 582,
+   "terminal_slots": 1415,
+   "drawn": 549,
+   "pooled": 240,
+   "emitted": 97,
+   "emitted_unjudged": 47,
+   "calls": 136,
+   "document_seconds": 542.743912818,
+   "process_seconds": 873.5091504100001,
+   "seconds_per_document_excluding_start": 54.2743912818,
+   "start_seconds_per_process": 110.25507919733332
+  }
+ }
+}
