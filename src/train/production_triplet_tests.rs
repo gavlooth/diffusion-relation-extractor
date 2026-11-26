@@ -210,7 +210,7 @@ fn slot_born_trusted_vs_partial_consumer_cpu(){
     let post=head.step(&post_plan,&post_plan.tensors(&device),&cache,&post_context,&relations,
         &post_domains,&post_state,&post_ref,1.0).unwrap();
     let condition=supplied_condition(&post,&post_state,0).unwrap();
-    let placed=matched_aliases(&post,std::slice::from_ref(&condition),0,&gold,&[]).unwrap();
+    let placed=matched_aliases(&post,std::slice::from_ref(&condition),&PlacementMarginals::new(),0,&gold,&[]).unwrap();
     assert_eq!(placed.iter().flatten().count(),2);
     let span=|token|[PointerEndpoint{token,byte_offset:0},PointerEndpoint{token,byte_offset:1}];
     let negative=TupleSet{relations:vec![1],subjects:vec![span(0)],objects:vec![span(1)]};

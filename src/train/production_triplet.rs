@@ -231,12 +231,17 @@ pub(super) fn objective(model: &RelationExtractor, config: &RelationExtractorCon
     Ok(result)
 }
 
+/// The call's field marginals under one evidence, read to the host (width and values per field):
+/// computed by the first placement that needs them, shared by every document placed under it.
+pub(super) type PlacementMarginals=std::cell::OnceCell<Vec<(usize,Vec<f32>)>>;
+
 /// One-to-one content placement after opening. Retain the actual forward survivors; on
 /// the remaining slots use the Hungarian assignment of detached marginal-product costs.
 /// The surrogate ranks assignments only; training scores ONE exact joint event afterwards.
-/// `evidence`: one per chain document of the call; `document`: the one placed.
-fn matched_aliases(step:&dre_relations::triplet_head::TripletStep, evidence:&[ChainEvidence], document:usize,
-    gold:&[GoldTriplet], survivors:&[Survivor])->Result<Vec<Option<(usize,usize)>>,String>{
+/// `evidence`: one per chain document of the call; `marginals`: the call's marginals under
+/// `evidence` (`PlacementMarginals`); `document`: the one placed.
+fn matched_aliases(step:&dre_relations::triplet_head::TripletStep, evidence:&[ChainEvidence], marginals:&PlacementMarginals,
+    document:usize, gold:&[GoldTriplet], survivors:&[Survivor])->Result<Vec<Option<(usize,usize)>>,String>{
     let condition=evidence.get(document).ok_or("placement addresses no chain document")?;
     let slots=condition.fields.len();
     let mut placed=vec![None;slots];
@@ -248,9 +253,11 @@ fn matched_aliases(step:&dre_relations::triplet_head::TripletStep, evidence:&[Ch
     let available=slots-survivors.len();
     let remaining=(0..gold.len()).filter(|&fact|!covered[fact]).collect::<Vec<_>>();
     if available==0 || remaining.is_empty(){return Ok(placed);}
-    let marginals=step.call.marginals(evidence);
-    let read=|tensor:Tensor<3>|(tensor.dims()[2],host(tensor.inner()));
-    let fields=[marginals.relation].into_iter().chain(marginals.endpoints).map(read).collect::<Vec<_>>();
+    let fields=marginals.get_or_init(||{
+        let marginals=step.call.marginals(evidence);
+        let read=|tensor:Tensor<3>|(tensor.dims()[2],host(tensor.inner()));
+        [marginals.relation].into_iter().chain(marginals.endpoints).map(read).collect::<Vec<_>>()
+    });
     let chain=&step.call.documents()[document];let queries=step.hidden.dims()[1];
     let owner=|slot:usize|chain.row*queries+chain.slots[slot];
     let mut best=Vec::with_capacity(remaining.len());
@@ -641,9 +648,10 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                     let chain=pre.call.documents();
                     let evidence=state.to_chain_evidence(chain);
                     let mut fact_targets=laws.iter().map(|law|law.n_hat).collect::<Vec<_>>();
+                    let marginals=PlacementMarginals::new();
                     for &row in &active {
                         let document=chain.iter().position(|document|document.row==row).ok_or("trace addresses no chain document")?;
-                        fact_targets[row]=matched_aliases(&pre,&evidence,document,&docs[row].gold,&[])?.iter().flatten().count();
+                        fact_targets[row]=matched_aliases(&pre,&evidence,&marginals,document,&docs[row].gold,&[])?.iter().flatten().count();
                     }
                     let counter_laws=detached.counterfactual_count_laws(&slots.plan,&slots.context,&pre,&state,&priors,
                         &priors.iter().map(|prior|fact_targets[prior.row]).collect::<Vec<_>>())?;
@@ -836,10 +844,12 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
             let mut targets=conditions.iter().map(|condition|ChainEvidence::hidden(condition.fields.len())).collect::<Vec<_>>();
             let mut byte_targets=targets.clone();
             let mut byte_rows=vec![false;rows];
+            // Every row is placed under the same conditions: one marginal computation for all.
+            let marginals=PlacementMarginals::new();
             for row in 0..rows {
                 if after[row]==0 {continue;}
                 let doc=&docs[row];
-                let placed=matched_aliases(&attached,&conditions,row,&doc.gold,&doc.survivors)?;
+                let placed=matched_aliases(&attached,&conditions,&marginals,row,&doc.gold,&doc.survivors)?;
                 matched[row]=placed.iter().flatten().count();
                 let target=content_target(&conditions[row],&placed,&doc.gold,std::mem::take(&mut absent[row]),doc.complete,no_relation,source.none);
                 positive_fields[row]=target.positive_fields;empty_labels[row]=target.empties;repeat_excluded[row]=target.excluded_slots;

@@ -141,7 +141,7 @@ impl GoldLikelihoodRun {
         }
         let mut evidence=documents.iter().map(|document|ChainEvidence::hidden(document.slots.len())).collect::<Vec<_>>();
         evidence[document]=condition;
-        let matched=matched_aliases(step,&evidence,document,&self.gold,&[])?;
+        let matched=matched_aliases(step,&evidence,&PlacementMarginals::new(),document,&self.gold,&[])?;
         let mut positions=vec![None;self.gold.len()];
         for (slot,target) in matched.into_iter().enumerate(){if let Some((fact,alias))=target {positions[fact]=Some((slot,alias));}}
         let fixed=self.fixed.get_or_insert_with(||positions.clone());
