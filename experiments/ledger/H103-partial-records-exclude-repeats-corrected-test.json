@@ -138,7 +138,15 @@
     "status": "approved",
     "notes": "Independent check of H102's failed test ('H102 check', .agents/H071-critic-review.md): 'The test is wrong, not the code.' Required changes for a re-registration, applied exactly: (1) fix chain_partial_tests.rs:58 to weight by soft_weight(s, &target) (or use conditioned), no other test or code change; (2) correct the H102 record: the kill came from a test expectation that left out the soft weights, not from marginals at observed fields; cite chain_circuit_tests.rs:17-38 as the existing coverage. The checker also found the rule sound and consistent with the owner's 2026-11-19 partial-label decision."
   },
-  "decision": null,
+  "decision": {
+    "tier_1": {
+      "verdict": "SURVIVES",
+      "at": "2026-11-26",
+      "result": "experiments/results/H103-tier1-cpu-tests.json (commit 4de0daea15c74195cc885163115aba4e316c0621)",
+      "summary": "Through the runner, tier1.sh on dgx-christos CPU at source 17b6b3e: 28 of 28 selected tests passed, 2 ignored as marked (GPU-only). Required and passed: per_slot_exclusion_holds_at_its_slot_only_and_matches_enumeration (with the soft-weighted expectation), per_slot_exclusion_cost_on_a_toy_chain_cpu, the three checked-negative enumeration tests, repeat_of_a_placed_fact_is_excluded_on_partial_records_only_cpu, batched_objective_equals_each_document_alone_cpu, batched_documents_equal_each_document_alone_cpu; also every chain_queries and chain_likelihood test and the trainer's other CPU tests. Cost line: 0.110 s without, 0.193 s with 31 per-slot exclusions on a 32-slot toy chain (ratio 1.75).",
+      "next": "Tiers 2-3 not run: they need the training speed work and the owner's go for training."
+    }
+  },
   "supersedes": {
     "entry": "H102-partial-records-exclude-repeats-of-placed-facts",
     "registration_commit": "6f323b209d4963c456d870084c18568185e34097",
