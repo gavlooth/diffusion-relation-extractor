@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Carey Business School",
+   "line_sha256": "b71938a7cf595afdd35bcb7e89d24a7bcce3700c0011b1de81ecc94d97b6c46d",
+   "key": "005fe213ed7c2154024e56e696e4028f89c83630df7949b0e64027f0277db62d",
+   "partition": "report"
+  }
+ ]
+}

@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Admission to the Union",
+   "line_sha256": "0a30f1a561d1cb8738b806420fc8ced214cfd8560ce4f72b6b740c78df49cbd0",
+   "key": "0bfde7bf2f4996b5d5da8e69e932ee131ac0cf5a0d58ca36eb29cc41df58f45d",
+   "partition": "report"
+  }
+ ]
+}

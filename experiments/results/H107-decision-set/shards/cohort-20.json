@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "The Christian Manifesto",
+   "line_sha256": "a47b44b11c673f72318c79ef895c32732d64e9f5431019dc126449b6addbc20a",
+   "key": "0cbdee4585b75a67227f48119569e327f51e0c7f047d729d367df3ff314604f9",
+   "partition": "report"
+  }
+ ]
+}

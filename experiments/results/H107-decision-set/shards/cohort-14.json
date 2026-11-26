@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "I Knew You Were Trouble",
+   "line_sha256": "eaa6586494726c0cd79541adbbb49f32bc00b0d15de4dc1892d34c2b1dea839b",
+   "key": "09054b2859e3d69e6e3d9dde72034ab8147e4b3bcb896902926042f98a992c8f",
+   "partition": "report"
+  }
+ ]
+}

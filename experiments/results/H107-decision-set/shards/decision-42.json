@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Electoral district of Frankston East",
+   "line_sha256": "70f1211ce760d19b62d48cf73750fc3c5c1e7e3c7ac69e38ab9c846e5c4a7264",
+   "key": "190ae6abd499991a01dd56524b91a40109ba08c7fc5f843a8aea621c6fa0f8b1",
+   "partition": "report"
+  }
+ ]
+}

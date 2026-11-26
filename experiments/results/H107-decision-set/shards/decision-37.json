@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Vicente Genaro de Quesada",
+   "line_sha256": "29b52429b795be5fb61c45baa9c5802b2d18849852328ced42af688d9f6f9aad",
+   "key": "1329a07d2d0506c2c1a4a42b9b70c71e0167d93fa45c509b9ec3fd5909a81b02",
+   "partition": "report"
+  }
+ ]
+}

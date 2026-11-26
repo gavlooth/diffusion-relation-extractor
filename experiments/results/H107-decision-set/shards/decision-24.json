@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Carol II of Romania",
+   "line_sha256": "0053942b40e6c1d79165fdcb29787e0b63c262920b05fc929e6c33c1e507d413",
+   "key": "0cc276473a762a271d1fb288294a0e59814001cb06087ef192d16bccc5a57704",
+   "partition": "report"
+  }
+ ]
+}

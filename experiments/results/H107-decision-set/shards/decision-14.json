@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Zevs (artist)",
+   "line_sha256": "18090f286c41b04d93d8cf789b4b864a1dbd0a8c204f327bbf93eeeb08e4871b",
+   "key": "06ef5c62da1533215868cdd18bda73b13b61d5addb4a4b1a1dc40dcb2dce5f33",
+   "partition": "report"
+  }
+ ]
+}

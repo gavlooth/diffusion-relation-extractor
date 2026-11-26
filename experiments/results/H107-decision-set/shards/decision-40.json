@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Mount Shinn",
+   "line_sha256": "e862b939944f993bb2b0bd3db663d75fce6a68ebe1fbe42cd0025c423b9b8b93",
+   "key": "16c26ac4cfe79dcc2f4024ca32941eecfee4b717c8668505acc9d350518f4a13",
+   "partition": "report"
+  }
+ ]
+}

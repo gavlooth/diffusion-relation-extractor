@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Glandularia",
+   "line_sha256": "3e67fbb404fcba43625f0706cee924451a732c7f405b142be103659f7c387d4c",
+   "key": "0330948b19e35dc76c9f9aa9d0d6ac53556b792a73f7479bfca378c8c3a45f18",
+   "partition": "report"
+  }
+ ]
+}

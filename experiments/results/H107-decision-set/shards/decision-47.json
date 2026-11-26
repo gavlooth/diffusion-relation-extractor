@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Rachel Proctor",
+   "line_sha256": "d3a545b9deb39e0f7fd4ab9db38417f3cc47f7ef6b345471e99569963fd8285b",
+   "key": "1e19612a943bc7e99e06e233ed1ae6b0d877696554dac93a2093b9c2516551bb",
+   "partition": "report"
+  }
+ ]
+}

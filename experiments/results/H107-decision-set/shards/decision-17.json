@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Tomasz Bohdanowicz-Dworzecki",
+   "line_sha256": "10d27bb2d818750df5ee6da3b9c2a94a1491849a1e9bdc78303530ed5572dc51",
+   "key": "08991bb0d700040cde567f8254a8a8497ca2462996bf08ce675340770b369101",
+   "partition": "report"
+  }
+ ]
+}

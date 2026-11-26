@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Outright Distribution",
+   "line_sha256": "de69bb8df1f8a7c91ada7db0a77af0db6fa22c939530a30c741a08cfd662bc7d",
+   "key": "0cf6d81faa9434fac6e578abd17d9bc25182ba396a2e90f27950641a4191f8ea",
+   "partition": "report"
+  }
+ ]
+}

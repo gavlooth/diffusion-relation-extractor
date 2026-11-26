@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Inner Life",
+   "line_sha256": "0b4a7b449e30447afa8d8d9381a96ba153cd19a631d033c2a5b325bfdf680ed9",
+   "key": "1238280caf8a3fdc6cbe3eacb595edabc446cb41b0c922fa987918dc77055b15",
+   "partition": "report"
+  }
+ ]
+}

@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Washington v. Texas",
+   "line_sha256": "c41662b02f41c5e5aaba8127b2c94d76fe7d9fd4a91209232577ab0b5f72d8e1",
+   "key": "1cc9d9dec8deb4a1b8cbb3c5f8ab3043a7182cc2b17b55256bbf1b6405e05c33",
+   "partition": "report"
+  }
+ ]
+}

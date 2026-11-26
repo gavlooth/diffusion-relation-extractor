@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "They Shoot Horses, Don't They? (film)",
+   "line_sha256": "e93ccfd307ab93e8f84804a8c681a18084be3b4b7f85e468f7752c892d62fa67",
+   "key": "0290da0eb67b175078dce54ee2b7c9901e1727f23b629ad4d23f22ec454a9eac",
+   "partition": "report"
+  }
+ ]
+}

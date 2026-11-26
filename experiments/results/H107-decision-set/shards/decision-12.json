@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Ngoako Ramatlhodi",
+   "line_sha256": "efc36061240e05edabf8f53fb76547a07085f47e69c463c17a021c5afaba1388",
+   "key": "04fc03257a3bad614080b31261757a257000535916022183738aff2499e8fda7",
+   "partition": "report"
+  }
+ ]
+}

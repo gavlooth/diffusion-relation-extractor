@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Metropolitan statistical area",
+   "line_sha256": "8d836ace86c12e4f0bae8381adf1970bee4d5e706cbbc42c7ec685202ba42d37",
+   "key": "0927e29a41a33667a4ad874a5ec9e9a6f115ffd579e9bc2801720971ea24f885",
+   "partition": "report"
+  }
+ ]
+}

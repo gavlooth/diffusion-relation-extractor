@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Robert K. Huntington",
+   "line_sha256": "5d62d87ad7e379b9505290ae165ccf53ce4dce3e1ef76cb182d7026d694e240f",
+   "key": "015cdc5727eb379f03694c824781fb7e05ef548b8e25e66c1a584162ca3a8ed0",
+   "partition": "report"
+  }
+ ]
+}

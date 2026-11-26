@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Ernesto D'Alessio",
+   "line_sha256": "d5eed01e5006457b0fff9c4f490a4fda7cb6e750b5d9038b0c5581326f9eb670",
+   "key": "0752e711294d920d42ed0ebf8356d6cca1bfad20dea79262e94cc08ed163d859",
+   "partition": "report"
+  }
+ ]
+}

@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "San Pablito, Puebla",
+   "line_sha256": "00532d5bda4fc6e2b0a9480edce8e8deff0c19233f47d30f941102c97b664ca2",
+   "key": "07e4b1d40343e20f0978bdfcb39c7d6a8f226bfe7ee3349242117a5af6b4ca99",
+   "partition": "report"
+  }
+ ]
+}

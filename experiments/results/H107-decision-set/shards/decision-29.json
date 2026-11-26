@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Tigran Petrosian",
+   "line_sha256": "abf45b928cb4633a989e666acb5d3f47d2a24da1efab889a3e63d3286f595500",
+   "key": "1153e1759c8a8b11281b8bdad39d62b282bc289dce0d7f85574a9e95f88648ab",
+   "partition": "report"
+  }
+ ]
+}

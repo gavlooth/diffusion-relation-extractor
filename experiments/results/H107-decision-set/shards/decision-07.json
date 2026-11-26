@@ -1,0 +1,16 @@
+{
+ "format": "diffusion-step0-cohort-v1",
+ "seed": "H107-decision-set-v1",
+ "source_file": "/home/christos/data/dre/relations/prepared/redocred/en/validation.jsonl",
+ "source_sha256": "226982f6ee908615c67703727d391fec55248f8093ca87808f1cc97e1980412d",
+ "records": [
+  {
+   "source": "redocred",
+   "language": "en",
+   "id": "Newsnight",
+   "line_sha256": "6047d317bb99d39080cc10b2d2b6b34771715f49b0803b3cd4b0391d739c2aa7",
+   "key": "03cc7ebef54dcd3b8dbdde0e35deada418a817e3a93400008a93116c17476ecd",
+   "partition": "report"
+  }
+ ]
+}
