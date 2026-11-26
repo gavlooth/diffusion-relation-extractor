@@ -226,7 +226,7 @@ pub struct FlowSet {
 pub struct ChainFlows { pub positive: FlowSet, pub negative: FlowSet }
 
 pub use crate::chain_likelihood::EventFlowLeaves;
-pub use crate::chain_queries::{ConditionPass,EvidencePosterior};
+pub use crate::chain_queries::{ConditionPass,EvidencePosterior,SlotAnswers,SlotQuery};
 
 /// Soft evidence gathered to the chain's documents: κλ log m per field value
 /// `[Dd,Qm,V_f]` and each field's EMPTY / ⊥ factor `[Dd,Qm,5]`.

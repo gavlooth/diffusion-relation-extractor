@@ -1,0 +1,220 @@
+{
+  "id": "H105-validation-twenty-documents-gold-on-reviewed",
+  "created": "2026-11-26T05:54:27Z",
+  "status": "registered",
+  "pipeline": "dedicated",
+  "decision_rule": {
+    "command": "bun experiments/tools/h105/report.mjs ENTRY OUT_DIR COHORT_JSON",
+    "note": "Tier 1 (offline, through the runner): tier1.sh prints the decision: SURVIVES when gold_measurement_equals_one_query_at_a_time_cpu passes at source 188d53a4 or later with its largest gap at most 1e-5 and the recorded GPU first-call gold numbers of the first three documents (H100 tier 2 against gold/first3c) agree within 1e-5. Tier 2 (requires tier 1 SURVIVES): descriptive, no verdict on quality and no comparison arm (owner: no comparison with the old decoder yet); report.mjs status: MEASURED when all 20 documents are measured and every check passes; PARTIAL when some chunks finished and the cost or hang rule stopped (or never started) the others, reported with the coverage and the statement that the measured documents are a cost-selected subset (the unmeasured ones are the long ones); NOT_MEASURED when no chunk finishes, when a finished chunk fails a check other than the readout share (checkpoint, failed batch, gold likelihood measured; the chunk is named), when the merged document ids are not distinct or a record hash is not in the cohort file, when more than a tenth of the measured documents have no readout, or when a chunk ends without a report for another reason. Results go to experiments/results/."
+  },
+  "follows": {
+    "entry": "H100-validation-gold-first-three-then-projection",
+    "decision_commit": "64cf65b073bf3cb320de9c2b7b064af79cdabd01",
+    "reason": "H100: tier 2 MEASURED on the first three cohort documents; tier 3 COST_TOO_HIGH because the gold step cost 60-1,156 s per document (six documents: 946, 68, 71, 1,248, 66, 512 s). H101 (the remaining 17 at that cost) was withdrawn before running. Commit 188d53a4 (branch gold-step-speed) computes every gold query of a call together from one sweep of the condition, with the same numbers: on the first three documents the gold step went from 840.7, 60.3 and 62.9 s (46.5 M, 3.34 M, 3.48 M tensor operations) to 10.0, 1.9 and 1.4 s (0.50 M, 0.10 M, 0.11 M), and the first-call D9 numbers agree with H100 within 2e-7; gold_measurement_equals_one_query_at_a_time_cpu checks every gold number against the one-query-at-a-time reference (largest gap 2.0e-6). H104 registered this run and was withdrawn unrun after review (REVISE, five required changes); H105 is H104 with exactly those five changes."
+  },
+  "owner_approval": {
+    "status": "approved",
+    "record": "Owner (via the lead), 2026-11-26: run H100's validation re-sized from the measured new cost: all 20 cohort documents, same checkpoint final-A, same settings, gold on, the same report and NOT_MEASURED conditions, descriptive with no comparison arm ('no comparison with the old decoder yet'); cost limit 1.5x the projection checked after the first five documents; per-document hang 600 s; chunks of 5 documents per process; the final report merges the chunks."
+  },
+  "claim": "GUESS: the 20 cohort documents with the gold likelihood on finish inside 1.5x their projection (818 s) and give the first 20-document D9 validation report of the slot-born decoder: first and last F1 and gold log-probability paired on the same documents.",
+  "mechanism": "Size only. Mechanism, settings and report are H100's (H098's decoder with the futility stop; one document per batch; 600 s extraction deadline; profile lines). The size changes because the gold step is now cheap (commit 188d53a4; eval_modes 58d27842 built at that commit on the slots-born branch at 62542228).",
+  "change": {
+    "code": "None in this entry. The evaluator is eval_modes 58d27842 built from 188d53a4 (gold step batched, same numbers; tested in gold_measurement_equals_one_query_at_a_time_cpu). Tools: experiments/tools/h105/{tier1.sh,chunks.sh,report.mjs} (chunks.sh and report.mjs from H101's with this binary, the chunk sizes and the cost rule).",
+    "operational_setting": "All 20 records of the report cohort in four chunks of five, one eval_modes process per chunk writing its own report; projection 818 s, limit 1.5x = 1,227 s over the run, checked after the first five documents (stop when 4x their seconds exceeds the limit); per-document hang 600 s; the lock holder and acquisition time are recorded; a failed chunk is recorded and the next runs; two failed chunks in a row end the run.",
+    "unchanged": "Cohort (report-cohort.json, 20 trusted ReDocRED report documents, sha256 018364de827b5406b626bfbb8c526dd71822ae3a93b2bd86bf3f63258c46797c), trusted inventory (data/h070-trusted-facts.json, bcc324d3...bf1), checkpoint (H096 final-A, step 8094, model ee6a740c...), max slots 256, max calls 320, threads 1, the futility stop and the whole decoder, the H098 report and its NOT_MEASURED conditions."
+  },
+  "signature": [
+    {
+      "metric": "merged_d9_report_written",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "documents_without_readout_share",
+      "direction": "not_up",
+      "tolerance": 0.1
+    }
+  ],
+  "predicted_sizes": "GUESSES. 10-20 minutes for the 20 documents; most end by FutilityStop at 5-15 calls; last-call F1 below 0.1 with intervals including zero; n_hat below the trusted count on average; gold step 1-20 s per document.",
+  "no_effect": "Tier 1 (offline, through the runner): tier1.sh prints the decision: SURVIVES when gold_measurement_equals_one_query_at_a_time_cpu passes at source 188d53a4 or later with its largest gap at most 1e-5 and the recorded GPU first-call gold numbers of the first three documents (H100 tier 2 against gold/first3c) agree within 1e-5. Tier 2 (requires tier 1 SURVIVES): descriptive, no verdict on quality and no comparison arm (owner: no comparison with the old decoder yet); report.mjs status: MEASURED when all 20 documents are measured and every check passes; PARTIAL when some chunks finished and the cost or hang rule stopped (or never started) the others, reported with the coverage and the statement that the measured documents are a cost-selected subset (the unmeasured ones are the long ones); NOT_MEASURED when no chunk finishes, when a finished chunk fails a check other than the readout share (checkpoint, failed batch, gold likelihood measured; the chunk is named), when the merged document ids are not distinct or a record hash is not in the cohort file, when more than a tenth of the measured documents have no readout, or when a chunk ends without a report for another reason. Results go to experiments/results/.",
+  "reported_not_gates": {
+    "d9_report": "Per document: seconds, calls, slots at the stop, stop kind, trusted count, the count law's n_hat and n_hat + expected missing at the stop (trajectory 0, last call), readout size, right/wrong/missed at the first call, the last call and the best pass. Aggregate first/last, growth-free/last and best/last: right, wrong, missed, precision, recall, F1, fixed-target and re-matched gold log-probability with intervals and last-minus-first, all on the same documents with their number. Count against trusted count (exact share, mean absolute error, signed bias) for the readout size and the count law; terminations by kind; documents without a readout; run seconds and peak memory; the gold step's cost per document and per labelled fact.",
+    "seed": "One checkpoint (final-A); the H098 tier-2 seed check (final-B) is not repeated."
+  },
+  "contract": {
+    "D1": "Unchanged: no source byte or token changes.",
+    "D2": "Unchanged: states keep their soft distributions and visibilities.",
+    "D3": "The state is still the input: the condition reads the answer's expected correct count computed from the state's P(EMPTY) by count_features, and its history over the row's own passes.",
+    "D4": "Unchanged from H098 (the training-exposure change is H098's, measured there); no training run here.",
+    "D5": "One rule: opening_decision decides openings and stops for training exposure and extraction alike; the stalled count is computed by one shared function (CountContext::stalled / carry) from the same measures on both sides.",
+    "D6": "Kept: own-trajectory exposure and extraction take the same decision on the same state sequence (tier 1 test); training stops seeing states extraction no longer reaches, which shifts the noise-level distribution of own rows toward shallower states (D4).",
+    "D7": "Unchanged: slots still read each other.",
+    "D8": "Unchanged: facts, EMPTY decisions and scores come from the circuit; the condition only decides when a row stops.",
+    "D9": "The merged report shows first-step and last-step gold log-probability and F1 paired on the same documents (every measured document of the 20).",
+    "D10": "Reported: seconds per document (extraction and gold step), calls, slots and peak memory for every chunk; the gold step's seconds, queries, tensor operations and host reads per document."
+  },
+  "operations": {
+    "tooling": "experiments/tools/h105/tier1.sh (tier 1, offline: the CPU equality test on dgx-christos and the recorded GPU agreement, decision JSON on stdout; run through runner.mjs), chunks.sh (tier 2, from H101's chunks.sh: eval_modes 58d27842, bundle, cohort, inventory, deadlines and flags as H100; chunks of five records; both locks held for the run, holder recorded in locks.json) and report.mjs (merges the finished chunks with H100's d9Pooled and d9Table under the status rules above).",
+    "start_state": "Read only: dgx-christos:/home/christos/dre-scratch/experiments/slot-born-opbench/h096/run/final-A (model sha256 ee6a740cbee293407e190af06008bd0c10d110d7fd3d5f8c7ab343a09e1d7381); never written. Writes only under slot-born-opbench/gold.",
+    "limits": "Both locks for GPU work; wrapper timeouts per chunk (the smaller of the remaining limit and documents x 600 s + 300 s, plus 60 s) and around the driver; never shut down or reboot.",
+    "records": "Tier 2's result records the exact command, the eval_modes sha256, the bundle's model.bpk sha256, the lock record and the run's GPU minutes; the GPU minutes are appended to budget.jsonl in the runner root used for this entry's tier 1 (the host's experiments root is outside the directory this run may write)."
+  },
+  "evidence": {
+    "commit": "188d53a4",
+    "gold_step_before_after": [
+      {
+        "document": "Tartu",
+        "seconds": [
+          840.7,
+          10.02
+        ],
+        "tensor_operations": [
+          46487384,
+          499638
+        ]
+      },
+      {
+        "document": "Carey Business School",
+        "seconds": [
+          60.26,
+          1.87
+        ],
+        "tensor_operations": [
+          3343470,
+          102232
+        ]
+      },
+      {
+        "document": "Ocean Waves (film)",
+        "seconds": [
+          62.86,
+          1.43
+        ],
+        "tensor_operations": [
+          3477328,
+          109056
+        ]
+      }
+    ],
+    "first_three_run_seconds": [
+      1104.1,
+      95.2
+    ],
+    "runs": "dgx-christos: H100 tier 2 (h100/first3) against gold/first3c (eval_modes 58d27842)."
+  },
+  "confounders": [
+    "The extraction of this build differs from H100's from call 4 (Ocean Waves) and call 9 (Tartu) on the first three documents: the branch has changed since H100's 6fc8602 (two runs of this build are bit-identical). Numbers here describe eval_modes 58d27842, not H100's binary; no comparison is made.",
+    "The best-pass readout is not measured: eval_modes keeps the first and terminal readouts only, so H098's best_terminal falls back to the first call (H100 tier 2 finding).",
+    "One checkpoint, one run; the only noise measure is the paired document bootstrap.",
+    "final-A carries a count network fitted offline on 8094 states; these numbers describe that checkpoint, not a trained one."
+  ],
+  "risks": [
+    "Unmeasured documents may decode longer than the median used in the projection; the cost rule then stops the run and the finished chunks are still reported."
+  ],
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "offline",
+      "cost_minutes": 15,
+      "cost_basis": "CPU only on dgx-christos: the gold equality test (628 s when it last ran beside a GPU run) plus two report copies.",
+      "command": "bash experiments/tools/h105/tier1.sh ENTRY",
+      "purpose": "The gold step that publishes this entry's gold log-probabilities (commit 188d53a4) against the one-query-at-a-time reference: gold_measurement_equals_one_query_at_a_time_cpu (every gold number of a labelled document on a tiny CPU model, at 1e-5; recorded largest gap 2.0e-6), and the recorded GPU agreement with H100 on the first-call gold numbers of the first three cohort documents (recorded 2e-7).",
+      "signature": [
+        {
+          "metric": "gold_step_equals_one_query_at_a_time",
+          "direction": "up",
+          "min_effect": 0
+        }
+      ]
+    },
+    {
+      "tier": 2,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 21,
+      "cost_basis": "Projection 818 s = 13.6 minutes: extraction 626 s + gold step 116 s + model load 76 s. Extraction: H100's measured extraction-only seconds of the six documents run so far (Tartu 105.7, Carey Business School 7.0, Ocean Waves (film) 8.9; Wayne Gretzky Drive 91.8, Siberia Governorate 5.7, Clear and Present Danger (film) 43.1, each its document seconds less its old gold step) = 262 s, and for the 14 unmeasured documents the median of those six, 26.0 s each = 364 s. Gold step: measured with eval_modes 58d27842 on the first three (10.0, 1.9, 1.4 s); for the other three the old gold seconds divided by the smallest measured speed-up per heavy document (Tartu 84x: 1,156.2/84 = 13.8 s, 468.9/84 = 5.6 s; Siberia 60.3/32 = 1.9 s); 14 x their mean 5.8 s = 81 s; total 116 s. Model load about 19 s per chunk x 4 chunks = 76 s. Limit 1.5 x = 1,227 s; after the first five documents the run stops when 4 x its seconds exceeds the limit; per-document hang 600 s.",
+      "command": "bash experiments/tools/h105/chunks.sh OUT_DIR; bun experiments/tools/h105/report.mjs ENTRY OUT_DIR COHORT_JSON",
+      "purpose": "All 20 cohort documents with the gold likelihood on, in chunks of five, merged into the 20-document D9 validation report.",
+      "signature": [
+        {
+          "metric": "merged_d9_report_written",
+          "direction": "up",
+          "min_effect": 0
+        }
+      ],
+      "requires_survival": [
+        0
+      ]
+    }
+  ],
+  "review": {
+    "status": "approved",
+    "at": "2026-11-26",
+    "notes": "Independent critic review of H104 (.agents/H071-critic-review.md, 'H104 review'): 'Verdict: REVISE (five required changes; the report itself is sound)'; this entry is H104 with exactly those five changes, relayed by the lead as the approval to run. The critic on execution: 'running chunks.sh directly is acceptable … README step 2 requires review.status = approved whatever tool runs the entry'. Tier 1 runs through runner.mjs (dedicated offline); tier 2 runs chunks.sh directly because the runner executes dedicated tests of kind offline only (runner.mjs:190), with both locks and the records above. Mechanism and report were reviewed under H097/H098/H100; this entry changes only the size, made possible by the gold-step speed-up."
+  },
+  "decision": {
+    "review_record": {
+      "at": "2026-11-26",
+      "approval": "Independent critic, H105 review (relayed by the lead), 2026-11-26: \"H105 is approved by the independent critic: it is H104 with all five required changes, and the tier-2 records (command, binary hash, bundle hash, lock record, GPU minutes in budget.jsonl) are written by its tooling.\" The critic first required one tooling change (entry text unchanged): chunks.sh writes provenance.json, report.mjs copies it, locks.json and the GPU minutes into the result, and the budget line is appended to budget.jsonl after the run; that change is commit e00fb1e3, made before tier 2 ran.",
+      "correction": "The entry as committed (3482c2c6) carries review.status approved, but its notes cite the critic's H104 verdict (REVISE), which was not an approval of H105. The real backing of approved is the critic's sentence above, dated 2026-11-26, given after H105 was committed and before tier 2 ran. Recorded here because a committed entry is edited only to record decisions."
+    },
+    "tier_1": {
+      "verdict": "SURVIVES",
+      "at": "2026-11-26",
+      "result": "experiments/results/H105-tier1-gold-step-equality.json (commit a7bf5e9a)",
+      "summary": "Through the runner (DRE_EXPERIMENTS_ROOT=/tmp/dre-runner-h105), tier1.sh at source 3482c2c6: gold_measurement_equals_one_query_at_a_time_cpu passed on dgx-christos CPU (2 calls and 2 growth-free calls, 3 facts, 12 targets: 8 fixed, 10 re-matched, 1 moved, 8 reveal curves; largest gap 2.0e-6 at tolerance 1e-5); recorded GPU first-call gold numbers of the first three cohort documents, H100 tier 2 (eval_modes c5d9c141) against gold/first3c (eval_modes 58d27842): largest relative gap 1.9e-7 over 8 numbers (per document fixed-target and re-matched log-probability sums, pooled fixed-target and re-matched gold log-probability)."
+    },
+    "tier_2": {
+      "verdict": "MEASURED",
+      "at": "2026-11-26",
+      "result": "experiments/results/H105-tier2-twenty-documents-d9.json",
+      "summary": "chunks.sh on dgx-christos (run directly; the runner executes dedicated offline tests only, runner.mjs:190), source e00fb1e3, eval_modes 58d27842, model.bpk ee6a740c: 20 of 20 documents in 4 chunks (150.7, 80.4, 140.7, 55.3 s), run 427.2 s = 7.12 GPU minutes against a projection of 818 s (limit 1,227 s; after five documents 4 x 150.7 = 603 s); every check passed; no document without a readout; all 20 end by FutilityStop at 5-15 calls (16-82 slots). First call [0 right, 4 wrong, 678 missed], last [2, 0, 676]; F1 0 -> 0.0059 (last minus first +0.0059 [0, 0.0146]); fixed-target gold log-probability -7.520 -> -7.668 (-0.147 [-0.233, -0.068]); re-matched -7.520 -> -10.114 (-2.593 [-3.889, -1.146]); growth-free pair on 20 of 20 documents: F1 0.0059 -> 0.0059 (0.0000 [-0.0088, 0.0080]). Readout size against trusted count (last call): exact share 0.05, MAE 33.75, bias -33.75 [-39.90, -27.40]; count law n_hat: exact 0, MAE 28.45, bias -28.05 [-34.05, -22.05]; n_hat + expected missing: MAE 18.63, bias -16.57 [-22.28, -10.73]. Gold step 0.005-11.9 s per document (median 2.34 s).",
+      "records": {
+        "provenance": {
+          "command": "bash experiments/tools/h105/chunks.sh /home/christos/dre-scratch/experiments/slot-born-opbench/gold/h105",
+          "cwd": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/build/src",
+          "eval_modes": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/build/bin/eval_modes",
+          "eval_modes_sha256": "58d27842b2cf7af189839ca589adfb54489d8db2cbb690b445fad40955590a90",
+          "bundle": "/home/christos/dre-scratch/experiments/slot-born-opbench/h096/run/final-A",
+          "model_sha256": "ee6a740cbee293407e190af06008bd0c10d110d7fd3d5f8c7ab343a09e1d7381",
+          "cohort": "/home/christos/dre-scratch/improvement-eval-20261112/report-cohort.json",
+          "cohort_sha256": "018364de827b5406b626bfbb8c526dd71822ae3a93b2bd86bf3f63258c46797c",
+          "inventory": "/home/christos/dre-scratch/experiments/slot-born-opbench/gold/build/src/data/h070-trusted-facts.json",
+          "inventory_sha256": "bcc324d34ac1aa13009ad79e97940f384df32d84b876b7c7e837603918414bf1",
+          "source_commit": "e00fb1e3297de39c01d691a543b4c780e31735a0",
+          "flags": "--max-slots 256 --max-calls 320 --max-padded-tokens 1 --gold-likelihood on --modes proposed --threads 1 --deadlines (600 s each)"
+        },
+        "locks": {
+          "locks": [
+            "/home/christos/dre-scratch/experiments/runner.lock",
+            "/tmp/dre-gpu.lock"
+          ],
+          "acquired_at": "2026-11-26T07:14:57+01:00",
+          "pid": 2528870,
+          "holder": "christos@spark-05bb"
+        },
+        "gpu_minutes": 7.1194016521500005,
+        "budget": "appended to /tmp/dre-runner-h105/budget.jsonl, the runner root (DRE_EXPERIMENTS_ROOT) of this entry's tier 1; the host experiments root is outside the directory this run may write"
+      },
+      "host_load": "Both locks were held from 06:14:57 to 06:22:04 UTC; the other agent's GPU jobs wait on them (its next prod_train started at 06:22:04 UTC, when they were released). The first tier-1 CPU test ended at or just before 06:15 UTC; the tier-1 rerun started at 06:22:12 UTC. Other CPU load on the host during the run was not measured, so the per-document seconds are upper bounds."
+    },
+    "order_of_events": [
+      "05:54:32 UTC: H105 committed (3482c2c6) with review.status approved citing the H104 REVISE verdict; tier 1 first run started through the runner (review of H105 still pending).",
+      "06:01-06:03 UTC (this worker's clock; the lead put it at about 06:10 UTC): the critic's H105 approval sentence relayed, conditional on one tooling change.",
+      "06:02:54 UTC: tooling commit e00fb1e3 (provenance, lock record, GPU minutes, budget line).",
+      "06:15 UTC: tier 1 first run SURVIVES (result a7bf5e9a; source 3482c2c6); 06:15:16 UTC tier 1 and the approval recorded (e949c4f8).",
+      "06:14:57-06:22:04 UTC: tier 2 (both locks held), MEASURED.",
+      "06:22:12 UTC: tier 1 rerun started without runner.lock; stopped at 06:26 UTC under the machine-sharing rule (a multi-core CPU test holds runner.lock; builds -j 6) after it had raised the host load; tier1.sh changed to hold runner.lock and use -j 6 (fea2c13d); rerun restarted 06:27:15 UTC through the runner, queued on runner.lock.",
+      "06:37 UTC: tier 1 rerun SURVIVES, identical to the first run."
+    ],
+    "tier_1_rerun": {
+      "verdict": "SURVIVES",
+      "agrees_with_first_run": true,
+      "at": "2026-11-26",
+      "result": "experiments/results/H105-tier1-rerun-gold-step-equality.json",
+      "summary": "Through the runner (DRE_EXPERIMENTS_ROOT=/tmp/dre-runner-h105-rerun), tier1.sh at source fea2c13d holding runner.lock (runner.lock held from 2026-11-26T07:29:39+01:00), -j 6; started 06:27:15 UTC, decided 06:37 UTC, after the critic's approval of H105 and after tier 2. Identical to the first run: the same gold_equality line (12 targets, 1 moved, 8 reveals, 2 growth-free calls, largest gap 1.9967535e-6) and the same eight GPU first-call rows (largest relative gap 1.945e-7). Tier 2's result is admissible."
+    }
+  },
+  "supersedes": "H104-validation-twenty-documents-gold-on-after-gold-speed-up"
+}

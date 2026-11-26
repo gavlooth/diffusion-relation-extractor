@@ -2,7 +2,7 @@
 //! training's detached matcher. The scored event is the disjoint union of the
 //! fact's exact raw-boundary aliases at one real slot, never a law over final lists.
 use super::*;
-use dre_relations::chain_circuit::ChainCall;
+use dre_relations::chain_circuit::SlotQuery;
 use dre_relations::field_state::MaskedState;
 use dre_relations::pointer::SourcePointerContext;
 use dre_relations::triplet_head::TripletStep;
@@ -65,24 +65,19 @@ pub(crate) struct GoldLikelihoodRun {
     /// Circuit queries this run made (H099 part B cost profile).
     pub queries:GoldQueries,
 }
-/// Circuit queries of a gold measurement: per call the conditioning (two log evidences and one
-/// marginal), one canonical assignment log evidence per alias of every scored slot, and five
-/// marginals per relation reveal curve.
+/// Circuit queries of a gold measurement: per call the conditioning (the untempered relation
+/// marginal of the condition and the condition's untempered and decoding sweeps), one slot log
+/// evidence per alias of every scored slot, and five relation laws per relation reveal curve (the
+/// first the conditioning marginal's, each later one a slot law). `slot_queries`: the slot log
+/// evidences and slot laws (`ChainCall::slot_queries`).
 #[derive(Debug,Clone,Copy,Default,Serialize)]
-pub(crate) struct GoldQueries {pub calls:usize,pub conditioning:usize,pub score_evaluations:usize,pub reveal_queries:usize}
+pub(crate) struct GoldQueries {pub calls:usize,pub conditioning:usize,pub score_evaluations:usize,pub reveal_queries:usize,pub slot_queries:usize}
 
-/// Element `index` of a per-document log mass.
-fn scalar(tensor:Tensor<1>,index:usize)->Result<f64,String>{
-    let values=tensor.into_data().convert::<f32>().try_to_vec::<f32>().map_err(|e|e.to_string())?;
-    values.get(index).map(|&value|f64::from(value)).ok_or_else(||"log mass addresses no chain document".into())
-}
-/// `evidence`: one per chain document of the call; `document`: the one scored.
-#[allow(clippy::too_many_arguments)]
-fn score_at(step:&TripletStep,circuit:&ChainCall,evidence:&[ChainEvidence],document:usize,log_condition:f64,fact:&GoldTriplet,slot:usize)
-    ->Result<TargetScore,String>{
+/// The disjoint union of a fact's aliases at `slot`: their joint log masses summed, less the
+/// condition's.
+fn union(joints:&[f64],log_condition:f64,slot:usize)->Result<TargetScore,String>{
     let mut sum=f64::NEG_INFINITY;
-    for alias in &fact.alternatives {
-        let joint=scalar(step.canonical_assignment_log_evidence(circuit,evidence,document,slot,GoldTriplet::assignment(alias))?,document)?;
+    for &joint in joints {
         if joint==f64::NEG_INFINITY {continue;}
         if !joint.is_finite(){return Err("invalid canonical assignment log mass".into());}
         let high=sum.max(joint);
@@ -92,29 +87,26 @@ fn score_at(step:&TripletStep,circuit:&ChainCall,evidence:&[ChainEvidence],docum
     Ok(TargetScore{slot,log_p,zero_mass:log_p==f64::NEG_INFINITY})
 }
 
-/// `owner`: the physical owner of chain position `slot` of `document`.
-#[allow(clippy::too_many_arguments)]
-fn reveal_curve(circuit:&ChainCall,evidence:&[ChainEvidence],document:usize,owner:usize,slot:usize,fact:&GoldTriplet,alias:usize)->Result<[Reveal;5],String>{
-    let endpoints=GoldTriplet::assignment(&fact.alternatives[alias]).endpoints;
-    let condition=&evidence[document];
-    let mut evidence=evidence.to_vec();
+/// The relation law at the fixed slot with its alias's endpoints revealed one by one: `first` the
+/// condition's law there, `laws` the later points'.
+fn reveal_curve(first:&[f32],laws:&[Vec<f64>],label:usize)->Result<[Reveal;5],String>{
     let mut curve=[Reveal::default();5];
     for (k,point) in curve.iter_mut().enumerate() {
-        if k>0 && matches!(condition.fields[slot][k],FieldEvidence::Hidden) {
-            evidence[document].fields[slot][k]=FieldEvidence::EndpointValues(vec![endpoints[k-1]]);
-        }
-        let marginals=circuit.marginals(&evidence);
-        let [rows,queries,labels]=marginals.relation.dims();
-        let values=marginals.relation.reshape([rows*queries,labels]).slice([owner..owner+1,0..labels]).into_data()
-            .convert::<f32>().try_to_vec::<f32>().map_err(|e|e.to_string())?;
+        let values=if k==0 {first.iter().map(|&p|f64::from(p)).collect::<Vec<_>>()} else {laws[k-1].clone()};
         // H070's relation marginal includes local EMPTY in the ordinary label axis.
-        point.normalized_mass=values.iter().map(|&p|f64::from(p)).sum::<f64>();
-        point.gold_probability=f64::from(values[fact.label]);
-        point.gold_is_unique_maximum=values.iter().enumerate().all(|(i,p)|i==fact.label||*p<values[fact.label]);
+        point.normalized_mass=values.iter().sum::<f64>();
+        point.gold_probability=values[label];
+        point.gold_is_unique_maximum=values.iter().enumerate().all(|(i,p)|i==label||*p<values[label]);
         if !point.normalized_mass.is_finite() || !point.gold_probability.is_finite() {return Err("nonfinite fixed-hidden-target reveal query".into());}
     }
     Ok(curve)
 }
+
+/// The slot queries of one fact on one call: ranges into the untempered log evidence queries
+/// (`fixed`, `rematched` when it moved), into the decoding ones (`decoding`) and into the
+/// untempered law queries (`reveal`).
+struct FactQueries {fixed:Option<std::ops::Range<usize>>,rematched:Option<std::ops::Range<usize>>,
+    decoding:Option<std::ops::Range<usize>>,reveal:Option<std::ops::Range<usize>>}
 
 impl GoldLikelihoodRun {
     /// The document in physical `row` of `context` (one document per row).
@@ -125,8 +117,12 @@ impl GoldLikelihoodRun {
         let result=DocumentGoldLikelihood{labelled_facts:gold.len(),exhaustive:example.trusted_facts.is_some(),..Default::default()};
         Ok(Self{gold,identities,fixed:None,result,queries:GoldQueries::default()})
     }
-    /// Measure the document of physical `row` on `step` (a call over any number of rows).
+    /// Measure the document of physical `row` on `step` (a call over any number of rows). Every
+    /// fact's queries are slot queries of one condition: one sweep of it per circuit, then all of
+    /// them together (`ChainCall::slot_queries`).
     pub(crate) fn measure(&mut self,call:usize,step:&TripletStep,state:&MaskedState,row:usize,supplied_mentions:Option<&[[PointerEndpoint;2]]>)->Result<(),String>{
+        #[cfg(test)]
+        if tests::ONE_AT_A_TIME.with(std::cell::Cell::get) {return tests::one_at_a_time(self,call,step,state,row,supplied_mentions);}
         let documents=step.call.documents();
         let document=documents.iter().position(|document|document.row==row&&document.source_document==0)
             .ok_or("D9 circuit holds no document in the measured row")?;
@@ -149,21 +145,61 @@ impl GoldLikelihoodRun {
             .map(|&owner|state.revealed_indices()[owner].iter().chain(&state.supplied_indices()[owner]).filter(|x|x.is_some()).count()).sum(),
             ..Default::default()};
         let unit=step.call.untempered();
-        let mut denominators=[0.;2];
-        let mut empties=Vec::new();
+        let own=&evidence[document];
+        // The untempered relation marginal of the condition `[owner·labels + label]`.
+        let (mut marginal,mut labels)=(Vec::new(),0);
         self.queries.calls+=1;
-        if slots>0 && !self.gold.is_empty() {
+        let measured=slots>0 && !self.gold.is_empty();
+        if measured {
             self.queries.conditioning+=3;
-            denominators=[scalar(unit.log_evidence(&evidence),document)?,scalar(step.call.log_evidence(&evidence),document)?];
+            let relation=unit.marginals(&evidence).relation;
+            labels=relation.dims()[2];
+            marginal=relation.into_data().convert::<f32>().try_to_vec::<f32>().map_err(|e|e.to_string())?;
+        }
+        let (mut unit_queries,mut decoding_queries,mut reveal_queries)=(Vec::<SlotQuery>::new(),Vec::<SlotQuery>::new(),Vec::<SlotQuery>::new());
+        let aliases=|queries:&mut Vec<SlotQuery>,fact:&GoldTriplet,slot:usize|->Result<std::ops::Range<usize>,String>{
+            let start=queries.len();
+            for alias in &fact.alternatives {queries.push(step.assignment_query(own,slot,GoldTriplet::assignment(alias))?);}
+            Ok(start..queries.len())
+        };
+        let mut plans=Vec::with_capacity(self.gold.len());
+        for (index,fact) in self.gold.iter().enumerate(){
+            let (fixed_slot,rematched_slot)=(fixed[index].map(|(slot,_)|slot),positions[index].map(|(slot,_)|slot));
+            let reveal=fixed[index].filter(|(slot,_)|matches!(own.fields[*slot][0],FieldEvidence::Hidden));
+            let plan=FactQueries{
+                fixed:fixed_slot.map(|slot|aliases(&mut unit_queries,fact,slot)).transpose()?,
+                rematched:if rematched_slot==fixed_slot {None} else {rematched_slot.map(|slot|aliases(&mut unit_queries,fact,slot)).transpose()?},
+                decoding:fixed_slot.map(|slot|aliases(&mut decoding_queries,fact,slot)).transpose()?,
+                // Fixed held-out relation: reveal only previously unsupplied endpoints, one by one.
+                reveal:reveal.map(|(slot,alias)|{
+                    let start=reveal_queries.len();
+                    let endpoints=GoldTriplet::assignment(&fact.alternatives[alias]).endpoints;
+                    let mut fields=own.fields[slot].clone();
+                    for k in 1..5 {
+                        if matches!(own.fields[slot][k],FieldEvidence::Hidden) {fields[k]=FieldEvidence::EndpointValues(vec![endpoints[k-1]]);}
+                        reveal_queries.push(SlotQuery{slot,evidence:fields.clone(),condition:fields.clone()});
+                    }
+                    start..reveal_queries.len()
+                }),
+            };
+            let scored=usize::from(fixed_slot.is_some())*2+usize::from(rematched_slot.is_some()&&rematched_slot!=fixed_slot);
+            self.queries.score_evaluations+=scored*fact.alternatives.len();
+            self.queries.reveal_queries+=if reveal.is_some(){5}else{0};
+            plans.push((plan,fixed_slot,rematched_slot,reveal));
+        }
+        let mut denominators=[0.;2];
+        let (mut unit_masses,mut decoding_masses,mut reveal_laws)=(Vec::new(),Vec::new(),Vec::new());
+        if measured {
+            self.queries.slot_queries+=unit_queries.len()+decoding_queries.len()+reveal_queries.len();
+            let untempered=unit.slot_queries(&evidence,document,&unit_queries,&reveal_queries);
+            let decoding=step.call.slot_queries(&evidence,document,&decoding_queries,&[]);
+            denominators=[untempered.log_condition[document],decoding.log_condition[document]];
+            (unit_masses,decoding_masses,reveal_laws)=(untempered.log_evidence,decoding.log_evidence,untempered.relation);
             if denominators.iter().any(|x|!x.is_finite()){return Err("zero or invalid diagnostic conditioning probability".into());}
-            empties=unit.marginals(&evidence).empty.into_data().convert::<f32>().try_to_vec::<f32>().map_err(|e|e.to_string())?;
         }
         let soft=state.soft_mask().filter(|mask|!mask.input_closed&&slot_owners.iter().any(|&owner|mask.present[owner]));
         let soft_rows=soft.filter(|_|fixed.iter().any(Option::is_some)).map(|mask|mask.relation.to_data().try_to_vec_as::<f32>().map_err(|e|e.to_string())).transpose()?;
-        for (index,fact) in self.gold.iter().enumerate(){
-            let fixed_slot=fixed[index].map(|(slot,_)|slot);
-            let rematched_slot=positions[index].map(|(slot,_)|slot);
-            let reveal=fixed[index].filter(|(slot,_)|matches!(evidence[document].fields[*slot][0],FieldEvidence::Hidden));
+        for (index,(fact,(plan,fixed_slot,rematched_slot,reveal))) in self.gold.iter().zip(plans).enumerate(){
             let input_soft_relation_argmax=reveal.and_then(|(slot,_)|{
                 let mask=soft?;let owner=slot_owners[slot];
                 if !mask.present[owner] || state.revealed_indices()[owner][0].is_some(){return None;}
@@ -171,23 +207,29 @@ impl GoldLikelihoodRun {
                 let (best,&max)=values.iter().enumerate().max_by(|a,b|a.1.total_cmp(b.1))?;
                 values.iter().enumerate().all(|(i,p)|i==best||*p<max).then_some(best)
             });
-            let score=|slot:usize|score_at(step,&unit,&evidence,document,denominators[0],fact,slot);
-            let fixed=fixed_slot.map(score).transpose()?;
-            let rematched=if rematched_slot==fixed_slot{fixed.clone()}else{rematched_slot.map(score).transpose()?};
-            let decoding_fixed=fixed_slot.map(|slot|score_at(step,&step.call,&evidence,document,denominators[1],fact,slot)).transpose()?;
+            let fixed=plan.fixed.zip(fixed_slot).map(|(range,slot)|union(&unit_masses[range],denominators[0],slot)).transpose()?;
+            let rematched=if rematched_slot==fixed_slot {fixed.clone()} else {
+                plan.rematched.zip(rematched_slot).map(|(range,slot)|union(&unit_masses[range],denominators[0],slot)).transpose()?
+            };
+            let decoding_fixed=plan.decoding.zip(fixed_slot).map(|(range,slot)|union(&decoding_masses[range],denominators[1],slot)).transpose()?;
             if let Some(target)=&fixed {row_call.fixed_assigned+=1;row_call.fixed_log_p_sum+=target.log_p;}
             if let Some(target)=&rematched {row_call.rematched_assigned+=1;row_call.rematched_log_p_sum+=target.log_p;}
             if fixed_slot.zip(rematched_slot).is_some_and(|(a,b)|a!=b){row_call.rematched_moved_targets+=1;}
-            let scored=usize::from(fixed_slot.is_some())*2+usize::from(rematched_slot.is_some()&&rematched_slot!=fixed_slot);
-            self.queries.score_evaluations+=scored*fact.alternatives.len();
-            self.queries.reveal_queries+=if reveal.is_some(){5}else{0};
-            let empty=fixed_slot.map(|slot|f64::from(empties[slot_owners[slot]]));
+            let empty=fixed_slot.map(|slot|f64::from(marginal[slot_owners[slot]*labels+state.no_relation]));
+            let relation_reveal=plan.reveal.zip(reveal).map(|(range,(slot,_))|{
+                let owner=slot_owners[slot];
+                reveal_curve(&marginal[owner*labels..(owner+1)*labels],&reveal_laws[range],fact.label)
+            }).transpose()?;
             row_call.targets.push(GoldTarget{entity_triple:self.identities[index],fixed,rematched,decoding_fixed,
                 fixed_slot_empty_probability:empty,fixed_slot_empty_log_p:empty.map(f64::ln),
-                input_soft_relation_argmax,relation_reveal:reveal.map(|(slot,alias)|reveal_curve(&unit,&evidence,document,slot_owners[slot],slot,fact,alias)).transpose()?});
+                input_soft_relation_argmax,relation_reveal});
         }
         self.result.calls.push(row_call);
         Ok(())
     }
     pub(crate) fn finish(self)->DocumentGoldLikelihood{self.result}
 }
+
+#[cfg(test)]
+#[path = "production_gold_likelihood_tests.rs"]
+pub(crate) mod tests;

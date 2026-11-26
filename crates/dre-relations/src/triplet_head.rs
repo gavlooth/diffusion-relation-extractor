@@ -725,21 +725,24 @@ impl TripletStep {
     pub fn soft_mask(&self,marginals:&crate::chain_circuit::CanonicalFieldMarginals,reference:&FieldReference)->SoftMask {
         SoftMask::from_canonical(marginals,reference,&self.context)
     }
-    /// Joint mass of one token+byte representation. Alias unions are summed by the caller.
-    pub fn canonical_assignment_log_evidence(&self,circuit:&ChainCall,evidence:&[ChainEvidence],document:usize,slot:usize,
-        assignment:crate::field_state::FieldAssignment)->Result<Tensor<1>,String> {
-        let owner=circuit.documents().get(document).ok_or("assignment document outside call")?;
-        if slot>=owner.slots.len()||evidence.len()!=circuit.documents().len(){return Err("assignment outside call".into());}
-        let mut target=circuit.documents().iter().map(|d|ChainEvidence::hidden(d.slots.len())).collect::<Vec<_>>();
-        target[document].fields[slot][0]=FieldEvidence::Values(vec![assignment.relation]);
+    /// One token+byte representation at `slot` of `condition` as a slot query of that condition
+    /// (`ChainCall::slot_queries`): the representation's fields joined with the slot's. Alias
+    /// unions are summed by the caller.
+    pub fn assignment_query(&self,condition:&ChainEvidence,slot:usize,assignment:crate::field_state::FieldAssignment)
+        ->Result<crate::chain_circuit::SlotQuery,String> {
+        let own=condition.fields.get(slot).ok_or("assignment outside call")?;
+        let mut target=ChainEvidence::hidden(1);
+        target.fields[0][0]=FieldEvidence::Values(vec![assignment.relation]);
         if assignment.relation!=self.no_relation {
             for (field,endpoint) in assignment.endpoints.iter().enumerate() {
                 if endpoint.token>self.context.none{return Err("assignment endpoint outside source".into());}
-                target[document].fields[slot][field+1]=FieldEvidence::EndpointValues(vec![*endpoint]);
+                target.fields[0][field+1]=FieldEvidence::EndpointValues(vec![*endpoint]);
             }
         }
-        let joint=target.iter().zip(evidence).map(|(t,c)|crate::chain_circuit::conjunction(t,c)).collect::<Vec<_>>();
-        Ok(circuit.log_evidence_under(&joint,evidence))
+        let mut alone=ChainEvidence::hidden(1);
+        alone.fields[0]=own.clone();
+        let joint=crate::chain_circuit::conjunction(&target,&alone).fields.swap_remove(0);
+        Ok(crate::chain_circuit::SlotQuery{slot,evidence:joint,condition:own.clone()})
     }
 }
 

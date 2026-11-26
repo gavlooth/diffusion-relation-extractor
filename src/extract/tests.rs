@@ -366,6 +366,94 @@ fn gold_likelihood_off_changes_only_the_gold_block_cpu(){
     assert_reports_close(&on_rows,&off_rows,"report");
 }
 
+/// The gold measurement's slot queries (`ChainCall::slot_queries`, every query of a call
+/// together) equal the same measurement one query at a time on the whole circuit
+/// (`production_gold_likelihood::tests::one_at_a_time`: an event NLL per alias, a marginal per
+/// reveal point). One labelled document whose facts have several mentions (so several aliases),
+/// a tiny CPU model, two trajectories, extracted with each measurement: the extractions are the
+/// same, and every gold number (per call and fact the fixed-target, re-matched and decoding log
+/// probabilities, slots, EMPTY probabilities, reveal curves; per call the assigned counts, sums
+/// and moved targets; the growth-free calls) and the document's D9 report rows agree at 1e-5.
+#[test]
+fn gold_measurement_equals_one_query_at_a_time_cpu(){
+    use crate::train::production_loop::gold_likelihood::tests::ONE_AT_A_TIME;
+    let text="Alice founded Acme in Paris. Alice left Acme. Bob joined Acme in Paris.";
+    let mention=|start:usize,end:usize|serde_json::json!({"start":start,"end":end,"text":&text[start..end]});
+    let record=serde_json::from_value(serde_json::json!({"id":"gold-queries","text":text,
+        "entities":[{"id":0,"mentions":[mention(0,5),mention(29,34)],"entity_type":"PER","source_id":null},
+            {"id":1,"mentions":[mention(14,18),mention(40,44),mention(57,61)],"entity_type":"ORG","source_id":null},
+            {"id":2,"mentions":[mention(22,27),mention(65,70)],"entity_type":"LOC","source_id":null},
+            {"id":3,"mentions":[mention(46,49)],"entity_type":"PER","source_id":null}],
+        "relations":[{"subject":0,"object":1,"label":"redocred:founded","evidence":[],"evidence_granularity":null,"metadata":null},
+            {"subject":3,"object":1,"label":"redocred:joined","evidence":[],"evidence_granularity":null,"metadata":null},
+            {"subject":1,"object":2,"label":"redocred:located","evidence":[],"evidence_granularity":null,"metadata":null}],
+        "language":"en","source":"redocred","split":"train","licence":"fixture","annotation_quality":"human",
+        "text_origin":"released_raw_text","source_id":null,"source_title":null,"converter_version":"gold-queries-test"})).unwrap();
+    let (files,tokenizer)=crate::train::checkpoint_bundle::TokenizerFiles::read(&crate::fixture_tokenizer_config()).unwrap();
+    let definition=|id:&str,name:&str|crate::ontology::RelationDefinition::new(id.into(),name.into(),format!("The subject {name} the object."));
+    let mut config=RelationExtractorConfig::for_tokenizer(crate::config::TextConfig::new(files.model_file_name(),tokenizer.model_sha256_hex(),tokenizer.vocab_size()),
+        crate::config::OntologyConfig::new(vec!["NO_RELATION".into(),"redocred:founded".into(),"redocred:joined".into(),"redocred:located".into()],
+            "NO_RELATION".into(),vec![crate::ontology::empty_definition(),definition("redocred:founded","founded"),
+                definition("redocred:joined","joined"),definition("redocred:located","is located in")]));
+    let labels=config.ontology.labels.iter().cloned().enumerate().map(|(index,label)|(label,index)).collect();
+    let example=crate::train::production_data::prepare_example(record,&tokenizer,&labels,4096).unwrap().unwrap();
+    config.denoiser.circuit_states=32;config.denoiser.gate_groups=32;
+    config.guidance.readout_trajectories=2;
+    config.guidance.dependence_threshold=1e3;
+    let device=Device::cpu();
+    device.seed(7);
+    let model=config.init(&device).unwrap();
+    let relations=Tensor::<2>::random([config.ontology.labels.len(),config.denoiser.hidden],
+        burn::tensor::Distribution::Normal(0.0,0.02),&device);
+    let mut extractor=Extractor::new(config,model,tokenizer,device).unwrap();
+    extractor.capture_diagnostics=true;
+    let request=[ExampleRequest{example:&example,provided:None,mode:ExtractionMode::ProposedEntities,facts:None,
+        limits:ExtractionLimits{max_slots:4,max_calls:6,deadline:None}}];
+    STAND_IN_ENCODER.with(|cell|cell.set(true));
+    let [batched,reference]=[false,true].map(|one|{
+        ONE_AT_A_TIME.with(|cell|cell.set(one));
+        let result=extractor.extract_examples(&request,&relations,true).pop().unwrap().unwrap();
+        ONE_AT_A_TIME.with(|cell|cell.set(false));
+        result
+    });
+    STAND_IN_ENCODER.with(|cell|cell.set(false));
+    let (a,b)=(report(&batched.0),report(&reference.0));
+    assert_eq!(decision_digest(&a),decision_digest(&b),"decisions");
+    let gold=|likelihood:&Option<crate::train::production_loop::gold_likelihood::DocumentGoldLikelihood>|{
+        let mut value=serde_json::to_value(likelihood.as_ref().expect("the measurement ran")).unwrap();untimed(&mut value);value
+    };
+    let (gold_batched,gold_reference)=(gold(&batched.1),gold(&reference.1));
+    let likelihood=batched.1.as_ref().unwrap();
+    let calls=likelihood.calls.iter().chain(&likelihood.settled_calls).collect::<Vec<_>>();
+    let targets=calls.iter().flat_map(|call|&call.targets).collect::<Vec<_>>();
+    // The largest difference of a real number between the two measurements, relative above one.
+    fn largest_gap(a:&serde_json::Value,b:&serde_json::Value)->f64 {
+        use serde_json::Value;
+        match (a,b) {
+            (Value::Object(a),Value::Object(b))=>a.iter().filter_map(|(key,value)|b.get(key).map(|other|largest_gap(value,other))).fold(0.0,f64::max),
+            (Value::Array(a),Value::Array(b))=>a.iter().zip(b).map(|(a,b)|largest_gap(a,b)).fold(0.0,f64::max),
+            (Value::Number(x),Value::Number(y))=>{let (x,y)=(x.as_f64().unwrap(),y.as_f64().unwrap());(x-y).abs()/x.abs().max(y.abs()).max(1.0)},
+            _=>0.0,
+        }
+    }
+    eprintln!("{}",serde_json::json!({"kind":"gold_equality","calls":likelihood.calls.len(),"settled_calls":likelihood.settled_calls.len(),
+        "largest_gap":largest_gap(&gold_batched,&gold_reference),
+        "targets":targets.len(),"fixed":targets.iter().filter(|t|t.fixed.is_some()).count(),
+        "rematched":targets.iter().filter(|t|t.rematched.is_some()).count(),
+        "moved":calls.iter().map(|call|call.rematched_moved_targets).sum::<usize>(),
+        "reveals":targets.iter().filter(|t|t.relation_reveal.is_some()).count(),
+        "facts":likelihood.labelled_facts}));
+    assert!(targets.iter().any(|target|target.fixed.as_ref().is_some_and(|score|score.log_p.is_finite())),"a finite fixed-target score");
+    assert!(targets.iter().any(|target|target.relation_reveal.is_some()),"a reveal curve");
+    assert_reports_close(&gold_batched,&gold_reference,"gold");
+    let rows=|(extraction,likelihood):(Extraction,Option<_>)|{
+        let mut value=crate::eval::modes::document_reports(&example,&extraction,&extractor.config,likelihood);untimed(&mut value);value
+    };
+    let (rows_batched,rows_reference)=(rows(batched),rows(reference));
+    assert_eq!(decision_digest(&rows_batched),decision_digest(&rows_reference),"report decisions");
+    assert_reports_close(&rows_batched,&rows_reference,"report");
+}
+
 /// The soft mask a state gets in extraction equals what training's first pass gives the same
 /// state (production_triplet: `detached_step` at temperature 1, marginals of the state's evidence,
 /// `soft_mask`), whatever the decoding temperature γ: γ acts on the draw, the scores and δ only.

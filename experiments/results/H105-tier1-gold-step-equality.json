@@ -1,0 +1,131 @@
+{
+  "id": "H105-validation-twenty-documents-gold-on-reviewed",
+  "entry": "/home/heefoo/Documents/code/dre-gold-step/experiments/ledger/H105-validation-twenty-documents-gold-on-reviewed.json",
+  "test_index": 0,
+  "tier": 1,
+  "verdict": "SURVIVES",
+  "source_commit": "3482c2c608f66ed72ff84d22138b0d677993f51e",
+  "cpu_test": {
+    "name": "gold_measurement_equals_one_query_at_a_time_cpu",
+    "passed": true,
+    "cargo_exit": 0,
+    "equality": {
+      "calls": 2,
+      "facts": 3,
+      "fixed": 8,
+      "kind": "gold_equality",
+      "largest_gap": 0.0000019967535171993644,
+      "moved": 1,
+      "rematched": 10,
+      "reveals": 8,
+      "settled_calls": 2,
+      "targets": 12
+    },
+    "tests": [
+      {
+        "name": "extract::tests::gold_measurement_equals_one_query_at_a_time_cpu",
+        "result": null
+      }
+    ]
+  },
+  "gpu_first_call_agreement": {
+    "h100_report": {
+      "path": "dgx-christos:slot-born-opbench/h100/first3/report.json",
+      "sha256": "fe02dc8720de2ec35edeb219c042bc000aa3f5291e4c4b087fb65eca57c207cb",
+      "evaluator_sha256": "c5d9c1414cdca061d7b2dff9eeb92039bf5627e06726b1b05a987a6cf9d0db91"
+    },
+    "batched_report": {
+      "path": "dgx-christos:slot-born-opbench/gold/first3c/report.json",
+      "sha256": "3e79d3220a1f8047063ee03024a2e7c8ac2c059e27bd6c061176ca4280856ec1",
+      "evaluator_sha256": "58d27842b2cf7af189839ca589adfb54489d8db2cbb690b445fad40955590a90"
+    },
+    "largest_relative_gap": 1.9454012705235188E-7,
+    "rows": [
+      {
+        "document": "Tartu",
+        "same_document": true,
+        "number": "first call labelled_log_p_sum",
+        "h100": -4.128090821651633,
+        "batched": -4.1280905768263,
+        "relative_gap": 5.930715769520076E-8
+      },
+      {
+        "document": "Tartu",
+        "same_document": true,
+        "number": "first call rematched_log_p_sum",
+        "h100": -4.128090821651633,
+        "batched": -4.1280905768263,
+        "relative_gap": 5.930715769520076E-8
+      },
+      {
+        "document": "Carey Business School",
+        "same_document": true,
+        "number": "first call labelled_log_p_sum",
+        "h100": -5.5294718532362275,
+        "batched": -5.529470777532071,
+        "relative_gap": 1.9454012705235188E-7
+      },
+      {
+        "document": "Carey Business School",
+        "same_document": true,
+        "number": "first call rematched_log_p_sum",
+        "h100": -5.5294718532362275,
+        "batched": -5.529470777532071,
+        "relative_gap": 1.9454012705235188E-7
+      },
+      {
+        "document": "Ocean Waves (film)",
+        "same_document": true,
+        "number": "first call labelled_log_p_sum",
+        "h100": -9.208158081472703,
+        "batched": -9.208156435713587,
+        "relative_gap": 1.7872837346844867E-7
+      },
+      {
+        "document": "Ocean Waves (film)",
+        "same_document": true,
+        "number": "first call rematched_log_p_sum",
+        "h100": -9.208158081472703,
+        "batched": -9.208156435713587,
+        "relative_gap": 1.7872837346844867E-7
+      },
+      {
+        "document": "pooled",
+        "same_document": true,
+        "number": "first call fixed_target_gold_log_p",
+        "h100": -6.288573585453521,
+        "batched": -6.288572596690652,
+        "relative_gap": 1.57231660801651E-7
+      },
+      {
+        "document": "pooled",
+        "same_document": true,
+        "number": "first call rematched_gold_log_p",
+        "h100": -6.288573585453521,
+        "batched": -6.288572596690652,
+        "relative_gap": 1.57231660801651E-7
+      }
+    ]
+  },
+  "log_tail": "warning: `diffusion-relation-extractor` (lib test) generated 49 warnings\n    Finished `release` profile [optimized] target(s) in 0.72s\n     Running unittests src/lib.rs (/home/christos/dre-scratch/experiments/slot-born-opbench/gold/build/target/release/deps/diffusion_relation_extractor-53ff4e127bafe4b5)\n\nrunning 1 test\ntest extract::tests::gold_measurement_equals_one_query_at_a_time_cpu ... {\"calls\":2,\"facts\":3,\"fixed\":8,\"kind\":\"gold_equality\",\"largest_gap\":1.9967535171993644e-6,\"moved\":1,\"rematched\":10,\"reveals\":8,\"settled_calls\":2,\"targets\":12}\nok\n\ntest result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 215 filtered out; finished in 1181.98s\n\ncargo exit 0\n",
+  "runner": {
+    "root": "/tmp/dre-runner-h105 (DRE_EXPERIMENTS_ROOT, local)",
+    "batch": {
+      "entries": [
+        {
+          "entry": "/home/heefoo/Documents/code/dre-gold-step/experiments/ledger/H105-validation-twenty-documents-gold-on-reviewed.json",
+          "test": 0
+        }
+      ],
+      "budget": {
+        "daily_pause_minutes": 240
+      }
+    },
+    "output": [
+      "0.000 min used + 15.000 min requested = 15.000 min <= 240.000 min cap (last 24 h)",
+      "H105-validation-twenty-documents-gold-on-reviewed test 0, tier 1, cost 15 min -> /tmp/dre-runner-h105/H105-validation-twenty-documents-gold-on-reviewed/test-0",
+      "  \"bash\" \"experiments/tools/h105/tier1.sh\" \"/home/heefoo/Documents/code/dre-gold-step/experiments/ledger/H105-validation-twenty-documents-gold-on-reviewed.json\" > /tmp/dre-runner-h105/H105-validation-twenty-documents-gold-on-reviewed/test-0/decision.json",
+      "H105-validation-twenty-documents-gold-on-reviewed test 0: SURVIVES -> /tmp/dre-runner-h105/H105-validation-twenty-documents-gold-on-reviewed/test-0/decision.json"
+    ]
+  }
+}
