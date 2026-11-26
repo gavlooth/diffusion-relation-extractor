@@ -16,7 +16,10 @@
 # the trusted inventory), DRE_COMPONENT_PROFILE=1, under `timeout` of WRAPPER seconds (pins.wrapper_seconds).
 # Budget: before a shard starts, the minutes in the budget file's last 24 hours (a line spanning the window's start
 # counts its part inside) plus this shard's reserve (pins.shard_reserve_minutes) must not exceed pins.budget_minutes;
-# otherwise the run pauses (paused.json) and later invocations carry only unrun shards. Each shard appends its
+# otherwise the run pauses (paused.json) and later invocations carry only unrun shards. Hard ceiling: before a
+# shard starts, every minute the budget file charges to this entry's test 2 (all lines, any window) plus the shard's
+# reserve must not exceed pins.budget.test_ceiling_minutes (tests[2].cost_minutes); otherwise the arm stops
+# (paused.json, reason "test ceiling") and no later invocation runs past it. Each shard appends its
 # lock-held minutes to the budget file at its end, so overruns and terminated work are charged. A shard with a
 # directory is never run again: one with run.json is done (admitted or not); one without it was cut off and is
 # marked terminated. Records per shard: provenance.json, status.txt, eval.out, eval.err, report.json (or
@@ -41,6 +44,7 @@ DEADLINES=$(pin .deadlines.path) DEADLINES_SHA256=$(pin .deadlines.sha256)
 INVENTORY=$(pin .trusted_inventory.path) INVENTORY_SHA256=$(pin .trusted_inventory.sha256)
 RUNNER_LOCK=$(pin .locks.runner) GPU_LOCK=$(pin .locks.gpu) BUDGET=$(pin .budget.file) CAP=$(pin .budget.minutes)
 RESERVE=$(pin .budget.shard_reserve_minutes) WRAPPER=$(pin .wrapper_seconds) ENTRY_ID=$(pin .entry)
+CEILING=$(pin .budget.test_ceiling_minutes)
 ENV_FILE=$(pin .environment_file.path) ENV_FILE_SHA256=$(pin .environment_file.sha256)
 OUT=$ROOT/$ARM-$SET
 mkdir -p "$OUT"
@@ -75,6 +79,18 @@ for line in filter(str.strip, lines):
 print(total)
 PY
 }
+# Minutes the budget file charges to this entry's test 2, over all its lines.
+charged() {
+  python3 - "$BUDGET" "$ENTRY_ID" <<'PY'
+import json, sys
+try:
+    lines = open(sys.argv[1]).read().splitlines()
+except FileNotFoundError:
+    lines = []
+print(sum(p['minutes'] for p in map(json.loads, filter(str.strip, lines))
+          if any(e.get('entry') == sys.argv[2] and e.get('test') == 2 for e in p.get('entries', []))))
+PY
+}
 [ "$(sha "$ENV_FILE")" = "$ENV_FILE_SHA256" ] || { status "environment file differs from its pin; not run"; exit 3; }
 source "$ENV_FILE"
 status "waiting for both locks as pid $$ $(whoami)@$(hostname): arm $ARM set $SET, ${#SHARDS[@]} shards"
@@ -89,9 +105,15 @@ for line in "${SHARDS[@]}"; do
     jq -n '{terminated:true,exit:null,note:"directory without run.json: cut off by an earlier invocation; not run again"}' > "$D/run.json"
     status "shard $index terminated earlier; not run again"; continue
   fi
+  spent=$(charged)
+  if jq -e -n --argjson spent "$spent" --argjson need "$RESERVE" --argjson ceiling "$CEILING" '$spent + $need > $ceiling' > /dev/null; then
+    jq -n --arg at "$(date -Is)" --argjson spent "$spent" --argjson ceiling "$CEILING" --argjson next "$index" \
+      '{reason:"test ceiling",paused_at:$at,charged_minutes:$spent,ceiling_minutes:$ceiling,next_shard:$next}' > "$OUT/paused.json"
+    status "stopped before shard $index: $spent minutes charged to test 2, ceiling $CEILING, $RESERVE reserved per shard"; exit 0
+  fi
   remaining=$(jq -n --argjson cap "$CAP" --argjson used "$(used)" '$cap - $used')
   if jq -e -n --argjson r "$remaining" --argjson need "$RESERVE" '$r < $need' > /dev/null; then
-    jq -n --arg at "$(date -Is)" --argjson remaining "$remaining" --argjson next "$index" '{paused_at:$at,remaining_minutes:$remaining,next_shard:$next}' > "$OUT/paused.json"
+    jq -n --arg at "$(date -Is)" --argjson remaining "$remaining" --argjson next "$index" '{reason:"rolling budget",paused_at:$at,remaining_minutes:$remaining,next_shard:$next}' > "$OUT/paused.json"
     status "paused before shard $index: $remaining budget minutes left, $RESERVE reserved per shard"; exit 0
   fi
   rm -f "$OUT/paused.json"

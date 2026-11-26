@@ -5,6 +5,7 @@
   "wrapper_seconds": "1800 = three times the frozen 600-s document deadline: the call in flight at the deadline and the gold measurement after it may overrun it (H105, gold on: 21.4 s per document); only a hung process reaches it, and its shard is then charged and not admitted",
   "budget.minutes": "the protocol's rolling 24-hour GPU budget (experiments/README.md, daily_pause_minutes 240)",
   "budget.shard_reserve_minutes": "10 = one frozen 600-s document deadline: a shard starts only when the budget can still hold its document's deadline; overruns are charged after the shard",
+  "budget.test_ceiling_minutes": "160 = tests[2].cost_minutes, a hard ceiling under the current approval (the lead, 2026-11-26): every minute budget.jsonl charges to this entry's test 2, in any window, plus the next shard's reserve may not pass it; arms left incomplete are NOT_MEASURED",
   "deadlines": "600000 ms per document keyed by Rust record sha256, H105's and H106's frozen deadline"
  },
  "wrapper_seconds": 1800,
@@ -75,6 +76,7 @@
  "budget": {
   "file": "/home/christos/dre-scratch/experiments/budget.jsonl",
   "minutes": 240,
-  "shard_reserve_minutes": 10
+  "shard_reserve_minutes": 10,
+  "test_ceiling_minutes": 160
  }
 }

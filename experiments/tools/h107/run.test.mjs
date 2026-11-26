@@ -17,7 +17,7 @@ echo "frames=\${DRE_TERMINAL_FRAMES:-none} profile=\${DRE_COMPONENT_PROFILE:-non
 [ -n "\${STAND_IN_FAIL:-}" ] && exit 1
 echo "{\\"cohort\\":\\"$cohort\\"}" > "$out"`;
 
-function world({ budgetMinutes = 240, used = 0 } = {}) {
+function world({ budgetMinutes = 240, used = 0, ceiling = 160 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), 'h107-run-'));
   const file = (name, text, mode) => { const path = join(dir, name); mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, text); if (mode) chmodSync(path, mode); return { path, sha256: sha(text) }; };
   const control = file('bin/control', BINARY, 0o755), candidate = file('bin/candidate', BINARY.replace('#!/bin/bash', '#!/bin/bash\n# candidate'), 0o755);
@@ -37,7 +37,7 @@ function world({ budgetMinutes = 240, used = 0 } = {}) {
       seed4: { dir: join(dir, 'final-A-seed4'), model_sha256: sha('model'), config_sha256: sha('final-A-seed4') } },
     shards: { dir: join(dir, 'shards'), sha256: list.sha256 }, deadlines, trusted_inventory: inventory,
     locks: { runner: join(dir, 'runner.lock'), gpu: join(dir, 'gpu.lock') }, environment_file: file('env.sh', 'export H107_STAND_IN_ENVIRONMENT=sourced\n'),
-    budget: { file: budget, minutes: budgetMinutes, shard_reserve_minutes: 10 } }));
+    budget: { file: budget, minutes: budgetMinutes, shard_reserve_minutes: 10, test_ceiling_minutes: ceiling } }));
   return { dir, pins: pins.path, out: join(dir, 'out'), budget };
 }
 const run = (w, arm, set, env = {}) => Bun.spawnSync(['bash', RUN, w.pins, arm, set, w.out], { env: { ...process.env, DRE_SOURCE_COMMIT: 'f'.repeat(40), ...env } });
@@ -115,4 +115,21 @@ test('refuses changed pins and arms outside the registration', () => {
   writeFileSync(join(w.dir, 'env.sh'), 'export PATH=/elsewhere\n');
   expect(run(w, 'control', 'cohort').exitCode).toBe(3);
   expect(readFileSync(join(w.out, 'control-cohort', 'status.txt'), 'utf8')).toContain('environment file differs from its pin');
+});
+
+test('stops before a shard when the minutes charged to test 2 plus its reserve would pass the ceiling, in any window', () => {
+  const line = (minutes, entry, test) => JSON.stringify({ start: '2020-01-01T00:00:00Z', end: '2020-01-01T01:00:00Z', minutes, entries: [{ entry, test }] });
+  // Old lines outside any 24-hour window still count; charges to other entries or tests do not.
+  const over = world();
+  writeFileSync(over.budget, [line(100, 'H107', 2), line(500, 'H106', 0), line(500, 'H107', 1), line(50.5, 'H107', 2)].join('\n') + '\n');
+  expect(run(over, 'control', 'decision').exitCode).toBe(0);
+  expect(read(join(over.out, 'control-decision', 'paused.json'))).toMatchObject({ reason: 'test ceiling', charged_minutes: 150.5, ceiling_minutes: 160, next_shard: 1 });
+  expect(existsSync(join(over.out, 'control-decision', '01'))).toBe(false);
+  expect(run(over, 'candidate', 'cohort').exitCode).toBe(0);
+  expect(read(join(over.out, 'candidate-cohort', 'paused.json')).reason).toBe('test ceiling');
+  const under = world();
+  writeFileSync(under.budget, [line(140, 'H107', 2), line(500, 'H106', 0)].join('\n') + '\n');
+  expect(run(under, 'control', 'decision').exitCode).toBe(0);
+  expect(existsSync(join(under.out, 'control-decision', 'paused.json'))).toBe(false);
+  expect(read(join(under.out, 'control-decision', '03', 'run.json')).exit).toBe(0);
 });
