@@ -31,6 +31,8 @@ pub(crate) struct Toy {
     /// κλ log m `[field][slot][value]` and each field's EMPTY / ⊥ factor `[slot][field]`.
     pub virtual_values: Option<[Vec<Vec<f64>>; CHAIN_FIELDS]>,
     pub virtual_end: Option<Vec<[f64; CHAIN_FIELDS]>>,
+    /// γ of the call: `potential` holds log ψ/γ; EMPTY against a fact reads γ·potential.
+    pub temperature: f64,
 }
 
 fn normalised(values: Vec<f64>) -> Vec<f64> { let total: f64 = values.iter().sum(); values.into_iter().map(|v| v / total).collect() }
@@ -61,17 +63,31 @@ impl Toy {
         } else { (None, None) };
         Self { slots, states, groups, potential, table,
             initial_base: initial.clone(), transition_base: transition.clone(),
-            initial, transition, gates, initial_gates, virtual_values, virtual_end }
+            initial, transition, gates, initial_gates, virtual_values, virtual_end, temperature: 1.0 }
     }
+
+    /// The same toy decoded at temperature γ (its potentials are read as log ψ/γ).
+    pub fn at_temperature(mut self, temperature: f64) -> Self { self.temperature = temperature; self }
 
     pub fn group(&self, state: usize) -> usize { state / (self.states / self.groups) }
     pub fn relations(&self) -> usize { self.potential[0][0].len() }
     pub fn width(&self) -> usize { self.potential[1][0].len() }
 
-    /// Eq. (10) leaf g_z(v).
+    /// Eq. (10) leaf g_z(v). The relation leaf is split (H107 candidate 1, an extra adaptation):
+    /// EMPTY against a fact at temperature 1 from b = γ·potential, the fact's relation at γ
+    /// among the positive relations alone.
     pub fn leaf(&self, slot: usize, field: usize, state: usize, value: usize) -> f64 {
+        let classes = self.potential[field][slot].len();
+        if field == 0 {
+            let tempered = |v: usize| (self.potential[0][slot][v] + self.table[0][v][state]).exp();
+            let unit = |v: usize| (self.potential[0][slot][v] * self.temperature + self.table[0][v][state]).exp();
+            let empty = unit(0) / (0..classes).map(unit).sum::<f64>();
+            if value == 0 { return empty; }
+            let positive: f64 = (1..classes).map(tempered).sum();
+            return if positive > 0.0 { (1.0 - empty) * tempered(value) / positive } else { 0.0 };
+        }
         let score = |v: usize| self.potential[field][slot][v] + self.table[field][v][state];
-        let total: f64 = (0..self.potential[field][slot].len()).map(|v| score(v).exp()).sum();
+        let total: f64 = (0..classes).map(|v| score(v).exp()).sum();
         score(value).exp() / total
     }
 
@@ -198,7 +214,7 @@ impl Toy {
             potentials, tables, gates, initial_gates, virtual_evidence,
             log_initial: float(self.initial.iter().map(|p| p.ln() as f32).collect(), [states], device),
             log_transition: float(self.transition.iter().flatten().map(|p| p.ln() as f32).collect(), [states, states], device),
-            groups, rows: 1, queries: slots, temperature: 1.0, byte_sums: None,
+            groups, rows: 1, queries: slots, temperature: self.temperature as f32, byte_sums: None,
             byte_log_probabilities:std::array::from_fn(|_|Tensor::zeros([1,slots,self.width(),1],device)),
             query_source:None,
         }
@@ -275,14 +291,21 @@ impl RawToy {
         let logits=self.byte_logits[field-1];
         logits[index]-logits.iter().map(|x|x.exp()).sum::<f64>().ln()
     }
+    /// Its relation leaf is split as `Toy::leaf`: EMPTY against a fact at temperature 1, the
+    /// fact's relation at γ among the positive ones (here one positive relation).
     fn leaf(&self,field:usize,state:usize,value:usize)->f64 {
+        if field==0 {
+            let unit=|v:usize|(self.toy.potential[0][0][v]+self.toy.table[0][v][state]).exp();
+            let tempered=|v:usize|(self.toy.potential[0][0][v]/self.temperature+self.toy.table[0][v][state]).exp();
+            let empty=unit(0)/(unit(0)+unit(1));
+            return if value==0 {empty} else {(1.0-empty)*tempered(value)/tempered(1)};
+        }
         let score=|value:usize| {
-            let token=if field==0 {value}else{usize::from(value==3)};
-            let byte=if field==0 {0.0}else{self.byte_log_probability(field,value)};
+            let token=usize::from(value==3);
+            let byte=self.byte_log_probability(field,value);
             (self.toy.potential[field][0][token]+byte)/self.temperature+self.toy.table[field][token][state]
         };
-        let classes=if field==0 {2}else{4};
-        score(value).exp()/(0..classes).map(|v|score(v).exp()).sum::<f64>()
+        score(value).exp()/(0..4).map(|v|score(v).exp()).sum::<f64>()
     }
     pub fn probability(&self,tuple:&Tuple)->f64 {
         let mut message=self.toy.initial_law();
