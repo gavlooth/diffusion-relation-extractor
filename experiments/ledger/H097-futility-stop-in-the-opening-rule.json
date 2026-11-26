@@ -1,7 +1,7 @@
 {
   "id": "H097-futility-stop-in-the-opening-rule",
   "created": "2026-11-26T00:02:18Z",
-  "status": "registered",
+  "status": "withdrawn",
   "pipeline": "dedicated",
   "decision_rule": {
     "command": "bun experiments/tools/h097/decide.mjs ENTRY TEST OUT_DIR",
@@ -137,5 +137,15 @@
     "status": "pending",
     "notes": "Awaiting an independent critic before tier 2."
   },
-  "decision": null
+  "decision": {
+    "verdict": "WITHDRAWN_BEFORE_RUN",
+    "at": "2026-11-26",
+    "reason": "Superseded by H098 after the critic's review; only tier 1 was started on CPU (no GPU tier ran).",
+    "probe_run": false
+  },
+  "withdrawal": {
+    "reason": "Withdrawn before any GPU tier. The critic's H097 review returned 'Verdict: REVISE (three required changes; the shared-rule implementation is sound)'; the changes are registered as H098-futility-stop-non-empty-best-reported (commit 9458e924a7b10a9b5a46905677b27533034511b5). No part of this entry may run.",
+    "superseded_by": "H098-futility-stop-non-empty-best-reported",
+    "run": false
+  }
 }
