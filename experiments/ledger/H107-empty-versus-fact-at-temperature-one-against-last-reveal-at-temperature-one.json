@@ -280,6 +280,14 @@
         "discarded_binary": "The first candidate eval_modes (f62b86a94e9f145e891ffd253a8da4475863d5c7e6d7fffcdd214d7e0f0a60cd) is discarded and never run: it kept dre-relations artifacts built from an earlier rsync of the uncommitted tree, because rsync preserved source mtimes older than those artifacts. The pinned candidate (ba113674...) was built from ae3fa64e with every workspace source touched first.",
         "frames_and_seconds": "Terminal frames are saved in the control decision arm only (DRE_TERMINAL_FRAMES); candidate, seed-4 and cohort arms save none. Seconds per document are compared after subtracting each control document's frame-saving milliseconds (terminal_frame lines), as report.mjs's seconds_without_frames; raw seconds are reported beside them."
       }
+    },
+    "tests_2_candidate_1_comparison_run": {
+      "status": "STOPPED, NOT_MEASURED so far: the control binary aborted on every shard; no verdict, no reading; the run waits for the lead",
+      "at": "2026-11-26",
+      "gate": "Passed immediately before the first shard (run-all.sh at 3db03f2a, 12:19:43 CET): 84 files, i.e. both binaries, the environment file, both bundles' model and config, the seed-4 manifest, shards.json, roster.json, deadlines.json, the trusted inventory, validation.jsonl, H105's four reports and the 67 shard manifests, every sha256 equal to pins.json (h107/run/gate.txt)",
+      "what_ran": "control-decision shards 1-5 (eval_modes-control 87707d51..., final-A): each exited 134 after about 66 s in its first call, after the four extract_opening lines and the extract_call_scores component, before any extract_call line and before any terminal frame; panic 'called Option::unwrap() on a None value' at vendor/burn-cubecl-fusion/src/engine/trace/fuser.rs:123:22 (TraceFuser::block_local_input under ReduceBroadcastedFuser::finish, in the fusion stream optimizer). The runner was stopped by hand during shard 6, which was terminated before any output and is charged to the time the stop was verified. No report.json exists; no arm is admitted; no later arm started.",
+      "charged_minutes": "6.17 of the 160-minute ceiling (shards 1-5: 5.54 from run.sh's lines; shard 6: 0.63 appended by hand)",
+      "not_a_reading": "No quality, presence or cost number exists. The failure says nothing about candidate 1 or the order. The run does not resume until the lead decides; tools, readings and order are unchanged."
     }
   }
 }
