@@ -1,0 +1,263 @@
+{
+ "kind": "alias_leaves_measurements",
+ "date": "2026-11-26",
+ "commits": {
+  "counter": "3f04a82",
+  "change": "6e62f49",
+  "tests": "f5d7561"
+ },
+ "state": "8095 batch from H096 final-A (step 8094), H087 options; host load below 4 throughout",
+ "column_counts_before": {
+  "run": "train9 (counter binary, first run, 314.6 s)",
+  "exposure": {
+   "sweep_plain_columns": 3807,
+   "sweep_plain_operations": 1376053,
+   "sweep_program_columns": 3303,
+   "sweep_program_operations": 1928239,
+   "query_plain_columns": 3419,
+   "query_plain_operations": 15192,
+   "query_program_columns": 2647,
+   "query_program_operations": 24319,
+   "program_setup_operations": 173668,
+   "alias_leaf_operations": 125248
+  },
+  "attached_event_likelihood": {
+   "sweep_plain_columns": 918,
+   "sweep_plain_operations": 423114,
+   "sweep_program_columns": 692,
+   "sweep_program_operations": 515009,
+   "query_plain_columns": 0,
+   "query_plain_operations": 0,
+   "query_program_columns": 0,
+   "query_program_operations": 0,
+   "program_setup_operations": 8817,
+   "alias_leaf_operations": 4745
+  },
+  "k_sweep": 1.615,
+  "k_query": 2.068,
+  "projected_saving_seconds": [
+   20.6,
+   28.3
+  ]
+ },
+ "update_before": {
+  "run": "train8",
+  "seconds": 232.66,
+  "peak_bytes": 79625163264,
+  "parts": {
+   "exposure_total": {
+    "seconds": 114.99,
+    "operations": 4441831
+   },
+   "extract_call_dependence": {
+    "seconds": 26.69,
+    "operations": 1047634
+   },
+   "extract_soft_mask": {
+    "seconds": 22.42,
+    "operations": 1006012
+   },
+   "extract_call_scores": {
+    "seconds": 19.69,
+    "operations": 815172
+   },
+   "triplet_own_posterior": {
+    "seconds": 14.12,
+    "operations": 712145
+   },
+   "extract_call_draw": {
+    "seconds": 13.03,
+    "operations": 204145
+   },
+   "triplet_network": {
+    "seconds": 5.65,
+    "operations": 135171
+   },
+   "extract_call_pass": {
+    "seconds": 3.51,
+    "operations": 153976
+   },
+   "step_backward": {
+    "seconds": 48.11,
+    "operations": 146571
+   },
+   "attached_event_likelihood": {
+    "seconds": 31.3,
+    "operations": 1012123
+   },
+   "attached_pre_opening": {
+    "seconds": 3.36,
+    "operations": 171166
+   },
+   "attached_targets": {
+    "seconds": 3.03,
+    "operations": 169237
+   },
+   "rollout_setup": {
+    "seconds": 1.21,
+    "operations": 5838
+   }
+  },
+  "operations": 10103832
+ },
+ "update_after_warmup": {
+  "run": "train10",
+  "seconds": 276.68,
+  "exposure_program_columns": 0
+ },
+ "update_after": {
+  "run": "train11",
+  "seconds": 224.42,
+  "peak_bytes": 79625134592,
+  "parts": {
+   "exposure_total": {
+    "seconds": 110.53,
+    "operations": 3624428
+   },
+   "extract_call_dependence": {
+    "seconds": 23.67,
+    "operations": 827609
+   },
+   "extract_soft_mask": {
+    "seconds": 21.36,
+    "operations": 871256
+   },
+   "extract_call_scores": {
+    "seconds": 17.76,
+    "operations": 642710
+   },
+   "triplet_own_posterior": {
+    "seconds": 12.55,
+    "operations": 521445
+   },
+   "extract_call_draw": {
+    "seconds": 12.95,
+    "operations": 205644
+   },
+   "triplet_network": {
+    "seconds": 6.96,
+    "operations": 135171
+   },
+   "extract_call_pass": {
+    "seconds": 3.53,
+    "operations": 130352
+   },
+   "step_backward": {
+    "seconds": 48.6,
+    "operations": 146571
+   },
+   "attached_event_likelihood": {
+    "seconds": 29.84,
+    "operations": 992169
+   },
+   "attached_pre_opening": {
+    "seconds": 2.62,
+    "operations": 129738
+   },
+   "attached_targets": {
+    "seconds": 2.8,
+    "operations": 160262
+   },
+   "rollout_setup": {
+    "seconds": 1.39,
+    "operations": 5838
+   }
+  },
+  "operations": 8476004,
+  "exposure_columns": {
+   "sweep_plain_columns": 7110,
+   "sweep_plain_operations": 2612331,
+   "sweep_program_columns": 0,
+   "sweep_program_operations": 0,
+   "query_plain_columns": 6066,
+   "query_plain_operations": 20161,
+   "query_program_columns": 0,
+   "query_program_operations": 0,
+   "program_setup_operations": 6172,
+   "alias_leaf_operations": 72383
+  },
+  "exposure_blocks": {
+   "before": 4219167,
+   "after": 3451088
+  },
+  "updates_per_day": 385
+ },
+ "tartu": {
+  "before": {
+   "tartu3_first": 90.32,
+   "tartu4_warm": 70.57
+  },
+  "after": {
+   "tartu5_first": 87.97,
+   "tartu6_warm": 76.0
+  },
+  "report_equal": "tartu4 and tartu5 reports agree on every count, fact and discrete decision; continuous diagnostics differ at f32 summation level (dependence sums up to 3.7e-5 absolute, content change up to 3.3e-5 relative); tartu3 and tartu4 (same binary) differ only in latency",
+  "operations": {
+   "tartu4": 8060087,
+   "tartu6": 7594020
+  },
+  "parts_warm": {
+   "extract_refinement": {
+    "before": 48.79,
+    "after": 52.66,
+    "operations_before": 3517096,
+    "operations_after": 3311266
+   },
+   "extract_call_dependence": {
+    "before": 16.2,
+    "after": 15.78,
+    "operations_before": 1088370,
+    "operations_after": 1008501
+   },
+   "extract_soft_mask": {
+    "before": 12.55,
+    "after": 13.46,
+    "operations_before": 951192,
+    "operations_after": 907543
+   },
+   "extract_call_scores": {
+    "before": 10.31,
+    "after": 12.3,
+    "operations_before": 796159,
+    "operations_after": 731683
+   },
+   "extract_preopening_pass": {
+    "before": 8.2,
+    "after": 9.23,
+    "operations_before": 610224,
+    "operations_after": 578040
+   },
+   "triplet_own_posterior": {
+    "before": 7.12,
+    "after": 7.87,
+    "operations_before": 592338,
+    "operations_after": 560154
+   },
+   "extract_call_draw": {
+    "before": 4.65,
+    "after": 5.28,
+    "operations_before": 261456,
+    "operations_after": 262006
+   },
+   "triplet_network": {
+    "before": 1.98,
+    "after": 2.44,
+    "operations_before": 33903,
+    "operations_after": 33903
+   },
+   "extract_content_pass": {
+    "before": 1.04,
+    "after": 1.37,
+    "operations_before": 17725,
+    "operations_after": 17725
+   }
+  },
+  "note": "tartu6 ran at host load up to 3.84 (tartu4 up to 2.83); parts whose operations did not change (network, content pass, draw) were 13-32% slower too, so the warm pair does not resolve a change"
+ },
+ "tests": {
+  "relations_cpu": "95 passed",
+  "root_cpu": "52 passed (eval:: production_gold batched_ count_fit production_triplet)",
+  "relations_gpu": "2 passed (alias_leaves_equal_alias_programs_gpu, held_rows_of_many_copies_and_mixed_slot_counts_gpu)",
+  "root_gpu": "2 passed"
+ }
+}
