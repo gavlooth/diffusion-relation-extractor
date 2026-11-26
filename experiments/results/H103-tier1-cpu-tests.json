@@ -1,0 +1,163 @@
+{
+ "entry": "/home/heefoo/Documents/code/dre-slots-born/experiments/ledger/H103-partial-records-exclude-repeats-corrected-test.json",
+ "test_index": 0,
+ "tier": 1,
+ "verdict": "SURVIVES",
+ "source_commit": "17b6b3eb887dfd57bce6f58485c0635ec5018e07",
+ "cargo_exit": 0,
+ "passed": 28,
+ "failed": [],
+ "missing_required": [],
+ "ignored": 2,
+ "tests": [
+  {
+   "name": "chain_likelihood_tests::likelihood_gradients_match_central_differences",
+   "result": "ok"
+  },
+  {
+   "name": "chain_likelihood_tests::raw_byte_likelihood_gradients_match_independent_f64_finite_differences",
+   "result": "ok"
+  },
+  {
+   "name": "chain_likelihood_tests::raw_byte_supplied_field_stops_byte_potential_and_soft_gradients",
+   "result": "ok"
+  },
+  {
+   "name": "chain_partial_tests::checked_negative_unions_and_fixed_slots_match_enumeration",
+   "result": "ok"
+  },
+  {
+   "name": "chain_partial_tests::generic_checked_negative_marginals_and_samples_match_enumeration",
+   "result": "ok"
+  },
+  {
+   "name": "chain_partial_tests::negative_mass_near_one_keeps_nonnegative_finite_flows",
+   "result": "ok"
+  },
+  {
+   "name": "chain_partial_tests::per_slot_exclusion_cost_on_a_toy_chain_cpu",
+   "result": "ok"
+  },
+  {
+   "name": "chain_partial_tests::per_slot_exclusion_holds_at_its_slot_only_and_matches_enumeration",
+   "result": "ok"
+  },
+  {
+   "name": "chain_queries::tests::alias_set_leaves_and_derivatives_equal_each_entry_alone_cpu",
+   "result": "ok"
+  },
+  {
+   "name": "chain_queries::tests::held_rows_of_many_copies_and_mixed_slot_counts_cpu",
+   "result": "ok"
+  },
+  {
+   "name": "chain_queries::tests::held_rows_swept_together_equal_one_row_at_a_time_cpu",
+   "result": "ok"
+  },
+  {
+   "name": "chain_queries::tests::inputs_rebuilt_at_one_field_equal_inputs_built_whole_cpu",
+   "result": "ok"
+  },
+  {
+   "name": "chain_queries::tests::replacement_partitions_equal_the_whole_chain_with_one_slot_replaced_cpu",
+   "result": "ok"
+  },
+  {
+   "name": "chain_queries::tests::scores_and_dependence_equal_whole_chain_references_cpu",
+   "result": "ok"
+  },
+  {
+   "name": "chain_queries::tests::single_operation_timings_gpu",
+   "result": "ignored"
+  },
+  {
+   "name": "extract::tests::batched_documents_equal_each_document_alone_cpu",
+   "result": "ok"
+  },
+  {
+   "name": "train::production_loop::source_training::triplet::tests::absent_products_are_disjoint_from_gold_and_each_other",
+   "result": "ok"
+  },
+  {
+   "name": "train::production_loop::source_training::triplet::tests::batched_objective_equals_each_document_alone_cpu",
+   "result": "ok"
+  },
+  {
+   "name": "train::production_loop::source_training::triplet::tests::count_reader_reproduces_the_trainer_law_and_target_cpu",
+   "result": "ok"
+  },
+  {
+   "name": "train::production_loop::source_training::triplet::tests::count_target_beyond_capacity_is_counted_and_skipped_cpu",
+   "result": "ok"
+  },
+  {
+   "name": "train::production_loop::source_training::triplet::tests::forward_corruption_deletes_whole_facts_in_nested_lifetime_order_cpu",
+   "result": "ok"
+  },
+  {
+   "name": "train::production_loop::source_training::triplet::tests::objective_runs_both_branches_on_trusted_and_partial_documents_cpu",
+   "result": "ok"
+  },
+  {
+   "name": "train::production_loop::source_training::triplet::tests::opening_trace_prints_every_field_cpu",
+   "result": "ok"
+  },
+  {
+   "name": "train::production_loop::source_training::triplet::tests::own_state_coverage_matches_forward_branch_cpu",
+   "result": "ok"
+  },
+  {
+   "name": "train::production_loop::source_training::triplet::tests::repeat_of_a_placed_fact_is_excluded_on_partial_records_only_cpu",
+   "result": "ok"
+  },
+  {
+   "name": "train::production_loop::source_training::triplet::tests::slot_born_trusted_vs_partial_consumer_cpu",
+   "result": "ok"
+  },
+  {
+   "name": "train::production_loop::source_training::triplet::tests::soft_evidence_strength_gradient_sign_with_the_soft_input_closed_and_open_gpu",
+   "result": "ignored"
+  },
+  {
+   "name": "train::production_loop::source_training::triplet::tests::time_and_masks_are_keyed_by_the_document_cpu",
+   "result": "ok"
+  },
+  {
+   "name": "train::production_loop::source_training::triplet::tests::trust_is_an_explicit_distinct_inventory_not_a_source_or_count_cpu",
+   "result": "ok"
+  },
+  {
+   "name": "train::production_loop::source_training::triplet::tests::warmup_updates_select_no_own_trajectory_then_the_mix_resumes_with_todays_draws_cpu",
+   "result": "ok"
+  }
+ ],
+ "repeat_exclusion_cost": {
+  "kind": "repeat_exclusion_cost",
+  "slots": 32,
+  "excluded_slots": 31,
+  "seconds_without": 0.110185882,
+  "seconds_with": 0.192502751,
+  "ratio": 1.7470727420414895
+ },
+ "log_tail": "test train::production_loop::source_training::triplet::tests::trust_is_an_explicit_distinct_inventory_not_a_source_or_count_cpu ... ok\ntest train::production_loop::source_training::triplet::tests::warmup_updates_select_no_own_trajectory_then_the_mix_resumes_with_todays_draws_cpu ... ok\n\nsuccesses:\n\nsuccesses:\n    extract::tests::batched_documents_equal_each_document_alone_cpu\n    train::production_loop::source_training::triplet::tests::absent_products_are_disjoint_from_gold_and_each_other\n    train::production_loop::source_training::triplet::tests::batched_objective_equals_each_document_alone_cpu\n    train::production_loop::source_training::triplet::tests::count_reader_reproduces_the_trainer_law_and_target_cpu\n    train::production_loop::source_training::triplet::tests::count_target_beyond_capacity_is_counted_and_skipped_cpu\n    train::production_loop::source_training::triplet::tests::forward_corruption_deletes_whole_facts_in_nested_lifetime_order_cpu\n    train::production_loop::source_training::triplet::tests::objective_runs_both_branches_on_trusted_and_partial_documents_cpu\n    train::production_loop::source_training::triplet::tests::opening_trace_prints_every_field_cpu\n    train::production_loop::source_training::triplet::tests::own_state_coverage_matches_forward_branch_cpu\n    train::production_loop::source_training::triplet::tests::repeat_of_a_placed_fact_is_excluded_on_partial_records_only_cpu\n    train::production_loop::source_training::triplet::tests::slot_born_trusted_vs_partial_consumer_cpu\n    train::production_loop::source_training::triplet::tests::time_and_masks_are_keyed_by_the_document_cpu\n    train::production_loop::source_training::triplet::tests::trust_is_an_explicit_distinct_inventory_not_a_source_or_count_cpu\n    train::production_loop::source_training::triplet::tests::warmup_updates_select_no_own_trajectory_then_the_mix_resumes_with_todays_draws_cpu\n\ntest result: ok. 14 passed; 0 failed; 1 ignored; 0 measured; 200 filtered out; finished in 324.05s\n\ncargo exit 0\n",
+ "runner": {
+  "batch": {
+   "entries": [
+    {
+     "entry": "/home/heefoo/Documents/code/dre-slots-born/experiments/ledger/H103-partial-records-exclude-repeats-corrected-test.json",
+     "test": 0
+    }
+   ],
+   "budget": {
+    "daily_pause_minutes": 240
+   }
+  },
+  "output": [
+   "0.000 min used + 40.000 min requested = 40.000 min <= 240.000 min cap (last 24 h)",
+   "H103-partial-records-exclude-repeats-corrected-test test 0, tier 1, cost 40 min -> /tmp/dre-runner-h103/H103-partial-records-exclude-repeats-corrected-test/test-0",
+   "  \"bash\" \"experiments/tools/h103/tier1.sh\" \"/home/heefoo/Documents/code/dre-slots-born/experiments/ledger/H103-partial-records-exclude-repeats-corrected-test.json\" > /tmp/dre-runner-h103/H103-partial-records-exclude-repeats-corrected-test/test-0/decision.json",
+   "H103-partial-records-exclude-repeats-corrected-test test 0: SURVIVES -> /tmp/dre-runner-h103/H103-partial-records-exclude-repeats-corrected-test/test-0/decision.json"
+  ],
+  "root": "/tmp/dre-runner-h103 (DRE_EXPERIMENTS_ROOT, dedicated offline batch)"
+ }
+}
