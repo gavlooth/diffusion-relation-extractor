@@ -85,7 +85,13 @@ fn list_f1(known: usize, list_size: usize, missing: usize) -> f64 {
     }
 }
 
+/// Consecutive pre-opening passes without a new best answer expected-correct count after which a
+/// row stops (H097; judgement from the H096 Tartu traces: 1 stops at dips, 3 costs 5-20 more slots).
+pub const FUTILITY_PATIENCE: usize = 2;
+
 /// H070's label-free transition from the frozen pre-opening state and four keyed count draws.
+/// A row whose answer has not improved for `FUTILITY_PATIENCE` passes (`stalled`) stops first
+/// (H097); otherwise c* opens, and with c* = 0 the content change U decides Continue or stop.
 pub fn opening_decision(
     law: &MissingCountLaw,
     n_hat: usize,
@@ -94,6 +100,7 @@ pub fn opening_decision(
     level: f64,
     four_count_draws: [usize; 4],
     content_change: f64,
+    stalled: usize,
 ) -> Result<OpeningDecision, String> {
     if existing_slots > max_slots || n_hat > existing_slots {
         return Err("occupied estimate or slot count exceeds the canvas".into());
@@ -130,7 +137,9 @@ pub fn opening_decision(
             tail_cut += 1;
         }
     }
-    let (openings, next_level, kind) = if tail_cut > 0 {
+    let (openings, next_level, kind) = if stalled >= FUTILITY_PATIENCE {
+        (0, 0.0, OpeningKind::NaturalStop)
+    } else if tail_cut > 0 {
         let openings = if expected_missing > n_hat as f64 + 1.0 {
             n_hat.saturating_add(1).min(remaining)
         } else {
@@ -385,25 +394,43 @@ mod tests {
     #[test]
     fn empty_one_fact_and_opening_schedule_are_distinct() {
         let empty = MissingCountLaw::from_log_masses(&[0.0], 0, 0, None).unwrap();
-        let stop = opening_decision(&empty, 0, 0, 0, 1.0, [0; 4], 0.0).unwrap();
+        let stop = opening_decision(&empty, 0, 0, 0, 1.0, [0; 4], 0.0, 0).unwrap();
         assert_eq!(stop.kind, OpeningKind::NaturalStop);
         assert_eq!(stop.openings, 0);
         assert_eq!(stop.next_level, 0.0);
         let one = MissingCountLaw::from_log_masses(&[f64::NEG_INFINITY, 0.0], 0, 1, None).unwrap();
-        let opening = opening_decision(&one, 0, 0, 1, 1.0, [1; 4], 0.0).unwrap();
+        let opening = opening_decision(&one, 0, 0, 1, 1.0, [1; 4], 0.0, 0).unwrap();
         assert_eq!(opening.kind, OpeningKind::Open);
         assert_eq!(opening.openings, 1);
         assert_eq!(opening.next_level, 0.5);
         let none = MissingCountLaw::from_log_masses(&[f64::NEG_INFINITY, 0.0], 1, 0, None).unwrap();
-        let terminal = opening_decision(&none, 1, 1, 1, 0.5, [0; 4], 0.0).unwrap();
+        let terminal = opening_decision(&none, 1, 1, 1, 0.5, [0; 4], 0.0, 0).unwrap();
         assert_eq!(terminal.kind, OpeningKind::NaturalStop);
         assert_eq!(terminal.next_level, 0.0);
+    }
+
+    /// H097: a row stops by futility exactly when its answer has not improved for
+    /// `FUTILITY_PATIENCE` passes, before c* and U are read; below that it is decided as before.
+    #[test]
+    fn futility_stops_after_patience_passes_and_not_before() {
+        let one = MissingCountLaw::from_log_masses(&[f64::NEG_INFINITY, 0.0], 0, 1, None).unwrap();
+        for stalled in 0..FUTILITY_PATIENCE {
+            let decision = opening_decision(&one, 0, 0, 1, 1.0, [1; 4], 5.0, stalled).unwrap();
+            assert_eq!((decision.kind, decision.openings), (OpeningKind::Open, 1), "stalled {stalled}: c* still opens");
+        }
+        let none = MissingCountLaw::from_log_masses(&[0.0, f64::NEG_INFINITY], 0, 1, None).unwrap();
+        assert_eq!(opening_decision(&none, 0, 0, 1, 0.5, [0; 4], 5.0, 1).unwrap().kind, OpeningKind::Continue, "U governs an improving row");
+        assert_eq!(opening_decision(&none, 0, 0, 1, 0.5, [0; 4], 0.1, 1).unwrap().kind, OpeningKind::NaturalStop, "U < 1/2 stops as before");
+        for stalled in [FUTILITY_PATIENCE, FUTILITY_PATIENCE + 3] {
+            let stop = opening_decision(&one, 0, 0, 1, 1.0, [1; 4], 5.0, stalled).unwrap();
+            assert_eq!((stop.kind, stop.openings, stop.next_level), (OpeningKind::NaturalStop, 0, 0.0), "stalled {stalled}: c* > 0 and U >= 1/2 do not keep it open");
+        }
     }
 
     #[test]
     fn final_call_opens_frozen_tail_cut_not_ordinary_doubling_batch() {
         let law = MissingCountLaw::from_log_masses(&[f64::NEG_INFINITY,f64::NEG_INFINITY,0.0],0,2,None).unwrap();
-        let decision = opening_decision(&law,0,0,2,1.0,[2;4],0.0).unwrap();
+        let decision = opening_decision(&law,0,0,2,1.0,[2;4],0.0, 0).unwrap();
         let ordinary = slot_birth_plan(0,1.0,&decision).unwrap();
         assert_eq!((ordinary.newborn_count,ordinary.next_level),(1,0.5));
         let capped = ordinary.at_call_cap(&decision);
@@ -414,7 +441,7 @@ mod tests {
     #[test]
     fn empty_canvas_can_open_and_partial_unknowns_remain_unlabeled() {
         let law = MissingCountLaw::from_log_masses(&[0.0f64.ln(), 1.0f64.ln(), f64::NEG_INFINITY], 0, 2, None).unwrap();
-        let opening = opening_decision(&law, 0, 0, 2, 1.0, [1; 4], 0.0).unwrap();
+        let opening = opening_decision(&law, 0, 0, 2, 1.0, [1; 4], 0.0, 0).unwrap();
         assert_eq!(opening.kind, OpeningKind::Open);
         assert!(opening.openings > 0);
         let partial = partial_supervision(&["known"], &["checked"], &["unknown", "known"]).unwrap();

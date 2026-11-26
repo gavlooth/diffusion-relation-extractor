@@ -49,7 +49,7 @@ impl CountPriorInput {
     pub fn h070_document(row:usize,document:usize,source:&str,language:&str,raw_utf8_bytes:usize,max_slots:usize)
         ->Result<Self,String>{
         Ok(Self{row,document,total_count_log_masses:crate::slot_born::h070_total_count_log_masses(
-            source,language,raw_utf8_bytes,max_slots)?,max_slots,context:CountContext{level:1.0,call:0,previous:None}})
+            source,language,raw_utf8_bytes,max_slots)?,max_slots,context:CountContext{level:1.0,..CountContext::default()}})
     }
 }
 
@@ -62,8 +62,11 @@ pub struct MissingCountDistribution {
     /// Σ P(EMPTY) over the document's slots in the pre-opening pass; n̂ = round(slots - this).
     pub empty_mass:f64,
     pub max_slots:usize,
-    /// The state measures the law read (H095): the caller keeps them as the next pass's previous.
+    /// The state measures the law read (H095): the caller carries them to the next pass.
     pub measures:StateMeasures,
+    /// Consecutive passes, this one included, whose answer's expected correct count has not
+    /// exceeded the row's best (`CountContext::stalled`, H097); the opening rule stops on it.
+    pub stalled:usize,
     /// `log q(m)` for `m = 0..=max_slots - existing_slots`, truncated only by prior support.
     pub log_probabilities:Tensor<1>,
 }
@@ -360,7 +363,7 @@ impl TripletDenoiser {
         Ok(inputs.into_iter().enumerate().map(|(index,input)|{
             let support=input.prior_log_masses.len();
             MissingCountDistribution{row:input.row,document:input.document,n_hat:input.n_hat,empty_mass:input.empty_mass,
-                max_slots:input.max_slots,measures:input.measures,
+                max_slots:input.max_slots,measures:input.measures,stalled:priors[index].context.stalled(&input.measures),
                 log_probabilities:log_probabilities.clone().slice([index..index+1,0..support]).reshape([support])}
         }).collect())
     }

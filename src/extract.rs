@@ -453,11 +453,11 @@ fn opening_pressure(distribution:&dre_relations::triplet_head::MissingCountDistr
     let law=MissingCountLaw::from_log_masses(logs,0,remaining,None)?;
     let count_uniforms=std::array::from_fn(|draw|f64::from(dre_relations::triplet::indexed_uniform(seed,key,call,0,draw,70)));
     let count_draws=missing_count_draws(&law,count_uniforms);
-    let decision=opening_decision(&law,distribution.n_hat,existing_slots,distribution.max_slots,level,count_draws,content_change)?;
+    let decision=opening_decision(&law,distribution.n_hat,existing_slots,distribution.max_slots,level,count_draws,content_change,distribution.stalled)?;
     let trace=if let Some(total_prior)=total_prior {
         let prior=MissingCountLaw::from_log_masses(total_prior,distribution.n_hat,remaining,None)?;
         let prior_count_draws=missing_count_draws(&prior,count_uniforms);
-        let baseline=opening_decision(&prior,distribution.n_hat,existing_slots,distribution.max_slots,level,prior_count_draws,content_change)?;
+        let baseline=opening_decision(&prior,distribution.n_hat,existing_slots,distribution.max_slots,level,prior_count_draws,content_change,distribution.stalled)?;
         let mut prior_births=slot_birth_plan(existing_slots,level,&baseline)?;
         let mut births=slot_birth_plan(existing_slots,level,&decision)?;
         if at_call_cap {prior_births=prior_births.at_call_cap(&baseline);births=births.at_call_cap(&decision);}
@@ -860,7 +860,7 @@ impl Extractor {
                                 "next_level":birth.next_level,"terminal":birth.terminal,"cap_terminal":birth.cap_terminal,
                                 "capacity_reached":trace.capacity_reached,"p_zero":trace.probabilities.first(),
                                 // F* as the opening rule uses it: the count law's expected F1 of a list sized to its draws.
-                                "f_star":decision.expected_f1,
+                                "f_star":decision.expected_f1,"stalled":laws[r].stalled,
                                 // The answer at this decision as the count network reads it (count_features):
                                 // slots with P(EMPTY) < 1/2 and their expected correct facts.
                                 "answer_slots":laws[r].measures.answer_slots,"answer_expected":laws[r].measures.answer_expected,
@@ -882,7 +882,7 @@ impl Extractor {
             // Inactive and failed rows keep their slots; their births are not read.
             for run in runs.iter().filter(|run|run.done) {for row in &run.runs {births[row.row]=None;}}
             // A row that advances carries this call's measures to its next call (the trainer's rule).
-            for row in (0..rows).filter(|&row|births[row].is_some()) {priors[row].context.previous=Some(laws[row].measures);}
+            for row in (0..rows).filter(|&row|births[row].is_some()) {priors[row].context.carry(laws[row].measures);}
             let advanced=(0..rows).filter(|&row|births[row].is_some()&&slots[row]>0).collect::<Vec<_>>();
             if !advanced.is_empty() {
                 let _phase=phase("extract_preopening_soft_mask");

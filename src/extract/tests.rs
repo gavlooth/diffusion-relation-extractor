@@ -394,10 +394,16 @@ fn extraction_count_context_follows_the_trainer_rule_cpu(){
     let mut later=0;
     for row in rows {
         let passes=seen.iter().filter(|entry|entry.0==row).collect::<Vec<_>>();
+        // H097: the answer progress is carried by the shared rule; a row that has not improved for
+        // FUTILITY_PATIENCE passes makes no further decision.
+        let mut carried=dre_relations::count_features::CountContext::default();
         for (index,(_,call,level,slots,context,measures)) in passes.iter().enumerate() {
             assert_eq!((context.call,context.level),(*call,*level),"row {row}: the law reads the pass's call and level");
             assert_eq!(measures.slots,*slots as f64);
             assert_eq!(context.previous,index.checked_sub(1).map(|previous|passes[previous].5),"row {row}: previous is the row's last decision");
+            assert_eq!((context.best_answer,context.stalled),(carried.best_answer,carried.stalled),"row {row}: answer progress");
+            if context.stalled(measures)>=dre_relations::slot_born::FUTILITY_PATIENCE {assert_eq!(index+1,passes.len(),"row {row}: a stalled row stops");}
+            carried.carry(*measures);
         }
         later+=passes.len().saturating_sub(1);
     }

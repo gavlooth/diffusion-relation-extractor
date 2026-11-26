@@ -497,7 +497,7 @@ fn opening_trace_prints_every_field_cpu(){
     use dre_relations::slot_born::{OpeningDecision,OpeningKind,SlotBirthPlan};
     let device=Device::cpu();
     let law=dre_relations::triplet_head::MissingCountDistribution{row:2,document:0,n_hat:0,empty_mass:2.75,max_slots:8,
-        measures:Default::default(),log_probabilities:Tensor::<1>::from_floats([0.0f32].as_slice(),&device)};
+        measures:Default::default(),stalled:0,log_probabilities:Tensor::<1>::from_floats([0.0f32].as_slice(),&device)};
     let decision=OpeningDecision{expected_missing:27.8,expected_f1:0.8,tail_cut:14,openings:1,next_level:0.96,kind:OpeningKind::Open};
     let plan=SlotBirthPlan{first_newborn_id:3,newborn_count:1,birth_level:1.0,next_level:0.96,existing_reveal_probability:0.04,
         kind:OpeningKind::Open,terminal:false,cap_terminal:false};
@@ -595,8 +595,20 @@ fn count_reader_reproduces_the_trainer_law_and_target_cpu(){
     for state in states.iter() {
         assert_eq!(state.measures.resolved+state.measures.unresolved,state.slots as f64);
         assert_eq!(state.measures.slots,state.slots as f64);
-        let context=dre_relations::count_features::CountContext{level:state.level,call:state.call,previous:None};
+        let context=dre_relations::count_features::CountContext{level:state.level,call:state.call,previous:None,..Default::default()};
         assert_eq!(state.scalars,dre_relations::count_features::count_scalars(&state.measures,&state.change,&context).to_vec());
+    }
+    // H097: the trainer carries the same answer progress; an own rollout whose answer has not
+    // improved for FUTILITY_PATIENCE passes has no later state.
+    for index in 0..examples.len() {
+        let mine=states.iter().filter(|state|state.example==index&&state.own).collect::<Vec<_>>();
+        let mut carried=dre_relations::count_features::CountContext::default();
+        for (position,state) in mine.iter().enumerate() {
+            if carried.stalled(&state.measures)>=dre_relations::slot_born::FUTILITY_PATIENCE {
+                assert_eq!(position+1,mine.len(),"{}: a stalled rollout stops",examples[index].record.id);
+            }
+            carried.carry(state.measures);
+        }
     }
     // (g) A capped read: max_calls 2 lets each own rollout take one exposure call at most.
     device.seed(19);

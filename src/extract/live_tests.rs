@@ -41,7 +41,7 @@ fn step(frame:&SlotFrame,device:&Device,empty:bool,missing:usize,max_slots:usize
     TripletStep{heads,call,hidden:Tensor::zeros([1,slots,1],device),revealed:Tensor::zeros([1,slots,CHAIN_FIELDS],device),
         soft_mask_strength:None,missing_count_laws:Some(vec![MissingCountDistribution{row:0,document:0,n_hat:if empty {0}else{slots},
             empty_mass:if empty {slots as f64}else{0.0},
-            max_slots,measures:Default::default(),log_probabilities:Tensor::from_data(TensorData::new(log_probabilities,[max_slots-slots+1]),device)}]),
+            max_slots,measures:Default::default(),stalled:0,log_probabilities:Tensor::from_data(TensorData::new(log_probabilities,[max_slots-slots+1]),device)}]),
         own_posterior:None,context:frame.context.clone(),no_relation:0}
 }
 
@@ -246,7 +246,7 @@ fn count_state_features_cost_at_256_slots_cpu(){
     let mut total=0.0f32;
     for call in 0..repeats {
         let measures=state_measures(&state,&owners,&empty,Some(&previous));
-        let context=CountContext{level:0.5,call,previous:Some(previous)};
+        let context=CountContext{level:0.5,call,previous:Some(previous),..CountContext::default()};
         total+=count_scalars(&measures,&measures.minus(previous),&context).iter().sum::<f32>();
     }
     let seconds=started.elapsed().as_secs_f64()/f64::from(repeats as u32);

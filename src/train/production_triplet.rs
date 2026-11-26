@@ -641,7 +641,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
                 // A row that advances carries this pass's measures to its next pass; a row that stops
                 // keeps its state, so its final pass reads the same inputs as this one (H095).
                 let laws=pre.missing_count_laws.as_ref().ok_or("pre-opening pass lacks count law")?;
-                for &row in &advancing {priors[row].context.previous=Some(laws[row].measures);}
+                for &row in &advancing {priors[row].context.carry(laws[row].measures);}
                 let soft=advancing.iter().copied().filter(|&row|counts[row]>0).collect::<Vec<_>>();
                 if !soft.is_empty(){
                     let _component=dre_core::profile::component("exposure_soft_mask_set",||device.clone());
