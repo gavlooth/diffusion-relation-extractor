@@ -7,3 +7,4 @@
 2026-11-27T00:01:12+01:00 control start, 922 s wall, 963.189204330 s left
 2026-11-27T00:09:21+01:00 control ended: {"exit":0,"seconds":489.150425211,"gpu_minutes":8.152507086850001,"timed_out":false}
 2026-11-27T00:09:26+01:00 scored; 469.090916300 s of 1200 left
+2026-11-27T00:11:09+01:00 re-read with e7847ec7 (deadline document lines kept with it): H112 tests[1]: NO_EFFECT; mechanism-only (gold likelihood off), not D9 validation
