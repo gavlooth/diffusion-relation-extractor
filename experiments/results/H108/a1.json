@@ -1,0 +1,192 @@
+{
+ "tool": "h108-a1",
+ "checks": 7,
+ "failed": 0,
+ "results": [
+  {
+   "name": "the H062 masses are exactly the negative binomial (k, q) recovered from them",
+   "pass": true,
+   "detail": [
+    {
+     "prior": "redocred/en/772",
+     "k": 3.902932442306787,
+     "q": 0.8626745993929089,
+     "mu0": 24.518120218399968,
+     "max_log_difference": 5.4001247917767614e-12
+    },
+    {
+     "prior": "redfm/de/3000",
+     "k": 2.252742150813296,
+     "q": 0.9313863906441717,
+     "mu0": 30.57955120852068,
+     "max_log_difference": 6.394884621840902e-12
+    },
+    {
+     "prior": "sredfm/fr/400",
+     "k": 2.802750214231499,
+     "q": 0.8876084080743842,
+     "mu0": 22.134615350324662,
+     "max_log_difference": 4.746425474877469e-12
+    },
+    {
+     "prior": "klue/ko/1500",
+     "k": 3.4580910651480314,
+     "q": 0.8890618163344407,
+     "mu0": 27.71324193209117,
+     "max_log_difference": 1.63140612130519e-11
+    }
+   ]
+  },
+  {
+   "name": "closed form = masses formula = forward-process enumeration on positive-probability events",
+   "pass": true,
+   "detail": {
+    "events": 240,
+    "worst": 2.5951463200613034e-15
+   }
+  },
+  {
+   "name": "t = 1 is tested with n = 0 only, and there the law is the prior restricted to the capacity",
+   "pass": true,
+   "detail": [
+    [
+     0,
+     1.1102230246251565e-16,
+     9.020562075079397e-17,
+     8.326672684688674e-17
+    ],
+    [
+     0,
+     4.163336342344337e-17,
+     3.9898639947466563e-16,
+     5.273559366969494e-16
+    ],
+    [
+     0,
+     3.3306690738754696e-16,
+     4.3021142204224816e-16,
+     5.134781488891349e-16
+    ],
+    [
+     0,
+     6.661338147750939e-16,
+     1.3010426069826053e-15,
+     1.5785983631388945e-15
+    ]
+   ]
+  },
+  {
+   "name": "t = 0 with a finite residual: all mass at m = 0, positive m exactly zero",
+   "pass": true,
+   "detail": "ok"
+  },
+  {
+   "name": "renormalisation over the capacity: remaining = 0 gives [1]; every law sums to 1 on m = 0..remaining",
+   "pass": true,
+   "detail": "ok"
+  },
+  {
+   "name": "real-valued n: mean and P(m = 0) lie between their values at floor(n) and ceil(n)",
+   "pass": true,
+   "detail": "ok"
+  },
+  {
+   "name": "the untruncated deleted-count marginal is NB(k, t mu0 / (k + t mu0)) and differs from the conditional law at interior t",
+   "pass": true,
+   "detail": [
+    [
+     {
+      "prior": "redocred/en/772",
+      "t": 0.1,
+      "marginal_vs_nb": 1.1379786002407855e-15,
+      "marginal_vs_conditional_n0": 0.5540173340102417,
+      "prior_tail_beyond_C_max": -1.9984014443252818e-15
+     },
+     {
+      "prior": "redocred/en/772",
+      "t": 0.5,
+      "marginal_vs_nb": 4.440892098500626e-16,
+      "marginal_vs_conditional_n0": 0.17514764015796838,
+      "prior_tail_beyond_C_max": -1.9984014443252818e-15
+     },
+     {
+      "prior": "redocred/en/772",
+      "t": 0.9,
+      "marginal_vs_nb": 2.3592239273284576e-16,
+      "marginal_vs_conditional_n0": 0.031851152680270056,
+      "prior_tail_beyond_C_max": -1.9984014443252818e-15
+     }
+    ],
+    [
+     {
+      "prior": "redfm/de/3000",
+      "t": 0.1,
+      "marginal_vs_nb": 2.858824288409778e-15,
+      "marginal_vs_conditional_n0": 0.6574521179993287,
+      "prior_tail_beyond_C_max": 3.3306690738754696e-16
+     },
+     {
+      "prior": "redfm/de/3000",
+      "t": 0.5,
+      "marginal_vs_nb": 9.228728892196614e-16,
+      "marginal_vs_conditional_n0": 0.23634559117523407,
+      "prior_tail_beyond_C_max": 3.3306690738754696e-16
+     },
+     {
+      "prior": "redfm/de/3000",
+      "t": 0.9,
+      "marginal_vs_nb": 5.134781488891349e-16,
+      "marginal_vs_conditional_n0": 0.041121757687346557,
+      "prior_tail_beyond_C_max": 3.3306690738754696e-16
+     }
+    ],
+    [
+     {
+      "prior": "sredfm/fr/400",
+      "t": 0.1,
+      "marginal_vs_nb": 2.581268532253489e-15,
+      "marginal_vs_conditional_n0": 0.5750003724164018,
+      "prior_tail_beyond_C_max": 3.552713678800501e-15
+     },
+     {
+      "prior": "sredfm/fr/400",
+      "t": 0.5,
+      "marginal_vs_nb": 8.673617379884035e-16,
+      "marginal_vs_conditional_n0": 0.21498107534817762,
+      "prior_tail_beyond_C_max": 3.552713678800501e-15
+     },
+     {
+      "prior": "sredfm/fr/400",
+      "t": 0.9,
+      "marginal_vs_nb": 5.377642775528102e-16,
+      "marginal_vs_conditional_n0": 0.03645628266262021,
+      "prior_tail_beyond_C_max": 3.552713678800501e-15
+     }
+    ],
+    [
+     {
+      "prior": "klue/ko/1500",
+      "t": 0.1,
+      "marginal_vs_nb": 6.827871601444713e-15,
+      "marginal_vs_conditional_n0": 0.5940726470629719,
+      "prior_tail_beyond_C_max": 3.885780586188048e-15
+     },
+     {
+      "prior": "klue/ko/1500",
+      "t": 0.5,
+      "marginal_vs_nb": 2.6367796834847468e-15,
+      "marginal_vs_conditional_n0": 0.19071536483047113,
+      "prior_tail_beyond_C_max": 3.885780586188048e-15
+     },
+     {
+      "prior": "klue/ko/1500",
+      "t": 0.9,
+      "marginal_vs_nb": 1.582067810090848e-15,
+      "marginal_vs_conditional_n0": 0.033727866938858604,
+      "prior_tail_beyond_C_max": 3.885780586188048e-15
+     }
+    ]
+   ]
+  }
+ ]
+}

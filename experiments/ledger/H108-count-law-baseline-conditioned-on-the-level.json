@@ -154,5 +154,22 @@
     "status": "approved",
     "notes": "Critic (falsification critic, .agents/H108-critic-review.md, on 153bcb4f): verdict revise; the posterior NegBin(k + n, t mu0 / (k + mu0)) confirmed; five corrections to the tests, 'not a request for another review unless the mechanism changes'. All replacement fields applied word for word and the author's text corrected to its findings in the revision that sets this status (see revised). The mechanism is unchanged, so no further review is required; tier 1(b) runs first at the lead's request, tiers 1(a) and 2 wait for the lead's decision from the replay."
   },
-  "decision": null
+  "decision": {
+    "tests_0_a1": {
+      "verdict": "PASSED (7 of 7 checks; formula checks only, no adoption meaning)",
+      "at": "2026-11-26",
+      "result": "experiments/results/H108/a1.json, bun experiments/tools/h108/a1.mjs at 238d4460 (reference.mjs and its tests committed there; 9 synthetic tests pass). A development dry run of the same script before that commit also passed; the recorded run is the one at 238d4460.",
+      "summary": "On four H062/H063 priors: the masses are the NB (k, q) recovered from them (log difference within 1e-9); closed form, masses formula and forward-process enumeration agree on 240 positive-probability events (worst 2.6e-15); t = 1 with n = 0 gives the restricted prior; t = 0 with a finite residual puts all mass at m = 0; remaining = 0 gives [1] and every law sums to 1; real n lies between floor and ceiling; the untruncated deleted-count marginal equals NB(k, t mu0/(k + t mu0)) within 1.2e-15 and differs from the n = 0 conditional by 0.03-0.55 at t = 0.9-0.1."
+    },
+    "tests_1_replay": {
+      "verdict": "TRANSITIONS CHANGE; FALSE COMPLETION FLAGGED (descriptive; tier 2 is the lead's decision)",
+      "at": "2026-11-26",
+      "result": "experiments/results/H108/replay.json, bun experiments/tools/h108/replay.mjs at 238d4460 on copies of h107/look/candidate/chunk-{1,2}/{report.json, eval.err} (sha256 0b3eeaed..., 8b120816..., 8d37ac26..., 9531367e..., equal to the host files) and the ten validation records (records.jsonl 1ef253b0...).",
+      "validity": "Every archived zero-residual old-baseline decision reproduced: 410 saved states (10 documents, 40 trajectories), the prior law, the four draws, F*, c*, kind, openings, next level, executed openings and next level and the mass beyond capacity, all equal within 1e-12; every opening line agreed with its pressure trace.",
+      "crossings": "First actionable zero cut (c* = 0 before futility, the call cap or exhausted capacity): old-zero on 0 of 40 trajectories; new-zero on 20 of 40, all treatment-only: Tartu 4/4, Carey Business School 1/4, Ocean Waves (film) 2/4, Wayne Gretzky Drive 2/4, Siberia Governorate 1/4, Clear and Present Danger (film) 4/4, Glandularia 3/4, Carl Dix 1/4, Guarenas Cathedral 0/4, Scimitar oryx 2/4. They come at calls 5-9, levels 0.006-0.062, n-hat 6-26, with the new mean missing 0.10-0.68 and P(m = 0) 0.52-0.91, while old-zero on the same state cut 9-34 (mean missing 11.4-34.0) and opened 7-16.",
+      "trusted_missing_at_crossings": "At every new-zero crossing the distinct trusted facts not yet fully revealed (diffusion.pressure.missing) equal the trusted count or one less: Tartu 30, 30, 29, 30 of 30; Carey 33/33; Ocean Waves 24, 24 of 24; Wayne Gretzky 57, 57 of 57; Siberia 44/44; Clear and Present Danger 41 x4 of 41; Glandularia 14 x3 of 14; Carl Dix 7/7; Scimitar oryx 0, 0 of 0. At the recorded ends of the same trajectories missing was still 27-57 (Tartu 27-30 of 30). False completion is flagged on every crossing on a document with trusted facts; missing counts fully revealed identities only (a recovery diagnostic), so it is not proof of downstream loss.",
+      "transitions": "On the 370 eligible paired states no stop changes: U was 43-155 at every crossing, so new-zero's zero cuts are Continue, not stops. Executed openings change on 171 states, the executed next level on 279, and the kind Open -> Continue on 106 (the zero cuts and the states after them). After the first changed next level later saved states are common-state comparisons, not simulated treatment outcomes.",
+      "reading": "New-zero would stop opening on half the trajectories at calls 5-9, while almost every trusted fact is still missing and old-zero on the same state still asks for 9-34 more. The cuts are driven by the clock (levels 0.006-0.06), not by recovered facts: the risk named in level_handling, observed on saved states. Descriptive on seen documents; decides nothing about adoption. Tiers (a2) and (c) wait for the lead."
+    }
+  }
 }
