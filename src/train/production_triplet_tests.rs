@@ -531,7 +531,7 @@ fn warmup_updates_select_no_own_trajectory_then_the_mix_resumes_with_todays_draw
 fn opening_trace_prints_every_field_cpu(){
     use dre_relations::slot_born::{OpeningDecision,OpeningKind,SlotBirthPlan};
     let device=Device::cpu();
-    let law=dre_relations::triplet_head::MissingCountDistribution{row:2,document:0,n_hat:0,empty_mass:2.75,max_slots:8,
+    let law=dre_relations::triplet_head::MissingCountDistribution{row:2,document:0,n_hat:0,empty_mass:2.75,filled:0.25,max_slots:8,
         measures:Default::default(),stalled:0,log_probabilities:Tensor::<1>::from_floats([0.0f32].as_slice(),&device)};
     let decision=OpeningDecision{expected_missing:27.8,expected_f1:0.8,tail_cut:14,openings:1,next_level:0.96,kind:OpeningKind::Open,futile:false};
     let plan=SlotBirthPlan{first_newborn_id:3,newborn_count:1,birth_level:1.0,next_level:0.96,existing_reveal_probability:0.04,

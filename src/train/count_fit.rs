@@ -186,6 +186,7 @@ fn read_microbatch(model: &RelationExtractor, config: &crate::RelationExtractorC
 /// The law's inputs of kept states, on `device`.
 fn law_inputs(states: &[&CountState], device: &Device) -> Vec<CountLawInput> {
     states.iter().map(|state| CountLawInput { row: 0, document: 0, n_hat: state.n_hat, empty_mass: state.empty_mass,
+        filled: (state.slots as f64 - state.empty_mass).max(0.0),
         max_slots: state.max_slots, slots: state.slots, slot_empty: Vec::new(), measures: state.measures, change: state.change,
         scalars: state.scalars.clone(), prior_log_masses: state.prior_log_masses.clone(),
         pooled: Tensor::from_data(TensorData::new(state.pooled.clone(), [1, state.pooled.len()]), device) }).collect()
@@ -560,8 +561,74 @@ pub fn command(args: &[String]) -> Result<Value, String> {
             append(&mut log, &done)?;
             Ok(done)
         }
-        _ => Err("usage: count_fit select|read|fit ...".into()),
+        Some("reset") => {
+            // H112: the bundle with its count network at the initial values under the seed
+            // (reset_count_network: zero pooled projections, output layer and gates, so the residual
+            // is exactly zero), every other tensor checked byte-identical to the source's.
+            let device = burn::prelude::Device::ndarray().autodiff();
+            let source = path("--bundle")?;
+            let target = path("--out")?;
+            let seed = flag(args, "--seed")?.parse::<u64>().map_err(|e| format!("--seed: {e}"))?;
+            let mut model = super::checkpoint_bundle::load_bundle(&source, &device).map_err(|e| e.to_string())?.model;
+            device.seed(seed);
+            model.denoiser.reset_count_network(&device);
+            super::checkpoint_bundle::write_weights_copy(&source, &target, &model).map_err(|e| e.to_string())?;
+            reset_check(&source, &target, seed)
+        }
+        _ => Err("usage: count_fit select|read|fit|reset ...".into()),
     }
+}
+
+/// H112: checks the reset copy `target` of `source`. Every tensor outside the count network is
+/// byte-identical to the source's; the count network's pooled projections, output layer and gates
+/// are zero, so the count residual is exactly zero: on a batch of inputs with a flat baseline the
+/// law loaded from the copy is exactly flat on each row's support. Returns the copy's model,
+/// config and manifest sha256 for the look's pins.
+fn reset_check(source: &Path, target: &Path, seed: u64) -> Result<Value, String> {
+    use burn::store::burn_pack::Reader;
+    use super::checkpoint_bundle::{CONFIG_FILE, MANIFEST_FILE, WEIGHTS_FILE, checksum};
+    const ZERO_AFTER_RESET: [&str; 4] = ["denoiser.count_document.", "denoiser.count_slot.", "denoiser.count_output.", "denoiser.count_gates"];
+    let tensors = |dir: &Path| Reader::from_file_exact(dir.join(WEIGHTS_FILE)).and_then(Reader::into_tensors).map_err(|e| e.to_string());
+    let (old, new) = (tensors(source)?, tensors(target)?);
+    if old.len() != new.len() { return Err("the copy's tensor inventory differs from the source's".into()); }
+    let old = old.iter().map(|tensor| (tensor.name.clone(), tensor)).collect::<BTreeMap<_, _>>();
+    let (mut identical, mut count) = (0usize, Vec::new());
+    for tensor in &new {
+        let bytes = tensor.to_bytes().map_err(|e| e.to_string())?;
+        let before = old.get(&tensor.name).ok_or_else(|| format!("the source lacks {}", tensor.name))?.to_bytes().map_err(|e| e.to_string())?;
+        let (bytes, before): (&[u8], &[u8]) = (&bytes, &before);
+        if tensor.name.starts_with("denoiser.count_") {
+            let zero = bytes.iter().all(|&byte| byte == 0);
+            if !zero && ZERO_AFTER_RESET.iter().any(|prefix| tensor.name.starts_with(prefix)) {
+                return Err(format!("{} is not zero after the reset", tensor.name));
+            }
+            count.push(json!({"name": tensor.name, "zero": zero, "payload_sha256": sha256_hex(&sha256(bytes))}));
+        } else {
+            if bytes != before { return Err(format!("{} differs from the source", tensor.name)); }
+            identical += 1;
+        }
+    }
+    let device = burn::prelude::Device::ndarray();
+    let bundle = super::checkpoint_bundle::load_bundle(target, &device).map_err(|e| e.to_string())?;
+    let width = 2 * bundle.config.denoiser.hidden;
+    let rows = 8usize;
+    let inputs = (0..rows).map(|row| CountLawInput { row: 0, document: 0, n_hat: 3 * row, empty_mass: 0.5 * row as f64,
+        filled: 2.7 * row as f64, max_slots: 256, slots: 3 * row, slot_empty: Vec::new(), measures: Default::default(), change: Default::default(),
+        scalars: (0..dre_relations::count_features::COUNT_SCALARS).map(|i| ((i * 7 + row * 13) % 11) as f32 / 5.0 - 1.0).collect(),
+        prior_log_masses: vec![0.0; 1 + 5 * row],
+        pooled: Tensor::from_data(TensorData::new((0..width).map(|i| ((i * 31 + row * 17) % 23) as f32 / 7.0 - 1.5).collect::<Vec<_>>(), [1, width]), &device) })
+        .collect::<Vec<_>>();
+    let support = inputs.iter().map(|input| input.prior_log_masses.len()).max().unwrap_or(0);
+    let law = bundle.model.denoiser.count_log_probabilities(&inputs, &device).into_data().convert::<f32>().to_vec::<f32>().map_err(|e| format!("{e:?}"))?;
+    for (row, input) in inputs.iter().enumerate() {
+        let values = &law[row * support..row * support + input.prior_log_masses.len()];
+        if values.iter().any(|value| value.to_bits() != values[0].to_bits()) { return Err(format!("the reset law is not flat on row {row}: the residual is not zero")); }
+    }
+    Ok(json!({"kind": "reset_complete", "copy": target, "seed": seed, "identical_tensors": identical, "count_tensors": count, "law_rows_flat": rows,
+        "model_sha256": checksum(&target.join(WEIGHTS_FILE)).map_err(|e| e.to_string())?,
+        "config_sha256": checksum(&target.join(CONFIG_FILE)).map_err(|e| e.to_string())?,
+        "manifest_sha256": checksum(&target.join(MANIFEST_FILE)).map_err(|e| e.to_string())?,
+        "source_model_sha256": checksum(&source.join(WEIGHTS_FILE)).map_err(|e| e.to_string())?}))
 }
 
 #[cfg(test)]

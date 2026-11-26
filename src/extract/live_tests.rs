@@ -3,7 +3,7 @@ use super::*;
 use dre_relations::chain_circuit::{ByteConditionals,ChainCircuitConfig,HeadOutputs};
 use dre_relations::pointer::SourcePointerDocument;
 use dre_relations::triplet_head::MissingCountDistribution;
-use dre_relations::slot_born::OpeningKind;
+use dre_relations::slot_born::{CountPrior,OpeningKind};
 
 #[allow(deprecated)]
 fn frame(slots:usize)->(SlotFrame,Device){
@@ -40,7 +40,7 @@ fn step(frame:&SlotFrame,device:&Device,empty:bool,missing:usize,max_slots:usize
     log_probabilities[missing]=0.0;
     TripletStep{heads,call,hidden:Tensor::zeros([1,slots,1],device),revealed:Tensor::zeros([1,slots,CHAIN_FIELDS],device),
         soft_mask_strength:None,missing_count_laws:Some(vec![MissingCountDistribution{row:0,document:0,n_hat:if empty {0}else{slots},
-            empty_mass:if empty {slots as f64}else{0.0},
+            empty_mass:if empty {slots as f64}else{0.0},filled:if empty {0.0}else{slots as f64},
             max_slots,measures:Default::default(),stalled:0,log_probabilities:Tensor::from_data(TensorData::new(log_probabilities,[max_slots-slots+1]),device)}]),
         own_posterior:None,context:frame.context.clone(),no_relation:0}
 }
@@ -157,7 +157,7 @@ fn live_extraction_natural_empty_is_a_readout_but_timeout_has_no_prediction_cpu(
 
 /// The traced decision of a one-row step, as extraction takes it for that row.
 #[allow(clippy::too_many_arguments)]
-fn row_opening(step:&TripletStep,state:&MaskedState,level:f64,seed:u64,key:u64,call:usize,total_prior:Option<&[f64]>,at_call_cap:bool)
+fn row_opening(step:&TripletStep,state:&MaskedState,level:f64,seed:u64,key:u64,call:usize,total_prior:Option<&CountPrior>,at_call_cap:bool)
     ->Result<(dre_relations::slot_born::OpeningDecision,Option<steps::OpeningTrace>),String>{
     let laws=step.missing_count_laws.as_ref().ok_or("pre-opening call has no normalized missing-count law")?;
     let [law]=laws.as_slice() else {return Err("one row's pressure measures exactly one document".into());};
@@ -170,14 +170,14 @@ fn live_extraction_cap_records_executed_batches_not_natural_stop_cpu(){
     let (zero,device)=frame(0);
     let state=MaskedState::hidden(&zero.plan,&zero.domains,&zero.reference,2,0).unwrap();
     let learned=step(&zero,&device,false,3,4);
-    let prior=[f64::NEG_INFINITY,0.0,f64::NEG_INFINITY,f64::NEG_INFINITY,f64::NEG_INFINITY];
+    let prior=CountPrior{mean:24.5,dispersion:3.9};
     let (decision,trace)=row_opening(&learned,&state,1.0,3,7,0,Some(&prior),true).unwrap();
     let trace=trace.unwrap();
     assert_eq!(decision.openings,1,"ordinary pressure would double from zero");
     assert!(trace.at_call_cap);
     assert_eq!(trace.tail_cut,3);
     assert_eq!(trace.executed_openings,3,"the registered cap call opens the whole optimal cut");
-    assert_eq!(trace.prior_executed_openings,1);
+    assert_eq!(trace.prior_executed_openings,trace.prior_tail_cut,"the baseline's counterfactual at the cap opens its whole cut too");
     assert_eq!(trace.executed_next_level,0.0);
     assert_eq!(trace.prior_executed_next_level,0.0);
     assert_ne!(trace.kind,"NaturalStop");
@@ -191,12 +191,13 @@ fn live_extraction_full_slots_with_prior_mass_beyond_end_for_capacity_cpu(){
     let (two,device)=frame(2);
     let state=MaskedState::hidden(&two.plan,&two.domains,&two.reference,2,0).unwrap();
     let full=step(&two,&device,true,0,2);
-    let prior=[0.25f64.ln();3];
+    let prior=CountPrior{mean:24.5,dispersion:3.9};
     let (decision,trace)=row_opening(&full,&state,0.5,3,7,4,Some(&prior),true).unwrap();
     let trace=trace.unwrap();
     assert_eq!((decision.openings,trace.probabilities.len()),(0,1));
     assert!(trace.capacity_reached);
-    assert!((trace.prior_mass_beyond_capacity-0.75).abs()<1e-12,"P(C>0)=0.75 under this prior");
+    let beyond=1.0-(1.0-0.5*prior.ratio()).powf(prior.dispersion);
+    assert!((trace.prior_mass_beyond_capacity-beyond).abs()<1e-12,"P(m > 0 | n = 0, t = 1/2) of the posterior");
     let births=slot_birth_plan(2,0.5,&decision).unwrap().at_call_cap(&decision);
     assert_eq!(trajectory_exit(&births,true),Some(ExtractionExit::Capacity));
     assert_ne!(trajectory_exit(&births,false),Some(ExtractionExit::Capacity));
@@ -206,7 +207,7 @@ fn live_extraction_full_slots_with_prior_mass_beyond_end_for_capacity_cpu(){
     assert_eq!(document_termination(exits.iter().copied()),ExtractionExit::Capacity);
     assert_eq!(document_termination([exits[0],exits[2]].into_iter()),ExtractionExit::CallCap);
     assert_eq!(document_termination([exits[2]].into_iter()),ExtractionExit::NaturalStop);
-    let (_,certain)=row_opening(&full,&state,0.5,3,7,4,Some(&[0.0,f64::NEG_INFINITY,f64::NEG_INFINITY]),false).unwrap();
+    let (_,certain)=row_opening(&full,&state,0.5,3,7,4,Some(&CountPrior{mean:0.0,dispersion:1.0}),false).unwrap();
     assert_eq!(certain.unwrap().prior_mass_beyond_capacity,0.0,"no prior mass beyond the ceiling, no capacity exit");
 }
 

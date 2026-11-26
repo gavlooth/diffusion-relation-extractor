@@ -799,8 +799,7 @@ fn rollout(model:&RelationExtractor,config:&RelationExtractorConfig,examples:&[P
         for row in 0..rows{
             let births=slot_birth_plan(before[row],levels[row],&decisions[row])?;
             let births=if calls[row]+1==max_calls{births.at_call_cap(&decisions[row])}else{births};
-            let at_capacity=before[row]==max_slots&&dre_relations::slot_born::prior_mass_beyond_capacity(
-                &priors[row].total_count_log_masses,laws[row].n_hat,0)?>0.0;
+            let at_capacity=before[row]==max_slots&&priors[row].prior.missing_mass_beyond(laws[row].filled,levels[row],0)?>0.0;
             match trajectory_exit(&births,at_capacity) {
                 Some(ExtractionExit::Capacity)=>metric[M::CapacityExits as usize]+=1.0,
                 // The training metric counts both natural stops; extraction reports them apart.

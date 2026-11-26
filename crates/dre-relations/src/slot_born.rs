@@ -307,53 +307,89 @@ pub fn partial_supervision<Identity: Ord + Clone>(
     })
 }
 
-/// Prior mass of totals the remaining slots cannot hold: P(C > n_hat + remaining | C >= n_hat).
-/// `total_count_log_mass` lists log P(C = c) of a normalized law over all totals from c = 0, so
-/// the mass beyond its end is one minus its sum.
-pub fn prior_mass_beyond_capacity(total_count_log_mass:&[f64],n_hat:usize,remaining:usize)->Result<f64,String>{
-    let last=n_hat.checked_add(remaining).filter(|&last|last<total_count_log_mass.len())
-        .ok_or("count prior does not cover the remaining capacity")?;
-    let below:f64=total_count_log_mass[..n_hat].iter().map(|mass|mass.exp()).sum();
-    let held:f64=total_count_log_mass[n_hat..=last].iter().map(|mass|mass.exp()).sum();
-    let at_least=1.0-below;
-    Ok(if at_least>0.0 {((at_least-held)/at_least).max(0.0)} else {0.0})
+/// The pinned H070 document prior: a negative binomial over the document's total fact count C with
+/// mean μ0 (`mean`) and dispersion k (`dispersion`); H062 fitted terms for REDFM, SREDFM and
+/// Re-DocRED, and the H063 teacher-weighted initialization terms for KLUE and WebRED.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CountPrior {
+    pub mean: f64,
+    pub dispersion: f64,
 }
 
-/// Pinned H070 document prior: H062 fitted terms for REDFM, SREDFM and Re-DocRED, and the
-/// H063 teacher-weighted initialization terms for KLUE and WebRED. `max_count` is the caller's
-/// operational safety limit, not a prediction.
-pub fn h070_total_count_log_masses(source:&str,language:&str,utf8_bytes:usize,max_count:usize)->Result<Vec<f64>,String>{
-    const LANGUAGES:[&str;18]=["ar","ca","de","el","en","es","fr","hi","it","ja","ko","nl","pl","pt","ru","sv","vi","zh"];
-    const LANGUAGE_TERMS:[f64;18]=[
-        -0.0023641604914946815,0.10505609859977683,0.17445664084764015,-0.262136262831428,
-        0.18843272533364938,0.25731758021144824,0.024976004695852972,-0.5119425988304728,
-        0.01728496801432882,0.07553758599568842,-0.18493460036757564,0.05974840430749766,
-        0.2340517883407406,0.3707071576020317,-0.3536956728711419,-0.2556996598013642,
-        0.05775399253831833,0.005450008706419931
-    ];
-    const BYTE_MEAN:f64=6.571259329415561;
-    const BYTE_SCALE:f64=0.7309000592728985;
-    const BYTE_SLOPE:f64=0.3541344639073885;
-    let language_index=LANGUAGES.iter().position(|&value|value==language)
-        .ok_or_else(||format!("H070 count prior has no language {language:?}"))?;
-    let (source_mean,log_dispersion,calibration):(f64,f64,f64)=match source {
-        "redfm"=>(2.5658692641076377,0.8121482078580676,-0.015330603530144846),
-        "sredfm"=>(3.4394604315922774,1.0306011544877407,-0.08637255771493926),
-        "redocred"=>(2.9733204268080007,1.3617281788779798,0.0),
-        "klue"|"webred"=>(3.147351227225754,1.2407167215436288,0.0),
-        _=>return Err(format!("H070 count prior has no source {source:?}")),
-    };
-    let eta=source_mean+LANGUAGE_TERMS[language_index]+BYTE_SLOPE*((utf8_bytes.max(1) as f64).ln()-BYTE_MEAN)/BYTE_SCALE+calibration;
-    let mean=eta.exp();
-    let dispersion=log_dispersion.exp();
-    let mut masses=Vec::with_capacity(max_count.saturating_add(1));
-    let mut log_mass=dispersion*(dispersion/(dispersion+mean)).ln();
-    masses.push(log_mass);
-    for count in 0..max_count {
-        log_mass+=((count as f64+dispersion)/(count as f64+1.0)).ln()+mean.ln()-(dispersion+mean).ln();
-        masses.push(log_mass);
+impl CountPrior {
+    /// The prior of a document from its source, language and raw UTF-8 byte length.
+    pub fn h070(source:&str,language:&str,utf8_bytes:usize)->Result<Self,String>{
+        const LANGUAGES:[&str;18]=["ar","ca","de","el","en","es","fr","hi","it","ja","ko","nl","pl","pt","ru","sv","vi","zh"];
+        const LANGUAGE_TERMS:[f64;18]=[
+            -0.0023641604914946815,0.10505609859977683,0.17445664084764015,-0.262136262831428,
+            0.18843272533364938,0.25731758021144824,0.024976004695852972,-0.5119425988304728,
+            0.01728496801432882,0.07553758599568842,-0.18493460036757564,0.05974840430749766,
+            0.2340517883407406,0.3707071576020317,-0.3536956728711419,-0.2556996598013642,
+            0.05775399253831833,0.005450008706419931
+        ];
+        const BYTE_MEAN:f64=6.571259329415561;
+        const BYTE_SCALE:f64=0.7309000592728985;
+        const BYTE_SLOPE:f64=0.3541344639073885;
+        let language_index=LANGUAGES.iter().position(|&value|value==language)
+            .ok_or_else(||format!("H070 count prior has no language {language:?}"))?;
+        let (source_mean,log_dispersion,calibration):(f64,f64,f64)=match source {
+            "redfm"=>(2.5658692641076377,0.8121482078580676,-0.015330603530144846),
+            "sredfm"=>(3.4394604315922774,1.0306011544877407,-0.08637255771493926),
+            "redocred"=>(2.9733204268080007,1.3617281788779798,0.0),
+            "klue"|"webred"=>(3.147351227225754,1.2407167215436288,0.0),
+            _=>return Err(format!("H070 count prior has no source {source:?}")),
+        };
+        let eta=source_mean+LANGUAGE_TERMS[language_index]+BYTE_SLOPE*((utf8_bytes.max(1) as f64).ln()-BYTE_MEAN)/BYTE_SCALE+calibration;
+        Ok(Self{mean:eta.exp(),dispersion:log_dispersion.exp()})
     }
-    Ok(masses)
+
+    /// q = μ0 / (k + μ0), the prior's ratio.
+    pub fn ratio(&self)->f64 {self.mean/(self.dispersion+self.mean)}
+
+    fn posterior(&self,filled:f64,level:f64)->Result<(f64,f64),String>{
+        if !filled.is_finite()||filled<0.0 {return Err("filled slots must be finite and nonnegative".into());}
+        if !(0.0..=1.0).contains(&level) {return Err("diffusion level must be in [0,1]".into());}
+        Ok((self.dispersion+filled,level*self.ratio()))
+    }
+
+    /// H108: the missing count m under design §1's forward process (each fact survives to level t
+    /// with probability 1 - t) given `filled` survivors at level `level`: with the prior above,
+    /// P(m | n, t) = NegBin(m; k + n, t q). `filled` is the circuit's expected number of filled
+    /// slots, unrounded (a decoder plug-in, not conditioning on revealed facts). Unnormalized log
+    /// weights for m = 0..=remaining: l(0) = 0, l(m + 1) = l(m) + ln((k + n + m)/(m + 1)) + ln(t q);
+    /// at t q = 0 every positive m has no mass (the exact limit).
+    pub fn missing_log_weights(&self,filled:f64,level:f64,remaining:usize)->Result<Vec<f64>,String>{
+        let (shape,ratio)=self.posterior(filled,level)?;
+        let step=ratio.ln();
+        let mut weights=Vec::with_capacity(remaining.saturating_add(1));
+        let mut weight=0.0;
+        weights.push(weight);
+        for m in 0..remaining {
+            weight=if ratio==0.0 {f64::NEG_INFINITY} else {weight+((shape+m as f64)/(m as f64+1.0)).ln()+step};
+            weights.push(weight);
+        }
+        Ok(weights)
+    }
+
+    /// The untruncated posterior mean (k + n) t q / (1 - t q).
+    pub fn missing_mean(&self,filled:f64,level:f64)->Result<f64,String>{
+        let (shape,ratio)=self.posterior(filled,level)?;
+        Ok(shape*ratio/(1.0-ratio))
+    }
+
+    /// P(m > remaining | n, t) of the untruncated posterior: the mass the remaining slots cannot
+    /// hold (a trajectory at the ceiling while it is positive ends for capacity).
+    pub fn missing_mass_beyond(&self,filled:f64,level:f64,remaining:usize)->Result<f64,String>{
+        let (shape,ratio)=self.posterior(filled,level)?;
+        if ratio==0.0 {return Ok(0.0);}
+        let mut log_mass=shape*(-ratio).ln_1p();
+        let mut held=log_mass.exp();
+        for m in 0..remaining {
+            log_mass+=((shape+m as f64)/(m as f64+1.0)).ln()+ratio.ln();
+            held+=log_mass.exp();
+        }
+        Ok((1.0-held).max(0.0))
+    }
 }
 
 #[cfg(test)]
@@ -482,32 +518,140 @@ mod tests {
 
     #[test]
     fn h070_prior_selects_sources_by_name_and_uses_raw_byte_length() {
-        let redfm=h070_total_count_log_masses("redfm","en",100,4).unwrap();
-        let sredfm=h070_total_count_log_masses("sredfm","en",100,4).unwrap();
-        let redocred=h070_total_count_log_masses("redocred","en",100,4).unwrap();
-        let klue=h070_total_count_log_masses("klue","en",100,4).unwrap();
-        let webred=h070_total_count_log_masses("webred","en",100,4).unwrap();
-        assert_eq!(redfm.len(),5);
-        assert_eq!(klue,webred);
-        assert_ne!(redfm,sredfm);
-        assert_ne!(redfm,redocred);
-        assert_ne!(redocred,klue);
+        let prior=|source:&str|CountPrior::h070(source,"en",100).unwrap();
+        assert_eq!(prior("klue"),prior("webred"));
+        assert_ne!(prior("redfm"),prior("sredfm"));
+        assert_ne!(prior("redfm"),prior("redocred"));
+        assert_ne!(prior("redocred"),prior("klue"));
+        // The H062 total-count masses log P(C = c), c = 0..4, of KLUE English at 100 bytes: at level
+        // one with nothing filled the posterior of the missing count is the prior itself.
         let expected=[-4.908275631904327,-3.944457729648873,-3.4197830673870726,-3.0981950684862394,-2.8960544755198203];
-        for (actual,expected) in klue.iter().zip(expected){assert!((actual-expected).abs()<1e-12);}
-        assert!(h070_total_count_log_masses("unknown","en",100,4).is_err());
-        assert!(h070_total_count_log_masses("klue","xx",100,4).is_err());
+        let klue=prior("klue");
+        assert!((klue.dispersion*(1.0-klue.ratio()).ln()-expected[0]).abs()<1e-12);
+        for (weight,mass) in klue.missing_log_weights(0.0,1.0,4).unwrap().iter().zip(expected) {
+            assert!((weight-(mass-expected[0])).abs()<1e-12);
+        }
+        assert!(CountPrior::h070("unknown","en",100).is_err());
+        assert!(CountPrior::h070("klue","xx",100).is_err());
+    }
+
+    /// H112 tests[0], H108 (a2) check 1: the production baseline against the verified offline
+    /// reference (experiments/tools/h108/reference.mjs, levelPosteriorLogits with (k, q) read from
+    /// the H070 masses), on the grid experiments/tools/h112/fixture.mjs writes.
+    #[test]
+    fn level_conditioned_baseline_equals_the_reference() {
+        let fixture:serde_json::Value=serde_json::from_str(include_str!("../../../experiments/tools/h112/baseline-fixture.json")).unwrap();
+        let cases=fixture["cases"].as_array().unwrap();
+        assert!(!cases.is_empty());
+        let mut worst=0.0f64;
+        for case in cases {
+            let prior=CountPrior::h070(case["source"].as_str().unwrap(),case["language"].as_str().unwrap(),case["bytes"].as_u64().unwrap() as usize).unwrap();
+            let (n,t,remaining)=(case["n"].as_f64().unwrap(),case["t"].as_f64().unwrap(),case["remaining"].as_u64().unwrap() as usize);
+            let weights=prior.missing_log_weights(n,t,remaining).unwrap();
+            let reference=case["logits"].as_array().unwrap();
+            assert_eq!(weights.len(),reference.len());
+            for (weight,expected) in weights.iter().zip(reference) {
+                match expected.as_f64() {
+                    Some(expected)=>{worst=worst.max((weight-expected).abs());assert!((weight-expected).abs()<1e-12,"{case} {weight} {expected}");}
+                    None=>assert_eq!(*weight,f64::NEG_INFINITY,"{case}"),
+                }
+            }
+            let beyond=prior.missing_mass_beyond(n,t,remaining).unwrap();
+            assert!((beyond-case["beyond"].as_f64().unwrap()).abs()<1e-12,"{case} {beyond}");
+        }
+        println!("H112_BASELINE {}",serde_json::json!({"cases":cases.len(),"worst_absolute_difference":worst}));
+    }
+
+    /// H112 tests[0], the critic's clock check: for the ten priors of the report cohort, zero
+    /// residual, the production law and opening rule, the clock's update, n advanced by f per opened
+    /// slot (fill share f), four count draws at the quartile midpoints of the law.
+    /// - Ceasing: on the H110 look's canvas (`--max-slots 256`), for f in 0.3-1 openings cease
+    ///   (c* = 0) by call 10 (the critic's numbering from 0, as extract_opening counts; its recursion
+    ///   ceased at calls 5-10).
+    /// - Invariant: at f = 1, n + E[m] equals mu0 within 1e-9 on every call with E[m] > n-hat + 1.
+    ///   The invariant is the law's (the clock's t' = t(1 - (n-hat + 1)/mu) keeps (k + n) t q / (1 - t q)
+    ///   + n fixed); a canvas that cuts the posterior's tail moves E[m] by the cut mass, which is the
+    ///   ceiling, not the clock. So it is checked on the smallest canvas, doubling from 256, on which
+    ///   the posterior's mass beyond the canvas is below f64::EPSILON on every state of the rollout
+    ///   (asserted). That mass is held below p(R + 1)/(1 - r), computed in log space, with r = (k + n + R + 1)/(R + 2)
+    ///   t q the largest ratio p(m + 1)/p(m) beyond R (the ratio falls with m when k + n > 1), since
+    ///   1 - held mass cannot resolve below about 1e-15. The departure on the 256-slot canvas and its
+    ///   cut mass are reported beside it.
+    #[test]
+    fn clock_consistency_under_the_level_conditioned_baseline() {
+        const LOOK_CANVAS:usize=256;
+        let priors=[(3.902932442306787,24.518120218399968),(3.902932442306804,30.01479188426937),(3.902932442306804,26.395772103528927),
+            (3.902932442306804,26.381541954832283),(3.90293244230677,23.941558251289553),(3.902932442306804,25.86370484375086),
+            (3.902932442306804,36.78121501423811),(3.902932442306787,23.909971121483164),(3.902932442306804,29.42544098641223),
+            (3.902932442306804,39.79782119741902)];
+        let draws=|law:&MissingCountLaw|[0.125,0.375,0.625,0.875].map(|uniform|{
+            let mut cumulative=0.0;
+            law.probabilities().iter().position(|&p|{cumulative+=p;uniform<cumulative}).unwrap_or(law.probabilities().len()-1)
+        });
+        // An upper bound on ln P(m > remaining | n, t) (above).
+        let log_cut=|prior:&CountPrior,filled:f64,level:f64,remaining:usize|{
+            let (shape,ratio)=(prior.dispersion+filled,level*prior.ratio());
+            if ratio==0.0 {return f64::NEG_INFINITY;}
+            assert!(shape>1.0,"the bound needs k + n > 1");
+            let mut log_mass=shape*(-ratio).ln_1p();
+            for m in 0..=remaining {log_mass+=((shape+m as f64)/(m as f64+1.0)).ln()+ratio.ln();}
+            let largest=(shape+remaining as f64+1.0)/(remaining as f64+2.0)*ratio;
+            if largest>=1.0 {f64::INFINITY} else {log_mass-(-largest).ln_1p()}
+        };
+        // One rollout: (call of the first c* = 0, slots then, worst |n + E[m] - mu0| while E[m] > n-hat + 1,
+        // the same with the untruncated mean, the largest bound on ln of the posterior mass beyond the canvas).
+        let rollout=|prior:&CountPrior,fill:f64,canvas:usize|{
+            let (mut filled,mut slots,mut level,mut ceased,mut truncated,mut untruncated,mut beyond)=(0.0f64,0usize,1.0f64,None,0.0f64,0.0f64,f64::NEG_INFINITY);
+            for call in 0..40 {
+                let remaining=canvas-slots;
+                let n_hat=filled.round() as usize;
+                let law=MissingCountLaw::from_log_masses(&prior.missing_log_weights(filled,level,remaining).unwrap(),0,remaining,None).unwrap();
+                let decision=opening_decision(&law,n_hat,slots,canvas,level,draws(&law),f64::MAX,0).unwrap();
+                beyond=beyond.max(log_cut(prior,filled,level,remaining));
+                if decision.expected_missing>n_hat as f64+1.0 {
+                    truncated=truncated.max((filled+decision.expected_missing-prior.mean).abs());
+                    untruncated=untruncated.max((filled+prior.missing_mean(filled,level).unwrap()-prior.mean).abs());
+                }
+                if decision.tail_cut==0 {ceased=Some(call);break;}
+                let plan=slot_birth_plan(slots,level,&decision).unwrap();
+                slots+=plan.newborn_count;filled+=fill*plan.newborn_count as f64;level=plan.next_level;
+            }
+            (ceased,slots,truncated,untruncated,beyond)
+        };
+        let mut report=Vec::new();
+        let (mut invariant_failures,mut cease_failures)=(0,0);
+        for (dispersion,mean) in priors {
+            let prior=CountPrior{mean,dispersion};
+            let mut canvas=LOOK_CANVAS;
+            let (whole,whole_untruncated)=loop {
+                let (_,_,whole,whole_untruncated,whole_beyond)=rollout(&prior,1.0,canvas);
+                if whole_beyond<f64::EPSILON.ln() {break (whole,whole_untruncated);}
+                canvas*=2;
+                assert!(canvas<=1<<16,"no canvas holds the posterior");
+            };
+            if whole>1e-9 {invariant_failures+=1;}
+            for fill in [0.3,0.4,0.5,0.6,0.8,1.0] {
+                let (ceased,slots,look,_,look_beyond)=rollout(&prior,fill,LOOK_CANVAS);
+                if ceased.map_or(true,|call|call>10) {cease_failures+=1;}
+                report.push(serde_json::json!({"mu0":mean,"k":dispersion,"fill":fill,"ceased_call":ceased,"slots":slots,
+                    "look_canvas_departure":(fill==1.0).then_some(look),"look_canvas_mass_beyond_bound":(fill==1.0).then_some(look_beyond.exp()),
+                    "invariant_canvas":(fill==1.0).then_some(canvas),"invariant_departure":(fill==1.0).then_some(whole),
+                    "invariant_departure_untruncated":(fill==1.0).then_some(whole_untruncated)}));
+            }
+        }
+        println!("H112_CLOCK {}",serde_json::json!({"rows":report,"invariant_failures":invariant_failures,"cease_failures":cease_failures}));
+        assert_eq!(invariant_failures,0,"n + E[m] departs from mu0 by more than 1e-9 on some prior at f = 1");
+        assert_eq!(cease_failures,0,"openings do not cease by call 10 for some prior and fill share");
     }
 
     #[test]
-    fn prior_mass_beyond_capacity_conditions_on_the_occupied_estimate() {
-        let quarter=0.25f64.ln();
-        let law=[quarter;3];
-        assert!((prior_mass_beyond_capacity(&law,0,2).unwrap()-0.25).abs()<1e-15);
-        assert!((prior_mass_beyond_capacity(&law,1,0).unwrap()-2.0/3.0).abs()<1e-15);
-        assert_eq!(prior_mass_beyond_capacity(&[0.0,f64::NEG_INFINITY],0,1).unwrap(),0.0);
-        assert!(prior_mass_beyond_capacity(&law,2,1).is_err());
-        let full=h070_total_count_log_masses("redocred","en",2000,4000).unwrap();
-        assert!(prior_mass_beyond_capacity(&full,0,4000).unwrap()<1e-12,"a long support holds nearly all prior mass");
-        assert!(prior_mass_beyond_capacity(&full,0,1).unwrap()>0.9);
+    fn missing_mass_beyond_is_the_untruncated_tail() {
+        let prior=CountPrior{mean:24.5,dispersion:3.9};
+        assert_eq!(prior.missing_mass_beyond(3.0,0.0,0).unwrap(),0.0,"at level zero nothing is missing");
+        let (shape,ratio)=(3.9+3.0,0.5*prior.ratio());
+        assert!((prior.missing_mass_beyond(3.0,0.5,0).unwrap()-(1.0-(1.0-ratio).powf(shape))).abs()<1e-12);
+        assert!(prior.missing_mass_beyond(3.0,0.5,4000).unwrap()<1e-12,"a long support holds nearly all mass");
+        assert!((prior.missing_mean(0.0,1.0).unwrap()-24.5).abs()<1e-12,"at level one with nothing filled the mean is the prior's");
+        assert!(prior.missing_log_weights(-1.0,0.5,2).is_err()&&prior.missing_log_weights(1.0,1.5,2).is_err());
     }
 }

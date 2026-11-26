@@ -730,7 +730,7 @@ fn v15_bundle_converts_to_the_count_inputs_form_and_resumes() {
     }
     // The converted network starts at a zero output layer: its law is the prior, whatever the inputs.
     let prior=(0..6).map(|m|-(m as f64)).collect::<Vec<_>>();
-    let input=dre_relations::triplet_head::CountLawInput{row:0,document:0,n_hat:2,empty_mass:1.0,max_slots:12,slots:3,
+    let input=dre_relations::triplet_head::CountLawInput{row:0,document:0,n_hat:2,empty_mass:1.0,filled:2.0,max_slots:12,slots:3,
         slot_empty:Vec::new(),measures:Default::default(),change:Default::default(),scalars:vec![1.5;dre_relations::count_features::COUNT_SCALARS],
         pooled:burn::prelude::Tensor::<2>::ones([1,2*bundle.config.denoiser.hidden],&device),prior_log_masses:prior.clone()};
     let law=bundle.model.denoiser.count_log_probabilities(&[input],&device).into_data().to_vec::<f32>().unwrap();

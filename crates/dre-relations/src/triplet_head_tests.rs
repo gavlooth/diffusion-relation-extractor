@@ -390,7 +390,7 @@ fn production_count_residual_changes_empty_canvas_birth_decision_cpu() {
         1.0,std::slice::from_ref(&prior)).unwrap();
     let distribution=&changed.missing_count_laws.as_ref().unwrap()[0];
     let changed_log=distribution.log_probabilities.clone().into_data().convert::<f64>().to_vec::<f64>().unwrap();
-    let prior_log=prior.total_count_log_masses.clone();
+    let prior_log=prior.prior.missing_log_weights(0.0,1.0,2).unwrap();
     let base_law=crate::slot_born::MissingCountLaw::from_log_masses(&prior_log,0,2,None).unwrap();
     assert!(base_log.iter().zip(base_law.probabilities()).all(|(actual,expected)|(actual.exp()-expected).abs()<1e-6));
     let changed_law=crate::slot_born::MissingCountLaw::from_log_masses(&changed_log,0,2,None).unwrap();
@@ -457,4 +457,53 @@ impl Fixture {
         SoftMask::from_canonical(&crate::chain_circuit::CanonicalFieldMarginals {relation:marginals.relation.clone(),
             endpoints:endpoints.try_into().unwrap(),aliases:aliases.try_into().unwrap()},&self.reference,&self.context)
     }
+}
+
+/// H112 tests[0], H108 (a2) check 2: the batched f32 tensor law against the f64 scalar reference,
+/// on a batch mixing documents, levels, real n and capacities, compared as probabilities within
+/// 1e-6 (as the other count-law tests compare). With the residual at zero (the initial zero output
+/// layer) it is the normalised baseline; with a nonzero residual it is log_softmax(baseline +
+/// residual), the residual read as the law on a flat baseline; a positive missing count at level
+/// zero keeps zero mass.
+#[test]
+fn level_conditioned_count_law_batched_f32_equals_f64_reference_cpu() {
+    let device=Device::cpu();
+    let mut head=TripletDenoiserConfig::new().with_hidden(2).with_heads(1).with_head_dim(2)
+        .with_graph_hidden(4).with_circuit_states(4).with_gate_groups(GROUPS).with_slot_chunk(2).init(&device);
+    let rows=[("redocred","en",3000usize,7.4f64,0.03f64,12usize),("klue","ko",900,0.0,1.0,4),("redfm","de",400,2.6,0.5,0),
+        ("sredfm","en",6000,41.86,0.0009,30),("webred","en",1200,3.0,0.0,5)];
+    let input=|weights:Vec<f64>|CountLawInput{row:0,document:0,n_hat:0,empty_mass:0.0,filled:0.0,max_slots:64,slots:0,
+        slot_empty:Vec::new(),measures:Default::default(),change:Default::default(),scalars:vec![0.7;crate::count_features::COUNT_SCALARS],
+        pooled:Tensor::<2>::ones([1,4],&device)*0.3,prior_log_masses:weights};
+    let baselines=rows.iter().map(|&(source,language,bytes,n,t,remaining)|
+        crate::slot_born::CountPrior::h070(source,language,bytes).unwrap().missing_log_weights(n,t,remaining).unwrap()).collect::<Vec<_>>();
+    let law=|head:&TripletDenoiser,weights:&[Vec<f64>]|{
+        let width=weights.iter().map(Vec::len).max().unwrap();
+        let values=head.count_log_probabilities(&weights.iter().map(|w|input(w.clone())).collect::<Vec<_>>(),&device)
+            .into_data().convert::<f64>().to_vec::<f64>().unwrap();
+        weights.iter().enumerate().map(|(row,w)|values[row*width..row*width+w.len()].to_vec()).collect::<Vec<_>>()
+    };
+    let log_softmax=|logits:&[f64]|{let top=logits.iter().copied().fold(f64::NEG_INFINITY,f64::max);
+        let total=logits.iter().map(|l|(l-top).exp()).sum::<f64>().ln()+top;logits.iter().map(|l|l-total).collect::<Vec<_>>()};
+    let compare=|actual:&[Vec<f64>],expected:&[Vec<f64>]|{
+        let mut worst=0.0f64;
+        for (a,e) in actual.iter().zip(expected) {
+            assert_eq!(a.len(),e.len());
+            for (a,e) in a.iter().zip(e) {
+                if e.is_finite() {worst=worst.max((a.exp()-e.exp()).abs());} else {assert!(a.exp()==0.0,"a count without mass got mass");}
+            }
+        }
+        worst
+    };
+    let zero=compare(&law(&head,&baselines),&baselines.iter().map(|b|log_softmax(b)).collect::<Vec<_>>());
+    assert!(zero<1e-6,"zero residual: {zero}");
+    // A nonzero residual: a fixed nonzero output layer; the law on a flat baseline is log_softmax(residual).
+    let output=(0..512*COUNT_BASIS).map(|i|((i*37%101) as f32-50.0)/5000.0).collect::<Vec<_>>();
+    head.count_output.weight=Param::from_tensor(float(output,[512,COUNT_BASIS],&device));
+    let flat=law(&head,&baselines.iter().map(|b|vec![0.0;b.len()]).collect::<Vec<_>>());
+    let expected=baselines.iter().zip(&flat).map(|(b,r)|log_softmax(&b.iter().zip(r).map(|(b,r)|b+r).collect::<Vec<_>>())).collect::<Vec<_>>();
+    let residual=compare(&law(&head,&baselines),&expected);
+    assert!(residual<1e-6,"nonzero residual: {residual}");
+    assert!(flat.iter().any(|r|r.iter().any(|v|(v-r[0]).abs()>1e-4)),"the residual is not flat");
+    println!("H112_TENSOR {}",serde_json::json!({"rows":rows.len(),"zero_residual_worst":zero,"nonzero_residual_worst":residual}));
 }

@@ -32,13 +32,13 @@ pub fn count_basis(missing:usize)->[f32;COUNT_BASIS] {
     [1.0,log,log*log,f32::from(missing==0),f32::from(missing==1),f32::from(missing==2),f32::from(missing==3)]
 }
 
-/// Per-document H062 count masses, the operational canvas limit supplied by the caller, and the
+/// Per-document H070 count prior, the operational canvas limit supplied by the caller, and the
 /// pass's context for the count network's state inputs (level, call, previous measures; H095).
 #[derive(Debug,Clone)]
 pub struct CountPriorInput {
     pub row:usize,
     pub document:usize,
-    pub total_count_log_masses:Vec<f64>,
+    pub prior:crate::slot_born::CountPrior,
     pub max_slots:usize,
     pub context:CountContext,
 }
@@ -48,8 +48,8 @@ impl CountPriorInput {
     /// an explicit caller-selected operational slot limit; the context starts at level 1, call 0.
     pub fn h070_document(row:usize,document:usize,source:&str,language:&str,raw_utf8_bytes:usize,max_slots:usize)
         ->Result<Self,String>{
-        Ok(Self{row,document,total_count_log_masses:crate::slot_born::h070_total_count_log_masses(
-            source,language,raw_utf8_bytes,max_slots)?,max_slots,context:CountContext{level:1.0,..CountContext::default()}})
+        Ok(Self{row,document,prior:crate::slot_born::CountPrior::h070(source,language,raw_utf8_bytes)?,max_slots,
+            context:CountContext{level:1.0,..CountContext::default()}})
     }
 }
 
@@ -61,13 +61,15 @@ pub struct MissingCountDistribution {
     pub n_hat:usize,
     /// Σ P(EMPTY) over the document's slots in the pre-opening pass; n̂ = round(slots - this).
     pub empty_mass:f64,
+    /// slots - Σ P(EMPTY), unrounded: the expected filled slots the baseline conditions on (H108).
+    pub filled:f64,
     pub max_slots:usize,
     /// The state measures the law read (H095): the caller carries them to the next pass.
     pub measures:StateMeasures,
     /// Consecutive passes, this one included, whose answer's expected correct count has not
     /// exceeded the row's best (`CountContext::stalled`, H097); the opening rule stops on it.
     pub stalled:usize,
-    /// `log q(m)` for `m = 0..=max_slots - existing_slots`, truncated only by prior support.
+    /// `log q(m)` for `m = 0..=max_slots - existing_slots`.
     pub log_probabilities:Tensor<1>,
 }
 
@@ -79,6 +81,8 @@ pub struct CountLawInput {
     pub document:usize,
     pub n_hat:usize,
     pub empty_mass:f64,
+    /// slots - Σ P(EMPTY), unrounded (n̂ is its rounding): the baseline's n.
+    pub filled:f64,
     pub max_slots:usize,
     /// The document's slots at the pass.
     pub slots:usize,
@@ -90,7 +94,8 @@ pub struct CountLawInput {
     pub scalars:Vec<f32>,
     /// The mean of the document's final source states, then the mean of its slots' hidden states: `[1, 2h]`.
     pub pooled:Tensor<2>,
-    /// The prior's log masses of `n̂ + m` for `m` on the legal support.
+    /// The baseline's log weights of the missing count `m` on the legal support: the posterior of
+    /// the H070 prior's count given `filled` survivors at the pass's level (H108, `CountPrior::missing_log_weights`).
     pub prior_log_masses:Vec<f64>,
 }
 
@@ -362,7 +367,7 @@ impl TripletDenoiser {
         let log_probabilities=self.count_log_probabilities(&inputs,&context.values.device());
         Ok(inputs.into_iter().enumerate().map(|(index,input)|{
             let support=input.prior_log_masses.len();
-            MissingCountDistribution{row:input.row,document:input.document,n_hat:input.n_hat,empty_mass:input.empty_mass,
+            MissingCountDistribution{row:input.row,document:input.document,n_hat:input.n_hat,empty_mass:input.empty_mass,filled:input.filled,
                 max_slots:input.max_slots,measures:input.measures,stalled:priors[index].context.stalled(&input.measures),
                 log_probabilities:log_probabilities.clone().slice([index..index+1,0..support]).reshape([support])}
         }).collect())
@@ -402,14 +407,15 @@ impl TripletDenoiser {
                 (Some(_),Some(empty_values))=>slot_indices.iter().map(|&query|empty_values[prior.row*empty_width+query]).collect::<Vec<_>>(),
                 _=>Vec::new(),
             };
-            let (n_hat,empty_mass)=if chain_index.is_some()&&empty_values.is_some() {
+            let (n_hat,empty_mass,filled)=if chain_index.is_some()&&empty_values.is_some() {
                 let empty_sum=slot_empty.iter().sum::<f32>();
-                (((slot_indices.len() as f32-empty_sum).max(0.0)).round() as usize,f64::from(empty_sum))
-            }else{(0,0.0)};
-            let n_hat=n_hat_override.map_or(n_hat,|n_hats|n_hats[index]);
+                let filled=(slot_indices.len() as f32-empty_sum).max(0.0);
+                (filled.round() as usize,f64::from(empty_sum),f64::from(filled))
+            }else{(0,0.0,0.0)};
+            let (n_hat,filled)=n_hat_override.map_or((n_hat,filled),|n_hats|(n_hats[index],n_hats[index] as f64));
             let remaining=prior.max_slots-slot_indices.len();
-            let support=prior.total_count_log_masses.len().saturating_sub(n_hat).min(remaining+1);
-            if support==0{return Err(format!("count prior for ({},{}) has no mass on legal support",prior.row,prior.document));}
+            // H108: the forward process's posterior of the missing count at this pass's level.
+            let prior_log_masses=prior.prior.missing_log_weights(filled,prior.context.level,remaining)?;
             let (first,last)=plan.document_range(prior.row,prior.document);
             let document=context.h_final.clone().slice([prior.row..prior.row+1,first..last+1,0..h])
                 .mean_dim(1).reshape([1,h]);
@@ -427,9 +433,8 @@ impl TripletDenoiser {
             let measures=state_measures(state,&owners,&slot_empty,prior.context.previous.as_ref());
             let change=prior.context.previous.map_or(StateMeasures::default(),|previous|measures.minus(previous));
             let scalars=count_scalars(&measures,&change,&prior.context).to_vec();
-            output.push(CountLawInput{row:prior.row,document:prior.document,n_hat,empty_mass,max_slots:prior.max_slots,
-                slots:slot_indices.len(),pooled:Tensor::cat(vec![document,slot],1),slot_empty,measures,change,scalars,
-                prior_log_masses:prior.total_count_log_masses[n_hat..n_hat+support].to_vec()});
+            output.push(CountLawInput{row:prior.row,document:prior.document,n_hat,empty_mass,filled,max_slots:prior.max_slots,
+                slots:slot_indices.len(),pooled:Tensor::cat(vec![document,slot],1),slot_empty,measures,change,scalars,prior_log_masses});
         }
         Ok(output)
     }

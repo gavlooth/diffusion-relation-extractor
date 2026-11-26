@@ -349,7 +349,7 @@ type GoldStep=(usize,TripletStep,MaskedState,usize);
 /// One document's progress through a batched extraction.
 struct DocumentRun<'a> {
     request:&'a DocumentRequest<'a>,ontology:&'a PreparedExtractionOntology<'a>,started:Instant,
-    source:SourceText,snapshot:[u8;32],frame:DocumentFrame,frozen_ids:Vec<u32>,total_prior:Vec<f64>,
+    source:SourceText,snapshot:[u8;32],frame:DocumentFrame,frozen_ids:Vec<u32>,total_prior:dre_relations::slot_born::CountPrior,
     supplied:Option<Vec<[PointerEndpoint;2]>>,runs:Vec<ExtractionTrajectory>,refinement:RefinementDiagnostics,
     step_checks:Vec<StepCheck>,link_cache:EntityLinkCache,completed:Option<LegalReadout>,first:Option<StepReadout>,
     first_gold:Option<GoldStep>,terminal_gold:Option<GoldStep>,
@@ -447,10 +447,12 @@ pub(crate) fn pre_openings_with_laws(step:&TripletStep,state:&MaskedState,rows:&
 }
 
 /// One row's decision from its normalized missing-count law (`logs`, its log masses, read with
-/// the other rows'), its existing slots and its content change; host arithmetic only.
+/// the other rows'), its existing slots and its content change; host arithmetic only. With the
+/// document's prior, the trace also reads the zero-residual baseline law (H108's posterior at this
+/// level and the law's unrounded filled slots) and its mass beyond the remaining slots.
 #[allow(clippy::too_many_arguments)]
 fn opening_pressure(distribution:&dre_relations::triplet_head::MissingCountDistribution,logs:&[f64],existing_slots:usize,
-    content_change:f64,level:f64,seed:u64,key:u64,call:usize,total_prior:Option<&[f64]>,at_call_cap:bool,started:Instant)
+    content_change:f64,level:f64,seed:u64,key:u64,call:usize,total_prior:Option<&dre_relations::slot_born::CountPrior>,at_call_cap:bool,started:Instant)
     ->Result<(dre_relations::slot_born::OpeningDecision,Option<steps::OpeningTrace>),String>{
     let remaining=distribution.max_slots.checked_sub(existing_slots).ok_or("existing slots exceed memory limit")?;
     let law=MissingCountLaw::from_log_masses(logs,0,remaining,None)?;
@@ -458,7 +460,7 @@ fn opening_pressure(distribution:&dre_relations::triplet_head::MissingCountDistr
     let count_draws=missing_count_draws(&law,count_uniforms);
     let decision=opening_decision(&law,distribution.n_hat,existing_slots,distribution.max_slots,level,count_draws,content_change,distribution.stalled)?;
     let trace=if let Some(total_prior)=total_prior {
-        let prior=MissingCountLaw::from_log_masses(total_prior,distribution.n_hat,remaining,None)?;
+        let prior=MissingCountLaw::from_log_masses(&total_prior.missing_log_weights(distribution.filled,level,remaining)?,0,remaining,None)?;
         let prior_count_draws=missing_count_draws(&prior,count_uniforms);
         let baseline=opening_decision(&prior,distribution.n_hat,existing_slots,distribution.max_slots,level,prior_count_draws,content_change,distribution.stalled)?;
         let mut prior_births=slot_birth_plan(existing_slots,level,&baseline)?;
@@ -471,7 +473,7 @@ fn opening_pressure(distribution:&dre_relations::triplet_head::MissingCountDistr
             count_draws,count_uniforms,represented_facts:Vec::new(),executed_openings:births.newborn_count,executed_next_level:births.next_level,
             openings:decision.openings,tail_cut:decision.tail_cut,at_call_cap,kind:format!("{:?}",decision.kind),
             capacity_reached:remaining==0,
-            prior_mass_beyond_capacity:dre_relations::slot_born::prior_mass_beyond_capacity(total_prior,distribution.n_hat,remaining)?,
+            prior_mass_beyond_capacity:total_prior.missing_mass_beyond(distribution.filled,level,remaining)?,
             prior_openings:baseline.openings,prior_next_level:baseline.next_level,prior_kind:format!("{:?}",baseline.kind),
             prior_expected_f1:baseline.expected_f1,prior_tail_cut:baseline.tail_cut,prior_count_draws,
             prior_executed_openings:prior_births.newborn_count,prior_executed_next_level:prior_births.next_level,
@@ -784,8 +786,8 @@ impl Extractor {
         let source=SourceText::from_bytes(request.raw).map_err(|e|ExtractError::InvalidUtf8{valid_up_to:e.valid_up_to})?;
         validate_provided(&source,request.provided,request.facts)?;
         let snapshot=sha256(request.raw);
-        let total_prior=CountPriorInput::h070_document(0,0,request.request.source,request.request.language,request.raw.len(),limits.max_slots)
-            .map_err(ExtractError::Output)?.total_count_log_masses;
+        let total_prior=dre_relations::slot_born::CountPrior::h070(request.request.source,request.request.language,request.raw.len())
+            .map_err(ExtractError::Output)?;
         let frame={let _phase=dre_core::profile::component("extract_encode",||self.device.clone());self.document_frame(&source)?};
         let mut identity=request.id.as_bytes().to_vec();identity.extend_from_slice(&snapshot);identity.extend_from_slice(ontology.identity.as_bytes());
         let identity=sha256(&identity);
