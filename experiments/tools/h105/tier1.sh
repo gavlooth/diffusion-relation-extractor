@@ -1,7 +1,8 @@
 #!/bin/bash
 # H105 tier 1 (dedicated offline test, CPU only): the batched gold step of 188d53a4 against the one query
 # at a time reference. Copy the committed tracked files to dgx-christos:slot-born-opbench/gold/build/src,
-# run gold_measurement_equals_one_query_at_a_time_cpu there (timeout 2,400 s), and compare the recorded
+# run gold_measurement_equals_one_query_at_a_time_cpu there holding runner.lock (machine-sharing rule: a
+# multi-core CPU test holds runner.lock; builds use -j 6; timeout 2,400 s), and compare the recorded
 # GPU runs of the first three cohort documents (H100 tier 2, h100/first3, eval_modes c5d9c141; and
 # gold/first3c, eval_modes 58d27842 built at 188d53a4) on their first-call gold numbers (per document the
 # fixed-target and re-matched log-probability sums; pooled first-call fixed-target and re-matched gold
@@ -23,7 +24,8 @@ rm -f "$TRACKED"
 LOG=$(mktemp) WORK=$(mktemp -d)
 timeout 2500 ssh -o ConnectTimeout=30 -o ServerAliveInterval=30 "$HOST" "export PATH=/home/christos/.cargo/bin:/usr/local/cuda-13.0/bin:\$PATH \
   LD_LIBRARY_PATH=/usr/local/lib:/usr/lib/aarch64-linux-gnu:/usr/local/cuda/lib64:\${LD_LIBRARY_PATH:-} CARGO_TARGET_DIR=$B/target; \
-  cd $B/src && timeout 2400 cargo test -j 16 --release --offline --features cuda --lib -- gold_measurement_equals_one_query_at_a_time_cpu \
+  exec 9<>/home/christos/dre-scratch/experiments/runner.lock; flock -x 9; echo \"runner.lock held from \$(date -Is)\"; \
+  cd $B/src && timeout 2400 cargo test -j 6 --release --offline --features cuda --lib -- gold_measurement_equals_one_query_at_a_time_cpu \
     --nocapture 2>&1; echo \"cargo exit \$?\"" > "$LOG" || true
 timeout 120 rsync -a -e 'ssh -o ConnectTimeout=30' "$LOG" "$HOST:$R5/gold/h105-tier1-tests.log" >&2 || true
 timeout 300 scp -q "$HOST:$R5/h100/first3/report.json" "$WORK/h100.json"
