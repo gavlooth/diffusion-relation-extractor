@@ -239,6 +239,15 @@
       "tool": "experiments/tools/h107/offline.mjs at ab449e14 (12 synthetic tests passed before any real file was read); entry at 1969aff4",
       "inputs": "the pinned H106 control eval.err (634ed3e4...) and report.json (9b27b517...), the 20 record lines of validation.jsonl (226982f6...) by line sha256, data/h070-trusted-facts.json (bcc324d3...); copied to tmpfs, hashes checked, copies deleted; no GPU, no build",
       "summary": "Every input and join check passed (80 stopped trajectories, 50 at joint stops and 30 off-joint; 1703 terminal slots; emitted distinct gold equals the report's last-call right count on all 20). Still-hidden relations at the stop: joint 495 slots, sum of P_gamma(E) - P_1(E) = 219.46; off-joint 395 slots, 188.47; total 407.93 expected additional non-EMPTY draws if every stop call drew at temperature 1 from the same frame (archived draws on those slots: 6 joint, 14 off-joint; expected at gamma 8.33 and 17.43). Relations already revealed at the stop: 369 joint, 444 off-joint slots, out of reach of a last-reveal rule. Archived pool: 15 legal facts (7 right, 4 wrong, 4 unjudged), 6 distinct gold; emitted: 3 facts, 2 distinct gold. Descriptive numbers on documents already seen: they size candidate 2's presence effect on these frames only and say nothing about identities, quality or candidate 1."
+    },
+    "tests_2_candidate_1_build_admission": {
+      "status": "PASSED (deterministic implementation checks C1-a to C1-e; no hypothesis verdict; the comparison is not run)",
+      "at": "2026-11-26",
+      "branch": "empty-versus-fact-at-temperature-one (unmerged), implementation 396a6501, tests a095ebd9",
+      "where": "dgx-christos, slot-born-opbench/h107/build/src = a095ebd9 (rsync of the worktree, checked equal by a dry run); CPU tests under runner.lock at -j 6, GPU tests under both locks with DRE_TEST_GPU=1",
+      "checks": "chain_presence_tests: C1-a split_presence_is_normalised, C1-b split_presence_equals_tempered_presence_at_temperature_one, C1-c split_presence_is_the_temperature_one_split, C1-d split_presence_gradients_match_enumeration, C1-e split_presence_on_empty_only_support; each passed on the CPU (5 of 5, 10.7 s) and on the GPU (5 of 5).",
+      "suites": "dre-relations lib on the CPU 98 passed, 0 failed (12 GPU tests skipped there); dre-relations GPU tests 9 passed (the five C1 GPU variants, group_wise_gated_product_equals_dense_gpu, single_operation_timings_gpu, two same_entity GPU tests); root CPU eval::, production_gold, batched_, count_fit, production_triplet 52 passed, 0 failed; root GPU tests that run by default 2 passed (extraction_soft_mask_is_the_training_first_pass_soft_mask_gpu, provided_and_proposed_modes_run_the_reverse_process_gpu). Two #[ignore] root measurement harnesses need named real inputs (DRE_REVEAL_*, DRE_SIGN_*) and panicked on their absence when run with --ignored; they test no regression and were not run with inputs.",
+      "logs": "dgx-christos slot-born-opbench/h107/{check.log,cpu-tests.log,gpu-tests.log,gpu-tests-2.log}"
     }
   }
 }
