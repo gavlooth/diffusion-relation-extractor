@@ -1,0 +1,95 @@
+{
+  "id": "H101-validation-remaining-seventeen-gold-on-chunks",
+  "created": "2026-11-26T02:29:31Z",
+  "status": "registered",
+  "pipeline": "dedicated",
+  "decision_rule": {
+    "command": "bun experiments/tools/h101/report.mjs ENTRY H100_FIRST3_DIR OUT_DIR",
+    "note": "Descriptive, no verdict on quality: the merged D9 validation report over H100's first three documents and every finished chunk, MEASURED when every finished run passes its checks, with the coverage stated (documents measured of 20; unfinished chunks listed with their stop). Results go to experiments/results/."
+  },
+  "follows": {
+    "entry": "H100-validation-gold-first-three-then-projection",
+    "decision_commit": "64cf65b073bf3cb320de9c2b7b064af79cdabd01",
+    "reason": "H100: tier 1 SURVIVES; tier 2 MEASURED (the D9 report on the first three cohort documents, 1,104 s); tier 3 COST_TOO_HIGH by its rule: the remaining 17 with gold on projected 10,362 s against a 9,251 s limit set from the first three documents' projection, which the next three documents showed was too low (six documents: 946, 68, 71, 1,248, 66, 512 s; mean 485 s). The three documents of the stopped run left no report (eval_modes writes its report at the end), only their progress and gold_measurement lines; they are re-run here."
+  },
+  "owner_approval": {
+    "status": "approved",
+    "record": "Owner (via the lead), 2026-11-26: 'A complete first/last validation with gold log-probability on all 20 documents is the result the owner has been waiting for; its measured price is about 2.3 GPU-hours.' Register the remaining 17 cohort documents with gold on, same checkpoint and settings, sized from the six documents measured so far (mean about 485 s per document: projection about 137 minutes; cost limit 1.5x that; per-document hang 1,900 s as before), run in chunks of at most 4 documents per process so each chunk writes its own report and a stop never loses finished documents; the final report merges the first 3 and all finished chunks, per document and aggregate with a paired bootstrap over the documents measured, coverage stated. If a chunk fails, report it and continue with the next; stop only if two chunks in a row fail."
+  },
+  "claim": "GUESS: the remaining 17 documents with the gold likelihood on finish inside 1.5x their measured projection (8,245 s), and with H100's first three they give the first 20-document D9 validation report of the slot-born decoder: first and last F1 and gold log-probability paired on the same documents.",
+  "mechanism": "Size only. Mechanism, settings and report are H100's (H098's decoder at 84025a3 with the futility stop; eval_modes c5d9c141 at 6fc8602; one document per batch; 600 s extraction deadline; profile lines); the cost limit and chunking are set from the measured cost of six documents.",
+  "change": {
+    "code": "None. Tools only: experiments/tools/h101/{chunks.sh,report.mjs}.",
+    "operational_setting": "Records 4-20 of the report cohort in five chunks (4, 4, 4, 4, 1 documents), one eval_modes process per chunk writing its own report; projection 17 x 485 s = 8,245 s, limit 1.5x = 12,368 s over the run, per-document hang 1,900 s; a failed chunk is recorded and the next runs; two failed chunks in a row end the run.",
+    "unchanged": "Cohort (report-cohort.json, 20 trusted ReDocRED report documents, sha256 018364de827b5406b626bfbb8c526dd71822ae3a93b2bd86bf3f63258c46797c), trusted inventory (data/h070-trusted-facts.json, bcc324d3...bf1), checkpoint (H096 final-A, step 8094, model ee6a740c...), max slots 256, max calls 320, threads 1, the futility stop and the whole decoder, the H098 report and its NOT_MEASURED conditions.",
+    "speed_defect": "Recorded to fix next, separately: finish_document's gold measurement (src/extract.rs finish_document; src/train/production_gold_likelihood.rs GoldLikelihoodRun::measure) runs after decoding, outside the per-document deadline, and until this entry without a profile; for every labelled fact at each measured call (first, terminal, growth-free) it evaluates the full chain circuit: the canonical assignment log evidence per alias at the fixed, re-matched and decoding slots and five relation-reveal marginals with host reads. Its measured cost per document and per labelled fact (tier 2) sizes the fix."
+  },
+  "signature": [
+    {
+      "metric": "merged_d9_report_written",
+      "direction": "up",
+      "min_effect": 0
+    }
+  ],
+  "guardrails": [
+    {
+      "metric": "documents_without_readout",
+      "direction": "not_up",
+      "tolerance": 2
+    }
+  ],
+  "predicted_sizes": "GUESSES. 100-160 minutes for the 17 documents; most end by FutilityStop at 5-15 calls; last-call F1 below 0.1 with intervals including zero; n_hat below the trusted count on average; gold step 60-1,200 s per document.",
+  "no_effect": "Descriptive. MEASURED when the merged report is written and every finished run passes its checks (checkpoint, no failed batch, at most a tenth of its documents without a readout, gold likelihood measured); coverage stated as documents measured of 20; a chunk stopped by the limit, the hang rule or its wrapper is listed with its documents as not measured. NOT_MEASURED when no chunk finishes.",
+  "reported_not_gates": {
+    "d9_report": "Per document: seconds, calls, slots at the stop, stop kind, trusted count, the count law's n_hat and n_hat + expected missing at the stop (trajectory 0, last call), readout size, right/wrong/missed at the first call, the last call and the best pass. Aggregate first/last, growth-free/last and best/last: right, wrong, missed, precision, recall, F1, fixed-target and re-matched gold log-probability with intervals and last-minus-first, all on the same documents with their number. Count against trusted count (exact share, mean absolute error, signed bias) for the readout size and the count law; terminations by kind; documents without a readout; run seconds and peak memory; the gold step's cost per document and per labelled fact.",
+    "seed": "One checkpoint (final-A); the H098 tier-2 seed check (final-B) is not repeated."
+  },
+  "contract": {
+    "D1": "Unchanged: no source byte or token changes.",
+    "D2": "Unchanged: states keep their soft distributions and visibilities.",
+    "D3": "The state is still the input: the condition reads the answer's expected correct count computed from the state's P(EMPTY) by count_features, and its history over the row's own passes.",
+    "D4": "Unchanged from H098 (the training-exposure change is H098's, measured there); no training run here.",
+    "D5": "One rule: opening_decision decides openings and stops for training exposure and extraction alike; the stalled count is computed by one shared function (CountContext::stalled / carry) from the same measures on both sides.",
+    "D6": "Kept: own-trajectory exposure and extraction take the same decision on the same state sequence (tier 1 test); training stops seeing states extraction no longer reaches, which shifts the noise-level distribution of own rows toward shallower states (D4).",
+    "D7": "Unchanged: slots still read each other.",
+    "D8": "Unchanged: facts, EMPTY decisions and scores come from the circuit; the condition only decides when a row stops.",
+    "D9": "The merged report shows first-step and last-step gold log-probability and F1 paired on the same documents (every measured document of the 20).",
+    "D10": "Reported: seconds per document, calls, slots and peak memory for every run; the gold step's seconds, queries and host reads per document."
+  },
+  "operations": {
+    "tooling": "experiments/tools/h101/chunks.sh (from H100's run.sh: same binary, bundle, cohort, inventory, deadlines and flags; chunks of at most four records; both locks held for the run) and report.mjs (merges H100's first-three run and the finished chunks with H100's d9Pooled and d9Table).",
+    "start_state": "Read only: dgx-christos:/home/christos/dre-scratch/experiments/slot-born-opbench/h096/run/final-A (model sha256 ee6a740cbee293407e190af06008bd0c10d110d7fd3d5f8c7ab343a09e1d7381); never written. Writes only under slot-born-opbench/h101.",
+    "limits": "Both locks for GPU work; wrapper timeouts per chunk (the smaller of the remaining limit and documents x 1,900 s + 300 s, plus 60 s) and around the driver; never shut down or reboot."
+  },
+  "confounders": [
+    "The merged report pools two binaries' runs only in name: all runs use the same eval_modes (c5d9c141), checkpoint and settings; the first three were run in one process, the rest in chunks.",
+    "The best-pass readout is not measured: eval_modes keeps the first and terminal readouts only, so H098's best_terminal falls back to the first call (H100 tier 2 finding).",
+    "One checkpoint, one run; the only noise measure is the paired document bootstrap.",
+    "final-A carries a count network fitted offline on 8094 states; these numbers describe that checkpoint, not a trained one."
+  ],
+  "risks": [
+    "The gold step is a speed defect: it ignores deadlines, was not profiled and runs full-circuit evaluations per labelled fact at three calls; this entry measures it so the fix can be sized as a later, separate change."
+  ],
+  "tests": [
+    {
+      "tier": 1,
+      "kind": "fixed_checkpoint",
+      "cost_minutes": 210,
+      "cost_basis": "Projection 17 x 485 s (mean of the six documents measured in H100) = 8,245 s = 137 minutes; limit 1.5x = 12,368 s = 206 minutes; per-document hang 1,900 s.",
+      "command": "bash experiments/tools/h101/chunks.sh OUT_DIR; bun experiments/tools/h101/report.mjs ENTRY H100_FIRST3_DIR OUT_DIR",
+      "purpose": "The remaining 17 cohort documents with the gold likelihood on, in chunks of at most four, merged with H100's first three into the 20-document D9 validation report.",
+      "signature": [
+        {
+          "metric": "merged_d9_report_written",
+          "direction": "up",
+          "min_effect": 0
+        }
+      ]
+    }
+  ],
+  "review": {
+    "status": "pending",
+    "notes": "Mechanism and report reviewed in H097/H098/H100 (the critic's H097 review, applied exactly in H098; H100's report and gold switch tested in its tier 1); only the size changed, from measured cost. No new review is given or implied; the runner, which requires an approved review, is not used."
+  },
+  "decision": null
+}
